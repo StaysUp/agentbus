@@ -46,7 +46,7 @@ func TestXProcTerminalSessionTurnsEndFailed(t *testing.T) {
 	t.Cleanup(func() {
 		if t.Failed() {
 			for _, f := range []string{"service.log", "runner.log", "runner.out"} {
-				b, _ := os.ReadFile(filepath.Join(home, "logs", f))
+				b, _ := os.ReadFile(logOf(home, f))
 				t.Logf("%s:\n%s", f, b)
 			}
 		}
@@ -95,7 +95,7 @@ func TestXProcTerminalSessionTurnsEndFailed(t *testing.T) {
 	waitRunnerGone(t, home)
 	no, exit := false, 0
 	now := time.Now().UTC()
-	for _, path := range []string{filepath.Join(home, "events.db"), filepath.Join(home, builtinDir, "events.db")} {
+	for _, path := range []string{filepath.Join(home, "events.db"), filepath.Join(upRunnerState(home), "events.db")} {
 		st, err := store.Open(path)
 		if err != nil {
 			t.Fatal(err)

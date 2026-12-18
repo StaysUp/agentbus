@@ -4,7 +4,7 @@ package main
 // control as a runner. The machine asks control
 // (POST /api/v0/runner/login), shows the code control gave, and waits while
 // the person types that code on the cockpit's Runners page. Once approved it
-// saves its runner identity in its data folder (runner.json) and prints the one command that starts the runner. It sets up no
+// saves its runner identity in the state folder of the runner's own folder (runner.json) and prints the one command that starts the runner. It sets up no
 // background service: the runner runs where that command is run. It takes
 // agentbus runner's flags, which that command carries.
 //
@@ -32,6 +32,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/runner"
@@ -76,18 +77,21 @@ func systemLogin() loginDeps {
 	}
 }
 
-func runLogin(args []string, home string, stdout, stderr io.Writer, d loginDeps) int {
+// runLogin is agentbus join, for the runner's own folder root
+// (runnerFolder): the identity it saves goes in root's state folder.
+func runLogin(args []string, root string, stdout, stderr io.Writer, d loginDeps) int {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 		fmt.Fprintln(stderr, "agentbus join needs control's address, such as agentbus join http://192.168.1.10:8787")
 		fmt.Fprintln(stderr, loginUsage)
 		return 2
 	}
 	target := strings.TrimRight(args[0], "/")
-	// The runner may start in another folder: the command needs the data
-	// folder whole.
-	if abs, err := filepath.Abs(home); err == nil {
-		home = abs
+	// The runner may start in another folder: the command needs the
+	// runner's folder whole.
+	if abs, err := filepath.Abs(root); err == nil {
+		root = abs
 	}
+	home := stateOf(root)
 	var flags []string
 	for _, a := range args[1:] {
 		if a == "-server" || strings.HasPrefix(a, "-server=") || strings.HasPrefix(a, "--server") {
@@ -106,15 +110,11 @@ func runLogin(args []string, home string, stdout, stderr io.Writer, d loginDeps)
 	if !ok {
 		return 2
 	}
-	if _, err := os.Stat(filepath.Join(home, "jobs.db")); err == nil {
-		fmt.Fprintf(stderr, "agentbus join: %s is a control's data folder (it holds jobs.db); a runner needs one of its own: set AGENTBUS_HOME to a new folder\n", home)
-		return 1
-	}
 	if err := os.MkdirAll(home, 0o700); err != nil {
-		fmt.Fprintf(stderr, "agentbus join: the data folder %s could not be made\n", home)
+		fmt.Fprintf(stderr, "agentbus join: the runner's folder %s could not be made\n", home)
 		return 1
 	}
-	// One login at a time on a data folder, for its whole run. An identity
+	// One login at a time on a runner's folder, for its whole run. An identity
 	// already here is never read for its token, sent or asked about: this
 	// is always a new sign-in, and once approved the old file is kept
 	// beside the new one.
@@ -139,11 +139,26 @@ func runLogin(args []string, home string, stdout, stderr io.Writer, d loginDeps)
 		fmt.Fprintln(stdout, "Note: "+target+" is plain http: the runner's token crosses the network unencrypted. Use it only on a network you trust.")
 	}
 
+	// The machine's id, which it makes once and keeps in this data folder
+	// (folders.json): control names the machine by it from approval on, so
+	// it is listed even while its runner speaks an older protocol, and a
+	// second join here is the same machine (queue/machines.go).
+	fr, err := folders.Open(filepath.Join(home, "folders.json"))
+	if err != nil {
+		fmt.Fprintf(stderr, "agentbus join: %s/folders.json cannot be read\n", home)
+		return 1
+	}
+	caps := d.caps()
+	if caps == nil {
+		caps = &queue.Capabilities{}
+	}
+	caps.Machine = fr.Machine()
+
 	ctx, cancel := d.signals(context.Background())
 	defer cancel()
 	var started jobs.LoginStarted
 	status, err := loginCall(ctx, d.http, "POST", target+"/api/v0/runner/login", "",
-		jobs.EnrollRequest{Name: name, Labels: labels, Protocol: jobs.ProtocolVersion, Capabilities: d.caps()}, &started)
+		jobs.EnrollRequest{Name: name, Labels: labels, Protocol: jobs.ProtocolVersion, Capabilities: caps}, &started)
 	switch {
 	case err != nil:
 		fmt.Fprintf(stderr, "agentbus join: %s could not be reached\n", target)
@@ -206,13 +221,12 @@ func runLogin(args []string, home string, stdout, stderr io.Writer, d loginDeps)
 		return 1
 	}
 	statePath := filepath.Join(home, runnerState)
-	oldID, kept := "", ""
+	kept := ""
 	if _, err := os.Lstat(statePath); err == nil {
-		oldID = runner.SavedID(statePath)
 		kept = statePath + ".replaced-" + time.Now().UTC().Format("20060102T150405.000000000Z")
 		if err := os.Rename(statePath, kept); err != nil {
 			fmt.Fprintf(stderr, "agentbus join: approved, but the identity already in %s could not be kept aside; nothing was changed. "+
-				"Runner %s, which this one was approved as, will take no work: remove it on the Runners page\n", statePath, st.Runner.ID)
+				"The sign-in just approved will take no work. Run agentbus join again\n", statePath)
 			return 1
 		}
 	}
@@ -230,19 +244,18 @@ func runLogin(args []string, home string, stdout, stderr io.Writer, d loginDeps)
 			back = " The identity that was there is back in place."
 		}
 		fmt.Fprintf(stderr, "agentbus join: approved, but %s could not be written.%s "+
-			"Runner %s, which this one was approved as, will take no work: remove it on the Runners page\n", statePath, back, st.Runner.ID)
+			"The sign-in just approved will take no work. Run agentbus join again\n", statePath, back)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Approved: this machine is runner %s of %s. Its credential is in %s (mode 0600).\n", st.Runner.ID, target, statePath)
+	fmt.Fprintf(stdout, "Approved: this machine is a runner of %s. Its credential is in %s (mode 0600).\n", target, statePath)
 	if kept != "" {
-		fmt.Fprintf(stdout, "The identity that was here is kept as %s.\n", kept)
-		if oldID != "" {
-			fmt.Fprintf(stdout, "The old runner %s may still be listed at control; remove it on the Runners page if so.\n", oldID)
-		}
+		// Control lists the machine once, by its machine id: the new
+		// sign-in takes its row over at its first report.
+		fmt.Fprintf(stdout, "The identity that was here is kept as %s. The machine keeps its row at control.\n", kept)
 	}
 
 	command := append([]string{d.self}, runArgs...)
-	fmt.Fprintf(stdout, "Start the runner with: AGENTBUS_HOME=%s %s\n", shellQuote(home), shellLine(command))
+	fmt.Fprintf(stdout, "Start the runner with: %s=%s %s\n", runnerHomeEnv, shellQuote(root), shellLine(command))
 	return 0
 }
 
@@ -278,7 +291,7 @@ func loginCall(ctx context.Context, c *http.Client, method, u, tok string, body,
 	return resp.StatusCode, nil
 }
 
-// lockLogin holds the data folder's login lock until the answer is called.
+// lockLogin holds the runner's folder's login lock until the answer is called.
 // A second login there at once is refused.
 func lockLogin(home string) (func(), error) {
 	f, err := os.OpenFile(filepath.Join(home, "login.lock"), os.O_RDWR|os.O_CREATE, 0o600)
@@ -290,7 +303,7 @@ func lockLogin(home string) (func(), error) {
 		if errors.Is(err, syscall.EWOULDBLOCK) {
 			return nil, fmt.Errorf("another agentbus join is running here (%s)", home)
 		}
-		return nil, fmt.Errorf("the data folder %s could not be locked", home)
+		return nil, fmt.Errorf("the runner's folder %s could not be locked", home)
 	}
 	// Released before the close: a child forked meanwhile holds a copy of
 	// the file until it execs, and would keep the lock (store.unlockClose).

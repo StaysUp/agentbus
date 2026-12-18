@@ -522,11 +522,12 @@ type Spec struct {
 	// folders of Read (Hidden). What the turn writes there is only its own,
 	// by the allow-list.
 	Own []string
-	// Data is AgentBus's data folder: hidden whole, never carved, so what is
-	// made in it later is hidden too (found 2026-11-30: an API key and
-	// open.html's sign-in code were readable). No Dir, Keep or Read may be
-	// in it.
-	Data string
+	// Data are AgentBus's folders no turn reaches: the runner's own state
+	// folder, and on a laptop control's data folder. Each is hidden whole,
+	// never carved, so what is made in it later is hidden too (found
+	// 2026-11-30: an API key and open.html's sign-in code were readable). No
+	// Dir, Keep or Read may be in one.
+	Data []string
 	// Read are folders in Own the turn reads but never writes: the folder of
 	// AgentBus's API client on its PATH.
 	Read []string
@@ -717,8 +718,8 @@ func (s Spec) Hidden() ([]string, error) {
 	if err := s.outsideData(); err != nil {
 		return nil, err
 	}
-	if s.Data != "" {
-		add(resolved(s.Data))
+	for _, d := range s.Data {
+		add(resolved(d))
 	}
 	carved, err := s.carveOwn(append(append([]string{s.Dir}, s.Keep...), s.Read...))
 	if err != nil {
@@ -730,13 +731,16 @@ func (s Spec) Hidden() ([]string, error) {
 	return out, nil
 }
 
-// outsideData is ErrInData when Dir, a folder of Keep or of Read is Data or
-// in it, by the path given or its real one.
+// outsideData is ErrInData when Dir, a folder of Keep or of Read is a folder
+// of Data or in one, by the path given or its real one.
 func (s Spec) outsideData() error {
-	if s.Data == "" {
+	if len(s.Data) == 0 {
 		return nil
 	}
-	data := []string{abs(s.Data), resolved(s.Data)}
+	var data []string
+	for _, d := range s.Data {
+		data = append(data, abs(d), resolved(d))
+	}
 	for _, k := range append(append([]string{s.Dir}, s.Keep...), s.Read...) {
 		if under(abs(k), data) || under(resolved(k), data) {
 			return ErrInData

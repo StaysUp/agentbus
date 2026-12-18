@@ -48,7 +48,7 @@ func TestPersonsTurnsStartAtOnce(t *testing.T) {
 		return run.Launch{Path: "/bin/sh", Args: []string{"-c", script, "sh"}, Env: []string{"PATH=/usr/bin:/bin", "D=" + dir}}, nil
 	}
 	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
-	if err := os.WriteFile(perm, []byte("[limits]\nmax_delegated_at_once = 1\n"), 0o600); err != nil {
+	if err := os.WriteFile(perm, []byte("[limits]\nmax_cost_usd_per_tree = 0\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	e := stackEnv(t, stack{wire: wire, capacity: 1, permissions: perm})

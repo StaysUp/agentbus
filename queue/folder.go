@@ -295,10 +295,8 @@ func endFoldersTx(tx *sql.Tx, now time.Time) error {
 // Machines is every machine of the team whose runner was seen within
 // RunnerFresh, sorted by id.
 func (q *Queue) Machines(team string) ([]OnlineMachine, error) {
-	// compat 0.6: drop connector. A runner of a build before 0.6 reports the
-	// id under the old key, so read machine then connector.
-	rows, err := q.db.Query(`SELECT COALESCE(json_extract(caps, '$.machine'), json_extract(caps, '$.connector')) AS m, MIN(name) FROM runners WHERE team = ? AND seen >= ? AND removed IS NULL
-		AND COALESCE(json_extract(caps, '$.role'), '') = '' AND COALESCE(json_extract(caps, '$.machine'), json_extract(caps, '$.connector'), '') != '' GROUP BY m ORDER BY m`,
+	rows, err := q.db.Query(`SELECT json_extract(caps, '$.machine') AS m, MIN(name) FROM runners WHERE team = ? AND seen >= ? AND removed IS NULL
+		AND COALESCE(json_extract(caps, '$.role'), '') = '' AND COALESCE(json_extract(caps, '$.machine'), '') != '' GROUP BY m ORDER BY m`,
 		team, nanos(q.now().Add(-RunnerFresh)))
 	if err != nil {
 		return nil, fmt.Errorf("queue: read runners: %w", err)

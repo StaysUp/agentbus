@@ -114,8 +114,8 @@ func TestCheckPassesWhatSpecBuilds(t *testing.T) {
 	for _, patterns := range []bool{true, false} {
 		writePatterns = patterns
 		for _, s := range []Spec{
-			{Dir: filepath.Join(copies, "ws_a"), Keep: []string{filepath.Join(copies, ".temps/ws_a/s_a"), filepath.Join(copies, ".caches/ws_a")}, State: rootedIn(home, state), Home: home, Own: []string{copies}, Data: data},
-			{Dir: filepath.Join(copies, "ws_a"), Keep: []string{filepath.Join(copies, ".temps/ws_a/s_a"), filepath.Join(copies, ".homes/s_a")}, State: rootedIn(home, state), Home: filepath.Join(copies, ".homes/s_a"), Own: []string{copies}, Data: data},
+			{Dir: filepath.Join(copies, "ws_a"), Keep: []string{filepath.Join(copies, ".temps/ws_a/s_a"), filepath.Join(copies, ".caches/ws_a")}, State: rootedIn(home, state), Home: home, Own: []string{copies}, Data: []string{data}},
+			{Dir: filepath.Join(copies, "ws_a"), Keep: []string{filepath.Join(copies, ".temps/ws_a/s_a"), filepath.Join(copies, ".homes/s_a")}, State: rootedIn(home, state), Home: filepath.Join(copies, ".homes/s_a"), Own: []string{copies}, Data: []string{data}},
 		} {
 			if err := Check(built(t, s), protectedOf(s)); err != nil {
 				t.Fatalf("patterns %v: the settings built for %v were refused: %v", patterns, s.Keep, err)
@@ -162,7 +162,7 @@ func TestCheckRefusesATurnFolderAboveAgentBusFolders(t *testing.T) {
 	for i, s := range []Spec{
 		{Level: Copy, Dir: copy, Keep: []string{home}, Own: []string{home, copies}},
 		{Level: Copy, Dir: copy, Keep: []string{root}, Own: []string{copies}},
-		{Level: Copy, Dir: copy, Keep: []string{root}, Data: home},
+		{Level: Copy, Dir: copy, Keep: []string{root}, Data: []string{home}},
 	} {
 		if _, _, err := w.Command(filepath.Join(root, fmt.Sprint("w", i)), s, []string{"sh"}); err == nil {
 			t.Errorf("case %d, Keep %v: the wall was built", i, s.Keep)
@@ -222,7 +222,7 @@ func TestCheckRefusesEachWrongAllowList(t *testing.T) {
 	mkdirs(t, root, "data/blobs", "copies/ws_a", "copies/ws_b", "copies/.caches/ws_a", "home/.claude/projects", "home/Sites/project", "walls/w1")
 	copy, cache := filepath.Join(copies, "ws_a"), filepath.Join(copies, ".caches/ws_a")
 	state := []string{filepath.Join(home, ".claude/projects")}
-	p := Protected{Whole: []string{filepath.Join(root, "walls/w1")}, Ours: []string{copies}, Data: data, Turn: []string{copy, cache}, State: rootedIn(home, state), Home: home}
+	p := Protected{Whole: []string{filepath.Join(root, "walls/w1")}, Ours: []string{copies}, Data: []string{data}, Turn: []string{copy, cache}, State: rootedIn(home, state), Home: home}
 	for name, allow := range map[string][]string{
 		"the whole disk":            {"/", copy, cache},
 		"the home":                  {home, copy, cache},
@@ -263,7 +263,7 @@ func TestCheckRefusesEachWrongAllowList(t *testing.T) {
 	if err := os.Symlink(filepath.Join(data, "blobs"), cache); err != nil {
 		t.Fatal(err)
 	}
-	s := Spec{Dir: copy, Keep: []string{cache}, Own: []string{copies}, Data: data}
+	s := Spec{Dir: copy, Keep: []string{cache}, Own: []string{copies}, Data: []string{data}}
 	if _, _, err := (Wall{Node: "node", Lib: "lib"}).Command(filepath.Join(root, "w2"), s, []string{"sh"}); err == nil {
 		t.Errorf("a linked cache: the wall was built")
 	}
@@ -440,7 +440,7 @@ func TestCheckRefusesAReadableSecret(t *testing.T) {
 	if err := os.Symlink(copies, filepath.Join(root, "copies-link")); err != nil {
 		t.Fatal(err)
 	}
-	s := Spec{Dir: copyDir, Keep: []string{home}, Own: []string{copies}, Data: data, Read: []string{bin}}
+	s := Spec{Dir: copyDir, Keep: []string{home}, Own: []string{copies}, Data: []string{data}, Read: []string{bin}}
 	set, err := s.Settings()
 	if err != nil {
 		t.Fatal(err)

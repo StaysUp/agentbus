@@ -43,7 +43,7 @@ func wallHomeEngine(t *testing.T, got *Wall, inspect func(Wall)) (e *Engine, hom
 			}
 			return nil, "", errWallSeen
 		},
-		WallFolders: func() ([]string, string) { return []string{copies}, data },
+		WallFolders: func() ([]string, []string) { return []string{copies}, []string{data} },
 		WallFiles:   filepath.Join(data, "walls"), Logf: func(string, ...any) {}})
 	if err != nil {
 		t.Fatal(err)

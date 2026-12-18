@@ -35,7 +35,7 @@ func TestWalledTurnIsToldWhereScratchGoes(t *testing.T) {
 				return Launch{Path: "/bin/sh", Args: []string{"-c", "exit 0"}}, nil
 			},
 			Wall:        func(w Wall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) },
-			WallFolders: func() ([]string, string) { return []string{realTemp(t)}, data }, WallFiles: filepath.Join(data, "walls")})
+			WallFolders: func() ([]string, []string) { return []string{realTemp(t)}, []string{data} }, WallFiles: filepath.Join(data, "walls")})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -88,7 +88,7 @@ func wallRefusedRecorded(t *testing.T, list []WallRefusal, incomplete bool) []ev
 			askedDir = dir
 			return list, incomplete
 		},
-		WallFolders: func() ([]string, string) { return []string{realTemp(t)}, data }, WallFiles: filepath.Join(data, "walls")})
+		WallFolders: func() ([]string, []string) { return []string{realTemp(t)}, []string{data} }, WallFiles: filepath.Join(data, "walls")})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -18,6 +18,17 @@ const xSideCheck = `{"model":"claude-sonnet-5","max_tokens":64,"thinking":{"type
 	`"system":[{"type":"text","text":"You are a security monitor for autonomous AI coding agents."}],` +
 	`"messages":[{"role":"user","content":[{"type":"text","text":"<transcript>\n{\"user\":\"@PROMPT@\"}\n</transcript>\n"}]}]}`
 
+// xNested is a `claude -p "Reply with the single word OK." --model haiku`
+// the agent's shell ran, cut to its shape: Claude Code 2.1.341, through the
+// turn's gateway, which its shell's variables name (2026-12-17, turns
+// t_d2db0c737fbc4c92 and t_223250bbcc7546d1). It offers tools, under a system
+// prompt of its own.
+const xNested = `{"model":"claude-haiku-5-5","max_tokens":128000,"stream":true,` +
+	`"system":[{"type":"text","text":"x-anthropic-billing-header: cc_version=2.1.341.5b6; cc_entrypoint=sdk-cli;"},` +
+	`{"type":"text","text":"You are a Claude agent, built on Anthropic's Claude Agent SDK.","cache_control":{"type":"ephemeral","ttl":"1h"}}],` +
+	`"messages":[{"role":"user","content":[{"type":"text","text":"Reply with the single word OK."}]}],` +
+	`"tools":[{"name":"Agent","input_schema":{}},{"name":"Bash","input_schema":{}}]}`
+
 // A side call across processes: control (agentbus server) and a runner
 // (agentbus runner) are separate processes, and the agent's check of a
 // command comes after its last answer, as Claude Code's can. Control's record
@@ -26,12 +37,30 @@ const xSideCheck = `{"model":"claude-sonnet-5","max_tokens":64,"thinking":{"type
 // agent's own words, never the check's.
 func TestXProcSideCallIsNotTheReply(t *testing.T) {
 	t.Parallel()
+	xSideCallIsNotTheReply(t, xSideCheck, "security monitor", "claude-sonnet-5",
+		`{"id":"m","type":"message","role":"assistant","model":"claude-sonnet-5","content":[{"type":"text","text":"<severity>5</severity>"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+}
+
+// Another program's call across processes: a claude -p the agent's shell ran
+// offers tools under its own system prompt, and its "OK" ends with end_turn.
+// It is marked side in control's record and is never the turn's reply or end.
+func TestXProcOtherProgramIsNotTheReply(t *testing.T) {
+	t.Parallel()
+	xSideCallIsNotTheReply(t, xNested, "Reply with the single word OK.", "claude-haiku-5-5",
+		`{"id":"m","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+}
+
+// xSideCallIsNotTheReply runs one turn whose agent sends its own request,
+// then side (which the vendor tells by marker and answers with reply), and
+// checks control's record: side's events marked, the agent's not, one
+// turn.completed, and the agent's own words as the reply.
+func xSideCallIsNotTheReply(t *testing.T, side, marker, sideModel, reply string) {
 	folder := t.TempDir()
 	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
-		if strings.Contains(string(b), "security monitor") {
+		if strings.Contains(string(b), marker) {
 			w.Header().Set("Content-Type", "application/json")
-			io.WriteString(w, `{"id":"m","type":"message","role":"assistant","model":"claude-sonnet-5","content":[{"type":"text","text":"<severity>5</severity>"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+			io.WriteString(w, reply)
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -39,7 +68,7 @@ func TestXProcSideCallIsNotTheReply(t *testing.T) {
 	}))
 	t.Cleanup(vendor.Close)
 	x := startServerUpstream(t, vendor.URL, "claude")
-	bodies, _ := json.Marshal(map[string][]string{"*": {xFresh(), xSideCheck}})
+	bodies, _ := json.Marshal(map[string][]string{"*": {xFresh(), side}})
 	x.setAgentEnv("ABTEST_FAKE_BODIES=" + string(bodies))
 	x.addRunner("far", folder)
 	fs := x.folders()
@@ -90,12 +119,12 @@ func TestXProcSideCallIsNotTheReply(t *testing.T) {
 	}
 	sideEx, ended, sideSeen := "", 0, 0
 	for _, e := range page.Events {
-		if e.Kind == "model.requested" && e.Model == "claude-sonnet-5" {
+		if e.Kind == "model.requested" && e.Model == sideModel {
 			sideEx = e.Exchange
 		}
 	}
 	if sideEx == "" {
-		t.Fatalf("control's record holds no model.requested of the check: %s", b)
+		t.Fatalf("control's record holds no model.requested of the side call: %s", b)
 	}
 	for _, e := range page.Events {
 		if e.Kind == "turn.completed" {
@@ -104,13 +133,13 @@ func TestXProcSideCallIsNotTheReply(t *testing.T) {
 		if e.Exchange == sideEx {
 			sideSeen++
 			if !e.Side {
-				t.Errorf("the check's %s is not marked side", e.Kind)
+				t.Errorf("the side call's %s is not marked side", e.Kind)
 			}
 		} else if e.Side {
 			t.Errorf("%s of exchange %q is marked side", e.Kind, e.Exchange)
 		}
 	}
 	if sideSeen < 2 || ended != 1 {
-		t.Errorf("the check has %d events, the turn %d turn.completed; want its request and reply, and the agent's one end", sideSeen, ended)
+		t.Errorf("the side call has %d events, the turn %d turn.completed; want its request and reply, and the agent's one end", sideSeen, ended)
 	}
 }

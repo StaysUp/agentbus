@@ -225,10 +225,11 @@ type Config struct {
 	// WallFolders are AgentBus's own folders a walled turn is kept out of:
 	// own, the copies folder, which it reads only its own folders of (its
 	// copy, temp, cache and home are there; wall.Spec.Own); data, AgentBus's
-	// data folder, which it neither reads nor writes. What it writes is an
+	// folders it neither reads nor writes: the runner's own state folder, and
+	// on a laptop control's data folder (wall.Spec.Data). What it writes is an
 	// allow-list (wall.Spec.Writable), so no list of the person's folders is
 	// read: they are refused because they are on no list, wherever they are.
-	WallFolders func() (own []string, data string)
+	WallFolders func() (own, data []string)
 	// WallWritable is the allow-list of the wall w would be (wall.Spec.Writable),
 	// read once when a walled turn's wall is built: the turn's hint names it
 	// (wallhint.go). Nil, or an error, leaves the turn with no hint.
@@ -1350,8 +1351,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 			cmd.Env = setEnv(cmd.Env, env)
 		}
 		hide := wallHide(h, hostEnv, cmd.Env, t.ownLogin)
-		var own []string
-		var data string
+		var own, data []string
 		if e.cfg.WallFolders != nil {
 			own, data = e.cfg.WallFolders()
 		}
@@ -1915,16 +1915,16 @@ func turnSpec(hint, resumeID, model string, w Writes, perm settings.Policy, prom
 // runs in one); State each agent CLI's state paths in the person's home
 // (harness.State, from the runner's environment); Home the HOME the wall's Node.js reads; Own AgentBus's
 // folders no process reads but for Folder, Keep and Read in them (the API
-// client's folder); Data AgentBus's data folder, which no process reads or
-// writes; Hide the files no process reads; NoSockets the shape, as the
+// client's folder); Data AgentBus's folders no process reads or writes (the
+// runner's state folder, and on a laptop control's data folder); Hide the files no process reads; NoSockets the shape, as the
 // runner's probe found it must be when it allowed the turn
 // (Request.WallNoSockets). What it writes is Folder, Keep and State, and
 // nothing else (wall.Spec.Writable).
 type Wall struct {
-	Level, Dir, Folder, Data, Home string
-	Keep, Own, Read, Hide          []string
-	State                          []harness.StatePath
-	NoSockets                      bool
+	Level, Dir, Folder, Home    string
+	Keep, Own, Data, Read, Hide []string
+	State                       []harness.StatePath
+	NoSockets                   bool
 }
 
 // wallPath is path with the machine's folders (Config.WallPath) just ahead

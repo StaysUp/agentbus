@@ -695,5 +695,5 @@ func Clone(src, dst string) error { return cloneFile(src, dst, 0o600) }
 
 // strictCopy marks a context whose copyTree fails on anything it would leave
 // out (a folder it cannot list, a file or a link it cannot read), where what
-// is copied stands in for an original that goes next (keepAside).
+// is copied stands in for an original that goes next (a discard, discard.go).
 type strictCopy struct{}

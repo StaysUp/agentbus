@@ -321,7 +321,7 @@ func enrollConnector(t *testing.T, srv *httptest.Server) string {
 	t.Helper()
 	var e Enrolled
 	if code := send(t, srv, enrollTok, "POST", "/api/v0/runner/register", EnrollRequest{Name: "c", Capacity: 2, Protocol: ProtocolVersion,
-		Capabilities: &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Connector: testConnector}}, &e); code != 201 {
+		Capabilities: &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Machine: testConnector}}, &e); code != 201 {
 		t.Fatalf("enroll: %d", code)
 	}
 	return e.Token

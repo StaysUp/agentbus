@@ -52,9 +52,21 @@ func runner(t *testing.T, q *Queue, capacity int) Runner {
 }
 
 // setAtOnce sets r's machine's turns at once to n, as the API's route does.
+// A runner that named no machine is no machine yet (machines.go), so no
+// route reaches it: its row is set directly.
 func setAtOnce(t *testing.T, q *Queue, r Runner, n int) Runner {
 	t.Helper()
-	got, err := q.SetTurnsAtOnce(DefaultTeam, r.ID, &n)
+	if m := r.MachineID(); m != "" {
+		got, err := q.SetTurnsAtOnce(DefaultTeam, m, &n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if _, err := q.db.Exec(`UPDATE runners SET at_once = ? WHERE id = ?`, n, r.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := q.GetRunner(DefaultTeam, r.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

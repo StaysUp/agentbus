@@ -53,7 +53,7 @@ func TestDiffAndRecordSaySubmitted(t *testing.T) {
 	e.q.ReadAppliedWith(e.store.Applied) // as the server wires it
 	ref, machine := e.folderRef(t, t.TempDir())
 	if _, err := e.q.RegisterRunner(queue.DefaultTeam, "studio mac", nil, queue.HashToken(queue.NewID("tok_")),
-		&queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Connector: machine}); err != nil {
+		&queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Machine: machine}); err != nil {
 		t.Fatal(err)
 	}
 	sess := e.makeSession(t, e.makeWorkspace(t, ref, machine, true))

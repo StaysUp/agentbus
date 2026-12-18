@@ -26,7 +26,7 @@ func TestEndedTurnWithoutRunEndedTakesNextTurn(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := newJobsEnv(t)
 			const machine, ref = "con_0123456789abcdef", "fld_0123456789abcdef"
-			r, err := e.q.RegisterRunner(queue.DefaultTeam, "studio mac", nil, queue.HashToken(queue.NewID("tok_")), &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Connector: machine})
+			r, err := e.q.RegisterRunner(queue.DefaultTeam, "studio mac", nil, queue.HashToken(queue.NewID("tok_")), &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Machine: machine})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -100,7 +100,7 @@ func checkFailedTurn(t *testing.T, reason, why string, result queue.Result) {
 	e := newJobsEnv(t)
 	sess := e.newSession(t, t.TempDir(), true)
 	r, err := e.q.RegisterRunner(queue.DefaultTeam, "studio mac", nil, queue.HashToken(queue.NewID("tok_")),
-		&queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Connector: e.fr.Machine()})
+		&queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Machine: e.fr.Machine()})
 	if err != nil {
 		t.Fatal(err)
 	}

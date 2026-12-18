@@ -4,10 +4,12 @@ package main
 // of up (an upgrade, many times a day while developing AgentBus) does not stop
 // the turns it runs. It is a runner as one on another machine is: it takes jobs
 // through the runner protocol, its agents call its own gateway, which relays to
-// control, and it keeps a record of its own that it forwards. It shares up's
-// data folder, all but that record (runner/events.db) and its log
-// (logs/runner.log): the folders (folders.json, which both open), the session
-// copies, the homes, the run logs and its identity (runner.json).
+// control, and it keeps a record of its own that it forwards. It keeps
+// everything in the runner's own folder (runnerFolder), as a runner on
+// another machine does: its record, identity, folders and log in state/, its
+// copies and homes in work/. Nothing of it is in up's data folder but
+// logs/runner.out, the child's output, which up opens. up starts it with its
+// data folder on the runner's hide list (-hide), so no walled turn reads it.
 //
 // up starts it and watches it (superviseRunner): when none runs, up starts one
 // from its own binary. A runner already running, from an earlier up, is kept:
@@ -30,6 +32,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -47,12 +50,8 @@ import (
 // inherits it.
 const builtinEnv = "AGENTBUS_BUILTIN_RUNNER"
 
-// builtinDir holds, in up's data folder, what the built-in runner keeps
-// apart: its record, and the build up wants (buildFile).
-const builtinDir = "runner"
-
-// buildFile names the build of the up now running: a runner of another build
-// retires.
+// buildFile names, in the runner's state folder, the build of the up now
+// running: a runner of another build retires.
 const buildFile = "build"
 
 // builtinRunner is what makes a runner up's built-in one.
@@ -62,29 +61,29 @@ type builtinRunner struct {
 	// process: it runs as a process of its own (builtinEnv), so it leaves on
 	// its own (watchRetire). One in a test's process does not.
 	process bool
+	// upHome is up's data folder, where up writes its child's output
+	// (logs/runner.out). Up's side only: the child never has it.
+	upHome string
 }
 
 // builtinConfig is the config of up's built-in runner, for control at server:
-// a runner in up's data folder, as many turns at once as up's -max-runs.
-func (c config) builtinConfig(server, enroll, build string) config {
+// a runner in the runner's own folder root (its real path), hiding up's data
+// folder from its walled turns.
+func (c config) builtinConfig(root, server, enroll, build string) config {
 	rc := c
 	rc.mode, rc.server = modeRunner, server
+	rc.home, rc.work, rc.hide = stateOf(root), workOf(root), []string{c.home}
 	rc.listen = "127.0.0.1:0"
 	// The runner keeps up's -folder list: it registers them, as control
 	// never opens folders.json.
 	rc.origin, rc.hosts, rc.spawn = "", nil, false
-	rc.builtin = &builtinRunner{enroll: enroll, build: build}
+	rc.builtin = &builtinRunner{enroll: enroll, build: build, upHome: c.home}
 	return rc
 }
 
-// storePath is the record's file: up's built-in runner keeps its own beside
-// control's.
-func (c config) storePath() string {
-	if c.builtin != nil {
-		return filepath.Join(c.home, builtinDir, "events.db")
-	}
-	return filepath.Join(c.home, "events.db")
-}
+// storePath is the record's file: control's in its data folder, a runner's
+// in its state folder.
+func (c config) storePath() string { return filepath.Join(c.home, "events.db") }
 
 // logName is the service log's file in logs/.
 func (c config) logName() string {
@@ -143,12 +142,11 @@ func readBuiltinEnv(getenv func(string) string) *builtinRunner {
 }
 
 // seedRunnerRecord gives a built-in runner that has no record yet a copy of
-// control's: the sessions it continues have their history there (own replay,
-// a harness's resume, an earlier turn's agent), as when up ran the runner in
-// its own process. Once only: from then on the runner records its turns
-// itself and forwards them to control.
-func (s *service) seedRunnerRecord(home string) error {
-	dir := filepath.Join(home, builtinDir)
+// control's, in its state folder dir: the sessions it continues have their
+// history there (own replay, a harness's resume, an earlier turn's agent), as
+// when up ran the runner in its own process. Once only: from then on the
+// runner records its turns itself and forwards them to control.
+func (s *service) seedRunnerRecord(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("the runner's folder %s could not be made: %w", dir, err)
 	}
@@ -166,14 +164,18 @@ func (s *service) seedRunnerRecord(home string) error {
 // startBuiltin starts up's built-in runner for control at server: watched,
 // as a process of its own (superviseRunner), or in this process for a test.
 func (s *service) startBuiltin(c config, server, enroll string) error {
-	if err := s.seedRunnerRecord(c.home); err != nil {
+	root, err := realRunnerFolder(c.runnerRoot)
+	if err != nil {
+		return err
+	}
+	if err := s.seedRunnerRecord(stateOf(root)); err != nil {
 		return err
 	}
 	build := ""
 	if c.self != "" {
 		build = buildOf(c.self) + runnerOptions(c)
 	}
-	rc := c.builtinConfig(server, enroll, build)
+	rc := c.builtinConfig(root, server, enroll, build)
 	s.startWallSay(c.logf)
 	if !c.spawn {
 		in, err := start(rc)
@@ -183,7 +185,7 @@ func (s *service) startBuiltin(c config, server, enroll string) error {
 		s.inRunner = in
 		return nil
 	}
-	if err := os.WriteFile(filepath.Join(c.home, builtinDir, buildFile), []byte(build), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(rc.home, buildFile), []byte(build), 0o600); err != nil {
 		return fmt.Errorf("the runner's build could not be written: %w", err)
 	}
 	stop := make(chan struct{})
@@ -312,9 +314,15 @@ func (s *service) spawnRunner(rc config) error {
 	for _, f := range rc.folders {
 		args = append(args, "-folder", f)
 	}
+	for _, h := range rc.hide {
+		args = append(args, "-hide", h)
+	}
 	cmd := exec.Command(rc.self, args...)
-	cmd.Env = append(os.Environ(), "AGENTBUS_HOME="+rc.home, builtinEnv+"="+rc.builtin.enroll+" "+rc.builtin.build)
-	out, err := os.OpenFile(filepath.Join(rc.home, "logs", "runner.out"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	// The runner works its folder out by the rule (runnerFolder), from the
+	// environment up has, and never reads AGENTBUS_HOME: it is not passed on.
+	env := slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "AGENTBUS_HOME=") })
+	cmd.Env = append(env, builtinEnv+"="+rc.builtin.enroll+" "+rc.builtin.build)
+	out, err := os.OpenFile(filepath.Join(rc.builtin.upHome, "logs", "runner.out"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
 	}
@@ -354,7 +362,7 @@ const retireEvery = 500 * time.Millisecond
 // 2026-12-12: the runner logged control_away there, and
 // TestRestartUpNewBuild waited for new_build until the binary's timeout.)
 func (s *service) watchRetire(c config, agents, busy func() int, away func() time.Duration, retire chan struct{}) {
-	file := filepath.Join(c.home, builtinDir, buildFile)
+	file := filepath.Join(c.home, buildFile)
 	for {
 		time.Sleep(retireEvery)
 		if b, err := os.ReadFile(file); err == nil && len(b) > 0 && string(b) != c.builtin.build {

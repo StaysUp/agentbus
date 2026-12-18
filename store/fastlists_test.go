@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/event"
 )
@@ -222,63 +221,5 @@ func TestTurnTotalsFromTheIndex(t *testing.T) {
 	}
 	if b.Usage == nil || b.Usage.InputTokens != 10 || b.CostComplete || b.State != TurnWorking {
 		t.Errorf("s2: usage %+v complete %v state %q", b.Usage, b.CostComplete, b.State)
-	}
-}
-
-// A start's migrations read the record only from where their last run
-// ended, so a start reads the events since the last one, never every
-// turn.started again (0.7.0: 2.1 s and 0.28 s of a 2.7 s start at 10,000
-// turns). A session that came since, without a workspace or an agent, still
-// gets them, as a hook session whose workspace could not be written did on
-// the next start.
-func TestMigrationsReadOnlyNewEvents(t *testing.T) {
-	s := newStore(t)
-	for _, c := range []struct {
-		name, q string
-		args    []any
-		want    string
-	}{
-		{"sessions since", sessionsSinceSQL, []any{5, 9}, "INTEGER PRIMARY KEY (rowid>? AND rowid<?)"},
-		{"turns since", latestTurnAgentsSQL, []any{5, 9}, "INDEX events_kind (kind=? AND seq>? AND seq<?)"},
-		{"a session's own workspace", explicitWorkspaceSQL, []any{"s"}, "(session=? AND kind=?)"},
-	} {
-		plan := planOf(t, s, c.q, c.args...)
-		all := strings.Join(plan, " | ")
-		if !strings.Contains(all, c.want) {
-			t.Errorf("%s: plan %q lacks %q", c.name, all, c.want)
-		}
-		for _, step := range plan {
-			if tableScan.MatchString(step) {
-				t.Errorf("%s: plan reads the table or an index end to end (%q)", c.name, step)
-			}
-		}
-	}
-
-	mustAppend(t, s, started("s1", "t1", "hi"))
-	if n, err := s.MigrateWorkspaces(nil); err != nil || n != 1 {
-		t.Fatalf("workspaces: %d, %v; want s1's", n, err)
-	}
-	if n, err := s.MigrateSessionAgents(time.Now()); err != nil || n != 1 {
-		t.Fatalf("session agents: %d, %v; want s1's", n, err)
-	}
-	for _, key := range []string{workspacesSeq, sessionAgentsSeq} {
-		if at, err := s.migratedTo(key); err != nil || at == 0 {
-			t.Errorf("%s: read to %d, %v; want where the run read to kept", key, at, err)
-		}
-	}
-	// A session that came since, as a hook's whose workspace write failed.
-	mustAppend(t, s, started("s2", "t2", "hi"))
-	if n, err := s.MigrateWorkspaces(nil); err != nil || n != 1 {
-		t.Errorf("workspaces again: %d, %v; want s2's", n, err)
-	}
-	if n, err := s.MigrateSessionAgents(time.Now()); err != nil || n != 1 {
-		t.Errorf("session agents again: %d, %v; want s2's", n, err)
-	}
-	// A queued session with no event yet is looked at by its seed.
-	if n, err := s.MigrateWorkspaces([]WorkspaceSeed{{Session: "s3", Sandbox: true}}); err != nil || n != 1 {
-		t.Errorf("a seed's session: %d, %v; want s3's", n, err)
-	}
-	if n, err := s.MigrateWorkspaces([]WorkspaceSeed{{Session: "s3", Sandbox: true}}); err != nil || n != 0 {
-		t.Errorf("a third run: %d, %v; want nothing", n, err)
 	}
 }

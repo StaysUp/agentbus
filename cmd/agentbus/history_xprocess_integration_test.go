@@ -93,7 +93,7 @@ func (x *xproc) runTurnIn(session, prompt string) string {
 // beside the runner, which holds the store open.
 func (x *xproc) runnerTurns(name string) []store.TurnRef {
 	x.t.Helper()
-	st, err := store.OpenReadOnly(filepath.Join(x.runnerHomes[name], "events.db"))
+	st, err := store.OpenReadOnly(filepath.Join(stateOf(x.runnerHomes[name]), "events.db"))
 	if err != nil {
 		x.t.Fatal(err)
 	}

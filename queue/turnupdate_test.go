@@ -173,7 +173,7 @@ func TestFolderMovedNotesEveryFolder(t *testing.T) {
 // the turn has ended, the workspace is applied again.
 func TestApplyWaitsForATurnThatTookInTheFolder(t *testing.T) {
 	q, _ := open(t)
-	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	t1 := runJob(t, q, rn, Result{Changeset: hexOf('1')})
 	next := makeJob(t, q, Spec{Session: ids.SessionID(first.Session), Isolate: true})
@@ -216,7 +216,7 @@ func TestApplyWaitsForATurnThatTookInTheFolder(t *testing.T) {
 // asking to apply the same turn again answers the apply that covers it.
 func TestAskUpdateWaitsForAnApply(t *testing.T) {
 	q, _ := open(t)
-	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	t1 := runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	next := makeJob(t, q, Spec{Session: ids.SessionID(first.Session), Isolate: true})

@@ -107,6 +107,12 @@ func TestLaunchGolden(t *testing.T) {
 	// access api there: control's relay adds the key set in Settings.
 	apiKey := func(r *engine.Request) { relayed(r); r.Access = "api" }
 	lists := "allow = [\"go test\", \"git commit\"]\nforbid = [\"git push\", \"rm -rf\"]\n"
+	// The rules the switches retired in 0.6 (edit, subagents, [agent_api]
+	// tools) were read as, written out, so each case keeps its policy.
+	editNone := "allow = [\"tool:*\"]\nask = [\"tool:edit\"]\nforbid = [\"tool:subagent\"]\n"
+	subagentsOff := "allow = [\"tool:*\", \"tool:edit\"]\nforbid = [\"tool:subagent\"]\n"
+	subagentsOn := "allow = [\"tool:*\", \"tool:edit\", \"tool:subagent\"]\n"
+	listsToolsOn := "allow = [\"go test\", \"git commit\", \"tool:*\", \"tool:edit\"]\nforbid = [\"git push\", \"rm -rf\", \"tool:subagent\"]\n"
 	// A Sandbox turn: in a copy, in the Sandbox wall, under the rules.
 	sandboxed := func(r *engine.Request) { r.Copy, r.Sandbox = true, true }
 	noEdits := "forbid = [\"tool:edit\"]\n"
@@ -114,7 +120,7 @@ func TestLaunchGolden(t *testing.T) {
 	for _, h := range []string{"claude", "codex"} {
 		cases = append(cases,
 			launchCase{name: h + " subscription, then resume", turns: []engine.Request{first(h), next("t_2")}},
-			launchCase{name: h + " edit none", perm: "edit = \"none\"\n", turns: []engine.Request{first(h)}},
+			launchCase{name: h + " edit none", perm: editNone, turns: []engine.Request{first(h)}},
 			launchCase{name: h + " lists, model, own instructions", perm: lists, instr: strp("Be brief in {session}.\n"),
 				turns: []engine.Request{with(first(h), func(r *engine.Request) { r.Model = "opus" })}},
 			launchCase{name: h + " empty instructions", instr: strp(""), turns: []engine.Request{first(h)}},
@@ -137,8 +143,8 @@ func TestLaunchGolden(t *testing.T) {
 			launchCase{name: h + " api key, relayed, then resume", turns: []engine.Request{with(first(h), apiKey), with(next("t_2"), apiKey)}},
 			launchCase{name: h + " subscription, own login on a runner, then resume", turns: []engine.Request{with(first(h), ownLogin), with(next("t_2"), ownLogin)}},
 			launchCase{name: h + " api key, relayed, with a model", turns: []engine.Request{with(first(h), func(r *engine.Request) { apiKey(r); r.Model = "opus" })}},
-			launchCase{name: h + " subagents off, then resume", perm: "subagents = false\n", turns: []engine.Request{first(h), next("t_2")}},
-			launchCase{name: h + " subagents on, said", perm: "subagents = true\n", turns: []engine.Request{first(h)}},
+			launchCase{name: h + " subagents off, then resume", perm: subagentsOff, turns: []engine.Request{first(h), next("t_2")}},
+			launchCase{name: h + " subagents on, said", perm: subagentsOn, turns: []engine.Request{first(h)}},
 			launchCase{name: h + " in a home of its own, then resume", homes: true, codexConfig: true,
 				env:   []string{"CLAUDE_CONFIG_DIR=<home>/.claude", "CODEX_HOME=<home>/.codex", "XDG_CONFIG_HOME=<home>/.config"},
 				turns: []engine.Request{first(h), next("t_2")}},
@@ -150,11 +156,11 @@ func TestLaunchGolden(t *testing.T) {
 				turns: []engine.Request{first(h)}},
 		)
 	}
-	toolsOn := "[agent_api]\ntools = true\n"
+	toolsOn := subagentsOff
 	for _, h := range []string{"claude", "codex"} {
 		cases = append(cases,
 			launchCase{name: h + " tools on, then resume", perm: toolsOn, turns: []engine.Request{first(h), next("t_2")}},
-			launchCase{name: h + " tools on, subagents off, with lists", perm: lists + "subagents = false\n" + toolsOn, turns: []engine.Request{first(h)}},
+			launchCase{name: h + " tools on, subagents off, with lists", perm: listsToolsOn, turns: []engine.Request{first(h)}},
 			launchCase{name: h + " tools on, asked by another agent", perm: toolsOn,
 				turns: []engine.Request{with(first(h), func(r *engine.Request) { r.Origin = asked })}},
 		)
@@ -185,12 +191,12 @@ func TestLaunchGolden(t *testing.T) {
 		launchCase{name: "agy subscription, then resume", turns: []engine.Request{first("agy"), next("t_2")}},
 		launchCase{name: "agy lists, model, own instructions", perm: allowOnly, instr: strp("Be brief in {session}.\n"),
 			turns: []engine.Request{with(first("agy"), func(r *engine.Request) { r.Model = "gemini-3.8-flash-medium" })}},
-		launchCase{name: "agy edit none", perm: "edit = \"none\"\n", turns: []engine.Request{first("agy")}},
+		launchCase{name: "agy edit none", perm: editNone, turns: []engine.Request{first("agy")}},
 		launchCase{name: "agy forbid", perm: lists, turns: []engine.Request{first("agy")}},
 		// [agent_api] tools = true: the tool server for claude, codex and
 		// opencode, none for agy, which takes it from no per-run setting.
 		launchCase{name: "agy tools on", perm: toolsOn, turns: []engine.Request{first("agy")}},
-		launchCase{name: "agy subagents off", perm: "subagents = false\n", turns: []engine.Request{first("agy")}},
+		launchCase{name: "agy subagents off", perm: subagentsOff, turns: []engine.Request{first("agy")}},
 		launchCase{name: "agy openrouter", env: []string{"OPENROUTER_API_KEY=test-key"},
 			turns: []engine.Request{with(first("agy"), func(r *engine.Request) { or(r); r.Model = "deepseek/deepseek-v4.1-flash" })}},
 		launchCase{name: "agy own endpoint", env: []string{"CLOUD_CODE_URL=http://elsewhere"}, turns: []engine.Request{first("agy")}},
@@ -234,9 +240,9 @@ func TestLaunchGolden(t *testing.T) {
 			with(first("opencode"), func(r *engine.Request) { relayed(r); ocOR(r) }), with(next("t_2"), relayed)}},
 		launchCase{name: "opencode allow list, own instructions", perm: allowOnly, instr: strp("Be brief in {session}.\n"),
 			env: orKey, turns: []engine.Request{with(first("opencode"), ocOR)}},
-		launchCase{name: "opencode edit none", perm: "edit = \"none\"\n", env: orKey,
+		launchCase{name: "opencode edit none", perm: editNone, env: orKey,
 			turns: []engine.Request{with(first("opencode"), ocOR)}},
-		launchCase{name: "opencode subagents on", perm: "subagents = true\n", env: orKey,
+		launchCase{name: "opencode subagents on", perm: subagentsOn, env: orKey,
 			turns: []engine.Request{with(first("opencode"), ocOR)}},
 		launchCase{name: "opencode forbid", perm: lists, env: orKey, turns: []engine.Request{with(first("opencode"), ocOR)}},
 		launchCase{name: "opencode sandbox, allow list", perm: allowOnly, env: orKey,

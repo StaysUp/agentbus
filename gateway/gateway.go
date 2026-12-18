@@ -103,6 +103,12 @@ type Gateway struct {
 	open        map[turnKey]int
 	unconfirmed map[turnKey]bool // turns with an exchange whose writes were not confirmed
 	opened      *sync.Cond
+	// lines holds each run turn's line (offLine): the hash of the first
+	// request of the turn that offered tools, and when the turn last called
+	// (lineSeq).
+	// Guarded by openMu.
+	lines   map[turnKey]turnLine
+	lineSeq uint64
 
 	// finishing counts replies still being turned into events, so Close can
 	// wait for them.
@@ -164,7 +170,7 @@ func rememberSet(r *http.Request, set func(http.Header)) {
 // New returns a gateway that forwards to upstream, such as https://api.anthropic.com.
 func New(upstream *url.URL, a adapter.Adapter, sink event.Sink) *Gateway {
 	g := &Gateway{adapter: a, run: runID(), now: time.Now, open: map[turnKey]int{},
-		unconfirmed: map[turnKey]bool{}}
+		unconfirmed: map[turnKey]bool{}, lines: map[turnKey]turnLine{}}
 	g.opened = sync.NewCond(&g.openMu)
 	g.queue = newQueue(sink, queueLimit, g.dropped)
 	// The upstream's own query is part of every call it sends: its
@@ -329,8 +335,8 @@ type exchange struct {
 	// probe: the adapter marked the request as the harness's own check, so
 	// every event of the exchange carries Probe.
 	probe bool
-	// side: the request is a side call (sideCall), so every event of the
-	// exchange carries Side, and its reply ends no turn.
+	// side: the request is a side call (sideCall, or offLine), so every
+	// event of the exchange carries Side, and its reply ends no turn.
 	side bool
 	// rules: the run turn's command lists (allow, ask, forbid) and the unlisted
 	// default, which the guard applies to every shell command in the reply
@@ -746,24 +752,29 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 		if runTurn == "" {
 			ex.turn = turnID(session, g.adapter.TurnBasis(plain))
 		}
-		// Whether the call is a side call (sideCall) is read once, from the
-		// harness's own bytes, before anything could change or refuse them:
-		// a side call goes on exactly as the harness sent it, past the
-		// history fix and the rewriter both (whose refusal, such as a store
-		// that could not be read, is for the agent's own line only). The
-		// events are read again below whenever the body was replaced. That is
-		// decided by who replaced it, never by comparing bytes: a rewriter may
-		// edit the slice it was given in place (Codex review, 2026-12-15).
+		// Whether the call is a side call (sideCall, offLine) is read once,
+		// from the harness's own bytes, before anything could change or
+		// refuse them: a side call that offers no tools goes on exactly as
+		// the harness sent it, past the history fix and the rewriter both
+		// (whose refusal, such as a store that could not be read, is for the
+		// agent's own line only). The events are read again below whenever
+		// the body was replaced. That is decided by who replaced it, never by
+		// comparing bytes: a rewriter may edit the slice it was given in
+		// place (Codex review, 2026-12-15).
 		evs, evErr := g.adapter.RequestEvents(plain)
 		replaced := false
+		bare := false // a side call that offers no tools (sideCall)
 		for _, e := range evs {
-			ex.side = ex.side || (evErr == nil && sideCall(e))
+			bare = bare || (evErr == nil && sideCall(e))
 		}
+		ex.side = bare || (evErr == nil && runTurn != "" && g.offLine(session, runTurn, evs, plain))
 		// A call the guard refused earlier goes back to the model under its
 		// real name, with the refusal as its output (guard.go). The vendor
 		// then gets the body plain, as after a rewrite.
-		// A relayed call was fixed by the runner's gateway already.
-		if fixed, ok := g.fixHistory(g.adapter.Vendor(), plain); ok && rl == nil && !ex.side {
+		// A relayed call was fixed by the runner's gateway already. A call
+		// off the turn's line (offLine) offers tools, so the guard may have
+		// refused one of its calls: it is fixed too.
+		if fixed, ok := g.fixHistory(g.adapter.Vendor(), plain); ok && rl == nil && !bare {
 			plain, replaced = fixed, true
 			r.Body = io.NopCloser(bytes.NewReader(plain))
 			r.ContentLength = int64(len(plain))
@@ -779,7 +790,11 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 			ex.allowOnce = g.guard.AllowOnce(session, runTurn)
 		}
 		var replayed int
-		if g.rewrite != nil && runTurn != "" && rl == nil && !ex.side {
+		// A call off the turn's line still goes to the rewriter, whose own
+		// rule for the main thread passes it on unchanged (replay isMain),
+		// so a main request is never sent without its history on this
+		// gateway's word alone.
+		if g.rewrite != nil && runTurn != "" && rl == nil && !bare {
 			rw := g.rewrite.Rewrite(session, runTurn, plain)
 			g.emit(ex, rw.Events)
 			if rw.Refuse != nil {
@@ -1285,8 +1300,8 @@ func (g *Gateway) emit(ex *exchange, evs []event.Event) {
 	}
 }
 
-// sideCall is the one rule for a side call, the same for every API format:
-// a model request that offers the model no tools. An agent's own line always
+// sideCall is the first rule for a side call, the same for every API format
+// (offLine is the other): a model request that offers the model no tools. An agent's own line always
 // offers tools (its harness's, and AgentBus's on every turn of claude, codex
 // and opencode), while what a harness asks beside it does not: Claude Code
 // 2.1.341's auto-mode check of a command (claude-sonnet-5, its own system
@@ -1298,6 +1313,82 @@ func (g *Gateway) emit(ex *exchange, evs []event.Event) {
 // harness's probe (Probe) are not side calls.
 func sideCall(e event.Event) bool {
 	return e.Kind == event.ModelRequested && !e.Probe && e.Error == "" && len(e.ToolsOffered) == 0
+}
+
+// maxLines bounds the turns whose line a gateway keeps. A turn's line goes
+// when its run ends (EndTurn), so only a turn whose end never reached the
+// gateway stays on. At the bound the quarter of the lines least recently
+// used, by the last call of their turn, is let go: a running turn calls the
+// model more recently than those whose end the gateway never heard. A turn whose line went has it set again
+// by its next call that offers tools.
+const maxLines = 4096
+
+// turnLine is a run turn's line (offLine) and when its turn last called.
+type turnLine struct {
+	sum [sha256.Size]byte
+	seq uint64
+}
+
+// EndTurn lets the run turn (session, turn)'s line go (offLine): its agent
+// has ended, so no call of its line comes after. Call it once the run has
+// ended, never while it may still call the model: a call after it would set
+// the line again.
+func (g *Gateway) EndTurn(session, turn string) {
+	g.openMu.Lock()
+	delete(g.lines, turnKey{session, turn})
+	g.openMu.Unlock()
+}
+
+// offLine is the other rule for a side call, the same for every API format:
+// a request of a run turn that offers tools, on another line than the
+// turn's. A turn's line is that of its first request that offers tools
+// (adapter Line: the system prompt, or the conversation's cache key where
+// the format has one, read as own replay names the main thread): the
+// agent's own line, since
+// the harness asks before anything it starts can. Any other program that
+// calls the model through the turn's gateway, such as a `claude -p` the
+// agent's shell runs, or a subagent, sends a system prompt of its own
+// (2026-12-17: turn t_d2db0c737fbc4c92's shell ran claude -p four times, and
+// their "OK" replies showed as the turn's). The line is read from the
+// harness's own bytes, before any rewrite. A probe, a request the adapter
+// could not read, and a call with no turn are never off the line.
+func (g *Gateway) offLine(session, turn string, evs []event.Event, body []byte) bool {
+	tools := false
+	for _, e := range evs {
+		if e.Kind == event.ModelRequested {
+			tools = !e.Probe && e.Error == "" && len(e.ToolsOffered) > 0
+		}
+	}
+	if !tools {
+		return false
+	}
+	line := sha256.Sum256(g.adapter.Line(body))
+	k := turnKey{session, turn}
+	g.openMu.Lock()
+	defer g.openMu.Unlock()
+	if first, ok := g.lines[k]; ok {
+		// Each call of the turn makes its line new again, so the bound lets
+		// go of the lines least recently used.
+		g.lineSeq++
+		g.lines[k] = turnLine{sum: first.sum, seq: g.lineSeq}
+		return first.sum != line
+	}
+	if len(g.lines) >= maxLines {
+		seqs := make([]uint64, 0, len(g.lines))
+		for _, l := range g.lines {
+			seqs = append(seqs, l.seq)
+		}
+		slices.Sort(seqs)
+		cut := seqs[len(seqs)/4]
+		for o, l := range g.lines {
+			if l.seq < cut {
+				delete(g.lines, o)
+			}
+		}
+	}
+	g.lineSeq++
+	g.lines[k] = turnLine{sum: line, seq: g.lineSeq}
+	return false
 }
 
 // admit says whether a schema.unexpected shape is new to the exchange and

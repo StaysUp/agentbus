@@ -25,7 +25,7 @@
 # from a folder of the turn's own that AgentBus adds to its workspace.
 #
 # Everything goes in one scratch folder: the data folder (its own
-# AGENTBUS_HOME, never yours), the project folder and the logs. The check
+# AGENTBUS_HOME and AGENTBUS_RUNNER_HOME, never yours), the project folder and the logs. The check
 # starts its own agentbus up on a free port, stops it at the end, and calls
 # only the public API. Twelve short turns at most.
 set -u
@@ -202,7 +202,7 @@ while :; do
   [ "$tries" -lt 200 ] || { echo "tools-check: no free port from $((port - tries)) to $((port - 1))" >&2; exit 1; }
 done
 base="http://127.0.0.1:$port"
-uppid=$(env -u ANTHROPIC_BASE_URL AGENTBUS_HOME="$home" \
+uppid=$(env -u ANTHROPIC_BASE_URL AGENTBUS_HOME="$home" AGENTBUS_RUNNER_HOME="$tmp/data/agentbus-runner" \
   sh -c '"$0" up -listen "$1" > "$2" 2>&1 & echo $!' "$ab" "127.0.0.1:$port" "$tmp/up.log")
 n=0
 while :; do

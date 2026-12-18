@@ -544,7 +544,7 @@ func TestAgentMayWhatOwnerMay(t *testing.T) {
 	}
 	// A Direct agent makes a Direct workspace of its machine: no wider than it
 	// is. The body passes the door; what follows is the route's.
-	may("abr_direct", "POST", "/api/v0/workspaces", `{"folder":"/f/new","sandbox":false}`)
+	may("abr_direct", "POST", "/api/v0/workspaces", `{"folder":"/f/new","mode":"direct"}`)
 
 	// Limit 1, where it works: a Copy agent reaches nothing past its copies.
 	// A Direct agent holds the person's grant (his call, 2026-12-10).
@@ -554,7 +554,7 @@ func TestAgentMayWhatOwnerMay(t *testing.T) {
 	refused("abr_copy", "POST", "/api/v0/events", `{"kind":"x.prog.note","session":"s_other"}`, turnSessionRefused)
 	refused("abr_copy", "GET", "/api/v0/events?session=s_e", "", turnSessionRefused)
 	refused("abr_copy", "POST", "/api/v0/sessions", `{"workspace":"ws_other"}`, turnWorkspaceRefused)
-	refused("abr_copy", "POST", "/api/v0/workspaces", `{"folder_ref":"fld_ws_a","sandbox":false}`, agentDirectRefused)
+	refused("abr_copy", "POST", "/api/v0/workspaces", `{"folder_ref":"fld_ws_a","mode":"direct"}`, agentDirectRefused)
 	refused("abr_copy", "POST", "/api/v0/workspaces", `{"folder":"/f/x"}`, agentPathRefused)
 	may("abr_direct", "POST", "/api/v0/workspaces/ws_f/close", "")
 	may("abr_direct", "GET", "/api/v0/sessions/s_f", "")

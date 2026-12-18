@@ -301,7 +301,7 @@ func TestAheadCountsAFinishingJob(t *testing.T) {
 	e.q.ReadAppliedWith(e.store.Applied)
 	ref, machine := e.folderRef(t, t.TempDir())
 	r, err := e.q.RegisterRunner(queue.DefaultTeam, "studio mac", nil, queue.HashToken(queue.NewID("tok_")),
-		&queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Connector: machine})
+		&queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Machine: machine})
 	if err != nil {
 		t.Fatal(err)
 	}

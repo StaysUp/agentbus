@@ -140,7 +140,7 @@ and every review checks against it. The rules below say how they apply to this c
   read and written through the store, never by a path. Control's store is `settings.DB`
   (`settings.db` in the data folder, since 808b51a): every change is one transaction with its
   `settings.changed` event. A runner's store is `settings.Remote`, read from its server.
-  `settings.Files` is read once, by the upgrade import of older data folders.
+  `settings.Files` keeps settings as files for tests only; no service reads it.
 - **A live run beats a fixture.** Vendors change their wire formats. Check a change against a real
   agent when it touches an adapter or the gateway.
 - **The principles apply as written** in `DESIGN_PRINCIPLES.md`: no custom rulings in core (#9),

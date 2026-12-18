@@ -63,12 +63,7 @@ func (r *Runner) caps(harnesses []harness.Report, walled *wall.Result) *queue.Ca
 	}
 	if f := r.cfg.Folders; f != nil {
 		// This machine, and the folders the runner holds on it.
-		// compat 0.6: drop connector. The caps go to control, whose decode is
-		// strict (jobs.decode DisallowUnknownFields), so a build before 0.6
-		// refuses an unknown field. Send the id under the old key alone; a 0.6
-		// control reads it through MachineID (machine or connector). The key
-		// retires here when 0.5 runners are no longer served.
-		c.Connector = f.Machine()
+		c.Machine = f.Machine()
 		// Each folder is looked at first: one no longer there is reported
 		// missing, and forgotten once missing long enough (folders.Tidy).
 		if err := f.Tidy(); err != nil {

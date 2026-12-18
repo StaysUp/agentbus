@@ -32,7 +32,6 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/run"
-	"github.com/staysup/agentbus/settings"
 )
 
 // findingsEnv runs each turn as a shell that writes its working folder to
@@ -139,17 +138,12 @@ func TestNewSessionReportsSandboxWhileTurnRuns(t *testing.T) {
 	release(dir, "hold")
 }
 
-// #8: a sandbox workspace isolates in a copy even when an older policy file
-// still says isolation = none: the workspace's sandbox is the one switch, and
-// the isolation key retired in 0.6.12. (Parked P2.5: isolation = none
-// contradicted sandbox: true.)
+// #8: a copy workspace isolates in a copy: the workspace's mode is the one
+// switch (the isolation key retired in 0.6.12, and a policy that still holds
+// it is refused). (Parked P2.5: isolation = none contradicted sandbox: true.)
 func TestSandboxTrueIgnoresIsolationNone(t *testing.T) {
 	t.Parallel()
-	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
-	if err := os.WriteFile(perm, []byte("isolation = \"none\"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	e, dir := findingsEnv(t, perm)
+	e, dir := findingsEnv(t, "")
 	folder := t.TempDir()
 	ref, machine := e.folderRef(t, folder)
 	ws := e.makeWorkspace(t, ref, machine, true)
@@ -157,7 +151,7 @@ func TestSandboxTrueIgnoresIsolationNone(t *testing.T) {
 	t1 := startTurn(t, e, `{"session":"`+sess+`","agent":"claude","prompt":"one"}`)
 	waitEnded(t, e, t1.Turn)
 	if pwd := pwdOf(t, dir, "one"); pwd == folder {
-		t.Errorf("the sandbox turn ran in the folder %s despite isolation = none", folder)
+		t.Errorf("the copy turn ran in the folder %s", folder)
 	}
 	if _, out := do(t, e.req(t, "GET", "/api/v0/sessions/"+sess, nil)); !strings.Contains(out, `"sandbox":true`) {
 		t.Errorf("GET /sessions/%s: %s, want sandbox: true", sess, out)

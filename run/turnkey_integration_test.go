@@ -70,7 +70,7 @@ func toolsEnginePolicy(t *testing.T, d string, walls *[]Wall, policy string) (*E
 			mu.Unlock()
 			return argv, "stand-in", os.Mkdir(w.Dir, 0o700)
 		},
-		WallFolders: func() ([]string, string) { return []string{copies}, data },
+		WallFolders: func() ([]string, []string) { return []string{copies}, []string{data} },
 		WallFiles:   filepath.Join(data, "walls"),
 		// The personal runner: agy runs in a home of the session's in a wall.
 		Personal: true, Homes: filepath.Join(copies, ".homes")})

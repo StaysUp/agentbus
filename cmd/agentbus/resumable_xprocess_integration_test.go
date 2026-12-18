@@ -52,7 +52,7 @@ func TestXProcSessionStartedWithALineTakesTheNextTurn(t *testing.T) {
 			f = c
 		}
 	}
-	code, raw = x.post("/api/v0/workspaces", map[string]any{"machine": f.Machine, "folder_ref": f.Ref, "sandbox": true})
+	code, raw = x.post("/api/v0/workspaces", map[string]any{"machine": f.Machine, "folder_ref": f.Ref, "mode": "copy"})
 	var w struct {
 		Workspace string `json:"workspace"`
 	}

@@ -75,11 +75,13 @@ func userns(args []string, getenv func(string) string, stderr io.Writer) (code i
 	logf := log.New(stderr, "agentbus: ", log.LstdFlags).Printf
 	if getenv(usernsEnv) == usernsChild {
 		os.Unsetenv(usernsEnv)
-		home, err := dataFolder(getenv)
+		// up's built-in runner and a runner alone both keep their copies
+		// in the runner's own folder (runnerFolder).
+		root, err := runnerFolder(getenv)
 		if err != nil {
-			home = ""
+			root = ""
 		}
-		return usernsInside(home, logf)
+		return usernsInside(root, logf)
 	}
 	if os.Geteuid() == 0 {
 		return 0, false
@@ -187,7 +189,7 @@ func exitCode(cmd *exec.Cmd) int {
 // usernsInside readies the namespace in the child and tells the parent on
 // fd 3: "ok", or why not, after which the child ends and the parent runs
 // the service outside.
-func usernsInside(home string, logf func(string, ...any)) (int, bool) {
+func usernsInside(root string, logf func(string, ...any)) (int, bool) {
 	report := os.NewFile(3, "userns-report")
 	refuse := func(why string) (int, bool) {
 		fmt.Fprintln(report, why)
@@ -208,10 +210,10 @@ func usernsInside(home string, logf func(string, ...any)) (int, bool) {
 	if err := clearAmbient(); err != nil {
 		return refuse("the capabilities could not be cleared before agents start: " + err.Error())
 	}
-	if home == "" {
-		return refuse("the data folder could not be found")
+	if root == "" {
+		return refuse("the runner's folder could not be found")
 	}
-	workdir, _ := copyDirs(home)
+	workdir := copiesIn(workOf(root))
 	if err := os.MkdirAll(workdir, 0o700); err != nil {
 		return refuse("the workdir could not be made")
 	}

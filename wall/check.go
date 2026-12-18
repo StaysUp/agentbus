@@ -20,8 +20,9 @@ type Protected struct {
 	// nothing in them is writable or readable but the turn's own folders,
 	// down the tree.
 	Ours []string
-	// Data is AgentBus's data folder: neither writable nor readable, whole.
-	Data string
+	// Data are AgentBus's folders no turn reaches (Spec.Data): neither
+	// writable nor readable, each whole.
+	Data []string
 	// Turn are the turn's copy, first, and the folders it keeps; Read the
 	// folders in Ours it reads but never writes (Spec.Read).
 	Turn, Read []string
@@ -47,8 +48,8 @@ type Protected struct {
 //   - srt's own writes (srtOwnWrites: /tmp/claude, ~/.npm/_logs,
 //     ~/.claude/debug) are refused.
 //   - Whole: no path in one is writable, and no allowed write is in one.
-//   - Data: neither writable nor readable, whole, and no allowed write is
-//     in it (found in review 2026-11-30).
+//   - Data: each neither writable nor readable, whole, and no allowed
+//     write is in one (found in review 2026-11-30).
 //   - Ours: an allowed write in one is the turn's own, spelled there,
 //     reached through folders, not links: a link would make a protected
 //     folder look like the turn's own. Nothing in it is readable but the
@@ -64,10 +65,7 @@ func Check(settings []byte, p Protected) error {
 	if err != nil {
 		return err
 	}
-	outside := append([]string{}, p.Ours...)
-	if p.Data != "" {
-		outside = append(outside, p.Data)
-	}
+	outside := append(append([]string{}, p.Ours...), p.Data...)
 	if len(p.Turn) > 0 {
 		outside = append(outside, p.Turn[0])
 	}
@@ -139,8 +137,8 @@ func Check(settings []byte, p Protected) error {
 			return ErrUnprotected
 		}
 	}
-	if p.Data != "" {
-		rd := resolved(p.Data)
+	for _, d := range p.Data {
+		rd := resolved(d)
 		if err := plain(rd); err != nil {
 			return err
 		}

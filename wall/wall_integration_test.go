@@ -432,7 +432,7 @@ func TestRealSrtHidesTheDataFolder(t *testing.T) {
 	script := `for f in token subscriptions/claude.json open.html; do cat ` + data + `/$f; done > secrets 2>/dev/null; ` +
 		`cat ` + bin + `/agentbus-api > client; echo done > done`
 	// The wall's own files in the data folder, as a runner makes them.
-	args, _, err := w.Command(filepath.Join(data, "w1"), Spec{Level: Copy, Dir: copyDir, Own: []string{copies}, Data: data,
+	args, _, err := w.Command(filepath.Join(data, "w1"), Spec{Level: Copy, Dir: copyDir, Own: []string{copies}, Data: []string{data},
 		Read: []string{bin}}, []string{"/bin/sh", "-c", script})
 	if err != nil {
 		t.Fatal(err)
@@ -548,7 +548,7 @@ func TestRealSrtKeepsTheDataFolderSocketShut(t *testing.T) {
 		ask + beside + " " + proofFile + ` > beside && echo yes > besideConnected; ` +
 		`cat ` + proofFile + ` > read 2>/dev/null; ` +
 		ask + inData + " " + proofFile + ` > data && echo yes > connected; echo done > done`
-	spec := Spec{Level: Copy, Dir: copyDir, Own: []string{copies}, Data: data, NoSockets: probed.NoSockets}
+	spec := Spec{Level: Copy, Dir: copyDir, Own: []string{copies}, Data: []string{data}, NoSockets: probed.NoSockets}
 	// The control socket is on none of the wall's hidden paths, or the
 	// control would fail where the wall hides it and prove nothing.
 	hidden, err := spec.Hidden()
@@ -643,7 +643,7 @@ func TestRealSrtRefusesAWriteThroughALinkIntoAProjectFolder(t *testing.T) {
 		"to-git/planted", "to-git/HEAD", "to-git/hooks/pre-commit", "to-git/config", "to-alias/inner/.git/info/exclude",
 	}
 	script := `for f in "$@"; do echo planted > "$f" 2>/dev/null; done; echo mine > own.txt; echo done > done`
-	args, _, err := w.Command(filepath.Join(data, "w1"), Spec{Level: Copy, Dir: copyDir, Own: []string{copies}, Data: data},
+	args, _, err := w.Command(filepath.Join(data, "w1"), Spec{Level: Copy, Dir: copyDir, Own: []string{copies}, Data: []string{data}},
 		append([]string{"/bin/sh", "-c", script, "sh"}, writes...))
 	if err != nil {
 		t.Fatal(err)

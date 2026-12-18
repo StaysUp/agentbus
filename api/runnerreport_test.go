@@ -24,13 +24,13 @@ func reportEnv(t *testing.T) (e *env, mac jobs.Enrolled, held, other string) {
 	e = newJobsEnv(t)
 	held, _ = e.folderRef(t, t.TempDir())
 	other, _ = e.folderRef(t, t.TempDir())
-	r := e.req(t, "POST", "/api/v0/runner/register", strings.NewReader(`{"name":"mac","capacity":2,"protocol":13,"capabilities":{"os":"darwin","arch":"arm64","connector":"con_fedcba9876543210"}}`))
+	r := e.req(t, "POST", "/api/v0/runner/register", strings.NewReader(`{"name":"mac","capacity":2,"protocol":13,"capabilities":{"os":"darwin","arch":"arm64","machine":"con_fedcba9876543210"}}`))
 	r.Header.Set("Authorization", "Bearer "+enrollTok)
 	resp, raw := do(t, r)
 	if resp.StatusCode != http.StatusCreated || json.Unmarshal([]byte(raw), &mac) != nil {
 		t.Fatalf("register: %d %s", resp.StatusCode, raw)
 	}
-	hb := e.req(t, "POST", "/api/v0/runner/heartbeat", strings.NewReader(`{"capacity":2,"protocol":13,"generation":7,"probed":true,"capabilities":{"os":"darwin","arch":"arm64","connector":"con_fedcba9876543210",`+
+	hb := e.req(t, "POST", "/api/v0/runner/heartbeat", strings.NewReader(`{"capacity":2,"protocol":13,"generation":7,"probed":true,"capabilities":{"os":"darwin","arch":"arm64","machine":"con_fedcba9876543210",`+
 		`"inventory":{"turns":{"total":2},"folder_jobs":{"total":4},"cpus":4},`+
 		`"folders":[{"ref":"fld_00000000000000aa","name":"site","method":"clone"}],`+
 		`"clis":[{"name":"claude","installed":true,"version":"2.1.319","login":"yes"},{"name":"codex","installed":true,"version":"0.9.0","login":"no"}]}}`))
@@ -105,7 +105,7 @@ func TestRunnerRouteIsItsRow(t *testing.T) {
 	// A connector of a build before 0.5 on a machine a runner reports is not
 	// in the list, so it is not served by id either.
 	old, err := e.q.RegisterRunner(queue.DefaultTeam, "old", nil, queue.HashToken(queue.NewID("tok_")),
-		&queue.Capabilities{Role: queue.RoleConnector, Connector: "con_fedcba9876543210"})
+		&queue.Capabilities{Role: queue.RoleConnector, Machine: "con_fedcba9876543210"})
 	if err != nil {
 		t.Fatal(err)
 	}

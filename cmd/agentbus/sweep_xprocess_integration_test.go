@@ -130,7 +130,7 @@ type sweepRunner struct {
 
 func (x *xproc) startSweepRunner(t *testing.T, home, folder string) *sweepRunner {
 	t.Helper()
-	env := append(ownEnv(t).Environ(), "AGENTBUS_HOME="+home,
+	env := append(ownEnv(t).Environ(), runnerFolderEnv(home),
 		"PATH="+fakeAgentDir(t)+string(os.PathListSeparator)+ownEnv(t).Getenv("PATH"),
 		"ABTEST_FAKE_AGENT=1", "ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CODEX_HOME="+t.TempDir())
 	env = append(env, x.agentEnv...)
@@ -198,7 +198,7 @@ func TestXProcProcessSweep(t *testing.T) {
 	// one turn there to its end. It answers the workspace and the turn.
 	workspace := func(sandbox bool) (ws, turn string) {
 		t.Helper()
-		code, raw := x.post("/api/v0/workspaces", map[string]any{"machine": f.Machine, "folder_ref": f.Ref, "sandbox": sandbox})
+		code, raw := x.post("/api/v0/workspaces", map[string]any{"machine": f.Machine, "folder_ref": f.Ref, "mode": modeWord(sandbox)})
 		var w struct {
 			Workspace string `json:"workspace"`
 		}
@@ -255,7 +255,7 @@ func TestXProcProcessSweep(t *testing.T) {
 	rn = x.startSweepRunner(t, home, folder)
 	waitFor(t, "the restarted runner to stop the ended turn's process", func() bool { return !alive(left) })
 	logged := func(line string) bool {
-		b, _ := os.ReadFile(filepath.Join(home, "logs", "service.log"))
+		b, _ := os.ReadFile(filepath.Join(stateOf(home), "logs", "service.log"))
 		return strings.Contains(string(b), line)
 	}
 	// The log line follows the stop: Stop returns once the process is gone.
