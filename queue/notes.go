@@ -30,9 +30,9 @@ package queue
 //     the note delivered (deliverNotes): cancelled, reason delivered, its
 //     result naming the turn that was given it;
 //   - a note of a message whose key was revoked is never offered or claimed
-//     (revokedNote). Its job ends cancelled, reason revoked. Only a note the
-//     turn already holds a claim on is left to that turn, which may have
-//     given it already.
+//     (revokedNote). Its job ends cancelled, reason revoked. A note a turn
+//     already holds a claim on is not offered to it or claimed again either
+//     (revokedClaim); its claim stays until the turn's end settles it.
 //
 // Whichever write comes first wins. They cannot both happen: the job waits in
 // its workspace's lane behind the running turn that holds the note, and that
@@ -239,6 +239,8 @@ const sameAgentSQL = `COALESCE(json_extract(nj.spec, '$.agent_id'), '') = ? AND 
 // the claim was made while no barrier stood before the message, and a call
 // the vendor refused may carry the note again. Refusing the turn its own
 // claim would have its runner drop a note control still counts as claimed.
+// Only a note sent with a key revoked since is refused so (revokedClaim), and
+// a turn that then ends with no finish counts it delivered.
 // Its three arguments are the running job's agent, harness and turn.
 func givenSQL(now int64) string {
 	return sameAgentSQL + ` AND (n.claimed = ? OR ` + barriersBefore("nj", now) + ` = 0)`
@@ -386,6 +388,31 @@ func revokedNote(tx *sql.Tx, team string, id int64, now time.Time) (bool, error)
 	return revokedJob(tx, team, job, now)
 }
 
+// revokedClaim says whether turn holds a claim on note id of team, a
+// message's note not yet delivered, whose key was revoked since
+// (revokedTree). The turn is then not offered it and does not claim it
+// again, so no call it makes from then on carries it. The runner asks for a
+// note it holds again only while no call that carried it was accepted: a
+// refused call gives it back (runner, returnNotes). The claim stays, for a
+// call already under way with it, and the turn's end settles it
+// (settleClaims): a finish names it delivered when an accepted call carried
+// it, and releases it otherwise, and the message then ends cancelled,
+// reason revoked (revokedNote). A turn that ends with no finish counts it
+// delivered, as it does every claim it held: control cannot tell then
+// whether a call carried it.
+func revokedClaim(tx *sql.Tx, team, turn string, id int64) (bool, error) {
+	var job string
+	err := tx.QueryRow(`SELECT n.job FROM notes n JOIN jobs nj ON nj.id = n.job AND nj.team = n.team
+		WHERE n.id = ? AND n.team = ? AND n.claimed = ? AND n.delivered IS NULL`, id, team, turn).Scan(&job)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("queue: read note: %w", err)
+	}
+	return revokedTree(tx, team, job)
+}
+
 // pendingNotes are the waiting notes (pendingNote) of a turn job's session,
 // oldest first, that the job's turn may be given now: AgentBus's own, and
 // the messages for its own agent that no barrier stands before (givenSQL).
@@ -476,7 +503,8 @@ func deliverNotes(tx *sql.Tx, team, session, turn string, ids []int64, now int64
 // false leaves out messages' notes: a runner of a protocol before 13 neither
 // claims them nor names their sender (Codex review t_fce357b6dda49306, P2).
 // A message's note whose key was revoked is not offered: its job ends
-// cancelled, reason revoked (revokedNote). A note its turn holds a claim on is.
+// cancelled, reason revoked (revokedNote). Nor is one the turn holds a claim
+// on, whose job waits for the turn's end (revokedClaim).
 func (q *Queue) AttemptNotes(runnerID, attemptID string, number int, messages bool) ([]Note, error) {
 	var out []Note
 	err := q.tx(func(tx *sql.Tx) error {
@@ -499,6 +527,11 @@ func (q *Queue) AttemptNotes(runnerID, attemptID string, number int, messages bo
 			}
 			if revoked, err := revokedNote(tx, j.Team, n.ID, now); err != nil {
 				return err
+			} else if revoked {
+				continue
+			}
+			if revoked, err := revokedClaim(tx, j.Team, j.Turn, n.ID); err != nil {
+				return err
 			} else if !revoked {
 				out = append(out, n)
 			}
@@ -515,14 +548,14 @@ var ErrClaimed = errors.New("queue: the message's note is being given to the wor
 
 // ClaimNotes claims, for the current attempt's turn, the notes named that
 // carry a message, before any call carries them, and says which it holds: a
-// note its turn may be given (pendingNotes), or one it claimed before. A
-// note of AgentBus's own needs no claim. The runner gives only the notes
-// claimed, and drops the rest: their message was cancelled, runs as a turn
-// of its own, or waits behind a barrier of its workspace (a put-away that
-// came due ends kept at the next take, and the note is offered again). A
-// note whose key was revoked is not claimed: its job ends cancelled, reason
-// revoked (revokedNote). A note this turn claimed before is claimed again,
-// whatever became of the key.
+// note its turn may be given (pendingNotes), or one it claimed before whose
+// key is live. A note of AgentBus's own needs no claim. The runner gives
+// only the notes claimed, and drops the rest: their message was cancelled,
+// runs as a turn of its own, or waits behind a barrier of its workspace (a
+// put-away that came due ends kept at the next take, and the note is offered
+// again), or was sent with a key revoked since. A note whose key was revoked
+// is not claimed: its job ends cancelled, reason revoked (revokedNote), or,
+// when this turn claimed it before, waits for the turn's end (revokedClaim).
 func (q *Queue) ClaimNotes(runnerID, attemptID string, number int, ids []int64) ([]int64, error) {
 	var out []int64
 	err := q.tx(func(tx *sql.Tx) error {
@@ -536,6 +569,11 @@ func (q *Queue) ClaimNotes(runnerID, attemptID string, number int, ids []int64) 
 		}
 		for _, id := range ids {
 			if revoked, err := revokedNote(tx, j.Team, id, now); err != nil {
+				return err
+			} else if revoked {
+				continue
+			}
+			if revoked, err := revokedClaim(tx, j.Team, j.Turn, id); err != nil {
 				return err
 			} else if revoked {
 				continue

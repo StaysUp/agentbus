@@ -866,28 +866,74 @@ func TestSteerRevokedKeyNoteNotOffered(t *testing.T) {
 	}
 }
 
-// The turn that held the claim when the key was revoked may claim the note
-// again before it ends, as the Held rule says: control still counts it as
-// claimed, and its job stays queued.
-func TestSteerRevokedKeyHolderKeepsClaim(t *testing.T) {
+// The turn that held the claim when the key was revoked does not claim the
+// note again, and is not offered it: the runner asks again only while no call
+// that carried it was accepted, so the model has not read it (revokedClaim).
+// The claim stays until the turn ends, and its job stays queued. The turn's
+// finish names no call that carried it, so the claim is released, and the
+// session's next turn ends the message cancelled, revoked.
+func TestSteerRevokedKeyHolderClaimRefused(t *testing.T) {
 	q, _ := open(t)
-	_, at, r, held, claimed := heldRevoked(t, q)
-	if got := claim(t, q, r, at, claimed...); len(got) != 1 || got[0] != claimed[0] {
-		t.Fatalf("re-claim = %v, want %v", got, claimed)
+	a, at, r, held, claimed := heldRevoked(t, q)
+	if got := claim(t, q, r, at, claimed...); len(got) != 0 {
+		t.Fatalf("re-claim = %v, want none: the key is revoked", got)
 	}
 	notes, err := q.AttemptNotes(r.ID, at.ID, at.Number, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := false
 	for _, n := range notes {
-		found = found || n.Message == held.Links.Message
-	}
-	if !found {
-		t.Fatal("the holder's own claimed note was no longer offered to it")
+		if n.Message == held.Links.Message {
+			t.Fatalf("the revoked key's note was offered to its holder again: %q", n.Text)
+		}
 	}
 	if hj := get(t, q, held.ID); hj.State != Queued {
 		t.Fatalf("held message's job = %s, want queued", hj.State)
+	}
+	if _, err := q.End(r.ID, at.ID, at.Number, firstEnd(a, Finish{Status: Finished})); err != nil {
+		t.Fatal(err)
+	}
+	// The next turn is the person's long message; its note check ends the
+	// released message.
+	_, a2 := take(t, q, r)
+	if _, _, err := q.Start(r.ID, a2.ID, a2.Number, lease); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.AttemptNotes(r.ID, a2.ID, a2.Number, true); err != nil {
+		t.Fatal(err)
+	}
+	hj := get(t, q, held.ID)
+	if hj.State != Cancelled || hj.Reason != ReasonRevoked {
+		t.Fatalf("held message's job = %s %q, want cancelled revoked", hj.State, hj.Reason)
+	}
+	if state, _ := MessageState(hj); state != MessageWithdrawn {
+		t.Fatalf("the message reads %s, want withdrawn", state)
+	}
+}
+
+// A runner lost after its turn's claim was refused: the lease ends the turn
+// with no finish, which cannot say whether a call carried the note, so the
+// message counts as delivered to that turn, as every claim of a lost turn
+// does (TestSteerLostRunnerKeepsTheClaim). Its job ends: it never runs.
+func TestSteerRevokedKeyHolderLost(t *testing.T) {
+	q, c := open(t)
+	a, at, r, held, claimed := heldRevoked(t, q)
+	if got := claim(t, q, r, at, claimed...); len(got) != 0 {
+		t.Fatalf("re-claim = %v, want none: the key is revoked", got)
+	}
+	c.add(lease + time.Second)
+	if _, err := q.Sweep(); err != nil {
+		t.Fatal(err)
+	}
+	if got := get(t, q, a.ID); got.Reason != ReasonRunnerLost {
+		t.Fatalf("the turn: %s %s", got.State, got.Reason)
+	}
+	hj := get(t, q, held.ID)
+	if state, to := MessageState(hj); state != MessageDelivered || to != a.Turn {
+		t.Fatalf("the message reads %s to %q, want delivered to the lost turn", state, to)
+	}
+	if hj.State != Cancelled || hj.Ended == nil {
+		t.Fatalf("held message's job = %s, want ended: it never runs", hj.State)
 	}
 }
 

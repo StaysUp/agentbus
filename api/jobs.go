@@ -150,8 +150,8 @@ var runnerRoutes = []route{
 		idDoc:   "The attempt id, from take. Another shape gets 404.",
 		tag:     "Attempts",
 		summary: "Claim notes",
-		doc: "Claim, for the attempt's turn, the notes that carry a message (a note with message), before a model call carries them. The reply names the notes the turn holds: give only those, and drop the rest (their message was cancelled, or runs as a turn of its own). " +
-			"The finish settles each claim: delivered when it names the note in notes (a call that carried it got a 2xx), else released, and the message runs next. A turn that ends with no finish counts its claims as delivered.",
+		doc: "Claim, for the attempt's turn, the notes that carry a message (a note with message), before a model call carries them. The reply names the notes the turn holds: give only those, and drop the rest (their message was cancelled, runs as a turn of its own, or was sent with a key revoked since: one the turn claimed before is then left out too). " +
+			"The finish settles each claim: delivered when it names the note in notes (a call that carried it got a 2xx), else released, and the message runs next, or, sent with a key revoked since, ends cancelled with reason revoked. A turn that ends with no finish counts its claims as delivered.",
 		body:    jobs.NoteClaim{},
 		replies: []reply{ok(200, jobs.NoteClaim{}, "The notes the turn holds."), badRequest, noAttempt, staleReply, storeFailed},
 		self:    true, serve: jobsRoute},

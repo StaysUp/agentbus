@@ -2520,8 +2520,26 @@ func takeArgs(runnerID, team string, now time.Time) []any {
 }
 
 // revokedJob ends queued job id as cancelled, reason revoked, when its maker
-// chain reaches a revoked key (live.go), and says so.
+// chain reaches a revoked key (revokedTree), and says so.
 func revokedJob(tx *sql.Tx, team, id string, now time.Time) (bool, error) {
+	if revoked, err := revokedTree(tx, team, id); err != nil || !revoked {
+		return false, err
+	}
+	if _, err := tx.Exec(`UPDATE jobs SET state = ?, cancel = 1, reason = ?, updated = ?, ended = ? WHERE id = ?`,
+		Cancelled, ReasonRevoked, nanos(now), nanos(now), id); err != nil {
+		return false, fmt.Errorf("queue: write job: %w", err)
+	}
+	// It ended with no finish: an apply, discard, update or close has its
+	// outcome marked due (lost.go). markOutcomeDue passes over other kinds.
+	if err := markOutcomeDue(tx, id); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// revokedTree says whether job id's maker chain reaches a revoked key
+// (live.go).
+func revokedTree(tx *sql.Tx, team, id string) (bool, error) {
 	var raw sql.NullString
 	if err := tx.QueryRow(`SELECT links FROM jobs WHERE id = ?`, id).Scan(&raw); err != nil {
 		return false, fmt.Errorf("queue: read job: %w", err)
@@ -2534,21 +2552,11 @@ func revokedJob(tx *sql.Tx, team, id string, now time.Time) (bool, error) {
 	}
 	switch err := live(tx, team, linkParents(l)); {
 	case errors.Is(err, ErrTreeRevoked):
+		return true, nil
 	case err != nil:
 		return false, err
-	default:
-		return false, nil
 	}
-	if _, err := tx.Exec(`UPDATE jobs SET state = ?, cancel = 1, reason = ?, updated = ?, ended = ? WHERE id = ?`,
-		Cancelled, ReasonRevoked, nanos(now), nanos(now), id); err != nil {
-		return false, fmt.Errorf("queue: write job: %w", err)
-	}
-	// It ended with no finish: an apply, discard, update or close has its
-	// outcome marked due (lost.go). markOutcomeDue passes over other kinds.
-	if err := markOutcomeDue(tx, id); err != nil {
-		return false, err
-	}
-	return true, nil
+	return false, nil
 }
 
 // current loads the attempt and its job for a runner's call, and checks the
