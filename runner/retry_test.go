@@ -71,3 +71,4 @@ func TestRefusalLine(t *testing.T) {
 	if !utf8.ValidString(got) {
 		t.Fatalf("cut reason is not valid UTF-8: %q", got)
 	}
+}
