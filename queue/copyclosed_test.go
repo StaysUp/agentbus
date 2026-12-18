@@ -12,7 +12,7 @@ import (
 // turn's changes then describe. A put-away that kept the copy changed nothing.
 func TestWorkspaceSaysWhenItsCopyWasClosed(t *testing.T) {
 	q, _ := open(t)
-	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	ws := ids.WorkspaceID(first.Session)

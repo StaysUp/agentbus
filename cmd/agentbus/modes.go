@@ -73,11 +73,12 @@ func (c config) modeName() string {
 
 const usage = `usage: agentbus up     [-listen 127.0.0.1:8787] [-origin http://localhost:5173] [-replay=false] [-open]
        agentbus server [-listen 127.0.0.1:8787] [-origin http://localhost:5173] [-replay=false]
-       agentbus runner -server URL [-name NAME] [-folder DIR]... [-labels a,b] [-listen 127.0.0.1:0] [-replay=false]
+       agentbus runner -server URL [-name NAME] [-folder DIR]... [-hide DIR]... [-labels a,b] [-listen 127.0.0.1:0] [-replay=false]
        agentbus open   [-listen 127.0.0.1:8787] [-print]   (a new one-time sign-in link for the running up or server; opens it here)
        agentbus join URL [runner's flags]    (on a machine, once: it joins the control at URL; approve it on the Runners page. agentbus login does the same)
        agentbus record compact|swap [-runner]   (with the service stopped: write a smaller copy of the record, check it, then swap it in)
-       agentbus version`
+       agentbus version
+Control keeps its data in AGENTBUS_HOME (default ~/.local/share/agentbus); a runner, up's too, keeps everything in AGENTBUS_RUNNER_HOME (default ~/.local/share/agentbus-runner).`
 
 // maxRunsRetired is what agentbus up says of -max-runs since 0.6.7.
 const maxRunsRetired = "-max-runs was retired in 0.6.7 and is ignored: turns you send start at once, and turns agents start are limited by each machine's turns at once, set on its row on control (PUT /api/v0/runners/{id}/turns-at-once; by default half its CPUs, 2 to 8; a change holds with no restart)"
@@ -141,8 +142,9 @@ func parse(args []string, home string, stderr io.Writer) (config, bool) {
 		fl.IntVar(capacity, "capacity", 0, "retired in 0.6.11 and ignored: a machine's turns at once is set on its row on control")
 	}
 	var server, runnerName, gatewayMode, labels *string
-	var folderList folderFlags
+	var folderList, hideList folderFlags
 	if c.mode == modeRunner {
+		fl.Var(&hideList, "hide", "a folder on this machine no walled turn may read or write, whole, by its absolute path, such as control's data folder when agentbus server runs on this machine too; repeat it for each one. The runner's own state folder is always hidden; agentbus up hides its data folder from its runner on its own")
 		fl.Var(&folderList, "folder", "a folder on this machine that sessions may run in, by its absolute path; repeat it for each one. The server knows it only by its reference (GET /api/v0/folders). A folder a person types for this machine is added when its session starts, so none is required")
 		labels = fl.String("labels", "", "words a job can ask for in spec.labels, comma-separated, such as gpu,docker; default agentbus")
 		server = fl.String("server", "", "the server's URL, such as http://192.168.1.10:8787 (required)")
@@ -203,6 +205,13 @@ func parse(args []string, home string, stderr io.Writer) (config, bool) {
 			}
 		}
 		c.folders = folderList
+		for _, h := range hideList {
+			if !filepath.IsAbs(h) || len(h) > 4096 {
+				fmt.Fprintf(stderr, "%s: -hide must be an absolute path\n", name)
+				return c, false
+			}
+			c.hide = append(c.hide, filepath.Clean(h))
+		}
 		if *labels != "" {
 			for _, l := range strings.Split(*labels, ",") {
 				if !queue.LabelOK(l) {
@@ -234,9 +243,8 @@ func (f *folderFlags) Set(v string) error { *f = append(*f, v); return nil }
 
 // connectorRetired is what agentbus connector says since 0.5: what to run
 // instead, with the flags it was given. agentbus runner takes each of them.
-// Nothing is changed or removed: a runner started on the same data folder
-// keeps this machine's id and its folders' references, so the sessions and
-// applies that name them reach it.
+// Nothing is changed or removed. Since 0.7.1 a runner keeps everything in a
+// folder of its own (runnerFolder), so it starts as a new machine.
 func connectorRetired(args []string) string {
 	line := "agentbus runner"
 	for _, a := range args {
@@ -246,8 +254,8 @@ func connectorRetired(args []string) string {
 		line += " " + a
 	}
 	return "agentbus connector was retired in 0.5: one program, agentbus runner, runs on each machine, holds its folders, runs their sessions and applies their changes.\n" +
-		"Run instead, with the same data folder (it keeps this machine's id and its folders' references):\n\n    " + line + "\n\n" +
-		"If this data folder is also control's (agentbus server's), give the runner one of its own: set AGENTBUS_HOME to a new folder and copy folders.json into it first. " +
+		"Run instead:\n\n    " + line + "\n\n" +
+		"The runner keeps everything in a folder of its own, ~/.local/share/agentbus-runner or AGENTBUS_RUNNER_HOME, and starts there as a new machine. " +
 		"The runner also runs the agents of every session in this machine's folders, so the agents' programs must be installed here. " +
 		"Nothing was changed. See Upgrading to 0.5 in README.md."
 }

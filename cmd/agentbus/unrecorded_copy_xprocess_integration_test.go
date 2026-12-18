@@ -105,7 +105,7 @@ func newUnrecordedCopy(t *testing.T, putAway bool) *unrecordedCopy {
 	if putAway {
 		minutes = 1
 	}
-	unrecordedWrite(t, s.x.serverHome, "permissions.toml", fmt.Sprintf("[workspaces]\nput_away_after_minutes = %d\n", minutes))
+	seedPolicy(t, s.x.serverHome, fmt.Sprintf("[workspaces]\nput_away_after_minutes = %d\n", minutes))
 	steps := map[string][]map[string]any{
 		"t1":          {{"write": "a.txt=ours\n"}},
 		"t2":          {{"write": "b.txt=t2 work\n"}, {"sh": "chmod 0 data", "out": s.shellOut}},
@@ -201,12 +201,12 @@ func (s *unrecordedCopy) startServer(skewMS int) {
 }
 
 func (s *unrecordedCopy) startRunner() {
-	logPath := filepath.Join(s.runnerHome, "logs", "service.log")
+	logPath := filepath.Join(stateOf(s.runnerHome), "logs", "service.log")
 	before, err := os.ReadFile(logPath)
 	if err != nil && !os.IsNotExist(err) {
 		s.t.Fatal(err)
 	}
-	env := append(os.Environ(), "AGENTBUS_HOME="+s.runnerHome,
+	env := append(os.Environ(), runnerFolderEnv(s.runnerHome),
 		"PATH="+s.fake+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"ABTEST_FAKE_AGENT=1", "ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CODEX_HOME="+s.t.TempDir(),
 		// Full Copy has the unreadable-directory failure and supports resetting

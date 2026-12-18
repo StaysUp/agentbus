@@ -67,7 +67,7 @@ func walledTurnNote(t *testing.T, h string, copy bool) {
 			defer mu.Unlock()
 			return report, true
 		},
-		WallFolders: func() ([]string, string) { return []string{realTemp(t)}, data }, WallFiles: filepath.Join(data, "walls")})
+		WallFolders: func() ([]string, []string) { return []string{realTemp(t)}, []string{data} }, WallFiles: filepath.Join(data, "walls")})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -24,7 +24,8 @@
 #                         AGENTBUS_RELEASE_URL=file:///tmp/dist AGENTBUS_VERSION=0.6.10-local
 #
 # Everything goes in one scratch folder: the install (install.sh), the data
-# folder (its own AGENTBUS_HOME, never yours), the project folder and the
+# folder and the runner's folder (its own AGENTBUS_HOME and
+# AGENTBUS_RUNNER_HOME, never yours), the project folder and the
 # logs. Homebrew installs where Homebrew does, and the install stays. The check
 # stops what it started and checks that nothing of it still runs. It needs sh,
 # curl and tar; --real also needs claude on PATH, and --remote-runner limactl.
@@ -122,6 +123,7 @@ done
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/agentbus-launch.XXXXXX") || { say "FAIL install: no scratch folder"; exit 1; }
 tmp=$(cd "$tmp" && pwd -P)
 home=$tmp/data/agentbus
+runner=$tmp/data/agentbus-runner
 proj=$tmp/project
 fake=$tmp/fake
 mkdir -p "$proj" "$fake" "$tmp/data"
@@ -375,7 +377,7 @@ step_up() {
   # Host on loopback. It still listens on loopback only.
   set -- -listen "127.0.0.1:$port"
   [ -z "$rvm" ] || set -- "$@" -host host.lima.internal
-  uppid=$(env -u ANTHROPIC_BASE_URL PATH="$path" AGENTBUS_HOME="$home" \
+  uppid=$(env -u ANTHROPIC_BASE_URL PATH="$path" AGENTBUS_HOME="$home" AGENTBUS_RUNNER_HOME="$runner" \
     sh -c 'ab=$1 log=$2; shift 2; "$ab" up "$@" > "$log" 2>&1 & echo $!' sh "$ab" "$tmp/up.log" "$@")
   n=0
   while [ "$n" -lt 60 ]; do
@@ -622,7 +624,7 @@ step_vm_install() {
 
 step_vm_join() {
   # join waits for approval, so it runs on in the VM after limactl returns.
-  in_vm sh -c 'cd "$1" && (AGENTBUS_HOME="$1/data" nohup "$1/bin/agentbus" join "$2" -name "$3" -folder "$1/folder" > "$1/join.log" 2>&1 < /dev/null & echo $! > "$1/join.pid")' \
+  in_vm sh -c 'cd "$1" && (AGENTBUS_RUNNER_HOME="$1/data" nohup "$1/bin/agentbus" join "$2" -name "$3" -folder "$1/folder" > "$1/join.log" 2>&1 < /dev/null & echo $! > "$1/join.pid")' \
     sh "$vmdir" "http://host.lima.internal:$port" "$vmname" 2>>"$tmp/vm.log" || { why="could not start agentbus join in $rvm"; return 1; }
   # The code join shows; read into a variable only, never printed.
   jcode=
@@ -657,10 +659,10 @@ step_vm_runner() {
     n=$((n + 1))
   done
   case "$line" in
-    "AGENTBUS_HOME="*" runner -server "*) ;;
+    "AGENTBUS_RUNNER_HOME="*" runner -server "*) ;;
     *) why="agentbus join in $rvm printed no runner command: $(vm_tail join.log)"; return 1 ;;
   esac
-  # The line is shell words: AGENTBUS_HOME=..., the binary and its flags.
+  # The line is shell words: AGENTBUS_RUNNER_HOME=..., the binary and its flags.
   # env runs them, so runner.pid is the runner's own pid.
   in_vm sh -c 'd=$1; eval "set -- $2"; cd "$d" && (nohup env "$@" > "$d/runner.log" 2>&1 < /dev/null & echo $! > "$d/runner.pid")' \
     sh "$vmdir" "$line" 2>>"$tmp/vm.log" || { why="could not start the runner in $rvm"; return 1; }

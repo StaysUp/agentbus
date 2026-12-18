@@ -225,10 +225,11 @@ type Config struct {
 	// WallFolders are AgentBus's own folders a walled turn is kept out of:
 	// own, the copies folder, which it reads only its own folders of (its
 	// copy, temp, cache and home are there; wall.Spec.Own); data, AgentBus's
-	// data folder, which it neither reads nor writes. What it writes is an
+	// folders it neither reads nor writes: the runner's own state folder, and
+	// on a laptop control's data folder (wall.Spec.Data). What it writes is an
 	// allow-list (wall.Spec.Writable), so no list of the person's folders is
 	// read: they are refused because they are on no list, wherever they are.
-	WallFolders func() (own []string, data string)
+	WallFolders func() (own, data []string)
 	// WallWritable is the allow-list of the wall w would be (wall.Spec.Writable),
 	// read once when a walled turn's wall is built: the turn's hint names it
 	// (wallhint.go). Nil, or an error, leaves the turn with no hint.
@@ -245,6 +246,11 @@ type Config struct {
 	// in review 2026-11-28: the shared temp folder let one turn rewrite the
 	// next one's). New makes it. Empty: the system's temp folder (tests).
 	WallFiles string
+	// ToolsFiles is the folder a turn with no wall keeps its tool server
+	// files in (harness.ToolsFiler, writeToolsFiles): in the runner's state,
+	// which every wall hides whole, because the files hold the turn's token.
+	// New makes it. Empty: such a turn does not start.
+	ToolsFiles string
 	// WallEnv is the environment a walled turn's command line starts with,
 	// made from the turn's own (wall.Environ). Nil leaves it as it is.
 	WallEnv func([]string) []string
@@ -307,10 +313,13 @@ func New(cfg Config) (*Engine, error) {
 	// The engine counts no turns: control counts each lane's places
 	// (queue/lanes.go), and a runner starts every job it takes. A session
 	// still runs one turn at a time (runs.take).
-	// Made before any wall is built, so every wall denies it as it denies
+	// Made before any wall is built, so every wall denies them as it denies
 	// the rest of the data folder.
-	if cfg.WallFiles != "" {
-		if err := os.MkdirAll(cfg.WallFiles, 0o700); err != nil {
+	for _, d := range []string{cfg.WallFiles, cfg.ToolsFiles} {
+		if d == "" {
+			continue
+		}
+		if err := os.MkdirAll(d, 0o700); err != nil {
 			return nil, err
 		}
 	}
@@ -1214,6 +1223,9 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	tools := h.Info().ToolServer && toolDec != gateway.Refuse && childTok != ""
 	var toolsName string
 	var toolsDir toolsFolder
+	// Where the turn's tool server files go (writeToolsFiles): a walled
+	// turn's own temp folder, else the runner's ToolsFiles.
+	toolsAt := toolsPlace{base: e.cfg.ToolsFiles}
 	if tools {
 		toolsName = e.toolsName(t.session)
 	}
@@ -1328,6 +1340,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 			return nil, refuse(http.StatusInternalServerError, noTemp)
 		}
 		cmd.Env = setEnv(cmd.Env, tempVars(tmp))
+		toolsAt = toolsPlace{base: t.temp, sub: t.session}
 		if len(e.cfg.WallPath) > 0 {
 			cmd.Env = setEnv(cmd.Env, []string{"PATH=" + wallPath(e.cfg.WallPath, envValue(cmd.Env, "PATH"))})
 		}
@@ -1350,8 +1363,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 			cmd.Env = setEnv(cmd.Env, env)
 		}
 		hide := wallHide(h, hostEnv, cmd.Env, t.ownLogin)
-		var own []string
-		var data string
+		var own, data []string
 		if e.cfg.WallFolders != nil {
 			own, data = e.cfg.WallFolders()
 		}
@@ -1394,11 +1406,12 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		spec.Tools, spec.ToolsName = toolsURL, toolsName
 	}
 	// A harness that reads its tool server from a file only gets a folder of
-	// the turn's own for it (harness.ToolsFiler): in the session's cache in
-	// a wall, which hides every other session's cache, else a private temp
-	// folder. Never the person's folder or the copy, so no apply carries it.
+	// the turn's own for it (harness.ToolsFiler): in a wall, in the session's
+	// own temp folder, which every other turn's wall hides (wall.Spec.Hidden);
+	// with none, in the runner's ToolsFiles, which every wall hides whole.
+	// Never the person's folder or the copy, so no apply carries it.
 	if tf, ok := h.(harness.ToolsFiler); ok && tools && childTok != "" {
-		if toolsDir, err = writeToolsFiles(tf, spec, childTok, t.cache); err != nil {
+		if toolsDir, err = writeToolsFiles(tf, spec, childTok, toolsAt); err != nil {
 			e.cfg.Logf("run.refused agent=%s reason=tools_files", t.harness)
 			return nil, refuse(http.StatusInternalServerError, "the turn's tool server config could not be written, so the turn did not start")
 		}
@@ -1488,7 +1501,14 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// The turn's tokens and every key its environment carries are this
 	// process's known values from now on (redact.Known): the store hides
 	// them wherever the turn's record or its kept requests would quote them.
-	redact.Known.Remember(append(secretValues(cmd.Env), childTok)...)
+	// Held while the turn runs, so no number of other values remembered
+	// meanwhile pushes them out (reported privately 2026-12-17).
+	releaseKnown := redact.Known.Hold(append(secretValues(cmd.Env), childTok)...)
+	defer func() {
+		if !started {
+			releaseKnown()
+		}
+	}()
 	// Stdin is empty (nil), but for a harness that reads its prompt there
 	// (below). Stdout is read for the vendor's session id, the only thing
 	// from it that reaches an event; the work is in the events. Stdout and
@@ -1746,9 +1766,10 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		if wallDir != "" {
 			_ = os.RemoveAll(wallDir)
 		}
-		if toolsDir.rel != "" {
+		if toolsDir.name != "" {
 			toolsDir.remove()
 		}
+		releaseKnown()
 		e.readModels(t.harness, modelsDir)
 		e.runs.release(cmd, t.session)
 		res.end = Ended{ExitCode: code, Stopped: stopped, Unsettled: unsettled}
@@ -1915,16 +1936,16 @@ func turnSpec(hint, resumeID, model string, w Writes, perm settings.Policy, prom
 // runs in one); State each agent CLI's state paths in the person's home
 // (harness.State, from the runner's environment); Home the HOME the wall's Node.js reads; Own AgentBus's
 // folders no process reads but for Folder, Keep and Read in them (the API
-// client's folder); Data AgentBus's data folder, which no process reads or
-// writes; Hide the files no process reads; NoSockets the shape, as the
+// client's folder); Data AgentBus's folders no process reads or writes (the
+// runner's state folder, and on a laptop control's data folder); Hide the files no process reads; NoSockets the shape, as the
 // runner's probe found it must be when it allowed the turn
 // (Request.WallNoSockets). What it writes is Folder, Keep and State, and
 // nothing else (wall.Spec.Writable).
 type Wall struct {
-	Level, Dir, Folder, Data, Home string
-	Keep, Own, Read, Hide          []string
-	State                          []harness.StatePath
-	NoSockets                      bool
+	Level, Dir, Folder, Home    string
+	Keep, Own, Data, Read, Hide []string
+	State                       []harness.StatePath
+	NoSockets                   bool
 }
 
 // wallPath is path with the machine's folders (Config.WallPath) just ahead
@@ -2436,53 +2457,98 @@ func resumeElsewhere(clean, personal, nowOwn, lastOwn bool) bool {
 }
 
 // toolsFolder is a turn's own folder for its tool server files
-// (harness.ToolsFiler): rel inside base, both made and removed through an
-// os.Root opened at base, so no link a turn put on the way is followed.
-type toolsFolder struct{ base, rel string }
+// (harness.ToolsFiler): name inside sub inside base, made and removed
+// through an os.Root opened at sub by openSub, so no link a turn put on the
+// way is followed.
+type toolsFolder struct{ base, sub, name string }
 
-func (f toolsFolder) path() string { return filepath.Join(f.base, f.rel) }
+func (f toolsFolder) path() string { return filepath.Join(f.base, f.sub, f.name) }
 
-// remove takes the folder away, through base, never through a link.
+// remove takes the folder away, through openSub, never through a link.
 func (f toolsFolder) remove() {
-	if r, err := os.OpenRoot(f.base); err == nil {
-		_ = r.RemoveAll(f.rel)
+	if r, err := openSub(f.base, f.sub, false); err == nil {
+		_ = r.RemoveAll(f.name)
 		r.Close()
 	}
 }
 
-// writeToolsFiles makes a folder of the turn's own and writes h's tool server
-// files there (harness.ToolsFiler), each 0600 in folders of 0700. cache is
-// the session's own cache folder in a wall, or "" for the system's temp
-// folder. A walled turn can write its cache, and may have put a link there
-// or in its place, so every step goes through an os.Root opened at the
-// cache's parent, which no turn writes: a link out of it is refused, never
-// followed (review P1, 2026-12-06: a cache swapped for a link to a project
-// folder would have taken the file there). On an error nothing is left
-// behind.
-func writeToolsFiles(h harness.ToolsFiler, t harness.Turn, key, cache string) (toolsFolder, error) {
-	f := toolsFolder{base: os.TempDir(), rel: "agentbus-tools-" + randomHex(8)}
-	if cache != "" {
-		f = toolsFolder{base: filepath.Dir(cache), rel: filepath.Join(filepath.Base(cache), "agentbus-tools-"+randomHex(8))}
+// openSub opens sub, one name inside base, as an os.Root, or base itself
+// when sub is empty. base is a folder no turn writes. sub is a session's
+// temp folder, which its own walled turn writes in and may have swapped for
+// a link: an os.Root at base would still follow a link to another session's
+// folder beside it. So sub must be a folder, not a link, and the folder
+// opened must be the one checked (os.SameFile), or nothing is opened. With
+// create, a missing sub is made.
+func openSub(base, sub string, create bool) (*os.Root, error) {
+	b, err := os.OpenRoot(base)
+	if err != nil || sub == "" {
+		return b, err
 	}
-	r, err := os.OpenRoot(f.base)
+	defer b.Close()
+	if sub != filepath.Base(sub) || sub == "." || sub == ".." {
+		return nil, errors.New("not one folder name")
+	}
+	if create {
+		if err := b.Mkdir(sub, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+			return nil, err
+		}
+	}
+	checked, err := b.Lstat(sub)
+	if err != nil {
+		return nil, err
+	}
+	if !checked.IsDir() {
+		return nil, errors.New("not a folder")
+	}
+	r, err := b.OpenRoot(sub)
+	if err != nil {
+		return nil, err
+	}
+	if opened, err := r.Stat("."); err != nil || !os.SameFile(checked, opened) {
+		r.Close()
+		return nil, errors.New("the folder changed while it was opened")
+	}
+	return r, nil
+}
+
+// toolsPlace is where a turn's tool server files go: a new folder in sub,
+// inside base. A walled turn's is its session's own temp folder (base its
+// workspace's temps, sub the session), which every other turn's wall hides,
+// later ones too (wall.Spec.Hidden). A turn with no wall gets the runner's
+// ToolsFiles (Config.ToolsFiles), which every wall hides whole. The file
+// holds the turn's token, so it never goes to the shared temp folder, which
+// a wall does not hide.
+type toolsPlace struct{ base, sub string }
+
+// writeToolsFiles makes a folder of the turn's own in at and writes h's tool
+// server files there (harness.ToolsFiler), each 0600 in folders of 0700. A
+// walled turn can write in its temp folder, and may have put a link there,
+// or put a link in its place, so every step goes through openSub: a link is
+// refused, never followed (review P1, 2026-12-06: a folder swapped for a
+// link to a project folder would have taken the file there; review P2,
+// 2026-12-18: a link to another session's temp folder beside it). On an
+// error nothing is left behind.
+func writeToolsFiles(h harness.ToolsFiler, t harness.Turn, key string, at toolsPlace) (toolsFolder, error) {
+	if at.base == "" {
+		return toolsFolder{}, errors.New("no folder for the turn's tool server files")
+	}
+	f := toolsFolder{base: at.base, sub: at.sub, name: "agentbus-tools-" + randomHex(8)}
+	r, err := openSub(f.base, f.sub, true)
 	if err != nil {
 		return toolsFolder{}, err
 	}
 	defer r.Close()
-	if err := r.MkdirAll(filepath.Dir(f.rel), 0o700); err != nil {
-		return toolsFolder{}, err
-	}
-	if err := r.Mkdir(f.rel, 0o700); err != nil {
+	if err := r.Mkdir(f.name, 0o700); err != nil {
 		return toolsFolder{}, err
 	}
 	t.ToolsDir = f.path()
 	for name, b := range h.ToolsFiles(t, key) {
-		p := filepath.Join(f.rel, filepath.FromSlash(name))
+		p := filepath.Join(f.name, filepath.FromSlash(name))
 		if err = r.MkdirAll(filepath.Dir(p), 0o700); err == nil {
 			err = r.WriteFile(p, b, 0o600)
 		}
 		if err != nil {
-			_ = r.RemoveAll(f.rel)
+			_ = r.RemoveAll(f.name)
 			return toolsFolder{}, err
 		}
 	}

@@ -25,7 +25,6 @@ func TestRefusedActionRecordsWorkspaceFailed(t *testing.T) {
 			if _, _, err := e.q.Create(queue.DefaultTeam, kind, "", spec, queue.Links{ApplyBy: by}); err != nil {
 				t.Fatal(err)
 			}
-			e.tok = enrollConnector(t, e.srv)
 			j, base := e.take(t, kind)
 			why := "there is no sandbox copy to " + action
 			if code := e.finish(t, base, queue.Failed, queue.ReasonSetup, queue.Result{Refused: why, Status: 400}); code != 200 {
@@ -56,7 +55,6 @@ func TestLostDiscardGetsWorkspaceFailed(t *testing.T) {
 	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindDiscard, "", spec, queue.Links{}); err != nil {
 		t.Fatal(err)
 	}
-	e.tok = enrollConnector(t, e.srv)
 	j, _ := e.take(t, queue.KindDiscard)
 	clock.add(time.Hour) // the runner stopped answering
 	if _, err := e.q.Sweep(); err != nil {

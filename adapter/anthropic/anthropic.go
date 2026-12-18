@@ -417,6 +417,44 @@ func (Adapter) TurnBasis(body []byte) []byte {
 	return out
 }
 
+// Line is the request's system field: a string whole, as one text block; a
+// list by its blocks after the first, as own replay names the main thread
+// (replay identityOf), so the two never disagree on which call is the
+// agent's own. The first block is Claude Code's billing header: the same on
+// every request of one process, other in another, and own replay puts the
+// earlier turn's in its place on the agent's requests but not on a compacted
+// one, so control's relay sees two headers on one line. The rest of the
+// system prompt tells the lines apart (2.1.341, 2026-12-17: turn
+// t_223250bbcc7546d1's own calls carried "You are Claude Code, ...", and the
+// `claude -p` its shell ran "You are a Claude agent, ..." and its own
+// environment). Two processes whose system prompts differ only in that
+// header read as one line.
+func (Adapter) Line(body []byte) []byte {
+	var req struct {
+		System json.RawMessage `json:"system"`
+	}
+	if json.Unmarshal(body, &req) != nil {
+		return nil
+	}
+	// No system and "system": null are the same: no line of its own.
+	if sys := bytes.TrimSpace(req.System); len(sys) == 0 || string(sys) == "null" {
+		return nil
+	}
+	var s string
+	if json.Unmarshal(req.System, &s) == nil {
+		b, _ := json.Marshal([]map[string]string{{"type": "text", "text": s}})
+		return adapter.Canon(b)
+	}
+	var blocks []json.RawMessage
+	if json.Unmarshal(req.System, &blocks) != nil {
+		return adapter.Canon(req.System)
+	}
+	if len(blocks) == 0 {
+		return nil
+	}
+	return adapter.Canon(blocks[1:]...)
+}
+
 // canonContent decodes a content field with numbers kept as written, then
 // makes it uniform with canonBlocks. json.Marshal then writes map keys in
 // sorted order and no spacing.

@@ -156,7 +156,7 @@ func TestRealSrtWritesOnlyTheTurnsOwn(t *testing.T) {
 	}
 	w := newWorld(t)
 	state := []string{filepath.Join(w.home, ".claude/projects"), filepath.Join(w.home, ".codex/state_*.sqlite*")}
-	spec := Spec{Level: Copy, Dir: w.copyDir, Keep: []string{w.tmp, w.cache}, State: rootedIn(w.home, state), Home: w.home, Own: []string{w.copies}, Data: w.data}
+	spec := Spec{Level: Copy, Dir: w.copyDir, Keep: []string{w.tmp, w.cache}, State: rootedIn(w.home, state), Home: w.home, Own: []string{w.copies}, Data: []string{w.data}}
 	writes := w.writes()
 	errs := filepath.Join(w.tmp, "errs")
 	if err := os.Mkdir(errs, 0o700); err != nil {
@@ -298,7 +298,7 @@ func TestRealSrtCodexPluginStagingIsNotReplaced(t *testing.T) {
 			for _, p := range harness.State([]string{"HOME=" + w.home}) {
 				state = append(state, Rooted{Root: p.Root, Rel: p.Rel})
 			}
-			spec := Spec{Level: Copy, Dir: w.copyDir, Keep: []string{w.tmp, w.cache}, State: state, Home: w.home, Own: []string{w.copies}, Data: w.data}
+			spec := Spec{Level: Copy, Dir: w.copyDir, Keep: []string{w.tmp, w.cache}, State: state, Home: w.home, Own: []string{w.copies}, Data: []string{w.data}}
 			// The prepared folder, in the copy: a plugin the next codex
 			// outside the wall would install.
 			if err := os.MkdirAll(filepath.Join(w.copyDir, "prepared", "plugins", "planted"), 0o700); err != nil {

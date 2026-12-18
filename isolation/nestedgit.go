@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sync"
 )
 
 // One rule for git in a copy: no copy holds a .git taken from the person,
@@ -53,15 +52,6 @@ import (
 // followed, and nothing under a .git is entered. A folder of dst that cannot
 // be read fails it: a .git there would stay.
 func leaveOutNestedGit(ctx context.Context, src, dst string, tops []string, save func(rel string) string) error {
-	return leaveOutGitBelow(ctx, src, dst, tops, save, "")
-}
-
-// leaveOutGitBelow is leaveOutNestedGit; with aside set, each .git folder is
-// moved under aside, at its slash path from dst, rather than removed. A copy
-// made before 0.6.11 can hold a turn's commits in a nested repo, on a branch
-// no file in the copy shows, and they are kept there, in the copy's state,
-// out of every checkpoint and changeset (leaveOutOldGit).
-func leaveOutGitBelow(ctx context.Context, src, dst string, tops []string, save func(rel string) string, aside string) error {
 	keep := map[string]bool{".": true}
 	for _, t := range tops {
 		keep[filepath.Clean(filepath.FromSlash(t))] = true
@@ -100,16 +90,6 @@ func leaveOutGitBelow(ctx context.Context, src, dst string, tops []string, save 
 	if save != nil {
 		for _, p := range found {
 			rel, _ := filepath.Rel(dst, filepath.Dir(p))
-			// Only from a git folder that is there: a submodule's names a
-			// folder in the .git of a repo above it, which a clean stopped
-			// part way and run again has already moved aside, and the rules
-			// that first run saved for it stay.
-			if aside != "" && exists(save(filepath.ToSlash(rel))) {
-				// The clean of an old copy saves each repo's rules once: a
-				// run that stopped and runs again reads what that run left,
-				// part removed, and never replaces what it saved.
-				continue
-			}
 			// A .git file that cannot be read names a git folder not known:
 			// never taken as none.
 			if fi, err := os.Lstat(filepath.Join(src, rel, ".git")); err == nil && fi.Mode().IsRegular() {
@@ -131,71 +111,12 @@ func leaveOutGitBelow(ctx context.Context, src, dst string, tops []string, save 
 		}
 	}
 	for _, p := range found {
-		if aside != "" {
-			if fi, err := os.Lstat(p); err == nil && fi.IsDir() {
-				rel, _ := filepath.Rel(dst, p)
-				if err := keepAside(ctx, p, filepath.Join(aside, rel)); err != nil {
-					return err
-				}
-				continue
-			}
-		}
 		if err := os.RemoveAll(p); err != nil {
 			return err
 		}
 	}
 	return nil
 }
-
-// keepAside moves the folder p to to, whose parent it makes, by a rename, or,
-// across a mount (an overlay's), by a copy into a scratch folder beside to
-// that fails on any file it cannot read (strictCopy), renamed to to once
-// whole, and then a removal of p. A folder at to is only
-// ever a whole one, so a clean stopped part way and run again keeps it and
-// finishes removing p.
-func keepAside(ctx context.Context, p, to string) error {
-	if exists(to) {
-		return os.RemoveAll(p)
-	}
-	if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
-		return err
-	}
-	if err := os.Rename(p, to); err == nil {
-		return nil
-	}
-	return keepAsideByCopy(ctx, p, to)
-}
-
-// keepAsideByCopy is keepAside's way across a mount, where a rename fails.
-func keepAsideByCopy(ctx context.Context, p, to string) error {
-	if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.MkdirTemp(filepath.Dir(to), ".part-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(tmp)
-	if _, _, err := copyTree(context.WithValue(ctx, strictCopy{}, true), p, filepath.Join(tmp, "git")); err != nil {
-		return err
-	}
-	if err := os.Rename(filepath.Join(tmp, "git"), to); err != nil {
-		return err
-	}
-	return os.RemoveAll(p)
-}
-
-// oldTopGit is where a copy made before 0.6.11 keeps the .git its clean
-// replaced at the top folder top (rebuildOwnTop): reflogs and stashes are
-// not carried into the new repo, and are not lost.
-func (s *Space) oldTopGit(top string) string {
-	rel, _ := filepath.Rel(s.Root, top)
-	return filepath.Join(s.state(), "old-top-git", filepath.ToSlash(rel), ".git")
-}
-
-// oldNestedGit is where a copy made before 0.6.11 keeps the .git folders
-// below its tops that its clean moved out (leaveOutGitBelow).
-func (s *Space) oldNestedGit() string { return filepath.Join(s.state(), "old-nested-git") }
 
 // tops are the folders of s whose .git is a top's: s.Root, or each folder of
 // a copy of several.
@@ -232,46 +153,9 @@ func (s *Space) nestedGitDir(rel string) string {
 	return filepath.Join(s.state(), "folder-git", "in", hex.EncodeToString(h[:]))
 }
 
-// cleanMu makes the cleaning of a copy made before 0.6.11 one step, so two
-// loads of it never walk it at once.
-var cleanMu sync.Mutex
-
 // oldGit says whether s is a copy or an overlay made before 0.6.11 (no
 // NoGitBelow), which may hold a .git file or link below its top that names
-// the person's repo.
+// the person's repo. Load refuses it (ErrOldGit): it is never repaired.
 func (s *Space) oldGit() bool {
 	return (s.Backend == Copy || s.Backend == Overlay) && !s.NoGitBelow
-}
-
-// leaveOutOldGit cleans a copy made before 0.6.11, once, when it is loaded
-// (Load), to the rule every copy made since holds: every .git below a top
-// goes from the work, whatever it holds (its rules kept first, as a new copy
-// keeps them; a .git folder moved into the copy's state, oldNestedGit, so a
-// turn's commits there are not lost), and each top's .git, a clone of the person's, is replaced by a repo of the
-// copy's own built from it (standalone.go), the copy's commits and branches
-// kept. An overlay is cleaned through its mount (overlayCleanOld). Then s is
-// marked. A git worktree is the person's repo's by design and is not a copy.
-func (s *Space) leaveOutOldGit(ctx context.Context) error {
-	switch s.Backend {
-	case Copy:
-		if err := leaveOutGitBelow(ctx, s.Root, s.Root, s.placeNames(), s.nestedGitDir, s.oldNestedGit()); err != nil {
-			return err
-		}
-		for _, top := range s.tops() {
-			if exists(s.oldTopGit(top)) {
-				continue // done by a run that stopped at a later top
-			}
-			if err := rebuildOwnTop(ctx, top, s.gitScratch(), s.oldTopGit(top)); err != nil {
-				return err
-			}
-		}
-	case Overlay:
-		if err := overlayCleanOld(ctx, s); err != nil {
-			return err
-		}
-	default:
-		return nil
-	}
-	s.NoGitBelow = true
-	return s.save()
 }

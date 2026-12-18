@@ -1714,7 +1714,8 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 
 	// Seed an offline runner first, then advance clock past RunnerFresh so it
 	// can be removed while the runner registered next is online.
-	offlineRunner, err := e.q.RegisterRunner(queue.DefaultTeam, "offline-box", nil, queue.HashToken("tok-offline"), nil)
+	offlineRunner, err := e.q.RegisterRunner(queue.DefaultTeam, "offline-box", nil, queue.HashToken("tok-offline"),
+		&queue.Capabilities{Machine: "con_00000000000000ee"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1722,7 +1723,7 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 	onlineRunner, err := e.q.RegisterRunner(queue.DefaultTeam, "online-box", nil, queue.HashToken("tok-online"),
 		&queue.Capabilities{
 			Wall:      &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy, queue.WallSandbox}},
-			Connector: machine,
+			Machine:   machine,
 			Inventory: &queue.Inventory{Turns: queue.Class{Total: 8}, FolderJobs: queue.Class{Total: 4}, CPUs: 4},
 			Folders:   []queue.FolderInfo{{Ref: ref, Name: "repo"}},
 		})
@@ -1955,9 +1956,9 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		"DELETE /api/v0/tools/{id}":                       {path: "/api/v0/tools/seed_del_tool"},
 		"POST /api/v0/runners/pending/{id}/approve":       {path: "/api/v0/runners/pending/" + loginApprove.ID + "/approve", body: `{"code":"BCDF-GHJK"}`},
 		"POST /api/v0/runners/pending/{id}/refuse":        {path: "/api/v0/runners/pending/" + loginRefuse.ID + "/refuse"},
-		"POST /api/v0/runners/{id}/remove":                {path: "/api/v0/runners/" + offlineRunner.ID + "/remove"},
+		"POST /api/v0/runners/{id}/remove":                {path: "/api/v0/runners/" + offlineRunner.MachineID() + "/remove"},
 		"PUT /api/v0/runners/{id}/turns-at-once": {
-			path: "/api/v0/runners/" + onlineRunner.ID + "/turns-at-once",
+			path: "/api/v0/runners/" + onlineRunner.MachineID() + "/turns-at-once",
 			body: `{"turns_at_once":3}`,
 			verifyLive: func(t *testing.T) {
 				t.Helper()
@@ -2534,7 +2535,7 @@ func TestTurnTokenEventStreamEndsOnAncestorRevoke(t *testing.T) {
 		r, err := e.q.RegisterRunner(queue.DefaultTeam, "fork-runner", nil, queue.HashToken("tok-fork"),
 			&queue.Capabilities{
 				Wall:      &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy, queue.WallSandbox}},
-				Connector: machine,
+				Machine:   machine,
 				Inventory: &queue.Inventory{Turns: queue.Class{Total: 4}, FolderJobs: queue.Class{Total: 4}, CPUs: 4},
 				Folders:   []queue.FolderInfo{{Ref: ref, Name: "repo"}},
 			})
@@ -2625,7 +2626,7 @@ func TestGETWorkRoutesRefuseRevokedKey(t *testing.T) {
 	r, err := e.q.RegisterRunner(queue.DefaultTeam, "work-runner", nil, queue.HashToken("tok-work"),
 		&queue.Capabilities{
 			Wall:      &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy, queue.WallSandbox}},
-			Connector: machine,
+			Machine:   machine,
 			Inventory: &queue.Inventory{Turns: queue.Class{Total: 4}, FolderJobs: queue.Class{Total: 4}, CPUs: 4},
 			Folders:   []queue.FolderInfo{{Ref: ref, Name: "repo"}},
 		})

@@ -2,8 +2,7 @@
 // the model and a name. An agent says nothing about where it runs. They are
 // kept in control's settings database (settings.DB): the default agents, one
 // per harness on its own subscription, are in code, and the database holds
-// only the agents the person added, changed or removed. agents.json, where
-// 0.4 and before kept them, is read once by the upgrade (ImportRows).
+// only the agents the person added, changed or removed.
 //
 // An OpenRouter agent names the environment variable that holds its key,
 // never the key. The runner reads the variable when a turn starts.
@@ -28,9 +27,6 @@ import (
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
 )
-
-// FileName is the file in the data folder that holds the agents.
-const FileName = settings.AgentsFile
 
 // Access kinds (harness.Subscription and the rest).
 const (
@@ -64,8 +60,7 @@ type Agent struct {
 	Model   string      `json:"model,omitempty" doc:"The model, passed as --model. Absent: the harness's own default. Required for openrouter, in OpenRouter's naming, such as deepseek/deepseek-v4.1-flash."`
 	KeyEnv  string      `json:"key_env,omitempty" doc:"For openrouter: the name of the environment variable, where control runs, that holds the key while no key is set in Settings. Never the key."`
 	// Mode is what the agent may do, and its sessions take it: never whoever
-	// opens one. An agent stored before 0.6.15 was given its latest
-	// session's mode by the upgrade (GiveModes).
+	// opens one.
 	Mode    string    `json:"mode" doc:"What the agent may do: direct (acts as you: works in your folder as it is when pointed there, and may apply), copy (works in its own copy; you apply) or sandbox (its own copy, under the permission rules, which decide what it may run and reach). Its sessions take it. A copy or sandbox agent always works in a copy, and a sandbox agent in a sandbox workspace: its turn in a workspace that gives more room than its mode (a direct one, or a copy one for a sandbox agent) is refused with 409. A direct agent works where it is pointed, in the workspace's mode."`
 	Created time.Time `json:"created"`
 	Updated time.Time `json:"updated"`
@@ -83,9 +78,8 @@ type Fields struct {
 	Mode        string  `json:"mode,omitempty" doc:"direct, copy or sandbox. Required on a create: absent, or another word, is refused with 400 (mode must be direct, copy or sandbox) and nothing is saved. On an update, absent keeps the agent's mode."`
 }
 
-// DefaultMode is the mode of an agent stored with none: one saved before
-// 0.6.15 with no session (GiveModes), or a default agent with no stored row
-// (withMode). Copy works in its own copy, so its work reaches the folder only
+// DefaultMode is the mode of an agent stored with none: a default agent with
+// no stored row (withMode). Copy works in its own copy, so its work reaches the folder only
 // when it is applied. A new agent never takes it: Create needs a mode.
 const DefaultMode = settings.ModeCopy
 
@@ -167,10 +161,6 @@ type Backend interface {
 	Agents() ([]settings.AgentRow, error)
 	SetAgent(r settings.AgentRow, keys []string) error
 	Created() time.Time
-	// AgentModesGiven and GiveAgentModes keep the 0.6.15 upgrade that gives
-	// every agent its mode (GiveModes) to one run.
-	AgentModesGiven() (bool, error)
-	GiveAgentModes(rows []settings.AgentRow, keys []string) (bool, error)
 }
 
 // Store keeps the saved agents. Its methods are safe to call at once from
@@ -216,10 +206,6 @@ var ErrRemoved = errors.New("agents: the agent was removed")
 // whose harness a turn may still name. Rows removed before 0.5.1 hold no
 // data, and read as started without.
 var removedByPerson = json.RawMessage(`{"removed_by":"person"}`)
-
-type file struct {
-	Agents []Agent `json:"agents"`
-}
 
 // Defaults are the agents a control has unless the person changed or removed
 // them, or its data folder started without them (Starters): one per harness
@@ -346,52 +332,6 @@ func merge(rows []settings.AgentRow, created time.Time) ([]Agent, error) {
 	return out, nil
 }
 
-// ImportRows reads an agents.json of 0.4 and before as the rows the
-// settings database keeps: an agent that is a default as it was is left
-// out, a default missing from the file is a removed row, and every other
-// agent is kept whole.
-func ImportRows(data []byte) ([]settings.AgentRow, error) {
-	var f file
-	if err := json.Unmarshal(data, &f); err != nil {
-		return nil, fmt.Errorf("agents: %s is not valid: %w", FileName, err)
-	}
-	seen := map[ids.AgentID]bool{}
-	var out []settings.AgentRow
-	for _, a := range f.Agents {
-		if !idShape.MatchString(string(a.ID)) {
-			return nil, fmt.Errorf("agents: %s has an agent with the id %s, which is not a valid id", FileName, strconv.Quote(string(a.ID)))
-		}
-		if seen[a.ID] {
-			return nil, fmt.Errorf("agents: %s has the id %s twice", FileName, strconv.Quote(string(a.ID)))
-		}
-		seen[a.ID] = true
-		if isDefault(a) {
-			continue
-		}
-		b, err := json.Marshal(a)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, settings.AgentRow{ID: string(a.ID), Data: b})
-	}
-	for _, d := range Defaults(time.Time{}) {
-		if !seen[d.ID] {
-			out = append(out, settings.AgentRow{ID: string(d.ID), Removed: true})
-		}
-	}
-	return out, nil
-}
-
-// isDefault says a is a default agent with its default fields.
-func isDefault(a Agent) bool {
-	for _, d := range Defaults(time.Time{}) {
-		if d.ID == a.ID {
-			return a.Name == d.Name && a.Harness == d.Harness && a.Access == d.Access && a.Model == d.Model && a.KeyEnv == d.KeyEnv && a.Description == "" && a.Mode == ""
-		}
-	}
-	return false
-}
-
 // List is every agent, in the order they were made.
 func (s *Store) List() []Agent {
 	s.mu.Lock()
@@ -404,9 +344,8 @@ func (s *Store) List() []Agent {
 }
 
 // withMode is a, with DefaultMode when it has no mode: a default agent with
-// no stored row (one a later release adds, after GiveModes ran) is never
-// held to nothing (review, 2026-12-09). GiveModes reads s.list itself, so it
-// still tells the agents with no mode from the rest.
+// no stored row (one a later release adds) is never held to nothing (review,
+// 2026-12-09).
 func withMode(a Agent) Agent {
 	if a.Mode == "" {
 		a.Mode = DefaultMode
@@ -511,85 +450,6 @@ func (e Editor) Remove(id ids.AgentID) error {
 	}
 	s.list = append(append([]Agent(nil), s.list[:i]...), s.list[i+1:]...)
 	s.removed[id] = true
-	return nil
-}
-
-// GiveModes is the 0.6.15 upgrade that moves the mode onto the agent: every
-// agent stored with none takes the mode of its latest session (latest, read
-// from control's record), or DefaultMode when it has no session. It runs
-// once: the modes and the mark that it ran are one transaction of the
-// settings database (settings.DB.GiveAgentModes), so a second start, or a
-// start after one that stopped part way, gives each agent its mode exactly
-// once. It answers how many agents it gave a mode.
-func (s *Store) GiveModes(latest func() (map[ids.AgentID]string, error)) (int, error) {
-	done, err := s.b.AgentModesGiven()
-	if err != nil {
-		return 0, err
-	}
-	if done {
-		// Another start, or another store of this database, ran it: read the
-		// agents as it stored them, never the record (CodeRabbit, 2026-12-09).
-		return 0, s.reload()
-	}
-	modes, err := latest()
-	if err != nil {
-		return 0, err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	list := append([]Agent(nil), s.list...)
-	var rows []settings.AgentRow
-	var keys []string
-	for i := range list {
-		if list[i].Mode != "" {
-			continue
-		}
-		m := modes[list[i].ID]
-		if !validMode(m) {
-			m = DefaultMode
-		}
-		list[i].Mode = m
-		b, err := json.Marshal(list[i])
-		if err != nil {
-			return 0, err
-		}
-		rows = append(rows, settings.AgentRow{ID: string(list[i].ID), Data: b})
-		keys = append(keys, string(list[i].ID)+".mode")
-	}
-	given, err := s.b.GiveAgentModes(rows, keys)
-	if err != nil {
-		return 0, fmt.Errorf("agents: the agents' modes could not be given: %w", err)
-	}
-	if !given {
-		// Another start ran it first: read the agents as it stored them.
-		return 0, s.reloadLocked()
-	}
-	s.list = list
-	return len(rows), nil
-}
-
-// reload reads the agents again from the backend, as Open does.
-func (s *Store) reload() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.reloadLocked()
-}
-
-func (s *Store) reloadLocked() error {
-	rows, err := s.b.Agents()
-	if err != nil {
-		return err
-	}
-	list, err := merge(rows, s.b.Created().UTC())
-	if err != nil {
-		return err
-	}
-	for i := range list {
-		if list[i].Owner.ID == "" {
-			list[i].Owner = s.owner
-		}
-	}
-	s.list = list
 	return nil
 }
 

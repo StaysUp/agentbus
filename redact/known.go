@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"unicode"
@@ -36,9 +37,12 @@ var Known = &Set{}
 // A Set is credentials known by their exact value. Safe for concurrent use.
 // It has no method that returns a value.
 type Set struct {
-	mu     sync.Mutex
-	vals   map[string]bool // value -> pinned
-	order  []string        // not pinned, oldest first
+	mu    sync.Mutex
+	vals  map[string]bool // value -> pinned
+	order []string        // not pinned and not held, oldest first
+	// held counts the Holds of each value not yet released: a held value
+	// is in no order, so it is never forgotten while held.
+	held   map[string]int
 	bytes  int
 	gen    int // moves on every change
 	built  int // the gen r was built at
@@ -90,23 +94,82 @@ func (s *Set) add(pin bool, vals []string) {
 			}
 			continue
 		}
-		if s.vals == nil {
-			s.vals = map[string]bool{}
-		}
+		s.put(v, pin || s.held[v] > 0)
 		s.vals[v] = pin
-		s.bytes += len(v)
-		if !pin {
-			s.order = append(s.order, v)
-		}
-		for s.bytes > MaxKnownBytes && len(s.order) > 0 {
-			old := s.order[0]
-			s.order = s.order[1:]
-			delete(s.vals, old)
-			s.bytes -= len(old)
-		}
+		s.gen++
+	}
+	s.trim()
+}
+
+// put adds v, new to the set, in the order unless kept.
+func (s *Set) put(v string, kept bool) {
+	if s.vals == nil {
+		s.vals = map[string]bool{}
+	}
+	s.vals[v] = false
+	s.bytes += len(v)
+	if !kept {
+		s.order = append(s.order, v)
+	}
+}
+
+// trim forgets the values remembered first, neither pinned nor held, while
+// the set is past MaxKnownBytes.
+func (s *Set) trim() {
+	for s.bytes > MaxKnownBytes && len(s.order) > 0 {
+		old := s.order[0]
+		s.order = s.order[1:]
+		delete(s.vals, old)
+		s.bytes -= len(old)
 		s.gen++
 	}
 	s.hasAny = len(s.vals) > 0 || len(s.hashes) > 0
+}
+
+// Hold is Remember of values never forgotten until release is called: the
+// secrets a turn is handed, held while it runs, so no number of other
+// values remembered meanwhile pushes them out. Holds of one value count:
+// it stays until every Hold of it is released. Released, a value is
+// remembered as the newest one, and forgotten in its turn as any other.
+func (s *Set) Hold(vals ...string) (release func()) {
+	var mine []string
+	s.mu.Lock()
+	for _, v := range vals {
+		v = strings.TrimSpace(v)
+		if !rememberable(v) {
+			continue
+		}
+		mine = append(mine, v)
+		if s.held == nil {
+			s.held = map[string]int{}
+		}
+		s.held[v]++
+		if _, ok := s.vals[v]; ok {
+			s.unorder(v)
+			continue
+		}
+		s.put(v, true)
+		s.gen++
+	}
+	s.trim()
+	s.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			for _, v := range mine {
+				if s.held[v]--; s.held[v] > 0 {
+					continue
+				}
+				delete(s.held, v)
+				if pinned, ok := s.vals[v]; ok && !pinned && !slices.Contains(s.order, v) {
+					s.order = append(s.order, v)
+				}
+			}
+			s.trim()
+		})
+	}
 }
 
 func (s *Set) unorder(v string) {

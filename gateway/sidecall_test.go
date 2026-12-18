@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -302,4 +303,280 @@ func TestInPlaceRewriteIsRecordedAsSent(t *testing.T) {
 		}
 	}
 	t.Fatal("no model.requested")
+}
+
+// lineCase is one API format's agent line and another program's call on the
+// same turn: both offer tools, each under its own system prompt.
+type lineCase struct {
+	name    string
+	a       adapter.Adapter
+	path    string
+	main    string // the agent's first call
+	again   string // the agent's next call: more tools, cache markers moved
+	other   string // another program's call through the turn's gateway
+	reply   string
+	replyCT string
+}
+
+// Claude Code 2.1.341 on 2026-12-17, cut to its shape. Turn
+// t_d2db0c737fbc4c92's shell ran `claude -p "Reply with the single word OK."
+// --model haiku` four times; that shell has the turn's gateway variables, so
+// each call went through the turn's gateway and its "OK" was shown as the
+// turn's reply. The same run in turn t_223250bbcc7546d1 recorded both sides:
+// the agent's system blocks (its billing header, "You are Claude Code, ...")
+// were the same on each of its calls while its tools grew, and the
+// `claude -p` sent a billing header and a system prompt of its own, other
+// tools, and a session id of its own in metadata.user_id.
+const (
+	claudeMain = `{"model":"claude-opus-5-5","max_tokens":128000,"stream":false,` +
+		`"metadata":{"user_id":"{\"session_id\":\"0f0248f9-b2ac-4f03-989d-4a01f80d78a7\"}"},` +
+		`"system":[{"type":"text","text":"x-anthropic-billing-header: cc_version=2.1.341.d89; cc_entrypoint=sdk-cli;"},` +
+		`{"type":"text","text":"You are Claude Code, Anthropic's official CLI for Claude, running within the Claude Agent SDK.","cache_control":{"type":"ephemeral","ttl":"1h"}},` +
+		`{"type":"text","text":"# Environment\n - Primary working directory: /work/folder","cache_control":{"type":"ephemeral","ttl":"1h"}}],` +
+		`"messages":[{"role":"user","content":[{"type":"text","text":"measure the haiku latency"}]}],` +
+		`"tools":[{"name":"Bash","input_schema":{"type":"object"}},{"name":"Edit","input_schema":{"type":"object"}}]}`
+	claudeAgain = `{"model":"claude-opus-5-5","max_tokens":128000,"stream":false,` +
+		`"metadata":{"user_id":"{\"session_id\":\"0f0248f9-b2ac-4f03-989d-4a01f80d78a7\"}"},` +
+		`"system":[{"type":"text","text":"x-anthropic-billing-header: cc_version=2.1.341.d89; cc_entrypoint=sdk-cli;"},` +
+		`{"type":"text","text":"You are Claude Code, Anthropic's official CLI for Claude, running within the Claude Agent SDK."},` +
+		`{"type":"text","text":"# Environment\n - Primary working directory: /work/folder","cache_control":{"type":"ephemeral"}}],` +
+		`"messages":[{"role":"user","content":[{"type":"text","text":"measure the haiku latency"}]},` +
+		`{"role":"assistant","content":[{"type":"tool_use","id":"tu1","name":"Bash","input":{"command":"claude -p \"Reply with the single word OK.\" --model haiku"}}]},` +
+		`{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu1","content":"OK"}]}],` +
+		`"tools":[{"name":"Bash","input_schema":{"type":"object"}},{"name":"Edit","input_schema":{"type":"object"}},{"name":"mcp__agentbus__call_api","input_schema":{"type":"object"}}]}`
+	claudeOther = `{"model":"claude-haiku-5-5","max_tokens":128000,"stream":false,` +
+		`"metadata":{"user_id":"{\"session_id\":\"f34dbb3d-ef8f-462d-afbc-dfc6b09e3e70\"}"},` +
+		`"system":[{"type":"text","text":"x-anthropic-billing-header: cc_version=2.1.341.5b6; cc_entrypoint=sdk-cli;"},` +
+		`{"type":"text","text":"You are a Claude agent, built on Anthropic's Claude Agent SDK.","cache_control":{"type":"ephemeral","ttl":"1h"}},` +
+		`{"type":"text","text":"# Environment\n - Primary working directory: /tmp/turn","cache_control":{"type":"ephemeral","ttl":"1h"}}],` +
+		`"messages":[{"role":"user","content":[{"type":"text","text":"Reply with the single word OK."}]}],` +
+		`"tools":[{"name":"Agent","input_schema":{"type":"object"}},{"name":"Bash","input_schema":{"type":"object"}}]}`
+)
+
+var lineCases = []lineCase{
+	{
+		name: "claude", a: anthropic.Adapter{}, path: "/v1/messages?beta=true",
+		main: claudeMain, again: claudeAgain, other: claudeOther,
+		reply:   `{"id":"m","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn","usage":{"input_tokens":2,"output_tokens":3}}`,
+		replyCT: "application/json",
+	},
+	// codex-cli 0.164.0 sends the same instructions from every process and
+	// names its thread in prompt_cache_key; a codex exec the agent's shell
+	// runs starts a thread of its own. The rule's shape in this format, not
+	// a call seen on the wire.
+	{
+		name: "codex", a: openai.Adapter{}, path: "/backend-api/codex/responses",
+		main:    `{"model":"gpt-6.1-sol","instructions":"You are Codex.","prompt_cache_key":"019b2c1e-0000-7000-8000-00000000main","tools":[{"type":"function","name":"exec","parameters":{"type":"object"}}],"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"measure it"}]}]}`,
+		again:   `{"model":"gpt-6.1-sol","instructions":"You are Codex.","prompt_cache_key":"019b2c1e-0000-7000-8000-00000000main","tools":[{"type":"function","name":"exec","parameters":{"type":"object"}},{"type":"function","name":"apply_patch","parameters":{"type":"object"}}],"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"measure it"}]},{"type":"function_call","call_id":"c1","name":"exec","arguments":"{}"},{"type":"function_call_output","call_id":"c1","output":"OK"}]}`,
+		other:   `{"model":"gpt-6.1-sol","instructions":"You are Codex.","prompt_cache_key":"019b2c1e-0000-7000-8000-0000000other","tools":[{"type":"function","name":"exec","parameters":{"type":"object"}}],"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"Reply with the single word OK."}]}]}`,
+		reply:   `{"model":"gpt-6.1-sol","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"OK"}]}],"usage":{"input_tokens":5,"output_tokens":1}}`,
+		replyCT: "application/json",
+	},
+	// OpenCode puts its system prompt, with the folder it runs in, first in
+	// messages; an opencode run the agent's shell starts has its own. The
+	// rule's shape in this format, not a call seen on the wire.
+	{
+		name: "opencode", a: chatcompletions.Adapter{}, path: "/v1/chat/completions",
+		main:    `{"model":"deepseek/deepseek-v4.1-flash","tools":[{"type":"function","function":{"name":"shell","parameters":{"type":"object"}}}],"messages":[{"role":"system","content":"You are opencode. Working directory: /work/folder"},{"role":"user","content":"measure it"}],"stream":false}`,
+		again:   `{"model":"deepseek/deepseek-v4.1-flash","tools":[{"type":"function","function":{"name":"shell","parameters":{"type":"object"}}},{"type":"function","function":{"name":"edit","parameters":{"type":"object"}}}],"messages":[{"role":"system","content":"You are opencode. Working directory: /work/folder"},{"role":"user","content":"measure it"},{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"shell","arguments":"{}"}}]},{"role":"tool","tool_call_id":"c1","content":"OK"}],"stream":false}`,
+		other:   `{"model":"deepseek/deepseek-v4.1-flash","tools":[{"type":"function","function":{"name":"shell","parameters":{"type":"object"}}}],"messages":[{"role":"system","content":"You are opencode. Working directory: /tmp/turn"},{"role":"user","content":"Reply with the single word OK."}],"stream":false}`,
+		reply:   `{"id":"c","object":"chat.completion","model":"deepseek/deepseek-v4.1-flash","choices":[{"index":0,"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2}}`,
+		replyCT: "application/json",
+	},
+	{
+		name: "agy", a: gemini.Adapter{}, path: "/v1internal:generateContent",
+		main:    `{"model":"gemini-4-hydrogen-high","project":"p","request":{"systemInstruction":{"role":"user","parts":[{"text":"You are Antigravity. /work/folder"}]},"tools":[{"functionDeclarations":[{"name":"run_command"}]}],"contents":[{"role":"user","parts":[{"text":"measure it"}]}]}}`,
+		again:   `{"model":"gemini-4-hydrogen-high","project":"p","request":{"systemInstruction":{"role":"user","parts":[{"text":"You are Antigravity. /work/folder"}]},"tools":[{"functionDeclarations":[{"name":"run_command"},{"name":"view_file"}]}],"contents":[{"role":"user","parts":[{"text":"measure it"}]},{"role":"model","parts":[{"functionCall":{"name":"run_command","args":{}}}]},{"role":"user","parts":[{"functionResponse":{"name":"run_command","response":{"output":"OK"}}}]}]}}`,
+		other:   `{"model":"gemini-4-hydrogen-high","project":"p","request":{"systemInstruction":{"role":"user","parts":[{"text":"You are Antigravity. /tmp/turn"}]},"tools":[{"functionDeclarations":[{"name":"run_command"}]}],"contents":[{"role":"user","parts":[{"text":"Reply with the single word OK."}]}]}}`,
+		reply:   `{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"OK"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1}}}`,
+		replyCT: "application/json",
+	},
+}
+
+// A call of another program on the turn's gateway, which offers tools under
+// a system prompt of its own, is a side call: recorded on its turn with side
+// on every event and its cost, sent on, never a turn.completed. The agent's
+// own calls before and after it are not marked, though their tools and cache
+// markers move, and the last still ends the turn. The same request first on
+// a turn of its own is that turn's line.
+func TestOtherProgramsCallIsMarkedAndEndsNoTurn(t *testing.T) {
+	for _, tc := range lineCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var got []string
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				b, _ := io.ReadAll(r.Body)
+				mu.Lock()
+				got = append(got, string(b))
+				mu.Unlock()
+				w.Header().Set("Content-Type", tc.replyCT)
+				io.WriteString(w, tc.reply)
+			}))
+			defer upstream.Close()
+			u, _ := url.Parse(upstream.URL)
+			mem := &event.Memory{}
+			g := New(u, tc.a, mem)
+			gw := httptest.NewServer(g)
+			defer gw.Close()
+			post := func(turn, body string) []event.Event {
+				t.Helper()
+				before := len(mem.Events())
+				resp, err := rawClient().Post(gw.URL+"/s/s1/t/"+turn+tc.path, "application/json", strings.NewReader(body))
+				if err != nil {
+					t.Fatal(err)
+				}
+				io.ReadAll(resp.Body)
+				resp.Body.Close()
+				settled(t, g, "s1", turn)
+				return mem.Events()[before:]
+			}
+			const turn, next = "t_1111111111111111", "t_2222222222222222"
+			own := func(name string, evs []event.Event) {
+				t.Helper()
+				ended := false
+				for _, e := range evs {
+					ended = ended || e.Kind == event.TurnCompleted
+					if e.Side {
+						t.Errorf("the agent's %s call's %s is marked side", name, e.Kind)
+					}
+				}
+				if !ended {
+					t.Errorf("the agent's %s call, which ended with a stop, recorded no turn.completed", name)
+				}
+			}
+
+			own("first", post(turn, tc.main))
+			other := post(turn, tc.other)
+			kinds := map[event.Kind]bool{}
+			for _, e := range other {
+				kinds[e.Kind] = true
+				if !e.Side || e.Turn != turn {
+					t.Errorf("the other program's %s: side %v turn %q, want side on turn %s", e.Kind, e.Side, e.Turn, turn)
+				}
+				if e.Kind == event.ModelResponded && e.Usage == nil {
+					t.Error("the other program's model.responded has no usage: its cost is not recorded")
+				}
+			}
+			if !kinds[event.ModelRequested] || !kinds[event.ModelResponded] {
+				t.Errorf("the other program's events = %v, want model.requested and model.responded", kinds)
+			}
+			if kinds[event.TurnCompleted] {
+				t.Error("the other program's reply ended the turn: turn.completed recorded")
+			}
+			mu.Lock()
+			if len(got) != 2 || got[1] != tc.other {
+				t.Errorf("the vendor got %q, want the other program's call as it sent it", got)
+			}
+			mu.Unlock()
+			own("next", post(turn, tc.again))
+			own("first, on a turn of its own", post(next, tc.other))
+		})
+	}
+}
+
+// A turn's line outlasts the gateway's bound while the turn runs with no
+// call open, as while its shell runs a claude -p: at the bound the oldest
+// lines go, never the newest, so the other program's call is still marked
+// side. EndTurn lets a turn's line go once its run has ended. CodeRabbit,
+// 2026-12-17.
+func TestTurnLineKeptAtTheBoundAndEndedWithTheRun(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, lineCases[0].reply)
+	}))
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+	mem := &event.Memory{}
+	g := New(u, anthropic.Adapter{}, mem)
+	gw := httptest.NewServer(g)
+	defer gw.Close()
+	post := func(turn, body string) []event.Event {
+		t.Helper()
+		before := len(mem.Events())
+		resp, err := rawClient().Post(gw.URL+"/s/s1/t/"+turn+"/v1/messages?beta=true", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.ReadAll(resp.Body)
+		resp.Body.Close()
+		settled(t, g, "s1", turn)
+		return mem.Events()[before:]
+	}
+	sided := func(evs []event.Event) bool {
+		for _, e := range evs {
+			if e.Kind == event.ModelRequested {
+				return e.Side
+			}
+		}
+		t.Fatal("no model.requested")
+		return false
+	}
+
+	// Turns whose end never reached the gateway, older than this one.
+	g.openMu.Lock()
+	for i := 0; i < maxLines-1; i++ {
+		g.lineSeq++
+		g.lines[turnKey{"s0", fmt.Sprintf("t_%016x", i)}] = turnLine{seq: g.lineSeq}
+	}
+	g.openMu.Unlock()
+	const turn = "t_3333333333333333"
+	post(turn, claudeMain)
+	post("t_4444444444444444", claudeMain) // reaches the bound
+	g.openMu.Lock()
+	n := len(g.lines)
+	g.openMu.Unlock()
+	if n >= maxLines {
+		t.Fatalf("%d lines kept, want the oldest let go at the bound of %d", n, maxLines)
+	}
+	if !sided(post(turn, claudeOther)) {
+		t.Error("the other program's call after the bound was not marked side: the running turn's line was let go")
+	}
+
+	g.EndTurn("s1", turn)
+	if sided(post(turn, claudeOther)) {
+		t.Error("after EndTurn the turn's old line still held")
+	}
+}
+
+// Control's relay sees a replayed Claude turn's requests as the runner sent
+// them on: own replay puts the earlier turn's billing header on the agent's
+// requests (replay withHeader), but a compacted one goes on with the current
+// process's (claude passOn). Both are the agent's own line: neither is
+// marked, and the last still ends the turn. Codex review, 2026-12-17.
+func TestBillingHeaderIsNotTheLine(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, lineCases[0].reply)
+	}))
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+	mem := &event.Memory{}
+	g := New(u, anthropic.Adapter{}, mem)
+	gw := httptest.NewServer(g)
+	defer gw.Close()
+	const turn = "t_5555555555555555"
+	compacted := strings.Replace(claudeAgain, "cc_version=2.1.341.d89", "cc_version=2.1.341.a07", 1)
+	for _, body := range []string{claudeMain, compacted} {
+		resp, err := rawClient().Post(gw.URL+"/s/s1/t/"+turn+"/v1/messages?beta=true", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.ReadAll(resp.Body)
+		resp.Body.Close()
+		settled(t, g, "s1", turn)
+	}
+	ended := 0
+	for _, e := range mem.Events() {
+		if e.Side {
+			t.Errorf("the agent's own %s is marked side", e.Kind)
+		}
+		if e.Kind == event.TurnCompleted {
+			ended++
+		}
+	}
+	if ended != 2 {
+		t.Errorf("%d turn.completed, want one for each of the agent's calls", ended)
+	}
 }

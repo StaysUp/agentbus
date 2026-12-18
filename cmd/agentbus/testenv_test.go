@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/harness"
 )
 
@@ -162,8 +163,60 @@ func startT(t testing.TB, c config) (*service, error) {
 	if c.lookPath == nil {
 		c.lookPath = ownEnv(t).LookPath
 	}
+	// up's built-in runner keeps everything in a runner folder of its own:
+	// one beside the test's data folder, never the person's.
+	if c.mode == modeUp && c.runnerRoot == "" {
+		c.runnerRoot = runnerHomeOf(t, c.home)
+	}
 	return start(c)
 }
+
+// runnerHomeOf is the runner's own folder a test gives up or a runner whose
+// control keeps its data folder at home: beside it, never in it, and removed
+// with the test.
+func runnerHomeOf(t testing.TB, home string) string {
+	r := upRunnerRoot(home)
+	t.Cleanup(func() { os.RemoveAll(r) })
+	return r
+}
+
+// upRunnerRoot is the runner folder runnerHomeOf gives a test's up with
+// data folder home, and upRunnerState its state folder, where up's built-in
+// runner keeps its log, store, identity and folders.
+// Its real path, as the runner uses it (realRunnerFolder): the folder holding
+// home is read through its links (macOS's /var is /private/var).
+func upRunnerRoot(home string) string {
+	home = filepath.Clean(home)
+	dir := filepath.Dir(home)
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = real
+	}
+	return filepath.Join(dir, filepath.Base(home)+"-runner")
+}
+
+func upRunnerState(home string) string { return stateOf(upRunnerRoot(home)) }
+
+// logOf is the log named name of a test's up with data folder home: up's
+// runner.log is in its runner's state folder, the rest in up's logs/.
+func logOf(home, name string) string {
+	if name == "runner.log" {
+		return filepath.Join(upRunnerState(home), "logs", name)
+	}
+	return filepath.Join(home, "logs", name)
+}
+
+// runnerFolders opens the folders.json of the runner with its own folder at
+// root, before the runner starts, as a test that needs its machine id does.
+func runnerFolders(root string) (*folders.Registry, error) {
+	if err := os.MkdirAll(stateOf(root), 0o700); err != nil {
+		return nil, err
+	}
+	return folders.Open(filepath.Join(stateOf(root), "folders.json"))
+}
+
+// runnerFolderEnv is the variable that gives a process up or runner starts the
+// runner folder root.
+func runnerFolderEnv(root string) string { return runnerHomeEnv + "=" + root }
 
 // withoutHarnesses keeps the machine's harness programs off a test's PATH,
 // and keeps the rest of their folder and the test's own fakes on it.

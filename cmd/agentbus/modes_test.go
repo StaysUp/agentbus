@@ -17,8 +17,11 @@ func TestModeFlags(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
 	env := func(k string) string {
-		if k == "AGENTBUS_HOME" {
+		switch k {
+		case "AGENTBUS_HOME":
 			return home
+		case runnerHomeEnv:
+			return home + "-runner"
 		}
 		return ""
 	}

@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -366,22 +365,9 @@ func gitRun(t *testing.T, dir string, args ...string) {
 	}
 }
 
-// isolationSetting writes the isolation key, retired in 0.6.12, into home's
-// permissions file, before the service starts, as an older version left it.
-func isolationSetting(t *testing.T, home, value string) {
-	t.Helper()
-	if err := os.MkdirAll(home, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(home, "permissions.toml"), []byte("isolation = \""+value+"\"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // A new session runs in its own copy of its folder, exactly as the folder is
 // now, uncommitted edits included, in a repo or not; isolate false runs in the
-// folder itself. A permissions file an older version left with the retired
-// isolation key ("git" and "none" among its values) changes none of it.
+// folder itself.
 func TestNewSessionIsolated(t *testing.T) {
 	t.Parallel()
 	repo := t.TempDir()
@@ -395,15 +381,12 @@ func TestNewSessionIsolated(t *testing.T) {
 	os.WriteFile(filepath.Join(plain, "a.txt"), []byte("uncommitted"), 0o600)
 	real := func(p string) string { r, _ := filepath.EvalSymlinks(p); return r }
 
-	for _, setting := range []string{"", "git", "none"} {
+	{
 		home := t.TempDir()
-		if setting != "" {
-			isolationSetting(t, home, setting)
-		}
 		svc := runService(t, home, nil, 0)
 		tok := readToken(t, home)
 		// A copy is named after its workspace.
-		copied := func(ws string) string { return filepath.Join(newCopies(home), ws) }
+		copied := func(ws string) string { return filepath.Join(newCopies(upRunnerRoot(home)), ws) }
 		mine := func(f string) func(string) string { return func(string) string { return f } }
 		for _, tc := range []struct {
 			name    string
@@ -415,7 +398,7 @@ func TestNewSessionIsolated(t *testing.T) {
 			{"isolate false", filepath.Join(repo, "sub"), false, mine(filepath.Join(repo, "sub"))},
 			{"not a repo", plain, nil, copied},
 		} {
-			name := "setting " + strconv.Quote(setting) + ", " + tc.name
+			name := tc.name
 			report := filepath.Join(t.TempDir(), "report")
 			ownEnv(t).Setenv("ABTEST_FAKE_OUT", report)
 			body := map[string]any{"agent": "claude", "folder": tc.folder, "prompt": "hi"}
@@ -469,7 +452,7 @@ func TestCopiedSessionKeptAcrossTurnsAndArchive(t *testing.T) {
 	j = waitJob(t, svc, tok, j.ID)
 	// The copy is named after its workspace, not its session.
 	ws := string(j.Spec.Workspace)
-	want := filepath.Join(newCopies(home), ws)
+	want := filepath.Join(newCopies(upRunnerRoot(home)), ws)
 	// The control plane knows the copy by its space, never by a path.
 	if j.State != queue.Finished || j.Workspace == nil || j.Workspace.Kind != queue.WorkspaceCopy || j.Workspace.Space != ws ||
 		j.Workspace.Folder != "" {
@@ -504,7 +487,7 @@ func TestCopiedSessionKeptAcrossTurnsAndArchive(t *testing.T) {
 	if fi, err := os.Stat(want); err != nil || !fi.IsDir() {
 		t.Fatalf("the copy was removed by archive: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(newCopies(home), ".isolation", ws)); err != nil {
+	if _, err := os.Stat(filepath.Join(newCopies(upRunnerRoot(home)), ".isolation", ws)); err != nil {
 		t.Fatalf("the isolation record was removed by archive: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(want, "made.txt")); err != nil {
@@ -606,7 +589,7 @@ func TestIsolatedSubfolderKeptAcrossTurnsAndReview(t *testing.T) {
 	j = waitJob(t, svc, tok, j.ID)
 	// The copy is named after its workspace, not its session.
 	ws := string(j.Spec.Workspace)
-	want := filepath.Join(newCopies(home), ws)
+	want := filepath.Join(newCopies(upRunnerRoot(home)), ws)
 	if j.State != queue.Finished || j.Workspace == nil || j.Workspace.Space != ws || j.Workspace.Folder != "" {
 		t.Fatalf("first job %s, workspace %+v, want space %s", j.State, j.Workspace, ws)
 	}
@@ -641,7 +624,7 @@ func TestIsolatedSubfolderKeptAcrossTurnsAndReview(t *testing.T) {
 	}
 	// Close is retired (B14): closed:true archives and removes nothing, so the
 	// copy survives.
-	if _, err := os.Stat(filepath.Join(newCopies(home), ws)); err != nil {
+	if _, err := os.Stat(filepath.Join(newCopies(upRunnerRoot(home)), ws)); err != nil {
 		t.Fatalf("the copy was removed by archive: %v", err)
 	}
 }

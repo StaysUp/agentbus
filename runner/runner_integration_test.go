@@ -265,7 +265,9 @@ func newWorld(t *testing.T, capacity int, record ...bool) *world {
 	if capacity == 0 {
 		capacity = 8
 	}
-	if _, err := q.SetTurnsAtOnce(queue.DefaultTeam, r.ID(), &capacity); err != nil {
+	// Control names the machine by its own id, never the runner's sign-in
+	// (queue/machines.go), as PUT /api/v0/runners/{id}/turns-at-once does.
+	if _, err := q.SetTurnsAtOnce(queue.DefaultTeam, fr.Machine(), &capacity); err != nil {
 		t.Fatal(err)
 	}
 	w.q, w.st, w.eng, w.plane, w.cancel, w.done, w.folder, w.log, w.r, w.settings = q, st, eng, plane, cancel, make(chan struct{}), t.TempDir(), log, r, set

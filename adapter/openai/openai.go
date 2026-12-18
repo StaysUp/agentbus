@@ -938,6 +938,22 @@ func (Adapter) TurnBasis(body []byte) []byte {
 	return out
 }
 
+// Line is the request's prompt_cache_key, the key the Responses API caches
+// one conversation under, as own replay names the main thread (replay
+// threadOf), so the two never disagree on which call is the agent's own.
+// codex 0.164.0 names each thread in it: a codex its shell starts, or a
+// subagent, has a thread of its own. Its instructions are the same from
+// every process, so they tell nothing apart.
+func (Adapter) Line(body []byte) []byte {
+	var req struct {
+		PromptCacheKey json.RawMessage `json:"prompt_cache_key"`
+	}
+	if json.Unmarshal(body, &req) != nil {
+		return nil
+	}
+	return adapter.Canon(req.PromptCacheKey)
+}
+
 // hasData says whether a raw JSON value holds anything beyond null, an empty
 // string, or an empty list.
 func hasData(raw json.RawMessage) bool {

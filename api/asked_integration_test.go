@@ -752,13 +752,12 @@ func TestOnAPIAuth(t *testing.T) {
 
 // An on does not count as work asked for (0.6.8; the coordinator's gap of
 // 2026-11-27, whose ons used its whole tree budget), and since 0.6.11 no count
-// cap is left: a permissions.toml that still holds max_jobs_per_tree = 2 is
-// read with it left out, so a turn that asked for one job and registered ons
-// asks on, past the old cap.
+// cap is left: a turn that asked for one job and registered ons asks on,
+// past the old tree cap of 2.
 func TestOnsDoNotCountAsAskedWork(t *testing.T) {
 	t.Parallel()
 	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
-	if err := os.WriteFile(perm, []byte("[limits]\nmax_jobs_per_tree = 2\n"), 0o600); err != nil {
+	if err := os.WriteFile(perm, []byte(""), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	e, dir := askEnvWith(t, perm)
@@ -1023,7 +1022,7 @@ func TestAskPolicyFromPermissions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("[limits]\nmax_jobs_per_turn = 2\n")
+	write("")
 	e, dir := askEnvWith(t, perm)
 	folder := t.TempDir()
 	root := e.firstTurn(t, folder, "claude", "root", true)
@@ -1032,7 +1031,7 @@ func TestAskPolicyFromPermissions(t *testing.T) {
 	ask(t, e, tok, `{"agent":"claude","prompt":"child"}`)
 	code, out := askRaw(t, e, tok, `{"agent":"claude","prompt":"quick"}`)
 	if code != 202 {
-		t.Fatalf("past the retired max_jobs_per_turn = 2: %d %s, want it to start", code, out)
+		t.Fatalf("past the old turn cap of 2: %d %s, want it to start", code, out)
 	}
 	// Phase 1 checks that need the asker's own live token: a broken file does
 	// not reach it either, and the routes that stay closed to a turn token
@@ -1064,18 +1063,15 @@ func TestAskPolicyFromPermissions(t *testing.T) {
 	}
 
 	// Phase 2: the asked "child" runs once the asker's turn ends, under the
-	// file as it is then: every retired switch off, scope "session", and a
-	// cost cap. Its own token reads and renames within its tree with the
-	// retired switches off, and reaches nothing outside it.
-	write("[agent_api]\nscope = \"session\"\nread = false\nlist_agents = false\nstart = false\nreview = false\ncancel = false\nrename = false\n" +
-		"[limits]\nmax_cost_usd_per_tree = 0.25\n")
+	// file as it is then: a cost cap. Its own token reads and renames within
+	// its tree, and reaches nothing outside it.
+	write("[limits]\nmax_cost_usd_per_tree = 0.25\n")
 	release(dir, "root")
 	child := tokenOf(t, dir, "child")
 	// Another tree: a session the person started on their own, in its own
 	// workspace, so it runs beside the child.
 	other := e.firstTurn(t, t.TempDir(), "claude", "other", true)
-	// Every retired switch off, scope "session": the file reads, and the
-	// child's token still reads, lists, starts, reviews, stops and renames
+	// The child's token reads, lists, starts, reviews, stops and renames
 	// within its tree, the person's session included.
 	for _, tc := range []struct {
 		name, method, path, body string
@@ -1087,7 +1083,7 @@ func TestAskPolicyFromPermissions(t *testing.T) {
 		{"rename the person's session", "PATCH", "/api/v0/sessions/" + root.Session, `{"title":"Named in the tree"}`},
 	} {
 		if code, out := as(t, e, child, tc.method, tc.path, tc.body); code != 200 {
-			t.Errorf("%s with the retired switches off: %d %s, want 200", tc.name, code, out)
+			t.Errorf("%s: %d %s, want 200", tc.name, code, out)
 		}
 	}
 	started := ask(t, e, child, `{"agent":"claude","prompt":"quick"}`)

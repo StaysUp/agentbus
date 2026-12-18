@@ -56,7 +56,7 @@ func TestRunnerUsesAPIKeysSetInSettings(t *testing.T) {
 	}
 	runOne := func(h string) queue.Job {
 		t.Helper()
-		j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": ids[h], "folder_ref": ns.ref, "connector": ns.connector, "prompt": "hello"})
+		j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": ids[h], "folder_ref": ns.ref, "machine": ns.connector, "prompt": "hello"})
 		return waitJob(t, ns.server, ns.tok, j.ID)
 	}
 
