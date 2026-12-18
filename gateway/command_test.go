@@ -314,6 +314,8 @@ func TestForbiddenSeesANameValueArgument(t *testing.T) {
 		`make "CMD?=git push"`,
 		`make CMD+="git push"`,
 		`make "CMD!=git push"`,
+		// Unquoted, the ? makes the word a glob; make still gets CMD?=.
+		`make CMD?="git push"`,
 	} {
 		if d, rule := DecideCommand(r, line); d != Refuse || rule != "git push" {
 			t.Errorf("%s: %v %q, want refused by git push", line, d, rule)
@@ -332,6 +334,12 @@ func TestForbiddenSeesANameValueArgument(t *testing.T) {
 		if d, _ := DecideCommand(r, line); d != Allow {
 			t.Errorf("%s: %v, want allowed", line, d)
 		}
+	}
+	// The value as written is probed too, not only with its leading ='s
+	// dropped: tar runs =gzip as a program's name.
+	r.Forbid = []string{"=gzip"}
+	if line := "tar --use-compress-program==gzip -cf a.tar x"; func() Decision { d, _ := DecideCommand(r, line); return d }() != Refuse {
+		t.Errorf("%s: want refused by =gzip", line)
 	}
 	r.Forbid = []string{"docker push"}
 	if line := "make CONTAINER_TOOL=docker push"; func() Decision { d, _ := DecideCommand(r, line); return d }() != Allow {

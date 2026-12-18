@@ -398,6 +398,15 @@ func (w *walker) scan(words, env []word, depth int, covered []word) (opaque, ok 
 	}
 	for k := from; k < len(words); k++ {
 		x := words[k]
+		// An unquoted ? makes make CMD?="git push" a glob word, but make
+		// still gets CMD?= and runs the value: a glob word whose = has the
+		// ? just before it, and whose value is read exactly, is probed as
+		// nameValue's are.
+		if i := strings.Index(x.text, "="); !data[k] && x.kind == globWord && i > 0 && x.text[i-1:i] == nonLiteral {
+			if v, ok := nameValue(x.text[:i-1] + "?" + x.text[i:]); ok && !strings.Contains(v, nonLiteral) && !w.probeText(v, depth, true) {
+				return opaque, false
+			}
+		}
 		if data[k] || x.kind != exactWord {
 			continue
 		}
@@ -464,9 +473,13 @@ func optionValues(s string) []string {
 		out = append(out, s[2:])
 	}
 	// ssh takes a second = as part of the value, so -oProxyCommand==CMD runs
-	// CMD: the value is read from after the last of the leading ='s.
-	if _, v, ok := strings.Cut(s, "="); ok && strings.TrimLeft(v, "=") != "" {
-		out = append(out, strings.TrimLeft(v, "="))
+	// CMD: the value is read as written, and again from after the last of
+	// its leading ='s.
+	if _, v, ok := strings.Cut(s, "="); ok && v != "" {
+		out = append(out, v)
+		if t := strings.TrimLeft(v, "="); t != "" && t != v {
+			out = append(out, t)
+		}
 	}
 	return out
 }
