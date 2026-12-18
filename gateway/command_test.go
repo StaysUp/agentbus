@@ -306,6 +306,14 @@ func TestForbiddenSeesANameValueArgument(t *testing.T) {
 		`ssh -o "ProxyCommand=git push origin" host`,
 		`ssh -o ProxyCommand="git push origin" host`,
 		`ssh -o "LocalCommand=git push" -o PermitLocalCommand=yes host`,
+		// ssh and make take a second = as part of the value, and make runs
+		// each of its assignment forms (review, #542).
+		`ssh -o "ProxyCommand==git push origin" host`,
+		`ssh -oProxyCommand="=git push origin" host`,
+		`make CMD:="git push"`,
+		`make "CMD?=git push"`,
+		`make CMD+="git push"`,
+		`make "CMD!=git push"`,
 	} {
 		if d, rule := DecideCommand(r, line); d != Refuse || rule != "git push" {
 			t.Errorf("%s: %v %q, want refused by git push", line, d, rule)
@@ -316,9 +324,17 @@ func TestForbiddenSeesANameValueArgument(t *testing.T) {
 		"git -c user.name=x commit -m y",
 		`curl "https://x/?a=b"`,
 		"make CC=gcc",
+		// The value is probed on its own, not joined to the words after it:
+		// "$IMG" names an image, not a script for bash (review, #542).
+		`docker run -e SHELL=bash "$IMG"`,
+		"make SUDO=sudo -j4 install",
 	} {
 		if d, _ := DecideCommand(r, line); d != Allow {
 			t.Errorf("%s: %v, want allowed", line, d)
 		}
+	}
+	r.Forbid = []string{"docker push"}
+	if line := "make CONTAINER_TOOL=docker push"; func() Decision { d, _ := DecideCommand(r, line); return d }() != Allow {
+		t.Errorf("%s: want allowed", line)
 	}
 }

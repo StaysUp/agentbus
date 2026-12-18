@@ -404,11 +404,13 @@ func (w *walker) scan(words, env []word, depth int, covered []word) (opaque, ok 
 		if !w.probeText(x.text, depth, false) {
 			return opaque, false
 		}
-		values := optionValues(x.text)
-		if v, ok := nameValue(x.text); ok {
-			values = append(values, v)
+		// A NAME=VALUE value is probed on its own, never joined to the words
+		// after it: in docker run -e SHELL=bash "$IMG" the next word names an
+		// image, not a script for bash (review, #542).
+		if v, ok := nameValue(x.text); ok && !w.probeText(v, depth, true) {
+			return opaque, false
 		}
-		for _, v := range values {
+		for _, v := range optionValues(x.text) {
 			if !w.probeText(v, depth, false) {
 				return opaque, false
 			}
@@ -461,8 +463,10 @@ func optionValues(s string) []string {
 	if s[1] != '-' {
 		out = append(out, s[2:])
 	}
-	if _, v, ok := strings.Cut(s, "="); ok && v != "" {
-		out = append(out, v)
+	// ssh takes a second = as part of the value, so -oProxyCommand==CMD runs
+	// CMD: the value is read from after the last of the leading ='s.
+	if _, v, ok := strings.Cut(s, "="); ok && strings.TrimLeft(v, "=") != "" {
+		out = append(out, strings.TrimLeft(v, "="))
 	}
 	return out
 }
@@ -470,13 +474,30 @@ func optionValues(s string) []string {
 // nameValue is the value of a word written NAME=VALUE that does not start
 // with a dash: ssh -o "ProxyCommand=git push origin" gives the option as a
 // word of its own, and ssh runs its value as a shell line. As a line, that
-// word reads as an assignment before a command, so the value is probed as
-// optionValues' are. NAME is letters, digits, underscore, dash and dot, the
-// shape of an option or a setting; a word with another character before the
-// first = (a URL such as https://x/?a=b, a path) is no such word.
+// word reads as an assignment before a command, so the value is probed on
+// its own, as a shell line and as a command name. NAME is letters, digits,
+// underscore, dash and dot, the shape of an option or a setting; a word with
+// another character before the first = (a URL such as https://x/?a=b, a
+// path) is no such word. make's other assignments count too, as make runs
+// each: NAME:=, NAME::=, NAME:::=, NAME?=, NAME+= and NAME!= (whose value
+// make runs as a shell line itself). As in optionValues, the value starts
+// after the last of its leading ='s, since ssh and make keep the extra = in
+// the value it runs.
 func nameValue(s string) (string, bool) {
 	name, v, ok := strings.Cut(s, "=")
-	if !ok || name == "" || v == "" || name[0] == '-' {
+	if !ok || name == "" || name[0] == '-' {
+		return "", false
+	}
+	switch {
+	case strings.HasSuffix(name, ":"):
+		name = strings.TrimRight(name, ":")
+		if len(s)-len(v)-len(name)-1 > 3 { // more than make's :::=
+			return "", false
+		}
+	case strings.HasSuffix(name, "?"), strings.HasSuffix(name, "+"), strings.HasSuffix(name, "!"):
+		name = name[:len(name)-1]
+	}
+	if v = strings.TrimLeft(v, "="); name == "" || v == "" {
 		return "", false
 	}
 	for _, c := range name {
