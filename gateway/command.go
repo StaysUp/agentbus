@@ -833,13 +833,24 @@ func shellScript(words []word) (script string, found, known bool) {
 func execCommands(script string) []string {
 	var out []string
 	key := false // the last token was a cmd key
-	// prev is the last character that was not space or a comment, and
-	// prevWord the last word, to tell a regular expression from a division.
 	var prev byte
-	prevWord := ""
-	// open holds the brackets open at i, innermost last: a shorthand cmd is
-	// one only inside braces, never in a call's arguments or an array.
-	var open []byte
+	pos := stmtStart
+	var open []jsFrame
+	var topQuestion int // unmatched ? outside any bracket
+	var nextParen frameKind
+	var nextBrace frameKind
+	var classBrace frameKind
+	classDepth := -1
+	afterArrow := false
+	afterJump := false
+
+	questionPtr := func() *int {
+		if len(open) > 0 {
+			return &open[len(open)-1].question
+		}
+		return &topQuestion
+	}
+
 	for i := 0; i < len(script); {
 		c := script[i]
 		if key && !isJSSpace(c) && !strings.HasPrefix(script[i:], "//") && !strings.HasPrefix(script[i:], "/*") &&
@@ -859,15 +870,17 @@ func execCommands(script string) []string {
 			}
 		case isJSSpace(c):
 			i++
-		case c == '/' && regexAllowed(prev, prevWord):
+		case c == '/' && pos != afterValue:
 			// A regular expression literal, such as /https?:\/\//: its
 			// slashes are not a comment, and its text is not code.
 			i = regexEnd(script, i)
-			prev, prevWord, key = 'r', "", false
+			prev, pos, key = 'r', afterValue, false
+			nextParen, nextBrace, afterArrow, afterJump = 0, 0, false, false
 		case c == '"' || c == '\'':
 			v, end, _ := jsString(script, i)
 			i = end
-			prev, prevWord = c, ""
+			prev, pos = c, afterValue
+			nextParen, nextBrace, afterArrow, afterJump = 0, 0, false, false
 			if key {
 				out = append(out, v)
 				key = false
@@ -882,21 +895,22 @@ func execCommands(script string) []string {
 			key = v == "cmd" && nextIs(script, i, ':')
 			if key {
 				i = skipJS(script, i) + 1
-				prev = ':'
+				prev, pos = ':', exprStart
 			}
 		case c == '`':
 			v, end, hasExpr, _ := jsTemplatePart(script, i)
 			i = end
+			nextParen, nextBrace, afterArrow, afterJump = 0, 0, false, false
 			if hasExpr {
 				if key {
 					out = append(out, runTimeCommand)
 					key = false
 				}
-				open = append(open, '$')
-				prev, prevWord = '(', ""
+				open = append(open, jsFrame{kind: templateExpr})
+				prev, pos = '(', exprStart
 				continue
 			}
-			prev, prevWord = '`', ""
+			prev, pos = '`', afterValue
 			if key {
 				out = append(out, v)
 				key = false
@@ -908,74 +922,179 @@ func execCommands(script string) []string {
 			key = v == "cmd" && nextIs(script, i, ':')
 			if key {
 				i = skipJS(script, i) + 1
-				prev = ':'
+				prev, pos = ':', exprStart
 			}
-		case c == '}' && len(open) > 0 && open[len(open)-1] == '$':
+		case c == '}' && len(open) > 0 && open[len(open)-1].kind == templateExpr:
 			open = open[:len(open)-1]
+			if len(open) < classDepth {
+				classBrace, classDepth = 0, -1
+			}
 			_, end, hasExpr, _ := jsTemplatePart(script, i)
 			i = end
 			key = false
+			nextParen, nextBrace, afterArrow, afterJump = 0, 0, false, false
 			if hasExpr {
-				open = append(open, '$')
-				prev, prevWord = '(', ""
+				open = append(open, jsFrame{kind: templateExpr})
+				prev, pos = '(', exprStart
 			} else {
-				prev, prevWord = '`', ""
+				prev, pos = '`', afterValue
 			}
 		case isIdent(c):
 			k := i
 			for k < len(script) && isIdent(script[k]) {
 				k++
 			}
+			word := script[i:k]
 			// The shorthand {cmd} or {…, cmd}: the value of a variable.
-			if script[i:k] == "cmd" && len(open) > 0 && (open[len(open)-1] == '{' || open[len(open)-1] == 'o') &&
+			if word == "cmd" && len(open) > 0 && open[len(open)-1].kind == objectBrace &&
 				(prev == '{' || prev == ',') && (nextIs(script, k, ',') || nextIs(script, k, '}')) {
 				out = append(out, runTimeCommand)
 			}
-			word := script[i:k]
+			nextBrace, afterArrow = 0, false
 			if prev == '.' {
-				word = "." // a property name (stats.in), never a keyword
+				pos = afterValue
+				nextParen, afterJump = 0, false
+			} else if afterJump {
+				// A label after break or continue ends a statement; / after it is a regex.
+				pos, nextParen, afterJump = stmtStart, 0, false
+			} else {
+				pos, nextParen, classBrace, classDepth, afterJump = stepKeyword(word, pos, nextParen, classBrace, classDepth, len(open))
 			}
-			prev, prevWord = c, word
-			key = script[i:k] == "cmd" && nextIs(script, k, ':')
+			prev = c
+			key = word == "cmd" && nextIs(script, k, ':')
 			i = k
 			if key {
 				i = skipJS(script, i) + 1
-				prev = ':'
+				prev, pos = ':', exprStart
+				nextParen = 0
 			}
 		default:
+			afterJump = false
 			if (c == '+' || c == '-') && i+1 < len(script) && script[i+1] == c {
-				prev, prevWord, key = ')', "", false
+				prev, pos, key = ')', afterValue, false
+				nextParen, nextBrace, afterArrow = 0, 0, false
 				i += 2
 				continue
 			}
 			if c == '=' && i+1 < len(script) && script[i+1] == '>' {
-				prev, prevWord, key = '=', "=>", false
+				prev, pos, key = '=', exprStart, false
+				nextParen, nextBrace, afterArrow = 0, 0, true
 				i += 2
 				continue
 			}
-			nextPrev := c
-			switch c {
-			case '{':
-				if isObjectBrace(prev, prevWord) {
-					open = append(open, 'o')
-				} else {
-					open = append(open, '{')
+			if c == '?' && i+1 < len(script) {
+				if script[i+1] == '.' && (i+2 >= len(script) || script[i+2] < '0' || script[i+2] > '9') {
+					prev, pos, key = '.', exprStart, false
+					nextParen, nextBrace, afterArrow = 0, 0, false
+					i += 2
+					continue
 				}
-			case '[', '(':
-				open = append(open, c)
-			case '}':
-				if len(open) > 0 {
-					if open[len(open)-1] == 'o' {
-						nextPrev = ')'
-					}
-					open = open[:len(open)-1]
-				}
-			case ']', ')':
-				if len(open) > 0 {
-					open = open[:len(open)-1]
+				if script[i+1] == '?' {
+					prev, pos, key = '?', exprStart, false
+					nextParen, nextBrace, afterArrow = 0, 0, false
+					i += 2
+					continue
 				}
 			}
-			prev, prevWord, key = nextPrev, "", false
+			if c == '*' && (nextParen == headParen || nextParen == exprHeadParen) {
+				// function* f() {} keeps its pending parameter-list kind.
+				prev, pos, key = '*', exprStart, false
+				nextBrace, afterArrow = 0, false
+				i++
+				continue
+			}
+			savedBrace, savedParen, wasArrow := nextBrace, nextParen, afterArrow
+			nextParen, nextBrace, afterArrow = 0, 0, false
+			switch c {
+			case '{':
+				bk := blockBrace
+				switch {
+				case savedBrace != 0:
+					bk = savedBrace
+				case classBrace != 0 && len(open) == classDepth:
+					bk = classBrace
+					classBrace, classDepth = 0, -1
+				case pos == exprStart && !wasArrow:
+					bk = objectBrace
+				}
+				open = append(open, jsFrame{kind: bk})
+				if bk == objectBrace {
+					pos = exprStart
+				} else {
+					pos = stmtStart
+				}
+			case '}':
+				pos = stmtStart
+				if len(open) > 0 {
+					top := open[len(open)-1].kind
+					open = open[:len(open)-1]
+					if top == objectBrace || top == exprBodyBrace {
+						pos = afterValue
+					}
+				}
+				if len(open) < classDepth {
+					classBrace, classDepth = 0, -1
+				}
+			case '(':
+				pk := groupParen
+				if savedParen != 0 {
+					pk = savedParen
+				}
+				open = append(open, jsFrame{kind: pk})
+				pos = exprStart
+			case ')':
+				pos = afterValue
+				if len(open) > 0 {
+					top := open[len(open)-1].kind
+					open = open[:len(open)-1]
+					switch top {
+					case stmtParen:
+						pos = stmtStart
+					case exprHeadParen:
+						nextBrace = exprBodyBrace
+					case headParen:
+						nextBrace = blockBrace
+						pos = stmtStart
+					}
+				}
+				if len(open) < classDepth {
+					classBrace, classDepth = 0, -1
+				}
+			case '[':
+				open = append(open, jsFrame{kind: arrayBracket})
+				pos = exprStart
+			case ']':
+				if len(open) > 0 {
+					open = open[:len(open)-1]
+				}
+				if len(open) < classDepth {
+					classBrace, classDepth = 0, -1
+				}
+				pos = afterValue
+			case ';':
+				pos = stmtStart
+				*questionPtr() = 0
+				if len(open) == classDepth {
+					classBrace, classDepth = 0, -1
+				}
+			case '?':
+				*questionPtr()++
+				pos = exprStart
+			case ':':
+				q := questionPtr()
+				if len(open) > 0 && open[len(open)-1].kind == objectBrace && *q == 0 {
+					pos = exprStart
+				} else if *q > 0 {
+					*q--
+					pos = exprStart
+				} else {
+					// A label, case expr:, or default: starts a statement.
+					pos = stmtStart
+				}
+			default:
+				pos = exprStart
+			}
+			prev, key = c, false
 			i++
 		}
 	}
@@ -988,33 +1107,81 @@ func execCommands(script string) []string {
 // push" as well as "rm".
 const runTimeCommand = `$cmd`
 
+// Slash disambiguation follows Sweet.js / Acorn's reader-level lexer (Disney
+// et al., "Sweeten Your JavaScript", 2014): track whether the next token starts
+// a statement, starts an expression, or follows a value, together with a stack
+// of open brackets that distinguishes object-literal and function/class
+// expression bodies (values, followed by division) from statement, declaration
+// and arrow blocks, and control-header parentheses if/while/for/with/switch/
+// catch (...) (followed by a statement, where / starts a regex). Unlike a full
+// parser, only tokens that move between those three positions are distinguished.
+type jsPos uint8
+
+const (
+	stmtStart  jsPos = iota // start of a statement: / is a regex, { is a block
+	exprStart               // start of an expression: / is a regex, { is an object literal
+	afterValue              // after a value: / is division
+)
+
+type frameKind byte
+
+const (
+	blockBrace    frameKind = '{'
+	objectBrace   frameKind = 'o'
+	exprBodyBrace frameKind = 'e'
+	templateExpr  frameKind = '$'
+	groupParen    frameKind = '('
+	stmtParen     frameKind = 'p'
+	headParen     frameKind = 'h'
+	exprHeadParen frameKind = 'f'
+	arrayBracket  frameKind = '['
+)
+
+type jsFrame struct {
+	kind     frameKind
+	question int // unmatched ternary ? operators at this bracket level
+}
+
+func stepKeyword(word string, pos jsPos, nextParen, classBrace frameKind, classDepth, depth int) (jsPos, frameKind, frameKind, int, bool) {
+	switch word {
+	case "if", "while", "for", "with", "switch":
+		return exprStart, stmtParen, classBrace, classDepth, false
+	case "catch":
+		return stmtStart, stmtParen, classBrace, classDepth, false
+	case "function":
+		if pos == exprStart {
+			return exprStart, exprHeadParen, classBrace, classDepth, false
+		}
+		return exprStart, headParen, classBrace, classDepth, false
+	case "class":
+		if pos == exprStart {
+			return exprStart, 0, exprBodyBrace, depth, false
+		}
+		return exprStart, 0, blockBrace, depth, false
+	case "async":
+		return pos, 0, classBrace, classDepth, false
+	case "await":
+		if nextParen == stmtParen {
+			return exprStart, stmtParen, classBrace, classDepth, false // for await (...)
+		}
+		return exprStart, 0, classBrace, classDepth, false
+	case "else", "do", "try", "finally", "export", "debugger":
+		return stmtStart, 0, classBrace, classDepth, false
+	case "break", "continue":
+		return stmtStart, 0, classBrace, classDepth, true
+	case "return", "typeof", "case", "in", "of", "new", "delete", "void", "throw", "instanceof", "yield", "extends":
+		return exprStart, 0, classBrace, classDepth, false
+	default:
+		if nextParen == headParen || nextParen == exprHeadParen {
+			// A named function's identifier (function f() {}) keeps nextParen for (.
+			return afterValue, nextParen, classBrace, classDepth, false
+		}
+		return afterValue, 0, classBrace, classDepth, false
+	}
+}
+
 func isJSSpace(c byte) bool {
 	return c == ' ' || c == '\t' || c == '\n' || c == '\r'
-}
-
-// regexAllowed says whether a / after prev (and the word prevWord) starts a
-// regular expression rather than a division.
-func regexAllowed(prev byte, prevWord string) bool {
-	switch prevWord {
-	case "return", "typeof", "case", "do", "else", "in", "of", "new", "delete", "void", "throw", "instanceof", "yield", "await", "=>":
-		return true
-	case "":
-	default:
-		return false
-	}
-	return prev == 0 || strings.IndexByte("(,=:[!&|?{};+-*%<>~^", prev) >= 0
-}
-
-// isObjectBrace says whether a { after prev (and prevWord) starts an object
-// literal expression rather than a statement or function body block.
-func isObjectBrace(prev byte, prevWord string) bool {
-	switch prevWord {
-	case "return", "typeof", "case", "in", "of", "new", "delete", "void", "throw", "instanceof", "yield", "await":
-		return true
-	case "":
-		return prev != 0 && strings.IndexByte("(,=:[!&|?+-*%<>~^", prev) >= 0
-	}
-	return false
 }
 
 // regexEnd is the index after the regular expression literal at s[i],
