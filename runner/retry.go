@@ -3,8 +3,10 @@ package runner
 import (
 	"context"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // MaxRetry bounds the wait between takes while control does not answer.
@@ -64,13 +66,37 @@ func (b *retry) away(now time.Time) time.Duration {
 	return now.Sub(b.since)
 }
 
-// retryLine is the log line for a failed take: status 0 is no answer.
-func retryLine(queue string, status int, wait time.Duration) string {
+// retryLine is the log line for a failed take: status 0 is no answer, and why
+// is control's own reason for a refusal, "" when it gave none.
+func retryLine(queue string, status int, wait time.Duration, why string) string {
 	in := strconv.Itoa(int(wait.Round(time.Second)/time.Second)) + "s"
 	if status == 0 {
 		return "control at " + queue + " is not reachable; retrying in " + in
 	}
-	return "control at " + queue + " answered " + strconv.Itoa(status) + " to a take; retrying in " + in
+	line := "control at " + queue + " answered " + strconv.Itoa(status) + " to a take"
+	if why != "" {
+		line += ": " + why
+	}
+	return line + "; retrying in " + in
+}
+
+// refusalMax bounds control's reason in a log line. Control's refusals are
+// fixed wording, but a reply body is control's to choose, and one log line
+// stays one line.
+const refusalMax = 200
+
+// refusalLine is control's reason for a refused call as a log line holds it:
+// one line, trimmed, and cut at a character's own edge when it is long.
+func refusalLine(why string) string {
+	why = strings.TrimSpace(why)
+	if len(why) > refusalMax {
+		cut := refusalMax
+		for cut > 0 && !utf8.RuneStart(why[cut]) {
+			cut--
+		}
+		why = why[:cut] + "…"
+	}
+	return why
 }
 
 // FinishRetry bounds the wait between tries of a turn's end (untilAnswered)
