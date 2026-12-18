@@ -1,3 +1,4 @@
-- **A passphrase is hidden as a password is** in error text and in what a
-  runner sends control: after `passphrase=`, `"passphrase":`, a
-  `--passphrase` flag, and in a header or variable such as `SSH_PASSPHRASE`.
+- **A passphrase is hidden as a password is.** In error text, the value after
+  `passphrase=`, `"passphrase":` or a `--passphrase` flag is hidden. The value
+  of a variable or header named like `SSH_PASSPHRASE` is remembered and hidden
+  wherever it appears, within the limits SECURITY.md lists.
