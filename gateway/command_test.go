@@ -3,6 +3,7 @@ package gateway
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -186,6 +187,11 @@ func TestExecCommands(t *testing.T) {
 		{`tools.exec_command({cmd:"printf 'a\\n' \"x\""})`, []string{"printf 'a\\n' \"x\""}},
 		{`tools.exec_command({cmd:"\` + `u0067it push"})`, []string{"git push"}},
 		{`tools.exec_command({cmd:"\x67it push"})`, []string{"git push"}},
+		{`tools.exec_command({cmd:"\u{67}it push"})`, []string{"git push"}},
+		{`tools.exec_command({cmd:"\u{0000067}it push"})`, []string{"git push"}},
+		{`tools.exec_command({"\u{63}md":"git push"})`, []string{"git push"}},
+		{`tools.exec_command({cmd:"\147it push"})`, []string{"git push"}},
+		{`tools.exec_command({"\143md":"git push"})`, []string{"git push"}},
 		{`tools.exec_command({cmd: /* c */ "git push"})`, []string{"git push"}},
 		{"// {cmd: 'git push'}\ntools.exec_command({cmd:\"git status\"})", []string{"git status"}},
 		{`/* {cmd: "git push"} */ text("example cmd: 'git push'")`, nil},
@@ -214,6 +220,43 @@ func TestExecCommands(t *testing.T) {
 		// codex-cli 0.171.0, 2026-11-23, a live turn: the shorthand, from a loop.
 		{"for (const cmd of [\"uname -a\",\"date\",\"whoami\"]) {\n  const result = await tools.exec_command({cmd});\n  text({cmd, exit_code: result.exit_code, output: result.output});\n}\n",
 			[]string{runTimeCommand, runTimeCommand}},
+		// Template literals: ${...} runs JavaScript, may call exec_command, and
+		// makes a cmd value known only at run time.
+		{"text(`status:\\n${(await tools.exec_command({cmd: \"git push origin main\"})).output}`)",
+			[]string{"git push origin main"}},
+		{"const q = `tick: ${\"`\"}`; await tools.exec_command({cmd: \"git push\"}); const q2 = `${\"`\"}`",
+			[]string{"git push"}},
+		{"text(`${`a ${\"`\"}`} ${(await tools.exec_command({cmd: \"git status\"})).output} ${(await tools.exec_command({cmd: \"git push\"})).output}`)",
+			[]string{"git status", "git push"}},
+		{"tools.exec_command({cmd: `git ${\"push\"}`})", []string{runTimeCommand}},
+		{"tools.exec_command({cmd: `echo ${(await tools.exec_command({cmd: \"git push\"})).output}`})",
+			[]string{runTimeCommand, "git push"}},
+		{"text(`ran: ${cmd}`)", nil},
+		{"text(`${(await tools.exec_command({cmd})).output}`)", []string{runTimeCommand}},
+		{"text(`${(() => { const x = {a: 1}; return x.a; })()}`); await tools.exec_command({cmd: \"git push\"})",
+			[]string{"git push"}},
+		{"text(`${a} ${b}'`); await tools.exec_command({cmd: \"git push\"})", []string{"git push"}},
+		{"text(`${{} / 2}`); await tools.exec_command({cmd:\"git push\"});", []string{"git push"}},
+		{"text(`${done++ / total}`); await tools.exec_command({cmd:\"git push\"});", []string{"git push"}},
+		{"text(`${stats.in / 1024} KiB`); await tools.exec_command({cmd:\"git push\"});", []string{"git push"}},
+		{"const x = {} / 2; await tools.exec_command({cmd:\"git push\"});", []string{"git push"}},
+		{"let y = i++ / 2; await tools.exec_command({cmd:\"git push\"});", []string{"git push"}},
+		{"let y = o.in / 2; await tools.exec_command({cmd:\"git push\"});", []string{"git push"}},
+		{"if (ok) { f(); } /cmd: \"git push\"/.test(s)", nil},
+		{"const fn = x => /cmd: \"git push\"/.test(x)", nil},
+		{"const f = () => {}\n/\"/.test(s); await tools.exec_command({cmd:\"git push\"})", []string{"git push"}},
+		{"label: {} /\"/.test(\"\"); await tools.exec_command({cmd:\"git push\"});", []string{"git push"}},
+		{"switch (x) { case 1: {} /\"/.test(\"\"); } await tools.exec_command({cmd:\"git push\"});", []string{"git push"}},
+		{"switch (x) { default: {} /\"/.test(\"\"); } await tools.exec_command({cmd:\"git push\"});", []string{"git push"}},
+		{"text(`${function () {} / 2}`); await tools.exec_command({cmd:\"git push\"});", []string{"git push"}},
+		{"text(`${class {} / 2}`); await tools.exec_command({cmd:\"git push\"});", []string{"git push"}},
+		{"function f() {} /\"/.test(\"\"); await tools.exec_command({cmd:\"git push\"});", []string{"git push"}},
+		{"class C {} /\"/.test(\"\"); await tools.exec_command({cmd:\"git push\"});", []string{"git push"}},
+		{"if (ok) /\"/.test(\"\"); await tools.exec_command({cmd:\"git push\"});", []string{"git push"}},
+		{"const o = ok ? {} / 2 : {} / 2; await tools.exec_command({cmd:\"git push\"});", []string{"git push"}},
+		{"tools.exec_command({cmd: `echo \\${HOME}`})", []string{"echo ${HOME}"}},
+		{`const pad = "` + strings.Repeat(`\u{`, 90000) + `"; tools.exec_command({cmd: "git push"})`, []string{"git push"}},
+		{"const pad = `" + strings.Repeat(`\u{`, 90000) + "`; tools.exec_command({cmd: \"git push\"})", []string{"git push"}},
 	} {
 		if got := execCommands(c.script); !slices.Equal(got, c.want) {
 			t.Errorf("execCommands(%q) = %q, want %q", c.script, got, c.want)
