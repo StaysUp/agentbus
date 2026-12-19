@@ -131,6 +131,21 @@ func TestOldKeyHiddenByItsHash(t *testing.T) {
 	}
 }
 
+// Each start's note on the token file does not tell the person to remove the
+// file without saying a script can read it there, as the README and the
+// OpenAPI intro tell a script to (issue 482).
+func TestTokenFileNoteSaysScriptsReadIt(t *testing.T) {
+	t.Parallel()
+	const file = "/data/token"
+	got := tokenFileNote(file)
+	if !strings.Contains(got, file) || !strings.Contains(got, "scripts") || !strings.Contains(got, "remove the file") {
+		t.Errorf("tokenFileNote = %q, want the file, that scripts read it, and how to move the key", got)
+	}
+	if strings.Contains(got, "saved") {
+		t.Errorf("tokenFileNote = %q: it should not say saved, as the first key is shown once and kept as a hash", got)
+	}
+}
+
 // The first key is printed on a terminal only. A pipe, a file, /dev/null
 // and a buffer are no terminal: there up names the file that holds the key
 // and never prints it, since the output may be a log (found in review,
