@@ -552,9 +552,10 @@ func optionValues(s string) []string {
 // word of its own, and ssh runs its value as a shell line. As a line, that
 // word reads as an assignment before a command, so the value is probed on
 // its own, as a shell line and as a command name. NAME is letters, digits,
-// underscore, dash and dot, the shape of an option or a setting; a word with
-// another character before the first = (a URL such as https://x/?a=b, a
-// path) is no such word. make's other assignments count too, as make runs
+// underscore, dash and dot, the shape of an option or a setting, or a part
+// known only at run time (ssh -o "$OPT=git push"); a word with another
+// character before the first = (a URL such as https://x/?a=b, a path) is no
+// such word. make's other assignments count too, as make runs
 // each: NAME:=, NAME::=, NAME:::=, NAME?=, NAME+= and NAME!= (whose value
 // make runs as a shell line itself). As in optionValues, the value is given
 // as written, and again from after the last of its leading ='s, since ssh and
@@ -577,6 +578,9 @@ func nameValue(s string) []string {
 		return nil
 	}
 	for _, c := range name {
+		if string(c) == nonLiteral {
+			continue // a name known only at run time: its value is still probed
+		}
 		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.') {
 			return nil
 		}

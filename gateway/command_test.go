@@ -318,6 +318,10 @@ func TestForbiddenSeesANameValueArgument(t *testing.T) {
 		`make CMD?="git push"`,
 		`make CMD?="git push $R"`,
 		`make CMD?="git push "$R`,
+		// A name known only at run time, as the attached -o"$OPT=..." is
+		// (review, #542).
+		`ssh -o "$OPT=git push origin" host`,
+		`ssh -o "${OPT}=git push origin" host`,
 	} {
 		if d, rule := DecideCommand(r, line); d != Refuse || rule != "git push" {
 			t.Errorf("%s: %v %q, want refused by git push", line, d, rule)
