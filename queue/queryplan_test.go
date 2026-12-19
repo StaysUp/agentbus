@@ -169,3 +169,30 @@ func TestTurnListQueueReadsUseTheirIndexes(t *testing.T) {
 		}
 	}
 }
+
+// A first turn's check (CreateFirstTurn, sessionTurnSQL) runs inside the
+// write lock every queue writer waits on, and turn jobs are never removed, so
+// it searches jobs_session, never every job of the team.
+func TestSessionTurnCheckUsesItsIndex(t *testing.T) {
+	q, _ := open(t)
+	rows, err := q.db.Query("EXPLAIN QUERY PLAN "+sessionTurnSQL, DefaultTeam, "s_1", KindTurn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if all := strings.Join(plan, " | "); all != "SEARCH jobs USING INDEX jobs_session (session=?)" {
+		t.Errorf("the session's turn check: %s", all)
+	}
+}
