@@ -40,6 +40,8 @@ func TestHidesEachShape(t *testing.T) {
 		{"AWS", "The security token included in the request is invalid: AKIAIOSFODNN7EXAMPLE",
 			"AKIAIOSFODNN7EXAMPLE", "The security token included in the request is invalid: "},
 		{"AWS temporary", "key ASIAFAKEFAKEFAKE0123 expired", "ASIAFAKEFAKEFAKE0123", " expired"},
+		{"Slack app-level", "slack: invalid_auth for xapp-1-A0123456789-1234567890123-FAKEfake0123456789",
+			"FAKEfake0123456789", "slack: invalid_auth for "},
 		{"Bearer", "refused header Authorization: Bearer fakeToken0123456789.abc", "fakeToken0123456789", "refused header Authorization: "},
 		{"Bearer alone", "sent Bearer fake.token.0123456789 and was refused", "fake.token.0123456789", " and was refused"},
 		{"JWT", "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmYWtlIn0.FAKEsignature0123456789_-abc is expired",
