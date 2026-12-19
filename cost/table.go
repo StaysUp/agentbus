@@ -13,6 +13,17 @@ package cost
 // Data residency (inference_geo "us") is 1.1x on all token classes for
 // Claude 4.6 and later models.
 //
+// The rows past claude-fable-5-2 were read from the same page on 2026-12-17:
+// every model there that is not retired on the Claude API, each of which
+// Claude Code 2.1.351 can name (its own model list). Cache reads are 0.1x
+// the input price on them but Mythos 5.2 and 5.1 (0.025x, as Fable 5.2 and
+// 5.1), per the page's "Cache hit multiplier" table. Fast mode is on Opus 5
+// and Mythos 5.2 besides; Opus 4.5 and Haiku 4.5 predate inference_geo (a
+// request with it is refused), so they have no Residency. Opus 4.5 and Haiku
+// 4.5 have dated ids (claude-opus-4-5-20251101, claude-haiku-4-5-20251001),
+// which Lookup resolves to these rows. The retired ones (Opus 4.1, Opus 4,
+// Sonnet 4.5, Sonnet 4) are left out.
+//
 // OpenAI: https://developers.openai.com/api/docs/pricing (read as
 // https://developers.openai.com/api/docs/pricing.md), fetched 2026-11-05.
 // Tables "Standard", "Batch", "Flex" and "Fast" (Priority was renamed Fast on
@@ -111,6 +122,102 @@ var builtin = []Price{
 			Fast:     anthropicRates(16, 20, 32, 0.40, 80),
 		},
 		Residency: 1.1,
+	},
+	{
+		Vendor: Anthropic, Model: "claude-mythos-5-2",
+		Tiers: map[Tier]Rates{
+			Standard: anthropicRates(8, 10, 16, 0.20, 40),
+			Batch:    anthropicRates(4, 5, 8, 0.10, 20),
+			Fast:     anthropicRates(16, 20, 32, 0.40, 80),
+		},
+		Residency: 1.1,
+	},
+	{
+		Vendor: Anthropic, Model: "claude-mythos-5-1",
+		Tiers: map[Tier]Rates{
+			Standard: anthropicRates(10, 12.50, 20, 0.25, 50),
+			Batch:    anthropicRates(5, 6.25, 10, 0.125, 25),
+		},
+		Residency: 1.1,
+	},
+	{
+		Vendor: Anthropic, Model: "claude-fable-5",
+		Tiers: map[Tier]Rates{
+			Standard: anthropicRates(10, 12.50, 20, 1, 50),
+			Batch:    anthropicRates(5, 6.25, 10, 0.50, 25),
+		},
+		Residency: 1.1,
+	},
+	{
+		Vendor: Anthropic, Model: "claude-mythos-5",
+		Tiers: map[Tier]Rates{
+			Standard: anthropicRates(10, 12.50, 20, 1, 50),
+			Batch:    anthropicRates(5, 6.25, 10, 0.50, 25),
+		},
+		Residency: 1.1,
+	},
+	{
+		Vendor: Anthropic, Model: "claude-opus-5",
+		Tiers: map[Tier]Rates{
+			Standard: anthropicRates(5, 6.25, 10, 0.50, 25),
+			Batch:    anthropicRates(2.50, 3.125, 5, 0.25, 12.50),
+			Fast:     anthropicRates(10, 12.50, 20, 1, 50),
+		},
+		Residency: 1.1,
+	},
+	{
+		Vendor: Anthropic, Model: "claude-opus-4-8",
+		Tiers: map[Tier]Rates{
+			Standard: anthropicRates(5, 6.25, 10, 0.50, 25),
+			Batch:    anthropicRates(2.50, 3.125, 5, 0.25, 12.50),
+		},
+		Residency: 1.1,
+	},
+	{
+		Vendor: Anthropic, Model: "claude-opus-4-7",
+		Tiers: map[Tier]Rates{
+			Standard: anthropicRates(5, 6.25, 10, 0.50, 25),
+			Batch:    anthropicRates(2.50, 3.125, 5, 0.25, 12.50),
+		},
+		Residency: 1.1,
+	},
+	{
+		Vendor: Anthropic, Model: "claude-opus-4-6",
+		Tiers: map[Tier]Rates{
+			Standard: anthropicRates(5, 6.25, 10, 0.50, 25),
+			Batch:    anthropicRates(2.50, 3.125, 5, 0.25, 12.50),
+		},
+		Residency: 1.1,
+	},
+	{
+		Vendor: Anthropic, Model: "claude-opus-4-5",
+		Tiers: map[Tier]Rates{
+			Standard: anthropicRates(5, 6.25, 10, 0.50, 25),
+			Batch:    anthropicRates(2.50, 3.125, 5, 0.25, 12.50),
+		},
+	},
+	{
+		Vendor: Anthropic, Model: "claude-sonnet-5",
+		Tiers: map[Tier]Rates{
+			Standard: anthropicRates(2, 2.50, 4, 0.20, 10),
+			Batch:    anthropicRates(1, 1.25, 2, 0.10, 5),
+		},
+		Residency: 1.1,
+	},
+	{
+		Vendor: Anthropic, Model: "claude-sonnet-4-6",
+		Tiers: map[Tier]Rates{
+			Standard: anthropicRates(3, 3.75, 6, 0.30, 15),
+			Batch:    anthropicRates(1.50, 1.875, 3, 0.15, 7.50),
+		},
+		Residency: 1.1,
+	},
+	{
+		Vendor: Anthropic, Model: "claude-haiku-4-5",
+		Tiers: map[Tier]Rates{
+			Standard: anthropicRates(1, 1.25, 2, 0.10, 5),
+			Batch:    anthropicRates(0.50, 0.625, 1, 0.05, 2.50),
+		},
 	},
 
 	// OpenAI, columns: input, output, cached input, 30m write, 12h write.

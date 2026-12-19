@@ -152,8 +152,13 @@ func TestPriceBuiltin(t *testing.T) {
 
 func TestBuiltinTableIsWellFormed(t *testing.T) {
 	want := []string{
-		"anthropic/claude-fable-5-1", "anthropic/claude-fable-5-2", "anthropic/claude-haiku-5-5", "anthropic/claude-opus-5-5",
-		"anthropic/claude-sonnet-5-5", "openai/gpt-6-astra", "openai/gpt-6-luna",
+		"anthropic/claude-fable-5", "anthropic/claude-fable-5-1", "anthropic/claude-fable-5-2",
+		"anthropic/claude-haiku-4-5", "anthropic/claude-haiku-5-5",
+		"anthropic/claude-mythos-5", "anthropic/claude-mythos-5-1", "anthropic/claude-mythos-5-2",
+		"anthropic/claude-opus-4-5", "anthropic/claude-opus-4-6", "anthropic/claude-opus-4-7", "anthropic/claude-opus-4-8",
+		"anthropic/claude-opus-5", "anthropic/claude-opus-5-5",
+		"anthropic/claude-sonnet-4-6", "anthropic/claude-sonnet-5", "anthropic/claude-sonnet-5-5",
+		"openai/gpt-6-astra", "openai/gpt-6-luna",
 		"openai/gpt-6-sol", "openai/gpt-6.1-sol", "openai/gpt-6.1-terra", "openai/gpt-6.2-astra",
 		"openai/gpt-6.2-sol",
 	}
@@ -223,3 +228,89 @@ func TestBuiltinStandardRatesPinned(t *testing.T) {
 		})
 	}
 }
+
+// Every Anthropic model on the pricing page that is not retired has a price,
+// so a call on one is never recorded as $0 (read 2026-12-17). Each row is the
+// page's five standard columns: input, 5m write, 1h write, cache read,
+// output, then its batch input and output, its fast input and output (0:
+// none), and whether inference_geo "us" is priced.
+func TestBuiltinAnthropicModelsOnSale(t *testing.T) {
+	cases := []struct {
+		model                   string
+		in, w5m, w1h, read, out float64
+		batchIn, batchOut       float64
+		fastIn, fastOut         float64
+		residency               bool
+	}{
+		{"claude-mythos-5-2", 8, 10, 16, 0.20, 40, 4, 20, 16, 80, true},
+		{"claude-mythos-5-1", 10, 12.50, 20, 0.25, 50, 5, 25, 0, 0, true},
+		{"claude-fable-5", 10, 12.50, 20, 1, 50, 5, 25, 0, 0, true},
+		{"claude-mythos-5", 10, 12.50, 20, 1, 50, 5, 25, 0, 0, true},
+		{"claude-opus-5", 5, 6.25, 10, 0.50, 25, 2.50, 12.50, 10, 50, true},
+		{"claude-opus-4-8", 5, 6.25, 10, 0.50, 25, 2.50, 12.50, 0, 0, true},
+		{"claude-opus-4-7", 5, 6.25, 10, 0.50, 25, 2.50, 12.50, 0, 0, true},
+		{"claude-opus-4-6", 5, 6.25, 10, 0.50, 25, 2.50, 12.50, 0, 0, true},
+		{"claude-opus-4-5-20251101", 5, 6.25, 10, 0.50, 25, 2.50, 12.50, 0, 0, false},
+		{"claude-sonnet-5", 2, 2.50, 4, 0.20, 10, 1, 5, 0, 0, true},
+		{"claude-sonnet-4-6", 3, 3.75, 6, 0.30, 15, 1.50, 7.50, 0, 0, true},
+		{"claude-haiku-4-5-20251001", 1, 1.25, 2, 0.10, 5, 0.50, 2.50, 0, 0, false},
+	}
+	table := Default()
+	for _, tc := range cases {
+		t.Run(tc.model, func(t *testing.T) {
+			p, ok := table.Lookup(Anthropic, tc.model)
+			if !ok {
+				t.Fatalf("anthropic/%s is not in the built-in table", tc.model)
+			}
+			want := anthropicRates(tc.in, tc.w5m, tc.w1h, tc.read, tc.out)
+			for cl, v := range want {
+				if got := p.Tiers[Standard][cl]; got != v {
+					t.Errorf("standard %s = %v, want %v", cl, got, v)
+				}
+			}
+			if b := p.Tiers[Batch]; b[Input] != tc.batchIn || b[Output] != tc.batchOut {
+				t.Errorf("batch input, output = %v, %v, want %v, %v", b[Input], b[Output], tc.batchIn, tc.batchOut)
+			}
+			f, fast := p.Tiers[Fast]
+			if fast != (tc.fastIn != 0) || f[Input] != tc.fastIn || f[Output] != tc.fastOut {
+				t.Errorf("fast = %v, want input %v, output %v", f, tc.fastIn, tc.fastOut)
+			}
+			if (p.Residency == 1.1) != tc.residency || (!tc.residency && p.Residency != 0) {
+				t.Errorf("residency = %v, want priced: %v", p.Residency, tc.residency)
+			}
+			// A whole call is priced, and complete: 1M input and 100k output.
+			r := table.Price(Call{Vendor: Anthropic, Model: tc.model, InputTokens: million, OutputTokens: million / 10, ServiceTier: "standard"})
+			if !r.Complete || !approx(r.USD, tc.in+tc.out/10) {
+				t.Errorf("a call = $%v complete %v (%v), want $%v complete", r.USD, r.Complete, r.Missing, tc.in+tc.out/10)
+			}
+		})
+	}
+}
+
+// Every Anthropic row keeps the pricing page's rules, so a digit mistyped in
+// a derived column fails here: a 5m write is 1.25x the input price and a 1h
+// write 2x, in every tier (fast mode's from the fast input price), and the
+// batch tier is half the standard one in every class.
+func TestBuiltinAnthropicMultipliers(t *testing.T) {
+	for _, p := range builtin {
+		if p.Vendor != Anthropic {
+			continue
+		}
+		for _, tiers := range []map[Tier]Rates{p.Tiers, p.LongTiers} {
+			for tier, r := range tiers {
+				if !approx(r[CacheWrite5m], 1.25*r[Input]) || !approx(r[CacheWrite1h], 2*r[Input]) {
+					t.Errorf("%s %s: writes %v, %v for input %v, want 1.25x and 2x", p.Model, tier, r[CacheWrite5m], r[CacheWrite1h], r[Input])
+				}
+			}
+			std, batch := tiers[Standard], tiers[Batch]
+			for cl, v := range std {
+				if !approx(batch[cl], v/2) {
+					t.Errorf("%s batch %s = %v, want half of %v", p.Model, cl, batch[cl], v)
+				}
+			}
+		}
+	}
+}
+
+// approx is a == b, to the rounding of a sum of float prices.
+func approx(a, b float64) bool { return math.Abs(a-b) <= 1e-9 }
