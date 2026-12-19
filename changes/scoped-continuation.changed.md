@@ -1,0 +1,1 @@
+- Starting a turn no longer scans run history from other sessions.
