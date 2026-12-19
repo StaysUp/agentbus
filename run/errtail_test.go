@@ -226,7 +226,7 @@ func TestResultReason(t *testing.T) {
 	text := "\x1b[31mrequest failed\x1b[0m with key sk-live-ab12cd34ef56 and tok_handled_42\nsecond line\n" + strings.Repeat("word ", 200)
 	got := resultReason(text, "tok_handled_42")
 	if strings.ContainsAny(got, "\n\x1b") || strings.Contains(got, "sk-live-ab12cd34ef56") || strings.Contains(got, "tok_handled_42") ||
-		!strings.HasPrefix(got, "[31mrequest failed") && !strings.HasPrefix(got, "request failed") || len(got) > event.ErrorLineMax {
+		!strings.HasPrefix(got, "request failed with key [hidden]") || len(got) > event.ErrorLineMax {
 		t.Fatalf("cleaned: %q", got)
 	}
 	long := resultReason(strings.Repeat("word ", 200))
@@ -283,5 +283,83 @@ func TestErrorTailPrivateKeyCutBeforeItsEnd(t *testing.T) {
 	}
 	if got := errorReason(b, true, 1); got != redact.Marker {
 		t.Errorf("reason %q", got)
+	}
+}
+
+// A colour code around a secret or its name leaves no letters behind that
+// keep the secret's shape from being seen. A coloured logger writes
+// "token\x1b[0m=" and a coloured line can start right at a key. Made up.
+func TestErrorTailHidesSecretsInColour(t *testing.T) {
+	for in, want := range map[string]string{
+		"\x1b[31mERRO\x1b[0m auth failed \x1b[36mtoken\x1b[0m=FAKEfake0123456789abc":               "ERRO auth failed token=[hidden]",
+		"error: bad credentials \x1b[1mghp_FAKEfake0123456789FAKEfake0123\x1b[0m":                  "error: bad credentials [hidden]",
+		"\x1b[1;31mrefused\x1b[m key \x1b[38;5;208msk-ant-api03-FAKEfake0123456789FAKEfake\x1b[0m": "refused key [hidden]",
+		// What the rest of a code ended or split was found before, and is
+		// still: a word boundary its "~" or "[" made, a URL's user.
+		"bad\x1b[1~ghp_FAKEfake0123456789FAKEfake0123":            "bad[hidden]",
+		"refused AKIAFAKEFAKEFAKE1234\x1b[0mfailed":               "refused [hidden]failed",
+		"get https://us\x1b[1~er:FAKEpass0123@example.com failed": "get https://user:[hidden]@example.com failed",
+		// A key a code splits is found whole.
+		"error: ghp_FAKE\x1b[1~fake0123456789FAKEfake0123": "error: [hidden]",
+	} {
+		if got := errorTail([]byte(in+"\n"), false); got != want {
+			t.Errorf("errorTail(%q) = %q, want %q", in, got, want)
+		}
+		if got := errorReason([]byte(in+"\n"), false, 1); got != want {
+			t.Errorf("errorReason(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Every kind of terminal control sequence is removed whole, not only colour
+// codes, and a secret next to one is hidden as it is without it: what is
+// left of a window title, a link or tput sgr0's reset no longer sits against
+// a key or between a name and its "=" (#355). Made up.
+func TestErrorTailHidesSecretsNextToAnyControl(t *testing.T) {
+	for in, want := range map[string]string{
+		// #355: a window title ended by BEL, a charset sequence.
+		"\x1b]0;title\x07ghp_FAKEfake0123456789FAKEfake0123": "[hidden]",
+		"\x1b(Bghp_FAKEfake0123456789FAKEfake0123":           "[hidden]",
+		// tput sgr0 on xterm is "\x1b(B\x1b[m" (mikebillnova-create on #346).
+		"auth failed \x1b[36mtoken\x1b(B\x1b[m=FAKEfake0123456789abc": "auth failed token=[hidden]",
+		// A link (OSC 8) ended by ST; a title with ST.
+		"see \x1b]8;;https://example.com\x1b\\ghp_FAKEfake0123456789FAKEfake0123\x1b]8;;\x1b\\ now": "see [hidden] now",
+		"\x1b]2;my title\x1b\\sk-ant-api03-FAKEfake0123456789FAKEfake":                              "[hidden]",
+		// Cursor save and restore, a reverse index, an 8-bit CSI and OSC, a DCS.
+		"progress \x1b7\x1b8ghp_FAKEfake0123456789FAKEfake0123":      "progress [hidden]",
+		"x \x1bMghp_FAKEfake0123456789FAKEfake0123":                  "x [hidden]",
+		"token\u009b0m=FAKEfake0123456789abc":                        "token=[hidden]",
+		"Error: \u009d0;agent\x07ghp_FAKEfake0123456789FAKEfake0123": "Error: [hidden]",
+		"x \x1bP1$r0m\x1b\\ghp_FAKEfake0123456789FAKEfake0123":       "x [hidden]",
+		"Error:\x1b]0;agent\u009c disk full":                         "Error: disk full",
+		// A word straight against a key once the sequence is gone.
+		"bad\x1b(Bghp_FAKEfake0123456789FAKEfake0123":                 "bad[hidden]",
+		"error: \x1b[31mbad\x1b[0mghp_FAKEfake0123456789FAKEfake0123": "error: bad[hidden]",
+		// What only the rest of a sequence ended is still found: a key
+		// that would run into the word after it (SerhiiKorniichuk1 on #346).
+		"AKIA\x1b[1;31m7YKNCJM2QC55UW6C\x1b]8;;\x07\x1bM": "[hidden]",
+		"\x1b[0mAKIAJRB25HMN5ELJAPT7\x1b]8;;\x1b\\done-":  "[hidden]done-",
+		"/AKIAU5FHK\x1b[mT5Y3U3FPJDV\x1b(B\x1b[mbadbad":   "/[hidden]badbad",
+		// A string left open takes only its introducer, not the line.
+		"Error: \x1b]0;title disk full": "Error: 0;title disk full",
+		"Error: \x1bPq#1 disk full":     "Error: q#1 disk full",
+	} {
+		if got := errorTail([]byte(in+"\n"), false); got != want {
+			t.Errorf("errorTail(%q) = %q, want %q", in, got, want)
+		}
+		if got := errorReason([]byte(in+"\n"), false, 1); got != want {
+			t.Errorf("errorReason(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// cleanText takes bytes that are not UTF-8 one at a time, as they are
+// (mikebillnova-create on #346).
+func TestCleanTextKeepsBytesThatAreNotUTF8(t *testing.T) {
+	for _, s := range []string{"x\xff", "a\xffbcd", "\xff\x1b[0m\xfe"} {
+		want := strings.ReplaceAll(s, "\x1b[0m", "")
+		if got := cleanText(s); got != want {
+			t.Errorf("cleanText(%q) = %q, want %q", s, got, want)
+		}
 	}
 }
