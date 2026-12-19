@@ -14,6 +14,6 @@ func cloneTree(ctx context.Context, src, dst string) (string, []string, error) {
 
 // cloneFile copies the file src to dst, which must not exist.
 func cloneFile(src, dst string, perm fs.FileMode) error {
-	_, err := copyFile(context.Background(), src, dst, perm, false)
+	_, _, err := copyFile(context.Background(), src, dst, perm, false)
 	return err
 }
