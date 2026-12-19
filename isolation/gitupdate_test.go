@@ -173,6 +173,69 @@ func TestUpdateKeepsFolderOnlyModeChange(t *testing.T) {
 	}
 }
 
+// A rename is identity, not a new path: if the session renames a file and
+// the folder makes that file restrictive, the update carries the restrictive
+// mode to the renamed path.
+func TestUpdateKeepsFolderModeAcrossSessionRename(t *testing.T) {
+	src := t.TempDir()
+	fixture(t, src, map[string]string{"secret.txt": "secret\n"})
+	b, s := open(t, Copy, src)
+	if !s.hasShadow() {
+		t.Skip("the copy made no shadow repo on this disk")
+	}
+	if err := os.Rename(filepath.Join(s.Dir, "secret.txt"), filepath.Join(s.Dir, "private.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Checkpoint(s, "t1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(src, "secret.txt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := b.UpdateFrom(s, "", at(src), false)
+	if err != nil || !res.Clean {
+		t.Fatalf("update: clean=%v conflicts=%v err=%v", res.Clean, res.Conflicts, err)
+	}
+	fi, err := os.Lstat(filepath.Join(s.Dir, "private.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("private.txt mode after update = %o, want 0600", fi.Mode().Perm())
+	}
+}
+
+// The inverse rename case: the folder renames the file while the session
+// makes it restrictive, so the session's mode follows identity to the new path.
+func TestUpdateKeepsSessionModeAcrossFolderRename(t *testing.T) {
+	src := t.TempDir()
+	fixture(t, src, map[string]string{"secret.txt": "secret\n"})
+	b, s := open(t, Copy, src)
+	if !s.hasShadow() {
+		t.Skip("the copy made no shadow repo on this disk")
+	}
+	if err := os.Chmod(filepath.Join(s.Dir, "secret.txt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Checkpoint(s, "t1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(src, "secret.txt"), filepath.Join(src, "private.txt")); err != nil {
+		t.Fatal(err)
+	}
+	res, err := b.UpdateFrom(s, "", at(src), false)
+	if err != nil || !res.Clean {
+		t.Fatalf("update: clean=%v conflicts=%v err=%v", res.Clean, res.Conflicts, err)
+	}
+	fi, err := os.Lstat(filepath.Join(s.Dir, "private.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("private.txt mode after update = %o, want 0600", fi.Mode().Perm())
+	}
+}
+
 // Regression (Codex P1.3): a clean update reports the pre-update head, and
 // restoring to it undoes the merge, so a caller whose publish fails can leave the
 // copy matching control's unchanged view.

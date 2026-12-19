@@ -153,6 +153,46 @@ func theirsBase(message string) (base string, ok bool) {
 	return "", false
 }
 
+// shadowRenames maps old paths to new paths for one side of a three-way
+// update. Raw -z output separates each rename with two paths; the status is
+// R or C in the metadata entry.
+func (s *Space) shadowRenames(ctx context.Context, base, side string) (map[string]string, error) {
+	out, err := s.shadowGit(ctx, "diff", "--raw", "-z", "--find-renames", "--no-textconv", "--no-abbrev",
+		base, side, "--")
+	if err != nil {
+		return nil, err
+	}
+	renames := map[string]string{}
+	toks := strings.Split(string(out), "\x00")
+	for i := 0; i < len(toks); i++ {
+		meta := toks[i]
+		fields := strings.Fields(strings.TrimPrefix(meta, ":"))
+		if len(fields) < 5 {
+			continue
+		}
+		status := fields[4]
+		if len(status) > 0 && (status[0] == 'R' || status[0] == 'C') {
+			if i+2 >= len(toks) {
+				continue
+			}
+			old, new := toks[i+1], toks[i+2]
+			i += 2
+			if old != "" && new != "" {
+				renames[old] = new
+			}
+		}
+	}
+	return renames, nil
+}
+
+func reverseRenames(renames map[string]string) map[string]string {
+	out := map[string]string{}
+	for old, new := range renames {
+		out[new] = old
+	}
+	return out
+}
+
 // mergeFolder is updateFromFolder's body, with lock(s) held. id, when not
 // empty, is the id of a running turn's own update (inturn.go): the merge's
 // record is written with its refs, and its files are then written path by
@@ -295,14 +335,19 @@ func (s *Space) mergeFolder(ctx context.Context, base string, folders FolderPath
 	// touches only files present in the merged tree, so stale entries are
 	// harmless. "" is git's default (0644/0755): absence from a record.
 	//
-	// Known limit (TODO, 0.6.x): modes are matched by path, not by git's rename
-	// detection, so a mode the folder changed on a path the session renamed is
-	// not carried to the new path -- the renamed file keeps git's default rather
-	// than the folder's restrictive bit. The content still merges (rename
-	// followed); only the restrictive bit on that one renamed file is lost, never
-	// widening another file, so it loosens at worst and never corrupts content.
 	baseModes := s.loadModesRaw(baseName)
 	oursModes := s.loadModesRaw(headName)
+	theirsModesName := theirsModes
+	oursRenames, err := s.shadowRenames(ctx, shadowRef(baseName), oursCommit)
+	if err != nil {
+		return UpdateResult{}, err
+	}
+	theirsRenames, err := s.shadowRenames(ctx, shadowRef(baseName), theirsCommit)
+	if err != nil {
+		return UpdateResult{}, err
+	}
+	oursReverse := reverseRenames(oursRenames)
+	theirsReverse := reverseRenames(theirsRenames)
 	seenMode := map[string]bool{}
 	mergedModes := map[string]string{}
 	chooseMode := func(p string) {
@@ -310,9 +355,23 @@ func (s *Space) mergeFolder(ctx context.Context, base string, folders FolderPath
 			return
 		}
 		seenMode[p] = true
-		chosen := theirsModes[p]
-		if oursModes[p] != baseModes[p] {
-			chosen = oursModes[p] // ours changed the mode from the base: keep ours
+		source := p
+		if old, ok := oursReverse[p]; ok {
+			source = old
+		} else if old, ok := theirsReverse[p]; ok {
+			source = old
+		}
+		oursAt := oursModes[source]
+		if _, renamed := oursReverse[p]; renamed {
+			oursAt = oursModes[p]
+		}
+		theirsAt := theirsModesName[source]
+		if _, renamed := theirsReverse[p]; renamed {
+			theirsAt = theirsModesName[p]
+		}
+		chosen := theirsAt
+		if oursAt != baseModes[source] {
+			chosen = oursAt // ours changed the mode from the base: keep ours
 		}
 		if chosen != "" {
 			mergedModes[p] = chosen
@@ -320,12 +379,30 @@ func (s *Space) mergeFolder(ctx context.Context, base string, folders FolderPath
 	}
 	for p := range baseModes {
 		chooseMode(p)
+		if new := oursRenames[p]; new != "" {
+			chooseMode(new)
+		}
+		if new := theirsRenames[p]; new != "" {
+			chooseMode(new)
+		}
 	}
 	for p := range oursModes {
 		chooseMode(p)
+		if new := oursRenames[p]; new != "" {
+			chooseMode(new)
+		}
+		if new := theirsRenames[p]; new != "" {
+			chooseMode(new)
+		}
 	}
 	for p := range theirsModes {
 		chooseMode(p)
+		if new := oursRenames[p]; new != "" {
+			chooseMode(new)
+		}
+		if new := theirsRenames[p]; new != "" {
+			chooseMode(new)
+		}
 	}
 
 	// Record theirs' modes, then the merged modes, before the refs move: a
