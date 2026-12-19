@@ -336,7 +336,7 @@ guide says what each one means.
 | Can ask other agents, run_command | yes | yes | yes | yes | no |
 | Can be the reviewer (asked with ask_agent) | yes | yes | yes | yes | no: it has no model to read a turn |
 | Turned off by AgentBus | its own subagents and agent messaging: it asks with `ask_agent` | its own subagents, ChatGPT apps and plugins | its own subagents | nothing: it cannot turn off its own subagents | none |
-| Known limits | its Chrome browser does not run, since it needs the tool's own sign-in | runs read-only in a folder that holds AgentBus's own data folder, and cannot use run_command there | gets its rules and role in its message, not as instructions; with its own limits on, it runs without edits below a git repository's root, since OpenCode would edit the whole repository | gets its rules and role in its message, not as instructions; it cannot turn off its own subagents | runs one command line; an agent starts one with run_command, you with a "!" line |
+| Known limits | its Chrome browser does not run, since it needs the tool's own sign-in | runs read-only in a folder that holds AgentBus's own data folder, and cannot use run_command there | gets its rules and role in its message, not as instructions; with its own limits on, it runs without edits below a git repository's root, since OpenCode would edit the whole repository | gets its rules and role in its message, not as instructions; it cannot turn off its own subagents; a message over 190,000 bytes, with all that AgentBus puts before the prompt, is refused | runs one command line; an agent starts one with run_command, you with a "!" line |
 
 ## Logins and keys
 
@@ -555,8 +555,8 @@ curl -X PATCH -H "Authorization: Bearer $KEY" "$AGENTBUS/api/v0/keys/{id}" \
   ends failed and says so. Nothing is cut.
 - OpenCode and Antigravity turns hold the rules in each message, so a long session with long rules
   carries them once for every turn it still remembers. Keep rules short there.
-- Antigravity takes its message as one argument, and Linux allows 128 KiB for one. When the rules, the
-  role, the earlier turns and the prompt are longer, the turn ends failed and says it is the size.
+- Antigravity takes a message of at most 190,000 bytes. When the rules, the role, the earlier turns and
+  the prompt are longer together, the turn ends failed and gives the size and the limit.
 - **Put nothing secret in rules.** Whoever may read a session reads the rules its turns were told, also
   one who may not read the key they came from.
 - A turn that reads your own home reads your own files there too, so a rule that stands in both is told

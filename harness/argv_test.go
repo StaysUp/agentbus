@@ -26,11 +26,8 @@ const (
 //     and the gateway's address with the turn in its path as -c
 //     openai_base_url or a provider's base_url (Wire, WireOpenRouter,
 //     WireAPI). codex reads both from flags or config.toml only.
-//   - agy: the prompt as --print=<prompt> (harness/agy.go, Args). agy 1.6.0
-//     reads stdin only as stream-json, one turn per line.
 var argvStillExposed = map[string][]string{
 	"codex": {"hint", "gateway"},
-	"agy":   {"prompt"},
 }
 
 // TestArgvHoldsNoSecretOrPrompt builds each harness's whole command line for a
@@ -75,7 +72,7 @@ func TestArgvHoldsNoSecretOrPrompt(t *testing.T) {
 						}
 					}
 				}
-				if in, ok := StdinPrompt(h, turn); ok && in != argvPrompt {
+				if in, ok := StdinPrompt(h, turn); ok && in != argvPrompt && (name != "agy" || !strings.Contains(in, argvPrompt)) {
 					t.Errorf("%s: stdin %q, want the prompt", name, in)
 				}
 				line := strings.Join(all, "\x00")

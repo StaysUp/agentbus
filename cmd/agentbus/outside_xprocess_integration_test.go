@@ -208,7 +208,7 @@ func TestAgyFileToolOutsideTheFolder(t *testing.T) {
 	}
 	ownEnv(t).Setenv("ABTEST_FAKE_CALL", "")
 	ownEnv(t).Setenv("ABTEST_FAKE_ACT", "1")
-	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", `{"conversation_id":"fake-conv-k","status":"SUCCESS","response":"pong"}`+"\n")
+	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", `{"event":"result","result":{"conversation_id":"fake-conv-k","status":"SUCCESS","response":"pong"}}`+"\n")
 	ownEnv(t).Setenv("ABTEST_FAKE_AGY_BODY", `{"contents":[{"role":"user","parts":[{"text":"hello"}]}],"tools":[{"functionDeclarations":[{"name":"write_file"}]}]}`)
 	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": ag["id"], "folder_ref": ns.ref, "machine": ns.connector, "prompt": "hello"})
 	jj := waitJob(t, ns.server, ns.tok, j.ID)
