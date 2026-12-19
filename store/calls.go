@@ -219,6 +219,12 @@ func (s *Store) KeepCall(c body.Call) error {
 // Every credential this process handled is hidden in it and its stop word, as
 // in KeepCall.
 func (s *Store) KeepReply(r body.Reply) error {
+	if r.Unbuilt() {
+		// One form of the marker: every reader matches its hash
+		// (body.UnbuiltHash), and a null with white space around it would
+		// hash apart.
+		r.Message = body.Unbuilt
+	}
 	r.Message, _ = redact.Known.HideJSON(r.Message, nil)
 	r.Stop = redact.Known.Hide(r.Stop)
 	p := body.Piece{Kind: body.Message, Label: "assistant", JSON: r.Message}
@@ -356,7 +362,8 @@ func (s *Store) PieceBytes(hash string) (b []byte, found bool, err error) {
 	return b, true, nil
 }
 
-// Reply reads a call's kept reply. found is false when none is kept.
+// Reply reads a call's kept reply. found is false when none is kept. A
+// reply the gateway could not rebuild is found, as body.Unbuilt.
 func (s *Store) Reply(exchange string) (r body.Reply, found bool, err error) {
 	var h string
 	var t int64
@@ -448,7 +455,9 @@ func (s *Store) CallContext(exchange string, full bool) (c CallContext, found bo
 	if err != nil {
 		return c, false, err
 	}
-	if ok {
+	// An Unbuilt reply is no message: the call shows none, as for a reply
+	// the gateway never kept.
+	if ok && !rep.Unbuilt() {
 		p := Piece{Kind: body.Message, Label: "assistant", Hash: body.Piece{JSON: rep.Message}.Hash(),
 			Size: len(rep.Message), ApproxTokens: body.ApproxTokens(len(rep.Message))}
 		if full {
@@ -574,7 +583,7 @@ func (s *Store) CallPiece(exchange string, n int, reply bool) (p Piece, count in
 	case reply:
 		var h string
 		err := s.r.QueryRow(`SELECT hash FROM replies WHERE exchange = ?`, exchange).Scan(&h)
-		if errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && h == body.UnbuiltHash) {
 			return p, count, ErrNoReply
 		}
 		if err != nil {
