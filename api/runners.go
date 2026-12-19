@@ -199,6 +199,11 @@ func (a *API) getRunner(w http.ResponseWriter, r *http.Request, id string) {
 	if !noBody(w, r) {
 		return
 	}
+	a.writeRunner(w, r, id)
+}
+
+// writeRunner answers with one runner, its row of GET /api/v0/runners.
+func (a *API) writeRunner(w http.ResponseWriter, r *http.Request, id string) {
 	list, _, err := a.runnerReports(r)
 	if err != nil {
 		a.internal(w)
@@ -468,7 +473,7 @@ func (a *API) setTurnsAtOnce(w http.ResponseWriter, r *http.Request, id string) 
 	case err != nil:
 		a.internal(w)
 	default:
-		writeJSON(w, http.StatusOK, a.withoutMachineHomes(runnerInfo(rn, a.cfg.Now())))
+		a.writeRunner(w, r, rn.MachineID())
 	}
 }
 
