@@ -13,7 +13,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"github.com/staysup/agentbus/agents"
 	"net/http"
 	"reflect"
 	"slices"
@@ -21,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/staysup/agentbus/agents"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3gen"
@@ -882,7 +883,7 @@ func buildSpec(runner bool) ([]byte, error) {
 // harnessEnum is the harnesses an agent can be saved on.
 func harnessEnum() []any {
 	var out []any
-	for _, n := range harness.Names() {
+	for _, n := range harness.AgentNames() {
 		out = append(out, n)
 	}
 	return out

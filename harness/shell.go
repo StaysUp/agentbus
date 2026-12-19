@@ -23,7 +23,7 @@ func (shell) Info() Info {
 		Product: "a POSIX shell at " + ShellProgram,
 		Program: ShellProgram,
 		NoModel: true,
-		Access:  []Access{{Kind: None, Label: "No model"}},
+		Access:  []Access{{Kind: None, Label: "No model", Models: []string{}}},
 	}
 }
 
