@@ -118,3 +118,30 @@ func TestRunsStartedBetweenUsesItsIndex(t *testing.T) {
 		t.Fatalf("plan %q, want a search of events_kind between the two seqs", all)
 	}
 }
+
+// Each read of what the agents spent takes its few small fields out of the
+// events first and groups those, so the sort never holds an event's whole
+// data, a reply's JSON among them. Grouping the events themselves did: 10,000
+// replies of about 50 KiB put some 500 MiB through the sorter (review of
+// #378, 2026-12-12). An older call finds its turn's start through
+// events_turn_kind, one seek, never a read of its session.
+func TestAgentSpentSortsNoBodies(t *testing.T) {
+	s := newStore(t)
+	for _, c := range []struct{ name, q string }{
+		{"spentSQL", spentSQL}, {"legacyCallsSQL", legacyCallsSQL}, {"legacySpentSQL", legacySpentSQL},
+	} {
+		for _, r := range []struct {
+			q    string
+			args []any
+		}{{c.q, []any{5, 9}}, {strings.Replace(c.q, inRange, wholeRange, 1), []any{0, 9}}} {
+			plan := strings.Join(planOf(t, s, r.q, r.args...), " | ")
+			m, sc, g := strings.Index(plan, "MATERIALIZE fields"), strings.Index(plan, "SCAN fields"), strings.Index(plan, "USE TEMP B-TREE FOR GROUP BY")
+			if m < 0 || sc < 0 || g < sc {
+				t.Errorf("%s: plan %q, want the fields materialized, then grouped from them", c.name, plan)
+			}
+			if c.name == "legacyCallsSQL" && !strings.Contains(plan, "SEARCH s USING INDEX events_turn_kind (session=? AND turn=? AND kind=?)") {
+				t.Errorf("%s: plan %q, want each call's start found through events_turn_kind", c.name, plan)
+			}
+		}
+	}
+}

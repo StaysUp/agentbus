@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
 )
 
 // Snapshot is every session as the stored events up to Seq describe it, or a
@@ -21,6 +22,8 @@ type Snapshot struct {
 	Sessions []Session `json:"sessions" doc:"Newest activity first."`
 	// NextBefore is the before for the next, older page, set only by Sessions.
 	NextBefore *int64 `json:"next_before,omitempty"`
+	// spent is what each agent spent as of Seq (Spent), from the same fold.
+	spent map[ids.AgentID]AgentSpent
 }
 
 // Session is one session in a snapshot.

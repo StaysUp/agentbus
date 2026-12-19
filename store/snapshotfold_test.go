@@ -79,6 +79,20 @@ func sameSnapshot(t *testing.T, at int64, got, want Snapshot) {
 			t.Errorf("at %d, session %s:\n got %+v\nwant %+v", at, g.ID, g, w)
 		}
 	}
+	// What each agent spent is folded the same way.
+	if len(got.spent) != len(want.spent) {
+		t.Errorf("at %d: spent for %d agents, a fold from the start has %d", at, len(got.spent), len(want.spent))
+	}
+	for id, w := range want.spent {
+		g := got.Spent(id)
+		if (g.CostUSD == nil) != (w.CostUSD == nil) || g.CostUSD != nil && math.Abs(*g.CostUSD-*w.CostUSD) > 1e-9 {
+			t.Errorf("at %d, agent %s: spent %v, a fold from the start %v", at, id, usdOf(g.CostUSD), usdOf(w.CostUSD))
+		}
+		g.CostUSD, w.CostUSD = nil, nil
+		if g != w {
+			t.Errorf("at %d, agent %s: spent %+v, a fold from the start %+v", at, id, g, w)
+		}
+	}
 	if got.Seq != want.Seq || got.Store != want.Store {
 		t.Errorf("at %d: cursor %s/%d, want %s/%d", at, got.Store, got.Seq, want.Store, want.Seq)
 	}
@@ -123,6 +137,11 @@ func TestSnapshotFoldMatchesAFoldFromTheStart(t *testing.T) {
 		a.Usage == nil || a.Usage.CacheWrite5mTokens != 2 || a.Turns != 2 || !a.Resumable || a.Workspace != "ws_a" || !a.Sandbox ||
 		a.Client != "claude-cli/2.1" || a.CostComplete || !a.EventsDropped {
 		t.Errorf("session a = %+v", a)
+	}
+	// agt_1 answered t1 (two calls, one without a complete cost); the
+	// session's drop makes it a lower bound either way.
+	if sp := snap.Spent("agt_1"); sp.Turns != 1 || sp.ModelCalls != 2 || sp.CostComplete || !sameUSD(usdOf(sp.CostUSD), "0.3") {
+		t.Errorf("agt_1 spent %+v (cost %s)", sp, usdOf(sp.CostUSD))
 	}
 	b := session(t, snap, "b")
 	if b.Archived != nil || !b.Open || b.Resumable || b.Title != "real words" || b.Usage == nil || !b.Usage.OutputIncomplete || b.Client != "codex/1" {

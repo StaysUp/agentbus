@@ -697,8 +697,10 @@ var routes = slices.Concat([]route{
 		summary: "List agents",
 		doc: "The saved agents, in the order they were made. A turn names one by id in agent.\n\n" +
 			"A new data folder starts with none, under agentbus up as under agentbus server: add them from what GET /api/v0/harnesses reports. " +
-			"A data folder that already had agents keeps them.",
-		replies:   []reply{ok(200, AgentList{}, "The agents."), badRequest},
+			"A data folder that already had agents keeps them.\n\n" +
+			"Each agent carries spent: its turns, its model calls and their cost, summed over every session it started turns in. A caller gets spent only when its reach holds every workspace, as the person's key and a Direct turn's token do; a Copy or Sandbox turn's token gets the agents without it. " +
+			"cost_complete false says the sum is not the whole cost, and why is in its doc: a call with no price counts as unknown, never as $0.",
+		replies:   []reply{ok(200, AgentList{}, "The agents."), badRequest, storeFailed},
 		at:        atNothing,
 		wrappable: true,
 		serve:     plain((*API).listSaved)},
@@ -721,8 +723,8 @@ var routes = slices.Concat([]route{
 		idDoc:   "A saved agent's id. Another shape gets 404.",
 		tag:     "Agents",
 		summary: "Get an agent",
-		doc:     "One saved agent.",
-		replies: []reply{ok(200, SavedAgent{}, "The agent."), badRequest, fail(404, "No such agent.")},
+		doc:     "One saved agent, with spent: what its turns cost, summed over every session it started turns in. A Copy or Sandbox turn's token gets it without spent; a Direct turn's token, which reaches every workspace, gets spent.",
+		replies: []reply{ok(200, SavedAgent{}, "The agent."), badRequest, fail(404, "No such agent."), storeFailed},
 		at:      atNothing,
 		serve:   (*API).getSaved},
 	{method: "PUT", path: "/api/v0/agents/{id}", op: "updateAgent", action: run.ActAdmin,
