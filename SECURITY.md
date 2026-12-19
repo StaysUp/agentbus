@@ -446,8 +446,6 @@ make one of them worse is.
   included. What a server does is outside AgentBus's record.
 - **Antigravity's own subagents cannot be turned off.** They run inside the same
   wall. Claude Code's, Codex's and OpenCode's are off in every mode.
-- **An Antigravity turn's prompt is on its command line.** Other users of the
-  machine may see it in the process list while the turn runs.
 - **Refused writes are recorded on a Mac only,** up to 20 a turn, and one can be
   missed. On Linux the write is refused and nothing is recorded.
 - **Agents try some writes that are refused on purpose,** such as to their

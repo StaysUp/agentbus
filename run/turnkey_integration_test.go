@@ -19,10 +19,10 @@ import (
 
 // toolsScript is a fake agent that writes its arguments to $D/args, each
 // argument file of the turn's own (harness.ArgFiler) followed by its content
-// (argsScript), its environment to $D/env, and copies the tool server config
-// of a folder it was given with --add-dir (agy's, harness.ToolsFiler) to
-// $D/tools.
-const toolsScript = argsScript + ` > "$D/args"; env > "$D/env"; ` +
+// (argsScript), its environment to $D/env, its stdin to $D/stdin, and copies
+// the tool server config of a folder it was given with --add-dir (agy's,
+// harness.ToolsFiler) to $D/tools.
+const toolsScript = argsScript + ` > "$D/args"; env > "$D/env"; cat > "$D/stdin"; ` +
 	`q_=; for a_ do [ "$q_" = --add-dir ] && cp "$a_/.agents/mcp_config.json" "$D/tools"; q_=$a_; done`
 
 // argsScript prints a fake agent's arguments a line each, and after each
