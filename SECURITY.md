@@ -292,14 +292,17 @@ vulnerability. Sandbox's wall is the same as Copy's throughout.
   design. A turn can ask Docker to mount your project folder into a container and write to it
   there. That change reaches your folder without Review or Apply. In Sandbox, a Forbid rule on
   `docker` refuses the plain command, but it is a guard, not a wall: use a Direct session for
-  Docker work you watch yourself. On Linux with bubblewrap older than 0.8, the runner closes
-  Docker in Copy (the next entry).
-- **On Linux with bubblewrap older than 0.8, Docker and ssh-agent are closed in Copy.** On Linux the
+  Docker work you watch yourself. On Linux with bubblewrap older than 0.8, or in an unprivileged
+  container (read-only `/proc/sys`), the runner closes Docker in Copy (the next entry).
+- **On Linux with bubblewrap older than 0.8, or in an unprivileged container (read-only
+  `/proc/sys`), Docker and ssh-agent are closed in Copy.** On Linux the
   wall is bubblewrap's user namespaces and srt's seccomp filter. With Unix sockets open srt leaves
   that filter out, and an older or setuid bubblewrap cannot stop a command from making a user
   namespace of its own and undoing the wall. The runner tests this when it starts. Where a
   namespace can be made, it closes Unix sockets in its Copy walls, and says so when it starts and
-  in `GET /api/v0/runners`. Where that does not hold either, it runs no Copy turn. macOS is not
+  in `GET /api/v0/runners`. Where that does not hold either, it runs no Copy turn. It closes them
+  too where a wall with them open does not start: bubblewrap 0.8 and later turn user namespaces
+  off by writing to `/proc/sys`, which an unprivileged container mounts read-only. macOS is not
   affected.
 
 ### Which folders are protected

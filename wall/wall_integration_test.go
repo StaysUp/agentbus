@@ -133,6 +133,54 @@ func TestProbeTriesAUserNamespace(t *testing.T) {
 	}
 }
 
+// Where the wall with Unix sockets open does not start, the probe builds it
+// once more with them closed, as where the open one is Loose. srt 0.0.83
+// hands bubblewrap --disable-userns in the open wall, and bubblewrap writes
+// a sysctl for it, which fails where /proc/sys is read-only, as in a
+// container: the wall did not start, and the probe said it needs user
+// namespaces where one could be made (seen 2026-12-18, Ubuntu 24.04 in an
+// unprivileged Docker container with seccomp and AppArmor unconfined and
+// CAP_SYS_ADMIN, the bundle's bubblewrap 0.11.0). The closed wall takes
+// srt's seccomp helper instead, and started and held there. Where neither
+// starts, the problem is the open one's. macOS has one shape, so no closed
+// wall is tried there.
+func TestProbeTriesSocketsClosedWhereOpenDoesNotStart(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes through a read-only folder, so the stand-in cannot hold a write")
+	}
+	for _, tc := range []struct {
+		fails      string
+		namespaces bool
+		want       Result
+	}{
+		{"open", true, Result{Version: Version, Levels: Levels, NoSockets: true}},
+		{"both", true, Result{Version: Version, Problem: noStart()}},
+		{"open", false, Result{Version: Version, Problem: noStart()}},
+	} {
+		look := fakeWall(t, Version, true)
+		node, _ := look("node")
+		b, err := os.ReadFile(node)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The stand-in node ends before it runs the command, as srt does
+		// when its bubblewrap ends, in each wall that does not start.
+		end := `grep -q allowAllUnixSockets "$3" && exit 1` + "\n"
+		if tc.fails == "both" {
+			end = "exit 1\n"
+		}
+		if err := os.WriteFile(node, []byte(strings.Replace(string(b), "#!/bin/sh\n", "#!/bin/sh\n"+end, 1)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		env := fakeUnshare(t, "never")
+		namespaces = tc.namespaces
+		got := Probe(context.Background(), look, env)
+		if got.Problem != tc.want.Problem || got.NoSockets != tc.want.NoSockets || len(got.Levels) != len(tc.want.Levels) {
+			t.Errorf("the wall does not start with %s (namespaces %v): %+v, want %+v", tc.fails, tc.namespaces, got, tc.want)
+		}
+	}
+}
+
 // On Linux a probe that cannot name srt's own tools by absolute paths says
 // so in the one fixed line, and lists no level (found in review 2026-11-29,
 // t_d30bb016c76d34ec).

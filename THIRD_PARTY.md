@@ -128,7 +128,8 @@ bundle, in the tool's own folder.
 ### bubblewrap 0.11.0 (Linux)
 
 - What: builds the wall on Linux (srt runs it). 0.11 refuses a user namespace inside the wall
-  (`--disable-userns`), so Docker and ssh-agent stay open in Copy.
+  (`--disable-userns`), so Docker and ssh-agent stay open in Copy, except where `/proc/sys` is
+  read-only (an unprivileged container): there the wall closes them.
 - Where: `bwrap/bwrap` and `bwrap/COPYING`, built static (musl, libcap) by `tools/linux-tools.sh`
   from `bubblewrap-0.11.0.tar.xz` of its release, in the Alpine image the lock pins, with no
   changes to its source.

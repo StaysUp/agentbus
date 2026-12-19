@@ -95,7 +95,7 @@ type Result struct {
 	Problem string
 	// NoSockets says the walls this runner builds close Unix sockets
 	// (Docker, ssh-agent): with them open, a command in the wall could make
-	// a user namespace (Probe). Linux only.
+	// a user namespace, or the wall did not start (Probe). Linux only.
 	NoSockets bool
 }
 
@@ -114,7 +114,7 @@ const (
 	Loose   = "srt started a wall, but a command inside it could make a user namespace and undo it: it needs bubblewrap 0.8 or later, not setuid"
 	// SocketsClosed is the one line a runner says when its walls close Unix
 	// sockets (Result.NoSockets).
-	SocketsClosed = "Copy turns on this machine run with Unix sockets closed (Docker, ssh-agent): with them open, a command in the wall could make a user namespace; bubblewrap 0.8 or later, not setuid, opens them"
+	SocketsClosed = "Copy turns on this machine run with Unix sockets closed (Docker, ssh-agent): with them open, a command in the wall could make a user namespace, or the wall did not start; bubblewrap 0.8 or later, not setuid, opens them where /proc/sys is writable (an unprivileged container's is read-only)"
 )
 
 // namespaces says the probe checks that a command in the wall cannot make a
@@ -146,6 +146,18 @@ var versionShape = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]
 // with Unix sockets closed (Spec.NoSockets), which brings the helper back:
 // if that one holds, this runner walls its turns that way (Result.NoSockets);
 // if neither holds, it builds no wall (Loose).
+//
+// The open wall may also not start where the closed one does. srt 0.0.83
+// hands bubblewrap --disable-userns in it, and bubblewrap writes the
+// user.max_user_namespaces sysctl for that, which fails where /proc/sys is
+// read-only, as in a container that allows user namespaces (srt's
+// linux-sandbox-utils.js says so next to the flag). The closed wall takes
+// the helper instead (seen 2026-12-18, Ubuntu 24.04 in an unprivileged
+// Docker container with seccomp and AppArmor unconfined and CAP_SYS_ADMIN,
+// the bundle's bubblewrap 0.11.0: the open wall did not start, the closed
+// one held). So on Linux, where the open wall does not start, the probe
+// tries the closed one too; where neither starts, it says the open one's
+// problem.
 //
 // With the tools bundle beside the binary (tools.go), srt, node and Linux's
 // tools are the bundle's, and nothing is looked for on PATH.
@@ -192,9 +204,9 @@ func Probe(ctx context.Context, look func(string) (string, error), env []string)
 	switch problem := w.holds(ctx, filepath.Join(dir, "open"), false, env); problem {
 	case "":
 		return Result{Version: v, Levels: Levels}
-	case Loose:
-		if w.holds(ctx, filepath.Join(dir, "closed"), true, env) != "" {
-			return Result{Version: v, Problem: Loose}
+	case Loose, w.noStart():
+		if !namespaces || w.holds(ctx, filepath.Join(dir, "closed"), true, env) != "" {
+			return Result{Version: v, Problem: problem}
 		}
 		return Result{Version: v, Levels: Levels, NoSockets: true}
 	default:
