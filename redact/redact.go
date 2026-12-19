@@ -138,7 +138,7 @@ var (
 	// hidden, and so is unexpected_token:, a cost taken knowingly. The
 	// separator, and the value, may start on the next line, as JSON allows. "token" takes no plural:
 	// max_tokens=4096 is a count.
-	named = regexp.MustCompile(`(?i)((?:api[_-]?keys?|access[_-]?keys?|secret(?:[_-]?key)?s?|private[_-]?keys?|token|passwords?|passwd|authorization|(?:set-)?cookies?|credentials?|\b[a-z0-9]+(?:-[a-z0-9]+)*-(?:key|apikey|token|secret|password|passwd|authorization|credential|cookie|signature))\\?["']?\s*[:=]\s*)`)
+	named = regexp.MustCompile(`(?i)((?:api[_-]?keys?|access[_-]?keys?|secret(?:[_-]?key)?s?|private[_-]?keys?|token|passwords?|passwd|passphrases?|authorization|(?:set-)?cookies?|credentials?|\b[a-z0-9]+(?:-[a-z0-9]+)*-(?:key|apikey|token|secret|password|passwd|passphrase|authorization|credential|cookie|signature))\\?["']?\s*[:=]\s*)`)
 	// A header line whose name says its value is a secret
 	// (SecretName): the value is hidden to the end of the line.
 	headerLine = regexp.MustCompile(`(?m)^[ \t]*([A-Za-z0-9][A-Za-z0-9_-]*)[ \t]*:[ \t]*([^\r\n]*)`)
@@ -148,7 +148,7 @@ var (
 	// hide what follows, a cost taken knowingly as with unexpected_token:
 	// above. A flag starts a word: the -api-key of x-api-key is no flag.
 	// namedSpans hides what follows it, as it does after a name.
-	flag = regexp.MustCompile(`(?i)(?:^|\s)(--?(?:[a-z0-9]+(?:[_-][a-z0-9]+)*[_-])?(?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|private[_-]?key|token|password|passwd|credential)\s+)\S`)
+	flag = regexp.MustCompile(`(?i)(?:^|\s)(--?(?:[a-z0-9]+(?:[_-][a-z0-9]+)*[_-])?(?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|private[_-]?key|token|password|passwd|passphrase|credential)\s+)\S`)
 	// The password in a URL: scheme://user:password@host, as Go's url.Parse
 	// splits it: the user runs to the first : and may hold an @ (an e-mail,
 	// user@tenant) or be empty (redis://:password@host); the password runs

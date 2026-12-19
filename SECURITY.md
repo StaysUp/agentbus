@@ -162,10 +162,10 @@ each one wherever it appears in what that process records:
 
 - **In the gateway:** the value of the `Authorization`, `X-Api-Key` and `X-Goog-Api-Key` headers,
   and of any header or query parameter whose name's last word (split at `-` and `_`) is `key`,
-  `apikey`, `token`, `secret`, `password`, `passwd`, `authorization`, `credential`, `cookie` or
-  `signature`. After `Bearer` or `Basic`, the value after it. Each value in a `Cookie`, without its
-  quotes. Both what the agent sent and the credential control puts in its place, before any of the
-  call is kept.
+  `apikey`, `token`, `secret`, `password`, `passwd`, `passphrase`, `authorization`, `credential`,
+  `cookie` or `signature`. After `Bearer` or `Basic`, the value after it. Each value in a `Cookie`,
+  without its quotes. Both what the agent sent and the credential control puts in its place, before
+  any of the call is kept.
 - **In a turn's or a command's environment:** the value of each variable whose name ends in one of
   those words, as above.
 - **Tokens AgentBus makes or accepts:** each API key it makes, and the first key when a start
@@ -196,16 +196,16 @@ There, also hidden:
   `rk_test_`, PyPI's `pypi-`, Docker Hub's `dckr_pat_`, DigitalOcean's `dop_v1_` `doo_v1_`
   `dor_v1_`, SendGrid's `SG.<22 chars>.<43 chars>`, and a PEM private key from its `BEGIN` line
   through its `END` line.
-- **A value after a label** and `:` or `=`: `api_key`, `access_key`, `secret_key` and
-  `private_key` (with `_`, `-` or nothing between the words), `secret`, `password`, `cookie` and
+- **A value after a label** and `:` or `=`: `api_key`, `access_key`, `secret_key` and `private_key`
+  (with `_`, `-` or nothing between the words), `secret`, `password`, `passphrase`, `cookie` and
   `credential` (each also plural), and `token`, `passwd` and `authorization`. The label may be
   quoted, and any name of two or more words joined by `-` whose last word is `key`, `token`,
-  `secret`, `password`, `passwd`, `authorization`, `credential`, `cookie` or `signature` counts
-  too. Everything after it to the end of the text is hidden, whatever its shape.
+  `secret`, `password`, `passwd`, `passphrase`, `authorization`, `credential`, `cookie` or
+  `signature` counts too. Everything after it to the end of the text is hidden, whatever its shape.
 - **A value after a flag:** `--api-key`, `--access-key`, `--secret`, `--secret-key`,
-  `--private-key`, `--token`, `--password`, `--passwd`, `--credential`, with one dash or two
-  (and any prefix joined by `-` or `_`, such as `--github-token` or `--db-password`). As after a
-  label, the rest of the text is hidden.
+  `--private-key`, `--token`, `--password`, `--passwd`, `--passphrase`, `--credential`, with one
+  dash or two (and any prefix joined by `-` or `_`, such as `--github-token` or `--db-password`). As
+  after a label, the rest of the text is hidden.
 - **The word after `Bearer` or `Basic`**, unless it is an ordinary word under 16 letters.
 - **The password in a URL**, as in `scheme://user:password@host`: from the first `:` after the
   user to the last `@` before the host, as Go's `url.Parse` splits it.
