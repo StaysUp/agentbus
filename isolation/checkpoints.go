@@ -249,8 +249,8 @@ type keeper interface {
 	take(s *Space, t *trees, prev *treeState, save workspace.Hasher) (treeState, int, error)
 	// learn hashes rel as the Base holds it, f, when that content can still
 	// be read as it was; save it too when it is small. ok is false when it
-	// cannot be read as it was.
-	learn(s *Space, rel string, f workspace.File) (hash string, saved, ok bool)
+	// cannot be read as it was, or ctx ended while it read.
+	learn(ctx context.Context, s *Space, rel string, f workspace.File) (hash string, saved, ok bool)
 }
 
 // baseHasher hashes, for a Base walk, symbolic links and every file changed
@@ -354,7 +354,7 @@ func checkpoint(s *Space, name string, k keeper) (Checkpoint, error) {
 				return Checkpoint{}, err
 			}
 		}
-		learned, err := learnBase(s, k, changed)
+		learned, err := learnBase(s.stopCtx(), s, k, changed)
 		if err != nil {
 			return Checkpoint{}, err
 		}
@@ -451,21 +451,24 @@ func lastWhole(list []header) *treeState {
 }
 
 // learnBase hashes the Base content of each file in changed that the
-// earlier side holds unhashed, where it is needed: a file of the same size
-// (it may be only touched), or a small one (its diff shows the Base
-// content). Each hash learned is kept in the space's learned record, which
-// learnedFix lays over every checkpoint holding the file unhashed. A big
-// file whose size changed stays unhashed: it changed, and reading it would
-// cost a read of the whole file. It answers the saved files it made.
-func learnBase(s *Space, k keeper, changed []fileDiff) ([]string, error) {
+// earlier side holds unhashed: a file of the same size may be only touched,
+// a small one's diff shows its Base content, and an apply of any of them
+// needs it, since only a hash shows that the folder's file is still as the
+// Base saw it once its times no longer can (a disk that keeps times to the
+// second only, a file whose change time is recent). Each hash learned is
+// kept in the space's learned record, which learnedFix lays over every
+// checkpoint holding the file unhashed. A big file's content is hashed, not
+// saved. It answers the saved files it made. Hashing runs under the space's
+// lock, so it stops with ctx: between files, and within a big file's read.
+func learnBase(ctx context.Context, s *Space, k keeper, changed []fileDiff) ([]string, error) {
 	var saved []string
 	var learned map[string]workspace.File
 	for _, d := range changed {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		p := d.a
 		if !d.inA || p.Hash != "" || !p.Mode.IsRegular() {
-			continue
-		}
-		if p.Size > MaxFileDiff && !(d.inB && d.b.Size == p.Size) {
 			continue
 		}
 		if learned == nil {
@@ -474,7 +477,10 @@ func learnBase(s *Space, k keeper, changed []fileDiff) ([]string, error) {
 		if l, ok := learned[d.rel]; ok && l.Size == p.Size && l.ModTime == p.ModTime && l.Mode == p.Mode {
 			continue // learned before
 		}
-		h, kept, ok := k.learn(s, d.rel, p)
+		h, kept, ok := k.learn(ctx, s, d.rel, p)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if !ok {
 			continue
 		}
@@ -502,10 +508,13 @@ func readLearned(s *Space) map[string]workspace.File {
 
 // learnFrom is learn for a Base whose content is the file at p while its
 // size, modification time and mode are f's: hashed from a clone of it, so
-// what is hashed is what is saved, and checked again after.
-func learnFrom(p string, f workspace.File, objects string) (string, bool, bool) {
+// what is hashed is what is saved, and checked again after. A big file's
+// hash stops with ctx.
+func learnFrom(ctx context.Context, p string, f workspace.File, objects string) (string, bool, bool) {
+	var fi fs.FileInfo
 	same := func() bool {
-		fi, err := os.Lstat(p)
+		var err error
+		fi, err = os.Lstat(p)
 		return err == nil && fi.Mode() == f.Mode && fi.Size() == f.Size && fi.ModTime().UnixNano() == f.ModTime
 	}
 	if !same() {
@@ -519,7 +528,7 @@ func learnFrom(p string, f workspace.File, objects string) (string, bool, bool) 
 			h, err = saveObject(p, objects)
 		}
 	} else {
-		h, _, err = workspace.HashOf(p)
+		h, err = workspace.HashContext(ctx, "", p, fi)
 	}
 	if err != nil || !same() {
 		return "", false, false
