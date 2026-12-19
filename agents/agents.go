@@ -56,8 +56,8 @@ type Agent struct {
 	// stored before 0.6.14 has none stored and reads as the store's owner.
 	Owner   event.Owner `json:"owner"`
 	Harness string      `json:"harness" doc:"The program that runs the agent's loop."`
-	Access  string      `json:"access" doc:"How the harness reaches its model: subscription (the tool's own login on the machine that runs the turn), openrouter (the key set in Settings, or else one from an environment variable) api (the vendor's API key set in Settings), or a provider: xai (the xAI API key set in Settings)."`
-	Model   string      `json:"model,omitempty" doc:"The model, passed as --model. Absent: the harness's own default. Required for openrouter, in OpenRouter's naming, such as deepseek/deepseek-v4.1-flash."`
+	Access  string      `json:"access" doc:"How the harness reaches its model: subscription (the tool's own login on the machine that runs the turn), openrouter (the key set in Settings, or else one from an environment variable) api (the vendor's API key set in Settings), or a provider: xai (the xAI API key set in Settings) or local (a local model endpoint's OpenAI-compatible API, which takes no key)."`
+	Model   string      `json:"model,omitempty" doc:"The model, passed as --model. Absent: the harness's own default. Required for openrouter, in OpenRouter's naming, such as deepseek/deepseek-v4.1-flash. On a local provider the name is sent in the request body instead, and may be an absolute path, as llama.cpp's server names the .gguf file it serves."`
 	KeyEnv  string      `json:"key_env,omitempty" doc:"For openrouter: the name of the environment variable, where control runs, that holds the key while no key is set in Settings. Never the key."`
 	// Mode is what the agent may do, and its sessions take it: never whoever
 	// opens one.
@@ -91,8 +91,8 @@ type Fields struct {
 	// Description is a pointer so an update that leaves it out keeps it.
 	Description *string `json:"description,omitempty" doc:"What the agent is for, at most 500 bytes of text. Optional. On an update, absent keeps the agent's description and an empty string clears it."`
 	Harness     string  `json:"harness" doc:"The program that runs the agent's loop. A harness that is only planned is refused as not available yet."`
-	Access      string  `json:"access" doc:"subscription, openrouter or api. api uses the vendor's API key set in Settings (claude: Anthropic, codex: OpenAI, agy: Gemini). opencode runs on openrouter, or on a provider: xai (the xAI API key set in Settings)."`
-	Model       string  `json:"model,omitempty" doc:"Optional for subscription and api. Required for openrouter and a provider."`
+	Access      string  `json:"access" doc:"subscription, openrouter or api. api uses the vendor's API key set in Settings (claude: Anthropic, codex: OpenAI, agy: Gemini). opencode runs on openrouter, or on a provider: xai (the xAI API key set in Settings) or local (a local model endpoint's OpenAI-compatible API, which takes no key)."`
+	Model       string  `json:"model,omitempty" doc:"Optional for subscription and api. Required for openrouter and a provider. On a local provider the name is sent in the request body instead of as --model, and may be an absolute path."`
 	KeyEnv      string  `json:"key_env,omitempty" doc:"For openrouter only: a variable name ending in _KEY, such as OPENROUTER_API_KEY, which is used when this is absent."`
 	Mode        string  `json:"mode,omitempty" doc:"direct, copy or sandbox. Required on a create: absent, or another word, is refused with 400 (mode must be direct, copy or sandbox) and nothing is saved. On an update, absent keeps the agent's mode."`
 	Home        string  `json:"home,omitempty" doc:"person or agent: whose setup the agent's harness reads. person, the default, is the person's own config folder (rules, MCP servers, plugins, skills). agent is a config folder of the agent's own on each machine that runs it, empty at first and kept across its sessions, with only the tool's login shared: the local login, the person's login at its default place on that machine (claude's default Keychain login; codex's ~/.codex/auth.json, never a CODEX_HOME of the person's own). Set on a create only: an update that sends another value than the agent's is refused with 400, and absent keeps it."`
@@ -149,11 +149,11 @@ func Check(f *Fields) string {
 	case !known(f.Harness):
 		return "harness must be " + harness.NameList()
 	case f.Access != Subscription && f.Access != OpenRouter && f.Access != API && !isProvider(f.Access):
-		return "access must be subscription, openrouter, api or a provider (xai)"
+		return "access must be subscription, openrouter, api or a provider (xai, local)"
 	case !offers(f.Harness, f.Access):
 		return "harness " + f.Harness + " cannot use access " + f.Access + " yet"
-	case f.Model != "" && !run.ModelShape.MatchString(f.Model):
-		return "model must match " + run.ModelShape.String()
+	case f.Model != "" && !run.ModelShapeFor(f.Access).MatchString(f.Model):
+		return "model must match " + run.ModelShapeFor(f.Access).String()
 	case f.Description != nil && (len(*f.Description) > MaxDescription || !utf8.ValidString(*f.Description) || strings.ContainsRune(*f.Description, 0)):
 		return "description must be at most 500 bytes of text"
 	}

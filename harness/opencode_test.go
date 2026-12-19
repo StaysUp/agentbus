@@ -54,6 +54,16 @@ func TestOpencodeWireOpenRouter(t *testing.T) {
 	}
 }
 
+// providerModel is a model id standing for p: the first it offers, or one a
+// person types, which p has none of its own to offer (a local model
+// endpoint lists its own models).
+func providerModel(p Provider) string {
+	if len(p.Models) > 0 {
+		return p.Models[0]
+	}
+	return "local-model"
+}
+
 // The turn's agent is added to the run's config, the wire's provider and
 // title setting kept: every command no allow rule names is refused, "*"
 // coming first since OpenCode's last matching rule wins.
@@ -66,7 +76,7 @@ func TestOpencodeWireProvider(t *testing.T) {
 			t.Errorf("opencode does not offer %s", p.Name)
 		}
 		env, _ := h.WireOpenRouter(OpenRouterWire{Base: "http://127.0.0.1:7/s/s1/t/t_1" + ProviderPrefix(p.Name),
-			KeyEnv: "AGENTBUS_PROVIDER_KEY", Key: "abs_stand-in", StandIn: true, Model: p.Models[0], Provider: p.Name, Label: p.Label})
+			KeyEnv: "AGENTBUS_PROVIDER_KEY", Key: "abs_stand-in", StandIn: true, Model: providerModel(p), Provider: p.Name, Label: p.Label})
 		cfg := runConfig(t, env)
 		id := "agentbus_" + p.Name
 		pr, ok := cfg["provider"].(map[string]any)[id].(map[string]any)
@@ -78,7 +88,7 @@ func TestOpencodeWireProvider(t *testing.T) {
 			opts["baseURL"] != "http://127.0.0.1:7/s/s1/t/t_1/p/"+p.Name+"/v1" || opts["apiKey"] != "{env:AGENTBUS_PROVIDER_KEY}" {
 			t.Errorf("%s: provider %v", p.Name, pr)
 		}
-		if cfg["model"] != id+"/"+p.Models[0] {
+		if cfg["model"] != id+"/"+providerModel(p) {
 			t.Errorf("%s: model %v", p.Name, cfg["model"])
 		}
 		if strings.Contains(strings.Join(env, "\n"), "abs_stand-in") {

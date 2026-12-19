@@ -26,6 +26,13 @@ const fakeORModelsKey = "sk-or-v1-fake-models-key-0000111122223333"
 // listing and a runner's report, on a control with a subscriptions folder.
 func modelsEnv(t *testing.T) (*env, *credentials.Subscriptions, *atomic.Int32) {
 	t.Helper()
+	return modelsEnvWith(t, nil)
+}
+
+// modelsEnvWith is modelsEnv with a change to its model sources, for the
+// local provider's list (TestLocalModelLists).
+func modelsEnvWith(t *testing.T, change func(*ModelSources)) (*env, *credentials.Subscriptions, *atomic.Int32) {
+	t.Helper()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "events.db"))
 	if err != nil {
@@ -48,6 +55,9 @@ func modelsEnv(t *testing.T) (*env, *credentials.Subscriptions, *atomic.Int32) {
 	subs := &credentials.Subscriptions{Dir: filepath.Join(dir, "subscriptions")}
 	src := &ModelSources{Cache: &models.Cache{}, Client: or.Client(), OpenRouterBase: or.URL + "/api",
 		OpenRouterKey: func() string { k, _ := subs.Key(credentials.AccessOpenRouter); return k }}
+	if change != nil {
+		change(src)
+	}
 	srv := httptest.NewUnstartedServer(nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
 	a, err := New(Config{Store: st, Keys: keysIn(q, token), Port: port, BaseURL: "http://127.0.0.1:" + port, Queue: q,
@@ -237,5 +247,67 @@ func TestAPIKeyModelLists(t *testing.T) {
 	n := calls.Load()
 	if code, l, raw := listOf(t, e, "/api/v0/harnesses/codex/models?access=api"); code != 200 || len(l.Models) != 0 || l.Error != "set your OpenAI API key in Settings (Keys)" || calls.Load() != n {
 		t.Fatalf("after remove: %d %s", code, raw)
+	}
+}
+
+// The local provider's list (access local): with no endpoint set the list
+// says so in fixed words; with one, the endpoint's own models, kept and
+// fetched again only on demand; and while the endpoint is down the error
+// stands and nothing is kept — a cold fetch that fails leaves nothing, so
+// the next call tries again (models.Cache).
+func TestLocalModelLists(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	var down atomic.Bool
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if down.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		if r.URL.Path != "/v1/models" || r.Header.Get("Authorization") != "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Write([]byte(`{"object":"list","data":[{"id":"llama3.1"},{"id":"qwen3:30b"}]}`))
+	}))
+	t.Cleanup(endpoint.Close)
+	// No endpoint set: the list says so, and no call is made.
+	e0, _, _ := modelsEnvWith(t, nil)
+	code, l, raw := listOf(t, e0, "/api/v0/harnesses/opencode/models?access=local")
+	if code != 200 || len(l.Models) != 0 || l.Error != credentials.LocalNotSet {
+		t.Fatalf("no endpoint: %d %s", code, raw)
+	}
+	// The endpoint set: its own models, with no key on the call.
+	e, _, _ := modelsEnvWith(t, func(src *ModelSources) { src.LocalBase = endpoint.URL })
+	code, l, raw = listOf(t, e, "/api/v0/harnesses/opencode/models?access=local")
+	if code != 200 || l.Source != models.FromAPI || l.FetchedAt == nil || idsOf(l) != "llama3.1,qwen3:30b" {
+		t.Fatalf("local: %d %s", code, raw)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("%d endpoint calls, want 1", n)
+	}
+	listOf(t, e, "/api/v0/harnesses/opencode/models?access=local")
+	if calls.Load() != 1 {
+		t.Fatal("fetched again within the hour")
+	}
+	listOf(t, e, "/api/v0/harnesses/opencode/models?access=local&refresh=true")
+	if calls.Load() != 2 {
+		t.Fatal("refresh=true did not fetch again")
+	}
+	// Down: the error stands in fixed words, and the kept list goes with
+	// it only when nothing was ever kept. A cold fetch that fails leaves
+	// nothing kept, so this second env tries again on the next call — and
+	// serves the list once the endpoint answers again (models.Cache).
+	e2, _, _ := modelsEnvWith(t, func(src *ModelSources) { src.LocalBase = endpoint.URL })
+	down.Store(true)
+	code, l, raw = listOf(t, e2, "/api/v0/harnesses/opencode/models?access=local")
+	if code != 200 || len(l.Models) != 0 || l.Error != models.ErrUnreachable.Error() {
+		t.Fatalf("down: %d %s", code, raw)
+	}
+	down.Store(false)
+	code, l, raw = listOf(t, e2, "/api/v0/harnesses/opencode/models?access=local")
+	if code != 200 || idsOf(l) != "llama3.1,qwen3:30b" || l.Error != "" {
+		t.Fatalf("after the endpoint answered: %d %s", code, raw)
 	}
 }

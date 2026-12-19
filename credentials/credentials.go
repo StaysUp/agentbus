@@ -7,14 +7,17 @@
 // an API key read from control's environment by its variable's name, or one
 // set in Settings and kept in control's data folder (keys.go). A plan turn
 // (access subscription) gets none: since 0.6.11 it uses its tool's own login
-// on its machine, and control holds no personal login. A credential's value
-// is never logged, printed, put in an event or in an error.
+// on its machine, and control holds no personal login. A provider with no
+// key (a local model endpoint) also gets none, and its plug (LocalKey) only
+// says whether its turns can start. A credential's value is never logged,
+// printed, put in an event or in an error.
 //
 // It imports nothing of the module, so control and its command may use it.
 package credentials
 
 import (
 	"errors"
+	"net/url"
 	"strings"
 )
 
@@ -114,6 +117,38 @@ func (e Env) Credential(n Need) (Cred, error) {
 		return Cred{}, &Missing{Why: "the agent's key is read from " + n.KeyEnv + ", which is not set where control runs; set it and restart agentbus"}
 	}
 	return Cred{Token: v}, nil
+}
+
+// LocalNotSet is the fixed refusal of a turn on a local model's agent while
+// the endpoint is not set where control runs.
+const LocalNotSet = "the local model's endpoint is not set; set AGENTBUS_LOCAL_MODEL_URL where control runs and restart agentbus"
+
+// LocalKey is the source of a provider that takes no credential: a local
+// model endpoint (AGENTBUS_LOCAL_MODEL_URL), such as Ollama's or LM Studio's
+// OpenAI-compatible API. Its calls carry no credential: control's relay
+// strips the agent's stand-in and writes none (jobs/relay.go), so no key is
+// ever read. It is no key of Settings: it is not among KeyNames. URL is the
+// endpoint, nil while the variable is not set: turns on it are then refused
+// at start with LocalNotSet.
+type LocalKey struct {
+	URL *url.URL
+}
+
+// Credential is never asked of a keyless relay's calls (jobs/relay.go
+// answers them without reading); it refuses, as LocalKey says.
+func (k LocalKey) Credential(Need) (Cred, error) {
+	if k.URL == nil {
+		return Cred{}, &Missing{Why: LocalNotSet}
+	}
+	return Cred{}, &Missing{Why: "the local model takes no credential"}
+}
+
+// Ready says why a turn on it cannot start now: the endpoint is not set.
+func (k LocalKey) Ready(Need) string {
+	if k.URL == nil {
+		return LocalNotSet
+	}
+	return ""
 }
 
 // EnvNameOK says name is an environment variable's name: A-Z, 0-9 and _,

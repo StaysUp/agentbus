@@ -136,6 +136,9 @@ to be.
 - **Vendor keys.** An agent can use an API key instead: paste it once in Settings, Keys
   (OpenRouter, Anthropic, OpenAI or Gemini). With an OpenRouter key, Claude Code can run on any
   model OpenRouter offers.
+- **Local models.** Set `AGENTBUS_LOCAL_MODEL_URL` where AgentBus runs to a local OpenAI-compatible
+  endpoint, such as Ollama's (`http://127.0.0.1:11434/v1`), and OpenCode agents can run on the
+  models it serves with no key. Every call is still recorded.
 - **AgentBus API keys,** for scripts and tools that call the API. The first `agentbus up` makes
   your first key and saves it in the data folder's `token` file. Make more with
   `POST /api/v0/keys`, revoke any with `DELETE /api/v0/keys/{id}`. Revoking a key also revokes
@@ -178,8 +181,8 @@ From before [0.6.11](https://github.com/StaysUp/agentbus/releases/tag/v0.6.11): 
 - **Forbid and Ask guard against mistakes, not a determined agent.** They read the command the
   agent writes. An interpreter with inline code, a shell reading a file, or an option that names a
   command can run what a rule names.
-- **OpenCode runs on an OpenRouter or xAI key, for now.** Its own login does not work through
-  AgentBus yet.
+- **OpenCode runs on an OpenRouter or xAI key, or a local model, for now.** Its own login does
+  not work through AgentBus yet.
 - **After an upgrade, new turns wait for the running ones.** The runner on the old build finishes
   the turns it is running, takes no new ones, then hands over to the new build. Upgrade when no
   long turn is running.

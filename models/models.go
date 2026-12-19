@@ -71,6 +71,17 @@ const MaxModels = 2000
 // counts; this keeps out anything that is plainly not a name).
 var idShape = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$`)
 
+// localIDShape is the local model endpoint's list's own id shape, and it is
+// run.LocalModelShape exactly: there the name is sent in the request body,
+// never an argument, so it may start with a slash, as llama.cpp's server
+// names the .gguf file it serves. It is written out here because this
+// package imports nothing of the module; a name a local endpoint lists must
+// be one an agent can be saved on and a turn can run on, so the two shapes
+// must not drift (this file's list test pins what it keeps and drops, and
+// the end-to-end local test lists a path-shaped id and saves an agent on
+// it).
+var localIDShape = regexp.MustCompile(`^[A-Za-z0-9/][A-Za-z0-9._:/-]{0,127}$`)
+
 // labelOK is a label fit to show: one short line of printable text.
 func labelOK(s string) bool {
 	if s == "" || len(s) > 200 {
@@ -86,11 +97,15 @@ func labelOK(s string) bool {
 
 // keep is ms with every model whose id is not a name left out, labels that
 // cannot be shown dropped, duplicates removed, at most MaxModels.
-func keep(ms []Model) []Model {
+func keep(ms []Model) []Model { return keepWith(idShape, ms) }
+
+// keepWith is keep with a list's own id shape (localIDShape for a local
+// model endpoint's list, which may start with a slash).
+func keepWith(shape *regexp.Regexp, ms []Model) []Model {
 	out := make([]Model, 0, len(ms))
 	seen := map[string]bool{}
 	for _, m := range ms {
-		if !idShape.MatchString(m.ID) || seen[m.ID] {
+		if !shape.MatchString(m.ID) || seen[m.ID] {
 			continue
 		}
 		seen[m.ID] = true
@@ -107,9 +122,10 @@ func keep(ms []Model) []Model {
 
 // Errors, in fixed words.
 var (
-	ErrRefused     = errors.New("the vendor refused the key; set it again in Settings (Keys)")
-	ErrUnreachable = errors.New("the vendor's list of models could not be reached just now")
-	ErrUnreadable  = errors.New("the vendor's list of models could not be read")
+	ErrRefused      = errors.New("the vendor refused the key; set it again in Settings (Keys)")
+	ErrLocalRefused = errors.New("the local model endpoint refused an unauthenticated model list request")
+	ErrUnreachable  = errors.New("the vendor's list of models could not be reached just now")
+	ErrUnreadable   = errors.New("the vendor's list of models could not be read")
 )
 
 // maxBody bounds one reply of a list-models call.
@@ -165,6 +181,38 @@ func OpenRouter(ctx context.Context, c *http.Client, base, key string) ([]Model,
 		out = append(out, Model{ID: d.ID, Label: d.Name})
 	}
 	return keep(out), nil
+}
+
+// Local lists the models of a local model endpoint's OpenAI-compatible API,
+// given the normalized relay base (with any trailing /v1 already removed):
+// GET <base>/v1/models with no key, one page.
+func Local(ctx context.Context, c *http.Client, base string) ([]Model, error) {
+	base = strings.TrimSuffix(base, "/") + "/v1"
+	var client http.Client
+	if c != nil {
+		client = *c
+	}
+	// Do not follow redirects from a local model endpoint to another host/service.
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	var page struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	err := get(ctx, &client, base+"/models", func(http.Header) {
+		// No key: the endpoint takes none.
+	}, &page)
+	if err != nil {
+		if errors.Is(err, ErrRefused) {
+			return nil, ErrLocalRefused
+		}
+		return nil, err
+	}
+	out := make([]Model, 0, len(page.Data))
+	for _, d := range page.Data {
+		out = append(out, Model{ID: d.ID})
+	}
+	return keepWith(localIDShape, out), nil
 }
 
 // maxPages bounds how many pages of one list-models call are read.

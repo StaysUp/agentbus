@@ -74,6 +74,52 @@ func TestHarnessesListAlwaysOff(t *testing.T) {
 	}
 }
 
+// GET /api/v0/harnesses answers every access's models as an array, never
+// null and never missing: a screen reads it as one. The cockpit's agent form
+// indexes into it, and a null one blanked its page when it opened the local
+// provider's empty list (2026-12-17). An access with no models to offer
+// answers [].
+func TestHarnessesListModelsAreArrays(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	resp, raw := do(t, e.req(t, "GET", "/api/v0/harnesses", nil))
+	if resp.StatusCode != 200 {
+		t.Fatalf("%d %s", resp.StatusCode, raw)
+	}
+	var shape struct {
+		Harnesses []map[string]json.RawMessage `json:"harnesses"`
+	}
+	if err := json.Unmarshal([]byte(raw), &shape); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, h := range shape.Harnesses {
+		rawAccess, ok := h["access"]
+		if !ok {
+			t.Errorf("%s: no access", h["name"])
+			continue
+		}
+		var access []map[string]json.RawMessage
+		if err := json.Unmarshal(rawAccess, &access); err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range access {
+			n++
+			models, ok := a["models"]
+			if !ok {
+				t.Errorf("%s %s: no models", h["name"], a["kind"])
+				continue
+			}
+			if len(models) == 0 || models[0] != '[' {
+				t.Errorf("%s %s: models is %s, want an array", h["name"], a["kind"], models)
+			}
+		}
+	}
+	if n == 0 {
+		t.Fatal("no access checked")
+	}
+}
+
 // GET /api/v0/harnesses says which harness, and which access, uses the
 // tool's own login, from the registry's access lists: OpenCode runs on a key
 // and the shell reaches no model, so neither has a login to sign in to

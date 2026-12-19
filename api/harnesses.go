@@ -183,7 +183,16 @@ func (a *API) reportedRunners(ctx context.Context) ([]queue.Runner, error) {
 func accessOptions(info harness.Info) []AccessOption {
 	out := make([]AccessOption, len(info.Access))
 	for i, ac := range info.Access {
-		out[i] = AccessOption{Kind: ac.Kind, Label: ac.Label, Disabled: ac.Disabled, Models: ac.Models, AnyModel: ac.AnyModel, UsesLogin: ac.UsesLogin()}
+		models := ac.Models
+		if models == nil {
+			// The wire answers an array, never null: clients read it as
+			// one, and a null one crashed the cockpit's agent form when
+			// it opened the local provider's empty list (2026-12-17).
+			// An access with no models to offer answers [], and the
+			// list a screen fills comes from GET .../models either way.
+			models = []string{}
+		}
+		out[i] = AccessOption{Kind: ac.Kind, Label: ac.Label, Disabled: ac.Disabled, Models: models, AnyModel: ac.AnyModel, UsesLogin: ac.UsesLogin()}
 		if ac.Kind == harness.OpenRouter {
 			out[i].KeyEnv = agents.DefaultKeyEnv
 		}

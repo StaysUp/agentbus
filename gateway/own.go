@@ -76,6 +76,10 @@ const (
 	vendorAgentBusToken = "the call carries a token of AgentBus, and AgentBus never sends one to a vendor"
 	// vendorNoCredential: the request needs a credential and carries none.
 	vendorNoCredential = "the call carries no credential for the vendor, so AgentBus did not send it"
+	// vendorKeylessCredential: the request goes to a keyless vendor (a local
+	// model endpoint) and carries a credential anyway: the relay's strip
+	// failed, and the call is a leak, so it goes nowhere.
+	vendorKeylessCredential = "the call carries a credential for a keyless vendor, so AgentBus did not send it"
 	// vendorUnreadable: a query part is escaped deeper than maxEscapeDepth,
 	// so it cannot be known to hold no token.
 	vendorUnreadable = "the call's query is escaped too deeply to read, so AgentBus did not send it"
@@ -100,8 +104,12 @@ const (
 //     tokenPrefixes, or it is sent nowhere (a main token made before
 //     0.6.15 has none, so it is not seen);
 //   - where AgentBus answers for the credential (the tool's own login, the
-//     relay, a credential of control's) and the call takes one, it carries
-//     one, or it is sent nowhere;
+//     relay, a credential of control's), the relay is not keyless and the
+//     call takes one, it carries one, or it is sent nowhere;
+//   - a keyless relay (a local model endpoint takes no credential,
+//     Relayed.Keyless) carries none at all: the relay's strip took the
+//     agent's stand-in off and added no key, so any credential left on the
+//     call is a leak, and it is sent nowhere;
 //   - it carries no trailers: they come after the body, so after any check,
 //     and no vendor API reads them.
 //
@@ -131,8 +139,12 @@ func (t vendorGuard) RoundTrip(req *http.Request) (*http.Response, error) {
 	out.Header.Del("Trailer")
 	_, own := ownOf(ctx)
 	ex, ok := ctx.Value(exchangeKey{}).(*exchange)
-	needs := ok && !ex.call.NoCredential && (own || relayedOf(ctx) != nil || credOf(ctx) != nil)
-	if why := vendorRefused(out, needs); why != "" {
+	rl := relayedOf(ctx)
+	// A keyless relay (a local model endpoint) takes no credential: the
+	// guard asks none of its call, and refuses one it carries (Relayed.Keyless).
+	keyless := rl != nil && rl.Keyless
+	needs := ok && !ex.call.NoCredential && !keyless && (own || rl != nil || credOf(ctx) != nil)
+	if why := vendorRefused(out, keyless, needs); why != "" {
 		if req.Body != nil {
 			_ = req.Body.Close()
 		}
@@ -151,7 +163,7 @@ func (g *Gateway) toVendor(ctx context.Context) bool {
 }
 
 // vendorRefused is why req, as it would leave, may not go to a vendor, or "".
-func vendorRefused(req *http.Request, needsCredential bool) string {
+func vendorRefused(req *http.Request, keyless, needsCredential bool) string {
 	vals, readable := credentialValues(req.Header, req.URL.RawQuery)
 	if !readable {
 		return vendorUnreadable
@@ -160,6 +172,14 @@ func vendorRefused(req *http.Request, needsCredential bool) string {
 		if len(agentBusTokens(v)) > 0 {
 			return vendorAgentBusToken
 		}
+	}
+	if keyless {
+		// A keyless vendor takes no credential at all: one left on the call
+		// is a leak (the relay's strip failed), and it goes nowhere.
+		if len(vals) > 0 {
+			return vendorKeylessCredential
+		}
+		return ""
 	}
 	if needsCredential && !carriesCredential(req.Header, req.URL.RawQuery) {
 		return vendorNoCredential

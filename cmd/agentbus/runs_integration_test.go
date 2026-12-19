@@ -544,6 +544,12 @@ func TestRunRefusals(t *testing.T) {
 		{"prompt over 256 KiB", turn(map[string]any{"prompt": strings.Repeat("a", 256<<10+1)}), badPrompt},
 		{"prompt with NUL", turn(map[string]any{"prompt": "a\x00b"}), badPrompt},
 		{"model as a flag", turn(map[string]any{"model": "--dangerously-skip-permissions"}), badModel},
+		// A leading slash is a flag in some programs' argument parsing,
+		// Windows ones among them, so no agent
+		// but one on a local model endpoint's provider takes it (a local
+		// agent's turn with one is accepted, and stored, in
+		// localmodel_integration_test.go).
+		{"model starting with a slash", turn(map[string]any{"model": "/Users/jane/models/qwen2.gguf"}), badModel},
 		{"model with a space", turn(map[string]any{"model": "haiku --tools Bash"}), badModel},
 		{"model with =", turn(map[string]any{"model": "a=b"}), badModel},
 		// A turn carries no folder; it is an unknown field.
