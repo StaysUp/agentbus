@@ -37,17 +37,9 @@ type Capabilities struct {
 	// Inventory is what the runner can run at once, per class (report.go).
 	// Absent from a runner's enroll, before its first report.
 	Inventory *Inventory `json:"inventory,omitempty"`
-	// Connector: the id of the runner's machine (con_ and 16 hex digits), the
+	// Machine: the id of the runner's machine (con_ and 16 hex digits), the
 	// id of the folders it holds. A job that names it goes to this runner
-	// only. Folders are those folders, at most MaxFolders. compat 0.6: drop
-	// connector. A runner reports the id under this old key alone, because
-	// control's runner-wire decode is strict and a control of a build before
-	// 0.6 refuses an unknown field. Control reads it through MachineID.
-	Connector string `json:"connector,omitempty"`
-	// Machine is the id under its new key, which control prefers when present.
-	// compat 0.6: drop connector. No runner sends it yet (it would break a
-	// strict pre-0.6 control); it carries the id once pre-0.6 runners are no
-	// longer served. Read through MachineID, never directly.
+	// only. Folders are those folders, at most MaxFolders.
 	Machine string       `json:"machine,omitempty"`
 	Folders []FolderInfo `json:"folders,omitempty"`
 	// Sandbox was a runner's report of the whole-agent wall, retired on
@@ -77,15 +69,6 @@ type WallReport struct {
 	Levels    []string `json:"levels,omitempty"`
 	Problem   string   `json:"problem,omitempty"`
 	NoSockets bool     `json:"no_sockets,omitempty"`
-}
-
-// MachineID is the machine's id, read from the current key or, for a runner
-// of a build before 0.6, the old one. compat 0.6: drop connector.
-func (c *Capabilities) MachineID() string {
-	if c.Machine != "" {
-		return c.Machine
-	}
-	return c.Connector
 }
 
 // Retired is a key a runner of an older build still sends: a strict decode
@@ -144,7 +127,7 @@ func LabelOK(l string) bool { return labelShape.MatchString(l) }
 
 // Check says what is wrong with c, or "".
 func (c Capabilities) Check() string {
-	mid := c.MachineID()
+	mid := c.Machine
 	if mid != "" && !ConnectorShape.MatchString(mid) {
 		return "capabilities.machine must be con_ and 16 hex digits"
 	}
@@ -202,7 +185,7 @@ const harnessTake = `(j.session IS NOT NULL AND EXISTS (SELECT 1 FROM copies s W
 		WHERE json_extract(h.value, '$.name') = json_extract(j.spec, '$.agent') AND json_extract(h.value, '$.installed'))
 	OR NOT EXISTS (SELECT 1 FROM runners o, json_each(o.caps, '$.clis') h WHERE o.team = j.team AND o.seen >= ? AND o.removed IS NULL
 		AND json_extract(h.value, '$.name') = json_extract(j.spec, '$.agent') AND json_extract(h.value, '$.installed')
-		AND (COALESCE(json_extract(j.spec, '$.machine'), json_extract(j.spec, '$.connector'), '') = '' OR COALESCE(json_extract(j.spec, '$.machine'), json_extract(j.spec, '$.connector')) = COALESCE(json_extract(o.caps, '$.machine'), json_extract(o.caps, '$.connector')))
+		AND (COALESCE(json_extract(j.spec, '$.machine'), '') = '' OR json_extract(j.spec, '$.machine') = json_extract(o.caps, '$.machine'))
 		AND NOT EXISTS (SELECT 1 FROM json_each(j.spec, '$.labels') l WHERE l.value NOT IN (SELECT value FROM json_each(o.labels))))`
 
 // machineTake: a job that names a machine (spec.machine) goes to the runner
@@ -211,10 +194,8 @@ const harnessTake = `(j.session IS NOT NULL AND EXISTS (SELECT 1 FROM copies s W
 // a session another machine's runner already holds (its first turn was built
 // there from a snapshot) stays with that runner. Folder jobs never take it:
 // an apply is always the folder's own machine's.
-// compat 0.6: drop connector. A job or a runner of a build before 0.6 names
-// the machine under the old key, so each side reads machine then connector.
-const machineTake = `COALESCE(json_extract(j.spec, '$.machine'), json_extract(j.spec, '$.connector'), '') = ''
-	OR COALESCE(json_extract(j.spec, '$.machine'), json_extract(j.spec, '$.connector')) = COALESCE(json_extract(r.caps, '$.machine'), json_extract(r.caps, '$.connector'))
+const machineTake = `COALESCE(json_extract(j.spec, '$.machine'), '') = ''
+	OR json_extract(j.spec, '$.machine') = json_extract(r.caps, '$.machine')
 	OR (j.kind NOT IN ` + folderKinds + ` AND EXISTS (SELECT 1 FROM copies s WHERE s.id = COALESCE(NULLIF(json_extract(j.spec, '$.workspace'), ''), j.session) AND s.team = j.team AND s.runner = r.id))`
 
 // folderKinds are the jobs a runner does to its machine's folders, not in a
@@ -257,7 +238,7 @@ const wallTake = wallOf + ` = ''
 	OR EXISTS (SELECT 1 FROM json_each(r.caps, '$.wall.levels') l WHERE l.value = ` + wallOf + `)
 	OR (json_extract(r.caps, '$.wall') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM runners o, json_each(o.caps, '$.wall.levels') l
 		WHERE o.team = j.team AND o.seen >= ? AND o.removed IS NULL AND l.value = ` + wallOf + `
-		AND (COALESCE(json_extract(j.spec, '$.machine'), json_extract(j.spec, '$.connector'), '') = '' OR COALESCE(json_extract(j.spec, '$.machine'), json_extract(j.spec, '$.connector')) = COALESCE(json_extract(o.caps, '$.machine'), json_extract(o.caps, '$.connector')))
+		AND (COALESCE(json_extract(j.spec, '$.machine'), '') = '' OR json_extract(j.spec, '$.machine') = json_extract(o.caps, '$.machine'))
 		AND NOT EXISTS (SELECT 1 FROM json_each(j.spec, '$.labels') x WHERE x.value NOT IN (SELECT value FROM json_each(o.labels)))))`
 
 // labelsTake: a job with labels goes only to a runner with every one.
@@ -317,7 +298,7 @@ func (r Runner) FolderRows(now time.Time) []RunnerFolder {
 		t := r.Reported
 		reported = &t
 	}
-	mid := r.Caps.MachineID()
+	mid := r.Caps.Machine
 	for _, f := range r.Caps.Folders {
 		rf := RunnerFolder{Ref: f.Ref, Name: f.Name, Machine: mid, Runner: mid, Method: f.Method, Fallback: f.Fallback, Used: f.Used, Missing: f.Missing, ReportedAt: reported, Reason: reason}
 		if t, ok := r.FolderSince[f.Ref]; ok {
@@ -350,12 +331,10 @@ type RunnerFolder struct {
 // reports it as its machine) asked for work within RunnerFresh. A
 // connected one asks about once a second, so one not seen that long is
 // gone: its folders' applies and checks wait for nothing.
-// compat 0.6: drop connector. A runner of a build before 0.6 reports the id
-// under the old key, so the match reads machine then connector.
 func (q *Queue) MachineSeen(team, machine string) (bool, error) {
 	var n int
 	err := q.db.QueryRow(`SELECT COUNT(*) FROM runners WHERE team = ? AND seen >= ? AND removed IS NULL
-		AND COALESCE(json_extract(caps, '$.role'), '') = '' AND COALESCE(json_extract(caps, '$.machine'), json_extract(caps, '$.connector')) = ?`,
+		AND COALESCE(json_extract(caps, '$.role'), '') = '' AND json_extract(caps, '$.machine') = ?`,
 		team, nanos(q.now().Add(-RunnerFresh)), machine).Scan(&n)
 	if err != nil {
 		return false, fmt.Errorf("queue: read runners: %w", err)

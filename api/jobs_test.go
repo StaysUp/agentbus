@@ -38,7 +38,7 @@ func newJobsEnvAt(t *testing.T, now func() time.Time) *env {
 		t.Fatal(err)
 	}
 	p := filepath.Join(dir, "folders.json")
-	if err := os.WriteFile(p, []byte(`{"connector":"con_0123456789abcdef","folders":{}}`), 0o600); err != nil {
+	if err := os.WriteFile(p, []byte(`{"machine":"con_0123456789abcdef","folders":{}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	fr, err := folders.Open(p)
@@ -159,7 +159,8 @@ func TestTurnRetryAfterStop(t *testing.T) {
 
 func TestRunnerProtocolOnTheOneAPI(t *testing.T) {
 	t.Parallel()
-	e := newJobsEnv(t)
+	var later atomic.Int64 // how far the queue's clock is ahead
+	e := newJobsEnvAt(t, func() time.Time { return time.Now().Add(time.Duration(later.Load())) })
 	sess := e.newSession(t, "/tmp", true)
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"session":"`+sess+`","agent":"claude","prompt":"hi"}`)))
 	var st Started
@@ -173,7 +174,7 @@ func TestRunnerProtocolOnTheOneAPI(t *testing.T) {
 		}
 	}
 	// Register takes the enrollment token, and not the main or turns token.
-	enroll := `{"name":"r","capacity":1,"protocol":13,"capabilities":{"connector":"con_0123456789abcdef","wall":{"engine":"srt","levels":["copy"]}}}`
+	enroll := `{"name":"r","capacity":1,"protocol":13,"capabilities":{"machine":"con_0123456789abcdef","wall":{"engine":"srt","levels":["copy"]}}}`
 	for _, tok := range []string{token, turnsTok} {
 		r := e.req(t, "POST", "/api/v0/runner/register", strings.NewReader(enroll))
 		r.Header.Set("Authorization", "Bearer "+tok)
@@ -181,6 +182,9 @@ func TestRunnerProtocolOnTheOneAPI(t *testing.T) {
 			t.Errorf("register with %s: %d, want 401", tok[:4], resp.StatusCode)
 		}
 	}
+	// The folder's reporter row is not seen for a while: an enroll does
+	// not take a machine whose runner is live.
+	later.Store(int64(queue.RunnerFresh + time.Second))
 	r := e.req(t, "POST", "/api/v0/runner/register", strings.NewReader(enroll))
 	r.Header.Set("Authorization", "Bearer "+enrollTok)
 	resp, raw = do(t, r)
@@ -249,7 +253,7 @@ func TestRemovedRunnerRefusesNextTurnAndReview(t *testing.T) {
 	var later atomic.Int64 // how far the queue's clock is ahead
 	e := newJobsEnvAt(t, func() time.Time { return time.Now().Add(time.Duration(later.Load())) })
 	const machine = "con_0123456789abcdef"
-	r, err := e.q.RegisterRunner(queue.DefaultTeam, "studio mac", nil, queue.HashToken(queue.NewID("tok_")), &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Connector: machine})
+	r, err := e.q.RegisterRunner(queue.DefaultTeam, "studio mac", nil, queue.HashToken(queue.NewID("tok_")), &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Machine: machine})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -369,6 +369,7 @@ var agentRefusals = map[string]string{
 	`API.ServeHTTP: "the Host header must name this service on 127.0.0.1, localhost or [::1]"`: limNoAgent,
 	`API.ServeHTTP: "this origin is not allowed"`:                                              limNoAgent,
 	`API.signIn: "a sign-in code is taken only from this service's own address"`:               limNoAgent,
+	`API.runnerLogin: "a machine asks to join only with agentbus join, not from a web page"`:   limNoAgent,
 	// The door: a route's own switch (limits.route: AgentBus tools), a class the
 	// grant lacks (admin), and where the route acts.
 	`API.allow: msg`:                 limBrake,
@@ -544,7 +545,7 @@ func TestAgentMayWhatOwnerMay(t *testing.T) {
 	}
 	// A Direct agent makes a Direct workspace of its machine: no wider than it
 	// is. The body passes the door; what follows is the route's.
-	may("abr_direct", "POST", "/api/v0/workspaces", `{"folder":"/f/new","sandbox":false}`)
+	may("abr_direct", "POST", "/api/v0/workspaces", `{"folder":"/f/new","mode":"direct"}`)
 
 	// Limit 1, where it works: a Copy agent reaches nothing past its copies.
 	// A Direct agent holds the person's grant (his call, 2026-12-10).
@@ -554,7 +555,7 @@ func TestAgentMayWhatOwnerMay(t *testing.T) {
 	refused("abr_copy", "POST", "/api/v0/events", `{"kind":"x.prog.note","session":"s_other"}`, turnSessionRefused)
 	refused("abr_copy", "GET", "/api/v0/events?session=s_e", "", turnSessionRefused)
 	refused("abr_copy", "POST", "/api/v0/sessions", `{"workspace":"ws_other"}`, turnWorkspaceRefused)
-	refused("abr_copy", "POST", "/api/v0/workspaces", `{"folder_ref":"fld_ws_a","sandbox":false}`, agentDirectRefused)
+	refused("abr_copy", "POST", "/api/v0/workspaces", `{"folder_ref":"fld_ws_a","mode":"direct"}`, agentDirectRefused)
 	refused("abr_copy", "POST", "/api/v0/workspaces", `{"folder":"/f/x"}`, agentPathRefused)
 	may("abr_direct", "POST", "/api/v0/workspaces/ws_f/close", "")
 	may("abr_direct", "GET", "/api/v0/sessions/s_f", "")
@@ -602,6 +603,8 @@ func TestAgentMayWhatOwnerMay(t *testing.T) {
 			{"POST", "/api/v0/runners/r1/remove", ""},
 			{"PUT", "/api/v0/subscriptions/anthropic/key", "{}"},
 			{"GET", "/api/v0/subscriptions", ""},
+			{"PUT", "/api/v0/secrets/model/anthropic", `{"value":"FAKE-copy-turn-secret-0123456789"}`},
+			{"DELETE", "/api/v0/secrets/model/anthropic", ""},
 			{"POST", "/api/v0/approvals/ap_1", `{"decision":"once"}`},
 		} {
 			if tok == "abr_direct" {

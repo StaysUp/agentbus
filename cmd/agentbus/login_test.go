@@ -152,7 +152,7 @@ func signInRunner(t *testing.T, base, mainToken, home, name string) {
 	}
 	var started jobs.LoginStarted
 	send("POST", "/api/v0/runner/login", "", jobs.EnrollRequest{Name: name, Capacity: 1, Protocol: jobs.ProtocolVersion,
-		Capabilities: &queue.Capabilities{Connector: fr.Machine()}}, &started)
+		Capabilities: &queue.Capabilities{Machine: fr.Machine()}}, &started)
 	send("POST", "/api/v0/runners/pending/"+started.Login+"/approve", mainToken, map[string]string{"code": started.Code}, nil)
 	var st jobs.LoginState
 	send("GET", "/api/v0/runner/login", started.Token, nil, &st)

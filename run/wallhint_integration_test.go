@@ -45,7 +45,7 @@ func walledTurnNote(t *testing.T, h string, copy bool) {
 	var built Wall
 	var mu sync.Mutex
 	var report []WallRefusal
-	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)),
+	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", "exec sleep 100000"}}, nil
 		},

@@ -30,7 +30,7 @@ func TestWalledTurnIsToldWhereScratchGoes(t *testing.T) {
 		}
 		t.Cleanup(func() { st.Close() })
 		data := realTemp(t)
-		e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)),
+		e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 			Wire: func(string, string, Access) (Launch, error) {
 				return Launch{Path: "/bin/sh", Args: []string{"-c", "exit 0"}}, nil
 			},
@@ -76,7 +76,7 @@ func wallRefusedRecorded(t *testing.T, list []WallRefusal, incomplete bool) []ev
 	t.Cleanup(func() { st.Close() })
 	data := realTemp(t)
 	var wallDir, askedDir string
-	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)),
+	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", "exit 0"}}, nil
 		},

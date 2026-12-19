@@ -104,7 +104,7 @@ func openFork(r Request) (*Space, error) {
 	// No .git below the top, as a copy of the person's folder holds none: one
 	// a turn of the source made, or one a copy made before 0.6.11 kept
 	// (nestedgit.go). Its rules are kept, as a copy keeps the person's.
-	if err := leaveOutNestedGit(ctx, src.Root, s.Root, s.placeNames(), s.nestedGitDir); err != nil {
+	if err := leaveOutNestedGit(ctx, "", s.Root, s.placeNames(), s.nestedGitDir); err != nil {
 		retire(s)
 		return nil, err
 	}
@@ -120,8 +120,8 @@ func openFork(r Request) (*Space, error) {
 	// left. Each top gets a repo of its own built from it, as every copy of a
 	// folder does (standalone.go), so a fork holds no more of it than a copy
 	// of the person's folder would (found in review 2026-12-09).
-	for _, top := range s.tops() {
-		if err := standaloneGit(ctx, top, top, s.gitScratch()); err != nil {
+	for _, name := range s.topNames() {
+		if err := ownGit(ctx, s.Root, name, s.gitScratch()); err != nil {
 			retire(s)
 			return nil, err
 		}
@@ -218,8 +218,8 @@ func forkAsItIs(r Request, src, s *Space) (*Space, error) {
 	// frozen files of a copy made before 0.6.11 can hold the person's .git
 	// (a clone's, with its worktree records and remotes, or a worktree's .git
 	// file), and the fork holds none of it (standalone.go).
-	for _, top := range s.tops() {
-		if err := standaloneGit(ctxOf(r), top, top, s.gitScratch()); err != nil {
+	for _, name := range s.topNames() {
+		if err := ownGit(ctxOf(r), s.Root, name, s.gitScratch()); err != nil {
 			retire(s)
 			return nil, err
 		}
@@ -237,7 +237,7 @@ func forkAsItIs(r Request, src, s *Space) (*Space, error) {
 			return nil, err
 		}
 	}
-	if err := leaveOutNestedGit(ctxOf(r), from, s.Root, s.placeNames(), s.nestedGitDir); err != nil {
+	if err := leaveOutNestedGit(ctxOf(r), "", s.Root, s.placeNames(), s.nestedGitDir); err != nil {
 		retire(s)
 		return nil, err
 	}
@@ -324,7 +324,7 @@ func (s *Space) rebase(r Request, commit string) error {
 	// the new inode where its content is still what the index holds, so the
 	// reset writes only the files that differ from the checkpoint. -q goes on
 	// past a file that differs; the reset puts that one back.
-	if _, _, code, err := s.runGit(ctx, "update-index", "-q", "--refresh"); err != nil && code != 1 {
+	if _, _, code, err := s.runGitFull(ctx, s.Dir, "", "update-index", "-q", "--refresh"); err != nil && code != 1 {
 		return gitErr(ctx)
 	}
 	return s.resetTo(ctx, Base)

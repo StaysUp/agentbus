@@ -39,7 +39,7 @@ import (
 )
 
 // The stand-in for claude. It answers the version and sign-in checks, and on
-// a turn appends the prompt to three files, adds bench-new.txt when it is
+// a turn appends the prompt, which claude reads on stdin, to three files, adds bench-new.txt when it is
 // missing and removes it when it is there, and prints the result line claude
 // prints, so the session's next turn can resume it. The three files are in
 // every fixture (see fixture).
@@ -48,7 +48,7 @@ case "$1" in
 --version) echo "0.0.0 (agentbus bench stand-in)"; exit 0 ;;
 auth) exit 0 ;;
 esac
-for a; do last=$a; done
+last=$(cat)
 for f in g00/d0/f000.txt g00/d1/f050.txt g00/d2/f099.txt; do
 	echo "$last" >> "$f"
 done

@@ -44,7 +44,7 @@ func ownLoginWallAfter(t *testing.T, ownLogin bool, access, standIn string, afte
 	}
 	t.Cleanup(func() { st.Close() })
 	var got Wall
-	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)),
+	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 		Homes: homes, HomesMade: filepath.Join(data, "homes-made"),
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Env: os.Environ()}, nil

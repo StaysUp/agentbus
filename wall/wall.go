@@ -517,14 +517,15 @@ type Spec struct {
 	// under it writable on its own (~/.npm/_logs, ~/.claude/debug); the wall
 	// refuses them again (srtOwnWrites).
 	Home string
-	// Own are AgentBus's own folders a turn works in (the copies folder):
-	// hidden but for the way to Dir, the folders of Keep in them and the
-	// folders of Read (Hidden). What the turn writes there is only its own,
-	// by the allow-list.
+	// Own are AgentBus's own folders a turn works in (the runner's work
+	// folder): hidden whole, with only Dir, the folders of Keep in them and
+	// the folders of Read opened again (Hidden, Opened), so what another
+	// session makes there later is hidden too. What the turn writes there is
+	// only its own, by the allow-list.
 	Own []string
 	// Data are AgentBus's folders no turn reaches: the runner's own state
 	// folder, and on a laptop control's data folder. Each is hidden whole,
-	// never carved, so what is made in it later is hidden too (found
+	// with nothing opened in it, so what is made in it later is hidden too (found
 	// 2026-11-30: an API key and open.html's sign-in code were readable). No
 	// Dir, Keep or Read may be in one.
 	Data []string
@@ -695,14 +696,13 @@ func linkFree(root, rel string) bool {
 }
 
 // Hidden is what no process in the wall reads: each of Hide, Data whole, and
-// each folder of Own carved around Dir, Keep and Read. srt can hide a path
-// inside a readable folder and never open one inside a hidden folder, so the
-// way is carved: every entry of a folder on the way is hidden, as it is on
-// disk when the wall is built, but the next folder on the way. In Own, a new
-// entry made later on the way is readable; the allow-list keeps it from
-// being written (found in review 2026-11-28, when the carve served writes
-// too). The way is read without following links, and a link on it refuses
-// the wall: a link would carry the carve to where it points.
+// each folder of Own whole. Opened reads the turn's own folders in Own back
+// again. Every other entry of Own is hidden whatever it is and whenever it
+// was made: another session's copy, cache, temp or home made after this wall
+// was built is hidden too. (Before, the wall hid each entry on the way to
+// the turn's folders as it was on disk when the wall was built, so an entry
+// made later was readable.) An Own folder that is itself one of the turn's
+// is not hidden.
 func (s Spec) Hidden() ([]string, error) {
 	var out []string
 	seen := map[string]bool{}
@@ -721,12 +721,37 @@ func (s Spec) Hidden() ([]string, error) {
 	for _, d := range s.Data {
 		add(resolved(d))
 	}
-	carved, err := s.carveOwn(append(append([]string{s.Dir}, s.Keep...), s.Read...))
+	opened, err := s.Opened()
 	if err != nil {
 		return nil, err
 	}
-	for _, p := range carved {
-		add(p)
+	for _, o := range s.Own {
+		if r := resolved(o); !slices.Contains(opened, r) {
+			add(r)
+		}
+	}
+	return out, nil
+}
+
+// Opened is what the wall reads back inside the folders of Own, which Hidden
+// hides whole (srt's allowRead, which wins over a deny around it, never over
+// one inside it): Dir, each of Keep and each of Read that is in one, by its
+// real path. The way from the Own folder down to each is read without
+// following links, and a link on it refuses the wall: a link would open
+// where it points.
+func (s Spec) Opened() ([]string, error) {
+	var out []string
+	for _, o := range s.Own {
+		root := resolved(o)
+		for _, k := range append(append([]string{s.Dir}, s.Keep...), s.Read...) {
+			_, in, err := way(o, root, k)
+			if err != nil {
+				return nil, err
+			}
+			if r := resolved(k); in && !slices.Contains(out, r) {
+				out = append(out, r)
+			}
+		}
 	}
 	return out, nil
 }
@@ -749,35 +774,9 @@ func (s Spec) outsideData() error {
 	return nil
 }
 
-// carveOwn is each folder of Own carved around the way to the folders of
-// keep in it (way, carve).
-func (s Spec) carveOwn(keep []string) ([]string, error) {
-	var out []string
-	for _, o := range s.Own {
-		root := resolved(o)
-		var ways []string
-		for _, k := range keep {
-			at, in, err := way(o, root, k)
-			if err != nil {
-				return nil, err
-			}
-			if in {
-				ways = append(ways, at)
-			}
-		}
-		carved, err := carve(root, ways)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, carved...)
-	}
-	return out, nil
-}
-
 // way is k as it lies in the Own folder o, resolved to root: in is false when
 // k is not in it. Each folder from root down to k must be a folder, not a
-// link; one that does not exist yet ends the way (it is made inside the last
-// folder checked, which the carve keeps open).
+// link; one that does not exist yet ends the way.
 func way(o, root, k string) (at string, in bool, err error) {
 	k = abs(k)
 	var rel string
@@ -803,38 +802,6 @@ func way(o, root, k string) (at string, in bool, err error) {
 		}
 	}
 	return at, true, nil
-}
-
-// carve is dir denied around keep: dir itself when it holds no kept folder,
-// nothing when it is one, else each of its entries carved the same way. A
-// folder on the way that cannot be listed refuses the wall: what it holds
-// could not be denied.
-func carve(dir string, keep []string) ([]string, error) {
-	holds := false
-	for _, k := range keep {
-		if k == dir {
-			return nil, nil
-		}
-		if within(k, dir) {
-			holds = true
-		}
-	}
-	if !holds {
-		return []string{dir}, nil
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, errWay
-	}
-	var out []string
-	for _, e := range entries {
-		c, err := carve(filepath.Join(dir, e.Name()), keep)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, c...)
-	}
-	return out, nil
 }
 
 // within says p is under dir.
@@ -873,7 +840,8 @@ func resolved(p string) string {
 
 // Settings are the srt settings of s, for srt's library (not its CLI, which
 // requires the domain lists). Copy: writes only to Writable, with Refused
-// refused inside it; reads anywhere but Hidden; no network filter (no
+// refused inside it; reads anywhere but Hidden, with Opened read again
+// inside it; no network filter (no
 // allowedDomains, so srt sets no network rule and starts no proxy for the
 // command); every Unix socket open. With NoSockets the one key
 // allowAllUnixSockets is left out, and nothing else changes: on Linux srt
@@ -890,6 +858,13 @@ func (s Spec) Settings() (map[string]any, error) {
 	}
 	if hide == nil {
 		hide = []string{}
+	}
+	opened, err := s.Opened()
+	if err != nil {
+		return nil, err
+	}
+	if opened == nil {
+		opened = []string{}
 	}
 	network := map[string]any{
 		// srt reads deniedDomains on every config; no allowedDomains is
@@ -911,7 +886,7 @@ func (s Spec) Settings() (map[string]any, error) {
 		"network": network,
 		"filesystem": map[string]any{
 			"denyRead":   hide,
-			"allowRead":  []string{},
+			"allowRead":  opened,
 			"allowWrite": allow,
 			"denyWrite":  s.Refused(),
 		},
@@ -968,7 +943,7 @@ func (w Wall) Command(dir string, s Spec, argv []string) ([]string, string, erro
 	}
 	// And of the two shapes, the one this wall was asked for: a runner whose
 	// walls close Unix sockets never hands srt the open one.
-	if _, _, _, sockets, _, err := exact(b); err != nil || sockets == s.NoSockets {
+	if _, _, _, _, sockets, _, err := exact(b); err != nil || sockets == s.NoSockets {
 		return nil, "", ErrUnprotected
 	}
 	launch, settings := filepath.Join(dir, "launch.mjs"), filepath.Join(dir, "settings.json")

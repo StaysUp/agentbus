@@ -107,7 +107,7 @@ func TestCreateWorkspaceFoldersRefused(t *testing.T) {
 		many[i] = fmt.Sprintf(`{"folder_ref":%q}`, r)
 	}
 	for _, body := range []string{
-		fmt.Sprintf(`{"folders":[{"folder_ref":%q},{"folder_ref":%q}],"machine":%q,"sandbox":false}`, ra, rb, machine),
+		fmt.Sprintf(`{"folders":[{"folder_ref":%q},{"folder_ref":%q}],"machine":%q,"mode":"direct"}`, ra, rb, machine),
 		fmt.Sprintf(`{"folders":[{"folder_ref":%q},{"folder_ref":%q}],"folder_ref":%q,"machine":%q}`, ra, rb, ra, machine),
 		fmt.Sprintf(`{"folders":[{"folder_ref":%q},{"folder_ref":%q}],"machine":%q}`, ra, ra, machine),
 		fmt.Sprintf(`{"folders":[{"folder_ref":%q},{}],"machine":%q}`, ra, machine),

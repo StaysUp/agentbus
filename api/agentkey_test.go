@@ -58,11 +58,11 @@ func TestWorkspaceRetryIsAnsweredByItsKey(t *testing.T) {
 		}
 	}
 
-	// An agent's mode is named by mode alone: sandbox is refused, and so is
-	// from, whose fork keeps its source's mode.
-	for _, extra := range []string{`"sandbox":true`, `"sandbox":false`, `"from":{}`} {
+	// An agent's mode is named by mode alone: from is refused, whose fork
+	// keeps its source's mode.
+	for _, extra := range []string{`"from":{}`} {
 		code, raw = post(fmt.Sprintf(`{"agent":%q,%s}`, worker.ID, extra))
-		if code != http.StatusBadRequest || !strings.Contains(raw, agentWithSandboxOrFrom) {
+		if code != http.StatusBadRequest || !strings.Contains(raw, agentWithFrom) {
 			t.Fatalf("agent with %s: %d %s, want 400", extra, code, raw)
 		}
 	}

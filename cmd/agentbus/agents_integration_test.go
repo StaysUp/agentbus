@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -143,7 +142,7 @@ func TestOpenRouterAgentTurnGoesThroughTheGateway(t *testing.T) {
 	}
 	waitFor(t, "the forwarded call", func() bool { mu.Lock(); defer mu.Unlock(); return gotPath != "" })
 	mu.Lock()
-	if gotPath != "/api/v1/messages" || gotAuth != "Bearer "+keyValue || !strings.Contains(gotBody, "fake turn") {
+	if gotPath != "/api/v1/messages" || gotAuth != "Bearer "+keyValue || !strings.Contains(gotBody, `"content":"hi"`) {
 		t.Errorf("OpenRouter got %s %q %s", gotPath, gotAuth, gotBody)
 	}
 	mu.Unlock()
@@ -366,22 +365,9 @@ func gitRun(t *testing.T, dir string, args ...string) {
 	}
 }
 
-// isolationSetting writes the isolation key, retired in 0.6.12, into home's
-// permissions file, before the service starts, as an older version left it.
-func isolationSetting(t *testing.T, home, value string) {
-	t.Helper()
-	if err := os.MkdirAll(home, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(home, "permissions.toml"), []byte("isolation = \""+value+"\"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // A new session runs in its own copy of its folder, exactly as the folder is
 // now, uncommitted edits included, in a repo or not; isolate false runs in the
-// folder itself. A permissions file an older version left with the retired
-// isolation key ("git" and "none" among its values) changes none of it.
+// folder itself.
 func TestNewSessionIsolated(t *testing.T) {
 	t.Parallel()
 	repo := t.TempDir()
@@ -395,11 +381,8 @@ func TestNewSessionIsolated(t *testing.T) {
 	os.WriteFile(filepath.Join(plain, "a.txt"), []byte("uncommitted"), 0o600)
 	real := func(p string) string { r, _ := filepath.EvalSymlinks(p); return r }
 
-	for _, setting := range []string{"", "git", "none"} {
+	{
 		home := t.TempDir()
-		if setting != "" {
-			isolationSetting(t, home, setting)
-		}
 		svc := runService(t, home, nil, 0)
 		tok := readToken(t, home)
 		// A copy is named after its workspace.
@@ -415,7 +398,7 @@ func TestNewSessionIsolated(t *testing.T) {
 			{"isolate false", filepath.Join(repo, "sub"), false, mine(filepath.Join(repo, "sub"))},
 			{"not a repo", plain, nil, copied},
 		} {
-			name := "setting " + strconv.Quote(setting) + ", " + tc.name
+			name := tc.name
 			report := filepath.Join(t.TempDir(), "report")
 			ownEnv(t).Setenv("ABTEST_FAKE_OUT", report)
 			body := map[string]any{"agent": "claude", "folder": tc.folder, "prompt": "hi"}

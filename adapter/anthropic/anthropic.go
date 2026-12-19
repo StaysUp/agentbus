@@ -455,6 +455,33 @@ func (Adapter) Line(body []byte) []byte {
 	return adapter.Canon(blocks[1:]...)
 }
 
+// Prompted: a user message carries prompt as its content string, as one of
+// its text blocks, or as its words with Claude Code's reminder blocks left
+// out (personsWords), as RequestEvents reads the person's words.
+func (Adapter) Prompted(body []byte, prompt string) bool {
+	var req request
+	if json.Unmarshal(body, &req) != nil {
+		return false
+	}
+	var texts []string
+	for _, m := range req.Messages {
+		if m.Role != "user" {
+			continue
+		}
+		bs, err := blocks(m.Content)
+		if err != nil {
+			continue
+		}
+		texts = append(texts, personsWords(bs))
+		for _, b := range bs {
+			if b.Type == "text" {
+				texts = append(texts, b.Text)
+			}
+		}
+	}
+	return adapter.HasPrompt(prompt, texts...)
+}
+
 // canonContent decodes a content field with numbers kept as written, then
 // makes it uniform with canonBlocks. json.Marshal then writes map keys in
 // sorted order and no spacing.

@@ -237,6 +237,33 @@ func (Adapter) Line(body []byte) []byte {
 	return adapter.Canon(sys...)
 }
 
+// Prompted: a user message carries prompt as its content, its text parts
+// joined as RequestEvents reads the person's words, or one text part.
+func (Adapter) Prompted(body []byte, prompt string) bool {
+	var req request
+	if json.Unmarshal(body, &req) != nil {
+		return false
+	}
+	var texts []string
+	for _, m := range req.Messages {
+		if m.Role != "user" {
+			continue
+		}
+		if s, err := text(m.Content, "\n"); err == nil {
+			texts = append(texts, s)
+		}
+		var ps []part
+		if json.Unmarshal(m.Content, &ps) == nil {
+			for _, p := range ps {
+				if p.Type == "text" {
+					texts = append(texts, p.Text)
+				}
+			}
+		}
+	}
+	return adapter.HasPrompt(prompt, texts...)
+}
+
 // TurnBasis is the messages up to and including the user message that
 // started the turn, each re-encoded with sorted keys and no spacing. In the
 // captures the request that sent the tool result repeated the turn's first

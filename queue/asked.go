@@ -262,7 +262,7 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 	if h, ok := harness.Get(from.Harness); ok && h.Info().NoModel {
 		return "", noAgentToHear, nil
 	}
-	spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentModel, spec.AgentMode = from.Harness, from.AgentID, from.Access, from.KeyEnv, from.AgentModel, from.AgentMode
+	spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentModel, spec.AgentMode, spec.AgentHome = from.Harness, from.AgentID, from.Access, from.KeyEnv, from.AgentModel, from.AgentMode, from.AgentHome
 	// The reply runs in the receiving session's workspace, held to its
 	// agent's mode as every turn is (ModeRefusal): one that would get more
 	// room is not delivered, and says why.

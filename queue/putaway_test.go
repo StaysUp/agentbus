@@ -46,7 +46,7 @@ func newPutAwayRig(t *testing.T, res Result) *putAwayRig {
 	q.ReadRecordSeqWith(st.Last)
 	r := &putAwayRig{q: q, c: c, st: st}
 	q.ReadPutAwayWith(func() bool { return !r.off })
-	r.rn = capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	r.rn = capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	runJob(t, q, r.rn, res)
 	r.ws = ids.WorkspaceID(first.Session)

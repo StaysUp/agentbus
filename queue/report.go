@@ -397,7 +397,7 @@ func (q *Queue) RunnerBeat(runnerID string, b Beat) (BeatAnswer, error) {
 			}
 			// A report never moves the sign-in to another machine
 			// (machines.go): it keeps the machine it signed in as.
-			named, err := reportMachineTx(tx, team, runnerID, old.MachineID(), b.Report)
+			named, err := reportMachineTx(tx, team, runnerID, old.Machine, b.Report)
 			if err != nil {
 				return err
 			}

@@ -81,8 +81,8 @@ const (
 func TestTakeRoutesByConnector(t *testing.T) {
 	q, _ := open(t)
 	none := capsRunner(t, q, nil, nil)
-	other := capsRunner(t, q, nil, &Capabilities{Connector: conB})
-	owner := capsRunner(t, q, nil, &Capabilities{Connector: conA})
+	other := capsRunner(t, q, nil, &Capabilities{Machine: conB})
+	owner := capsRunner(t, q, nil, &Capabilities{Machine: conA})
 	j := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA})
 	if got := takes(t, q, none); got != "" {
 		t.Fatalf("a runner with no connector took %s", got)
@@ -169,16 +169,16 @@ func TestTakeRoutesByHarness(t *testing.T) {
 // A runner's report is checked: ids shaped as issued, and bounded lists.
 func TestCapabilitiesCheck(t *testing.T) {
 	for _, c := range []Capabilities{
-		{Connector: "con_x"},
+		{Machine: "con_x"},
 		{Folders: []FolderInfo{{Ref: refX, Name: "a"}}},
-		{Connector: conA, Folders: []FolderInfo{{Ref: "/abs/path", Name: "a"}}},
-		{Connector: conA, Folders: []FolderInfo{{Ref: refX, Name: strings.Repeat("a", 256)}}},
+		{Machine: conA, Folders: []FolderInfo{{Ref: "/abs/path", Name: "a"}}},
+		{Machine: conA, Folders: []FolderInfo{{Ref: refX, Name: strings.Repeat("a", 256)}}},
 	} {
 		if c.Check() == "" {
 			t.Errorf("accepted %+v", c)
 		}
 	}
-	if msg := (Capabilities{Connector: conA, Folders: []FolderInfo{{Ref: refX, Name: "a"}}}).Check(); msg != "" {
+	if msg := (Capabilities{Machine: conA, Folders: []FolderInfo{{Ref: refX, Name: "a"}}}).Check(); msg != "" {
 		t.Fatal(msg)
 	}
 }
@@ -186,7 +186,7 @@ func TestCapabilitiesCheck(t *testing.T) {
 // Folders lists what runners report, once per reference.
 func TestFoldersListed(t *testing.T) {
 	q, _ := open(t)
-	capsRunner(t, q, nil, &Capabilities{Connector: conA, Folders: []FolderInfo{{Ref: refX, Name: "proj"}}})
+	capsRunner(t, q, nil, &Capabilities{Machine: conA, Folders: []FolderInfo{{Ref: refX, Name: "proj"}}})
 	capsRunner(t, q, nil, nil)
 	list, err := q.Folders(DefaultTeam)
 	if err != nil || len(list) != 1 || list[0].Ref != refX || list[0].Machine != conA || list[0].Name != "proj" {
@@ -282,8 +282,8 @@ func TestFillTurnFromStartedAttempt(t *testing.T) {
 // own runner, whose engine then says how to install it.
 func TestHarnessRuleCountsOnlyEligibleRunners(t *testing.T) {
 	q, _ := open(t)
-	owner := capsRunner(t, q, nil, &Capabilities{Connector: conA, CLIs: found("claude")})
-	capsRunner(t, q, []string{"gpu"}, &Capabilities{Connector: conB, CLIs: found("claude", "codex")})
+	owner := capsRunner(t, q, nil, &Capabilities{Machine: conA, CLIs: found("claude")})
+	capsRunner(t, q, []string{"gpu"}, &Capabilities{Machine: conB, CLIs: found("claude", "codex")})
 	j := makeJob(t, q, Spec{Harness: "codex", FolderRef: refX, Machine: conA})
 	if got := takes(t, q, owner); got != j.ID {
 		t.Fatalf("the folder's runner took %q, want %s", got, j.ID)
@@ -301,8 +301,8 @@ func TestHarnessRuleCountsOnlyEligibleRunners(t *testing.T) {
 // Equal paths on two machines are two folders.
 func TestFoldersOfTwoConnectors(t *testing.T) {
 	q, _ := open(t)
-	capsRunner(t, q, nil, &Capabilities{Connector: conA, Folders: []FolderInfo{{Ref: refX, Name: "p"}}})
-	capsRunner(t, q, nil, &Capabilities{Connector: conB, Folders: []FolderInfo{{Ref: refX, Name: "p"}}})
+	capsRunner(t, q, nil, &Capabilities{Machine: conA, Folders: []FolderInfo{{Ref: refX, Name: "p"}}})
+	capsRunner(t, q, nil, &Capabilities{Machine: conB, Folders: []FolderInfo{{Ref: refX, Name: "p"}}})
 	if list, err := q.Folders(DefaultTeam); err != nil || len(list) != 2 || list[0].Machine == list[1].Machine {
 		t.Fatalf("%+v %v", list, err)
 	}
@@ -321,128 +321,22 @@ func TestHeartbeatReplacesLabels(t *testing.T) {
 	}
 }
 
-// compat 0.6: drop connector. Routing reads the machine id under either key
-// on both the job's spec and the runner's caps, so a 0.6 control and a job
-// stored by a build before 0.6 both route. A 0.6 spec names the id under both
-// keys (Spec.MarshalJSON); a runner's caps name it under connector alone
-// (runner/caps.go, for the strict control decode). This covers a 0.6 job
-// against a connector-caps runner, and a pre-0.6 job whose stored spec names
-// the machine under connector only.
-func TestTakeRoutesMachineCrossVersion(t *testing.T) {
-	q, _ := open(t)
-	owner := capsRunner(t, q, nil, &Capabilities{Connector: conA})
-	other := capsRunner(t, q, nil, &Capabilities{Connector: conB})
-	// A 0.6 job: its stored spec names the id under both keys.
-	j := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA})
-	if got := takes(t, q, other); got != "" {
-		t.Fatalf("a runner on another machine took the 0.6 job: %s", got)
+// The machine id has one key, machine, on a runner's caps and on a job's
+// spec. The old key connector (before 0.6) is no longer read: control's
+// strict runner-wire decode refuses it, and no spec carries it.
+func TestMachineIsTheOnlyKey(t *testing.T) {
+	b, err := json.Marshal(Capabilities{OS: "darwin", Machine: conA})
+	if err != nil || !strings.Contains(string(b), `"machine":"`+conA+`"`) || strings.Contains(string(b), "connector") {
+		t.Fatalf("caps: %s, %v", b, err)
 	}
-	if got := takes(t, q, owner); got != j.ID {
-		t.Fatalf("the machine's runner did not take the 0.6 job: %q want %s", got, j.ID)
-	}
-	// A pre-0.6 job: rewrite a fresh job's stored spec to name the machine
-	// under connector only, as a build before 0.6 stored it, then route it.
-	j2 := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conB})
-	if _, err := q.db.Exec(`UPDATE jobs SET spec = ? WHERE id = ?`,
-		`{"harness":"claude","folder_ref":"`+refX+`","connector":"`+conB+`"}`, j2.ID); err != nil {
-		t.Fatal(err)
-	}
-	if got := takes(t, q, owner); got != "" {
-		t.Fatalf("a runner on another machine took the pre-0.6 job: %s", got)
-	}
-	if got := takes(t, q, other); got != j2.ID {
-		t.Fatalf("the machine's runner did not take the pre-0.6 connector-only job: %q want %s", got, j2.ID)
-	}
-}
-
-// compat 0.6: drop connector. A runner reports its machine id under the old
-// key alone: control's runner-wire decode is strict (jobs.decode calls
-// DisallowUnknownFields), and a control of a build before 0.6 has no "machine"
-// field, so an unknown field there is a 400. This pins that the caps a runner
-// sends carry connector and not machine, so a pre-0.6 control still enrolls it.
-func TestCapabilitiesWireIsConnectorOnlyForStrictOldControl(t *testing.T) {
-	// As runner/caps.go builds them: the id under the old key only.
-	b, err := json.Marshal(Capabilities{OS: "darwin", Connector: conA, Folders: []FolderInfo{{Ref: refX, Name: "p"}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(b), `"machine"`) {
-		t.Fatalf("caps carry a machine key a strict pre-0.6 control would refuse: %s", b)
-	}
-	// A control of a build before 0.6 has no machine field and decodes strictly.
-	type oldCaps struct {
-		OS        string       `json:"os,omitempty"`
-		Arch      string       `json:"arch,omitempty"`
-		Connector string       `json:"connector,omitempty"`
-		Folders   []FolderInfo `json:"folders,omitempty"`
-		Role      string       `json:"role,omitempty"`
-	}
-	d := json.NewDecoder(strings.NewReader(string(b)))
+	d := json.NewDecoder(strings.NewReader(`{"os":"darwin","connector":"` + conA + `"}`))
 	d.DisallowUnknownFields()
-	var oc oldCaps
-	if err := d.Decode(&oc); err != nil {
-		t.Fatalf("a strict pre-0.6 control refused the caps: %v", err)
+	if err := d.Decode(&Capabilities{}); err == nil {
+		t.Fatal("a strict decode took caps with the old connector key")
 	}
-	if oc.Connector != conA {
-		t.Fatalf("pre-0.6 control read connector %q, want %s", oc.Connector, conA)
-	}
-	// And this is why: caps that DO carry a machine key are refused by that
-	// same strict decode, which is what a dual-send would have sent.
-	bad, _ := json.Marshal(Capabilities{OS: "darwin", Machine: conA, Connector: conA})
-	d2 := json.NewDecoder(strings.NewReader(string(bad)))
-	d2.DisallowUnknownFields()
-	if err := d2.Decode(&oldCaps{}); err == nil {
-		t.Fatal("a strict pre-0.6 control accepted a machine key; dual-send would break enroll")
-	}
-}
-
-// compat 0.6: drop connector. A 0.6 control sends the take spec with the
-// machine id under both keys: a runner reads the take leniently, and one of a
-// build before 0.6 takes the id from connector while a 0.6 runner takes it
-// from machine. This pins that the spec a control sends carries both.
-func TestSpecWireCarriesBothKeysForOldRunner(t *testing.T) {
-	b, err := json.Marshal(Spec{Harness: "claude", FolderRef: refX, Machine: conA})
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := string(b)
-	if !strings.Contains(s, `"machine":"`+conA+`"`) || !strings.Contains(s, `"connector":"`+conA+`"`) {
-		t.Fatalf("the spec must carry the id under both keys for one release: %s", s)
-	}
-	// A runner of a build before 0.6 reads only connector.
-	var old struct {
-		FolderRef string `json:"folder_ref"`
-		Connector string `json:"connector"`
-	}
-	if json.Unmarshal(b, &old) != nil || old.Connector != conA {
-		t.Fatalf("a pre-0.6 runner could not read the machine from the spec: %q", old.Connector)
-	}
-	// A 0.6 reader takes it from machine; Spec has no connector field to leak
-	// into (the old key lives only inside Marshal/UnmarshalJSON).
-	var sp Spec
-	if json.Unmarshal(b, &sp) != nil || sp.Machine != conA {
-		t.Fatalf("0.6 read: machine %q", sp.Machine)
-	}
-}
-
-// compat 0.6: drop connector. A spec a build before 0.6 stored under the old
-// key survives a read and a re-store: UnmarshalJSON takes the id into Machine,
-// and MarshalJSON writes it back under both keys, so neither a 0.6 reader nor
-// a pre-0.6 runner loses it. Spec has no connector field for a caller to set.
-func TestSpecRoundTripFromConnectorOnly(t *testing.T) {
-	var sp Spec
-	if err := json.Unmarshal([]byte(`{"folder_ref":"`+refX+`","connector":"`+conA+`"}`), &sp); err != nil {
-		t.Fatal(err)
-	}
-	if sp.Machine != conA {
-		t.Fatalf("read connector-only: machine %q, want %s", sp.Machine, conA)
-	}
-	b, err := json.Marshal(sp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if s := string(b); !strings.Contains(s, `"machine":"`+conA+`"`) || !strings.Contains(s, `"connector":"`+conA+`"`) {
-		t.Fatalf("re-store dropped a key: %s", s)
+	b, err = json.Marshal(Spec{Harness: "claude", FolderRef: refX, Machine: conA})
+	if err != nil || !strings.Contains(string(b), `"machine":"`+conA+`"`) || strings.Contains(string(b), "connector") {
+		t.Fatalf("spec: %s, %v", b, err)
 	}
 }
 

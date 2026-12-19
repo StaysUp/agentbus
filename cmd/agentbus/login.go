@@ -152,8 +152,7 @@ func runLogin(args []string, root string, stdout, stderr io.Writer, d loginDeps)
 	if caps == nil {
 		caps = &queue.Capabilities{}
 	}
-	// compat 0.6: drop connector. The runner reports the id under this key.
-	caps.Connector = fr.Machine()
+	caps.Machine = fr.Machine()
 
 	ctx, cancel := d.signals(context.Background())
 	defer cancel()

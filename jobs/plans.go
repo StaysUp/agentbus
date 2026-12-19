@@ -65,5 +65,5 @@ func machineOf(rn queue.Runner, c *queue.Capabilities) string {
 	if m := rn.MachineID(); m != "" {
 		return m
 	}
-	return c.MachineID()
+	return c.Machine
 }

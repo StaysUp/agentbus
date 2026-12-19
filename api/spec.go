@@ -26,6 +26,7 @@ import (
 	"github.com/getkin/kin-openapi/openapi3gen"
 
 	"github.com/staysup/agentbus/body"
+	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/settings"
@@ -646,6 +647,20 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewPathParameter("n").
 				WithDescription("The piece's index, from 0, or reply for the call's kept reply.").
 				WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}, Pattern: pieceNumber.String()})})
+		}
+		for _, part := range []struct{ name, doc string }{
+			{"kind", "The first part of the secret's name, such as model in model/anthropic."},
+			{"name", "The second part of the secret's name, such as anthropic in model/anthropic."},
+		} {
+			if strings.Contains(rt.path, "{"+part.name+"}") {
+				op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewPathParameter(part.name).
+					WithDescription(part.doc + " Another shape gets 404.").
+					WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}, Pattern: credentials.NamePart})})
+			}
+		}
+		for _, h := range rt.headers {
+			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewHeaderParameter(h.name).
+				WithRequired(h.required).WithDescription(h.doc).WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}})})
 		}
 		for _, q := range rt.query {
 			s := &openapi3.Schema{Type: &openapi3.Types{"string"}}

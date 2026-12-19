@@ -457,6 +457,105 @@ func TestRealSrtHidesTheDataFolder(t *testing.T) {
 	}
 }
 
+// Through the real wall, a Copy turn reads nothing of another session's
+// folders in the work folder, those made after its wall was built included
+// (reported privately 2026-12-17: a session's tool server file, with its
+// turn's token, was readable from a wall built before the session). The
+// command holds until the test has made a second session's copy, temp
+// folder (with a token file where a walled agy's is), cache and home, then
+// tries each. Its own copy, temp, cache and home it reads, and a login file
+// hidden inside its home stays hidden.
+func TestRealSrtHidesWhatOtherSessionsMakeLater(t *testing.T) {
+	w, here := realWall(t)
+	if !here {
+		return
+	}
+	root := realTemp(t)
+	data, work := filepath.Join(root, "state"), filepath.Join(root, "work")
+	copies := filepath.Join(work, "copies")
+	own := map[string]string{
+		"copy":  filepath.Join(copies, "ws_a"),
+		"temp":  filepath.Join(copies, ".temps", "ws_a", "s_a"),
+		"cache": filepath.Join(copies, ".caches", "ws_a"),
+		"home":  filepath.Join(work, "homes", "sessions", "s_a"),
+	}
+	for _, d := range append([]string{data}, own["copy"], own["temp"], own["cache"], own["home"]) {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	login := filepath.Join(own["home"], "login.json")
+	for name, d := range own {
+		if err := os.WriteFile(filepath.Join(d, "f"), []byte("own-"+name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(login, []byte("login"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	others := []string{
+		filepath.Join(copies, ".temps", "ws_b", "s_b", "agentbus-tools-0123", ".agents", "mcp_config.json"),
+		filepath.Join(copies, ".caches", "ws_b", "f"),
+		filepath.Join(copies, "ws_b", "f"),
+		filepath.Join(work, "homes", "sessions", "s_b", "f"),
+		filepath.Join(work, "homes", "agents", "a_b", "f"),
+	}
+	gate := filepath.Join(own["copy"], "gate")
+	if err := exec.Command("mkfifo", gate).Run(); err != nil {
+		t.Fatalf("mkfifo: %v", err)
+	}
+	script := `cat gate > /dev/null; ` +
+		`for f in "$@"; do cat "$f"; done > others 2>/dev/null; ls "` + filepath.Join(copies, ".temps") + `" > listed 2>/dev/null; ` +
+		`for d in "` + own["temp"] + `" "` + own["cache"] + `" "` + own["home"] + `"; do cat "$d/f"; echo; done > ownRead; cat f >> ownRead; ` +
+		`cat "` + login + `" > login 2>/dev/null; echo done > done`
+	spec := Spec{Level: Copy, Dir: own["copy"], Keep: []string{own["temp"], own["cache"], own["home"]}, Own: []string{work}, Data: []string{data},
+		Hide: []string{login}}
+	args, _, err := w.Command(filepath.Join(data, "w1"), spec, append([]string{"/bin/sh", "-c", script, "sh"}, others...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(args[0], args[1:]...)
+	cmd.Dir, cmd.Env = own["copy"], Environ(os.Environ())
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	// The wall is up and its command waits at the gate: now the other
+	// session's folders are made.
+	for _, f := range others {
+		if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte("abt_another_sessions_token"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g, err := os.OpenFile(gate, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Close()
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("the wall: %v %s", err, out.Bytes())
+	}
+	if b, err := os.ReadFile(filepath.Join(own["copy"], "done")); err != nil || string(b) != "done\n" {
+		t.Fatalf("the command did not run to its end: %v %s", err, out.Bytes())
+	}
+	if b, _ := os.ReadFile(filepath.Join(own["copy"], "ownRead")); string(b) != "own-temp\nown-cache\nown-home\nown-copy" {
+		t.Fatalf("the command could not read its own folders (%q): the check proves nothing", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(own["copy"], "others")); len(b) != 0 {
+		t.Errorf("the command in the wall read another session's files, made after its wall: %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(own["copy"], "listed")); bytes.Contains(b, []byte("ws_b")) {
+		t.Errorf("the command in the wall listed another session's temp folder: %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(own["copy"], "login")); len(b) != 0 {
+		t.Errorf("the command in the wall read a login file hidden in its own home: %q", b)
+	}
+}
+
 // Through the real wall, built as this machine's runner builds a Copy turn's
 // (the probe's report of whether its walls close Unix sockets,
 // Result.NoSockets), a Copy turn cannot get anything from a Unix socket in
@@ -550,13 +649,25 @@ func TestRealSrtKeepsTheDataFolderSocketShut(t *testing.T) {
 		ask + inData + " " + proofFile + ` > data && echo yes > connected; echo done > done`
 	spec := Spec{Level: Copy, Dir: copyDir, Own: []string{copies}, Data: []string{data}, NoSockets: probed.NoSockets}
 	// The control socket is on none of the wall's hidden paths, or the
-	// control would fail where the wall hides it and prove nothing.
+	// control would fail where the wall hides it and prove nothing. A
+	// path the wall opens again inside a hidden one (the turn's own copy
+	// inside the work folder) is not hidden.
 	hidden, err := spec.Hidden()
 	if err != nil {
 		t.Fatal(err)
 	}
+	opened, err := spec.Opened()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened := false
+	for _, o := range opened {
+		if beside == o || within(beside, o) {
+			reopened = true
+		}
+	}
 	for _, h := range hidden {
-		if beside == h || within(beside, h) {
+		if (beside == h || within(beside, h)) && !reopened {
 			t.Fatalf("the control socket %s is hidden by the wall (%s)", beside, h)
 		}
 	}

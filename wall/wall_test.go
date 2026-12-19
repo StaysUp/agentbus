@@ -116,12 +116,14 @@ func TestEveryDataFolderIsHiddenWhole(t *testing.T) {
 	}
 }
 
-// The copies folder is hidden from a turn's reads, carved around its own:
-// the other sessions' homes and copies and the copies' records are
-// unreadable, while the turn's own copy, cache and home and the API client's
-// folder (Read) are not. Read opens reads only: the API client's folder is
-// never written. The data folder is hidden whole.
-func TestHiddenCarvesAroundTheTurnsOwn(t *testing.T) {
+// The work folder is hidden from a turn's reads whole, and only the turn's
+// own copy, cache and home and the API client's folder (Read) are opened
+// again: the other sessions' homes and copies and the copies' records are
+// unreadable, and so is what is made there after the wall was built (a
+// session opened later: reported privately 2026-12-17). Read opens reads
+// only: the API client's folder is never written. The data folder is hidden
+// whole.
+func TestHiddenHidesOwnWholeAndOpensTheTurnsOwn(t *testing.T) {
 	root := realTemp(t)
 	data, copies := filepath.Join(root, "agentbus"), filepath.Join(root, "agentbus-copies")
 	for _, p := range []string{"agentbus/subscriptions", "agentbus-copies/.bin", "agentbus-copies/.homes/s_a", "agentbus-copies/.homes/s_b",
@@ -143,11 +145,45 @@ func TestHiddenCarvesAroundTheTurnsOwn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{login, data, filepath.Join(copies, ".homes/s_b"), filepath.Join(copies, ".isolation"), filepath.Join(copies, "ws_b")}
+	want := []string{login, data, copies}
 	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Fatalf("hidden:\n%q\nwant\n%q", got, want)
+	}
+	opened, err := s.Opened()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOpen := []string{filepath.Join(copies, "ws_a"), filepath.Join(copies, ".caches/ws_a"), filepath.Join(copies, ".homes/s_a"), bin}
+	slices.Sort(opened)
+	slices.Sort(wantOpen)
+	if !slices.Equal(opened, wantOpen) {
+		t.Fatalf("opened:\n%q\nwant\n%q", opened, wantOpen)
+	}
+	// Made after the spec was read: hidden all the same.
+	for _, later := range []string{".caches/ws_c", ".temps/ws_c/s_c", ".homes/s_c", "ws_c"} {
+		if err := os.MkdirAll(filepath.Join(copies, later), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Level = Copy
+	b, err := json.Marshal(mustSettings(t, s))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Check(b, Protected{Ours: s.Own, Data: s.Data, Turn: append([]string{s.Dir}, s.Keep...), Read: s.Read}); err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	for _, later := range []string{".caches/ws_c/agentbus-tools-1/f", ".temps/ws_c/s_c/f", ".homes/s_c/f", "ws_c/f", ".isolation/ws_a/f", ".homes/s_b/f"} {
+		if readableIn(t, b, filepath.Join(copies, later)) {
+			t.Errorf("%s is readable in the wall", later)
+		}
+	}
+	for _, own := range []string{"ws_a/f", ".caches/ws_a/f", ".homes/s_a/f", ".bin/agentbus-api"} {
+		if !readableIn(t, b, filepath.Join(copies, own)) {
+			t.Errorf("%s, the turn's own, is not readable in the wall", own)
+		}
 	}
 	allowed, err := s.Writable()
 	if err != nil {
@@ -193,10 +229,9 @@ func TestATurnFolderInTheDataFolderRefusesTheWall(t *testing.T) {
 }
 
 // A link on the way to a kept folder in AgentBus's own folder refuses the
-// wall: followed, it would carry the carve of the hidden reads to where it
-// points (the session's cache replaced with a link to the store, or to a
-// person's folder), and a folder on the way that cannot be listed refuses
-// it too (found in review 2026-11-28).
+// wall: followed, it would open reads where it points (the session's cache
+// replaced with a link to the store, or to a person's folder; found in
+// review 2026-11-28).
 func TestHiddenRefusesALinkOrAnUnreadableWay(t *testing.T) {
 	data := realTemp(t)
 	for _, p := range []string{"sessions/ws_a", "sessions/.caches", "blobs"} {
@@ -215,20 +250,35 @@ func TestHiddenRefusesALinkOrAnUnreadableWay(t *testing.T) {
 	if err := os.Remove(cache); err != nil {
 		t.Fatal(err)
 	}
-	if d, err := s.Hidden(); err != nil || !slices.Contains(d, filepath.Join(data, "blobs")) {
+	if d, err := s.Hidden(); err != nil || !slices.Equal(d, []string{data}) {
 		t.Fatalf("a cache not made yet: %q %v", d, err)
 	}
-	if os.Getuid() == 0 {
-		return
+	if o, err := s.Opened(); err != nil || slices.Contains(o, filepath.Join(data, "blobs")) {
+		t.Fatalf("a cache not made yet opened: %q %v", o, err)
 	}
-	sessions := filepath.Join(data, "sessions")
-	if err := os.Chmod(sessions, 0o300); err != nil {
+}
+
+func mustSettings(t *testing.T, s Spec) map[string]any {
+	t.Helper()
+	set, err := s.Settings()
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.Chmod(sessions, 0o700) })
-	if d, err := s.Hidden(); err == nil {
-		t.Fatalf("an unreadable folder on the way built a wall: %q", d)
+	return set
+}
+
+// readableIn says p can be read under the settings b, by Check's rule.
+func readableIn(t *testing.T, b []byte, p string) bool {
+	t.Helper()
+	_, _, hidden, opened, _, _, err := exact(b)
+	if err != nil {
+		t.Fatal(err)
 	}
+	readable, err := readRule(hidden, opened)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return readable(p)
 }
 
 // realTemp is a new temp folder, its links resolved as srt sees it.

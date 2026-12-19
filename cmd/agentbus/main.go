@@ -190,7 +190,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	c.home, c.logf, c.self = home, own.Printf, self()
 	c.spawn = c.mode == modeUp
 	if c.mode == modeRunner {
-		c.builtin = readBuiltinEnv(getenv)
+		c.builtin = readBuiltin(getenv, os.Stdin)
 	}
 	c.upstream, _ = url.Parse(upstream)
 	c.chatgpt, _ = url.Parse(chatgpt)
@@ -714,14 +714,12 @@ func start(c config) (*service, error) {
 	var newKey string
 	// The settings: the policy, the instructions every turn gets and the
 	// saved agents. up and server keep them in settings.db in the data
-	// folder, reached only through the API. The first start of this build
-	// copies the data folder into it, then imports the settings files of
-	// 0.4 and before once (settings.Upgrade). A runner reads the server's,
-	// through the runner protocol, so every runner follows one policy.
+	// folder, reached only through the API; a new one starts with the
+	// starting agents (settings.Open). A runner reads the server's, through
+	// the runner protocol, so every runner follows one policy.
 	var cfgStore settings.Store
 	var remote *settings.Remote
 	var sdb *settings.DB
-	var upgraded settings.Report
 	sdbHanded := false // once the service holds it, its stop closes it
 	defer func() {
 		if sdb != nil && !sdbHanded {
@@ -732,13 +730,8 @@ func start(c config) (*service, error) {
 		remote = &settings.Remote{Server: strings.TrimSuffix(c.server, "/"), Local: c.home}
 		cfgStore = remote
 	} else {
-		sdb, upgraded, err = settings.Upgrade{Dir: c.home, Lock: filepath.Join(c.home, "events.db") + ".lock",
-			Skip: []string{"sessions", "worktrees", "blobs"}, Agents: agents.ImportRows, Starters: agents.Starters}.Run()
-		if err != nil {
+		if sdb, err = settings.Open(c.home, agents.Starters, nil); err != nil {
 			return nil, err
-		}
-		if upgraded.Copy != "" {
-			c.logf("the data folder was copied to %s before the settings moved into %s", upgraded.Copy, settings.DBFile)
 		}
 		cfgStore = sdb
 	}
@@ -751,12 +744,15 @@ func start(c config) (*service, error) {
 	subs := subscriptionStore(c.home)
 	if c.hasQueue() {
 		protect = append(protect, subscriptionsProtected(subs)...)
+		// The secret store's folder, whole: its names are an open set.
+		protect = append(protect, filepath.Join(c.home, secretsDir))
 	}
 	// A runner protects its own files in state/ (settings.Remote), and a
 	// folder it hides is a control's data folder beside it (up's built-in
 	// runner): its files and keys are protected too, for a turn with no wall.
 	for _, h := range c.hide {
 		protect = append(append(protect, settings.DataFiles(h)...), subscriptionsProtected(subscriptionStore(h))...)
+		protect = append(protect, filepath.Join(h, secretsDir))
 	}
 	// The enrollment token adds the built-in runner of agentbus up, and no
 	// other: it is made new at each start, kept in memory and never written,
@@ -885,105 +881,7 @@ func start(c config) (*service, error) {
 		if c.retryFirst > 0 {
 			q.SetRetry(queue.RetryPolicy{First: c.retryFirst, Most: 8 * c.retryFirst, Tries: queue.DefaultRetry.Tries})
 		}
-		// Turns at once moved from the settings to each machine's row
-		// (0.6.11): the one step that carries a value set before, once.
-		if err := carryTurnsAtOnce(sdb, q, c.logf); err != nil {
-			closeQ()
-			st.Close()
-			return nil, err
-		}
 		clk.step("keys")
-		// A job stored before folder references still names a path: the
-		// runner that takes it registers it there (runner.folderPath), in up
-		// as in server.
-		// Every existing session gets a workspace.created, so a workspace's
-		// folder, machine and sandbox mode have one source from the first
-		// start of this build. The session's own id becomes its workspace id,
-		// so its on-disk copy and checkpoints keep resolving without a rename.
-		// The queue's sessions give the sandbox mode (a copy or worktree is a
-		// sandbox); a session with no queue row -- hook or gateway traffic --
-		// is a direct workspace. Idempotent: a migrated session is skipped.
-		if sessions, err := q.Sessions(queue.DefaultTeam, 1<<30); err != nil {
-			closeQ()
-			st.Close()
-			return nil, err
-		} else {
-			seeds := make([]store.WorkspaceSeed, 0, len(sessions))
-			for _, w := range sessions {
-				// The queue holds the authoritative folder reference and
-				// machine of the session (the same SessionFolder askChecks
-				// reads). No path: control knows a folder by its reference
-				// and its machine's report only. The session's own events are
-				// not used: for an isolated session they name the runner's
-				// scratch copy path, not the folder.
-				ref, machine, _, err := q.SessionFolder(queue.DefaultTeam, w.Session)
-				if err != nil {
-					closeQ()
-					st.Close()
-					return nil, err
-				}
-				seeds = append(seeds, store.WorkspaceSeed{
-					Session:   w.Session,
-					Sandbox:   w.Kind == queue.WorkspaceCopy || w.Kind == queue.WorkspaceWorktree,
-					Machine:   machine,
-					FolderRef: ref,
-				})
-			}
-			if _, err := st.MigrateWorkspaces(seeds); err != nil {
-				closeQ()
-				st.Close()
-				return nil, err
-			}
-		}
-		clk.step("migrate_workspaces")
-		// Every session from before 0.6.14 gets its agent: the agent of its
-		// latest turn on one (store.MigrateSessionAgents). It writes one
-		// session.agent per such session and nothing else; a second start
-		// writes nothing.
-		if _, err := st.MigrateSessionAgents(time.Now()); err != nil {
-			closeQ()
-			st.Close()
-			return nil, err
-		}
-		clk.step("migrate_session_agents")
-		// Then, once, a command session from before 0.6.15 (one an agent's
-		// turn asked for, whose first turn ran a command) gets shell; no other
-		// session is given one (store.MigrateCommandSessions, done mark
-		// command_sessions).
-		if _, err := st.MigrateCommandSessions(time.Now()); err != nil {
-			closeQ()
-			st.Close()
-			return nil, err
-		}
-		clk.step("migrate_command_sessions")
-		// Every agent from before 0.6.15 takes the mode of its latest session,
-		// and one with no session the default (agents.Store.GiveModes), once:
-		// after the sessions have their agents, so each agent's sessions are
-		// known. A second start changes nothing.
-		if _, err := saved.GiveModes(st.LatestSessionModes); err != nil {
-			closeQ()
-			st.Close()
-			return nil, err
-		}
-		clk.step("agent_modes")
-		// A workspace recorded before 0.6.6 has part of its applied state in the
-		// queue's job rows only: snapshot it into the record, once, before the
-		// finisher runs, so the record alone answers it (jobs.MigrateApplied).
-		if _, err := jobs.MigrateApplied(st, q); err != nil {
-			closeQ()
-			st.Close()
-			return nil, err
-		}
-		clk.step("migrate_applied")
-		// A turn that ended before 0.6.12 kept none of its own updates'
-		// changesets, so nothing kept them from the sweep: give them back
-		// from the record before the first sweep (#248).
-		if _, err := jobs.MigrateTurnUpdates(st, q); err != nil {
-			closeQ()
-			st.Close()
-			return nil, err
-		}
-		clk.step("migrate_turn_updates")
 		// Every file of a snapshot or of a turn's changes goes through the
 		// control plane's blob store.
 		if bs, err = blobs.Open(filepath.Join(c.home, "blobs")); err != nil {
@@ -1085,9 +983,6 @@ func start(c config) (*service, error) {
 		blobSweep.Logf = svcLog.Printf
 	}
 	if sdb != nil {
-		if upgraded.Done {
-			svcLog.Printf("settings.imported copy=%q files=%q", upgraded.Copy, strings.Join(upgraded.Imported, ","))
-		}
 		// Each settings change waits in settings.db until the record has
 		// its event; those from before this start go now.
 		sdb.SetSink(api.RecordSettings(st), svcLog.Printf)
@@ -1231,8 +1126,8 @@ func start(c config) (*service, error) {
 		wallFolders := func() (own, data []string) {
 			return []string{c.work}, append([]string{c.home}, c.hide...)
 		}
-		eng, err = engine.New(engine.Config{Store: st, History: engineHistory, BaseURL: baseURL, UserHome: c.userHome, ReplayBase: replayBase, AgentName: agentName, Homes: homes, HomesMade: filepath.Join(c.home, homesMadeDir), Personal: c.builtin != nil,
-			Wall: copyWall(c.lookPath), WallEnv: wall.Environ, WallPath: wall.MachinePath(), WallFolders: wallFolders, WallWritable: wallWritable, WallRefused: wallRefused, WallFiles: filepath.Join(c.home, wallFilesDir),
+		eng, err = engine.New(engine.Config{Store: st, History: engineHistory, BaseURL: baseURL, UserHome: c.userHome, ReplayBase: replayBase, AgentName: agentName, Homes: homes, HomesMade: filepath.Join(c.home, homesMadeDir), AgentHomes: agentHomesIn(c.work), Personal: c.builtin != nil,
+			Wall: copyWall(c.lookPath), WallEnv: wall.Environ, WallPath: wall.MachinePath(), WallFolders: wallFolders, WallWritable: wallWritable, WallRefused: wallRefused, WallFiles: filepath.Join(c.home, wallFilesDir), ToolsFiles: filepath.Join(c.home, toolsFilesDir),
 			KeychainHas: engine.KeychainHas, Settings: cfgStore, Protect: protect, Wire: runWire(c.getenv, c.environ, c.lookPath, versions.read), RunGrace: c.runGrace, DoneGrace: c.doneGrace, Logf: svcLog.Printf,
 			RunLog: func(session string, data []byte) {
 				// The session id is the service's own hex, so it is a plain
@@ -1274,6 +1169,14 @@ func start(c config) (*service, error) {
 	if q != nil {
 		acfg.Subscriptions = subs
 		acfg.Models = modelSources(c, subs)
+		// Control's secret store: plain 0600 files in its data folder, each
+		// change recorded before it answers (api.RecordSecrets).
+		secrets := &credentials.Files{Dir: filepath.Join(c.home, secretsDir), Record: api.RecordSecrets(st, svcLog.Printf), Logf: svcLog.Printf}
+		// What a change cut short or failed to clean up left behind.
+		if secrets.Tidy() != nil {
+			svcLog.Printf("secrets.untidy")
+		}
+		acfg.Secrets = secrets
 	}
 	var relayHandler http.Handler
 	if runnerJobs != nil {
@@ -1415,9 +1318,18 @@ func start(c config) (*service, error) {
 		oai.SetOwnLogin(ownChat)
 		gem.SetOwnLogin(ownCC)
 	}
+	// A run turn's prompt, as its turn.started holds it (on a runner, from
+	// its own store: the turn running now), fixes the turn's line in the
+	// gateway its agent calls (gateway offLine): own replay reads it the
+	// same way.
+	turnPrompt := func(session, turn string) (string, bool) {
+		p, _, _, found, err := replaySrc.TurnStart(session, turn)
+		return p, found && err == nil
+	}
 	for _, g := range gws {
 		g.KeepBodies(keep)
 		g.SetLog(svcLog.Printf)
+		g.SetPrompts(turnPrompt)
 		if relayBase != "" {
 			g.SendExchange()
 			// Control restarting (an upgrade of agentbus up) refuses the
@@ -1920,7 +1832,7 @@ func sessionAgentOf(st *store.Store, saved *agents.Store) queue.AgentOf {
 				return sessionAgentOf(st, saved)(session, asking)
 			}
 		}
-		return queue.Spec{Harness: ag.Harness, AgentID: ag.ID, Access: ag.Access, KeyEnv: ag.KeyEnv, AgentModel: ag.Model, AgentMode: ag.Mode}, "", nil
+		return queue.Spec{Harness: ag.Harness, AgentID: ag.ID, Access: ag.Access, KeyEnv: ag.KeyEnv, AgentModel: ag.Model, AgentMode: ag.Mode, AgentHome: ag.Home}, "", nil
 	}
 }
 
@@ -2097,12 +2009,22 @@ func wallError(err error) error {
 // data folder.
 const subscriptionsDir = "subscriptions"
 
+// secretsDir is where control's secret store keeps each secret, one file
+// per name (credentials.Files), in its data folder.
+const secretsDir = "secrets"
+
 // wallFilesDir is where a runner makes each Copy turn's wall files, in its
 // data folder (engine.Config.WallFiles).
 const wallFilesDir = "walls"
 
+// toolsFilesDir is where a runner keeps the tool server files of a turn
+// with no wall, in its state folder, which every wall hides whole
+// (engine.Config.ToolsFiles).
+const toolsFilesDir = "tools"
+
 // homesMadeDir is where, in its state folder, the runner records each
-// session's home it made (run.Config.HomesMade). A walled turn's wall hides
+// session's home it made (run.Config.HomesMade), and in its agents folder
+// each agent's home. A walled turn's wall hides
 // the state folder whole, so no turn can record a home it made.
 const homesMadeDir = "homes-made"
 
@@ -2693,41 +2615,6 @@ func handler(g *gateway.Gateway) http.Handler {
 		return nil
 	}
 	return g
-}
-
-// carryTurnsAtOnce runs turns at once's one upgrade step on control's queue
-// (queue.CarryTurnsAtOnce), with the limits.max_delegated_at_once the settings
-// upgrade kept when it retired the key. Safe on every start: the queue runs
-// the step once.
-func carryTurnsAtOnce(sdb *settings.DB, q *queue.Queue, logf func(string, ...any)) error {
-	setting, set := 0, false
-	if sdb != nil {
-		raw, ok, err := sdb.Retired("limits.max_delegated_at_once")
-		if err != nil {
-			return err
-		}
-		if ok && settingInt(raw, &setting) && setting >= 1 {
-			set = true
-		}
-	}
-	n, err := q.CarryTurnsAtOnce(setting, set)
-	if err != nil {
-		return err
-	}
-	if n > 0 {
-		logf("turns at once moved to each machine's row: %d machines keep the number they ran (the smaller of the old setting and their -capacity)", n)
-	}
-	return nil
-}
-
-// settingInt reads raw, a stored JSON number, into n.
-func settingInt(raw []byte, n *int) bool {
-	v, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-	if err != nil {
-		return false
-	}
-	*n = v
-	return true
 }
 
 // wallState is a turn's state paths as the wall takes them (run.Wall.State).

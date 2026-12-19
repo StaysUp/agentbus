@@ -747,37 +747,3 @@ func (q *Queue) Outcome(fn func() error) error {
 	defer q.applyMu.Unlock()
 	return fn()
 }
-
-// OutcomeJobs are team's ended turn, apply, discard and update jobs, in the
-// order they ended: what the queue held of each workspace's applied state
-// before the record held it (0.6.6). Only the record's one-time snapshot of
-// that state reads them (jobs.MigrateApplied).
-func (q *Queue) OutcomeJobs(team string) ([]Job, error) {
-	rows, err := q.db.Query(`SELECT id FROM jobs WHERE team = ? AND kind IN ('turn','apply','discard','update','close')
-		AND ended IS NOT NULL ORDER BY ended, rowid`, team)
-	if err != nil {
-		return nil, fmt.Errorf("queue: list outcome jobs: %w", err)
-	}
-	var jobIDs []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("queue: list outcome jobs: %w", err)
-		}
-		jobIDs = append(jobIDs, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("queue: list outcome jobs: %w", err)
-	}
-	out := make([]Job, 0, len(jobIDs))
-	for _, id := range jobIDs {
-		j, err := q.Get(team, id)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, j)
-	}
-	return out, nil
-}

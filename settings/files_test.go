@@ -277,21 +277,3 @@ func writeFile(t *testing.T, path, s string) {
 		t.Fatal(err)
 	}
 }
-
-// A15 on the file store too: the old switches in a PATCH change no list.
-func TestA15FilesOldSwitchChangesNoList(t *testing.T) {
-	dir := home(t)
-	f := NewFiles(dir)
-	c1, err := DecodePolicyChange([]byte(`{"edit":"none","subagents":true,"agent_api":{"tools":false}}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	p, _, err := ChangePolicy(f, c1, Any)
-	if err != nil {
-		t.Fatal(err)
-	}
-	def := DefaultPolicy()
-	if !slices.Equal(p.Allow, def.Allow) || !slices.Equal(p.Ask, def.Ask) || !slices.Equal(p.Forbid, def.Forbid) {
-		t.Fatalf("the old switches changed a list: allow %v ask %v forbid %v", p.Allow, p.Ask, p.Forbid)
-	}
-}

@@ -325,7 +325,7 @@ func specOps(doc *openapi3.T) []string {
 	var ops []string
 	for p, item := range doc.Paths.Map() {
 		for m := range item.Operations() {
-			ops = append(ops, m+" "+strings.NewReplacer("{id}", "abc", "{call}", "abc", "{message}", "abc", "{n}", "0").Replace(p))
+			ops = append(ops, m+" "+strings.NewReplacer("{id}", "abc", "{call}", "abc", "{message}", "abc", "{n}", "0", "{kind}", "abc", "{name}", "abc").Replace(p))
 		}
 	}
 	sort.Strings(ops)
@@ -358,7 +358,7 @@ func routeLiterals(t *testing.T) (paths, prefixes, words []string) {
 				return true
 			}
 			s, _ := strconv.Unquote(lit.Value)
-			s = strings.NewReplacer("{id}", "abc", "{call}", "abc").Replace(s)
+			s = strings.NewReplacer("{id}", "abc", "{call}", "abc", "{kind}", "abc", "{name}", "abc").Replace(s)
 			switch {
 			case strings.HasPrefix(s, "/api/") && strings.HasSuffix(s, "/"):
 				prefixes = append(prefixes, s)
@@ -513,11 +513,13 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	// /api/v0/machine-actions/{id} in place of POST /api/v0/folders, POST
 	// /api/v0/folder-lists, POST /api/v0/folder-makes and GET
 	// /api/v0/folder-checks/{id}, and with GET /api/v0/runners/{id} (0.7.0):
-	// one route asks a machine to act, and starts no turn. 90 with POST
+	// one route asks a machine to act, and starts no turn. 92 with GET
+	// /api/v0/secrets and PUT and DELETE /api/v0/secrets/{kind}/{name}
+	// (0.7.1): the secret store, which starts no turn. 93 with POST
 	// /api/v0/sessions/{id}/files, which puts an image into the session's own
 	// folder on its machine and starts no turn.
-	if len(ops) != 90 {
-		t.Errorf("%d endpoints, want 90: %v", len(ops), ops)
+	if len(ops) != 93 {
+		t.Errorf("%d endpoints, want 93: %v", len(ops), ops)
 	}
 	for _, want := range []string{"POST /api/v0/turns", "GET /api/v0/turns", "GET /api/v0/turns/{id}", "POST /api/v0/turns/{id}/stop",
 		"GET /api/v0/turns/{id}/diff", "GET /api/v0/workspaces/{id}/changes", "POST /api/v0/workspaces/{id}/apply",

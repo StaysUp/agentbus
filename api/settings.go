@@ -38,8 +38,8 @@ type SettingsInfo struct {
 	Version       int64      `json:"version" doc:"The settings version: it moves up by one with every change of the policy, the instructions or the saved agents. Each turn records the version it started under (settings_version on turn.started). Also the ETag."`
 	Created       time.Time  `json:"created" doc:"When the settings database was made."`
 	Changed       *time.Time `json:"changed,omitempty" doc:"When the settings last changed. Absent when they never did."`
-	Imported      *time.Time `json:"imported,omitempty" doc:"When the settings files of 0.4 and before were imported into the database. Absent when the import has not run."`
-	ImportedFiles []string   `json:"imported_files" doc:"The files the import read: permissions.toml, instructions.md and agents.json, those that were there. Empty for a new data folder."`
+	Imported      *time.Time `json:"imported,omitempty" doc:"When a release before 0.7.1 imported the settings files of 0.4 and before into the database. Absent when no import ran: 0.7.1 and later import nothing."`
+	ImportedFiles []string   `json:"imported_files" doc:"The files that import read: permissions.toml, instructions.md and agents.json, those that were there. Empty when no import ran."`
 }
 
 // settingsDB is a store that keeps a settings database: control's.
@@ -119,13 +119,11 @@ var settingsRoutes = []route{
 		tag:     "Settings",
 		summary: "Read the settings' state",
 		doc: "The settings database's state: the settings version, when the settings last changed, " +
-			"and what the one-time import of the settings files read.\n\n" +
+			"and what an older release's one-time import of the settings files read.\n\n" +
 			"Control keeps the settings in settings.db in its data folder, reached only through this API. The defaults are in the code; " +
-			"the database holds only what the person changed. On its first start, a 0.5 control copies its data folder into it " +
-			"(its name with the date and before-settings-db), then imports permissions.toml, instructions.md and agents.json once. " +
-			"It never reads those files again. When a build changes a default, its first start usually writes the old value into the person's policy, " +
-			"unless they set that key, so nothing changes for them; to take the new default, change that key. " +
-			"A change meant to reach everyone is not kept that way: 0.5.2 turned agent_api.tools on and subagents off for every person who never set them.\n\nETag and Settings-Version are the settings version.",
+			"the database holds only what the person changed. When a build changes a default, every person who never set that key takes the new one, " +
+			"and the release notes say so. A key a build retires is refused like any unknown key. " +
+			"No release since 0.7.1 copies the data folder, imports the files of 0.4, or writes old defaults: upgrade from a release older than 0.7.0 through 0.7.0 first.\n\nETag and Settings-Version are the settings version.",
 		replies:   []reply{ok(200, SettingsInfo{}, "The settings' state."), noSettings, fail(http.StatusInternalServerError, "The settings could not be read.")},
 		versioned: true,
 		serve:     plain((*API).getSettings)},

@@ -98,12 +98,12 @@ func queueTurn(t *testing.T, svc *service, tok string, spec map[string]any) queu
 			sp.Workspace = ws
 		}
 	} else {
-		wsBody := map[string]any{"sandbox": sp.Isolate}
+		wsBody := map[string]any{"mode": modeWord(sp.Isolate)}
 		switch {
 		case spec["folder_ref"] != nil:
 			wsBody["folder_ref"] = spec["folder_ref"]
-			if spec["connector"] != nil {
-				wsBody["machine"] = spec["connector"]
+			if spec["machine"] != nil {
+				wsBody["machine"] = spec["machine"]
 			}
 		case spec["folder"] != nil:
 			wsBody["folder"] = spec["folder"]
@@ -262,7 +262,7 @@ func TestServerAndRunner(t *testing.T) {
 	// With no runner yet, a turn waits in the server's queue. Its workspace is
 	// the folder by reference (no path resolved on the server), in a copy on
 	// the runner, so what the turn changes is recorded.
-	sess := newSessionOf(t, server, tok, map[string]any{"folder_ref": ref, "machine": connector, "sandbox": true})
+	sess := newSessionOf(t, server, tok, map[string]any{"folder_ref": ref, "machine": connector, "mode": "copy"})
 	code, queued := startTurn(t, server, tok, map[string]any{"session": sess, "agent": "claude",
 		"prompt": "hello", "model": "haiku"})
 	if code != 202 {
@@ -315,7 +315,7 @@ func TestServerAndRunner(t *testing.T) {
 	}
 	// POST /api/v0/turns on the server runs on the runner too, and answers
 	// with the turn. Its workspace is the folder by reference.
-	sess2 := newSessionOf(t, server, tok, map[string]any{"folder_ref": ref, "machine": connector, "sandbox": false})
+	sess2 := newSessionOf(t, server, tok, map[string]any{"folder_ref": ref, "machine": connector, "mode": "direct"})
 	code, out, raw := postRun(t, server, tok, map[string]any{"session": sess2, "agent": "claude", "prompt": "again"})
 	// postRun asks again with the same idempotency_key while the turn is
 	// queued. On a slow machine the fake turn can end before that second

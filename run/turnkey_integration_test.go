@@ -17,11 +17,18 @@ import (
 	"github.com/staysup/agentbus/store"
 )
 
-// toolsScript is a fake agent that writes its arguments to $D/args and its
-// environment to $D/env, and copies the tool server config of a folder it
-// was given with --add-dir (agy's, harness.ToolsFiler) to $D/tools.
-const toolsScript = `printf '%s\n' "$@" > "$D/args"; env > "$D/env"; ` +
+// toolsScript is a fake agent that writes its arguments to $D/args, each
+// argument file of the turn's own (harness.ArgFiler) followed by its content
+// (argsScript), its environment to $D/env, and copies the tool server config
+// of a folder it was given with --add-dir (agy's, harness.ToolsFiler) to
+// $D/tools.
+const toolsScript = argsScript + ` > "$D/args"; env > "$D/env"; ` +
 	`q_=; for a_ do [ "$q_" = --add-dir ] && cp "$a_/.agents/mcp_config.json" "$D/tools"; q_=$a_; done`
+
+// argsScript prints a fake agent's arguments a line each, and after each
+// that names a file in the turn's own folder (harness.ArgFiler) that file's
+// content, which the turn removes when it ends.
+const argsScript = `for a_ do printf '%s\n' "$a_"; case $a_ in */agentbus-tools-*) [ -f "$a_" ] && cat "$a_" && echo;; esac; done`
 
 // toolsEngine is an engine whose turns run toolsScript with D set, in the
 // runner's environment, which holds the variables a turn once got and a main
@@ -72,6 +79,7 @@ func toolsEnginePolicy(t *testing.T, d string, walls *[]Wall, policy string) (*E
 		},
 		WallFolders: func() ([]string, []string) { return []string{copies}, []string{data} },
 		WallFiles:   filepath.Join(data, "walls"),
+		ToolsFiles:  filepath.Join(data, "tools"),
 		// The personal runner: agy runs in a home of the session's in a wall.
 		Personal: true, Homes: filepath.Join(copies, ".homes")})
 	if err != nil {
@@ -251,7 +259,7 @@ func TestToolsNamePerTurn(t *testing.T) {
 
 // agy reads its tool server from a file only (harness.ToolsFiler): the turn
 // gets a folder of its own for it, outside its working folder, in the
-// session's cache in a wall, and the file holds the very key the turn's
+// session's own temp folder in a wall, and the file holds the very key the turn's
 // environment holds. The folder goes when the agent's process exits, and
 // the turn's working folder never holds it.
 func TestAgyToolsFolder(t *testing.T) {
@@ -288,8 +296,8 @@ func TestAgyToolsFolder(t *testing.T) {
 		if strings.HasPrefix(dir, folder) {
 			t.Errorf("copy=%v: the tool server folder %s is in the working folder", copied, dir)
 		}
-		if copied && !strings.HasPrefix(dir, req.Cache+string(filepath.Separator)) {
-			t.Errorf("the tool server folder %s is not in the session's cache %s", dir, req.Cache)
+		if own := filepath.Join(req.Temp, turn.Session); copied && !strings.HasPrefix(dir, own+string(filepath.Separator)) {
+			t.Errorf("the tool server folder %s is not in the session's own temp folder %s", dir, own)
 		}
 		if _, err := os.Stat(dir); !os.IsNotExist(err) {
 			t.Errorf("copy=%v: the tool server folder is still there after the turn: %v", copied, err)
@@ -316,6 +324,47 @@ func TestAgyToolsFolderNotThroughLink(t *testing.T) {
 	}
 	if left, _ := os.ReadDir(project); len(left) != 0 {
 		t.Errorf("the linked folder holds %v", left)
+	}
+}
+
+// A walled turn writes its own temp folder, so it can put a link in its
+// place. The next agy turn's tool server file must not go through it: the
+// turn does not start, and nothing lands in the folder the link names, a
+// project outside the temps or, by a relative link, another session's temp
+// folder beside it (review P2, 2026-12-18).
+func TestAgyToolsFolderNotThroughALinkedTemp(t *testing.T) {
+	for _, sibling := range []bool{false, true} {
+		d := t.TempDir()
+		var walls []Wall
+		e, _ := toolsEngine(t, d, &walls)
+		project, temps := realDir(t), realDir(t)
+		req := Request{Harness: "agy", Folder: realDir(t), Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL, Copy: true, Temp: temps,
+			Cache: filepath.Join(realDir(t), "cache"), NewSession: "0123456789abcdef"}
+		// Without the link it starts: the refusal below is the link's.
+		ok := req
+		ok.NewSession, ok.Temp = "fedcba9876543210", realDir(t)
+		turn, err := e.Start(ok)
+		if err != nil {
+			t.Fatalf("sibling=%v: the turn without a link: %v", sibling, err)
+		}
+		<-turn.Done()
+		target := project
+		if sibling {
+			if err := os.Mkdir(filepath.Join(temps, "aaaaaaaaaaaaaaaa"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			project, target = filepath.Join(temps, "aaaaaaaaaaaaaaaa"), "aaaaaaaaaaaaaaaa"
+		}
+		if err := os.Symlink(target, filepath.Join(temps, req.NewSession)); err != nil {
+			t.Fatal(err)
+		}
+		if turn, err := e.Start(req); err == nil {
+			<-turn.Done()
+			t.Errorf("sibling=%v: the turn started with its temp folder a link", sibling)
+		}
+		if left, _ := os.ReadDir(project); len(left) != 0 {
+			t.Errorf("sibling=%v: the linked folder holds %v", sibling, left)
+		}
 	}
 }
 

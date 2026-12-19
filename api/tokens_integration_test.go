@@ -91,12 +91,21 @@ func noTurnVars(t *testing.T, vars map[string]string) {
 	}
 }
 
+// argsDump is shell that writes a fake agent's arguments to dest, a line
+// each, and after each that names a file of the turn's own (harness.ArgFiler)
+// that file's content, which the turn removes when it ends: the instructions
+// a claude turn is given are in such a file.
+func argsDump(dest string) string {
+	return `for a_ do printf '%s\n' "$a_"; case $a_ in */agentbus-tools-*) [ -f "$a_" ] && cat "$a_" && echo;; esac; done > ` + dest + `; `
+}
+
 // copyTools is shell that writes a claude turn's --mcp-config, the turn's own
 // tool server config, to $D/<name> with ${AGENTBUS_TOKEN} filled in from its
 // environment, as Claude Code fills it: a fake agent's record of how it
-// reaches AgentBus.
+// reaches AgentBus. The flag names a file of the turn's own
+// (harness.ArgFiler), read while the turn runs.
 func copyTools(name string) string {
-	return `q_=; for a_ do [ "$q_" = --mcp-config ] && printf '%s' "$a_" | sed "s/\${AGENTBUS_TOKEN}/$AGENTBUS_TOKEN/" > "$D/` + name + `"; q_=$a_; done; `
+	return `q_=; for a_ do [ "$q_" = --mcp-config ] && sed "s/\${AGENTBUS_TOKEN}/$AGENTBUS_TOKEN/" "$a_" > "$D/` + name + `"; q_=$a_; done; `
 }
 
 // toolsOf waits for the tool server config a fake agent copied to path and

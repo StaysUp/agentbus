@@ -85,7 +85,8 @@ func TestTokenFileStays(t *testing.T) {
 // No code of this package removes a token file a Connect left before 0.6.11:
 // AgentBus keeps it (decided 2026-12-03 with Connect's removal, and
 // 2026-12-14 with the removal of the person's Remove). The only removals are
-// of a key's file and a write's temp file.
+// of a key's file and a write's temp file, and in secrets.go, the secret
+// store, of a file of its own folder (Files.Dir), never the subscriptions'.
 func TestNoTokenFileRemoved(t *testing.T) {
 	fset := token.NewFileSet()
 	names, err := filepath.Glob("*.go")
@@ -108,7 +109,7 @@ func TestNoTokenFileRemoved(t *testing.T) {
 			ast.Inspect(fn, func(n ast.Node) bool {
 				sel, ok := n.(*ast.SelectorExpr)
 				if ok && (sel.Sel.Name == "Remove" || sel.Sel.Name == "RemoveAll") {
-					if x, ok := sel.X.(*ast.Ident); ok && x.Name == "os" && fn.Name.Name != "RemoveKey" && fn.Name.Name != "writeFile" {
+					if x, ok := sel.X.(*ast.Ident); ok && x.Name == "os" && fn.Name.Name != "RemoveKey" && fn.Name.Name != "writeFile" && !secretsAllowed[name+":"+fn.Name.Name] {
 						t.Errorf("%s: %s calls os.%s", name, fn.Name.Name, sel.Sel.Name)
 					}
 				}
@@ -117,6 +118,11 @@ func TestNoTokenFileRemoved(t *testing.T) {
 		}
 	}
 }
+
+// secretsAllowed are the functions of the secret store (secrets.go) that
+// remove or read a file of its own folder, Files.Dir: a secret's file and a
+// write's temp file. None of them takes a path of the subscriptions folder.
+var secretsAllowed = map[string]bool{"secrets.go:Set": true, "secrets.go:Remove": true, "secrets.go:undo": true, "secrets.go:drop": true, "secrets.go:tidy": true, "secrets.go:temp": true, "secrets.go:read": true}
 
 // openers are the calls that read a file's contents.
 var openers = map[string]bool{"ReadFile": true, "Open": true, "OpenFile": true, "OpenRoot": true, "OpenInRoot": true}
@@ -153,7 +159,7 @@ func TestOnlyKeyFilesAreOpened(t *testing.T) {
 				if !ok || !openers[sel.Sel.Name] {
 					return true
 				}
-				if fn.Name.Name != "readKey" {
+				if fn.Name.Name != "readKey" && !secretsAllowed[name+":"+fn.Name.Name] {
 					t.Errorf("%s: %s calls %s: only readKey may open a file of the subscriptions folder", fset.Position(call.Pos()), fn.Name.Name, sel.Sel.Name)
 				}
 				return true

@@ -48,7 +48,7 @@ const (
 // the turn yet, or that runner reports no machine.
 func (q *Queue) TurnMachine(team, turn string) (machine string, ok bool, err error) {
 	var m sql.NullString
-	err = q.db.QueryRow(`SELECT COALESCE(json_extract(r.caps, '$.machine'), json_extract(r.caps, '$.connector'))
+	err = q.db.QueryRow(`SELECT json_extract(r.caps, '$.machine')
 		FROM jobs j JOIN attempts a ON a.job = j.id JOIN runners r ON r.id = a.runner
 		WHERE j.team = ? AND j.turn = ? AND j.kind != ? ORDER BY a.number DESC LIMIT 1`, team, turn, KindExec).Scan(&m)
 	if errors.Is(err, sql.ErrNoRows) {

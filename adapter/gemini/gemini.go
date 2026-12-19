@@ -213,6 +213,30 @@ func (Adapter) Line(b []byte) []byte {
 	return adapter.Canon(raw.System)
 }
 
+// Prompted: a user content carries prompt as its text, thoughts left out,
+// whole or inside agy's <USER_REQUEST> tag (personsWords), as RequestEvents
+// reads the person's words, or as one text part.
+func (Adapter) Prompted(b []byte, prompt string) bool {
+	r, err := decodeRequest(b)
+	if err != nil {
+		return false
+	}
+	var texts []string
+	for _, c := range r.body().Contents {
+		if c.Role != "user" {
+			continue
+		}
+		t := text(c.Parts)
+		texts = append(texts, t, personsWords(t))
+		for _, p := range c.Parts {
+			if p.Text != nil && !p.Thought {
+				texts = append(texts, *p.Text, personsWords(*p.Text))
+			}
+		}
+	}
+	return adapter.HasPrompt(prompt, texts...)
+}
+
 // TurnBasis is the conversation up to and including the content that started
 // the turn: each content's role and parts, re-encoded so key order and
 // spacing do not matter, with thoughtSignature left out, an opaque value the

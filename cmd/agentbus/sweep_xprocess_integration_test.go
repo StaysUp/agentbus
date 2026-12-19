@@ -198,7 +198,7 @@ func TestXProcProcessSweep(t *testing.T) {
 	// one turn there to its end. It answers the workspace and the turn.
 	workspace := func(sandbox bool) (ws, turn string) {
 		t.Helper()
-		code, raw := x.post("/api/v0/workspaces", map[string]any{"machine": f.Machine, "folder_ref": f.Ref, "sandbox": sandbox})
+		code, raw := x.post("/api/v0/workspaces", map[string]any{"machine": f.Machine, "folder_ref": f.Ref, "mode": modeWord(sandbox)})
 		var w struct {
 			Workspace string `json:"workspace"`
 		}

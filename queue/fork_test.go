@@ -15,12 +15,12 @@ import (
 // why. Once the workspace has a copy of its own, its jobs follow that copy.
 func TestForkGoesToTheSourcesRunner(t *testing.T) {
 	q, _ := open(t)
-	holder := capsRunner(t, q, nil, &Capabilities{Connector: conA, Wall: walls("copy").Wall})
+	holder := capsRunner(t, q, nil, &Capabilities{Machine: conA, Wall: walls("copy").Wall})
 	src := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	if j := runJob(t, q, holder, Result{}); j.ID != src.ID {
 		t.Fatalf("ran %s, want the source's first turn", j.ID)
 	}
-	other := twinRunner(t, q, &Capabilities{Connector: conA, Wall: walls("copy").Wall})
+	other := twinRunner(t, q, &Capabilities{Machine: conA, Wall: walls("copy").Wall})
 	fork := Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true, Workspace: "ws_f000000000000001",
 		Fork: &Fork{Workspace: ids.WorkspaceID(src.Session), Checkpoint: "base"}}
 	j := makeJob(t, q, fork)
@@ -55,7 +55,7 @@ func TestForkIsPutAwayWhenItsTurnEnds(t *testing.T) {
 	q.ReadActivityWith(st.WorkspaceUsedAfter)
 	q.ReadRecordSeqWith(st.Last)
 	q.ReadPutAwayWith(func() bool { return true })
-	rn := capsRunner(t, q, nil, &Capabilities{Connector: conA, Wall: walls("copy").Wall})
+	rn := capsRunner(t, q, nil, &Capabilities{Machine: conA, Wall: walls("copy").Wall})
 
 	srcJob := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})

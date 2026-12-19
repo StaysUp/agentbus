@@ -158,8 +158,9 @@ func TestXProcSessionFileUpload(t *testing.T) {
 		t.Fatalf("uploaded session file leaked into turn changes: %s", chRaw)
 	}
 
-	// The Copy turn's wall must NOT allow writing the session's files dir,
-	// and must NOT deny reading it (it sits in wall.Spec.Read).
+	// The Copy turn's wall hides the runner's work/ folder whole in denyRead
+	// and re-opens ONLY this session's files dir read-only in allowRead (never
+	// in allowWrite), so sibling workspaces (existing or created later) stay hidden.
 	wallRaw, err := os.ReadFile(wallLog)
 	if err != nil {
 		t.Fatalf("read wall log: %v", err)
@@ -173,6 +174,7 @@ func TestXProcSessionFileUpload(t *testing.T) {
 		Dir      string `json:"dir"`
 		Settings struct {
 			Filesystem struct {
+				AllowRead  []string `json:"allowRead"`
 				AllowWrite []string `json:"allowWrite"`
 				DenyRead   []string `json:"denyRead"`
 			} `json:"filesystem"`
@@ -185,6 +187,7 @@ func TestXProcSessionFileUpload(t *testing.T) {
 			Dir      string `json:"dir"`
 			Settings struct {
 				Filesystem struct {
+					AllowRead  []string `json:"allowRead"`
 					AllowWrite []string `json:"allowWrite"`
 					DenyRead   []string `json:"denyRead"`
 				} `json:"filesystem"`
@@ -203,9 +206,19 @@ func TestXProcSessionFileUpload(t *testing.T) {
 			t.Fatalf("session files dir %s must be read-only, found in allowWrite: %v", filesDir, wallSet.Settings.Filesystem.AllowWrite)
 		}
 	}
+	ownOpened := false
+	for _, a := range wallSet.Settings.Filesystem.AllowRead {
+		if a == filesDir || a == realFilesDir {
+			ownOpened = true
+			break
+		}
+	}
+	if !ownOpened {
+		t.Fatalf("session files dir %s was NOT opened in allowRead: %v", realFilesDir, wallSet.Settings.Filesystem.AllowRead)
+	}
 	for _, d := range wallSet.Settings.Filesystem.DenyRead {
-		if d == filesDir || d == realFilesDir || strings.HasPrefix(realFilesDir, d+string(filepath.Separator)) {
-			t.Fatalf("session files dir %s was hidden by denyRead entry %s", realFilesDir, d)
+		if d == filesDir || d == realFilesDir {
+			t.Fatalf("session files dir %s was directly listed in denyRead: %v", realFilesDir, wallSet.Settings.Filesystem.DenyRead)
 		}
 	}
 	otherHidden := false
@@ -218,10 +231,14 @@ func TestXProcSessionFileUpload(t *testing.T) {
 	if !otherHidden {
 		t.Fatalf("other workspace's session files dir %s was NOT hidden in denyRead: %v", realOtherFilesDir, wallSet.Settings.Filesystem.DenyRead)
 	}
+	for _, a := range wallSet.Settings.Filesystem.AllowRead {
+		if a == otherFilesDir || a == realOtherFilesDir || strings.HasPrefix(realOtherFilesDir, a+string(filepath.Separator)) {
+			t.Fatalf("other workspace's session files dir %s was leaked into allowRead %s", realOtherFilesDir, a)
+		}
+	}
 
-	// A third workspace created after ws's turn built its wall is never in
-	// ws's allowWrite (writes remain blocked even for entries created later,
-	// as documented on the route and wall.Spec.Hidden).
+	// A third workspace created after ws's turn built its wall is ALSO hidden
+	// (work/ is denied whole and only ws's own folders are in allowRead/allowWrite).
 	code, raw = x.post("/api/v0/workspaces", map[string]any{"machine": machine, "folder_ref": f.Ref, "mode": "copy"})
 	var ws3 struct {
 		Workspace string `json:"workspace"`
@@ -258,6 +275,21 @@ func TestXProcSessionFileUpload(t *testing.T) {
 	realLateFilesDir := lateFilesDir
 	if r, err := filepath.EvalSymlinks(lateFilesDir); err == nil {
 		realLateFilesDir = r
+	}
+	lateHidden := false
+	for _, d := range wallSet.Settings.Filesystem.DenyRead {
+		if d == lateFilesDir || d == realLateFilesDir || strings.HasPrefix(realLateFilesDir, d+string(filepath.Separator)) {
+			lateHidden = true
+			break
+		}
+	}
+	if !lateHidden {
+		t.Fatalf("late workspace's files dir %s was NOT hidden in denyRead: %v", realLateFilesDir, wallSet.Settings.Filesystem.DenyRead)
+	}
+	for _, a := range wallSet.Settings.Filesystem.AllowRead {
+		if a == lateFilesDir || a == realLateFilesDir || strings.HasPrefix(realLateFilesDir, a+string(filepath.Separator)) {
+			t.Fatalf("late workspace's files dir %s leaked into allowRead %s", realLateFilesDir, a)
+		}
 	}
 	for _, w := range wallSet.Settings.Filesystem.AllowWrite {
 		if w == lateFilesDir || w == realLateFilesDir || strings.HasPrefix(realLateFilesDir, w+string(filepath.Separator)) {

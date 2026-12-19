@@ -7,9 +7,9 @@
 // through the API, with the defaults in code under a version (defaults.go).
 // Remote is a runner's: the server's settings, read through the runner
 // protocol with the runner's token, so every runner follows the one policy.
-// Files is the settings files of 0.4 and before (permissions.toml,
-// instructions.md): the upgrade reads them once into the database
-// (upgrade.go), and nothing reads them after that.
+// Files keeps the settings as files (permissions.toml, instructions.md) in
+// one folder. No service uses it: tests do, as a store that needs no
+// database.
 //
 // The package imports nothing of the module, so every package may use it.
 package settings
@@ -17,6 +17,8 @@ package settings
 import (
 	"errors"
 	"path/filepath"
+	"strings"
+	"time"
 )
 
 // Store keeps the settings. Each read is fresh: a store never hands back a
@@ -241,4 +243,26 @@ func protectedOf(dir string, files []string) []string {
 		out = append(out, filepath.Join(dir, f))
 	}
 	return out
+}
+
+// CopySuffix ends the name of a copy of the data folder that the settings
+// upgrade of a release before 0.7.1 made (cmd/agentbus moveCopiesIn).
+const CopySuffix = "before-settings-db"
+
+// IsCopy says name is such a copy of a data folder named base, whole or
+// .partial: its name, the date and CopySuffix, such as
+// .agentbus-2026-11-12-before-settings-db. It holds the data folder's token,
+// so the start moves one found beside the folder into it.
+func IsCopy(base, name string) bool {
+	name = strings.TrimSuffix(name, ".partial")
+	date, ok := strings.CutPrefix(name, base+"-")
+	if !ok {
+		return false
+	}
+	date, ok = strings.CutSuffix(date, "-"+CopySuffix)
+	if !ok {
+		return false
+	}
+	_, err := time.Parse("2006-01-02", date)
+	return err == nil
 }

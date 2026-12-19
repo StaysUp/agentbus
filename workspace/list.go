@@ -4,7 +4,6 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
@@ -14,10 +13,11 @@ import (
 )
 
 // Entry is one file or folder List found: Rel is slash-separated from the
-// root, Path the full path, Info its Lstat.
+// root, Info its Lstat. It carries no full path: what List found is read
+// through the os.Root it was found in (OpenIn), never by a path.
 type Entry struct {
-	Rel, Path string
-	Info      fs.FileInfo
+	Rel  string
+	Info fs.FileInfo
 }
 
 // ErrNotListed: a folder under the root could not be listed, or an entry in
@@ -111,18 +111,24 @@ func listWorkers() int { return max(4, runtime.GOMAXPROCS(0)) }
 // what a folder holds decides what the folder is, and a caller that only
 // reads may go on with out. Root itself is any other error, and out is nil.
 func List(root string, skipGit bool, limit int, leave Leave) (out []Entry, truncated bool, err error) {
-	f, err := os.Open(root)
+	rt, err := os.OpenRoot(root)
 	if err != nil {
 		return nil, false, err
 	}
-	if fi, err := f.Stat(); err != nil || !fi.IsDir() {
-		f.Close()
+	defer rt.Close()
+	return ListIn(rt, skipGit, limit, leave)
+}
+
+// ListIn is List of the folder rt is opened on: every folder is read
+// through rt, so a folder swapped for a link while it is walked is never
+// followed out of it.
+func ListIn(rt *os.Root, skipGit bool, limit int, leave Leave) (out []Entry, truncated bool, err error) {
+	if fi, err := rt.Stat("."); err != nil || !fi.IsDir() {
 		if err == nil {
-			err = &fs.PathError{Op: "list", Path: root, Err: fs.ErrInvalid}
+			err = &fs.PathError{Op: "list", Path: rt.Name(), Err: fs.ErrInvalid}
 		}
 		return nil, false, err
 	}
-	f.Close()
 	var (
 		mu       sync.Mutex
 		wg       sync.WaitGroup
@@ -133,20 +139,20 @@ func List(root string, skipGit bool, limit int, leave Leave) (out []Entry, trunc
 		rootErr error
 		// A fixed number of goroutines read the folders, never one per folder:
 		// a folder still to read waits in queued, not in a goroutine (#113).
-		queued  = []Entry{{Path: root}} // found and not yet read, under mu
-		reading int                     // folders being read now, under mu
-		turn    = sync.NewCond(&mu)     // queued grew, or a read ended
+		queued  = []Entry{{}}       // found and not yet read, under mu
+		reading int                 // folders being read now, under mu
+		turn    = sync.NewCond(&mu) // queued grew, or a read ended
 	)
 	// visit reads one folder and returns the folders in it.
-	visit := func(dir, rel string) []Entry {
+	visit := func(e Entry) []Entry {
+		rel := e.Rel
 		var mine []Entry
 		var subs []Entry
-		d, err := os.Open(dir)
+		d, err := dirIn(rt, rel, e.Info)
 		if err == nil {
-			var names []string
-			names, err = d.Readdirnames(-1)
-			d.Close()
-			for _, name := range names {
+			var list []string
+			list, err = names(d)
+			for _, name := range list {
 				r := name
 				if rel != "" {
 					r = rel + "/" + name
@@ -154,8 +160,7 @@ func List(root string, skipGit bool, limit int, leave Leave) (out []Entry, trunc
 				if skipGit && IsDotGit(name) || leave[r] {
 					continue
 				}
-				p := filepath.Join(dir, name)
-				info, lerr := os.Lstat(p)
+				info, lerr := d.Lstat(name)
 				if errors.Is(lerr, fs.ErrNotExist) {
 					continue // gone during the walk
 				}
@@ -163,7 +168,7 @@ func List(root string, skipGit bool, limit int, leave Leave) (out []Entry, trunc
 					err = lerr
 					break
 				}
-				e := Entry{Rel: r, Path: p, Info: info}
+				e := Entry{Rel: r, Info: info}
 				mine = append(mine, e)
 				if info.IsDir() {
 					subs = append(subs, e)
@@ -172,6 +177,7 @@ func List(root string, skipGit bool, limit int, leave Leave) (out []Entry, trunc
 					break
 				}
 			}
+			d.Close()
 		}
 		switch {
 		case err != nil && rel == "":
@@ -206,7 +212,7 @@ func List(root string, skipGit bool, limit int, leave Leave) (out []Entry, trunc
 			queued = queued[:len(queued)-1]
 			reading++
 			mu.Unlock()
-			subs := visit(e.Path, e.Rel)
+			subs := visit(e)
 			mu.Lock()
 			reading--
 			queued = append(queued, subs...)

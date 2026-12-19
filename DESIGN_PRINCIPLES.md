@@ -22,6 +22,13 @@ One line each, with a short reason where it helps.
    comes before Apply, not after.
 8. **Secrets never reach the record.** No credential, header value or token is
    written to an event, a log or a file.
+27. **We build the promises; everything else we adopt.** The promises are ours
+    to build and review hardest: the wall, Apply, keys, the record, policies,
+    budgets, cross-vendor review. Everything else (integrations, agents,
+    programs, channels) comes from standards, packages in the registry,
+    adapters, or code already proven elsewhere, and goes through one path that
+    keeps the promises. Promises without convenience don't get adopted;
+    convenience we rebuild from scratch is time the promises needed.
 
 ## How the core is built
 

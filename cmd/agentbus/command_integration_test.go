@@ -235,7 +235,7 @@ func TestRunCommandEndsTheTurnAndWakesTheSession(t *testing.T) {
 	t.Parallel()
 	e := newCommandEnv(t)
 	out := askCommand(t, `echo first-line; echo to-stderr >&2; echo made > made-by-command.txt; exit 3`)
-	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "sandbox": false})
+	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "mode": "direct"})
 	code, asking := startTurn(t, e.server, e.tok, map[string]any{"session": sess, "agent": "claude", "prompt": "run it"})
 	if code != 202 {
 		t.Fatalf("POST /api/v0/turns: %d", code)
@@ -277,7 +277,7 @@ func TestRunCommandStopped(t *testing.T) {
 	t.Parallel()
 	e := newCommandEnv(t)
 	out := askCommand(t, `echo started; sleep 100000`) // only the stop ends it
-	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "sandbox": false})
+	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "mode": "direct"})
 	code, asking := startTurn(t, e.server, e.tok, map[string]any{"session": sess, "agent": "claude", "prompt": "run it"})
 	if code != 202 {
 		t.Fatalf("POST /api/v0/turns: %d", code)
@@ -320,7 +320,7 @@ func TestRunCommandRunsBesideItsTurn(t *testing.T) {
 	out := askCommand(t, `echo running > `+filepath.Join(dir, "ran")+`; while [ ! -f `+release+` ]; do sleep 0.05; done; echo released`)
 	// The asking turn calls run_command, then keeps running until hold exists.
 	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", hold)
-	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "sandbox": false})
+	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "mode": "direct"})
 	code, asking := startTurn(t, e.server, e.tok, map[string]any{"session": sess, "agent": "claude", "prompt": "run it"})
 	if code != 202 {
 		t.Fatalf("POST /api/v0/turns: %d", code)
@@ -573,7 +573,7 @@ func TestARunControlSawStartEndsThere(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newCommandEnvOf(t, 0, c.program, c.pass)
-			sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "sandbox": false})
+			sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "mode": "direct"})
 			code, j := startTurn(t, e.server, e.tok, map[string]any{"session": sess, "agent": "claude", "prompt": "hi"})
 			if code != 202 {
 				t.Fatalf("POST /api/v0/turns: %d", code)
@@ -611,7 +611,7 @@ func TestARunControlSawStartEndsThere(t *testing.T) {
 func TestShellTurnNeedsANewSession(t *testing.T) {
 	t.Parallel()
 	e := newCommandEnv(t)
-	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "sandbox": false})
+	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "mode": "direct"})
 	out := filepath.Join(t.TempDir(), "post-out")
 	ownEnv(t).Setenv("ABTEST_FAKE_POST", `/api/v0/turns {"session":"`+sess+`","agent":"shell","prompt":"echo hi"}`)
 	ownEnv(t).Setenv("ABTEST_FAKE_POST_OUT", out)
@@ -639,7 +639,7 @@ func TestRunCommandRetriedAnswersTheSameCommand(t *testing.T) {
 	out := askCommand(t, `echo once >> ran.txt`)
 	again := filepath.Join(t.TempDir(), "mcp-again")
 	ownEnv(t).Setenv("ABTEST_FAKE_MCP_AGAIN_OUT", again)
-	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "sandbox": false})
+	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "mode": "direct"})
 	code, asking := startTurn(t, e.server, e.tok, map[string]any{"session": sess, "agent": "claude", "prompt": "run it"})
 	if code != 202 {
 		t.Fatalf("POST /api/v0/turns: %d", code)

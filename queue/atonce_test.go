@@ -10,7 +10,7 @@ import (
 func cpuRunner(t *testing.T, q *Queue, cpus int) Runner {
 	t.Helper()
 	r, err := q.RegisterRunner(DefaultTeam, "r", nil, HashToken(NewID("tok_")),
-		&Capabilities{Wall: testWall(), Inventory: inventoryOf(cpus), Connector: NewID("con_")})
+		&Capabilities{Wall: testWall(), Inventory: inventoryOf(cpus), Machine: NewID("con_")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,70 +137,9 @@ func TestTurnsAtOnceIsTheReportedDefault(t *testing.T) {
 	}
 }
 
-// oldRow is a runner row as a build before 0.6.11 left it: its runner's
-// -capacity, or 64 for none, in the capacity column.
-func oldRow(t *testing.T, q *Queue, capacity, cpus int) Runner {
-	t.Helper()
-	r := cpuRunner(t, q, cpus)
-	if _, err := q.db.Exec(`UPDATE runners SET capacity = ? WHERE id = ?`, capacity, r.ID); err != nil {
-		t.Fatal(err)
-	}
-	return r
-}
-
-// After the step each machine holds the smaller of the old setting and its
-// old capacity, the number it ran; with neither set, its default. The step
-// runs once: a value changed after it is kept on a later start.
-func TestCarryTurnsAtOnce(t *testing.T) {
-	for _, c := range []struct {
-		name     string
-		setting  int
-		set      bool
-		capacity int
-		want     int
-		wantSet  bool
-	}{
-		{"neither set", 0, false, 64, 5, false},
-		{"setting only", 16, true, 64, 16, true},
-		{"setting lowered", 3, true, 64, 3, true},
-		{"capacity only", 0, false, 4, 4, true},
-		{"capacity above the old default", 0, false, 12, 8, true},
-		{"both, capacity smaller", 16, true, 6, 6, true},
-		{"both, setting smaller", 2, true, 6, 2, true},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			q, _ := open(t)
-			r := oldRow(t, q, c.capacity, 10)
-			n, err := q.CarryTurnsAtOnce(c.setting, c.set)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if (n == 1) != c.wantSet {
-				t.Fatalf("carried %d", n)
-			}
-			got, _ := q.GetRunner(DefaultTeam, r.ID)
-			if got.Capacity != c.want || got.CapacitySet != c.wantSet {
-				t.Fatalf("capacity %d set %v, want %d set %v", got.Capacity, got.CapacitySet, c.want, c.wantSet)
-			}
-			// Once: the person changes it, and a second start keeps that.
-			setAtOnce(t, q, r, 7)
-			if n, err := q.CarryTurnsAtOnce(c.setting, c.set); err != nil || n != 0 {
-				t.Fatalf("a second step: %d %v", n, err)
-			}
-			if got, _ := q.GetRunner(DefaultTeam, r.ID); got.Capacity != 7 {
-				t.Fatalf("after a second start: %d, want the person's 7", got.Capacity)
-			}
-		})
-	}
-}
-
-// A machine approved after the step holds the default it reported, not
-// the old setting.
+// A machine approved holds the default it reported.
 func TestMachineApprovedLaterHoldsItsDefault(t *testing.T) {
 	q, _ := open(t)
-	if _, err := q.CarryTurnsAtOnce(16, true); err != nil {
-		t.Fatal(err)
-	}
 	l, err := q.StartLogin(DefaultTeam, "laptop", nil, HashToken("abr_x"), "BCDFGHJK",
 		&Capabilities{Inventory: inventoryOf(32)})
 	if err != nil {

@@ -31,6 +31,7 @@ type SavedAgent struct {
 	Model       string      `json:"model,omitempty" doc:"The model, passed as --model. Absent: the harness's own default."`
 	KeyEnv      string      `json:"key_env,omitempty" doc:"For openrouter: the name of the environment variable, where control runs, that holds the key while no key is set in Settings. GET /api/v0/subscriptions env_keys says whether it is set. Never the key."`
 	Mode        string      `json:"mode" doc:"What the agent may do, and every session of it: direct (acts as you: works where it is pointed, the folder as it is too, and may apply), copy (works in its own copy; you apply) or sandbox (its own copy, under the permission rules, which decide what it may run and reach). A copy or sandbox agent always works in a copy, and a sandbox agent in a sandbox workspace: a turn of it in a workspace that gives more room (one that works in the folder as it is, or a copy one for a sandbox agent) is refused with 409. Whoever opens a session never picks it. An agent saved before 0.6.15 took the mode of its latest session, or copy when it had none."`
+	Home        string      `json:"home" doc:"Whose setup the agent's harness reads: person (the person's own config folder, as before) or agent (a config folder of the agent's own on each machine that runs it, kept across its sessions, with only the tool's login shared: the local login, at its default place on that machine only, so a CODEX_HOME of the person's own is not reached). Set when the agent is created, and fixed after. An agent saved before it existed reads person."`
 	Created     time.Time   `json:"created"`
 	Updated     time.Time   `json:"updated"`
 }
@@ -46,14 +47,14 @@ type NewAgent agents.Fields
 const (
 	noAgents    = "this service keeps no saved agents"
 	noAgent     = "no such agent"
-	badNewAgent = "the body must be one JSON object with name, harness, access and mode, and optionally model, key_env and description"
+	badNewAgent = "the body must be one JSON object with name, harness, access and mode, and optionally model, key_env, description and home"
 	badAgent    = "the body must be one JSON object with name, harness and access, and optionally model, key_env, description and mode"
 	tooManyAgs  = "too many agents; remove some first"
 )
 
 func (a *API) saved(ag agents.Agent) SavedAgent {
 	return SavedAgent{ID: ag.ID, Name: ag.Name, Description: ag.Description, Owner: ag.Owner, Harness: ag.Harness, Access: ag.Access, Model: ag.Model,
-		KeyEnv: ag.KeyEnv, Mode: ag.Mode, Created: ag.Created, Updated: ag.Updated}
+		KeyEnv: ag.KeyEnv, Mode: ag.Mode, Home: ag.Home, Created: ag.Created, Updated: ag.Updated}
 }
 
 func (a *API) listSaved(w http.ResponseWriter, r *http.Request) {

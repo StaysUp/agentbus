@@ -223,7 +223,7 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)
 	}
-	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": ag["id"], "folder_ref": ns.ref, "connector": ns.connector, "prompt": "hello"})
+	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": ag["id"], "folder_ref": ns.ref, "machine": ns.connector, "prompt": "hello"})
 	// While the turn runs, the server's record holds it and its model call.
 	var turn, exchange string
 	waitFor(t, "the running turn in the server's record", func() bool {
@@ -410,7 +410,7 @@ func TestRunnerPlanTurnNotLoggedIn(t *testing.T) {
 	waitFor(t, "the runner's report says codex is not logged in", func() bool {
 		return runnerLogin(t, ns.server, ns.tok, "far", "codex") == "no"
 	})
-	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": "codex", "folder_ref": ns.ref, "connector": ns.connector, "prompt": "hello"})
+	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": "codex", "folder_ref": ns.ref, "machine": ns.connector, "prompt": "hello"})
 	jj := waitJob(t, ns.server, ns.tok, j.ID)
 	const want = "Codex isn't logged in on far. Run `codex login` there, or give this agent a key."
 	if jj.State != queue.Failed || !strings.Contains(string(jj.Result), want) {
@@ -443,7 +443,7 @@ func TestRunnerPlanTurnIneligible(t *testing.T) {
 	waitFor(t, "the runner's report says agy's account is not eligible", func() bool {
 		return runnerLogin(t, ns.server, ns.tok, "far", "agy") == "ineligible"
 	})
-	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": "agy", "folder_ref": ns.ref, "connector": ns.connector, "prompt": "hello"})
+	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": "agy", "folder_ref": ns.ref, "machine": ns.connector, "prompt": "hello"})
 	jj := waitJob(t, ns.server, ns.tok, j.ID)
 	const want = "Antigravity is logged in on far with an account it says is not eligible. Log in there with another account, or give this agent a key."
 	if jj.State != queue.Failed || !strings.Contains(string(jj.Result), want) {
@@ -476,7 +476,7 @@ func TestRunnerCodexOwnLogin(t *testing.T) {
 	waitFor(t, "the runner's report says codex is logged in", func() bool {
 		return runnerLogin(t, ns.server, ns.tok, "far", "codex") == "yes"
 	})
-	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": "codex", "folder_ref": ns.ref, "connector": ns.connector, "prompt": "hello"})
+	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": "codex", "folder_ref": ns.ref, "machine": ns.connector, "prompt": "hello"})
 	jj := waitJob(t, ns.server, ns.tok, j.ID)
 	if jj.State != queue.Finished {
 		t.Fatalf("job %s %s %s", jj.State, jj.Reason, jj.Result)
@@ -543,7 +543,7 @@ func TestRunnerAgyOwnLogin(t *testing.T) {
 	waitFor(t, "the runner's report of agy", func() bool {
 		return runnerLogin(t, ns.server, ns.tok, "far", "agy") == "unknown"
 	})
-	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": "agy", "folder_ref": ns.ref, "connector": ns.connector, "prompt": "hello"})
+	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": "agy", "folder_ref": ns.ref, "machine": ns.connector, "prompt": "hello"})
 	jj := waitJob(t, ns.server, ns.tok, j.ID)
 	if jj.State != queue.Finished {
 		t.Fatalf("job %s %s %s", jj.State, jj.Reason, jj.Result)
@@ -573,7 +573,7 @@ func TestRunnerAgentAsksAnother(t *testing.T) {
 	ownEnv(t).Setenv("ABTEST_FAKE_ASKED", asked)
 	// A resume id, so the asking session can take its next turn.
 	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`+"\n")
-	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": "claude", "folder_ref": ns.ref, "connector": ns.connector, "prompt": "ask someone"})
+	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": "claude", "folder_ref": ns.ref, "machine": ns.connector, "prompt": "ask someone"})
 	j = waitJob(t, ns.server, ns.tok, j.ID)
 	b, err := os.ReadFile(asked)
 	if err != nil || !strings.HasPrefix(string(b), "202 ") {
@@ -629,7 +629,7 @@ func TestRunnerTurnShownBeforeItsFirstCall(t *testing.T) {
 	loginFake(t)
 	ownEnv(t).Setenv("ABTEST_FAKE_CALL", "")
 	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", ns.release)
-	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": "claude", "folder_ref": ns.ref, "connector": ns.connector, "prompt": "hello"})
+	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": "claude", "folder_ref": ns.ref, "machine": ns.connector, "prompt": "hello"})
 	waitFor(t, "the waiting turn in the server's record", func() bool {
 		jj := waitState(t, ns.server, ns.tok, j.ID)
 		if len(jj.Attempts) == 0 {
@@ -683,7 +683,7 @@ func TestRunnerHomePerSession(t *testing.T) {
 		}
 		return ""
 	}
-	first := map[string]any{"agent": ag["id"], "folder_ref": ns.ref, "connector": ns.connector, "isolate": true}
+	first := map[string]any{"agent": ag["id"], "folder_ref": ns.ref, "machine": ns.connector, "isolate": true}
 	first["prompt"] = "first of A"
 	a, repA := turn(first)
 	homeA := homeOf(repA)

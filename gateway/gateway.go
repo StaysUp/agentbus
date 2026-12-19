@@ -63,6 +63,10 @@ type Gateway struct {
 	guard   Guard      // nil unless SetGuard was called
 	refused refusals   // the refusal text of each refused call (guard.go)
 	plans   planSeen   // the plan usage last stored (plan.go)
+	// prompts, when set, reads a run turn's prompt (SetPrompts): the request
+	// that carries it fixes the turn's line (offLine). Nil: no line is known,
+	// so no call is off it.
+	prompts func(session, turn string) (prompt string, found bool)
 	// decider, when set, is how a held Ask reply learns its decision from
 	// control's record (SetDecider, hold.go); nil refuses Ask calls inline.
 	decider Decider
@@ -226,6 +230,7 @@ func New(upstream *url.URL, a adapter.Adapter, sink event.Sink) *Gateway {
 			// them.
 			r.Out.Header.Del(ExchangeHeader)
 			r.Out.Header.Del(EditedHeader)
+			r.Out.Header.Del(LineHeader)
 			ex, ok := r.In.Context().Value(exchangeKey{}).(*exchange)
 			switch {
 			case ok && ex.call.NoCredential:
@@ -251,6 +256,9 @@ func New(upstream *url.URL, a adapter.Adapter, sink event.Sink) *Gateway {
 				r.Out.Header.Set(ExchangeHeader, ex.id)
 				if len(ex.edited) > 0 {
 					r.Out.Header.Set(EditedHeader, strings.Join(ex.edited, ","))
+				}
+				if ex.offLine {
+					r.Out.Header.Set(LineHeader, LineOff)
 				}
 			}
 			rememberCredentials(r.Out.Header, r.Out.URL.RawQuery)
@@ -309,6 +317,15 @@ type Refusal struct {
 // SetRewriter sets the Rewriter. Call it before serving.
 func (g *Gateway) SetRewriter(r Rewriter) { g.rewrite = r }
 
+// SetPrompts sets where the gateway reads a run turn's prompt, the words its
+// agent was started with (its turn.started's context and text, as own replay
+// reads them): the first request of the turn that offers tools and carries
+// them fixes the turn's line (offLine). found is false when the prompt cannot
+// be read; the turn then has no line, and no call is off it. Call it before
+// serving, on the gateway the agent calls; control's relay takes the
+// runner's word instead (LineHeader).
+func (g *Gateway) SetPrompts(f func(session, turn string) (prompt string, found bool)) { g.prompts = f }
+
 // SetPrefix makes the gateway serve the vendor's paths under prefix, such as
 // /openrouter: /openrouter/v1/messages is read and forwarded as
 // /v1/messages. A path not under it is forwarded unchanged. Call it before
@@ -338,6 +355,10 @@ type exchange struct {
 	// side: the request is a side call (sideCall, or offLine), so every
 	// event of the exchange carries Side, and its reply ends no turn.
 	side bool
+	// offLine: the request offers tools off the turn's line (offLine, or the
+	// runner's word in LineHeader). A runner's gateway says so to control's
+	// relay.
+	offLine bool
 	// rules: the run turn's command lists (allow, ask, forbid) and the unlisted
 	// default, which the guard applies to every shell command in the reply
 	// (guard.go). allowOnce: command lines allowed once for this turn, from an
@@ -582,18 +603,28 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // serve records and forwards a call of session, and of the run turn runTurn
 // when it is set; r's path is the vendor's.
 func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn string) {
-	// Before anything of the call is read, kept or recorded.
-	rememberCredentials(r.Header, r.URL.RawQuery)
 	// A query escaped past what is read cannot be known to hold no token,
 	// nor be learned by redaction: refused before anything is kept (review
-	// r11). This reads only what the agent sent, never what goes on.
+	// r11). This reads only what the agent sent, never what goes on. A
+	// refused call keeps nothing but its method and path (refuseCall), so
+	// nothing it carries is remembered.
 	if _, readable := credentialValues(nil, r.URL.RawQuery); !readable {
 		g.refuseCall(w, r, session, runTurn, relayedOf(r.Context()) != nil, vendorUnreadable)
 		return
 	}
 	rl := relayedOf(r.Context())
+	// What a call carries is remembered (redact.Known) before anything of it
+	// is read, kept or recorded, but only once the call is the turn's: a
+	// call this gateway checks is remembered when the check takes it (its
+	// turn's own login, or its turn's stand-in), never when it is refused.
+	// The set is bounded, so values remembered from refused calls could push
+	// out what a running turn was handed (reported privately 2026-12-17).
+	turnChecked := g.credential.Read != nil && rl == nil
+	if !turnChecked {
+		rememberCredentials(r.Header, r.URL.RawQuery)
+	}
 	own := false
-	if g.credential.Read != nil && rl == nil {
+	if turnChecked {
 		// One rule per call, by the turn its path names: a turn on its tool's
 		// own login sends its calls to the vendor with the agent's own
 		// credential, and this gateway records them (own.go); any other
@@ -612,6 +643,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 			release()
 		} else {
 			own = true
+			rememberCredentials(r.Header, r.URL.RawQuery)
 			r = r.WithContext(context.WithValue(r.Context(), ownKey{}, si))
 			// Held to the end, as a call that reads a credential is
 			// (holdThenRead): the turn's end is not stored while its body is
@@ -627,9 +659,10 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 			}
 		}
 	}
-	if g.credential.Read != nil && rl == nil && !own {
+	if turnChecked && !own {
 		// The call is the token's turn's, or it is answered here and goes
-		// nowhere: no hold, no event, no rewrite, no vendor.
+		// nowhere: no hold, no event, no rewrite, no vendor, and nothing it
+		// carries remembered.
 		if f := g.credential.Turn(r, session, runTurn); f != nil {
 			_ = r.Body.Close()
 			if f.ContentType != "" {
@@ -639,6 +672,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 			_, _ = w.Write(f.Body)
 			return
 		}
+		rememberCredentials(r.Header, r.URL.RawQuery)
 		// Only a call the adapter records gets the credential: any other
 		// is refused, with the credential never read. Either way the turn
 		// is held open first.
@@ -767,7 +801,15 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 		for _, e := range evs {
 			bare = bare || (evErr == nil && sideCall(e))
 		}
-		ex.side = bare || (evErr == nil && runTurn != "" && g.offLine(session, runTurn, evs, plain))
+		// The turn's line is known where its prompt is, on the gateway the
+		// agent calls: control's relay takes that gateway's word (LineHeader)
+		// and keeps no line of its own, so a restart of control forgets none.
+		if rl != nil {
+			ex.offLine = rl.OffLine && !bare
+		} else {
+			ex.offLine = evErr == nil && runTurn != "" && g.offLine(session, runTurn, evs, plain)
+		}
+		ex.side = bare || ex.offLine
 		// A call the guard refused earlier goes back to the model under its
 		// real name, with the refusal as its output (guard.go). The vendor
 		// then gets the body plain, as after a rewrite.
@@ -1319,8 +1361,9 @@ func sideCall(e event.Event) bool {
 // when its run ends (EndTurn), so only a turn whose end never reached the
 // gateway stays on. At the bound the quarter of the lines least recently
 // used, by the last call of their turn, is let go: a running turn calls the
-// model more recently than those whose end the gateway never heard. A turn whose line went has it set again
-// by its next call that offers tools.
+// model more recently than those whose end the gateway never heard. A turn
+// whose line went has it fixed again by its next call that carries its
+// prompt (offLine).
 const maxLines = 4096
 
 // turnLine is a run turn's line (offLine) and when its turn last called.
@@ -1341,17 +1384,29 @@ func (g *Gateway) EndTurn(session, turn string) {
 
 // offLine is the other rule for a side call, the same for every API format:
 // a request of a run turn that offers tools, on another line than the
-// turn's. A turn's line is that of its first request that offers tools
-// (adapter Line: the system prompt, or the conversation's cache key where
-// the format has one, read as own replay names the main thread): the
-// agent's own line, since
-// the harness asks before anything it starts can. Any other program that
-// calls the model through the turn's gateway, such as a `claude -p` the
-// agent's shell runs, or a subagent, sends a system prompt of its own
-// (2026-12-17: turn t_d2db0c737fbc4c92's shell ran claude -p four times, and
-// their "OK" replies showed as the turn's). The line is read from the
-// harness's own bytes, before any rewrite. A probe, a request the adapter
-// could not read, and a call with no turn are never off the line.
+// turn's. A turn's line (adapter Line: the system prompt, or the
+// conversation's cache key where the format has one, read as own replay names
+// the main thread) is fixed by its first request that offers tools and
+// carries the turn's prompt as the person's words (adapter Prompted). That is
+// what marks the agent's own line, whenever it calls: the person's message is
+// what the agent was started with, and every request of its line carries it.
+// Own replay fixes its main thread by the same mark (replay isMain). Until
+// the line is fixed, a request that offers tools without the prompt is off
+// it: another program calling through the turn's gateway, such as a hook that
+// runs before the agent's first request or a `claude -p` its shell runs,
+// sends words of its own (issue #544, 2026-12-18: a hook's call made before
+// the agent's first became the turn's line, and the agent's own calls side
+// calls). Fixing the line by which request came first was that bug.
+//
+// The line is kept in memory, and a line let go (EndTurn, the bound, a
+// restart) is fixed again by the agent's next request, which still carries
+// the prompt; only a line compacted since cannot be, and its requests then
+// read as off the line until the turn ends.
+//
+// The line is read from the harness's own bytes, before any rewrite. A probe,
+// a request the adapter could not read, a call with no turn, and every call
+// of a turn whose prompt cannot be read (no SetPrompts, no turn.started, an
+// empty prompt) are never off the line.
 func (g *Gateway) offLine(session, turn string, evs []event.Event, body []byte) bool {
 	tools := false
 	for _, e := range evs {
@@ -1359,18 +1414,25 @@ func (g *Gateway) offLine(session, turn string, evs []event.Event, body []byte) 
 			tools = !e.Probe && e.Error == "" && len(e.ToolsOffered) > 0
 		}
 	}
-	if !tools {
+	if !tools || g.prompts == nil {
 		return false
 	}
 	line := sha256.Sum256(g.adapter.Line(body))
 	k := turnKey{session, turn}
+	if off, known := g.onLine(k, line); known {
+		return off
+	}
+	prompt, found := g.prompts(session, turn)
+	if !found || strings.TrimSpace(prompt) == "" {
+		return false
+	}
+	if !g.adapter.Prompted(body, prompt) {
+		return true
+	}
 	g.openMu.Lock()
 	defer g.openMu.Unlock()
 	if first, ok := g.lines[k]; ok {
-		// Each call of the turn makes its line new again, so the bound lets
-		// go of the lines least recently used.
-		g.lineSeq++
-		g.lines[k] = turnLine{sum: first.sum, seq: g.lineSeq}
+		// Another request fixed it meanwhile.
 		return first.sum != line
 	}
 	if len(g.lines) >= maxLines {
@@ -1389,6 +1451,21 @@ func (g *Gateway) offLine(session, turn string, evs []event.Event, body []byte) 
 	g.lineSeq++
 	g.lines[k] = turnLine{sum: line, seq: g.lineSeq}
 	return false
+}
+
+// onLine compares line with turn k's line, when it is known: off says it is
+// another. Each call of the turn makes its line new again, so the bound lets
+// go of the lines least recently used.
+func (g *Gateway) onLine(k turnKey, line [sha256.Size]byte) (off, known bool) {
+	g.openMu.Lock()
+	defer g.openMu.Unlock()
+	first, ok := g.lines[k]
+	if !ok {
+		return false, false
+	}
+	g.lineSeq++
+	g.lines[k] = turnLine{sum: first.sum, seq: g.lineSeq}
+	return first.sum != line, true
 }
 
 // admit says whether a schema.unexpected shape is new to the exchange and

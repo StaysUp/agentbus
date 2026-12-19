@@ -210,7 +210,7 @@ func TestPlanTurnNotLoggedIn(t *testing.T) {
 			srv, q := newServerQ(t)
 			e := enroll(t, srv, 1)
 			body, _ := json.Marshal(RunnerBeat{Protocol: ProtocolVersion, Capacity: 1, Probed: true, Generation: 1,
-				Capabilities: &queue.Capabilities{OS: "linux", Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Connector: testConnector,
+				Capabilities: &queue.Capabilities{OS: "linux", Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Machine: testConnector,
 					CLIs: []harness.Report{{Name: c.harness, Installed: true, Login: c.login}}}})
 			if code, b := raw(t, srv.URL, e.Token, "/api/v0/runner/heartbeat", string(body)); code != 200 {
 				t.Fatalf("report: %d %s", code, b)

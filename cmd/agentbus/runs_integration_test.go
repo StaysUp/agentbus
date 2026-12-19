@@ -19,7 +19,6 @@ import (
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
-	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -79,16 +78,14 @@ func runServiceVendors(t *testing.T, home string, getenv func(string) string, gr
 	return svc
 }
 
-// oldToolDefaults sets, in home's permissions, the two keys whose defaults
-// 0.5.2 changed to what they were before (subagents on, tools off), for a
+// oldToolDefaults sets, in home's permissions, the rules the two switches
+// whose defaults 0.5.2 changed were before (subagents on, tools off), for a
 // test that pins a child's arguments for something else: the launch golden
 // pins the defaults themselves. They are rules, so they reach a Sandbox
 // turn only: a Direct or Copy turn runs under no rules.
 func oldToolDefaults(t *testing.T, home string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(home, settings.PolicyFile), []byte("subagents = true\n\n[agent_api]\ntools = false\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	seedPolicy(t, home, "allow = [\"tool:edit\", \"tool:subagent\"]\nforbid = [\"tool:*\"]\n")
 }
 
 type runEvent struct {
@@ -481,7 +478,7 @@ func TestRunRefusals(t *testing.T) {
 	// /api/v0/workspaces, before any turn, and store nothing.
 	const (
 		badFolder    = "folder must be an absolute path or start with ~/, at most 4096 bytes"
-		badWorkspace = "the body must be one JSON object with folder (an absolute path or ~/...) or folder_ref, and optionally machine, sandbox and idempotency_key"
+		badWorkspace = "the body must be one JSON object with folder (an absolute path or ~/...) or folder_ref, and optionally machine, mode and idempotency_key"
 	)
 	for _, tc := range []struct{ name, body, want string }{
 		{"relative folder", `{"folder":"x/y"}`, badFolder},

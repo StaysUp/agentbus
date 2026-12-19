@@ -33,15 +33,16 @@ import (
 	"github.com/staysup/agentbus/testchild"
 )
 
-// pinStandIn is claude for these tests. A turn appends its prompt to a.txt,
-// adds new.txt when it is missing and removes it when it is there, and
-// prints the result line claude prints.
+// pinStandIn is claude for these tests. A turn appends its prompt, which
+// claude reads on stdin (harness.StdinPrompter), to a.txt, adds new.txt when
+// it is missing and removes it when it is there, and prints the result line
+// claude prints.
 const pinStandIn = `#!/bin/sh
 case "$1" in
 --version) echo "0.0.0 (agentbus test stand-in)"; exit 0 ;;
 auth) exit 0 ;;
 esac
-for a; do last=$a; done
+last=$(cat)
 if [ "$last" = restore ]; then
 	printf 'one\n' > a.txt
 else
@@ -202,15 +203,15 @@ type started struct {
 }
 
 // newWorkspaceSession creates a workspace from body's folder/folder_ref/machine
-// and sandbox mode (isolate), and a session in it, returning the session id:
+// and mode (isolate: copy or direct), and a session in it, returning the session id:
 // the first two of the three calls a turn now needs.
 func (c *client) newWorkspaceSession(body map[string]any) string {
 	c.t.Helper()
-	wsBody := map[string]any{"sandbox": true}
+	wsBody := map[string]any{"mode": "copy"}
 	if v, ok := body["isolate"].(bool); ok {
-		wsBody["sandbox"] = v
+		wsBody["mode"] = modeWord(v)
 	}
-	for from, to := range map[string]string{"folder": "folder", "folder_ref": "folder_ref", "machine": "machine", "connector": "machine"} {
+	for from, to := range map[string]string{"folder": "folder", "folder_ref": "folder_ref", "machine": "machine"} {
 		if v, ok := body[from]; ok {
 			wsBody[to] = v
 		}
@@ -566,12 +567,12 @@ func TestSessionRunsOnItsFolderMachine(t *testing.T) {
 			t.Fatalf("runners: %+v, want one row per machine, a on %s", rl.Runners, machineA)
 		}
 	}
-	filesFlow(t, c, folder, map[string]any{"folder_ref": ref, "connector": machineA, "isolate": true})
+	filesFlow(t, c, folder, map[string]any{"folder_ref": ref, "machine": machineA, "isolate": true})
 	// The same folder again, now as filesFlow left it.
 	if err := os.WriteFile(filepath.Join(folder, "a.txt"), []byte("one\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	restoreFlow(t, c, folder, map[string]any{"folder_ref": ref, "connector": machineA, "isolate": true})
+	restoreFlow(t, c, folder, map[string]any{"folder_ref": ref, "machine": machineA, "isolate": true})
 	// The copies were made on A, from the folder; B made none and holds no
 	// session's home.
 	if n := countFiles(t, newCopies(homeA)); n == 0 {

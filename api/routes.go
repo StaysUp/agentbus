@@ -34,8 +34,12 @@ type route struct {
 	// the heading on /docs and its entry in the side menu.
 	summary string
 	// doc is the description. Its first sentence says what the route does.
-	doc     string
-	query   []param
+	doc   string
+	query []param
+	// headers are the request headers the route reads, such as If-Match on
+	// a secret's write (secrets.go). A versioned route's If-Match is added
+	// by spec.go instead.
+	headers []param
 	body    any      // a zero value of the request body's type; nil for none
 	bodyOpt bool     // the body is optional (an empty request is valid)
 	rawBody []string // binary request body media types, when body is nil
@@ -443,7 +447,7 @@ var routes = slices.Concat([]route{
 	{method: "POST", path: "/api/v0/workspaces", op: "createWorkspace", action: run.ActWorkspaceCreate,
 		tag:     "Workspaces",
 		summary: "Create a workspace",
-		doc: "Create a workspace: where turns run. Send folder (an absolute path, or ~/... on the folder's machine) or folder_ref, optionally machine, and mode (copy by default: turns run in a copy of the folder behind a wall, with no permission rules; sandbox: the same, under the permission rules; direct: in the folder as it is). The older sandbox (true or false) is still read. The reply names the workspace; create a session in it (POST /api/v0/sessions), then run the session's turns.\n\n" +
+		doc: "Create a workspace: where turns run. Send folder (an absolute path, or ~/... on the folder's machine) or folder_ref, optionally machine, and mode (copy by default: turns run in a copy of the folder behind a wall, with no permission rules; sandbox: the same, under the permission rules; direct: in the folder as it is). A body that sends sandbox, the switch from before mode, is refused with 400 like any unknown field. The reply names the workspace; create a session in it (POST /api/v0/sessions), then run the session's turns.\n\n" +
 			"A typed folder (folder, or folder in folders) is checked on its machine first: the request answers 202 at once with the check, a folder.check machine action (GET /api/v0/machine-actions/{id} reads it, and its result names the workspace from the start), and the workspace it names is made once its machine's runner has registered every typed folder, keeping only their references. The machine is the one named, or else the only machine online; 503 when that machine, or every machine, is offline, and 400 with no machine named while several are online, naming each (name and id) so the caller can pass machine. agentbus up and server answer alike: up's own runner is one machine among them. A folder_ref with no machine is on the one machine whose report lists it. " +
 			"With idempotency_key a retry returns the same workspace (201) once made, the same check (202) while it runs, or its refusal (400), and makes nothing new.\n\n" +
 			"Send folders_of instead of a folder to make a new workspace of another workspace's folders (your own turn's by default): the person's folders, never that workspace's copy. With agent, the workspace takes that saved agent's mode, narrowed to your turn's when it is wider; start_agent sends both.\n\n" +
@@ -700,8 +704,7 @@ var routes = slices.Concat([]route{
 			"Direct workspaces are refused (409), since their turns already work directly in the person's folder. " +
 			"Control holds the uploaded bytes and the returned path in memory only (capped at 64 MiB in flight; chunked uploads without a Content-Length reserve 10 MiB until read), never on disk, and serves no download route. " +
 			"The folder sits beside the copy, read-only inside the turn's wall, so uploaded images never enter a diff or an apply and are removed when the workspace closes or is put away. " +
-			"A workspace whose copy was closed or put away still accepts uploads for a follow-up turn (which rebuilds the copy); if no later turn runs, those files remain until a later close. " +
-			"As with workspace caches and temp folders, the wall carves the runner's .files directory at turn start, so a new workspace's .files entry created while another turn is already running is not read-hidden from that running turn (writes remain blocked by the allow-list).",
+			"A workspace whose copy was closed or put away still accepts uploads for a follow-up turn (which rebuilds the copy); if no later turn runs, those files remain until a later close.",
 		query:   []param{{name: "name", doc: "Optional file name (such as screenshot.png). Sanitized and prefixed with a short unique id; its extension matches the detected image type."}},
 		rawBody: []string{"image/png", "image/jpeg", "image/gif", "image/webp", "application/octet-stream"},
 		replies: []reply{
@@ -930,7 +933,7 @@ var routes = slices.Concat([]route{
 			"~/.aws/config, ~/.gitconfig and ~/.ssh/config. A path the home does not hold is left out. " +
 			"A vendor sign-in file (claude's .credentials.json, codex's auth.json, agy's token) is never listed or counted, and home_files refuses one. " +
 			"Nothing is stored. The reply waits up to 15 seconds for the folder's machine. No body is read.",
-		query: []param{{name: "machine", doc: "The folder's machine (con_ and 16 hex digits), from GET /api/v0/folders: needed only when two machines hold a folder of that reference. The old name connector is read for one release."}},
+		query: []param{{name: "machine", doc: "The folder's machine (con_ and 16 hex digits), from GET /api/v0/folders: needed only when two machines hold a folder of that reference."}},
 		replies: []reply{ok(200, HomeFileList{}, "The config files that machine's home holds."), badRequest,
 			fail(404, "No runner holds that folder."), fail(409, "The machine's runner could not list its home: error says why."), tooMany,
 			fail(503, "The folder's machine is offline."), fail(504, "The folder's machine did not answer within 15 seconds."), storeFailed},
@@ -941,7 +944,7 @@ var routes = slices.Concat([]route{
 		tag:     "Approvals",
 		summary: "List commands to approve",
 		doc: "The commands a person must answer: each one's id, its session and turn, the agent's shell tool, the commands, every entry an always would add to allow (rules: the ask entries they matched, or ones suggested from commands on no list), and when they were recorded. " +
-			"The gateway holds a call whose command matches ask, or is on none of the lists under the ask default, and records it here; the turn ends, nothing is held. GET it here, then POST your answer. " +
+			"The gateway holds a call whose command matches ask, or is on none of the lists under the ask default, and records it here; it holds the call up to 60 seconds for an answer, and with none the call is refused and the turn ends. GET it here, then POST your answer. " +
 			"Once answered a command leaves this list; its approval.decided event says how it ended. No token or header value is in the answer. No body is read.",
 		query:   []param{{name: "state", doc: `Only "pending" is kept here; decided commands are in the events. Absent or "pending" lists them.`}},
 		replies: []reply{ok(200, HeldCalls{}, "The commands to approve, oldest first."), badRequest, storeFailed},
@@ -1025,7 +1028,7 @@ var routes = slices.Concat([]route{
 			"Takes an API key, or a Direct agent's turn. agentbus open does not call this: it asks the service through its socket in the data folder, which only the person's OS user can open, with a proof read from the data folder that no Copy or Sandbox turn can read, and which needs no key, so the person gets back in with every key revoked. A Copy or Sandbox turn's token gets 403, since the code trades for an API key; a Direct turn may make one, as it may make a key. Each code made is recorded as a signin.code_made event, never the code. No body is read.",
 		replies: []reply{ok(200, SignInCode{}, "The new code."), badRequest},
 		serve:   plain((*API).newSignInCode)},
-}, commandRoutes, updateRoutes, runnerRoutes, settingsRoutes, subscriptionRoutes, keyRoutes(), apiKeyRoutes, []route{modelsRoute})
+}, commandRoutes, updateRoutes, runnerRoutes, settingsRoutes, subscriptionRoutes, keyRoutes(), secretRoutes, apiKeyRoutes, []route{modelsRoute})
 
 // match reports whether p is rt's path, the id in it, and the values of its
 // other parameters, by name.
@@ -1041,6 +1044,15 @@ func (rt *route) match(p string) (id string, vals map[string]string, ok bool) {
 				return "", nil, false
 			}
 			id = got[i]
+		case w == "{kind}" || w == "{name}":
+			// The two parts of a secret's name (secrets.go).
+			if !secretPart.MatchString(got[i]) {
+				return "", nil, false
+			}
+			if vals == nil {
+				vals = map[string]string{}
+			}
+			vals[strings.Trim(w, "{}")] = got[i]
 		case w == "{call}" || w == "{n}" || w == "{message}":
 			if (w != "{n}" && !sessionID.MatchString(got[i])) || (w == "{n}" && !pieceNumber.MatchString(got[i])) {
 				return "", nil, false

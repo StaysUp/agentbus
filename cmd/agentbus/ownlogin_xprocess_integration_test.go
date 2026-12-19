@@ -261,7 +261,7 @@ func TestXProcOwnLoginWalledTurn(t *testing.T) {
 		t.Helper()
 		before := len(wallLines(t, log))
 		os.Remove(report)
-		j := queueTurn(t, server, tok, map[string]any{"folder_ref": folders.Ref(folder), "connector": machine, "isolate": true, "agent": agent, "prompt": "hi"})
+		j := queueTurn(t, server, tok, map[string]any{"folder_ref": folders.Ref(folder), "machine": machine, "isolate": true, "agent": agent, "prompt": "hi"})
 		if j = waitJob(t, server, tok, j.ID); j.State != queue.Finished {
 			t.Fatalf("%s's walled turn: %s %s", agent, j.State, j.Result)
 		}

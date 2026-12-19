@@ -90,14 +90,12 @@ const SettleWait = 5 * time.Second
 func (s *Server) Settle(session, turn string) bool { return s.settle(session, turn) }
 
 // settle waits until every call of (session, turn) the relay carried is
-// recorded, at most SettleWait; false when it could not confirm that. The
-// run has ended, so each gateway lets the turn's line go (EndTurn).
+// recorded, at most SettleWait; false when it could not confirm that.
 func (s *Server) settle(session, turn string) bool {
 	ok := true
 	for _, up := range s.cfg.Relay {
 		for _, g := range up.Gateways {
 			ok = g.Settle(session, turn, SettleWait) && ok
-			g.EndTurn(session, turn)
 		}
 	}
 	return ok
@@ -156,7 +154,7 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request) {
 	}
 	session := assignedSession(j)
 	rl := gateway.Relayed{Session: session, Turn: j.Turn, Path: "/" + rest,
-		Edited: gateway.EditedOf(r.Header.Get(gateway.EditedHeader))}
+		Edited: gateway.EditedOf(r.Header.Get(gateway.EditedHeader)), OffLine: gateway.OffLineOf(r.Header.Get(gateway.LineHeader))}
 	g := gatewayFor(up.Gateways, r.Method, rl.Path)
 	// Read once the call holds its turn open: the record and a renewal can
 	// take a while. A call that goes with no credential reads none.

@@ -194,7 +194,7 @@ func TestQueuedApplyOfARevokedKeyNeverRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	r := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	a := runJob(t, q, r, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	apply, _, err := q.ApplyAs(DefaultTeam, a.Turn, &By{Kind: "person", KeyID: k.ID, KeyName: k.Name})
@@ -224,7 +224,7 @@ func TestQueuedApplyOfARevokedKeyNeverRuns(t *testing.T) {
 // answers. A queued turn has no outcome to write.
 func TestStoppedQueuedWorkspaceJobOutcomeDue(t *testing.T) {
 	q, _ := open(t)
-	r := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	r := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	a := runJob(t, q, r, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	apply, _, err := q.ApplyAs(DefaultTeam, a.Turn, nil)
@@ -534,7 +534,7 @@ func TestQueueWritesRefuseRevokedChain(t *testing.T) {
 	const ref = "fld_0123456789abcdef"
 	r, err := q.RegisterRunner(DefaultTeam, "box-main", nil, "h-main", &Capabilities{
 		Wall:      &WallReport{Engine: "srt", Levels: []string{WallCopy, WallSandbox}},
-		Connector: machine,
+		Machine:   machine,
 		Inventory: &Inventory{Turns: Class{Total: 4}, FolderJobs: Class{Total: 4}, CPUs: 4},
 		Folders:   []FolderInfo{{Ref: ref, Name: "repo"}},
 	})

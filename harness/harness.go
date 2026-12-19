@@ -23,9 +23,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -167,6 +169,20 @@ type Info struct {
 	// reached the way it is with the real HOME.
 	WallHome  bool
 	HomeLinks []string
+	// LocalLoginEnv and LocalLoginLinks are the local login: how a turn in
+	// its agent's own home (run.Request.AgentHome), on the tool's own login,
+	// reaches the person's login at its default place on this machine. A
+	// laptop convenience, not a general way to hand a login over: it covers
+	// the default places only, and a login the person keeps elsewhere (a
+	// CODEX_HOME of their own) is theirs and is not reached. LocalLoginEnv
+	// are variables, each NAME=value, that point the tool's login store
+	// back at the default one (claude's Keychain item); LocalLoginLinks are
+	// files of the person's home, relative to it, linked into the agent's
+	// home at the same place (codex's auth.json). Never a copy. The agent's
+	// home itself is the harness's switch: ConfigEnv at <agent
+	// home>/<ConfigDir>, or HOME there for a harness with no ConfigEnv.
+	LocalLoginEnv   []string
+	LocalLoginLinks []string
 	// ToolServer says the harness takes the tool server for one run
 	// (Turn.Tools), its key read from ToolsKeyEnv as every agent's CLI reads
 	// it. False: its turns cannot reach AgentBus, since an agent reaches it
@@ -570,7 +586,8 @@ type Turn struct {
 	// access reads it (agy's provider).
 	Access string
 	// Prompt is always last, after "--" or joined to its flag with "=", so
-	// it is never read as a flag.
+	// it is never read as a flag; or, for a harness that reads it on stdin
+	// (StdinPrompter), on no command line at all.
 	Prompt string
 }
 
@@ -734,6 +751,19 @@ func StdinPrompt(h Harness, t Turn) (string, bool) {
 	return "", false
 }
 
+// ArgFiler is a harness whose command line would carry values no other
+// process may read: on macOS any process of the same user reads another's
+// arguments, and every user does with ps. ArgFiles returns args with each such
+// value replaced by the path of a file in dir, and the files to write there
+// (names relative to dir). The run makes dir for the turn alone, where every
+// other turn's wall hides it, writes each file 0600, and removes dir when the
+// turn ends. args is the whole command line after the program, the wire's
+// arguments first. A harness that is one also takes its prompt on stdin
+// (StdinPrompter), so no prompt is on its command line either.
+type ArgFiler interface {
+	ArgFiles(args []string, dir string) (out []string, files map[string][]byte)
+}
+
 // ToolsKeyEnv is the variable that holds a turn's key in every agent's CLI
 // environment, whatever the CLI: one rule for every agent (his call,
 // 2026-12-05). Each harness's client reads it there for the tool server;
@@ -755,18 +785,55 @@ type ToolsFiler interface {
 }
 
 // ServerLister is a harness that reads the person's own MCP servers from the
-// home its child runs in, env being the child's environment.
+// home its child runs in, env being the child's environment. anchor, when
+// not empty, is the agent's own home the turn runs in (readConfig).
 type ServerLister interface {
-	OwnServers(env []string) []string
+	OwnServers(env []string, anchor string) []string
 }
 
 // OwnServers is the names of the MCP servers h finds in the home of env
 // (ServerLister), sorted, or none.
-func OwnServers(h Harness, env []string) []string {
+func OwnServers(h Harness, env []string, anchor string) []string {
 	if l, ok := h.(ServerLister); ok {
-		return l.OwnServers(env)
+		return l.OwnServers(env, anchor)
 	}
 	return nil
+}
+
+// maxConfigRead is the most of a config file read from an agent's home.
+const maxConfigRead = 4 << 20
+
+// readConfig reads path, a harness's config file. Below anchor, an agent's
+// own home, which a walled turn writes, it is looked up in a root opened on
+// anchor, so a link there never leads out of the home (to another agent's),
+// and read only when it is a regular file, which opens at once (a named pipe
+// is refused, never waited on), up to maxConfigRead bytes (review
+// t_8d5610b311967422 P1). The home's own top is in the runner's folder,
+// which no turn writes. Elsewhere (the person's own home) it is read as
+// before.
+func readConfig(path, anchor string) ([]byte, error) {
+	if anchor == "" {
+		return os.ReadFile(path)
+	}
+	rel, err := filepath.Rel(anchor, path)
+	if err != nil || !filepath.IsLocal(rel) {
+		return nil, errNotRegular
+	}
+	r, err := os.OpenRoot(anchor)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	f, err := OpenFile(r, rel)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxConfigRead+1))
+	if err != nil || len(b) > maxConfigRead {
+		return nil, errNotRegular
+	}
+	return b, nil
 }
 
 // serverNameShape is a server name that goes into a rule or a dotted config
@@ -950,6 +1017,53 @@ func State(env []string) []StatePath {
 		}
 	}
 	return out
+}
+
+// StateOutside is State(env) without info's own State folders that its
+// ConfigEnv moves: a turn of that harness in its agent's own home keeps its
+// config and state there, and writes none of the person's config folder for
+// it (DESIGN_packages 16.5). The other harnesses' State stays, for a tool the
+// turn starts that reads the person's folder.
+func StateOutside(env []string, info Info) []StatePath {
+	all := State(env)
+	if info.ConfigEnv == "" {
+		return all
+	}
+	own := State(nil)[:0:0]
+	home := envValue(env, "HOME")
+	for _, d := range info.State {
+		if d.Session || d.Env != info.ConfigEnv {
+			continue
+		}
+		root, below := "", ""
+		if v := envValue(env, d.Env); filepath.IsAbs(v) {
+			root = v
+		} else if home != "" {
+			root, below = home, d.Default
+		}
+		for _, rel := range d.Paths {
+			own = append(own, StatePath{Root: root, Rel: filepath.Join(below, rel)})
+		}
+	}
+	return slices.DeleteFunc(all, func(p StatePath) bool { return slices.Contains(own, p) })
+}
+
+// InConfig says rel, a path below a home, is in some harness's config
+// folder (Info.ConfigDir), or is that folder. home_files never fill an
+// agent's own home's config (DESIGN_packages 16.3).
+//
+// It ignores case: on a disk that does (macOS's default), ~/.CONFIG is
+// ~/.config (found in review 2026-12-17). On one that does not, it leaves
+// out a few more files than it must, never fewer.
+func InConfig(rel string) bool {
+	rel = strings.ToLower(filepath.Clean(rel))
+	for _, h := range registry {
+		d := strings.ToLower(h.Info().ConfigDir)
+		if d != "" && (rel == d || strings.HasPrefix(rel, d+"/")) {
+			return true
+		}
+	}
+	return false
 }
 
 // Names is the name of each harness of All.

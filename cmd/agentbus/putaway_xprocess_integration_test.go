@@ -23,11 +23,8 @@ func TestXProcSettledCopyIsPutAway(t *testing.T) {
 		t.Fatal(err)
 	}
 	x := &xproc{t: t, bin: agentbusBinary(t), serverHome: t.TempDir()}
-	// The quiet time is the person's setting, imported from the settings file
-	// at control's first start.
-	if err := os.WriteFile(filepath.Join(x.serverHome, "permissions.toml"), []byte("[workspaces]\nput_away_after_minutes = 1\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	// The quiet time is the person's setting, stored before control starts.
+	seedPolicy(t, x.serverHome, "[workspaces]\nput_away_after_minutes = 1\n")
 	loginFake(t)
 	env := append(ownEnv(t).Environ(), "AGENTBUS_HOME="+x.serverHome)
 	addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0", "-replay=false"}, env, reListening)

@@ -208,7 +208,7 @@ func (q *Queue) ApproveLoginBy(team, id, code, by string) (Runner, error) {
 		// The person approved this sign-in as its machine (the pending list
 		// names it): a machine that had a sign-in moves to this one.
 		if l.Caps != nil {
-			if err := adoptMachineTx(tx, team, rn.ID, l.Caps.MachineID(), nanos(now)); err != nil {
+			if err := adoptMachineTx(tx, team, rn.ID, l.Caps.Machine, nanos(now)); err != nil {
 				return err
 			}
 		}

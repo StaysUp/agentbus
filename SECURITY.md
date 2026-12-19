@@ -107,6 +107,34 @@ out of the `token` file:
    writes the file again.
 
 
+## Secrets on control
+
+Control keeps secrets you set with `PUT /api/v0/secrets/{kind}/{name}`, such
+as `model/anthropic`. **They are plain text files, not encrypted.** Each is one
+file in the `secrets` folder of control's data folder. The file is readable by
+your OS user only (0600), and the folder is closed to everyone else (0700).
+Anyone who can read your files as you, or read a backup of them, can read the
+secrets. Copy and Sandbox turns cannot read the data folder. A Direct turn runs
+as you and can.
+
+A secret can be set and removed, never read back. No route, reply, event or
+log line holds its value. `GET /api/v0/secrets` lists names, versions, when
+and by whom. Each set and remove is recorded as `secret.set` or
+`secret.removed`, with the name and who, before the call answers.
+Encryption at rest may come later, as another store behind the same API.
+
+A remove that did not finish keeps the old file as
+`.removing-<kind>.<name>.<tag>` in the secrets folder. That happens when a
+remove stops before it is recorded, when it stops after its record but before
+its cleanup, or when its cleanup fails. Each start logs the secret's name,
+never its value. `GET /api/v0/secrets` shows what is set. To clear the file on
+purpose, delete it. To put the secret back, rename the file to
+`<kind>.<name>.json`.
+
+The model keys set with `PUT /api/v0/subscriptions/{name}/key` are kept the
+same way, in the `subscriptions` folder.
+
+
 ## Out of scope, and welcome as public issues and PRs
 
 - **Getting a command past Forbid or Ask** by wrapping it or writing it another way. The rules

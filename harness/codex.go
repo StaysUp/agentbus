@@ -70,6 +70,18 @@ func (codex) Info() Info {
 		// codex keeps its config.toml, sign-in, sessions and memories
 		// under CODEX_HOME, which must exist.
 		ConfigEnv: "CODEX_HOME", ConfigDir: ".codex",
+		// The local login (Info.LocalLoginLinks): its login is
+		// $CODEX_HOME/auth.json, and a turn in its agent's own home reaches
+		// the person's at the default place, ~/.codex/auth.json, through a
+		// link. A CODEX_HOME of the person's own is theirs and is not
+		// reached (his rule, 2026-12-17, DESIGN_packages 16.11a). a fresh CODEX_HOME with
+		// auth.json linked ran a whole turn on the person's login, and the
+		// person's file kept its size, time and inode (codex-cli 0.164.0,
+		// 2026-12-17). codex renews it in place, through the link: its file
+		// store opens the path truncate|write|create, mode 0600, with no
+		// temp file and no rename (codex-rs/login/src/auth/storage.rs at
+		// rust-v0.164.0). Re-check on each pinned codex.
+		LocalLoginLinks: []string{".codex/auth.json"},
 		// What codex writes in the real home on a turn, measured with every
 		// other home write refused (2026-12-07, codex-cli 0.164.0, srt
 		// 0.0.83, macOS 13): without its databases it does not start. Each
@@ -255,7 +267,7 @@ const codexWalledNoEdit = "codex cannot keep edits forbidden inside AgentBus's w
 // $HOME/.codex/config.toml. Names only: a server's settings are never kept.
 // A project's .codex/config.toml is not read here. A missing file, or one
 // that does not parse, names none: codex then cannot start on it either.
-func (codex) OwnServers(env []string) []string {
+func (codex) OwnServers(env []string, anchor string) []string {
 	dir := envValue(env, "CODEX_HOME")
 	if dir == "" {
 		if h := envValue(env, "HOME"); h != "" {
@@ -265,7 +277,7 @@ func (codex) OwnServers(env []string) []string {
 	if dir == "" || !filepath.IsAbs(dir) {
 		return nil
 	}
-	b, err := os.ReadFile(filepath.Join(dir, "config.toml"))
+	b, err := readConfig(filepath.Join(dir, "config.toml"), anchor)
 	if err != nil {
 		return nil
 	}
@@ -400,8 +412,17 @@ func (codex) Args(t Turn) []string {
 		// After "--" too, so an id can never be read as a flag.
 		a = append(a, t.ResumeID)
 	}
-	return append(a, t.Prompt)
+	// "-": the prompt is on stdin (StdinPrompt), never on the command line,
+	// which on macOS any process of the same user reads, and every user with
+	// ps. codex exec reads it there for "-" (codex-cli 0.164.0, 2026-12-18,
+	// checked live: a prompt piped in was answered), and so does exec resume
+	// (its --help, the same version and day; not yet seen live).
+	return append(a, "-")
 }
+
+// StdinPrompt: the prompt, which codex exec reads on stdin for the "-" that
+// Args ends with.
+func (codex) StdinPrompt(t Turn) string { return t.Prompt }
 
 // OwnInstructions says the person set codex's developer_instructions
 // themselves, in $CODEX_HOME/config.toml (~/.codex by default, read from env,

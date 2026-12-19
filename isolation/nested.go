@@ -1,9 +1,16 @@
 package isolation
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -11,6 +18,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/staysup/agentbus/workspace"
 )
@@ -45,6 +54,14 @@ import (
 //
 // leave is what the walk leaves out, with all it holds: the copy's opaque
 // folders as they are found under workTree (Space.leaveIn).
+//
+// workTree is read only through an os.Root opened on it, and git never opens
+// a file of it: each file to record is read here (workspace.OpenIn, a link by
+// its target, never followed), its bytes go to git's fast-import, and the
+// index is set from the ids (update-index --index-info), with an empty
+// folder of the runner's own as git's work tree. Which files changed since
+// the last stage is told by the stat record kept beside the index
+// (stageStat), not by git's look at the folder.
 func (s *Space) stageTree(ctx context.Context, workTree, indexFile string, rules treeRules, held map[string]bool, leave workspace.Leave) error {
 	// Every change goes into a copy of the index, put in place only once all
 	// are made: a stop or a failure part way leaves the index as it was, never
@@ -53,26 +70,38 @@ func (s *Space) stageTree(ctx context.Context, workTree, indexFile string, rules
 	if real == "" {
 		real = filepath.Join(s.gitShadowDir(), "index")
 	}
-	// When the index was last written (copyIndex keeps it): git's stat cache
-	// is trusted only for a file changed in no way since well before then.
-	var written int64
-	if fi, err := os.Stat(real); err == nil {
-		written = fi.ModTime().UnixNano()
+	rt, err := os.OpenRoot(workTree)
+	if err != nil {
+		return errNotRead
 	}
+	defer rt.Close()
+	if err := os.MkdirAll(s.state(), 0o700); err != nil {
+		return err
+	}
+	none, err := os.MkdirTemp(s.state(), ".stage-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(none)
 	work := real + ".agentbus-stage"
 	if err := copyIndex(real, work); err != nil {
 		return err
 	}
 	defer os.Remove(work)
 	indexFile = work
-	out, _, _, err := s.runGitFull(ctx, workTree, indexFile, "ls-files", "-z")
+	out, _, _, err := s.runGitFull(ctx, none, indexFile, "ls-files", "-s", "-z")
 	if err != nil {
 		return gitErr(ctx)
 	}
-	tracked := map[string]bool{}
-	for _, p := range strings.Split(string(out), "\x00") {
-		if p != "" {
-			tracked[p] = true
+	tracked := map[string]string{} // path: "<mode> <id>"
+	for _, l := range strings.Split(string(out), "\x00") {
+		meta, p, ok := strings.Cut(l, "\t")
+		if !ok || p == "" {
+			continue
+		}
+		f := strings.Fields(meta)
+		if len(f) == 3 {
+			tracked[p] = f[0] + " " + f[1]
 		}
 	}
 	// What the record holds is what the latest checkpoint holds (held) and
@@ -88,77 +117,310 @@ func (s *Space) stageTree(ctx context.Context, workTree, indexFile string, rules
 	for p := range tracked {
 		want[p] = true
 	}
-	keep, err := spelled(workTree, want)
+	keep, err := spelled(rt, want)
 	if err != nil {
 		return err
 	}
-	listed, _, _, err := walkTree(ctx, workTree, rules, keep, leave)
+	taken := time.Now().UnixNano()
+	listed, _, _, err := walkTree(ctx, rt, rules, keep, leave)
 	if err != nil {
 		return err
 	}
-	var add, remove []string
-	for p := range listed {
-		if !tracked[p] {
-			add = append(add, p)
-		}
-	}
+	afterWalk()
 	// What the index holds that the folder does not list by that name: gone,
-	// or now spelt another way (added above under the listing's name).
+	// or now spelt another way (added under the listing's name).
+	var remove []string
 	for p := range tracked {
 		if !listed[p] {
 			remove = append(remove, p)
 		}
 	}
-	// What changed of what is held, by git's own stat cache: only those hash.
-	out, _, _, err = s.runGitFull(ctx, workTree, indexFile, "diff-files", "--name-only", "-z")
-	if err != nil {
-		return gitErr(ctx)
-	}
-	changed := map[string]bool{}
-	for _, p := range strings.Split(string(out), "\x00") {
-		if p != "" && tracked[p] && listed[p] {
-			changed[p] = true
+	// What is held unchanged since it was staged keeps its entry: the file
+	// is the one the stat record saw, by the rule every checkpoint keeps a
+	// hash by (workspace.Keeps). Any other file is read again.
+	was := readStageStat(real)
+	next := stageStat{Taken: taken, Files: map[string]stageFile{}}
+	var add []string
+	for p := range listed {
+		fi, err := rt.Lstat(p)
+		if err != nil && goneSince(rt, p, err) {
+			continue // gone since the walk: not recorded, and not held
 		}
-	}
-	// git's cache compares a change time to the second, so a file edited
-	// with its time put back in the second the index was written reads as
-	// unchanged. One rule decides instead, the one every checkpoint keeps a
-	// hash by (workspace.Keeps): a file whose change or modification time
-	// is not well before the index was written is taken out and hashed
-	// again.
-	for p := range tracked {
-		if !listed[p] || changed[p] {
-			continue
-		}
-		fi, err := os.Lstat(filepath.Join(workTree, filepath.FromSlash(p)))
 		if err != nil {
 			return errNotRead
 		}
-		self := workspace.File{Size: fi.Size(), Mode: fi.Mode(), ModTime: fi.ModTime().UnixNano()}
-		if written == 0 || !workspace.Keeps(self, fi, written) {
-			remove = append(remove, p)
-			changed[p] = true
+		if old, ok := was.Files[p]; ok && tracked[p] == old.Entry &&
+			workspace.Keeps(workspace.File{Size: old.Size, Mode: old.Mode, ModTime: old.ModTime}, fi, was.Taken) {
+			next.Files[p] = old
+			continue
 		}
-	}
-	for p := range changed {
 		add = append(add, p)
 	}
 	sort.Strings(add)
 	sort.Strings(remove)
+	staged, err := s.stageFiles(ctx, rt, none, add)
+	if err != nil {
+		return err
+	}
+	var info strings.Builder
+	for _, p := range add {
+		f, ok := staged[p]
+		if !ok {
+			// Gone, or no longer the file the walk found, since: the index
+			// keeps what it held, and the next stage reads it again.
+			continue
+		}
+		next.Files[p] = f
+		mode, id, _ := strings.Cut(f.Entry, " ")
+		info.WriteString(mode + " " + id + "\t" + p + "\x00")
+	}
 	if len(remove) > 0 {
-		if err := s.gitStdinIn(ctx, workTree, indexFile, strings.Join(remove, "\x00")+"\x00", "update-index", "--force-remove", "-z", "--stdin"); err != nil {
+		if err := s.gitStdinIn(ctx, none, indexFile, strings.Join(remove, "\x00")+"\x00", "update-index", "--force-remove", "-z", "--stdin"); err != nil {
 			return err
 		}
 	}
-	if len(add) > 0 {
-		if err := s.gitStdinIn(ctx, workTree, indexFile, strings.Join(add, "\x00")+"\x00", s.staging(ctx, "update-index", "--add", "--remove", "-z", "--stdin")...); err != nil {
+	if info.Len() > 0 {
+		if err := s.gitStdinIn(ctx, none, indexFile, info.String(), "update-index", "--add", "-z", "--index-info"); err != nil {
 			return err
 		}
 	}
 	if _, err := os.Stat(work); errors.Is(err, fs.ErrNotExist) {
 		return nil // nothing held and nothing to hold: there is no index yet
 	}
+	if err := writeStageStat(real, next); err != nil {
+		return err
+	}
 	return os.Rename(work, real)
+}
+
+// stageStat is what a stage saw of each file it recorded: its size, mode,
+// modification time and index entry, and when the stage began. A file whose
+// entry is still that and that Keeps says is unchanged is not read again.
+// It is kept beside the index (statFile), and is only ever a hint: a file it
+// does not vouch for is read.
+type stageStat struct {
+	Taken int64                `json:"taken"`
+	Files map[string]stageFile `json:"files"`
+}
+
+type stageFile struct {
+	Size    int64       `json:"size"`
+	Mode    fs.FileMode `json:"mode"`
+	ModTime int64       `json:"mtime"`
+	Entry   string      `json:"entry"` // "<git mode> <id>"
+}
+
+func statFile(index string) string { return index + ".agentbus-stat" }
+
+func readStageStat(index string) stageStat {
+	var st stageStat
+	if b, err := os.ReadFile(statFile(index)); err == nil {
+		_ = json.Unmarshal(b, &st)
+	}
+	if st.Files == nil {
+		st.Files = map[string]stageFile{}
+	}
+	return st
+}
+
+// writeStageStat writes st beside index, before the index is put in place:
+// a stop between the two leaves a record whose entries the old index does
+// not match, so it vouches for nothing.
+func writeStageStat(index string, st stageStat) error {
+	b, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(statFile(index), b)
+}
+
+// inMemory is the largest file stageFiles reads into memory; a bigger one is
+// cloned into the runner's own folder first, so what is sent is one fixed
+// content whatever happens to the file while it is read.
+const inMemory = 8 << 20
+
+// afterWalk is called once a stage has listed the copy, before it looks at
+// what it listed. Tests set it to change the copy at that moment.
+var afterWalk = func() {}
+
+// goneSince says whether err, from looking up p in rt, means p is no longer
+// what the walk listed: it or a folder above it went, or a folder above it
+// is now a file or a link. Any other error (a folder made unreadable) is a
+// failure, never a file to leave as it was.
+func goneSince(rt *os.Root, p string, err error) bool {
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return true
+	}
+	for d := path.Dir(p); d != "." && d != "/"; d = path.Dir(d) {
+		fi, err := rt.Lstat(d)
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || (err == nil && !fi.IsDir()) {
+			return true
+		}
+	}
+	return false
+}
+
+// stageFiles reads each of paths through rt, as it is now, and writes it
+// into the private repo's objects by git's fast-import (one pack for all of
+// them, as staging does: gitshadow.go staging). It answers, for each file it
+// read, what the stat record keeps of it. A path gone, or no longer the file
+// its Lstat found, is left out. none is an empty folder of the runner's own,
+// git's work tree.
+func (s *Space) stageFiles(ctx context.Context, rt *os.Root, none string, paths []string) (map[string]stageFile, error) {
+	out := map[string]stageFile{}
+	if len(paths) == 0 {
+		return out, nil
+	}
+	fo, _, _, err := s.runGitFull(ctx, none, "", "rev-parse", "--show-object-format")
+	if err != nil {
+		return nil, gitErr(ctx)
+	}
+	sha256Repo := strings.TrimSpace(string(fo)) == "sha256"
+	// fast-import unpacks fewer objects than its unpackLimit (100) into
+	// loose files, a file event each: one blob is a pack too.
+	cmd := privateGit(ctx, append(s.gitBaseArgsWT(none), "-c", "fastimport.unpackLimit=1", "fast-import", "--quiet")...)
+	cmd.Dir = none
+	cmd.Env = sealedGitEnv()
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, errGit
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, errGit
+	}
+	w := bufio.NewWriterSize(in, 1<<20)
+	failed := func(err error) (map[string]stageFile, error) {
+		in.Close()
+		_ = cmd.Wait()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, err
+	}
+	for _, p := range paths {
+		if err := ctx.Err(); err != nil {
+			return failed(err)
+		}
+		beforeRead(p)
+		fi, err := rt.Lstat(p)
+		if err != nil {
+			if goneSince(rt, p, err) {
+				continue
+			}
+			return failed(errNotRead)
+		}
+		var mode string
+		var size int64
+		var body io.Reader
+		var done func()
+		switch {
+		case fi.Mode()&fs.ModeSymlink != 0:
+			target, err := rt.Readlink(p)
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.EINVAL) {
+				continue // gone, or no longer a link
+			}
+			if err != nil {
+				return failed(errNotRead)
+			}
+			mode, size, body = "120000", int64(len(target)), strings.NewReader(target)
+		case fi.Mode().IsRegular():
+			mode = "100644"
+			if fi.Mode()&0o100 != 0 {
+				mode = "100755" // git's own rule: the owner's bit says executable
+			}
+			b, sz, cleanup, err := s.fixedContent(ctx, rt, p, fi)
+			if workspace.Stopped(err) {
+				return failed(err)
+			}
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, workspace.ErrChanged) {
+				continue // gone, or replaced, since the walk: read next time
+			}
+			if err != nil {
+				// A file there that cannot be read is not known: nothing is
+				// recorded rather than its old content kept as if current.
+				return failed(errNotRead)
+			}
+			body, size, done = b, sz, cleanup
+		default:
+			continue // a folder or a device now: not a file of the work
+		}
+		h := sha1.New()
+		if sha256Repo {
+			h = sha256.New()
+		}
+		fmt.Fprintf(h, "blob %d\x00", size)
+		fmt.Fprintf(w, "blob\ndata %d\n", size)
+		n, err := io.Copy(io.MultiWriter(w, h), body)
+		if done != nil {
+			done()
+		}
+		if err != nil || n != size {
+			return failed(errNotRead)
+		}
+		if _, err := w.WriteString("\n"); err != nil {
+			return failed(errGit)
+		}
+		out[p] = stageFile{Size: fi.Size(), Mode: fi.Mode(), ModTime: fi.ModTime().UnixNano(), Entry: mode + " " + hex.EncodeToString(h.Sum(nil))}
+	}
+	if err := w.Flush(); err != nil {
+		return failed(errGit)
+	}
+	if err := in.Close(); err != nil {
+		return failed(errGit)
+	}
+	if err := cmd.Wait(); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errGit
+	}
+	return out, nil
+}
+
+// fixedContent is the content of the regular file p of rt, whose Lstat is
+// fi, as one fixed body: read into memory when small, else cloned into the
+// runner's own folder from the open file (cloneFrom) and read from there.
+// Either way it is the file fi found, never what a link or a swapped folder
+// leads to (workspace.OpenIn). done removes what it made.
+func (s *Space) fixedContent(ctx context.Context, rt *os.Root, p string, fi fs.FileInfo) (io.Reader, int64, func(), error) {
+	f, err := workspace.OpenIn(rt, p, fi)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	defer f.Close()
+	if fi.Size() <= inMemory {
+		b, err := io.ReadAll(io.LimitReader(f, inMemory+1))
+		if err != nil {
+			return nil, 0, nil, err
+		}
+		if len(b) > inMemory {
+			return nil, 0, nil, errNotRead
+		}
+		return bytes.NewReader(b), int64(len(b)), nil, nil
+	}
+	tmp, err := os.CreateTemp(s.state(), ".stage-blob-")
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	name := tmp.Name()
+	tmp.Close()
+	os.Remove(name) // a clone needs a name that is free
+	if err := cloneFrom(ctx, f, name, 0o600); err != nil {
+		os.Remove(name)
+		return nil, 0, nil, err
+	}
+	c, err := os.Open(name)
+	if err != nil {
+		os.Remove(name)
+		return nil, 0, nil, err
+	}
+	ci, err := c.Stat()
+	if err != nil {
+		c.Close()
+		os.Remove(name)
+		return nil, 0, nil, err
+	}
+	return c, ci.Size(), func() { c.Close(); os.Remove(name) }, nil
 }
 
 // copyIndex copies the index file src to dst, or leaves dst absent when src
@@ -211,7 +473,14 @@ func (s *Space) cleanTree(ctx context.Context) error {
 		return err
 	}
 	defer w.close()
-	listed, dirs, _, err := walkTree(ctx, s.Dir, w, nil, s.leaveIn(""))
+	// The copy is a folder a turn wrote: listed and removed from through an
+	// os.Root, so no removal reaches through a link out of it.
+	rt, err := os.OpenRoot(s.Dir)
+	if err != nil {
+		return err
+	}
+	defer rt.Close()
+	listed, dirs, _, err := walkTree(ctx, rt, w, nil, s.leaveIn(""))
 	if err != nil {
 		return err
 	}
@@ -227,7 +496,7 @@ func (s *Space) cleanTree(ctx context.Context) error {
 	}
 	for p := range listed {
 		if !tracked[p] {
-			if err := os.Remove(filepath.Join(s.Dir, filepath.FromSlash(p))); err != nil && !os.IsNotExist(err) {
+			if err := rt.Remove(p); err != nil && !os.IsNotExist(err) {
 				return err
 			}
 		}
@@ -236,7 +505,7 @@ func (s *Space) cleanTree(ctx context.Context) error {
 	for _, d := range dirs {
 		// Only an empty folder goes; one holding a .git, an ignored file or a
 		// held file is not empty and stays.
-		_ = os.Remove(filepath.Join(s.Dir, filepath.FromSlash(d)))
+		_ = rt.Remove(d)
 	}
 	return nil
 }
@@ -293,7 +562,10 @@ func checkIgnore(ctx context.Context, base []string, workTree string, paths []st
 // a folder that is gone by the time it is read (a turn removed it) is skipped,
 // and each path leave holds, with all it holds, is never listed (the copy's
 // opaque folders, Space.Opaque).
-func walkTree(ctx context.Context, root string, rules treeRules, held map[string]bool, leave workspace.Leave) (map[string]bool, []string, []string, error) {
+//
+// rt is the tree, read through its os.Root: a folder swapped for a link while
+// it is walked is never followed out of it.
+func walkTree(ctx context.Context, rt *os.Root, rules treeRules, held map[string]bool, leave workspace.Leave) (map[string]bool, []string, []string, error) {
 	// A folder on the way to a kept file is entered, whatever the rules say.
 	keep, keepDirs := map[string]bool{}, map[string]bool{}
 	hold := func(m map[string]bool) {
@@ -316,7 +588,7 @@ func walkTree(ctx context.Context, root string, rules treeRules, held map[string
 		}
 		var entries []entry
 		for _, d := range level {
-			des, err := os.ReadDir(filepath.Join(root, filepath.FromSlash(d)))
+			des, err := readDirIn(rt, d)
 			if err != nil {
 				if d != "" && errors.Is(err, fs.ErrNotExist) {
 					continue // gone while walked: nothing to list
@@ -329,7 +601,7 @@ func walkTree(ctx context.Context, root string, rules treeRules, held map[string
 			for _, de := range des {
 				hasGit = hasGit || isDotGit(de.Name())
 			}
-			hasGit = hasGit && holdsGit(filepath.Join(root, filepath.FromSlash(d)))
+			hasGit = hasGit && holdsGitIn(rt, d)
 			if (hasGit || rules.kept(d)) && d != "" {
 				repos = append(repos, d)
 			}
@@ -369,7 +641,7 @@ func walkTree(ctx context.Context, root string, rules treeRules, held map[string
 				// A folder holding its own .git is a repo: it, not a rule of
 				// the repo above, says what in it is the work (gitwork.go),
 				// so it is entered before any rule is asked about it.
-				if !ignored[e.rel+"/"] || keepDirs[e.rel] || holdsGit(filepath.Join(root, filepath.FromSlash(e.rel))) || rules.kept(e.rel) {
+				if !ignored[e.rel+"/"] || keepDirs[e.rel] || holdsGitIn(rt, e.rel) || rules.kept(e.rel) {
 					dirs = append(dirs, e.rel)
 					level = append(level, e.rel)
 				}
@@ -384,10 +656,33 @@ func walkTree(ctx context.Context, root string, rules treeRules, held map[string
 
 // holdsGit says whether the folder dir holds a .git (folder or file): a repo
 // of its own, a nested one or a submodule. The disk is asked, as git asks it,
-// so a .GIT counts where the disk takes it as .git.
+// so a .GIT counts where the disk takes it as .git. dir is a folder of the
+// person's (enclosing.go); in a tree a turn writes, holdsGitIn.
 func holdsGit(dir string) bool {
 	_, err := os.Lstat(filepath.Join(dir, ".git"))
 	return err == nil
+}
+
+// holdsGitIn is holdsGit of the folder dir of rt ("" its top).
+func holdsGitIn(rt *os.Root, dir string) bool {
+	_, err := rt.Lstat(path.Join(dir, ".git"))
+	return err == nil
+}
+
+// readDirIn lists the folder dir of rt ("" its top), by the kinds the
+// listing gives, through rt.
+func readDirIn(rt *os.Root, dir string) ([]fs.DirEntry, error) {
+	if dir == "" {
+		dir = "."
+	}
+	f, err := rt.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	des, err := f.ReadDir(-1)
+	sort.Slice(des, func(i, j int) bool { return des[i].Name() < des[j].Name() })
+	return des, err
 }
 
 // isDotGit says whether name is .git in any case. git never records a path
@@ -420,7 +715,9 @@ var errNotRead = errors.New("isolation: a file or a folder could not be read, so
 // ours. Only a regular file or a link counts, reached through real folders,
 // never a .git. A path not found is left out; a folder on the way that cannot
 // be read is an error, never an absent file.
-func spelled(root string, paths map[string]bool) (map[string]bool, error) {
+//
+// rt is the tree, looked at through its os.Root.
+func spelled(rt *os.Root, paths map[string]bool) (map[string]bool, error) {
 	out := map[string]bool{}
 	// Each folder's listing, read once: its names in order, and each name's
 	// kind as the listing gives it (no look-up of its own).
@@ -433,7 +730,7 @@ func spelled(root string, paths map[string]bool) (map[string]bool, error) {
 		if l, ok := lists[dir]; ok {
 			return l, nil
 		}
-		des, err := os.ReadDir(filepath.Join(root, filepath.FromSlash(dir)))
+		des, err := readDirIn(rt, dir)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, errNotRead
 		}
@@ -462,7 +759,7 @@ func spelled(root string, paths map[string]bool) (map[string]bool, error) {
 				// the same name. Where the disk has c but no one listed name
 				// is that spelling, nothing is recorded rather than the file
 				// taken as gone.
-				fi, err := os.Lstat(filepath.Join(root, filepath.FromSlash(path.Join(dir, c))))
+				fi, err := rt.Lstat(path.Join(dir, c))
 				if err != nil {
 					ok = false
 					break
@@ -472,7 +769,7 @@ func spelled(root string, paths map[string]bool) (map[string]bool, error) {
 					if !workspace.SameName(n, c) {
 						continue
 					}
-					fn, err := os.Lstat(filepath.Join(root, filepath.FromSlash(path.Join(dir, n))))
+					fn, err := rt.Lstat(path.Join(dir, n))
 					if err != nil || !os.SameFile(fi, fn) {
 						continue
 					}
@@ -505,23 +802,58 @@ func spelled(root string, paths map[string]bool) (map[string]bool, error) {
 }
 
 // reposUnder are the folders under root (not root itself) that hold a .git,
-// by slash path, whatever the ignore rules say; links are not followed.
+// by slash path, whatever the ignore rules say; links are not followed, and
+// root is read through an os.Root, a folder at a time.
 func reposUnder(root string) ([]string, error) {
+	rt, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, errNotRead
+	}
+	defer rt.Close()
 	var repos []string
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	var walk func(dir *os.Root, rel string) error
+	walk = func(dir *os.Root, rel string) error {
+		names, err := folderNames(dir)
 		if err != nil {
 			return errNotRead
 		}
-		if isDotGit(d.Name()) && filepath.Dir(p) != root {
-			rel, _ := filepath.Rel(root, filepath.Dir(p))
-			repos = append(repos, filepath.ToSlash(rel))
-			if d.IsDir() {
-				return fs.SkipDir
+		for _, n := range names {
+			fi, err := dir.Lstat(n)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return errNotRead
+			}
+			if isDotGit(n) {
+				if rel != "" {
+					repos = append(repos, rel)
+				}
+				continue
+			}
+			if !fi.IsDir() {
+				continue
+			}
+			sub, err := openSub(dir, n, fi)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return errNotRead
+			}
+			err = walk(sub, path.Join(rel, n))
+			sub.Close()
+			if err != nil {
+				return err
 			}
 		}
 		return nil
-	})
-	return repos, err
+	}
+	if err := walk(rt, ""); err != nil {
+		return nil, err
+	}
+	sort.Strings(repos)
+	return repos, nil
 }
 
 // ErrRepoInTheWay: resetting the copy to a checkpoint would write a file where
@@ -620,8 +952,8 @@ func commonDir(gitdir string) string {
 // git's default, $XDG_CONFIG_HOME/git/ignore or ~/.config/git/ignore. Read by
 // git from the user's own config, the only part of it the private repo reads.
 func (s *Space) globalExcludes(ctx context.Context) string {
-	cmd := privateGit(ctx, append(s.gitBaseArgsWT(s.Dir), "config", "--global", "--get", "--path", "core.excludesFile")...)
-	cmd.Dir = s.Dir
+	cmd := privateGit(ctx, append(s.gitBaseArgs(), "config", "--global", "--get", "--path", "core.excludesFile")...)
+	cmd.Dir = s.noWork()
 	var env []string
 	for _, kv := range sealedGitEnv() {
 		if kv != "GIT_CONFIG_GLOBAL=/dev/null" {
@@ -664,7 +996,7 @@ func (s *Space) cleanCopy(ctx context.Context) error {
 	if s.Nested {
 		return s.cleanTree(ctx)
 	}
-	_, err := s.shadowGit(ctx, "clean", "-q", "-ffd")
+	_, err := s.gitOnCopy(ctx, "clean", "-q", "-ffd")
 	return err
 }
 
@@ -681,4 +1013,14 @@ func (s *Space) leaveIn(name string) workspace.Leave {
 		}
 	}
 	return workspace.LeaveOf(in)
+}
+
+// spelledAt is spelled of the tree at root, opened as an os.Root.
+func spelledAt(root string, paths map[string]bool) (map[string]bool, error) {
+	rt, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, errNotRead
+	}
+	defer rt.Close()
+	return spelled(rt, paths)
 }

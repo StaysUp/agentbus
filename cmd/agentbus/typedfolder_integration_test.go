@@ -34,13 +34,13 @@ func TestTypedFolderOnServer(t *testing.T) {
 	// key the outcome.
 	post := func(path string) (int, string) {
 		var e struct{ Error string }
-		code, _ := c.postWorkspace(map[string]any{"folder": path, "sandbox": true}, &e)
+		code, _ := c.postWorkspace(map[string]any{"folder": path, "mode": "copy"}, &e)
 		return code, e.Error
 	}
 
 	// No machine yet: nothing can check the folder.
 	var e struct{ Error string }
-	if code, _ := c.call("POST", "/api/v0/workspaces", map[string]any{"folder": folder, "sandbox": true}, &e); code != http.StatusServiceUnavailable || !strings.HasPrefix(e.Error, "no machine is online") {
+	if code, _ := c.call("POST", "/api/v0/workspaces", map[string]any{"folder": folder, "mode": "copy"}, &e); code != http.StatusServiceUnavailable || !strings.HasPrefix(e.Error, "no machine is online") {
 		t.Fatalf("with no machine: %d %q", code, e.Error)
 	}
 
@@ -74,7 +74,7 @@ func TestTypedFolderOnServer(t *testing.T) {
 	}
 	// A machine named that is not online.
 	if code, _ := c.call("POST", "/api/v0/workspaces", map[string]any{"folder": folder,
-		"machine": "con_0123456789abcdef", "sandbox": true}, nil); code != http.StatusServiceUnavailable {
+		"machine": "con_0123456789abcdef", "mode": "copy"}, nil); code != http.StatusServiceUnavailable {
 		t.Fatalf("an unknown machine: %d", code)
 	}
 

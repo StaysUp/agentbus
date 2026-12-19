@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -486,8 +487,9 @@ func (f *frame) ask(rel string) string {
 }
 
 // mirror copies into the frame the .gitignore of every folder above each of
-// rels (slash paths under src, a folder's ending in /), once each.
-func (f *frame) mirror(src string, rels []string) error {
+// rels (slash paths under the folder, a folder's ending in /), once each, by
+// copyOne (the folder, "." its top; where its file goes).
+func (f *frame) mirror(copyOne func(dir, at string) error, rels []string) error {
 	for _, rel := range rels {
 		for d := path.Dir(strings.TrimSuffix(rel, "/")); !f.seen[d]; d = path.Dir(d) {
 			f.seen[d] = true
@@ -495,7 +497,7 @@ func (f *frame) mirror(src string, rels []string) error {
 			if d != "." {
 				at = filepath.Join(at, filepath.FromSlash(d))
 			}
-			if err := copyIgnoreFile(filepath.Join(src, filepath.FromSlash(d)), at); err != nil {
+			if err := copyOne(d, at); err != nil {
 				return err
 			}
 			if d == "." {
@@ -504,6 +506,62 @@ func (f *frame) mirror(src string, rels []string) error {
 		}
 	}
 	return nil
+}
+
+// mirrorIgnores copies into the mirror m the .gitignore of every folder
+// above each of rels, by copyOne, as frame.mirror does with no prefix. A
+// folder copied before is copied again: the mirror holds what the walk saw
+// last.
+func mirrorIgnores(copyOne func(dir, at string) error, m string, rels []string) error {
+	seen := map[string]bool{}
+	for _, rel := range rels {
+		for d := path.Dir(strings.TrimSuffix(rel, "/")); !seen[d]; d = path.Dir(d) {
+			seen[d] = true
+			at := m
+			if d != "." {
+				at = filepath.Join(m, filepath.FromSlash(d))
+			}
+			if err := copyOne(d, at); err != nil {
+				return err
+			}
+			if d == "." {
+				break
+			}
+		}
+	}
+	return nil
+}
+
+// copyIgnoreFileIn is copyIgnoreFile of the folder dir of rt (slash, "."
+// or "" its top), read through rt.
+func copyIgnoreFileIn(rt *os.Root, dir, dst string) error {
+	p := path.Join(dir, ".gitignore")
+	fi, err := rt.Lstat(p)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return nil // no such file, or its folder is gone
+	}
+	if err != nil {
+		return errNotRead
+	}
+	if !fi.Mode().IsRegular() {
+		return nil
+	}
+	f, err := workspace.OpenIn(rt, p, fi)
+	if errors.Is(err, workspace.ErrChanged) || errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return errNotRead
+	}
+	defer f.Close()
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return errNotRead
+	}
+	if err := os.MkdirAll(dst, 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dst, ".gitignore"), b, 0o600)
 }
 
 // repoAbove is repo for the top dir of a folder inside the repo e: what it
@@ -548,7 +606,15 @@ func (w *gitWork) repoAbove(ctx context.Context, dir string, e *enclosing) (map[
 			}
 		} else {
 			rest, _ := filepath.Rel(filepath.Join(e.top, filepath.FromSlash(e.prefix)), filepath.Join(e.top, exfile))
-			exfile = filepath.Join(w.root, filepath.FromSlash(dir), rest)
+			if w.rt != nil {
+				// In the copy: read through it, or not at all.
+				if b, ok := w.readCopy(rest, dir); ok {
+					lines = append(lines, strings.TrimRight(string(b), "\n"))
+				}
+				exfile = ""
+			} else {
+				exfile = filepath.Join(w.root, filepath.FromSlash(dir), rest)
+			}
 		}
 	}
 	if exfile != "" {
@@ -575,7 +641,7 @@ func (w *gitWork) repoAbove(ctx context.Context, dir string, e *enclosing) (map[
 	for _, p := range tracked {
 		want[path.Join(dir, p)] = true
 	}
-	return spelled(w.root, want)
+	return w.spelled(want)
 }
 
 // enclosedTracked is what the index of the repo e tracks under the folder,

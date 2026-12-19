@@ -28,13 +28,13 @@ func TestListRunners(t *testing.T) {
 		return resp.StatusCode, raw
 	}
 	const machine, gone = "con_0123456789abcdef", "con_fedcba9876543210"
-	code, raw := register(`{"name":"mac","capacity":4,"labels":["gpu"],"protocol":13,"capabilities":{"os":"darwin","arch":"arm64","connector":"` + machine + `"}}`)
+	code, raw := register(`{"name":"mac","capacity":4,"labels":["gpu"],"protocol":13,"capabilities":{"os":"darwin","arch":"arm64","machine":"` + machine + `"}}`)
 	var run jobs.Enrolled
 	if code != http.StatusCreated || json.Unmarshal([]byte(raw), &run) != nil || run.Token == "" {
 		t.Fatalf("register: %d %s", code, raw)
 	}
 	// Its report comes on a heartbeat, once it has probed its CLIs.
-	r0 := e.req(t, "POST", "/api/v0/runner/heartbeat", strings.NewReader(`{"capacity":4,"protocol":13,"generation":1,"probed":true,"capabilities":{"os":"darwin","arch":"arm64","connector":"`+machine+`",`+
+	r0 := e.req(t, "POST", "/api/v0/runner/heartbeat", strings.NewReader(`{"capacity":4,"protocol":13,"generation":1,"probed":true,"capabilities":{"os":"darwin","arch":"arm64","machine":"`+machine+`",`+
 		`"inventory":{"turns":{"total":4},"folder_jobs":{"total":4},"cpus":8},`+
 		`"wall":{"engine":"srt","levels":["copy","sandbox"]},`+
 		`"clis":[{"name":"claude","installed":true,"version":"2.1.319","login":"yes"},{"name":"codex","installed":false}]}}`))
@@ -42,7 +42,10 @@ func TestListRunners(t *testing.T) {
 	if resp, raw := do(t, r0); resp.StatusCode != http.StatusOK {
 		t.Fatalf("report: %d %s", resp.StatusCode, raw)
 	}
-	if code, raw := register(`{"name":"mac","capacity":1,"protocol":13,"capabilities":{"role":"connector","connector":"` + machine + `"}}`); code != http.StatusBadRequest ||
+	// The token added one runner; a new one is not spent, and the role is
+	// refused on its body.
+	e.api.cfg.Jobs.NewEnrollToken(enrollTok)
+	if code, raw := register(`{"name":"mac","capacity":1,"protocol":13,"capabilities":{"role":"connector","machine":"` + machine + `"}}`); code != http.StatusBadRequest ||
 		!strings.Contains(raw, "agentbus connector was retired") {
 		t.Fatalf("a connector registered: %d %s", code, raw)
 	}
@@ -50,7 +53,7 @@ func TestListRunners(t *testing.T) {
 	// a machine with no runner yet.
 	for _, c := range []string{machine, gone} {
 		if _, err := e.q.RegisterRunner(queue.DefaultTeam, "old", nil, queue.HashToken(queue.NewID("tok_")),
-			&queue.Capabilities{Role: queue.RoleConnector, Connector: c}); err != nil {
+			&queue.Capabilities{Role: queue.RoleConnector, Machine: c}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -139,6 +142,7 @@ func TestPendingMachines(t *testing.T) {
 		r := e.req(t, "POST", "/api/v0/runner/login", strings.NewReader(`{"name":"vm","capacity":2,"protocol":13,"capabilities":{"os":"linux","arch":"arm64",`+
 			`"sandbox":{"can":false,"why":"AppArmor refuses user namespaces"}}}`))
 		r.Header.Del("Authorization")
+		r.Header.Set("Content-Type", "application/json") // as agentbus join sends it
 		resp, raw := do(t, r)
 		var l jobs.LoginStarted
 		if resp.StatusCode != http.StatusCreated || json.Unmarshal([]byte(raw), &l) != nil {
@@ -200,7 +204,7 @@ func TestPendingMachines(t *testing.T) {
 		t.Fatalf("approved, before its first report: %s", raw)
 	}
 	const machine = "con_00000000000000aa"
-	hb := e.req(t, "POST", "/api/v0/runner/heartbeat", strings.NewReader(`{"protocol":13,"generation":1,"probed":true,"capabilities":{"os":"linux","arch":"arm64","connector":"`+machine+`"}}`))
+	hb := e.req(t, "POST", "/api/v0/runner/heartbeat", strings.NewReader(`{"protocol":13,"generation":1,"probed":true,"capabilities":{"os":"linux","arch":"arm64","machine":"`+machine+`"}}`))
 	hb.Header.Set("Authorization", "Bearer "+a.Token)
 	if resp, raw := do(t, hb); resp.StatusCode != http.StatusOK {
 		t.Fatalf("report: %d %s", resp.StatusCode, raw)
@@ -243,7 +247,7 @@ func TestSetTurnsAtOnce(t *testing.T) {
 	e := newJobsEnv(t)
 	const machine = "con_00000000000000bb"
 	rn, err := e.q.RegisterRunner(queue.DefaultTeam, "mac", nil, queue.HashToken(queue.NewID("tok_")),
-		&queue.Capabilities{OS: "darwin", Connector: machine, Inventory: &queue.Inventory{Turns: queue.Class{Total: 3}, FolderJobs: queue.Class{Total: 4}, CPUs: 6}})
+		&queue.Capabilities{OS: "darwin", Machine: machine, Inventory: &queue.Inventory{Turns: queue.Class{Total: 3}, FolderJobs: queue.Class{Total: 4}, CPUs: 6}})
 	if err != nil {
 		t.Fatal(err)
 	}

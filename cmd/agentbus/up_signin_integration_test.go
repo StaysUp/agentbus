@@ -176,7 +176,7 @@ func TestUpRecordsEveryRunnersCallsOnce(t *testing.T) {
 		return requested
 	}
 	// The other runner's turn.
-	j := waitJob(t, up, tok, queueTurn(t, up, tok, map[string]any{"agent": "claude", "folder_ref": ref, "connector": machine, "prompt": "hello"}).ID)
+	j := waitJob(t, up, tok, queueTurn(t, up, tok, map[string]any{"agent": "claude", "folder_ref": ref, "machine": machine, "prompt": "hello"}).ID)
 	if j.State != queue.Finished {
 		t.Fatalf("the far runner's job %s %s", j.State, j.Result)
 	}

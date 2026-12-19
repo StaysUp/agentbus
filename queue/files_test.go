@@ -15,8 +15,8 @@ import (
 func TestFileJobEphemeralMemoryAndDrop(t *testing.T) {
 	t.Parallel()
 	q, _ := open(t)
-	connB := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conB})
-	connA := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	connB := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conB})
+	connA := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 
 	payload := []byte("\x89PNG\r\n\x1a\nfake-png-bytes")
 	job, err := q.AskFileBy(DefaultTeam, conA, ids.WorkspaceID("ws_1111111111111111"), "ses_1", "f_01020304-shot.png", "image/png", payload, nil)
@@ -143,7 +143,7 @@ func TestFileSlotReservationAndRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A failed DB transaction rolls back the committed payload and frees its bytes.
-	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	if _, err := q.db.Exec(`INSERT INTO copies(id, team, runner, kind, folder, created, closed) VALUES('ws_closed', ?, ?, 'copy', 'ws_closed', 0, 1)`, DefaultTeam, rn.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +166,7 @@ func TestFileSlotReservationAndRollback(t *testing.T) {
 func TestFileClosedSinceAndInFlightCloseRefusal(t *testing.T) {
 	t.Parallel()
 	q, clk := open(t)
-	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	ws := ids.WorkspaceID("ws_close_race_01")
 
 	// Upload queued before any close starts.

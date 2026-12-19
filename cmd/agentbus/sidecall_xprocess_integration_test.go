@@ -50,11 +50,29 @@ func TestXProcOtherProgramIsNotTheReply(t *testing.T) {
 		`{"id":"m","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
 }
 
+// A hook's call across processes: the hook runs a program that calls the
+// model through the turn's gateway before the agent's own first request. It
+// does not carry the turn's prompt, so it never becomes the turn's line: it
+// is marked side in control's record, and the agent's own calls are the
+// turn's. Issue #544, 2026-12-18: on main the hook's call became the line,
+// the agent's answer a side call, and the hook's "OK" the turn's reply.
+func TestXProcHookFirstIsNotTheLine(t *testing.T) {
+	t.Parallel()
+	xSideCallIsNotTheReplyIn(t, true, xNested, "Reply with the single word OK.", "claude-haiku-5-5",
+		`{"id":"m","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+}
+
 // xSideCallIsNotTheReply runs one turn whose agent sends its own request,
 // then side (which the vendor tells by marker and answers with reply), and
 // checks control's record: side's events marked, the agent's not, one
 // turn.completed, and the agent's own words as the reply.
 func xSideCallIsNotTheReply(t *testing.T, side, marker, sideModel, reply string) {
+	xSideCallIsNotTheReplyIn(t, false, side, marker, sideModel, reply)
+}
+
+// xSideCallIsNotTheReplyIn is xSideCallIsNotTheReply with side sent before
+// the agent's own request when first.
+func xSideCallIsNotTheReplyIn(t *testing.T, first bool, side, marker, sideModel, reply string) {
 	folder := t.TempDir()
 	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
@@ -68,7 +86,11 @@ func xSideCallIsNotTheReply(t *testing.T, side, marker, sideModel, reply string)
 	}))
 	t.Cleanup(vendor.Close)
 	x := startServerUpstream(t, vendor.URL, "claude")
-	bodies, _ := json.Marshal(map[string][]string{"*": {xFresh(), side}})
+	order := []string{xFresh(), side}
+	if first {
+		order = []string{side, xFresh()}
+	}
+	bodies, _ := json.Marshal(map[string][]string{"*": order})
 	x.setAgentEnv("ABTEST_FAKE_BODIES=" + string(bodies))
 	x.addRunner("far", folder)
 	fs := x.folders()

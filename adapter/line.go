@@ -3,6 +3,7 @@ package adapter
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 )
 
 // Canon re-encodes JSON values for Line: map keys sorted, no spacing,
@@ -45,4 +46,22 @@ func stripCache(v any) any {
 		}
 	}
 	return v
+}
+
+// HasPrompt says whether one of texts is prompt, spacing at either end left
+// aside: what each adapter's Prompted compares, the texts being those its
+// format's user messages carry (each text part, and the parts joined). An
+// empty prompt is carried by none. It is own replay's test of the prompt
+// (replay samePrompt), so the two never disagree on which request carries it.
+func HasPrompt(prompt string, texts ...string) bool {
+	p := strings.TrimSpace(prompt)
+	if p == "" {
+		return false
+	}
+	for _, t := range texts {
+		if strings.TrimSpace(t) == p {
+			return true
+		}
+	}
+	return false
 }

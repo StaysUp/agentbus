@@ -284,6 +284,12 @@ type probeLine struct {
 // what its probe found, read from the turn's changes on control.
 func probeTurn(t *testing.T, x *xproc, folder, mode string) []probeLine {
 	t.Helper()
+	return probeTurnOf(t, x, folder, mode, "claude")
+}
+
+// probeTurnOf is probeTurn on the saved agent named agent.
+func probeTurnOf(t *testing.T, x *xproc, folder, mode, agent string) []probeLine {
+	t.Helper()
 	var ref, machine string
 	waitFor(t, "control lists the folder", func() bool {
 		fs := x.folders()
@@ -293,7 +299,7 @@ func probeTurn(t *testing.T, x *xproc, folder, mode string) []probeLine {
 		ref, machine = fs[0].Ref, fs[0].Machine
 		return true
 	})
-	code, st := x.startTurnX(map[string]any{"folder_ref": ref, "machine": machine, "agent": "claude", "prompt": "probe", "mode": mode})
+	code, st := x.startTurnX(map[string]any{"folder_ref": ref, "machine": machine, "agent": agent, "prompt": "probe", "mode": mode})
 	if code/100 != 2 {
 		t.Fatalf("the %s turn: %d %+v", mode, code, st)
 	}

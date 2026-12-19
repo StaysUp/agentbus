@@ -32,11 +32,10 @@ func turnSuffix(t *testing.T) string {
 	return "-u" + hex.EncodeToString(b)
 }
 
-// oldCopyWorld is a repo with a worktree made inside it (.worktrees/x), and
-// a copy of it under workdir as a copy made before 0.6.11 holds it: the
-// worktree's .git file naming the person's repo, and a record with no
-// no_git_below. It answers a runner of that workdir, the copy, and the repo.
-func oldCopyWorld(t *testing.T) (*Runner, *isolation.Space, string) {
+// copyWorld is a repo with a worktree made inside it (.worktrees/x), and a
+// copy of it under workdir. It answers a runner of that workdir, the copy,
+// and the repo.
+func copyWorld(t *testing.T) (*Runner, *isolation.Space, string) {
 	t.Helper()
 	main := t.TempDir()
 	write(t, filepath.Join(main, "a.txt"), "a\n")
@@ -52,6 +51,19 @@ func oldCopyWorld(t *testing.T) (*Runner, *isolation.Space, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { b.Close(s) })
+	srv := httptest.NewServer(&finishes{})
+	t.Cleanup(srv.Close)
+	r := &Runner{cfg: Config{Queue: srv.URL, Workdir: workdir, Logf: t.Logf}, short: srv.Client(), token: "tok", heartbeat: time.Hour}
+	return r, s, main
+}
+
+// oldCopyWorld is copyWorld with the copy as a copy made before 0.6.11 holds
+// it: the worktree's .git file naming the person's repo, and a record with
+// no no_git_below.
+func oldCopyWorld(t *testing.T) (*Runner, *isolation.Space, string) {
+	t.Helper()
+	r, s, main := copyWorld(t)
+	workdir := r.cfg.Workdir
 	pointer, err := os.ReadFile(filepath.Join(main, ".worktrees", "x", ".git"))
 	if err != nil {
 		t.Fatal(err)
@@ -69,9 +81,6 @@ func oldCopyWorld(t *testing.T) (*Runner, *isolation.Space, string) {
 	if err := os.WriteFile(rec, []byte(old), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(&finishes{})
-	t.Cleanup(srv.Close)
-	r := &Runner{cfg: Config{Queue: srv.URL, Workdir: workdir, Logf: t.Logf}, short: srv.Client(), token: "tok", heartbeat: time.Hour}
 	return r, s, main
 }
 
@@ -81,30 +90,9 @@ func oldAttempt(r *Runner, j queue.Job) *attempt {
 	return at
 }
 
-// Codex review, P1 (2026-12-04): a command queued before the upgrade, in a
-// Copy workspace, loaded the old copy itself and never reached a turn's
-// refusal; it ran with the worktree's .git file there. Load cleans the copy
-// first, so the command finds no .git file below the top.
-func TestCommandInAnOldCopyFindsNoGitBelow(t *testing.T) {
-	u := turnSuffix(t)
-	r, s, _ := oldCopyWorld(t)
-	at := oldAttempt(r, queue.Job{ID: "job_1", Kind: queue.KindExec, Turn: "t_1" + u,
-		Spec:      queue.Spec{Command: "test ! -e .worktrees/x/.git"},
-		Workspace: &queue.Workspace{Kind: queue.WorkspaceCopy, Space: s.ID}})
-	f, ok := r.execWork(context.Background(), at)
-	if !ok {
-		t.Fatal("the attempt was taken as stale")
-	}
-	var res queue.Result
-	json.Unmarshal(f.Result, &res)
-	if f.Status != queue.Finished {
-		t.Fatalf("the command in the old copy: %s %s exit %v, want it to find no .git below", f.Status, res.Refused, res.ExitCode)
-	}
-}
-
 // Codex review, P1 (2026-12-04): a Direct folder outside the workdir that
 // links into an old copy was taken as no copy, so a turn ran in the old
-// copy's files. The link is followed, and the copy is cleaned first.
+// copy's files. The link is followed, and the old copy is refused.
 func TestRemountFollowsALinkIntoAnOldCopy(t *testing.T) {
 	r, s, _ := oldCopyWorld(t)
 	link := filepath.Join(t.TempDir(), "direct")
@@ -113,26 +101,18 @@ func TestRemountFollowsALinkIntoAnOldCopy(t *testing.T) {
 	}
 	at := oldAttempt(r, queue.Job{ID: "job_1"})
 	at.folder = link
-	if res := r.useFolder(at); res != nil {
-		t.Fatalf("the folder was refused: %s", res.Refused)
-	}
-	if _, err := os.Lstat(filepath.Join(s.Dir, ".worktrees", "x", ".git")); err == nil {
-		t.Fatal("a Direct turn through a link runs in an old copy that keeps the worktree's .git file")
+	if res := r.useFolder(at); res == nil || res.Refused != copyOldGit {
+		t.Fatalf("a Direct turn through a link into the old copy: %+v, want refused", res)
 	}
 }
 
-// Codex review, P1 (2026-12-04): an old copy whose clean fails runs no job:
-// not a turn in it, not a Direct turn or a command naming its folder.
-func TestOldCopyThatCannotBeCleanedRunsNothing(t *testing.T) {
+// Codex review, P1 (2026-12-04): a command queued before the upgrade, in a
+// Copy workspace, loaded the old copy itself and never reached a turn's
+// refusal. An old copy runs no job: not a turn in it, not a Direct turn or a
+// command naming its folder. It is refused, never repaired.
+func TestOldCopyRunsNothing(t *testing.T) {
 	u := turnSuffix(t)
 	r, s, _ := oldCopyWorld(t)
-	// Walked before .worktrees, so the clean fails with the .git file there.
-	skipRoot(t)
-	locked := filepath.Join(s.Dir, "-locked")
-	if err := os.Mkdir(locked, 0o000); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Chmod(locked, 0o700) })
 	at := oldAttempt(r, queue.Job{ID: "job_1"})
 	if res := r.remount(at, filepath.Join(s.Dir, ".worktrees", "x")); res == nil || res.Refused != copyOldGit {
 		t.Fatalf("a Direct turn in the old copy: %+v, want refused", res)
@@ -148,21 +128,15 @@ func TestOldCopyThatCannotBeCleanedRunsNothing(t *testing.T) {
 		t.Fatal("a command ran in the old copy")
 	}
 	if _, err := os.Lstat(filepath.Join(s.Dir, ".worktrees", "x", ".git")); err != nil {
-		t.Fatal("the test's old copy lost its .git file: the clean did not fail")
+		t.Fatal("the refused old copy lost its .git file")
 	}
 }
 
 // A later turn of a session in a Copy workspace (the workspace names the
-// copy) is refused too when its old copy cannot be cleaned.
-func TestLaterTurnInAnOldCopyThatCannotBeCleanedRefused(t *testing.T) {
+// copy) is refused too in an old copy.
+func TestLaterTurnInAnOldCopyRefused(t *testing.T) {
 	u := turnSuffix(t)
 	r, s, _ := oldCopyWorld(t)
-	skipRoot(t)
-	locked := filepath.Join(s.Dir, "-locked")
-	if err := os.Mkdir(locked, 0o000); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Chmod(locked, 0o700) })
 	at := oldAttempt(r, queue.Job{ID: "job_1", Kind: queue.KindTurn, Turn: "t_1" + u,
 		Workspace: &queue.Workspace{Kind: queue.WorkspaceCopy, Space: s.ID}})
 	if res := r.prepare(context.Background(), at); res == nil || res.Refused != copyOldGit {
@@ -185,10 +159,7 @@ func skipRoot(t *testing.T) {
 // copy's own repo.
 func TestCommandIgnoresTheRunnersGitVariables(t *testing.T) {
 	u := turnSuffix(t)
-	r, s, main := oldCopyWorld(t)
-	if _, err := isolation.LoadID(r.cfg.Workdir, s.ID); err != nil { // cleaned
-		t.Fatal(err)
-	}
+	r, s, main := copyWorld(t)
 	refs := func() string {
 		cmd := exec.Command("git", "-C", main, "for-each-ref")
 		cmd.Env = append(os.Environ(), "GIT_DIR="+filepath.Join(main, ".git"))
