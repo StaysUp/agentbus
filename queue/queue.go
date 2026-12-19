@@ -1347,6 +1347,31 @@ func hashOf(v any) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// sameRequestReplyToAside reports whether spec, links hashes the same as
+// existingHash once the stored row's own ResultOf.ReplyTo is substituted in
+// for the caller's. deliverResult reads ReplyTo from the harness, not from
+// what was asked, so an older or newer build can hash the same delivery
+// differently; this lets a retry across such builds still find its row
+// instead of getting ErrKeyConflict.
+func sameRequestReplyToAside(hashFor func(Spec, Links) (string, error), was Spec, links Links, existingLinksJSON, existingHash string) (bool, error) {
+	if links.ResultOf == nil {
+		return false, nil
+	}
+	var existing Links
+	if err := json.Unmarshal([]byte(existingLinksJSON), &existing); err != nil || existing.ResultOf == nil {
+		return false, nil
+	}
+	legacy := links
+	ro := *legacy.ResultOf
+	ro.ReplyTo = existing.ResultOf.ReplyTo
+	legacy.ResultOf = &ro
+	h, err := hashFor(was, hashLinks(legacy))
+	if err != nil {
+		return false, err
+	}
+	return h == existingHash, nil
+}
+
 // nanos is t in unix nanoseconds. A time past what an int64 holds (the year
 // 2262) is the last one, not a wrapped negative that reads as already due.
 func nanos(t time.Time) int64 {
@@ -1881,7 +1906,19 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 						return err
 					}
 					if h != old {
-						return ErrKeyConflict
+						// A command's delivery (deliverResult) reads ReplyTo
+						// from the harness, not from what was asked, so a row
+						// made before or after this build can hash the same
+						// delivery with a different ReplyTo (issue #306). One
+						// more compat check, same shape as the two above: swap
+						// in the stored row's own ReplyTo before giving up.
+						ok, err := sameRequestReplyToAside(hashFor, was, links, jobLinks, h)
+						if err != nil {
+							return err
+						}
+						if !ok {
+							return ErrKeyConflict
+						}
 					}
 				}
 				job.ID = id
