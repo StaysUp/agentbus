@@ -645,8 +645,12 @@ func (r *Runner) loop(ctx context.Context, lane queue.Lane, do func(queue.Job, q
 	}
 	for takeCtx.Err() == nil {
 		var t jobs.TakenWork
-		status, err := call(takeCtx, r.cfg.HTTP, r.cfg.Queue+"/api/v0/runner/take", r.token,
-			jobs.TakeRequest{WaitMS: jobs.MaxWait.Milliseconds(), Protocol: jobs.ProtocolVersion, Lane: lane}, &t)
+		// A refused take is read for control's reason (JobError): control says
+		// in words why it will not hand out work, as it does for a runner of
+		// another protocol version, and that line is the one the person needs.
+		var refused jobs.JobError
+		status, err := callErr(takeCtx, r.cfg.HTTP, r.cfg.Queue+"/api/v0/runner/take", r.token,
+			jobs.TakeRequest{WaitMS: jobs.MaxWait.Milliseconds(), Protocol: jobs.ProtocolVersion, Lane: lane}, &t, &refused)
 		switch {
 		case takeCtx.Err() != nil:
 			// A job control handed out as the take was given up is taken
@@ -655,7 +659,7 @@ func (r *Runner) loop(ctx context.Context, lane queue.Lane, do func(queue.Job, q
 		case err != nil || (status != http.StatusOK && status != http.StatusNoContent):
 			wait, grew := r.down.failed(time.Now())
 			if grew {
-				r.cfg.Logf("%s", retryLine(r.cfg.Queue, status, wait))
+				r.cfg.Logf("%s", retryLine(r.cfg.Queue, status, wait, refusalLine(refused.Error)))
 			}
 			sleep(takeCtx, wait)
 			continue
