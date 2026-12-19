@@ -121,6 +121,18 @@ func TestLocalListsItsOwnModels(t *testing.T) {
 			t.Fatalf("%s: %v, want ErrLocalRefused", status, err)
 		}
 	}
+	// Redirects from the local endpoint must not be followed to another service.
+	target := newFake(t, map[string]string{"/secret": `{"data":[{"id":"x"}]}`})
+	redir := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/secret", http.StatusFound)
+	}))
+	t.Cleanup(redir.Close)
+	if _, err := Local(context.Background(), redir.Client(), redir.URL); !errors.Is(err, ErrUnreachable) {
+		t.Fatalf("redirect: %v, want ErrUnreachable", err)
+	}
+	if len(target.seen) != 0 {
+		t.Fatalf("redirect target was requested: %v", target.seen)
+	}
 	// A local endpoint names its model as llama.cpp's server does: the .gguf
 	// file's absolute path, leading slash and all (localIDShape keeps it).
 	// A dash-leading id is no name in any list. And the local list keeps no

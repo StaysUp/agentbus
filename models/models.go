@@ -188,12 +188,18 @@ func OpenRouter(ctx context.Context, c *http.Client, base, key string) ([]Model,
 // GET <base>/v1/models with no key, one page.
 func Local(ctx context.Context, c *http.Client, base string) ([]Model, error) {
 	base = strings.TrimSuffix(base, "/") + "/v1"
+	var client http.Client
+	if c != nil {
+		client = *c
+	}
+	// Do not follow redirects from a local model endpoint to another host/service.
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	var page struct {
 		Data []struct {
 			ID string `json:"id"`
 		} `json:"data"`
 	}
-	err := get(ctx, c, base+"/models", func(http.Header) {
+	err := get(ctx, &client, base+"/models", func(http.Header) {
 		// No key: the endpoint takes none.
 	}, &page)
 	if err != nil {
