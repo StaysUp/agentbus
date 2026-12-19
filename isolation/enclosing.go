@@ -764,15 +764,54 @@ func makeScratch(sd, format string) (string, error) {
 }
 
 // tracked is what the index of the git folder gitDir holds, read through the
-// scratch folder sd over work; none when there is no index.
-func (w *gitWork) tracked(ctx context.Context, sd, work, gitDir string) ([]string, error) {
+// scratch folder sd over work; none when there is no index. When cr is not
+// nil, the index (and any split-index sharedindex.* beside it) is copied
+// through cr into sd so git never opens a path in the copy.
+func (w *gitWork) tracked(ctx context.Context, sd, work, gitDir string, cr *copyRoot) ([]string, error) {
 	index := filepath.Join(gitDir, "index")
-	fi, err := os.Stat(index)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil || !fi.Mode().IsRegular() {
-		return nil, errIndex
+	if cr != nil {
+		idxDir := filepath.Join(sd, "idx")
+		if err := os.MkdirAll(idxDir, 0o700); err != nil {
+			return nil, err
+		}
+		dst := filepath.Join(idxDir, "index")
+		if err := cr.copyRegular(index, dst); err != nil {
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errOutsideCopy) {
+				return nil, nil
+			}
+			return nil, errIndex
+		}
+		names, err := cr.readDirNames(gitDir)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errOutsideCopy) {
+				return nil, nil
+			}
+			return nil, errIndex
+		}
+		for _, name := range names {
+			if !strings.HasPrefix(name, "sharedindex.") {
+				continue
+			}
+			if err := cr.copyRegular(filepath.Join(gitDir, name), filepath.Join(idxDir, name)); err != nil {
+				if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errOutsideCopy) || errors.Is(err, errNotRegular) {
+					continue
+				}
+				return nil, errIndex
+			}
+		}
+		empty := filepath.Join(sd, "idx-empty")
+		if err := os.MkdirAll(empty, 0o700); err != nil {
+			return nil, err
+		}
+		index, work = dst, empty
+	} else {
+		fi, err := os.Stat(index)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		if err != nil || !fi.Mode().IsRegular() {
+			return nil, errIndex
+		}
 	}
 	out, err := w.git(ctx, sd, work, index, "ls-files", "-z")
 	if err != nil {
