@@ -201,7 +201,7 @@ const machineTake = `COALESCE(json_extract(j.spec, '$.machine'), '') = ''
 // folderKinds are the jobs a runner does to its machine's folders, not in a
 // session's copy: they take a runner's folder places (Take), not its turn
 // places, so an apply never waits behind running turns.
-const folderKinds = `('apply','preview','folder','home','processes')`
+const folderKinds = `('apply','preview','folder','home','processes','file')`
 
 // FolderCapacity is how many folder jobs (folderKinds) a runner of this
 // build runs at once, besides its turns, and reports as its
@@ -371,6 +371,7 @@ func addColumns(db *sql.DB) error {
 		{"runners", "caps", "TEXT"},
 		{"runners", "removed", "INTEGER"},
 		{"copies", "snapshot", "TEXT NOT NULL DEFAULT ''"},
+		{"copies", "file_used_seq", "INTEGER NOT NULL DEFAULT 0"},
 		{"jobs", "turn", "TEXT"},
 		{"ons", "idem_key", "TEXT NOT NULL DEFAULT ''"},
 		{"ons", "chain", "TEXT"},

@@ -495,6 +495,24 @@ const tempsFolder = ".temps"
 // uses it makes it.
 func TempDir(s *Space) string { return filepath.Join(s.Workdir, tempsFolder, s.ID) }
 
+// filesFolder holds each workspace's uploaded session files, under the
+// workdir beside caches and temps, never inside the copy so no uploaded file
+// enters a diff or an apply. Its name starts with a dot, so it can never be
+// a space id.
+const filesFolder = ".files"
+
+// FilesDir is a workspace's folder of uploaded session files under workdir.
+// Close removes it with the workspace.
+func FilesDir(workdir, workspace string) string {
+	return filepath.Join(workdir, filesFolder, workspace)
+}
+
+// SessionFilesDir is one session's folder of uploaded files inside its
+// workspace's FilesDir. A walled turn reads it read-only (wall.Spec.Read).
+func SessionFilesDir(workdir, workspace, session string) string {
+	return filepath.Join(FilesDir(workdir, workspace), session)
+}
+
 // Load finds the space whose copy holds dir, a folder at or inside a copy
 // under workdir, as a session's workspace names it. A folder with no space
 // record, such as a worktree made before this package kept one, is

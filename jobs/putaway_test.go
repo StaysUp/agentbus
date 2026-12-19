@@ -77,6 +77,7 @@ func TestPutAwaySettingReadFromTheStart(t *testing.T) {
 func TestPutAwayOutcomesInTheRecord(t *testing.T) {
 	e := newMigEnv(t)
 	e.q.ReadActivityWith(e.st.WorkspaceUsedAfter)
+	e.q.ReadRecordSeqWith(e.st.Last)
 	e.q.ReadPutAwayWith(func() bool { return true })
 	first := e.oldTurn("", "", "", false) // no changes: settled
 	ws := ids.WorkspaceID(first.Session)

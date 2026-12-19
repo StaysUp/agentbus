@@ -423,8 +423,9 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 			ops = append(ops, m+" "+p)
 			if strings.HasPrefix(p, "/api/v0/sessions") && m != http.MethodGet &&
 				m+" "+p != "PATCH /api/v0/sessions/{id}" && m+" "+p != "POST /api/v0/sessions" &&
-				m+" "+p != "DELETE /api/v0/sessions/{id}/messages/{message}" {
-				t.Errorf("%s %s: /sessions takes GET, POST to create a session in a workspace, PATCH to rename or archive, and DELETE to withdraw a pending message", m, p)
+				m+" "+p != "DELETE /api/v0/sessions/{id}/messages/{message}" &&
+				m+" "+p != "POST /api/v0/sessions/{id}/files" {
+				t.Errorf("%s %s: /sessions takes GET, POST to create a session or upload a session image, PATCH to rename or archive, and DELETE to withdraw a pending message", m, p)
 			}
 		}
 	}
@@ -512,9 +513,11 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	// /api/v0/machine-actions/{id} in place of POST /api/v0/folders, POST
 	// /api/v0/folder-lists, POST /api/v0/folder-makes and GET
 	// /api/v0/folder-checks/{id}, and with GET /api/v0/runners/{id} (0.7.0):
-	// one route asks a machine to act, and starts no turn.
-	if len(ops) != 89 {
-		t.Errorf("%d endpoints, want 89: %v", len(ops), ops)
+	// one route asks a machine to act, and starts no turn. 90 with POST
+	// /api/v0/sessions/{id}/files, which puts an image into the session's own
+	// folder on its machine and starts no turn.
+	if len(ops) != 90 {
+		t.Errorf("%d endpoints, want 90: %v", len(ops), ops)
 	}
 	for _, want := range []string{"POST /api/v0/turns", "GET /api/v0/turns", "GET /api/v0/turns/{id}", "POST /api/v0/turns/{id}/stop",
 		"GET /api/v0/turns/{id}/diff", "GET /api/v0/workspaces/{id}/changes", "POST /api/v0/workspaces/{id}/apply",

@@ -66,17 +66,27 @@ func oldRemovingDir(workdir string) string {
 var removingMu sync.Mutex
 
 // retire takes s's record away, then moves its copy out of s.Root, then
-// removes both. It fails only while s's copy is still whole at s.Root, and
-// then the record is put back: a copy is never left in its place with no
-// record. What is left once both are moved is removed as far as it can be,
-// and the rest waits for SweepRemoved. With nothing on disk it makes nothing.
+// removes both. It preserves uploaded session files (FilesDir) so Open can
+// safely retire a stale or absent copy without deleting images uploaded before
+// the turn starts. Close and RemoveLeft call retireWithFiles to remove
+// FilesDir as well.
 func retire(s *Space) error {
+	return retireSpace(s, false)
+}
+
+// retireWithFiles is retire plus removing uploaded session files (FilesDir).
+func retireWithFiles(s *Space) error {
+	return retireSpace(s, true)
+}
+
+func retireSpace(s *Space, removeFiles bool) error {
 	// Even an Open retry must not retire a half-published Discard as an
 	// abandoned copy. Recover the original pair first, or refuse.
 	if err := s.recoverDiscard(); err != nil {
 		return err
 	}
-	if !exists(s.state()) && !exists(s.Root) && !exists(CacheDir(s)) && !exists(TempDir(s)) {
+	hasFiles := removeFiles && exists(FilesDir(s.Workdir, s.ID))
+	if !exists(s.state()) && !exists(s.Root) && !exists(CacheDir(s)) && !exists(TempDir(s)) && !hasFiles {
 		return nil
 	}
 	aside, err := newAside(s)
@@ -119,6 +129,13 @@ func retire(s *Space) error {
 	if err := moveAside(TempDir(s), aside, "temp"); err != nil {
 		doneAside(s.Workdir, aside)
 		return err
+	}
+	// And its uploaded session files (FilesDir), only on Close / RemoveLeft.
+	if removeFiles {
+		if err := moveAside(FilesDir(s.Workdir, s.ID), aside, "files"); err != nil {
+			doneAside(s.Workdir, aside)
+			return err
+		}
 	}
 	doneAside(s.Workdir, aside)
 	return nil
@@ -197,7 +214,7 @@ func RemoveLeft(workdir, id string) error {
 	if err := unmountLeft(s.Root); err != nil {
 		return err
 	}
-	return retire(s)
+	return retireWithFiles(s)
 }
 
 // SweepRemoved removes what closed spaces left under workdir and could not

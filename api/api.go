@@ -329,6 +329,8 @@ func bodyLimit(r *http.Request) int64 {
 	case p == "/api/v0/turns" || p == "/api/v0/mcp":
 		// A tool call can carry a turn's prompt.
 		return MaxRunBody
+	case r.Method == http.MethodPost && isSessionFilesPath(p):
+		return queue.MaxSessionFileBytes
 	case p == "/api/v0/events":
 		return MaxEventBody
 	case strings.HasPrefix(p, "/api/v0/settings/"):
@@ -355,6 +357,13 @@ const MaxFolder = run.MaxFolder
 const MaxStreams = 32
 
 var sessionID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+// isSessionFilesPath reports whether p is /api/v0/sessions/{id}/files.
+func isSessionFilesPath(p string) bool {
+	parts := strings.Split(p, "/")
+	return len(parts) == 6 && parts[0] == "" && parts[1] == "api" && parts[2] == "v0" &&
+		parts[3] == "sessions" && sessionID.MatchString(parts[4]) && parts[5] == "files"
+}
 
 // sessionQuery is the session query of a route that filters by it
 // (atSessionQuery): the session, and whether one was sent. A value sent twice,

@@ -20,6 +20,7 @@ func (r recStub) ApprovalEvents() ([]event.Event, error)                  { retu
 func (r recStub) Applied(ids.WorkspaceID) (applied.State, error)          { return applied.Empty(), nil }
 func (r recStub) CostOfTurns([]string) (float64, error)                   { return 0, nil }
 func (r recStub) WorkspaceUsedAfter(ids.WorkspaceID, int64) (bool, error) { return false, nil }
+func (r recStub) Last() int64                                             { return 0 }
 func (r recStub) OpenHoldsOfTurn(string) ([]store.OpenHold, error)        { return nil, nil }
 func (r recStub) Made(string) (bool, error)                               { return false, nil }
 func (r recStub) AppendOnce(event.Event) (bool, error)                    { return true, nil }

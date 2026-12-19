@@ -437,6 +437,10 @@ type Request struct {
 	// points there (tempVars). Close removes it. A walled turn needs one:
 	// the shared /tmp is not writable in the wall, so there is no fallback.
 	Temp string
+	// Files is the workspace's folder of uploaded session files on the runner
+	// (isolation.FilesDir): the session's own is <Files>/<session>, exposed
+	// read-only inside a Copy or Sandbox wall (wall.Spec.Read). "" leaves none.
+	Files string
 	// AgentID, Access and KeyEnv: the saved agent and how it reaches its
 	// model (Access). Every turn needs Harness, a next one too (NoAgent):
 	// with Session, the turn runs on that agent in the session's folder.
@@ -637,7 +641,7 @@ func (e *Engine) Start(req Request) (*Turn, error) {
 			continuity = ByTranscript
 		}
 	}
-	return e.start(turn{harness: req.Harness, folder: req.Folder, continuity: continuity, context: context, folderRef: req.FolderRef, workspace: req.Workspace, copy: req.Copy, wallNoSockets: req.WallNoSockets, sandbox: req.Copy && req.Sandbox, cache: req.Cache, temp: req.Temp, session: id, id: req.Turn,
+	return e.start(turn{harness: req.Harness, folder: req.Folder, continuity: continuity, context: context, folderRef: req.FolderRef, workspace: req.Workspace, copy: req.Copy, wallNoSockets: req.WallNoSockets, sandbox: req.Copy && req.Sandbox, cache: req.Cache, temp: req.Temp, files: req.Files, session: id, id: req.Turn,
 		model: model, prompt: req.Prompt, key: req.IdempotencyKey,
 		agentID: req.AgentID, agentName: req.AgentName, agentDescription: req.AgentDescription, access: req.Access, keyEnv: req.KeyEnv, origin: req.Origin, askedApart: req.AskedApart, note: req.Note, root: req.Root, depth: req.Depth,
 		token: req.Token, apiURL: req.APIURL, standIn: req.StandIn, ownLogin: req.OwnLogin, signin: req.Signin, allowOnce: req.AllowOnce, recorded: req.Recorded,
@@ -856,7 +860,7 @@ func (e *Engine) next(req Request) (*Turn, error) {
 		return fail(refuse(http.StatusBadRequest, "folder is not this session's folder "+strconv.Quote(c.Folder)+
 			"; leave folder out to use the session's"))
 	}
-	t := turn{next: true, harness: agent, folder: c.Folder, folderRef: c.FolderRef, workspace: req.Workspace, copy: req.Copy, wallNoSockets: req.WallNoSockets, sandbox: req.Copy && req.Sandbox, cache: req.Cache, temp: req.Temp, session: session, id: req.Turn, resumeID: c.ResumeID, replayFrom: from,
+	t := turn{next: true, harness: agent, folder: c.Folder, folderRef: c.FolderRef, workspace: req.Workspace, copy: req.Copy, wallNoSockets: req.WallNoSockets, sandbox: req.Copy && req.Sandbox, cache: req.Cache, temp: req.Temp, files: req.Files, session: session, id: req.Turn, resumeID: c.ResumeID, replayFrom: from,
 		recoveredFrom: recovered, recoveredWhy: recoveredWhy, continuity: continuity, model: model,
 		prompt: req.Prompt, context: context, key: req.IdempotencyKey,
 		agentID: agentID, agentName: req.AgentName, agentDescription: req.AgentDescription, access: access, keyEnv: keyEnv, origin: req.Origin, askedApart: req.AskedApart, note: req.Note, root: req.Root, depth: req.Depth,
@@ -973,6 +977,7 @@ type turn struct {
 	sandbox                  bool   // with copy, Sandbox mode: the person's permission rules apply
 	cache                    string // Copy mode: the session's own cache folder (Request.Cache)
 	temp                     string // Copy mode: the workspace's folder of private temp folders (Request.Temp)
+	files                    string // Copy mode: the workspace's folder of uploaded session files (Request.Files)
 	folderRef                string // the person's folder, by its reference
 	id                       string // the turn id
 	resumeID                 string // a next turn by resume: the conversation it continues; empty for a first
@@ -1380,6 +1385,19 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		if sessionHome != "" {
 			keep = append(keep, sessionHome)
 		}
+		var read []string
+		if t.files != "" {
+			filesDir := filepath.Join(t.files, t.session)
+			if err := os.MkdirAll(filesDir, 0o700); err != nil {
+				e.cfg.Logf("run.refused agent=%s reason=files_folder", t.harness)
+				return nil, refuse(http.StatusInternalServerError, "the session's own files folder could not be made")
+			}
+			if fi, err := os.Lstat(filesDir); err != nil || !fi.IsDir() {
+				e.cfg.Logf("run.refused agent=%s reason=files_folder", t.harness)
+				return nil, refuse(http.StatusInternalServerError, "the session's own files folder could not be made")
+			}
+			read = append(read, filesDir)
+		}
 		level := WallCopy
 		if t.sandbox {
 			level = WallSandbox
@@ -1388,7 +1406,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		// home and the runner's name their folders: the record labels them
 		// (recordRefused). The wall reads none of it.
 		expected = harness.Expected(cmd.Env, hostEnv)
-		walled = &Wall{Level: level, Folder: t.folder, Keep: keep, Own: own, Data: data, Hide: hide, NoSockets: t.wallNoSockets,
+		walled = &Wall{Level: level, Folder: t.folder, Keep: keep, Own: own, Read: read, Data: data, Hide: hide, NoSockets: t.wallNoSockets,
 			State: harness.State(hostEnv), Home: envValue(cmd.Env, "HOME")}
 		// Two facts: the harness's own sandbox is off in any wall; its own
 		// permission checks are off in Copy only, which has no rules.

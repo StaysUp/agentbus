@@ -97,6 +97,11 @@ type Result struct {
 	// control keeps them in memory only (Queue.ProcessesShown), never in
 	// the job's stored result.
 	Processes *ProcessList `json:"processes,omitempty"`
+	// File, for a file job (KindFile): the path and metadata of the uploaded
+	// file written into the session's own folder. Names a host path, so
+	// control keeps it in memory only (Queue.FileShown), never in the job's
+	// stored result.
+	File *SessionFile `json:"file,omitempty"`
 
 	// Pointers to the outcomes control keeps in its record, from 0.5 (the
 	// record holds every outcome once; the job only names it): the turn's

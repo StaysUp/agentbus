@@ -173,6 +173,7 @@ type Runner struct {
 	lease           time.Duration
 	cleanMu         sync.Mutex      // one workspace removal at a time
 	cleaned         map[string]bool // sessions this process already cleaned, under cleanMu
+	fileMu          sync.Mutex      // serializes per-session file writes and quota checks
 	// openMu holds one *sync.Mutex per workspace id, so two first turns of one
 	// workspace (two sessions a caller started at once) do not open the same
 	// copy on disk concurrently: the first makes it, the rest load it.
@@ -763,6 +764,10 @@ type attempt struct {
 	// wallNoSockets is the shape of the turn's wall, from the one reading
 	// of the probe that allowed the turn (wallReading).
 	wallNoSockets bool
+	// closing says holdCopy saw a close or put-away already in flight for this
+	// file job's workspace, so fileWork refuses rather than writing into a
+	// workspace being retired.
+	closing bool
 
 	cancel, stale chan struct{} // closed when a heartbeat hears it
 	// signin is control's word that the turn's agent can get no
@@ -900,15 +905,23 @@ type copyHolder struct {
 
 // waitsFor is the one rule of who goes ahead of whom in a copy. Every attempt
 // waits for every earlier attempt in its copy, a turn or command control
-// declared lost whose process has not stopped yet among them. There is one
-// exception, and only one: a turn (the person's or delegated) passes an
-// earlier command (run_command), as control lets a turn run beside one
-// (queue: a command stands in the workspace's lane as delegated work). A
-// command, a discard, an update, a close, a put-away, and any kind added
-// later wait for everything earlier.
+// declared lost whose process has not stopped yet among them. There are two
+// exceptions: a turn (the person's or delegated) passes an earlier command
+// (run_command), as control lets a turn run beside one (queue: a command stands
+// in the workspace's lane as delegated work); and a session file upload
+// (KindFile) only serializes with close and put-away, so it never blocks or
+// waits behind turns or commands while still preventing a write from racing
+// workspace retirement. A command, a discard, an update, a close, a put-away,
+// and any kind added later wait for everything earlier.
 func (h *copyHolder) waitsFor(earlier *copyHolder) bool {
 	if h.kind == queue.KindTurn && earlier.kind == queue.KindExec {
 		return false
+	}
+	if h.kind == queue.KindFile {
+		return earlier.kind == queue.KindClose || earlier.kind == queue.KindPutAway
+	}
+	if earlier.kind == queue.KindFile {
+		return h.kind == queue.KindClose || h.kind == queue.KindPutAway
 	}
 	return true
 }
@@ -925,6 +938,9 @@ func (r *Runner) holdCopy(ctx context.Context, at *attempt) (release func(), ok 
 		return func() {}, true
 	}
 	key := queue.CopyKey(at.job.Spec.Workspace, at.job.Session)
+	if at.job.Kind == queue.KindFile {
+		key = at.job.Spec.FileWorkspace
+	}
 	if key == "" {
 		return func() {}, true
 	}
@@ -938,6 +954,13 @@ func (r *Runner) holdCopy(ctx context.Context, at *attempt) (release func(), ok 
 		if me.waitsFor(h) {
 			ahead = append(ahead, h)
 		}
+	}
+	if at.job.Kind == queue.KindFile && len(ahead) > 0 {
+		// A close or put-away is already in flight for this workspace: refuse
+		// the upload rather than recreating .files/<ws> after retire moves it.
+		r.copiesMu.Unlock()
+		at.closing = true
+		return func() {}, true
 	}
 	r.copies[key] = append(r.copies[key], me)
 	r.copiesMu.Unlock()
@@ -1452,6 +1475,9 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	case job.Kind == queue.KindProcesses:
 		at.finish(ctx, r.processesWork(at))
 		return
+	case job.Kind == queue.KindFile:
+		at.finish(ctx, r.fileWork(ctx, at))
+		return
 	case job.Kind == queue.KindExec:
 		if f, ok := r.execWork(ctx, at); ok {
 			at.finish(ctx, f)
@@ -1659,6 +1685,7 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 		if at.space != nil {
 			req.Cache = isolation.CacheDir(at.space)
 			req.Temp = isolation.TempDir(at.space)
+			req.Files = isolation.FilesDir(at.space.Workdir, at.space.ID)
 		}
 	}
 	// The agent's token for the API is control's, always: the engine makes

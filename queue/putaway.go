@@ -31,6 +31,7 @@ package queue
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -49,6 +50,14 @@ type ActivityReader func(ws ids.WorkspaceID, after int64) (bool, error)
 // inside its own transaction, on the queue's one connection: they read the
 // record only and never call back into the queue.
 func (q *Queue) ReadActivityWith(r ActivityReader) { q.activity = r }
+
+// RecordSeqReader returns the record's latest committed sequence number.
+type RecordSeqReader func() int64
+
+// ReadRecordSeqWith sets how the queue reads the record's latest committed seq
+// when a session file upload finishes, so putAwayWhy keeps copies with files
+// uploaded at or after the event that queued a put-away.
+func (q *Queue) ReadRecordSeqWith(r RecordSeqReader) { q.recordSeq = r }
 
 // PutAwaySetting says whether putting copies away is on in the settings now.
 type PutAwaySetting func() bool
@@ -163,6 +172,14 @@ func (q *Queue) putAwayWhy(tx *sql.Tx, team, id string, ws ids.WorkspaceID, fork
 	if busy > 0 {
 		return KeptBusy, nil
 	}
+	// An in-flight session file upload for this workspace keeps the copy too.
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM jobs WHERE team = ? AND state IN ('queued','taken','running') AND kind = 'file'
+		AND json_extract(spec, '$.file_workspace') = ?`, team, string(ws)).Scan(&busy); err != nil {
+		return "", fmt.Errorf("queue: read put-away lane: %w", err)
+	}
+	if busy > 0 {
+		return KeptBusy, nil
+	}
 	// A turn of a workspace made from this one's copy, not yet ended, may
 	// still need this copy to make its own (forkTake): keep it until it has.
 	// A fork whose copy was made and put away since makes it again from its
@@ -185,6 +202,14 @@ func (q *Queue) putAwayWhy(tx *sql.Tx, team, id string, ws ids.WorkspaceID, fork
 		return KeptNoRecord, nil
 	}
 	if used {
+		return KeptUsed, nil
+	}
+	// A session file uploaded to this copy at or after because.Seq keeps it.
+	var fileSeq int64
+	if err := tx.QueryRow(`SELECT COALESCE(file_used_seq, 0) FROM copies WHERE id = ? AND team = ?`, string(ws), team).Scan(&fileSeq); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("queue: read copy file use: %w", err)
+	}
+	if fileSeq > 0 && fileSeq >= because.Seq {
 		return KeptUsed, nil
 	}
 	st, err := q.applied(ws)

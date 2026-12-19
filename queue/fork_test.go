@@ -53,6 +53,7 @@ func TestForkIsPutAwayWhenItsTurnEnds(t *testing.T) {
 	st := withRecord(t, q)
 	q.ReadAppliedWith(st.Applied)
 	q.ReadActivityWith(st.WorkspaceUsedAfter)
+	q.ReadRecordSeqWith(st.Last)
 	q.ReadPutAwayWith(func() bool { return true })
 	rn := capsRunner(t, q, nil, &Capabilities{Machine: conA, Wall: walls("copy").Wall})
 
