@@ -1,23 +1,27 @@
 package api
 
 // B6: the gate for tool calls. Every call an agent makes to an AgentBus tool
-// (mcp.go, callTool) is decided before it runs — by the tool's effect and the
+// (mcp.go, callTool) is decided before it runs — by the tool's name and the
 // person's rules, the SAME allow/ask/refuse the gateway applies to a shell
 // command, through the one decision function (gateway.DecideTool over
 // gateway.Rules read from permissions.toml). His call, 2026-11-18: one rules
 // list, one decision function, two checkpoints, no second copy.
 //
 // The gate knows nothing about what a tool does (his decision, 2026-11-18,
-// DESIGN_0_6_tools.md #8). It decides from the tool's name, its declared effect
-// and the person's rules, plus one permission step (authorize), in this order
+// DESIGN_0_6_tools.md #8). It decides from the tool's name and the person's
+// rules, plus one permission step (authorize), in this order
 // at the one dispatch point every tool shares (callTool): authorize -> decide
 // -> hold if Ask -> run. It does NOT decode or validate the tool's inputs; the
 // tool validates its own after the gate, so a call the tool later rejects (an
 // empty title) may be held first, by design, bounded by the admission cap.
 //
-// A tool that only reads, with no rule, runs. A tool that does something, with
-// no rule, is held for a person. A forbid/ask/allow entry naming the tool
-// overrides the default. The gate runs only for an agent's own call (a turn
+// A tool has no default of its own: whether it only reads (its route's method,
+// its MCP readOnlyHint) never enters the decision (gateway.DecideTool). A
+// forbid, ask or allow entry naming the tool decides it; else a tool:* entry
+// does; a tool on no list is held for a person (Ask). The default allow list
+// holds tool:* (settings/policy.go), so a person who changed nothing is asked
+// about no tool, and one who takes tool:* out of allow is asked about every
+// tool no entry names. The gate runs only for an agent's own call (a turn
 // token); the authorize step refuses a call the caller may not make (out of its
 // tree, [agent_api] off) at once, before any hold.
 //
