@@ -617,7 +617,7 @@ func TestQueueWritesRefuseRevokedChain(t *testing.T) {
 		return j.ID
 	}
 	oldPreviewID := seedCancelled(KindPreview, func() (Job, error) {
-		j, _, _, err := q.PreviewBy(DefaultTeam, wsPreview, nil)
+		j, _, err := q.PreviewBy(DefaultTeam, wsPreview, nil)
 		return j, err
 	})
 	oldHomeID := seedCancelled(KindHome, func() (Job, error) {
@@ -685,7 +685,7 @@ func TestQueueWritesRefuseRevokedChain(t *testing.T) {
 	if _, _, err := q.RegisterFolder(DefaultTeam, FolderRequest{Machine: machine, Paths: []string{"/tmp"}, By: revBy}); !errors.Is(err, ErrTreeRevoked) {
 		t.Errorf("RegisterFolder: %v, want ErrTreeRevoked", err)
 	}
-	if _, _, _, err := q.PreviewBy(DefaultTeam, wsPreview, revBy); !errors.Is(err, ErrTreeRevoked) {
+	if _, _, err := q.PreviewBy(DefaultTeam, wsPreview, revBy); !errors.Is(err, ErrTreeRevoked) {
 		t.Errorf("PreviewBy: %v, want ErrTreeRevoked", err)
 	}
 	if _, err := q.AskHomeBy(DefaultTeam, machine, revBy); !errors.Is(err, ErrTreeRevoked) {
@@ -719,7 +719,7 @@ func TestQueueWritesRefuseRevokedChain(t *testing.T) {
 
 	// Live caller (beside) still cleans up the old ended+cancelled jobs and creates new ones.
 	liveBy := &By{Kind: "person", KeyID: beside.ID}
-	if j, _, _, err := q.PreviewBy(DefaultTeam, wsPreview, liveBy); err != nil {
+	if j, _, err := q.PreviewBy(DefaultTeam, wsPreview, liveBy); err != nil {
 		t.Errorf("live PreviewBy: %v", err)
 	} else if got, err := q.List(DefaultTeam, Filter{Kind: KindPreview}, 10); err != nil || len(got) != 1 || got[0].ID != j.ID {
 		t.Errorf("preview jobs after live PreviewBy: %+v %v, want only new %s", got, err, j.ID)

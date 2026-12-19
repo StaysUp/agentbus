@@ -1820,7 +1820,7 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		t.Fatalf("msgPending state = %s (steer=%s), want pending", state, msgPending.Links.Steer)
 	}
 
-	// Seed four independent ready sandbox workspaces (each with one finished
+	// Seed independent ready sandbox workspaces (each with one finished
 	// turn with changeset & checkpoint) for apply, discard, update, and close.
 	appliedByWS := map[ids.WorkspaceID]applied.State{}
 	e.q.ReadAppliedWith(func(ws ids.WorkspaceID) (applied.State, error) {
@@ -1877,6 +1877,16 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 	}
 	wsApply, _ := seedReadyWS("apply")
 	wsDiscard, _ := seedReadyWS("discard")
+	wsPreview, previewTurn := seedReadyWS("preview")
+	head, err := e.q.JobByTurn(queue.DefaultTeam, previewTurn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previewID := newEventID()
+	if _, err := e.store.AppendOnce(event.Event{ID: previewID, Kind: event.ChangesPreviewed, Time: clock(),
+		Workspace: wsPreview, Previewed: &event.Previewed{Turn: previewTurn, WorkEnd: &head.EndSeq}}); err != nil {
+		t.Fatal(err)
+	}
 	wsUpdate, _ := seedReadyWS("update")
 	wsClose, _ := seedReadyWS("close")
 
@@ -1943,6 +1953,7 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		"DELETE /api/v0/ons/{id}":                         {path: "/api/v0/ons/" + onDel.ID},
 		"POST /api/v0/workspaces":                         {path: "/api/v0/workspaces", body: `{"folder_ref":"` + ref + `","machine":"` + machine + `"}`},
 		"POST /api/v0/workspaces/{id}/discard":            {path: "/api/v0/workspaces/" + wsDiscard + "/discard"},
+		"POST /api/v0/workspaces/{id}/discard-preview":    {path: "/api/v0/workspaces/" + wsPreview + "/discard-preview", body: `{"preview_event":"` + previewID + `"}`},
 		"POST /api/v0/workspaces/{id}/close":              {path: "/api/v0/workspaces/" + wsClose + "/close"},
 		"POST /api/v0/workspaces/{id}/update":             {path: "/api/v0/workspaces/" + wsUpdate + "/update"},
 		"POST /api/v0/workspaces/{id}/apply":              {path: "/api/v0/workspaces/" + wsApply + "/apply"},

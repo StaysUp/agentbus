@@ -2862,7 +2862,11 @@ func (q *Queue) Start(runnerID, attemptID string, number int, lease time.Duratio
 			return err
 		}
 		if a.State == Taken {
-			if _, err := tx.Exec(`UPDATE attempts SET state = ?, started = ?, lease_until = ? WHERE id = ?`,
+			// A turn can overlap an old exec job. Keep the queue's end number
+			// at its first start, so a retried start or a clock change cannot
+			// make that turn's checkpoint appear to cover a later finish.
+			if _, err := tx.Exec(`UPDATE attempts SET state = ?, started = ?, lease_until = ?,
+				end_seq_at_start = (`+maxEndSQL+`) WHERE id = ?`,
 				Running, nanos(now), nanos(now.Add(lease)), a.ID); err != nil {
 				return fmt.Errorf("queue: write attempt: %w", err)
 			}

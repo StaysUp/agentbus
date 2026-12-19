@@ -74,7 +74,7 @@ func TestChangesNotReadyUntilTheFinisherEnds(t *testing.T) {
 	}
 	notReady := func(when string, ws ids.WorkspaceID) {
 		t.Helper()
-		if _, _, _, err := q.PreviewBy(queue.DefaultTeam, ws, nil); !errors.Is(err, queue.ErrTurnNotEnded) {
+		if _, _, err := q.PreviewBy(queue.DefaultTeam, ws, nil); !errors.Is(err, queue.ErrTurnNotEnded) {
 			t.Fatalf("preview %s: %v, want ErrTurnNotEnded", when, err)
 		}
 		if _, _, err := q.ApplyWorkspace(queue.DefaultTeam, ws, "", nil); !errors.Is(err, queue.ErrTurnNotEnded) {
@@ -83,9 +83,9 @@ func TestChangesNotReadyUntilTheFinisherEnds(t *testing.T) {
 	}
 	previewOf := func(when string, ws ids.WorkspaceID, want string) {
 		t.Helper()
-		p, turn, _, err := q.PreviewBy(queue.DefaultTeam, ws, nil)
-		if err != nil || turn != want {
-			t.Fatalf("preview %s: turn %q, %v; want a preview up to %s", when, turn, err, want)
+		p, cursor, err := q.PreviewBy(queue.DefaultTeam, ws, nil)
+		if err != nil || cursor.Turn != want {
+			t.Fatalf("preview %s: turn %q, %v; want a preview up to %s", when, cursor.Turn, err, want)
 		}
 		// Nobody runs it: stopped, as the API stops a preview it gave up on.
 		if _, err := q.Cancel(queue.DefaultTeam, p.ID); err != nil {
@@ -111,7 +111,7 @@ func TestChangesNotReadyUntilTheFinisherEnds(t *testing.T) {
 		t.Fatal(err)
 	}
 	end(finished(queue.LaneFolders, queue.Result{Apply: &queue.ApplyResult{Files: []string{"a.txt"}}}, nil))
-	if _, _, _, err := q.PreviewBy(queue.DefaultTeam, ws, nil); !errors.Is(err, queue.ErrAllApplied) {
+	if _, _, err := q.PreviewBy(queue.DefaultTeam, ws, nil); !errors.Is(err, queue.ErrAllApplied) {
 		t.Fatalf("preview with everything applied and no turn running: %v, want ErrAllApplied", err)
 	}
 

@@ -156,6 +156,8 @@ var turnTokenDoc = map[string]string{
 	"sessionEvents":    docSession,
 	"searchSession":    docSession,
 	"sessionContext":   docSession,
+
+	"discardWorkspacePreview": docCopy,
 }
 
 // turnReads is the one rule for which sessions a turn token reads. The
@@ -222,6 +224,9 @@ var constraints = map[string]func(*openapi3.Schema){
 		}
 	},
 	"NewAgent.mode": modeEnum,
+
+	"DiscardPreviewRequest":               closed,
+	"DiscardPreviewRequest.preview_event": pattern(discardPreviewEventID.String()),
 
 	"EventRequest":         closed,
 	"EventRequest.kind":    pattern(customKind.String()),

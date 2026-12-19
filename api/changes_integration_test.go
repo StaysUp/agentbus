@@ -318,7 +318,8 @@ func TestSessionChangesFirstTurnRunning(t *testing.T) {
 				if code != 409 || !strings.Contains(out, applyTurnNotEnded) {
 					t.Fatalf("preview while the first turn runs: %d %s, want 409 not ready", code, out)
 				}
-			} else if c := changesOf(t, e, first.Session); c.Isolated || c.Unapplied || c.Why != changesNotIsolated || c.Turn != "" || len(c.Files) != 0 {
+			} else if c := changesOf(t, e, first.Session); c.Isolated || c.Unapplied || c.Why != changesNotIsolated || c.Turn != "" || len(c.Files) != 0 ||
+				!c.DiscardPreview || c.Event != "" || c.DiscardPreviewEvent != "" {
 				t.Fatalf("preview while the first turn runs: %+v", c)
 			}
 			release(dir, "hold")
@@ -611,6 +612,119 @@ func TestSessionChangesNotReusedWhileATurnUpdates(t *testing.T) {
 	var pinned WorkspaceChangesPage
 	if code, out := as(t, e, token, "GET", "/api/v0/workspaces/"+session+"/changes?event="+saved.Event, ""); code != 200 || json.Unmarshal([]byte(out), &pinned) != nil || !pinned.Stale {
 		t.Fatalf("a page pinned to the saved preview while a turn takes in the folder: %d %s, want it stale", code, out)
+	}
+}
+
+// Even when the apply cursor is unchanged, a preview must be retaken if it
+// predates the latest finished work or does not carry a work revision.
+func TestSessionChangesRefreshesDiscardPreview(t *testing.T) {
+	e, q, r, session, turn, later := changesQueue(t)
+	path := "/api/v0/workspaces/" + session + "/changes"
+	result, err := json.Marshal(queue.Result{Preview: &queue.PreviewResult{
+		Files: []queue.PreviewFile{{Path: "a.txt", Change: "modified"}}, Count: 1,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Drive an ordinary GET and finish its preview job. If it wrongly reuses
+	// the cache, fail on its answer instead of waiting for a job indefinitely.
+	readNew := func(canDiscard bool) WorkspaceChangesPage {
+		t.Helper()
+		type response struct {
+			code int
+			body string
+		}
+		got := make(chan response, 1)
+		go func() {
+			code, body := getRaw(e, token, path)
+			got <- response{code, body}
+		}()
+		testwait.Until(t, "a new preview job queued", func() bool {
+			select {
+			case old := <-got:
+				t.Fatalf("GET returned without a new preview job: %d %s", old.code, old.body)
+			default:
+			}
+			jobs, err := q.List(queue.DefaultTeam, queue.Filter{Kind: queue.KindPreview, Open: true}, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return len(jobs) != 0
+		})
+		endJob(t, q, r, true, queue.Finish{Status: queue.Finished, Result: result})
+		out := testwait.Recv(t, "the new preview response", got)
+		var p WorkspaceChangesPage
+		if out.code != 200 || json.Unmarshal([]byte(out.body), &p) != nil || p.Event == "" || p.Stale || p.Turn != turn || p.Count != 1 {
+			t.Fatalf("new preview of the same change: %d %s", out.code, out.body)
+		}
+		want := ""
+		if canDiscard {
+			want = p.Event
+		}
+		if !p.DiscardPreview || p.DiscardPreviewEvent != want {
+			t.Fatalf("new preview: want discard event %q, got %s", want, out.body)
+		}
+		return p
+	}
+	checkSaved := func(query, id string, stale bool) {
+		t.Helper()
+		code, out := as(t, e, token, "GET", path+query, "")
+		var p WorkspaceChangesPage
+		wantDiscardEvent := id
+		if stale {
+			wantDiscardEvent = ""
+		}
+		if code != 200 || json.Unmarshal([]byte(out), &p) != nil || p.Event != id || p.Stale != stale ||
+			len(p.Files) != 1 || !p.DiscardPreview || p.DiscardPreviewEvent != wantDiscardEvent {
+			t.Fatalf("saved preview %s with stale=%v and discard event %q: %d %s", id, stale, wantDiscardEvent, code, out)
+		}
+	}
+
+	first := readNew(true)
+	checkSaved("?event="+first.Event, first.Event, false)
+	if _, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{
+		Harness: "claude", Session: ids.SessionID(session), Isolate: true, Prompt: "again",
+	}, queue.Links{}); err != nil {
+		t.Fatal(err)
+	}
+	endJob(t, q, r, false, queue.Finish{Status: queue.Failed})
+	checkSaved("?event="+first.Event, first.Event, true)
+	second := readNew(true)
+	if second.Event == first.Event {
+		t.Fatal("GET reused the preview from before the failed turn")
+	}
+
+	// Simulate a stored preview from before the work revision was recorded.
+	old, found, err := e.store.PreviewByID(session, second.Event)
+	if err != nil || !found || old.Previewed == nil || old.Previewed.WorkEnd == nil {
+		t.Fatalf("stored preview with a work revision: found=%v err=%v event=%+v", found, err, old)
+	}
+	old.ID, old.Time, old.Previewed.WorkEnd = newEventID(), time.Now().UTC(), nil
+	if _, _, err := e.store.Append(old); err != nil {
+		t.Fatal(err)
+	}
+	checkSaved("?event="+old.ID, old.ID, true)
+	offline := queue.RunnerFresh + time.Second
+	later(offline)
+	checkSaved("?fresh=true", old.ID, true)
+	later(-offline)
+	if fresh := readNew(true); fresh.Event == old.ID {
+		t.Fatal("GET reused the preview without a work revision")
+	}
+
+	// A legacy command edits the copy without publishing a changeset. A
+	// refresh can show the recorded diff but cannot authorize a reset.
+	if _, _, err := q.Create(queue.DefaultTeam, queue.KindExec, "", queue.Spec{
+		Workspace: ids.WorkspaceID(session), Machine: "con_aaaaaaaaaaaaaaaa", Isolate: true, Command: "make test",
+	}, queue.Links{}); err != nil {
+		t.Fatal(err)
+	}
+	endJob(t, q, r, false, queue.Finish{Status: queue.Finished})
+	page := readNew(false)
+	if code, out := as(t, e, token, "POST", "/api/v0/workspaces/"+session+"/discard-preview",
+		`{"preview_event":"`+page.Event+`"}`); code != 412 {
+		t.Fatalf("discard using the paging event after a command: %d %s, want 412", code, out)
 	}
 }
 
