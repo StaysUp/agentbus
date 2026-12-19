@@ -62,7 +62,7 @@ call_api GET /api/v0/turns/T/diff               # a turn's summary: counts, cost
 call_api GET /api/v0/turns/T/changes            # a page of the turn's changed files
 call_api GET /api/v0/sessions/S/search?q=cache  # search a session's history
 ask_agent agent=<agent id> prompt=...           # ask another agent, in your workspace
-start_agent agent=<agent id> prompt=...         # start another agent in a new copy of your folder
+start_agent agent=<agent id> prompt=...         # start another agent in a new workspace of your folder
 ```
 
 `T` is a turn id (`t_` and 16 hex digits). `S` is a session id. `W` is a workspace id (`ws_` and 16
