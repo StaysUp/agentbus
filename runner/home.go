@@ -4,7 +4,9 @@ package runner
 // (settings.UsualHomeFiles) this machine's home holds, for a home job
 // (queue.KindHome). The runner, not control, sees the home. It answers names,
 // kinds and sizes only: no file is opened, and a vendor sign-in file is never
-// counted or listed (settings.SignInFile).
+// counted or listed, by its name or by its file (settings.SignInFiles,
+// homefiles.SignIns): a hard link to one, or another case of its name on a
+// case-insensitive disk, is left out too, as home_files leaves it out.
 
 import (
 	"io/fs"
@@ -45,6 +47,7 @@ func ListHome(home string, paths []string) []queue.HomeFile {
 	if h, err := filepath.EvalSymlinks(home); err == nil {
 		realHome = h
 	}
+	there := homefiles.SignInsAt(realHome, settings.SignInFiles())
 	for _, p := range paths {
 		rel := filepath.Clean(strings.TrimPrefix(p, "~/"))
 		if settings.SignInFile(p) != "" {
@@ -58,7 +61,7 @@ func ListHome(home string, paths []string) []queue.HomeFile {
 			continue
 		}
 		info, err := os.Stat(src)
-		if err != nil {
+		if err != nil || there.Of(info) != "" {
 			continue
 		}
 		wantDir := strings.HasSuffix(p, "/")
@@ -79,7 +82,7 @@ func ListHome(home string, paths []string) []queue.HomeFile {
 					return nil
 				}
 				i, err := d.Info()
-				if err != nil {
+				if err != nil || there.Of(i) != "" {
 					return nil
 				}
 				f.Files++

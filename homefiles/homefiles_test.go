@@ -234,12 +234,10 @@ func TestCopyGrantsFilesOnly(t *testing.T) {
 	}
 }
 
-// signIns stands for settings.SignInFile, which homefiles may not use: the
+// signIns stands for settings.SignInFiles, which homefiles may not use: the
 // same paths.
-func signIns(rel string) string {
-	return map[string]string{".claude/.credentials.json": "Claude Code's sign-in", ".claude/.claude.json": "Claude Code's account file",
-		".codex/auth.json": "codex's sign-in", ".gemini/antigravity-cli/antigravity-oauth-token": "agy's sign-in"}[filepath.Clean(rel)]
-}
+var signIns = map[string]string{".claude/.credentials.json": "Claude Code's sign-in", ".claude/.claude.json": "Claude Code's account file",
+	".codex/auth.json": "codex's sign-in", ".gemini/antigravity-cli/antigravity-oauth-token": "agy's sign-in"}
 
 // age sets p's time to d ago.
 func age(t *testing.T, p string, d time.Duration) {
@@ -319,6 +317,52 @@ func TestCopyGrantsSignInsNever(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(home, f)); err != nil {
 			t.Errorf("%s did not go", f)
 		}
+	}
+}
+
+// A vendor sign-in under another name for the same file never goes either:
+// a hard link to it (named, refused; in a folder, left out, the folder's
+// other files still go), and, on a case-insensitive disk such as macOS's
+// default, another case of its name. Names alone cannot see either.
+func TestCopyGrantsSignInsByFile(t *testing.T) {
+	user, dir := t.TempDir(), t.TempDir()
+	home, record := filepath.Join(dir, "S"), filepath.Join(dir, "S.grants")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(user, ".codex", "auth.json"), "secret-shaped")
+	write(t, filepath.Join(user, "dotfiles", "codex", "config.toml"), "")
+	if err := os.Link(filepath.Join(user, ".codex", "auth.json"), filepath.Join(user, "dotfiles", "codex", "auth.json")); err != nil {
+		t.Skipf("no hard links here: %v", err)
+	}
+	var e *Error
+	if err := CopyGrants(home, record, user, []string{"~/dotfiles/codex/auth.json"}, signIns); !errors.As(err, &e) || !strings.Contains(err.Error(), "codex's sign-in") {
+		t.Errorf("a hard link to codex's sign-in, named: %v, want a refusal naming it", err)
+	}
+	if err := CopyGrants(home, record, user, []string{"~/dotfiles"}, signIns); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(home, "dotfiles", "codex", "auth.json")); err == nil {
+		t.Error("a hard link to codex's sign-in went into the session's home inside a folder")
+	}
+	if _, err := os.Stat(filepath.Join(home, "dotfiles", "codex", "config.toml")); err != nil {
+		t.Errorf("the folder's other file did not go: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(user, ".CODEX", "auth.json")); err != nil {
+		t.Log("a case-sensitive disk: ~/.CODEX is another folder here, so that case is left to a case-insensitive one")
+		return
+	}
+	for _, g := range []string{"~/.CODEX/auth.json", "~/.Codex/AUTH.json"} {
+		if err := CopyGrants(home, record, user, []string{g}, signIns); !errors.As(err, &e) || !strings.Contains(err.Error(), "codex's sign-in") {
+			t.Errorf("%s on a case-insensitive disk: %v, want a refusal naming codex's sign-in", g, err)
+		}
+	}
+	if err := CopyGrants(home, record, user, []string{"~/.CODEX"}, signIns); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(home, ".CODEX", "auth.json")); err == nil {
+		t.Error("codex's sign-in went into the session's home as ~/.CODEX/auth.json")
 	}
 }
 

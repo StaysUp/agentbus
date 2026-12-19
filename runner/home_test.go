@@ -45,3 +45,25 @@ func TestListHome(t *testing.T) {
 		t.Fatalf("ListHome:\n%+v\nwant\n%+v", got, want)
 	}
 }
+
+// A hard link to a vendor sign-in, inside a usual folder, is neither counted
+// nor listed, as home_files leaves it out.
+func TestListHomeSignInByFile(t *testing.T) {
+	home := t.TempDir()
+	for p, c := range map[string]string{".codex/auth.json": "secret-shaped", ".claude/agents/a.md": "12345"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(home, p)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, p), []byte(c), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Link(filepath.Join(home, ".codex", "auth.json"), filepath.Join(home, ".claude", "agents", "auth.md")); err != nil {
+		t.Skipf("no hard links here: %v", err)
+	}
+	got := ListHome(home, []string{"~/.claude/agents/"})
+	want := []queue.HomeFile{{Path: "~/.claude/agents/", Kind: "folder", Size: 5, Files: 1}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("ListHome:\n%+v\nwant\n%+v", got, want)
+	}
+}
