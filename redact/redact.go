@@ -155,9 +155,10 @@ var (
 	// to the last @ before the host. A / ? or # ends the part before the
 	// host, so an @ in a path, query or fragment is not taken for it.
 	inURL = regexp.MustCompile(`(://[^\s/:?#]*:)[^\s/?#]+@`)
-	// The word after Bearer or Basic: hidden unless it is an ordinary word
-	// (isWord) shorter than 16 letters, as in "Basic authentication".
-	scheme = regexp.MustCompile(`(?i)\b(bearer|basic)[ \t]+([A-Za-z0-9._~+/=-]{8,})`)
+	// The word after Bearer or Basic (with optional surrounding quotes):
+	// hidden unless it is an ordinary word (isWord) shorter than 16
+	// letters, as in "Basic authentication".
+	scheme = regexp.MustCompile(`(?i)\b(bearer|basic)[ \t]+\\?["']?([A-Za-z0-9._~+/=-]{8,})`)
 )
 
 // escapeAt is the escape s starts with, one that may write a space, a tab or
@@ -281,11 +282,15 @@ func String(s string, known ...string) string {
 	// so no escape hides one from it.
 	texts, n := readings(s)
 	for _, text := range texts[:n] {
-		for _, m := range scheme.FindAllStringSubmatchIndex(text, -1) {
-			if w := text[m[4]:m[5]]; isWord(w) && len(w) < 16 {
+		for _, loc := range allStarts(scheme, text) {
+			m := scheme.FindStringSubmatchIndex(text[loc[0]:loc[1]])
+			if m == nil {
+				continue
+			}
+			if w := text[loc[0]+m[4] : loc[0]+m[5]]; isWord(w) && len(w) < 16 {
 				continue // "Basic authentication", "Bearer tokens"
 			}
-			sp.add(m[4], m[5])
+			sp.add(loc[0]+m[4], loc[0]+m[5])
 		}
 		for _, sh := range Shapes {
 			if sh.glued {
