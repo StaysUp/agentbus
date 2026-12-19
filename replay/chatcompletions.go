@@ -27,14 +27,7 @@ import (
 
 type chatCompletions struct{}
 
-func chatIdentity(msgs []json.RawMessage) string {
-	var b []byte
-	for _, m := range msgs {
-		b = append(b, m...)
-		b = append(b, '\n')
-	}
-	return string(b)
-}
+func chatIdentity(msgs []json.RawMessage) string { return body.ChatIdentity(msgs) }
 
 func (chatCompletions) recoverable() bool { return true }
 
