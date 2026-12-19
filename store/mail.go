@@ -1,25 +1,19 @@
 package store
 
-// Mail: mail.sent events are the mail. There is no mail table: a message
-// is the event (api/mail.go appends it through AppendMail), an inbox is a
-// query over the mail_to index, and the only new state is a mailbox's
-// cursor -- how far its reader has acked -- in mail_cursors, beside
-// consumer_cursors, in this database: there is no cross-database
-// transaction, so a cursor lives where the capacity check that reads it
-// runs.
+// Mail is projected from mail.sent events on the record rather than stored in
+// a separate table. A message is an event (appended via AppendMail), an inbox
+// is a query over the mail_to index, and the only additional state is each
+// mailbox's ack cursor in mail_cursors (alongside consumer_cursors in this
+// database so capacity checks and appends share a single SQLite transaction).
 //
-// A mailbox is an addressee: a participant's id (pax_ and 16 hex digits) or
-// a session reference. Unread is what the mailbox holds past its cursor:
-// "unread" is the cursor's word, never a flag on the message, so a message
-// is never copied or marked, and two readers of one session share the one
-// cursor (a session has one inbox).
+// A mailbox is identified by addressee: a participant ID (pax_ + 16 hex
+// chars) or a session reference. "Unread" means seq > cursor—there are no
+// per-message read flags, and multiple readers of a session share one cursor.
 //
-// Admission is one transaction under the store's lock: the sender's
-// idempotency check (its key is its own, so two senders may use one key
-// without meeting), the recipient's capacity (MaxMailUnread messages and
-// MaxMailBytes bytes unread, counted past the cursor, so reading and acking
-// makes room again), the body bound (MaxMailBody), and the append. A full
-// mailbox refuses with ErrMailFull and records nothing.
+// Admission is atomic under the store's write lock: it checks sender-scoped
+// idempotency, enforces the recipient's unread message/byte caps and body size
+// limit, and appends the event. A full mailbox returns ErrMailFull without
+// recording anything.
 
 import (
 	"crypto/sha256"
@@ -66,12 +60,11 @@ var (
 	ErrMailCursorTooNew = errors.New("store: ack past the newest mail")
 )
 
-// mailKeyHash is an idempotency key as the record keeps and looks it up:
-// SHA-256, hex. The record's redaction hides credentials it knows by value,
-// and a sender may use a credential it handled as its dedup key; hidden in
-// the stored event, the raw key would never match its own retry. The hash
-// passes redaction whole (a bare 64-hex run reads as a digest and is left
-// alone, redact package doc), so dedup survives the record.
+// mailKeyHash hashes an idempotency key with SHA-256 before storing or
+// querying it. Redaction replaces known credentials in stored events; if a
+// caller used a credential-shaped string as its idempotency key, storing the
+// raw value would be redacted and break retries, whereas a 64-hex digest is
+// left intact by redaction.
 func mailKeyHash(key string) string {
 	sum := sha256.Sum256([]byte(key))
 	return hex.EncodeToString(sum[:])
@@ -192,19 +185,14 @@ func (s *Store) mailCursorIn(x execer, to string) (int64, error) {
 	return seq, nil
 }
 
-// SetMailCursor acks to's mail up to seq: validate and advance, as one
-// transaction under the store's lock, and answer the cursor stored after
-// the ack. An ack past the newest message the mailbox holds is refused
-// with ErrMailCursorTooNew: a cursor never walks past the newest message
-// the mailbox holds. The move is forward only
-// (MAX), as consumer cursors are, so a replay or a reordered ack cannot
-// lose ground, and a repeated or stale ack moves nothing -- but it answers
-// the stored cursor either way, the idempotent end of a read. A cursor
-// stored against another store file is ErrMailStoreMismatch: a seq from
-// one file means nothing in another, and an ack never adopts it. The stored
-// row keeps the store id it was made against while its seq does not
-// advance, so a stale ack cannot re-attribute a cursor to the store that
-// acked it.
+// SetMailCursor validates and advances to's ack cursor up to seq in a single
+// transaction, returning the resulting stored cursor.
+//
+// Returns ErrMailCursorTooNew if seq exceeds the highest message seq in the
+// mailbox. Advances are monotonic (MAX), so stale or replayed acks are
+// idempotent no-ops that return the current cursor. Returns ErrMailStoreMismatch
+// if the stored cursor belongs to a different store ID; stale acks never
+// overwrite the store ID.
 func (s *Store) SetMailCursor(to string, seq int64) (int64, error) {
 	if to == "" {
 		return 0, errors.New("store: a mailbox needs an addressee")
@@ -279,14 +267,11 @@ type MailMessage struct {
 	Time      time.Time `json:"time"`
 }
 
-// MailInbox is to's unread mail after the cursor, oldest first, at most
-// limit messages and at most maxBytes of their serialized bytes (every
-// message counted with its own overhead, so the sum the reader serves is
-// bounded too). Reading moves nothing: the cursor is the reader's ack
-// (SetMailCursor). The cursor returned is the last message's seq the batch
-// reached -- after the budget cut it is the last message served, not the
-// last held -- or after, when the batch is empty, so an ack of it never
-// walks past the last message the batch served.
+// MailInbox returns unread mail for to with seq > after, ordered oldest first,
+// bounded by both limit messages and maxBytes of serialized size. Reading does
+// not advance the cursor. The returned cursor is the seq of the last message
+// included (or after if empty), so batches truncated by maxBytes do not skip
+// unread messages.
 func (s *Store) MailInbox(to string, after int64, limit, maxBytes int) (msgs []MailMessage, cursor int64, err error) {
 	if to == "" {
 		return nil, 0, errors.New("store: a mailbox needs an addressee")
@@ -331,11 +316,9 @@ func (s *Store) MailInbox(to string, after int64, limit, maxBytes int) (msgs []M
 	return msgs, cursor, nil
 }
 
-// mailSize is the bytes one message counts at against a read budget: its
-// body as JSON serializes it -- counted escaped, so a body full of quotes
-// and control characters cannot slip a larger answer past the budget --
-// plus a fixed overhead for its other fields, so the cut bounds what a
-// reader is handed, not only what the bodies hold.
+// mailSize returns the estimated JSON response size of a message for read
+// budgeting, using the JSON-escaped body length plus a fixed per-message
+// overhead for metadata fields.
 func mailSize(m *event.Mail) int64 {
 	body, _ := json.Marshal(m.Body)
 	return int64(len(body)) + 256 + int64(len(m.From)) + int64(len(m.FromName)) + int64(len(m.InReplyTo))

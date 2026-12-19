@@ -1,27 +1,19 @@
 package api
 
-// Mail: the record's own mailbox. A message is a mail.sent
-// event on control's record, addressed in its data (event.Mail); there is no
-// delivery daemon and no wake-up -- a session reads its mail on its next
-// turn, a participant whenever it reads. A mailbox is an addressee's identity
-// in the record: a participant's own id, a session's reference, or, for an
-// API key, its key id (a mailbox no send names, so it reads empty).
+// Mail is projected from mail.sent events on control's record (event.Mail).
+// There is no delivery daemon or wake-up mechanism: managed sessions read their
+// mail during turns, and external participants poll when ready. Each mailbox
+// is identified by addressee (a participant ID, session reference, or API key ID).
 //
-// Admission, not delivery: send_mail answers once the message is durable,
-// and the addressee's unread bounds (a count and a byte total past its
-// cursor) are checked in the same store transaction as the append
-// (store.AppendMail), so a send race cannot exceed them and a slow reader's
-// own past never bricks its mailbox. Reading moves nothing: the cursor is
-// the reader's own ack (POST /api/v0/mail/cursor), monotonic, and an ack
-// past the newest message the mailbox holds is refused.
+// Admission is atomic in store.AppendMail: unread counts and byte caps are
+// enforced against the addressee's ack cursor (POST /api/v0/mail/cursor) inside
+// the same transaction as the append. Reading does not advance the cursor, and
+// acking past the newest message in the mailbox is rejected.
 //
-// The sender is the record's, never the request's: from and from_name are
-// read from the caller's own grant (its participant row, its session, its
-// key), so a message cannot name another sender. Addressing a session goes
-// through the same machinery as every other session route: a participant
-// only the sessions its scope authorizes, a turn token only its own
-// session's branch (c.May with run.InSession, the tree rule), a key
-// anywhere -- no side door around session visibility.
+// Sender provenance (from, from_name) is derived strictly from the caller's
+// server-side grant. Session addressing uses the same reach checks as other
+// session routes: participants require explicit scope grants, turn tokens use
+// c.May(ActMail, InSession(...)), and API keys have full reach.
 
 import (
 	"errors"
@@ -29,7 +21,6 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/staysup/agentbus/event"
@@ -68,7 +59,6 @@ const (
 	badMailJSON      = "The body is not a JSON object with the fields this route reads."
 	mailToShape      = "to is a participant's id (pax_ and 16 hex digits) or a session reference."
 	mailBodyShape    = "body is required: 1 to 65536 bytes."
-	badMailKey       = "idempotency_key needs 1 to 128 characters of A-Z, a-z, 0-9 and . _ : -"
 	badReplyShape    = "in_reply_to is a message id (em_ and 16 hex digits)."
 	noParticipant    = "no such participant"
 	noSessionMsg     = "no such session"
@@ -191,10 +181,9 @@ func mailIdentityOf(c *caller) mailIdentity {
 	}
 }
 
-// participantRoster is the team's participants not revoked, oldest first:
-// empty when the service keeps no queue. A store that cannot be read is an
-// error, never an apparently empty roster: a send against a roster that
-// failed to read would refuse a real participant as unknown.
+// participantRoster returns all active (non-revoked) participants, ordered oldest
+// first. Returns nil when Participants is unconfigured. Store read errors are
+// surfaced rather than treated as empty so valid recipients are not falsely 404'd.
 func (a *API) participantRoster() ([]queue.Participant, error) {
 	if a.cfg.Participants == nil {
 		return nil, nil
@@ -262,10 +251,8 @@ func (a *API) sendMail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, mailBodyShape)
 		return
 	}
-	if k := req.IdempotencyKey; k != "" && (len(k) > 128 || strings.ContainsFunc(k, func(rn rune) bool {
-		return !validIdempotencyRune(rn)
-	})) {
-		writeError(w, http.StatusBadRequest, badMailKey)
+	if msg := checkIdempotencyKey(req.IdempotencyKey); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
 	if ref := req.InReplyTo; ref != "" && !mailIDShape.MatchString(ref) {
@@ -274,13 +261,17 @@ func (a *API) sendMail(w http.ResponseWriter, r *http.Request) {
 	}
 	c := callerOf(r)
 	idn := mailIdentityOf(c)
-	roster, err := a.participantRoster()
-	if err != nil {
-		a.internal(w)
-		return
+	toIsParticipant := participantIDShape.MatchString(req.To)
+	var roster []queue.Participant
+	if toIsParticipant || c.ParticipantID != "" {
+		var err error
+		roster, err = a.participantRoster()
+		if err != nil {
+			a.internal(w)
+			return
+		}
 	}
 
-	toIsParticipant := participantIDShape.MatchString(req.To)
 	if toIsParticipant {
 		found := false
 		for _, p := range roster {
@@ -335,11 +326,9 @@ func (a *API) sendMail(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// A session addressee must exist, but only once the caller may reach
-	// it: asked after the authorization above, so a caller without reach
-	// learns 403 only, never whether a session it cannot address exists.
-	// (A participant addressee keeps the roster check first: the roster is
-	// public to every caller, so its 404 leaks nothing.)
+	// Verify session existence only after authorization so unauthorized callers
+	// receive 403 rather than probing which sessions exist. (Participant IDs are
+	// already listed on the roster, so checking them first leaks nothing.)
 	if !toIsParticipant {
 		known, err := a.cfg.Store.Known(req.To)
 		if err != nil {
@@ -385,7 +374,7 @@ func (a *API) sendMail(w http.ResponseWriter, r *http.Request) {
 	var seq int64
 	var existingHash string
 	var stored bool
-	err = a.withLive(r, func() error {
+	err := a.withLive(r, func() error {
 		var err error
 		id, seq, existingHash, stored, err = a.cfg.Store.AppendMail(e, mailUnreadCap, mailBytesCap)
 		return err
@@ -413,16 +402,6 @@ func (a *API) sendMail(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// validIdempotencyRune says whether rn is one an idempotency_key may hold:
-// A-Z, a-z, 0-9 and . _ : -, as every other key's doc says.
-func validIdempotencyRune(rn rune) bool {
-	switch {
-	case rn >= 'A' && rn <= 'Z', rn >= 'a' && rn <= 'z', rn >= '0' && rn <= '9':
-		return true
-	}
-	return strings.ContainsRune("._:-", rn)
-}
-
 // GET /api/v0/mail: the caller's own mailbox, unread mail after a cursor.
 // atList: the handler leaves out what the caller's reach does not hold --
 // here there is nothing to leave out, the mailbox is the caller's own
@@ -432,10 +411,8 @@ func (a *API) readMail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	idn := mailIdentityOf(callerOf(r))
-	// The mailbox's stored cursor is read first either way: a cursor
-	// against another store means nothing here -- the existing 409 --
-	// whether the caller reads from its own ack or names `after`, so an
-	// explicit cursor never walks past a store this one is not.
+	// Read the stored cursor first so a cross-store mismatch returns 409 even
+	// when the caller supplies an explicit `after` parameter.
 	cur, err := a.cfg.Store.MailCursor(idn.mailbox)
 	switch {
 	case errors.Is(err, store.ErrMailStoreMismatch):
@@ -506,11 +483,9 @@ func (a *API) setMailCursor(w http.ResponseWriter, r *http.Request) {
 	idn := mailIdentityOf(callerOf(r))
 	var cur int64
 	var err error
-	// The write goes through WithLive like every other write, so a key
-	// revoked between auth and here is refused at the handler entry with no
-	// cursor moved. The store validates and advances in one transaction
-	// (past-the-top and foreign-store refusals included) and answers the
-	// stored cursor, so no read-back can land between the two.
+	// Run inside withLive so keys or turn tokens revoked between auth and here
+	// are rejected before advancing the cursor. The store validates and advances
+	// atomically in one transaction.
 	err = a.withLive(r, func() error {
 		var err error
 		cur, err = a.cfg.Store.SetMailCursor(idn.mailbox, req.Cursor)

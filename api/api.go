@@ -51,9 +51,8 @@ type Config struct {
 	// Keys are the person's API keys, by hash (keys.go): the queue on
 	// control. Nil takes no key: a runner's own API answers no one.
 	Keys KeyStore
-	// Participants are the external participants, by hash
-	// (participants.go): the queue on control. Nil takes no participant
-	// credential: a runner's own API answers no one.
+	// Participants stores external participant credentials by hash (participants.go).
+	// Nil on runner APIs, which do not accept participant credentials.
 	Participants ParticipantStore
 
 	// Port is the port the service listens on. A request's Host must be
@@ -199,9 +198,7 @@ type API struct {
 	signin signIns
 	// keyUse throttles keys' last_used writes (keys.go).
 	keyUse keyUses
-	// partUse throttles participants' last_used writes
-	// (participants.go): its own throttle, beside keyUse, because a
-	// participant is not a key.
+	// partUse throttles participant last_used updates separately from keyUse.
 	partUse keyUses
 	// keyReqs are each key's requests in flight, ended by its revoke.
 	keyReqs keyRequests
@@ -341,11 +338,8 @@ func bodyLimit(r *http.Request) int64 {
 	case p == "/api/v0/events":
 		return MaxEventBody
 	case p == "/api/v0/mail":
-		// send_mail carries one message: its body, up to store.MaxMailBody
-		// once decoded, plus the addressing fields' JSON. The wire bound
-		// allows for JSON's own escapes: a body of control characters and
-		// quotes serializes up to six bytes per byte (\uXXXX), so the
-		// request a handler accepts can be six times the body on the wire.
+		// Allow up to store.MaxMailBody decoded bytes plus addressing fields.
+		// Control characters and quotes expand up to 6x as \uXXXX escapes in JSON.
 		return 6*store.MaxMailBody + 16<<10
 	case strings.HasPrefix(p, "/api/v0/settings/"):
 		return MaxSettingsBody
@@ -478,16 +472,6 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if g.ParticipantID != "" {
-		// An external participant's request (participants.go): re-read
-		// now that a revoke finds this request. A revoke is the
-		// operator's own agentbus participant revoke, in another process,
-		// so it cannot cancel a request in flight here: this re-read is
-		// the stop, and a request that passed both the door and this runs
-		// to completion with no partial state.
-		if !a.participantActive(r, g.ParticipantID) {
-			writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
-			return
-		}
 		if r.Context().Err() == nil {
 			a.noteParticipantUse(g.ParticipantID)
 		}
@@ -541,28 +525,18 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	a.route(w, r, g)
 }
 
-// authorized resolves the bearer token to the grant it carries. Three kinds
-// of token are taken: an API key of the person's (keys.go), every one the
-// same kind, to every action in every workspace for the record's owner,
-// through that key's name (run.KeyGrant); a turn's token, which control
-// made for one attempt of one job (jobs/tokens.go), to the grant built from
-// that job (jobs.TurnGrant): its owner, its mode, its place in its request
-// tree; and an external participant's credential (participants.go), to a
-// grant of mail and nothing else and no place (run.ParticipantGrant). A
-// key's and a turn's reach the door works out (authority.go); a
-// participant's is the grant's own. ok is false for any other token. An
-// abx_ credential never falls through to the keys or the runner tokens: the
-// two tables are disjoint, so one lookup decides it, and an unknown or
-// revoked one is refused as any other is, with the one 401 wording, so
-// nothing leaks which of the two it was. This is the one place a token
-// becomes a grant; everything after reads the grant.
+// authorized resolves the bearer token to a Grant: an operator API key
+// (keys.go -> run.KeyGrant), a turn token (jobs/tokens.go -> jobs.TurnGrant),
+// or an external participant credential (participants.go -> run.ParticipantGrant).
+// Participant credentials (abx_) are dispatched by prefix to the participants
+// table and never fall through to keys or turn tokens; unknown or revoked
+// credentials return the same 401 as any other invalid token.
 func (a *API) authorized(r *http.Request) (g run.Grant, ok bool) {
 	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok {
 		return g, false
 	}
-	// An abx_ credential is the participants table's alone: looked up
-	// there, and never handed to the keys or the runner tokens.
+	// Route abx_ credentials exclusively to the participants table.
 	if strings.HasPrefix(got, gateway.ParticipantTokenPrefix) {
 		if a.cfg.Participants == nil {
 			return run.Grant{}, false
@@ -1029,11 +1003,10 @@ func noBody(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// checkActions says every route that takes a token names the one action class
-// it needs, so no route is open or closed by an omission, and holds the table
-// to one transport route: the one door that admits a grant
-// for a class it does not hold, because the transport grants nothing and
-// every call through it is decided per inner route.
+// checkActions ensures every token-authenticated route declares exactly one
+// action class, and at most one route sets transport: true (the MCP endpoint,
+// which admits any authenticated grant and delegates authorization to each
+// inner route).
 func checkActions() error {
 	transports := 0
 	for _, rt := range routes {

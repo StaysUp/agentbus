@@ -558,8 +558,7 @@ type CallerNote struct {
 	Kind string
 	// KeyName is the API key's name, for person.
 	KeyName string
-	// ParticipantName is the participant's name, for participant: its
-	// own field, never the key's, because a participant is not a key.
+	// ParticipantName is set for external participants; kept separate from KeyName.
 	ParticipantName string
 }
 
@@ -582,8 +581,6 @@ func noteCaller(r *http.Request, g run.Grant) {
 		return
 	}
 	if g.ParticipantID != "" {
-		// An external participant's credential (participants.go): its own
-		// kind and its own name, never masquerading as a key's.
 		n.Kind, n.ParticipantName = event.ByParticipant, g.ParticipantName
 		return
 	}

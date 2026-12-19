@@ -70,9 +70,9 @@ func TestFromPolicyIncludesMail(t *testing.T) {
 	}
 }
 
-// A participant-shaped grant holds mail and nothing else: it may act nowhere
-// (Nowhere needs the class only), every place is refused at its nowhere
-// reach, and a nil reach refuses even Nowhere.
+// Verify a participant-shaped grant holds only ActMail with NowhereReach:
+// Nowhere checks pass for ActMail, all other actions and session/workspace
+// checks are denied, and a nil Reach fails closed.
 func TestMailOnlyGrant(t *testing.T) {
 	g := Grant{Actions: ActMail, Reach: NowhereReach}
 	if ok, err := g.May(ActMail, Nowhere); !ok || err != nil {

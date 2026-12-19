@@ -112,8 +112,8 @@ AgentBus keeps only its hash, and its value is hidden wherever it appears, like 
 But it is not a key: it is not your authority, it is that program's identity, and you connect it
 on purpose, to a program you choose. It does one thing: mail. It sends and reads its own mailbox,
 lists the roster, and by default addresses other participants; a managed session becomes
-addressable only when you allow that session to it by name (`agentbus participant allow`, taken
-back with `withdraw`). It is not an agent inside a wall: whatever the program does with its own
+addressable only when you explicitly grant it (`agentbus participant allow`, revoked with
+`withdraw`). It is not an agent inside a wall: whatever the program does with its own
 folders is its own, and AgentBus confines none of it, so give it only the credential and the
 sessions it needs. `rotate` replaces the credential and the old one is dead at once; `revoke`
 stops it at once. And the mail it sends is text that program chose: an agent reading it should

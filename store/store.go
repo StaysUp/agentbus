@@ -72,12 +72,10 @@ CREATE INDEX IF NOT EXISTS events_workspace ON events(json_extract(data, '$.work
 -- (resolvedWorkspace).
 CREATE INDEX IF NOT EXISTS events_turn_workspace ON events((COALESCE(NULLIF(json_extract(data, '$.workspace'), ''), session)), session, turn)
 	WHERE kind = 'turn.started';
--- A mail.sent's addressing (store/mail.go): a recipient's inbox and a
--- sender's sent mail, by the events' kind. Each ends in its equality
--- columns, so the seq (the rowid) that follows serves an unread bound too.
--- A sender's idempotency lookup matches mail_idempotency, its addressing
--- and the hashed key together: a point lookup that stays one as the
--- sender's acknowledged mail grows.
+-- Mail indexes (store/mail.go): inbox queries by recipient and sent lookups
+-- by sender, both scoped by kind so SQLite can satisfy seq > ? range scans
+-- via rowid. mail_idempotency supports point lookups for sender-scoped
+-- idempotency keys.
 CREATE INDEX IF NOT EXISTS mail_to ON events(json_extract(data, '$.mail.to'), kind);
 CREATE INDEX IF NOT EXISTS mail_from ON events(json_extract(data, '$.mail.from'), kind);
 CREATE INDEX IF NOT EXISTS mail_idempotency ON events(json_extract(data, '$.mail.from'), json_extract(data, '$.idempotency_key'));
@@ -260,9 +258,8 @@ func OpenReadOnly(path string) (*Store, error) {
 	}
 	r.SetMaxOpenConns(4)
 	s := &Store{r: r, w: r, subs: map[chan struct{}]struct{}{}}
-	// The owner is read like any other fact: a tool beside a running
-	// service reads it too, as the participant command does before it opens
-	// the queue with the record's own owner.
+	// Load the store owner so read-only callers (such as `agentbus participant`)
+	// can resolve the owner before opening the queue DB.
 	if err := r.QueryRow(`SELECT id FROM owner ORDER BY created LIMIT 1`).Scan(&s.owner); err != nil {
 		_ = r.Close()
 		return nil, fmt.Errorf("store: open %s read-only: %w", path, err)

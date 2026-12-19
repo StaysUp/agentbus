@@ -45,8 +45,7 @@ func logRequests(l *logfile.Log, next http.Handler) http.Handler {
 			line += " key_name=" + strconv.Quote(who.KeyName)
 		}
 		if who.ParticipantName != "" {
-			// The participant's name: control's, of the same words
-			// (queue.ValidKeyName), never masquerading as a key's.
+			// Participant name from control's table, logged separately from key_name.
 			line += " participant_name=" + strconv.Quote(who.ParticipantName)
 		}
 		if msg := rw.errorText(); msg != "" {

@@ -63,7 +63,7 @@ func TestParticipantRotateAndRevoke(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := q.AllowParticipantSession(DefaultTeam, p.ID, "ses-one", now); err != nil {
+	if _, err := q.AllowParticipantSession(DefaultTeam, p.ID, "ses-one"); err != nil {
 		t.Fatal(err)
 	}
 	rot, err := q.RotateParticipant(DefaultTeam, p.ID, "hash-two", now.Add(time.Hour))
@@ -108,32 +108,32 @@ func TestParticipantScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := q.AllowParticipantSession(DefaultTeam, p.ID, "ses-one", now)
+	got, err := q.AllowParticipantSession(DefaultTeam, p.ID, "ses-one")
 	if err != nil || len(got.Scope) != 1 || got.Scope[0] != "ses-one" {
 		t.Fatalf("allow: %+v %v", got, err)
 	}
 	// Asking twice is not a second grant.
-	got, err = q.AllowParticipantSession(DefaultTeam, p.ID, "ses-one", now)
+	got, err = q.AllowParticipantSession(DefaultTeam, p.ID, "ses-one")
 	if err != nil || len(got.Scope) != 1 {
 		t.Fatalf("allow twice: %+v %v", got, err)
 	}
-	got, err = q.AllowParticipantSession(DefaultTeam, p.ID, "ses-two", now)
+	got, err = q.AllowParticipantSession(DefaultTeam, p.ID, "ses-two")
 	if err != nil || len(got.Scope) != 2 {
 		t.Fatalf("allow second: %+v %v", got, err)
 	}
-	got, err = q.WithdrawParticipantSession(DefaultTeam, p.ID, "ses-one", now)
+	got, err = q.WithdrawParticipantSession(DefaultTeam, p.ID, "ses-one")
 	if err != nil || len(got.Scope) != 1 || got.Scope[0] != "ses-two" {
 		t.Fatalf("withdraw: %+v %v", got, err)
 	}
 	// A reference not there is not an error.
-	got, err = q.WithdrawParticipantSession(DefaultTeam, p.ID, "ses-one", now)
+	got, err = q.WithdrawParticipantSession(DefaultTeam, p.ID, "ses-one")
 	if err != nil || len(got.Scope) != 1 {
 		t.Fatalf("withdraw twice: %+v %v", got, err)
 	}
-	if _, err := q.AllowParticipantSession(DefaultTeam, p.ID, "ses\none", now); !errors.Is(err, ErrSessionRef) {
+	if _, err := q.AllowParticipantSession(DefaultTeam, p.ID, "ses\none"); !errors.Is(err, ErrSessionRef) {
 		t.Errorf("a session reference with a line break: %v", err)
 	}
-	if _, err := q.AllowParticipantSession(DefaultTeam, "pax_0000000000000000", "ses-one", now); !errors.Is(err, ErrNotFound) {
+	if _, err := q.AllowParticipantSession(DefaultTeam, "pax_0000000000000000", "ses-one"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("allow for a missing participant: %v", err)
 	}
 	// The scope survives a fresh read of the row.

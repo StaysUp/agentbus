@@ -13,7 +13,7 @@ import (
 // names the one class it needs (api/routes.go), and a grant holds a set of
 // them. The vocabulary is fixed and generic: no class is for one route, one
 // vendor or one program (DESIGN_tokens.md, decided 2026-11-23). Widened to
-// uint16 for the ninth class; the width is never serialized.
+// uint16 to support >8 classes; the bitmask is in-memory only and never serialized.
 type Action uint16
 
 const (
@@ -45,10 +45,9 @@ const (
 	// AgentBus (FromPolicy): every key of the person's, and a Direct turn. A
 	// Copy or Sandbox turn never does.
 	ActKeys
-	// ActMail reads and writes the participant mail (api/mail.go): an
-	// external participant's whole authority is this one class, and every
-	// turn holds it too (turnActions), so a managed agent exchanges mail
-	// with participants.
+	// ActMail grants access to participant mail (api/mail.go). External
+	// participants hold only this class; managed turns also include it
+	// (turnActions) so agents can exchange mail with participants.
 	ActMail
 
 	// AllActions is every class: the owner's.
@@ -130,11 +129,9 @@ type nowhereReach struct{}
 
 func (nowhereReach) Holds(Action, Where) (bool, error) { return false, nil }
 
-// NowhereReach is a grant's reach that holds no place: it may act only where
-// the class alone decides (Nowhere), so every session and workspace is
-// refused at the door whatever the class. A participant's mail grant carries
-// it: ActMail alone, and no side door around session
-// visibility.
+// NowhereReach is a Reach that denies all workspaces and sessions. Grants
+// carrying NowhereReach can only invoke routes checked at Nowhere (class-only
+// authorization), preventing any bypass of session or workspace visibility.
 var NowhereReach Reach = nowhereReach{}
 
 // Grant is the authority a request carries: its owner's, minus the limits the
@@ -165,10 +162,9 @@ type Grant struct {
 	// key.
 	KeyID, KeyName string
 
-	// The external participant the owner acts with (queue.Participant):
-	// its id and name, from control's table, never from the request. Both
-	// empty for a key or a turn. A participant never stands in for a key
-	// here: the record names which of the two acted on every event.
+	// External participant identity (queue.Participant), resolved server-side
+	// from control's participants table. Empty for API keys and turns; kept
+	// separate from KeyID/KeyName so event attribution remains distinct.
 	ParticipantID, ParticipantName string
 
 	// The agent the owner acts through: the turn whose token this is. All
@@ -261,13 +257,9 @@ func KeyGrant(owner ids.OwnerID, id, name string, p policy.Policy) Grant {
 	return g
 }
 
-// ParticipantGrant is an external participant's grant (queue.Participant):
-// mail and nothing else, and no place. Its actions are ActMail alone and its
-// reach is NowhereReach, so every session and workspace is refused at the
-// door whatever the route asks: a participant reaches the team through its
-// inbox, never through a turn's place, and no route's class check can widen
-// it. The participant is named by its own id and name, never
-// standing in for a key.
+// ParticipantGrant returns a Grant for an external participant (queue.Participant),
+// restricted to ActMail with NowhereReach so it cannot access workspaces or
+// sessions directly.
 func ParticipantGrant(owner ids.OwnerID, id, name string) Grant {
 	return Grant{Owner: owner, ParticipantID: id, ParticipantName: name, Actions: ActMail, Reach: NowhereReach}
 }

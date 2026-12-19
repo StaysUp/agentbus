@@ -54,14 +54,11 @@ type route struct {
 	// toolsSwitch marks the AgentBus tools (the tool server and the file
 	// tools): an agent's grant may not call them when tool:* is refused.
 	toolsSwitch bool
-	// transport marks the MCP transport: the one route
-	// whose door admits any authenticated grant that holds at least one
-	// class, because the transport grants nothing itself. tools/call is
-	// replayed through ServeHTTP and decided by the operation's own route,
-	// exactly as its HTTP call would be, and tools/list is filtered per
-	// caller (lists): a participant's discovery lists exactly its mail
-	// routes. checkActions holds the table to one transport route
-	// (api.go); allow() reads it (authority.go).
+	// transport marks the MCP transport route: it admits any authenticated
+	// grant with at least one action class because the transport itself grants
+	// no privileges. tools/call is replayed through ServeHTTP and authorized by
+	// the target route, and tools/list is filtered per caller via lists().
+	// checkActions enforces at most one transport route; allow() reads it.
 	transport bool
 	// self routes check their own token: the runner protocol, which takes
 	// the enrollment token or a runner's own token (package jobs). ServeHTTP

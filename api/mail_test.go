@@ -185,7 +185,7 @@ func TestMailValidation(t *testing.T) {
 		{"no body", `{"to":"` + bp.ID + `"}`, mailBodyShape, http.StatusBadRequest},
 		{"body too long", `{"to":"` + bp.ID + `","body":"` + strings.Repeat("x", store.MaxMailBody+1) + `"}`, mailBodyShape, http.StatusBadRequest},
 		{"reply not a shape", `{"to":"` + bp.ID + `","body":"x","in_reply_to":"em_zzz"}`, badReplyShape, http.StatusBadRequest},
-		{"key not allowed", `{"to":"` + bp.ID + `","body":"x","idempotency_key":"bad key"}`, badMailKey, http.StatusBadRequest},
+		{"key not allowed", `{"to":"` + bp.ID + `","body":"x","idempotency_key":"bad key"}`, checkIdempotencyKey("bad key"), http.StatusBadRequest},
 		{"unknown participant", `{"to":"pax_0000000000000000","body":"x"}`, noParticipant, http.StatusNotFound},
 		{"session without its scope", `{"to":"s-nope","body":"x"}`, participantScope, http.StatusForbidden},
 	} {
@@ -221,7 +221,7 @@ func TestMailSessionAddressingNeedsScope(t *testing.T) {
 	}
 
 	// The operator allows it, and the send goes through.
-	if _, err := q.AllowParticipantSession(queue.DefaultTeam, cp.ID, "s-mail", time.Now().UTC()); err != nil {
+	if _, err := q.AllowParticipantSession(queue.DefaultTeam, cp.ID, "s-mail"); err != nil {
 		t.Fatal(err)
 	}
 	code, raw = postMail(t, e, carrie, `{"to":"s-mail","body":"hello session"}`)
@@ -254,7 +254,7 @@ func TestMailSessionAddressingNeedsScope(t *testing.T) {
 	}
 
 	// Withdrawn, it is refused again.
-	if _, err := q.WithdrawParticipantSession(queue.DefaultTeam, cp.ID, "s-mail", time.Now().UTC()); err != nil {
+	if _, err := q.WithdrawParticipantSession(queue.DefaultTeam, cp.ID, "s-mail"); err != nil {
 		t.Fatal(err)
 	}
 	code, raw = postMail(t, e, carrie, `{"to":"s-mail","body":"hello again"}`)

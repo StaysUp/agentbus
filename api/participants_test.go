@@ -74,10 +74,9 @@ func mcpCall(t *testing.T, e *env, cred, method, params string) (int, string) {
 	return callAs(t, e, cred, "POST", "/api/v0/mcp", body)
 }
 
-// The transport door admits a participant's credential (R2: the transport
-// grants nothing itself), and its tools list holds only what its grant may
-// call: the four mail routes, and nothing of the registry, while the
-// person's key still sees all of it.
+// Verify that the MCP transport admits a participant credential (without
+// granting extra privileges) and that tools/list exposes only the four mail
+// tools, while registry tools remain hidden from participants.
 func TestParticipantTransportAdmission(t *testing.T) {
 	e, q := partEnv(t)
 	cred, _ := makePart(t, q, "carrie")

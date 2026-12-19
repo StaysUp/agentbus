@@ -1,25 +1,17 @@
 package api
 
-// Participant credentials: abx_ and 64 hex digits, the credential of an
-// external participant (queue/participants.go). Control keeps only the
-// hash, in the queue's participants table, never the value (SECURITY.md).
-// The value carries its prefix, so redaction hides it wherever it appears
-// (redact.ownShape) and no pinning is needed: firstkey.go pins only the
-// prefix-less keys made before 0.6.15.
+// External participant credentials (abx_ + 64 hex chars, queue/participants.go).
+// Only the SHA-256 hash is stored. Because credentials carry the abx_ prefix,
+// redaction hides them automatically via redact.ownShape without value pinning.
 //
-// A participant's grant carries ActMail and nothing else, and reaches no
-// place: communication is a capability
-// independent of execution. Its credential is taken at the door beside the
-// person's keys and never falls through to them (API.authorized): an
-// unknown or revoked abx_ is refused as any other token is, with the one
-// 401 wording, so nothing leaks which of the two it was.
+// A participant grant holds only run.ActMail with NowhereReach. Credentials
+// are dispatched by prefix in API.authorized and never fall through to API keys
+// or turn tokens, returning the same 401 when unknown or revoked.
 
 import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"net/http"
-	"strings"
 	"time"
 
 	"github.com/staysup/agentbus/gateway"
@@ -44,27 +36,8 @@ func NewParticipantKey() (string, error) {
 	return gateway.ParticipantTokenPrefix + hex.EncodeToString(b), nil
 }
 
-// participantActive reports whether r's bearer token still names unrevoked
-// participant id, the re-read after the door: a revoke that landed between
-// authorized and here ends the request. Revocation is the operator's own
-// agentbus participant revoke, in another process, so it cannot cancel a
-// request in flight: this re-read is the stop, and a request that passed
-// both runs to completion with no partial state.
-func (a *API) participantActive(r *http.Request, id string) bool {
-	if a.cfg.Participants == nil {
-		return false
-	}
-	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok {
-		return false
-	}
-	p, err := a.cfg.Participants.ParticipantByHash(HashOf(got))
-	return err == nil && p.ID == id
-}
-
-// noteParticipantUse notes a use of participant id at most once a minute
-// (its last_used), once the request has been admitted. Its own throttle,
-// beside keyUse: a participant is not a key.
+// noteParticipantUse updates last_used at most once per minute for an admitted
+// participant request, using a separate throttle from keyUse.
 func (a *API) noteParticipantUse(id string) {
 	if a.cfg.Participants == nil {
 		return

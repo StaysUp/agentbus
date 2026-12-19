@@ -181,11 +181,10 @@ const (
 	KeyCreated Kind = "key.created"
 	KeyRevoked Kind = "key.revoked"
 
-	// MailSent: one mail between two participants of the team (an external
-	// participant's own credential, an agent's session, or the person's key),
-	// recorded by the API (api/mail.go). The addressing is the event's Mail
-	// and the message's id is the event's own id; session and turn stay
-	// empty, because a mail is not a turn's.
+	// MailSent records a message between two participants (an external
+	// participant, an agent's session, or an API key), appended by api/mail.go.
+	// Addressing is stored in Mail and the message ID is the event's ID;
+	// Session and Turn remain empty because mail is independent of turns.
 	MailSent Kind = "mail.sent"
 
 	// TurnChanged: control's record of what a turn changed in its copy,
@@ -476,12 +475,10 @@ type WorkspaceFrom struct {
 	Checkpoint string `json:"checkpoint" doc:"The checkpoint of that copy this workspace's copy holds at its start: base, or a turn of that workspace that changed files."`
 }
 
-// Mail is the addressing of a mail.sent: one message one participant of the
-// team sent another (api/mail.go). To is a participant's id (pax_ and 16 hex
-// digits) or a session reference. From and FromName are who sent it, as
-// control's record knows it: a participant's id and its name, an agent's
-// turn's session reference, or the person's key -- never what the request
-// claimed. The message's id is the event's own id.
+// Mail is the payload of a mail.sent event (api/mail.go). To is a participant ID
+// (pax_ + 16 hex chars) or a session reference. From and FromName are resolved
+// server-side from the sender's credential, never from request parameters. The
+// message ID is the event's ID.
 type Mail struct {
 	To        string `json:"to" doc:"The message's addressee: a participant's id (pax_ and 16 hex digits), or a session reference."`
 	From      string `json:"from" doc:"The sender, as control's record knows it: a participant's id, an agent's turn's session reference, or the person's API key's id. Read from the sender's own credential, never from the request."`
@@ -809,12 +806,10 @@ type Event struct {
 	// Refused, only on wall.refused: the write the turn's wall refused.
 	Refused *WallRefusal `json:"refused,omitempty" doc:"On wall.refused: the write the wall refused, its operation and the process."`
 	Wall    *Wall        `json:"wall,omitempty" doc:"On a run's turn.started: the wall every process of this turn ran in, as its runner built it: level copy or sandbox, or level direct (no engine, no settings) for a turn in a Direct folder, which has no wall. Absent on a turn.started stored before 0.6.14 by a Direct turn, and on one no run wrote."`
-	// IdempotencyKey and RequestHash, on the turn.started of a turn started
-	// by POST /api/v0/turns with idempotency_key, and on a mail.sent sent by
-	// send_mail with one: the client's key, and the SHA-256 of the request's
-	// fields, so a retry with the same key finds this turn or message and a
-	// different request under it is refused. A mail's key is the sender's:
-	// two senders may use one key without meeting (store/mail.go).
+	// IdempotencyKey and RequestHash deduplicate turn.started (POST /api/v0/turns)
+	// and mail.sent (POST /api/v0/mail) requests. Retries with matching key and
+	// hash return the original record; mismatched hashes are rejected. Mail keys
+	// are scoped per sender (store/mail.go).
 	IdempotencyKey string `json:"idempotency_key,omitempty" doc:"On turn.started: the idempotency_key POST /api/v0/turns was sent with. A retry with the same key returns this turn and starts nothing. On mail.sent: the idempotency_key send_mail was sent with. A retry with the same key from the same sender returns the message the key first sent and sends nothing new."`
 	RequestHash    string `json:"request_hash,omitempty" doc:"With idempotency_key: the SHA-256, in hex, of the request's fields. A request with the same key and other fields is refused."`
 	// Mail, only on a mail.sent: the addressing of the mail (api/mail.go).
@@ -1040,9 +1035,8 @@ const (
 	// ByAgentBus: a note's message is a result AgentBus delivered
 	// (Added.From only).
 	ByAgentBus = "agentbus"
-	// ByParticipant: an external participant, through its own credential
-	// (queue.Participant). Never a key: the participant's id
-	// and name are their own fields, beside a By's.
+	// ByParticipant identifies an external participant authenticating with its
+	// own credential (queue.Participant), distinct from API key actors.
 	ByParticipant = "participant"
 )
 

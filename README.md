@@ -148,8 +148,8 @@ agentbus participant list              # the participants, their scope and last 
 
 The credential is the program's whole identity: it sends and reads its own mail and nothing else.
 By default it addresses other participants, not your sessions. To let it mail a managed session,
-allow that session to it by name: `agentbus participant allow ID --session SESSION` (and
-`withdraw` to take it back).
+grant it access to that session: `agentbus participant allow ID --session SESSION` (and `withdraw`
+to take it back).
 
 What mail does not do: it never starts a turn, it has no delivery guarantee beyond at-least-once
 (a retried send with the same `idempotency_key` is one message), and reading never deletes: you

@@ -1,24 +1,20 @@
 package queue
 
-// External participants. A participant is
-// a program outside AgentBus -- another agent, a cockpit, a bespoke tool --
-// that exchanges mail with the team's sessions. It is provisioned by the
-// operator's CLI (cmd/agentbus, participant.go), never through the API: a
-// participant holds mail and nothing else (run.ActMail), so making one needs
-// no review of what it may run. Like a key, only its credential's hash is
-// kept (abx_ and 64 hex digits, api.HashOf); its value is shown once, at
-// creation or rotation.
+// External participants (programs outside AgentBus such as external agents,
+// cockpits, or bespoke tools) exchange mail with team sessions. They are
+// provisioned via the operator CLI (cmd/agentbus/participant.go) rather than
+// the HTTP API, and are restricted to run.ActMail.
 //
-// scope is the narrow default: a JSON array
-// of session references, empty by default, so an external participant's
-// default scope is its team's external participants only. Addressing a
-// managed session needs the operator's explicit grant: agentbus participant
-// allow|withdraw --session (the only writer of this column).
+// Only the SHA-256 hash of the credential (abx_ + 64 hex chars, api.HashOf)
+// is stored; the plaintext token is shown once on creation or rotation.
 //
-// A participant has no maker chain: it is not made through a key or a turn,
-// so Live does not read it and a revoke stops it at once, at its use.
-// Rotation keeps the row, the id and the scope, and replaces the credential:
-// the old one is dead as soon as the rotation commits.
+// By default, scope is an empty JSON array, restricting the participant to
+// messaging other external participants on the same team. Addressing a managed
+// session requires an explicit grant via `agentbus participant allow --session`.
+//
+// Unlike API keys, participants have no maker chain: revocation takes effect
+// immediately on the next lookup, and credential rotation atomically replaces
+// key_hash while preserving the participant ID, scope, and mail history.
 
 import (
 	"crypto/rand"
@@ -55,13 +51,10 @@ CREATE TABLE IF NOT EXISTS participants (
 // and the same characters as a key's name (ValidKeyName).
 const MaxParticipantName = MaxKeyName
 
-// MaxParticipants bounds the live participants at once. A participant below
-// a revoked one holds no place, as with keys.
+// MaxParticipants caps the number of active (non-revoked) participants per team.
 const MaxParticipants = 200
 
-// MaxSessionRef bounds a session reference in a scope, in bytes. A session
-// is a label the record carries (ids.SessionID); the bound keeps a scope
-// row from growing without limit.
+// MaxSessionRef bounds a session reference in a scope array, in bytes.
 const MaxSessionRef = 128
 
 var (
@@ -133,9 +126,8 @@ func (q *Queue) CreateParticipant(team, name, keyHash string, now time.Time) (Pa
 	return p, nil
 }
 
-// ParticipantByHash is the participant not revoked whose credential's hash
-// this is, or ErrNotFound. A participant has no maker chain, so this is the
-// whole liveness check.
+// ParticipantByHash returns the active (non-revoked) participant matching
+// keyHash, or ErrNotFound.
 func (q *Queue) ParticipantByHash(keyHash string) (Participant, error) {
 	p, err := q.participant(`key_hash = ? AND revoked IS NULL`, keyHash)
 	if err != nil {
@@ -144,8 +136,8 @@ func (q *Queue) ParticipantByHash(keyHash string) (Participant, error) {
 	return p, nil
 }
 
-// Participants are team's participants not revoked, oldest first, each with
-// its scope.
+// Participants returns all active (non-revoked) participants for team,
+// ordered oldest first.
 func (q *Queue) Participants(team string) ([]Participant, error) {
 	rows, err := q.db.Query(`SELECT `+participantCols+` FROM participants WHERE team = ? AND revoked IS NULL ORDER BY created, id`, team)
 	if err != nil {
@@ -166,9 +158,9 @@ func (q *Queue) Participants(team string) ([]Participant, error) {
 	return out, nil
 }
 
-// RevokeParticipant stops team's participant id from working, whichever it
-// is. Its row stays, as a revoked key's does. A participant already revoked,
-// or none of that id, is ErrNotFound.
+// RevokeParticipant marks participant id on team as revoked. The row is
+// retained for auditability (like revoked API keys). Returns ErrNotFound if
+// the participant does not exist or is already revoked.
 func (q *Queue) RevokeParticipant(team, id string, now time.Time) (Participant, error) {
 	var p Participant
 	err := q.tx(func(tx *sql.Tx) error {
@@ -188,10 +180,10 @@ func (q *Queue) RevokeParticipant(team, id string, now time.Time) (Participant, 
 	return p, err
 }
 
-// RotateParticipant replaces participant id's credential with keyHash, in
-// the same row: the id, the name, the scope and the record's history of it
-// all stay, and the old credential is dead as soon as this commits. A
-// participant revoked or of no that id is ErrNotFound.
+// RotateParticipant replaces participant id's credential hash while preserving
+// its ID, name, scope, and mail history. The previous credential stops
+// working immediately on commit. Returns ErrNotFound if the participant does
+// not exist or has been revoked.
 func (q *Queue) RotateParticipant(team, id, keyHash string, now time.Time) (Participant, error) {
 	var p Participant
 	err := q.tx(func(tx *sql.Tx) error {
@@ -225,27 +217,27 @@ func (q *Queue) ParticipantUsed(id string, now time.Time) error {
 	return nil
 }
 
-// AllowParticipantSession grants id's scope one session's reference. Asking
-// twice is not a second grant: the scope holds the reference once.
-func (q *Queue) AllowParticipantSession(team, id, session string, now time.Time) (Participant, error) {
+// AllowParticipantSession adds session to participant id's allowed scope.
+// Adding an already-present session is a no-op.
+func (q *Queue) AllowParticipantSession(team, id, session string) (Participant, error) {
 	if !ValidSessionRef(session) {
 		return Participant{}, ErrSessionRef
 	}
-	return q.changeScope(team, id, session, true, now)
+	return q.changeScope(team, id, session, true)
 }
 
-// WithdrawParticipantSession takes a session's reference out of id's scope.
-// A reference not there is not an error: the scope ends as it was.
-func (q *Queue) WithdrawParticipantSession(team, id, session string, now time.Time) (Participant, error) {
+// WithdrawParticipantSession removes session from participant id's allowed
+// scope. Removing a session that is not present is a no-op.
+func (q *Queue) WithdrawParticipantSession(team, id, session string) (Participant, error) {
 	if !ValidSessionRef(session) {
 		return Participant{}, ErrSessionRef
 	}
-	return q.changeScope(team, id, session, false, now)
+	return q.changeScope(team, id, session, false)
 }
 
 // changeScope is the read-modify-write of one scope row, in one transaction:
 // add or remove session, and write back the whole array.
-func (q *Queue) changeScope(team, id, session string, add bool, now time.Time) (Participant, error) {
+func (q *Queue) changeScope(team, id, session string, add bool) (Participant, error) {
 	var p Participant
 	err := q.tx(func(tx *sql.Tx) error {
 		var err error

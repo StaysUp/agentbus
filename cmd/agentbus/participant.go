@@ -1,23 +1,19 @@
 package main
 
-// agentbus participant: the operator's CLI for external participants:
-// their credentials, and the sessions each may address.
+// agentbus participant: operator CLI for managing external participants, their
+// credentials, and their allowed session scopes.
 //
-// It works on the data folder directly, beside a running service: control's
-// record is read for its owner, read-only and with no lock (store's
-// OpenReadOnly), and the queue is opened for the write as its WAL and busy
-// timeout take a second process. Nothing goes through the API: provisioning
-// a participant is the operator's act, never a key's or a turn's.
+// Operates directly on the data directory alongside a running server: control's
+// record is opened read-only without a lock (store.OpenReadOnly) to resolve the
+// owner, and the queue DB is opened using SQLite WAL mode and busy timeouts.
+// Provisioning is CLI-only and never exposed over the HTTP API.
 //
-// A credential is shown once, at add or rotate: only its hash is kept
-// (queue/participants.go). Its abx_ prefix redacts the value wherever it
-// appears (redact's ownShape), so a paste into a log or a turn's output
-// hides it; no pin is needed, as firstkey.go does for a key made before
-// prefixes.
+// Credentials are shown once on add or rotate; only the SHA-256 hash is stored
+// (queue/participants.go). The abx_ prefix ensures automatic redaction in logs
+// and records (redact.ownShape).
 //
-// Like open, it refuses to run inside a turn (AGENTBUS_TOKEN set, as every
-// agent's CLI has it): provisioning is the operator's, and a turn's output
-// goes into the record.
+// Refuses to run inside a turn (AGENTBUS_TOKEN set) so credentials cannot leak
+// into turn output or the event record.
 
 import (
 	"errors"
@@ -234,14 +230,10 @@ func participantList(args []string, home string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// participantScope is allow and withdraw: the one writer of a participant's
-// scope; nothing else writes it. add grants one
-// session's reference, withdraw takes it back; a reference not there is not
-// an error, the scope ends as it was.
-//
-// The line is read by hand, not by go's flag package: the plan's usage puts
-// the id first and --session after it, and the flag package stops at the
-// first positional argument.
+// participantScope implements `allow` and `withdraw`, the only writers of a
+// participant's scope. Parsed manually rather than with Go's flag package
+// because the command syntax puts the participant ID before --session, and
+// flag.FlagSet stops parsing flags at the first positional argument.
 func participantScope(args []string, add bool, home string, getenv func(string) string, stdout, stderr io.Writer) int {
 	verb := "withdraw"
 	if add {
@@ -302,12 +294,11 @@ func participantScope(args []string, add bool, home string, getenv func(string) 
 		return 1
 	}
 	defer q.Close()
-	now := time.Now()
 	var p queue.Participant
 	if add {
-		p, err = q.AllowParticipantSession(queue.DefaultTeam, id, session, now)
+		p, err = q.AllowParticipantSession(queue.DefaultTeam, id, session)
 	} else {
-		p, err = q.WithdrawParticipantSession(queue.DefaultTeam, id, session, now)
+		p, err = q.WithdrawParticipantSession(queue.DefaultTeam, id, session)
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, participantError(err, id))
