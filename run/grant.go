@@ -12,8 +12,9 @@ import (
 // Action is one class of what a token may do. Every route of the client API
 // names the one class it needs (api/routes.go), and a grant holds a set of
 // them. The vocabulary is fixed and generic: no class is for one route, one
-// vendor or one program (DESIGN_tokens.md, decided 2026-11-23).
-type Action uint8
+// vendor or one program (DESIGN_tokens.md, decided 2026-11-23). Widened to
+// uint16 for the ninth class; the width is never serialized.
+type Action uint16
 
 const (
 	// ActRead reads sessions, turns, their changes and calls, the saved
@@ -44,9 +45,14 @@ const (
 	// AgentBus (FromPolicy): every key of the person's, and a Direct turn. A
 	// Copy or Sandbox turn never does.
 	ActKeys
+	// ActMail reads and writes the participant mail (api/mail.go): an
+	// external participant's whole authority is this one class, and every
+	// turn holds it too (turnActions), so a managed agent exchanges mail
+	// with participants.
+	ActMail
 
 	// AllActions is every class: the owner's.
-	AllActions = ActRead | ActRun | ActApply | ActSessionCreate | ActWorkspaceCreate | ActAdmin | ActCopy | ActKeys
+	AllActions = ActRead | ActRun | ActApply | ActSessionCreate | ActWorkspaceCreate | ActAdmin | ActCopy | ActKeys | ActMail
 )
 
 // Has says a holds every class in b. The empty class is held by no one, so a
@@ -56,7 +62,7 @@ func (a Action) Has(b Action) bool { return b != 0 && a&b == b }
 // String names the classes in a, in the vocabulary's order.
 func (a Action) String() string {
 	var out []string
-	for i, n := range []string{"read", "run", "apply", "session.create", "workspace.create", "admin", "copy", "keys"} {
+	for i, n := range []string{"read", "run", "apply", "session.create", "workspace.create", "admin", "copy", "keys", "mail"} {
 		if a&(1<<i) != 0 {
 			out = append(out, n)
 		}
@@ -120,6 +126,17 @@ func (everyWorkspace) Holds(Action, Where) (bool, error) { return true, nil }
 // EveryWorkspace is the owner's reach: every place, for every class.
 var EveryWorkspace Reach = everyWorkspace{}
 
+type nowhereReach struct{}
+
+func (nowhereReach) Holds(Action, Where) (bool, error) { return false, nil }
+
+// NowhereReach is a grant's reach that holds no place: it may act only where
+// the class alone decides (Nowhere), so every session and workspace is
+// refused at the door whatever the class. A participant's mail grant carries
+// it: ActMail alone, and no side door around session
+// visibility.
+var NowhereReach Reach = nowhereReach{}
+
 // Grant is the authority a request carries: its owner's, minus the limits the
 // owner set for the agent it acts through. The API resolves every token it
 // takes to one (api/api.go, authorized), and every route asks it one question
@@ -147,6 +164,12 @@ type Grant struct {
 	// control's table, never from the request. Both empty for a turn's job
 	// key.
 	KeyID, KeyName string
+
+	// The external participant the owner acts with (queue.Participant):
+	// its id and name, from control's table, never from the request. Both
+	// empty for a key or a turn. A participant never stands in for a key
+	// here: the record names which of the two acted on every event.
+	ParticipantID, ParticipantName string
 
 	// The agent the owner acts through: the turn whose token this is. All
 	// empty when the owner acts with their own token.
@@ -236,4 +259,15 @@ func KeyGrant(owner ids.OwnerID, id, name string, p policy.Policy) Grant {
 		g.Actions, g.Reach = a, EveryWorkspace
 	}
 	return g
+}
+
+// ParticipantGrant is an external participant's grant (queue.Participant):
+// mail and nothing else, and no place. Its actions are ActMail alone and its
+// reach is NowhereReach, so every session and workspace is refused at the
+// door whatever the route asks: a participant reaches the team through its
+// inbox, never through a turn's place, and no route's class check can widen
+// it. The participant is named by its own id and name, never
+// standing in for a key.
+func ParticipantGrant(owner ids.OwnerID, id, name string) Grant {
+	return Grant{Owner: owner, ParticipantID: id, ParticipantName: name, Actions: ActMail, Reach: NowhereReach}
 }

@@ -54,6 +54,15 @@ type route struct {
 	// toolsSwitch marks the AgentBus tools (the tool server and the file
 	// tools): an agent's grant may not call them when tool:* is refused.
 	toolsSwitch bool
+	// transport marks the MCP transport: the one route
+	// whose door admits any authenticated grant that holds at least one
+	// class, because the transport grants nothing itself. tools/call is
+	// replayed through ServeHTTP and decided by the operation's own route,
+	// exactly as its HTTP call would be, and tools/list is filtered per
+	// caller (lists): a participant's discovery lists exactly its mail
+	// routes. checkActions holds the table to one transport route
+	// (api.go); allow() reads it (authority.go).
+	transport bool
 	// self routes check their own token: the runner protocol, which takes
 	// the enrollment token or a runner's own token (package jobs). ServeHTTP
 	// hands them to Config.Jobs before its own token check.
@@ -173,6 +182,7 @@ var tags = []struct {
 	{name: "API keys", doc: "The person's API keys: every key has a name and a policy, made within its maker's, and in this release every key is direct, the person's authority. Each names its maker (made_by): a key, or a Direct agent's turn. A key is shown once, only its hash is kept, and it works until revoked. Any key may be revoked, the last one too, and its revoke ends the keys, codes and turns below it, each refused at its next use, and stops their running turns; agentbus open on the machine signs the person in again with no key. Every call made with one is recorded under its name. Where the person keeps a key is theirs: a password manager, the Keychain, an environment variable or a 0600 file. Any key, or a Direct agent's turn, makes, lists and revokes them."},
 	{name: "Approvals", doc: "The commands the gateway held for a person (an ask entry, or a command on none of the lists under the ask default): list them and answer one, once, always or refuse. Only an API key or a Direct agent's turn answers one."},
 	{name: "Events", doc: "The record as a live stream, for a cockpit, an export or a program, and a program's own events."},
+	{name: "Mail", doc: "Mail between an external participant and the sessions. A message is recorded on control's record (mail.sent) and waits in its addressee's mailbox: nothing delivers it, and no turn starts on it -- a session reads its mail with its own turn token's mail tools, a participant whenever it reads. Admission, not delivery: a send answers once the message is durable, and the addressee's unread bounds refuse new mail before its mailbox overflows; unread mail is never deleted."},
 	{name: "Service", doc: "Which build this is, and this description."},
 	{name: "Runners", doc: "Register a runner, and take work.", runner: true},
 	{name: "Attempts", doc: "Report an attempt: its start, lease, events, record, model calls and end.", runner: true},
@@ -949,20 +959,78 @@ var routes = slices.Concat([]route{
 		replies: []reply{ok(201, Written{}, "Stored."), badRequest, noSession, storeFailed},
 		serve:   plain((*API).writeEvent)},
 
+	{method: "GET", path: "/api/v0/participants", op: "listParticipants", action: run.ActMail,
+		at:      atList,
+		tag:     "Mail",
+		summary: "List participants",
+		doc: "The peers mail may be addressed to, as far as the caller's scope reaches: the team's participants (kind external), then the sessions the caller may address (kind session). " +
+			"A participant's sessions are exactly its scope rows -- the sessions the operator allowed with agentbus participant allow; a participant's default scope is the team's participants only. " +
+			"A turn token's list adds its own session, the mailbox its token reads; its branch's other sessions it knows from the record, and a send asks the tree rule at its own door. " +
+			"A key sees every participant and no session row: it knows its sessions from the record already. " +
+			"The handler leaves out what the scope refuses; a send to one left out is still refused at the send's own door.",
+		tools:   []tool{{name: "list_participants", doc: "The peers mail may be addressed to, as far as your scope reaches: the team's participants, and the sessions you may address. Read it before send_mail; a send to one it does not list is refused."}},
+		replies: []reply{ok(200, ParticipantList{}, "The peers in scope."), storeFailed},
+		serve:   plain((*API).listParticipants)},
+	{method: "POST", path: "/api/v0/mail", op: "sendMail", action: run.ActMail,
+		at:      atBody,
+		tag:     "Mail",
+		summary: "Send mail",
+		doc: "Send one message to a participant or a session, recorded on control's record as mail.sent and held in its addressee's mailbox. " +
+			"Admission, not delivery: the reply comes once the message is durable, and nothing wakes its addressee -- a session reads its mail on its next turn, a participant whenever it reads.\n\n" +
+			"to is a participant's id (pax_ and 16 hex digits, from GET /api/v0/participants) or a session reference; a session must exist and be one the caller may address: a participant only one its scope authorizes (agentbus participant allow), a turn token only its own session's branch (the tree rule), a key anywhere. " +
+			"in_reply_to names a message the sender can see -- one it sent or one addressed to it -- to correlate a reply; it is checked at admission. " +
+			"idempotency_key is the sender's own: a retry with the same key and the same fields answers the message the key first sent; another sender's use of the same key is a different message.\n\n" +
+			"A message's body is 1 to 65536 bytes. Admission checks the addressee's unread mail -- its count and its bytes, past its cursor -- in the same transaction as the append: a mailbox at 1000 unread messages or 8 MiB refuses new mail (503) until its addressee reads and acknowledges some. Unread mail is never deleted.",
+		body:  MailRequest{},
+		tools: []tool{{name: "send_mail", doc: "Send one message to a participant or a session. It is recorded and waits in the addressee's mailbox; nothing wakes the addressee. to names a participant's id or a session from list_participants; in_reply_to correlates a reply; idempotency_key makes a retry safe."}},
+		replies: createReplies(ok(201, MailReceipt{}, "The message, admitted: its id and the seq it was recorded at."),
+			fail(http.StatusForbidden, "The addressee is outside the caller's scope, or in_reply_to names a message the sender cannot see."),
+			fail(http.StatusNotFound, "No such participant or session, or no such message for in_reply_to."),
+			fail(http.StatusServiceUnavailable, "The addressee's mailbox is full; read and ack its mail first.")),
+		serve: plain((*API).sendMail)},
+	{method: "GET", path: "/api/v0/mail", op: "readMail", action: run.ActMail,
+		at:      atList,
+		tag:     "Mail",
+		summary: "Read mail",
+		doc: "The caller's own mailbox: its unread mail after a cursor, oldest first. A participant reads the mail addressed to its id; a turn token reads the mail addressed to its session. " +
+			"Provenance is the record's: from and from_name are who sent it, read from the sender's own credential or session, never from the message.\n\n" +
+			"A batch is bounded twice over: at most limit messages (50 by default, 100 at most) and at most 1 MiB of their serialized bytes -- the batch as the API serializes it, before an MCP transport encodes the answer as text; a budget cut ends the batch early. " +
+			"The cursor answered is the seq of the last message served, so a cut remainder stays readable at it. An empty inbox answers its cursor unchanged.\n\n" +
+			"Reading moves nothing: acknowledge with POST /api/v0/mail/cursor once the mail is dealt with. Unacked mail keeps counting against the addressee's unread bounds.",
+		query: []param{
+			{name: "after", doc: "Read the mail after this seq: the cursor a read_mail answered, or 0 for all retained mail. Absent, the mailbox's stored cursor is used. Sent twice or not a whole number, it is refused (400).", integer: true, min: 0},
+			{name: "limit", doc: "Messages per batch. 50 when absent, 100 at most. Sent twice or out of range, it is refused (400).", integer: true, min: 1, max: mailMaxLimit},
+		},
+		tools:   []tool{{name: "read_mail", doc: "Read your own mailbox: the mail addressed to you, unread, after a cursor, oldest first, in a bounded batch. The answer's cursor is the seq of the last message served; acknowledge it with set_mail_cursor once the mail is dealt with. Reading alone never deletes."}},
+		replies: []reply{ok(200, MailBatch{}, "A batch of mail and the cursor to acknowledge."), badRequest, mismatch, storeFailed},
+		serve:   plain((*API).readMail)},
+	{method: "POST", path: "/api/v0/mail/cursor", op: "setMailCursor", action: run.ActMail,
+		at:      atNothing,
+		tag:     "Mail",
+		summary: "Acknowledge mail",
+		doc: "Acknowledge the mail read so far: store the cursor the reader is at. The ack is the reader's own, against its own mailbox (a participant's id, a turn token's session), and it moves the stored cursor forward only -- " +
+			"a repeated or stale ack answers the stored cursor and moves nothing, so it is the idempotent end of a read. " +
+			"The ack is any seq at or below the newest message the mailbox holds -- what read_mail answered, or an earlier seq of the mailbox's own mail, seen or not; an ack past that is refused (400): a cursor never walks past the newest message the mailbox holds, and the unread bounds the ack clears are counted past it.",
+		body:    MailCursorRequest{},
+		tools:   []tool{{name: "set_mail_cursor", doc: "Acknowledge the mail you have dealt with: store the cursor read_mail answered, or any earlier seq of this mailbox's own mail. It moves forward only and is idempotent; an ack past the newest message is refused."}},
+		replies: []reply{ok(200, MailCursorReply{}, "The stored cursor after the ack."), badRequest, mismatch, storeFailed},
+		serve:   plain((*API).setMailCursor)},
+
 	{method: "POST", path: "/api/v0/mcp", op: "mcp", action: run.ActRun,
 		tag:     "Service",
 		summary: "Call the API as tools",
 		doc: "The operations an agent uses, as tools, over the Model Context Protocol: stateless Streamable HTTP, one JSON-RPC message per POST, answered as JSON. " +
 			"A turn's harness is pointed here with the turn's own token, so its agent sees the apps it may call, such as ask_agent, as tools of its own. " +
+			"The transport itself grants nothing: any token the API takes reaches it, and every call through it is decided by the operation's own route, exactly as that HTTP call would be. " +
 			"Reading the record (turns, diffs, sessions, saved agents), applying and stopping are the API's own routes, which an agent calls with the call_api tool: one call it names by method, path and body, with its own token. " +
 			"A GET runs; any other method is decided by the rules as any tool is, by the names call_api and call_api:<METHOD>. Its reply is cut at 64 KiB, with a note naming, for a GET, the from argument that reads the next part; a write is never called again.\n\n" +
-			"tools/list answers the tools the token may call: a turn token's under [agent_api] in the settings. " +
+			"tools/list answers the tools the token may call: a turn token's under [agent_api] in the settings, an external participant's its mail routes and nothing else. " +
 			"The list is discovery only. tools/call sends the operation it names through this API with the same token, so it is refused, limited and answered exactly as that HTTP call is. " +
 			"A tool's answer is the operation's JSON; one that failed is an error result that starts with its HTTP status. " +
 			"Each operation's tools are in its x-agentbus-tools. No session is kept: a token that has stopped working gets 401.",
 		body:    map[string]any{},
 		replies: []reply{{status: 200, doc: "The JSON-RPC answer.", raw: true}, {status: 202, doc: "A notification or a response, taken.", empty: true}, badRequest},
-		at:      atBody, toolsSwitch: true,
+		at:      atBody, toolsSwitch: true, transport: true,
 		serve: plain((*API).mcp)},
 	{method: "GET", path: "/api/v0/version", op: "getVersion", action: run.ActRead,
 		at:      atNothing,

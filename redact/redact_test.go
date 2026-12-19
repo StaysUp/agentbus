@@ -50,6 +50,7 @@ func TestHidesEachShape(t *testing.T) {
 		{"AgentBus runner turn", "abr_run_1.att_2.1.0123456789abcdef0123456789abcdef is not current",
 			"0123456789abcdef0123456789abcdef", " is not current"},
 		{"AgentBus turns", "abq_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef refused", "0123456789abcdef0123", " refused"},
+		{"AgentBus participant credential", "abx_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef refused", "0123456789abcdef0123", " refused"},
 		{"X-Api-Key quoted", `proxy: invalid X-Api-Key: fake-value-0123 for upstream`, "fake-value-0123", "proxy: invalid X-Api-Key: "},
 		{"api_key quoted", `{"error":"bad api_key: \"some value here\""}`, "some value here", `{"error":"bad api_key: `},
 		{"api_key in raw JSON", `{"detail":"refused","api_key\":\"FAKEvalue0123\""}`, "FAKEvalue0123", `{"detail":"refused","api_key`},

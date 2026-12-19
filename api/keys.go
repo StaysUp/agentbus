@@ -552,11 +552,15 @@ func (a *API) endRevokedTurns() {
 // service log's line of the request: never a key's value, only its name,
 // which control keeps.
 type CallerNote struct {
-	// Kind is person (an API key), agent (a turn's token), or "" when no
+	// Kind is person (an API key), agent (a turn's token), participant
+	// (an external participant's credential), or "" when no
 	// token was taken.
 	Kind string
 	// KeyName is the API key's name, for person.
 	KeyName string
+	// ParticipantName is the participant's name, for participant: its
+	// own field, never the key's, because a participant is not a key.
+	ParticipantName string
 }
 
 type noteKey struct{}
@@ -575,6 +579,12 @@ func noteCaller(r *http.Request, g run.Grant) {
 	}
 	if g.Turn != "" {
 		n.Kind = event.ByAgent
+		return
+	}
+	if g.ParticipantID != "" {
+		// An external participant's credential (participants.go): its own
+		// kind and its own name, never masquerading as a key's.
+		n.Kind, n.ParticipantName = event.ByParticipant, g.ParticipantName
 		return
 	}
 	n.Kind, n.KeyName = event.ByPerson, g.KeyName

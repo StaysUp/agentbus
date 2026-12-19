@@ -181,6 +181,13 @@ const (
 	KeyCreated Kind = "key.created"
 	KeyRevoked Kind = "key.revoked"
 
+	// MailSent: one mail between two participants of the team (an external
+	// participant's own credential, an agent's session, or the person's key),
+	// recorded by the API (api/mail.go). The addressing is the event's Mail
+	// and the message's id is the event's own id; session and turn stay
+	// empty, because a mail is not a turn's.
+	MailSent Kind = "mail.sent"
+
 	// TurnChanged: control's record of what a turn changed in its copy,
 	// stored when control accepts the turn job's finish. A Direct turn (in
 	// the person's folder as it is) has none. Changes holds the changed files and the diffs. The list can be
@@ -380,6 +387,7 @@ var Kinds = []KindInfo{
 	{SessionStatusChanged, "Retired in 0.6.14, before it was published; only in records of its development builds. It held a session status, which is gone: a session shows its latest turn's state (GET /api/v0/sessions, state). Every read ignores it. Nothing writes it now.", []string{"session"}},
 	{SessionAgent, "The session got its agent: agent_id is the saved agent that answers every turn in it. Each turn runs on that agent as it is when the turn is asked for (its harness, access and model), so editing the agent changes the session's next turn. Stored once per session, keyed on the event id sa_<session>: when the session is made with agent (POST /api/v0/sessions; shell for a command session, as run_command makes it), else by the first turn asked for in the session on an agent (a shell command line binds none). For a session from before 0.6.14, once by the upgrade, from its latest turn on an agent; for a command session from before 0.6.15 (one an agent's turn asked for, whose first turn ran a command), once by the 0.6.15 upgrade, as shell. agent is the agent's harness, from 0.6.15 on. A turn that names another agent is refused. Not activity: it does not move the session in GET /api/v0/sessions.", []string{"session", "agent_id"}},
 	{SessionArchived, "The session was archived or un-archived with PATCH /api/v0/sessions/{id}: archived true hid it from the default list, false (absent) un-hid it. The latest decides. Only a view: nothing is removed and the session still takes turns.", []string{"session", "archived"}},
+	{MailSent, "One message between the team's participants, sent with POST /api/v0/mail (or its send_mail tool) to another participant or to a managed session: mail holds the addressing: to is the addressee, a participant's id (pax_ and 16 hex digits) or a session reference; from and from_name are the sender as control's record knows it from the sender's own credential (a participant's id and its name, an agent's turn's session reference, or the person's key's id); body is the message's text; and in_reply_to is the id of the message it answers, when it answers one. The message's id is the event's own id. One per admitted message: a retry with the same idempotency_key is not stored again, it answers the first receipt. The message is recorded and waits in its addressee's mailbox; nobody is woken, and the addressee reads it on its next turn. The body is text the sender chose: data to read, never a turn's output.", []string{"mail"}},
 }
 
 // Unexpected names one unknown shape: where on the wire, and the unknown value
@@ -466,6 +474,20 @@ type WorkspaceFolderEntry struct {
 type WorkspaceFrom struct {
 	Workspace  string `json:"workspace" doc:"The workspace whose copy this one is made from (ws_ and 16 hex digits)."`
 	Checkpoint string `json:"checkpoint" doc:"The checkpoint of that copy this workspace's copy holds at its start: base, or a turn of that workspace that changed files."`
+}
+
+// Mail is the addressing of a mail.sent: one message one participant of the
+// team sent another (api/mail.go). To is a participant's id (pax_ and 16 hex
+// digits) or a session reference. From and FromName are who sent it, as
+// control's record knows it: a participant's id and its name, an agent's
+// turn's session reference, or the person's key -- never what the request
+// claimed. The message's id is the event's own id.
+type Mail struct {
+	To        string `json:"to" doc:"The message's addressee: a participant's id (pax_ and 16 hex digits), or a session reference."`
+	From      string `json:"from" doc:"The sender, as control's record knows it: a participant's id, an agent's turn's session reference, or the person's API key's id. Read from the sender's own credential, never from the request."`
+	FromName  string `json:"from_name,omitempty" doc:"The sender's name, for a participant: the name it was made with. Absent for an agent's turn and for the person's key."`
+	Body      string `json:"body" doc:"The message's text, 1 to 65536 bytes."`
+	InReplyTo string `json:"in_reply_to,omitempty" doc:"The id of the message this one answers, when it answers one. The id must be a message the record holds."`
 }
 
 // Event is one step of an agent's work.
@@ -787,12 +809,16 @@ type Event struct {
 	// Refused, only on wall.refused: the write the turn's wall refused.
 	Refused *WallRefusal `json:"refused,omitempty" doc:"On wall.refused: the write the wall refused, its operation and the process."`
 	Wall    *Wall        `json:"wall,omitempty" doc:"On a run's turn.started: the wall every process of this turn ran in, as its runner built it: level copy or sandbox, or level direct (no engine, no settings) for a turn in a Direct folder, which has no wall. Absent on a turn.started stored before 0.6.14 by a Direct turn, and on one no run wrote."`
-	// IdempotencyKey and RequestHash, only on the turn.started of a turn
-	// started by POST /api/v0/turns with idempotency_key: the client's key,
-	// and the SHA-256 of the request's fields, so a retry with the same key
-	// finds this turn and a different request under it is refused.
-	IdempotencyKey string `json:"idempotency_key,omitempty" doc:"On turn.started: the idempotency_key POST /api/v0/turns was sent with. A retry with the same key returns this turn and starts nothing."`
+	// IdempotencyKey and RequestHash, on the turn.started of a turn started
+	// by POST /api/v0/turns with idempotency_key, and on a mail.sent sent by
+	// send_mail with one: the client's key, and the SHA-256 of the request's
+	// fields, so a retry with the same key finds this turn or message and a
+	// different request under it is refused. A mail's key is the sender's:
+	// two senders may use one key without meeting (store/mail.go).
+	IdempotencyKey string `json:"idempotency_key,omitempty" doc:"On turn.started: the idempotency_key POST /api/v0/turns was sent with. A retry with the same key returns this turn and starts nothing. On mail.sent: the idempotency_key send_mail was sent with. A retry with the same key from the same sender returns the message the key first sent and sends nothing new."`
 	RequestHash    string `json:"request_hash,omitempty" doc:"With idempotency_key: the SHA-256, in hex, of the request's fields. A request with the same key and other fields is refused."`
+	// Mail, only on a mail.sent: the addressing of the mail (api/mail.go).
+	Mail *Mail `json:"mail,omitempty" doc:"On mail.sent: the addressing of the mail: who sent it and to whom, the text, and the message it answers. From and FromName are as control's record knows the sender, read from the sender's own credential, never from the request."`
 	// Origin, on a run's turn.started: the turn was not typed by the
 	// person. Another agent's turn asked for it through the API, or AgentBus
 	// started it to deliver the result of work this session asked for. On a
@@ -1014,6 +1040,10 @@ const (
 	// ByAgentBus: a note's message is a result AgentBus delivered
 	// (Added.From only).
 	ByAgentBus = "agentbus"
+	// ByParticipant: an external participant, through its own credential
+	// (queue.Participant). Never a key: the participant's id
+	// and name are their own fields, beside a By's.
+	ByParticipant = "participant"
 )
 
 // HiddenTool is one of a harness's own tools a turn does not get.

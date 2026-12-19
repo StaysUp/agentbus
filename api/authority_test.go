@@ -394,6 +394,15 @@ var agentRefusals = map[string]string{
 	`agentLimits.inReach: turnSessionRefused`:   limWhere,
 	`agentLimits.removeOn: turnOnRemoveRefused`: limWhere,
 	`API.writeEvent: turnSessionRefused`:        limWhere,
+	// Mail: a session-addressed send goes through the same reach machinery
+	// every session route uses (limit 1), and in_reply_to is what the sender
+	// can see, also limit 1. A participant's scope rows are the operator's
+	// grants: a class no agent holds, so no agent is refused by it, and its
+	// limit is where the peer may be addressed (limit 1) like every other.
+	`API.sendMail: why.msg`:            limWhere,
+	`API.sendMail: turnSessionRefused`: limWhere,
+	`API.sendMail: participantScope`:   limWhere,
+	`API.sendMail: invisibleReply`:     limWhere,
 	// Sessions and workspaces.
 	`API.createSession: turnWorkspaceRefused`:                                  limWhere,
 	`API.folderDirectWorkspace: turnWorkspaceRefused`:                          limWhere, // a direct workspace found, outside its reach

@@ -19,6 +19,9 @@ func TestOpenReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ro.Close()
+	if ro.Owner() != s.Owner() || ro.Owner() == "" {
+		t.Fatalf("read-only owner %q, the record's %q", ro.Owner(), s.Owner())
+	}
 	recs, err := ro.After(0, Filter{Session: "s", Only: true}, 10)
 	if err != nil || len(recs) != 1 {
 		t.Fatalf("read %d events: %v", len(recs), err)

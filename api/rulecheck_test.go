@@ -36,7 +36,7 @@ func TestUnappliedToolRuleRefusedAtSave(t *testing.T) {
 			`ask entry "tool:edit" cannot apply`, "claude, codex, agy and opencode cannot hold tool:edit for a person", "use forbid tool:edit"}},
 		// #417 (and PR #418's case): no agent has a tool rule named read.
 		{"#417 forbid tool:read", `{"allow":["*","tool:*"],"forbid":["tool:read"]}`, []string{
-			`forbid entry "tool:read" cannot apply`, `follows a tool rule named "read"`, "the tool rules are tool:*, tool:edit, tool:ask_agent"}},
+			`forbid entry "tool:read" cannot apply`, `follows a tool rule named "read"`, "the tool rules are tool:*, tool:edit, tool:list_participants, tool:send_mail, tool:read_mail, tool:set_mail_cursor, tool:ask_agent"}},
 		{"#417 forbid tool:Read", `{"forbid":["tool:Read"]}`, []string{`forbid entry "tool:Read" cannot apply`}},
 		// A command the guard reads as other words never matches one.
 		{"a chain", `{"forbid":["git add && git commit"]}`, []string{

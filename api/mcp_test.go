@@ -392,7 +392,7 @@ func TestMCPAnnotations(t *testing.T) {
 	for _, x := range dig(v, "result", "tools").([]any) {
 		m := x.(map[string]any)
 		a := m["annotations"].(map[string]any)
-		read := strings.Contains("list_agents list_turns get_turn turn_diff turn_changes turn_calls turn_tools turn_context search_history session_context", m["name"].(string))
+		read := strings.Contains("list_agents list_turns list_participants get_turn turn_diff turn_changes turn_calls turn_tools turn_context search_history session_context read_mail", m["name"].(string))
 		if a["destructiveHint"] != false || a["readOnlyHint"] != read {
 			t.Errorf("%s: %v", m["name"], a)
 		}

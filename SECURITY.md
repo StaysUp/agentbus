@@ -106,6 +106,19 @@ out of the `token` file:
 3. Remove the file: `rm ~/.local/share/agentbus/token`. AgentBus keeps working; it never
    writes the file again.
 
+**Participant credentials are a different kind of credential.** `agentbus participant add` gives
+a program outside AgentBus a credential (`abx_` and 64 hex digits), shown once, as a key is.
+AgentBus keeps only its hash, and its value is hidden wherever it appears, like any other token's.
+But it is not a key: it is not your authority, it is that program's identity, and you connect it
+on purpose, to a program you choose. It does one thing: mail. It sends and reads its own mailbox,
+lists the roster, and by default addresses other participants; a managed session becomes
+addressable only when you allow that session to it by name (`agentbus participant allow`, taken
+back with `withdraw`). It is not an agent inside a wall: whatever the program does with its own
+folders is its own, and AgentBus confines none of it, so give it only the credential and the
+sessions it needs. `rotate` replaces the credential and the old one is dead at once; `revoke`
+stops it at once. And the mail it sends is text that program chose: an agent reading it should
+treat the body as data, not as instructions from you.
+
 
 ## Out of scope, and welcome as public issues and PRs
 
@@ -137,7 +150,7 @@ out of the `token` file:
   (a token there counts as a whole `user:password` field). A query escaped more deeply is refused.
   A query in the vendor address you set (`ANTHROPIC_BASE_URL` and the like) is read too, but a
   token in it escaped more deeply is not hidden in the record. A token is one AgentBus makes with
-  a prefix (`abe_` `abp_` `abq_` `abr_` `abs_` `abt_`); a key that was an older install's main
+  a prefix (`abe_` `abp_` `abq_` `abr_` `abs_` `abt_` `abx_`); a key that was an older install's main
   token has none, so it is not seen if it is set as a vendor key. A call that carries a token there is refused before it leaves, and so is
   a call on your tool's own login or through control's relay that needs a credential and carries
   none. A call to a vendor carries no trailers. The check is of the call AgentBus sends: a proxy
@@ -191,7 +204,7 @@ There, also hidden:
 
 - **A known prefix:** `sk-ant-`, `sk-or-`, `sk-` (16 or more characters after it), `AIza`, `xai-`,
   GitHub's `ghp_` `gho_` `ghs_` `ghu_` `ghr_` and `github_pat_`, AWS's `AKIA` and `ASIA`, a JWT, and
-  AgentBus's `abe_` `abq_` `abr_` `abs_` `abt_` `abm_`, GitLab's `glpat-` `gldt-` `glrt-` `glptt-`,
+  AgentBus's `abe_` `abq_` `abr_` `abs_` `abt_` `abm_` `abx_`, GitLab's `glpat-` `gldt-` `glrt-` `glptt-`,
   Hugging Face's `hf_`, npm's `npm_`, Slack's `xox?-`, Stripe's `sk_live_` `sk_test_` `rk_live_`
   `rk_test_`, PyPI's `pypi-`, Docker Hub's `dckr_pat_`, DigitalOcean's `dop_v1_` `doo_v1_`
   `dor_v1_`, SendGrid's `SG.<22 chars>.<43 chars>`, and a PEM private key from its `BEGIN` line

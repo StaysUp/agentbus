@@ -72,6 +72,15 @@ CREATE INDEX IF NOT EXISTS events_workspace ON events(json_extract(data, '$.work
 -- (resolvedWorkspace).
 CREATE INDEX IF NOT EXISTS events_turn_workspace ON events((COALESCE(NULLIF(json_extract(data, '$.workspace'), ''), session)), session, turn)
 	WHERE kind = 'turn.started';
+-- A mail.sent's addressing (store/mail.go): a recipient's inbox and a
+-- sender's sent mail, by the events' kind. Each ends in its equality
+-- columns, so the seq (the rowid) that follows serves an unread bound too.
+-- A sender's idempotency lookup matches mail_idempotency, its addressing
+-- and the hashed key together: a point lookup that stays one as the
+-- sender's acknowledged mail grows.
+CREATE INDEX IF NOT EXISTS mail_to ON events(json_extract(data, '$.mail.to'), kind);
+CREATE INDEX IF NOT EXISTS mail_from ON events(json_extract(data, '$.mail.from'), kind);
+CREATE INDEX IF NOT EXISTS mail_idempotency ON events(json_extract(data, '$.mail.from'), json_extract(data, '$.idempotency_key'));
 -- A session's events of one kind, and a turn's: the turn list counts a turn's
 -- calls and numbers its turns through them without reading an event's row.
 -- Each ends in its equality columns, so the seq (the rowid) that follows
@@ -250,7 +259,15 @@ func OpenReadOnly(path string) (*Store, error) {
 		return nil, fmt.Errorf("store: open %s read-only: %w", path, err)
 	}
 	r.SetMaxOpenConns(4)
-	return &Store{r: r, w: r, subs: map[chan struct{}]struct{}{}}, nil
+	s := &Store{r: r, w: r, subs: map[chan struct{}]struct{}{}}
+	// The owner is read like any other fact: a tool beside a running
+	// service reads it too, as the participant command does before it opens
+	// the queue with the record's own owner.
+	if err := r.QueryRow(`SELECT id FROM owner ORDER BY created LIMIT 1`).Scan(&s.owner); err != nil {
+		_ = r.Close()
+		return nil, fmt.Errorf("store: open %s read-only: %w", path, err)
+	}
+	return s, nil
 }
 
 func openLocked(path string) (*Store, error) {
@@ -319,6 +336,9 @@ func (s *Store) init() error {
 		return fmt.Errorf("store: create tables: %w", err)
 	}
 	if _, err := tx.Exec(planSchema); err != nil {
+		return fmt.Errorf("store: create tables: %w", err)
+	}
+	if _, err := tx.Exec(mailSchema); err != nil {
 		return fmt.Errorf("store: create tables: %w", err)
 	}
 	step("schema")

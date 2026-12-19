@@ -77,6 +77,7 @@ const usage = `usage: agentbus up     [-listen 127.0.0.1:8787] [-origin http://l
        agentbus open   [-listen 127.0.0.1:8787] [-print]   (a new one-time sign-in link for the running up or server; opens it here)
        agentbus join URL [runner's flags]    (on a machine, once: it joins the control at URL; approve it on the Runners page. agentbus login does the same)
        agentbus record compact|swap [-runner]   (with the service stopped: write a smaller copy of the record, check it, then swap it in)
+       agentbus participant add|rotate|revoke|list|allow|withdraw   (external participants: their credentials, and the sessions each may address)
        agentbus version
 Control keeps its data in AGENTBUS_HOME (default ~/.local/share/agentbus); a runner, up's too, keeps everything in AGENTBUS_RUNNER_HOME (default ~/.local/share/agentbus-runner).`
 

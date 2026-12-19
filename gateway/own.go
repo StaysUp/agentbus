@@ -54,9 +54,12 @@ const (
 	// OpenProofPrefix: agentbus open's proof for the socket in the data
 	// folder (cmd/agentbus, opensock.go).
 	OpenProofPrefix = "abo_"
+	// ParticipantTokenPrefix: an external participant's credential
+	// (queue/participants.go).
+	ParticipantTokenPrefix = "abx_"
 )
 
-var tokenPrefixes = []string{TokenPrefix, StandInPrefix, TurnTokenPrefix, TurnsTokenPrefix, EnrollTokenPrefix, PersonTokenPrefix, OpenProofPrefix}
+var tokenPrefixes = []string{TokenPrefix, StandInPrefix, TurnTokenPrefix, TurnsTokenPrefix, EnrollTokenPrefix, PersonTokenPrefix, OpenProofPrefix, ParticipantTokenPrefix}
 
 // IsAgentBusToken says v is a token AgentBus minted: it starts with one of
 // tokenPrefixes.

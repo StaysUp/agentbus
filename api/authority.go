@@ -480,6 +480,23 @@ func (a *API) allow(w http.ResponseWriter, r *http.Request, rt *route, id string
 		writeError(w, http.StatusForbidden, msg)
 		return nil, false
 	}
+	if rt.transport && !c.Actions.Has(rt.action) {
+		// The transport admission: the MCP door admits
+		// any authenticated grant that holds at least one class, and the
+		// transport grants nothing itself. A grant that holds the route's
+		// own class goes on below exactly as before, so turn tokens and
+		// keys are unchanged; one that holds another class only reaches
+		// the transport: every tools/call is replayed through ServeHTTP
+		// and decided by the operation's own route, and tools/list is
+		// filtered per caller (lists), so a participant's discovery lists
+		// exactly its mail routes and its calls run exactly its
+		// privileges.
+		if c.Actions == 0 {
+			writeError(w, http.StatusForbidden, c.limits.refusal())
+			return nil, false
+		}
+		return r.WithContext(context.WithValue(r.Context(), callerKey{}, c)), true
+	}
 	if !c.Actions.Has(rt.action) {
 		writeError(w, http.StatusForbidden, c.limits.refusal())
 		return nil, false

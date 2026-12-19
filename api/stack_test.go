@@ -116,7 +116,7 @@ func stackEnv(t *testing.T, s stack) *env {
 	// machine slept is taken off the leases. A Mac running these tests
 	// sleeps between short wakes, for minutes, longer than a lease, and
 	// on waking every held turn's attempt had run out of lease and
-	// stopped while its test still used it (2026-12-18). The service
+	// stopped while its test still used it. The service
 	// never stops a turn for that; neither may its tests.
 	q.ExtendLeasesWhenAway(jobs.Lease)
 	fr, err := folders.Open(filepath.Join(dir, "folders.json"))
@@ -140,7 +140,7 @@ func stackEnv(t *testing.T, s stack) *env {
 	if turnWait == 0 {
 		turnWait = time.Hour
 	}
-	cfg := Config{Store: st, Keys: keysIn(q, token), Port: port, BaseURL: base, Queue: q, Jobs: js, Engine: eng, TurnWait: turnWait,
+	cfg := Config{Store: st, Keys: keysIn(q, token), Participants: q, Port: port, BaseURL: base, Queue: q, Jobs: js, Engine: eng, TurnWait: turnWait,
 		Settings: cfgStore, RunnerTokens: js.TurnGrant}
 	a, err := New(cfg)
 	if err != nil {

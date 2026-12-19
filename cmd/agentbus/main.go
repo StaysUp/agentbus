@@ -171,6 +171,9 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		}
 		return runRecord(args[1:], home, state, stdout, stderr)
 	}
+	if args[0] == "participant" {
+		return runParticipant(args[1:], home, getenv, stdout, stderr)
+	}
 	c, ok := parse(args, home, stderr)
 	if !ok {
 		return 2
@@ -1156,10 +1159,12 @@ func start(c config) (*service, error) {
 		}
 	}
 	var keys api.KeyStore
+	var parts api.ParticipantStore
 	if q != nil {
 		keys = q
+		parts = q
 	}
-	acfg := api.Config{Store: st, Keys: keys, Port: port, AnyHost: !loopback,
+	acfg := api.Config{Store: st, Keys: keys, Participants: parts, Port: port, AnyHost: !loopback,
 		BaseURL: baseURL, Origin: c.origin, Hosts: c.hosts, Getenv: c.getenvOr(), Build: build(debug.ReadBuildInfo()),
 		Queue: q, Jobs: runnerJobs, Engine: eng, TurnWait: c.turnWait, Agents: saved, Settings: cfgStore,
 		Tools: toolReg, Logf: svcLog.Printf}

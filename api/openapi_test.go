@@ -512,9 +512,12 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	// /api/v0/machine-actions/{id} in place of POST /api/v0/folders, POST
 	// /api/v0/folder-lists, POST /api/v0/folder-makes and GET
 	// /api/v0/folder-checks/{id}, and with GET /api/v0/runners/{id} (0.7.0):
-	// one route asks a machine to act, and starts no turn.
-	if len(ops) != 89 {
-		t.Errorf("%d endpoints, want 89: %v", len(ops), ops)
+	// one route asks a machine to act, and starts no turn. 93 with the four
+	// mail routes (GET /api/v0/participants, POST /api/v0/mail, GET
+	// /api/v0/mail, POST /api/v0/mail/cursor): mail between a participant and
+	// the sessions, recorded and read; it starts no turn either.
+	if len(ops) != 93 {
+		t.Errorf("%d endpoints, want 93: %v", len(ops), ops)
 	}
 	for _, want := range []string{"POST /api/v0/turns", "GET /api/v0/turns", "GET /api/v0/turns/{id}", "POST /api/v0/turns/{id}/stop",
 		"GET /api/v0/turns/{id}/diff", "GET /api/v0/workspaces/{id}/changes", "POST /api/v0/workspaces/{id}/apply",

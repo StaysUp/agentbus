@@ -1,8 +1,9 @@
 package main
 
 // One service.log line per request: method, path without its query, status,
-// duration, who (by: person or agent, as the API's door resolved the token,
-// and for an API key its name, from control's table), and for an error
+// duration, who (by: person, agent or participant, as the API's door
+// resolved the token, and for an API key or a participant its name, from
+// control's table), and for an error
 // the service's own error text. Never a header, a body, a query or a token:
 // the query can carry a cursor today and anything tomorrow, and headers carry
 // the vendor sign-in and our token. A vendor's error reply is a body too, so
@@ -42,6 +43,11 @@ func logRequests(l *logfile.Log, next http.Handler) http.Handler {
 			// The key's name: control's, of letters, digits, spaces
 			// and , . _ - only (queue.ValidKeyName).
 			line += " key_name=" + strconv.Quote(who.KeyName)
+		}
+		if who.ParticipantName != "" {
+			// The participant's name: control's, of the same words
+			// (queue.ValidKeyName), never masquerading as a key's.
+			line += " participant_name=" + strconv.Quote(who.ParticipantName)
 		}
 		if msg := rw.errorText(); msg != "" {
 			l.Printf("%s error=%q", line, msg)

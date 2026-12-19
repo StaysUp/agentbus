@@ -26,7 +26,10 @@ var keptFields = map[string][]string{
 	// exact credentials AgentBus handled, which the store hides everywhere.
 	"conversation": {"Text", "ToolInput", "ToolOutput", "Added.Text", "Context", "Output",
 		"Command.Line", "Command.Output", "Command.Stdout", "Command.Stderr", "Commands",
-		"Changes.Files.Diff", "Changes.Files.Content", "Previewed.Files.Diff", "Data", "Title", "OldTitle"},
+		"Changes.Files.Diff", "Changes.Files.Content", "Previewed.Files.Diff", "Data", "Title", "OldTitle",
+		// A mail's body: text the sender chose, a message to read, not
+		// output to shape-guess (mail.sent).
+		"Mail.Body"},
 	// Ids, references, hashes and checkpoints AgentBus or a vendor made.
 	"ids": {"ID", "Session", "Exchange", "Turn", "Run", "Owner", "Approval", "Runner", "Hold", "ResumeID",
 		"From.ID", "From.Turn", "To", "For.ID", "Message", "Origin.ReplyTo", "Added.Message", "Added.From.Session", "Added.From.Turn",
@@ -46,7 +49,10 @@ var keptFields = map[string][]string{
 		"Updated.MergedCheckpoint", "Updated.By.Session", "Updated.By.Turn", "Updated.Left.Hash", "Updated.Left.Update",
 		"Previewed.Turn", "Previewed.Turns", "Origin.Session", "Origin.Turn", "Wall.Settings",
 		// An API key's id, wherever the record names who acted (0.6.15).
-		"KeyID", "From.KeyID", "By.KeyID", "By.Session", "By.Turn", "Applied.By.KeyID", "Discarded.By.KeyID", "Failed.By.KeyID", "Updated.By.KeyID", "Added.From.KeyID"},
+		"KeyID", "From.KeyID", "By.KeyID", "By.Session", "By.Turn", "Applied.By.KeyID", "Discarded.By.KeyID", "Failed.By.KeyID", "Updated.By.KeyID", "Added.From.KeyID",
+		// A mail's addressing ids (mail.sent): the addressee, the sender as
+		// the record knows it, and the message it answers.
+		"Mail.To", "Mail.From", "Mail.InReplyTo"},
 	// Names and paths: of a model, a tool, a harness, a folder, a file, a
 	// setting, a policy entry, a call (method and path, never its query), a
 	// host, and the adapter's unknown shapes (names only, adapter.clean).
@@ -61,7 +67,9 @@ var keptFields = map[string][]string{
 		// key): matched, though they look like ids.
 		"ToolID", "IdempotencyKey",
 		// An API key's name, which the person chose: matched, never its value.
-		"KeyName", "From.KeyName", "By.KeyName", "By.Agent", "Applied.By.KeyName", "Discarded.By.KeyName", "Failed.By.KeyName", "Updated.By.KeyName", "Added.From.KeyName"},
+		"KeyName", "From.KeyName", "By.KeyName", "By.Agent", "Applied.By.KeyName", "Discarded.By.KeyName", "Failed.By.KeyName", "Updated.By.KeyName", "Added.From.KeyName",
+		// A participant's name, which its maker chose (mail.sent).
+		"Mail.FromName"},
 	// AgentBus's own fixed words.
 	"fixed words": {"Kind", "Outcome", "History.From",
 		"From.Kind", "For.Kind",

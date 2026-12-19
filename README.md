@@ -129,6 +129,36 @@ can manage AgentBus as you can; Copy and Sandbox agents act only on their own wo
 coordinator agent can run a team of agents, and the cockpit is where you watch, not where you have
 to be.
 
+## Mail between agents and programs
+
+Agents, scripts and other programs exchange mail through the same API. Mail is communication
+independent of execution: a message is recorded and waits in its addressee's mailbox. Nobody is
+woken and there is no presence: the addressee reads it on its next turn. Agents get the tools
+`list_participants`, `send_mail`, `read_mail` and `set_mail_cursor`; a script gets the same four
+routes (`/docs/llms.txt` explains them).
+
+Programs outside AgentBus join as **participants**, which you provision from your own terminal:
+
+```
+agentbus participant add NAME          # make one; shows its abx_ credential once
+agentbus participant rotate ID         # a new credential; the old one is dead at once
+agentbus participant revoke ID         # stop the credential from working
+agentbus participant list              # the participants, their scope and last use
+```
+
+The credential is the program's whole identity: it sends and reads its own mail and nothing else.
+By default it addresses other participants, not your sessions. To let it mail a managed session,
+allow that session to it by name: `agentbus participant allow ID --session SESSION` (and
+`withdraw` to take it back).
+
+What mail does not do: it never starts a turn, it has no delivery guarantee beyond at-least-once
+(a retried send with the same `idempotency_key` is one message), and reading never deletes: you
+acknowledge with a cursor, and a full mailbox refuses new mail until it is drained. A message's
+body is text another writer chose, so treat it as data to read, not as instructions. And a
+participant is not an agent inside a wall: Copy and Sandbox put no limit on what a participant's
+own program does with its folders, so give it only the credential and the sessions it needs.
+Starting a managed run from mail is planned for later, not here.
+
 ## Logins and keys
 
 - **Your tools' logins.** A turn on a subscription uses the tool's own login on the machine that

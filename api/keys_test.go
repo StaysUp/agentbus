@@ -1643,6 +1643,14 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 	subsDir := filepath.Join(t.TempDir(), "subs")
 	e.api.cfg.Subscriptions = &credentials.Subscriptions{Dir: subsDir}
 
+	// The mail route case addresses a participant: its own mailbox takes the
+	// live key's mail whatever the key's reach, so the live request always
+	// answers 2xx.
+	mailPeer, perr := e.q.CreateParticipant(queue.DefaultTeam, "mail-route", "mail-route-key-hash", clock())
+	if perr != nil {
+		t.Fatal(perr)
+	}
+
 	snapshotState := func() string {
 		t.Helper()
 		var b strings.Builder
@@ -1971,6 +1979,8 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		"POST /api/v0/machine-actions":       {path: "/api/v0/machine-actions", body: `{"kind":"folder.check","machine":"` + machine + `","input":{"folder":"/tmp"}}`},
 		"POST /api/v0/approvals/{id}":        {path: "/api/v0/approvals/ap-all-routes", body: `{"decision":"once"}`},
 		"POST /api/v0/events":                {path: "/api/v0/events", body: `{"kind":"x.test.route","session":"` + sMain + `","text":"ok"}`},
+		"POST /api/v0/mail":                  {path: "/api/v0/mail", body: `{"to":"` + mailPeer.ID + `","body":"ok"}`},
+		"POST /api/v0/mail/cursor":           {path: "/api/v0/mail/cursor", body: `{"cursor":0}`},
 		"POST /api/v0/mcp":                   {path: "/api/v0/mcp", body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"call_api","arguments":{"method":"POST","path":"/api/v0/events","body":{"kind":"x.test.mcp","session":"` + sMain + `","text":"ok"}}}}`, mcp: true},
 		"POST /api/v0/signin/codes":          {path: "/api/v0/signin/codes"},
 		"PUT /api/v0/settings/permissions":   {path: "/api/v0/settings/permissions", body: `{}`, hdrs: map[string]string{"If-Match": "*"}},
