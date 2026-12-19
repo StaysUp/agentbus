@@ -225,9 +225,18 @@ func CopyGrants(home, record, userHome string, grants []string, signIn func(rel 
 			}
 		}
 	}
-	var wrote []string
 	// The record is written whatever happens below: what is the runner's,
-	// so the next call removes it.
+	// so the next call removes it once no grant names it. It names every
+	// file of the runner's from the start, so a return part way (a file that
+	// cannot be copied, an mcpServers part that cannot be merged) forgets
+	// none of them: the earlier files a grant still names are listed before
+	// anything is written, and each new one just before it is written.
+	var wrote []string
+	for _, f := range files {
+		if old[f.rel] {
+			wrote = append(wrote, f.rel)
+		}
+	}
 	defer func() {
 		if err := writeRecord(record, []byte(strings.Join(wrote, "\n"))); err != nil && ret == nil {
 			ret = &Error{Why: "the record of the session's home_files could not be written"}
@@ -243,6 +252,8 @@ func CopyGrants(home, record, userHome string, grants []string, signIn func(rel 
 			}
 		case oldParts[to]:
 			if err := mergeMCP(root, to, nil); err != nil {
+				// Still there: the next call takes it out.
+				wrote = append(wrote, to+partMark)
 				return err
 			}
 		}
@@ -250,15 +261,14 @@ func CopyGrants(home, record, userHome string, grants []string, signIn func(rel 
 	for _, f := range files {
 		// A file the runner wrote stays the runner's, copied now or not.
 		if !f.copy {
-			if old[f.rel] {
-				wrote = append(wrote, f.rel)
-			}
 			continue
 		}
 		if err := root.MkdirAll(filepath.Dir(f.rel), 0o700); err != nil {
 			return &Error{Why: "a home_files entry could not be copied into the session's home: ~/" + f.rel}
 		}
-		wrote = append(wrote, f.rel)
+		if !old[f.rel] {
+			wrote = append(wrote, f.rel)
+		}
 		if err := copyFile(root, f.src, f.rel, f.size); err != nil {
 			return &Error{Why: "a home_files entry could not be copied into the session's home: ~/" + f.rel}
 		}
