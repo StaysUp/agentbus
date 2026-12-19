@@ -106,6 +106,11 @@ var (
 
 const versionDoc = "Send If-Match with the ETag of your GET, or * to replace whatever is there. "
 
+// retiredKeyDoc says what a policy key a build retired gets, in one place for
+// every settings route: refused, as d0a0215 made it, not read as another key
+// or left out.
+const retiredKeyDoc = "A key a build retires, such as sandbox.read or the old switches agent_api.tools, subagents and edit, is refused with a 400, like any unknown key. "
+
 // ruleCheckDoc says how a write checks the entries it adds.
 const ruleCheckDoc = "An entry of allow, ask or forbid that no agent can apply is refused, with a reason that names the entry, the agents and why: " +
 	"a tool:<name> that is neither an AgentBus tool nor a tool rule an agent follows (tool:edit; Claude Code's own names, such as tool:Write, are not ones), " +
@@ -122,7 +127,7 @@ var settingsRoutes = []route{
 			"and what an older release's one-time import of the settings files read.\n\n" +
 			"Control keeps the settings in settings.db in its data folder, reached only through this API. The defaults are in the code; " +
 			"the database holds only what the person changed. When a build changes a default, every person who never set that key takes the new one, " +
-			"and the release notes say so. A key a build retires is refused like any unknown key. " +
+			"and the release notes say so. " + retiredKeyDoc +
 			"No release since 0.7.1 copies the data folder, imports the files of 0.4, or writes old defaults: upgrade from a release older than 0.7.0 through 0.7.0 first.\n\nETag and Settings-Version are the settings version.",
 		replies:   []reply{ok(200, SettingsInfo{}, "The settings' state."), noSettings, fail(http.StatusInternalServerError, "The settings could not be read.")},
 		versioned: true,
@@ -150,8 +155,7 @@ var settingsRoutes = []route{
 			"The change and its settings.changed event, which names the keys that changed and never their values, are saved together. " +
 			"A PUT that changes nothing makes no event and no new settings version: its Settings-Version is the current one. " +
 			"A folder is checked for shape here, and for being there when a turn runs. " + ruleCheckDoc +
-			"A body from an older client that holds sandbox.read is read with that value as home_files, unless it sets home_files too. " +
-			"Any other retired key in a body is left out and changes nothing: the old switches agent_api.tools, subagents and edit write no rule.",
+			retiredKeyDoc,
 		body: PolicyBody{},
 		replies: []reply{ok(200, PolicyAnswer{}, "The policy, as stored."),
 			fail(http.StatusBadRequest, "A value is refused, or an entry no agent applies; error names the key or each entry, the agents and why."), settingsReadOnly, settingsChanged, settingsNoMatch, noSettings,
@@ -166,7 +170,7 @@ var settingsRoutes = []route{
 			"This is how the cockpit's Settings saves: only what the person changed, never a full copy with the defaults filled in. " +
 			"A key sent as null is no change: a key cannot be returned to the default here; PUT replaces the policy whole.\n\n" +
 			versionDoc + "The change and its settings.changed event, which names the keys sent whose stored value changed, are saved together. " +
-			"A PATCH that changes nothing makes no event and answers the current Settings-Version. A stored policy that cannot be used is refused here: replace it with PUT. " + ruleCheckDoc,
+			"A PATCH that changes nothing makes no event and answers the current Settings-Version. A stored policy that cannot be used is refused here: replace it with PUT. " + retiredKeyDoc + ruleCheckDoc,
 		body: PolicyBody{},
 		replies: []reply{ok(200, PolicyAnswer{}, "The policy, as stored, every value filled."),
 			fail(http.StatusBadRequest, "A value is refused, or an entry no agent applies; error names the key or each entry, the agents and why."), settingsReadOnly, settingsChanged, settingsNoMatch, noSettings,
