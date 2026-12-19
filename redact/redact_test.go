@@ -27,6 +27,12 @@ func TestHidesEachShape(t *testing.T) {
 			"AIzaSyFAKEfake0123456789", "Consumer 'api_key:"},
 		{"Google, no name", "API key not valid: AIzaSyFAKEfake0123456789FAKEfake01234",
 			"AIzaSyFAKEfake0123456789", "API key not valid: "},
+		{"Google OAuth access token", "refresh failed for ya29.a0AeFAKEfake0123456789FAKEfake0123456789_-abc (expired)",
+			"FAKEfake0123456789", "refresh failed for [hidden] (expired)"},
+		{"Google OAuth access token, a service account's", "token ya29.c.c0ASFAKEfake0123456789FAKEfake0123456789 rejected",
+			"FAKEfake0123456789", "token [hidden] rejected"},
+		{"Google OAuth access token, a full stop after it", "agy sent ya29.a0AeFAKEfake0123456789FAKEfake0123456789.",
+			"FAKEfake0123456789", "agy sent [hidden]."},
 		{"xAI", "Incorrect API key provided: xai-FAKEfake0123456789FAKEfake0123456789FAKEfake0123456789.",
 			"xai-FAKEfake0123456789", "Incorrect API key provided: "},
 		{"GitHub classic", "Bad credentials ghp_FAKEfake0123456789FAKEfake0123456789",
@@ -261,6 +267,7 @@ func TestOrdinaryTextPassesUnchanged(t *testing.T) {
 		"-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----END PUBLIC KEY-----",
 		"the key file must hold a PEM private key",
 		"upload failed for pypi-release-candidate-2026-build",
+		"a Google access token starts with ya29. and a refresh token does not",
 		"",
 	} {
 		if got := String(s); got != s {
@@ -290,6 +297,7 @@ func TestEveryShapeIsTested(t *testing.T) {
 		"an OpenRouter key":                  "sk-or-v1-FAKEfake0123",
 		"an OpenAI key":                      "sk-proj-FAKEfake0123456789",
 		"a Google API key":                   "AIzaSyFAKEfake0123456789FAKEfake01234",
+		"a Google OAuth access token":        "ya29.a0AeFAKEfake0123456789FAKEfake0123456789",
 		"an xAI key":                         "xai-FAKEfake0123456789FAKEfake",
 		"a GitHub token":                     "ghp_FAKEfake0123456789FAKEfake0123456789",
 		"an AWS access key id":               "AKIAIOSFODNN7EXAMPLE",

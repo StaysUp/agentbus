@@ -189,7 +189,8 @@ escapes, or JSON written as text inside another JSON string.
 `error_tail`, `stop_reason` and `recovered_reason`, and the `error` and `why` fields nested in it.
 There, also hidden:
 
-- **A known prefix:** `sk-ant-`, `sk-or-`, `sk-` (16 or more characters after it), `AIza`, `xai-`,
+- **A known prefix:** `sk-ant-`, `sk-or-`, `sk-` (16 or more characters after it), `AIza`, a
+  Google sign-in's access token `ya29.`, `xai-`,
   GitHub's `ghp_` `gho_` `ghs_` `ghu_` `ghr_` and `github_pat_`, AWS's `AKIA` and `ASIA`, a JWT, and
   AgentBus's `abe_` `abq_` `abr_` `abs_` `abt_` `abm_`, GitLab's `glpat-` `gldt-` `glrt-` `glptt-`,
   Hugging Face's `hf_`, npm's `npm_`, Slack's `xox?-`, Stripe's `sk_live_` `sk_test_` `rk_live_`
