@@ -20,6 +20,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -210,10 +211,20 @@ func (a *API) runCall(r *http.Request, st servedTool, args map[string]any) toolR
 	if ok, result := a.gateCall(r, inner, st, rt, method, args); !ok {
 		return result
 	}
+	// A page of a workspace's changes is recorded here, not by its route,
+	// so the record says which part of the reply the turn got.
+	slot := &pageReadSlot{}
+	inner = inner.WithContext(context.WithValue(inner.Context(), pageReadKey{}, slot))
 	rec := &toolRecorder{header: http.Header{}}
 	http.Handler(a).ServeHTTP(rec, inner)
 	ran := rec.code != http.StatusUnauthorized
-	text := callReplyCut(strings.TrimSpace(rec.body.String()), from, method == http.MethodGet)
+	whole := strings.TrimSpace(rec.body.String())
+	if slot.read != nil && rec.code == http.StatusOK {
+		if err := a.recordPageRead(r, slot, whole, from); err != nil {
+			return toolFail("the page could not be recorded, so it is not handed on: read it again")
+		}
+	}
+	text := callReplyCut(whole, from, method == http.MethodGet)
 	if rec.code >= 400 {
 		res := toolFail(toolStatus(rec.code) + ": " + text)
 		res.status = rec.code
@@ -308,13 +319,7 @@ func callReplyCut(text string, from int, again bool) string {
 	if from >= len(text) {
 		return "[the reply is " + strconv.Itoa(len(text)) + " bytes: from " + strconv.Itoa(from) + " is past its end]"
 	}
-	for from > 0 && !utf8.RuneStart(text[from]) {
-		from--
-	}
-	end := min(len(text), from+maxCallReply)
-	for end < len(text) && end > from && !utf8.RuneStart(text[end]) {
-		end--
-	}
+	from, end := callReplyPart(text, from)
 	note := "\n[part: the reply is " + strconv.Itoa(len(text)) + " bytes and this is bytes " + strconv.Itoa(from) + " to " + strconv.Itoa(end) + "."
 	if end < len(text) && !again {
 		note += " This was a write: it is not called again for the rest. Read what it changed with a GET."
@@ -322,4 +327,38 @@ func callReplyCut(text string, from int, again bool) string {
 		note += " Call again with from " + strconv.Itoa(end) + " for the next part, or read less: page a list with ?limit= and ?before=, or read a turn's files one by one at GET /api/v0/turns/{id}/changes."
 	}
 	return text[from:end] + note + "]"
+}
+
+// callReplyPart is the part of text that a call with from gets: bytes from
+// start up to end, at most maxCallReply, both on a rune boundary. The whole
+// text when it fits from 0; empty (end == start) when from is past its end.
+func callReplyPart(text string, from int) (start, end int) {
+	if from >= len(text) {
+		return len(text), len(text)
+	}
+	from = max(from, 0)
+	for from > 0 && !utf8.RuneStart(text[from]) {
+		from--
+	}
+	end = min(len(text), from+maxCallReply)
+	for end < len(text) && end > from && !utf8.RuneStart(text[end]) {
+		end--
+	}
+	return from, end
+}
+
+// recordPageRead records the changes.read of a page a call_api call got
+// (writePreviewPage left it in slot): with the part of the reply it got,
+// when that is not the whole reply.
+func (a *API) recordPageRead(r *http.Request, slot *pageReadSlot, text string, from int) error {
+	read := *slot.read
+	pr := *read.PageRead
+	if start, end := callReplyPart(text, from); start > 0 || end < len(text) {
+		pr.Bytes, pr.ByteFrom, pr.ByteTo = len(text), start, end
+	}
+	read.PageRead = &pr
+	return a.withLive(r, func() error {
+		_, _, err := a.cfg.Store.Append(read)
+		return err
+	})
 }

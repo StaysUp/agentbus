@@ -227,8 +227,10 @@ func reviewTurnApp() toolreg.Tool {
 								"GET /api/v0/workspaces/{$steps.session.outputs.reviews_workspace}/changes with " +
 								"your call_api tool: " +
 								"each changed file with its diff, across every unapplied turn. " +
+								reviewAllPages +
 								"If it answers isolated false, the workspace is direct: " + reviewDirect +
-								"Reply with your findings, most serious first, and say plainly whether the changes are safe to apply.",
+								"Reply with your findings, most serious first, and say plainly whether the changes are safe to apply. " +
+								reviewPartial,
 						},
 					},
 					Outputs: map[string]string{"turn": "$response.body#/turn", "session": "$response.body#/session", "message": "$response.body#/message",
@@ -244,6 +246,22 @@ func reviewTurnApp() toolreg.Tool {
 // record of those changes, so there is no diff to read from it.
 const reviewDirect = "AgentBus keeps no record of its changes and gives you no diff. " +
 	"The changes are already in the folder you run in, so find them there yourself. "
+
+// reviewAllPages is the workspace review prompt's word on paging: the changes
+// answer one page at a time, and a call on the first page alone would pass
+// files the reviewer never read.
+const reviewAllPages = "The answer is one page of the files. Read every page before you say whether the changes are safe: " +
+	"while next_before is not null, read the next page with before set to next_before and event set to the first page's event. "
+
+// reviewPartial is the workspace review prompt's word on what it could not
+// read: a file with no diff (diffs_cut, diff_left_out), a preview that lists
+// fewer files than it counts (truncated), one the workspace has moved on
+// from (stale), or a page that failed to load. Such a review is partial,
+// never a plain "safe to apply".
+const reviewPartial = "If any page answers diffs_cut, truncated or stale, or a file has diff_left_out, or a page could not be loaded, " +
+	"your review is partial. Name each file or page you did not review. With truncated, the files past the list are unknown: say how many, from count. " +
+	"With stale, the workspace changed after the preview, and those changes are not reviewed: say so. " +
+	"Call your review partial, and do not say the changes are safe to apply."
 
 // askAgentApp is ask_agent: open a session, which reports its turns' ends to
 // the asking session because the asking turn opened it (reportToOpener,

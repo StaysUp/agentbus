@@ -291,6 +291,11 @@ const (
 	// empty). Stored when a preview runs; reused until the workspace changes.
 	ChangesPreviewed Kind = "changes.previewed"
 
+	// ChangesRead: a turn read one page of a changes.previewed. PageRead
+	// says which preview and which of its files. Stored on the reading turn,
+	// so a result delivered from that turn can say what it did not read.
+	ChangesRead Kind = "changes.read"
+
 	// PlanUsage: how much of a subscription's plan is used in one of its
 	// windows, as the vendor said in a model reply's headers (gateway/plan.go).
 	// Plan holds the reading. Stored when the reading changes, and again
@@ -372,6 +377,7 @@ var Kinds = []KindInfo{
 	{DeliveryRefused, "An on did not deliver a result to session, and never will: error says why, such as a cap on asked work reached (a delivered turn counts as work the on's maker asked for, in its request tree). origin (kind result) names the work whose result it was: its session and turn. Control writes it once per on and result. Show it as a warning.", []string{"session", "error"}},
 	{CommandEnded, "A command an agent handed to AgentBus through POST /api/v0/commands ended (the route is removed; run_command now runs a turn of the agent shell, whose end is a turn.completed), whatever its outcome: finished, failed (a non-zero exit, its time limit, or its runner lost) or stopped. Control writes it once per command, after the command's job has ended. turn is the command's id (c_...), the key its delivery on watches, and origin the turn that asked for it. command holds the line, exit_code, output (the end of stdout and stderr together, at most 16 KiB), output_bytes (all it wrote), timed_out and duration_ms; state is how it ended and error says why. No session: the asking session gets the result as a later turn.", []string{"turn", "state", "command"}},
 	{ChangesPreviewed, "What applying a workspace's changes to the person's folder would do now, the dry run of POST /api/v0/workspaces/{id}/apply computed on the folder's machine, nothing written: previewed holds the files it would write or remove (with diffs), the conflicts it would refuse, the turn it would apply up to and the turns it would carry. workspace names the workspace it is of (its session field is empty, so it never enters the session namespace). Stored so GET /api/v0/workspaces/{id}/changes serves and pages it from the record, as of this event's time; a new one is stored when a preview runs again (the workspace changed, or a fresh one was asked for). The file list can be cut (truncated) when too many to send; count still counts them all.", []string{"workspace", "previewed"}},
+	{ChangesRead, "A turn read one page of a changes.previewed through GET /api/v0/workspaces/{id}/changes with its own token: session and turn are the reading turn's, workspace the workspace the preview is of, and page_read names the preview and the range of its files the page held. Control writes it once per page served to a turn; a page that failed to load has none. When that turn's result is delivered, control compares the pages read with the preview, and the result says which files the turn did not read and which it read with no diff.", []string{"session", "turn", "workspace", "page_read"}},
 	{PlanUsage, "How much of a subscription's plan is used in one of its windows, as the vendor said in a model reply: plan holds the subscription (the harness, such as claude), the window, its length in minutes, the percent used, when it resets and the vendor's status word, and whose plan it is: before 0.6.11, on a call that carried a token control kept, the connect it came from (connection); on a call on the tool's own login, the account key its runner's probe made (account, a one-way hash; absent when the tool names no account) and the runner (runner, set by control). A reading the runner's probe took from the tool's own status command (agy usage) is recorded by control with no session, turn or exchange, when it changes and again every 10 minutes at most while it stays the same. " +
 		"exchange names the call it was read from. Stored when the reading changes, and again every 10 minutes at most while calls keep it the same. " +
 		"The latest per subscription, connect, account (else runner) and window is kept, so one account on two machines is one reading; GET /api/v0/subscriptions shows those of the tools' own logins, never one with a connection. A reading of control's own relay has no session; one of a call on the tool's own login has the call's session and turn, since it comes with the turn's record from the runner, which control takes only for a turn on its tool's own login. Read only from the reply headers and the reply body the harness's registry entry lists; no other header.", []string{"plan"}},
@@ -740,6 +746,8 @@ type Event struct {
 	Updated *Updated `json:"updated,omitempty" doc:"On workspace.updated: the result, the new baseline (from) and merged (to) changesets on a clean update, the folded turns, the conflicting files on a conflict, and who asked."`
 	// Previewed, only on changes.previewed: the apply dry run's result.
 	Previewed *Previewed `json:"previewed,omitempty" doc:"On changes.previewed: what applying the workspace's changes would do to the folder now, listed and paged by GET /api/v0/workspaces/{id}/changes."`
+	// PageRead, only on changes.read: the page a turn read.
+	PageRead *PageRead `json:"page_read,omitempty" doc:"On changes.read: the preview a turn read a page of, and which of its files that page held."`
 	// Plan, only on plan.usage: the reading.
 	Plan *Plan `json:"plan,omitempty" doc:"On plan.usage: how much of the subscription's plan is used in one window."`
 
@@ -981,6 +989,20 @@ type Previewed struct {
 	DiffsWhy  string          `json:"diffs_why,omitempty" doc:"Why no file has a diff or line counts here, when the runner could make none: its git, from AgentBus's tools bundle, is missing (a build without the bundle, and no git on PATH). Fixed wording. Each such file is diff_left_out, with added and removed 0."`
 	Files     []PreviewedFile `json:"files" doc:"Each file the apply would write or remove, and each conflict, sorted by path."`
 	Conflicts []RefusedFile   `json:"conflicts,omitempty" doc:"Each file in the folder that would refuse the apply, with why. Those files are in files too."`
+}
+
+// PageRead is one page of a changes.previewed that a turn read
+// (changes.read): its files from index From up to, not including, To.
+type PageRead struct {
+	Preview string `json:"preview" doc:"The id of the changes.previewed event the page is of."`
+	From    int    `json:"from" doc:"The index in the preview's files of the page's first file, counted from 0."`
+	To      int    `json:"to" doc:"The index in the preview's files just past the page's last file."`
+	Stale   bool   `json:"stale,omitempty" doc:"The page was served stale: the workspace changed after the preview, so what changed since is in no page of it."`
+	// Bytes, ByteFrom and ByteTo: set only when the page went through the
+	// call_api tool and its reply was cut, so the turn got one part of it.
+	Bytes    int `json:"bytes,omitempty" doc:"Set when call_api cut the page's reply: the reply's whole size in bytes. The turn read the page whole once its parts, byte_from to byte_to, cover 0 to bytes."`
+	ByteFrom int `json:"byte_from,omitempty" doc:"With bytes: the first byte of the part the turn got."`
+	ByteTo   int `json:"byte_to,omitempty" doc:"With bytes: the byte just past the part the turn got."`
 }
 
 // PreviewedFile is one file an apply would change (changes.previewed).

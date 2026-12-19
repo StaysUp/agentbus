@@ -44,7 +44,7 @@ var keptFields = map[string][]string{
 		"Discarded.By.Session", "Discarded.By.Turn", "Failed.By.Session", "Failed.By.Turn",
 		"Updated.From", "Updated.To", "Updated.FoldedTurns", "Updated.HeadTurn", "Updated.TheirsCheckpoint",
 		"Updated.MergedCheckpoint", "Updated.By.Session", "Updated.By.Turn", "Updated.Left.Hash", "Updated.Left.Update",
-		"Previewed.Turn", "Previewed.Turns", "Origin.Session", "Origin.Turn", "Wall.Settings",
+		"Previewed.Turn", "Previewed.Turns", "PageRead.Preview", "Origin.Session", "Origin.Turn", "Wall.Settings",
 		// An API key's id, wherever the record names who acted (0.6.15).
 		"KeyID", "From.KeyID", "By.KeyID", "By.Session", "By.Turn", "Applied.By.KeyID", "Discarded.By.KeyID", "Failed.By.KeyID", "Updated.By.KeyID", "Added.From.KeyID"},
 	// Names and paths: of a model, a tool, a harness, a folder, a file, a
