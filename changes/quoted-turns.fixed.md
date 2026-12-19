@@ -1,0 +1,1 @@
+- Quoting a turn heading no longer adds a turn to the next replay summary.
