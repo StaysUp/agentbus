@@ -149,6 +149,20 @@ func TestKeylessUpstreamTakesNoCredential(t *testing.T) {
 	if refused == nil || refused.Status != http.StatusForbidden {
 		t.Fatalf("expected 403 refusal for mismatched access, got %+v", refused)
 	}
+	// A turn queued against a different local endpoint (or without a matching
+	// endpoint pin) is refused rather than forwarded to a replacement endpoint.
+	pin := credentials.LocalEndpointHash("http://127.0.0.1:11434")
+	otherPin := credentials.LocalEndpointHash("http://127.0.0.1:11435")
+	_, _, refused = s.turnCredential(queue.Job{Spec: queue.Spec{Harness: "opencode", Access: "local", LocalEndpoint: otherPin}},
+		Upstream{Access: "local", Keyless: true, EndpointKey: pin})
+	if refused == nil || refused.Status != http.StatusForbidden {
+		t.Fatalf("expected 403 refusal for mismatched local endpoint, got %+v", refused)
+	}
+	_, _, refused = s.turnCredential(queue.Job{Spec: queue.Spec{Harness: "opencode", Access: "local", LocalEndpoint: pin}},
+		Upstream{Access: "local", Keyless: true, EndpointKey: pin})
+	if refused != nil {
+		t.Fatalf("expected matching local endpoint to pass, got %s", refused.Body)
+	}
 }
 
 // fixedKey gives each harness its key.

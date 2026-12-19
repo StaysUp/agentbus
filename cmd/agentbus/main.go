@@ -969,7 +969,11 @@ func start(c config) (*service, error) {
 		// start (credentials.LocalKey).
 		for _, p := range harness.Providers {
 			if p.Local {
-				relay[relayProvider(p.Name)] = relayed(jobs.Upstream{URL: c.localModel, Access: p.Name, Keyless: true}, chatcompletions.Adapter{})
+				endpointKey := ""
+				if c.localModel != nil {
+					endpointKey = credentials.LocalEndpointHash(c.localModel.String())
+				}
+				relay[relayProvider(p.Name)] = relayed(jobs.Upstream{URL: c.localModel, Access: p.Name, Keyless: true, EndpointKey: endpointKey}, chatcompletions.Adapter{})
 				creds[p.Name] = credentials.LocalKey{URL: c.localModel}
 				continue
 			}

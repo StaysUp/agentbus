@@ -408,10 +408,11 @@ func (e *GapError) Error() string { return fmt.Sprintf("queue: events must start
 // and KeyEnv come from the saved agent the job was made for; the API fills
 // them, never the caller.
 type Spec struct {
-	Harness string      `json:"agent,omitempty"`
-	AgentID ids.AgentID `json:"agent_id,omitempty"`
-	Access  string      `json:"access,omitempty"`
-	KeyEnv  string      `json:"key_env,omitempty"`
+	Harness       string      `json:"agent,omitempty"`
+	AgentID       ids.AgentID `json:"agent_id,omitempty"`
+	Access        string      `json:"access,omitempty"`
+	KeyEnv        string      `json:"key_env,omitempty"`
+	LocalEndpoint string      `json:"local_endpoint,omitempty"`
 	// Folder and Repo are paths, as a request names them. The control
 	// plane never keeps them: the folder's machine gives it a reference
 	// (FolderRef, RepoRef, and Machine, the machine that owns it), and
