@@ -1694,7 +1694,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		// A process the child left behind can keep its output open; the
 		// output is given up on that long after the child exits.
 		copied(e.cfg.OutputGrace)
-		e.keepOutput(t, all[:len(all)-1], code, ended, out)
+		e.keepOutput(t, loggedArgs(h, spec, all), code, ended, out)
 		unsettled := e.cfg.Settle != nil && !e.cfg.Settle(t.session, t.id)
 		e.cfg.Logf("%s.exit session=%s agent=%s turn=%s hold=%s exit=%d stopped=%t duration=%s", kind, t.session, t.harness, t.id, holdID,
 			code, stopped, ended.Sub(begun).Round(time.Millisecond))
@@ -2206,9 +2206,20 @@ func (p *outputPipes) copy(stdout, stderr io.Writer) func(grace time.Duration) {
 // the whole file across a session's turns.
 const RunOutputMax = 1 << 20
 
+// loggedArgs is a child's arguments for its run log's header: all of them,
+// less the prompt when it is the last one. A harness that reads its prompt on
+// stdin (harness.StdinPrompter) has none of it in its arguments, so its last
+// one, such as claude's --model value, is kept.
+func loggedArgs(h harness.Harness, spec harness.Turn, all []string) []string {
+	if _, ok := harness.StdinPrompt(h, spec); ok || len(all) == 0 {
+		return all
+	}
+	return all[:len(all)-1]
+}
+
 // keepOutput hands one child's output to RunLog after a header line: the time
 // it ended, the agent, its exit code and its arguments. args never holds the
-// prompt, which is always the last argument and is left out by the caller.
+// prompt: the caller leaves it out (loggedArgs).
 func (e *Engine) keepOutput(t turn, args []string, code int, ended time.Time, out *logfile.Tail) {
 	if e.cfg.RunLog == nil {
 		return

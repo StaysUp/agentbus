@@ -99,7 +99,7 @@ func TestSwitchAgentPerMessage(t *testing.T) {
 	edit(map[string]any{"name": "DeepSeek", "harness": "claude", "access": "subscription"})
 	r, ts := next(2, map[string]any{"prompt": "second"})
 	args := strings.Join(r.Args, " ")
-	if !strings.Contains(args, "--resume sess-1") || !strings.HasSuffix(args, "-- second") || real(r.Cwd) != real(folder) {
+	if !strings.Contains(args, "--resume sess-1") || !strings.HasSuffix(args, " second") || real(r.Cwd) != real(folder) {
 		t.Errorf("turn 2 args %q in %s", args, r.Cwd)
 	}
 	if v, ok := envValue(r.Env, "ANTHROPIC_AUTH_TOKEN"); ok && v != "" {

@@ -71,7 +71,9 @@ func TestLaunchCheckReviewFailsOnBadReplies(t *testing.T) {
 			}))
 			defer srv.Close()
 			mcp := `{"mcpServers":{"agentbus_1a2b3c4d":{"type":"http","url":"` + srv.URL + `/api/v0/mcp","headers":{"Authorization":"Bearer k"}}}}`
-			cmd := exec.Command("sh", fake, "-p", "--mcp-config", mcp, "Review the changes of turn t_0123456789abcdef")
+			// The prompt on stdin, as the engine gives it to claude.
+			cmd := exec.Command("sh", fake, "-p", "--mcp-config", mcp)
+			cmd.Stdin = strings.NewReader("Review the changes of turn t_0123456789abcdef")
 			cmd.Env = append([]string{"PATH=" + os.Getenv("PATH")}, proctag.From(os.Environ())...)
 			out, err := cmd.CombinedOutput()
 			if got := err == nil && strings.Contains(string(out), "safe to apply"); got != c.ok {

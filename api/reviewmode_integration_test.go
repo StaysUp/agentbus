@@ -22,7 +22,7 @@ import (
 func reviewModeEnv(t *testing.T) (*env, string) {
 	t.Helper()
 	dir := t.TempDir()
-	script := `for a; do p="$a"; done; echo '{"type":"result","session_id":"sid-'$$'"}'; ` +
+	script := `for a; do p="$a"; done; s=$(cat); if [ -n "$s" ]; then p="$s"; fi; echo '{"type":"result","session_id":"sid-'$$'"}'; ` +
 		`case "$p" in "[AgentBus]"*|quick) exit 0;; "Review a change"*) p=review; printf reviewed > reviewer-wrote.txt;; "Review the changes"*) p=reviewall;; esac; ` +
 		`printf '%s\n' "$@" > "$D/args-$p"; ` + copyTools("tools-$p") + `env > "$D/env-$p.tmp"; pwd > "$D/pwd-$p.tmp"; mv "$D/pwd-$p.tmp" "$D/pwd-$p"; mv "$D/env-$p.tmp" "$D/env-$p"; ` +
 		holdUntil(`$D/release-$p`)

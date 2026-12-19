@@ -35,13 +35,14 @@ import (
 
 // pinStandIn is claude for these tests. A turn appends its prompt to a.txt,
 // adds new.txt when it is missing and removes it when it is there, and
-// prints the result line claude prints.
+// prints the result line claude prints. Its prompt is on stdin, as claude's
+// is (harness.StdinPrompter).
 const pinStandIn = `#!/bin/sh
 case "$1" in
 --version) echo "0.0.0 (agentbus test stand-in)"; exit 0 ;;
 auth) exit 0 ;;
 esac
-for a; do last=$a; done
+last=$(cat)
 if [ "$last" = restore ]; then
 	printf 'one\n' > a.txt
 else

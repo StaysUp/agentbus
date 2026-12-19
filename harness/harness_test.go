@@ -43,13 +43,15 @@ func TestRegistry(t *testing.T) {
 		// The prompt is last, after "--" or joined to its flag by "=", so
 		// it is never read as a flag; or on stdin (StdinPrompter), and then
 		// in no argument.
-		a := h.Args(Turn{Prompt: "-p"})
+		// The prompt looks like a flag but is no flag any harness takes.
+		const prompt = "-prompt-marker"
+		a := h.Args(Turn{Prompt: prompt})
 		last := a[len(a)-1]
-		if in, ok := StdinPrompt(h, Turn{Prompt: "-p"}); ok {
-			if in != "-p" || slices.ContainsFunc(a, func(s string) bool { return strings.Contains(s, "-p") }) {
+		if in, ok := StdinPrompt(h, Turn{Prompt: prompt}); ok {
+			if in != prompt || slices.ContainsFunc(a, func(s string) bool { return strings.Contains(s, prompt) }) {
 				t.Errorf("%q: stdin %q and args %q: the prompt goes on stdin only", i.Name, in, a)
 			}
-		} else if !(len(a) >= 2 && last == "-p" && a[len(a)-2] == "--") && !(strings.HasPrefix(last, "--") && strings.HasSuffix(last, "=-p")) {
+		} else if !(len(a) >= 2 && last == prompt && a[len(a)-2] == "--") && !(strings.HasPrefix(last, "--") && strings.HasSuffix(last, "="+prompt)) {
 			t.Errorf("%q: args %q do not end in -- and the prompt", i.Name, a)
 		}
 	}
@@ -134,5 +136,27 @@ func TestOpenRouterModels(t *testing.T) {
 			t.Errorf("%q is listed twice", id)
 		}
 		seen[id] = true
+	}
+}
+
+// claude and codex read the prompt on stdin, never as an argument: one over
+// the system's limit for one argument (128 KiB on Linux) would not start the
+// agent, and an argument shows in every process list (#516). codex is told
+// by a last "-".
+func TestClaudeCodexPromptOnStdin(t *testing.T) {
+	prompt := strings.Repeat("a", 200_000)
+	for _, name := range []string{"claude", "codex"} {
+		h, _ := Get(name)
+		turn := Turn{Prompt: prompt, ResumeID: "r-1"}
+		for _, tn := range []Turn{{Prompt: prompt}, turn} {
+			in, ok := StdinPrompt(h, tn)
+			a := h.Args(tn)
+			if !ok || in != prompt || slices.Contains(a, prompt) {
+				t.Errorf("%s: stdin %t (%d bytes), prompt in args %t", name, ok, len(in), slices.Contains(a, prompt))
+			}
+			if name == "codex" && a[len(a)-1] != "-" {
+				t.Errorf("codex args %q do not end in -", a)
+			}
+		}
 	}
 }

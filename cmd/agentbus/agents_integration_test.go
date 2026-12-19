@@ -137,7 +137,7 @@ func TestOpenRouterAgentTurnGoesThroughTheGateway(t *testing.T) {
 	if strings.Contains(strings.Join(r.Env, "\n"), keyValue) {
 		t.Error("the child's environment holds the key")
 	}
-	if !strings.Contains(strings.Join(r.Args, " "), "--model deepseek/deepseek-v4.1-flash -- hi") {
+	if !strings.Contains(strings.Join(r.Args, " "), "--model deepseek/deepseek-v4.1-flash hi") {
 		t.Errorf("args %q", r.Args)
 	}
 	waitFor(t, "the forwarded call", func() bool { mu.Lock(); defer mu.Unlock(); return gotPath != "" })
@@ -551,7 +551,7 @@ func TestSavedAgentsKeptAndDefaultsSeeded(t *testing.T) {
 		t.Fatalf("turn: %d %s", code, raw)
 	}
 	waitClosed(t, svc.store, out["session"].(string))
-	if args := strings.Join(readReport(t, report).Args, " "); !strings.Contains(args, "--model haiku -- hi") {
+	if args := strings.Join(readReport(t, report).Args, " "); !strings.Contains(args, "--model haiku hi") {
 		t.Errorf("the agent's model is not used: %s", args)
 	}
 	// The default the person removed is removed: a turn naming it is

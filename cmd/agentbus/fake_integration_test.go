@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -266,6 +267,16 @@ func fakeAgent() {
 	if a := os.Args[1:]; len(a) > 0 && a[0] == "run" && os.Getenv("OPENCODE_CONFIG_CONTENT") != "" {
 		flags, msg := fakeOpencodeMessage(a)
 		os.Args = append(append([]string{os.Args[0]}, flags...), msg)
+	} else if a := os.Args[1:]; len(a) > 0 && (slices.Contains(a, "-p") || slices.Contains(a, "exec")) {
+		// Started as claude (-p) or codex (exec), neither always first (a
+		// --settings or -c may come before it): the prompt is on stdin (StdinPrompter),
+		// codex's marked by a last "-". Made the last argument again, so the
+		// checks below read it as for every other harness.
+		in, _ := io.ReadAll(os.Stdin)
+		if a[len(a)-1] == "-" {
+			os.Args = os.Args[:len(os.Args)-1]
+		}
+		os.Args = append(os.Args, string(in))
 	}
 	// First, so a test that sees the report knows SIGTERM is already ignored.
 	if os.Getenv("ABTEST_FAKE_IGNORE_TERM") == "1" {

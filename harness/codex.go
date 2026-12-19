@@ -400,8 +400,16 @@ func (codex) Args(t Turn) []string {
 		// After "--" too, so an id can never be read as a flag.
 		a = append(a, t.ResumeID)
 	}
-	return append(a, t.Prompt)
+	// The prompt is on stdin (StdinPrompt): "-" says so.
+	return append(a, "-")
 }
+
+// StdinPrompt: the prompt, as codex exec and codex exec resume read it when
+// the prompt argument is "-": stdin in full ("If not provided as an
+// argument (or if `-` is used), instructions are read from stdin", codex-cli
+// 0.178.0, exec --help and exec resume --help, 2026-12-17). Not as an
+// argument, for the reasons claude's StdinPrompt gives (#516).
+func (codex) StdinPrompt(t Turn) string { return t.Prompt }
 
 // OwnInstructions says the person set codex's developer_instructions
 // themselves, in $CODEX_HOME/config.toml (~/.codex by default, read from env,

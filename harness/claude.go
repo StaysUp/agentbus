@@ -425,8 +425,17 @@ func (claude) Args(t Turn) []string {
 	if t.Model != "" {
 		a = append(a, "--model", t.Model)
 	}
-	return append(a, "--", t.Prompt)
+	return a
 }
+
+// StdinPrompt: the prompt, as claude -p reads it when no prompt argument is
+// given: stdin in full (Claude Code 2.1.351, 2026-12-17: a 200,014-byte
+// prompt on stdin reached its model request whole, against a local stub
+// server). Not as an argument: Linux takes at most 128 KiB in one
+// (MAX_ARG_STRLEN), so a longer prompt, which the API allows up to
+// MaxPrompt, never started (#516); and an argument is in the process list,
+// which every user of the machine can read.
+func (claude) StdinPrompt(t Turn) string { return t.Prompt }
 
 // claudeSubagentTools are the tools that start Claude Code's own subagents,
 // denied on every turn (Info.AlwaysOff).

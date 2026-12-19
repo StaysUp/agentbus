@@ -1,9 +1,13 @@
 package run
 
 import (
+	"errors"
 	"net/http"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
+	"syscall"
 	"testing"
 	"time"
 
@@ -47,5 +51,25 @@ func TestNewClosesStaleHolds(t *testing.T) {
 	}
 	if c, err := st.Continuation("s"); err != nil || !c.Known || c.Open {
 		t.Fatalf("after New: %+v %v", c, err)
+	}
+}
+
+// A command line the system refuses as too long (E2BIG, as a prompt over
+// 128 KiB as one argument is on Linux) says so, so the person knows to send
+// a shorter one; any other failure to start keeps its own reason (#516).
+func TestStartSaysCommandLineTooLong(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{&os.PathError{Op: "fork/exec", Path: "/bin/agy", Err: syscall.E2BIG}, tooLongToStart},
+		{&os.PathError{Op: "fork/exec", Path: "/bin/agy", Err: syscall.ENOENT}, "the agent could not be started"},
+		{errors.New("other"), "the agent could not be started"},
+	} {
+		var rs runs
+		code, why, lt := rs.start(exec.Command("agy"), func() error { return c.err }, "s-1", "t-1", nil)
+		if code != http.StatusInternalServerError || why != c.want || lt != nil {
+			t.Errorf("start with %v = %d %q %v, want 500 %q", c.err, code, why, lt, c.want)
+		}
 	}
 }

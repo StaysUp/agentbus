@@ -37,7 +37,7 @@ func diffEnv(t *testing.T, perm string) (*env, string) {
 func diffStack(t *testing.T, s stack) (*env, string) {
 	t.Helper()
 	dir := t.TempDir()
-	script := `for a; do p="$a"; done; echo '{"type":"result","session_id":"sid-'$$'"}'; ` +
+	script := `for a; do p="$a"; done; s=$(cat); if [ -n "$s" ]; then p="$s"; fi; echo '{"type":"result","session_id":"sid-'$$'"}'; ` +
 		`case "$p" in ` +
 		`edit1) printf 'one\nTWO\n' > a.txt; echo new > b.txt; rm -f gone.txt;; ` +
 		`edit2) printf 'one\nthree\n' > a.txt;; ` +

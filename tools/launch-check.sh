@@ -274,8 +274,10 @@ for a do
   esac
   [ "$prev" = --mcp-config ] && mcp=$a
   prev=$a
-  prompt=$a
 done
+# The prompt is on stdin, as Claude Code reads it with -p and no prompt
+# argument (harness.StdinPrompter).
+prompt=$(cat)
 result() {
   printf '{"type":"result","subtype":"success","is_error":false,"result":"%s","session_id":"launch-check-fake"}\n' "$1"
 }

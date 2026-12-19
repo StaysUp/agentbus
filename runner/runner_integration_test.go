@@ -76,7 +76,12 @@ func fakeAgent() {
 		f.Write(append(b, '\n'))
 		f.Close()
 	}
+	// The prompt is last, or on stdin for a harness that reads it there
+	// (harness.StdinPrompter: claude, codex).
 	prompt := os.Args[len(os.Args)-1]
+	if in, _ := io.ReadAll(os.Stdin); len(in) > 0 {
+		prompt = string(in)
+	}
 	if _, err := os.Stat(log + ".hold"); err == nil {
 		prompt = "hold\n" + prompt
 	}

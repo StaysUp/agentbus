@@ -13,6 +13,10 @@ import (
 	"github.com/staysup/agentbus/netjail"
 )
 
+// tooLongToStart is why a turn whose command line the system refused as too
+// long did not start. Fixed wording.
+const tooLongToStart = "the agent could not be started: its command line is longer than this machine allows; send a shorter prompt"
+
 // runs tracks the children the engine started.
 type runs struct {
 	mu       sync.Mutex
@@ -55,6 +59,12 @@ func (rs *runs) start(cmd *exec.Cmd, startCmd func() error, session, turn string
 		var ne *netjail.Error
 		if errors.As(err, &ne) {
 			return http.StatusInternalServerError, ne.Error(), nil
+		}
+		// E2BIG: an argument over the system's limit, as a prompt over
+		// 128 KiB on Linux is for a harness that takes it as one (agy). Said
+		// so, as the person can act on it (#516).
+		if errors.Is(err, syscall.E2BIG) {
+			return http.StatusInternalServerError, tooLongToStart, nil
 		}
 		return http.StatusInternalServerError, "the agent could not be started", nil
 	}
