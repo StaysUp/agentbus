@@ -242,7 +242,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	if u := getenv("AGENTBUS_LOCAL_MODEL_URL"); u != "" {
 		lu, err := url.Parse(u)
 		if err != nil || (lu.Scheme != "http" && lu.Scheme != "https") || lu.Host == "" ||
-			lu.User != nil || lu.RawQuery != "" || lu.Fragment != "" {
+			lu.User != nil || lu.ForceQuery || lu.RawQuery != "" || lu.Fragment != "" {
 			own.Printf("AGENTBUS_LOCAL_MODEL_URL must be an http address with no credential, such as http://127.0.0.1:11434/v1")
 			return 1
 		}

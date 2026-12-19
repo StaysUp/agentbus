@@ -33,7 +33,7 @@ func newFake(t *testing.T, replies map[string]string) *fakeVendor {
 			return
 		}
 		if strings.HasPrefix(b, "status:") {
-			code := map[string]int{"status:401": 401, "status:500": 500}[b]
+			code := map[string]int{"status:401": 401, "status:403": 403, "status:500": 500}[b]
 			w.WriteHeader(code)
 			w.Write([]byte(`{"error":{"message":"the key ` + fakeKey + ` is wrong"}}`))
 			return
@@ -114,6 +114,12 @@ func TestLocalListsItsOwnModels(t *testing.T) {
 	bad := newFake(t, map[string]string{"/v1/models": "not json"})
 	if _, err := Local(context.Background(), bad.Client(), bad.URL); !errors.Is(err, ErrUnreadable) {
 		t.Fatalf("unreadable: %v", err)
+	}
+	for _, status := range []string{"status:401", "status:403"} {
+		ref := newFake(t, map[string]string{"/v1/models": status})
+		if _, err := Local(context.Background(), ref.Client(), ref.URL); !errors.Is(err, ErrLocalRefused) {
+			t.Fatalf("%s: %v, want ErrLocalRefused", status, err)
+		}
 	}
 	// A local endpoint names its model as llama.cpp's server does: the .gguf
 	// file's absolute path, leading slash and all (localIDShape keeps it).

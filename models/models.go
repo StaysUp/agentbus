@@ -122,9 +122,10 @@ func keepWith(shape *regexp.Regexp, ms []Model) []Model {
 
 // Errors, in fixed words.
 var (
-	ErrRefused     = errors.New("the vendor refused the key; set it again in Settings (Keys)")
-	ErrUnreachable = errors.New("the vendor's list of models could not be reached just now")
-	ErrUnreadable  = errors.New("the vendor's list of models could not be read")
+	ErrRefused      = errors.New("the vendor refused the key; set it again in Settings (Keys)")
+	ErrLocalRefused = errors.New("the local model endpoint refused an unauthenticated model list request")
+	ErrUnreachable  = errors.New("the vendor's list of models could not be reached just now")
+	ErrUnreadable   = errors.New("the vendor's list of models could not be read")
 )
 
 // maxBody bounds one reply of a list-models call.
@@ -196,6 +197,9 @@ func Local(ctx context.Context, c *http.Client, base string) ([]Model, error) {
 		// No key: the endpoint takes none.
 	}, &page)
 	if err != nil {
+		if errors.Is(err, ErrRefused) {
+			return nil, ErrLocalRefused
+		}
 		return nil, err
 	}
 	out := make([]Model, 0, len(page.Data))
