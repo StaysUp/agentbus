@@ -448,11 +448,31 @@ func (w *walker) scan(words, env []word, depth int, covered []word) (opaque, ok 
 			}
 			continue
 		}
+		// An unquoted ? makes make CMD?="git push" a glob word, but make
+		// still gets CMD?= and runs the value: a glob word whose = has the
+		// ? just before it has its value probed as nameValue's are, a part
+		// known only at run time included (probeText reads it as _). An
+		// unquoted $R in the word makes it anyWords; it still starts CMD?=.
+		if i := strings.Index(x.text, "="); !data[k] && x.kind >= globWord && i > 0 && x.text[i-1:i] == nonLiteral {
+			for _, v := range nameValue(x.text[:i-1] + "?" + x.text[i:]) {
+				if !w.probeText(v, depth, true) {
+					return opaque, false
+				}
+			}
+		}
 		if data[k] {
 			continue
 		}
 		if !w.probeText(x.text, depth, false) {
 			return opaque, false
+		}
+		// A NAME=VALUE value is probed on its own, never joined to the words
+		// after it: in docker run -e SHELL=bash "$IMG" the next word names an
+		// image, not a script for bash (review, #542).
+		for _, v := range nameValue(x.text) {
+			if !w.probeText(v, depth, true) {
+				return opaque, false
+			}
 		}
 		for _, v := range optionValues(x.text) {
 			if !w.probeText(v, depth, false) {
@@ -515,10 +535,56 @@ func optionValues(s string) []string {
 	if s[1] != '-' {
 		out = append(out, s[2:])
 	}
+	// ssh takes a second = as part of the value, so -oProxyCommand==CMD runs
+	// CMD: the value is read as written, and again from after the last of
+	// its leading ='s.
 	if _, v, ok := strings.Cut(s, "="); ok && v != "" {
 		out = append(out, v)
+		if t := strings.TrimLeft(v, "="); t != "" && t != v {
+			out = append(out, t)
+		}
 	}
 	return out
+}
+
+// nameValue is the value of a word written NAME=VALUE that does not start
+// with a dash: ssh -o "ProxyCommand=git push origin" gives the option as a
+// word of its own, and ssh runs its value as a shell line. As a line, that
+// word reads as an assignment before a command, so the value is probed on
+// its own, as a shell line and as a command name. NAME is letters, digits,
+// underscore, dash and dot, the shape of an option or a setting; a word with
+// another character before the first = (a URL such as https://x/?a=b, a
+// path) is no such word. make's other assignments count too, as make runs
+// each: NAME:=, NAME::=, NAME:::=, NAME?=, NAME+= and NAME!= (whose value
+// make runs as a shell line itself). As in optionValues, the value is given
+// as written, and again from after the last of its leading ='s, since ssh and
+// make keep the extra = in the value they run.
+func nameValue(s string) []string {
+	name, v, ok := strings.Cut(s, "=")
+	if !ok || name == "" || name[0] == '-' {
+		return nil
+	}
+	switch {
+	case strings.HasSuffix(name, ":"):
+		name = strings.TrimRight(name, ":")
+		if len(s)-len(v)-len(name)-1 > 3 { // more than make's :::=
+			return nil
+		}
+	case strings.HasSuffix(name, "?"), strings.HasSuffix(name, "+"), strings.HasSuffix(name, "!"):
+		name = name[:len(name)-1]
+	}
+	if name == "" || v == "" {
+		return nil
+	}
+	for _, c := range name {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.') {
+			return nil
+		}
+	}
+	if t := strings.TrimLeft(v, "="); t != "" && t != v {
+		return []string{v, t}
+	}
+	return []string{v}
 }
 
 // isTail says whether words are the end of covered, the same words.

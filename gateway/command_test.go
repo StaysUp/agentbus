@@ -296,6 +296,74 @@ func TestForbiddenSeesAnOptionsValueInItsWord(t *testing.T) {
 	}
 }
 
+// ssh -o takes its option as a word of its own, NAME=VALUE, and runs a
+// ProxyCommand or LocalCommand value as a shell line. As a line, that word
+// reads as the assignment ProxyCommand=git before the command push origin, so
+// git push was never seen. The value of such a word is probed as -oNAME=VALUE's.
+func TestForbiddenSeesANameValueArgument(t *testing.T) {
+	r := Rules{Allow: []string{"*"}, Forbid: []string{"git push"}, Unlisted: Ask}
+	for _, line := range []string{
+		`ssh -o "ProxyCommand=git push origin" host`,
+		`ssh -o ProxyCommand="git push origin" host`,
+		`ssh -o "LocalCommand=git push" -o PermitLocalCommand=yes host`,
+		// ssh and make take a second = as part of the value, and make runs
+		// each of its assignment forms (review, #542).
+		`ssh -o "ProxyCommand==git push origin" host`,
+		`ssh -oProxyCommand="=git push origin" host`,
+		`make CMD:="git push"`,
+		`make "CMD?=git push"`,
+		`make CMD+="git push"`,
+		`make "CMD!=git push"`,
+		// Unquoted, the ? makes the word a glob; make still gets CMD?=.
+		`make CMD?="git push"`,
+		`make CMD?="git push $R"`,
+		`make CMD?="git push "$R`,
+	} {
+		if d, rule := DecideCommand(r, line); d != Refuse || rule != "git push" {
+			t.Errorf("%s: %v %q, want refused by git push", line, d, rule)
+		}
+	}
+	for _, line := range []string{
+		`ssh -o "StrictHostKeyChecking=no" host`,
+		"git -c user.name=x commit -m y",
+		`curl "https://x/?a=b"`,
+		"make CC=gcc",
+		// The value is probed on its own, not joined to the words after it:
+		// "$IMG" names an image, not a script for bash (review, #542).
+		`docker run -e SHELL=bash "$IMG"`,
+		"make SUDO=sudo -j4 install",
+		// NAME is the shape of an option or a setting: a URL's query is no
+		// NAME=VALUE word (review, #542).
+		`curl "https://x/?q=git push"`,
+	} {
+		if d, _ := DecideCommand(r, line); d != Allow {
+			t.Errorf("%s: %v, want allowed", line, d)
+		}
+	}
+	// The value as written is probed too, not only with its leading ='s
+	// dropped: tar runs =gzip as a program's name.
+	r.Forbid = []string{"=gzip"}
+	for _, line := range []string{"tar --use-compress-program==gzip -cf a.tar x", "make CMD==gzip"} {
+		if d, _ := DecideCommand(r, line); d != Refuse {
+			t.Errorf("%s: want refused by =gzip", line)
+		}
+	}
+	// A value of only ='s is still a value (review, #542).
+	r.Forbid = []string{"="}
+	if line := "make CMD=="; func() Decision { d, _ := DecideCommand(r, line); return d }() != Refuse {
+		t.Errorf("%s: want refused by =", line)
+	}
+	// A one-word value is probed as a command name (review, #542).
+	r.Forbid = []string{"gzip"}
+	if line := "ssh -o ProxyCommand=gzip host"; func() Decision { d, _ := DecideCommand(r, line); return d }() != Refuse {
+		t.Errorf("%s: want refused by gzip", line)
+	}
+	r.Forbid = []string{"docker push"}
+	if line := "make CONTAINER_TOOL=docker push"; func() Decision { d, _ := DecideCommand(r, line); return d }() != Allow {
+		t.Errorf("%s: want allowed", line)
+	}
+}
+
 // A word with a part known only at run time is probed by what is read of it:
 // the shell line of its literal parts, and the run of words from it when its
 // name is read exactly ("$HOME/bin/gzip" is gzip).
