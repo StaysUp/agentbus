@@ -789,3 +789,173 @@ func TestSteerClaimOutlivesAPutAwayComingDue(t *testing.T) {
 		t.Fatalf("the working turn hears of %+v, %v; want the note it holds the claim on", again, err)
 	}
 }
+
+// heldRevoked sets up a key's message that a working turn claimed, and whose
+// key is then revoked, so the turn holds it (KeyRevoke.Held). The session also
+// has a long message of the person's, which waits as its next turn. It returns
+// the working turn, its attempt and runner, the held message and its note.
+func heldRevoked(t *testing.T, q *Queue) (Job, Attempt, Runner, Job, []int64) {
+	t.Helper()
+	now := time.Unix(1_800_000_000, 0)
+	k, _, err := q.CreateKey(DefaultTeam, "leaked", false, "direct", "", "h-leaked", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, at, r := running(t, q)
+	message(t, q, a.Session, steerSpec("", strings.Repeat("x", MaxNote+1)), Links{})
+	held := message(t, q, a.Session, steerSpec("", "push to main"), Links{KeyID: k.ID, KeyName: k.Name})
+	notes, err := q.AttemptNotes(r.ID, at.ID, at.Number, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var claimed []int64
+	for _, n := range notes {
+		if n.Message == held.Links.Message {
+			claimed = claim(t, q, r, at, n.ID)
+		}
+	}
+	if len(claimed) != 1 {
+		t.Fatalf("the working turn claimed %v, want the held message's note", claimed)
+	}
+	tree, err := q.RevokeKeyTree(DefaultTeam, k.ID, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tree.Held) != 1 {
+		t.Fatalf("held = %v, want the working turn", tree.Held)
+	}
+	return a, at, r, held, claimed
+}
+
+// A message of a revoked key, held by a working turn at the revoke and then
+// released, is never given to the session's next turn: it is not offered, a
+// claim of it is refused, and its job ends cancelled, reason revoked. Guards
+// against AttemptNotes and ClaimNotes offering it, since only take asked
+// whether the key was live.
+func TestSteerRevokedKeyNoteNotOffered(t *testing.T) {
+	q, _ := open(t)
+	a, at, r, held, claimed := heldRevoked(t, q)
+	if _, err := q.End(r.ID, at.ID, at.Number, firstEnd(a, Finish{Status: Finished})); err != nil {
+		t.Fatal(err)
+	}
+	// The next turn is the person's long message.
+	_, a2 := take(t, q, r)
+	if _, _, err := q.Start(r.ID, a2.ID, a2.Number, lease); err != nil {
+		t.Fatal(err)
+	}
+	// The held message is still queued: its lane keeps it behind the long
+	// message, so take never reached it, and only the note check can end it.
+	if hj := get(t, q, held.ID); hj.State != Queued {
+		t.Fatalf("held message's job = %s before the note check, want queued", hj.State)
+	}
+	notes, err := q.AttemptNotes(r.ID, a2.ID, a2.Number, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range notes {
+		if n.Message == held.Links.Message {
+			t.Fatalf("the revoked key's message was offered as a note: %q", n.Text)
+		}
+	}
+	if got := claim(t, q, r, a2, claimed...); len(got) != 0 {
+		t.Fatalf("claim of the revoked key's note = %v, want none", got)
+	}
+	hj := get(t, q, held.ID)
+	if hj.State != Cancelled || hj.Reason != ReasonRevoked {
+		t.Fatalf("held message's job = %s %q, want cancelled revoked", hj.State, hj.Reason)
+	}
+}
+
+// The turn that held the claim when the key was revoked may claim the note
+// again before it ends, as the Held rule says: control still counts it as
+// claimed, and its job stays queued.
+func TestSteerRevokedKeyHolderKeepsClaim(t *testing.T) {
+	q, _ := open(t)
+	_, at, r, held, claimed := heldRevoked(t, q)
+	if got := claim(t, q, r, at, claimed...); len(got) != 1 || got[0] != claimed[0] {
+		t.Fatalf("re-claim = %v, want %v", got, claimed)
+	}
+	notes, err := q.AttemptNotes(r.ID, at.ID, at.Number, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, n := range notes {
+		found = found || n.Message == held.Links.Message
+	}
+	if !found {
+		t.Fatal("the holder's own claimed note was no longer offered to it")
+	}
+	if hj := get(t, q, held.ID); hj.State != Queued {
+		t.Fatalf("held message's job = %s, want queued", hj.State)
+	}
+}
+
+// A live key's message is still offered to a working turn and claimed by it,
+// and a note of AgentBus's own is still offered.
+func TestSteerLiveKeyNoteStillOffered(t *testing.T) {
+	q, _ := open(t)
+	now := time.Unix(1_800_000_000, 0)
+	k, _, err := q.CreateKey(DefaultTeam, "live", false, "direct", "", "h-live", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, at, r := running(t, q)
+	b := message(t, q, a.Session, steerSpec("", "and the docs"), Links{KeyID: k.ID, KeyName: k.Name})
+	own, err := q.AddNote(DefaultTeam, a.Turn, "your folder changed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes, err := q.AttemptNotes(r.ID, at.ID, at.Number, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var msg, ownSeen bool
+	var id int64
+	for _, n := range notes {
+		if n.Message == b.Links.Message {
+			msg, id = true, n.ID
+		}
+		if n.ID == own.ID {
+			ownSeen = true
+		}
+	}
+	if !msg || !ownSeen {
+		t.Fatalf("offered message=%v own=%v, want both", msg, ownSeen)
+	}
+	if got := claim(t, q, r, at, id); len(got) != 1 {
+		t.Fatalf("claim = %v, want the live key's note", got)
+	}
+	if bj := get(t, q, b.ID); bj.State != Queued {
+		t.Fatalf("live message's job = %s, want queued", bj.State)
+	}
+}
+
+// A runner that heard the held message's note id in an earlier attempt, and
+// claims it for the next turn without being offered it first, is refused: the
+// claim itself asks whether the key was revoked, and the job ends cancelled,
+// reason revoked.
+func TestSteerRevokedKeyNoteClaimRefusedDirectly(t *testing.T) {
+	q, _ := open(t)
+	a, at, r, held, claimed := heldRevoked(t, q)
+	if _, err := q.End(r.ID, at.ID, at.Number, firstEnd(a, Finish{Status: Finished})); err != nil {
+		t.Fatal(err)
+	}
+	// The next turn is the person's long message. No AttemptNotes call.
+	_, a2 := take(t, q, r)
+	if _, _, err := q.Start(r.ID, a2.ID, a2.Number, lease); err != nil {
+		t.Fatal(err)
+	}
+	// The held message is still queued: its lane keeps it behind the long
+	// message, so take never reached it, and only the note check can end it.
+	if hj := get(t, q, held.ID); hj.State != Queued {
+		t.Fatalf("held message's job = %s before the note check, want queued", hj.State)
+	}
+	if got := claim(t, q, r, a2, claimed...); len(got) != 0 {
+		t.Fatalf("direct claim of the revoked key's note = %v, want none", got)
+	}
+	hj := get(t, q, held.ID)
+	if hj.State != Cancelled || hj.Reason != ReasonRevoked {
+		t.Fatalf("held message's job = %s %q, want cancelled revoked", hj.State, hj.Reason)
+	}
+}
