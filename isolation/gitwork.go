@@ -106,6 +106,12 @@ func (w *gitWork) close() { os.RemoveAll(w.tmp) }
 
 // copyWork is the rules of the copy itself.
 func (s *Space) copyWork(ctx context.Context) (*gitWork, error) {
+	return s.workAt(ctx, s.Dir)
+}
+
+// workAt is the rules of the copy's files as they lie in root: the folder of
+// the copy, or the lower layer of an overlay before it is mounted.
+func (s *Space) workAt(ctx context.Context, root string) (*gitWork, error) {
 	tops := []string{""}
 	if len(s.Folders) > 0 {
 		tops = tops[:0]
@@ -130,7 +136,7 @@ func (s *Space) copyWork(ctx context.Context) (*gitWork, error) {
 	for _, de := range des {
 		kept[de.Name()] = de.IsDir()
 	}
-	w, err := s.newWork(ctx, s.Dir, tops, func(dir string) string {
+	w, err := s.newWork(ctx, root, tops, func(dir string) string {
 		if !isTop[dir] {
 			if d := s.nestedGitDir(dir); kept[filepath.Base(d)] {
 				return d
@@ -149,7 +155,7 @@ func (s *Space) copyWork(ctx context.Context) (*gitWork, error) {
 	// The repo above a top, as kept at Open or by the update nearest on
 	// the copy's line (upRoot); never looked for above the copy, which is no
 	// folder of the person's.
-	root, err := s.upRoot(ctx)
+	above, err := s.upRoot(ctx)
 	if err != nil {
 		w.close()
 		return nil, err
@@ -158,7 +164,7 @@ func (s *Space) copyWork(ctx context.Context) (*gitWork, error) {
 		if !isTop[dir] {
 			return nil, nil
 		}
-		return savedEnclosing(upDirIn(root, dir))
+		return savedEnclosing(upDirIn(above, dir))
 	}
 	return w, nil
 }
