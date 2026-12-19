@@ -275,11 +275,11 @@ func TestLaneOrderKeepsSessionsAndBarriers(t *testing.T) {
 // evt_e3e61c1e333c80c6, P3: waiting was reported for all runners only.)
 func TestWaitingPerRunner(t *testing.T) {
 	q, _ := open(t)
-	a, err := q.RegisterRunner(DefaultTeam, "a", nil, HashToken(NewID("tok_")), &Capabilities{Wall: testWall(), Connector: conA})
+	a, err := q.RegisterRunner(DefaultTeam, "a", nil, HashToken(NewID("tok_")), &Capabilities{Wall: testWall(), Machine: conA})
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := q.RegisterRunner(DefaultTeam, "b", nil, HashToken(NewID("tok_")), &Capabilities{Wall: testWall(), Connector: conB})
+	b, err := q.RegisterRunner(DefaultTeam, "b", nil, HashToken(NewID("tok_")), &Capabilities{Wall: testWall(), Machine: conB})
 	if err != nil {
 		t.Fatal(err)
 	}

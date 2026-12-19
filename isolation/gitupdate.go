@@ -390,7 +390,7 @@ func (s *Space) mergeFolder(ctx context.Context, base string, folders FolderPath
 		if err := s.guardRepos(ctx, mergedName); err != nil {
 			return err
 		}
-		if _, err := s.shadowGit(ctx, "reset", "-q", "--hard", shadowRef(mergedName), "--"); err != nil {
+		if _, err := s.gitOnCopy(ctx, "reset", "-q", "--hard", shadowRef(mergedName), "--"); err != nil {
 			return err
 		}
 		if err := s.cleanCopy(ctx); err != nil {
@@ -540,21 +540,15 @@ func (s *Space) commitFolder(ctx context.Context, folder, parent, message, tmp s
 	if _, err := s.shadowGitIn(ctx, folder, idx, "read-tree", parent); err != nil {
 		return "", nil, err
 	}
-	if s.Nested {
-		// The person's side by the copy's one rule (nested.go): git's answer
-		// of the person's own repos, each found from the person's folder.
-		w, err := s.theirsWork(ctx, folder, tmp, "")
-		if err != nil {
-			return "", nil, err
-		}
-		defer w.close()
-		if err := s.stageTree(ctx, folder, idx, w, nil, s.leaveIn("")); err != nil {
-			return "", nil, err
-		}
-	} else if _, _, code, aerr := s.runGitIn(ctx, folder, idx, s.staging(ctx, "add", "-A", "--ignore-errors")...); aerr != nil && code != 1 {
-		// git add aborts the lot on an unborn nested repo; --ignore-errors adds
-		// the rest and exits 1, the same partial-add shadowAdd tolerates.
-		return "", nil, gitErr(ctx)
+	// The person's side by the copy's one rule (nested.go): git's answer
+	// of the person's own repos, each found from the person's folder.
+	w, err := s.theirsWork(ctx, folder, tmp, "")
+	if err != nil {
+		return "", nil, err
+	}
+	defer w.close()
+	if err := s.stageTree(ctx, folder, idx, w, nil, s.leaveIn("")); err != nil {
+		return "", nil, err
 	}
 	treeOut, err := s.shadowGitIn(ctx, folder, idx, "write-tree")
 	if err != nil {
@@ -618,7 +612,7 @@ func (s *Space) commitTheirs(ctx context.Context, folders FolderPaths, parent, b
 		return s.commitFolder(ctx, src, parent, message, tmp)
 	}
 	idx := filepath.Join(tmp, "theirs.idx")
-	if _, err := s.shadowGitIn(ctx, s.Dir, idx, "read-tree", parent); err != nil {
+	if _, err := s.shadowGitIn(ctx, s.noWork(), idx, "read-tree", parent); err != nil {
 		return "", nil, err
 	}
 	modes := map[string]string{}
@@ -659,7 +653,7 @@ func (s *Space) commitTheirs(ctx context.Context, folders FolderPaths, parent, b
 		for p, m := range sm {
 			modes[f.Name+"/"+p] = m
 		}
-		if _, err := s.shadowGitIn(ctx, s.Dir, idx, "rm", "-r", "-q", "-f", "--cached", "--ignore-unmatch", "--", f.Name+"/"); err != nil {
+		if _, err := s.shadowGitIn(ctx, s.noWork(), idx, "rm", "-r", "-q", "-f", "--cached", "--ignore-unmatch", "--", f.Name+"/"); err != nil {
 			return "", nil, err
 		}
 		var in strings.Builder
@@ -668,11 +662,11 @@ func (s *Space) commitTheirs(ctx context.Context, folders FolderPaths, parent, b
 				in.WriteString(e[:tab] + "\t" + f.Name + "/" + e[tab+1:] + "\x00")
 			}
 		}
-		if err := s.gitStdinIn(ctx, s.Dir, idx, in.String(), "update-index", "-z", "--index-info"); err != nil {
+		if err := s.gitStdinIn(ctx, s.noWork(), idx, in.String(), "update-index", "-z", "--index-info"); err != nil {
 			return "", nil, err
 		}
 	}
-	treeOut, err := s.shadowGitIn(ctx, s.Dir, idx, "write-tree")
+	treeOut, err := s.shadowGitIn(ctx, s.noWork(), idx, "write-tree")
 	if err != nil {
 		return "", nil, err
 	}

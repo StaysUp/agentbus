@@ -27,8 +27,8 @@
 # build/tools-source/upstream/ holds git's, dugite-native's build scripts,
 # bubblewrap's and socat's source, each checked by its sha256 in the lock, and
 # build/tools-source/agentbus-tools-build.tar.gz holds our own scripts that
-# build the bundles (this one, linux-tools.sh and the lock). None of the tools
-# carries a patch of ours.
+# build the bundles (this one, linux-tools.sh, the lock and the licence texts
+# kept in wall/licenses). None of the tools carries a patch of ours.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -86,19 +86,37 @@ node_name() {
 	echo "node-v$node_version-$os-$arch"
 }
 
+# sourcesum prints the sha256 of the lock's source $1.
+sourcesum() {
+	v=$(awk -v f="$1" '$1 == "source" && $2 == f { print $3 }' "$lock")
+	[ -n "$v" ] || fail "$1 has no source line in $lock"
+	echo "$v"
+}
+
 # fetch downloads the lock's source $1 from the address $2 into the cache,
-# checked, and prints its path.
+# checked, and prints its path. curl tries a download that fails to connect
+# or times out five more times, since one slow host otherwise stops a release
+# (#522: git.musl-libc.org, v0.7.0); it does not retry a 404.
 fetch() {
 	file=$1
-	want=$(awk -v f="$file" '$1 == "source" && $2 == f { print $3 }' "$lock")
-	[ -n "$want" ] || fail "$file has no source line in $lock"
+	want=$(sourcesum "$file")
 	if [ ! -f "$cache/$file" ]; then
 		mkdir -p "$cache"
-		curl -fsSL -o "$cache/$file.part" "$2" || fail "could not download $2"
+		curl -fsSL --retry 5 --connect-timeout 30 -o "$cache/$file.part" "$2" || fail "could not download $2"
 		mv "$cache/$file.part" "$cache/$file"
 	fi
 	[ "$(sha256 "$cache/$file")" = "$want" ] || fail "$cache/$file does not match its sha256 in $lock"
 	echo "$cache/$file"
+}
+
+# kept prints the path of the lock's source $1 that the repo keeps in
+# wall/licenses instead of downloading it, checked like a download.
+kept() {
+	f="$root/wall/licenses/$1"
+	want=$(sourcesum "$1")
+	[ -f "$f" ] || fail "$f is missing"
+	[ "$(sha256 "$f")" = "$want" ] || fail "$f does not match its sha256 in $lock"
+	echo "$f"
 }
 
 # fetch_node fetches platform $1's Node.js.
@@ -153,7 +171,7 @@ linux_tools() {
 	cp "$tmp/$1/built/socat.COPYING" "$2/socat/COPYING"
 	# What the static builds link in: libcap (bwrap) and musl (both).
 	cp "$(fetch libcap-License-2.78 'https://git.kernel.org/pub/scm/libs/libcap/libcap.git/plain/License?h=libcap-2.78')" "$2/bwrap/libcap.License"
-	musl=$(fetch musl-COPYRIGHT-1.2.5 'https://git.musl-libc.org/cgit/musl/plain/COPYRIGHT?h=v1.2.5')
+	musl=$(kept musl-COPYRIGHT-1.2.5)
 	cp "$musl" "$2/bwrap/musl.COPYRIGHT"
 	cp "$musl" "$2/socat/musl.COPYRIGHT"
 }
@@ -170,7 +188,7 @@ publish_source() {
 	socat=$(lockline socat)
 	cp "$(fetch "bubblewrap-$bwrap.tar.xz" "https://github.com/containers/bubblewrap/releases/download/v$bwrap/bubblewrap-$bwrap.tar.xz")" "$src/upstream/"
 	cp "$(fetch "socat-$socat.tar.gz" "http://www.dest-unreach.org/socat/download/socat-$socat.tar.gz")" "$src/upstream/"
-	tar -czf "$src/agentbus-tools-build.tar.gz" -C "$root" tools/pack-tools.sh tools/linux-tools.sh wall/tools.lock
+	tar -czf "$src/agentbus-tools-build.tar.gz" -C "$root" tools/pack-tools.sh tools/linux-tools.sh wall/tools.lock wall/licenses
 	echo "pack-tools: source of git, bubblewrap and socat, and our build scripts, in $src"
 }
 

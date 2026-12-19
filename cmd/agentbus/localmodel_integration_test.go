@@ -272,3 +272,83 @@ func vendorSeen(t *testing.T, v *chatVendor) string {
 	t.Helper()
 	return strings.Join(v.seen(), "\n")
 }
+
+// Separate-runner test (AGENTS.md "Test across processes"): control holds
+// AGENTBUS_LOCAL_MODEL_URL while the runner process does not; the runner's
+// OpenCode turn relays through control to the local endpoint with no
+// Authorization header, and the call is recorded.
+func TestRunnerLocalModelNoKeyOnRecordedCalls(t *testing.T) {
+	t.Parallel()
+	vendor := newChatVendor(t)
+	folder := t.TempDir()
+	x := startServerEnv(t, []string{"AGENTBUS_LOCAL_MODEL_URL=" + vendor.URL}, "opencode")
+	code, raw := x.post("/api/v0/agents", map[string]any{
+		"mode": "direct", "name": "Local OpenCode on runner",
+		"harness": "opencode", "access": "local", "model": "llama3.1",
+	})
+	var ag struct {
+		ID string `json:"id"`
+	}
+	if code != http.StatusCreated || json.Unmarshal(raw, &ag) != nil || ag.ID == "" {
+		t.Fatalf("create agent: %d %s", code, raw)
+	}
+	x.setAgentEnv("ABTEST_FAKE_OPENCODE_BODY=" + freshOpencodeBody("hi"))
+	x.addRunner("far", folder)
+	x.waitFolders(1)
+	var f xFolder
+	for _, c := range x.folders() {
+		if c.Name == filepath.Base(folder) {
+			f = c
+		}
+	}
+	code, raw = x.post("/api/v0/workspaces", map[string]any{"machine": f.Machine, "folder_ref": f.Ref, "mode": "direct"})
+	var ws struct {
+		Workspace string `json:"workspace"`
+	}
+	if code != http.StatusCreated || json.Unmarshal(raw, &ws) != nil {
+		t.Fatalf("workspace: %d %s", code, raw)
+	}
+	code, raw = x.post("/api/v0/sessions", map[string]any{"workspace": ws.Workspace})
+	var sess struct {
+		Session string `json:"session"`
+	}
+	if code != http.StatusCreated || json.Unmarshal(raw, &sess) != nil {
+		t.Fatalf("session: %d %s", code, raw)
+	}
+	code, raw = x.post("/api/v0/turns", map[string]any{"session": sess.Session, "agent": ag.ID, "prompt": "hi"})
+	var started struct {
+		Turn string `json:"turn"`
+	}
+	if code != http.StatusAccepted || json.Unmarshal(raw, &started) != nil || started.Turn == "" {
+		t.Fatalf("start turn: %d %s", code, raw)
+	}
+	waitFor(t, "runner local-model turn to end", func() bool {
+		c, b := x.get("/api/v0/turns/" + started.Turn)
+		if c != http.StatusOK {
+			return false
+		}
+		var tv struct {
+			Turn struct {
+				State string `json:"state"`
+			} `json:"turn"`
+		}
+		_ = json.Unmarshal(b, &tv)
+		return tv.Turn.State == "completed" || tv.Turn.State == "failed"
+	})
+	seen := vendor.seen()
+	if len(seen) != 1 || seen[0] != "POST /v1/chat/completions " {
+		t.Fatalf("vendor saw %q, want single keyless POST /v1/chat/completions", seen)
+	}
+	code, raw = x.get("/api/v0/turns/" + started.Turn + "/calls")
+	if code != http.StatusOK {
+		t.Fatalf("turn calls: %d %s", code, raw)
+	}
+	var calls struct {
+		Calls []struct {
+			Path string `json:"path"`
+		} `json:"calls"`
+	}
+	if err := json.Unmarshal(raw, &calls); err != nil || len(calls.Calls) == 0 {
+		t.Fatalf("expected recorded calls, got %s (%v)", raw, err)
+	}
+}

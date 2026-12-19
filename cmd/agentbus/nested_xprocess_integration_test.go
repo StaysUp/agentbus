@@ -101,7 +101,7 @@ func TestXProcNestedTurnCarriesTheOuterTurn(t *testing.T) {
 		t.Fatalf("the holder carries turn %q within %q, want its own turn %s within the outer turn %s", got.Turn, got.Within, st.Turn, outer)
 	}
 	// The outer turn ends: its runner stops what carries it.
-	if n := proctag.Stop(func(p proctag.Proc) bool { return p.Of(outer) }, 2*time.Second); n == 0 {
+	if st := proctag.Stop(func(p proctag.Proc) bool { return p.Of(outer) }, 2*time.Second); st.Signalled == 0 {
 		t.Fatal("the outer turn's end stopped nothing")
 	}
 	waitFor(t, "the holder to be stopped", func() bool { return syscall.Kill(holder, 0) != nil })

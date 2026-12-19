@@ -317,7 +317,7 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 				return
 			}
 			p := *e.Plan
-			p.Runner, p.Connection = rn.ID, ""
+			p.Runner, p.Connection = rn.MachineID(), ""
 			e.Plan = &p
 		}
 		if late && e.Exchange == "" {

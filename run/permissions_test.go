@@ -48,27 +48,27 @@ func TestTurnArgsPermissions(t *testing.T) {
 		perm                       settings.Policy
 		want                       []string
 	}{
-		{"claude, no policy, no edits", "claude", "", "", Writes{}, settings.Policy{}, cat(head, bash, noChrome, noEditOnly, []string{"--", "hi"})},
-		{"claude", "claude", "", "", Writes{}, perm, cat(head, bash, noChrome, noEdit, []string{"--", "hi"})},
+		{"claude, no policy, no edits", "claude", "", "", Writes{}, settings.Policy{}, cat(head, bash, noChrome, noEditOnly)},
+		{"claude", "claude", "", "", Writes{}, perm, cat(head, bash, noChrome, noEdit)},
 		// The edit rule: Edit and Write in the session's folder, and a deny
 		// on each protected file, which wins over it and over forbid's
 		// neighbours in the same list.
 		{"claude edits its folder", "claude", "", "", edit, perm, cat(head,
 			[]string{"--allowedTools", "Edit(//w/repo/**),Bash", "--no-chrome",
-				"--disallowedTools", "Edit(//data/permissions.toml),Edit(//data/token),Task,Agent,Workflow", "--", "hi"})},
+				"--disallowedTools", "Edit(//data/permissions.toml),Edit(//data/token),Task,Agent,Workflow"})},
 		{"claude edits, no other policy", "claude", "", "", edit, settings.Policy{}, cat(head,
-			[]string{"--allowedTools", "Edit(//w/repo/**),Bash", "--no-chrome", "--disallowedTools", "Edit(//data/permissions.toml),Edit(//data/token),Task,Agent,Workflow", "--", "hi"})},
+			[]string{"--allowedTools", "Edit(//w/repo/**),Bash", "--no-chrome", "--disallowedTools", "Edit(//data/permissions.toml),Edit(//data/token),Task,Agent,Workflow"})},
 		{"claude, allow only", "claude", "", "", Writes{}, settings.Policy{Allow: []string{"go test"}},
-			cat(head, bash, noChrome, noEditOnly, []string{"--", "hi"})},
+			cat(head, bash, noChrome, noEditOnly)},
 		{"claude resume and model", "claude", "r-1", "opus", Writes{}, perm,
-			cat(head, []string{"--resume", "r-1"}, bash, noChrome, noEdit, []string{"--model", "opus", "--", "hi"})},
+			cat(head, []string{"--resume", "r-1"}, bash, noChrome, noEdit, []string{"--model", "opus"})},
 		// codex writes, with network, only with the edit rule; edit = "none" (no
 		// edit rule) runs the read-only sandbox with no network.
 		{"codex edits", "codex", "", "", edit, perm, []string{"exec", "--skip-git-repo-check", "--json", "--sandbox", "workspace-write",
-			"-c", "sandbox_workspace_write.network_access=true", "--disable", "apps", "--disable", "plugins", "-c", "agents.enabled=false", "--disable", "multi_agent", "--disable", "multi_agent_v2", "--", "hi"}},
-		{"codex, no edit rule", "codex", "", "", Writes{}, perm, []string{"exec", "--skip-git-repo-check", "--json", "--sandbox", "read-only", "--disable", "apps", "--disable", "plugins", "-c", "agents.enabled=false", "--disable", "multi_agent", "--disable", "multi_agent_v2", "--", "hi"}},
+			"-c", "sandbox_workspace_write.network_access=true", "--disable", "apps", "--disable", "plugins", "-c", "agents.enabled=false", "--disable", "multi_agent", "--disable", "multi_agent_v2", "--", "-"}},
+		{"codex, no edit rule", "codex", "", "", Writes{}, perm, []string{"exec", "--skip-git-repo-check", "--json", "--sandbox", "read-only", "--disable", "apps", "--disable", "plugins", "-c", "agents.enabled=false", "--disable", "multi_agent", "--disable", "multi_agent_v2", "--", "-"}},
 		{"codex resume and model", "codex", "r-1", "gpt-5", edit, perm, []string{"exec", "--skip-git-repo-check", "--sandbox", "workspace-write",
-			"-c", "sandbox_workspace_write.network_access=true", "--disable", "apps", "--disable", "plugins", "-c", "agents.enabled=false", "--disable", "multi_agent", "--disable", "multi_agent_v2", "resume", "--json", "--model", "gpt-5", "--", "r-1", "hi"}},
+			"-c", "sandbox_workspace_write.network_access=true", "--disable", "apps", "--disable", "plugins", "-c", "agents.enabled=false", "--disable", "multi_agent", "--disable", "multi_agent_v2", "resume", "--json", "--model", "gpt-5", "--", "r-1", "-"}},
 	} {
 		got := turnArgs(hn(tc.agent), "", tc.resume, tc.model, tc.w, tc.perm, "hi")
 		if !slices.Equal(got, tc.want) {
@@ -143,7 +143,7 @@ func TestBrokenPermissionsRefusesTurn(t *testing.T) {
 	}
 	t.Cleanup(func() { st.Close() })
 	var wired atomic.Int32
-	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)),
+	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 		Wire: func(agent, baseURL string, _ Access) (Launch, error) { wired.Add(1); return Launch{}, ErrNotFound }})
 	if err != nil {
 		t.Fatal(err)
@@ -184,7 +184,7 @@ func TestUnknownAccessHoldsNoSlot(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1",
+	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(),
 		Wire: func(agent, baseURL string, _ Access) (Launch, error) { return Launch{}, ErrNotFound }})
 	if err != nil {
 		t.Fatal(err)
@@ -216,7 +216,7 @@ func TestUnreachableSettingsRefuseTurn(t *testing.T) {
 	remote := &settings.Remote{Server: "http://127.0.0.1:1", Local: t.TempDir()}
 	remote.Enrolled("rn_1", "rt_x")
 	var wired atomic.Int32
-	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: remote,
+	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: remote,
 		Wire: func(agent, baseURL string, _ Access) (Launch, error) { wired.Add(1); return Launch{}, ErrNotFound }})
 	if err != nil {
 		t.Fatal(err)

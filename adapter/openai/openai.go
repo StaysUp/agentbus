@@ -938,6 +938,54 @@ func (Adapter) TurnBasis(body []byte) []byte {
 	return out
 }
 
+// Line is the request's prompt_cache_key, the key the Responses API caches
+// one conversation under, as own replay names the main thread (replay
+// threadOf), so the two never disagree on which call is the agent's own.
+// codex 0.164.0 names each thread in it: a codex its shell starts, or a
+// subagent, has a thread of its own. Its instructions are the same from
+// every process, so they tell nothing apart.
+func (Adapter) Line(body []byte) []byte {
+	var req struct {
+		PromptCacheKey json.RawMessage `json:"prompt_cache_key"`
+	}
+	if json.Unmarshal(body, &req) != nil {
+		return nil
+	}
+	return adapter.Canon(req.PromptCacheKey)
+}
+
+// Prompted: a person's message item carries prompt as its text, its parts
+// joined as RequestEvents reads the person's words or as own replay reads a
+// prompt item (PromptText), or one text part. codex 0.164.0 sends its
+// AGENTS.md and environment as user messages of their own, which are not the
+// prompt.
+func (Adapter) Prompted(body []byte, prompt string) bool {
+	var req request
+	if json.Unmarshal(body, &req) != nil {
+		return false
+	}
+	var texts []string
+	for _, it := range req.Input {
+		if !isPerson(it) {
+			continue
+		}
+		for _, sep := range []string{"\n", ""} {
+			if s, err := text(it.Content, sep); err == nil {
+				texts = append(texts, s)
+			}
+		}
+		var ps []part
+		if json.Unmarshal(it.Content, &ps) == nil {
+			for _, p := range ps {
+				if p.Type == "input_text" || p.Type == "text" {
+					texts = append(texts, p.Text)
+				}
+			}
+		}
+	}
+	return adapter.HasPrompt(prompt, texts...)
+}
+
 // hasData says whether a raw JSON value holds anything beyond null, an empty
 // string, or an empty list.
 func hasData(raw json.RawMessage) bool {

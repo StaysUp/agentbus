@@ -1,7 +1,9 @@
 package proctag
 
 import (
+	"fmt"
 	"slices"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -22,31 +24,116 @@ func TestEnvAndFrom(t *testing.T) {
 	}
 }
 
+// stopScript stands in for the processes, the signals and the clock of Stop:
+// each read of the processes returns the next of reads (the last one again
+// once they run out) and moves the clock by step. sent records each signal.
+type stopScript struct {
+	reads [][]Proc
+	n     int
+	step  time.Duration
+	clock time.Time
+	sent  []string
+}
+
+// use puts s in place of the real hooks for the rest of t, and puts the
+// real ones back through t.Cleanup. Call it before any other stand-in: a
+// stand-in set before it would be what its cleanup puts back.
+func (s *stopScript) use(t *testing.T) {
+	t.Helper()
+	l, k, n, p := lister, kill, now, pause
+	t.Cleanup(func() { lister, kill, now, pause = l, k, n, p })
+	s.clock = time.Unix(1000, 0)
+	lister = s.read
+	kill = func(pid int, sig syscall.Signal) error {
+		s.sent = append(s.sent, fmt.Sprintf("%d %s", pid, map[syscall.Signal]string{syscall.SIGTERM: "TERM", syscall.SIGKILL: "KILL"}[sig]))
+		return nil
+	}
+	now = func() time.Time { return s.clock }
+	pause = func(time.Duration) {}
+}
+
+// read is the next of s.reads, the last one again once they run out, and
+// moves the clock by s.step.
+func (s *stopScript) read() ([]Proc, error) {
+	r := s.reads[min(s.n, len(s.reads)-1)]
+	s.n++
+	s.clock = s.clock.Add(s.step)
+	return r, nil
+}
+
 // Stop signals only what match picks, and nothing when the processes
-// cannot be read. Signals go to pids no process has (a stand-in list), so
-// the test signals nothing real.
+// cannot be read.
 func TestStopPicksAndReadsAgain(t *testing.T) {
-	defer func(f func() ([]Proc, error)) { lister = f }(lister)
+	s := &stopScript{reads: [][]Proc{
+		{{PID: 10, Start: 1, Turn: "t_a"}, {PID: 11, Start: 2, Turn: "t_b"}},
+		// The picked process is gone and another took a pid: nothing is
+		// left to wait for or kill.
+		{{PID: 11, Start: 9, Turn: "t_b"}},
+	}, step: time.Millisecond}
+	s.use(t)
 	lister = func() ([]Proc, error) { return nil, ErrUnsupported }
-	if n := Stop(func(Proc) bool { return true }, time.Millisecond); n != 0 {
-		t.Fatalf("Stop with no list signalled %d", n)
+	if st := Stop(func(Proc) bool { return true }, time.Millisecond); st != (Stopped{}) || len(s.sent) != 0 {
+		t.Fatalf("Stop with no list: %+v, sent %q", st, s.sent)
 	}
-	reads := 0
-	lister = func() ([]Proc, error) {
-		reads++
-		if reads > 1 {
-			// The picked process is gone and another took a pid: nothing
-			// is left to wait for or kill.
-			return []Proc{{PID: noPID + 1, Start: 9, Turn: "t_a"}}, nil
-		}
-		return []Proc{{PID: noPID, Start: 1, Turn: "t_a"}, {PID: noPID + 1, Start: 2, Turn: "t_b"}}, nil
+	lister = s.read
+	if st := Stop(func(p Proc) bool { return p.Turn == "t_a" }, time.Hour); st != (Stopped{Signalled: 1}) {
+		t.Fatalf("Stop: %+v, want 1 signalled, none left", st)
 	}
-	if n := Stop(func(p Proc) bool { return p.Turn == "t_a" }, time.Hour); n != 1 {
-		t.Fatalf("Stop signalled %d, want 1", n)
+	if !slices.Equal(s.sent, []string{"10 TERM"}) || s.n != 2 {
+		t.Fatalf("Stop sent %q in %d reads, want 10 TERM in 2: once to pick, once to see it gone", s.sent, s.n)
 	}
-	if reads != 2 {
-		t.Fatalf("Stop read the list %d times, want 2: once to pick, once to see it gone", reads)
+}
+
+// A process that appears while Stop stops (one a process started on its
+// SIGTERM) gets SIGTERM too, and Stop returns only once none is found.
+// Found by Codex's review of the runner's probe stop, t_6933e9a29a7e9be7:
+// the stop signalled only what its first read found.
+func TestStopSignalsWhatAppearsWhileItStops(t *testing.T) {
+	s := &stopScript{reads: [][]Proc{
+		{{PID: 10, Start: 1, Turn: "t_a"}},
+		{{PID: 10, Start: 1, Turn: "t_a"}, {PID: 20, Start: 2, Turn: "t_a"}},
+		{{PID: 20, Start: 2, Turn: "t_a"}, {PID: 30, Start: 3, Turn: "t_a"}},
+		// 20 is gone and 30's pid went to a new process of the same turn.
+		{{PID: 30, Start: 4, Turn: "t_a"}},
+		{},
+	}, step: time.Millisecond}
+	s.use(t)
+	if st := Stop(func(p Proc) bool { return p.Turn == "t_a" }, time.Hour); st != (Stopped{Signalled: 4}) {
+		t.Fatalf("Stop: %+v, want 4 signalled, none left", st)
 	}
+	if want := []string{"10 TERM", "20 TERM", "30 TERM", "30 TERM"}; !slices.Equal(s.sent, want) {
+		t.Fatalf("Stop sent %q, want %q", s.sent, want)
+	}
+}
+
+// After grace Stop sends SIGKILL every read to all it still finds, newcomers
+// too, and after KillWait it gives up and says how many are left.
+func TestStopKillsThenSaysWhatIsLeft(t *testing.T) {
+	stuck := Proc{PID: 10, Start: 1, Turn: "t_a"}
+	s := &stopScript{reads: [][]Proc{
+		{stuck},
+		{stuck},
+		{stuck, {PID: 20, Start: 2, Turn: "t_a"}},
+		{stuck},
+	}, step: 600 * time.Millisecond}
+	s.use(t)
+	// Reads at 0.6s (TERM), 1.2s (past grace: KILL), 1.8s (KILL both, the
+	// newcomer with no TERM first), 2.4s (past grace and KillWait: give up).
+	if st := Stop(func(p Proc) bool { return p.Turn == "t_a" }, time.Second); st != (Stopped{Signalled: 2, Left: 1}) {
+		t.Fatalf("Stop: %+v, want 2 signalled, 1 left", st)
+	}
+	if want := []string{"10 TERM", "10 KILL", "10 KILL", "20 KILL"}; !slices.Equal(sorted(s.sent, 2, 4), want) {
+		t.Fatalf("Stop sent %q, want %q", s.sent, want)
+	}
+}
+
+// sorted is ss with ss[i:j] sorted: one read's signals go in map order.
+func sorted(ss []string, i, j int) []string {
+	out := slices.Clone(ss)
+	if j <= len(out) {
+		slices.Sort(out[i:j])
+	}
+	return out
 }
 
 // noPID is above every pid limit (macOS 99998, Linux 4194304), so no

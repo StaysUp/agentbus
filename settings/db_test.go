@@ -59,58 +59,6 @@ func TestDefaultsWrittenInFull(t *testing.T) {
 	}
 }
 
-// Each upgrade step names a policy key and an old value that differs from
-// today's default, or a retired key the policy no longer has, at its top or
-// one table down; before the steps, a turn token applies, as in 0.4. A file
-// or a body that still holds a retired key, agent_api.continue too, is read
-// with it left out.
-func TestUpgradeSteps(t *testing.T) {
-	now := flatten(defaultPolicy())
-	var last *upgradeStep
-	for i, st := range upgradeSteps {
-		_, ok := now[st.Key]
-		switch {
-		case st.Drop != "":
-			if st.Key != "" || st.Retired || st.From != "" {
-				t.Errorf("drop step %s: it names a key too", st.Drop)
-			}
-		case st.Retired && (ok || strings.Count(st.Key, ".") > 1):
-			t.Errorf("retired step %s: the policy has the key, or it is deeper than one table", st.Key)
-		case !st.Retired && !ok && !slices.Contains(retiredKeys, st.Key):
-			t.Errorf("step %s: no such key", st.Key)
-		case !st.Retired:
-			last = &upgradeSteps[i]
-		}
-	}
-	if last != nil && string(now[last.Key]) == string(last.Old) {
-		t.Errorf("the last step %s keeps the default it changes", last.Key)
-	}
-	wantRetired := "commands,subscriptions_on_runners,agent_api.continue,sandbox.read," +
-		"agent_api.scope,agent_api.read,agent_api.list_agents,agent_api.start,agent_api.review,agent_api.cancel,agent_api.rename,share_read_only,read_folders," +
-		"agent_api.tools,subagents,edit,sandbox.mode,network.contain,network.allow,unlisted," +
-		"limits.max_depth,limits.max_jobs_per_turn,limits.max_jobs_per_tree,limits.max_delegated_at_once,isolation"
-	if strings.Join(retiredKeys, ",") != wantRetired {
-		t.Errorf("retired keys %v, want %s", retiredKeys, wantRetired)
-	}
-	for _, m := range movedKeys {
-		if _, ok := now[m.To]; !ok {
-			t.Errorf("moved step %s: no key %s", m.From, m.To)
-		}
-	}
-	if _, err := ParsePolicy([]byte("[agent_api]\ncontinue = false\nstart = false\napply = true\n")); err != nil {
-		t.Errorf("a file with retired agent_api: %v", err)
-	}
-	if _, err := DecodePolicy([]byte(`{"agent_api":{"continue":false,"start":false,"apply":true}}`)); err != nil {
-		t.Errorf("a body with retired agent_api: %v", err)
-	}
-	if _, err := DecodePolicy([]byte(`{"agent_api":{"bogus":true}}`)); err == nil {
-		t.Error("an unknown key in a table was taken")
-	}
-	if p := policyBefore(len(upgradeSteps)); !reflect.DeepEqual(flatten(p), now) {
-		t.Error("after every step, the policy is not the defaults")
-	}
-}
-
 // A new database reads as the defaults and holds nothing. A change keeps
 // only the keys that differ from the defaults, names them in its change, and
 // moves the settings version up by one. A stale version is refused; a write
@@ -332,8 +280,8 @@ func TestDBRetiredCommandsKey(t *testing.T) {
 
 // Default policy has tool:* on and an empty forbid: the agent's own
 // subagents are off without a rule (0.6.11). A key the person never set
-// takes the new default, and rules they set are kept, a tool:subagent saved
-// after the upgrade among them.
+// takes the new default, and rules they set are kept, a tool:subagent among
+// them.
 func TestToolsOnSubagentsOffByDefault(t *testing.T) {
 	d := openTestDB(t, t.TempDir())
 	p, _, err := d.Policy()
@@ -344,9 +292,6 @@ func TestToolsOnSubagentsOffByDefault(t *testing.T) {
 	set.Allow = []string{"tool:subagent"}
 	set.Forbid = []string{"tool:*"}
 	if _, _, err := d.SetPolicy(set, Any); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, _, err := d.writeSteps(); err != nil {
 		t.Fatal(err)
 	}
 	if p, _, err := d.Policy(); err != nil || !slices.Contains(p.Allow, "tool:subagent") || !slices.Contains(p.Forbid, "tool:*") {

@@ -15,14 +15,16 @@ package main
 // store takes (path+".lock"), and hold it for their whole run, so none starts
 // meanwhile.
 //
-// The runner's record (-runner, runner/events.db) loses the turns control
+// The runner's record (-runner, events.db in the state folder of the
+// runner's own folder, runnerFolder) loses the turns control
 // holds whole, by the check control's held route runs (jobs/history.go):
 // the turn ran on this runner and ended there (queue.RanOn, read from
 // control's jobs.db) and control's record lacks nothing of it (store.Lacks,
 // read from control's events.db). The runner's trim also passes over a turn an
 // outbox entry or a kept end names, and one with an event with no id; so does
-// this. Both of control's files are read only, from this data folder, which
-// up's built-in runner shares with control. The runner must be stopped, and
+// this. Both of control's files are read only, from control's data folder,
+// on the machine where up runs control and its built-in runner both. The
+// runner must be stopped, and
 // with it agentbus up, which starts its runner again within a second: the
 // refusal says so (inUse).
 
@@ -88,20 +90,37 @@ func parseSize(v string) (int64, error) {
 	return n * mult, nil
 }
 
+// recordsRunner says the line asks for the runner's record (-runner): only
+// then is the runner's folder worked out.
+func recordsRunner(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return false
+		}
+		if f := strings.TrimLeft(a, "-"); a != f && (f == "runner" || strings.HasPrefix(f, "runner=")) {
+			return true
+		}
+	}
+	return false
+}
+
 // recordPaths are the files of one record.
 type recordPaths struct {
 	kind              string // control or runner
+	home, state       string // control's data folder, the runner's state folder
 	record            string
 	fresh, receipt    string
 	backup, backupRec string
 }
 
-func pathsOf(home string, runnerFile bool) recordPaths {
+// pathsOf are the files of control's record, in its data folder home, or
+// with runnerFile the runner's, in its state folder state.
+func pathsOf(home, state string, runnerFile bool) recordPaths {
 	dir, kind := home, "control"
 	if runnerFile {
-		dir, kind = filepath.Join(home, builtinDir), "runner"
+		dir, kind = state, "runner"
 	}
-	return recordPaths{kind: kind, record: filepath.Join(dir, "events.db"),
+	return recordPaths{kind: kind, home: home, state: state, record: filepath.Join(dir, "events.db"),
 		fresh: filepath.Join(dir, compactNew), receipt: filepath.Join(dir, compactReceipt),
 		backup: filepath.Join(dir, compactBackup), backupRec: filepath.Join(dir, compactBackup+".verified.json")}
 }
@@ -142,7 +161,7 @@ type recordEnv struct {
 	built func(fresh string)
 }
 
-func runRecord(args []string, home string, stdout, stderr io.Writer) int {
+func runRecord(args []string, home, state string, stdout, stderr io.Writer) int {
 	env := recordEnv{wait: lockFor(lockSpell, time.Sleep), exit: os.Exit, syncDir: syncDir, free: store.DiskFree}
 	if os.Getenv("AGENTBUS_TEST_RECORD_LOCK") == "hold" {
 		// A test across processes holds the lock until it has sent its
@@ -158,7 +177,7 @@ func runRecord(args []string, home string, stdout, stderr io.Writer) int {
 		defer signal.Stop(sigs)
 		env.interrupts = sigs
 	}
-	return runRecordWith(args, home, stdout, stderr, env)
+	return runRecordWith(args, home, state, stdout, stderr, env)
 }
 
 // syncDir flushes a folder's entries (names made, renamed or removed) to
@@ -172,15 +191,16 @@ func syncDir(dir string) error {
 	return d.Sync()
 }
 
-// runRecordWith is runRecord with its process's parts handed in (recordEnv).
-func runRecordWith(args []string, home string, stdout, stderr io.Writer, env recordEnv) int {
+// runRecordWith is runRecord with its process's parts handed in (recordEnv):
+// home is control's data folder, state the runner's state folder.
+func runRecordWith(args []string, home, state string, stdout, stderr io.Writer, env recordEnv) int {
 	if len(args) == 0 || (args[0] != "compact" && args[0] != "swap") {
 		fmt.Fprintln(stderr, recordUsage)
 		return 2
 	}
 	fl := flag.NewFlagSet("record "+args[0], flag.ContinueOnError)
 	fl.SetOutput(stderr)
-	runnerFile := fl.Bool("runner", false, "the built-in runner's record (runner/events.db), not control's; its turns control holds whole are left out")
+	runnerFile := fl.Bool("runner", false, "the runner's record (events.db in the runner's state folder, by AGENTBUS_RUNNER_HOME), not control's; its turns control holds whole are left out")
 	floorFlag := "2GB"
 	if args[0] == "compact" {
 		fl.StringVar(&floorFlag, "floor", floorFlag, "the free space compact leaves on the record's disk, such as 2GB or 500MB: it stops and removes what it wrote before going under it")
@@ -195,9 +215,9 @@ func runRecordWith(args []string, home string, stdout, stderr io.Writer, env rec
 		return 2
 	}
 	env.floor = floor
-	p := pathsOf(home, *runnerFile)
+	p := pathsOf(home, state, *runnerFile)
 	if args[0] == "compact" {
-		err = compactRecord(p, home, stdout, env)
+		err = compactRecord(p, stdout, env)
 	} else {
 		err = swapRecord(p, stdout, env)
 	}
@@ -375,7 +395,7 @@ func factOf(path string) (fileFact, error) {
 func gb(n int64) string { return strconv.FormatFloat(float64(n)/1e9, 'f', 2, 64) + " GB" }
 
 // compactRecord writes and checks the new file.
-func compactRecord(p recordPaths, home string, out io.Writer, env recordEnv) error {
+func compactRecord(p recordPaths, out io.Writer, env recordEnv) error {
 	unlock, err := lockRecord(p, env.wait, out)
 	if err != nil {
 		return err
@@ -448,7 +468,7 @@ func compactRecord(p recordPaths, home string, out io.Writer, env recordEnv) err
 			}
 		}()
 	}
-	err = buildAndCheck(p, home, out, env, before, run)
+	err = buildAndCheck(p, out, env, before, run)
 	if errors.Is(err, store.ErrStopped) || errors.Is(err, errInterrupted) || (err != nil && run.stopped()) {
 		return interrupted{removePartial(p)}
 	}
@@ -548,10 +568,10 @@ func removePartial(p recordPaths) string {
 
 // buildAndCheck writes the new file, checks it, and records the passing
 // check: compact's work once the folder is found ready.
-func buildAndCheck(p recordPaths, home string, out io.Writer, env recordEnv, before int64, run *compactRun) error {
+func buildAndCheck(p recordPaths, out io.Writer, env recordEnv, before int64, run *compactRun) error {
 	var c store.Confirmer
 	if p.kind == "runner" {
-		oc, closeC, err := offlineConfirmer(home)
+		oc, closeC, err := offlineConfirmer(p.home, p.state)
 		if err != nil {
 			return err
 		}
@@ -742,10 +762,10 @@ func (o offlineConfirm) Confirmed(session, turn string, h store.TurnHolding) (bo
 	return true, "", nil
 }
 
-// offlineConfirmer opens control's record and queue in this data folder to
-// read only, and the runner's own files.
-func offlineConfirmer(home string) (store.Confirmer, func(), error) {
-	id, err := runner.StateRunner(filepath.Join(home, runnerState))
+// offlineConfirmer opens control's record and queue in its data folder home
+// to read only, and the runner's own files in its state folder state.
+func offlineConfirmer(home, state string) (store.Confirmer, func(), error) {
+	id, err := runner.StateRunner(filepath.Join(state, runnerState))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -759,7 +779,7 @@ func offlineConfirmer(home string) (store.Confirmer, func(), error) {
 		ctl.Close()
 		return nil, nil, fmt.Errorf("control's queue %s cannot be read, and the runner's turns are checked against it", filepath.Join(home, "jobs.db"))
 	}
-	waiting, unreadable := runner.WaitingTurns(filepath.Join(home, outboxDir), filepath.Join(home, finishesDir))
+	waiting, unreadable := runner.WaitingTurns(filepath.Join(state, outboxDir), filepath.Join(state, finishesDir))
 	if unreadable > 0 {
 		ran.Close()
 		ctl.Close()

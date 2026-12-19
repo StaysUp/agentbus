@@ -262,6 +262,45 @@ func signInKeyName(ua string, now time.Time) string {
 	return cockpitKeyName + ", " + day
 }
 
+// RunnerLoginPath is where a machine asks to join (agentbus join) and then
+// reads how its request stands. It takes no token, so ServeHTTP answers it
+// before its CORS step, as the sign-in code's route.
+const RunnerLoginPath = "/api/v0/runner/login"
+
+// runnerLogin answers RunnerLoginPath. Only a program asks to join
+// (agentbus join, agentbus login), and a program sends no Origin and no
+// Sec-Fetch-Site: a request from any web page is refused, this service's own
+// pages too, since a page's origin proves nothing about its host where
+// control listens on an address other than loopback. A new sign-in is taken
+// only as application/json.
+func (a *API) runnerLogin(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if fromPage(r) {
+		writeError(w, http.StatusForbidden, "a machine asks to join only with agentbus join, not from a web page")
+		return
+	}
+	if r.Method == http.MethodPost {
+		ct, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
+		if !strings.EqualFold(strings.TrimSpace(ct), "application/json") {
+			writeError(w, http.StatusUnsupportedMediaType, "the body must be application/json")
+			return
+		}
+	}
+	if !a.self(w, r) {
+		notAllowed(w, "GET, POST")
+	}
+}
+
+// fromPage reports whether a browser sent r: it carries Origin, or a
+// Sec-Fetch-Site other than none (a request the person typed). A program
+// sends neither.
+func fromPage(r *http.Request) bool {
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "none" {
+		return true
+	}
+	return r.Header.Get("Origin") != ""
+}
+
 // sameOrigin reports whether r comes from a page on this service's own
 // address, or from no page at all (a program on this machine sends no
 // Origin). A browser sends Origin on every POST, and Sec-Fetch-Site too.

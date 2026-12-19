@@ -92,7 +92,7 @@ func TestAgentMakesWorkspaceWithinAuthority(t *testing.T) {
 		t.Fatalf("the workspace's maker is not recorded: %q %v", maker, err)
 	}
 	// A Direct workspace of its machine is in its reach too (O2.3).
-	if code, out := asUntilMade(t, e, dtok, `{"folder":"`+f2+`","sandbox":false}`); code != 201 || !strings.Contains(out, `"sandbox":false`) {
+	if code, out := asUntilMade(t, e, dtok, `{"folder":"`+f2+`","mode":"direct"}`); code != 201 || !strings.Contains(out, `"sandbox":false`) {
 		t.Fatalf("a Direct agent's Direct workspace: %d %s", code, out)
 	}
 	// A Direct agent acts as its owner on every machine (his call,
@@ -147,7 +147,7 @@ func TestAgentMakesWorkspaceWithinAuthority(t *testing.T) {
 	refused(ctok, "POST", "/api/v0/workspaces", `{"folder_ref":"`+ref2+`"}`, agentFolderRefused)
 	refused(ctok, "POST", "/api/v0/workspaces", `{"folders":[{"folder_ref":"`+ref1+`"},{"folder_ref":"`+ref2+`"}]}`, agentFolderRefused)
 	refused(ctok, "POST", "/api/v0/workspaces", `{"folder":"`+f1+`"}`, agentPathRefused)
-	refused(ctok, "POST", "/api/v0/workspaces", `{"folder_ref":"`+ref1+`","sandbox":false}`, agentDirectRefused)
+	refused(ctok, "POST", "/api/v0/workspaces", `{"folder_ref":"`+ref1+`","mode":"direct"}`, agentDirectRefused)
 	// Another session's workspace is not its own.
 	refused(ctok, "POST", "/api/v0/sessions", `{"workspace":"`+w.ID+`"}`, turnWorkspaceRefused)
 	refused(ctok, "GET", "/api/v0/workspaces/"+w.ID, "", turnSessionRefused)

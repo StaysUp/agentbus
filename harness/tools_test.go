@@ -54,8 +54,9 @@ func TestClaudeToolServer(t *testing.T) {
 	if !slices.Contains(allowed, "mcp__"+toolsName) || slices.Contains(allowed, "mcp__agentbus") {
 		t.Errorf("tools allowed: %q", allowed)
 	}
-	if a[len(a)-1] != "hi" || a[len(a)-2] != "--" {
-		t.Errorf("prompt not last: %q", a)
+	// The prompt is on stdin, in no argument (StdinPrompt).
+	if slices.Contains(a, "hi") || slices.Contains(a, "--") {
+		t.Errorf("the prompt is on the command line: %q", a)
 	}
 	// Its own subagents are off too, on every turn: each name is denied once.
 	denied := strings.Split(flagValue(a, "--disallowedTools"), ",")
@@ -71,8 +72,8 @@ func TestClaudeToolServer(t *testing.T) {
 // turns retired (B12), so --strict-mcp-config is on no turn.
 func TestClaudeNoToolServer(t *testing.T) {
 	a := claude{}.Args(Turn{Prompt: "hi"})
-	if c := slices.Index(a, "--no-chrome"); c < 0 || c > slices.Index(a, "--") {
-		t.Errorf("no --no-chrome before the prompt: %q", a)
+	if !slices.Contains(a, "--no-chrome") {
+		t.Errorf("no --no-chrome: %q", a)
 	}
 	if slices.Contains(a, "--strict-mcp-config") {
 		t.Errorf("--strict-mcp-config: %q", a)

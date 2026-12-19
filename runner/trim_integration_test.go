@@ -77,7 +77,7 @@ func TestRunnerTakesAJobBeforeTheTrimEnds(t *testing.T) {
 	c := &trimHeld{asked: make(chan struct{}), started: make(chan struct{}), release: make(chan struct{})}
 	r := w.historyRunner(t, c)
 	r.cfg.HTTP = r.short
-	eng, err := run.New(run.Config{Store: w.st, BaseURL: "http://127.0.0.1:1", RunGrace: time.Second,
+	eng, err := run.New(run.Config{Store: w.st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), RunGrace: time.Second,
 		Wire: func(string, string, run.Access) (run.Launch, error) { return run.Launch{}, nil }})
 	if err != nil {
 		t.Fatal(err)

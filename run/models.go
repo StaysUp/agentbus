@@ -50,19 +50,19 @@ const maxSeen = 500
 // folder of the home its turn ran in (configDir), if the harness keeps one. A
 // cache that is missing, too big or not readable changes nothing. Empty dir
 // reads none.
-func (e *Engine) readModels(agent, dir string) { e.readModelsInto(false, agent, dir) }
+func (e *Engine) readModels(agent string, dir cfgPlace) { e.readModelsInto(false, agent, dir) }
 
 // readModelsInto is readModels into own's map, the probe's, when own.
-func (e *Engine) readModelsInto(own bool, agent, dir string) {
+func (e *Engine) readModelsInto(own bool, agent string, dir cfgPlace) {
 	h, ok := harness.Get(agent)
-	if !ok || dir == "" {
+	if !ok || dir.top == "" {
 		return
 	}
 	i := h.Info()
 	if i.ModelsCache == "" || i.ReadModelsCache == nil {
 		return
 	}
-	root, err := os.OpenRoot(dir)
+	root, err := dir.open()
 	if err != nil {
 		e.goneModels(own, agent, err)
 		return
@@ -126,7 +126,7 @@ func (e *Engine) ReadOwnModels(env []string) {
 		if i.ModelsCache == "" {
 			continue
 		}
-		if dir := configDir(i, env, ""); filepath.IsAbs(dir) {
+		if dir := configPlace(i, env, ""); filepath.IsAbs(dir.top) {
 			e.readModelsInto(true, i.Name, dir)
 		}
 	}
@@ -152,17 +152,47 @@ func (e *Engine) Models() map[string]SeenModels {
 // when env names no home. A relative value is the tool's, resolved against
 // its working folder dir (review of 0.6.11 slice 5: a relative CODEX_HOME).
 func configDir(i harness.Info, env []string, dir string) string {
+	p := configPlace(i, env, dir)
+	return filepath.Join(p.top, p.rel)
+}
+
+// cfgPlace is a config folder as the folder the runner made (top: the
+// home, or the turn's working folder) and the path below it (rel), which a
+// turn may have swapped for a link: it is looked up through a root on top
+// only.
+type cfgPlace struct{ top, rel string }
+
+// open opens the config folder, rel looked up in top only.
+func (p cfgPlace) open() (*os.Root, error) {
+	t, err := os.OpenRoot(p.top)
+	if err != nil || p.rel == "" {
+		return t, err
+	}
+	defer t.Close()
+	return t.OpenRoot(p.rel)
+}
+
+// configPlace is configDir as a cfgPlace.
+func configPlace(i harness.Info, env []string, dir string) cfgPlace {
 	if i.ConfigEnv != "" {
 		if v := envValue(env, i.ConfigEnv); v != "" {
 			if !filepath.IsAbs(v) && dir != "" {
-				v = filepath.Join(dir, v)
+				return cfgPlace{dir, v}
 			}
-			return v
+			// A session's home sets it to a folder in the home
+			// (<home>/.codex), which a turn may make a link: the root
+			// is the home, and the rest is looked up in it.
+			if home := envValue(env, "HOME"); filepath.IsAbs(home) && filepath.IsAbs(v) {
+				if rel, err := filepath.Rel(home, v); err == nil && rel != "." && filepath.IsLocal(rel) {
+					return cfgPlace{home, rel}
+				}
+			}
+			return cfgPlace{top: v}
 		}
 	}
 	home := envValue(env, "HOME")
 	if home == "" || i.ConfigDir == "" {
-		return ""
+		return cfgPlace{}
 	}
-	return filepath.Join(home, i.ConfigDir)
+	return cfgPlace{home, i.ConfigDir}
 }

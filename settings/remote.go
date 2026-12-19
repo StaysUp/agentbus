@@ -34,8 +34,8 @@ type RunnerSettings struct {
 type Remote struct {
 	// Server is the server's URL, such as http://192.168.1.10:8787.
 	Server string
-	// Local is the runner's own data folder: its files are still the ones a
-	// turn may not edit.
+	// Local is the runner's own state folder: its files are still the ones
+	// a turn may not edit.
 	Local string
 	// HTTP makes the calls. Nil is a client with a 10-second timeout.
 	HTTP *http.Client
@@ -59,8 +59,8 @@ func (r *Remote) Enrolled(id, token string) {
 	r.mu.Unlock()
 }
 
-// Protected are the runner's own data folder files.
-func (r *Remote) Protected() []string { return protected(r.Local) }
+// Protected are the runner's own files in its state folder (Local).
+func (r *Remote) Protected() []string { return protectedOf(r.Local, runnerFiles) }
 
 // Policy is the server's policy.
 func (r *Remote) Policy() (Policy, Version, error) {

@@ -12,7 +12,7 @@
 # It needs claude on PATH, logged in on this machine (claude auth login): the
 # turns run on Claude Code's own login, with the haiku model, three short
 # turns in all. Everything goes in one scratch folder: the data folder (its
-# own AGENTBUS_HOME, never yours), the project folder and the logs. The check
+# own AGENTBUS_HOME and AGENTBUS_RUNNER_HOME, never yours), the project folder and the logs. The check
 # starts its own agentbus up on a free port, stops it at the end, and calls
 # only the public API.
 set -u
@@ -133,7 +133,7 @@ trap 'exit 130' INT TERM
 port=$((20000 + $$ % 20000))
 while curl -s -o /dev/null "http://127.0.0.1:$port/"; do port=$((port + 1)); done
 base="http://127.0.0.1:$port"
-uppid=$(env -u ANTHROPIC_BASE_URL AGENTBUS_HOME="$home" \
+uppid=$(env -u ANTHROPIC_BASE_URL AGENTBUS_HOME="$home" AGENTBUS_RUNNER_HOME="$tmp/data/agentbus-runner" \
   sh -c '"$0" up -listen "$1" > "$2" 2>&1 & echo $!' "$ab" "127.0.0.1:$port" "$tmp/up.log")
 n=0
 while :; do

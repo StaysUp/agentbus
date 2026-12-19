@@ -98,12 +98,12 @@ func queueTurn(t *testing.T, svc *service, tok string, spec map[string]any) queu
 			sp.Workspace = ws
 		}
 	} else {
-		wsBody := map[string]any{"sandbox": sp.Isolate}
+		wsBody := map[string]any{"mode": modeWord(sp.Isolate)}
 		switch {
 		case spec["folder_ref"] != nil:
 			wsBody["folder_ref"] = spec["folder_ref"]
-			if spec["connector"] != nil {
-				wsBody["machine"] = spec["connector"]
+			if spec["machine"] != nil {
+				wsBody["machine"] = spec["machine"]
 			}
 		case spec["folder"] != nil:
 			wsBody["folder"] = spec["folder"]
@@ -204,10 +204,10 @@ func TestUpRunsAJobOnItsOwnRunner(t *testing.T) {
 		t.Fatalf("record of the job's session: %v", kinds)
 	}
 	// The data folder holds the queue beside the record, and the runner's
-	// identity. No enrollment token is written: no other machine can join
-	// with one.
-	for _, f := range []string{"jobs.db", "runner.json"} {
-		if _, err := os.Stat(filepath.Join(home, f)); err != nil {
+	// own folder its identity. No enrollment token is written: no other
+	// machine can join with one.
+	for _, f := range []string{filepath.Join(home, "jobs.db"), filepath.Join(upRunnerState(home), "runner.json")} {
+		if _, err := os.Stat(f); err != nil {
 			t.Errorf("%s: %v", f, err)
 		}
 	}
@@ -253,7 +253,7 @@ func TestServerAndRunner(t *testing.T) {
 	if code, _, _ := postAPI(t, server, tok, "/api/v0/workspaces", []byte(`{"folder":`+jsonStr(folder)+`}`)); code != 503 {
 		t.Fatalf("POST /api/v0/workspaces with a path on the server and no connector: %d, want 503", code)
 	}
-	fr, err := folders.Open(filepath.Join(runnerHome, "folders.json"))
+	fr, err := runnerFolders(runnerHome)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +262,7 @@ func TestServerAndRunner(t *testing.T) {
 	// With no runner yet, a turn waits in the server's queue. Its workspace is
 	// the folder by reference (no path resolved on the server), in a copy on
 	// the runner, so what the turn changes is recorded.
-	sess := newSessionOf(t, server, tok, map[string]any{"folder_ref": ref, "machine": connector, "sandbox": true})
+	sess := newSessionOf(t, server, tok, map[string]any{"folder_ref": ref, "machine": connector, "mode": "copy"})
 	code, queued := startTurn(t, server, tok, map[string]any{"session": sess, "agent": "claude",
 		"prompt": "hello", "model": "haiku"})
 	if code != 202 {
@@ -277,7 +277,7 @@ func TestServerAndRunner(t *testing.T) {
 	}
 
 	signInRunner(t, "http://"+server.addr, tok, runnerHome, "far")
-	r, err := startT(t, config{mode: modeRunner, listen: "127.0.0.1:0", home: runnerHome, upstream: mustURL("http://127.0.0.1:1"),
+	r, err := startT(t, config{mode: modeRunner, listen: "127.0.0.1:0", home: stateOf(runnerHome), work: workOf(runnerHome), upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, lookPath: look, noReplay: true,
 		server: "http://" + server.addr, runnerName: "far", folders: []string{folder}})
 	if err != nil {
@@ -315,7 +315,7 @@ func TestServerAndRunner(t *testing.T) {
 	}
 	// POST /api/v0/turns on the server runs on the runner too, and answers
 	// with the turn. Its workspace is the folder by reference.
-	sess2 := newSessionOf(t, server, tok, map[string]any{"folder_ref": ref, "machine": connector, "sandbox": false})
+	sess2 := newSessionOf(t, server, tok, map[string]any{"folder_ref": ref, "machine": connector, "mode": "direct"})
 	code, out, raw := postRun(t, server, tok, map[string]any{"session": sess2, "agent": "claude", "prompt": "again"})
 	// postRun asks again with the same idempotency_key while the turn is
 	// queued. On a slow machine the fake turn can end before that second

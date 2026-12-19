@@ -39,7 +39,7 @@ import (
 )
 
 // The stand-in for claude. It answers the version and sign-in checks, and on
-// a turn appends the prompt to three files, adds bench-new.txt when it is
+// a turn appends the prompt, which claude reads on stdin, to three files, adds bench-new.txt when it is
 // missing and removes it when it is there, and prints the result line claude
 // prints, so the session's next turn can resume it. The three files are in
 // every fixture (see fixture).
@@ -48,7 +48,7 @@ case "$1" in
 --version) echo "0.0.0 (agentbus bench stand-in)"; exit 0 ;;
 auth) exit 0 ;;
 esac
-for a; do last=$a; done
+last=$(cat)
 for f in g00/d0/f000.txt g00/d1/f050.txt g00/d2/f099.txt; do
 	echo "$last" >> "$f"
 done
@@ -293,12 +293,15 @@ func startService(bin, dir string, port int) (*service, error) {
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
 		switch k {
-		case "PATH", "AGENTBUS_HOME", "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL":
+		case "PATH", "AGENTBUS_HOME", "AGENTBUS_RUNNER_HOME", "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL":
 			continue
 		}
 		env = append(env, kv)
 	}
-	s.cmd.Env = append(env, "PATH="+s.bin+string(os.PathListSeparator)+os.Getenv("PATH"), "AGENTBUS_HOME="+s.home)
+	// The runner of up keeps its own folder beside the bench's data folder,
+	// never the person's.
+	s.cmd.Env = append(env, "PATH="+s.bin+string(os.PathListSeparator)+os.Getenv("PATH"), "AGENTBUS_HOME="+s.home,
+		"AGENTBUS_RUNNER_HOME="+filepath.Clean(s.home)+"-runner")
 	if err := s.cmd.Start(); err != nil {
 		logf.Close()
 		return nil, err

@@ -70,11 +70,12 @@ func TestInstructionsDefault(t *testing.T) {
 	}
 	for _, resume := range []string{"", "r-1"} {
 		a := turnArgs(hn("claude"), got, resume, "", Writes{}, settings.Policy{}, "hi")
-		if i := slices.Index(a, "--append-system-prompt"); i < 0 || a[i+1] != want || a[len(a)-1] != "hi" {
+		// claude reads the prompt on stdin (harness.StdinPrompter).
+		if i := slices.Index(a, "--append-system-prompt"); i < 0 || a[i+1] != want || slices.Contains(a, "hi") {
 			t.Errorf("claude resume %q: %q", resume, a)
 		}
 		a = turnArgs(hn("codex"), got, resume, "", Writes{}, settings.Policy{}, "hi")
-		if i := slices.Index(a, "developer_instructions="+quoteTOML(want)); i < 1 || a[i-1] != "-c" || a[len(a)-1] != "hi" {
+		if i := slices.Index(a, "developer_instructions="+quoteTOML(want)); i < 1 || a[i-1] != "-c" || a[len(a)-1] != "-" || slices.Contains(a, "hi") {
 			t.Errorf("codex resume %q: %q", resume, a)
 		}
 	}

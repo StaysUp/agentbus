@@ -36,7 +36,7 @@ func startTaken(t *testing.T, q *Queue, rn Runner) (Job, Attempt) {
 // close does; and a second command waits for the first.
 func TestCommandLane(t *testing.T) {
 	q, _ := open(t)
-	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	ws, sess := ids.WorkspaceID(first.Session), first.Session
@@ -141,7 +141,7 @@ func TestCommandLane(t *testing.T) {
 // turn's commands past the old per-turn count of 10 each run.
 func TestCommandsPastTheOldPerTurnCountRun(t *testing.T) {
 	q, _ := open(t)
-	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	ws, sess := ids.WorkspaceID(first.Session), first.Session
@@ -165,7 +165,7 @@ func ptr[T any](v T) *T { return &v }
 // no agent (review P2, 2026-11-27).
 func TestOwnerOnOverACommandDelivers(t *testing.T) {
 	q, _ := open(t)
-	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", AgentID: "a_1", FolderRef: refX, Machine: conA, Isolate: true})
 	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	ws, sess := ids.WorkspaceID(first.Session), first.Session
@@ -206,7 +206,7 @@ func TestOwnerOnOverACommandDelivers(t *testing.T) {
 // command does not start beside that turn, though the turn was made after it.
 func TestCommandIsDelegatedInTheLane(t *testing.T) {
 	q, _ := open(t)
-	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	ws, sess := ids.WorkspaceID(first.Session), first.Session

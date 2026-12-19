@@ -142,6 +142,13 @@ func TestKeylessUpstreamTakesNoCredential(t *testing.T) {
 	if h.Get("Content-Type") != "application/json" {
 		t.Fatalf("the strip took a header it is not for: %v", h)
 	}
+	// Another access (or an unresolved agent) on the keyless upstream is
+	// refused before forwarding, matching keyed upstreams.
+	_, _, refused = s.turnCredential(queue.Job{Spec: queue.Spec{Harness: "opencode", Access: credentials.AccessOpenRouter}},
+		Upstream{Access: "local", Keyless: true})
+	if refused == nil || refused.Status != http.StatusForbidden {
+		t.Fatalf("expected 403 refusal for mismatched access, got %+v", refused)
+	}
 }
 
 // fixedKey gives each harness its key.

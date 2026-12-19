@@ -46,9 +46,6 @@ func (a *API) homeFiles(w http.ResponseWriter, r *http.Request, ref string) {
 		return
 	}
 	want := r.URL.Query().Get("machine")
-	if want == "" {
-		want = r.URL.Query().Get("connector") // compat 0.6: drop connector
-	}
 	if want != "" && !queue.ConnectorShape.MatchString(want) {
 		writeError(w, http.StatusBadRequest, "machine must be con_ and 16 hex digits: a machine's id, from GET /api/v0/folders")
 		return

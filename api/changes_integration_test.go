@@ -290,8 +290,7 @@ func TestSessionChangesNotIsolated(t *testing.T) {
 // sandbox says: a copy when sandbox is true, the folder as it is when false
 // (his rule, 2026-11-21). A copy's changes are not ready until that turn
 // ends: 409, never an empty preview, which read as nothing to apply (#457).
-// The folder as it is has nothing to apply. An older policy file that still
-// holds the retired isolation key, "none" too, changes nothing.
+// The folder as it is has nothing to apply.
 func TestSessionChangesFirstTurnRunning(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -300,7 +299,6 @@ func TestSessionChangesFirstTurnRunning(t *testing.T) {
 	}{
 		{"a copy", "", true, true},
 		{"the folder as it is", "", false, false},
-		{"sandbox ignores a retired isolation none", "isolation = \"none\"\n", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			perm := filepath.Join(t.TempDir(), settings.PolicyFile)
@@ -375,7 +373,7 @@ func changesQueue(t *testing.T, waits ...time.Duration) (e *env, q *queue.Queue,
 	srv.Start()
 	t.Cleanup(srv.Close)
 	const con = "con_aaaaaaaaaaaaaaaa"
-	r, err = q.RegisterRunner(queue.DefaultTeam, "r", nil, queue.HashToken(queue.NewID("tok_")), &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Connector: con})
+	r, err = q.RegisterRunner(queue.DefaultTeam, "r", nil, queue.HashToken(queue.NewID("tok_")), &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Machine: con})
 	if err != nil {
 		t.Fatal(err)
 	}

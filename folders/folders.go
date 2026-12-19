@@ -166,11 +166,8 @@ type entry struct {
 }
 
 type file struct {
-	Machine string `json:"machine"`
-	// compat 0.6: drop connector. Read a file a 0.5 runner wrote under the
-	// old key; Open prefers Machine and save never writes this one.
-	Connector string           `json:"connector,omitempty"`
-	Folders   map[string]entry `json:"folders"`
+	Machine string           `json:"machine"`
+	Folders map[string]entry `json:"folders"`
 }
 
 // Open reads the registry at path, or makes one with a new machine id.
@@ -184,9 +181,6 @@ func Open(path string) (*Registry, error) {
 			return nil, errors.New("folders: " + filepath.Base(path) + " cannot be read")
 		}
 		id := f.Machine
-		if id == "" {
-			id = f.Connector // compat 0.6: drop connector (old key)
-		}
 		if !connectorShape(id) {
 			return nil, errors.New("folders: " + filepath.Base(path) + " cannot be read")
 		}

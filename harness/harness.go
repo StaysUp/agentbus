@@ -570,7 +570,8 @@ type Turn struct {
 	// access reads it (agy's provider).
 	Access string
 	// Prompt is always last, after "--" or joined to its flag with "=", so
-	// it is never read as a flag.
+	// it is never read as a flag; or, for a harness that reads it on stdin
+	// (StdinPrompter), on no command line at all.
 	Prompt string
 }
 
@@ -732,6 +733,19 @@ func StdinPrompt(h Harness, t Turn) (string, bool) {
 		return s.StdinPrompt(t), true
 	}
 	return "", false
+}
+
+// ArgFiler is a harness whose command line would carry values no other
+// process may read: on macOS any process of the same user reads another's
+// arguments, and every user does with ps. ArgFiles returns args with each such
+// value replaced by the path of a file in dir, and the files to write there
+// (names relative to dir). The run makes dir for the turn alone, where every
+// other turn's wall hides it, writes each file 0600, and removes dir when the
+// turn ends. args is the whole command line after the program, the wire's
+// arguments first. A harness that is one also takes its prompt on stdin
+// (StdinPrompter), so no prompt is on its command line either.
+type ArgFiler interface {
+	ArgFiles(args []string, dir string) (out []string, files map[string][]byte)
 }
 
 // ToolsKeyEnv is the variable that holds a turn's key in every agent's CLI

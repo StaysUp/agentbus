@@ -6,9 +6,11 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/staysup/agentbus/workspace"
@@ -402,13 +404,17 @@ func walkAgainst(s *Space, t *trees, prev *treeState, save workspace.Hasher) (tr
 // still be there: a regular file or a link at that path, reached through
 // real folders, or a folder above it that cannot be searched. A path with
 // nothing at it, or with a folder, or under what is no longer a folder, is
-// gone.
+// gone. root is looked at through an os.Root, a folder at a time.
 func stillThere(root, rel string) bool {
-	p := root
+	rt, err := os.OpenRoot(root)
+	if err != nil {
+		return true
+	}
+	defer rt.Close()
+	dir := rt
 	parts := strings.Split(rel, "/")
 	for i, c := range parts {
-		p = filepath.Join(p, c)
-		fi, err := os.Lstat(p)
+		fi, err := dir.Lstat(c)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			return false
@@ -418,6 +424,15 @@ func stillThere(root, rel string) bool {
 			if !fi.IsDir() {
 				return false
 			}
+			sub, err := openSub(dir, c, fi)
+			if errors.Is(err, fs.ErrNotExist) {
+				return false
+			}
+			if err != nil {
+				return true
+			}
+			defer sub.Close()
+			dir = sub
 		default:
 			return fi.Mode().IsRegular() || fi.Mode()&fs.ModeSymlink != 0
 		}
@@ -502,7 +517,40 @@ func writeBase(s *Space, files *workspace.Snapshot) error {
 // out. Each file is a reflink where the disk has them. It stops with ctx's
 // error when ctx ends, within one entry or one chunk of a file, and leaves
 // what it copied for its caller to remove (#95).
+//
+// src is read only through an os.Root opened on it, each folder as a root of
+// its own (workspace.OpenIn): src may be a copy a turn writes while it is
+// read, and a folder it swaps for a link is never followed out of it.
 func copyTree(ctx context.Context, src, dst string) (string, []string, error) {
+	// src itself is never followed, and a link there is no folder to copy:
+	// an os.Root opened on it would open its target (a git store's objects
+	// folder moved to another disk would be copied whole and pass as a store
+	// of its own; a person's folder named through a link would be read
+	// through it). Callers resolve the folder they mean first.
+	at, err := os.Lstat(src)
+	if err != nil {
+		return "", nil, err
+	}
+	if !at.IsDir() {
+		return "", nil, errNotRead
+	}
+	rt, err := os.OpenRoot(src)
+	if err != nil {
+		return "", nil, err
+	}
+	defer rt.Close()
+	top, err := rt.Stat(".")
+	if err != nil {
+		return "", nil, err
+	}
+	// The folder the root opened is the one looked at, not a link put there
+	// since.
+	if !os.SameFile(at, top) {
+		return "", nil, errNotRead
+	}
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
 	files, linked := 0, 0
 	var opaque []string
 	// A folder it cannot list, or one holding an entry it cannot look at, is
@@ -510,102 +558,142 @@ func copyTree(ctx context.Context, src, dst string) (string, []string, error) {
 	// Under a strict context (strictCopy) anything left out, a folder or a
 	// file, fails the copy instead.
 	strict, missed := ctx.Value(strictCopy{}) != nil, false
-	leave := func(dir string) {
+	leave := func(rel string) {
 		missed = true
-		rel, _ := filepath.Rel(src, dir)
-		opaque = append(opaque, filepath.ToSlash(rel))
+		opaque = append(opaque, rel)
 	}
-	err := filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
-		if cerr := ctx.Err(); cerr != nil {
-			return cerr
-		}
-		if err != nil {
-			switch {
-			case p == src:
-				return err
-			case errors.Is(err, fs.ErrNotExist):
-				return nil // gone during the walk
-			case d != nil && d.IsDir():
-				leave(p) // its listing failed
-				return fs.SkipDir
-			}
-			missed = true
+	// Each folder made, by its path under dst, with the mode and time it is
+	// given once filled.
+	type made struct {
+		rel  string
+		info fs.FileInfo
+	}
+	var dirs []made
+	if err := os.Mkdir(dst, top.Mode().Perm()|0o700); err != nil {
+		return "", nil, err
+	}
+	// dst is written only through a root on it too: what is made there is
+	// looked up in it only, so nothing set on a folder or a file it holds
+	// reaches outside it, whatever it holds.
+	dt, err := os.OpenRoot(dst)
+	if err != nil {
+		return "", nil, err
+	}
+	defer dt.Close()
+	dirs = append(dirs, made{".", top})
+	var walk func(dir *os.Root, rel string, to *os.Root) error
+	walk = func(dir *os.Root, rel string, to *os.Root) error {
+		list, err := folderNames(dir)
+		switch {
+		case err != nil && rel == "":
+			return err
+		case errors.Is(err, fs.ErrNotExist):
+			return nil // gone during the walk
+		case err != nil:
+			leave(rel) // its listing failed
 			return nil
 		}
-		rel, err := filepath.Rel(src, p)
-		if err != nil {
-			return err
-		}
-		to := filepath.Join(dst, rel)
-		info, err := d.Info()
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil // gone during the walk
-		}
-		if err != nil {
-			if p == src || filepath.Dir(p) == src {
-				return err // the root, or the root cannot be searched
+		for _, name := range list {
+			if cerr := ctx.Err(); cerr != nil {
+				return cerr
 			}
-			leave(filepath.Dir(p)) // its folder cannot be searched
-			return fs.SkipDir
-		}
-		switch {
-		case d.IsDir():
-			// Writable by its owner while it is filled; the mode is set after.
-			if err := os.Mkdir(to, info.Mode().Perm()|0o700); err != nil {
-				return err
-			}
-		case info.Mode()&fs.ModeSymlink != 0:
-			target, err := os.Readlink(p)
-			if err != nil {
-				missed = true
-				return nil
-			}
-			if err := os.Symlink(target, to); err != nil {
-				return err
-			}
-		case info.Mode().IsRegular():
-			ok, err := copyFile(ctx, p, to, info.Mode().Perm(), true)
-			if errors.Is(err, errUnreadable) {
-				missed = true
-				return nil
+			r := path.Join(rel, name)
+			info, err := dir.Lstat(name)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue // gone during the walk
 			}
 			if err != nil {
-				return err
+				if rel == "" {
+					return err // the root cannot be searched
+				}
+				leave(rel) // its folder cannot be searched
+				return nil
 			}
-			files++
-			if ok {
-				linked++
-			}
-			_ = os.Chtimes(to, info.ModTime(), info.ModTime())
-			if files == 1 && ctx.Value(holdCopy{}) != nil {
-				<-ctx.Done()
-				return ctx.Err()
+			switch {
+			case info.IsDir():
+				// Writable by its owner while it is filled; the mode is set after.
+				if err := to.Mkdir(name, info.Mode().Perm()|0o700); err != nil {
+					return err
+				}
+				sub, err := openSub(dir, name, info)
+				if errors.Is(err, fs.ErrNotExist) {
+					continue // gone, or no longer that folder
+				}
+				if err != nil {
+					leave(r)
+					continue
+				}
+				toSub, err := to.OpenRoot(name)
+				if err != nil {
+					sub.Close()
+					return err
+				}
+				dirs = append(dirs, made{r, info})
+				err = walk(sub, r, toSub)
+				sub.Close()
+				toSub.Close()
+				if err != nil {
+					return err
+				}
+			case info.Mode()&fs.ModeSymlink != 0:
+				target, err := dir.Readlink(name)
+				if err != nil {
+					missed = true
+					continue
+				}
+				if err := to.Symlink(target, name); err != nil {
+					return err
+				}
+			case info.Mode().IsRegular():
+				beforeRead(r)
+				in, err := workspace.OpenIn(dir, name, info)
+				if err != nil {
+					missed = true
+					continue
+				}
+				out, err := to.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
+				if err != nil {
+					in.Close()
+					return err
+				}
+				ok, err := copyInto(ctx, in, out, info.Mode().Perm(), true)
+				in.Close()
+				if err != nil {
+					return err
+				}
+				files++
+				if ok {
+					linked++
+				}
+				_ = to.Chtimes(name, info.ModTime(), info.ModTime())
+				if files == 1 && ctx.Value(holdCopy{}) != nil {
+					<-ctx.Done()
+					return ctx.Err()
+				}
 			}
 		}
 		return nil
-	})
-	if err != nil {
+	}
+	if err := walk(rt, "", dt); err != nil {
 		return "", nil, err
 	}
 	// A folder left out may have been made, and partly filled, before it
 	// failed: it is not in the copy at all, as it is not in a snapshot.
 	opaque = topmost(opaque)
 	for _, rel := range opaque {
-		if err := removeMade(dst, rel); err != nil {
+		if err := removeMade(dt, rel); err != nil {
 			return "", nil, err
 		}
 	}
-	// Folder modes, deepest first, now that nothing more is written in them.
-	_ = filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
-		if err == nil && d.IsDir() {
-			if info, err := d.Info(); err == nil {
-				rel, _ := filepath.Rel(src, p)
-				_ = os.Chmod(filepath.Join(dst, rel), info.Mode().Perm()|0o700)
-				_ = os.Chtimes(filepath.Join(dst, rel), info.ModTime(), info.ModTime())
-			}
-		}
-		return nil
-	})
+	// Folder modes, deepest first, now that nothing more is written in them:
+	// only the folders this copy made, each looked up in dst.
+	beforeModes()
+	for i := len(dirs) - 1; i >= 0; i-- {
+		d := dirs[i]
+		r := filepath.FromSlash(d.rel)
+		_ = dt.Chmod(r, d.info.Mode().Perm()|0o700)
+		_ = dt.Chtimes(r, d.info.ModTime(), d.info.ModTime())
+	}
 	if strict && missed {
 		return "", nil, errNotRead
 	}
@@ -613,6 +701,41 @@ func copyTree(ctx context.Context, src, dst string) (string, []string, error) {
 		return MethodReflink, opaque, nil
 	}
 	return MethodCopy, opaque, nil
+}
+
+// folderNames are the names the folder dir holds, sorted.
+func folderNames(dir *os.Root) ([]string, error) {
+	d, err := dir.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer d.Close()
+	list, err := d.Readdirnames(-1)
+	sort.Strings(list)
+	return list, err
+}
+
+// openSub opens the folder name of dir as a root of its own, when it is
+// still the folder info (its Lstat) describes; one gone, or no longer that
+// folder, is fs.ErrNotExist.
+func openSub(dir *os.Root, name string, info fs.FileInfo) (*os.Root, error) {
+	sub, err := dir.OpenRoot(name)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			return nil, fs.ErrNotExist
+		}
+		return nil, err
+	}
+	fi, err := sub.Stat(".")
+	if err != nil {
+		sub.Close()
+		return nil, err
+	}
+	if !fi.IsDir() || !os.SameFile(fi, info) {
+		sub.Close()
+		return nil, fs.ErrNotExist
+	}
+	return sub, nil
 }
 
 // topmost is folders, sorted, without any that is one of the others or
@@ -629,17 +752,20 @@ func topmost(folders []string) []string {
 	return out
 }
 
-// removeMade removes what copyTree made at rel under dst, made writable
-// first, as its folder modes are set only after.
-func removeMade(dst, rel string) error {
-	p := filepath.Join(dst, filepath.FromSlash(rel))
-	_ = filepath.WalkDir(p, func(q string, d fs.DirEntry, err error) error {
-		if err == nil && d.IsDir() {
-			_ = os.Chmod(q, 0o700)
-		}
-		return nil
-	})
-	return os.RemoveAll(p)
+// beforeModes is called by copyTree between its two passes: a test swaps
+// a folder there.
+var beforeModes = func() {}
+
+// removeMade removes what copyTree made at rel under dt, made writable
+// first, looked up in dt only.
+func removeMade(dt *os.Root, rel string) error {
+	r := filepath.FromSlash(rel)
+	_ = dt.Chmod(r, 0o700)
+	if sub, err := dt.OpenRoot(r); err == nil {
+		openUp(sub, "")
+		sub.Close()
+	}
+	return dt.RemoveAll(r)
 }
 
 var errUnreadable = errors.New("isolation: unreadable")
@@ -659,16 +785,44 @@ func copyFile(ctx context.Context, src, dst string, perm fs.FileMode, tryReflink
 		return false, errUnreadable
 	}
 	defer in.Close()
+	return copyFrom(ctx, in, dst, perm, tryReflink)
+}
+
+// copyFrom is copyFile of the open file in.
+func copyFrom(ctx context.Context, in *os.File, dst string, perm fs.FileMode, tryReflink bool) (bool, error) {
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 	if err != nil {
 		return false, err
 	}
-	if tryReflink && reflink(out, in) {
-		if err := out.Close(); err != nil {
-			return false, err
-		}
-		return true, os.Chmod(dst, perm)
+	return copyInto(ctx, in, out, perm, tryReflink)
+}
+
+// copyAt copies the file src, the runner's own, to the new entry name of d.
+func copyAt(src string, d *os.Root, name string, perm fs.FileMode, tryReflink bool) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return errUnreadable
 	}
+	defer in.Close()
+	out, err := d.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return err
+	}
+	_, err = copyInto(context.Background(), in, out, perm, tryReflink)
+	return err
+}
+
+// copyInto copies the open file in to the new file out, which it closes,
+// and gives out the mode perm by its descriptor.
+func copyInto(ctx context.Context, in, out *os.File, perm fs.FileMode, tryReflink bool) (bool, error) {
+	if tryReflink && reflink(out, in) {
+		err := out.Chmod(perm)
+		if cerr := out.Close(); err == nil {
+			err = cerr
+		}
+		return err == nil, err
+	}
+	var err error
 	for err == nil {
 		if err = ctx.Err(); err != nil {
 			break
@@ -680,11 +834,11 @@ func copyFile(ctx context.Context, src, dst string, perm fs.FileMode, tryReflink
 			break
 		}
 	}
+	if err == nil {
+		err = out.Chmod(perm) // the umask narrowed it
+	}
 	if cerr := out.Close(); err == nil {
 		err = cerr
-	}
-	if err == nil {
-		err = os.Chmod(dst, perm) // the umask narrowed it
 	}
 	return false, err
 }
@@ -695,5 +849,5 @@ func Clone(src, dst string) error { return cloneFile(src, dst, 0o600) }
 
 // strictCopy marks a context whose copyTree fails on anything it would leave
 // out (a folder it cannot list, a file or a link it cannot read), where what
-// is copied stands in for an original that goes next (keepAside).
+// is copied stands in for an original that goes next (a discard, discard.go).
 type strictCopy struct{}

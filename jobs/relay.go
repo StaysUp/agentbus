@@ -163,6 +163,7 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request) {
 	session := assignedSession(j)
 	rl := gateway.Relayed{Session: session, Turn: j.Turn, Path: "/" + rest,
 		Edited:  gateway.EditedOf(r.Header.Get(gateway.EditedHeader)),
+		OffLine: gateway.OffLineOf(r.Header.Get(gateway.LineHeader)),
 		Keyless: up.Keyless}
 	g := gatewayFor(up.Gateways, r.Method, rl.Path)
 	// Read once the call holds its turn open: the record and a renewal can
@@ -203,6 +204,9 @@ const (
 // this process (Local).
 func (s *Server) turnCredential(j queue.Job, up Upstream) (func(http.Header), gateway.Signin, *gateway.Refusal) {
 	if up.Keyless {
+		if _, _, why := s.upstreamAccess(j, up); why != "" {
+			return nil, gateway.Signin{}, refusal(http.StatusForbidden, why)
+		}
 		// A vendor that takes no credential (a local model endpoint):
 		// the call is bound to its turn and recorded as any other, but
 		// no key is read and none is written; the header only takes the
@@ -287,20 +291,29 @@ func (s *Server) TurnGate() gateway.Credential {
 	}
 }
 
-// credential is what control adds to the calls of j's turn on up, or the
-// status and words of the refusal.
-func (s *Server) credential(j queue.Job, up Upstream) (credentials.Cred, int, string) {
-	none := credentials.Cred{}
+// upstreamAccess checks that j's agent resolves and matches up.Access.
+func (s *Server) upstreamAccess(j queue.Job, up Upstream) (queue.Spec, string, string) {
 	sp, why := s.agentOf(j)
 	if why != "" {
-		return none, http.StatusForbidden, why
+		return queue.Spec{}, "", why
 	}
 	access := sp.Access
 	if access == "" {
 		access = credentials.AccessSubscription
 	}
 	if access != up.Access {
-		return none, http.StatusForbidden, "this turn's agent reaches its model by " + access + ", so control adds no credential to a call on this path"
+		return queue.Spec{}, "", "this turn's agent reaches its model by " + access + ", so control adds no credential to a call on this path"
+	}
+	return sp, access, ""
+}
+
+// credential is what control adds to the calls of j's turn on up, or the
+// status and words of the refusal.
+func (s *Server) credential(j queue.Job, up Upstream) (credentials.Cred, int, string) {
+	none := credentials.Cred{}
+	sp, access, why := s.upstreamAccess(j, up)
+	if why != "" {
+		return none, http.StatusForbidden, why
 	}
 	// A subscription, or a vendor's API key, goes to its own vendor only.
 	if access == credentials.AccessSubscription || access == credentials.AccessAPI {

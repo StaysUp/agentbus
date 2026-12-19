@@ -183,15 +183,10 @@ func OpenRouter(ctx context.Context, c *http.Client, base, key string) ([]Model,
 }
 
 // Local lists the models of a local model endpoint's OpenAI-compatible API,
-// base such as http://127.0.0.1:11434/v1 (Ollama, LM Studio, llama.cpp's
-// server, vLLM; the OpenAI shape read 2026-12-17): GET <base>/models with no
-// key, one page. A base that does not already end in /v1 gets it, so either
-// http://127.0.0.1:11434/v1 or http://127.0.0.1:11434 works.
+// given the normalized relay base (with any trailing /v1 already removed):
+// GET <base>/v1/models with no key, one page.
 func Local(ctx context.Context, c *http.Client, base string) ([]Model, error) {
-	base = strings.TrimSuffix(base, "/")
-	if !strings.HasSuffix(base, "/v1") {
-		base += "/v1"
-	}
+	base = strings.TrimSuffix(base, "/") + "/v1"
 	var page struct {
 		Data []struct {
 			ID string `json:"id"`

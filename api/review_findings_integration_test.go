@@ -224,7 +224,7 @@ func TestNewSessionInDirectWorkspaceRuns(t *testing.T) {
 func reviewEnv(t *testing.T) (*env, string) {
 	t.Helper()
 	dir := t.TempDir()
-	script := `for a; do p="$a"; done; echo '{"type":"result","session_id":"sid-'$$'"}'; ` +
+	script := `p=$(cat); echo '{"type":"result","session_id":"sid-'$$'"}'; ` +
 		`pwd > "$D/pwd-$p.tmp"; mv "$D/pwd-$p.tmp" "$D/pwd-$p"; ` + copyTools("tools-$p") + `env > "$D/env-$p.tmp"; mv "$D/env-$p.tmp" "$D/env-$p"; ` +
 		`case "$p" in hold*) printf held > marker.txt; ` + holdUntil(`$D/release-$p`) + `;; ` +
 		`*) printf '%s\n' "$p" > "$p.txt";; esac`
@@ -253,7 +253,7 @@ func TestFailedAskedTurnKeepsTheAskersCopy(t *testing.T) {
 		first := false
 		once.Do(func() { first = true })
 		if first {
-			return run.Launch{Path: "/bin/sh", Args: []string{"-c", `for a; do p="$a"; done; echo '{"type":"result","session_id":"sid-'$$'"}'; ` + held, "sh"},
+			return run.Launch{Path: "/bin/sh", Args: []string{"-c", `p=$(cat); echo '{"type":"result","session_id":"sid-'$$'"}'; ` + held, "sh"},
 				Env: []string{"PATH=/usr/bin:/bin", "D=" + dir, "ANTHROPIC_BASE_URL=" + baseURL}}, nil
 		}
 		return run.Launch{Path: filepath.Join(t.TempDir(), "missing-binary")}, nil

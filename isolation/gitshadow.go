@@ -67,7 +67,31 @@ func zeroOID(sha string) bool { return strings.Trim(sha, "0") == "" }
 // config, attributes or ignore files (a global excludes file is read even with
 // no global config, so a file a developer ignores globally -- notes.md, .env --
 // would otherwise silently drop from every changeset).
-func (s *Space) gitBaseArgs() []string { return s.gitBaseArgsWT(s.Dir) }
+func (s *Space) gitBaseArgs() []string { return s.gitBaseArgsWT(s.noWork()) }
+
+// noWork is an empty folder of the runner's own, in the copy's record: the
+// work tree of every private git run but the few that write the copy
+// (gitOnCopy). git opens no file of a copy by a path it is told, so no
+// folder a turn swaps for a link leads it out of the copy.
+func (s *Space) noWork() string {
+	d := filepath.Join(s.state(), "no-work")
+	_ = os.MkdirAll(d, 0o700)
+	return d
+}
+
+// gitOnCopy runs git on the copy's own work tree, accepting only a clean
+// exit. Only a reset of the copy to a checkpoint (resetTo) and a fork's
+// refresh of its new index run so.
+func (s *Space) gitOnCopy(ctx context.Context, args ...string) ([]byte, error) {
+	out, _, _, err := s.runGitFull(ctx, s.Dir, "", args...)
+	if err != nil {
+		if ctx.Err() != nil {
+			return out, ctx.Err()
+		}
+		return out, errGit
+	}
+	return out, nil
+}
 
 // gitBaseArgsWT is gitBaseArgs with the work tree named, so a call can read a
 // tree other than the copy -- the person's folder, to build the "theirs" side
@@ -94,32 +118,8 @@ func (s *Space) gitBaseArgsWT(workTree string) []string {
 	}
 }
 
-// staging is the git arguments of a call that stages a tree (update-index
-// --add, add -A): with git 2.37 or later, stageInPack before them. The
-// blobs such a call makes then go into one pack, not a file each. A Base
-// stages every file of the folder, so with loose objects a copy of 100,000
-// files wrote 100,000 object files beside the clone, and its close removed
-// them all again: a file event for each, which macOS's fseventsd holds (it
-// grew to 11.8 GB on 2026-12-01). A blob larger than core.bigFileThreshold
-// is streamed into the call's one pack (git's bulk checkin); 1 byte puts
-// every blob there but a link's and an empty or one-byte file's. The object ids, the index
-// and the trees are the same either way. It is set on the staging call only,
-// never on the repo: git also treats a blob over the threshold as binary in
-// a diff or a merge. Before 2.37, update-index closed the pack after each
-// blob, a pack and its index per file, twice the files of loose objects
-// (git's source, v2.36.0 builtin/update-index.c; review 2026-12-02), so an
-// older git keeps them loose, as before.
-func (s *Space) staging(ctx context.Context, args ...string) []string {
-	if !s.privateGitAtLeast(ctx, 2, 37) {
-		return args
-	}
-	return append(append([]string(nil), stageInPack...), args...)
-}
-
-var stageInPack = []string{"-c", "core.bigFileThreshold=1"}
-
 func (s *Space) runGit(ctx context.Context, args ...string) (stdout, stderr []byte, code int, err error) {
-	return s.runGitFull(ctx, s.Dir, "", args...)
+	return s.runGitFull(ctx, s.noWork(), "", args...)
 }
 
 // runGitFull is runGit with the work tree and index file named: it runs from
@@ -159,7 +159,7 @@ func (s *Space) runGitFull(ctx context.Context, workTree, indexFile string, args
 // transaction.
 func (s *Space) shadowGitStdin(ctx context.Context, in string, args ...string) error {
 	cmd := privateGit(ctx, append(s.gitBaseArgs(), args...)...)
-	cmd.Dir = s.Dir
+	cmd.Dir = s.noWork()
 	cmd.Env = sealedGitEnv()
 	cmd.Stdin = strings.NewReader(in)
 	if err := cmd.Run(); err != nil {
@@ -267,30 +267,18 @@ func (s *Space) initShadow(ctx context.Context) error {
 	return err
 }
 
-// shadowAdd stages the whole work tree. git add aborts the lot on an unborn
-// nested repo (a turn ran `git init sub` and did not commit), so --ignore-
-// errors lets it add the rest; exit 1 is that partial add and is expected,
-// any other non-zero is a real failure. A committed nested repo is added as a
-// gitlink; in a copy made since 0.6.6 its files then take its place
-// (nested.go), and in one made before its own files are left to it. A reset
-// leaves such a repo in place and a clean removes one a dropped turn added
-// (clean -ffd, below).
+// shadowAdd stages the whole work tree by the one rule for every file, a
+// nested repo's included (nested.go), by git's answer asked now (gitwork.go).
+// Every copy loaded is one made since 0.6.11 (ErrOldGit), so every copy
+// stages so: no copy stages by git add, which opens the copy's files by
+// path itself.
 func (s *Space) shadowAdd(ctx context.Context) error {
-	if s.Nested {
-		// One rule for every file, a nested repo's included (nested.go), by
-		// git's answer asked now (gitwork.go).
-		w, err := s.copyWork(ctx)
-		if err != nil {
-			return err
-		}
-		defer w.close()
-		return s.stageTree(ctx, s.Dir, "", w, s.headFiles(ctx), s.leaveIn(""))
+	w, err := s.copyWork(ctx)
+	if err != nil {
+		return err
 	}
-	_, _, code, err := s.runGit(ctx, s.staging(ctx, "add", "-A", "--ignore-errors")...)
-	if err != nil && code != 1 {
-		return gitErr(ctx)
-	}
-	return nil
+	defer w.close()
+	return s.stageTree(ctx, s.Dir, "", w, s.headFiles(ctx), s.leaveIn(""))
 }
 
 // commitShadow records the copy's current files as the checkpoint name's
@@ -580,12 +568,17 @@ func (s *Space) currentModes(ctx context.Context) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	rt, err := os.OpenRoot(s.Dir)
+	if err != nil {
+		return nil, errNotRead
+	}
+	defer rt.Close()
 	modes := map[string]string{}
 	for _, p := range strings.Split(string(out), "\x00") {
 		if p == "" {
 			continue
 		}
-		fi, err := os.Lstat(filepath.Join(s.Dir, filepath.FromSlash(p)))
+		fi, err := rt.Lstat(p)
 		if err != nil || !fi.Mode().IsRegular() {
 			continue
 		}
@@ -683,6 +676,13 @@ func (s *Space) reconcileModes(ctx context.Context, name string) error {
 		return err
 	}
 	over := s.loadModes(name)
+	// The copy is looked up through a root: a folder a turn swaps for a link
+	// leads nowhere outside it.
+	rt, err := os.OpenRoot(s.Dir)
+	if err != nil {
+		return err
+	}
+	defer rt.Close()
 	for _, entry := range strings.Split(string(out), "\x00") {
 		if entry == "" {
 			continue
@@ -695,9 +695,12 @@ func (s *Space) reconcileModes(ctx context.Context, name string) error {
 		if m, ok := over[path]; ok {
 			want = m
 		}
-		p := filepath.Join(s.Dir, filepath.FromSlash(path))
-		if fi, err := os.Lstat(p); err == nil && fi.Mode().IsRegular() && fi.Mode().Perm() != want {
-			_ = os.Chmod(p, want)
+		p := filepath.FromSlash(path)
+		beforeChange(path)
+		// Root.Chmod follows a link only inside the copy: a file swapped for
+		// one since the Lstat changes another of the copy's, at most.
+		if fi, err := rt.Lstat(p); err == nil && fi.Mode().IsRegular() && fi.Mode().Perm() != want {
+			_ = rt.Chmod(p, want)
 		}
 	}
 	return nil
@@ -1020,7 +1023,7 @@ func (s *Space) resetTo(ctx context.Context, name string) (err error) {
 			err = errors.Join(ErrPartialRestore, err)
 		}
 	}()
-	if _, err := s.shadowGit(ctx, "reset", "-q", "--hard", shadowRef(name), "--"); err != nil {
+	if _, err := s.gitOnCopy(ctx, "reset", "-q", "--hard", shadowRef(name), "--"); err != nil {
 		return err
 	}
 	// -ffd: a second -f removes a nested repo a dropped turn added, which a
@@ -1094,16 +1097,42 @@ func (s *Space) pruneUnreachableRefs(ctx context.Context) error {
 // walks the whole copy: which folders git reset and clean touch depends on the
 // folder's own .gitignore (which can un-ignore a build folder), so it cannot be
 // guessed from a folder's name without asking git and disagreeing with it.
+//
+// The copy is read and changed through an os.Root, a folder at a time, so a
+// folder a turn swaps for a link is never followed out of it.
 func makeTreeWritable(root string) error {
-	return filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	// The top first: its own folder is the runner's to name, and a turn
+	// that took its search away must not stop the rest.
+	if fi, err := os.Lstat(root); err == nil && fi.IsDir() && fi.Mode().Perm()&0o700 != 0o700 {
+		_ = os.Chmod(root, fi.Mode().Perm()|0o700)
+	}
+	rt, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer rt.Close()
+	var walk func(dir *os.Root)
+	walk = func(dir *os.Root) {
+		names, err := folderNames(dir)
 		if err != nil {
-			return nil
+			return
 		}
-		if d.IsDir() {
-			if info, e := d.Info(); e == nil && info.Mode().Perm()&0o700 != 0o700 {
-				_ = os.Chmod(p, info.Mode().Perm()|0o700)
+		for _, n := range names {
+			fi, err := dir.Lstat(n)
+			if err != nil || !fi.IsDir() {
+				continue
 			}
+			if fi.Mode().Perm()&0o700 != 0o700 {
+				_ = dir.Chmod(n, fi.Mode().Perm()|0o700)
+			}
+			sub, err := openSub(dir, n, fi)
+			if err != nil {
+				continue
+			}
+			walk(sub)
+			sub.Close()
 		}
-		return nil
-	})
+	}
+	walk(rt)
+	return nil
 }

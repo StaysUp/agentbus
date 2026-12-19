@@ -41,7 +41,7 @@ func TestNextTurnWithNoResumeIDAndNoText(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	eng, err := engine.New(engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787",
+	eng, err := engine.New(engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787", ToolsFiles: t.TempDir(),
 		Wire:     runWire(getenv, func() []string { return environ }, func(string) (string, error) { return self, nil }, nil),
 		Settings: settings.NewFiles(data), Logf: t.Logf})
 	if err != nil {

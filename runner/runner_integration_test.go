@@ -40,7 +40,8 @@ import (
 
 // The test binary doubles as the fake agent. With RUNNER_FAKE_AGENT set it
 // appends its folder and arguments to $RUNNER_FAKE_LOG, then follows its
-// prompt (the last argument), one instruction a line:
+// prompt, one instruction a line. The prompt is on stdin, where claude reads
+// it (harness.StdinPrompter), not on the command line:
 //
 //	write <path> <text>   writes text to path, in its folder
 //	hold                  waits until the file $RUNNER_FAKE_LOG.go exists
@@ -57,6 +58,14 @@ func TestMain(m *testing.M) {
 	if os.Getenv("RUNNER_FAKE_AGENT") == "1" {
 		fakeAgent()
 	}
+	// A harness program for the probe's test, and what it leaves running
+	// (probe_integration_test.go).
+	if f := os.Getenv(fakeProbeEnv); f != "" {
+		fakeProbe(f)
+	}
+	if how := os.Getenv(fakeProbeLeftEnv); how != "" {
+		fakeProbeLeft(how)
+	}
 	os.Exit(m.Run())
 }
 
@@ -68,7 +77,8 @@ func fakeAgent() {
 		f.Write(append(b, '\n'))
 		f.Close()
 	}
-	prompt := os.Args[len(os.Args)-1]
+	in, _ := io.ReadAll(os.Stdin)
+	prompt := string(in)
 	if _, err := os.Stat(log + ".hold"); err == nil {
 		prompt = "hold\n" + prompt
 	}
@@ -173,7 +183,7 @@ func newWorld(t *testing.T, capacity int, record ...bool) *world {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eng, err := run.New(run.Config{Store: st, BaseURL: "http://127.0.0.1:1", RunGrace: time.Second,
+	eng, err := run.New(run.Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), RunGrace: time.Second,
 		Wire: func(agent, baseURL string, _ run.Access) (run.Launch, error) {
 			return run.Launch{Path: self, Env: append(os.Environ(), "RUNNER_FAKE_AGENT=1", "RUNNER_FAKE_LOG="+log)}, nil
 		},
@@ -257,7 +267,9 @@ func newWorld(t *testing.T, capacity int, record ...bool) *world {
 	if capacity == 0 {
 		capacity = 8
 	}
-	if _, err := q.SetTurnsAtOnce(queue.DefaultTeam, r.ID(), &capacity); err != nil {
+	// Control names the machine by its own id, never the runner's sign-in
+	// (queue/machines.go), as PUT /api/v0/runners/{id}/turns-at-once does.
+	if _, err := q.SetTurnsAtOnce(queue.DefaultTeam, fr.Machine(), &capacity); err != nil {
 		t.Fatal(err)
 	}
 	w.q, w.st, w.eng, w.plane, w.cancel, w.done, w.folder, w.log, w.r, w.settings = q, st, eng, plane, cancel, make(chan struct{}), t.TempDir(), log, r, set
@@ -792,7 +804,7 @@ func TestEnrollRefusesOlderControl(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eng, err := run.New(run.Config{Store: st, BaseURL: "http://127.0.0.1:1", RunGrace: time.Second,
+	eng, err := run.New(run.Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), RunGrace: time.Second,
 		Wire: func(string, string, run.Access) (run.Launch, error) { return run.Launch{}, nil }})
 	if err != nil {
 		t.Fatal(err)
@@ -839,7 +851,7 @@ func TestSavedIdentityRefusesOlderControl(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eng, err := run.New(run.Config{Store: st, BaseURL: "http://127.0.0.1:1", RunGrace: time.Second,
+	eng, err := run.New(run.Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), RunGrace: time.Second,
 		Wire: func(string, string, run.Access) (run.Launch, error) { return run.Launch{}, nil }})
 	if err != nil {
 		t.Fatal(err)
@@ -1237,7 +1249,7 @@ func TestSavedIdentityReplacesTheOldReport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eng, err := run.New(run.Config{Store: st, BaseURL: "http://127.0.0.1:1", RunGrace: time.Second,
+	eng, err := run.New(run.Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), RunGrace: time.Second,
 		Wire: func(string, string, run.Access) (run.Launch, error) { return run.Launch{}, nil }})
 	if err != nil {
 		t.Fatal(err)

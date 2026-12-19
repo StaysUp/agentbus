@@ -162,9 +162,11 @@ the archives, and covered by its `checksums.txt`:
 
 None of the three carries a change of ours. The scripts that build the bundles are also an asset,
 `agentbus_<version>_tools-build.tar.gz`: `tools/pack-tools.sh`, `tools/linux-tools.sh` (the
-compile of socat and bubblewrap in the pinned Alpine image) and `wall/tools.lock`. Every source
-file is pinned by its sha256 in `wall/tools.lock`, and `tools/pack-tools.sh` refuses one that does
-not match. The same files are at the upstream addresses in the lock.
+compile of socat and bubblewrap in the pinned Alpine image), `wall/tools.lock` and
+`wall/licenses/`. Every source file is pinned by its sha256 in `wall/tools.lock`, and
+`tools/pack-tools.sh` refuses one that does not match. The same files are at the upstream
+addresses in the lock. musl's licence text is kept in this repository, in
+`wall/licenses/musl-COPYRIGHT-1.2.5`, and checked against its sha256 in the lock too.
 
 Written offer: for three years after you received a release, we will send you the complete
 corresponding source of its GPL and LGPL tools, on request. Open an issue at

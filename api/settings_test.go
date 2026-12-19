@@ -326,7 +326,7 @@ func TestSettingsTurnsTokenRefused(t *testing.T) {
 func TestSettingsPolicyPatch(t *testing.T) {
 	t.Parallel()
 	e, _ := settingsEnv(t)
-	if resp, out := send(t, e, "PATCH", "/api/v0/settings/permissions", "", `{"unlisted":"refuse"}`); resp.StatusCode != 428 {
+	if resp, out := send(t, e, "PATCH", "/api/v0/settings/permissions", "", `{"ask":["deploy"]}`); resp.StatusCode != 428 {
 		t.Fatalf("PATCH without If-Match: %d %s", resp.StatusCode, out)
 	}
 	resp, _ := send(t, e, "PUT", "/api/v0/settings/permissions", "*", `{"forbid":["git push"]}`)
@@ -339,7 +339,7 @@ func TestSettingsPolicyPatch(t *testing.T) {
 		!strings.Contains(out, `"home_files":["~/.aws/config"]`) || !strings.Contains(out, `"history_budget":0.4`) {
 		t.Fatalf("PATCH: %d %s", resp.StatusCode, out)
 	}
-	if resp, _ := send(t, e, "PATCH", "/api/v0/settings/permissions", v1, `{"unlisted":"ask"}`); resp.StatusCode != 412 {
+	if resp, _ := send(t, e, "PATCH", "/api/v0/settings/permissions", v1, `{"ask":["deploy"]}`); resp.StatusCode != 412 {
 		t.Fatalf("PATCH with a stale version: %d", resp.StatusCode)
 	}
 }

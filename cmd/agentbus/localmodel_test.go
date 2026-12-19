@@ -19,10 +19,13 @@ func TestLocalEndpointNormalizes(t *testing.T) {
 		// A base under a proxy prefix loses its own /v1 too: the calls'
 		// paths carry it and the join concatenates, so a base that kept
 		// it would send every call to /proxy/v1/v1/...
-		"http://host/proxy/v1":   "http://host/proxy",
-		"http://host/proxy/v1/":  "http://host/proxy",
-		"http://host/proxy":      "http://host/proxy",
-		"http://host/proxy/v1/x": "http://host/proxy/v1/x",
+		"http://host/proxy/v1":           "http://host/proxy",
+		"http://host/proxy/v1/":          "http://host/proxy",
+		"http://host/proxy":              "http://host/proxy",
+		"http://host/proxy/v1/x":         "http://host/proxy/v1/x",
+		"http://host/proxy/v1/v1":        "http://host/proxy/v1",
+		"http://host/proxy%2Ftenant/v1":  "http://host/proxy%2Ftenant",
+		"http://host/proxy%2Ftenant/v1/": "http://host/proxy%2Ftenant",
 	} {
 		u, err := url.Parse(raw)
 		if err != nil {

@@ -55,7 +55,7 @@ func TestUpWithAnthropicBaseURLRunsClaude(t *testing.T) {
 	t.Cleanup(func() {
 		if t.Failed() {
 			for _, f := range []string{"service.log", "runner.log", "runner.out"} {
-				b, _ := os.ReadFile(filepath.Join(home, "logs", f))
+				b, _ := os.ReadFile(logOf(home, f))
 				t.Logf("%s:\n%s", f, b)
 			}
 		}

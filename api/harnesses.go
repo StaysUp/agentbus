@@ -74,7 +74,7 @@ type AccessOption struct {
 
 // RunnerHarness is one runner's report of one harness.
 type RunnerHarness struct {
-	Runner   string `json:"runner" doc:"The runner's id."`
+	Runner   string `json:"runner" doc:"The machine's id (con_ and 16 hex digits), as GET /api/v0/runners names it."`
 	Name     string `json:"name" doc:"The runner's name."`
 	Found    bool   `json:"found" doc:"The binary is on that runner's PATH."`
 	Version  string `json:"version,omitempty" doc:"From <bin> --version there."`

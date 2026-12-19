@@ -6,12 +6,10 @@ import (
 	"errors"
 	"net/http"
 	"os"
-	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
-	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/settings"
 )
 
@@ -20,7 +18,7 @@ import (
 // agent (claude, codex, agy) until the person changes or removes one.
 func keepDefaults(t *testing.T, home string) {
 	t.Helper()
-	db, _, err := settings.Upgrade{Dir: home, Lock: filepath.Join(home, "events.db") + ".lock", Agents: agents.ImportRows}.Run()
+	db, err := settings.Open(home, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

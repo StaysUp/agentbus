@@ -18,7 +18,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -65,12 +64,6 @@ type Config struct {
 	// Workdir holds the isolated copies this runner makes, one per session,
 	// each named after its session (package isolation).
 	Workdir string
-	// OldWorkdirs are where earlier builds made their copies: before 0.4 in
-	// <data>/worktrees, each named after a job, and before 0.6.9 in
-	// <data>/sessions. A copy there is still found, used and removed where
-	// it is, and never moved (a move would touch a running session); new
-	// ones go to Workdir.
-	OldWorkdirs []string
 	// Settings are the policy a turn runs under. Nil: the defaults.
 	Settings settings.Store
 	// StateFile keeps the runner's id and token across restarts, so a
@@ -570,22 +563,19 @@ func (r *Runner) unmount(when string) {
 	}
 }
 
-// workdirs are the folders this runner's copies may be in: Workdir, then
-// OldWorkdirs.
+// workdirs are the folders this runner's copies may be in: Workdir, in the
+// runner's own folder. Copies earlier builds made elsewhere are not read.
 func (r *Runner) workdirs() []string {
-	var out []string
-	for _, wd := range append([]string{r.cfg.Workdir}, r.cfg.OldWorkdirs...) {
-		if wd != "" {
-			out = append(out, wd)
-		}
+	if r.cfg.Workdir == "" {
+		return nil
 	}
-	return out
+	return []string{r.cfg.Workdir}
 }
 
 // loadIn loads the space load finds in the first of the runner's workdirs
 // that holds it. When none does, it is ErrNoSpace only if no workdir holds
 // it at all: a record found in any of them that cannot be read, or a copy
-// that cannot be cleaned (isolation.ErrOldGit), is that error, never "no
+// made before 0.6.11 (isolation.ErrOldGit), is that error, never "no
 // copy". A path outside one workdir says nothing of the others, so it never
 // hides such an error.
 func (r *Runner) loadIn(load func(workdir string) (*isolation.Space, error)) (*isolation.Space, error) {
@@ -739,13 +729,7 @@ func (r *Runner) remove(w queue.Workspace) error {
 		r.logUnread(w.Space, "the close")
 		return err
 	case w.Kind == queue.WorkspaceWorktree:
-		wd := r.cfg.Workdir
-		for _, old := range r.cfg.OldWorkdirs {
-			if old != "" && strings.HasPrefix(w.Folder, old+string(filepath.Separator)) {
-				wd = old
-			}
-		}
-		return isolation.RemoveWorktree(wd, w.Repo, w.Folder)
+		return isolation.RemoveWorktree(r.cfg.Workdir, w.Repo, w.Folder)
 	case w.Space != "":
 		// A copy with no record: an Open stopped part way, or a close that
 		// stopped after the record went. What is in its place goes now, so the
@@ -2432,10 +2416,10 @@ func (r *Runner) isolate(ctx context.Context, at *attempt, b isolation.Backend, 
 	return nil
 }
 
-// copyOldGit: the copy was made before 0.6.11, and loading it could not
-// clean it of a .git below its top that may lead to the person's repo
-// (isolation.ErrOldGit).
-const copyOldGit = "this workspace's copy was made by an older AgentBus and could not be brought up to date; close the session and start a new one"
+// copyOldGit: the copy was made before 0.6.11, and may hold a .git below its
+// top that leads to the person's repo (isolation.ErrOldGit). It is refused,
+// never repaired.
+const copyOldGit = "this workspace's copy was made by an AgentBus older than 0.6.11; close the session and start a new one"
 
 // checkpointStart names the checkpoint the turn's diff starts from: the
 // end of the session's latest turn whose changes control holds

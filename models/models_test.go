@@ -89,15 +89,22 @@ func TestErrorsAreFixedWords(t *testing.T) {
 // key, whatever the base's own /v1 (Ollama's URL carries it, llama.cpp's
 // often does not).
 func TestLocalListsItsOwnModels(t *testing.T) {
-	f := newFake(t, map[string]string{"/v1/models": `{"object":"list","data":[{"id":"llama3.1"},{"id":"qwen3:30b"}]}`})
-	for _, base := range []string{f.URL + "/v1", f.URL + "/v1/", f.URL} {
+	f := newFake(t, map[string]string{
+		"/v1/models":          `{"object":"list","data":[{"id":"llama3.1"},{"id":"qwen3:30b"}]}`,
+		"/proxy/v1/v1/models": `{"object":"list","data":[{"id":"llama3.1"}]}`,
+	})
+	for _, tc := range []struct{ base, wantPath, wantIDs string }{
+		{f.URL, "/v1/models? auth=", "llama3.1,qwen3:30b"},
+		{f.URL + "/", "/v1/models? auth=", "llama3.1,qwen3:30b"},
+		{f.URL + "/proxy/v1", "/proxy/v1/v1/models? auth=", "llama3.1"},
+	} {
 		f.seen = nil
-		ms, err := Local(context.Background(), f.Client(), base)
-		if err != nil || ids(ms) != "llama3.1,qwen3:30b" {
-			t.Fatalf("%s: %s %v", base, ids(ms), err)
+		ms, err := Local(context.Background(), f.Client(), tc.base)
+		if err != nil || ids(ms) != tc.wantIDs {
+			t.Fatalf("%s: %s %v", tc.base, ids(ms), err)
 		}
-		if len(f.seen) != 1 || f.seen[0] != "/v1/models? auth=" {
-			t.Fatalf("%s: %v", base, f.seen)
+		if len(f.seen) != 1 || f.seen[0] != tc.wantPath {
+			t.Fatalf("%s: %v", tc.base, f.seen)
 		}
 	}
 	// An endpoint that is down, or answers something else, gives fixed words.

@@ -13,7 +13,7 @@ import (
 // machine's job, is left as it is (0.5.1).
 func TestRemovedRunnerEndsItsSessionsWork(t *testing.T) {
 	q, c := open(t)
-	r, err := q.RegisterRunner(DefaultTeam, "studio mac", nil, HashToken(NewID("tok_")), &Capabilities{Wall: testWall(), Connector: conA})
+	r, err := q.RegisterRunner(DefaultTeam, "studio mac", nil, HashToken(NewID("tok_")), &Capabilities{Wall: testWall(), Machine: conA})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func TestRemovedRunnerEndsItsSessionsWork(t *testing.T) {
 	if _, _, ok, _, err := q.Take(other.ID, lease, LaneInteractive); err != nil || ok {
 		t.Fatalf("the other runner took a job: %v %v", ok, err)
 	}
-	if err := q.RemoveRunner(DefaultTeam, r.ID); err != nil {
+	if err := q.RemoveRunner(DefaultTeam, r.MachineID()); err != nil {
 		t.Fatal(err)
 	}
 	why := RunnerRemovedWhy("studio mac")
@@ -80,7 +80,7 @@ func TestRemovedRunnerEndsWorkQueuedLater(t *testing.T) {
 	}
 	setup := func(t *testing.T) (*Queue, *clock, Runner, Job, Attempt) {
 		q, c := open(t)
-		r, err := q.RegisterRunner(DefaultTeam, "studio mac", nil, HashToken(NewID("tok_")), &Capabilities{Wall: testWall(), Connector: conA})
+		r, err := q.RegisterRunner(DefaultTeam, "studio mac", nil, HashToken(NewID("tok_")), &Capabilities{Wall: testWall(), Machine: conA})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -108,7 +108,7 @@ func TestRemovedRunnerEndsWorkQueuedLater(t *testing.T) {
 			t.Fatalf("take next: %v %v", ok, err)
 		}
 		c.add(2 * RunnerFresh)
-		if err := q.RemoveRunner(DefaultTeam, r.ID); err != nil {
+		if err := q.RemoveRunner(DefaultTeam, r.MachineID()); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := q.Sweep(); err != nil {
@@ -123,7 +123,7 @@ func TestRemovedRunnerEndsWorkQueuedLater(t *testing.T) {
 		}
 		next := makeJob(t, q, Spec{Session: ids.SessionID(j.Session)})
 		c.add(2 * RunnerFresh)
-		if err := q.RemoveRunner(DefaultTeam, r.ID); err != nil {
+		if err := q.RemoveRunner(DefaultTeam, r.MachineID()); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := q.End(r.ID, a.ID, 1, fin(j)); err != nil {
@@ -141,7 +141,7 @@ func TestRemovedRunnerEndsWorkQueuedLater(t *testing.T) {
 // record is where the caller reads why it never ran.
 func TestRemovedRunnerMarksQueuedDiscardDue(t *testing.T) {
 	q, c := open(t)
-	r, err := q.RegisterRunner(DefaultTeam, "studio mac", nil, HashToken(NewID("tok_")), &Capabilities{Wall: testWall(), Connector: conA})
+	r, err := q.RegisterRunner(DefaultTeam, "studio mac", nil, HashToken(NewID("tok_")), &Capabilities{Wall: testWall(), Machine: conA})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func TestRemovedRunnerMarksQueuedDiscardDue(t *testing.T) {
 		t.Fatalf("discard: %v", err)
 	}
 	c.add(2 * RunnerFresh)
-	if err := q.RemoveRunner(DefaultTeam, r.ID); err != nil {
+	if err := q.RemoveRunner(DefaultTeam, r.MachineID()); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := q.Get(DefaultTeam, d.ID)

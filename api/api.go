@@ -407,6 +407,12 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.signIn(w, r)
 		return
 	}
+	// A machine's request to join takes no token, so it takes no part in
+	// CORS either: no page on another origin may make one or read its reply.
+	if r.URL.Path == RunnerLoginPath {
+		a.runnerLogin(w, r)
+		return
+	}
 	// CORS mainly guards cookies, and this API has none: every request
 	// needs the bearer token in a header, which a page from another origin
 	// does not have. So by default every origin is allowed, with "*" and

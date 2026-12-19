@@ -139,10 +139,11 @@ func TestLegacyCopyStagesBlobsInAPack(t *testing.T) {
 	}
 }
 
-// Git before 2.37 stages without the pack setting: its update-index closed
-// the pack after each blob, a pack and an index per file. 2.37 and later
-// stage with it. A stand-in git answers the version and runs the real one.
-func TestStagingInAPackNeedsGit237(t *testing.T) {
+// Every git stages in a pack: the blobs go through fast-import, which every
+// version has, never through update-index reading the copy's files (before
+// 2.37 it closed the pack after each blob). A stand-in git answers the
+// version and runs the real one.
+func TestStagingInAPackOnEveryGit(t *testing.T) {
 	real, err := exec.LookPath("git")
 	if err != nil {
 		t.Skip("no git on PATH")
@@ -150,7 +151,7 @@ func TestStagingInAPackNeedsGit237(t *testing.T) {
 	for _, tc := range []struct {
 		version string
 		packs   bool
-	}{{"2.34.1", false}, {"2.36.6", false}, {"2.37.0", true}, {"3.0.0", true}} {
+	}{{"2.34.1", true}, {"2.36.6", true}, {"2.37.0", true}, {"3.0.0", true}} {
 		dir := t.TempDir()
 		notes := filepath.Join(dir, "runs")
 		program := filepath.Join(dir, "git-"+tc.version)
@@ -167,7 +168,7 @@ func TestStagingInAPackNeedsGit237(t *testing.T) {
 			manyEdits(t, folder, 30, "file")
 			open(t, Copy, folder)
 			ran, _ := os.ReadFile(notes)
-			if got := strings.Contains(string(ran), "core.bigFileThreshold=1 update-index --add"); got != tc.packs {
+			if got := strings.Contains(string(ran), "fastimport.unpackLimit=1 fast-import"); got != tc.packs {
 				t.Errorf("git %s: staged in a pack %v, want %v", tc.version, got, tc.packs)
 			}
 		})

@@ -15,9 +15,9 @@ import (
 func TestFolderJob(t *testing.T) {
 	q, clk := open(t)
 	plain := capsRunner(t, q, nil, nil)
-	connB := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conB})
-	connA := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
-	capsRunner(t, q, nil, &Capabilities{Role: RoleConnector, Connector: "con_cccccccccccccccc"})
+	connB := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conB})
+	connA := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
+	capsRunner(t, q, nil, &Capabilities{Role: RoleConnector, Machine: "con_cccccccccccccccc"})
 	if got, err := q.Machines(DefaultTeam); err != nil || len(got) != 2 || got[0].ID != conA || got[1].ID != conB || got[0].Name == "" {
 		t.Fatalf("machines %v %v", got, err)
 	}
@@ -81,7 +81,7 @@ func TestFolderPathNeverStored(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer q.Close()
-	conn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	conn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	const path = "/home/me/very-private-folder-name"
 	lost, _, _ := q.RegisterFolder(DefaultTeam, FolderRequest{Machine: conA, Paths: []string{path}})
 	if j, _, ok, _, _ := q.Take(conn.ID, lease, LaneFolders); !ok || j.Spec.Folder != path {
@@ -128,7 +128,7 @@ func TestFolderPathNeverStored(t *testing.T) {
 // that types another folder under the key is a conflict.
 func TestFolderJobPaths(t *testing.T) {
 	q, clk := open(t)
-	conn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	conn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	req := FolderRequest{Machine: conA, Paths: []string{"/src/a", "~/b"}, Key: "k1"}
 	j, created, err := q.RegisterFolder(DefaultTeam, req)
 	if err != nil || !created {
@@ -171,8 +171,8 @@ func TestWorkspaceOfJob(t *testing.T) {
 // AskHome removes any an earlier caller left.
 func TestHomeJob(t *testing.T) {
 	q, _ := open(t)
-	connB := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conB})
-	connA := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	connB := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conB})
+	connA := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	j, err := q.AskHome(DefaultTeam, conA)
 	if err != nil || j.Kind != KindHome || j.Spec.Machine != conA || j.Session != "" {
 		t.Fatalf("home job %+v %v", j, err)
@@ -221,7 +221,7 @@ func TestHomeJob(t *testing.T) {
 // gave up on goes.
 func TestHomeJobConcurrentAsks(t *testing.T) {
 	q, _ := open(t)
-	connA := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	connA := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	first, err := q.AskHome(DefaultTeam, conA)
 	if err != nil {
 		t.Fatal(err)
@@ -268,10 +268,10 @@ func TestHomeJobConcurrentAsks(t *testing.T) {
 // reason, as its CLIs read unknown.
 func TestFolderRowsFromReport(t *testing.T) {
 	q, clk := open(t)
-	r := capsRunner(t, q, nil, &Capabilities{Connector: conA})
+	r := capsRunner(t, q, nil, &Capabilities{Machine: conA})
 	report := func(gen int64, refs ...string) {
 		t.Helper()
-		c := &Capabilities{Connector: conA}
+		c := &Capabilities{Machine: conA}
 		for _, ref := range refs {
 			c.Folders = append(c.Folders, FolderInfo{Ref: ref, Name: "n" + ref[len(ref)-1:]})
 		}
@@ -328,7 +328,7 @@ func TestFolderRowsFromReport(t *testing.T) {
 // gets the first's job. Another request under the key is a conflict.
 func TestRegisterFolderMatchesByRequestHash(t *testing.T) {
 	q, _ := open(t)
-	capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	req := func(made, hash string) FolderRequest {
 		return FolderRequest{Machine: conA, Paths: []string{"/home/me/code"}, Key: "k1", Make: json.RawMessage(made), Hash: hash}
 	}

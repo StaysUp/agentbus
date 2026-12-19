@@ -400,8 +400,17 @@ func (codex) Args(t Turn) []string {
 		// After "--" too, so an id can never be read as a flag.
 		a = append(a, t.ResumeID)
 	}
-	return append(a, t.Prompt)
+	// "-": the prompt is on stdin (StdinPrompt), never on the command line,
+	// which on macOS any process of the same user reads, and every user with
+	// ps. codex exec reads it there for "-" (codex-cli 0.164.0, 2026-12-18,
+	// checked live: a prompt piped in was answered), and so does exec resume
+	// (its --help, the same version and day; not yet seen live).
+	return append(a, "-")
 }
+
+// StdinPrompt: the prompt, which codex exec reads on stdin for the "-" that
+// Args ends with.
+func (codex) StdinPrompt(t Turn) string { return t.Prompt }
 
 // OwnInstructions says the person set codex's developer_instructions
 // themselves, in $CODEX_HOME/config.toml (~/.codex by default, read from env,

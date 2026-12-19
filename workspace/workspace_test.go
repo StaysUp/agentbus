@@ -115,7 +115,7 @@ func TestWalkFailsOnAStop(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	stopped := func(string, string, fs.FileInfo) (string, error) { return "", context.Canceled }
+	stopped := func(*os.Root, string, fs.FileInfo) (string, error) { return "", context.Canceled }
 	if _, err := Walk(dir, nil, stopped); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Walk under a stop: %v", err)
 	}
@@ -123,7 +123,7 @@ func TestWalkFailsOnAStop(t *testing.T) {
 		t.Fatalf("WalkParallel under a stop: %v", err)
 	}
 	// An unreadable file is still left out, and the walk goes on.
-	unreadable := func(string, string, fs.FileInfo) (string, error) { return "", errors.New("unreadable") }
+	unreadable := func(*os.Root, string, fs.FileInfo) (string, error) { return "", errors.New("unreadable") }
 	if s, err := Walk(dir, nil, unreadable); err != nil || s.Len() != 0 {
 		t.Fatalf("Walk of an unreadable file: %v", err)
 	}

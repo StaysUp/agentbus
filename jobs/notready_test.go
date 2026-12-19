@@ -34,7 +34,7 @@ func TestChangesNotReadyUntilTheFinisherEnds(t *testing.T) {
 	t.Cleanup(func() { q.Close(); st.Close() })
 	q.ReadAppliedWith(st.Applied)
 	r, err := q.RegisterRunner(queue.DefaultTeam, "r", nil, "hash",
-		&queue.Capabilities{Connector: machine, Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}})
+		&queue.Capabilities{Machine: machine, Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}})
 	if err != nil {
 		t.Fatal(err)
 	}

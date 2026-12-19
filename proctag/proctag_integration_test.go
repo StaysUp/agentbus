@@ -127,8 +127,8 @@ func TestListAndStopDetached(t *testing.T) {
 	if p, ok := listed(t, theirs); !ok || p.Turn != other || p.Workspace != "" {
 		t.Fatalf("the other turn's process listed %t as %+v", ok, p)
 	}
-	if n := Stop(func(p Proc) bool { return p.Turn == turn }, 200*time.Millisecond); n != 2 {
-		t.Fatalf("Stop signalled %d, want 2", n)
+	if st := Stop(func(p Proc) bool { return p.Turn == turn }, 200*time.Millisecond); st != (Stopped{Signalled: 2}) {
+		t.Fatalf("Stop: %+v, want 2 signalled, none left", st)
 	}
 	for _, pid := range []int{mine, stubborn} {
 		testwait.Until(t, "the turn's process to end", func() bool { return !proctest.Alive(pid) })
@@ -136,7 +136,7 @@ func TestListAndStopDetached(t *testing.T) {
 	if !proctest.Alive(theirs) {
 		t.Fatal("another turn's process was stopped")
 	}
-	if n := Stop(func(p Proc) bool { return p.Workspace == ws }, time.Second); n != 0 {
-		t.Fatalf("a second Stop signalled %d, want none", n)
+	if st := Stop(func(p Proc) bool { return p.Workspace == ws }, time.Second); st != (Stopped{}) {
+		t.Fatalf("a second Stop: %+v, want nothing signalled", st)
 	}
 }

@@ -100,6 +100,7 @@ func TestXProcSandboxKeepsTheRules(t *testing.T) {
 	}{
 		{"sandbox", "git push", true},
 		{"sandbox", "rsync --rsh='git push' a b", true},
+		{"sandbox", `ssh host "git push $R"`, true},
 		{"copy", "git push", false},
 		{"direct", "git push", false},
 	} {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -156,8 +157,8 @@ func (claude) Wire(baseURL string) (env, args []string) {
 // pinned in --settings, so a settings.json cannot redirect the call and carry
 // the OpenRouter token off to another host.
 // The token (ANTHROPIC_AUTH_TOKEN) depends on w.StandIn. On every relayed turn
-// (agentbus up and runner) it is a per-turn stand-in (abs_...): argv-safe, so it
-// is pinned in --settings too — otherwise a settings.json ANTHROPIC_AUTH_TOKEN
+// (agentbus up and runner) it is a per-turn stand-in (abs_...), so it is
+// pinned in --settings too, which goes in a file of the turn's own (ArgFiles) — otherwise a settings.json ANTHROPIC_AUTH_TOKEN
 // preempts it and the relay rejects the call with HTTP 401 (agy review, live on
 // claude 2.1.330, 2026-11-22). Only the person's own real key (non-relay, from
 // KeyEnv) stays in env, which argv (ps) must not hold; the pinned gateway keeps
@@ -186,8 +187,8 @@ func (claude) WireOpenRouter(w OpenRouterWire) (env, args []string) {
 // ANTHROPIC_AUTH_TOKEN, which Claude Code sends as "Authorization: Bearer" (as
 // for OpenRouter), and ANTHROPIC_API_KEY empty, so no key of the machine's is
 // sent — all in --settings, so a settings.json cannot redirect the call or send
-// a machine's own key. The placeholder is a stand-in (abs_...), safe in argv;
-// control's relay puts the key set in Settings in x-api-key in its place. env
+// a machine's own key. The placeholder is a stand-in (abs_...); --settings goes
+// in a file of the turn's own, never on the command line (ArgFiles). Control's relay puts the key set in Settings in x-api-key in its place. env
 // clears any host ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY from cmd.Env. Claude
 // Code names Anthropic's own models, so no alias is set: --model is enough.
 func (claude) WireAPI(w APIWire) (env, args []string) {
@@ -425,7 +426,63 @@ func (claude) Args(t Turn) []string {
 	if t.Model != "" {
 		a = append(a, "--model", t.Model)
 	}
-	return append(a, "--", t.Prompt)
+	// The prompt is on stdin (StdinPrompt), never on the command line.
+	return a
+}
+
+// StdinPrompt: claude -p reads its prompt on stdin when no prompt argument is
+// given (claude 2.1.352, 2026-12-18, checked live: a prompt piped in was the
+// turn's, and reached the model byte for byte, its leading spaces, quotes,
+// "-p", blank line and trailing newline kept, so own replay still finds it).
+// So the prompt is in no argument, which any process of the same user reads
+// on macOS (ArgFiles).
+func (claude) StdinPrompt(t Turn) string { return t.Prompt }
+
+// ArgFiles moves the values of --settings, --mcp-config and
+// --append-system-prompt into files of the turn's own (harness.ArgFiler):
+// the settings hold the gateway's address with the turn in its path and the
+// stand-in, and the appended prompt the turn's instructions. claude 2.1.352
+// (claude --help, 2026-12-18): --settings takes a file or a JSON string, and
+// --mcp-config files or strings; --append-system-prompt-file is not in --help
+// but named under --bare, and refuses a missing file ("Append system prompt
+// file not found"). Checked live on 2.1.352 the same day, together: a
+// settings file's env reached the turn's shell, the appended file's
+// instruction was followed, and the prompt on stdin was the turn's.
+func (claude) ArgFiles(args []string, dir string) ([]string, map[string][]byte) {
+	out := make([]string, 0, len(args))
+	files := map[string][]byte{}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			return append(out, args[i:]...), files
+		}
+		name, flag := "", a
+		switch a {
+		case "--settings":
+			name = "settings.json"
+		case "--mcp-config":
+			name = "mcp.json"
+		case "--append-system-prompt":
+			name, flag = "instructions.md", "--append-system-prompt-file"
+		}
+		if name == "" || i+1 >= len(args) {
+			out = append(out, a)
+			// A value is not a flag, whatever it reads (CombineSettings).
+			if claudeValueFlags[a] && i+1 < len(args) {
+				out = append(out, args[i+1])
+				i++
+			}
+			continue
+		}
+		base := name
+		for n := 2; files[name] != nil; n++ {
+			name = strconv.Itoa(n) + "-" + base
+		}
+		files[name] = []byte(args[i+1])
+		out = append(out, flag, filepath.Join(dir, name))
+		i++
+	}
+	return out, files
 }
 
 // claudeSubagentTools are the tools that start Claude Code's own subagents,
@@ -454,8 +511,8 @@ func claudeMCPConfig(url, name string) string {
 // settings.json base URL redirects every model call off our gateway, carrying
 // the turn's credential with it. Values forced to "" (ANTHROPIC_API_KEY,
 // ANTHROPIC_AUTH_TOKEN) stop a settings.json key preempting the intended
-// sign-in. A REAL secret never goes here: argv is readable by ps, so a real key
-// stays in the process env, where the pinned gateway keeps it reaching only our
+// sign-in. A REAL secret never goes here: the value reaches the turn as a file
+// its agent reads (ArgFiles), so a real key stays in the process env, where the pinned gateway keeps it reaching only our
 // service. json.Marshal sorts the keys, so the value is stable for the launch
 // golden.
 func claudeSettings(env map[string]string) []string {
@@ -599,7 +656,8 @@ func (claude) CombineSettings(args []string) []string {
 var claudeValueFlags = map[string]bool{
 	"--settings": true, "--append-system-prompt": true, "--output-format": true,
 	"--resume": true, "--allowedTools": true, "--mcp-config": true,
-	"--disallowedTools": true, "--model": true,
+	"--disallowedTools": true, "--model": true, "--permission-mode": true,
+	"--append-system-prompt-file": true,
 }
 
 // claudeTools is the --allowedTools rule that lets the tool server's tools run

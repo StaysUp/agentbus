@@ -63,7 +63,6 @@ import (
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/harness"
-	"github.com/staysup/agentbus/homefiles"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/isolation"
 	"github.com/staysup/agentbus/jobs"
@@ -135,30 +134,63 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	log.SetOutput(io.Discard)
 	own := log.New(stderr, "agentbus: ", log.LstdFlags)
 
-	home, err := dataFolder(getenv)
-	if err != nil {
-		own.Print(err)
-		return 1
+	// Two folders, one per part: control's data folder (AGENTBUS_HOME,
+	// dataFolder), which a runner never reads, and the runner's own
+	// (AGENTBUS_RUNNER_HOME, runnerFolder).
+	isRunner := args[0] == modeRunner || args[0] == "join" || args[0] == "login"
+	home := ""
+	if !isRunner {
+		h, err := dataFolder(getenv)
+		if err != nil {
+			own.Print(err)
+			return 1
+		}
+		home = h
+	}
+	runnerRoot := ""
+	if isRunner || args[0] == "up" || (args[0] == "record" && recordsRunner(args[1:])) {
+		r, err := runnerFolder(getenv)
+		if err != nil {
+			own.Print(err)
+			return 1
+		}
+		runnerRoot = r
 	}
 	// join is the documented name (0.6.11); login, its name before, does
 	// the same.
 	if args[0] == "join" || args[0] == "login" {
-		return runLogin(args[1:], home, stdout, stderr, systemLogin())
+		return runLogin(args[1:], runnerRoot, stdout, stderr, systemLogin())
 	}
 	if args[0] == "open" {
 		return runOpen(args[1:], home, getenv, stdout, stderr)
 	}
 	if args[0] == "record" {
-		return runRecord(args[1:], home, stdout, stderr)
+		state := ""
+		if runnerRoot != "" {
+			state = stateOf(runnerRoot)
+		}
+		return runRecord(args[1:], home, state, stdout, stderr)
 	}
 	c, ok := parse(args, home, stderr)
 	if !ok {
 		return 2
 	}
+	switch c.mode {
+	case modeRunner:
+		// A runner keeps its own files in state/ and its turns' in work/.
+		real, err := realRunnerFolder(runnerRoot)
+		if err != nil {
+			own.Print(err)
+			return 1
+		}
+		home, c.work = stateOf(real), workOf(real)
+	case modeUp:
+		c.runnerRoot = runnerRoot
+	}
 	c.home, c.logf, c.self = home, own.Printf, self()
 	c.spawn = c.mode == modeUp
 	if c.mode == modeRunner {
-		c.builtin = readBuiltinEnv(getenv)
+		c.builtin = readBuiltin(getenv, os.Stdin)
 	}
 	c.upstream, _ = url.Parse(upstream)
 	c.chatgpt, _ = url.Parse(chatgpt)
@@ -368,28 +400,40 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	select {
 	case <-sig:
 		// The built-in runner and its turns go on without up (builtin.go):
-		// a Ctrl-C that reads as having stopped them has not.
-		if say := stillRunning(svc.turnsLeftRunning()); say != "" {
-			own.Print(say)
-		}
+		// a Ctrl-C that reads as having stopped them has not. Counted
+		// before the stop, which closes the queue; said after it.
+		left := svc.turnsLeftRunning()
+		svc.stop()
+		own.Print(stoppedLine(c.mode, left))
 	case <-retired:
 		own.Printf("the built-in runner retired")
+		svc.stop()
+		own.Print(stoppedLine(c.mode, 0))
 	case err := <-svc.done:
 		own.Printf("stopped: %v", err)
 		svc.stop()
 		return 1
 	}
-	svc.stop()
 	return 0
 }
 
 type config struct {
-	listen   string
-	origin   string
-	hosts    []string // more names the API answers to on loopback (-host)
-	home     string
-	upstream *url.URL // Anthropic
-	chatgpt  *url.URL // codex's ChatGPT backend
+	listen string
+	origin string
+	hosts  []string // more names the API answers to on loopback (-host)
+	// home is this part's own folder: control's data folder for up and
+	// server, the state/ half of the runner's own folder for a runner.
+	home string
+	// work is a runner's work/ half: its copies and homes (runnerfolder.go).
+	work string
+	// hide are folders a runner hides whole from every walled turn besides
+	// its state/ (-hide): up's built-in runner gets control's data folder.
+	hide []string
+	// runnerRoot is up's: the runner's own folder (runnerFolder), where its
+	// built-in runner keeps everything.
+	runnerRoot string
+	upstream   *url.URL // Anthropic
+	chatgpt    *url.URL // codex's ChatGPT backend
 	// holdMS, when > 0, shortens the Ask hold's timeout to that many ms (its
 	// ping and poll scaled down with it), so a two-process test can exercise the
 	// hold's timeout without a real minute. Env only (AGENTBUS_TEST_HOLD_MS),
@@ -674,6 +718,11 @@ func start(c config) (*service, error) {
 	if err := os.Chmod(c.home, 0o700); err != nil {
 		return nil, fmt.Errorf("data folder %s could not be made private: %w", c.home, err)
 	}
+	// A runner's turns use work/, the other half of its own folder
+	// (runnerfolder.go). It is never beside or inside control's.
+	if c.hasEngine() && c.work == "" {
+		return nil, errors.New("the runner has no work folder")
+	}
 	// Control's turn keys (firstkey.go). The person's API keys are kept, by
 	// hash, in the queue: the first is made below, once the queue opens. A
 	// runner keeps neither: its client API takes no key, so it answers no one
@@ -690,14 +739,12 @@ func start(c config) (*service, error) {
 	var newKey string
 	// The settings: the policy, the instructions every turn gets and the
 	// saved agents. up and server keep them in settings.db in the data
-	// folder, reached only through the API. The first start of this build
-	// copies the data folder into it, then imports the settings files of
-	// 0.4 and before once (settings.Upgrade). A runner reads the server's,
-	// through the runner protocol, so every runner follows one policy.
+	// folder, reached only through the API; a new one starts with the
+	// starting agents (settings.Open). A runner reads the server's, through
+	// the runner protocol, so every runner follows one policy.
 	var cfgStore settings.Store
 	var remote *settings.Remote
 	var sdb *settings.DB
-	var upgraded settings.Report
 	sdbHanded := false // once the service holds it, its stop closes it
 	defer func() {
 		if sdb != nil && !sdbHanded {
@@ -708,16 +755,8 @@ func start(c config) (*service, error) {
 		remote = &settings.Remote{Server: strings.TrimSuffix(c.server, "/"), Local: c.home}
 		cfgStore = remote
 	} else {
-		if err := moveCopiesIn(c.home); err != nil {
+		if sdb, err = settings.Open(c.home, agents.Starters, nil); err != nil {
 			return nil, err
-		}
-		sdb, upgraded, err = settings.Upgrade{Dir: c.home, Lock: filepath.Join(c.home, "events.db") + ".lock",
-			Skip: []string{copiesDir, oldCopiesDir, "blobs"}, Agents: agents.ImportRows, Starters: agents.Starters}.Run()
-		if err != nil {
-			return nil, err
-		}
-		if upgraded.Copy != "" {
-			c.logf("the data folder was copied to %s before the settings moved into %s", upgraded.Copy, settings.DBFile)
 		}
 		cfgStore = sdb
 	}
@@ -728,9 +767,14 @@ func start(c config) (*service, error) {
 	// Control keeps the keys set in Settings there, and the token files a
 	// Connect kept before 0.6.11: no turn edits them either.
 	subs := subscriptionStore(c.home)
-	// up's built-in runner too, which runs in up's data folder.
-	if c.hasQueue() || c.builtin != nil {
+	if c.hasQueue() {
 		protect = append(protect, subscriptionsProtected(subs)...)
+	}
+	// A runner protects its own files in state/ (settings.Remote), and a
+	// folder it hides is a control's data folder beside it (up's built-in
+	// runner): its files and keys are protected too, for a turn with no wall.
+	for _, h := range c.hide {
+		protect = append(append(protect, settings.DataFiles(h)...), subscriptionsProtected(subscriptionStore(h))...)
 	}
 	// The enrollment token adds the built-in runner of agentbus up, and no
 	// other: it is made new at each start, kept in memory and never written,
@@ -814,8 +858,7 @@ func start(c config) (*service, error) {
 		if skew := c.clockSkew; skew > 0 {
 			fr.SetClock(func() time.Time { return time.Now().Add(skew) })
 		}
-		workdir, old := copyDirs(c.home)
-		fr.CopiesIn(append([]string{workdir}, old...)...)
+		fr.CopiesIn(copiesIn(c.work))
 		for _, f := range c.folders {
 			if _, err := fr.Register(f); err != nil {
 				st.Close()
@@ -860,105 +903,7 @@ func start(c config) (*service, error) {
 		if c.retryFirst > 0 {
 			q.SetRetry(queue.RetryPolicy{First: c.retryFirst, Most: 8 * c.retryFirst, Tries: queue.DefaultRetry.Tries})
 		}
-		// Turns at once moved from the settings to each machine's row
-		// (0.6.11): the one step that carries a value set before, once.
-		if err := carryTurnsAtOnce(sdb, q, c.logf); err != nil {
-			closeQ()
-			st.Close()
-			return nil, err
-		}
 		clk.step("keys")
-		// A job stored before folder references still names a path: the
-		// runner that takes it registers it there (runner.folderPath), in up
-		// as in server.
-		// Every existing session gets a workspace.created, so a workspace's
-		// folder, machine and sandbox mode have one source from the first
-		// start of this build. The session's own id becomes its workspace id,
-		// so its on-disk copy and checkpoints keep resolving without a rename.
-		// The queue's sessions give the sandbox mode (a copy or worktree is a
-		// sandbox); a session with no queue row -- hook or gateway traffic --
-		// is a direct workspace. Idempotent: a migrated session is skipped.
-		if sessions, err := q.Sessions(queue.DefaultTeam, 1<<30); err != nil {
-			closeQ()
-			st.Close()
-			return nil, err
-		} else {
-			seeds := make([]store.WorkspaceSeed, 0, len(sessions))
-			for _, w := range sessions {
-				// The queue holds the authoritative folder reference and
-				// machine of the session (the same SessionFolder askChecks
-				// reads). No path: control knows a folder by its reference
-				// and its machine's report only. The session's own events are
-				// not used: for an isolated session they name the runner's
-				// scratch copy path, not the folder.
-				ref, machine, _, err := q.SessionFolder(queue.DefaultTeam, w.Session)
-				if err != nil {
-					closeQ()
-					st.Close()
-					return nil, err
-				}
-				seeds = append(seeds, store.WorkspaceSeed{
-					Session:   w.Session,
-					Sandbox:   w.Kind == queue.WorkspaceCopy || w.Kind == queue.WorkspaceWorktree,
-					Machine:   machine,
-					FolderRef: ref,
-				})
-			}
-			if _, err := st.MigrateWorkspaces(seeds); err != nil {
-				closeQ()
-				st.Close()
-				return nil, err
-			}
-		}
-		clk.step("migrate_workspaces")
-		// Every session from before 0.6.14 gets its agent: the agent of its
-		// latest turn on one (store.MigrateSessionAgents). It writes one
-		// session.agent per such session and nothing else; a second start
-		// writes nothing.
-		if _, err := st.MigrateSessionAgents(time.Now()); err != nil {
-			closeQ()
-			st.Close()
-			return nil, err
-		}
-		clk.step("migrate_session_agents")
-		// Then, once, a command session from before 0.6.15 (one an agent's
-		// turn asked for, whose first turn ran a command) gets shell; no other
-		// session is given one (store.MigrateCommandSessions, done mark
-		// command_sessions).
-		if _, err := st.MigrateCommandSessions(time.Now()); err != nil {
-			closeQ()
-			st.Close()
-			return nil, err
-		}
-		clk.step("migrate_command_sessions")
-		// Every agent from before 0.6.15 takes the mode of its latest session,
-		// and one with no session the default (agents.Store.GiveModes), once:
-		// after the sessions have their agents, so each agent's sessions are
-		// known. A second start changes nothing.
-		if _, err := saved.GiveModes(st.LatestSessionModes); err != nil {
-			closeQ()
-			st.Close()
-			return nil, err
-		}
-		clk.step("agent_modes")
-		// A workspace recorded before 0.6.6 has part of its applied state in the
-		// queue's job rows only: snapshot it into the record, once, before the
-		// finisher runs, so the record alone answers it (jobs.MigrateApplied).
-		if _, err := jobs.MigrateApplied(st, q); err != nil {
-			closeQ()
-			st.Close()
-			return nil, err
-		}
-		clk.step("migrate_applied")
-		// A turn that ended before 0.6.12 kept none of its own updates'
-		// changesets, so nothing kept them from the sweep: give them back
-		// from the record before the first sweep (#248).
-		if _, err := jobs.MigrateTurnUpdates(st, q); err != nil {
-			closeQ()
-			st.Close()
-			return nil, err
-		}
-		clk.step("migrate_turn_updates")
 		// Every file of a snapshot or of a turn's changes goes through the
 		// control plane's blob store.
 		if bs, err = blobs.Open(filepath.Join(c.home, "blobs")); err != nil {
@@ -1068,9 +1013,6 @@ func start(c config) (*service, error) {
 		blobSweep.Logf = svcLog.Printf
 	}
 	if sdb != nil {
-		if upgraded.Done {
-			svcLog.Printf("settings.imported copy=%q files=%q", upgraded.Copy, strings.Join(upgraded.Imported, ","))
-		}
 		// Each settings change waits in settings.db until the record has
 		// its event; those from before this start go now.
 		sdb.SetSink(api.RecordSettings(st), svcLog.Printf)
@@ -1196,7 +1138,7 @@ func start(c config) (*service, error) {
 		// wall (a legacy toggle), a harness whose relay writes a home file, or a
 		// continuation of a session that already has a clean home — still uses
 		// it (run/run.go decides per turn).
-		homes, err := turnFolders(c.home, svcLog.Printf)
+		homes, err := makeWork(c.work)
 		if err != nil {
 			ln.Close()
 			svcLog.Close()
@@ -1205,17 +1147,17 @@ func start(c config) (*service, error) {
 			return nil, err
 		}
 		// Every walled turn runs in a wall (package wall) that writes only its
-		// own folders and each agent CLI's state, and hides this data folder
-		// whole. What a turn uses (its copy, temp, cache, home, the API
-		// client) is in the copies folder, where it reads only its own. The
-		// person's folders (folders.json) are on no list: they are shown,
-		// and the allow-list refuses them as it refuses all else.
-		wallFolders := func() (own []string, data string) {
-			workdir, _ := copyDirs(c.home)
-			return []string{workdir}, c.home
+		// own folders and each agent CLI's state, and hides the runner's
+		// state/ whole, and each folder it was told to hide (-hide: up's
+		// control data folder). What a turn uses (its copy, temp, cache,
+		// home) is in work/, where it reads only its own. The person's
+		// folders (folders.json) are on no list: they are shown, and the
+		// allow-list refuses them as it refuses all else.
+		wallFolders := func() (own, data []string) {
+			return []string{c.work}, append([]string{c.home}, c.hide...)
 		}
 		eng, err = engine.New(engine.Config{Store: st, History: engineHistory, BaseURL: baseURL, UserHome: c.userHome, ReplayBase: replayBase, AgentName: agentName, Homes: homes, HomesMade: filepath.Join(c.home, homesMadeDir), Personal: c.builtin != nil,
-			Wall: copyWall(c.lookPath), WallEnv: wall.Environ, WallPath: wall.MachinePath(), WallFolders: wallFolders, WallWritable: wallWritable, WallRefused: wallRefused, WallFiles: filepath.Join(c.home, wallFilesDir),
+			Wall: copyWall(c.lookPath), WallEnv: wall.Environ, WallPath: wall.MachinePath(), WallFolders: wallFolders, WallWritable: wallWritable, WallRefused: wallRefused, WallFiles: filepath.Join(c.home, wallFilesDir), ToolsFiles: filepath.Join(c.home, toolsFilesDir),
 			KeychainHas: engine.KeychainHas, Settings: cfgStore, Protect: protect, Wire: runWire(c.getenv, c.environ, c.lookPath, versions.read), RunGrace: c.runGrace, DoneGrace: c.doneGrace, Logf: svcLog.Printf,
 			RunLog: func(session string, data []byte) {
 				// The session id is the service's own hex, so it is a plain
@@ -1379,6 +1321,7 @@ func start(c config) (*service, error) {
 					svcLog.Printf("settle.unconfirmed session=%s turn=%s", session, turn)
 					settled = false
 				}
+				g.EndTurn(session, turn)
 			}
 			return settled
 		})
@@ -1401,9 +1344,18 @@ func start(c config) (*service, error) {
 		oai.SetOwnLogin(ownChat)
 		gem.SetOwnLogin(ownCC)
 	}
+	// A run turn's prompt, as its turn.started holds it (on a runner, from
+	// its own store: the turn running now), fixes the turn's line in the
+	// gateway its agent calls (gateway offLine): own replay reads it the
+	// same way.
+	turnPrompt := func(session, turn string) (string, bool) {
+		p, _, _, found, err := replaySrc.TurnStart(session, turn)
+		return p, found && err == nil
+	}
 	for _, g := range gws {
 		g.KeepBodies(keep)
 		g.SetLog(svcLog.Printf)
+		g.SetPrompts(turnPrompt)
 		if relayBase != "" {
 			g.SendExchange()
 			// Control restarting (an upgrade of agentbus up) refuses the
@@ -1619,7 +1571,12 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 					}
 					for _, r := range gone {
 						svcLog.Printf("runner.gone id=%s name=%q seen=%s", r.ID, r.Name, r.Seen.Format(time.RFC3339))
-						if _, _, err := s.store.Append(event.Event{ID: queue.NewID("evt_"), Kind: event.RunnerGone, Time: time.Now().UTC(), Runner: r.ID}); err != nil {
+						// A row that never named its machine is no machine
+						// yet (queue/machines.go): nothing to record.
+						if r.MachineID() == "" {
+							continue
+						}
+						if _, _, err := s.store.Append(event.Event{ID: queue.NewID("evt_"), Kind: event.RunnerGone, Time: time.Now().UTC(), Runner: r.MachineID()}); err != nil {
 							svcLog.Printf("store.error what=%s", event.RunnerGone)
 						}
 					}
@@ -1711,7 +1668,6 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 		wg.Wait()
 		return err
 	}
-	workdir, oldWorkdirs := copyDirs(c.home)
 	useOwnGit(c.logf, svcLog.Printf)
 	var saidSocketsClosed atomic.Bool
 	cfg := runner.Config{Queue: self, EnrollToken: enrollToken, Name: name,
@@ -1729,7 +1685,7 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 			}
 			return w
 		},
-		Workdir: workdir, OldWorkdirs: oldWorkdirs, StateFile: filepath.Join(c.home, runnerState), Settings: s.settings,
+		Workdir: copiesIn(c.work), StateFile: filepath.Join(c.home, runnerState), Settings: s.settings,
 		Forward: true, NoSecrets: c.noSecrets(), StartHold: c.startHold, HoldCopy: c.holdCopy, LimitAfter: c.limitAfter(),
 		Finishes: filepath.Join(c.home, finishesDir), Outbox: filepath.Join(c.home, outboxDir),
 		Settled: func(session, turn string) bool {
@@ -1750,7 +1706,7 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 	if err != nil {
 		return fail(err)
 	}
-	fs := folderSide(c.home, s.folders, store)
+	fs := folderSide(c.home, copiesIn(c.work), s.folders, store)
 	cfg.Folders, cfg.FolderSide, cfg.Lender = s.folders, connector.Jobs{Connector: fs, Home: c.userHome}, fs
 	rn, err := runner.Enroll(ctx, cfg)
 	if err != nil {
@@ -1977,7 +1933,14 @@ func (c config) providerURL(p harness.Provider) *url.URL {
 func localEndpoint(u *url.URL) *url.URL {
 	if p, ok := strings.CutSuffix(strings.TrimSuffix(u.Path, "/"), "/v1"); ok {
 		c := *u
-		c.Path, c.RawPath = p, ""
+		c.Path = p
+		if c.RawPath != "" {
+			if rp, ok := strings.CutSuffix(strings.TrimSuffix(c.RawPath, "/"), "/v1"); ok {
+				c.RawPath = rp
+			} else {
+				c.RawPath = ""
+			}
+		}
 		return &c
 	}
 	return u
@@ -2086,12 +2049,12 @@ func wallRefused(dir string) ([]engine.WallRefusal, bool) {
 	return out, incomplete
 }
 
-// wallError is why a wall was not built, in fixed words: a copy that
-// AgentBus 0.6.7 or earlier made in the data folder, which the wall hides
-// whole, is told apart.
+// wallError is why a wall was not built, in fixed words: a folder the turn
+// uses inside a folder the wall hides whole (the runner's folder set inside
+// control's data folder) is told apart.
 func wallError(err error) error {
 	if errors.Is(err, wall.ErrInData) {
-		return errors.New("this session's copy was made by AgentBus 0.6.7 or earlier, in the data folder a Copy turn's wall now hides whole: close the session and start a new one")
+		return errors.New("a folder this turn uses is inside a folder every walled turn is kept out of, the runner's state folder or control's data folder: set AGENTBUS_RUNNER_HOME to a folder outside AGENTBUS_HOME")
 	}
 	return errors.New("its settings could not be written")
 }
@@ -2104,267 +2067,15 @@ const subscriptionsDir = "subscriptions"
 // data folder (engine.Config.WallFiles).
 const wallFilesDir = "walls"
 
-// homesDir is where a runner that holds no secrets keeps each session's own
-// home, in its copies folder (engine.Config.Homes); oldHomesDir is where
-// earlier builds kept them, in the data folder.
-const (
-	homesDir    = ".homes"
-	oldHomesDir = "homes"
-)
+// toolsFilesDir is where a runner keeps the tool server files of a turn
+// with no wall, in its state folder, which every wall hides whole
+// (engine.Config.ToolsFiles).
+const toolsFilesDir = "tools"
 
-// apiDir held the link to AgentBus's API client a turn ran, agentbus-api, in
-// the copies folder, until 0.6.12, when agents came to reach AgentBus through
-// tools only. Nothing reads it now; turnFolders still makes it, so a start
-// never takes the name for something else.
-const apiDir = ".bin"
-
-// homesMadeDir is where, in the data folder, the runner records each
-// session's home it made (run.Config.HomesMade). A Copy turn's wall hides
-// the data folder whole, so no turn can record a home it made.
+// homesMadeDir is where, in its state folder, the runner records each
+// session's home it made (run.Config.HomesMade). A walled turn's wall hides
+// the state folder whole, so no turn can record a home it made.
 const homesMadeDir = "homes-made"
-
-// homesOf and apiDirOf are in the copies folder of data folder home.
-func homesOf(home string) string {
-	workdir, _ := copyDirs(home)
-	return filepath.Join(workdir, homesDir)
-}
-
-func apiDirOf(home string) string {
-	workdir, _ := copyDirs(home)
-	return filepath.Join(workdir, apiDir)
-}
-
-// turnFolders makes the folders beside the copies that a turn uses, the
-// sessions' homes and the API client's folder, before any turn runs, moves
-// in the homes an earlier build kept in the data folder (which the wall
-// hides whole), and answers where the homes are. A turn of an earlier build
-// could make names there: a program on every turn's PATH, a home a Direct
-// turn would run in, a link a home is written through, and, in the data
-// folder, a record that says a home is the runner's (homesMadeDir, found in
-// review 2026-12-01). Only this build makes them, so its first start sets
-// aside whatever is at those three names, with a marker in the data folder
-// written before any home moves, so a later start never sets aside a home;
-// from then on they are there before any turn runs, and every turn's wall
-// denies them (found in review 2026-11-30). Homes that
-// cannot move stop the start: their sessions would go on in new, empty homes.
-func turnFolders(home string, logf func(string, ...any)) (string, error) {
-	homes, bin := homesOf(home), apiDirOf(home)
-	old, marker := filepath.Join(home, oldHomesDir), filepath.Join(home, turnFoldersMade)
-	if err := os.MkdirAll(filepath.Dir(homes), 0o700); err != nil {
-		return "", fmt.Errorf("the copies folder %s could not be made", filepath.Dir(homes))
-	}
-	if _, err := os.Lstat(marker); err != nil {
-		for _, dir := range []string{bin, homes, filepath.Join(home, homesMadeDir)} {
-			if err := setAside(dir); err != nil {
-				return "", fmt.Errorf("%s could not be moved aside: move it away, then start again", dir)
-			}
-		}
-		if os.WriteFile(marker, nil, 0o600) != nil {
-			return "", fmt.Errorf("%s could not be written", marker)
-		}
-	}
-	if clearNotDir(homes) != nil {
-		return "", fmt.Errorf("%s could not be made", homes)
-	}
-	if _, err := os.Lstat(old); err == nil {
-		// The homes moved in are this runner's: each is recorded before it
-		// moves, so none is ever used unrecorded.
-		if recordHomes(old, filepath.Join(home, homesMadeDir)) != nil {
-			return "", fmt.Errorf("the sessions' homes in %s could not be recorded in %s", old, filepath.Join(home, homesMadeDir))
-		}
-		if err := moveInto(old, homes); err != nil {
-			return "", fmt.Errorf("the sessions' homes in %s could not be moved to %s: move them there, then start again", old, homes)
-		}
-		logf("homes.moved")
-	}
-	for _, dir := range []string{homes, bin} {
-		if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-			return "", fmt.Errorf("%s could not be made", dir)
-		}
-	}
-	// Lists of home_files a build kept beside the homes in the copies folder
-	// go too, unread, for the reason recordHomes gives.
-	if removeGrants(homes) != nil {
-		return "", fmt.Errorf("the old lists of home_files in %s could not be removed", homes)
-	}
-	return homes, nil
-}
-
-// recordHomes records each session's home in old, a folder each, in made
-// (run.Config.HomesMade), and removes, unread, the lists of home_files
-// earlier builds kept beside each home (<session>.grants). A turn could
-// write there: a list could be a link to the data folder's token, which the
-// runner would write through, or name another session's files, which the
-// runner would remove (found in review 2026-12-01). So none is taken in:
-// each home's record is made new and empty (homefiles.StartRecord), never
-// kept from what was there, and what was copied into a home before stays
-// there until the session is removed. The first start of this build sets
-// aside whatever was at made (turnFolders), since a turn of a released
-// build could make names in the data folder.
-func recordHomes(old, made string) error {
-	entries, err := os.ReadDir(old)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(made, 0o700); err != nil {
-		return err
-	}
-	for _, e := range entries {
-		if e.IsDir() {
-			if err := homefiles.StartRecord(filepath.Join(made, e.Name())); err != nil {
-				return err
-			}
-		}
-	}
-	return removeGrants(old)
-}
-
-// oldGrantsSuffix ends the name of the list of home_files earlier builds
-// kept beside each home (recordHomes).
-const oldGrantsSuffix = ".grants"
-
-// removeGrants removes, unread, each name in dir that ends in
-// oldGrantsSuffix and is not a folder: a list of home_files an earlier build
-// kept beside a home, or a name a turn planted there. Remove never follows a
-// link. The runner keeps no list there now (run.Engine.grantsRecord).
-func removeGrants(dir string) error {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return err
-	}
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), oldGrantsSuffix) {
-			if err := os.Remove(filepath.Join(dir, e.Name())); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-// turnFoldersMade is the marker, in the data folder, that this build set
-// aside what was at both names on its first start.
-const turnFoldersMade = "turn-folders"
-
-// setAside moves what is at dir, if anything, to a free name beside it that
-// nothing uses, then removes it if it can: a rename takes any tree, and a
-// turn can make one too deep to remove. Only a dir that is not there is
-// nothing to do: one that cannot be looked at (its folder's mode changed)
-// stops the start before the marker is written (found in review 2026-12-01).
-func setAside(dir string) error {
-	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	to := dir + ".old"
-	for n := 2; ; n++ {
-		if _, err := os.Lstat(to); err != nil {
-			break
-		}
-		to = fmt.Sprintf("%s.old%d", dir, n)
-	}
-	if err := os.Rename(dir, to); err != nil {
-		return err
-	}
-	_ = filepath.WalkDir(to, func(p string, d fs.DirEntry, err error) error {
-		if d != nil && d.IsDir() {
-			_ = os.Chmod(p, 0o700)
-		}
-		return nil
-	})
-	_ = os.RemoveAll(to)
-	return nil
-}
-
-// moveInto moves the folder old to to, or, with to there already, each entry
-// of old into it, then old itself. An entry whose name is taken stops it.
-func moveInto(old, to string) error {
-	if _, err := os.Lstat(to); err != nil {
-		return os.Rename(old, to)
-	}
-	entries, err := os.ReadDir(old)
-	if err != nil {
-		return err
-	}
-	for _, e := range entries {
-		dst := filepath.Join(to, e.Name())
-		if _, err := os.Lstat(dst); err == nil {
-			return fs.ErrExist
-		}
-		if err := os.Rename(filepath.Join(old, e.Name()), dst); err != nil {
-			return err
-		}
-	}
-	return os.Remove(old)
-}
-
-// moveCopiesIn moves into the data folder home the copies of it that the
-// settings upgrade of an earlier build made beside it: they hold its token,
-// and a Copy turn's wall hides the data folder whole, never what is beside it
-// (found in review 2026-11-30). Folders only, made writable first and moved
-// to a free name, so a turn cannot plant one that stops the start; one that
-// cannot move stops it.
-func moveCopiesIn(home string) error {
-	dir, err := filepath.EvalSymlinks(home)
-	if err != nil {
-		return fmt.Errorf("the data folder %s could not be found", home)
-	}
-	parent, base := filepath.Dir(dir), filepath.Base(dir)
-	entries, err := os.ReadDir(parent)
-	if err != nil {
-		return fmt.Errorf("%s could not be listed, so no copy of the data folder beside it, which would hold its token, could be ruled out", parent)
-	}
-	for _, e := range entries {
-		if !e.IsDir() || !settings.IsCopy(base, e.Name()) {
-			continue
-		}
-		from, to := filepath.Join(parent, e.Name()), filepath.Join(dir, e.Name())
-		for n := 2; ; n++ {
-			if _, err := os.Lstat(to); err != nil {
-				break
-			}
-			to = filepath.Join(dir, fmt.Sprintf("%s.%d", e.Name(), n))
-		}
-		_ = os.Chmod(from, 0o700)
-		if err := os.Rename(from, to); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("%s holds the data folder's token and could not be moved into it: move it into %s, or delete it", from, dir)
-		}
-	}
-	return nil
-}
-
-// clearNotDir removes what is at dir unless it is a folder: a link or file a
-// turn of an earlier build made there (the link, never what it points to).
-func clearNotDir(dir string) error {
-	if fi, err := os.Lstat(dir); err == nil && !fi.IsDir() {
-		return os.Remove(dir)
-	}
-	return nil
-}
-
-// copiesDir is where builds before 0.6.9 made a runner's isolated copies,
-// each named after its workspace, in the data folder; oldCopiesDir is where
-// builds before 0.4 made them, named after a job. A runner still finds, uses
-// and removes those there (copyDirs).
-const (
-	copiesDir    = "sessions"
-	oldCopiesDir = "worktrees"
-)
-
-// copiesSuffix names the folder beside the data folder that new copies and
-// their caches go in: <data>-copies.
-const copiesSuffix = "-copies"
-
-// copyDirs are where a runner with data folder home keeps its copies: new
-// ones in workdir, beside the data folder and never in it, so a Copy turn's
-// wall denies the data folder whole (found in review 2026-11-28); old are
-// the folders earlier builds made them in, where an open copy stays until it
-// is closed, never moved.
-func copyDirs(home string) (workdir string, old []string) {
-	home = filepath.Clean(home)
-	return home + copiesSuffix, []string{filepath.Join(home, copiesDir), filepath.Join(home, oldCopiesDir)}
-}
 
 // getenvOr is c.getenv, or the process's own environment.
 func (c config) getenvOr() func(string) string {
@@ -2953,41 +2664,6 @@ func handler(g *gateway.Gateway) http.Handler {
 		return nil
 	}
 	return g
-}
-
-// carryTurnsAtOnce runs turns at once's one upgrade step on control's queue
-// (queue.CarryTurnsAtOnce), with the limits.max_delegated_at_once the settings
-// upgrade kept when it retired the key. Safe on every start: the queue runs
-// the step once.
-func carryTurnsAtOnce(sdb *settings.DB, q *queue.Queue, logf func(string, ...any)) error {
-	setting, set := 0, false
-	if sdb != nil {
-		raw, ok, err := sdb.Retired("limits.max_delegated_at_once")
-		if err != nil {
-			return err
-		}
-		if ok && settingInt(raw, &setting) && setting >= 1 {
-			set = true
-		}
-	}
-	n, err := q.CarryTurnsAtOnce(setting, set)
-	if err != nil {
-		return err
-	}
-	if n > 0 {
-		logf("turns at once moved to each machine's row: %d machines keep the number they ran (the smaller of the old setting and their -capacity)", n)
-	}
-	return nil
-}
-
-// settingInt reads raw, a stored JSON number, into n.
-func settingInt(raw []byte, n *int) bool {
-	v, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-	if err != nil {
-		return false
-	}
-	*n = v
-	return true
 }
 
 // wallState is a turn's state paths as the wall takes them (run.Wall.State).

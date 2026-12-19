@@ -137,7 +137,7 @@ func cacheVars(own string, env []string) []string {
 // 2026-12-07, t_ee33f8850732ec63: a root at own's parent let a link
 // cargo -> ../ws_b/cargo through). The turn cannot write own's parent, so
 // own itself is the runner's; it is still checked to be a folder, not a
-// link, before the root opens it (as writeToolsFiles; the agy case found in
+// link, before the root opens it (as newToolsFolder; the agy case found in
 // review 2026-12-06).
 func linkCacheConfig(own string, hostEnv []string) error {
 	if fi, err := os.Lstat(own); err != nil || !fi.IsDir() {

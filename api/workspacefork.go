@@ -19,12 +19,13 @@ import (
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
+	"github.com/staysup/agentbus/store"
 )
 
 // WorkspaceFromRequest is the from of POST /api/v0/workspaces.
 type WorkspaceFromRequest struct {
-	Workspace  string `json:"workspace,omitempty" doc:"The workspace whose copy the new one is made from (ws_ and 16 hex digits). It must work in a copy (sandbox true) and not be closed. Required with checkpoint; without checkpoint, absent or your own turn's workspace."`
-	Checkpoint string `json:"checkpoint,omitempty" doc:"The checkpoint of that copy the new copy starts from: base (the copy as it was first made), or a turn of that workspace that changed files. 1 to 128 characters of A-Z, a-z, 0-9 and . _ -. Absent, for an agent's turn token only: AgentBus records your own turn's copy as it is now, inside this call, and the new copy starts from that (the call waits for your turn's runner, up to 30 seconds). Your workspace working in its folder as it is (sandbox false) has no copy to record: the new workspace then works in the same folders as they are."`
+	Workspace  string `json:"workspace,omitempty" doc:"The workspace whose copy the new one is made from (ws_ and 16 hex digits). It must work in a copy (mode copy or sandbox) and not be closed. Required with checkpoint; without checkpoint, absent or your own turn's workspace."`
+	Checkpoint string `json:"checkpoint,omitempty" doc:"The checkpoint of that copy the new copy starts from: base (the copy as it was first made), or a turn of that workspace that changed files. 1 to 128 characters of A-Z, a-z, 0-9 and . _ -. Absent, for an agent's turn token only: AgentBus records your own turn's copy as it is now, inside this call, and the new copy starts from that (the call waits for your turn's runner, up to 30 seconds). Your workspace working in its folder as it is (mode direct) has no copy to record: the new workspace then works in the same folders as they are."`
 }
 
 // checkpointShape is a checkpoint's name as a copy keeps it: base or a turn
@@ -40,7 +41,7 @@ func checkpointOK(name string) bool {
 const (
 	badFrom          = "from must be an object with workspace (ws_...) and checkpoint (base, or a turn of that workspace that changed files)"
 	fromWithFolders  = "send from, or folder, folder_ref or folders, not both: a workspace made from another's copy has that workspace's folders"
-	fromDirect       = "a workspace made from another's copy works in a copy: sandbox must be true or left out"
+	fromDirect       = "a workspace made from another's copy works in a copy: mode must be copy or sandbox, or left out"
 	fromMode         = "a workspace made from another's copy has that workspace's mode: leave mode out, or send that mode"
 	fromNoWorkspace  = "from names no workspace"
 	fromNotCopy      = "from names a workspace that works in its folder as it is, so it has no copy to make one from"
@@ -65,7 +66,7 @@ func (a *API) createForkWorkspace(w http.ResponseWriter, r *http.Request, body W
 		f.Checkpoint != "" && (!sessionID.MatchString(f.Workspace) || !checkpointOK(f.Checkpoint)):
 		writeError(w, http.StatusBadRequest, badFrom)
 		return
-	case body.Sandbox != nil && !*body.Sandbox:
+	case body.mode() == store.ModeDirect:
 		writeError(w, http.StatusBadRequest, fromDirect)
 		return
 	case body.Machine != "" && !queue.ConnectorShape.MatchString(body.Machine):

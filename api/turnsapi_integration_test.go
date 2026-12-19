@@ -48,7 +48,7 @@ func TestPersonsTurnsStartAtOnce(t *testing.T) {
 		return run.Launch{Path: "/bin/sh", Args: []string{"-c", script, "sh"}, Env: []string{"PATH=/usr/bin:/bin", "D=" + dir}}, nil
 	}
 	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
-	if err := os.WriteFile(perm, []byte("[limits]\nmax_delegated_at_once = 1\n"), 0o600); err != nil {
+	if err := os.WriteFile(perm, []byte("[limits]\nmax_cost_usd_per_tree = 0\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	e := stackEnv(t, stack{wire: wire, capacity: 1, permissions: perm})
@@ -289,5 +289,48 @@ func TestQueuedBehindItsSessionAndStopWithTurnsToken(t *testing.T) {
 	code, st, out := untilStarted(t, func() (int, string) { return asTok(t, e, token, "POST", "/api/v0/turns", second) })
 	if code != 202 || st.State == "submitted" || st.Turn != queued.Turn || !st.Existing || st.Session != sess1 {
 		t.Fatalf("second, after the first ended: %d %s", code, out)
+	}
+}
+
+// Retrying an accepted local-model turn under its idempotency key still
+// returns the original job even if the agent's access later changes away from
+// local (the queue matches the key; CheckModel must not reject the retry).
+func TestIdempotencyKeyAfterAccessChange(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	e := turnsEnv(t, func(agent, baseURL string, _ run.Access) (run.Launch, error) {
+		return run.Launch{Path: "/bin/sh", Args: []string{"-c", holdUntil("$D/release"), "sh"}, Env: []string{"PATH=/usr/bin:/bin", "D=" + dir}}, nil
+	})
+	releaseAllAtEnd(t, dir)
+	withAgents(t, e)
+	resp, out := do(t, e.req(t, "POST", "/api/v0/agents", strings.NewReader(`{"mode":"direct","name":"Local OpenCode","harness":"opencode","access":"local","model":"/models/q.gguf"}`)))
+	if resp.StatusCode != 201 {
+		t.Fatalf("create agent: %d %s", resp.StatusCode, out)
+	}
+	var ag struct{ ID string }
+	_ = json.Unmarshal([]byte(out), &ag)
+	sess := e.newSession(t, t.TempDir(), true)
+	body := `{"session":"` + sess + `","agent":"` + ag.ID + `","model":"/models/q.gguf","prompt":"hello","idempotency_key":"local-retry-1"}`
+	resp, out = do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(body)))
+	var first Started
+	_ = json.Unmarshal([]byte(out), &first)
+	if resp.StatusCode != 202 || first.Turn == "" || first.Existing {
+		t.Fatalf("first: %d %s", resp.StatusCode, out)
+	}
+	// Wait until the turn is running, then change the agent's access away from local.
+	_, _, _ = untilStarted(t, func() (int, string) {
+		r, o := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(body)))
+		return r.StatusCode, o
+	})
+	resp, out = do(t, e.req(t, "PUT", "/api/v0/agents/"+ag.ID, strings.NewReader(`{"mode":"direct","name":"Local OpenCode","harness":"opencode","access":"openrouter","model":"openai/gpt-4o"}`)))
+	if resp.StatusCode != 200 {
+		t.Fatalf("patch agent: %d %s", resp.StatusCode, out)
+	}
+	// Retrying with the same key must return the original job, not 400.
+	resp, out = do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(body)))
+	var retry Started
+	_ = json.Unmarshal([]byte(out), &retry)
+	if resp.StatusCode != 202 || retry.Turn != first.Turn || !retry.Existing {
+		t.Fatalf("retry after access change: %d %s", resp.StatusCode, out)
 	}
 }

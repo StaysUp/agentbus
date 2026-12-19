@@ -19,9 +19,9 @@ import (
 	"time"
 )
 
-// up's data folder holds a folders.json no one can read. Before 0.6.11 up's
-// control opened it at start and stopped there. Now control never opens it:
-// its own built-in runner cannot start, and a runner of another machine,
+// up's runner folder holds a folders.json no one can read. Before 0.6.11
+// up's control opened it at start and stopped there. Now control never opens
+// it: its own built-in runner cannot start, and a runner of another machine,
 // the only one online, checks every typed path. Its folders reach control
 // in its report, with when each appeared and the report's age; a workspace
 // typed by path is made once the check registers it. The file is untouched.
@@ -30,7 +30,10 @@ func TestXProcTypedFolderOnRemoteRunnerUnderUp(t *testing.T) {
 	bin := agentbusBinary(t)
 	home := t.TempDir()
 	unreadable := []byte("not the folders of any machine")
-	if err := os.WriteFile(filepath.Join(home, "folders.json"), unreadable, 0o600); err != nil {
+	if err := os.MkdirAll(upRunnerState(home), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(upRunnerState(home), "folders.json"), unreadable, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	env := append(ownEnv(t).Environ(), "AGENTBUS_HOME="+home, "AGENTBUS_TEST_PROBE_MS=3000")
@@ -157,9 +160,9 @@ func TestXProcTypedFolderOnRemoteRunnerUnderUp(t *testing.T) {
 		t.Fatalf("the workspace made: %s, want %s on %s with no path", b, c.Result.Workspace, machine)
 	}
 
-	// Control's process never opened its folders.json, and keeps no path.
-	if b, err := os.ReadFile(filepath.Join(home, "folders.json")); err != nil || string(b) != string(unreadable) {
-		t.Fatalf("control's folders.json: %q %v", b, err)
+	// Nothing wrote up's runner's folders.json, and control keeps no path.
+	if b, err := os.ReadFile(filepath.Join(upRunnerState(home), "folders.json")); err != nil || string(b) != string(unreadable) {
+		t.Fatalf("up's runner's folders.json: %q %v", b, err)
 	}
 	for _, pat := range []string{"jobs.db*", "events.db*"} {
 		files, _ := filepath.Glob(filepath.Join(home, pat))

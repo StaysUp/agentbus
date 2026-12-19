@@ -209,15 +209,23 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 	if spec.Model == "" {
 		spec.AgentModel = ag.Model
 	}
+	known, err := a.cfg.Queue.HasKey(queue.DefaultTeam, body.IdempotencyKey)
+	if err != nil {
+		a.internal(w)
+		return
+	}
 	// The turn's model takes the shape of the agent's access: on a local
 	// model endpoint's provider it may start with a slash (its name is sent
 	// in the request body, never an argument), on every other access it may
 	// not (run.CheckModel). A session's first turn was checked before its
 	// agent was bound (sessionTurnAgent); this covers the turns of a session
-	// that already has its agent.
-	if msg := run.CheckModel(body.Model, ag.Access); msg != "" {
-		writeError(w, http.StatusBadRequest, msg)
-		return
+	// that already has its agent, except retries of a known idempotency key,
+	// which the queue matches against the original job.
+	if !known {
+		if msg := run.CheckModel(body.Model, ag.Access); msg != "" {
+			writeError(w, http.StatusBadRequest, msg)
+			return
+		}
 	}
 	// A session whose turn runs takes the next one too: its job waits in the
 	// queue behind the turns before it. A session the record shows open with no
@@ -231,11 +239,6 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 	}
 	if c.Open {
 		busy, err := a.cfg.Queue.SessionHasWork(queue.DefaultTeam, body.Session)
-		if err != nil {
-			a.internal(w)
-			return
-		}
-		known, err := a.cfg.Queue.HasKey(queue.DefaultTeam, body.IdempotencyKey)
 		if err != nil {
 			a.internal(w)
 			return
