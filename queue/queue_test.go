@@ -698,6 +698,9 @@ func TestTurnsAhead(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if n, err := q.CountTurnsAhead(DefaultTeam, j.ID); err != nil || n != len(list) {
+			t.Fatalf("count ahead of %s: %d, %v, want %d", j.ID, n, err, len(list))
+		}
 		var out []string
 		for _, a := range list {
 			out = append(out, a.ID)
@@ -857,5 +860,46 @@ func TestAcceptedFromPlace(t *testing.T) {
 	}
 	if all, err := q.Accepted(Place{}, 10); err != nil || len(all) != 5 {
 		t.Fatalf("from the start: %d %v", len(all), err)
+	}
+}
+
+// BenchmarkTurnsAhead reads the positions of 100 waiting turns in one
+// session, as the first page of the turn list does.
+func BenchmarkTurnsAhead(b *testing.B) {
+	c := &clock{t: time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)}
+	q, err := Open(filepath.Join(b.TempDir(), "jobs.db"), c.now, "own_0123456789abcdef")
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer q.Close()
+	var jobs []string
+	spec := Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}
+	for range 100 {
+		j, _, err := q.Create(DefaultTeam, KindTurn, "", spec, Links{})
+		if err != nil {
+			b.Fatal(err)
+		}
+		jobs = append(jobs, j.ID)
+		spec.Session = ids.SessionID(j.Session)
+	}
+	for _, tc := range []struct {
+		name  string
+		count func(string, string) (int, error)
+	}{
+		{"list", func(team, id string) (int, error) {
+			list, err := q.TurnsAhead(team, id)
+			return len(list), err
+		}},
+		{"count", q.CountTurnsAhead},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			for b.Loop() {
+				for i, id := range jobs {
+					if n, err := tc.count(DefaultTeam, id); err != nil || n != i {
+						b.Fatalf("ahead: %d, %v, want %d", n, err, i)
+					}
+				}
+			}
+		})
 	}
 }

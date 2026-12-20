@@ -1755,15 +1755,29 @@ func (q *Queue) SessionHasWork(team, session string) (bool, error) {
 	return n > 0, nil
 }
 
+// aheadFrom uses Take's lane rule for both the count and the list.
+func aheadFrom(now int64) string {
+	return ` FROM jobs o JOIN jobs j ON j.id = ? AND j.team = ?
+		WHERE o.team = j.team AND o.id != j.id AND (` + laneTake(now) + `)`
+}
+
+// CountTurnsAhead counts the jobs TurnsAhead would return without reading
+// each job, its workspace and its attempts for every turn on a page.
+func (q *Queue) CountTurnsAhead(team, id string) (int, error) {
+	var n int
+	if err := q.db.QueryRow(`SELECT COUNT(*)`+aheadFrom(nanos(q.now())), id, team).Scan(&n); err != nil {
+		return 0, fmt.Errorf("queue: count turns ahead: %w", err)
+	}
+	return n, nil
+}
+
 // TurnsAhead are the jobs the job waits behind in its workspace's lane, oldest
 // first: every job o for which laneTake says the job waits for o -- the one
 // rule Take obeys, so what is shown waiting ahead is what Take waits for. An
 // asked session's turn waits behind the asker's, since both name the one
 // workspace. None for a job of no lane (laneKinds).
 func (q *Queue) TurnsAhead(team, id string) ([]Job, error) {
-	rows, err := q.db.Query(`SELECT o.id FROM jobs o JOIN jobs j ON j.id = ? AND j.team = ?
-		WHERE o.team = j.team AND o.id != j.id AND (`+laneTake(nanos(q.now()))+`)
-		ORDER BY o.rowid`, id, team)
+	rows, err := q.db.Query(`SELECT o.id`+aheadFrom(nanos(q.now()))+` ORDER BY o.rowid`, id, team)
 	if err != nil {
 		return nil, fmt.Errorf("queue: list turns ahead: %w", err)
 	}
