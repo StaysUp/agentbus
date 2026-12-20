@@ -111,3 +111,27 @@ func TestSuggestRuleKeepsInterpreterScript(t *testing.T) {
 		}
 	}
 }
+
+// More interpreters whose first argument is the code they run, and that also
+// run code given in an option: an always on a script allows that script only.
+func TestSuggestRuleKeepsScriptOfMoreInterpreters(t *testing.T) {
+	b := &guardBody{rules: Rules{Unlisted: Ask}}
+	for _, tc := range []struct{ held, rule, other string }{
+		{"osascript scripts/build.scpt", "osascript scripts/build.scpt", `osascript -e 'do shell script "rm -rf /work"'`},
+		{"/usr/bin/osascript scripts/build.scpt", "osascript scripts/build.scpt", `osascript -e 'do shell script "rm -rf /work"'`},
+		{"julia scripts/run.jl", "julia scripts/run.jl", `julia -e 'rm("/work", recursive=true)'`},
+		{"elixir scripts/seed.exs", "elixir scripts/seed.exs", `elixir -e 'File.rm_rf!("/work")'`},
+	} {
+		got := b.suggestRules(tc.held)
+		if !slices.Equal(got, []string{tc.rule}) {
+			t.Errorf("suggestRules(%q) = %q, want [%q]", tc.held, got, tc.rule)
+		}
+		r := Rules{Allow: got, Unlisted: Ask}
+		if d, _ := DecideCommand(r, tc.held+" --fast"); d != Allow {
+			t.Errorf("after always on %q, the same script with a flag = %v, want Allow", tc.held, d)
+		}
+		if d, _ := DecideCommand(r, tc.other); d != Ask {
+			t.Errorf("after always on %q, %q = %v, want Ask", tc.held, tc.other, d)
+		}
+	}
+}

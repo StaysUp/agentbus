@@ -1192,11 +1192,12 @@ func suggestRule(c command) string {
 
 // runsCode says whether prog is an interpreter whose first argument is the
 // code it runs, and that also runs code given in an option (python -c, node
-// -e, ruby -e, perl -e, php -r): an entry naming it alone would allow any
-// code. A versioned name counts as its family (python3.12).
+// -e, ruby -e, perl -e, php -r, osascript -e): an entry naming it alone would
+// allow any code. A versioned name counts as its family (python3.12).
 func runsCode(prog string) bool {
 	switch strings.TrimRight(prog, "0123456789.") {
-	case "python", "pypy", "node", "nodejs", "bun", "ruby", "perl", "php", "lua", "luajit", "Rscript", "tsx", "ts-node":
+	case "python", "pypy", "node", "nodejs", "bun", "ruby", "perl", "php", "lua", "luajit", "Rscript", "tsx", "ts-node",
+		"osascript", "julia", "elixir":
 		return true
 	}
 	return false
