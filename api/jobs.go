@@ -214,7 +214,7 @@ var runnerRoutes = []route{
 		summary: "Read an uploaded session file",
 		doc:     "The uploaded image bytes held in control's memory for this KindFile attempt, as application/octet-stream. A runner's token, for its own current attempt only.",
 		query:   []param{{name: "number", required: true, integer: true, min: 1, doc: "The current attempt's number, from take."}},
-		replies: []reply{{status: 200, doc: "The image bytes.", empty: true}, badRequest, noAttempt, noRunnerToken, staleReply},
+		replies: []reply{{status: 200, doc: "The image bytes.", binary: true}, badRequest, noAttempt, noRunnerToken, staleReply},
 		self:    true, serve: jobsRoute},
 	{method: "POST", path: "/api/v0/runner/attempts/{id}/read", op: "readAttemptHistory",
 		idDoc:   "The attempt id, from take. Another shape gets 404.",

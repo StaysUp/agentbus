@@ -99,6 +99,7 @@ type reply struct {
 	body    any    // a zero value of the JSON type; nil means Error
 	stream  bool   // text/event-stream
 	raw     bool   // application/json of any shape, sent as stored
+	binary  bool   // application/octet-stream binary response body
 	empty   bool   // no body, such as a 204
 	example string // for a stream: what it sends, so the docs show a sample
 }

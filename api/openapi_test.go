@@ -927,3 +927,24 @@ func TestOpenAPIPolicyBodyRequiresNoKey(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenAPIAttemptFileBinaryResponse(t *testing.T) {
+	t.Parallel()
+	doc := loadRunnerSpec(t)
+	item := doc.Paths.Value("/api/v0/runner/attempts/{id}/file")
+	if item == nil || item.Get == nil {
+		t.Fatal("GET /api/v0/runner/attempts/{id}/file is missing")
+	}
+	resp := item.Get.Responses.Status(http.StatusOK)
+	if resp == nil || resp.Value == nil {
+		t.Fatal("200 response is missing")
+	}
+	mt := resp.Value.Content.Get("application/octet-stream")
+	if mt == nil || mt.Schema == nil || mt.Schema.Value == nil {
+		t.Fatalf("200 response missing application/octet-stream content: %+v", resp.Value.Content)
+	}
+	s := mt.Schema.Value
+	if s.Type == nil || !s.Type.Is("string") || s.Format != "binary" {
+		t.Fatalf("application/octet-stream schema = type %v format %q, want string/binary", s.Type, s.Format)
+	}
+}
