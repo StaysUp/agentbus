@@ -1390,7 +1390,7 @@ func (g *Gateway) EndTurn(session, turn string) {
 // carries the turn's prompt as the person's words (adapter Prompted). That is
 // what marks the agent's own line, whenever it calls: the person's message is
 // what the agent was started with, and every request of its line carries it.
-// Own replay fixes its main thread by the same mark (replay isMain). Until
+// Own replay fixes its main thread by the prompt too (replay isMain). Until
 // the line is fixed, a request that offers tools without the prompt is off
 // it: another program calling through the turn's gateway, such as a hook that
 // runs before the agent's first request or a `claude -p` its shell runs,
