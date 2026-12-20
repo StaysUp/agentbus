@@ -118,7 +118,9 @@ func (overlayBackend) Open(r Request) (*Space, error) {
 		rootMode = rootInfo.Mode()
 	}
 	fail := func(err error) (*Space, error) {
-		overlayBackend{}.Close(s)
+		if unmountAll(s.Root) == nil {
+			_ = retire(s)
+		}
 		return nil, err
 	}
 	if err := os.MkdirAll(s.state(), 0o700); err != nil {

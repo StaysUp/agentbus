@@ -67,26 +67,16 @@ var removingMu sync.Mutex
 
 // retire takes s's record away, then moves its copy out of s.Root, then
 // removes both. It preserves uploaded session files (FilesDir) so Open can
-// safely retire a stale or absent copy without deleting images uploaded before
-// the turn starts. Close and RemoveLeft call retireWithFiles to remove
-// FilesDir as well.
+// safely retire a stale, absent, or failed-startup copy without deleting
+// images uploaded before the turn starts. Close and RemoveLeft call
+// retireWithFiles to remove FilesDir as well.
 func retire(s *Space) error {
-	return retireSpace(s, false)
-}
-
-// retireWithFiles is retire plus removing uploaded session files (FilesDir).
-func retireWithFiles(s *Space) error {
-	return retireSpace(s, true)
-}
-
-func retireSpace(s *Space, removeFiles bool) error {
 	// Even an Open retry must not retire a half-published Discard as an
 	// abandoned copy. Recover the original pair first, or refuse.
 	if err := s.recoverDiscard(); err != nil {
 		return err
 	}
-	hasFiles := removeFiles && exists(FilesDir(s.Workdir, s.ID))
-	if !exists(s.state()) && !exists(s.Root) && !exists(CacheDir(s)) && !exists(TempDir(s)) && !hasFiles {
+	if !exists(s.state()) && !exists(s.Root) && !exists(CacheDir(s)) && !exists(TempDir(s)) {
 		return nil
 	}
 	aside, err := newAside(s)
@@ -130,12 +120,25 @@ func retireSpace(s *Space, removeFiles bool) error {
 		doneAside(s.Workdir, aside)
 		return err
 	}
-	// And its uploaded session files (FilesDir), only on Close / RemoveLeft.
-	if removeFiles {
-		if err := moveAside(FilesDir(s.Workdir, s.ID), aside, "files"); err != nil {
-			doneAside(s.Workdir, aside)
-			return err
-		}
+	doneAside(s.Workdir, aside)
+	return nil
+}
+
+// retireWithFiles is retire plus removing uploaded session files (FilesDir).
+func retireWithFiles(s *Space) error {
+	if err := retire(s); err != nil {
+		return err
+	}
+	if !exists(FilesDir(s.Workdir, s.ID)) {
+		return nil
+	}
+	aside, err := newAside(s)
+	if err != nil {
+		return err
+	}
+	if err := moveAside(FilesDir(s.Workdir, s.ID), aside, "files"); err != nil {
+		doneAside(s.Workdir, aside)
+		return err
 	}
 	doneAside(s.Workdir, aside)
 	return nil

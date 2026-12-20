@@ -106,12 +106,12 @@ func (copyBackend) Open(r Request) (*Space, error) {
 	// a working shadow, and a crash before then is remade from scratch.
 	s.Nested, s.NoGitBelow = true, true
 	if err := s.initShadow(ctxOf(r)); err != nil {
-		copyBackend{}.Close(s)
+		retire(s)
 		return nil, err
 	}
 	s.Shadow = true
 	if err := s.record(); err != nil {
-		copyBackend{}.Close(s)
+		retire(s)
 		return nil, err
 	}
 	return s, nil
@@ -208,12 +208,12 @@ func openPlaces(r Request) (*Space, error) {
 	// beside the folders are recorded in one history.
 	s.Nested, s.NoGitBelow = true, true
 	if err := s.initShadow(ctxOf(r)); err != nil {
-		copyBackend{}.Close(s)
+		retire(s)
 		return nil, err
 	}
 	s.Shadow = true
 	if err := s.record(); err != nil {
-		copyBackend{}.Close(s)
+		retire(s)
 		return nil, err
 	}
 	return s, nil
