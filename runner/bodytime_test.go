@@ -6,7 +6,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -92,9 +95,36 @@ func TestAFinishCutOffEveryTimeIsGivenUp(t *testing.T) {
 	at := attemptOver(&answer{status: http.StatusRequestTimeout}, 0)
 	at.r.cfg.Logf = t.Logf
 	for try := 1; try <= maxRefusedSends; try++ {
-		if settled := at.sendFinish(context.Background(), queue.Finish{Status: queue.Finished}); settled != (try == maxRefusedSends) {
-			t.Fatalf("settled after %d tries cut off: %v, want it after %d", try, settled, maxRefusedSends)
+		if stop := at.sendFinish(context.Background(), queue.Finish{Status: queue.Finished}); stop != (try == maxRefusedSends) {
+			t.Fatalf("sent no more after %d tries cut off: %v, want it after %d", try, stop, maxRefusedSends)
 		}
+	}
+}
+
+// A finish given up that way was never answered, and control may still hold
+// its attempt: the turn's end stays kept for the next runner (pending.go,
+// lease.go). Control ends the turn on its own clock.
+func TestAFinishCutOffEveryTimeKeepsItsEnd(t *testing.T) {
+	var finishes atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/finish") {
+			finishes.Add(1)
+			w.WriteHeader(http.StatusRequestTimeout)
+		}
+		w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	r := &Runner{cfg: Config{Queue: srv.URL, Finishes: t.TempDir(), Logf: t.Logf}, short: srv.Client(), token: "tok"}
+	at := &attempt{r: r, job: queue.Job{ID: "job_1", Kind: queue.KindTurn, Turn: "t_1"}, session: "s1"}
+	at.a.ID, at.a.Number = "att_1", 1
+	// The tries before the last, and the waits between them, are the test above's.
+	at.cutFinishes = maxRefusedSends - 1
+	at.finish(context.Background(), queue.Finish{Status: queue.Finished, Session: "s1"})
+	if n := finishes.Load(); n != 1 {
+		t.Fatalf("the finish was sent %d times after its last cut-off, want 1", n)
+	}
+	if _, err := os.Stat(r.keptPath("att_1")); err != nil {
+		t.Fatalf("a finish control never answered took the turn's end off the disk: %v", err)
 	}
 }
 

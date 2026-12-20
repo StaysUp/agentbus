@@ -1163,13 +1163,17 @@ func (at *attempt) deliver(run context.Context, f queue.Finish) bool {
 		return false
 	}
 	f.LastSeq = at.lastSeq()
-	return wait(func() bool { return at.sendFinish(ctx, f) })
+	// A finish cut off every time is sent no more (sendFinish), but control
+	// never answered it: its end stays kept for the next runner.
+	return wait(func() bool { return at.sendFinish(ctx, f) }) && at.cutFinishes < maxRefusedSends
 }
 
-// sendFinish sends the finish once, and says whether that settles it: control
-// took it or refused it. One cut off on its way (408) maxRefusedSends times is
-// given up as refused: it meets a limit the link cannot, such as a proxy's, and
-// the turn would never end.
+// sendFinish sends the finish once, and says whether to send it no more:
+// control took it or refused it, or it was cut off on its way (408)
+// maxRefusedSends times. That one meets a limit the link cannot, such as a
+// proxy's, and sent on, the turn would never end. Control never answered it:
+// its end stays kept (deliver), and control ends the turn on its own clock once
+// the attempt's heartbeats stop (lease.go).
 func (at *attempt) sendFinish(ctx context.Context, f queue.Finish) bool {
 	var j queue.Job
 	status, err := at.post(ctx, "finish", jobs.Finishing(at.a.Number, f), &j, nil)
@@ -1180,8 +1184,10 @@ func (at *attempt) sendFinish(ctx context.Context, f queue.Finish) bool {
 	case err == nil && status == http.StatusOK:
 		at.r.down.heard()
 		at.r.cfg.Logf("job %s attempt %d %s %s", at.job.ID, at.a.Number, f.Status, f.Reason)
-	case err == nil && status < 500, at.cutFinishes >= maxRefusedSends:
+	case err == nil && status < 500:
 		at.r.cfg.Logf("job %s finish refused: %d", at.job.ID, status)
+	case at.cutFinishes >= maxRefusedSends:
+		at.r.cfg.Logf("job %s finish cut off %d times: its end is kept for the next runner", at.job.ID, at.cutFinishes)
 	default:
 		return false
 	}
