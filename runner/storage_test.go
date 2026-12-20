@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
@@ -81,6 +82,7 @@ func TestStorageKinds(t *testing.T) {
 	writeN(t, filepath.Join(copies, ".isolation", ws, "space.json"), 100)
 	writeN(t, filepath.Join(copies, ".caches", ws, "go", "x"), 5000)
 	writeN(t, filepath.Join(copies, ".temps", ws, "t1", "y"), 5000)
+	writeN(t, filepath.Join(copies, ".files", ws, "ses_1", "shot.png"), 5000)
 	writeN(t, filepath.Join(copies, "ws_fedcba9876543210", "b.txt"), 1000) // no record
 	agent, session := "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"
 	writeN(t, filepath.Join(work, "homes", "agents", agent, ".claude", "c"), 3000)
@@ -185,5 +187,24 @@ func TestStorageWalksOnlyWhatAJobTouched(t *testing.T) {
 	}
 	if c := kindOf(t, r.measureStorage(now.Add(storageMaxAge+2*time.Hour)), queue.StorageCopies); count(c) != 1 {
 		t.Errorf("after a's close: copies %+v, want count 1", c)
+	}
+}
+
+func TestStorageFileJobTouchesWorkspace(t *testing.T) {
+	r, root := storageRunner(t)
+	copies := filepath.Join(root, "work", "copies")
+	ws := "ws_cccccccccccccccc"
+	writeN(t, filepath.Join(copies, ws, "f"), 4096)
+	writeN(t, filepath.Join(copies, ".isolation", ws, "space.json"), 10)
+	now := time.Now()
+	first := kindOf(t, r.measureStorage(now), queue.StorageCopies).Bytes
+
+	writeN(t, filepath.Join(copies, ".files", ws, "ses_1", "shot.png"), 1<<20)
+	names := touchNames(queue.Job{Kind: queue.KindFile, Spec: queue.Spec{FileWorkspace: ids.WorkspaceID(ws)}})
+	r.meter.jobBegan(names)
+	r.meter.jobEnded(names)
+	after := kindOf(t, r.measureStorage(now.Add(time.Second)), queue.StorageCopies).Bytes
+	if after-first < 1<<20 {
+		t.Errorf("after file job: copies grew %d, want uploaded MB measured", after-first)
 	}
 }

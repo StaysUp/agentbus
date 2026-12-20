@@ -16,6 +16,7 @@ const (
 	PartRecord   = "record"   // .isolation/<id>, its record and checkpoints
 	PartCache    = "cache"    // .caches/<id>
 	PartTemp     = "temp"     // .temps/<id>
+	PartFiles    = "files"    // .files/<id>, uploaded session files
 	PartDiscard  = "discard"  // .discard/<id>, what a discard set aside
 	PartRemoving = "removing" // .removing, what a close could not remove yet
 	PartShared   = "shared"   // .isolation/.shared, a build before 0.6's shared copies
@@ -56,6 +57,8 @@ func Parts(workdir string) []Part {
 			kind = PartCache
 		case tempsFolder:
 			kind = PartTemp
+		case filesFolder:
+			kind = PartFiles
 		case ".discard":
 			kind = PartDiscard
 		case removingFolder:

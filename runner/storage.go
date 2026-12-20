@@ -91,7 +91,7 @@ type sized struct {
 // the state folder.
 func touchNames(job queue.Job) []string {
 	names := []string{stateName}
-	for _, n := range []string{string(job.Spec.Workspace), job.Session, string(job.Spec.AgentID)} {
+	for _, n := range []string{string(job.Spec.Workspace), string(job.Spec.FileWorkspace), job.Session, string(job.Spec.AgentID)} {
 		if n != "" {
 			names = append(names, n)
 		}
