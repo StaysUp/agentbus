@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
 )
@@ -224,8 +225,65 @@ func TestOutboxOpenFailsWithoutDisk(t *testing.T) {
 	if err := os.WriteFile(r.cfg.Outbox, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if r.openOutbox(ownAttempt(r)) != NoOutbox {
+	if r.openOutbox(workAttempt(r)) != NoOutbox {
 		t.Fatal("the outbox said it holds the turn with no place on disk")
+	}
+}
+
+// workAttempt is turn t_1's attempt on r as work builds it: its job's spec
+// names the session (created before its first turn), and the attempt holds
+// none until the turn starts. ownAttempt sets one, and so its tests could
+// not see an open that wrote nothing.
+func workAttempt(r *Runner) *attempt {
+	at := ownAttempt(r)
+	at.session = ""
+	at.job.Spec.Session = ids.SessionID("s1")
+	return at
+}
+
+// outboxEntryOf reads the entry of attempt id from w's outbox.
+func (w *outboxWorld) outboxEntryOf(t *testing.T, id string) outboxEntry {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(w.outbox, id+".json"))
+	if err != nil {
+		t.Fatalf("no outbox entry for %s: %v", id, err)
+	}
+	var e outboxEntry
+	if err := json.Unmarshal(b, &e); err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+// A turn is in the outbox on disk before its agent starts, kept under the
+// session its job names (it wrote nothing until the turn's first forward,
+// so a runner stopped before then left the turn's record to nobody).
+func TestOutboxOpenWritesTheEntryBeforeTheTurnStarts(t *testing.T) {
+	w := newOutboxWorld(t)
+	r := w.runner(t, http.NotFoundHandler(), nil)
+	if why := r.openOutbox(workAttempt(r)); why != "" {
+		t.Fatalf("open: %s", why)
+	}
+	if n := w.entries(t); n != 1 {
+		t.Fatalf("%d attempts in the outbox after the turn opened, want 1", n)
+	}
+	if e := w.outboxEntryOf(t, "att_1"); e.Session != "s1" || e.Turn != "t_1" {
+		t.Fatalf("entry is for session %q turn %q, want s1 t_1", e.Session, e.Turn)
+	}
+}
+
+// A job whose spec names no session is kept under the job's own, as
+// request opens it.
+func TestOutboxOpenKeysByTheJobsSessionWithoutASpecOne(t *testing.T) {
+	w := newOutboxWorld(t)
+	r := w.runner(t, http.NotFoundHandler(), nil)
+	at := workAttempt(r)
+	at.job.Spec.Session = ""
+	if why := r.openOutbox(at); why != "" {
+		t.Fatalf("open: %s", why)
+	}
+	if e := w.outboxEntryOf(t, "att_1"); e.Session != "s1" {
+		t.Fatalf("entry is for session %q, want s1", e.Session)
 	}
 }
 
