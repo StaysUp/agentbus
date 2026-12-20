@@ -880,3 +880,29 @@ func TestRecordSwapRefusesASymlinkedNewFile(t *testing.T) {
 		t.Fatalf("the record is no longer a plain file: %v", err)
 	}
 }
+
+// Linking a symlinked record can leave a symlink at the backup's name,
+// which halfSwapped cannot recognize after an interruption.
+func TestRecordSwapRefusesASymlinkedRecord(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	p := pathsOf(home, "", false)
+	recordWith(t, p.record, "t1", "t2")
+	if code, out, errs := record(home, "compact"); code != 0 {
+		t.Fatalf("compact: %d %s %s", code, out, errs)
+	}
+	moved := filepath.Join(home, "elsewhere.db")
+	if err := os.Rename(p.record, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(moved, p.record); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errs := record(home, "swap")
+	if code == 0 || !strings.Contains(errs, p.record+" is not a plain file") {
+		t.Fatalf("swap with a symlinked record: %d %s", code, errs)
+	}
+	if target, err := os.Readlink(p.record); err != nil || target != moved || exists(p.backup) || !exists(p.fresh) || !exists(p.receipt) {
+		t.Fatal("a refused swap changed the record, made a backup or moved a checked file")
+	}
+}

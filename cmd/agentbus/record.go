@@ -795,6 +795,11 @@ func swapRecord(p recordPaths, out io.Writer, env recordEnv) error {
 		return err
 	}
 	defer unlock()
+	// Link can link a symlink itself. The backup must be a second name
+	// for the old file so halfSwapped can recognize it after a stop.
+	if fi, err := os.Lstat(p.record); err != nil || !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a plain file: a swap needs the record itself to make a backup", p.record)
+	}
 	half := halfSwapped(p)
 	b, err := os.ReadFile(p.receipt)
 	if err != nil {
