@@ -328,7 +328,24 @@ func dedupe(in []string) []string {
 // UseBlobs gives the runner its blob store, once it has enrolled: a store
 // over HTTP needs the runner's own token.
 func (r *Runner) UseBlobs(src isolation.BlobSource, sink blobs.Sink) {
+	if c, ok := sink.(blobs.Client); ok {
+		sink = controlBlobs{c, r}
+	}
 	r.cfg.Blobs, r.cfg.BlobSink = src, sink
+}
+
+// controlBlobs is control's blob store as a runner calls it. Asking which of a
+// turn's files control lacks holds up the runner's stop no longer than its
+// other calls do (post). Sending a file takes what the file needs.
+type controlBlobs struct {
+	blobs.Client
+	r *Runner
+}
+
+func (c controlBlobs) Missing(ctx context.Context, hs []string) ([]string, error) {
+	ctx, cancel := c.r.pastStop(ctx)
+	defer cancel()
+	return c.Client.Missing(ctx, hs)
 }
 
 // attemptContext is ctx, ended also when the attempt's job is cancelled or

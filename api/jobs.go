@@ -26,6 +26,7 @@ func jobsRoute(a *API, w http.ResponseWriter, r *http.Request, _ string) {
 var (
 	staleReply    = ok(http.StatusConflict, jobs.JobError{}, "The attempt is no longer current (stale is true): stop its work. Or, for events, a gap: send from next.")
 	noAttempt     = fail(http.StatusNotFound, "No such attempt for this runner token, or this service keeps no job queue.")
+	cutOff        = fail(http.StatusRequestTimeout, "The call was cut off, or took over 5 minutes to arrive. Nothing was decided: send it again.")
 	noBlobs       = fail(http.StatusNotFound, "This service keeps no blob store, or no blob of that hash.")
 	noRunnerToken = fail(http.StatusUnauthorized, "A runner's token is required.")
 )
@@ -193,7 +194,7 @@ var runnerRoutes = []route{
 			"When a turn's job has ended and the runner's run.ended never arrived, control writes it, unsettled, from the job's result; the record keeps one run.ended per run, so the runner's own, sent first, wins. " +
 			"A record batch answered 5xx three times is given up: the runner's finish goes, and control closes the run whose end it did not get.",
 		body:    jobs.RecordBatch{},
-		replies: []reply{ok(200, jobs.RecordAck{}, "Stored."), badRequest, noAttempt, staleReply, storeFailed},
+		replies: []reply{ok(200, jobs.RecordAck{}, "Stored."), badRequest, cutOff, noAttempt, staleReply, storeFailed},
 		self:    true, serve: jobsRoute},
 	{method: "GET", path: "/api/v0/runner/attempts/{id}/decision", op: "attemptDecision",
 		idDoc:   "The attempt id, from take. Another shape gets 404.",
@@ -240,7 +241,7 @@ var runnerRoutes = []route{
 		doc: "The control plane's blob store holds every file of a snapshot and of a turn's changes, by the hex SHA-256 of its content. " +
 			"Of the hashes sent, at most 10000, the reply lists those it does not hold, so only those are sent. A runner's token.",
 		body:    blobs.MissingRequest{},
-		replies: []reply{ok(200, blobs.MissingReply{}, "The hashes not held."), badRequest, noBlobs, noRunnerToken},
+		replies: []reply{ok(200, blobs.MissingReply{}, "The hashes not held."), badRequest, cutOff, noBlobs, noRunnerToken},
 		self:    true, serve: jobsRoute},
 	{method: "POST", path: "/api/v0/runner/packs", op: "putBlobPack",
 		tag:     "Blobs",
@@ -292,7 +293,7 @@ var runnerRoutes = []route{
 			"A preview job (0.5.5) is an apply's dry run for GET /api/v0/workspaces/{id}/changes: the runner runs the apply's own code and stops before it writes, and answers result.preview with each file the apply would write, remove or refuse, with unified diffs and conflicts. Control stores it as a changes.previewed event. " +
 			"A job from before 0.5 keeps its outcome in its result.",
 		body: jobs.FinishCall{},
-		replies: []reply{ok(200, queue.Job{}, "The job, ended."), badRequest, noAttempt, staleReply,
+		replies: []reply{ok(200, queue.Job{}, "The job, ended."), badRequest, cutOff, noAttempt, staleReply,
 			fail(http.StatusServiceUnavailable, "The finish is saved and is being ended: send the same finish again."), storeFailed},
 		self: true, serve: jobsRoute},
 }
