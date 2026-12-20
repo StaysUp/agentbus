@@ -22,13 +22,15 @@ package cost
 // Residency is left unset and a residency call is reported incomplete. The
 // gpt-6.2-sol, gpt-6.2-astra and gpt-6.1-terra rows were read from the same
 // page on 2026-12-06. Its Flex table lists neither gpt-6.2 model, so a flex
-// call on one is reported incomplete.
+// call on one is reported incomplete. The gpt-6.3-astra row was read from
+// the same page on 2026-12-20; its Flex table does not list it either.
 //
-// Codex models: the catalog codex-cli 0.172.0 fetched on 2026-12-06
-// (~/.codex/models_cache.json) lists gpt-6.2-sol at priority 1 (its
-// default), then gpt-6.2-astra, gpt-6.1-terra, gpt-6.1-sol, gpt-6-astra,
-// gpt-6-sol, gpt-6-luna and, last, gpt-5.6-luna, which is not priced here
-// (#217). Its hidden models, such as "codex-auto-review", are left out.
+// Codex models: the catalog codex-cli 0.177.3 fetched on 2026-12-20
+// (~/.codex/models_cache.json) lists gpt-6.3-astra at priority 1 (its
+// default), then gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-terra, gpt-6.1-sol,
+// gpt-6-astra, gpt-6-sol, gpt-6-luna and, last, gpt-5.6-luna, which is not
+// priced here (#217). Its hidden models, such as "codex-auto-review", are
+// left out.
 
 // serverToolPrices is USD per use of a tool the vendor runs itself, keyed by
 // the count's name in the vendor's usage.
@@ -114,6 +116,20 @@ var builtin = []Price{
 	},
 
 	// OpenAI, columns: input, output, cached input, 30m write, 12h write.
+	{
+		Vendor: OpenAI, Model: "gpt-6.3-astra",
+		Tiers: map[Tier]Rates{
+			Standard: openaiRates(8, 40, 0.40, 10, 20),
+			Batch:    openaiRates(4, 20, 0.20, 5, 10),
+			Fast:     openaiRates(16, 80, 0.80, 20, 40),
+		},
+		LongAbove: 272_000,
+		LongTiers: map[Tier]Rates{
+			Standard: openaiRates(16, 60, 0.80, 20, 40),
+			Batch:    openaiRates(8, 30, 0.40, 10, 20),
+			Fast:     openaiRates(32, 120, 1.60, 40, 80),
+		},
+	},
 	{
 		Vendor: OpenAI, Model: "gpt-6.2-sol",
 		Tiers: map[Tier]Rates{
