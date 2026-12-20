@@ -148,6 +148,14 @@ func TestBraceExpansion(t *testing.T) {
 		{"'{rm,-rf}' x", Allow},                  // quoted: no expansion, a command named {rm,-rf}
 		{"{rm} x", Allow},                        // no comma: no expansion
 		{"git push{,}", Refuse},                  // git push push
+		{"{git,} push", Refuse},                  // git push: the empty alternative is removed
+		{"git {,} push", Refuse},                 // git push
+		{"git -C . {,} push", Refuse},            // git -C . push
+		{"bash -c '{git,} push'", Refuse},        // the inner line is read the same way
+		{"{rm,} -rf x", Refuse},                   // rm -rf x
+		{"echo {,}", Allow},                      // echo, with no argument left
+		{`echo {"",x}`, Allow},                   // a quoted empty stays an argument
+		{`git {"",push}`, Allow},                 // git "" push: no subcommand push
 		{"echo {1..100}{1..100}{1..100}", Allow}, // too large to expand: an argument
 		{"{1..100}{1..100}{1..100} x", Refuse},   // too many words to read what it may run
 	} {
