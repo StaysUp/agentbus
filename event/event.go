@@ -360,7 +360,7 @@ var Kinds = []KindInfo{
 	{RunnerGone, "A runner or a connector stopped asking control for work for a minute: runner is its machine's id. It may come back; a turn it was running whose lease runs out ends as runner_lost. No session. Show it as a warning.", []string{"runner"}},
 	{RunnerReported, "A runner's report changed what a client reads of its CLIs: its first report since it started, or a CLI found or no longer found, its version, its login or its models. runner is its machine's id; GET /api/v0/runners/{runner} and GET /api/v0/harnesses hold the report. A client that shows sign-in states reads them again on it, rather than waiting for its next poll. No session.", []string{"runner"}},
 	{RunnerRemoved, "The person removed a runner that was offline (POST /api/v0/runners/{id}/remove): runner is its machine's id. Its token works no more and it is no longer listed; its sessions, jobs and their events stay, but its sessions take no more turns or reviews. No session.", []string{"runner"}},
-	{SettingsChanged, "The settings changed, through the API or by the one-time import of the settings files: setting is permissions, instructions or agents; keys names what changed (a policy key such as limits.max_cost_usd_per_tree, text for the instructions, an agent id or id.field such as a_1234.model); settings_version is the settings version the change made. On an import, file is the file the setting came from. A build that changed a default writes the old value into the person's policy on its first start: a change of permissions with no file, whose keys are those defaults. Names only: never a value, so never a secret. The change and this event are stored together: the settings database keeps the event until the record has it. No session.", []string{"setting", "settings_version"}},
+	{SettingsChanged, "The settings changed, through the API or by the one-time import of the settings files: setting is permissions, instructions or agents; keys names what changed (a policy key such as limits.max_cost_usd_per_tree, text for the instructions, an agent id or id.field such as a_1234.model); settings_version is the settings version the change made. On an import, file is the file the setting came from. An agent made from a package: package names it (its name and version), kept once, on this create. A build that changed a default writes the old value into the person's policy on its first start: a change of permissions with no file, whose keys are those defaults. Names only: never a value, so never a secret. The change and this event are stored together: the settings database keeps the event until the record has it. No session.", []string{"setting", "settings_version"}},
 	{SignInCodeMade, "A new one-time sign-in link for the cockpit was made through the API (POST /api/v0/signin/codes with an API key), or through agentbus open's socket in the data folder, which needs no key. The code is never in the record. No session.", nil},
 	{KeyCreated, "An API key was made: by POST /api/v0/keys, with a key or by a Direct agent's turn (by says which), by the cockpit's sign-in (POST /api/v0/signin), or as the person's first key at setup or upgrade. key_id and key_name name it. Its value and its hash are never in the record. No session.", []string{"key_id", "key_name"}},
 	{SecretSet, "A secret was set in control's secret store (PUT /api/v0/secrets/{kind}/{name}), in place of any set before: secret is its name, such as model/anthropic, secret_source the store that keeps it (control), secret_version the version the set made, and by who set it: the person (through a key, named) or a Direct agent's turn. Its value is never in the record. Stored before the set answers; a set whose event cannot be stored is undone. No session.", []string{"secret", "secret_source", "secret_version"}},
@@ -603,6 +603,9 @@ type Event struct {
 	Setting string   `json:"setting,omitempty" doc:"On settings.changed: permissions, instructions or agents."`
 	Keys    []string `json:"keys,omitempty" doc:"On settings.changed: the names of what changed, never a value: policy keys such as limits.max_cost_usd_per_tree, text, agent ids or id.field. Absent when the import found nothing changed from the defaults."`
 	File    string   `json:"file,omitempty" doc:"On settings.changed of the one-time import: the file the setting came from, permissions.toml, instructions.md or agents.json. Before 0.5: the file written."`
+	// Package, only on the settings.changed of an agent made from a
+	// package: which package, by name and version.
+	Package *PackageRef `json:"package,omitempty" doc:"On settings.changed of an agent made from a package (POST /api/v0/agents with from), once, on its create: {package, version}, the package's name and the version the agent was made from. The agent keeps the same as its from. Absent on every other change, a later edit of that agent too."`
 	// SettingsVersion, on settings.changed and a run's turn.started: the
 	// settings version.
 	SettingsVersion int64 `json:"settings_version,omitempty" doc:"On settings.changed: the settings version the change made. On a run's turn.started: the settings version the turn started under. It moves up by one with every change; absent before 0.5."`
@@ -1010,6 +1013,13 @@ type PreviewedFile struct {
 	DiffLeftOut bool    `json:"diff_left_out,omitempty" doc:"The content changes and no diff is here: binary, a link, over 256 KiB, or past the 1 MiB of all diffs."`
 	OldMode     string  `json:"old_mode,omitempty" doc:"The file's permission bits in the folder now, in octal such as 0644, when the apply changes them; with new_mode."`
 	NewMode     string  `json:"new_mode,omitempty" doc:"The permission bits the apply leaves, in octal such as 0755, when they change; with old_mode."`
+}
+
+// PackageRef names one version of a package (GET /api/v0/packages): what a
+// thing made from one keeps as its from.
+type PackageRef struct {
+	Package string `json:"package" doc:"The package's name: an agent package, as GET /api/v0/packages?kind=agent lists it."`
+	Version int    `json:"version" doc:"The package's version the thing was made from."`
 }
 
 // By says who asked for something, by the kind of token it came with. Never

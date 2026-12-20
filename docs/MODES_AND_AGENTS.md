@@ -10,6 +10,14 @@ New agent dialog starts on Direct. There is no default: `POST /api/v0/agents` wi
 refused with 400. A session works the way its agent does: a Copy agent in a copy, a Direct agent
 in your folder.
 
+An agent can start from a package: a ready-made agent with a name, a role and a mode.
+`GET /api/v0/packages?kind=agent` lists them, and
+`POST /api/v0/agents {"from": {"package": "reviewer"}, "with": {"harness": "codex"}}` makes one.
+Fields you send win over the package's. The package grants nothing: only who may make an agent
+may make one from a package. An agent's description is its role, up to 16 KiB. A Claude Code or
+Codex turn is told the whole role. OpenCode and Antigravity turns get no instructions (see Known
+limits below), so they do not get the role either.
+
 - **Direct.** The session works in your folder itself, like your terminal. No wall, no rules.
   A Direct agent acts as you: it can manage AgentBus as you can, its settings, saved agents,
   keys and approvals included.

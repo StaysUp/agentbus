@@ -515,11 +515,13 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	// /api/v0/folder-checks/{id}, and with GET /api/v0/runners/{id} (0.7.0):
 	// one route asks a machine to act, and starts no turn. 92 with GET
 	// /api/v0/secrets and PUT and DELETE /api/v0/secrets/{kind}/{name}
-	// (0.7.1): the secret store, which starts no turn. 93 with POST
-	// /api/v0/sessions/{id}/files, which puts an image into the session's own
-	// folder on its machine and starts no turn.
-	if len(ops) != 93 {
-		t.Errorf("%d endpoints, want 93: %v", len(ops), ops)
+	// (0.7.1): the secret store, which starts no turn. 95 with GET
+	// /api/v0/packages, GET /api/v0/packages/{kind}/{id} and POST
+	// /api/v0/packages/check (0.7.1): packages read and checked, which start
+	// no turn. 96 with POST /api/v0/sessions/{id}/files, which puts an image
+	// into the session's own folder on its machine and starts no turn.
+	if len(ops) != 96 {
+		t.Errorf("%d endpoints, want 96: %v", len(ops), ops)
 	}
 	for _, want := range []string{"POST /api/v0/turns", "GET /api/v0/turns", "GET /api/v0/turns/{id}", "POST /api/v0/turns/{id}/stop",
 		"GET /api/v0/turns/{id}/diff", "GET /api/v0/workspaces/{id}/changes", "POST /api/v0/workspaces/{id}/apply",

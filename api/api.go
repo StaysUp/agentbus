@@ -36,6 +36,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
@@ -147,6 +148,11 @@ type Config struct {
 	// in memory: the built-in tools are still served, and add and remove last
 	// only this process. New sets the built-in tools on it.
 	Tools *toolreg.Registry
+
+	// Packages are the packages control serves (/api/v0/packages), and
+	// from which POST /api/v0/agents makes an agent with from: the
+	// built-ins this binary carries (packages.Builtin). Nil serves none.
+	Packages *packages.Set
 
 	// Logf writes one line to the service log for each change the API
 	// makes to control's own state, such as a settings file written.

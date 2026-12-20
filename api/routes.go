@@ -14,6 +14,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
@@ -173,6 +174,7 @@ var tags = []struct {
 	{name: "Workspaces", doc: "A workspace is where turns run: it owns the folder, the machine and the mode (direct: the folder as it is; copy: a copy behind a wall; sandbox: a copy behind a wall, under the permission rules). Create one, then create a session in it, then run the session's turns. The folder and the mode are the workspace's; a session carries neither. A sandbox copy whose work is all applied or discarded is put away by itself after a quiet time; the next turn makes a fresh one."},
 	{name: "Agents", doc: "Saved agents: a harness, how it reaches its model, the model and a name. A turn names one."},
 	{name: "Machines", doc: "The machines turns run on. Each machine's runner reports what it has in one report, read at GET /api/v0/runners/{id} and in each row of GET /api/v0/runners: its harnesses, its wall, its copies, its inventory, its folders and its traits. GET /api/v0/harnesses and GET /api/v0/folders are views of the same report. A machine is asked to act through one route, POST /api/v0/machine-actions, with the kind of action as data."},
+	{name: "Packages", doc: "A package is a named, versioned definition: a shortcut for the fields of one kind's create request. It runs nothing, holds no credential and grants nothing. Adding one is that kind's own create call with from, such as POST /api/v0/agents with from and with, under that call's own rules. The built-in packages come from the public registry repository, StaysUp/agentbus-registry, bundled into each release."},
 	{name: "Tools", doc: "The tools control serves to agents: the built-in ones and the person's own, in one stored format. List, add and remove them. Only an API key or a Direct agent's turn adds or removes one: a tool's name is what the rules match."},
 	{name: "Reactions", doc: "An on is a standing instruction: when an event happens, do something. The on you register watches an event kind on the record with a filter: every turn.completed in one session, delivered to another session as its next turn. Register one, list it and remove it here. A session a turn opens (POST /api/v0/sessions with a turn token) gets one at its opening, delivering to the opening turn's session: that is how ask_agent, review_turn and run_command hear back. Control also keeps ons of its own: built-in ons that put a sandbox copy away once its work is applied or discarded and it has been quiet. A row on control; nothing waits."},
 	{name: "Settings", doc: "The policy and the instructions every turn gets, and the subscriptions control holds for runners. Only an API key or a Direct agent's turn changes them or reads a subscription; a Copy or Sandbox turn may read the rest, and each subscription's plan usage (GET /api/v0/plan-usage)."},
@@ -742,7 +744,10 @@ var routes = slices.Concat([]route{
 			"The key itself is never sent to a runner or an agent, and never shown or logged. " +
 			"access api uses the vendor's own API key, set once in Settings (PUT /api/v0/subscriptions/{name}/key: anthropic for claude, openai for codex, gemini for agy); control's relay adds it to the agent's calls, which carry only a placeholder, and a turn while none is set is refused with where to set it. " +
 			"access xai (a provider) needs a model in xAI's naming, such as grok-4.7; control's relay adds the xAI API key set in Settings (PUT /api/v0/subscriptions/xai/key) to the agent's calls, which carry only a placeholder, and a turn while none is set is refused. " +
-			"opencode runs on access openrouter or xai." + plannedRefused(),
+			"opencode runs on access openrouter or xai." + plannedRefused() + "\n\n" +
+			"Made from a package: send from {package} and with (its inputs), and any of the fields above over the package's. " +
+			"The agent records once what it was made from: the reply and every later read carry from {package, version}, read-only, and the create's settings.changed event carries the same under package {package, version}. " +
+			"Nothing compares it with a newer package or updates the agent from it; a newer package is a new agent to make.",
 		body:    NewAgent{},
 		replies: []reply{ok(201, SavedAgent{}, "Saved."), badRequest, fail(404, "This service keeps no saved agents."), fail(409, "Too many agents."), storeFailed},
 		serve:   plain((*API).createSaved)},
@@ -1028,7 +1033,7 @@ var routes = slices.Concat([]route{
 			"Takes an API key, or a Direct agent's turn. agentbus open does not call this: it asks the service through its socket in the data folder, which only the person's OS user can open, with a proof read from the data folder that no Copy or Sandbox turn can read, and which needs no key, so the person gets back in with every key revoked. A Copy or Sandbox turn's token gets 403, since the code trades for an API key; a Direct turn may make one, as it may make a key. Each code made is recorded as a signin.code_made event, never the code. No body is read.",
 		replies: []reply{ok(200, SignInCode{}, "The new code."), badRequest},
 		serve:   plain((*API).newSignInCode)},
-}, commandRoutes, updateRoutes, runnerRoutes, settingsRoutes, subscriptionRoutes, keyRoutes(), secretRoutes, apiKeyRoutes, []route{modelsRoute})
+}, packageRoutes, commandRoutes, updateRoutes, runnerRoutes, settingsRoutes, subscriptionRoutes, keyRoutes(), secretRoutes, apiKeyRoutes, []route{modelsRoute})
 
 // match reports whether p is rt's path, the id in it, and the values of its
 // other parameters, by name.
@@ -1045,7 +1050,8 @@ func (rt *route) match(p string) (id string, vals map[string]string, ok bool) {
 			}
 			id = got[i]
 		case w == "{kind}" || w == "{name}":
-			// The two parts of a secret's name (secrets.go).
+			// A package's kind (packages.go), or the two parts of a secret's
+			// name (secrets.go).
 			if !secretPart.MatchString(got[i]) {
 				return "", nil, false
 			}
@@ -1145,4 +1151,44 @@ func plannedRefused() string {
 		return ""
 	}
 	return " A harness that is only planned (" + harness.PlannedList() + ") is refused: not available yet."
+}
+
+// packageRoutes are /api/v0/packages: list, read and check. The packages
+// served are the built-ins this binary carries; adding one is
+// POST /api/v0/agents with from.
+var packageRoutes = []route{
+	{method: "GET", path: "/api/v0/packages", op: "listPackages", action: run.ActRead,
+		tag:     "Packages",
+		summary: "List packages",
+		doc: "The packages control serves, by kind and then name: facts only, with the first line of each description as summary. The whole package is read from GET /api/v0/packages/{kind}/{id}.\n\n" +
+			"Today these are the built-ins: the packages of the public registry repository, StaysUp/agentbus-registry, bundled into this release. " +
+			"A folder of that repository holds one kind, one file per package: agents/ holds the agent packages, and agents/founder.yaml is the agent package founder. " +
+			"A build from source that was not packed (tools/pack-registry.sh) carries no built-ins, and lists none. " +
+			"This release adds agent packages only: a package of any other kind is refused by its check, so none is listed.",
+		query:     []param{{name: "kind", doc: "Only packages of this kind: agent, integration or program. Another word is 400."}},
+		replies:   []reply{ok(200, PackageList{}, "The packages."), badRequest},
+		at:        atNothing,
+		wrappable: true,
+		serve:     plain((*API).listPackages)},
+	{method: "GET", path: "/api/v0/packages/{kind}/{id}", op: "getPackage", action: run.ActRead,
+		idDoc:   "The package's name, such as founder.",
+		tag:     "Packages",
+		summary: "Get a package",
+		doc: "One package, whole: its header, its inputs and its spec, the body of its kind's create request with $inputs.<name> where an input's value goes. " +
+			"kind is the singular word, agent, while the registry repository's folder is plural: agents/founder.yaml is GET /api/v0/packages/agent/founder.",
+		replies: []reply{ok(200, packages.Package{}, "The package."), badRequest, fail(404, "No such package.")},
+		at:      atNothing,
+		serve:   (*API).getPackage},
+	{method: "POST", path: "/api/v0/packages/check", op: "checkPackage", action: run.ActRead,
+		tag:     "Packages",
+		summary: "Check a package",
+		doc: "Check a package, sent as the body in YAML or JSON, as a file of the registry repository holds it. Nothing is stored. " +
+			"It is the one check: the same code checks the built-ins this binary carries, the registry repository's pull requests (agentbus packages check), and every package read. " +
+			"The reply says whether it is valid and, when it is not, the field and why: one refusal, the first found. " +
+			"It refuses any field that could hold a secret (by its name, such as api_key or token, or a value shaped like a key), a value that holds $inputs other than as the whole value $inputs.<name>, an input no field uses, and the kinds integration, program and harness, which this release does not add yet. " +
+			"An agent's spec is checked as POST /api/v0/agents checks its body, with each input's default, first enum value or a fitting sample in its place.",
+		body:    packages.Package{},
+		replies: []reply{ok(200, PackageChecked{}, "Checked: valid, or the field and why."), badRequest, fail(413, "The body is over 64 KiB.")},
+		at:      atNothing,
+		serve:   plain((*API).checkPackage)},
 }

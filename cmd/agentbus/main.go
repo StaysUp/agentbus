@@ -68,6 +68,7 @@ import (
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/logfile"
 	"github.com/staysup/agentbus/models"
+	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/redact"
 	"github.com/staysup/agentbus/replay"
@@ -123,6 +124,9 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	if args[0] == "api" {
 		fmt.Fprintln(stderr, apiRetired)
 		return 2
+	}
+	if args[0] == "packages" {
+		return runPackages(args[1:], stdout, stderr)
 	}
 	if args[0] == "connect" {
 		fmt.Fprintln(stderr, connectRemoved)
@@ -233,6 +237,9 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	// before its start until a file of its own is there, so it can stop
 	// control in between.
 	c.startHold = getenv("AGENTBUS_TEST_START_HOLD")
+	// Env only, like the start hold: a cross-process test serves its own
+	// fixture packages, as a source build carries no built-ins.
+	c.testPackages = getenv("AGENTBUS_TEST_PACKAGES")
 	// Env only, like the start hold: a cross-process test shortens the probe
 	// interval control gives its runners, so a report goes stale in seconds,
 	// not 3 minutes.
@@ -418,6 +425,10 @@ type config struct {
 	// hold's timeout without a real minute. Env only (AGENTBUS_TEST_HOLD_MS),
 	// never a flag or in any help or doc, like the test upstreams above.
 	holdMS int
+	// testPackages, test only (AGENTBUS_TEST_PACKAGES): a folder laid out
+	// as the registry repository, whose packages control serves in place of
+	// the built-ins this binary carries.
+	testPackages string
 	// startHold, test only (AGENTBUS_TEST_START_HOLD): a runner holds each
 	// taken turn before its start until something is at this path.
 	startHold string
@@ -1158,6 +1169,24 @@ func start(c config) (*service, error) {
 			return nil, err
 		}
 	}
+	// The packages control serves: the built-ins this binary carries. A
+	// packed file this build's check refuses stops the start, as the release
+	// was packed from a registry it cannot read.
+	var pkgs *packages.Set
+	if c.mode != modeRunner {
+		if c.testPackages != "" {
+			pkgs, err = packages.Load(os.DirFS(c.testPackages), packages.SourceBuiltin)
+		} else {
+			pkgs, err = packages.Builtin()
+		}
+		if err != nil {
+			ln.Close()
+			svcLog.Close()
+			st.Close()
+			closeQ()
+			return nil, err
+		}
+	}
 	var keys api.KeyStore
 	if q != nil {
 		keys = q
@@ -1165,7 +1194,7 @@ func start(c config) (*service, error) {
 	acfg := api.Config{Store: st, Keys: keys, Port: port, AnyHost: !loopback,
 		BaseURL: baseURL, Origin: c.origin, Hosts: c.hosts, Getenv: c.getenvOr(), Build: build(debug.ReadBuildInfo()),
 		Queue: q, Jobs: runnerJobs, Engine: eng, TurnWait: c.turnWait, Agents: saved, Settings: cfgStore,
-		Tools: toolReg, Logf: svcLog.Printf}
+		Tools: toolReg, Packages: pkgs, Logf: svcLog.Printf}
 	if q != nil {
 		acfg.Subscriptions = subs
 		acfg.Models = modelSources(c, subs)

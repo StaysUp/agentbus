@@ -598,6 +598,9 @@ func TestAgentMayWhatOwnerMay(t *testing.T) {
 			{"PATCH", "/api/v0/settings/permissions", "{}"},
 			{"PUT", "/api/v0/settings/instructions", "{}"},
 			{"POST", "/api/v0/agents", "{}"},
+			// A package grants nothing: an agent made from one passes the
+			// same door as any create.
+			{"POST", "/api/v0/agents", `{"from":{"package":"test_lead"},"with":{"harness":"claude"}}`},
 			{"DELETE", "/api/v0/agents/a1", ""},
 			{"POST", "/api/v0/tools", "{}"},
 			{"POST", "/api/v0/runners/r1/remove", ""},

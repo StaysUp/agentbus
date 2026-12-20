@@ -29,6 +29,7 @@ import (
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/settings"
 )
 
@@ -124,6 +125,9 @@ var turnTokenDoc = map[string]string{
 	"stopTurn":          docStop,
 	"listAgents":        docAnyRead,
 	"getAgent":          docAnyRead,
+	"listPackages":      docAnyRead,
+	"getPackage":        docAnyRead,
+	"checkPackage":      docAnyRead,
 	"listHarnesses":     docAnyRead,
 	"listModels":        docAnyRead,
 	"workspaceChanges":  docChanges,
@@ -217,13 +221,27 @@ var constraints = map[string]func(*openapi3.Schema){
 		s.Type = &openapi3.Types{"string", "null"}
 		s.Enum = []any{"", settings.ModeDirect, settings.ModeCopy, settings.ModeSandbox, nil}
 	},
+	// A new agent needs name, harness, access and mode, or from: a package
+	// may give any of them, and the body's own fields lie over it.
 	"NewAgent": func(s *openapi3.Schema) {
 		closed(s)
-		if !slices.Contains(s.Required, "mode") {
-			s.Required = append(s.Required, "mode")
+		whole := slices.Clone(s.Required)
+		if !slices.Contains(whole, "mode") {
+			whole = append(whole, "mode")
 		}
+		s.Required = nil
+		// with is read only with from.
+		noWith := &openapi3.SchemaRef{Value: &openapi3.Schema{Required: []string{"with"}}}
+		s.AnyOf = openapi3.SchemaRefs{{Value: &openapi3.Schema{Required: whole, Not: noWith}}, {Value: &openapi3.Schema{Required: []string{"from"}}}}
 	},
-	"NewAgent.mode": modeEnum,
+	"NewAgent.with": func(s *openapi3.Schema) {
+		s.Type = &openapi3.Types{"object"}
+		s.Format, s.Items = "", nil
+		s.AdditionalProperties = openapi3.AdditionalProperties{Schema: &openapi3.SchemaRef{Value: openapi3.NewStringSchema()}}
+	},
+	"PackageFrom":         closed,
+	"PackageFrom.package": pattern(packages.NameShape.String()),
+	"NewAgent.mode":       modeEnum,
 
 	"EventRequest":         closed,
 	"EventRequest.kind":    pattern(customKind.String()),
@@ -633,6 +651,12 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 				WithDescription(idDoc).
 				WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}, Pattern: sessionID.String()})})
 		}
+		// {kind} is a package's kind here, and a secret's first part below.
+		if strings.HasPrefix(rt.path, "/api/v0/packages") && strings.Contains(rt.path, "{kind}") {
+			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewPathParameter("kind").
+				WithDescription("The package's kind, the singular word: agent. Its folder in the registry repository is the plural, agents/.").
+				WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}, Enum: anys(packages.Kinds())})})
+		}
 		if strings.Contains(rt.path, "{call}") {
 			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewPathParameter("call").
 				WithDescription("A model call of the turn: the exchange field of its events, as GET /api/v0/turns/{id}/calls lists it.").
@@ -652,7 +676,7 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 			{"kind", "The first part of the secret's name, such as model in model/anthropic."},
 			{"name", "The second part of the secret's name, such as anthropic in model/anthropic."},
 		} {
-			if strings.Contains(rt.path, "{"+part.name+"}") {
+			if strings.HasPrefix(rt.path, "/api/v0/secrets") && strings.Contains(rt.path, "{"+part.name+"}") {
 				op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewPathParameter(part.name).
 					WithDescription(part.doc + " Another shape gets 404.").
 					WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}, Pattern: credentials.NamePart})})

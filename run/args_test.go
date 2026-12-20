@@ -207,6 +207,12 @@ func TestAgentText(t *testing.T) {
 	if got := agentText("", "Reviews Go changes."); got != "" {
 		t.Errorf("no saved agent: %q", got)
 	}
+	// A role of many lines, at the 16 KiB limit, is told whole.
+	role := "Reviews Go changes.\n\nRead the diff.\nReport findings with P levels.\n"
+	role += strings.Repeat("r", 16<<10-len(role))
+	if got, want := agentText("Reviewer", role), "You are the AgentBus agent \"Reviewer\". What you are for: "+strings.TrimSpace(role); got != want {
+		t.Errorf("a long role is not told whole: %d bytes, want %d", len(got), len(want))
+	}
 }
 
 func TestTurnEnv(t *testing.T) {

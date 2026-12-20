@@ -17,6 +17,9 @@ release, though it never sees a token.
 
 1. **Tag the cockpit first.** The release packs the cockpit at the tag of the same name
    (`tools/pack-cockpit.sh`), so `StaysUp/agentbus-cockpit` needs `vX.Y.Z` before this repo does.
+   **Tag the registry too.** The release packs the registry's packages at the tag of the same
+   name (`tools/pack-registry.sh`), so `StaysUp/agentbus-registry` needs `vX.Y.Z` as well. A dry
+   run packs the registry's `main`.
 2. **Write the notes.** Add `release-notes/vX.Y.Z.md` on `main`, reviewed like any change. It
    becomes the release body word for word. In the same change, run
    `sh tools/changelog-join.sh X.Y.Z`. It moves every file in `changes/` into `CHANGELOG.md`

@@ -41,8 +41,11 @@ const DefaultKeyEnv = "OPENROUTER_API_KEY"
 // MaxName bounds an agent's name, in bytes.
 const MaxName = 100
 
-// MaxDescription bounds an agent's description, in bytes.
-const MaxDescription = 500
+// MaxDescription bounds an agent's description, in bytes: 16 KiB. The
+// description is the agent's role: a first line that says what it is for, a
+// blank line, then the role text. A turn is told it whole (run's agentText);
+// lists show its first line.
+const MaxDescription = 16 << 10
 
 // MaxAgents bounds how many agents are kept.
 const MaxAgents = 200
@@ -51,7 +54,7 @@ const MaxAgents = 200
 type Agent struct {
 	ID          ids.AgentID `json:"id" doc:"The agent's id. A turn names it in agent."`
 	Name        string      `json:"name" doc:"What the person calls it, such as Claude Code · sonnet. Unique, ignoring case."`
-	Description string      `json:"description,omitempty" doc:"What the agent is for, in a few words."`
+	Description string      `json:"description,omitempty" doc:"The agent's role: a first line that says what it is for, then, after a blank line, the role text. A claude or codex turn is told it whole, in the instructions it gets; opencode and agy turns get no instructions."`
 	// Owner is whose authority and subscription the agent uses. An agent
 	// stored before 0.6.14 has none stored and reads as the store's owner.
 	Owner   event.Owner `json:"owner"`
@@ -65,9 +68,12 @@ type Agent struct {
 	// Home is whose config the agent's harness reads: HomePerson or
 	// HomeAgent. Set when the agent is created, never changed after (design
 	// 16.11). An agent stored without one reads HomePerson.
-	Home    string    `json:"home,omitempty" doc:"Whose setup the agent's harness reads: person (the person's own config folder on the machine, as before) or agent (a config folder of the agent's own on each machine that runs it, kept across its sessions; only the tool's login is shared)."`
-	Created time.Time `json:"created"`
-	Updated time.Time `json:"updated"`
+	Home string `json:"home,omitempty" doc:"Whose setup the agent's harness reads: person (the person's own config folder on the machine, as before) or agent (a config folder of the agent's own on each machine that runs it, kept across its sessions; only the tool's login is shared)."`
+	// From is the package the agent was made from, kept as made. Nothing
+	// reads it when a turn runs: the agent's own fields are the whole agent.
+	From    *event.PackageRef `json:"from,omitempty"`
+	Created time.Time         `json:"created"`
+	Updated time.Time         `json:"updated"`
 }
 
 // Home values (Agent.Home).
@@ -89,7 +95,7 @@ const HomeFixed = "home is set when the agent is created and cannot be changed: 
 type Fields struct {
 	Name string `json:"name" doc:"1 to 100 bytes, unique among the agents, ignoring case."`
 	// Description is a pointer so an update that leaves it out keeps it.
-	Description *string `json:"description,omitempty" doc:"What the agent is for, at most 500 bytes of text. Optional. On an update, absent keeps the agent's description and an empty string clears it."`
+	Description *string `json:"description,omitempty" doc:"The agent's role, at most 16384 bytes (16 KiB) of text: a first line that says what it is for, a blank line, then the role text. A claude or codex turn is told it whole; lists show the first line. Optional. On an update, absent keeps the agent's description and an empty string clears it."`
 	Harness     string  `json:"harness" doc:"The program that runs the agent's loop. A harness that is only planned is refused as not available yet."`
 	Access      string  `json:"access" doc:"subscription, openrouter or api. api uses the vendor's API key set in Settings (claude: Anthropic, codex: OpenAI, agy: Gemini). opencode runs on openrouter, or on a provider: xai (the xAI API key set in Settings)."`
 	Model       string  `json:"model,omitempty" doc:"Optional for subscription and api. Required for openrouter and a provider."`
@@ -136,44 +142,52 @@ func (e *Invalid) Error() string { return e.Why }
 // Check says what is wrong with f, or "". It fills KeyEnv for openrouter and
 // trims the name.
 func Check(f *Fields) string {
+	_, why := CheckField(f)
+	return why
+}
+
+// CheckField is Check, with the field the refusal is about: name,
+// description, harness, access, model, key_env or mode. Both "" when f is
+// fine.
+func CheckField(f *Fields) (field, why string) {
 	f.Name = strings.TrimSpace(f.Name)
 	switch {
 	case f.Mode != "" && !validMode(f.Mode):
-		return BadMode
+		return "mode", BadMode
 	case f.Home != "" && f.Home != HomePerson && f.Home != HomeAgent:
-		return BadHome
+		return "home", BadHome
 	case f.Name == "" || len(f.Name) > MaxName || !utf8.ValidString(f.Name) || strings.ContainsAny(f.Name, "\x00\r\n"):
-		return "name must be 1 to 100 bytes of text on one line"
+		return "name", "name must be 1 to 100 bytes of text on one line"
 	case planned(f.Harness):
-		return "harness " + f.Harness + " is not available yet (planned: " + harness.PlannedList() + "); use " + harness.NameList()
+		return "harness", "harness " + f.Harness + " is not available yet (planned: " + harness.PlannedList() + "); use " + harness.NameList()
 	case !known(f.Harness):
-		return "harness must be " + harness.NameList()
+		return "harness", "harness must be " + harness.NameList()
 	case f.Access != Subscription && f.Access != OpenRouter && f.Access != API && !isProvider(f.Access):
-		return "access must be subscription, openrouter, api or a provider (xai)"
+		return "access", "access must be subscription, openrouter, api or a provider (xai)"
 	case !offers(f.Harness, f.Access):
-		return "harness " + f.Harness + " cannot use access " + f.Access + " yet"
+		return "access", "harness " + f.Harness + " cannot use access " + f.Access + " yet"
 	case f.Model != "" && !run.ModelShape.MatchString(f.Model):
-		return "model must match " + run.ModelShape.String()
+		return "model", "model must match " + run.ModelShape.String()
 	case f.Description != nil && (len(*f.Description) > MaxDescription || !utf8.ValidString(*f.Description) || strings.ContainsRune(*f.Description, 0)):
-		return "description must be at most 500 bytes of text"
+		return "description", "description must be at most " + strconv.Itoa(MaxDescription) + " bytes (16 KiB) of text"
 	}
 	if isProvider(f.Access) && f.Model == "" {
-		return "an agent on a provider needs a model, such as " + firstModel(f.Access)
+		return "model", "an agent on a provider needs a model, such as " + firstModel(f.Access)
 	}
 	if f.Access == OpenRouter {
 		if f.Model == "" {
-			return "an openrouter agent needs a model, such as deepseek/deepseek-v4.1-flash"
+			return "model", "an openrouter agent needs a model, such as deepseek/deepseek-v4.1-flash"
 		}
 		if f.KeyEnv == "" {
 			f.KeyEnv = DefaultKeyEnv
 		}
 		if !keyEnvShape.MatchString(f.KeyEnv) {
-			return "key_env must be a variable name ending in _KEY, such as " + DefaultKeyEnv
+			return "key_env", "key_env must be a variable name ending in _KEY, such as " + DefaultKeyEnv
 		}
 	} else if f.KeyEnv != "" {
-		return "key_env is for openrouter agents only"
+		return "key_env", "key_env is for openrouter agents only"
 	}
-	return ""
+	return "", ""
 }
 
 // Backend keeps the agents the person added, changed or removed: the
@@ -396,7 +410,12 @@ func (s *Store) Get(id ids.AgentID) (Agent, error) {
 func (s *Store) Create(f Fields) (Agent, error) { return Editor{s: s, b: s.b}.Create(f) }
 
 // Create is Store.Create, its change made by e's actor.
-func (e Editor) Create(f Fields) (Agent, error) {
+func (e Editor) Create(f Fields) (Agent, error) { return e.CreateFrom(f, nil) }
+
+// CreateFrom is Create of an agent made from the package from: the agent
+// keeps from, and the change's settings.changed event names it. f is the
+// whole agent, filled from the package by the caller; nil from is Create.
+func (e Editor) CreateFrom(f Fields, from *event.PackageRef) (Agent, error) {
 	s := e.s
 	if f.Mode == "" {
 		return Agent{}, &Invalid{BadMode}
@@ -413,13 +432,25 @@ func (e Editor) Create(f Fields) (Agent, error) {
 		return Agent{}, &Invalid{why}
 	}
 	now := s.now().UTC()
-	a := Agent{ID: ids.AgentID("a_" + randomHex(8)), Owner: s.owner, Home: f.Home, Created: now, Updated: now}
+	a := Agent{ID: ids.AgentID("a_" + randomHex(8)), Owner: s.owner, Home: f.Home, From: from, Created: now, Updated: now}
 	if a.Home == "" {
 		a.Home = HomePerson
 	}
 	a.set(f)
-	if err := put(e.b, a, []string{string(a.ID)}); err != nil {
+	data, err := json.Marshal(a)
+	if err != nil {
 		return Agent{}, err
+	}
+	// Only the create's event names the package: a later edit keeps from
+	// in the agent, and its event names the fields it changed.
+	r := settings.AgentRow{ID: string(a.ID), Data: data}
+	if from != nil {
+		if r.From, err = json.Marshal(from); err != nil {
+			return Agent{}, err
+		}
+	}
+	if err := e.b.SetAgent(r, []string{string(a.ID)}); err != nil {
+		return Agent{}, fmt.Errorf("agents: the agent could not be saved: %w", err)
 	}
 	s.list = append(append([]Agent(nil), s.list...), a)
 	return a, nil

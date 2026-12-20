@@ -65,6 +65,10 @@ type Change struct {
 	// package imports nothing of the module, so it keeps the bytes). Empty
 	// for AgentBus's own changes (an import, an upgrade) and before 0.6.16.
 	By json.RawMessage
+	// Package is the package an agent was made from, as the record's
+	// event.PackageRef in JSON, on that agent's create only. Empty on every
+	// other change.
+	Package json.RawMessage
 }
 
 // AgentRow is a saved agent as the database keeps it: Data is the agent as
@@ -75,6 +79,9 @@ type AgentRow struct {
 	ID      string
 	Data    json.RawMessage
 	Removed bool
+	// From is not kept in the row: it is the package a create made the
+	// agent from (Change.Package), which the change's event names.
+	From json.RawMessage
 }
 
 // Info is the settings database's state, for GET /api/v0/settings.
@@ -108,7 +115,7 @@ CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY, value TEXT NOT NULL, 
 CREATE TABLE IF NOT EXISTS agents(id TEXT PRIMARY KEY, ord INTEGER NOT NULL, data TEXT, removed INTEGER NOT NULL DEFAULT 0, updated TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS changes(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, time TEXT NOT NULL,
 	setting TEXT NOT NULL, keys TEXT NOT NULL, file TEXT NOT NULL DEFAULT '', version INTEGER NOT NULL, published TEXT,
-	actor TEXT NOT NULL DEFAULT '');
+	actor TEXT NOT NULL DEFAULT '', package TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS changes_unpublished ON changes(seq) WHERE published IS NULL;
 CREATE TABLE IF NOT EXISTS rules(version TEXT PRIMARY KEY, policy TEXT NOT NULL, kept TEXT NOT NULL);
 `
@@ -152,7 +159,7 @@ func openDB(path string, starters func() []AgentRow, now func() time.Time) (*DB,
 		db.Close()
 		return nil, fmt.Errorf("settings: the database %s could not be made: %w", path, err)
 	}
-	if err := addActorColumn(db); err != nil {
+	if err := addChangesColumns(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("settings: the database %s could not be made: %w", path, err)
 	}
@@ -647,7 +654,7 @@ func (w Acting) SetAgent(r AgentRow, keys []string) error {
 		if err := putAgent(tx, r, d.now()); err != nil {
 			return nil, err
 		}
-		return []Change{{Setting: SettingAgents, Keys: keys}}, nil
+		return []Change{{Setting: SettingAgents, Keys: keys, Package: r.From}}, nil
 	})
 	return err
 }
@@ -746,8 +753,8 @@ func addChanges(tx *sql.Tx, version int64, cs []Change, now time.Time) error {
 			c.Keys = []string{}
 		}
 		keys, _ := json.Marshal(c.Keys)
-		if _, err := tx.Exec(`INSERT INTO changes(id, time, setting, keys, file, version, actor) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			newChangeID(), now.UTC().Format(time.RFC3339Nano), c.Setting, string(keys), c.File, version, string(c.By)); err != nil {
+		if _, err := tx.Exec(`INSERT INTO changes(id, time, setting, keys, file, version, actor, package) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			newChangeID(), now.UTC().Format(time.RFC3339Nano), c.Setting, string(keys), c.File, version, string(c.By), string(c.Package)); err != nil {
 			return fmt.Errorf("settings: the change could not be stored: %w", err)
 		}
 	}
@@ -845,7 +852,7 @@ func (d *DB) Publish() (waiting int) {
 func (d *DB) pending() ([]Change, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	rows, err := d.db.Query(`SELECT id, time, setting, keys, file, version, actor FROM changes WHERE published IS NULL ORDER BY seq`)
+	rows, err := d.db.Query(`SELECT id, time, setting, keys, file, version, actor, package FROM changes WHERE published IS NULL ORDER BY seq`)
 	if err != nil {
 		return nil, err
 	}
@@ -853,12 +860,15 @@ func (d *DB) pending() ([]Change, error) {
 	var out []Change
 	for rows.Next() {
 		var c Change
-		var t, keys, by string
-		if err := rows.Scan(&c.ID, &t, &c.Setting, &keys, &c.File, &c.Version, &by); err != nil {
+		var t, keys, by, pkg string
+		if err := rows.Scan(&c.ID, &t, &c.Setting, &keys, &c.File, &c.Version, &by, &pkg); err != nil {
 			return nil, err
 		}
 		if by != "" {
 			c.By = json.RawMessage(by)
+		}
+		if pkg != "" {
+			c.Package = json.RawMessage(pkg)
 		}
 		c.Time, _ = time.Parse(time.RFC3339Nano, t)
 		_ = json.Unmarshal([]byte(keys), &c.Keys)
@@ -872,20 +882,23 @@ func (d *DB) pending() ([]Change, error) {
 func (d *DB) Changes() (cs []Change, published []bool, err error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	rows, err := d.db.Query(`SELECT id, time, setting, keys, file, version, published IS NOT NULL, actor FROM changes ORDER BY seq`)
+	rows, err := d.db.Query(`SELECT id, time, setting, keys, file, version, published IS NOT NULL, actor, package FROM changes ORDER BY seq`)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var c Change
-		var t, keys, by string
+		var t, keys, by, pkg string
 		var pub bool
-		if err := rows.Scan(&c.ID, &t, &c.Setting, &keys, &c.File, &c.Version, &pub, &by); err != nil {
+		if err := rows.Scan(&c.ID, &t, &c.Setting, &keys, &c.File, &c.Version, &pub, &by, &pkg); err != nil {
 			return nil, nil, err
 		}
 		if by != "" {
 			c.By = json.RawMessage(by)
+		}
+		if pkg != "" {
+			c.Package = json.RawMessage(pkg)
 		}
 		c.Time, _ = time.Parse(time.RFC3339Nano, t)
 		_ = json.Unmarshal([]byte(keys), &c.Keys)

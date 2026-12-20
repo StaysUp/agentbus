@@ -60,6 +60,10 @@ func TestPackageLayers(t *testing.T) {
 			append([]string{"run", "agents", "workspace", "isolation", "api"}, jobSide...)},
 		{[]string{"run"}, append([]string{"agents", "workspace", "isolation", "api"}, jobSide...)},
 		{[]string{"agents"}, append([]string{"workspace", "isolation", "api"}, jobSide...)},
+		// packages, the package record and its one check, may use agents
+		// for the agent kind's check, and nothing of the queue side, the
+		// API or a folder.
+		{[]string{"packages"}, append([]string{"workspace", "isolation", "api", "folders", "connector"}, jobSide...)},
 		{[]string{"workspace"}, append([]string{"run", "agents", "isolation", "api"}, jobSide...)},
 		{[]string{"isolation"}, append([]string{"run", "agents", "api", "gateway", "adapter", "event", "cost", "replay",
 			"store", "body", "logfile", "harness", "settings"}, jobSide...)},
@@ -149,7 +153,7 @@ func TestPackageLayers(t *testing.T) {
 }
 
 // controlPackages are the control side: they never touch a person's folder.
-var controlPackages = []string{"api", "jobs", "queue", "agents", "store", "gateway", "replay", "settings", "credentials", "models"}
+var controlPackages = []string{"api", "jobs", "queue", "agents", "packages", "store", "gateway", "replay", "settings", "credentials", "models"}
 
 // The calls that touch files or start programs. A control package makes
 // none of them, but where an entry of controlAllowed names it: its own data

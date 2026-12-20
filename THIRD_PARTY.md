@@ -62,6 +62,15 @@ entry, and run the tests: `api/docs_test.go` checks that `/docs` serves the file
 - Source: https://go.googlesource.com/text
 - License: BSD 3-Clause, Copyright 2009 The Go Authors.
 
+### gopkg.in/yaml.v3 v3.0.1
+
+- What: reads a package, a YAML file of the registry repository (`packages/packages.go`), into
+  nodes AgentBus checks itself, so each refusal names its field. It was in `go.mod` for
+  tests; 0.7.0 ships it.
+- Source: https://github.com/go-yaml/yaml
+- License: MIT (the parts ported from libyaml, Copyright (c) 2006-2011 Kirill Simonov) and Apache
+  2.0 (the rest, Copyright 2011-2016 Canonical Ltd.).
+
 ## Shipped beside the binary
 
 Not in the binary. The release tarball and the Homebrew formula carry them in

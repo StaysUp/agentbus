@@ -58,7 +58,7 @@ var keptFields = map[string][]string{
 		"Applied.Against.Left.Path", "Snapshot.Left.Path", "Updated.Conflicts", "Updated.Unresolved",
 		"Updated.Left.Path", "Updated.Unmergeable", "Previewed.Files.Path", "Previewed.Conflicts.Path",
 		"Origin.Agent", "Applied.By.Agent", "Discarded.By.Agent", "Failed.By.Agent", "Updated.By.Agent", "Added.From.Agent", "Unexpected.Where", "Unexpected.Value", "Unexpected.Field",
-		"Plan.Subscription", "Plan.Connection", "Plan.Window",
+		"Plan.Subscription", "Plan.Connection", "Plan.Window", "Package.Package",
 		// A secret's name, never its value.
 		"Secret",
 		// Made by the vendor (a tool call's id) or the caller (an idempotency
