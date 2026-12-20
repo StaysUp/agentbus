@@ -269,6 +269,14 @@ func (x *xproc) startRunnerAt(server, name, home string, folders ...string) *exe
 	}
 	x.runnerHomes[name] = home
 	signInRunner(t, x.base, x.tok, home, name)
+	return x.runRunnerAt(server, name, home, folders...)
+}
+
+// runRunnerAt is startRunnerAt with the sign-in the runner's folder home
+// already holds: it signs in nothing.
+func (x *xproc) runRunnerAt(server, name, home string, folders ...string) *exec.Cmd {
+	t := x.t
+	t.Helper()
 	t.Cleanup(func() {
 		if t.Failed() {
 			b, _ := os.ReadFile(filepath.Join(stateOf(home), "logs", "service.log"))

@@ -160,6 +160,16 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		}
 		runnerRoot = r
 	}
+	if args[0] == "up" {
+		refuse, note := v070Left(home, runnerRoot)
+		if refuse != "" {
+			fmt.Fprintln(stderr, refuse)
+			return 1
+		}
+		if note != "" {
+			fmt.Fprintln(stderr, note)
+		}
+	}
 	// join is the documented name (0.6.11); login, its name before, does
 	// the same.
 	if args[0] == "join" || args[0] == "login" {

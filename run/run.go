@@ -1495,6 +1495,12 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		if agentHome != "" {
 			state = harness.StateOutside(hostEnv, h.Info())
 		}
+		// What a CLI cannot start without, of that list, is made now if it
+		// is missing: on Linux the wall allows only what is there
+		// (harness.StateDir.Make).
+		for _, rel := range makeState(harness.StateMade(hostEnv), state) {
+			e.cfg.Logf("run.state_made session=%s turn=%s path=%q", t.session, t.id, rel)
+		}
 		walled = &Wall{Level: level, Folder: t.folder, Keep: keep, Own: own, Read: read, Data: data, Hide: hide, NoSockets: t.wallNoSockets,
 			State: state, Home: envValue(cmd.Env, "HOME")}
 		// Two facts: the harness's own sandbox is off in any wall; its own

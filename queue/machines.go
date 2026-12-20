@@ -32,6 +32,9 @@ import (
 // empty before its first report.
 const machineCol = `COALESCE(json_extract(caps, '$.machine'), '')`
 
+// machineColOf is machineCol of the runners table named a.
+func machineColOf(a string) string { return `COALESCE(json_extract(` + a + `.caps, '$.machine'), '')` }
+
 // roleCol is a runner row's role in SQL: empty for a runner, RoleConnector for a
 // connector of a build before 0.5.
 const roleCol = `COALESCE(json_extract(caps, '$.role'), '')`
@@ -182,10 +185,43 @@ func liveMachineTx(tx *sql.Tx, team, id, machine string, now time.Time) error {
 // id keeps the machine's turns at once, and the older rows are retired
 // (removed): their tokens work no more. It is called only where a sign-in is
 // let in (ApproveLoginBy, RegisterRunner), never on a report.
-func adoptMachineTx(tx *sql.Tx, team, id, machine string, now int64) error {
+//
+// It answers how many open copies of the machine's sessions are still held
+// by another row once it is done (strandedTx): a turn of such a session is
+// never taken, so the caller says so in the log (jobs.Server.enrolled).
+func adoptMachineTx(tx *sql.Tx, team, id, machine string, now int64) (int, error) {
 	if machine == "" {
-		return nil
+		return 0, nil
 	}
+	if err := takeOverTx(tx, team, id, machine, now); err != nil {
+		return 0, err
+	}
+	return strandedTx(tx, team, id, machine)
+}
+
+// strandedTx counts the open copies of machine's sessions that a row other
+// than id holds, when that row is no live row of another machine: a retired
+// row, or one that names no machine (a row AgentBus 0.7.0 stored names it
+// under a key nothing reads now). Take gives a session's turn only to the
+// row that holds its copy, so no runner takes a turn of such a session
+// unless the runner of that older sign-in comes back. The count never stops
+// the sign-in; it is said, so an older sign-in adopt did not recognise is
+// never left to be found (2026-12-20: after an upgrade from 0.7.0, every
+// turn waited for a runner with no word).
+func strandedTx(tx *sql.Tx, team, id, machine string) (int, error) {
+	var n int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM copies s WHERE s.team = ? AND s.runner != ? AND s.closed IS NULL
+		AND s.runner NOT IN (SELECT r.id FROM runners r WHERE r.removed IS NULL AND `+machineColOf("r")+` NOT IN ('', ?))
+		AND EXISTS (SELECT 1 FROM jobs j WHERE j.team = s.team AND j.kind NOT IN `+folderKinds+`
+			AND `+jobCopyKey("j")+` = s.id AND json_extract(j.spec, '$.machine') = ?)`, team, id, machine, machine).Scan(&n); err != nil {
+		return 0, fmt.Errorf("queue: read copies: %w", err)
+	}
+	return n, nil
+}
+
+// takeOverTx is adoptMachineTx's move: the older rows' copies, attempts and
+// turns at once go to id, and the older rows are retired.
+func takeOverTx(tx *sql.Tx, team, id, machine string, now int64) error {
 	rows, err := tx.Query(`SELECT id, at_once FROM runners WHERE team = ? AND id != ? AND removed IS NULL
 		AND `+roleCol+` = '' AND `+machineCol+` = ? ORDER BY seen DESC, id`, team, id, machine)
 	if err != nil {

@@ -1082,6 +1082,15 @@ func newRunnerToken() string {
 func (s *Server) enrolled(rn queue.Runner) {
 	if s.Logf != nil {
 		s.Logf("runner.enrolled id=%s machine=%s name=%q", rn.ID, rn.MachineID(), rn.Name)
+		// Copies of the machine's sessions that an older sign-in still
+		// holds (queue's strandedTx): Take gives their turns only to that
+		// row, and its runner cannot come back, as its first report would
+		// name a machine this sign-in now holds (reportMachineTx refuses
+		// it; review t_5eaae7eafd1cc224 P2). Said at once, never left to be
+		// found.
+		if rn.Stranded > 0 {
+			s.Logf("runner.copies_held_elsewhere machine=%s copies=%d: an older sign-in of this machine holds these sessions' copies, and this sign-in now holds the machine, so no runner takes their next turns; go on in a new session", rn.MachineID(), rn.Stranded)
+		}
 	}
 	if s.cfg.Record != nil && rn.MachineID() != "" {
 		if _, err := s.cfg.Record.AppendOnce(event.Event{ID: queue.NewID("evt_"), Kind: event.RunnerEnrolled, Time: rn.Created, Runner: rn.MachineID()}); err != nil && s.Logf != nil {

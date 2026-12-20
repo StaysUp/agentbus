@@ -3,6 +3,11 @@
 How AgentBus is built. Every design and every review checks against this list.
 One line each, with a short reason where it helps.
 
+Three words recur. A **block** is a piece agents build with: an agent, an
+integration, a program, the record. **The box** is where an agent runs, from no
+isolation to a sealed container or VM. An **edge** is the point where something
+leaves the box: model calls, tools, delivery.
+
 ## What AgentBus is for
 
 1. **Agents do the work. AgentBus gives them blocks.** Agents decide and do the
@@ -26,9 +31,10 @@ One line each, with a short reason where it helps.
 7. **Nothing leaves the box with your authority except through an edge that
    checks it and records it.** Model calls pass the gateway, tools the tools
    edge, results delivery (a pull request, a push, a post, or Apply to a
-   folder). A policy says what each delivery needs first: a check by another
-   vendor, the person's yes, or nothing. A check is bound to the version of the
-   work it read.
+   folder). The edge applies its rules. How strongly an edge binds depends on
+   the box the agent runs in (principle 4). A policy says what each delivery
+   needs first: a check by another vendor, the person's yes, or nothing. A
+   check is bound to the version of the work it read.
 8. **Secrets never reach the record.** No credential, header value or token is
    written to an event, a log or a file.
 27. **We build the promises; everything else we adopt.** The promises are ours
@@ -59,8 +65,8 @@ One line each, with a short reason where it helps.
 15. **Bundle out, not in.** AgentBus ships only its core. The box, delivery,
     model routes and secret storage are adapters to what the owner already runs.
     A package declares what it needs; AgentBus reports it found or missing and
-    never installs it. The person's own tools stay theirs. (The bundled sandbox
-    and git are being moved out behind adapters.)
+    never installs it. An agent sets the box up from a package's needs, so it
+    stays convenient. The person's own tools stay theirs.
 16. **Start simple, from what already works.** Build on what exists and on what
     the record already shows, before new probes or new parts. Ship the smallest
     version that works, say what it leaves out, and widen it from real use.
@@ -93,7 +99,7 @@ One line each, with a short reason where it helps.
     window, read before the next step.
 24. **If a design can't be said in a few lines, it isn't understood yet.**
     Simplify it before building. A design that needs long explanations is
-    usually mixing two things that want an edge between them.
+    usually mixing two things that should be designed apart.
 25. **Each document has one reader.** The README is for the person: what
     AgentBus does for them and how to start, in the fewest true words.
     `llms.txt` is for an agent inside a turn. The API description

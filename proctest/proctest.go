@@ -45,7 +45,9 @@ func Alive(pid int) bool { return Of(pid) == Running }
 // read (the process is gone, or another user's). A test uses it to tell a
 // process it started from another that took the same pid later. Not the
 // environment: macOS leaves another process's environment out of what it
-// gives (kern.procargs2, macOS 13, 2026-12-20).
+// gives (kern.procargs2, macOS 13, 2026-12-20). On Linux a process in the
+// middle of exec reads as false for a moment, before its arguments are set,
+// even after Go's Start has returned.
 func Args(pid int) ([]string, bool) {
 	if pid <= 0 {
 		return nil, false

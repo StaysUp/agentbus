@@ -273,3 +273,44 @@ func TestStateOutsideDropsOnlyTheHarnessOwnConfigState(t *testing.T) {
 		t.Errorf("a harness with no config variable: %v", got)
 	}
 }
+
+// What a harness cannot start without is made for it before a walled turn
+// (StateDir.Make): codex's installation_id and thread-writer-locks, which a
+// walled codex 0.164.0 and 0.179.0 failed at start without on Linux, where
+// the wall allows only what is there (t_456a96ac89f07f19, 2026-12-20). The
+// made entries follow CODEX_HOME as State does.
+func TestStateMadeHasWhatCodexNeedsToStart(t *testing.T) {
+	for _, c := range []struct {
+		env  []string
+		want []StatePath
+	}{
+		{[]string{"HOME=/h"}, []StatePath{{Root: "/h", Rel: ".codex/installation_id"}, {Root: "/h", Rel: ".codex/thread-writer-locks/"}}},
+		{[]string{"HOME=/h", "CODEX_HOME=/cx"}, []StatePath{{Root: "/cx", Rel: "installation_id"}, {Root: "/cx", Rel: "thread-writer-locks/"}}},
+	} {
+		got := StateMade(c.env)
+		for _, w := range c.want {
+			if !slices.Contains(got, w) {
+				t.Errorf("StateMade(%q) lacks %v: %v", c.env, w, got)
+			}
+		}
+	}
+}
+
+// Each made entry is a path of its own folder's State, a plain name, never
+// a pattern: the runner makes nothing the wall does not allow, and a name
+// made for one schema would be wrong for the next.
+func TestStateMadeIsState(t *testing.T) {
+	for _, h := range All() {
+		for _, d := range h.Info().State {
+			for _, m := range d.Make {
+				rel := strings.TrimSuffix(m, "/")
+				if strings.Contains(rel, "*") || !filepath.IsLocal(rel) || !slices.Contains(d.Paths, rel) {
+					t.Errorf("%s: Make %q is not a plain path of its State", h.Info().Name, m)
+				}
+				if d.Session {
+					t.Errorf("%s: Make %q is in a session's own state folder, which the turn writes whole", h.Info().Name, m)
+				}
+			}
+		}
+	}
+}

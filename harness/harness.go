@@ -894,10 +894,20 @@ func All() []Harness { return registry }
 // His rule (2026-12-07): a tool's state goes to a folder per session,
 // through the variable the tool itself reads; its login and config stay
 // where they are. A Session folder needs an Env, and is not in State.
+//
+// Make are the entries of Paths the harness cannot start without, which
+// the runner makes, empty, when they are missing and their folder is there,
+// before it builds a walled turn's wall (StateMade). A name that ends in
+// "/" is a folder. On Linux the wall can only allow a path that is there
+// when it is built, and the folder that holds it is not writable, so the
+// harness could never make it itself (codex on a machine where it never ran
+// outside a wall, 2026-12-20, t_456a96ac89f07f19). No pattern: a name made
+// for one schema would be wrong for the next.
 type StateDir struct {
 	Env, Default string
 	Paths        []string
 	Session      bool
+	Make         []string
 }
 
 // ExpectedDir is one folder of paths a wall refuses a harness on purpose
@@ -995,6 +1005,17 @@ type StatePath struct{ Root, Rel string }
 // each folder is its Env's value there, as Root, else Default below env's
 // HOME, with HOME as Root. A folder env does not name is left out.
 func State(env []string) []StatePath {
+	return statePaths(env, func(d StateDir) []string { return d.Paths })
+}
+
+// StateMade is every harness's Make (StateDir.Make), each once, its Root
+// and Rel as State finds them, a folder's Rel ending in "/".
+func StateMade(env []string) []StatePath {
+	return statePaths(env, func(d StateDir) []string { return d.Make })
+}
+
+// statePaths is State, with each folder's paths taken by paths.
+func statePaths(env []string, paths func(StateDir) []string) []StatePath {
 	var out []StatePath
 	seen := map[StatePath]bool{}
 	home := envValue(env, "HOME")
@@ -1015,8 +1036,11 @@ func State(env []string) []StatePath {
 			if root == "" {
 				continue
 			}
-			for _, rel := range d.Paths {
+			for _, rel := range paths(d) {
 				p := StatePath{Root: root, Rel: filepath.Join(below, rel)}
+				if strings.HasSuffix(rel, "/") {
+					p.Rel += "/"
+				}
 				if !seen[p] {
 					seen[p] = true
 					out = append(out, p)

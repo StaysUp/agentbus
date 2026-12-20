@@ -990,6 +990,10 @@ type Runner struct {
 	// FolderSince is when each folder of the report first appeared in it,
 	// by reference, by control's clock.
 	FolderSince map[string]time.Time `json:"-"`
+	// Stranded, on the row a sign-in just let in, is how many open copies
+	// of its machine's sessions another row still holds (adoptMachineTx):
+	// their turns are never taken. Zero on every row read later.
+	Stranded int `json:"-"`
 }
 
 // AttemptEvent is one runner event of an attempt.
@@ -1584,11 +1588,12 @@ func (q *Queue) RegisterRunner(team, name string, labels []string, tokenHash str
 		if err := liveMachineTx(tx, team, r.ID, caps.Machine, now); err != nil {
 			return err
 		}
-		if err := adoptMachineTx(tx, team, r.ID, caps.Machine, nanos(now)); err != nil {
+		stranded, err := adoptMachineTx(tx, team, r.ID, caps.Machine, nanos(now))
+		if err != nil {
 			return err
 		}
-		var err error
 		r, err = scanRunner(tx.QueryRow(`SELECT `+runnerCols+` FROM runners WHERE id = ?`, r.ID))
+		r.Stranded = stranded
 		return err
 	})
 	if err != nil {

@@ -103,8 +103,23 @@ func (codex) Info() Info {
 		// instructions (t_09c6b42ad3d72648). codex 0.164.0 finished turns in
 		// Direct, Copy and Sandbox with all of these refused (live check
 		// t_3528ceba0e936fdf, 2026-12-07).
+		//
+		// Of these, codex cannot start without installation_id and
+		// thread-writer-locks, and makes them itself when they are missing:
+		// installation_id is opened read, write and create on every start
+		// (runtime-agent-instance/src/installation_id.rs, called by
+		// app-server/src/in_process.rs: "failed to initialize in-process
+		// app-server client"), and thread-writer-locks is made by its thread
+		// store ("failed to initialize thread persistence"). Read in codex-rs
+		// at rust-v0.179.0 (def35dcf1e9d26e96d542cbe87d9db15d088cb6b); both
+		// measured on codex-cli 0.164.0 and 0.179.0 alike, with every other
+		// write in CODEX_HOME refused (2026-12-20, Linux). On Linux the wall
+		// allows only what is there, so on a machine where codex never ran
+		// outside a wall every walled turn failed at start
+		// (t_456a96ac89f07f19); the runner makes both (Make). logs_*.sqlite*
+		// it starts without. Re-check on each pinned codex.
 		State: []StateDir{{Env: "CODEX_HOME", Default: ".codex", Paths: []string{"logs_*.sqlite*",
-			"thread-writer-locks", "installation_id"}}},
+			"thread-writer-locks", "installation_id"}, Make: []string{"installation_id", "thread-writer-locks/"}}},
 		// The writes above that the wall refuses on purpose, as the record
 		// labels them (Expected), with models_cache.json, which the record
 		// showed it rewrites (2026-12-08 to 12-11).

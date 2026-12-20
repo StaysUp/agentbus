@@ -10,20 +10,29 @@
   1. Upgrade when nothing is running: the Machines page shows no running
      turns, so each runner has sent everything to control.
   2. With the old version, apply or close every open copy. Copies do not
-     move.
-  3. Upgrade and start AgentBus. Each runner starts fresh, as a new machine.
-     A runner on another machine needs `agentbus join` again; start it with
-     the line join prints.
-  4. Remove each old machine, now offline: on the Machines page, or with
-     `curl -X POST -H "Authorization: Bearer $KEY"
-     http://127.0.0.1:8787/api/v0/runners/<old id>/remove`.
+     move: a turn of a session whose copy stayed behind ends failed and
+     says so.
+  3. Before you start the new version, move each runner's machine id and
+     sign-in into its new folder, so it stays the same machine and its
+     sessions keep taking turns. On the machine that runs `agentbus up`:
+
+     ```sh
+     mkdir -p -m 700 ~/.local/share/agentbus-runner/state
+     mv ~/.local/share/agentbus/folders.json \
+       ~/.local/share/agentbus/runner.json ~/.local/share/agentbus-runner/state/
+     ```
+
+     `agentbus up` refuses to start until you have, and prints the lines
+     with your own folders. On a machine that ran only a runner, move the
+     same two files from its old folder the same way.
+  4. Upgrade and start AgentBus.
   5. Remove the old folders. On the machine that runs `agentbus up` (use your
      `AGENTBUS_HOME` in place of `~/.local/share/agentbus` if you set one):
 
      ```sh
      rm -rf ~/.local/share/agentbus-copies
-     cd ~/.local/share/agentbus && rm -rf runner runner.json \
-       runner.json.replaced-* folders.json outbox finishes homes-made homes \
+     cd ~/.local/share/agentbus && rm -rf runner \
+       runner.json.replaced-* outbox finishes homes-made homes \
        walls blob-cache connector turn-folders sessions worktrees login.lock \
        logs/runner.log* logs/runs
      ```
