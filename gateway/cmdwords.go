@@ -151,8 +151,9 @@ func (w *walker) spendBraces(cost int) bool {
 
 // readWords reads a simple command's arguments. A word with a brace
 // expansion becomes the words it expands to, in its place, as the shell does:
-// {rm,-rf} x is rm -rf x. An expansion too large to make, or past what is left
-// of maxBraceWork, is unreadWords.
+// {rm,-rf} x is rm -rf x, and an unquoted empty alternative is removed, as
+// the shell removes it: {git,} push is git push. An expansion too large to
+// make, or past what is left of maxBraceWork, is unreadWords.
 func (w *walker) readWords(args []*syntax.Word) []word {
 	out := make([]word, 0, len(args))
 	for _, a := range args {
@@ -171,10 +172,28 @@ func (w *walker) readWords(args []*syntax.Word) []word {
 				out = append(out, unreadWords)
 				break
 			}
-			out = append(out, readWord(bw))
+			// Bash removes an unquoted empty word a brace expansion
+			// makes: {git,} push is git push. A quoted empty stays.
+			if rw := readWord(bw); rw.kind == exactWord && rw.text == "" && !quoted(bw) {
+				continue
+			} else {
+				out = append(out, rw)
+			}
 		}
 	}
 	return out
+}
+
+// quoted says whether any part of w is quoted, so an empty word it makes
+// is one bash keeps: {"",x} is "" and x, {,x} is x alone.
+func quoted(w *syntax.Word) bool {
+	for _, p := range w.Parts {
+		switch p.(type) {
+		case *syntax.SglQuoted, *syntax.DblQuoted:
+			return true
+		}
+	}
+	return false
 }
 
 // readWord reads one word after brace expansion: quotes and escapes removed,
