@@ -203,7 +203,7 @@ func TestPlanTurnNotLoggedIn(t *testing.T) {
 		{"codex, yes", "codex", harness.LoginYes, ""},
 		{"codex, unknown", "codex", harness.LoginUnknown, ""},
 		{"agy, unknown", "agy", harness.LoginUnknown, ""},
-		{"agy, no", "agy", harness.LoginNo, "Antigravity isn't logged in on r. Log in to Antigravity there, or give this agent a key."},
+		{"agy, no", "agy", harness.LoginNo, "Antigravity isn't logged in on r. Run `agy` there, or give this agent a key."},
 		{"agy, ineligible", "agy", harness.LoginIneligible, "Antigravity is logged in on r with an account it says is not eligible. Log in there with another account, or give this agent a key."},
 	} {
 		t.Run(c.name, func(t *testing.T) {

@@ -233,6 +233,14 @@ type Info struct {
 	// False for a tool with another place for its login (Claude Code's file
 	// fallback): no item then says nothing.
 	KeychainOnly bool
+	// KeychainNeeds are files of the home, relative to it, without which
+	// the tool does not look in the Keychain at all, item or no item
+	// (agy 1.6.1's empty .gemini/antigravity-unified-session). Each is also
+	// one of HomeLinks, so a session's home gets the person's own. With
+	// KeychainOnly, a home missing one of them reads as not logged in, as
+	// a missing item does (run's loginMissing). Only whether each exists is
+	// asked; none is read.
+	KeychainNeeds []string
 	// Leftover is the folder, in control's subscriptions folder, that a
 	// Connect before 0.6.11 kept as the tool's home there (agy's): no turn
 	// edits it, and AgentBus never removes it. Empty: none.

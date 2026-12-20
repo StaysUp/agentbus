@@ -5,30 +5,41 @@ One line each, with a short reason where it helps.
 
 ## What AgentBus is for
 
-1. **Agents decide. AgentBus remembers, wakes and limits.** Facts and triggers
-   are deterministic; decisions are left to agents, with rails and a record.
+1. **Agents do the work. AgentBus gives them blocks.** Agents decide and do the
+   work; AgentBus remembers, wakes, checks, limits and delivers, with a record
+   of every step. If an agent could do it with the blocks, AgentBus does not
+   build it.
 2. **Goals, not procedures.** A request says what is wanted. The agent decides
    how.
 3. **How an agent works is its own business.** A model, a CLI, a plain program
    or a script. If you can ask it, it answers and it does work, it is an agent.
-4. **Limit what an agent may do, never how it thinks.** AgentBus enforces the
-   walls: folders, commands, budgets, permissions. It never trusts an agent to
-   keep its own budget.
+4. **Limit what an agent may do, never how it thinks.** Limits sit at the edges:
+   what may leave the box with the person's authority, and what it may spend.
+   AgentBus never trusts an agent to keep its own budget. How strongly a limit
+   binds depends on the box the agent runs in, and the record says which box it
+   was.
 5. **An agent acts with its owner's authority,** narrowed only by limits the
    owner set.
-6. **The person manages work, never machinery.** Copies, context and runners are
-   AgentBus's job.
-7. **Nothing reaches your folder until you apply it** (Copy and Sandbox). Review
-   comes before Apply, not after.
+6. **People and their agents manage work, never machinery.** Where an agent runs
+   (the box) and how its work is delivered are adapters the owner chooses;
+   AgentBus records which ones each run used.
+7. **Nothing leaves the box with your authority except through an edge that
+   checks it and records it.** Model calls pass the gateway, tools the tools
+   edge, results delivery (a pull request, a push, a post, or Apply to a
+   folder). A policy says what each delivery needs first: a check by another
+   vendor, the person's yes, or nothing. A check is bound to the version of the
+   work it read.
 8. **Secrets never reach the record.** No credential, header value or token is
    written to an event, a log or a file.
 27. **We build the promises; everything else we adopt.** The promises are ours
-    to build and review hardest: the wall, Apply, keys, the record, policies,
-    budgets, cross-vendor review. Everything else (integrations, agents,
-    programs, channels) comes from standards, packages in the registry,
-    adapters, or code already proven elsewhere, and goes through one path that
-    keeps the promises. Promises without convenience don't get adopted;
-    convenience we rebuild from scratch is time the promises needed.
+    to build and review hardest: the record, made by the edge and not by the
+    agent; every action traced to the person it acted for; the edges and the
+    policies and budgets they apply; checks by another vendor. Everything else
+    (the box, git, integrations, agents, programs, channels) comes from
+    standards, packages, adapters, or code already proven elsewhere, and goes
+    through one path that keeps the promises. Promises without convenience don't
+    get adopted; convenience we rebuild from scratch is time the promises
+    needed.
 
 ## How the core is built
 
@@ -45,9 +56,11 @@ One line each, with a short reason where it helps.
     into another's internals.
 14. **The API describes itself.** The OpenAPI document at `/api/v0/openapi.json`
     is the contract. `docs/` holds only the guide the service serves.
-15. **Our dependencies are invisible.** What AgentBus needs ships with it,
-    pinned. The person's own tools (their CLIs, their git) stay theirs: AgentBus
-    detects and reports them, and never installs or manages them.
+15. **Bundle out, not in.** AgentBus ships only its core. The box, delivery,
+    model routes and secret storage are adapters to what the owner already runs.
+    A package declares what it needs; AgentBus reports it found or missing and
+    never installs it. The person's own tools stay theirs. (The bundled sandbox
+    and git are being moved out behind adapters.)
 16. **Start simple, from what already works.** Build on what exists and on what
     the record already shows, before new probes or new parts. Ship the smallest
     version that works, say what it leaves out, and widen it from real use.

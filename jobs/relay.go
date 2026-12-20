@@ -194,6 +194,12 @@ const (
 // this process (Local).
 func (s *Server) turnCredential(j queue.Job, up Upstream) (func(http.Header), gateway.Signin, *gateway.Refusal) {
 	cred, status, why := s.credential(j, up)
+	// Read again after the credential: the call's stand-in was checked when
+	// it arrived, and the record and a renewal since can take a while. A
+	// revoke that committed in between gets no key handed out.
+	if why == "" && !s.treeLive(j) {
+		status, why = http.StatusUnauthorized, noTurn
+	}
 	if why != "" {
 		return nil, gateway.Signin{}, refusal(status, why)
 	}

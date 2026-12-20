@@ -593,6 +593,24 @@ func fakeAgent() {
 			os.Rename(p+".tmp", p)
 		}
 	}
+	// With ABTEST_FAKE_SHELL, a child that stays a child: /bin/sh, reading
+	// <dir>/gate, a fifo only the test holds open for writing, so it ends
+	// when the test process does. It starts with an empty environment, so it
+	// carries no tag on any system: a member the tag sweep cannot find. Not
+	// left to how a macOS version shows an Apple program's environment:
+	// macOS 13 hides /bin/sh's, macOS 26 shows it (CI, 2026-12-20). Its pid
+	// goes to <dir>/<turn>.sh.
+	if d := os.Getenv("ABTEST_FAKE_SHELL"); d != "" {
+		sh := exec.Command("/bin/sh", "-c", `read x < "$0"`, filepath.Join(d, "gate"))
+		sh.Env = []string{}
+		if sh.Start() != nil {
+			os.Exit(1)
+		}
+		p := filepath.Join(d, os.Getenv(proctag.Turn)+".sh")
+		if os.WriteFile(p+".tmp", []byte(strconv.Itoa(sh.Process.Pid)), 0o600) != nil || os.Rename(p+".tmp", p) != nil {
+			os.Exit(1)
+		}
+	}
 	// With ABTEST_FAKE_DETACH, a process that leaves the turn's tree: a
 	// session of its own, then a double fork (detach), so it has parent 1
 	// and a session whose leader is gone. Its pid goes to <dir>/<turn>.pid,

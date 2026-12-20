@@ -61,11 +61,11 @@ func TestAgentHomeIsMadeOnceAndAPlantedOneIsLeft(t *testing.T) {
 // Each harness is pointed at the agent's home by its own switch, as data:
 // claude by CLAUDE_CONFIG_DIR with its login variable, codex by CODEX_HOME
 // with auth.json linked to the person's, and a harness with no variable
-// (agy) by HOME, with its login file linked. HOME stays for the first two.
-// The login is reached only on the tool's own login.
+// (agy) by HOME, with its login file and its 1.6.1 marker linked. HOME
+// stays for the first two. The login is reached only on the tool's own login.
 func TestInAgentHomeUsesEachHarnessSwitch(t *testing.T) {
 	real := t.TempDir()
-	for _, f := range []string{".codex/auth.json", ".gemini/antigravity-cli/antigravity-oauth-token"} {
+	for _, f := range []string{".codex/auth.json", ".gemini/antigravity-cli/antigravity-oauth-token", ".gemini/antigravity-unified-session"} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(real, f)), 0o700); err != nil {
 			t.Fatal(err)
 		}

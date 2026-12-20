@@ -28,6 +28,10 @@ type Capabilities struct {
 	// Copies is how this machine makes a copy of a folder, as its runner
 	// found (DESIGN_0_6_11 3.1b). Nil from a runner before it.
 	Copies *CopiesReport `json:"copies,omitempty"`
+	// Storage is what the runner's own folder holds, by kind, and the free
+	// space on its disk (storage.go). Nil from a runner before protocol 16,
+	// and until its first walk of the folder ends.
+	Storage *StorageReport `json:"storage,omitempty"`
 	// CLIs: one row per registry CLI (and, from 0.7.1, per custom agent,
 	// named CUSTOM_ and its name): installed, its version, and whether it is
 	// logged in. Nil until the runner's first probe has ended. Protocol 9
@@ -153,6 +157,9 @@ func (c Capabilities) Check() string {
 	}
 	if c.Copies != nil && len(c.Copies.OverlayWhy) > 1024 {
 		return "capabilities.copies.overlay_why is at most 1024 bytes"
+	}
+	if msg := c.Storage.check(); msg != "" {
+		return msg
 	}
 	if w := c.Wall; w != nil {
 		if len(w.Engine) > 32 || len(w.Version) > 64 || len(w.Problem) > 512 || len(w.Levels) > 16 {

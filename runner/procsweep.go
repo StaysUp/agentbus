@@ -8,6 +8,11 @@ package runner
 // which of their turns ended on it (POST /api/v0/runner/ended; the record is
 // the only source of truth), and stops what still runs of those. It does so
 // at start, which covers a restart, and every SweepEvery after.
+//
+// The tag misses Apple's own programs on macOS, whose environment the kernel
+// does not give back. The turns' saved process trees (run.SavedTree) are the
+// second source into the same sweep: a saved tree still running is asked
+// about with the tags, and ended once the record says its turn ended.
 
 import (
 	"context"
@@ -17,6 +22,7 @@ import (
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/proctag"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/run"
 )
 
 // SweepEvery is how often the runner sweeps after its first sweep at start.
@@ -38,10 +44,8 @@ func (r *Runner) sweepLoop(ctx context.Context) {
 // control answered is this runner's again. A control that does not know the
 // route (older than 0.6.16) sweeps nothing.
 func (r *Runner) sweepEnded(ctx context.Context) int {
-	ps, err := proctag.List()
-	if err != nil {
-		return 0
-	}
+	ps, _ := proctag.List() // none readable: the saved trees still count
+	saved := r.savedTrees()
 	// A process's own turn, and the turns it runs inside (proctag.Nested): a
 	// turn of a scratch up whose outer turn ended here ends with it.
 	seen := map[string]bool{}
@@ -57,18 +61,41 @@ func (r *Runner) sweepEnded(ctx context.Context) int {
 			}
 		}
 	}
+	for _, s := range saved {
+		if !seen[s.Turn] {
+			seen[s.Turn] = true
+			turns = append(turns, s.Turn)
+		}
+	}
 	ended := map[string]bool{}
 	for len(turns) > 0 {
 		n := min(len(turns), queue.MaxSweepTurns)
 		var rep jobs.EndedReply
 		status, err := call(ctx, r.short, r.cfg.Queue+"/api/v0/runner/ended", r.token, jobs.EndedAsk{Turns: turns[:n]}, &rep)
 		if err != nil || status != http.StatusOK {
+			for _, s := range saved {
+				s.Keep() // what the load found is kept, whatever control says
+			}
 			return 0
 		}
 		for _, t := range rep.Ended {
 			ended[t] = true
 		}
 		turns = turns[n:]
+	}
+	var stopped int
+	for _, s := range saved {
+		switch {
+		case r.attemptForTurn(s.Turn) != nil: // taken again since it was read
+		case ended[s.Turn]:
+			s.End(CommandGrace)
+			stopped++
+		default:
+			s.Keep()
+		}
+	}
+	if len(saved) > 0 {
+		r.cfg.Logf("runner.sweep saved=%d ended=%d", len(saved), stopped)
 	}
 	if len(ended) == 0 {
 		return 0
@@ -110,4 +137,26 @@ func (r *Runner) sweepWorkspace(workspace string) {
 	if st := proctag.Stop(func(p proctag.Proc) bool { return p.Workspace == workspace }, CommandGrace); st.Signalled > 0 {
 		r.cfg.Logf("runner.sweep workspace=%s stopped=%d left=%d", workspace, st.Signalled, st.Left)
 	}
+	for _, s := range r.savedTrees() {
+		if s.Workspace == workspace {
+			s.End(CommandGrace)
+		}
+	}
+}
+
+// savedTrees is the saved process trees of turns this runner does not run
+// now (run.Engine.SavedTrees).
+func (r *Runner) savedTrees() []*run.SavedTree {
+	if r.cfg.Engine == nil {
+		return nil
+	}
+	return r.cfg.Engine.SavedTrees(func(turn string) bool { return r.attemptForTurn(turn) != nil })
+}
+
+// treeDir is where a command's process tree is saved (run.Command.Trees).
+func (r *Runner) treeDir() string {
+	if r.cfg.Engine == nil {
+		return ""
+	}
+	return r.cfg.Engine.TreeDir()
 }

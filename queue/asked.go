@@ -169,6 +169,10 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 	if err != nil {
 		return "", "", err
 	}
+	ran, err := q.ranOf(j)
+	if err != nil {
+		return "", "", err
+	}
 	// The delivery is a turn in toSession, so it runs in toSession's workspace,
 	// with the same folder, machine and mode as any of its turns -- resolved
 	// from the record (to), or, for a queue-only caller or an unknown session,
@@ -202,7 +206,7 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 		}
 	}
 	spec := Spec{Session: ids.SessionID(toSession), Workspace: ids.WorkspaceID(dt.Workspace), FolderRef: dt.FolderRef, Folders: dt.Folders, Machine: dt.Machine,
-		Isolate: dt.Isolate, Mode: dt.Mode, Fork: dt.Fork, Prompt: ResultPrompt(j, c, reply, name)}
+		Isolate: dt.Isolate, Mode: dt.Mode, Fork: dt.Fork, Prompt: ResultPrompt(j, c, reply, ran, name)}
 	// The reply runs on the asking turn's agent. An on registered by the main
 	// token names no asking turn (askingTurn ""); then it runs on the agent
 	// that did the work (the subject's own), so the delivery still has one.
@@ -437,15 +441,19 @@ const MaxResultPrompt = 32 << 10
 // ResultPrompt is the prompt of the turn that delivers job j's result: who
 // did the work, how it ended, where, what it changed (c), and its final reply,
 // or a review's verdict and findings. It says that AgentBus wrote it, not the
-// person. name gives a saved agent's name; nil names it by id.
-func ResultPrompt(j Job, c *workspace.Changes, reply string, name func(id string) string) string {
+// person. ran is how long the turn ran by the record (Queue.ranOf), 0 when
+// unknown. name gives a saved agent's name; nil names it by id.
+func ResultPrompt(j Job, c *workspace.Changes, reply string, ran time.Duration, name func(id string) string) string {
 	if j.Kind == KindExec {
 		return CommandPrompt(j)
 	}
 	// A turn of a harness with no model ran one command line (run_command):
-	// its result reads as a command's always did.
+	// its result reads as a command's always did. How long it ran is the
+	// record's, from the turn's start to its end: a runner's own clock counts
+	// only its last attempt (2026-12-20: a turn recorded over 47 minutes was
+	// delivered as "Ran for: 3m23s").
 	if h, ok := harness.Get(j.Spec.Harness); ok && h.Info().NoModel {
-		return commandPrompt(j, j.Spec.Prompt, "/api/v0/turns/")
+		return commandPrompt(j, j.Spec.Prompt, "/api/v0/turns/", ran)
 	}
 	r, _ := ReadResult(j.Result)
 	var b strings.Builder
@@ -553,12 +561,17 @@ func oneLine(s string) string {
 
 // CommandPrompt is the prompt of the turn that delivers exec job j's result:
 // the command, how it ended, its exit code and the end of its output. It says
-// that AgentBus wrote it, not the person.
-func CommandPrompt(j Job) string { return commandPrompt(j, j.Spec.Command, "/api/v0/commands/") }
+// that AgentBus wrote it, not the person. How long it ran is its result's,
+// which its command.ended in the record holds too: an exec job has no
+// turn.started.
+func CommandPrompt(j Job) string {
+	r, _ := ReadResult(j.Result)
+	return commandPrompt(j, j.Spec.Command, "/api/v0/commands/", time.Duration(r.DurationMS)*time.Millisecond)
+}
 
 // commandPrompt is CommandPrompt for the command line line, whose id the
-// route at path reads.
-func commandPrompt(j Job, line, path string) string {
+// route at path reads, that ran for ran (0 when unknown).
+func commandPrompt(j Job, line, path string, ran time.Duration) string {
 	r, _ := ReadResult(j.Result)
 	var b strings.Builder
 	b.WriteString("[AgentBus] This message is from AgentBus, not from the person: the command you asked AgentBus to run has ended, and this is its result.\n\n")
@@ -575,8 +588,8 @@ func commandPrompt(j Job, line, path string) string {
 	if r.ExitCode != nil {
 		fmt.Fprintf(&b, "Exit code: %d\n", *r.ExitCode)
 	}
-	if r.DurationMS > 0 {
-		fmt.Fprintf(&b, "Ran for: %s\n", (time.Duration(r.DurationMS) * time.Millisecond).Round(time.Second))
+	if ran > 0 {
+		fmt.Fprintf(&b, "Ran for: %s\n", ran.Round(time.Second))
 	}
 	if msg := firstOf(r.Refused, r.Error); msg != "" {
 		fmt.Fprintf(&b, "Error: %s\n", short(msg))

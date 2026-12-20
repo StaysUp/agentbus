@@ -226,3 +226,24 @@ func agentHomeID(home string, agent ids.AgentID) ids.AgentID {
 	}
 	return agent
 }
+
+// HomeFolders are where this engine keeps session homes and agents' homes,
+// "" for a kind it keeps none of. The runner sizes them (runner/storage.go).
+func (e *Engine) HomeFolders() (sessions, agents string) { return e.cfg.Homes, e.cfg.AgentHomes }
+
+// HomeMade says the folder name in the session homes (agent false) or the
+// agents' homes (agent true) is a home this runner made: its record in
+// HomesMade is a regular file, as ownHome and ownAgentHome read it. It only
+// reads, and removes nothing. With no HomesMade, every session home is one,
+// as ownHome takes it, and no agent home is.
+func (e *Engine) HomeMade(name string, agent bool) bool {
+	if e.cfg.HomesMade == "" {
+		return !agent
+	}
+	rec := filepath.Join(e.cfg.HomesMade, name)
+	if agent {
+		rec = filepath.Join(e.cfg.HomesMade, agentHomesRecord, name)
+	}
+	fi, err := os.Lstat(rec)
+	return err == nil && fi.Mode().IsRegular()
+}

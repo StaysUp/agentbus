@@ -137,6 +137,16 @@ type xproc struct {
 	agentEnv []string
 	// runnerHomes are the data folders of the runners started, by name.
 	runnerHomes map[string]string
+	// control is the server process startServerEnv started, for
+	// whileStopped; nil for a server started some other way.
+	control *xControl
+}
+
+// xControl is control's process, and how it was started.
+type xControl struct {
+	env  []string
+	cmd  *exec.Cmd
+	done chan struct{} // closed once it and every child holding its stderr ended
 }
 
 // startServer builds the binary, starts agentbus server in its own process and
@@ -161,10 +171,35 @@ func startServerEnv(t *testing.T, extra []string, harnesses ...string) *xproc {
 		}
 	}
 	env := append(append(ownEnv(t).Environ(), "AGENTBUS_HOME="+x.serverHome), extra...)
-	addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0"}, env, reListening)
+	addr, cmd, done := x.spawnProc(t, "server", []string{"server", "-listen", "127.0.0.1:0"}, env, reListening)
+	x.control = &xControl{env: env, cmd: cmd, done: done}
 	x.base = "http://" + addr
 	x.tok = readToken(t, x.serverHome)
 	return x
+}
+
+// whileStopped stops control, runs fn, and starts control again on the same
+// address, data folder and environment, so its runners and the test reach it
+// where they did. fn is where a test may open control's own databases: a
+// test never writes the database of a service that is running
+// (TestNoTestWritesARunningServicesDatabase). A runner's turn goes on while
+// control is away.
+func (x *xproc) whileStopped(fn func()) {
+	t := x.t
+	t.Helper()
+	if x.control == nil {
+		t.Fatal("whileStopped: control was not started by startServerEnv")
+	}
+	c := x.control
+	_ = c.cmd.Process.Signal(syscall.SIGTERM)
+	testwait.Recv2(t, fmt.Sprintf("control (pid %d) to stop on SIGTERM", c.cmd.Process.Pid), c.done)
+	fn()
+	want := strings.TrimPrefix(x.base, "http://")
+	addr, cmd, done := x.spawnProc(t, "server", []string{"server", "-listen", want}, c.env, reListening)
+	if addr != want {
+		t.Fatalf("control listens on %s after its restart, want %s", addr, want)
+	}
+	x.control = &xControl{env: c.env, cmd: cmd, done: done}
 }
 
 // startServerUpstream is startServer with control's model upstream pointed at a
@@ -283,6 +318,14 @@ func (x *xproc) spawn(t *testing.T, tag string, args, env []string, ready *regex
 // spawnCmd is spawn that answers the process too.
 func (x *xproc) spawnCmd(t *testing.T, tag string, args, env []string, ready *regexp.Regexp) (string, *exec.Cmd) {
 	t.Helper()
+	addr, cmd, _ := x.spawnProc(t, tag, args, env, ready)
+	return addr, cmd
+}
+
+// spawnProc is spawnCmd that answers a channel closed once the process, and
+// every child holding its stderr, has ended.
+func (x *xproc) spawnProc(t *testing.T, tag string, args, env []string, ready *regexp.Regexp) (string, *exec.Cmd, chan struct{}) {
+	t.Helper()
 	cmd := exec.Command(x.bin, args...)
 	cmd.Env = env
 	// Its stacks reach the log when the test fails or the run nears its
@@ -330,11 +373,11 @@ func (x *xproc) spawnCmd(t *testing.T, tag string, args, env []string, ready *re
 	}()
 	select {
 	case addr := <-got:
-		return addr, cmd
+		return addr, cmd, done
 	case <-done:
 		t.Fatalf("%s exited before it was ready", tag)
 	}
-	return "", cmd
+	return "", cmd, done
 }
 
 // get sends GET path with the main token and returns the status and body.

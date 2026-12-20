@@ -58,6 +58,14 @@ func (r *Runner) caps(harnesses []harness.Report, walled *wall.Result) *queue.Ca
 		why := isolation.OverlayHere(r.cfg.Workdir)
 		c.Copies = &queue.CopiesReport{Overlay: why == "", OverlayWhy: why}
 	}
+	// The last walk of the runner's folder, only to a control that reads it:
+	// one of protocol 15 refuses a report with a key it does not know.
+	r.probeMu.Lock()
+	storage := r.storage
+	r.probeMu.Unlock()
+	if storage != nil && r.ctlProto.Load() >= 16 {
+		c.Storage = storage
+	}
 	if walled != nil {
 		c.Wall = &queue.WallReport{Engine: wall.Engine, Version: walled.Version, Levels: walled.Levels, Problem: walled.Problem, NoSockets: walled.NoSockets}
 	}

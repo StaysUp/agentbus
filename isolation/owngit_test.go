@@ -1,10 +1,14 @@
 package isolation
 
 import (
+	"context"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 // forkOfRepo makes a repo at the top of a copy, with the config files a turn
@@ -106,5 +110,31 @@ func TestForkKeepsABareStringKey(t *testing.T) {
 		if strings.TrimSpace(string(out)) == "true" {
 			t.Errorf("%s in the fork is the word true", k)
 		}
+	}
+}
+
+// A core.excludesFile a turn pointed at a named pipe in its copy is never
+// opened: opening a pipe waits for a writer, which would hold the fork's
+// open for as long as nobody writes. ownGit builds the fork's repo without
+// it. On a reader that opens the pipe, this test waits until the test
+// binary's -timeout ends it.
+func TestOwnGitSkipsAPipeAsExcludesFile(t *testing.T) {
+	dir := t.TempDir()
+	if out, err := exec.Command("git", "-C", dir, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	if err := unix.Mkfifo(filepath.Join(dir, "pipe"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("git", "--git-dir="+filepath.Join(dir, ".git"), "config", "core.excludesFile", "pipe")
+	cmd.Env = sealedGitEnv()
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git config: %v %s", err, out)
+	}
+	if err := ownGit(context.Background(), dir, "", t.TempDir()); err != nil {
+		t.Fatalf("ownGit: %v", err)
+	}
+	if fi, err := os.Lstat(filepath.Join(dir, ".git")); err != nil || !fi.IsDir() {
+		t.Fatalf("the fork's .git: %v", err)
 	}
 }

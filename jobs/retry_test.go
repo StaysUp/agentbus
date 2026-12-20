@@ -248,7 +248,7 @@ func TestUnreachedTriesEndAtTheLimit(t *testing.T) {
 			if q := e.queued(t, got.Session); len(q) != 0 {
 				t.Fatalf("%d turns queued past the limit", len(q))
 			}
-			p := queue.ResultPrompt(got, nil, "", nil)
+			p := queue.ResultPrompt(got, nil, "", 0, nil)
 			if !strings.Contains(p, "could not be reached") || !strings.Contains(p, "continued this work 3 times") || !strings.Contains(p, first) {
 				t.Fatalf("the result at the limit does not say so:\n%s", p)
 			}

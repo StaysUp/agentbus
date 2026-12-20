@@ -445,6 +445,8 @@ func TestPlacesRefused(t *testing.T) {
 		{{Name: "a", Folder: a}, {Name: "b", Folder: a}},
 		{{Name: "a", Folder: a}, {Name: "A", Folder: t.TempDir()}},
 		{{Name: "a", Folder: a}, {Name: ".git", Folder: t.TempDir()}},
+		{{Name: "a", Folder: a}, {Name: "git~1", Folder: t.TempDir()}},
+		{{Name: "a", Folder: a}, {Name: ".git. ", Folder: t.TempDir()}},
 	} {
 		_, err := b.Open(Request{ID: "ws_x", Workdir: t.TempDir(), Places: places})
 		var rf *Refusal

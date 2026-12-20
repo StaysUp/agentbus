@@ -68,7 +68,10 @@ turn acts with its own job key.
 Any key can be revoked with `DELETE /api/v0/keys/{id}`, the first and the last too. So a leaked
 key can always be shut off. A revoke stops the key's whole tree: every key made below it, by it,
 by a Direct turn it started, or by a key such a turn made, and the cockpit sign-ins made from its
-codes; and the running turns those keys started, with every turn those turns asked. What stays:
+codes; and the running turns those keys started, with every turn those turns asked. Those turns
+lose their reach the moment the revoke is recorded, before their runner has stopped them: control
+refuses their tokens on its API and their stand-ins at its relay, so it adds no stored key to any
+call of theirs it gets after that. A call it had already passed on still gets its reply. What stays:
 the machines it approved, the triggers it registered, and what its turns already did. After a
 leak, look for what the key did: the record names it on the turns it started and the keys it
 made, and the service log names it on every call it made.

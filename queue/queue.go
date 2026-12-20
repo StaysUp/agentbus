@@ -1100,6 +1100,8 @@ type Queue struct {
 	// reply reads a turn's whole reply from the record (ReadReplyWith), in
 	// place of a copy in the job result.
 	reply ReplyReader
+	// span reads a turn's start and end from the record (ReadSpanWith).
+	span SpanReader
 	// applied reads a workspace's applied state from the record, its one
 	// owner (ReadAppliedWith). The queue keeps no copy of it.
 	applied AppliedReader
@@ -1166,6 +1168,16 @@ type ReplyReader func(session, turn string) (string, error)
 // copy in the job result. Set it before the queue is used.
 func (q *Queue) ReadReplyWith(r ReplyReader) { q.reply = r }
 
+// SpanReader reads a turn's start and end as the record holds them, by its
+// session and turn: the started and ended GET /api/v0/turns/{id} shows. ok is
+// false while the record holds no end.
+type SpanReader func(session, turn string) (started, ended time.Time, ok bool, err error)
+
+// ReadSpanWith sets how the queue reads a turn's start and end from the
+// record, for how long a command line's turn ran in its delivered result.
+// Set it before the queue is used.
+func (q *Queue) ReadSpanWith(r SpanReader) { q.span = r }
+
 // MadeReader says whether AgentBus made the session (a session.created that
 // names a workspace, in control's record), rather than first seeing it from a
 // terminal.
@@ -1210,6 +1222,25 @@ func (q *Queue) replyOf(j Job) (string, error) {
 		return "", nil
 	}
 	return q.reply(session, j.Turn)
+}
+
+// ranOf is how long turn job j ran, from its start to its end as the record
+// holds them: 0 when it holds no end, or no reader is set. A turn tried on
+// more than one attempt (a runner restarted under it) ran from its first
+// start to its last end, whatever one attempt's runner measured.
+func (q *Queue) ranOf(j Job) (time.Duration, error) {
+	if q.span == nil || j.Kind != KindTurn {
+		return 0, nil
+	}
+	session := resultSession(j)
+	if session == "" {
+		return 0, nil
+	}
+	started, ended, ok, err := q.span(session, j.Turn)
+	if err != nil || !ok {
+		return 0, err
+	}
+	return ended.Sub(started), nil
 }
 
 // changesOf is what job j changed: from its result for a job from before

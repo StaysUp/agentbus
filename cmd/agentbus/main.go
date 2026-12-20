@@ -298,6 +298,17 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	// while control runs, by the milliseconds the file holds, as a machine that
 	// sleeps or a control that stalls does.
 	c.clockSkewFile = getenv("AGENTBUS_TEST_CLOCK_SKEW_FILE")
+	// Env only, like the skew: a cross-process test sets the free space its
+	// runner reports for its folder's disk, in bytes, so the low mark can be
+	// tested without filling a disk. The total stays the disk's own.
+	if b := getenv("AGENTBUS_TEST_DISK_FREE"); b != "" {
+		n, err := strconv.ParseInt(b, 10, 64)
+		if err != nil || n < 0 {
+			own.Printf("AGENTBUS_TEST_DISK_FREE must be a number of bytes, 0 or more")
+			return 1
+		}
+		c.diskFree = &n
+	}
 	// Env only, like the start delay: a cross-process test holds a copy part
 	// made until the runner hears the stop, so it always stops a copy that is
 	// not whole.
@@ -495,6 +506,9 @@ type config struct {
 	// clock is moved on by the milliseconds this file holds as well, read at
 	// every reading, so a test moves it while control runs.
 	clockSkewFile string
+	// diskFree, when set, is the free space the runner reports for its
+	// folder's disk (AGENTBUS_TEST_DISK_FREE): tests only.
+	diskFree *int64
 
 	// mode is up (the zero value), server or runner (modes.go).
 	mode string
@@ -1138,7 +1152,7 @@ func start(c config) (*service, error) {
 			return []string{c.work}, append([]string{c.home}, c.hide...)
 		}
 		eng, err = engine.New(engine.Config{Store: st, History: engineHistory, BaseURL: baseURL, UserHome: c.userHome, ReplayBase: replayBase, AgentName: agentName, Homes: homes, HomesMade: filepath.Join(c.home, homesMadeDir), AgentHomes: agentHomesIn(c.work), Personal: c.builtin != nil,
-			Wall: copyWall(c.lookPath), WallEnv: wall.Environ, WallPath: wall.MachinePath(), WallFolders: wallFolders, WallWritable: wallWritable, WallRefused: wallRefused, WallFiles: filepath.Join(c.home, wallFilesDir), ToolsFiles: filepath.Join(c.home, toolsFilesDir),
+			Wall: copyWall(c.lookPath), WallEnv: wall.Environ, WallPath: wall.MachinePath(), WallFolders: wallFolders, WallWritable: wallWritable, WallRefused: wallRefused, WallFiles: filepath.Join(c.home, wallFilesDir), TreeDir: filepath.Join(c.home, treesDir), ToolsFiles: filepath.Join(c.home, toolsFilesDir),
 			KeychainHas: engine.KeychainHas, Settings: cfgStore, Protect: protect, Wire: runWire(c.getenv, c.environ, c.lookPath, versions.read), RunGrace: c.runGrace, DoneGrace: c.doneGrace, Logf: svcLog.Printf,
 			RunLog: func(session string, data []byte) {
 				// The session id is the service's own hex, so it is a plain
@@ -1709,6 +1723,12 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 	if err != nil {
 		return fail(err)
 	}
+	if c.work != "" {
+		// The runner sizes its own folder and reports it (runner/storage.go).
+		cfg.Storage = &runner.Storage{State: c.home, Work: c.work, Store: c.storePath(),
+			BlobCache: filepath.Join(c.home, cacheDir), Logs: filepath.Join(c.home, "logs")}
+		cfg.Storage.TestFree = c.diskFree
+	}
 	fs := folderSide(c.home, copiesIn(c.work), s.folders, store)
 	cfg.Folders, cfg.FolderSide, cfg.Lender = s.folders, connector.Jobs{Connector: fs, Home: c.userHome}, fs
 	rn, err := runner.Enroll(ctx, cfg)
@@ -2050,6 +2070,10 @@ const wallFilesDir = "walls"
 // with no wall, in its state folder, which every wall hides whole
 // (engine.Config.ToolsFiles).
 const toolsFilesDir = "tools"
+
+// treesDir is where a runner saves each turn's and command's process tree
+// (run.Config.TreeDir), so a restarted runner still finds what they left.
+const treesDir = "trees"
 
 // homesMadeDir is where, in its state folder, the runner records each
 // session's home it made (run.Config.HomesMade), and in its agents folder

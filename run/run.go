@@ -252,6 +252,11 @@ type Config struct {
 	// in review 2026-11-28: the shared temp folder let one turn rewrite the
 	// next one's). New makes it. Empty: the system's temp folder (tests).
 	WallFiles string
+	// TreeDir is the folder each turn's process tree is saved in, and a
+	// command's the runner runs (treefile.go): in the runner's state, which
+	// every wall hides whole, so no turn writes a file that names another
+	// process. New makes it. Empty saves none.
+	TreeDir string
 	// ToolsFiles is the folder a turn with no wall keeps its own files in:
 	// its tool server files (harness.ToolsFiler) and its argument files
 	// (harness.ArgFiler), newToolsFolder. In the runner's state, which every
@@ -325,7 +330,7 @@ func New(cfg Config) (*Engine, error) {
 	// still runs one turn at a time (runs.take).
 	// Made before any wall is built, so every wall denies them as it denies
 	// the rest of the data folder.
-	for _, d := range []string{cfg.WallFiles, cfg.ToolsFiles} {
+	for _, d := range []string{cfg.WallFiles, cfg.ToolsFiles, cfg.TreeDir} {
 		if d == "" {
 			continue
 		}
@@ -1765,7 +1770,9 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// A process in a session of its own is found only through its parent,
 	// so the log says when the tree took one in: a stop from then on ends it.
 	joined := func(pid int) { e.cfg.Logf("run.tree session=%s turn=%s pid=%d joined", t.session, t.id, pid) }
-	code, msg, lt := e.runs.start(cmd, cmd.Start, t.session, t.id, joined)
+	code, msg, lt := e.runs.start(cmd, cmd.Start, t.session, t.id, joined, func(root int, start int64) *treeFile {
+		return newTreeFile(e.cfg.TreeDir, t.id, t.workspace, root, start)
+	})
 	pipes.closeWriters() // the child holds its own copies
 	if code != 0 {
 		pipes.closeReaders()
@@ -1816,6 +1823,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		if st := stopTagged(t.id, grace); st.Signalled > 0 {
 			e.cfg.Logf("run.sweep session=%s turn=%s stopped=%d left=%d", t.session, t.id, st.Signalled, st.Left)
 		}
+		tree.forget()
 		// A process the child left behind can keep its output open; the
 		// output is given up on that long after the child exits.
 		copied(e.cfg.OutputGrace)
@@ -2151,25 +2159,44 @@ func wallHome(name string) bool {
 
 // loginMissing is why a turn on its tool's own login, with HOME at home,
 // cannot start: the tool keeps its login only in the Keychain
-// (harness.Info.KeychainOnly) and none of its items is found from that home.
-// "" when the harness says no such thing, when an item is found, or when
-// the check gave no clear answer (Config.KeychainHas): then the tool's own
-// error says what happened. It asks only whether an item exists.
+// (harness.Info.KeychainOnly), and either none of its items is found from
+// that home, or the home lacks a file without which the tool never looks
+// there (harness.Info.KeychainNeeds). "" when the harness says no such
+// thing, when it is logged in so, or when the Keychain check gave no clear
+// answer (Config.KeychainHas; always so off macOS): then the tool's own
+// error says what happened. It asks only whether an item and each file
+// exist, never what they hold.
 func (e *Engine) loginMissing(info harness.Info, home string) string {
 	if !info.KeychainOnly || len(info.Keychain) == 0 || e.cfg.KeychainHas == nil {
 		return ""
 	}
+	in := false
 	for _, item := range info.Keychain {
 		found, known := e.cfg.KeychainHas(home, item)
-		if found || !known {
+		if !known {
 			return ""
 		}
+		if found {
+			in = true
+			break
+		}
+	}
+	// A file of KeychainNeeds is a link to the person's own (HomeLinks):
+	// Stat follows it, so a link to a file the person no longer has reads
+	// as missing.
+	for _, f := range info.KeychainNeeds {
+		if _, err := os.Stat(filepath.Join(home, f)); err != nil {
+			in = false
+		}
+	}
+	if in {
+		return ""
 	}
 	how := "Log in to " + info.Label + " on this machine"
 	if info.LoginCommand != "" {
 		how = "Run `" + info.LoginCommand + "` on this machine"
 	}
-	return info.Label + " isn't logged in on this machine: its login is not in the macOS Keychain, so the turn did not start. " +
+	return info.Label + " isn't logged in on this machine, so the turn did not start. " +
 		how + ", or give this agent a key."
 }
 

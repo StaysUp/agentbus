@@ -139,7 +139,7 @@ func TestTurnLimitOfDeliveryAndRetry(t *testing.T) {
 // A delivered result of a turn its time limit ended says so, with the limit.
 func TestResultPromptOfATimeout(t *testing.T) {
 	p := ResultPrompt(Job{Kind: KindTurn, Turn: "t_1", State: Failed, Reason: ReasonTimeout, Spec: Spec{TimeLimit: 180 * 60},
-		Result: json.RawMessage(`{"session":"s","timed_out":true}`)}, nil, "", nil)
+		Result: json.RawMessage(`{"session":"s","timed_out":true}`)}, nil, "", 0, nil)
 	if !strings.Contains(p, "Turn: t_1, failed (it ran past its time limit of 180 minutes and was stopped)") {
 		t.Errorf("result prompt of a timeout:\n%s", p)
 	}

@@ -137,7 +137,7 @@ func openPlaces(r Request) (*Space, error) {
 			return nil, err
 		}
 		if p.Name == "" || p.Name == "." || p.Name == ".." || strings.ContainsAny(p.Name, "/\\\x00") ||
-			strings.EqualFold(p.Name, ".git") || names[strings.ToLower(p.Name)] {
+			workspace.IsDotGit(p.Name) || names[strings.ToLower(p.Name)] {
 			return nil, &Refusal{"each folder of the workspace needs its own name"}
 		}
 		names[strings.ToLower(p.Name)] = true

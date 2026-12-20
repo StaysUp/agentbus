@@ -19,11 +19,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -63,16 +63,16 @@ func built(t *testing.T) string {
 	return bin
 }
 
-// freeAddr is a loopback address with a port no one listens on.
-func freeAddr(t *testing.T) string {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	return ln.Addr().String()
-}
+// anyPort is the address a test's service listens on: loopback, with a
+// port the kernel picks when the service binds. The service says which in
+// its listening line, which the test reads (waitService, startUp). A port a
+// test reserved and then released could be taken by another test before the
+// service bound it (testwait.TestNoPortReservation).
+const anyPort = "127.0.0.1:0"
+
+// reListened is a service's listening line in its log file. The comma after
+// the address is there only once the line is written whole.
+var reListened = regexp.MustCompile(`listening on http://([^,\s]+),`)
 
 // proc is one agentbus process of a test.
 type proc struct {
@@ -153,16 +153,25 @@ type client struct {
 	ws map[string]string
 }
 
-// waitService waits for the service at addr with data folder home to answer.
-func waitService(t *testing.T, p *proc, addr, home string) *client {
+// waitService waits for the service p, with data folder home, to say where
+// it listens and to answer there.
+func waitService(t *testing.T, p *proc, home string) *client {
 	t.Helper()
-	c := &client{t: t, base: "http://" + addr}
+	c := &client{t: t}
 	waitFor(t, "the service to answer", func() bool {
 		select {
 		case <-p.done:
 			b, _ := os.ReadFile(p.log)
 			t.Fatalf("the service ended at start:\n%s", b)
 		default:
+		}
+		if c.base == "" {
+			b, _ := os.ReadFile(p.log)
+			m := reListened.FindSubmatch(b)
+			if m == nil {
+				return false
+			}
+			c.base = "http://" + string(m[1])
 		}
 		tok, err := mainTokenOf(home)
 		if err != nil {
@@ -513,9 +522,9 @@ func standInDir(t *testing.T) string {
 func TestOneMachineFilesPinned(t *testing.T) {
 	t.Parallel()
 	bin, bins := built(t), standInDir(t)
-	home, addr := t.TempDir(), freeAddr(t)
-	p := startProc(t, bin, home, bins, "up", "-listen", addr, "-replay=false")
-	c := waitService(t, p, addr, home)
+	home := t.TempDir()
+	p := startProc(t, bin, home, bins, "up", "-listen", anyPort, "-replay=false")
+	c := waitService(t, p, home)
 	folder := personFolder(t)
 	filesFlow(t, c, folder, map[string]any{"folder": folder})
 	other := personFolder(t)
@@ -531,9 +540,9 @@ func TestOneMachineFilesPinned(t *testing.T) {
 func TestSessionRunsOnItsFolderMachine(t *testing.T) {
 	t.Parallel()
 	bin, bins := built(t), standInDir(t)
-	serverHome, addr := t.TempDir(), freeAddr(t)
-	sp := startProc(t, bin, serverHome, bins, "server", "-listen", addr, "-replay=false")
-	c := waitService(t, sp, addr, serverHome)
+	serverHome := t.TempDir()
+	sp := startProc(t, bin, serverHome, bins, "server", "-listen", anyPort, "-replay=false")
+	c := waitService(t, sp, serverHome)
 	folder := personFolder(t)
 	homeA, homeB := t.TempDir(), t.TempDir()
 	signInRunner(t, c.base, c.token, homeA, "a")

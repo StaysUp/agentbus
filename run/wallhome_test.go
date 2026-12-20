@@ -72,12 +72,16 @@ func realTemp(t *testing.T) string {
 // never keeps.
 func TestAgyRunsInTheSessionsHomeInAWall(t *testing.T) {
 	var got Wall
-	var linkedTo, keychainsTo string
-	var linkErr, keychainsErr error
+	var linkedTo, keychainsTo, markerTo string
+	var linkErr, keychainsErr, markerErr error
 	e, home, homes := wallHomeEngine(t, &got, func(w Wall) {
 		linkedTo, linkErr = os.Readlink(filepath.Join(w.Home, ".gemini/antigravity-cli/antigravity-oauth-token"))
 		keychainsTo, keychainsErr = os.Readlink(filepath.Join(w.Home, "Library/Keychains"))
+		markerTo, markerErr = os.Readlink(filepath.Join(w.Home, ".gemini/antigravity-unified-session"))
 	})
+	// agy 1.6.1's empty marker, without which it never looks in the
+	// Keychain (harness.Info.KeychainNeeds): linked like the login file.
+	marker := filepath.Join(home, ".gemini/antigravity-unified-session")
 	login := filepath.Join(home, ".gemini/antigravity-cli/antigravity-oauth-token")
 	if err := os.MkdirAll(filepath.Dir(login), 0o700); err != nil {
 		t.Fatal(err)
@@ -89,9 +93,15 @@ func TestAgyRunsInTheSessionsHomeInAWall(t *testing.T) {
 	if err := os.WriteFile(login, []byte("token"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	_, err := e.Start(Request{Harness: "agy", Folder: realTemp(t), Copy: true, Temp: realTemp(t), Prompt: "hi", OwnLogin: true})
 	if err == nil || got.Level == "" {
 		t.Fatalf("no wall was built: %v", err)
+	}
+	if markerErr != nil || markerTo != marker {
+		t.Fatalf("agy's marker in the session's home: %q %v, want a link to %s", markerTo, markerErr, marker)
 	}
 	sessionHome := got.Home
 	if filepath.Dir(sessionHome) != homes || !slices.Contains(got.Keep, sessionHome) || slices.Contains(got.Keep, home) {
@@ -186,8 +196,11 @@ func TestLinkHomeStaysInTheHome(t *testing.T) {
 
 // A walled agy turn on its own login whose login is not in the Keychain, as
 // seen from the session's home, ends at once with a sentence that says what
-// to do: no wall is built, so agy never waits on its sign-in prompt. An item
-// found, or a check with no clear answer, lets it start. The check is asked
+// to do: no wall is built, so agy never waits on its sign-in prompt. So does
+// one whose item is found but whose person's home has no agy 1.6.1 marker
+// (harness.Info.KeychainNeeds): without it agy never asks the Keychain (turn
+// t_7bcf8a7e5630d8bc, 2026-12-20). An item found with the marker, or a check
+// with no clear answer (as off macOS), lets it start. The check is asked
 // with the session's home, for agy's item only (harness.Info.Keychain), and
 // never for claude, whose login has a file fallback.
 func TestWalledOwnLoginWithNoKeychainItemEndsAtOnce(t *testing.T) {
@@ -195,15 +208,26 @@ func TestWalledOwnLoginWithNoKeychainItemEndsAtOnce(t *testing.T) {
 	for _, c := range []struct {
 		name         string
 		found, known bool
+		marker       bool
 		starts       bool
 	}{
-		{"no item", false, true, false},
-		{"item found", true, true, true},
-		{"no clear answer", false, false, true},
+		{"no item", false, true, true, false},
+		{"item found", true, true, true, true},
+		{"item found, no marker", true, true, false, false},
+		{"no clear answer", false, false, false, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var got Wall
-			e, _, homes := wallHomeEngine(t, &got, nil)
+			e, home, homes := wallHomeEngine(t, &got, nil)
+			if c.marker {
+				m := filepath.Join(home, ".gemini/antigravity-unified-session")
+				if err := os.MkdirAll(filepath.Dir(m), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(m, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			var calls []asked
 			e.cfg.KeychainHas = func(home, item string) (bool, bool) {
 				calls = append(calls, asked{home, item})
@@ -223,8 +247,8 @@ func TestWalledOwnLoginWithNoKeychainItemEndsAtOnce(t *testing.T) {
 			if got.Level != "" || !errors.As(err, &r) {
 				t.Fatalf("the turn started (wall %q), err %v", got.Level, err)
 			}
-			want := "Antigravity isn't logged in on this machine: its login is not in the macOS Keychain, so the turn did not start. " +
-				"Log in to Antigravity on this machine, or give this agent a key."
+			want := "Antigravity isn't logged in on this machine, so the turn did not start. " +
+				"Run `agy` on this machine, or give this agent a key."
 			if r.Msg != want || r.Status != http.StatusBadRequest {
 				t.Fatalf("refused %d %q, want 400 %q", r.Status, r.Msg, want)
 			}

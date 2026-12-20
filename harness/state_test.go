@@ -118,7 +118,7 @@ func TestOnlyAgyRunsInTheSessionsHome(t *testing.T) {
 		if i.WallHome != (i.Name == "agy") {
 			t.Errorf("%s: WallHome %v", i.Name, i.WallHome)
 		}
-		if want := map[string][]string{"agy": {".gemini/antigravity-cli/antigravity-oauth-token"}}[i.Name]; !slices.Equal(i.HomeLinks, want) {
+		if want := map[string][]string{"agy": {".gemini/antigravity-cli/antigravity-oauth-token", ".gemini/antigravity-unified-session"}}[i.Name]; !slices.Equal(i.HomeLinks, want) {
 			t.Errorf("%s links %v", i.Name, i.HomeLinks)
 		}
 		if !slices.Equal(i.LocalLoginEnv, vars[i.Name]) {
@@ -146,6 +146,14 @@ func TestOnlyAgyKeepsItsLoginInTheKeychainAlone(t *testing.T) {
 		}
 		if i.KeychainOnly && len(i.Keychain) == 0 {
 			t.Errorf("%s: KeychainOnly with no Keychain item named", i.Name)
+		}
+		// A file the tool needs before it looks in the Keychain reaches a
+		// session's home only as a link to the person's (HomeLinks), so the
+		// start check reads the person's state.
+		for _, f := range i.KeychainNeeds {
+			if !i.KeychainOnly || !slices.Contains(i.HomeLinks, f) {
+				t.Errorf("%s: KeychainNeeds %s without KeychainOnly, or not in HomeLinks", i.Name, f)
+			}
 		}
 	}
 }

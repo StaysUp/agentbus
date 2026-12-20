@@ -51,9 +51,9 @@ func (c *client) updateWith(ws string, body map[string]any) (int, updateAnswer) 
 func TestUpdateFromFolderCleanThenApply(t *testing.T) {
 	t.Parallel()
 	bin, bins := built(t), standInDir(t)
-	home, addr := t.TempDir(), freeAddr(t)
-	p := startProc(t, bin, home, bins, "up", "-listen", addr, "-replay=false")
-	c := waitService(t, p, addr, home)
+	home := t.TempDir()
+	p := startProc(t, bin, home, bins, "up", "-listen", anyPort, "-replay=false")
+	c := waitService(t, p, home)
 	folder := personFolder(t)
 
 	// The session's unapplied work: a.txt gains a line, new.txt is created.
@@ -102,9 +102,9 @@ func TestUpdateFromFolderCleanThenApply(t *testing.T) {
 func TestUpdateFromFolderConflictChangesNothing(t *testing.T) {
 	t.Parallel()
 	bin, bins := built(t), standInDir(t)
-	home, addr := t.TempDir(), freeAddr(t)
-	p := startProc(t, bin, home, bins, "up", "-listen", addr, "-replay=false")
-	c := waitService(t, p, addr, home)
+	home := t.TempDir()
+	p := startProc(t, bin, home, bins, "up", "-listen", anyPort, "-replay=false")
+	c := waitService(t, p, home)
 	folder := personFolder(t)
 
 	t1 := c.turn(map[string]any{"folder": folder, "agent": "claude", "prompt": "p1"})
@@ -132,9 +132,9 @@ func TestUpdateFromFolderConflictChangesNothing(t *testing.T) {
 func TestUpdateDirectWorkspaceRefused(t *testing.T) {
 	t.Parallel()
 	bin, bins := built(t), standInDir(t)
-	home, addr := t.TempDir(), freeAddr(t)
-	p := startProc(t, bin, home, bins, "up", "-listen", addr, "-replay=false")
-	c := waitService(t, p, addr, home)
+	home := t.TempDir()
+	p := startProc(t, bin, home, bins, "up", "-listen", anyPort, "-replay=false")
+	c := waitService(t, p, home)
 	folder := personFolder(t)
 
 	var ws struct {
@@ -160,9 +160,9 @@ func (c *client) merge(ws string) (int, updateAnswer) {
 func TestMergeLeavesMarkersThenApply(t *testing.T) {
 	t.Parallel()
 	bin, bins := built(t), standInDir(t)
-	home, addr := t.TempDir(), freeAddr(t)
-	p := startProc(t, bin, home, bins, "up", "-listen", addr, "-replay=false")
-	c := waitService(t, p, addr, home)
+	home := t.TempDir()
+	p := startProc(t, bin, home, bins, "up", "-listen", anyPort, "-replay=false")
+	c := waitService(t, p, home)
 	folder := personFolder(t)
 
 	t1 := c.turn(map[string]any{"folder": folder, "agent": "claude", "prompt": "p1"})
