@@ -21,7 +21,7 @@ func TestFolderBrowseJob(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer q.Close()
-	conn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	conn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	const home = "/home/very-private-home"
 
 	list, _, err := q.RegisterFolder(DefaultTeam, FolderRequest{Machine: conA, Paths: []string{"~"}, Op: FolderList})

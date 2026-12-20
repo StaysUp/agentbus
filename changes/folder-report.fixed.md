@@ -1,1 +1,0 @@
-- Long folder names no longer break runner reports at a split UTF-8 character.

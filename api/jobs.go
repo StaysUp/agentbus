@@ -44,26 +44,32 @@ var runnerRoutes = []route{
 	{method: "POST", path: "/api/v0/runner/register", op: "registerRunner",
 		tag:     "Runners",
 		summary: "Register a runner",
-		doc: "Add the built-in runner of agentbus up, with the enrollment token that agentbus up makes at each start, keeps in memory and never writes. Every other machine joins by agentbus join (POST /api/v0/runner/login). " +
-			"The body is the runner's name, labels, capacity, protocol (control takes 13 to 15; a runner of another gets 400) and capabilities: its machine's id (connector or machine; con_ and 16 hex digits, kept in folders.json in its data folder) and its folders, by reference. " +
+		doc: "Add the built-in runner of agentbus up, with the enrollment token that agentbus up makes at each start, keeps in memory and never writes. The token adds one runner: once a runner has enrolled with it, every enroll is refused (401) until agentbus up makes a new one, which it does at each start of its runner. Every other machine joins by agentbus join (POST /api/v0/runner/login). " +
+			"An enroll whose machine id names a machine with a runner seen in the last minute is refused (409) and adds nothing; a machine moves to a new runner while its runner is there only by agentbus join, which the person approves. " +
+			"The body is the runner's name, labels, capacity, protocol (control takes 13 to 15; a runner of another gets 400) and capabilities: its machine's id (connector or machine; con_ and 16 hex digits, kept in folders.json in the state folder of the runner's own folder) and its folders, by reference. " +
 			"A capabilities.role is refused (400): agentbus connector was retired in 0.5. Control reads the machine id through either key, machine or connector, and sends a job's spec under both, so a runner of a build before 0.6 still reads it. " +
 			"The reply holds the runner's own token, this once, control's release, so a runner newer than control refuses to start, and the runner protocol control speaks (protocol), so a runner of 15 knows whether control serves its sessions' history.",
-		body:    jobs.EnrollRequest{},
-		replies: []reply{ok(201, jobs.Enrolled{}, "The runner and its token."), badRequest, storeFailed},
-		self:    true, serve: jobsRoute},
+		body: jobs.EnrollRequest{},
+		replies: []reply{ok(201, jobs.Enrolled{}, "The runner and its token."), badRequest,
+			fail(http.StatusUnauthorized, "No enrollment token, another one, or one a runner has already enrolled with."),
+			fail(http.StatusConflict, "The machine named has a runner now."), storeFailed},
+		self: true, serve: jobsRoute},
 	{method: "POST", path: "/api/v0/runner/login", op: "startLogin",
 		tag:     "Runners",
 		summary: "Ask to join a machine",
 		doc: "agentbus join (agentbus login does the same): a machine asks to become a runner, with no token. The reply holds a code for the machine to show and its runner token, this once. " +
 			"The token works for nothing but GET /api/v0/runner/login until the person types the code to approve the machine (POST /api/v0/runners/pending/{id}/approve). " +
-			"A request to join waits 15 minutes; at most 20 wait at once (429). The body is the same as register's.",
-		body:    jobs.EnrollRequest{Protocol: jobs.ProtocolVersion},
-		replies: []reply{ok(201, jobs.LoginStarted{}, "Waiting for the person."), badRequest, fail(429, "Too many machines wait."), storeFailed},
-		public:  true, self: true, serve: jobsRoute},
+			"A request to join waits 15 minutes; at most 20 wait at once (429). The body is the same as register's, as application/json. " +
+			"It is taken only from a program: a request that carries Origin, or a Sec-Fetch-Site other than none, as a web page's does, is refused (403), and the reply never carries Access-Control-Allow-Origin. " +
+			"When it names a machine whose runner is online, its waiting row says so (machine_online).",
+		body: jobs.EnrollRequest{Protocol: jobs.ProtocolVersion},
+		replies: []reply{ok(201, jobs.LoginStarted{}, "Waiting for the person."), badRequest,
+			fail(415, "The body is not application/json."), fail(429, "Too many machines wait."), storeFailed},
+		public: true, self: true, serve: jobsRoute},
 	{method: "GET", path: "/api/v0/runner/login", op: "loginState",
 		tag:     "Runners",
 		summary: "Read a sign-in",
-		doc:     "How a machine's sign-in stands, with the token POST /api/v0/runner/login gave: pending, approved (with the runner), refused, expired or removed.",
+		doc:     "How a machine's sign-in stands, with the token POST /api/v0/runner/login gave: pending, approved (with the runner), refused, expired or removed. As that route, it is refused (403) from a web page and never carries Access-Control-Allow-Origin.",
 		replies: []reply{ok(200, jobs.LoginState{}, "The sign-in."), fail(401, "The token of a sign-in is required."), storeFailed},
 		self:    true, serve: jobsRoute},
 	{method: "POST", path: "/api/v0/runner/take", op: "takeWork",

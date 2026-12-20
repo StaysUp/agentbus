@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/staysup/agentbus/brand"
 	"github.com/staysup/agentbus/docs"
 )
 
@@ -239,4 +240,21 @@ func routeShape(path string) string {
 		}
 	}
 	return strings.Join(segs, "/")
+}
+
+// Both docs pages link the brand's icons in their head (package brand,
+// served by the router).
+func TestDocsPagesLinkIcons(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	for _, path := range []string{"/docs", "/docs/runner"} {
+		resp, body := getNoToken(t, e, path, "")
+		if resp.StatusCode != 200 {
+			t.Fatalf("%s: %d %s", path, resp.StatusCode, body)
+		}
+		head, _, ok := strings.Cut(body, "</head>")
+		if !ok || !strings.Contains(head, brand.Head("")) {
+			t.Errorf("%s: the head does not link the icons: %s", path, head)
+		}
+	}
 }

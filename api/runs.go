@@ -206,7 +206,7 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentMode = ag.Harness, ag.ID, ag.Access, ag.KeyEnv, ag.Mode
+	spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentMode, spec.AgentHome = ag.Harness, ag.ID, ag.Access, ag.KeyEnv, ag.Mode, ag.Home
 	spec.TimeLimit = timeLimit
 	if spec.Model == "" {
 		spec.AgentModel = ag.Model
@@ -236,6 +236,14 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, run.TurnRunning)
 			return
 		}
+	}
+	// Whoever asks hears (reportToAsker): the on is made before the turn is
+	// queued, so a turn that ends at once is not missed.
+	if err := a.reportToAsker(body.Session, who); writeRevoked(w, err) {
+		return
+	} else if err != nil {
+		a.internal(w)
+		return
 	}
 	// Never refused for a busy session: the job waits behind the session's turns
 	// that have not ended, as a delivered result does.

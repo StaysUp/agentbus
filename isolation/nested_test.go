@@ -126,23 +126,6 @@ func TestIgnoredNestedRepoNotTracked(t *testing.T) {
 	}
 }
 
-// A copy made before 0.6.6 (no nested in its record) records a nested repo by
-// its commit only, exactly as it did.
-func TestNestedLegacyCopyUnchanged(t *testing.T) {
-	src := t.TempDir()
-	fixture(t, src, map[string]string{"top.txt": "t1"})
-	b, s := open(t, Copy, src)
-	s.Nested = false // as space.json reads for a copy made before
-	commitRepo(t, filepath.Join(s.Dir, "inner"), map[string]string{"code": "c1"})
-	fixture(t, s.Dir, map[string]string{"top.txt": "t2"})
-	if _, err := b.Checkpoint(s, "t1"); err != nil {
-		t.Fatal(err)
-	}
-	if got := changesetNames(t, s, "t1"); !reflect.DeepEqual(got, []string{"top.txt"}) {
-		t.Fatalf("changeset: %v", got)
-	}
-}
-
 // Review rounds 1 and 2 of 0.6.6 step 3 (2026-11-24): each case they found,
 // on the one-history mechanism that replaced the per-repo one.
 

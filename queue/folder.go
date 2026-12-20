@@ -13,7 +13,7 @@ package queue
 // runner is handed no path and refuses the job.
 //
 // The request that typed the path does not wait for the runner: it answers
-// 202 with the job (api/typedfolder.go), and the job's result carries the
+// 202 with the job (api/typedfolder.go, api/machineactions.go), and the job's result carries the
 // reference, or the plain reason it was refused. A workspace asked for on a
 // typed path rides the job (Spec.MakeWorkspace), and control's finisher
 // makes it when the job succeeds (jobs.keepOutcomes).
@@ -81,7 +81,7 @@ const (
 )
 
 // FolderKeep bounds how long control holds what a folder list or make
-// answered, in memory, for GET /api/v0/folder-checks/{id} to read.
+// answered, in memory, for GET /api/v0/machine-actions/{id} to read.
 const FolderKeep = 10 * time.Minute
 
 // FolderListing is what a folder list job answers: the folder listed, as
@@ -295,10 +295,8 @@ func endFoldersTx(tx *sql.Tx, now time.Time) error {
 // Machines is every machine of the team whose runner was seen within
 // RunnerFresh, sorted by id.
 func (q *Queue) Machines(team string) ([]OnlineMachine, error) {
-	// compat 0.6: drop connector. A runner of a build before 0.6 reports the
-	// id under the old key, so read machine then connector.
-	rows, err := q.db.Query(`SELECT COALESCE(json_extract(caps, '$.machine'), json_extract(caps, '$.connector')) AS m, MIN(name) FROM runners WHERE team = ? AND seen >= ? AND removed IS NULL
-		AND COALESCE(json_extract(caps, '$.role'), '') = '' AND COALESCE(json_extract(caps, '$.machine'), json_extract(caps, '$.connector'), '') != '' GROUP BY m ORDER BY m`,
+	rows, err := q.db.Query(`SELECT json_extract(caps, '$.machine') AS m, MIN(name) FROM runners WHERE team = ? AND seen >= ? AND removed IS NULL
+		AND COALESCE(json_extract(caps, '$.role'), '') = '' AND COALESCE(json_extract(caps, '$.machine'), '') != '' GROUP BY m ORDER BY m`,
 		team, nanos(q.now().Add(-RunnerFresh)))
 	if err != nil {
 		return nil, fmt.Errorf("queue: read runners: %w", err)

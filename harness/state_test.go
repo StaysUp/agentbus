@@ -104,19 +104,33 @@ func TestStateInTheConfigFolderNamesItsVariable(t *testing.T) {
 	}
 }
 
-// Only agy runs in the session's home in a wall, and it links only its own
-// login file there.
+// Only agy runs in the session's home in a wall, and links its login file
+// there. The local login, for a turn in its agent's own home, is data per
+// harness and covers the default places only: claude sets one variable and
+// links nothing (on Linux its file may be replaced by rename,
+// DESIGN_packages 16.7), codex links ~/.codex/auth.json, inside its default
+// config folder; agy and opencode have none.
 func TestOnlyAgyRunsInTheSessionsHome(t *testing.T) {
+	vars := map[string][]string{"claude": {"CLAUDE_SECURESTORAGE_CONFIG_DIR="}}
+	links := map[string][]string{"codex": {".codex/auth.json"}}
 	for _, h := range All() {
 		i := h.Info()
 		if i.WallHome != (i.Name == "agy") {
 			t.Errorf("%s: WallHome %v", i.Name, i.WallHome)
 		}
-		if i.Name == "agy" && !slices.Equal(i.HomeLinks, []string{".gemini/antigravity-cli/antigravity-oauth-token"}) {
-			t.Errorf("agy links %v", i.HomeLinks)
-		}
-		if i.Name != "agy" && len(i.HomeLinks) != 0 {
+		if want := map[string][]string{"agy": {".gemini/antigravity-cli/antigravity-oauth-token"}}[i.Name]; !slices.Equal(i.HomeLinks, want) {
 			t.Errorf("%s links %v", i.Name, i.HomeLinks)
+		}
+		if !slices.Equal(i.LocalLoginEnv, vars[i.Name]) {
+			t.Errorf("%s local login variables %v", i.Name, i.LocalLoginEnv)
+		}
+		if !slices.Equal(i.LocalLoginLinks, links[i.Name]) {
+			t.Errorf("%s local login links %v", i.Name, i.LocalLoginLinks)
+		}
+		for _, l := range i.LocalLoginLinks {
+			if !strings.HasPrefix(l, i.ConfigDir+"/") {
+				t.Errorf("%s: local login link %s is outside its default config folder %s", i.Name, l, i.ConfigDir)
+			}
 		}
 	}
 }
@@ -227,5 +241,27 @@ func TestSessionStateIsNeverLoginOrConfig(t *testing.T) {
 				t.Errorf("%s: session state folder %s (%s) is its config", i.Name, d.Default, d.Env)
 			}
 		}
+	}
+}
+
+// A turn of a harness in its agent's own home writes none of the person's
+// config folder for that harness: StateOutside drops its State in the folder
+// its ConfigEnv moves, and keeps every other harness's.
+func TestStateOutsideDropsOnlyTheHarnessOwnConfigState(t *testing.T) {
+	env := []string{"HOME=/h"}
+	claude, _ := Get("claude")
+	all, out := State(env), StateOutside(env, claude.Info())
+	for _, p := range all {
+		inClaude := p.Root == "/h" && strings.HasPrefix(p.Rel, ".claude/")
+		if slices.Contains(out, p) == inClaude {
+			t.Errorf("%+v: kept %v", p, !inClaude)
+		}
+	}
+	if !slices.ContainsFunc(out, func(p StatePath) bool { return strings.HasPrefix(p.Rel, ".codex/") }) {
+		t.Error("codex's state was dropped for a claude turn")
+	}
+	agy, _ := Get("agy")
+	if got := StateOutside(env, agy.Info()); !slices.Equal(got, all) {
+		t.Errorf("a harness with no config variable: %v", got)
 	}
 }

@@ -30,12 +30,12 @@ func TestWalledTurnIsToldWhereScratchGoes(t *testing.T) {
 		}
 		t.Cleanup(func() { st.Close() })
 		data := realTemp(t)
-		e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)),
+		e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 			Wire: func(string, string, Access) (Launch, error) {
 				return Launch{Path: "/bin/sh", Args: []string{"-c", "exit 0"}}, nil
 			},
 			Wall:        func(w Wall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) },
-			WallFolders: func() ([]string, string) { return []string{realTemp(t)}, data }, WallFiles: filepath.Join(data, "walls")})
+			WallFolders: func() ([]string, []string) { return []string{realTemp(t)}, []string{data} }, WallFiles: filepath.Join(data, "walls")})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -76,7 +76,7 @@ func wallRefusedRecorded(t *testing.T, list []WallRefusal, incomplete bool) []ev
 	t.Cleanup(func() { st.Close() })
 	data := realTemp(t)
 	var wallDir, askedDir string
-	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)),
+	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", "exit 0"}}, nil
 		},
@@ -88,7 +88,7 @@ func wallRefusedRecorded(t *testing.T, list []WallRefusal, incomplete bool) []ev
 			askedDir = dir
 			return list, incomplete
 		},
-		WallFolders: func() ([]string, string) { return []string{realTemp(t)}, data }, WallFiles: filepath.Join(data, "walls")})
+		WallFolders: func() ([]string, []string) { return []string{realTemp(t)}, []string{data} }, WallFiles: filepath.Join(data, "walls")})
 	if err != nil {
 		t.Fatal(err)
 	}

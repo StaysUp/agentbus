@@ -57,8 +57,8 @@ type Notes interface {
 	GaveNotes(session, turn string, notes []event.Added)
 	// Refused says the turn's agent read a refusal of the system
 	// (refusals.go), before the call takes its notes. It answers whether a
-	// note now waits for the turn because of it: the turn's wall's hint, at
-	// most once a turn.
+	// note now waits for the turn because of it: the turn's wall's note,
+	// each kind of refusal at most once a turn.
 	Refused(session, turn string) bool
 }
 

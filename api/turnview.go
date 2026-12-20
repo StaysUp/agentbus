@@ -453,7 +453,7 @@ type OneSession struct {
 // SessionCopy is where a session's turns run: for debugging, and to know
 // whether its copy is still there.
 type SessionCopy struct {
-	Runner  string     `json:"runner" doc:"The runner that holds it."`
+	Runner  string     `json:"runner" doc:"The machine that holds it, by its id (con_ and 16 hex digits), as GET /api/v0/runners names it. Empty for a copy made by a runner that never named its machine."`
 	Kind    string     `json:"kind" doc:"copy: an isolated copy of the person's folder, removed when the session closes. worktree: a git worktree an older version made (the method retired in 0.6.12): its changes can be applied and it can be closed, but it takes no more turns. folder: the person's folder as it is, never removed."`
 	Name    string     `json:"name,omitempty" doc:"The copy's folder name on its runner, under the runner's data folder: sessions/<name>. Absent for kind folder."`
 	Folder  string     `json:"folder_ref,omitempty" doc:"For kind folder: the person's folder, used as it is, by its reference."`
@@ -498,7 +498,14 @@ func (a *API) getSession(w http.ResponseWriter, _ *http.Request, id string) {
 			return
 		}
 		if ok {
-			cp = &SessionCopy{Runner: wsp.Runner, Kind: wsp.Kind, Name: wsp.Space, Folder: wsp.FolderRef,
+			// The copy's row names the sign-in that holds it; a client reads
+			// the machine (queue/machines.go).
+			machine, err := a.cfg.Queue.MachineOf(wsp.Runner)
+			if err != nil {
+				a.internal(w)
+				return
+			}
+			cp = &SessionCopy{Runner: machine, Kind: wsp.Kind, Name: wsp.Space, Folder: wsp.FolderRef,
 				Closed: wsp.Closed, Removed: wsp.Removed, Error: wsp.RemovalError}
 			if wsp.Closed != nil {
 				closed[ws] = *wsp.Closed

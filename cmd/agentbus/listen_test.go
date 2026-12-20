@@ -249,9 +249,10 @@ func TestGatewayThisMachineOnly(t *testing.T) {
 }
 
 // Only the vendor paths are this machine's alone. In a runner, which serves
-// no cockpit, the root sends anyone to the docs, and a path no vendor claims gets 404 from every caller, as on
-// loopback: a browser asking for /favicon.ico is told there is none, not that
-// it is on the wrong machine.
+// no cockpit, the root sends anyone to the docs, the brand's icons, which the
+// docs link, go to anyone, and a path no vendor claims gets 404 from every
+// caller, as on loopback: a browser asking for /robots.txt is told there is
+// none, not that it is on the wrong machine.
 func TestRootAndUnroutedPaths(t *testing.T) {
 	t.Parallel()
 	reached := false
@@ -268,7 +269,8 @@ func TestRootAndUnroutedPaths(t *testing.T) {
 				{"HEAD", "/", http.StatusFound, "/docs"},
 				{"GET", "/?x=1", http.StatusFound, "/docs"},
 				{"POST", "/", http.StatusNotFound, ""},
-				{"GET", "/favicon.ico", http.StatusNotFound, ""},
+				{"GET", "/favicon.ico", http.StatusOK, ""},
+				{"GET", "/robots.txt", http.StatusNotFound, ""},
 				{"GET", "/index.html", http.StatusNotFound, ""},
 				{"GET", "/s/abc", http.StatusNotFound, ""},
 				{"GET", "/s/abc/favicon.ico", http.StatusNotFound, ""},
@@ -314,7 +316,9 @@ func TestCockpitAtRoot(t *testing.T) {
 			{"GET", "/?t=abc", true, false, 200},
 			{"GET", "/settings", true, false, 200},
 			{"GET", "/assets/index-1.js", true, false, 200},
-			{"GET", "/favicon.ico", false, false, 404},
+			// The brand's icon, not the cockpit's (package brand).
+			{"GET", "/favicon.ico", false, false, 200},
+			{"GET", "/robots.txt", false, false, 404},
 			{"GET", "/runners", false, false, 404},
 			{"POST", "/", false, false, 404},
 			{"POST", "/settings", false, false, 404},

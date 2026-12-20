@@ -17,25 +17,29 @@ import (
 // folder check (queue.FolderWait never passes), with its machine's runner
 // online. It answers the env and a workspace POST /api/v0/workspaces named
 // on a typed folder, still being checked, with its check.
-func pendingEnv(t *testing.T) (*env, FolderCheck) {
+// pendingCheck is a typed folder's check that makes a workspace: the
+// action's id, and the workspace its result names from the start.
+type pendingCheck struct{ ID, Workspace string }
+
+func pendingEnv(t *testing.T) (*env, pendingCheck) {
 	t.Helper()
 	at := time.Now()
 	e := newJobsEnvAt(t, func() time.Time { return at })
 	e.folderRef(t, t.TempDir()) // the machine's runner is online
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/workspaces", strings.NewReader(`{"folder":"~/code","mode":"direct","idempotency_key":"w1"}`)))
-	var c FolderCheck
-	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &c) != nil || c.Workspace == "" || c.State != CheckChecking {
+	var c MachineAction
+	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &c) != nil || c.Kind != "folder.check" || actionResult[FolderCheckResult](t, c).Workspace == "" || c.State != ActionQueued {
 		t.Fatalf("POST /api/v0/workspaces: %d %s", resp.StatusCode, raw)
 	}
-	return e, c
+	return e, pendingCheck{ID: c.ID, Workspace: actionResult[FolderCheckResult](t, c).Workspace}
 }
 
 // endCheck takes check c as its machine's runner, and ends it through
 // control's finisher (which makes the workspace) with finish f.
-func endCheck(t *testing.T, e *env, c FolderCheck, f queue.Finish) {
+func endCheck(t *testing.T, e *env, c pendingCheck, f queue.Finish) {
 	t.Helper()
 	j, a, ok, _, err := e.q.Take(e.reporter, time.Minute, queue.LaneFolders)
-	if err != nil || !ok || j.ID != c.Job {
+	if err != nil || !ok || j.ID != c.ID {
 		t.Fatalf("take the check: %+v %v %v", j, ok, err)
 	}
 	if _, _, err := e.q.Start(e.reporter, a.ID, a.Number, time.Minute); err != nil {
@@ -122,5 +126,37 @@ func TestRefusedCheckEndsTheWaitingTurnWithItsReason(t *testing.T) {
 	resp, raw = do(t, e.req(t, "POST", "/api/v0/sessions", strings.NewReader(fmt.Sprintf(`{"workspace":%q}`, c.Workspace))))
 	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(raw, why) {
 		t.Fatalf("a session after the refusal: %d %s, want 400 with the reason", resp.StatusCode, raw)
+	}
+}
+
+// GET /api/v0/workspaces/{id} on a workspace still being made is 404 that
+// says so and names its folder check, the state to wait on (gap b26f4f7,
+// 2026-12-12: it said only "no such workspace"). Once made it is the
+// workspace; once refused, the 404 says why.
+func TestGetWorkspaceNamesItsCheck(t *testing.T) {
+	t.Parallel()
+	get := func(e *env, ws string) (int, string) {
+		t.Helper()
+		resp, raw := do(t, e.req(t, "GET", "/api/v0/workspaces/"+ws, nil))
+		return resp.StatusCode, raw
+	}
+	e, c := pendingEnv(t)
+	if code, raw := get(e, c.Workspace); code != http.StatusNotFound || !strings.Contains(raw, "still being made") || !strings.Contains(raw, "/api/v0/machine-actions/"+c.ID) {
+		t.Fatalf("a workspace still being made: %d %s, want 404 naming check %s", code, raw, c.ID)
+	}
+	endCheck(t, e, c, queue.Finish{Status: queue.Finished, Result: json.RawMessage(`{"folder_ref":"fld_0123456789abcdef"}`)})
+	if code, raw := get(e, c.Workspace); code != http.StatusOK || !strings.Contains(raw, c.Workspace) {
+		t.Fatalf("the workspace once made: %d %s, want 200", code, raw)
+	}
+
+	e, c = pendingEnv(t)
+	const why = "the folder does not exist on the chosen machine"
+	endCheck(t, e, c, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup,
+		Result: json.RawMessage(`{"refused":"` + why + `","status":400}`)})
+	if code, raw := get(e, c.Workspace); code != http.StatusNotFound || !strings.Contains(raw, why) || !strings.Contains(raw, c.ID) {
+		t.Fatalf("a workspace whose check was refused: %d %s, want 404 with why", code, raw)
+	}
+	if code, raw := get(e, "ws_0123456789abcdef"); code != http.StatusNotFound || !strings.Contains(raw, "no such workspace") {
+		t.Fatalf("a workspace nobody named: %d %s", code, raw)
 	}
 }

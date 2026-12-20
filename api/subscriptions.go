@@ -62,7 +62,7 @@ type PlanReading struct {
 	ResetsAt      *time.Time `json:"resets_at,omitempty" doc:"When the window resets, as the vendor says."`
 	Status        string     `json:"status,omitempty" doc:"The vendor's own word for the window, such as allowed or rejected (claude)."`
 	ReadAt        time.Time  `json:"read_at" doc:"When it was read. A reading is stored when it changes, and again every 10 minutes at most while calls keep it the same, so an older one means no call used the plan since. agy's is also read by each runner's probe (agy usage), so it stays recent while that runner runs."`
-	Runner        string     `json:"runner,omitempty" doc:"The runner whose turn's reply, or whose probe of the tool's status command (agy usage), it was read from. Two machines on one account show one reading, the latest, under the runner that read it."`
+	Runner        string     `json:"runner,omitempty" doc:"The machine, by its id (con_ and 16 hex digits), whose turn's reply, or whose runner's probe of the tool's status command (agy usage), it was read from. A reading stored before 0.7.1 names the runner's sign-in id (run_...) as it was stored. Two machines on one account show one reading, the latest, under the runner that read it."`
 }
 
 // PlanUsageList is GET /api/v0/plan-usage: the plan usage of

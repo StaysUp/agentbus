@@ -12,6 +12,11 @@ before:
     # cockpit tag of the same name, so cockpit and control always match.
     # Tag the cockpit first. COCKPIT_REPO may name a local checkout.
     - sh tools/pack-cockpit.sh {{ .Tag }}
+    # The registry's packages, packed into the binary (package packages):
+    # StaysUp/agentbus-registry at the tag of the same name, each file
+    # checked first. Tag the registry first too. REGISTRY_REPO may name a
+    # local checkout.
+    - sh tools/pack-registry.sh {{ .Tag }}
     # AgentBus's tools bundle per platform (Node.js and srt, git, and on
     # Linux bwrap, socat and ripgrep, pinned by wall/tools.lock), checked
     # against the lock agentbus is built with. The Linux bundles need docker.

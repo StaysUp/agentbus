@@ -53,29 +53,15 @@ type Snapshot struct {
 }
 
 // Hasher answers the hash of a regular file or a symbolic link that Walk
-// found, at path, rel from the root. An empty hash records the file as not
-// hashed. An error leaves the file out, as an unreadable file is left out.
-type Hasher func(rel, path string, info fs.FileInfo) (string, error)
+// found, rel from the root rt it walked, whose Lstat is info. It reads the
+// file through rt only (OpenIn), never by a path. An empty hash records the
+// file as not hashed. An error leaves the file out, as an unreadable file is
+// left out.
+type Hasher func(rt *os.Root, rel string, info fs.FileInfo) (string, error)
 
 // Hash is the Hasher Walk uses by default: a file's content, a link's target.
-func Hash(rel, path string, info fs.FileInfo) (string, error) {
-	return HashContext(context.Background(), rel, path, info)
-}
-
-// HashContext is Hash that stops with ctx's error when ctx ends, within one
-// piece of a big file.
-func HashContext(ctx context.Context, _, path string, info fs.FileInfo) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	if info.Mode()&fs.ModeSymlink != 0 {
-		target, err := os.Readlink(path)
-		if err != nil {
-			return "", err
-		}
-		return hashBytes([]byte("link:" + target)), nil
-	}
-	return hashFile(ctx, path)
+func Hash(rt *os.Root, rel string, info fs.FileInfo) (string, error) {
+	return HashIn(context.Background(), rt, rel, info)
 }
 
 // Walk records every file under root. A file that Keeps says is still the one
@@ -94,8 +80,13 @@ func WalkLeave(root string, prev *Snapshot, hash Hasher, leave Leave) (*Snapshot
 	if hash == nil {
 		hash = Hash
 	}
+	rt, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	defer rt.Close()
 	s := &Snapshot{files: map[string]entry{}, taken: time.Now().UnixNano()}
-	list, truncated, err := List(root, true, MaxSnapshotFiles, leave)
+	list, truncated, err := ListIn(rt, true, MaxSnapshotFiles, leave)
 	if err != nil && !errors.Is(err, ErrNotListed) {
 		return nil, err
 	}
@@ -116,7 +107,7 @@ func WalkLeave(root string, prev *Snapshot, hash Hasher, leave Leave) (*Snapshot
 		if old, ok := prevFile(prev, it.Rel); ok && Keeps(old, info, prev.taken) {
 			e.hash = old.Hash
 		} else {
-			h, err := hash(it.Rel, it.Path, info)
+			h, err := hash(rt, it.Rel, info)
 			if Stopped(err) {
 				return nil, err // a stop fails the walk: no file is left out for it
 			}
@@ -142,19 +133,24 @@ func WalkParallel(root string, prev *Snapshot, hash Hasher, workers int) (*Snaps
 	if workers <= 0 {
 		workers = runtime.GOMAXPROCS(0)
 	}
+	rt, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	defer rt.Close()
 	s := &Snapshot{files: map[string]entry{}, taken: time.Now().UnixNano()}
-	list, truncated, err := List(root, true, MaxSnapshotFiles, nil)
+	list, truncated, err := ListIn(rt, true, MaxSnapshotFiles, nil)
 	if err != nil && !errors.Is(err, ErrNotListed) {
 		return nil, err
 	}
 	unlisted := err
 	s.truncated = truncated
 	type job struct {
-		rel, path string
-		info      fs.FileInfo
-		e         entry
-		ok        bool
-		err       error
+		rel  string
+		info fs.FileInfo
+		e    entry
+		ok   bool
+		err  error
 	}
 	var todo []*job
 	for _, it := range list {
@@ -172,7 +168,7 @@ func WalkParallel(root string, prev *Snapshot, hash Hasher, workers int) (*Snaps
 			s.files[it.Rel] = e
 			continue
 		}
-		todo = append(todo, &job{rel: it.Rel, path: it.Path, info: info, e: e})
+		todo = append(todo, &job{rel: it.Rel, info: info, e: e})
 	}
 	var wg sync.WaitGroup
 	next := make(chan *job)
@@ -181,7 +177,7 @@ func WalkParallel(root string, prev *Snapshot, hash Hasher, workers int) (*Snaps
 		go func() {
 			defer wg.Done()
 			for j := range next {
-				if h, err := hash(j.rel, j.path, j.info); err == nil {
+				if h, err := hash(rt, j.rel, j.info); err == nil {
 					j.e.hash, j.ok = h, true
 				} else {
 					j.err = err
@@ -370,7 +366,10 @@ func (s *Snapshot) UnmarshalJSON(b []byte) error {
 }
 
 // HashOf hashes the file at p as Walk does, without following a symbolic
-// link. A missing file is fs.ErrNotExist; a folder or a device is an error.
+// link at p. A missing file is fs.ErrNotExist; a folder or a device is an
+// error. It reads by path, so it is for the runner's own files only (a saved
+// object, a clone it made): a file in a folder a turn can write is hashed
+// through its root (HashIn, HashFileIn).
 func HashOf(p string) (string, fs.FileMode, error) {
 	info, err := os.Lstat(p)
 	if err != nil {
@@ -411,6 +410,11 @@ func hashFile(ctx context.Context, p string) (string, error) {
 		return "", err
 	}
 	defer f.Close()
+	return hashReader(ctx, f)
+}
+
+// hashReader hashes what r holds, until ctx ends.
+func hashReader(ctx context.Context, f io.Reader) (string, error) {
 	h := sha256.New()
 	for {
 		if err := ctx.Err(); err != nil {

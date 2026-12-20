@@ -15,6 +15,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+
+	"github.com/staysup/agentbus/brand"
 )
 
 //go:embed viewer/redoc.standalone.js
@@ -26,13 +28,15 @@ var redocJS []byte
 // The side menu and each heading show the same short summary ("Start a
 // turn"), and the method and path sit under the heading. hide-hostname
 // shows the path without the description's server address, which names the
-// default port, not this service's. Search is off: the menu is short.
-const docsPage = `<!doctype html>
+// default port, not this service's. Search is off: the menu is short. The
+// head links the brand's icons, which the router serves (package brand).
+var docsPage = `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>%s</title>
+` + brand.Head("") + `
 <style>body { margin: 0; padding: 0; }</style>
 </head>
 <body>

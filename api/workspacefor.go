@@ -29,14 +29,14 @@ import (
 
 // Refusals of folders_of and agent. Fixed wording.
 const (
-	agentWithSandboxOrFrom = "send agent with mode, or none for the agent's own; not with sandbox or from"
-	foldersOfWithOthers    = "send folders_of, or folder, folder_ref, folders or from, not both"
-	foldersOfNoOwn         = "folders_of needs workspace: only an agent's turn token may leave it out, for its own workspace"
-	foldersOfBad           = "folders_of.workspace must be a workspace id (ws_ and 16 hex digits)"
-	foldersOfOutside       = "a turn token makes a workspace only of the folders of a workspace in its authority"
-	foldersOfMissing       = "folders_of names no workspace"
-	foldersOfEmpty         = "folders_of names a workspace with no folder"
-	foldersOfMachine       = "machine must be the machine of the workspace named in folders_of, or left out"
+	agentWithFrom       = "send agent with mode, or none for the agent's own; not with from"
+	foldersOfWithOthers = "send folders_of, or folder, folder_ref, folders or from, not both"
+	foldersOfNoOwn      = "folders_of needs workspace: only an agent's turn token may leave it out, for its own workspace"
+	foldersOfBad        = "folders_of.workspace must be a workspace id (ws_ and 16 hex digits)"
+	foldersOfOutside    = "a turn token makes a workspace only of the folders of a workspace in its authority"
+	foldersOfMissing    = "folders_of names no workspace"
+	foldersOfEmpty      = "folders_of names a workspace with no folder"
+	foldersOfMachine    = "machine must be the machine of the workspace named in folders_of, or left out"
 )
 
 // foldersOf fills body's folders and machine from the workspace its
@@ -129,7 +129,7 @@ func (a *API) agentMode(w http.ResponseWriter, r *http.Request, body *WorkspaceR
 		writeError(w, http.StatusConflict, "agent "+strconv.Quote(string(body.Agent))+" has a mode AgentBus does not know; set its mode to direct, copy or sandbox")
 		return false
 	}
-	if body.Mode != "" || body.Sandbox != nil {
+	if body.Mode != "" {
 		// A mode sent may only narrow the agent's.
 		if !policy.Of(body.mode()).Within(policy.Of(mode)) {
 			writeError(w, http.StatusConflict, "mode "+body.mode()+" gives agent "+strconv.Quote(string(body.Agent))+

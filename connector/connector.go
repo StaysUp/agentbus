@@ -285,11 +285,8 @@ func (c *Connector) keepFile(dir, rel string, snap *workspace.Snapshot) error {
 // hashUntil hashes as workspace.Walk does until ctx ends, and then hashes
 // no more: the walk ends at once, and its caller sees ctx's end.
 func hashUntil(ctx context.Context) workspace.Hasher {
-	return func(rel, p string, info fs.FileInfo) (string, error) {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-		return workspace.Hash(rel, p, info)
+	return func(rt *os.Root, rel string, info fs.FileInfo) (string, error) {
+		return workspace.HashIn(ctx, rt, rel, info)
 	}
 }
 

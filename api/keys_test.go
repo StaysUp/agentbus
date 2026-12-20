@@ -1642,6 +1642,16 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 	e.api.cfg.Agents = agStore
 	subsDir := filepath.Join(t.TempDir(), "subs")
 	e.api.cfg.Subscriptions = &credentials.Subscriptions{Dir: subsDir}
+	secrets := &credentials.Files{Dir: filepath.Join(t.TempDir(), "secrets"), Record: RecordSecrets(e.store, nil)}
+	e.api.cfg.Secrets = secrets
+	// A secret to remove (DELETE /api/v0/secrets/{kind}/{name}). Made up.
+	seeded, err := credentials.NewValue([]byte("FAKE-seeded-secret-0123456789"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := secrets.Set(mustSecretName(t, "model/openai"), seeded, credentials.Write{Expect: credentials.Expect{None: true}}); err != nil {
+		t.Fatal(err)
+	}
 
 	snapshotState := func() string {
 		t.Helper()
@@ -1706,6 +1716,14 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			t.Fatal(err)
 		}
+		kept, err := secrets.List()
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(&b, "|secrets=%d:", len(kept))
+		for _, s := range kept {
+			fmt.Fprintf(&b, "%s=%s,", s.Name, s.Version)
+		}
 		e.api.signin.mu.Lock()
 		fmt.Fprintf(&b, "|codes=%d", len(e.api.signin.codes))
 		e.api.signin.mu.Unlock()
@@ -1714,7 +1732,8 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 
 	// Seed an offline runner first, then advance clock past RunnerFresh so it
 	// can be removed while the runner registered next is online.
-	offlineRunner, err := e.q.RegisterRunner(queue.DefaultTeam, "offline-box", nil, queue.HashToken("tok-offline"), nil)
+	offlineRunner, err := e.q.RegisterRunner(queue.DefaultTeam, "offline-box", nil, queue.HashToken("tok-offline"),
+		&queue.Capabilities{Machine: "con_00000000000000ee"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1722,7 +1741,7 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 	onlineRunner, err := e.q.RegisterRunner(queue.DefaultTeam, "online-box", nil, queue.HashToken("tok-online"),
 		&queue.Capabilities{
 			Wall:      &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy, queue.WallSandbox}},
-			Connector: machine,
+			Machine:   machine,
 			Inventory: &queue.Inventory{Turns: queue.Class{Total: 8}, FolderJobs: queue.Class{Total: 4}, CPUs: 4},
 			Folders:   []queue.FolderInfo{{Ref: ref, Name: "repo"}},
 		})
@@ -1955,9 +1974,9 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		"DELETE /api/v0/tools/{id}":                       {path: "/api/v0/tools/seed_del_tool"},
 		"POST /api/v0/runners/pending/{id}/approve":       {path: "/api/v0/runners/pending/" + loginApprove.ID + "/approve", body: `{"code":"BCDF-GHJK"}`},
 		"POST /api/v0/runners/pending/{id}/refuse":        {path: "/api/v0/runners/pending/" + loginRefuse.ID + "/refuse"},
-		"POST /api/v0/runners/{id}/remove":                {path: "/api/v0/runners/" + offlineRunner.ID + "/remove"},
+		"POST /api/v0/runners/{id}/remove":                {path: "/api/v0/runners/" + offlineRunner.MachineID() + "/remove"},
 		"PUT /api/v0/runners/{id}/turns-at-once": {
-			path: "/api/v0/runners/" + onlineRunner.ID + "/turns-at-once",
+			path: "/api/v0/runners/" + onlineRunner.MachineID() + "/turns-at-once",
 			body: `{"turns_at_once":3}`,
 			verifyLive: func(t *testing.T) {
 				t.Helper()
@@ -1967,21 +1986,22 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 				}
 			},
 		},
-		"POST /api/v0/folders":               {path: "/api/v0/folders", body: `{"folder":"/tmp","machine":"` + machine + `"}`},
-		"POST /api/v0/folder-lists":          {path: "/api/v0/folder-lists", body: `{"machine":"` + machine + `"}`},
-		"POST /api/v0/folder-makes":          {path: "/api/v0/folder-makes", body: `{"machine":"` + machine + `","path":"/tmp","name":"sub"}`},
-		"POST /api/v0/approvals/{id}":        {path: "/api/v0/approvals/ap-all-routes", body: `{"decision":"once"}`},
-		"POST /api/v0/events":                {path: "/api/v0/events", body: `{"kind":"x.test.route","session":"` + sMain + `","text":"ok"}`},
-		"POST /api/v0/mcp":                   {path: "/api/v0/mcp", body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"call_api","arguments":{"method":"POST","path":"/api/v0/events","body":{"kind":"x.test.mcp","session":"` + sMain + `","text":"ok"}}}}`, mcp: true},
-		"POST /api/v0/signin/codes":          {path: "/api/v0/signin/codes"},
-		"PUT /api/v0/settings/permissions":   {path: "/api/v0/settings/permissions", body: `{}`, hdrs: map[string]string{"If-Match": "*"}},
-		"PATCH /api/v0/settings/permissions": {path: "/api/v0/settings/permissions", body: `{}`, hdrs: map[string]string{"If-Match": "*"}},
-		"PUT /api/v0/settings/instructions":  {path: "/api/v0/settings/instructions", body: `{"text":"new instructions"}`, hdrs: map[string]string{"If-Match": "*"}},
-		"POST /api/v0/keys":                  {path: "/api/v0/keys", body: `{"name":"created-live"}`},
-		"DELETE /api/v0/keys/{id}":           {path: "/api/v0/keys/" + spareKey.ID},
-		"POST /api/v0/updates":               {path: "/api/v0/updates", turnToken: true},
-		"POST /api/v0/commands":              {path: "/api/v0/commands", body: `{}`, retired: true},
-		"POST /api/v0/commands/{id}/stop":    {path: "/api/v0/commands/c_0123456789abcdef/stop", retired: true},
+		"POST /api/v0/machine-actions":         {path: "/api/v0/machine-actions", body: `{"kind":"folder.check","machine":"` + machine + `","input":{"folder":"/tmp"}}`},
+		"POST /api/v0/approvals/{id}":          {path: "/api/v0/approvals/ap-all-routes", body: `{"decision":"once"}`},
+		"POST /api/v0/events":                  {path: "/api/v0/events", body: `{"kind":"x.test.route","session":"` + sMain + `","text":"ok"}`},
+		"POST /api/v0/mcp":                     {path: "/api/v0/mcp", body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"call_api","arguments":{"method":"POST","path":"/api/v0/events","body":{"kind":"x.test.mcp","session":"` + sMain + `","text":"ok"}}}}`, mcp: true},
+		"POST /api/v0/signin/codes":            {path: "/api/v0/signin/codes"},
+		"POST /api/v0/packages/check":          {path: "/api/v0/packages/check", body: `{"package":"test_route","kind":"agent","version":1,"title":"Route","description":"Route.","spec":{"name":"Route","harness":"claude","access":"subscription","mode":"copy"}}`},
+		"PUT /api/v0/settings/permissions":     {path: "/api/v0/settings/permissions", body: `{}`, hdrs: map[string]string{"If-Match": "*"}},
+		"PATCH /api/v0/settings/permissions":   {path: "/api/v0/settings/permissions", body: `{}`, hdrs: map[string]string{"If-Match": "*"}},
+		"PUT /api/v0/settings/instructions":    {path: "/api/v0/settings/instructions", body: `{"text":"new instructions"}`, hdrs: map[string]string{"If-Match": "*"}},
+		"POST /api/v0/keys":                    {path: "/api/v0/keys", body: `{"name":"created-live"}`},
+		"PUT /api/v0/secrets/{kind}/{name}":    {path: "/api/v0/secrets/model/anthropic", body: `{"value":"FAKE-secret-value-0123456789"}`, hdrs: map[string]string{"If-Match": "*"}},
+		"DELETE /api/v0/secrets/{kind}/{name}": {path: "/api/v0/secrets/model/openai", hdrs: map[string]string{"If-Match": "*"}},
+		"DELETE /api/v0/keys/{id}":             {path: "/api/v0/keys/" + spareKey.ID},
+		"POST /api/v0/updates":                 {path: "/api/v0/updates", turnToken: true},
+		"POST /api/v0/commands":                {path: "/api/v0/commands", body: `{}`, retired: true},
+		"POST /api/v0/commands/{id}/stop":      {path: "/api/v0/commands/c_0123456789abcdef/stop", retired: true},
 	}
 	for _, name := range credentials.KeyNames {
 		p := "/api/v0/subscriptions/" + name + "/key"
@@ -2536,7 +2556,7 @@ func TestTurnTokenEventStreamEndsOnAncestorRevoke(t *testing.T) {
 		r, err := e.q.RegisterRunner(queue.DefaultTeam, "fork-runner", nil, queue.HashToken("tok-fork"),
 			&queue.Capabilities{
 				Wall:      &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy, queue.WallSandbox}},
-				Connector: machine,
+				Machine:   machine,
 				Inventory: &queue.Inventory{Turns: queue.Class{Total: 4}, FolderJobs: queue.Class{Total: 4}, CPUs: 4},
 				Folders:   []queue.FolderInfo{{Ref: ref, Name: "repo"}},
 			})
@@ -2627,7 +2647,7 @@ func TestGETWorkRoutesRefuseRevokedKey(t *testing.T) {
 	r, err := e.q.RegisterRunner(queue.DefaultTeam, "work-runner", nil, queue.HashToken("tok-work"),
 		&queue.Capabilities{
 			Wall:      &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy, queue.WallSandbox}},
-			Connector: machine,
+			Machine:   machine,
 			Inventory: &queue.Inventory{Turns: queue.Class{Total: 4}, FolderJobs: queue.Class{Total: 4}, CPUs: 4},
 			Folders:   []queue.FolderInfo{{Ref: ref, Name: "repo"}},
 		})

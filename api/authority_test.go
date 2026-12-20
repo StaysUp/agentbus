@@ -369,6 +369,7 @@ var agentRefusals = map[string]string{
 	`API.ServeHTTP: "the Host header must name this service on 127.0.0.1, localhost or [::1]"`: limNoAgent,
 	`API.ServeHTTP: "this origin is not allowed"`:                                              limNoAgent,
 	`API.signIn: "a sign-in code is taken only from this service's own address"`:               limNoAgent,
+	`API.runnerLogin: "a machine asks to join only with agentbus join, not from a web page"`:   limNoAgent,
 	// The door: a route's own switch (limits.route: AgentBus tools), a class the
 	// grant lacks (admin), and where the route acts.
 	`API.allow: msg`:                 limBrake,
@@ -396,7 +397,7 @@ var agentRefusals = map[string]string{
 	// Sessions and workspaces.
 	`API.createSession: turnWorkspaceRefused`:                                  limWhere,
 	`API.folderDirectWorkspace: turnWorkspaceRefused`:                          limWhere, // a direct workspace found, outside its reach
-	`API.folderPlace: agentPathRefused`:                                        limWhere, // a typed folder, as registerFolder
+	`API.folderPlace: agentPathRefused`:                                        limWhere, // a typed folder, as a folder.check
 	`agentLimits.home: "a turn token has no workspace to create a session in"`: limWhere,
 	`API.workspaceAuthority: msg`:                                              limPass,
 	// A key is made within its maker's policy: a Copy or Sandbox turn makes
@@ -411,8 +412,8 @@ var agentRefusals = map[string]string{
 	`API.workspaceAuthority: agentNoWorkspace`:    limWhere,
 	`API.workspaceAuthority: agentPathRefused`:    limWhere,
 	`API.homeFiles: homeRefused`:                  limWhere,
-	`API.registerFolder: agentPathRefused`:        limWhere,
-	`API.browse: agentPathRefused`:                limWhere, // a folder listed or made, as registerFolder
+	`API.startMachineAction: agentPathRefused`:    limWhere, // a machine acts only for a reach of the whole machine
+	`API.startMachineAction: c.limits.refusal()`:  limOwn,   // the kind's class, as the door refuses a route's
 	`API.createForkWorkspace: fromOutsideReach`:   limWhere,
 	`API.foldersOf: foldersOfOutside`:             limWhere, // start_agent: the folders of a workspace it may not read
 	`API.foldersOf: agentNoWorkspace`:             limWhere,
@@ -544,7 +545,7 @@ func TestAgentMayWhatOwnerMay(t *testing.T) {
 	}
 	// A Direct agent makes a Direct workspace of its machine: no wider than it
 	// is. The body passes the door; what follows is the route's.
-	may("abr_direct", "POST", "/api/v0/workspaces", `{"folder":"/f/new","sandbox":false}`)
+	may("abr_direct", "POST", "/api/v0/workspaces", `{"folder":"/f/new","mode":"direct"}`)
 
 	// Limit 1, where it works: a Copy agent reaches nothing past its copies.
 	// A Direct agent holds the person's grant (his call, 2026-12-10).
@@ -554,7 +555,7 @@ func TestAgentMayWhatOwnerMay(t *testing.T) {
 	refused("abr_copy", "POST", "/api/v0/events", `{"kind":"x.prog.note","session":"s_other"}`, turnSessionRefused)
 	refused("abr_copy", "GET", "/api/v0/events?session=s_e", "", turnSessionRefused)
 	refused("abr_copy", "POST", "/api/v0/sessions", `{"workspace":"ws_other"}`, turnWorkspaceRefused)
-	refused("abr_copy", "POST", "/api/v0/workspaces", `{"folder_ref":"fld_ws_a","sandbox":false}`, agentDirectRefused)
+	refused("abr_copy", "POST", "/api/v0/workspaces", `{"folder_ref":"fld_ws_a","mode":"direct"}`, agentDirectRefused)
 	refused("abr_copy", "POST", "/api/v0/workspaces", `{"folder":"/f/x"}`, agentPathRefused)
 	may("abr_direct", "POST", "/api/v0/workspaces/ws_f/close", "")
 	may("abr_direct", "GET", "/api/v0/sessions/s_f", "")
@@ -597,11 +598,16 @@ func TestAgentMayWhatOwnerMay(t *testing.T) {
 			{"PATCH", "/api/v0/settings/permissions", "{}"},
 			{"PUT", "/api/v0/settings/instructions", "{}"},
 			{"POST", "/api/v0/agents", "{}"},
+			// A package grants nothing: an agent made from one passes the
+			// same door as any create.
+			{"POST", "/api/v0/agents", `{"from":{"package":"test_lead"},"with":{"harness":"claude"}}`},
 			{"DELETE", "/api/v0/agents/a1", ""},
 			{"POST", "/api/v0/tools", "{}"},
 			{"POST", "/api/v0/runners/r1/remove", ""},
 			{"PUT", "/api/v0/subscriptions/anthropic/key", "{}"},
 			{"GET", "/api/v0/subscriptions", ""},
+			{"PUT", "/api/v0/secrets/model/anthropic", `{"value":"FAKE-copy-turn-secret-0123456789"}`},
+			{"DELETE", "/api/v0/secrets/model/anthropic", ""},
 			{"POST", "/api/v0/approvals/ap_1", `{"decision":"once"}`},
 		} {
 			if tok == "abr_direct" {

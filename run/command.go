@@ -42,6 +42,9 @@ type Command struct {
 	// command's own id (c_ and 16 hex digits) and its workspace. Its end
 	// stops every process that still carries Turn.
 	Turn, Workspace string
+	// Trees is the folder its process tree is saved in (Engine.TreeDir).
+	// Empty saves none.
+	Trees string
 }
 
 // CommandEnd is how a command ended.
@@ -93,7 +96,7 @@ func RunCommand(ctx context.Context, c Command, stop <-chan struct{}) CommandEnd
 	if err := cmd.Start(); err != nil {
 		return CommandEnd{ExitCode: -1}
 	}
-	tree := newProcTree(cmd.Process.Pid, nil)
+	tree := newProcTree(cmd.Process.Pid, nil, func(root int, start int64) *treeFile { return newTreeFile(c.Trees, c.Turn, c.Workspace, root, start) })
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 
@@ -137,6 +140,7 @@ wait:
 	// What left the tree but still carries the command's tag ends too: a
 	// command lives as long as its turn, and nothing it started outlives it.
 	stopTagged(c.Turn, c.Grace)
+	tree.forget()
 	end.ExitCode = ExitCode(cmd.ProcessState, err)
 	end.Duration = time.Since(began)
 	// A start cut inside a line may be the end of a key: its first word goes.

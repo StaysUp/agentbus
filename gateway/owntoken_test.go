@@ -3,6 +3,7 @@ package gateway
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
@@ -309,6 +310,7 @@ func TestVendorRefusedReadsCredentialsInTheQuery(t *testing.T) {
 // or in a header redaction did not read, was refused, yet its copy in the
 // body was kept as it was).
 func TestRefusedCallKeepsNoUnlearnedToken(t *testing.T) {
+	const unreadCase = "under a name escaped past the limit"
 	for _, c := range []struct {
 		name string
 		set  func(*http.Request, string)
@@ -335,7 +337,7 @@ func TestRefusedCallKeepsNoUnlearnedToken(t *testing.T) {
 			r.Header.Set("X-Api-Key", TurnTokenPrefix+"another0123456789")
 		}},
 		{"as a cookie's name", func(r *http.Request, tok string) { r.Header.Set("Cookie", tok+"=1") }},
-		{"under a name escaped past the limit", func(r *http.Request, tok string) {
+		{unreadCase, func(r *http.Request, tok string) {
 			r.URL.RawQuery = "%" + strings.Repeat("25", maxEscapeDepth+1) + "6bey=" + tok
 		}},
 	} {
@@ -352,7 +354,7 @@ func TestRefusedCallKeepsNoUnlearnedToken(t *testing.T) {
 		}
 		relay := newHop(t, "application/json", anthReply, nil)
 		vendor := newHop(t, "application/json", anthReply, nil)
-		srv, _, g := ownGateway(t, anthropic.Adapter{}, "claude", relay, vendor, true)
+		srv, sink, g := ownGateway(t, anthropic.Adapter{}, "claude", relay, vendor, true)
 		body := strings.Replace(anthRequest, `"hi"`, `"`+tok+`"`, 1)
 		if body == anthRequest {
 			t.Fatal("anthRequest has no \"hi\" to replace")
@@ -369,6 +371,16 @@ func TestRefusedCallKeepsNoUnlearnedToken(t *testing.T) {
 		g.Settle("s1", "t_own", time.Hour)
 		if resp.StatusCode != http.StatusForbidden || len(vendor.got()) != 0 {
 			t.Errorf("%s: %d, the vendor got %d calls; want it refused", c.name, resp.StatusCode, len(vendor.got()))
+		}
+		// A call refused unread keeps nothing but its method and path, so
+		// nothing it carries is remembered: a refused call never fills
+		// redact.Known (reported privately 2026-12-17).
+		if c.name == unreadCase {
+			b, _ := json.Marshal(sink.mem.Events())
+			if strings.Contains(string(b), tok) || redact.Known.Knows(tok) {
+				t.Errorf("%s: a call refused unread was kept or remembered: %s", c.name, b)
+			}
+			continue
 		}
 		if !redact.Known.Knows(tok) {
 			t.Errorf("%s: redaction did not learn the token it refused", c.name)

@@ -36,3 +36,13 @@ func fromStat(s string) State {
 	}
 	return Running
 }
+
+// args reads pid's command line from /proc/<pid>/cmdline: NUL-ended
+// arguments (proc(5)). A zombie's reads empty.
+func args(pid int) ([]string, bool) {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
+	if err != nil || len(b) == 0 {
+		return nil, false
+	}
+	return strings.Split(strings.TrimSuffix(string(b), "\x00"), "\x00"), true
+}

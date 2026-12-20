@@ -49,13 +49,16 @@ func fakeLoginVars(t *testing.T) []string {
 }
 
 // loginFake sets fakeLoginEnv in this test's environment, which every
-// runner and agent it starts inherits, and HOME to a new folder: a turn on
-// its tool's own login runs in the runner's real home, which in a test must
-// never be the person's. A parallel test adds fakeLoginEnv to its processes'
-// environments itself.
+// runner and agent it starts inherits, HOME to a new folder, and PATH to one
+// without the machine's harness programs (withoutHarnesses): a turn on its
+// tool's own login runs in the runner's real home, which in a test must
+// never be the person's, and a probe or a turn must never run the person's
+// real claude, codex or agy. A parallel test adds fakeLoginEnv to its
+// processes' environments itself.
 func loginFake(t *testing.T) {
 	t.Helper()
 	ownEnv(t).Setenv("HOME", t.TempDir())
+	ownEnv(t).Setenv("PATH", withoutHarnesses(t, ownEnv(t).Getenv("PATH"), os.Getenv("PATH")))
 	for _, kv := range fakeLoginEnv {
 		k, v, _ := strings.Cut(kv, "=")
 		ownEnv(t).Setenv(k, v)

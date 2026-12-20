@@ -30,7 +30,7 @@ func wallHomeEngine(t *testing.T, got *Wall, inspect func(Wall)) (e *Engine, hom
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	e, err = New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)),
+	e, err = New(Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 		Personal: true, Homes: homes, HomesMade: filepath.Join(data, "homes-made"),
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Env: os.Environ()}, nil
@@ -43,7 +43,7 @@ func wallHomeEngine(t *testing.T, got *Wall, inspect func(Wall)) (e *Engine, hom
 			}
 			return nil, "", errWallSeen
 		},
-		WallFolders: func() ([]string, string) { return []string{copies}, data },
+		WallFolders: func() ([]string, []string) { return []string{copies}, []string{data} },
 		WallFiles:   filepath.Join(data, "walls"), Logf: func(string, ...any) {}})
 	if err != nil {
 		t.Fatal(err)

@@ -26,8 +26,10 @@ import (
 	"github.com/getkin/kin-openapi/openapi3gen"
 
 	"github.com/staysup/agentbus/body"
+	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/settings"
 )
 
@@ -123,6 +125,9 @@ var turnTokenDoc = map[string]string{
 	"stopTurn":         docStop,
 	"listAgents":       docAnyRead,
 	"getAgent":         docAnyRead,
+	"listPackages":     docAnyRead,
+	"getPackage":       docAnyRead,
+	"checkPackage":     docAnyRead,
 	"listHarnesses":    docAnyRead,
 	"listModels":       docAnyRead,
 	"workspaceChanges": docChanges,
@@ -139,6 +144,7 @@ var turnTokenDoc = map[string]string{
 	"listTools":        docReadBrakes,
 	"getTool":          docReadBrakes,
 	"listRunners":      docReadBrakes,
+	"getRunner":        docReadBrakes,
 	"getVersion":       docAnyRead,
 	"getSettings":      docReadBrakes,
 	"getPermissions":   docReadBrakes,
@@ -214,13 +220,27 @@ var constraints = map[string]func(*openapi3.Schema){
 		s.Type = &openapi3.Types{"string", "null"}
 		s.Enum = []any{"", settings.ModeDirect, settings.ModeCopy, settings.ModeSandbox, nil}
 	},
+	// A new agent needs name, harness, access and mode, or from: a package
+	// may give any of them, and the body's own fields lie over it.
 	"NewAgent": func(s *openapi3.Schema) {
 		closed(s)
-		if !slices.Contains(s.Required, "mode") {
-			s.Required = append(s.Required, "mode")
+		whole := slices.Clone(s.Required)
+		if !slices.Contains(whole, "mode") {
+			whole = append(whole, "mode")
 		}
+		s.Required = nil
+		// with is read only with from.
+		noWith := &openapi3.SchemaRef{Value: &openapi3.Schema{Required: []string{"with"}}}
+		s.AnyOf = openapi3.SchemaRefs{{Value: &openapi3.Schema{Required: whole, Not: noWith}}, {Value: &openapi3.Schema{Required: []string{"from"}}}}
 	},
-	"NewAgent.mode": modeEnum,
+	"NewAgent.with": func(s *openapi3.Schema) {
+		s.Type = &openapi3.Types{"object"}
+		s.Format, s.Items = "", nil
+		s.AdditionalProperties = openapi3.AdditionalProperties{Schema: &openapi3.SchemaRef{Value: openapi3.NewStringSchema()}}
+	},
+	"PackageFrom":         closed,
+	"PackageFrom.package": pattern(packages.NameShape.String()),
+	"NewAgent.mode":       modeEnum,
 
 	"EventRequest":         closed,
 	"EventRequest.kind":    pattern(customKind.String()),
@@ -630,6 +650,12 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 				WithDescription(idDoc).
 				WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}, Pattern: sessionID.String()})})
 		}
+		// {kind} is a package's kind here, and a secret's first part below.
+		if strings.HasPrefix(rt.path, "/api/v0/packages") && strings.Contains(rt.path, "{kind}") {
+			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewPathParameter("kind").
+				WithDescription("The package's kind, the singular word: agent. Its folder in the registry repository is the plural, agents/.").
+				WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}, Enum: anys(packages.Kinds())})})
+		}
 		if strings.Contains(rt.path, "{call}") {
 			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewPathParameter("call").
 				WithDescription("A model call of the turn: the exchange field of its events, as GET /api/v0/turns/{id}/calls lists it.").
@@ -644,6 +670,20 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewPathParameter("n").
 				WithDescription("The piece's index, from 0, or reply for the call's kept reply.").
 				WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}, Pattern: pieceNumber.String()})})
+		}
+		for _, part := range []struct{ name, doc string }{
+			{"kind", "The first part of the secret's name, such as model in model/anthropic."},
+			{"name", "The second part of the secret's name, such as anthropic in model/anthropic."},
+		} {
+			if strings.HasPrefix(rt.path, "/api/v0/secrets") && strings.Contains(rt.path, "{"+part.name+"}") {
+				op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewPathParameter(part.name).
+					WithDescription(part.doc + " Another shape gets 404.").
+					WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}, Pattern: credentials.NamePart})})
+			}
+		}
+		for _, h := range rt.headers {
+			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewHeaderParameter(h.name).
+				WithRequired(h.required).WithDescription(h.doc).WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}})})
 		}
 		for _, q := range rt.query {
 			s := &openapi3.Schema{Type: &openapi3.Types{"string"}}
@@ -731,6 +771,17 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 			return nil, fmt.Errorf("api: tag %q has no route", t.name)
 		}
 	}
+	if !runner {
+		// Each machine action kind's input and result, as components.
+		for _, k := range machineKinds {
+			if _, err := c.ref(k.input); err != nil {
+				return nil, err
+			}
+			if _, err := c.ref(k.result); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if err := c.finish(); err != nil {
 		return nil, err
 	}
@@ -741,8 +792,49 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 		if err := c.kindSchemas(); err != nil {
 			return nil, err
 		}
+		if err := c.machineKindSchemas(); err != nil {
+			return nil, err
+		}
 	}
 	return doc, nil
+}
+
+// machineKindSchemas ties each machine action kind to its input and result
+// types, from the table (machineKinds): kind lists every kind, the request
+// is one of the kinds, each with its input, and an action's result is any
+// of their results.
+func (c *components) machineKindSchemas() error {
+	req, act := c.schemas["MachineActionRequest"], c.schemas["MachineAction"]
+	if req == nil || req.Value == nil || act == nil || act.Value == nil {
+		return fmt.Errorf("api: no schema for a machine action")
+	}
+	var names []any
+	var variants, results openapi3.SchemaRefs
+	for _, k := range machineKinds {
+		in, res := typeName(reflect.TypeOf(k.input)), typeName(reflect.TypeOf(k.result))
+		names = append(names, k.name)
+		variants = append(variants, &openapi3.SchemaRef{Value: &openapi3.Schema{Title: k.name, Description: k.doc,
+			Properties: openapi3.Schemas{
+				"kind":  {Value: &openapi3.Schema{Const: k.name}},
+				"input": openapi3.NewSchemaRef("#/components/schemas/"+in, nil),
+			}}})
+		results = append(results, openapi3.NewSchemaRef("#/components/schemas/"+res, nil))
+	}
+	for _, s := range []*openapi3.Schema{req.Value, act.Value} {
+		if p := s.Properties["kind"]; p != nil && p.Value != nil {
+			p.Value.Enum = names
+		}
+	}
+	req.Value.OneOf = variants
+	if p := req.Value.Properties["input"]; p != nil && p.Value != nil {
+		p.Value.Type, p.Value.Format, p.Value.Items = &openapi3.Types{"object"}, "", nil
+	}
+	if p := act.Value.Properties["result"]; p != nil && p.Value != nil {
+		// anyOf: the result types may overlap, and the action's kind says
+		// which one it is.
+		act.Value.Properties["result"] = &openapi3.SchemaRef{Value: &openapi3.Schema{Description: p.Value.Description, AnyOf: results}}
+	}
+	return nil
 }
 
 // replyKey names an error reply by its status and words.

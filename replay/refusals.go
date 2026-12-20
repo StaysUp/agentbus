@@ -6,15 +6,17 @@ package replay
 // them. What AgentBus does see is the agent's next request: what the agent
 // read since it last spoke, its tool results, or a delivered result as its
 // prompt. When those hold the system's refusal words, the turn's runner is
-// told (Notes.Refused), and gives the turn its wall's hint (run/wallhint.go)
-// as a note, by the one note path (notes.go), on that same call.
+// told (Notes.Refused), and gives the turn its wall's note (run/wallhint.go),
+// by the one note path (notes.go), on that same call.
 //
-// The words are matched, not the wall's record: the record holds only writes,
-// only on macOS, and only once the command has ended, while a refused ps
-// (macOS will not start a setuid program in a wall) is no write at all. A
-// match is a help, never a guard: a refusal that is not the wall's brings the
-// hint too, and one whose program printed other words brings none. The runner
-// gives the hint once a turn, so a match costs one note at most.
+// The words say when; the wall's own report says what. The report holds
+// only writes, only on macOS, and a write only a moment after it was
+// refused, while a refused ps (macOS will not start a setuid program in a
+// wall) is no write at all. So the note names the refusal when the report
+// holds it, and is the general one when it does not. A match is a help,
+// never a guard: a refusal that is not the wall's brings a note too, and one
+// whose program printed other words brings none. The runner gives each kind
+// of note once a turn, so a match costs one note at most, and a turn three.
 //
 // A harness own replay does not serve (agy today) gets no hint: its turn's
 // instructions still say where scratch files go (run.WallScratchLine).

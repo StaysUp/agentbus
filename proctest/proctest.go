@@ -40,3 +40,15 @@ func Of(pid int) State {
 // Alive says pid names a process that has not ended: running, not a zombie
 // and not gone.
 func Alive(pid int) bool { return Of(pid) == Running }
+
+// Args is the command line pid started with, and false when it cannot be
+// read (the process is gone, or another user's). A test uses it to tell a
+// process it started from another that took the same pid later. Not the
+// environment: macOS leaves another process's environment out of what it
+// gives (kern.procargs2, macOS 13, 2026-12-20).
+func Args(pid int) ([]string, bool) {
+	if pid <= 0 {
+		return nil, false
+	}
+	return args(pid)
+}

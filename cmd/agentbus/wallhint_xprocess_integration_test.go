@@ -14,15 +14,17 @@ import (
 	"github.com/staysup/agentbus/event"
 )
 
-// A Copy turn's agent that reads a refusal of the system gets its wall's hint
+// A Copy turn's agent that reads a refusal of the system gets its wall's note
 // on its next model call, across real processes: control, and a runner of its
 // own whose gateway's replay reads the tool result, whose engine built the
-// hint from the turn's wall, and which gives it as a note of its own. The
-// fake vendor gets it once, on the call that carries the refusal, at the end,
-// naming the turn's $TMPDIR (case 1 of 12-15: a write to /tmp) and the turn's
-// processes route (case 2: a refused ps); a second refusal later in the turn
-// brings no second hint, and every later call keeps the one at its place.
-// Control's record holds it as given, in a context.added note.
+// note from the turn's wall and that wall's report, and which gives it as a
+// note of its own. The wall refused a write to /tmp (case 1 of 12-15), and
+// the fake vendor gets, on the call that carries that refusal, at the end,
+// the refusal by its path and the turn's $TMPDIR as the one way round it. A
+// refused ps (case 2), which the report never holds, brings the general
+// note on its call, naming the turn's processes route; every later call keeps
+// each note at its place, and none comes twice. Control's record holds them
+// as given, in context.added notes.
 func TestXProcRefusalBringsTheWallHint(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
@@ -55,6 +57,9 @@ func TestXProcRefusalBringsTheWallHint(t *testing.T) {
 
 	x := startServerEnv(t, []string{"AGENTBUS_TEST_UPSTREAM=" + upstream.URL}, "claude")
 	x.setAgentEnv("ABTEST_FAKE_BODY="+head("@PROMPT@")+tail, "ABTEST_FAKE_CALL_AFTER="+after, "ABTEST_FAKE_AFTER_PROMPT=one")
+	// The wall's stand-in leaves this write in the wall's report, as the
+	// launcher keeps a refused one on macOS (wall_standin_test.go).
+	ownEnv(t).Setenv("ABTEST_FAKE_WALL_REFUSE", "/private/tmp/gate.95226")
 	x.addRunner("far", t.TempDir())
 	fs := x.folders()
 	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref, "machine": fs[0].Machine,
@@ -70,33 +75,42 @@ func TestXProcRefusalBringsTheWallHint(t *testing.T) {
 	if len(got) != 4 {
 		t.Fatalf("the vendor got %d calls, want 4", len(got))
 	}
-	const mark = "If it was this turn's wall"
-	if strings.Contains(got[0], mark) {
-		t.Fatal("the first call, before any refusal, carried the hint")
+	const named, general = "Refused by this turn's wall: writing /private/tmp/gate.95226. To keep temporary files, use $TMPDIR (/",
+		"If it was this turn's wall"
+	if strings.Contains(got[0], named) || strings.Contains(got[0], general) {
+		t.Fatal("the first call, before any refusal, carried a note")
 	}
 	for i, c := range got[1:] {
-		if n := strings.Count(c, mark); n != 1 {
-			t.Fatalf("call %d carries the hint %d times, want once", i+1, n)
+		if n := strings.Count(c, named); n != 1 {
+			t.Fatalf("call %d names the refusal %d times, want once", i+1, n)
+		}
+		if n, want := strings.Count(c, general), min(i, 1); n != want {
+			t.Fatalf("call %d carries the general note %d times, want %d", i+1, n, want)
 		}
 	}
-	msgs := conversationX(t, got[1], "messages")
-	var last struct {
-		Content []struct {
-			Text string `json:"text"`
-		} `json:"content"`
-	}
-	if err := json.Unmarshal([]byte(msgs[len(msgs)-1]), &last); err != nil || len(last.Content) != 1 ||
-		!strings.HasPrefix(last.Content[0].Text, event.NotePrefix) {
-		t.Fatalf("the refused call does not end with AgentBus's note: %s", msgs[len(msgs)-1])
-	}
-	hint := last.Content[0].Text
-	for _, want := range []string{"Operation not permitted", "- Writes:", "$TMPDIR, which is /", `mktemp "$TMPDIR/x.XXXXXX"`,
-		"GET /api/v0/turns/" + st.Turn + "/processes", "an agent that can see them"} {
-		if !strings.Contains(hint, want) {
-			t.Errorf("the hint does not hold %q:\n%s", want, hint)
+	for i, want := range [][]string{
+		{named, "Don't try another path or tool to get around it; the wall refuses the same."},
+		{general, "Operation not permitted", "- Writes:", "$TMPDIR, which is /", `mktemp "$TMPDIR/x.XXXXXX"`,
+			"GET /api/v0/turns/" + st.Turn + "/processes", "an agent that can see them"},
+	} {
+		msgs := conversationX(t, got[i+1], "messages")
+		var last struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		}
+		if err := json.Unmarshal([]byte(msgs[len(msgs)-1]), &last); err != nil || len(last.Content) != 1 ||
+			!strings.HasPrefix(last.Content[0].Text, event.NotePrefix) {
+			t.Fatalf("refused call %d does not end with AgentBus's note: %s", i+1, msgs[len(msgs)-1])
+		}
+		for _, w := range want {
+			if !strings.Contains(last.Content[0].Text, w) {
+				t.Errorf("refused call %d's note does not hold %q:\n%s", i+1, w, last.Content[0].Text)
+			}
 		}
 	}
-	waitFor(t, "the hint on control's record", func() bool {
+	mark := named
+	waitFor(t, "the note on control's record", func() bool {
 		code, b := x.get("/api/v0/sessions/" + st.Session + "/events")
 		var page struct {
 			Events []event.Event `json:"events"`

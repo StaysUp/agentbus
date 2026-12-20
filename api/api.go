@@ -36,6 +36,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
@@ -127,6 +128,9 @@ type Config struct {
 	// Settings, and the token files a Connect kept before 0.6.11, which are
 	// listed but never read or removed (subscriptions.go). Nil: none here.
 	Subscriptions *credentials.Subscriptions
+	// Secrets is control's secret store (secrets.go): set, remove, list,
+	// never read. Nil: the secrets routes answer 404.
+	Secrets credentials.Store
 	// Models are where GET /api/v0/harnesses/{id}/models reads each list.
 	// Nil: it lists none.
 	Models *ModelSources
@@ -144,6 +148,11 @@ type Config struct {
 	// in memory: the built-in tools are still served, and add and remove last
 	// only this process. New sets the built-in tools on it.
 	Tools *toolreg.Registry
+
+	// Packages are the packages control serves (/api/v0/packages), and
+	// from which POST /api/v0/agents makes an agent with from: the
+	// built-ins this binary carries (packages.Builtin). Nil serves none.
+	Packages *packages.Set
 
 	// Logf writes one line to the service log for each change the API
 	// makes to control's own state, such as a settings file written.
@@ -407,6 +416,12 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.signIn(w, r)
 		return
 	}
+	// A machine's request to join takes no token, so it takes no part in
+	// CORS either: no page on another origin may make one or read its reply.
+	if r.URL.Path == RunnerLoginPath {
+		a.runnerLogin(w, r)
+		return
+	}
 	// CORS mainly guards cookies, and this API has none: every request
 	// needs the bearer token in a header, which a page from another origin
 	// does not have. So by default every origin is allowed, with "*" and
@@ -435,7 +450,7 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE")
 		// Named, not "*": the wildcard never covers Authorization.
-		h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, If-Match")
+		h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, If-Match, If-None-Match")
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}

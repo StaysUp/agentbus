@@ -171,7 +171,7 @@ func tracked(t *testing.T, svc *service, home, tok, session string, tool int) {
 	t.Helper()
 	line := fmt.Sprintf("run.tree session=%s turn=%s pid=%d joined", session, turnOf(t, svc, tok, session).ID, tool)
 	waitFor(t, "the turn's tree to take the tool in", func() bool {
-		b, _ := os.ReadFile(filepath.Join(home, "logs", "runner.log"))
+		b, _ := os.ReadFile(filepath.Join(upRunnerState(home), "logs", "runner.log"))
 		return strings.Contains(string(b), line)
 	})
 }

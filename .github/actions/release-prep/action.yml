@@ -1,13 +1,16 @@
 name: Release prep
 description: >
-  Sets up Go and Node.js, lets Docker run arm64 containers, and runs the two
-  before-hooks of .goreleaser.yaml (the cockpit and the tools bundles) as
-  plain steps. The release workflow's build job uses it; goreleaser then runs
+  Sets up Go and Node.js, lets Docker run arm64 containers, and runs the three
+  before-hooks of .goreleaser.yaml (the cockpit, the registry's packages and
+  the tools bundles) as plain steps. The release workflow's build job uses it; goreleaser then runs
   with --skip=before.
 
 inputs:
   tag:
     description: The cockpit tag to pack, such as v0.6.11. A tag of agentbus-cockpit.
+    required: true
+  registry:
+    description: The registry ref to pack, such as v0.7.0, or main for a dry run. A tag or branch of agentbus-registry.
     required: true
 
 runs:
@@ -42,6 +45,12 @@ runs:
       env:
         TAG: ${{ inputs.tag }}
       run: sh tools/pack-cockpit.sh "$TAG"
+
+    - name: Pack the registry's packages
+      shell: bash
+      env:
+        REF: ${{ inputs.registry }}
+      run: sh tools/pack-registry.sh "$REF"
 
     - name: Pack the tools bundles
       shell: bash

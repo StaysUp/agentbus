@@ -216,21 +216,59 @@ func (a *API) registerOn(w http.ResponseWriter, r *http.Request) {
 // wait (kernel/exit.c, do_notify_parent). Kubernetes' Job controller hears its
 // pods end through their ownerReferences, set when it makes them.
 func (a *API) reportToOpener(session, report string, c *caller, opener *event.Origin) error {
-	if opener == nil || a.cfg.Queue == nil || report == ReportNone {
+	if opener == nil || report == ReportNone {
+		return nil
+	}
+	return a.reportBack(session, report, "session/"+session, c, opener)
+}
+
+// reportToAsker is the same on for a turn token's turn into a session its
+// own session did not open: whoever asks hears, whoever made the session
+// (his rule, with gap b26f4f7 of 2026-12-12: turns asked into sessions made
+// by another hand ended unheard). The tree rule (inBranch) lets a turn ask
+// into a session below the ones its session opened, so the asker can be
+// neither the opener nor anyone the opener reports to. It hears with report
+// done, the default of POST /api/v0/sessions. The opener's on was made at the
+// open, with the report it chose (none too), so its own later turns there add
+// nothing; nor does a turn into its own session. Its key names the session
+// and the asker, so one asker's many turns make one on, and once the asker
+// removes that on it is not made again. A live on the asker made itself,
+// reporting every, is kept as it is and binds no key, so after the asker
+// removes it, its next ask makes this one.
+func (a *API) reportToAsker(session string, c *caller) error {
+	asker := c.origin()
+	if asker == nil || asker.Session == session {
+		return nil
+	}
+	opener, _, err := a.cfg.Store.SessionAsker(session)
+	if err != nil || opener == asker.Session {
+		return err
+	}
+	err = a.reportBack(session, queue.OnReportDone, "asked/"+session+"/"+asker.Session, c, asker)
+	if errors.Is(err, queue.ErrOtherReport) {
+		return nil
+	}
+	return err
+}
+
+// reportBack registers the on over session that delivers its turns' ends to
+// asker's session, made by asker's turn and held to its caps, under key.
+func (a *API) reportBack(session, report, key string, c *caller, asker *event.Origin) error {
+	if a.cfg.Queue == nil {
 		return nil
 	}
 	lim := queueLimits(c.rules)
-	_, err := a.cfg.Queue.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: session}, opener.Session,
-		report, "session/"+session, queue.Maker{Session: opener.Session, Turn: opener.Turn}, &lim, a.cfg.Store.Last())
+	_, err := a.cfg.Queue.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: session}, asker.Session,
+		report, key, queue.Maker{Session: asker.Session, Turn: asker.Turn}, &lim, a.cfg.Store.Last())
 	if errors.Is(err, queue.ErrKeyConflict) {
 		// The session's on is already there with another report: one made
 		// before 0.6.11, which reports every turn. A retry keeps it.
 		return nil
 	}
 	if errors.Is(err, queue.ErrCycle) {
-		// A new session has no ons, so this is a retry after ons that make
-		// the opener's results reach this session were registered: an on
-		// back would deliver in a circle, and the record keeps none.
+		// Ons already make the asker's results reach this session (for a
+		// session just opened, only on a retry): an on back would deliver in
+		// a circle, and the record keeps none.
 		return nil
 	}
 	return err

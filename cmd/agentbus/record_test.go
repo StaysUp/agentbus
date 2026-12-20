@@ -67,6 +67,10 @@ func sumOf(t *testing.T, path string) [32]byte {
 }
 
 // record runs the command once; a held lock is refused at its first try.
+// runnerStateIn is the runner's state folder a test of home keeps beside
+// control's files: the runner's own folder, never control's.
+func runnerStateIn(home string) string { return filepath.Join(home, "agentbus-runner", runnerStateDir) }
+
 func record(home string, args ...string) (int, string, string) {
 	return recordWaiting(home, func() bool { return false }, args...)
 }
@@ -88,7 +92,7 @@ func recordIn(home string, env recordEnv, args ...string) (int, string, string) 
 		env.free = func(string) (int64, error) { return 1 << 50, nil }
 	}
 	var out, errb syncBuffer
-	code := runRecordWith(args, home, &out, &errb, env)
+	code := runRecordWith(args, home, runnerStateIn(home), &out, &errb, env)
 	return code, out.String(), errb.String()
 }
 
@@ -365,7 +369,7 @@ func TestRecordCompactRunner(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
 	recordWith(t, filepath.Join(home, "events.db"), "t-held", "t-running", "t-outbox", "t-other")
-	recordWith(t, filepath.Join(home, builtinDir, "events.db"), "t-held", "t-lacks", "t-running", "t-outbox", "t-other")
+	recordWith(t, filepath.Join(runnerStateIn(home), "events.db"), "t-held", "t-lacks", "t-running", "t-outbox", "t-other")
 	jobs := filepath.Join(home, "jobs.db")
 	q, err := queue.Open(jobs, nil, ids.OwnerID("own_test"))
 	if err != nil {
@@ -377,13 +381,13 @@ func TestRecordCompactRunner(t *testing.T) {
 	ranTurn(t, jobs, "r-mine", "s", "t-running", queue.Running)
 	ranTurn(t, jobs, "r-mine", "s", "t-outbox", "succeeded")
 	ranTurn(t, jobs, "r-other", "s", "t-other", "succeeded")
-	if err := os.WriteFile(filepath.Join(home, runnerState), []byte(`{"runner":"r-mine"}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(runnerStateIn(home), runnerState), []byte(`{"runner":"r-mine"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(home, outboxDir), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(runnerStateIn(home), outboxDir), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(home, outboxDir, "a-t-outbox.json"),
+	if err := os.WriteFile(filepath.Join(runnerStateIn(home), outboxDir, "a-t-outbox.json"),
 		[]byte(`{"job":"j-t-outbox","turn":"t-outbox","session":"s","attempt":"a-t-outbox"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -406,7 +410,7 @@ func TestRecordCompactRunner(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("swap -runner: %d %s %s", code, out, errs)
 	}
-	rs, err := store.OpenReadOnly(filepath.Join(home, builtinDir, "events.db"))
+	rs, err := store.OpenReadOnly(filepath.Join(runnerStateIn(home), "events.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -426,26 +430,26 @@ func TestRecordCompactRunnerRefusesAnUnreadableOutboxEntry(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
 	recordWith(t, filepath.Join(home, "events.db"), "t1")
-	recordWith(t, filepath.Join(home, builtinDir, "events.db"), "t1")
+	recordWith(t, filepath.Join(runnerStateIn(home), "events.db"), "t1")
 	q, err := queue.Open(filepath.Join(home, "jobs.db"), nil, ids.OwnerID("own_test"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	q.Close()
-	if err := os.WriteFile(filepath.Join(home, runnerState), []byte(`{"runner":"r-mine"}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(runnerStateIn(home), runnerState), []byte(`{"runner":"r-mine"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(home, outboxDir), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(runnerStateIn(home), outboxDir), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(home, outboxDir, "a-x.json"), []byte(`{not json`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(runnerStateIn(home), outboxDir, "a-x.json"), []byte(`{not json`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	code, _, errs := record(home, "compact", "-runner")
 	if code == 0 || !strings.Contains(errs, "cannot be read") {
 		t.Fatalf("compact -runner with an unreadable entry: %d %s", code, errs)
 	}
-	if _, err := os.Stat(filepath.Join(home, builtinDir, compactNew)); err == nil {
+	if _, err := os.Stat(filepath.Join(runnerStateIn(home), compactNew)); err == nil {
 		t.Fatal("a refused compact wrote the new file")
 	}
 }
@@ -515,7 +519,7 @@ func TestRecordStoppedSwapAfterTheRecordChanged(t *testing.T) {
 func TestRecordRunnerInUseSaysToStopUp(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
-	rp := filepath.Join(home, builtinDir, "events.db")
+	rp := filepath.Join(runnerStateIn(home), "events.db")
 	recordWith(t, rp, "t1")
 	st, err := store.Open(rp)
 	if err != nil {
@@ -628,7 +632,7 @@ func TestRecordInterruptWhileCopying(t *testing.T) {
 		built: func(string) { checked = true }}
 	var errb syncBuffer
 	out = &syncBuffer{}
-	code := runRecordWith([]string{"compact"}, home, out, &errb, env)
+	code := runRecordWith([]string{"compact"}, home, runnerStateIn(home), out, &errb, env)
 	// The check after the interrupt asks Stop before it reads the free
 	// space: one more reading means the copy went on.
 	if checked || reads != 3 {
@@ -813,7 +817,7 @@ func TestRecordCompactNamesEachEarlierSwapFile(t *testing.T) {
 	home := t.TempDir()
 	recordWith(t, filepath.Join(home, "events.db"), "t1")
 	rec := filepath.Join(home, compactBackup+".verified.json")
-	if p := pathsOf(home, false); p.backupRec != rec {
+	if p := pathsOf(home, runnerStateIn(home), false); p.backupRec != rec {
 		t.Fatalf("the backup's receipt: %s", p.backupRec)
 	}
 	if err := os.WriteFile(rec, []byte("{}"), 0o600); err != nil {
@@ -836,9 +840,9 @@ func TestRecordCompactNamesEachEarlierSwapFile(t *testing.T) {
 func TestRecordRunnerMessagesSayRunner(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
-	rp := filepath.Join(home, builtinDir, "events.db")
+	rp := filepath.Join(runnerStateIn(home), "events.db")
 	recordWith(t, rp, "t1")
-	if err := os.WriteFile(filepath.Join(home, builtinDir, compactNew), []byte("x"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(runnerStateIn(home), compactNew), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if code, _, errs := record(home, "compact", "-runner"); code == 0 || !strings.Contains(errs, "agentbus record swap -runner") {

@@ -397,6 +397,10 @@ type GapError struct{ Next int64 }
 
 func (e *GapError) Error() string { return fmt.Sprintf("queue: events must start at %d", e.Next) }
 
+// HomeAgent is Spec.AgentHome for a turn in its agent's own home
+// (agents.HomeAgent; queue imports nothing of agents).
+const HomeAgent = "agent"
+
 // Spec is what a turn job asks for. It is frozen when the job is made. A
 // session's first job names its workspace: Repo and Base (a git worktree the
 // runner makes), or Folder (used as it is, or with Isolate an isolated copy
@@ -432,9 +436,7 @@ type Spec struct {
 	Mode    string `json:"mode,omitempty"`
 	Repo    string `json:"repo,omitempty"`
 	RepoRef string `json:"repo_ref,omitempty"`
-	// Machine is the only machine-id field. compat 0.6: drop connector. The
-	// old key is read and written only inside MarshalJSON/UnmarshalJSON, never
-	// as a struct field, so a caller cannot set the wrong one.
+	// Machine is the id of the machine whose runner takes the job.
 	Machine string `json:"machine,omitempty"`
 	Base    string `json:"base,omitempty"`
 	// Labels: a runner takes the job only if it has every one.
@@ -461,6 +463,11 @@ type Spec struct {
 	// Empty for a turn on no saved agent (a harness named alone, a command
 	// line), which runs in its workspace's mode.
 	AgentMode string `json:"agent_mode,omitempty"`
+	// AgentHome: the home of the saved agent the turn runs on (agents.Agent.Home),
+	// filled by the control plane with AgentMode, never by the caller. "agent"
+	// runs the turn's harness in the agent's own home on the runner
+	// (run.Request.AgentHome); empty or "person" runs it as before.
+	AgentHome string `json:"agent_home,omitempty"`
 	// ApplyFrom and ApplyTo, for an apply job: the changesets
 	// (workspace.Changeset) it goes from and to, by their blobs in the
 	// control plane's store. ApplyFrom empty is the session's base: no turn
@@ -604,48 +611,13 @@ func (spec Spec) Places() []workspace.Place {
 // saved agent by its id, without what the control plane filled in from it.
 // A retry after the agent was edited then still matches, and gets the job
 // the first request made, with what was frozen then.
-// UnmarshalJSON reads a spec, taking the machine id from the old key when a
-// build before 0.6 wrote it there. compat 0.6: drop connector.
-func (spec *Spec) UnmarshalJSON(b []byte) error {
-	type raw Spec
-	var r raw
-	if err := json.Unmarshal(b, &r); err != nil {
-		return err
-	}
-	*spec = Spec(r)
-	if spec.Machine == "" {
-		var old struct {
-			Connector string `json:"connector"`
-		}
-		_ = json.Unmarshal(b, &old)
-		spec.Machine = old.Connector
-	}
-	return nil
-}
-
-// MarshalJSON writes the machine id under both keys. compat 0.6: drop
-// connector. The spec is sent to a runner in the take response, which a
-// runner of a build before 0.6 reads leniently (json.Unmarshal) and takes
-// the id from "connector"; a 0.6 runner takes it from "machine". The runner
-// wire, unlike the strict control decode, tolerates the extra key, so both
-// are safe to send. The old key retires here when 0.5 runners are no longer
-// served.
-func (spec Spec) MarshalJSON() ([]byte, error) {
-	type raw Spec
-	return json.Marshal(struct {
-		raw
-		Connector string `json:"connector,omitempty"`
-	}{raw(spec), spec.Machine})
-}
-
 // hashBytes is spec serialized for the idempotency hash, exactly as 0.5 wrote
 // it: the machine id under the old "connector" key, in the field's own place
 // (before prompt), and no "machine" key. The hash is over these bytes, so a 0.6
 // control must reproduce 0.5's bytes -- key and position -- for an unchanged
 // request to keep its hash and be found again, not refused as a key conflict.
 // 0.6 renamed the field to "machine" in that same place, so renaming the key
-// back, without moving it, reproduces 0.5's bytes. (MarshalJSON writes both
-// keys for the wire, which would change the hash.)
+// back, without moving it, reproduces 0.5's bytes.
 func (spec Spec) hashBytes() (json.RawMessage, error) {
 	type raw Spec
 	b, err := json.Marshal(raw(spec))
@@ -660,7 +632,7 @@ func (spec Spec) asked() Spec {
 	if a.AgentID != "" {
 		a.Harness = string(a.AgentID)
 	}
-	a.AgentID, a.Access, a.KeyEnv, a.AgentModel, a.AgentMode, a.Wall = "", "", "", "", "", ""
+	a.AgentID, a.Access, a.KeyEnv, a.AgentModel, a.AgentMode, a.AgentHome, a.Wall = "", "", "", "", "", "", ""
 	a.Made = false
 	// Workspace is derived from the session by the control plane, so it is not
 	// part of what the caller asked: a retry matches whatever the workspace is.
@@ -1001,6 +973,9 @@ type Runner struct {
 	// CapacitySet: Capacity is a value set on the row, not the machine's
 	// default.
 	CapacitySet bool `json:"-"`
+	// FolderSince is when each folder of the report first appeared in it,
+	// by reference, by control's clock.
+	FolderSince map[string]time.Time `json:"-"`
 }
 
 // AttemptEvent is one runner event of an attempt.
@@ -1541,12 +1516,32 @@ func (q *Queue) RegisterRunner(team, name string, labels []string, tokenHash str
 		b, _ := json.Marshal(caps)
 		cb = string(b)
 	}
-	// capacity is the column of the runners before 0.6.11, read only by the
-	// upgrade (CarryTurnsAtOnce): 0 for a row made since.
-	_, err := q.db.Exec(`INSERT INTO runners(id, team, name, labels, capacity, token_hash, created, seen, caps) VALUES(?,?,?,?,0,?,?,?,?)`,
-		r.ID, team, name, string(lb), tokenHash, nanos(now), nanos(now), cb)
+	// capacity is the column of the runners before 0.6.11, read by nothing
+	// now: 0 for a row made since.
+	err := q.tx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO runners(id, team, name, labels, capacity, token_hash, created, seen, caps) VALUES(?,?,?,?,0,?,?,?,?)`,
+			r.ID, team, name, string(lb), tokenHash, nanos(now), nanos(now), cb); err != nil {
+			return fmt.Errorf("queue: register runner: %w", err)
+		}
+		// The enrollment token is control's own: an enroll that names a
+		// machine with a sign-in moves it to this one (machines.go), but
+		// never from a runner seen within RunnerFresh. Only the person's
+		// approval of a sign-in takes a live machine (ApproveLoginBy).
+		if caps == nil || caps.Role != "" {
+			return nil // a connector of a build before 0.5 holds no machine
+		}
+		if err := liveMachineTx(tx, team, r.ID, caps.Machine, now); err != nil {
+			return err
+		}
+		if err := adoptMachineTx(tx, team, r.ID, caps.Machine, nanos(now)); err != nil {
+			return err
+		}
+		var err error
+		r, err = scanRunner(tx.QueryRow(`SELECT `+runnerCols+` FROM runners WHERE id = ?`, r.ID))
+		return err
+	})
 	if err != nil {
-		return r, fmt.Errorf("queue: register runner: %w", err)
+		return Runner{}, err
 	}
 	return r, nil
 }
@@ -1580,16 +1575,16 @@ func (q *Queue) runner(where string, arg string) (Runner, error) {
 	return r, nil
 }
 
-const runnerCols = `id, team, name, labels, at_once, created, seen, caps, generation, reported, probe_ms, since, protocol, protocol_at`
+const runnerCols = `id, team, name, labels, at_once, created, seen, caps, generation, reported, probe_ms, since, protocol, protocol_at, folder_since`
 
 func scanRunner(s scanner) (Runner, error) {
 	var r Runner
 	var labels string
-	var caps, since sql.NullString
+	var caps, since, folderSince sql.NullString
 	var created, seen, probeMS int64
 	var reported, protocolAt, atOnce sql.NullInt64
 	if err := s.Scan(&r.ID, &r.Team, &r.Name, &labels, &atOnce, &created, &seen, &caps,
-		&r.Generation, &reported, &probeMS, &since, &r.Protocol, &protocolAt); err != nil {
+		&r.Generation, &reported, &probeMS, &since, &r.Protocol, &protocolAt, &folderSince); err != nil {
 		return r, err
 	}
 	if reported.Valid {
@@ -1600,6 +1595,7 @@ func scanRunner(s scanner) (Runner, error) {
 	}
 	r.ProbeEvery = time.Duration(probeMS) * time.Millisecond
 	r.Since = sinceOf(since)
+	r.FolderSince = sinceOf(folderSince)
 	_ = json.Unmarshal([]byte(labels), &r.Labels)
 	if caps.Valid {
 		var c Capabilities

@@ -1,1 +1,0 @@
-- Hide values after bare `--credential` and prefixed secret flags (such as `--github-token` and `--db-password`) in error text.

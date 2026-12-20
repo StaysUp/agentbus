@@ -35,8 +35,8 @@ func (x *xproc) startCopyRunner(t *testing.T, name, folder string) *copyRunner {
 	t.Helper()
 	home := t.TempDir()
 	signInRunner(t, x.base, x.tok, home, name)
-	env := append(ownEnv(t).Environ(), "AGENTBUS_HOME="+home,
-		"PATH="+fakeAgentDir(t)+string(os.PathListSeparator)+os.Getenv("PATH"),
+	env := append(ownEnv(t).Environ(), runnerFolderEnv(home),
+		"PATH="+fakeAgentDir(t)+string(os.PathListSeparator)+ownEnv(t).Getenv("PATH"),
 		"ABTEST_FAKE_AGENT=1", "ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CODEX_HOME="+t.TempDir())
 	env = append(env, x.agentEnv...)
 	cmd := exec.Command(x.bin, "runner", "-server", x.base, "-name", name, "-folder", folder, "-replay=false")
@@ -77,13 +77,16 @@ func (x *xproc) startCopyRunner(t *testing.T, name, folder string) *copyRunner {
 	return rn
 }
 
-// copies is where the runner makes its copies (copyDirs).
+// copies is where the runner makes its copies, in its own folder.
 func (rn *copyRunner) copies() string { return newCopies(rn.home) }
 
-// newCopies is where a runner with data folder home makes new copies.
-func newCopies(home string) string {
-	w, _ := copyDirs(home)
-	return w
+// newCopies is where a runner with its own folder at root makes copies, by
+// the real path the runner uses (realRunnerFolder).
+func newCopies(root string) string {
+	if real, err := filepath.EvalSymlinks(root); err == nil {
+		root = real
+	}
+	return copiesIn(workOf(root))
 }
 
 // turnState is a turn's state on control.

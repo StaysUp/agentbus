@@ -64,7 +64,7 @@ func TestRealSrtWalledHomeReachesTheLoginKeychain(t *testing.T) {
 		c.WallRefused = wallRefusals
 		c.WallPath = wall.MachinePath()
 		c.Personal, c.Homes, c.HomesMade = true, homes, filepath.Join(data, "homes-made")
-		c.WallFolders = func() ([]string, string) { return []string{copies}, data }
+		c.WallFolders = func() ([]string, []string) { return []string{copies}, []string{data} }
 		c.WallFiles = filepath.Join(data, "walls")
 		c.KeychainHas = func(home, name string) (bool, bool) {
 			asked = append(asked, home)

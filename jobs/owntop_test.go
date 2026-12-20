@@ -186,6 +186,7 @@ func TestOwnLoginProtocol13ManifestKept(t *testing.T) {
 		t.Fatalf("the call on control: %s %v %v", c.Request, found, err)
 	}
 	// And its register, take and heartbeat.
+	rearm(t, w.srv)
 	if code := send(t, w.srv, enrollTok, "POST", "/api/v0/runner/register", EnrollRequest{Name: "old", Capacity: 1, Protocol: MinProtocol}, nil); code != 201 {
 		t.Fatalf("register of protocol %d: %d", MinProtocol, code)
 	}

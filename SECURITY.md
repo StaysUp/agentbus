@@ -107,6 +107,34 @@ out of the `token` file:
    writes the file again.
 
 
+## Secrets on control
+
+Control keeps secrets you set with `PUT /api/v0/secrets/{kind}/{name}`, such
+as `model/anthropic`. **They are plain text files, not encrypted.** Each is one
+file in the `secrets` folder of control's data folder. The file is readable by
+your OS user only (0600), and the folder is closed to everyone else (0700).
+Anyone who can read your files as you, or read a backup of them, can read the
+secrets. Copy and Sandbox turns cannot read the data folder. A Direct turn runs
+as you and can.
+
+A secret can be set and removed, never read back. No route, reply, event or
+log line holds its value. `GET /api/v0/secrets` lists names, versions, when
+and by whom. Each set and remove is recorded as `secret.set` or
+`secret.removed`, with the name and who, before the call answers.
+Encryption at rest may come later, as another store behind the same API.
+
+A remove that did not finish keeps the old file as
+`.removing-<kind>.<name>.<tag>` in the secrets folder. That happens when a
+remove stops before it is recorded, when it stops after its record but before
+its cleanup, or when its cleanup fails. Each start logs the secret's name,
+never its value. `GET /api/v0/secrets` shows what is set. To clear the file on
+purpose, delete it. To put the secret back, rename the file to
+`<kind>.<name>.json`.
+
+The model keys set with `PUT /api/v0/subscriptions/{name}/key` are kept the
+same way, in the `subscriptions` folder.
+
+
 ## Out of scope, and welcome as public issues and PRs
 
 - **Getting a command past Forbid or Ask** by wrapping it or writing it another way. The rules
@@ -308,10 +336,13 @@ vulnerability. Sandbox's wall is the same as Copy's throughout.
   in the cockpit; the wall does not need the list.
 - **A home whose path holds `*`, `?`, `[` or `]` stops Copy turns on that machine.** srt reads such
   a path as a pattern, so the wall refuses to start.
-- **A copy made by AgentBus 0.6.7 or earlier takes no more Copy turns.** Copies, session homes and
-  the API client live beside the data folder (`~/.local/share/agentbus-copies`), so the wall hides
-  the data folder whole. An older copy is inside it, so its next turn is refused: close
-  that session and start a new one.
+- **The runner's own files are hidden from every walled turn.** Since 0.7.1 the runner keeps
+  everything in a folder of its own (`~/.local/share/agentbus-runner`, or
+  `$AGENTBUS_RUNNER_HOME`). Its `state/` half (its record, its sign-in, its folder list, the
+  walls' files) is hidden whole. Its `work/` half holds the copies and homes, and a turn sees only
+  its own there. `agentbus up` also hides its data folder from its runner's turns. A runner you
+  start by hand beside `agentbus server` hides it with `-hide <control's data folder>`. Keep the
+  runner's folder outside the data folder: a turn whose folders are inside a hidden one is refused.
 - **A copy holds no `.git` of yours.** Below the top, no folder keeps a `.git`, on any backend: a
   nested repository, a submodule and a worktree made inside your folder keep their files but have
   no repository in the copy, and no `.git` a turn makes there reaches a changeset or Apply. A copy

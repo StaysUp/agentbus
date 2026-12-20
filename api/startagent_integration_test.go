@@ -190,7 +190,7 @@ func TestStartAgentRefusesAModeWiderThanTheAsker(t *testing.T) {
 	}
 }
 
-// A key that a folder check holds, made by POST /api/v0/folders, made no
+// A key that a folder check holds, made by a folder.check machine action, made no
 // workspace. A workspace asked under it, with a mode wider than its agent's,
 // is refused as a request of other fields, and nothing is made.
 func TestAFolderCheckKeyDoesNotSkipTheModeCheck(t *testing.T) {
@@ -198,7 +198,7 @@ func TestAFolderCheckKeyDoesNotSkipTheModeCheck(t *testing.T) {
 	e, _, lead, _, careful := startAgentEnv(t)
 	root := e.firstTurn(t, t.TempDir(), string(lead.ID), "root", false)
 	home := workspaceOf(t, e, root.Session)
-	resp, raw := do(t, e.req(t, "POST", "/api/v0/folders", strings.NewReader(fmt.Sprintf(`{"folder":%q,"idempotency_key":"k1"}`, t.TempDir()))))
+	resp, raw := do(t, e.req(t, "POST", "/api/v0/machine-actions", strings.NewReader(fmt.Sprintf(`{"kind":"folder.check","input":{"folder":%q},"idempotency_key":"k1"}`, t.TempDir()))))
 	if resp.StatusCode/100 != 2 {
 		t.Fatalf("register a folder: %d %s", resp.StatusCode, raw)
 	}

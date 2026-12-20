@@ -44,6 +44,9 @@ var denyLine = regexp.MustCompile(`^(.+?)\(\d+\) deny\(\d+\) (file-write[a-z-]*)
 // How many of them reach the record, and which are expected, is the
 // runner's (run.recordRefused): the wall decides nothing by them. No file
 // is no refusal and complete: on Linux, where nothing is kept.
+// The runner reads it once the command has ended, for the record, and a
+// turn's hint reads it while the command runs (run/wallhint.go): what the
+// launcher has kept so far, marked incomplete until its end canary.
 func Refusals(dir string) (list []Refusal, incomplete bool) {
 	f, err := os.Open(filepath.Join(dir, refusedFile))
 	if errors.Is(err, fs.ErrNotExist) {

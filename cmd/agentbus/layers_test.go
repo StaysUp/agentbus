@@ -60,6 +60,10 @@ func TestPackageLayers(t *testing.T) {
 			append([]string{"run", "agents", "workspace", "isolation", "api"}, jobSide...)},
 		{[]string{"run"}, append([]string{"agents", "workspace", "isolation", "api"}, jobSide...)},
 		{[]string{"agents"}, append([]string{"workspace", "isolation", "api"}, jobSide...)},
+		// packages, the package record and its one check, may use agents
+		// for the agent kind's check, and nothing of the queue side, the
+		// API or a folder.
+		{[]string{"packages"}, append([]string{"workspace", "isolation", "api", "folders", "connector"}, jobSide...)},
 		{[]string{"workspace"}, append([]string{"run", "agents", "isolation", "api"}, jobSide...)},
 		{[]string{"isolation"}, append([]string{"run", "agents", "api", "gateway", "adapter", "event", "cost", "replay",
 			"store", "body", "logfile", "harness", "settings"}, jobSide...)},
@@ -119,6 +123,11 @@ func TestPackageLayers(t *testing.T) {
 		{[]string{"proctag"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
 			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials", "netjail",
 			"homefiles", "applied", "models", "ids", "wall", "machine", "toolreg", "tools", "redact", "testwait", "proctest", "racetest", "testchild"}, jobSide...)},
+		// brand, the brand kit's icons, uses nothing of the module, so
+		// every package may use it.
+		{[]string{"brand"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
+			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials", "netjail",
+			"homefiles", "applied", "models", "ids", "wall", "machine", "toolreg", "tools", "redact", "cockpit"}, jobSide...)},
 		// redact, the one redactor of secrets in text, uses nothing of the
 		// module, so every package may use it.
 		{[]string{"redact"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
@@ -144,7 +153,7 @@ func TestPackageLayers(t *testing.T) {
 }
 
 // controlPackages are the control side: they never touch a person's folder.
-var controlPackages = []string{"api", "jobs", "queue", "agents", "store", "gateway", "replay", "settings", "credentials", "models"}
+var controlPackages = []string{"api", "jobs", "queue", "agents", "packages", "store", "gateway", "replay", "settings", "credentials", "models"}
 
 // The calls that touch files or start programs. A control package makes
 // none of them, but where an entry of controlAllowed names it: its own data
@@ -175,25 +184,25 @@ var controlAllowed = []string{
 	"credentials/subscriptions.go Subscriptions.writeFile os.Rename",
 	"credentials/keys.go Subscriptions.RemoveKey os.Remove",
 	"credentials/keys.go Subscriptions.readKey os.ReadFile",
-	// The upgrade to settings.db: it copies the data folder into itself
-	// and reads its settings files once.
-	"settings/upgrade.go DB.importFiles os.ReadFile",
-	"settings/upgrade.go realPath filepath.EvalSymlinks",
-	"settings/upgrade.go Upgrade.Run os.Stat",
-	"settings/clone_darwin.go cloneFile unix.Clonefile",
-	"settings/upgrade.go copyFile os.Open",
-	"settings/upgrade.go copyFile os.OpenFile",
-	"settings/upgrade.go copyFolder filepath.WalkDir",
-	"settings/upgrade.go copyFolder os.Chmod",
-	"settings/upgrade.go copyFolder os.Mkdir",
-	"settings/upgrade.go copyFolder os.Readlink",
-	"settings/upgrade.go copyFolder os.RemoveAll",
-	"settings/upgrade.go copyFolder os.Rename",
-	"settings/upgrade.go copyFolder os.Stat",
-	"settings/upgrade.go copyFolder os.Symlink",
-	"settings/upgrade.go exists os.Lstat",
-	"settings/upgrade.go lockDir os.OpenFile",
-	"settings/upgrade.go newFolder os.Lstat",
+	// Control's secret store: one file per secret in the secrets folder of
+	// its data folder (credentials.Files).
+	"credentials/secrets.go Files.read os.Lstat",
+	"credentials/secrets.go Files.read os.ReadFile",
+	"credentials/secrets.go Files.List os.ReadDir",
+	"credentials/secrets.go Files.Set os.Remove",
+	"credentials/secrets.go Files.Set os.Rename",
+	"credentials/secrets.go Files.linkAside os.Link",
+	"credentials/secrets.go Files.moveAside os.Rename",
+	"credentials/secrets.go Files.undo os.Rename",
+	"credentials/secrets.go Files.undo os.Remove",
+	"credentials/secrets.go Files.drop os.Remove",
+	"credentials/secrets.go Files.Remove os.Rename",
+	"credentials/secrets.go Files.tidy os.ReadDir",
+	"credentials/secrets.go Files.tidy os.Remove",
+	"credentials/secrets.go Files.temp os.MkdirAll",
+	"credentials/secrets.go Files.temp os.Chmod",
+	"credentials/secrets.go Files.temp os.CreateTemp",
+	"credentials/secrets.go Files.temp os.Remove",
 	"settings/files.go Files.write filepath.EvalSymlinks",
 	"settings/files.go Files.write os.CreateTemp",
 	"settings/files.go Files.write os.Remove",

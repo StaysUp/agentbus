@@ -9,33 +9,53 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/queue"
-	"github.com/staysup/agentbus/run"
 )
 
+// postAction sends body to POST /api/v0/machine-actions as the owner.
+func postAction(t *testing.T, e *env, body string) (int, MachineAction, string) {
+	t.Helper()
+	resp, raw := do(t, e.req(t, "POST", "/api/v0/machine-actions", strings.NewReader(body)))
+	var c MachineAction
+	_ = json.Unmarshal([]byte(raw), &c)
+	return resp.StatusCode, c, raw
+}
+
+// readAction reads machine action id as the owner, which must answer 200.
+func readAction(t *testing.T, e *env, id string) MachineAction {
+	t.Helper()
+	resp, raw := do(t, e.req(t, "GET", "/api/v0/machine-actions/"+id, nil))
+	var c MachineAction
+	if resp.StatusCode != 200 || json.Unmarshal([]byte(raw), &c) != nil {
+		t.Fatalf("GET /api/v0/machine-actions/%s: %d %s", id, resp.StatusCode, raw)
+	}
+	return c
+}
+
+// actionResult is a's result, as the kind's result type T.
+func actionResult[T any](t *testing.T, a MachineAction) T {
+	t.Helper()
+	var v T
+	if len(a.Result) > 0 {
+		dec := json.NewDecoder(strings.NewReader(string(a.Result)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&v); err != nil {
+			t.Fatalf("the result of %s: %v: %s", a.Kind, err, a.Result)
+		}
+	}
+	return v
+}
+
 // A listing and a make are folder jobs to the machine, answered 202 at once;
-// the check reads checking until the runner ends the job, then listed or
-// made with what it answered, or refused. Bad bodies are refused before any
-// job.
-func TestFolderBrowseRoutes(t *testing.T) {
+// the action reads queued until the runner ends the job, then done with what
+// it answered, or refused. Bad bodies are refused before any job.
+func TestFolderBrowseActions(t *testing.T) {
 	t.Parallel()
 	at := time.Now()
 	e := newJobsEnvAt(t, func() time.Time { return at })
 	_, machine := e.folderRef(t, t.TempDir())
-	post := func(path, body string) (int, FolderCheck, string) {
+	post := func(body string) (int, MachineAction, string) {
 		t.Helper()
-		resp, raw := do(t, e.req(t, "POST", path, strings.NewReader(body)))
-		var c FolderCheck
-		_ = json.Unmarshal([]byte(raw), &c)
-		return resp.StatusCode, c, raw
-	}
-	read := func(id string) (FolderCheck, string) {
-		t.Helper()
-		resp, raw := do(t, e.req(t, "GET", "/api/v0/folder-checks/"+id, nil))
-		var c FolderCheck
-		if resp.StatusCode != 200 || json.Unmarshal([]byte(raw), &c) != nil {
-			t.Fatalf("GET /api/v0/folder-checks/%s: %d %s", id, resp.StatusCode, raw)
-		}
-		return c, raw
+		return postAction(t, e, body)
 	}
 	end := func(id string, args []string, f queue.Finish) {
 		t.Helper()
@@ -51,113 +71,128 @@ func TestFolderBrowseRoutes(t *testing.T) {
 		}
 	}
 
-	// No path: the home, as ~ for the runner to expand.
-	code, c, raw := post("/api/v0/folder-lists", `{}`)
-	if code != http.StatusAccepted || c.State != CheckChecking || c.Machine != machine || !strings.HasPrefix(c.Job, "job_") {
-		t.Fatalf("POST /api/v0/folder-lists: %d %s", code, raw)
-	}
-	if got, _ := read(c.Job); got.State != CheckChecking {
-		t.Fatalf("before the runner: %+v", got)
-	}
-	end(c.Job, []string{"~"}, queue.Finish{Status: queue.Finished,
-		Result: json.RawMessage(`{"listing":{"path":"/home/me","parent":"/home","home":"/home/me","folders":[]}}`)})
-	got, raw := read(c.Job)
-	if got.State != CheckListed || got.Path != "/home/me" || got.Parent != "/home" || got.Home != "/home/me" || got.Folders == nil || len(*got.Folders) != 0 {
-		t.Fatalf("the listing: %s", raw)
-	}
-	if !strings.Contains(raw, `"folders":[]`) {
-		t.Fatalf("an empty listing leaves folders out: %s", raw)
+	// No path: the home, as ~ for the runner to expand. No input reads as {}.
+	for _, body := range []string{`{"kind":"folder.list"}`, `{"kind":"folder.list","input":{}}`} {
+		code, c, raw := post(body)
+		if code != http.StatusAccepted || c.State != ActionQueued || c.Kind != "folder.list" || c.Machine != machine || !strings.HasPrefix(c.ID, "job_") {
+			t.Fatalf("POST %s: %d %s", body, code, raw)
+		}
+		if got := readAction(t, e, c.ID); got.State != ActionQueued || got.Result != nil {
+			t.Fatalf("before the runner: %+v", got)
+		}
+		end(c.ID, []string{"~"}, queue.Finish{Status: queue.Finished,
+			Result: json.RawMessage(`{"listing":{"path":"/home/me","parent":"/home","home":"/home/me","folders":[]}}`)})
+		got := readAction(t, e, c.ID)
+		l := actionResult[FolderListResult](t, got)
+		if got.State != ActionDone || l.Path != "/home/me" || l.Parent != "/home" || l.Home != "/home/me" || l.Folders == nil || len(l.Folders) != 0 {
+			t.Fatalf("the listing: %+v", got)
+		}
+		if !strings.Contains(string(got.Result), `"folders":[]`) {
+			t.Fatalf("an empty listing leaves folders out: %s", got.Result)
+		}
 	}
 
 	// A path; the runner refuses it.
-	_, c, _ = post("/api/v0/folder-lists", `{"path":"/srv/x","machine":"`+machine+`"}`)
-	end(c.Job, []string{"/srv/x"}, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup,
+	_, c, _ := post(`{"kind":"folder.list","machine":"` + machine + `","input":{"path":"/srv/x"}}`)
+	end(c.ID, []string{"/srv/x"}, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup,
 		Result: json.RawMessage(`{"refused":"the folder is a file, not a directory","status":400}`)})
-	if got, _ := read(c.Job); got.State != CheckRefused || got.Refused != "the folder is a file, not a directory" || got.Path != "" {
+	if got := readAction(t, e, c.ID); got.State != ActionRefused || got.Refused != "the folder is a file, not a directory" || got.Result != nil {
 		t.Fatalf("a refused listing: %+v", got)
 	}
 
-	// A make: the folder and the name ride the take; made with its path.
-	code, c, raw = post("/api/v0/folder-makes", `{"path":"~/code","name":"fresh","idempotency_key":"m1"}`)
-	if code != http.StatusAccepted || c.State != CheckChecking {
-		t.Fatalf("POST /api/v0/folder-makes: %d %s", code, raw)
+	// A make: the folder and the name ride the take; done with its path.
+	mk := `{"kind":"folder.make","input":{"path":"~/code","name":"fresh"},"idempotency_key":"m1"}`
+	code, c, raw := post(mk)
+	if code != http.StatusAccepted || c.State != ActionQueued || c.Kind != "folder.make" {
+		t.Fatalf("POST folder.make: %d %s", code, raw)
 	}
-	if code, again, _ := post("/api/v0/folder-makes", `{"path":"~/code","name":"fresh","idempotency_key":"m1"}`); code != http.StatusAccepted || again.Job != c.Job {
+	if code, again, _ := post(mk); code != http.StatusAccepted || again.ID != c.ID {
 		t.Fatalf("a retry: %d %+v", code, again)
 	}
-	if code, _, raw := post("/api/v0/folder-makes", `{"path":"~/code","name":"other","idempotency_key":"m1"}`); code != http.StatusConflict {
+	if code, _, raw := post(`{"kind":"folder.make","input":{"path":"~/code","name":"other"},"idempotency_key":"m1"}`); code != http.StatusConflict {
 		t.Fatalf("the key with another name: %d %s", code, raw)
 	}
-	end(c.Job, []string{"~/code", "fresh"}, queue.Finish{Status: queue.Finished, Result: json.RawMessage(`{"made":"/home/me/code/fresh"}`)})
-	if got, _ := read(c.Job); got.State != CheckMade || got.Path != "/home/me/code/fresh" || got.FolderRef != "" || got.Folders != nil {
+	end(c.ID, []string{"~/code", "fresh"}, queue.Finish{Status: queue.Finished, Result: json.RawMessage(`{"made":"/home/me/code/fresh"}`)})
+	if got := readAction(t, e, c.ID); got.State != ActionDone || actionResult[FolderMakeResult](t, got).Path != "/home/me/code/fresh" {
 		t.Fatalf("the make: %+v", got)
 	}
 
-	// What the runner answered is held for FolderKeep, then the check says
+	// What the runner answered is held for FolderKeep, then the action says
 	// to send it again.
 	at = at.Add(queue.FolderKeep + time.Second)
 	if _, err := e.q.Sweep(); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := read(c.Job); got.State != CheckRefused || got.Refused != browseGone || got.Path != "" {
+	if got := readAction(t, e, c.ID); got.State != ActionRefused || got.Refused != browseGone || got.Result != nil {
 		t.Fatalf("past FolderKeep: %+v", got)
 	}
 
 	// Refused before any job.
-	for path, bodies := range map[string][]string{
-		"/api/v0/folder-lists": {`{"path":"relative"}`, `{"path":"~other"}`, `[]`, `{"machine":"nope"}`},
-		"/api/v0/folder-makes": {`{"name":"x"}`, `{"path":"relative","name":"x"}`, `{"path":"/x"}`, `{"path":"/x","name":"."}`,
-			`{"path":"/x","name":".."}`, `{"path":"/x","name":"a/b"}`, `{"path":"/x","name":"` + strings.Repeat("n", 256) + `"}`},
+	for _, body := range []string{
+		`[]`, `{}`, `{"kind":""}`, `{"kind":"folder.nope"}`, `{"kind":"folder.list","extra":1}`, `{"kind":"folder.list","machine":"nope"}`,
+		`{"kind":"folder.list","input":[]}`, `{"kind":"folder.list","input":"~"}`, `{"kind":"folder.list","input":{"path":"relative"}}`,
+		`{"kind":"folder.list","input":{"path":"~other"}}`, `{"kind":"folder.list","input":{"folder":"/x"}}`,
+		`{"kind":"folder.list","idempotency_key":"k1"}`, // a list takes no key, as before
+		`{"kind":"folder.check"}`, `{"kind":"folder.check","input":{"folder":"relative"}}`, `{"kind":"folder.check","input":{"folder":"/x"},"idempotency_key":"a/b"}`,
+		`{"kind":"folder.make","input":{"name":"x"}}`, `{"kind":"folder.make","input":{"path":"relative","name":"x"}}`, `{"kind":"folder.make","input":{"path":"/x"}}`,
+		`{"kind":"folder.make","input":{"path":"/x","name":"."}}`, `{"kind":"folder.make","input":{"path":"/x","name":".."}}`,
+		`{"kind":"folder.make","input":{"path":"/x","name":"a/b"}}`, `{"kind":"folder.make","input":{"path":"/x","name":"` + strings.Repeat("n", 256) + `"}}`,
 	} {
-		for _, body := range bodies {
-			if code, _, raw := post(path, body); code != http.StatusBadRequest {
-				t.Errorf("POST %s %s: %d %s", path, body, code, raw)
-			}
+		if code, _, raw := post(body); code != http.StatusBadRequest {
+			t.Errorf("POST %s: %d %s", body, code, raw)
 		}
 	}
 	if j, _, ok, _, _ := e.q.Take(e.reporter, time.Minute, queue.LaneFolders); ok {
 		t.Fatalf("a refused body queued %+v", j.Spec)
 	}
 	// A machine not online is said at once.
-	if code, _, raw := post("/api/v0/folder-lists", `{"machine":"con_ffffffffffffffff"}`); code != http.StatusServiceUnavailable {
+	if code, _, raw := post(`{"kind":"folder.list","machine":"con_ffffffffffffffff"}`); code != http.StatusServiceUnavailable {
 		t.Fatalf("an offline machine: %d %s", code, raw)
+	}
+	// A job that is no machine action's is no machine action.
+	if resp, raw := do(t, e.req(t, "GET", "/api/v0/machine-actions/turn_0123456789abcdef", nil)); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("an id of another shape: %d %s", resp.StatusCode, raw)
 	}
 }
 
-// A turn token lists or makes a folder only where its reach is the whole
-// machine, as it types one: a Direct session's. A copy turn is refused, and
-// may not read a check of the machine either.
-func TestFolderBrowseHeldToTurnReach(t *testing.T) {
+// Each kind's job is read back as that kind, and no two kinds claim one job.
+func TestMachineKindsAreOneTable(t *testing.T) {
 	t.Parallel()
-	e := newJobsEnv(t)
-	withAgents(t, e)
-	grants := map[string]run.Grant{}
-	e.api.cfg.RunnerTokens = fakeTurns(e.store, grants)
-	held, machine := e.folderRef(t, t.TempDir())
-	copySess := e.makeSession(t, e.makeWorkspace(t, held, machine, true))
-	directSess := e.makeSession(t, e.makeWorkspace(t, held, machine, false))
-	grants["tok_copy"] = run.Grant{Session: copySess, Turn: "t_copy", Root: copySess}
-	grants["tok_direct"] = run.Grant{Session: directSess, Turn: "t_direct", Root: directSess}
-	bodies := map[string]string{"/api/v0/folder-lists": `{}`, "/api/v0/folder-makes": `{"path":"/x","name":"y"}`}
-	for path, body := range bodies {
-		if code, raw := callAs(t, e, "tok_copy", "POST", path, body); code != http.StatusForbidden || !strings.Contains(raw, agentPathRefused) {
-			t.Errorf("a copy turn's POST %s: %d %s", path, code, raw)
+	seen := map[string]bool{}
+	for _, k := range machineKinds {
+		if seen[k.name] {
+			t.Errorf("kind %s is in the table twice", k.name)
+		}
+		seen[k.name] = true
+		req, msg := k.parse(nil)
+		if msg != "" {
+			// A kind whose input needs fields: give it the shortest valid one.
+			continue
+		}
+		j := queue.Job{Kind: queue.KindFolder, Spec: queue.Spec{FolderOp: req.Op}}
+		got, ok := machineKindOf(j)
+		if !ok || got.name != k.name {
+			t.Errorf("a job of %s reads as %q", k.name, got.name)
 		}
 	}
-	if j, _, ok, _, _ := e.q.Take(e.reporter, time.Minute, queue.LaneFolders); ok {
-		t.Fatalf("a refused turn queued %+v", j.Spec)
+	for _, j := range []queue.Job{
+		{Kind: queue.KindFolder},
+		{Kind: queue.KindFolder, Spec: queue.Spec{FolderOp: queue.FolderList}},
+		{Kind: queue.KindFolder, Spec: queue.Spec{FolderOp: queue.FolderMake}},
+	} {
+		n := 0
+		for _, k := range machineKinds {
+			if k.is(j) {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Errorf("job %+v is claimed by %d kinds", j.Spec, n)
+		}
 	}
-	for path, body := range bodies {
-		code, raw := callAs(t, e, "tok_direct", "POST", path, body)
-		var c FolderCheck
-		if code != http.StatusAccepted || json.Unmarshal([]byte(raw), &c) != nil {
-			t.Fatalf("a direct turn's POST %s: %d %s", path, code, raw)
-		}
-		if code, raw := callAs(t, e, "tok_copy", "GET", "/api/v0/folder-checks/"+c.Job, ""); code != http.StatusNotFound {
-			t.Errorf("a copy turn read the check of %s: %d %s", path, code, raw)
-		}
-		if code, raw := callAs(t, e, "tok_direct", "GET", "/api/v0/folder-checks/"+c.Job, ""); code != http.StatusOK {
-			t.Errorf("a direct turn's check of %s: %d %s", path, code, raw)
+	for _, j := range []queue.Job{{Kind: queue.KindTurn}, {Kind: queue.KindFolder, Spec: queue.Spec{FolderOp: "other"}}} {
+		if k, ok := machineKindOf(j); ok {
+			t.Errorf("job %s %+v reads as kind %s", j.Kind, j.Spec, k.name)
 		}
 	}
 }

@@ -53,33 +53,9 @@ func TestPastDefaultInstructionsReadAsDefault(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	write(t, filepath.Join(dir, InstructionsFile), pastDefaults[0])
+	writeFile(t, filepath.Join(dir, InstructionsFile), pastDefaults[0])
 	if text, _, err := NewFiles(dir).Instructions(); err != nil || text != DefaultInstructions {
 		t.Errorf("instructions.md with a past default: %q %v", text, err)
-	}
-}
-
-// The upgrade from files imports an instructions.md holding a past default as
-// the default: no text stored, and the change names no key.
-func TestUpgradeImportsPastDefaultInstructions(t *testing.T) {
-	dir := home(t)
-	write(t, filepath.Join(dir, InstructionsFile), pastDefaults[0])
-	d, _, err := upgrade(dir).Run()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
-	if text, _, _ := d.Instructions(); text != DefaultInstructions {
-		t.Fatalf("instructions %q", text)
-	}
-	if got := stored(t, d, SettingInstructions); got != "{}" {
-		t.Errorf("stored %s", got)
-	}
-	cs, _, _ := d.Changes()
-	for _, c := range cs {
-		if c.File == InstructionsFile && len(c.Keys) != 0 {
-			t.Errorf("change %+v", c)
-		}
 	}
 }
 

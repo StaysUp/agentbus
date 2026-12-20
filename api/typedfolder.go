@@ -8,7 +8,8 @@ package api
 // the request answers 202 at once with the job, which nobody waits on
 // inside the request. Its runner expands ~, checks the folder, registers it
 // and reports it; the job's result carries the reference, or the plain
-// reason it was refused (GET /api/v0/folder-checks/{id}). A workspace asked
+// reason it was refused (GET /api/v0/machine-actions/{id}, kind
+// folder.check). A workspace asked
 // for on a typed path is made by control's finisher when the job succeeds,
 // as one queued step after it (jobs.keepOutcomes).
 
@@ -23,38 +24,6 @@ import (
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
 )
-
-// FolderCheck is a folder job: the check of typed folders on their machine.
-type FolderCheck struct {
-	Job       string    `json:"job" doc:"The folder check's id (job_ and 16 hex digits). Read it at GET /api/v0/folder-checks/{id}."`
-	Machine   string    `json:"machine" doc:"The machine whose runner checks the folders (con_ and 16 hex digits)."`
-	State     string    `json:"state" doc:"checking: the machine's runner has not answered yet. registered: every folder is registered, and folder_ref (or folder_refs) names it. listed (a check from POST /api/v0/folder-lists): path, parent, home and folders say what the folder holds. made (a check from POST /api/v0/folder-makes): path is the new folder. refused: refused says why. A typed folder refused registered nothing. A listing or make whose answer control no longer holds reads refused too, and that make may have made its folder: list the folder to see."`
-	FolderRef string    `json:"folder_ref,omitempty" doc:"With state registered, for one typed folder: its reference, to name as folder_ref with machine."`
-	Refs      []string  `json:"folder_refs,omitempty" doc:"With state registered, for several typed folders: each one's reference, in the order they were typed."`
-	Workspace string    `json:"workspace,omitempty" doc:"When the check came from POST /api/v0/workspaces: the workspace it makes once every folder is registered. GET /api/v0/workspaces/{id} answers 404 until then, and stays 404 when the check is refused."`
-	Refused   string    `json:"refused,omitempty" doc:"With state refused: why, in one sentence that names no path."`
-	Path      string    `json:"path,omitempty" doc:"With state listed: the folder listed, as a cleaned absolute path on its machine (~ expanded). With state made: the new folder's absolute path, to type as folder in the routes that take one."`
-	Parent    string    `json:"parent,omitempty" doc:"With state listed: the folder above path, to list to go up. Absent at the root."`
-	Home      string    `json:"home,omitempty" doc:"With state listed: the home of the user the machine's runner runs as."`
-	Folders   *[]string `json:"folders,omitempty" doc:"With state listed: the names of the folders inside path, sorted, hidden ones (a name starting with .) included, and a link that leads to a folder listed as one. Names only: no file is listed or read. Empty when it holds none."`
-	More      bool      `json:"more,omitempty" doc:"With state listed: path holds more folders than one answer carries (5000 names, or 1 MiB of them), and folders has the first by name."`
-}
-
-// Folder check states (FolderCheck.State).
-const (
-	CheckChecking   = "checking"
-	CheckRegistered = "registered"
-	CheckListed     = "listed"
-	CheckMade       = "made"
-	CheckRefused    = "refused"
-)
-
-// FolderRegisterRequest is the body of POST /api/v0/folders.
-type FolderRegisterRequest struct {
-	Folder         string `json:"folder" doc:"An absolute path, or one starting with ~/ for the home of the user the machine's runner runs as, to a directory on the machine named by machine. Typing it is the grant: that machine's runner checks and registers it."`
-	Machine        string `json:"machine,omitempty" doc:"The machine that holds the folder (con_ and 16 hex digits), from GET /api/v0/runners. Absent: the only machine online."`
-	IdempotencyKey string `json:"idempotency_key,omitempty" doc:"Optional, 1 to 128 characters of A-Z, a-z, 0-9 and . _ : -. A retry with the same key answers the same check and queues nothing new."`
-}
 
 // Fixed wording of a folder check that did not get its answer.
 const (
@@ -132,70 +101,6 @@ func (a *API) checkFolders(w http.ResponseWriter, r *http.Request, req queue.Fol
 	return job, true
 }
 
-// checkOf is folder job j as the API shows it.
-func checkOf(j queue.Job) FolderCheck {
-	c := FolderCheck{Job: j.ID, Machine: j.Spec.Machine, State: CheckChecking}
-	if len(j.Spec.MakeWorkspace) > 0 {
-		c.Workspace = queue.WorkspaceOfJob(j.ID)
-	}
-	if j.Ended == nil {
-		return c
-	}
-	res, _ := queue.ReadResult(j.Result)
-	switch {
-	case res.Refused != "":
-		c.State, c.Refused = CheckRefused, res.Refused
-	case j.State == queue.Finished && (res.FolderRef != "" || len(res.FolderRefs) > 0):
-		c.State, c.FolderRef, c.Refs = CheckRegistered, res.FolderRef, res.FolderRefs
-	case j.State == queue.Cancelled:
-		c.State, c.Refused = CheckRefused, checkSlow
-	default:
-		c.State, c.Refused = CheckRefused, checkFailed
-	}
-	return c
-}
-
-// registerFolder serves POST /api/v0/folders: a typed folder becomes a
-// folder job to its machine, answered 202 at once.
-func (a *API) registerFolder(w http.ResponseWriter, r *http.Request) {
-	var body FolderRegisterRequest
-	if !decodeObject(r, &body) || body.Folder == "" {
-		writeError(w, http.StatusBadRequest, "the body must be one JSON object with folder, and optionally machine and idempotency_key")
-		return
-	}
-	if !typedFolderShape(body.Folder) {
-		writeError(w, http.StatusBadRequest, badFolder)
-		return
-	}
-	if msg := checkIdempotencyKey(body.IdempotencyKey); msg != "" {
-		writeError(w, http.StatusBadRequest, msg)
-		return
-	}
-	if a.cfg.Queue == nil {
-		writeError(w, http.StatusNotFound, noTurns)
-		return
-	}
-	machine, status, msg := a.typedMachine(body.Machine)
-	if msg != "" {
-		a.typedRefused(w, status, msg)
-		return
-	}
-	// A turn token types a folder only where its reach is the whole machine:
-	// a Direct session's own (O2.3). A walled agent never probes the disk.
-	if reach, err := callerOf(r).limits.machines(a); err != nil {
-		a.internal(w)
-		return
-	} else if !reach.home(machine) {
-		writeError(w, http.StatusForbidden, agentPathRefused)
-		return
-	}
-	job, ok := a.checkFolders(w, r, queue.FolderRequest{Machine: machine, Paths: []string{body.Folder}, Key: body.IdempotencyKey})
-	if !ok {
-		return
-	}
-	writeJSON(w, http.StatusAccepted, checkOf(job))
-}
-
 // typedRefused writes a typed folder's refusal, as typedMachine said it.
 func (a *API) typedRefused(w http.ResponseWriter, status int, msg string) {
 	if status == http.StatusInternalServerError {
@@ -203,37 +108,6 @@ func (a *API) typedRefused(w http.ResponseWriter, status int, msg string) {
 		return
 	}
 	writeError(w, status, msg)
-}
-
-// folderCheck serves GET /api/v0/folder-checks/{id}.
-func (a *API) folderCheck(w http.ResponseWriter, r *http.Request, id string) {
-	if !noBody(w, r) {
-		return
-	}
-	if a.cfg.Queue == nil || !strings.HasPrefix(id, "job_") {
-		writeError(w, http.StatusNotFound, "no such folder check")
-		return
-	}
-	j, err := a.cfg.Queue.Get(queue.DefaultTeam, id)
-	switch {
-	case errors.Is(err, queue.ErrNotFound):
-		writeError(w, http.StatusNotFound, "no such folder check")
-		return
-	case err != nil:
-		a.internal(w)
-		return
-	case j.Kind != queue.KindFolder:
-		writeError(w, http.StatusNotFound, "no such folder check")
-		return
-	}
-	if reach, err := callerOf(r).limits.machines(a); err != nil {
-		a.internal(w)
-		return
-	} else if !reach.home(j.Spec.Machine) {
-		writeError(w, http.StatusNotFound, "no such folder check")
-		return
-	}
-	writeJSON(w, http.StatusOK, a.anyCheckOf(j))
 }
 
 // typedWorkspace answers POST /api/v0/workspaces for a body that types one
@@ -270,18 +144,18 @@ func (a *API) typedWorkspace(w http.ResponseWriter, r *http.Request, machine str
 
 // answerCheck answers POST /api/v0/workspaces with the folder check job
 // that makes its workspace: the workspace once made, the check's refusal,
-// or the check while it runs.
+// or the check, as a machine action, while it runs.
 func (a *API) answerCheck(w http.ResponseWriter, job queue.Job, key string) {
-	c := checkOf(job)
+	act, _ := a.machineActionOf(job)
 	switch {
-	case c.State == CheckRefused && key != "":
+	case act.State == ActionRefused && key != "":
 		// The key's check ended refused: a retry gets the same answer.
-		writeError(w, http.StatusBadRequest, c.Refused)
-	case c.State == CheckRegistered && key != "":
+		writeError(w, http.StatusBadRequest, act.Refused)
+	case act.State == ActionDone && key != "":
 		// Made by the finisher since the record was read above.
-		a.replyWorkspace(w, c.Workspace)
+		a.replyWorkspace(w, queue.WorkspaceOfJob(job.ID))
 	default:
-		writeJSON(w, http.StatusAccepted, c)
+		writeJSON(w, http.StatusAccepted, act)
 	}
 }
 

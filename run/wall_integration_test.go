@@ -85,11 +85,11 @@ func wallEngineEnv(t *testing.T, script string, build func(Wall, []string) ([]st
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)),
+	cfg := Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", script, "sh"}}, nil
 		},
-		Wall: build, WallEnv: env, WallFolders: func() ([]string, string) { return []string{copies}, data }, WallFiles: filepath.Join(data, "walls"),
+		Wall: build, WallEnv: env, WallFolders: func() ([]string, []string) { return []string{copies}, []string{data} }, WallFiles: filepath.Join(data, "walls"),
 		RunLog: func(_ string, b []byte) {
 			runLogMu.Lock()
 			runLog.Write(b)
@@ -169,7 +169,7 @@ func TestCopyTurnRunsInWall(t *testing.T) {
 			var got Wall
 			var gotArgv []string
 			calls := 0
-			e, st := wallEngine(t, `pwd > ran; printf '%s\n' "$@" > args; env > env`,
+			e, st := wallEngine(t, `pwd > ran; `+argsScript+` > args; env > env`,
 				func(w Wall, argv []string) ([]string, string, error) {
 					calls++
 					got, gotArgv = w, argv
@@ -191,7 +191,7 @@ func TestCopyTurnRunsInWall(t *testing.T) {
 			// The prompt is the last argument, or on stdin for a harness
 			// that reads it there (harness.StdinPrompter), and then nowhere
 			// in the command line.
-			wantArgv := []string{"/bin/sh", "-c", `pwd > ran; printf '%s\n' "$@" > args; env > env`, "sh"}
+			wantArgv := []string{"/bin/sh", "-c", `pwd > ran; ` + argsScript + ` > args; env > env`, "sh"}
 			if _, stdin := harness.StdinPrompt(h, harness.Turn{}); stdin {
 				if len(gotArgv) < len(wantArgv) || !slices.Equal(gotArgv[:len(wantArgv)], wantArgv) || slices.Contains(gotArgv, "hi") {
 					t.Fatalf("the wall was handed %q, want the harness's whole command line, no prompt", gotArgv)
@@ -219,7 +219,7 @@ func TestCopyTurnRunsInWall(t *testing.T) {
 			if got.Home != want {
 				t.Fatalf("the wall's HOME %s, want %s", got.Home, want)
 			}
-			if !strings.HasPrefix(got.Dir, e.cfg.WallFiles+"/") || got.Data == "" || !strings.HasPrefix(e.cfg.WallFiles, got.Data+"/") {
+			if !strings.HasPrefix(got.Dir, e.cfg.WallFiles+"/") || len(got.Data) != 1 || !strings.HasPrefix(e.cfg.WallFiles, got.Data[0]+"/") {
 				t.Errorf("the wall's own folder %s is not in the data folder's walls %s (data %q)", got.Dir, e.cfg.WallFiles, got.Data)
 			}
 			if _, err := os.Stat(got.Dir); !errors.Is(err, os.ErrNotExist) {
@@ -295,7 +295,7 @@ func TestCopyTurnHasNoRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)),
+	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", `while [ ! -f go ]; do sleep 0.05; done`}}, nil
 		},
@@ -337,11 +337,11 @@ func TestCopyWallHidesTheDataFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got Wall
-	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)),
+	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", "true"}}, nil
 		},
-		WallFolders: func() ([]string, string) { return []string{copies}, data }, WallFiles: filepath.Join(data, "walls"),
+		WallFolders: func() ([]string, []string) { return []string{copies}, []string{data} }, WallFiles: filepath.Join(data, "walls"),
 		Wall: func(w Wall, argv []string) ([]string, string, error) {
 			got = w
 			return argv, "s", os.Mkdir(w.Dir, 0o700)
@@ -355,7 +355,7 @@ func TestCopyWallHidesTheDataFolder(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 	<-turn.Done()
-	if got.Data != data || len(got.Read) != 0 || !slices.Equal(got.Own, []string{copies}) {
+	if !slices.Equal(got.Data, []string{data}) || len(got.Read) != 0 || !slices.Equal(got.Own, []string{copies}) {
 		t.Fatalf("wall data %q read %q own %q, want data %s hidden and nothing more read in %s", got.Data, got.Read, got.Own, data, copies)
 	}
 }
@@ -539,7 +539,7 @@ func TestWalledTurnStartsWithTheWallsEnvironment(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)),
+		e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 			Wire: func(string, string, Access) (Launch, error) {
 				return Launch{Path: "/bin/sh", Args: []string{"-c", `echo "options=${NODE_OPTIONS-unset} held=${AGENTBUS_WALL_ENV_NODE_OPTIONS-unset}" > env.txt`, "sh"}}, nil
 			},
@@ -547,7 +547,7 @@ func TestWalledTurnStartsWithTheWallsEnvironment(t *testing.T) {
 				return argv, strings.Repeat("0", 64), os.Mkdir(w.Dir, 0o700)
 			},
 			WallEnv:     wall.Environ,
-			WallFolders: func() ([]string, string) { return []string{realDir(t)}, data }, WallFiles: filepath.Join(data, "walls")})
+			WallFolders: func() ([]string, []string) { return []string{realDir(t)}, []string{data} }, WallFiles: filepath.Join(data, "walls")})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -613,12 +613,12 @@ func TestOwnLoginWallRealSrt(t *testing.T) {
 	}
 	script := `cat "$HOME/.claude/.credentials.json" > read-login 2>/dev/null; cat "` + data + `/token" > read-data 2>/dev/null; echo done > done`
 	build, wallEnv := realSrt(t)
-	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)),
+	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", script, "sh"}}, nil
 		},
 		Wall: build, WallEnv: wallEnv,
-		WallFolders: func() ([]string, string) { return []string{copies}, data }, WallFiles: filepath.Join(copies, "walls")})
+		WallFolders: func() ([]string, []string) { return []string{copies}, []string{data} }, WallFiles: filepath.Join(copies, "walls")})
 	if err != nil {
 		t.Fatal(err)
 	}

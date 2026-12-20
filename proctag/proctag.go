@@ -157,19 +157,48 @@ func tagOf(env []string) (turn, workspace string) {
 // poll is how often Stop reads the processes again while it waits.
 const poll = 50 * time.Millisecond
 
-// lister is List, or a stand-in in tests.
-var lister = List
+// KillWait is how long Stop goes on sending SIGKILL, after its grace, to
+// what still carries the tag, before it gives up and says how many are left.
+// A process that SIGKILL does not end at once is stuck in the kernel (such
+// as on a hung network disk); nothing a program can do ends it sooner.
+const KillWait = time.Second
 
-// Stop stops every tagged process match picks: SIGTERM, then SIGKILL to each
-// still running after grace. A process is signalled only while its pid,
-// start time and tag still read as picked, so a pid another process took in
-// the meantime is never signalled. It returns how many processes got
-// SIGTERM. When processes cannot be read, it stops nothing.
-func Stop(match func(Proc) bool, grace time.Duration) int {
-	picked := func() map[int]int64 {
+// StopTakes is the longest Stop can take with grace, but for the time its
+// reads of the processes take.
+func StopTakes(grace time.Duration) time.Duration { return grace + KillWait + poll }
+
+// lister is List, kill is syscall.Kill, and now and pause are time.Now and
+// time.Sleep, or stand-ins in tests.
+var (
+	lister = List
+	kill   = syscall.Kill
+	now    = time.Now
+	pause  = time.Sleep
+)
+
+// Stopped is what Stop did: how many processes it signalled, and how many it
+// found still running when it gave up, at grace and KillWait. Left is 0
+// when nothing match picks runs any more.
+type Stopped struct {
+	Signalled, Left int
+}
+
+// Stop stops every tagged process match picks, also one that appears while
+// it stops (one a process started on its SIGTERM): it reads the processes
+// again every poll, and sends SIGTERM to each it has not signalled yet. Once
+// grace has passed it sends SIGKILL to every one it still finds, every
+// poll. It returns once a read finds none, or when KillWait has passed
+// after grace with some still found: those are Left, and the caller says so.
+// A process is signalled by the pid and start time of the read that found
+// it, so a process that took a pid since an earlier read is signalled as
+// itself, by its own tag, never as the one before it. When processes cannot
+// be read it stops nothing; a read that fails later ends the stop, with
+// what the read before found as Left.
+func Stop(match func(Proc) bool, grace time.Duration) Stopped {
+	picked := func() (map[int]int64, bool) {
 		ps, err := lister()
 		if err != nil {
-			return nil
+			return nil, false
 		}
 		m := map[int]int64{}
 		for _, p := range ps {
@@ -177,31 +206,38 @@ func Stop(match func(Proc) bool, grace time.Duration) int {
 				m[p.PID] = p.Start
 			}
 		}
-		return m
+		return m, true
 	}
-	first := picked()
-	if len(first) == 0 {
-		return 0
-	}
-	for pid := range first {
-		_ = syscall.Kill(pid, syscall.SIGTERM)
-	}
-	// still is what of first is still running, read again.
-	still := func() map[int]int64 {
-		now := picked()
-		for pid, start := range now {
-			if s, ok := first[pid]; !ok || s != start {
-				delete(now, pid)
+	var out Stopped
+	termed := map[int]int64{}
+	killFrom := now().Add(grace)
+	giveUp := killFrom.Add(KillWait)
+	for {
+		found, ok := picked()
+		if !ok {
+			return out
+		}
+		out.Left = len(found)
+		if len(found) == 0 {
+			return out
+		}
+		t := now()
+		if out.Signalled > 0 && !t.Before(giveUp) {
+			return out
+		}
+		for pid, start := range found {
+			if s, ok := termed[pid]; !ok || s != start {
+				termed[pid] = start
+				out.Signalled++
+				if t.Before(killFrom) {
+					_ = kill(pid, syscall.SIGTERM)
+					continue
+				}
+			}
+			if !t.Before(killFrom) {
+				_ = kill(pid, syscall.SIGKILL)
 			}
 		}
-		return now
+		pause(poll)
 	}
-	left := still()
-	for deadline := time.Now().Add(grace); len(left) > 0 && time.Now().Before(deadline); left = still() {
-		time.Sleep(poll)
-	}
-	for pid := range left {
-		_ = syscall.Kill(pid, syscall.SIGKILL)
-	}
-	return len(first)
 }

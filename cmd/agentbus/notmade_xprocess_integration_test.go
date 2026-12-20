@@ -34,7 +34,7 @@ func TestXProcTerminalSessionTurnsEndFailed(t *testing.T) {
 	folder := realTemp(t)
 	env := append(ownEnv(t).Environ(),
 		"AGENTBUS_HOME="+home,
-		"PATH="+fakeAgentDir(t, "claude")+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"PATH="+fakeAgentDir(t, "claude")+string(os.PathListSeparator)+ownEnv(t).Getenv("PATH"),
 		"ABTEST_FAKE_AGENT=1",
 		"ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=",
 		"ABTEST_FAKE_STDOUT=done",
@@ -42,11 +42,11 @@ func TestXProcTerminalSessionTurnsEndFailed(t *testing.T) {
 	addr := freeAddr(t)
 	up1 := startUp(t, bin, "up1", addr, env)
 	x := &xproc{t: t, bin: bin, serverHome: home, base: "http://" + addr, tok: readToken(t, home)}
-	t.Cleanup(func() { waitRunnerGone(t, home) })
+	t.Cleanup(func() { waitRunnerGone(t, home, addr) })
 	t.Cleanup(func() {
 		if t.Failed() {
 			for _, f := range []string{"service.log", "runner.log", "runner.out"} {
-				b, _ := os.ReadFile(filepath.Join(home, "logs", f))
+				b, _ := os.ReadFile(logOf(home, f))
 				t.Logf("%s:\n%s", f, b)
 			}
 		}
@@ -92,10 +92,10 @@ func TestXProcTerminalSessionTurnsEndFailed(t *testing.T) {
 	// It is written to control's record and the runner's, as a real one is
 	// in both, with up and its runner stopped (each holds its record's lock).
 	up1.stop(t)
-	waitRunnerGone(t, home)
+	waitRunnerGone(t, home, addr)
 	no, exit := false, 0
 	now := time.Now().UTC()
-	for _, path := range []string{filepath.Join(home, "events.db"), filepath.Join(home, builtinDir, "events.db")} {
+	for _, path := range []string{filepath.Join(home, "events.db"), filepath.Join(upRunnerState(home), "events.db")} {
 		st, err := store.Open(path)
 		if err != nil {
 			t.Fatal(err)

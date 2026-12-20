@@ -196,8 +196,11 @@ func TestRootServesTheCockpit(t *testing.T) {
 		if code, _ := get(t, svc.addr, host, "/docs", ""); code != 200 {
 			t.Errorf("%s: /docs: %d, want 200", listen, code)
 		}
-		if code, body := get(t, svc.addr, host, "/favicon.ico", ""); code != 404 {
-			t.Errorf("%s: /favicon.ico: %d %s, want 404", listen, code, body)
+		if code, _ := get(t, svc.addr, host, "/favicon.ico", ""); code != 200 {
+			t.Errorf("%s: /favicon.ico: %d, want 200 (the brand kit's icon)", listen, code)
+		}
+		if code, body := get(t, svc.addr, host, "/robots.txt", ""); code != 404 {
+			t.Errorf("%s: /robots.txt: %d %s, want 404", listen, code, body)
 		}
 
 		link := signInLink(svc.addr, svc.api.NewSignInCode())

@@ -115,8 +115,8 @@ func TestSessionFromTypedFolder(t *testing.T) {
 	body := fmt.Sprintf(`{"agent":%q,"folder":"~/code","machine":%q,"idempotency_key":"t1"}`, copier.ID, machine)
 	sessions := countKindAPI(t, e, event.SessionCreated)
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/sessions", strings.NewReader(body)))
-	var chk FolderCheck
-	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &chk) != nil || chk.State != CheckChecking {
+	var chk MachineAction
+	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &chk) != nil || chk.State != ActionQueued || chk.Kind != "folder.check" {
 		t.Fatalf("before the check: %d %s, want 202 checking", resp.StatusCode, raw)
 	}
 	if countKindAPI(t, e, event.SessionCreated) != sessions {

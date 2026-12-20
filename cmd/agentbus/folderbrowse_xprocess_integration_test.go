@@ -4,9 +4,10 @@ package main
 
 // Browsing a machine's folders across real processes: agentbus server in
 // one, a runner in another, with a HOME of the test's own. A listing and a
-// make are folder jobs to the runner (POST /api/v0/folder-lists, POST
-// /api/v0/folder-makes), read at GET /api/v0/folder-checks/{id}; a session
-// starts in a made folder only through the typed-folder routes.
+// make are machine actions (POST /api/v0/machine-actions, kinds folder.list
+// and folder.make), folder jobs to the runner, read at GET
+// /api/v0/machine-actions/{id}; a session starts in a made folder only
+// through the typed-folder routes.
 
 import (
 	"encoding/json"
@@ -17,27 +18,50 @@ import (
 	"testing"
 )
 
-// folderCheckX is a folder check as the API answers it.
-type folderCheckX struct {
-	Job, Machine, State, Refused string
-	Path, Parent, Home           string
-	Folders                      *[]string
-	FolderRef                    string `json:"folder_ref"`
-	Workspace                    string
+// actionX is a machine action as the API answers it, with a folder kind's
+// result read into one struct.
+type actionX struct {
+	ID, Kind, Machine, State, Refused string
+	Result                            *struct {
+		Path, Parent, Home string
+		Folders            *[]string
+		FolderRef          string `json:"folder_ref"`
+		Workspace          string
+	}
 }
 
-// browseX posts body to path, wants 202 with a check, and waits for the
-// check to end.
-func browseX(t *testing.T, x *xproc, path string, body map[string]any) folderCheckX {
-	t.Helper()
-	code, b := x.post(path, body)
-	var c folderCheckX
-	if code != 202 || json.Unmarshal(b, &c) != nil || c.Job == "" || c.Machine == "" {
-		t.Fatalf("POST %s %v: %d %s", path, body, code, b)
+// path is the result's path, "" with none.
+func (c actionX) path() string {
+	if c.Result == nil {
+		return ""
 	}
-	waitFor(t, "the folder check ends", func() bool {
-		code, b := x.get("/api/v0/folder-checks/" + c.Job)
-		return code == 200 && json.Unmarshal(b, &c) == nil && c.State != "checking"
+	return c.Result.Path
+}
+
+// folders is the result's folders, nil with none.
+func (c actionX) folders() *[]string {
+	if c.Result == nil {
+		return nil
+	}
+	return c.Result.Folders
+}
+
+// actX asks the machine for an action of kind with input (machine "" for
+// the only one online), wants 202 with it, and waits for it to end.
+func actX(t *testing.T, x *xproc, kind, machine string, input map[string]any) actionX {
+	t.Helper()
+	body := map[string]any{"kind": kind, "input": input}
+	if machine != "" {
+		body["machine"] = machine
+	}
+	code, b := x.post("/api/v0/machine-actions", body)
+	var c actionX
+	if code != 202 || json.Unmarshal(b, &c) != nil || c.ID == "" || c.Machine == "" || c.Kind != kind || c.State != "queued" {
+		t.Fatalf("POST /api/v0/machine-actions %v: %d %s", body, code, b)
+	}
+	waitFor(t, "the machine action ends", func() bool {
+		code, b := x.get("/api/v0/machine-actions/" + c.ID)
+		return code == 200 && json.Unmarshal(b, &c) == nil && c.State != "queued"
 	})
 	return c
 }
@@ -70,39 +94,39 @@ func TestXProcFolderBrowseAndMake(t *testing.T) {
 	x.startRunner(x.base, "far")
 
 	// No path: the runner's home, on the only machine online.
-	c := browseX(t, x, "/api/v0/folder-lists", map[string]any{})
-	if c.State != "listed" || c.Path != home || c.Home != home || c.Parent != filepath.Dir(home) || c.Folders == nil ||
-		!slices.Equal(*c.Folders, []string{".hidden", "alpha", "link"}) {
+	c := actX(t, x, "folder.list", "", map[string]any{})
+	if c.State != "done" || c.path() != home || c.Result.Home != home || c.Result.Parent != filepath.Dir(home) || c.folders() == nil ||
+		!slices.Equal(*c.folders(), []string{".hidden", "alpha", "link"}) {
 		t.Fatalf("the home's listing: %+v", c)
 	}
 	machine := c.Machine
 
 	// A path, given uncleaned: listed clean, empty, its parent the home.
-	c = browseX(t, x, "/api/v0/folder-lists", map[string]any{"machine": machine, "path": home + "/alpha/../alpha/"})
-	if c.State != "listed" || c.Path != filepath.Join(home, "alpha") || c.Parent != home || c.Folders == nil || len(*c.Folders) != 0 {
+	c = actX(t, x, "folder.list", machine, map[string]any{"path": home + "/alpha/../alpha/"})
+	if c.State != "done" || c.path() != filepath.Join(home, "alpha") || c.Result.Parent != home || c.folders() == nil || len(*c.folders()) != 0 {
 		t.Fatalf("alpha's listing: %+v", c)
 	}
 	// Up from the home: its parent lists the home by name.
-	c = browseX(t, x, "/api/v0/folder-lists", map[string]any{"path": filepath.Dir(home)})
-	if c.State != "listed" || c.Folders == nil || !slices.Contains(*c.Folders, filepath.Base(home)) {
+	c = actX(t, x, "folder.list", "", map[string]any{"path": filepath.Dir(home)})
+	if c.State != "done" || c.folders() == nil || !slices.Contains(*c.folders(), filepath.Base(home)) {
 		t.Fatalf("the home's parent's listing: %+v", c)
 	}
 	// A file is not listed.
-	if c = browseX(t, x, "/api/v0/folder-lists", map[string]any{"path": filepath.Join(home, "note.txt")}); c.State != "refused" || c.Refused == "" || c.Folders != nil {
+	if c = actX(t, x, "folder.list", "", map[string]any{"path": filepath.Join(home, "note.txt")}); c.State != "refused" || c.Refused == "" || c.Result != nil {
 		t.Fatalf("a file's listing: %+v", c)
 	}
 
 	// Make a folder in the listed home: made, and nothing more.
 	made := filepath.Join(home, "fresh")
-	c = browseX(t, x, "/api/v0/folder-makes", map[string]any{"path": home, "name": "fresh"})
-	if c.State != "made" || c.Path != made || c.FolderRef != "" || c.Workspace != "" {
+	c = actX(t, x, "folder.make", "", map[string]any{"path": home, "name": "fresh"})
+	if c.State != "done" || c.path() != made || c.Result.FolderRef != "" || c.Result.Workspace != "" {
 		t.Fatalf("the make: %+v", c)
 	}
 	if fi, err := os.Stat(made); err != nil || !fi.IsDir() {
 		t.Fatalf("the made folder: %v", err)
 	}
-	c = browseX(t, x, "/api/v0/folder-lists", map[string]any{})
-	if c.Folders == nil || !slices.Contains(*c.Folders, "fresh") {
+	c = actX(t, x, "folder.list", "", map[string]any{})
+	if c.folders() == nil || !slices.Contains(*c.folders(), "fresh") {
 		t.Fatalf("the home after the make: %+v", c)
 	}
 	// It registered nothing: no machine's report lists a folder yet.
@@ -133,7 +157,7 @@ func TestXProcFolderBrowseAndMake(t *testing.T) {
 
 	// A bad name is refused before anything is queued.
 	for _, name := range []string{"", ".", "..", "a/b"} {
-		if code, b := x.post("/api/v0/folder-makes", map[string]any{"path": home, "name": name}); code != 400 {
+		if code, b := x.post("/api/v0/machine-actions", map[string]any{"kind": "folder.make", "input": map[string]any{"path": home, "name": name}}); code != 400 {
 			t.Errorf("name %q: %d %s", name, code, b)
 		}
 	}
@@ -141,7 +165,7 @@ func TestXProcFolderBrowseAndMake(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(made, "kept.txt"), []byte("kept"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if c = browseX(t, x, "/api/v0/folder-makes", map[string]any{"path": home, "name": "fresh"}); c.State != "refused" || !strings.Contains(c.Refused, "already there") || c.Path != "" {
+	if c = actX(t, x, "folder.make", "", map[string]any{"path": home, "name": "fresh"}); c.State != "refused" || !strings.Contains(c.Refused, "already there") || c.Result != nil {
 		t.Fatalf("a make of an existing name: %+v", c)
 	}
 	if b, err := os.ReadFile(filepath.Join(made, "kept.txt")); err != nil || string(b) != "kept" {
@@ -149,7 +173,7 @@ func TestXProcFolderBrowseAndMake(t *testing.T) {
 	}
 	// A missing parent is refused, and is not made.
 	missing := filepath.Join(home, "nope")
-	if c = browseX(t, x, "/api/v0/folder-makes", map[string]any{"path": missing, "name": "x"}); c.State != "refused" || !strings.Contains(c.Refused, "does not exist") {
+	if c = actX(t, x, "folder.make", "", map[string]any{"path": missing, "name": "x"}); c.State != "refused" || !strings.Contains(c.Refused, "does not exist") {
 		t.Fatalf("a make in a missing parent: %+v", c)
 	}
 	if _, err := os.Stat(missing); !os.IsNotExist(err) {

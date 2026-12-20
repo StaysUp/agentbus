@@ -2,7 +2,7 @@ package api
 
 // A workspace that exists but is not ready. POST /api/v0/workspaces on a
 // typed folder answers 202 with the folder check and names the workspace it
-// will make (FolderCheck.Workspace); the record holds that workspace only
+// will make (FolderCheckResult.Workspace); the record holds that workspace only
 // once the folder's machine has registered the folder. A caller that opens a
 // session there at once, and starts its turn, is not told "no such
 // workspace": the session is accepted, and its turns are queued to wait for
@@ -60,7 +60,7 @@ func (a *API) pendingWorkspace(ws ids.WorkspaceID) (p store.Workspace, check, re
 		if _, ok, err := a.cfg.Store.Workspace(ws); err != nil || ok {
 			return p, check, "", ok, true, err
 		}
-		refused = checkOf(j).Refused
+		_, refused = folderCheckOutcome(j)
 		if refused == "" {
 			refused = queue.AwaitsGone
 		}

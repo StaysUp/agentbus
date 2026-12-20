@@ -34,7 +34,7 @@ func TestXProcUpSaysTheWallProblem(t *testing.T) {
 	)
 	addr := freeAddr(t)
 	up := startUp(t, bin, "up", addr, env)
-	t.Cleanup(func() { waitRunnerGone(t, home) })
+	t.Cleanup(func() { waitRunnerGone(t, home, addr) })
 	t.Cleanup(func() {
 		if t.Failed() {
 			for _, f := range []string{"service.log", "runner.out"} {

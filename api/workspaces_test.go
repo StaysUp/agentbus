@@ -28,7 +28,7 @@ func TestCreateWorkspaceAndSession(t *testing.T) {
 	}
 
 	// A direct workspace: sandbox false.
-	resp, raw = do(t, e.req(t, "POST", "/api/v0/workspaces", strings.NewReader(`{"folder_ref":"fld_1111111111111111","sandbox":false}`)))
+	resp, raw = do(t, e.req(t, "POST", "/api/v0/workspaces", strings.NewReader(`{"folder_ref":"fld_1111111111111111","mode":"direct"}`)))
 	var direct store.Workspace
 	if resp.StatusCode != http.StatusCreated || json.Unmarshal([]byte(raw), &direct) != nil || direct.Sandbox {
 		t.Fatalf("direct workspace: %d %s", resp.StatusCode, raw)
@@ -95,8 +95,8 @@ func TestWorkspaceSessionIdempotencyMismatchAndTitle(t *testing.T) {
 	if resp, raw := do(t, e.req(t, "POST", "/api/v0/workspaces", strings.NewReader(first))); resp.StatusCode != http.StatusCreated {
 		t.Fatalf("first: %d %s", resp.StatusCode, raw)
 	}
-	// Same key, different sandbox mode: refused.
-	mismatch := `{"folder_ref":"fld_0123456789abcdef","sandbox":false,"idempotency_key":"m1"}`
+	// Same key, different mode: refused.
+	mismatch := `{"folder_ref":"fld_0123456789abcdef","mode":"direct","idempotency_key":"m1"}`
 	if resp, raw := do(t, e.req(t, "POST", "/api/v0/workspaces", strings.NewReader(mismatch))); resp.StatusCode != http.StatusConflict {
 		t.Fatalf("reused key, other fields: %d %s, want 409", resp.StatusCode, raw)
 	}
