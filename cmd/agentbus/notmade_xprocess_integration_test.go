@@ -39,10 +39,10 @@ func TestXProcTerminalSessionTurnsEndFailed(t *testing.T) {
 		"ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=",
 		"ABTEST_FAKE_STDOUT=done",
 	)
-	addr := freeAddr(t)
-	up1 := startUp(t, bin, "up1", addr, env)
+	up1 := startUp(t, bin, "up1", "", env)
+	addr := up1.addr
 	x := &xproc{t: t, bin: bin, serverHome: home, base: "http://" + addr, tok: readToken(t, home)}
-	t.Cleanup(func() { waitRunnerGone(t, home) })
+	t.Cleanup(func() { waitRunnerGone(t, home, addr) })
 	t.Cleanup(func() {
 		if t.Failed() {
 			for _, f := range []string{"service.log", "runner.log", "runner.out"} {
@@ -92,7 +92,7 @@ func TestXProcTerminalSessionTurnsEndFailed(t *testing.T) {
 	// It is written to control's record and the runner's, as a real one is
 	// in both, with up and its runner stopped (each holds its record's lock).
 	up1.stop(t)
-	waitRunnerGone(t, home)
+	waitRunnerGone(t, home, addr)
 	no, exit := false, 0
 	now := time.Now().UTC()
 	for _, path := range []string{filepath.Join(home, "events.db"), filepath.Join(upRunnerState(home), "events.db")} {

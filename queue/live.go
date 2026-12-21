@@ -46,8 +46,10 @@ type rowReader interface {
 }
 
 // Live says ErrTreeRevoked when ref, a key id (key_...) or a turn id, is
-// below a revoked key, and nil when every link of its chain is live.
-func (q *Queue) Live(team, ref string) error { return live(q.db, team, []string{ref}) }
+// below a revoked key, and nil when every link of its chain is live. It
+// reads through the readers (readsOffTheWriter): a revoke is seen once it
+// commits, and the check never waits in the writer's line.
+func (q *Queue) Live(team, ref string) error { return live(q.rd, team, []string{ref}) }
 
 // WithLive runs fn while holding the queue's write transaction, only if ref
 // (a key id or a turn id; empty always passes) is live. Because the queue's

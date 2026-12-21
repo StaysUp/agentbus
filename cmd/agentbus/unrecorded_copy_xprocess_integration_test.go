@@ -13,6 +13,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -40,6 +41,7 @@ type unrecordedProcess struct {
 	cmd  *exec.Cmd
 	done chan struct{}
 	once sync.Once
+	said string // the ready line's last capture: control's address
 }
 
 func (p *unrecordedProcess) stop() {
@@ -92,7 +94,7 @@ func newUnrecordedCopy(t *testing.T, putAway bool) *unrecordedCopy {
 		fake = fakeAgentDir(t, "claude")
 	}
 	s := &unrecordedCopy{t: t, folder: t.TempDir(), runnerHome: t.TempDir(),
-		fake: fake, upstream: upstream.URL, addr: freeAddr(t), shellOut: filepath.Join(t.TempDir(), "shell"), external: external}
+		fake: fake, upstream: upstream.URL, shellOut: filepath.Join(t.TempDir(), "shell"), external: external}
 	s.folder, err = filepath.EvalSymlinks(s.folder)
 	if err != nil {
 		t.Fatal(err)
@@ -166,15 +168,15 @@ func (s *unrecordedCopy) spawn(tag string, args, env []string, ready *regexp.Reg
 		s.t.Fatal(err)
 	}
 	p := &unrecordedProcess{cmd: cmd, done: make(chan struct{})}
-	got := make(chan struct{}, 1)
+	got := make(chan string, 1)
 	go func() {
 		sc := bufio.NewScanner(stderr)
 		sc.Buffer(make([]byte, 64<<10), 1<<20)
 		for sc.Scan() {
 			s.t.Logf("[%s] %s", tag, sc.Text())
-			if ready.MatchString(sc.Text()) {
+			if m := ready.FindStringSubmatch(sc.Text()); m != nil {
 				select {
-				case got <- struct{}{}:
+				case got <- m[len(m)-1]:
 				default:
 				}
 			}
@@ -184,7 +186,7 @@ func (s *unrecordedCopy) spawn(tag string, args, env []string, ready *regexp.Reg
 	}()
 	s.t.Cleanup(p.stop)
 	select {
-	case <-got:
+	case p.said = <-got:
 	case <-p.done:
 		s.t.Fatalf("%s exited before ready", tag)
 	}
@@ -196,7 +198,14 @@ func (s *unrecordedCopy) startServer(skewMS int) {
 	if skewMS > 0 {
 		env = append(env, fmt.Sprintf("AGENTBUS_TEST_CLOCK_SKEW_MS=%d", skewMS))
 	}
-	s.server = s.spawn("unrecorded-control", []string{"server", "-listen", s.addr}, env, reListening)
+	// The first start listens on a port the kernel picks; a restart listens
+	// where the first did, where its runner looks for control.
+	s.server = s.spawn("unrecorded-control", []string{"server", "-listen", cmp.Or(s.addr, anyPort)}, env, reListening)
+	addr := s.server.said // reListening's capture: where it listens
+	if s.addr != "" && addr != s.addr {
+		s.t.Fatalf("control listens on %s after its restart, want %s", addr, s.addr)
+	}
+	s.addr = addr
 	s.x.base, s.x.tok = "http://"+s.addr, readToken(s.t, s.x.serverHome)
 }
 

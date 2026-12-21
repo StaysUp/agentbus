@@ -1,10 +1,14 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+
+	"github.com/staysup/agentbus/runner"
 )
 
 // The runner's own folder (DESIGN_packages 16.12). Everything a runner keeps
@@ -102,4 +106,112 @@ func makeWork(work string) (string, error) {
 		}
 	}
 	return sessionHomesIn(work), nil
+}
+
+// v070Left says what up does about what 0.7.0's built-in runner kept at the
+// top of up's data folder home: its machine id (folders.json) and its
+// sign-in (runner.json). Started without them, the runner would be a new
+// machine, and no turn of the old machine's sessions would be taken (found
+// 2026-12-20). AgentBus moves and removes neither set before 1.0; the
+// person does. Up itself never writes either file in home now.
+//
+// refuse, when not empty, is why up does not start, in fixed wording:
+//   - the runner's state folder under root has no machine id yet: it prints
+//     the lines that move the two files there, with mv -n, which never
+//     replaces a file;
+//   - it has one, and the two sets are not one machine and one sign-in (see
+//     note): only the person can say which to keep, so no line that moves a
+//     file is printed (review t_5eaae7eafd1cc224 P1: such lines would
+//     replace the live state of a machine already running the new layout).
+//
+// note, when not empty, says up starts and what is left behind: the state
+// folder holds the same machine id (ids are random, so the same one means
+// the files were moved or copied there), and either home holds no sign-in
+// or both runner.json files name the same sign-in, read by its runner id
+// alone (runner.SavedID), never its token. A file's date is not read: a
+// replaced sign-in copied in today looks newer than the one that works
+// (review t_d3a1b29c5ab37f18 P2).
+func v070Left(home, root string) (refuse, note string) {
+	state := stateOf(root)
+	oldIDs, newIDs := filepath.Join(home, "folders.json"), filepath.Join(state, "folders.json")
+	oldSign, newSign := filepath.Join(home, runnerState), filepath.Join(state, runnerState)
+	var left []string
+	for _, p := range []string{oldIDs, oldSign} {
+		if _, err := os.Lstat(p); err == nil {
+			left = append(left, p)
+		}
+	}
+	if len(left) == 0 {
+		return "", ""
+	}
+	if _, err := os.Lstat(newIDs); errors.Is(err, os.ErrNotExist) {
+		lines := []string{"  mkdir -p -m 700 " + shellQuote(state)}
+		for _, p := range left {
+			lines = append(lines, "  mv -n "+shellQuote(p)+" "+shellQuote(state+"/"))
+		}
+		return "agentbus up: " + home + " still holds this machine's id or sign-in from AgentBus 0.7.0. " +
+			"Started without them, the runner would be a new machine, and no turn of this machine's sessions would be taken. " +
+			"Move them into the runner's folder, then start again:\n" + strings.Join(lines, "\n") + "\n" +
+			"To start as a new machine instead, remove them; the old machine's sessions then take no turns.", ""
+	}
+	// One machine: home's id is gone, or both name the same one. One
+	// sign-in: home's is gone, or both name the same runner id.
+	newM := machineIn(newIDs)
+	_, oldIDsErr := os.Lstat(oldIDs)
+	sameMachine := newM != "" && (errors.Is(oldIDsErr, os.ErrNotExist) || machineIn(oldIDs) == newM)
+	newR := runner.SavedID(newSign)
+	_, oldSignErr := os.Lstat(oldSign)
+	sameSignIn := errors.Is(oldSignErr, os.ErrNotExist) || (newR != "" && runner.SavedID(oldSign) == newR)
+	if sameMachine && sameSignIn {
+		return "", "agentbus up: the runner's folder " + state + " holds this machine's runner files, and " + home +
+			" still holds the ones AgentBus 0.7.0 left there (" + strings.Join(names(left), ", ") +
+			"). The runner uses its own folder's; 0.7.0's are left as they are, and you may remove them by hand."
+	}
+	return "agentbus up: two sets of this machine's runner files are here, and they are not one machine and one sign-in. " +
+		home + " holds AgentBus 0.7.0's (" + describe(oldIDs, oldSign) + "), and the runner's folder " + state +
+		" holds the new layout's (" + describe(newIDs, newSign) + "). " +
+		"AgentBus moves or removes neither, and prints no line that would. " +
+		"Choose one set: to keep the runner's folder's, move 0.7.0's out of " + home +
+		"; to keep 0.7.0's, move the runner's folder's out of " + state + " first, then start again for the lines that move 0.7.0's in.", ""
+}
+
+// machineIn is the machine id in the folders.json at p, or "" when it
+// cannot be read. Only the id is read: it is no secret.
+func machineIn(p string) string {
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return ""
+	}
+	var f struct {
+		Machine string `json:"machine"`
+	}
+	if json.Unmarshal(b, &f) != nil {
+		return ""
+	}
+	return f.Machine
+}
+
+// describe names a set of runner files for v070Left's refusal: its machine
+// id and its sign-in's runner id, never the sign-in's token.
+func describe(ids, sign string) string {
+	out := "machine " + machineIn(ids)
+	if out == "machine " {
+		out = "no machine id that can be read"
+	}
+	if _, err := os.Lstat(sign); errors.Is(err, os.ErrNotExist) {
+		return out + ", no sign-in"
+	}
+	if r := runner.SavedID(sign); r != "" {
+		return out + ", sign-in " + r
+	}
+	return out + ", a sign-in that cannot be read"
+}
+
+// names is the file names of paths.
+func names(paths []string) []string {
+	out := make([]string, len(paths))
+	for i, p := range paths {
+		out[i] = filepath.Base(p)
+	}
+	return out
 }

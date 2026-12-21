@@ -209,7 +209,7 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 		if as.Harness != spec.Harness || as.Access != spec.Access {
 			spec.Model = ""
 		}
-		spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentModel, spec.AgentMode = as.Harness, as.AgentID, as.Access, as.KeyEnv, as.AgentModel, as.AgentMode
+		spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentModel, spec.AgentMode, spec.AgentHome = as.Harness, as.AgentID, as.Access, as.KeyEnv, as.AgentModel, as.AgentMode, as.AgentHome
 	}
 	// A session whose agent is shell (a command session) runs prompts as
 	// command lines: the go-on prompt is none, and a command line runs only

@@ -107,8 +107,8 @@ func (w *updateWorld) runner(t *testing.T, control http.Handler, sink blobs.Sink
 	srv := httptest.NewServer(control)
 	t.Cleanup(srv.Close)
 	return &Runner{cfg: Config{Queue: srv.URL, Finishes: w.finishes, Workdir: w.workdir, Folders: w.reg,
-		Lender: &connector.Connector{Folders: w.reg}, BlobSink: sink, Logf: t.Logf},
-		short: srv.Client(), token: "tok", heartbeat: time.Hour}
+		Lender: &connector.Connector{Folders: w.reg}, BlobSink: sink, Logf: t.Logf, HTTP: srv.Client()},
+		token: "tok", heartbeat: time.Hour}
 }
 
 // attempt is the attempt of the one turn that runs in the world's copy.

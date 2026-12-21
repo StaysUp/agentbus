@@ -17,7 +17,7 @@ import (
 // reached the record.
 //
 // The proxy holds every finish, not only the first. The runner posts finish
-// on its 10s client and retries when that call times out; a retry has to stay
+// and retries when that call runs out or its connection fails; a retry has to stay
 // held too, or the lane opens while the test is still reading ahead.
 func TestXProcAheadCountsUntilFinishAccepted(t *testing.T) {
 	t.Parallel()

@@ -25,6 +25,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/staysup/agentbus/clock"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
 
@@ -295,10 +296,12 @@ func fileURI(path string, q url.Values) string {
 }
 
 func (s *Store) init() error {
-	last := time.Now()
+	last := clock.Now()
 	step := func(name string) {
-		now := time.Now()
-		s.openSteps = append(s.openSteps, OpenStep{name, now.Sub(last)})
+		now := clock.Now()
+		// A wall clock set back during the open reads as no time, not a
+		// negative span in the log.
+		s.openSteps = append(s.openSteps, OpenStep{name, max(0, now.Sub(last))})
 		last = now
 	}
 	tx, err := s.w.Begin()
@@ -914,6 +917,10 @@ type Continuation struct {
 	// session's own home in a wall (its run.started's session_home), so the
 	// resume is there, whatever its login.
 	ResumeSessionHome bool
+	// ResumeAgentHome: the run that gave ResumeID ran in this saved agent's
+	// own home (its run.started's agent_home), so the resume is there. Empty
+	// when it ran in the person's config.
+	ResumeAgentHome ids.AgentID
 	// RanSinceResume: a turn that ran no model (continuity none) started
 	// after the run.ended that gave ResumeID. The vendor's conversation
 	// does not hold it, so a turn that would resume gets the earlier turns
@@ -935,6 +942,7 @@ const withModel = `COALESCE(json_extract(data, '$.continuity'), '') <> 'none'`
 func (s *Store) Continuation(id string) (Continuation, error) {
 	var c Continuation
 	var agent, folder, folderRef, resume, agentID, access, keyEnv, model sql.NullString
+	var resumeAgentHome string
 	err := s.r.QueryRow(`WITH latest AS (SELECT data FROM events
 				WHERE session = ?1 AND `+agentFrom+` AND `+withModel+` ORDER BY seq DESC LIMIT 1)
 		SELECT
@@ -969,13 +977,18 @@ func (s *Store) Continuation(id string) (Continuation, error) {
 			COALESCE((SELECT json_extract(r.data, '$.session_home') FROM events r WHERE r.session = ?1 AND r.kind = 'run.started'
 				AND json_extract(r.data, '$.hold') = (SELECT json_extract(data, '$.hold') FROM events WHERE session = ?1 AND kind = 'run.ended'
 					AND json_extract(data, '$.resume_id') IS NOT NULL ORDER BY seq DESC LIMIT 1)
-				ORDER BY r.seq LIMIT 1), 0)`,
-		id).Scan(&c.Known, &c.Ran, &agent, &folder, &folderRef, &agentID, &access, &keyEnv, &model, &resume, &c.ResumeStale, &c.RanSinceResume, &c.ResumeOwnLogin, &c.ResumeSessionHome)
+				ORDER BY r.seq LIMIT 1), 0),
+			COALESCE((SELECT json_extract(r.data, '$.agent_home') FROM events r WHERE r.session = ?1 AND r.kind = 'run.started'
+				AND json_extract(r.data, '$.hold') = (SELECT json_extract(data, '$.hold') FROM events WHERE session = ?1 AND kind = 'run.ended'
+					AND json_extract(data, '$.resume_id') IS NOT NULL ORDER BY seq DESC LIMIT 1)
+				ORDER BY r.seq LIMIT 1), '')`,
+		id).Scan(&c.Known, &c.Ran, &agent, &folder, &folderRef, &agentID, &access, &keyEnv, &model, &resume, &c.ResumeStale, &c.RanSinceResume, &c.ResumeOwnLogin, &c.ResumeSessionHome, &resumeAgentHome)
 	if err != nil {
 		return c, fmt.Errorf("store: read session: %w", err)
 	}
 	c.Harness, c.Folder, c.FolderRef, c.ResumeID = agent.String, folder.String, folderRef.String, resume.String
 	c.AgentID, c.Access, c.KeyEnv, c.Model = ids.AgentID(agentID.String), access.String, keyEnv.String, model.String
+	c.ResumeAgentHome = ids.AgentID(resumeAgentHome)
 	holds, err := s.OpenHolds(s.Last())
 	if err != nil {
 		return c, err

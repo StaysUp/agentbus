@@ -42,6 +42,7 @@ type RunnerInfo struct {
 	Harnesses []RunnerProbe        `json:"harnesses" doc:"Its last report of each CLI, in the order it reported them: one row per harness in the registry, and from 0.7.1 per custom agent. Empty for a connector, and before its first report."`
 	Folders   []queue.RunnerFolder `json:"folders" doc:"Its report's folders, each as GET /api/v0/folders lists it, which is a view of this section. For a turn token, only the folders its reach holds, as there. Empty before its first report, and when it holds none."`
 	Copies    *queue.CopiesReport  `json:"copies,omitempty" doc:"How it makes copies of folders, as its runner found: whether it can mount an overlay, and when not, why. Each folder's own method is in GET /api/v0/folders. Absent from a runner before 0.6.11."`
+	Storage   *queue.StorageReport `json:"storage,omitempty" doc:"What its runner's own folder holds, by kind, and the free space on that folder's disk, as its runner measured it: control only reads it, and no path is in it. low is true under 8 GB free, and nothing is removed or refused for it. unrecorded is what the runner found in its work folder that it has no record of, such as a folder made there by hand: it never uses it and never removes it. Absent from a runner before protocol 16, and until its first walk of its folder ends."`
 	Wall      *RunnerWall          `json:"wall,omitempty" doc:"Its last probe of the wall it can put around a turn's processes. Absent before its first wall probe ends, and from a runner of a build before 0.6.9: such a runner takes no turn that must run in a wall."`
 	// The report's own facts (queue/report.go).
 	ReportedAt *time.Time       `json:"reported_at,omitempty" doc:"When control last heard that its report still stands, by control's clock: a report, or a beat naming the report's generation. The runner probes its CLIs every interval (a minute by default) and beats after each probe. Once this is 3 intervals old every row's login reads unknown with reason stale, though online may still be true: online says the machine asks for work, this says its report is fresh. Absent while its runner has not reported its CLIs since it started, as for the few seconds its first probe takes: harnesses is then empty, and a client says the machine is still checking, not that a CLI is signed out. A runner.reported event says when it lands."`
@@ -276,6 +277,11 @@ func runnerInfo(rn queue.Runner, now time.Time) RunnerInfo {
 	for _, row := range c.CLIs {
 		rd, signedIn := loginReading(rn.ReadCLI(row.Name, now))
 		v.Harnesses = append(v.Harnesses, RunnerProbe{Name: row.Name, Found: row.Installed, Version: row.Version, SignedIn: signedIn, LoginReading: rd})
+	}
+	if st := c.Storage; st != nil {
+		cp := *st
+		cp.Kinds = append([]queue.StorageKind{}, st.Kinds...)
+		v.Storage = &cp
 	}
 	if w := c.Wall; w != nil {
 		v.Wall = &RunnerWall{Engine: w.Engine, Version: w.Version, Levels: append([]string{}, w.Levels...), Problem: w.Problem, NoSockets: w.NoSockets}

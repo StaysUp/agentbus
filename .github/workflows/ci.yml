@@ -2,7 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # land/*: a reviewed change is pushed here first; its run is the landing
+    # gate, and main moves to that exact commit by fast-forward once it passes.
+    branches: [main, 'land/**']
   pull_request:
     # labeled: adding ci-macos to an open pull request starts the macOS job.
     types: [opened, synchronize, reopened, labeled]

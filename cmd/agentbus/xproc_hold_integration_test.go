@@ -67,7 +67,16 @@ func bashStreamUpstream(t *testing.T, command func() string) *httptest.Server {
 // setAskRule holds "git push" for a person on control.
 func setAskRule(t *testing.T, x *xproc) {
 	t.Helper()
-	body, _ := json.Marshal(map[string]any{"ask": []string{"git push"}})
+	setAskEntries(t, x, "git push")
+}
+
+// setAskEntries makes entries control's ask list.
+func setAskEntries(t *testing.T, x *xproc, entries ...string) {
+	t.Helper()
+	if entries == nil {
+		entries = []string{}
+	}
+	body, _ := json.Marshal(map[string]any{"ask": entries})
 	req, _ := http.NewRequest("PUT", x.base+"/api/v0/settings/permissions", bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+x.tok)
 	req.Header.Set("Content-Type", "application/json")
@@ -78,7 +87,7 @@ func setAskRule(t *testing.T, x *xproc) {
 	}
 	resp.Body.Close()
 	if resp.StatusCode != 200 {
-		t.Fatalf("set the ask rule: %d", resp.StatusCode)
+		t.Fatalf("set the ask entries: %d", resp.StatusCode)
 	}
 }
 

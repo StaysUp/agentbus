@@ -26,7 +26,7 @@ import (
 // is listed here, and so does an entry no turn wrote. Each is checked
 // against every other turn's wall.
 var credentialPlaces = []struct{ where, path string }{
-	// run/run.go writeToolsFiles: agy reads its tool server, with the
+	// run/run.go newToolsFolder: agy reads its tool server, with the
 	// turn's token, from a file (harness/agy.go ToolsFiles).
 	{"a walled turn's tool server file, in its session's own temp folder",
 		`^work/copies/\.temps/ws_[0-9a-f]+/[0-9a-f]+/agentbus-tools-[0-9a-f]+/\.agents/mcp_config\.json$`},

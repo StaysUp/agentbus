@@ -36,6 +36,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
@@ -127,6 +128,9 @@ type Config struct {
 	// Settings, and the token files a Connect kept before 0.6.11, which are
 	// listed but never read or removed (subscriptions.go). Nil: none here.
 	Subscriptions *credentials.Subscriptions
+	// Secrets is control's secret store (secrets.go): set, remove, list,
+	// never read. Nil: the secrets routes answer 404.
+	Secrets credentials.Store
 	// Models are where GET /api/v0/harnesses/{id}/models reads each list.
 	// Nil: it lists none.
 	Models *ModelSources
@@ -144,6 +148,11 @@ type Config struct {
 	// in memory: the built-in tools are still served, and add and remove last
 	// only this process. New sets the built-in tools on it.
 	Tools *toolreg.Registry
+
+	// Packages are the packages control serves (/api/v0/packages), and
+	// from which POST /api/v0/agents makes an agent with from: the
+	// built-ins this binary carries (packages.Builtin). Nil serves none.
+	Packages *packages.Set
 
 	// Logf writes one line to the service log for each change the API
 	// makes to control's own state, such as a settings file written.
@@ -441,7 +450,7 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE")
 		// Named, not "*": the wildcard never covers Authorization.
-		h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, If-Match")
+		h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, If-Match, If-None-Match")
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -686,10 +695,10 @@ func (a *API) snapshot(at, before int64, limit int, showArchived bool) (Snapshot
 
 // sessionStates is the state of each of sessions' latest turn, read now
 // for the whole page: one read of the queue for every session's latest turn
-// job (queue.LatestTurns, by the jobs_session_latest index) and one of the
-// record's held calls (store.HeldTurns), never a read per row. Nothing is
-// kept: the turn owns its state, and a session shows it. Nil on a runner's
-// service, which has no queue.
+// job (queue.LatestTurns, by the jobs_session_latest index) and one of those
+// turns' held calls (store.HeldTurns), never a read per row nor of every
+// approval in the record. Nothing is kept: the turn owns its state, and a
+// session shows it. Nil on a runner's service, which has no queue.
 func (a *API) sessionStates(sessions []store.Session) (map[string]string, error) {
 	if a.cfg.Queue == nil || len(sessions) == 0 {
 		return nil, nil
@@ -702,7 +711,11 @@ func (a *API) sessionStates(sessions []store.Session) (map[string]string, error)
 	if err != nil {
 		return nil, err
 	}
-	held, err := a.cfg.Store.HeldTurns()
+	turns := make([]store.TurnRef, 0, len(latest))
+	for _, j := range latest {
+		turns = append(turns, store.TurnRef{Session: turnSession(j), Turn: j.Turn})
+	}
+	held, err := a.cfg.Store.HeldTurns(turns)
 	if err != nil {
 		return nil, err
 	}

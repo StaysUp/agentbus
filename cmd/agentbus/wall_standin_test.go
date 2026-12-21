@@ -148,7 +148,17 @@ func fakeNode() {
 	argv := a[5:]
 	wd, _ := os.Getwd()
 	if log := os.Getenv("ABTEST_FAKE_WALL_LOG"); log != "" {
-		line, _ := json.Marshal(map[string]any{"settings": json.RawMessage(raw), "argv": argv, "dir": wd, "token": os.Getenv("AGENTBUS_TOKEN")})
+		// Each argument that names a file of the turn's own (harness.ArgFiler)
+		// with its content, read now: the turn removes them when it ends.
+		files := map[string]string{}
+		for _, a := range argv {
+			if strings.Contains(a, "/agentbus-tools-") {
+				if b, err := os.ReadFile(a); err == nil {
+					files[a] = string(b)
+				}
+			}
+		}
+		line, _ := json.Marshal(map[string]any{"settings": json.RawMessage(raw), "argv": argv, "files": files, "dir": wd, "token": os.Getenv("AGENTBUS_TOKEN")})
 		if f, err := os.OpenFile(log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
 			f.Write(append(line, '\n'))
 			f.Close()

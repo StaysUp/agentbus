@@ -68,7 +68,10 @@ turn acts with its own job key.
 Any key can be revoked with `DELETE /api/v0/keys/{id}`, the first and the last too. So a leaked
 key can always be shut off. A revoke stops the key's whole tree: every key made below it, by it,
 by a Direct turn it started, or by a key such a turn made, and the cockpit sign-ins made from its
-codes; and the running turns those keys started, with every turn those turns asked. What stays:
+codes; and the running turns those keys started, with every turn those turns asked. Those turns
+lose their reach the moment the revoke is recorded, before their runner has stopped them: control
+refuses their tokens on its API and their stand-ins at its relay, so it adds no stored key to any
+call of theirs it gets after that. A call it had already passed on still gets its reply. What stays:
 the machines it approved, the triggers it registered, and what its turns already did. After a
 leak, look for what the key did: the record names it on the turns it started and the keys it
 made, and the service log names it on every call it made.
@@ -105,6 +108,34 @@ out of the `token` file:
 2. Check it works: `curl -H "Authorization: Bearer $KEY" http://127.0.0.1:8787/api/v0/sessions`.
 3. Remove the file: `rm ~/.local/share/agentbus/token`. AgentBus keeps working; it never
    writes the file again.
+
+
+## Secrets on control
+
+Control keeps secrets you set with `PUT /api/v0/secrets/{kind}/{name}`, such
+as `model/anthropic`. **They are plain text files, not encrypted.** Each is one
+file in the `secrets` folder of control's data folder. The file is readable by
+your OS user only (0600), and the folder is closed to everyone else (0700).
+Anyone who can read your files as you, or read a backup of them, can read the
+secrets. Copy and Sandbox turns cannot read the data folder. A Direct turn runs
+as you and can.
+
+A secret can be set and removed, never read back. No route, reply, event or
+log line holds its value. `GET /api/v0/secrets` lists names, versions, when
+and by whom. Each set and remove is recorded as `secret.set` or
+`secret.removed`, with the name and who, before the call answers.
+Encryption at rest may come later, as another store behind the same API.
+
+A remove that did not finish keeps the old file as
+`.removing-<kind>.<name>.<tag>` in the secrets folder. That happens when a
+remove stops before it is recorded, when it stops after its record but before
+its cleanup, or when its cleanup fails. Each start logs the secret's name,
+never its value. `GET /api/v0/secrets` shows what is set. To clear the file on
+purpose, delete it. To put the secret back, rename the file to
+`<kind>.<name>.json`.
+
+The model keys set with `PUT /api/v0/subscriptions/{name}/key` are kept the
+same way, in the `subscriptions` folder.
 
 
 ## Out of scope, and welcome as public issues and PRs
@@ -162,10 +193,10 @@ each one wherever it appears in what that process records:
 
 - **In the gateway:** the value of the `Authorization`, `X-Api-Key` and `X-Goog-Api-Key` headers,
   and of any header or query parameter whose name's last word (split at `-` and `_`) is `key`,
-  `apikey`, `token`, `secret`, `password`, `passwd`, `authorization`, `credential`, `cookie` or
-  `signature`. After `Bearer` or `Basic`, the value after it. Each value in a `Cookie`, without its
-  quotes. Both what the agent sent and the credential control puts in its place, before any of the
-  call is kept.
+  `apikey`, `token`, `secret`, `password`, `passwd`, `passphrase`, `authorization`, `credential`,
+  `cookie` or `signature`. After `Bearer` or `Basic`, the value after it. Each value in a `Cookie`,
+  without its quotes. Both what the agent sent and the credential control puts in its place, before
+  any of the call is kept.
 - **In a turn's or a command's environment:** the value of each variable whose name ends in one of
   those words, as above.
 - **Tokens AgentBus makes or accepts:** each API key it makes, and the first key when a start
@@ -197,16 +228,16 @@ There, also hidden:
   `dor_v1_`, SendGrid's `SG.<22 chars>.<43 chars>`, and a PEM private key from its `BEGIN` line
   through its `END` line. A prefix counts at the start of a word or right after an `_`
   (`invalid_auth_xoxb-...`), not inside a longer word.
-- **A value after a label** and `:` or `=`: `api_key`, `access_key`, `secret_key` and
-  `private_key` (with `_`, `-` or nothing between the words), `secret`, `password`, `cookie` and
+- **A value after a label** and `:` or `=`: `api_key`, `access_key`, `secret_key` and `private_key`
+  (with `_`, `-` or nothing between the words), `secret`, `password`, `passphrase`, `cookie` and
   `credential` (each also plural), and `token`, `passwd` and `authorization`. The label may be
   quoted, and any name of two or more words joined by `-` whose last word is `key`, `token`,
-  `secret`, `password`, `passwd`, `authorization`, `credential`, `cookie` or `signature` counts
-  too. Everything after it to the end of the text is hidden, whatever its shape.
+  `secret`, `password`, `passwd`, `passphrase`, `authorization`, `credential`, `cookie` or
+  `signature` counts too. Everything after it to the end of the text is hidden, whatever its shape.
 - **A value after a flag:** `--api-key`, `--access-key`, `--secret`, `--secret-key`,
-  `--private-key`, `--token`, `--password`, `--passwd`, `--credential`, with one dash or two
-  (and any prefix joined by `-` or `_`, such as `--github-token` or `--db-password`). As after a
-  label, the rest of the text is hidden.
+  `--private-key`, `--token`, `--password`, `--passwd`, `--passphrase`, `--credential`, with one
+  dash or two (and any prefix joined by `-` or `_`, such as `--github-token` or `--db-password`). As
+  after a label, the rest of the text is hidden.
 - **The word after `Bearer` or `Basic`**, unless it is an ordinary word under 16 letters.
 - **The password in a URL**, as in `scheme://user:password@host`: from the first `:` after the
   user to the last `@` before the host, as Go's `url.Parse` splits it.

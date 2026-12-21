@@ -45,27 +45,33 @@ func As(s Store, by json.RawMessage) Store {
 	return s
 }
 
-// addActorColumn gives a changes table made before 0.6.16 its actor column.
-func addActorColumn(db *sql.DB) error {
+// addChangesColumns gives a changes table made by an older release the
+// columns added since: actor (0.6.16) and package (0.7.0).
+func addChangesColumns(db *sql.DB) error {
 	rows, err := db.Query(`SELECT name FROM pragma_table_info('changes')`)
 	if err != nil {
 		return err
 	}
-	has := false
+	has := map[string]bool{}
 	for rows.Next() {
 		var n string
 		if err := rows.Scan(&n); err != nil {
 			rows.Close()
 			return err
 		}
-		has = has || n == "actor"
+		has[n] = true
 	}
 	rows.Close()
-	if err := rows.Err(); err != nil || has {
+	if err := rows.Err(); err != nil {
 		return err
 	}
-	if _, err := db.Exec(`ALTER TABLE changes ADD COLUMN actor TEXT NOT NULL DEFAULT ''`); err != nil {
-		return fmt.Errorf("add actor: %w", err)
+	for _, col := range []string{"actor", "package"} {
+		if has[col] {
+			continue
+		}
+		if _, err := db.Exec(`ALTER TABLE changes ADD COLUMN ` + col + ` TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("add %s: %w", col, err)
+		}
 	}
 	return nil
 }

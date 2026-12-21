@@ -65,7 +65,7 @@ brew trust --formula staysup/tap/agentbus
 brew install staysup/tap/agentbus
 ```
 
-**From source** (Go 1.27.1 or later). A source build serves the API only; `agentbus up` then prints
+**From source** (Go 1.27.5 or later). A source build serves the API only; `agentbus up` then prints
 the one command that adds the cockpit.
 
 ```sh
@@ -180,6 +180,9 @@ From before [0.6.11](https://github.com/StaysUp/agentbus/releases/tag/v0.6.11): 
   command can run what a rule names.
 - **OpenCode runs on an OpenRouter or xAI key, for now.** Its own login does not work through
   AgentBus yet.
+- **A long Claude turn on Claude's own login, in Copy or Sandbox, can stop with "OAuth access token
+  has expired".** Claude may not be able to save a renewed sign-in from inside the wall. Run
+  `claude auth login` in your own terminal, then ask again.
 - **After an upgrade, new turns wait for the running ones.** The runner on the old build finishes
   the turns it is running, takes no new ones, then hands over to the new build. Upgrade when no
   long turn is running.

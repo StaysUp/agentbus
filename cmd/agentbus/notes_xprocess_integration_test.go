@@ -15,6 +15,7 @@ package main
 // agent's environment, which carries credentials (first review, P1).
 
 import (
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -199,6 +200,45 @@ func (x *xproc) noteEvents(session string) []event.Event {
 	return out
 }
 
+// addNote attaches text to turn as control's own plumbing does: no route
+// adds a note. It writes control's queue while control is stopped
+// (whileStopped), never beside a running control: a second writer of
+// jobs.db can be refused at once (SQLITE_BUSY_SNAPSHOT, 3dd2155). A running
+// turn hears the note once control is back; until then its calls carry
+// none.
+func (x *xproc) addNote(turn, text string) queue.Note {
+	x.t.Helper()
+	var n queue.Note
+	x.whileStopped(func() {
+		q, err := queue.Open(filepath.Join(x.serverHome, "jobs.db"), nil, "own_0123456789abcdef")
+		if err != nil {
+			x.t.Fatal(err)
+		}
+		defer q.Close()
+		if n, err = q.AddNote(queue.DefaultTeam, turn, text); err != nil {
+			x.t.Fatal(err)
+		}
+	})
+	return n
+}
+
+// undeliveredNotes counts session's notes control has not marked delivered,
+// read from its queue read-only while it runs. Every note here is one
+// addNote attached (no message's), so not delivered is all a pending one is.
+func (x *xproc) undeliveredNotes(session string) int {
+	x.t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(x.serverHome, "jobs.db")+"?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	defer db.Close()
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM notes WHERE session = ? AND delivered IS NULL`, session).Scan(&n); err != nil {
+		x.t.Fatalf("read control's notes: %v", err)
+	}
+	return n
+}
+
 // callStatus is the status control's record holds for a call of turn.
 func (x *xproc) callStatus(turn, exchange string) int {
 	x.t.Helper()
@@ -297,15 +337,7 @@ func TestXProcNoteLife(t *testing.T) {
 			waitFor(t, "the turn's first call", func() bool { return len(seen()) >= 1 })
 
 			// Control attaches the note: internal plumbing, no route.
-			q, err := queue.Open(filepath.Join(x.serverHome, "jobs.db"), nil, "own_0123456789abcdef")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer q.Close()
-			n1, err := q.AddNote(queue.DefaultTeam, st.Turn, noteXFirst)
-			if err != nil {
-				t.Fatal(err)
-			}
+			n1 := x.addNote(st.Turn, noteXFirst)
 			if err := os.WriteFile(gate, []byte("go"), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -372,15 +404,11 @@ func TestXProcNoteLife(t *testing.T) {
 				t.Fatalf("GET the accepted call: %d, holds the note %v", code, strings.Contains(string(call), noteXFirst))
 			}
 			waitFor(t, "the note marked delivered", func() bool {
-				p, err := q.PendingNotes(queue.DefaultTeam, st.Session)
-				return err == nil && len(p) == 0
+				return x.undeliveredNotes(st.Session) == 0
 			})
 
 			// A note attached after the turn ended waits for the next turn.
-			n2, err := q.AddNote(queue.DefaultTeam, st.Turn, noteXSecond)
-			if err != nil {
-				t.Fatal(err)
-			}
+			n2 := x.addNote(st.Turn, noteXSecond)
 			before := len(seen())
 			code, st2 := x.startTurnX(map[string]any{"session": st.Session, "agent": agent, "prompt": "two"})
 			if code/100 != 2 || st2.Turn == "" {
@@ -411,8 +439,7 @@ func TestXProcNoteLife(t *testing.T) {
 				t.Fatalf("the second note event %+v, want one of turn 2's call", evs[1].Added)
 			}
 			waitFor(t, "the second note marked delivered", func() bool {
-				p, err := q.PendingNotes(queue.DefaultTeam, st.Session)
-				return err == nil && len(p) == 0
+				return x.undeliveredNotes(st.Session) == 0
 			})
 		})
 	}
@@ -481,22 +508,15 @@ func TestXProcNoteAfterACompaction(t *testing.T) {
 				t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
 			}
 			waitFor(t, "the turn's first call", func() bool { return len(seen()) >= 1 })
-			q, err := queue.Open(filepath.Join(x.serverHome, "jobs.db"), nil, "own_0123456789abcdef")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer q.Close()
-			if _, err := q.AddNote(queue.DefaultTeam, st.Turn, noteXFirst); err != nil {
-				t.Fatal(err)
-			}
+			x.addNote(st.Turn, noteXFirst)
 			if err := os.WriteFile(gate, []byte("go"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			testwait.Recv(t, "the agent to compact", compacted)
-			n2, err := q.AddNote(queue.DefaultTeam, st.Turn, noteXMid)
-			if err != nil {
-				t.Fatal(err)
-			}
+			// The agent repeats its compacted call until one carries this
+			// note (ABTEST_FAKE_AFTER_HOLD). Those made while control is
+			// away for it are compacted calls without it, as before.
+			n2 := x.addNote(st.Turn, noteXMid)
 			waitFor(t, "turn 1 ended", func() bool { return x.turnState(st.Turn) == "completed" })
 
 			// Every compacted call: the notes right after its summary.
@@ -562,8 +582,7 @@ func TestXProcNoteAfterACompaction(t *testing.T) {
 				t.Fatalf("turn 2's call should hold both notes once, the later one after turn 1's work:\n%s", hist)
 			}
 			waitFor(t, "both notes delivered", func() bool {
-				p, err := q.PendingNotes(queue.DefaultTeam, st.Session)
-				return err == nil && len(p) == 0
+				return x.undeliveredNotes(st.Session) == 0
 			})
 		})
 	}
@@ -637,14 +656,7 @@ func TestXProcNoteBeforeATrailingSystemMessage(t *testing.T) {
 		t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
 	}
 	waitFor(t, "the turn's first call", func() bool { return len(seen()) >= 1 })
-	q, err := queue.Open(filepath.Join(x.serverHome, "jobs.db"), nil, "own_0123456789abcdef")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer q.Close()
-	if _, err := q.AddNote(queue.DefaultTeam, st.Turn, note); err != nil {
-		t.Fatal(err)
-	}
+	x.addNote(st.Turn, note)
 	if err := os.WriteFile(gate, []byte("go"), 0o600); err != nil {
 		t.Fatal(err)
 	}

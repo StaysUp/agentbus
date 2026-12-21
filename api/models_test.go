@@ -133,7 +133,7 @@ func TestModelLists(t *testing.T) {
 	os.MkdirAll(subs.Dir, 0o700)
 	os.WriteFile(filepath.Join(subs.Dir, "agy.json"), []byte(`{"connected_at":"2026-11-20T08:00:00Z"}`), 0o600)
 	code, l, raw = listOf(t, e, "/api/v0/harnesses/agy/models?access=subscription")
-	if code != 200 || l.Source != models.FromFixed || idsOf(l) != "gemini-4-hydrogen-low,gemini-4-hydrogen-medium,gemini-4-hydrogen-high,gemini-4-hydrogen-xhigh" {
+	if code != 200 || l.Source != models.FromFixed || idsOf(l) != "gemini-helium-low,gemini-helium-medium,gemini-helium-high,gemini-helium-xhigh,gemini-4-hydrogen-low,gemini-4-hydrogen-medium,gemini-4-hydrogen-high,gemini-4-hydrogen-xhigh" {
 		t.Fatalf("agy: %d %s", code, raw)
 	}
 	// codex on its own login: what a runner found in codex's own models

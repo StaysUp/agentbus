@@ -75,7 +75,7 @@ func putAwaysDue(now time.Time) string {
 	return `FROM jobs j WHERE j.team = ? AND j.kind = 'put_away' AND j.state = 'queued'
 		AND j.not_before <= ` + strconv.FormatInt(nanos(now), 10) + `
 		AND (NOT EXISTS (SELECT 1 FROM copies s WHERE s.id = ` + jobCopyKey("j") + ` AND s.team = j.team)
-			OR EXISTS (SELECT 1 FROM copies s WHERE s.id = ` + jobCopyKey("j") + ` AND s.team = j.team AND s.runner = ?))`
+			OR EXISTS (SELECT 1 FROM copies s WHERE s.id = ` + jobCopyKey("j") + ` AND s.team = j.team AND ` + copyHeldByID("s") + `))`
 }
 
 // decidePutAways decides each put-away that is due and whose copy runner is

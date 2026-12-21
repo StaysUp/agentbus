@@ -14,7 +14,7 @@ and no screens. Cockpits and programs are clients of the API and live in their o
 
 ## Build and test
 
-You need Go 1.27.1 or later.
+You need Go 1.27.5 or later.
 
 ```sh
 go build ./cmd/agentbus && ./agentbus version
@@ -85,7 +85,8 @@ and every review checks against it. The rules below say how they apply to this c
   a plan. A new name goes on that list, never a prefix. An account the tool names leaves the
   runner only as a one-way hash (`harness.AccountKey`). The gateways' own headers from a runner
   to control's relay are no sign-in: `X-Agentbus-Exchange` is read only as an exchange id's shape,
-  and `X-Agentbus-Edited` only as words of a fixed list (`gateway.EditedOf`). A vendor gets neither.
+  `X-Agentbus-Edited` only as words of a fixed list (`gateway.EditedOf`), and `X-Agentbus-Line`
+  only as its one word (`gateway.OffLineOf`). A vendor gets none of them.
 - **Error text is fixed wording.** Never pass Go's own error message on: it can quote a header. A
   binary that embeds the gateway sends Go's global logger nowhere, since net/http writes to it.
 - **The sign-in never leaves the user's machine.** The service listens on loopback by default.

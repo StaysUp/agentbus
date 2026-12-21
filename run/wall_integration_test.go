@@ -85,7 +85,7 @@ func wallEngineEnv(t *testing.T, script string, build func(Wall, []string) ([]st
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)),
+	cfg := Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", script, "sh"}}, nil
 		},
@@ -169,7 +169,7 @@ func TestCopyTurnRunsInWall(t *testing.T) {
 			var got Wall
 			var gotArgv []string
 			calls := 0
-			e, st := wallEngine(t, `pwd > ran; printf '%s\n' "$@" > args; env > env`,
+			e, st := wallEngine(t, `pwd > ran; `+argsScript+` > args; env > env`,
 				func(w Wall, argv []string) ([]string, string, error) {
 					calls++
 					got, gotArgv = w, argv
@@ -191,7 +191,7 @@ func TestCopyTurnRunsInWall(t *testing.T) {
 			// The prompt is the last argument, or on stdin for a harness
 			// that reads it there (harness.StdinPrompter), and then nowhere
 			// in the command line.
-			wantArgv := []string{"/bin/sh", "-c", `pwd > ran; printf '%s\n' "$@" > args; env > env`, "sh"}
+			wantArgv := []string{"/bin/sh", "-c", `pwd > ran; ` + argsScript + ` > args; env > env`, "sh"}
 			if _, stdin := harness.StdinPrompt(h, harness.Turn{}); stdin {
 				if len(gotArgv) < len(wantArgv) || !slices.Equal(gotArgv[:len(wantArgv)], wantArgv) || slices.Contains(gotArgv, "hi") {
 					t.Fatalf("the wall was handed %q, want the harness's whole command line, no prompt", gotArgv)
@@ -295,7 +295,7 @@ func TestCopyTurnHasNoRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)),
+	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", `while [ ! -f go ]; do sleep 0.05; done`}}, nil
 		},
@@ -337,7 +337,7 @@ func TestCopyWallHidesTheDataFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got Wall
-	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)),
+	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", "true"}}, nil
 		},
@@ -539,7 +539,7 @@ func TestWalledTurnStartsWithTheWallsEnvironment(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)),
+		e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 			Wire: func(string, string, Access) (Launch, error) {
 				return Launch{Path: "/bin/sh", Args: []string{"-c", `echo "options=${NODE_OPTIONS-unset} held=${AGENTBUS_WALL_ENV_NODE_OPTIONS-unset}" > env.txt`, "sh"}}, nil
 			},
@@ -613,7 +613,7 @@ func TestOwnLoginWallRealSrt(t *testing.T) {
 	}
 	script := `cat "$HOME/.claude/.credentials.json" > read-login 2>/dev/null; cat "` + data + `/token" > read-data 2>/dev/null; echo done > done`
 	build, wallEnv := realSrt(t)
-	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)),
+	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", script, "sh"}}, nil
 		},

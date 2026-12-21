@@ -150,14 +150,6 @@ func wsTurn(t *testing.T, q *Queue, ws, session, root string, asker bool) Job {
 	return j
 }
 
-func idsOf(js []Job) []string {
-	out := []string{}
-	for _, j := range js {
-		out = append(out, j.ID)
-	}
-	return out
-}
-
 func endJobOf(t *testing.T, q *Queue, r Runner, a Attempt) {
 	t.Helper()
 	if _, _, err := q.Start(r.ID, a.ID, a.Number, lease); err != nil {
@@ -190,7 +182,7 @@ func TestPersonsMessageGoesAheadOfQueuedDelegatedWork(t *testing.T) {
 	endJobOf(t, q, r, fa)
 	msg := wsTurn(t, q, "ws_coord", first.Session, "", false)
 	if ahead, err := q.TurnsAhead(DefaultTeam, msg.ID); err != nil || len(ahead) != 0 {
-		t.Fatalf("ahead of the person's message: %v %v, want none", idsOf(ahead), err)
+		t.Fatalf("ahead of the person's message: %v %v, want none", ahead, err)
 	}
 	if j, ok := takeLane(t, q, r, LaneDelegated); ok {
 		t.Fatalf("the delegated lane took %s before the person's message", j.ID)
@@ -214,8 +206,8 @@ func TestPersonsMessageGoesAheadOfQueuedDelegatedWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ahead, err := q.TurnsAhead(DefaultTeam, reply.ID); err != nil || len(ahead) != 1 || ahead[0].ID != b1.ID {
-		t.Fatalf("ahead of the reply: %v %v, want only the running builder", idsOf(ahead), err)
+	if ahead, err := q.TurnsAhead(DefaultTeam, reply.ID); err != nil || len(ahead) != 1 || ahead[0] != b1.ID {
+		t.Fatalf("ahead of the reply: %v %v, want only the running builder", ahead, err)
 	}
 	endJobOf(t, q, r, ba)
 	if j, ok := takeLane(t, q, r, LaneDelegated); ok {
@@ -239,11 +231,11 @@ func TestLaneOrderKeepsSessionsAndBarriers(t *testing.T) {
 	asked := wsTurn(t, q, "ws_w", "", first.Session, true)
 	msg := wsTurn(t, q, "ws_w", asked.Session, "", false)
 	endJobOf(t, q, r, fa)
-	if ahead, _ := q.TurnsAhead(DefaultTeam, msg.ID); len(ahead) != 1 || ahead[0].ID != asked.ID {
-		t.Fatalf("ahead of a message into an asked session: %v, want its own earlier turn only", idsOf(ahead))
+	if ahead, _ := q.TurnsAhead(DefaultTeam, msg.ID); len(ahead) != 1 || ahead[0] != asked.ID {
+		t.Fatalf("ahead of a message into an asked session: %v, want its own earlier turn only", ahead)
 	}
 	if ahead, _ := q.TurnsAhead(DefaultTeam, other.ID); len(ahead) != 2 {
-		t.Fatalf("ahead of the other builder: %v, want the asked session's two turns", idsOf(ahead))
+		t.Fatalf("ahead of the other builder: %v, want the asked session's two turns", ahead)
 	}
 	if got, ok := takeLane(t, q, r, LaneDelegated); !ok || got.ID != asked.ID {
 		t.Fatalf("first taken: %v %s, want the asked session's turn", ok, got.ID)
@@ -262,8 +254,8 @@ func TestLaneOrderKeepsSessionsAndBarriers(t *testing.T) {
 	}
 	m := wsTurn(t, q2, "ws_c", p.Session, "", false)
 	endJobOf(t, q2, r2, pa)
-	if ahead, _ := q2.TurnsAhead(DefaultTeam, m.ID); len(ahead) != 2 || ahead[0].ID != b.ID || ahead[1].ID != cl.ID {
-		t.Fatalf("ahead of the turn after a close: %v, want the builder and the close", idsOf(ahead))
+	if ahead, _ := q2.TurnsAhead(DefaultTeam, m.ID); len(ahead) != 2 || ahead[0] != b.ID || ahead[1] != cl.ID {
+		t.Fatalf("ahead of the turn after a close: %v, want the builder and the close", ahead)
 	}
 	if j, ok := takeLane(t, q2, r2, LaneInteractive); ok {
 		t.Fatalf("the interactive lane passed the close: %s", j.ID)

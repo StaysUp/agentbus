@@ -13,21 +13,21 @@ import (
 	"github.com/staysup/agentbus/queue"
 )
 
-// clock is a time the test moves.
-type clock struct {
+// movedClock is a time the test moves.
+type movedClock struct {
 	mu sync.Mutex
 	t  time.Time
 }
 
-func (c *clock) now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.t }
-func (c *clock) add(d time.Duration) {
+func (c *movedClock) now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.t }
+func (c *movedClock) add(d time.Duration) {
 	c.mu.Lock()
 	c.t = c.t.Add(d)
 	c.mu.Unlock()
 }
 
 // loginEnv is a jobs server on a queue file at path, with a clock.
-func loginEnv(t *testing.T, path string, c *clock) (*httptest.Server, *Server, *queue.Queue) {
+func loginEnv(t *testing.T, path string, c *movedClock) (*httptest.Server, *Server, *queue.Queue) {
 	t.Helper()
 	q, err := queue.Open(path, c.now, "own_0123456789abcdef")
 	if err != nil {
@@ -42,7 +42,7 @@ func loginEnv(t *testing.T, path string, c *clock) (*httptest.Server, *Server, *
 	return srv, s, q
 }
 
-func newClock() *clock { return &clock{t: time.Date(2026, 11, 12, 9, 0, 0, 0, time.UTC)} }
+func newClock() *movedClock { return &movedClock{t: time.Date(2026, 11, 12, 9, 0, 0, 0, time.UTC)} }
 
 var codeShape = regexp.MustCompile(`^[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}$`)
 

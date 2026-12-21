@@ -39,6 +39,19 @@ const ExchangeHeader = "X-Agentbus-Exchange"
 // as text, and a vendor never gets it.
 const EditedHeader = "X-Agentbus-Edited"
 
+// LineHeader carries to control's relay the runner's gateway's word that a
+// call offers tools off its turn's line (offLine), so control's record marks
+// it side. The runner's gateway knows the line, since it reads the turn's
+// prompt; control's relay keeps none. Its value is read only as the one word
+// LineOff (OffLineOf), never as text, and a vendor never gets it.
+const LineHeader = "X-Agentbus-Line"
+
+// LineOff is LineHeader's one word.
+const LineOff = "off"
+
+// OffLineOf reads LineHeader's value: true only for the word LineOff.
+func OffLineOf(v string) bool { return strings.TrimSpace(v) == LineOff }
+
 // The words of Rewrite's Edited.
 const (
 	EditedNotes   = "notes"   // the turn's notes were put in
@@ -73,6 +86,9 @@ type Relayed struct {
 	// Edited is what the runner's gateway changed in the request
 	// (EditedHeader, read by EditedOf).
 	Edited []string
+	// OffLine is the runner's gateway's word that the call offers tools off
+	// its turn's line (LineHeader, read by OffLineOf): it is a side call.
+	OffLine bool
 	// Path is the vendor path, decoded, such as /v1/messages.
 	Path string
 	// Header edits the request that goes to the vendor: it adds the

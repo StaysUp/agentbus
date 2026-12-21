@@ -50,11 +50,46 @@ func TestXProcOtherProgramIsNotTheReply(t *testing.T) {
 		`{"id":"m","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
 }
 
+// A hook's call across processes: the hook runs a program that calls the
+// model through the turn's gateway before the agent's own first request. It
+// does not carry the turn's prompt, so it never becomes the turn's line: it
+// is marked side in control's record, and the agent's own calls are the
+// turn's. Issue #544, 2026-12-18: on main the hook's call became the line,
+// the agent's answer a side call, and the hook's "OK" the turn's reply.
+func TestXProcHookFirstIsNotTheLine(t *testing.T) {
+	t.Parallel()
+	xSideCallIsNotTheReplyIn(t, "list the files", xFresh(), true, xNested, "Reply with the single word OK.", "claude-haiku-5-5",
+		`{"id":"m","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+}
+
+// A prompt that runs a Claude Code command, across processes: the agent's
+// request carries the block that names the command, not the prompt, and its
+// answer is the turn's reply, whether a hook calls the model before it or
+// after it. Issue #574, 2026-12-19: the agent's calls were side calls, and
+// the turn had no reply.
+func TestXProcCommandHasItsReply(t *testing.T) {
+	t.Parallel()
+	own := strings.Replace(xFresh(), `"text":"@PROMPT@"`, `"text":"<command-message>hello</command-message>\n<command-name>/hello</command-name>\n`+
+		`<command-args>world</command-args>\n"},{"type":"text","text":"Say hello to world.\n"`, 1)
+	for name, first := range map[string]bool{"hook first": true, "hook last": false} {
+		t.Run(name, func(t *testing.T) {
+			xSideCallIsNotTheReplyIn(t, "/hello world", own, first, xNested, "Reply with the single word OK.", "claude-haiku-5-5",
+				`{"id":"m","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+		})
+	}
+}
+
 // xSideCallIsNotTheReply runs one turn whose agent sends its own request,
 // then side (which the vendor tells by marker and answers with reply), and
 // checks control's record: side's events marked, the agent's not, one
 // turn.completed, and the agent's own words as the reply.
 func xSideCallIsNotTheReply(t *testing.T, side, marker, sideModel, reply string) {
+	xSideCallIsNotTheReplyIn(t, "list the files", xFresh(), false, side, marker, sideModel, reply)
+}
+
+// xSideCallIsNotTheReplyIn is xSideCallIsNotTheReply for a turn of prompt
+// whose agent sends own, with side sent before it when first.
+func xSideCallIsNotTheReplyIn(t *testing.T, prompt, own string, first bool, side, marker, sideModel, reply string) {
 	folder := t.TempDir()
 	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
@@ -68,11 +103,15 @@ func xSideCallIsNotTheReply(t *testing.T, side, marker, sideModel, reply string)
 	}))
 	t.Cleanup(vendor.Close)
 	x := startServerUpstream(t, vendor.URL, "claude")
-	bodies, _ := json.Marshal(map[string][]string{"*": {xFresh(), side}})
+	order := []string{own, side}
+	if first {
+		order = []string{side, own}
+	}
+	bodies, _ := json.Marshal(map[string][]string{"*": order})
 	x.setAgentEnv("ABTEST_FAKE_BODIES=" + string(bodies))
 	x.addRunner("far", folder)
 	fs := x.folders()
-	session := x.runTurns(fs[0].Ref, fs[0].Machine, "list the files")
+	session := x.runTurns(fs[0].Ref, fs[0].Machine, prompt)
 
 	code, b := x.get("/api/v0/turns?session=" + session)
 	var list struct {

@@ -68,6 +68,16 @@ func TestRealSrtWalledHomeReachesTheLoginKeychain(t *testing.T) {
 		c.WallFiles = filepath.Join(data, "walls")
 		c.KeychainHas = func(home, name string) (bool, bool) {
 			asked = append(asked, home)
+			// agy 1.6.1's marker (harness.Info.KeychainNeeds) is linked
+			// from the person's home only when they have it. The test
+			// puts its own in the session's home where none was linked,
+			// so the start check passes without a personal agy sign-in.
+			marker := filepath.Join(home, ".gemini", "antigravity-unified-session")
+			if _, err := os.Lstat(marker); err != nil {
+				if os.MkdirAll(filepath.Dir(marker), 0o700) != nil || os.WriteFile(marker, nil, 0o600) != nil {
+					t.Errorf("the test's marker in %s could not be made", home)
+				}
+			}
 			return KeychainHas(home, item)
 		}
 	})

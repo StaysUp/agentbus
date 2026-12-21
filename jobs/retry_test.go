@@ -51,8 +51,10 @@ func newRetryEnv(t *testing.T) *retryEnv {
 	q.ReadCostWith(func([]string) (float64, error) { return 0, nil })
 	// Its report names its default turns at once, as every runner's does
 	// (protocol 11): control makes up none for a machine that reports none.
+	// It names its machine, as every runner does: a session's copy is its
+	// machine's (queue/machines.go).
 	r, err := q.RegisterRunner(queue.DefaultTeam, "r", nil, "hash",
-		&queue.Capabilities{Inventory: &queue.Inventory{Turns: queue.Class{Total: 2}, FolderJobs: queue.Class{Total: queue.FolderCapacity}}})
+		&queue.Capabilities{Machine: "con_aaaaaaaaaaaaaaaa", Inventory: &queue.Inventory{Turns: queue.Class{Total: 2}, FolderJobs: queue.Class{Total: queue.FolderCapacity}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +250,7 @@ func TestUnreachedTriesEndAtTheLimit(t *testing.T) {
 			if q := e.queued(t, got.Session); len(q) != 0 {
 				t.Fatalf("%d turns queued past the limit", len(q))
 			}
-			p := queue.ResultPrompt(got, nil, "", nil)
+			p := queue.ResultPrompt(got, nil, "", 0, nil)
 			if !strings.Contains(p, "could not be reached") || !strings.Contains(p, "continued this work 3 times") || !strings.Contains(p, first) {
 				t.Fatalf("the result at the limit does not say so:\n%s", p)
 			}

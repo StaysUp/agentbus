@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -52,22 +53,23 @@ func TestPackageLayers(t *testing.T) {
 		pkgs      []string // these packages, and every subpackage
 		mayNotUse []string
 	}{
-		{[]string{"harness"}, append([]string{"run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
-			"cost", "replay", "store", "body", "logfile", "settings", "cmd"}, jobSide...)},
-		{[]string{"settings"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
-			"cost", "replay", "store", "body", "logfile", "cmd"}, jobSide...)},
+		{[]string{"harness"}, anything},
+		{[]string{"settings"}, anything},
 		{[]string{"gateway", "adapter", "event", "cost", "replay", "store", "body", "logfile"},
 			append([]string{"run", "agents", "workspace", "isolation", "api"}, jobSide...)},
 		{[]string{"run"}, append([]string{"agents", "workspace", "isolation", "api"}, jobSide...)},
 		{[]string{"agents"}, append([]string{"workspace", "isolation", "api"}, jobSide...)},
+		// packages, the package record and its one check, may use agents
+		// for the agent kind's check, and nothing of the queue side, the
+		// API or a folder.
+		{[]string{"packages"}, append([]string{"workspace", "isolation", "api", "folders", "connector"}, jobSide...)},
 		{[]string{"workspace"}, append([]string{"run", "agents", "isolation", "api"}, jobSide...)},
 		{[]string{"isolation"}, append([]string{"run", "agents", "api", "gateway", "adapter", "event", "cost", "replay",
 			"store", "body", "logfile", "harness", "settings"}, jobSide...)},
 		{[]string{"queue"}, []string{"jobs", "runner", "api"}},
 		{[]string{"jobs"}, []string{"runner", "api"}},
 		{[]string{"runner"}, []string{"api"}},
-		{[]string{"folders"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
-			"cost", "replay", "store", "body", "logfile", "settings", "cmd"}, jobSide...)},
+		{[]string{"folders"}, anything},
 		{controlSide, []string{"folders", "connector", "isolation", "runner"}},
 		// The folder side uses the queue's types for its answers (and
 		// through them harness), and nothing of the runner side or of the
@@ -79,26 +81,22 @@ func TestPackageLayers(t *testing.T) {
 		// applied, a workspace's applied state and its fold, uses nothing of
 		// the module: the record folds it, the queue holds it, and the folder
 		// side, which uses the queue's types, must not reach the record.
-		{[]string{"applied"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
-			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials", "ids"}, jobSide...)},
+		{[]string{"applied"}, anything},
 		// credentials, where control's gateway gets a credential, uses
-		// nothing of the module.
+		// nothing of the module but redact: the redactor learns each secret
+		// it keeps, so the secret is hidden in any text.
 		{[]string{"credentials"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
 			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs"}, jobSide...)},
 		// models, the lists of models control reads, uses nothing of the
 		// module.
-		{[]string{"models"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
-			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials"}, jobSide...)},
+		{[]string{"models"}, anything},
 		// netjail, which closes an agent off from the network, uses
 		// nothing of the module.
-		{[]string{"netjail"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
-			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials"}, jobSide...)},
+		{[]string{"netjail"}, anything},
 		// homefiles, which copies the policy's home_files into a session's
 		// home, uses nothing of the module.
-		{[]string{"homefiles"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
-			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials", "netjail"}, jobSide...)},
-		{[]string{"blobs"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
-			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector"}, jobSide...)},
+		{[]string{"homefiles"}, anything},
+		{[]string{"blobs"}, anything},
 		// wall, the wall around a turn's processes, uses nothing of the
 		// module but proctag (a turn's tag passes the wall), and only the
 		// runner side uses it: control knows a wall by its level and the
@@ -111,24 +109,19 @@ func TestPackageLayers(t *testing.T) {
 		// process's state, racetest, the race setting of a test's
 		// children, and testchild, the stacks of a test's children, use
 		// nothing of the module, so every package's tests may use them.
-		{[]string{"testwait", "proctest", "racetest", "testchild"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
-			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials", "netjail",
-			"homefiles", "applied", "models", "ids", "wall", "machine", "toolreg", "tools", "redact"}, jobSide...)},
+		{[]string{"testwait", "proctest", "racetest", "testchild"}, anything},
 		// proctag, a turn's tag on its processes, uses nothing of the
 		// module, so every package may use it.
-		{[]string{"proctag"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
-			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials", "netjail",
-			"homefiles", "applied", "models", "ids", "wall", "machine", "toolreg", "tools", "redact", "testwait", "proctest", "racetest", "testchild"}, jobSide...)},
+		{[]string{"proctag"}, anything},
 		// brand, the brand kit's icons, uses nothing of the module, so
 		// every package may use it.
-		{[]string{"brand"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
-			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials", "netjail",
-			"homefiles", "applied", "models", "ids", "wall", "machine", "toolreg", "tools", "redact", "cockpit"}, jobSide...)},
+		{[]string{"brand"}, anything},
 		// redact, the one redactor of secrets in text, uses nothing of the
 		// module, so every package may use it.
-		{[]string{"redact"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
-			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials", "netjail",
-			"homefiles", "applied", "models", "ids", "wall", "machine", "toolreg", "tools"}, jobSide...)},
+		{[]string{"redact"}, anything},
+		// clock, the one way product code reads the time, uses nothing of
+		// the module, so every package may use it.
+		{[]string{"clock"}, anything},
 	} {
 		for _, top := range c.pkgs {
 			pkgs := packagesUnder(t, top)
@@ -138,6 +131,12 @@ func TestPackageLayers(t *testing.T) {
 			for _, pkg := range pkgs {
 				for _, dep := range deps(t, pkg) {
 					for _, bad := range c.mayNotUse {
+						if bad == anything[0] {
+							if dep != module+"/"+top && !strings.HasPrefix(dep, module+"/"+top+"/") {
+								t.Errorf("%s uses %s", strings.TrimPrefix(pkg, module+"/"), strings.TrimPrefix(dep, module+"/"))
+							}
+							continue
+						}
 						if dep == module+"/"+bad || strings.HasPrefix(dep, module+"/"+bad+"/") {
 							t.Errorf("%s uses %s", strings.TrimPrefix(pkg, module+"/"), strings.TrimPrefix(dep, module+"/"))
 						}
@@ -148,8 +147,13 @@ func TestPackageLayers(t *testing.T) {
 	}
 }
 
+// anything, as a row's mayNotUse, is every package of the module outside
+// the package's own tree: a package that uses nothing of the module says so
+// with it, so a package added later is never missing from its list.
+var anything = []string{"*"}
+
 // controlPackages are the control side: they never touch a person's folder.
-var controlPackages = []string{"api", "jobs", "queue", "agents", "store", "gateway", "replay", "settings", "credentials", "models"}
+var controlPackages = []string{"api", "jobs", "queue", "agents", "packages", "store", "gateway", "replay", "settings", "credentials", "models"}
 
 // The calls that touch files or start programs. A control package makes
 // none of them, but where an entry of controlAllowed names it: its own data
@@ -180,6 +184,25 @@ var controlAllowed = []string{
 	"credentials/subscriptions.go Subscriptions.writeFile os.Rename",
 	"credentials/keys.go Subscriptions.RemoveKey os.Remove",
 	"credentials/keys.go Subscriptions.readKey os.ReadFile",
+	// Control's secret store: one file per secret in the secrets folder of
+	// its data folder (credentials.Files).
+	"credentials/secrets.go Files.read os.Lstat",
+	"credentials/secrets.go Files.read os.ReadFile",
+	"credentials/secrets.go Files.List os.ReadDir",
+	"credentials/secrets.go Files.Set os.Remove",
+	"credentials/secrets.go Files.Set os.Rename",
+	"credentials/secrets.go Files.linkAside os.Link",
+	"credentials/secrets.go Files.moveAside os.Rename",
+	"credentials/secrets.go Files.undo os.Rename",
+	"credentials/secrets.go Files.undo os.Remove",
+	"credentials/secrets.go Files.drop os.Remove",
+	"credentials/secrets.go Files.Remove os.Rename",
+	"credentials/secrets.go Files.tidy os.ReadDir",
+	"credentials/secrets.go Files.tidy os.Remove",
+	"credentials/secrets.go Files.temp os.MkdirAll",
+	"credentials/secrets.go Files.temp os.Chmod",
+	"credentials/secrets.go Files.temp os.CreateTemp",
+	"credentials/secrets.go Files.temp os.Remove",
 	"settings/files.go Files.write filepath.EvalSymlinks",
 	"settings/files.go Files.write os.CreateTemp",
 	"settings/files.go Files.write os.Remove",
@@ -450,5 +473,232 @@ func TestSubscriptionsProtectedHoldsTheKey(t *testing.T) {
 		if k := h.Info().APIKey; k != nil && !slices.Contains(credentials.KeyNames, k.Name) {
 			t.Errorf("%s names key %s, which cannot be set", h.Info().Name, k.Name)
 		}
+	}
+}
+
+// dbOpens are the calls that open a service's database, by package: queue
+// (jobs.db), store (the record, events.db) and settings (settings.db). Each
+// one writes as it opens (its schema, its owner, its default rows), so an
+// open is a write, whatever the test then does with it. database/sql's Open
+// is one too, unless its address asks for a read-only connection.
+var dbOpens = map[string][]string{
+	"queue":    {"Open"},
+	"store":    {"Open"},
+	"settings": {"Open", "OpenDB"},
+	"sql":      {"Open"},
+}
+
+// serviceStarts are the test helpers that start a service, in this process
+// or another: from one of them on, a database of the test's may be a
+// running service's.
+var serviceStarts = []string{"startProc", "startUp", "spawn", "spawnCmd", "startServer", "startServerEnv",
+	"startServerUpstream", "runService", "runServiceWith", "startT", "startService", "addRunner",
+	"startNoSecrets", "newUnrecordedCopy", "restart", "startersService"}
+
+// serviceEnds are the method names after which a test's service has
+// ended: a service's or a test process's stop, a runner's kill. A receive
+// from a .done channel ends one too.
+var serviceEnds = []string{"stop", "kill"}
+
+// TestNoTestWritesARunningServicesDatabase holds every test file of this
+// package to one rule: a test never writes the database of a service that
+// is running. A second writer of jobs.db can be refused at once by SQLite
+// (SQLITE_BUSY_SNAPSHOT, past busy_timeout: 3dd2155), and its write lands
+// between two of the service's own, which the service never planned for
+// (TestXProcNoteLife's notes, flaky through 12-08). A test goes through the
+// API, opens the database while its service is stopped (in a whileStopped
+// callback, or after the service's stop), opens it before any service
+// starts, or reads it read-only.
+func TestNoTestWritesARunningServicesDatabase(t *testing.T) {
+	t.Parallel()
+	files, err := filepath.Glob("*_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found []string
+	for _, name := range files {
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, name, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found = append(found, runningDBWrites(fset, f)...)
+	}
+	sort.Strings(found)
+	for _, w := range found {
+		t.Errorf("%s: opens a database while a service the test started may run: go through the API, open it in whileStopped or after the service's stop, or read it read-only (mode=ro)", w)
+	}
+}
+
+// runningDBWrites lists, as "file:line: pkg.Call", each dbOpens call in f
+// that is not read-only, not inside a whileStopped callback, and comes
+// after a serviceStarts call with no service end since, in the functions
+// that hold it (the innermost and those around it, in source order).
+func runningDBWrites(fset *token.FileSet, f *ast.File) []string {
+	names := map[string]string{} // the name each package is imported under
+	for _, im := range f.Imports {
+		p := strings.Trim(im.Path.Value, `"`)
+		base := path.Base(p)
+		if p == "database/sql" {
+			base = "sql"
+		} else if !strings.HasPrefix(p, module+"/") {
+			continue
+		}
+		if _, ok := dbOpens[base]; !ok {
+			continue
+		}
+		name := base
+		if im.Name != nil {
+			name = im.Name.Name
+		}
+		names[name] = base
+	}
+	var out []string
+	// marks are the starts (true) and ends (false) of services seen so far
+	// in the functions that hold the node being read, in source order. A
+	// function's own marks go when it is left.
+	type mark struct {
+		pos   token.Pos
+		start bool
+	}
+	var marks []mark
+	var walk func(n ast.Node, safe bool)
+	walk = func(n ast.Node, safe bool) {
+		ast.Inspect(n, func(m ast.Node) bool {
+			switch m := m.(type) {
+			case *ast.FuncDecl:
+				if m.Body != nil {
+					keep := len(marks)
+					walk(m.Body, false)
+					marks = marks[:keep]
+				}
+				return false
+			case *ast.FuncLit:
+				keep := len(marks)
+				walk(m.Body, safe)
+				marks = marks[:keep]
+				return false
+			case *ast.DeferStmt:
+				// A deferred stop runs only when the function returns, so
+				// it ends nothing at the line it is written on. Its
+				// arguments and receiver are evaluated there, so they are
+				// read; a deferred func literal's marks go when it is left.
+				for _, a := range m.Call.Args {
+					walk(a, safe)
+				}
+				walk(m.Call.Fun, safe)
+				return false
+			case *ast.UnaryExpr:
+				if sel, ok := m.X.(*ast.SelectorExpr); ok && m.Op == token.ARROW && sel.Sel.Name == "done" {
+					marks = append(marks, mark{m.Pos(), false})
+				}
+			case *ast.CallExpr:
+				fun := ""
+				switch f := m.Fun.(type) {
+				case *ast.Ident:
+					fun = f.Name
+				case *ast.SelectorExpr:
+					fun = f.Sel.Name
+				}
+				if fun == "whileStopped" {
+					for _, a := range m.Args {
+						if lit, ok := a.(*ast.FuncLit); ok {
+							keep := len(marks)
+							walk(lit.Body, true)
+							marks = marks[:keep]
+						} else {
+							walk(a, safe)
+						}
+					}
+					return false
+				}
+				// The arguments first: a start's own arguments run before it.
+				for _, a := range m.Args {
+					walk(a, safe)
+				}
+				switch {
+				case slices.Contains(serviceStarts, fun):
+					marks = append(marks, mark{m.Pos(), true})
+				case slices.Contains(serviceEnds, fun):
+					marks = append(marks, mark{m.Pos(), false})
+				case isDBOpen(m, names) && !safe && !readOnly(m) && len(marks) > 0 && marks[len(marks)-1].start:
+					sel := m.Fun.(*ast.SelectorExpr)
+					p := fset.Position(m.Pos())
+					out = append(out, p.Filename+":"+strconv.Itoa(p.Line)+": "+sel.X.(*ast.Ident).Name+"."+sel.Sel.Name)
+				}
+				walk(m.Fun, safe)
+				return false
+			}
+			return true
+		})
+	}
+	walk(f, false)
+	return out
+}
+
+func isDBOpen(call *ast.CallExpr, names map[string]string) bool {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	id, ok := sel.X.(*ast.Ident)
+	if !ok {
+		return false
+	}
+	pkg, ok := names[id.Name]
+	return ok && slices.Contains(dbOpens[pkg], sel.Sel.Name)
+}
+
+// readOnly says whether call opens its database read-only: an address that
+// asks for mode=ro or query_only.
+func readOnly(call *ast.CallExpr) bool {
+	ro := false
+	for _, a := range call.Args {
+		ast.Inspect(a, func(n ast.Node) bool {
+			if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING &&
+				(strings.Contains(lit.Value, "mode=ro") || strings.Contains(lit.Value, "query_only(1)")) {
+				ro = true
+			}
+			return true
+		})
+	}
+	return ro
+}
+
+// The check itself must see a write: an open after a start, and not one
+// before any start, after a stop, in whileStopped, or read-only. A
+// deferred stop or kill ends nothing before the function returns.
+func TestNoTestWritesARunningServicesDatabaseSeesAWrite(t *testing.T) {
+	t.Parallel()
+	src := `package main
+import (
+	"database/sql"
+	"github.com/staysup/agentbus/queue"
+)
+func TestA(t *testing.T) {
+	queue.Open("before", nil, "")
+	x := startServer(t)
+	queue.Open("running", nil, "")
+	sql.Open("sqlite", "file:x?mode=ro")
+	x.whileStopped(func() { queue.Open("stopped", nil, "") })
+	t.Run("in", func(t *testing.T) { queue.Open("running too", nil, "") })
+	x.stop()
+	queue.Open("after", nil, "")
+}
+func TestB(t *testing.T) {
+	x := startServer(t)
+	defer x.stop()
+	defer func() { x.kill() }()
+	queue.Open("running, its stop deferred", nil, "")
+}
+`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "a_test.go", src, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(runningDBWrites(fset, f), "; ")
+	if want := "a_test.go:9: queue.Open; a_test.go:12: queue.Open; a_test.go:20: queue.Open"; got != want {
+		t.Fatalf("found %q, want %q", got, want)
 	}
 }

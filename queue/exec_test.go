@@ -50,7 +50,7 @@ func TestCommandLane(t *testing.T) {
 	if !strings.HasPrefix(c.Turn, "c_") || c.Session != "" || c.Kind != KindExec {
 		t.Fatalf("the command's job: kind %s turn %s session %q", c.Kind, c.Turn, c.Session)
 	}
-	if ahead, err := q.TurnsAhead(DefaultTeam, c.ID); err != nil || len(ahead) != 1 || ahead[0].ID != asking.ID {
+	if ahead, err := q.TurnsAhead(DefaultTeam, c.ID); err != nil || len(ahead) != 1 || ahead[0] != asking.ID {
 		t.Fatalf("the command waits for %+v (%v), want the asking turn", ahead, err)
 	}
 	if got := takes(t, q, rn); got != "" {
@@ -93,8 +93,8 @@ func TestCommandLane(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitsFor := map[string]bool{}
-	for _, j := range ahead {
-		waitsFor[j.ID] = true
+	for _, id := range ahead {
+		waitsFor[id] = true
 	}
 	if !waitsFor[c.ID] || !waitsFor[c2.ID] {
 		t.Fatalf("the close waits for %+v, want both commands among them", ahead)
@@ -218,7 +218,7 @@ func TestCommandIsDelegatedInTheLane(t *testing.T) {
 	if _, err := q.End(rn.ID, aa.ID, aa.Number, Finish{Status: Finished, Result: mustResult(Result{Changeset: hexOf('2'), Checkpoint: "cp2"})}); err != nil {
 		t.Fatal(err)
 	}
-	if ahead, err := q.TurnsAhead(DefaultTeam, c.ID); err != nil || len(ahead) != 1 || ahead[0].ID != person.ID {
+	if ahead, err := q.TurnsAhead(DefaultTeam, c.ID); err != nil || len(ahead) != 1 || ahead[0] != person.ID {
 		t.Fatalf("the queued command waits for %+v (%v), want the person's later turn", ahead, err)
 	}
 	pj, pa := startTaken(t, q, rn)

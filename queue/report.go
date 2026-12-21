@@ -302,9 +302,10 @@ type Beat struct {
 	// control holds; nil for the cheap beat, which only says Generation
 	// still stands.
 	Report *Capabilities
-	// Probed: the beat follows a CLI probe that just ended. Only such a
-	// beat stamps the report reported: the CLI rows' age is when they were
-	// last probed, never when a wall or folder change was last sent.
+	// Probed: the beat is the first to carry a CLI probe since it ended
+	// (jobs.RunnerBeat.Probed). Only such a beat stamps the report
+	// reported: the CLI rows' age is when they were last probed, never when
+	// a wall or folder change was last sent.
 	Probed bool
 	// ProbeEvery is the probe interval control gives the runner in its
 	// answer, kept on the runner so its report's age is read in it.

@@ -60,10 +60,10 @@
 // that names a machine (spec.machine) goes to that machine's runner and no
 // other, so a session runs on the machine that holds its folder for its
 // whole life: its copy is made there, its turns run there, its changes are
-// applied there, and a next job of a session goes to the session's runner.
-// The one exception keeps a session made before 0.5 going: a session whose
-// first turn another machine's runner built from a snapshot stays with that
-// runner, and its applies still go to the folder's machine. Each harness of
+// applied there, and a next job of a session goes to a runner of the
+// machine that holds its copy, whichever sign-in it runs under. The one
+// exception keeps a session made before 0.5 going: a session whose first turn
+// another machine's runner built from a snapshot stays with that machine, and its applies still go to the folder's machine. Each harness of
 // capabilities.harnesses may carry models and models_at: the model names the
 // harness's own cache held after the runner's latest turn of it. The built-in
 // runner of agentbus up is agentbus runner started by up as a process of its
@@ -113,6 +113,7 @@ import (
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/redact"
 	"github.com/staysup/agentbus/settings"
+	"github.com/staysup/agentbus/store"
 	"github.com/staysup/agentbus/workspace"
 )
 
@@ -216,8 +217,13 @@ const (
 // Control's register and heartbeat answers name its protocol, and a runner
 // removes nothing, and reads its own store as before, under a control that
 // names none or one below 15. Control still takes runners of 13 and 14: they
-// never call the two routes and keep their own stores.
-const ProtocolVersion = 15
+// never call the two routes and keep their own stores. 16: a report may carry
+// storage (queue.StorageReport), what the runner's own folder holds by kind
+// and the free space on its disk. A runner sends it only to a control whose
+// answers name 16 or more, so a runner of 16 under a control of 15 is not
+// refused for the key; control still takes runners of 13 to 15, which send
+// none.
+const ProtocolVersion = 16
 
 // MinProtocol is the oldest runner protocol control takes. A runner of
 // MinProtocol to ProtocolVersion speaks the same routes and fields; only
@@ -333,6 +339,17 @@ func New(cfg Config) (*Server, error) {
 		cfg.Queue.ReadReplyWith(func(session, turn string) (string, error) {
 			_, reply, _, err := rec.TurnText(session, turn)
 			return reply, err
+		})
+		// How long a turn ran is the record's, from its start to its end, as
+		// GET /api/v0/turns/{id} shows them: the queue reads it there for a
+		// command line's delivered result.
+		cfg.Queue.ReadSpanWith(func(session, turn string) (time.Time, time.Time, bool, error) {
+			list, err := rec.Turns(store.TurnQuery{Session: session, Turn: turn, Limit: 1})
+			if err != nil || len(list.Turns) == 0 || list.Turns[0].Ended == nil {
+				return time.Time{}, time.Time{}, false, err
+			}
+			t := list.Turns[0]
+			return t.Started, *t.Ended, true, nil
 		})
 		// What is applied and what is appliable is the record's: the queue
 		// reads it there, never from its own job rows.
@@ -682,9 +699,10 @@ type RunnerBeat struct {
 	// capabilities, and 0 for none (a restarted runner checking the
 	// identity it saved, before its first probe).
 	Generation int64 `json:"generation"`
-	// Probed says the beat follows a probe of the runner's CLIs that just
-	// ended. Only such a beat makes the report fresh (reported_at): a report
-	// the wall loop or a folder job sends replaces the report but leaves its
+	// Probed says the beat is the first to carry a probe of the runner's
+	// CLIs since it ended, whichever of the runner's loops sends it; each
+	// probe is carried probed once. Only such a beat makes the report fresh
+	// (reported_at): any other report replaces the report but leaves its
 	// age, so a stuck CLI probe goes stale whatever else is sent.
 	Probed       bool                `json:"probed,omitempty"`
 	Capabilities *queue.Capabilities `json:"capabilities,omitempty"`
@@ -1063,6 +1081,15 @@ func newRunnerToken() string {
 func (s *Server) enrolled(rn queue.Runner) {
 	if s.Logf != nil {
 		s.Logf("runner.enrolled id=%s machine=%s name=%q", rn.ID, rn.MachineID(), rn.Name)
+		// Open copies of the machine's sessions that are on no machine a
+		// sign-in holds (queue's strandedTx), such as a copy made under a
+		// 0.7.0 sign-in that named its machine under a key nothing reads:
+		// Take gives a session's turns only to a runner of its copy's
+		// machine, so no runner takes them. Said at once, never left to be
+		// found.
+		if rn.Stranded > 0 {
+			s.Logf("runner.copies_held_elsewhere machine=%s copies=%d: these sessions' copies are on no machine a sign-in holds, such as one made by a sign-in that named no machine, so no runner takes their next turns; go on in a new session", rn.MachineID(), rn.Stranded)
+		}
 	}
 	if s.cfg.Record != nil && rn.MachineID() != "" {
 		if _, err := s.cfg.Record.AppendOnce(event.Event{ID: queue.NewID("evt_"), Kind: event.RunnerEnrolled, Time: rn.Created, Runner: rn.MachineID()}); err != nil && s.Logf != nil {
@@ -1511,12 +1538,13 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 		writeJSON(w, http.StatusOK, cur)
 		return
 	}
-	j, err := s.fin.await(r.Context(), cur.Team, cur.ID, r.PathValue("id"), FinishWait)
+	j, err := s.fin.await(r.Context(), cur.Team, cur.ID, r.PathValue("id"))
 	switch {
 	case errors.Is(err, errOutcome):
 		s.internal(w) // saved: the finisher tries again; so may the runner
 		return
 	case errors.Is(err, errFinishing):
+		// The caller left: nobody reads this answer.
 		fail(w, http.StatusServiceUnavailable, "the finish is saved and is being ended; send it again")
 		return
 	case err != nil:

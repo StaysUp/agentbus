@@ -17,11 +17,18 @@ import (
 	"github.com/staysup/agentbus/store"
 )
 
-// toolsScript is a fake agent that writes its arguments to $D/args and its
-// environment to $D/env, and copies the tool server config of a folder it
-// was given with --add-dir (agy's, harness.ToolsFiler) to $D/tools.
-const toolsScript = `printf '%s\n' "$@" > "$D/args"; env > "$D/env"; ` +
+// toolsScript is a fake agent that writes its arguments to $D/args, each
+// argument file of the turn's own (harness.ArgFiler) followed by its content
+// (argsScript), its environment to $D/env, and copies the tool server config
+// of a folder it was given with --add-dir (agy's, harness.ToolsFiler) to
+// $D/tools.
+const toolsScript = argsScript + ` > "$D/args"; env > "$D/env"; ` +
 	`q_=; for a_ do [ "$q_" = --add-dir ] && cp "$a_/.agents/mcp_config.json" "$D/tools"; q_=$a_; done`
+
+// argsScript prints a fake agent's arguments a line each, and after each
+// that names a file in the turn's own folder (harness.ArgFiler) that file's
+// content, which the turn removes when it ends.
+const argsScript = `for a_ do printf '%s\n' "$a_"; case $a_ in */agentbus-tools-*) [ -f "$a_" ] && cat "$a_" && echo;; esac; done`
 
 // toolsEngine is an engine whose turns run toolsScript with D set, in the
 // runner's environment, which holds the variables a turn once got and a main

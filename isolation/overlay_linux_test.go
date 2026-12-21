@@ -290,7 +290,7 @@ func TestUnescapeMount(t *testing.T) {
 func TestScanFailsOnAStop(t *testing.T) {
 	dir := t.TempDir()
 	fixture(t, dir, map[string]string{"a.txt": "a"})
-	stopped := func(string, string, fs.FileInfo) (string, error) { return "", context.Canceled }
+	stopped := func(*os.Root, string, fs.FileInfo) (string, error) { return "", context.Canceled }
 	if _, err := scan(dir, stopped); !errors.Is(err, context.Canceled) {
 		t.Fatalf("scan under a stop: %v", err)
 	}

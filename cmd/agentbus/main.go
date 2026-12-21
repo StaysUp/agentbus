@@ -45,6 +45,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/agents"
+	"github.com/staysup/agentbus/clock"
 	"github.com/staysup/agentbus/cockpit"
 
 	"github.com/staysup/agentbus/adapter"
@@ -68,6 +69,7 @@ import (
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/logfile"
 	"github.com/staysup/agentbus/models"
+	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/redact"
 	"github.com/staysup/agentbus/replay"
@@ -124,6 +126,9 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		fmt.Fprintln(stderr, apiRetired)
 		return 2
 	}
+	if args[0] == "packages" {
+		return runPackages(args[1:], stdout, stderr)
+	}
 	if args[0] == "connect" {
 		fmt.Fprintln(stderr, connectRemoved)
 		return 2
@@ -155,6 +160,16 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 			return 1
 		}
 		runnerRoot = r
+	}
+	if args[0] == "up" {
+		refuse, note := v070Left(home, runnerRoot)
+		if refuse != "" {
+			fmt.Fprintln(stderr, refuse)
+			return 1
+		}
+		if note != "" {
+			fmt.Fprintln(stderr, note)
+		}
 	}
 	// join is the documented name (0.6.11); login, its name before, does
 	// the same.
@@ -233,6 +248,12 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	// before its start until a file of its own is there, so it can stop
 	// control in between.
 	c.startHold = getenv("AGENTBUS_TEST_START_HOLD")
+	// Env only, like the start hold: a cross-process test holds a runner's
+	// beat after each CLI probe, so another beat comes in between.
+	c.probeHold = getenv("AGENTBUS_TEST_PROBE_HOLD")
+	// Env only, like the start hold: a cross-process test serves its own
+	// fixture packages, as a source build carries no built-ins.
+	c.testPackages = getenv("AGENTBUS_TEST_PACKAGES")
 	// Env only, like the start hold: a cross-process test shortens the probe
 	// interval control gives its runners, so a report goes stale in seconds,
 	// not 3 minutes.
@@ -291,6 +312,17 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	// while control runs, by the milliseconds the file holds, as a machine that
 	// sleeps or a control that stalls does.
 	c.clockSkewFile = getenv("AGENTBUS_TEST_CLOCK_SKEW_FILE")
+	// Env only, like the skew: a cross-process test sets the free space its
+	// runner reports for its folder's disk, in bytes, so the low mark can be
+	// tested without filling a disk. The total stays the disk's own.
+	if b := getenv("AGENTBUS_TEST_DISK_FREE"); b != "" {
+		n, err := strconv.ParseInt(b, 10, 64)
+		if err != nil || n < 0 {
+			own.Printf("AGENTBUS_TEST_DISK_FREE must be a number of bytes, 0 or more")
+			return 1
+		}
+		c.diskFree = &n
+	}
 	// Env only, like the start delay: a cross-process test holds a copy part
 	// made until the runner hears the stop, so it always stops a copy that is
 	// not whole.
@@ -418,9 +450,16 @@ type config struct {
 	// hold's timeout without a real minute. Env only (AGENTBUS_TEST_HOLD_MS),
 	// never a flag or in any help or doc, like the test upstreams above.
 	holdMS int
+	// testPackages, test only (AGENTBUS_TEST_PACKAGES): a folder laid out
+	// as the registry repository, whose packages control serves in place of
+	// the built-ins this binary carries.
+	testPackages string
 	// startHold, test only (AGENTBUS_TEST_START_HOLD): a runner holds each
 	// taken turn before its start until something is at this path.
 	startHold string
+	// probeHold, test only (AGENTBUS_TEST_PROBE_HOLD): a runner holds the
+	// beat after each CLI probe until something is at this path.
+	probeHold string
 	// holdCopy, test only (AGENTBUS_TEST_HOLD_COPY=1): a runner's copy made
 	// file by file waits after its first file until it is stopped.
 	holdCopy bool
@@ -484,6 +523,9 @@ type config struct {
 	// clock is moved on by the milliseconds this file holds as well, read at
 	// every reading, so a test moves it while control runs.
 	clockSkewFile string
+	// diskFree, when set, is the free space the runner reports for its
+	// folder's disk (AGENTBUS_TEST_DISK_FREE): tests only.
+	diskFree *int64
 
 	// mode is up (the zero value), server or runner (modes.go).
 	mode string
@@ -674,7 +716,7 @@ type service struct {
 func start(c config) (*service, error) {
 	// Each step of the start is timed, and logged once the log opens
 	// (startClock): fixed names, milliseconds only.
-	clk := newStartClock(time.Now)
+	clk := newStartClock(clock.Now)
 	c.listen = withPort(c.listen)
 	loopback, err := checkListen(c.listen)
 	if err != nil {
@@ -744,12 +786,15 @@ func start(c config) (*service, error) {
 	subs := subscriptionStore(c.home)
 	if c.hasQueue() {
 		protect = append(protect, subscriptionsProtected(subs)...)
+		// The secret store's folder, whole: its names are an open set.
+		protect = append(protect, filepath.Join(c.home, secretsDir))
 	}
 	// A runner protects its own files in state/ (settings.Remote), and a
 	// folder it hides is a control's data folder beside it (up's built-in
 	// runner): its files and keys are protected too, for a turn with no wall.
 	for _, h := range c.hide {
 		protect = append(append(protect, settings.DataFiles(h)...), subscriptionsProtected(subscriptionStore(h))...)
+		protect = append(protect, filepath.Join(h, secretsDir))
 	}
 	// The enrollment token adds the built-in runner of agentbus up, and no
 	// other: it is made new at each start, kept in memory and never written,
@@ -1123,8 +1168,8 @@ func start(c config) (*service, error) {
 		wallFolders := func() (own, data []string) {
 			return []string{c.work}, append([]string{c.home}, c.hide...)
 		}
-		eng, err = engine.New(engine.Config{Store: st, History: engineHistory, BaseURL: baseURL, UserHome: c.userHome, ReplayBase: replayBase, AgentName: agentName, Homes: homes, HomesMade: filepath.Join(c.home, homesMadeDir), Personal: c.builtin != nil,
-			Wall: copyWall(c.lookPath), WallEnv: wall.Environ, WallPath: wall.MachinePath(), WallFolders: wallFolders, WallWritable: wallWritable, WallRefused: wallRefused, WallFiles: filepath.Join(c.home, wallFilesDir), ToolsFiles: filepath.Join(c.home, toolsFilesDir),
+		eng, err = engine.New(engine.Config{Store: st, History: engineHistory, BaseURL: baseURL, UserHome: c.userHome, ReplayBase: replayBase, AgentName: agentName, Homes: homes, HomesMade: filepath.Join(c.home, homesMadeDir), AgentHomes: agentHomesIn(c.work), Personal: c.builtin != nil,
+			Wall: copyWall(c.lookPath), WallEnv: wall.Environ, WallPath: wall.MachinePath(), WallFolders: wallFolders, WallWritable: wallWritable, WallRefused: wallRefused, WallFiles: filepath.Join(c.home, wallFilesDir), TreeDir: filepath.Join(c.home, treesDir), ToolsFiles: filepath.Join(c.home, toolsFilesDir),
 			KeychainHas: engine.KeychainHas, Settings: cfgStore, Protect: protect, Wire: runWire(c.getenv, c.environ, c.lookPath, versions.read), RunGrace: c.runGrace, DoneGrace: c.doneGrace, Logf: svcLog.Printf,
 			RunLog: func(session string, data []byte) {
 				// The session id is the service's own hex, so it is a plain
@@ -1155,6 +1200,24 @@ func start(c config) (*service, error) {
 			return nil, err
 		}
 	}
+	// The packages control serves: the built-ins this binary carries. A
+	// packed file this build's check refuses stops the start, as the release
+	// was packed from a registry it cannot read.
+	var pkgs *packages.Set
+	if c.mode != modeRunner {
+		if c.testPackages != "" {
+			pkgs, err = packages.Load(os.DirFS(c.testPackages), packages.SourceBuiltin)
+		} else {
+			pkgs, err = packages.Builtin()
+		}
+		if err != nil {
+			ln.Close()
+			svcLog.Close()
+			st.Close()
+			closeQ()
+			return nil, err
+		}
+	}
 	var keys api.KeyStore
 	if q != nil {
 		keys = q
@@ -1162,10 +1225,18 @@ func start(c config) (*service, error) {
 	acfg := api.Config{Store: st, Keys: keys, Port: port, AnyHost: !loopback,
 		BaseURL: baseURL, Origin: c.origin, Hosts: c.hosts, Getenv: c.getenvOr(), Build: build(debug.ReadBuildInfo()),
 		Queue: q, Jobs: runnerJobs, Engine: eng, TurnWait: c.turnWait, Agents: saved, Settings: cfgStore,
-		Tools: toolReg, Logf: svcLog.Printf}
+		Tools: toolReg, Packages: pkgs, Logf: svcLog.Printf}
 	if q != nil {
 		acfg.Subscriptions = subs
 		acfg.Models = modelSources(c, subs)
+		// Control's secret store: plain 0600 files in its data folder, each
+		// change recorded before it answers (api.RecordSecrets).
+		secrets := &credentials.Files{Dir: filepath.Join(c.home, secretsDir), Record: api.RecordSecrets(st, svcLog.Printf), Logf: svcLog.Printf}
+		// What a change cut short or failed to clean up left behind.
+		if secrets.Tidy() != nil {
+			svcLog.Printf("secrets.untidy")
+		}
+		acfg.Secrets = secrets
 	}
 	var relayHandler http.Handler
 	if runnerJobs != nil {
@@ -1307,9 +1378,18 @@ func start(c config) (*service, error) {
 		oai.SetOwnLogin(ownChat)
 		gem.SetOwnLogin(ownCC)
 	}
+	// A run turn's prompt, as its turn.started holds it (on a runner, from
+	// its own store: the turn running now), fixes the turn's line in the
+	// gateway its agent calls (gateway offLine): own replay reads it the
+	// same way.
+	turnPrompt := func(session, turn string) (string, bool) {
+		p, _, _, found, err := replaySrc.TurnStart(session, turn)
+		return p, found && err == nil
+	}
 	for _, g := range gws {
 		g.KeepBodies(keep)
 		g.SetLog(svcLog.Printf)
+		g.SetPrompts(turnPrompt)
 		if relayBase != "" {
 			g.SendExchange()
 			// Control restarting (an upgrade of agentbus up) refuses the
@@ -1397,9 +1477,9 @@ func start(c config) (*service, error) {
 		// 41,000 events); made now, the cockpit's first list after a start
 		// reads from it like every later one (store/snapshotfold.go).
 		go func() {
-			t := time.Now()
+			t := clock.Now()
 			if _, err := st.Snapshot(); err == nil {
-				svcLog.Printf("startup.first_fold ms=%d", time.Since(t).Milliseconds())
+				svcLog.Printf("startup.first_fold ms=%d", clock.Since(t).Milliseconds())
 			}
 		}()
 		// A delivered result names the saved agent that did the work.
@@ -1640,7 +1720,7 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 			return w
 		},
 		Workdir: copiesIn(c.work), StateFile: filepath.Join(c.home, runnerState), Settings: s.settings,
-		Forward: true, NoSecrets: c.noSecrets(), StartHold: c.startHold, HoldCopy: c.holdCopy, LimitAfter: c.limitAfter(),
+		Forward: true, NoSecrets: c.noSecrets(), StartHold: c.startHold, ProbeHold: c.probeHold, HoldCopy: c.holdCopy, LimitAfter: c.limitAfter(),
 		Finishes: filepath.Join(c.home, finishesDir), Outbox: filepath.Join(c.home, outboxDir),
 		Settled: func(session, turn string) bool {
 			for _, g := range s.gws {
@@ -1659,6 +1739,12 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 	store, err := blobs.Open(filepath.Join(c.home, cacheDir))
 	if err != nil {
 		return fail(err)
+	}
+	if c.work != "" {
+		// The runner sizes its own folder and reports it (runner/storage.go).
+		cfg.Storage = &runner.Storage{State: c.home, Work: c.work, Store: c.storePath(),
+			BlobCache: filepath.Join(c.home, cacheDir), Logs: filepath.Join(c.home, "logs")}
+		cfg.Storage.TestFree = c.diskFree
 	}
 	fs := folderSide(c.home, copiesIn(c.work), s.folders, store)
 	cfg.Folders, cfg.FolderSide, cfg.Lender = s.folders, connector.Jobs{Connector: fs, Home: c.userHome}, fs
@@ -1812,7 +1898,7 @@ func sessionAgentOf(st *store.Store, saved *agents.Store) queue.AgentOf {
 				return sessionAgentOf(st, saved)(session, asking)
 			}
 		}
-		return queue.Spec{Harness: ag.Harness, AgentID: ag.ID, Access: ag.Access, KeyEnv: ag.KeyEnv, AgentModel: ag.Model, AgentMode: ag.Mode}, "", nil
+		return queue.Spec{Harness: ag.Harness, AgentID: ag.ID, Access: ag.Access, KeyEnv: ag.KeyEnv, AgentModel: ag.Model, AgentMode: ag.Mode, AgentHome: ag.Home}, "", nil
 	}
 }
 
@@ -1989,6 +2075,10 @@ func wallError(err error) error {
 // data folder.
 const subscriptionsDir = "subscriptions"
 
+// secretsDir is where control's secret store keeps each secret, one file
+// per name (credentials.Files), in its data folder.
+const secretsDir = "secrets"
+
 // wallFilesDir is where a runner makes each Copy turn's wall files, in its
 // data folder (engine.Config.WallFiles).
 const wallFilesDir = "walls"
@@ -1998,8 +2088,13 @@ const wallFilesDir = "walls"
 // (engine.Config.ToolsFiles).
 const toolsFilesDir = "tools"
 
+// treesDir is where a runner saves each turn's and command's process tree
+// (run.Config.TreeDir), so a restarted runner still finds what they left.
+const treesDir = "trees"
+
 // homesMadeDir is where, in its state folder, the runner records each
-// session's home it made (run.Config.HomesMade). A walled turn's wall hides
+// session's home it made (run.Config.HomesMade), and in its agents folder
+// each agent's home. A walled turn's wall hides
 // the state folder whole, so no turn can record a home it made.
 const homesMadeDir = "homes-made"
 

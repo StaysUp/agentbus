@@ -238,9 +238,10 @@ var runnerRoutes = []route{
 		tag:     "Blobs",
 		summary: "Ask which blobs are missing",
 		doc: "The control plane's blob store holds every file of a snapshot and of a turn's changes, by the hex SHA-256 of its content. " +
-			"Of the hashes sent, at most 10000, the reply lists those it does not hold, so only those are sent. A runner's token.",
+			"Of the hashes sent, at most 10000, the reply lists, in the order sent, those it does not hold, so only those are sent. A runner's token. " +
+			"A blob none of the runner's own jobs reaches (as getBlobPack) is listed as missing whether held or not, so a runner learns nothing of another session's files; it sends that blob again, which is kept only when its SHA-256 is its hash.",
 		body:    blobs.MissingRequest{},
-		replies: []reply{ok(200, blobs.MissingReply{}, "The hashes not held."), badRequest, noBlobs, noRunnerToken},
+		replies: []reply{ok(200, blobs.MissingReply{}, "The hashes not held, or not of this runner's jobs."), badRequest, noBlobs, noRunnerToken, fail(500, "The runner's jobs could not be read.")},
 		self:    true, serve: jobsRoute},
 	{method: "POST", path: "/api/v0/runner/packs", op: "putBlobPack",
 		tag:     "Blobs",
@@ -286,13 +287,12 @@ var runnerRoutes = []route{
 			"Control saves the finish in its queue first, then its one finisher stores what the job did as an event and ends the job with that event's id in place of the outcome: " +
 			"a turn's result.changes becomes turn.changed (result.changes_event; result.checkpoint keeps the end checkpoint the next turn starts from), an apply's result.apply and result.refused become turn.applied (result.applied_event). " +
 			"A job is never finished before its outcome is in the record. Once saved, the finish is the attempt's only one: another with a different result gets 409, and the lease no longer counts. " +
-			"The answer is 200 once the job has ended, 503 when that takes longer than 5 seconds, and 500 when the record could not be written; the finish is saved either way, so send the same finish again. If control stops in between, it ends the job when it starts again. " +
+			"The answer is 200 once the job has ended, however long that takes (control sets no limit; a caller that leaves first gets nothing), and 500 when the record could not be written; the finish is saved either way, so send the same finish again. If control stops in between, it ends the job when it starts again. " +
 			"A turn of a copy never finishes without its changeset (what the copy holds that differs from its base, and the files it names, in the blob store; result.changeset): a send control did not answer is tried again for as long as the finish is, one it refuses 5 times, then the turn is finished failed with reason changes_not_kept. " +
 			"An apply job goes to the runner of the folder's machine, which reads both changesets and the files from the store, checks the folder and writes it. " +
 			"A preview job (0.5.5) is an apply's dry run for GET /api/v0/workspaces/{id}/changes: the runner runs the apply's own code and stops before it writes, and answers result.preview with each file the apply would write, remove or refuse, with unified diffs and conflicts. Control stores it as a changes.previewed event. " +
 			"A job from before 0.5 keeps its outcome in its result.",
-		body: jobs.FinishCall{},
-		replies: []reply{ok(200, queue.Job{}, "The job, ended."), badRequest, noAttempt, staleReply,
-			fail(http.StatusServiceUnavailable, "The finish is saved and is being ended: send the same finish again."), storeFailed},
-		self: true, serve: jobsRoute},
+		body:    jobs.FinishCall{},
+		replies: []reply{ok(200, queue.Job{}, "The job, ended."), badRequest, noAttempt, staleReply, storeFailed},
+		self:    true, serve: jobsRoute},
 }

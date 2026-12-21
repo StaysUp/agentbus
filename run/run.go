@@ -206,6 +206,12 @@ type Config struct {
 	// the home (grantsRecord), so nothing the runner reads or writes for a
 	// home sits where a turn can write. Empty uses every home in Homes.
 	HomesMade string
+	// AgentHomes is the folder that holds each saved agent's own home on this
+	// runner: <AgentHomes>/<agent id>, made at the agent's first turn here,
+	// recorded in HomesMade (agentHomesRecord), and kept for every session of
+	// the agent. The runner never removes one. Empty refuses every turn of an
+	// agent with its own home (Request.AgentHome).
+	AgentHomes string
 	// Personal is agentbus up, the personal runner: an ordinary turn runs in
 	// the person's real home (the service's own HOME), so their setup comes
 	// along, and only a turn that needs a clean home — a whole-process wall, a
@@ -246,10 +252,16 @@ type Config struct {
 	// in review 2026-11-28: the shared temp folder let one turn rewrite the
 	// next one's). New makes it. Empty: the system's temp folder (tests).
 	WallFiles string
-	// ToolsFiles is the folder a turn with no wall keeps its tool server
-	// files in (harness.ToolsFiler, writeToolsFiles): in the runner's state,
-	// which every wall hides whole, because the files hold the turn's token.
-	// New makes it. Empty: such a turn does not start.
+	// TreeDir is the folder each turn's process tree is saved in, and a
+	// command's the runner runs (treefile.go): in the runner's state, which
+	// every wall hides whole, so no turn writes a file that names another
+	// process. New makes it. Empty saves none.
+	TreeDir string
+	// ToolsFiles is the folder a turn with no wall keeps its own files in:
+	// its tool server files (harness.ToolsFiler) and its argument files
+	// (harness.ArgFiler), newToolsFolder. In the runner's state, which every
+	// wall hides whole, because the files hold the turn's token or its
+	// stand-in. New makes it. Empty: such a turn does not start.
 	ToolsFiles string
 	// WallEnv is the environment a walled turn's command line starts with,
 	// made from the turn's own (wall.Environ). Nil leaves it as it is.
@@ -284,6 +296,9 @@ type Engine struct {
 	turnRules turnRules  // the live turns' forbid entries, for the gateway (slots.go)
 	wallHints wallHints  // the live walled turns' hints, for their runner (wallhint.go)
 	models    seenModels // what each harness's own models cache held (models.go)
+	// agentHomes gives each agent's home one owner while it is made
+	// (agenthome.go).
+	agentHomes agentHomeLocks
 }
 
 // New returns the engine. It closes every turn's hold that the service's
@@ -315,7 +330,7 @@ func New(cfg Config) (*Engine, error) {
 	// still runs one turn at a time (runs.take).
 	// Made before any wall is built, so every wall denies them as it denies
 	// the rest of the data folder.
-	for _, d := range []string{cfg.WallFiles, cfg.ToolsFiles} {
+	for _, d := range []string{cfg.WallFiles, cfg.ToolsFiles, cfg.TreeDir} {
 		if d == "" {
 			continue
 		}
@@ -450,6 +465,12 @@ type Request struct {
 	// told its agent's name and description (agentText). An empty AgentName
 	// tells it nothing.
 	AgentName, AgentDescription string
+	// AgentHome: the saved agent's home is its own (agents.HomeAgent): the
+	// turn's harness reads and keeps its config in the agent's home on this
+	// runner (Config.AgentHomes), in every mode and on every login, and
+	// gets the tool's login from the local login (harness.Info.LocalLoginEnv,
+	// LocalLoginLinks). False runs it as before, in the person's config.
+	AgentHome bool
 	// Origin, when set, is stored on turn.started: who started the turn
 	// when the person did not.
 	Origin *event.Origin
@@ -639,7 +660,7 @@ func (e *Engine) Start(req Request) (*Turn, error) {
 	}
 	return e.start(turn{harness: req.Harness, folder: req.Folder, continuity: continuity, context: context, folderRef: req.FolderRef, workspace: req.Workspace, copy: req.Copy, wallNoSockets: req.WallNoSockets, sandbox: req.Copy && req.Sandbox, cache: req.Cache, temp: req.Temp, session: id, id: req.Turn,
 		model: model, prompt: req.Prompt, key: req.IdempotencyKey,
-		agentID: req.AgentID, agentName: req.AgentName, agentDescription: req.AgentDescription, access: req.Access, keyEnv: req.KeyEnv, origin: req.Origin, askedApart: req.AskedApart, note: req.Note, root: req.Root, depth: req.Depth,
+		agentID: req.AgentID, agentName: req.AgentName, agentDescription: req.AgentDescription, agentHome: req.AgentHome, access: req.Access, keyEnv: req.KeyEnv, origin: req.Origin, askedApart: req.AskedApart, note: req.Note, root: req.Root, depth: req.Depth,
 		token: req.Token, apiURL: req.APIURL, standIn: req.StandIn, ownLogin: req.OwnLogin, signin: req.Signin, allowOnce: req.AllowOnce, recorded: req.Recorded,
 		settings: req.Settings, rulesErr: req.RulesError})
 }
@@ -815,8 +836,22 @@ func (e *Engine) next(req Request) (*Turn, error) {
 		}
 		return transcriptRanHead
 	}
-	nowSessionHome := req.Copy && wallHome(agent)
-	if continuity == ByResume && c.ResumeID != "" && (nowSessionHome || c.ResumeSessionHome) {
+	// A turn in its agent's own home resumes only a conversation that ran in
+	// that same home: its vendor keeps it in the agent's config folder. One
+	// moving into an agent's home, out of one, or into another agent's gets
+	// the earlier turns as text.
+	nowAgentHome := ids.AgentID("")
+	if req.AgentHome {
+		nowAgentHome = agentID
+	}
+	nowSessionHome := req.Copy && wallHome(agent) && !req.AgentHome
+	if continuity == ByResume && c.ResumeID != "" && (nowAgentHome != "" || c.ResumeAgentHome != "") {
+		if nowAgentHome != c.ResumeAgentHome {
+			if continuity, context, err = e.asText(session, len(req.Prompt), ranHead(), lost); err != nil {
+				return fail(readFailed(err))
+			}
+		}
+	} else if continuity == ByResume && c.ResumeID != "" && (nowSessionHome || c.ResumeSessionHome) {
 		if nowSessionHome != c.ResumeSessionHome {
 			if continuity, context, err = e.asText(session, len(req.Prompt), ranHead(), lost); err != nil {
 				return fail(readFailed(err))
@@ -859,7 +894,7 @@ func (e *Engine) next(req Request) (*Turn, error) {
 	t := turn{next: true, harness: agent, folder: c.Folder, folderRef: c.FolderRef, workspace: req.Workspace, copy: req.Copy, wallNoSockets: req.WallNoSockets, sandbox: req.Copy && req.Sandbox, cache: req.Cache, temp: req.Temp, session: session, id: req.Turn, resumeID: c.ResumeID, replayFrom: from,
 		recoveredFrom: recovered, recoveredWhy: recoveredWhy, continuity: continuity, model: model,
 		prompt: req.Prompt, context: context, key: req.IdempotencyKey,
-		agentID: agentID, agentName: req.AgentName, agentDescription: req.AgentDescription, access: access, keyEnv: keyEnv, origin: req.Origin, askedApart: req.AskedApart, note: req.Note, root: req.Root, depth: req.Depth,
+		agentID: agentID, agentName: req.AgentName, agentDescription: req.AgentDescription, agentHome: req.AgentHome, access: access, keyEnv: keyEnv, origin: req.Origin, askedApart: req.AskedApart, note: req.Note, root: req.Root, depth: req.Depth,
 		token: req.Token, apiURL: req.APIURL, standIn: req.StandIn, ownLogin: req.OwnLogin, signin: req.Signin, allowOnce: req.AllowOnce, recorded: req.Recorded,
 		settings: req.Settings, rulesErr: req.RulesError}
 	if said && continuity == ByTranscript {
@@ -987,6 +1022,7 @@ type turn struct {
 	agentID                  ids.AgentID // the saved agent
 	agentName                string      // its name (Request.AgentName)
 	agentDescription         string      // its description (Request.AgentDescription)
+	agentHome                bool        // its harness runs in the agent's own home (Request.AgentHome)
 	access                   string      // how it reaches its model
 	keyEnv                   string      // for openrouter: the name of the key's variable
 	origin                   *event.Origin
@@ -1152,7 +1188,8 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// in the person's home runs in the session's own home in a wall, on any
 	// login (harness.Info.WallHome); on its own login it reads that login
 	// through a link (linkHome).
-	inWallHome := t.copy && !noModel && h.Info().WallHome
+	// A turn in its agent's own home runs there instead (below).
+	inWallHome := t.copy && !noModel && h.Info().WallHome && !t.agentHome
 	if inWallHome {
 		needsCleanHome, makeClean = true, true
 	}
@@ -1194,18 +1231,57 @@ func (e *Engine) start(t turn) (*Turn, error) {
 			}
 		}
 	}
+	// A turn of an agent whose home is its own runs its harness in that
+	// home, in every mode and on every login: the harness's switch points
+	// there (ConfigEnv, or HOME for a harness with none), and on the tool's
+	// own login it gets the local login: the person's login at its default
+	// place, reached from the home (inAgentHome).
+	// HOME stays as decided above for a harness with a switch of its own,
+	// so git, ssh and the shell work as they do (DESIGN_packages 16.3).
+	agentHome, agentHomeMoved := "", false
+	if t.agentHome && !noModel {
+		set := e.setUpAgentHome(t.agentID, envValue(hostEnv, "HOME"), h, cmd.Env, t.ownLogin, perm.HomeFiles)
+		switch {
+		case set.why != "":
+			e.cfg.Logf("run.refused agent=%s reason=agent_home", t.harness)
+			return nil, refuse(http.StatusInternalServerError, set.why)
+		case set.grantsWhy != "":
+			e.cfg.Logf("run.refused agent=%s reason=home_files", t.harness)
+			return nil, refuse(http.StatusBadRequest, set.grantsWhy+", so the turn did not start. Fix it on this runner, or change Home files in the cockpit's Settings.")
+		}
+		dir := set.dir
+		cmd.Env, agentHomeMoved = set.env, set.moved
+		if agentHomeMoved && t.ownLogin {
+			if why := e.loginMissing(h.Info(), dir); why != "" {
+				e.cfg.Logf("run.refused agent=%s reason=not_logged_in", t.harness)
+				return nil, refuse(http.StatusBadRequest, why)
+			}
+		}
+		agentHome = dir
+	}
 	// Where the tool keeps its models cache for this turn: the session's own
-	// home, or the real home of a turn on its tool's own login. Empty reads
-	// none after the turn (readModels).
-	modelsDir := ""
-	if (e.cfg.Homes != "" && needsCleanHome) || t.ownLogin {
+	// home, the agent's, or the real home of a turn on its tool's own login.
+	// Empty reads none after the turn (readModels).
+	var modelsDir cfgPlace
+	if (e.cfg.Homes != "" && needsCleanHome) || t.ownLogin || agentHome != "" {
 		// The child runs in the turn's folder (cmd.Dir is set from it
 		// later, below), so a relative config folder is under it.
-		modelsDir = configDir(h.Info(), cmd.Env, t.folder)
+		modelsDir = modelsPlace(h.Info(), cmd.Env, t.folder, agentHome)
 	}
 	// home_files go into a session's own home; a turn in the real home has
-	// the real files.
-	if why := e.copyHomeFiles(perm, t.session, !t.ownLogin || inWallHome); why != "" {
+	// the real files. A turn in its agent's own home gets no file in a
+	// harness's config folder, at any depth of a grant: that is the agent's
+	// (harness.InConfig). Where HOME is the agent's home they went there
+	// already, with the home's lock held (setUpAgentHome).
+	var leaveOut func(string) bool
+	if t.agentHome {
+		leaveOut = harness.InConfig
+	}
+	why := ""
+	if !agentHomeMoved {
+		why = e.copyHomeFiles(perm, t.session, !t.ownLogin || inWallHome, leaveOut)
+	}
+	if why != "" {
 		e.cfg.Logf("run.refused agent=%s reason=home_files", t.harness)
 		return nil, refuse(http.StatusBadRequest, why+", so the turn did not start. Fix it on this runner, or change Home files in the cockpit's Settings.")
 	}
@@ -1223,7 +1299,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	tools := h.Info().ToolServer && toolDec != gateway.Refuse && childTok != ""
 	var toolsName string
 	var toolsDir toolsFolder
-	// Where the turn's tool server files go (writeToolsFiles): a walled
+	// Where the turn's tool server files go (newToolsFolder): a walled
 	// turn's own temp folder, else the runner's ToolsFiles.
 	toolsAt := toolsPlace{base: e.cfg.ToolsFiles}
 	if tools {
@@ -1380,6 +1456,12 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		if sessionHome != "" {
 			keep = append(keep, sessionHome)
 		}
+		// The agent's own home, whole: it is read only inside a wall for a
+		// Copy or Sandbox agent (DESIGN_packages 16.5). Another agent's home
+		// is in Own, hidden, and on no list.
+		if agentHome != "" {
+			keep = append(keep, agentHome)
+		}
 		level := WallCopy
 		if t.sandbox {
 			level = WallSandbox
@@ -1388,8 +1470,21 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		// home and the runner's name their folders: the record labels them
 		// (recordRefused). The wall reads none of it.
 		expected = harness.Expected(cmd.Env, hostEnv)
+		// Each agent CLI's state in the person's home, but for the turn's
+		// own harness when it keeps its config in the agent's home: the
+		// person's config folder then gets no write from the turn.
+		state := harness.State(hostEnv)
+		if agentHome != "" {
+			state = harness.StateOutside(hostEnv, h.Info())
+		}
+		// What a CLI cannot start without, of that list, is made now if it
+		// is missing: on Linux the wall allows only what is there
+		// (harness.StateDir.Make).
+		for _, rel := range makeState(harness.StateMade(hostEnv), state) {
+			e.cfg.Logf("run.state_made session=%s turn=%s path=%q", t.session, t.id, rel)
+		}
 		walled = &Wall{Level: level, Folder: t.folder, Keep: keep, Own: own, Data: data, Hide: hide, NoSockets: t.wallNoSockets,
-			State: harness.State(hostEnv), Home: envValue(cmd.Env, "HOME")}
+			State: state, Home: envValue(cmd.Env, "HOME")}
 		// Two facts: the harness's own sandbox is off in any wall; its own
 		// permission checks are off in Copy only, which has no rules.
 		spec.InWall = true
@@ -1398,7 +1493,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// The person's own MCP servers in the turn's home: every turn loads them
 	// now that read-only is retired (harness.Turn.OwnServers). Names only,
 	// in the service log.
-	spec.OwnServers = harness.OwnServers(h, cmd.Env)
+	spec.OwnServers = harness.OwnServers(h, cmd.Env, agentHome)
 	if len(spec.OwnServers) > 0 {
 		e.cfg.Logf("run.own_servers session=%s turn=%s names=%q", t.session, t.id, strings.Join(spec.OwnServers, ","))
 	}
@@ -1409,18 +1504,23 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// the turn's own for it (harness.ToolsFiler): in a wall, in the session's
 	// own temp folder, which every other turn's wall hides (wall.Spec.Hidden);
 	// with none, in the runner's ToolsFiles, which every wall hides whole.
-	// Never the person's folder or the copy, so no apply carries it.
+	// Never the person's folder or the copy, so no apply carries it. The
+	// same folder holds what an ArgFiler keeps off its command line (below).
+	// It goes when the turn ends, or now if the turn does not start.
+	defer func() {
+		if !started {
+			toolsDir.remove()
+		}
+	}()
 	if tf, ok := h.(harness.ToolsFiler); ok && tools && childTok != "" {
-		if toolsDir, err = writeToolsFiles(tf, spec, childTok, toolsAt); err != nil {
+		if toolsDir, err = newToolsFolder(toolsAt); err == nil {
+			spec.ToolsDir = toolsDir.path()
+			err = toolsDir.write(tf.ToolsFiles(spec, childTok))
+		}
+		if err != nil {
 			e.cfg.Logf("run.refused agent=%s reason=tools_files", t.harness)
 			return nil, refuse(http.StatusInternalServerError, "the turn's tool server config could not be written, so the turn did not start")
 		}
-		spec.ToolsDir = toolsDir.path()
-		defer func() {
-			if !started {
-				toolsDir.remove()
-			}
-		}()
 	}
 	// A setting the harness has no way to keep refuses the turn, before
 	// anything is stored (harness.Harness.Refuse).
@@ -1448,6 +1548,24 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// Fold any repeated --settings into one (Claude Code in Copy mode: the
 	// gateway env block from the wire and the sandbox-off block from Args).
 	all = harness.CombineSettings(h, all)
+	// What the harness keeps off its command line goes in files in the
+	// turn's own folder (harness.ArgFiler): on macOS any process of the same
+	// user reads another's arguments.
+	if af, ok := h.(harness.ArgFiler); ok {
+		var ferr error
+		if toolsDir.name == "" {
+			toolsDir, ferr = newToolsFolder(toolsAt)
+		}
+		if ferr == nil {
+			var files map[string][]byte
+			all, files = af.ArgFiles(all, toolsDir.path())
+			ferr = toolsDir.write(files)
+		}
+		if ferr != nil {
+			e.cfg.Logf("run.refused agent=%s reason=arg_files", t.harness)
+			return nil, refuse(http.StatusInternalServerError, "the turn's settings could not be written, so the turn did not start")
+		}
+	}
 	cmd.Args = append([]string{l.Path}, all...)
 	cmd.Dir = t.folder
 	// The harness starts inside the wall: the launcher runs it there, in the
@@ -1529,7 +1647,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// folder, and a store that cannot write starts nothing.
 	if _, _, err := e.cfg.Store.Append(event.Event{ID: newEventID(), Kind: event.RunStarted,
 		Time: e.cfg.Now().UTC(), Session: t.session, Turn: t.id, Hold: holdID, Harness: t.harness, Folder: t.folder, FolderRef: t.folderRef,
-		AgentID: t.agentID, Access: t.access, KeyEnv: t.keyEnv, Model: t.model, Continuity: runContinuity, OwnLogin: t.ownLogin, SessionHome: inWallHome, Origin: t.origin}); err != nil {
+		AgentID: t.agentID, Access: t.access, KeyEnv: t.keyEnv, Model: t.model, Continuity: runContinuity, OwnLogin: t.ownLogin, SessionHome: inWallHome, AgentHome: agentHomeID(agentHome, t.agentID), Origin: t.origin}); err != nil {
 		return nil, storeFailed
 	}
 	// run.started is stored, so on any failure below the hold must close,
@@ -1640,7 +1758,9 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// A process in a session of its own is found only through its parent,
 	// so the log says when the tree took one in: a stop from then on ends it.
 	joined := func(pid int) { e.cfg.Logf("run.tree session=%s turn=%s pid=%d joined", t.session, t.id, pid) }
-	code, msg, lt := e.runs.start(cmd, cmd.Start, t.session, t.id, joined)
+	code, msg, lt := e.runs.start(cmd, cmd.Start, t.session, t.id, joined, func(root int, start int64) *treeFile {
+		return newTreeFile(e.cfg.TreeDir, t.id, t.workspace, root, start)
+	})
 	pipes.closeWriters() // the child holds its own copies
 	if code != 0 {
 		pipes.closeReaders()
@@ -1691,10 +1811,17 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		if st := stopTagged(t.id, grace); st.Signalled > 0 {
 			e.cfg.Logf("run.sweep session=%s turn=%s stopped=%d left=%d", t.session, t.id, st.Signalled, st.Left)
 		}
+		tree.forget()
 		// A process the child left behind can keep its output open; the
 		// output is given up on that long after the child exits.
 		copied(e.cfg.OutputGrace)
-		e.keepOutput(t, all[:len(all)-1], code, ended, out)
+		// The prompt is the last argument, unless the harness reads it on
+		// stdin; the log never holds it.
+		logged := all
+		if _, onStdin := harness.StdinPrompt(h, spec); !onStdin && len(all) > 0 {
+			logged = all[:len(all)-1]
+		}
+		e.keepOutput(t, logged, code, ended, out)
 		unsettled := e.cfg.Settle != nil && !e.cfg.Settle(t.session, t.id)
 		e.cfg.Logf("%s.exit session=%s agent=%s turn=%s hold=%s exit=%d stopped=%t duration=%s", kind, t.session, t.harness, t.id, holdID,
 			code, stopped, ended.Sub(begun).Round(time.Millisecond))
@@ -1784,7 +1911,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 // longer lists (homefiles.CopyGrants), or says why it cannot (fixed wording). A
 // session with no home of its own gets none, since they would land in this
 // user's own home: a service without homes, or a session begun before them.
-func (e *Engine) copyHomeFiles(p settings.Policy, session string, inOwnHome bool) string {
+func (e *Engine) copyHomeFiles(p settings.Policy, session string, inOwnHome bool, leaveOut func(rel string) bool) string {
 	if !inOwnHome {
 		return ""
 	}
@@ -1801,7 +1928,7 @@ func (e *Engine) copyHomeFiles(p settings.Policy, session string, inOwnHome bool
 		}
 		return ""
 	}
-	if err := homefiles.CopyGrants(home, e.grantsRecord(session), e.UserHome(), p.HomeFiles, settings.SignInFile); err != nil {
+	if err := homefiles.CopyGrantsOutside(home, e.grantsRecord(session), e.UserHome(), p.HomeFiles, settings.SignInFile, leaveOut); err != nil {
 		return err.Error()
 	}
 	return ""
@@ -2020,25 +2147,44 @@ func wallHome(name string) bool {
 
 // loginMissing is why a turn on its tool's own login, with HOME at home,
 // cannot start: the tool keeps its login only in the Keychain
-// (harness.Info.KeychainOnly) and none of its items is found from that home.
-// "" when the harness says no such thing, when an item is found, or when
-// the check gave no clear answer (Config.KeychainHas): then the tool's own
-// error says what happened. It asks only whether an item exists.
+// (harness.Info.KeychainOnly), and either none of its items is found from
+// that home, or the home lacks a file without which the tool never looks
+// there (harness.Info.KeychainNeeds). "" when the harness says no such
+// thing, when it is logged in so, or when the Keychain check gave no clear
+// answer (Config.KeychainHas; always so off macOS): then the tool's own
+// error says what happened. It asks only whether an item and each file
+// exist, never what they hold.
 func (e *Engine) loginMissing(info harness.Info, home string) string {
 	if !info.KeychainOnly || len(info.Keychain) == 0 || e.cfg.KeychainHas == nil {
 		return ""
 	}
+	in := false
 	for _, item := range info.Keychain {
 		found, known := e.cfg.KeychainHas(home, item)
-		if found || !known {
+		if !known {
 			return ""
 		}
+		if found {
+			in = true
+			break
+		}
+	}
+	// A file of KeychainNeeds is a link to the person's own (HomeLinks):
+	// Stat follows it, so a link to a file the person no longer has reads
+	// as missing.
+	for _, f := range info.KeychainNeeds {
+		if _, err := os.Stat(filepath.Join(home, f)); err != nil {
+			in = false
+		}
+	}
+	if in {
+		return ""
 	}
 	how := "Log in to " + info.Label + " on this machine"
 	if info.LoginCommand != "" {
 		how = "Run `" + info.LoginCommand + "` on this machine"
 	}
-	return info.Label + " isn't logged in on this machine: its login is not in the macOS Keychain, so the turn did not start. " +
+	return info.Label + " isn't logged in on this machine, so the turn did not start. " +
 		how + ", or give this agent a key."
 }
 
@@ -2457,7 +2603,8 @@ func resumeElsewhere(clean, personal, nowOwn, lastOwn bool) bool {
 }
 
 // toolsFolder is a turn's own folder for its tool server files
-// (harness.ToolsFiler): name inside sub inside base, made and removed
+// (harness.ToolsFiler) and its argument files (harness.ArgFiler): name
+// inside sub inside base, made and removed
 // through an os.Root opened at sub by openSub, so no link a turn put on the
 // way is followed.
 type toolsFolder struct{ base, sub, name string }
@@ -2466,6 +2613,9 @@ func (f toolsFolder) path() string { return filepath.Join(f.base, f.sub, f.name)
 
 // remove takes the folder away, through openSub, never through a link.
 func (f toolsFolder) remove() {
+	if f.name == "" {
+		return
+	}
 	if r, err := openSub(f.base, f.sub, false); err == nil {
 		_ = r.RemoveAll(f.name)
 		r.Close()
@@ -2520,17 +2670,17 @@ func openSub(base, sub string, create bool) (*os.Root, error) {
 // a wall does not hide.
 type toolsPlace struct{ base, sub string }
 
-// writeToolsFiles makes a folder of the turn's own in at and writes h's tool
-// server files there (harness.ToolsFiler), each 0600 in folders of 0700. A
-// walled turn can write in its temp folder, and may have put a link there,
-// or put a link in its place, so every step goes through openSub: a link is
-// refused, never followed (review P1, 2026-12-06: a folder swapped for a
-// link to a project folder would have taken the file there; review P2,
-// 2026-12-18: a link to another session's temp folder beside it). On an
-// error nothing is left behind.
-func writeToolsFiles(h harness.ToolsFiler, t harness.Turn, key string, at toolsPlace) (toolsFolder, error) {
+// newToolsFolder makes a folder of the turn's own in at, 0700, for its tool
+// server files (harness.ToolsFiler) and its argument files
+// (harness.ArgFiler). A walled turn can write in its temp folder, and may
+// have put a link there, or put a link in its place, so every step goes
+// through openSub: a link is refused, never followed (review P1,
+// 2026-12-06: a folder swapped for a link to a project folder would have
+// taken the file there; review P2, 2026-12-18: a link to another session's
+// temp folder beside it).
+func newToolsFolder(at toolsPlace) (toolsFolder, error) {
 	if at.base == "" {
-		return toolsFolder{}, errors.New("no folder for the turn's tool server files")
+		return toolsFolder{}, errors.New("no folder for the turn's own files")
 	}
 	f := toolsFolder{base: at.base, sub: at.sub, name: "agentbus-tools-" + randomHex(8)}
 	r, err := openSub(f.base, f.sub, true)
@@ -2541,18 +2691,37 @@ func writeToolsFiles(h harness.ToolsFiler, t harness.Turn, key string, at toolsP
 	if err := r.Mkdir(f.name, 0o700); err != nil {
 		return toolsFolder{}, err
 	}
-	t.ToolsDir = f.path()
-	for name, b := range h.ToolsFiles(t, key) {
+	return f, nil
+}
+
+// write writes files into the folder (paths relative to it), each 0600 in
+// folders of 0700, through openSub. A file that is there already is
+// refused, never written through. On an error the folder is removed, so
+// nothing is left behind.
+func (f toolsFolder) write(files map[string][]byte) error {
+	r, err := openSub(f.base, f.sub, false)
+	if err != nil {
+		f.remove()
+		return err
+	}
+	defer r.Close()
+	for name, b := range files {
 		p := filepath.Join(f.name, filepath.FromSlash(name))
 		if err = r.MkdirAll(filepath.Dir(p), 0o700); err == nil {
-			err = r.WriteFile(p, b, 0o600)
+			var w *os.File
+			if w, err = r.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600); err == nil {
+				_, err = w.Write(b)
+				if cerr := w.Close(); err == nil {
+					err = cerr
+				}
+			}
 		}
 		if err != nil {
 			_ = r.RemoveAll(f.name)
-			return toolsFolder{}, err
+			return err
 		}
 	}
-	return f, nil
+	return nil
 }
 
 // recordRefused records the writes the wall in dir refused (Config.

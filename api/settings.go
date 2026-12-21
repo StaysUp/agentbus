@@ -59,6 +59,13 @@ func SettingsEvent(c settings.Change) event.Event {
 			e.By = &by
 		}
 	}
+	// The package an agent was made from, on its create only.
+	if len(c.Package) > 0 {
+		var from event.PackageRef
+		if json.Unmarshal(c.Package, &from) == nil && from.Package != "" {
+			e.Package = &from
+		}
+	}
 	return e
 }
 

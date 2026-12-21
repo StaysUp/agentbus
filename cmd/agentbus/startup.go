@@ -36,7 +36,8 @@ func newStartClock(now func() time.Time) *startClock {
 	return &startClock{now: now, last: t, begin: t}
 }
 
-// step ends the step named name: the time since the last step ended.
+// step ends the step named name: the time since the last step ended, never
+// below zero (a wall clock set back during the start reads as no time).
 func (c *startClock) step(name string) {
 	if c == nil {
 		return
@@ -44,7 +45,7 @@ func (c *startClock) step(name string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	t := c.now()
-	c.add(startStep{name, t.Sub(c.last)})
+	c.add(startStep{name, max(0, t.Sub(c.last))})
 	c.last = t
 }
 
@@ -87,7 +88,8 @@ func (c *startClock) to(logf func(string, ...any)) {
 	c.held = nil
 }
 
-// done logs the whole start, from the clock's making to now.
+// done logs the whole start, from the clock's making to now, never below
+// zero.
 func (c *startClock) done() {
 	if c == nil {
 		return
@@ -95,6 +97,6 @@ func (c *startClock) done() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.logf != nil {
-		c.logf("startup.done ms=%d", c.now().Sub(c.begin).Milliseconds())
+		c.logf("startup.done ms=%d", max(0, c.now().Sub(c.begin)).Milliseconds())
 	}
 }

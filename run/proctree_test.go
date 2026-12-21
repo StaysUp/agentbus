@@ -100,3 +100,23 @@ func TestStoppedBySignal(t *testing.T) {
 		}
 	}
 }
+
+// A tool that calls setsid after its fork joins through the child's session
+// when a poll reads it between the two, and is in a session of its own at
+// the next. It is told as joined then, once: before, it was never told,
+// and TestStopRouteEndsTheTurnsTree waited on the line for good (gate,
+// 2026-12-19, under -race at -p 10).
+func TestProcTreeJoinedAfterSetsid(t *testing.T) {
+	var told []int
+	tr := &procTree{root: 100, rootStart: 50, members: map[int]int64{}, joined: func(pid int) { told = append(told, pid) }}
+	root := proc{pid: 100, ppid: 90, sid: 100, start: 50}
+	tr.update([]proc{root, {pid: 101, ppid: 100, sid: 100, start: 51}}) // forked, not yet setsid
+	if !same(members(tr), []int{101}) || len(told) != 0 {
+		t.Fatalf("after the fork: members %v, told %v; want 101 and none", members(tr), told)
+	}
+	tr.update([]proc{root, {pid: 101, ppid: 100, sid: 101, start: 51}}) // its own session now
+	tr.update([]proc{root, {pid: 101, ppid: 100, sid: 101, start: 51}})
+	if !same(told, []int{101}) {
+		t.Fatalf("told %v, want 101 once", told)
+	}
+}

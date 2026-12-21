@@ -206,7 +206,7 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentMode = ag.Harness, ag.ID, ag.Access, ag.KeyEnv, ag.Mode
+	spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentMode, spec.AgentHome = ag.Harness, ag.ID, ag.Access, ag.KeyEnv, ag.Mode, ag.Home
 	spec.TimeLimit = timeLimit
 	if spec.Model == "" {
 		spec.AgentModel = ag.Model
@@ -349,6 +349,11 @@ func (a *API) sessionTurnAgent(w http.ResponseWriter, r *http.Request, session i
 			writeError(w, http.StatusConflict, why)
 			return agents.Agent{}, false
 		}
+		// The one step of a session's first turn that holds the queue's
+		// writer before the job's own write: it is the lock that keeps a
+		// revoke from committing between the live check and the binding
+		// (queue.WithLive). Only the first turn binds; the read above is
+		// outside it.
 		err = a.withLive(r, func() error {
 			var err error
 			bound, err = a.cfg.Store.SetSessionAgent(session, asked, named.Harness, a.cfg.Now())
@@ -493,11 +498,11 @@ func (a *API) answerStarted(w http.ResponseWriter, id string, existing bool) {
 // lane says they block. A runner still has to be free to take the turn, and
 // delegated work still waits for a place; this count is the lane only.
 func (a *API) turnsAhead(job string) (int, error) {
-	jobs, err := a.cfg.Queue.TurnsAhead(queue.DefaultTeam, job)
+	ahead, err := a.cfg.Queue.TurnsAhead(queue.DefaultTeam, job)
 	if err != nil {
 		return 0, err
 	}
-	return len(jobs), nil
+	return len(ahead), nil
 }
 
 // startedTurn is the job's turn once an attempt has started it, else "".

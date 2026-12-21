@@ -124,12 +124,14 @@ func TestKnownNeverChangesOwnFields(t *testing.T) {
 	}
 }
 
-// cr (round 2): a value that is also a number in a program's data leaves the
-// number as it is and the JSON valid.
-func TestKnownLeavesNumbers(t *testing.T) {
+// cr (round 2), changed 2026-12-21: a known value that is a number in a
+// program's data is hidden as the string "[hidden]" (an all-digit cookie a
+// tool echoes is a credential too), and the JSON stays valid and the event
+// stored. Another number, and AgentBus's own (seq), stay numbers.
+func TestKnownNumbersHiddenValid(t *testing.T) {
 	redact.Known.Remember("1234567890123456e7")
-	got := appendOne(t, event.Event{Kind: "x.p.e", Session: "s1", Data: json.RawMessage(`{"cost":1234567890123456e7}`)})
-	if !strings.Contains(got, `{"cost":1234567890123456e7}`) {
+	got := appendOne(t, event.Event{Kind: "x.p.e", Session: "s1", Data: json.RawMessage(`{"cost":1234567890123456e7,"n":42}`)})
+	if !strings.Contains(got, `"seq":1,`) || !strings.Contains(got, `{"cost":"[hidden]","n":42}`) || !json.Valid([]byte(got)) {
 		t.Fatalf("stored %s", got)
 	}
 }

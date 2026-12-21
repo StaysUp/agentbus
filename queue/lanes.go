@@ -145,7 +145,8 @@ func (q *Queue) Delegated(team string) (DelegatedCount, error) {
 	now := nanos(q.now())
 	machine := `COALESCE(json_extract(%s, '$.machine'), '')`
 	wait, err := q.db.Query(`SELECT COALESCE(
-			(SELECT s.runner FROM copies s WHERE s.id = `+jobCopyKey("j")+` AND s.team = j.team),
+			(SELECT (SELECT r.id FROM runners r WHERE r.team = s.team AND r.removed IS NULL AND `+copyHeldBy("s", "r")+` ORDER BY r.seen DESC, r.id LIMIT 1)
+				FROM copies s WHERE s.id = `+jobCopyKey("j")+` AND s.team = j.team),
 			(SELECT r.id FROM runners r WHERE r.team = j.team AND r.removed IS NULL AND `+fmt.Sprintf(machine, "j.spec")+` != ''
 				AND `+fmt.Sprintf(machine, "r.caps")+` = `+fmt.Sprintf(machine, "j.spec")+` ORDER BY r.seen DESC LIMIT 1), '')
 		FROM jobs j WHERE j.team = ? AND j.state = 'queued' AND `+delegatedJob("j")+` AND `+due("j", now)+`

@@ -114,7 +114,12 @@ func (a *API) writeEvent(w http.ResponseWriter, r *http.Request) {
 // refused.
 func decodeObject(r *http.Request, v any) bool {
 	data, err := io.ReadAll(r.Body)
-	if t := bytes.TrimLeft(data, " \t\r\n"); err != nil || len(t) == 0 || t[0] != '{' {
+	return err == nil && decodeObjectBytes(data, v)
+}
+
+// decodeObjectBytes is decodeObject of a body already read.
+func decodeObjectBytes(data []byte, v any) bool {
+	if t := bytes.TrimLeft(data, " \t\r\n"); len(t) == 0 || t[0] != '{' {
 		return false
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))

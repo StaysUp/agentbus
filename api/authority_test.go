@@ -598,11 +598,16 @@ func TestAgentMayWhatOwnerMay(t *testing.T) {
 			{"PATCH", "/api/v0/settings/permissions", "{}"},
 			{"PUT", "/api/v0/settings/instructions", "{}"},
 			{"POST", "/api/v0/agents", "{}"},
+			// A package grants nothing: an agent made from one passes the
+			// same door as any create.
+			{"POST", "/api/v0/agents", `{"from":{"package":"test_lead"},"with":{"harness":"claude"}}`},
 			{"DELETE", "/api/v0/agents/a1", ""},
 			{"POST", "/api/v0/tools", "{}"},
 			{"POST", "/api/v0/runners/r1/remove", ""},
 			{"PUT", "/api/v0/subscriptions/anthropic/key", "{}"},
 			{"GET", "/api/v0/subscriptions", ""},
+			{"PUT", "/api/v0/secrets/model/anthropic", `{"value":"FAKE-copy-turn-secret-0123456789"}`},
+			{"DELETE", "/api/v0/secrets/model/anthropic", ""},
 			{"POST", "/api/v0/approvals/ap_1", `{"decision":"once"}`},
 		} {
 			if tok == "abr_direct" {

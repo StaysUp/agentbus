@@ -492,9 +492,9 @@ func TestRunWithSessionRefusals(t *testing.T) {
 		// session's first turn on an agent gave it (session.agent); nothing
 		// else. A turn that cannot start touches no copy, so it records no
 		// turn.changed.
-		for _, e := range evs {
-			if e.Kind != "turn.ended" && e.Kind != "session.agent" {
-				t.Errorf("a refused turn stored %s", e.Kind)
+		for _, k := range notRunners(evs) {
+			if k != "turn.ended" && k != "session.agent" {
+				t.Errorf("a refused turn stored %s", k)
 			}
 		}
 	}
@@ -538,8 +538,8 @@ func TestRunWithSessionRefusals(t *testing.T) {
 	if evs, err := svc.store.After(before, store.Filter{}, 10); err != nil {
 		t.Fatal(err)
 	} else {
-		for _, e := range evs {
-			if e.Kind != "turn.ended" { // control's session-less reactor trigger
+		for _, k := range notRunners(evs) {
+			if k != "turn.ended" { // control's session-less reactor trigger
 				t.Error("a queued turn stored events before its turn started")
 			}
 		}
@@ -604,7 +604,7 @@ func TestRunWithSessionRefusals(t *testing.T) {
 			t.Fatal(err)
 		} else {
 			for _, e := range evs {
-				if e.Kind != "turn.ended" {
+				if e.Kind != "turn.ended" && !strings.HasPrefix(string(e.Kind), "runner.") { // as notRunners
 					t.Errorf("%s: stored %s", tc.name, e.Data)
 				}
 			}
@@ -617,8 +617,8 @@ func TestRunWithSessionRefusals(t *testing.T) {
 		!strings.HasPrefix(out["error"].(string), `this session's agent is "claude"`) {
 		t.Errorf("another agent: %d %.200s, want 409 naming the session's agent", code, raw)
 	}
-	if evs, err := svc.store.After(last, store.Filter{}, 10); err != nil || len(evs) != 0 {
-		t.Errorf("another agent: stored %d events %v", len(evs), err)
+	if evs, err := svc.store.After(last, store.Filter{}, 10); err != nil || len(notRunners(evs)) != 0 {
+		t.Errorf("another agent: stored %v %v", notRunners(evs), err)
 	}
 	for _, tc := range []struct{ name, body string }{
 		{"not an object", `["a"]`},
@@ -639,9 +639,9 @@ func TestRunWithSessionRefusals(t *testing.T) {
 		if evs, err := svc.store.After(before, store.Filter{}, 10); err != nil {
 			t.Fatal(err)
 		} else {
-			for _, e := range evs {
-				if e.Kind != "turn.ended" {
-					t.Errorf("session %s: stored events", sess)
+			for _, k := range notRunners(evs) {
+				if k != "turn.ended" {
+					t.Errorf("session %s: stored %s", sess, k)
 				}
 			}
 		}
