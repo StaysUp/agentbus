@@ -45,9 +45,12 @@ type Shape struct {
 	// its own kind with no separator: FindAllStringIndex only starts
 	// looking for its next match after the last one it kept, so a real
 	// credential right after a lookalike can have its own prefix eaten by
-	// the lookalike's match and never be found at all. Set true only on a
+	// the lookalike's match and never be found at all. Set true on a
 	// shape with no \b at either end (see the comment on those rows
-	// below); it costs the shape's matching one scan per start position
+	// below), and on the JWT, whose header-and-payload can be read again
+	// as the next JWT's start (eyJ.. . eyJ.. . eyJ..sig): one match then
+	// ends at the second dot and the real signature is never looked at.
+	// It costs the shape's matching one scan per start position
 	// instead of one scan total, so it stays off the common case.
 	glued bool
 }
@@ -122,7 +125,7 @@ var Shapes = []Shape{
 	// Header and claims are base64url JSON objects. "{" then a quote or a
 	// space encodes as ey, "{" then a line break or a tab as ew (RFC 7519
 	// allows the white space). The signature may be empty (alg none).
-	{"a JWT", regexp.MustCompile(`(?:\b|_)e[wy][A-Za-z0-9_-]{8,}\.e[wy][A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`), false},
+	{"a JWT", regexp.MustCompile(`(?:\b|_)e[wy][A-Za-z0-9_-]{8,}\.e[wy][A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`), true},
 	// AgentBus's own: turns (abq_), enrollment (abe_), a runner's turn
 	// (abr_), a turn's own (abt_), a turn's stand-in credential (abs_), a
 	// listing of models (abm_), and the person's API keys (abp_, every key
@@ -355,7 +358,7 @@ func hide(s string, rest func(text string, i int) (int, int), values map[[2]int]
 					if sh.re == awsKeyID && !awsKeyStart(text, m[0]) {
 						continue
 					}
-					sp.add(m[0], m[1])
+					sp.add(keyStart(text, m[0]), m[1])
 				}
 				continue
 			}
@@ -376,14 +379,6 @@ func hide(s string, rest func(text string, i int) (int, int), values map[[2]int]
 	return sp.apply(s, values)
 }
 
-// allStarts is every place re matches in s, one match per start position,
-// even one that starts inside another: FindAllStringIndex only resumes
-// looking after the end of the match it kept, so when a shape's own body can
-// glue onto another occurrence of its own prefix (found in review,
-// 2026-12-14: a lookalike's fixed-width body can run on into a real token's
-// own prefix and eat it), the real token right after is never looked for at
-// its own start and is missed whole. Overlapping results are safe: spans.add
-// merges them into the one Marker that covers both.
 // keyStart is where the key of a Shapes match at i begins: past the
 // underscore a row's (?:\b|_) took, which is the text's, not the key's, so
 // invalid_auth_xoxb-... is hidden as invalid_auth_[hidden] (#570). No key
@@ -395,6 +390,14 @@ func keyStart(s string, i int) int {
 	return i
 }
 
+// allStarts is every place re matches in s, one match per start position,
+// even one that starts inside another: FindAllStringIndex only resumes
+// looking after the end of the match it kept, so when a shape's own body can
+// glue onto another occurrence of its own prefix (found in review,
+// 2026-12-14: a lookalike's fixed-width body can run on into a real token's
+// own prefix and eat it), the real token right after is never looked for at
+// its own start and is missed whole. Overlapping results are safe: spans.add
+// merges them into the one Marker that covers both.
 func allStarts(re *regexp.Regexp, s string) [][2]int {
 	var out [][2]int
 	for i := 0; i < len(s); {
