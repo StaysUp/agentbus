@@ -1004,7 +1004,7 @@ var routes = slices.Concat([]route{
 		replies: []reply{ok(200, SignedIn{}, "An API key."), badRequest,
 			fail(http.StatusUnauthorized, "The code is wrong, used or expired."),
 			fail(http.StatusUnsupportedMediaType, "The body is not application/json."), 
-				 fail(http.StatusServiceUnavailable, "Sign-in is not available here, or the cockpit's key could not be made.")},
+			 fail(http.StatusServiceUnavailable, "Sign-in is not available here, or the cockpit's key could not be made.")},
 		public: true},
 	{method: "POST", path: SignInCodesPath, op: "newSignInCode", action: run.ActAdmin,
 		tag:     "Service",
