@@ -148,6 +148,23 @@ func TestNamedReviewShapes(t *testing.T) {
 		{"error: --token \nFAKEsample012345", "error: --token \n[hidden]"},
 		{"error: unexpected_token: expected } at position 42", "error: unexpected_token: [hidden]"},
 		{"error: foreign_key: insert violates constraint fk_users", "error: foreign_key: insert violates constraint fk_users"},
+		// A signing, encryption, master or session key is a credential by
+		// its name, as a private key is; other *_key names stay code's.
+		{"error: signing_key=FAKEsample012345 rejected", "error: signing_key=[hidden]"},
+		{"error: SIGNING_KEY=FAKEsample012345 rejected", "error: SIGNING_KEY=[hidden]"},
+		{`{"encryption_key":"FAKEsample012345"}`, `{"encryption_key":[hidden]`},
+		{"error: master_key: FAKEsample012345 rejected", "error: master_key: [hidden]"},
+		{"error: session_key=FAKEsample012345 rejected", "error: session_key=[hidden]"},
+		{"run --signing-key FAKEsample012345 failed", "run --signing-key [hidden]"},
+		{"run --encryption-key FAKEsample012345 failed", "run --encryption-key [hidden]"},
+		{"error: my_signing_key=FAKEsample012345 rejected", "error: my_signing_key=[hidden]"},
+		{"error: designing_key=42 rejected", "error: designing_key=42 rejected"},
+		{"error: mySigningKey=FAKEsample012345 rejected", "error: mySigningKey=[hidden]"},
+		{"error: serviceSessionKey: FAKEsample012345 rejected", "error: serviceSessionKey: [hidden]"},
+		{"run --signingkey FAKEsample012345 failed", "run --signingkey [hidden]"},
+		{"run --encryptionkey FAKEsample012345 failed", "run --encryptionkey [hidden]"},
+		{"run --masterkey FAKEsample012345 failed", "run --masterkey [hidden]"},
+		{"run --sessionkey FAKEsample012345 failed", "run --sessionkey [hidden]"},
 		// Codex re-look: a value that only starts with the marker is not
 		// hidden already; a part hidden across lines carries the line on.
 		{"error: headers map[Authorization:[hidden]prefix\nFAKEsample012345]]", "error: headers map[Authorization:[hidden]"},
