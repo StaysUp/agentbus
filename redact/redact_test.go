@@ -31,6 +31,8 @@ func TestHidesEachShape(t *testing.T) {
 			"GOCSPX-FAKEfake0123456789", "invalid_client: "},
 		{"Google OAuth client secret, cut by an error's bound", "invalid_client: GOCSPX-FAKEfake0123456789",
 			"GOCSPX-FAKEfake0123456789", "invalid_client: "},
+		{"Google OAuth client secret after a word character", "invalid_client: xGOCSPX-FAKEfake0123456789FAKEfake01 rejected",
+			"GOCSPX-FAKEfake0123456789", "invalid_client: x"},
 		{"xAI", "Incorrect API key provided: xai-FAKEfake0123456789FAKEfake0123456789FAKEfake0123456789.",
 			"xai-FAKEfake0123456789", "Incorrect API key provided: "},
 		{"GitHub classic", "Bad credentials ghp_FAKEfake0123456789FAKEfake0123456789",
