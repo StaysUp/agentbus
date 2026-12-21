@@ -228,39 +228,41 @@ func (s *Space) mergeFolder(ctx context.Context, base string, folders FolderPath
 		return UpdateResult{}, err
 	}
 	_, _, code, rerr := s.runGitIn(ctx, trialWT, trialIdx, "merge-recursive", baseCommit, "--", oursCommit, theirsCommit)
-	var unresolved []string
-	switch {
-	case code == 0:
-		// clean
-	case code == 1:
-		// A real conflict: the same paths changed on both sides.
-		conflicts, cerr := s.unmergedPaths(ctx, trialWT, trialIdx)
-		if cerr != nil {
-			return UpdateResult{}, cerr
-		}
-		if !merge {
-			// Name them and change nothing.
-			return UpdateResult{Clean: false, Conflicts: conflicts}, nil
-		}
-		// A merge: stage each conflicting file with both sides between conflict
-		// markers, so the merge below writes it into the copy for the agent to
-		// resolve. A conflict markers cannot show (a binary file, a link, a file
-		// one side removed) would let one side win silently, so then the merge
-		// changes nothing, as an update does, and names those files.
-		unmergeable, err := s.stageResolved(ctx, trialIdx, tmp, conflicts)
+	var unresolved, unmergeable []string
+	switch code {
+	case 0:
+	case 1:
+		unresolved, err = s.unmergedPaths(ctx, trialWT, trialIdx)
 		if err != nil {
 			return UpdateResult{}, err
 		}
-		if len(unmergeable) > 0 {
-			return UpdateResult{Clean: false, Conflicts: conflicts, Unmergeable: unmergeable}, nil
+		if merge {
+			unmergeable, err = s.stageResolved(ctx, trialIdx, tmp, unresolved)
+			if err != nil {
+				return UpdateResult{}, err
+			}
 		}
-		unresolved = conflicts
 	default:
 		if ctx.Err() != nil {
 			return UpdateResult{}, ctx.Err()
 		}
 		_ = rerr
 		return UpdateResult{}, errGit
+	}
+
+	// Git sees only the executable bit. Check the exact permissions even
+	// after a clean text merge, before publishing either checkpoint.
+	baseModes := s.loadModesRaw(baseName)
+	oursModes := s.loadModesRaw(headName)
+	modeConflicts, err := s.modeConflicts(ctx, baseModes, oursModes, theirsModes, baseCommit, oursCommit, theirsCommit)
+	if err != nil {
+		return UpdateResult{}, err
+	}
+	if merge {
+		unmergeable = sortedUnion(unmergeable, modeConflicts)
+	}
+	if len(unmergeable) > 0 || (!merge && (len(unresolved) > 0 || len(modeConflicts) > 0)) {
+		return UpdateResult{Conflicts: sortedUnion(unresolved, modeConflicts), Unmergeable: unmergeable}, nil
 	}
 
 	mergedTree, err := s.shadowGitIn(ctx, trialWT, trialIdx, "write-tree")
@@ -301,8 +303,6 @@ func (s *Space) mergeFolder(ctx context.Context, base string, folders FolderPath
 	// than the folder's restrictive bit. The content still merges (rename
 	// followed); only the restrictive bit on that one renamed file is lost, never
 	// widening another file, so it loosens at worst and never corrupts content.
-	baseModes := s.loadModesRaw(baseName)
-	oursModes := s.loadModesRaw(headName)
 	seenMode := map[string]bool{}
 	mergedModes := map[string]string{}
 	chooseMode := func(p string) {
@@ -408,6 +408,47 @@ func (s *Space) mergeFolder(ctx context.Context, base string, folders FolderPath
 		return UpdateResult{}, err
 	}
 	return done, nil
+}
+
+// modeConflicts finds regular files whose two sides changed permissions
+// differently. A missing override can mean 0644, 0755 or no file, so read
+// Git's modes for those paths. Git handles removals and type changes.
+func (s *Space) modeConflicts(ctx context.Context, base, ours, theirs map[string]string, baseCommit, oursCommit, theirsCommit string) ([]string, error) {
+	paths := map[string][3]string{}
+	for _, modes := range []map[string]string{base, ours, theirs} {
+		for p, m := range modes {
+			if m != base[p] || m != ours[p] || m != theirs[p] {
+				paths[p] = [3]string{base[p], ours[p], theirs[p]}
+			}
+		}
+	}
+	for i, commit := range []string{baseCommit, oursCommit, theirsCommit} {
+		var tree map[string]treeEntry
+		for p, modes := range paths {
+			if modes[i] != "" {
+				continue
+			}
+			if tree == nil {
+				var err error
+				tree, err = s.treeEntries(ctx, commit)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if mode := tree[p].mode; regularMode(mode) {
+				modes[i] = mode
+				paths[p] = modes
+			}
+		}
+	}
+	var conflicts []string
+	for p, modes := range paths {
+		b, o, t := modes[0], modes[1], modes[2]
+		if o != "" && t != "" && o != t && o != b && t != b {
+			conflicts = append(conflicts, p)
+		}
+	}
+	return conflicts, nil
 }
 
 // stageResolved records each conflicting path in the trial index idx at stage
