@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -181,6 +182,16 @@ func CopyGrantsOutside(home, record, userHome string, grants []string, signIn fu
 			if what := signInOf(signIn, realUser, src, rel); what != "" {
 				if src == top {
 					return &Error{Why: "a home_files entry is " + what + "; vendor sign-ins stay with control: " + g}
+				}
+				return nil
+			}
+			// The record holds one name a line, a part marked by partMark at its
+			// end: a name with a line break, or ending in partMark, would read back
+			// as another file, and the next call would remove the session's own.
+			// Named, the call is refused; in a folder, it is left out.
+			if strings.Contains(rel, "\n") || strings.HasSuffix(rel, partMark) {
+				if src == top {
+					return &Error{Why: "a home_files entry has a name the record of home_files cannot hold: " + strconv.Quote(g)}
 				}
 				return nil
 			}
