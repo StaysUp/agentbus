@@ -304,7 +304,7 @@ func (m *matcher) look(s string, add func(i, j int)) {
 	for _, text := range texts[:n] {
 		if mayHoldOwn(text) {
 			for _, loc := range ownShape.FindAllStringIndex(text, -1) {
-				add(loc[0], loc[1])
+				add(keyStart(text, loc[0]), loc[1])
 			}
 		}
 		m.findHashed(text, add)
