@@ -20,6 +20,9 @@ type Plan struct {
 	// Windows are the reply headers of each window, read on every model
 	// reply of a call of this harness. A header not listed is never read.
 	Windows []PlanWindow
+	// ZeroWithoutWindowIsAbsent means zero usage with neither a duration
+	// nor a reset time signals that the window is absent.
+	ZeroWithoutWindowIsAbsent bool
 	// Quota, when set, is a service call whose reply body says the usage.
 	Quota *PlanQuota
 	// Vendor is the vendor the gateway records the harness's model calls

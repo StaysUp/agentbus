@@ -49,14 +49,14 @@ type KeyInput struct {
 // its plan usage.
 type SubscriptionState struct {
 	Harness    string        `json:"harness" doc:"The harness, such as claude."`
-	Usage      []PlanReading `json:"usage,omitempty" doc:"How much of the plan is used, per window, as the vendor said on the latest model reply of a turn on the tool's own login: one reading per account and window (an account on two machines is one reading), or per runner and window for a tool whose status names no account. Shortest window first. Absent until such a reply: claude and codex say it on each reply; agy says it on startup; other harnesses do not."`
-	UsageKnown *bool         `json:"usage_known,omitempty" doc:"Whether plan usage is known: true when at least one window has been read on a turn on the tool's own login, false when none has (unknown, not unused)."`
+	Usage      []PlanReading `json:"usage,omitempty" doc:"How much of the plan is used, per window, as the vendor said on the latest model reply of a turn on the tool's own login: one reading per account and window (an account on two machines is one reading), or per runner and window for a tool whose status names no account. Shortest window first. Omitted when no windows are available."`
+	UsageKnown *bool         `json:"usage_known,omitempty" doc:"True when at least one window is listed. False means usage is unknown."`
 }
 
 // PlanReading is one window of a subscription's plan, from its latest
 // plan.usage.
 type PlanReading struct {
-	Window        string     `json:"window" doc:"The vendor's name for the window: 5h or 7d for claude, primary or secondary for codex."`
+	Window        string     `json:"window" doc:"The vendor's name for the window: 5h or 7d for claude, primary or secondary for codex. A codex window with zero usage and neither a duration nor a reset time is omitted."`
 	WindowMinutes int        `json:"window_minutes,omitempty" doc:"The window's length in minutes, such as 300 (5 hours) or 10080 (a week). Absent when the vendor did not say."`
 	UsedPercent   float64    `json:"used_percent" doc:"How much of the window is used, 0 to 100. It can pass 100 when the plan is over its limit."`
 	ResetsAt      *time.Time `json:"resets_at,omitempty" doc:"When the window resets, as the vendor says."`
@@ -74,8 +74,8 @@ type PlanUsageList struct {
 // SubscriptionUsage is one connected subscription's plan usage.
 type SubscriptionUsage struct {
 	Harness    string        `json:"harness" doc:"The harness, such as claude."`
-	Usage      []PlanReading `json:"usage" doc:"How much of the plan is used, per window, as in GET /api/v0/subscriptions. Shortest window first. Empty until a reply of a turn on the tool's own login, or a runner's probe of its status command (agy), said it."`
-	UsageKnown bool          `json:"usage_known" doc:"At least one window has been read. False means unknown, not unused."`
+	Usage      []PlanReading `json:"usage" doc:"How much of the plan is used, per window, as in GET /api/v0/subscriptions. Shortest window first. Empty when no windows are available."`
+	UsageKnown bool          `json:"usage_known" doc:"True when at least one window is listed. False means usage is unknown."`
 }
 
 const noSubscriptions = "this service keeps no keys: it is not control"
@@ -97,7 +97,7 @@ var subscriptionRoutes = []route{
 	{method: "GET", path: "/api/v0/subscriptions", op: "listSubscriptions", action: run.ActAdmin,
 		tag:     "Settings",
 		summary: "List keys and plans",
-		doc: "What the Keys tab shows from control: the keys set there (api_keys), and for each harness whose own login a plan turn uses, how much of its plan is used (usage, with usage_known false when no reading has come yet). " +
+		doc: "What the Keys tab shows from control: the keys set there (api_keys), and for each harness whose own login a plan turn uses, how much of its plan is used (usage, with usage_known false when no windows are listed). " +
 			"Since 0.6.11 a plan turn uses its tool's own login on the machine that runs it. Whether each tool is logged in on each machine is in GET /api/v0/runners (login, per CLI, per runner): yes, no, ineligible or unknown. A plan turn on a machine where its tool is not logged in, or logged in with an account its vendor says is not eligible, ends failed with a sentence that says what to do there. Plan usage comes from the tool's model calls, and for agy also from its status command (agy usage), which each runner runs on its own probe schedule. Control holds no personal login, and never reads, lists or removes a token file a Connect kept before 0.6.11.",
 		replies: []reply{ok(200, SubscriptionList{}, "The keys and plans."), fail(404, noSubscriptions)},
 		serve:   plain((*API).listSubscriptions)},
@@ -331,14 +331,20 @@ func (a *API) planUsage() []event.Event {
 	return evs
 }
 
-// usageOf is harness's readings among plans of turns on the tool's own login,
-// shortest window first. A reading of a token control kept before 0.6.11
-// (one with a connection) is left out: that token is no longer used.
-func usageOf(plans []event.Event, harness string) []PlanReading {
+// usageOf lists the harness's own-login readings, shortest window first.
+// Skip readings from tokens kept before 0.6.11 (those with a connection).
+func usageOf(plans []event.Event, name string) []PlanReading {
+	plan := harness.PlanOf(name)
 	var out []PlanReading
 	for _, e := range plans {
 		p := e.Plan
-		if p.Subscription != harness || p.Connection != "" {
+		if p.Subscription != name || p.Connection != "" {
+			continue
+		}
+		// Filter after the store picks the latest reading. An absent window
+		// supersedes any earlier reading for the same runner and window.
+		// The stored percentage is already rounded to two decimal places.
+		if plan != nil && plan.ZeroWithoutWindowIsAbsent && p.UsedPercent == 0 && p.WindowMinutes == 0 && p.ResetsAt == nil {
 			continue
 		}
 		out = append(out, PlanReading{Window: p.Window, WindowMinutes: p.WindowMinutes, UsedPercent: p.UsedPercent,

@@ -1,0 +1,1 @@
+- **Codex** shows the weekly quota when there is no second limit.
