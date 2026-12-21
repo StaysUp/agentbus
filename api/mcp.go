@@ -370,7 +370,7 @@ func (a *API) callTool(r *http.Request, st servedTool, args map[string]any, call
 	if rec.code == 0 {
 		return fail("the tool's route did not answer")
 	}
-	ran := rec.code > 0
+	ran := rec.code != http.StatusUnauthorized
 	text := strings.TrimSpace(rec.body.String())
 	if rec.code >= 400 {
 		res := fail(toolStatus(rec.code) + ": " + text)

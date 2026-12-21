@@ -217,7 +217,7 @@ func (a *API) runCall(r *http.Request, st servedTool, args map[string]any) toolR
 	if rec.code == 0 {
 		return toolFail("the tool's route did not answer")
 	}
-	ran := rec.code > 0
+	ran := rec.code != http.StatusUnauthorized
 	text := callReplyCut(strings.TrimSpace(rec.body.String()), from, method == http.MethodGet)
 	if rec.code >= 400 {
 		res := toolFail(toolStatus(rec.code) + ": " + text)
