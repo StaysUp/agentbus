@@ -536,6 +536,31 @@ type usage struct {
 	CandidatesTokenCount    int `json:"candidatesTokenCount"`
 	ThoughtsTokenCount      int `json:"thoughtsTokenCount"`
 	CachedContentTokenCount int `json:"cachedContentTokenCount"`
+	// ToolUsePromptTokenCount is the prompt of a built-in tool the model ran
+	// (googleSearch, codeExecution): input, outside promptTokenCount
+	// (totalTokenCount = prompt + tool-use prompt + thoughts + candidates).
+	ToolUsePromptTokenCount int `json:"toolUsePromptTokenCount"`
+
+	unknown []event.Unexpected // fields of usageMetadata no reference names
+}
+
+// knownUsage are the fields of usageMetadata in the Gemini API reference.
+var knownUsage = adapter.Names("promptTokenCount", "cachedContentTokenCount", "candidatesTokenCount",
+	"toolUsePromptTokenCount", "thoughtsTokenCount", "totalTokenCount", "promptTokensDetails",
+	"cacheTokensDetails", "candidatesTokensDetails", "toolUsePromptTokensDetails", "serviceTier")
+
+// UnmarshalJSON reads usageMetadata and notes each field it does not know,
+// as the other adapters note theirs: a new count is reported, never dropped
+// without a word.
+func (u *usage) UnmarshalJSON(b []byte) error {
+	type plain usage
+	var p plain
+	if err := json.Unmarshal(b, &p); err != nil {
+		return err
+	}
+	*u = usage(p)
+	u.unknown = adapter.UnknownFields(b, "usageMetadata", knownUsage, nil)
+	return nil
 }
 
 type chunk struct {
@@ -677,6 +702,11 @@ func (Adapter) ResponseEvents(status int, contentType string, b []byte) ([]event
 	if r.finish != "" && !knownFinish.Has(r.finish) {
 		u.Value("response.candidates[].finishReason", strings.ToLower(r.finish))
 	}
+	if r.usage != nil {
+		for _, x := range r.usage.unknown {
+			u.Admit(x)
+		}
+	}
 	return append(fromReply(r, status, problem), u.Events()...), nil
 }
 
@@ -691,10 +721,11 @@ func fromReply(r reply, status int, problem string) []event.Event {
 	resp := event.Event{Kind: event.ModelResponded, Model: r.model, Text: text(r.parts), StopReason: r.finish,
 		Status: status, Error: problem}
 	if u := r.usage; u != nil {
-		// promptTokenCount counts the cached tokens too, and thoughts are
-		// paid as output: the same split as the other adapters'.
+		// promptTokenCount counts the cached tokens too, a built-in tool's
+		// prompt is input beside it, and thoughts are paid as output: the
+		// same split as the other adapters'.
 		resp.Usage = &event.Usage{
-			InputTokens:     u.PromptTokenCount - u.CachedContentTokenCount,
+			InputTokens:     u.PromptTokenCount - u.CachedContentTokenCount + u.ToolUsePromptTokenCount,
 			OutputTokens:    u.CandidatesTokenCount + u.ThoughtsTokenCount,
 			CacheReadTokens: u.CachedContentTokenCount,
 		}
