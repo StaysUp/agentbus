@@ -47,6 +47,13 @@ var claudeJSONTo = []string{".claude.json", filepath.Join(".claude", ".claude.js
 // mcpServers is the one key of ClaudeJSON copied.
 const mcpServers = "mcpServers"
 
+// recordMark is the first line of a record CopyGrants writes. A name in
+// the record never starts with a slash, so no name reads as it. A record
+// without it was written before names with a line break were left out: a
+// line of it may be part of such a name, the session's own file in
+// appearance, so it removes nothing (#600).
+const recordMark = "/home_files 2"
+
 // partMark ends a record line that names a file the runner merged a part
 // into (ClaudeJSON), not one it wrote: taken back, the part is removed and
 // the file stays.
@@ -100,7 +107,12 @@ func CopyGrantsOutside(home, record, userHome string, grants []string, signIn fu
 		return &Error{Why: "the record of the session's earlier home_files could not be read"}
 	}
 	old, oldParts := map[string]bool{}, map[string]bool{}
-	for _, line := range strings.Split(string(b), "\n") {
+	lines := strings.Split(string(b), "\n")
+	marked := lines[0] == recordMark
+	if marked {
+		lines = lines[1:]
+	}
+	for _, line := range lines {
 		if line == "" {
 			continue
 		}
@@ -250,7 +262,7 @@ func CopyGrantsOutside(home, record, userHome string, grants []string, signIn fu
 
 	// The runner's earlier files that no grant names any more go.
 	for rel := range old {
-		if !seen[rel] {
+		if marked && !seen[rel] {
 			if err := root.Remove(rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return &Error{Why: "an earlier home_files entry could not be removed from the session's home"}
 			}
@@ -260,7 +272,7 @@ func CopyGrantsOutside(home, record, userHome string, grants []string, signIn fu
 	// The record is written whatever happens below: what is the runner's,
 	// so the next call removes it.
 	defer func() {
-		if err := writeRecord(record, []byte(strings.Join(wrote, "\n"))); err != nil && ret == nil {
+		if err := writeRecord(record, []byte(strings.Join(append([]string{recordMark}, wrote...), "\n"))); err != nil && ret == nil {
 			ret = &Error{Why: "the record of the session's home_files could not be written"}
 		}
 	}()
@@ -272,7 +284,7 @@ func CopyGrantsOutside(home, record, userHome string, grants []string, signIn fu
 			if err := mergeMCP(root, to, servers); err != nil {
 				return err
 			}
-		case oldParts[to]:
+		case oldParts[to] && marked:
 			if err := mergeMCP(root, to, nil); err != nil {
 				return err
 			}
