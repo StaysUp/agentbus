@@ -1197,16 +1197,29 @@ func suggestRule(c command) string {
 // (runsNext): uv run pytest suggests uv run pytest, since uv run alone would
 // allow any command. The inner command is suggested as it would be on its own,
 // so uv run python scripts/check.py keeps the script, and an inner command
-// with no entry has none here.
+// with no entry has none here. Nor has one that runs a command itself (a
+// shell, a wrapper such as env, find, another runner): the guard reads that
+// command only when the program stands alone, so after a runner the entry
+// uv run sh would allow uv run sh -c with any script.
 func suggestRunner(c command, prog, sub string, inner []word) string {
+	if len(inner) == 0 || inner[0].kind != exactWord {
+		return ""
+	}
+	name, ok := inner[0].base()
+	if _, wraps := wrappers[name]; !ok || wraps || isShell(name) || name == "find" {
+		return ""
+	}
+	if len(inner) > 1 && runsNext(name, inner[1].text) {
+		return ""
+	}
 	rule := strings.Fields(suggestRule(command{words: inner}))
-	if len(rule) == 0 || inner[0].kind != exactWord {
+	if len(rule) == 0 {
 		return ""
 	}
 	// Past the first word an entry compares words whole, not by base name.
 	rule[0] = inner[0].text
 	r := prog + " " + sub + " " + strings.Join(rule, " ")
-	if !ruleShape(r) || !exactMatch(strings.Fields(r), c) {
+	if !ruleShape(r) || !exactMatch(strings.Fields(r), c) || RuleUnreadIn("allow", r) != "" {
 		return ""
 	}
 	return r

@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -41,9 +42,18 @@ func TestSuggestRuleKeepsRunnersCommand(t *testing.T) {
 	for _, line := range []string{
 		"uv run", "uv run --with x pytest", "uv run $CMD", "npm exec -- prettier",
 		"uv run python -c 'import os'", "poetry run git -C repo status",
+		// The guard reads what these run when they stand alone, but not after
+		// a runner, where the entry would allow any command through them.
+		"uv run sh ./script.sh", "uv run bash script.sh", "uv run /bin/sh ./script.sh",
+		"uv run env FOO=1 pytest", "uv run timeout 5 pytest", "uv run sudo make",
+		"uv run find . -name x",
+		// A runner in a runner is not followed, however deep.
+		"uv run npm exec prettier", strings.Repeat("uv run ", 1000) + "pytest",
+		// The permissions API would refuse the entry (RuleUnreadIn).
+		"uv run './scripts/check$prod.py'",
 	} {
 		if got := b.suggestRules(line); len(got) != 0 {
-			t.Errorf("suggestRules(%q) = %q, want none", line, got)
+			t.Errorf("suggestRules(%.60q) = %.60q, want none", line, got)
 		}
 	}
 	// Other subcommands of the same programs are as before.
