@@ -810,7 +810,7 @@ type Event struct {
 	// and mail.sent (POST /api/v0/mail) requests. Retries with matching key and
 	// hash return the original record; mismatched hashes are rejected. Mail keys
 	// are scoped per sender (store/mail.go).
-	IdempotencyKey string `json:"idempotency_key,omitempty" doc:"On turn.started: the idempotency_key POST /api/v0/turns was sent with. A retry with the same key returns this turn and starts nothing. On mail.sent: the idempotency_key send_mail was sent with. A retry with the same key from the same sender returns the message the key first sent and sends nothing new."`
+	IdempotencyKey string `json:"idempotency_key,omitempty" doc:"On turn.started: the idempotency_key POST /api/v0/turns was sent with. A retry with the same key returns this turn and starts nothing. On mail.sent: the SHA-256, in hex, of the idempotency_key send_mail was sent with, never the key itself. A retry with the same key from the same sender returns the message the key first sent and sends nothing new."`
 	RequestHash    string `json:"request_hash,omitempty" doc:"With idempotency_key: the SHA-256, in hex, of the request's fields. A request with the same key and other fields is refused."`
 	// Mail, only on a mail.sent: the addressing of the mail (api/mail.go).
 	Mail *Mail `json:"mail,omitempty" doc:"On mail.sent: the addressing of the mail: who sent it and to whom, the text, and the message it answers. From and FromName are as control's record knows the sender, read from the sender's own credential, never from the request."`

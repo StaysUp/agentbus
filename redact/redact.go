@@ -55,8 +55,12 @@ type Shape struct {
 // AgentBus credential in everything it records, one it never handled
 // included: an API key a Direct agent made reaches a runner's record inside
 // the agent's tool output, and only control knew its value (found in
-// review, 2026-12-09).
-var ownShape = regexp.MustCompile(`\bab[eoqrstmpx]_[A-Za-z0-9._-]{16,}`)
+// review, 2026-12-09). abx_ must start with 16 hex digits, as a
+// participant's credential does: a label such as abx_release_candidate
+// stays readable, and a credential an error cut is still hidden. Past those
+// 16 it runs on as the others do, so a credential glued straight after it
+// is hidden with it and never left without its prefix.
+var ownShape = regexp.MustCompile(`\b(?:ab[eoqrstmp]_[A-Za-z0-9._-]{16,}|abx_[0-9a-f]{16}[A-Za-z0-9._-]*)`)
 
 // Shapes are the kinds of credential known by their look. Per-vendor facts
 // live here as data, one row each; nothing else in the module branches on a

@@ -102,21 +102,12 @@ func (s *Store) AppendMail(e event.Event, capCount int64, capBytes int64) (id st
 		return "", 0, "", false, fmt.Errorf("store: write %s: %w", e.Kind, terr)
 	}
 	if e.IdempotencyKey != "" {
-		e.IdempotencyKey = mailKeyHash(e.IdempotencyKey)
-		var gotSeq int64
-		var gotID, gotHash sql.NullString
-		err = tx.QueryRow(`SELECT seq, json_extract(data, '$.id'), json_extract(data, '$.request_hash')
-			FROM events WHERE kind = ? AND json_extract(data, '$.mail.from') = ? AND json_extract(data, '$.idempotency_key') = ? ORDER BY seq LIMIT 1`,
-			string(event.MailSent), e.Mail.From, e.IdempotencyKey).Scan(&gotSeq, &gotID, &gotHash)
-		switch {
-		case err == nil:
+		gotID, gotSeq, gotHash, found, kerr := mailByKeyIn(tx, e.Mail.From, e.IdempotencyKey)
+		if kerr != nil || found {
 			_ = tx.Rollback()
-			return gotID.String, gotSeq, gotHash.String, false, nil
-		case errors.Is(err, sql.ErrNoRows):
-		default:
-			_ = tx.Rollback()
-			return "", 0, "", false, fmt.Errorf("store: send mail by key: %w", err)
+			return gotID, gotSeq, gotHash, false, kerr
 		}
+		e.IdempotencyKey = mailKeyHash(e.IdempotencyKey)
 	}
 	unread, unreadBytes, err := s.mailUnread(tx, e.Mail.To)
 	if err != nil {
@@ -139,6 +130,30 @@ func (s *Store) AppendMail(e event.Event, capCount int64, capBytes int64) (id st
 	}
 	s.notify()
 	return out.ID, out.Seq, "", true, nil
+}
+
+// MailByKey is the message the sender from sent under key: its id, its seq
+// and its request_hash, with found false when it sent none under that key. It
+// is the check AppendMail makes first, for a caller that needs the answer
+// before any other check of a send.
+func (s *Store) MailByKey(from, key string) (id string, seq int64, requestHash string, found bool, err error) {
+	return mailByKeyIn(s.r, from, key)
+}
+
+// mailByKeyIn is the first message the sender from sent under key (the
+// sender's own, not yet hashed), read through x. An error is the read's alone.
+func mailByKeyIn(x execer, from, key string) (id string, seq int64, requestHash string, found bool, err error) {
+	var gotID, gotHash sql.NullString
+	err = x.QueryRow(`SELECT seq, json_extract(data, '$.id'), json_extract(data, '$.request_hash')
+		FROM events WHERE kind = ? AND json_extract(data, '$.mail.from') = ? AND json_extract(data, '$.idempotency_key') = ? ORDER BY seq LIMIT 1`,
+		string(event.MailSent), from, mailKeyHash(key)).Scan(&seq, &gotID, &gotHash)
+	switch {
+	case err == nil:
+		return gotID.String, seq, gotHash.String, true, nil
+	case errors.Is(err, sql.ErrNoRows):
+		return "", 0, "", false, nil
+	}
+	return "", 0, "", false, fmt.Errorf("store: send mail by key: %w", err)
 }
 
 // mailUnread counts the mail addressed to to past its cursor: how many
@@ -321,5 +336,5 @@ func (s *Store) MailInbox(to string, after int64, limit, maxBytes int) (msgs []M
 // overhead for metadata fields.
 func mailSize(m *event.Mail) int64 {
 	body, _ := json.Marshal(m.Body)
-	return int64(len(body)) + 256 + int64(len(m.From)) + int64(len(m.FromName)) + int64(len(m.InReplyTo))
+	return int64(len(body)) + 256 + int64(len(m.To)) + int64(len(m.From)) + int64(len(m.FromName)) + int64(len(m.InReplyTo))
 }

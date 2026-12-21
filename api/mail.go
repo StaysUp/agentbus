@@ -11,9 +11,9 @@ package api
 // acking past the newest message in the mailbox is rejected.
 //
 // Sender provenance (from, from_name) is derived strictly from the caller's
-// server-side grant. Session addressing uses the same reach checks as other
-// session routes: participants require explicit scope grants, turn tokens use
-// c.May(ActMail, InSession(...)), and API keys have full reach.
+// server-side grant. Session addressing is checked at the caller's own reach:
+// participants require explicit scope grants, turn tokens reach only their own
+// session's branch (inBranch), and API keys use c.May(ActMail, ...).
 
 import (
 	"errors"
@@ -65,9 +65,12 @@ const (
 	noMailMessage    = "no such message"
 	invisibleReply   = "in_reply_to names a message the sender cannot see"
 	participantScope = "a participant may address only the sessions its scope authorizes; the operator allows one with agentbus participant allow"
-	mailFull         = "the addressee's mailbox is full; read and ack its mail first"
-	badMailCursor    = "cursor is required: a whole number, 0 or more."
-	cursorTooNew     = "a cursor past the newest message this mailbox holds is refused; acknowledge one it answered."
+	// mailBranchRefused: a turn's mail to a session outside its branch
+	// (inBranch), in the words of the rule that refused it.
+	mailBranchRefused = "a turn token sends mail only to its own session and the sessions in its branch: those its session opened, and those below them"
+	mailFull          = "the addressee's mailbox is full; read and ack its mail first"
+	badMailCursor     = "cursor is required: a whole number, 0 or more."
+	cursorTooNew      = "a cursor past the newest message this mailbox holds is refused; acknowledge one it answered."
 )
 
 // MailRequest is send_mail's body.
@@ -131,6 +134,13 @@ type MailCursorRequest struct {
 	// answers the stored cursor and moves nothing, and one past the newest
 	// message the mailbox holds is refused.
 	Cursor int64 `json:"cursor" doc:"A seq at or below the newest message the mailbox holds. The ack moves the mailbox's cursor forward only: a lower one answers the stored cursor and moves nothing."`
+}
+
+// mailCursorBody is MailCursorRequest as the handler reads it: the cursor a
+// pointer, so a body that leaves it out or sends null is seen. The documented
+// schema stays MailCursorRequest's, where a pointer would make it nullable.
+type mailCursorBody struct {
+	Cursor *int64 `json:"cursor"`
 }
 
 // MailCursorReply is set_mail_cursor's answer: the stored cursor after the
@@ -234,6 +244,25 @@ func (a *API) listParticipants(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// replayMail answers a send whose idempotency key the sender already used,
+// and says whether it did: the message the key first sent when the fields
+// are the same, the shared 409 wording when they are not. A key the sender
+// never used it leaves to the send.
+func (a *API) replayMail(w http.ResponseWriter, from string, req MailRequest) bool {
+	id, seq, hash, found, err := a.cfg.Store.MailByKey(from, req.IdempotencyKey)
+	switch {
+	case err != nil:
+		a.internal(w)
+	case !found:
+		return false
+	case hash != requestHash(req.To, req.Body, req.InReplyTo):
+		writeError(w, http.StatusConflict, idempotentConflictReply.doc)
+	default:
+		writeJSON(w, http.StatusCreated, MailReceipt{ID: id, Seq: seq})
+	}
+	return true
+}
+
 // POST /api/v0/mail: send one message. atBody: the handler finds the place
 // in the body (the addressee) and asks the caller's grant about it, the same
 // machinery every session route uses.
@@ -261,6 +290,11 @@ func (a *API) sendMail(w http.ResponseWriter, r *http.Request) {
 	}
 	c := callerOf(r)
 	idn := mailIdentityOf(c)
+	// A retry of a send already admitted is answered before any check of the
+	// addressee: the message is recorded, whatever has become of its addressee.
+	if req.IdempotencyKey != "" && a.replayMail(w, idn.from, req) {
+		return
+	}
 	toIsParticipant := participantIDShape.MatchString(req.To)
 	var roster []queue.Participant
 	if toIsParticipant || c.ParticipantID != "" {
@@ -287,10 +321,20 @@ func (a *API) sendMail(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The addressee, at the caller's own reach: a participant only its scope
-	// rows; everyone else through May with run.InSession, the tree rule, so
-	// a Copy or Sandbox agent sees session-addressed mail only for sessions
-	// its grant can see at all. No side door.
-	if !toIsParticipant && c.ParticipantID == "" {
+	// rows; a turn only a session of its own branch (inBranch, the tree rule
+	// every route that sends work to a session asks); a key through May,
+	// anywhere its reach goes. No side door.
+	if !toIsParticipant && c.Turn != "" {
+		in, err := a.inBranch(c.Grant, req.To)
+		if err != nil {
+			a.internal(w)
+			return
+		}
+		if !in {
+			writeError(w, http.StatusForbidden, mailBranchRefused)
+			return
+		}
+	} else if !toIsParticipant && c.ParticipantID == "" {
 		every, err := c.May(run.ActMail, run.Everywhere)
 		if err != nil {
 			a.internal(w)
@@ -471,12 +515,12 @@ func (a *API) readMail(w http.ResponseWriter, r *http.Request) {
 // the mailbox holds. Idempotent: a repeated or stale ack answers the stored
 // cursor and moves nothing.
 func (a *API) setMailCursor(w http.ResponseWriter, r *http.Request) {
-	var req MailCursorRequest
+	var req mailCursorBody
 	if !decodeObject(r, &req) {
 		writeError(w, http.StatusBadRequest, badMailJSON)
 		return
 	}
-	if req.Cursor < 0 {
+	if req.Cursor == nil || *req.Cursor < 0 {
 		writeError(w, http.StatusBadRequest, badMailCursor)
 		return
 	}
@@ -488,7 +532,7 @@ func (a *API) setMailCursor(w http.ResponseWriter, r *http.Request) {
 	// atomically in one transaction.
 	err = a.withLive(r, func() error {
 		var err error
-		cur, err = a.cfg.Store.SetMailCursor(idn.mailbox, req.Cursor)
+		cur, err = a.cfg.Store.SetMailCursor(idn.mailbox, *req.Cursor)
 		return err
 	})
 	switch {

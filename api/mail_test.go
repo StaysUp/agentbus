@@ -344,6 +344,66 @@ func TestMailCursorValidation(t *testing.T) {
 	}
 }
 
+// A cursor is required: a body that leaves it out or sends null is refused,
+// while an explicit 0 is a valid ack.
+func TestMailCursorIsRequired(t *testing.T) {
+	t.Parallel()
+	e, _ := partEnv(t)
+
+	for _, body := range []string{`{}`, `{"cursor":null}`} {
+		code, raw := callAs(t, e, token, "POST", "/api/v0/mail/cursor", body)
+		if code != http.StatusBadRequest || !strings.Contains(raw, badMailCursor) {
+			t.Errorf("%s: %d %s; want 400 %q", body, code, raw, badMailCursor)
+		}
+	}
+	if code, raw := callAs(t, e, token, "POST", "/api/v0/mail/cursor", `{"cursor":0}`); code != http.StatusOK {
+		t.Errorf("an explicit 0: %d %s; want 200", code, raw)
+	}
+}
+
+// A retry of a send already admitted answers the message the key first sent,
+// even once its addressee is revoked; the same key with other fields is a
+// conflict; a new send to the revoked addressee is refused.
+func TestMailRetryAfterAddresseeRevoked(t *testing.T) {
+	t.Parallel()
+	e, q := partEnv(t)
+	carrie, _ := makePart(t, q, "carrie")
+	_, bp := makePart(t, q, "bruno")
+
+	send := `{"to":"` + bp.ID + `","body":"hi bruno","idempotency_key":"k1"}`
+	code, raw := postMail(t, e, carrie, send)
+	if code != http.StatusCreated {
+		t.Fatalf("send: %d %s", code, raw)
+	}
+	var first MailReceipt
+	decodeMail(t, raw, &first)
+	if _, err := q.RevokeParticipant(queue.DefaultTeam, bp.ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	atLast := e.store.Last()
+
+	code, raw = postMail(t, e, carrie, send)
+	if code != http.StatusCreated {
+		t.Fatalf("retry after the revoke: %d %s; want 201", code, raw)
+	}
+	var again MailReceipt
+	decodeMail(t, raw, &again)
+	if again != first {
+		t.Fatalf("retry answered %+v; want %+v", again, first)
+	}
+	code, _ = postMail(t, e, carrie, `{"to":"`+bp.ID+`","body":"another body","idempotency_key":"k1"}`)
+	if code != http.StatusConflict {
+		t.Fatalf("the key with other fields: %d; want 409", code)
+	}
+	code, raw = postMail(t, e, carrie, `{"to":"`+bp.ID+`","body":"hi bruno","idempotency_key":"k2"}`)
+	if code != http.StatusNotFound || !strings.Contains(raw, noParticipant) {
+		t.Fatalf("a new send to the revoked participant: %d %s; want 404 %q", code, raw, noParticipant)
+	}
+	if e.store.Last() != atLast {
+		t.Fatal("a retry or a refusal appended to the record")
+	}
+}
+
 func itoa(n int64) string {
 	return strconv.FormatInt(n, 10)
 }

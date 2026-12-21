@@ -51,6 +51,16 @@ func TestHidesEachShape(t *testing.T) {
 			"0123456789abcdef0123456789abcdef", " is not current"},
 		{"AgentBus turns", "abq_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef refused", "0123456789abcdef0123", " refused"},
 		{"AgentBus participant credential", "abx_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef refused", "0123456789abcdef0123", " refused"},
+		{"AgentBus participant credential, cut by an error's bound", "refused abx_0123456789abcdef0123 here", "0123456789abcdef0123", "refused "},
+		// The second credential's own prefix starts with hex digits (a, b):
+		// a shape that stopped at the first one's last hex digit would eat
+		// them and leave the second with no prefix to be found by.
+		{"AgentBus participant credentials, one glued straight after another",
+			"abx_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdefabx_fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 refused",
+			"fedcba9876543210fedc", " refused"},
+		{"AgentBus key glued straight after a participant credential",
+			"abx_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdefabp_fedcba9876543210fedcba9876543210 refused",
+			"fedcba9876543210fedc", " refused"},
 		{"X-Api-Key quoted", `proxy: invalid X-Api-Key: fake-value-0123 for upstream`, "fake-value-0123", "proxy: invalid X-Api-Key: "},
 		{"api_key quoted", `{"error":"bad api_key: \"some value here\""}`, "some value here", `{"error":"bad api_key: `},
 		{"api_key in raw JSON", `{"detail":"refused","api_key\":\"FAKEvalue0123\""}`, "FAKEvalue0123", `{"detail":"refused","api_key`},
@@ -252,6 +262,7 @@ func TestOrdinaryTextPassesUnchanged(t *testing.T) {
 		"signature 5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW",
 		"the task-runner-0123456789abcdef0123 and disk-image-0123456789abcdef0123 stopped",
 		"abr_copy abr_placeholder",
+		"the label abx_release_candidate is not a credential",
 		"GET https://api.example.com:8443/v1/models failed",
 		"a long word: Pneumonoultramicroscopicsilicovolcanoconiosis",
 		"request rejected: max_tokens=4096 is more than this model allows",

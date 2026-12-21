@@ -964,8 +964,8 @@ var routes = slices.Concat([]route{
 			"A participant's sessions are exactly its scope rows -- the sessions the operator allowed with agentbus participant allow; a participant's default scope is the team's participants only. " +
 			"A turn token's list adds its own session, the mailbox its token reads; its branch's other sessions it knows from the record, and a send asks the tree rule at its own door. " +
 			"A key sees every participant and no session row: it knows its sessions from the record already. " +
-			"The handler leaves out what the scope refuses; a send to one left out is still refused at the send's own door.",
-		tools:   []tool{{name: "list_participants", doc: "The peers mail may be addressed to, as far as your scope reaches: the team's participants, and the sessions you may address. Read it before send_mail; a send to one it does not list is refused."}},
+			"The list is what the caller's scope shows, not every address it may use; a send is decided at the send's own door.",
+		tools:   []tool{{name: "list_participants", doc: "The peers your scope shows: the team's participants, and the sessions your scope lists. Read it before send_mail; it is not every address you may use, since a send is decided at its own door."}},
 		replies: []reply{ok(200, ParticipantList{}, "The peers in scope."), storeFailed},
 		serve:   plain((*API).listParticipants)},
 	{method: "POST", path: "/api/v0/mail", op: "sendMail", action: run.ActMail,
@@ -979,7 +979,7 @@ var routes = slices.Concat([]route{
 			"idempotency_key is the sender's own: a retry with the same key and the same fields answers the message the key first sent; another sender's use of the same key is a different message.\n\n" +
 			"A message's body is 1 to 65536 bytes. Admission checks the addressee's unread mail -- its count and its bytes, past its cursor -- in the same transaction as the append: a mailbox at 1000 unread messages or 8 MiB refuses new mail (503) until its addressee reads and acknowledges some. Unread mail is never deleted.",
 		body:  MailRequest{},
-		tools: []tool{{name: "send_mail", doc: "Send one message to a participant or a session. It is recorded and waits in the addressee's mailbox; nothing wakes the addressee. to names a participant's id or a session from list_participants; in_reply_to correlates a reply; idempotency_key makes a retry safe."}},
+		tools: []tool{{name: "send_mail", doc: "Send one message to a participant or a session. It is recorded and waits in the addressee's mailbox; nothing wakes the addressee. to names a participant's id or a session reference you know and may address; in_reply_to correlates a reply; idempotency_key makes a retry safe."}},
 		replies: createReplies(ok(201, MailReceipt{}, "The message, admitted: its id and the seq it was recorded at."),
 			fail(http.StatusForbidden, "The addressee is outside the caller's scope, or in_reply_to names a message the sender cannot see."),
 			fail(http.StatusNotFound, "No such participant or session, or no such message for in_reply_to."),

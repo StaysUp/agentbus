@@ -111,6 +111,46 @@ func TestAppendMailIdempotencySurvivesRedaction(t *testing.T) {
 	}
 }
 
+// MailByKey is the lookup AppendMail makes first: the sender's own message
+// under a key, with its request hash, and nothing for a key never sent or
+// sent by another sender.
+func TestMailByKeyIsTheSenders(t *testing.T) {
+	s := newStore(t)
+
+	e := mailEvent("em_1", "pax_aaa", "pax_bbb", "first")
+	e.IdempotencyKey = "k1"
+	_, seq, _, stored, err := s.AppendMail(e, 100, 1<<20)
+	if err != nil || !stored {
+		t.Fatalf("first send: stored=%v err=%v; want stored", stored, err)
+	}
+	atLast := s.Last()
+
+	id, gotSeq, hash, found, err := s.MailByKey("pax_aaa", "k1")
+	if err != nil || !found || id != "em_1" || gotSeq != seq || hash != "hash-of-em_1" {
+		t.Fatalf("sender's key: %q %d %q found=%v err=%v; want the first message", id, gotSeq, hash, found, err)
+	}
+	if _, _, _, found, err = s.MailByKey("pax_aaa", "k2"); err != nil || found {
+		t.Errorf("a key never sent: found=%v err=%v; want not found", found, err)
+	}
+	if _, _, _, found, err = s.MailByKey("pax_ccc", "k1"); err != nil || found {
+		t.Errorf("another sender's same key: found=%v err=%v; want not found", found, err)
+	}
+	if s.Last() != atLast {
+		t.Fatal("a lookup moved the record on")
+	}
+}
+
+// A message is budgeted at its addressee's length too: to is part of what
+// the batch serializes.
+func TestMailSizeCountsTheAddressee(t *testing.T) {
+	const extra = 128
+	short := mailSize(&event.Mail{To: "a", From: "pax_aaa", Body: "hi"})
+	long := mailSize(&event.Mail{To: strings.Repeat("a", 1+extra), From: "pax_aaa", Body: "hi"})
+	if long-short != extra {
+		t.Fatalf("a %d byte longer addressee changed the estimate by %d", extra, long-short)
+	}
+}
+
 func TestAppendMailCapacityCount(t *testing.T) {
 	s := newStore(t)
 	const capCount int64 = 2

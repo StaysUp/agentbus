@@ -39,6 +39,7 @@ import (
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/redact"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
@@ -545,6 +546,9 @@ func (a *API) authorized(r *http.Request) (g run.Grant, ok bool) {
 		if err != nil {
 			return run.Grant{}, false
 		}
+		// An admitted credential is known from then on: the record hides its
+		// value wherever it is, one glued to other text included.
+		redact.Known.Pin(got)
 		return run.ParticipantGrant(a.grantOwner(), p.ID, p.Name), true
 	}
 	// Hashed first, so the compare takes the same time whatever the length.

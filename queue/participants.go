@@ -152,6 +152,9 @@ func (q *Queue) Participants(team string) ([]Participant, error) {
 		}
 		out = append(out, p)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("queue: list participants: %w", err)
+	}
 	if err := rows.Close(); err != nil {
 		return nil, fmt.Errorf("queue: list participants: %w", err)
 	}

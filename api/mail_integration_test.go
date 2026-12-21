@@ -725,8 +725,8 @@ func TestMailXMCPRefusals(t *testing.T) {
 	}
 
 	isErr, text = callText(t, x.e, "tok-mailx", "send_mail", `{"to":"`+other+`","body":"out of the tree"}`)
-	if !isErr || !strings.Contains(text, "403") || !strings.Contains(text, turnSessionRefused) {
-		t.Errorf("a turn token mailed outside its authority: isErr=%v text=%q", isErr, text)
+	if !isErr || !strings.Contains(text, "403") || !strings.Contains(text, mailBranchRefused) {
+		t.Errorf("a turn token mailed outside its branch: isErr=%v text=%q", isErr, text)
 	}
 
 	mailXNoJobs(t, x.q)

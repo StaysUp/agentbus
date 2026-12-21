@@ -7,6 +7,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -179,6 +180,39 @@ func TestParticipantNoRecord(t *testing.T) {
 	code := runParticipant([]string{"list"}, home, func(string) string { return "" }, &stdout, &stderr)
 	if code != 1 || !strings.Contains(stderr.String(), "cannot be read") {
 		t.Errorf("code %d, stderr %q, want the fixed wording about the record", code, stderr.String())
+	}
+}
+
+// brokenOutput is a stdout that takes nothing, as a closed pipe or a full
+// disk does.
+type brokenOutput struct{}
+
+func (brokenOutput) Write([]byte) (int, error) { return 0, errors.New("write refused") }
+
+// A credential that is saved and cannot be shown is a failure: a nonzero
+// status, the participant's id and the way out on stderr, never the
+// credential, and nothing said of a rollback that did not happen.
+func TestParticipantCredentialNotShown(t *testing.T) {
+	home := participantHome(t)
+	for _, verb := range []string{"add", "rotate"} {
+		args := []string{verb, "carrie"}
+		if verb == "rotate" {
+			_, out, _ := participantRunAt(t, home, "add", "bruno")
+			args = []string{verb, participantID(t, out)}
+		}
+		var stderr bytes.Buffer
+		code := runParticipant(args, home, func(string) string { return "" }, brokenOutput{}, &stderr)
+		id := participantID(t, stderr.String())
+		if code != 1 || !strings.Contains(stderr.String(), "could not be shown") || !strings.Contains(stderr.String(), "participant rotate "+id) {
+			t.Errorf("%s: code %d, stderr %q, want the fixed wording with the id and rotate", verb, code, stderr.String())
+		}
+		if strings.Contains(stderr.String(), "abx_") || strings.Contains(stderr.String(), "roll") {
+			t.Errorf("%s: stderr %q holds a credential or claims a rollback", verb, stderr.String())
+		}
+	}
+	// What was saved stays: both participants are on the roster.
+	if _, out, _ := participantRunAt(t, home, "list"); !strings.Contains(out, "carrie") || !strings.Contains(out, "bruno") {
+		t.Errorf("list after the failed shows: %q", out)
 	}
 }
 

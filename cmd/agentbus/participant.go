@@ -9,8 +9,9 @@ package main
 // Provisioning is CLI-only and never exposed over the HTTP API.
 //
 // Credentials are shown once on add or rotate; only the SHA-256 hash is stored
-// (queue/participants.go). The abx_ prefix ensures automatic redaction in logs
-// and records (redact.ownShape).
+// (queue/participants.go). The abx_ prefix hides a credential by its shape in
+// logs and records (redact.ownShape); the server pins the value of each one it
+// admits (api.authorized), so one glued to other text is hidden too.
 //
 // Refuses to run inside a turn (AGENTBUS_TOKEN set) so credentials cannot leak
 // into turn output or the event record.
@@ -36,6 +37,12 @@ import (
 const (
 	// participantInTurn is the refusal inside a turn.
 	participantInTurn = "agentbus participant: not inside a turn: a credential would reach the turn's output and the record. Run it in your own terminal"
+	// participantReadFailed is what list says when the roster cannot be read.
+	participantReadFailed = "agentbus participant: control's queue could not be read"
+	// participantNotShownFormat is what add and rotate say when the credential
+	// they saved could not be written out. Its two verbs are the participant's
+	// id.
+	participantNotShownFormat = "agentbus participant: %s was saved, but its credential could not be shown; run agentbus participant rotate %s to get a usable one\n"
 	// participantUsage is what the command prints with no verb, and after
 	// an unknown one.
 	participantUsage = `usage: agentbus participant add NAME                          (make a participant; shows its credential once)
@@ -103,11 +110,22 @@ func participantAdd(args []string, home string, getenv func(string) string, stdo
 		fmt.Fprintln(stderr, participantError(err, ""))
 		return 1
 	}
-	fmt.Fprintf(stdout, "\nParticipant %s (%s) made.\n\nIts credential, shown this once:\n\n    %s\n\n"+
+	_, err = fmt.Fprintf(stdout, "\nParticipant %s (%s) made.\n\nIts credential, shown this once:\n\n    %s\n\n"+
 		"Keep it where you keep secrets: a password manager, the Keychain, an\n"+
 		"environment variable. Only its hash is kept; rotate makes a new one and\n"+
 		"the old one is dead at once.\n", p.ID, p.Name, cred)
+	if err != nil {
+		return participantNotShown(stderr, p.ID)
+	}
 	return 0
+}
+
+// participantNotShown says, in fixed words, that a participant's credential
+// was saved and could not be written to the operator's output, and what to do
+// about it. It never holds the credential. It returns the exit status.
+func participantNotShown(stderr io.Writer, id string) int {
+	fmt.Fprintf(stderr, participantNotShownFormat, id, id)
+	return 1
 }
 
 // participantRotate gives an existing participant a new credential: the id,
@@ -145,8 +163,11 @@ func participantRotate(args []string, home string, getenv func(string) string, s
 		fmt.Fprintln(stderr, participantError(err, id))
 		return 1
 	}
-	fmt.Fprintf(stdout, "\nParticipant %s (%s) rotated.\n\nIts new credential, shown this once:\n\n    %s\n\n"+
+	_, err = fmt.Fprintf(stdout, "\nParticipant %s (%s) rotated.\n\nIts new credential, shown this once:\n\n    %s\n\n"+
 		"The old credential is dead.\n", p.ID, p.Name, cred)
+	if err != nil {
+		return participantNotShown(stderr, p.ID)
+	}
 	return 0
 }
 
@@ -202,7 +223,7 @@ func participantList(args []string, home string, stdout, stderr io.Writer) int {
 	defer q.Close()
 	ps, err := q.Participants(queue.DefaultTeam)
 	if err != nil {
-		fmt.Fprintln(stderr, participantError(err, ""))
+		fmt.Fprintln(stderr, participantReadFailed)
 		return 1
 	}
 	if len(ps) == 0 {
