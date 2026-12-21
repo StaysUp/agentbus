@@ -161,12 +161,18 @@ func (codex) Info() Info {
 		// 0.164.0's own login (2026-12-02, research/2026-12-02-slice3-own-
 		// login-live-checks.md). `codex login status` names no account, so
 		// readings are keyed by machine.
-		Plan: &Plan{Windows: []PlanWindow{
-			{Name: "primary", Used: "X-Codex-Primary-Used-Percent", Reset: "X-Codex-Primary-Reset-At",
-				MinutesHeader: "X-Codex-Primary-Window-Minutes", Scale: 1},
-			{Name: "secondary", Used: "X-Codex-Secondary-Used-Percent", Reset: "X-Codex-Secondary-Reset-At",
-				MinutesHeader: "X-Codex-Secondary-Window-Minutes", Scale: 1},
-		}},
+		// Codex CLI 0.177.4 (2026-12-21) showed only a weekly limit when
+		// the secondary reading had zero usage and no duration or reset.
+		// See parse_rate_limit_window in the same rate_limits.rs.
+		Plan: &Plan{
+			ZeroWithoutWindowIsAbsent: true,
+			Windows: []PlanWindow{
+				{Name: "primary", Used: "X-Codex-Primary-Used-Percent", Reset: "X-Codex-Primary-Reset-At",
+					MinutesHeader: "X-Codex-Primary-Window-Minutes", Scale: 1},
+				{Name: "secondary", Used: "X-Codex-Secondary-Used-Percent", Reset: "X-Codex-Secondary-Reset-At",
+					MinutesHeader: "X-Codex-Secondary-Window-Minutes", Scale: 1},
+			},
+		},
 	}
 }
 

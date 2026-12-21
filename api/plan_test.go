@@ -134,6 +134,78 @@ func TestSubscriptionsShowPlanUsage(t *testing.T) {
 	}
 }
 
+// Codex CLI 0.177.4 (2026-12-21) reported only a weekly primary limit.
+// The record also held a secondary reading with zero usage and no reset or
+// duration. It must not take the weekly limit's place on the cockpit bar.
+func TestCodexEmptyPlanWindow(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "events.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	e := planEnv(t, st, &credentials.Subscriptions{Dir: filepath.Join(dir, "subscriptions")}, nil)
+	at := time.Date(2026, 12, 21, 8, 0, 0, 0, time.UTC)
+	record := func(id, window string, minutes int, used float64) {
+		t.Helper()
+		at = at.Add(time.Minute)
+		p := &event.Plan{Subscription: "codex", Runner: "rnr_one", Window: window, WindowMinutes: minutes, UsedPercent: used}
+		if _, _, err := st.Append(event.Event{ID: id, Kind: event.PlanUsage, Time: at, Vendor: "openai", Exchange: id, Plan: p}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want ...string) {
+		t.Helper()
+		for _, path := range []string{"/api/v0/subscriptions", "/api/v0/plan-usage"} {
+			resp, raw := do(t, e.req(t, "GET", path, nil))
+			var list PlanUsageList
+			if resp.StatusCode != 200 || json.Unmarshal([]byte(raw), &list) != nil {
+				t.Fatalf("%s: status %d, expected a subscription list", path, resp.StatusCode)
+			}
+			i := slices.IndexFunc(list.Subscriptions, func(s SubscriptionUsage) bool { return s.Harness == "codex" })
+			if i < 0 {
+				t.Fatalf("%s: codex missing", path)
+			}
+			s := list.Subscriptions[i]
+			var got []string
+			for _, w := range s.Usage {
+				got = append(got, w.Window)
+			}
+			if s.UsageKnown != (len(want) > 0) || !slices.Equal(got, want) {
+				t.Errorf("%s: windows %v, usage_known %v, want %v", path, got, s.UsageKnown, want)
+			}
+		}
+	}
+	record("p-1", "secondary", 0, 0)
+	check()
+	record("p-2", "primary", 10080, 56)
+	check("primary")
+	record("p-3", "secondary", 300, 0)
+	check("secondary", "primary")
+	// When the window disappears, its last real reading must disappear too.
+	record("p-4", "secondary", 0, 0)
+	check("primary")
+}
+
+func TestUsageOfKeepsRealWindows(t *testing.T) {
+	t.Parallel()
+	reset := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
+	plans := []event.Event{
+		{Plan: &event.Plan{Subscription: "codex", Runner: "rnr_one", Window: "secondary"}},
+		{Plan: &event.Plan{Subscription: "codex", Runner: "rnr_two", Window: "secondary", ResetsAt: &reset}},
+		{Plan: &event.Plan{Subscription: "codex", Runner: "rnr_three", Window: "primary", UsedPercent: 1}},
+		{Plan: &event.Plan{Subscription: "claude", Runner: "rnr_one", Window: "5h"}},
+	}
+	got := usageOf(plans, "codex")
+	if len(got) != 2 || got[0].Runner != "rnr_two" || got[1].Runner != "rnr_three" {
+		t.Errorf("want the reset-only and usage-only readings from the other runners, got %+v", got)
+	}
+	if got := usageOf(plans, "claude"); len(got) != 1 || got[0].Window != "5h" {
+		t.Errorf("a named limit on another harness must remain visible, got %+v", got)
+	}
+}
+
 // Each tool whose own login a plan turn uses is listed, with usage_known
 // false until a reading comes and true after, so an agent choosing by quota
 // can tell "unknown" from "none". A tool that offers no own login is not
