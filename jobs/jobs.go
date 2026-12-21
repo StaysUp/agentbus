@@ -223,7 +223,14 @@ const (
 // answers name 16 or more, so a runner of 16 under a control of 15 is not
 // refused for the key; control still takes runners of 13 to 15, which send
 // none.
-const ProtocolVersion = 16
+// 17: a reply the runner's gateway could not rebuild is sent as
+// body.Unbuilt (a null message), which says it will never be kept. A
+// control of 16 or older would keep it as a message: its replay would
+// refuse the marker, where 17 leaves the reply out with a note, and its call
+// view and search would show null for a reply. So a runner of 17 under an
+// older control is refused. Control still takes runners of 13 to 16: they
+// never send the marker.
+const ProtocolVersion = 17
 
 // MinProtocol is the oldest runner protocol control takes. A runner of
 // MinProtocol to ProtocolVersion speaks the same routes and fields; only
