@@ -105,6 +105,15 @@ func TestHidesEachShape(t *testing.T) {
 		{"SendGrid, a lookalike glued right before the real token eats its prefix",
 			"SG." + strings.Repeat("z", 21) + "SG." + strings.Repeat("c", 22) + "." + strings.Repeat("d", 43),
 			strings.Repeat("d", 43), ""},
+		// Found in review of #604: a JWT-shaped fragment right before a
+		// real JWT reads the real one's header as its payload, and the
+		// non-overlapping scan then never sees the real signature.
+		{"a JWT, a fragment before it reads its header as a payload",
+			"invalid_auth_eyJhbGciOiJub25lIn0.eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.FAKEsignature0123456789_-abc",
+			"FAKEsignature", "invalid_auth_"},
+		{"a JWT, the same with a space before the fragment",
+			"invalid_auth eyJhbGciOiJub25lIn0.eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.FAKEsignature0123456789_-abc",
+			"FAKEsignature", "invalid_auth "},
 	} {
 		got := String(c.in)
 		if strings.Contains(got, c.key) || !strings.Contains(got, Marker) || !strings.Contains(got, c.keep) {
