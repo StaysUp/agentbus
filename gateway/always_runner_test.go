@@ -49,6 +49,9 @@ func TestSuggestRuleKeepsRunnersCommand(t *testing.T) {
 		"uv run find . -name x",
 		// A runner in a runner is not followed, however deep.
 		"uv run npm exec prettier", strings.Repeat("uv run ", 1000) + "pytest",
+		// Alone after a runner, these would allow any command or code after them.
+		"uv run uv", "npm exec npm", "pnpm exec pnpm", "bundle exec bundle", "poetry run npx",
+		"uv run uvx", "uv run bunx", "yarn exec pnpx", "uv run python", "uv run python3.12", "npm exec node",
 		// The permissions API would refuse the entry (RuleUnreadIn).
 		"uv run './scripts/check$prod.py'",
 	} {
@@ -60,6 +63,8 @@ func TestSuggestRuleKeepsRunnersCommand(t *testing.T) {
 	for line, want := range map[string]string{
 		"npm run build": "npm run", "uv sync": "uv sync", "bundle install": "bundle install",
 		"npx prettier .": "npx prettier",
+		// A runner's other subcommands are kept after a runner too.
+		"uv run uv sync": "uv run uv sync", "uv run npx prettier": "uv run npx prettier",
 	} {
 		if got := b.suggestRules(line); !slices.Equal(got, []string{want}) {
 			t.Errorf("suggestRules(%q) = %q, want [%q]", line, got, want)

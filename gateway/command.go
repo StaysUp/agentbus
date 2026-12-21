@@ -1209,6 +1209,9 @@ func suggestRunner(c command, prog, sub string, inner []word) string {
 	if _, wraps := wrappers[name]; !ok || wraps || isShell(name) || name == "find" {
 		return ""
 	}
+	if len(inner) == 1 && (isRunner(name) || runsCode(name)) {
+		return "" // uv run python would allow uv run python -c too
+	}
 	if len(inner) > 1 && runsNext(name, inner[1].text) {
 		return ""
 	}
@@ -1236,6 +1239,16 @@ func runsNext(prog, sub string) bool {
 		return sub == "exec" || sub == "dlx"
 	}
 	return false
+}
+
+// isRunner says whether prog runs a command named after it, on its own (npx)
+// or after a subcommand (runsNext).
+func isRunner(prog string) bool {
+	switch prog {
+	case "npx", "pnpx", "bunx", "uvx":
+		return true
+	}
+	return runsNext(prog, "run") || runsNext(prog, "exec")
 }
 
 // runsCode says whether prog is an interpreter whose first argument is the
