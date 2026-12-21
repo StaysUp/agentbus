@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -70,16 +71,27 @@ func TestAgentWriteNamesTheVersionItRead(t *testing.T) {
 		t.Fatalf("GET's ETag %s, POST's %s", read, created)
 	}
 	resp, raw = send("GET", "/api/v0/agents", "", "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v0/agents: %d %s", resp.StatusCode, raw)
+	}
 	var list struct {
 		Agents []versioned `json:"agents"`
 	}
 	if err := json.Unmarshal([]byte(raw), &list); err != nil {
 		t.Fatal(err)
 	}
+	listed := false
 	for _, a := range list.Agents {
-		if a.ID == ag.ID && strconv.Quote(a.Version) != created {
+		if a.ID != ag.ID {
+			continue
+		}
+		listed = true
+		if strconv.Quote(a.Version) != created {
 			t.Fatalf("the list's version %q, ETag %s", a.Version, created)
 		}
+	}
+	if !listed {
+		t.Fatalf("the list does not hold %s: %s", ag.ID, raw)
 	}
 
 	// The first saves from the version it read: 200, and a new ETag.
@@ -111,6 +123,31 @@ func TestAgentWriteNamesTheVersionItRead(t *testing.T) {
 	}
 	if m := model(string(ag.ID)); m != "opus" {
 		t.Fatalf("after the unquoted If-Match the model is %q, want opus", m)
+	}
+	// An entity tag is its bytes as written, in double quotes only: in other
+	// quotes it names no version (428), and an escape is not decoded, so
+	// "\x31" is another version than "1" (412).
+	bare := strings.Trim(edited, `"`)
+	escaped := `"`
+	for _, c := range bare {
+		escaped += fmt.Sprintf(`\x%02x`, c)
+	}
+	escaped += `"`
+	for _, c := range []struct {
+		match string
+		want  int
+	}{
+		{"`" + bare + "`", http.StatusPreconditionRequired},
+		{"'" + bare + "'", http.StatusPreconditionRequired},
+		{escaped, http.StatusPreconditionFailed},
+	} {
+		resp, raw = send("PUT", path, c.match, `{"name":"Reviewer","harness":"claude","access":"subscription","model":"sonnet"}`)
+		if resp.StatusCode != c.want {
+			t.Fatalf("PUT with If-Match %s: %d %s, want %d", c.match, resp.StatusCode, raw, c.want)
+		}
+		if m := model(string(ag.ID)); m != "opus" {
+			t.Fatalf("after If-Match %s the model is %q, want opus", c.match, m)
+		}
 	}
 
 	// * replaces whatever is there.

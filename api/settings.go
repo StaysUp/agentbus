@@ -239,6 +239,9 @@ func setRevision(w http.ResponseWriter, rev int64) {
 }
 
 // ifMatch is the version a write names, and false when it names none.
+// The version is an HTTP entity tag (RFC 9110, 8.8.3): the bytes between
+// two double quotes, compared as written. Nothing in it is unescaped, so
+// "\x31" is not "1", and a tag in other quotes ('1', `1`) names none.
 func ifMatch(r *http.Request) (settings.Version, bool) {
 	m := strings.TrimSpace(r.Header.Get("If-Match"))
 	switch {
@@ -247,8 +250,17 @@ func ifMatch(r *http.Request) (settings.Version, bool) {
 	case m == "*":
 		return settings.Any, true
 	}
-	v, err := strconv.Unquote(m)
-	if err != nil || v == "" || v == string(settings.Any) {
+	if len(m) < 3 || m[0] != '"' || m[len(m)-1] != '"' {
+		return "", false
+	}
+	v := m[1 : len(m)-1]
+	for i := 0; i < len(v); i++ {
+		// etagc: %x21 / %x23-7E / obs-text
+		if c := v[i]; c < 0x21 || c == '"' || c == 0x7f {
+			return "", false
+		}
+	}
+	if v == string(settings.Any) {
 		return "", false
 	}
 	return settings.Version(v), true
