@@ -1165,6 +1165,9 @@ func suggestRule(c command) string {
 			return "" // an option git's table lacks, or options and no subcommand
 		}
 	}
+	if len(rest) > 0 && rest[0].kind == exactWord && runsNext(prog, rest[0].text) {
+		return suggestRunner(c, prog, rest[0].text, rest[1:])
+	}
 	words := []string{prog}
 	if len(rest) > 0 {
 		next := rest[0]
@@ -1188,6 +1191,38 @@ func suggestRule(c command) string {
 		return ""
 	}
 	return r
+}
+
+// suggestRunner is suggestRule for a subcommand that runs the command after it
+// (runsNext): uv run pytest suggests uv run pytest, since uv run alone would
+// allow any command. The inner command is suggested as it would be on its own,
+// so uv run python scripts/check.py keeps the script, and an inner command
+// with no entry has none here.
+func suggestRunner(c command, prog, sub string, inner []word) string {
+	rule := strings.Fields(suggestRule(command{words: inner}))
+	if len(rule) == 0 || inner[0].kind != exactWord {
+		return ""
+	}
+	// Past the first word an entry compares words whole, not by base name.
+	rule[0] = inner[0].text
+	r := prog + " " + sub + " " + strings.Join(rule, " ")
+	if !ruleShape(r) || !exactMatch(strings.Fields(r), c) {
+		return ""
+	}
+	return r
+}
+
+// runsNext says whether prog's subcommand sub runs the command named after it.
+func runsNext(prog, sub string) bool {
+	switch prog {
+	case "uv", "poetry", "pipenv", "pdm":
+		return sub == "run"
+	case "npm", "bundle":
+		return sub == "exec"
+	case "pnpm", "yarn":
+		return sub == "exec" || sub == "dlx"
+	}
+	return false
 }
 
 // runsCode says whether prog is an interpreter whose first argument is the
