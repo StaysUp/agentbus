@@ -230,6 +230,23 @@ func TestOutboxOpenFailsWithoutDisk(t *testing.T) {
 	}
 }
 
+// An entry that could not be put in place leaves nothing behind in the
+// outbox: a half-made one counts against OutboxFull and is never drained.
+func TestOutboxOpenFailedLeavesNoTempFile(t *testing.T) {
+	w := newOutboxWorld(t)
+	r := w.runner(t, http.NotFoundHandler(), nil)
+	// A folder where the entry must go, so its rename fails.
+	if err := os.MkdirAll(filepath.Join(w.outbox, "att_1.json", "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if why := r.openOutbox(workAttempt(r)); why != NoOutbox {
+		t.Fatalf("open: %q, want NoOutbox", why)
+	}
+	if _, err := os.Stat(filepath.Join(w.outbox, "att_1.json.tmp")); !os.IsNotExist(err) {
+		t.Fatalf("the half-made entry is still in the outbox (stat: %v)", err)
+	}
+}
+
 // workAttempt is turn t_1's attempt on r as work builds it: its job's spec
 // names the session (created before its first turn), and the attempt holds
 // none until the turn starts. ownAttempt sets one, and so its tests could

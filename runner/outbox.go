@@ -176,6 +176,11 @@ func (r *Runner) saveOutbox(at *attempt, session string, after int64) bool {
 		if err = os.WriteFile(tmp, b, 0o600); err == nil {
 			err = os.Rename(tmp, r.outboxPath(e.Attempt))
 		}
+		if err != nil {
+			// A half-made entry is not one: left behind, it would count
+			// against OutboxFull and never be drained.
+			os.Remove(tmp)
+		}
 	}
 	if err != nil {
 		r.cfg.Logf("job %s: the turn's outbox place could not be kept on disk", e.Job)
