@@ -155,6 +155,12 @@ func TestNamedReviewShapes(t *testing.T) {
 		{"error: session_key=FAKEsample012345 rejected", "error: session_key=[hidden]"},
 		{"run --signing-key FAKEsample012345 failed", "run --signing-key [hidden]"},
 		{"run --encryption-key FAKEsample012345 failed", "run --encryption-key [hidden]"},
+		{"error: my_signing_key=FAKEsample012345 rejected", "error: my_signing_key=[hidden]"},
+		{"error: designing_key=42 rejected", "error: designing_key=42 rejected"},
+		{"run --signingkey FAKEsample012345 failed", "run --signingkey [hidden]"},
+		{"run --encryptionkey FAKEsample012345 failed", "run --encryptionkey [hidden]"},
+		{"run --masterkey FAKEsample012345 failed", "run --masterkey [hidden]"},
+		{"run --sessionkey FAKEsample012345 failed", "run --sessionkey [hidden]"},
 		// Codex re-look: a value that only starts with the marker is not
 		// hidden already; a part hidden across lines carries the line on.
 		{"error: headers map[Authorization:[hidden]prefix\nFAKEsample012345]]", "error: headers map[Authorization:[hidden]"},
