@@ -936,7 +936,7 @@ func TestOpenAPISignInDescribesUnavailable(t *testing.T) {
 	if item == nil || item.Post == nil {
 		t.Fatal("POST /api/v0/signin is missing")
 	}
-	if item.Post.Responses.Value("503") == nil {
+	if item.Post.Responses.Status(http.StatusServiceUnavailable) == nil {
 		t.Error("POST /api/v0/signin does not describe its 503 reply")
 	}
 }
