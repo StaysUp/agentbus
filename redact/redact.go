@@ -56,29 +56,35 @@ type Shape struct {
 // included: an API key a Direct agent made reaches a runner's record inside
 // the agent's tool output, and only control knew its value (found in
 // review, 2026-12-09).
-var ownShape = regexp.MustCompile(`\bab[eoqrstmp]_[A-Za-z0-9._-]{16,}`)
+var ownShape = regexp.MustCompile(`(?:\b|_)ab[eoqrstmp]_[A-Za-z0-9._-]{16,}`)
 
 // Shapes are the kinds of credential known by their look. Per-vendor facts
 // live here as data, one row each; nothing else in the module branches on a
 // vendor to hide a key. A row's minimum length is short enough to catch a key
 // an error message cut, long enough to leave a word alone (and a cut keeps no
 // part-word: Cut). A new row goes with a case in redact_test.go.
+//
+// A row that anchors its prefix starts with (?:\b|_), not \b alone: _ is a
+// word character, so \b missed a key an error glued to a word with an
+// underscore (invalid_auth_xoxb-...), while dropping \b would match inside a
+// longer word (myxoxb-...). The _ is kept out of the hidden part (keyStart)
+// (#570).
 var Shapes = []Shape{
-	{"an Anthropic key", regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]{8,}`), false},
-	{"an OpenRouter key", regexp.MustCompile(`\bsk-or-[A-Za-z0-9_-]{8,}`), false},
+	{"an Anthropic key", regexp.MustCompile(`(?:\b|_)sk-ant-[A-Za-z0-9_-]{8,}`), false},
+	{"an OpenRouter key", regexp.MustCompile(`(?:\b|_)sk-or-[A-Za-z0-9_-]{8,}`), false},
 	// sk-proj-, sk-svcacct-, sk-admin- and the older sk- with no kind.
-	{"an OpenAI key", regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{16,}`), false},
-	{"a Google API key", regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{20,}`), false},
-	{"an xAI key", regexp.MustCompile(`\bxai-[A-Za-z0-9_-]{20,}`), false},
+	{"an OpenAI key", regexp.MustCompile(`(?:\b|_)sk-[A-Za-z0-9_-]{16,}`), false},
+	{"a Google API key", regexp.MustCompile(`(?:\b|_)AIza[0-9A-Za-z_-]{20,}`), false},
+	{"an xAI key", regexp.MustCompile(`(?:\b|_)xai-[A-Za-z0-9_-]{20,}`), false},
 	// Personal (ghp_), OAuth (gho_), app (ghs_, ghu_) and refresh (ghr_)
 	// tokens, and fine-grained personal tokens.
-	{"a GitHub token", regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})`), false},
+	{"a GitHub token", regexp.MustCompile(`(?:\b|_)(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})`), false},
 	// A long-term (AKIA) or temporary (ASIA) access key id.
-	{"an AWS access key id", regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`), false},
+	{"an AWS access key id", regexp.MustCompile(`(?:\b|_)(?:AKIA|ASIA)[0-9A-Z]{16}\b`), false},
 	// Header and claims are base64url JSON objects. "{" then a quote or a
 	// space encodes as ey, "{" then a line break or a tab as ew (RFC 7519
 	// allows the white space). The signature may be empty (alg none).
-	{"a JWT", regexp.MustCompile(`\be[wy][A-Za-z0-9_-]{8,}\.e[wy][A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`), false},
+	{"a JWT", regexp.MustCompile(`(?:\b|_)e[wy][A-Za-z0-9_-]{8,}\.e[wy][A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`), false},
 	// AgentBus's own: turns (abq_), enrollment (abe_), a runner's turn
 	// (abr_), a turn's own (abt_), a turn's stand-in credential (abs_), a
 	// listing of models (abm_), and the person's API keys (abp_, every key
@@ -88,13 +94,13 @@ var Shapes = []Shape{
 	{"an AgentBus token", ownShape, false},
 	// Personal (glpat-), deploy (gldt-), runner (glrt-) and pipeline
 	// trigger (glptt-) tokens.
-	{"a GitLab token", regexp.MustCompile(`\bgl(?:pat|dt|rt|ptt)-[A-Za-z0-9_-]{20,}`), false},
+	{"a GitLab token", regexp.MustCompile(`(?:\b|_)gl(?:pat|dt|rt|ptt)-[A-Za-z0-9_-]{20,}`), false},
 	// hf_hub_download and npm_config_cache have an _ inside the run.
-	{"a Hugging Face token", regexp.MustCompile(`\bhf_[A-Za-z0-9]{30,}`), false},
-	{"an npm token", regexp.MustCompile(`\bnpm_[A-Za-z0-9]{30,}`), false},
-	{"a Slack token", regexp.MustCompile(`\bxox[abeoprs]-[A-Za-z0-9-]{10,}`), false},
+	{"a Hugging Face token", regexp.MustCompile(`(?:\b|_)hf_[A-Za-z0-9]{30,}`), false},
+	{"an npm token", regexp.MustCompile(`(?:\b|_)npm_[A-Za-z0-9]{30,}`), false},
+	{"a Slack token", regexp.MustCompile(`(?:\b|_)xox[abeoprs]-[A-Za-z0-9-]{10,}`), false},
 	// Secret (sk_) and restricted (rk_) keys, live and test.
-	{"a Stripe key", regexp.MustCompile(`\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}`), false},
+	{"a Stripe key", regexp.MustCompile(`(?:\b|_)(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}`), false},
 	// These four rows have no \b at either end (found in review, 2026-12-14):
 	// each one's own literal prefix (pypi-, dckr_pat_, do[opr]_v1_, SG.) is
 	// distinctive enough on its own, and \b failed between two word
@@ -295,7 +301,7 @@ func String(s string, known ...string) string {
 				continue
 			}
 			for _, m := range sh.re.FindAllStringIndex(text, -1) {
-				sp.add(m[0], m[1])
+				sp.add(keyStart(text, m[0]), m[1])
 			}
 		}
 		// What follows a label, a flag or a header name is hidden to the end
@@ -319,6 +325,17 @@ func String(s string, known ...string) string {
 // own prefix and eat it), the real token right after is never looked for at
 // its own start and is missed whole. Overlapping results are safe: spans.add
 // merges them into the one Marker that covers both.
+// keyStart is where the key of a Shapes match at i begins: past the
+// underscore a row's (?:\b|_) took, which is the text's, not the key's, so
+// invalid_auth_xoxb-... is hidden as invalid_auth_[hidden] (#570). No key
+// starts with an underscore.
+func keyStart(s string, i int) int {
+	if s[i] == '_' {
+		return i + 1
+	}
+	return i
+}
+
 func allStarts(re *regexp.Regexp, s string) [][2]int {
 	var out [][2]int
 	for i := 0; i < len(s); {

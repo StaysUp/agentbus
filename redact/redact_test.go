@@ -261,6 +261,9 @@ func TestOrdinaryTextPassesUnchanged(t *testing.T) {
 		"-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----END PUBLIC KEY-----",
 		"the key file must hold a PEM private key",
 		"upload failed for pypi-release-candidate-2026-build",
+		// A prefix inside a longer word is no prefix, underscore or not (#570).
+		"myxoxb-1234567890-abcdefghij and task_list_ghp_cache stay",
+		"set use_hf_hub_download and my_npm_config_cache_dir",
 		"",
 	} {
 		if got := String(s); got != s {
@@ -314,6 +317,12 @@ func TestEveryShapeIsTested(t *testing.T) {
 		}
 		if !sh.re.MatchString(s) || String("x "+s+" y") != "x "+Marker+" y" {
 			t.Errorf("shape %q: %q gives %q", sh.Name, s, String("x "+s+" y"))
+		}
+		// An error can glue a word to the key with an underscore, as in
+		// invalid_auth_xoxb-...: the key is hidden and the underscore
+		// stays the text's (#570).
+		if got := String("invalid_auth_" + s + " y"); got != "invalid_auth_"+Marker+" y" {
+			t.Errorf("shape %q after an underscore: %q gives %q", sh.Name, s, got)
 		}
 	}
 	for n := range samples {

@@ -195,7 +195,8 @@ There, also hidden:
   Hugging Face's `hf_`, npm's `npm_`, Slack's `xox?-`, Stripe's `sk_live_` `sk_test_` `rk_live_`
   `rk_test_`, PyPI's `pypi-`, Docker Hub's `dckr_pat_`, DigitalOcean's `dop_v1_` `doo_v1_`
   `dor_v1_`, SendGrid's `SG.<22 chars>.<43 chars>`, and a PEM private key from its `BEGIN` line
-  through its `END` line.
+  through its `END` line. A prefix counts at the start of a word or right after an `_`
+  (`invalid_auth_xoxb-...`), not inside a longer word.
 - **A value after a label** and `:` or `=`: `api_key`, `access_key`, `secret_key` and
   `private_key` (with `_`, `-` or nothing between the words), `secret`, `password`, `cookie` and
   `credential` (each also plural), and `token`, `passwd` and `authorization`. The label may be
