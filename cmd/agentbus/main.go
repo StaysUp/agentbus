@@ -399,7 +399,9 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		link := signInLink(svc.addr, svc.api.NewSignInCode())
 		fmt.Fprint(stdout, signInLines(link))
 		if c.mode == modeUp && !c.noOpen {
-			openBrowser(home, link, getenv)
+			if why := openBrowser(home, link, getenv); why != "" {
+				fmt.Fprint(stdout, noBrowserLines(why, link))
+			}
 		}
 	}
 

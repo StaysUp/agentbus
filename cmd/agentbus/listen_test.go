@@ -374,7 +374,7 @@ func TestSignInLink(t *testing.T) {
 }
 
 // A browser opens only on a desktop of this person's: not over SSH, not
-// on a Linux with no display.
+// on a Linux with no display. When none opens, the reason says which case.
 func TestBrowserCommand(t *testing.T) {
 	t.Parallel()
 	env := func(kv ...string) func(string) string {
@@ -394,19 +394,149 @@ func TestBrowserCommand(t *testing.T) {
 		getenv     func(string) string
 		look       func(string) (string, error)
 		want       string
+		why        string
 	}{
-		{"mac", "darwin", env(), found, "open"},
-		{"mac over ssh", "darwin", env("SSH_CONNECTION", "1 2 3 4"), found, ""},
-		{"linux desktop", "linux", env("DISPLAY", ":0"), found, "/usr/bin/xdg-open"},
-		{"linux wayland", "linux", env("WAYLAND_DISPLAY", "wayland-0"), found, "/usr/bin/xdg-open"},
-		{"linux no display", "linux", env(), found, ""},
-		{"linux no xdg-open", "linux", env("DISPLAY", ":0"), missing, ""},
-		{"linux over ssh", "linux", env("DISPLAY", ":10", "SSH_TTY", "/dev/pts/1"), found, ""},
-		{"other", "windows", env(), found, ""},
+		{"mac", "darwin", env(), found, "open", ""},
+		{"mac over ssh", "darwin", env("SSH_CONNECTION", "1 2 3 4"), found, "", noBrowserSSH},
+		{"linux desktop", "linux", env("DISPLAY", ":0"), found, "/usr/bin/xdg-open", ""},
+		{"linux wayland", "linux", env("WAYLAND_DISPLAY", "wayland-0"), found, "/usr/bin/xdg-open", ""},
+		{"linux no display", "linux", env(), found, "", noBrowserNoDisplay},
+		{"linux no xdg-open", "linux", env("DISPLAY", ":0"), missing, "", noBrowserNoXDGOpen},
+		{"linux over ssh", "linux", env("DISPLAY", ":10", "SSH_TTY", "/dev/pts/1"), found, "", noBrowserSSH},
+		{"other", "windows", env(), found, "", noBrowserUnsupported},
 	} {
-		got := strings.Join(browserCommand(tc.goos, tc.getenv, tc.look), " ")
-		if got != tc.want {
+		argv, why := browserCommand(tc.goos, tc.getenv, tc.look)
+		if got := strings.Join(argv, " "); got != tc.want {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+		if why != tc.why {
+			t.Errorf("%s: why %q, want %q", tc.name, why, tc.why)
+		}
+	}
+}
+
+// openBrowser answers why no browser opened: over SSH it never tries, so
+// no page is written and no program starts.
+func TestOpenBrowserAnswersWhy(t *testing.T) {
+	t.Parallel()
+	ssh := func(k string) string {
+		if k == "SSH_CONNECTION" {
+			return "1 2 3 4"
+		}
+		return ""
+	}
+	home := t.TempDir()
+	if why := openBrowser(home, "http://127.0.0.1:8787/?t=abc", ssh); why != noBrowserSSH {
+		t.Errorf("ssh: %q, want %q", why, noBrowserSSH)
+	}
+	if _, err := os.Stat(filepath.Join(home, openFile)); !os.IsNotExist(err) {
+		t.Errorf("ssh: page written or stat failed: %v", err)
+	}
+}
+
+// The no-browser lines say why and what to do: the SSH lines carry the
+// forward with the link's own host and port, the others point at the link
+// above.
+func TestNoBrowserLines(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		why  string
+		link string
+		want string
+	}{
+		{
+			"ssh loopback default port",
+			noBrowserSSH,
+			"http://127.0.0.1:8787/?t=abc",
+			"No browser opened: this is an SSH session, and the link above is that machine's loopback. If it does not open on your machine, forward it first. On your own machine (not in this shell), run the same ssh command you used to get here, with this added before its target (replace <host>; leave it running, then open the link above):\n" +
+				"  ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8787:127.0.0.1:8787 <host>\n" +
+				"The two 8787s must match. If ssh says the port is taken, stop what holds it on your machine, or restart with -listen 127.0.0.1:NEWPORT and use the new link.\n",
+		},
+		{
+			"ssh loopback custom port",
+			noBrowserSSH,
+			"http://127.0.0.1:9000/?t=abc",
+			"No browser opened: this is an SSH session, and the link above is that machine's loopback. If it does not open on your machine, forward it first. On your own machine (not in this shell), run the same ssh command you used to get here, with this added before its target (replace <host>; leave it running, then open the link above):\n" +
+				"  ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:9000:127.0.0.1:9000 <host>\n" +
+				"The two 9000s must match. If ssh says the port is taken, stop what holds it on your machine, or restart with -listen 127.0.0.1:NEWPORT and use the new link.\n",
+		},
+		{
+			"ssh lan link",
+			noBrowserSSH,
+			"http://192.168.1.10:9003/?t=abc",
+			"No browser opened: this is an SSH session. If your browser reaches 192.168.1.10 directly (same network or VPN), just open the link above: no tunnel needed. Otherwise, on your own machine (not in this shell), run the same ssh command you used to get here, with this added before its target (replace <host>; leave it running):\n" +
+				"  ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:9003:192.168.1.10:9003 <host>\n" +
+				"then open this link on your own machine (the same sign-in, through the tunnel):\n" +
+				"  http://127.0.0.1:9003/?t=abc\n",
+		},
+		{
+			"ssh ipv6 lan link",
+			noBrowserSSH,
+			"http://[2001:db8::1]:9004/?t=abc",
+			"No browser opened: this is an SSH session, and the link above uses IPv6 (2001:db8::1), which has no simple tunnel form. If your browser reaches it directly, just open the link above; otherwise restart with -listen 127.0.0.1:9004 and use the new link.\n",
+		},
+		{
+			"ssh ipv4-mapped ipv6 link",
+			noBrowserSSH,
+			"http://[::ffff:192.168.1.10]:9003/?t=abc",
+			"No browser opened: this is an SSH session, and the link above uses IPv6 (::ffff:192.168.1.10), which has no simple tunnel form. If your browser reaches it directly, just open the link above; otherwise restart with -listen 127.0.0.1:9003 and use the new link.\n",
+		},
+		{
+			"ssh loopback v6 link",
+			noBrowserSSH,
+			"http://[::1]:9002/?t=abc",
+			"No browser opened: this is an SSH session, and the link above uses [::1], which has no simple tunnel form. Restart with -listen 127.0.0.1:9002 and use the new link.\n",
+		},
+		{
+			"no display",
+			noBrowserNoDisplay,
+			"http://127.0.0.1:8787/?t=abc",
+			"No browser opened: no display here (neither DISPLAY nor WAYLAND_DISPLAY is set). Open the link above in a browser on this machine.\n",
+		},
+		{
+			"no xdg-open",
+			noBrowserNoXDGOpen,
+			"http://127.0.0.1:8787/?t=abc",
+			"No browser opened: xdg-open is not installed. Open the link above in a browser on this machine.\n",
+		},
+		{
+			"unsupported",
+			noBrowserUnsupported,
+			"http://127.0.0.1:8787/?t=abc",
+			"No browser opened: opening one is not supported on this system. Open the link above in a browser on this machine.\n",
+		},
+		{
+			"unknown reason falls back",
+			"bogus",
+			"http://127.0.0.1:8787/?t=abc",
+			"No browser opened: opening one is not supported on this system. Open the link above in a browser on this machine.\n",
+		},
+	} {
+		if got := noBrowserLines(tc.why, tc.link); got != tc.want {
+			t.Errorf("%s:\n%s\nwant:\n%s", tc.name, got, tc.want)
+		}
+	}
+}
+
+// The forward's host and port come from the printed link; a link that does
+// not parse answers loopback and the default port.
+func TestLinkHostPort(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		link string
+		host string
+		port string
+	}{
+		{"http://127.0.0.1:8787/?t=abc", "127.0.0.1", "8787"},
+		{"http://127.0.0.1:9000/?t=abc", "127.0.0.1", "9000"},
+		{"http://192.168.1.10:9003/?t=abc", "192.168.1.10", "9003"},
+		{"http://[::1]:9002/?t=abc", "::1", "9002"},
+		{"http://127.0.0.1/?t=abc", "127.0.0.1", "8787"},
+		{"http://[::1", "127.0.0.1", "8787"},
+	} {
+		if host, port := linkHostPort(tc.link); host != tc.host || port != tc.port {
+			t.Errorf("%s: %s:%s, want %s:%s", tc.link, host, port, tc.host, tc.port)
 		}
 	}
 }

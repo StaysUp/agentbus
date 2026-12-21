@@ -75,7 +75,9 @@ func runOpen(args []string, home string, getenv func(string) string, stdout, std
 	}
 	fmt.Fprint(stdout, signInLines(got.Link))
 	if !*printOnly {
-		openBrowser(home, got.Link, getenv)
+		if why := openBrowser(home, got.Link, getenv); why != "" {
+			fmt.Fprint(stdout, noBrowserLines(why, got.Link))
+		}
 	}
 	return 0
 }
