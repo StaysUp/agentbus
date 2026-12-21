@@ -60,7 +60,7 @@ type Shape struct {
 // stays readable, and a credential an error cut is still hidden. Past those
 // 16 it runs on as the others do, so a credential glued straight after it
 // is hidden with it and never left without its prefix.
-var ownShape = regexp.MustCompile(`\b(?:ab[eoqrstmp]_[A-Za-z0-9._-]{16,}|abx_[0-9a-f]{16}[A-Za-z0-9._-]*)`)
+var ownShape = regexp.MustCompile(`(?:\bab[eoqrstmp]_[A-Za-z0-9._-]{16,}|abx_[0-9a-f]{16}[A-Za-z0-9._-]*)`)
 
 // Shapes are the kinds of credential known by their look. Per-vendor facts
 // live here as data, one row each; nothing else in the module branches on a

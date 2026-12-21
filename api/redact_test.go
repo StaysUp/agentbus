@@ -1,6 +1,8 @@
 package api
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"net/http"
 	"strings"
 	"testing"
@@ -29,7 +31,11 @@ func TestAcceptedKeyIsKnown(t *testing.T) {
 // it glued after a word, where its shape (which needs a word boundary) does
 // not. Made up.
 func TestParticipantCredentialIsKnown(t *testing.T) {
-	const cred = "abx_5e1d0c9b8a7f6e5d4c3b2a190807f6e5d4c3b2a1908f7e6d5c4b3a291807f6e5"
+	var b [32]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		t.Fatalf("make synthetic credential: %v", err)
+	}
+	cred := "abx_" + hex.EncodeToString(b[:])
 	e, q := partEnv(t)
 	if _, err := q.CreateParticipant(queue.DefaultTeam, "carrie", HashOf(cred), time.Now()); err != nil {
 		t.Fatal(err)
