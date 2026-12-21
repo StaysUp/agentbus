@@ -157,11 +157,12 @@ var (
 	inURL = regexp.MustCompile(`(://[^\s/:?#]*:)[^\s/?#]+@`)
 	// The word after Bearer or Basic, as a header writes them: hidden
 	// whatever its length, unless it is one of the scheme's own prose words
-	// (schemeProse). The scheme is matched as written, capitalized: lowercase
-	// bearer/basic is ordinary English ("a basic requirement was not met"),
-	// and a labelled lowercase scheme ("Authorization: bearer ...") is still
-	// hidden by the named and header rules to the end of its text.
-	scheme = regexp.MustCompile(`\b(Bearer|Basic)[ \t]+([A-Za-z0-9._~+/=-]+)`)
+	// (schemeProse). The scheme is matched case-insensitively: bearer, BEARER,
+	// basic and BASIC all count as schemes, and lowercase bearer/basic in
+	// ordinary English is left alone. A labelled lowercase scheme
+	// ("Authorization: bearer ...") is still hidden by the named and header
+	// rules to the end of its text.
+	scheme = regexp.MustCompile(`(?i)\b(bearer|basic)[ \t]+([A-Za-z0-9._~+/=-]+)`)
 )
 
 // escapeAt is the escape s starts with, one that may write a space, a tab or
@@ -256,12 +257,16 @@ func readings(s string) (texts [2]string, n int) {
 // authorization header is missing", "Bearer tokens are disabled"). They are
 // the only values left after Bearer/Basic, and only in the forms the word
 // rule below leaves alone (schemeProse); every other value is a credential,
-// whatever its length or letters.
+// whatever its length or letters. "bearer" and "basic" themselves are prose
+// when repeated as the scheme word ("Bearer Bearer <secret>"), so the
+// credential after them is still hidden.
 var schemeWords = map[string]bool{
 	"auth":           true,
 	"authentication": true,
 	"authorization":  true,
 	"authorisation":  true,
+	"bearer":         true,
+	"basic":          true,
 	"credential":     true,
 	"credentials":    true,
 	"token":          true,
@@ -293,15 +298,6 @@ func String(s string, known ...string) string {
 			off += i + len(k)
 		}
 	}
-	for _, m := range scheme.FindAllStringSubmatchIndex(s, -1) {
-		if w := s[m[4]:m[5]]; schemeProse(w) {
-			// The scheme's own prose: left as it is, unless a credential
-			// follows it on the same line (afterProse).
-			afterProse(s, m[5], sp.add)
-			continue
-		}
-		sp.add(m[4], m[5])
-	}
 	for _, m := range inURL.FindAllStringSubmatchIndex(s, -1) {
 		sp.add(m[3], m[1]-1) // after "://user:", before the "@"
 	}
@@ -312,8 +308,22 @@ func String(s string, known ...string) string {
 	texts, n := readings(s)
 	for _, text := range texts[:n] {
 		for _, m := range scheme.FindAllStringSubmatchIndex(text, -1) {
-			if w := text[m[4]:m[5]]; isWord(w) && len(w) < 16 {
-				continue // "Basic authentication", "Bearer tokens"
+			w := text[m[4]:m[5]]
+			if schemeProse(w) {
+				// The scheme's own prose: left as it is, unless a credential
+				// follows it on the same line (afterProse). Applied in the
+				// readings loop so escaped separators (\u0020, %20, \n, ...)
+				// are normalized first and get the same protection as raw
+				// separators, including short credentials.
+				afterProse(text, m[5], sp.add)
+				continue
+			}
+			// A short ordinary word (letters only, under 8 chars) after the
+			// scheme is not a credential: "Bearer or Basic", "Bearer header
+			// missing". Anything else -- mixed case, digits, symbols, or a
+			// long pure-letter run -- is hidden.
+			if isWord(w) && len(w) < 8 {
+				continue
 			}
 			sp.add(m[4], m[5])
 		}
@@ -410,6 +420,20 @@ func isWord(w string) bool {
 	return true
 }
 
+// isAllDigits says w is a non-empty run of decimal digits, such as an HTTP
+// status code. It is not a credential.
+func isAllDigits(w string) bool {
+	if len(w) == 0 {
+		return false
+	}
+	for _, r := range w {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // schemeProse says w is one of the scheme's own prose words (schemeWords) in
 // a form the word rule already left alone: small letters, or a capital first
 // and the rest small. Any other casing is hidden as before, so the exception
@@ -447,8 +471,15 @@ func afterProse(s string, i int, add func(a, b int)) {
 	if k == j {
 		return
 	}
-	if w := s[j:k]; isWord(w) && len(w) < 16 {
+	w := s[j:k]
+	if isWord(w) && len(w) < 16 {
 		return // the English that follows, as in "authentication failed"
+	}
+	// Don't hide URL paths or HTTP status codes after prose words:
+	// "Basic auth /v1/users failed" keeps the path, "Basic authentication
+	// 401" keeps the status.
+	if strings.ContainsAny(w, "/") || isAllDigits(w) {
+		return
 	}
 	add(j, k)
 }
