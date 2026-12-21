@@ -752,3 +752,35 @@ func TestMadeWorkspaceNeedsEveryReference(t *testing.T) {
 		t.Fatal("made with no folder")
 	}
 }
+
+// An apply's record says why it was refused and whether it wrote any file,
+// as its runner sent them; for an apply whose runner stopped answering,
+// control cannot tell what it wrote: runner_lost, wrote unknown (#438). A
+// finished apply carries neither.
+func TestAppliedOfSaysWhyAndWhatItWrote(t *testing.T) {
+	links := queue.Links{AppliesTurn: "t_0123456789abcdef"}
+	partial := mustJSON(queue.Result{Refused: "x", Apply: &queue.ApplyResult{Files: []string{"a.txt"},
+		Reason: queue.ApplyNotWritable, Wrote: queue.WroteSome, StoppedAt: "sub/b.txt"}})
+	a := AppliedOf(queue.Job{State: queue.Failed, Reason: queue.ReasonSetup, Links: links}, mustRead(t, partial))
+	if a.Result != "refused" || a.Reason != queue.ApplyNotWritable || a.Wrote != queue.WroteSome || a.StoppedAt != "sub/b.txt" {
+		t.Errorf("a partial apply: %+v", a)
+	}
+	a = AppliedOf(queue.Job{State: queue.Failed, Reason: queue.ReasonRunnerLost, Links: links}, queue.Result{})
+	if a.Result != "failed" || a.Reason != queue.ApplyRunnerLost || a.Wrote != queue.WroteUnknown {
+		t.Errorf("a lost runner's apply: %+v", a)
+	}
+	done := mustJSON(queue.Result{Apply: &queue.ApplyResult{Files: []string{"a.txt"}, Reason: "stale", Wrote: "stale"}})
+	a = AppliedOf(queue.Job{State: queue.Finished, Links: links}, mustRead(t, done))
+	if a.Result != "applied" || a.Reason != "" || a.Wrote != "" || a.StoppedAt != "" {
+		t.Errorf("a finished apply: %+v", a)
+	}
+}
+
+func mustRead(t *testing.T, raw json.RawMessage) queue.Result {
+	t.Helper()
+	res, err := queue.ReadResult(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}

@@ -481,6 +481,9 @@ func AppliedOf(j queue.Job, res queue.Result) *event.Applied {
 	}
 	if res.Apply != nil {
 		a.Files, a.Count, a.Truncated, a.Pruned = res.Apply.Files, res.Apply.Count, res.Apply.Truncated, res.Apply.Pruned
+		if j.State != queue.Finished {
+			a.Reason, a.Wrote, a.StoppedAt = res.Apply.Reason, res.Apply.Wrote, res.Apply.StoppedAt
+		}
 		for _, c := range res.Apply.Conflicts {
 			a.Conflicts = append(a.Conflicts, event.RefusedFile{Path: c.Path, Why: c.Why, Markers: c.Markers})
 		}
@@ -498,6 +501,8 @@ func AppliedOf(j queue.Job, res queue.Result) *event.Applied {
 		a.Error = "the apply did not finish: it ended " + queue.TurnState(j.State)
 		if j.Reason == queue.ReasonRunnerLost {
 			a.Error = "the apply did not finish: its runner stopped answering"
+			// Control cannot tell what the runner wrote before it went.
+			a.Reason, a.Wrote = queue.ApplyRunnerLost, queue.WroteUnknown
 		}
 		if j.Reason != "" {
 			a.Error += " (" + j.Reason + ")"

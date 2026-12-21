@@ -916,6 +916,9 @@ type Applied struct {
 	Pruned    bool          `json:"pruned,omitempty" doc:"The checkpoints before the turn's end were removed."`
 	Conflicts []RefusedFile `json:"conflicts,omitempty" doc:"On a refusal: each file in the folder that is neither as it was at the turn's start nor as the turn left it, with why. Nothing was written."`
 	Error     string        `json:"error,omitempty" doc:"Why it was refused or failed."`
+	Reason    string        `json:"reason,omitempty" doc:"On refused or failed: why, one of conflict, folder_missing, not_writable, other_filesystem (a file would cross a mount inside the folder), changes_unavailable, stopped, runner_lost or write_failed. Absent on an apply from a runner before 0.7.1, and on a refusal before the apply began, such as a folder its machine does not know."`
+	Wrote     string        `json:"wrote,omitempty" doc:"On refused or failed: whether the apply wrote any file before it stopped: none, some (files lists them) or unknown (its runner stopped answering). Absent where reason is."`
+	StoppedAt string        `json:"stopped_at,omitempty" doc:"On refused or failed: the path the apply stopped at, when one did: the file that could not be written, or that changed in the folder just before its own write."`
 	// Against is what the apply was planned against (applied.Against): a
 	// successful apply resolves these and nothing recorded after its plan.
 	Against *applied.Against `json:"against,omitempty" doc:"On workspace.applied: what the apply was planned against, the update in force, the updates with unresolved conflict markers and the paths updates left. A successful apply resolves these only; an update recorded after the plan, by a turn that ran meanwhile, still stands. Absent on an apply recorded before 0.6.10, which resolved all."`

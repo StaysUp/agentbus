@@ -158,7 +158,35 @@ type ApplyResult struct {
 	Pruned bool `json:"pruned,omitempty"`
 	// Conflicts: the files that refused the apply, each with why.
 	Conflicts []ApplyConflict `json:"conflicts,omitempty"`
+	// Reason, Wrote and StoppedAt, on an apply that was refused or did not
+	// finish: why, as one of the ApplyReason words; whether it wrote any file
+	// before it stopped (WroteNone, WroteSome); and the path it stopped at,
+	// when one did. An apply from a runner before these has none of them.
+	Reason    string `json:"reason,omitempty"`
+	Wrote     string `json:"wrote,omitempty"`
+	StoppedAt string `json:"stopped_at,omitempty"`
 }
+
+// Why an apply was refused or did not finish (ApplyResult.Reason), read from
+// the error's type where it stopped, never from its text.
+const (
+	ApplyConflicted         = "conflict"            // a file in the folder changed since the checkpoint
+	ApplyFolderMissing      = "folder_missing"      // the folder is gone, or is no folder
+	ApplyNotWritable        = "not_writable"        // permission denied, or a read-only file system
+	ApplyOtherFilesystem    = "other_filesystem"    // a file would cross a mount inside the folder
+	ApplyChangesUnavailable = "changes_unavailable" // the turn's changes cannot be read, or were cut
+	ApplyStopped            = "stopped"             // the apply was stopped
+	ApplyRunnerLost         = "runner_lost"         // its runner stopped answering (set by control)
+	ApplyWriteFailed        = "write_failed"        // any other failure to write
+)
+
+// Whether an apply that was refused or did not finish wrote any file first
+// (ApplyResult.Wrote).
+const (
+	WroteNone    = "none"
+	WroteSome    = "some"
+	WroteUnknown = "unknown" // its runner stopped answering: control cannot tell
+)
 
 // Fit shrinks a so that its JSON is at most max bytes: files, then conflicts,
 // are cut from the end, and Truncated says so. Count stays the whole count.
