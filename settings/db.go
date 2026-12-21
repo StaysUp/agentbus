@@ -82,6 +82,10 @@ type AgentRow struct {
 	// From is not kept in the row: it is the package a create made the
 	// agent from (Change.Package), which the change's event names.
 	From json.RawMessage
+	// Version is the settings version the row's last change made, which
+	// SetAgentAt sets: it moves up with every change and never repeats, a
+	// remove too. 0 for a row stored before 0.7.1 and for a starter row.
+	Version int64
 }
 
 // Info is the settings database's state, for GET /api/v0/settings.
@@ -112,7 +116,8 @@ type DB struct {
 const schema = `
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY, value TEXT NOT NULL, updated TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS agents(id TEXT PRIMARY KEY, ord INTEGER NOT NULL, data TEXT, removed INTEGER NOT NULL DEFAULT 0, updated TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS agents(id TEXT PRIMARY KEY, ord INTEGER NOT NULL, data TEXT, removed INTEGER NOT NULL DEFAULT 0, updated TEXT NOT NULL,
+	version INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS changes(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, time TEXT NOT NULL,
 	setting TEXT NOT NULL, keys TEXT NOT NULL, file TEXT NOT NULL DEFAULT '', version INTEGER NOT NULL, published TEXT,
 	actor TEXT NOT NULL DEFAULT '', package TEXT NOT NULL DEFAULT '');
@@ -159,7 +164,7 @@ func openDB(path string, starters func() []AgentRow, now func() time.Time) (*DB,
 		db.Close()
 		return nil, fmt.Errorf("settings: the database %s could not be made: %w", path, err)
 	}
-	if err := addChangesColumns(db); err != nil {
+	if err := addColumns(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("settings: the database %s could not be made: %w", path, err)
 	}
@@ -622,7 +627,7 @@ func (d *DB) Agents() ([]AgentRow, error) {
 }
 
 func readAgents(q querier) ([]AgentRow, error) {
-	rows, err := q.Query(`SELECT id, data, removed FROM agents ORDER BY ord, id`)
+	rows, err := q.Query(`SELECT id, data, removed, version FROM agents ORDER BY ord, id`)
 	if err != nil {
 		return nil, fmt.Errorf("settings: the agents could not be read: %w", err)
 	}
@@ -631,7 +636,7 @@ func readAgents(q querier) ([]AgentRow, error) {
 	for rows.Next() {
 		var r AgentRow
 		var data sql.NullString
-		if err := rows.Scan(&r.ID, &data, &r.Removed); err != nil {
+		if err := rows.Scan(&r.ID, &data, &r.Removed, &r.Version); err != nil {
 			return nil, fmt.Errorf("settings: the agents could not be read: %w", err)
 		}
 		if data.Valid {
@@ -644,19 +649,33 @@ func readAgents(q querier) ([]AgentRow, error) {
 
 // SetAgent stores one agent's row, and its change with keys.
 func (d *DB) SetAgent(r AgentRow, keys []string) error {
-	return Acting{DB: d}.SetAgent(r, keys)
+	_, err := d.SetAgentAt(r, keys)
+	return err
+}
+
+// SetAgentAt is SetAgent, answering the settings version its change made,
+// which the row keeps as its Version (r.Version is not read).
+func (d *DB) SetAgentAt(r AgentRow, keys []string) (int64, error) {
+	return Acting{DB: d}.SetAgentAt(r, keys)
 }
 
 // SetAgent is DB.SetAgent, its change made by w's actor.
 func (w Acting) SetAgent(r AgentRow, keys []string) error {
+	_, err := w.SetAgentAt(r, keys)
+	return err
+}
+
+// SetAgentAt is DB.SetAgentAt, its change made by w's actor.
+func (w Acting) SetAgentAt(r AgentRow, keys []string) (int64, error) {
 	d := w.DB
-	_, err := w.change(func(tx *sql.Tx, _ state) ([]Change, error) {
+	return w.change(func(tx *sql.Tx, s state) ([]Change, error) {
+		// The one change below makes the next settings version.
+		r.Version = s.version + 1
 		if err := putAgent(tx, r, d.now()); err != nil {
 			return nil, err
 		}
 		return []Change{{Setting: SettingAgents, Keys: keys, Package: r.From}}, nil
 	})
-	return err
 }
 
 // Created is when the database was made: the time the default agents read
@@ -694,10 +713,10 @@ func putAgent(tx *sql.Tx, r AgentRow, now time.Time) error {
 	if r.Data != nil {
 		data = string(r.Data)
 	}
-	_, err := tx.Exec(`INSERT INTO agents(id, ord, data, removed, updated)
-		VALUES (?, (SELECT COALESCE(MAX(ord), 0) + 1 FROM agents), ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET data = excluded.data, removed = excluded.removed, updated = excluded.updated`,
-		r.ID, data, r.Removed, now.UTC().Format(time.RFC3339Nano))
+	_, err := tx.Exec(`INSERT INTO agents(id, ord, data, removed, updated, version)
+		VALUES (?, (SELECT COALESCE(MAX(ord), 0) + 1 FROM agents), ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET data = excluded.data, removed = excluded.removed, updated = excluded.updated, version = excluded.version`,
+		r.ID, data, r.Removed, now.UTC().Format(time.RFC3339Nano), r.Version)
 	return err
 }
 

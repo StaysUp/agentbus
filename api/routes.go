@@ -701,7 +701,8 @@ var routes = slices.Concat([]route{
 	{method: "GET", path: "/api/v0/agents", op: "listAgents", action: run.ActRead,
 		tag:     "Agents",
 		summary: "List agents",
-		doc: "The saved agents, in the order they were made. A turn names one by id in agent.\n\n" +
+		doc: "The saved agents, in the order they were made. A turn names one by id in agent. " +
+			"Each carries its version, which an edit or a remove from this list sends back quoted in If-Match.\n\n" +
 			"A new data folder starts with none, under agentbus up as under agentbus server: add them from what GET /api/v0/harnesses reports. " +
 			"A data folder that already had agents keeps them.",
 		replies:   []reply{ok(200, AgentList{}, "The agents."), badRequest},
@@ -722,7 +723,8 @@ var routes = slices.Concat([]route{
 			"opencode runs on access openrouter or xai." + plannedRefused() + "\n\n" +
 			"Made from a package: send from {package} and with (its inputs), and any of the fields above over the package's. " +
 			"The agent records once what it was made from: the reply and every later read carry from {package, version}, read-only, and the create's settings.changed event carries the same under package {package, version}. " +
-			"Nothing compares it with a newer package or updates the agent from it; a newer package is a new agent to make.",
+			"Nothing compares it with a newer package or updates the agent from it; a newer package is a new agent to make.\n\n" +
+			"The reply's ETag is the new agent's version, as GET /api/v0/agents/{id} sends it.",
 		body:    NewAgent{},
 		replies: []reply{ok(201, SavedAgent{}, "Saved."), badRequest, fail(404, "This service keeps no saved agents."), fail(409, "Too many agents."), storeFailed},
 		serve:   plain((*API).createSaved)},
@@ -730,7 +732,7 @@ var routes = slices.Concat([]route{
 		idDoc:   "A saved agent's id. Another shape gets 404.",
 		tag:     "Agents",
 		summary: "Get an agent",
-		doc:     "One saved agent.",
+		doc:     "One saved agent. ETag is its version, the version field quoted: send it back in If-Match to edit or remove the agent.",
 		replies: []reply{ok(200, SavedAgent{}, "The agent."), badRequest, fail(404, "No such agent.")},
 		at:      atNothing,
 		serve:   (*API).getSaved},
@@ -739,17 +741,21 @@ var routes = slices.Concat([]route{
 		tag:     "Agents",
 		summary: "Edit an agent",
 		doc: "Replace a saved agent's fields; its id stays. The same rules as saving one, but mode may be left out: then the agent keeps its mode. " +
-			"A session already started keeps the harness and access its turns recorded; its next turns use them, not the edit.",
+			"A session already started keeps the harness and access its turns recorded; its next turns use them, not the edit.\n\n" +
+			versionDoc + agentVersionDoc + "The reply's ETag is the agent's new version.",
 		body:    AgentRequest{},
-		replies: []reply{ok(200, SavedAgent{}, "Saved."), badRequest, fail(404, "No such agent."), storeFailed},
+		headers: agentWriteHeaders,
+		replies: []reply{ok(200, SavedAgent{}, "Saved."), badRequest, fail(404, "No such agent."), agentChanged, agentNoMatch, storeFailed},
 		serve:   (*API).updateSaved},
 	{method: "DELETE", path: "/api/v0/agents/{id}", op: "removeAgent", action: run.ActAdmin,
 		idDoc:   "A saved agent's id. Another shape gets 404.",
 		tag:     "Agents",
 		summary: "Remove an agent",
 		doc: "Remove a saved agent. Its sessions stay and can still be continued. " +
-			"A turn that names it afterwards is refused with \"was removed; pick another\", for a default agent (claude, codex, agy) too. No body is read.",
-		replies: []reply{{status: 204, doc: "Removed.", empty: true}, badRequest, fail(404, "No such agent."), storeFailed},
+			"A turn that names it afterwards is refused with \"was removed; pick another\", for a default agent (claude, codex, agy) too. No body is read.\n\n" +
+			versionDoc + agentVersionDoc,
+		headers: agentWriteHeaders,
+		replies: []reply{{status: 204, doc: "Removed.", empty: true}, badRequest, fail(404, "No such agent."), agentChanged, agentNoMatch, storeFailed},
 		serve:   (*API).removeSaved},
 	{method: "GET", path: "/api/v0/tools", op: "listTools", action: run.ActRead,
 		at:      atNothing,

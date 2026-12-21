@@ -74,7 +74,17 @@ type Agent struct {
 	From    *event.PackageRef `json:"from,omitempty"`
 	Created time.Time         `json:"created"`
 	Updated time.Time         `json:"updated"`
+	// Version is the settings version the agent's last change made
+	// (settings.AgentRow.Version), kept in its row, not in its data. It
+	// moves up with every change and never repeats, so a write that names
+	// it (UpdateIf, RemoveIf) is refused once another changed the agent. 0
+	// for a default the person never changed and an agent stored before
+	// 0.7.1, until its next change.
+	Version int64 `json:"-"`
 }
+
+// Tag is a's version as a write names it (If-Match): its Version in decimal.
+func (a Agent) Tag() settings.Version { return settings.Version(strconv.FormatInt(a.Version, 10)) }
 
 // Home values (Agent.Home).
 const (
@@ -132,6 +142,8 @@ var idShape = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 var (
 	ErrNotFound = errors.New("agents: no such agent")
 	ErrFull     = errors.New("agents: too many agents")
+	// ErrChanged is a write that names a version the agent is no longer at.
+	ErrChanged = errors.New("agents: changed since read")
 )
 
 // Invalid says why fields were refused, in words fit for the person.
@@ -195,7 +207,9 @@ func CheckField(f *Fields) (field, why string) {
 // unless the person changed or removed one.
 type Backend interface {
 	Agents() ([]settings.AgentRow, error)
-	SetAgent(r settings.AgentRow, keys []string) error
+	// SetAgentAt stores r and its change, and answers the settings version
+	// the change made, which the row keeps as its version.
+	SetAgentAt(r settings.AgentRow, keys []string) (int64, error)
 	Created() time.Time
 }
 
@@ -336,6 +350,7 @@ func merge(rows []settings.AgentRow, created time.Time) ([]Agent, error) {
 		if err := json.Unmarshal(r.Data, &a); err != nil || string(a.ID) != r.ID || !idShape.MatchString(r.ID) {
 			return Agent{}, fmt.Errorf("agents: the stored agent %s cannot be read", strconv.Quote(r.ID))
 		}
+		a.Version = r.Version
 		return a, nil
 	}
 	var out []Agent
@@ -449,7 +464,7 @@ func (e Editor) CreateFrom(f Fields, from *event.PackageRef) (Agent, error) {
 			return Agent{}, err
 		}
 	}
-	if err := e.b.SetAgent(r, []string{string(a.ID)}); err != nil {
+	if a.Version, err = e.b.SetAgentAt(r, []string{string(a.ID)}); err != nil {
 		return Agent{}, fmt.Errorf("agents: the agent could not be saved: %w", err)
 	}
 	s.list = append(append([]Agent(nil), s.list...), a)
@@ -465,6 +480,14 @@ func (s *Store) Update(id ids.AgentID, f Fields) (Agent, error) {
 
 // Update is Store.Update, its change made by e's actor.
 func (e Editor) Update(id ids.AgentID, f Fields) (Agent, error) {
+	return e.UpdateIf(id, f, settings.Any)
+}
+
+// UpdateIf is Update when the agent is still at the version match (its
+// Tag), or whatever it is at for settings.Any; else ErrChanged, and nothing
+// changes. The check and the write hold the store's lock together, so no
+// other write comes in between.
+func (e Editor) UpdateIf(id ids.AgentID, f Fields, match settings.Version) (Agent, error) {
 	s := e.s
 	if why := Check(&f); why != "" {
 		return Agent{}, &Invalid{why}
@@ -474,6 +497,9 @@ func (e Editor) Update(id ids.AgentID, f Fields) (Agent, error) {
 	i := s.index(id)
 	if i < 0 {
 		return Agent{}, ErrNotFound
+	}
+	if match != settings.Any && match != s.list[i].Tag() {
+		return Agent{}, ErrChanged
 	}
 	if why := s.nameTaken(f.Name, id); why != "" {
 		return Agent{}, &Invalid{why}
@@ -487,9 +513,11 @@ func (e Editor) Update(id ids.AgentID, f Fields) (Agent, error) {
 	list[i] = withMode(list[i])
 	list[i].set(f)
 	list[i].Updated = s.now().UTC()
-	if err := put(e.b, list[i], changedFields(s.list[i], list[i])); err != nil {
+	v, err := put(e.b, list[i], changedFields(s.list[i], list[i]))
+	if err != nil {
 		return Agent{}, err
 	}
+	list[i].Version = v
 	s.list = list
 	return list[i], nil
 }
@@ -499,7 +527,11 @@ func (e Editor) Update(id ids.AgentID, f Fields) (Agent, error) {
 func (s *Store) Remove(id ids.AgentID) error { return Editor{s: s, b: s.b}.Remove(id) }
 
 // Remove is Store.Remove, its change made by e's actor.
-func (e Editor) Remove(id ids.AgentID) error {
+func (e Editor) Remove(id ids.AgentID) error { return e.RemoveIf(id, settings.Any) }
+
+// RemoveIf is Remove when the agent is still at the version match, as
+// UpdateIf.
+func (e Editor) RemoveIf(id ids.AgentID, match settings.Version) error {
 	s := e.s
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -507,7 +539,10 @@ func (e Editor) Remove(id ids.AgentID) error {
 	if i < 0 {
 		return ErrNotFound
 	}
-	if err := e.b.SetAgent(settings.AgentRow{ID: string(id), Removed: true, Data: removedByPerson}, []string{string(id)}); err != nil {
+	if match != settings.Any && match != s.list[i].Tag() {
+		return ErrChanged
+	}
+	if _, err := e.b.SetAgentAt(settings.AgentRow{ID: string(id), Removed: true, Data: removedByPerson}, []string{string(id)}); err != nil {
 		return fmt.Errorf("agents: the agent could not be removed: %w", err)
 	}
 	s.list = append(append([]Agent(nil), s.list[:i]...), s.list[i+1:]...)
@@ -596,16 +631,18 @@ func (s *Store) nameTaken(name string, except ids.AgentID) string {
 	return ""
 }
 
-// put stores a in b, naming keys as what changed.
-func put(b Backend, a Agent, keys []string) error {
+// put stores a in b, naming keys as what changed, and answers the version
+// it made.
+func put(b Backend, a Agent, keys []string) (int64, error) {
 	data, err := json.Marshal(a)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if err := b.SetAgent(settings.AgentRow{ID: string(a.ID), Data: data}, keys); err != nil {
-		return fmt.Errorf("agents: the agent could not be saved: %w", err)
+	v, err := b.SetAgentAt(settings.AgentRow{ID: string(a.ID), Data: data}, keys)
+	if err != nil {
+		return 0, fmt.Errorf("agents: the agent could not be saved: %w", err)
 	}
-	return nil
+	return v, nil
 }
 
 // changedFields names what an update changed, as id.field, such as
