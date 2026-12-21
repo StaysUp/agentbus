@@ -525,3 +525,58 @@ func TestSearchReadsAToolCallsWholeInput(t *testing.T) {
 		}
 	}
 }
+
+// Page one is newer than the turn whose kept reply arrives between pages.
+// Keeping a body and pruning a turn do not advance the event sequence.
+func TestSearchContinuationTracksBodyAndRemoval(t *testing.T) {
+	s := history(t)
+	if _, _, err := s.Append(event.Event{ID: "recent", Kind: event.TurnStarted, Session: "s1", Turn: "t_2", Text: "latest needle", Time: time.Unix(1793858045, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	q := SearchQuery{Q: "needle", Limit: 1}
+	first := search(t, s, q)
+	if first.NextBefore == nil {
+		t.Fatal("missing cursor")
+	}
+	q.Before = *first.NextBefore
+	before := search(t, s, q)
+	if len(before.Hits) != 1 || before.Hits[0].Source != "event" {
+		t.Fatalf("before: %+v", before)
+	}
+	if err := s.KeepReply(body.Reply{Exchange: "x-2", Status: 200, Time: time.Unix(1793858046, 0), Message: json.RawMessage(`{"role":"assistant","content":"late needle"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	after := search(t, s, q)
+	if len(after.Hits) != 1 || after.Hits[0].Source != "reply" || !strings.Contains(after.Hits[0].Snippet, "late needle") {
+		t.Fatalf("after: %+v", after)
+	}
+	h, err := s.HoldingOf("s1", "t_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RemoveTurn("s1", "t_1", h); err != nil {
+		t.Fatal(err)
+	}
+	if got := search(t, s, q); len(got.Hits) != 0 || got.NextBefore != nil {
+		t.Fatalf("removed: %+v", got)
+	}
+}
+
+func TestSearchContinuationReadsOnlyItsReply(t *testing.T) {
+	s := newStore(t)
+	for i := range 8 {
+		keepSearchReply(t, s, fmt.Sprintf("call%d", i), 1, 0)
+	}
+	q := SearchQuery{Q: "needle", Limit: 1}
+	first := search(t, s, q)
+	if first.NextBefore == nil {
+		t.Fatal("missing second page")
+	}
+	reads := 0
+	s.pieceRead = func(string) { reads++ }
+	q.Before = *first.NextBefore
+	second := search(t, s, q)
+	if len(second.Hits) != 1 || second.Hits[0].Call != "call6" || reads != 1 {
+		t.Fatalf("second page read %d pieces, want one: %+v", reads, second)
+	}
+}

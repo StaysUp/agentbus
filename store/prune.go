@@ -506,6 +506,7 @@ func (s *Store) RemoveTurn(session, turn string, h TurnHolding) (Removed, error)
 	if err := tx.Commit(); err != nil {
 		return Removed{}, fmt.Errorf("store: remove a turn: %w", err)
 	}
+	s.searchEpoch.Add(1)
 	return out, nil
 }
 

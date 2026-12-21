@@ -1,0 +1,1 @@
+- Later pages of history search load faster when the store is unchanged.

@@ -134,8 +134,14 @@ type Store struct {
 	// inside a write's transaction; committed only once it is committed
 	// (notify), so no reader is handed a seq whose events are not there.
 	committed atomic.Int64
-	subs      map[chan struct{}]struct{}
-	closed    bool
+
+	// Search readers never take mu. A write can invalidate a plan even
+	// while a reader is still building it.
+	searchEpoch atomic.Uint64
+	searchPage  atomic.Pointer[searchPlan]
+
+	subs   map[chan struct{}]struct{}
+	closed bool
 
 	// folds are the session list's kept folds of the record (snapshotfold.go).
 	folds folds

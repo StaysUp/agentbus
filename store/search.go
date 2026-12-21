@@ -31,6 +31,7 @@ package store
 // behind) has no seq and no turn, so it is not searched.
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -136,6 +137,35 @@ type candidate struct {
 	kind, label string
 }
 
+// Keep at most one ordered list for the next pages. It holds references,
+// never bodies or snippets. A read-only store has an external writer whose
+// changes we cannot track. New events advance Last, but late bodies, removal
+// and the index (which changes scan boundaries) have their own epoch.
+type searchPlan struct {
+	session    string
+	query      [32]byte
+	hi         int64
+	epoch      uint64
+	candidates []candidate
+}
+
+func (s *Store) orderedCandidates(q SearchQuery) ([]candidate, error) {
+	epoch, hi := s.searchEpoch.Load(), s.Last()
+	digest := sha256.Sum256([]byte(q.Q))
+	if p := s.searchPage.Load(); q.Before != "" && p != nil && p.epoch == epoch && p.hi == hi && p.session == q.Session && p.query == digest {
+		return p.candidates, nil
+	}
+	cands, err := s.searchCandidates(q.Session, hi, q.Q)
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(cands, func(i, j int) bool { return cands[j].less(cands[i].key) })
+	if s.lock != nil && cap(cands) <= 20000 && len(cands) > q.Limit && epoch == s.searchEpoch.Load() && hi == s.Last() {
+		s.searchPage.Store(&searchPlan{session: q.Session, query: digest, hi: hi, epoch: epoch, candidates: cands})
+	}
+	return cands, nil
+}
+
 // Search finds q in the session's stored history, newest first.
 func (s *Store) Search(q SearchQuery) (SearchResult, error) {
 	res := SearchResult{Store: s.id, Hits: []SearchHit{}}
@@ -150,11 +180,10 @@ func (s *Store) Search(q SearchQuery) (SearchResult, error) {
 	// The index says which pieces cannot hold the query (searchindex.go):
 	// they are left out of the candidates, unread. Everything else is read
 	// and matched as before, so the hits are the same with or without it.
-	cands, err := s.searchCandidates(q.Session, s.Last(), q.Q)
+	cands, err := s.orderedCandidates(q)
 	if err != nil {
 		return res, err
 	}
-	sort.Slice(cands, func(i, j int) bool { return cands[j].less(cands[i].key) })
 	i := sort.Search(len(cands), func(i int) bool { return cands[i].less(before) })
 	cands = cands[i:]
 
@@ -403,9 +432,6 @@ func (s *Store) candidateText(c *candidate, reply *searchReply) ([]byte, error) 
 	}
 	if c.source == "reply" && c.item >= 0 {
 		if reply.hash != c.hash {
-			if s.pieceRead != nil {
-				s.pieceRead(c.hash)
-			}
 			items, err := s.replyItems(c.hash)
 			if err != nil {
 				return nil, err
@@ -430,6 +456,9 @@ func (s *Store) candidateText(c *candidate, reply *searchReply) ([]byte, error) 
 // replyItems reads a kept reply and returns its items when it is a list (a
 // codex reply's output items), else nil (an Anthropic message).
 func (s *Store) replyItems(hash string) ([]json.RawMessage, error) {
+	if s.pieceRead != nil {
+		s.pieceRead(hash)
+	}
 	var data []byte
 	if err := s.r.QueryRow(`SELECT bytes FROM pieces WHERE hash = ?`, hash).Scan(&data); err != nil {
 		return nil, fmt.Errorf("store: search: %w", err)

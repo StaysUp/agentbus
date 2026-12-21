@@ -376,6 +376,7 @@ func (s *Store) indexBatch(calls, replies int64) (more bool, err error) {
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("store: search index: %w", err)
 	}
+	s.searchEpoch.Add(1)
 	return true, nil
 }
 
@@ -412,7 +413,11 @@ func (s *Store) ensureSearchIndex() error {
 	if err := writeMark(tx, indexMark{}); err != nil {
 		return fmt.Errorf("store: search index: %w", err)
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.searchEpoch.Add(1)
+	return nil
 }
 
 // pieceFilter is what the index says of one query: the pieces, by hash,
