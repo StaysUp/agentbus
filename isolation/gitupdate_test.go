@@ -173,6 +173,53 @@ func TestUpdateKeepsFolderOnlyModeChange(t *testing.T) {
 	}
 }
 
+// Git sees all three versions as non-executable. Taking the copy's mode
+// would make the person's new private contents world-readable on Apply.
+func TestUpdateConflictingPermissions(t *testing.T) {
+	src := t.TempDir()
+	fixture(t, src, map[string]string{"notes": "draft\n"})
+	chmod := func(dir string, mode os.FileMode) {
+		t.Helper()
+		if err := os.Chmod(filepath.Join(dir, "notes"), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	chmod(src, 0o640)
+	b, s := open(t, Copy, src)
+	if !s.hasShadow() {
+		t.Skip("the copy made no shadow repo on this disk")
+	}
+	chmod(s.Dir, 0o644)
+	if _, err := b.Checkpoint(s, "t1"); err != nil {
+		t.Fatal(err)
+	}
+	chmod(src, 0o600)
+	fixture(t, src, map[string]string{"notes": "private\n"})
+	before := names(t, b, s)
+	for _, merge := range []bool{false, true} {
+		res, err := b.UpdateFrom(s, "", at(src), merge)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"notes"}
+		if res.Clean || !reflect.DeepEqual(res.Conflicts, want) || (merge && !reflect.DeepEqual(res.Unmergeable, want)) {
+			t.Fatalf("merge=%v: want a permission conflict, got %+v", merge, res)
+		}
+		if !reflect.DeepEqual(names(t, b, s), before) || read(t, filepath.Join(s.Dir, "notes")) != "draft\n" || modeOf(t, filepath.Join(s.Dir, "notes")) != 0o644 {
+			t.Fatalf("merge=%v changed the copy despite the conflict", merge)
+		}
+	}
+	// Agreeing on the new permissions lets the same update through.
+	chmod(s.Dir, 0o600)
+	if _, err := b.Checkpoint(s, "t2"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := b.UpdateFrom(s, "", at(src), true)
+	if err != nil || !res.Clean || modeOf(t, filepath.Join(s.Dir, "notes")) != 0o600 {
+		t.Fatalf("matching permissions: %+v, err=%v", res, err)
+	}
+}
+
 // Regression (Codex P1.3): a clean update reports the pre-update head, and
 // restoring to it undoes the merge, so a caller whose publish fails can leave the
 // copy matching control's unchanged view.
