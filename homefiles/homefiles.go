@@ -51,7 +51,8 @@ const mcpServers = "mcpServers"
 // the record never starts with a slash, so no name reads as it. A record
 // without it was written before names with a line break were left out: a
 // line of it may be part of such a name, the session's own file in
-// appearance, so it removes nothing (#600).
+// appearance, so it is not read. Files it named are no longer the runner's:
+// one whose grant goes later stays in the home (#600).
 const recordMark = "/home_files 2"
 
 // partMark ends a record line that names a file the runner merged a part
@@ -108,9 +109,10 @@ func CopyGrantsOutside(home, record, userHome string, grants []string, signIn fu
 	}
 	old, oldParts := map[string]bool{}, map[string]bool{}
 	lines := strings.Split(string(b), "\n")
-	marked := lines[0] == recordMark
-	if marked {
+	if lines[0] == recordMark {
 		lines = lines[1:]
+	} else {
+		lines = nil
 	}
 	for _, line := range lines {
 		if line == "" {
@@ -262,7 +264,7 @@ func CopyGrantsOutside(home, record, userHome string, grants []string, signIn fu
 
 	// The runner's earlier files that no grant names any more go.
 	for rel := range old {
-		if marked && !seen[rel] {
+		if !seen[rel] {
 			if err := root.Remove(rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return &Error{Why: "an earlier home_files entry could not be removed from the session's home"}
 			}
@@ -284,7 +286,7 @@ func CopyGrantsOutside(home, record, userHome string, grants []string, signIn fu
 			if err := mergeMCP(root, to, servers); err != nil {
 				return err
 			}
-		case oldParts[to] && marked:
+		case oldParts[to]:
 			if err := mergeMCP(root, to, nil); err != nil {
 				return err
 			}
