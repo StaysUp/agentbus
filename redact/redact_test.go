@@ -243,6 +243,10 @@ func TestOrdinaryTextPassesUnchanged(t *testing.T) {
 		"the agent exited with code 2 and wrote no reason to its error output",
 		"overloaded_error: Overloaded",
 		"end_turn",
+		// Linux Mint's XApp, not a Slack app-level token: those are xapp-1-...
+		"/usr/libexec/xapp-sn-watcher failed to start",
+		"unable to locate package xapp-gtk3-module",
+		"invalid xapp-descriptor.json",
 		"turn t_0123456789abcdef in session s_0123456789abcdef of workspace ws_3bb47fa82f20e47b",
 		"event evt_tn_job_0123456789abcdef, folder fld_0123456789abcdef, machine con_0123456789abcdef",
 		"sha256 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
