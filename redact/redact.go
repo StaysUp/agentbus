@@ -133,14 +133,15 @@ var (
 	// "token": ..., X-Api-Key: ..., api_key:..., or a header's name of two
 	// or more words joined by - whose last is a secret word
 	// (Ocp-Apim-Subscription-Key:). Names joined by _ are not widened so:
-	// they are code's, as foreign_key is. Each word of the list matches at
-	// the end of a longer name too, so access_token: and GITHUB_TOKEN= are
-	// hidden, and so is unexpected_token:, a cost taken knowingly. The
-	// separator, and the value, may start on the next line, as JSON allows. "token" takes no plural:
-	// max_tokens=4096 is a count.
-	// A signing, encryption, master or session key is named as a private key is,
-	// but only at a name's start or after a separator: designing_key is code's.
-	named = regexp.MustCompile(`(?i)((?:api[_-]?keys?|access[_-]?keys?|secret(?:[_-]?key)?s?|private[_-]?keys?|(?:^|[^a-z0-9])(?:signing|encryption|master|session)[_-]?keys?|token|passwords?|passwd|authorization|(?:set-)?cookies?|credentials?|\b[a-z0-9]+(?:-[a-z0-9]+)*-(?:key|apikey|token|secret|password|passwd|authorization|credential|cookie|signature))\\?["']?\s*[:=]\s*)`)
+	// they are code's, as foreign_key is; a signing, encryption, master or
+	// session key is named in the list, as a private key is, but only at a
+	// name's start, after a separator, or as a camelCase word:
+	// designing_key is code's, mySigningKey is not. Each word of
+	// the list matches at the end of a longer name too, so access_token:
+	// and GITHUB_TOKEN are hidden, and so is unexpected_token, knowingly.
+	// The separator, and the value, may start on the next line, as JSON
+	// allows. "token" takes no plural: max_tokens=4096 is a count.
+	named = regexp.MustCompile(`(?i)((?:api[_-]?keys?|access[_-]?keys?|secret(?:[_-]?key)?s?|private[_-]?keys?|(?:(?:^|[^a-z0-9])(?:signing|encryption|master|session)|(?-i:[a-z0-9](?:Signing|Encryption|Master|Session)))[_-]?keys?|token|passwords?|passwd|authorization|(?:set-)?cookies?|credentials?|\b[a-z0-9]+(?:-[a-z0-9]+)*-(?:key|apikey|token|secret|password|passwd|authorization|credential|cookie|signature))\\?["']?\s*[:=]\s*)`)
 	// A header line whose name says its value is a secret
 	// (SecretName): the value is hidden to the end of the line.
 	headerLine = regexp.MustCompile(`(?m)^[ \t]*([A-Za-z0-9][A-Za-z0-9_-]*)[ \t]*:[ \t]*([^\r\n]*)`)
