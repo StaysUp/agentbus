@@ -2282,54 +2282,13 @@ func (claude) withoutThinking(m json.RawMessage) (json.RawMessage, bool) {
 // blocks after the first: the first is Claude Code's billing header, whose
 // suffix differs between processes (2026-11-06, headerMark). A subagent's
 // request has a system prompt of its own.
-func identityOf(blocks []json.RawMessage) string {
-	if len(blocks) == 1 && body.IsString(blocks[0]) {
-		return string(blocks[0])
-	}
-	var b strings.Builder
-	for i, e := range blocks {
-		if i == 0 {
-			continue
-		}
-		if s, err := stripBlock(e); err == nil {
-			b.Write(s)
-		} else {
-			b.Write(e)
-		}
-		b.WriteByte('\n')
-	}
-	return b.String()
-}
+func identityOf(blocks []json.RawMessage) string { return body.ClaudeIdentity(blocks) }
 
-func samePrompt(a, b string) bool { return strings.TrimSpace(a) == strings.TrimSpace(b) }
+func samePrompt(a, b string) bool { return body.SamePrompt(a, b) }
 
 // hasPrompt reports whether a user message carries the turn's prompt: its
 // content as a string, or one of its text blocks.
-func hasPrompt(msgs []json.RawMessage, prompt string) bool {
-	if strings.TrimSpace(prompt) == "" {
-		return false
-	}
-	for _, m := range msgs {
-		if role(m) != "user" {
-			continue
-		}
-		c := field(m, "content")
-		var s string
-		if json.Unmarshal(c, &s) == nil {
-			if samePrompt(s, prompt) {
-				return true
-			}
-			continue
-		}
-		blocks, _ := body.Elements(c)
-		for _, b := range blocks {
-			if body.Label(b, "type") == "text" && json.Unmarshal(field(b, "text"), &s) == nil && samePrompt(s, prompt) {
-				return true
-			}
-		}
-	}
-	return false
-}
+func hasPrompt(msgs []json.RawMessage, prompt string) bool { return body.HasPrompt(msgs, prompt) }
 
 // cutMessage cuts a fresh first system message to its hook texts and what its
 // environment adds to prior (cutTurnSystem). Claude Code
