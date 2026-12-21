@@ -16,8 +16,6 @@
 package credentials
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"net/url"
 	"strings"
@@ -151,17 +149,6 @@ func (k LocalKey) Ready(Need) string {
 		return LocalNotSet
 	}
 	return ""
-}
-
-// LocalEndpointHash returns a one-way digest of a normalized local model
-// endpoint URL so a queued turn can be pinned to the endpoint it was
-// submitted against without storing the endpoint address in the record.
-func LocalEndpointHash(raw string) string {
-	if raw == "" {
-		return ""
-	}
-	sum := sha256.Sum256([]byte(raw))
-	return hex.EncodeToString(sum[:])
 }
 
 // EnvNameOK says name is an environment variable's name: A-Z, 0-9 and _,

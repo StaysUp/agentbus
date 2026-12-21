@@ -4,11 +4,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/staysup/agentbus/adapter/anthropic"
+	"github.com/staysup/agentbus/adapter/chatcompletions"
 	"github.com/staysup/agentbus/applied"
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/credentials"
@@ -149,20 +151,6 @@ func TestKeylessUpstreamTakesNoCredential(t *testing.T) {
 	if refused == nil || refused.Status != http.StatusForbidden {
 		t.Fatalf("expected 403 refusal for mismatched access, got %+v", refused)
 	}
-	// A turn queued against a different local endpoint (or without a matching
-	// endpoint pin) is refused rather than forwarded to a replacement endpoint.
-	pin := credentials.LocalEndpointHash("http://127.0.0.1:11434")
-	otherPin := credentials.LocalEndpointHash("http://127.0.0.1:11435")
-	_, _, refused = s.turnCredential(queue.Job{Spec: queue.Spec{Harness: "opencode", Access: "local", LocalEndpoint: otherPin}},
-		Upstream{Access: "local", Keyless: true, EndpointKey: pin})
-	if refused == nil || refused.Status != http.StatusForbidden {
-		t.Fatalf("expected 403 refusal for mismatched local endpoint, got %+v", refused)
-	}
-	_, _, refused = s.turnCredential(queue.Job{Spec: queue.Spec{Harness: "opencode", Access: "local", LocalEndpoint: pin}},
-		Upstream{Access: "local", Keyless: true, EndpointKey: pin})
-	if refused != nil {
-		t.Fatalf("expected matching local endpoint to pass, got %s", refused.Body)
-	}
 }
 
 // fixedKey gives each harness its key.
@@ -184,3 +172,52 @@ func (c calls) ExchangeElsewhere(string, string, string) (bool, error) { return 
 func (c calls) KeepPiece(string, []byte) (bool, error)                 { return false, nil }
 func (c calls) ForgetSent([]string) error                              { return nil }
 func (c calls) AppendOnceAll(evs []event.Event) ([]bool, error)        { return make([]bool, len(evs)), nil }
+
+// Control restarted with no local endpoint set while a local turn still
+// ran: the turn's next call is refused at the relay in the words a new turn
+// gets (credentials.LocalNotSet). Its gateway was made with no address, so
+// the call must not reach it. A call with no running turn's stand-in is
+// refused as on any relay, and learns nothing of the endpoint.
+func TestRelayRefusesALocalCallWithNoEndpoint(t *testing.T) {
+	g := gateway.New(nil, chatcompletions.Adapter{}, &event.Memory{})
+	t.Cleanup(g.Close)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { q.Close() })
+	relays := map[string]Upstream{"local": {Access: "local", Keyless: true, Gateways: []*gateway.Gateway{g}}}
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, Credentials: credentials.Plug{}, Relay: relays})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rn, err := q.RegisterRunner(queue.DefaultTeam, "r", nil, queue.HashToken("tok"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "opencode", Access: "local", Folder: "/x", Prompt: "hi"}, queue.Links{}); err != nil {
+		t.Fatal(err)
+	}
+	_, a, ok, _, err := q.Take(rn.ID, 30*time.Second, queue.LaneInteractive)
+	if err != nil || !ok {
+		t.Fatalf("take: %v %v", ok, err)
+	}
+	if _, _, err := q.Start(rn.ID, a.ID, a.Number, 30*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	relay := s.Relay()
+	do := func(cred string) (int, string) {
+		r := httptest.NewRequest("POST", "/relay/local/v1/chat/completions",
+			strings.NewReader(`{"model":"llama3.1","messages":[{"role":"user","content":"hi"}]}`))
+		r.Header.Set("Authorization", "Bearer "+cred)
+		w := httptest.NewRecorder()
+		relay.ServeHTTP(w, r)
+		return w.Code, w.Body.String()
+	}
+	if code, body := do(s.standIn(rn.ID, a.ID, a.Number)); code != http.StatusServiceUnavailable || !strings.Contains(body, credentials.LocalNotSet) {
+		t.Fatalf("the running turn's call: %d %s", code, body)
+	}
+	if code, body := do("abr_not-a-stand-in"); code != http.StatusUnauthorized || strings.Contains(body, credentials.LocalNotSet) {
+		t.Fatalf("a call with no turn's stand-in: %d %s", code, body)
+	}
+}

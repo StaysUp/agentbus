@@ -240,13 +240,12 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	// address is never written to a log or the record; only fixed words on
 	// a refusal name the variable.
 	if u := getenv("AGENTBUS_LOCAL_MODEL_URL"); u != "" {
-		lu, err := url.Parse(u)
-		if err != nil || (lu.Scheme != "http" && lu.Scheme != "https") || lu.Host == "" ||
-			lu.User != nil || lu.ForceQuery || lu.RawQuery != "" || lu.Fragment != "" {
-			own.Printf("AGENTBUS_LOCAL_MODEL_URL must be an http address with no credential, such as http://127.0.0.1:11434/v1")
+		lu, ok := localModelURL(u)
+		if !ok {
+			own.Printf("AGENTBUS_LOCAL_MODEL_URL must be an http address with no credential and a plain /v1, such as http://127.0.0.1:11434/v1")
 			return 1
 		}
-		c.localModel = localEndpoint(lu)
+		c.localModel = lu
 	}
 	// Env only, like the test upstreams: a two-process test shortens the Ask
 	// hold so its timeout path does not take a real minute.
@@ -969,11 +968,7 @@ func start(c config) (*service, error) {
 		// start (credentials.LocalKey).
 		for _, p := range harness.Providers {
 			if p.Local {
-				endpointKey := ""
-				if c.localModel != nil {
-					endpointKey = credentials.LocalEndpointHash(c.localModel.String())
-				}
-				relay[relayProvider(p.Name)] = relayed(jobs.Upstream{URL: c.localModel, Access: p.Name, Keyless: true, EndpointKey: endpointKey}, chatcompletions.Adapter{})
+				relay[relayProvider(p.Name)] = relayed(jobs.Upstream{URL: c.localModel, Access: p.Name, Keyless: true}, chatcompletions.Adapter{})
 				creds[p.Name] = credentials.LocalKey{URL: c.localModel}
 				continue
 			}
@@ -1924,6 +1919,25 @@ func (c config) providerURL(p harness.Provider) *url.URL {
 		return u
 	}
 	return mustParse(p.URL)
+}
+
+// localModelURL reads AGENTBUS_LOCAL_MODEL_URL: an http or https address
+// with a host and no user info, query or fragment, normalized by
+// localEndpoint. It refuses an address whose /v1 is written with a
+// percent-escape (http://h/p%2Fx/%761): the suffix could not come off the
+// escaped path, so a prefix's own escapes would be lost and every call
+// would go to another path than the one set.
+func localModelURL(raw string) (*url.URL, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
+		u.User != nil || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
+		return nil, false
+	}
+	if u.RawPath != "" && strings.HasSuffix(strings.TrimSuffix(u.Path, "/"), "/v1") &&
+		!strings.HasSuffix(strings.TrimSuffix(u.RawPath, "/"), "/v1") {
+		return nil, false
+	}
+	return localEndpoint(u), true
 }
 
 // localEndpoint normalizes a parsed AGENTBUS_LOCAL_MODEL_URL: a base whose

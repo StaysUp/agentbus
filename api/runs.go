@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/agents"
-	"github.com/staysup/agentbus/credentials"
+
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
@@ -205,9 +205,6 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentMode = ag.Harness, ag.ID, ag.Access, ag.KeyEnv, ag.Mode
-	if p, ok := harness.ProviderOf(ag.Access); ok && p.Local && a.cfg.Models != nil && a.cfg.Models.LocalBase != "" {
-		spec.LocalEndpoint = credentials.LocalEndpointHash(a.cfg.Models.LocalBase)
-	}
 	spec.TimeLimit = timeLimit
 	if spec.Model == "" {
 		spec.AgentModel = ag.Model

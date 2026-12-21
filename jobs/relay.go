@@ -60,10 +60,8 @@ type Upstream struct {
 	// Keyless says the vendor takes no credential: a local model endpoint
 	// (AGENTBUS_LOCAL_MODEL_URL). Every call is still bound to its turn and
 	// recorded, but the stand-in is stripped, no Authorization is written,
-	// and no credential is read (turnCredential). EndpointKey, when set,
-	// pins the relay to turns queued against this same normalized endpoint.
-	Keyless     bool
-	EndpointKey string
+	// and no credential is read (turnCredential).
+	Keyless bool
 	// Under, when set, is how every vendor path relayed here starts, such
 	// as "v1internal:" for agy's Code Assist methods. Any other path gets
 	// no credential.
@@ -160,6 +158,13 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request) {
 	j, ok := s.standInJob(callToken(r))
 	if !ok {
 		fail(w, http.StatusUnauthorized, noTurn)
+		return
+	}
+	// Control restarted with no endpoint set while a local turn was still
+	// running: its call is answered here, in the words a new turn gets. Its
+	// gateway has no address, and would fail before any refusal of its own.
+	if up.Keyless && up.URL == nil {
+		fail(w, http.StatusServiceUnavailable, credentials.LocalNotSet)
 		return
 	}
 	session := assignedSession(j)
@@ -305,9 +310,6 @@ func (s *Server) upstreamAccess(j queue.Job, up Upstream) (queue.Spec, string, s
 	}
 	if access != up.Access {
 		return queue.Spec{}, "", "this turn's agent reaches its model by " + access + ", so control adds no credential to a call on this path"
-	}
-	if up.Keyless && up.EndpointKey != "" && sp.LocalEndpoint != up.EndpointKey {
-		return queue.Spec{}, "", "this turn was queued for a different local model endpoint, so control sends no call to this one"
 	}
 	return sp, access, ""
 }

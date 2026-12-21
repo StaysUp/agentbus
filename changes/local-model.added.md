@@ -9,4 +9,8 @@
   still refuses a name starting with a slash. A harness's access reports
   its models as an array even when none are known, so adding a local
   agent before the endpoint is set shows the empty list instead of
-  breaking the cockpit's agent form.
+  breaking the cockpit's agent form. A local turn goes to the endpoint set
+  where control runs when it makes its call: let local turns finish, or
+  stop them, before you change the address or unset it. A turn still
+  running after a restart sends its next call to the new address, or is
+  refused in the unset endpoint's words when there is none.
