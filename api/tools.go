@@ -95,14 +95,22 @@ func checkTools() error {
 			return fmt.Errorf("api: tool %s is on %s %s, which a turn token cannot call", t.name, rt.method, rt.path)
 		case strings.Contains(rt.path, "{id}") != (t.id != ""):
 			return fmt.Errorf("api: tool %s must name its {id} input, and only on a path with one", t.name)
-		case strings.Contains(rt.path, "{call}") || strings.Contains(rt.path, "{n}"):
-			return fmt.Errorf("api: tool %s: a path with {call} or {n} is not a tool yet", t.name)
+		case !onlyIDInPath(rt.path):
+			return fmt.Errorf("api: tool %s: a path with a parameter other than {id} is not a tool yet", t.name)
 		case t.doc == "":
 			return fmt.Errorf("api: tool %s needs a doc", t.name)
 		}
 		seen[t.name] = true
 	}
 	return nil
+}
+
+// onlyIDInPath says whether a path's only parameter, if any, is {id}: the one
+// a tool or an app step fills. Any other ({call}, {message}, ...) would be
+// sent as it is and get 404 on every call. It is one rule, not a list of the
+// others, since a list missed {message} and {kind} when they came (2026-12-21).
+func onlyIDInPath(path string) bool {
+	return !strings.Contains(strings.ReplaceAll(path, "{id}", ""), "{")
 }
 
 // toolSchemas are the input schemas of every tool, by name, built from
@@ -154,7 +162,7 @@ func inputSchema(doc map[string]any, tr toolRoute) (map[string]any, error) {
 		s["description"] = pm["description"]
 		if in == "path" {
 			if name != "id" {
-				continue // checkTools keeps {call} and {n} out
+				continue // checkTools keeps every other path parameter out
 			}
 			name = t.id
 			if t.ownSession {
