@@ -114,6 +114,9 @@ func TestHidesEachShape(t *testing.T) {
 		{"a JWT, the same with a space before the fragment",
 			"invalid_auth eyJhbGciOiJub25lIn0.eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.FAKEsignature0123456789_-abc",
 			"FAKEsignature", "invalid_auth "},
+		{"a JWT glued by an underscore to the signature of one before it",
+			"refused eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.sig_eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.FAKEsignature0123456789_-abc",
+			"FAKEsignature", "refused "},
 	} {
 		got := String(c.in)
 		if strings.Contains(got, c.key) || !strings.Contains(got, Marker) || !strings.Contains(got, c.keep) {

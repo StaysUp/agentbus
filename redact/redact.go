@@ -43,12 +43,9 @@ type Shape struct {
 	// its own kind with no separator: FindAllStringIndex only starts
 	// looking for its next match after the last one it kept, so a real
 	// credential right after a lookalike can have its own prefix eaten by
-	// the lookalike's match and never be found at all. Set true on a
+	// the lookalike's match and never be found at all. Set true only on a
 	// shape with no \b at either end (see the comment on those rows
-	// below), and on the JWT, whose header-and-payload can be read again
-	// as the next JWT's start (eyJ.. . eyJ.. . eyJ..sig): one match then
-	// ends at the second dot and the real signature is never looked at.
-	// It costs the shape's matching one scan per start position
+	// below); it costs the shape's matching one scan per start position
 	// instead of one scan total, so it stays off the common case.
 	glued bool
 }
@@ -87,7 +84,7 @@ var Shapes = []Shape{
 	// Header and claims are base64url JSON objects. "{" then a quote or a
 	// space encodes as ey, "{" then a line break or a tab as ew (RFC 7519
 	// allows the white space). The signature may be empty (alg none).
-	{"a JWT", regexp.MustCompile(`(?:\b|_)e[wy][A-Za-z0-9_-]{8,}\.e[wy][A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`), true},
+	{"a JWT", jwt, false},
 	// AgentBus's own: turns (abq_), enrollment (abe_), a runner's turn
 	// (abr_), a turn's own (abt_), a turn's stand-in credential (abs_), a
 	// listing of models (abm_), and the person's API keys (abp_, every key
@@ -297,6 +294,10 @@ func String(s string, known ...string) string {
 			sp.add(m[4], m[5])
 		}
 		for _, sh := range Shapes {
+			if sh.re == jwt {
+				jwtSpans(text, sp.add)
+				continue
+			}
 			if sh.glued {
 				for _, m := range allStarts(sh.re, text) {
 					sp.add(keyStart(text, m[0]), m[1])
@@ -318,6 +319,29 @@ func String(s string, known ...string) string {
 		namedSpans(flag, text, sp.add)
 	}
 	return sp.apply(s)
+}
+
+// jwt is the JWT row's shape.
+var jwt = regexp.MustCompile(`(?:\b|_)e[wy][A-Za-z0-9_-]{8,}\.e[wy][A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`)
+
+// jwtSpans adds the place of every JWT in s, one that starts inside another
+// included. A JWT-shaped fragment right before a real JWT takes the real
+// one's header and claims as its own claims and signature, and a scan that
+// goes on after the match would leave the real signature in the text. So the
+// next search starts after the match's first dot: a JWT that starts before
+// that dot ends where this one does, so nothing is missed. allStarts would
+// read a long header again from each _ey in it, quadratic work; here each
+// part between dots is read a few times at most.
+func jwtSpans(s string, add func(int, int)) {
+	for off := 0; ; {
+		m := jwt.FindStringIndex(s[off:])
+		if m == nil {
+			return
+		}
+		start := off + m[0]
+		add(keyStart(s, start), off+m[1])
+		off = start + strings.IndexByte(s[start:], '.') + 1
+	}
 }
 
 // keyStart is where the key of a Shapes match at i begins: past the
