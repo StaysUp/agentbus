@@ -103,6 +103,8 @@ func TestJSONReplies(t *testing.T) {
 			[]event.Kind{event.ModelResponded, event.ToolRequested}, ""},
 		{"max_tokens", `{"model":"m","content":[],"stop_reason":"max_tokens","usage":{}}`,
 			[]event.Kind{event.ModelResponded, event.TurnCompleted}, event.Partial},
+		{"model_context_window_exceeded", `{"model":"m","content":[],"stop_reason":"model_context_window_exceeded","usage":{}}`,
+			[]event.Kind{event.ModelResponded, event.TurnCompleted}, event.Partial},
 		{"refusal", `{"model":"m","content":[],"stop_reason":"refusal","usage":{}}`,
 			[]event.Kind{event.ModelResponded, event.TurnCompleted}, event.Refused},
 		{"pause_turn", `{"model":"m","content":[],"stop_reason":"pause_turn","usage":{}}`,
