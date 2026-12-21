@@ -353,6 +353,9 @@ func TestSchemeKeepsProse(t *testing.T) {
 		// URL paths and HTTP status codes after prose stay readable.
 		"Basic auth /v1/users failed",
 		"Basic authentication 401",
+		// Lowercase basic is ordinary English: the words after it stay.
+		"a basic requirement",
+		"basic validation failed",
 	} {
 		if got := String(s); got != s {
 			t.Errorf("changed %q to %q", s, got)
@@ -392,15 +395,26 @@ func TestSchemeHidesAfterProseWord(t *testing.T) {
 }
 
 // The scheme matches case-insensitively: bearer, BEARER, basic and BASIC all
-// count as schemes, and short credentials after them are hidden.
+// count as schemes, and short credentials after them are hidden. Lowercase
+// "basic" is ordinary English as often as it is a scheme, so ordinary words
+// after it are kept ("a basic requirement", "basic validation failed").
 func TestSchemeCaseInsensitive(t *testing.T) {
 	for _, c := range []struct{ in, want string }{
+		// Case-insensitive scheme matching hides short credentials.
 		{"bearer abcdefghij", "bearer " + Marker},
 		{"BEARER abcdefghij", "BEARER " + Marker},
-		{"basic abcdefghij", "basic " + Marker},
 		{"BASIC abcdefghij", "BASIC " + Marker},
 		{"bearer Bearer sk1234567890abcdef", "bearer Bearer " + Marker},
 		{"Basic Bearer sk1234567890abcdef", "Basic Bearer " + Marker},
+		// Lowercase basic is prose: ordinary English after it stays.
+		{"a basic requirement", "a basic requirement"},
+		{"basic validation failed", "basic validation failed"},
+		// Slash credentials and long digit runs are still hidden after prose.
+		{"Basic authentication ab/cd123", "Basic authentication " + Marker},
+		{"Bearer credentials 12345678", "Bearer credentials " + Marker},
+		// URL paths and HTTP status codes after prose stay readable.
+		{"Basic auth /v1/users failed", "Basic auth /v1/users failed"},
+		{"Basic authentication 401", "Basic authentication 401"},
 	} {
 		got := String(c.in)
 		if got != c.want {

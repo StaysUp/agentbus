@@ -308,13 +308,14 @@ func String(s string, known ...string) string {
 	texts, n := readings(s)
 	for _, text := range texts[:n] {
 		for _, m := range scheme.FindAllStringSubmatchIndex(text, -1) {
+			schemeWord := text[m[2]:m[3]]
 			w := text[m[4]:m[5]]
 			if schemeProse(w) {
-				// The scheme's own prose: left as it is, unless a credential
-				// follows it on the same line (afterProse). Applied in the
-				// readings loop so escaped separators (\u0020, %20, \n, ...)
-				// are normalized first and get the same protection as raw
-				// separators, including short credentials.
+				// The value itself is prose (authentication, tokens, etc.):
+				// left as it is, unless a credential follows it on the same
+				// line (afterProse). Applied in the readings loop so escaped
+				// separators (\u0020, %20, \n, ...) are normalized first and
+				// get the same protection as raw separators.
 				afterProse(text, m[5], sp.add)
 				continue
 			}
@@ -323,6 +324,14 @@ func String(s string, known ...string) string {
 			// missing". Anything else -- mixed case, digits, symbols, or a
 			// long pure-letter run -- is hidden.
 			if isWord(w) && len(w) < 8 {
+				continue
+			}
+			// Lowercase "basic" is ordinary English as often as it is an auth
+			// scheme ("a basic requirement", "basic validation failed"). Keep
+			// ordinary English words after it without restoring the short
+			// credential leak: long pure-letter runs and mixed-case/digit
+			// values are still hidden.
+			if schemeWord == "basic" && isWord(w) && len(w) < 16 {
 				continue
 			}
 			sp.add(m[4], m[5])
@@ -477,8 +486,9 @@ func afterProse(s string, i int, add func(a, b int)) {
 	}
 	// Don't hide URL paths or HTTP status codes after prose words:
 	// "Basic auth /v1/users failed" keeps the path, "Basic authentication
-	// 401" keeps the status.
-	if strings.ContainsAny(w, "/") || isAllDigits(w) {
+	// 401" keeps the status. A slash anywhere else (ab/cd123) or a longer
+	// run of digits (12345678) is still a credential.
+	if strings.HasPrefix(w, "/") || (len(w) <= 3 && isAllDigits(w)) {
 		return
 	}
 	add(j, k)
