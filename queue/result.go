@@ -78,6 +78,11 @@ type Result struct {
 	// (Spec.MakeWorkspace): the workspace control made once the folders were
 	// registered. Written by control's finisher, never by a runner.
 	Workspace string `json:"workspace,omitempty"`
+	// Places, with Workspace, for a made workspace of several folders: each
+	// folder's name and reference, as the record holds them, so a turn that
+	// waited for the workspace (awaits.go) gets them. A workspace of one
+	// folder is named by FolderRef. Written by control's finisher.
+	Places []workspace.Place `json:"places,omitempty"`
 	// Home, for a home job: the usual config files its machine's home
 	// holds. Names, kinds and sizes only.
 	Home []HomeFile `json:"home,omitempty"`
@@ -242,6 +247,9 @@ type PreviewResult struct {
 	// DiffsCut: some files have no diff because all diffs together passed
 	// their budget, or to keep the result small.
 	DiffsCut bool `json:"diffs_cut,omitempty"`
+	// DiffsWhy: why no file has a diff, when the runner could make none
+	// (workspace.DiffsNoGit). Fixed wording.
+	DiffsWhy string `json:"diffs_why,omitempty"`
 	// Conflicts: the files that would refuse the apply, each with why, as
 	// the apply itself would name them.
 	Conflicts []ApplyConflict `json:"conflicts,omitempty"`
@@ -252,7 +260,8 @@ type PreviewResult struct {
 type PreviewFile struct {
 	Path   string `json:"path"`
 	Change string `json:"change"` // added, modified or deleted
-	// Added and Removed: the diff's lines. 0 when there is no diff.
+	// Added and Removed: the diff's lines, as git counts them. 0 when there
+	// is no diff.
 	Added   int `json:"added"`
 	Removed int `json:"removed"`
 	// Diff: the unified diff from the folder now to what the apply would

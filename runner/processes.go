@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/staysup/agentbus/clock"
 	"github.com/staysup/agentbus/proctag"
 	"github.com/staysup/agentbus/queue"
 )
@@ -42,7 +43,7 @@ func (r *Runner) processesWork(at *attempt) queue.Finish {
 	if err != nil {
 		return refuse("this machine's processes cannot be read on its system")
 	}
-	l := TurnProcesses(ps, turn, time.Now())
+	l := TurnProcesses(ps, turn, clock.Now())
 	return queue.Finish{Status: queue.Finished, Result: mustJSON(queue.Result{Processes: &l})}
 }
 
@@ -53,7 +54,7 @@ func (r *Runner) processesWork(at *attempt) queue.Finish {
 func TurnProcesses(ps []proctag.Proc, turn string, now time.Time) queue.ProcessList {
 	var mine []proctag.Proc
 	for _, p := range ps {
-		if p.Turn == turn {
+		if p.Of(turn) {
 			mine = append(mine, p)
 		}
 	}

@@ -20,6 +20,7 @@ import (
 // runner, a process of its own that outlives up (builtin.go), as a power cut
 // does; with up alone gone, its runner would finish the turn whole.
 func TestRecoverAfterServiceEndsMidTurn(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		kill func(pid int)
@@ -34,21 +35,20 @@ func TestRecoverAfterServiceEndsMidTurn(t *testing.T) {
 			if err := os.WriteFile(wait, nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv("ABTEST_FAKE_AGENT", "1")
-			t.Setenv("ABTEST_FAKE_BODY", freshClaudeBody("one"))
-			t.Setenv("ABTEST_FAKE_STDOUT", claudeResultA)
-			t.Setenv("ABTEST_FAKE_EXIT", "0")
-			t.Setenv("ABTEST_FAKE_WAIT", wait)
-			t.Setenv("AGENTBUS_TEST_UPSTREAM", url)
-			t.Setenv("AGENTBUS_USERNS", "off")
-			t.Setenv("CODEX_HOME", t.TempDir())
-			t.Setenv("HOME", t.TempDir())
-			t.Setenv("CLAUDE_CONFIG_DIR", "")
+			ownEnv(t).Setenv("ABTEST_FAKE_AGENT", "1")
+			ownEnv(t).Setenv("ABTEST_FAKE_BODY", freshClaudeBody("one"))
+			ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", claudeResultA)
+			ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
+			ownEnv(t).Setenv("ABTEST_FAKE_WAIT", wait)
+			ownEnv(t).Setenv("AGENTBUS_TEST_UPSTREAM", url)
+			ownEnv(t).Setenv("AGENTBUS_USERNS", "off")
+			ownEnv(t).Setenv("CODEX_HOME", t.TempDir())
+			ownEnv(t).Setenv("HOME", t.TempDir())
+			ownEnv(t).Setenv("CLAUDE_CONFIG_DIR", "")
 			bins, home := fakeAgentDir(t, "claude"), t.TempDir()
 			start := func() (*proc, *client) {
-				addr := freeAddr(t)
-				p := startProc(t, bin, home, bins, "up", "-listen", addr)
-				return p, waitService(t, p, addr, home)
+				p := startProc(t, bin, home, bins, "up", "-listen", anyPort)
+				return p, waitService(t, p, home)
 			}
 			p, c := start()
 			session := c.newWorkspaceSession(map[string]any{"folder": personFolder(t), "isolate": false})

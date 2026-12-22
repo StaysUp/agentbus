@@ -57,6 +57,7 @@ func trade(t *testing.T, srv *httptest.Server, code, origin string, hdr map[stri
 }
 
 func TestSignInCodeWorksOnce(t *testing.T) {
+	t.Parallel()
 	srv, a, _ := signInEnv(t)
 	code := a.NewSignInCode()
 	resp, body := trade(t, srv, code, srv.URL, map[string]string{"Sec-Fetch-Site": "same-origin"})
@@ -78,6 +79,7 @@ func TestSignInCodeWorksOnce(t *testing.T) {
 }
 
 func TestSignInCodeExpires(t *testing.T) {
+	t.Parallel()
 	srv, a, clock := signInEnv(t)
 	code := a.NewSignInCode()
 	early := a.NewSignInCode()
@@ -98,6 +100,7 @@ func TestSignInCodeExpires(t *testing.T) {
 
 // A page on another origin can neither read the reply nor use up a code.
 func TestSignInRefusesOtherOrigins(t *testing.T) {
+	t.Parallel()
 	srv, a, _ := signInEnv(t)
 	code := a.NewSignInCode()
 	for _, tc := range []struct {
@@ -138,6 +141,7 @@ func TestSignInRefusesOtherOrigins(t *testing.T) {
 
 // The Host check still comes first: a rebound name gets nothing.
 func TestSignInHostChecked(t *testing.T) {
+	t.Parallel()
 	srv, a, _ := signInEnv(t)
 	code := a.NewSignInCode()
 	r, _ := http.NewRequest("POST", srv.URL+SignInPath, strings.NewReader(`{"code":"`+code+`"}`))
@@ -150,6 +154,7 @@ func TestSignInHostChecked(t *testing.T) {
 
 // Only so many codes wait at once; the oldest goes first.
 func TestSignInCodesBounded(t *testing.T) {
+	t.Parallel()
 	srv, a, clock := signInEnv(t)
 	first := a.NewSignInCode()
 	for range maxCodes {
@@ -164,6 +169,7 @@ func TestSignInCodesBounded(t *testing.T) {
 // Public is every route answered without a token, and only those: a route
 // made public later is bounded too, with no list to keep in step.
 func TestPublicIsEveryRouteWithoutAToken(t *testing.T) {
+	t.Parallel()
 	publicPath := map[string]bool{}
 	for _, rt := range routes {
 		if rt.public {
@@ -190,6 +196,7 @@ func TestPublicIsEveryRouteWithoutAToken(t *testing.T) {
 // turn's token and the turns token are refused, and a code made with the main
 // token signs in once.
 func TestSignInCodesTakeTheMainTokenOnly(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
 	if err != nil {
 		t.Fatal(err)

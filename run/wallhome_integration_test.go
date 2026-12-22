@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
@@ -30,12 +31,12 @@ func TestWalledTurnIsToldWhereScratchGoes(t *testing.T) {
 		}
 		t.Cleanup(func() { st.Close() })
 		data := realTemp(t)
-		e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)),
+		e, err := New(Config{TurnTempRoot: testTurnTempRoot(t), TurnTempOwner: "test", Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 			Wire: func(string, string, Access) (Launch, error) {
 				return Launch{Path: "/bin/sh", Args: []string{"-c", "exit 0"}}, nil
 			},
 			Wall:        func(w Wall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) },
-			WallFolders: func() ([]string, string) { return []string{realTemp(t)}, data }, WallFiles: filepath.Join(data, "walls")})
+			WallFolders: func() ([]string, []string) { return []string{realTemp(t)}, []string{data} }, WallFiles: filepath.Join(data, "walls")})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -61,11 +62,11 @@ func TestWalledTurnIsToldWhereScratchGoes(t *testing.T) {
 	}
 }
 
-// The writes a turn's wall refused are recorded once its command ends,
-// before its run.ended: one wall.refused each, from its own wall's folder,
-// a /tmp one told where scratch goes, the last saying how many more there
-// were.
-func TestWallRefusedWritesAreRecorded(t *testing.T) {
+// wallRefusedRecorded runs one Copy turn whose wall reports list and
+// incomplete, and answers its wall.refused, checked to be read from the
+// turn's own wall folder and recorded before its run.ended.
+func wallRefusedRecorded(t *testing.T, list []WallRefusal, incomplete bool) []event.Event {
+	t.Helper()
 	t.Setenv("HOME", realTemp(t))
 	path := filepath.Join(t.TempDir(), settings.PolicyFile)
 	writePerm(t, path, "")
@@ -76,7 +77,7 @@ func TestWallRefusedWritesAreRecorded(t *testing.T) {
 	t.Cleanup(func() { st.Close() })
 	data := realTemp(t)
 	var wallDir, askedDir string
-	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)),
+	e, err := New(Config{TurnTempRoot: testTurnTempRoot(t), TurnTempOwner: "test", Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", "exit 0"}}, nil
 		},
@@ -84,18 +85,11 @@ func TestWallRefusedWritesAreRecorded(t *testing.T) {
 			wallDir = w.Dir
 			return argv, "s", os.Mkdir(w.Dir, 0o700)
 		},
-		WallRefused: func(dir string) []WallRefusal {
+		WallRefused: func(dir string) ([]WallRefusal, bool) {
 			askedDir = dir
-			list := []WallRefusal{
-				{Path: "/private/tmp/x", Operation: "file-write-create", Process: "bash"},
-				{Path: "/private/var/folders/x8/abc123/T/tmp.Qz81Lm", Operation: "file-write-create", Process: "mktemp"},
-			}
-			for i := range RefusalsKept - 2 {
-				list = append(list, WallRefusal{Path: fmt.Sprintf("/Users/me/f%d", i), Operation: "file-write-data", Process: "node", Count: 1})
-			}
-			return append(list, WallRefusal{Path: "/Users/me/past", Operation: "file-write-data", Process: "node", Count: 3})
+			return list, incomplete
 		},
-		WallFolders: func() ([]string, string) { return []string{realTemp(t)}, data }, WallFiles: filepath.Join(data, "walls")})
+		WallFolders: func() ([]string, []string) { return []string{realTemp(t)}, []string{data} }, WallFiles: filepath.Join(data, "walls")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,6 +123,23 @@ func TestWallRefusedWritesAreRecorded(t *testing.T) {
 			ended = true
 		}
 	}
+	return refused
+}
+
+// The writes a turn's wall refused are recorded once its command ends,
+// before its run.ended: one wall.refused each, from its own wall's folder,
+// a /tmp one told where scratch goes, the last saying how many more there
+// were.
+func TestWallRefusedWritesAreRecorded(t *testing.T) {
+	list := []WallRefusal{
+		{Path: "/private/tmp/x", Operation: "file-write-create", Process: "bash"},
+		{Path: "/private/var/folders/x8/abc123/T/tmp.Qz81Lm", Operation: "file-write-create", Process: "mktemp"},
+	}
+	for i := range RefusalsKept - 2 {
+		list = append(list, WallRefusal{Path: fmt.Sprintf("/Users/me/f%d", i), Operation: "file-write-data", Process: "node", Count: 1})
+	}
+	list = append(list, WallRefusal{Path: "/Users/me/past", Operation: "file-write-data", Process: "node", Count: 3})
+	refused := wallRefusedRecorded(t, list, false)
 	if len(refused) != RefusalsKept {
 		t.Fatalf("wall.refused %+v, want %d", refused, RefusalsKept)
 	}
@@ -138,9 +149,34 @@ func TestWallRefusedWritesAreRecorded(t *testing.T) {
 	if r := refused[1]; !strings.Contains(r.Text, "$TMPDIR") || !strings.Contains(r.Text, "mktemp") {
 		t.Errorf("the system temp folder's refusal: %+v %q, want $TMPDIR and mktemp named", r.Refused, r.Text)
 	}
-	if r := refused[len(refused)-1]; r.Refused.More != 3 || r.Refused.Path != fmt.Sprintf("/Users/me/f%d", RefusalsKept-3) || strings.Contains(r.Text, "/tmp") {
+	if r := refused[len(refused)-1]; r.Refused.More != 3 || r.Refused.Incomplete || r.Refused.Path != fmt.Sprintf("/Users/me/f%d", RefusalsKept-3) || strings.Contains(r.Text, "/tmp") {
 		t.Errorf("the last refusal: %+v %q, want more 3 (the count of the one past the limit)", r.Refused, r.Text)
 	}
+}
+
+// A wall that could not read all of a turn's refused writes from the log
+// says so on the record, never silently: on the last wall.refused, or, with
+// none read, on one wall.refused of its own with no path and fixed words. A
+// complete report with none read records nothing.
+func TestWallRefusedIncompleteIsRecorded(t *testing.T) {
+	one := []WallRefusal{{Path: "/Users/me/f", Operation: "file-write-data", Process: "node"}}
+	t.Run("with refusals", func(t *testing.T) {
+		refused := wallRefusedRecorded(t, append(one, WallRefusal{Path: "/Users/me/g", Operation: "file-write-data", Process: "node"}), true)
+		if len(refused) != 2 || refused[0].Refused.Incomplete || !refused[1].Refused.Incomplete {
+			t.Fatalf("wall.refused %+v, want 2 and only the last incomplete", refused)
+		}
+	})
+	t.Run("none read", func(t *testing.T) {
+		refused := wallRefusedRecorded(t, nil, true)
+		if len(refused) != 1 || *refused[0].Refused != (event.WallRefusal{Incomplete: true}) || refused[0].Text != incompleteText {
+			t.Fatalf("wall.refused %+v, want one incomplete with no path", refused)
+		}
+	})
+	t.Run("none, complete", func(t *testing.T) {
+		if refused := wallRefusedRecorded(t, nil, false); len(refused) != 0 {
+			t.Fatalf("wall.refused %+v, want none", refused)
+		}
+	})
 }
 
 // agy's resume is in the home its last run ran in. A walled agy turn after
@@ -199,6 +235,55 @@ func TestAgyResumesOnlyFromTheHomeItRanIn(t *testing.T) {
 			}
 			if resumed := slices.Contains(argv, "--conversation"); resumed != c.wantResum {
 				t.Fatalf("--conversation in %q is %v, want %v", argv, resumed, c.wantResum)
+			}
+		})
+	}
+}
+
+// Round 4 (2026-12-21): a codex turn of an agent whose home is its own, on
+// the person's login, runs in a CODEX_HOME of its own for the turn
+// (borrowsLogin), where no vendor resume is: after a run in the agent's
+// home that left one, it gets the earlier turns as text, never a resume its
+// folder does not hold. The same turn on the home's own login resumes.
+func TestCodexBorrowedLoginNeverResumes(t *testing.T) {
+	for i, c := range []struct {
+		name       string
+		homeLogin  bool
+		wantResume bool
+	}{{"person's login", false, false}, {"home's own login", true, true}} {
+		t.Run(c.name, func(t *testing.T) {
+			var got Wall
+			e, home, _ := wallHomeEngine(t, &got, nil)
+			e.cfg.AgentHomes = filepath.Join(realTemp(t), "agents")
+			if err := os.MkdirAll(filepath.Join(home, ".codex"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(home, ".codex", "auth.json"), []byte("PERSON"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			const agent = ids.AgentID("a_0123456789abcdef")
+			lastArgv = nil
+			session, folder := fmt.Sprintf("s%07d", i+11), realTemp(t)
+			for _, ev := range []event.Event{
+				{ID: "e1", Kind: event.TurnStarted, Session: session, Turn: "t_first", Harness: "codex", Folder: folder, Text: "first", AgentID: agent},
+				{ID: "e2", Kind: event.RunStarted, Session: session, Turn: "t_first", Hold: "hold_1", Harness: "codex", Folder: folder, OwnLogin: true, AgentHome: agent, AgentID: agent},
+				{ID: "e3", Kind: event.RunEnded, Session: session, Turn: "t_first", Hold: "hold_1", Harness: "codex", Folder: folder, ResumeID: "thread-1"},
+			} {
+				if _, _, err := e.cfg.Store.Append(ev); err != nil {
+					t.Fatal(err)
+				}
+			}
+			req := Request{Harness: "codex", Folder: folder, Session: session, Made: true, Prompt: "next", OwnLogin: true,
+				AgentHome: true, AgentID: agent, HomeLogin: c.homeLogin, Copy: true, Temp: realTemp(t)}
+			_, err := e.Start(req)
+			if got.Level == "" {
+				t.Fatalf("no wall was built: %v", err)
+			}
+			if resumed := slices.Contains(lastArgv, "thread-1"); resumed != c.wantResume {
+				t.Fatalf("the resume in %q is %v, want %v", lastArgv, resumed, c.wantResume)
+			}
+			if _, err := os.Lstat(filepath.Join(e.cfg.AgentHomes, string(agent), ".codex", "auth.json")); err == nil {
+				t.Error("the agent's home holds an auth.json")
 			}
 		})
 	}

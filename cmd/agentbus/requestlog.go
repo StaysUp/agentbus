@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/api"
+	"github.com/staysup/agentbus/clock"
 	"github.com/staysup/agentbus/logfile"
 )
 
@@ -25,7 +26,7 @@ const maxErrorBody = 4 << 10
 
 func logRequests(l *logfile.Log, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		begun := time.Now()
+		begun := clock.Now()
 		rw := &statusRecorder{ResponseWriter: w, ours: api.Reserved(r)}
 		r, who := api.NoteCaller(r)
 		next.ServeHTTP(rw, r)
@@ -34,7 +35,7 @@ func logRequests(l *logfile.Log, next http.Handler) http.Handler {
 			status = http.StatusOK
 		}
 		line := "request method=" + r.Method + " path=" + r.URL.EscapedPath() + " status=" + strconv.Itoa(status) +
-			" duration=" + time.Since(begun).Round(time.Microsecond).String()
+			" duration=" + clock.Since(begun).Round(time.Microsecond).String()
 		if who.Kind != "" {
 			line += " by=" + who.Kind
 		}

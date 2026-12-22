@@ -68,22 +68,23 @@ func fakeAgyModels() {
 // unmodified in a clean home of its own with a placeholder key, never the
 // person's, and keeps only the model lines.
 func TestAgyAPIKeyModelsFromItsOwnListing(t *testing.T) {
+	t.Parallel()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	out := filepath.Join(t.TempDir(), "agy.json")
-	t.Setenv("ABTEST_FAKE_AGY_MODELS", out)
+	ownEnv(t).Setenv("ABTEST_FAKE_AGY_MODELS", out)
 	// The person's own key in control's environment never reaches agy.
-	t.Setenv("GEMINI_API_KEY", "AIzaPersonsOwnKeyNeverPassed000000000")
+	ownEnv(t).Setenv("GEMINI_API_KEY", "AIzaPersonsOwnKeyNeverPassed000000000")
 	gemini := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("the Gemini API was asked %s", r.URL.Path)
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	t.Cleanup(gemini.Close)
 	home := t.TempDir()
-	svc, err := start(config{mode: modeServer, listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
-		openrouter: mustURL("http://127.0.0.1:1"), getenv: os.Getenv, lookPath: func(string) (string, error) { return self, nil },
+	svc, err := startT(t, config{mode: modeServer, listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
+		openrouter: mustURL("http://127.0.0.1:1"), getenv: ownEnv(t).Getenv, lookPath: func(string) (string, error) { return self, nil },
 		logf: t.Logf, heartbeat: 100 * time.Millisecond, apiKeys: map[string]*url.URL{"agy": mustURL(gemini.URL)}})
 	if err != nil {
 		t.Fatal(err)
@@ -91,14 +92,14 @@ func TestAgyAPIKeyModelsFromItsOwnListing(t *testing.T) {
 	t.Cleanup(svc.stop)
 	tok := readToken(t, home)
 	path := "/api/v0/harnesses/agy/models?access=api"
-	// No key set in Settings: no run, and why.
-	if code, raw := getAPI(t, svc, tok, path); code != http.StatusOK || !strings.Contains(raw, "set your Gemini API key in Settings") {
+	// No key set: no run, and why.
+	if code, raw := getAPI(t, svc, tok, path); code != http.StatusOK || !strings.Contains(raw, "set your Gemini API key as the secret model/gemini") {
 		t.Fatalf("no key: %d %s", code, raw)
 	}
 	if _, err := os.Stat(out); err == nil {
 		t.Fatal("agy ran with no key set")
 	}
-	if code, _ := sendAPI(t, svc, tok, "PUT", "/api/v0/subscriptions/gemini/key", map[string]any{"key": "AIzaFakeSettingsKey000011112222333344"}); code != http.StatusNoContent {
+	if code, _ := putSecret(t, svc, tok, "model/gemini", "AIzaFakeSettingsKey000011112222333344"); code != http.StatusOK {
 		t.Fatalf("set the key: %d", code)
 	}
 	code, raw := getAPI(t, svc, tok, path)
@@ -134,6 +135,7 @@ func TestAgyAPIKeyModelsFromItsOwnListing(t *testing.T) {
 // That held past the listing's limit too: the kill there reaches agy's
 // process group, and the helper here has left it.
 func TestKeyListingDoesNotWaitForWhatAgyLeftRunning(t *testing.T) {
+	t.Parallel()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -148,7 +150,7 @@ func TestKeyListingDoesNotWaitForWhatAgyLeftRunning(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out := filepath.Join(t.TempDir(), "agy.json")
-			t.Setenv("ABTEST_FAKE_AGY_MODELS", out)
+			ownEnv(t).Setenv("ABTEST_FAKE_AGY_MODELS", out)
 			// The helper reads a FIFO this test holds open for writing: it
 			// ends when the test does, and never on its own.
 			hold := filepath.Join(t.TempDir(), "hold")
@@ -160,10 +162,10 @@ func TestKeyListingDoesNotWaitForWhatAgyLeftRunning(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { held.Close() })
-			t.Setenv("ABTEST_FAKE_AGY_LEFT", hold)
-			t.Setenv("ABTEST_FAKE_AGY_STAY", map[bool]string{true: "1"}[tc.stay])
+			ownEnv(t).Setenv("ABTEST_FAKE_AGY_LEFT", hold)
+			ownEnv(t).Setenv("ABTEST_FAKE_AGY_STAY", map[bool]string{true: "1"}[tc.stay])
 			home := t.TempDir()
-			list := keyModelLister(config{home: home, environ: os.Environ, lookPath: func(string) (string, error) { return self, nil }})
+			list := keyModelLister(config{home: home, environ: ownEnv(t).Environ, lookPath: func(string) (string, error) { return self, nil }})
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			type listing struct {

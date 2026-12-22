@@ -12,6 +12,7 @@ import (
 // GET /api/v0/version answers what agentbus version prints, and needs the
 // token like the rest of the API.
 func TestVersionInTheAPI(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := startService(t, home, "http://127.0.0.1:1")
 	tok := readToken(t, home)

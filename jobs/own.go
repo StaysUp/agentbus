@@ -22,13 +22,11 @@ package jobs
 // whose machine's row says its tool is not logged in, or whose tool's own
 // login AgentBus cannot use (its entry marks subscription not usable), ends
 // failed before its agent starts, with a sentence that says what to do
-// (loginWhy, notOwnLogin). Unknown lets it start: the tool's own error then
+// (loginOf, notOwnLogin). Unknown lets it start: the tool's own error then
 // says what happened (design 4.1, rule 4). This is the part of slice 2's
 // start check slice 5 needs; the runner does not yet check its own probe.
 
 import (
-	"time"
-
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/queue"
 )
@@ -51,26 +49,75 @@ func (s *Server) ownLogin(j queue.Job) bool {
 	return ok && harness.Offers(h.Info(), harness.Subscription)
 }
 
-// loginWhy is why rn cannot run j, a turn on its tool's own login, now:
-// rn's row for the tool says, by control's clock, that it is not logged in
-// there, or that its vendor refuses that login (queue.Runner.ReadCLI). ""
-// otherwise, unknown included.
-func (s *Server) loginWhy(rn queue.Runner, j queue.Job) string {
-	sp, why := s.agentOf(j)
-	if why != "" {
-		return ""
+// loginChoice is the whole of control's decision for j on rn, which start
+// pins on the attempt once (queue.PinLogin): its tool's own login or a key
+// (ownLogin), on its own login which one (loginOf), and why it cannot start
+// now, on either (loginOf, signin).
+func (s *Server) loginChoice(rn queue.Runner, j queue.Job) queue.LoginChoice {
+	if !s.ownLogin(j) {
+		return queue.LoginChoice{Refused: s.signin(j)}
+	}
+	home, why := s.loginOf(rn, j)
+	return queue.LoginChoice{Own: true, Home: home, Refused: why}
+}
+
+// loginOf decides, once for an attempt (start pins it), which login j, a
+// turn on its tool's own login, runs on rn: home, the login in its agent's
+// own home, or else the one of rn's user; and why, if anything, it cannot
+// run there now ("" otherwise). Control is the one owner of this decision:
+// it reads rn's report by its own clock (queue.Runner.HomeLogin, ReadCLI),
+// and the runner applies the answer and holds no reading of its own
+// (run.Request.HomeLogin). For an agent whose home is its own, of a tool
+// that keeps a login there (harness.Info.HomeLogin), from the home's row
+// (his decisions 1 and P2, 2026-12-21):
+//
+//   - read yes: the home's login.
+//   - the home holds a login of its own (row.Own), read no: refused, with a
+//     sentence naming the tool's own line that signs it in again
+//     (row.Line). It never moves to the person's login in silence.
+//   - the home holds a login of its own, read unknown (not probed yet, or
+//     the probe of homes gone stale): the home's login, since the person
+//     signed it in there.
+//   - otherwise: the person's login, as for every other agent.
+//
+// On the person's login, rn's row for the tool by control's clock says
+// whether it is logged in there; unknown lets it start, and the tool's own
+// error then says what happened.
+func (s *Server) loginOf(rn queue.Runner, j queue.Job) (home bool, why string) {
+	sp, bad := s.agentOf(j)
+	if bad != "" {
+		return false, ""
 	}
 	h, ok := harness.Get(sp.Harness)
 	if !ok {
-		return ""
+		return false, ""
 	}
-	switch rn.ReadCLI(sp.Harness, time.Now()).Login {
+	now := s.cfg.Queue.Now()
+	agentHome := sp.AgentHome == queue.HomeAgent && h.Info().HomeLogin != nil
+	line := ""
+	if agentHome {
+		if row, ok := rn.HomeLogin(sp.AgentID, sp.Harness, now); ok {
+			line = row.Line
+			switch {
+			case row.Login == harness.LoginYes:
+				return true, ""
+			case row.Own && row.Login == harness.LoginNo:
+				return false, SignedOutHome(h.Info(), rn.Name, row.Line)
+			case row.Own:
+				return true, ""
+			}
+		}
+	}
+	switch rn.ReadCLI(sp.Harness, now).Login {
 	case harness.LoginNo:
-		return NotLoggedIn(h.Info(), rn.Name)
+		if agentHome {
+			return false, NotLoggedInHome(h.Info(), rn.Name, line)
+		}
+		return false, NotLoggedIn(h.Info(), rn.Name)
 	case harness.LoginIneligible:
-		return NotEligible(h.Info(), rn.Name)
+		return false, NotEligible(h.Info(), rn.Name)
 	}
-	return ""
+	return false, ""
 }
 
 // NotEligible is the sentence a plan turn ends with when its machine's row
@@ -89,6 +136,32 @@ func NotLoggedIn(info harness.Info, machine string) string {
 		how = "Run `" + info.LoginCommand + "` there"
 	}
 	return info.Label + " isn't logged in on " + machine + ". " + how + ", or give this agent a key."
+}
+
+// NotLoggedInHome is NotLoggedIn for a turn of an agent whose home is its
+// own: neither its home nor the machine is signed in. It ends with how to
+// sign the agent in to its own home: the tool's own line, as the machine
+// reported it (queue.HomeLogin.Line), last, so it copies whole.
+func NotLoggedInHome(info harness.Info, machine, line string) string {
+	return info.Label + " isn't logged in on " + machine + ", in this agent's own home or for you. Give this agent a key, or sign it in. " + signInHow(machine, line)
+}
+
+// SignedOutHome is the sentence a plan turn ends with when its agent's home
+// holds a login of its own and its machine's probe reads it signed out. The
+// turn never moves to the person's login in silence; saving the agent with
+// home person does that. It ends with the line that signs it in again.
+func SignedOutHome(info harness.Info, machine, line string) string {
+	return info.Label + " is signed out in this agent's own home on " + machine +
+		". Sign it in again, or save the agent with home person to use your own login there. " + signInHow(machine, line)
+}
+
+// signInHow says how to sign an agent's home in on machine: the line, when
+// the machine reported one, last.
+func signInHow(machine, line string) string {
+	if line == "" {
+		return "To sign it in, run on " + machine + " the line GET /api/v0/runners shows for its home."
+	}
+	return "To sign it in, run this on " + machine + " as you: " + line
 }
 
 // NotOwnLogin is the sentence a plan turn ends with when its tool's own login

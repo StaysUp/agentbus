@@ -34,10 +34,10 @@ func TestRetry(t *testing.T) {
 	if wait, _ := b.failed(now); wait != time.Second {
 		t.Fatalf("after an answer: %v", wait)
 	}
-	if got := retryLine("http://10.0.0.2:8787", 0, 4*time.Second); got != "control at http://10.0.0.2:8787 is not reachable; retrying in 4s" {
+	if got := retryLine("http://10.0.0.2:8787", "a take", 0, 4*time.Second); got != "control at http://10.0.0.2:8787 is not reachable; retrying in 4s" {
 		t.Fatal(got)
 	}
-	if got := retryLine("http://x", 503, 30*time.Second); got != "control at http://x answered 503 to a take; retrying in 30s" {
+	if got := retryLine("http://x", "a heartbeat", 503, 30*time.Second); got != "control at http://x answered 503 to a heartbeat; retrying in 30s" {
 		t.Fatal(got)
 	}
 }

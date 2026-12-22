@@ -17,7 +17,7 @@ const defaultWindow = settings.DefaultWindow
 // ContextWindow is how full a prompt is against the model's window, and where
 // the vendor's harness compacts. Null on a turn or session with no model call.
 type ContextWindow struct {
-	Model        string `json:"model" doc:"The model the window is for, from the prompt's own request. Empty when no call named one."`
+	Model        string `json:"model" doc:"The model the window is for, from the prompt's own request, or from its reply when the request is not kept (as for Gemini). Empty when no call named one."`
 	Harness      string `json:"harness" doc:"The harness that ran the turn, such as claude, codex or opencode. The compaction point is per harness. Empty when no run started the turn."`
 	WindowTokens int    `json:"window_tokens" doc:"The model's context window in tokens, the whole prompt it can hold: an assumed default, not a confirmed figure. Current Claude models and Gemini are 1M; the 4.5 generation and older Claude, and anything unrecognised, take the 200k fallback (Claude API model table, cached 2026-11-03)."`
 	WindowKnown  bool   `json:"window_known" doc:"Whether window_tokens is confirmed from the harness's own report rather than an assumed default. Always false until 0.7, when a harness reports its own window; until then every window here is an assumed default and the view says so. Never claims certainty AgentBus does not have."`

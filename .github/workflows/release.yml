@@ -6,7 +6,7 @@
 # A v* tag push: `tag` checks the tag, `gate` checks that main's CI passed on
 # the tag's exact commit (it runs no test again), and `build` builds everything
 # the release publishes,
-# with no secret: the cockpit, the tools bundles, goreleaser with
+# with no secret: the cockpit, the registry's packages, the tools bundles, goreleaser with
 # --skip=publish, and tools/release-files.sh, which gathers the files. Then
 # `publish`, with the tokens and no checkout, creates the GitHub release from
 # those files with gh and puts the formula in staysup/homebrew-tap with gh api.
@@ -104,9 +104,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # A dry run packs the registry's main: the registry is tagged only
+      # for a release.
       - uses: ./.github/actions/release-prep
         with:
           tag: ${{ needs.tag.outputs.tag }}
+          registry: ${{ needs.tag.outputs.snapshot == 'true' && 'main' || needs.tag.outputs.tag }}
 
       - name: Get goreleaser
         run: |

@@ -27,8 +27,8 @@ func (r *Runner) homeWork(at *attempt) queue.Finish {
 	if r.cfg.Folders == nil || at.job.Spec.Machine != r.cfg.Folders.Machine() {
 		return refuse("this runner is not on the machine the job names")
 	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
+	home := r.cfg.Engine.UserHome()
+	if home == "" {
 		return refuse("this runner's home folder is not known")
 	}
 	return queue.Finish{Status: queue.Finished, Result: mustJSON(queue.Result{Home: ListHome(home, settings.UsualHomeFiles)})}

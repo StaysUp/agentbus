@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/staysup/agentbus/brand"
 	"github.com/staysup/agentbus/docs"
 )
 
@@ -24,6 +25,7 @@ func getNoToken(t *testing.T, e *env, path, host string) (*http.Response, string
 // The description, the viewer and the guide for agents
 // are served without the token, from the binary, with no session data.
 func TestDocsServedWithoutToken(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	emit(t, e.store, "turn.started", "secret-session")
 	desc, _ := spec()
@@ -66,6 +68,7 @@ func TestDocsServedWithoutToken(t *testing.T) {
 // address, so it works offline, and its policy keeps the browser from
 // fetching anything elsewhere.
 func TestDocsPageIsLocal(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	resp, page := getNoToken(t, e, "/docs", "")
 	if resp.StatusCode != 200 {
@@ -102,6 +105,7 @@ func TestDocsPageIsLocal(t *testing.T) {
 
 // The docs obey the Host check like the rest of the API.
 func TestDocsRefusedForWrongHost(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	for _, p := range []string{"/docs", "/docs/llms.txt", "/docs/redoc.standalone.js", "/api/v0/openapi.json"} {
 		resp, body := getNoToken(t, e, p, "evil.example:"+e.port)
@@ -117,6 +121,7 @@ func TestDocsRefusedForWrongHost(t *testing.T) {
 // Only GET and HEAD reach the docs; an unknown path under /docs is 404
 // without a token, and the rest of the API still needs one.
 func TestDocsMethodsAndUnknownPaths(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	for _, p := range []string{"/docs", "/docs/llms.txt", "/api/v0/openapi.json"} {
 		r := e.req(t, "POST", p, strings.NewReader("{}"))
@@ -142,6 +147,7 @@ func TestDocsMethodsAndUnknownPaths(t *testing.T) {
 }
 
 func TestReservedDocs(t *testing.T) {
+	t.Parallel()
 	for p, want := range map[string]bool{"/docs": true, "/docs/": true, "/docs/llms.txt": true,
 		"/docsx": false, "/s/abc/docs": false, "/v1/docs": false} {
 		r, _ := http.NewRequest("GET", "http://127.0.0.1"+p, nil)
@@ -158,6 +164,7 @@ func TestReservedDocs(t *testing.T) {
 // the route was removed). A placeholder segment (T, S, W or {name}) matches
 // any id; a query is ignored.
 func TestServedGuideListsExactlyTheRoutes(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	resp, body := getNoToken(t, e, "/docs/llms.txt", "")
 	if resp.StatusCode != 200 {
@@ -189,7 +196,7 @@ func TestServedGuideListsExactlyTheRoutes(t *testing.T) {
 	// A row carries what a call needs, from the route's own fields: the
 	// body, the query and the answer; a person-only route sits apart.
 	for _, frag := range []string{
-		"| `POST /api/v0/turns` | Start a turn. `{session,agent?,prompt",
+		"| `POST /api/v0/turns` | Start a turn. `{session?,agent?,prompt",
 		"`?session",
 		"| `POST /api/v0/workspaces/{id}/apply` |",
 		" → 202 `{",
@@ -233,4 +240,21 @@ func routeShape(path string) string {
 		}
 	}
 	return strings.Join(segs, "/")
+}
+
+// Both docs pages link the brand's icons in their head (package brand,
+// served by the router).
+func TestDocsPagesLinkIcons(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	for _, path := range []string{"/docs", "/docs/runner"} {
+		resp, body := getNoToken(t, e, path, "")
+		if resp.StatusCode != 200 {
+			t.Fatalf("%s: %d %s", path, resp.StatusCode, body)
+		}
+		head, _, ok := strings.Cut(body, "</head>")
+		if !ok || !strings.Contains(head, brand.Head("")) {
+			t.Errorf("%s: the head does not link the icons: %s", path, head)
+		}
+	}
 }

@@ -25,6 +25,17 @@ func TestProgramsThatRunACommand(t *testing.T) {
 		"env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.p GIT_CONFIG_VALUE_0='!rm -rf build' git p",
 		"GIT_SSH_COMMAND='rm -rf build' git fetch",
 		"HOME=/tmp/h git p",
+		"GIT_EXEC_PATH=/tmp/e git p",
+		"git --exec-path=/tmp/e p",
+		"git -C . --exec-path=/tmp/e status",
+		// git subcommand flags (-m, -S on rebase) must not mask a following command.
+		"git rebase -m --exec='rm -rf build' HEAD~1",
+		"git rebase -m -x'rm -rf build' HEAD~1",
+		"git rebase -S --exec='rm -rf build' HEAD~1",
+		// A message value equal to -m must not mask the word after it.
+		"git commit -m -m --trailer='rm -rf build'",
+		// Arguments after -- are never options.
+		"git commit -- -m 'rm -rf build'",
 		// #243: a shell's option cluster.
 		"bash -euo pipefail -c 'git push origin main'",
 		"bash -euxo pipefail -c 'git push'",
@@ -97,7 +108,10 @@ func TestGitSettingsNeverAllowed(t *testing.T) {
 		{"git -c core.fsmonitor=x status", Ask},
 		{"git -c alias.st=status st", Ask},
 		{"git --config-env=core.pager=P log", Ask},
+		{"git --exec-path=/tmp/e status", Ask},
+		{"GIT_EXEC_PATH=/tmp/e git status", Ask},
 		{"GIT_CONFIG_PARAMETERS=x git status", Ask},
+		{"git --exec-path", Allow},
 		{"git -c user.name=x -c color.ui=false log", Allow},
 		{"GIT_TERMINAL_PROMPT=0 LANG=C git status", Allow},
 		{"FOO=1 git status", Allow},
@@ -119,7 +133,12 @@ func TestProbeLeavesDataAlone(t *testing.T) {
 	}{
 		{`echo "git push"`, Allow},
 		{"git commit -m 'git push later; ok'", Allow},
+		{"git tag -m 'git push later; ok' v1", Allow},
 		{"git log --grep 'git push'", Allow},
+		{"git diff -S 'git push'", Allow},
+		{"git diff -G 'git push'", Allow},
+		{"git clean -n -e 'git push'", Allow},
+		{"git grep -e 'git push'", Allow},
 		{"git rm notes.txt", Allow}, // git's subcommand, not rm
 		{"grep -r 'rm -rf' .", Allow},
 		{"go test ./...", Allow},

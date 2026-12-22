@@ -44,9 +44,21 @@ type procTree struct {
 	read      func(minStart int64) ([]proc, error) // procTable, when the tree began
 	// joined, when set, hears of each member in a session of its own: one
 	// only the parent link finds, and only while the poll still sees it.
-	joined   func(pid int)
-	stop     chan struct{}
-	stopOnce sync.Once
+	// It hears once per member, when a reading first finds it in a session
+	// of its own: a tool read between its fork and its setsid joins through
+	// the child's session, and is told at the next reading. told holds the
+	// members it heard of.
+	joined func(pid int)
+	told   map[int]bool
+	// file, when set, is where the tree is saved (treefile.go): at its
+	// start, and when a reading adds a member. loaded: the tree was read
+	// back from a file; its root is a member, and its session counts only
+	// while the root runs.
+	file      *treeFile
+	loaded    bool
+	unchecked bool // loaded, and its last read of the table failed
+	stop      chan struct{}
+	stopOnce  sync.Once
 }
 
 // proc is one process table row. readProcs(minStart) fills sid only for a
@@ -67,9 +79,9 @@ var errNoProcTable = errors.New("run: the process table cannot be read here")
 var procTable = readProcs
 
 // newProcTree starts tracking the tree of root, a child already started and
-// not yet reaped (so it is in the table, as a zombie at worst). joined may be
-// nil.
-func newProcTree(root int, joined func(pid int)) *procTree {
+// not yet reaped (so it is in the table, as a zombie at worst). joined and
+// file may be nil; file is called with root and its start time.
+func newProcTree(root int, joined func(pid int), file func(root int, start int64) *treeFile) *procTree {
 	t := &procTree{root: root, rootStart: -1, members: map[int]int64{}, stop: make(chan struct{}), read: procTable, joined: joined}
 	// No session ids yet: only the child's start time is wanted.
 	if ps, err := t.read(math.MaxInt64); err == nil {
@@ -86,6 +98,10 @@ func newProcTree(root int, joined func(pid int)) *procTree {
 		// signal at all and StopRuns waited on it for good).
 		return t
 	}
+	if file != nil {
+		t.file = file(root, t.rootStart)
+	}
+	t.save()
 	go func() {
 		tick := time.NewTicker(procPoll)
 		defer tick.Stop()
@@ -101,21 +117,33 @@ func newProcTree(root int, joined func(pid int)) *procTree {
 	return t
 }
 
-// refresh reads the table and updates the members.
-func (t *procTree) refresh() {
+// refresh reads the table and updates the members, and says whether it
+// could. A tree loaded from a file is unchecked until a read succeeds again:
+// it keeps its members, so a later read still finds them, and signals none,
+// since no pid of them was checked against its start time.
+func (t *procTree) refresh() bool {
 	ps, err := t.read(t.rootStart)
 	if err != nil {
-		return
+		t.mu.Lock()
+		t.unchecked = t.loaded
+		t.mu.Unlock()
+		return false
 	}
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.update(ps)
+	t.unchecked = false
+	added := t.update(ps)
+	t.mu.Unlock()
+	if added {
+		t.save()
+	}
+	return true
 }
 
-// update applies one reading of the table. Call with mu held.
-func (t *procTree) update(ps []proc) {
+// update applies one reading of the table, and says whether it added a
+// member. Call with mu held.
+func (t *procTree) update(ps []proc) (added bool) {
 	if t.rootStart < 0 {
-		return
+		return false
 	}
 	by := make(map[int]proc, len(ps))
 	for _, p := range ps {
@@ -124,6 +152,7 @@ func (t *procTree) update(ps []proc) {
 	for pid, start := range t.members {
 		if p, ok := by[pid]; !ok || p.start != start {
 			delete(t.members, pid)
+			delete(t.told, pid)
 		}
 	}
 	rootAlive := false
@@ -133,6 +162,11 @@ func (t *procTree) update(ps []proc) {
 	// The child's session counts while its pid cannot name another process:
 	// before it is reaped, or right after when nothing has taken its pid.
 	session := !t.rootGone || by[t.root].pid == 0
+	if t.loaded {
+		// Its root still runs, as a member; once it has gone, its pid may
+		// come to name a new session.
+		_, session = t.members[t.root]
+	}
 	self := os.Getpid()
 	for changed := true; changed; {
 		changed = false
@@ -146,13 +180,22 @@ func (t *procTree) update(ps []proc) {
 			_, parentIn := t.members[p.ppid]
 			if (rootAlive && p.ppid == t.root) || parentIn || (session && p.sid == t.root) {
 				t.members[p.pid] = p.start
-				changed = true
-				if t.joined != nil && p.sid != t.root {
-					t.joined(p.pid)
-				}
+				changed, added = true, true
 			}
 		}
 	}
+	if t.joined != nil {
+		for _, p := range ps {
+			if _, in := t.members[p.pid]; in && p.sid != t.root && !t.told[p.pid] {
+				if t.told == nil {
+					t.told = map[int]bool{}
+				}
+				t.told[p.pid] = true
+				t.joined(p.pid)
+			}
+		}
+	}
+	return added
 }
 
 // exited records that the child was reaped: one last reading, then the
@@ -170,8 +213,11 @@ func (t *procTree) exited() {
 		t.mu.Lock()
 		// rootGone is set, so the session is used only if nothing took the
 		// child's pid in the moment since it was reaped.
-		t.update(ps)
+		added := t.update(ps)
 		t.mu.Unlock()
+		if added {
+			t.save()
+		}
 	}
 }
 
@@ -181,6 +227,9 @@ func (t *procTree) signal(sig syscall.Signal) {
 	t.refresh()
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.unchecked {
+		return
+	}
 	if !t.rootGone {
 		_ = syscall.Kill(-t.root, sig)
 	}
@@ -197,6 +246,9 @@ func (t *procTree) left() int {
 	t.refresh()
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.unchecked {
+		return 0 // nothing to signal until a read checks them again
+	}
 	return len(t.members)
 }
 

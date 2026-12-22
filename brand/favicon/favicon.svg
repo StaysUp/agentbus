@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<circle cx="18" cy="50.5" r="8.5" fill="#0B2358"/><circle cx="47" cy="50.5" r="8.5" fill="#0B2358"/>
+<path d="M6 45V31C6 23 10 19.5 17 19L33 18.5L37 6.5L45.5 15H51L57.5 6.5L60.5 22C62.5 28 63 36 61.5 44C61.5 48 59 50 55 50H11C8 50 6 48 6 45Z" fill="#1A7EF2" stroke="#0B2358" stroke-width="4.5" stroke-linejoin="round"/>
+<clipPath id="c"><path d="M6 45V31C6 23 10 19.5 17 19L33 18.5L37 6.5L45.5 15H51L57.5 6.5L60.5 22C62.5 28 63 36 61.5 44C61.5 48 59 50 55 50H11C8 50 6 48 6 45Z"/></clipPath>
+<g clip-path="url(#c)"><path d="M4 37L34 35C42 40.5 52 41 63 36.5V43C52 47.5 41 47 33 41.5L4 43.5Z" fill="#FDAA4C"/></g>
+<rect x="10.5" y="23.5" width="21" height="10" rx="3.5" fill="#0B2358"/>
+<path d="M35.5 25C39 20.5 53 20 58 24.5C59.5 29 59 33 57.5 36.5C50 40 42 39.5 36 36C34.5 32 34.5 28 35.5 25Z" fill="#0B2358"/>
+<g fill="none" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round"><path d="M40 31.5Q42.5 27.5 45 31.5"/><path d="M49 31.5Q51.5 27.5 54 31.5"/></g>
+<circle cx="18" cy="50.5" r="3.6" fill="#FFFFFF"/><circle cx="47" cy="50.5" r="3.6" fill="#FFFFFF"/>
+</svg>

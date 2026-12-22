@@ -2,6 +2,7 @@ package harness
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
@@ -13,7 +14,7 @@ import (
 
 const toolsURL = "http://127.0.0.1:8787/api/v0/mcp"
 
-// toolsName is a turn's own name for the tool server, as NewToolsName makes.
+// toolsName is a session's own name for the tool server, as ToolsNameFor makes.
 const toolsName = "agentbus_1a2b3c4d"
 
 // flagValue is the value after flag in args, or "".
@@ -53,8 +54,9 @@ func TestClaudeToolServer(t *testing.T) {
 	if !slices.Contains(allowed, "mcp__"+toolsName) || slices.Contains(allowed, "mcp__agentbus") {
 		t.Errorf("tools allowed: %q", allowed)
 	}
-	if a[len(a)-1] != "hi" || a[len(a)-2] != "--" {
-		t.Errorf("prompt not last: %q", a)
+	// The prompt is on stdin, in no argument (StdinPrompt).
+	if slices.Contains(a, "hi") || slices.Contains(a, "--") {
+		t.Errorf("the prompt is on the command line: %q", a)
 	}
 	// Its own subagents are off too, on every turn: each name is denied once.
 	denied := strings.Split(flagValue(a, "--disallowedTools"), ",")
@@ -70,8 +72,8 @@ func TestClaudeToolServer(t *testing.T) {
 // turns retired (B12), so --strict-mcp-config is on no turn.
 func TestClaudeNoToolServer(t *testing.T) {
 	a := claude{}.Args(Turn{Prompt: "hi"})
-	if c := slices.Index(a, "--no-chrome"); c < 0 || c > slices.Index(a, "--") {
-		t.Errorf("no --no-chrome before the prompt: %q", a)
+	if !slices.Contains(a, "--no-chrome") {
+		t.Errorf("no --no-chrome: %q", a)
 	}
 	if slices.Contains(a, "--strict-mcp-config") {
 		t.Errorf("--strict-mcp-config: %q", a)
@@ -149,15 +151,22 @@ func TestOpencodeToolServer(t *testing.T) {
 	}
 }
 
-// A turn's name for the tool server is agentbus_ and 8 hex digits, a new one
-// each time.
-func TestNewToolsName(t *testing.T) {
+// A session's name for the tool server is agentbus_ and 8 hex digits: the
+// same for the session under one key, another for each other session, and
+// another under another key (a runner that started again).
+func TestToolsNameFor(t *testing.T) {
 	shape := regexp.MustCompile(`^agentbus_[0-9a-f]{8}$`)
+	k1, err := NewToolsKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	k2, _ := NewToolsKey()
 	seen := map[string]bool{}
-	for range 50 {
-		n, err := NewToolsName()
-		if err != nil || !shape.MatchString(n) || seen[n] {
-			t.Fatalf("%q %v (seen %v)", n, err, seen[n])
+	for i := range 50 {
+		s := fmt.Sprintf("s%07d", i)
+		n := ToolsNameFor(k1, s)
+		if !shape.MatchString(n) || seen[n] || n != ToolsNameFor(k1, s) || n == ToolsNameFor(k2, s) {
+			t.Fatalf("%s: %q (seen %v)", s, n, seen[n])
 		}
 		seen[n] = true
 	}
@@ -232,20 +241,20 @@ func TestClaudeOwnServers(t *testing.T) {
 	_ = os.MkdirAll(conf, 0o700)
 	_ = os.WriteFile(filepath.Join(conf, ".claude.json"), []byte(`{"numStartups":3,"mcpServers":{"posthog":{"command":"x","env":{"K":"v"}},"dune":{"type":"http","url":"http://d"}}}`), 0o600)
 	_ = os.WriteFile(filepath.Join(home, ".claude.json"), []byte(`{"mcpServers":{"home":{"command":"y"}}}`), 0o600)
-	if got := (claude{}).OwnServers([]string{"HOME=" + home, "CLAUDE_CONFIG_DIR=" + conf}); !slices.Equal(got, []string{"dune", "posthog"}) {
+	if got := (claude{}).OwnServers([]string{"HOME=" + home, "CLAUDE_CONFIG_DIR=" + conf}, ""); !slices.Equal(got, []string{"dune", "posthog"}) {
 		t.Errorf("config dir: %v", got)
 	}
-	if got := (claude{}).OwnServers([]string{"HOME=" + home}); !slices.Equal(got, []string{"home"}) {
+	if got := (claude{}).OwnServers([]string{"HOME=" + home}, ""); !slices.Equal(got, []string{"home"}) {
 		t.Errorf("home: %v", got)
 	}
 	_ = os.WriteFile(filepath.Join(conf, ".claude.json"), []byte(`{"mcpServers":`), 0o600)
-	if got := (claude{}).OwnServers([]string{"CLAUDE_CONFIG_DIR=" + conf}); len(got) != 0 {
+	if got := (claude{}).OwnServers([]string{"CLAUDE_CONFIG_DIR=" + conf}, ""); len(got) != 0 {
 		t.Errorf("broken file: %v", got)
 	}
-	if got := (claude{}).OwnServers([]string{"CLAUDE_CONFIG_DIR=" + t.TempDir()}); len(got) != 0 {
+	if got := (claude{}).OwnServers([]string{"CLAUDE_CONFIG_DIR=" + t.TempDir()}, ""); len(got) != 0 {
 		t.Errorf("no file: %v", got)
 	}
-	if got := OwnServers(agy{}, []string{"HOME=" + home}); len(got) != 0 {
+	if got := OwnServers(agy{}, []string{"HOME=" + home}, ""); len(got) != 0 {
 		t.Errorf("agy: %v", got)
 	}
 }
@@ -285,11 +294,11 @@ func TestCodexOwnServers(t *testing.T) {
 	_ = os.MkdirAll(conf, 0o700)
 	_ = os.WriteFile(filepath.Join(conf, "config.toml"), []byte("model = \"x\"\n[mcp_servers.linear]\nurl = \"http://l\"\n[mcp_servers.dune]\ncommand = \"d\"\n[mcp_servers.dune.env]\nK = \"v\"\n"), 0o600)
 	for _, env := range [][]string{{"CODEX_HOME=" + conf}, {"HOME=" + home}} {
-		if got := (codex{}).OwnServers(env); !slices.Equal(got, []string{"dune", "linear"}) {
+		if got := (codex{}).OwnServers(env, ""); !slices.Equal(got, []string{"dune", "linear"}) {
 			t.Errorf("%v: %v", env, got)
 		}
 	}
-	if got := (codex{}).OwnServers([]string{"CODEX_HOME=" + t.TempDir()}); len(got) != 0 {
+	if got := (codex{}).OwnServers([]string{"CODEX_HOME=" + t.TempDir()}, ""); len(got) != 0 {
 		t.Errorf("no file: %v", got)
 	}
 }
@@ -328,36 +337,82 @@ func TestAgyMCPRule(t *testing.T) {
 	}
 }
 
-// Every harness denies, with the tool server, the tools its Info says it
-// hides (control names them in the turn's tools.listed), and keeps them
-// without it, but for those it turns off on every turn (Info.AlwaysOff).
+// Every harness denies, with the tool server, the whole tools its Info says
+// another tool replaces (control names them in the turn's tools.listed), and
+// keeps them without it, but for those it turns off on every turn
+// (Info.AlwaysOff). A tool replaced in one mode only is never denied: the
+// gateway refuses it in that mode.
 func TestToolsHiddenAreDenied(t *testing.T) {
 	for _, h := range All() {
 		info := h.Info()
-		if len(info.ToolsHidden) == 0 {
+		if len(info.Replacements) == 0 {
 			continue
 		}
 		if !info.ToolServer {
-			t.Errorf("%s hides tools but takes no tool server", info.Name)
+			t.Errorf("%s replaces tools but takes no tool server", info.Name)
 		}
-		with := strings.Join(h.Args(Turn{Tools: toolsURL, Prompt: "hi"}), " ")
-		without := strings.Join(h.Args(Turn{Prompt: "hi"}), " ")
+		with := deniedTools(h.Args(Turn{Tools: toolsURL, Prompt: "hi"}))
+		without := deniedTools(h.Args(Turn{Prompt: "hi"}))
 		alwaysOff := offSwitches(t, h, Turn{Prompt: "hi"})
-		for _, n := range info.ToolsHidden {
-			if !strings.Contains(with, n) {
-				t.Errorf("%s: %s hidden but not denied: %s", info.Name, n, with)
+		for _, r := range info.Replacements {
+			if r.Tool == "" || r.By == "" || r.Why == "" {
+				t.Errorf("%s: replacement %+v lacks a tool, its replacement or why", info.Name, r)
 			}
-			if strings.Contains(without, n) && !slices.Contains(alwaysOff, n) {
-				t.Errorf("%s: %s denied without the tool server: %s", info.Name, n, without)
+			if msg := replacementValueProblem(r); msg != "" {
+				t.Errorf("%s: replacement %+v: %s", info.Name, r, msg)
+			}
+			if !r.Whole() {
+				if slices.Contains(with, r.Tool) {
+					t.Errorf("%s: %s replaced in one mode but denied whole: %v", info.Name, r.Tool, with)
+				}
+				continue
+			}
+			if !slices.Contains(with, r.Tool) {
+				t.Errorf("%s: %s hidden but not denied: %v", info.Name, r.Tool, with)
+			}
+			if slices.Contains(without, r.Tool) && !slices.Contains(alwaysOff, r.Tool) {
+				t.Errorf("%s: %s denied without the tool server: %v", info.Name, r.Tool, without)
 			}
 		}
 	}
-	if got := (claude{}).Info().ToolsHidden; !slices.Equal(got, []string{"Task", "Agent", "ListAgents", "SendMessage"}) {
-		t.Errorf("claude hides %v", got)
+	want := []string{"Task", "Agent", "ListAgents", "SendMessage", "Monitor", "TaskOutput", "TaskStop"}
+	if got := Hidden((claude{}).Info().Replacements); !slices.Equal(got, want) {
+		t.Errorf("claude hides %v, want %v", got, want)
 	}
-	if got := (codex{}).Info().ToolsHidden; len(got) != 0 {
-		t.Errorf("codex hides %v", got)
+	if got := (codex{}).Info().Replacements; len(got) != 0 {
+		t.Errorf("codex replaces %v", got)
 	}
+}
+
+// Claude Code's Bash with run_in_background true is replaced by run_command,
+// and Bash itself stays: the gateway refuses it in that mode only.
+func TestClaudeBackgroundReplaced(t *testing.T) {
+	var bash []Replacement
+	for _, r := range (claude{}).Info().Replacements {
+		if r.Tool == "Bash" {
+			bash = append(bash, r)
+		}
+	}
+	if len(bash) != 1 || bash[0].Field != "run_in_background" || bash[0].Value != "true" || bash[0].By != "run_command" {
+		t.Fatalf("claude's Bash replacements = %+v", bash)
+	}
+	if got := bash[0].Rule(); got != "Bash run_in_background=true -> run_command" {
+		t.Errorf("Rule = %q", got)
+	}
+	if !strings.Contains(bash[0].Why, "run_command") {
+		t.Errorf("Why names no replacement: %q", bash[0].Why)
+	}
+}
+
+// deniedTools are the tools of an argv's --disallowedTools, by name.
+func deniedTools(args []string) []string {
+	var out []string
+	for i, a := range args {
+		if a == "--disallowedTools" && i+1 < len(args) {
+			out = append(out, strings.Split(args[i+1], ",")...)
+		}
+	}
+	return out
 }
 
 // Every codex turn, with or without the tool server and on resume, runs with
@@ -376,6 +431,40 @@ func TestCodexOwnToolsOff(t *testing.T) {
 			if d < 0 || d > end {
 				t.Errorf("tools %q resume %q: %q", tools, resume, a)
 			}
+		}
+	}
+}
+
+// replacementValueProblem says what is wrong with a replacement's mode: a
+// whole tool has no Value, and a mode's Value is JSON text, which the gateway
+// compares as a JSON value (a Value that is no JSON would take no call).
+func replacementValueProblem(r Replacement) string {
+	if r.Whole() {
+		if r.Value != "" {
+			return "a whole tool with a value"
+		}
+		return ""
+	}
+	if !json.Valid([]byte(r.Value)) {
+		return "its value is no JSON"
+	}
+	return ""
+}
+
+func TestReplacementValueProblem(t *testing.T) {
+	for _, tc := range []struct {
+		r   Replacement
+		bad bool
+	}{
+		{Replacement{Tool: "T"}, false},
+		{Replacement{Tool: "T", Value: "true"}, true},
+		{Replacement{Tool: "T", Field: "f", Value: "true"}, false},
+		{Replacement{Tool: "T", Field: "f", Value: `"x"`}, false},
+		{Replacement{Tool: "T", Field: "f", Value: "x"}, true},
+		{Replacement{Tool: "T", Field: "f", Value: ""}, true},
+	} {
+		if got := replacementValueProblem(tc.r) != ""; got != tc.bad {
+			t.Errorf("%+v: bad %v, want %v", tc.r, got, tc.bad)
 		}
 	}
 }

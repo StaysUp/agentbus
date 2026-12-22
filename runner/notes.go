@@ -14,11 +14,11 @@ package runner
 //
 // A note that carries a message is claimed at control before a call takes it
 // (claimNotes, queue.ClaimNotes): one control refuses (its message was
-// cancelled, or runs as a turn) is dropped, and one control cannot be asked
-// about waits for a later call. The turn's finish names the notes of
-// control's a call carried that the vendor accepted (givenNotes), so control
-// knows of each before it frees the session's lane, however late the turn's
-// context.added reaches it (queue.Finish.Notes).
+// cancelled, runs as a turn, or waits behind a barrier of its workspace) is
+// dropped, and one control cannot be asked about waits for a later call. The
+// turn's finish names the notes of control's a call carried that the vendor
+// accepted (givenNotes), so control knows of each before it frees the session's
+// lane, however late the turn's context.added reaches it (queue.Finish.Notes).
 
 import (
 	"context"
@@ -53,7 +53,7 @@ func noteText(n queue.Note) string {
 	default:
 		who = "from AgentBus, not from the person"
 	}
-	return event.NoteMark + " with a message " + who + ", sent to this session while you work (message " + string(n.Message) +
+	return event.NoteMessage + who + event.NoteMessageSent + " (message " + string(n.Message) +
 		"). It is the session's next message: it will not be sent again. You decide whether to act on it now or after the work in hand.\n\n" + n.Text
 }
 
@@ -232,6 +232,24 @@ func (r *Runner) ReturnNotes(session, turn string, notes []event.Added) {
 	if at := r.sessionAttempt(session, turn); at != nil {
 		at.returnNotes(notes)
 	}
+}
+
+// Refused says the turn's agent read a refusal of the system (replay.Notes):
+// the turn gets its wall's note for it (run.Engine.WallNote) as a note of the
+// runner's own, for the call being made: the refusal the wall's report holds
+// and the one way round it, each kind once a turn, or the general note once.
+// A turn with no wall gets nothing. It answers whether it kept a note now.
+func (r *Runner) Refused(session, turn string) bool {
+	at := r.sessionAttempt(session, turn)
+	if at == nil || r.cfg.Engine == nil {
+		return false
+	}
+	text := r.cfg.Engine.WallNote(session, turn)
+	if text == "" {
+		return false
+	}
+	at.localNote(text)
+	return true
 }
 
 // GaveNotes marks the notes a call of the turn carried that the vendor

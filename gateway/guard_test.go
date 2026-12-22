@@ -17,6 +17,7 @@ import (
 	"github.com/staysup/agentbus/adapter/anthropic"
 	"github.com/staysup/agentbus/adapter/openai"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/testwait"
 )
 
@@ -30,6 +31,9 @@ func (f guardFunc) AllowOnce(session, turn string) []string { return nil }
 // Unlisted is Allow for the fake, so a test with only a forbid list keeps its
 // meaning: a command on no list runs. The real guard returns Ask or Refuse.
 func (f guardFunc) Unlisted(session, turn string) Decision { return Allow }
+
+// Replaced is none for the fake: no tool is replaced.
+func (f guardFunc) Replaced(session, turn string) []harness.Replacement { return nil }
 
 // guardGateway is a gateway with forbid = ["git push"] on turn s1/t_1, in
 // front of a vendor that answers every model call with reply.
@@ -177,7 +181,7 @@ func TestGuardFixesClaudeHistory(t *testing.T) {
 	srv, mem, upstream := guardGateway(t, anthropic.Adapter{}, "text/event-stream", claudeStream)
 	post(t, srv.URL+"/s/s1/t/t_1/v1/messages", runBody)
 	refusedEvents(t, mem, 1)
-	next := `{"model":"m","stream":true,"messages":[{"role":"user","content":"hi"},` +
+	next := `{"model":"m","stream":true,"tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"hi"},` +
 		`{"role":"assistant","content":[{"type":"tool_use","id":"toolu_push","name":"AgentBusRefused_Bash","input":{"command":"git push"}}]},` +
 		`{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_push","content":"<tool_use_error>Error: No such tool available: AgentBusRefused_Bash</tool_use_error>","is_error":true}]}]}`
 	post(t, srv.URL+"/s/s1/t/t_1/v1/messages", next)
@@ -244,7 +248,7 @@ func TestGuardRefusesCodexStream(t *testing.T) {
 	}
 
 	// The history: the real name, and the refusal as a plain string.
-	next := `{"model":"m","stream":true,"input":[{"type":"custom_tool_call","call_id":"call_push","name":"AgentBusRefused_exec","input":"x"},` +
+	next := `{"model":"m","stream":true,"tools":[{"type":"custom","name":"exec"}],"input":[{"type":"custom_tool_call","call_id":"call_push","name":"AgentBusRefused_exec","input":"x"},` +
 		`{"type":"custom_tool_call_output","call_id":"call_push","output":[{"type":"input_text","text":"unsupported custom tool call"}]},` +
 		`{"type":"custom_tool_call","call_id":"call_ls","name":"exec","input":"y"},{"type":"custom_tool_call_output","call_id":"call_ls","output":"a b"}]}`
 	post(t, srv.URL+codexPath, next)
@@ -261,7 +265,7 @@ func TestGuardRefusesCodexStream(t *testing.T) {
 func TestGuardHoldsTheCallUntilItEnds(t *testing.T) {
 	pr, pw := io.Pipe()
 	g := New(&url.URL{}, openai.Adapter{}, &event.Memory{})
-	b := g.guardReply(context.Background(), &exchange{}, Rules{Forbid: []string{"git push"}}, nil, pr, func() {})
+	b := g.guardReply(context.Background(), &exchange{}, Rules{Forbid: []string{"git push"}}, nil, pr, func(error) {})
 	frames := strings.SplitAfter(codexStream, "\n\n")
 	got := make(chan string, 16)
 	go func() {

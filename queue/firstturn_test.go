@@ -48,7 +48,7 @@ func TestFirstTurnsAtOnceMakeOne(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				<-start
-				_, made[i], errs[i] = q.CreateFirstTurn(DefaultTeam, session+"/k"+strconv.Itoa(i), firstSpec(session), Links{}, Limits{})
+				_, made[i], errs[i] = q.CreateFirstTurn(DefaultTeam, Asked{Key: session + "/k" + strconv.Itoa(i), Sent: "make check"}, firstSpec(session), Links{}, Limits{})
 			}()
 		}
 		close(start)
@@ -78,21 +78,21 @@ func TestFirstTurnsAtOnceMakeOne(t *testing.T) {
 // made nothing, so sent again it is refused again.
 func TestFirstTurnRetried(t *testing.T) {
 	q, _ := open(t)
-	j, made, err := q.CreateFirstTurn(DefaultTeam, "k1", firstSpec("s_1"), Links{}, Limits{})
+	j, made, err := q.CreateFirstTurn(DefaultTeam, Asked{Key: "k1", Sent: "make check"}, firstSpec("s_1"), Links{}, Limits{})
 	if err != nil || !made {
 		t.Fatalf("first: made %v, %v", made, err)
 	}
-	again, made, err := q.CreateFirstTurn(DefaultTeam, "k1", firstSpec("s_1"), Links{}, Limits{})
+	again, made, err := q.CreateFirstTurn(DefaultTeam, Asked{Key: "k1", Sent: "make check"}, firstSpec("s_1"), Links{}, Limits{})
 	if err != nil || made || again.ID != j.ID {
 		t.Fatalf("retry: job %s made %v, %v; want job %s, not made", again.ID, made, err, j.ID)
 	}
 	other := firstSpec("s_1")
 	other.Prompt = "make test"
-	if _, _, err := q.CreateFirstTurn(DefaultTeam, "k1", other, Links{}, Limits{}); !errors.Is(err, ErrKeyConflict) {
+	if _, _, err := q.CreateFirstTurn(DefaultTeam, Asked{Key: "k1", Sent: "make test"}, other, Links{}, Limits{}); !errors.Is(err, ErrKeyConflict) {
 		t.Fatalf("same key, other fields: %v, want ErrKeyConflict", err)
 	}
 	for range 2 {
-		if _, _, err := q.CreateFirstTurn(DefaultTeam, "k2", firstSpec("s_1"), Links{}, Limits{}); !errors.Is(err, ErrSessionHasTurns) {
+		if _, _, err := q.CreateFirstTurn(DefaultTeam, Asked{Key: "k2", Sent: "make check"}, firstSpec("s_1"), Links{}, Limits{}); !errors.Is(err, ErrSessionHasTurns) {
 			t.Fatalf("a second key: %v, want ErrSessionHasTurns", err)
 		}
 	}
@@ -112,10 +112,10 @@ func TestFirstTurnAfterAnyTurn(t *testing.T) {
 	if j, err := q.Get(DefaultTeam, earlier.ID); err != nil || j.Ended == nil {
 		t.Fatalf("the earlier turn did not end: %+v %v", j, err)
 	}
-	if _, _, err := q.CreateFirstTurn(DefaultTeam, "", firstSpec("s_1"), Links{}, Limits{}); !errors.Is(err, ErrSessionHasTurns) {
+	if _, _, err := q.CreateFirstTurn(DefaultTeam, Asked{}, firstSpec("s_1"), Links{}, Limits{}); !errors.Is(err, ErrSessionHasTurns) {
 		t.Fatalf("after an ended turn: %v, want ErrSessionHasTurns", err)
 	}
-	if _, made, err := q.CreateFirstTurn(DefaultTeam, "", firstSpec("s_2"), Links{}, Limits{}); err != nil || !made {
+	if _, made, err := q.CreateFirstTurn(DefaultTeam, Asked{}, firstSpec("s_2"), Links{}, Limits{}); err != nil || !made {
 		t.Fatalf("another session's first turn: made %v, %v", made, err)
 	}
 }

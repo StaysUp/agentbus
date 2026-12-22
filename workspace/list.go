@@ -4,7 +4,6 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
@@ -14,10 +13,11 @@ import (
 )
 
 // Entry is one file or folder List found: Rel is slash-separated from the
-// root, Path the full path, Info its Lstat.
+// root, Info its Lstat. It carries no full path: what List found is read
+// through the os.Root it was found in (OpenIn), never by a path.
 type Entry struct {
-	Rel, Path string
-	Info      fs.FileInfo
+	Rel  string
+	Info fs.FileInfo
 }
 
 // ErrNotListed: a folder under the root could not be listed, or an entry in
@@ -31,13 +31,41 @@ type NotListed struct{ Folders []string }
 func (e *NotListed) Error() string        { return ErrNotListed.Error() }
 func (e *NotListed) Is(target error) bool { return target == ErrNotListed }
 
-// IsDotGit says whether name is .git as a disk may read it: in any case, and
-// with any of the characters HFS+ ignores in a name (zero-width joiners,
-// direction marks, a byte order mark) left out, as git's own is_hfs_dotgit
-// reads it. git never records a path through such a name, at any depth and on
-// every disk (its verify_path), so none is ever a file of the work: a snapshot
-// never holds one, and an apply never writes or removes one (Between).
+// IsDotGit says whether name is .git as a disk may read it, by git's own
+// rules (git 2.37.1: read-cache.c verify_path_internal, which refuses a path
+// part when either check below says .git). It is what git refuses:
+//
+//   - HFS+ (utf8.c is_hfs_dotgit): .git in any case, with the characters
+//     HFS+ leaves out of a name (zero-width joiners, direction marks, a byte
+//     order mark) anywhere in it.
+//   - NTFS (path.c is_ntfs_dotgit): .git or git~1 (its 8.3 short name), in
+//     any case but the "~1", then only dots and spaces (which Windows drops
+//     from a name's end), up to the end, a ":" (an alternate data stream,
+//     .git::$INDEX_ALLOCATION), or a slash or backslash. Git checks it at the
+//     start of the name and after each backslash, a separator on Windows.
+//
+// git never records a path through such a name, at any depth and on every
+// disk (core.protectNTFS is on by default, and AgentBus checks HFS+ too), so
+// none is ever a file of the work: a snapshot never holds one, and an apply
+// never writes or removes one (Between).
 func IsDotGit(name string) bool {
+	if isHFSDotGit(name) {
+		return true
+	}
+	for {
+		if isNTFSDotGit(name) {
+			return true
+		}
+		i := strings.IndexByte(name, '\\')
+		if i < 0 {
+			return false
+		}
+		name = name[i+1:]
+	}
+}
+
+// isHFSDotGit is git's is_hfs_dotgit for one name (utf8.c).
+func isHFSDotGit(name string) bool {
 	const want = ".git"
 	i := 0
 	for _, r := range name {
@@ -50,6 +78,37 @@ func IsDotGit(name string) bool {
 		i++
 	}
 	return i == len(want)
+}
+
+// isNTFSDotGit is git's is_ntfs_dotgit (path.c): s starts with .git or
+// git~1, in any case but the "~1", and then holds only dots and spaces up to
+// its end, a ":", a slash or a backslash.
+func isNTFSDotGit(s string) bool {
+	var rest string
+	switch {
+	case len(s) >= 4 && s[0] == '.' && asciiGit(s[1:4]):
+		rest = s[4:]
+	case len(s) >= 5 && asciiGit(s[:3]) && s[3:5] == "~1":
+		rest = s[5:]
+	default:
+		return false
+	}
+	for i := 0; i < len(rest); i++ {
+		switch rest[i] {
+		case '/', '\\', ':':
+			return true
+		case '.', ' ':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// asciiGit says whether the three bytes of s are g, i and t, each in either
+// case, as git compares them: byte by byte, no other folding.
+func asciiGit(s string) bool {
+	return (s[0] == 'g' || s[0] == 'G') && (s[1] == 'i' || s[1] == 'I') && (s[2] == 't' || s[2] == 'T')
 }
 
 // hfsIgnored says whether HFS+ leaves r out when it compares names: the list
@@ -111,18 +170,24 @@ func listWorkers() int { return max(4, runtime.GOMAXPROCS(0)) }
 // what a folder holds decides what the folder is, and a caller that only
 // reads may go on with out. Root itself is any other error, and out is nil.
 func List(root string, skipGit bool, limit int, leave Leave) (out []Entry, truncated bool, err error) {
-	f, err := os.Open(root)
+	rt, err := os.OpenRoot(root)
 	if err != nil {
 		return nil, false, err
 	}
-	if fi, err := f.Stat(); err != nil || !fi.IsDir() {
-		f.Close()
+	defer rt.Close()
+	return ListIn(rt, skipGit, limit, leave)
+}
+
+// ListIn is List of the folder rt is opened on: every folder is read
+// through rt, so a folder swapped for a link while it is walked is never
+// followed out of it.
+func ListIn(rt *os.Root, skipGit bool, limit int, leave Leave) (out []Entry, truncated bool, err error) {
+	if fi, err := rt.Stat("."); err != nil || !fi.IsDir() {
 		if err == nil {
-			err = &fs.PathError{Op: "list", Path: root, Err: fs.ErrInvalid}
+			err = &fs.PathError{Op: "list", Path: rt.Name(), Err: fs.ErrInvalid}
 		}
 		return nil, false, err
 	}
-	f.Close()
 	var (
 		mu       sync.Mutex
 		wg       sync.WaitGroup
@@ -133,20 +198,20 @@ func List(root string, skipGit bool, limit int, leave Leave) (out []Entry, trunc
 		rootErr error
 		// A fixed number of goroutines read the folders, never one per folder:
 		// a folder still to read waits in queued, not in a goroutine (#113).
-		queued  = []Entry{{Path: root}} // found and not yet read, under mu
-		reading int                     // folders being read now, under mu
-		turn    = sync.NewCond(&mu)     // queued grew, or a read ended
+		queued  = []Entry{{}}       // found and not yet read, under mu
+		reading int                 // folders being read now, under mu
+		turn    = sync.NewCond(&mu) // queued grew, or a read ended
 	)
 	// visit reads one folder and returns the folders in it.
-	visit := func(dir, rel string) []Entry {
+	visit := func(e Entry) []Entry {
+		rel := e.Rel
 		var mine []Entry
 		var subs []Entry
-		d, err := os.Open(dir)
+		d, err := dirIn(rt, rel, e.Info)
 		if err == nil {
-			var names []string
-			names, err = d.Readdirnames(-1)
-			d.Close()
-			for _, name := range names {
+			var list []string
+			list, err = names(d)
+			for _, name := range list {
 				r := name
 				if rel != "" {
 					r = rel + "/" + name
@@ -154,8 +219,7 @@ func List(root string, skipGit bool, limit int, leave Leave) (out []Entry, trunc
 				if skipGit && IsDotGit(name) || leave[r] {
 					continue
 				}
-				p := filepath.Join(dir, name)
-				info, lerr := os.Lstat(p)
+				info, lerr := d.Lstat(name)
 				if errors.Is(lerr, fs.ErrNotExist) {
 					continue // gone during the walk
 				}
@@ -163,7 +227,7 @@ func List(root string, skipGit bool, limit int, leave Leave) (out []Entry, trunc
 					err = lerr
 					break
 				}
-				e := Entry{Rel: r, Path: p, Info: info}
+				e := Entry{Rel: r, Info: info}
 				mine = append(mine, e)
 				if info.IsDir() {
 					subs = append(subs, e)
@@ -172,6 +236,7 @@ func List(root string, skipGit bool, limit int, leave Leave) (out []Entry, trunc
 					break
 				}
 			}
+			d.Close()
 		}
 		switch {
 		case err != nil && rel == "":
@@ -206,7 +271,7 @@ func List(root string, skipGit bool, limit int, leave Leave) (out []Entry, trunc
 			queued = queued[:len(queued)-1]
 			reading++
 			mu.Unlock()
-			subs := visit(e.Path, e.Rel)
+			subs := visit(e)
 			mu.Lock()
 			reading--
 			queued = append(queued, subs...)

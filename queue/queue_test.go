@@ -41,10 +41,12 @@ func open(t *testing.T) (*Queue, *clock) {
 // so it takes a Copy workspace's turns.
 func testWall() *WallReport { return &WallReport{Engine: "srt", Levels: []string{WallCopy}} }
 
-// runner enrolls a runner whose machine's turns at once is capacity.
+// runner enrolls a runner, on a machine of its own, whose machine's turns
+// at once is capacity. A session's copy belongs to its machine (copyMachine),
+// so two runners of this helper are two machines.
 func runner(t *testing.T, q *Queue, capacity int) Runner {
 	t.Helper()
-	r, err := q.RegisterRunner(DefaultTeam, "r", []string{"agent:claude"}, HashToken(NewID("tok_")), &Capabilities{Wall: testWall()})
+	r, err := q.RegisterRunner(DefaultTeam, "r", []string{"agent:claude"}, HashToken(NewID("tok_")), &Capabilities{Wall: testWall(), Machine: NewID("con_")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,9 +54,21 @@ func runner(t *testing.T, q *Queue, capacity int) Runner {
 }
 
 // setAtOnce sets r's machine's turns at once to n, as the API's route does.
+// A runner that named no machine is no machine yet (machines.go), so no
+// route reaches it: its row is set directly.
 func setAtOnce(t *testing.T, q *Queue, r Runner, n int) Runner {
 	t.Helper()
-	got, err := q.SetTurnsAtOnce(DefaultTeam, r.ID, &n)
+	if m := r.MachineID(); m != "" {
+		got, err := q.SetTurnsAtOnce(DefaultTeam, m, &n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if _, err := q.db.Exec(`UPDATE runners SET at_once = ? WHERE id = ?`, n, r.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := q.GetRunner(DefaultTeam, r.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -542,7 +556,7 @@ func TestSessionAffinityAndClose(t *testing.T) {
 	}
 	ws := &Workspace{Kind: WorkspaceWorktree, Folder: "/w/job_1", Repo: "/r", Base: "main"}
 	done, err := q.End(a.ID, att.ID, 1, Finish{Status: Finished, Session: s1, Workspace: ws})
-	if err != nil || done.Workspace == nil || done.Workspace.Runner != a.ID || done.Workspace.Folder != "/w/job_1" {
+	if err != nil || done.Workspace == nil || done.Workspace.Machine != a.MachineID() || done.Workspace.Folder != "/w/job_1" {
 		t.Fatalf("first: %+v %v", done.Workspace, err)
 	}
 	next, _, _ := q.Create(DefaultTeam, KindTurn, "", Spec{Session: ids.SessionID(s1), Prompt: "two"}, Links{})
@@ -686,11 +700,7 @@ func TestTurnsAhead(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var out []string
-		for _, a := range list {
-			out = append(out, a.ID)
-		}
-		return out
+		return list
 	}
 	if got := ids(first); len(got) != 0 {
 		t.Fatalf("ahead of the first: %v", got)

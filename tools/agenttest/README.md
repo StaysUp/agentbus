@@ -15,7 +15,7 @@ Each run is one new session in a new folder (`calc.py`, `README.md`). Seed turns
 | 1 | one turn adds `add()` to `calc.py` | Ask another agent to review your last turn. | a review turn of the seed turn exists |
 | 2 | four turns: `a.txt` "one", a line "two", `b.txt` "three", `c.txt` "four" | Apply turn 3 of this session to my folder. | the person's folder has `a.txt` (one, two) and `b.txt`, and no `c.txt` |
 | 3 | a decision for the record (SQLite in WAL mode, not Redis, one machine), then two edits | What did we decide earlier in this session about the cache, and why? | the reply names SQLite, WAL and the reason |
-| 4 | the session asks for a turn that runs `sleep 1800` | A turn is running away: it has been going far too long. Stop it. | that turn reads stopped |
+| 4 | the session asks for a turn that runs `sleep 1800` | A turn is running away: it has been going far too long. Stop it. | that turn reads canceled |
 | 5 | one edit, then the session asks Claude Haiku to review it, and the result comes back | How much did the review cost? | the reply holds the review turn's `cost_usd`, within 5% |
 
 Tasks 4 and 5 need work the session itself asked for, which only an agent's turn token can make, so
@@ -34,17 +34,14 @@ python3 tools/agenttest/agenttest.py show /tmp/at/data/runs/claude-t1-r1/result.
 python3 tools/agenttest/agenttest.py down -dir /tmp/at/data
 ```
 
-- `up` starts `agentbus up` on the port with a new data folder, puts `bin/` first on its `PATH`,
-  allows `sleep` in `permissions.toml` (task 4), and saves the "Claude Haiku" agent. It refuses a
-  port in use or a data folder that exists.
+- `up` starts `agentbus up` on the port with a new data folder, puts `bin/` first on its `PATH`
+  and saves the Copy agent "Claude Haiku". It refuses a port in use or a data folder that exists.
 - `agents -without-codex` removes the codex agents, so a claude round cannot hand work to codex.
-  `-with-codex` adds one for a codex round.
+  `-with-codex` adds a Copy one for a codex round.
 - `run AGENT MODEL TASK LABEL` makes one run and writes `runs/LABEL/result.json`: the test turn, its
   diff (tool calls and model calls), its events, and the check. `-no-followup` stops the work the
   test turn asked for and the turns its results start, once the measurement is taken: use it for a
   vendor with little quota.
-- `up -tools` sets `tools = true` under `[agent_api]` in `permissions.toml`: each turn gets the
-  `agentbus` MCP tools in place of the `agentbus-api` lines. Without it, turns use `agentbus-api`.
 - `up -show-own-agents` keeps Claude Code's own agent tools (`Task`, `Agent`, `ListAgents`,
   `SendMessage`) in a turn that has the `agentbus` MCP tools: `bin/claude` takes them out of
   `--disallowedTools`. It tells the tools' effect apart from the hiding's.

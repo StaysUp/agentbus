@@ -67,6 +67,7 @@ func fill(t *testing.T, st *store.Store) {
 // every kind, the stream, a program's event, a run's 202, and
 // errors.
 func TestOpenAPIResponsesMatch(t *testing.T) {
+	t.Parallel()
 	doc := loadSpec(t)
 	folder := t.TempDir()
 	// A run's child: a shell that prints claude's result line and exits.

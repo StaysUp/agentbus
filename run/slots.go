@@ -4,12 +4,14 @@ import (
 	"errors"
 	"net/http"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/staysup/agentbus/gateway"
+	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/netjail"
 )
 
@@ -44,8 +46,8 @@ func (rs *runs) take(session string) (int, string) {
 // start starts cmd, the child of turn in session, with startCmd, in a slot
 // already taken, unless the engine began stopping, and starts tracking its
 // process tree. joined hears of each process in a session of its own the tree
-// takes in; it may be nil.
-func (rs *runs) start(cmd *exec.Cmd, startCmd func() error, session, turn string, joined func(pid int)) (int, string, *liveTurn) {
+// takes in, and file says where the tree is saved; either may be nil.
+func (rs *runs) start(cmd *exec.Cmd, startCmd func() error, session, turn string, joined func(pid int), file func(root int, start int64) *treeFile) (int, string, *liveTurn) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	if rs.stopping {
@@ -62,7 +64,7 @@ func (rs *runs) start(cmd *exec.Cmd, startCmd func() error, session, turn string
 		rs.live = map[*exec.Cmd]*liveTurn{}
 		rs.byTurn = map[string]*liveTurn{}
 	}
-	lt := &liveTurn{session: session, turn: turn, tree: newProcTree(cmd.Process.Pid, joined), done: make(chan struct{})}
+	lt := &liveTurn{session: session, turn: turn, tree: newProcTree(cmd.Process.Pid, joined, file), done: make(chan struct{})}
 	rs.live[cmd] = lt
 	rs.byTurn[turn] = lt
 	rs.wg.Add(1)
@@ -120,6 +122,10 @@ type liveTurn struct {
 	exited  bool      // the child's process exited: a stop comes too late
 	stopped bool      // a stop came while it ran
 	killAt  time.Time // with stopped: when what still runs of the tree gets SIGKILL
+
+	// lingered: it ran on past its harness's end of its turn and the done
+	// grace (Engine.endLingering), which ended it.
+	lingered bool
 }
 
 // stop marks the turn stopped, unless its child has exited. first is true for
@@ -137,15 +143,28 @@ func (lt *liveTurn) stop(killAt time.Time) (running, first bool) {
 	return true, first
 }
 
-// exit marks the child's process exited, and says whether a stop came first.
-func (lt *liveTurn) exit() (stopped bool, killAt time.Time) {
+// exit marks the child's process exited, and says whether a stop came first,
+// and whether the done grace ended it.
+func (lt *liveTurn) exit() (stopped, lingered bool, killAt time.Time) {
 	lt.mu.Lock()
 	defer lt.mu.Unlock()
 	if !lt.exited {
 		lt.exited = true
 		close(lt.done)
 	}
-	return lt.stopped, lt.killAt
+	return lt.stopped, lt.lingered, lt.killAt
+}
+
+// linger marks the child as ended by the done grace, unless it exited or a
+// stop came first, and says whether it did.
+func (lt *liveTurn) linger() bool {
+	lt.mu.Lock()
+	defer lt.mu.Unlock()
+	if lt.exited || lt.stopped {
+		return false
+	}
+	lt.lingered = true
+	return true
 }
 
 // turnEnv is the child's environment: env, or the parent's when env is nil,
@@ -194,6 +213,9 @@ type turnRule struct {
 	forbid    []string
 	allowOnce []string
 	live      bool
+	// replaced: the turn's harness's replacements, on any turn with the
+	// tool server, guarded or not (replace).
+	replaced []harness.Replacement
 }
 
 // set records a live turn's rules. Every live turn gets an entry, even with
@@ -205,13 +227,34 @@ func (t *turnRules) set(session, turn string, allow, ask, forbid, allowOnce []st
 	if t.m == nil {
 		t.m = map[turnKey]turnRule{}
 	}
-	t.m[turnKey{session, turn}] = turnRule{
+	k := turnKey{session, turn}
+	t.m[k] = turnRule{
+		// The turn's replacements stay, whichever of set and replace came first.
+		replaced:  t.m[k].replaced,
 		allow:     append([]string(nil), allow...),
 		ask:       append([]string(nil), ask...),
 		forbid:    append([]string(nil), forbid...),
 		allowOnce: append([]string(nil), allowOnce...),
 		live:      true,
 	}
+}
+
+// replace records the replacements of a running turn with the tool server
+// (harness.Info.Replacements), for the gateway to refuse whatever the turn's
+// rules. A turn with none is left as it is.
+func (t *turnRules) replace(session, turn string, rs []harness.Replacement) {
+	if len(rs) == 0 {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.m == nil {
+		t.m = map[turnKey]turnRule{}
+	}
+	k := turnKey{session, turn}
+	r := t.m[k]
+	r.replaced = slices.Clone(rs)
+	t.m[k] = r
 }
 
 func (t *turnRules) clear(session, turn string) {
@@ -247,6 +290,12 @@ func (e *Engine) Allow(session, turn string) []string {
 // an earlier card. They run this turn only and are written to no settings.
 func (e *Engine) AllowOnce(session, turn string) []string {
 	return e.turnRules.get(session, turn).allowOnce
+}
+
+// Replaced are a running turn's replaced tools, for the gateway's guard
+// (gateway.Guard). A turn without the tool server, or not running, gets nil.
+func (e *Engine) Replaced(session, turn string) []harness.Replacement {
+	return e.turnRules.get(session, turn).replaced
 }
 
 // Unlisted is the gateway's decision for a command of a live turn on none of

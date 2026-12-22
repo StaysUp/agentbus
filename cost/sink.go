@@ -15,16 +15,27 @@ type Sink struct {
 
 // Emit implements event.Sink.
 func (s Sink) Emit(e event.Event) {
-	if e.Kind == event.ModelResponded {
-		complete := false
-		if e.Usage != nil {
-			r := s.Table.Event(e)
-			e.CostUSD = event.KnownCost(r.USD, r.Complete)
-			complete = r.Complete
-		}
-		e.CostComplete = &complete
-	}
+	s.Table.Stamp(&e)
 	s.Next.Emit(e)
+}
+
+// Stamp puts on e, when it is a model.responded, its cost at API prices and
+// whether that cost is complete, whatever e held before: the one place a
+// call is priced (his ruling, 2026-12-10: every call at API prices, a
+// subscription's too, which is not special-cased). A cost no one knows is
+// left absent, never $0 (event.KnownCost). Any other event is left as it is.
+func (t *Table) Stamp(e *event.Event) {
+	if e.Kind != event.ModelResponded {
+		return
+	}
+	complete := false
+	e.CostUSD = nil
+	if e.Usage != nil {
+		r := t.Event(*e)
+		e.CostUSD = event.KnownCost(r.USD, r.Complete)
+		complete = r.Complete
+	}
+	e.CostComplete = &complete
 }
 
 // Event prices the usage of one model.responded. Usage nil prices nothing and

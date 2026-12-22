@@ -51,7 +51,7 @@ func (w *outboxWorld) runner(t *testing.T, control http.Handler, settled func(st
 	srv := httptest.NewServer(control)
 	t.Cleanup(srv.Close)
 	return &Runner{cfg: Config{Queue: srv.URL, Store: w.st, Forward: true, NoSecrets: true, Finishes: w.finishes, Outbox: w.outbox,
-		Settled: settled, Logf: t.Logf}, short: srv.Client(), token: "tok", heartbeat: time.Hour, attempts: map[string]*attempt{}}
+		Settled: settled, Logf: t.Logf, HTTP: srv.Client()}, token: "tok", heartbeat: time.Hour, attempts: map[string]*attempt{}}
 }
 
 // ownAttempt is the own-login turn t_1's attempt on r, as work starts it.

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -419,4 +420,32 @@ func runEndsOf(t *testing.T, st *store.Store, j queue.Job, hold string) []event.
 		}
 	}
 	return ends
+}
+
+// A lost turn records no resources: control closes its run with no process
+// state to read, so its run.ended and the turn say nothing of CPU or memory,
+// never zero (event.Resources).
+func TestLostTurnRecordsNoResources(t *testing.T) {
+	e := newLostEnv(t)
+	s := lostScene(t, e)
+	var c LostCloser
+	if n, err := c.Close(e.q, e.st, e.now()); err != nil || n != 2 {
+		t.Fatalf("closed %d (%v), want 2", n, err)
+	}
+	for _, x := range runEndsOf(t, e.st, s.b, "hold_b1") {
+		if x.Resources != nil {
+			t.Errorf("the lost run's run.ended carries resources %+v", x.Resources)
+		}
+	}
+	list, err := e.st.Turns(store.TurnQuery{Turn: s.b.Turn, Limit: 1})
+	if err != nil || len(list.Turns) != 1 {
+		t.Fatalf("the lost turn: %v %+v", err, list)
+	}
+	if got := list.Turns[0]; got.State != store.TurnFailed || got.Resources != nil {
+		t.Fatalf("the lost turn: state %s, resources %+v; want failed with none", got.State, got.Resources)
+	}
+	b, _ := json.Marshal(list.Turns[0])
+	if strings.Contains(string(b), `"resources"`) {
+		t.Fatalf("the lost turn's view names resources: %s", b)
+	}
 }

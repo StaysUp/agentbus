@@ -44,7 +44,8 @@ func list() ([]Proc, error) {
 		if err != nil || len(b) == 0 {
 			continue // ended, a zombie, or not this user's to read
 		}
-		turn, ws := tagOf(nulSplit(b))
+		env := nulSplit(b)
+		turn, ws := tagOf(env)
 		if turn == "" && ws == "" {
 			continue
 		}
@@ -52,7 +53,7 @@ func list() ([]Proc, error) {
 		if again, ok := startAt(dir); !ok || again != start {
 			continue
 		}
-		p := Proc{PID: pid, Start: start, Turn: turn, Workspace: ws, Args: nulSplit(cmdline)}
+		p := Proc{PID: pid, Start: start, Turn: turn, Workspace: ws, Within: withinOf(env), Args: nulSplit(cmdline)}
 		if btime > 0 {
 			p.Started = time.Unix(btime, 0).Add(time.Duration(start) * time.Second / userHZ)
 		}

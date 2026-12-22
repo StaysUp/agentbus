@@ -33,8 +33,10 @@ func (e *Engine) fillInstructions(text, session string) string {
 }
 
 // agentText is what a turn is told of its saved agent: its name, and its
-// description when it has one, on one line. The same words for every harness.
-// "" for a turn with no saved agent.
+// description when it has one. The description is the agent's role, up to
+// 16 KiB (agents.MaxDescription): it is told whole, its lines as written,
+// only the space around it trimmed. The same words, in the same place, for
+// every harness. "" for a turn with no saved agent.
 func agentText(name, description string) string {
 	if name == "" {
 		return ""

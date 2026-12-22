@@ -14,6 +14,7 @@ import (
 )
 
 func TestSnapshotThenStreamMissesNothingRepeatsNothing(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	for i := 0; i < 3; i++ {
 		emit(t, e.store, event.ModelRequested, "a")
@@ -40,6 +41,7 @@ func TestSnapshotThenStreamMissesNothingRepeatsNothing(t *testing.T) {
 }
 
 func TestStreamSessionFilterIncludesDrops(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	s := openStream(t, e, fmt.Sprintf("?store=%s&after=0&session=a", e.store.ID()))
 	a1 := emit(t, e.store, event.ModelRequested, "a")
@@ -57,6 +59,7 @@ func TestStreamSessionFilterIncludesDrops(t *testing.T) {
 }
 
 func TestStalledBodyIsCutOff(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	c, err := net.Dial("tcp", e.srv.Listener.Addr().String())
 	if err != nil {
@@ -80,6 +83,7 @@ func TestStalledBodyIsCutOff(t *testing.T) {
 }
 
 func TestStreamOutlivesBodyTimeout(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t) // BodyTimeout is 300ms here, a ping every 50ms
 	s := openStream(t, e, "")
 	// Seven pings: the server's own clock has passed the body timeout.

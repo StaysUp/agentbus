@@ -14,7 +14,7 @@ package jobs
 //
 // Nothing of a waiting sign-in is a runner: it is not listed with the
 // runners, takes no job, and reports no folder. The enrollment token
-// (POST /api/v0/runner/register) still adds a runner at once, as before.
+// (POST /api/v0/runner/register) adds one runner at once, and only once.
 
 import (
 	"crypto/rand"
@@ -171,7 +171,13 @@ func (s *Server) loginState(w http.ResponseWriter, r *http.Request) {
 // Errors are the queue's: ErrNotFound, ErrBadState (decided or expired),
 // ErrWrongCode.
 func (s *Server) ApproveLogin(id, code string) (queue.Runner, error) {
-	rn, err := s.cfg.Queue.ApproveLogin(queue.DefaultTeam, id, normalCode(code))
+	return s.ApproveLoginBy(id, code, "")
+}
+
+// ApproveLoginBy is ApproveLogin checked against caller ref by in the same
+// transaction (queue.ApproveLoginBy).
+func (s *Server) ApproveLoginBy(id, code, by string) (queue.Runner, error) {
+	rn, err := s.cfg.Queue.ApproveLoginBy(queue.DefaultTeam, id, normalCode(code), by)
 	if err != nil {
 		return rn, err
 	}
@@ -181,7 +187,13 @@ func (s *Server) ApproveLogin(id, code string) (queue.Runner, error) {
 
 // RefuseLogin refuses a waiting sign-in.
 func (s *Server) RefuseLogin(id string) error {
-	err := s.cfg.Queue.RefuseLogin(queue.DefaultTeam, id)
+	return s.RefuseLoginBy(id, "")
+}
+
+// RefuseLoginBy is RefuseLogin checked against caller ref by in the same
+// transaction (queue.RefuseLoginBy).
+func (s *Server) RefuseLoginBy(id, by string) error {
+	err := s.cfg.Queue.RefuseLoginBy(queue.DefaultTeam, id, by)
 	if err == nil && s.Logf != nil {
 		s.Logf("runner.login_refused id=%s", id)
 	}
@@ -192,7 +204,13 @@ func (s *Server) RefuseLogin(id string) error {
 // no longer listed; its sessions, jobs and their events stay. Errors are the
 // queue's: ErrNotFound, ErrRunnerOnline.
 func (s *Server) RemoveRunner(id string) error {
-	if err := s.cfg.Queue.RemoveRunner(queue.DefaultTeam, id); err != nil {
+	return s.RemoveRunnerBy(id, "")
+}
+
+// RemoveRunnerBy is RemoveRunner checked against caller ref by in the same
+// transaction (queue.RemoveRunnerBy).
+func (s *Server) RemoveRunnerBy(id, by string) error {
+	if err := s.cfg.Queue.RemoveRunnerBy(queue.DefaultTeam, id, by); err != nil {
 		return err
 	}
 	if s.Logf != nil {

@@ -50,6 +50,7 @@ func (a *API) askUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch err := a.cfg.Queue.AskUpdate(queue.DefaultTeam, c.Turn); {
+	case writeRevoked(w, err):
 	case errors.Is(err, queue.ErrNotFound):
 		writeError(w, http.StatusConflict, updateNoTurn)
 	case errors.Is(err, queue.ErrNoCopy):

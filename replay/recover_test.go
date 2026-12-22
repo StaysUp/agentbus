@@ -169,9 +169,11 @@ func TestRecoverKilledInToolLoop(t *testing.T) {
 	}
 }
 
-// A turn whose last model call failed (400, 529) or got no reply: its last
-// request is replayed with no reply, and the note gives the status. Two more
-// turns follow it.
+// A turn whose only model call failed (400, 502, 529): the vendor accepted
+// none of its calls, so its request is never a history base (Codex review,
+// 2026-12-14: a refused request had become every later turn's history). The
+// model never read the turn: the next turn gets the turn before it, the
+// person's message and a note naming the status. Two more turns follow it.
 func TestRecoverFailedLastCall(t *testing.T) {
 	// 502 too: a vendor the gateway could not reach is still worded as a
 	// failed request, unlike a call the agent closed (TestRecoverStoppedMidCall).
@@ -185,25 +187,26 @@ func TestRecoverFailedLastCall(t *testing.T) {
 
 		plan, m3 := replayTurn(t, src, r, "t3", "what happened?", okReply, "end_turn", 200)
 		src.setEnd("t3", store.TurnEnd{Closed: true, ExitCode: intp(0)})
-		want := "its last model request failed with status " + itoa(status) + "; its agent process exited with code 1"
+		want := "it was not acted on: its last model request failed with status " + itoa(status) + " (its agent process exited with code 1)"
 		if plan.Turn != "t2" || plan.Failed != want {
 			t.Errorf("%d: plan %+v, want t2 failed with %q", status, plan, want)
 		}
-		checkPrefix(t, "t3 after t2", m2, m3, len(m2))
-		if got := stripped(t, m3[len(m2)]); !strings.Contains(got, "The turn above did not finish: "+want+".") || role(m3[len(m2)]) != "assistant" {
-			t.Errorf("%d: note %s", status, got)
+		// t2's refused request is not in t3's: t1's history, t2's prompt,
+		// the note, then t3's own.
+		n := len(m2) - 2
+		checkPrefix(t, "t3 after t1", m2, m3, n)
+		if got := stripped(t, m3[n]); got != `{"role":"user","content":"do it"}` {
+			t.Errorf("%d: t2's prompt %s", status, got)
 		}
-		// user, system, ..., user, system, assistant (note), user, system:
-		// t2's request ended with its system message, then the note.
-		if got := roles(m3[len(m2)-2:]); got != "user,system,assistant,user,system" {
-			t.Errorf("%d: roles %s", status, got)
+		if got := stripped(t, m3[n+1]); !strings.Contains(got, "The message above was not acted on: its last model request failed with status "+itoa(status)) || role(m3[n+1]) != "assistant" {
+			t.Errorf("%d: note %s", status, got)
 		}
 		_, m4 := replayTurn(t, src, r, "t4", "go on", okReply, "end_turn", 200)
 		src.setEnd("t4", store.TurnEnd{Closed: true, ExitCode: intp(0)})
 		checkPrefix(t, "t4 after t3", m3, m4, len(m3))
 		_, m5 := replayTurn(t, src, r, "t5", "more", okReply, "end_turn", 200)
 		checkPrefix(t, "t5 after t4", m4, m5, len(m4))
-		if c := countIn(m5, "The turn above did not finish"); c != 1 {
+		if c := countIn(m5, "was not acted on"); c != 1 {
 			t.Errorf("%d: note %d times in t5, want once", status, c)
 		}
 	}
@@ -211,10 +214,10 @@ func TestRecoverFailedLastCall(t *testing.T) {
 
 // A turn stopped while its model call was in flight: the agent closed the
 // connection before the vendor replied, and the gateway stored the call with
-// no status (gateway.AgentClosed). The next turn's note says the turn was
-// stopped and keeps the call's error text; it names no status, so the model
-// does not tell the person the vendor failed (acceptance soak, 2026-11-06:
-// "the turn ended with a 502").
+// no status (gateway.AgentClosed). No vendor accepted it, so it is no base;
+// the next turn's note says the turn was stopped and keeps the call's error
+// text; it names no status, so the model does not tell the person the vendor
+// failed (acceptance soak, 2026-11-06: "the turn ended with a 502").
 func TestRecoverStoppedMidCall(t *testing.T) {
 	src, r := twoTurns(t)
 	delete(src.turns, "t2")
@@ -229,13 +232,14 @@ func TestRecoverStoppedMidCall(t *testing.T) {
 
 	plan, m3 := replayTurn(t, src, r, "t3", "what happened?", okReply, "end_turn", 200)
 	want := "it was stopped while its last model request was in flight (the agent closed the connection before the vendor replied), " +
-		"so that request got no reply; its agent process was stopped (signal 15, exit 143), as when it is stopped or the service restarts"
-	if plan.Turn != "t2" || plan.Failed != want {
+		"so that request got no reply (its agent process was stopped (signal 15, exit 143), as when it is stopped or the service restarts)"
+	if plan.Turn != "t2" || plan.Failed != "it was not acted on: "+want {
 		t.Errorf("plan %+v, want t2 failed with %q", plan, want)
 	}
-	checkPrefix(t, "t3 after t2", m2, m3, len(m2))
-	note := stripped(t, m3[len(m2)])
-	if !strings.Contains(note, "The turn above did not finish: "+want+".") || role(m3[len(m2)]) != "assistant" {
+	n := len(m2) - 2
+	checkPrefix(t, "t3 after t1", m2, m3, n)
+	note := stripped(t, m3[n+1])
+	if !strings.Contains(note, "The message above was not acted on: "+want+".") || role(m3[n+1]) != "assistant" {
 		t.Errorf("note %s", note)
 	}
 	if strings.Contains(note, "status") || strings.Contains(note, "502") {
@@ -246,7 +250,8 @@ func TestRecoverStoppedMidCall(t *testing.T) {
 func itoa(n int) string { b, _ := json.Marshal(n); return string(b) }
 
 // A session's first turn fails on its only call (529): the second turn
-// continues from its request, with the note, and a third and fourth follow.
+// continues from its prompt, with the note (no 2xx, no base), and a third
+// and fourth follow.
 func TestRecoverFailedFirstTurn(t *testing.T) {
 	src := newSource()
 	src.addTurn("t1", "remember the word kiwi", "")
@@ -259,10 +264,12 @@ func TestRecoverFailedFirstTurn(t *testing.T) {
 
 	plan, m2 := replayTurn(t, src, r, "t2", "are you there?", okReply, "end_turn", 200)
 	src.setEnd("t2", store.TurnEnd{Closed: true, ExitCode: intp(0)})
-	if plan.Turn != "t1" || !strings.HasPrefix(plan.Failed, "its last model request failed with status 529") {
+	if plan.Turn != "t1" || !strings.HasPrefix(plan.Failed, "it was not acted on: its last model request failed with status 529") {
 		t.Fatalf("plan %+v", plan)
 	}
-	if got := roles(m2); got != "user,system,assistant,user,system" {
+	// The vendor accepted none of turn 1's calls: its prompt and the note,
+	// never its refused request.
+	if got := roles(m2); got != "user,assistant,user,system" {
 		t.Errorf("roles %s", got)
 	}
 	if !strings.Contains(string(m2[0]), "remember the word kiwi") {

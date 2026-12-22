@@ -92,7 +92,15 @@ func (a *API) writeEvent(w http.ResponseWriter, r *http.Request) {
 	}
 	e := event.Event{ID: newEventID(), Kind: event.Kind(body.Kind), Time: a.cfg.Now().UTC(),
 		Session: body.Session, Turn: body.Turn, Vendor: "program", Text: body.Text, Data: body.Data, Origin: c.origin()}
-	out, _, err := a.cfg.Store.Append(e)
+	var out event.Event
+	err := a.withLive(r, func() error {
+		var err error
+		out, _, err = a.cfg.Store.Append(e)
+		return err
+	})
+	if writeRevoked(w, err) {
+		return
+	}
 	if err != nil {
 		a.internal(w)
 		return
@@ -106,7 +114,12 @@ func (a *API) writeEvent(w http.ResponseWriter, r *http.Request) {
 // refused.
 func decodeObject(r *http.Request, v any) bool {
 	data, err := io.ReadAll(r.Body)
-	if t := bytes.TrimLeft(data, " \t\r\n"); err != nil || len(t) == 0 || t[0] != '{' {
+	return err == nil && decodeObjectBytes(data, v)
+}
+
+// decodeObjectBytes is decodeObject of a body already read.
+func decodeObjectBytes(data []byte, v any) bool {
+	if t := bytes.TrimLeft(data, " \t\r\n"); len(t) == 0 || t[0] != '{' {
 		return false
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
