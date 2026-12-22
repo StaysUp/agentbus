@@ -1,6 +1,7 @@
 package gemini
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/staysup/agentbus/event"
@@ -30,16 +31,43 @@ func TestToolUsePromptTokensAreInput(t *testing.T) {
 	}
 }
 
-// A usage field the adapter does not know is reported, as the other adapters
-// report theirs, never dropped without a word.
+// A usage field the adapter does not know is reported by its name, as the
+// other adapters report theirs, never dropped without a word: two unknown
+// fields are two reports, and a field only an earlier chunk sent is still
+// reported.
 func TestUnknownUsageFieldIsReported(t *testing.T) {
-	reply := `{"candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]},"finishReason":"STOP"}],` +
-		`"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":1,"newBilledTokenCount":7}}`
-	evs, _ := Adapter{}.ResponseEvents(200, "application/json", []byte(reply))
+	stream := "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"h\"}]}}]," +
+		"\"usageMetadata\":{\"promptTokenCount\":10,\"newBilledTokenCount\":7}}\r\n\r\n" +
+		"data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"i\"}]},\"finishReason\":\"STOP\"}]," +
+		"\"usageMetadata\":{\"promptTokenCount\":10,\"candidatesTokenCount\":1,\"otherCount\":2}}\r\n\r\n"
+	evs, err := Adapter{}.ResponseEvents(200, "text/event-stream", []byte(stream))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
 	for _, e := range evs {
 		if e.Kind == event.SchemaUnexpected {
-			return
+			got = append(got, e.Unexpected.Where+" "+e.Unexpected.Field)
 		}
 	}
-	t.Errorf("no schema.unexpected for usageMetadata.newBilledTokenCount: %+v", evs)
+	want := []string{"usageMetadata new_billed_token_count", "usageMetadata other_count"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("schema.unexpected = %q, want %q", got, want)
+	}
+}
+
+// A key put where a field name belongs is never reported as a name.
+func TestSnakeNameKeepsKeysOut(t *testing.T) {
+	for in, want := range map[string]string{
+		"toolUsePromptTokenCount": "tool_use_prompt_token_count",
+		"newCount":                "new_count",
+		"count2":                  "count2",
+		"AKIAIOSFODNN7EXAMPLE":    "AKIAIOSFODNN7EXAMPLE",
+		"eyJhbGciOiJIUzI1NiJ9":    "eyJhbGciOiJIUzI1NiJ9",
+		"sk-ant-api03-abc":        "sk-ant-api03-abc",
+	} {
+		if got := snakeName(in); got != want {
+			t.Errorf("snakeName(%q) = %q, want %q", in, got, want)
+		}
+	}
 }

@@ -23,6 +23,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -544,6 +545,31 @@ type usage struct {
 	unknown []event.Unexpected // fields of usageMetadata no reference names
 }
 
+// lowerCamel is a Gemini field name: lower-case words, each after the first
+// starting with one capital (toolUsePromptTokenCount). Two capitals in a
+// row, or any other character, is not one: a key or a JWT put where a name
+// belongs (AKIA…, eyJhbGciOiJIUzI1NiJ9) does not match.
+var lowerCamel = regexp.MustCompile(`^[a-z][a-z0-9]*(?:[A-Z][a-z0-9]+)*$`)
+
+// snakeName is a lowerCamel field name in the lower-case, "_" shape a
+// reported name has (adapter.Clean), so newCount is reported as new_count
+// and two unknown fields stay two reports. Any other name is left as it is,
+// for Clean to judge.
+func snakeName(f string) string {
+	if len(f) > 40 || !lowerCamel.MatchString(f) {
+		return f
+	}
+	var b strings.Builder
+	for _, r := range f {
+		if r >= 'A' && r <= 'Z' {
+			b.WriteByte('_')
+			r += 'a' - 'A'
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
 // knownUsage are the fields of usageMetadata in the Gemini API reference.
 var knownUsage = adapter.Names("promptTokenCount", "cachedContentTokenCount", "candidatesTokenCount",
 	"toolUsePromptTokenCount", "thoughtsTokenCount", "totalTokenCount", "promptTokensDetails",
@@ -595,6 +621,10 @@ type reply struct {
 	parts  []part
 	finish string
 	usage  *usage
+	// unknownUsage are the unknown usageMetadata fields of every chunk:
+	// usage is the last chunk's counts, but a field only an earlier chunk
+	// sent is still reported.
+	unknownUsage []event.Unexpected
 }
 
 func (r *reply) add(c *chunk) {
@@ -603,6 +633,7 @@ func (r *reply) add(c *chunk) {
 	}
 	if c.UsageMetadata != nil {
 		r.usage = c.UsageMetadata
+		r.unknownUsage = append(r.unknownUsage, c.UsageMetadata.unknown...)
 	}
 	// Only the first candidate: agy asks for one.
 	if len(c.Candidates) > 0 {
@@ -702,10 +733,9 @@ func (Adapter) ResponseEvents(status int, contentType string, b []byte) ([]event
 	if r.finish != "" && !knownFinish.Has(r.finish) {
 		u.Value("response.candidates[].finishReason", strings.ToLower(r.finish))
 	}
-	if r.usage != nil {
-		for _, x := range r.usage.unknown {
-			u.Admit(x)
-		}
+	for _, x := range r.unknownUsage {
+		x.Field = snakeName(x.Field)
+		u.Admit(x)
 	}
 	return append(fromReply(r, status, problem), u.Events()...), nil
 }
