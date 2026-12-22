@@ -233,7 +233,8 @@ There, also hidden:
   AgentBus's `abe_` `abq_` `abr_` `abs_` `abt_` `abm_`, GitLab's `glpat-` `gldt-` `glrt-` `glptt-`,
   Hugging Face's `hf_`, npm's `npm_`, Slack's `xox?-`, Stripe's `sk_live_` `sk_test_` `rk_live_`
   `rk_test_`, PyPI's `pypi-`, Docker Hub's `dckr_pat_`, DigitalOcean's `dop_v1_` `doo_v1_`
-  `dor_v1_`, SendGrid's `SG.<22 chars>.<43 chars>`, and a PEM private key from its `BEGIN` line
+  `dor_v1_`, SendGrid's `SG.<22 chars>.<43 chars>`, Telegram bot tokens
+  (`<8-16 digits>:AA<33 chars>`), and a PEM private key from its `BEGIN` line
   through its `END` line.
 - **A value after a label** and `:` or `=`: `api_key`, `access_key`, `secret_key` and `private_key`
   (with `_`, `-` or nothing between the words), `secret`, `password`, `passphrase`, `cookie` and

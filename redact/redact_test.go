@@ -120,6 +120,21 @@ func TestHidesEachShape(t *testing.T) {
 		{"SendGrid, a lookalike glued right before the real token eats its prefix",
 			"SG." + strings.Repeat("z", 21) + "SG." + strings.Repeat("c", 22) + "." + strings.Repeat("d", 43),
 			strings.Repeat("d", 43), ""},
+		{"Telegram Bot API URL",
+			`Post "https://api.telegram.org/bot123456789:AAFAKEfake0123456789FAKEfake0123456/getMe": 401 Unauthorized`,
+			"AAFAKEfake0123456789", "https://api.telegram.org/bot[hidden]/getMe"},
+		{"Telegram file URL",
+			"GET https://api.telegram.org/file/bot1234567890:AAFAKEfake0123456789FAKEfake0123456/photos/file_0.jpg failed",
+			"AAFAKEfake0123456789", "/file/bot[hidden]/photos/file_0.jpg"},
+		{"Telegram bare token",
+			"telegram: 401 Unauthorized for 123456789:AAFAKEfake0123456789FAKEfake0123456",
+			"AAFAKEfake0123456789", "telegram: 401 Unauthorized for "},
+		{"Telegram, a word glued straight after it, no space",
+			"telegram_123456789:AAFAKEfake0123456789FAKEfake0123456_rejected",
+			"AAFAKEfake0123456789", "_rejected"},
+		{"Telegram, a lookalike glued right before the real token eats its prefix",
+			"12345678:AA" + strings.Repeat("z", 30) + "123456789:AA" + strings.Repeat("a", 33),
+			strings.Repeat("a", 33), ""},
 	} {
 		got := String(c.in)
 		if strings.Contains(got, c.key) || !strings.Contains(got, Marker) || !strings.Contains(got, c.keep) {
@@ -277,6 +292,8 @@ func TestOrdinaryTextPassesUnchanged(t *testing.T) {
 		"-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----END PUBLIC KEY-----",
 		"the key file must hold a PEM private key",
 		"upload failed for pypi-release-candidate-2026-build",
+		"job 123456789:short_status failed",
+		"id 123456789:BBFAKEfake0123456789FAKEfake0123456",
 		"",
 	} {
 		if got := String(s); got != s {
@@ -320,6 +337,7 @@ func TestEveryShapeIsTested(t *testing.T) {
 		"a Docker Hub personal access token": "dckr_pat_FAKEfake0123456789",
 		"a DigitalOcean token":               "dop_v1_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		"a SendGrid API key":                 "SG.0123456789abcdefghijkl.0123456789abcdefghijklmnopqrstuvwxyzABCDEFG",
+		"a Telegram bot token":               "123456789:AAFAKEfake0123456789FAKEfake0123456",
 		"a PEM private key":                  "-----BEGIN PRIVATE KEY-----\nMIIEFAKE\n-----END PRIVATE KEY-----",
 	}
 	for _, sh := range Shapes {

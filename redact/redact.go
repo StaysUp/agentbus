@@ -120,6 +120,11 @@ var Shapes = []Shape{
 	{"a DigitalOcean token", regexp.MustCompile(`do[opr]_v1_[0-9a-f]{64}`), true},
 	// SG.<22 chars>.<43 chars>, the same reasoning as DigitalOcean above.
 	{"a SendGrid API key", regexp.MustCompile(`SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}`), true},
+	// <bot_id>:AA<33 chars>. No \b at either end so Bot API URLs
+	// (/bot<id>:AA...) and words glued onto either end are caught while
+	// keeping /bot readable; glued is true for the same lookalike reason as
+	// DigitalOcean and SendGrid above (fixed 35-char secret body).
+	{"a Telegram bot token", regexp.MustCompile(`[0-9]{8,16}:AA[A-Za-z0-9_-]{33}`), true},
 	// A PEM private key, from its BEGIN line through its END line, whatever
 	// lies between. One cut before its END is hidden to the end of the text;
 	// one whose BEGIN was cut, by pemEnds. A CERTIFICATE or PUBLIC KEY block

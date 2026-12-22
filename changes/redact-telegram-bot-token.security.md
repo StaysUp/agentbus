@@ -1,0 +1,1 @@
+- **Telegram bot tokens are hidden** in error text, including Bot API URLs.
