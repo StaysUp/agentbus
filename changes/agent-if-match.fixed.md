@@ -4,3 +4,6 @@
   or `DELETE` that sends an older version in `If-Match` gets 412 and changes
   nothing; `*` replaces whatever is there. A write without `If-Match` still
   works in this release and will be refused with 428 in a later one (#609).
+  Running an older release on the same data folder is not supported: its
+  edits leave an agent's version as it was, so an edit from a read made
+  before them can pass.
