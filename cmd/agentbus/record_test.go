@@ -906,3 +906,28 @@ func TestRecordSwapRefusesASymlinkedRecord(t *testing.T) {
 		t.Fatal("a refused swap changed the record, made a backup or moved a checked file")
 	}
 }
+
+// compact refuses a symlinked record before it writes anything, so it never
+// reports a copy ready for a swap that would refuse it.
+func TestRecordCompactRefusesASymlinkedRecord(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	p := pathsOf(home, "", false)
+	moved := filepath.Join(home, "elsewhere.db")
+	recordWith(t, moved, "t1", "t2")
+	if err := os.Symlink(moved, p.record); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := record(home, "compact")
+	if code == 0 || !strings.Contains(errs, p.record+" is not a plain file") {
+		t.Fatalf("compact with a symlinked record: %d %s %s", code, out, errs)
+	}
+	if target, err := os.Readlink(p.record); err != nil || target != moved {
+		t.Fatal("a refused compact changed the record's link")
+	}
+	for _, f := range []string{p.fresh, p.receipt, p.backup} {
+		if exists(f) {
+			t.Fatalf("a refused compact left %s", f)
+		}
+	}
+}
