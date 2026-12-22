@@ -579,12 +579,13 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 		if rt.self != runner {
 			continue
 		}
-		for _, r := range rt.replies {
+		replies, access := routeReplies(rt)
+		for _, r := range replies {
 			if r.errorOnly() {
 				uses[replyKey(r.status, r.doc)]++
 			}
 		}
-		for _, r := range accessReplies(rt) {
+		for _, r := range access {
 			uses[replyKey(r.status, r.doc)]++
 		}
 	}
@@ -715,7 +716,8 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 			}
 			op.RequestBody = &openapi3.RequestBodyRef{Value: openapi3.NewRequestBody().WithRequired(!rt.bodyOpt).WithJSONSchemaRef(ref)}
 		}
-		for _, r := range rt.replies {
+		replies, access := routeReplies(rt)
+		for _, r := range replies {
 			var resp *openapi3.ResponseRef
 			switch {
 			case r.stream:
@@ -755,7 +757,7 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 			}
 			op.Responses.Set(strconv.Itoa(r.status), resp)
 		}
-		for _, r := range accessReplies(rt) {
+		for _, r := range access {
 			op.Responses.Set(strconv.Itoa(r.status), errorFor(r.status, r.doc, r.name))
 		}
 		if rt.public {
@@ -854,6 +856,24 @@ func (r reply) errorOnly() bool { return r.body == nil && !r.stream && !r.raw &&
 type accessReply struct {
 	status    int
 	doc, name string
+}
+
+// routeReplies is rt's replies, and the access replies it still adds. An
+// access reply of a status the route lists itself (the sign-in's 403 for
+// another origin) is merged into that reply, both reasons in its words: a
+// response has one description, and an operation keeps one reply per status.
+func routeReplies(rt route) ([]reply, []accessReply) {
+	replies := slices.Clone(rt.replies)
+	var access []accessReply
+	for _, a := range accessReplies(rt) {
+		i := slices.IndexFunc(replies, func(r reply) bool { return r.status == a.status })
+		if i < 0 {
+			access = append(access, a)
+			continue
+		}
+		replies[i].doc += " " + a.doc
+	}
+	return replies, access
 }
 
 // accessReplies are the 403 and, for a route with a token, the 401 that
