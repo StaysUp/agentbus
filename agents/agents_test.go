@@ -65,7 +65,7 @@ func TestOpenListsDefaults(t *testing.T) {
 func TestCreateUpdateRemove(t *testing.T) {
 	dir := t.TempDir()
 	s, db := openAt(t, dir)
-	a, err := s.Create(Fields{Name: "  DeepSeek ", Harness: Claude, Access: OpenRouter, Model: "deepseek/deepseek-v4.1-flash"})
+	a, err := s.Create(Fields{Mode: settings.ModeCopy, Name: "  DeepSeek ", Harness: Claude, Access: OpenRouter, Model: "deepseek/deepseek-v4.1-flash"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestCreateUpdateRemove(t *testing.T) {
 		t.Fatalf("created %+v", a)
 	}
 	var bad *Invalid
-	if _, err := s.Create(Fields{Name: "deepseek", Harness: Codex, Access: Subscription}); !errors.As(err, &bad) {
+	if _, err := s.Create(Fields{Mode: settings.ModeCopy, Name: "deepseek", Harness: Codex, Access: Subscription}); !errors.As(err, &bad) {
 		t.Fatalf("a taken name, ignoring case: %v", err)
 	}
 	u, err := s.Update(a.ID, Fields{Name: "DeepSeek", Harness: Codex, Access: OpenRouter, Model: "deepseek/deepseek-v4.1-flash", KeyEnv: "MY_OR_KEY"})
@@ -214,51 +214,6 @@ func TestStarters(t *testing.T) {
 	}
 }
 
-// An agents.json of 0.4 is read as rows: a default as it was is left out,
-// a changed default and an added agent are kept whole, a default the file
-// lacks is removed. A file that cannot be used is refused.
-func TestImportRows(t *testing.T) {
-	added := Agent{ID: "a_1", Name: "DeepSeek", Harness: Claude, Access: OpenRouter, Model: "m", KeyEnv: DefaultKeyEnv, Created: fixed(), Updated: fixed()}
-	changed := Agent{ID: Codex, Name: "Codex · fast", Harness: Codex, Access: Subscription, Model: "gpt-5", Created: fixed(), Updated: fixed()}
-	asIs := Agent{ID: Claude, Name: "Claude Code", Harness: Claude, Access: Subscription, Created: fixed(), Updated: fixed()}
-	b, _ := json.Marshal(file{Agents: []Agent{asIs, changed, added}})
-	rows, err := ImportRows(b)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(rows) != 3 || rows[0].ID != Codex || rows[1].ID != "a_1" || rows[2].ID != "agy" || !rows[2].Removed {
-		t.Fatalf("rows %+v", rows)
-	}
-	// Stored and opened, they list as the file did.
-	db, err := settings.OpenDB(filepath.Join(t.TempDir(), settings.DBFile), fixed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	for _, r := range rows {
-		if err := db.SetAgent(r, []string{r.ID}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	s, err := Open(db, testOwner, fixed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// An agent stored before owners reads as the store's owner's.
-	changed.Owner, added.Owner = testOwner, testOwner
-	// One stored with no mode reads as DefaultMode.
-	changed, added = withMode(changed), withMode(added)
-	l := s.List()
-	if len(l) != 3 || l[0].ID != Claude || l[1] != changed || l[2] != added {
-		t.Fatalf("listed %+v", l)
-	}
-	for _, bad := range []string{"{", `{"agents":[{"id":"../x"}]}`, `{"agents":[{"id":"a_1"},{"id":"a_1"}]}`} {
-		if _, err := ImportRows([]byte(bad)); err == nil {
-			t.Errorf("%s was read", bad)
-		}
-	}
-}
-
 func TestLookup(t *testing.T) {
 	saved := Agent{ID: "a1", Harness: Claude, Access: Subscription}
 	resolve := func(id ids.AgentID) (Agent, error) {
@@ -299,7 +254,7 @@ func TestOwnerAndDescription(t *testing.T) {
 	dir := t.TempDir()
 	s, db := openAt(t, dir)
 	what := "Reviews Go changes"
-	a, err := s.Create(Fields{Name: "Reviewer", Harness: Codex, Access: Subscription, Description: &what})
+	a, err := s.Create(Fields{Mode: settings.ModeCopy, Name: "Reviewer", Harness: Codex, Access: Subscription, Description: &what})
 	if err != nil || a.Owner != testOwner || a.Description != what {
 		t.Fatalf("created %+v %v", a, err)
 	}
@@ -313,7 +268,7 @@ func TestOwnerAndDescription(t *testing.T) {
 	}
 	long := strings.Repeat("x", MaxDescription+1)
 	var bad *Invalid
-	if _, err := s.Create(Fields{Name: "Long", Harness: Codex, Access: Subscription, Description: &long}); !errors.As(err, &bad) {
+	if _, err := s.Create(Fields{Mode: settings.ModeCopy, Name: "Long", Harness: Codex, Access: Subscription, Description: &long}); !errors.As(err, &bad) {
 		t.Fatalf("a description over %d bytes: %v", MaxDescription, err)
 	}
 	// A row stored before owners has none: it reads as the store's owner's.

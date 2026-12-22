@@ -1,3 +1,5 @@
+This guide is for agents inside a turn. Writing a script? Start with the API description at /api/v0/openapi.json; it explains signing in.
+
 # AgentBus: the API for agents
 
 > AgentBus runs coding agents (Claude Code, codex, Antigravity, OpenCode) for a person and records every step.
@@ -43,7 +45,7 @@ and `failed.error` says why).
 A turn reaches AgentBus through tools only: the MCP server at `POST /api/v0/mcp`, which a claude,
 codex or opencode turn has as tools of its own, named `agentbus_` and 8 hex digits only that
 turn uses (so its tools read like `mcp__agentbus_1a2b3c4d__call_api` in claude). Its apps are `ask_agent`,
-`review_turn`, `run_command` and any other app. `call_api` makes one call on this API with your
+`start_agent`, `review_turn`, `run_command` and any other app. `call_api` makes one call on this API with your
 turn's own token: give it `method`, `path` (starting `/api/v0/`; the one path outside it is this guide,
 `GET /docs/llms.txt`) and, for a write, `body`. A GET runs at once; any other method may be held
 for the person or refused by their rules. A call the route refuses answers a tool error that starts
@@ -59,7 +61,8 @@ call_api POST /api/v0/turns/T/stop              # stop a queued or running turn
 call_api GET /api/v0/turns/T/diff               # a turn's summary: counts, cost, apply state
 call_api GET /api/v0/turns/T/changes            # a page of the turn's changed files
 call_api GET /api/v0/sessions/S/search?q=cache  # search a session's history
-ask_agent agent=<agent id> prompt=...           # ask another agent
+ask_agent agent=<agent id> prompt=...           # ask another agent, in your workspace
+start_agent agent=<agent id> prompt=...         # start another agent in a new copy of your folder
 ```
 
 `T` is a turn id (`t_` and 16 hex digits). `S` is a session id. `W` is a workspace id (`ws_` and 16
@@ -89,10 +92,15 @@ A turn that fails because the model's vendor could not be reached is continued i
 when it can be (origin `retry`), up to a limit, and you hear once: the result when it is done, or a
 line saying the tries stopped.
 
-`ask_agent` and `review_turn` set this up for you. Without them it is three calls: open a session
-(`POST /api/v0/sessions`), register an on over it (`POST /api/v0/ons`), then start the turn there.
-Register the on first, so no result is missed. The on stays: a review that session asks for later
-comes back to you too.
+`ask_agent`, `start_agent` and `review_turn` set this up for you. `ask_agent` runs the agent in
+your workspace, so it sees your unapplied work, and its turns share your workspace's lane: your
+next message waits behind them. `start_agent` gives the agent a new workspace of your folder (the
+person's folder, without your unapplied work), in the agent's mode narrowed to yours, so it never
+holds up your session; use it for a builder. By hand it is three calls: make the workspace
+(`POST /api/v0/workspaces` with `folders_of` and `agent`), open a session in it
+(`POST /api/v0/sessions`), then start the turn there. Opening the session from your turn is what
+reports back to you, before any turn can end. It stays: a review that session asks for later comes
+back to you too.
 
 AgentBus agents are not your harness's own agents or subagents. To have another agent check your
 work, ask for a review of your turn with `review_turn`, then end your turn.
@@ -102,6 +110,14 @@ work, ask for a review of your turn with `review_turn`, then end your turn.
 A command that takes minutes, such as a gate, belongs to AgentBus, not to your turn. Hand it over
 with `run_command`, say so, and end your turn. Do not run it in the
 background: that keeps your turn running, and the person's messages wait behind it.
+
+Nothing runs hidden in the background. A long-lived process, such as a server, belongs in your
+turn or in a `run_command` turn. It lives as long as that turn. It shows in Waiting on, with Stop.
+When the turn ends, AgentBus stops the processes the turn started, detached ones too. This is
+best effort: a process that clears its own environment can slip past. A server you start with
+`&` or `nohup` stops when your turn ends. Closing a copy stops what still runs in it.
+`GET /api/v0/turns/{id}/processes` lists what a turn started that still runs, with each pid and
+command line, in every mode.
 
 It runs at once, on a copy of your workspace's files as they are when you call (in a direct
 workspace, in the folder itself), on the runner that holds it, under your command rules. What it

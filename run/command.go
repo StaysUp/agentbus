@@ -21,7 +21,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/staysup/agentbus/clock"
 	"github.com/staysup/agentbus/logfile"
+	"github.com/staysup/agentbus/proctag"
 	"github.com/staysup/agentbus/redact"
 )
 
@@ -37,6 +39,13 @@ type Command struct {
 	Grace time.Duration
 	// OutputMax bounds the end of its output that is kept.
 	OutputMax int
+	// Turn and Workspace tag every process the command starts (proctag): the
+	// command's own id (c_ and 16 hex digits) and its workspace. Its end
+	// stops every process that still carries Turn.
+	Turn, Workspace string
+	// Trees is the folder its process tree is saved in (Engine.TreeDir).
+	// Empty saves none.
+	Trees string
 }
 
 // CommandEnd is how a command ended.
@@ -73,7 +82,7 @@ func RunCommand(ctx context.Context, c Command, stop <-chan struct{}) CommandEnd
 	out := &counted{tail: logfile.Tail{Max: max(c.OutputMax, 1)}}
 	cmd := exec.Command("/bin/sh", "-c", c.Line)
 	cmd.Dir = c.Dir
-	cmd.Env = commandEnv(os.Environ(), c.Dir)
+	cmd.Env = append(append(commandEnv(os.Environ(), c.Dir), proctag.Env(c.Turn, c.Workspace)...), proctag.Nested(os.Environ())...)
 	// Every key the command's environment carries is this process's known
 	// value before it starts: what it prints is hidden where it is written.
 	redact.Known.Remember(secretValues(cmd.Env)...)
@@ -84,11 +93,11 @@ func RunCommand(ctx context.Context, c Command, stop <-chan struct{}) CommandEnd
 	// A descendant that keeps the output open must not hold the end up past
 	// the grace; it is ended with the rest of the tree below.
 	cmd.WaitDelay = c.Grace
-	began := time.Now()
+	began := clock.Now()
 	if err := cmd.Start(); err != nil {
 		return CommandEnd{ExitCode: -1}
 	}
-	tree := newProcTree(cmd.Process.Pid, nil)
+	tree := newProcTree(cmd.Process.Pid, nil, func(root int, start int64) *treeFile { return newTreeFile(c.Trees, c.Turn, c.Workspace, root, start) })
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 
@@ -129,8 +138,12 @@ wait:
 	}
 	tree.exited()
 	tree.end(c.Grace)
+	// What left the tree but still carries the command's tag ends too: a
+	// command lives as long as its turn, and nothing it started outlives it.
+	stopTagged(c.Turn, c.Grace)
+	tree.forget()
 	end.ExitCode = ExitCode(cmd.ProcessState, err)
-	end.Duration = time.Since(began)
+	end.Duration = clock.Since(began)
 	// A start cut inside a line may be the end of a key: its first word goes.
 	b, cut := out.tail.Lines()
 	end.Output, end.OutputBytes = redact.CutStart(strings.ToValidUTF8(string(b), ""), cut), out.n.Load()
@@ -139,7 +152,7 @@ wait:
 
 // commandEnv is the runner's environment for a command, without AgentBus's own
 // variables: a command runs after its asking turn ended, so it carries no turn
-// token. PWD names the folder it starts in, as a shell sets it. No GIT_*
+// token. RunCommand adds its own tag after (proctag). PWD names the folder it starts in, as a shell sets it. No GIT_*
 // variable passes (gitVar).
 func commandEnv(parent []string, dir string) []string {
 	out := make([]string, 0, len(parent)+1)

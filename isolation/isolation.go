@@ -97,6 +97,10 @@ type Backend interface {
 	// the copy side of Discard. A backend that cannot do it yet returns
 	// ErrNoRestore, and the person's real folder is never touched.
 	RestoreTo(s *Space, name string) error
+	// RollbackUpdate undoes an update whose merged changesets could not be
+	// published. Unlike Discard it must restore the pre-update head, not
+	// preserve an unrecorded merge as a failed Discard preserves edits.
+	RollbackUpdate(s *Space, name string) error
 	// UpdateFrom brings the person's folders as they are now (folders finds
 	// each by its reference) into the copy by a three-way merge: base is the checkpoint the folder last
 	// matched (the last applied one, or Base), the copy's head is "ours", and a
@@ -177,6 +181,9 @@ var ErrNoFolder = errors.New("isolation: a folder of the copy is not on this mac
 // Discard of a workspace on it is refused with a plain message for the person.
 var ErrNoRestore = errors.New("Discard is not available for this workspace yet")
 
+// ErrPartialRestore marks a reset error after the work tree may have changed.
+var ErrPartialRestore = errors.New("isolation: reset may have changed the copy")
+
 // ErrNoUpdate: this backend cannot update a copy from the folder (it keeps no
 // private git repo -- a snapshot-built or overlay copy, or one from before the
 // shadow landed), so an update of a workspace on it is refused with a plain
@@ -251,8 +258,8 @@ type Space struct {
 	// made before records such a repo by its commit only, as it always has.
 	Nested bool `json:"nested,omitempty"`
 	// NoGitBelow: the copy holds no .git below its top (nestedgit.go), as
-	// every copy made since 0.6.11 does. A copy made before is cleaned once,
-	// the first time it is loaded (Load, leaveOutOldGit).
+	// every copy made since 0.6.11 does. A copy made before is refused when
+	// it is loaded (Load, ErrOldGit).
 	NoGitBelow bool `json:"no_git_below,omitempty"`
 	// Folders, for a copy of several folders: each folder, in order, by the
 	// name of the folder under the copy's top that holds it, and its
@@ -357,8 +364,9 @@ var (
 	ErrTruncated    = errors.New("isolation: the folder has more files than a checkpoint holds, so it cannot be applied")
 	ErrOutside      = errors.New("isolation: the folder is not under this runner's workdir")
 	// ErrOldGit: a copy made before 0.6.11 may hold a .git below its top that
-	// leads to the person's repo, and it could not be cleaned (nestedgit.go).
-	ErrOldGit = errors.New("isolation: the copy was made by an older version and could not be brought up to date")
+	// leads to the person's repo (nestedgit.go). It is refused, never
+	// repaired: its session is closed and a new one started.
+	ErrOldGit = errors.New("isolation: the copy was made by a version older than 0.6.11")
 )
 
 var registry = map[string]Backend{Copy: copyBackend{}, Overlay: overlayBackend{}}
@@ -436,6 +444,9 @@ func (f fallback) Checkpoint(s *Space, name string) (Checkpoint, error) {
 }
 func (f fallback) Checkpoints(s *Space) ([]Checkpoint, error) { return f.own(s).Checkpoints(s) }
 func (f fallback) RestoreTo(s *Space, name string) error      { return f.own(s).RestoreTo(s, name) }
+func (f fallback) RollbackUpdate(s *Space, name string) error {
+	return f.own(s).RollbackUpdate(s, name)
+}
 func (f fallback) UpdateFrom(s *Space, base string, folders FolderPaths, merge bool) (UpdateResult, error) {
 	return f.own(s).UpdateFrom(s, base, folders, merge)
 }
@@ -492,24 +503,25 @@ func TempDir(s *Space) string { return filepath.Join(s.Workdir, tempsFolder, s.I
 //
 // Every space is loaded here, so this is where the one rule for git below a
 // copy's top holds for a copy made before 0.6.11 (nestedgit.go): a copy not
-// marked clean (NoGitBelow) is cleaned first, or the load fails with
-// ErrOldGit and nothing runs in it.
+// marked clean (NoGitBelow) fails the load with ErrOldGit, and nothing runs
+// in it.
 func Load(workdir, dir string) (*Space, error) {
 	id, err := spaceID(workdir, dir)
 	if err != nil {
 		return nil, err
 	}
+	// A Discard may have moved the old record aside before the runner
+	// stopped. Recover it before interpreting a missing space.json.
+	unlock := lock(&Space{ID: id, Workdir: workdir})
+	defer unlock()
+	if err := (&Space{ID: id, Workdir: workdir, Root: filepath.Join(workdir, id)}).recoverDiscard(); err != nil {
+		return nil, err
+	}
 	s, err := loadRecord(workdir, id)
-	if err != nil || !s.oldGit() {
+	if err != nil {
 		return s, err
 	}
-	cleanMu.Lock()
-	defer cleanMu.Unlock()
-	// Read again under the lock: another load may have cleaned it.
-	if s, err = loadRecord(workdir, id); err != nil || !s.oldGit() {
-		return s, err
-	}
-	if err := s.leaveOutOldGit(context.Background()); err != nil {
+	if s.oldGit() {
 		return nil, ErrOldGit
 	}
 	return s, nil

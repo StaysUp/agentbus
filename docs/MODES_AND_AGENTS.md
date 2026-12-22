@@ -5,22 +5,39 @@ each agent gets, logins and keys. The code and [SECURITY.md](../SECURITY.md) are
 
 ## The three modes
 
-Each agent has a mode, set when you create or edit it. A session works the way its agent does: a
-Copy agent in a copy, a Direct agent in your folder.
+Each agent has a mode. You choose it when you make the agent, and you can change it later. The
+New agent dialog starts on Direct. There is no default: `POST /api/v0/agents` without `mode` is
+refused with 400. A session works the way its agent does: a Copy agent in a copy, a Direct agent
+in your folder.
+
+An agent can start from a package: a ready-made agent with a name, a role and a mode.
+`GET /api/v0/packages?kind=agent` lists them, and
+`POST /api/v0/agents {"from": {"package": "reviewer"}, "with": {"harness": "codex"}}` makes one.
+Fields you send win over the package's. The package grants nothing: only who may make an agent
+may make one from a package. An agent's description is its role, up to 16 KiB. A Claude Code or
+Codex turn is told the whole role. OpenCode and Antigravity turns get no instructions (see Known
+limits below), so they do not get the role either.
 
 - **Direct.** The session works in your folder itself, like your terminal. No wall, no rules.
-- **Copy** (the default). The agent can only change its own copy; your code changes only through
+  A Direct agent acts as you: it can manage AgentBus as you can, its settings, saved agents,
+  keys and approvals included.
+- **Copy.** The agent can only change its own copy; your code changes only through
   Apply. Several sessions can work on the same code at
-  once. Copy has no permission rules, so nothing waits for you.
+  once. Copy has no permission rules, so nothing waits for you. A Copy agent acts only on its own
+  work: it cannot change settings, saved agents, keys or approvals.
 - **Sandbox.** Copy, with your permission rules on. Allow, Ask and Forbid in
   Settings in the cockpit decide every command and tool, so a call can wait for you or be refused.
   The rules guard against mistakes. They are not a security boundary: a program that runs other
   code can get past them. The wall and Apply are the boundary.
+  A tool rule is `tool:edit` (the agent's own file edit tools), `tool:*` (every tool) or an
+  AgentBus tool, such as `tool:ask_agent`. Claude Code's own names, such as `tool:Write`, are
+  not rules. A rule no agent can apply is refused when you save it, saying why. One saved
+  before is kept and listed as not applying.
 
 Copy keeps the agent's writes to its own copy. It does not hide your secrets: see
 [Known limits](../README.md#known-limits).
 
-| | Direct | Copy (default) | Sandbox |
+| | Direct | Copy | Sandbox |
 |---|---|---|---|
 | Works in | your folder | its own copy | its own copy |
 | Wall around the agent | none | srt | srt |
@@ -31,6 +48,7 @@ Copy keeps the agent's writes to its own copy. It does not hide your secrets: se
 | Secrets | readable | readable | readable, as Copy |
 | Permission rules | none | none | all of them |
 | The agent's writes reach your folder | at once | only through Review and Apply (Docker is a way past it) | as Copy |
+| On AgentBus | anything you can do | only its own work | as Copy |
 
 **The wall.** In Copy and Sandbox the whole agent runs inside one wall that AgentBus builds with
 srt: its commands, hooks, MCP servers and file tools, the same for every agent. The agent writes
@@ -134,6 +152,18 @@ on the terminal. It is also in the file `token` in the data folder (`$AGENTBUS_H
 Keychain, an environment variable. Make one key per tool with `POST /api/v0/keys`, and revoke any
 key, the last one too, with `DELETE /api/v0/keys/{id}`. Anyone with a key controls your agents, so
 keep keys to yourself. SECURITY.md says how to move the first key out of the data folder.
+
+Every key has a policy, and a key is made with its maker's policy or a narrower one. In this
+release every key is Direct, yours. Each key names who made it: another key, or a Direct agent's
+turn. Revoking a key revokes its tree: every key made below it, and the running turns those keys
+started, with the turns they asked. Copy and Sandbox agents make no keys.
+
+## Following up with an agent
+
+`ask_agent` opens a new session on the agent you ask. To follow up, name that session
+(`session`): your message goes to the same agent, in the same copy with its earlier work. If the
+agent is idle, the message is its next turn; if it is working, the message steers into the running
+turn. An agent may continue a session it opened, or one below it, and no other.
 
 ## Session history
 

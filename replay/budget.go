@@ -23,8 +23,11 @@ package replay
 //     enough: long tool results, then long tool-call inputs, become stubs
 //     that say what they were and where the agent fetches them back; then
 //     the oldest turns become AgentBus's own summary (the person's words
-//     and the model's last words, cut past 2,000 bytes, AgentBus's notes, a
-//     line per tool call; a turn's log, once written, stays word for word);
+//     and the model's last words, cut past 2,000 bytes, a line per tool
+//     call, and the newest of the messages the turn was given while it
+//     worked, of AgentBus's notes and of the command lines that ran after
+//     it, with a line saying how many earlier ones are left out; a turn's
+//     log, once written, stays word for word);
 //     then the summary's oldest logs are left out for one line naming how
 //     many turns and their range.
 //   - Still over the budget: the newest turn too, to within the budget (not
@@ -55,6 +58,21 @@ package replay
 //
 // No model is called: the summary is a work log AgentBus writes from the
 // record, so a step costs no quota and gives the same bytes every time.
+//
+// A step changes messages the model already saw, and a model with preserved
+// thinking checks each signed thinking block against what stood before it
+// when the model made it (2026-11-29, Anthropic's "Prefix checks on thinking
+// blocks"): "A change makes only the thinking that already follows it
+// invalid." So the thinking blocks from the first changed message on are left
+// out (staleThinking). The next turn is built from the request as it was
+// sent, so what is out stays out, and a turn that takes no step changes
+// nothing and keeps the thinking the model made after the last one.
+//
+// The same holds inside a turn. The thinking the model made after a request
+// of the turn follows the history that request sent, so a later request of
+// the turn that sends another history (a tool offered again or no longer, or
+// another model) leaves out the thinking the turn has made, and what it makes
+// after (sentHistory).
 
 import (
 	"bytes"
@@ -63,6 +81,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/staysup/agentbus/body"
@@ -85,17 +104,26 @@ const (
 	callHead = 120
 	// summaryCalls is how many tool calls a summarised turn lists by name.
 	summaryCalls = 20
-	// logBytes bounds the person's words and the model's last words in a
-	// turn's log; noteBytes bounds each of AgentBus's notes in it. So a turn's
-	// log is a few KiB at most, whatever the turn held.
+	// logBytes bounds the person's words, the model's last words, each
+	// message the turn was given while it worked and each command line that
+	// ran after it in a turn's log; noteBytes bounds each of AgentBus's notes
+	// in it, and callHead each tool call's line. Of the entries a turn can
+	// hold any number of, the log keeps the newest that fit their kind's
+	// bound (logKinds). So a turn's log is within logMax, whatever the turn
+	// held (TestTurnLogIsBounded).
 	logBytes  = 2000
 	noteBytes = 400
+	logMax    = 24 << 10
 	// imageTokens stands for one image: its base64 bytes say nothing of its
 	// tokens (~1.5k for a screenshot, the coordinator's measure, 2026-11-26).
 	imageTokens = 1600
 	// tokenBytes is bytes per token, as store.Piece's approx_tokens counts.
 	tokenBytes = 2.66
 )
+
+// thinkingLeftOut takes the place of a reply that held only reasoning
+// (staleThinking).
+const thinkingLeftOut = notePrefix + "This reply held only the model's reasoning, which AgentBus left out."
 
 // summaryMark starts AgentBus's summary of earlier turns, so a later step
 // finds it and keeps it word for word.
@@ -258,6 +286,7 @@ func (r *Replayer) fit(session, from string, h *history, model string, share flo
 	if step.ResultsShortened+step.InputsShortened+step.TurnsSummarised+step.TurnsLeftOut == 0 {
 		return h, nil
 	}
+	msgs = staleThinking(r.f, h.messages, msgs)
 	total = 0
 	for _, m := range msgs {
 		total += approxTokens(m)
@@ -274,6 +303,75 @@ func (r *Replayer) fit(session, from string, h *history, model string, share flo
 	out.messages = msgs
 	out.src = nil
 	return &out, step
+}
+
+// changedFrom is the index of the first message of now that is not seen's
+// message at that place, or the length of the shorter list when one starts
+// with the other.
+func changedFrom(seen, now []json.RawMessage) int {
+	n := min(len(seen), len(now))
+	for i := 0; i < n; i++ {
+		if !bytes.Equal(seen[i], now[i]) {
+			return i
+		}
+	}
+	return n
+}
+
+// staleThinking is msgs without the signed thinking of every message from the
+// first one that differs from seen, the history as the model last saw it. What
+// stands before that message is as the model saw it, so its thinking is still
+// valid; what comes after it was made on a prefix that is gone. A message left
+// with nothing (a reply of reasoning only) becomes a note that says so: the
+// API refuses empty content, and taking the message out would leave a system
+// message right before a user message, which it refuses too ("A system message
+// with text or tool blocks gets a 400 error right after Claude's turn or right
+// before a user message", change-tools-or-instructions, read 2026-11-29). The
+// messages keep their count and order, and msgs is never changed.
+func staleThinking(f format, seen, msgs []json.RawMessage) []json.RawMessage {
+	from := changedFrom(seen, msgs)
+	if from >= len(msgs) {
+		return msgs
+	}
+	out := append([]json.RawMessage{}, msgs...)
+	for i := from; i < len(out); i++ {
+		m, ok := f.withoutThinking(out[i])
+		if !ok {
+			m = f.note(thinkingLeftOut)
+		}
+		out[i] = m
+	}
+	return out
+}
+
+// sentHistory is what a turn's requests send of the history, to tell when one
+// sends another than the first. The model made the turn's own replies after the
+// history the first request sent, and its thinking is checked against that: a
+// request with another history has it after a prefix that is gone.
+type sentHistory struct {
+	mu      sync.Mutex
+	first   []json.RawMessage
+	known   bool
+	changed bool
+}
+
+// differs notes hist as the history of a request of the turn and says whether
+// the turn's own thinking must be left out of it: this request or an earlier
+// one sent a history other than the first request's. Once it is out it stays
+// out, since each block is checked against the one before it ("Once a block
+// is out, keep it out", change-tools-or-instructions, read 2026-12-05). A
+// block the model made after the changed history would stay valid; it goes
+// too, the API allows leaving out all of them.
+func (s *sentHistory) differs(hist []json.RawMessage) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case !s.known:
+		s.first, s.known = hist, true
+	case len(hist) != len(s.first) || changedFrom(s.first, hist) < len(hist):
+		s.changed = true
+	}
+	return s.changed
 }
 
 // segments finds each turn of from's history by its person's message, newest
@@ -526,12 +624,76 @@ func standingTokens(f format, msgs []json.RawMessage, est []int, segs []segment)
 	return n
 }
 
+// logKind is a kind of entry a turn's log can hold any number of.
+type logKind int
+
+const (
+	toldEntry logKind = iota // a message the turn was given while it worked
+	noteEntry                // a note of AgentBus's
+	ranEntry                 // a command line that ran after the turn
+)
+
+// logKinds: how many bytes of each kind of entry a turn's log keeps, the
+// newest first, and the line that stands for the earlier ones it leaves out,
+// for one and for more.
+var logKinds = [...]struct {
+	bytes     int
+	one, many string
+}{
+	toldEntry: {4 * logBytes, "earlier message that came while it worked is left out.", "earlier messages that came while it worked are left out."},
+	noteEntry: {logBytes, "earlier note of AgentBus's is left out.", "earlier notes of AgentBus's are left out."},
+	ranEntry:  {2 * logBytes, "earlier command line that ran after it is left out.", "earlier command lines that ran after it are left out."},
+}
+
+// logEntryLine is an entry of a turn's log, its opening newline included,
+// and its kind.
+type logEntryLine struct {
+	line string
+	kind logKind
+}
+
+// writeNewest writes entries to b in their order, keeping of each kind the
+// newest that fit its bound (logKinds), at least one; one line, where the
+// first left-out entry of a kind was, says how many of that kind are left
+// out.
+func writeNewest(b *strings.Builder, entries []logEntryLine) {
+	kept := make([]bool, len(entries))
+	var size, left [len(logKinds)]int
+	var full [len(logKinds)]bool
+	for i := len(entries) - 1; i >= 0; i-- {
+		k := entries[i].kind
+		if full[k] || (size[k] > 0 && size[k]+len(entries[i].line) > logKinds[k].bytes) {
+			full[k] = true
+			left[k]++
+			continue
+		}
+		kept[i] = true
+		size[k] += len(entries[i].line)
+	}
+	for i, e := range entries {
+		switch k := e.kind; {
+		case kept[i]:
+			b.WriteString(e.line)
+		case left[k] > 0:
+			words := logKinds[k].many
+			if left[k] == 1 {
+				words = logKinds[k].one
+			}
+			b.WriteString("\n" + strconv.Itoa(left[k]) + " " + words)
+			left[k] = 0
+		}
+	}
+}
+
 // turnLog is one turn in a summary.
 func turnLog(f format, s segment, msgs []json.RawMessage) string {
 	var texts, calls []string
-	var notes, ran []string
-	for _, m := range msgs {
+	// notes are the messages the turn was given and AgentBus's notes, in
+	// their order; ran the command lines that ran after it.
+	var notes, ran []logEntryLine
+	for i, m := range msgs {
 		t, c := f.said(m)
+		user := role(m) == "user"
 		for _, x := range t {
 			switch {
 			case strings.HasPrefix(x, summaryMark):
@@ -540,11 +702,20 @@ func turnLog(f format, s segment, msgs []json.RawMessage) string {
 				// holds it, since its line is no person's message): its
 				// line, exit code and output's end stay, as the person's
 				// words do.
-				ran = append(ran, ranLog(x))
+				ran = append(ran, logEntryLine{"\nThen " + ranLog(x), ranEntry})
 			case x == notePrefix+ranSeen:
 				// Points at the entry above it, which ran keeps.
 			case strings.HasPrefix(x, notePrefix):
-				notes = append(notes, strings.TrimPrefix(x, notePrefix))
+				notes = append(notes, logEntryLine{"\nAgentBus noted: " + clip(strings.TrimPrefix(x, notePrefix), noteBytes), noteEntry})
+			case user && strings.HasPrefix(x, event.NoteMark):
+				// A note the turn was given while it worked (notes.go). A
+				// message sent to the session then has no turn of its own,
+				// so this log is where the conversation keeps it. The turn's
+				// own message, msgs[0], is the segment's prompt whatever it
+				// opens with, and the model's words are never a note.
+				if i > 0 {
+					notes = append(notes, noteLog(x))
+				}
 			default:
 				texts = append(texts, x)
 			}
@@ -563,23 +734,41 @@ func turnLog(f format, s segment, msgs []json.RawMessage) string {
 			b.WriteString("; and " + strconv.Itoa(len(calls)-len(shown)) + " more")
 		}
 	}
-	for _, n := range notes {
-		b.WriteString("\nAgentBus noted: " + clip(n, noteBytes))
-	}
+	writeNewest(&b, notes)
 	if len(texts) > 0 {
 		b.WriteString("\nThe model's last words:\n" + clipLong(strings.TrimSpace(texts[len(texts)-1])))
 	}
-	for _, x := range ran {
-		b.WriteString("\nThen " + x)
-	}
+	writeNewest(&b, ran)
 	return b.String()
+}
+
+// quotedTurn is a turn's heading quoted in a message. Indented, it does not
+// start a turn when the summary is read back (logStart), so no other agent's
+// words pass for the person's. The newline after it is left for the next one.
+var quotedTurn = regexp.MustCompile(`(?m)\n\nTurn (\S+)\. The person wrote:$`)
+
+// noteLog is a note a working turn was given, as its turn's log keeps it. A
+// message sent to the session meanwhile keeps who sent it, in the note's own
+// words, and its text, cut as the person's words are; how it was handed over
+// is left out. A note of AgentBus's own is kept as its other notes are.
+func noteLog(note string) logEntryLine {
+	if who, text, ok := event.MessageOfNote(note); ok {
+		text = quotedTurn.ReplaceAllString(strings.TrimSpace(text), "\n\n Turn ${1}. The person wrote:")
+		return logEntryLine{"\nA message " + who + " came while it worked:\n" + clipLong(text), toldEntry}
+	}
+	own, ok := strings.CutPrefix(note, event.NotePrefix)
+	if !ok {
+		own = strings.TrimSpace(strings.TrimPrefix(note, event.NoteMark)) // a note worded by another build
+	}
+	return logEntryLine{"\nAgentBus noted: " + clip(own, noteBytes), noteEntry}
 }
 
 // ranLog is a store.RanText entry in a turn's log: whole up to logBytes.
 // Longer, its parts are cut apart, so neither the line nor the output can
-// push out the exit code: the opening line and the exit code stay whole,
-// the command line keeps its start (a quarter of logBytes), and the rest
-// (the output and where the whole of it is) keeps its end (half).
+// push out the exit code: the opening line and the exit code stay whole (an
+// eighth of logBytes holds any exit code), the command line keeps its start (a
+// quarter), and the rest (the output and where the whole of it is) its end
+// (half).
 func ranLog(text string) string {
 	text = strings.TrimSpace(text)
 	if len(text) <= logBytes {
@@ -595,6 +784,7 @@ func ranLog(text string) string {
 		return clip(text, logBytes/2) + cut + "\n" + tail(text, logBytes/2)
 	}
 	exit, out, _ := strings.Cut(after, "\n")
+	exit = clip(exit, logBytes/8)
 	if len(line) > logBytes/4 {
 		line = clip(line, logBytes/4) + cut
 	}
@@ -616,8 +806,10 @@ func tail(s string, n int) string {
 	return s[i:]
 }
 
-// callLine is one tool call in a summary: its name and how its input began.
+// callLine is one tool call in a summary: its name and how its input began,
+// each cut to callHead.
 func callLine(name, input string) string {
+	name = clip(name, callHead)
 	if strings.Contains(input, `"agentbus_shortened"`) || strings.HasPrefix(input, notePrefix) {
 		return name + " (its input was shortened earlier)"
 	}

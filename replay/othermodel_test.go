@@ -13,7 +13,9 @@ import (
 // signatures are that model's), and so do a system message's tool_addition
 // blocks and its output_config. A system message left with text only becomes
 // a plain string; one left with nothing, and an assistant message of
-// thinking only, go.
+// thinking only, go. One of thinking only right after a system message
+// becomes a note, since a system message must come before an assistant one
+// (sound).
 func TestSpliceForAnotherModel(t *testing.T) {
 	const (
 		sysAnnounce = `{"role":"system","content":[{"type":"text","text":"` + sys1 + `"},{"type":"tool_addition","tool":{"name":"mcp_x"}}],"output_config":{"effort":"high"}}`
@@ -39,6 +41,7 @@ func TestSpliceForAnotherModel(t *testing.T) {
 	loop := mustElements(t, field([]byte(t2Loop), "messages"))
 	want := `[{"role":"user","content":[` + reminder + `,{"type":"text","text":"remember the word kiwi"}]},` +
 		`{"role":"system","content":"` + sys1 + `"},` +
+		string(noteMessage(thinkingLeftOut)) + `,` +
 		`{"role":"user","content":[{"type":"text","text":"go on"}]},` +
 		`{"role":"assistant","content":[{"type":"text","text":"Noted: kiwi."}]},` +
 		`{"role":"user","content":"which word?"},` +
@@ -47,8 +50,8 @@ func TestSpliceForAnotherModel(t *testing.T) {
 	if got := field2(t, rw.Body, "messages"); got != want {
 		t.Errorf("messages\n got %s\nwant %s", got, want)
 	}
-	if rw.Replayed != 4 {
-		t.Errorf("replayed %d, want 4", rw.Replayed)
+	if rw.Replayed != 5 {
+		t.Errorf("replayed %d, want 5", rw.Replayed)
 	}
 
 	// The same model keeps the history as it was.

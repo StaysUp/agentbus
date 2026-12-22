@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -204,10 +205,7 @@ func Probe(ctx context.Context, info Info, lookPath func(string) (string, error)
 		return rep
 	}
 	rep.Installed, rep.Login = true, LoginUnknown
-	v := runProbe(ctx, environ, ProbeTimeout, 4<<10, bin, "--version")
-	if v.Code == 0 {
-		rep.Version = VersionToken(v.Stdout)
-	}
+	rep.Version = ProgramVersion(ctx, environ, bin)
 	if args := info.StatusArgs; len(args) > 0 {
 		st := runProbe(ctx, environ, statusTimeout(info), StatusStdoutMax, bin, args...)
 		read := exitStatus
@@ -268,6 +266,32 @@ func runProbe(ctx context.Context, environ func() []string, timeout time.Duratio
 		return StatusOutput{Stdout: out.String(), Stderr: errOut.String(), Code: ee.ExitCode()}
 	}
 	return StatusOutput{Code: -1}
+}
+
+// ProgramVersion asks the program at bin its version, as a probe does:
+// bin --version, within ProbeTimeout. "" when it gave none.
+func ProgramVersion(ctx context.Context, environ func() []string, bin string) string {
+	v := runProbe(ctx, environ, ProbeTimeout, 4<<10, bin, "--version")
+	if v.Code != 0 {
+		return ""
+	}
+	return VersionToken(v.Stdout)
+}
+
+// TooOld says version, a program's own answer (VersionToken), is older than
+// the oldest a turn of info runs on. A version that cannot be read is not
+// too old: nothing is refused on a guess. A preview build numbered 0.0.0
+// and its channel says no version either: OpenCode numbers a build off its
+// latest channel 0.0.0-<channel>-<n>, such as 0.0.0-beta-19507 and
+// 0.0.0-dev-1439 on npm, and its own installer's --version example is
+// 0.0.0-beta-17236 (packages/script/src/index.ts, read 2026-12-13).
+func TooOld(info Info, version string) bool {
+	if strings.HasPrefix(version, "0.0.0-") {
+		return false
+	}
+	major, _, _ := strings.Cut(version, ".")
+	n, err := strconv.Atoi(major)
+	return info.Oldest > 0 && err == nil && n < info.Oldest
 }
 
 var versionShape = regexp.MustCompile(`^v?([0-9]+\.[0-9]+(\.[0-9]+)?([-+][0-9A-Za-z.-]+)?)$`)

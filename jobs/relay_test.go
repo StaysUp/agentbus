@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -41,7 +42,8 @@ func (c calls) TurnText(string, string) (string, string, bool, error) {
 func (c calls) EventByID(string, string, string) (event.Event, bool, error) {
 	return event.Event{}, false, nil
 }
-func (c calls) TurnClosed(string, string) (bool, error) { return false, nil }
+func (c calls) TurnClosed(string, string) (bool, error)       { return false, nil }
+func (c calls) Turns(store.TurnQuery) (store.TurnList, error) { return store.TurnList{}, nil }
 func (c calls) OtherTurns(x, session, turn string) (bool, error) {
 	v, ok := c[x]
 	return ok && v[0] == session && v[1] != turn, nil
@@ -83,11 +85,51 @@ func TestExchangeOfRunner(t *testing.T) {
 	}
 }
 
+// A turn below a revoked key gets no stored key, read when the credential is
+// read: its stand-in was checked when the call came in, and a revoke may
+// commit while the call waits on the record or a renewal (private report,
+// 2026-12-18, item 7).
+func TestRevokedTreeGetsNoKey(t *testing.T) {
+	src := credentials.Plug{credentials.AccessAPI: fixedKey{"claude": {Token: "fake-anth", Header: "X-Api-Key"}}}
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { q.Close() })
+	s := &Server{cfg: Config{Credentials: src, Queue: q}}
+	now := time.Unix(1_800_000_000, 0)
+	k, _, err := q.CreateKey(queue.DefaultTeam, "leaked", false, "direct", "", "h-leaked", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := queue.Spec{Harness: "claude", Access: "api", Folder: "/x", Prompt: "hi"}
+	j, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", spec, queue.Links{KeyID: k.ID, KeyName: k.Name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := Upstream{Access: credentials.AccessAPI, Harness: "claude"}
+	if _, _, refused := s.turnCredential(j, up); refused != nil {
+		t.Fatalf("before the revoke: refused %s", refused.Body)
+	}
+	if _, err := q.RevokeKey(queue.DefaultTeam, k.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	set, _, refused := s.turnCredential(j, up)
+	if refused == nil || refused.Status != http.StatusUnauthorized || set != nil {
+		t.Fatalf("after the revoke: refusal %+v, a key set %v", refused, set != nil)
+	}
+}
+
 // A vendor's API key goes to its own harness's calls only, and in the header
 // that vendor reads: the agent's placeholder, in whichever header, goes.
 func TestAPIKeyToItsOwnVendor(t *testing.T) {
 	src := credentials.Plug{credentials.AccessAPI: fixedKey{"claude": {Token: "fake-anth", Header: "X-Api-Key"}, "codex": {Token: "fake-oai"}}}
-	s := &Server{cfg: Config{Credentials: src}}
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { q.Close() })
+	s := &Server{cfg: Config{Credentials: src, Queue: q}}
 	claudeJob := queue.Job{Spec: queue.Spec{Harness: "claude", Access: "api"}}
 	anth := Upstream{Access: credentials.AccessAPI, Harness: "claude"}
 	oai := Upstream{Access: credentials.AccessAPI, Harness: "codex"}
@@ -136,4 +178,5 @@ func (c calls) PieceBytes(string) ([]byte, bool, error)     { return nil, false,
 
 func (c calls) ExchangeElsewhere(string, string, string) (bool, error) { return false, nil }
 func (c calls) KeepPiece(string, []byte) (bool, error)                 { return false, nil }
+func (c calls) ForgetSent([]string) error                              { return nil }
 func (c calls) AppendOnceAll(evs []event.Event) ([]bool, error)        { return make([]bool, len(evs)), nil }

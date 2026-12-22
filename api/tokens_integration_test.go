@@ -91,12 +91,21 @@ func noTurnVars(t *testing.T, vars map[string]string) {
 	}
 }
 
+// argsDump is shell that writes a fake agent's arguments to dest, a line
+// each, and after each that names a file of the turn's own (harness.ArgFiler)
+// that file's content, which the turn removes when it ends: the instructions
+// a claude turn is given are in such a file.
+func argsDump(dest string) string {
+	return `for a_ do printf '%s\n' "$a_"; case $a_ in */agentbus-tools-*) [ -f "$a_" ] && cat "$a_" && echo;; esac; done > ` + dest + `; `
+}
+
 // copyTools is shell that writes a claude turn's --mcp-config, the turn's own
 // tool server config, to $D/<name> with ${AGENTBUS_TOKEN} filled in from its
 // environment, as Claude Code fills it: a fake agent's record of how it
-// reaches AgentBus.
+// reaches AgentBus. The flag names a file of the turn's own
+// (harness.ArgFiler), read while the turn runs.
 func copyTools(name string) string {
-	return `q_=; for a_ do [ "$q_" = --mcp-config ] && printf '%s' "$a_" | sed "s/\${AGENTBUS_TOKEN}/$AGENTBUS_TOKEN/" > "$D/` + name + `"; q_=$a_; done; `
+	return `q_=; for a_ do [ "$q_" = --mcp-config ] && sed "s/\${AGENTBUS_TOKEN}/$AGENTBUS_TOKEN/" "$a_" > "$D/` + name + `"; q_=$a_; done; `
 }
 
 // toolsOf waits for the tool server config a fake agent copied to path and
@@ -120,7 +129,7 @@ func toolsOf(t *testing.T, path string) (tok, url string) {
 	if err := json.Unmarshal(b, &cfg); err != nil {
 		t.Fatalf("the tool server config: %v", err)
 	}
-	// One server, under the turn's own name (harness.NewToolsName).
+	// One server, under the turn's own name (harness.ToolsNameFor).
 	for name, s := range cfg.MCPServers {
 		if len(cfg.MCPServers) != 1 || !strings.HasPrefix(name, "agentbus_") || len(name) != len("agentbus_")+8 {
 			t.Fatalf("the tool server config names %v", cfg.MCPServers)
@@ -195,6 +204,7 @@ func waitRunEnded(t *testing.T, st *store.Store, session string) {
 // its own session on the read routes and nothing else, and stops working once
 // the turn's run.ended is written. The main token is unaffected.
 func TestTurnToken(t *testing.T) {
+	t.Parallel()
 	e, dir := childEnv(t)
 	folder := t.TempDir()
 	sess := e.newSession(t, folder, true)
@@ -262,7 +272,7 @@ func TestTurnToken(t *testing.T) {
 		{"GET", "/api/v0/events?session=" + other, "", 403},
 		{"GET", "/api/v0/version", "", 200},
 		// Limit 3: it never changes its own brakes.
-		{"POST", "/api/v0/agents", `{"harness":"claude","access":"subscription","name":"x"}`, 403},
+		{"POST", "/api/v0/agents", `{"harness":"claude","access":"subscription","name":"x","mode":"copy"}`, 403},
 		// It archives only a session it may read.
 		{"PATCH", "/api/v0/sessions/" + other, `{"archived":true}`, 403},
 		// It lists the workspaces in its authority. It makes a workspace
@@ -343,6 +353,7 @@ func TestTurnToken(t *testing.T) {
 // child left behind that holds its output open keeps neither the turn open
 // nor the token working past that grace.
 func TestTurnTokenEndsAtRunEndedNotPipeClose(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	// The child leaves a process behind that holds its output open until
 	// the test lets it go.

@@ -21,9 +21,10 @@ import (
 )
 
 func TestRunnerUsesKeySetInSettings(t *testing.T) {
+	t.Parallel()
 	const settingsKey = "sk-or-v1-fake-settings-key-0000111122223333"
 	ns := startNoSecrets(t)
-	t.Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"fake-resume-k"}`+"\n")
+	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"fake-resume-k"}`+"\n")
 	var replies []string
 	keep := func(s string) { replies = append(replies, s) }
 
@@ -76,7 +77,7 @@ func TestRunnerUsesKeySetInSettings(t *testing.T) {
 	if code != 200 || strings.Contains(raw, `"key_set"`) || !strings.Contains(raw, `"key_env"`) {
 		t.Fatalf("harnesses: %d %s", code, raw)
 	}
-	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": ag["id"], "folder_ref": ns.ref, "connector": ns.connector, "prompt": "hello"})
+	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": ag["id"], "folder_ref": ns.ref, "machine": ns.connector, "prompt": "hello"})
 	if jj := waitJob(t, ns.server, ns.tok, j.ID); jj.State != queue.Finished {
 		t.Fatalf("job %s %s %s", jj.State, jj.Reason, jj.Result)
 	}
@@ -90,7 +91,7 @@ func TestRunnerUsesKeySetInSettings(t *testing.T) {
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, envAg)
 	}
-	j2 := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": envAg["id"], "folder_ref": ns.ref, "connector": ns.connector, "prompt": "hello"})
+	j2 := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": envAg["id"], "folder_ref": ns.ref, "machine": ns.connector, "prompt": "hello"})
 	if jj := waitJob(t, ns.server, ns.tok, j2.ID); jj.State != queue.Finished {
 		t.Fatalf("job %s %s %s", jj.State, jj.Reason, jj.Result)
 	}
@@ -113,14 +114,14 @@ func TestRunnerUsesKeySetInSettings(t *testing.T) {
 		!strings.Contains(raw, `"AB_TEST_OR_KEY":true`) || !strings.Contains(raw, `"AB_TEST_UNSET_KEY":false`) {
 		t.Fatalf("after remove: %s", raw)
 	}
-	j3 := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": envAg["id"], "folder_ref": ns.ref, "connector": ns.connector, "prompt": "hello"})
+	j3 := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": envAg["id"], "folder_ref": ns.ref, "machine": ns.connector, "prompt": "hello"})
 	if jj := waitJob(t, ns.server, ns.tok, j3.ID); jj.State != queue.Finished {
 		t.Fatalf("job %s %s %s", jj.State, jj.Reason, jj.Result)
 	}
 	if got := ns.or.seen(); len(got) != 3 || got[2] != "/v1/messages Bearer fake-openrouter-key-for-tests" {
 		t.Fatalf("OpenRouter saw %v", got)
 	}
-	j4 := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": ag["id"], "folder_ref": ns.ref, "connector": ns.connector, "prompt": "hello"})
+	j4 := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": ag["id"], "folder_ref": ns.ref, "machine": ns.connector, "prompt": "hello"})
 	if jj := waitJob(t, ns.server, ns.tok, j4.ID); jj.State != queue.Failed || !strings.Contains(string(jj.Result),
 		`"refused":"set your OpenRouter key in Settings (Keys), or set AB_TEST_UNSET_KEY where control runs and restart agentbus"`) {
 		t.Fatalf("with no key: job %s %s", jj.State, jj.Result)

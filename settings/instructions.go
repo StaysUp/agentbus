@@ -68,6 +68,16 @@ func IsDefaultInstructions(text string) bool {
 	return text == DefaultInstructions || slices.Contains(pastDefaults, text)
 }
 
+// instructionsReadAs is the text a store holding text reads as: a past
+// default is today's. It is the one owner of that fact, so the version a read
+// returns and the version a save returns and checks are of the same text.
+func instructionsReadAs(text string) string {
+	if IsDefaultInstructions(text) {
+		return DefaultInstructions
+	}
+	return text
+}
+
 // ModeText is what {mode} becomes: the mode of the workspace the turn runs
 // in, and what it means for the turn's edits. It is the workspace's mode, not
 // the agent's: a Direct agent asked from a Copy session runs in the asker's

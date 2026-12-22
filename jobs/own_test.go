@@ -89,8 +89,8 @@ func TestOwnLoginStartAndRecord(t *testing.T) {
 			if err != nil || len(evs) != 1 {
 				t.Fatalf("plan usage %d %v", len(evs), err)
 			}
-			if p := evs[0].Plan; p.Runner != a.Runner.ID || p.Connection != "" || p.Account != account || p.UsedPercent != 25 {
-				t.Errorf("stored %+v, want runner %s and no connection", p, a.Runner.ID)
+			if p := evs[0].Plan; p.Runner != testConnector || p.Connection != "" || p.Account != account || p.UsedPercent != 25 {
+				t.Errorf("stored %+v, want runner %s and no connection", p, testConnector)
 			}
 			for name, bad := range map[string]*event.Plan{
 				"no plan":         nil,
@@ -203,14 +203,14 @@ func TestPlanTurnNotLoggedIn(t *testing.T) {
 		{"codex, yes", "codex", harness.LoginYes, ""},
 		{"codex, unknown", "codex", harness.LoginUnknown, ""},
 		{"agy, unknown", "agy", harness.LoginUnknown, ""},
-		{"agy, no", "agy", harness.LoginNo, "Antigravity isn't logged in on r. Log in to Antigravity there, or give this agent a key."},
+		{"agy, no", "agy", harness.LoginNo, "Antigravity isn't logged in on r. Run `agy` there, or give this agent a key."},
 		{"agy, ineligible", "agy", harness.LoginIneligible, "Antigravity is logged in on r with an account it says is not eligible. Log in there with another account, or give this agent a key."},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			srv, q := newServerQ(t)
 			e := enroll(t, srv, 1)
 			body, _ := json.Marshal(RunnerBeat{Protocol: ProtocolVersion, Capacity: 1, Probed: true, Generation: 1,
-				Capabilities: &queue.Capabilities{OS: "linux", Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Connector: testConnector,
+				Capabilities: &queue.Capabilities{OS: "linux", Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Machine: testConnector,
 					CLIs: []harness.Report{{Name: c.harness, Installed: true, Login: c.login}}}})
 			if code, b := raw(t, srv.URL, e.Token, "/api/v0/runner/heartbeat", string(body)); code != 200 {
 				t.Fatalf("report: %d %s", code, b)

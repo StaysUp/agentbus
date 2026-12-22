@@ -52,8 +52,8 @@ type TurnRequest struct {
 	Model   string      `json:"model,omitempty" doc:"Passed only as the value of --model, for this turn only. Absent: the session's agent's model, as it is when the turn is asked for; an agent with none runs on its harness's own default."`
 	// IdempotencyKey makes a retry safe: a client whose request timed out
 	// sends it again with the same key and gets the same turn.
-	TimeoutMinutes int    `json:"timeout_minutes,omitempty" doc:"The most minutes the turn may run, from 1 to 240. Past it the turn is stopped (SIGTERM, then SIGKILL after 5 seconds) and ends failed with reason timeout. Absent: no limit, or 30 for an agent with no model (shell)."`
-	IdempotencyKey string `json:"idempotency_key,omitempty" doc:"Optional, 1 to 128 characters of A-Z, a-z, 0-9 and . _ : -. A retry with the same key and the same fields answers 202 with the turn the key first started, existing true, and starts nothing. The same key with other fields gets 409. A request refused with 400 used no key."`
+	TimeoutMinutes int    `json:"timeout_minutes,omitempty" doc:"The most minutes the turn may run, from 1 to 240. Past it the turn is stopped (SIGTERM, then SIGKILL after 5 seconds) and ends failed with reason timeout. Absent: for a turn a turn token sends, [limits] max_minutes_per_agent_turn of the settings (180 by default, 0 is off); 30 for an agent with no model (shell); no limit for a turn an API key sends (the person's)."`
+	IdempotencyKey string `json:"idempotency_key,omitempty" doc:"Optional, 1 to 128 characters of A-Z, a-z, 0-9 and . _ : -. A retry with the same key and the same fields starts nothing and answers for the turn the key first started, whichever of the person's API keys sends it: 202 with that turn, existing true, or, when that turn ended before it started, the answer that says why (the refusal it ended with, such as 400 for an agent whose program the runner lacks). The same key with other fields gets 409. A request refused before it was queued used no key."`
 	// delivery was a field here until 0.6.8; a body that sends it is 410
 	// (deliveryGone): an on over the session (POST /api/v0/ons) replaces it.
 }
@@ -62,16 +62,16 @@ type TurnRequest struct {
 type Started struct {
 	Session string `json:"session" doc:"The turn's session: a new one, or the session sent. A review's is a session of its own."`
 	Turn    string `json:"turn" doc:"The turn's id. Every event of the turn carries it in turn; GET /api/v0/turns/{id} follows it from now on. For a message offered as a note: the id its turn takes if it has to run. Until it runs, and for good once it is delivered, no turn of that id shows: GET /api/v0/turns/{id} answers 404, and the turn list leaves it out."`
-	State   string `json:"state" doc:"working: a runner started it. submitted: it waits behind the session's earlier turns (ahead says how many), or for a runner. It runs next, in order. A retry of a turn that has ended says how it ended: completed, failed or canceled. For a message offered as a note (steer offered), the message's state instead, as GET /api/v0/sessions/{id}/messages/{message} says it: pending, or delivered (delivered_to names the turn given it); once it runs as a turn of its own, that turn's state."`
+	State   string `json:"state" doc:"working: a runner started it. submitted: it waits for jobs ahead in its workspace's lane (ahead says how many), or for a runner, or, for delegated work, for a place. A retry of a turn that has ended says how it ended: completed, failed or canceled. For a message offered as a note (steer offered), the message's state instead, as GET /api/v0/sessions/{id}/messages/{message} says it: pending, or delivered (delivered_to names the turn given it); once it runs as a turn of its own, that turn's state."`
 	BaseURL string `json:"base_url,omitempty" doc:"The address the agent uses, <service>/s/<session>/t/<turn>. Present only when this service runs the turn itself. Absent while submitted, and since 0.6.7 on agentbus up too: every turn runs on a runner, and that runner serves its gateway (up's built-in runner is a process of its own)."`
 	// Existing marks the answer to a retry: the idempotency key had already
 	// made this turn.
 	Existing bool `json:"existing,omitempty" doc:"True when idempotency_key had already made this turn, so nothing new was made."`
-	Ahead    int  `json:"ahead,omitempty" doc:"With state submitted or pending: how many turns of the session, working or waiting, are before this one (for pending, before the turn it runs as if the note is not taken). Absent when the turn waits only for a runner."`
+	Ahead    int  `json:"ahead,omitempty" doc:"With state submitted or pending: how many jobs are ahead in the workspace's lane, as POST /api/v0/turns describes (for pending, before the turn it runs as if the note is not taken). Absent when nothing in the lane is ahead."`
 	// Message is the id control gave the turn's message.
 	Message ids.MessageID `json:"message,omitempty" doc:"The id of the turn's message (m_ and 16 hex digits), made by control when the turn was asked for. Every event of the turn carries it in message, and the answer AgentBus delivers to the asker names it in origin.reply_to. A retry with the same idempotency_key answers the same id."`
 	// Steer is what became of the message's note (queue.Links.Steer).
-	Steer string `json:"steer,omitempty" doc:"Set when the session had a turn not yet ended as the message came: what became of the note AgentBus makes of it. offered: the session's working turn, when it runs on the same agent as the message, is given the message at its next main-thread model call, as a note that says who sent it. The agent decides what to do with it. The message then stays a message: no turn of its own runs or shows, and GET /api/v0/sessions/{id}/messages/{message} says delivered, with delivered_to. If that turn ends first, the message runs as the session's next turn, as without a note. too_long: no note, the message is over 2,048 bytes. not_supported: no note, the agent's harness takes none: agy (not covered yet), or shell. notes_full: no note, 20 notes wait in the session. With any of the last three the message is a queued turn, as without a note. Absent when the session was idle."`
+	Steer string `json:"steer,omitempty" doc:"Set when the session had a turn not yet ended as the message came: what became of the note AgentBus makes of it. offered: the session's working turn, when it runs on the same agent as the message, is given the message at its next main-thread model call, as a note that says who sent it. The agent decides what to do with it. The message then stays a message: no turn of its own runs or shows, and GET /api/v0/sessions/{id}/messages/{message} says delivered, with delivered_to. If that turn ends first, the message runs as the session's next turn, as without a note. A message sent after a discard, update or close of the workspace was asked for is not given to the turn that works before it: it waits behind that, as a turn sent then does. So does one while a put-away of the workspace has come due and control has yet to decide it: the put-away then keeps the workspace, as the message waits, and the note is offered again. too_long: no note, the message is over 2,048 bytes. not_supported: no note, the agent's harness takes none: agy (not covered yet), or shell. notes_full: no note, 20 notes wait in the session. With any of the last three the message is a queued turn, as without a note. Absent when the session was idle."`
 	// DeliveredTo, for a retry of a message given as a note.
 	DeliveredTo string `json:"delivered_to,omitempty" doc:"With state delivered: the turn that was given the message as a note."`
 }
@@ -170,7 +170,10 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "no such session")
 		return
 	}
-	wsp, wok, err := a.cfg.Store.Workspace(ws)
+	// A workspace still being made (its folder is being checked): the turn
+	// is queued to wait for it, and runs once it is made, or ends failed
+	// with the check's reason (pendingWorkspace, queue/awaits.go).
+	wsp, awaits, _, wok, err := a.workspaceOrPending(ws)
 	if err != nil {
 		a.internal(w)
 		return
@@ -185,14 +188,14 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	spec := queue.Spec{Prompt: body.Prompt, Model: body.Model, Session: ids.SessionID(body.Session),
-		Workspace: ids.WorkspaceID(wsp.ID), FolderRef: wsp.FolderRef, Folders: Places(wsp), Machine: wsp.Machine, Isolate: wsp.Sandbox, Mode: ModeOf(wsp), Fork: ForkOf(wsp), Asked: wsp.Asked}
+		Workspace: ids.WorkspaceID(wsp.ID), FolderRef: wsp.FolderRef, Folders: Places(wsp), Machine: wsp.Machine, Isolate: wsp.Sandbox, Mode: ModeOf(wsp), Fork: ForkOf(wsp), Asked: wsp.Asked, Awaits: awaits}
 	// A command line is no agent's: it runs in any session as named. Every
 	// other turn runs on the session's agent (DESIGN_roles, 2026-12-06), held
 	// to its mode in this session's workspace (spec).
 	ag := named
 	if !shell {
 		var ok bool
-		if ag, ok = a.sessionTurnAgent(w, ids.SessionID(body.Session), body.Agent, named, body.IdempotencyKey, spec); !ok {
+		if ag, ok = a.sessionTurnAgent(w, r, ids.SessionID(body.Session), body.Agent, named, body.IdempotencyKey, spec); !ok {
 			return
 		}
 		// A command session's agent is shell. A turn that leaves agent out
@@ -203,7 +206,7 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentMode = ag.Harness, ag.ID, ag.Access, ag.KeyEnv, ag.Mode
+	spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentMode, spec.AgentHome = ag.Harness, ag.ID, ag.Access, ag.KeyEnv, ag.Mode, ag.Home
 	spec.TimeLimit = timeLimit
 	if spec.Model == "" {
 		spec.AgentModel = ag.Model
@@ -234,6 +237,14 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Whoever asks hears (reportToAsker): the on is made before the turn is
+	// queued, so a turn that ends at once is not missed.
+	if err := a.reportToAsker(body.Session, who); writeRevoked(w, err) {
+		return
+	} else if err != nil {
+		a.internal(w)
+		return
+	}
 	// Never refused for a busy session: the job waits behind the session's turns
 	// that have not ended, as a delivered result does.
 	job, created, err := a.cfg.Queue.CreateTurnLinked(queue.DefaultTeam, body.IdempotencyKey, spec, links, queueLimits(who.rules), nil)
@@ -259,6 +270,8 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, queue.ErrSessionEnded):
 		writeError(w, http.StatusConflict, queue.SessionEnded)
 		return
+	case writeRevoked(w, err):
+		return
 	case errors.Is(err, queue.ErrFull):
 		writeError(w, http.StatusTooManyRequests, "too many turns are waiting; wait for some to end and retry")
 		return
@@ -278,7 +291,8 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 // back for it: the queue wakes the runners when it records the job, so by the
 // time it is read back one may have started it, or even ended it, and the
 // answer would say running for a turn the call had only queued. A turn queued
-// behind its session's earlier turns says how many are ahead.
+// behind jobs in its workspace's lane says how many are ahead, including a
+// job that is still finishing.
 func (a *API) answerCreated(w http.ResponseWriter, j queue.Job) {
 	st := Started{Session: j.Session, Turn: j.Turn, State: queue.TurnSubmitted, Message: j.Links.Message, Steer: j.Links.Steer}
 	if j.Hidden() {
@@ -319,7 +333,7 @@ func otherAgent(session, asked ids.AgentID) string {
 // it becomes the session's, so no session is left with an agent that can
 // never run in it (queue.ModeRefusal, the one rule). false once it has
 // answered why.
-func (a *API) sessionTurnAgent(w http.ResponseWriter, session ids.SessionID, asked ids.AgentID, named agents.Agent, key string, where queue.Spec) (agents.Agent, bool) {
+func (a *API) sessionTurnAgent(w http.ResponseWriter, r *http.Request, session ids.SessionID, asked ids.AgentID, named agents.Agent, key string, where queue.Spec) (agents.Agent, bool) {
 	bound, found, err := a.cfg.Store.SessionAgent(session)
 	if err != nil {
 		a.internal(w)
@@ -335,7 +349,20 @@ func (a *API) sessionTurnAgent(w http.ResponseWriter, session ids.SessionID, ask
 			writeError(w, http.StatusConflict, why)
 			return agents.Agent{}, false
 		}
-		if bound, err = a.cfg.Store.SetSessionAgent(session, asked, named.Harness, a.cfg.Now()); err != nil {
+		// The one step of a session's first turn that holds the queue's
+		// writer before the job's own write: it is the lock that keeps a
+		// revoke from committing between the live check and the binding
+		// (queue.WithLive). Only the first turn binds; the read above is
+		// outside it.
+		err = a.withLive(r, func() error {
+			var err error
+			bound, err = a.cfg.Store.SetSessionAgent(session, asked, named.Harness, a.cfg.Now())
+			return err
+		})
+		if writeRevoked(w, err) {
+			return agents.Agent{}, false
+		}
+		if err != nil {
 			a.internal(w)
 			return agents.Agent{}, false
 		}
@@ -416,7 +443,8 @@ func (a *API) startedRunning(j queue.Job, turn string, existing bool) Started {
 // queued turn). It reports the job's real state, not a hardcoded queued: a
 // retry whose turn already runs says running, and one whose turn was stopped
 // or ended before it started says why (found in review 2026-11-19). A turn
-// queued behind its session's earlier turns says how many are ahead.
+// queued behind jobs in its workspace's lane says how many are ahead, including
+// a job that is still finishing.
 func (a *API) answerStarted(w http.ResponseWriter, id string, existing bool) {
 	j, err := a.cfg.Queue.Get(queue.DefaultTeam, id)
 	if err != nil {
@@ -425,9 +453,9 @@ func (a *API) answerStarted(w http.ResponseWriter, id string, existing bool) {
 	}
 	if turn := startedTurn(j); turn != "" {
 		if j.Ended != nil {
-			// A retry of a turn that ran and ended says how it ended, as GET
-			// /api/v0/turns/{id} does, never running (review of dd2dcb1).
-			writeJSON(w, http.StatusAccepted, Started{Session: j.Session, Turn: turn, State: a.endedState(j, turn), Existing: existing, Message: j.Links.Message})
+			// As in GET /api/v0/turns/{id}, the job decides how the turn
+			// ended. Saving the changes can fail after the agent exits.
+			writeJSON(w, http.StatusAccepted, Started{Session: j.Session, Turn: turn, State: queue.TurnState(j.State), Existing: existing, Message: j.Links.Message})
 			return
 		}
 		st := a.startedRunning(j, turn, existing)
@@ -463,33 +491,18 @@ func (a *API) answerStarted(w http.ResponseWriter, id string, existing bool) {
 	writeJSON(w, http.StatusAccepted, st)
 }
 
-// endedState is how a started turn whose job has ended ended: the record's
-// state, as GET /api/v0/turns/{id} reads it, or the job's when the record
-// holds no end (a server whose runner keeps its own record).
-func (a *API) endedState(j queue.Job, turn string) string {
-	list, err := a.cfg.Store.Turns(store.TurnQuery{Turn: turn, Limit: 1})
-	if err == nil && len(list.Turns) == 1 && list.Turns[0].State != store.TurnWorking {
-		return list.Turns[0].State
-	}
-	return queue.TurnState(j.State)
-}
-
-// turnsAhead counts the turns the job waits behind: its session's earlier
-// turn jobs that have not ended, less those whose turn the record shows
-// ended, which are only finishing and free the session in a moment.
+// turnsAhead is how many jobs are ahead of this one in its workspace lane
+// (Queue.TurnsAhead). A job stays in that count until it ends on control,
+// including after its process has exited: the record's run.ended does not
+// drop it. Another session's turn and a workspace action count when the
+// lane says they block. A runner still has to be free to take the turn, and
+// delegated work still waits for a place; this count is the lane only.
 func (a *API) turnsAhead(job string) (int, error) {
-	jobs, err := a.cfg.Queue.TurnsAhead(queue.DefaultTeam, job)
+	ahead, err := a.cfg.Queue.TurnsAhead(queue.DefaultTeam, job)
 	if err != nil {
 		return 0, err
 	}
-	n := 0
-	for _, j := range jobs {
-		if turn := startedTurn(j); turn != "" && a.turnEnded(turn) {
-			continue
-		}
-		n++
-	}
-	return n, nil
+	return len(ahead), nil
 }
 
 // startedTurn is the job's turn once an attempt has started it, else "".
@@ -542,7 +555,7 @@ const (
 // POST /api/v0/turns/<id>/stop: a stop cancels the turn's job. A queued one
 // ends at once; a running one's runner hears it on its next heartbeat and
 // stops the turn's whole process tree.
-func (a *API) stopTurn(w http.ResponseWriter, _ *http.Request, id string) {
+func (a *API) stopTurn(w http.ResponseWriter, r *http.Request, id string) {
 	if a.cfg.Queue == nil {
 		writeError(w, http.StatusNotFound, noTurns)
 		return
@@ -554,10 +567,13 @@ func (a *API) stopTurn(w http.ResponseWriter, _ *http.Request, id string) {
 			writeError(w, http.StatusConflict, turnNotRunning)
 			return
 		}
-		if _, err := a.cfg.Queue.Cancel(queue.DefaultTeam, j.ID); errors.Is(err, queue.ErrClaimed) {
+		switch _, err := a.cfg.Queue.CancelBy(queue.DefaultTeam, j.ID, callerRef(r)); {
+		case writeRevoked(w, err):
+			return
+		case errors.Is(err, queue.ErrClaimed):
 			writeError(w, http.StatusConflict, noteHeld)
 			return
-		} else if err != nil {
+		case err != nil:
 			a.internal(w)
 			return
 		}

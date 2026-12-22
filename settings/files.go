@@ -16,8 +16,6 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-
-	"github.com/BurntSushi/toml"
 )
 
 // Files keeps the settings as files in a data folder.
@@ -164,32 +162,6 @@ func (f *Files) Policy() (Policy, Version, error) {
 	return p, v, nil
 }
 
-// policyOver reads permissions.toml as Policy does, with each key the file
-// leaves out taking base's value (the defaults the import runs under).
-func (f *Files) policyOver(base Policy) (Policy, error) {
-	b, _, err := readFile(filepath.Join(f.dir, PolicyFile))
-	if err != nil {
-		return Policy{}, err
-	}
-	p, err := parsePolicy(b)
-	if err != nil {
-		return Policy{}, err
-	}
-	res, err := p.over(base)
-	if err != nil {
-		return Policy{}, err
-	}
-	var ignored map[string]any
-	md, err := toml.Decode(string(b), &ignored)
-	if err != nil {
-		return Policy{}, err
-	}
-	if err := movedOver(&res, b, md); err != nil {
-		return Policy{}, err
-	}
-	return res, nil
-}
-
 // SetPolicy writes p as permissions.toml (FormatPolicy).
 func (f *Files) SetPolicy(p Policy, match Version) (Policy, Version, error) {
 	if err := p.Check(); err != nil {
@@ -217,11 +189,9 @@ func (f *Files) Instructions() (string, Version, error) {
 	if err != nil {
 		return "", v, &Error{Setting: "instructions", Where: instructionsWhere, Why: err.Error(), Fix: instructionsFix, Version: v}
 	}
-	// A past default an older release wrote reads as today's.
-	if IsDefaultInstructions(string(b)) {
-		return DefaultInstructions, v, nil
-	}
-	return string(b), v, nil
+	// A past default an older release wrote reads as today's. The version
+	// stays the file's: a save checks it against the file's bytes.
+	return instructionsReadAs(string(b)), v, nil
 }
 
 // SetInstructions writes text as instructions.md.

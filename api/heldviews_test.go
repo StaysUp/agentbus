@@ -15,6 +15,7 @@ import (
 // review, 0.6.14: /diff and /record read working, since they built the state
 // without the held calls the turn's own route adds.
 func TestHeldCallShowsOnTheTurnItsDiffAndItsRecord(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	e.q.ReadAppliedWith(e.store.Applied) // as control wires it: /diff reads the apply state
 	sess := e.newSession(t, "/tmp", true)

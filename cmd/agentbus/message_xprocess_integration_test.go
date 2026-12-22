@@ -22,6 +22,7 @@ import (
 // runner process. The ask goes through ask_agent with the asking turn's own
 // token, as a real agent calls it.
 func TestXProcAskAndAnswerByMessageID(t *testing.T) {
+	t.Parallel()
 	x := startServer(t, "claude")
 	report, release := filepath.Join(t.TempDir(), "report"), filepath.Join(t.TempDir(), "release")
 	x.setAgentEnv("ABTEST_FAKE_OUT="+report, "ABTEST_FAKE_WAIT="+release, "ABTEST_FAKE_STDOUT=done")

@@ -138,6 +138,7 @@ func checkNewModel(t *testing.T, svc *service, session, first, second, agent, mo
 }
 
 func TestAgentModelChangeKeepsClaudeHistory(t *testing.T) {
+	t.Parallel()
 	upstream, bodies := recordingUpstream(t, streamedReply)
 	home := t.TempDir()
 	oldToolDefaults(t, home)
@@ -146,15 +147,15 @@ func TestAgentModelChangeKeepsClaudeHistory(t *testing.T) {
 	fields := map[string]any{"mode": "direct", "name": "Chief", "harness": "claude", "access": "subscription", "model": "claude-x"}
 	agent := saveAgentModel(t, svc, tok, fields)
 
-	t.Setenv("ABTEST_FAKE_BODY", freshClaudeBody("one"))
+	ownEnv(t).Setenv("ABTEST_FAKE_BODY", freshClaudeBody("one"))
 	session, _ := startRunDirect(t, svc, tok, agent, claudeResultA)
 	first := firstTurnOf(t, svc, session)
 	setAgentModel(t, svc, tok, agent, fields, "claude-y")
 
 	report := t.TempDir() + "/report"
-	t.Setenv("ABTEST_FAKE_OUT", report)
+	ownEnv(t).Setenv("ABTEST_FAKE_OUT", report)
 	// The harness asks for the model it was started with.
-	t.Setenv("ABTEST_FAKE_BODY", strings.Replace(freshClaudeBody("which word?"), `"model":"claude-x"`, `"model":"claude-y"`, 1))
+	ownEnv(t).Setenv("ABTEST_FAKE_BODY", strings.Replace(freshClaudeBody("which word?"), `"model":"claude-x"`, `"model":"claude-y"`, 1))
 	second := nextTurnNamingNoAgent(t, svc, tok, session, "which word?")
 	checkNewModel(t, svc, session, first, second, agent, "claude-y", readReport(t, report))
 
@@ -187,6 +188,7 @@ func TestAgentModelChangeKeepsClaudeHistory(t *testing.T) {
 }
 
 func TestAgentModelChangeKeepsCodexHistory(t *testing.T) {
+	t.Parallel()
 	const th1, th2 = "019a0000-0000-7000-8000-0000000000d1", "019a0000-0000-7000-8000-0000000000d2"
 	chatgpt, bodies := recordingUpstream(t, codexStream)
 	home := t.TempDir()
@@ -195,16 +197,16 @@ func TestAgentModelChangeKeepsCodexHistory(t *testing.T) {
 	fields := map[string]any{"mode": "direct", "name": "Builder", "harness": "codex", "access": "subscription", "model": "gpt-x"}
 	agent := saveAgentModel(t, svc, tok, fields)
 
-	t.Setenv("ABTEST_FAKE_CODEX_BODY", freshCodexBody(th1, "one"))
-	t.Setenv("ABTEST_FAKE_THREAD", th1)
+	ownEnv(t).Setenv("ABTEST_FAKE_CODEX_BODY", freshCodexBody(th1, "one"))
+	ownEnv(t).Setenv("ABTEST_FAKE_THREAD", th1)
 	session, _ := startRun(t, svc, tok, agent, codexEventsA)
 	first := firstTurnOf(t, svc, session)
 	setAgentModel(t, svc, tok, agent, fields, "gpt-y")
 
-	t.Setenv("ABTEST_FAKE_CODEX_BODY", strings.Replace(freshCodexBody(th2, "next"), `"model":"gpt-x"`, `"model":"gpt-y"`, 1))
-	t.Setenv("ABTEST_FAKE_THREAD", th2)
+	ownEnv(t).Setenv("ABTEST_FAKE_CODEX_BODY", strings.Replace(freshCodexBody(th2, "next"), `"model":"gpt-x"`, `"model":"gpt-y"`, 1))
+	ownEnv(t).Setenv("ABTEST_FAKE_THREAD", th2)
 	report := t.TempDir() + "/report"
-	t.Setenv("ABTEST_FAKE_OUT", report)
+	ownEnv(t).Setenv("ABTEST_FAKE_OUT", report)
 	second := nextTurnNamingNoAgent(t, svc, tok, session, "next")
 	checkNewModel(t, svc, session, first, second, agent, "gpt-y", readReport(t, report))
 
@@ -234,7 +236,8 @@ func TestAgentModelChangeKeepsCodexHistory(t *testing.T) {
 }
 
 func TestAgentModelChangeKeepsOpencodeHistory(t *testing.T) {
-	t.Setenv("AB_TEST_OR_KEY", "test-key-value-model-change")
+	t.Parallel()
+	ownEnv(t).Setenv("AB_TEST_OR_KEY", "test-key-value-model-change")
 	upstream, bodies := recordingUpstream(t, opencodeStreamedReply)
 	home := t.TempDir()
 	svc := openRouterServiceReplay(t, home, upstream.URL+"/api")
@@ -242,7 +245,7 @@ func TestAgentModelChangeKeepsOpencodeHistory(t *testing.T) {
 	fields := map[string]any{"mode": "direct", "name": "GLM", "harness": "opencode", "access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"}
 	agent := saveAgentModel(t, svc, tok, fields)
 
-	t.Setenv("ABTEST_FAKE_OPENCODE_BODY", freshOpencodeBody("one"))
+	ownEnv(t).Setenv("ABTEST_FAKE_OPENCODE_BODY", freshOpencodeBody("one"))
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": agent, "folder": t.TempDir(), "prompt": "one"})
 	if code != http.StatusAccepted {
 		t.Fatalf("turn 1: %d %s", code, raw)
@@ -253,8 +256,8 @@ func TestAgentModelChangeKeepsOpencodeHistory(t *testing.T) {
 	setAgentModel(t, svc, tok, agent, fields, "z-ai/glm-5.4")
 
 	report := t.TempDir() + "/report"
-	t.Setenv("ABTEST_FAKE_OUT", report)
-	t.Setenv("ABTEST_FAKE_OPENCODE_BODY", strings.Replace(freshOpencodeBody("which word?"), `"model":"z-ai/glm-5.3-flash"`, `"model":"z-ai/glm-5.4"`, 1))
+	ownEnv(t).Setenv("ABTEST_FAKE_OUT", report)
+	ownEnv(t).Setenv("ABTEST_FAKE_OPENCODE_BODY", strings.Replace(freshOpencodeBody("which word?"), `"model":"z-ai/glm-5.3-flash"`, `"model":"z-ai/glm-5.4"`, 1))
 	second := nextTurnNamingNoAgent(t, svc, tok, session, "which word?")
 	checkNewModel(t, svc, session, first, second, agent, "z-ai/glm-5.4", readReport(t, report))
 

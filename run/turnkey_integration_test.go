@@ -12,15 +12,23 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/proctag"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
 
-// toolsScript is a fake agent that writes its arguments to $D/args and its
-// environment to $D/env, and copies the tool server config of a folder it
-// was given with --add-dir (agy's, harness.ToolsFiler) to $D/tools.
-const toolsScript = `printf '%s\n' "$@" > "$D/args"; env > "$D/env"; ` +
+// toolsScript is a fake agent that writes its arguments to $D/args, each
+// argument file of the turn's own (harness.ArgFiler) followed by its content
+// (argsScript), its environment to $D/env, and copies the tool server config
+// of a folder it was given with --add-dir (agy's, harness.ToolsFiler) to
+// $D/tools.
+const toolsScript = argsScript + ` > "$D/args"; env > "$D/env"; ` +
 	`q_=; for a_ do [ "$q_" = --add-dir ] && cp "$a_/.agents/mcp_config.json" "$D/tools"; q_=$a_; done`
+
+// argsScript prints a fake agent's arguments a line each, and after each
+// that names a file in the turn's own folder (harness.ArgFiler) that file's
+// content, which the turn removes when it ends.
+const argsScript = `for a_ do printf '%s\n' "$a_"; case $a_ in */agentbus-tools-*) [ -f "$a_" ] && cat "$a_" && echo;; esac; done`
 
 // toolsEngine is an engine whose turns run toolsScript with D set, in the
 // runner's environment, which holds the variables a turn once got and a main
@@ -69,8 +77,9 @@ func toolsEnginePolicy(t *testing.T, d string, walls *[]Wall, policy string) (*E
 			mu.Unlock()
 			return argv, "stand-in", os.Mkdir(w.Dir, 0o700)
 		},
-		WallFolders: func() ([]string, string) { return []string{copies}, data },
+		WallFolders: func() ([]string, []string) { return []string{copies}, []string{data} },
 		WallFiles:   filepath.Join(data, "walls"),
+		ToolsFiles:  filepath.Join(data, "tools"),
 		// The personal runner: agy runs in a home of the session's in a wall.
 		Personal: true, Homes: filepath.Join(copies, ".homes")})
 	if err != nil {
@@ -86,7 +95,8 @@ func toolsEnginePolicy(t *testing.T, d string, walls *[]Wall, policy string) (*E
 const testTurnKey, testAPIURL = "abr_runner.attempt.1.sig", "http://127.0.0.1:2"
 
 // keyIn is the value of ToolsKeyEnv in env, and whether any other
-// AGENTBUS_ variable besides the turn's key, or the main token, is there.
+// AGENTBUS_ variable besides the turn's key and its tag (proctag), or the
+// main token, is there.
 func keyIn(t *testing.T, env string) string {
 	t.Helper()
 	key := ""
@@ -97,6 +107,7 @@ func keyIn(t *testing.T, env string) string {
 			t.Errorf("the turn's environment holds the person's main token, as %s", k)
 		case k == harness.ToolsKeyEnv:
 			key = v
+		case k == proctag.Turn || k == proctag.Workspace || k == proctag.Within:
 		case strings.HasPrefix(k, "AGENTBUS_"):
 			t.Errorf("the turn's environment holds %s", k)
 		}
@@ -132,6 +143,10 @@ func TestTurnKeyEveryHarness(t *testing.T) {
 			if key != testTurnKey {
 				t.Errorf("%s copy=%v: the turn's key %q", h, copied, key)
 				continue
+			}
+			// Its own tag, so its end stops what it started (proctag).
+			if !slices.Contains(strings.Split(string(env), "\n"), proctag.Turn+"="+turn.ID) {
+				t.Errorf("%s copy=%v: the turn's environment lacks its tag %s=%s", h, copied, proctag.Turn, turn.ID)
 			}
 			if strings.Contains(string(args), key) {
 				t.Errorf("%s copy=%v: the key is in an argument", h, copied)
@@ -181,49 +196,70 @@ func TestLaunchExplicitSettings(t *testing.T) {
 	}
 }
 
-// Every harness with the tool server gets it under a name only that turn
-// uses (harness.NewToolsName), a new one each turn, and gets it even when
-// the person's own config has a server named agentbus: no config of theirs
-// is read for it, and none can be in its way.
+// Every harness with the tool server gets it under a name only that session
+// uses (harness.ToolsNameFor): the same in each of its turns, so the tools
+// are the same bytes and the prompt cache reads the conversation behind
+// them (usage report #457, 2026-12-14: a new name each turn wrote the whole
+// conversation to the cache again); another session's differs. It gets it
+// even when the person's own config has a server named agentbus: no config
+// of theirs is read for it, and none can be in its way.
 func TestToolsNamePerTurn(t *testing.T) {
 	name := regexp.MustCompile(`agentbus_[0-9a-f]{8}`)
 	for _, h := range []string{"claude", "codex", "opencode", "agy"} {
-		var names []string
-		for range 2 {
-			d := t.TempDir()
-			var walls []Wall
-			e, _ := toolsEngine(t, d, &walls)
-			// The person's own server named agentbus, in each harness's
-			// config of the (empty) home toolsEngine set.
-			home := os.Getenv("HOME")
-			os.MkdirAll(filepath.Join(home, ".codex"), 0o700)
-			os.WriteFile(filepath.Join(home, ".codex", "config.toml"), []byte("[mcp_servers.agentbus]\nurl = \"http://theirs\"\n"), 0o600)
-			os.WriteFile(filepath.Join(home, ".claude.json"), []byte(`{"mcpServers":{"agentbus":{"type":"http","url":"http://theirs"}}}`), 0o600)
-			os.MkdirAll(filepath.Join(home, ".config", "opencode"), 0o700)
-			os.WriteFile(filepath.Join(home, ".config", "opencode", "opencode.json"), []byte(`{"mcp":{"agentbus":{"type":"remote","url":"http://theirs"}}}`), 0o600)
-			turn, err := e.Start(Request{Harness: h, Folder: realDir(t), Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL})
-			if err != nil {
-				t.Fatalf("%s: %v", h, err)
-			}
-			<-turn.Done()
+		d := t.TempDir()
+		var walls []Wall
+		e, _ := toolsEngine(t, d, &walls)
+		// The person's own server named agentbus, in each harness's
+		// config of the (empty) home toolsEngine set.
+		home := os.Getenv("HOME")
+		os.MkdirAll(filepath.Join(home, ".codex"), 0o700)
+		os.WriteFile(filepath.Join(home, ".codex", "config.toml"), []byte("[mcp_servers.agentbus]\nurl = \"http://theirs\"\n"), 0o600)
+		os.WriteFile(filepath.Join(home, ".claude.json"), []byte(`{"mcpServers":{"agentbus":{"type":"http","url":"http://theirs"}}}`), 0o600)
+		os.MkdirAll(filepath.Join(home, ".config", "opencode"), 0o700)
+		os.WriteFile(filepath.Join(home, ".config", "opencode", "opencode.json"), []byte(`{"mcp":{"agentbus":{"type":"remote","url":"http://theirs"}}}`), 0o600)
+		named := func() string {
 			env, _ := os.ReadFile(filepath.Join(d, "env"))
 			args, _ := os.ReadFile(filepath.Join(d, "args"))
 			files, _ := os.ReadFile(filepath.Join(d, "tools"))
 			n := name.FindString(string(args) + string(env) + string(files))
 			if n == "" {
-				t.Fatalf("%s: no tool server under a turn's own name:\n%s", h, args)
+				t.Fatalf("%s: no tool server under a session's own name:\n%s", h, args)
 			}
-			names = append(names, n)
+			return n
+		}
+		var names, turns []string
+		for _, session := range []string{"s0000001", "s0000002"} {
+			turn, err := e.Start(Request{Harness: h, Folder: realDir(t), NewSession: session, Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL})
+			if err != nil {
+				t.Fatalf("%s: %v", h, err)
+			}
+			<-turn.Done()
+			names, turns = append(names, named()), append(turns, turn.ID)
 		}
 		if names[0] == names[1] {
-			t.Errorf("%s: two turns share the name %s", h, names[0])
+			t.Errorf("%s: two sessions share the name %s", h, names[0])
 		}
+		// The first session's next turn: the same name.
+		e.cfg.ReplayBase = func(string, string) (ReplayPlan, error) { return ReplayPlan{Turn: turns[0]}, nil }
+		turn, err := e.Start(Request{Harness: h, Session: "s0000001", Made: true, Prompt: "again", Token: testTurnKey, APIURL: testAPIURL})
+		if err != nil && h == "agy" {
+			// agy continues by its own resume, which this fake never gives.
+			t.Logf("%s: no next turn here: %v", h, err)
+		} else if err != nil {
+			t.Fatalf("%s: next turn: %v", h, err)
+		} else {
+			<-turn.Done()
+			if n := named(); n != names[0] {
+				t.Errorf("%s: the session's next turn names the server %s, its first %s", h, n, names[0])
+			}
+		}
+		e.cfg.ReplayBase = nil
 	}
 }
 
 // agy reads its tool server from a file only (harness.ToolsFiler): the turn
 // gets a folder of its own for it, outside its working folder, in the
-// session's cache in a wall, and the file holds the very key the turn's
+// session's own temp folder in a wall, and the file holds the very key the turn's
 // environment holds. The folder goes when the agent's process exits, and
 // the turn's working folder never holds it.
 func TestAgyToolsFolder(t *testing.T) {
@@ -260,8 +296,8 @@ func TestAgyToolsFolder(t *testing.T) {
 		if strings.HasPrefix(dir, folder) {
 			t.Errorf("copy=%v: the tool server folder %s is in the working folder", copied, dir)
 		}
-		if copied && !strings.HasPrefix(dir, req.Cache+string(filepath.Separator)) {
-			t.Errorf("the tool server folder %s is not in the session's cache %s", dir, req.Cache)
+		if own := filepath.Join(req.Temp, turn.Session); copied && !strings.HasPrefix(dir, own+string(filepath.Separator)) {
+			t.Errorf("the tool server folder %s is not in the session's own temp folder %s", dir, own)
 		}
 		if _, err := os.Stat(dir); !os.IsNotExist(err) {
 			t.Errorf("copy=%v: the tool server folder is still there after the turn: %v", copied, err)
@@ -288,6 +324,47 @@ func TestAgyToolsFolderNotThroughLink(t *testing.T) {
 	}
 	if left, _ := os.ReadDir(project); len(left) != 0 {
 		t.Errorf("the linked folder holds %v", left)
+	}
+}
+
+// A walled turn writes its own temp folder, so it can put a link in its
+// place. The next agy turn's tool server file must not go through it: the
+// turn does not start, and nothing lands in the folder the link names, a
+// project outside the temps or, by a relative link, another session's temp
+// folder beside it (review P2, 2026-12-18).
+func TestAgyToolsFolderNotThroughALinkedTemp(t *testing.T) {
+	for _, sibling := range []bool{false, true} {
+		d := t.TempDir()
+		var walls []Wall
+		e, _ := toolsEngine(t, d, &walls)
+		project, temps := realDir(t), realDir(t)
+		req := Request{Harness: "agy", Folder: realDir(t), Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL, Copy: true, Temp: temps,
+			Cache: filepath.Join(realDir(t), "cache"), NewSession: "0123456789abcdef"}
+		// Without the link it starts: the refusal below is the link's.
+		ok := req
+		ok.NewSession, ok.Temp = "fedcba9876543210", realDir(t)
+		turn, err := e.Start(ok)
+		if err != nil {
+			t.Fatalf("sibling=%v: the turn without a link: %v", sibling, err)
+		}
+		<-turn.Done()
+		target := project
+		if sibling {
+			if err := os.Mkdir(filepath.Join(temps, "aaaaaaaaaaaaaaaa"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			project, target = filepath.Join(temps, "aaaaaaaaaaaaaaaa"), "aaaaaaaaaaaaaaaa"
+		}
+		if err := os.Symlink(target, filepath.Join(temps, req.NewSession)); err != nil {
+			t.Fatal(err)
+		}
+		if turn, err := e.Start(req); err == nil {
+			<-turn.Done()
+			t.Errorf("sibling=%v: the turn started with its temp folder a link", sibling)
+		}
+		if left, _ := os.ReadDir(project); len(left) != 0 {
+			t.Errorf("sibling=%v: the linked folder holds %v", sibling, left)
+		}
 	}
 }
 

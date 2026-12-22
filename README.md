@@ -1,3 +1,9 @@
+<!--
+For people who edit this README. It is for the person who uses AgentBus:
+what it does for them and how to start, in the fewest true words. Details live
+in docs/ and the API reference, one link away. One header level. One command
+per copy block. No section that only says "see elsewhere".
+-->
 <div align="center">
 
 <picture>
@@ -11,11 +17,15 @@
 [![Latest release](https://img.shields.io/github/v/release/staysup/agentbus)](https://github.com/staysup/agentbus/releases)
 [![CI](https://github.com/StaysUp/agentbus/actions/workflows/ci.yml/badge.svg)](https://github.com/StaysUp/agentbus/actions/workflows/ci.yml)
 
-[Quickstart](#quickstart) &nbsp;&bull;&nbsp; [Demo](https://github.com/StaysUp/agentbus/releases/tag/v0.6.15) &nbsp;&bull;&nbsp; [Docs](#docs) &nbsp;&bull;&nbsp; [Principles](DESIGN_PRINCIPLES.md) &nbsp;&bull;&nbsp; [Cockpit](https://github.com/StaysUp/agentbus-cockpit) &nbsp;&bull;&nbsp; [Releases](https://github.com/staysup/agentbus/releases)
+[Quickstart](#quickstart) &nbsp;&bull;&nbsp; [Demo](https://github.com/StaysUp/agentbus/releases/tag/v0.6.16) &nbsp;&bull;&nbsp; [Docs](#docs) &nbsp;&bull;&nbsp; [Principles](DESIGN_PRINCIPLES.md) &nbsp;&bull;&nbsp; [Cockpit](https://github.com/StaysUp/agentbus-cockpit) &nbsp;&bull;&nbsp; [Releases](https://github.com/staysup/agentbus/releases)
 
 </div>
 
-[![AgentBus 0.6.15: a CTO agent hands work to an engineer, a reviewer in a sandbox finds real bugs, and the map shows who asked whom, live. Click to watch the 1-minute demo.](assets/cockpit-0615.png)](https://github.com/StaysUp/agentbus/releases/tag/v0.6.15)
+This page is for you, the person who uses AgentBus. An agent in a turn reads `/docs/llms.txt`, a
+script reads `/api/v0/openapi.json`, and anyone changing the code reads
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
+[![AgentBus 0.6.16: a founder agent hires a team from one brief, Claude and Gemini build at the same time, Codex checks the work until it finds nothing, and the map shows who asked whom and what it cost. Click to watch the 90-second demo.](assets/founder-0616.png)](https://github.com/StaysUp/agentbus/releases/tag/v0.6.16)
 
 AgentBus runs the coding agents you already have: Claude Code, Codex, Antigravity, OpenCode or any
 OpenRouter model. It sits between them and the model vendors, and it records every step.
@@ -45,13 +55,17 @@ You need macOS or Linux, and `claude`, `codex`, `agy` or `opencode` installed. U
 curl -fsSL https://raw.githubusercontent.com/staysup/agentbus/main/install.sh | sh
 ```
 
-**Homebrew** (macOS or Linux):
+**Homebrew** (macOS or Linux). On Homebrew 7+, trust the formula first:
+
+```sh
+brew trust --formula staysup/tap/agentbus
+```
 
 ```sh
 brew install staysup/tap/agentbus
 ```
 
-**From source** (Go 1.27.1 or later). A source build serves the API only; `agentbus up` then prints
+**From source** (Go 1.27.5 or later). A source build serves the API only; `agentbus up` then prints
 the one command that adds the cockpit.
 
 ```sh
@@ -85,12 +99,13 @@ Every turn and every model call is now in the record, with its cost.
 
 ## Modes: Direct, Copy, Sandbox
 
-Each agent has a mode, set when you create or edit it. The mode is how much you trust the agent
-with your folder. A session works the way its agent does.
+Each agent has a mode. You choose it when you make the agent, and you can change it later. The
+New agent dialog starts on Direct. The mode is how much you trust the agent with your folder. A
+session works the way its agent does.
 
 - **Direct** works in your folder itself, like your terminal. Use it for agents you trust fully,
   such as a coordinator that manages the others.
-- **Copy** (the default) works in its own copy of your folder. Your code changes only when you
+- **Copy** works in its own copy of your folder. Your code changes only when you
   **Apply**. Several agents can work on the same code at once without stepping on each other.
 - **Sandbox** is Copy with your permission rules on: Allow, Ask and Forbid decide every command
   and tool. The rules guard against mistakes. The wall and Apply are the boundary.
@@ -110,9 +125,9 @@ folder, or **Discard** drops them.
 
 Everything the cockpit does goes through one API, and every agent gets it as a tool. An agent can
 start sessions, ask other agents, review their work, stop turns and read the record. A Direct agent
-can do this across your machine; a Copy or Sandbox agent only within its own work. Settings, saved
-agents and approvals stay yours. So a coordinator agent can run a team of agents, and the cockpit is
-where you watch, not where you have to be.
+can manage AgentBus as you can; Copy and Sandbox agents act only on their own work. So a
+coordinator agent can run a team of agents, and the cockpit is where you watch, not where you have
+to be.
 
 ## Logins and keys
 
@@ -123,8 +138,8 @@ where you watch, not where you have to be.
   model OpenRouter offers.
 - **AgentBus API keys,** for scripts and tools that call the API. The first `agentbus up` makes
   your first key and saves it in the data folder's `token` file. Make more with
-  `POST /api/v0/keys`, revoke any with `DELETE /api/v0/keys/{id}`. Anyone with a key controls your
-  agents.
+  `POST /api/v0/keys`, revoke any with `DELETE /api/v0/keys/{id}`. Revoking a key also revokes
+  the keys made below it and stops their running turns. Anyone with a key controls your agents.
 - **The sign-in link.** `agentbus up` prints a one-time link to the cockpit. For a new one, run
   `agentbus open`. It also gets you back in if you revoke every key.
 
@@ -139,6 +154,10 @@ Install again the way you installed, then restart `agentbus up`:
 
 Your data folder, sessions and settings stay as they are. If you run runners on other machines,
 upgrade them too: control refuses a runner on an older protocol.
+
+From before 0.7.1: each runner keeps its own folder, `~/.local/share/agentbus-runner` (or
+`AGENTBUS_RUNNER_HOME`), and starts there as a new machine. Apply or close your open copies before
+you upgrade; the release notes give the steps.
 
 From before [0.6.11](https://github.com/StaysUp/agentbus/releases/tag/v0.6.11): Connect is gone. Log in to your tools on each machine that runs plan turns.
 
@@ -161,6 +180,9 @@ From before [0.6.11](https://github.com/StaysUp/agentbus/releases/tag/v0.6.11): 
   command can run what a rule names.
 - **OpenCode runs on an OpenRouter or xAI key, for now.** Its own login does not work through
   AgentBus yet.
+- **A long Claude turn on Claude's own login, in Copy or Sandbox, can stop with "OAuth access token
+  has expired".** Claude may not be able to save a renewed sign-in from inside the wall. Run
+  `claude auth login` in your own terminal, then ask again.
 - **After an upgrade, new turns wait for the running ones.** The runner on the old build finishes
   the turns it is running, takes no new ones, then hands over to the new build. Upgrade when no
   long turn is running.

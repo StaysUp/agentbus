@@ -14,6 +14,8 @@ import (
 	"net/http"
 	"path"
 	"strings"
+
+	"github.com/staysup/agentbus/brand"
 )
 
 //go:embed all:dist
@@ -160,9 +162,11 @@ func page(w http.ResponseWriter, r *http.Request, body []byte) {
 	}
 }
 
-// NotPackedPage is what / answers in a build without the cockpit.
-const NotPackedPage = `<!doctype html>
+// NotPackedPage is what / answers in a build without the cockpit. Its head
+// links the brand's icons, which the router serves (package brand).
+var NotPackedPage = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><title>AgentBus</title>
+` + brand.Head("") + `
 <style>body { font-family: system-ui, sans-serif; max-width: 40em; margin: 4em auto; padding: 0 1em; line-height: 1.5; background: Canvas; color: CanvasText }</style></head>
 <body>
 <h1>AgentBus is running</h1>

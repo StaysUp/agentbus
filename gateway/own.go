@@ -170,7 +170,8 @@ func vendorRefused(req *http.Request, needsCredential bool) string {
 // credentialValues is every value h and rawQuery carry as a credential: each
 // value of a header secretName marks, whole, its scheme and a cookie's name
 // too, so no token passes as either (review r4); each cookie's value besides,
-// for Cookie; and each value of a query parameter secretName marks. The query is read from its
+// for Cookie and Set-Cookie (only the cookie-pair before the first ';', never
+// Set-Cookie attributes); and each value of a query parameter secretName marks. The query is read from its
 // raw text, split at '&' and ';', name and value decoded at every valid
 // escape (unescapeLayers), so a part url.Query would drop is read too.
 func credentialValues(h http.Header, rawQuery string) (out []string, readable bool) {
@@ -189,11 +190,26 @@ func credentialValues(h http.Header, rawQuery string) (out []string, readable bo
 			for _, l := range layers {
 				out = append(out, valueForms(l)...)
 			}
-			if name == "Cookie" {
+			switch name {
+			case "Cookie":
 				// Each cookie's value, for redaction; quoted per RFC 6265.
 				for _, c := range strings.Split(v, ";") {
-					_, cv, _ := strings.Cut(c, "=")
-					out = append(out, strings.Trim(strings.TrimSpace(cv), `"`))
+					if _, cv, ok := strings.Cut(c, "="); ok {
+						if cv = strings.Trim(strings.TrimSpace(cv), `"`); cv != "" {
+							cvLayers, _ := unescapeLayers(cv)
+							out = append(out, cvLayers...)
+						}
+					}
+				}
+			case "Set-Cookie":
+				// Only the cookie-pair before the first ';': later parts are
+				// attributes (Path, Domain, Expires, SameSite), not credentials.
+				pair, _, _ := strings.Cut(v, ";")
+				if _, cv, ok := strings.Cut(pair, "="); ok {
+					if cv = strings.Trim(strings.TrimSpace(cv), `"`); cv != "" {
+						cvLayers, _ := unescapeLayers(cv)
+						out = append(out, cvLayers...)
+					}
 				}
 			}
 		}
@@ -221,6 +237,71 @@ func credentialValues(h http.Header, rawQuery string) (out []string, readable bo
 	return out, readable
 }
 
+// credentialPair is a credential's value with the name it was sent under,
+// and the separator between them: '=' for a cookie pair or a query
+// parameter, ':' for a header.
+type credentialPair struct {
+	name, value string
+	sep         byte
+}
+
+// credentialPairs are the values credentialValues reads, each with its name
+// (redact.Set.RememberPair): every cookie pair of Cookie, the first of each
+// Set-Cookie, every other credential header's value after its scheme, and
+// every value of a credential query parameter. Each value as far as it
+// unescapes, as credentialValues reads it.
+func credentialPairs(h http.Header, rawQuery string) []credentialPair {
+	var out []credentialPair
+	cookie := func(c string) {
+		n, cv, ok := strings.Cut(c, "=")
+		n, cv = strings.TrimSpace(n), strings.Trim(strings.TrimSpace(cv), `"`)
+		if !ok || n == "" || cv == "" {
+			return
+		}
+		layers, _ := unescapeLayers(cv)
+		for _, l := range layers {
+			out = append(out, credentialPair{n, l, '='})
+		}
+	}
+	for name, vals := range h {
+		name = http.CanonicalHeaderKey(name)
+		if !secretName(name) {
+			continue
+		}
+		for _, v := range vals {
+			switch name {
+			case "Cookie":
+				for _, c := range strings.Split(v, ";") {
+					cookie(c)
+				}
+			case "Set-Cookie":
+				pair, _, _ := strings.Cut(v, ";")
+				cookie(pair)
+			default:
+				layers, _ := unescapeLayers(v)
+				for _, l := range layers {
+					out = append(out, credentialPair{name, l, ':'})
+				}
+			}
+		}
+	}
+	for _, part := range strings.FieldsFunc(rawQuery, func(r rune) bool { return r == '&' || r == ';' }) {
+		name, v, _ := strings.Cut(part, "=")
+		names, _ := unescapeLayers(name)
+		vals, _ := unescapeLayers(v)
+		for _, n := range names {
+			n = strings.ReplaceAll(n, "+", " ")
+			if !secretName(n) {
+				continue
+			}
+			for _, d := range vals {
+				out = append(out, credentialPair{n, d, '='})
+			}
+		}
+	}
+	return out
+}
+
 // valueForms is v as a credential is read wherever it is carried, header
 // or query: v whole, and each token of AgentBus that a run of base64 in v
 // carries as a whole field. So a token is found under any scheme that
@@ -235,24 +316,223 @@ func credentialValues(h http.Header, rawQuery string) (out []string, readable bo
 // token counts only as a whole field, split at ':': Basic's user or
 // password. A token's prefix inside other decoded text (a JWT's
 // "abs_docs@example.com") is not one (review r11).
+//
+// A run is also read as lenient decoders read it (lenientTokens): Python's
+// base64.b64decode skips every byte outside the alphabet, '=' too where it
+// is no padding; Node's Buffer.from(s, "base64") skips every other byte,
+// takes '-' and '_' as base64url's, and stops at the first '='. Checked
+// 2026-12-21 on Python 3.9.6 and Node 22.23.5. Reported privately the same
+// day: "Basic dXNl cjph..." was decoded only in fragments, and its key went
+// to the vendor. So each value is read four more ways: with Python's
+// alphabet or Node's, and either to its end (Node's to its first '=') or
+// cut at each '=', ',' and ';', where a server splits a list or a cookie
+// before it decodes.
+//
+// A value costs at most 20 decodes, none longer than the value: 4 of its
+// runs, and 4 for each lenient reading.
 func valueForms(v string) []string {
 	v = strings.TrimSpace(v)
 	out := []string{v}
-	for _, run := range strings.FieldsFunc(v, notBase64Rune) {
-		for d := 0; d < 4 && d < len(run); d++ {
-			b, err := base64.RawStdEncoding.DecodeString(run[d:])
-			if err != nil {
-				continue
+	seen := map[string]bool{}
+	add := func(toks []string) {
+		for _, t := range toks {
+			if !seen[t] {
+				seen[t] = true
+				out = append(out, t)
 			}
-			for _, f := range strings.Split(string(b), ":") {
-				f = strings.TrimRight(f, "._-")
-				if IsAgentBusToken(f) && strings.IndexFunc(f, notTokenRune) < 0 {
-					out = append(out, f)
-				}
+		}
+	}
+	for _, run := range strings.FieldsFunc(v, notBase64Rune) {
+		add(runTokens(run))
+	}
+	for _, url := range []bool{false, true} {
+		whole := func(b byte) bool { return url && b == '=' }
+		items := func(b byte) bool { return b == '=' || b == ',' || b == ';' }
+		add(lenientTokens(v, url, whole))
+		add(lenientTokens(v, url, items))
+	}
+	return out
+}
+
+// runTokens is each token of AgentBus that run, a run of base64, carries as
+// a whole field once decoded from one of its first four places
+// (valueForms).
+func runTokens(run string) []string {
+	var out []string
+	for d := 0; d < 4 && d < len(run); d++ {
+		b, err := base64.RawStdEncoding.DecodeString(run[d:])
+		if err != nil {
+			continue
+		}
+		for _, f := range strings.Split(string(b), ":") {
+			f = strings.TrimRight(f, "._-")
+			if IsAgentBusToken(f) && strings.IndexFunc(f, notTokenRune) < 0 {
+				out = append(out, f)
 			}
 		}
 	}
 	return out
+}
+
+// lenientTokens is each token of AgentBus that v carries as a whole field,
+// read as a lenient decoder reads base64: v is cut at each byte cut says,
+// and in each piece every byte outside the alphabet is skipped (url: '-'
+// and '_' are base64url's 62 and 63, as Node reads them). A decoder starts
+// where the data starts, so each piece is decoded from these places, and
+// from the three after each, as runTokens does:
+//
+//   - the piece's start, and after each byte it skips (a space, a ',');
+//   - after a scheme: a word of letters at one of those places, then a run
+//     of '+', as a query writes a space ("basic+dXNl...").
+//
+// Decoding from p gives the bytes decoding from p%4 gives, from byte
+// 3*(p/4) on, so each piece is decoded 4 times, whatever the places, and
+// each place costs its token check only: linear in v.
+func lenientTokens(v string, url bool, cut func(byte) bool) []string {
+	var out []string
+	for len(v) > 0 {
+		i := 0
+		for i < len(v) && !cut(v[i]) {
+			i++
+		}
+		out = append(out, pieceTokens(v[:i], url)...)
+		if i == len(v) {
+			break
+		}
+		v = v[i+1:]
+	}
+	return out
+}
+
+// pieceTokens is lenientTokens for one piece.
+func pieceTokens(piece string, url bool) []string {
+	clean := make([]byte, 0, len(piece))
+	var starts []int           // in clean
+	atStart, scheme := true, 0 // scheme: 1 in a word of letters, 2 in its '+'
+	for i := 0; i < len(piece); i++ {
+		c, ok := base64Byte(piece[i], url)
+		if !ok {
+			atStart, scheme = true, 0
+			continue
+		}
+		letter := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+		switch {
+		case atStart:
+			starts = append(starts, len(clean))
+			atStart, scheme = false, 0
+			if letter {
+				scheme = 1
+			}
+		case scheme == 1 && piece[i] == '+':
+			scheme = 2
+		case scheme == 1 && !letter:
+			scheme = 0
+		case scheme == 2 && piece[i] != '+':
+			starts = append(starts, len(clean))
+			scheme = 0
+		}
+		clean = append(clean, c)
+	}
+	var out []string
+	for r := 0; r < 4 && r < len(clean); r++ {
+		out = append(out, decodedTokens(clean[r:], starts, r)...)
+	}
+	return out
+}
+
+// decodedTokens is each token of AgentBus in what c, base64 from place r of
+// a piece, decodes to, as a whole field: one that begins where a decode
+// from one of starts (or the three places after each) begins, or after a
+// ':' past the first such place. At most one token ends at each ':', the
+// longest, so what is returned is no longer than the decoded bytes.
+func decodedTokens(c []byte, starts []int, r int) []string {
+	n := len(c)
+	if n%4 == 1 {
+		n-- // Node drops a lone last character; Python refuses it
+	}
+	d, err := base64.RawStdEncoding.DecodeString(string(c[:n]))
+	if err != nil {
+		return nil // c holds the alphabet only, and n%4 != 1
+	}
+	begins := make([]bool, len(d)+1)
+	first := len(d) + 1
+	for _, s := range starts {
+		for p := s; p < s+4; p++ {
+			if p >= r && (p-r)%4 == 0 {
+				a := 3 * (p - r) / 4
+				if a < len(d) {
+					begins[a] = true
+					first = min(first, a)
+				}
+			}
+		}
+	}
+	for i := first; i < len(d); i++ {
+		if d[i] == ':' {
+			begins[i+1] = true
+		}
+	}
+	// nextColon[i] is where the field holding i ends; runEnd[i] is where
+	// the run of token characters from i ends.
+	nextColon := make([]int, len(d)+1)
+	runEnd := make([]int, len(d)+1)
+	nextColon[len(d)], runEnd[len(d)] = len(d), len(d)
+	for i := len(d) - 1; i >= 0; i-- {
+		nextColon[i], runEnd[i] = nextColon[i+1], runEnd[i+1]
+		if d[i] == ':' {
+			nextColon[i] = i
+		}
+		if notTokenRune(rune(d[i])) {
+			runEnd[i] = i
+		}
+	}
+	// Each place is checked in the decoded bytes, and only a token is
+	// copied: a field may hold a place at nearly every byte, and a copy of
+	// the field's rest at each was quadratic (review, 2026-12-21).
+	var out []string
+	done := -1              // the end of the last field a token was found in
+	field, trimmed := -1, 0 // a field's end, and that end without its "._-"
+	for a := first; a < len(d); a++ {
+		end := nextColon[a]
+		if !begins[a] || end == done {
+			continue
+		}
+		if end != field {
+			field, trimmed = end, end
+			for trimmed > 0 && strings.IndexByte("._-", d[trimmed-1]) >= 0 {
+				trimmed--
+			}
+		}
+		if te := max(trimmed, a); hasTokenPrefix(d[a:te]) && runEnd[a] >= te {
+			out = append(out, string(d[a:te]))
+			done = end
+		}
+	}
+	return out
+}
+
+// hasTokenPrefix is IsAgentBusToken of b, read in place.
+func hasTokenPrefix(b []byte) bool {
+	for _, p := range tokenPrefixes {
+		if len(b) >= len(p) && string(b[:len(p)]) == p {
+			return true
+		}
+	}
+	return false
+}
+
+// base64Byte is b as standard base64 writes it, if a lenient decoder reads
+// it as base64: the alphabet, and '-' and '_' for url.
+func base64Byte(b byte, url bool) (byte, bool) {
+	switch {
+	case b >= 'a' && b <= 'z', b >= 'A' && b <= 'Z', b >= '0' && b <= '9', b == '+', b == '/':
+		return b, true
+	case url && b == '-':
+		return '+', true
+	case url && b == '_':
+		return '/', true
+	}
+	return 0, false
 }
 
 // notBase64Rune is a character standard base64 does not write but as

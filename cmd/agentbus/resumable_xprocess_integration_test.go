@@ -20,7 +20,8 @@ import (
 // waited for one, so every session started with "!" was stuck (0.6.10, session
 // 595e01f2431dfaa9).
 func TestXProcSessionStartedWithALineTakesTheNextTurn(t *testing.T) {
-	t.Setenv("AB_TEST_OR_KEY", "test-key-value-resumable")
+	t.Parallel()
+	ownEnv(t).Setenv("AB_TEST_OR_KEY", "test-key-value-resumable")
 	folder := t.TempDir()
 	var mu sync.Mutex
 	var bodies []string
@@ -51,7 +52,7 @@ func TestXProcSessionStartedWithALineTakesTheNextTurn(t *testing.T) {
 			f = c
 		}
 	}
-	code, raw = x.post("/api/v0/workspaces", map[string]any{"machine": f.Machine, "folder_ref": f.Ref, "sandbox": true})
+	code, raw = x.post("/api/v0/workspaces", map[string]any{"machine": f.Machine, "folder_ref": f.Ref, "mode": "copy"})
 	var w struct {
 		Workspace string `json:"workspace"`
 	}

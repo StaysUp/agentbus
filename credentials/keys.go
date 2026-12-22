@@ -52,9 +52,8 @@ const MaxKeyLen = 512
 // or a control character. Its text never quotes the key.
 var ErrBadKey = errors.New("the key must be one line of at most 512 characters with no spaces")
 
-// KeyFile is the file of the key named name (KeyNames). Its name holds a
-// dot, which no harness's name does (harnessShape), so it is never a
-// subscription's file.
+// KeyFile is the file of the key named name (KeyNames). Its name ends in
+// .key.json, so it is never a token file a Connect kept (<harness>.json).
 func (s *Subscriptions) KeyFile(name string) (string, error) {
 	if !slices.Contains(KeyNames, name) {
 		return "", errors.New("credentials: no key is kept by this name")

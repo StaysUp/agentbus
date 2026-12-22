@@ -25,7 +25,7 @@
 # from a folder of the turn's own that AgentBus adds to its workspace.
 #
 # Everything goes in one scratch folder: the data folder (its own
-# AGENTBUS_HOME, never yours), the project folder and the logs. The check
+# AGENTBUS_HOME and AGENTBUS_RUNNER_HOME, never yours), the project folder and the logs. The check
 # starts its own agentbus up on a free port, stops it at the end, and calls
 # only the public API. Twelve short turns at most.
 set -u
@@ -105,7 +105,8 @@ stream_close() {
 # with the refusal's own words. A typed folder is checked on its machine
 # first: the request answers 202 with the check, and the workspace is made
 # once the machine's runner registers the folder (GET
-# /api/v0/folder-checks/{job}: checking, then registered or refused). The
+# /api/v0/machine-actions/{id}, kind folder.check: queued, then done or
+# refused). The
 # wait follows the event stream: a registration is seen as its event lands
 # and a refusal, which writes no event, within one ping. At most 60 s.
 new_workspace() {
@@ -123,18 +124,18 @@ new_workspace_wait() {
   case "$code" in
     201) ws=$(field workspace) ;;
     202)
-      job=$(field job)
+      job=$(field id)
       [ -n "$job" ] || { why="POST /api/v0/workspaces ($1) answered 202 with no check: $resp"; return 1; }
       until=$(($(date +%s) + 60))
       while :; do
-        api GET "/api/v0/folder-checks/$job"
-        [ "$code" = 200 ] || { why="GET /api/v0/folder-checks/$job answered $code: $resp"; return 1; }
+        api GET "/api/v0/machine-actions/$job"
+        [ "$code" = 200 ] || { why="GET /api/v0/machine-actions/$job answered $code: $resp"; return 1; }
         case "$(field state)" in
-          registered) ws=$(field workspace); break ;;
+          done) ws=$(field workspace); break ;;
           refused) why="the folder check refused the workspace ($1): $(field refused)"; return 1 ;;
         esac
-        [ "$(date +%s)" -lt "$until" ] || { why="the folder check $job was still checking after 60 s"; return 1; }
-        IFS= read -r _ <&3 || { why="the event stream ended while the folder check $job was checking"; return 1; }
+        [ "$(date +%s)" -lt "$until" ] || { why="the folder check $job was still queued after 60 s"; return 1; }
+        IFS= read -r _ <&3 || { why="the event stream ended while the folder check $job was queued"; return 1; }
       done
       ;;
     *) why="POST /api/v0/workspaces ($1) answered $code: $resp"; return 1 ;;
@@ -175,7 +176,7 @@ wait_turn() {
     api GET "/api/v0/turns/$1"
     [ "$code" = 200 ] || { why="GET /api/v0/turns/$1 answered $code"; state=; break; }
     state=$(field state)
-    case "$state" in finished | failed | stopped) break ;; esac
+    case "$state" in completed | failed | canceled) break ;; esac
     [ "$(date +%s)" -lt "$until" ] || break
     IFS= read -r _ <&3 || { why="the event stream ended while turn $1 ran"; break; }
   done
@@ -201,7 +202,7 @@ while :; do
   [ "$tries" -lt 200 ] || { echo "tools-check: no free port from $((port - tries)) to $((port - 1))" >&2; exit 1; }
 done
 base="http://127.0.0.1:$port"
-uppid=$(env -u ANTHROPIC_BASE_URL AGENTBUS_HOME="$home" \
+uppid=$(env -u ANTHROPIC_BASE_URL AGENTBUS_HOME="$home" AGENTBUS_RUNNER_HOME="$tmp/data/agentbus-runner" \
   sh -c '"$0" up -listen "$1" > "$2" 2>&1 & echo $!' "$ab" "127.0.0.1:$port" "$tmp/up.log")
 n=0
 while :; do
@@ -225,7 +226,7 @@ prompt_tools="Do two things, then reply in one line. First, run this exact shell
 
 # agent NAME HARNESS ACCESS MODEL [KEY_ENV]: saves an agent, sets agent.
 agent() {
-  body="{\"name\":\"$1\",\"harness\":\"$2\",\"access\":\"$3\""
+  body="{\"mode\":\"direct\",\"name\":\"$1\",\"harness\":\"$2\",\"access\":\"$3\""
   [ -n "$4" ] && body="$body,\"model\":\"$4\""
   [ -n "${5:-}" ] && body="$body,\"key_env\":\"$5\""
   api POST /api/v0/agents "$body}"
@@ -251,7 +252,7 @@ check() {
   # still running.
   [ -z "$why" ] || say "note $h $mode: $why; stopping turn $turn"
   case "$state" in
-    finished | failed | stopped) ;;
+    completed | failed | canceled) ;;
     *)
       # Still running after 600 s, or its state unread: stop it, so it runs
       # no further on the person's plan, and wait for its end before the
@@ -262,14 +263,14 @@ check() {
       # A turn that runs on after its stop ends the whole check: the next
       # one would run beside it, and the exit's stop_up still names it.
       case "$state" in
-        finished | failed | stopped) ;;
+        completed | failed | canceled) ;;
         *) say "FAIL $h $mode: turn $turn still runs 60 s after its stop; ending the check"; exit 1 ;;
       esac
       ;;
   esac
   inflight=
   reply=$(printf '%s' "$resp" | grep -o '"reply": *"[^"]*' | head -n 1 | sed 's/^"reply": *"//' | cut -c 1-200)
-  [ "$state" = finished ] || { say "FAIL $h $mode: turn $turn ended $state: $(field error)"; failed=yes; return; }
+  [ "$state" = completed ] || { say "FAIL $h $mode: turn $turn ended $state: $(field error)"; failed=yes; return; }
   # The marker as the record keeps the command's output; never the reply
   # alone, which is the turn's own words.
   api GET "/api/v0/turns/$turn/record"

@@ -51,9 +51,10 @@ func steerXRuns() []steerXRun {
 // steer never delivered (2026-12-09, opencode 2.1.1) ran in Copy, and Claude
 // had passed only in Direct.
 func TestXProcSteer(t *testing.T) {
+	t.Parallel()
 	for _, c := range steerXRuns() {
 		t.Run(c.name, func(t *testing.T) {
-			t.Setenv("AB_TEST_OR_KEY", "test-key-value-steer")
+			ownEnv(t).Setenv("AB_TEST_OR_KEY", "test-key-value-steer")
 			dir := t.TempDir()
 			gate, stop := filepath.Join(dir, "go"), filepath.Join(dir, "stop")
 			var mu sync.Mutex

@@ -16,17 +16,22 @@ package runner
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"os"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/isolation"
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/proctag"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/wall"
 )
@@ -53,17 +58,20 @@ func (r *Runner) caps(harnesses []harness.Report, walled *wall.Result) *queue.Ca
 		why := isolation.OverlayHere(r.cfg.Workdir)
 		c.Copies = &queue.CopiesReport{Overlay: why == "", OverlayWhy: why}
 	}
+	// The last walk of the runner's folder, only to a control that reads it:
+	// one of protocol 15 refuses a report with a key it does not know.
+	r.probeMu.Lock()
+	storage := r.storage
+	r.probeMu.Unlock()
+	if storage != nil && r.ctlProto.Load() >= 16 {
+		c.Storage = storage
+	}
 	if walled != nil {
 		c.Wall = &queue.WallReport{Engine: wall.Engine, Version: walled.Version, Levels: walled.Levels, Problem: walled.Problem, NoSockets: walled.NoSockets}
 	}
 	if f := r.cfg.Folders; f != nil {
 		// This machine, and the folders the runner holds on it.
-		// compat 0.6: drop connector. The caps go to control, whose decode is
-		// strict (jobs.decode DisallowUnknownFields), so a build before 0.6
-		// refuses an unknown field. Send the id under the old key alone; a 0.6
-		// control reads it through MachineID (machine or connector). The key
-		// retires here when 0.5 runners are no longer served.
-		c.Connector = f.Machine()
+		c.Machine = f.Machine()
 		// Each folder is looked at first: one no longer there is reported
 		// missing, and forgotten once missing long enough (folders.Tidy).
 		if err := f.Tidy(); err != nil {
@@ -135,12 +143,12 @@ func (r *Runner) report(ctx context.Context, wg *sync.WaitGroup) {
 				r.probeMu.Lock()
 				r.walled = &w
 				r.probeMu.Unlock()
-				r.beat(ctx, false)
+				r.beat(ctx)
 			})
 		}()
 	}
 	r.every(ctx, r.kick, func() {
-		hs := harness.ProbeAll(ctx, r.cfg.LookPath, r.cfg.Environ)
+		hs := probeHarnesses(ctx, r.cfg.LookPath, r.cfg.Environ, probeGrace, r.cfg.Logf)
 		if ctx.Err() != nil {
 			return
 		}
@@ -155,24 +163,117 @@ func (r *Runner) report(ctx context.Context, wg *sync.WaitGroup) {
 		r.plansRead = stampPlans(hs, r.plansRead, time.Now())
 		r.probeMu.Lock()
 		r.probed = hs
+		r.probes++
 		r.probeMu.Unlock()
-		r.beat(ctx, true)
+		if r.cfg.ProbeHold != "" {
+			r.cfg.Logf("test.probe_hold")
+			holdUntil(ctx, r.cfg.ProbeHold)
+		}
+		// Another beat may have taken this probe to control already: this
+		// one then sends only a report that changed (beat).
+		r.beat(ctx)
 	})
+}
+
+// probeGrace is how long what a probe's commands left running has after
+// SIGTERM, before SIGKILL. A probe with its stop takes at most
+// harness.ProbeWorst and proctag.StopTakes of this, which still fits in
+// harness.ProbeEvery (TestProbeStopFitsTheInterval).
+const probeGrace = time.Second
+
+// probeHarnesses is harness.ProbeAll, and it leaves nothing running: every
+// command it starts carries a tag of this probe's own (proctag), and what
+// still carries it when the commands have ended is stopped before it
+// returns. A process keeps its tag when it leaves its parent's process group,
+// which a group kill would miss. The runner's stop waits for its probe
+// (report), so a stopped runner leaves nothing of a probe either. Found
+// 2026-12-17: agy 1.5.32's status command (agy usage --json) starts a
+// background updater in a process group of its own, which wrote to
+// ~/.gemini/antigravity-cli after a test's runner had stopped, while the
+// test's home was being removed. environ nil is the process's own
+// environment, as for ProbeAll. grace is the leftovers' time after SIGTERM
+// (probeGrace); logf says what a stop could not end.
+func probeHarnesses(ctx context.Context, lookPath func(string) (string, error), environ func() []string, grace time.Duration, logf func(string, ...any)) []harness.Report {
+	tag := probeTag()
+	defer stopProbe(tag, grace, logf)
+	return harness.ProbeAll(ctx, lookPath, func() []string {
+		base := os.Environ()
+		if environ != nil {
+			base = environ()
+		}
+		return probeEnv(base, tag)
+	})
+}
+
+// probeTag is a new probe's own tag: random, so two runners in one process
+// (a test's) or on one machine never stop each other's commands.
+func probeTag() string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return "probe_" + hex.EncodeToString(b)
+}
+
+// probeEnv is base with tag as its turn tag in place of any it carried, and
+// the turn tag it carried kept as one it runs inside (proctag.Nested). A
+// workspace tag it carried stays. So a runner inside a turn has its probes'
+// leftovers stopped by that turn's end, and its copy's close, too. The
+// process sweep asks control about the tag as about a turn, which control
+// never names as ended, so the sweep leaves a probe to stop its own.
+func probeEnv(base []string, tag string) []string {
+	out := make([]string, 0, len(base)+2)
+	for _, kv := range base {
+		k, _, _ := strings.Cut(kv, "=")
+		if k != proctag.Turn && k != proctag.Within {
+			out = append(out, kv)
+		}
+	}
+	return append(append(out, proctag.Env(tag, "")...), proctag.Nested(base)...)
+}
+
+// stopProbe stops every process that carries tag, and what those start
+// while they stop (proctag.Stop). What still runs when the stop gives up
+// (stuck in the kernel, where SIGKILL waits) is said in the log, never left
+// unsaid.
+func stopProbe(tag string, grace time.Duration, logf func(string, ...any)) {
+	st := proctag.Stop(func(p proctag.Proc) bool { return p.Turn == tag }, grace)
+	if st.Left > 0 {
+		logf("runner.probe_left stopped=%d left=%d", st.Signalled, st.Left)
+	}
 }
 
 // stampPlans sets the ReadAt of each plan reading in hs, in place: the one
 // it had in last when the reading is the same and that ReadAt is less than
 // harness.PlanRefresh old, else now. So the report changes only when a
 // reading does, or once per PlanRefresh, and control records each ReadAt
-// once (jobs.recordPlans). It returns the readings stamped, by harness and
-// window, for the next probe.
-func stampPlans(hs []harness.Report, last map[[2]string]harness.PlanReading, now time.Time) map[[2]string]harness.PlanReading {
-	next := map[[2]string]harness.PlanReading{}
+// once (jobs.recordPlans). It returns the readings stamped, by planKey, for
+// the next probe, with those of last still that fresh which this probe did
+// not read: one failed read of a usage forgets nothing. The key holds the
+// account, as the record does, so a reading of another account on the same
+// harness never takes the ReadAt of the one before, also across a probe that
+// read no plan in between. A harness whose status names no account (agy,
+// codex: Account "") keys both the same, so a probe that says it is logged
+// out (harness.LoginNo) forgets its readings: the next login may be another
+// account. A failed or timed-out status read is harness.LoginUnknown, not
+// no, and forgets nothing.
+func stampPlans(hs []harness.Report, last map[planKey]harness.PlanReading, now time.Time) map[planKey]harness.PlanReading {
+	out := map[string]bool{}
+	for _, h := range hs {
+		if h.Login == harness.LoginNo {
+			out[h.Name] = true
+		}
+	}
+	kept := map[planKey]harness.PlanReading{}
+	for k, was := range last {
+		if now.Sub(was.ReadAt) < harness.PlanRefresh && !out[k.Harness] {
+			kept[k] = was
+		}
+	}
+	next := maps.Clone(kept)
 	for i := range hs {
 		for j := range hs[i].Plan {
 			p := &hs[i].Plan[j]
-			k := [2]string{hs[i].Name, p.Window}
-			if was, ok := last[k]; ok && samePlanReading(was, *p) && now.Sub(was.ReadAt) < harness.PlanRefresh {
+			k := planKey{Harness: hs[i].Name, Account: hs[i].Account, Window: p.Window}
+			if was, ok := kept[k]; ok && samePlanReading(was, *p) {
 				p.ReadAt = was.ReadAt
 			} else {
 				p.ReadAt = now.UTC()
@@ -181,6 +282,12 @@ func stampPlans(hs []harness.Report, last map[[2]string]harness.PlanReading, now
 		}
 	}
 	return next
+}
+
+// planKey is what a plan reading is stamped by: the harness, the account
+// its status names (harness.Report.Account, "" when none) and the window.
+type planKey struct {
+	Harness, Account, Window string
 }
 
 // samePlanReading says a and b say the same of their window, whenever read.
@@ -246,27 +353,45 @@ func (r *Runner) probeNow() {
 }
 
 // beat sends the runner's heartbeat now, with its last probes: after each
-// probe (probe true), and from the wall loop or a folder job that registered
-// a folder, so GET /api/v0/folders lists it before the job ends without
-// waiting for a probe. Those send only a report that changed: a beat with
-// nothing new says the CLI rows are fresh, which only the probe loop knows,
-// and only its beats are marked probed, so control reads the rows' age from
-// them alone (found in review 2026-12-02: a wall report every 5 intervals
-// made a stuck probe's rows read fresh again).
+// probe, and from the wall loop or a folder job that registered a folder, so
+// GET /api/v0/folders lists it before the job ends without waiting for a
+// probe.
+//
+// The beat that first carries a CLI probe's rows to control is marked
+// probed, whichever loop sends it, and no other is: control stamps the
+// report reported on it, and reads the rows' age from such beats alone, so a
+// stuck probe's rows go stale whatever else is sent (found in review
+// 2026-12-02: a wall report every 5 intervals made them read fresh again).
+// One owner of "this probe reached control" (probes against sentProbe, read
+// under beatMu) makes a probe's rows land once: before it, the probe loop's
+// beat alone was marked probed, so a wall beat that came between a probe and
+// that beat sent its rows unprobed (control held rows with no reported_at,
+// and recorded runner.reported), and the probe loop's beat then stamped the
+// same report reported (a second runner.reported; found in review
+// 2026-12-20). A beat with no probe to carry sends only a report that
+// changed: one with nothing new would say the rows are fresh.
+//
 // One beat at a time, each read while it is sent, and each full report a
 // newer generation than the last: control keeps the newest, so a folder
 // that left the report (folders.List) does not come back from an older one.
-func (r *Runner) beat(ctx context.Context, probe bool) bool {
+// It says whether control took the beat (or there was nothing to send), and
+// else the status control answered it with. The status is 0 when control did
+// not answer, answered a 2xx whose body could not be read, or refused its
+// generation (409) on the second send: each is a beat to send again. Any
+// other status control answered stands, a 409 aside, whether or not its body
+// could be read.
+func (r *Runner) beat(ctx context.Context) (ok bool, status int) {
 	r.beatMu.Lock()
 	defer r.beatMu.Unlock()
 	r.probeMu.Lock()
-	hs, walled := r.probed, r.walled
+	hs, walled, probes := r.probed, r.walled, r.probes
 	r.probeMu.Unlock()
+	probe := probes != r.sentProbe
 	c := r.caps(hs, walled)
 	key, _ := json.Marshal(c)
 	full := string(key) != r.sentKey || r.ask || time.Since(r.sentAt) >= queue.ReportEvery*r.interval()
 	if !probe && !full {
-		return true
+		return true, 0
 	}
 	// Every full report is a new generation, and control takes a report only
 	// when it is newer than the one it holds: one number, one body, across a
@@ -284,10 +409,11 @@ func (r *Runner) beat(ctx context.Context, probe bool) bool {
 		}
 		var rep jobs.RunnerBeatReply
 		var stale jobs.StaleReport
-		status, err := callErr(ctx, r.short, r.cfg.Queue+"/api/v0/runner/heartbeat", r.token, b, &rep, &stale)
+		status, err := callErr(ctx, r.cfg.HTTP, r.cfg.Queue+"/api/v0/runner/heartbeat", r.token, b, &rep, &stale)
 		switch {
 		case err == nil && status == http.StatusOK:
 			r.setInterval(rep.ProbeMS)
+			r.ctlProto.Store(int32(rep.Protocol))
 			r.ask = false
 			if full {
 				r.sentKey, r.sentAt = string(key), time.Now()
@@ -296,21 +422,35 @@ func (r *Runner) beat(ctx context.Context, probe bool) bool {
 				r.probeNow()
 			}
 			if !rep.Report || full {
-				return true
+				r.sentProbe = probes
+				return true, 0
 			}
 			r.ask, full = true, true
-		case err == nil && status == http.StatusConflict:
+		case status == http.StatusConflict:
 			// Two reports crossed, or control kept a newer one from before
-			// this runner restarted: count on from control's.
+			// this runner restarted: count on from control's. A 409 whose
+			// body could not be read names no generation (stale stays 0), so
+			// this one counts on by one, and a later send by one more, as
+			// a readable 409 is sent again (review 2026-12-21: an unreadable
+			// 409 stood as a refusal, and a restart did not start).
 			r.gen = max(r.gen, stale.Generation) + 1
 			r.ask, full = true, true
 		default:
 			r.ask = full // sent again with the next beat
 			r.cfg.Logf("runner.report_failed status=%d", status)
-			return false
+			// Control's status stands whenever it answered, even with a body
+			// that could not be read: a refusal is one. Only a 2xx whose body
+			// could not be read reads as no answer, to be sent again. A clean
+			// 2xx other than 200 (a 204) is an answer, and stands as the
+			// identity check's does (runner.go, Enroll): sent again, it
+			// would be answered the same way until the runner stops.
+			if status/100 == 2 && err != nil {
+				return false, 0
+			}
+			return false, status
 		}
 	}
-	return false
+	return false, 0
 }
 
 // wallReading is one reading of this runner's last wall probe, for one turn

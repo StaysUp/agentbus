@@ -1,7 +1,10 @@
 # AGENTS.md: working in this repository
 
-For people and coding agents who change AgentBus. `CLAUDE.md` is a symlink to this file, so every
-agent reads the same text. Keep it a symlink.
+For people and coding agents who change AgentBus. Using it? Read `README.md`. An agent in a turn
+reads `/docs/llms.txt`, and a script reads `/api/v0/openapi.json`. `CLAUDE.md` is a symlink to
+this file, so every agent reads the same text. Keep it a symlink.
+
+If `AGENTS.local.md` exists in this folder, read it too.
 
 ## What this repository is
 
@@ -11,7 +14,7 @@ and no screens. Cockpits and programs are clients of the API and live in their o
 
 ## Build and test
 
-You need Go 1.27.1 or later.
+You need Go 1.27.5 or later.
 
 ```sh
 go build ./cmd/agentbus && ./agentbus version
@@ -80,7 +83,10 @@ and every review checks against it. The rules below say how they apply to this c
   entry (`harness.Plan`), only on a call of a turn on the tool's own login, read by the runner's
   gateway. Control holds no personal login since 0.6.11, so a call through its relay is never on
   a plan. A new name goes on that list, never a prefix. An account the tool names leaves the
-  runner only as a one-way hash (`harness.AccountKey`).
+  runner only as a one-way hash (`harness.AccountKey`). The gateways' own headers from a runner
+  to control's relay are no sign-in: `X-Agentbus-Exchange` is read only as an exchange id's shape,
+  `X-Agentbus-Edited` only as words of a fixed list (`gateway.EditedOf`), and `X-Agentbus-Line`
+  only as its one word (`gateway.OffLineOf`). A vendor gets none of them.
 - **Error text is fixed wording.** Never pass Go's own error message on: it can quote a header. A
   binary that embeds the gateway sends Go's global logger nowhere, since net/http writes to it.
 - **The sign-in never leaves the user's machine.** The service listens on loopback by default.
@@ -135,7 +141,7 @@ and every review checks against it. The rules below say how they apply to this c
   read and written through the store, never by a path. Control's store is `settings.DB`
   (`settings.db` in the data folder, since 808b51a): every change is one transaction with its
   `settings.changed` event. A runner's store is `settings.Remote`, read from its server.
-  `settings.Files` is read once, by the upgrade import of older data folders.
+  `settings.Files` keeps settings as files for tests only; no service reads it.
 - **A live run beats a fixture.** Vendors change their wire formats. Check a change against a real
   agent when it touches an adapter or the gateway.
 - **The principles apply as written** in `DESIGN_PRINCIPLES.md`: no custom rulings in core (#9),

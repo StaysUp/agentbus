@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -28,6 +29,11 @@ func (claude) Info() Info {
 		// local listener and --settings at another, every call went to the
 		// --settings one (claude 2.1.333, 2026-12-01).
 		OwnEndpointEnv: "ANTHROPIC_BASE_URL",
+		// The same result object ends every turn, well or not: the line
+		// ResumeID reads the session id from. After it Claude Code waited 36
+		// minutes on a make gate it had started in the background, and held
+		// the turn open (Claude Code 2.1.x, 2026-12-12, t_b0d0c6bb5cc727d3).
+		DoneEnd: DoneEnd{{"type": "result"}},
 		// --output-format json ends with one result object; an error end has
 		// is_error true and why in result, its stderr empty (an endpoint that
 		// refused it, Claude Code 2.1.333, 2026-12-07: "API Error: Connection
@@ -40,6 +46,18 @@ func (claude) Info() Info {
 		// Claude Code keeps its settings, memory, plugins, transcripts and
 		// .claude.json under CLAUDE_CONFIG_DIR when it is set.
 		ConfigEnv: "CLAUDE_CONFIG_DIR", ConfigDir: ".claude",
+		// The local login (Info.LocalLoginEnv). With CLAUDE_CONFIG_DIR at a
+		// folder of its own, claude 2.1.341
+		// answered "Not logged in": it looks for another Keychain item,
+		// Claude Code-credentials-<8 hex>. With
+		// CLAUDE_SECURESTORAGE_CONFIG_DIR set empty as well it ran a whole
+		// turn on the default login, and made no new Keychain item
+		// (measured 2026-12-17, macOS 13, DESIGN_packages 16.7). On Linux
+		// the login is the file ~/.claude/.credentials.json, which claude may
+		// replace by rename when it renews it, so it is reached by this
+		// variable there too, never by a link (16.7 point 4; not measured on
+		// Linux).
+		LocalLoginEnv: []string{"CLAUDE_SECURESTORAGE_CONFIG_DIR="},
 		// What claude 2.1.333 writes in the real home on a turn, measured with
 		// every other home write refused (2026-12-07, srt 0.0.83, macOS 13):
 		// it finished its turn with these. Left refused on purpose, and it
@@ -60,6 +78,20 @@ func (claude) Info() Info {
 			{Default: ".local/state", Paths: []string{"claude"}},
 			{Default: "Library/Caches", Paths: []string{"claude-cli-nodejs"}},
 		},
+		// The writes above that the wall refuses on purpose, as the record
+		// labels them (Expected), with what the record showed it writes
+		// besides on 2.1.333 and 2.1.341 (2026-12-08 to 12-11, about 3,000
+		// wall.refused): skills (its sync of marketplaces), state, and its
+		// socket folder in the shared /tmp, cc-socks-<uid>.
+		Expected: []ExpectedDir{
+			{Env: "CLAUDE_CONFIG_DIR", Default: ".claude", Paths: []string{"plugins", "skills", "shell-snapshots", "session-env",
+				"projects", "cache", "state", "settings.json", "debug"},
+				Why: "Claude Code's own files, refused on purpose: code, config or transcripts a claude outside the wall trusts. It works without them."},
+			{Env: "CLAUDE_CONFIG_DIR", Paths: []string{".claude.json", ".claude.json.*"},
+				Why: "Claude Code's config, refused on purpose. It works without writing it."},
+			{Default: "/private/tmp", Paths: []string{"cc-socks-*"},
+				Why: "Claude Code's socket folder in the shared /tmp, refused on purpose. It works without it."},
+		},
 		ToolServer: true,
 		// With the tool server, Claude Code's own agents are hidden, so
 		// AgentBus agents are the only agents the turn sees (his call,
@@ -72,6 +104,10 @@ func (claude) Info() Info {
 		// Its own subagents are off on every turn, in every mode (his call,
 		// 2026-12-02): AgentBus is how agents ask agents (Args).
 		AlwaysOff: []Off{{Name: "subagents", Kept: true, Note: "Claude Code's own subagents are off, in every mode."}},
+		// tool:edit allows or denies its file edit tools (Args). Claude Code
+		// has no way to hold one Edit for a person: an ask turned them off
+		// (Claude Code 2.1.325, 2026-12-10, #387).
+		ToolRules: []ToolRule{{Name: "edit", Own: claudeEditTools}},
 		// claude 2.1.333 (claude auth --help, 2026-12-03). On macOS it keeps
 		// its login in the Keychain item "Claude Code-credentials" (one item
 		// per CLAUDE_CONFIG_DIR besides, so an own-login turn sets none of
@@ -133,8 +169,8 @@ func (claude) Wire(baseURL string) (env, args []string) {
 // pinned in --settings, so a settings.json cannot redirect the call and carry
 // the OpenRouter token off to another host.
 // The token (ANTHROPIC_AUTH_TOKEN) depends on w.StandIn. On every relayed turn
-// (agentbus up and runner) it is a per-turn stand-in (abs_...): argv-safe, so it
-// is pinned in --settings too — otherwise a settings.json ANTHROPIC_AUTH_TOKEN
+// (agentbus up and runner) it is a per-turn stand-in (abs_...), so it is
+// pinned in --settings too, which goes in a file of the turn's own (ArgFiles) — otherwise a settings.json ANTHROPIC_AUTH_TOKEN
 // preempts it and the relay rejects the call with HTTP 401 (agy review, live on
 // claude 2.1.330, 2026-11-22). Only the person's own real key (non-relay, from
 // KeyEnv) stays in env, which argv (ps) must not hold; the pinned gateway keeps
@@ -163,8 +199,8 @@ func (claude) WireOpenRouter(w OpenRouterWire) (env, args []string) {
 // ANTHROPIC_AUTH_TOKEN, which Claude Code sends as "Authorization: Bearer" (as
 // for OpenRouter), and ANTHROPIC_API_KEY empty, so no key of the machine's is
 // sent — all in --settings, so a settings.json cannot redirect the call or send
-// a machine's own key. The placeholder is a stand-in (abs_...), safe in argv;
-// control's relay puts the key set in Settings in x-api-key in its place. env
+// a machine's own key. The placeholder is a stand-in (abs_...); --settings goes
+// in a file of the turn's own, never on the command line (ArgFiles). Control's relay puts the key set in Settings in x-api-key in its place. env
 // clears any host ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY from cmd.Env. Claude
 // Code names Anthropic's own models, so no alias is set: --model is enough.
 func (claude) WireAPI(w APIWire) (env, args []string) {
@@ -206,7 +242,7 @@ func (claude) OwnInstructions([]string, string) string { return "" }
 // (Claude Code 2.1.323). Names only: a server's settings are never kept. A
 // missing file, or one that does not parse, names none: Claude Code then
 // loads none of it either.
-func (claude) OwnServers(env []string) []string {
+func (claude) OwnServers(env []string, anchor string) []string {
 	path := ""
 	if d := envValue(env, "CLAUDE_CONFIG_DIR"); d != "" {
 		path = filepath.Join(d, ".claude.json")
@@ -216,7 +252,7 @@ func (claude) OwnServers(env []string) []string {
 	if path == "" || !filepath.IsAbs(path) {
 		return nil
 	}
-	b, err := os.ReadFile(path)
+	b, err := readConfig(path, anchor)
 	if err != nil {
 		return nil
 	}
@@ -373,12 +409,12 @@ func (claude) Args(t Turn) []string {
 	// the edit rule and the person's settings alike.
 	var denied []string
 	denied = append(denied, protectRules(t.Writes.Protect)...)
-	// Temporary glue: mapping tool:edit to Claude Code tools Edit, Write, NotebookEdit.
+	// Temporary glue: mapping tool:edit to Claude Code tools Edit, Write, NotebookEdit (claudeEditTools).
 	// No edit rule: a deny on every tool that edits files, so the
 	// person's own settings (an acceptEdits mode, an Edit allow
 	// rule) cannot approve one either. A deny wins over any allow.
 	if len(t.Writes.Edit) == 0 {
-		denied = append(denied, "Edit", "Write", "NotebookEdit")
+		denied = append(denied, claudeEditTools...)
 	}
 	// Its own subagents are off on every turn, in every mode
 	// (Info.AlwaysOff): a deny on each tool that starts a subagent. A deny
@@ -402,7 +438,63 @@ func (claude) Args(t Turn) []string {
 	if t.Model != "" {
 		a = append(a, "--model", t.Model)
 	}
-	return append(a, "--", t.Prompt)
+	// The prompt is on stdin (StdinPrompt), never on the command line.
+	return a
+}
+
+// StdinPrompt: claude -p reads its prompt on stdin when no prompt argument is
+// given (claude 2.1.352, 2026-12-18, checked live: a prompt piped in was the
+// turn's, and reached the model byte for byte, its leading spaces, quotes,
+// "-p", blank line and trailing newline kept, so own replay still finds it).
+// So the prompt is in no argument, which any process of the same user reads
+// on macOS (ArgFiles).
+func (claude) StdinPrompt(t Turn) string { return t.Prompt }
+
+// ArgFiles moves the values of --settings, --mcp-config and
+// --append-system-prompt into files of the turn's own (harness.ArgFiler):
+// the settings hold the gateway's address with the turn in its path and the
+// stand-in, and the appended prompt the turn's instructions. claude 2.1.352
+// (claude --help, 2026-12-18): --settings takes a file or a JSON string, and
+// --mcp-config files or strings; --append-system-prompt-file is not in --help
+// but named under --bare, and refuses a missing file ("Append system prompt
+// file not found"). Checked live on 2.1.352 the same day, together: a
+// settings file's env reached the turn's shell, the appended file's
+// instruction was followed, and the prompt on stdin was the turn's.
+func (claude) ArgFiles(args []string, dir string) ([]string, map[string][]byte) {
+	out := make([]string, 0, len(args))
+	files := map[string][]byte{}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			return append(out, args[i:]...), files
+		}
+		name, flag := "", a
+		switch a {
+		case "--settings":
+			name = "settings.json"
+		case "--mcp-config":
+			name = "mcp.json"
+		case "--append-system-prompt":
+			name, flag = "instructions.md", "--append-system-prompt-file"
+		}
+		if name == "" || i+1 >= len(args) {
+			out = append(out, a)
+			// A value is not a flag, whatever it reads (CombineSettings).
+			if claudeValueFlags[a] && i+1 < len(args) {
+				out = append(out, args[i+1])
+				i++
+			}
+			continue
+		}
+		base := name
+		for n := 2; files[name] != nil; n++ {
+			name = strconv.Itoa(n) + "-" + base
+		}
+		files[name] = []byte(args[i+1])
+		out = append(out, flag, filepath.Join(dir, name))
+		i++
+	}
+	return out, files
 }
 
 // claudeSubagentTools are the tools that start Claude Code's own subagents,
@@ -431,8 +523,8 @@ func claudeMCPConfig(url, name string) string {
 // settings.json base URL redirects every model call off our gateway, carrying
 // the turn's credential with it. Values forced to "" (ANTHROPIC_API_KEY,
 // ANTHROPIC_AUTH_TOKEN) stop a settings.json key preempting the intended
-// sign-in. A REAL secret never goes here: argv is readable by ps, so a real key
-// stays in the process env, where the pinned gateway keeps it reaching only our
+// sign-in. A REAL secret never goes here: the value reaches the turn as a file
+// its agent reads (ArgFiles), so a real key stays in the process env, where the pinned gateway keeps it reaching only our
 // service. json.Marshal sorts the keys, so the value is stable for the launch
 // golden.
 func claudeSettings(env map[string]string) []string {
@@ -576,7 +668,8 @@ func (claude) CombineSettings(args []string) []string {
 var claudeValueFlags = map[string]bool{
 	"--settings": true, "--append-system-prompt": true, "--output-format": true,
 	"--resume": true, "--allowedTools": true, "--mcp-config": true,
-	"--disallowedTools": true, "--model": true,
+	"--disallowedTools": true, "--model": true, "--permission-mode": true,
+	"--append-system-prompt-file": true,
 }
 
 // claudeTools is the --allowedTools rule that lets the tool server's tools run
@@ -615,3 +708,9 @@ func protectRules(files []string) []string {
 	}
 	return rules
 }
+
+// claudeEditTools are Claude Code's tools that edit files, which tool:edit
+// turns on or off (Info.ToolRules, Args): the names its turns show (Claude
+// Code 2.1.325, 2026-12-10, #386: a rule written tool:Edit or tool:Write
+// matched none of them).
+var claudeEditTools = []string{"Edit", "Write", "NotebookEdit"}

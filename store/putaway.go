@@ -56,21 +56,28 @@ func (s *Store) EventsOfKind(kind string, after int64, limit int) ([]KindEvent, 
 			return nil, fmt.Errorf("store: read events: %w", err)
 		}
 		var head struct {
-			ID        string `json:"id"`
-			Workspace string `json:"workspace"`
-			Turn      string `json:"turn"`
+			ID           string `json:"id"`
+			Workspace    string `json:"workspace"`
+			JobWorkspace string `json:"job_workspace"`
+			Turn         string `json:"turn"`
 		}
 		if err := json.Unmarshal([]byte(data), &head); err != nil {
 			return nil, fmt.Errorf("store: read events: %w", err)
 		}
 		e.ID, e.Workspace, e.Turn, e.Time = head.ID, head.Workspace, head.Turn, time.Unix(0, when).UTC()
+		if e.Workspace == "" {
+			// turn.ended names the workspace control gave the turn's job,
+			// which a turn that never started has too.
+			e.Workspace = head.JobWorkspace
+		}
 		out = append(out, e)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	rows.Close()
-	// An event that names a turn but no workspace (turn.ended) happened in the
+	// An event that names a turn but no workspace (a turn.ended of a job that
+	// named none, or one recorded before job_workspace) happened in the
 	// workspace that turn ran in, as its turn.started says.
 	for i := range out {
 		if out[i].Workspace != "" || out[i].Turn == "" {

@@ -20,7 +20,7 @@ func decider(t *testing.T, a adapter.Adapter, rules Rules, allowOnce []string) *
 	t.Helper()
 	g := New(&url.URL{}, a, &event.Memory{})
 	return g.guardReply(context.Background(), &exchange{id: "x1", session: "s1", turn: "t_1"}, rules, allowOnce,
-		io.NopCloser(strings.NewReader("")), func() {}).(*guardBody)
+		io.NopCloser(strings.NewReader("")), func(error) {}).(*guardBody)
 }
 
 func bashItem(cmd string) map[string]any {
