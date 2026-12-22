@@ -33,6 +33,20 @@ const liteLLMURL = "https://raw.githubusercontent.com/BerriAI/litellm/main/model
 // maxPriceFile bounds a fetched price file. LiteLLM's is a few MiB.
 var maxPriceFile int64 = 32 << 20
 
+// fetchedLabel names a fetched file in errors: its temporary path is removed
+// before the error is printed.
+const fetchedLabel = "fetched price file"
+
+// transport is the fetch client's round tripper; nil means
+// http.DefaultTransport. Tests set it to reach a TLS test server.
+var transport http.RoundTripper
+
+var (
+	errRedirectToHTTP  = errors.New("fetch price file: refused a redirect to http")
+	errRedirectToHost  = errors.New("fetch price file: refused a redirect to another host")
+	errTooManyRedirect = errors.New("fetch price file: too many redirects")
+)
+
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
@@ -53,8 +67,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	path := *file
+	path, name := *file, *file
 	if path == "" {
+		name = fetchedLabel
 		dir, err := os.MkdirTemp("", "pricecheck")
 		if err != nil {
 			fmt.Fprintln(stderr, "pricecheck: cannot create a temporary directory for the price file")
@@ -70,16 +85,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 	theirs, err := cost.LoadLiteLLM(path)
 	if err != nil {
 		if errors.As(err, new(*os.PathError)) {
-			fmt.Fprintf(stderr, "pricecheck: cannot read %s\n", path)
+			fmt.Fprintf(stderr, "pricecheck: cannot read %s\n", name)
 		} else {
-			fmt.Fprintf(stderr, "pricecheck: %s is not a JSON price file\n", path)
+			fmt.Fprintf(stderr, "pricecheck: %s is not a JSON price file\n", name)
 		}
 		return 2
 	}
 	// Valid JSON in another shape, such as {} or an error object, loads as an
 	// empty table; comparing against it would report no drift.
 	if len(theirs.Models()) == 0 {
-		fmt.Fprintf(stderr, "pricecheck: %s has no model prices; is it a LiteLLM price file?\n", path)
+		fmt.Fprintf(stderr, "pricecheck: %s has no model prices; is it a LiteLLM price file?\n", name)
 		return 2
 	}
 
@@ -90,7 +105,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		for _, d := range drift {
 			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", d.Model, d.Rate, num(d.Have), num(d.Other))
 		}
-		w.Flush()
+		if err := w.Flush(); err != nil {
+			fmt.Fprintln(stderr, "pricecheck: cannot write the report")
+			return 2
+		}
 	}
 	if *missing {
 		for _, m := range absent {
@@ -119,8 +137,13 @@ func fetch(url, path string) error {
 	if err != nil {
 		return errors.New("fetch price file: -url is not a valid URL")
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := newClient().Do(req)
 	if err != nil {
+		for _, refused := range []error{errRedirectToHTTP, errRedirectToHost, errTooManyRedirect} {
+			if errors.Is(err, refused) {
+				return refused
+			}
+		}
 		return errors.New("fetch price file: the request failed or timed out")
 	}
 	defer resp.Body.Close()
@@ -142,4 +165,25 @@ func fetch(url, path string) error {
 		return fmt.Errorf("fetch price file: larger than %d bytes", maxPriceFile)
 	}
 	return nil
+}
+
+// newClient is the fetch's own client, not http.DefaultClient: it follows a
+// redirect only to the same host and never to plain http, so a moved or
+// tampered URL cannot send the request somewhere else.
+func newClient() *http.Client {
+	return &http.Client{
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errTooManyRedirect
+			}
+			if req.URL.Host != via[0].URL.Host {
+				return errRedirectToHost
+			}
+			if req.URL.Scheme == "http" {
+				return errRedirectToHTTP
+			}
+			return nil
+		},
+	}
 }

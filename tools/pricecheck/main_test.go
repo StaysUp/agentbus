@@ -252,3 +252,78 @@ func TestNum(t *testing.T) {
 		t.Errorf("num(0.25) = %q", got)
 	}
 }
+
+// A fetched file that fails is named by a fixed label: its temporary path is
+// already removed when the error is printed.
+func TestFetchedFileErrorsUseALabel(t *testing.T) {
+	for _, tc := range []struct{ body, want string }{
+		{"{not json", "pricecheck: fetched price file is not a JSON price file\n"},
+		{"{}", "pricecheck: fetched price file has no model prices; is it a LiteLLM price file?\n"},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			io.WriteString(w, tc.body)
+		}))
+		code, _, errOut := check(t, "-url", srv.URL)
+		srv.Close()
+		if code != 2 || errOut != tc.want {
+			t.Errorf("%s: code %d, stderr %q; want 2 and %q", tc.body, code, errOut, tc.want)
+		}
+	}
+}
+
+// The fetch follows a redirect only to the same host over https.
+func TestFetchRedirects(t *testing.T) {
+	body, err := os.ReadFile(priceFile(t, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("fetched %s on another host; want the redirect refused", r.URL)
+	}))
+	defer other.Close()
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/elsewhere":
+			http.Redirect(w, r, other.URL+"/prices.json", http.StatusFound)
+		case "/same-host":
+			http.Redirect(w, r, "/prices.json", http.StatusFound)
+		default:
+			w.Write(body)
+		}
+	}))
+	defer plain.Close()
+	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/moved" {
+			http.Redirect(w, r, "/prices.json", http.StatusMovedPermanently)
+			return
+		}
+		w.Write(body)
+	}))
+	defer secure.Close()
+	defer func(rt http.RoundTripper) { transport = rt }(transport)
+	transport = secure.Client().Transport
+
+	if code, _, errOut := check(t, "-url", plain.URL+"/elsewhere"); code != 2 || errOut != "pricecheck: fetch price file: refused a redirect to another host\n" {
+		t.Errorf("another host: code %d, stderr %q; want 2 and the refusal", code, errOut)
+	}
+	if code, _, errOut := check(t, "-url", plain.URL+"/same-host"); code != 2 || errOut != "pricecheck: fetch price file: refused a redirect to http\n" {
+		t.Errorf("to http: code %d, stderr %q; want 2 and the refusal", code, errOut)
+	}
+	if code, _, errOut := check(t, "-url", secure.URL+"/moved"); code != 0 {
+		t.Errorf("same host over https: code %d, stderr %q; want 0", code, errOut)
+	}
+}
+
+// failWriter fails every write, as a closed stdout does.
+type failWriter struct{}
+
+func (failWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+// A report that cannot be written is an error, not a silent exit 1.
+func TestUnwritableReportIsAnError(t *testing.T) {
+	var errOut bytes.Buffer
+	path := priceFile(t, map[string]float64{"output_cost_per_token": 1})
+	if code := run([]string{"-file", path}, failWriter{}, &errOut); code != 2 || errOut.String() != "pricecheck: cannot write the report\n" {
+		t.Errorf("code %d, stderr %q; want 2 and the write error", code, errOut.String())
+	}
+}
