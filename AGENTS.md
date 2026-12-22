@@ -52,7 +52,9 @@ clock the test hands it (a `now` func, `AGENTBUS_TEST_CLOCK_SKEW_MS` across proc
 test is a bug, and a longer timeout is not its fix. `testwait.TestNoWallClockWaits` holds every
 test file to this; its list of exceptions only shrinks.
 
-CI runs `make gate` on Linux and macOS, and it must pass before a change merges to `main`.
+CI runs the gate on Linux (`.github/workflows/ci.yml`), and it must pass before a change merges to
+`main`. For macOS, a maintainer runs the full gate on a Mac before a landing, on the exact commit.
+GitHub's own macOS jobs (`.github/workflows/macos.yml`) are advisory: nothing waits for them.
 
 The gate runs gofmt on `git ls-files`, not `gofmt -l .`. A local `_references/` folder (git-ignored)
 may hold other projects' Go code. Go's own tools skip folders that start with `_`; gofmt does not.

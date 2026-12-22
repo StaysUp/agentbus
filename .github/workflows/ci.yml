@@ -2,12 +2,10 @@ name: CI
 
 on:
   push:
-    # land/*: a reviewed change is pushed here first; its run is the landing
-    # gate, and main moves to that exact commit by fast-forward once it passes.
+    # land/*: a reviewed change is pushed here first; its run is the
+    # landing's Linux gate, and its pull request is squash-merged once it passes.
     branches: [main, 'land/**']
   pull_request:
-    # labeled: adding ci-macos to an open pull request starts the macOS job.
-    types: [opened, synchronize, reopened, labeled]
 
 permissions:
   contents: read
@@ -17,36 +15,26 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  # GitHub runs only a few macOS jobs at once on this plan, and a job that
-  # waits 15 minutes for a machine is cancelled (2026-12-07: three such
-  # cancels on main and pull requests, each with no runner and no step). So
-  # Ubuntu runs on every pull request, and macOS runs on every push to main
-  # and on a pull request labelled ci-macos (one that touches Mac-only code:
-  # the wall, the Keychain). Merges land one at a time with main's CI
-  # watched, so a macOS break shows on the merge that made it. The two
-  # results keep the names the branch rule requires; a skipped job counts as
-  # passed.
+  # The gate from AGENTS.md on Linux. A landing and a release read this
+  # workflow's result, so it asks for Linux machines only: a macOS job can be
+  # cancelled with no test failing, when GitHub has no machine for it. macOS
+  # is checked before a landing by a maintainer, who runs the full gate on a
+  # Mac on the exact commit; macos.yml runs the same tests on GitHub's own
+  # macOS machines, as advice.
   #
-  # Each runs the gate from AGENTS.md in parts (the Makefile's gate-rest and
-  # gate-group), so no one go test runs near its 40-minute -timeout:
-  # 2026-12-14, cmd/agentbus alone ran past it on macOS with no test failing.
-  # gate-rest is gofmt on tracked files only (so a local _references/ folder
-  # never counts), go vet with and without the integration tag, the check
-  # that each test of cmd/agentbus is in exactly one group, every other
-  # package's tests with -race, the launch golden at /tmp and the build. Each
-  # group is about a fifth of cmd/agentbus's tests, with -race: the largest
-  # ran 6.5 minutes on a Mac where the whole package ran 21, so about 12 on
-  # the slowest runner seen (40). Ubuntu runs the
-  # parts as parallel jobs, and the job named CI (ubuntu-latest) passes only
-  # when all of them passed. macOS runs two jobs, so it asks for two macOS
-  # machines and no more: gate-rest, and every group one after another
-  # (gate-groups). The job named CI (macos-latest) passes only when both
-  # passed; it runs on Ubuntu, so it waits for no macOS machine.
+  # The gate runs in parts (the Makefile's gate-rest and gate-group), so no
+  # one go test runs near its 40-minute -timeout: 2026-12-14, cmd/agentbus
+  # alone ran past it on macOS with no test failing. gate-rest is gofmt on
+  # tracked files only (so a local _references/ folder never counts), go vet
+  # with and without the integration tag, the check that each test of
+  # cmd/agentbus is in exactly one group, every other package's tests with
+  # -race, the launch golden at /tmp and the build. Each group is about a
+  # fifth of cmd/agentbus's tests, with -race. The parts are parallel jobs,
+  # and the job named CI (ubuntu-latest) passes only when all of them passed.
   #
   # The real-wall tests (wall's and run's TestRealSrt* and the others that
-  # read AGENTBUS_WALL_REQUIRED) skip where srt is missing. So they run with
-  # srt installed and AGENTBUS_WALL_REQUIRED=1: on Linux in ubuntu-wall, a
-  # part of CI (ubuntu-latest); on macOS inside macos-rest.
+  # read AGENTBUS_WALL_REQUIRED) skip where srt is missing. So ubuntu-wall
+  # runs them with srt installed and AGENTBUS_WALL_REQUIRED=1.
   ubuntu-rest:
     name: CI (ubuntu-latest) rest
     runs-on: ubuntu-latest
@@ -172,81 +160,6 @@ jobs:
         run: |
           echo "gate-rest: $REST, groups: $GROUP_RESULT, wall: $WALL"
           test "$REST" = success && test "$GROUP_RESULT" = success && test "$WALL" = success
-
-  # gate-rest on macOS runs the real-wall tests of wall and run too: srt is
-  # installed and AGENTBUS_WALL_REQUIRED=1 makes a missing or broken srt
-  # fail them, not skip. In this job, not one of its own, so macOS still
-  # asks for two machines (see above).
-  macos-rest:
-    name: CI (macos-latest) rest
-    if: github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'ci-macos')
-    runs-on: macos-latest
-    steps:
-      # actions/checkout v7.0.1
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-
-      # actions/setup-go v7.1.0
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      # The Node.js the tools bundle ships, and srt as packaging/srt locks
-      # it, checked against wall.Version (tools/ci-srt.sh).
-      - name: The wall's Node.js version
-        id: wallnode
-        run: echo "version=$(sh tools/ci-srt.sh node)" >> "$GITHUB_OUTPUT"
-
-      # actions/setup-node v7.2.0
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version: ${{ steps.wallnode.outputs.version }}
-          package-manager-cache: false
-
-      - name: srt
-        run: sh tools/ci-srt.sh install "$RUNNER_TEMP/srt" >> "$GITHUB_PATH"
-
-      - name: make gate-rest
-        env:
-          AGENTBUS_WALL_REQUIRED: "1"
-        run: make gate-rest
-
-  macos-groups:
-    name: CI (macos-latest) groups
-    if: github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'ci-macos')
-    runs-on: macos-latest
-    steps:
-      # actions/checkout v7.0.1
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-
-      # actions/setup-go v7.1.0
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: make gate-groups
-        run: make gate-groups
-
-  # The name the branch rule requires. Skipped, so passed, when the two
-  # above are (a pull request without ci-macos).
-  test-macos:
-    name: CI (macos-latest)
-    needs: [macos-rest, macos-groups]
-    if: always() && (github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'ci-macos'))
-    runs-on: ubuntu-latest
-    steps:
-      - name: Every part of the gate passed
-        env:
-          REST: ${{ needs.macos-rest.result }}
-          GROUP_RESULT: ${{ needs.macos-groups.result }}
-        run: |
-          echo "gate-rest: $REST, groups: $GROUP_RESULT"
-          test "$REST" = success && test "$GROUP_RESULT" = success
 
   # Ubuntu 24.04 refuses user namespaces with capabilities to a program
   # without an AppArmor profile, so the gate above skips the network-jail
