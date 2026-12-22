@@ -1,0 +1,105 @@
+name: macOS (advisory)
+
+# The gate on GitHub's own macOS machines. Advisory: no landing, no release
+# and no branch rule waits for it. GitHub cancels a macOS job that got no
+# machine in 15 minutes, with no step run and no test failing (seen from
+# 2026-12-07 on), so its result cannot be required. The check that counts is
+# a maintainer's: before a landing they run the full gate on a Mac, on the
+# exact commit. A test that fails here is still worth reading.
+#
+# Not on main: a landing's commit was pushed to land/* first, and the
+# squash merge gives main the same files.
+on:
+  push:
+    branches: ['land/**']
+  pull_request:
+    # labeled: adding ci-macos to an open pull request (one that touches
+    # Mac-only code: the wall, the Keychain) starts these jobs.
+    types: [opened, synchronize, reopened, labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The same parts as ci.yml's, in two jobs: gate-rest, and every group of
+  # cmd/agentbus's tests one after another (gate-groups).
+  #
+  # gate-rest on macOS runs the real-wall tests of wall and run too: srt is
+  # installed and AGENTBUS_WALL_REQUIRED=1 makes a missing or broken srt
+  # fail them, not skip. In this job, not one of its own, so macOS asks for
+  # two machines and no more.
+  macos-rest:
+    name: macOS (advisory) rest
+    if: github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'ci-macos')
+    runs-on: macos-latest
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      # actions/setup-go v7.1.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # The Node.js the tools bundle ships, and srt as packaging/srt locks
+      # it, checked against wall.Version (tools/ci-srt.sh).
+      - name: The wall's Node.js version
+        id: wallnode
+        run: echo "version=$(sh tools/ci-srt.sh node)" >> "$GITHUB_OUTPUT"
+
+      # actions/setup-node v7.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: ${{ steps.wallnode.outputs.version }}
+          package-manager-cache: false
+
+      - name: srt
+        run: sh tools/ci-srt.sh install "$RUNNER_TEMP/srt" >> "$GITHUB_PATH"
+
+      - name: make gate-rest
+        env:
+          AGENTBUS_WALL_REQUIRED: "1"
+        run: make gate-rest
+
+  macos-groups:
+    name: macOS (advisory) groups
+    if: github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'ci-macos')
+    runs-on: macos-latest
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      # actions/setup-go v7.1.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: make gate-groups
+        run: make gate-groups
+
+  # Passes only when both parts ran and passed, so a cancelled or skipped
+  # part never reads as a pass. It runs on Ubuntu, so it waits for no macOS
+  # machine of its own.
+  test-macos:
+    name: macOS (advisory)
+    needs: [macos-rest, macos-groups]
+    if: always() && (github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'ci-macos'))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every part of the gate passed
+        env:
+          REST: ${{ needs.macos-rest.result }}
+          GROUP_RESULT: ${{ needs.macos-groups.result }}
+        run: |
+          echo "gate-rest: $REST, groups: $GROUP_RESULT"
+          test "$REST" = success && test "$GROUP_RESULT" = success

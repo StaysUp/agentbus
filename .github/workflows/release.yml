@@ -65,7 +65,9 @@ jobs:
   # the release reads that run's result rather than running every test again:
   # a second run costs about an hour of runners and is a second chance for a
   # flaky test to stop a release (his call, 2026-12-05). A commit with no
-  # finished, successful CI run on main is refused with what to do.
+  # finished, successful CI run on main is refused with what to do. ci.yml is
+  # Linux only; macOS was checked before the landing, by a maintainer's full
+  # gate on a Mac, so no release waits for one of GitHub's macOS machines.
   gate:
     name: main's CI passed on this commit
     if: github.event_name == 'push'
