@@ -1,6 +1,8 @@
 package adapter_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"reflect"
 	"testing"
@@ -25,6 +27,11 @@ const anthropicStream = "event: message_start\n" +
 	`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}` + "\n\n" +
 	"event: message_stop\n" +
 	`data: {"type":"message_stop"}` + "\n\n"
+
+// builder is the part of a format that keeps a whole reply for a replay.
+type builder interface {
+	Build(status int, contentType string, data []byte) (json.RawMessage, string, error)
+}
 
 // A media type is case-insensitive (RFC 9110, section 8.3.1). The gateway
 // reads a reply's type so (Call.Reads), and so does each format's Build, so a
@@ -55,6 +62,14 @@ func TestStreamTypeInAnyCase(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			b, ok := c.a.(builder)
+			if !ok {
+				t.Fatalf("%s has no Build", c.name)
+			}
+			wantReply, wantStop, err := b.Build(200, "text/event-stream", c.body)
+			if err != nil {
+				t.Fatal(err)
+			}
 			for _, ct := range []string{"Text/Event-Stream", "TEXT/EVENT-STREAM; charset=utf-8"} {
 				if !(adapter.Call{Replies: adapter.JSONOrSSE}).Reads(ct) {
 					t.Fatalf("the gateway does not read a reply of type %q", ct)
@@ -66,6 +81,14 @@ func TestStreamTypeInAnyCase(t *testing.T) {
 				}
 				if !reflect.DeepEqual(got, want) {
 					t.Errorf("%q gives %+v, want %+v as for text/event-stream", ct, got, want)
+				}
+				reply, stop, err := b.Build(200, ct, c.body)
+				if err != nil {
+					t.Errorf("%q: Build: %v", ct, err)
+					continue
+				}
+				if !bytes.Equal(reply, wantReply) || stop != wantStop {
+					t.Errorf("%q: Build gives %s, %q; want %s, %q as for text/event-stream", ct, reply, stop, wantReply, wantStop)
 				}
 			}
 		})
