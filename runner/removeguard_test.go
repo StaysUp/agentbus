@@ -40,13 +40,14 @@ var removeAllowed = map[string]string{
 	// runner's folder too), RemoveLeft for a copy with no record,
 	// RemoveWorktree for an older worktree, ClearKeyTemps for the temps of
 	// a copy with no record. The job holds the copy's lock.
-	"remove":            "a close or put-away job removes its own copy, as its work",
-	"forgetUsed":        "the runner's own record of a copy's use, as its copy is closed",
-	"markRunning":       "the runner's own record that a job runs in a copy, as the job ends",
-	"settleInterrupted": "the runner's own record of a job cut off by a stop, once read",
-	"dropOutbox":        "the runner's own outbox file once control holds it",
-	"unkeep":            "the runner's own record of a kept attempt",
-	"SaveIdentity":      "the runner's own temp file of its identity",
+	"remove":                    "a close or put-away job removes its own copy, as its work",
+	"forgetUsed":                "the runner's own record of a copy's use, as its copy is closed",
+	"markRunning":               "the runner's own record that a job runs in a copy, as the job ends",
+	"settleInterrupted":         "the runner's own record of a job cut off by a stop, once read",
+	"dropOutbox":                "the runner's own outbox file once control holds it",
+	"unkeep":                    "the runner's own record of a kept attempt",
+	"SaveIdentity":              "the runner's own temp file of its identity",
+	"writeSessionFileWithQuota": "removes only the single file this upload created via O_EXCL on write error or cancellation",
 	// The runner's own files, written whole to a temp name and renamed
 	// into place, so a reader never sees half of one:
 	"keep":       "the runner's own record of a kept attempt, renamed into place",
