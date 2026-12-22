@@ -1013,6 +1013,7 @@ var routes = slices.Concat([]route{
 			"the reply never carries Access-Control-Allow-Origin, and no preflight for it is answered. The body must be application/json.",
 		body: SignInRequest{},
 		replies: []reply{ok(200, SignedIn{}, "An API key."), badRequest,
+			fail(http.StatusForbidden, "The Origin is another address, or the browser marks the request cross-site: a sign-in code is taken only from this service's own address."),
 			fail(http.StatusUnauthorized, "The code is wrong, used or expired."),
 			fail(http.StatusUnsupportedMediaType, "The body is not application/json.")},
 		public: true},
