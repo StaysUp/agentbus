@@ -140,7 +140,8 @@ to be.
   in quotes, with the version `GET /api/v0/secrets` lists. With an OpenRouter key, Claude Code can run on any
   model OpenRouter offers.
 - **AgentBus API keys,** for scripts and tools that call the API. The first `agentbus up` makes
-  your first key and saves it in the data folder's `token` file. Make more with
+  your first key and saves it in the data folder's `token` file, where scripts on this machine can
+  read it. To keep the key elsewhere, copy it and remove the file. Make more with
   `POST /api/v0/keys`, revoke any with `DELETE /api/v0/keys/{id}`. Revoking a key also revokes
   the keys made below it and stops their running turns. Anyone with a key controls your agents.
 - **The sign-in link.** `agentbus up` prints a one-time link to the cockpit. For a new one, run

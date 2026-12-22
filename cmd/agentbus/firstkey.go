@@ -53,6 +53,15 @@ const (
 // firstKeyName names the person's first key.
 const firstKeyName = "first key"
 
+// tokenFileNote is what each start says while the token file exists. The
+// README and the OpenAPI intro send a script to read the file, so the note
+// says that first; keeping the key elsewhere is the person's choice (issue
+// 482: it used to say only "remove the file once you've saved it elsewhere").
+func tokenFileNote(file string) string {
+	return "your API key is in " + file + ", where scripts on this machine can read it; " +
+		"to keep it elsewhere, copy it and remove the file"
+}
+
 // firstKey makes the person's first API key when the queue has never had
 // one: the token file's value on an upgrade, else a new key written to the
 // token file. shown is the new key's value when this start made it, for up to
@@ -62,7 +71,7 @@ const firstKeyName = "first key"
 // machine is the way back in.
 func firstKey(home string, q *queue.Queue, st *store.Store, now time.Time) (shown, say string, err error) {
 	file := filepath.Join(home, tokenFile)
-	say = "your API key is saved in " + file + "; remove the file once you've saved it elsewhere"
+	say = tokenFileNote(file)
 	has, err := q.HasKeys(queue.DefaultTeam)
 	if err != nil {
 		return "", "", err
