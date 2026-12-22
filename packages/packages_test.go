@@ -127,6 +127,8 @@ func TestEveryEnumValueIsChecked(t *testing.T) {
 			"inputs.properties.mode.enum[1]"},
 		{"mode beside a good default", doc("    mode: {type: string, enum: [sandbx, copy], default: copy}\n", "claude", "subscription", "$inputs.mode"),
 			"inputs.properties.mode.enum[0]"},
+		{"an empty mode", doc("    mode: {type: string, enum: [copy, \"\"]}\n", "claude", "subscription", "$inputs.mode"),
+			"inputs.properties.mode.enum[1]"},
 		{"harness", doc("    harness: {type: string, enum: [claude, cluade]}\n", "$inputs.harness", "subscription", "copy"),
 			"inputs.properties.harness.enum[1]"},
 		{"access", doc("    access: {type: string, enum: [subscription, telepathy]}\n", "claude", "$inputs.access", "copy"),

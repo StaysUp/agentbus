@@ -107,6 +107,10 @@ func checkEnums(p Package, bound map[string]string) *Refusal {
 			one.Inputs = &Inputs{Properties: map[string]PackageInput{in: {Default: &v}}}
 			f := sample(one, bound)
 			field, why := agents.CheckField(&f)
+			// An empty mode is absent to CheckField, and refused on a create.
+			if why == "" && v == "" && bound["mode"] == in {
+				field, why = "mode", agents.BadMode
+			}
 			if why == "" {
 				continue
 			}
