@@ -465,7 +465,7 @@ func TestNoBrowserLines(t *testing.T) {
 			"ssh lan link",
 			noBrowserSSH,
 			"http://192.168.1.10:9003/?t=abc",
-			"No browser opened: this is an SSH session. If your browser reaches 192.168.1.10 directly (same network or VPN), just open the link above: no tunnel needed. Otherwise, on your own machine (not in this shell), run the same ssh command you used to get here, with this added before its target (replace <host>; leave it running):\n" +
+			"No browser opened: this is an SSH session. If your browser reaches 192.168.1.10 directly over a trusted network or VPN, just open the link above: no tunnel needed. Otherwise, on your own machine (not in this shell), run the same ssh command you used to get here, with this added before its target (replace <host>; leave it running):\n" +
 				"  ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:9003:192.168.1.10:9003 <host>\n" +
 				"then open this link on your own machine (the same sign-in, through the tunnel):\n" +
 				"  http://127.0.0.1:9003/?t=abc\n",
@@ -474,13 +474,13 @@ func TestNoBrowserLines(t *testing.T) {
 			"ssh ipv6 lan link",
 			noBrowserSSH,
 			"http://[2001:db8::1]:9004/?t=abc",
-			"No browser opened: this is an SSH session, and the link above uses IPv6 (2001:db8::1), which has no simple tunnel form. If your browser reaches it directly, just open the link above; otherwise restart with -listen 127.0.0.1:9004 and use the new link.\n",
+			"No browser opened: this is an SSH session, and the link above uses IPv6 (2001:db8::1), which has no simple tunnel form. If your browser reaches it directly over a trusted network, just open the link above; otherwise restart with -listen 127.0.0.1:9004 and use the new link.\n",
 		},
 		{
 			"ssh ipv4-mapped ipv6 link",
 			noBrowserSSH,
 			"http://[::ffff:192.168.1.10]:9003/?t=abc",
-			"No browser opened: this is an SSH session, and the link above uses IPv6 (::ffff:192.168.1.10), which has no simple tunnel form. If your browser reaches it directly, just open the link above; otherwise restart with -listen 127.0.0.1:9003 and use the new link.\n",
+			"No browser opened: this is an SSH session, and the link above uses IPv6 (::ffff:192.168.1.10), which has no simple tunnel form. If your browser reaches it directly over a trusted network, just open the link above; otherwise restart with -listen 127.0.0.1:9003 and use the new link.\n",
 		},
 		{
 			"ssh loopback v6 link",

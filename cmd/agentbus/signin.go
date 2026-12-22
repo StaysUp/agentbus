@@ -144,9 +144,9 @@ func sshForwardLines(link string) string {
 	case host == "::1":
 		return "No browser opened: this is an SSH session, and the link above uses [::1], which has no simple tunnel form. Restart with -listen 127.0.0.1:" + port + " and use the new link.\n"
 	case isRoutableIPv6(host):
-		return "No browser opened: this is an SSH session, and the link above uses IPv6 (" + host + "), which has no simple tunnel form. If your browser reaches it directly, just open the link above; otherwise restart with -listen 127.0.0.1:" + port + " and use the new link.\n"
+		return "No browser opened: this is an SSH session, and the link above uses IPv6 (" + host + "), which has no simple tunnel form. If your browser reaches it directly over a trusted network, just open the link above; otherwise restart with -listen 127.0.0.1:" + port + " and use the new link.\n"
 	case host != "127.0.0.1":
-		return "No browser opened: this is an SSH session. If your browser reaches " + host + " directly (same network or VPN), just open the link above: no tunnel needed. Otherwise, on your own machine (not in this shell), run the same ssh command you used to get here, with this added before its target (replace <host>; leave it running):\n" +
+		return "No browser opened: this is an SSH session. If your browser reaches " + host + " directly over a trusted network or VPN, just open the link above: no tunnel needed. Otherwise, on your own machine (not in this shell), run the same ssh command you used to get here, with this added before its target (replace <host>; leave it running):\n" +
 			"  ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:" + port + ":" + host + ":" + port + " <host>\n" +
 			"then open this link on your own machine (the same sign-in, through the tunnel):\n" +
 			"  " + forwardLocalURL(link, port) + "\n"
