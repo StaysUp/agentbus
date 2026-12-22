@@ -12,7 +12,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -131,9 +130,7 @@ func num(f float64) string {
 // at most the numeric HTTP status: Go's own error text, and the reason phrase
 // a server sends, are never passed on.
 func fetch(url, path string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
 		return errors.New("fetch price file: -url is not a valid URL")
 	}
@@ -172,6 +169,8 @@ func fetch(url, path string) error {
 // tampered URL cannot send the request somewhere else.
 func newClient() *http.Client {
 	return &http.Client{
+		// The whole fetch, body included, has a minute.
+		Timeout:   time.Minute,
 		Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
