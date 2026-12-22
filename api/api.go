@@ -871,6 +871,16 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 	ping := time.NewTicker(a.cfg.Ping)
 	defer ping.Stop()
 	id := a.cfg.Store.ID()
+	// A stream is one request that can outlive its token: a turn's token
+	// works only while its turn runs (turnTokenEnded), and the door checked
+	// it once, at the open. So the stream reads its token again after each
+	// read of the record and before it sends what it read, and ends once the
+	// token no longer resolves: whatever it sends was recorded while the
+	// token still worked. The owner's and the turns token never end this way.
+	live := func() bool {
+		_, ok := a.authorized(r)
+		return ok
+	}
 	for {
 		for {
 			if r.Context().Err() != nil {
@@ -879,6 +889,9 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 			recs, more, err := a.cfg.Store.Page(after, f, 1000, store.PageBytes)
 			if err != nil {
 				return // the stream ends; the cockpit reconnects with its cursor
+			}
+			if len(recs) > 0 && !live() {
+				return
 			}
 			for _, rec := range recs {
 				if r.Context().Err() != nil {
@@ -901,6 +914,9 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-notify:
 		case <-ping.C:
+			if !live() {
+				return
+			}
 			if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
 				return
 			}
