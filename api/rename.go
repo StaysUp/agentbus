@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
 )
@@ -118,7 +119,7 @@ func (a *API) updateSession(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	err = a.withLive(r, func() error {
 		if archive != nil {
-			if _, _, err := a.cfg.Store.SetArchived(event.Event{ID: newEventID(), Time: a.cfg.Now().UTC(), Session: id, Archived: *archive}); err != nil {
+			if _, _, err := a.cfg.Store.SetArchived(event.Event{ID: newEventID(), Time: a.cfg.Now().UTC(), Session: id, Archived: *archive, By: jobs.EventBy(callerOf(r).actor())}); err != nil {
 				return err
 			}
 			out.Archived = *archive
@@ -127,7 +128,7 @@ func (a *API) updateSession(w http.ResponseWriter, r *http.Request, id string) {
 			return nil
 		}
 		// known is true here: checked above when a title was sent.
-		ev, err := a.cfg.Store.Rename(event.Event{ID: newEventID(), Time: a.cfg.Now().UTC(), Session: id, Title: t})
+		ev, err := a.cfg.Store.Rename(event.Event{ID: newEventID(), Time: a.cfg.Now().UTC(), Session: id, Title: t, By: jobs.EventBy(callerOf(r).actor())})
 		if err != nil {
 			return err
 		}
