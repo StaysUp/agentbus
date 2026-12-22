@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -150,5 +151,44 @@ func TestRenameSessionRefused(t *testing.T) {
 	resp, _ := do(t, e.req(t, "PUT", "/api/v0/sessions/s1", strings.NewReader(`{"title":"x"}`)))
 	if resp.StatusCode != http.StatusMethodNotAllowed {
 		t.Errorf("PUT: %d, want 405", resp.StatusCode)
+	}
+}
+
+// A rename and an archive name who did them (by), as a settings change does:
+// an agent's name its turn, so the record never gives them as the person's,
+// and the person's name the person.
+func TestAgentRenameAndArchiveNameTheAgent(t *testing.T) {
+	t.Parallel()
+	e, _ := rulesEnv(t, map[string]run.Grant{"abr_copy": {Session: "s_asker", Turn: "t_copy", Root: "s_asker"}})
+	seedReach(t, e.store)
+	patch := func(tok, body string) []event.Event {
+		t.Helper()
+		before := e.store.Last()
+		if code, out := callAs(t, e, tok, "PATCH", "/api/v0/sessions/s_mine", body); code != 200 {
+			t.Fatalf("PATCH %s: %d %s", body, code, out)
+		}
+		recs, err := e.store.After(before, store.Filter{Session: "s_mine", Only: true}, 10)
+		if err != nil || len(recs) != 2 {
+			t.Fatalf("PATCH %s stored %d events, want a rename and an archive (%v)", body, len(recs), err)
+		}
+		evs := make([]event.Event, 0, len(recs))
+		for _, rec := range recs {
+			var ev event.Event
+			if err := json.Unmarshal(rec.Data, &ev); err != nil {
+				t.Fatal(err)
+			}
+			evs = append(evs, ev)
+		}
+		return evs
+	}
+	for _, ev := range patch("abr_copy", `{"title":"Agent's name","archived":true}`) {
+		if b := ev.By; b == nil || b.Kind != event.ByAgent || b.Session != "s_asker" || b.Turn != "t_copy" {
+			t.Errorf("the agent's %s has by %+v, want its turn t_copy: it reads as the person's", ev.Kind, b)
+		}
+	}
+	for _, ev := range patch(token, `{"title":"Person's name","archived":false}`) {
+		if b := ev.By; b == nil || b.Kind != event.ByPerson {
+			t.Errorf("the person's %s has by %+v, want the person", ev.Kind, b)
+		}
 	}
 }
