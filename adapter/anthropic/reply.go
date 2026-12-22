@@ -6,10 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"mime"
 	"sort"
 	"strings"
 
+	"github.com/staysup/agentbus/adapter"
 	"github.com/staysup/agentbus/body"
 )
 
@@ -31,8 +31,7 @@ func (Adapter) Build(status int, contentType string, data []byte) (json.RawMessa
 	if status != 200 {
 		return nil, "", errors.New("anthropic reply: not a 200")
 	}
-	mt, _, _ := mime.ParseMediaType(contentType)
-	if mt == "text/event-stream" {
+	if adapter.EventStream(contentType) {
 		return buildStream(data)
 	}
 	// A reply that is not a stream is the message itself.

@@ -124,6 +124,15 @@ func (c Call) Admits(rawQuery string) bool {
 	return true
 }
 
+// EventStream says whether a reply of contentType is server-sent events: its
+// media type, read as Reads reads it (in any case, with its parameters left
+// out), is text/event-stream. An adapter asks it both where it reads a
+// reply's events and where it keeps the reply, so the two read a reply alike.
+func EventStream(contentType string) bool {
+	mt, _, _ := mime.ParseMediaType(contentType)
+	return mt == "text/event-stream"
+}
+
 // Reads says whether a reply of contentType is one the gateway reads for c.
 func (c Call) Reads(contentType string) bool {
 	mt := ""

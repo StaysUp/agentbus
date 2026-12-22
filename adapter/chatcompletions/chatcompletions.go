@@ -408,7 +408,7 @@ func shortError(msg string) string {
 // isStream decides whether a reply is server-sent events: by its type, or,
 // with no type, by its first line.
 func isStream(contentType string, body []byte) bool {
-	if strings.HasPrefix(contentType, "text/event-stream") {
+	if adapter.EventStream(contentType) {
 		return true
 	}
 	if contentType != "" {
