@@ -328,6 +328,7 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 	// did not answer, answered 5xx or answered 2xx with a reply that could
 	// not be read, is tried again until ctx ends, so a
 	// control that is slow or away when the runner starts stops nothing.
+	// up's built-in runner stops at status 0 instead (waitDown).
 	if st, ok := loadState(cfg.StateFile); ok {
 		var rn jobs.RunnerBeatReply
 		var status int
@@ -3128,9 +3129,12 @@ func mustJSON(v any) json.RawMessage {
 // waitDown waits the take loops' retry (r.down) after a heartbeat of a
 // restart (the identity check or the first report) that control did not
 // answer (status 0) or answered with status, and says false once ctx ended.
-// A runner that is stopping logs no retry.
+// A runner that is stopping logs no retry. up's built-in runner (Config.Retire)
+// stops at status 0: up may be gone, nothing watches for that before Enroll
+// returns (watchRetire, cmd/agentbus/builtin.go), and an up that still runs
+// starts the next one.
 func (r *Runner) waitDown(ctx context.Context, status int) bool {
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || (r.cfg.Retire != nil && status == 0) {
 		return false
 	}
 	wait, grew := r.down.failed(clock.Now())
