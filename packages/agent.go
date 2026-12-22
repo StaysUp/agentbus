@@ -6,6 +6,7 @@ package packages
 import (
 	"encoding/json"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/staysup/agentbus/agents"
@@ -87,6 +88,33 @@ func checkAgent(p Package) *Refusal {
 			return refuse("spec."+field, "from $inputs.%s: %s", in, why)
 		}
 		return refuse("spec."+field, "%s", why)
+	}
+	return checkEnums(p, bound)
+}
+
+// checkEnums refuses an enum value the field its input fills can never
+// take: a person may pick any of them. Each is tried with every other input
+// left open, so a value that fits only with some values of another input is
+// taken. A refusal of another field, such as the model an access needs, is
+// not the value's.
+func checkEnums(p Package, bound map[string]string) *Refusal {
+	if p.Inputs == nil {
+		return nil
+	}
+	for _, in := range sortedKeysOf(p.Inputs.Properties) {
+		for n, v := range p.Inputs.Properties[in].Enum {
+			one := p
+			one.Inputs = &Inputs{Properties: map[string]PackageInput{in: {Default: &v}}}
+			f := sample(one, bound)
+			field, why := agents.CheckField(&f)
+			if why == "" {
+				continue
+			}
+			// A harness that lacks the spec's access is refused as the access.
+			if bound[field] == in || field == "access" && bound["harness"] == in {
+				return refuse("inputs.properties."+in+".enum["+strconv.Itoa(n)+"]", "as spec.%s: %s", field, why)
+			}
+		}
 	}
 	return nil
 }
