@@ -151,7 +151,7 @@ var (
 	// hide what follows, a cost taken knowingly as with unexpected_token:
 	// above. A flag starts a word: the -api-key of x-api-key is no flag.
 	// namedSpans hides what follows it, as it does after a name.
-	flag = regexp.MustCompile(`(?i)(?:^|\s)(--?(?:[a-z0-9]+(?:[_-][a-z0-9]+)*[_-])?(?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|private[_-]?key|(?:signing|encryption|master|session)[_-]?key|token|password|passwd|credential)\s+)\S`)
+	flag = regexp.MustCompile(`(?i)(?:^|\s)(--?(?:(?-i:[a-z0-9]+(?:Signing|Encryption|Master|Session)Key)|(?:[a-z0-9]+(?:[_-][a-z0-9]+)*[_-])?(?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|private[_-]?key|(?:signing|encryption|master|session)[_-]?key|token|password|passwd|credential))\s+)\S`)
 	// The password in a URL: scheme://user:password@host, as Go's url.Parse
 	// splits it: the user runs to the first : and may hold an @ (an e-mail,
 	// user@tenant) or be empty (redis://:password@host); the password runs
