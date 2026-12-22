@@ -1,6 +1,8 @@
 package jobs
 
 import (
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/staysup/agentbus/applied"
@@ -29,6 +31,7 @@ func (r recStub) CallSession(string) (string, bool, error) {
 }
 func (r recStub) OtherTurns(string, string, string) (bool, error) { return false, nil }
 func (r recStub) TurnClosed(string, string) (bool, error)         { return false, nil }
+func (r recStub) Turns(store.TurnQuery) (store.TurnList, error)   { return store.TurnList{}, nil }
 func (r recStub) Continuation(string) (store.Continuation, error) {
 	return store.Continuation{}, nil
 }
@@ -42,6 +45,28 @@ func req(approval string) event.Event {
 }
 func dec(approval, text string) event.Event {
 	return event.Event{Kind: event.ApprovalDecided, Approval: approval, Text: text}
+}
+
+func TestDecisionQueryParameters(t *testing.T) {
+	s, runner, attempt := runningAttempt(t)
+	s.cfg.Record = recStub{}
+	for _, tc := range []struct {
+		query string
+		code  int
+		want  string
+	}{
+		{"number=1", 400, `{"error":"approval is required"}`},
+		{"approval=ap-1", 400, `{"error":"number is required"}`},
+		{"approval=ap-1&number=1", 200, `{"state":"pending"}`},
+	} {
+		r := httptest.NewRequest("GET", "/api/v0/runner/attempts/"+attempt.ID+"/decision?"+tc.query, nil)
+		r.SetPathValue("id", attempt.ID)
+		w := httptest.NewRecorder()
+		s.decision(w, r, runner)
+		if got := strings.TrimSpace(w.Body.String()); w.Code != tc.code || got != tc.want {
+			t.Errorf("decision(%q) = %d %s, want %d %s", tc.query, w.Code, got, tc.code, tc.want)
+		}
+	}
 }
 
 // approvalState reads a held approval's state from the record by its id. The id
@@ -121,4 +146,5 @@ func (r recStub) PieceBytes(string) ([]byte, bool, error)     { return nil, fals
 
 func (r recStub) ExchangeElsewhere(string, string, string) (bool, error) { return false, nil }
 func (r recStub) KeepPiece(string, []byte) (bool, error)                 { return false, nil }
+func (r recStub) ForgetSent([]string) error                              { return nil }
 func (r recStub) AppendOnceAll(evs []event.Event) ([]bool, error)        { return make([]bool, len(evs)), nil }

@@ -22,7 +22,7 @@ import (
 // two folders, one and two, by prompt.
 func foldersEnv(t *testing.T) *env {
 	t.Helper()
-	script := `for a; do p="$a"; done; echo '{"type":"result","session_id":"sid-'$$'"}'; ` +
+	script := `p=$(cat); echo '{"type":"result","session_id":"sid-'$$'"}'; ` +
 		`case "$p" in ` +
 		`edit) printf 'A2\n' > one/a.txt; printf 'B2\n' > two/inner/b.txt; echo new > two/new.txt;; ` +
 		`esac`
@@ -68,6 +68,7 @@ func twoFolders(t *testing.T, e *env) (one, two, session string) {
 // nested repo's included, each path starting with its folder's name. The
 // person's folders are untouched.
 func TestTurnInSeveralFolders(t *testing.T) {
+	t.Parallel()
 	e := foldersEnv(t)
 	one, two, sess := twoFolders(t, e)
 	st := startTurn(t, e, `{"session":"`+sess+`","agent":"claude","prompt":"edit"}`)
@@ -107,6 +108,7 @@ func TestTurnInSeveralFolders(t *testing.T) {
 // clear, the apply writes each folder's part into it. A discard resets every
 // folder's copy, and an update brings each folder's own changes in.
 func TestSeveralFoldersReviewApply(t *testing.T) {
+	t.Parallel()
 	e := foldersEnv(t)
 	one, two, sess := twoFolders(t, e)
 	st := startTurn(t, e, `{"session":"`+sess+`","agent":"claude","prompt":"edit"}`)

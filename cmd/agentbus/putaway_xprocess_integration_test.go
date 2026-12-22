@@ -17,22 +17,20 @@ import (
 // runner holding the copy remove it, and the record says so. The person's
 // folder keeps the applied work, and the next turn makes a fresh copy.
 func TestXProcSettledCopyIsPutAway(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	if err := os.WriteFile(filepath.Join(folder, "a.txt"), []byte("base\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	x := &xproc{t: t, bin: agentbusBinary(t), serverHome: t.TempDir()}
-	// The quiet time is the person's setting, imported from the settings file
-	// at control's first start.
-	if err := os.WriteFile(filepath.Join(x.serverHome, "permissions.toml"), []byte("[workspaces]\nput_away_after_minutes = 1\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	// The quiet time is the person's setting, stored before control starts.
+	seedPolicy(t, x.serverHome, "[workspaces]\nput_away_after_minutes = 1\n")
 	loginFake(t)
-	env := append(os.Environ(), "AGENTBUS_HOME="+x.serverHome)
+	env := append(ownEnv(t).Environ(), "AGENTBUS_HOME="+x.serverHome)
 	addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0", "-replay=false"}, env, reListening)
 	x.base, x.tok = "http://"+addr, readToken(t, x.serverHome)
-	x.setAgentEnv("AGENTBUS_FAKE_WRITE=session.txt=session\n",
-		`AGENTBUS_FAKE_STDOUT={"type":"result","session_id":"putaway-test","result":"done"}`)
+	x.setAgentEnv("ABTEST_FAKE_WRITE=session.txt=session\n",
+		`ABTEST_FAKE_STDOUT={"type":"result","session_id":"putaway-test","result":"done"}`)
 	code, raw := x.get("/api/v0/settings/permissions")
 	var p struct {
 		Workspaces struct {
@@ -45,9 +43,9 @@ func TestXProcSettledCopyIsPutAway(t *testing.T) {
 	runnerHome := t.TempDir()
 	signInRunner(t, x.base, x.tok, runnerHome, "far")
 	fakeDir := fakeAgentDir(t)
-	runnerEnv := append(os.Environ(), "AGENTBUS_HOME="+runnerHome,
-		"PATH="+fakeDir+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"AGENTBUS_FAKE_AGENT=1", "ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CODEX_HOME="+t.TempDir())
+	runnerEnv := append(ownEnv(t).Environ(), runnerFolderEnv(runnerHome),
+		"PATH="+fakeDir+string(os.PathListSeparator)+ownEnv(t).Getenv("PATH"),
+		"ABTEST_FAKE_AGENT=1", "ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CODEX_HOME="+t.TempDir())
 	runnerEnv = append(runnerEnv, x.agentEnv...)
 	x.spawn(t, "runner:far", []string{"runner", "-server", x.base, "-name", "far", "-folder", folder, "-replay=false"}, runnerEnv, reRunnerReady)
 	x.waitFolders(1)
@@ -85,7 +83,7 @@ func TestXProcSettledCopyIsPutAway(t *testing.T) {
 			if state.Turn.State == "failed" {
 				t.Fatalf("turn failed: %s", raw)
 			}
-			return state.Turn.State == "finished"
+			return state.Turn.State == "completed"
 		})
 	}
 	closed := func() bool {

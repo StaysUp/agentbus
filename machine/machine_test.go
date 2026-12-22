@@ -187,11 +187,7 @@ func TestWrapsIsolation(t *testing.T) {
 	var space *isolation.Space
 	fc := FolderCopy{
 		Make: func(sp Spec) (*Workspace, error) {
-			b, ok := isolation.For(sp.Isolation, sp.Folder)
-			if !ok {
-				return nil, &Refusal{Msg: "no backend"}
-			}
-			s, err := b.Open(isolation.Request{ID: sp.ID, Workdir: workdir, Folder: sp.Folder, Ref: sp.Ref})
+			s, err := isolation.Pick().Open(isolation.Request{ID: sp.ID, Workdir: workdir, Folder: sp.Folder, Ref: sp.Ref})
 			if err != nil {
 				return nil, err
 			}
@@ -203,7 +199,7 @@ func TestWrapsIsolation(t *testing.T) {
 		},
 	}
 
-	w, err := fc.Create(Spec{ID: "sess_iso", Folder: folder, Isolation: isolation.Copy})
+	w, err := fc.Create(Spec{ID: "sess_iso", Folder: folder})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -27,7 +27,7 @@ v[0-9]*) ;;
 *) fail "$tag is not a release tag such as v0.6.11" ;;
 esac
 
-dir=$(mktemp -d)
+dir=$(mktemp -d "${TMPDIR:-/tmp}/agentbus-formula.XXXXXX")
 trap 'rm -rf "$dir"' EXIT
 
 gh run download "$run" -R "$repo" -n release -D "$dir" ||
@@ -56,7 +56,9 @@ latest=$(gh release view -R "$repo" --json tagName --jq .tagName) ||
 	fail "could not read the latest release"
 [ "$latest" = "$tag" ] || fail "the latest release is $latest, not $tag; the tap stays as it is"
 
-content=$(base64 <"$f" | tr -d '\n')
+# openssl, not base64: macOS's /usr/bin/base64 is a script that writes to
+# /dev/stdout by name, which a Copy turn's wall does not allow. -A: one line.
+content=$(openssl base64 -A <"$f")
 [ -n "$content" ] || fail "the formula did not encode"
 gh api -X PUT "$tap" \
 	-f message="Brew formula update for agentbus version $tag" \

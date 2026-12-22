@@ -99,7 +99,7 @@ func TestTurnsStateCostAndOrder(t *testing.T) {
 	}
 	m := byID(l)
 	a := m["t_a"]
-	if a.State != TurnFinished || a.Session != "s1" || a.Harness != "claude" || a.Folder != "/f" ||
+	if a.State != TurnCompleted || a.Session != "s1" || a.Harness != "claude" || a.Folder != "/f" ||
 		usdOf(a.CostUSD) != "0.75" || !a.CostComplete || a.Usage == nil || a.Usage.InputTokens != 20 || a.Outcome != "finished" ||
 		a.Ended == nil || a.ExitCode == nil || *a.ExitCode != 0 {
 		t.Errorf("finished run %+v", a)
@@ -112,10 +112,10 @@ func TestTurnsStateCostAndOrder(t *testing.T) {
 	if b := m["t_b"]; b.CostUSD != nil {
 		t.Errorf("failed run's cost %s, want unknown", usdOf(b.CostUSD))
 	}
-	if c := m["t_c"]; c.State != TurnRunning || c.Ended != nil || !c.CostComplete || c.Usage != nil {
+	if c := m["t_c"]; c.State != TurnWorking || c.Ended != nil || !c.CostComplete || c.Usage != nil {
 		t.Errorf("running run %+v", c)
 	}
-	if d := m["t_d"]; d.State != TurnFinished || d.Ended == nil || d.Harness != "" {
+	if d := m["t_d"]; d.State != TurnCompleted || d.Ended == nil || d.Harness != "" {
 		t.Errorf("hand-pointed turn %+v", d)
 	}
 	if e := m["t_e"]; e.State != TurnFailed || e.ExitCode != nil || e.Ended == nil {
@@ -559,7 +559,7 @@ func TestFailedTurnTakesItsLastCallsRefusal(t *testing.T) {
 	if b := m["t_b"]; b.State != TurnFailed || b.Error != "" {
 		t.Errorf("earlier refusal %+v", b)
 	}
-	if c := m["t_c"]; c.State != TurnFinished || c.Error != "" {
+	if c := m["t_c"]; c.State != TurnCompleted || c.Error != "" {
 		t.Errorf("finished turn %+v", c)
 	}
 	if d := m["t_d"]; d.State != TurnFailed || d.Error != "the agent could not start" {
@@ -570,5 +570,33 @@ func TestFailedTurnTakesItsLastCallsRefusal(t *testing.T) {
 	}
 	if f := m["t_f"]; f.State != TurnFailed || f.Error != event.ExitError(1) {
 		t.Errorf("exit code alone %+v", f)
+	}
+}
+
+// A turn reads its resources from its run.ended, as its runner recorded
+// them; a run.ended without any, as control writes for a lost runner, leaves
+// the turn without: unknown, never zero.
+func TestTurnResourcesFromRunEnded(t *testing.T) {
+	s := newStore(t)
+	zero := 0
+	peak := int64(70 << 20)
+	mustAppend(t, s, started("s1", "t_a", "measured"))
+	mustAppend(t, s, runOpened("s1", "t_a", "h1"))
+	end := runClosed("s1", "t_a", "h1", &zero)
+	end.Resources = &event.Resources{CPUUserMS: 120, CPUSystemMS: 7, PeakMemoryBytes: &peak}
+	mustAppend(t, s, end)
+	mustAppend(t, s, started("s1", "t_b", "lost"))
+	mustAppend(t, s, runOpened("s1", "t_b", "h2"))
+	mustAppend(t, s, runClosed("s1", "t_b", "h2", nil))
+	l, err := s.Turns(TurnQuery{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := byID(l)
+	if r := m["t_a"].Resources; r == nil || r.CPUUserMS != 120 || r.CPUSystemMS != 7 || r.PeakMemoryBytes == nil || *r.PeakMemoryBytes != peak {
+		t.Errorf("the measured turn's resources: %+v", r)
+	}
+	if r := m["t_b"].Resources; r != nil {
+		t.Errorf("the lost turn's resources: %+v, want none", r)
 	}
 }

@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -20,10 +21,10 @@ func load(path, home string) (Policy, error) {
 	return p.Resolve(home)
 }
 
-// samePolicy says p and q have the same limits and isolation.
+// samePolicy says p and q have the same limits and history budget.
 func samePolicy(p, q Policy) bool {
 	l, m := p.Limits, q.Limits
-	return p.Isolation == q.Isolation && *l.MaxCostUSDPerTree == *m.MaxCostUSDPerTree &&
+	return *l.MaxCostUSDPerTree == *m.MaxCostUSDPerTree &&
 		p.HistoryBudget() == q.HistoryBudget()
 }
 
@@ -63,14 +64,9 @@ func TestReadPolicy(t *testing.T) {
 	if p, err := load(path, home); err != nil || !slices.Equal(p.Allow, []string{"go test"}) || !samePolicy(p, def) {
 		t.Fatalf("older file: %+v %v", p, err)
 	}
-	// Retired switches and limits still read, and are left out.
-	writePerm(t, path, "edit = \"none\"\n[limits]\nmax_depth = 0\nmax_jobs_per_turn = 1\nmax_jobs_per_tree = 1\nmax_cost_usd_per_tree = 0.25\n[agent_api]\nscope = \"session\"\nstart = false\nrename = false\napply = true\n")
+	writePerm(t, path, "[limits]\nmax_cost_usd_per_tree = 0.25\n[agent_api]\napply = true\n")
 	if p, err := load(path, home); err != nil || *p.Limits.MaxCostUSDPerTree != 0.25 {
 		t.Fatalf("set values: %+v %v", p, err)
-	}
-	writePerm(t, path, "subagents = false\n")
-	if p, err := load(path, home); err != nil {
-		t.Fatalf("subagents = false: %+v %v", p, err)
 	}
 	// Commands and comments.
 	writePerm(t, path, "allow = [\"go test\", 'make test']\n"+
@@ -102,8 +98,9 @@ func TestReadPolicy(t *testing.T) {
 		{"rule syntax in a command", "allow = [\"go test:*\"]\n", "has a star"},
 		{"two spaces", "allow = [\"go  test\"]\n", "two spaces in a row"},
 		{"tab", "allow = [\"go\\ttest\"]\n", "control character"},
-		{"isolation unknown", "isolation = \"everywhere\"\n", `isolation must be`},
-		{"isolation not a string", "isolation = true\n", "wrong type"},
+		{"limit infinite", "[limits]\nmax_cost_usd_per_tree = inf\n", "max_cost_usd_per_tree must be 0"},
+		{"limit nan", "[limits]\nmax_cost_usd_per_tree = nan\n", "max_cost_usd_per_tree must be 0"},
+		{"limit positive infinity", "[limits]\nmax_cost_usd_per_tree = +inf\n", "max_cost_usd_per_tree must be 0"},
 		{"limit negative", "[limits]\nmax_cost_usd_per_tree = -1.0\n", "max_cost_usd_per_tree must be 0"},
 		{"limit not a number", "[limits]\nmax_cost_usd_per_tree = \"10\"\n", "wrong type"},
 		{"history budget out of range", "[context]\nhistory_budget = 2.0\n", "history_budget must be above 0"},
@@ -169,92 +166,6 @@ func TestHomeFilesPolicy(t *testing.T) {
 	}
 }
 
-// sandbox.read moved to home_files in 0.5.2: a permissions.toml or a PUT
-// body that still holds it reads with its value as home_files, unless it
-// sets home_files too, which wins. A wrong type is still refused. The old
-// [sandbox] mode and [network], retired at the Copy level, are dropped
-// without error.
-func TestSandboxReadMoved(t *testing.T) {
-	p, err := ParsePolicy([]byte("[sandbox]\nmode = \"on\"\nread = [\"~/.aws/config\"]\n"))
-	if err != nil || len(p.HomeFiles) != 1 || p.HomeFiles[0] != "~/.aws/config" {
-		t.Fatalf("file: %v %v", p.HomeFiles, err)
-	}
-	p, err = DecodePolicy([]byte(`{"sandbox":{"mode":"on","read":["~/.aws/config"]}}`))
-	if err != nil || len(p.HomeFiles) != 1 || p.HomeFiles[0] != "~/.aws/config" {
-		t.Fatalf("body: %v %v", p.HomeFiles, err)
-	}
-	p, err = ParsePolicy([]byte("home_files = [\"~/.gitconfig\"]\n[sandbox]\nread = [\"~/.aws/config\"]\n"))
-	if err != nil || len(p.HomeFiles) != 1 || p.HomeFiles[0] != "~/.gitconfig" {
-		t.Fatalf("file with both: %v %v", p.HomeFiles, err)
-	}
-	p, err = DecodePolicy([]byte(`{"home_files":["~/.gitconfig"],"sandbox":{"read":["~/.aws/config"]}}`))
-	if err != nil || len(p.HomeFiles) != 1 || p.HomeFiles[0] != "~/.gitconfig" {
-		t.Fatalf("body with both: %v %v", p.HomeFiles, err)
-	}
-	if _, err := ParsePolicy([]byte("[sandbox]\nread = \"~/.aws/config\"\n")); err == nil || !strings.Contains(err.Error(), "wrong type") {
-		t.Errorf("file with a string: %v", err)
-	}
-	if _, err := DecodePolicy([]byte(`{"sandbox":{"read":"~/.aws/config"}}`)); err == nil || !strings.Contains(err.Error(), "wrong type") {
-		t.Errorf("body with a string: %v", err)
-	}
-}
-
-// commands, the switch of the person's "!" commands, is retired in 0.5: a
-// permissions.toml or a PUT body from before that still holds it reads as
-// if it did not, whatever its value, and the policy written back has no
-// such key. Another unknown key is still refused.
-func TestCommandsKeyRetired(t *testing.T) {
-	for _, src := range []string{"commands = true\n", "commands = false\nsubagents = false\n", "commands = \"no\"\n"} {
-		p, err := ParsePolicy([]byte(src))
-		if err != nil {
-			t.Fatalf("%q: %v", src, err)
-		}
-		if strings.Contains(string(FormatPolicy(p)), "\ncommands =") {
-			t.Errorf("%q: the policy written back holds commands", src)
-		}
-	}
-	p, err := DecodePolicy([]byte(`{"commands":false,"subagents":false}`))
-	if err != nil {
-		t.Fatalf("JSON with commands: %+v %v", p, err)
-	}
-	for _, src := range []string{"subscriptions_on_runners = \"own\"\n", "subscriptions_on_runners = \"off\"\n"} {
-		p, err := ParsePolicy([]byte(src))
-		if err != nil {
-			t.Fatalf("%q: %v", src, err)
-		}
-		if strings.Contains(string(FormatPolicy(p)), "subscriptions_on_runners") {
-			t.Errorf("%q: the policy written back holds subscriptions_on_runners", src)
-		}
-	}
-	if _, err := DecodePolicy([]byte(`{"subscriptions_on_runners":"own"}`)); err != nil {
-		t.Errorf("JSON with subscriptions_on_runners: %v", err)
-	}
-	if _, err := ParsePolicy([]byte("command = true\n")); err == nil || !strings.Contains(err.Error(), `unknown key "command"`) {
-		t.Errorf("an unknown key: %v", err)
-	}
-	if _, err := DecodePolicy([]byte(`{"command":true}`)); err == nil {
-		t.Error("JSON accepted an unknown key")
-	}
-}
-
-// unlisted is retired in 0.6.5: a permissions.toml or a PUT body that still
-// holds it reads as if it did not, whatever its value, and the policy written
-// back has no such key. A command or tool on no list is always held now.
-func TestUnlistedKeyRetired(t *testing.T) {
-	for _, src := range []string{"unlisted = \"ask\"\n", "unlisted = \"refuse\"\n", "unlisted = true\n"} {
-		p, err := ParsePolicy([]byte(src))
-		if err != nil {
-			t.Fatalf("%q: %v", src, err)
-		}
-		if strings.Contains(string(FormatPolicy(p)), "\nunlisted =") {
-			t.Errorf("%q: the policy written back holds unlisted", src)
-		}
-	}
-	if _, err := DecodePolicy([]byte(`{"unlisted":"refuse"}`)); err != nil {
-		t.Errorf("JSON with unlisted: %v", err)
-	}
-}
-
 // A vendor sign-in file is refused in home_files, in words that say why,
 // however it is written; the usual config list holds none.
 func TestHomeFilesSignInRefused(t *testing.T) {
@@ -272,50 +183,6 @@ func TestHomeFilesSignInRefused(t *testing.T) {
 		if _, err := ParsePolicy([]byte("home_files = [" + strconv.Quote(f) + "]\n")); err != nil {
 			t.Errorf("%s: %v", f, err)
 		}
-	}
-}
-
-// TestA15OldSwitchInBodyChangesNoList: the retired switches agent_api.tools,
-// subagents and edit in a PUT or PATCH body are left out, as every retired key
-// is, and write no rule: there is one way to write the lists.
-func TestA15OldSwitchInBodyChangesNoList(t *testing.T) {
-	bodies := []string{`{"subagents":true}`, `{"subagents":false}`, `{"agent_api":{"tools":false}}`,
-		`{"agent_api":{"tools":true}}`, `{"edit":"none"}`, `{"edit":"session"}`, `{"edit":"no-edits"}`, `{"agent_api":{"tools":null}}`}
-	def := DefaultPolicy()
-	for _, b := range bodies {
-		p, err := DecodePolicy([]byte(b))
-		if err != nil {
-			t.Fatalf("PUT %s: %v", b, err)
-		}
-		if !slices.Equal(p.Allow, def.Allow) || !slices.Equal(p.Ask, def.Ask) || !slices.Equal(p.Forbid, def.Forbid) {
-			t.Errorf("PUT %s changed a list: allow %v ask %v forbid %v", b, p.Allow, p.Ask, p.Forbid)
-		}
-	}
-	d, err := openDB(filepath.Join(home(t), DBFile), fixedNow, len(upgradeSteps))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
-	set := Policy{Allow: []string{"git status", "tool:*"}, Forbid: []string{"rm -rf /"}, Ask: []string{"deploy"}}
-	want, v, err := d.SetPolicy(set, Any)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, b := range bodies {
-		change, err := DecodePolicyChange([]byte(b))
-		if err != nil {
-			t.Fatalf("PATCH %s: %v", b, err)
-		}
-		got, gv, err := d.ChangePolicy(change, Any)
-		if err != nil {
-			t.Fatalf("PATCH %s: %v", b, err)
-		}
-		if gv != v || !slices.Equal(got.Allow, want.Allow) || !slices.Equal(got.Ask, want.Ask) || !slices.Equal(got.Forbid, want.Forbid) {
-			t.Errorf("PATCH %s changed the policy: allow %v ask %v forbid %v", b, got.Allow, got.Ask, got.Forbid)
-		}
-	}
-	if cs, _, _ := d.Changes(); len(cs) != 1 {
-		t.Errorf("%d changes, want only the PUT's: the old switches made a change", len(cs))
 	}
 }
 
@@ -337,7 +204,7 @@ func TestA16AbsentForbidIsDefault(t *testing.T) {
 	if p.Forbid == nil || len(p.Forbid) != 0 {
 		t.Errorf("an empty forbid = %v, want it empty", p.Forbid)
 	}
-	d, err := openDB(filepath.Join(home(t), DBFile), fixedNow, len(upgradeSteps))
+	d, err := OpenDB(filepath.Join(t.TempDir(), DBFile), fixedNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -350,53 +217,71 @@ func TestA16AbsentForbidIsDefault(t *testing.T) {
 	}
 }
 
-// TestA6IsolationNone: a stored isolation "none" reads as auto, wherever a
-// stored policy is read (the database, a permissions.toml, a server's reply,
-// the rules a turn took); a new one is refused, in words that say why.
-func TestA6IsolationNone(t *testing.T) {
-	for _, b := range []string{`{"isolation":"none"}`} {
-		if _, err := DecodePolicy([]byte(b)); err == nil || !strings.Contains(err.Error(), "retired") {
-			t.Errorf("PUT %s: %v, want a refusal", b, err)
+// TestIsolationRetired: the isolation setting retired in 0.6.12, with every
+// value it had ("none" was retired before it). Wherever an older build's
+// value is read (a PUT, a PATCH, the database, a permissions.toml, a server's
+// reply, the rules a turn took), the key is left out and every other key
+// reads as it was stored.
+func TestIsolationRetired(t *testing.T) {
+	// A body or a file that still sends a retired key is refused, as any
+	// unknown key is: no code reads an older release's shape (his rule,
+	// 2026-12-17). commands (0.5), unlisted (0.6.5) and the 0.5 switches
+	// among them.
+	for _, b := range []string{`{"isolation":"git","forbid":["git push"]}`, `{"commands":false}`, `{"unlisted":"refuse"}`,
+		`{"subagents":true}`, `{"agent_api":{"tools":false}}`, `{"edit":"none"}`, `{"sandbox":{"read":["~/.aws/config"]}}`} {
+		if _, err := DecodePolicy([]byte(b)); err == nil {
+			t.Errorf("PUT %s was taken", b)
 		}
-		if _, err := DecodePolicyChange([]byte(b)); err == nil || !strings.Contains(err.Error(), "retired") {
-			t.Errorf("PATCH %s: %v, want a refusal", b, err)
+		if _, err := DecodePolicyChange([]byte(b)); err == nil {
+			t.Errorf("PATCH %s was taken", b)
 		}
 	}
-	// Stored in the database by an older build.
-	dir := home(t)
-	d, err := openDB(filepath.Join(dir, DBFile), fixedNow, len(upgradeSteps))
+	for _, f := range []string{"isolation = \"git\"\n", "commands = false\n", "unlisted = \"ask\"\n", "subagents = false\n",
+		"[agent_api]\ntools = false\n", "[sandbox]\nread = [\"~/.aws/config\"]\n"} {
+		if _, err := ParsePolicy([]byte(f)); err == nil || !strings.Contains(err.Error(), "unknown key") {
+			t.Errorf("a file with %q: %v, want unknown key", f, err)
+		}
+	}
+	// A row an older build stored is read with the key left out: the
+	// stored policy is read over the defaults, which have no such key.
+	dir := t.TempDir()
+	d, err := OpenDB(filepath.Join(dir, DBFile), fixedNow)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer d.Close()
-	if _, err := d.db.Exec(`INSERT INTO settings(name, value, updated) VALUES ('permissions', '{"isolation":"none","forbid":["git push"]}', 'x')`); err != nil {
+	if _, err := d.db.Exec(`INSERT INTO settings(name, value, updated) VALUES ('permissions', '{"isolation":"git","forbid":["git push"]}', 'x')`); err != nil {
 		t.Fatal(err)
 	}
 	p, _, err := d.Policy()
-	if err != nil || p.Isolation != IsolationAuto || !slices.Equal(p.Forbid, []string{"git push"}) {
-		t.Fatalf("stored none: isolation %q forbid %v %v, want auto and the stored forbid", p.Isolation, p.Forbid, err)
+	if err != nil || !slices.Equal(p.Forbid, []string{"git push"}) {
+		t.Fatalf("stored isolation: forbid %v %v, want the stored forbid", p.Forbid, err)
 	}
 	// A PATCH of another key still works on it.
 	if _, _, err := d.ChangePolicy(Policy{Ask: []string{"deploy"}}, Any); err != nil {
-		t.Errorf("a PATCH beside a stored none: %v", err)
+		t.Errorf("a PATCH beside a stored isolation: %v", err)
 	}
-	// A permissions.toml of an older build.
-	if q, err := ParsePolicy([]byte("isolation = \"none\"\n")); err != nil || q.Isolation != IsolationAuto {
-		t.Errorf("a file's none: %q %v, want auto", q.Isolation, err)
-	}
-	// A server older than this runner.
-	old := DefaultPolicy()
-	old.Isolation = IsolationNone
-	snap, err := FromRunner(RunnerSettings{Permissions: old})
-	if err != nil || snap.Policy.Isolation != IsolationAuto {
-		t.Errorf("a server's none: %q %v, want auto", snap.Policy.Isolation, err)
-	}
-	// The rules a turn took under an older build.
-	if err := d.KeepRules(old, "v_old"); err != nil {
+	// A server older than this runner sends the key in its JSON.
+	var rs RunnerSettings
+	if err := json.Unmarshal([]byte(`{"permissions":{"isolation":"git","forbid":["git push"]}}`), &rs); err != nil {
 		t.Fatal(err)
 	}
-	if kept, found, err := d.Rules("v_old"); err != nil || !found || kept.Isolation != IsolationAuto {
-		t.Errorf("kept rules' none: %q %v %v, want auto", kept.Isolation, found, err)
+	if snap, err := FromRunner(rs); err != nil || !slices.Equal(snap.Policy.Forbid, []string{"git push"}) {
+		t.Errorf("a server's isolation: %v %v, want the forbid it sent", snap.Policy.Forbid, err)
+	}
+	// The rules a turn took under an older build.
+	if _, err := d.db.Exec(`INSERT INTO rules(version, policy, kept) VALUES ('v_old', '{"isolation":"git","forbid":["git push"]}', 'x')`); err != nil {
+		t.Fatal(err)
+	}
+	if kept, found, err := d.Rules("v_old"); err != nil || !found || !slices.Equal(kept.Forbid, []string{"git push"}) {
+		t.Errorf("kept rules: %v %v %v, want the kept forbid", kept.Forbid, found, err)
+	}
+	// Nothing this build writes names it.
+	if strings.Contains(string(FormatPolicy(p)), "isolation") {
+		t.Error("the starter layout still names isolation")
+	}
+	if out, _ := json.Marshal(p); strings.Contains(string(out), "isolation") {
+		t.Errorf("a policy's JSON still names isolation: %s", out)
 	}
 }
 
@@ -427,15 +312,33 @@ func TestA12PutAwaySaysCopy(t *testing.T) {
 	}
 }
 
-func TestB16TOMLFalseSubagents(t *testing.T) {
-	p, err := ParsePolicy([]byte("allow = [\"tool:subagent\"]\nsubagents = false\n"))
-	if err != nil {
-		t.Fatal(err)
+// [limits] max_minutes_per_agent_turn: 180 minutes when left out, written
+// out in the policy, the person's own value read, 0 off, and a value out of
+// range refused with words that name the key (#487).
+func TestAgentTurnLimitPolicy(t *testing.T) {
+	def := DefaultPolicy()
+	if def.Limits.MaxMinutesPerAgentTurn == nil || *def.Limits.MaxMinutesPerAgentTurn != 180 || def.AgentTurnLimit() != 180*60 {
+		t.Fatalf("default: %v, limit %d", def.Limits.MaxMinutesPerAgentTurn, def.AgentTurnLimit())
 	}
-	if !slices.Contains(p.Forbid, "tool:subagent") {
-		t.Errorf("subagents=false did not produce Forbid tool:subagent; forbid=%v", p.Forbid)
+	if !strings.Contains(string(FormatPolicy(def)), "\nmax_minutes_per_agent_turn = 180 ") {
+		t.Fatalf("the policy does not show the default:\n%s", FormatPolicy(def))
 	}
-	if slices.Contains(p.Allow, "tool:subagent") {
-		t.Errorf("subagents=false did not remove tool:subagent from Allow; allow=%v", p.Allow)
+	dir, home := t.TempDir(), t.TempDir()
+	path := filepath.Join(dir, PolicyFile)
+	for _, tc := range []struct {
+		value string
+		want  int64
+	}{{"45", 45 * 60}, {"0", 0}} {
+		writePerm(t, path, "[limits]\nmax_minutes_per_agent_turn = "+tc.value+"\n")
+		if p, err := load(path, home); err != nil || p.AgentTurnLimit() != tc.want {
+			t.Fatalf("max_minutes_per_agent_turn = %s: %d %v, want %d", tc.value, p.AgentTurnLimit(), err, tc.want)
+		}
+	}
+	for _, bad := range []int{-1, 7*24*60 + 1} {
+		p := DefaultPolicy()
+		p.Limits.MaxMinutesPerAgentTurn = &bad
+		if err := p.Check(); err == nil || !strings.Contains(err.Error(), "max_minutes_per_agent_turn") {
+			t.Fatalf("max_minutes_per_agent_turn = %d: %v, want refused", bad, err)
+		}
 	}
 }

@@ -8,6 +8,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -90,10 +91,13 @@ func (r xRunner) login(cli string) (string, string) {
 // 2026-12-02). A report goes stale only after three intervals with no probe
 // ended, so a 3 s interval holds a probe of up to 9 s, twice that.
 func TestXProcRunnerReport(t *testing.T) {
+	t.Parallel()
 	const probe = 3 * time.Second
 	x := startServerEnv(t, []string{"AGENTBUS_TEST_PROBE_MS=3000"})
-	// claude's status command answers 0 (logged in); codex's answers 1.
-	x.setAgentEnv("AGENTBUS_FAKE_AUTH_EXIT=0", "AGENTBUS_FAKE_LOGIN_EXIT=1", "AGENTBUS_FAKE_VERSION=2.1.333")
+	// claude's status command answers 0 (logged in); codex's answers 1;
+	// agy's prints its quota as agy 1.5.25 did (harness/agy_test.go).
+	x.setAgentEnv("ABTEST_FAKE_AUTH_EXIT=0", "ABTEST_FAKE_LOGIN_EXIT=1", "ABTEST_FAKE_VERSION=2.1.333",
+		"ABTEST_FAKE_USAGE_EXIT=0", "ABTEST_FAKE_USAGE_STDOUT="+agyUsageJSON)
 	cmd := x.startRunner(x.base, "reporter")
 
 	// The first probe ends some seconds after the runner starts.
@@ -107,8 +111,9 @@ func TestXProcRunnerReport(t *testing.T) {
 	for cli, want := range map[string][2]string{
 		"claude":   {"yes", ""},
 		"codex":    {"no", ""},
-		"opencode": {"unknown", queue.ReasonNoStatusCommand},
-		"shell":    {"unknown", queue.ReasonNoStatusCommand},
+		"agy":      {"yes", ""},
+		"opencode": {"unknown", queue.ReasonNoLogin},
+		"shell":    {"unknown", queue.ReasonNoLogin},
 	} {
 		if login, reason := r.login(cli); login != want[0] || reason != want[1] {
 			t.Errorf("%s: login %q reason %q, want %v", cli, login, reason, want)
@@ -129,6 +134,34 @@ func TestXProcRunnerReport(t *testing.T) {
 	}
 	if r.Inventory == nil || r.Inventory.Turns.Total < 1 || r.Inventory.FolderJobs.Total != queue.FolderCapacity {
 		t.Errorf("inventory %+v", r.Inventory)
+	}
+	// The quota agy usage printed is agy's plan usage, read on that runner.
+	code, b := x.get("/api/v0/plan-usage")
+	var usage struct {
+		Subscriptions []struct {
+			Harness string `json:"harness"`
+			Usage   []struct {
+				Window        string     `json:"window"`
+				WindowMinutes int        `json:"window_minutes"`
+				UsedPercent   float64    `json:"used_percent"`
+				ResetsAt      *time.Time `json:"resets_at"`
+				Runner        string     `json:"runner"`
+			} `json:"usage"`
+		} `json:"subscriptions"`
+	}
+	if code != 200 || json.Unmarshal(b, &usage) != nil {
+		t.Fatalf("plan usage: %d %s", code, b)
+	}
+	found := false
+	for _, s := range usage.Subscriptions {
+		for _, u := range s.Usage {
+			if s.Harness == "agy" && u.Window == "gemini-weekly" && u.WindowMinutes == 10080 && u.UsedPercent == 5 && u.ResetsAt != nil && u.Runner == r.ID {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Errorf("plan usage has no agy reading of the runner: %s", b)
 	}
 	// The beat keeps the report fresh while the runner runs: reported_at
 	// moves with each probe, so it never reads stale across a whole grace
@@ -163,11 +196,16 @@ func TestXProcRunnerReport(t *testing.T) {
 	}
 }
 
+// agyUsageJSON is agy usage --json signed in, as agy 1.5.25 printed it on
+// 2026-12-07, descriptions cut.
+const agyUsageJSON = `{"conversation_id":"","status":"SUCCESS","response":"","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.9496623873710632,"reset_time":"2026-12-13T22:51:26Z"}]}]}}}`
+
 // A runner of an older protocol is refused with a plain sentence at sign-in
 // and at take, while its heartbeat keeps it online; control keeps the
 // refusal on its row, and its logins read unknown (older_agentbus). The test
 // process plays the older runner: a build of protocol 8 cannot be had here.
 func TestXProcOlderRunnerRefused(t *testing.T) {
+	t.Parallel()
 	x := startServer(t)
 	post := func(path, tok, body string) (int, string) {
 		t.Helper()
@@ -190,12 +228,12 @@ func TestXProcOlderRunnerRefused(t *testing.T) {
 		t.Fatalf("login of protocol 8: %d %s", code, body)
 	}
 	// A machine that joined under this release, then ran an older one.
-	code, body = post("/api/v0/runner/login", "", `{"name":"old","capacity":1,"protocol":11}`)
+	code, body = post("/api/v0/runner/login", "", `{"name":"old","capacity":1,"protocol":13,"capabilities":{"machine":"con_00000000000000ab"}}`)
 	var started jobs.LoginStarted
 	if code != 201 || json.Unmarshal([]byte(body), &started) != nil {
 		t.Fatalf("login: %d %s", code, body)
 	}
-	if code, b := x.post("/api/v0/runners/pending/"+started.Login+"/approve", map[string]string{"code": started.Code}); code != 200 {
+	if code, b := x.post("/api/v0/runners/pending/"+started.Login+"/approve", map[string]string{"code": started.Code}); code != 204 {
 		t.Fatalf("approve: %d %s", code, b)
 	}
 	code, body = post("/api/v0/runner/heartbeat", started.Token,
@@ -204,7 +242,7 @@ func TestXProcOlderRunnerRefused(t *testing.T) {
 		t.Fatalf("heartbeat of protocol 8: %d %s", code, body)
 	}
 	code, body = post("/api/v0/runner/take", started.Token, `{"wait_ms":0,"protocol":8,"lane":"interactive"}`)
-	if code != 400 || !strings.Contains(body, "another runner protocol than control (11): run the same agentbus release on both") {
+	if code != 400 || !strings.Contains(body, fmt.Sprintf("another runner protocol than control (%d): run the same agentbus release on both", jobs.ProtocolVersion)) {
 		t.Fatalf("take of protocol 8: %d %s", code, body)
 	}
 	// Its next heartbeat names no protocol, and leaves the refusal on.

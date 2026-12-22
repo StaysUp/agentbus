@@ -36,6 +36,7 @@ func claudeMain(prompt string, steps ...string) string {
 }
 
 func TestXProcUpdateDuringATurn(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	moved, askOut, seenOut := filepath.Join(dir, "moved"), filepath.Join(dir, "ask"), filepath.Join(dir, "seen")
 	// told and taken: the vendor saw the note, and the update's answer.
@@ -85,7 +86,7 @@ func TestXProcUpdateDuringATurn(t *testing.T) {
 	}
 	raw, _ := json.Marshal(steps)
 	x := startServerEnv(t, []string{"AGENTBUS_TEST_UPSTREAM=" + upstream.URL}, "claude")
-	x.setAgentEnv("AGENTBUS_FAKE_STEPS=" + string(raw))
+	x.setAgentEnv("ABTEST_FAKE_STEPS=" + string(raw))
 	folder := t.TempDir()
 	if err := os.WriteFile(filepath.Join(folder, "a.txt"), []byte("line1\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -129,7 +130,7 @@ func TestXProcUpdateDuringATurn(t *testing.T) {
 	one := start("one")
 	waitFor(t, "the running turn's first call", func() bool { return len(seen()) >= 1 })
 	two := start("two")
-	waitFor(t, "the other turn ended", func() bool { return x.turnState(two.Turn) == "finished" })
+	waitFor(t, "the other turn ended", func() bool { return x.turnState(two.Turn) == "completed" })
 	apply(workspaceOf(two.Session), two.Turn)
 	if b, err := os.ReadFile(filepath.Join(folder, "theirs.txt")); err != nil || string(b) != "from the other workspace\n" {
 		t.Fatalf("the folder did not move: %q, %v", b, err)
@@ -137,7 +138,7 @@ func TestXProcUpdateDuringATurn(t *testing.T) {
 	if err := os.WriteFile(moved, []byte("go"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the running turn ended", func() bool { return x.turnState(one.Turn) == "finished" })
+	waitFor(t, "the running turn ended", func() bool { return x.turnState(one.Turn) == "completed" })
 
 	// The calls after the folder moved: the note that it changed, then the
 	// update's answer naming the file it took in.

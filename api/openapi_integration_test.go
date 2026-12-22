@@ -67,6 +67,7 @@ func fill(t *testing.T, st *store.Store) {
 // every kind, the stream, a program's event, a run's 202, and
 // errors.
 func TestOpenAPIResponsesMatch(t *testing.T) {
+	t.Parallel()
 	doc := loadSpec(t)
 	folder := t.TempDir()
 	// A run's child: a shell that prints claude's result line and exits.
@@ -122,6 +123,7 @@ func TestOpenAPIResponsesMatch(t *testing.T) {
 	check(t, doc, e, "GET", "/api/v0/turns/t_none/calls", "", true, 404)
 	check(t, doc, e, "GET", "/api/v0/sessions/s1", "", true, 200)
 	check(t, doc, e, "GET", "/api/v0/sessions/nobody", "", true, 404)
+	check(t, doc, e, "GET", "/api/v0/sessions/nobody/context", "", true, 404)
 	check(t, doc, e, "PATCH", "/api/v0/sessions/s1", `{"title":"Named"}`, true, 200)
 	check(t, doc, e, "PATCH", "/api/v0/sessions/s1", `{"closed":false}`, true, 400)
 	check(t, doc, e, "POST", "/api/v0/turns/t_none/stop", "", true, 404)
@@ -150,6 +152,7 @@ func TestOpenAPIResponsesMatch(t *testing.T) {
 	}
 	check(t, doc, e, "GET", "/api/v0/sessions/s1/search?q=hi&limit=1", "", true, 200)
 	check(t, doc, e, "GET", "/api/v0/sessions/s1/search", "", true, 400)
+	check(t, doc, e, "GET", "/api/v0/sessions/nobody/search?q=hi", "", true, 404)
 	check(t, doc, e, "GET", "/api/v0/openapi.json", "", false, 200)
 
 	// Errors.

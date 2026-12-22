@@ -20,20 +20,21 @@ import (
 // control's alone, tested in queue/lanes_test.go and, with a runner over HTTP,
 // TestPersonsMessageGoesAheadOfAskedBuilders.
 func TestXProcPersonsTurnsStartAtOnce(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	x := &xproc{t: t, bin: agentbusBinary(t), serverHome: t.TempDir(), agentEnv: fakeLoginVars(t)}
-	env := append(os.Environ(), "AGENTBUS_HOME="+x.serverHome)
+	env := append(ownEnv(t).Environ(), "AGENTBUS_HOME="+x.serverHome)
 	addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0", "-replay=false"}, env, reListening)
 	x.base, x.tok = "http://"+addr, readToken(t, x.serverHome)
 	release := filepath.Join(t.TempDir(), "release")
 	t.Cleanup(func() { os.WriteFile(release, nil, 0o600) })
-	x.setAgentEnv("AGENTBUS_FAKE_WAIT="+release, `AGENTBUS_FAKE_STDOUT={"type":"result","session_id":"lanes-test","result":"done"}`)
+	x.setAgentEnv("ABTEST_FAKE_WAIT="+release, `ABTEST_FAKE_STDOUT={"type":"result","session_id":"lanes-test","result":"done"}`)
 	runnerHome := t.TempDir()
 	signInRunner(t, x.base, x.tok, runnerHome, "far")
 	fakeDir := fakeAgentDir(t)
-	runnerEnv := append(os.Environ(), "AGENTBUS_HOME="+runnerHome,
+	runnerEnv := append(ownEnv(t).Environ(), runnerFolderEnv(runnerHome),
 		"PATH="+fakeDir+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"AGENTBUS_FAKE_AGENT=1", "ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CODEX_HOME="+t.TempDir())
+		"ABTEST_FAKE_AGENT=1", "ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CODEX_HOME="+t.TempDir())
 	runnerEnv = append(runnerEnv, x.agentEnv...)
 	x.spawn(t, "runner:far", []string{"runner", "-server", x.base, "-name", "far", "-capacity", "1", "-folder", folder, "-replay=false"}, runnerEnv, reRunnerReady)
 	x.waitFolders(1)
@@ -99,7 +100,7 @@ func TestXProcPersonsTurnsStartAtOnce(t *testing.T) {
 			if code != 200 || json.Unmarshal(raw, &s) != nil {
 				t.Fatalf("turn %s: %d %s", id, code, raw)
 			}
-			if s.Turn.State == "running" {
+			if s.Turn.State == "working" {
 				n++
 			}
 		}

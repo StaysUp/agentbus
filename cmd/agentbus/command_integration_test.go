@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -56,16 +57,16 @@ func newCommandEnvVia(t *testing.T, slow time.Duration) *commandEnv {
 // link that fails part way.
 func newCommandEnvOf(t *testing.T, slow time.Duration, program string, pass func(n int) bool) *commandEnv {
 	t.Helper()
-	t.Setenv("AGENTBUS_FAKE_AGENT", "1")
-	t.Setenv("CODEX_HOME", t.TempDir())
-	t.Setenv("ANTHROPIC_BASE_URL", "")
-	t.Setenv("OPENAI_BASE_URL", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_AGENT", "1")
+	ownEnv(t).Setenv("CODEX_HOME", t.TempDir())
+	ownEnv(t).Setenv("ANTHROPIC_BASE_URL", "")
+	ownEnv(t).Setenv("OPENAI_BASE_URL", "")
 	// The vendor's session id, as Claude Code prints it, so the session's next
 	// turn (the delivered result, the person's own) continues it.
-	t.Setenv("AGENTBUS_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"command-test"}`+"\n")
+	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"command-test"}`+"\n")
 	serverHome, runnerHome := t.TempDir(), t.TempDir()
 	loginFake(t)
-	server, err := start(config{mode: modeServer, listen: "127.0.0.1:0", home: serverHome, upstream: mustURL("http://127.0.0.1:1"),
+	server, err := startT(t, config{mode: modeServer, listen: "127.0.0.1:0", home: serverHome, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
 	if err != nil {
 		t.Fatal(err)
@@ -73,7 +74,7 @@ func newCommandEnvOf(t *testing.T, slow time.Duration, program string, pass func
 	t.Cleanup(server.stop)
 	tok := readToken(t, serverHome)
 	folder := t.TempDir()
-	fr, err := folders.Open(filepath.Join(runnerHome, "folders.json"))
+	fr, err := runnerFolders(runnerHome)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,13 +105,26 @@ func newCommandEnvOf(t *testing.T, slow time.Duration, program string, pass func
 		controlURL = px.URL
 	}
 	signInRunner(t, controlURL, tok, runnerHome, "far")
-	r, err := start(config{mode: modeRunner, listen: "127.0.0.1:0", home: runnerHome, upstream: mustURL("http://127.0.0.1:1"),
+	r, err := startT(t, config{mode: modeRunner, listen: "127.0.0.1:0", home: stateOf(runnerHome), work: workOf(runnerHome), upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, lookPath: func(string) (string, error) { return program, nil }, noReplay: true,
 		server: controlURL, runnerName: "far", folders: []string{folder}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(r.stop)
+	// A failed test says what the runner and control logged: why a turn was
+	// refused before its start (run.refused, a job's end) is written there
+	// only. Registered last, so it runs first, while both are still up.
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		for _, l := range []string{filepath.Join(stateOf(runnerHome), "logs", "service.log"), filepath.Join(serverHome, "logs", "service.log")} {
+			if b, err := os.ReadFile(l); err == nil {
+				t.Logf("%s:\n%s", l, b)
+			}
+		}
+	})
 	return &commandEnv{server: server, runner: r, tok: tok, folder: folder, ref: ref, machine: machine}
 }
 
@@ -121,9 +135,9 @@ func askCommand(t *testing.T, line string) string {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "mcp-out")
 	args, _ := json.Marshal(map[string]any{"name": "run_command", "arguments": map[string]any{"command": line}})
-	t.Setenv("AGENTBUS_FAKE_MCP_PROMPT", "run it")
-	t.Setenv("AGENTBUS_FAKE_MCP", string(args))
-	t.Setenv("AGENTBUS_FAKE_MCP_OUT", out)
+	ownEnv(t).Setenv("ABTEST_FAKE_MCP_PROMPT", "run it")
+	ownEnv(t).Setenv("ABTEST_FAKE_MCP", string(args))
+	ownEnv(t).Setenv("ABTEST_FAKE_MCP_OUT", out)
 	return out
 }
 
@@ -150,7 +164,7 @@ func commandOf(t *testing.T, out string) string {
 	var res struct {
 		Command, State string
 	}
-	if json.Unmarshal([]byte(rpc.Result.Content[0].Text), &res) != nil || !strings.HasPrefix(res.Command, "t_") || res.State != "queued" {
+	if json.Unmarshal([]byte(rpc.Result.Content[0].Text), &res) != nil || !strings.HasPrefix(res.Command, "t_") || res.State != "submitted" {
 		t.Fatalf("run_command's result: %s", rpc.Result.Content[0].Text)
 	}
 	return res.Command
@@ -218,9 +232,10 @@ func deliveredOf(t *testing.T, svc *service, j queue.Job) queue.Job {
 // same folder as it is); a new turn arrives in the session with its exit code
 // and the end of its output, as a command's end always did.
 func TestRunCommandEndsTheTurnAndWakesTheSession(t *testing.T) {
+	t.Parallel()
 	e := newCommandEnv(t)
 	out := askCommand(t, `echo first-line; echo to-stderr >&2; echo made > made-by-command.txt; exit 3`)
-	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "sandbox": false})
+	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "mode": "direct"})
 	code, asking := startTurn(t, e.server, e.tok, map[string]any{"session": sess, "agent": "claude", "prompt": "run it"})
 	if code != 202 {
 		t.Fatalf("POST /api/v0/turns: %d", code)
@@ -259,9 +274,10 @@ func TestRunCommandEndsTheTurnAndWakesTheSession(t *testing.T) {
 // A stopped command: its tree ends, it reads stopped, and its result still
 // comes back to the asking session, saying so.
 func TestRunCommandStopped(t *testing.T) {
+	t.Parallel()
 	e := newCommandEnv(t)
 	out := askCommand(t, `echo started; sleep 100000`) // only the stop ends it
-	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "sandbox": false})
+	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "mode": "direct"})
 	code, asking := startTurn(t, e.server, e.tok, map[string]any{"session": sess, "agent": "claude", "prompt": "run it"})
 	if code != 202 {
 		t.Fatalf("POST /api/v0/turns: %d", code)
@@ -288,7 +304,7 @@ func TestRunCommandStopped(t *testing.T) {
 		t.Fatalf("a second stop of an ended command: %d, want 409", code)
 	}
 	d := deliveredOf(t, e.server, j)
-	if !strings.Contains(d.Spec.Prompt, "State: stopped") || !strings.Contains(d.Spec.Prompt, "started") {
+	if !strings.Contains(d.Spec.Prompt, "State: canceled") || !strings.Contains(d.Spec.Prompt, "started") {
 		t.Fatalf("the delivered prompt:\n%s", d.Spec.Prompt)
 	}
 }
@@ -297,13 +313,14 @@ func TestRunCommandStopped(t *testing.T) {
 // for nothing there: it starts while the turn that asked for it still runs,
 // and a turn the person sends to the session runs and ends while it runs.
 func TestRunCommandRunsBesideItsTurn(t *testing.T) {
+	t.Parallel()
 	e := newCommandEnv(t)
 	dir := t.TempDir()
 	hold, release := filepath.Join(dir, "hold"), filepath.Join(dir, "release")
 	out := askCommand(t, `echo running > `+filepath.Join(dir, "ran")+`; while [ ! -f `+release+` ]; do sleep 0.05; done; echo released`)
 	// The asking turn calls run_command, then keeps running until hold exists.
-	t.Setenv("AGENTBUS_FAKE_WAIT", hold)
-	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "sandbox": false})
+	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", hold)
+	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "mode": "direct"})
 	code, asking := startTurn(t, e.server, e.tok, map[string]any{"session": sess, "agent": "claude", "prompt": "run it"})
 	if code != 202 {
 		t.Fatalf("POST /api/v0/turns: %d", code)
@@ -319,12 +336,12 @@ func TestRunCommandRunsBesideItsTurn(t *testing.T) {
 	if a := waitState(t, e.server, e.tok, asking.ID); a.Ended != nil {
 		t.Fatalf("the asking turn ended early: %s", a.State)
 	}
-	t.Setenv("AGENTBUS_FAKE_WAIT", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", "")
 	os.WriteFile(hold, nil, 0o600)
 	asking = waitJob(t, e.server, e.tok, asking.ID)
 	// A turn the person sends meanwhile runs, and ends, while the command runs.
-	t.Setenv("AGENTBUS_FAKE_MCP_PROMPT", "")
-	t.Setenv("AGENTBUS_FAKE_MCP", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_MCP_PROMPT", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_MCP", "")
 	code, next := startTurn(t, e.server, e.tok, map[string]any{"session": sess, "agent": "claude", "prompt": "hello"})
 	if code != 202 {
 		t.Fatalf("POST /api/v0/turns while the command runs: %d", code)
@@ -356,6 +373,7 @@ func TestRunCommandRunsBesideItsTurn(t *testing.T) {
 // the turn's start to control before the child starts (run.Request.Recorded;
 // the gate, 2026-11-27, failed 1 run in 5 without it).
 func TestRunCommandNeverGetsMoreThanItsTurn(t *testing.T) {
+	t.Parallel()
 	e := newCommandEnvVia(t, 700*time.Millisecond)
 	setEdit := func(allowed bool) {
 		t.Helper()
@@ -376,15 +394,16 @@ func TestRunCommandNeverGetsMoreThanItsTurn(t *testing.T) {
 	}
 	line := `echo x > written-by-command.txt`
 	// try runs a turn of agent that hands line to AgentBus, over HTTP (as
-	// agentbus-api: a turn of the agent shell in a new session of its
+	// call_api: a turn of the agent shell in a new session of its
 	// workspace) or over MCP (the run_command tool), and returns the answer.
 	// mode is its workspace's: direct, copy or sandbox.
 	mode := "direct"
+	tries := 0
 	try := func(agent string, mcp bool) string {
 		t.Helper()
 		out := filepath.Join(t.TempDir(), "out")
-		t.Setenv("AGENTBUS_FAKE_MCP", "")
-		t.Setenv("AGENTBUS_FAKE_POST", "")
+		ownEnv(t).Setenv("ABTEST_FAKE_MCP", "")
+		ownEnv(t).Setenv("ABTEST_FAKE_POST", "")
 		ws := newWorkspaceOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "mode": mode})
 		inWS := func() string {
 			t.Helper()
@@ -399,12 +418,21 @@ func TestRunCommandNeverGetsMoreThanItsTurn(t *testing.T) {
 		sess := inWS()
 		if mcp {
 			askCommand(t, line)
-			t.Setenv("AGENTBUS_FAKE_MCP_OUT", out)
+			ownEnv(t).Setenv("ABTEST_FAKE_MCP_OUT", out)
 		} else {
-			t.Setenv("AGENTBUS_FAKE_MCP_PROMPT", "")
-			b, _ := json.Marshal(map[string]any{"session": inWS(), "agent": "shell", "prompt": line})
-			t.Setenv("AGENTBUS_FAKE_POST", "/api/v0/turns "+string(b))
-			t.Setenv("AGENTBUS_FAKE_POST_OUT", out)
+			ownEnv(t).Setenv("ABTEST_FAKE_MCP_PROMPT", "")
+			// The shell turn's session is one the asking turn's session
+			// opened, as call_api's two calls make it: a turn sends work
+			// only into its own branch (the tree rule, api.inBranch).
+			tries++
+			target := fmt.Sprintf("s_cmd_%d", tries)
+			if _, err := e.server.store.AppendOnce(event.Event{ID: "sc_" + target, Kind: event.SessionCreated, Session: target,
+				Workspace: ws, Time: time.Now().UTC(), Origin: &event.Origin{Kind: event.OriginAsked, Session: sess, Turn: "t_" + sess}}); err != nil {
+				t.Fatal(err)
+			}
+			b, _ := json.Marshal(map[string]any{"session": target, "agent": "shell", "prompt": line})
+			ownEnv(t).Setenv("ABTEST_FAKE_POST", "/api/v0/turns "+string(b))
+			ownEnv(t).Setenv("ABTEST_FAKE_POST_OUT", out)
 		}
 		code, j := startTurn(t, e.server, e.tok, map[string]any{"session": sess, "agent": agent, "prompt": "run it"})
 		if code != 202 {
@@ -479,7 +507,7 @@ func TestRunCommandNeverGetsMoreThanItsTurn(t *testing.T) {
 	}
 	mode = "copy"
 	for _, agent := range []string{"codex", "claude"} {
-		if got := try(agent, true); strings.Contains(got, `"isError":true`) || !strings.Contains(got, `\"state\":\"queued\"`) {
+		if got := try(agent, true); strings.Contains(got, `"isError":true`) || !strings.Contains(got, `\"state\":\"submitted\"`) {
 			t.Errorf("%s in a copy, run_command: %s, want its shell turn queued", agent, got)
 		}
 	}
@@ -493,10 +521,20 @@ func TestRunCommandNeverGetsMoreThanItsTurn(t *testing.T) {
 		if j.Spec.Harness != "shell" || direct[j.ID] {
 			continue
 		}
-		waitJob(t, e.server, e.tok, j.ID)
+		// The shell turn ran to its end first: a turn its runner refused
+		// before it started has no start in the record, so no wall to read
+		// (CI ubuntu, 2026-12-10: wall "" with no word of how the job ended).
+		ended := waitJob(t, e.server, e.tok, j.ID)
+		if ended.State != queue.Finished {
+			t.Errorf("the shell turn %s of a Copy turn ended %s %s: %s; its record: %q",
+				j.Turn, ended.State, ended.Reason, ended.Result, turnRecord(t, e.server.store, j.Session, j.Turn))
+			walled++
+			continue
+		}
 		level, err := e.server.store.TurnWall(j.Session, j.Turn)
 		if err != nil || level != "copy" || j.Spec.Wall != queue.WallCopy {
-			t.Errorf("the shell turn %s of a Copy turn: wall %q (%v), job wall %q, want copy", j.Turn, level, err, j.Spec.Wall)
+			t.Errorf("the shell turn %s of a Copy turn: wall %q (%v), job wall %q, want copy; its record: %q",
+				j.Turn, level, err, j.Spec.Wall, turnRecord(t, e.server.store, j.Session, j.Turn))
 		}
 		walled++
 	}
@@ -515,6 +553,7 @@ func TestRunCommandNeverGetsMoreThanItsTurn(t *testing.T) {
 //   - control never gets the run's end: every record the runner sends after
 //     the turn's start is lost on the link.
 func TestARunControlSawStartEndsThere(t *testing.T) {
+	t.Parallel()
 	notAProgram := filepath.Join(t.TempDir(), "claude")
 	if err := os.WriteFile(notAProgram, []byte("not a program\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -534,7 +573,7 @@ func TestARunControlSawStartEndsThere(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newCommandEnvOf(t, 0, c.program, c.pass)
-			sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "sandbox": false})
+			sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "mode": "direct"})
 			code, j := startTurn(t, e.server, e.tok, map[string]any{"session": sess, "agent": "claude", "prompt": "hi"})
 			if code != 202 {
 				t.Fatalf("POST /api/v0/turns: %d", code)
@@ -570,11 +609,12 @@ func TestARunControlSawStartEndsThere(t *testing.T) {
 // P1, 2026-11-28). The person's own "!" line, with the main token, runs in
 // the session it is sent to: TestXProcPersonsLineRunsInTheSessionsCopy.
 func TestShellTurnNeedsANewSession(t *testing.T) {
+	t.Parallel()
 	e := newCommandEnv(t)
-	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "sandbox": false})
+	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "mode": "direct"})
 	out := filepath.Join(t.TempDir(), "post-out")
-	t.Setenv("AGENTBUS_FAKE_POST", `/api/v0/turns {"session":"`+sess+`","agent":"shell","prompt":"echo hi"}`)
-	t.Setenv("AGENTBUS_FAKE_POST_OUT", out)
+	ownEnv(t).Setenv("ABTEST_FAKE_POST", `/api/v0/turns {"session":"`+sess+`","agent":"shell","prompt":"echo hi"}`)
+	ownEnv(t).Setenv("ABTEST_FAKE_POST_OUT", out)
 	code, asking := startTurn(t, e.server, e.tok, map[string]any{"session": sess, "agent": "claude", "prompt": "ask"})
 	if code != 202 {
 		t.Fatalf("POST /api/v0/turns: %d", code)
@@ -594,11 +634,12 @@ func TestShellTurnNeedsANewSession(t *testing.T) {
 // (review P2, 2026-11-28: the new-session check ran before the key was looked
 // up, so the retry was refused, 409, by the very turn it had made).
 func TestRunCommandRetriedAnswersTheSameCommand(t *testing.T) {
+	t.Parallel()
 	e := newCommandEnv(t)
 	out := askCommand(t, `echo once >> ran.txt`)
 	again := filepath.Join(t.TempDir(), "mcp-again")
-	t.Setenv("AGENTBUS_FAKE_MCP_AGAIN_OUT", again)
-	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "sandbox": false})
+	ownEnv(t).Setenv("ABTEST_FAKE_MCP_AGAIN_OUT", again)
+	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "mode": "direct"})
 	code, asking := startTurn(t, e.server, e.tok, map[string]any{"session": sess, "agent": "claude", "prompt": "run it"})
 	if code != 202 {
 		t.Fatalf("POST /api/v0/turns: %d", code)

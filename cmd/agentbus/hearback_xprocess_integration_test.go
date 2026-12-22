@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -79,7 +80,7 @@ func (x *xproc) onsOver(session string) []map[string]any {
 	return out
 }
 
-// askedSession is the session an ask opened, read from AGENTBUS_FAKE_ASKED.
+// askedSession is the session an ask opened, read from ABTEST_FAKE_ASKED.
 func askedSession(t *testing.T, asked string) (session, turn string) {
 	t.Helper()
 	b, err := os.ReadFile(asked)
@@ -114,14 +115,15 @@ func startAsker(t *testing.T, x *xproc, folder string) string {
 // /api/v0/sessions and starts a turn in it with POST /api/v0/turns, and
 // registers no on. The asked turn's end reaches the asking session.
 func TestXProcHandAskedTurnReachesTheAsker(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	asked := filepath.Join(t.TempDir(), "asked")
 	x := startServer(t, "claude")
 	x.setAgentEnv(
-		`AGENTBUS_FAKE_ASK={"agent":"claude","prompt":"do the work"}`,
-		"AGENTBUS_FAKE_ASK_BARE=1",
-		"AGENTBUS_FAKE_ASKED="+asked,
-		`AGENTBUS_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`,
+		`ABTEST_FAKE_ASK={"agent":"claude","prompt":"do the work"}`,
+		"ABTEST_FAKE_ASK_BARE=1",
+		"ABTEST_FAKE_ASKED="+asked,
+		`ABTEST_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`,
 	)
 	asker := startAsker(t, x, folder)
 	waitFor(t, "the ask", func() bool { _, err := os.Stat(asked); return err == nil })
@@ -138,17 +140,18 @@ func TestXProcHandAskedTurnReachesTheAsker(t *testing.T) {
 // (origin result), and that turn's end reaches the session that opened the
 // builder's session too.
 func TestXProcResultTurnReachesTheOpener(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	asked := filepath.Join(t.TempDir(), "asked")
 	mcpOut := filepath.Join(t.TempDir(), "mcp-out")
 	x := startServer(t, "claude")
 	review, _ := json.Marshal(map[string]any{"name": "ask_agent", "arguments": map[string]any{"agent": "claude", "prompt": "reviewing"}})
 	x.setAgentEnv(
-		`AGENTBUS_FAKE_ASK={"agent":"claude","prompt":"build it"}`,
-		"AGENTBUS_FAKE_ASK_BARE=1",
-		"AGENTBUS_FAKE_ASKED="+asked,
-		"AGENTBUS_FAKE_MCP_PROMPT=build it", "AGENTBUS_FAKE_MCP="+string(review), "AGENTBUS_FAKE_MCP_OUT="+mcpOut,
-		`AGENTBUS_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`,
+		`ABTEST_FAKE_ASK={"agent":"claude","prompt":"build it"}`,
+		"ABTEST_FAKE_ASK_BARE=1",
+		"ABTEST_FAKE_ASKED="+asked,
+		"ABTEST_FAKE_MCP_PROMPT=build it", "ABTEST_FAKE_MCP="+string(review), "ABTEST_FAKE_MCP_OUT="+mcpOut,
+		`ABTEST_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`,
 	)
 	asker := startAsker(t, x, folder)
 	waitFor(t, "the ask", func() bool { _, err := os.Stat(asked); return err == nil })
@@ -178,13 +181,14 @@ func TestXProcResultTurnReachesTheOpener(t *testing.T) {
 // session with POST /api/v0/turns. The session has one on, and each of its two
 // turns reaches the asker once.
 func TestXProcFollowUpReachesTheAskerOnce(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	asked := filepath.Join(t.TempDir(), "asked")
 	x := startServer(t, "claude")
 	x.setAgentEnv(
-		`AGENTBUS_FAKE_ASK={"agent":"claude","prompt":"do the work"}`,
-		"AGENTBUS_FAKE_ASKED="+asked,
-		`AGENTBUS_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`,
+		`ABTEST_FAKE_ASK={"agent":"claude","prompt":"do the work"}`,
+		"ABTEST_FAKE_ASKED="+asked,
+		`ABTEST_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`,
 	)
 	asker := startAsker(t, x, folder)
 	waitFor(t, "the ask", func() bool { _, err := os.Stat(asked); return err == nil })
@@ -223,4 +227,78 @@ func TestXProcFollowUpReachesTheAskerOnce(t *testing.T) {
 	if ons := x.onsOver(session); len(ons) != 1 {
 		t.Fatalf("ons over the asked session: %v, want 1", ons)
 	}
+}
+
+// Whoever asks hears (gap b26f4f7, 2026-12-12): a turn that posts a turn into
+// a session another session opened hears that turn's end, across processes
+// (control and a separate runner). The asker's turn A opens session B and asks
+// there; B's turn opens session C with call_api, so B is C's opener, not A.
+// A's next turn then asks into C with POST /api/v0/turns (C sits in A's
+// branch). Before, only C's opener, B, heard it, and A never did.
+func TestXProcAskerHearsATurnInASessionItDidNotOpen(t *testing.T) {
+	t.Parallel()
+	folder := t.TempDir()
+	dir := t.TempDir()
+	asked, opened, cFile, posted := filepath.Join(dir, "asked"), filepath.Join(dir, "opened"), filepath.Join(dir, "c"), filepath.Join(dir, "posted")
+	x := startServer(t, "claude")
+	open, _ := json.Marshal(map[string]any{"name": "call_api", "arguments": map[string]any{"method": "POST", "path": "/api/v0/sessions", "body": map[string]any{}}})
+	x.setAgentEnv(
+		`ABTEST_FAKE_ASK={"agent":"claude","prompt":"open one"}`,
+		"ABTEST_FAKE_ASK_BARE=1",
+		"ABTEST_FAKE_ASKED="+asked,
+		"ABTEST_FAKE_MCP_PROMPT=open one", "ABTEST_FAKE_MCP="+string(open), "ABTEST_FAKE_MCP_OUT="+opened,
+		"ABTEST_FAKE_POST_PROMPT=ask into c",
+		`ABTEST_FAKE_POST=/api/v0/turns {"session":"@session@","agent":"claude","prompt":"work"}`,
+		"ABTEST_FAKE_POST_SESSION="+cFile, "ABTEST_FAKE_POST_OUT="+posted,
+		`ABTEST_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`,
+	)
+	a := startAsker(t, x, folder)
+	waitFor(t, "the ask into B", func() bool { _, err := os.Stat(asked); return err == nil })
+	b, _ := askedSession(t, asked)
+
+	// B's turn opened C: its session id, out of call_api's text.
+	var c string
+	waitFor(t, "B opening C", func() bool {
+		raw, err := os.ReadFile(opened)
+		if err != nil {
+			return false
+		}
+		m := regexp.MustCompile(`session\\?":\s*\\?"([^"\\]+)`).FindSubmatch(raw)
+		if !strings.HasPrefix(string(raw), "200 ") || m == nil {
+			t.Fatalf("B's call_api POST /api/v0/sessions: %s", raw)
+		}
+		c = string(m[1])
+		return true
+	})
+	if c == b || c == a {
+		t.Fatalf("C is %s, B %s, A %s", c, b, a)
+	}
+	if err := os.WriteFile(cFile, []byte(c), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// A's next turn asks into C.
+	if code, st := x.startTurnX(map[string]any{"session": a, "agent": "claude", "prompt": "ask into c"}); code/100 != 2 {
+		t.Fatalf("A's next turn: %d %+v", code, st)
+	}
+	var work string
+	waitFor(t, "A's ask into C", func() bool {
+		raw, err := os.ReadFile(posted)
+		if err != nil {
+			return false
+		}
+		var st struct {
+			Session string `json:"session"`
+			Turn    string `json:"turn"`
+		}
+		_, j, _ := strings.Cut(string(raw), " ")
+		if !strings.HasPrefix(string(raw), "202 ") || json.Unmarshal([]byte(j), &st) != nil || st.Session != c || st.Turn == "" {
+			t.Fatalf("A's POST /api/v0/turns into C: %s", raw)
+		}
+		work = st.Turn
+		return true
+	})
+	x.waitTurnEnd(work, "completed")
+	waitFor(t, "C's turn's result in A's session", func() bool { return len(x.heard(a, work)) == 1 })
+	waitFor(t, "C's turn's result in B's session, its opener's", func() bool { return len(x.heard(b, work)) == 1 })
 }

@@ -24,12 +24,10 @@ import (
 	"github.com/staysup/agentbus/store"
 )
 
-// FinishWait is how long the finish route waits for the finisher to end
-// the job before it answers 503: the runner sends the finish again, which
-// changes nothing, and waits again.
-const FinishWait = 5 * time.Second
-
-// errFinishing: the finisher has not ended the job yet.
+// errFinishing: the caller left before the finisher ended the job. The
+// finish route waits for the finisher for as long as its caller does, with
+// no limit of its own: a span it chose would only turn a slow pass into a
+// 503 and the same finish sent again (a guess of 5 s until 2026-12-20).
 var errFinishing = errors.New("jobs: the job is still being finished")
 
 type finisher struct {
@@ -116,10 +114,8 @@ func (f *finisher) pass() {
 
 // await waits until the finisher has ended attempt's job (team, id), and
 // answers it: errOutcome when a pass that began after this call could not
-// write its outcome, errFinishing when wait ran out first.
-func (f *finisher) await(ctx context.Context, team, id, attempt string, wait time.Duration) (queue.Job, error) {
-	deadline := time.NewTimer(wait)
-	defer deadline.Stop()
+// write its outcome, errFinishing when ctx ended first (the caller left).
+func (f *finisher) await(ctx context.Context, team, id, attempt string) (queue.Job, error) {
 	f.mu.Lock()
 	after := f.passes + 1 // a pass that has begun may have read before the save
 	f.mu.Unlock()
@@ -142,8 +138,6 @@ func (f *finisher) await(ctx context.Context, team, id, attempt string, wait tim
 		f.poke()
 		select {
 		case <-ch:
-		case <-deadline.C:
-			return queue.Job{}, errFinishing
 		case <-ctx.Done():
 			return queue.Job{}, errFinishing
 		}
@@ -256,7 +250,9 @@ func endAccepted(rec Recorder, q *queue.Queue, a queue.AcceptedFinish) (queue.Jo
 	// turn.ended the finisher missed, idempotent by job id (his must #1).
 	// turn.changed above is the job's outcome and still blocks End; turn.ended
 	// is only the reactor trigger.
-	_, _ = recordTurnEnded(rec, a.Job, a.Finish.Result, queue.TurnState(a.Finish.Status), cmp.Or(j.Reason, a.Finish.Reason), time.Now().UTC())
+	ended := a.Job
+	ended.EndSeq = j.EndSeq // End gave it its end number
+	_, _ = recordTurnEnded(rec, ended, a.Finish.Result, queue.TurnState(a.Finish.Status), cmp.Or(j.Reason, a.Finish.Reason), time.Now().UTC())
 	// An apply that wrote the folder tells the turns running on it in other
 	// workspaces, by a note (queue/turnupdate.go). Best-effort, after End: a
 	// note is news, and a copy left behind still updates between turns.
@@ -293,9 +289,11 @@ func closeOpenRuns(rec Recorder, a queue.AcceptedFinish) error {
 	if err != nil {
 		return err
 	}
-	state := queue.TurnState(a.Finish.Status)
-	if state == store.TurnFinished {
-		state = store.TurnFailed // it ended with no end of its agent's run
+	// run.ended's own words: stopped, else failed, since it ended with no
+	// end of its agent's run.
+	state := store.RunFailed
+	if a.Finish.Status == queue.Cancelled {
+		state = store.RunStopped
 	}
 	for _, h := range holds {
 		if _, err := rec.AppendOnce(event.Event{ID: "evt_runend_" + a.Attempt + "_" + h.Hold, Kind: event.RunEnded, Time: time.Now().UTC(),

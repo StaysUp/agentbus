@@ -12,9 +12,9 @@ import (
 // privateGitProgram is the git the private repo runs (gitshadow.go,
 // gitwork.go, nested.go): AgentBus's own, from its tools bundle, once the
 // runner names it (UsePrivateGit), else "git" from PATH, as before. Only the
-// private repo and its checkpoints run it. The git backend's own calls in
-// the person's repository (git.go: the worktree, its status) run the
-// person's git, and the agent's git in its wall is the agent's.
+// private repo and its checkpoints run it. The close of a worktree an older
+// version made (git.go) runs the person's git in their repository, and the
+// agent's git in its wall is the agent's.
 var privateGitProgram atomic.Pointer[privateGitTool]
 
 type privateGitTool struct {

@@ -84,10 +84,11 @@ func TestFilesPolicy(t *testing.T) {
 	}
 	// A value out of range is Invalid, and writes nothing.
 	bad := DefaultPolicy()
-	bad.Isolation = "everywhere"
+	five := 5.0
+	bad.Context.HistoryBudget = &five
 	var inv *Invalid
-	if _, _, err := f.SetPolicy(bad, Any); !errors.As(err, &inv) || !strings.Contains(inv.Why, "isolation must be") {
-		t.Fatalf("an isolation value out of range: %v", err)
+	if _, _, err := f.SetPolicy(bad, Any); !errors.As(err, &inv) || !strings.Contains(inv.Why, "history_budget must be") {
+		t.Fatalf("a history budget out of range: %v", err)
 	}
 
 	// Broken: an Error naming the file and the line, with the version of
@@ -196,8 +197,7 @@ func TestFilesInit(t *testing.T) {
 			t.Errorf("%s: an existing file was written: %q", file, b)
 		}
 	}
-	want := []string{PolicyFile, InstructionsFile, AgentsFile, ToolsFile, "token", "turns_token", "enroll_token", "events.db", "jobs.db", DBFile, KeptRulesFile, "runner.json", "folders.json", "address",
-		"runner/events.db", "runner/build"}
+	want := []string{PolicyFile, InstructionsFile, AgentsFile, ToolsFile, "token", "turn_keys", "ab.sock", "turns_token", "enroll_token", "events.db", "jobs.db", DBFile, KeptRulesFile, "address"}
 	for i := range want {
 		want[i] = filepath.Join(dir, want[i])
 	}
@@ -254,7 +254,7 @@ func TestRemote(t *testing.T) {
 	if _, err := r.SetInstructions("x", Any); !errors.Is(err, ErrReadOnly) {
 		t.Fatalf("SetInstructions: %v", err)
 	}
-	if got := r.Protected(); len(got) == 0 || got[0] != filepath.Join("/data", PolicyFile) {
+	if got := r.Protected(); !slices.Equal(got, []string{"/data/runner.json", "/data/events.db", "/data/folders.json", "/data/build"}) {
 		t.Fatalf("Protected: %q", got)
 	}
 	status = 503
@@ -275,23 +275,5 @@ func writeFile(t *testing.T, path, s string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(s), 0o600); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// A15 on the file store too: the old switches in a PATCH change no list.
-func TestA15FilesOldSwitchChangesNoList(t *testing.T) {
-	dir := home(t)
-	f := NewFiles(dir)
-	c1, err := DecodePolicyChange([]byte(`{"edit":"none","subagents":true,"agent_api":{"tools":false}}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	p, _, err := ChangePolicy(f, c1, Any)
-	if err != nil {
-		t.Fatal(err)
-	}
-	def := DefaultPolicy()
-	if !slices.Equal(p.Allow, def.Allow) || !slices.Equal(p.Ask, def.Ask) || !slices.Equal(p.Forbid, def.Forbid) {
-		t.Fatalf("the old switches changed a list: allow %v ask %v forbid %v", p.Allow, p.Ask, p.Forbid)
 	}
 }

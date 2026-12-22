@@ -4,6 +4,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -38,6 +39,7 @@ func get(t *testing.T, addr, host, path, tok string) (int, string) {
 // The default, loopback, keeps the Host check exactly: a loopback name on
 // another port is refused, as a Docker port publish would send it.
 func TestLoopbackListenChecksHost(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := startService(t, home, "http://127.0.0.1:1")
 	tok := readToken(t, home)
@@ -56,9 +58,10 @@ func TestLoopbackListenChecksHost(t *testing.T) {
 }
 
 func TestNonLoopbackListen(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	loginFake(t)
-	svc, err := start(config{listen: "0.0.0.0:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
+	svc, err := startT(t, config{listen: "0.0.0.0:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf})
 	if err != nil {
 		t.Fatal(err)
@@ -91,18 +94,19 @@ func TestNonLoopbackListen(t *testing.T) {
 }
 
 // The agent is handed the loopback address, never 0.0.0.0, in both its
-// vendor base URL and AGENTBUS_URL.
+// vendor base URL and its tool server's.
 func TestNonLoopbackHandsAgentsLoopback(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("AGENTBUS_FAKE_AGENT", "1")
-	t.Setenv("ANTHROPIC_BASE_URL", "")
-	t.Setenv("OPENAI_BASE_URL", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_AGENT", "1")
+	ownEnv(t).Setenv("ANTHROPIC_BASE_URL", "")
+	ownEnv(t).Setenv("OPENAI_BASE_URL", "")
 	loginFake(t)
-	svc, err := start(config{listen: "0.0.0.0:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
+	svc, err := startT(t, config{listen: "0.0.0.0:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, noReplay: true,
 		lookPath: func(string) (string, error) { return self, nil }})
 	if err != nil {
@@ -111,8 +115,8 @@ func TestNonLoopbackHandsAgentsLoopback(t *testing.T) {
 	t.Cleanup(svc.stop)
 	tok := readToken(t, home)
 	report := filepath.Join(t.TempDir(), "report")
-	t.Setenv("AGENTBUS_FAKE_OUT", report)
-	t.Setenv("AGENTBUS_FAKE_EXIT", "0")
+	ownEnv(t).Setenv("ABTEST_FAKE_OUT", report)
+	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
 	_, port, _ := net.SplitHostPort(svc.addr)
 	want := "http://127.0.0.1:" + port
 	out, _ := postRunRunning(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hi"})
@@ -128,8 +132,8 @@ func TestNonLoopbackHandsAgentsLoopback(t *testing.T) {
 	if s := settingsArg(r.Args); !strings.Contains(s, `"ANTHROPIC_BASE_URL":"`+base+`"`) {
 		t.Errorf("child --settings %q, want gateway %q", s, base)
 	}
-	if u, _ := envValue(r.Env, "AGENTBUS_URL"); u != want {
-		t.Errorf("child AGENTBUS_URL %q, want %q", u, want)
+	if r.ToolsBase != want {
+		t.Errorf("child's tool server at %q, want %q", r.ToolsBase, want)
 	}
 }
 
@@ -137,6 +141,7 @@ func TestNonLoopbackHandsAgentsLoopback(t *testing.T) {
 // and its connection closed soon after, even when the body never arrives: the
 // server would otherwise wait for the body with no deadline.
 func TestRefusalDoesNotWaitForBody(t *testing.T) {
+	t.Parallel()
 	svc := startService(t, t.TempDir(), "http://127.0.0.1:1")
 	// The cockpit's / and pages too, whether packed or not: a GET with a
 	// body it never sends.
@@ -169,10 +174,11 @@ func TestRefusalDoesNotWaitForBody(t *testing.T) {
 // that answer. Its sign-in link's code trades once for the token, from the
 // service's own address. A file the cockpit does not have gets 404 on both.
 func TestRootServesTheCockpit(t *testing.T) {
+	t.Parallel()
 	for _, listen := range []string{"127.0.0.1:0", "0.0.0.0:0"} {
 		home := t.TempDir()
 		loginFake(t)
-		svc, err := start(config{listen: listen, home: home, upstream: mustURL("http://127.0.0.1:1"),
+		svc, err := startT(t, config{listen: listen, home: home, upstream: mustURL("http://127.0.0.1:1"),
 			chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf})
 		if err != nil {
 			t.Fatal(err)
@@ -190,8 +196,11 @@ func TestRootServesTheCockpit(t *testing.T) {
 		if code, _ := get(t, svc.addr, host, "/docs", ""); code != 200 {
 			t.Errorf("%s: /docs: %d, want 200", listen, code)
 		}
-		if code, body := get(t, svc.addr, host, "/favicon.ico", ""); code != 404 {
-			t.Errorf("%s: /favicon.ico: %d %s, want 404", listen, code, body)
+		if code, _ := get(t, svc.addr, host, "/favicon.ico", ""); code != 200 {
+			t.Errorf("%s: /favicon.ico: %d, want 200 (the brand kit's icon)", listen, code)
+		}
+		if code, body := get(t, svc.addr, host, "/robots.txt", ""); code != 404 {
+			t.Errorf("%s: /robots.txt: %d %s, want 404", listen, code, body)
 		}
 
 		link := signInLink(svc.addr, svc.api.NewSignInCode())
@@ -212,8 +221,12 @@ func TestRootServesTheCockpit(t *testing.T) {
 		if u.Host != host || u.Path != "/" {
 			t.Errorf("%s: the link %s", listen, u.Redacted())
 		}
-		if code, body := tradeCode(); code != 200 || !strings.Contains(body, readToken(t, home)) {
+		// The sign-in gives the cockpit a key of its own, never the first key.
+		var in api.SignedIn
+		if code, body := tradeCode(); code != 200 || json.Unmarshal([]byte(body), &in) != nil || in.Token == "" || in.Token == readToken(t, home) {
 			t.Errorf("%s: the code's first use: %d", listen, code)
+		} else if code, _ := keyCall(t, svc, in.Token, "GET", "/api/v0/sessions", ""); code != http.StatusOK {
+			t.Errorf("%s: the cockpit's key: %d", listen, code)
 		}
 		if code, _ := tradeCode(); code != http.StatusUnauthorized {
 			t.Errorf("%s: the code's second use: %d", listen, code)

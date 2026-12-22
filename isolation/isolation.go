@@ -20,27 +20,25 @@
 // base goes out as a workspace.Changeset (ChangesetOf), with the saved files
 // it names (Blob): an apply needs nothing else.
 //
-// Three backends make copies. copy copies the folder: a copy-on-write clone
+// Two backends make copies. copy copies the folder: a copy-on-write clone
 // where the disk has one (APFS on macOS, a reflink on Linux), a plain copy
 // otherwise, or the files of a snapshot. overlay (Linux) mounts an overlayfs
 // over the session's own read-only copy of the folder or snapshot
-// (overlay_linux.go). git makes a git worktree of the folder's repo at its
-// HEAD and carries the folder's uncommitted edits into it, on the local fast
-// path only (git.go). A fourth, none, makes no copy: it checkpoints a folder
-// used as it is for one job, so that every job's changes come from checkpoints
-// (none.go). A local copy keeps its checkpoints as commits in a private git
+// (overlay_linux.go). AgentBus picks between them itself (Pick); the person
+// does not choose. A third, the git worktree, retired in 0.6.12: a worktree an
+// older version made can still be applied and closed, never used for a turn
+// (git.go). A local copy keeps its checkpoints as commits in a private git
 // repo of its own, invisible to the person, which also computes its diffs and
-// resets it on a discard (gitshadow.go); the git worktree, overlay, none and a
-// snapshot-built copy keep checkpoints the Merkle way: a tree of every file's
+// resets it on a discard (gitshadow.go); an overlay and a snapshot-built copy
+// keep checkpoints the Merkle way: a tree of every file's
 // size, modification time, mode and hash, and a copy of each file a checkpoint
 // saw change. Hashes are taken only where a file's size or time says it changed
 // (checkpoint), and a copy made by clone records its base by size, time and
 // mode only, as the clone keeps each file's time: hashing every file of a
 // 50,000-file folder costs about 2 s on an APFS Mac (measured 2026-11-10).
 // A checkpoint whose files are all hashed has a snapshot id (Checkpoint.Root):
-// the same on any machine for the same files. For picks a backend for the
-// isolation setting; auto is the fastest one this machine has. A VM backend
-// is one more implementation of Backend.
+// the same on any machine for the same files. Pick is the fastest backend
+// this machine has. A VM backend is one more implementation of Backend.
 //
 // On disk, under the runner's workdir: the copy at <workdir>/<id>, and the
 // space's own record at <workdir>/.isolation/<id>: space.json, the
@@ -66,13 +64,10 @@ import (
 	"github.com/staysup/agentbus/workspace"
 )
 
-// Backend names, as the isolation setting names them. Auto is not a backend
-// but a choice of one (For).
+// Backend names, as a space records them.
 const (
 	Copy    = "copy"
-	Git     = "git"
 	Overlay = "overlay"
-	Auto    = "auto"
 )
 
 // Base is the name of a space's first checkpoint, taken when it is opened:
@@ -102,6 +97,10 @@ type Backend interface {
 	// the copy side of Discard. A backend that cannot do it yet returns
 	// ErrNoRestore, and the person's real folder is never touched.
 	RestoreTo(s *Space, name string) error
+	// RollbackUpdate undoes an update whose merged changesets could not be
+	// published. Unlike Discard it must restore the pre-update head, not
+	// preserve an unrecorded merge as a failed Discard preserves edits.
+	RollbackUpdate(s *Space, name string) error
 	// UpdateFrom brings the person's folders as they are now (folders finds
 	// each by its reference) into the copy by a three-way merge: base is the checkpoint the folder last
 	// matched (the last applied one, or Base), the copy's head is "ours", and a
@@ -182,6 +181,9 @@ var ErrNoFolder = errors.New("isolation: a folder of the copy is not on this mac
 // Discard of a workspace on it is refused with a plain message for the person.
 var ErrNoRestore = errors.New("Discard is not available for this workspace yet")
 
+// ErrPartialRestore marks a reset error after the work tree may have changed.
+var ErrPartialRestore = errors.New("isolation: reset may have changed the copy")
+
 // ErrNoUpdate: this backend cannot update a copy from the folder (it keeps no
 // private git repo -- a snapshot-built or overlay copy, or one from before the
 // shadow landed), so an update of a workspace on it is refused with a plain
@@ -192,13 +194,16 @@ var ErrNoUpdate = errors.New("Update from your folder is not available for this 
 type Request struct {
 	ID      string // the space's name under Workdir: the job that opens it
 	Workdir string // the runner's folder for copies
+	// Key is the copy's key (workspace.KeyOf of the job's workspace and
+	// session), kept in its record: every part of the copy is listed by it.
+	// The zero key keeps the space's id as its key, as every copy made
+	// before keys were kept is keyed.
+	Key workspace.CopyKey
 	// Folder is the person's folder, copied as it is now: the local fast
 	// path, where the folder is on this machine's disk. Snapshot, instead,
-	// is a snapshot of it, built from its blobs. Repo and Base, for git
-	// only and instead of either: a worktree of Repo at Base.
-	Folder     string
-	Snapshot   *Snapshot
-	Repo, Base string
+	// is a snapshot of it, built from its blobs.
+	Folder   string
+	Snapshot *Snapshot
 	// Ref is the folder's reference, kept with the space: the Lender reads
 	// the folder by it.
 	Ref string
@@ -226,19 +231,21 @@ type Space struct {
 	ID      string `json:"id"`
 	Backend string `json:"backend"`
 	// Ref is the person's folder the copy was made from, by its reference
-	// (package folders). Empty for a worktree made from a repo and a base.
+	// (package folders). Empty for a worktree an older version made from a
+	// repo and a base.
 	// The path is never kept: a space made before references kept it as
 	// source, which Load turns into Ref.
 	Ref    string `json:"ref,omitempty"`
 	Source string `json:"source,omitempty"`
 	// Snapshot: the snapshot id the copy was built from, when it was.
 	Snapshot string `json:"snapshot,omitempty"`
-	// Root is the copy, or the worktree, at <workdir>/<id>. Dir is where
-	// turns run: Root, or the same subfolder inside it as Source is inside
-	// its repo.
+	// Root is the copy at <workdir>/<id>. Dir is where turns run: Root, or,
+	// in a worktree an older version made, the same subfolder inside it as
+	// Source was inside its repo.
 	Root string `json:"root"`
 	Dir  string `json:"dir"`
-	// Repo and Base, for git: the repo and the commit the worktree began at.
+	// Repo and Base, for a worktree an older version made (RetiredGit): the
+	// repo and the commit the worktree began at.
 	Repo string `json:"repo,omitempty"`
 	Base string `json:"base,omitempty"`
 	// Method, for copy: clone (copy-on-write), reflink, or copy (a plain
@@ -256,8 +263,8 @@ type Space struct {
 	// made before records such a repo by its commit only, as it always has.
 	Nested bool `json:"nested,omitempty"`
 	// NoGitBelow: the copy holds no .git below its top (nestedgit.go), as
-	// every copy made since 0.6.11 does. A copy made before is cleaned once,
-	// the first time it is loaded (Load, leaveOutOldGit).
+	// every copy made since 0.6.11 does. A copy made before is refused when
+	// it is loaded (Load, ErrOldGit).
 	NoGitBelow bool `json:"no_git_below,omitempty"`
 	// Folders, for a copy of several folders: each folder, in order, by the
 	// name of the folder under the copy's top that holds it, and its
@@ -292,6 +299,15 @@ type Space struct {
 	// the person's folder on the local fast path. The runner sets both.
 	Blobs  BlobSource `json:"-"`
 	Lender Lender     `json:"-"`
+	// Key is the copy's key (workspace.CopyKey), as its record keeps it;
+	// Load fills it with the space's id for a record that keeps none, a copy
+	// made before keys were kept. Read it as CopyKey.
+	Key string `json:"key,omitempty"`
+	// TempRoots, for a close: the folders outside the workdir where the
+	// copy's turns keep their temps, under its key (<root>/<key>). A close
+	// removes them with the copy: everything of a copy is its backend's to
+	// remove (ClearKeyTemps). Never written to space.json.
+	TempRoots []string `json:"-"`
 	// start: when Open began making the copy (baseHasher).
 	start time.Time
 	// base, while a copy built from a snapshot takes its Base: its files.
@@ -362,11 +378,12 @@ var (
 	ErrTruncated    = errors.New("isolation: the folder has more files than a checkpoint holds, so it cannot be applied")
 	ErrOutside      = errors.New("isolation: the folder is not under this runner's workdir")
 	// ErrOldGit: a copy made before 0.6.11 may hold a .git below its top that
-	// leads to the person's repo, and it could not be cleaned (nestedgit.go).
-	ErrOldGit = errors.New("isolation: the copy was made by an older version and could not be brought up to date")
+	// leads to the person's repo (nestedgit.go). It is refused, never
+	// repaired: its session is closed and a new one started.
+	ErrOldGit = errors.New("isolation: the copy was made by a version older than 0.6.11")
 )
 
-var registry = map[string]Backend{Copy: copyBackend{}, Git: gitBackend{}, Overlay: overlayBackend{}}
+var registry = map[string]Backend{Copy: copyBackend{}, Overlay: overlayBackend{}}
 
 // Get is the backend of that name.
 func Get(name string) (Backend, bool) {
@@ -384,37 +401,19 @@ func Names() []string {
 	return out
 }
 
-// For is the backend a new session in folder gets under the isolation
-// setting:
+// Pick is the backend a new copy of a folder gets. AgentBus chooses it; the
+// person does not (the isolation setting retired in 0.6.12):
 //
-//	auto (also "")  macOS: copy, one clonefile(2) of the folder. Linux:
-//	                overlay where this runner can mount one, else copy.
-//	overlay         overlay, else copy, as auto on Linux.
-//	copy            copy: a clone (APFS), reflinks (xfs, btrfs) or a plain copy.
-//	git             a git worktree; copy in a folder outside a git repo with
-//	                a commit, which needs no special case.
+//	macOS  copy: one clonefile(2) of the folder.
+//	Linux  overlay where this runner can mount one, else copy (reflinks on
+//	       xfs and btrfs, a plain copy otherwise).
 //
-// A fallback is not an error: the space's Fallback says why. none, or a
-// setting it does not know, is false: the session works in the folder
-// itself, and AgentBus keeps no record of what its turns change there.
-func For(setting, folder string) (Backend, bool) {
-	switch setting {
-	case "", Auto:
-		if runtime.GOOS == "linux" {
-			return fallback{registry[Overlay], registry[Copy]}, true
-		}
-		return registry[Copy], true
-	case Overlay:
-		return fallback{registry[Overlay], registry[Copy]}, true
-	case Copy:
-		return registry[Copy], true
-	case Git:
-		if _, _, _, ok := repoOf(folder); ok {
-			return registry[Git], true
-		}
-		return registry[Copy], true
+// A fallback is not an error: the space's Fallback says why.
+func Pick() Backend {
+	if runtime.GOOS == "linux" {
+		return fallback{registry[Overlay], registry[Copy]}
 	}
-	return nil, false
+	return registry[Copy]
 }
 
 // Unavailable: a backend cannot make copies on this machine, and why, in
@@ -459,6 +458,9 @@ func (f fallback) Checkpoint(s *Space, name string) (Checkpoint, error) {
 }
 func (f fallback) Checkpoints(s *Space) ([]Checkpoint, error) { return f.own(s).Checkpoints(s) }
 func (f fallback) RestoreTo(s *Space, name string) error      { return f.own(s).RestoreTo(s, name) }
+func (f fallback) RollbackUpdate(s *Space, name string) error {
+	return f.own(s).RollbackUpdate(s, name)
+}
 func (f fallback) UpdateFrom(s *Space, base string, folders FolderPaths, merge bool) (UpdateResult, error) {
 	return f.own(s).UpdateFrom(s, base, folders, merge)
 }
@@ -496,6 +498,18 @@ const cachesFolder = ".caches"
 // that way (found in review 2026-11-28).
 func CacheDir(s *Space) string { return filepath.Join(s.Workdir, cachesFolder, s.ID) }
 
+// tempsFolder holds each space's own folder of session state folders, under
+// the workdir beside the caches, never in a space's state (CacheDir says
+// why). Its name starts with a dot, so it can never be a job id.
+const tempsFolder = ".temps"
+
+// TempDir is s's own folder of its sessions' state folders: a harness that
+// keeps its state per session in a wall keeps it in <session>.state here
+// (run's harness.StateDir.Session). A walled turn's TMPDIR is not here: it
+// is a folder of the turn's own at a short path (run's TurnTemps). Close
+// removes it with the cache. The turn that uses it makes it.
+func TempDir(s *Space) string { return filepath.Join(s.Workdir, tempsFolder, s.ID) }
+
 // Load finds the space whose copy holds dir, a folder at or inside a copy
 // under workdir, as a session's workspace names it. A folder with no space
 // record, such as a worktree made before this package kept one, is
@@ -504,24 +518,25 @@ func CacheDir(s *Space) string { return filepath.Join(s.Workdir, cachesFolder, s
 //
 // Every space is loaded here, so this is where the one rule for git below a
 // copy's top holds for a copy made before 0.6.11 (nestedgit.go): a copy not
-// marked clean (NoGitBelow) is cleaned first, or the load fails with
-// ErrOldGit and nothing runs in it.
+// marked clean (NoGitBelow) fails the load with ErrOldGit, and nothing runs
+// in it.
 func Load(workdir, dir string) (*Space, error) {
 	id, err := spaceID(workdir, dir)
 	if err != nil {
 		return nil, err
 	}
+	// A Discard may have moved the old record aside before the runner
+	// stopped. Recover it before interpreting a missing space.json.
+	unlock := lock(&Space{ID: id, Workdir: workdir})
+	defer unlock()
+	if err := (&Space{ID: id, Workdir: workdir, Root: filepath.Join(workdir, id)}).recoverDiscard(); err != nil {
+		return nil, err
+	}
 	s, err := loadRecord(workdir, id)
-	if err != nil || !s.oldGit() {
+	if err != nil {
 		return s, err
 	}
-	cleanMu.Lock()
-	defer cleanMu.Unlock()
-	// Read again under the lock: another load may have cleaned it.
-	if s, err = loadRecord(workdir, id); err != nil || !s.oldGit() {
-		return s, err
-	}
-	if err := s.leaveOutOldGit(context.Background()); err != nil {
+	if s.oldGit() {
 		return nil, ErrOldGit
 	}
 	return s, nil
@@ -577,11 +592,22 @@ func loadRecord(workdir, id string) (*Space, error) {
 		return nil, ErrSpaceUnread
 	}
 	s.Workdir = workdir
+	// The key is read once, here: a record that keeps none is keyed by its
+	// space's id.
+	if s.Key == "" {
+		s.Key = s.ID
+	}
 	if s.Ref == "" && s.Source != "" {
 		s.Ref = folderRef(s.Source)
 	}
 	s.Source = ""
 	return &s, nil
+}
+
+// CopyKey is the copy's key, as its record keeps it.
+func (s *Space) CopyKey() workspace.CopyKey {
+	k, _ := workspace.ParseKey(s.Key)
+	return k
 }
 
 // LoadID is Load by the space's id: a session's workspace names its space
@@ -612,8 +638,16 @@ func Remount(s *Space) error {
 	return remount(s)
 }
 
-// Close removes s with its own backend.
+// Close removes s with its own backend, or a worktree an older version made.
 func Close(s *Space) error {
+	// The copy's temps outside the workdir go first, while the job that
+	// closes it holds its lock and its record is still there.
+	if err := ClearKeyTemps(s.TempRoots, s.CopyKey()); err != nil {
+		return err
+	}
+	if Retired(s) {
+		return closeRetiredGit(s)
+	}
 	b, ok := Get(s.Backend)
 	if !ok {
 		return errors.New("isolation: unknown backend")

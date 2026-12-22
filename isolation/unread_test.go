@@ -22,7 +22,7 @@ func TestUnreadableNeverRemoved(t *testing.T) {
 		{"a folder", "data", false},
 		{"a file an earlier turn made", "data/new.sql", true},
 	}
-	for _, backend := range []string{Git, Copy, Overlay} {
+	for _, backend := range []string{Copy, Overlay} {
 		for _, c := range cases {
 			t.Run(backend+"/"+c.name, func(t *testing.T) {
 				if backend == Overlay {
@@ -38,7 +38,7 @@ func TestUnreadableNeverRemoved(t *testing.T) {
 
 func unreadNotRemoved(t *testing.T, backend, lock string, earlier bool) {
 	// The person's folder is a clone, so its files have the mode git gives
-	// them under this umask, as the git backend's checkout does.
+	// them under this umask.
 	seed, repo := t.TempDir(), filepath.Join(t.TempDir(), "repo")
 	fixture(t, seed, map[string]string{"a.txt": "a0", "data/seed.sql": "insert\n"})
 	for _, args := range [][]string{{"-C", seed, "init", "-q"}, {"-C", seed, "add", "-A"},
@@ -129,9 +129,9 @@ func TestUnreadableAfterTruncatedNotRemoved(t *testing.T) {
 			t.Fatalf("git %v: %v %s", args, err, out)
 		}
 	}
-	b, s := open(t, Git, repo)
+	b, s := openFromSnapshot(t, repo)
 	if s.hasShadow() {
-		t.Skip("the git backend now keeps a private git")
+		t.Fatal("a copy built from a snapshot keeps a private git")
 	}
 	fixture(t, s.Dir, map[string]string{"a.txt": "a1"})
 	if _, err := b.Checkpoint(s, "t1"); err != nil {
@@ -186,11 +186,8 @@ func TestUnreadableAfterTruncatedNotRemoved(t *testing.T) {
 // turn's. Each backend is opened from the folder and, where it can be, from
 // a snapshot of it (a remote runner's copy, with no private git).
 func TestUnlistedFolderMadeAgainNotRemoved(t *testing.T) {
-	for _, backend := range []string{Git, Copy, Overlay} {
+	for _, backend := range []string{Copy, Overlay} {
 		for _, fromSnapshot := range []bool{false, true} {
-			if backend == Git && fromSnapshot {
-				continue // a worktree is made from the repository only
-			}
 			name := backend + "/from the folder"
 			if fromSnapshot {
 				name = backend + "/from a snapshot"

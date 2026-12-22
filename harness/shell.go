@@ -40,9 +40,6 @@ func (shell) OwnInstructions([]string, string) string {
 	return "a shell turn has no place for instructions"
 }
 
-// OwnTools is never asked: a shell takes no tool server.
-func (shell) OwnTools([]string, string) string { return "" }
-
 func (shell) Native(*os.Root, string) bool { return false }
 
 // Args is -c, -- and the line, as /bin/sh takes a command line.

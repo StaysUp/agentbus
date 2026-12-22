@@ -33,29 +33,29 @@ func TestUpWithAnthropicBaseURLRunsClaude(t *testing.T) {
 	scratch := t.TempDir()
 	callOut := filepath.Join(scratch, "call")
 	report := filepath.Join(scratch, "report")
-	env := append(os.Environ(),
+	env := append(ownEnv(t).Environ(),
 		"AGENTBUS_HOME="+home,
-		"AGENTBUS_FAKE_AUTH_EXIT=0", "CLAUDE_CODE_OAUTH_TOKEN="+fakeSubscription,
+		"ABTEST_FAKE_AUTH_EXIT=0", "CLAUDE_CODE_OAUTH_TOKEN="+fakeSubscription,
 		"PATH="+fakeAgentDir(t, "claude")+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"AGENTBUS_FAKE_AGENT=1",
+		"ABTEST_FAKE_AGENT=1",
 		"ANTHROPIC_BASE_URL="+other.URL,
 		// The key for that endpoint, which must not travel to the vendor.
 		"ANTHROPIC_AUTH_TOKEN=key-for-the-gateway", "ANTHROPIC_API_KEY=key-for-the-gateway",
 		"AGENTBUS_TEST_UPSTREAM="+vendorURL,
-		"AGENTBUS_FAKE_STDOUT=done",
-		"AGENTBUS_FAKE_CALL_AFTER="+freshClaudeBody("hello"),
-		"AGENTBUS_FAKE_CALL_OUT="+callOut,
-		"AGENTBUS_FAKE_OUT="+report,
+		"ABTEST_FAKE_STDOUT=done",
+		"ABTEST_FAKE_CALL_AFTER="+freshClaudeBody("hello"),
+		"ABTEST_FAKE_CALL_OUT="+callOut,
+		"ABTEST_FAKE_OUT="+report,
 	)
-	addr := freeAddr(t)
 	// Cleanups run last first: up stops (startUp's), then its runner leaves.
-	t.Cleanup(func() { waitRunnerGone(t, home) })
-	startUp(t, bin, "up", addr, env)
-	x := &xproc{t: t, bin: bin, serverHome: home, base: "http://" + addr, tok: readToken(t, home)}
+	var up *upProc
+	t.Cleanup(func() { waitRunnerGone(t, home, up.listens()) })
+	up = startUp(t, bin, "up", "", env)
+	x := &xproc{t: t, bin: bin, serverHome: home, base: "http://" + up.addr, tok: readToken(t, home)}
 	t.Cleanup(func() {
 		if t.Failed() {
 			for _, f := range []string{"service.log", "runner.log", "runner.out"} {
-				b, _ := os.ReadFile(filepath.Join(home, "logs", f))
+				b, _ := os.ReadFile(logOf(home, f))
 				t.Logf("%s:\n%s", f, b)
 			}
 		}
@@ -68,9 +68,9 @@ func TestUpWithAnthropicBaseURLRunsClaude(t *testing.T) {
 	var state, why string
 	waitFor(t, "the turn ends", func() bool {
 		state, why = x.turnOf(st.Turn)
-		return state != "running" && state != "queued" && state != ""
+		return state != "working" && state != "submitted" && state != ""
 	})
-	if state != "finished" {
+	if state != "completed" {
 		t.Fatalf("the turn ended %s (%s), want finished", state, why)
 	}
 	if b, _ := os.ReadFile(callOut); string(b) != "200" {

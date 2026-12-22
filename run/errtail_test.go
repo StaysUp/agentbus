@@ -1,9 +1,12 @@
 package run
 
 import (
+	"io"
 	"strings"
 	"testing"
 
+	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/redact"
 )
 
@@ -195,5 +198,90 @@ func TestErrorTailKnownPrefixOfALongerKey(t *testing.T) {
 	got := errorTail([]byte("Error: refused sk-proj-FAKEtailPrefix0123456789FAKEsuffix0123456789\n"), false)
 	if strings.Contains(got, "FAKEsuffix") {
 		t.Fatalf("kept part of the key: %q", got)
+	}
+}
+
+// The error a harness wrote on its stdout's error end becomes the turn's
+// error: the last one the output held, a last line without a newline too,
+// cleaned of control characters and secrets, one line, bounded.
+func TestResultReason(t *testing.T) {
+	claude, _ := harness.Get("claude")
+	s := &idScanner{harness: claude}
+	io.WriteString(s, `{"type":"assistant"}`+"\n"+
+		`{"type":"result","is_error":true,"result":"Failed to authenticate: OAuth token has expired. Run `+"`claude auth login`"+`","session_id":"61f68158-eab5-46b8-ae9c-3417fb19b695"}`)
+	if got := resultReason(s.Failed()); got != "Failed to authenticate: OAuth token has expired. Run `claude auth login`" {
+		t.Fatalf("claude's error end: %q", got)
+	}
+	if s.ID() != "61f68158-eab5-46b8-ae9c-3417fb19b695" {
+		t.Fatalf("the session id after Failed: %q", s.ID())
+	}
+	// A normal end leaves none.
+	ok := &idScanner{harness: claude}
+	io.WriteString(ok, `{"type":"result","is_error":false,"result":"done"}`+"\n")
+	if ok.Failed() != "" || resultReason(ok.Failed()) != "" {
+		t.Fatalf("a normal end: %q", ok.Failed())
+	}
+	// Many lines, a colour code, a key the turn handled and one shaped like
+	// a key, and a length past the bound: one clean line, cut at a space.
+	text := "\x1b[31mrequest failed\x1b[0m with key sk-live-ab12cd34ef56 and tok_handled_42\nsecond line\n" + strings.Repeat("word ", 200)
+	got := resultReason(text, "tok_handled_42")
+	if strings.ContainsAny(got, "\n\x1b") || strings.Contains(got, "sk-live-ab12cd34ef56") || strings.Contains(got, "tok_handled_42") ||
+		!strings.HasPrefix(got, "[31mrequest failed") && !strings.HasPrefix(got, "request failed") || len(got) > event.ErrorLineMax {
+		t.Fatalf("cleaned: %q", got)
+	}
+	long := resultReason(strings.Repeat("word ", 200))
+	if len(long) > event.ErrorLineMax || !strings.HasSuffix(long, "…") {
+		t.Fatalf("bounded: %d %q", len(long), long)
+	}
+}
+
+// A child that printed a private key (a key file it could not parse) and
+// was cut to its last bytes inside the key leaves its last body lines and
+// its END line: they are hidden, and the reason after them stays. Made up.
+func TestErrorTailCutInsideAPrivateKey(t *testing.T) {
+	b := []byte("lMcy5hbW9udGgFAKEcut\n" +
+		"MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQFAKEbody01234\n" +
+		"FAKEtail0123==\n" +
+		"-----END RSA PRIVATE KEY-----\n" +
+		"Error: the key could not be read\n")
+	got := errorTail(b, true)
+	for _, s := range []string{"FAKEbody01234", "FAKEtail0123", "FAKEcut"} {
+		if strings.Contains(got, s) {
+			t.Errorf("%q is in the tail:\n%s", s, got)
+		}
+	}
+	if !strings.HasSuffix(got, "\nError: the key could not be read") {
+		t.Errorf("the reason is not kept:\n%s", got)
+	}
+	if got := errorReason(b, true, 1); got != "Error: the key could not be read" {
+		t.Errorf("reason %q", got)
+	}
+	// CodeRabbit on #229: body lines may end in spaces or tabs (RFC 7468).
+	b = []byte("lMcy5hbW9udGgFAKEcut\n" +
+		"MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQFAKEbody01234 \t\n" +
+		"FAKEtail0123==  \n" +
+		"-----END RSA PRIVATE KEY-----\n" +
+		"Error: the key could not be read\n")
+	got = errorTail(b, true)
+	if strings.Contains(got, "FAKEbody01234") || strings.Contains(got, "FAKEtail0123") || !strings.HasSuffix(got, "\nError: the key could not be read") {
+		t.Errorf("body lines ending in white space:\n%s", got)
+	}
+}
+
+// A child that printed a key cut before its END line, and its reason after
+// it, leaves none of the key: the key runs to the end of the text, so the
+// reason is hidden with it (sushant-me on #229). Made up.
+func TestErrorTailPrivateKeyCutBeforeItsEnd(t *testing.T) {
+	b := []byte("junk\n" +
+		"-----BEGIN PGP PRIVATE KEY BLOCK-----\n" +
+		"Version:GnuPG\n" +
+		"\n" +
+		"MIIEvQIBADANBgkqhkiG9w0BAQEFAASCFAKEbody01234\n" +
+		"could not parse the key\n")
+	if got := errorTail(b, true); got != redact.Marker {
+		t.Errorf("tail %q", got)
+	}
+	if got := errorReason(b, true, 1); got != redact.Marker {
+		t.Errorf("reason %q", got)
 	}
 }

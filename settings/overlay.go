@@ -65,8 +65,6 @@ func (f flat) policy() (Policy, error) {
 	if err := json.Unmarshal(b, &p); err != nil {
 		return Policy{}, errors.New("a stored value has the wrong type")
 	}
-	// Filled first: a stored retired value reads as the one that holds now
-	// (readRetiredValues), and Check then sees only values in use.
 	p.fill()
 	if err := p.Check(); err != nil {
 		return Policy{}, err

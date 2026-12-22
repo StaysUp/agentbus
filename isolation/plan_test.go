@@ -8,7 +8,7 @@ import (
 )
 
 // The method the report gives a folder is the one a new copy of it gets
-// under auto: a folder on the disk of the runner's copies gets a clone
+// (Pick): a folder on the disk of the runner's copies gets a clone
 // (APFS) or reflinks where that disk can make them, else a plain copy with
 // the reason, in a space's Fallback words. On this Mac's APFS temp folder
 // that is a clone with nothing to explain.
@@ -16,7 +16,7 @@ func TestPlanIsWhatACopyGets(t *testing.T) {
 	src, work := t.TempDir(), filepath.Join(t.TempDir(), "w")
 	fixture(t, src, map[string]string{"a.txt": "a"})
 	plan := PlanFor(src, work)
-	b, _ := For(Auto, src)
+	b := Pick()
 	s, err := b.Open(Request{ID: "job_1", Workdir: work, Folder: src})
 	if err != nil {
 		t.Fatal(err)

@@ -14,6 +14,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"slices"
@@ -22,6 +23,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/toolreg"
 )
@@ -76,6 +78,13 @@ type textContent struct {
 type toolResult struct {
 	Content []textContent `json:"content"`
 	IsError bool          `json:"isError,omitempty"`
+	// status is the HTTP status of the route a call tool reached, for the
+	// record's tool.served only.
+	status int
+	// ran is true once at least one inner route call ran past authorization
+	// (not refused with 401), so toolServed preserves Control's completion
+	// record even if an ancestor key was revoked before toolServed appends.
+	ran bool
 }
 
 // POST /api/v0/mcp
@@ -136,7 +145,7 @@ func (a *API) mcp(w http.ResponseWriter, r *http.Request) {
 			"protocolVersion": v,
 			"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
 			"serverInfo":      map[string]any{"name": "agentbus", "version": a.cfg.Build.Version},
-			"instructions":    settings.ToolServerInstructions(a.mayApply(r)),
+			"instructions":    settings.ToolServerInstructions(),
 		}, nil)
 	case "ping":
 		reply(req.ID, map[string]any{}, nil)
@@ -158,7 +167,9 @@ func (a *API) mcp(w http.ResponseWriter, r *http.Request) {
 			reply(req.ID, nil, &rpcError{rpcInvalidParams, "no such tool; tools/list names them"})
 			return
 		}
-		reply(req.ID, a.callTool(r, st, p.Arguments, string(req.ID)), nil)
+		res := a.callTool(r, st, p.Arguments, string(req.ID))
+		a.toolServed(r, st.def.Name, res)
+		reply(req.ID, res, nil)
 	default:
 		reply(req.ID, nil, &rpcError{rpcMethodNotFound, "this server answers initialize, ping, tools/list and tools/call"})
 	}
@@ -182,13 +193,6 @@ func rpcID(id json.RawMessage) bool {
 	return false
 }
 
-// mayApply says r's token may apply a turn: its agent_api.apply switch is on (the
-// same test authorize makes, api/tokens.go). B11 removed the apply_turn tool,
-// so this reads the policy, not whether that tool lists.
-func (a *API) mayApply(r *http.Request) bool {
-	return applyOn(callerOf(r).rules)
-}
-
 // toolList is the tools r's token sees (caller.lists).
 func (a *API) toolList(r *http.Request) []mcpTool {
 	c := callerOf(r)
@@ -196,8 +200,9 @@ func (a *API) toolList(r *http.Request) []mcpTool {
 	for _, st := range a.toolSnap.Load().list {
 		title := ""
 		if st.rt == nil {
-			// An app has no one route; it is listed when the caller may use
-			// the tool server at all, and each step authorizes itself.
+			// An app or a call tool has no one route; it is listed when the
+			// caller may use the tool server at all, and each call
+			// authorizes itself by its route.
 			if !listedApp(c) {
 				continue
 			}
@@ -215,7 +220,7 @@ func (a *API) toolList(r *http.Request) []mcpTool {
 
 // listedApp says an app (a tool with no single route) is in a caller's list.
 // Apps are for agents only: a turn token (g.Turn set) whose tool server is on.
-// The main token and the turns token have no turn grant and never see or run an
+// An API key has no turn grant and never sees or runs an
 // app; they reach the API directly. (Each app's steps need a turn's folder and
 // session, which only a turn token carries.) B16: "tools on" is a gateway rule
 // (tool:* not refused), not an [agent_api] switch any more.
@@ -229,7 +234,7 @@ func listedApp(c *caller) bool {
 
 // toolsListed stores the turn's tools.listed at its first tools/list: the
 // tools list served it, and the harness's own tools hidden from it
-// (harness.Info.ToolsHidden). Only a turn token lists for a turn. Names only.
+// (harness.Info.Replacements, its whole tools). Only a turn token lists for a turn. Names only.
 // A list the store cannot keep is still served: the record misses one event,
 // and the service log says so.
 func (a *API) toolsListed(r *http.Request, list []mcpTool) {
@@ -251,13 +256,48 @@ func (a *API) toolsListed(r *http.Request, list []mcpTool) {
 	}
 	var hidden []event.HiddenTool
 	if h, ok := harness.Get(name); ok {
-		for _, n := range h.Info().ToolsHidden {
-			hidden = append(hidden, event.HiddenTool{Name: n, Why: harness.ToolsHiddenWhy})
+		for _, r := range h.Info().Replacements {
+			if r.Whole() {
+				hidden = append(hidden, event.HiddenTool{Name: r.Tool, Why: r.Why})
+			}
 		}
 	}
 	e := event.Event{ID: newEventID(), Kind: event.ToolsListed, Time: a.cfg.Now().UTC(), Session: g.Session, Turn: g.Turn,
 		Server: harness.ToolServer, Tools: names, ToolsHidden: hidden}
-	if _, err := a.cfg.Store.AppendFirst(e); err != nil && a.cfg.Logf != nil {
+	if err := a.withLive(r, func() error {
+		_, err := a.cfg.Store.AppendFirst(e)
+		return err
+	}); err != nil && !errors.Is(err, queue.ErrTreeRevoked) && a.cfg.Logf != nil {
+		a.cfg.Logf("store.error what=%s", e.Kind)
+	}
+}
+
+// toolServed stores the turn's tool.served for one tool call the tool server
+// answered: the tool, whether it answered with an error, and a call tool's
+// route status. Only a turn token's calls are a turn's. Calls refused before
+// executing any route work (res.ran == false) check caller liveness so a
+// revoked turn cannot write events; once inner route work actually ran
+// (res.ran == true), Control always records its own completion audit event
+// even if an ancestor key was revoked right afterward (including when the call
+// itself revoked an ancestor key).
+func (a *API) toolServed(r *http.Request, name string, res toolResult) {
+	g := callerOf(r)
+	if g.Turn == "" {
+		return
+	}
+	isErr := res.IsError
+	e := event.Event{ID: newEventID(), Kind: event.ToolServed, Time: a.cfg.Now().UTC(), Session: g.Session, Turn: g.Turn,
+		ToolName: name, ToolError: &isErr, Status: res.status}
+	var err error
+	if res.ran {
+		_, _, err = a.cfg.Store.Append(e)
+	} else {
+		err = a.withLive(r, func() error {
+			_, _, err := a.cfg.Store.Append(e)
+			return err
+		})
+	}
+	if err != nil && !errors.Is(err, queue.ErrTreeRevoked) && a.cfg.Logf != nil {
 		a.cfg.Logf("store.error what=%s", e.Kind)
 	}
 }
@@ -286,6 +326,10 @@ func (a *API) callTool(r *http.Request, st servedTool, args map[string]any, call
 		// name, then runs each step with the caller's token (apps.go). callID is
 		// the MCP request id: it tells a retry (same id) from a fresh call.
 		return a.runApp(r, st, args, callID)
+	}
+	if st.def.Run.Kind == toolreg.RunCall {
+		// One call the call itself names, gated by its method (callapi.go).
+		return a.runCall(r, st, args)
 	}
 	fail := func(msg string) toolResult {
 		return toolResult{Content: []textContent{{"text", msg}}, IsError: true}
@@ -323,14 +367,17 @@ func (a *API) callTool(r *http.Request, st servedTool, args map[string]any, call
 	// Through the http.Handler, as any request: the route table serves this
 	// handler, so a direct call would make the table refer to itself.
 	http.Handler(a).ServeHTTP(rec, inner)
+	ran := rec.code != http.StatusUnauthorized
 	text := strings.TrimSpace(rec.body.String())
 	if rec.code >= 400 {
-		return fail(toolStatus(rec.code) + ": " + text)
+		res := fail(toolStatus(rec.code) + ": " + text)
+		res.ran = ran
+		return res
 	}
 	if text == "" {
 		text = toolStatus(rec.code)
 	}
-	return toolResult{Content: []textContent{{"text", text}}}
+	return toolResult{Content: []textContent{{"text", text}}, ran: ran}
 }
 
 // toolRecorder keeps the answer of one tool call's request.

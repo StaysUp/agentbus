@@ -17,6 +17,7 @@ import (
 // (before, the summary kept only the model's words, so the line left the
 // history while AgentBus's note after it still pointed at it).
 func TestXProcPersonsLineSurvivesTheHistoryBudget(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	v := newXVendor(t)
 	x := startServerUpstream(t, v.srv.URL, "claude")
@@ -37,7 +38,7 @@ func TestXProcPersonsLineSurvivesTheHistoryBudget(t *testing.T) {
 	loop := xFresh(`{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"cat log"}}]}`,
 		`{"role":"user","content":[{"tool_use_id":"toolu_1","type":"tool_result","content":`+string(big)+`,"is_error":false}]}`)
 	bodies, _ := json.Marshal(map[string][]string{"*": {xFresh(), loop}})
-	x.setAgentEnv("AGENTBUS_FAKE_BODIES=" + string(bodies))
+	x.setAgentEnv("ABTEST_FAKE_BODIES=" + string(bodies))
 	x.addRunner("far", folder)
 	fs := x.folders()
 	session := x.runTurns(fs[0].Ref, fs[0].Machine, "turn one", "turn two")
@@ -49,7 +50,7 @@ func TestXProcPersonsLineSurvivesTheHistoryBudget(t *testing.T) {
 	}
 	waitFor(t, "the line's turn to end", func() bool {
 		_, b := x.get("/api/v0/turns/" + bang.Turn)
-		return strings.Contains(string(b), `"state":"finished"`)
+		return strings.Contains(string(b), `"state":"completed"`)
 	})
 	later := []string{"turn three", "turn four", "turn five", "turn six", "turn seven"}
 	for _, p := range later {
@@ -59,7 +60,7 @@ func TestXProcPersonsLineSurvivesTheHistoryBudget(t *testing.T) {
 		}
 		waitFor(t, p+" to end", func() bool {
 			_, b := x.get("/api/v0/turns/" + st.Turn)
-			return strings.Contains(string(b), `"state":"finished"`)
+			return strings.Contains(string(b), `"state":"completed"`)
 		})
 	}
 	summarised := 0

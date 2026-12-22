@@ -22,6 +22,7 @@ import (
 // reads it, registers an on for its turn, and applies it when that adds no
 // power (its own workspace is Direct) or the person's switch says so.
 func TestAgentMakesWorkspaceWithinAuthority(t *testing.T) {
+	t.Parallel()
 	perm := filepath.Join(t.TempDir(), "permissions.toml")
 	os.WriteFile(perm, nil, 0o600) // Agents may apply: off
 	e, dir := askEnvWith(t, perm)
@@ -91,10 +92,15 @@ func TestAgentMakesWorkspaceWithinAuthority(t *testing.T) {
 		t.Fatalf("the workspace's maker is not recorded: %q %v", maker, err)
 	}
 	// A Direct workspace of its machine is in its reach too (O2.3).
-	if code, out := asUntilMade(t, e, dtok, `{"folder":"`+f2+`","sandbox":false}`); code != 201 || !strings.Contains(out, `"sandbox":false`) {
+	if code, out := asUntilMade(t, e, dtok, `{"folder":"`+f2+`","mode":"direct"}`); code != 201 || !strings.Contains(out, `"sandbox":false`) {
 		t.Fatalf("a Direct agent's Direct workspace: %d %s", code, out)
 	}
-	refused(dtok, "POST", "/api/v0/workspaces", `{"folder":"`+f2+`","machine":"con_0000000000000000"}`, agentMachineRefused)
+	// A Direct agent acts as its owner on every machine (his call,
+	// 2026-12-10): another machine passes its door, and what follows is the
+	// route's (that machine is offline here).
+	if code, out := as(t, e, dtok, "POST", "/api/v0/workspaces", `{"folder":"`+f2+`","machine":"con_0000000000000000"}`); code != 503 {
+		t.Fatalf("a Direct agent's workspace on another machine: %d %s, want 503 (offline), not refused", code, out)
+	}
 	builder := start(dtok, session(dtok, w.ID), "builder")
 	if pwd := pwdOf(t, dir, "builder"); pwd == f2 {
 		t.Fatalf("the builder runs in the folder itself, not a copy: %s", pwd)
@@ -107,8 +113,11 @@ func TestAgentMakesWorkspaceWithinAuthority(t *testing.T) {
 		t.Fatalf("read the made workspace: %d %s", code, out)
 	}
 	// Apply adds no power for a Direct maker: allowed with the switch off.
-	if code, out := as(t, e, dtok, "POST", "/api/v0/workspaces/"+w.ID+"/apply", "{}"); code != 200 {
-		t.Fatalf("a Direct agent's apply of a workspace it made: %d %s", code, out)
+	// The door (authority.go) lets it through, so the answer is the apply's
+	// own: the builder, the workspace's one turn, still runs (it is released
+	// at the end), so its changes are not ready yet (409), never 403.
+	if code, out := as(t, e, dtok, "POST", "/api/v0/workspaces/"+w.ID+"/apply", "{}"); code != 409 || !strings.Contains(out, applyTurnNotEnded) {
+		t.Fatalf("a Direct agent's apply of a workspace it made: %d %s, want 409 not ready", code, out)
 	}
 	// The maker reaches what it made: the builder's session and turn.
 	if code, out := as(t, e, dtok, "GET", "/api/v0/sessions/"+builder.Session+"/events", ""); code != 200 {
@@ -138,7 +147,7 @@ func TestAgentMakesWorkspaceWithinAuthority(t *testing.T) {
 	refused(ctok, "POST", "/api/v0/workspaces", `{"folder_ref":"`+ref2+`"}`, agentFolderRefused)
 	refused(ctok, "POST", "/api/v0/workspaces", `{"folders":[{"folder_ref":"`+ref1+`"},{"folder_ref":"`+ref2+`"}]}`, agentFolderRefused)
 	refused(ctok, "POST", "/api/v0/workspaces", `{"folder":"`+f1+`"}`, agentPathRefused)
-	refused(ctok, "POST", "/api/v0/workspaces", `{"folder_ref":"`+ref1+`","sandbox":false}`, agentDirectRefused)
+	refused(ctok, "POST", "/api/v0/workspaces", `{"folder_ref":"`+ref1+`","mode":"direct"}`, agentDirectRefused)
 	// Another session's workspace is not its own.
 	refused(ctok, "POST", "/api/v0/sessions", `{"workspace":"`+w.ID+`"}`, turnWorkspaceRefused)
 	refused(ctok, "GET", "/api/v0/workspaces/"+w.ID, "", turnSessionRefused)
@@ -153,20 +162,17 @@ func TestAgentMakesWorkspaceWithinAuthority(t *testing.T) {
 	if again := mustWS(dtok, keyed); again.ID != first.ID {
 		t.Fatalf("the maker's retry: %s, want %s", again.ID, first.ID)
 	}
-	// Apply of a workspace a Copy agent made takes the person's switch, as
-	// its turn took it when it started: turned on mid-turn, it reaches the
-	// next turn only (O2.4).
+	// A Copy agent never applies, not even a workspace it made, and not with
+	// the switch on when its turn started (0.6.15: its mode decides). Its
+	// work lands when the person, or a Direct agent, applies it.
 	start(ctok, session(ctok, cw.ID), "copybuilder")
-	refused(ctok, "POST", "/api/v0/workspaces/"+cw.ID+"/apply", "{}", "Agents may apply is off in Settings")
+	refused(ctok, "POST", "/api/v0/workspaces/"+cw.ID+"/apply", "{}", turnApplyWalled)
 	os.WriteFile(perm, []byte("[agent_api]\napply = true\n"), 0o600)
-	refused(ctok, "POST", "/api/v0/workspaces/"+cw.ID+"/apply", "{}", "Agents may apply is off in Settings")
 	e.firstTurn(t, f1, "claude", "copy2", true)
 	c2tok := tokenOf(t, dir, "copy2")
 	cw2 := mustWS(c2tok, `{"folder_ref":"`+ref1+`"}`)
 	start(c2tok, session(c2tok, cw2.ID), "copybuilder2")
-	if code, out := as(t, e, c2tok, "POST", "/api/v0/workspaces/"+cw2.ID+"/apply", "{}"); code != 200 {
-		t.Fatalf("a Copy agent's apply with the switch on when its turn started: %d %s", code, out)
-	}
+	refused(c2tok, "POST", "/api/v0/workspaces/"+cw2.ID+"/apply", "{}", turnApplyWalled)
 	os.WriteFile(perm, nil, 0o600)
 
 	// Chaining reaches no further: the builder in the Direct agent's copy of f2

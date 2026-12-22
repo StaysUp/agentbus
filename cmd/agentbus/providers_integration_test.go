@@ -59,6 +59,7 @@ func (v *chatVendor) seen() []string {
 }
 
 func TestUpProviderKeyOnRecordedCalls(t *testing.T) {
+	t.Parallel()
 	const xaiKey = "xai-fake-up-key-0000111122223333444455556666"
 	cases := []struct {
 		provider, model string
@@ -67,7 +68,7 @@ func TestUpProviderKeyOnRecordedCalls(t *testing.T) {
 		refused         string // the turn is refused with this, before it starts
 	}{
 		{provider: "xai", model: "grok-4.7", key: xaiKey, token: "Bearer " + xaiKey},
-		{provider: "xai", model: "grok-4.7", refused: "set your xAI API key in Settings"},
+		{provider: "xai", model: "grok-4.7", refused: "no xAI API key is set on control: set it as the secret model/xai (PUT /api/v0/secrets/model/xai"},
 	}
 	for _, tc := range cases {
 		name := tc.provider
@@ -81,9 +82,9 @@ func TestUpProviderKeyOnRecordedCalls(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv("AGENTBUS_FAKE_AGENT", "1")
-			t.Setenv("OPENCODE_CONFIG_CONTENT", "")
-			svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
+			ownEnv(t).Setenv("ABTEST_FAKE_AGENT", "1")
+			ownEnv(t).Setenv("OPENCODE_CONFIG_CONTENT", "")
+			svc, err := startT(t, config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
 				chatgpt: mustURL("http://127.0.0.1:1"), providers: map[string]*url.URL{tc.provider: mustURL(vendor.URL)}, logf: t.Logf,
 				lookPath: func(string) (string, error) { return self, nil }, noReplay: true,
 				heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
@@ -93,19 +94,19 @@ func TestUpProviderKeyOnRecordedCalls(t *testing.T) {
 			t.Cleanup(svc.stop)
 			tok := readToken(t, home)
 			if tc.key != "" {
-				if code, _ := sendAPI(t, svc, tok, "PUT", "/api/v0/subscriptions/"+tc.provider+"/key", map[string]any{"key": tc.key}); code != http.StatusNoContent {
+				if code, _ := putSecret(t, svc, tok, "model/"+tc.provider, tc.key); code != http.StatusOK {
 					t.Fatalf("set the key: %d", code)
 				}
 			}
-			code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"name": "OpenCode on " + tc.provider,
+			code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "OpenCode on " + tc.provider,
 				"harness": "opencode", "access": tc.provider, "model": tc.model})
 			if code != http.StatusCreated {
 				t.Fatalf("agent: %d %v", code, ag)
 			}
 			report, release := filepath.Join(t.TempDir(), "report"), filepath.Join(t.TempDir(), "release")
-			t.Setenv("AGENTBUS_FAKE_OUT", report)
-			t.Setenv("AGENTBUS_FAKE_WAIT", release)
-			t.Setenv("AGENTBUS_FAKE_EXIT", "0")
+			ownEnv(t).Setenv("ABTEST_FAKE_OUT", report)
+			ownEnv(t).Setenv("ABTEST_FAKE_WAIT", release)
+			ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
 			code, out, raw := postRun(t, svc, tok, map[string]any{"agent": ag["id"], "folder": t.TempDir(), "prompt": "hi"})
 			if tc.refused != "" {
 				if code != http.StatusBadRequest || !strings.Contains(raw, tc.refused) {
@@ -199,7 +200,7 @@ func TestUpProviderKeyOnRecordedCalls(t *testing.T) {
 			}
 			svc.stop() // the log's last lines are written once it has stopped
 			filepath.WalkDir(home, func(p string, d fs.DirEntry, err error) error {
-				if err != nil || d.IsDir() || strings.HasSuffix(p, tc.provider+".key.json") {
+				if err != nil || d.IsDir() || strings.HasSuffix(p, filepath.Join(secretsDir, "model."+tc.provider+".json")) {
 					return nil
 				}
 				if b, _ := os.ReadFile(p); strings.Contains(string(b), tc.key) {

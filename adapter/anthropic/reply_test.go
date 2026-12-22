@@ -76,3 +76,33 @@ func TestBuildReadsAJSONReply(t *testing.T) {
 		t.Errorf("got %s %q %v", msg, stop, err)
 	}
 }
+
+// A reply the API cut off inside a tool's input (stop_reason max_tokens or
+// model_context_window_exceeded) is rebuilt: that call was never whole, so its input is {}, and
+// the rest of the reply is as sent. The same input with any other stop is
+// still refused.
+func TestBuildKeepsAToolInputTheOutputLimitCut(t *testing.T) {
+	stream := func(stop string) []byte {
+		return sse(
+			`{"type":"message_start","message":{"role":"assistant","model":"claude-x","usage":{"input_tokens":3}}}`,
+			`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Writing."}}`,
+			`{"type":"content_block_stop","index":0}`,
+			`{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_9","name":"Write","input":{}}}`,
+			`{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"file_path\":\"/a\",\"content\":\"aa"}}`,
+			`{"type":"content_block_stop","index":1}`,
+			`{"type":"message_delta","delta":{"stop_reason":"`+stop+`"},"usage":{"output_tokens":32000}}`,
+			`{"type":"message_stop"}`,
+		)
+	}
+	want := `{"role":"assistant","content":[{"type":"text","text":"Writing."},{"type":"tool_use","id":"toolu_9","name":"Write","input":{}}]}`
+	for _, cut := range []string{"max_tokens", "model_context_window_exceeded"} {
+		msg, stop, err := Adapter{}.Build(200, "text/event-stream", stream(cut))
+		if err != nil || stop != cut || string(msg) != want {
+			t.Errorf("got %s stop %q err %v\nwant %s stop %s", msg, stop, err, want, cut)
+		}
+	}
+	if msg, _, err := (Adapter{}).Build(200, "text/event-stream", stream("tool_use")); err == nil {
+		t.Errorf("a tool input that is not JSON, stop tool_use: rebuilt %s, want an error", msg)
+	}
+}

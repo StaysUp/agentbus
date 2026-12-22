@@ -14,7 +14,7 @@ package api
 // (inAuthority), its own session as the target when it names none; it may
 // remove an on its own turn made or one that delivers to a session it may
 // read, and it lists those same ons (agentOn). Registering an on is free;
-// each turn it delivers counts as work its maker asked for (queue/asked.go). The main token may register an on
+// each turn it delivers counts as work its maker asked for (queue/asked.go). An API key may register an on
 // over any session, naming the session to deliver to, and list and remove any.
 
 import (
@@ -34,7 +34,7 @@ type OnRequest struct {
 	Event   string    `json:"event" doc:"The event to react to. turn.completed: a turn ended, however it ended. Required."`
 	Filter  *OnFilter `json:"filter" doc:"Which events it reacts to. Required: filter.session."`
 	Report  string    `json:"report,omitempty" doc:"When it delivers. done (the default): once the watched session's work is done, the reply of its latest turn, held until that session has nothing of its own in flight (a turn queued or running, a result delivered into it and not yet read, an ask, review or command it started that has not come back); a turn that fails or is stopped with nothing in flight is delivered too. every: each turn's reply as the turn ends."`
-	Session string    `json:"session,omitempty" doc:"The session each reply is delivered to as its next turn. The main token must set it. A turn token may name any session it may read, and its own is used when it leaves this out. It may not be the watched session, nor one whose replies already reach the watched session through other ons (409): that would deliver in a circle."`
+	Session string    `json:"session,omitempty" doc:"The session each reply is delivered to as its next turn. An API key must set it. A turn token may name any session it may read, and its own is used when it leaves this out. It may not be the watched session, nor one whose replies already reach the watched session through other ons (409): that would deliver in a circle."`
 	// IdempotencyKey is the same mechanism POST /api/v0/turns takes: a key
 	// already used returns the on it made, so a retry does not add a second.
 	IdempotencyKey string `json:"idempotency_key,omitempty" doc:"An optional idempotency key, as POST /api/v0/turns takes: the same key with the same fields returns the same on; with other fields it is 409."`
@@ -55,7 +55,7 @@ type OnView struct {
 	Session string `json:"session" doc:"The session its action delivers to."`
 	Report  string `json:"report,omitempty" doc:"For an on over a session, when it delivers: done (once the watched session's work is done, its latest turn's reply) or every (each turn's reply)."`
 	// By is who registered it, as the queue's Maker names it.
-	By *OnMaker `json:"by,omitempty" doc:"The turn whose token registered the on, and that turn's session. Absent for an on the main token registered."`
+	By *OnMaker `json:"by,omitempty" doc:"The turn whose token registered the on, and that turn's session. Absent for an on an API key registered."`
 }
 
 // OnMaker is the turn that registered an on.
@@ -149,6 +149,11 @@ func (a *API) registerOn(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// An on a key registers is made by that key: what it delivers is made
+	// by it too, and goes with it when it is revoked (queue.Live).
+	if maker.Turn == "" {
+		maker.Key = c.KeyID
+	}
 	// Both sessions must exist, whoever asks: a session the record does not
 	// hold would make an on that can never fire, or never deliver.
 	for _, s := range []string{body.Filter.Session, to} {
@@ -162,7 +167,7 @@ func (a *API) registerOn(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// The delivered turns are held to the caps of the turn that made the on,
-	// its cost cap among them; the main token's are held to none.
+	// its cost cap among them; an API key's are held to none.
 	var budget *queue.Limits
 	if held {
 		lim := queueLimits(c.rules)
@@ -170,6 +175,8 @@ func (a *API) registerOn(w http.ResponseWriter, r *http.Request) {
 	}
 	on, err := a.cfg.Queue.RegisterWatchOn(queue.DefaultTeam, body.Event, queue.OnFilter{Session: body.Filter.Session}, to, body.Report, body.IdempotencyKey, maker, budget, a.cfg.Store.Last())
 	switch {
+	case writeRevoked(w, err):
+		return
 	case errors.Is(err, queue.ErrCycle):
 		writeError(w, http.StatusConflict, onCircle)
 		return
@@ -191,7 +198,7 @@ func (a *API) registerOn(w http.ResponseWriter, r *http.Request) {
 // hears a session's turns end (his call, 2026-11-30). It is a process's
 // parent, set at fork: whatever later starts a turn there (an ask, a follow-up
 // POST /api/v0/turns, a result AgentBus delivers into it), the opener hears
-// each end, once, and nothing else registers it. A session the main token
+// each end, once, and nothing else registers it. A session an API key
 // opens reports nowhere new: the person watches it. The on is the opening
 // turn's, as POST /api/v0/ons would make it: its maker is that turn, its
 // delivered turns are held to that turn's caps, and that turn may remove it.
@@ -209,28 +216,73 @@ func (a *API) registerOn(w http.ResponseWriter, r *http.Request) {
 // wait (kernel/exit.c, do_notify_parent). Kubernetes' Job controller hears its
 // pods end through their ownerReferences, set when it makes them.
 func (a *API) reportToOpener(session, report string, c *caller, opener *event.Origin) error {
-	if opener == nil || a.cfg.Queue == nil || report == ReportNone {
+	if opener == nil || report == ReportNone {
 		return nil
 	}
-	lim := queueLimits(c.rules)
-	_, err := a.cfg.Queue.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: session}, opener.Session,
-		report, "session/"+session, queue.Maker{Session: opener.Session, Turn: opener.Turn}, &lim, a.cfg.Store.Last())
+	return a.reportBack(session, report, "session/"+session, c, opener)
+}
+
+// reportToAsker is the same on for a turn token's turn into a session its
+// own session did not open: whoever asks hears, whoever made the session
+// (his rule, with gap b26f4f7 of 2026-12-12: turns asked into sessions made
+// by another hand ended unheard). The tree rule (inBranch) lets a turn ask
+// into a session below the ones its session opened, so the asker can be
+// neither the opener nor anyone the opener reports to. It hears with report
+// done, the default of POST /api/v0/sessions. The opener's on was made at the
+// open, with the report it chose (none too), so its own later turns there add
+// nothing; nor does a turn into its own session. Its key names the session
+// and the asker, so one asker's many turns make one on, and once the asker
+// removes that on it is not made again. A live on the asker made itself,
+// reporting every, is kept as it is and binds no key, so after the asker
+// removes it, its next ask makes this one.
+func (a *API) reportToAsker(session string, c *caller) error {
+	asker := c.origin()
+	if asker == nil || asker.Session == session {
+		return nil
+	}
+	opener, _, err := a.cfg.Store.SessionAsker(session)
+	if err != nil || opener == asker.Session {
+		return err
+	}
+	err = a.reportBack(session, queue.OnReportDone, "asked/"+session+"/"+asker.Session, c, asker)
+	if errors.Is(err, queue.ErrOtherReport) {
+		return nil
+	}
+	return err
+}
+
+// reportBack registers the on over session that delivers its turns' ends to
+// asker's session, made by asker's turn and held to its caps, under key.
+func (a *API) reportBack(session, report, key string, c *caller, asker *event.Origin) error {
+	if a.cfg.Queue == nil {
+		return nil
+	}
+	o := a.reportBackOn(session, report, key, c, asker)
+	_, err := a.cfg.Queue.RegisterWatchOn(queue.DefaultTeam, o.Event, o.Filter, o.To, o.Report, o.Key, o.Maker, o.Budget, o.From)
 	if errors.Is(err, queue.ErrKeyConflict) {
 		// The session's on is already there with another report: one made
 		// before 0.6.11, which reports every turn. A retry keeps it.
 		return nil
 	}
 	if errors.Is(err, queue.ErrCycle) {
-		// A new session has no ons, so this is a retry after ons that make
-		// the opener's results reach this session were registered: an on
-		// back would deliver in a circle, and the record keeps none.
+		// Ons already make the asker's results reach this session (for a
+		// session just opened, only on a retry): an on back would deliver in
+		// a circle, and the record keeps none.
 		return nil
 	}
 	return err
 }
 
+// reportBackOn is reportBack's on, as the queue writes it: by
+// RegisterWatchOn, or in a first turn's job write (firstTurn).
+func (a *API) reportBackOn(session, report, key string, c *caller, asker *event.Origin) queue.WatchOnRequest {
+	lim := queueLimits(c.rules)
+	return queue.WatchOnRequest{Event: queue.OnTurnCompleted, Filter: queue.OnFilter{Session: session}, To: asker.Session, Report: report,
+		Key: key, Maker: queue.Maker{Session: asker.Session, Turn: asker.Turn}, Budget: &lim, From: a.cfg.Store.Last()}
+}
+
 // GET /api/v0/ons: the ons still waiting to react, oldest first, the ones the
-// caller may remove: every one for the main token; for a turn token, agentOn's,
+// caller may remove: every one for an API key; for a turn token, agentOn's,
 // the rule of DELETE /api/v0/ons/{id}. Control's own ons over the record (the
 // put-away) are not listed: no caller registers or removes them.
 func (a *API) listOns(w http.ResponseWriter, r *http.Request) {
@@ -281,7 +333,8 @@ func (a *API) removeOn(w http.ResponseWriter, r *http.Request, id string) {
 	if !callerOf(r).limits.removeOn(a, w, id) {
 		return
 	}
-	switch err := a.cfg.Queue.RemoveOn(queue.DefaultTeam, id); {
+	switch err := a.cfg.Queue.RemoveOnBy(queue.DefaultTeam, id, callerRef(r)); {
+	case writeRevoked(w, err):
 	case errors.Is(err, queue.ErrNotFound):
 		writeError(w, http.StatusNotFound, noOn)
 	case err != nil:

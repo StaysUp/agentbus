@@ -29,15 +29,16 @@ func getJSON(t *testing.T, e *env, path string, v any) int {
 // /turns answers its id and state queued, GET /turns/{id} answers it queued,
 // GET /turns lists it first, and a stop makes it read stopped at once.
 func TestQueuedTurnIsKnownAndStops(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	sess := e.newSession(t, "/tmp", true)
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"session":"`+sess+`","agent":"claude","prompt":"wait for a runner"}`)))
 	var st Started
-	if resp.StatusCode != 202 || json.Unmarshal([]byte(raw), &st) != nil || st.State != "queued" || st.Turn == "" || st.Session == "" || st.BaseURL != "" {
+	if resp.StatusCode != 202 || json.Unmarshal([]byte(raw), &st) != nil || st.State != "submitted" || st.Turn == "" || st.Session == "" || st.BaseURL != "" {
 		t.Fatalf("POST /turns: %d %s", resp.StatusCode, raw)
 	}
 	var one OneTurn
-	if code := getJSON(t, e, "/api/v0/turns/"+st.Turn, &one); code != 200 || one.Turn.State != "queued" || one.Turn.Session != st.Session ||
+	if code := getJSON(t, e, "/api/v0/turns/"+st.Turn, &one); code != 200 || one.Turn.State != "submitted" || one.Turn.Session != st.Session ||
 		one.Turn.Prompt != "wait for a runner" || one.Turn.Kind != "turn" || one.Turn.Asked == nil || one.Turn.Number != 0 || !one.Turn.Started.IsZero() {
 		t.Fatalf("GET the queued turn: %d %+v", code, one.Turn)
 	}
@@ -61,12 +62,12 @@ func TestQueuedTurnIsKnownAndStops(t *testing.T) {
 	if resp.StatusCode != 202 || json.Unmarshal([]byte(raw), &stopping) != nil || stopping.Turn != st.Turn || stopping.Session != st.Session {
 		t.Fatalf("stop the queued turn: %d %s", resp.StatusCode, raw)
 	}
-	if code := getJSON(t, e, "/api/v0/turns/"+st.Turn, &one); code != 200 || one.Turn.State != "stopped" || !one.Turn.Stopped || one.Turn.Ended == nil {
+	if code := getJSON(t, e, "/api/v0/turns/"+st.Turn, &one); code != 200 || one.Turn.State != "canceled" || !one.Turn.Stopped || one.Turn.Ended == nil {
 		t.Fatalf("the stopped queued turn: %d %+v", code, one.Turn)
 	}
 	// Once ended it is still listed, as stopped, and a second stop is 409.
 	if code := getJSON(t, e, "/api/v0/turns?session="+st.Session, &list); code != 200 || len(list.Turns) != 1 ||
-		list.Turns[0].ID != st.Turn || list.Turns[0].State != "stopped" {
+		list.Turns[0].ID != st.Turn || list.Turns[0].State != "canceled" {
 		t.Fatalf("GET /turns after the stop: %d %+v", code, list.Turns)
 	}
 	if resp, raw := do(t, e.req(t, "POST", "/api/v0/turns/"+st.Turn+"/stop", nil)); resp.StatusCode != 409 {
@@ -78,11 +79,12 @@ func TestQueuedTurnIsKnownAndStops(t *testing.T) {
 // list shows it where it was asked for, among the turns that started, on
 // exactly one page.
 func TestStoppedQueuedTurnIsListed(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	sess := e.newSession(t, "/tmp", true)
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"session":"`+sess+`","agent":"claude","prompt":"stop me"}`)))
 	var st Started
-	if resp.StatusCode != 202 || json.Unmarshal([]byte(raw), &st) != nil || st.State != "queued" {
+	if resp.StatusCode != 202 || json.Unmarshal([]byte(raw), &st) != nil || st.State != "submitted" {
 		t.Fatalf("POST /turns: %d %s", resp.StatusCode, raw)
 	}
 	if resp, raw := do(t, e.req(t, "POST", "/api/v0/turns/"+st.Turn+"/stop", nil)); resp.StatusCode != 202 {
@@ -110,7 +112,7 @@ func TestStoppedQueuedTurnIsListed(t *testing.T) {
 	var list TurnList
 	for _, path := range []string{"/api/v0/turns", "/api/v0/turns?session=" + st.Session} {
 		if code := getJSON(t, e, path, &list); code != 200 || len(list.Turns) != 3 || list.Turns[0].ID != "t_new" ||
-			list.Turns[1].ID != st.Turn || list.Turns[1].State != "stopped" || list.Turns[2].ID != "t_old" {
+			list.Turns[1].ID != st.Turn || list.Turns[1].State != "canceled" || list.Turns[2].ID != "t_old" {
 			t.Fatalf("GET %s: %d %v", path, code, ids(list))
 		}
 	}
@@ -130,7 +132,7 @@ func TestStoppedQueuedTurnIsListed(t *testing.T) {
 		}
 		path = "/api/v0/turns?limit=1&session=" + st.Session + "&before=" + strconv.FormatInt(*list.NextBefore, 10)
 	}
-	if want := []string{"t_new:running", st.Turn + ":stopped", "t_old:running"}; strings.Join(seen, " ") != strings.Join(want, " ") {
+	if want := []string{"t_new:working", st.Turn + ":canceled", "t_old:working"}; strings.Join(seen, " ") != strings.Join(want, " ") {
 		t.Errorf("pages: %v, want %v", seen, want)
 	}
 }
@@ -139,6 +141,7 @@ func TestStoppedQueuedTurnIsListed(t *testing.T) {
 // session, another runner): a turn that never started is still on exactly one
 // page of the unfiltered list (agy review round 2, 2026-11-11).
 func TestNeverStartedOnOnePageAcrossClocks(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	sess := e.newSession(t, "/tmp", true)
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"session":"`+sess+`","agent":"claude","prompt":"stop me"}`)))
@@ -184,6 +187,7 @@ func TestNeverStartedOnOnePageAcrossClocks(t *testing.T) {
 // A queued turn says who asked for it, as its turn.started will once it
 // starts, without the queue's job id.
 func TestQueuedTurnOrigin(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	// The asking turn is the person's turn in s_ask: who asked is stored once,
 	// as that turn, and its session is read from its own job.
@@ -216,6 +220,7 @@ func TestQueuedTurnOrigin(t *testing.T) {
 // A turn's number is its place in its session, from 1, in the order its
 // turns started; each session counts its own.
 func TestTurnNumber(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	now := time.Now().UTC()
 	appendAll(t, e.store,
@@ -246,6 +251,7 @@ func TestTurnNumber(t *testing.T) {
 // description, and both pages and both plain files are served without the
 // token.
 func TestRunnerProtocolDescribedApart(t *testing.T) {
+	t.Parallel()
 	doc, rdoc := loadSpec(t), loadRunnerSpec(t)
 	for p := range doc.Paths.Map() {
 		if strings.HasPrefix(p, "/api/v0/runner/") {
@@ -275,9 +281,14 @@ func TestRunnerProtocolDescribedApart(t *testing.T) {
 	// 19: the snapshot route is retired in 0.5.1, and the attempts/{id}/calls
 	// route in 0.5.10 with -gateway local (a runner sends no model calls of
 	// its own; the relay records them); the attempts/{id}/decision read is
-	// added in 0.6.1 for H1 (a holding gateway polls a person's answer).
-	if n != 19 {
-		t.Errorf("the runner protocol has %d operations, want 19", n)
+	// added in 0.6.1 for H1 (a holding gateway polls a person's answer). 20
+	// with attempts/{id}/notes/claim in 0.6.15 (a message's note is claimed
+	// before a call carries it). 21 with ended in 0.6.16 (the process sweep
+	// asks which turns ended on its runner). 23 with attempts/{id}/read and
+	// record/held in protocol 15 (a runner reads its sessions' history from
+	// control, and asks what control lacks of a turn before removing it).
+	if n != 23 {
+		t.Errorf("the runner protocol has %d operations, want 23", n)
 	}
 	e := newEnv(t)
 	for p, want := range map[string]string{
@@ -297,26 +308,68 @@ func TestRunnerProtocolDescribedApart(t *testing.T) {
 
 // A turn runs until its job has ended: the record says finished as the agent
 // exits, and the turn still reads running until its runner reports its
-// changes. A stopped turn reads stopped at once.
+// changes. A stopped turn reads stopped at once, but one with a time limit
+// that no person stopped reads running until its job ends, since its limit
+// may have stopped it (#487).
 func TestTurnRunsUntilItsJobEnds(t *testing.T) {
+	t.Parallel()
 	a := &API{}
 	now := time.Now()
 	ended := now.Add(time.Second)
 	for _, c := range []struct {
 		record   string
 		jobEnded *time.Time
+		limit    int64
+		stopped  bool
 		want     string
 	}{
-		{store.TurnFinished, nil, queue.TurnRunning},
-		{store.TurnFailed, nil, queue.TurnRunning},
-		{store.TurnStopped, nil, queue.TurnStopped},
-		{store.TurnFinished, &ended, store.TurnFinished},
-		{store.TurnStopped, &ended, store.TurnStopped},
+		{store.TurnCompleted, nil, 0, false, queue.TurnWorking},
+		{store.TurnFailed, nil, 0, false, queue.TurnWorking},
+		{store.TurnCanceled, nil, 0, false, queue.TurnCanceled},
+		{store.TurnCompleted, &ended, 0, false, store.TurnCompleted},
+		{store.TurnCanceled, &ended, 0, false, store.TurnCanceled},
+		{store.TurnCanceled, nil, 60, false, queue.TurnWorking},
+		{store.TurnCanceled, nil, 60, true, queue.TurnCanceled},
 	} {
-		j := queue.Job{Kind: queue.KindTurn, Created: now, Ended: c.jobEnded}
-		v := a.view(store.Turn{ID: "t_1", State: c.record, Ended: &ended}, &j)
-		if v.State != c.want || (v.State == queue.TurnRunning) != (v.Ended == nil) {
-			t.Errorf("record %s, job ended %v: state %s, ended %v; want %s", c.record, c.jobEnded != nil, v.State, v.Ended, c.want)
+		j := queue.Job{Kind: queue.KindTurn, Created: now, Ended: c.jobEnded, Spec: queue.Spec{TimeLimit: c.limit}, CancelRequested: c.stopped}
+		v := a.view(store.Turn{ID: "t_1", State: c.record, Ended: &ended}, &j, nil)
+		if v.State != c.want || (v.State == queue.TurnWorking) != (v.Ended == nil) {
+			t.Errorf("record %s, job ended %v, limit %d, stopped %v: state %s, ended %v; want %s", c.record, c.jobEnded != nil, c.limit, c.stopped, v.State, v.Ended, c.want)
+		}
+	}
+}
+
+// A turn's state adds what the queue and the held calls know (0.6.14): a
+// call held for a person reads waiting-for-approval while the turn works,
+// and an ended turn reads how it ended. Every state is AgentBus's own.
+func TestTurnStateHeldCalls(t *testing.T) {
+	t.Parallel()
+	a := &API{}
+	ended := time.Now()
+	held := map[string]bool{"t_1": true}
+	for _, c := range []struct {
+		name     string
+		jobState string
+		ended    bool
+		held     map[string]bool
+		want     string
+	}{
+		{"working", queue.Running, false, nil, queue.TurnWorking},
+		{"held", queue.Running, false, held, queue.TurnWaitingForApproval},
+		{"held, ended", queue.Finished, true, held, queue.TurnCompleted},
+		{"failed", queue.Failed, true, nil, queue.TurnFailed},
+		{"canceled", queue.Cancelled, true, nil, queue.TurnCanceled},
+	} {
+		j := queue.Job{Kind: queue.KindTurn, Turn: "t_1", State: c.jobState}
+		if c.ended {
+			j.Ended = &ended
+		}
+		rec := store.Turn{ID: "t_1", State: store.TurnWorking}
+		if got := a.view(rec, &j, c.held).State; got != c.want {
+			t.Errorf("%s: the turn reads %s, want %s", c.name, got, c.want)
+		}
+		if got := jobState(j, c.held); got != c.want {
+			t.Errorf("%s: its session reads %s, want %s", c.name, got, c.want)
 		}
 	}
 }

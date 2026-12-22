@@ -17,6 +17,7 @@ import (
 // turn's changes come back under each folder's name, nested repo included,
 // and an apply over HTTP writes each folder's part into that folder.
 func TestXProcSeveralFolders(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	one, two := filepath.Join(root, "one"), filepath.Join(root, "two")
 	for p, c := range map[string]string{filepath.Join(one, "a.txt"): "A1\n", filepath.Join(two, "inner", "b.txt"): "B1\n"} {
@@ -33,7 +34,7 @@ func TestXProcSeveralFolders(t *testing.T) {
 		}
 	}
 	x := startServer(t, "claude")
-	x.setAgentEnv("AGENTBUS_FAKE_WRITE=one/a.txt=A2\n;two/inner/b.txt=B2\n")
+	x.setAgentEnv("ABTEST_FAKE_WRITE=one/a.txt=A2\n;two/inner/b.txt=B2\n")
 	x.addRunner("far", one, two)
 	fs := x.folders()
 	refs := map[string]string{}

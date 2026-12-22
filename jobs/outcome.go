@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/workspace"
 )
@@ -34,6 +35,15 @@ var ErrOutcomeMissing = errors.New("jobs: the job's outcome is not in the record
 
 // The ids of control's own outcome events, one per job, so a finish sent
 // again stores each once.
+// EventBy is who asked, as the record names it: the person (with the
+// API key they asked with) or an agent's turn. Never a key's value.
+func EventBy(b *queue.By) *event.By {
+	if b == nil {
+		return nil
+	}
+	return &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn, Agent: b.Agent, KeyID: b.KeyID, KeyName: b.KeyName}
+}
+
 func changedID(j queue.Job) string { return "evt_tc_" + j.ID }
 func appliedID(j queue.Job) string { return "evt_ta_" + j.ID }
 func discardID(j queue.Job) string { return "evt_wd_" + j.ID }
@@ -43,7 +53,10 @@ func updateID(j queue.Job) string  { return "evt_wu_" + j.ID }
 
 // turnUpdateID is the id of the workspace.updated of the i-th update turn
 // job j's agent made while it ran.
-func turnUpdateID(j queue.Job, i int) string { return "evt_wu_" + j.ID + "_" + strconv.Itoa(i) }
+func turnUpdateID(j queue.Job, i int) string { return turnUpdatePrefix(j) + strconv.Itoa(i) }
+
+// turnUpdatePrefix starts the id of each update turn job j's agent made.
+func turnUpdatePrefix(j queue.Job) string { return "evt_wu_" + j.ID + "_" }
 
 // OutcomeID is the id the record gives the outcome of workspace job j (an
 // apply, discard, update, close or put-away), fixed by the job when it is
@@ -96,7 +109,7 @@ func FailedOf(j queue.Job, refused string) (e event.Event, ok bool) {
 	}
 	f := &event.Failed{Action: action, Error: failedWhy(j, refused)}
 	if b := j.Links.ApplyBy; b != nil {
-		f.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn}
+		f.By = EventBy(b)
 	}
 	ws := queue.CopyKey(j.Spec.Workspace, j.Session)
 	return event.Event{ID: OutcomeID(j), Kind: event.WorkspaceFailed, Time: endedAt(j), Workspace: string(ws),
@@ -160,7 +173,7 @@ func DiscardedOf(j queue.Job) *event.Discarded {
 		d.ResetTo = "base"
 	}
 	if b := j.Links.ApplyBy; b != nil {
-		d.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn}
+		d.By = EventBy(b)
 	}
 	return d
 }
@@ -172,7 +185,7 @@ func DiscardedOf(j queue.Job) *event.Discarded {
 func UpdatedOf(j queue.Job, res queue.Result) *event.Updated {
 	u := &event.Updated{}
 	if b := j.Links.ApplyBy; b != nil {
-		u.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn}
+		u.By = EventBy(b)
 	}
 	if res.Update.Clean() {
 		u.Result = "updated"
@@ -238,14 +251,19 @@ func keepOutcomes(rec Recorder, j queue.Job, f queue.Finish) (kept json.RawMessa
 		// The updates the turn's agent made while it ran come first: each
 		// moves the folder's baseline to the folder as it read it, so the
 		// turn's changes after are applied against that (turnupdate.go).
+		// The job keeps each one's two changesets, as an update job keeps
+		// its own: a later apply or preview reads them, so they are blob
+		// roots while the workspace is open (queue.BlobRoots, #248).
+		var kept []queue.UpdateResult
 		for i, u := range res.Updates {
 			if !u.Clean() {
 				continue
 			}
+			kept = append(kept, queue.UpdateResult{From: u.From, To: u.To})
 			ws := queue.CopyKey(j.Spec.Workspace, j.Session)
 			up := &event.Updated{Result: "updated", From: u.From, To: u.To, FoldedTurns: u.Folded,
 				TheirsCheckpoint: u.TheirsCheckpoint, MergedCheckpoint: u.MergedCheckpoint,
-				By: &event.By{Kind: "turn", Session: session, Turn: j.Turn}}
+				By: &event.By{Kind: "turn", Session: session, Turn: j.Turn, Agent: j.Spec.AgentID}}
 			if len(u.Unresolved) > 0 {
 				up.Result, up.Unresolved, up.Left = "merged", u.Unresolved, u.Left
 			}
@@ -255,7 +273,7 @@ func keepOutcomes(rec Recorder, j queue.Job, f queue.Finish) (kept json.RawMessa
 				return nil, err
 			}
 		}
-		res.Updates = nil
+		res.Updates = kept
 		// The changeset and checkpoint go on the event, apart from the file
 		// list: a finish without a list records no list, not an empty one.
 		cp := res.Checkpoint
@@ -337,7 +355,8 @@ func keepOutcomes(rec Recorder, j queue.Job, f queue.Finish) (kept json.RawMessa
 		if j.State != queue.Finished {
 			break
 		}
-		res.Workspace = ""
+		// Places, like Workspace, is control's: rebuilt on each pass.
+		res.Workspace, res.Places = "", nil
 		refs := res.FolderRefs
 		if len(refs) == 0 && res.FolderRef != "" {
 			refs = []string{res.FolderRef}
@@ -379,6 +398,10 @@ func keepOutcomes(rec Recorder, j queue.Job, f queue.Finish) (kept json.RawMessa
 			return nil, err
 		}
 		res.Workspace, moved = e.Workspace, true
+		// A turn that waited for it gets its folders (queue/awaits.go).
+		for _, f := range e.Folders {
+			res.Places = append(res.Places, workspace.Place{Name: ids.FolderName(f.Name), Ref: f.FolderRef})
+		}
 	case queue.KindUpdate:
 		if res.UpdatedEvent != "" || res.FailedEvent != "" {
 			break
@@ -451,7 +474,7 @@ func endedAt(j queue.Job) time.Time {
 func AppliedOf(j queue.Job, res queue.Result) *event.Applied {
 	a := &event.Applied{Turns: j.Links.AppliesTurns, From: j.Spec.ApplyFrom, To: j.Spec.ApplyTo, Against: j.Spec.Against}
 	if b := j.Links.ApplyBy; b != nil {
-		a.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn}
+		a.By = EventBy(b)
 	}
 	if len(a.Turns) == 0 {
 		a.Turns = []string{j.Links.AppliesTurn}
@@ -508,7 +531,7 @@ func EventChanges(c *workspace.Changes) *event.TurnChanges {
 		return nil
 	}
 	out := &event.TurnChanges{Isolated: c.From != "" && c.To != "", From: c.From, To: c.To, Count: c.Count,
-		Truncated: c.Truncated, Partial: c.Partial, DiffsCut: c.DiffsCut, ContentLeftOut: c.ContentLeftOut, Error: c.Error,
+		Truncated: c.Truncated, Partial: c.Partial, DiffsCut: c.DiffsCut, DiffsWhy: c.DiffsWhy, ContentLeftOut: c.ContentLeftOut, Error: c.Error,
 		Files: make([]event.ChangedFile, len(c.Files))}
 	for i, f := range c.Files {
 		out.Files[i] = event.ChangedFile{Path: f.Path, Change: f.Change, Size: f.Size, SHA256: f.SHA256,
@@ -524,7 +547,7 @@ func WorkspaceChanges(c *event.TurnChanges) *workspace.Changes {
 		return nil
 	}
 	out := &workspace.Changes{Kind: workspace.KindSnapshot, From: c.From, To: c.To, Count: c.Count, Truncated: c.Truncated,
-		Partial: c.Partial, DiffsCut: c.DiffsCut, ContentLeftOut: c.ContentLeftOut, Error: c.Error,
+		Partial: c.Partial, DiffsCut: c.DiffsCut, DiffsWhy: c.DiffsWhy, ContentLeftOut: c.ContentLeftOut, Error: c.Error,
 		Files: make([]workspace.Change, len(c.Files))}
 	for i, f := range c.Files {
 		out.Files[i] = workspace.Change{Path: f.Path, Change: f.Change, Size: f.Size, SHA256: f.SHA256,

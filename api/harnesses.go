@@ -29,13 +29,19 @@ type Harness struct {
 	Found    bool   `json:"found" doc:"The binary is on the PATH of a runner seen in the last minute."`
 	Version  string `json:"version,omitempty" doc:"From <bin> --version, on the first runner that found it (the newest seen). Absent when not found or not shaped like a version."`
 	SignedIn *bool  `json:"signed_in,omitempty" doc:"Login on the same runner as a yes or no: true for yes, false for no, absent for unknown. Kept beside login through 0.6.x; it goes in 0.7.0."`
-	Login    string `json:"login,omitempty" doc:"yes, no or unknown, on the same runner: runners[] says each runner's, with since and reason. Absent when not found."`
+	Login    string `json:"login,omitempty" doc:"yes, no, ineligible or unknown, on the same runner: runners[] says each runner's, with since and reason. Absent when not found."`
 	// Runners: what each runner reported of it.
 	Runners []RunnerHarness `json:"runners" doc:"What each runner seen in the last minute reported of this harness, newest seen first. Empty when none did."`
 	// Access lists every kind of access, in the order a form shows them.
 	Access []AccessOption `json:"access" doc:"Each way the harness can reach a model, in the order a form shows them."`
 	// AlwaysOff is the registry's Info.AlwaysOff, as data for the Agents tab.
 	AlwaysOff []AlwaysOff `json:"always_off" doc:"What of the harness's own AgentBus turns off on every turn, in Direct, Copy and Sandbox alike. No setting changes it. Empty when it turns nothing off."`
+	// Tools is the registry's Info.ToolServer.
+	// UsesLogin is harness.UsesLogin of its registry entry.
+	UsesLogin bool `json:"uses_login" doc:"True when an agent on it can use the tool's own login on the machine that runs the turn (an access whose uses_login is true). False: it has no login to sign in to, as OpenCode, which runs on a key, and the shell, which reaches no model: a client shows no sign-in for it, and runners[].login reads unknown with reason no_login."`
+	// ForAgents is false for a harness with no model (Info.NoModel).
+	ForAgents bool `json:"for_agents" doc:"True when an agent can be saved on it. False for the shell, which reaches no model: a turn names it (run_command runs one), and a form that saves an agent does not offer it."`
+	Tools     bool `json:"tools" doc:"True when its turns get AgentBus's tools (ask_agent, review_turn, run_command, call_api), the only way an agent reaches AgentBus. False: its turns still answer and their replies reach whoever asked, but they cannot ask, review or read the record, so it cannot be a reviewer."`
 }
 
 // AlwaysOff is one thing of a harness's own that every turn has off.
@@ -56,18 +62,19 @@ func alwaysOff(info harness.Info) []AlwaysOff {
 
 // AccessOption is one way a harness reaches a model.
 type AccessOption struct {
-	Kind     string   `json:"kind" doc:"subscription: the tool's own login on the machine that runs the turn (runners[].login says where it is logged in). openrouter, api or a provider's name such as xai: a key set on the Keys tab."`
-	Label    string   `json:"label" doc:"Its name for a screen."`
-	Disabled bool     `json:"disabled,omitempty" doc:"True when an agent cannot use it yet, as openrouter for agy."`
-	Models   []string `json:"models" doc:"Models to offer. A new subscription agent names none, so the harness picks its own; an OpenRouter one starts with the first. An agent may name another one when any_model is true."`
-	AnyModel bool     `json:"any_model,omitempty" doc:"True when any model name is accepted: an OpenRouter model id, or for a subscription any name its account may offer. A model the vendor refuses fails the turn with the vendor's own words."`
-	KeyEnv   string   `json:"key_env,omitempty" doc:"For openrouter: the variable a new agent reads its key from unless it names another. GET /api/v0/subscriptions env_keys says whether it is set."`
-	KeyName  string   `json:"key_name,omitempty" doc:"For api and a provider: the key it uses, as Settings names it (PUT /api/v0/subscriptions/{key_name}/key): anthropic, openai, gemini or xai. GET /api/v0/subscriptions api_keys says whether it is set."`
+	Kind      string   `json:"kind" doc:"subscription: the tool's own login on the machine that runs the turn (runners[].login says where it is logged in). openrouter, api or a provider's name such as xai: a key set on the Keys tab."`
+	Label     string   `json:"label" doc:"Its name for a screen."`
+	Disabled  bool     `json:"disabled,omitempty" doc:"True when an agent cannot use it yet, as openrouter for agy."`
+	Models    []string `json:"models" doc:"Models to offer. A new subscription agent names none, so the harness picks its own; an OpenRouter one starts with the first. An agent may name another one when any_model is true."`
+	AnyModel  bool     `json:"any_model,omitempty" doc:"True when any model name is accepted: an OpenRouter model id, or for a subscription any name its account may offer. A model the vendor refuses fails the turn with the vendor's own words."`
+	UsesLogin bool     `json:"uses_login" doc:"True when this access is the tool's own login on the machine that runs the turn (kind subscription, not disabled): runners[].login says where it is signed in. False: a key or no model, with no login to sign in to."`
+	KeyEnv    string   `json:"key_env,omitempty" doc:"For openrouter: the variable a new agent's CLI reads its key from unless it names another. It holds only a placeholder: control's relay adds the key, the secret model/openrouter, and api_keys.openrouter in GET /api/v0/subscriptions says whether it is set."`
+	KeyName   string   `json:"key_name,omitempty" doc:"For api and a provider: the key it uses: the secret model/{key_name} (PUT /api/v0/secrets/model/{key_name}): anthropic, openai, gemini or xai. GET /api/v0/secrets, or api_keys in GET /api/v0/subscriptions, says whether it is set."`
 }
 
 // RunnerHarness is one runner's report of one harness.
 type RunnerHarness struct {
-	Runner   string `json:"runner" doc:"The runner's id."`
+	Runner   string `json:"runner" doc:"The machine's id (con_ and 16 hex digits), as GET /api/v0/runners names it."`
 	Name     string `json:"name" doc:"The runner's name."`
 	Found    bool   `json:"found" doc:"The binary is on that runner's PATH."`
 	Version  string `json:"version,omitempty" doc:"From <bin> --version there."`
@@ -84,26 +91,38 @@ func (a *API) listHarnesses(w http.ResponseWriter, r *http.Request) {
 	if !noBody(w, r) {
 		return
 	}
-	runners, err := a.reportedRunners(r.Context())
+	// Wait for a runner just started, then read the rows from the runners'
+	// reports (runnerReports): this list is a view of their harnesses
+	// sections, of the runners online that have reported.
+	if _, err := a.reportedRunners(r.Context()); err != nil {
+		a.internal(w)
+		return
+	}
+	reports, _, err := a.runnerReports(r)
 	if err != nil {
 		a.internal(w)
 		return
 	}
+	var runners []RunnerInfo
+	for _, rn := range reports {
+		if rn.Online && rn.ReportedAt != nil {
+			runners = append(runners, rn)
+		}
+	}
 	list := make([]Harness, 0, len(harness.All())+len(harness.Planned()))
 	for _, h := range harness.All() {
 		info := h.Info()
-		ag := Harness{Name: info.Name, Label: info.Label, Access: accessOptions(info), Runners: []RunnerHarness{}, AlwaysOff: alwaysOff(info)}
-		now := a.cfg.Now()
+		ag := Harness{Name: info.Name, Label: info.Label, Access: accessOptions(info), Runners: []RunnerHarness{}, AlwaysOff: alwaysOff(info), Tools: info.ToolServer,
+			UsesLogin: harness.UsesLogin(info), ForAgents: !info.NoModel}
 		for _, rn := range runners {
-			for _, row := range rn.Caps.CLIs {
+			for _, row := range rn.Harnesses {
 				if row.Name != info.Name {
 					continue
 				}
-				rd, signedIn := loginReading(rn.ReadCLI(row.Name, now))
-				ag.Runners = append(ag.Runners, RunnerHarness{Runner: rn.ID, Name: rn.Name, Found: row.Installed,
-					Version: row.Version, SignedIn: signedIn, LoginReading: rd})
-				if row.Installed && !ag.Found {
-					ag.Found, ag.Version, ag.SignedIn, ag.Login = true, row.Version, signedIn, rd.Login
+				ag.Runners = append(ag.Runners, RunnerHarness{Runner: rn.ID, Name: rn.Name, Found: row.Found,
+					Version: row.Version, SignedIn: row.SignedIn, LoginReading: row.LoginReading})
+				if row.Found && !ag.Found {
+					ag.Found, ag.Version, ag.SignedIn, ag.Login = true, row.Version, row.SignedIn, row.Login
 				}
 			}
 		}
@@ -114,7 +133,8 @@ func (a *API) listHarnesses(w http.ResponseWriter, r *http.Request) {
 		list = append(list, ag)
 	}
 	for _, p := range harness.Planned() {
-		list = append(list, Harness{Name: p.Name, Label: p.Label, Disabled: true, Access: []AccessOption{}, Runners: []RunnerHarness{}, AlwaysOff: alwaysOff(p)})
+		list = append(list, Harness{Name: p.Name, Label: p.Label, Disabled: true, Access: []AccessOption{}, Runners: []RunnerHarness{}, AlwaysOff: alwaysOff(p), Tools: p.ToolServer,
+			UsesLogin: harness.UsesLogin(p), ForAgents: !p.NoModel})
 	}
 	writeJSON(w, http.StatusOK, HarnessList{list})
 }
@@ -163,7 +183,7 @@ func (a *API) reportedRunners(ctx context.Context) ([]queue.Runner, error) {
 func accessOptions(info harness.Info) []AccessOption {
 	out := make([]AccessOption, len(info.Access))
 	for i, ac := range info.Access {
-		out[i] = AccessOption{Kind: ac.Kind, Label: ac.Label, Disabled: ac.Disabled, Models: ac.Models, AnyModel: ac.AnyModel}
+		out[i] = AccessOption{Kind: ac.Kind, Label: ac.Label, Disabled: ac.Disabled, Models: ac.Models, AnyModel: ac.AnyModel, UsesLogin: ac.UsesLogin()}
 		if ac.Kind == harness.OpenRouter {
 			out[i].KeyEnv = agents.DefaultKeyEnv
 		}
@@ -189,30 +209,21 @@ type FolderList struct {
 	Folders []queue.RunnerFolder `json:"folders" doc:"Each folder a runner reported, newest report first."`
 }
 
+// listFolders serves GET /api/v0/folders: the folders section of every
+// runner's report (runnerReports), each machine's folder once, from the
+// runner seen last.
 func (a *API) listFolders(w http.ResponseWriter, r *http.Request) {
 	if !noBody(w, r) {
 		return
 	}
-	list := []queue.RunnerFolder{}
-	if a.cfg.Queue != nil {
-		var err error
-		if list, err = a.cfg.Queue.Folders(queue.DefaultTeam); err != nil {
-			a.internal(w)
-			return
-		}
-	}
-	// A turn token lists the folders its reach holds (O2.3): its machine's in
-	// a Direct session, its own workspace's in a Copy session.
-	reach, err := callerOf(r).limits.machines(a)
+	reports, _, err := a.runnerReports(r)
 	if err != nil {
 		a.internal(w)
 		return
 	}
-	kept := make([]queue.RunnerFolder, 0, len(list))
-	for _, f := range list {
-		if reach.folder(f.Machine, f.Ref) {
-			kept = append(kept, f)
-		}
+	sections := make([][]queue.RunnerFolder, len(reports))
+	for i, rn := range reports {
+		sections[i] = rn.Folders
 	}
-	writeJSON(w, http.StatusOK, FolderList{kept})
+	writeJSON(w, http.StatusOK, FolderList{queue.UniqueFolders(sections)})
 }

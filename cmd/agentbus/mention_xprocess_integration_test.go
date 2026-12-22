@@ -31,6 +31,7 @@ func xNamedFile(extra ...string) string {
 }
 
 func TestXProcPromptThatNamesAFile(t *testing.T) {
+	t.Parallel()
 	v := newXVendor(t)
 	x := startServerUpstream(t, v.srv.URL, "claude")
 	loop := xNamedFile(`{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"cat a.go"}}]}`,
@@ -44,7 +45,7 @@ func TestXProcPromptThatNamesAFile(t *testing.T) {
 			`{"type":"text","text":"@PROMPT@"}]},` + xEnv + `],"tools":[{"name":"Bash","input_schema":{}}],"stream":true}`},
 		"*": {xFresh()},
 	})
-	x.setAgentEnv("AGENTBUS_FAKE_BODIES=" + string(bodies))
+	x.setAgentEnv("ABTEST_FAKE_BODIES=" + string(bodies))
 	x.addRunner("far", t.TempDir())
 	fs := x.folders()
 

@@ -35,12 +35,13 @@ func (d *deadlineRecorder) SetWriteDeadline(t time.Time) error {
 // no later request shares the connection or inherits the deadline. A token's
 // request, a stream among them, gets none of these from the router.
 func TestEveryPublicReplyIsBounded(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	a, err := api.New(api.Config{Store: st, Token: "tok-public-test", Port: "8787"})
+	a, err := api.New(api.Config{Store: st, Port: "8787"})
 	if err != nil {
 		t.Fatal(err)
 	}

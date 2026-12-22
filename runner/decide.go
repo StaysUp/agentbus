@@ -39,7 +39,7 @@ func (d *Decider) Decided(ctx context.Context, turn, approval string) (allow, de
 	}
 	u := at.path("decision") + "?number=" + strconv.Itoa(at.a.Number) + "&approval=" + url.QueryEscape(approval)
 	var out jobs.AttemptDecision
-	status, err := call(ctx, d.r.short, u, d.r.token, nil, &out)
+	status, err := call(ctx, d.r.cfg.HTTP, u, d.r.token, nil, &out)
 	if err != nil || status != http.StatusOK {
 		return false, false, err
 	}
@@ -162,6 +162,20 @@ func (r *Runner) OwnLoginTurn(session, turn string) (harnessName, account string
 	}
 	r.probeMu.Unlock()
 	return harnessName, account, true
+}
+
+// ProgramVersion is the version this runner's latest probe read of harness
+// name's program (harness.Report.Version): "" before the first probe, for a
+// program the probe did not find, and for one that gave no version.
+func (r *Runner) ProgramVersion(name string) string {
+	r.probeMu.Lock()
+	defer r.probeMu.Unlock()
+	for _, h := range r.probed {
+		if h.Name == name {
+			return h.Version
+		}
+	}
+	return ""
 }
 
 // CloseOwnLogin closes the vendor to the own-login turn session and turn

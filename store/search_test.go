@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // history stores a two-call turn of session s1, a call of another session,
@@ -82,6 +84,7 @@ func search(t *testing.T, s *Store, q SearchQuery) SearchResult {
 	if q.Session == "" {
 		q.Session = "s1"
 	}
+	withIndex(t, s, searchIndexMode)
 	res, err := s.Search(q)
 	if err != nil {
 		t.Fatal(err)
@@ -334,6 +337,72 @@ func TestSearchReplyWithoutItsRequest(t *testing.T) {
 	}
 }
 
+// keepSearchReply records distinct items so search cannot skip them as repeats.
+func keepSearchReply(t testing.TB, s *Store, id string, n, size int) {
+	t.Helper()
+	now := time.Now()
+	user := body.Piece{Kind: body.InputItem, Label: "user", JSON: json.RawMessage(`{"role":"user","content":"go"}`)}
+	if err := s.KeepCall(body.Call{Exchange: id, Session: "s1", Vendor: "openai", Time: now,
+		Request: body.Request{Top: json.RawMessage(`{}`), Pieces: []body.Piece{user}}}); err != nil {
+		t.Fatal(err)
+	}
+	var items []string
+	for i := range n {
+		items = append(items, fmt.Sprintf(`{"type":"custom_tool_call","name":"exec","call_id":"%s%d","input":"needle %s %d %s"}`, id, i, id, i, strings.Repeat("a", size)))
+	}
+	reply := json.RawMessage("[" + strings.Join(items, ",") + "]")
+	if err := s.KeepReply(body.Reply{Exchange: id, Status: 200, Stop: "completed", Time: now, Message: reply}); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []event.Kind{event.ModelRequested, event.ModelResponded} {
+		if _, _, err := s.Append(event.Event{ID: "evt_" + id + string(kind), Time: now, Session: "s1", Turn: "t_1", Exchange: id, Kind: kind}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestSearchAcrossReplies(t *testing.T) {
+	s := newStore(t)
+	keepSearchReply(t, s, "first", 2, 0)
+	keepSearchReply(t, s, "second", 2, 0)
+	q := SearchQuery{Q: "needle", Limit: 3}
+	page := search(t, s, q)
+	if len(page.Hits) != 3 || page.NextBefore == nil {
+		t.Fatalf("first page %+v", page)
+	}
+	q.Before = *page.NextBefore
+	next := search(t, s, q)
+	if len(next.Hits) != 1 || next.NextBefore != nil {
+		t.Fatalf("second page %+v", next)
+	}
+	hits := append(page.Hits, next.Hits...)
+	for i, want := range []string{"second 1", "second 0", "first 1", "first 0"} {
+		if !strings.Contains(hits[i].Snippet, want) {
+			t.Errorf("hit %d = %q, want %q", i, hits[i].Snippet, want)
+		}
+	}
+}
+
+// Keep the total text fixed and search for a miss so every item is read.
+func BenchmarkSearchReplyItems(b *testing.B) {
+	for _, n := range []int{1, 8} {
+		b.Run(fmt.Sprintf("%d", n), func(b *testing.B) {
+			s := open(b, filepath.Join(b.TempDir(), "events.db"))
+			for i := range 100 {
+				keepSearchReply(b, s, fmt.Sprintf("x%d", i), n, (32<<10)/n)
+			}
+			q := SearchQuery{Session: "s1", Q: "absent", Limit: 20, MaxBytes: SearchPageBytes, MaxScan: SearchScanBytes}
+			b.ReportAllocs()
+			for b.Loop() {
+				res, err := s.Search(q)
+				if err != nil || len(res.Hits) != 0 || res.NextBefore != nil {
+					b.Fatalf("search returned %+v, %v", res, err)
+				}
+			}
+		})
+	}
+}
+
 // A codex reply is kept as a list of output items, and the next request
 // carries each item on its own, byte for byte under own replay. Each item is
 // searched once, as the reply; an item carrying tool definitions
@@ -392,5 +461,67 @@ func TestSearchCodexReplyItemsOnce(t *testing.T) {
 	// The stored reply is unchanged: one list, as replay reads it.
 	if r, ok, err := s.Reply("x-1"); err != nil || !ok || string(r.Message) != `[`+msg+`,`+call+`,`+tools+`]` {
 		t.Errorf("stored reply changed: %v %v %s", ok, err, r.Message)
+	}
+}
+
+// A tool call's input is text of the work, whatever its keys are named: an
+// issue id, a status or a role the agent sent is found, as it is in a codex
+// call, whose arguments are one string. The keys of the block around it (its
+// own type and id) are still not searched.
+func TestSearchReadsAToolCallsWholeInput(t *testing.T) {
+	inputs := map[string]string{
+		"id":     `{"id":"ENG-4821"}`,
+		"status": `{"issue":"7","status":"ENG-4821"}`,
+		"role":   `{"user":"7","role":"ENG-4821"}`,
+		"data":   `{"data":{"title":"fix ENG-4821"}}`,
+		"typed":  `{"type":"bug","title":"ENG-4821"}`,
+		"nested": `{"filter":[{"type":"issue","id":"ENG-4821"}]}`,
+	}
+	for name, input := range inputs {
+		quoted, err := json.Marshal(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range []struct{ vendor, block, reply string }{
+			{"anthropic", "tool_use", `{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"mcp__tracker__call","input":` + input + `}]}`},
+			{"anthropic", "mcp_tool_use", `{"role":"assistant","content":[{"type":"mcp_tool_use","id":"toolu_1","name":"call","server_name":"tracker","input":` + input + `}]}`},
+			{"openai", "function_call", `[{"type":"function_call","call_id":"toolu_1","name":"call","arguments":` + string(quoted) + `}]`},
+		} {
+			t.Run(name+"/"+c.block, func(t *testing.T) {
+				s := open(t, filepath.Join(t.TempDir(), "events.db"))
+				now := time.Unix(1793858039, 0).UTC()
+				if err := s.KeepCall(body.Call{Exchange: "x-1", Session: "s1", Vendor: c.vendor, Time: now,
+					Request: body.Request{Top: json.RawMessage(`{"model":"m"}`)}}); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.KeepReply(body.Reply{Exchange: "x-1", Status: 200, Time: now, Message: json.RawMessage(c.reply)}); err != nil {
+					t.Fatal(err)
+				}
+				for _, k := range []event.Kind{event.ModelRequested, event.ModelResponded} {
+					if _, _, err := s.Append(event.Event{ID: "evt_" + string(k), Time: now, Kind: k, Session: "s1", Turn: "t_1", Exchange: "x-1"}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				res := search(t, s, SearchQuery{Q: "eng-4821"})
+				if len(res.Hits) != 1 {
+					t.Fatalf("%d hits, want the call: %+v", len(res.Hits), res.Hits)
+				}
+				if h := res.Hits[0]; h.Source != "reply" || h.Block != c.block {
+					t.Errorf("hit in %s block %q, want reply block %q", h.Source, h.Block, c.block)
+				}
+				if res := search(t, s, SearchQuery{Q: "toolu_1"}); len(res.Hits) != 0 {
+					t.Errorf("the call's own id was searched: %+v", res.Hits)
+				}
+				// The index holds the input too, so a filled index keeps the hit.
+				s.StartSearchIndex(t.Logf)
+				testwait.Until(t, "the feeder to fill the index", func() bool {
+					v, mark, err := readMark(s.r)
+					return err == nil && v == searchIndexVersion && mark.reply > 0
+				})
+				if res := search(t, s, SearchQuery{Q: "eng-4821"}); len(res.Hits) != 1 {
+					t.Errorf("with the index filled: %d hits, want the call: %+v", len(res.Hits), res.Hits)
+				}
+			})
+		}
 	}
 }

@@ -1,5 +1,8 @@
 # Contributing to AgentBus
 
+This guide is for people who change AgentBus's code. Using it? Read `README.md`. Coding agents also
+read `AGENTS.md`.
+
 AgentBus runs the coding agents you already have and tracks every step. It sits between your
 agents and the model vendors, keeps a record of each turn and its cost, and runs each session in
 its own copy of your folder.
@@ -8,7 +11,7 @@ Read `DESIGN_PRINCIPLES.md` before you design a change. Reviews check against it
 
 ## Build and run it
 
-You need Go 1.27.1 or later, and `claude`, `codex` or `agy` installed to run a real turn.
+You need Go 1.27.5 or later, and `claude`, `codex`, `agy` or `opencode` installed to run a real turn.
 
 ```sh
 go build ./cmd/agentbus && ./agentbus version
@@ -35,7 +38,8 @@ Use the fast unit tests while you work:
 make test
 ```
 
-Run the full gate before you commit. CI runs the same steps on Linux and macOS:
+Run the full gate before you commit. CI runs the same steps on Linux, and a maintainer runs the full
+gate on a Mac before a landing. GitHub's macOS jobs are advisory:
 
 ```sh
 make gate
@@ -98,6 +102,9 @@ A release is made by GitHub Actions when a maintainer pushes a `v*` tag.
 - `make gate` passes, which includes gofmt and `go vet`. Format with `gofmt -w` before you commit.
 - The pull request says what you changed, why, what you ran to check it, and which coding agents
   you used and what you checked yourself. The pull request template asks for each.
+- A change users will notice adds one file in `changes/`, one line per change
+  ([changes/README.md](changes/README.md) says how). Never edit `CHANGELOG.md`: the release
+  joins the files into it.
 - A new dependency needs a reason in the commit message. Code shipped in the binary is listed in
   [THIRD_PARTY.md](THIRD_PARTY.md).
 - Read the code rules in [AGENTS.md](AGENTS.md) before a change that touches the gateway, a runner,
@@ -115,15 +122,21 @@ Two extension points have their own package docs, and they are the place to star
 
 ## Pick a task
 
-Open a pull request only for an issue marked `open to contributors`. Issues also marked
-`good first issue` are small and self-contained, with a starting point in the code. Pick one, say
-on the issue that you are taking it, and open a pull request when it is ready.
+Open an issue for what you found, then a pull request that fixes it. Issues marked
+`good first issue` are small and self-contained, with a starting point in the code. Say on the
+issue that you are taking it, so two people don't fix the same thing.
+
+## Usage reports
+
+Used AgentBus on your own real work? Open an issue with the Usage report template: what you
+ran, what worked, what got in the way, and what you would change first. Specifics beat praise.
+A good report counts as much as a pull request.
 
 ## Before we look at a pull request
 
 These rules hold from 2026-11-30.
 
-- **At most 2 open pull requests per person.** Open a third when one of yours is merged or closed.
+- **Keep to 2 open pull requests at a time, as a rule of thumb,** so reviews keep up. If you have more ready, say so on the issue.
 - **One approving review from another contributor first.** Read someone else's pull request, run
   it, and say what you checked. We read the reviews as closely as the code.
 - **We still do the final check and the merge.**

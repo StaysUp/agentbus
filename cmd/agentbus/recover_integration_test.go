@@ -124,7 +124,7 @@ func turnStarted(t *testing.T, st *store.Store, session, turn string) startedTur
 // fresh request for prompt, and returns the turn id.
 func nextTurn(t *testing.T, svc *service, tok, session, prompt string) string {
 	t.Helper()
-	t.Setenv("AGENTBUS_FAKE_BODY", freshClaudeBody(prompt))
+	ownEnv(t).Setenv("ABTEST_FAKE_BODY", freshClaudeBody(prompt))
 	code, out, raw := postMessage(t, svc, tok, session, map[string]any{"prompt": prompt})
 	if code != http.StatusAccepted {
 		t.Fatalf("%q: %d %s", prompt, code, raw)
@@ -160,7 +160,7 @@ var pidOf = regexp.MustCompile(`message\.start session=\S+ agent=claude turn=(\S
 func childPID(t *testing.T, home, turn string) int {
 	t.Helper()
 	// up's built-in runner, which starts the agents, writes runner.log.
-	b, err := os.ReadFile(filepath.Join(home, "logs", "runner.log"))
+	b, err := os.ReadFile(filepath.Join(upRunnerState(home), "logs", "runner.log"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,15 +194,16 @@ func checkRecovered(t *testing.T, v *vendor, svc *service, session, failed, turn
 }
 
 // checkAfter checks a turn after the recovered one: no recovered_from, and
-// the recovered history replayed whole, with the note once.
-func checkAfter(t *testing.T, v *vendor, svc *service, session, prev, turn string, before []string) {
+// the recovered history replayed whole, with the note once. note is how the
+// note starts.
+func checkAfter(t *testing.T, v *vendor, svc *service, session, prev, turn string, before []string, note string) {
 	t.Helper()
 	ts := turnStarted(t, svc.store, session, turn)
 	if ts.ReplayFrom != prev || ts.RecoveredFrom != "" || ts.RecoveredReason != "" {
 		t.Errorf("turn.started %+v, want replay_from %s and no recovered_from", ts, prev)
 	}
 	msgs := v.last(t)
-	if countAll(msgs, "The turn above did not finish") != 1 || len(msgs) <= len(before) {
+	if countAll(msgs, note) != 1 || len(msgs) <= len(before) {
 		t.Errorf("next turn sent\n%s", strings.Join(msgs, "\n"))
 	}
 	// The history before turn 3's own prompt is the same messages: a stable
@@ -222,13 +223,13 @@ func killedInToolLoop(t *testing.T, restart bool) {
 	svc := runServiceWith(t, home, nil, 0, url, false)
 	tok := readToken(t, home)
 
-	t.Setenv("AGENTBUS_FAKE_BODY", freshClaudeBody("one"))
+	ownEnv(t).Setenv("ABTEST_FAKE_BODY", freshClaudeBody("one"))
 	id, _ := startRun(t, svc, tok, "claude", claudeResultA)
 
 	// Turn 2 asks for a tool, then its agent waits, as while the tool runs.
 	v.set("tool")
-	t.Setenv("AGENTBUS_FAKE_STDOUT", "")
-	t.Setenv("AGENTBUS_FAKE_WAIT", filepath.Join(t.TempDir(), "never"))
+	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", filepath.Join(t.TempDir(), "never"))
 	t2 := nextTurn(t, svc, tok, id, "run the tests")
 	respondedIn(t, svc.store, id, t2)
 	if restart {
@@ -241,7 +242,7 @@ func killedInToolLoop(t *testing.T, restart bool) {
 		}
 	}
 	waitClosedN(t, svc, id, 2)
-	t.Setenv("AGENTBUS_FAKE_WAIT", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", "")
 
 	v.set("ok")
 	t3 := nextTurn(t, svc, tok, id, "what happened?")
@@ -251,39 +252,75 @@ func killedInToolLoop(t *testing.T, restart bool) {
 
 	t4 := nextTurn(t, svc, tok, id, "go on")
 	waitClosedN(t, svc, id, 4)
-	checkAfter(t, v, svc, id, t3, t4, m3)
+	checkAfter(t, v, svc, id, t3, t4, m3, didNotFinish)
 }
 
-func TestRecoverAfterChildKilledInToolLoop(t *testing.T) { killedInToolLoop(t, false) }
+func TestRecoverAfterChildKilledInToolLoop(t *testing.T) {
+	t.Parallel()
+	killedInToolLoop(t, false)
+}
 
-func TestRecoverAfterServiceRestartMidTurn(t *testing.T) { killedInToolLoop(t, true) }
+func TestRecoverAfterServiceRestartMidTurn(t *testing.T) {
+	t.Parallel()
+	killedInToolLoop(t, true)
+}
 
-// A turn whose only model call got 400 or 529 from the vendor.
+// The notes a recovered turn's history ends with: one that did not finish,
+// and one whose message the model never read.
+const (
+	didNotFinish = "The turn above did not finish"
+	notActedOn   = "The message above was not acted on"
+)
+
+// checkNotActedOn checks turn 3 after a turn whose message the model never
+// read: replayed from it, recovered, and its history holds the person's
+// message and the note saying why, once.
+func checkNotActedOn(t *testing.T, v *vendor, svc *service, session, failed, turn3, why string) []string {
+	t.Helper()
+	ts := turnStarted(t, svc.store, session, turn3)
+	if ts.ReplayFrom != failed || ts.RecoveredFrom != failed || ts.RecoveredReason != "it was not acted on: "+why || ts.Continuity != "replay" {
+		t.Errorf("turn 3's turn.started %+v, want replay_from and recovered_from %s, reason %q", ts, failed, why)
+	}
+	msgs := v.last(t)
+	note := "[Note from AgentBus, not written by the model] " + notActedOn + ": " + why + "."
+	if countAll(msgs, note) != 1 || countAll(msgs, `{"role":"user","content":"do it"}`) != 1 || countAll(msgs, didNotFinish) != 0 {
+		t.Errorf("turn 3 sent\n%s\nwant the note %q once and the message \"do it\" once", strings.Join(msgs, "\n"), note)
+	}
+	if !strings.Contains(msgs[len(msgs)-1], "what happened?") {
+		t.Errorf("turn 3's own prompt is not last: %s", msgs[len(msgs)-1])
+	}
+	return msgs
+}
+
+// A turn whose only model call got 400 or 529 from the vendor. The model
+// never read its message: a call with no 2xx is no history base (Codex
+// review, 2026-12-14; until then the refused request was replayed as if the
+// model had read it), so the next turn is told the message was not acted on.
 func TestRecoverAfterFailedLastCall(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{"400", "529"} {
 		t.Run(status, func(t *testing.T) {
 			v, url := newVendor(t)
 			home := t.TempDir()
 			svc := runServiceWith(t, home, nil, 0, url, false)
 			tok := readToken(t, home)
-			t.Setenv("AGENTBUS_FAKE_BODY", freshClaudeBody("one"))
+			ownEnv(t).Setenv("ABTEST_FAKE_BODY", freshClaudeBody("one"))
 			id, _ := startRun(t, svc, tok, "claude", claudeResultA)
 
 			v.set(status)
-			t.Setenv("AGENTBUS_FAKE_STDOUT", "")
-			t.Setenv("AGENTBUS_FAKE_EXIT", "1")
+			ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", "")
+			ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "1")
 			t2 := nextTurn(t, svc, tok, id, "do it")
 			waitClosedN(t, svc, id, 2)
 
 			v.set("ok")
-			t.Setenv("AGENTBUS_FAKE_EXIT", "0")
+			ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
 			t3 := nextTurn(t, svc, tok, id, "what happened?")
 			waitClosedN(t, svc, id, 3)
-			m3 := checkRecovered(t, v, svc, id, t2, t3,
-				"its last model request failed with status "+status+"; its agent process exited with code 1", `{"role":"user","content":"do it"}`)
+			m3 := checkNotActedOn(t, v, svc, id, t2, t3, "its last model request failed with status "+status+" (its agent process exited with code 1)")
 			t4 := nextTurn(t, svc, tok, id, "go on")
 			waitClosedN(t, svc, id, 4)
-			checkAfter(t, v, svc, id, t3, t4, m3)
+			checkAfter(t, v, svc, id, t3, t4, m3, notActedOn)
 		})
 	}
 }
@@ -292,13 +329,14 @@ func TestRecoverAfterFailedLastCall(t *testing.T) {
 // expired): the second turn is accepted, and the model is told the first
 // message was not acted on, with that message. A third turn follows.
 func TestRecoverAfterFirstTurnWithNoCall(t *testing.T) {
+	t.Parallel()
 	v, url := newVendor(t)
 	home := t.TempDir()
 	svc := runServiceWith(t, home, nil, 0, url, false)
 	tok := readToken(t, home)
-	t.Setenv("AGENTBUS_FAKE_BODY", "")
-	t.Setenv("AGENTBUS_FAKE_STDOUT", "")
-	t.Setenv("AGENTBUS_FAKE_EXIT", "1")
+	ownEnv(t).Setenv("ABTEST_FAKE_BODY", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "1")
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "fix the parser"})
 	if code != http.StatusAccepted {
 		t.Fatalf("run: %d %s", code, raw)
@@ -306,7 +344,7 @@ func TestRecoverAfterFirstTurnWithNoCall(t *testing.T) {
 	id, t1 := out["session"].(string), out["turn"].(string)
 	waitClosedN(t, svc, id, 1)
 
-	t.Setenv("AGENTBUS_FAKE_EXIT", "0")
+	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
 	t2 := nextTurn(t, svc, tok, id, "what happened?")
 	waitClosedN(t, svc, id, 2)
 	ts := turnStarted(t, svc.store, id, t2)
@@ -335,23 +373,24 @@ func TestRecoverAfterFirstTurnWithNoCall(t *testing.T) {
 // A turn whose last stream ended before message_stop (after its stop
 // reason arrived) is recovered, not refused.
 func TestRecoverAfterIncompleteStream(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"cut-end", "cut-tool"} {
 		t.Run(mode, func(t *testing.T) {
 			v, url := newVendor(t)
 			home := t.TempDir()
 			svc := runServiceWith(t, home, nil, 0, url, false)
 			tok := readToken(t, home)
-			t.Setenv("AGENTBUS_FAKE_BODY", freshClaudeBody("one"))
+			ownEnv(t).Setenv("ABTEST_FAKE_BODY", freshClaudeBody("one"))
 			id, _ := startRun(t, svc, tok, "claude", claudeResultA)
 
 			v.set(mode)
-			t.Setenv("AGENTBUS_FAKE_STDOUT", "")
-			t.Setenv("AGENTBUS_FAKE_EXIT", "1")
+			ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", "")
+			ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "1")
 			t2 := nextTurn(t, svc, tok, id, "do it")
 			waitClosedN(t, svc, id, 2)
 
 			v.set("ok")
-			t.Setenv("AGENTBUS_FAKE_EXIT", "0")
+			ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
 			t3 := nextTurn(t, svc, tok, id, "what happened?")
 			waitClosedN(t, svc, id, 3)
 			m3 := checkRecovered(t, v, svc, id, t2, t3,
@@ -362,7 +401,7 @@ func TestRecoverAfterIncompleteStream(t *testing.T) {
 			}
 			t4 := nextTurn(t, svc, tok, id, "go on")
 			waitClosedN(t, svc, id, 4)
-			checkAfter(t, v, svc, id, t3, t4, m3)
+			checkAfter(t, v, svc, id, t3, t4, m3, didNotFinish)
 		})
 	}
 }

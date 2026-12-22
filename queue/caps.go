@@ -28,26 +28,27 @@ type Capabilities struct {
 	// Copies is how this machine makes a copy of a folder, as its runner
 	// found (DESIGN_0_6_11 3.1b). Nil from a runner before it.
 	Copies *CopiesReport `json:"copies,omitempty"`
+	// Storage is what the runner's own folder holds, by kind, and the free
+	// space on its disk (storage.go). Nil from a runner before protocol 16,
+	// and until its first walk of the folder ends.
+	Storage *StorageReport `json:"storage,omitempty"`
 	// CLIs: one row per registry CLI (and, from 0.7.1, per custom agent,
 	// named CUSTOM_ and its name): installed, its version, and whether it is
 	// logged in. Nil until the runner's first probe has ended. Protocol 9
 	// renamed harnesses to clis; a runner of 8 is refused before its body is
 	// read (jobs.ProtocolVersion), so no old key is kept.
 	CLIs []harness.Report `json:"clis,omitempty"`
+	// Logins: for each agent home on the machine that holds a tool's config
+	// folder, whether the tool is signed in there on the home's own login
+	// (homelogins.go). Nil from a runner before protocol 18, which sends it
+	// only to a control of 18 or more, and before its first probe of homes.
+	Logins []HomeLogin `json:"logins,omitempty"`
 	// Inventory is what the runner can run at once, per class (report.go).
 	// Absent from a runner's enroll, before its first report.
 	Inventory *Inventory `json:"inventory,omitempty"`
-	// Connector: the id of the runner's machine (con_ and 16 hex digits), the
+	// Machine: the id of the runner's machine (con_ and 16 hex digits), the
 	// id of the folders it holds. A job that names it goes to this runner
-	// only. Folders are those folders, at most MaxFolders. compat 0.6: drop
-	// connector. A runner reports the id under this old key alone, because
-	// control's runner-wire decode is strict and a control of a build before
-	// 0.6 refuses an unknown field. Control reads it through MachineID.
-	Connector string `json:"connector,omitempty"`
-	// Machine is the id under its new key, which control prefers when present.
-	// compat 0.6: drop connector. No runner sends it yet (it would break a
-	// strict pre-0.6 control); it carries the id once pre-0.6 runners are no
-	// longer served. Read through MachineID, never directly.
+	// only. Folders are those folders, at most MaxFolders.
 	Machine string       `json:"machine,omitempty"`
 	Folders []FolderInfo `json:"folders,omitempty"`
 	// Sandbox was a runner's report of the whole-agent wall, retired on
@@ -79,15 +80,6 @@ type WallReport struct {
 	NoSockets bool     `json:"no_sockets,omitempty"`
 }
 
-// MachineID is the machine's id, read from the current key or, for a runner
-// of a build before 0.6, the old one. compat 0.6: drop connector.
-func (c *Capabilities) MachineID() string {
-	if c.Machine != "" {
-		return c.Machine
-	}
-	return c.Connector
-}
-
 // Retired is a key a runner of an older build still sends: a strict decode
 // accepts it, nothing of it is read or kept, and it is never sent.
 type Retired struct{}
@@ -114,6 +106,11 @@ type FolderInfo struct {
 	// space's Fallback words.
 	Method   string `json:"method,omitempty"`
 	Fallback string `json:"fallback,omitempty"`
+	// Used is when a job last named the folder on its machine. Missing:
+	// the folder is no longer there, so it has no method; its machine
+	// drops it MissingFor after (folders.Tidy).
+	Used    *time.Time `json:"used,omitempty"`
+	Missing bool       `json:"missing,omitempty"`
 }
 
 // CopiesReport is how a machine makes copies, as its runner found: whether
@@ -139,7 +136,7 @@ func LabelOK(l string) bool { return labelShape.MatchString(l) }
 
 // Check says what is wrong with c, or "".
 func (c Capabilities) Check() string {
-	mid := c.MachineID()
+	mid := c.Machine
 	if mid != "" && !ConnectorShape.MatchString(mid) {
 		return "capabilities.machine must be con_ and 16 hex digits"
 	}
@@ -160,11 +157,17 @@ func (c Capabilities) Check() string {
 	if msg := checkCLIs(c.CLIs); msg != "" {
 		return msg
 	}
+	if msg := checkLogins(c.Logins); msg != "" {
+		return msg
+	}
 	if msg := c.Inventory.check(); msg != "" {
 		return msg
 	}
 	if c.Copies != nil && len(c.Copies.OverlayWhy) > 1024 {
 		return "capabilities.copies.overlay_why is at most 1024 bytes"
+	}
+	if msg := c.Storage.check(); msg != "" {
+		return msg
 	}
 	if w := c.Wall; w != nil {
 		if len(w.Engine) > 32 || len(w.Version) > 64 || len(w.Problem) > 512 || len(w.Levels) > 16 {
@@ -189,7 +192,7 @@ const RunnerFresh = time.Minute
 // machine, with every label it asks for) does, or this runner has not
 // reported yet, any runner may take it, and its engine refuses it with how
 // to install the program, as on one machine. A job of a known session goes
-// to the session's runner whatever it reports.
+// to its copy's machine whatever it reports.
 const harnessTake = `(j.session IS NOT NULL AND EXISTS (SELECT 1 FROM copies s WHERE s.id = COALESCE(NULLIF(json_extract(j.spec, '$.workspace'), ''), j.session) AND s.team = j.team))
 	OR COALESCE(json_extract(j.spec, '$.agent'), '') = ''
 	OR json_extract(r.caps, '$.clis') IS NULL
@@ -197,25 +200,23 @@ const harnessTake = `(j.session IS NOT NULL AND EXISTS (SELECT 1 FROM copies s W
 		WHERE json_extract(h.value, '$.name') = json_extract(j.spec, '$.agent') AND json_extract(h.value, '$.installed'))
 	OR NOT EXISTS (SELECT 1 FROM runners o, json_each(o.caps, '$.clis') h WHERE o.team = j.team AND o.seen >= ? AND o.removed IS NULL
 		AND json_extract(h.value, '$.name') = json_extract(j.spec, '$.agent') AND json_extract(h.value, '$.installed')
-		AND (COALESCE(json_extract(j.spec, '$.machine'), json_extract(j.spec, '$.connector'), '') = '' OR COALESCE(json_extract(j.spec, '$.machine'), json_extract(j.spec, '$.connector')) = COALESCE(json_extract(o.caps, '$.machine'), json_extract(o.caps, '$.connector')))
+		AND (COALESCE(json_extract(j.spec, '$.machine'), '') = '' OR json_extract(j.spec, '$.machine') = json_extract(o.caps, '$.machine'))
 		AND NOT EXISTS (SELECT 1 FROM json_each(j.spec, '$.labels') l WHERE l.value NOT IN (SELECT value FROM json_each(o.labels))))`
 
 // machineTake: a job that names a machine (spec.machine) goes to the runner
 // on that machine and no other. A session runs on the machine that holds its
 // folder. One exception keeps a session made before 0.5 going: a next job of
-// a session another machine's runner already holds (its first turn was built
-// there from a snapshot) stays with that runner. Folder jobs never take it:
+// a session whose copy another machine holds (its first turn was built there
+// from a snapshot) stays with that machine (copyHeldBy). Folder jobs never take it:
 // an apply is always the folder's own machine's.
-// compat 0.6: drop connector. A job or a runner of a build before 0.6 names
-// the machine under the old key, so each side reads machine then connector.
-const machineTake = `COALESCE(json_extract(j.spec, '$.machine'), json_extract(j.spec, '$.connector'), '') = ''
-	OR COALESCE(json_extract(j.spec, '$.machine'), json_extract(j.spec, '$.connector')) = COALESCE(json_extract(r.caps, '$.machine'), json_extract(r.caps, '$.connector'))
-	OR (j.kind NOT IN ` + folderKinds + ` AND EXISTS (SELECT 1 FROM copies s WHERE s.id = COALESCE(NULLIF(json_extract(j.spec, '$.workspace'), ''), j.session) AND s.team = j.team AND s.runner = r.id))`
+var machineTake = `COALESCE(json_extract(j.spec, '$.machine'), '') = ''
+	OR json_extract(j.spec, '$.machine') = json_extract(r.caps, '$.machine')
+	OR (j.kind NOT IN ` + folderKinds + ` AND EXISTS (SELECT 1 FROM copies s WHERE s.id = COALESCE(NULLIF(json_extract(j.spec, '$.workspace'), ''), j.session) AND s.team = j.team AND ` + copyHeldBy("s", "r") + `))`
 
 // folderKinds are the jobs a runner does to its machine's folders, not in a
 // session's copy: they take a runner's folder places (Take), not its turn
 // places, so an apply never waits behind running turns.
-const folderKinds = `('apply','preview','folder','home')`
+const folderKinds = `('apply','preview','folder','home','processes')`
 
 // FolderCapacity is how many folder jobs (folderKinds) a runner of this
 // build runs at once, besides its turns, and reports as its
@@ -252,7 +253,7 @@ const wallTake = wallOf + ` = ''
 	OR EXISTS (SELECT 1 FROM json_each(r.caps, '$.wall.levels') l WHERE l.value = ` + wallOf + `)
 	OR (json_extract(r.caps, '$.wall') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM runners o, json_each(o.caps, '$.wall.levels') l
 		WHERE o.team = j.team AND o.seen >= ? AND o.removed IS NULL AND l.value = ` + wallOf + `
-		AND (COALESCE(json_extract(j.spec, '$.machine'), json_extract(j.spec, '$.connector'), '') = '' OR COALESCE(json_extract(j.spec, '$.machine'), json_extract(j.spec, '$.connector')) = COALESCE(json_extract(o.caps, '$.machine'), json_extract(o.caps, '$.connector')))
+		AND (COALESCE(json_extract(j.spec, '$.machine'), '') = '' OR json_extract(j.spec, '$.machine') = json_extract(o.caps, '$.machine'))
 		AND NOT EXISTS (SELECT 1 FROM json_each(j.spec, '$.labels') x WHERE x.value NOT IN (SELECT value FROM json_each(o.labels)))))`
 
 // labelsTake: a job with labels goes only to a runner with every one.
@@ -264,66 +265,76 @@ const labelsTake = `NOT EXISTS (SELECT 1 FROM json_each(j.spec, '$.labels') l
 // folder (its machine and reference) reported by two runners is listed once,
 // from the one seen last. Equal paths on two machines have one reference,
 // and are two folders. A report that does not hold now (Runner.ReportState)
-// lists its folders with the reason, as its CLIs read unknown.
+// lists its folders with the reason, as its CLIs read unknown. Each row is
+// the runner's own (Runner.FolderRows).
 func (q *Queue) Folders(team string) ([]RunnerFolder, error) {
-	rows, err := q.db.Query(`SELECT `+runnerCols+`, folder_since FROM runners WHERE team = ? AND caps IS NOT NULL AND removed IS NULL ORDER BY seen DESC, id`, team)
+	all, err := q.Runners(team)
 	if err != nil {
-		return nil, fmt.Errorf("queue: read runners: %w", err)
+		return nil, err
 	}
-	defer rows.Close()
 	now := q.now()
+	sections := make([][]RunnerFolder, len(all))
+	for i, r := range all {
+		sections[i] = r.FolderRows(now)
+	}
+	return UniqueFolders(sections), nil
+}
+
+// UniqueFolders is the folders of runners' reports, each its folders
+// section, in their order, each machine's folder once: from the first
+// report that holds it.
+func UniqueFolders(sections [][]RunnerFolder) []RunnerFolder {
 	out := []RunnerFolder{}
 	seen := map[string]bool{}
-	for rows.Next() {
-		var fs sql.NullString
-		r, err := scanRunner(rowsWith{rows, &fs})
-		if err != nil {
-			return nil, fmt.Errorf("queue: read runners: %w", err)
-		}
-		if r.Caps == nil {
-			continue
-		}
-		since := sinceOf(fs)
-		reason, _ := r.ReportState(now)
-		var reported *time.Time
-		if !r.Reported.IsZero() {
-			t := r.Reported
-			reported = &t
-		}
-		mid := r.Caps.MachineID()
-		for _, f := range r.Caps.Folders {
-			key := mid + "/" + f.Ref
+	for _, fs := range sections {
+		for _, f := range fs {
+			key := f.Machine + "/" + f.Ref
 			if seen[key] {
 				continue
 			}
 			seen[key] = true
-			rf := RunnerFolder{Ref: f.Ref, Name: f.Name, Machine: mid, Runner: r.ID, Method: f.Method, Fallback: f.Fallback, ReportedAt: reported, Reason: reason}
-			if t, ok := since[f.Ref]; ok {
-				rf.Since = &t
-			}
-			out = append(out, rf)
+			out = append(out, f)
 		}
 	}
-	return out, rows.Err()
+	return out
 }
 
-// rowsWith scans a runner row and then the extra columns after it.
-type rowsWith struct {
-	rows  *sql.Rows
-	extra *sql.NullString
+// FolderRows is the folders section of r's report as control reads it at
+// now: one row per folder it reports, with when it first appeared, the
+// report's age and, when the report does not hold now, why.
+func (r Runner) FolderRows(now time.Time) []RunnerFolder {
+	out := []RunnerFolder{}
+	if r.Caps == nil {
+		return out
+	}
+	reason, _ := r.ReportState(now)
+	var reported *time.Time
+	if !r.Reported.IsZero() {
+		t := r.Reported
+		reported = &t
+	}
+	mid := r.Caps.Machine
+	for _, f := range r.Caps.Folders {
+		rf := RunnerFolder{Ref: f.Ref, Name: f.Name, Machine: mid, Runner: mid, Method: f.Method, Fallback: f.Fallback, Used: f.Used, Missing: f.Missing, ReportedAt: reported, Reason: reason}
+		if t, ok := r.FolderSince[f.Ref]; ok {
+			rf.Since = &t
+		}
+		out = append(out, rf)
+	}
+	return out
 }
-
-func (r rowsWith) Scan(dest ...any) error { return r.rows.Scan(append(dest, r.extra)...) }
 
 // RunnerFolder is one folder in Folders: a row of its machine's report.
 type RunnerFolder struct {
 	Ref     string `json:"ref" doc:"The folder's reference: name it as folder_ref."`
 	Name    string `json:"name" doc:"The last part of the folder's path, for a screen. The path stays on the folder's machine."`
 	Machine string `json:"machine" doc:"The machine that holds the folder (con_ and 16 hex digits): a session in it names it as machine, and runs there."`
-	Runner  string `json:"runner" doc:"The runner that reported it: the one on that machine."`
+	Runner  string `json:"runner" doc:"The machine whose runner reported it, by its id: the same as machine, as GET /api/v0/runners names it."`
 	// Method and Fallback are the machine's own choice (FolderInfo).
-	Method   string `json:"method,omitempty" doc:"How a new copy of the folder is made on its machine, as its runner works it out: clone (one copy-on-write clone, APFS), reflink (copy-on-write file by file, btrfs or xfs), overlay (an overlay over a snapshot, Linux) or copy (a plain copy). Absent from a runner before 0.6.11."`
-	Fallback string `json:"fallback,omitempty" doc:"Why the method is not a faster one, in the words a copy's own fallback uses: each method that cannot be used and why, then the one that was. Absent when the fastest one is used."`
+	Method   string     `json:"method,omitempty" doc:"How a new copy of the folder is made on its machine, as its runner works it out: clone (one copy-on-write clone, APFS), reflink (copy-on-write file by file, btrfs or xfs), overlay (an overlay over a snapshot, Linux) or copy (a plain copy). Absent from a runner before 0.6.11."`
+	Fallback string     `json:"fallback,omitempty" doc:"Why the method is not a faster one, in the words a copy's own fallback uses: each method that cannot be used and why, then the one that was. Absent when the fastest one is used."`
+	Used     *time.Time `json:"used,omitempty" doc:"When a job last named the folder (a turn, a copy made, an apply), or it was last added, by its machine's clock. A folder not used for 30 days is not listed; it stays protected on its machine."`
+	Missing  bool       `json:"missing,omitempty" doc:"True when the folder is no longer there on its machine, so a screen says folder missing in place of its method, and a new session does not offer it. Its machine forgets it after 7 days missing; added again, it gets the same reference."`
 	// Since, ReportedAt and Reason read the row as a CLI's row is read
 	// (report.go): by control's clock, and stale by the one rule.
 	Since      *time.Time `json:"since,omitempty" doc:"When the folder first appeared in its machine's report, by control's clock. Absent for a folder reported before control kept the time."`
@@ -335,12 +346,10 @@ type RunnerFolder struct {
 // reports it as its machine) asked for work within RunnerFresh. A
 // connected one asks about once a second, so one not seen that long is
 // gone: its folders' applies and checks wait for nothing.
-// compat 0.6: drop connector. A runner of a build before 0.6 reports the id
-// under the old key, so the match reads machine then connector.
 func (q *Queue) MachineSeen(team, machine string) (bool, error) {
 	var n int
 	err := q.db.QueryRow(`SELECT COUNT(*) FROM runners WHERE team = ? AND seen >= ? AND removed IS NULL
-		AND COALESCE(json_extract(caps, '$.role'), '') = '' AND COALESCE(json_extract(caps, '$.machine'), json_extract(caps, '$.connector')) = ?`,
+		AND COALESCE(json_extract(caps, '$.role'), '') = '' AND json_extract(caps, '$.machine') = ?`,
 		team, nanos(q.now().Add(-RunnerFresh)), machine).Scan(&n)
 	if err != nil {
 		return false, fmt.Errorf("queue: read runners: %w", err)
@@ -386,6 +395,7 @@ func addColumns(db *sql.DB) error {
 		{"ons", "limits", "TEXT"},
 		{"jobs", "tree", "TEXT"},
 		{"jobs", "not_before", "INTEGER"},
+		{"jobs", "idem_scope", "TEXT NOT NULL DEFAULT ''"},
 		{"ons", "action", "TEXT"},
 		{"ons", "cursor", "INTEGER"},
 		{"ons", "filter", "TEXT"},
@@ -398,10 +408,36 @@ func addColumns(db *sql.DB) error {
 		{"runners", "folder_since", "TEXT"},
 		{"runners", "protocol", "INTEGER NOT NULL DEFAULT 0"},
 		{"runners", "protocol_at", "INTEGER"},
+		// 0.7.1: when a beat last carried the runner's probe of agent homes
+		// (protocol 18, homelogins.go).
+		{"runners", "homes_reported", "INTEGER"},
 		{"attempts", "own_login", "INTEGER"},
+		// 0.7.1: the turn runs on its agent home's own login (Attempt.HomeLogin).
+		{"attempts", "home_login", "INTEGER"},
+		// 0.7.1: why the attempt's turn cannot start, pinned with its login (LoginChoice).
+		{"attempts", "login_refused", "TEXT"},
 		// 0.6.11: turns at once, set on the machine's row (atonce.go). NULL is
 		// the machine's default.
 		{"runners", "at_once", "INTEGER"},
+		// 0.6.14: the job's end number (endNumbers). A development build of
+		// 0.6.14 also added jobs.input_required, an agent's own mark of its
+		// turn; no build reads it now, and a turn it marked reads its job's
+		// state (his call, 2026-12-08). It is kept, not dropped.
+		{"jobs", "end_seq", "INTEGER"},
+		// 0.6.15: the owner whose authority the job acts with (Job.Owner).
+		// The jobs made before it are given the queue's owner (giveOwner).
+		{"jobs", "owner", "TEXT NOT NULL DEFAULT ''"},
+		// 0.6.15: a steer's note names its job, its message and who sent
+		// it (notes.go).
+		{"notes", "job", "TEXT"},
+		{"notes", "message", "TEXT"},
+		{"notes", "sender", "TEXT"},
+		{"notes", "claimed", "TEXT"},
+		// 0.6.16: a key's stored policy and who made it (keys.go). A key
+		// made before is the person's own: direct, made by no one, so an
+		// upgrade changes nothing it may do.
+		{"api_keys", "policy", "TEXT NOT NULL DEFAULT 'direct'"},
+		{"api_keys", "made_by", "TEXT"},
 	} {
 		var n int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.column).Scan(&n); err != nil {
@@ -440,6 +476,9 @@ func addColumns(db *sql.DB) error {
 			}
 		}
 	}
+	if err := endNumbers(db); err != nil {
+		return err
+	}
 	if _, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS jobs_turn ON jobs(turn) WHERE turn IS NOT NULL`); err != nil {
 		return fmt.Errorf("queue: index jobs.turn: %w", err)
 	}
@@ -454,12 +493,80 @@ func addColumns(db *sql.DB) error {
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS jobs_workspace ON jobs(team, (` + jobWorkspace + `), kind)`); err != nil {
 		return fmt.Errorf("queue: index jobs by workspace: %w", err)
 	}
+	// A session's latest turn, whose state a session shows (LatestTurns):
+	// one search per session, newest first.
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS jobs_session_latest ON jobs(team, session, kind, created)`); err != nil {
+		return fmt.Errorf("queue: index jobs by session: %w", err)
+	}
+	// The ended jobs by when they were asked for: the turn list's page reads
+	// the turns that ended before they started from its own time on
+	// (NeverStarted), never every job the queue ever held (2026-12-08).
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS jobs_ended_created ON jobs(team, created) WHERE ended IS NOT NULL`); err != nil {
+		return fmt.Errorf("queue: index ended jobs: %w", err)
+	}
+	// Whether a job was ever taken (Job.Taken, hidden): one search per job.
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS attempts_job ON attempts(job)`); err != nil {
+		return fmt.Errorf("queue: index attempts by job: %w", err)
+	}
+	// A key's tree (treeCTE, keys.go) is read down its maker links: each
+	// step is a search of these indexes, never a scan of every job's JSON.
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS api_keys_made_by ON api_keys(team, made_by) WHERE made_by IS NOT NULL`); err != nil {
+		return fmt.Errorf("queue: index keys by maker: %w", err)
+	}
+	for _, m := range []struct{ name, path string }{
+		{"key", "$.key_id"}, {"made_by", "$.made_by"}, {"chain", "$.chain.by"},
+		{"result", "$.result_of.turn"}, {"retry", "$.retry.of"},
+	} {
+		if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS jobs_maker_` + m.name + ` ON jobs(json_extract(links, '` + m.path + `')) WHERE turn IS NOT NULL`); err != nil {
+			return fmt.Errorf("queue: index jobs by maker: %w", err)
+		}
+	}
+	// GET /api/v0/sessions/{id}/messages/{message} finds a message's job by its id (JobByMessage).
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS jobs_message ON jobs(team, kind, json_extract(links, '$.message'))`); err != nil {
+		return fmt.Errorf("queue: index jobs by message: %w", err)
+	}
+	// One job per idempotency key in its caller's scope (idem_scope, Asked):
+	// the same key from two callers is two keys. It replaces jobs_key, one job
+	// per key in the team, and is made after the column exists, as ons_idem.
+	if _, err := db.Exec(`DROP INDEX IF EXISTS jobs_key`); err != nil {
+		return fmt.Errorf("queue: drop index jobs_key: %w", err)
+	}
+	if _, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS jobs_scoped_key ON jobs(team, idem_scope, idem_key) WHERE idem_key IS NOT NULL`); err != nil {
+		return fmt.Errorf("queue: index jobs by key: %w", err)
+	}
 	// One on per idempotency key (B15): added after the column exists, since a
 	// fresh queue has it from the schema and an older one gets it from the ALTER
 	// above. A partial index, so the empty key (an on with none) never collides.
 	if _, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS ons_idem ON ons(team, idem_key) WHERE idem_key != ''`); err != nil {
 		return fmt.Errorf("queue: index ons.idem_key: %w", err)
 	}
+	// The ons over a session, by the session they watch, and the ons that
+	// hold a result: the tick (FireWatchOns) finds the ons an event concerns,
+	// and the ons it must check again, through these, never by reading every
+	// on (#219). Made here, after the ALTERs that give filter and held.
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS ons_watched ON ons(team, (` + watchedSession + `)) WHERE subject = '' AND off IS NULL`); err != nil {
+		return fmt.Errorf("queue: index ons by watched session: %w", err)
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS ons_held ON ons(team, created) WHERE held IS NOT NULL AND off IS NULL`); err != nil {
+		return fmt.Errorf("queue: index ons holding a result: %w", err)
+	}
+	// The live ons that deliver into a session, by that session: a held
+	// result's check (waits) walks the session's asked work through them.
+	// Through ons_live it read every live on for each session it walked, so
+	// one held result over a coordinator with 1,240 asks cost 0.8 s a tick
+	// (2026-12-08, the 99% CPU; TestWatchTickWalksOnlyTheAskedOns).
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS ons_into ON ons(team, session, event) WHERE off IS NULL`); err != nil {
+		return fmt.Errorf("queue: index ons by the session they deliver into: %w", err)
+	}
+	// A queue from before the shared position: its live ons over a session
+	// each kept their own cursor. The shared one starts at the lowest, so no
+	// on misses an event; an on whose cursor is past an event skips it.
+	if _, err := db.Exec(`INSERT OR IGNORE INTO watch_cursors(team, kind, seq)
+		SELECT team, 'turn.ended', MIN(COALESCE(cursor, 0)) FROM ons
+		WHERE subject = '' AND filter IS NOT NULL AND off IS NULL AND event = 'turn.completed' GROUP BY team`); err != nil {
+		return fmt.Errorf("queue: start the shared record position: %w", err)
+	}
+
 	// B15: an on is deduped by its key only, so the pre-B15 one-on-per-subject
 	// uniqueness is dropped — several ons may watch one turn. An older queue
 	// that has the ons_subject index loses it here.
@@ -472,3 +579,84 @@ func addColumns(db *sql.DB) error {
 // SnapshotShape is a snapshot id: the hex SHA-256 of a checkpoint's root
 // tree (package isolation).
 var SnapshotShape = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// The highest end number given, 0 before the first. The IS NOT NULL term
+// lets the partial index jobs_end_seq serve MAX: without it SQLite reads
+// every job, at every end (TestEndNumbersUseTheirIndex; CodeRabbit on 0.6.14
+// part B).
+const maxEndSQL = `SELECT COALESCE(MAX(end_seq), 0) FROM jobs WHERE end_seq IS NOT NULL`
+
+// endNumbers gives every ended job its end number, and makes the triggers
+// that give the next ones theirs.
+//
+// A job's end number counts up across the queue, one per job that ends, in
+// the transaction that sets its ended, whatever path ends it: the finisher,
+// a lost lease, a stop, a put-away, a removal. It is the one order of ends:
+// the turn of a session that ended last is its job with the highest end
+// number (watchon.go, lastRead). The record's event order is not that order
+// (the runner pushes a started turn's end late, control writes a
+// never-started one's at once), and a timestamp ties. Like a log offset, the
+// counter has one owner, this database, and a single connection serialises
+// its writes (Open).
+//
+// Jobs that ended before 0.6.14 get theirs in the upgrade, in the order they
+// ended, then by id.
+//
+// Earlier 0.6.14 builds also gave each job a start number (start_seq), read
+// by a session status that is gone. The column stays in their files, never
+// read; its trigger is dropped here.
+func endNumbers(db *sql.DB) error {
+	for _, stmt := range []string{
+		`CREATE UNIQUE INDEX IF NOT EXISTS jobs_end_seq ON jobs(end_seq) WHERE end_seq IS NOT NULL`,
+		// The numbers are worked out into a table first and then written: an
+		// UPDATE that numbered its rows in a subquery read that subquery
+		// again as it wrote, so two jobs of an upgrade got one number.
+		`DROP TABLE IF EXISTS temp.seq_fill`,
+		`CREATE TEMP TABLE seq_fill AS SELECT id, (` + maxEndSQL + `) + ROW_NUMBER() OVER (ORDER BY ended, id) AS n
+			FROM jobs WHERE ended IS NOT NULL AND end_seq IS NULL`,
+		`UPDATE jobs SET end_seq = (SELECT n FROM temp.seq_fill f WHERE f.id = jobs.id) WHERE id IN (SELECT id FROM temp.seq_fill)`,
+		`DROP TABLE temp.seq_fill`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			return fmt.Errorf("queue: make the end numbers: %w", err)
+		}
+	}
+	// The triggers, in one transaction, so another process writing this file
+	// never ends a job with none in place. Earlier 0.6.14 builds made others,
+	// dropped here.
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("queue: make the end numbers: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, stmt := range []string{
+		`DROP TRIGGER IF EXISTS jobs_end_seq_on_update`,
+		`DROP TRIGGER IF EXISTS jobs_end_seq_on_insert`,
+		`DROP TRIGGER IF EXISTS jobs_end_number_on_update`,
+		`DROP TRIGGER IF EXISTS jobs_end_number_on_insert`,
+		`DROP TRIGGER IF EXISTS jobs_start_number`,
+		`DROP TRIGGER IF EXISTS jobs_start_n`,
+		// Made again at every Open, so a file an earlier build made gets
+		// today's bodies.
+		`DROP TRIGGER IF EXISTS jobs_end_n_on_update`,
+		`DROP TRIGGER IF EXISTS jobs_end_n_on_insert`,
+		`CREATE TRIGGER IF NOT EXISTS jobs_end_n_on_update AFTER UPDATE OF ended ON jobs
+			WHEN NEW.ended IS NOT NULL AND NEW.end_seq IS NULL
+			BEGIN
+				UPDATE jobs SET end_seq = (` + maxEndSQL + `) + 1 WHERE id = NEW.id;
+			END`,
+		`CREATE TRIGGER IF NOT EXISTS jobs_end_n_on_insert AFTER INSERT ON jobs
+			WHEN NEW.ended IS NOT NULL AND NEW.end_seq IS NULL
+			BEGIN
+				UPDATE jobs SET end_seq = (` + maxEndSQL + `) + 1 WHERE id = NEW.id;
+			END`,
+	} {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("queue: make the end numbers: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("queue: make the end numbers: %w", err)
+	}
+	return nil
+}

@@ -54,13 +54,35 @@ entry, and run the tests: `api/docs_test.go` checks that `/docs` serves the file
 - Source: https://go.googlesource.com/sys
 - License: BSD 3-Clause, Copyright 2009 The Go Authors.
 
-### golang.org/x/text v0.14.0
+### golang.org/x/text v0.39.0
 
 - What: Unicode normalization (`unicode/norm`), so two spellings of one file name, composed and
   decomposed, compare as the disk takes them (`workspace/samename.go`). It was already in the
-  binary through kin-openapi; 0.6.8 uses it directly.
+  binary through kin-openapi; 0.6.8 uses it directly. Its full case folding (`cases`) is used
+  there too. 0.7.1 takes v0.39.0, which fixes an endless loop in `unicode/norm` on invalid UTF-8
+  (GO-2026-5970) and, built with Go 1.27, uses Unicode 17.0.0 tables in place of 15.0.0.
 - Source: https://go.googlesource.com/text
 - License: BSD 3-Clause, Copyright 2009 The Go Authors.
+
+### klauspost/compress v1.20.5
+
+- What: decodes zstd request and reply bodies so the gateway can read them (`gateway/gateway.go`,
+  `decode`). codex-cli sends its requests zstd-compressed. Only `zstd` is used, which brings in
+  `fse`, `huff0`, `zstd/internal/xxhash` and `internal/*`. 0.7.1 takes v1.20.5, which fixes a
+  panic on crafted zstd input (GO-2026-6865, GHSA-fpmh-frq8-7rj8).
+- Source: https://github.com/klauspost/compress
+- License: BSD 3-Clause, Copyright (c) 2012 The Go Authors and (c) 2019 Klaus Post;
+  `internal/snapref` BSD 3-Clause, Copyright (c) 2011 The Snappy-Go Authors. The module's
+  `gzhttp` (Apache 2.0) and `s2/cmd` parts (MIT) are not in the binary.
+
+### gopkg.in/yaml.v3 v3.0.1
+
+- What: reads a package, a YAML file of the registry repository (`packages/packages.go`), into
+  nodes AgentBus checks itself, so each refusal names its field. It was in `go.mod` for
+  tests; 0.7.0 ships it.
+- Source: https://github.com/go-yaml/yaml
+- License: MIT (the parts ported from libyaml, Copyright (c) 2006-2011 Kirill Simonov) and Apache
+  2.0 (the rest, Copyright 2011-2016 Canonical Ltd.).
 
 ## Shipped beside the binary
 
@@ -103,8 +125,8 @@ bundle, in the tool's own folder.
 ### git 2.56.1
 
 - What: the git that a copy's private repo and its checkpoints run (`isolation/`), so a runner
-  needs no git of its own for them. The git backend's own calls in your repository, and the git an
-  agent runs, are your git. Never put on PATH.
+  needs no git of its own for them. The close of a git worktree an older version made, and the git
+  an agent runs, use your git. Never put on PATH.
 - Where: `git/libexec/git-core/git` and `git/COPYING`. The program is taken unchanged from GitHub
   Desktop's builds of git, `dugite-native-v2.56.1-238326e-<macOS|ubuntu>-<arch>.tar.gz` from the
   dugite-native release v2.56.1, by the sha256 published beside each (listed in
@@ -162,9 +184,11 @@ the archives, and covered by its `checksums.txt`:
 
 None of the three carries a change of ours. The scripts that build the bundles are also an asset,
 `agentbus_<version>_tools-build.tar.gz`: `tools/pack-tools.sh`, `tools/linux-tools.sh` (the
-compile of socat and bubblewrap in the pinned Alpine image) and `wall/tools.lock`. Every source
-file is pinned by its sha256 in `wall/tools.lock`, and `tools/pack-tools.sh` refuses one that does
-not match. The same files are at the upstream addresses in the lock.
+compile of socat and bubblewrap in the pinned Alpine image), `wall/tools.lock` and
+`wall/licenses/`. Every source file is pinned by its sha256 in `wall/tools.lock`, and
+`tools/pack-tools.sh` refuses one that does not match. The same files are at the upstream
+addresses in the lock. musl's licence text is kept in this repository, in
+`wall/licenses/musl-COPYRIGHT-1.2.5`, and checked against its sha256 in the lock too.
 
 Written offer: for three years after you received a release, we will send you the complete
 corresponding source of its GPL and LGPL tools, on request. Open an issue at

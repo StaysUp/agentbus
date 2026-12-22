@@ -20,6 +20,11 @@ type State struct {
 	// turn that recorded a changeset, other than one a discard dropped or an
 	// update folded into its merge.
 	Turns []AppliableTurn
+	// Unrecorded are copy turns whose work has no complete changeset yet:
+	// recording failed, or the turn started and never reported its changes.
+	// Their work still needs the copy: applying an earlier turn cannot
+	// settle it. A later full changeset or a successful discard resolves it.
+	Unrecorded []string
 	// Mark is the index in Turns of the furthest turn a successful apply went
 	// up to; -1 when none of them was applied.
 	Mark int
@@ -49,6 +54,13 @@ type State struct {
 	changed         map[string]bool   // every turn that recorded a changeset, dropped or folded too
 	turnCheckpoint  map[string]string // changeset -> the newest turn's end checkpoint
 	mergeCheckpoint map[string]string // changeset -> the newest update's checkpoint of it
+	// files is each turn's count of changed files, when it was whole (Fold.Files).
+	files map[string]int
+	// started are the turns that started on the copy since it was last
+	// discarded or closed (Fold.Started); startedUnknown, that a snapshot
+	// was restored since, which names none.
+	started        []string
+	startedUnknown bool
 }
 
 // LeftFile is one path an update's write did not make as its merge has it:
@@ -127,9 +139,33 @@ func (s State) Head() string {
 // Settled reports whether nothing in the workspace waits on the person: every
 // appliable turn is at or before the mark of a successful apply (none at all,
 // after a discard or with no changes), and no update or conflict markers wait
-// for the next apply. A copy is put away only when its state is settled.
+// for the next apply, and no turn's work remains unrecorded in the copy.
+// A copy is put away only when its state is settled.
 func (s State) Settled() bool {
-	return s.Mark == len(s.Turns)-1 && s.Update == nil && !s.Markers
+	return s.Mark == len(s.Turns)-1 && s.Update == nil && !s.Markers && len(s.Unrecorded) == 0
+}
+
+// NothingToApply reports whether the copy is known to hold nothing an apply would
+// write: no update or conflict markers wait, and every turn that started on
+// it since it was last discarded or closed was applied, or recorded a whole
+// count of zero changed files (Files). A turn that ended with no count (it
+// failed, its runner was lost, its changes were refused) may have left work,
+// so it is not empty, though it may be settled. So is a copy whose state was
+// restored from a snapshot, which names no turn's start. Only an asked
+// workspace is put away on it (queue.putAwayWhy).
+func (s State) NothingToApply() bool {
+	if s.Update != nil || s.Markers || s.startedUnknown || len(s.Unrecorded) != 0 {
+		return false
+	}
+	for _, t := range s.started {
+		if i := s.Index(t); i >= 0 && i <= s.Mark {
+			continue
+		}
+		if n, ok := s.files[t]; !ok || n != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // Index is turn's place in Turns, -1 when it is not appliable.
@@ -173,6 +209,7 @@ func (f *Fold) init() {
 		f.s.Mark = -1
 		f.gone = map[string]bool{}
 		f.s.changed = map[string]bool{}
+		f.s.files = map[string]int{}
 		f.s.turnCheckpoint = map[string]string{}
 		f.s.mergeCheckpoint = map[string]string{}
 	}
@@ -180,16 +217,46 @@ func (f *Fold) init() {
 
 // Changed is a turn that ended with changeset (its copy from base, "" when it
 // could not be kept) at checkpoint. A turn without a changeset is not
-// appliable. A turn given again is the same turn.
+// appliable. A turn given again is the same turn. A kept changeset is the
+// whole copy from its base, so it includes earlier unrecorded work.
 func (f *Fold) Changed(turn, changeset, checkpoint string) {
 	f.init()
 	f.Opened()
 	if changeset == "" || f.s.changed[turn] {
 		return
 	}
+	f.s.Unrecorded = nil
 	f.turns = append(f.turns, AppliableTurn{Turn: turn, Changeset: changeset, Checkpoint: checkpoint})
 	f.s.turnCheckpoint[changeset] = checkpoint
 	f.s.changed[turn] = true
+}
+
+// Files records how many files turn changed from its start to its end, as its
+// turn.changed counted them, when the list was whole. A turn never given
+// here counts as changing files.
+func (f *Fold) Files(turn string, n int) {
+	f.init()
+	f.s.files[turn] = n
+}
+
+// Started records turn starting on the copy (Opened), so NothingToApply asks for its
+// count of changed files.
+func (f *Fold) Started(turn string) {
+	f.init()
+	f.Opened()
+	if turn != "" && !slices.Contains(f.s.started, turn) {
+		f.s.started = append(f.s.started, turn)
+	}
+}
+
+// NotKept records work still in the copy but absent from any changeset. A
+// bare or Direct turn is not evidence of such work; the caller must establish
+// an unresolved Copy turn from the record. Repeating it adds no second entry.
+func (f *Fold) NotKept(turn string) {
+	f.init()
+	if !f.s.changed[turn] && !slices.Contains(f.s.Unrecorded, turn) {
+		f.s.Unrecorded = append(slices.Clone(f.s.Unrecorded), turn)
+	}
 }
 
 // Opened records a turn starting on the copy, including one with no changes.
@@ -247,10 +314,13 @@ func (f *Fold) Applied(turn, to string, ok bool, against *Against) {
 func (f *Fold) Discarded(when time.Time, dropped []string) {
 	f.init()
 	f.s.DiscardedAt = &when
+	// A discard resets the copy to its base: no earlier turn's work is left.
+	f.s.started, f.s.startedUnknown = nil, false
 	for _, t := range dropped {
 		f.gone[t] = true
 	}
 	f.s.Update, f.s.Left = nil, nil
+	f.s.Unrecorded = nil
 	f.markers(nil)
 }
 
@@ -307,12 +377,13 @@ func (f *Fold) State() State {
 
 // AppliedSnapshot is a State as the record keeps it (workspace.snapshot): what a
 // workspace's outcomes added up to when control took it. A fold that meets
-// one starts again from it (Restore), so it stands for every outcome before
-// it. Control writes one, once, for a workspace whose record was written
-// before the record held its applied state (0.6.6), from the queue's job rows
-// of that time, replayed through this same fold.
+// one starts again from it (Restore), retaining unrecorded work that a
+// legacy snapshot could not describe. Control writes one, once, for a
+// workspace whose record predates 0.6.6, by replaying its old job rows
+// through the same fold.
 type AppliedSnapshot struct {
 	Turns       []AppliableTurn `json:"turns" doc:"The appliable turns, in the order they ended."`
+	Unrecorded  []string        `json:"unrecorded,omitzero" doc:"Turns whose work still needs the copy. Empty when no such work remains. Absent on a legacy snapshot."`
 	Mark        int             `json:"mark" doc:"The index in turns of the furthest turn a successful apply went up to; -1 when none was."`
 	AppliedTurn string          `json:"applied_turn,omitempty" doc:"The turn the latest successful apply went up to."`
 	AppliedTo   string          `json:"applied_to,omitempty" doc:"The changeset the latest successful apply wrote: what the folder holds."`
@@ -334,7 +405,7 @@ type AppliedSnapshot struct {
 func (s State) Snapshot() AppliedSnapshot {
 	sn := AppliedSnapshot{Turns: s.Turns, Mark: s.Mark, AppliedTurn: s.AppliedTurn, AppliedTo: s.AppliedTo, Applied: s.Applied,
 		Update: s.Update, Markers: s.Markers, MarkedBy: s.markedBy, Left: s.Left, DiscardedAt: s.DiscardedAt, ClosedAt: s.ClosedAt, Changed: []string{},
-		TurnCheckpoints: s.turnCheckpoint, MergeCheckpoints: s.mergeCheckpoint}
+		TurnCheckpoints: s.turnCheckpoint, MergeCheckpoints: s.mergeCheckpoint, Unrecorded: append([]string{}, s.Unrecorded...)}
 	if sn.Turns == nil {
 		sn.Turns = []AppliableTurn{}
 	}
@@ -346,11 +417,16 @@ func (s State) Snapshot() AppliedSnapshot {
 }
 
 // Restore starts the fold again from sn: every outcome given before stands
-// replaced by it, and later ones fold on top.
+// replaced by it, except unresolved evidence of changes a legacy snapshot
+// could not represent. Later outcomes fold on top.
 func (f *Fold) Restore(sn AppliedSnapshot) {
+	before := f.s.Unrecorded
 	*f = Fold{}
 	f.init()
+	// A snapshot names no turn's start, so what its turns left is unknown.
+	f.s.startedUnknown = true
 	f.turns = append(f.turns, sn.Turns...)
+	f.s.Unrecorded = slices.Clone(sn.Unrecorded)
 	if sn.Mark >= 0 && sn.Mark < len(sn.Turns) {
 		f.applied = []string{sn.Turns[sn.Mark].Turn}
 	}
@@ -371,6 +447,13 @@ func (f *Fold) Restore(sn AppliedSnapshot) {
 	}
 	for _, t := range sn.Turns {
 		f.s.changed[t.Turn] = true
+	}
+	if sn.Unrecorded == nil && sn.ClosedAt == nil {
+		// A missing list cannot prove the copy clean. NotKept skips turns
+		// whose complete changeset the snapshot recovered from a job row.
+		for _, t := range before {
+			f.NotKept(t)
+		}
 	}
 	for k, v := range sn.TurnCheckpoints {
 		f.s.turnCheckpoint[k] = v

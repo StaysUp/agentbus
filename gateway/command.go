@@ -75,9 +75,10 @@ func classify(r Rules, line string) (Decision, string) {
 // /api/v0/commands) is decided by it, by the same rules.
 func DecideCommand(r Rules, line string) (Decision, string) { return classify(r, line) }
 
-// decideCommand decides one simple command: forbid wins, then ask, then
-// allow. A probe, what an unknown program may run, is decided by forbid and
-// ask only. A forbid or ask entry the command could be refuses or holds it. A
+// decideCommand decides one simple command: forbid wins, then a named ask
+// entry, then a named allow entry, then a wildcard ask, then a wildcard allow.
+// A probe, what an unknown program may run, is decided by forbid and named
+// ask entries only. A forbid or ask entry the command could be refuses or holds it. A
 // command whose name is not read exactly is never allowed: it takes the
 // unlisted default, and at least a hold. Only an allow entry the command
 // matches exactly allows it. A command on no list takes the unlisted default,
@@ -89,11 +90,31 @@ func decideCommand(r Rules, c command, soft bool) (Decision, string) {
 	if rule, ok := firstMatch(r.Forbid, c, couldMatch); ok {
 		return Refuse, rule
 	}
-	if rule, ok := firstMatch(r.Ask, c, couldMatch); ok {
+	ask := pinned(r.Ask)
+	if c.probe {
+		// A probe is held by every named ask entry, git --no-pager too: no
+		// later step holds it.
+		ask = named(r.Ask)
+	}
+	if rule, ok := firstMatch(ask, c, couldMatch); ok {
 		return Ask, rule
 	}
 	if c.probe {
-		return Allow, "" // a probe only refuses or holds
+		// A probe only refuses or holds, and a wildcard ask does not hold
+		// it: the command it is a word of is held by the wildcard already,
+		// unless a named allow entry allows that command (next).
+		return Allow, ""
+	}
+	// A named allow entry wins over a wildcard ask, as tool:<name> does over
+	// tool:* (DecideTool): an "always" under ask * adds the command, and it
+	// must run next time.
+	if c.nameExact() {
+		if _, ok := firstMatch(named(r.Allow), c, exactMatch); ok {
+			return Allow, ""
+		}
+	}
+	if rule, ok := firstMatch(r.Ask, c, couldMatch); ok {
+		return Ask, rule
 	}
 	if !c.nameExact() {
 		return max(Ask, r.Unlisted), ""
@@ -127,6 +148,17 @@ func forbidden(rules []string, line string) (string, bool) {
 // maxNesting bounds sh -c inside sh -c.
 const maxNesting = 4
 
+// maxWork and workPerByte bound the work of one walk: maxWork, and workPerByte
+// more for each byte of the line, so a long script is read whole. A unit is a
+// byte parsed or a word of a command emitted, and parseWork is the fixed cost
+// of a parse. Nesting alone bounds no work: each level may read every tail of
+// its words again (eval eval …, a xargs b xargs …).
+const (
+	maxWork     = 1 << 22
+	workPerByte = 64
+	parseWork   = 64
+)
+
 func parse(line string) (*syntax.File, error) {
 	return syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(line), "")
 }
@@ -141,8 +173,7 @@ func parse(line string) (*syntax.File, error) {
 // read is unknownCommand. fn returns false to stop the walk. depth bounds sh
 // -c inside sh -c.
 func eachCommand(line string, depth int, fn func(c command, soft bool) bool) {
-	w := &walker{fn: fn}
-	w.line(line, depth, false)
+	newWalker(line, fn).line(line, depth, false)
 }
 
 // parsedThrough says whether the parser read line and every script it hands
@@ -151,7 +182,8 @@ func eachCommand(line string, depth int, fn func(c command, soft bool) bool) {
 // into runs of words, suggested "hi import" and "sys").
 func parsedThrough(line string) bool {
 	ok := true
-	w := &walker{fn: func(command, bool) bool { return ok }, unparsed: func() { ok = false }}
+	w := newWalker(line, func(command, bool) bool { return ok })
+	w.unparsed = func() { ok = false }
 	w.line(line, 0, false)
 	return ok
 }
@@ -160,16 +192,42 @@ func parsedThrough(line string) bool {
 type walker struct {
 	fn func(c command, soft bool) bool
 	// unparsed, when set, is called for each line or script a shell runs
-	// that the parser cannot read.
-	unparsed func()
-	stopped  bool
-	count    int // commands emitted so far
+	// that the parser cannot read, and when the walk is cut short by its work.
+	unparsed  func()
+	stopped   bool
+	count     int // commands emitted so far
+	work      int // left of the walk's work (maxWork)
+	braceWork int // left of the walk's brace expansion (maxBraceWork)
+}
+
+func newWalker(line string, fn func(c command, soft bool) bool) *walker {
+	return &walker{fn: fn, work: maxWork + workPerByte*len(line), braceWork: maxBraceWork}
+}
+
+// spend takes n from the walk's work. When less is left, the rest of the line
+// is not read: it could be any command, so it is one unknownCommand, and the
+// walk stops. That command is never a probe, since what is not read may hold
+// commands the line surely runs. It returns false once the walk has stopped.
+func (w *walker) spend(n int) bool {
+	if w.stopped {
+		return false
+	}
+	if n <= w.work {
+		w.work -= n
+		return true
+	}
+	w.stopped = true
+	if w.unparsed != nil {
+		w.unparsed()
+	}
+	w.fn(unknownCommand, false)
+	return false
 }
 
 // emit calls fn with c, a probe when probe is set. It returns false once fn
-// has asked to stop.
+// has asked to stop, or the walk's work is spent.
 func (w *walker) emit(c command, soft, probe bool) bool {
-	if w.stopped {
+	if !w.spend(1 + len(c.words)) {
 		return false
 	}
 	w.count++
@@ -187,6 +245,9 @@ func (w *walker) line(line string, depth int, probe bool) bool {
 			w.unparsed()
 		}
 		return w.emit(unknownCommand, false, probe)
+	}
+	if !w.spend(parseWork + len(line)) {
+		return false
 	}
 	f, err := parse(line)
 	if err != nil {
@@ -213,7 +274,7 @@ func (w *walker) file(f *syntax.File, depth int, probe bool) bool {
 		if !ok {
 			return true
 		}
-		w.call(st, readWords(call.Args), readAssigns(call.Assigns), depth, probe, nil)
+		w.call(st, w.readWords(call.Args), readAssigns(call.Assigns), depth, probe, nil)
 		return !w.stopped
 	})
 	return !w.stopped
@@ -335,12 +396,14 @@ func (w *walker) call(st *syntax.Stmt, words, env []word, depth int, probe bool,
 // command, from any word on (stdbuf -oL git push, setsid, taskset -c 0,
 // flock FILE, watch, a program never heard of), or as a shell line (su -c,
 // script -c, flock -c, ssh HOST, fish -c). So each run of its words that
-// starts with a word read exactly, each argument that parses as shell, and
+// starts with a name read exactly, each argument that parses as shell, and
 // each value set for it in its environment, are decided as probes: a forbid
 // or ask entry they could be refuses or holds the line, and nothing else
-// about them counts. A probe never allows. For git, the words from its
-// subcommand on are probed, and its configuration is read (readGit). opaque
-// says the program's own words are not what it runs (git -c core.pager=…).
+// about them counts. An argument written in the line but not read (unread)
+// may be any of these, so it is probed as unknownCommand. A probe never
+// allows. For git, the words from its subcommand on are probed, and its
+// configuration is read (readGit). opaque says the program's own words are not
+// what it runs (git -c core.pager=…).
 // ok is false when fn asked to stop.
 func (w *walker) scan(words, env []word, depth int, covered []word) (opaque, ok bool) {
 	name, exact := words[0].base()
@@ -359,13 +422,13 @@ func (w *walker) scan(words, env []word, depth int, covered []word) (opaque, ok 
 		values = append(values, word{text: v, kind: e.kind, slash: e.slash})
 	}
 	for _, v := range values {
-		if v.kind != exactWord {
-			if exact && name == "git" && !w.emit(unknownCommand, false, true) {
+		if v.kind != exactWord && exact && name == "git" {
+			if !w.emit(unknownCommand, false, true) {
 				return opaque, false
 			}
 			continue
 		}
-		if !w.probeText(v.text, depth) {
+		if !w.probeText(v.text, depth, true) {
 			return opaque, false
 		}
 	}
@@ -377,13 +440,32 @@ func (w *walker) scan(words, env []word, depth int, covered []word) (opaque, ok 
 	}
 	for k := from; k < len(words); k++ {
 		x := words[k]
-		if data[k] || x.kind != exactWord {
+		// An unread word may be many words, so the place readGit gave it
+		// (a value of --grep, a message) says nothing about what it holds.
+		if x.unread {
+			if !w.emit(unknownCommand, false, true) {
+				return opaque, false
+			}
 			continue
 		}
-		if !w.probeText(x.text, depth) {
+		if data[k] {
+			continue
+		}
+		if !w.probeText(x.text, depth, false) {
 			return opaque, false
 		}
-		if !w.call(nil, words[k:], nil, depth+1, true, words) {
+		for _, v := range optionValues(x.text) {
+			if !w.probeText(v, depth, false) {
+				return opaque, false
+			}
+			// The value runs as a word of its own would: tar -Igzip as
+			// tar -I gzip, a one-word value a command name.
+			run := append([]word{{text: v, kind: x.kind, slash: x.slash}}, words[k+1:]...)
+			if _, named := run[0].base(); named && !w.call(nil, run, nil, depth+1, true, run) {
+				return opaque, false
+			}
+		}
+		if _, named := x.base(); named && !w.call(nil, words[k:], nil, depth+1, true, words) {
 			return opaque, false
 		}
 	}
@@ -391,13 +473,25 @@ func (w *walker) scan(words, env []word, depth int, covered []word) (opaque, ok 
 }
 
 // probeText decides the commands of s, an argument or a value a program may
-// hand to a shell, as probes. A text that is one word is a command name
-// only, which the runs of words already cover; a text the parser cannot read
-// is no shell line, so no shell would run it.
-func (w *walker) probeText(s string, depth int) bool {
+// hand to a shell, as probes. When singleWord is false, a plain word with no
+// shell syntax is skipped because the runs of words already cover it; setting
+// values are not in those runs, so they probe a plain word as a command name.
+// A part of s known only at run time is read as the letter _: "git push $R" is
+// probed as git push _. In the reparsed line _ is an ordinary word, an unknown
+// program, so the words after it are probed: "$GIT rm file" is refused under
+// forbid rm. The exact-name rule of scan holds for its runs of words only.
+// If the resulting text does not parse, this probe finds no command.
+func (w *walker) probeText(s string, depth int, singleWord bool) bool {
+	s = strings.ReplaceAll(s, nonLiteral, "_")
 	s = strings.TrimPrefix(s, "!") // a git alias's shell line
-	if !strings.ContainsAny(s, " \t\n;&|") {
+	if !strings.ContainsAny(s, " \t\n;&|<>(){}`'\"\\") && !strings.Contains(s, "$IFS") {
+		if singleWord && s != "" {
+			return w.call(nil, []word{{text: s}}, nil, depth+1, true, nil)
+		}
 		return true
+	}
+	if !w.spend(parseWork + len(s)) {
+		return false
 	}
 	f, err := parse(s)
 	if err != nil {
@@ -407,6 +501,24 @@ func (w *walker) probeText(s string, depth int) bool {
 		return w.emit(unknownCommand, false, true)
 	}
 	return w.file(f, depth+1, true)
+}
+
+// optionValues are the values of an option written in one word with it:
+// --rsh=VALUE, -IVALUE, or -oNAME=VALUE. A program may run such a value as
+// a shell line or a command (rsync --rsh=, tar -I, ssh -oProxyCommand=), so
+// each is probed as an argument is, and as the words it would start.
+func optionValues(s string) []string {
+	if len(s) < 3 || s[0] != '-' {
+		return nil
+	}
+	var out []string
+	if s[1] != '-' {
+		out = append(out, s[2:])
+	}
+	if _, v, ok := strings.Cut(s, "="); ok && v != "" {
+		out = append(out, v)
+	}
+	return out
 }
 
 // isTail says whether words are the end of covered, the same words.
@@ -726,7 +838,7 @@ func shellScript(words []word) (script string, found, known bool) {
 		}
 		f := w.text
 		switch {
-		case f == "--":
+		case f == "--" || f == "-":
 			if seenC && i+1 < len(words) {
 				if words[i+1].kind != exactWord {
 					return "", false, false
@@ -1023,12 +1135,78 @@ func hexN(s string) (rune, bool) {
 	return r, true
 }
 
-// suggestWords is an allow entry proposed for one simple command a person chose
-// to always allow that no ask entry matched: the program, and when its next word
-// reads like a subcommand (git fetch, npm run), that word too. It is empty when
-// nothing clean can be formed (a run-time command). The entry passes the
-// permissions shape (settings.checkCommand): no comma, parenthesis, star, double
-// space or control character, and no leading -.
+// suggestRule is the allow entry an "always" on c adds, when c is held only
+// because no entry names it: its program and, when its next word reads like a
+// subcommand (git fetch, npm run), that word too. It is never wider than what
+// the guard reads of c (#467, 2026-12-14): git's global options are skipped
+// as the matcher skips them (readGitOptions), so git -C repo status suggests
+// git status; and where the subcommand cannot be read, nothing is suggested,
+// never the program alone. So an option or a word known only at run time
+// before any subcommand (npm --prefix web test, kubectl -n prod delete, git
+// -c x=y status) suggests nothing, and its card has no rule: "allow once"
+// still runs it. An interpreter keeps the script it runs (runsCode): python
+// scripts/check.py suggests python scripts/check.py, since python alone would
+// also allow python -c. The entry passes the permissions shape (ruleShape),
+// and it matches c exactly, so the next such call runs.
+func suggestRule(c command) string {
+	if c.opaque || len(c.words) == 0 {
+		return ""
+	}
+	prog, ok := c.words[0].base()
+	if !ok {
+		return ""
+	}
+	rest := c.words[1:]
+	git := prog == "git"
+	if git {
+		var known bool
+		rest, known = readGitOptions(rest, nil)
+		if !known || (len(rest) == 0 && len(c.words) > 1) {
+			return "" // an option git's table lacks, or options and no subcommand
+		}
+	}
+	words := []string{prog}
+	if len(rest) > 0 {
+		next := rest[0]
+		switch {
+		case next.kind == exactWord && isSubcommand(next.text):
+			words = append(words, next.text)
+		case git, next.kind != exactWord, strings.HasPrefix(next.text, "-"):
+			// git's subcommand not read exactly, or an option or a run-time
+			// word where a subcommand could be: what it does is not known.
+			return ""
+		case runsCode(prog):
+			// An interpreter's next word is the code it runs: python
+			// scripts/check.py runs that script, and python alone would also
+			// allow python -c with any code. The entry keeps the script, or
+			// there is none (ruleShape).
+			words = append(words, next.text)
+		}
+	}
+	r := suggestWords(words)
+	if r == "" || !exactMatch(strings.Fields(r), c) {
+		return ""
+	}
+	return r
+}
+
+// runsCode says whether prog is an interpreter whose first argument is the
+// code it runs, and that also runs code given in an option (python -c, node
+// -e, ruby -e, perl -e, php -r): an entry naming it alone would allow any
+// code. A versioned name counts as its family (python3.12).
+func runsCode(prog string) bool {
+	switch strings.TrimRight(prog, "0123456789.") {
+	case "python", "pypy", "node", "nodejs", "bun", "ruby", "perl", "php", "lua", "luajit", "Rscript", "tsx", "ts-node":
+		return true
+	}
+	return false
+}
+
+// suggestWords is words as an allow entry: the program's base name and the
+// subcommand when given, or "" when that is no entry's shape (it never falls
+// back to the program alone, which would allow more than was seen). The entry
+// passes the permissions shape (settings.checkCommand): no comma,
+// parenthesis, star, double space or control character, and no leading -.
 func suggestWords(words []string) string {
 	if len(words) == 0 || words[0] == "" {
 		return ""
@@ -1038,14 +1216,11 @@ func suggestWords(words []string) string {
 		return ""
 	}
 	rule := prog
-	if len(words) > 1 && isSubcommand(words[1]) {
+	if len(words) > 1 {
 		rule = prog + " " + words[1]
 	}
 	if ruleShape(rule) {
 		return rule
-	}
-	if ruleShape(prog) {
-		return prog
 	}
 	return ""
 }

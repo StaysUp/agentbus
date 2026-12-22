@@ -10,6 +10,7 @@ import (
 
 // agentbus up on a folder that is not there yet says it is new.
 func TestUpSaysADataFolderIsNew(t *testing.T) {
+	t.Parallel()
 	home := filepath.Join(t.TempDir(), "data")
 	fresh := freshFolder(home)
 	svc := runService(t, home, nil, 0)
@@ -21,10 +22,11 @@ func TestUpSaysADataFolderIsNew(t *testing.T) {
 // agentbus up on a folder an earlier run used says what it holds: here the
 // agent that run saved and the session of its one turn.
 func TestUpSaysWhatAnExistingDataFolderHolds(t *testing.T) {
+	t.Parallel()
 	home := filepath.Join(t.TempDir(), "data")
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
-	if code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"name": "Reviewer", "harness": "claude", "access": "subscription"}); code != http.StatusCreated {
+	if code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "Reviewer", "harness": "claude", "access": "subscription"}); code != http.StatusCreated {
 		t.Fatalf("saving an agent: %d %v", code, ag)
 	}
 	session, _ := startRun(t, svc, tok, "claude", "")

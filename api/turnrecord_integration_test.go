@@ -20,6 +20,7 @@ import (
 // changeset; the tool and network events are the record as the gateway writes
 // them, joined to the turn by its id.
 func TestTurnRecordBothHalves(t *testing.T) {
+	t.Parallel()
 	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
 	e, _ := diffEnv(t, perm)
 	folder := t.TempDir()
@@ -88,7 +89,7 @@ func TestTurnRecordBothHalves(t *testing.T) {
 		t.Fatalf("network %+v", rec.Network)
 	}
 	// And the agent half: its model calls and state.
-	if rec.State != "finished" || rec.Agent != "claude" {
+	if rec.State != "completed" || rec.Agent != "claude" {
 		t.Fatalf("header: state %q agent %q", rec.State, rec.Agent)
 	}
 }
@@ -97,6 +98,7 @@ func TestTurnRecordBothHalves(t *testing.T) {
 // files — never finished with empty files, which would contradict /diff and
 // /turns/{id} while the runner is still checkpointing.
 func TestTurnRecordRunningState(t *testing.T) {
+	t.Parallel()
 	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
 	e, dir := diffEnv(t, perm)
 	sess := e.newSession(t, t.TempDir(), true)
@@ -112,7 +114,7 @@ func TestTurnRecordRunningState(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &rec); err != nil {
 		t.Fatal(err)
 	}
-	if rec.State != "running" {
+	if rec.State != "working" {
 		t.Fatalf("state %q, want running", rec.State)
 	}
 	if len(rec.Files) != 0 {

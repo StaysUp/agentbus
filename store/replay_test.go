@@ -166,3 +166,29 @@ func TestTurnEndStopped(t *testing.T) {
 		t.Errorf("t_none %+v %v", e, err)
 	}
 }
+
+// TurnBudget reads the history budget a turn's first turn.started records:
+// none for a turn that records none (one from before 0.6.14), none for a
+// turn not in the record, and never a later turn.started's.
+func TestTurnBudget(t *testing.T) {
+	s := open(t, filepath.Join(t.TempDir(), "events.db"))
+	now := time.Now().UTC()
+	for _, e := range []event.Event{
+		{ID: "1", Kind: event.TurnStarted, Session: "s", Turn: "t1", Text: "first", HistoryBudget: 0.3},
+		{ID: "2", Kind: event.TurnStarted, Session: "s", Turn: "t1", Text: "first", HistoryBudget: 0.9}, // a later one
+		{ID: "3", Kind: event.TurnStarted, Session: "s", Turn: "t2", Text: "older"},
+	} {
+		e.Time = now
+		if _, _, err := s.Append(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if b, ok, err := s.TurnBudget("s", "t1"); err != nil || !ok || b != 0.3 {
+		t.Errorf("t1 budget %v %v %v, want 0.3", b, ok, err)
+	}
+	for _, turn := range []string{"t2", "t9"} {
+		if b, ok, err := s.TurnBudget("s", turn); err != nil || ok || b != 0 {
+			t.Errorf("%s budget %v %v %v, want none", turn, b, ok, err)
+		}
+	}
+}

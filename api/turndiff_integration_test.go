@@ -30,19 +30,26 @@ import (
 // resume id, so the session continues.
 func diffEnv(t *testing.T, perm string) (*env, string) {
 	t.Helper()
+	return diffStack(t, stack{permissions: perm})
+}
+
+// diffStack is diffEnv on the stack s, whose wire it sets.
+func diffStack(t *testing.T, s stack) (*env, string) {
+	t.Helper()
 	dir := t.TempDir()
-	script := `for a; do p="$a"; done; echo '{"type":"result","session_id":"sid-'$$'"}'; ` +
+	script := `p=$(cat); echo '{"type":"result","session_id":"sid-'$$'"}'; ` +
 		`case "$p" in ` +
 		`edit1) printf 'one\nTWO\n' > a.txt; echo new > b.txt; rm -f gone.txt;; ` +
 		`edit2) printf 'one\nthree\n' > a.txt;; ` +
-		`hold) env > "$D/env-hold.tmp"; mv "$D/env-hold.tmp" "$D/env-hold"; ` +
+		`hold) ` + copyTools("tools-hold") + `env > "$D/env-hold.tmp"; mv "$D/env-hold.tmp" "$D/env-hold"; ` +
 		holdUntil(`$D/release-hold`) + `;; ` +
 		`esac`
 	wire := func(agent, baseURL string, _ run.Access) (run.Launch, error) {
 		return run.Launch{Path: "/bin/sh", Args: []string{"-c", script, "sh"},
 			Env: []string{"PATH=/usr/bin:/bin", "D=" + dir, "ANTHROPIC_BASE_URL=" + baseURL}}, nil
 	}
-	e := stackEnv(t, stack{wire: wire, permissions: perm})
+	s.wire = wire
+	e := stackEnv(t, s)
 	releaseAllAtEnd(t, dir)
 	return e, dir
 }
@@ -148,6 +155,7 @@ func appliedState(e event.Event) ApplyState {
 // workspace is 404; an unknown workspace is 404; a direct workspace is 400; a
 // malformed body is 400.
 func TestWorkspaceApplyRoute(t *testing.T) {
+	t.Parallel()
 	e, _ := diffEnv(t, filepath.Join(t.TempDir(), settings.PolicyFile))
 	folder := t.TempDir()
 	os.WriteFile(filepath.Join(folder, "a.txt"), []byte("one\ntwo\n"), 0o644)
@@ -224,6 +232,7 @@ func turnChangesOf(t *testing.T, e *env, turn string) TurnChangesPage {
 // with 409, naming it, and writes nothing; once it is resolved the apply
 // goes through, here from another turn's own token.
 func TestTurnDiffAndApply(t *testing.T) {
+	t.Parallel()
 	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
 	e, dir := diffEnv(t, perm)
 	folder := t.TempDir()
@@ -294,7 +303,7 @@ func TestTurnDiffAndApply(t *testing.T) {
 			t.Errorf("%s: %q, want %q", p, diffs[p], w)
 		}
 	}
-	if d.Agent != "claude" || d.State != "finished" || d.DurationMS == nil || d.Apply.State != "none" {
+	if d.Agent != "claude" || d.State != "completed" || d.DurationMS == nil || d.Apply.State != "none" {
 		t.Errorf("diff header: agent %q state %q duration %v apply %+v", d.Agent, d.State, d.DurationMS, d.Apply)
 	}
 
@@ -329,12 +338,19 @@ func TestTurnDiffAndApply(t *testing.T) {
 		t.Fatalf("a refused apply wrote a.txt: %q", read("a.txt"))
 	}
 
-	// Resolved, and applied by a turn of the session with its own token.
-	// With apply off in [agent_api] (off by default too), the token is
-	// refused first.
+	// Resolved, and applied by an agent's turn with its own token. Its mode
+	// decides (0.6.15): a Direct turn applies, here a copy its session did not
+	// make, so the Agents may apply switch must be on when it starts; a Copy
+	// turn never applies, whatever the switch says.
 	os.WriteFile(filepath.Join(folder, "a.txt"), []byte("one\nTWO\n"), 0o644)
 	os.WriteFile(perm, []byte("[agent_api]\napply = false\n"), 0o600)
-	held := startTurn(t, e, `{"agent":"claude","session":"`+first.Session+`","prompt":"hold"}`)
+	dsess := e.newSession(t, t.TempDir(), false)
+	nextHold := func(session string) Started {
+		t.Helper()
+		os.Remove(filepath.Join(dir, "env-hold"))
+		return startTurn(t, e, `{"agent":"claude","session":"`+session+`","prompt":"hold"}`)
+	}
+	held := nextHold(dsess)
 	tok := tokenOf(t, dir, "hold")
 	ws := wsOfTurn(t, e, first.Turn)
 	if code, out := as(t, e, tok, "POST", "/api/v0/workspaces/"+ws+"/apply", `{"turn":"`+second.Turn+`"}`); code != 403 || !strings.Contains(out, "Agents may apply is off in Settings") {
@@ -349,17 +365,22 @@ func TestTurnDiffAndApply(t *testing.T) {
 	release(dir, "hold")
 	waitEnded(t, e, held.Turn)
 	os.Remove(filepath.Join(dir, "release-hold"))
-	os.Remove(filepath.Join(dir, "env-hold"))
-	third := startTurn(t, e, `{"agent":"claude","session":"`+first.Session+`","prompt":"hold"}`)
+	// A turn of the copy's own session is a Copy turn: refused with the switch
+	// on. It keeps running, for the running-turn check below.
+	third := nextHold(first.Session)
+	if code, out := as(t, e, tokenOf(t, dir, "hold"), "POST", "/api/v0/workspaces/"+ws+"/apply", `{"turn":"`+second.Turn+`"}`); code != 403 || !strings.Contains(out, turnApplyWalled) {
+		t.Fatalf("a Copy turn's apply with the switch on: %d %s", code, out)
+	}
+	direct := nextHold(dsess)
 	tok = tokenOf(t, dir, "hold")
 	// apply is not in the workspace lane (it reads finished checkpoints and the
 	// folder, never the live copy), so a turn token applies an earlier turn's
-	// changes while its own turn runs, at once.
+	// changes while a turn of the workspace runs, at once.
 	code, st = applyAs(t, e, tok, second.Turn)
 	if code != 202 || st.State != "applied" || !slices.Equal(st.Files, []string{"a.txt"}) || read("a.txt") != "one\nthree\n" {
 		t.Fatalf("apply by a turn token: %d %+v, a.txt %q", code, st, read("a.txt"))
 	}
-	if st.By == nil || st.By.Kind != "agent" || st.By.Session != first.Session || st.By.Turn != third.Turn ||
+	if st.By == nil || st.By.Kind != "agent" || st.By.Session != dsess || st.By.Turn != direct.Turn ||
 		!slices.Equal(st.Turns, []string{second.Turn}) {
 		t.Fatalf("apply by a turn token: by %+v, turns %v", st.By, st.Turns)
 	}
@@ -398,38 +419,27 @@ func TestTurnDiffAndApply(t *testing.T) {
 	}
 }
 
-// A turn's changes have one source, its checkpoints, whatever the isolation
-// backend: the job's result holds what the backend's Diff of the turn's
+// A turn's changes have one source, its checkpoints, whatever backend made
+// the copy: the job's result holds what the backend's Diff of the turn's
 // start and end checkpoints answers, and GET /turns/{id}/diff shows the
 // same. In a folder used as it is (a direct workspace), the folder changes in
 // place and AgentBus keeps no record of the changes (0.6.5): no turn.changed,
 // and the diff's files are null. (The copy's private git repo tracks the copy
 // for Discard; it never touches the person's folder -- TestDiscardLeavesThePersonsRepo.)
 func TestTurnChangesAreTheCheckpointDiff(t *testing.T) {
-	for _, setting := range []string{settings.IsolationCopy, settings.IsolationOverlay, settings.IsolationNone} {
-		t.Run(setting, func(t *testing.T) {
-			// Where no overlay can be mounted, the setting falls back to
-			// copy, which the copy subtest already covers.
-			if setting == settings.IsolationOverlay {
-				if why := isolation.OverlayWhy(t.TempDir()); why != "" {
-					t.Skip("no overlay can be mounted here, so the setting would fall back to copy: " + why)
-				}
-			}
-			perm := filepath.Join(t.TempDir(), settings.PolicyFile)
-			if err := os.WriteFile(perm, []byte("isolation = \""+setting+"\"\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			e, _ := diffEnv(t, perm)
+	t.Parallel()
+	for _, mode := range []string{"copy", "folder"} {
+		t.Run(mode, func(t *testing.T) {
+			e, _ := diffEnv(t, filepath.Join(t.TempDir(), settings.PolicyFile))
 			folder := t.TempDir()
 			for p, c := range map[string]string{"a.txt": "one\ntwo\n", "gone.txt": "bye\n"} {
 				if err := os.WriteFile(filepath.Join(folder, p), []byte(c), 0o644); err != nil {
 					t.Fatal(err)
 				}
 			}
-			// The sandbox is the switch for copy-or-folder; the isolation
-			// setting only picks the backend, so "none" is tested as a direct
-			// (sandbox false) workspace, not a sandbox one that ignores it.
-			sandbox := setting != settings.IsolationNone
+			// The sandbox is the switch for copy-or-folder; AgentBus picks the
+			// backend (isolation.Pick).
+			sandbox := mode == "copy"
 			first := startTurn(t, e, `{"session":"`+e.newSession(t, folder, sandbox)+`","agent":"claude","prompt":"edit1"}`)
 			waitEnded(t, e, first.Turn)
 			second := startTurn(t, e, `{"agent":"claude","session":"`+first.Session+`","prompt":"edit2"}`)
@@ -440,7 +450,7 @@ func TestTurnChangesAreTheCheckpointDiff(t *testing.T) {
 			}{{first, 3}, {second, 1}} {
 				j := outcomeKept(t, e, c.st.Turn)
 				res, err := queue.ReadResult(j.Result)
-				if setting == settings.IsolationNone {
+				if !sandbox {
 					changed, cerr := jobs.Changes(e.store, j)
 					if err != nil || res.Changes != nil || res.ChangesEvent != "" || res.Changeset != "" || changed != nil || cerr != nil {
 						t.Fatalf("turn %s in the folder recorded changes: %s, %+v, %v", c.st.Turn, j.Result, changed, cerr)
@@ -470,8 +480,8 @@ func TestTurnChangesAreTheCheckpointDiff(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if s.Backend != setting || s.Fallback != "" {
-					t.Fatalf("turn %s ran in a %s copy (%s), not %s", c.st.Turn, s.Backend, s.Fallback, setting)
+				if want := isolation.Pick().Name(); s.Backend != want && s.Fallback == "" {
+					t.Fatalf("turn %s ran in a %s copy, not %s, and says no fallback", c.st.Turn, s.Backend, want)
 				}
 				b, _ := isolation.Get(s.Backend)
 				want, err := b.Diff(s, changed.From, changed.To)
@@ -479,7 +489,7 @@ func TestTurnChangesAreTheCheckpointDiff(t *testing.T) {
 					t.Fatalf("turn %s: the record %+v is not the checkpoints' diff %+v (%v)", c.st.Turn, changed, want, err)
 				}
 			}
-			if b, err := os.ReadFile(filepath.Join(folder, "a.txt")); setting == settings.IsolationNone && string(b) != "one\nthree\n" {
+			if b, err := os.ReadFile(filepath.Join(folder, "a.txt")); !sandbox && string(b) != "one\nthree\n" {
 				t.Fatalf("the folder used as it is has a.txt %q, %v", b, err)
 			}
 		})

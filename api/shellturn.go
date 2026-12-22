@@ -3,7 +3,7 @@ package api
 // A turn of a harness with no model (the shell, harness.Info.NoModel) runs
 // one command line. Two callers may ask for one:
 //
-//   - The person, with the main token: a "!" line in a session's chat. It is
+//   - The person, with an API key: a "!" line in a session's chat. It is
 //     a turn of that session, in its workspace, queued behind its earlier
 //     turns like any turn, so it sees the agent's edits and what it writes is
 //     the session's work to review and apply. The person typed the line, so no
@@ -16,8 +16,9 @@ package api
 //     it never gets more than that turn may do, and the turn's command rules
 //     decide its line.
 //
-// The turns token may start neither: it holds no admin class, so it may not
-// run a line no rule decides.
+// A grant with no turn and no admin class may start neither: it may not run
+// a line no rule decides. (The turns token, the one such grant, retired in
+// 0.6.15.)
 
 import (
 	"net/http"
@@ -40,7 +41,7 @@ const MaxCommandLine = 16 << 10
 
 // Refusals of a shell turn. Fixed wording.
 const (
-	commandOnlyTurns     = "the turns token runs no command line: the person runs one with the main token, and an agent's turn with run_command"
+	commandOnlyTurns     = "only an API key runs a command line outside a turn: an agent's turn uses run_command"
 	commandBeyondTurn    = "AgentBus runs a command with no wall of its own yet, so it runs one only where it would get no more than your turn may do, and here it would: "
 	commandLimitUnknown  = "your turn's runner runs an agentbus from before commands, so its record does not say what a command of your turn may do, and the command does not run; run it in your own shell"
 	commandNoStart       = "control's record holds no start of your turn, so it cannot say what a command of your turn may do, and the command does not run"
@@ -81,7 +82,7 @@ func (a *API) sessionHasTurns(session string) (bool, error) {
 
 // shellTurn checks a no-model turn's prompt, its caller and its time limit,
 // and answers the limit in seconds, or false once it has answered why not.
-func (a *API) shellTurn(w http.ResponseWriter, c *caller, body *TurnRequest) (int64, bool) {
+func (a *API) shellTurn(w http.ResponseWriter, c *caller, body *TurnRequest, key queue.Asked) (int64, bool) {
 	if strings.TrimSpace(body.Prompt) == "" || len(body.Prompt) > MaxCommandLine || strings.ContainsRune(body.Prompt, 0) {
 		writeError(w, http.StatusBadRequest, commandBadLine)
 		return 0, false
@@ -95,8 +96,7 @@ func (a *API) shellTurn(w http.ResponseWriter, c *caller, body *TurnRequest) (in
 		// earlier turns: a turn with no model reads no conversation (run:
 		// ByNone), so none of it reaches the line. No
 		// command rule decides it, so only a grant that may change those
-		// rules (run.ActAdmin) may send one: the main token, never the turns
-		// token.
+		// rules (run.ActAdmin) may send one: an API key.
 		if !c.Actions.Has(run.ActAdmin) {
 			writeError(w, http.StatusForbidden, commandOnlyTurns)
 			return 0, false
@@ -115,7 +115,7 @@ func (a *API) shellTurn(w http.ResponseWriter, c *caller, body *TurnRequest) (in
 	// A retry (its key already made a turn) is not a second turn: the queue
 	// answers it with the first, or 409 when its fields differ (review P2,
 	// 2026-11-28: checked first, a retry was refused by the turn it had made).
-	retry, err := a.cfg.Queue.HasKey(queue.DefaultTeam, body.IdempotencyKey)
+	retry, err := a.cfg.Queue.HasAskedKey(queue.DefaultTeam, key)
 	if err != nil {
 		a.internal(w)
 		return 0, false

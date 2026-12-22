@@ -16,7 +16,7 @@ import (
 // agent changes a file, calls run_command, and changes the file again before
 // its turn ends. The command runs as a shell turn in a copy made from the
 // asker's copy at the call: it sees the file as it was at the call, not after,
-// gets no AgentBus variable (so no turn token), and what it writes stays in
+// gets no AgentBus variable but its tag (proctag; so no turn token), and what it writes stays in
 // its own copy. Its exit code and the end of its output come back to the
 // asking session as a new turn, as a command's always did.
 //
@@ -24,13 +24,14 @@ import (
 // sandbox, which a command AgentBus runs would leave, so run_command refuses
 // them there today.
 func TestXProcRunCommandSeesTheCopyAtTheCall(t *testing.T) {
-	t.Setenv("AB_TEST_OR_KEY", "test-key-value-run-command")
+	t.Parallel()
 	folder := t.TempDir()
 	if err := os.WriteFile(filepath.Join(folder, "a.txt"), []byte("base\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	x := startServer(t)
-	code, raw := x.post("/api/v0/agents", map[string]any{"name": "GLM", "harness": "opencode",
+	x.setModelKey("openrouter", testORKey)
+	code, raw := x.post("/api/v0/agents", map[string]any{"mode": "direct", "name": "GLM", "harness": "opencode",
 		"access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"})
 	var ag struct {
 		ID string `json:"id"`
@@ -39,10 +40,10 @@ func TestXProcRunCommandSeesTheCopyAtTheCall(t *testing.T) {
 		t.Fatalf("create the opencode agent: %d %s", code, raw)
 	}
 	mcpOut := filepath.Join(t.TempDir(), "mcp-out")
-	line := `cat a.txt; echo "agentbus vars: $(env | grep -c '^AGENTBUS_')"; echo made > made-by-command.txt; exit 3`
+	line := `cat a.txt; echo "agentbus vars: $(env | grep '^AGENTBUS_' | grep -Ecv '^AGENTBUS_(TURN|WORKSPACE|WITHIN)=')"; echo made > made-by-command.txt; exit 3`
 	args, _ := json.Marshal(map[string]any{"name": "run_command", "arguments": map[string]any{"command": line}})
-	x.setAgentEnv("AGENTBUS_FAKE_MCP_PROMPT=run it", "AGENTBUS_FAKE_MCP="+string(args), "AGENTBUS_FAKE_MCP_OUT="+mcpOut,
-		"AGENTBUS_FAKE_WRITE_FIRST=a.txt=at the call\n", "AGENTBUS_FAKE_WRITE=a.txt=after the call\n")
+	x.setAgentEnv("ABTEST_FAKE_MCP_PROMPT=run it", "ABTEST_FAKE_MCP="+string(args), "ABTEST_FAKE_MCP_OUT="+mcpOut,
+		"ABTEST_FAKE_WRITE_FIRST=a.txt=at the call\n", "ABTEST_FAKE_WRITE=a.txt=after the call\n")
 	x.addRunner("far", folder)
 	f := x.folders()[0]
 	code, raw = x.post("/api/v0/workspaces", map[string]any{"machine": f.Machine, "folder_ref": f.Ref})
@@ -79,7 +80,7 @@ func TestXProcRunCommandSeesTheCopyAtTheCall(t *testing.T) {
 		var v turnView
 		waitFor(t, "turn "+id+" to end", func() bool {
 			v = turnOf(id)
-			return v.Turn.State == "finished" || v.Turn.State == "failed" || v.Turn.State == "stopped"
+			return v.Turn.State == "completed" || v.Turn.State == "failed" || v.Turn.State == "canceled"
 		})
 		return v
 	}
@@ -87,7 +88,7 @@ func TestXProcRunCommandSeesTheCopyAtTheCall(t *testing.T) {
 	if code/100 != 2 {
 		t.Fatalf("turn: %d %+v", code, asking)
 	}
-	if v := ended(asking.Turn); v.Turn.State != "finished" {
+	if v := ended(asking.Turn); v.Turn.State != "completed" {
 		t.Fatalf("the asking turn: %+v", v)
 	}
 	b, err := os.ReadFile(mcpOut)
@@ -105,7 +106,7 @@ func TestXProcRunCommandSeesTheCopyAtTheCall(t *testing.T) {
 	}
 	var res struct{ Command, State string }
 	if status != "200" || json.Unmarshal([]byte(body), &rpc) != nil || rpc.Result.IsError || len(rpc.Result.Content) != 1 ||
-		json.Unmarshal([]byte(rpc.Result.Content[0].Text), &res) != nil || !strings.HasPrefix(res.Command, "t_") || res.State != "queued" {
+		json.Unmarshal([]byte(rpc.Result.Content[0].Text), &res) != nil || !strings.HasPrefix(res.Command, "t_") || res.State != "submitted" {
 		t.Fatalf("run_command: %s", b)
 	}
 	if v := ended(res.Command); v.Turn.State != "failed" {

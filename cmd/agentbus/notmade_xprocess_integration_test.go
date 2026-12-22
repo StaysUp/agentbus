@@ -27,25 +27,26 @@ import (
 //   - POST /api/v0/turns on that terminal session queues the turn, which ends
 //     failed with the reason. Before, it was 409 and nothing was recorded.
 func TestXProcTerminalSessionTurnsEndFailed(t *testing.T) {
+	t.Parallel()
 	bin := agentbusBinary(t)
 	home := t.TempDir()
 	loginFake(t)
 	folder := realTemp(t)
-	env := append(os.Environ(),
+	env := append(ownEnv(t).Environ(),
 		"AGENTBUS_HOME="+home,
-		"PATH="+fakeAgentDir(t, "claude")+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"AGENTBUS_FAKE_AGENT=1",
+		"PATH="+fakeAgentDir(t, "claude")+string(os.PathListSeparator)+ownEnv(t).Getenv("PATH"),
+		"ABTEST_FAKE_AGENT=1",
 		"ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=",
-		"AGENTBUS_FAKE_STDOUT=done",
+		"ABTEST_FAKE_STDOUT=done",
 	)
-	addr := freeAddr(t)
-	up1 := startUp(t, bin, "up1", addr, env)
+	up1 := startUp(t, bin, "up1", "", env)
+	addr := up1.addr
 	x := &xproc{t: t, bin: bin, serverHome: home, base: "http://" + addr, tok: readToken(t, home)}
-	t.Cleanup(func() { waitRunnerGone(t, home) })
+	t.Cleanup(func() { waitRunnerGone(t, home, addr) })
 	t.Cleanup(func() {
 		if t.Failed() {
 			for _, f := range []string{"service.log", "runner.log", "runner.out"} {
-				b, _ := os.ReadFile(filepath.Join(home, "logs", f))
+				b, _ := os.ReadFile(logOf(home, f))
 				t.Logf("%s:\n%s", f, b)
 			}
 		}
@@ -54,7 +55,7 @@ func TestXProcTerminalSessionTurnsEndFailed(t *testing.T) {
 		t.Helper()
 		waitFor(t, "turn "+turn+" to end", func() bool {
 			state, why = x.turnOf(turn)
-			return state == "finished" || state == "failed" || state == "stopped"
+			return state == "completed" || state == "failed" || state == "canceled"
 		})
 		return state, why
 	}
@@ -64,7 +65,7 @@ func TestXProcTerminalSessionTurnsEndFailed(t *testing.T) {
 	if code != http.StatusAccepted {
 		t.Fatalf("the line: %d %+v", code, line)
 	}
-	if st, why := ended(line.Turn); st != "finished" {
+	if st, why := ended(line.Turn); st != "completed" {
 		t.Fatalf("the line: %s %s", st, why)
 	}
 	made := line.Session
@@ -91,10 +92,10 @@ func TestXProcTerminalSessionTurnsEndFailed(t *testing.T) {
 	// It is written to control's record and the runner's, as a real one is
 	// in both, with up and its runner stopped (each holds its record's lock).
 	up1.stop(t)
-	waitRunnerGone(t, home)
+	waitRunnerGone(t, home, addr)
 	no, exit := false, 0
 	now := time.Now().UTC()
-	for _, path := range []string{filepath.Join(home, "events.db"), filepath.Join(home, builtinDir, "events.db")} {
+	for _, path := range []string{filepath.Join(home, "events.db"), filepath.Join(upRunnerState(home), "events.db")} {
 		st, err := store.Open(path)
 		if err != nil {
 			t.Fatal(err)
@@ -121,7 +122,7 @@ func TestXProcTerminalSessionTurnsEndFailed(t *testing.T) {
 	if code != http.StatusAccepted {
 		t.Fatalf("the agent's turn after the line: %d %+v", code, next)
 	}
-	if st, why := ended(next.Turn); st != "finished" {
+	if st, why := ended(next.Turn); st != "completed" {
 		t.Fatalf("the made session's next message: %s %s, want finished", st, why)
 	}
 

@@ -32,7 +32,7 @@ type outcomeEnv struct {
 
 func newOutcomeEnv(t *testing.T) *outcomeEnv {
 	t.Helper()
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func newOutcomeEnv(t *testing.T) *outcomeEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, MaxWait: 200 * time.Millisecond, Record: st})
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, MaxWait: 200 * time.Millisecond, Record: st})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +156,6 @@ func TestTurnAppliedKept(t *testing.T) {
 	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindApply, "a1", spec, links); err != nil {
 		t.Fatal(err)
 	}
-	e.tok = enrollConnector(t, e.srv)
 	j, base := e.take(t, queue.KindApply)
 	refused := queue.Result{Refused: "a file in your folder changed", Status: 409,
 		Apply: &queue.ApplyResult{Files: []string{}, Conflicts: []queue.ApplyConflict{{Path: "a.txt", Why: "changed since the turn started"}}}}
@@ -210,7 +209,6 @@ func TestFolderRegisteredKept(t *testing.T) {
 	if _, _, err := e.q.RegisterFolder(queue.DefaultTeam, queue.FolderRequest{Machine: testConnector, Paths: []string{"/home/user/proj"}}); err != nil {
 		t.Fatal(err)
 	}
-	e.tok = enrollConnector(t, e.srv)
 	res := queue.Result{FolderRef: "fld_0123456789abcdef"}
 	_, base := e.take(t, queue.KindFolder)
 	if code := e.finish(t, base, queue.Finished, "", res); code != 200 {
@@ -262,7 +260,6 @@ func TestFolderJobMakesWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.tok = enrollConnector(t, e.srv)
 	_, base := e.take(t, queue.KindFolder)
 	// The runner also names a workspace, which is control's to name: it is
 	// ignored, and the workspace the check promised is still made.
@@ -313,18 +310,6 @@ func mustJSON(v any) json.RawMessage {
 		panic(err)
 	}
 	return b
-}
-
-// enrollConnector enrolls the runner of the machine testConnector, which takes apply
-// jobs, and answers its token.
-func enrollConnector(t *testing.T, srv *httptest.Server) string {
-	t.Helper()
-	var e Enrolled
-	if code := send(t, srv, enrollTok, "POST", "/api/v0/runner/register", EnrollRequest{Name: "c", Capacity: 2, Protocol: ProtocolVersion,
-		Capabilities: &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Connector: testConnector}}, &e); code != 201 {
-		t.Fatalf("enroll: %d", code)
-	}
-	return e.Token
 }
 
 // failingRecord is a record whose next writes fail: fail of them store
@@ -382,7 +367,7 @@ func (c *testClock) add(d time.Duration) {
 func newFailingEnv(t *testing.T) (*outcomeEnv, *failingRecord, *testClock) {
 	t.Helper()
 	clock := &testClock{t: time.Now().UTC()}
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), clock.now)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), clock.now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -391,7 +376,7 @@ func newFailingEnv(t *testing.T) (*outcomeEnv, *failingRecord, *testClock) {
 		t.Fatal(err)
 	}
 	rec := &failingRecord{Store: st}
-	s, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, MaxWait: 200 * time.Millisecond, Record: rec})
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, MaxWait: 200 * time.Millisecond, Record: rec})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -468,7 +453,6 @@ func TestOutcomeBeforeFinish(t *testing.T) {
 						if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindApply, "a1", spec, queue.Links{AppliesTurn: "t_1"}); err != nil {
 							t.Fatal(err)
 						}
-						e.tok = enrollConnector(t, e.srv)
 						res = queue.Result{Apply: &queue.ApplyResult{Files: []string{"a.txt"}, Count: 1}}
 					}
 					j, base := e.take(t, kind)
@@ -698,7 +682,7 @@ func TestSnapshotRouteRetired(t *testing.T) {
 // t_684236f439a9624e P1).
 func TestTurnUpdateKeepsWhatItLeft(t *testing.T) {
 	e := newOutcomeEnv(t)
-	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: "x"}, queue.Links{}); err != nil {
+	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "a_0123456789abcdef", Prompt: "x"}, queue.Links{}); err != nil {
 		t.Fatal(err)
 	}
 	j, base := e.take(t, queue.KindTurn)
@@ -729,6 +713,10 @@ func TestTurnUpdateKeepsWhatItLeft(t *testing.T) {
 	}
 	if ev, ok, err := e.st.EventByID(j.Session, j.Turn, turnUpdateID(j, 0)); err != nil || !ok || len(ev.Updated.FoldedTurns) != 1 || ev.Updated.FoldedTurns[0] != "t_earlier" {
 		t.Fatalf("the update's event: %+v (%v %v), want t_earlier folded", ev.Updated, ok, err)
+	} else if b := ev.Updated.By; b == nil || b.Turn != j.Turn || b.Agent != "a_0123456789abcdef" {
+		// The turn that asked for the update (update_files) is named with
+		// the agent it ran as.
+		t.Fatalf("the update's by: %+v, want turn %s as agent a_0123456789abcdef", b, j.Turn)
 	}
 }
 

@@ -1,16 +1,18 @@
 package jobs
 
 // Turn tokens for runners' turns, minted by control. A runner gets one with
-// each turn or review it starts (AttemptStarted.Token), and its agent uses it
-// as AGENTBUS_TOKEN, to call control's API (read its request tree, ask other
+// each turn or review it starts (AttemptStarted.Token), and its agent's tool
+// server client sends it from the CLI's environment (harness.ToolsKeyEnv), to
+// call control's API through tools (read its request tree, ask other
 // agents). The runner never names what the token is for: it names the
 // attempt control assigned, and control reads the job's session, request
 // tree and access from its own queue.
 //
-// A token is the runner, the attempt and its number, signed with a key
-// derived from the main token, so control keeps none of them: it works while
-// that attempt is current (taken, not ended, its lease not run out) and the
-// turn's child runs, across a restart of control too.
+// A token is the runner, the attempt and its number, signed with control's
+// turn key (TurnKeys), so control keeps none of them: it works while
+// that attempt is current (taken, not ended, its lease not run out), the
+// turn's child runs and no key above the turn is revoked, across a restart of
+// control too.
 //
 // The agent's model calls carry a stand-in instead (AttemptStarted.StandIn),
 // never the turn token: the stand-in is what sits in the agent's sign-in, its
@@ -22,8 +24,8 @@ package jobs
 // for the real credential on the turn's own model calls (relay.go). It is
 // refused on control's API, and the turn token is refused on the relay.
 //
-// A stand-in is the same runner, attempt and number, sealed with another key
-// derived from the main token, behind a random nonce: it reads as random
+// A stand-in is the same runner, attempt and number, sealed with control's
+// other key (TurnKeys.StandIn), behind a random nonce: it reads as random
 // bytes, names nothing to whoever gets it, and lives exactly as long as the
 // turn token: while the attempt is current and the turn's child runs, across a
 // restart of control.
@@ -35,16 +37,17 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"github.com/staysup/agentbus/tokenshape"
 	"strconv"
 	"strings"
 
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
-	"github.com/staysup/agentbus/settings"
 )
 
-// TokenPrefix marks a turn token control minted.
-const TokenPrefix = "abr_"
+// TokenPrefix marks a turn token control minted. It is the gateway's, which
+// never sends a token with it to a vendor (gateway/own.go).
+const TokenPrefix = tokenshape.TokenPrefix
 
 func (s *Server) sign(msg string) string {
 	m := hmac.New(sha256.New, s.tokenKey[:])
@@ -110,28 +113,66 @@ func (s *Server) attemptJob(msg string) (queue.Job, run.Grant, bool) {
 			return queue.Job{}, run.Grant{}, false
 		}
 	}
+	// A turn below a revoked key holds neither from the moment the revoke
+	// commits: its token is refused on the API and its stand-in at the relay,
+	// whatever its runner has done with the cancel yet (queue.Live; private
+	// report, 2026-12-18: the stand-in kept drawing the stored vendor key until
+	// the runner acted, up to a lease). A read error refuses too: this gate
+	// gives out a credential, so it fails closed.
+	if !s.treeLive(j) {
+		return queue.Job{}, run.Grant{}, false
+	}
 	// Everything the grant says of the turn is read from its job and attempt,
-	// the one copy: its place in the request tree, and the rules it took when
-	// it started (turnRules).
-	// Its tree is the one the job recorded when it was made (jobs.tree),
-	// the same fact the caps count by.
-	g := run.Grant{Session: session, Turn: j.Turn, Root: j.Tree, Harness: j.Spec.Harness, Rules: settings.Version(a.Rules)}
-	if a.Started != nil {
-		g.RulesAt = *a.Started
-	}
-	if c := j.Links.Chain; c != nil {
-		g.Depth = c.Depth
-	}
-	return j, g, true
+	// the one copy, by the one function that builds a turn's grant: its owner,
+	// its mode, its place in the request tree (the tree the job recorded when
+	// it was made, the same fact the caps count by), and the rules it took
+	// when it started.
+	return j, TurnGrant(j, a), true
 }
 
-// StandInPrefix marks a turn's stand-in credential.
-const StandInPrefix = "abs_"
+// treeLive says every link of j's maker chain is live: no key above its
+// turn is revoked (queue.Live), and the chain could be read.
+func (s *Server) treeLive(j queue.Job) bool {
+	return s.cfg.Queue.Live(j.Team, j.Turn) == nil
+}
 
-// standInSealer seals stand-ins with a key derived from the main token, never
-// the key that signs turn tokens.
-func standInSealer(mainToken string) cipher.AEAD {
-	key := sha256.Sum256([]byte("agentbus runner stand-ins\x00" + mainToken))
+// StandInPrefix marks a turn's stand-in credential. It is the gateway's,
+// which never sends a token with it to a vendor (gateway/own.go).
+const StandInPrefix = tokenshape.StandInPrefix
+
+// TurnKeys are control's two secrets for turns: Turn signs turn tokens, StandIn
+// seals stand-ins. The data folder keeps them (cmd/agentbus, turnKeysFile),
+// apart from every API key: they sign what control hands a turn, and no key may
+// stand in for them (0.6.15).
+type TurnKeys struct {
+	Turn, StandIn [32]byte
+}
+
+func (k TurnKeys) zero() bool { return k == TurnKeys{} }
+
+// TurnKeysOf are keys derived from seed, the same each time: for tests,
+// which need control and its runners to agree. Control itself uses
+// NewTurnKeys, derived from no key (cmd/agentbus, loadTurnKeys).
+func TurnKeysOf(mainToken string) TurnKeys {
+	return TurnKeys{
+		Turn:    sha256.Sum256([]byte("agentbus runner turn tokens\x00" + mainToken)),
+		StandIn: sha256.Sum256([]byte("agentbus runner stand-ins\x00" + mainToken)),
+	}
+}
+
+// NewTurnKeys are two random keys.
+func NewTurnKeys() (TurnKeys, error) {
+	var k TurnKeys
+	if _, err := rand.Read(k.Turn[:]); err != nil {
+		return k, err
+	}
+	_, err := rand.Read(k.StandIn[:])
+	return k, err
+}
+
+// standInSealer seals stand-ins with key, never the key that signs turn
+// tokens.
+func standInSealer(key [32]byte) cipher.AEAD {
 	b, err := aes.NewCipher(key[:])
 	if err != nil {
 		panic("jobs: AES with a 32-byte key: " + err.Error())
@@ -182,8 +223,8 @@ func (s *Server) standInJob(tok string) (queue.Job, bool) {
 }
 
 // TurnTokenEnded says tok is a turn token control minted that no longer
-// works: its turn's child exited, its turn ended, or another attempt replaced
-// it.
+// works: its turn's child exited, its turn ended, another attempt replaced
+// it, or a key above its turn was revoked.
 func (s *Server) TurnTokenEnded(tok string) bool {
 	rest, ok := strings.CutPrefix(tok, TokenPrefix)
 	if !ok {

@@ -39,6 +39,9 @@ type session struct {
 	// budgetOf, when set, gives the budget share in place of run's budget
 	// tokens, as cmd/agentbus wires it: from the settings store.
 	budgetOf func() float64
+	// recorded, when set, is the budget share each turn's turn.started
+	// records, as a run's turn records it at its start (Event.HistoryBudget).
+	recorded float64
 }
 
 func turnPrompt(n int) string { return fmt.Sprintf("Turn %d: remember the number %d.", n, n*111) }
@@ -80,6 +83,11 @@ func (s session) runSrc(t *testing.T, n, budget int) ([]played, *fakeSource) {
 			from = plan.Turn
 		}
 		src.addTurn(id, p, from)
+		if s.recorded > 0 {
+			ft := src.turns[id]
+			ft.budget = s.recorded
+			src.turns[id] = ft
+		}
 		loop := s.loop(i, p)
 		if i > 1 {
 			rw := r.Rewrite("s", id, []byte(s.first(i, p)))

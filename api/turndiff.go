@@ -19,6 +19,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
@@ -33,15 +34,16 @@ type TurnDiff struct {
 	Turn       string        `json:"turn"`
 	Session    string        `json:"session"`
 	Agent      string        `json:"agent" doc:"The harness that ran the turn, from its turn.started."`
-	AgentID    string        `json:"agent_id,omitempty" doc:"The saved agent that ran the turn, from its turn.started."`
+	AgentID    ids.AgentID   `json:"agent_id,omitempty" doc:"The saved agent that ran the turn, from its turn.started."`
 	Model      string        `json:"model" doc:"The model the turn's last call asked for. Empty when it made no calls."`
-	State      string        `json:"state" doc:"running, finished, failed or stopped, as GET /api/v0/turns/{id} says."`
+	State      string        `json:"state" doc:"The turn's state, as GET /api/v0/turns/{id} says: submitted, working, waiting-for-approval, completed, failed or canceled."`
 	Started    time.Time     `json:"started"`
 	Ended      *time.Time    `json:"ended,omitempty" doc:"Absent while running."`
 	DurationMS *int64        `json:"duration_ms" doc:"From started to ended. Null while running."`
 	Files      *FilesSummary `json:"files" doc:"What the turn changed, in summary: the whole list pages at GET /api/v0/turns/{id}/changes. Null when the record holds none: the turn is running, this service did not run it, or it ran in a direct workspace (sandbox false), whose changes go straight into the person's folder and are not recorded."`
 	ModelCalls CallsSummary  `json:"model_calls" doc:"The turn's model calls, in summary: the list pages at GET /api/v0/turns/{id}/calls."`
 	Tools      ToolsSummary  `json:"tools" doc:"The turn's tool calls, in summary: the list pages at GET /api/v0/turns/{id}/tools, each tool call with the commands it ran."`
+	Discarded  bool          `json:"discarded,omitempty" doc:"The turn's file changes were dropped by a discard of its workspace, as GET /api/v0/turns/{id} says. files still describes what the turn did; discarded says those changes are gone from the copy."`
 	Apply      ApplyState    `json:"apply" doc:"Whether the turn's changes were applied to the person's folder. state none when no apply was asked for."`
 }
 
@@ -107,7 +109,7 @@ type ToolCall struct {
 	InputCut    bool            `json:"input_left_out,omitempty" doc:"The input is over 4 KiB: GET /api/v0/sessions/{id}/events?turn={turn} has it whole."`
 	Commands    []string        `json:"commands,omitempty" doc:"The shell commands the call runs, when it runs any."`
 	Error       *bool           `json:"error,omitempty" doc:"From the call's tool.completed. Absent until it came, or when the vendor did not say."`
-	RefusedRule string          `json:"refused_rule,omitempty" doc:"The forbid entry the gateway refused the call by."`
+	RefusedRule string          `json:"refused_rule,omitempty" doc:"The forbid entry the gateway refused the call by, or the harness's replacement, such as Bash run_in_background=true -> run_command."`
 }
 
 // CommandRecord is one shell command a turn ran, as its agent's tool call
@@ -152,7 +154,7 @@ type TurnRecord struct {
 	Turn    string `json:"turn"`
 	Session string `json:"session"`
 	Agent   string `json:"agent" doc:"The harness that ran the turn."`
-	State   string `json:"state" doc:"running, finished, failed or stopped."`
+	State   string `json:"state" doc:"The turn's state, as GET /api/v0/turns/{id} says: submitted, working, waiting-for-approval, completed, failed or canceled."`
 	// The machine half, files first.
 	Files          []FileChange     `json:"files" doc:"The files the turn changed, the changeset without per-file diffs. Empty for a turn with no checkpoint (a direct-mode turn, which records commands only), or while it runs."`
 	FilesTruncated bool             `json:"files_truncated,omitempty" doc:"The file list was cut; the whole list pages at GET /api/v0/turns/{id}/changes."`
@@ -183,10 +185,11 @@ type ApplyState struct {
 // maxToolInput: a tool call's input is left out past this, with input_left_out.
 const maxToolInput = 4 << 10
 
-// activityPageLimit is the events a page of buildActivity reads, 1000 in
-// production. A test lowers it to reach many pages with few events, since
-// buildActivity now reads every page, with no cap on their number.
-var activityPageLimit = 1000
+// activityPageLimit is the events a page of buildActivity reads, unless
+// API.activityPage names fewer: a test lowers that on its own API to reach
+// many pages with few events, since buildActivity reads every page, with no
+// cap on their number.
+const activityPageLimit = 1000
 
 // GET /api/v0/turns/<id>/diff: one turn's summary; its lists page elsewhere.
 func (a *API) turnDiff(w http.ResponseWriter, r *http.Request, id string) {
@@ -195,7 +198,7 @@ func (a *API) turnDiff(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	d := TurnDiff{Turn: t.ID, Session: t.Session, Agent: t.Harness, AgentID: t.AgentID, Model: t.Model, State: t.State,
-		Started: t.Started, Ended: t.Ended, Apply: ApplyState{State: "none"},
+		Started: t.Started, Ended: t.Ended, Discarded: t.Discarded, Apply: ApplyState{State: "none"},
 		ModelCalls: CallsSummary{Count: t.ModelCalls, Usage: t.Usage, CostUSD: t.CostUSD, CostComplete: t.CostComplete,
 			Models: []ModelCount{}}}
 	if t.Ended != nil && !t.Started.IsZero() {
@@ -216,10 +219,10 @@ func (a *API) turnDiff(w http.ResponseWriter, r *http.Request, id string) {
 					}
 					d.Files = filesSummary(c)
 				}
-				if j.Ended == nil && d.State != queue.TurnStopped && d.State != queue.TurnQueued {
+				if j.Ended == nil && d.State != queue.TurnCanceled && d.State != queue.TurnSubmitted && d.State != queue.TurnWaitingForApproval {
 					// As GET /api/v0/turns/{id}: running until its job has
 					// ended, unless it was stopped or has not started.
-					d.State, d.Ended, d.DurationMS = queue.TurnRunning, nil, nil
+					d.State, d.Ended, d.DurationMS = queue.TurnWorking, nil, nil
 				}
 				if st, err := a.applyState(id); err != nil {
 					a.internal(w)
@@ -284,8 +287,10 @@ func (a *API) turnRecord(w http.ResponseWriter, r *http.Request, id string) {
 		res, _ := queue.ReadResult(j.Result)
 		if j.Session == t.Session || res.Session == t.Session {
 			if j.Ended == nil {
-				if rec.State != queue.TurnStopped && rec.State != queue.TurnQueued {
-					rec.State = queue.TurnRunning
+				switch rec.State {
+				case queue.TurnCanceled, queue.TurnSubmitted, queue.TurnWaitingForApproval:
+				default:
+					rec.State = queue.TurnWorking
 				}
 			} else if c, err := jobs.Changes(a.cfg.Store, j); err != nil {
 				a.internal(w)
@@ -399,9 +404,13 @@ func (a *API) buildActivity(turn, session string) (*activity, error) {
 	// The gateway stores a call's tool.refused before its tool.requested,
 	// so a refusal waits here for its call.
 	refused := map[string]string{}
+	page := activityPageLimit
+	if a.activityPage > 0 {
+		page = a.activityPage
+	}
 	var after int64
 	for {
-		recs, more, err := a.cfg.Store.Page(after, f, activityPageLimit, store.PageBytes)
+		recs, more, err := a.cfg.Store.Page(after, f, page, store.PageBytes)
 		if err != nil {
 			return nil, err
 		}
@@ -529,7 +538,9 @@ const (
 	applySessionClosed = "this turn's session was closed, so its copy and checkpoints are gone"
 	applyNoJob         = "no turn of this service has this id"
 	applyBusy          = "an apply of an earlier turn of this session has not ended; ask again once it has"
+	applyUpdateInTurn  = "a turn of this workspace took in your folder while it runs, so nothing can be applied until it ends; then apply the workspace, which carries that turn's changes too"
 	applyOffline       = "the folder's machine is offline, so nothing was written: start agentbus runner there, then ask again"
+	applyTurnNotEnded  = "a turn of this workspace has not ended, so its changes are not ready yet; ask again once it ends (turn.ended)"
 )
 
 // POST /api/v0/workspaces/<id>/apply: put the turn's changes into the person's
@@ -620,12 +631,12 @@ func (a *API) applyStateOf(j queue.Job) (ApplyState, error) {
 func applyHead(j queue.Job) ApplyState {
 	st := ApplyState{Turn: j.Links.AppliesTurn, Session: j.Session, Turns: j.Links.AppliesTurns, Event: jobs.OutcomeID(j)}
 	if b := j.Links.ApplyBy; b != nil {
-		st.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn}
+		st.By = jobs.EventBy(b)
 	}
 	return st
 }
 
 // askedBy is who sent request r, as an apply's turn.applied names it: an
 // agent (a turn's token, with its session and turn), else the person (the
-// main token). Never the token.
+// API key). Never the token.
 func askedBy(r *http.Request) *queue.By { return callerOf(r).actor() }

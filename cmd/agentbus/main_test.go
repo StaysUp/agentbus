@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -21,7 +23,7 @@ func startService(t *testing.T, home string, upstreamURL string) *service {
 	// codex's upstream is unreachable here: no test reaches chatgpt.com.
 	// agentbus up sends every model call to its own relay, which the upstream
 	// backs (nosecrets and up_signin tests cover the credential path).
-	svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: up, chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf})
+	svc, err := startT(t, config{listen: "127.0.0.1:0", home: home, upstream: up, chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,8 +37,8 @@ func startService(t *testing.T, home string, upstreamURL string) *service {
 // CLAUDE_CODE_OAUTH_TOKEN as it reads a token there, and codex sends it as
 // it would the token of its auth.json. Since 0.6.11 every plan turn runs on
 // its tool's own login, on the machine that runs it.
-var fakeLoginEnv = []string{"AGENTBUS_FAKE_AUTH_EXIT=0", "AGENTBUS_FAKE_LOGIN_EXIT=0",
-	"CLAUDE_CODE_OAUTH_TOKEN=" + fakeSubscription, "AGENTBUS_FAKE_CODEX_LOGIN=" + fakeSubscription}
+var fakeLoginEnv = []string{"ABTEST_FAKE_AUTH_EXIT=0", "ABTEST_FAKE_LOGIN_EXIT=0",
+	"CLAUDE_CODE_OAUTH_TOKEN=" + fakeSubscription, "ABTEST_FAKE_CODEX_LOGIN=" + fakeSubscription}
 
 // fakeLoginVars are fakeLoginEnv and a HOME of the test's own, for the
 // processes a test starts (xproc.agentEnv): with no t.Setenv, so a parallel
@@ -47,16 +49,19 @@ func fakeLoginVars(t *testing.T) []string {
 }
 
 // loginFake sets fakeLoginEnv in this test's environment, which every
-// runner and agent it starts inherits, and HOME to a new folder: a turn on
-// its tool's own login runs in the runner's real home, which in a test must
-// never be the person's. A parallel test adds fakeLoginEnv to its processes'
-// environments itself.
+// runner and agent it starts inherits, HOME to a new folder, and PATH to one
+// without the machine's harness programs (withoutHarnesses): a turn on its
+// tool's own login runs in the runner's real home, which in a test must
+// never be the person's, and a probe or a turn must never run the person's
+// real claude, codex or agy. A parallel test adds fakeLoginEnv to its
+// processes' environments itself.
 func loginFake(t *testing.T) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
+	ownEnv(t).Setenv("HOME", t.TempDir())
+	ownEnv(t).Setenv("PATH", withoutHarnesses(t, ownEnv(t).Getenv("PATH"), os.Getenv("PATH")))
 	for _, kv := range fakeLoginEnv {
 		k, v, _ := strings.Cut(kv, "=")
-		t.Setenv(k, v)
+		ownEnv(t).Setenv(k, v)
 	}
 }
 
@@ -69,13 +74,24 @@ const codexOwnArgs = `-c model_provider="openai" -c openai_base_url="BASE/backen
 // digits and capitals, as a real token does.
 const fakeSubscription = "FAKE-subscription-token-0123456789"
 
+// mainTokenOf is the first API key of a service a test started with data
+// folder home: the token file holds it until the person moves it out.
+func mainTokenOf(home string) (string, error) {
+	b, err := os.ReadFile(filepath.Join(home, tokenFile))
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(b)), nil
+}
+
+// readToken is mainTokenOf, failing t when there is none.
 func readToken(t *testing.T, home string) string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(home, "token"))
+	tok, err := mainTokenOf(home)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return strings.TrimSpace(string(b))
+	return tok
 }
 
 // rawGet sends the path exactly as written, so no client library cleans it.
@@ -100,6 +116,7 @@ func rawGet(t *testing.T, addr, path, auth string) int {
 }
 
 func TestAPIPathsNeverReachUpstream(t *testing.T) {
+	t.Parallel()
 	var hits atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
@@ -132,6 +149,7 @@ func TestAPIPathsNeverReachUpstream(t *testing.T) {
 }
 
 func TestTokenMadeOnceWithMode0600(t *testing.T) {
+	t.Parallel()
 	home := filepath.Join(t.TempDir(), "nested", "home")
 	svc := startService(t, home, "http://127.0.0.1:1")
 	info, err := os.Stat(filepath.Join(home, "token"))
@@ -158,17 +176,19 @@ func TestTokenMadeOnceWithMode0600(t *testing.T) {
 }
 
 func TestTokenReadableByOthersRefused(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	os.WriteFile(filepath.Join(home, "token"), []byte("abc\n"), 0o644)
 	os.Chmod(filepath.Join(home, "token"), 0o644)
 	up, _ := url.Parse("http://127.0.0.1:1")
-	_, err := start(config{listen: "127.0.0.1:0", home: home, upstream: up, logf: t.Logf})
+	_, err := startT(t, config{listen: "127.0.0.1:0", home: home, upstream: up, logf: t.Logf})
 	if err == nil || strings.Contains(err.Error(), "abc") {
 		t.Fatalf("err %v", err)
 	}
 }
 
 func TestOriginFlag(t *testing.T) {
+	t.Parallel()
 	for o, ok := range map[string]bool{
 		"": true, "http://localhost:5173": true, "https://cockpit.example": true,
 		"http://localhost:5173/": false, "localhost:5173": false, "*": false, "http://a/b": false,
@@ -180,6 +200,7 @@ func TestOriginFlag(t *testing.T) {
 }
 
 func TestDataFolder(t *testing.T) {
+	t.Parallel()
 	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
 	cases := []struct {
 		env  map[string]string
@@ -196,7 +217,27 @@ func TestDataFolder(t *testing.T) {
 	}
 }
 
+// A relative AGENTBUS_HOME is refused, saying what to set. Taken as given,
+// "~/agentbus" (a shell leaves ~ as it is inside quotes) was a folder named
+// ~ under the folder agentbus started in, while up said "Data folder:
+// ~/agentbus", and isolation.holds, which cannot compare a relative path,
+// passed a copied folder that held it.
+func TestDataFolderRelativeRefused(t *testing.T) {
+	t.Parallel()
+	for _, h := range []string{"~/agentbus", "~", "agentbus", "./agentbus", "../agentbus"} {
+		got, err := dataFolder(func(k string) string {
+			return map[string]string{"AGENTBUS_HOME": h, "HOME": "/h"}[k]
+		})
+		want := "AGENTBUS_HOME must be an absolute path, and " + strconv.Quote(h) +
+			` is not (a shell expands ~ only outside quotes): set it to the absolute path of the folder you used before, or for a new install one such as "$HOME/agentbus"`
+		if got != "" || err == nil || err.Error() != want {
+			t.Errorf("AGENTBUS_HOME=%s: %q, %v; want the refusal %q", h, got, err, want)
+		}
+	}
+}
+
 func TestUsage(t *testing.T) {
+	t.Parallel()
 	var b bytes.Buffer
 	if run(nil, os.Getenv, &b, &b) != 2 || run([]string{"down"}, os.Getenv, &b, &b) != 2 ||
 		run([]string{"version", "x"}, os.Getenv, &b, &b) != 2 {
@@ -205,10 +246,11 @@ func TestUsage(t *testing.T) {
 }
 
 func TestSecondServiceOnOneFolderRefused(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	startService(t, home, "http://127.0.0.1:1")
 	up, _ := url.Parse("http://127.0.0.1:1")
-	if svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: up, logf: t.Logf}); err == nil {
+	if svc, err := startT(t, config{listen: "127.0.0.1:0", home: home, upstream: up, logf: t.Logf}); err == nil {
 		svc.stop()
 		t.Fatal("a second service started on the same data folder")
 	} else if !strings.Contains(err.Error(), "another agentbus service") {
@@ -217,6 +259,7 @@ func TestSecondServiceOnOneFolderRefused(t *testing.T) {
 }
 
 func TestOddPathsRefusedBeforeRouting(t *testing.T) {
+	t.Parallel()
 	var hits atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
@@ -258,6 +301,7 @@ func TestOddPathsRefusedBeforeRouting(t *testing.T) {
 
 // readable by other users. Start makes it 0700.
 func TestExistingDataFolderMadePrivate(t *testing.T) {
+	t.Parallel()
 	home := filepath.Join(t.TempDir(), "data")
 	if err := os.Mkdir(home, 0o755); err != nil {
 		t.Fatal(err)
@@ -275,36 +319,30 @@ func TestExistingDataFolderMadePrivate(t *testing.T) {
 	}
 }
 
-// own prefix. It starts, stops and reads turns, and nothing else.
-func TestTurnsTokenMadeAndScoped(t *testing.T) {
+// The turns token (turns_token, abq_) retired in 0.6.15: a new data folder
+// gets no turns_token, and a token in one an older build made works on no
+// route. The file is left as it is: nothing deletes it.
+func TestTurnsTokenRetired(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := startService(t, home, "http://127.0.0.1:1")
 	path := filepath.Join(home, "turns_token")
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("turns_token mode %v", info.Mode().Perm())
-	}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tok := strings.TrimSpace(string(b))
-	if !strings.HasPrefix(tok, turnsTokenPrefix) || len(tok) != len(turnsTokenPrefix)+64 || tok == readToken(t, home) {
-		t.Fatal("turns_token is not abq_ and 64 hex characters, or is the main token")
-	}
-	if code := rawGet(t, svc.addr, "/api/v0/turns", "Bearer "+tok); code != 200 {
-		t.Errorf("GET /api/v0/turns with the turns token: %d, want 200", code)
-	}
-	if code := rawGet(t, svc.addr, "/api/v0/sessions", "Bearer "+tok); code != 403 {
-		t.Errorf("GET /api/v0/sessions with the turns token: %d, want 403", code)
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a new data folder has a turns_token: %v", err)
 	}
 	svc.stop()
-	startService(t, home, "http://127.0.0.1:1")
-	if b2, _ := os.ReadFile(path); string(b2) != string(b) {
-		t.Fatal("turns_token changed across restarts")
+	old := "abq_" + strings.Repeat("ab", 32)
+	if err := os.WriteFile(path, []byte(old+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svc = startService(t, home, "http://127.0.0.1:1")
+	for _, p := range []string{"/api/v0/turns", "/api/v0/sessions"} {
+		if code := rawGet(t, svc.addr, p, "Bearer "+old); code != 401 {
+			t.Errorf("GET %s with an older build's turns token: %d, want 401", p, code)
+		}
+	}
+	if b, err := os.ReadFile(path); err != nil || strings.TrimSpace(string(b)) != old {
+		t.Fatalf("turns_token was changed or removed: %v", err)
 	}
 }
 
@@ -313,6 +351,7 @@ func TestTurnsTokenMadeAndScoped(t *testing.T) {
 // machine's turns at once, on its row on control. "-capacity 4" starts the
 // runner and changes nothing.
 func TestMaxRunsFlag(t *testing.T) {
+	t.Parallel()
 	var b bytes.Buffer
 	if _, ok := parse([]string{"up", "-max-runs", "4"}, t.TempDir(), &b); !ok || !strings.Contains(b.String(), "-max-runs was retired in 0.6.7") ||
 		!strings.Contains(b.String(), "turns-at-once") || strings.Contains(b.String(), "max_delegated_at_once") {

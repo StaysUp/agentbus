@@ -1,7 +1,10 @@
 # AGENTS.md: working in this repository
 
-For people and coding agents who change AgentBus. `CLAUDE.md` is a symlink to this file, so every
-agent reads the same text. Keep it a symlink.
+For people and coding agents who change AgentBus. Using it? Read `README.md`. An agent in a turn
+reads `/docs/llms.txt`, and a script reads `/api/v0/openapi.json`. `CLAUDE.md` is a symlink to
+this file, so every agent reads the same text. Keep it a symlink.
+
+If `AGENTS.local.md` exists in this folder, read it too.
 
 ## What this repository is
 
@@ -11,7 +14,7 @@ and no screens. Cockpits and programs are clients of the API and live in their o
 
 ## Build and test
 
-You need Go 1.27.1 or later.
+You need Go 1.27.5 or later.
 
 ```sh
 go build ./cmd/agentbus && ./agentbus version
@@ -49,7 +52,9 @@ clock the test hands it (a `now` func, `AGENTBUS_TEST_CLOCK_SKEW_MS` across proc
 test is a bug, and a longer timeout is not its fix. `testwait.TestNoWallClockWaits` holds every
 test file to this; its list of exceptions only shrinks.
 
-CI runs `make gate` on Linux and macOS, and it must pass before a change merges to `main`.
+CI runs the gate on Linux (`.github/workflows/ci.yml`), and it must pass before a change merges to
+`main`. For macOS, a maintainer runs the full gate on a Mac before a landing, on the exact commit.
+GitHub's own macOS jobs (`.github/workflows/macos.yml`) are advisory: nothing waits for them.
 
 The gate runs gofmt on `git ls-files`, not `gofmt -l .`. A local `_references/` folder (git-ignored)
 may hold other projects' Go code. Go's own tools skip folders that start with `_`; gofmt does not.
@@ -72,13 +77,18 @@ and every review checks against it. The rules below say how they apply to this c
   control and a separate runner process, not only the built-in runner of `agentbus up`. Before a
   release, a live check with a real runner on another machine.
 - **Headers never reach an event, a log or a file.** They carry the user's sign-in. Adapters get
-  bodies only, and `gateway/gateway_test.go` asserts it. Two exceptions: the User-Agent's first
-  token, when shaped `name/version`, becomes the event's `client`; and a reply's plan usage, read
+  bodies only, and `gateway/gateway_test.go` asserts it. Three exceptions: the User-Agent's first
+  token, when shaped `name/version`, becomes the event's `client`; a sign-in's key is named
+  after its browser, one word of a fixed list matched against the User-Agent's product tokens
+  (`api/signin.go`, `browsers`), never the header's text; and a reply's plan usage, read
   into numbers, times and one word from the header names the call's harness lists in its registry
   entry (`harness.Plan`), only on a call of a turn on the tool's own login, read by the runner's
   gateway. Control holds no personal login since 0.6.11, so a call through its relay is never on
   a plan. A new name goes on that list, never a prefix. An account the tool names leaves the
-  runner only as a one-way hash (`harness.AccountKey`).
+  runner only as a one-way hash (`harness.AccountKey`). The gateways' own headers from a runner
+  to control's relay are no sign-in: `X-Agentbus-Exchange` is read only as an exchange id's shape,
+  `X-Agentbus-Edited` only as words of a fixed list (`gateway.EditedOf`), and `X-Agentbus-Line`
+  only as its one word (`gateway.OffLineOf`). A vendor gets none of them.
 - **Error text is fixed wording.** Never pass Go's own error message on: it can quote a header. A
   binary that embeds the gateway sends Go's global logger nowhere, since net/http writes to it.
 - **The sign-in never leaves the user's machine.** The service listens on loopback by default.
@@ -116,8 +126,9 @@ and every review checks against it. The rules below say how they apply to this c
   or starts a program (`os.Stat`, `os.OpenRoot`, `filepath.EvalSymlinks`, `exec.Command` and the
   like), but the few its own data folder needs, listed in `controlAllowed`. That list only
   shrinks: an entry no call needs fails the test.
-- **The package rule is tested** (`cmd/agentbus/layers_test.go`): `harness/` and `settings/`
-  import nothing of the module, so every package may use them; `gateway/`, `adapter/`,
+- **The package rule is tested** (`cmd/agentbus/layers_test.go`): `harness/`, `settings/` and
+  `tokenshape/` (the shapes of AgentBus's tokens, which the gateway's guard and the secret store's
+  Sender both check) import nothing of the module, so every package may use them; `gateway/`, `adapter/`,
   `event/`, `cost/`, `replay/`, `store/`, `body/` and `logfile/` import nothing from `run/`,
   `workspace/`, `queue/`, `jobs/` or `runner/`; `run/` imports nothing from the queue side;
   `agents/` (the saved agents) may use `run/`, never the queue side or `workspace/`;
@@ -133,12 +144,13 @@ and every review checks against it. The rules below say how they apply to this c
   read and written through the store, never by a path. Control's store is `settings.DB`
   (`settings.db` in the data folder, since 808b51a): every change is one transaction with its
   `settings.changed` event. A runner's store is `settings.Remote`, read from its server.
-  `settings.Files` is read once, by the upgrade import of older data folders.
+  `settings.Files` keeps settings as files for tests only; no service reads it.
 - **A live run beats a fixture.** Vendors change their wire formats. Check a change against a real
   agent when it touches an adapter or the gateway.
 - **The principles apply as written** in `DESIGN_PRINCIPLES.md`: no custom rulings in core (#9),
-  async by default (#12), parts talk only through the event log or the public API (#13), fix the
-  root cause (#18), experiments change one thing (#22). They are not repeated here.
+  extend the primitive one step (#10), async by default (#12), parts talk only through the event
+  log or the public API (#13), start simple from what already works (#16), fix the root cause
+  (#18), experiments change one thing (#22). They are not repeated here.
 - **Deployed is not committed.** After changing anything that is deployed or installed, check that
   the running artefact matches the repo: read the version off the running binary, not the file date.
 
@@ -164,6 +176,8 @@ differs per harness lives in `harness/`, one file each, and the rest of the code
 
 - Every change is reviewed by someone other than its author before it lands on `main`.
 - Keep commits small, with a message that says what changed and why.
+- Record a change users will notice as one file in `changes/` (`changes/README.md`). Never edit
+  `CHANGELOG.md`; the release joins the files into it (`RELEASING.md`).
 - **When one area keeps failing review, replace the mechanism** (`DESIGN_PRINCIPLES.md` #17, #19).
   The signal: two review rounds in a row find new problems in the same area, and some come from the
   last fix. Findings of the same shape count as the same area, even in different files. Then stop

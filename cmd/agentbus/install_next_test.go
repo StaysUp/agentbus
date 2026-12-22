@@ -12,6 +12,7 @@ import (
 // one-use link. #165: by the path of the binary just installed, never a bare
 // agentbus, which may be another one earlier on PATH, or none.
 func TestInstallSaysUpOpenNext(t *testing.T) {
+	t.Parallel()
 	b, err := os.ReadFile(filepath.Join(root(t), "install.sh"))
 	if err != nil {
 		t.Fatal(err)

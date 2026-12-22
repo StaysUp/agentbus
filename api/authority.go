@@ -8,24 +8,27 @@ package api
 // (run.Grant.May), and the grant answers. No route branches on what kind of
 // token it was sent.
 //
-// The owner's own token holds every class everywhere and has no limits
-// (noLimits). The turns token holds its fixed classes everywhere, on the routes
-// that say so (turnsLimits). An agent turn's own token holds the owner's
-// classes but admin, in the reach its limits leave (agentLimits).
+// Every grant holds the classes its policy gives (run.FromPolicy, from
+// policy.LimitsOf, the function the turn's wall comes from too). The
+// person's keys are Direct: every class everywhere, and no limits
+// (noLimits). An agent turn's policy is its job's (jobs.TurnGrant): nothing
+// else about a turn decides what it may do. Its reach is worked out here
+// (agentLimits).
 //
-// An agent may do what its owner may, narrowed by three things only (O2.3, his
-// call 2026-11-25):
+// A Direct turn holds the person's grant, with no exception (his call,
+// 2026-12-10): every class, managing AgentBus included, in every workspace.
+// A Copy or Sandbox turn may do what its owner may, narrowed by three things
+// (O2.3, his call 2026-11-25):
 //
-//  1. Where it works, its reach (agentLimits.Holds). A turn in a Copy session
-//     reaches its own workspace and the workspaces its session made. A turn in
-//     a Direct session reaches what the owner reaches on that machine: every
-//     workspace there.
-//  2. The owner's brakes: the Agents may apply switch, the command and tool
-//     rules (with the folder grants a person gave by answering a hold), and the
-//     limits (depth, jobs, cost).
+//  1. Its policy: where it reaches (agentLimits.Holds) and whether it applies
+//     (mayApply). A Copy or Sandbox turn reaches its own workspace and the
+//     workspaces its session made, and never applies.
+//  2. The owner's brakes: the command and tool rules (with the folder grants
+//     a person gave by answering a hold), and the cost cap.
+//     The Agents may apply switch and the limits hold a Direct turn too.
 //  3. It never changes its own brakes: no admin class (run.ActAdmin), so no
-//     writing the permissions, the settings, the instructions, the saved agents
-//     or the tools, no tokens or sign-ins, and no answering an approval.
+//     writing the permissions, the settings, the instructions, the saved
+//     agents or the tools, no keys or sign-ins, and no answering an approval.
 //
 // Every 403 an agent can get names one of the three; authority_test.go fails on
 // a refusal that does not (TestAgentRefusalsAreTheThree).
@@ -104,9 +107,11 @@ func callerOf(r *http.Request) *caller {
 // the owner when c is the owner's own hand.
 func (c *caller) actor() *queue.By {
 	if c.Turn == "" {
-		return &queue.By{Kind: event.ByPerson}
+		// The person, through the API key named from control's table
+		// (never from the request).
+		return &queue.By{Kind: event.ByPerson, KeyID: c.KeyID, KeyName: c.KeyName}
 	}
-	return &queue.By{Kind: event.ByAgent, Session: c.Session, Turn: c.Turn}
+	return &queue.By{Kind: event.ByAgent, Session: c.Session, Turn: c.Turn, Agent: c.Agent}
 }
 
 // origin is the origin of what c makes (a session, a workspace): the agent's
@@ -148,7 +153,7 @@ func (c *caller) lists(rt *route) bool {
 	if c.limits.route(rt, c.rules) != "" || !c.Actions.Has(rt.action) {
 		return false
 	}
-	if rt.action == run.ActApply && !c.limits.appliesAnywhere(c.rules) {
+	if rt.action == run.ActApply && !c.appliesAnywhere() {
 		return false
 	}
 	if every, _ := c.May(rt.action, run.Everywhere); every {
@@ -167,9 +172,6 @@ type limits interface {
 	refusal() string
 	// gated says the grant's tool calls are held to its rules (toolgate.go).
 	gated() bool
-	// appliesAnywhere says the grant may apply some workspace's changes
-	// under rules, for the tool list.
-	appliesAnywhere(rules settings.Policy) bool
 	// ask checks a POST /api/v0/turns body, and gives the links of the job
 	// it makes. ok false has answered.
 	ask(a *API, w http.ResponseWriter, rules settings.Policy, body *TurnRequest) (links queue.Links, ok bool)
@@ -198,7 +200,6 @@ func (noLimits) Holds(run.Action, run.Where) (bool, error) { return true, nil }
 func (noLimits) route(*route, settings.Policy) string      { return "" }
 func (noLimits) refusal() string                           { return turnWriteRefused }
 func (noLimits) gated() bool                               { return false }
-func (noLimits) appliesAnywhere(settings.Policy) bool      { return true }
 func (noLimits) ask(*API, http.ResponseWriter, settings.Policy, *TurnRequest) (queue.Links, bool) {
 	return queue.Links{}, true
 }
@@ -222,17 +223,6 @@ func (noLimits) folder(*API, http.ResponseWriter, *http.Request, string, string)
 	return "/", false, nil, true
 }
 
-// turnsLimits are the turns token's: only the routes that say so.
-type turnsLimits struct{ noLimits }
-
-func (turnsLimits) route(rt *route, _ settings.Policy) string {
-	if !rt.turns {
-		return turnsRefused
-	}
-	return ""
-}
-func (turnsLimits) refusal() string { return turnsRefused }
-
 // agentLimits are an agent turn's: the limits of tokens.go, read under the
 // rules the turn took at its start.
 type agentLimits struct {
@@ -244,26 +234,28 @@ type agentLimits struct {
 // Holds is the agent's reach (limit 1), the same for every class. A session
 // is in it when it is the agent's own or its workspace is (inAuthority). A
 // workspace is in it when it is in the agent's authority (readsWorkspace): for
-// a Copy session its own workspace and those its session made, for a Direct
-// session every workspace on its machine. Applying one also takes the Agents
-// may apply switch (limit 2), but in a workspace its Direct session made, where
-// it can already write. Every workspace is never in it.
+// a Copy or Sandbox turn its own workspace and those its session made, for a
+// Direct turn every workspace, as for the person. Applying one also takes
+// mayApply.
 func (l agentLimits) Holds(act run.Action, w run.Where) (bool, error) {
 	switch {
 	case w.Every():
-		return false, nil
+		// A Direct turn reaches every workspace, as the person does. An
+		// apply is decided per workspace, where the Agents may apply switch
+		// is read (mayApply).
+		return l.g.Direct() && act != run.ActApply, nil
 	case w.Workspace != "":
 		in, err := l.a.readsWorkspace(l.g, w.Workspace)
 		if err != nil || !in {
 			return false, err
 		}
-		if act == run.ActApply && !l.applyOn() {
+		if act == run.ActApply {
 			own, err := l.a.ownWorkspace(l.g, string(w.Workspace))
 			if err != nil {
 				return false, err
 			}
-			if own != madeByDirect {
-				return false, refused(turnSwitchedOff("apply a workspace's changes", "Agents may apply"))
+			if why := mayApply(l.g, l.rules, own); why != "" {
+				return false, refused(why)
 			}
 		}
 		return true, nil
@@ -271,10 +263,26 @@ func (l agentLimits) Holds(act run.Action, w run.Where) (bool, error) {
 	return l.a.inAuthority(l.g, w.Session)
 }
 
-// applyOn is the Agents may apply switch, as the turn's rules say.
-func (l agentLimits) applyOn() bool { return applyOn(l.rules) }
+// turnApplyWalled is the refusal of an apply to a Copy or Sandbox turn.
+const turnApplyWalled = "a Copy or Sandbox turn never applies: its work reaches the folder when you, or a Direct agent, apply it"
 
-func applyOn(p settings.Policy) bool { return p.AgentAPI.Apply != nil && *p.AgentAPI.Apply }
+// mayApply says whether g may apply a workspace that stands to it as own
+// (ownWorkspace), under rules, the rules g's turn took: "" when it may, else
+// why not, in fixed wording. The rule is settings.MayApply: its mode decides. The
+// owner's own token always may.
+func mayApply(g run.Grant, rules settings.Policy, own int) string {
+	switch {
+	case g.Turn == "" || settings.MayApply(g.Policy.Mode, rules, own == madeBySession):
+		return ""
+	case !g.Direct():
+		return turnApplyWalled
+	}
+	return turnSwitchedOff("apply a workspace's changes", "Agents may apply")
+}
+
+// appliesAnywhere says c may apply some workspace's changes, for its tool
+// list: as mayApply says of a workspace its session made.
+func (c *caller) appliesAnywhere() bool { return mayApply(c.Grant, c.rules, madeBySession) == "" }
 
 func (agentLimits) route(rt *route, rules settings.Policy) string {
 	if rt.toolsSwitch {
@@ -284,9 +292,8 @@ func (agentLimits) route(rt *route, rules settings.Policy) string {
 	}
 	return ""
 }
-func (agentLimits) refusal() string                            { return turnWriteRefused }
-func (agentLimits) gated() bool                                { return true }
-func (agentLimits) appliesAnywhere(rules settings.Policy) bool { return applyOn(rules) }
+func (agentLimits) refusal() string { return turnWriteRefused }
+func (agentLimits) gated() bool     { return true }
 
 func (l agentLimits) ask(a *API, w http.ResponseWriter, rules settings.Policy, body *TurnRequest) (queue.Links, bool) {
 	return a.askChecks(w, l.g, body)
@@ -358,9 +365,13 @@ func (a *API) agentOn(g run.Grant, on queue.On) (bool, error) {
 	return a.inAuthority(g, on.Session)
 }
 
-// machines: a Direct session's machine is its reach; a Copy session reaches
-// the folders of its own workspace only, never the machine's home.
+// machines: a Direct turn reaches every machine, as the person does; a Copy
+// or Sandbox turn reaches the folders of its own workspace only, never the
+// machine's home.
 func (l agentLimits) machines(a *API) (machineReach, error) {
+	if l.g.Direct() {
+		return machineReach{every: true}, nil
+	}
 	ownID, found, err := a.workspaceOf(l.g.Session)
 	if err != nil || !found {
 		return machineReach{}, err
@@ -368,9 +379,6 @@ func (l agentLimits) machines(a *API) (machineReach, error) {
 	own, found, err := a.cfg.Store.Workspace(ownID)
 	if err != nil || !found {
 		return machineReach{}, err
-	}
-	if !own.Sandbox {
-		return machineReach{machine: a.machineOf(own)}, nil
 	}
 	refs := map[string]bool{}
 	for _, f := range own.Folders {
@@ -438,14 +446,12 @@ func refused(msg string) error { return &refusal{msg} }
 // callerFor is the caller grant g makes: its limits, and the rules it is held
 // to. An agent turn's reach is its limits, worked out here, once per request,
 // from the record and the rules its turn took: ForTurn leaves it to the door,
-// so a grant with no reach gets an agent's limits. A grant that reaches every
-// workspace (the owner's, the turns token's) has none but its own. err is why
-// the rules cannot be used.
+// so a grant with no reach gets an agent's limits. The owner's grant, which
+// reaches every workspace, has none. err is why the rules cannot be used.
 func (a *API) callerFor(g run.Grant) (*caller, error) {
 	c := &caller{Grant: g, rules: settings.DefaultPolicy(), limits: noLimits{}}
 	switch {
-	case g.TurnsOnly:
-		c.limits = turnsLimits{}
+
 	case g.Reach == nil:
 		p, err := a.rulesOf(g)
 		if err != nil {
@@ -569,6 +575,9 @@ func (a *API) within(w http.ResponseWriter, r *http.Request, rt *route, id strin
 		return refuse(turnWriteRefused)
 	}
 	ok, err := c.May(rt.action, where)
+	if err == nil && !ok {
+		ok, err = a.reviewReads(r, c, rt, id)
+	}
 	var why *refusal
 	switch {
 	case errors.As(err, &why):
@@ -581,10 +590,45 @@ func (a *API) within(w http.ResponseWriter, r *http.Request, rt *route, id strin
 	return true
 }
 
+// reviewRoutes are the reads a review session's turns hold of what it
+// reviews beyond their own reach: the one turn, or the one workspace's
+// unapplied set (SessionRequest.Reviews).
+var reviewRoutes = map[string]bool{"getTurn": true, "turnDiff": true, "turnChanges": true, "turnRecord": true, "workspaceChanges": true}
+
+// reviewReads says c's turn may read id through rt because its session
+// reviews it: rt is one of reviewRoutes, and id is the turn its
+// session.created names (of that turn's own session, when the query names
+// one), or the workspace whose changes it reviews.
+func (a *API) reviewReads(r *http.Request, c *caller, rt *route, id string) (bool, error) {
+	if c.Session == "" || c.Turn == "" || rt.action != run.ActRead || !reviewRoutes[rt.op] {
+		return false, nil
+	}
+	turn, ws, err := a.cfg.Store.SessionReviews(c.Session)
+	if err != nil {
+		return false, err
+	}
+	switch rt.at {
+	case atTurn:
+		if turn == "" || turn != id {
+			return false, nil
+		}
+		if q := r.URL.Query().Get("session"); q != "" {
+			s, err := a.sessionOfTurn(id, "")
+			if err != nil || s != q {
+				return false, err
+			}
+		}
+		return true, nil
+	case atWorkspace:
+		return ws != "" && ws == id, nil
+	}
+	return false, nil
+}
+
 // grantOwner is the owner id every grant names: the record's one owner.
-func (a *API) grantOwner() string {
+func (a *API) grantOwner() ids.OwnerID {
 	if a.cfg.Store == nil {
 		return ""
 	}
-	return a.cfg.Store.Owner()
+	return ids.OwnerID(a.cfg.Store.Owner())
 }

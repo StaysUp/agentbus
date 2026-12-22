@@ -11,10 +11,9 @@ import (
 // tool events -- past where the old 200-page cap stopped -- is still counted
 // and listed, not silently dropped from /calls and /tools.
 func TestBuildActivityReadsEveryPage(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
-	old := activityPageLimit
-	activityPageLimit = 10
-	defer func() { activityPageLimit = old }()
+	e.api.activityPage = 10
 	// 200 pages of tool events (2000 at 10 a page), then a model call on page
 	// 201: the cap read only 200 pages and dropped it.
 	for i := 0; i < 2000; i++ {

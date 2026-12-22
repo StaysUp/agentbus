@@ -15,7 +15,7 @@ type BlobRoots struct {
 	// Trees are content trees: each snapshot's top tree and its .git tree.
 	Trees []string
 	// Changesets are changeset blobs (workspace.Changeset): each turn's,
-	// and the two an apply goes between.
+	// the two an apply goes between, and the two of each update.
 	Changesets []string
 	// Blobs are named alone: each snapshot's blob of its files' times.
 	Blobs []string
@@ -110,6 +110,11 @@ func (out *BlobRoots) addJobs(rows *sql.Rows) error {
 			// and the apply fails.
 			out.Changesets = appendSet(out.Changesets, u.From, u.To)
 		}
+		// A turn's own updates, the same: the latest one sets the next
+		// apply's baseline until an apply or a discard (#248).
+		for _, u := range res.Updates {
+			out.Changesets = appendSet(out.Changesets, u.From, u.To)
+		}
 		if s := res.Snapshot; s != nil {
 			out.Trees = appendSet(out.Trees, s.ID, s.Git)
 			out.Blobs = appendSet(out.Blobs, s.Times)
@@ -180,13 +185,89 @@ func (q *Queue) Ran(runnerID, attemptID string, number int) (Job, Attempt, error
 }
 
 // CurrentAttempt is Current with the attempt itself.
+//
+// It reads through the readers (rd, as Open says why) and goes to the
+// writer only when there is something to write: an attempt whose lease has
+// run out by the clock, which current settles (expire) in a transaction.
+// Every request with a turn token asks this at the door (jobs.attemptJob);
+// on the writer each one waited in one line with every write (2026-12-21,
+// the step after 3159c9b; TestTurnRouteDoesNotWaitForAWrite). A read sees
+// the last commit, and a lease it finds alive the transaction would too:
+// extendIfAway only lengthens leases. A lease that looks run out goes to the
+// transaction, which extends it first if control was away.
 func (q *Queue) CurrentAttempt(runnerID, attemptID string, number int) (Job, Attempt, error) {
-	var j Job
-	var a Attempt
-	err := q.tx(func(tx *sql.Tx) error {
+	j, a, settled, err := q.currentRead(runnerID, attemptID, number)
+	if settled {
+		return j, a, err
+	}
+	err = q.tx(func(tx *sql.Tx) error {
 		var err error
-		a, j, err = current(tx, q.now(), runnerID, attemptID, number)
+		a, j, err = current(tx, q.txNow(), runnerID, attemptID, number)
 		return err
 	})
 	return j, a, err
+}
+
+// currentRead is current through the readers, in one read transaction so
+// the attempt and its job are of one commit. settled says it has the answer;
+// false leaves the attempt to the writer: its lease ran out by the clock and
+// no accepted finish holds it, so current must settle it.
+func (q *Queue) currentRead(runnerID, attemptID string, number int) (j Job, a Attempt, settled bool, err error) {
+	tx, err := q.rd.Begin()
+	if err != nil {
+		return j, a, true, fmt.Errorf("queue: begin read: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	a, err = scanAttempt(tx.QueryRow(`SELECT `+attemptCols+` FROM attempts WHERE id = ? AND runner = ?`, attemptID, runnerID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return j, a, true, ErrNotFound
+	}
+	if err != nil {
+		return j, a, true, fmt.Errorf("queue: read attempt: %w", err)
+	}
+	if j, err = scanJob(tx.QueryRow(`SELECT `+jobCols+` FROM jobs WHERE id = ?`, a.Job)); err != nil {
+		return j, a, true, fmt.Errorf("queue: read job: %w", err)
+	}
+	if a.Number != number || j.Attempt != a.ID || (a.State != Taken && a.State != Running) {
+		return j, a, true, ErrStale
+	}
+	if q.now().Before(a.LeaseUntil) || accepted(tx, a.ID) {
+		return j, a, true, nil
+	}
+	return j, a, false, nil
+}
+
+// KeepTurnUpdates puts updates, each one's From and To, on ended turn job
+// id's kept result, when that names none yet. kept says whether it did.
+func (q *Queue) KeepTurnUpdates(team, id string, updates []UpdateResult) (kept bool, err error) {
+	if len(updates) == 0 {
+		return false, nil
+	}
+	err = q.tx(func(tx *sql.Tx) error {
+		var raw sql.NullString
+		if err := tx.QueryRow(`SELECT result FROM jobs WHERE team = ? AND id = ? AND kind = 'turn' AND ended IS NOT NULL`,
+			team, id).Scan(&raw); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			return fmt.Errorf("queue: keep turn updates: %w", err)
+		}
+		res, err := ReadResult(json.RawMessage(raw.String))
+		if err != nil || len(res.Updates) > 0 {
+			return nil
+		}
+		for _, u := range updates {
+			res.Updates = append(res.Updates, UpdateResult{From: u.From, To: u.To})
+		}
+		b, err := json.Marshal(res)
+		if err != nil {
+			return fmt.Errorf("queue: keep turn updates: %w", err)
+		}
+		if _, err := tx.Exec(`UPDATE jobs SET result = ? WHERE team = ? AND id = ?`, string(b), team, id); err != nil {
+			return fmt.Errorf("queue: keep turn updates: %w", err)
+		}
+		kept = true
+		return nil
+	})
+	return kept, err
 }

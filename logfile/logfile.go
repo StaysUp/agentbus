@@ -175,9 +175,10 @@ func (t *Tail) Lines() ([]byte, bool) {
 }
 
 // AppendTail appends data to the file at path, creating it 0600, then cuts the
-// file to its last max bytes if it is longer. A cut starts at the first line
-// break inside the kept part, so the file never begins mid-line unless one
-// line is longer than max.
+// file to its last max bytes if it is longer. A cut that lands right after a
+// line break keeps the line it starts; a cut inside a line starts at the first
+// line break in the kept part instead. So the file never begins mid-line unless
+// one line is longer than max.
 func AppendTail(path string, data []byte, max int64) error {
 	f, err := openPrivate(path)
 	if err != nil {
@@ -201,9 +202,12 @@ func AppendTail(path string, data []byte, max int64) error {
 	if err != nil {
 		return err
 	}
-	keep := b[int64(len(b))-max:]
-	if i := bytes.IndexByte(keep, '\n'); i >= 0 && i+1 < len(keep) {
-		keep = keep[i+1:]
+	cut := int64(len(b)) - max
+	keep := b[cut:]
+	if cut > 0 && b[cut-1] != '\n' {
+		if i := bytes.IndexByte(keep, '\n'); i >= 0 && i+1 < len(keep) {
+			keep = keep[i+1:]
+		}
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".cut-*")
 	if err != nil {

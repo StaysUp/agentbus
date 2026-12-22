@@ -68,6 +68,40 @@ func TestBudgetOnEveryStore(t *testing.T) {
 	}
 }
 
+// A turn's snapshot carries the history budget, read at the same moment as
+// its policy: the database's policy key, and from a runner's server the
+// budget it sends on its own first (a server from 0.6.7 to 0.6.10 sends it
+// only there), else the policy's.
+func TestSnapshotCarriesTheBudget(t *testing.T) {
+	d := openTestDB(t, t.TempDir())
+	if sn, err := Read(d); err != nil || sn.HistoryBudget != 0.4 {
+		t.Fatalf("a fresh database's snapshot budget = %v (%v), want 0.4", sn.HistoryBudget, err)
+	}
+	if _, _, err := d.ChangePolicy(Policy{Context: Context{HistoryBudget: fptr(0.3)}}, Any); err != nil {
+		t.Fatal(err)
+	}
+	if sn, err := Read(d); err != nil || sn.HistoryBudget != 0.3 {
+		t.Fatalf("the database's snapshot budget = %v (%v), want 0.3", sn.HistoryBudget, err)
+	}
+	p := DefaultPolicy()
+	p.Context.HistoryBudget = fptr(0.5)
+	for _, c := range []struct {
+		name   string
+		rs     RunnerSettings
+		budget float64
+	}{
+		{"both sent", RunnerSettings{Permissions: p, Budget: 0.5}, 0.5},
+		{"only on its own (0.6.7 to 0.6.10)", RunnerSettings{Permissions: DefaultPolicy(), Budget: 0.25}, 0.25},
+		{"only in the policy", RunnerSettings{Permissions: p}, 0.5},
+		{"neither (before 0.6.7)", RunnerSettings{Permissions: Policy{}}, 0.4},
+	} {
+		sn, err := FromRunner(c.rs)
+		if err != nil || sn.HistoryBudget != c.budget {
+			t.Errorf("%s: budget %v (%v), want %v", c.name, sn.HistoryBudget, err, c.budget)
+		}
+	}
+}
+
 // The history budget is a policy key: a share above 0 and at most 1. Anything
 // else is refused, in words that name the key.
 func TestHistoryBudgetCheck(t *testing.T) {

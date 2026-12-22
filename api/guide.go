@@ -7,7 +7,8 @@ package api
 // built once, when the service starts. A row is one short line built from the
 // route's own fields: its summary, its query names, its body's JSON fields
 // and its 2xx answer. Removed routes (answering only 410) are left out, and
-// the routes a turn token never holds (the admin action) are listed apart.
+// the admin routes, which only the person's keys and Direct turns hold, are
+// listed apart.
 
 import (
 	"net/http"
@@ -52,7 +53,7 @@ var guide = sync.OnceValue(func() []byte {
 			b.WriteString(r)
 		}
 	}
-	b.WriteString("\n### Person only\n\nA turn token gets 403 on these: they change the settings, the saved agents, the tools, the runners or the sign-ins, or answer an approval.\n\n| Route | What it does |\n|---|---|\n")
+	b.WriteString("\n### Person and Direct turns only\n\nA Copy or Sandbox turn gets 403 on these; a Direct turn acts as its owner and may call them. They change the settings, the saved agents, the tools, the runners or the sign-ins, or answer an approval.\n\n| Route | What it does |\n|---|---|\n")
 	for _, r := range person {
 		b.WriteString(r)
 	}
