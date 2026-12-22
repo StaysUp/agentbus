@@ -42,6 +42,7 @@ func TestHidesEachShape(t *testing.T) {
 		{"AWS temporary", "key ASIAFAKEFAKEFAKE0123 expired", "ASIAFAKEFAKEFAKE0123", " expired"},
 		{"Slack app-level", "slack: invalid_auth for xapp-1-A0123456789-1234567890123-FAKEfake0123456789",
 			"FAKEfake0123456789", "slack: invalid_auth for "},
+		{"AWS, between underscores", "denied_AKIAIOSFODNN7EXAMPLE_rejected", "AKIAIOSFODNN7EXAMPLE", "denied_[hidden]_rejected"},
 		{"Bearer", "refused header Authorization: Bearer fakeToken0123456789.abc", "fakeToken0123456789", "refused header Authorization: "},
 		{"Bearer alone", "sent Bearer fake.token.0123456789 and was refused", "fake.token.0123456789", " and was refused"},
 		{"JWT", "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmYWtlIn0.FAKEsignature0123456789_-abc is expired",
@@ -129,6 +130,20 @@ func TestHidesEachShape(t *testing.T) {
 		}
 		if again := String(got); again != got {
 			t.Errorf("%s: a second pass changed %q to %q", c.name, got, again)
+		}
+	}
+}
+
+// An AWS key id is matched only where no letter or digit comes before it: a
+// word that merely ends in the letters AKIA is left alone, while an underscore
+// before the key still counts as a boundary (TestHidesEachShape).
+func TestAWSKeyIDNeedsNoLetterBefore(t *testing.T) {
+	for _, in := range []string{
+		"XAKIAIOSFODNN7EXAMPLE",
+		"9ASIAFAKEFAKEFAKE0123 expired",
+	} {
+		if got := String(in); got != in {
+			t.Errorf("a word ending in an AWS prefix was changed: in %q got %q", in, got)
 		}
 	}
 }

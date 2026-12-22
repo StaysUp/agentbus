@@ -1,0 +1,1 @@
+- Redact an AWS access key id glued between underscores (denied_AKIA..._rejected) in error text.
