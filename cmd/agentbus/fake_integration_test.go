@@ -3,10 +3,12 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -20,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/proctag"
 	"github.com/staysup/agentbus/racetest"
@@ -87,7 +90,9 @@ func TestMain(m *testing.M) {
 	// folder: each test names its own (AGENTBUS_RUNNER_HOME), and one that
 	// does not gets this relative path, which every start refuses.
 	os.Setenv(runnerHomeEnv, "a-test-names-its-own-runner-folder")
-	os.Exit(m.Run())
+	code := m.Run()
+	removeRunFolders()
+	os.Exit(code)
 }
 
 // guardChildEnv marks the child TestFakeAgentWithNoInstructionsFailsFast
@@ -231,7 +236,9 @@ func fakeAgent() {
 		}
 		fmt.Println(os.Getenv("ABTEST_FAKE_VERSION"))
 		os.Exit(0)
-	} else if len(a) == 2 && a[1] == "status" && (a[0] == "auth" || a[0] == "login") {
+	} else if os.Getenv("ABTEST_FAKE_HOME_LOGIN") == "1" && fakeHomeLogin(a) {
+		// Answered and exited inside (fakeHomeLogin).
+	} else if a := withoutPin(a); len(a) == 2 && a[1] == "status" && (a[0] == "auth" || a[0] == "login") {
 		// With ABTEST_FAKE_STATUS_ASKED it writes that file, then with
 		// ABTEST_FAKE_STATUS_WAIT waits for that one: the test holds the
 		// runner's probe to read control while it runs.
@@ -290,6 +297,19 @@ func fakeAgent() {
 	if p := os.Getenv("ABTEST_FAKE_MARK"); p != "" {
 		os.WriteFile(p, []byte("ran"), 0o600)
 	}
+	// With ABTEST_FAKE_BIND=1, it binds a Unix socket in its TMPDIR, named
+	// as long ones are (fakeSocketName), as tmux or a language server does,
+	// and writes bound.txt in its folder: "ok", or why not.
+	if os.Getenv("ABTEST_FAKE_BIND") == "1" {
+		said := "ok"
+		ln, err := net.Listen("unix", filepath.Join(os.Getenv("TMPDIR"), fakeSocketName))
+		if err != nil {
+			said = "refused: " + err.Error()
+		} else {
+			ln.Close()
+		}
+		os.WriteFile("bound.txt", []byte(said), 0o600)
+	}
 	fmt.Printf("url=%s\n", claudeGatewayEnv("ANTHROPIC_BASE_URL"))
 	fmt.Printf("args=%s\n", strings.Join(os.Args[1:], " "))
 	// With ABTEST_FAKE_CALL=1, one model call through the base URL, as
@@ -329,7 +349,18 @@ func fakeAgent() {
 		}
 	}
 	callFailed := false
-	for _, body := range calls {
+	// With ABTEST_FAKE_FOLLOW=1, after the calls, one more as Claude Code
+	// makes it after a tool call it has no tool for: the last call's
+	// messages, the reply's tool_use blocks as the agent got them, and for
+	// each an error result naming the tool (Claude Code 2.1.319, the shape
+	// gateway/guard.go measured). Only when the reply named a tool it does
+	// not have (gateway.RefusedPrefix), so the gateway's rename is what the
+	// follow-up shows.
+	follow := os.Getenv("ABTEST_FAKE_FOLLOW") == "1"
+	var lastBody string
+	var lastReply []byte
+	for i := 0; i < len(calls); i++ {
+		body := calls[i]
 		req, _ := http.NewRequest("POST", claudeGatewayEnv("ANTHROPIC_BASE_URL")+"/v1/messages", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		// As Claude Code sends a gateway credential, or the OAuth token of
@@ -344,11 +375,18 @@ func fakeAgent() {
 		}
 		resp, err := http.DefaultClient.Do(req)
 		if err == nil {
-			io.Copy(io.Discard, resp.Body)
+			lastBody = body
+			lastReply, _ = io.ReadAll(resp.Body)
 			resp.Body.Close()
 		}
 		if err != nil || resp.StatusCode >= 500 {
 			callFailed = true
+		}
+		if follow && i == len(calls)-1 {
+			follow = false
+			if next := fakeFollowUp(lastBody, lastReply); next != "" {
+				calls = append(calls, next)
+			}
 		}
 	}
 	// With ABTEST_FAKE_FAIL_5XX=1, a model call above that got no reply or
@@ -1103,4 +1141,101 @@ type fakeReport struct {
 	// token as its harness was handed them for its tool server (fakeAPI).
 	ToolsBase  string `json:"tools_base,omitempty"`
 	ToolsToken string `json:"tools_token,omitempty"`
+}
+
+// withoutPin is a without the -c and --settings pairs before its
+// subcommand: what a command on a home's login carries ahead of its own
+// arguments (harness.HomeCommand), codex's file storage pin and claude's
+// pinned settings.
+func withoutPin(a []string) []string {
+	for len(a) >= 2 && (a[0] == "-c" || a[0] == "--settings") {
+		a = a[2:]
+	}
+	return a
+}
+
+// fakeStandInLink is the sign-in link the stand-in prints when it signs a
+// home in: it must reach the person's terminal and nothing else.
+const fakeStandInLink = "https://signin.example.test/device?code=STANDIN-LINK-7f3a9c"
+
+// fakeHomeLogin is the stand-in tool's login in a config folder, with
+// ABTEST_FAKE_HOME_LOGIN=1 (claude's auth login, logout, status; codex's
+// login, logout, login status, each maybe after its pin). The folder is
+// the switch's (CLAUDE_CONFIG_DIR for claude, CODEX_HOME for codex), and
+// its login a file there, as each tool keeps it on Linux: .credentials.json,
+// auth.json. A status with no switch set is the machine's own login,
+// answered by ABTEST_FAKE_AUTH_EXIT or _LOGIN_EXIT as before (false: not
+// answered here). Sign-in writes the file the way codex does, through any
+// link at its place, prints fakeStandInLink, and records its argv in
+// ABTEST_FAKE_LOGIN_ARGV when set.
+func fakeHomeLogin(args []string) bool {
+	a := withoutPin(args)
+	var env, file string
+	switch {
+	case len(a) >= 1 && a[0] == "auth":
+		env, file, a = "CLAUDE_CONFIG_DIR", ".credentials.json", a[1:]
+	case len(a) >= 1 && (a[0] == "login" || a[0] == "logout"):
+		env, file = "CODEX_HOME", "auth.json"
+		if len(a) == 2 && a[0] == "login" && a[1] == "status" {
+			a = []string{"status"}
+		}
+	default:
+		return false
+	}
+	dir := os.Getenv(env)
+	if len(a) != 1 || dir == "" {
+		return false
+	}
+	path := filepath.Join(dir, file)
+	switch a[0] {
+	case "status":
+		if fi, err := os.Lstat(path); err == nil && fi.Mode().IsRegular() {
+			os.Exit(0)
+		}
+		os.Exit(1)
+	case "login":
+		if p := os.Getenv("ABTEST_FAKE_LOGIN_ARGV"); p != "" {
+			b, _ := json.Marshal(args)
+			os.WriteFile(p, b, 0o600)
+		}
+		fmt.Println("Open " + fakeStandInLink + " to sign in.")
+		if err := os.WriteFile(path, []byte(`{"stand_in":"home login"}`), 0o600); err != nil {
+			fmt.Fprintln(os.Stderr, "stand-in sign-in could not write its login")
+			os.Exit(1)
+		}
+		os.Exit(0)
+	case "logout":
+		os.Remove(path)
+		os.Exit(0)
+	}
+	return false
+}
+
+// fakeFollowUp is the call ABTEST_FAKE_FOLLOW makes after body got reply, an
+// unstreamed Anthropic message: "" when the reply named no tool the agent
+// lacks (gateway.RefusedPrefix).
+func fakeFollowUp(body string, reply []byte) string {
+	var msg struct {
+		Content []json.RawMessage `json:"content"`
+	}
+	if json.Unmarshal(reply, &msg) != nil || !bytes.Contains(reply, []byte(gateway.RefusedPrefix)) {
+		return ""
+	}
+	var req map[string]any
+	if json.Unmarshal([]byte(body), &req) != nil {
+		return ""
+	}
+	var results []any
+	for _, c := range msg.Content {
+		var b struct{ Type, ID, Name string }
+		if json.Unmarshal(c, &b) == nil && b.Type == "tool_use" {
+			results = append(results, map[string]any{"type": "tool_result", "tool_use_id": b.ID, "is_error": true,
+				"content": "<tool_use_error>Error: No such tool available: " + b.Name + "</tool_use_error>"})
+		}
+	}
+	msgs, _ := req["messages"].([]any)
+	req["messages"] = append(msgs, map[string]any{"role": "assistant", "content": msg.Content},
+		map[string]any{"role": "user", "content": results})
+	out, _ := json.Marshal(req)
+	return string(out)
 }

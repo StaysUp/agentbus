@@ -68,7 +68,7 @@ type Agent struct {
 	// Home is whose config the agent's harness reads: HomePerson or
 	// HomeAgent. Set when the agent is created, never changed after (design
 	// 16.11). An agent stored without one reads HomePerson.
-	Home string `json:"home,omitempty" doc:"Whose setup the agent's harness reads: person (the person's own config folder on the machine, as before) or agent (a config folder of the agent's own on each machine that runs it, kept across its sessions; only the tool's login is shared)."`
+	Home string `json:"home,omitempty" doc:"Whose setup the agent's harness reads: person (the person's own config folder on the machine, as before) or agent (a config folder of the agent's own on each machine that runs it, kept across its sessions, which may hold a login of its own: agentbus login <agent> signs it in on a machine; until then it uses your own login there)."`
 	// From is the package the agent was made from, kept as made. Nothing
 	// reads it when a turn runs: the agent's own fields are the whole agent.
 	From    *event.PackageRef `json:"from,omitempty"`
@@ -101,7 +101,7 @@ type Fields struct {
 	Model       string  `json:"model,omitempty" doc:"Optional for subscription and api. Required for openrouter and a provider."`
 	KeyEnv      string  `json:"key_env,omitempty" doc:"For openrouter only: a variable name ending in _KEY, such as OPENROUTER_API_KEY, which is used when this is absent."`
 	Mode        string  `json:"mode,omitempty" doc:"direct, copy or sandbox. Required on a create: absent, or another word, is refused with 400 (mode must be direct, copy or sandbox) and nothing is saved. On an update, absent keeps the agent's mode."`
-	Home        string  `json:"home,omitempty" doc:"person or agent: whose setup the agent's harness reads. person, the default, is the person's own config folder (rules, MCP servers, plugins, skills). agent is a config folder of the agent's own on each machine that runs it, empty at first and kept across its sessions, with only the tool's login shared: the local login, the person's login at its default place on that machine (claude's default Keychain login; codex's ~/.codex/auth.json, never a CODEX_HOME of the person's own). Set on a create only: an update that sends another value than the agent's is refused with 400, and absent keeps it."`
+	Home        string  `json:"home,omitempty" doc:"person or agent: whose setup the agent's harness reads. person, the default, is the person's own config folder (rules, MCP servers, plugins, skills). agent is a config folder of the agent's own on each machine that runs it, empty at first and kept across its sessions, which may hold the tool's own login for that agent: run agentbus login <agent> on the machine to sign it in with the vendor's own command (claude, codex), and the tool renews it there. A turn runs on that login when the machine's runner reads it signed in (GET /api/v0/runners, logins), and otherwise on the local login, the person's login at its default place on that machine (claude's default Keychain login; codex's ~/.codex/auth.json, never a CODEX_HOME of the person's own). Set on a create only: an update that sends another value than the agent's is refused with 400, and absent keeps it."`
 }
 
 // DefaultMode is the mode of an agent stored with none: a default agent with
@@ -402,6 +402,19 @@ func (s *Store) Get(id ids.AgentID) (Agent, error) {
 		}
 	}
 	return Agent{}, ErrNotFound
+}
+
+// Named is the agent called name, ignoring case, as names are unique
+// (nameTaken). A removed agent is called nothing.
+func (s *Store) Named(name string) (Agent, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, a := range s.list {
+		if strings.EqualFold(a.Name, name) {
+			return withMode(a), true
+		}
+	}
+	return Agent{}, false
 }
 
 // Create saves a new agent. Fields it refuses come back as *Invalid. Its

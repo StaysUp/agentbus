@@ -31,7 +31,7 @@ leaves the box: model calls, tools, delivery.
 7. **Nothing leaves the box with your authority except through an edge that
    checks it and records it.** Model calls pass the gateway, tools the tools
    edge, results delivery (a pull request, a push, a post, or Apply to a
-   folder). The edge applies its rules. How strongly an edge binds depends on
+   folder). Each edge applies its rules. How strongly an edge binds depends on
    the box the agent runs in (principle 4). A policy says what each delivery
    needs first: a check by another vendor, the person's yes, or nothing. A
    check is bound to the version of the work it read.
@@ -65,8 +65,9 @@ leaves the box: model calls, tools, delivery.
 15. **Bundle out, not in.** AgentBus ships only its core. The box, delivery,
     model routes and secret storage are adapters to what the owner already runs.
     A package declares what it needs; AgentBus reports it found or missing and
-    never installs it. An agent sets the box up from a package's needs, so it
-    stays convenient. The person's own tools stay theirs.
+    never installs it. The owner picks the kind of box; an agent fills the box
+    with what a package needs, so setup stays convenient. The person's own
+    tools stay theirs.
 16. **Start simple, from what already works.** Build on what exists and on what
     the record already shows, before new probes or new parts. Ship the smallest
     version that works, say what it leaves out, and widen it from real use.

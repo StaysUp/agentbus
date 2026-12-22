@@ -342,15 +342,17 @@ func TestOpenRouterAgentWithoutKeyRefused(t *testing.T) {
 	// flow), and the typed folder was registered then too (folder.registered);
 	// the turn job's end is recorded (turn.ended), as for every ended turn job;
 	// the session's first turn gave it the agent it asked for (session.agent);
-	// nothing else runs or is stored (C0).
+	// nothing else runs or is stored (C0). A runner's own events are left out
+	// (notRunners): the runner records runner.reported on its own schedule,
+	// when a probe finds a CLI changed, not on any request.
 	if evs, err := svc.store.After(before, store.Filter{}, 10); err != nil {
 		t.Fatal(err)
 	} else {
-		for _, e := range evs {
-			switch e.Kind {
+		for _, k := range notRunners(evs) {
+			switch k {
 			case "turn.ended", "workspace.created", "session.created", "folder.registered", "session.agent":
 			default:
-				t.Fatalf("a refused turn stored %s", e.Kind)
+				t.Fatalf("a refused turn stored %s", k)
 			}
 		}
 	}

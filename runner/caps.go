@@ -66,6 +66,14 @@ func (r *Runner) caps(harnesses []harness.Report, walled *wall.Result) *queue.Ca
 	if storage != nil && r.ctlProto.Load() >= 16 {
 		c.Storage = storage
 	}
+	// Each agent home's own login, only to a control that reads it: one of
+	// protocol 17 or below refuses a report with a key it does not know.
+	r.probeMu.Lock()
+	logins := r.homeLogins
+	r.probeMu.Unlock()
+	if len(logins) > 0 && r.ctlProto.Load() >= 18 {
+		c.Logins = logins
+	}
 	if walled != nil {
 		c.Wall = &queue.WallReport{Engine: wall.Engine, Version: walled.Version, Levels: walled.Levels, Problem: walled.Problem, NoSockets: walled.NoSockets}
 	}
@@ -143,10 +151,16 @@ func (r *Runner) report(ctx context.Context, wg *sync.WaitGroup) {
 				r.probeMu.Lock()
 				r.walled = &w
 				r.probeMu.Unlock()
-				r.beat(ctx, false)
+				r.beat(ctx)
 			})
 		}()
 	}
+	// Agents' homes, on a loop of their own (homelogins.go).
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		r.homesLoop(ctx)
+	}()
 	r.every(ctx, r.kick, func() {
 		hs := probeHarnesses(ctx, r.cfg.LookPath, r.cfg.Environ, probeGrace, r.cfg.Logf)
 		if ctx.Err() != nil {
@@ -163,8 +177,15 @@ func (r *Runner) report(ctx context.Context, wg *sync.WaitGroup) {
 		r.plansRead = stampPlans(hs, r.plansRead, time.Now())
 		r.probeMu.Lock()
 		r.probed = hs
+		r.probes++
 		r.probeMu.Unlock()
-		r.beat(ctx, true)
+		if r.cfg.ProbeHold != "" {
+			r.cfg.Logf("test.probe_hold")
+			holdUntil(ctx, r.cfg.ProbeHold)
+		}
+		// Another beat may have taken this probe to control already: this
+		// one then sends only a report that changed (beat).
+		r.beat(ctx)
 	})
 }
 
@@ -343,30 +364,58 @@ func (r *Runner) probeNow() {
 	case r.kick <- struct{}{}:
 	default:
 	}
+	select {
+	case r.homeKick <- struct{}{}:
+	default:
+	}
 }
 
 // beat sends the runner's heartbeat now, with its last probes: after each
-// probe (probe true), and from the wall loop or a folder job that registered
-// a folder, so GET /api/v0/folders lists it before the job ends without
-// waiting for a probe. Those send only a report that changed: a beat with
-// nothing new says the CLI rows are fresh, which only the probe loop knows,
-// and only its beats are marked probed, so control reads the rows' age from
-// them alone (found in review 2026-12-02: a wall report every 5 intervals
-// made a stuck probe's rows read fresh again).
+// probe, and from the wall loop or a folder job that registered a folder, so
+// GET /api/v0/folders lists it before the job ends without waiting for a
+// probe.
+//
+// The beat that first carries a CLI probe's rows to control is marked
+// probed, whichever loop sends it, and no other is: control stamps the
+// report reported on it, and reads the rows' age from such beats alone, so a
+// stuck probe's rows go stale whatever else is sent (found in review
+// 2026-12-02: a wall report every 5 intervals made them read fresh again).
+// One owner of "this probe reached control" (probes against sentProbe, read
+// under beatMu) makes a probe's rows land once: before it, the probe loop's
+// beat alone was marked probed, so a wall beat that came between a probe and
+// that beat sent its rows unprobed (control held rows with no reported_at,
+// and recorded runner.reported), and the probe loop's beat then stamped the
+// same report reported (a second runner.reported; found in review
+// 2026-12-20). A beat with no probe to carry sends only a report that
+// changed: one with nothing new would say the rows are fresh.
+//
 // One beat at a time, each read while it is sent, and each full report a
 // newer generation than the last: control keeps the newest, so a folder
 // that left the report (folders.List) does not come back from an older one.
-func (r *Runner) beat(ctx context.Context, probe bool) bool {
+// It says whether control took the beat (or there was nothing to send), and
+// else the status control answered it with. The status is 0 when control did
+// not answer, answered a 2xx whose body could not be read, or refused its
+// generation (409) on the second send: each is a beat to send again. Any
+// other status control answered stands, a 409 aside, whether or not its body
+// could be read.
+func (r *Runner) beat(ctx context.Context) (ok bool, status int) {
 	r.beatMu.Lock()
 	defer r.beatMu.Unlock()
 	r.probeMu.Lock()
-	hs, walled := r.probed, r.walled
+	hs, walled, probes, homeProbes := r.probed, r.walled, r.probes, r.homeProbes
 	r.probeMu.Unlock()
+	probe := probes != r.sentProbe
+	// A probe of agents' homes is marked on the beat once, as a CLI probe
+	// is, only to a control that reads the mark: one of 17 or below refuses a
+	// key it does not know. The rows' age is that probe's, never the CLI
+	// probe's.
+	homesOn := r.ctlProto.Load() >= 18
+	homesProbe := homesOn && homeProbes != r.sentHomeProbe
 	c := r.caps(hs, walled)
 	key, _ := json.Marshal(c)
 	full := string(key) != r.sentKey || r.ask || time.Since(r.sentAt) >= queue.ReportEvery*r.interval()
-	if !probe && !full {
-		return true
+	if !probe && !homesProbe && !full {
+		return true, 0
 	}
 	// Every full report is a new generation, and control takes a report only
 	// when it is newer than the one it holds: one number, one body, across a
@@ -378,13 +427,13 @@ func (r *Runner) beat(ctx context.Context, probe bool) bool {
 	// At most twice: control may ask for the report a beat named, or refuse
 	// a generation older than its own, and the second send answers either.
 	for range 2 {
-		b := jobs.RunnerBeat{Labels: r.cfg.Labels, Protocol: jobs.ProtocolVersion, Generation: r.gen, Probed: probe}
+		b := jobs.RunnerBeat{Labels: r.cfg.Labels, Protocol: jobs.ProtocolVersion, Generation: r.gen, Probed: probe, HomesProbed: homesProbe}
 		if full {
 			b.Capabilities = c
 		}
 		var rep jobs.RunnerBeatReply
 		var stale jobs.StaleReport
-		status, err := callErr(ctx, r.short, r.cfg.Queue+"/api/v0/runner/heartbeat", r.token, b, &rep, &stale)
+		status, err := callErr(ctx, r.cfg.HTTP, r.cfg.Queue+"/api/v0/runner/heartbeat", r.token, b, &rep, &stale)
 		switch {
 		case err == nil && status == http.StatusOK:
 			r.setInterval(rep.ProbeMS)
@@ -397,21 +446,38 @@ func (r *Runner) beat(ctx context.Context, probe bool) bool {
 				r.probeNow()
 			}
 			if !rep.Report || full {
-				return true
+				r.sentProbe = probes
+				if homesProbe {
+					r.sentHomeProbe = homeProbes
+				}
+				return true, 0
 			}
 			r.ask, full = true, true
-		case err == nil && status == http.StatusConflict:
+		case status == http.StatusConflict:
 			// Two reports crossed, or control kept a newer one from before
-			// this runner restarted: count on from control's.
+			// this runner restarted: count on from control's. A 409 whose
+			// body could not be read names no generation (stale stays 0), so
+			// this one counts on by one, and a later send by one more, as
+			// a readable 409 is sent again (review 2026-12-21: an unreadable
+			// 409 stood as a refusal, and a restart did not start).
 			r.gen = max(r.gen, stale.Generation) + 1
 			r.ask, full = true, true
 		default:
 			r.ask = full // sent again with the next beat
 			r.cfg.Logf("runner.report_failed status=%d", status)
-			return false
+			// Control's status stands whenever it answered, even with a body
+			// that could not be read: a refusal is one. Only a 2xx whose body
+			// could not be read reads as no answer, to be sent again. A clean
+			// 2xx other than 200 (a 204) is an answer, and stands as the
+			// identity check's does (runner.go, Enroll): sent again, it
+			// would be answered the same way until the runner stops.
+			if status/100 == 2 && err != nil {
+				return false, 0
+			}
+			return false, status
 		}
 	}
-	return false
+	return false, 0
 }
 
 // wallReading is one reading of this runner's last wall probe, for one turn

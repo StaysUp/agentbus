@@ -9,10 +9,11 @@ import (
 	"github.com/staysup/agentbus/ids"
 )
 
-// The first turn of a workspace made from another's copy goes to the runner
+// The first turn of a workspace made from another's copy goes to the machine
 // that holds the source's copy, the only one that can make it; with no copy of
-// the source anywhere, any runner of the machine takes it and its turn says
-// why. Once the workspace has a copy of its own, its jobs follow that copy.
+// the source anywhere, any runner takes it and its turn says why. Once the
+// workspace has a copy of its own, its jobs follow that copy. The fork names
+// no machine here, so only the fork rule keeps it from the other machine.
 func TestForkGoesToTheSourcesRunner(t *testing.T) {
 	q, _ := open(t)
 	holder := capsRunner(t, q, nil, &Capabilities{Machine: conA, Wall: walls("copy").Wall})
@@ -20,8 +21,8 @@ func TestForkGoesToTheSourcesRunner(t *testing.T) {
 	if j := runJob(t, q, holder, Result{}); j.ID != src.ID {
 		t.Fatalf("ran %s, want the source's first turn", j.ID)
 	}
-	other := twinRunner(t, q, &Capabilities{Machine: conA, Wall: walls("copy").Wall})
-	fork := Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true, Workspace: "ws_f000000000000001",
+	other := twinRunner(t, q, &Capabilities{Machine: conB, Wall: walls("copy").Wall})
+	fork := Spec{Harness: "claude", Isolate: true, Workspace: "ws_f000000000000001",
 		Fork: &Fork{Workspace: ids.WorkspaceID(src.Session), Checkpoint: "base"}}
 	j := makeJob(t, q, fork)
 	if got := takes(t, q, other); got != "" {

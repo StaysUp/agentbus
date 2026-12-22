@@ -25,6 +25,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/staysup/agentbus/clock"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
 
@@ -295,10 +296,12 @@ func fileURI(path string, q url.Values) string {
 }
 
 func (s *Store) init() error {
-	last := time.Now()
+	last := clock.Now()
 	step := func(name string) {
-		now := time.Now()
-		s.openSteps = append(s.openSteps, OpenStep{name, now.Sub(last)})
+		now := clock.Now()
+		// A wall clock set back during the open reads as no time, not a
+		// negative span in the log.
+		s.openSteps = append(s.openSteps, OpenStep{name, max(0, now.Sub(last))})
 		last = now
 	}
 	tx, err := s.w.Begin()

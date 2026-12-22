@@ -244,7 +244,7 @@ func TestRunSetsBaseURLInChildOnlyAndClosesWithExitCode(t *testing.T) {
 		t.Fatalf("--settings %q, want it to carry the gateway %q", s, base)
 	}
 	// The prompt comes last, after --, so a prompt shaped like a flag stays a prompt.
-	want := "--settings SETTINGS -p --output-format json --append-system-prompt HINT --allowedTools EDIT,Bash,mcp__NAME --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage --model haiku -- --dangerously-skip-permissions hello"
+	want := "--settings SETTINGS -p --output-format json --append-system-prompt HINT --allowedTools EDIT,Bash,mcp__NAME --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop --model haiku -- --dangerously-skip-permissions hello"
 	if got := argsOf(t, r.Args, id); got != want {
 		t.Fatalf("child args %q, want %q", got, want)
 	}
@@ -416,7 +416,7 @@ func TestRunReadOnlyRetired(t *testing.T) {
 		agent string
 		want  string // with BASE for the session's base URL
 	}{
-		{"claude", "--settings SETTINGS -p --output-format json --append-system-prompt HINT --allowedTools EDIT,Bash,mcp__NAME --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage -- hi"},
+		{"claude", "--settings SETTINGS -p --output-format json --append-system-prompt HINT --allowedTools EDIT,Bash,mcp__NAME --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop -- hi"},
 		{"codex", codexOwnArgs + ` exec --skip-git-repo-check --json --sandbox workspace-write -c developer_instructions=HINT -c mcp_servers.NAME.url=TOOLS -c mcp_servers.NAME.bearer_token_env_var="AGENTBUS_TOKEN" -c sandbox_workspace_write.network_access=true --disable apps --disable plugins -c agents.enabled=false --disable multi_agent --disable multi_agent_v2 -- hi`},
 	} {
 		for _, readOnly := range []any{nil, true, false} {
@@ -531,7 +531,7 @@ func TestRunRefusals(t *testing.T) {
 		noAgent   = "agent is required on a session's first turn: name the saved agent that answers in this session (GET /api/v0/agents lists them)"
 		badPrompt = "prompt must be from 1 byte to 256 KiB, with no NUL byte"
 		badModel  = "model must match ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$"
-		badBody   = "the body must be one JSON object with session, agent and prompt, and optionally model and idempotency_key, at most 2 MiB"
+		badBody   = "the body must be one JSON object with session, or folder or folder_ref (and optionally on), with agent and prompt, and optionally model and idempotency_key, at most 2 MiB"
 	)
 	for _, tc := range []struct {
 		name string
@@ -546,8 +546,9 @@ func TestRunRefusals(t *testing.T) {
 		{"model as a flag", turn(map[string]any{"model": "--dangerously-skip-permissions"}), badModel},
 		{"model with a space", turn(map[string]any{"model": "haiku --tools Bash"}), badModel},
 		{"model with =", turn(map[string]any{"model": "a=b"}), badModel},
-		// A turn carries no folder; it is an unknown field.
-		{"a folder", turn(map[string]any{"folder": folder}), badBody},
+		// A turn's folder opens a new session (0.7.2), so a turn of a
+		// session that names one too is refused, storing nothing.
+		{"a folder", turn(map[string]any{"folder": folder}), "send session, or folder or folder_ref with agent, not both"},
 		{"unknown field", []byte(`{"session":"` + sess + `","agent":"claude","prompt":"hi","readonly":false}`), badBody},
 		{"not an object", []byte(`["claude"]`), badBody},
 		{"trailing data", append(turn(nil), []byte(`{}`)...), badBody},

@@ -173,7 +173,7 @@ func (q *Queue) AskFileWithSlot(slot *FileSlot, team, machine string, workspace 
 			}
 		}
 		return dropJobsTx(tx, team, KindFile, `cancel = ?`, 1)
-	})
+	}, nil)
 	if err != nil {
 		q.dropFilePayload(key)
 		return Job{}, err

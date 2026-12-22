@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -66,12 +67,11 @@ var copyAllowed = []string{
 	"isolation/privategit.go privateGit exec.CommandContext",
 	// The env of the agent's start; it names folders and opens none.
 	"run/run.go Engine.start func value e.cfg.WallEnv",
-	// The session's temp and state folders, made in the space's temp
-	// folder, which only the runner writes: the wall gives a turn its
-	// session's folder below it, never the folder they are made in.
+	// The session's state folder, made in the space's temp folder, which
+	// only the runner writes: the wall gives a turn its session's folder
+	// below it, never the folder it is made in.
 	"run/run.go Engine.start os.Lstat",
 	"run/run.go Engine.start os.Mkdir",
-	"run/run.go Engine.start os.MkdirAll",
 	// Records the folder's path in the store; opens nothing.
 	"run/run.go turnSink.Emit store.EnsureDirectWorkspace",
 	// An Lstat of .git at the copy's top and in the runner's folders above
@@ -216,9 +216,13 @@ func copyReads(t *testing.T, goos string) []string {
 		}
 		// Another package of the module read from source carries its own
 		// copy of a shared type: the mismatches that makes are not this
-		// check's concern.
+		// check's concern, and are not printed (twoBuilds). Any other error
+		// is logged; go build and go vet are the check of real ones.
 		nerr := 0
 		conf := types.Config{Importer: imp, Error: func(err error) {
+			if twoBuilds(err) {
+				return
+			}
 			if nerr < 5 {
 				t.Log(err)
 			}
@@ -239,6 +243,19 @@ func copyReads(t *testing.T, goos string) []string {
 		a.analysed[pkg] = true
 	}
 	return a.run()
+}
+
+// sameName finds a "cannot use x (... type T) as T value" error, whose two
+// types have one name.
+var sameName = regexp.MustCompile(`cannot use .* type (\S+)\) as (\S+) value`)
+
+// twoBuilds says err is the loader's own: a value whose type has the same
+// name on both sides, which happens only when a package of the module is
+// read twice, once from source here and once through another package's
+// import (harness.Report in runner and in queue).
+func twoBuilds(err error) bool {
+	m := sameName.FindStringSubmatch(err.Error())
+	return m != nil && m[1] == m[2]
 }
 
 type importerFunc func(string) (*types.Package, error)

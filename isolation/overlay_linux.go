@@ -87,7 +87,7 @@ func (overlayBackend) Open(r Request) (*Space, error) {
 	if why := overlayWhy(r.Workdir); why != "" {
 		return nil, &Unavailable{Overlay, why}
 	}
-	s := &Space{ID: r.ID, Backend: Overlay, Ref: r.Ref, Root: filepath.Join(r.Workdir, r.ID),
+	s := &Space{ID: r.ID, Key: r.Key.String(), Backend: Overlay, Ref: r.Ref, Root: filepath.Join(r.Workdir, r.ID),
 		Workdir: r.Workdir, Method: MethodOverlay, NoGitBelow: true, stop: ctxOf(r)}
 	s.Dir = s.Root
 	if r.Snapshot != nil {

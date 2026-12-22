@@ -112,15 +112,18 @@ func (e *Engine) home(session string, first bool, h harness.Harness, env []strin
 		if !first {
 			return env, false, nil
 		}
-		made = true
 		// Mkdir, not MkdirAll: a name made there since ownHome looked is
-		// refused, never used.
+		// refused, never used. made is set only once this call made the
+		// folder: a home already there (one ownHome refused on a passing
+		// Lstat error of its record) is not this turn's to remove when the
+		// turn does not start (Agy's review, 12-22, P3).
 		if err := os.MkdirAll(e.cfg.Homes, 0o700); err != nil {
-			return nil, made, err
+			return nil, false, err
 		}
 		if err := os.Mkdir(dir, 0o700); err != nil {
-			return nil, made, err
+			return nil, false, err
 		}
+		made = true
 		if e.cfg.HomesMade != "" {
 			if err := os.MkdirAll(e.cfg.HomesMade, 0o700); err != nil {
 				return nil, made, err
@@ -175,7 +178,9 @@ func (e *Engine) ownHome(session string) (string, bool) {
 }
 
 // RemoveHome removes session's home, with everything its turns left in it.
-// Call it when the session is removed. A service without homes, or a session
+// The engine calls it for a home it just made for a turn that did not start,
+// and for a folder in Homes it did not make (ownHome); the runner never does
+// (runner.TestOnlyReclaimRemoves). A service without homes, or a session
 // that has none, has nothing to remove.
 func (e *Engine) RemoveHome(session string) error {
 	if e.cfg.Homes == "" || !SessionShape.MatchString(session) {
@@ -183,18 +188,9 @@ func (e *Engine) RemoveHome(session string) error {
 	}
 	dir := filepath.Join(e.cfg.Homes, session)
 	_ = os.Remove(e.grantsRecord(session))
-	if err := os.RemoveAll(dir); err == nil {
-		return nil
-	}
 	// A read-only folder, as a module cache a turn filled has, keeps what
-	// it holds until it may be written.
-	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err == nil && d.IsDir() {
-			_ = os.Chmod(p, 0o700)
-		}
-		return nil
-	})
-	return os.RemoveAll(dir)
+	// it holds until it may be written (removeTree).
+	return removeTree(dir)
 }
 
 // linkHome links each of links, files of the person's home (realHome),
@@ -244,4 +240,16 @@ func linkIn(r *os.Root, dir, realHome string, links []string) error {
 		}
 	}
 	return nil
+}
+
+// removeTree is os.RemoveAll that also removes what a read-only folder
+// holds, as a module cache a turn filled has (removeIn), through an os.Root
+// on dir's parent. A link is removed, never followed.
+func removeTree(dir string) error {
+	r, err := os.OpenRoot(filepath.Dir(dir))
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	return removeIn(r, filepath.Base(dir), nil)
 }

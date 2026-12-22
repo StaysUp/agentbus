@@ -273,7 +273,7 @@ func (q *Queue) AskHomeBy(team, machine string, by *By) (Job, error) {
 			return err
 		}
 		return dropJobsTx(tx, team, KindHome, `cancel = ?`, 1)
-	})
+	}, nil)
 	return job, err
 }
 

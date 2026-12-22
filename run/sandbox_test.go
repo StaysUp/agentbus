@@ -21,7 +21,7 @@ func sandboxEngine(t *testing.T, policy string, homes bool, script string) (*Eng
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
+	cfg := Config{TurnTempRoot: testTurnTempRoot(t), TurnTempOwner: "test", Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 		Wire: func(agent, baseURL string, _ Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", script}}, nil
 		}}

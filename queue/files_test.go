@@ -225,7 +225,7 @@ func TestFileClosedSinceAndInFlightCloseRefusal(t *testing.T) {
 	// nor does a put-away finished with Kept (no copy removed).
 	clk.add(time.Second)
 	future := clk.now().Add(30 * time.Minute)
-	pa, _, err := q.createAt(DefaultTeam, KindPutAway, "", Spec{Workspace: ws, Machine: conA}, Links{Because: &Because{On: "on_1", Event: "evt_1", Seq: 1}}, nil, "", nil, &future, nil)
+	pa, _, err := q.createAt(DefaultTeam, KindPutAway, "", Spec{Workspace: ws, Machine: conA}, Links{Because: &Because{On: "on_1", Event: "evt_1", Seq: 1}}, nil, "", nil, &future, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

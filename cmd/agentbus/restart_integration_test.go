@@ -194,7 +194,13 @@ func withUpRunner(t *testing.T, env []string) []string {
 // this test's up: in runner mode, serving control at addr, whatever build
 // started it (TestRestartUpNewBuild's runs from a copy). A pid another
 // process took after the runner ended, another test's runner included, has
-// another command line and is not waited on (Codex review, 2026-12-20).
+// another command line and is not waited on (Codex review, 2026-12-20). A
+// runner up has just started may still be in its exec, reading as up itself
+// (`agentbus up ...`, its vfork parent) or as nothing (agy's review,
+// 2026-12-20): proctest.Args says so, and such a pid is waited on until it
+// reads as what it is. An unsure reading of another program's command line
+// is no runner of up's: it is not waited on, so a pid another program took
+// and forked without exec never holds the wait.
 func waitRunnerGone(t *testing.T, home, addr string) {
 	t.Helper()
 	waitFor(t, "the built-in runner leaves", func() bool {
@@ -204,12 +210,29 @@ func waitRunnerGone(t *testing.T, home, addr string) {
 		b, _ := os.ReadFile(logOf(home, "service.log"))
 		for _, m := range reSpawned.FindAllStringSubmatch(string(b), -1) {
 			pid, _ := strconv.Atoi(m[1])
-			if args, ok := proctest.Args(pid); ok && runnerOf(args, addr) && alive(pid) {
+			args, r := proctest.Args(pid)
+			switch {
+			case r == proctest.Read && runnerOf(args, addr):
+				return false
+			case r == proctest.InExec && mayBecomeRunner(args, addr):
 				return false
 			}
 		}
 		return true
 	})
+}
+
+// mayBecomeRunner says an unsure reading (proctest.InExec) may be a runner up
+// started, still in its exec: nothing read yet, a runner's, or the command
+// line startUp gives this test's up (what up's vfork child reads as before its
+// exec is through): `.../agentbus up -listen <addr or anyPort> ...`. Another
+// program's, or another up's, is not (Codex review, 2026-12-20).
+func mayBecomeRunner(args []string, addr string) bool {
+	if len(args) == 0 || runnerOf(args, addr) {
+		return true
+	}
+	return len(args) >= 4 && filepath.Base(args[0]) == "agentbus" && args[1] == "up" &&
+		args[2] == "-listen" && (args[3] == addr || args[3] == anyPort)
 }
 
 var reSpawned = regexp.MustCompile(`runner\.spawned pid=(\d+)`)

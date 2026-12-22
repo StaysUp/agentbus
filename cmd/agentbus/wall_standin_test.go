@@ -206,7 +206,10 @@ func fakeNode() {
 	// that cannot refuse one, so the probe settles on the closed shape.
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	tools, terr := os.MkdirTemp("", "agentbus-wall-standin-tools-")
+	// That unshare's folder goes in the probe's own folder, which
+	// wall.Probe removes. In the system temp folder, a probe stopped before
+	// its end left it behind.
+	tools, terr := os.MkdirTemp(filepath.Dir(filepath.Dir(wd)), "standin-tools-")
 	if terr == nil {
 		code := "1"
 		if os.Getenv("ABTEST_FAKE_WALL_USERNS") == "open" && strings.Contains(string(raw), "allowAllUnixSockets") {

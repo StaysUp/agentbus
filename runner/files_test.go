@@ -95,11 +95,11 @@ func TestFileWorkWritesInWorkdirAndRefusesClosing(t *testing.T) {
 	r := &Runner{
 		cfg: Config{
 			Queue:   srv.URL,
+			HTTP:    srv.Client(),
 			Workdir: wd,
 			Folders: reg,
 			Logf:    t.Logf,
 		},
-		short: srv.Client(),
 	}
 	at := &attempt{
 		r: r,
@@ -151,8 +151,7 @@ func TestFileWorkWritesInWorkdirAndRefusesClosing(t *testing.T) {
 	// Cancelled while waiting for fileMu: writes nothing and returns Cancelled.
 	wdCancel := t.TempDir()
 	rCancel := &Runner{
-		cfg:   Config{Queue: srv.URL, Workdir: wdCancel, Folders: reg, Logf: t.Logf},
-		short: srv.Client(),
+		cfg: Config{Queue: srv.URL, HTTP: srv.Client(), Workdir: wdCancel, Folders: reg, Logf: t.Logf},
 	}
 	cancelCh := make(chan struct{})
 	cancelAt := &attempt{
@@ -182,7 +181,7 @@ func TestFileWorkWritesInWorkdirAndRefusesClosing(t *testing.T) {
 	}))
 	t.Cleanup(srvCancel.Close)
 	rCancel.cfg.Queue = srvCancel.URL
-	rCancel.short = srvCancel.Client()
+	rCancel.cfg.HTTP = srvCancel.Client()
 	cancelCtx, cancelWork := context.WithCancel(context.Background())
 	go func() {
 		doneCh <- rCancel.fileWork(cancelCtx, cancelAt)

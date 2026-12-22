@@ -28,12 +28,17 @@ const szomb = 5
 // ps reads; allowed in a Copy turn's wall, macOS 13, 2026-12-20): argc as a
 // 32-bit int, the executable's path, NUL padding, then argc arguments, each
 // NUL-ended.
-func args(pid int) ([]string, bool) {
+// A process in its exec is not told apart here: macOS has no reading of it
+// in this package yet.
+func args(pid int) ([]string, Reading) {
 	b, err := unix.SysctlRaw("kern.procargs2", pid)
 	if err != nil {
-		return nil, false
+		return nil, NotRead
 	}
-	return fromProcargs(b)
+	if a, ok := fromProcargs(b); ok {
+		return a, Read
+	}
+	return nil, NotRead
 }
 
 // fromProcargs is the arguments of a kern.procargs2 buffer.

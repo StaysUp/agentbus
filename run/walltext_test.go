@@ -27,6 +27,14 @@ func TestTempVarsEndInASlash(t *testing.T) {
 	}
 }
 
+// The xcrun shims' cache goes to a file in the session's cache by xcrun_db,
+// so it never writes the system's temp folder, which the wall refuses.
+func TestXcrunCacheInTheSessionCache(t *testing.T) {
+	if !slices.Contains(cacheVars("/c", nil), "xcrun_db="+filepath.Join("/c", "xcrun_db")) {
+		t.Errorf("no xcrun_db in %q", cacheVars("/c", nil))
+	}
+}
+
 // Go's telemetry goes to the session's cache by TEST_TELEMETRY_DIR, and the
 // person's mode file is linked in from Go's own folder on each system.
 func TestGoTelemetryInTheSessionCache(t *testing.T) {

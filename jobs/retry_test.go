@@ -51,8 +51,10 @@ func newRetryEnv(t *testing.T) *retryEnv {
 	q.ReadCostWith(func([]string) (float64, error) { return 0, nil })
 	// Its report names its default turns at once, as every runner's does
 	// (protocol 11): control makes up none for a machine that reports none.
+	// It names its machine, as every runner does: a session's copy is its
+	// machine's (queue/machines.go).
 	r, err := q.RegisterRunner(queue.DefaultTeam, "r", nil, "hash",
-		&queue.Capabilities{Inventory: &queue.Inventory{Turns: queue.Class{Total: 2}, FolderJobs: queue.Class{Total: queue.FolderCapacity}}})
+		&queue.Capabilities{Machine: "con_aaaaaaaaaaaaaaaa", Inventory: &queue.Inventory{Turns: queue.Class{Total: 2}, FolderJobs: queue.Class{Total: queue.FolderCapacity}}})
 	if err != nil {
 		t.Fatal(err)
 	}

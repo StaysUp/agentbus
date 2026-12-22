@@ -37,13 +37,12 @@ func TestOfChildLifecycle(t *testing.T) {
 	}
 }
 
-// Args reads the command line a child started with, and nothing once it is
-// gone. cat reads a pipe the test holds, so it ends with the test. On Linux
-// Start can return before the kernel has set the new program's arguments:
-// the pipe Go waits on closes during exec, ahead of the step that fills
-// /proc/<pid>/cmdline, so a read right after Start can find it empty (CI,
-// ubuntu-latest, 2026-12-20). The test waits for the read, as any caller of
-// Args on a process just started must.
+// Args reads the command line a child started with, and nothing of it once
+// it is gone. cat reads a pipe the test holds, so it ends with the test.
+// Right as Start returns the child may still be in its exec, reading as this
+// test or as nothing (CI, 2026-12-20; TestArgsFromExec feeds those
+// readings): Args says so, and the test waits for another reading, then reads
+// once, its failure kept.
 func TestArgsOfChild(t *testing.T) {
 	// "-" is standard input: cat reads the pipe, and runs until it closes.
 	c := exec.Command("cat", "-u", "-")
@@ -55,13 +54,17 @@ func TestArgsOfChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { in.Close(); c.Wait() })
-	testwait.Until(t, "the child's command line", func() bool {
-		args, ok := Args(c.Process.Pid)
-		return ok && slices.Equal(args, c.Args)
+	pid := c.Process.Pid
+	testwait.Until(t, "cat's exec to be through", func() bool {
+		_, r := Args(pid)
+		return r != InExec
 	})
+	if args, r := Args(pid); r != Read || !slices.Equal(args, c.Args) {
+		t.Fatalf("Args = %q, %s; want %q, read", args, r, c.Args)
+	}
 	in.Close()
 	c.Wait()
-	if args, ok := Args(c.Process.Pid); ok && slices.Equal(args, c.Args) {
+	if args, r := Args(pid); r == Read && slices.Equal(args, c.Args) {
 		t.Fatalf("a reaped child's command line still reads %q", args)
 	}
 }

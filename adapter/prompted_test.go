@@ -1,6 +1,7 @@
 package adapter_test
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/staysup/agentbus/adapter"
@@ -85,6 +86,40 @@ func TestPrompted(t *testing.T) {
 			if tc.a.Prompted([]byte(b), prompt) {
 				t.Errorf("%s: the prompt found in %s", tc.name, b)
 			}
+		}
+	}
+}
+
+// Claude Code sends a prompt that runs a command as a block that names the
+// command, then the command's text (2.1.353, 2026-12-19, issue #574). Only
+// the block of the prompt's own command and arguments is the prompt.
+func TestPromptedByACommand(t *testing.T) {
+	body := func(block string) []byte {
+		b, _ := json.Marshal(map[string]any{"messages": []any{map[string]any{"role": "user", "content": []any{
+			map[string]string{"type": "text", "text": "<system-reminder>\nskills\n</system-reminder>"},
+			map[string]string{"type": "text", "text": block},
+			map[string]string{"type": "text", "text": "Say hello to world.\n"}}}}})
+		return b
+	}
+	const named = "<command-message>hello</command-message>\n<command-name>/hello</command-name>\n"
+	const hello = named + "<command-args>world</command-args>\n"
+	for _, tc := range []struct {
+		prompt, block string
+		want          bool
+	}{
+		{"/hello world", hello, true},
+		{"/hello\n world ", hello, true},
+		{" /hello\n world ", hello, false},
+		{"/hello", named, true},
+		{"/hello", hello, false},
+		{"/hello mars", hello, false},
+		{"/other world", hello, false},
+		{"hello world", hello, false},
+		{"/", "<command-message></command-message>\n<command-name>/</command-name>\n", false},
+		{"/tmp/x has a bug", "/tmp/x has a bug", true},
+	} {
+		if got := (anthropic.Adapter{}).Prompted(body(tc.block), tc.prompt); got != tc.want {
+			t.Errorf("prompt %q, block %q: %v, want %v", tc.prompt, tc.block, got, tc.want)
 		}
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
@@ -30,7 +31,7 @@ func TestWalledTurnIsToldWhereScratchGoes(t *testing.T) {
 		}
 		t.Cleanup(func() { st.Close() })
 		data := realTemp(t)
-		e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
+		e, err := New(Config{TurnTempRoot: testTurnTempRoot(t), TurnTempOwner: "test", Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 			Wire: func(string, string, Access) (Launch, error) {
 				return Launch{Path: "/bin/sh", Args: []string{"-c", "exit 0"}}, nil
 			},
@@ -76,7 +77,7 @@ func wallRefusedRecorded(t *testing.T, list []WallRefusal, incomplete bool) []ev
 	t.Cleanup(func() { st.Close() })
 	data := realTemp(t)
 	var wallDir, askedDir string
-	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
+	e, err := New(Config{TurnTempRoot: testTurnTempRoot(t), TurnTempOwner: "test", Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", "exit 0"}}, nil
 		},
@@ -234,6 +235,55 @@ func TestAgyResumesOnlyFromTheHomeItRanIn(t *testing.T) {
 			}
 			if resumed := slices.Contains(argv, "--conversation"); resumed != c.wantResum {
 				t.Fatalf("--conversation in %q is %v, want %v", argv, resumed, c.wantResum)
+			}
+		})
+	}
+}
+
+// Round 4 (2026-12-21): a codex turn of an agent whose home is its own, on
+// the person's login, runs in a CODEX_HOME of its own for the turn
+// (borrowsLogin), where no vendor resume is: after a run in the agent's
+// home that left one, it gets the earlier turns as text, never a resume its
+// folder does not hold. The same turn on the home's own login resumes.
+func TestCodexBorrowedLoginNeverResumes(t *testing.T) {
+	for i, c := range []struct {
+		name       string
+		homeLogin  bool
+		wantResume bool
+	}{{"person's login", false, false}, {"home's own login", true, true}} {
+		t.Run(c.name, func(t *testing.T) {
+			var got Wall
+			e, home, _ := wallHomeEngine(t, &got, nil)
+			e.cfg.AgentHomes = filepath.Join(realTemp(t), "agents")
+			if err := os.MkdirAll(filepath.Join(home, ".codex"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(home, ".codex", "auth.json"), []byte("PERSON"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			const agent = ids.AgentID("a_0123456789abcdef")
+			lastArgv = nil
+			session, folder := fmt.Sprintf("s%07d", i+11), realTemp(t)
+			for _, ev := range []event.Event{
+				{ID: "e1", Kind: event.TurnStarted, Session: session, Turn: "t_first", Harness: "codex", Folder: folder, Text: "first", AgentID: agent},
+				{ID: "e2", Kind: event.RunStarted, Session: session, Turn: "t_first", Hold: "hold_1", Harness: "codex", Folder: folder, OwnLogin: true, AgentHome: agent, AgentID: agent},
+				{ID: "e3", Kind: event.RunEnded, Session: session, Turn: "t_first", Hold: "hold_1", Harness: "codex", Folder: folder, ResumeID: "thread-1"},
+			} {
+				if _, _, err := e.cfg.Store.Append(ev); err != nil {
+					t.Fatal(err)
+				}
+			}
+			req := Request{Harness: "codex", Folder: folder, Session: session, Made: true, Prompt: "next", OwnLogin: true,
+				AgentHome: true, AgentID: agent, HomeLogin: c.homeLogin, Copy: true, Temp: realTemp(t)}
+			_, err := e.Start(req)
+			if got.Level == "" {
+				t.Fatalf("no wall was built: %v", err)
+			}
+			if resumed := slices.Contains(lastArgv, "thread-1"); resumed != c.wantResume {
+				t.Fatalf("the resume in %q is %v, want %v", lastArgv, resumed, c.wantResume)
+			}
+			if _, err := os.Lstat(filepath.Join(e.cfg.AgentHomes, string(agent), ".codex", "auth.json")); err == nil {
+				t.Error("the agent's home holds an auth.json")
 			}
 		})
 	}

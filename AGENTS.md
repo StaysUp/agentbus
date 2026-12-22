@@ -14,7 +14,7 @@ and no screens. Cockpits and programs are clients of the API and live in their o
 
 ## Build and test
 
-You need Go 1.27.1 or later.
+You need Go 1.27.5 or later.
 
 ```sh
 go build ./cmd/agentbus && ./agentbus version

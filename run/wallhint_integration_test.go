@@ -45,7 +45,7 @@ func walledTurnNote(t *testing.T, h string, copy bool) {
 	var built Wall
 	var mu sync.Mutex
 	var report []WallRefusal
-	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
+	e, err := New(Config{TurnTempRoot: linkedTurnTempRoot(t), TurnTempOwner: "test", Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", "exec sleep 100000"}}, nil
 		},
@@ -86,10 +86,10 @@ func walledTurnNote(t *testing.T, h string, copy bool) {
 		turn.Ended()
 		return
 	}
-	tmp := filepath.Join(temp, turn.Session)
+	tmp := turn.temp
 	for _, want := range []string{
 		"  - " + folder + "\n", "  - " + tmp + "\n", "  - /state/of/a/cli\n",
-		"$TMPDIR, which is " + tmp + "/, never in /tmp", `mktemp "$TMPDIR/x.XXXXXX"`,
+		"$TMPDIR, which is " + tmp + "/, never elsewhere in /tmp", `mktemp "$TMPDIR/x.XXXXXX"`,
 		"GET /api/v0/turns/" + turn.ID + "/processes", "an agent that can see them",
 	} {
 		if !strings.Contains(note, want) {
@@ -102,7 +102,7 @@ func walledTurnNote(t *testing.T, h string, copy bool) {
 	mu.Lock()
 	report = []WallRefusal{{Path: "/private/tmp/gate.95226", Operation: "file-write-create", Process: "sh"}}
 	mu.Unlock()
-	want := "Refused by this turn's wall: writing /private/tmp/gate.95226. To keep temporary files, use $TMPDIR (" + tmp + ").\n" +
+	want := "Refused by this turn's wall: writing /private/tmp/gate.95226. To keep temporary files, use $TMPDIR (" + tmp + "/).\n" +
 		"Don't try another path or tool to get around it; the wall refuses the same."
 	if got := e.WallNote(turn.Session, turn.ID); got != want {
 		t.Errorf("a refused /tmp write:\n got %q\nwant %q", got, want)
@@ -119,4 +119,21 @@ func walledTurnNote(t *testing.T, h string, copy bool) {
 	if n := e.WallNote(turn.Session, turn.ID); n != "" {
 		t.Errorf("the note outlived its turn: %q", n)
 	}
+}
+
+// linkedTurnTempRoot is a test's own root of turns' temp folders reached
+// through a link, as macOS's default TMPDIR (/var/folders, a link to
+// /private/var/folders) reaches t.TempDir: a note that names the real path
+// where the turn's TMPDIR is the linked one shows on any machine (found
+// 2026-12-22, on the Mac's default TMPDIR only).
+func linkedTurnTempRoot(t *testing.T) string {
+	t.Helper()
+	base := realTemp(t)
+	if err := os.Mkdir(filepath.Join(base, "real"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real", filepath.Join(base, "link")); err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(base, "link", "ab")
 }

@@ -69,7 +69,7 @@ func TestSavedTreeEndsAShellThatLostItsTree(t *testing.T) {
 	_ = root.Process.Kill()
 	testwait.Recv(t, "the root to end", rootDone)
 
-	saved := loadTrees(dir, nil, t.Logf)
+	saved, _ := loadTrees(dir, nil, t.Logf)
 	if len(saved) != 1 || saved[0].Turn != "t_1" || saved[0].Workspace != "ws_1" {
 		t.Fatalf("loaded %+v", saved)
 	}

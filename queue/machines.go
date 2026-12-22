@@ -11,13 +11,23 @@ package queue
 // with its request, and the person's approval of it is the decision
 // (ApproveLoginBy); an enroll with control's enrollment token is control's
 // own (RegisterRunner), and takes no machine whose runner was seen within
-// RunnerFresh. Then the machine's copies and attempts move to the new
-// sign-in, it keeps the machine's turns at once, and the older sign-ins are
-// retired, their tokens refused (adoptMachineTx). A runner's report never
-// moves a machine: a report that names another machine than its sign-in's is
-// refused, and one that names none keeps it (reportMachineTx). So a machine
-// has one row, its sessions keep taking turns, and the new sign-in can still
-// send what its data folder holds of the old one's attempts.
+// RunnerFresh. Then the machine's attempts move to the new sign-in, it keeps
+// the machine's turns at once, and the older sign-ins are retired, their
+// tokens refused (adoptMachineTx). A runner's report never moves a machine: a
+// report that names another machine than its sign-in's is refused, and one
+// that names none keeps it (reportMachineTx). So a machine has one row, and
+// the new sign-in can still send what its data folder holds of the old one's
+// attempts.
+//
+// A session's copy belongs to its machine, never to a sign-in (his decision,
+// 2026-12-20). The copies row keeps the sign-in that made it (runner), and
+// that column is read only through copyMachine, for the machine that sign-in
+// names: a machine id is fixed on a row once named, and a retired row keeps
+// it. So every sign-in of the machine takes the session's turns, a new one
+// with no step that moves anything, and the only run_ id that pins work is an
+// attempt's own lease (attempts.runner). copyrunner_test.go holds every query
+// to it. (2026-12-20: copies.runner = run_ stranded every session of a
+// re-enrolled runner when adopt matched no older row.)
 
 import (
 	"database/sql"
@@ -35,9 +45,52 @@ const machineCol = `COALESCE(json_extract(caps, '$.machine'), '')`
 // machineColOf is machineCol of the runners table named a.
 func machineColOf(a string) string { return `COALESCE(json_extract(` + a + `.caps, '$.machine'), '')` }
 
+// copyMachine is, in SQL, the machine the copies row named a belongs to: the
+// machine its maker sign-in names, or "" when that sign-in named none. It is
+// the ONE place a copy's runner column is read (copyrunner_test.go).
+func copyMachine(a string) string {
+	return `COALESCE((SELECT ` + machineColOf("cm") + ` FROM runners cm WHERE cm.id = ` + a + `.runner), '')`
+}
+
+// copyHeldBy is, in SQL, that the copies row named a is on the machine of the
+// runners row named r. A copy or a runner with no machine matches nothing.
+func copyHeldBy(a, r string) string {
+	return `(` + machineColOf(r) + ` != '' AND ` + copyMachine(a) + ` = ` + machineColOf(r) + `)`
+}
+
+// copyHeldByID is copyHeldBy for the runner row whose id is the one ? it takes.
+func copyHeldByID(a string) string {
+	return `EXISTS (SELECT 1 FROM runners ch WHERE ch.id = ? AND ` + copyHeldBy(a, "ch") + `)`
+}
+
+// copyMachineGone is, in SQL, that the copies row named a is on a machine no
+// sign-in holds any more: every runner row of it was removed. A copy whose
+// machine is "" is never gone; no runner takes its turns either.
+func copyMachineGone(a string) string {
+	return `(` + copyMachine(a) + ` != '' AND NOT EXISTS (SELECT 1 FROM runners cg WHERE cg.team = ` + a + `.team
+		AND cg.removed IS NULL AND ` + roleColOf("cg") + ` = '' AND ` + machineColOf("cg") + ` = ` + copyMachine(a) + `))`
+}
+
+// copyMachineName is, in SQL, the name of the copy a's machine: of its live
+// sign-in when it has one, else of its latest. "" for a copy with no machine.
+func copyMachineName(a string) string {
+	return `COALESCE((SELECT cn.name FROM runners cn WHERE cn.team = ` + a + `.team AND ` + copyMachine(a) + ` != ''
+		AND ` + machineColOf("cn") + ` = ` + copyMachine(a) + ` ORDER BY cn.removed IS NOT NULL, cn.seen DESC, cn.id LIMIT 1), '')`
+}
+
+// copyMachineSeen is, in SQL, when a live sign-in of the copy a's machine
+// was last seen, or NULL when none is live.
+func copyMachineSeen(a string) string {
+	return `(SELECT MAX(cs.seen) FROM runners cs WHERE cs.team = ` + a + `.team AND cs.removed IS NULL AND ` + roleColOf("cs") + ` = ''
+		AND ` + copyMachine(a) + ` != '' AND ` + machineColOf("cs") + ` = ` + copyMachine(a) + `)`
+}
+
 // roleCol is a runner row's role in SQL: empty for a runner, RoleConnector for a
 // connector of a build before 0.5.
 const roleCol = `COALESCE(json_extract(caps, '$.role'), '')`
+
+// roleColOf is roleCol of the runners table named a.
+func roleColOf(a string) string { return `COALESCE(json_extract(` + a + `.caps, '$.role'), '')` }
 
 // MachineID is the runner row's machine id, or "" before its first report
 // names one.
@@ -114,20 +167,6 @@ func machineRowTx(tx *sql.Tx, team, machine string) (string, error) {
 	return id, nil
 }
 
-// MachineOf is the machine id of runner row id, or "" when it named none.
-// It reads a removed row too: a session's copy may name one.
-func (q *Queue) MachineOf(id string) (string, error) {
-	var m string
-	err := q.rd.QueryRow(`SELECT `+machineCol+` FROM runners WHERE id = ?`, id).Scan(&m)
-	if err == sql.ErrNoRows {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("queue: read runner: %w", err)
-	}
-	return m, nil
-}
-
 // ErrMachineHeld: a report names another machine than its sign-in's, or a
 // sign-in that named no machine names one another sign-in holds. Only a new
 // sign-in the person approves moves a machine (adoptMachineTx).
@@ -179,15 +218,17 @@ func liveMachineTx(tx *sql.Tx, team, id, machine string, now time.Time) error {
 
 // adoptMachineTx makes runner row id, a sign-in just let in, the one row of
 // machine: every other live runner row of the machine in its team is an older
-// sign-in of the same data folder. Their copies move to id, so the machine's
-// sessions keep taking turns here, and so do their attempts, so the runner can
-// still send what its data folder holds of them (its record, its finishes).
-// id keeps the machine's turns at once, and the older rows are retired
-// (removed): their tokens work no more. It is called only where a sign-in is
-// let in (ApproveLoginBy, RegisterRunner), never on a report.
+// sign-in of the same data folder. Their attempts move to id, an attempt's
+// lease being the one thing a sign-in holds, so the runner can still send what
+// its data folder holds of them (its record, its finishes). id keeps the
+// machine's turns at once, and the older rows are retired (removed): their
+// tokens work no more. The machine's copies move nowhere: they are the
+// machine's (copyMachine), so id takes their sessions' turns as it is. It is
+// called only where a sign-in is let in (ApproveLoginBy, RegisterRunner),
+// never on a report.
 //
-// It answers how many open copies of the machine's sessions are still held
-// by another row once it is done (strandedTx): a turn of such a session is
+// It answers how many open copies of the machine's sessions are on no machine
+// a sign-in holds once it is done (strandedTx): a turn of such a session is
 // never taken, so the caller says so in the log (jobs.Server.enrolled).
 func adoptMachineTx(tx *sql.Tx, team, id, machine string, now int64) (int, error) {
 	if machine == "" {
@@ -196,31 +237,31 @@ func adoptMachineTx(tx *sql.Tx, team, id, machine string, now int64) (int, error
 	if err := takeOverTx(tx, team, id, machine, now); err != nil {
 		return 0, err
 	}
-	return strandedTx(tx, team, id, machine)
+	return strandedTx(tx, team, machine)
 }
 
-// strandedTx counts the open copies of machine's sessions that a row other
-// than id holds, when that row is no live row of another machine: a retired
-// row, or one that names no machine (a row AgentBus 0.7.0 stored names it
-// under a key nothing reads now). Take gives a session's turn only to the
-// row that holds its copy, so no runner takes a turn of such a session
-// unless the runner of that older sign-in comes back. The count never stops
-// the sign-in; it is said, so an older sign-in adopt did not recognise is
-// never left to be found (2026-12-20: after an upgrade from 0.7.0, every
-// turn waited for a runner with no word).
-func strandedTx(tx *sql.Tx, team, id, machine string) (int, error) {
+// strandedTx counts the open copies of machine's sessions (a job of theirs
+// names machine) whose own machine no live sign-in holds: one whose maker
+// named no machine (a row AgentBus 0.7.0 stored names it under a key nothing
+// reads now), or a removed machine. Take gives a session's turn only to a
+// runner of its copy's machine, so no runner takes a turn of such a session.
+// The count never stops the sign-in; it is said, so such a copy is never left
+// to be found (2026-12-20: after an upgrade from 0.7.0, every turn waited for
+// a runner with no word).
+func strandedTx(tx *sql.Tx, team, machine string) (int, error) {
 	var n int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM copies s WHERE s.team = ? AND s.runner != ? AND s.closed IS NULL
-		AND s.runner NOT IN (SELECT r.id FROM runners r WHERE r.removed IS NULL AND `+machineColOf("r")+` NOT IN ('', ?))
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM copies s WHERE s.team = ? AND s.closed IS NULL
+		AND NOT EXISTS (SELECT 1 FROM runners r WHERE r.team = s.team AND r.removed IS NULL AND `+roleColOf("r")+` = ''
+			AND `+copyHeldBy("s", "r")+`)
 		AND EXISTS (SELECT 1 FROM jobs j WHERE j.team = s.team AND j.kind NOT IN `+folderKinds+`
-			AND `+jobCopyKey("j")+` = s.id AND json_extract(j.spec, '$.machine') = ?)`, team, id, machine, machine).Scan(&n); err != nil {
+			AND `+jobCopyKey("j")+` = s.id AND json_extract(j.spec, '$.machine') = ?)`, team, machine).Scan(&n); err != nil {
 		return 0, fmt.Errorf("queue: read copies: %w", err)
 	}
 	return n, nil
 }
 
-// takeOverTx is adoptMachineTx's move: the older rows' copies, attempts and
-// turns at once go to id, and the older rows are retired.
+// takeOverTx is adoptMachineTx's move: the older rows' attempts and turns at
+// once go to id, and the older rows are retired.
 func takeOverTx(tx *sql.Tx, team, id, machine string, now int64) error {
 	rows, err := tx.Query(`SELECT id, at_once FROM runners WHERE team = ? AND id != ? AND removed IS NULL
 		AND `+roleCol+` = '' AND `+machineCol+` = ? ORDER BY seen DESC, id`, team, id, machine)
@@ -254,10 +295,8 @@ func takeOverTx(tx *sql.Tx, team, id, machine string, now int64) error {
 			return fmt.Errorf("queue: write runner: %w", err)
 		}
 	}
-	for _, table := range []string{"copies", "attempts"} {
-		if _, err := tx.Exec(`UPDATE `+table+` SET runner = ? WHERE runner IN `+in, append([]any{id}, older...)...); err != nil {
-			return fmt.Errorf("queue: write %s: %w", table, err)
-		}
+	if _, err := tx.Exec(`UPDATE attempts SET runner = ? WHERE runner IN `+in, append([]any{id}, older...)...); err != nil {
+		return fmt.Errorf("queue: write attempts: %w", err)
 	}
 	if _, err := tx.Exec(`UPDATE runners SET removed = ? WHERE id IN `+in, append([]any{now}, older...)...); err != nil {
 		return fmt.Errorf("queue: retire runner: %w", err)

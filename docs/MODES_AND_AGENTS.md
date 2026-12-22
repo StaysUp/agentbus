@@ -106,6 +106,29 @@ ends with a sentence that says how to log in. The rest of your setup comes along
 runs in your real home: `CLAUDE.md`, hooks, plugins, skills, and logins such as `gh`, `aws`,
 `ssh` and `gitconfig`.
 
+An agent made with `home: agent` can have a login of its own on a machine. `GET /api/v0/runners`
+lists each agent home on each machine under `logins`: its path, whether it is signed in, and
+`line`, the tool's own sign-in line for that home. Run that line on the machine, as you, such as:
+
+```sh
+CLAUDE_CONFIG_DIR=/path/to/home/.claude claude auth login
+CODEX_HOME=/path/to/home/.codex codex -c 'cli_auth_credentials_store="file"' login
+```
+
+It is the tool's own sign-in, unmodified, with its config folder set to the agent's home. The
+tool keeps the login there and renews it itself. AgentBus never reads, copies or renews it. The
+agent's turns on that machine then use it, and no key or token set in the runner's environment or
+in a settings file. Until then they use your own login there. A turn that starts while you sign
+in may fail; run it again. The agent's home never holds anything of your login, so signing it in
+never touches yours. A Codex turn on your login runs with a Codex folder of its own for that turn,
+removed when it ends: Codex's own files of that turn (its history, logs) are not kept, and the
+next turn continues from AgentBus's record.
+
+Once its home has been read signed in, an agent never moves to your login on its own. If the tool
+later reads that login signed out, the agent's turn ends and names the line to sign it in again.
+To put the agent back on your login, save it with `home: person`. A login stays on the machine
+where it was signed in.
+
 An agent can use an API key instead. Paste it once in Settings, Keys: an OpenRouter key
 for any OpenRouter model, or the vendor's own key (Anthropic for Claude Code, OpenAI for Codex,
 Gemini for Antigravity). AgentBus adds it only to that vendor's model calls. It never shows it again

@@ -43,13 +43,27 @@ import (
 
 // agentbusBinary builds the real agentbus binary once per test run and returns
 // its path. The build is a couple of seconds; sync.Once shares it across every
-// cross-process test. The temp folder is left for the OS to clean: a test run
-// cannot remove it until every test that may still spawn from it is done.
+// cross-process test. Its temp folder stays until every test of the run is
+// done, since any of them may still start the binary: TestMain removes it
+// then (removeRunFolders). macOS seldom cleans its temp folder, and each run
+// left ~26 MB there (23 gates made 0.6 GB, seen 2026-12-14).
 var (
 	xbinOnce sync.Once
+	xbinDir  string
 	xbinPath string
 	xbinErr  error
 )
+
+// removeRunFolders removes the folders made once per test run and shared by
+// its tests: the built binary's and the wall stand-in's. TestMain calls it
+// after the tests, when nothing can start from them any more.
+func removeRunFolders() {
+	for _, d := range []string{xbinDir, wallStandInDir} {
+		if d != "" {
+			os.RemoveAll(d)
+		}
+	}
+}
 
 func agentbusBinary(t *testing.T) string {
 	t.Helper()
@@ -59,9 +73,13 @@ func agentbusBinary(t *testing.T) string {
 			xbinErr = err
 			return
 		}
+		xbinDir = dir
 		out := filepath.Join(dir, "agentbus")
 		var errb bytes.Buffer
-		cmd := exec.Command("go", "build", "-o", out, "github.com/staysup/agentbus/cmd/agentbus")
+		// The test build refuses the machine's real root of turns' temp
+		// folders (engine.TurnTempRootVar): a runner a test starts with no
+		// root of the test's own (ownEnv) starts no walled turn.
+		cmd := exec.Command("go", "build", "-tags", "agentbustest", "-o", out, "github.com/staysup/agentbus/cmd/agentbus")
 		cmd.Stderr = &errb
 		if err := cmd.Run(); err != nil {
 			xbinErr = fmt.Errorf("building agentbus: %v: %s", err, errb.String())

@@ -17,6 +17,7 @@ package runner
 import (
 	"context"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/staysup/agentbus/jobs"
@@ -28,10 +29,14 @@ import (
 // SweepEvery is how often the runner sweeps after its first sweep at start.
 const SweepEvery = time.Minute
 
-// sweepLoop sweeps at once, then every SweepEvery, until ctx ends.
+// sweepLoop sweeps at once, then every SweepEvery, until ctx ends. After
+// each sweep it clears the turns' temp folders no process holds any more
+// (run.Engine.ClearIdleTemps): one whose turn's process outlived a crash
+// stays until the sweep has stopped it.
 func (r *Runner) sweepLoop(ctx context.Context) {
 	for {
 		r.sweepEnded(ctx)
+		r.reclaimDisk(ctx, candidate{kind: kindTurnTemps, why: whySwept})
 		if !sleep(ctx, SweepEvery) {
 			return
 		}
@@ -46,32 +51,15 @@ func (r *Runner) sweepLoop(ctx context.Context) {
 func (r *Runner) sweepEnded(ctx context.Context) int {
 	ps, _ := proctag.List() // none readable: the saved trees still count
 	saved := r.savedTrees()
-	// A process's own turn, and the turns it runs inside (proctag.Nested): a
-	// turn of a scratch up whose outer turn ended here ends with it.
-	seen := map[string]bool{}
-	var turns []string
-	for _, p := range ps {
-		if r.runsAny(p) {
-			continue
-		}
-		for _, t := range append([]string{p.Turn}, p.Within...) {
-			if t != "" && !seen[t] {
-				seen[t] = true
-				turns = append(turns, t)
-			}
-		}
-	}
-	for _, s := range saved {
-		if !seen[s.Turn] {
-			seen[s.Turn] = true
-			turns = append(turns, s.Turn)
-		}
-	}
+	// The turns some process still runs for (run.LiveTurns), the same
+	// answer a clear of turns' temp folders reads, less the processes of a
+	// turn this runner runs now.
+	turns := run.LiveTurns(slices.DeleteFunc(ps, r.runsAny), saved)
 	ended := map[string]bool{}
 	for len(turns) > 0 {
 		n := min(len(turns), queue.MaxSweepTurns)
 		var rep jobs.EndedReply
-		status, err := call(ctx, r.short, r.cfg.Queue+"/api/v0/runner/ended", r.token, jobs.EndedAsk{Turns: turns[:n]}, &rep)
+		status, err := call(ctx, r.cfg.HTTP, r.cfg.Queue+"/api/v0/runner/ended", r.token, jobs.EndedAsk{Turns: turns[:n]}, &rep)
 		if err != nil || status != http.StatusOK {
 			for _, s := range saved {
 				s.Keep() // what the load found is kept, whatever control says

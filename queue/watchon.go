@@ -157,6 +157,39 @@ var ErrCycle = errors.New("queue: an on would deliver in a circle")
 func (q *Queue) RegisterWatchOn(team, event string, filter OnFilter, to, report, key string, maker Maker, budget *Limits, from int64) (On, error) {
 	q.watchMu.Lock()
 	defer q.watchMu.Unlock()
+	w := WatchOnRequest{Event: event, Filter: filter, To: to, Report: report, Key: key, Maker: maker, Budget: budget, From: from}
+	var o On
+	err := q.tx(func(tx *sql.Tx) error {
+		var err error
+		o, err = q.registerWatchOnTx(tx, team, w)
+		return err
+	})
+	if errors.Is(err, errFound) {
+		return q.GetOn(team, o.ID)
+	}
+	if err != nil {
+		return On{}, err
+	}
+	return o, nil
+}
+
+// WatchOnRequest is one on over a session, as RegisterWatchOn takes it.
+type WatchOnRequest struct {
+	Event  string
+	Filter OnFilter
+	To     string
+	Report string
+	Key    string
+	Maker  Maker
+	Budget *Limits
+	From   int64
+}
+
+// registerWatchOnTx is RegisterWatchOn's write, in tx; the caller holds
+// watchMu. A live on it binds the key to answers committed{errFound}: the
+// write is kept, and the on is o.ID.
+func (q *Queue) registerWatchOnTx(tx *sql.Tx, team string, w WatchOnRequest) (On, error) {
+	event, filter, to, report, key, maker, budget, from := w.Event, w.Filter, w.To, w.Report, w.Key, w.Maker, w.Budget, w.From
 	if recordKindOf(event) == "" {
 		return On{}, fmt.Errorf("%w: %q", ErrUnknownEvent, event)
 	}
@@ -176,7 +209,7 @@ func (q *Queue) RegisterWatchOn(team, event string, filter OnFilter, to, report,
 	same := func(e On) bool {
 		return e.Event == event && e.Subject == "" && e.Filter == filter && e.Session == to && e.Report == report
 	}
-	err = q.tx(func(tx *sql.Tx) error {
+	err = func() error {
 		if err := live(tx, team, []string{maker.Key, maker.Turn}); err != nil {
 			return err
 		}
@@ -243,14 +276,8 @@ func (q *Queue) RegisterWatchOn(team, event string, filter OnFilter, to, report,
 			return fmt.Errorf("queue: start the record position: %w", err)
 		}
 		return nil
-	})
-	if errors.Is(err, errFound) {
-		return q.GetOn(team, o.ID)
-	}
-	if err != nil {
-		return On{}, err
-	}
-	return o, nil
+	}()
+	return o, err
 }
 
 // RefusedReporter records that on did not deliver work's result to session,

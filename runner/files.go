@@ -96,7 +96,7 @@ func (r *Runner) fetchAttemptFile(ctx context.Context, at *attempt) ([]byte, err
 		return nil, errFileFetch
 	}
 	req.Header.Set("Authorization", "Bearer "+r.token)
-	resp, err := r.short.Do(req)
+	resp, err := r.cfg.HTTP.Do(req)
 	if err != nil {
 		return nil, errFileFetch
 	}

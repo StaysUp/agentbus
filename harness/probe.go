@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -323,3 +324,47 @@ func (c *capped) Write(p []byte) (int, error) {
 }
 
 func (c *capped) String() string { return c.buf.String() }
+
+// ProbeHome asks info's status command whether the agent home home holds a
+// login of the tool's own (Info.HomeLogin): the command runs with the
+// tool's switch at the home (HomeEnv) and its Pin, read as Probe reads it.
+// Unknown when the harness has no HomeLogin or no status command, or when
+// lookPath does not find its program. Nothing of the output leaves it.
+func ProbeHome(ctx context.Context, info Info, lookPath func(string) (string, error), environ func() []string, home string) LoginState {
+	if info.HomeLogin == nil || len(info.StatusArgs) == 0 || info.ConfigEnv == "" {
+		return LoginUnknown
+	}
+	bin, ok := find(info, lookPath)
+	if !ok {
+		return LoginUnknown
+	}
+	env := func() []string {
+		base := os.Environ()
+		if environ != nil {
+			base = environ()
+		}
+		return HomeLoginEnv(info, home, base)
+	}
+	st := runProbe(ctx, env, statusTimeout(info), StatusStdoutMax, bin, HomeCommand(info, home, info.StatusArgs)...)
+	read := exitStatus
+	if info.ReadStatus != nil {
+		read = info.ReadStatus
+	}
+	if got := read(st).Login; got.Known() {
+		return got
+	}
+	return LoginUnknown
+}
+
+// withEnv is env with each NAME=value of set in place of any value env
+// held for NAME.
+func withEnv(env, set []string) []string {
+	out := make([]string, 0, len(env)+len(set))
+	for _, kv := range env {
+		k, _, _ := strings.Cut(kv, "=")
+		if !slices.ContainsFunc(set, func(s string) bool { return strings.HasPrefix(s, k+"=") }) {
+			out = append(out, kv)
+		}
+	}
+	return append(out, set...)
+}

@@ -11,7 +11,7 @@ Read `DESIGN_PRINCIPLES.md` before you design a change. Reviews check against it
 
 ## Build and run it
 
-You need Go 1.27.1 or later, and `claude`, `codex`, `agy` or `opencode` installed to run a real turn.
+You need Go 1.27.5 or later, and `claude`, `codex`, `agy` or `opencode` installed to run a real turn.
 
 ```sh
 go build ./cmd/agentbus && ./agentbus version

@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/staysup/agentbus/clock"
 	"github.com/staysup/agentbus/logfile"
 	"github.com/staysup/agentbus/proctag"
 	"github.com/staysup/agentbus/redact"
@@ -92,7 +93,7 @@ func RunCommand(ctx context.Context, c Command, stop <-chan struct{}) CommandEnd
 	// A descendant that keeps the output open must not hold the end up past
 	// the grace; it is ended with the rest of the tree below.
 	cmd.WaitDelay = c.Grace
-	began := time.Now()
+	began := clock.Now()
 	if err := cmd.Start(); err != nil {
 		return CommandEnd{ExitCode: -1}
 	}
@@ -142,7 +143,7 @@ wait:
 	stopTagged(c.Turn, c.Grace)
 	tree.forget()
 	end.ExitCode = ExitCode(cmd.ProcessState, err)
-	end.Duration = time.Since(began)
+	end.Duration = clock.Since(began)
 	// A start cut inside a line may be the end of a key: its first word goes.
 	b, cut := out.tail.Lines()
 	end.Output, end.OutputBytes = redact.CutStart(strings.ToValidUTF8(string(b), ""), cut), out.n.Load()

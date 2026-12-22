@@ -60,7 +60,7 @@ func (copyBackend) Open(r Request) (*Space, error) {
 	if err != nil {
 		return nil, &Refusal{"the folder is not an existing directory"}
 	}
-	s := &Space{ID: r.ID, Backend: Copy, Ref: r.Ref, Root: filepath.Join(r.Workdir, r.ID), Workdir: r.Workdir, stop: ctxOf(r)}
+	s := &Space{ID: r.ID, Key: r.Key.String(), Backend: Copy, Ref: r.Ref, Root: filepath.Join(r.Workdir, r.ID), Workdir: r.Workdir, stop: ctxOf(r)}
 	s.Dir = s.Root
 	// What a failed attempt or a failed close left, with no record, is this
 	// job's own: it is moved aside, never used (remove.go).
@@ -152,7 +152,7 @@ func openPlaces(r Request) (*Space, error) {
 	} else if errors.Is(err, ErrOldGit) || errors.Is(err, ErrDiscardRecovery) {
 		return nil, err // a copy of its own, never moved aside for a new one
 	}
-	s := &Space{ID: r.ID, Backend: Copy, Root: filepath.Join(r.Workdir, r.ID), Workdir: r.Workdir, stop: ctxOf(r)}
+	s := &Space{ID: r.ID, Key: r.Key.String(), Backend: Copy, Root: filepath.Join(r.Workdir, r.ID), Workdir: r.Workdir, stop: ctxOf(r)}
 	s.Dir = s.Root
 	// What a failed attempt or a failed close left, with no record, is this
 	// job's own: it is moved aside, never used (remove.go).
@@ -460,7 +460,7 @@ func openSnapshot(r Request) (*Space, error) {
 	} else if errors.Is(err, ErrOldGit) || errors.Is(err, ErrDiscardRecovery) {
 		return nil, err // a copy of its own, never moved aside for a new one
 	}
-	s := &Space{ID: r.ID, Backend: Copy, Ref: r.Ref, Root: filepath.Join(r.Workdir, r.ID), Workdir: r.Workdir,
+	s := &Space{ID: r.ID, Key: r.Key.String(), Backend: Copy, Ref: r.Ref, Root: filepath.Join(r.Workdir, r.ID), Workdir: r.Workdir,
 		Method: MethodSnapshot, Snapshot: r.Snapshot.ID, Opaque: topmost(append([]string(nil), r.Snapshot.Opaque...)),
 		NoGitBelow: true, stop: ctxOf(r)}
 	s.Dir = s.Root

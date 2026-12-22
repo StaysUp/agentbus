@@ -53,10 +53,8 @@ func TestPackageLayers(t *testing.T) {
 		pkgs      []string // these packages, and every subpackage
 		mayNotUse []string
 	}{
-		{[]string{"harness"}, append([]string{"run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
-			"cost", "replay", "store", "body", "logfile", "settings", "cmd"}, jobSide...)},
-		{[]string{"settings"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
-			"cost", "replay", "store", "body", "logfile", "cmd"}, jobSide...)},
+		{[]string{"harness"}, anything},
+		{[]string{"settings"}, anything},
 		{[]string{"gateway", "adapter", "event", "cost", "replay", "store", "body", "logfile"},
 			append([]string{"run", "agents", "workspace", "isolation", "api"}, jobSide...)},
 		{[]string{"run"}, append([]string{"agents", "workspace", "isolation", "api"}, jobSide...)},
@@ -71,8 +69,7 @@ func TestPackageLayers(t *testing.T) {
 		{[]string{"queue"}, []string{"jobs", "runner", "api"}},
 		{[]string{"jobs"}, []string{"runner", "api"}},
 		{[]string{"runner"}, []string{"api"}},
-		{[]string{"folders"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
-			"cost", "replay", "store", "body", "logfile", "settings", "cmd"}, jobSide...)},
+		{[]string{"folders"}, anything},
 		{controlSide, []string{"folders", "connector", "isolation", "runner"}},
 		// The folder side uses the queue's types for its answers (and
 		// through them harness), and nothing of the runner side or of the
@@ -84,26 +81,22 @@ func TestPackageLayers(t *testing.T) {
 		// applied, a workspace's applied state and its fold, uses nothing of
 		// the module: the record folds it, the queue holds it, and the folder
 		// side, which uses the queue's types, must not reach the record.
-		{[]string{"applied"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
-			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials", "ids"}, jobSide...)},
+		{[]string{"applied"}, anything},
 		// credentials, where control's gateway gets a credential, uses
-		// nothing of the module.
+		// nothing of the module but redact: the redactor learns each secret
+		// it keeps, so the secret is hidden in any text.
 		{[]string{"credentials"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
 			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs"}, jobSide...)},
 		// models, the lists of models control reads, uses nothing of the
 		// module.
-		{[]string{"models"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
-			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials"}, jobSide...)},
+		{[]string{"models"}, anything},
 		// netjail, which closes an agent off from the network, uses
 		// nothing of the module.
-		{[]string{"netjail"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
-			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials"}, jobSide...)},
+		{[]string{"netjail"}, anything},
 		// homefiles, which copies the policy's home_files into a session's
 		// home, uses nothing of the module.
-		{[]string{"homefiles"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
-			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials", "netjail"}, jobSide...)},
-		{[]string{"blobs"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
-			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector"}, jobSide...)},
+		{[]string{"homefiles"}, anything},
+		{[]string{"blobs"}, anything},
 		// wall, the wall around a turn's processes, uses nothing of the
 		// module but proctag (a turn's tag passes the wall), and only the
 		// runner side uses it: control knows a wall by its level and the
@@ -116,24 +109,19 @@ func TestPackageLayers(t *testing.T) {
 		// process's state, racetest, the race setting of a test's
 		// children, and testchild, the stacks of a test's children, use
 		// nothing of the module, so every package's tests may use them.
-		{[]string{"testwait", "proctest", "racetest", "testchild"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
-			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials", "netjail",
-			"homefiles", "applied", "models", "ids", "wall", "machine", "toolreg", "tools", "redact"}, jobSide...)},
+		{[]string{"testwait", "proctest", "racetest", "testchild"}, anything},
 		// proctag, a turn's tag on its processes, uses nothing of the
 		// module, so every package may use it.
-		{[]string{"proctag"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
-			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials", "netjail",
-			"homefiles", "applied", "models", "ids", "wall", "machine", "toolreg", "tools", "redact", "testwait", "proctest", "racetest", "testchild"}, jobSide...)},
+		{[]string{"proctag"}, anything},
 		// brand, the brand kit's icons, uses nothing of the module, so
 		// every package may use it.
-		{[]string{"brand"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
-			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials", "netjail",
-			"homefiles", "applied", "models", "ids", "wall", "machine", "toolreg", "tools", "redact", "cockpit"}, jobSide...)},
+		{[]string{"brand"}, anything},
 		// redact, the one redactor of secrets in text, uses nothing of the
 		// module, so every package may use it.
-		{[]string{"redact"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
-			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials", "netjail",
-			"homefiles", "applied", "models", "ids", "wall", "machine", "toolreg", "tools"}, jobSide...)},
+		{[]string{"redact"}, anything},
+		// clock, the one way product code reads the time, uses nothing of
+		// the module, so every package may use it.
+		{[]string{"clock"}, anything},
 	} {
 		for _, top := range c.pkgs {
 			pkgs := packagesUnder(t, top)
@@ -143,6 +131,12 @@ func TestPackageLayers(t *testing.T) {
 			for _, pkg := range pkgs {
 				for _, dep := range deps(t, pkg) {
 					for _, bad := range c.mayNotUse {
+						if bad == anything[0] {
+							if dep != module+"/"+top && !strings.HasPrefix(dep, module+"/"+top+"/") {
+								t.Errorf("%s uses %s", strings.TrimPrefix(pkg, module+"/"), strings.TrimPrefix(dep, module+"/"))
+							}
+							continue
+						}
 						if dep == module+"/"+bad || strings.HasPrefix(dep, module+"/"+bad+"/") {
 							t.Errorf("%s uses %s", strings.TrimPrefix(pkg, module+"/"), strings.TrimPrefix(dep, module+"/"))
 						}
@@ -152,6 +146,11 @@ func TestPackageLayers(t *testing.T) {
 		}
 	}
 }
+
+// anything, as a row's mayNotUse, is every package of the module outside
+// the package's own tree: a package that uses nothing of the module says so
+// with it, so a package added later is never missing from its list.
+var anything = []string{"*"}
 
 // controlPackages are the control side: they never touch a person's folder.
 var controlPackages = []string{"api", "jobs", "queue", "agents", "packages", "store", "gateway", "replay", "settings", "credentials", "models"}

@@ -75,7 +75,7 @@ func TestReplayedClaudeTurn(t *testing.T) {
 	}
 	waitClosedN(t, svc, id, 2)
 	r := readReport(t, report)
-	if got := argsOf(t, r.Args, id); got != "--settings SETTINGS -p --output-format json --append-system-prompt HINT --allowedTools EDIT,Bash,mcp__NAME --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage -- which word?" {
+	if got := argsOf(t, r.Args, id); got != "--settings SETTINGS -p --output-format json --append-system-prompt HINT --allowedTools EDIT,Bash,mcp__NAME --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop -- which word?" {
 		t.Errorf("args %q, want a fresh claude with no --resume", got)
 	}
 	recs, err := svc.store.After(0, store.Filter{Session: id, Only: true}, 1000)
@@ -259,7 +259,7 @@ func TestReplayFallsBackToResumeForOldSessions(t *testing.T) {
 		t.Fatalf("%d %s, want 202 by resume", code, raw)
 	}
 	waitClosedN(t, svc, id, 2)
-	if got := argsOf(t, readReport(t, report).Args, id); got != "--settings SETTINGS -p --output-format json --append-system-prompt HINT --resume "+idA+" --allowedTools EDIT,Bash,mcp__NAME --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage -- next" {
+	if got := argsOf(t, readReport(t, report).Args, id); got != "--settings SETTINGS -p --output-format json --append-system-prompt HINT --resume "+idA+" --allowedTools EDIT,Bash,mcp__NAME --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop -- next" {
 		t.Errorf("args %q, want --resume", got)
 	}
 	if c, from := continuityOf(t, svc, id, out["turn"].(string)); c != "resume" || from != "" {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/staysup/agentbus/adapter"
 	"github.com/staysup/agentbus/event"
@@ -457,7 +458,8 @@ func (Adapter) Line(body []byte) []byte {
 
 // Prompted: a user message carries prompt as its content string, as one of
 // its text blocks, or as its words with Claude Code's reminder blocks left
-// out (personsWords), as RequestEvents reads the person's words.
+// out (personsWords), as RequestEvents reads the person's words; or, for a
+// prompt that runs a command, the block that names it (commandBlock).
 func (Adapter) Prompted(body []byte, prompt string) bool {
 	var req request
 	if json.Unmarshal(body, &req) != nil {
@@ -479,7 +481,31 @@ func (Adapter) Prompted(body []byte, prompt string) bool {
 			}
 		}
 	}
-	return adapter.HasPrompt(prompt, texts...)
+	return adapter.HasPrompt(prompt, texts...) || adapter.HasPrompt(commandBlock(prompt), texts...)
+}
+
+// commandBlock is the text block Claude Code sends in place of a prompt that
+// runs a command or a skill ("/name arguments"), the command's own text in a
+// block after it; "" for a prompt that starts with no slash, as one with a
+// space before the slash, which is sent as typed. With no arguments their tag
+// is left out (2.1.353, 2026-12-19, issue #574: no request carried the
+// prompt, so the agent's own calls read as side calls).
+// /review, and a skill with context: fork, run in a subagent of Claude Code's
+// and send no such block.
+func commandBlock(prompt string) string {
+	name, ok := strings.CutPrefix(prompt, "/")
+	args := ""
+	if i := strings.IndexFunc(name, unicode.IsSpace); i >= 0 {
+		name, args = name[:i], strings.TrimSpace(name[i:])
+	}
+	if !ok || name == "" {
+		return ""
+	}
+	b := "<command-message>" + name + "</command-message>\n<command-name>/" + name + "</command-name>\n"
+	if args != "" {
+		b += "<command-args>" + args + "</command-args>\n"
+	}
+	return b
 }
 
 // canonContent decodes a content field with numbers kept as written, then

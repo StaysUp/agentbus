@@ -298,7 +298,7 @@ func scanKey(sc interface{ Scan(...any) error }) (Key, error) {
 }
 
 func (q *Queue) key(where string, args ...any) (Key, error) {
-	k, err := scanKey(q.db.QueryRow(`SELECT `+keyCols+` FROM api_keys WHERE `+where, args...))
+	k, err := scanKey(q.rd.QueryRow(`SELECT `+keyCols+` FROM api_keys WHERE `+where, args...))
 	if errors.Is(err, sql.ErrNoRows) {
 		return k, ErrNotFound
 	}

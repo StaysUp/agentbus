@@ -65,7 +65,7 @@ brew trust --formula staysup/tap/agentbus
 brew install staysup/tap/agentbus
 ```
 
-**From source** (Go 1.27.1 or later). A source build serves the API only; `agentbus up` then prints
+**From source** (Go 1.27.5 or later). A source build serves the API only; `agentbus up` then prints
 the one command that adds the cockpit.
 
 ```sh

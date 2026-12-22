@@ -54,13 +54,26 @@ entry, and run the tests: `api/docs_test.go` checks that `/docs` serves the file
 - Source: https://go.googlesource.com/sys
 - License: BSD 3-Clause, Copyright 2009 The Go Authors.
 
-### golang.org/x/text v0.14.0
+### golang.org/x/text v0.39.0
 
 - What: Unicode normalization (`unicode/norm`), so two spellings of one file name, composed and
   decomposed, compare as the disk takes them (`workspace/samename.go`). It was already in the
-  binary through kin-openapi; 0.6.8 uses it directly.
+  binary through kin-openapi; 0.6.8 uses it directly. Its full case folding (`cases`) is used
+  there too. 0.7.1 takes v0.39.0, which fixes an endless loop in `unicode/norm` on invalid UTF-8
+  (GO-2026-5970) and, built with Go 1.27, uses Unicode 17.0.0 tables in place of 15.0.0.
 - Source: https://go.googlesource.com/text
 - License: BSD 3-Clause, Copyright 2009 The Go Authors.
+
+### klauspost/compress v1.20.5
+
+- What: decodes zstd request and reply bodies so the gateway can read them (`gateway/gateway.go`,
+  `decode`). codex-cli sends its requests zstd-compressed. Only `zstd` is used, which brings in
+  `fse`, `huff0`, `zstd/internal/xxhash` and `internal/*`. 0.7.1 takes v1.20.5, which fixes a
+  panic on crafted zstd input (GO-2026-6865, GHSA-fpmh-frq8-7rj8).
+- Source: https://github.com/klauspost/compress
+- License: BSD 3-Clause, Copyright (c) 2012 The Go Authors and (c) 2019 Klaus Post;
+  `internal/snapref` BSD 3-Clause, Copyright (c) 2011 The Snappy-Go Authors. The module's
+  `gzhttp` (Apache 2.0) and `s2/cmd` parts (MIT) are not in the binary.
 
 ### gopkg.in/yaml.v3 v3.0.1
 

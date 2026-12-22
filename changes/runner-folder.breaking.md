@@ -18,16 +18,35 @@
 
      ```sh
      mkdir -p -m 700 ~/.local/share/agentbus-runner/state
-     mv ~/.local/share/agentbus/folders.json \
+     mv -n ~/.local/share/agentbus/folders.json \
        ~/.local/share/agentbus/runner.json ~/.local/share/agentbus-runner/state/
      ```
 
      `agentbus up` refuses to start until you have, and prints the lines
-     with your own folders. On a machine that ran only a runner, move the
+     with your own folders. If both folders already hold these files and
+     they name different machines or sign-ins, it refuses without printing
+     any line: it names both sets, and you choose one and move the other
+     aside. On a machine that ran only a runner, move the
      same two files from its old folder the same way.
   4. Upgrade and start AgentBus.
-  5. Remove the old folders. On the machine that runs `agentbus up` (use your
-     `AGENTBUS_HOME` in place of `~/.local/share/agentbus` if you set one):
+  5. Remove the old folders. First save any old copy that still holds
+     changes, if step 2 missed one: each copy is a git checkout, and a copy
+     whose `git status` lists files has work that was never applied. This
+     keeps each one as a patch against its own commit:
+
+     ```sh
+     mkdir -p ~/agentbus-old-copies
+     for c in ~/.local/share/agentbus-copies/ws_*; do
+       [ -d "$c/.git" ] || continue
+       [ -n "$(git -C "$c" status --porcelain)" ] || continue
+       git -C "$c" add -N . && git -C "$c" diff --binary HEAD \
+         > ~/agentbus-old-copies/"$(basename "$c")".patch
+       git -C "$c" rev-parse HEAD >> ~/agentbus-old-copies/"$(basename "$c")".patch.base
+     done
+     ```
+
+     Then, on the machine that runs `agentbus up` (use your `AGENTBUS_HOME`
+     in place of `~/.local/share/agentbus` if you set one):
 
      ```sh
      rm -rf ~/.local/share/agentbus-copies

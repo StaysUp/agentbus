@@ -922,6 +922,18 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
+	a.openSession(w, r, body, nil, func(s CreateSessionResponse) { writeJSON(w, http.StatusCreated, s) })
+}
+
+// openSession makes the session body asks for, or finds the one its
+// idempotency key made, and hands it to done. Any other outcome (a refusal,
+// a typed folder's 202) is answered on w, and done is not called. POST
+// /api/v0/sessions and a first turn that names its folder (POST
+// /api/v0/turns, firstTurn) both open sessions here. With plan, nothing is
+// written: what opening it writes (the workspace, the session with its key,
+// its agent, the opener's on) is put in plan for the turn's job to write
+// (recordPlan), and done gets the session it will be.
+func (a *API) openSession(w http.ResponseWriter, r *http.Request, body SessionRequest, plan *sessionPlan, done func(CreateSessionResponse)) {
 	switch body.Report {
 	case "", queue.OnReportDone, queue.OnReportEvery, ReportNone:
 	default:
@@ -935,15 +947,21 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "workspace must name a workspace: leave it out or send a workspace id, never an empty one")
 		return
 	}
-	// The session's agent, read as it is now; it is set once the session is
-	// recorded (store.SetSessionAgent), a retry's too.
+	// The session's agent, read as it is now, once the key is known to make
+	// a new session (resolve, below): a retry of a key that made one answers
+	// it even when its agent was removed since. It is set once the session
+	// is recorded (store.SetSessionAgent), a retry's too.
 	var own agents.Agent
-	if body.Agent != "" {
+	readOwn := func() bool {
+		if body.Agent == "" {
+			return true
+		}
 		var err error
 		if own, err = a.resolveAgent(body.Agent); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
-			return
+			return false
 		}
+		return true
 	}
 	// A turn token creates a session in its own workspace (the ask opens one
 	// beside the asker, in the same copy) or in one its session made; the main
@@ -1061,6 +1079,11 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 	}
 	hash := requestHash(parts...)
 	id := queue.NewID("")
+	if plan != nil && body.IdempotencyKey != "" {
+		// From the key: two sends of one request plan one session, so the
+		// queue matches the second to the first's job by its key.
+		id = requestHash("turn session", body.IdempotencyKey, hash)[:16]
+	}
 	var boundInTx ids.AgentID
 	var boundDone bool
 	var bindAgent func(string) error
@@ -1074,57 +1097,71 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 	}
-	a.idempotentCreateWith(w, r, event.SessionCreated, "$.session", body.IdempotencyKey, hash, sessionConflict, id,
-		func() (event.Event, bool) {
-			if fromFolder {
-				p, ok := a.folderPlace(w, r, c, body)
-				if !ok {
-					return event.Event{}, false
-				}
-				made, ok := a.agentWorkspace(w, r, c, own, p, askedWorkspaceID(id, body.IdempotencyKey, hash))
-				if !ok {
-					return event.Event{}, false
-				}
-				wsID = ids.WorkspaceID(made)
-			}
-			// A workspace still being made (its folder is being checked)
-			// takes the session: its turns wait for the workspace
-			// (pendingWorkspace). One whose check was refused does not.
-			ws, _, refused, ok, err := a.workspaceOrPending(wsID)
-			if err != nil {
-				a.internal(w)
-				return event.Event{}, false
-			}
+	// resolve is the session.created to write, once the key is known to make a
+	// new session.
+	resolve := func() (event.Event, bool) {
+		if !readOwn() {
+			return event.Event{}, false
+		}
+		if fromFolder {
+			p, ok := a.folderPlace(w, r, c, body)
 			if !ok {
-				writeError(w, http.StatusNotFound, "no such workspace")
 				return event.Event{}, false
 			}
-			if refused != "" {
-				writeError(w, http.StatusBadRequest, refused)
+			p.plan = plan
+			made, ok := a.agentWorkspace(w, r, c, own, p, askedWorkspaceID(id, body.IdempotencyKey, hash))
+			if !ok {
 				return event.Event{}, false
 			}
-			switch {
-			case fromFolder:
-				// Picked from the agent's mode (agentWorkspace).
-			case narrowFor != "":
-				if ws.ID, ok = a.askedWorkspace(w, r, c, ws, narrowFor, askedWorkspaceID(id, body.IdempotencyKey, hash)); !ok {
-					return event.Event{}, false
-				}
-			case body.Agent != "":
-				// The caller named this workspace, and the session's agent is
-				// bound with it, so a workspace that gives it more room than
-				// its mode is refused now, as its first turn would be
-				// (queue.ModeRefusal), before anything is recorded.
-				// agentWorkspace holds every path where AgentBus picks.
-				where := queue.Spec{Folder: ws.Folder, FolderRef: ws.FolderRef, Isolate: ws.Sandbox, Mode: ModeOf(ws), AgentID: body.Agent, AgentMode: own.Mode}
-				if why := queue.ModeRefusal(queue.KindTurn, where); why != "" {
-					writeError(w, http.StatusConflict, why)
-					return event.Event{}, false
-				}
+			wsID = ids.WorkspaceID(made)
+		}
+		// A workspace still being made (its folder is being checked)
+		// takes the session: its turns wait for the workspace
+		// (pendingWorkspace). One whose check was refused does not.
+		ws, _, refused, ok, err := a.workspaceOrPending(wsID)
+		if plan != nil {
+			ws, ok, err = plan.workspace, true, nil // as planned, written or not
+		}
+		if err != nil {
+			a.internal(w)
+			return event.Event{}, false
+		}
+		if !ok {
+			writeError(w, http.StatusNotFound, "no such workspace")
+			return event.Event{}, false
+		}
+		if refused != "" {
+			writeError(w, http.StatusBadRequest, refused)
+			return event.Event{}, false
+		}
+		switch {
+		case fromFolder:
+			// Picked from the agent's mode (agentWorkspace).
+		case narrowFor != "":
+			if ws.ID, ok = a.askedWorkspace(w, r, c, ws, narrowFor, askedWorkspaceID(id, body.IdempotencyKey, hash)); !ok {
+				return event.Event{}, false
 			}
-			return event.Event{ID: "sc_" + id, Kind: event.SessionCreated, Time: a.cfg.Now().UTC(),
-				Session: id, Workspace: ws.ID, Title: title, Origin: asker, ReviewsTurn: reviewsTurn, ReviewsWorkspace: reviewsWS}, true
-		},
+		case body.Agent != "":
+			// The caller named this workspace, and the session's agent is
+			// bound with it, so a workspace that gives it more room than
+			// its mode is refused now, as its first turn would be
+			// (queue.ModeRefusal), before anything is recorded.
+			// agentWorkspace holds every path where AgentBus picks.
+			where := queue.Spec{Folder: ws.Folder, FolderRef: ws.FolderRef, Isolate: ws.Sandbox, Mode: ModeOf(ws), AgentID: body.Agent, AgentMode: own.Mode}
+			if why := queue.ModeRefusal(queue.KindTurn, where); why != "" {
+				writeError(w, http.StatusConflict, why)
+				return event.Event{}, false
+			}
+		}
+		return event.Event{ID: "sc_" + id, Kind: event.SessionCreated, Time: a.cfg.Now().UTC(),
+			Session: id, Workspace: ws.ID, Title: title, Origin: asker, ReviewsTurn: reviewsTurn, ReviewsWorkspace: reviewsWS}, true
+	}
+	if plan != nil {
+		a.planSession(w, c, body, &own, asker, hash, id, plan, resolve, done)
+		return
+	}
+	a.idempotentCreateWith(w, r, event.SessionCreated, "$.session", body.IdempotencyKey, hash, sessionConflict, id,
+		resolve,
 		bindAgent,
 		func(sID string) {
 			sWS, sTitle, ok, err := a.cfg.Store.SessionWorkspace(sID)
@@ -1168,7 +1205,7 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 				a.internal(w)
 				return
 			}
-			writeJSON(w, http.StatusCreated, CreateSessionResponse{Session: sID, Workspace: sWS, Title: sTitle, ReviewsWorkspace: rWS})
+			done(CreateSessionResponse{Session: sID, Workspace: sWS, Title: sTitle, ReviewsWorkspace: rWS})
 		})
 }
 
@@ -1207,6 +1244,8 @@ type sessionPlace struct {
 	asker     *store.Workspace
 	folderRef string
 	machine   string
+	// plan, when set, takes the workspace's write instead (openSession).
+	plan *sessionPlan
 }
 
 // agentWorkspace is the one rule for the workspace of a session whose
@@ -1262,6 +1301,9 @@ func (a *API) agentWorkspace(w http.ResponseWriter, r *http.Request, c *caller, 
 		a.internal(w)
 		return "", false
 	} else if found {
+		if p.plan != nil {
+			p.plan.workspace = made
+		}
 		return made.ID, true
 	}
 	sb := true
@@ -1303,6 +1345,10 @@ func (a *API) agentWorkspace(w http.ResponseWriter, r *http.Request, c *caller, 
 		} else {
 			e.Folder, e.FolderRef = ws.Folder, ws.FolderRef
 		}
+	}
+	if p.plan != nil {
+		p.plan.planWorkspace(e)
+		return id, true
 	}
 	err := a.withLive(r, func() error {
 		_, err := a.cfg.Store.AppendOnce(e)
@@ -1349,6 +1395,14 @@ func (a *API) folderDirectWorkspace(w http.ResponseWriter, r *http.Request, c *c
 			writeError(w, http.StatusForbidden, turnWorkspaceRefused)
 			return "", false
 		}
+		if p.plan != nil {
+			ws, ok, err := a.cfg.Store.Workspace(ids.WorkspaceID(found))
+			if err != nil || !ok {
+				a.internal(w)
+				return "", false
+			}
+			p.plan.workspace = ws
+		}
 		return found, true
 	}
 	sb := false
@@ -1359,6 +1413,10 @@ func (a *API) folderDirectWorkspace(w http.ResponseWriter, r *http.Request, c *c
 	id := "ws_" + requestHash("direct workspace", body.Machine, body.FolderRef)[:16]
 	e := event.Event{ID: "wc_" + id, Kind: event.WorkspaceCreated, Time: a.cfg.Now().UTC(),
 		Workspace: id, FolderRef: body.FolderRef, Machine: body.Machine, Sandbox: &sb, Mode: store.ModeDirect, Origin: c.origin()}
+	if p.plan != nil {
+		p.plan.planWorkspace(e)
+		return id, true
+	}
 	err = a.withLive(r, func() error {
 		_, err := a.cfg.Store.AppendOnce(e)
 		return err

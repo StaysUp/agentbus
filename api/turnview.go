@@ -135,6 +135,15 @@ func jobState(j queue.Job, held map[string]bool) string {
 	return s
 }
 
+// foundRef is the turn findTurn found, by its session: the record's, else
+// its job's. findTurn always gives one of them.
+func foundRef(rec *store.Turn, j *queue.Job) store.TurnRef {
+	if rec != nil {
+		return store.TurnRef{Session: rec.Session, Turn: rec.ID}
+	}
+	return store.TurnRef{Session: turnSession(*j), Turn: j.Turn}
+}
+
 // waiting is the turn of a job whose turn has not started: queued, or ended
 // before it started, with why.
 func (a *API) waiting(j queue.Job, held map[string]bool) Turn {
@@ -205,12 +214,7 @@ func (a *API) turns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := TurnList{Store: list.Store, Seq: list.Seq, Turns: []Turn{}, NextBefore: list.NextBefore}
-	// The held calls, read once for the page: a turn's waiting-for-approval.
-	held, err := a.cfg.Store.HeldTurns()
-	if err != nil {
-		a.internal(w)
-		return
-	}
+	var queued []queue.Job
 	if a.cfg.Queue != nil && tq.Before == 0 {
 		waiting, err := a.cfg.Queue.Waiting(queue.DefaultTeam)
 		if err != nil {
@@ -219,7 +223,7 @@ func (a *API) turns(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, j := range waiting {
 			if !started(j) && (tq.Session == "" || turnSession(j) == tq.Session) {
-				out.Turns = append(out.Turns, a.waiting(j, held))
+				queued = append(queued, j)
 			}
 		}
 	}
@@ -238,6 +242,26 @@ func (a *API) turns(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		a.internal(w)
 		return
+	}
+	// The held calls of the page's turns, read once for the page: a turn's
+	// waiting-for-approval.
+	turns := make([]store.TurnRef, 0, len(queued)+len(list.Turns)+len(never))
+	for _, j := range queued {
+		turns = append(turns, store.TurnRef{Session: turnSession(j), Turn: j.Turn})
+	}
+	for _, t := range list.Turns {
+		turns = append(turns, store.TurnRef{Session: t.Session, Turn: t.ID})
+	}
+	for _, j := range never {
+		turns = append(turns, store.TurnRef{Session: turnSession(j), Turn: j.Turn})
+	}
+	held, err := a.cfg.Store.HeldTurns(turns)
+	if err != nil {
+		a.internal(w)
+		return
+	}
+	for _, j := range queued {
+		out.Turns = append(out.Turns, a.waiting(j, held))
 	}
 	for _, t := range list.Turns {
 		// A turn that ended before it started goes where it was asked for,
@@ -312,7 +336,7 @@ func (a *API) oneTurn(w http.ResponseWriter, r *http.Request, id string) (Turn, 
 	if !ok {
 		return Turn{}, false, nil
 	}
-	held, err := a.cfg.Store.HeldTurns()
+	held, err := a.cfg.Store.HeldTurns([]store.TurnRef{foundRef(rec, j)})
 	if err != nil {
 		a.internal(w)
 		return Turn{}, false, err
@@ -498,14 +522,8 @@ func (a *API) getSession(w http.ResponseWriter, _ *http.Request, id string) {
 			return
 		}
 		if ok {
-			// The copy's row names the sign-in that holds it; a client reads
-			// the machine (queue/machines.go).
-			machine, err := a.cfg.Queue.MachineOf(wsp.Runner)
-			if err != nil {
-				a.internal(w)
-				return
-			}
-			cp = &SessionCopy{Runner: machine, Kind: wsp.Kind, Name: wsp.Space, Folder: wsp.FolderRef,
+			// The copy belongs to its machine (queue/machines.go).
+			cp = &SessionCopy{Runner: wsp.Machine, Kind: wsp.Kind, Name: wsp.Space, Folder: wsp.FolderRef,
 				Closed: wsp.Closed, Removed: wsp.Removed, Error: wsp.RemovalError}
 			if wsp.Closed != nil {
 				closed[ws] = *wsp.Closed

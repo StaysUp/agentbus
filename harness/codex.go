@@ -71,9 +71,10 @@ func (codex) Info() Info {
 		// under CODEX_HOME, which must exist.
 		ConfigEnv: "CODEX_HOME", ConfigDir: ".codex",
 		// The local login (Info.LocalLoginLinks): its login is
-		// $CODEX_HOME/auth.json, and a turn in its agent's own home reaches
-		// the person's at the default place, ~/.codex/auth.json, through a
-		// link. A CODEX_HOME of the person's own is theirs and is not
+		// $CODEX_HOME/auth.json, and a turn of an agent with its own home,
+		// on the person's login, reaches the person's at the default place,
+		// ~/.codex/auth.json, through a link in a CODEX_HOME of the turn's
+		// own, never in the agent's home (run's borrowsLogin). A CODEX_HOME of the person's own is theirs and is not
 		// reached (his rule, 2026-12-17, DESIGN_packages 16.11a). a fresh CODEX_HOME with
 		// auth.json linked ran a whole turn on the person's login, and the
 		// person's file kept its size, time and inode (codex-cli 0.164.0,
@@ -82,6 +83,37 @@ func (codex) Info() Info {
 		// temp file and no rename (codex-rs/login/src/auth/storage.rs at
 		// rust-v0.164.0). Re-check on each pinned codex.
 		LocalLoginLinks: []string{".codex/auth.json"},
+		// A login of the agent's own (Info.HomeLogin): $CODEX_HOME/auth.json
+		// in the home's config folder, which codex renews in place. File
+		// storage is pinned on every command line of it,
+		// cli_auth_credentials_store="file" (learn.chatgpt.com/docs/auth/
+		// ci-cd-auth, read 2026-12-21), so a keyring setting in the
+		// agent's own config.toml never moves the login out of the home.
+		// -c is taken at codex's root, before the subcommand, by exec,
+		// login, logout and login status alike (codex --help and codex
+		// login --help, 2026-12-21). OpenAI says not to share one file
+		// across concurrent jobs; codex renews only when last_refresh is
+		// about 8 days old, so no queueing rule until a live test shows a
+		// race.
+		//
+		// Clear: the credentials codex reads from its environment in place
+		// of auth.json, read in codex-rs/login/src/auth/manager.rs on main
+		// (2026-12-21; codex-cli 0.164.0 installed here):
+		// CODEX_ACCESS_TOKEN (read on every load_auth, ahead of the stored
+		// login), CODEX_API_KEY (read when the caller enables it, and then
+		// ahead of all else), and OPENAI_API_KEY (its read_openai_api_key_
+		// from_env helper). learn.chatgpt.com/docs/auth (read the same day)
+		// names no other. No Settings: config.toml sets no environment
+		// variable of codex's own, -c wins over it, and the turn's provider
+		// is the built-in openai, which no config.toml can redefine
+		// (codex-cli 0.164.0, 2026-12-21: a config.toml naming
+		// [model_providers.openai] does not load, "Built-in providers
+		// cannot be overridden"; -c model_provider="openai" wins over a
+		// config.toml's own model_provider).
+		HomeLogin: &HomeLogin{Login: []string{"login"}, Logout: []string{"logout"},
+			Pin:   []string{"-c", `cli_auth_credentials_store="file"`},
+			Clear: []string{"CODEX_ACCESS_TOKEN", "CODEX_API_KEY", "OPENAI_API_KEY"},
+			Files: []string{".codex/auth.json"}},
 		// What codex writes in the real home on a turn, measured with every
 		// other home write refused (2026-12-07, codex-cli 0.164.0, srt
 		// 0.0.83, macOS 13): without its databases it does not start. Each

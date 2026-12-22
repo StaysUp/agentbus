@@ -234,7 +234,7 @@ func listedApp(c *caller) bool {
 
 // toolsListed stores the turn's tools.listed at its first tools/list: the
 // tools list served it, and the harness's own tools hidden from it
-// (harness.Info.ToolsHidden). Only a turn token lists for a turn. Names only.
+// (harness.Info.Replacements, its whole tools). Only a turn token lists for a turn. Names only.
 // A list the store cannot keep is still served: the record misses one event,
 // and the service log says so.
 func (a *API) toolsListed(r *http.Request, list []mcpTool) {
@@ -256,8 +256,10 @@ func (a *API) toolsListed(r *http.Request, list []mcpTool) {
 	}
 	var hidden []event.HiddenTool
 	if h, ok := harness.Get(name); ok {
-		for _, n := range h.Info().ToolsHidden {
-			hidden = append(hidden, event.HiddenTool{Name: n, Why: harness.ToolsHiddenWhy})
+		for _, r := range h.Info().Replacements {
+			if r.Whole() {
+				hidden = append(hidden, event.HiddenTool{Name: r.Tool, Why: r.Why})
+			}
 		}
 	}
 	e := event.Event{ID: newEventID(), Kind: event.ToolsListed, Time: a.cfg.Now().UTC(), Session: g.Session, Turn: g.Turn,

@@ -354,13 +354,13 @@ func TestRunWithSessionRunsNextTurnInSameSession(t *testing.T) {
 		// server is on and subagents are allowed, and each harness's own
 		// sandbox is off inside AgentBus's wall.
 		{"claude", claudeResultA, idA, nil, "haiku",
-			"--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --append-system-prompt HINT --resume ID --allowedTools EDIT,Bash,mcp__NAME --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage --model haiku -- --next"},
+			"--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --append-system-prompt HINT --resume ID --allowedTools EDIT,Bash,mcp__NAME --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop --model haiku -- --next"},
 		// Read-only turns retired (B12): read_only is accepted and ignored, so
 		// true gets the same normal args as the default.
 		{"claude", claudeResultA, idA, true, "haiku",
-			"--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --append-system-prompt HINT --resume ID --allowedTools EDIT,Bash,mcp__NAME --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage --model haiku -- --next"},
+			"--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --append-system-prompt HINT --resume ID --allowedTools EDIT,Bash,mcp__NAME --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop --model haiku -- --next"},
 		{"claude", claudeResultA, idA, false, "",
-			"--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --append-system-prompt HINT --resume ID --allowedTools EDIT,Bash,mcp__NAME --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage -- --next"},
+			"--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --append-system-prompt HINT --resume ID --allowedTools EDIT,Bash,mcp__NAME --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop -- --next"},
 		{"codex", codexEventsA, codexIDA, nil, "",
 			codexOwnArgs + ` exec --skip-git-repo-check --sandbox danger-full-access -c developer_instructions=HINT -c mcp_servers.NAME.url=TOOLS -c mcp_servers.NAME.bearer_token_env_var="AGENTBUS_TOKEN" --disable apps --disable plugins -c agents.enabled=false --disable multi_agent --disable multi_agent_v2 resume --json -- ID --next`},
 		{"codex", codexEventsA, codexIDA, true, "",
@@ -492,9 +492,9 @@ func TestRunWithSessionRefusals(t *testing.T) {
 		// session's first turn on an agent gave it (session.agent); nothing
 		// else. A turn that cannot start touches no copy, so it records no
 		// turn.changed.
-		for _, e := range evs {
-			if e.Kind != "turn.ended" && e.Kind != "session.agent" {
-				t.Errorf("a refused turn stored %s", e.Kind)
+		for _, k := range notRunners(evs) {
+			if k != "turn.ended" && k != "session.agent" {
+				t.Errorf("a refused turn stored %s", k)
 			}
 		}
 	}
@@ -538,8 +538,8 @@ func TestRunWithSessionRefusals(t *testing.T) {
 	if evs, err := svc.store.After(before, store.Filter{}, 10); err != nil {
 		t.Fatal(err)
 	} else {
-		for _, e := range evs {
-			if e.Kind != "turn.ended" { // control's session-less reactor trigger
+		for _, k := range notRunners(evs) {
+			if k != "turn.ended" { // control's session-less reactor trigger
 				t.Error("a queued turn stored events before its turn started")
 			}
 		}
@@ -571,7 +571,7 @@ func TestRunWithSessionRefusals(t *testing.T) {
 
 	// Body refusals, as runs.
 	const badPrompt = "prompt must be from 1 byte to 256 KiB, with no NUL byte"
-	const badBody = "the body must be one JSON object with session, agent and prompt, and optionally model and idempotency_key, at most 2 MiB"
+	const badBody = "the body must be one JSON object with session, or folder or folder_ref (and optionally on), with agent and prompt, and optionally model and idempotency_key, at most 2 MiB"
 	for _, tc := range []struct {
 		name string
 		body string
@@ -585,10 +585,10 @@ func TestRunWithSessionRefusals(t *testing.T) {
 		{"unknown field", `{"prompt":"a","bogus":1}`, badBody},
 		{"an agent not saved", `{"prompt":"a","agent":"nobody"}`,
 			`agent "nobody" is not a saved agent; GET /api/v0/agents lists them`},
-		// A turn carries no folder now (the folder is its session's workspace's),
-		// so a folder on a turn is an unknown field.
-		{"a folder", `{"prompt":"a","folder":"/"}`, badBody},
-		{"an agent and a folder", `{"prompt":"a","agent":"codex","folder":"/"}`, badBody},
+		// A turn's folder opens a new session (0.7.2), so a turn of a
+		// session that names one too is refused.
+		{"a folder", `{"prompt":"a","folder":"/"}`, "send session, or folder or folder_ref with agent, not both"},
+		{"an agent and a folder", `{"prompt":"a","agent":"codex","folder":"/"}`, "send session, or folder or folder_ref with agent, not both"},
 		{"read_only retired", `{"prompt":"a","read_only":true}`, badBody},
 	} {
 		before := svc.store.Last()
@@ -604,7 +604,7 @@ func TestRunWithSessionRefusals(t *testing.T) {
 			t.Fatal(err)
 		} else {
 			for _, e := range evs {
-				if e.Kind != "turn.ended" {
+				if e.Kind != "turn.ended" && !strings.HasPrefix(string(e.Kind), "runner.") { // as notRunners
 					t.Errorf("%s: stored %s", tc.name, e.Data)
 				}
 			}
@@ -617,8 +617,8 @@ func TestRunWithSessionRefusals(t *testing.T) {
 		!strings.HasPrefix(out["error"].(string), `this session's agent is "claude"`) {
 		t.Errorf("another agent: %d %.200s, want 409 naming the session's agent", code, raw)
 	}
-	if evs, err := svc.store.After(last, store.Filter{}, 10); err != nil || len(evs) != 0 {
-		t.Errorf("another agent: stored %d events %v", len(evs), err)
+	if evs, err := svc.store.After(last, store.Filter{}, 10); err != nil || len(notRunners(evs)) != 0 {
+		t.Errorf("another agent: stored %v %v", notRunners(evs), err)
 	}
 	for _, tc := range []struct{ name, body string }{
 		{"not an object", `["a"]`},
@@ -639,9 +639,9 @@ func TestRunWithSessionRefusals(t *testing.T) {
 		if evs, err := svc.store.After(before, store.Filter{}, 10); err != nil {
 			t.Fatal(err)
 		} else {
-			for _, e := range evs {
-				if e.Kind != "turn.ended" {
-					t.Errorf("session %s: stored events", sess)
+			for _, k := range notRunners(evs) {
+				if k != "turn.ended" {
+					t.Errorf("session %s: stored %s", sess, k)
 				}
 			}
 		}

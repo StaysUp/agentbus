@@ -103,10 +103,15 @@ func TestInAgentHomeUsesEachHarnessSwitch(t *testing.T) {
 			for _, l := range h.Info().HomeLinks {
 				links[l] = filepath.Join(real, l)
 			}
+			// Round 4: LocalLoginLinks never go in the agent's home; a turn
+			// on the person's login gets them in a folder of its own
+			// (newLoginFolder).
 			for _, l := range h.Info().LocalLoginLinks {
-				links[l] = filepath.Join(real, l)
+				if _, err := os.Lstat(filepath.Join(home, l)); err == nil {
+					t.Errorf("%s: %s is in the agent's home", name, l)
+				}
 			}
-			if name != "claude" && len(links) == 0 {
+			if name == "agy" && len(links) == 0 {
 				t.Errorf("%s: no login link", name)
 			}
 			for l, from := range links {
@@ -151,8 +156,8 @@ func TestInAgentHomeFollowsNoLinkOut(t *testing.T) {
 	}
 }
 
-// The local login covers the default place only: an agent's home links
-// ~/.codex/auth.json, whatever CODEX_HOME the runner has (his rule,
+// The local login covers the default place only: a turn's own login folder
+// links ~/.codex/auth.json, whatever CODEX_HOME the runner has (his rule,
 // 2026-12-17: a login the person keeps elsewhere is theirs).
 func TestLocalLoginLinksTheDefaultPlace(t *testing.T) {
 	real := t.TempDir()
@@ -163,17 +168,16 @@ func TestLocalLoginLinksTheDefaultPlace(t *testing.T) {
 		t.Fatal(err)
 	}
 	codex, _ := harness.Get("codex")
-	host := []string{"HOME=" + real, "CODEX_HOME=" + t.TempDir()}
-	home := t.TempDir()
-	env, _, err := inAgentHome(home, real, codex, host, true)
+	f, err := newLoginFolder(toolsPlace{base: t.TempDir()}, real, codex.Info())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := envValue(env, "CODEX_HOME"); got != filepath.Join(home, ".codex") {
-		t.Errorf("CODEX_HOME %q, want the agent's home's", got)
-	}
-	if got, err := os.Readlink(filepath.Join(home, ".codex", "auth.json")); err != nil || got != filepath.Join(real, ".codex", "auth.json") {
+	defer f.remove()
+	if got, err := os.Readlink(filepath.Join(f.path(), ".codex", "auth.json")); err != nil || got != filepath.Join(real, ".codex", "auth.json") {
 		t.Errorf("link %q %v, want the default place", got, err)
+	}
+	if ents, _ := os.ReadDir(filepath.Join(f.path(), ".codex")); len(ents) != 1 {
+		t.Errorf("the login folder holds %d entries, want the one link", len(ents))
 	}
 }
 
@@ -243,6 +247,7 @@ func TestFirstTurnsAtOnceShareTheAgentHome(t *testing.T) {
 	}
 	codex, _ := harness.Get("codex")
 	e := &Engine{cfg: Config{HomesMade: filepath.Join(t.TempDir(), "homes-made"), AgentHomes: filepath.Join(t.TempDir(), "agents"), UserHome: real}}
+	loginAt := t.TempDir()
 	const rounds, n = 50, 32
 	for r := range rounds {
 		agent := ids.AgentID(fmt.Sprintf("a_%016x", r))
@@ -254,7 +259,7 @@ func TestFirstTurnsAtOnceShareTheAgentHome(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				<-start
-				sets[i] = e.setUpAgentHome(agent, real, codex, []string{"HOME=" + real}, true, nil)
+				sets[i] = e.setUpAgentHome(agent, real, codex, []string{"HOME=" + real}, true, false, nil, toolsPlace{base: loginAt})
 			}()
 		}
 		close(start)

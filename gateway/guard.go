@@ -31,6 +31,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"math/big"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,6 +40,7 @@ import (
 
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/harness"
 )
 
 // Guard gives a run's turn's command rules, for the gateway to decide every
@@ -54,6 +56,11 @@ type Guard interface {
 	Allow(session, turn string) []string
 	AllowOnce(session, turn string) []string
 	Unlisted(session, turn string) Decision
+	// Replaced are the run turn's tools, or modes of them, that another tool
+	// replaces (harness.Info.Replacements): a call of one is refused, on any
+	// turn, guarded or not, and its refusal names the replacement. None for a
+	// turn without the tool server.
+	Replaced(session, turn string) []harness.Replacement
 }
 
 // SetGuard sets the Guard. Call it before serving.
@@ -71,6 +78,97 @@ func refusalText(rule string) string {
 	}
 	return "Refused by the AgentBus gateway: the Forbid rule " + strconv.Quote(rule) +
 		" in Settings matched this command. The command did not run."
+}
+
+// replacedText is what the model reads in place of a call a replacement
+// refused: what is replaced (the tool, or the tool in its mode only, so the
+// model knows the tool itself still works) and the harness's own words for
+// what to do instead.
+func replacedText(r harness.Replacement) string {
+	what := r.Tool
+	if !r.Whole() {
+		what += " with " + r.Field + "=" + r.Value
+	}
+	return "Refused by the AgentBus gateway: " + what + " is replaced by " + r.By + " here. " + r.Why + " The call did not run."
+}
+
+// replacedCall is the replacement that takes a call of the tool name with any
+// of inputs: a whole tool by its name, a mode when an input's field holds the
+// mode's value, compared as JSON values (jsonEqual). A mode whose Value is no
+// JSON takes no call; the harness's tests refuse such an entry.
+//
+// The guard reads only the API formats it parses (Anthropic's tool_use and
+// OpenAI's call items, decideCandidates): a replacement takes a call of
+// either alike. A harness whose entries need another format needs that
+// format read here first, or its entries take nothing. The input it matched is given back, or the first one for a
+// whole tool (nil when there is none).
+func replacedCall(rs []harness.Replacement, name string, inputs []json.RawMessage) (harness.Replacement, json.RawMessage, bool) {
+	for _, r := range rs {
+		if r.Tool != name {
+			continue
+		}
+		if r.Whole() {
+			var in json.RawMessage
+			if len(inputs) > 0 {
+				in = inputs[0]
+			}
+			return r, in, true
+		}
+		var want any
+		if decodeJSON([]byte(r.Value), &want) != nil {
+			continue
+		}
+		for _, in := range inputs {
+			var obj map[string]any
+			if decodeJSON(in, &obj) != nil {
+				continue
+			}
+			if v, ok := obj[r.Field]; ok && jsonEqual(v, want) {
+				return r, in, true
+			}
+		}
+	}
+	return harness.Replacement{}, nil, false
+}
+
+// jsonEqual compares two values decoded with decodeJSON as JSON values:
+// numbers by their value, so 3, 3.0 and 3e0 are one number, and objects and
+// arrays member by member.
+func jsonEqual(a, b any) bool {
+	switch x := a.(type) {
+	case json.Number:
+		y, ok := b.(json.Number)
+		if !ok {
+			return false
+		}
+		rx, okx := new(big.Rat).SetString(x.String())
+		ry, oky := new(big.Rat).SetString(y.String())
+		return okx && oky && rx.Cmp(ry) == 0
+	case []any:
+		y, ok := b.([]any)
+		if !ok || len(x) != len(y) {
+			return false
+		}
+		for i := range x {
+			if !jsonEqual(x[i], y[i]) {
+				return false
+			}
+		}
+		return true
+	case map[string]any:
+		y, ok := b.(map[string]any)
+		if !ok || len(x) != len(y) {
+			return false
+		}
+		for k, v := range x {
+			w, ok := y[k]
+			if !ok || !jsonEqual(v, w) {
+				return false
+			}
+		}
+		return true
+	}
+	return a == b
 }
 
 // refusals remembers the refusal text for each refused call id (a forbid rule's
@@ -404,10 +502,15 @@ type guardBody struct {
 	vendor    string
 	rules     Rules    // allow, ask, forbid and the unlisted default
 	allowOnce []string // command lines allowed once for this turn
-	src       io.ReadCloser
-	br        *bufio.Reader
-	end       func(error)
-	ended     sync.Once
+	// replaced: the turn's replaced tools, refused whatever the rules say.
+	// commands: the rules or allowOnce decide shell commands at all; a turn
+	// guarded only for its replacements runs every command.
+	replaced []harness.Replacement
+	commands bool
+	src      io.ReadCloser
+	br       *bufio.Reader
+	end      func(error)
+	ended    sync.Once
 
 	sniffed bool
 	out     bytes.Buffer
@@ -482,6 +585,7 @@ type openCall struct {
 // errTooLarge when the guard stopped it for its size, or the read error.
 func (g *Gateway) guardReply(ctx context.Context, ex *exchange, rules Rules, allowOnce []string, src io.ReadCloser, end func(error)) io.ReadCloser {
 	return &guardBody{g: g, ex: ex, vendor: g.adapter.Vendor(), rules: rules, allowOnce: allowOnce, src: src, end: end,
+		replaced: ex.replaced, commands: rules.guards() || len(allowOnce) > 0,
 		br: bufio.NewReaderSize(src, 64<<10), open: map[string]*openCall{}, refused: map[string]string{}, ctx: ctx}
 }
 
@@ -901,6 +1005,19 @@ func (b *guardBody) anthropicCandidates(name string, c *openCall) []candidate {
 // "waiting for a person" message, and each of its ask commands is collected for
 // the reply's one approval (registerApproval).
 func (b *guardBody) decideCandidates(key, callID, name string, cands []candidate) {
+	// A replaced tool, or a tool in a replaced mode, is refused before any
+	// command of it is read: its replacement is the way, whatever the rules.
+	inputs := make([]json.RawMessage, 0, len(cands))
+	for _, c := range cands {
+		inputs = append(inputs, c.input)
+	}
+	if r, in, ok := replacedCall(b.replaced, name, inputs); ok {
+		b.refuse(key, callID, name, in, r.Rule(), replacedText(r))
+		return
+	}
+	if !b.commands {
+		return
+	}
 	type cmdInput struct {
 		cmd   string
 		input json.RawMessage
