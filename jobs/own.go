@@ -78,6 +78,11 @@ func (s *Server) loginChoice(rn queue.Runner, j queue.Job) queue.LoginChoice {
 //   - the home holds a login of its own, read unknown (not probed yet, or
 //     the probe of homes gone stale): the home's login, since the person
 //     signed it in there.
+//   - a tool whose home holds nothing of the person's login
+//     (harness.LocalLoginInHome false: agy, whose switch is HOME), read
+//     no: refused, with a sentence naming row.Line; read unknown or not
+//     probed yet: the home's login, so the runner makes the home and its
+//     probe then reports the line.
 //   - otherwise: the person's login, as for every other agent.
 //
 // On the person's login, rn's row for the tool by control's clock says
@@ -105,7 +110,12 @@ func (s *Server) loginOf(rn queue.Runner, j queue.Job) (home bool, why string) {
 				return false, SignedOutHome(h.Info(), rn.Name, row.Line)
 			case row.Own:
 				return true, ""
+			case row.Login == harness.LoginNo && !harness.LocalLoginInHome(h.Info()):
+				return false, NotSignedInHome(h.Info(), rn.Name, row.Line)
 			}
+		}
+		if !harness.LocalLoginInHome(h.Info()) {
+			return true, ""
 		}
 	}
 	switch rn.ReadCLI(sp.Harness, now).Login {
@@ -144,6 +154,15 @@ func NotLoggedIn(info harness.Info, machine string) string {
 // reported it (queue.HomeLogin.Line), last, so it copies whole.
 func NotLoggedInHome(info harness.Info, machine, line string) string {
 	return info.Label + " isn't logged in on " + machine + ", in this agent's own home or for you. Give this agent a key, or sign it in. " + signInHow(machine, line)
+}
+
+// NotSignedInHome is the sentence a plan turn ends with when its agent's
+// home is the only login its tool can use there (harness.LocalLoginInHome
+// false) and its machine's probe reads it not signed in. It ends with the
+// line that signs it in.
+func NotSignedInHome(info harness.Info, machine, line string) string {
+	return info.Label + " uses a login of this agent's own home on " + machine + ", and it isn't signed in there. " +
+		"Sign it in, give this agent a key, or save the agent with home person to use your own login. " + signInHow(machine, line)
 }
 
 // SignedOutHome is the sentence a plan turn ends with when its agent's home

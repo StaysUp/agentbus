@@ -18,6 +18,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/staysup/agentbus/harness"
 )
 
 // homeLoginRig is control, one runner holding one folder, and what a test
@@ -256,7 +258,11 @@ func TestXProcAgentOwnLoginInItsHome(t *testing.T) {
 		t.Errorf("before sign-in: CLAUDE_CONFIG_DIR %q, want %q", v, conf)
 	}
 	row := g.waitHomeLogin(t, own, "claude", "no")
-	if want := "CLAUDE_CONFIG_DIR=" + conf + " claude auth login"; row.Home != home || row.Line != want || row.Own {
+	// The line's exact form is pinned in harness's TestHomeLoginLine: the
+	// tool's own sign-in, every credential source removed with env -u.
+	claudeH, _ := harness.Get("claude")
+	if want := harness.HomeLoginLine(claudeH.Info(), home); row.Home != home || row.Line != want || row.Own ||
+		!strings.HasPrefix(want, "env -u ") || !strings.Contains(want, " CLAUDE_CONFIG_DIR="+conf+" ") || !strings.HasSuffix(want, " auth login") {
 		t.Fatalf("the reported home: %+v, want home %s and line %s", row, home, want)
 	}
 
@@ -269,8 +275,13 @@ func TestXProcAgentOwnLoginInItsHome(t *testing.T) {
 		t.Errorf("the tool's sign-in screen did not reach the terminal: %q", out)
 	}
 	var argv []string
-	if b, err := os.ReadFile(g.argv); err != nil || json.Unmarshal(b, &argv) != nil || !slices.Equal(argv, []string{"auth", "login"}) {
-		t.Errorf("the vendor's command ran as %q (%v), want auth login", argv, err)
+	// Finding 6 (2026-12-22): the sign-in carries the settings-layer pins
+	// the probe and the turns carry (harness.HomeCommand), then auth login.
+	if want := harness.HomeCommand(claudeH.Info(), home, []string{"auth", "login"}); func() bool {
+		b, err := os.ReadFile(g.argv)
+		return err != nil || json.Unmarshal(b, &argv) != nil || !slices.Equal(argv, want)
+	}() {
+		t.Errorf("the vendor's command ran as %q, want %q", argv, want)
 	}
 	if fi, err := os.Lstat(filepath.Join(conf, ".credentials.json")); err != nil || !fi.Mode().IsRegular() {
 		t.Fatalf("the sign-in is not in the agent's home: %v", err)
@@ -322,7 +333,7 @@ func TestXProcAgentOwnLoginInItsHome(t *testing.T) {
 		t.Fatalf("the turn after sign-out: %d %+v", code2, st2)
 	}
 	g.x.waitTurnEnd(st2.Turn, "failed")
-	if _, raw := g.x.get("/api/v0/turns/" + st2.Turn); !strings.Contains(string(raw), "claude auth login") {
+	if _, raw := g.x.get("/api/v0/turns/" + st2.Turn); !strings.Contains(string(raw), " auth login") || !strings.Contains(string(raw), "CLAUDE_CONFIG_DIR="+conf) {
 		t.Errorf("the refused turn does not name the line: %s", raw)
 	}
 	if _, err := os.Stat(g.out); err == nil {
@@ -369,7 +380,7 @@ func TestXProcCodexOwnLoginInItsHome(t *testing.T) {
 		t.Errorf("the agent's home holds an auth.json after a turn on the person's login: %v", err)
 	}
 	row := g.waitHomeLogin(t, own, "codex", "no")
-	if want := "CODEX_HOME=" + conf + ` codex -c '` + pin + `' login`; row.Line != want || row.Home != home {
+	if want := "env -u CODEX_ACCESS_TOKEN -u CODEX_API_KEY -u OPENAI_API_KEY CODEX_HOME=" + conf + ` codex -c '` + pin + `' login`; row.Line != want || row.Home != home {
 		t.Fatalf("the reported home: %+v, want line %s", row, want)
 	}
 

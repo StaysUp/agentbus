@@ -1324,13 +1324,19 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		case set.loginWhy != "":
 			e.cfg.Logf("run.refused agent=%s reason=home_login_unheard", t.harness)
 			return nil, refuse(http.StatusBadRequest, set.loginWhy)
+		case set.signInWhy != "":
+			e.cfg.Logf("run.refused agent=%s reason=home_not_signed_in", t.harness)
+			return nil, refuse(http.StatusBadRequest, set.signInWhy)
 		case set.grantsWhy != "":
 			e.cfg.Logf("run.refused agent=%s reason=home_files", t.harness)
 			return nil, refuse(http.StatusBadRequest, set.grantsWhy+", so the turn did not start. Fix it on this runner, or change Home files in the cockpit's Settings.")
 		}
 		dir := set.dir
 		cmd.Env, agentHomeMoved, homeLogin, loginDir = set.env, set.moved, set.homeLogin, set.login
-		if agentHomeMoved && t.ownLogin {
+		// The Keychain check is of the person's login, reached through the
+		// home's links; a turn on the home's own login has none, and its
+		// tool keeps that login in a file there (agy, harness.HomeLogin).
+		if agentHomeMoved && t.ownLogin && !homeLogin {
 			if why := e.loginMissing(h.Info(), dir); why != "" {
 				e.cfg.Logf("run.refused agent=%s reason=not_logged_in", t.harness)
 				return nil, refuse(http.StatusBadRequest, why)

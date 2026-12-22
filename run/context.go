@@ -97,8 +97,8 @@ func joinText(parts ...string) string {
 
 // homeVars are the variables that point a program at a folder of the
 // runner user's home. A turn in a home of its own goes without them, so each
-// falls back under its HOME.
-var homeVars = []string{"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"}
+// falls back under its HOME. One list with a home login's pins.
+var homeVars = harness.HomeVars
 
 // home returns env with a turn of h pointed at session's home: HOME, and h's
 // own config variable at its config folder there (harness.Info.ConfigEnv).

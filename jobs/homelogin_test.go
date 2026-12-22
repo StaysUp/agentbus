@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -45,17 +46,31 @@ func TestPlanTurnOnTheHomesOwnLogin(t *testing.T) {
 			"Claude Code is signed out in this agent's own home on r. Sign it in again, or save the agent with home person to use your own login there." +
 				" To sign it in, run this on r as you: CLAUDE_CONFIG_DIR=/r/a/.claude claude auth login", false},
 		{"own, unknown", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "claude", Login: harness.LoginUnknown, Own: true}}, "", true},
+		// 2026-12-22: agy's home holds nothing of the person's login
+		// (harness.LocalLoginInHome), so its turns never run on the
+		// machine's, though the machine is signed in: not probed yet or
+		// unknown, on the home's; read no, refused with the line.
+		{"agy, not probed", queue.HomeAgent, nil, "", true},
+		{"agy, unknown", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "agy", Login: harness.LoginUnknown}}, "", true},
+		{"agy, yes", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "agy", Login: harness.LoginYes}}, "", true},
+		{"agy, no", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "agy", Login: harness.LoginNo, Home: "/r/a", Line: "env -u SSH_TTY HOME=/r/a agy"}},
+			"Antigravity uses a login of this agent's own home on r, and it isn't signed in there. Sign it in, give this agent a key," +
+				" or save the agent with home person to use your own login. To sign it in, run this on r as you: env -u SSH_TTY HOME=/r/a agy", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			srv, q := newServerQ(t)
 			e := enroll(t, srv, 1)
 			body, _ := json.Marshal(RunnerBeat{Protocol: ProtocolVersion, Capacity: 1, Probed: true, HomesProbed: true, Generation: 1,
 				Capabilities: &queue.Capabilities{OS: "linux", Machine: testConnector, Logins: c.logs,
-					CLIs: []harness.Report{{Name: "claude", Installed: true, Login: harness.LoginNo}}}})
+					CLIs: []harness.Report{{Name: "claude", Installed: true, Login: harness.LoginNo}, {Name: "agy", Installed: true, Login: harness.LoginYes}}}})
 			if code, b := raw(t, srv.URL, e.Token, "/api/v0/runner/heartbeat", string(body)); code != 200 {
 				t.Fatalf("report: %d %s", code, b)
 			}
-			makeJob(t, q, queue.Spec{Harness: "claude", AgentID: agent, AgentHome: c.home, Folder: "/x", Prompt: "hi"})
+			tool := "claude"
+			if strings.HasPrefix(c.name, "agy") {
+				tool = "agy"
+			}
+			makeJob(t, q, queue.Spec{Harness: tool, AgentID: agent, AgentHome: c.home, Folder: "/x", Prompt: "hi"})
 			var taken TakenWork
 			if code := send(t, srv, e.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken); code != 200 {
 				t.Fatalf("take: %d", code)
@@ -80,7 +95,7 @@ func TestPlanTurnOnTheHomesOwnLogin(t *testing.T) {
 // agent's home, with a known login, once each.
 func TestReportLoginsChecked(t *testing.T) {
 	for _, ls := range [][]queue.HomeLogin{
-		{{Agent: "a_1", Harness: "agy", Login: harness.LoginYes}},
+		{{Agent: "a_1", Harness: "opencode", Login: harness.LoginYes}},
 		{{Agent: "../x", Harness: "claude", Login: harness.LoginYes}},
 		{{Agent: "a_1", Harness: "claude", Login: harness.LoginIneligible}},
 		{{Agent: "a_1", Harness: "claude", Login: harness.LoginYes}, {Agent: "a_1", Harness: "claude", Login: harness.LoginNo}},
