@@ -69,6 +69,11 @@ var Shapes = []Shape{
 	// sk-proj-, sk-svcacct-, sk-admin- and the older sk- with no kind.
 	{"an OpenAI key", regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{16,}`), false},
 	{"a Google API key", regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{20,}`), false},
+	// The access token of a Google sign-in, such as agy's own login, which
+	// it sends to cloudcode-pa as Bearer. A user's starts ya29.a0, a
+	// service account's ya29.c.: dots may part it, so the last part holds
+	// the run and a full stop after it stays the sentence's.
+	{"a Google OAuth access token", regexp.MustCompile(`\bya29\.(?:[0-9A-Za-z_-]+\.)*[0-9A-Za-z_-]{8,}`), false},
 	{"an xAI key", regexp.MustCompile(`\bxai-[A-Za-z0-9_-]{20,}`), false},
 	// Personal (ghp_), OAuth (gho_), app (ghs_, ghu_) and refresh (ghr_)
 	// tokens, and fine-grained personal tokens.
