@@ -69,6 +69,9 @@ var Shapes = []Shape{
 	// sk-proj-, sk-svcacct-, sk-admin- and the older sk- with no kind.
 	{"an OpenAI key", regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{16,}`), false},
 	{"a Google API key", regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{20,}`), false},
+	// The client secret of a Google OAuth client, GOCSPX- and 28 more
+	// characters in full; the minimum catches one an error cut.
+	{"a Google OAuth client secret", regexp.MustCompile(`GOCSPX-[A-Za-z0-9_-]{16,}`), false},
 	{"an xAI key", regexp.MustCompile(`\bxai-[A-Za-z0-9_-]{20,}`), false},
 	// Personal (ghp_), OAuth (gho_), app (ghs_, ghu_) and refresh (ghr_)
 	// tokens, and fine-grained personal tokens.
