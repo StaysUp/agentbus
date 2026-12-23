@@ -408,6 +408,13 @@ func (a *API) checkApp(def toolreg.Tool) string {
 				return "step " + strconv.Quote(s.StepID) + ": " + s.OperationID + " has no parameter " + strconv.Quote(p)
 			}
 		}
+		for _, p := range rt.query {
+			if p.required {
+				if _, ok := s.Parameters[p.name]; !ok {
+					return "step " + strconv.Quote(s.StepID) + ": " + s.OperationID + " needs a " + strconv.Quote(p.name) + " parameter"
+				}
+			}
+		}
 		if hasID {
 			if _, ok := s.Parameters["id"]; !ok {
 				return "step " + strconv.Quote(s.StepID) + ": " + s.OperationID + " needs an id parameter"
