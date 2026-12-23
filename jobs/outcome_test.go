@@ -788,7 +788,7 @@ func TestAppliedOfRecordsOnlyKnownWords(t *testing.T) {
 	}
 	// A runner from before these words sends neither, and the record has neither.
 	if a := AppliedOf(job, queue.Result{Apply: &queue.ApplyResult{}}); a.Reason != "" || a.Wrote != "" {
-		t.Errorf("a runner before 0.7.1: reason %q, wrote %q", a.Reason, a.Wrote)
+		t.Errorf("a runner before 0.7.2: reason %q, wrote %q", a.Reason, a.Wrote)
 	}
 }
 
