@@ -801,7 +801,7 @@ var routes = slices.Concat([]route{
 			"and says which of those it cannot turn off. Each runner probes its own machine when it starts " +
 			"and once a minute after, and reports it; this service never runs an agent's program to answer. " +
 			"Just after a runner starts, the answer waits for its first report, up to 15 seconds.",
-		replies: []reply{ok(200, HarnessList{}, "The harnesses."), badRequest},
+		replies: []reply{ok(200, HarnessList{}, "The harnesses."), badRequest, storeFailed},
 		at:      atNothing,
 		serve:   plain((*API).listHarnesses)},
 	{method: "GET", path: "/api/v0/runners", op: "listRunners", action: run.ActRead,
@@ -894,7 +894,7 @@ var routes = slices.Concat([]route{
 			"A folder the machine's report no longer holds is gone from the list at its next report. A report not confirmed for 3 probe intervals reads stale, and its folders say so in reason. " +
 			"Folders tidy themselves, with no route to remove one: a machine leaves out a folder no job used for 30 days (it stays protected there), marks one no longer there as missing, and forgets it after 7 days missing. " +
 			"A session's copy is never listed, though a turn may run in one. No body is read.",
-		replies: []reply{ok(200, FolderList{}, "The folders."), badRequest},
+		replies: []reply{ok(200, FolderList{}, "The folders."), badRequest, storeFailed},
 		serve:   plain((*API).listFolders)},
 	{method: "POST", path: "/api/v0/machine-actions", op: "startMachineAction", action: run.ActRead,
 		at:      atBody,
@@ -1181,7 +1181,7 @@ var packageRoutes = []route{
 			"It refuses any field that could hold a secret (by its name, such as api_key or token, or a value shaped like a key), a value that holds $inputs other than as the whole value $inputs.<name>, an input no field uses, and the kinds integration, program and harness, which this release does not add yet. " +
 			"An agent's spec is checked as POST /api/v0/agents checks its body, with each input's default, first enum value or a fitting sample in its place.",
 		body:    packages.Package{},
-		replies: []reply{ok(200, PackageChecked{}, "Checked: valid, or the field and why."), badRequest, fail(413, "The body is over 64 KiB.")},
+		replies: []reply{ok(200, PackageChecked{}, "Checked: valid, or the field and why."), badRequest, fail(413, "The body is over 64 KiB."), storeFailed},
 		at:      atNothing,
 		serve:   plain((*API).checkPackage)},
 }

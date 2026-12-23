@@ -182,6 +182,24 @@ func TestOpenAPIApprovalsListDescribesStoreFailure(t *testing.T) {
 	}
 }
 
+// These handlers write 500 when the store cannot be read: the runners'
+// reports, as GET /api/v0/runners reads them, or the caller's key. The
+// description must list it, as it does for /runners.
+func TestOpenAPIDescribesStoreFailures(t *testing.T) {
+	t.Parallel()
+	doc := loadSpec(t)
+	for _, c := range []struct{ method, path string }{
+		{"GET", "/api/v0/harnesses"},
+		{"GET", "/api/v0/folders"},
+		{"POST", "/api/v0/packages/check"},
+	} {
+		resp := doc.Paths.Find(c.path).GetOperation(c.method).Responses.Status(http.StatusInternalServerError)
+		if resp == nil || resp.Value == nil {
+			t.Errorf("%s %s: no 500 for a store failure", c.method, c.path)
+		}
+	}
+}
+
 // Every operation has a short summary that names its action, the heading
 // and the menu entry on /docs, and a description whose first line says what
 // it does. Each is in one listed tag, and Turns comes first.
