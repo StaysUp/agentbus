@@ -26,6 +26,8 @@ import (
 type calls map[string][2]string
 
 func (c calls) OpenHoldsOfTurn(string) ([]store.OpenHold, error)        { return nil, nil }
+func (c calls) Last() int64                                             { return 0 }
+func (c calls) RunsStartedBetween(int64, int64) ([]string, error)       { return nil, nil }
 func (c calls) Made(string) (bool, error)                               { return false, nil }
 func (c calls) AppendOnce(event.Event) (bool, error)                    { return true, nil }
 func (c calls) ApprovalEvents() ([]event.Event, error)                  { return nil, nil }

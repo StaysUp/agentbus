@@ -16,6 +16,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/staysup/agentbus/applied"
@@ -230,6 +231,10 @@ type Recorder interface {
 	// OpenHoldsOfTurn are the runs of a turn the record saw start and not end
 	// (closeOpenRuns).
 	OpenHoldsOfTurn(turn string) ([]store.OpenHold, error)
+	// Last and RunsStartedBetween are what a LostCloser reads besides
+	// (CloseLost).
+	Last() int64
+	RunsStartedBetween(lo, hi int64) ([]string, error)
 	// Made says AgentBus made the session (queue.MadeReader): control puts
 	// it on every turn job in an existing session.
 	Made(session string) (bool, error)
@@ -468,10 +473,33 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 			e.Unsettled = true
 		}
 	}
+	if s.checked != nil {
+		s.checked()
+	}
+	// A run's start is stored under the lock a look for lost turns takes
+	// (CloseLost), its attempt asked for again under it: the look comes
+	// before, and the attempt is no longer current, so the start is dropped
+	// as late; or after, and the look sees the run and closes it. Otherwise
+	// the session's next turn could be handed out with this run open.
+	starts := func(e event.Event) bool { return e.Kind == event.RunStarted }
+	unlock := func() {}
+	if slices.ContainsFunc(evs, starts) {
+		s.lostMu.Lock()
+		unlock = sync.OnceFunc(s.lostMu.Unlock)
+		defer unlock()
+		_, _, err := s.cfg.Queue.CurrentAttempt(rn.ID, a.ID, b.Number)
+		if errors.Is(err, queue.ErrStale) {
+			evs = slices.DeleteFunc(evs, func(e event.Event) bool { return e.Exchange == "" })
+		} else if err != nil {
+			s.queueError(w, err)
+			return
+		}
+	}
 	if s.storing != nil {
 		s.storing()
 	}
 	stored, err := s.cfg.Record.AppendOnceAll(evs)
+	unlock()
 	if errors.Is(err, store.ErrCallOfAnotherTurn) {
 		fail(w, http.StatusBadRequest, "a model call's event names a call of another turn")
 		return
@@ -776,8 +804,8 @@ const RunnerLostText = "The runner stopped answering; send the turn again."
 // ends there. It is what store.CloseStaleHolds does at start for an engine's
 // own turns.
 //
-// CloseLost reads every turn ever lost. The service's sweep, which runs it
-// every second, keeps a LostCloser instead, which reads only what changed
+// CloseLost reads every turn ever lost. The service, which looks every second
+// and at each turn it hands out, keeps a LostCloser instead (Server.CloseLost), which reads only what changed
 // since it last looked.
 func CloseLost(q *queue.Queue, st *store.Store, now time.Time) (int, error) {
 	var c LostCloser
@@ -866,6 +894,32 @@ func (c *LostCloser) Close(q *queue.Queue, rec LostRecord, now time.Time) (int, 
 	}
 	c.mark, c.seq, c.ready = next, seq, true
 	return n, nil
+}
+
+// CloseLost is a look of the server's one LostCloser: the sweep's each second,
+// and a take's before it hands a turn over (closedLost). One runs at a time.
+func (s *Server) CloseLost() (int, error) {
+	if s.cfg.Record == nil {
+		return 0, nil
+	}
+	s.lostMu.Lock()
+	defer s.lostMu.Unlock()
+	return s.lost.Close(s.cfg.Queue, s.cfg.Record, s.cfg.Queue.Now().UTC())
+}
+
+// closedLost closes the lost turns in the record before a runner is handed a
+// turn, and says whether it may be. A take settles the leases that ran out
+// itself (queue.Take), so it can free a session whose turn was just lost and
+// claim its next turn before the sweep's own look. The record then still
+// shows the lost turn running, and the next one would be refused for it
+// (run.TurnRunning). A take not answered gives its claim back, as for
+// recordDue.
+func (s *Server) closedLost() bool {
+	if _, err := s.CloseLost(); err != nil {
+		Logf(s.Logf).line("record.close_lost_failed")
+		return false
+	}
+	return true
 }
 
 // lostRecord is what closeLostRuns needs of the record.

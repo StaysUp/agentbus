@@ -318,10 +318,15 @@ type Server struct {
 	fin    *finisher   // control's one ender of jobs, with a record (finisher.go)
 	parts  partUploads // pieces being joined from a runner's parts (parts.go)
 	joins  eventJoins  // events being joined from a runner's parts (eventjoin.go)
-	// storing, when set, runs in the record route after its attempt check
-	// and before it stores the batch: a test's hook, to lose the turn in
-	// between.
-	storing func()
+	// lost closes lost turns in the record, for the sweep and a take
+	// (CloseLost). lostMu is held for a look of it, and while the record
+	// route stores a run's start.
+	lostMu sync.Mutex
+	lost   LostCloser
+	// checked and storing, when set, are a test's hooks in the record route,
+	// to lose the turn in between: checked runs after the attempt check,
+	// storing right before the batch is stored.
+	checked, storing func()
 	// Logf writes one line to the service log for each runner that
 	// enrolls. Set before serving; nil: none.
 	Logf func(format string, args ...any)
@@ -1236,7 +1241,9 @@ func (s *Server) take(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
 			return
 		}
 		if ok {
-			if j.Kind == queue.KindTurn && !s.recordDue() { // its turn.asked, before its runner can start it (due.go)
+			// Before its runner can start it: its turn.asked (due.go), and the
+			// end of a lost turn before it in its session (closedLost).
+			if j.Kind == queue.KindTurn && !(s.recordDue() && s.closedLost()) {
 				// Not handed over: the claim goes back at once, so the job
 				// runs on the next take, not a lease later (queue.GiveBack).
 				_ = s.cfg.Queue.GiveBack(rn.ID, a.ID, a.Number)
