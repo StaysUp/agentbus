@@ -121,6 +121,45 @@ class Client:
     def all_turns(self):
         return self.get("all_turns").get("turns", [])
 
+    def turn_events(self, session, tid):
+        """Read every event page and say whether the trace was complete.
+
+        A result made by an older agenttest does not carry trace_complete, so
+        its event-derived metrics remain explicitly unknown when shown.
+        """
+        events, after, store = [], None, None
+
+        def result(complete):
+            out = {"events": events, "trace_complete": complete}
+            if store is not None:
+                out.update(store=store, next_after=None if complete else after)
+            return out
+
+        for _ in range(1000):
+            path = R["turn_events"].format(session=session, id=tid)
+            if after is not None:
+                path += "&" + urllib.parse.urlencode({"store": store, "after": after})
+            try:
+                page = self.call("GET", path)
+            except RuntimeError:
+                return result(False)
+            if not isinstance(page, dict) or not isinstance(page.get("events"), list):
+                return result(False)
+            page_store = page.get("store")
+            if not isinstance(page_store, str) or not page_store or (store is not None and page_store != store):
+                return result(False)
+            page_after = page.get("next_after")
+            if "next_after" not in page or (page_after is not None and
+                                             (isinstance(page_after, bool) or not isinstance(page_after, int) or
+                                              page_after < 0 or (after is not None and page_after <= after))):
+                return result(False)
+            store = page_store
+            events.extend(page["events"])
+            after = page_after
+            if after is None:
+                return result(True)
+        return result(False)
+
     def asked_by(self, session=None, turn=None):
         """The turns work in session, or turn, asked for: their origin says so."""
         out = []
@@ -379,7 +418,7 @@ def run(args):
     if timed_out:  # stop it, and say so in the result
         c.post("turn_stop", id=tid)
         t = c.wait_turn(tid, 120)
-    diff, events = c.get("turn_diff", id=tid), c.get("turn_events", id=tid, session=sid)
+    diff, events = c.get("turn_diff", id=tid), c.turn_events(sid, tid)
     tools = {"calls": _pages(c, "turn_tools", tid)}  # the lists moved off /diff onto paged routes
     k = check(c, task, folder, tid, (t or {}).get("reply"), facts)
     res = dict(agent=agent, model=model, task=task, label=label, prompt=PROMPTS[task], session=sid, test_turn=tid,
@@ -471,11 +510,27 @@ def first_tool(res):
     return "none"
 
 
+def mcp_metrics(res):
+    events = res.get("events") or {}
+    if events.get("trace_complete") is not True:
+        return "unknown", "unknown"
+    served, errors = 0, 0
+    for event in events.get("events", []):
+        if event.get("kind") != "tool.served":
+            continue
+        served += 1
+        if event.get("tool_error") is True:
+            errors += 1
+    return served, errors
+
+
 def summary(res):
     t, u = res.get("turn") or {}, (res.get("turn") or {}).get("usage") or {}
     calls = api_calls(res)
+    mcp_served, mcp_errors = mcp_metrics(res)
     return dict(label=res["label"], task=res["task"], done=res["check"]["done"], first=first_tool(res),
                 api_calls=sum(x["n"] for x in calls), api_failed=sum(1 for x in calls if x["failed"]),
+                mcp_served=mcp_served, mcp_errors=mcp_errors,
                 tool_calls=len(res["tools"]["calls"]), model_calls=t.get("model_calls"),
                 tokens_in=(u.get("input_tokens") or 0) + (u.get("cache_read_tokens") or 0) + (u.get("cache_write_tokens") or 0),
                 tokens_out=u.get("output_tokens"), cost_usd=t.get("cost_usd"), seconds=res.get("test_seconds"),
@@ -503,7 +558,7 @@ def table(args):
         p = os.path.join(data, "runs", label, "result.json")
         if os.path.exists(p):
             rows.append(summary(json.load(open(p))))
-    cols = ["label", "task", "done", "first", "api_calls", "api_failed", "tool_calls", "model_calls",
+    cols = ["label", "task", "done", "first", "api_calls", "api_failed", "mcp_served", "mcp_errors", "tool_calls", "model_calls",
             "tokens_in", "tokens_out", "cost_usd", "seconds", "state"]
     print("| " + " | ".join(cols) + " |")
     print("|" + "---|" * len(cols))
