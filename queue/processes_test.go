@@ -11,8 +11,8 @@ import (
 // DropProcesses removes both the job and that answer.
 func TestProcessesJob(t *testing.T) {
 	q, _ := open(t)
-	connB := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conB})
-	connA := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	connB := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conB})
+	connA := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	const turn = "t_0123456789abcdef"
 	j, err := q.AskProcesses(DefaultTeam, conA, turn)
 	if err != nil || j.Kind != KindProcesses || j.Spec.Machine != conA || j.Spec.ProcessesOf != turn {

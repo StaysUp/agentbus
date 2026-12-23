@@ -36,6 +36,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
@@ -126,6 +127,9 @@ type Config struct {
 	// Settings, and the token files a Connect kept before 0.6.11, which are
 	// listed but never read or removed (subscriptions.go). Nil: none here.
 	Subscriptions *credentials.Subscriptions
+	// Secrets is control's secret store (secrets.go): set, remove, list,
+	// never read. Nil: the secrets routes answer 404.
+	Secrets credentials.Store
 	// Models are where GET /api/v0/harnesses/{id}/models reads each list.
 	// Nil: it lists none.
 	Models *ModelSources
@@ -144,6 +148,11 @@ type Config struct {
 	// only this process. New sets the built-in tools on it.
 	Tools *toolreg.Registry
 
+	// Packages are the packages control serves (/api/v0/packages), and
+	// from which POST /api/v0/agents makes an agent with from: the
+	// built-ins this binary carries (packages.Builtin). Nil serves none.
+	Packages *packages.Set
+
 	// Logf writes one line to the service log for each change the API
 	// makes to control's own state, such as a settings file written.
 	// Never a value. Nil: none.
@@ -155,6 +164,9 @@ type API struct {
 	cfg   Config
 	token [32]byte
 	hosts []string
+	// activityPage, when set, is the events a page of buildActivity reads
+	// in place of activityPageLimit. Only a test sets it.
+	activityPage int
 
 	// streams admits at most MaxStreams at once.
 	streams chan struct{}
@@ -204,6 +216,15 @@ type API struct {
 	// of its changes do not run two previews and race to store them: the second
 	// waits for the first and reuses its result (changes.go).
 	previews *sessionGate
+
+	// beforeServe, when set, runs right after the door and grant checks pass
+	// and before the route's handler runs: a test hook to land a revocation in
+	// that gap (routes.go).
+	beforeServe func(*http.Request)
+	// afterRecord, when set, runs once a one-call first turn's plan is in
+	// the record, inside its job's write: an error from it fails that write
+	// as a failed commit would, after the record took the plan. Tests only.
+	afterRecord func() error
 }
 
 // New returns the API.
@@ -398,6 +419,12 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.signIn(w, r)
 		return
 	}
+	// A machine's request to join takes no token, so it takes no part in
+	// CORS either: no page on another origin may make one or read its reply.
+	if r.URL.Path == RunnerLoginPath {
+		a.runnerLogin(w, r)
+		return
+	}
 	// CORS mainly guards cookies, and this API has none: every request
 	// needs the bearer token in a header, which a page from another origin
 	// does not have. So by default every origin is allowed, with "*" and
@@ -426,7 +453,7 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE")
 		// Named, not "*": the wildcard never covers Authorization.
-		h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, If-Match")
+		h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, If-Match, If-None-Match")
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -446,14 +473,53 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
 		return
 	}
-	noteCaller(r, g)
 	if g.KeyID != "" {
 		// Ended by a revoke of its key (keyRequests).
 		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
 		defer a.keyReqs.add(g.KeyID, cancel)()
+		// Read again now that a revoke finds this request: one that landed
+		// between authorized above and add found none to end.
+		if !a.keyActive(r, g.KeyID) {
+			writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
+			return
+		}
+		if ctx.Err() == nil {
+			a.noteKeyUse(g.KeyID)
+		}
+		// A revoke that landed after keyActive (for example while noteKeyUse
+		// wrote last_used) canceled ctx through keyReqs; refuse before routing.
+		// Always write 401: internal call_api, MCP and app requests share the
+		// outer key request's context and treat an unwritten status 0 as OK.
+		if ctx.Err() != nil {
+			if r.Context().Err() == nil || a.revoked(r) {
+				a.keyUse.forget(g.KeyID)
+			}
+			writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
+			return
+		}
+		r = r.WithContext(ctx)
+	} else if g.Turn != "" {
+		// Ended by a revoke of an ancestor key (keyRequests).
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		defer a.keyReqs.addTurn(g.Turn, cancel)()
+		// Read again now that a revoke finds this request: one that landed
+		// between authorized above and addTurn found none to end.
+		if a.cfg.Keys != nil && a.cfg.Keys.Live(queue.DefaultTeam, g.Turn) != nil {
+			writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
+			return
+		}
+		// A revoke that landed right after Live canceled ctx through keyReqs;
+		// refuse before routing, while leaving a pre-canceled client context
+		// alone so server-side app steps still complete on disconnect.
+		if r.Context().Err() == nil && ctx.Err() != nil {
+			writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
+			return
+		}
 		r = r.WithContext(ctx)
 	}
+	noteCaller(r, g)
 	a.route(w, r, g)
 }
 
@@ -544,13 +610,21 @@ func newEventID() string { return "evt_" + randomHex(8) }
 // changed records one change to control's own state: a line in the service
 // log and an event in no session.
 func (a *API) changed(e event.Event, format string, args ...any) {
+	_ = a.recordChanged(e, format, args...)
+}
+
+func (a *API) recordChanged(e event.Event, format string, args ...any) error {
 	if a.cfg.Logf != nil {
 		a.cfg.Logf(format, args...)
 	}
 	e.ID, e.Time = newEventID(), a.cfg.Now().UTC()
-	if _, _, err := a.cfg.Store.Append(e); err != nil && a.cfg.Logf != nil {
-		a.cfg.Logf("store.error what=%s", e.Kind)
+	if _, _, err := a.cfg.Store.Append(e); err != nil {
+		if a.cfg.Logf != nil {
+			a.cfg.Logf("store.error what=%s", e.Kind)
+		}
+		return err
 	}
+	return nil
 }
 
 func randomHex(n int) string {
@@ -624,10 +698,10 @@ func (a *API) snapshot(at, before int64, limit int, showArchived bool) (Snapshot
 
 // sessionStates is the state of each of sessions' latest turn, read now
 // for the whole page: one read of the queue for every session's latest turn
-// job (queue.LatestTurns, by the jobs_session_latest index) and one of the
-// record's held calls (store.HeldTurns), never a read per row. Nothing is
-// kept: the turn owns its state, and a session shows it. Nil on a runner's
-// service, which has no queue.
+// job (queue.LatestTurns, by the jobs_session_latest index) and one of those
+// turns' held calls (store.HeldTurns), never a read per row nor of every
+// approval in the record. Nothing is kept: the turn owns its state, and a
+// session shows it. Nil on a runner's service, which has no queue.
 func (a *API) sessionStates(sessions []store.Session) (map[string]string, error) {
 	if a.cfg.Queue == nil || len(sessions) == 0 {
 		return nil, nil
@@ -640,7 +714,11 @@ func (a *API) sessionStates(sessions []store.Session) (map[string]string, error)
 	if err != nil {
 		return nil, err
 	}
-	held, err := a.cfg.Store.HeldTurns()
+	turns := make([]store.TurnRef, 0, len(latest))
+	for _, j := range latest {
+		turns = append(turns, store.TurnRef{Session: turnSession(j), Turn: j.Turn})
+	}
+	held, err := a.cfg.Store.HeldTurns(turns)
 	if err != nil {
 		return nil, err
 	}
@@ -776,6 +854,12 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 		after = a.cfg.Store.Last()
 	}
 
+	if r.Context().Err() != nil {
+		if a.revoked(r) {
+			writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
+		}
+		return
+	}
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-cache")
@@ -788,11 +872,17 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 	id := a.cfg.Store.ID()
 	for {
 		for {
+			if r.Context().Err() != nil {
+				return
+			}
 			recs, more, err := a.cfg.Store.Page(after, f, 1000, store.PageBytes)
 			if err != nil {
 				return // the stream ends; the cockpit reconnects with its cursor
 			}
 			for _, rec := range recs {
+				if r.Context().Err() != nil {
+					return
+				}
 				if _, err := fmt.Fprintf(w, "id: %s/%d\nevent: %s\ndata: %s\n\n", id, rec.Seq, oneLine(string(rec.Kind)), rec.Data); err != nil {
 					return
 				}

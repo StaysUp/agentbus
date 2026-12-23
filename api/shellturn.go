@@ -82,7 +82,7 @@ func (a *API) sessionHasTurns(session string) (bool, error) {
 
 // shellTurn checks a no-model turn's prompt, its caller and its time limit,
 // and answers the limit in seconds, or false once it has answered why not.
-func (a *API) shellTurn(w http.ResponseWriter, c *caller, body *TurnRequest) (int64, bool) {
+func (a *API) shellTurn(w http.ResponseWriter, c *caller, body *TurnRequest, key queue.Asked) (int64, bool) {
 	if strings.TrimSpace(body.Prompt) == "" || len(body.Prompt) > MaxCommandLine || strings.ContainsRune(body.Prompt, 0) {
 		writeError(w, http.StatusBadRequest, commandBadLine)
 		return 0, false
@@ -115,7 +115,7 @@ func (a *API) shellTurn(w http.ResponseWriter, c *caller, body *TurnRequest) (in
 	// A retry (its key already made a turn) is not a second turn: the queue
 	// answers it with the first, or 409 when its fields differ (review P2,
 	// 2026-11-28: checked first, a retry was refused by the turn it had made).
-	retry, err := a.cfg.Queue.HasKey(queue.DefaultTeam, body.IdempotencyKey)
+	retry, err := a.cfg.Queue.HasAskedKey(queue.DefaultTeam, key)
 	if err != nil {
 		a.internal(w)
 		return 0, false

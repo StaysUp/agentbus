@@ -99,7 +99,7 @@ func hold() {
 func tagged(t *testing.T, tag ...string) int {
 	t.Helper()
 	var env []string
-	for _, kv := range os.Environ() {
+	for _, kv := range ownEnv(t).Environ() {
 		if !strings.HasPrefix(kv, "AGENTBUS_") {
 			env = append(env, kv)
 		}
@@ -130,8 +130,8 @@ type sweepRunner struct {
 
 func (x *xproc) startSweepRunner(t *testing.T, home, folder string) *sweepRunner {
 	t.Helper()
-	env := append(os.Environ(), "AGENTBUS_HOME="+home,
-		"PATH="+fakeAgentDir(t)+string(os.PathListSeparator)+os.Getenv("PATH"),
+	env := append(ownEnv(t).Environ(), runnerFolderEnv(home),
+		"PATH="+fakeAgentDir(t)+string(os.PathListSeparator)+ownEnv(t).Getenv("PATH"),
 		"ABTEST_FAKE_AGENT=1", "ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CODEX_HOME="+t.TempDir())
 	env = append(env, x.agentEnv...)
 	cmd := exec.Command(x.bin, "runner", "-server", x.base, "-name", "far", "-folder", folder, "-replay=false")
@@ -175,6 +175,7 @@ func (rn *sweepRunner) stop() {
 }
 
 func TestXProcProcessSweep(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	if err := os.WriteFile(filepath.Join(folder, "notes.md"), []byte("notes\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -183,7 +184,7 @@ func TestXProcProcessSweep(t *testing.T) {
 	x := &xproc{t: t, bin: agentbusBinary(t), serverHome: t.TempDir()}
 	loginFake(t)
 	addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0", "-replay=false"},
-		append(os.Environ(), "AGENTBUS_HOME="+x.serverHome), reListening)
+		append(ownEnv(t).Environ(), "AGENTBUS_HOME="+x.serverHome), reListening)
 	x.base, x.tok = "http://"+addr, readToken(t, x.serverHome)
 	x.setAgentEnv("ABTEST_FAKE_DETACH="+pids,
 		`ABTEST_FAKE_STDOUT={"type":"result","session_id":"sweep","result":"done"}`)
@@ -197,7 +198,7 @@ func TestXProcProcessSweep(t *testing.T) {
 	// one turn there to its end. It answers the workspace and the turn.
 	workspace := func(sandbox bool) (ws, turn string) {
 		t.Helper()
-		code, raw := x.post("/api/v0/workspaces", map[string]any{"machine": f.Machine, "folder_ref": f.Ref, "sandbox": sandbox})
+		code, raw := x.post("/api/v0/workspaces", map[string]any{"machine": f.Machine, "folder_ref": f.Ref, "mode": modeWord(sandbox)})
 		var w struct {
 			Workspace string `json:"workspace"`
 		}
@@ -254,7 +255,7 @@ func TestXProcProcessSweep(t *testing.T) {
 	rn = x.startSweepRunner(t, home, folder)
 	waitFor(t, "the restarted runner to stop the ended turn's process", func() bool { return !alive(left) })
 	logged := func(line string) bool {
-		b, _ := os.ReadFile(filepath.Join(home, "logs", "service.log"))
+		b, _ := os.ReadFile(filepath.Join(stateOf(home), "logs", "service.log"))
 		return strings.Contains(string(b), line)
 	}
 	// The log line follows the stop: Stop returns once the process is gone.

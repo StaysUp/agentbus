@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/staysup/agentbus/brand"
 )
 
 // browserAccept is what Chrome sends when it opens a page.
@@ -117,6 +119,8 @@ func TestNotPacked(t *testing.T) {
 		"background: Canvas",
 		"color: CanvasText",
 		"npm run dev",
+		"<head>",
+		brand.Head("") + "\n" + `<style>`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("GET / missing %q in %s", want, body)

@@ -15,6 +15,7 @@ package main
 // agent's environment, which carries credentials (first review, P1).
 
 import (
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -74,8 +75,11 @@ func noteXCases() []noteXCase {
 		return `,{"role":"assistant","content":[{"type":"tool_use","id":"` + id + `","name":"Bash","input":{"command":"ls"}}]}` +
 			`,{"role":"user","content":[{"type":"tool_result","tool_use_id":"` + id + `","content":"a.go"}]}`
 	}
+	// Every codex request of the agent's own line offers its tools (exec and
+	// the rest), the requests after a compaction too: a request with none is
+	// a side call, which never takes a note.
 	codexHead := func(p string) string {
-		return `{"model":"gpt-x","stream":true,"store":false,"prompt_cache_key":"th-` + p + `","input":[` +
+		return `{"model":"gpt-x","stream":true,"store":false,"prompt_cache_key":"th-` + p + `","tools":[{"type":"function","name":"exec","parameters":{"type":"object"}}],"input":[` +
 			`{"type":"message","role":"developer","content":[{"type":"input_text","text":"base"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["model.base_instructions"]}},` +
 			`{"type":"message","role":"user","content":[{"type":"input_text","text":"` + p + `"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text"]}}`
 	}
@@ -109,12 +113,12 @@ func noteXCases() []noteXCase {
 			firstVar: "ABTEST_FAKE_CODEX_BODY", afterVar: "ABTEST_FAKE_CODEX_AFTER",
 			first: codexHead("@PROMPT@") + "]}", step1: codexHead("one") + codexStep("c1") + "]}",
 			step2: codexHead("one") + codexStep("c1") + codexStep("c2") + "]}",
-			compacted: `{"model":"gpt-x","stream":true,"store":false,"prompt_cache_key":"th-one","input":[` +
+			compacted: `{"model":"gpt-x","stream":true,"store":false,"prompt_cache_key":"th-one","tools":[{"type":"function","name":"exec","parameters":{"type":"object"}}],"input":[` +
 				`{"type":"message","role":"developer","content":[{"type":"input_text","text":"base"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["model.base_instructions"]}},` +
 				`{"type":"compaction","encrypted_content":"U1VN"}` + codexStep("c3") + "]}",
 			afterSummary: 2, reply: codexStream, conversation: "input",
 			mark: `"U1VN"`,
-			again: `{"model":"gpt-x","stream":true,"store":false,"prompt_cache_key":"th-one","input":[{"type":"compaction","encrypted_content":"U1VNMg=="}` +
+			again: `{"model":"gpt-x","stream":true,"store":false,"prompt_cache_key":"th-one","tools":[{"type":"function","name":"exec","parameters":{"type":"object"}}],"input":[{"type":"compaction","encrypted_content":"U1VNMg=="}` +
 				codexStep("c4") + codexStep("c5") + "]}",
 			againSummary: 1,
 			note: func(s string) string {
@@ -196,6 +200,45 @@ func (x *xproc) noteEvents(session string) []event.Event {
 	return out
 }
 
+// addNote attaches text to turn as control's own plumbing does: no route
+// adds a note. It writes control's queue while control is stopped
+// (whileStopped), never beside a running control: a second writer of
+// jobs.db can be refused at once (SQLITE_BUSY_SNAPSHOT, 3dd2155). A running
+// turn hears the note once control is back; until then its calls carry
+// none.
+func (x *xproc) addNote(turn, text string) queue.Note {
+	x.t.Helper()
+	var n queue.Note
+	x.whileStopped(func() {
+		q, err := queue.Open(filepath.Join(x.serverHome, "jobs.db"), nil, "own_0123456789abcdef")
+		if err != nil {
+			x.t.Fatal(err)
+		}
+		defer q.Close()
+		if n, err = q.AddNote(queue.DefaultTeam, turn, text); err != nil {
+			x.t.Fatal(err)
+		}
+	})
+	return n
+}
+
+// undeliveredNotes counts session's notes control has not marked delivered,
+// read from its queue read-only while it runs. Every note here is one
+// addNote attached (no message's), so not delivered is all a pending one is.
+func (x *xproc) undeliveredNotes(session string) int {
+	x.t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(x.serverHome, "jobs.db")+"?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	defer db.Close()
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM notes WHERE session = ? AND delivered IS NULL`, session).Scan(&n); err != nil {
+		x.t.Fatalf("read control's notes: %v", err)
+	}
+	return n
+}
+
 // callStatus is the status control's record holds for a call of turn.
 func (x *xproc) callStatus(turn, exchange string) int {
 	x.t.Helper()
@@ -237,9 +280,9 @@ type xCall struct {
 //   - a note attached once the turn has ended reaches the next turn's first
 //     call, whatever its harness's instructions (first review, P2 3).
 func TestXProcNoteLife(t *testing.T) {
+	t.Parallel()
 	for _, c := range noteXCases() {
 		t.Run(c.name, func(t *testing.T) {
-			t.Setenv("AB_TEST_OR_KEY", "test-key-value-notes")
 			dir := t.TempDir()
 			gate, stop := filepath.Join(dir, "go"), filepath.Join(dir, "stop")
 			var mu sync.Mutex
@@ -277,6 +320,7 @@ func TestXProcNoteLife(t *testing.T) {
 
 			after := "[" + c.step1 + "," + c.step2 + "," + c.compacted + "]"
 			x := startServerEnv(t, []string{c.upstreamVar + "=" + upstream.URL}, c.harness)
+			x.setModelKey("openrouter", testORKey)
 			x.setAgentEnv(c.firstVar+"="+c.first, "ABTEST_FAKE_WAIT="+gate,
 				c.afterVar+"="+after, "ABTEST_FAKE_AFTER_UNTIL="+stop, "ABTEST_FAKE_AFTER_PROMPT=one")
 			x.addRunner("far", t.TempDir())
@@ -293,15 +337,7 @@ func TestXProcNoteLife(t *testing.T) {
 			waitFor(t, "the turn's first call", func() bool { return len(seen()) >= 1 })
 
 			// Control attaches the note: internal plumbing, no route.
-			q, err := queue.Open(filepath.Join(x.serverHome, "jobs.db"), nil, "own_0123456789abcdef")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer q.Close()
-			n1, err := q.AddNote(queue.DefaultTeam, st.Turn, noteXFirst)
-			if err != nil {
-				t.Fatal(err)
-			}
+			n1 := x.addNote(st.Turn, noteXFirst)
 			if err := os.WriteFile(gate, []byte("go"), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -368,15 +404,11 @@ func TestXProcNoteLife(t *testing.T) {
 				t.Fatalf("GET the accepted call: %d, holds the note %v", code, strings.Contains(string(call), noteXFirst))
 			}
 			waitFor(t, "the note marked delivered", func() bool {
-				p, err := q.PendingNotes(queue.DefaultTeam, st.Session)
-				return err == nil && len(p) == 0
+				return x.undeliveredNotes(st.Session) == 0
 			})
 
 			// A note attached after the turn ended waits for the next turn.
-			n2, err := q.AddNote(queue.DefaultTeam, st.Turn, noteXSecond)
-			if err != nil {
-				t.Fatal(err)
-			}
+			n2 := x.addNote(st.Turn, noteXSecond)
 			before := len(seen())
 			code, st2 := x.startTurnX(map[string]any{"session": st.Session, "agent": agent, "prompt": "two"})
 			if code/100 != 2 || st2.Turn == "" {
@@ -389,7 +421,14 @@ func TestXProcNoteLife(t *testing.T) {
 			}
 			conv := conversationX(t, two[0].body, c.conversation)
 			hist := strings.Join(conv, "\n")
-			if strings.Count(hist, noteXFirst) != 1 || !strings.Contains(hist, "a.go") || conv[len(conv)-1] != c.note(noteXSecond) {
+			// The new note is the last message but Claude Code's trailing
+			// system message, which a user message may not follow
+			// (replay/order.go).
+			last := len(conv) - 1
+			for last > 0 && strings.HasPrefix(conv[last], `{"role":"system"`) {
+				last--
+			}
+			if strings.Count(hist, noteXFirst) != 1 || !strings.Contains(hist, "a.go") || conv[last] != c.note(noteXSecond) {
 				t.Fatalf("turn 2's call should hold turn 1's history with its note once, then the new note last:\n%s", hist)
 			}
 			waitFor(t, "the second note's context.added on control", func() bool {
@@ -400,8 +439,7 @@ func TestXProcNoteLife(t *testing.T) {
 				t.Fatalf("the second note event %+v, want one of turn 2's call", evs[1].Added)
 			}
 			waitFor(t, "the second note marked delivered", func() bool {
-				p, err := q.PendingNotes(queue.DefaultTeam, st.Session)
-				return err == nil && len(p) == 0
+				return x.undeliveredNotes(st.Session) == 0
 			})
 		})
 	}
@@ -417,9 +455,9 @@ func TestXProcNoteLife(t *testing.T) {
 //     compaction, which did not carry the later note, so the next turn's
 //     start carries it, from the record, once, after turn 1's work.
 func TestXProcNoteAfterACompaction(t *testing.T) {
+	t.Parallel()
 	for _, c := range noteXCases() {
 		t.Run(c.name, func(t *testing.T) {
-			t.Setenv("AB_TEST_OR_KEY", "test-key-value-notes")
 			dir := t.TempDir()
 			gate, stop, mid := filepath.Join(dir, "go"), filepath.Join(dir, "stop"), filepath.Join(dir, "mid")
 			compacted := make(chan struct{})
@@ -454,6 +492,7 @@ func TestXProcNoteAfterACompaction(t *testing.T) {
 
 			after := "[" + c.step1 + "," + c.compacted + "," + c.again + "]"
 			x := startServerEnv(t, []string{c.upstreamVar + "=" + upstream.URL}, c.harness)
+			x.setModelKey("openrouter", testORKey)
 			x.setAgentEnv(c.firstVar+"="+c.first, "ABTEST_FAKE_WAIT="+gate,
 				c.afterVar+"="+after, "ABTEST_FAKE_AFTER_UNTIL="+stop, "ABTEST_FAKE_AFTER_HOLD=1="+mid,
 				"ABTEST_FAKE_AFTER_PROMPT=one")
@@ -469,22 +508,15 @@ func TestXProcNoteAfterACompaction(t *testing.T) {
 				t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
 			}
 			waitFor(t, "the turn's first call", func() bool { return len(seen()) >= 1 })
-			q, err := queue.Open(filepath.Join(x.serverHome, "jobs.db"), nil, "own_0123456789abcdef")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer q.Close()
-			if _, err := q.AddNote(queue.DefaultTeam, st.Turn, noteXFirst); err != nil {
-				t.Fatal(err)
-			}
+			x.addNote(st.Turn, noteXFirst)
 			if err := os.WriteFile(gate, []byte("go"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			testwait.Recv(t, "the agent to compact", compacted)
-			n2, err := q.AddNote(queue.DefaultTeam, st.Turn, noteXMid)
-			if err != nil {
-				t.Fatal(err)
-			}
+			// The agent repeats its compacted call until one carries this
+			// note (ABTEST_FAKE_AFTER_HOLD). Those made while control is
+			// away for it are compacted calls without it, as before.
+			n2 := x.addNote(st.Turn, noteXMid)
 			waitFor(t, "turn 1 ended", func() bool { return x.turnState(st.Turn) == "completed" })
 
 			// Every compacted call: the notes right after its summary.
@@ -550,9 +582,151 @@ func TestXProcNoteAfterACompaction(t *testing.T) {
 				t.Fatalf("turn 2's call should hold both notes once, the later one after turn 1's work:\n%s", hist)
 			}
 			waitFor(t, "both notes delivered", func() bool {
-				p, err := q.PendingNotes(queue.DefaultTeam, st.Session)
-				return err == nil && len(p) == 0
+				return x.undeliveredNotes(st.Session) == 0
 			})
 		})
+	}
+}
+
+// sessionEvents are a session's events in control's record.
+func (x *xproc) sessionEvents(session string) []event.Event {
+	x.t.Helper()
+	code, b := x.get("/api/v0/sessions/" + session + "/events")
+	var page struct {
+		Events []event.Event `json:"events"`
+	}
+	if code != 200 || json.Unmarshal(b, &page) != nil {
+		x.t.Fatalf("GET events: %d", code)
+	}
+	return page.Events
+}
+
+// A note meets Claude Code's trailing role-system message, across processes
+// (2026-12-14: 94 calls refused with "role system must precede an assistant
+// message or end the array", Claude Code 2.1.333 and 2.1.341). The runner's
+// gateway puts the note before the system message, the vendor gets a body
+// with no system message followed by a user message, and control's record
+// says the call was changed: model.responded's edited names the notes, and
+// on the next turn, replayed, the history too.
+func TestXProcNoteBeforeATrailingSystemMessage(t *testing.T) {
+	t.Parallel()
+	const note = "the run_command result"
+	head := func(p string) string {
+		return `{"model":"claude-x","messages":[{"role":"user","content":[{"type":"text","text":"<system-reminder>r</system-reminder>"},{"type":"text","text":"` + p + `"}]},` +
+			`{"role":"system","content":[{"type":"text","text":"# Environment\nenv\n\nToday's date is d.","cache_control":{"type":"ephemeral"}}]}`
+	}
+	tail := `],"tools":[{"name":"Bash","input_schema":{}}],"stream":true}`
+	step := head("one") + `,{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}` +
+		`,{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"a.go"}]}` +
+		`,{"role":"system","content":[{"type":"text","text":"# Environment update\nThe folder changed."}]}` + tail
+
+	dir := t.TempDir()
+	gate, stop := filepath.Join(dir, "go"), filepath.Join(dir, "stop")
+	var mu sync.Mutex
+	var calls []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if r.Method != http.MethodPost || len(b) == 0 {
+			return
+		}
+		mu.Lock()
+		calls = append(calls, string(b))
+		mu.Unlock()
+		if strings.Contains(string(b), note) {
+			os.WriteFile(stop, []byte("seen"), 0o600)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, streamedReply)
+	}))
+	t.Cleanup(upstream.Close)
+	seen := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string{}, calls...)
+	}
+
+	x := startServerEnv(t, []string{"AGENTBUS_TEST_UPSTREAM=" + upstream.URL}, "claude")
+	x.setAgentEnv("ABTEST_FAKE_BODY="+head("@PROMPT@")+tail, "ABTEST_FAKE_WAIT="+gate,
+		"ABTEST_FAKE_CALL_AFTER=["+step+"]", "ABTEST_FAKE_AFTER_UNTIL="+stop, "ABTEST_FAKE_AFTER_PROMPT=one")
+	x.addRunner("far", t.TempDir())
+	fs := x.folders()
+	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref,
+		"machine": fs[0].Machine, "prompt": "one", "isolate": false})
+	if code/100 != 2 || st.Turn == "" {
+		t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
+	}
+	waitFor(t, "the turn's first call", func() bool { return len(seen()) >= 1 })
+	x.addNote(st.Turn, note)
+	if err := os.WriteFile(gate, []byte("go"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "turn 1 ended", func() bool { return x.turnState(st.Turn) == "completed" })
+
+	systemThenUser := func(conv []string) bool {
+		for i := 0; i+1 < len(conv); i++ {
+			if strings.HasPrefix(conv[i], `{"role":"system"`) && strings.HasPrefix(conv[i+1], `{"role":"user"`) {
+				return true
+			}
+		}
+		return false
+	}
+	carried := 0
+	for i, b := range seen() {
+		conv := conversationX(t, b, "messages")
+		if systemThenUser(conv) {
+			t.Fatalf("call %d has a system message followed by a user message:\n%s", i, strings.Join(conv, "\n"))
+		}
+		if strings.Contains(b, note) {
+			carried++
+			n := len(conv)
+			if !strings.Contains(conv[n-2], note) || !strings.Contains(conv[n-1], "Environment update") {
+				t.Fatalf("call %d: the note should stand right before the trailing system message:\n%s", i, strings.Join(conv, "\n"))
+			}
+		}
+	}
+	if carried == 0 {
+		t.Fatal("no call carried the note")
+	}
+	var evs []event.Event
+	waitFor(t, "the note's context.added on control", func() bool {
+		evs = x.noteEvents(st.Session)
+		return len(evs) == 1
+	})
+	edited := func(exchange string) []string {
+		for _, e := range x.sessionEvents(st.Session) {
+			if e.Kind == event.ModelResponded && e.Exchange == exchange {
+				return e.Edited
+			}
+		}
+		return nil
+	}
+	if got := edited(evs[0].Exchange); strings.Join(got, ",") != "notes" {
+		t.Fatalf("the call that carried the note: model.responded edited %v, want [notes]", got)
+	}
+
+	// Turn 2 is replayed: its call carries turn 1's history, and its
+	// model.responded says so.
+	before := len(seen())
+	code, st2 := x.startTurnX(map[string]any{"session": st.Session, "agent": "claude", "prompt": "two"})
+	if code/100 != 2 || st2.Turn == "" {
+		t.Fatalf("turn 2: %d %+v", code, st2)
+	}
+	waitFor(t, "turn 2 ended", func() bool { return x.turnState(st2.Turn) == "completed" })
+	two := seen()[before:]
+	if len(two) != 1 || !strings.Contains(two[0], note) || systemThenUser(conversationX(t, two[0], "messages")) {
+		t.Fatalf("turn 2 made %d calls; its call should carry turn 1's history, its note before the system message", len(two))
+	}
+	var hist []string
+	waitFor(t, "turn 2's model.responded on control", func() bool {
+		for _, e := range x.sessionEvents(st.Session) {
+			if e.Kind == event.ModelResponded && e.Turn == st2.Turn {
+				hist = e.Edited
+				return true
+			}
+		}
+		return false
+	})
+	if strings.Join(hist, ",") != "history" {
+		t.Fatalf("turn 2's model.responded edited %v, want [history]", hist)
 	}
 }

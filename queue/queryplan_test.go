@@ -169,3 +169,32 @@ func TestTurnListQueueReadsUseTheirIndexes(t *testing.T) {
 		}
 	}
 }
+
+// A close or put-away's end ends the turns it passed (endClosedTx) in End's
+// writer. The update searches jobs_queue for the team's queued jobs, never
+// every job the queue ever held (Agy review of the disk step: SCAN jobs on
+// every close).
+func TestEndClosedUsesItsIndex(t *testing.T) {
+	q, _ := open(t)
+	rows, err := q.db.Query("EXPLAIN QUERY PLAN "+endClosedSQL, Failed, ReasonSetup, "{}", 1, 1, DefaultTeam, "job_x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, detail)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(plan, " | ")
+	if !strings.Contains(all, "SEARCH jobs USING INDEX jobs_queue (team=? AND state=?)") || strings.Contains(all, "SCAN jobs") {
+		t.Errorf("plan %q, want a search of jobs_queue and no scan of jobs", all)
+	}
+}

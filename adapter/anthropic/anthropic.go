@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/staysup/agentbus/adapter"
 	"github.com/staysup/agentbus/event"
@@ -415,6 +416,96 @@ func (Adapter) TurnBasis(body []byte) []byte {
 		return nil
 	}
 	return out
+}
+
+// Line is the request's system field: a string whole, as one text block; a
+// list by its blocks after the first, as own replay names the main thread
+// (replay identityOf), so the two never disagree on which call is the
+// agent's own. The first block is Claude Code's billing header: the same on
+// every request of one process, other in another, and own replay puts the
+// earlier turn's in its place on the agent's requests but not on a compacted
+// one, so control's relay sees two headers on one line. The rest of the
+// system prompt tells the lines apart (2.1.341, 2026-12-17: turn
+// t_223250bbcc7546d1's own calls carried "You are Claude Code, ...", and the
+// `claude -p` its shell ran "You are a Claude agent, ..." and its own
+// environment). Two processes whose system prompts differ only in that
+// header read as one line.
+func (Adapter) Line(body []byte) []byte {
+	var req struct {
+		System json.RawMessage `json:"system"`
+	}
+	if json.Unmarshal(body, &req) != nil {
+		return nil
+	}
+	// No system and "system": null are the same: no line of its own.
+	if sys := bytes.TrimSpace(req.System); len(sys) == 0 || string(sys) == "null" {
+		return nil
+	}
+	var s string
+	if json.Unmarshal(req.System, &s) == nil {
+		b, _ := json.Marshal([]map[string]string{{"type": "text", "text": s}})
+		return adapter.Canon(b)
+	}
+	var blocks []json.RawMessage
+	if json.Unmarshal(req.System, &blocks) != nil {
+		return adapter.Canon(req.System)
+	}
+	if len(blocks) == 0 {
+		return nil
+	}
+	return adapter.Canon(blocks[1:]...)
+}
+
+// Prompted: a user message carries prompt as its content string, as one of
+// its text blocks, or as its words with Claude Code's reminder blocks left
+// out (personsWords), as RequestEvents reads the person's words; or, for a
+// prompt that runs a command, the block that names it (commandBlock).
+func (Adapter) Prompted(body []byte, prompt string) bool {
+	var req request
+	if json.Unmarshal(body, &req) != nil {
+		return false
+	}
+	var texts []string
+	for _, m := range req.Messages {
+		if m.Role != "user" {
+			continue
+		}
+		bs, err := blocks(m.Content)
+		if err != nil {
+			continue
+		}
+		texts = append(texts, personsWords(bs))
+		for _, b := range bs {
+			if b.Type == "text" {
+				texts = append(texts, b.Text)
+			}
+		}
+	}
+	return adapter.HasPrompt(prompt, texts...) || adapter.HasPrompt(commandBlock(prompt), texts...)
+}
+
+// commandBlock is the text block Claude Code sends in place of a prompt that
+// runs a command or a skill ("/name arguments"), the command's own text in a
+// block after it; "" for a prompt that starts with no slash, as one with a
+// space before the slash, which is sent as typed. With no arguments their tag
+// is left out (2.1.353, 2026-12-19, issue #574: no request carried the
+// prompt, so the agent's own calls read as side calls).
+// /review, and a skill with context: fork, run in a subagent of Claude Code's
+// and send no such block.
+func commandBlock(prompt string) string {
+	name, ok := strings.CutPrefix(prompt, "/")
+	args := ""
+	if i := strings.IndexFunc(name, unicode.IsSpace); i >= 0 {
+		name, args = name[:i], strings.TrimSpace(name[i:])
+	}
+	if !ok || name == "" {
+		return ""
+	}
+	b := "<command-message>" + name + "</command-message>\n<command-name>/" + name + "</command-name>\n"
+	if args != "" {
+		b += "<command-args>" + args + "</command-args>\n"
+	}
+	return b
 }
 
 // canonContent decodes a content field with numbers kept as written, then

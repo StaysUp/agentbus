@@ -23,6 +23,27 @@ var ErrMachineOffline = errors.New("queue: the folder's machine is offline")
 // ErrApplyBusy: an apply of the session up to an earlier turn has not ended.
 var ErrApplyBusy = errors.New("queue: an apply of this session has not ended")
 
+// ErrTurnNotEnded: the workspace has nothing to apply in the record, but a
+// turn of it has not ended, and its changes reach the record only at its end
+// (turn.changed, then turn.ended). Asked then, its changes are not ready,
+// never nothing.
+var ErrTurnNotEnded = errors.New("queue: a turn of the workspace has not ended")
+
+// notReady is ErrTurnNotEnded when a turn job of ws has not ended, else nil.
+// The caller holds applyMu, under which a turn's outcome and its job's end
+// are one step (Outcome), so a turn is either here or in the record.
+func (q *Queue) notReady(team string, ws ids.WorkspaceID) error {
+	var n int
+	if err := q.db.QueryRow(`SELECT COUNT(*) FROM jobs WHERE team = ? AND `+jobWorkspace+` = ?
+		AND kind = 'turn' AND ended IS NULL`, team, string(ws)).Scan(&n); err != nil {
+		return fmt.Errorf("queue: turns in flight: %w", err)
+	}
+	if n > 0 {
+		return ErrTurnNotEnded
+	}
+	return nil
+}
+
 // Applies are the apply jobs of turn, newest first.
 func (q *Queue) Applies(team, turn string) ([]Job, error) {
 	return q.appliesWhere(team, `json_extract(links, '$.applies_turn') = ?`, turn)
@@ -180,9 +201,20 @@ func (q *Queue) ApplyWorkspace(team string, ws ids.WorkspaceID, turn string, by 
 			} else if busy {
 				return Job{}, false, ErrApplyBusy
 			}
+			if err := q.notReady(team, ws); err != nil {
+				return Job{}, false, err
+			}
 			return Job{}, false, ErrAllApplied
 		}
-		turn = head
+		j, created, err := q.applyLocked(team, head, by)
+		if err == nil && !created && j.Ended != nil {
+			// Every turn in the record is applied already; one not ended
+			// may still change the copy.
+			if nerr := q.notReady(team, ws); nerr != nil {
+				return Job{}, false, nerr
+			}
+		}
+		return j, created, err
 	} else {
 		tws, werr := q.turnWorkspaceID(team, turn)
 		if werr != nil {
@@ -362,6 +394,12 @@ var ErrNoCopyYet = errors.New("queue: the session has no copy yet")
 // ErrMachineOffline. Each preview is a new job: the folder may have changed
 // since the last one.
 func (q *Queue) Preview(team string, wsID ids.WorkspaceID) (job Job, turn string, applies int, err error) {
+	return q.PreviewBy(team, wsID, nil)
+}
+
+// PreviewBy is Preview asked by by: checked in the same transaction as the
+// preview job insert, so a caller whose chain was revoked gets ErrTreeRevoked.
+func (q *Queue) PreviewBy(team string, wsID ids.WorkspaceID, by *By) (job Job, turn string, applies int, err error) {
 	q.applyMu.Lock()
 	defer q.applyMu.Unlock()
 	ws, ok, err := q.Workspace(team, wsID)
@@ -388,6 +426,9 @@ func (q *Queue) Preview(team string, wsID ids.WorkspaceID) (job Job, turn string
 		if first.Repo == "" && first.RepoRef == "" && !first.Isolate {
 			return Job{}, "", 0, ErrNotIsolated
 		}
+		if err := q.notReady(team, wsID); err != nil {
+			return Job{}, "", 0, err
+		}
 		return Job{}, "", 0, ErrNoCopyYet
 	case ws.Kind != WorkspaceCopy && ws.Kind != WorkspaceWorktree:
 		return Job{}, "", 0, ErrNotIsolated
@@ -410,15 +451,21 @@ func (q *Queue) Preview(team string, wsID ids.WorkspaceID) (job Job, turn string
 		return Job{}, "", 0, err
 	}
 	if !has {
+		if err := q.notReady(team, wsID); err != nil {
+			return Job{}, "", 0, err
+		}
 		return Job{}, "", 0, ErrAllApplied
 	}
-	p, done, applying, err := q.planApply(team, turn, nil)
+	p, done, applying, err := q.planApply(team, turn, by)
 	switch {
 	case err != nil:
 		return Job{}, turn, applies, err
 	case applying && done.Ended == nil:
 		return Job{}, turn, applies, ErrApplyBusy
 	case applying:
+		if err := q.notReady(team, wsID); err != nil {
+			return Job{}, turn, applies, err
+		}
 		return Job{}, turn, applies, ErrAllApplied
 	}
 	if ok, err := q.MachineSeen(team, p.spec.Machine); err != nil {
@@ -428,10 +475,14 @@ func (q *Queue) Preview(team string, wsID ids.WorkspaceID) (job Job, turn string
 	}
 	// A preview the API gave up on ended with nobody to read it. Preview jobs
 	// are keyed by the workspace (every session of it shares the one copy).
-	if err := q.dropPreviews(team, `session = ? AND cancel = 1`, string(wsID)); err != nil {
-		return Job{}, turn, applies, err
-	}
-	job, _, err = q.create(team, KindPreview, "", p.spec, p.links, nil, string(wsID), nil)
+	// Check caller liveness and clean up inside the same transaction as the
+	// insert so a revoked caller changes nothing.
+	job, _, err = q.createAt(team, KindPreview, "", p.spec, p.links, nil, string(wsID), nil, nil, func(tx *sql.Tx) error {
+		if err := live(tx, team, linkParents(p.links)); err != nil {
+			return err
+		}
+		return dropJobsTx(tx, team, KindPreview, `session = ? AND cancel = 1`, string(wsID))
+	}, nil)
 	return job, turn, applies, err
 }
 
@@ -492,8 +543,8 @@ func (q *Queue) Discard(team string, ws ids.WorkspaceID, machine string, by *By)
 	if err != nil {
 		return Job{}, false, err
 	}
-	if rec.Mark == len(rec.Turns)-1 {
-		// No ended unapplied turn. But a turn in flight will leave unapplied
+	if rec.Mark == len(rec.Turns)-1 && len(rec.Unrecorded) == 0 {
+		// No ended unapplied or unrecorded turn. But a turn in flight will leave unapplied
 		// changes in the copy, so the discard is not "nothing to do": it queues,
 		// waits for the turn in the lane, and drops it at the finish. Only with no
 		// turn in flight either is there truly nothing to discard.
@@ -558,10 +609,11 @@ func (q *Queue) DroppedTurns(team string, ws ids.WorkspaceID) ([]string, error) 
 	if err != nil {
 		return nil, err
 	}
-	out := make([]string, 0, len(rec.Turns)-rec.Mark-1)
+	out := make([]string, 0, len(rec.Turns)-rec.Mark-1+len(rec.Unrecorded))
 	for _, t := range rec.Turns[rec.Mark+1:] {
 		out = append(out, t.Turn)
 	}
+	out = append(out, rec.Unrecorded...)
 	return out, nil
 }
 
@@ -582,15 +634,17 @@ func (q *Queue) MarkDiscarded(team, jobID string, dropped []string) error {
 	return nil
 }
 
-// copyRunner is the state of the runner holding the workspace's copy, in ONE
+// copyRunner is the state of the machine holding the workspace's copy (its
+// live sign-in; copyMachine), in ONE
 // query with no filtering, so closed, removed and offline are distinguished (not
 // conflated into one "seen" flag): the discard runs on that runner, so its state
 // -- not the folder machine's -- decides the discard's fate, with the RIGHT
 // reason. hasCopy is false (and the rest zero) when no copy row exists yet.
 func (q *Queue) copyRunner(team string, ws ids.WorkspaceID) (closed, removed, fresh, hasCopy bool, name string, err error) {
-	var cl, rm, seen sql.NullInt64
+	var cl, seen sql.NullInt64
+	var rm bool
 	var nm sql.NullString
-	err = q.db.QueryRow(`SELECT s.closed, r.removed, r.seen, r.name FROM copies s JOIN runners r ON r.id = s.runner
+	err = q.db.QueryRow(`SELECT s.closed, `+copyMachineGone("s")+`, `+copyMachineSeen("s")+`, `+copyMachineName("s")+` FROM copies s
 		WHERE s.id = ? AND s.team = ?`, string(ws), team).Scan(&cl, &rm, &seen, &nm)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, false, false, false, "", nil
@@ -599,7 +653,7 @@ func (q *Queue) copyRunner(team string, ws ids.WorkspaceID) (closed, removed, fr
 		return false, false, false, false, "", fmt.Errorf("queue: read copy runner: %w", err)
 	}
 	fresh = seen.Valid && seen.Int64 >= nanos(q.now().Add(-RunnerFresh))
-	return cl.Valid, rm.Valid, fresh, true, nm.String, nil
+	return cl.Valid, rm, fresh, true, nm.String, nil
 }
 
 // jobsInFlight reports whether a job of one of kinds (an SQL list of quoted kind
@@ -645,19 +699,23 @@ func (q *Queue) dropPreviews(team, where string, arg any) error {
 // dropJobs removes team's ended jobs of kind that match where (on jobs,
 // with one argument), and their attempts and attempt events.
 func (q *Queue) dropJobs(team, kind, where string, arg any) error {
-	jobs := `SELECT id FROM jobs WHERE team = ? AND kind = '` + kind + `' AND ended IS NOT NULL AND ` + where
 	return q.tx(func(tx *sql.Tx) error {
-		for _, del := range []string{
-			`DELETE FROM attempt_events WHERE attempt IN (SELECT id FROM attempts WHERE job IN (` + jobs + `))`,
-			`DELETE FROM attempts WHERE job IN (` + jobs + `)`,
-			`DELETE FROM jobs WHERE id IN (` + jobs + `)`,
-		} {
-			if _, err := tx.Exec(del, team, arg); err != nil {
-				return fmt.Errorf("queue: drop %s jobs: %w", kind, err)
-			}
-		}
-		return nil
+		return dropJobsTx(tx, team, kind, where, arg)
 	})
+}
+
+func dropJobsTx(tx *sql.Tx, team, kind, where string, arg any) error {
+	jobs := `SELECT id FROM jobs WHERE team = ? AND kind = '` + kind + `' AND ended IS NOT NULL AND ` + where
+	for _, del := range []string{
+		`DELETE FROM attempt_events WHERE attempt IN (SELECT id FROM attempts WHERE job IN (` + jobs + `))`,
+		`DELETE FROM attempts WHERE job IN (` + jobs + `)`,
+		`DELETE FROM jobs WHERE id IN (` + jobs + `)`,
+	} {
+		if _, err := tx.Exec(del, team, arg); err != nil {
+			return fmt.Errorf("queue: drop %s jobs: %w", kind, err)
+		}
+	}
+	return nil
 }
 
 // firstSpec is the spec of the session's first turn job: the folder it
@@ -690,38 +748,4 @@ func (q *Queue) Outcome(fn func() error) error {
 	q.applyMu.Lock()
 	defer q.applyMu.Unlock()
 	return fn()
-}
-
-// OutcomeJobs are team's ended turn, apply, discard and update jobs, in the
-// order they ended: what the queue held of each workspace's applied state
-// before the record held it (0.6.6). Only the record's one-time snapshot of
-// that state reads them (jobs.MigrateApplied).
-func (q *Queue) OutcomeJobs(team string) ([]Job, error) {
-	rows, err := q.db.Query(`SELECT id FROM jobs WHERE team = ? AND kind IN ('turn','apply','discard','update','close')
-		AND ended IS NOT NULL ORDER BY ended, rowid`, team)
-	if err != nil {
-		return nil, fmt.Errorf("queue: list outcome jobs: %w", err)
-	}
-	var jobIDs []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("queue: list outcome jobs: %w", err)
-		}
-		jobIDs = append(jobIDs, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("queue: list outcome jobs: %w", err)
-	}
-	out := make([]Job, 0, len(jobIDs))
-	for _, id := range jobIDs {
-		j, err := q.Get(team, id)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, j)
-	}
-	return out, nil
 }

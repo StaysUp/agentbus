@@ -20,6 +20,7 @@ import (
 // says so, and a record that cannot be read is an error, so the result is
 // tried again rather than refused for good.
 func TestDeliveredResultRunsOnTheSessionsAgent(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -75,6 +76,7 @@ func TestDeliveredResultRunsOnTheSessionsAgent(t *testing.T) {
 // A result delivered into a session with no agent runs on the asking turn's
 // agent, which becomes the session's: a later turn runs on it too.
 func TestDeliveredResultBindsAnUnboundSession(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -115,6 +117,7 @@ func TestDeliveredResultBindsAnUnboundSession(t *testing.T) {
 // used as it is), is refused before the agent becomes the session's (review
 // P2, 2026-12-08), so a Direct agent can still take the session.
 func TestDeliveredResultRefusedByModeLeavesTheSessionFree(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
 	if err != nil {
 		t.Fatal(err)

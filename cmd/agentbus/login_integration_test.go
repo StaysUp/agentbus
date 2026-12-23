@@ -17,6 +17,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/runner"
 	"github.com/staysup/agentbus/testwait"
@@ -27,6 +28,7 @@ import (
 // one line that starts it. It sets up no service. The machine took no job
 // before.
 func TestLoginApproved(t *testing.T) {
+	t.Parallel()
 	srv, js, q := loginControl(t)
 	home := filepath.Join(t.TempDir(), "data")
 	var out, errb syncBuf
@@ -40,7 +42,7 @@ func TestLoginApproved(t *testing.T) {
 	if len(pend) != 1 || pend[0].Name != "box" || pend[0].Caps == nil || pend[0].Caps.OS != "linux" {
 		t.Fatalf("pending: %+v", pend)
 	}
-	if signedIn(home) {
+	if signedIn(stateOf(home)) {
 		t.Fatal("an identity was saved before approval")
 	}
 	rn, err := js.ApproveLogin(pend[0].ID, code)
@@ -50,19 +52,22 @@ func TestLoginApproved(t *testing.T) {
 	if c := testwait.Recv(t, "login to see the approval", done); c != 0 {
 		t.Fatalf("exit %d: %s", c, errb.String())
 	}
-	if !signedIn(home) {
+	if !signedIn(stateOf(home)) {
 		t.Fatal("no identity saved")
 	}
-	info, _ := os.Stat(filepath.Join(home, runnerState))
+	info, _ := os.Stat(filepath.Join(stateOf(home), runnerState))
 	if info.Mode().Perm() != 0o600 {
 		t.Fatalf("runner.json mode %v", info.Mode().Perm())
 	}
-	if !strings.Contains(out.String(), rn.ID) ||
-		!strings.Contains(out.String(), "Start the runner with: AGENTBUS_HOME="+home+" /opt/agentbus/agentbus runner -server "+srv.URL+" -name box -folder /srv/app\n") {
+	// It names no sign-in id: control lists the machine by its own id,
+	// which join sent from this data folder.
+	if strings.Contains(out.String(), rn.ID) || !strings.Contains(out.String(), "Approved: this machine is a runner of "+srv.URL) ||
+		rn.MachineID() == "" || readMachine(t, home) != rn.MachineID() ||
+		!strings.Contains(out.String(), "Start the runner with: AGENTBUS_RUNNER_HOME="+home+" /opt/agentbus/agentbus runner -server "+srv.URL+" -name box -folder /srv/app\n") {
 		t.Fatalf("out: %s", out.String())
 	}
 	// The saved token is the runner's: control takes its heartbeat.
-	b, _ := os.ReadFile(filepath.Join(home, runnerState))
+	b, _ := os.ReadFile(filepath.Join(stateOf(home), runnerState))
 	tok := regexp.MustCompile(`"token":"([^"]+)"`).FindSubmatch(b)
 	req, _ := http.NewRequest("POST", srv.URL+"/api/v0/runner/heartbeat", strings.NewReader(`{"capacity":1}`))
 	req.Header.Set("Authorization", "Bearer "+string(tok[1]))
@@ -75,6 +80,7 @@ func TestLoginApproved(t *testing.T) {
 
 // A refused sign-in saves nothing.
 func TestLoginRefused(t *testing.T) {
+	t.Parallel()
 	srv, js, q := loginControl(t)
 	home := filepath.Join(t.TempDir(), "data")
 	var out, errb syncBuf
@@ -90,16 +96,17 @@ func TestLoginRefused(t *testing.T) {
 	if c := <-done; c != 1 || !strings.Contains(errb.String(), "refused") {
 		t.Fatalf("exit %d: %s", c, errb.String())
 	}
-	if signedIn(home) {
+	if signedIn(stateOf(home)) {
 		t.Fatal("an identity was saved")
 	}
 }
 
 // agentbus login on a data folder that holds a sign-in starts a new one. It
 // never sends the old token, nor shows it; once approved it keeps the old
-// file beside the new one and names the old runner. Refused, it changes
-// nothing.
+// file beside the new one, and names no runner's sign-in id: control lists
+// the machine by its own id. Refused, it changes nothing.
 func TestLoginReplacesIdentity(t *testing.T) {
+	t.Parallel()
 	srv, js, q := loginControl(t)
 	home := filepath.Join(t.TempDir(), "data")
 	login := func(log *tokenLog, approve bool) (int, string) {
@@ -129,7 +136,7 @@ func TestLoginReplacesIdentity(t *testing.T) {
 	if c, o := login(nil, true); c != 0 {
 		t.Fatalf("first: %d %s", c, o)
 	}
-	statePath := filepath.Join(home, runnerState)
+	statePath := filepath.Join(stateOf(home), runnerState)
 	before, _ := os.ReadFile(statePath)
 	oldID := runner.SavedID(statePath)
 	oldTok := regexp.MustCompile(`"token":"([^"]+)"`).FindSubmatch(before)
@@ -165,7 +172,7 @@ func TestLoginReplacesIdentity(t *testing.T) {
 	if b, _ := os.ReadFile(kept[0]); !bytes.Equal(b, before) {
 		t.Fatalf("the old identity was not kept whole: %q", b)
 	}
-	if !strings.Contains(o, "The old runner "+oldID+" may still be listed at control; remove it on the Runners page if so.") {
+	if !strings.Contains(o, "The machine keeps its row at control.") || strings.Contains(o, oldID) || strings.Contains(o, newID) {
 		t.Fatalf("out: %s", o)
 	}
 	if strings.Contains(o, string(oldTok[1])) {
@@ -185,6 +192,7 @@ func TestLoginReplacesIdentity(t *testing.T) {
 // asks control anything; and a relative data folder is saved, and handed
 // to the printed command, whole (review of 2026-11-12, round 1).
 func TestLoginOneAtATime(t *testing.T) {
+	// Not parallel: it changes the process's working folder (os.Chdir).
 	srv, js, q := loginControl(t)
 	dir := t.TempDir()
 	t.Chdir(dir)
@@ -210,13 +218,13 @@ func TestLoginOneAtATime(t *testing.T) {
 	if c := <-done1; c != 0 {
 		t.Fatalf("first: %d %s", c, err1.String())
 	}
-	if id := runner.SavedID(filepath.Join(dir, "data", runnerState)); id != first.ID {
+	if id := runner.SavedID(filepath.Join(stateOf(filepath.Join(dir, "data")), runnerState)); id != first.ID {
 		t.Fatalf("saved %q, want %q", id, first.ID)
 	}
-	if !strings.Contains(out1.String(), "AGENTBUS_HOME="+filepath.Join(dir, "data")) {
+	if !strings.Contains(out1.String(), "AGENTBUS_RUNNER_HOME="+filepath.Join(dir, "data")) {
 		t.Fatalf("the data folder is not whole in the command: %s", out1.String())
 	}
-	left, _ := filepath.Glob(filepath.Join(dir, "data", "*.tmp"))
+	left, _ := filepath.Glob(filepath.Join(stateOf(filepath.Join(dir, "data")), "*.tmp"))
 	if len(left) != 0 {
 		t.Fatalf("left behind: %v", left)
 	}
@@ -231,6 +239,7 @@ func TestLoginOneAtATime(t *testing.T) {
 // puts the old one back, so the machine is never left with none (review of
 // 0.5.1 L1, 815ce20a).
 func TestLoginPutsTheOldIdentityBack(t *testing.T) {
+	t.Parallel()
 	srv, js, q := loginControl(t)
 	home := filepath.Join(t.TempDir(), "data")
 	login := func(d loginDeps) (int, string) {
@@ -251,7 +260,7 @@ func TestLoginPutsTheOldIdentityBack(t *testing.T) {
 	if c, o := login(testDeps(srv, context.Background())); c != 0 {
 		t.Fatalf("first: %d %s", c, o)
 	}
-	statePath := filepath.Join(home, runnerState)
+	statePath := filepath.Join(stateOf(home), runnerState)
 	before, _ := os.ReadFile(statePath)
 	failing := testDeps(srv, context.Background())
 	failing.save = func(string, queue.Runner, string, int64, int64) error { return errors.New("disk full") }
@@ -265,4 +274,14 @@ func TestLoginPutsTheOldIdentityBack(t *testing.T) {
 	if kept, _ := filepath.Glob(statePath + ".replaced-*"); len(kept) != 0 {
 		t.Fatalf("left aside: %v", kept)
 	}
+}
+
+// readMachine is the machine id kept in the data folder home.
+func readMachine(t *testing.T, home string) string {
+	t.Helper()
+	fr, err := folders.Open(filepath.Join(stateOf(home), "folders.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fr.Machine()
 }

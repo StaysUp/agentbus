@@ -1,6 +1,9 @@
 package settings
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
 
 // DefaultWindow is the window used for a model AgentBus does not recognise,
 // and for the older Claude models that held 200k.
@@ -55,7 +58,17 @@ func claudeIs200k(m string) bool {
 		return true
 	case strings.Contains(m, "-4-0") || strings.Contains(m, "-4-1"): // the 4.0 / 4.1 generation
 		return true
+	case claude4.MatchString(m): // Claude 4 with no minor: claude-sonnet-4-20250514, anthropic/claude-opus-4
+		return true
 	default:
 		return false
 	}
 }
+
+// claude4 matches the 4.0 generation written with no minor, as the Claude API
+// reports a dated id (claude-sonnet-4-20250514), Vertex AI writes it
+// (claude-sonnet-4@20250514) and OpenRouter names it (anthropic/claude-opus-4):
+// the family word, then a "-4" that no one-digit minor follows. So
+// claude-sonnet-4-6 is not matched, and neither is a 5.x id whose minor is 4
+// (claude-sonnet-5-4) nor claude-opus-14-5.
+var claude4 = regexp.MustCompile(`(?:claude|opus|sonnet|haiku)-4(?:$|[^0-9-]|-[0-9]{2,}|-[^0-9])`)

@@ -146,9 +146,8 @@ func TestRecordedVerdictMatchesTheRecord(t *testing.T) {
 		for _, turn := range []string{"t1", "t2"} {
 			for _, sc := range src.turns[turn].exchanges {
 				cc := src.calls[sc.Exchange]
-				msgs, id, tools := r.f.read(cc)
 				ti, _ := r.turn("s", turn)
-				got := r.compacted(call{a: sc, c: cc, msgs: msgs, id: id, tools: tools}, ti)
+				got := r.compacted(call{a: sc, c: cc, req: r.readCall(cc, ti.prompt)}, ti)
 				if got != verdict[sc.Exchange] {
 					t.Errorf("%s %s: the record reads compacted=%v, the gateway recorded %v", c.name, sc.Exchange, got, verdict[sc.Exchange])
 				}

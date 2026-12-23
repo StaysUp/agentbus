@@ -116,14 +116,20 @@ func (a *API) turnContext(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	// How full the context is against the model's window, and where this
 	// harness compacts: the practical number. Built from the peak context and
-	// the turn's harness, with the model from the peak call when it is kept.
-	// The history budget is the one the turn recorded at its start, or none.
+	// the turn's harness, with the model the peak call's request names when
+	// that request is kept, else the one its reply names: the gemini adapter
+	// keeps no request body, and its replies name the model too. The history
+	// budget is the one the turn recorded at its start, or none.
 	budget, _, err := a.cfg.Store.TurnBudget(t.Session, t.ID)
 	if err != nil {
 		a.internal(w)
 		return
 	}
-	out.Window = a.contextWindow(out.Model, t.Harness, tok.Peak, budget)
+	model := out.Model
+	if model == "" {
+		model = tok.Model
+	}
+	out.Window = a.contextWindow(model, t.Harness, tok.Peak, budget)
 	writeJSON(w, http.StatusOK, out)
 }
 

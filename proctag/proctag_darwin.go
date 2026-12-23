@@ -37,7 +37,7 @@ func list() ([]Proc, error) {
 			continue
 		}
 		start := int64(k.Proc.P_starttime.Sec)*1e6 + int64(k.Proc.P_starttime.Usec)
-		out = append(out, Proc{PID: pid, Start: start, Turn: turn, Workspace: ws, Args: args, Started: time.UnixMicro(start)})
+		out = append(out, Proc{PID: pid, Start: start, Turn: turn, Workspace: ws, Within: withinOf(env), Args: args, Started: time.UnixMicro(start)})
 	}
 	return out, nil
 }

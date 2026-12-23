@@ -18,7 +18,7 @@ func streamGuard(t *testing.T, rules Rules) *guardBody {
 	t.Helper()
 	g := New(&url.URL{}, anthropic.Adapter{}, &event.Memory{})
 	return g.guardReply(context.Background(), &exchange{id: "x1", session: "s1", turn: "t_1"},
-		rules, nil, io.NopCloser(strings.NewReader("")), func() {}).(*guardBody)
+		rules, nil, io.NopCloser(strings.NewReader("")), func(error) {}).(*guardBody)
 }
 
 // toolUse feeds one streamed tool_use block at index 1: its

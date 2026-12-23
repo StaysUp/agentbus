@@ -39,9 +39,9 @@ func askEnvWith(t *testing.T, perm string) (*env, string) {
 	t.Helper()
 	dir := t.TempDir()
 	// The fake waits for its release, or for the test's end.
-	script := `for a; do p="$a"; done; echo '{"type":"result","session_id":"sid-'$$'"}'; ` +
+	script := `p=$(cat); echo '{"type":"result","session_id":"sid-'$$'"}'; ` +
 		`case "$p" in "[AgentBus]"*) printf '%s' "$p" > "$D/delivered-$$"; exit 0;; quick|"Review a change"*|"Review the changes"*) exit 0;; esac; ` +
-		`printf '%s\n' "$@" > "$D/args-$p"; ` + copyTools("tools-$p") + `env > "$D/env-$p.tmp"; pwd > "$D/pwd-$p.tmp"; mv "$D/pwd-$p.tmp" "$D/pwd-$p"; mv "$D/env-$p.tmp" "$D/env-$p"; ` +
+		argsDump(`"$D/args-$p"`) + copyTools("tools-$p") + `env > "$D/env-$p.tmp"; pwd > "$D/pwd-$p.tmp"; mv "$D/pwd-$p.tmp" "$D/pwd-$p"; mv "$D/env-$p.tmp" "$D/env-$p"; ` +
 		holdUntil(`$D/release-$p`)
 	wire := func(agent, baseURL string, _ run.Access) (run.Launch, error) {
 		return run.Launch{Path: "/bin/sh", Args: []string{"-c", script, "sh"},
@@ -290,6 +290,7 @@ func callAskAgent(t *testing.T, e *env, tok, body string) (turn, session string)
 // turn (the derived idempotency key), and the reply is delivered back to the
 // asking session.
 func TestAskAgentAppDelivers(t *testing.T) {
+	t.Parallel()
 	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
 	if err := os.WriteFile(perm, []byte("allow = [\"ask_agent\"]\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -373,6 +374,7 @@ func onWatches(t *testing.T, e *env, tok, session string) []string {
 // review prompt naming the reviewed turn) and delivers the reviewer's reply to
 // the asking session. The verdict is that reply; core parses nothing.
 func TestReviewTurnAppDelivers(t *testing.T) {
+	t.Parallel()
 	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
 	if err := os.WriteFile(perm, []byte("allow = [\"review_turn\"]\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -424,6 +426,7 @@ func TestReviewTurnAppDelivers(t *testing.T) {
 // the app still starts a review turn and delivers its reply, with no turn id in
 // the call. The reviewer's prompt points at the workspace changes route.
 func TestReviewTurnAppNoTurnDelivers(t *testing.T) {
+	t.Parallel()
 	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
 	if err := os.WriteFile(perm, []byte("allow = [\"review_turn\"]\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -476,6 +479,7 @@ func TestReviewTurnAppNoTurnDelivers(t *testing.T) {
 // the app returns its id and its on is registered. When root ends and the asked
 // turn finally runs, its reply still delivers.
 func TestAskAgentAppQueuedStillGetsOn(t *testing.T) {
+	t.Parallel()
 	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
 	if err := os.WriteFile(perm, []byte("allow = [\"ask_agent\"]\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -525,6 +529,7 @@ func TestAskAgentAppQueuedStillGetsOn(t *testing.T) {
 // When the coordinator's turn ends, the message runs before any builder: a
 // queued delegated turn holds no copy. Before the fix it ran after all three.
 func TestPersonsMessageGoesAheadOfAskedBuilders(t *testing.T) {
+	t.Parallel()
 	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
 	if err := os.WriteFile(perm, []byte("allow = [\"ask_agent\"]\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -562,6 +567,7 @@ func TestPersonsMessageGoesAheadOfAskedBuilders(t *testing.T) {
 // delegated work, counted against the limit. The person's own next message in
 // that session is not.
 func TestAgentTurnInTheRootSessionIsDelegated(t *testing.T) {
+	t.Parallel()
 	e, dir := askEnvWith(t, "")
 	root := e.firstTurn(t, gitRepo(t), "claude", "root", true)
 	tok := tokenOf(t, dir, "root")
@@ -589,6 +595,7 @@ func TestAgentTurnInTheRootSessionIsDelegated(t *testing.T) {
 // handler runs, yet the app's steps run server-side, the on before the turn, so
 // the reply still delivers (his call (a), 2026-11-19).
 func TestAskAgentDisconnectStillDelivers(t *testing.T) {
+	t.Parallel()
 	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
 	if err := os.WriteFile(perm, []byte("allow = [\"ask_agent\"]\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -623,6 +630,7 @@ func TestAskAgentDisconnectStillDelivers(t *testing.T) {
 // stopping the caller's own turn afterward cannot strand the reply — it still
 // delivers to the caller's session.
 func TestAskAgentCallerStoppedStillDelivers(t *testing.T) {
+	t.Parallel()
 	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
 	if err := os.WriteFile(perm, []byte("allow = [\"ask_agent\"]\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -650,6 +658,7 @@ func TestAskAgentCallerStoppedStillDelivers(t *testing.T) {
 // (O2.3); the main token names any session to watch and the session to deliver
 // to. An on may not deliver in a circle.
 func TestOnAPIAuth(t *testing.T) {
+	t.Parallel()
 	e, dir := askEnv(t)
 	p := e.firstTurn(t, gitRepo(t), "claude", "parent", true)
 	ptok := tokenOf(t, dir, "parent")
@@ -743,12 +752,12 @@ func TestOnAPIAuth(t *testing.T) {
 
 // An on does not count as work asked for (0.6.8; the coordinator's gap of
 // 2026-11-27, whose ons used its whole tree budget), and since 0.6.11 no count
-// cap is left: a permissions.toml that still holds max_jobs_per_tree = 2 is
-// read with it left out, so a turn that asked for one job and registered ons
-// asks on, past the old cap.
+// cap is left: a turn that asked for one job and registered ons asks on,
+// past the old tree cap of 2.
 func TestOnsDoNotCountAsAskedWork(t *testing.T) {
+	t.Parallel()
 	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
-	if err := os.WriteFile(perm, []byte("[limits]\nmax_jobs_per_tree = 2\n"), 0o600); err != nil {
+	if err := os.WriteFile(perm, []byte(""), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	e, dir := askEnvWith(t, perm)
@@ -784,6 +793,7 @@ func TestOnsDoNotCountAsAskedWork(t *testing.T) {
 // 0.6.8, the coordinator heard only the builder's first turn, and the review
 // reached the builder alone.
 func TestReviewResultReachesWhoAskedForTheWork(t *testing.T) {
+	t.Parallel()
 	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
 	if err := os.WriteFile(perm, []byte("allow = [\"ask_agent\", \"review_turn\"]\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -841,6 +851,7 @@ func TestReviewResultReachesWhoAskedForTheWork(t *testing.T) {
 // asks for comes back too. The asked turns read the tree, never write to
 // their asker's session, and cancel only asked work.
 func TestAskFanOutAndDeliver(t *testing.T) {
+	t.Parallel()
 	e, dir := askEnv(t)
 	repo := gitRepo(t)
 	p := e.firstTurn(t, repo, "claude", "parent", true)
@@ -957,6 +968,7 @@ func TestAskFanOutAndDeliver(t *testing.T) {
 // per-turn cap; each refusal says why. A turn's own token may rename its own
 // session.
 func TestAskCaps(t *testing.T) {
+	t.Parallel()
 	e, dir := askEnv(t)
 	folder := t.TempDir()
 	// Depth: a chain root -> d1 -> d2, and d2's ask of d3 starts: the depth cap
@@ -1002,6 +1014,7 @@ func TestAskCaps(t *testing.T) {
 // own copy is outside its authority, and it reaches nothing there. No
 // setting opens the routes that change agents or tokens.
 func TestAskPolicyFromPermissions(t *testing.T) {
+	t.Parallel()
 	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
 	write := func(s string) {
 		t.Helper()
@@ -1009,7 +1022,7 @@ func TestAskPolicyFromPermissions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("[limits]\nmax_jobs_per_turn = 2\n")
+	write("")
 	e, dir := askEnvWith(t, perm)
 	folder := t.TempDir()
 	root := e.firstTurn(t, folder, "claude", "root", true)
@@ -1018,7 +1031,7 @@ func TestAskPolicyFromPermissions(t *testing.T) {
 	ask(t, e, tok, `{"agent":"claude","prompt":"child"}`)
 	code, out := askRaw(t, e, tok, `{"agent":"claude","prompt":"quick"}`)
 	if code != 202 {
-		t.Fatalf("past the retired max_jobs_per_turn = 2: %d %s, want it to start", code, out)
+		t.Fatalf("past the old turn cap of 2: %d %s, want it to start", code, out)
 	}
 	// Phase 1 checks that need the asker's own live token: a broken file does
 	// not reach it either, and the routes that stay closed to a turn token
@@ -1050,18 +1063,15 @@ func TestAskPolicyFromPermissions(t *testing.T) {
 	}
 
 	// Phase 2: the asked "child" runs once the asker's turn ends, under the
-	// file as it is then: every retired switch off, scope "session", and a
-	// cost cap. Its own token reads and renames within its tree with the
-	// retired switches off, and reaches nothing outside it.
-	write("[agent_api]\nscope = \"session\"\nread = false\nlist_agents = false\nstart = false\nreview = false\ncancel = false\nrename = false\n" +
-		"[limits]\nmax_cost_usd_per_tree = 0.25\n")
+	// file as it is then: a cost cap. Its own token reads and renames within
+	// its tree, and reaches nothing outside it.
+	write("[limits]\nmax_cost_usd_per_tree = 0.25\n")
 	release(dir, "root")
 	child := tokenOf(t, dir, "child")
 	// Another tree: a session the person started on their own, in its own
 	// workspace, so it runs beside the child.
 	other := e.firstTurn(t, t.TempDir(), "claude", "other", true)
-	// Every retired switch off, scope "session": the file reads, and the
-	// child's token still reads, lists, starts, reviews, stops and renames
+	// The child's token reads, lists, starts, reviews, stops and renames
 	// within its tree, the person's session included.
 	for _, tc := range []struct {
 		name, method, path, body string
@@ -1073,7 +1083,7 @@ func TestAskPolicyFromPermissions(t *testing.T) {
 		{"rename the person's session", "PATCH", "/api/v0/sessions/" + root.Session, `{"title":"Named in the tree"}`},
 	} {
 		if code, out := as(t, e, child, tc.method, tc.path, tc.body); code != 200 {
-			t.Errorf("%s with the retired switches off: %d %s, want 200", tc.name, code, out)
+			t.Errorf("%s: %d %s, want 200", tc.name, code, out)
 		}
 	}
 	started := ask(t, e, child, `{"agent":"claude","prompt":"quick"}`)
@@ -1126,6 +1136,7 @@ func TestAskPolicyFromPermissions(t *testing.T) {
 // copy (his decision, 2026-11-21: asks edit the same copy). A turn carries no
 // folder of its own.
 func TestAskInOwnCopy(t *testing.T) {
+	t.Parallel()
 	e, dir := askEnv(t)
 	folder := t.TempDir()
 	os.MkdirAll(filepath.Join(folder, "sub"), 0o755)
@@ -1156,6 +1167,7 @@ func TestAskInOwnCopy(t *testing.T) {
 // so it answers queued, and the answer comes back as a later turn. A wait
 // query a client still sends is ignored.
 func TestAskAnswersAtOnce(t *testing.T) {
+	t.Parallel()
 	e, dir := askEnv(t)
 	e.firstTurn(t, t.TempDir(), "claude", "root", true)
 	tok := tokenOf(t, dir, "root")
@@ -1180,6 +1192,7 @@ func TestAskAnswersAtOnce(t *testing.T) {
 // shares the asker's copy (the one copy), so it works on the copy as it is,
 // not on the repo.
 func TestAskFromACopyOfARepo(t *testing.T) {
+	t.Parallel()
 	e, dir := askEnv(t)
 	repo := gitRepo(t)
 	e.firstTurn(t, repo, "claude", "root", true)
@@ -1203,6 +1216,7 @@ func TestAskFromACopyOfARepo(t *testing.T) {
 // of it (0.6.12). With its own token it reads what the asking turn changed,
 // once that turn has ended, although its own copy does not hold the change.
 func TestAskedAgentReadsTheAskersChanges(t *testing.T) {
+	t.Parallel()
 	e, dir := askEnv(t)
 	folder := t.TempDir()
 	os.WriteFile(filepath.Join(folder, "a.txt"), []byte("one\n"), 0o644)
@@ -1293,6 +1307,7 @@ func TestAskedAgentReadsTheAskersChanges(t *testing.T) {
 // sessions of its own, deliver nothing, and delivery.refused in each says why.
 // (The count caps that refused it before 0.6.11 are retired.)
 func TestDeliveryPastACapIsRefusedOnTheRecord(t *testing.T) {
+	t.Parallel()
 	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
 	if err := os.WriteFile(perm, []byte("[limits]\nmax_cost_usd_per_tree = 0.25\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -1374,6 +1389,7 @@ func TestDeliveryPastACapIsRefusedOnTheRecord(t *testing.T) {
 // (gap 12-07: "workspace":"" made a session with no workspace, and a turn was
 // queued in it). A turn token that leaves it out still opens beside itself.
 func TestSessionWithAnEmptyWorkspaceIsRefused(t *testing.T) {
+	t.Parallel()
 	e, dir := askEnv(t)
 	e.firstTurn(t, t.TempDir(), "claude", "root", true)
 	tok := tokenOf(t, dir, "root")

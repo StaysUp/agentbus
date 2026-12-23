@@ -17,6 +17,7 @@ import (
 )
 
 func TestPersonAskAndReviewEventIdentity(t *testing.T) {
+	t.Parallel()
 	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
 	if err := os.WriteFile(perm, []byte("allow = [\"ask_agent\", \"review_turn\"]\n"), 0o600); err != nil {
 		t.Fatal(err)

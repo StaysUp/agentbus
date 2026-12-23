@@ -1,5 +1,8 @@
 # Contributing to AgentBus
 
+This guide is for people who change AgentBus's code. Using it? Read `README.md`. Coding agents also
+read `AGENTS.md`.
+
 AgentBus runs the coding agents you already have and tracks every step. It sits between your
 agents and the model vendors, keeps a record of each turn and its cost, and runs each session in
 its own copy of your folder.
@@ -8,7 +11,7 @@ Read `DESIGN_PRINCIPLES.md` before you design a change. Reviews check against it
 
 ## Build and run it
 
-You need Go 1.27.1 or later, and `claude`, `codex`, `agy` or `opencode` installed to run a real turn.
+You need Go 1.27.5 or later, and `claude`, `codex`, `agy` or `opencode` installed to run a real turn.
 
 ```sh
 go build ./cmd/agentbus && ./agentbus version
@@ -35,7 +38,8 @@ Use the fast unit tests while you work:
 make test
 ```
 
-Run the full gate before you commit. CI runs the same steps on Linux and macOS:
+Run the full gate before you commit. CI runs the same steps on Linux, and a maintainer runs the full
+gate on a Mac before a landing. GitHub's macOS jobs are advisory:
 
 ```sh
 make gate

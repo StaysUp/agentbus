@@ -93,6 +93,33 @@ func TestMessageNoteSenderAndFinish(t *testing.T) {
 	}
 }
 
+// A message's note reads back (event.MessageOfNote) as who sent it, in the
+// note's own words, and the message's text, whoever sent it. A note of
+// AgentBus's own is not a message's.
+func TestMessageNoteReadsBack(t *testing.T) {
+	for _, c := range []struct {
+		n   queue.Note
+		who string
+	}{
+		{queue.Note{Text: "also the docs\n\nand the tests", Message: "m_0000000000000004", From: &queue.By{Kind: queue.SenderPerson}},
+			"from the person"},
+		{queue.Note{Text: "stop after tests", Message: "m_0000000000000005", From: &queue.By{Kind: queue.SenderAgent, Session: "s_c", Turn: "t_c", Agent: "a_coord"}},
+			"from agent a_coord, not from the person (session s_c, turn t_c)"},
+		{queue.Note{Text: "stop", Message: "m_0000000000000007", From: &queue.By{Kind: queue.SenderAgent}},
+			"from another agent, not from the person"},
+		{queue.Note{Text: "[AgentBus] This message is from AgentBus", Message: "m_0000000000000006", From: &queue.By{Kind: queue.SenderAgentBus}},
+			"from AgentBus, not from the person"},
+	} {
+		who, text, ok := event.MessageOfNote(noteText(c.n))
+		if !ok || who != c.who || text != c.n.Text {
+			t.Errorf("the note of a message %s reads back as %q, %q, %v; want its sender and its text", c.who, who, text, ok)
+		}
+	}
+	if who, text, ok := event.MessageOfNote(noteText(queue.Note{Text: "your folder changed"})); ok {
+		t.Errorf("a note of AgentBus's own reads back as a message's: %q, %q", who, text)
+	}
+}
+
 // A message's note is given only once control holds its claim: a refused
 // one is dropped (its message was cancelled, or runs as a turn), and when
 // control cannot be asked every message note waits for a later call.

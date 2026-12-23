@@ -68,7 +68,10 @@ turn acts with its own job key.
 Any key can be revoked with `DELETE /api/v0/keys/{id}`, the first and the last too. So a leaked
 key can always be shut off. A revoke stops the key's whole tree: every key made below it, by it,
 by a Direct turn it started, or by a key such a turn made, and the cockpit sign-ins made from its
-codes; and the running turns those keys started, with every turn those turns asked. What stays:
+codes; and the running turns those keys started, with every turn those turns asked. Those turns
+lose their reach the moment the revoke is recorded, before their runner has stopped them: control
+refuses their tokens on its API and their stand-ins at its relay, so it adds no stored key to any
+call of theirs it gets after that. A call it had already passed on still gets its reply. What stays:
 the machines it approved, the triggers it registered, and what its turns already did. After a
 leak, look for what the key did: the record names it on the turns it started and the keys it
 made, and the service log names it on every call it made.
@@ -105,6 +108,42 @@ out of the `token` file:
 2. Check it works: `curl -H "Authorization: Bearer $KEY" http://127.0.0.1:8787/api/v0/sessions`.
 3. Remove the file: `rm ~/.local/share/agentbus/token`. AgentBus keeps working; it never
    writes the file again.
+
+
+## Secrets on control
+
+Control keeps secrets you set with `PUT /api/v0/secrets/{kind}/{name}`, such
+as `model/anthropic`. **They are plain text files, not encrypted.** Each is one
+file in the `secrets` folder of control's data folder. The file is readable by
+your OS user only (0600), and the folder is closed to everyone else (0700).
+Anyone who can read your files as you, or read a backup of them, can read the
+secrets. Copy and Sandbox turns cannot read the data folder. A Direct turn runs
+as you and can.
+
+A secret can be set and removed, never read back. No route, reply, event or
+log line holds its value. `GET /api/v0/secrets` lists names, versions, when
+and by whom. Each set and remove is recorded as `secret.set` or
+`secret.removed`, with the name and who, before the call answers.
+Encryption at rest may come later, as another store behind the same API.
+
+A remove that did not finish keeps the old file as
+`.removing-<kind>.<name>.<tag>` in the secrets folder. That happens when a
+remove stops before it is recorded, when it stops after its record but before
+its cleanup, or when its cleanup fails. Each start logs the secret's name,
+never its value. `GET /api/v0/secrets` shows what is set. To clear the file on
+purpose, delete it. To put the secret back, rename the file to
+`<kind>.<name>.json`.
+
+Model keys are secrets too: `model/anthropic`, `model/openai`,
+`model/gemini`, `model/openrouter` and `model/xai`. Control's relay sends an
+agent's model call with its key on it, and only to that key's vendor. The
+agent holds a placeholder, never the key. Control reads no key from its own
+environment.
+
+Before 0.7.1, model keys were kept as `<name>.key.json` in the
+`subscriptions` folder. AgentBus no longer reads those files and does not
+remove them. They hold a key in plain text: remove them once the new keys
+work.
 
 
 ## Out of scope, and welcome as public issues and PRs
@@ -162,10 +201,10 @@ each one wherever it appears in what that process records:
 
 - **In the gateway:** the value of the `Authorization`, `X-Api-Key` and `X-Goog-Api-Key` headers,
   and of any header or query parameter whose name's last word (split at `-` and `_`) is `key`,
-  `apikey`, `token`, `secret`, `password`, `passwd`, `authorization`, `credential`, `cookie` or
-  `signature`. After `Bearer` or `Basic`, the value after it. Each value in a `Cookie`, without its
-  quotes. Both what the agent sent and the credential control puts in its place, before any of the
-  call is kept.
+  `apikey`, `token`, `secret`, `password`, `passwd`, `passphrase`, `authorization`, `credential`,
+  `cookie` or `signature`. After `Bearer` or `Basic`, the value after it. Each value in a `Cookie`,
+  without its quotes. Both what the agent sent and the credential control puts in its place, before
+  any of the call is kept.
 - **In a turn's or a command's environment:** the value of each variable whose name ends in one of
   those words, as above.
 - **Tokens AgentBus makes or accepts:** each API key it makes, and the first key when a start
@@ -193,17 +232,21 @@ There, also hidden:
   GitHub's `ghp_` `gho_` `ghs_` `ghu_` `ghr_` and `github_pat_`, AWS's `AKIA` and `ASIA`, a JWT, and
   AgentBus's `abe_` `abq_` `abr_` `abs_` `abt_` `abm_`, GitLab's `glpat-` `gldt-` `glrt-` `glptt-`,
   Hugging Face's `hf_`, npm's `npm_`, Slack's `xox?-`, Stripe's `sk_live_` `sk_test_` `rk_live_`
-  `rk_test_`, and a PEM private key from its `BEGIN` line through its `END` line.
-- **A value after a label** and `:` or `=`: `api_key`, `access_key`, `secret_key` and
-  `private_key` (with `_`, `-` or nothing between the words), `secret`, `password`, `cookie` and
+  `rk_test_`, PyPI's `pypi-`, Docker Hub's `dckr_pat_`, DigitalOcean's `dop_v1_` `doo_v1_`
+  `dor_v1_`, SendGrid's `SG.<22 chars>.<43 chars>`, and a PEM private key from its `BEGIN` line
+  through its `END` line.
+- **A value after a label** and `:` or `=`: `api_key`, `access_key`, `secret_key` and `private_key`
+  (with `_`, `-` or nothing between the words), `secret`, `password`, `passphrase`, `cookie` and
   `credential` (each also plural), and `token`, `passwd` and `authorization`. The label may be
   quoted, and any name of two or more words joined by `-` whose last word is `key`, `token`,
-  `secret`, `password`, `passwd`, `authorization`, `credential`, `cookie` or `signature` counts
-  too. Everything after it to the end of the text is hidden, whatever its shape.
+  `secret`, `password`, `passwd`, `passphrase`, `authorization`, `credential`, `cookie` or
+  `signature` counts too. Everything after it to the end of the text is hidden, whatever its shape.
 - **A value after a flag:** `--api-key`, `--access-key`, `--secret`, `--secret-key`,
-  `--private-key`, `--token`, `--password`, `--passwd`, with one dash or two. As after a label,
-  the rest of the text is hidden.
-- **The word after `Bearer` or `Basic`**, unless it is an ordinary word under 16 letters.
+  `--private-key`, `--token`, `--password`, `--passwd`, `--passphrase`, `--credential`, with one
+  dash or two (and any prefix joined by `-` or `_`, such as `--github-token` or `--db-password`). As
+  after a label, the rest of the text is hidden.
+- **The word after `Bearer` or `Basic`**, quoted or not, unless it is an ordinary word under 16
+  letters.
 - **The password in a URL**, as in `scheme://user:password@host`: from the first `:` after the
   user to the last `@` before the host, as Go's `url.Parse` splits it.
 
@@ -278,8 +321,11 @@ vulnerability. Sandbox's wall is the same as Copy's throughout.
 - **A relative path in your global Cargo config does not resolve in Copy or Sandbox.** Cargo reads
   that config through a link in the session's cache, so a path such as `directory = "vendor"`
   resolves there. Use an absolute path.
-- **Antigravity runs in a home of the session's own in Copy and Sandbox.** It reads its login from
-  your home through a link it cannot write.
+- **Antigravity runs in a home of the session's own in Copy and Sandbox.** It reaches its login
+  where it keeps it, as in Direct. On a Mac that home links your `Library/Keychains` folder, so
+  Antigravity finds its Keychain item; on Linux it links Antigravity's login file. The wall refuses
+  a file write through either link. When the Keychain has no Antigravity login, the turn ends at
+  its start with a sentence that says how to log in. AgentBus checks only that the item exists.
 - **On Linux, a state file an agent makes for the first time is refused.** The wall there allows
   the files that are there when the turn starts.
 - **Docker in Copy and Sandbox can write your folder.** Docker and ssh-agent are open in Copy by
@@ -302,10 +348,13 @@ vulnerability. Sandbox's wall is the same as Copy's throughout.
   in the cockpit; the wall does not need the list.
 - **A home whose path holds `*`, `?`, `[` or `]` stops Copy turns on that machine.** srt reads such
   a path as a pattern, so the wall refuses to start.
-- **A copy made by AgentBus 0.6.7 or earlier takes no more Copy turns.** Copies, session homes and
-  the API client live beside the data folder (`~/.local/share/agentbus-copies`), so the wall hides
-  the data folder whole. An older copy is inside it, so its next turn is refused: close
-  that session and start a new one.
+- **The runner's own files are hidden from every walled turn.** Since 0.7.1 the runner keeps
+  everything in a folder of its own (`~/.local/share/agentbus-runner`, or
+  `$AGENTBUS_RUNNER_HOME`). Its `state/` half (its record, its sign-in, its folder list, the
+  walls' files) is hidden whole. Its `work/` half holds the copies and homes, and a turn sees only
+  its own there. `agentbus up` also hides its data folder from its runner's turns. A runner you
+  start by hand beside `agentbus server` hides it with `-hide <control's data folder>`. Keep the
+  runner's folder outside the data folder: a turn whose folders are inside a hidden one is refused.
 - **A copy holds no `.git` of yours.** Below the top, no folder keeps a `.git`, on any backend: a
   nested repository, a submodule and a worktree made inside your folder keep their files but have
   no repository in the copy, and no `.git` a turn makes there reaches a changeset or Apply. A copy

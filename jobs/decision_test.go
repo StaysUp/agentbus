@@ -31,6 +31,7 @@ func (r recStub) CallSession(string) (string, bool, error) {
 }
 func (r recStub) OtherTurns(string, string, string) (bool, error) { return false, nil }
 func (r recStub) TurnClosed(string, string) (bool, error)         { return false, nil }
+func (r recStub) Turns(store.TurnQuery) (store.TurnList, error)   { return store.TurnList{}, nil }
 func (r recStub) Continuation(string) (store.Continuation, error) {
 	return store.Continuation{}, nil
 }
@@ -145,4 +146,5 @@ func (r recStub) PieceBytes(string) ([]byte, bool, error)     { return nil, fals
 
 func (r recStub) ExchangeElsewhere(string, string, string) (bool, error) { return false, nil }
 func (r recStub) KeepPiece(string, []byte) (bool, error)                 { return false, nil }
+func (r recStub) ForgetSent([]string) error                              { return nil }
 func (r recStub) AppendOnceAll(evs []event.Event) ([]bool, error)        { return make([]bool, len(evs)), nil }

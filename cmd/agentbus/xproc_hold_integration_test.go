@@ -67,7 +67,16 @@ func bashStreamUpstream(t *testing.T, command func() string) *httptest.Server {
 // setAskRule holds "git push" for a person on control.
 func setAskRule(t *testing.T, x *xproc) {
 	t.Helper()
-	body, _ := json.Marshal(map[string]any{"ask": []string{"git push"}})
+	setAskEntries(t, x, "git push")
+}
+
+// setAskEntries makes entries control's ask list.
+func setAskEntries(t *testing.T, x *xproc, entries ...string) {
+	t.Helper()
+	if entries == nil {
+		entries = []string{}
+	}
+	body, _ := json.Marshal(map[string]any{"ask": entries})
 	req, _ := http.NewRequest("PUT", x.base+"/api/v0/settings/permissions", bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+x.tok)
 	req.Header.Set("Content-Type", "application/json")
@@ -78,7 +87,7 @@ func setAskRule(t *testing.T, x *xproc) {
 	}
 	resp.Body.Close()
 	if resp.StatusCode != 200 {
-		t.Fatalf("set the ask rule: %d", resp.StatusCode)
+		t.Fatalf("set the ask entries: %d", resp.StatusCode)
 	}
 }
 
@@ -145,6 +154,7 @@ func (x *xproc) listedApproval() string {
 // rename, no tool.refused), control records exactly one approval.decided — the
 // person's, not the gateway's — and no continuation turn is started.
 func TestXProcHoldReleasedByAnswer(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	upstream := askStreamUpstream(t)
 	defer upstream.Close()
@@ -210,6 +220,7 @@ func TestXProcHoldReleasedByAnswer(t *testing.T) {
 // must reach control's record (relayOnly + RunnerKinds) so the approval stops
 // listing with no person having answered. No continuation turn is started.
 func TestXProcHoldTimesOutReachesControl(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	upstream := askStreamUpstream(t)
 	defer upstream.Close()
@@ -227,9 +238,19 @@ func TestXProcHoldTimesOutReachesControl(t *testing.T) {
 		t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
 	}
 
-	// The approval lists while the hold runs, then stops once the hold times out
-	// and the gateway's approval.decided reaches control.
-	waitFor(t, "the held approval listed on control", func() bool { return x.listedApproval() != "" })
+	// The request reaches control's record, then the approval stops listing
+	// once the hold times out and the gateway's approval.decided reaches control
+	// (the list is a requested with no decided). The request is waited for in
+	// the record, which keeps it: the list shows it only for the 600ms hold,
+	// which a loaded machine (tests run in parallel) can let pass unseen.
+	waitFor(t, "the held approval's request on control", func() bool {
+		for _, e := range x.events(st.Session) {
+			if e.Kind == "approval.requested" {
+				return true
+			}
+		}
+		return false
+	})
 	waitFor(t, "the timed-out approval stops listing", func() bool { return x.listedApproval() == "" })
 
 	// The gateway recorded the timeout itself, and that reached control: the one

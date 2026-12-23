@@ -13,6 +13,7 @@ import (
 // turns nothing off, agy's saying it cannot, and codex's apps and plugins
 // among codex's.
 func TestHarnessesListAlwaysOff(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	resp, raw := do(t, e.req(t, "GET", "/api/v0/harnesses", nil))
 	if resp.StatusCode != 200 {
@@ -78,6 +79,7 @@ func TestHarnessesListAlwaysOff(t *testing.T) {
 // and the shell reaches no model, so neither has a login to sign in to
 // (#303). It says the shell is no harness an agent is saved on (#303, #190).
 func TestHarnessesListLoginAndForAgents(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	resp, raw := do(t, e.req(t, "GET", "/api/v0/harnesses", nil))
 	if resp.StatusCode != 200 {

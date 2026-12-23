@@ -46,6 +46,7 @@ func saveAgent(t *testing.T, e *env, method, path, body string) SavedAgent {
 // agent is refused, saying which agent is the session's. A command line runs
 // in any session and gives it no agent.
 func TestSessionTurnsRunOnTheSessionsAgent(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	what := "Writes the code"

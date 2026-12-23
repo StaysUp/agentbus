@@ -271,25 +271,37 @@ func (q *Queue) GetOn(team, id string) (On, error) {
 // inside the delivery's own transaction and give up the crash-safe re-delivery
 // the sweep relies on (deliver-first, deduped by on_fires, survives a restart).
 func (q *Queue) RemoveOn(team, id string) error {
+	return q.RemoveOnBy(team, id, "")
+}
+
+// RemoveOnBy is RemoveOn asked by by, a key id (key_...) or turn id: checked
+// in the same transaction as the removal, so a caller whose chain was revoked
+// first gets ErrTreeRevoked and removes nothing.
+func (q *Queue) RemoveOnBy(team, id, by string) error {
 	q.watchMu.Lock()
 	defer q.watchMu.Unlock()
 
-	res, err := q.db.Exec(`UPDATE ons SET off = ? WHERE id = ? AND team = ? AND off IS NULL`, nanos(q.now()), id, team)
-	if err != nil {
-		return fmt.Errorf("queue: remove on: %w", err)
-	}
-	if n, _ := res.RowsAffected(); n > 0 {
-		return nil
-	}
-	var one int
-	switch err := q.db.QueryRow(`SELECT 1 FROM ons WHERE id = ? AND team = ?`, id, team).Scan(&one); {
-	case errors.Is(err, sql.ErrNoRows):
-		return ErrNotFound
-	case err != nil:
-		return fmt.Errorf("queue: remove on: %w", err)
-	default:
-		return nil // already off
-	}
+	return q.tx(func(tx *sql.Tx) error {
+		if err := live(tx, team, []string{by}); err != nil {
+			return err
+		}
+		res, err := tx.Exec(`UPDATE ons SET off = ? WHERE id = ? AND team = ? AND off IS NULL`, nanos(q.now()), id, team)
+		if err != nil {
+			return fmt.Errorf("queue: remove on: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			return nil
+		}
+		var one int
+		switch err := tx.QueryRow(`SELECT 1 FROM ons WHERE id = ? AND team = ?`, id, team).Scan(&one); {
+		case errors.Is(err, sql.ErrNoRows):
+			return ErrNotFound
+		case err != nil:
+			return fmt.Errorf("queue: remove on: %w", err)
+		default:
+			return nil // already off
+		}
+	})
 }
 
 // ListOns returns the team's live (not off) ons, oldest first.
