@@ -9,7 +9,7 @@ import (
 	"github.com/staysup/agentbus/redact"
 )
 
-// Redacted is e with what looks like a credential hidden (redact.String) in
+// Redacted is e with what looks like a credential hidden (redact.ErrorText) in
 // every field that says why or how something ended: the errors, the reasons
 // and the vendor's stop word. Those carry text copied from elsewhere -- a
 // vendor's error body, which can quote the key it was sent; a Go error, which
@@ -25,37 +25,37 @@ import (
 // hold a secret before AgentBus handled it: the value a call of AgentBus's own
 // API sets one with (WithoutSecret).
 func (e Event) Redacted() Event {
-	e.Error = redact.String(e.Error)
+	e.Error = redact.ErrorText(e.Error)
 	e.ErrorType = redact.String(e.ErrorType)
 	e.RequestID = redact.String(e.RequestID)
-	e.ErrorTail = redact.String(e.ErrorTail)
-	e.StopReason = redact.String(e.StopReason)
+	e.ErrorTail = redact.ErrorText(e.ErrorTail)
+	e.StopReason = redact.ErrorText(e.StopReason)
 	e.ToolInput = WithoutSecret(e.ToolInput)
-	e.RecoveredReason = redact.String(e.RecoveredReason)
+	e.RecoveredReason = redact.ErrorText(e.RecoveredReason)
 	if e.Changes != nil && e.Changes.Error != "" {
 		c := *e.Changes
-		c.Error = redact.String(c.Error)
+		c.Error = redact.ErrorText(c.Error)
 		e.Changes = &c
 	}
 	if e.Applied != nil {
 		a := *e.Applied
-		a.Error = redact.String(a.Error)
+		a.Error = redact.ErrorText(a.Error)
 		a.Conflicts = refusedRedacted(a.Conflicts)
 		e.Applied = &a
 	}
 	if e.Removed != nil {
 		r := *e.Removed
-		r.Error = redact.String(r.Error)
+		r.Error = redact.ErrorText(r.Error)
 		e.Removed = &r
 	}
 	if e.Failed != nil {
 		f := *e.Failed
-		f.Error = redact.String(f.Error)
+		f.Error = redact.ErrorText(f.Error)
 		e.Failed = &f
 	}
 	if e.Updated != nil {
 		u := *e.Updated
-		u.Error = redact.String(u.Error)
+		u.Error = redact.ErrorText(u.Error)
 		e.Updated = &u
 	}
 	if e.Previewed != nil && len(e.Previewed.Conflicts) > 0 {
@@ -66,7 +66,7 @@ func (e Event) Redacted() Event {
 	if len(e.ToolsHidden) > 0 {
 		h := make([]HiddenTool, len(e.ToolsHidden))
 		for i, t := range e.ToolsHidden {
-			t.Why = redact.String(t.Why)
+			t.Why = redact.ErrorText(t.Why)
 			h[i] = t
 		}
 		e.ToolsHidden = h
@@ -163,7 +163,7 @@ func refusedRedacted(files []RefusedFile) []RefusedFile {
 	}
 	out := make([]RefusedFile, len(files))
 	for i, f := range files {
-		f.Why = redact.String(f.Why)
+		f.Why = redact.ErrorText(f.Why)
 		out[i] = f
 	}
 	return out
@@ -198,7 +198,7 @@ var OwnKeys = map[string]bool{
 // Clean is e as it may be written anywhere an event is kept or shown: first
 // each field that says why something ended has every credential this process
 // handled and what looks like one hidden, matched together on the field as it
-// is (Redacted, redact.String); then every credential this process handled is
+// is (Redacted, redact.ErrorText); then every credential this process handled is
 // hidden in every other string but AgentBus's own fields (RecordJSON). Every
 // sink that writes events calls it: the store and JSONLines.
 func (e Event) Clean() (Event, error) {

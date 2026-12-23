@@ -14,7 +14,7 @@ import (
 // plain, the rest is all of the text, as in String.
 func Text(s string) string {
 	r := reach{s: s, ends: map[int]int{}, values: map[[2]int]bool{}}
-	return hide(s, r.rest, r.values)
+	return hide(s, r.rest, r.values, false)
 }
 
 // reach says how far the rest of a text goes from a place in it.
