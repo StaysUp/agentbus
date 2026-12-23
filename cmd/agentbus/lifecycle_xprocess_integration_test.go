@@ -279,6 +279,9 @@ func TestXProcRetentionArchivesAnIdleSession(t *testing.T) {
 	x, clock := startLife(t)
 	r := addLifeRunner(t, x, "far")
 	r.start()
+	if code, raw := x.do("PUT", "/api/v0/settings/permissions", map[string]any{"workspaces": map[string]any{"archive_idle_days": 7}}); code != 200 {
+		t.Fatalf("set archive_idle_days: %d %s", code, raw)
+	}
 	session, home, mark := r.first(t, agyOnKey(t, x))
 	moveClockOn(t, clock, 6*24*time.Hour)
 	moveClockOn(t, clock, 8*24*time.Hour)

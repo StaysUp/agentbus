@@ -265,8 +265,10 @@ make one of them worse is.
   is archived too.
 - **Removing a saved agent removes its own home,** with the files in it, from
   every machine it ran on.
-- **A session idle for 7 days is archived by itself.** Set `archive_idle_days`
-  in Settings to another number, or to 0 for never.
+- **No session is archived by itself unless you ask for it.** Set
+  `archive_idle_days` in Settings to a number of days, and a session idle that
+  long is archived, with the same loss of work you did not apply. 0, the
+  default, is off.
 - **A machine that is off removes the files when it is back.** Until then they
   stay on its disk.
 - **Sessions archived and agents removed before 0.7.2 keep their files.** To

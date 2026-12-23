@@ -633,7 +633,8 @@ var routes = slices.Concat([]route{
 		summary: "List sessions",
 		doc: "A page of sessions, newest activity first, and the seq they were computed at.\n\n" +
 			"Page older sessions with before set to the next_before of the page before, and store and after set to the first page's store and seq: those pin the snapshot, so a session that gains activity meanwhile keeps its place and no page skips it. Stream from the list's store and seq to follow new events.\n\n" +
-			"Each session's state is its latest turn's state (the turn asked for last), read when the page is read: a session stores no state of its own. One read of the queue serves the whole page, never one per row, and store and after do not pin it. Follow a turn's events, or read the list again, to see it change.",
+			"Each session's state is its latest turn's state (the turn asked for last), read when the page is read: a session stores no state of its own. One read of the queue serves the whole page, never one per row, and store and after do not pin it. Follow a turn's events, or read the list again, to see it change.\n\n" +
+			"Each session's last is the time of its last activity, so a screen can show which sessions are old. AgentBus itself calls none old: it archives idle sessions only when [workspaces] archive_idle_days is set, and counts those days from last.",
 		query: []param{
 			{name: "before", doc: "The previous page's next_before: it names that page's last session, and this page is the sessions after it.", integer: true, min: 1},
 			{name: "limit", doc: "Sessions per page. 100 when absent.", integer: true, min: 1, max: maxTurnLimit},
@@ -681,7 +682,7 @@ var routes = slices.Concat([]route{
 			"archived true archives the session: it leaves the default list (archived=true shows it), and its own home and its workspace's copy are removed from every machine that holds them. Work in the copy that was not applied goes with it, and nothing checks for it: apply it first to keep it. The person's folder is never touched. What happened in the session stays in the record, and so do its history and its name. A copy that another session of the workspace may still use, one that is not archived, stays until that one is archived too.\n\n" +
 			"The answer comes at once. Turns already sent run first; then each machine removes what it holds, or does so when it is back, and records files.removed with what went, the bytes, the reason (removed.reason) and the session.archived that decided it (removed.event). It works on any session the service knows -- through the record or, while its first turn is still queued, through the queue -- and is never refused for a running or queued turn.\n\n" +
 			"Only an API key archives a session: a turn token of any mode gets 403, and nothing of its request is done. " +
-			"AgentBus also archives by itself a session with no turn or message for [workspaces] archive_idle_days (7 by default, 0 is off), checked once a day.\n\n" +
+			"AgentBus archives no session by itself unless the person sets [workspaces] archive_idle_days to a number of days (0, the default, is off). It then archives, once a day, each session with no turn or message for that long.\n\n" +
 			"archived false brings the session back, for a turn token too, and so does a turn sent to it. Its old home and copy do not come back: its next turn runs in a fresh copy of the folder, and continues from AgentBus's record, or with the earlier turns as text for a harness whose own history was in the home. That turn is told that its copy is new and that work not applied is not in it.\n\n" +
 			"closed is retired: close is gone. closed true archives the session, as archived true does; closed false is refused. Send archived instead.",
 		body: SessionUpdate{},
