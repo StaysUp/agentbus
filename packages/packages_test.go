@@ -298,6 +298,28 @@ func TestFillAgent(t *testing.T) {
 	}
 }
 
+// A package or a create with several faults is refused for the same one on
+// every run: the first unused input by name, and the first of the caller's
+// inputs by name. A map's order is not that, so one run is not enough.
+func TestRefusalIsTheSameEveryRun(t *testing.T) {
+	unused := strings.Replace(good, "    harness: {type: string}\n",
+		"    harness: {type: string}\n    zeta: {type: string}\n    beta: {type: string}\n    alpha: {type: string}\n", 1)
+	p, err := Parse([]byte(good))
+	if err != nil {
+		t.Fatal(err)
+	}
+	with := raw(map[string]string{"zeta": "x", "beta": "x", "alpha": "x"})
+	for i := 0; i < 50; i++ {
+		_, err := Parse([]byte(unused))
+		if r := refusal(t, err); r.Field != "inputs.properties.alpha" {
+			t.Fatalf("run %d: refused %s, want inputs.properties.alpha", i, r.Field)
+		}
+		if _, r := FillAgent(p, with); r == nil || r.Field != "with.alpha" {
+			t.Fatalf("run %d: refused %v, want with.alpha", i, r)
+		}
+	}
+}
+
 func TestFirstLine(t *testing.T) {
 	for in, want := range map[string]string{"": "", "one": "one", "\n  one \r\ntwo": "one", "one\n\nthree": "one"} {
 		if got := FirstLine(in); got != want {
