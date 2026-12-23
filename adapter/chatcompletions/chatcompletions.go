@@ -438,8 +438,7 @@ func isStream(contentType string, body []byte) bool {
 	if contentType != "" {
 		return false
 	}
-	b := bytes.TrimLeft(body, " \t\r\n")
-	return bytes.HasPrefix(b, []byte("event:")) || bytes.HasPrefix(b, []byte("data:")) || bytes.HasPrefix(b, []byte(":"))
+	return adapter.OpensStream(body)
 }
 
 // errorText reads an error body: OpenAI's and llama-server's

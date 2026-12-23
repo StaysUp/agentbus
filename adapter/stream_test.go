@@ -134,12 +134,18 @@ func TestRepliesReadTheSameInEveryForm(t *testing.T) {
 		for form, write := range forms {
 			t.Run(c.name+"/"+form, func(t *testing.T) {
 				body := []byte(write(c.body))
-				got, err := c.a.ResponseEvents(200, "text/event-stream", body)
-				if err != nil {
-					t.Fatalf("recorded: %v", err)
+				types := []string{"text/event-stream"}
+				if c.name != "anthropic" {
+					types = append(types, "") // these formats read a reply with no type too
 				}
-				if !reflect.DeepEqual(got, want) {
-					t.Errorf("recorded\n%+v\nwant\n%+v", got, want)
+				for _, ct := range types {
+					got, err := c.a.ResponseEvents(200, ct, body)
+					if err != nil {
+						t.Fatalf("recorded, type %q: %v", ct, err)
+					}
+					if !reflect.DeepEqual(got, want) {
+						t.Errorf("recorded, type %q\n%+v\nwant\n%+v", ct, got, want)
+					}
 				}
 				b, ok := c.a.(builder)
 				if !ok {
@@ -175,6 +181,20 @@ func sameJSON(t *testing.T, a, b []byte) bool {
 	return reflect.DeepEqual(x, y)
 }
 
+// What follows [DONE] is read by neither chat completions reader.
+func TestChatCompletionsEndAtDone(t *testing.T) {
+	const plain = `data: {"model":"m","choices":[{"index":0,"delta":{"content":"Hi"},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n\n"
+	body := []byte(plain + `data: {"model":"m","choices":[{"index":0,"delta":{"content":"!"}}]}` + "\n\n")
+	evs, err := chatcompletions.Adapter{}.ResponseEvents(200, "text/event-stream", body)
+	if err != nil || len(evs) == 0 || evs[0].Text != "Hi" {
+		t.Errorf("recorded %+v %v, want the text Hi", evs, err)
+	}
+	kept, _, err := chatcompletions.Adapter{}.Build(200, "text/event-stream", body)
+	if err != nil || !strings.Contains(string(kept), `"Hi"`) {
+		t.Errorf("kept %s %v, want the text Hi", kept, err)
+	}
+}
+
 // Whatever the bytes, the three line ends read alike, an event never holds a
 // CR, and its data is never blank (go test -fuzz FuzzStreamEvents to search
 // further than the seeds).
@@ -191,6 +211,18 @@ func FuzzStreamEvents(f *testing.F) {
 				out = append(out, e.Name, string(e.Data))
 			}
 			return out
+		}
+		var whole []byte
+		for rest := []byte(s); len(rest) > 0; {
+			var one []byte
+			one, rest = adapter.CutStreamEvent(rest)
+			if len(one) == 0 {
+				t.Fatalf("%q: an empty cut", s)
+			}
+			whole = append(whole, one...)
+		}
+		if string(whole) != s {
+			t.Fatalf("%q cut into events joins back as %q", s, whole)
 		}
 		want := read(s)
 		for _, end := range []string{"\r", "\r\n"} {

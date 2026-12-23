@@ -514,6 +514,8 @@ type guardBody struct {
 	ended    sync.Once
 
 	sniffed bool
+	rest    []byte // of the last frame read, the events not yet handled (nextEvent)
+	restErr error  // what reading that frame ended with
 	out     bytes.Buffer
 	err     error
 
@@ -671,7 +673,7 @@ func (b *guardBody) step() {
 		// Not a JSON object: an SSE stream, which a hold can ping into.
 		b.streamed = true
 	}
-	frame, err := readFrame(b.br)
+	frame, err := b.nextEvent()
 	if err == errTooLarge {
 		// A frame cut at the bound is not a reply: it is neither forwarded nor
 		// parsed, so a terminal event the cut happened to include cannot start
@@ -791,6 +793,28 @@ const maxFrame = maxDecoded
 // would hold every frame after it, and grow with the stream's whole life
 // (443). Past the bound the call fails and the held data is dropped.
 const maxRetained = maxDecoded
+
+// nextEvent gives the reply's next event, as bytes up to and including its
+// blank line. readFrame cuts the stream at blank lines that end in LF; where
+// some lines end in a bare CR, what it cut can hold several events, and the
+// agent's client reads each. So each is given alone, and none passes unread.
+// The error a frame was read with comes with its last event.
+func (b *guardBody) nextEvent() ([]byte, error) {
+	if len(b.rest) == 0 {
+		b.rest, b.restErr = readFrame(b.br)
+		if b.restErr == errTooLarge {
+			f := b.rest
+			b.rest = nil
+			return f, errTooLarge
+		}
+	}
+	var one []byte
+	one, b.rest = adapter.CutStreamEvent(b.rest)
+	if len(b.rest) > 0 {
+		return one, nil
+	}
+	return one, b.restErr
+}
 
 // readFrame reads one SSE frame, up to and including its blank line. A frame
 // past maxFrame is cut at the bound and returns errTooLarge.

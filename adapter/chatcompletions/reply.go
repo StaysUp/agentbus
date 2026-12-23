@@ -68,7 +68,7 @@ func buildStream(data []byte) (json.RawMessage, string, error) {
 	var finish string
 	for se := range adapter.StreamEvents(data) {
 		if adapter.StreamDone(se.Data) {
-			continue
+			break // the stream's end, as readStream takes it
 		}
 		var ch struct {
 			Choices []struct {

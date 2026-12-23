@@ -565,8 +565,7 @@ func isStream(contentType string, body []byte) bool {
 	if contentType != "" {
 		return false
 	}
-	b := bytes.TrimLeft(body, " \t\r\n")
-	return bytes.HasPrefix(b, []byte("event:")) || bytes.HasPrefix(b, []byte("data:")) || bytes.HasPrefix(b, []byte(":"))
+	return adapter.OpensStream(body)
 }
 
 func (Adapter) ResponseEvents(status int, contentType string, body []byte) ([]event.Event, error) {
