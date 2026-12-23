@@ -98,6 +98,64 @@ func TestSignInKeysArePruned(t *testing.T) {
 	}
 }
 
+// A key used in the minute the other sign-ins were made is not the one used
+// longest ago: its use is kept to the minute, and so is their making. An
+// eleventh sign-in revokes one never used, not the key in use.
+func TestSignInKeepsAKeyUsedInTheMinuteOthersWereMade(t *testing.T) {
+	q := keysQueue(t)
+	minute := time.Unix(1_800_000_000, 0) // on a minute
+	var keys []Key
+	for i := 0; i < MaxSignInKeys; i++ {
+		k, _, err := q.CreateKey(DefaultTeam, "cockpit", true, "direct", "", fmt.Sprintf("hash-%d", i), minute.Add(time.Duration(10+i)*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys = append(keys, k)
+	}
+	if err := q.KeyUsed(keys[0].ID, minute.Add(40*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	_, revoked, err := q.CreateKey(DefaultTeam, "cockpit", true, "direct", "", "hash-more", minute.Add(50*time.Second))
+	if err != nil || revoked == nil {
+		t.Fatalf("one sign-in past the bound revoked %+v, err %v", revoked, err)
+	}
+	if revoked.Key.ID != keys[1].ID {
+		t.Fatalf("the eleventh sign-in revoked %s; want %s, the first of the nine never used, not %s, the key in use", revoked.Key.ID, keys[1].ID, keys[0].ID)
+	}
+	if _, err := q.KeyByHash("hash-0"); err != nil {
+		t.Errorf("the key in use was revoked: %v", err)
+	}
+}
+
+// A key's making counts as its first use: a key made just now and not used
+// yet stays, and the key used longest ago, in an earlier minute, goes.
+func TestSignInKeepsAKeyJustMade(t *testing.T) {
+	q := keysQueue(t)
+	now := time.Unix(1_800_000_000, 0)
+	var keys []Key
+	for i := 0; i < MaxSignInKeys-1; i++ {
+		k, _, err := q.CreateKey(DefaultTeam, "cockpit", true, "direct", "", fmt.Sprintf("hash-%d", i), now.Add(-time.Hour+time.Duration(i)*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := q.KeyUsed(k.ID, now.Add(-30*time.Minute+time.Duration(i)*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		keys = append(keys, k)
+	}
+	fresh, _, err := q.CreateKey(DefaultTeam, "cockpit", true, "direct", "", "hash-fresh", now.Add(5*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, revoked, err := q.CreateKey(DefaultTeam, "cockpit", true, "direct", "", "hash-more", now.Add(20*time.Second))
+	if err != nil || revoked == nil {
+		t.Fatalf("one sign-in past the bound revoked %+v, err %v", revoked, err)
+	}
+	if revoked.Key.ID != keys[0].ID {
+		t.Fatalf("the eleventh sign-in revoked %s; want %s, used longest ago, and never %s, made just now", revoked.Key.ID, keys[0].ID, fresh.ID)
+	}
+}
+
 // With MaxKeys keys of the person's own, one more is refused, but a sign-in
 // still gets its key: agentbus open is the way back in whatever else there
 // is (found in review, 2026-12-09).
