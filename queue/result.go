@@ -188,6 +188,28 @@ const (
 	WroteUnknown = "unknown" // its runner stopped answering: control cannot tell
 )
 
+// KnownReason is s when it is an ApplyReason word a runner sends, or empty (a
+// runner from before them); any other text is ApplyWriteFailed. Control
+// records reason as its own word, which redaction leaves as it is, so a
+// runner's free text must never pass for one.
+func KnownReason(s string) string {
+	switch s {
+	case "", ApplyConflicted, ApplyFolderMissing, ApplyNotWritable, ApplyOtherFilesystem, ApplyChangesUnavailable, ApplyStopped, ApplyWriteFailed:
+		return s
+	}
+	return ApplyWriteFailed
+}
+
+// KnownWrote is KnownReason for ApplyResult.Wrote: any other text is
+// WroteUnknown.
+func KnownWrote(s string) string {
+	switch s {
+	case "", WroteNone, WroteSome:
+		return s
+	}
+	return WroteUnknown
+}
+
 // Fit shrinks a so that its JSON is at most max bytes: files, then conflicts,
 // are cut from the end, and Truncated says so. Count stays the whole count.
 func (a *ApplyResult) Fit(max int) {

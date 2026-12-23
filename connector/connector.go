@@ -430,6 +430,18 @@ func reasonOf(dir string, err error) string {
 	return queue.ApplyWriteFailed
 }
 
+// stageError is why the file rel could not be staged for the folder dir: a
+// stop, or changes that cannot be read, as they are; any other failure is one
+// to write, a *WriteError naming rel.
+func stageError(dir, rel string, err error) error {
+	switch reason := reasonOf(dir, err); reason {
+	case queue.ApplyStopped, queue.ApplyChangesUnavailable:
+		return err
+	default:
+		return &WriteError{Reason: reason, Path: rel}
+	}
+}
+
 // Conflict refuses an apply: these files of the folder are neither as the
 // changes start from nor as they end. Nothing was written.
 type Conflict struct {
@@ -1027,7 +1039,7 @@ func (c *Connector) applyDir(ctx context.Context, dir string, csFrom, csTo *work
 			// the apply does not list, must not change (#215).
 			why, err := stageOwn(rt, name, o.staged, *o.to)
 			if err != nil {
-				return Applied{}, none, err
+				return Applied{}, none, stageError(dir, o.rel, err)
 			}
 			if why != "" {
 				conflict.Files = append(conflict.Files, ConflictFile{o.rel, why})
@@ -1035,7 +1047,7 @@ func (c *Connector) applyDir(ctx context.Context, dir string, csFrom, csTo *work
 			continue
 		}
 		if err := c.stageFile(ctx, rt, src, o.staged, *o.to); err != nil {
-			return Applied{}, none, err
+			return Applied{}, none, stageError(dir, o.rel, err)
 		}
 	}
 	if len(conflict.Files) > 0 {
@@ -1350,6 +1362,9 @@ func (c *Connector) changeset(ctx context.Context, h string) (*workspace.Changes
 	}
 	b, err := blobs.ReadAll(ctx, src, h, MaxChangeset)
 	if err != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		return nil, ErrChangeset
 	}
 	var cs workspace.Changeset
@@ -1403,7 +1418,7 @@ func stageOwn(rt *os.Root, name, tmp string, f workspace.File) (string, error) {
 	}
 	out, err := rt.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return "", errors.New("connector: the folder cannot be written")
+		return "", err
 	}
 	if stagedHook != nil {
 		stagedHook(out.Name())
@@ -1417,7 +1432,7 @@ func stageOwn(rt *os.Root, name, tmp string, f workspace.File) (string, error) {
 		err = cerr
 	}
 	if err != nil {
-		return "", errors.New("connector: the folder cannot be written")
+		return "", err
 	}
 	if hex.EncodeToString(h.Sum(nil)) != f.Hash {
 		_ = rt.Remove(tmp)
@@ -1428,7 +1443,7 @@ func stageOwn(rt *os.Root, name, tmp string, f workspace.File) (string, error) {
 		return WhyLinked, nil
 	}
 	if err := rt.Chmod(tmp, f.Mode.Perm()); err != nil {
-		return "", errors.New("connector: the folder cannot be written")
+		return "", err
 	}
 	return "", nil
 }
@@ -1455,6 +1470,9 @@ func (c *Connector) stageFile(ctx context.Context, rt *os.Root, src blobs.Local,
 	if f.Mode&fs.ModeSymlink != 0 {
 		b, err := blobs.ReadAll(ctx, src, f.Hash, 64<<10)
 		if err != nil {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			return ErrChangeset
 		}
 		target, ok := workspace.LinkTarget(b)
@@ -1464,17 +1482,20 @@ func (c *Connector) stageFile(ctx context.Context, rt *os.Root, src blobs.Local,
 		return rt.Symlink(target, tmp)
 	}
 	if err := src.Fetch(ctx, []string{f.Hash}); err != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		return ErrChangeset
 	}
 	p := c.Store.Path(f.Hash)
 	// A clone of the blob where the disk has them: no bytes copied.
 	if !cloneInto(rt, tmp, p) {
 		if err := copyInto(rt, tmp, p, f.Mode.Perm()); err != nil {
-			return errors.New("connector: the folder cannot be written")
+			return err
 		}
 	}
 	if err := rt.Chmod(tmp, f.Mode.Perm()); err != nil { // the umask narrowed it
-		return errors.New("connector: the folder cannot be written")
+		return err
 	}
 	got, _, ok, err := hashIn(rt, tmp)
 	if err != nil || !ok || got != f.Hash {

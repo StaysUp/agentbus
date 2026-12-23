@@ -776,6 +776,22 @@ func TestAppliedOfSaysWhyAndWhatItWrote(t *testing.T) {
 	}
 }
 
+// reason and wrote are kept from redaction as AgentBus's own words
+// (event.OwnKeys), so control records only the words it knows: anything else
+// a runner sends there never reaches the record.
+func TestAppliedOfRecordsOnlyKnownWords(t *testing.T) {
+	const secret = "sk-ant-api03-not-a-word"
+	job := queue.Job{State: queue.Failed, Reason: queue.ReasonSetup, Links: queue.Links{AppliesTurn: "t_0123456789abcdef"}}
+	a := AppliedOf(job, queue.Result{Apply: &queue.ApplyResult{Reason: secret, Wrote: secret}})
+	if a.Reason != queue.ApplyWriteFailed || a.Wrote != queue.WroteUnknown {
+		t.Errorf("words control does not know: reason %q, wrote %q", a.Reason, a.Wrote)
+	}
+	// A runner from before these words sends neither, and the record has neither.
+	if a := AppliedOf(job, queue.Result{Apply: &queue.ApplyResult{}}); a.Reason != "" || a.Wrote != "" {
+		t.Errorf("a runner before 0.7.1: reason %q, wrote %q", a.Reason, a.Wrote)
+	}
+}
+
 func mustRead(t *testing.T, raw json.RawMessage) queue.Result {
 	t.Helper()
 	res, err := queue.ReadResult(raw)

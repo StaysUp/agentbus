@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -130,4 +132,60 @@ func TestApplyEditFoundPartWaySaysConflict(t *testing.T) {
 	if !errors.Is(err, ErrPartial) || done.Reason != queue.ApplyConflicted || done.StoppedAt != "b.txt" {
 		t.Fatalf("apply: %+v, %v; want ErrPartial, conflict at b.txt", done, err)
 	}
+}
+
+// stoppingRemote is the control plane's store when the apply is stopped
+// while it is read.
+type stoppingRemote struct{ stop context.CancelFunc }
+
+func (r stoppingRemote) Open(ctx context.Context, h string) (io.ReadCloser, error) {
+	r.stop()
+	return nil, ctx.Err()
+}
+
+func (r stoppingRemote) Missing(context.Context, []string) ([]string, error) { return nil, nil }
+
+func (r stoppingRemote) Put(context.Context, string, io.Reader) error { return nil }
+
+// An apply stopped while the turn's changes are fetched was stopped: the
+// changes are not unavailable.
+func TestApplyStoppedWhileChangesAreFetchedSaysStopped(t *testing.T) {
+	c, ref := newConnector(t, t.TempDir())
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	c.Remote = stoppingRemote{stop}
+	res, err := Jobs{Connector: c}.ApplyJob(ctx, []workspace.Place{{Ref: ref}}, "", workspace.TreeHash([]byte("not held")), false)
+	if err == nil || res.Reason != queue.ApplyStopped || res.Wrote != queue.WroteNone {
+		t.Fatalf("apply: %+v, %v; want stopped, wrote none", res, err)
+	}
+}
+
+// A file that cannot be staged is named, for a file the apply writes (a link
+// whose target is longer than any path) and for a change of mode only (a file
+// with another name in the folder, whose copy is taken away).
+func TestApplySaysWhichFileCouldNotBeStaged(t *testing.T) {
+	t.Run("write", func(t *testing.T) {
+		c, ref := newConnector(t, t.TempDir())
+		link := string(workspace.LinkContent(strings.Repeat("x", 8<<10)))
+		cs := putChangeset(t, c, workspace.Changeset{Space: "s", Checkpoint: "t1", Files: []workspace.FileChange{
+			{Path: "link", Now: fileOf(link, fs.ModeSymlink)},
+		}}, map[string]string{"link": link})
+		res, err := Jobs{Connector: c}.ApplyJob(context.Background(), []workspace.Place{{Ref: ref}}, "", cs, false)
+		if err == nil || res.Reason != queue.ApplyWriteFailed || res.Wrote != queue.WroteNone || res.StoppedAt != "link" {
+			t.Fatalf("apply: %+v, %v; want write_failed at link, wrote none", res, err)
+		}
+	})
+	t.Run("mode", func(t *testing.T) {
+		folder := linkedFolder(t)
+		c, ref := newConnector(t, folder)
+		cs := putChangeset(t, c, workspace.Changeset{Space: "s", Checkpoint: "t1", Files: []workspace.FileChange{
+			{Path: "a.txt", Base: fileOf("ordinary text\n", 0o644), Now: fileOf("ordinary text\n", 0o755)},
+		}}, map[string]string{"a": "ordinary text\n"})
+		stagedHook = func(tmp string) { os.Remove(tmp) }
+		t.Cleanup(func() { stagedHook = nil })
+		res, err := Jobs{Connector: c}.ApplyJob(context.Background(), []workspace.Place{{Ref: ref}}, "", cs, false)
+		if err == nil || res.Reason != queue.ApplyWriteFailed || res.Wrote != queue.WroteNone || res.StoppedAt != "a.txt" {
+			t.Fatalf("apply: %+v, %v; want write_failed at a.txt, wrote none", res, err)
+		}
+	})
 }

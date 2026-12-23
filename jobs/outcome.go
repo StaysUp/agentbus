@@ -482,7 +482,7 @@ func AppliedOf(j queue.Job, res queue.Result) *event.Applied {
 	if res.Apply != nil {
 		a.Files, a.Count, a.Truncated, a.Pruned = res.Apply.Files, res.Apply.Count, res.Apply.Truncated, res.Apply.Pruned
 		if j.State != queue.Finished {
-			a.Reason, a.Wrote, a.StoppedAt = res.Apply.Reason, res.Apply.Wrote, res.Apply.StoppedAt
+			a.Reason, a.Wrote, a.StoppedAt = queue.KnownReason(res.Apply.Reason), queue.KnownWrote(res.Apply.Wrote), res.Apply.StoppedAt
 		}
 		for _, c := range res.Apply.Conflicts {
 			a.Conflicts = append(a.Conflicts, event.RefusedFile{Path: c.Path, Why: c.Why, Markers: c.Markers})
