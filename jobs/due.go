@@ -154,8 +154,9 @@ func machineEvent(d queue.Due) event.Event {
 
 // recordDue is RecordDue before a runner is handed a turn or told to start
 // it, and says whether it may be: not while its turn.asked or turn.taken is
-// not in the record. A take not answered lets its lease run out unstarted, and
-// the job is taken again; a start not answered is sent again by the runner.
+// not in the record. A take not answered gives its claim back at once
+// (queue.GiveBack), and the job is taken again on the next take; a start not
+// answered is sent again by the runner.
 func (s *Server) recordDue() bool {
 	if s.cfg.Record == nil {
 		return true

@@ -276,7 +276,7 @@ func TestPassGivesNothingOfTheAnswerBack(t *testing.T) {
 	}
 	w, sent, err := pass("repos/o/gone")
 	leaks("401", w, err)
-	if !errors.As(err, &ref) || ref.Status != http.StatusUnauthorized || ref.Why != "the integration's service answered 401 Unauthorized" || w.Body.Len() != 0 || sent.Status != 401 {
+	if !errors.As(err, &ref) || ref.Status != http.StatusUnauthorized || ref.Why != refusedToken || w.Body.Len() != 0 || sent.Status != 401 {
 		t.Fatalf("401: %v %+v %q", err, sent, w.Body.String())
 	}
 }

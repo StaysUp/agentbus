@@ -129,7 +129,11 @@ func (e *Edge) Pass(ctx context.Context, rec Record, rest, query string, in *htt
 	// never the service's body, which could quote the secret.
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
-		return sent(), &Refused{Why: "the integration's service answered " + strconv.Itoa(resp.StatusCode) + " " + http.StatusText(resp.StatusCode), Status: resp.StatusCode}
+		why := refusedBy(resp.StatusCode)
+		if why == "" {
+			why = "the integration's service answered " + strconv.Itoa(resp.StatusCode) + " " + http.StatusText(resp.StatusCode)
+		}
+		return sent(), &Refused{Why: why, Status: resp.StatusCode}
 	}
 	media, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
 	media = strings.ToLower(strings.TrimSpace(media))

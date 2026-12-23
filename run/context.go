@@ -76,12 +76,13 @@ func folderDoc(h harness.Harness, folder string) (text, why string) {
 }
 
 // addedContext is the context.added pieces of a turn's hint: the folder's
-// AGENTS.md, the instructions and who asked, in the order joinText joins
-// them. A part that is empty is not given, so it is not listed.
-func addedContext(doc, instructions, asked string) []event.Added {
+// AGENTS.md, the instructions, who asked and that its copy is a new one, in
+// the order joinText joins them. A part that is empty is not given, so it is
+// not listed.
+func addedContext(doc, instructions, asked, newCopy string) []event.Added {
 	var out []event.Added
 	for _, p := range []event.Added{{Kind: event.AddedAgentsMD, Text: doc}, {Kind: event.AddedInstructions, Text: instructions},
-		{Kind: event.AddedAskedBy, Text: asked}} {
+		{Kind: event.AddedAskedBy, Text: asked}, {Kind: event.AddedNewCopy, Text: newCopy}} {
 		if p.Text != "" {
 			p.Bytes = len(p.Text)
 			out = append(out, p)

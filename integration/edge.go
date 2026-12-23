@@ -82,9 +82,27 @@ type Refused struct {
 
 func (e *Refused) Error() string { return e.Why }
 
-// ErrUnreachable is a call the service did not answer in a way the edge
-// reads.
-const unreachable = "the integration's service could not be reached, or answered in a way AgentBus does not read"
+// How a call the service did not take ended, in fixed words: one sentence
+// each, chosen by the status alone. A 403 is not always about the token
+// (GitHub answers one to a rate limit too), so its words leave that open.
+const (
+	refusedToken   = "the integration's service refused the token (401); set the integration's secret again, with a token the service takes"
+	refusedRequest = "the integration's service refused the request (403); the token may not be allowed to do this, or the service may have another reason, such as a rate limit"
+	unreachable    = "the integration's service could not be reached: no answer came from it"
+	unreadable     = "the integration's service answered in a way AgentBus does not read"
+)
+
+// refusedBy is the words of a status that refuses the token or what it may
+// do, or "".
+func refusedBy(status int) string {
+	switch status {
+	case http.StatusUnauthorized:
+		return refusedToken
+	case http.StatusForbidden:
+		return refusedRequest
+	}
+	return ""
+}
 
 // Answer is what one MCP tool call answered.
 type Answer struct {
@@ -172,8 +190,13 @@ type carrier struct {
 	mu     sync.Mutex
 	sent   bool
 	status int
-	bytes  int64
-	why    string // a refusal of the secret, in fixed words
+	// answered is the status of the last request, 0 while it has no answer:
+	// what refusal words the call's end by. A DELETE is not counted: the MCP
+	// client ends a session it could not start with one, after the answer
+	// that says why.
+	answered int
+	bytes    int64
+	why      string // a refusal of the secret, in fixed words
 }
 
 func (c *carrier) via() *credentials.Sender {
@@ -189,6 +212,12 @@ func (c *carrier) RoundTrip(r *http.Request) (*http.Response, error) {
 		out.Header.Set(k, v)
 	}
 	out.Header.Set("User-Agent", "agentbus/"+c.edge.Version)
+	counts := r.Method != http.MethodDelete
+	if counts {
+		c.mu.Lock()
+		c.answered = 0
+		c.mu.Unlock()
+	}
 	// The store sends the call (credentials.Call), and says whether it
 	// left: an error that wraps credentials.ErrNotSent was refused before
 	// the round trip started (the secret missing, unreadable, not the
@@ -224,6 +253,9 @@ func (c *carrier) RoundTrip(r *http.Request) (*http.Response, error) {
 	c.mu.Unlock()
 	c.mu.Lock()
 	c.status = resp.StatusCode
+	if counts {
+		c.answered = resp.StatusCode
+	}
 	c.mu.Unlock()
 	resp.Body = &counted{rc: resp.Body, c: c}
 	return resp, nil
@@ -262,12 +294,16 @@ func (c *carrier) refusal(ctx context.Context, err error) *Refused {
 	switch {
 	case c.why != "":
 		return &Refused{Why: c.why, NotSent: !c.sent}
+	case refusedBy(c.answered) != "":
+		return &Refused{Why: refusedBy(c.answered)}
 	case errors.Is(err, errTooLarge) || (c.limit > 0 && c.bytes > c.limit):
 		return &Refused{Why: "the integration's answer is larger than AgentBus takes (" + strconv.FormatInt(c.limit>>20, 10) + " MiB)"}
 	case ctx.Err() != nil:
 		return &Refused{Why: "the call was ended before the integration's service answered", NotSent: !c.sent}
+	case c.answered == 0:
+		return &Refused{Why: unreachable, NotSent: !c.sent}
 	}
-	return &Refused{Why: unreachable, NotSent: !c.sent}
+	return &Refused{Why: unreadable}
 }
 
 func (e *Edge) mcpCarrier(rec Record) (*carrier, error) {
