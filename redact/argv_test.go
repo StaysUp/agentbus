@@ -42,12 +42,17 @@ func TestHidesAFlagsValueInAQuotedCommand(t *testing.T) {
 		{"a value of one leading dash", `["x","--token","-FAKEvalue"]`, `["x","--token",[hidden]`},
 		{"a flag without a value first",
 			`["x","--token","--password","FAKEvalue"]`, `["x","--token","--password",[hidden]`},
+		{"a flag of one dash without a value first",
+			`["x","-token","-password","FAKEvalue"]`, `["x","-token","-password",[hidden]`},
+		{"JSON over lines, in JSON in JSON",
+			`"{\"error\":\"[\\n  \\\"--password\\\",\\n  \\\"FAKEvalue\\\"\\n]\"}"`,
+			`"{\"error\":\"[\\n  \\\"--password\\\",\\n  [hidden]`},
 	} {
-		got := String(c.in)
+		got := ErrorText(c.in)
 		if got != c.want {
 			t.Errorf("%s:\n in   %q\n got  %q\n want %q", c.name, c.in, got, c.want)
 		}
-		if again := String(got); again != got {
+		if again := ErrorText(got); again != got {
 			t.Errorf("%s: a second pass changed %q to %q", c.name, got, again)
 		}
 	}
@@ -64,9 +69,21 @@ func TestHidesAFlagsValueAsGoWritesIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range []string{string(j), string(nested), fmt.Sprintf("%q", argv), fmt.Sprintf("%#v", argv)} {
-		if got := String(s); strings.Contains(got, "FAKE") || strings.Contains(got, "lue") || !strings.Contains(got, "--password") {
-			t.Errorf("String(%q) = %q", s, got)
+	lines, err := json.MarshalIndent(argv, "", "\t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deep := string(lines)
+	for range 3 {
+		b, err := json.Marshal(map[string]string{"error": deep})
+		if err != nil {
+			t.Fatal(err)
+		}
+		deep = string(b)
+	}
+	for _, s := range []string{string(j), string(nested), string(lines), deep, fmt.Sprintf("%q", argv), fmt.Sprintf("%#v", argv)} {
+		if got := ErrorText(s); strings.Contains(got, "FAKE") || strings.Contains(got, "lue") || !strings.Contains(got, "--password") {
+			t.Errorf("ErrorText(%q) = %q", s, got)
 		}
 	}
 }
@@ -79,12 +96,27 @@ func TestAMessageAboutAQuotedFlagStays(t *testing.T) {
 		`unknown flag "--password", see --help`,
 		`error: one of '--token', '--password' is required`,
 		`error: one of "--token" "--password" is required`,
+		`error: one of '--token', '-password' is required`,
+		`error: one of "-token" "-password" is required`,
 		`["x","--token","--verbose"]`,
 		`["x","--token"]`,
 		`["x","--max-tokens","4096"]`,
 		`["x","--password-file","/run/secrets/db"]`,
 		`["x","--foreign-key","users"]`,
 		`["x","my--token","4096"]`,
+	} {
+		if got := ErrorText(s); got != s {
+			t.Errorf("changed:\n in  %q\n got %q", s, got)
+		}
+	}
+}
+
+// String also decides whether a package or an integration's answer is taken,
+// so a quoted command there is left as it was before ErrorText.
+func TestStringLeavesAQuotedCommand(t *testing.T) {
+	for _, s := range []string{
+		`"args": ["--api-key", "YOUR_KEY"]`,
+		`args: ["--token", "$inputs.token"]`,
 	} {
 		if got := String(s); got != s {
 			t.Errorf("changed:\n in  %q\n got %q", s, got)

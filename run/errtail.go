@@ -96,7 +96,7 @@ func errorLines(b []byte, cut bool, hide ...string) []string {
 	// next line are seen together: every credential this process handled,
 	// then what looks like one. Hashes, ids, addresses and signatures stay
 	// whole.
-	s = redact.String(s, hide...)
+	s = redact.ErrorText(s, hide...)
 	var lines []string
 	for _, l := range strings.Split(s, "\n") {
 		if l = strings.TrimRight(l, " \t"); l != "" {
