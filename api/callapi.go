@@ -340,6 +340,8 @@ func pagingHint(rt *route) string {
 	switch {
 	case has("before") && has("store") && has("after") && has("limit"):
 		return "Page the first response with ?limit=...; on later pages, send its store and seq as ?store=...&after=..., then add ?before=...&limit=...."
+	case has("before") && has("event") && has("limit"):
+		return "Page the first response with ?limit=...; on later pages, send its event and next_before as ?event=...&before=...&limit=...."
 	case has("before") && has("limit"):
 		return "Page this route with ?limit=... and the previous page's next_before as ?before=...."
 	case has("after") && has("store") && has("limit"):

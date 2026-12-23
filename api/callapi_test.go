@@ -282,6 +282,9 @@ func TestPagingHintFollowsRouteCursor(t *testing.T) {
 	if got := pagingHint(find("/api/v0/sessions")); got != "Page the first response with ?limit=...; on later pages, send its store and seq as ?store=...&after=..., then add ?before=...&limit=...." {
 		t.Fatalf("sessions hint: %q", got)
 	}
+	if got := pagingHint(find("/api/v0/workspaces/{id}/changes")); got != "Page the first response with ?limit=...; on later pages, send its event and next_before as ?event=...&before=...&limit=...." {
+		t.Fatalf("workspace preview hint: %q", got)
+	}
 	if got := pagingHint(find("/api/v0/sessions/{id}/events")); got != "Page the first response with ?limit=...; on later pages, send its store and next_after as ?store=...&after=...&limit=...." {
 		t.Fatalf("events hint: %q", got)
 	}

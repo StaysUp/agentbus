@@ -88,9 +88,9 @@ func TestCallAPICutUsesEventCursorHint(t *testing.T) {
 	}
 	got := resultText(callAPI(t, e, mcpWriteTok, "GET", "/api/v0/sessions/s1/events?limit=1", ""))
 	if !strings.Contains(got, "next_after as ?store=...&after=...&limit=....") {
-		t.Fatalf("event reply lacks its actual cursor hint: %q", got[len(got)-240:])
+		t.Fatalf("event reply lacks its actual cursor hint: %q", got[max(0, len(got)-240):])
 	}
 	if !strings.Contains(got, "Call again with from ") {
-		t.Fatalf("event reply lacks byte continuation: %q", got[len(got)-240:])
+		t.Fatalf("event reply lacks byte continuation: %q", got[max(0, len(got)-240):])
 	}
 }
