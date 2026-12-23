@@ -1,0 +1,1 @@
+- **`call_api` names only the paging cursor a route supports** when a large GET reply is cut; unpaged and unknown routes keep byte-based continuation only.

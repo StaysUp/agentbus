@@ -57,7 +57,7 @@ func callAPITool() toolreg.Tool {
 			"Read your session's turns (GET /api/v0/turns), a turn (GET /api/v0/turns/{id}), its diff (GET /api/v0/turns/{id}/diff) or its changes file by file (GET /api/v0/turns/{id}/changes), search your session (GET /api/v0/sessions/{id}/search?q=...), list the saved agents (GET /api/v0/agents), stop a turn (POST /api/v0/turns/{id}/stop), and the rest of the routes your turn may call. " +
 			"GET /docs/llms.txt is a short guide to every route; GET /api/v0/openapi.json has every parameter. " +
 			"A GET runs at once. Any other method acts, so the person's rules may hold it for them or refuse it. " +
-			"A call your turn may not make is refused, as it would be over HTTP: the reply is an error that starts with the status, such as HTTP 403 Forbidden, then the route's JSON error, which says why. A Settings rule that refuses the call answers an error that starts Refused by the AgentBus gateway. The reply of a call that ran is the route's own JSON, cut at 64 KiB with a note that, for a GET, names the from to read the next part at; a list pages with ?limit= and ?before=.",
+			"A call your turn may not make is refused, as it would be over HTTP: the reply is an error that starts with the status, such as HTTP 403 Forbidden, then the route's JSON error, which says why. A Settings rule that refuses the call answers an error that starts Refused by the AgentBus gateway. The reply of a call that ran is the route's own JSON, cut at 64 KiB with a note that, for a GET, names the from to read the next part at and, when supported, the route's paging cursor.",
 		Inputs: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -213,7 +213,7 @@ func (a *API) runCall(r *http.Request, st servedTool, args map[string]any) toolR
 	rec := &toolRecorder{header: http.Header{}}
 	http.Handler(a).ServeHTTP(rec, inner)
 	ran := rec.code != http.StatusUnauthorized
-	text := callReplyCut(strings.TrimSpace(rec.body.String()), from, method == http.MethodGet)
+	text := callReplyCut(strings.TrimSpace(rec.body.String()), from, method == http.MethodGet, pagingHint(rt))
 	if rec.code >= 400 {
 		res := toolFail(toolStatus(rec.code) + ": " + text)
 		res.status = rec.code
@@ -301,7 +301,7 @@ func withoutCatchAll(list []string) []string {
 // maxCallReply. Both ends fall on a rune boundary. A part that is not the
 // whole reply ends with a note: the reply's size, the bytes shown, and, for a
 // read (again), the from that reads the next part.
-func callReplyCut(text string, from int, again bool) string {
+func callReplyCut(text string, from int, again bool, paging string) string {
 	if from == 0 && len(text) <= maxCallReply {
 		return text
 	}
@@ -319,7 +319,32 @@ func callReplyCut(text string, from int, again bool) string {
 	if end < len(text) && !again {
 		note += " This was a write: it is not called again for the rest. Read what it changed with a GET."
 	} else if end < len(text) {
-		note += " Call again with from " + strconv.Itoa(end) + " for the next part, or read less: page a list with ?limit= and ?before=, or read a turn's files one by one at GET /api/v0/turns/{id}/changes."
+		note += " Call again with from " + strconv.Itoa(end) + " for the next part."
+		if paging != "" {
+			note += " " + paging
+		}
 	}
 	return text[from:end] + note + "]"
+}
+
+// pagingHint names only the cursor a matched route actually supports. An
+// unknown or unpaged route gets no pagination advice; byte continuation still
+// works for every GET.
+func pagingHint(rt *route) string {
+	if rt == nil {
+		return ""
+	}
+	has := func(name string) bool {
+		return slices.ContainsFunc(rt.query, func(p param) bool { return p.name == name })
+	}
+	switch {
+	case has("before") && has("store") && has("after") && has("limit"):
+		return "Page the first response with ?limit=...; on later pages, send its store and seq as ?store=...&after=..., then add ?before=...&limit=...."
+	case has("before") && has("limit"):
+		return "Page this route with ?limit=... and the previous page's next_before as ?before=...."
+	case has("after") && has("store") && has("limit"):
+		return "Page the first response with ?limit=...; on later pages, send its store and next_after as ?store=...&after=...&limit=...."
+	default:
+		return ""
+	}
 }
