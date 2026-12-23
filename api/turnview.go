@@ -32,6 +32,8 @@ type Turn struct {
 	Kind    string         `json:"kind" doc:"turn. (B15: review is a normal turn — a review_turn app — not a kind of its own.)"`
 	Asked   *time.Time     `json:"asked,omitempty" doc:"When the turn was asked for. Absent for a turn this service did not run."`
 	Ahead   int            `json:"ahead,omitempty" doc:"For a queued turn: how many jobs are ahead of it in its workspace's lane, as POST /api/v0/turns describes. Absent when nothing in the lane is ahead."`
+	// NotBefore is the job's, while it is queued and no runner has taken it.
+	NotBefore *time.Time `json:"not_before,omitempty" doc:"For a queued turn with a start time, such as one that continues a turn whose vendor could not be reached: the turn starts no earlier than this. Past it and still queued, it waits as any turn does. Absent when it has no start time, and once a runner took it or it ended."`
 }
 
 // TurnList is a page of turns.
@@ -173,6 +175,9 @@ func (a *API) waiting(j queue.Job, held map[string]bool) Turn {
 	v := a.view(t, &j, held)
 	if j.State == queue.Queued && j.Kind == queue.KindTurn {
 		v.Ahead, _ = a.turnsAhead(j.ID)
+		if !j.Taken {
+			v.NotBefore = j.NotBefore
+		}
 	}
 	return v
 }

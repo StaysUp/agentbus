@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/staysup/agentbus/tokenshape"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -24,6 +25,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/redact"
 )
 
 // marked is the made-up value these tests keep and look for. Not a key.
@@ -353,6 +356,33 @@ func TestFilesUseCallHostOnlySealed(t *testing.T) {
 		t.Fatalf("bearer: %v", err)
 	}
 	resp.Body.Close()
+	// Basic, as git's own HTTP endpoints take a token, and hidden as the
+	// value is once encoded.
+	v = newVendor(t)
+	r = call(v.url + "/o/r.git/info/refs")
+	if err := f.Use(n, Call{Req: r, Host: v.host, Basic: "x-access-token", Via: v.via, Reply: &resp}); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	enc := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + marked))
+	if v.calls()[0].Get("Authorization") != "Basic "+enc {
+		t.Fatal("basic: not sent as Basic base64(user:value)")
+	}
+	if r.Header.Get("Authorization") != "Bearer stand-in" {
+		t.Fatal("basic: the caller's request changed")
+	}
+	if strings.Contains(redact.String("got "+enc), enc) {
+		t.Fatal("basic: the encoded form is not hidden")
+	}
+	for _, bad := range []Call{{Req: call(v.url + "/x"), Host: v.host, Basic: "a:b", Via: v.via, Reply: &resp},
+		{Req: call(v.url + "/x"), Host: v.host, Basic: "u", Header: "X-Api-Key", Via: v.via, Reply: &resp}} {
+		if err := f.Use(n, bad); err == nil {
+			t.Fatalf("basic %q with header %q taken", bad.Basic, bad.Header)
+		}
+	}
+	if len(v.calls()) != 1 {
+		t.Fatalf("basic: a refused call was sent (%d calls)", len(v.calls()))
+	}
 	var env []string
 	if err := f.Use(n, Home{Dir: t.TempDir(), Env: &env, Tool: "codex"}); err == nil || len(env) != 0 {
 		t.Fatalf("control's store filled a home: %v %v", err, len(env))
@@ -934,5 +964,157 @@ func TestSenderSendsNoAgentBusTokenInAnyForm(t *testing.T) {
 				t.Errorf("%s, header %q: the vendor got %d calls", c.name, header, len(v.calls()))
 			}
 		}
+	}
+}
+
+// A Call bound to one version of a secret (Call.Version, an integration's)
+// takes that version only: once the secret is set again, the call is
+// refused with NotBound and nothing is sent.
+func TestCallVersionTakesItsVersionOnly(t *testing.T) {
+	f, _ := files(t)
+	n := name(t, "integration/github")
+	s, err := f.Set(n, value(t, marked), anyVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := newVendor(t)
+	var resp *http.Response
+	if err := f.Use(n, Call{Req: post(t, v.url+"/x"), Host: v.host, Version: s.Version, Via: v.via, Reply: &resp}); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if _, err := f.Set(n, value(t, marked+"2"), anyVersion); err != nil {
+		t.Fatal(err)
+	}
+	resp = nil
+	err = f.Use(n, Call{Req: post(t, v.url+"/x"), Host: v.host, Version: s.Version, Via: v.via, Reply: &resp})
+	var m *Missing
+	if !errors.As(err, &m) || m.Why != NotBound {
+		t.Fatalf("a call bound to an older version: %v, want NotBound", err)
+	}
+	if len(v.calls()) != 1 || resp != nil {
+		t.Fatalf("the vendor got %d calls, want 1", len(v.calls()))
+	}
+}
+
+// The Sender's token check covers the header as sent with Basic too: a
+// secret holding an AgentBus token reaches no host as Basic's password.
+func TestSenderSendsNoAgentBusTokenAsBasic(t *testing.T) {
+	f, _ := files(t)
+	n := name(t, "integration/github")
+	if _, err := f.Set(n, value(t, tokenshape.TokenPrefix+"r.a.1.0123456789abcdef"), anyVersion); err != nil {
+		t.Fatal(err)
+	}
+	v := newVendor(t)
+	var resp *http.Response
+	err := f.Use(n, Call{Req: post(t, v.url+"/o/r.git/info/refs"), Host: v.host, Basic: "x-access-token", Via: v.via, Reply: &resp})
+	var m *Missing
+	if !errors.As(err, &m) || m.Why != ErrAgentBusToken {
+		t.Fatalf("%v, want refused", err)
+	}
+	if len(v.calls()) != 0 || resp != nil {
+		t.Fatalf("the host got %d calls", len(v.calls()))
+	}
+}
+
+// post is a request to url with a stand-in credential on it.
+func post(t *testing.T, url string) *http.Request {
+	t.Helper()
+	r, err := http.NewRequest("POST", url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Header.Set("Authorization", "Bearer stand-in")
+	return r
+}
+
+// The Sender says whether its request left: every refusal before the
+// round trip wraps ErrNotSent, and the vendor gets nothing; a round trip
+// that fails once begun, a server that drops the connection mid-request,
+// never does.
+func TestUseSaysWhetherItSent(t *testing.T) {
+	f, _ := files(t)
+	n := name(t, "integration/gh")
+	s, err := f.Set(n, value(t, marked), anyVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := name(t, "integration/tok")
+	if _, err := f.Set(tok, value(t, tokenshape.TokenPrefix+"r.a.1.0123456789abcdef"), anyVersion); err != nil {
+		t.Fatal(err)
+	}
+	unusable := name(t, "integration/unusable")
+	if err := os.WriteFile(f.file(unusable), []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v := newVendor(t)
+	var resp *http.Response
+	ok := Call{Req: post(t, v.url+"/x"), Host: v.host, Via: v.via, Reply: &resp}
+	with := func(edit func(*Call)) Call { c := ok; c.Req = post(t, v.url+"/x"); edit(&c); return c }
+	for _, c := range []struct {
+		why  string
+		name Name
+		into Sink
+	}{
+		{"a bad name", Name{}, ok},
+		{"a home", n, Home{Dir: t.TempDir(), Tool: "codex"}},
+		{"no sender", n, with(func(c *Call) { c.Via = nil })},
+		{"no reply", n, with(func(c *Call) { c.Reply = nil })},
+		{"another host", n, with(func(c *Call) { c.Host = "elsewhere.example" })},
+		{"a Basic user with a colon", n, with(func(c *Call) { c.Basic = "a:b" })},
+		{"Basic and a header", n, with(func(c *Call) { c.Basic, c.Header = "u", "X-Api-Key" })},
+		{"no secret", name(t, "integration/none"), ok},
+		{"an unusable file", unusable, ok},
+		{"another version", n, with(func(c *Call) { c.Version = s.Version + "0" })},
+		{"a token of AgentBus", tok, ok},
+		{"a token of AgentBus as Basic", tok, with(func(c *Call) { c.Basic = "x-access-token" })},
+	} {
+		resp = nil
+		err := f.Use(c.name, c.into)
+		if !errors.Is(err, ErrNotSent) {
+			t.Errorf("%s: %v, want ErrNotSent", c.why, err)
+		}
+		if resp != nil {
+			t.Errorf("%s: a reply came", c.why)
+		}
+	}
+	if len(v.calls()) != 0 {
+		t.Fatalf("the vendor got %d calls", len(v.calls()))
+	}
+	// Unreadable: the file is there, and its read fails.
+	if os.Geteuid() != 0 {
+		if err := os.Chmod(f.file(n), 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Use(n, with(func(*Call) {})); !errors.Is(err, ErrNotSent) {
+			t.Errorf("an unreadable file: %v, want ErrNotSent", err)
+		}
+		if err := os.Chmod(f.file(n), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A server that reads the request's first bytes and drops the
+	// connection: the round trip began, so the error never says not sent.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			buf := make([]byte, 16)
+			_, _ = io.ReadFull(conn, buf)
+			conn.Close()
+		}
+	}()
+	host := ln.Addr().String()
+	resp = nil
+	err = f.Use(n, Call{Req: post(t, "http://"+host+"/x"), Host: host, Via: v.via, Reply: &resp})
+	if err == nil || errors.Is(err, ErrNotSent) {
+		t.Fatalf("a dropped connection: %v, want the round trip's own error", err)
 	}
 }

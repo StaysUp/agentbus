@@ -42,7 +42,14 @@ func (opencode) Info() Info {
 		// tool:edit allows or denies its edit permission (opencodePermission);
 		// opencode run has no person to ask, so an ask denies it, as forbid
 		// does.
-		ToolRules: []ToolRule{{Name: "edit"}},
+		// Its edit deny holds with its checks on, in the wall too. With
+		// them off (a Copy turn) every action is allow (opencodePermission),
+		// so a Copy turn that may not edit does not start (Refusal).
+		// The gateway's guard does not read the Chat Completions format:
+		// forbid and ask on a shell command could be only OpenCode's own
+		// rules, and opencode run has no person to ask (Refusal).
+		Unguarded: true,
+		ToolRules: []ToolRule{{Name: "edit", Kept: Kept{InWall: true, Why: "opencode cannot keep edits forbidden in a Copy turn, whose permission checks are off; take tool:edit off the forbid list, run it in Sandbox, or use claude"}}},
 		// The run's config is OPENCODE_CONFIG_CONTENT (WireOpenRouter): one
 		// set where the service runs could point OpenCode at an endpoint of
 		// the person's.
@@ -211,7 +218,8 @@ func (opencode) TurnEnv(t Turn, env []string) []string {
 //   - With its checks off (Turn.NoChecks, a Copy turn): every action
 //     allow, and task as above. A Sandbox turn is mapped as above.
 func opencodePermission(t Turn) orderedRules {
-	// Copy has no permission rules (his call, 2026-11-28): in the wall the
+	// Copy has no allow or ask rules (his call, 2026-11-28; its forbids are
+	// the gateway's and the tool gate's, 2026-12-21): in the wall the
 	// whole map is allow, so no tool asks, which opencode run would refuse
 	// (a read of a .env file, a folder outside the copy, a rule of the
 	// person's own config for another tool). "*" as a key is every action,
@@ -292,28 +300,10 @@ func (r orderedRules) MarshalJSON() ([]byte, error) {
 	return []byte(b.String()), nil
 }
 
-// Refuse: the gateway's guard does not read the Chat Completions format, so
-// forbid and ask could only be OpenCode's own rules, which a command in
-// another shape passes, and opencode run has no person to ask. Tool and API
-// rules are checked elsewhere (control and tool gate).
-func (opencode) Refuse(t Turn) string {
-	hasShellRules := func(list []string) bool {
-		for _, r := range list {
-			f := strings.Fields(r)
-			if len(f) > 0 && !strings.HasPrefix(f[0], "tool:") && !strings.HasPrefix(f[0], "api:") {
-				return true
-			}
-		}
-		return false
-	}
-	if hasShellRules(t.Forbid) {
-		return "forbid in the Sandbox tab (Settings > Sandbox) is not enforced for opencode yet; remove it, or use claude or codex"
-	}
-	if hasShellRules(t.Ask) {
-		return "ask in the Sandbox tab (Settings > Sandbox) is not enforced for opencode yet; remove it, or use claude or codex"
-	}
-	return ""
-}
+// Refuse: nothing of its own. The gateway's guard does not read the Chat
+// Completions format, so a turn with forbid or ask on a shell command is
+// refused by the rule for every harness (Info.Unguarded, Refusal).
+func (opencode) Refuse(Turn) string { return "" }
 
 // Edit: OpenCode lets its edit tools change any file of its project, which is
 // its folder or, in a git repository, the repository's root (project/

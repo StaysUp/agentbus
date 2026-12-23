@@ -199,7 +199,13 @@ func (a *API) toolList(r *http.Request) []mcpTool {
 	out := []mcpTool{}
 	for _, st := range a.toolSnap.Load().list {
 		title := ""
-		if st.rt == nil {
+		if st.def.Run.Kind == toolreg.RunIntegration {
+			// STOPGAP until policy on keys: listed to a turn whose rules
+			// allow the tool by name (integrations.go).
+			if !a.integrationListed(c, st.def.Name) {
+				continue
+			}
+		} else if st.rt == nil {
 			// An app or a call tool has no one route; it is listed when the
 			// caller may use the tool server at all, and each call
 			// authorizes itself by its route.
@@ -330,6 +336,11 @@ func (a *API) callTool(r *http.Request, st servedTool, args map[string]any, call
 	if st.def.Run.Kind == toolreg.RunCall {
 		// One call the call itself names, gated by its method (callapi.go).
 		return a.runCall(r, st, args)
+	}
+	if st.def.Run.Kind == toolreg.RunIntegration {
+		// One tool of an integration's server, with its secret, gated by
+		// its name (integrations.go).
+		return a.runIntegration(r, st, args)
 	}
 	fail := func(msg string) toolResult {
 		return toolResult{Content: []textContent{{"text", msg}}, IsError: true}

@@ -4,7 +4,6 @@ package run
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -13,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/staysup/agentbus/testwait"
+	"github.com/staysup/agentbus/proctest"
 )
 
 // A command past its time limit is stopped and says so; one that leaves a
@@ -34,12 +33,17 @@ func TestRunCommandLimitsAndTree(t *testing.T) {
 	if end.ExitCode != 0 || !strings.Contains(end.Output, "done") {
 		t.Fatalf("a command with a background child: %+v", end)
 	}
-	b, _ := os.ReadFile(pidFile)
-	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
-	if pid <= 0 {
-		t.Fatalf("no child pid: %q", b)
+	endedWithCommand(t, pidFile)
+
+	// One that ignores SIGTERM is ended by SIGKILL, and has ended too by the
+	// time the command returns. The command ends only once the child ignores
+	// it: the child says so through the fifo.
+	end = RunCommand(context.Background(), Command{Line: "mkfifo ready; (trap '' TERM; echo > ready; exec sleep 100000) & echo $! > " + pidFile + "; read x < ready; echo done",
+		Dir: dir, Grace: 100 * time.Millisecond, OutputMax: 1024}, nil)
+	if end.ExitCode != 0 || !strings.Contains(end.Output, "done") {
+		t.Fatalf("a command with a background child that ignores SIGTERM: %+v", end)
 	}
-	testwait.Until(t, fmt.Sprintf("the background child %d to end with its command", pid), func() bool { return syscall.Kill(pid, 0) != nil })
+	endedWithCommand(t, pidFile)
 
 	end = RunCommand(context.Background(), Command{Line: "yes line | head -n 5000; echo last", Dir: dir, Grace: time.Second, OutputMax: 100}, nil)
 	if end.OutputBytes != 5000*5+5 || len(end.Output) != 100 || !strings.HasSuffix(end.Output, "last\n") {
@@ -50,5 +54,23 @@ func TestRunCommandLimitsAndTree(t *testing.T) {
 	end = RunCommand(context.Background(), Command{Line: `echo "pwd=$PWD tok=${AGENTBUS_TOKEN:-none}"`, Dir: dir, Grace: time.Second, OutputMax: 1024}, nil)
 	if !strings.Contains(end.Output, "pwd="+dir+" tok=none") {
 		t.Fatalf("the command's environment: %q", end.Output)
+	}
+}
+
+// endedWithCommand fails the test when the process pidFile names still runs.
+// It reads once and never waits: RunCommand returns only once what the
+// command left has ended. A zombie has ended: when it is reaped is up to the
+// system's pid 1, not to AgentBus, and kill(pid, 0) still finds it until then
+// (issue #204).
+func endedWithCommand(t *testing.T, pidFile string) {
+	t.Helper()
+	b, _ := os.ReadFile(pidFile)
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	if pid <= 0 {
+		t.Fatalf("no child pid: %q", b)
+	}
+	if proctest.Alive(pid) {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+		t.Fatalf("the background child %d still ran when its command returned", pid)
 	}
 }

@@ -395,7 +395,19 @@ var agentRefusals = map[string]string{
 	`agentLimits.inReach: turnSessionRefused`:   limWhere,
 	`agentLimits.removeOn: turnOnRemoveRefused`: limWhere,
 	`API.writeEvent: turnSessionRefused`:        limWhere,
+	// A push through an integration that the edge refuses: a ref other than
+	// the branches its package names, a delete or a non-fast-forward. The
+	// owner's rules for that integration, set in its package.
+	`API.integrationHTTP: refused.Why`: limBrake,
+	// A turn's token, a Direct agent's too, never adds, changes or removes
+	// an integration: its endpoint, its tools and their checks bound where
+	// the secret goes and what a call may do with it, so a turn that used
+	// it would take its own brakes off (his decision, 2026-12-21).
+	`API.integrationPerson: integrationTurnRefused`: limOwn,
 	// Sessions and workspaces.
+	// An archive removes files: the person's own hand, or retention, only
+	// (his call, 2026-12-22, DESIGN_session_lifecycle).
+	`API.updateSession: turnArchiveRefused`:                                    limWhere,
 	`API.openSession: turnWorkspaceRefused`:                                    limWhere,
 	`API.folderDirectWorkspace: turnWorkspaceRefused`:                          limWhere, // a direct workspace found, outside its reach
 	`API.folderPlace: agentPathRefused`:                                        limWhere, // a typed folder, as a folder.check
@@ -521,10 +533,10 @@ func TestAgentMayWhatOwnerMay(t *testing.T) {
 		may("abr_copy", "POST", "/api/v0/workspaces/ws_made/"+op, "")
 		may("abr_direct", "POST", "/api/v0/workspaces/ws_e/"+op, "")
 	}
-	// Archive a session, start or continue a turn in one, write a program
+	// Rename a session or bring one back, start or continue a turn in one, write a program
 	// event there (its origin names the agent), read the tools, runners,
 	// version, settings and approvals.
-	may("abr_copy", "PATCH", "/api/v0/sessions/s_mine", `{"archived":true}`)
+	may("abr_copy", "PATCH", "/api/v0/sessions/s_mine", `{"title":"named by a turn","archived":false}`)
 	may("abr_copy", "POST", "/api/v0/events", `{"kind":"x.prog.note","session":"s_mine"}`)
 	for _, path := range []string{"/api/v0/tools", "/api/v0/runners", "/api/v0/version", "/api/v0/settings/permissions",
 		"/api/v0/settings/instructions", "/api/v0/approvals", "/api/v0/folders"} {

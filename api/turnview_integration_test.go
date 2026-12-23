@@ -99,8 +99,9 @@ func TestSearchLeavesOutTheSearchingTurn(t *testing.T) {
 // verdict or findings field on it.
 
 // PATCH /sessions/{id} closed true is the retired close: it now archives the
-// session (B14) by recording a session.archived event. Nothing is removed --
-// the copy survives, named after the workspace -- the session stays resumable
+// session (B14) by recording a session.archived event. This
+// fixture's record is read here before any machine removes the copy: the session
+// stays resumable
 // and can still take a turn, archiving is never refused for a running turn,
 // and the default list hides it while archived=true still shows it.
 func TestCloseSession(t *testing.T) {
@@ -111,8 +112,8 @@ func TestCloseSession(t *testing.T) {
 	sess := e.makeSession(t, ws)
 	s := startTurn(t, e, `{"session":"`+sess+`","agent":"claude","prompt":"hold"}`)
 	tokenOf(t, dir, "hold")
-	// Archive while the turn is still running: it is only a view, so it is
-	// never refused for busy work. closed:true maps to archive; the response
+	// Archive while the turn is still running: what it removes goes once
+	// the turn ends, so it is never refused for busy work. closed:true maps to archive; the response
 	// says archived, not closed, and adds the title.
 	if code, out := as(t, e, token, "PATCH", "/api/v0/sessions/"+s.Session, `{"closed":true,"title":"Done"}`); code != 200 ||
 		!strings.Contains(out, `"archived":true`) || strings.Contains(out, `"closed":true`) || !strings.Contains(out, `"title":"Done"`) {
@@ -152,7 +153,7 @@ func TestCloseSession(t *testing.T) {
 		back.Sessions[0].ID != s.Session || back.Sessions[0].Archived != nil {
 		t.Fatalf("default list shows the un-archived session: %d %+v", code, back.Sessions)
 	}
-	// An archived session still takes a turn (archive is only a view). Done
+	// An archived session still takes a turn (it brings the session back). Done
 	// last, as a new turn leaves the session open.
 	if code, out := as(t, e, token, "PATCH", "/api/v0/sessions/"+s.Session, `{"archived":true}`); code != 200 {
 		t.Fatalf("re-archive: %d %s", code, out)

@@ -438,6 +438,32 @@ func addColumns(db *sql.DB) error {
 		// upgrade changes nothing it may do.
 		{"api_keys", "policy", "TEXT NOT NULL DEFAULT 'direct'"},
 		{"api_keys", "made_by", "TEXT"},
+		// 0.7.2: what the record does not hold yet, and why an on ended
+		// (due.go).
+		{"jobs", "asked_due", "INTEGER"},
+		{"jobs", "taken_due", "INTEGER"},
+		{"ons", "made_due", "INTEGER"},
+		{"ons", "off_due", "INTEGER"},
+		{"ons", "off_why", "TEXT"},
+		// 0.7.2: the machines' facts the record does not hold yet (due.go,
+		// gone.go): a request to join and its end, and a runner gone, when
+		// control found it so (gone, cleared when it asks again; went keeps
+		// it), and back, when it asked again. A runner quiet at the upgrade
+		// is told gone once.
+		{"logins", "asked_due", "INTEGER"},
+		{"logins", "over_due", "INTEGER"},
+		// 1 once its runner.asked was marked: only such a request's end
+		// is told (due.go).
+		{"logins", "asked", "INTEGER"},
+		{"runners", "gone", "INTEGER"},
+		{"runners", "went", "INTEGER"},
+		{"runners", "back", "INTEGER"},
+		{"runners", "gone_due", "INTEGER"},
+		{"runners", "back_due", "INTEGER"},
+		// When a sign-in that named no machine first named one, and its
+		// mark (runner.enrolled).
+		{"runners", "named", "INTEGER"},
+		{"runners", "named_due", "INTEGER"},
 	} {
 		var n int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.column).Scan(&n); err != nil {
@@ -477,6 +503,9 @@ func addColumns(db *sql.DB) error {
 		}
 	}
 	if err := endNumbers(db); err != nil {
+		return err
+	}
+	if err := dueMarks(db); err != nil {
 		return err
 	}
 	if _, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS jobs_turn ON jobs(turn) WHERE turn IS NOT NULL`); err != nil {

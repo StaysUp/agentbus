@@ -1,0 +1,331 @@
+//go:build integration
+
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/isolation"
+)
+
+// The life of a session's files (jobs/lifecycle.go), with control and each
+// runner a process of its own.
+
+// lifeRunner is one machine: its process and its runner's folder.
+type lifeRunner struct {
+	x      *xproc
+	name   string
+	root   string // links resolved
+	folder string
+	cmd    *exec.Cmd // its process now, once started
+}
+
+// start signs the machine in and starts its runner. again starts it once more,
+// on the sign-in it has.
+func (r *lifeRunner) start() { r.cmd = r.x.startRunnerAt(r.x.base, r.name, r.root, r.folder) }
+func (r *lifeRunner) again() { r.cmd = r.x.runRunnerAt(r.x.base, r.name, r.root, r.folder) }
+
+// reach is the path that reaches p, in a copy of r's, from the test.
+func (r *lifeRunner) reach(t *testing.T, p string) string {
+	t.Helper()
+	return reachCopy(t, r.cmd, r.root, p)
+}
+
+// startLife starts control, whose clock the test moves with clock.
+func startLife(t *testing.T) (x *xproc, clock string) {
+	t.Helper()
+	clock = filepath.Join(t.TempDir(), "clock")
+	x = startServerEnv(t, []string{"AGENTBUS_TEST_PROBE_MS=500", "AGENTBUS_TEST_CLOCK_SKEW_FILE=" + clock})
+	x.setAgentEnv("ABTEST_FAKE_STDOUT=done", "CLAUDE_CONFIG_DIR=", "ABTEST_FAKE_HOME=1", "ABTEST_FAKE_WRITE=made.txt=made by the turn\n")
+	x.setModelKey("gemini", "AIzaFakeKeyForTheTest0123456789abcdef")
+	return x, clock
+}
+
+func addLifeRunner(t *testing.T, x *xproc, name string) *lifeRunner {
+	t.Helper()
+	root := t.TempDir()
+	t.Cleanup(func() { waitRunnerGoneAt(t, root) })
+	real, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &lifeRunner{x: x, name: name, root: real, folder: folderWith(t)}
+}
+
+// agyOnKey is a saved Copy agent of agy on control's key: its turns run in the
+// session's own home (harness.Info.WallHome), and continue by agy's own resume.
+func agyOnKey(t *testing.T, x *xproc) string {
+	t.Helper()
+	code, raw := x.post("/api/v0/agents", map[string]any{"mode": "copy", "name": "agy on its key", "harness": "agy", "access": "api"})
+	var ag struct{ ID string }
+	if code != http.StatusCreated || json.Unmarshal(raw, &ag) != nil || ag.ID == "" {
+		t.Fatalf("the agy agent: %d %s", code, raw)
+	}
+	return ag.ID
+}
+
+// first runs a first Copy turn of agent on r's folder, leaves a file in its
+// copy that no turn makes, and answers its session, home and that file, by its
+// path on the machine (reach).
+func (r *lifeRunner) first(t *testing.T, agent string) (session, home, mark string) {
+	t.Helper()
+	code, st := r.x.startTurnX(map[string]any{"folder": r.folder, "agent": agent, "prompt": "hi", "mode": "copy"})
+	if code/100 != 2 {
+		t.Fatalf("the turn: %d %+v", code, st)
+	}
+	r.x.waitTurnEnd(st.Turn, "completed")
+	home = filepath.Join(r.root, "work", "homes", "sessions", st.Session)
+	mark = filepath.Join(r.root, "work", "copies", workspaceOf(t, r.x, st.Session), "of-the-old-copy")
+	// The turn's own file is beside it, so the mark is in the copy itself.
+	if _, err := os.Stat(r.reach(t, filepath.Join(filepath.Dir(mark), "made.txt"))); err != nil {
+		t.Fatalf("the first turn's file in its copy: %v", err)
+	}
+	if err := os.WriteFile(r.reach(t, mark), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// As a vendor's own conversation in the home the runner made.
+	if _, err := os.Stat(home); err != nil {
+		t.Fatalf("the session's home after its first turn: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".gemini"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".gemini", "conversation.json"), make([]byte, 64<<10), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return st.Session, home, mark
+}
+
+// patch archives session, or brings it back.
+func lifeArchive(t *testing.T, x *xproc, session string, on bool) {
+	t.Helper()
+	if code, raw := x.do("PATCH", "/api/v0/sessions/"+session, map[string]any{"archived": on}); code != 200 {
+		t.Fatalf("archived %v: %d %s", on, code, raw)
+	}
+}
+
+// lifeEvents is the session's record.
+func lifeEvents(t *testing.T, x *xproc, session string) []event.Event {
+	t.Helper()
+	code, raw := x.get("/api/v0/sessions/" + session + "/events")
+	var page struct{ Events []event.Event }
+	if code != 200 || json.Unmarshal(raw, &page) != nil {
+		t.Fatalf("session %s events: %d %s", session, code, raw)
+	}
+	return page.Events
+}
+
+func ofKind(evs []event.Event, kind event.Kind) []event.Event {
+	var out []event.Event
+	for _, e := range evs {
+		if e.Kind == kind {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// waitRemoved waits for the session's files.removed, checks it against its
+// latest archive, and that home and mark are gone.
+func (r *lifeRunner) waitRemoved(t *testing.T, session, why, home, mark string) {
+	t.Helper()
+	x := r.x
+	var evs []event.Event
+	waitFor(t, "the machine to say what it removed", func() bool {
+		evs = lifeEvents(t, x, session)
+		return len(ofKind(evs, event.FilesRemoved)) == 1
+	})
+	e, arch := ofKind(evs, event.FilesRemoved)[0], ofKind(evs, event.SessionArchived)[0]
+	if m := e.Removed; m == nil || !m.Home || m.HomeBytes == 0 || !m.Copy || m.CopyBytes == 0 || m.Why != why || m.Event != arch.ID || m.Kept != "" || m.Error != "" || e.Machine == "" {
+		t.Fatalf("files.removed %+v %+v, want the home and the copy, by %s", e, e.Removed, arch.ID)
+	}
+	if arch.ArchiveWhy != why || (why == event.ArchivePerson) != (arch.By != nil) {
+		t.Errorf("session.archived %q by %+v, want %s", arch.ArchiveWhy, arch.By, why)
+	}
+	for _, p := range []string{home, r.reach(t, filepath.Dir(mark))} {
+		if _, err := os.Lstat(p); !os.IsNotExist(err) {
+			t.Errorf("%s after the archive: %v, want it gone", p, err)
+		}
+	}
+}
+
+func lifeTurn(t *testing.T, x *xproc, session, agent, prompt string) turnStart {
+	t.Helper()
+	code, st := x.startTurnX(map[string]any{"session": session, "agent": agent, "prompt": prompt})
+	if code/100 != 2 || st.Turn == "" {
+		t.Fatalf("the turn %q: %d %+v", prompt, code, st)
+	}
+	return st
+}
+
+// wantFresh checks that turn ran in a new copy and a new home, and was given
+// the session's earlier turns as text.
+func (r *lifeRunner) wantFresh(t *testing.T, session, turn, home, mark string) {
+	t.Helper()
+	if _, err := os.Lstat(r.reach(t, mark)); !os.IsNotExist(err) {
+		t.Errorf("the old copy's file after the next turn: %v, want a fresh copy", err)
+	}
+	if b, err := os.ReadFile(r.reach(t, filepath.Join(filepath.Dir(mark), "made.txt"))); err != nil || string(b) != "made by the turn\n" {
+		t.Errorf("the next turn's own file: %q %v", b, err)
+	}
+	if _, err := os.Stat(home); err != nil {
+		t.Errorf("the session's home after its next turn: %v, want a new one", err)
+	}
+	if _, err := os.Lstat(filepath.Join(home, ".gemini", "conversation.json")); !os.IsNotExist(err) {
+		t.Errorf("the old home's conversation after the next turn: %v, want a new home", err)
+	}
+	for _, e := range ofKind(lifeEvents(t, r.x, session), event.TurnStarted) {
+		if e.Turn == turn && e.Continuity != "transcript" {
+			t.Errorf("the next turn continued by %q, want the earlier turns as text", e.Continuity)
+		}
+	}
+}
+
+// Archiving by hand removes the session's home and copy on its machine, and
+// the record names both. A turn that runs then keeps them until it ends. A
+// message brings the session back: its turn runs in a fresh copy.
+func TestXProcArchiveRemovesHomeAndCopy(t *testing.T) {
+	t.Parallel()
+	x, _ := startLife(t)
+	hold := filepath.Join(t.TempDir(), "hold")
+	x.setAgentEnv("ABTEST_FAKE_WAIT="+hold, "ABTEST_FAKE_WAIT_PROMPT=wait here")
+	r := addLifeRunner(t, x, "far")
+	r.start()
+	agy := agyOnKey(t, x)
+	session, home, mark := r.first(t, agy)
+
+	running := lifeTurn(t, x, session, agy, "wait here")
+	waitFor(t, "the turn to run", func() bool { return len(ofKind(lifeEvents(t, x, session), event.RunStarted)) == 2 })
+	lifeArchive(t, x, session, true)
+	if s := x.turnState(running.Turn); s != "working" {
+		t.Fatalf("the turn is %s after the archive, want it still working", s)
+	}
+	for _, p := range []string{home, r.reach(t, mark)} {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("%s while a turn runs: %v, want it kept", p, err)
+		}
+	}
+	if err := os.WriteFile(hold, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	x.waitTurnEnd(running.Turn, "completed")
+	r.waitRemoved(t, session, event.ArchivePerson, home, mark)
+
+	again := lifeTurn(t, x, session, agy, "again")
+	x.waitTurnEnd(again.Turn, "completed")
+	r.wantFresh(t, session, again.Turn, home, mark)
+	if a := ofKind(lifeEvents(t, x, session), event.SessionArchived); len(a) != 2 || a[1].Archived || a[1].ArchiveWhy != event.ArchiveMessage {
+		t.Errorf("the session's archives: %+v, want it brought back by the message", a)
+	}
+	if b, err := os.ReadFile(filepath.Join(r.folder, "a.txt")); err != nil || string(b) != "one\n" {
+		t.Errorf("the person's folder: %q %v", b, err)
+	}
+}
+
+// A machine that is off when a session is archived does the removal when it is
+// back, before the turn sent meanwhile, so the session that was brought back
+// starts afresh and keeps what that turn makes.
+func TestXProcOfflineMachineRemovesFirstWhenBack(t *testing.T) {
+	t.Parallel()
+	x, _ := startLife(t)
+	r := addLifeRunner(t, x, "far")
+	r.start()
+	agy := agyOnKey(t, x)
+	session, home, mark := r.first(t, agy)
+	if err := r.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	waitRunnerGoneAt(t, r.root)
+	lifeArchive(t, x, session, true)
+	lifeArchive(t, x, session, false)
+	next := lifeTurn(t, x, session, agy, "while it is off")
+	// By its record: an overlay copy is mounted only while its runner runs.
+	copies, ws := filepath.Split(filepath.Dir(mark))
+	if _, err := os.Stat(isolation.RecordPath(copies, ws)); err != nil {
+		t.Fatalf("the copy while its machine is off: %v", err)
+	}
+	r.again()
+	x.waitTurnEnd(next.Turn, "completed")
+	r.wantFresh(t, session, next.Turn, home, mark)
+	removed := false
+	for _, e := range lifeEvents(t, x, session) {
+		switch {
+		case e.Kind == event.FilesRemoved:
+			removed = true
+			if !e.Removed.Home || !e.Removed.Copy {
+				t.Errorf("files.removed: %+v, want both", e.Removed)
+			}
+		case e.Kind == event.TurnStarted && e.Turn == next.Turn && !removed:
+			t.Error("the turn sent since started before the removal")
+		}
+	}
+	if !removed {
+		t.Error("the machine recorded no removal")
+	}
+}
+
+// A session idle past the owner's days is archived by control, by its own
+// clock, and its machine removes what it holds.
+func TestXProcRetentionArchivesAnIdleSession(t *testing.T) {
+	t.Parallel()
+	x, clock := startLife(t)
+	r := addLifeRunner(t, x, "far")
+	r.start()
+	session, home, mark := r.first(t, agyOnKey(t, x))
+	moveClockOn(t, clock, 6*24*time.Hour)
+	moveClockOn(t, clock, 8*24*time.Hour)
+	r.waitRemoved(t, session, event.ArchiveRetention, home, mark)
+}
+
+// Removing a saved agent removes its own home on each machine it ran on, and
+// leaves another agent's.
+func TestXProcRemovedAgentsHomeGoesOnEachMachine(t *testing.T) {
+	t.Parallel()
+	x, _ := startLife(t)
+	near, far := addLifeRunner(t, x, "near"), addLifeRunner(t, x, "far")
+	own, other := newAgent(t, x, "Own", "copy", "agent"), newAgent(t, x, "Other", "copy", "agent")
+	homeOn := func(r *lifeRunner, agent string) string {
+		return filepath.Join(r.root, "work", "homes", "agents", agent)
+	}
+	for i, r := range []*lifeRunner{near, far} {
+		r.start()
+		x.waitFolders(i + 1)
+	}
+	machine := map[string]string{}
+	for _, f := range x.folders() {
+		machine[f.Name] = f.Machine
+	}
+	for _, r := range []*lifeRunner{near, far} {
+		for _, ag := range []string{own, other} {
+			code, st := x.startTurnX(map[string]any{"folder": r.folder, "machine": machine[filepath.Base(r.folder)], "agent": ag, "prompt": "hi", "mode": "copy"})
+			if code/100 != 2 {
+				t.Fatalf("the turn on %s: %d %+v", r.name, code, st)
+			}
+			x.waitTurnEnd(st.Turn, "completed")
+			if _, err := os.Stat(homeOn(r, ag)); err != nil {
+				t.Fatalf("the agent's home on %s: %v", r.name, err)
+			}
+		}
+	}
+	if code, raw := x.do("DELETE", "/api/v0/agents/"+own, nil); code != 204 {
+		t.Fatalf("remove the agent: %d %s", code, raw)
+	}
+	for _, r := range []*lifeRunner{near, far} {
+		waitFor(t, "the removed agent's home to go on "+r.name, func() bool {
+			_, err := os.Lstat(homeOn(r, own))
+			_, rec := os.Lstat(filepath.Join(r.root, "state", "homes-made", "agents", own))
+			return os.IsNotExist(err) && os.IsNotExist(rec)
+		})
+		if _, err := os.Stat(homeOn(r, other)); err != nil {
+			t.Errorf("another agent's home on %s: %v, want it kept", r.name, err)
+		}
+	}
+}

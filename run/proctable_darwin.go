@@ -8,6 +8,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// szomb is p_stat of a process that ended and was not reaped (sys/proc.h).
+const szomb = 5
+
 // readProcs reads macOS's process table from the kern.proc.all sysctl. Start
 // times are microseconds since the epoch. A session id is a getsid call, so
 // only processes started at minStart or later get one.
@@ -20,7 +23,8 @@ func readProcs(minStart int64) ([]proc, error) {
 	for i := range kps {
 		k := &kps[i]
 		p := proc{pid: int(k.Proc.P_pid), ppid: int(k.Eproc.Ppid), sid: -1,
-			start: int64(k.Proc.P_starttime.Sec)*1e6 + int64(k.Proc.P_starttime.Usec)}
+			start: int64(k.Proc.P_starttime.Sec)*1e6 + int64(k.Proc.P_starttime.Usec),
+			ended: k.Proc.P_stat == szomb}
 		if p.start >= minStart {
 			if sid, err := unix.Getsid(p.pid); err == nil {
 				p.sid = sid

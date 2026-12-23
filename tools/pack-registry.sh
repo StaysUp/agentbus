@@ -1,7 +1,7 @@
 #!/bin/sh
 # Packs the registry's packages into this binary's build: fills packages/dist,
-# which packages/set.go embeds, with the agents/, integrations/ and programs/
-# folders of the registry repository (StaysUp/agentbus-registry). Each file
+# which packages/set.go embeds, with the agents/, integrations/, policies/
+# and programs/ folders of the registry repository (StaysUp/agentbus-registry). Each file
 # is checked first with agentbus packages check, the check the API and the
 # registry's own CI run, so a file this build refuses stops the release here.
 #
@@ -11,14 +11,17 @@
 # The ref build clones REGISTRY_REPO (default the public repository; a local
 # checkout's path works too) into a temporary folder. It needs git and Go.
 # Git ignores everything in packages/dist but .keep, so a packed tree is
-# still clean. The framework keeps no copy of a package: this is the one way
-# one gets into the binary.
+# still clean. This is the one way a registry package gets into the binary.
+# The framework keeps a copy of one kind only: the five policy presets
+# (packages/presets/policies), so every build has default. A policy packed
+# here under a preset's name replaces that preset, whole; it passes the same
+# check first, so a bad one stops the pack, never the start of agentbus up.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 out="$root/packages/dist"
 repo=${REGISTRY_REPO:-https://github.com/StaysUp/agentbus-registry.git}
-folders="agents integrations programs"
+folders="agents integrations policies programs"
 
 usage() {
 	echo "usage: tools/pack-registry.sh REF | --from DIR" >&2

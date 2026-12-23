@@ -268,8 +268,15 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 	if later > 0 {
 		return ReasonContinued, nil
 	}
+	// A session archived since the turn was asked is not gone on with: what
+	// it holds goes once this turn ends (remove.go).
+	if archived, err := archivedSince(tx, j.Team, session, j.Spec.RecordSeq); err != nil {
+		return "", err
+	} else if archived {
+		return ReasonUnreachable, nil
+	}
 	var open int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM jobs WHERE team = ? AND state IN ('queued','taken','running')`, j.Team).Scan(&open); err != nil {
+	if err := tx.QueryRow(openJobsSQL, j.Team).Scan(&open); err != nil {
 		return "", fmt.Errorf("queue: count jobs: %w", err)
 	}
 	if open >= MaxQueued {

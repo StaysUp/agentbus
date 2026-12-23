@@ -46,6 +46,8 @@ type Command struct {
 	// Trees is the folder its process tree is saved in (Engine.TreeDir).
 	// Empty saves none.
 	Trees string
+	// Logf, when set, gets the log lines of its end (ending).
+	Logf func(format string, args ...any)
 }
 
 // CommandEnd is how a command ended.
@@ -98,8 +100,13 @@ func RunCommand(ctx context.Context, c Command, stop <-chan struct{}) CommandEnd
 		return CommandEnd{ExitCode: -1}
 	}
 	tree := newProcTree(cmd.Process.Pid, nil, func(root int, start int64) *treeFile { return newTreeFile(c.Trees, c.Turn, c.Workspace, root, start) })
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	done, exited := make(chan error, 1), make(chan struct{})
+	go func() {
+		err := cmd.Wait()
+		close(exited)
+		done <- err
+	}()
+	ends := newEnding(tree, c.Turn, "turn="+c.Turn, c.Grace, c.Logf, exited)
 
 	end := CommandEnd{Started: true}
 	var limit <-chan time.Time
@@ -107,14 +114,6 @@ func RunCommand(ctx context.Context, c Command, stop <-chan struct{}) CommandEnd
 		t := time.NewTimer(c.Timeout)
 		defer t.Stop()
 		limit = t.C
-	}
-	var kill <-chan time.Time
-	term := func() {
-		if kill != nil {
-			return // stopping already
-		}
-		tree.signal(syscall.SIGTERM)
-		kill = time.After(c.Grace)
 	}
 	quit := ctx.Done()
 	var err error
@@ -125,23 +124,18 @@ wait:
 			break wait
 		case <-stop:
 			stop, end.Stopped = nil, true
-			term()
+			ends.begin(endStop)
 		case <-limit:
 			limit, end.TimedOut = nil, true
-			term()
+			ends.begin(endTimeout)
 		case <-quit:
 			quit, end.Interrupted = nil, true
-			term()
-		case <-kill:
-			tree.signal(syscall.SIGKILL)
+			ends.begin(endInterrupt)
 		}
 	}
-	tree.exited()
-	tree.end(c.Grace)
-	// What left the tree but still carries the command's tag ends too: a
-	// command lives as long as its turn, and nothing it started outlives it.
-	stopTagged(c.Turn, c.Grace)
-	tree.forget()
+	// What it left goes too, its tree and what only its tag finds: a command
+	// lives as long as its turn, and nothing it started outlives it.
+	ends.finish()
 	end.ExitCode = ExitCode(cmd.ProcessState, err)
 	end.Duration = clock.Since(began)
 	// A start cut inside a line may be the end of a key: its first word goes.

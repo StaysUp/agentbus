@@ -16,7 +16,7 @@ import (
 // error or an agent's stderr.
 var redactedFields = []string{
 	"Error", "ErrorTail", "StopReason", "RecoveredReason",
-	"Changes.Error", "Applied.Error", "Applied.Conflicts.Why", "Failed.Error", "Updated.Error",
+	"Changes.Error", "Applied.Error", "Applied.Conflicts.Why", "Failed.Error", "Removed.Error", "Updated.Error",
 	"Previewed.Conflicts.Why", "ToolsHidden.Why",
 }
 
@@ -40,7 +40,7 @@ var keptFields = map[string][]string{
 		"Changes.From", "Changes.To", "Changes.Files.SHA256", "Changes.Files.SHA256Before",
 		"Applied.Turns", "Applied.From", "Applied.To", "Applied.By.Session", "Applied.By.Turn",
 		"Applied.Against.Update", "Applied.Against.Markers", "Applied.Against.Left.Hash", "Applied.Against.Left.Update",
-		"PutAway.On", "PutAway.Event", "Discarded.ResetTo", "Discarded.DroppedTurns",
+		"PutAway.On", "PutAway.Event", "Join.ID", "On.ID", "On.Watches", "On.Subject", "Removed.Event", "Discarded.ResetTo", "Discarded.DroppedTurns",
 		"Discarded.By.Session", "Discarded.By.Turn", "Failed.By.Session", "Failed.By.Turn",
 		"Updated.From", "Updated.To", "Updated.FoldedTurns", "Updated.HeadTurn", "Updated.TheirsCheckpoint",
 		"Updated.MergedCheckpoint", "Updated.By.Session", "Updated.By.Turn", "Updated.Left.Hash", "Updated.Left.Update",
@@ -57,22 +57,29 @@ var keptFields = map[string][]string{
 		"KeyEnv", "Folders.Name", "Folders.Folder", "Refused.Path", "Refused.Process", "Refused.Operation", "Changes.Files.Path", "Applied.Files", "Applied.Conflicts.Path",
 		"Applied.Against.Left.Path", "Snapshot.Left.Path", "Updated.Conflicts", "Updated.Unresolved",
 		"Updated.Left.Path", "Updated.Unmergeable", "Previewed.Files.Path", "Previewed.Conflicts.Path",
-		"Origin.Agent", "Applied.By.Agent", "Discarded.By.Agent", "Failed.By.Agent", "Updated.By.Agent", "Added.From.Agent", "Unexpected.Where", "Unexpected.Value", "Unexpected.Field",
+		"Origin.Agent", "Applied.By.Agent", "Discarded.By.Agent", "Failed.By.Agent", "Removed.Agent", "Updated.By.Agent", "Added.From.Agent", "Unexpected.Where", "Unexpected.Value", "Unexpected.Field",
 		"Plan.Subscription", "Plan.Connection", "Plan.Window", "Package.Package",
 		// A secret's name, never its value.
 		"Secret",
+		// An integration's name, a package's (packages.NameShape).
+		"Integration",
 		// Made by the vendor (a tool call's id) or the caller (an idempotency
 		// key): matched, though they look like ids.
 		"ToolID", "IdempotencyKey",
+		// The name a machine gave when it asked to join: the asker's own
+		// text, matched.
+		"Join.Name",
 		// An API key's name, which the person chose: matched, never its value.
 		"KeyName", "From.KeyName", "By.KeyName", "By.Agent", "Applied.By.KeyName", "Discarded.By.KeyName", "Failed.By.KeyName", "Updated.By.KeyName", "Added.From.KeyName"},
 	// AgentBus's own fixed words.
-	"fixed words": {"Kind", "Outcome", "History.From",
+	"fixed words": {"Kind", "Outcome", "On.Event", "On.Report", "On.Reason", "Join.Reason", "History.From",
 		"From.Kind", "For.Kind",
 		"Added.Kind", "Edited", "Access", "Mode", "ModelSource", "Policy", "State", "Continuity", "Unkept", "CommandLimit", "Wall.Level", "Wall.Engine",
-		"Changes.Files.Change", "Applied.Result", "Applied.By.Kind", "PutAway.Kept", "Discarded.By.Kind",
+		"Changes.Files.Change", "Applied.Result", "Applied.By.Kind", "PutAway.Kept", "ArchiveWhy", "Removed.Why", "Removed.Kept", "Discarded.By.Kind",
 		"Failed.Action", "Failed.By.Kind", "Updated.Result", "Updated.By.Kind", "Previewed.Files.Change",
 		"Origin.Kind", "Origin.TurnKind", "By.Kind", "Added.From.Kind", "SecretSource",
+		// What an integration's call does: tool:read, tool:send or tool:delete.
+		"IntegrationKind",
 		// Permission bits AgentBus writes as four octal digits.
 		"Previewed.Files.OldMode", "Previewed.Files.NewMode",
 		// Why no diff could be made: fixed wording (workspace.DiffsNoGit).
@@ -177,6 +184,7 @@ func TestRedactedHidesKeysInEveryReason(t *testing.T) {
 		Changes:     &TurnChanges{Error: why},
 		Applied:     &Applied{Error: why, Conflicts: []RefusedFile{{Path: "a", Why: why}}},
 		Failed:      &Failed{Error: why},
+		Removed:     &Removed{Error: why},
 		Updated:     &Updated{Error: why},
 		Previewed:   &Previewed{Conflicts: []RefusedFile{{Path: "a", Why: why}}},
 		ToolsHidden: []HiddenTool{{Name: "x", Why: why}},

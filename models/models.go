@@ -357,6 +357,20 @@ func (c *Cache) Get(key, source string, refresh bool, fetch func() ([]Model, err
 	return List{Models: append([]Model{}, e.list...), Source: source, FetchedAt: &at, Error: e.err}
 }
 
+// Kept is the list kept under key, as Get answers it, with no fetch: for a
+// caller that may not make the vendor call (refreshModels, at level write).
+// None kept yet is an empty list, with no error.
+func (c *Cache) Kept(key, source string) List {
+	e := c.entry(key)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.at.IsZero() {
+		return List{Models: []Model{}, Source: source}
+	}
+	at := e.at
+	return List{Models: append([]Model{}, e.list...), Source: source, FetchedAt: &at, Error: e.err}
+}
+
 // Forget drops every list kept under a key that starts with prefix, such as
 // a key's lists once the key is replaced.
 func (c *Cache) Forget(prefix string) {

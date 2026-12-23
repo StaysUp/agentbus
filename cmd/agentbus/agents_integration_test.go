@@ -377,7 +377,7 @@ func TestOpenRouterAgentWithoutKeyRefused(t *testing.T) {
 	} else {
 		for _, k := range notRunners(evs) {
 			switch k {
-			case "turn.ended", "workspace.created", "session.created", "folder.registered", "session.agent":
+			case "turn.asked", "turn.taken", "turn.ended", "workspace.created", "session.created", "folder.registered", "session.agent":
 			default:
 				t.Fatalf("a refused turn stored %s", k)
 			}

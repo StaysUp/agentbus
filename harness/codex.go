@@ -39,7 +39,10 @@ func (codex) Info() Info {
 		},
 		// tool:edit picks its sandbox, workspace-write or read-only (Args):
 		// no tool to hold, so an ask runs it read-only, as forbid does.
-		ToolRules: []ToolRule{{Name: "edit"}},
+		// Edits are kept off by its own read-only sandbox only, which
+		// cannot start inside AgentBus's wall (Args): a walled turn that
+		// may not edit does not start (Refusal).
+		ToolRules: []ToolRule{{Name: "edit", Kept: Kept{Why: codexWalledNoEdit}}},
 		// codex-cli 0.164.0 reads no OPENAI_BASE_URL: with only it set at a
 		// local listener, codex called api.openai.com, and with -c
 		// openai_base_url too every call went to the -c one (2026-12-01).
@@ -293,17 +296,11 @@ func (codex) WireAPI(w APIWire) (env, args []string) {
 // Refuse: every setting of permissions.toml has a flag on codex, or the
 // gateway's guard, so nothing here refuses a turn before it starts. Read-only
 // turns retired in 0.6 (B12); a review runs like any turn, with the person's
-// own MCP servers loaded, not turned off.
-func (codex) Refuse(t Turn) string {
-	// Codex keeps edits forbidden only with its own read-only sandbox, which
-	// cannot start inside AgentBus's wall (Args). A walled turn that may not
-	// edit (a Sandbox turn whose rules forbid tool:edit) is refused rather
-	// than run with edits it may not make.
-	if t.InWall && len(t.Writes.Edit) == 0 {
-		return codexWalledNoEdit
-	}
-	return ""
-}
+// own MCP servers loaded, not turned off. A walled turn that may not edit is
+// refused by the rule for every harness (Refusal, ToolRule.Kept): codex keeps
+// edits off only with its own read-only sandbox, which cannot start inside
+// AgentBus's wall.
+func (codex) Refuse(Turn) string { return "" }
 
 // codexWalledNoEdit is why a walled codex turn that may not edit is refused.
 const codexWalledNoEdit = "codex cannot keep edits forbidden inside AgentBus's wall: its own read-only sandbox cannot start there; allow tool:edit in Sandbox, or use claude, opencode or agy"

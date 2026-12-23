@@ -20,6 +20,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/run"
 	"io"
 	"net/http"
@@ -121,7 +122,7 @@ const ruleCheckDoc = "An entry of allow, ask or forbid that no agent can apply i
 	"An entry already in the same list of the stored policy is kept, never refused, and GET lists it in not_applying. "
 
 var settingsRoutes = []route{
-	{method: "GET", path: "/api/v0/settings", op: "getSettings", action: run.ActRead,
+	{method: "GET", path: "/api/v0/settings", op: "getSettings", level: policy.Read, action: run.ActRead,
 		at:      atNothing,
 		tag:     "Settings",
 		summary: "Read the settings' state",
@@ -134,7 +135,7 @@ var settingsRoutes = []route{
 		replies:   []reply{ok(200, SettingsInfo{}, "The settings' state."), noSettings, fail(http.StatusInternalServerError, "The settings could not be read.")},
 		versioned: true,
 		serve:     plain((*API).getSettings)},
-	{method: "GET", path: "/api/v0/settings/permissions", op: "getPermissions", action: run.ActRead,
+	{method: "GET", path: "/api/v0/settings/permissions", op: "getPermissions", level: policy.Read, action: run.ActRead,
 		at:      atNothing,
 		tag:     "Settings",
 		summary: "Read the policy",
@@ -149,7 +150,7 @@ var settingsRoutes = []route{
 		replies:   []reply{ok(200, PolicyAnswer{}, "The policy, and its entries that apply to no agent."), settingsBroken, noSettings},
 		versioned: true,
 		serve:     plain((*API).getPermissions)},
-	{method: "PUT", path: "/api/v0/settings/permissions", op: "putPermissions", action: run.ActAdmin,
+	{method: "PUT", path: "/api/v0/settings/permissions", op: "putPermissions", level: policy.Permissions, action: run.ActAdmin,
 		tag:     "Settings",
 		summary: "Change the policy",
 		doc: "Replace the policy whole. A key left out takes its default. The next turn runs under it: a turn that runs keeps the rules it took when it started, for its commands, its tools and its calls to this API.\n\n" +
@@ -165,7 +166,7 @@ var settingsRoutes = []route{
 			fail(http.StatusInternalServerError, "The setting could not be written.")},
 		versioned: true,
 		serve:     plain((*API).putPermissions)},
-	{method: "PATCH", path: "/api/v0/settings/permissions", op: "patchPermissions", action: run.ActAdmin,
+	{method: "PATCH", path: "/api/v0/settings/permissions", op: "patchPermissions", level: policy.Permissions, action: run.ActAdmin,
 		tag:     "Settings",
 		summary: "Change some policy keys",
 		doc: "Change only the keys the body holds, as nested JSON such as {\"limits\":{\"max_cost_usd_per_tree\":5}}. A key left out keeps what it holds now. " +
@@ -180,7 +181,7 @@ var settingsRoutes = []route{
 			fail(http.StatusInternalServerError, "The setting could not be written.")},
 		versioned: true,
 		serve:     plain((*API).patchPermissions)},
-	{method: "GET", path: "/api/v0/settings/instructions", op: "getInstructions", action: run.ActRead,
+	{method: "GET", path: "/api/v0/settings/instructions", op: "getInstructions", level: policy.Read, action: run.ActRead,
 		at:      atNothing,
 		tag:     "Settings",
 		summary: "Read the instructions",
@@ -190,7 +191,7 @@ var settingsRoutes = []route{
 		replies:   []reply{ok(200, InstructionsBody{}, "The instructions."), settingsBroken, noSettings},
 		versioned: true,
 		serve:     plain((*API).getInstructions)},
-	{method: "PUT", path: "/api/v0/settings/instructions", op: "putInstructions", action: run.ActAdmin,
+	{method: "PUT", path: "/api/v0/settings/instructions", op: "putInstructions", level: policy.Permissions, action: run.ActAdmin,
 		tag:     "Settings",
 		summary: "Change the instructions",
 		doc: "Replace the instructions. The next turn gets them. Keep them the same across a session's turns where you can: " +

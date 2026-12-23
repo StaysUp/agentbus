@@ -196,7 +196,7 @@ func (q *Queue) ApplyWorkspace(team string, ws ids.WorkspaceID, turn string, by 
 			} else if found && w.Closed != nil {
 				return Job{}, false, ErrSessionClosed
 			}
-			if busy, berr := q.jobsInFlight(team, ws, `'discard','update','close'`); berr != nil {
+			if busy, berr := q.jobsInFlight(team, ws, `'discard','update','close','remove'`); berr != nil {
 				return Job{}, false, berr
 			} else if busy {
 				return Job{}, false, ErrApplyBusy
@@ -299,7 +299,7 @@ func (q *Queue) planApply(team, turn string, by *By) (plan applyPlan, done Job, 
 	// runs per workspace: an apply while a discard or an update is in flight is
 	// refused (ErrApplyBusy -> 409), the same way a discard is refused while an
 	// apply runs (his call, 2026-11-22).
-	if busy, err := q.jobsInFlight(team, ws, `'discard','update','close'`); err != nil {
+	if busy, err := q.jobsInFlight(team, ws, `'discard','update','close','remove'`); err != nil {
 		return plan, Job{}, false, err
 	} else if busy {
 		return plan, Job{}, false, ErrApplyBusy
@@ -510,7 +510,7 @@ func (q *Queue) appliableCursor(team string, ws ids.WorkspaceID) (turn string, a
 	// Count applies, discards and updates: each moves the folder's baseline or
 	// the copy, so a new one must retake a stored preview (the preview reuse
 	// cursor is this count).
-	if err := q.db.QueryRow(`SELECT COUNT(*) FROM jobs WHERE team = ? AND `+jobWorkspace+` = ? AND kind IN ('apply','discard','update','close')`,
+	if err := q.db.QueryRow(`SELECT COUNT(*) FROM jobs WHERE team = ? AND `+jobWorkspace+` = ? AND kind IN ('apply','discard','update','close','remove')`,
 		team, string(ws)).Scan(&applies); err != nil {
 		return "", 0, false, fmt.Errorf("queue: count applies: %w", err)
 	}
@@ -532,7 +532,7 @@ func (q *Queue) appliableCursor(team string, ws ids.WorkspaceID) (turn string, a
 func (q *Queue) Discard(team string, ws ids.WorkspaceID, machine string, by *By) (job Job, created bool, err error) {
 	q.applyMu.Lock()
 	defer q.applyMu.Unlock()
-	busy, err := q.jobsInFlight(team, ws, `'apply','discard','update','close'`)
+	busy, err := q.jobsInFlight(team, ws, `'apply','discard','update','close','remove'`)
 	if err != nil {
 		return Job{}, false, err
 	}

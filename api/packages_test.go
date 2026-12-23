@@ -55,7 +55,7 @@ func TestPackagesListAndRead(t *testing.T) {
 	e := newJobsEnv(t)
 	withPackages(t, e)
 	var list PackageList
-	if code := readJSON(t, e, "/api/v0/packages", &list); code != 200 || len(list.Packages) != 2 {
+	if code := readJSON(t, e, "/api/v0/packages", &list); code != 200 || len(list.Packages) != 8 || list.Packages[2].Kind != "integration" || list.Packages[3].Kind != "policy" {
 		t.Fatalf("list: %d %+v", code, list)
 	}
 	lead := list.Packages[0]
@@ -148,7 +148,7 @@ func TestPackagesCheck(t *testing.T) {
 	}
 	// Nothing was stored: the list is as it was.
 	var list PackageList
-	if readJSON(t, e, "/api/v0/packages", &list); len(list.Packages) != 2 {
+	if readJSON(t, e, "/api/v0/packages", &list); len(list.Packages) != 8 {
 		t.Fatalf("the check stored something: %+v", list)
 	}
 }
@@ -338,5 +338,50 @@ func TestOpenAPIAgentFromBody(t *testing.T) {
 		if err := schema.VisitJSON(v); (err == nil) != takes {
 			t.Errorf("%s: %v, want taken %v", body, err, takes)
 		}
+	}
+}
+
+// POST /api/v0/packages/check takes kind policy (refused before 0.7.3), and
+// the presets are listed, default among them, in a build with none of the
+// registry's packages; a policy that names an unknown action is refused
+// with the field and why.
+func TestPackagesPolicyKind(t *testing.T) {
+	e := newJobsEnv(t)
+	set, err := packages.Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.api.cfg.Packages = set
+	check := func(body string) PackageChecked {
+		t.Helper()
+		resp, raw := do(t, e.req(t, "POST", "/api/v0/packages/check", strings.NewReader(body)))
+		var c PackageChecked
+		if resp.StatusCode != 200 || json.Unmarshal([]byte(raw), &c) != nil {
+			t.Fatalf("check: %d %s", resp.StatusCode, raw)
+		}
+		return c
+	}
+	doc := `{"package":"ci_poster","kind":"policy","version":1,"title":"CI poster","description":"Posts from CI.",` +
+		`"spec":{"allow":[{"action":"read"},{"action":"tool:send","on":"Tool::github_*"}],"forbid":[{"action":"permissions"}],"budget":{"limit_usd":20,"per":"month"}}}`
+	if c := check(doc); !c.Valid || c.Package == nil || c.Package.Kind != "policy" {
+		t.Fatalf("a policy: %+v", c)
+	}
+	if c := check(strings.Replace(doc, `"action":"read"`, `"action":"admin"`, 1)); c.Valid || c.Field != "spec.allow[0].action" || !strings.Contains(c.Error, `"admin" is no level`) {
+		t.Fatalf("an unknown level: %+v", c)
+	}
+	var list PackageList
+	if code := readJSON(t, e, "/api/v0/packages?kind=policy", &list); code != 200 {
+		t.Fatalf("kind=policy: %d", code)
+	}
+	var names []string
+	for _, p := range list.Packages {
+		names = append(names, p.Package+":"+p.Source)
+	}
+	if got := strings.Join(names, " "); got != "builder:framework default:framework organiser:framework poster:framework read_only:framework" {
+		t.Fatalf("the policies listed: %s", got)
+	}
+	var p packages.Package
+	if code := readJSON(t, e, "/api/v0/packages/policy/default", &p); code != 200 || p.Kind != "policy" || p.Spec["forbid"] == nil {
+		t.Fatalf("default: %d %+v", code, p)
 	}
 }

@@ -137,11 +137,12 @@ port=
 base=
 why=
 
-# api METHOD PATH [BODY]: one call with up's token. Sets code and resp.
+# api METHOD PATH [BODY [HEADER]]: one call with up's token; HEADER in place of
+# If-Match: *, such as If-None-Match: * for a new secret. Sets code and resp.
 api() {
   if [ $# -ge 3 ]; then
     code=$(curl -sS -o "$tmp/resp" -w '%{http_code}' -X "$1" -H @"$tmp/auth" \
-      -H 'Content-Type: application/json' -H 'If-Match: *' --data-binary "$3" "$base$2" 2>>"$tmp/curl.log") || code=000
+      -H 'Content-Type: application/json' -H "${4:-If-Match: *}" --data-binary "$3" "$base$2" 2>>"$tmp/curl.log") || code=000
   else
     code=$(curl -sS -o "$tmp/resp" -w '%{http_code}' -X "$1" -H @"$tmp/auth" "$base$2" 2>>"$tmp/curl.log") || code=000
   fi
@@ -274,8 +275,11 @@ for a do
   esac
   [ "$prev" = --mcp-config ] && mcp=$a
   prev=$a
-  prompt=$a
 done
+# The prompt is on stdin, and --mcp-config names a file of the turn's own, so
+# neither is on the command line (0.7.1, harness/claude.go).
+prompt=$(cat)
+[ ! -f "$mcp" ] || mcp=$(cat "$mcp")
 result() {
   printf '{"type":"result","subtype":"success","is_error":false,"result":"%s","session_id":"launch-check-fake"}\n' "$1"
 }
@@ -291,7 +295,7 @@ case "$prompt" in
   Review*)
     t=$(printf '%s' "$prompt" | grep -o 't_[0-9a-f]\{16\}' | head -n 1)
     [ -n "$t" ] || { echo "no turn in the review prompt" >&2; exit 1; }
-    # claude's --mcp-config is the config itself, inline, its header naming
+    # claude's --mcp-config holds the config, its header naming
     # ${AGENTBUS_TOKEN}, which Claude Code fills from its environment: the
     # turn's key, the one AgentBus variable every agent's CLI gets. The
     # process sweep's tag (AGENTBUS_TURN, AGENTBUS_WORKSPACE, AGENTBUS_WITHIN, proctag/) is in
@@ -401,8 +405,8 @@ step_agents() {
   if [ "$real" = no ]; then
     # The fake runs no model, so the key is never used: a turn on api
     # access only needs one set.
-    api PUT /api/v0/subscriptions/anthropic/key '{"key":"launch-check-no-key"}'
-    [ "$code" = 204 ] || { why="setting the Anthropic key answered $code: $resp"; return 1; }
+    api PUT /api/v0/secrets/model/anthropic '{"value":"Launch-Check-No-Key-0"}' 'If-None-Match: *'
+    [ "$code" = 200 ] || { why="setting the Anthropic key answered $code: $resp"; return 1; }
     access=api
   else
     command -v claude >/dev/null 2>&1 || { why="--real needs claude on PATH"; return 1; }
@@ -642,10 +646,13 @@ step_vm_join() {
   [ "$code" = 200 ] || { why="GET /api/v0/runners answered $code: $resp"; return 1; }
   pend=$(printf '%s' "$resp" | grep -o 'lgn_[0-9a-f]\{16\}' | sort -u)
   [ "$(printf '%s\n' "$pend" | grep -c .)" = 1 ] || { why="want one machine waiting for approval, have: $(echo $pend)"; return 1; }
+  # The machine's id, which join sends with its request: the runner is listed
+  # by it once approved.
+  vm_runner=$(printf '%s' "$resp" | grep -o "\"id\": *\"$pend\", *\"machine\": *\"con_[0-9a-f]*\"" | grep -o 'con_[0-9a-f]*')
+  [ -n "$vm_runner" ] || { why="$pend names no machine: $resp"; return 1; }
   api POST "/api/v0/runners/pending/$pend/approve" "{\"code\":\"$jcode\"}"
   jcode=
-  vm_runner=$(field id)
-  [ "$code" = 200 ] && [ -n "$vm_runner" ] || { why="approving $pend answered $code: $(printf '%s' "$resp" | hide_codes)"; return 1; }
+  [ "$code" = 204 ] || { why="approving $pend answered $code: $(printf '%s' "$resp" | hide_codes)"; return 1; }
 }
 
 step_vm_runner() {
@@ -669,7 +676,7 @@ step_vm_runner() {
   n=0
   while [ "$n" -lt 60 ]; do
     api GET "/api/v0/runners/$vm_runner"
-    vm_machine=$(field machine)
+    vm_machine=$(field id)
     if [ "$code" = 200 ] && [ -n "$vm_machine" ] && [ "$(field os)" = linux ] &&
       printf '%s' "$resp" | grep -q '"online": *true'; then
       break
@@ -683,7 +690,7 @@ step_vm_runner() {
   # Its own machine: the id the VM's runner keeps in its own data folder.
   # (Counting the id in GET /runners cannot tell this: each of a runner's
   # folders names its machine too.)
-  own=$(in_vm cat "$vmdir/data/folders.json" 2>/dev/null | tr -d ' \n' | grep -o '"machine":"con_[A-Za-z0-9]*"' | head -1 | cut -d'"' -f4)
+  own=$(in_vm cat "$vmdir/data/state/folders.json" 2>/dev/null | tr -d ' \n' | grep -o '"machine":"con_[A-Za-z0-9]*"' | head -1 | cut -d'"' -f4)
   [ -n "$own" ] && [ "$own" = "$vm_machine" ] ||
     { why="machine $vm_machine is not the VM's own (its folders.json names '$own')"; return 1; }
 }

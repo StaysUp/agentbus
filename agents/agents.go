@@ -156,8 +156,8 @@ func CheckField(f *Fields) (field, why string) {
 		return "mode", BadMode
 	case f.Home != "" && f.Home != HomePerson && f.Home != HomeAgent:
 		return "home", BadHome
-	case f.Name == "" || len(f.Name) > MaxName || !utf8.ValidString(f.Name) || strings.ContainsAny(f.Name, "\x00\r\n"):
-		return "name", "name must be 1 to 100 bytes of text on one line"
+	case NameWhy(f.Name) != "":
+		return "name", NameWhy(f.Name)
 	case planned(f.Harness):
 		return "harness", "harness " + f.Harness + " is not available yet (planned: " + harness.PlannedList() + "); use " + harness.NameList()
 	case !known(f.Harness):
@@ -188,6 +188,16 @@ func CheckField(f *Fields) (field, why string) {
 		return "key_env", "key_env is for openrouter agents only"
 	}
 	return "", ""
+}
+
+// NameWhy says what is wrong with name as a saved agent's name, or "": 1
+// to 100 bytes of text on one line. CheckField trims it first; a policy's
+// resource Agent::<name> is held to it too (package policy).
+func NameWhy(name string) string {
+	if name == "" || len(name) > MaxName || !utf8.ValidString(name) || strings.ContainsAny(name, "\x00\r\n") {
+		return "name must be 1 to 100 bytes of text on one line"
+	}
+	return ""
 }
 
 // Backend keeps the agents the person added, changed or removed: the
@@ -520,7 +530,7 @@ func (e Editor) Remove(id ids.AgentID) error {
 	if i < 0 {
 		return ErrNotFound
 	}
-	if err := e.b.SetAgent(settings.AgentRow{ID: string(id), Removed: true, Data: removedByPerson}, []string{string(id)}); err != nil {
+	if err := e.b.SetAgent(settings.AgentRow{ID: string(id), Removed: true, Data: removedByPerson}, []string{string(id), string(id) + settings.RemovedKey}); err != nil {
 		return fmt.Errorf("agents: the agent could not be removed: %w", err)
 	}
 	s.list = append(append([]Agent(nil), s.list[:i]...), s.list[i+1:]...)

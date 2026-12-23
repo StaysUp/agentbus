@@ -635,7 +635,7 @@ func TestKeptPutAwayFailsNoTurn(t *testing.T) {
 		Finished, `{"kept":"work is still unapplied"}`, nanos(now), pa.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := q.tx(func(tx *sql.Tx) error { return endClosedTx(tx, DefaultTeam, pa.ID, now) }); err != nil {
+	if err := q.tx(func(tx *sql.Tx) error { return endClosedTx(tx, pa, now) }); err != nil {
 		t.Fatal(err)
 	}
 	if st, _ := jobState(t, q, held.ID); st != Queued {

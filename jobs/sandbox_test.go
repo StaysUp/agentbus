@@ -67,8 +67,10 @@ func TestSandboxTurnPinsThePersonsRules(t *testing.T) {
 			}
 			continue
 		}
-		if st.Settings.PermissionsVersion != copyVersion || g.Rules != copyVersion || len(got.Ask) != 0 || len(got.Forbid) != 0 {
-			t.Fatalf("a %s turn's pinned rules: %s ask %q forbid %q, want no rules %s", c.name, st.Settings.PermissionsVersion, got.Ask, got.Forbid, copyVersion)
+		// Copy and Direct: all allowed, nothing asked, and the person's
+		// forbids kept, since a forbid applies in every mode.
+		if st.Settings.PermissionsVersion != copyVersion || g.Rules != copyVersion || len(got.Ask) != 0 || strings.Join(got.Forbid, ",") != "git push,tool:subagent" {
+			t.Fatalf("a %s turn's pinned rules: %s ask %q forbid %q, want all allowed but the forbids %s", c.name, st.Settings.PermissionsVersion, got.Ask, got.Forbid, copyVersion)
 		}
 	}
 }
