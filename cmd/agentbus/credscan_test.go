@@ -6,7 +6,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/staysup/agentbus/isolation"
@@ -105,5 +107,49 @@ func TestScanPassesOnlyAnOverlaysWorkFolder(t *testing.T) {
 	slices.Sort(want)
 	if !slices.Equal(missed, want) {
 		t.Fatalf("the scan missed %q, want %q", missed, want)
+	}
+}
+
+// tokenShape is any AgentBus token prefix followed by at least 16 token characters.
+var tokenShape = regexp.MustCompile(`ab[a-z]_[A-Za-z0-9._-]{16,}`)
+
+func isTokenIdentByte(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+}
+
+// findCredTokens returns every AgentBus token in b, ignoring mid-identifier
+// matches (e.g. a 16-hex session ID ending in "ab" glued to a turn ID "t_..."
+// in SQLite WAL) and retired abt_ matches shorter than 64 characters.
+func findCredTokens(b []byte) []string {
+	var out []string
+	for _, loc := range tokenShape.FindAllIndex(b, -1) {
+		start, end := loc[0], loc[1]
+		if start > 0 && isTokenIdentByte(b[start-1]) {
+			continue
+		}
+		tok := string(b[start:end])
+		if strings.HasPrefix(tok, "abt_") && len(tok) < len("abt_")+64 {
+			continue
+		}
+		out = append(out, tok)
+	}
+	return out
+}
+
+func TestFindCredTokensIgnoresGluedIDs(t *testing.T) {
+	// Glued session ID ending in "ab" + turn ID "t_..." from #589 (WAL index).
+	wal := []byte("0123456789abcdabt_e6a9ac8a6997c009 s_0123456789abcdabt_e6a9ac8a6997c009")
+	if got := findCredTokens(wal); len(got) != 0 {
+		t.Fatalf("glued ids matched as tokens: %q", got)
+	}
+	// Unglued short retired abt_ prefix is also ignored (<64 chars after prefix).
+	if got := findCredTokens([]byte(`"abt_e6a9ac8a6997c009"`)); len(got) != 0 {
+		t.Fatalf("short retired abt_ matched as token: %q", got)
+	}
+	// Real active tokens (abr_, abp_, abs_) and 64-char abt_ tokens are still found.
+	real := `{"token":"abr_0123456789abcdef","key":"abp_0123456789abcdef","old":"abt_` + strings.Repeat("0a", 32) + `"}`
+	got := findCredTokens([]byte(real))
+	if len(got) != 3 {
+		t.Fatalf("got %d tokens %q, want 3", len(got), got)
 	}
 }
