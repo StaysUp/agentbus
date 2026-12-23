@@ -49,8 +49,9 @@ type ResultOf struct {
 	Session string `json:"session,omitempty"` // the session the work ran in
 	Turn    string `json:"turn,omitempty"`    // the work's turn
 	Agent   string `json:"agent,omitempty"`   // the saved agent, or harness, that did it
-	// ReplyTo: the ask the delivered work answers (Job.Answering). Empty
-	// for work that answers no message, such as a command.
+	// ReplyTo: the ask the delivered work answers: Job.Answering, or the one
+	// before it when that has not reached its session (askedFor). Empty for
+	// work that answers no message, such as a command.
 	ReplyTo ids.MessageID `json:"reply_to,omitempty"`
 }
 
