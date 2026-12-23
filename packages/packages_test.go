@@ -107,6 +107,54 @@ func TestEveryRefusalNamesItsField(t *testing.T) {
 	}
 }
 
+// Every value an input offers is one its field takes, not only the first
+// or the default: a person picks any of them. A value that fits only with
+// some values of another input is taken.
+func TestEveryEnumValueIsChecked(t *testing.T) {
+	doc := func(inputs, harness, access, mode string) string {
+		return "package: test_one\nkind: agent\nversion: 1\ntitle: Test one\ndescription: A test agent.\n" +
+			"inputs:\n  type: object\n  properties:\n" + inputs +
+			"spec:\n  name: Test one\n  harness: " + harness + "\n  access: " + access + "\n  mode: " + mode + "\n"
+	}
+	const (
+		harnesses = "    harness: {type: string, enum: [claude, agy]}\n"
+		accesses  = "    access: {type: string, enum: [subscription, openrouter]}\n"
+	)
+	for _, c := range []struct {
+		name, doc, field string // field "" when the package is taken
+	}{
+		{"mode", doc("    mode: {type: string, enum: [copy, sandbx]}\n", "claude", "subscription", "$inputs.mode"),
+			"inputs.properties.mode.enum[1]"},
+		{"mode beside a good default", doc("    mode: {type: string, enum: [sandbx, copy], default: copy}\n", "claude", "subscription", "$inputs.mode"),
+			"inputs.properties.mode.enum[0]"},
+		{"an empty mode", doc("    mode: {type: string, enum: [copy, \"\"]}\n", "claude", "subscription", "$inputs.mode"),
+			"inputs.properties.mode.enum[1]"},
+		{"harness", doc("    harness: {type: string, enum: [claude, cluade]}\n", "$inputs.harness", "subscription", "copy"),
+			"inputs.properties.harness.enum[1]"},
+		{"access", doc("    access: {type: string, enum: [subscription, telepathy]}\n", "claude", "$inputs.access", "copy"),
+			"inputs.properties.access.enum[1]"},
+		{"harness without the spec's access", doc(harnesses, "$inputs.harness", "openrouter", "copy") + "  model: z-ai/glm-5.3\n",
+			"inputs.properties.harness.enum[1]"},
+		{"access the spec's harness lacks", doc(accesses, "agy", "$inputs.access", "copy"),
+			"inputs.properties.access.enum[1]"},
+		{"every value fits", doc("    mode: {type: string, enum: [direct, copy, sandbox]}\n", "claude", "subscription", "$inputs.mode"), ""},
+		{"an access only one offered harness has", doc(harnesses+accesses, "$inputs.harness", "$inputs.access", "copy"), ""},
+		{"an access that needs a model the caller sends", doc(accesses, "claude", "$inputs.access", "copy"), ""},
+	} {
+		_, err := Parse([]byte(c.doc))
+		switch {
+		case c.field == "" && err != nil:
+			t.Errorf("%s: %v, want it taken", c.name, err)
+		case c.field != "" && err == nil:
+			t.Errorf("%s: taken, want %s refused", c.name, c.field)
+		case c.field != "":
+			if r := refusal(t, err); r.Field != c.field {
+				t.Errorf("%s: field %q (%v), want %q", c.name, r.Field, r, c.field)
+			}
+		}
+	}
+}
+
 // The kinds this slice does not add are refused by name.
 func TestOtherKindsRefusedByName(t *testing.T) {
 	for _, k := range []string{KindIntegration, KindProgram} {
