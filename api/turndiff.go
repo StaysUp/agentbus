@@ -352,8 +352,13 @@ type activity struct {
 	Network  []NetworkRefusal // hosts a closed-off turn was refused
 }
 
-// noCmdSlot is the FIFO slot a non-shell tool call reserves: it pairs its
-// result but has no command record.
+// toolSlot is the FIFO slot a tool call reserves in buildActivity: its index
+// in Tools and its command's index in Commands, so its result's error reaches
+// the tool call and the command alike.
+type toolSlot struct{ tool, cmd int }
+
+// noCmdSlot is the cmd of a non-shell tool call's slot: it pairs its result
+// but has no command record.
 const noCmdSlot = -1
 
 // cmdDone is a tool call's result, already cut to the inline cap, waiting in
@@ -382,23 +387,24 @@ func (a *API) buildActivity(turn, session string) (*activity, error) {
 		Commands: []CommandRecord{}, Network: []NetworkRefusal{}}
 	callIdx := map[string]int{} // exchange -> index in Calls
 	models := map[string]int{}
-	toolIdx := map[string]int{} // tool id -> index in Tools
+	toolIdx := map[string]int{} // tool id -> index in Tools of its latest call, for a refusal
 	// A tool call's tool.requested (its line) and tool.completed (its result)
 	// can be stored in either order, and a tool id can repeat (plain Gemini
 	// parallel run_command calls share the name as their id). So EVERY tool
 	// call reserves a slot in a per-id FIFO, and request and result pair
-	// one-to-one, oldest to oldest, whatever the order: a shell call's slot is
-	// its command's index, any other call's slot is noCmdSlot. cmdWaiting holds
-	// reserved slots awaiting a result; doneWaiting holds results awaiting their
-	// call. A result is capped before it waits, so an out-of-order one never
-	// pins a large output.
-	cmdWaiting := map[string][]int{}
+	// one-to-one, oldest to oldest, whatever the order: the slot names the tool
+	// call and, for a shell call, its command (noCmdSlot for any other call).
+	// waiting holds reserved slots awaiting a result; doneWaiting holds results
+	// awaiting their call. A result is capped before it waits, so an
+	// out-of-order one never pins a large output.
+	waiting := map[string][]toolSlot{}
 	doneWaiting := map[string][]cmdDone{}
-	applyDone := func(slot int, d cmdDone) {
-		if slot == noCmdSlot {
+	applyDone := func(slot toolSlot, d cmdDone) {
+		out.Tools[slot.tool].Error = d.err
+		if slot.cmd == noCmdSlot {
 			return // a non-shell call: its result is not a command
 		}
-		c := &out.Commands[slot]
+		c := &out.Commands[slot.cmd]
 		c.Running, c.Error, c.Output, c.OutputBytes, c.Truncated = false, d.err, d.output, d.bytes, d.truncated
 	}
 	// The gateway stores a call's tool.refused before its tool.requested,
@@ -457,12 +463,12 @@ func (a *API) buildActivity(turn, session string) (*activity, error) {
 				toolIdx[e.ToolID] = len(out.Tools)
 				out.Tools = append(out.Tools, tc)
 				// Every tool call reserves a FIFO slot so request and result pair
-				// one-to-one. A shell call's slot is its command record (running
-				// until its result comes; dropped at the end if it was refused —
-				// it never ran); any other call's slot is noCmdSlot.
-				slot := noCmdSlot
+				// one-to-one. A shell call's slot also names its command record
+				// (running until its result comes; dropped at the end if it was
+				// refused — it never ran); any other call's cmd is noCmdSlot.
+				slot := toolSlot{tool: len(out.Tools) - 1, cmd: noCmdSlot}
 				if len(cmds) > 0 {
-					slot = len(out.Commands)
+					slot.cmd = len(out.Commands)
 					out.Commands = append(out.Commands, CommandRecord{
 						ID: e.ToolID, Line: strings.Join(cmds, "\n"), Running: true})
 				}
@@ -470,15 +476,12 @@ func (a *API) buildActivity(turn, session string) (*activity, error) {
 					applyDone(slot, q[0]) // its result came first
 					doneWaiting[e.ToolID] = q[1:]
 				} else {
-					cmdWaiting[e.ToolID] = append(cmdWaiting[e.ToolID], slot)
+					waiting[e.ToolID] = append(waiting[e.ToolID], slot)
 				}
 			case event.ToolCompleted:
-				if i, ok := toolIdx[e.ToolID]; ok && e.ToolError != nil {
-					out.Tools[i].Error = e.ToolError
-				}
-				if q := cmdWaiting[e.ToolID]; len(q) > 0 {
+				if q := waiting[e.ToolID]; len(q) > 0 {
 					applyDone(q[0], doneOf(e.ToolOutput, e.ToolError))
-					cmdWaiting[e.ToolID] = q[1:]
+					waiting[e.ToolID] = q[1:]
 				} else {
 					// Its tool.requested is not in yet (a result stored first);
 					// hold the capped result until it arrives.
