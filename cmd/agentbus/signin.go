@@ -170,20 +170,21 @@ func sshForwardLines(link string) string {
 	}
 }
 
-// isRoutableIPv6 reports whether host is an IPv6 literal outside loopback:
-// -listen takes those, and ssh -L has no simple form for them (brackets
-// need quoting and old clients vary). The colon test, not To4, also
-// catches IPv4-mapped IPv6 (::ffff:192.168.1.10), which To4 reports as
-// IPv4 but ssh still needs bracketed.
+// isRoutableIPv6 reports whether host is an IPv6 literal: -listen takes
+// those, and ssh -L has no simple form for them (brackets need quoting
+// and old clients vary). The colon test, not To4, also catches
+// IPv4-mapped IPv6 (::ffff:192.168.1.10), which To4 reports as IPv4 but
+// ssh still needs bracketed. ::1 keeps its own case above.
 func isRoutableIPv6(host string) bool {
 	ip := net.ParseIP(host)
-	return ip != nil && strings.Contains(host, ":") && !ip.IsLoopback()
+	return ip != nil && strings.Contains(host, ":")
 }
 
 // forwardLocalURL rewrites a printed sign-in link to the forward's local
 // end, keeping the port and code: what to open once the forward runs. It
-// answers "" when the link does not parse; callers only use it for links
-// linkHostPort already read a host from, so that never happens.
+// answers "" when the link does not parse, which never happens where it
+// is used: linkHostPort maps an unparseable link to loopback, and only
+// the LAN branch calls this.
 func forwardLocalURL(link, port string) string {
 	u, err := url.Parse(link)
 	if err != nil {

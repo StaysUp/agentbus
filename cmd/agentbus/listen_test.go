@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -437,7 +438,8 @@ func TestOpenBrowserAnswersWhy(t *testing.T) {
 
 // The sign-in block prints the link, and when opening was asked and no
 // browser opens, why: up -open over SSH prints the forward lines, plain up
-// prints the link alone.
+// prints the link alone. SSH decides before the OS check, so this runs
+// everywhere.
 func TestPrintSignInLink(t *testing.T) {
 	t.Parallel()
 	ssh := func(k string) string {
@@ -446,27 +448,22 @@ func TestPrintSignInLink(t *testing.T) {
 		}
 		return ""
 	}
-	none := func(string) string { return "" }
 	link := "http://127.0.0.1:8787/?t=abc"
 	for _, tc := range []struct {
 		name    string
 		tryOpen bool
-		getenv  func(string) string
 		want    []string
 		absent  []string
 	}{
-		{"up -open over ssh", true, ssh,
+		{"up -open over ssh", true,
 			[]string{link, "No browser opened: this is an SSH session", "ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8787:127.0.0.1:8787 <host>"},
 			nil},
-		{"up without -open over ssh", false, ssh,
+		{"up without -open over ssh", false,
 			[]string{link},
 			[]string{"No browser opened"}},
-		{"up -open with no display", true, none,
-			[]string{link, "No browser opened: no display here"},
-			nil},
 	} {
 		var out bytes.Buffer
-		printSignInLink(&out, t.TempDir(), link, tc.tryOpen, tc.getenv)
+		printSignInLink(&out, t.TempDir(), link, tc.tryOpen, ssh)
 		got := out.String()
 		for _, w := range tc.want {
 			if !strings.Contains(got, w) {
@@ -477,6 +474,26 @@ func TestPrintSignInLink(t *testing.T) {
 			if strings.Contains(got, a) {
 				t.Errorf("%s: unwanted %q in:\n%s", tc.name, a, got)
 			}
+		}
+	}
+}
+
+// up -open with no display prints the no-display line. Linux-only: the
+// opener dispatches on runtime.GOOS, and only Linux maps an empty
+// environment to no display (darwin would spawn a browser here).
+func TestPrintSignInLinkNoDisplay(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("no-display opener branch is Linux-only")
+	}
+	t.Parallel()
+	none := func(string) string { return "" }
+	link := "http://127.0.0.1:8787/?t=abc"
+	var out bytes.Buffer
+	printSignInLink(&out, t.TempDir(), link, true, none)
+	got := out.String()
+	for _, w := range []string{link, "No browser opened: no display here"} {
+		if !strings.Contains(got, w) {
+			t.Errorf("missing %q in:\n%s", w, got)
 		}
 	}
 }
@@ -530,6 +547,12 @@ func TestNoBrowserLines(t *testing.T) {
 			"No browser opened: this is an SSH session, and the link above uses IPv6 (::ffff:192.168.1.10), which has no simple tunnel form. If your browser reaches it directly over a trusted network, just open the link above; otherwise restart with -listen 127.0.0.1:9003 and use the new link.\n",
 		},
 		{
+			"ssh ipv4-mapped loopback link",
+			noBrowserSSH,
+			"http://[::ffff:127.0.0.1]:9005/?t=abc",
+			"No browser opened: this is an SSH session, and the link above uses IPv6 (::ffff:127.0.0.1), which has no simple tunnel form. If your browser reaches it directly over a trusted network, just open the link above; otherwise restart with -listen 127.0.0.1:9005 and use the new link.\n",
+		},
+		{
 			"ssh loopback v6 link",
 			noBrowserSSH,
 			"http://[::1]:9002/?t=abc",
@@ -580,6 +603,7 @@ func TestLinkHostPort(t *testing.T) {
 		{"http://192.168.1.10:9003/?t=abc", "192.168.1.10", "9003"},
 		{"http://[::1]:9002/?t=abc", "::1", "9002"},
 		{"http://127.0.0.1/?t=abc", "127.0.0.1", "8787"},
+		{"http:///x", "127.0.0.1", "8787"},
 		{"http://[::1", "127.0.0.1", "8787"},
 	} {
 		if host, port := linkHostPort(tc.link); host != tc.host || port != tc.port {
