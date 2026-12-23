@@ -32,7 +32,7 @@ type FolderSide interface {
 	// to holds it, from as the changeset from holds it ("": the copy's base).
 	// Conflicts, when not empty, refused it in every folder: nothing was
 	// written. Wrote some: not every file could be put in place, and Files are
-	// those that were. err: it failed and wrote nothing. Reason says why it
+	// those that were. err: it failed and wrote no file. Reason says why it
 	// was refused or failed, and StoppedAt the path it stopped at, when one
 	// did. Paths are the changesets' own. checkMarkers: a merge
 	// left conflict markers in the copy (queue.Spec.CheckMarkers), so a file to
@@ -159,7 +159,7 @@ func (r *Runner) folderWork(ctx context.Context, at *attempt) queue.Finish {
 		return refuse(errPartial, &done)
 	case err != nil:
 		r.cfg.Logf("the apply of turn %s could not be done (%s): %s", at.job.Links.AppliesTurn, done.Reason, err)
-		return refuse(err.Error()+"; nothing was written", &done)
+		return refuse(err.Error()+"; no file was written", &done)
 	}
 	at.event("workspace.applied", map[string]any{"turn": at.job.Links.AppliesTurn, "files": len(done.Files)})
 	return applyFinish(queue.Finished, "", queue.Result{Apply: &queue.ApplyResult{Files: done.Files}})

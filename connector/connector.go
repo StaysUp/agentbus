@@ -389,7 +389,8 @@ type Applied struct {
 }
 
 // WriteError ends an apply that could not put its first file in place, or
-// could not stage its files: nothing was written. Reason says why, from the
+// could not stage its files: no file was written, though a folder made for
+// one may be left. Reason says why, from the
 // error's type (reasonOf); Path is the file it stopped at, when one did.
 type WriteError struct {
 	Reason string

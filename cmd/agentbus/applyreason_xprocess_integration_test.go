@@ -97,7 +97,7 @@ func TestXProcApplySaysWhyAndWhatItWrote(t *testing.T) {
 	e := x.act(ws, "apply", map[string]any{"turn": one.Turn})
 	a := e.Applied
 	if a == nil || a.Result != "refused" || a.Reason != "not_writable" || a.Wrote != "none" ||
-		a.StoppedAt != "sub/x.txt" || len(a.Files) != 0 || !strings.Contains(a.Error, "nothing was written") {
+		a.StoppedAt != "sub/x.txt" || len(a.Files) != 0 || !strings.Contains(a.Error, "no file was written") {
 		t.Fatalf("apply into a read-only sub: %+v", a)
 	}
 	if got := diffApply(one.Turn); got.Result != "refused" || got.Reason != "not_writable" || got.Wrote != "none" || got.StoppedAt != "sub/x.txt" {
