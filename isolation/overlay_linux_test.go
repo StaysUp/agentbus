@@ -352,50 +352,19 @@ func TestForkOfAnOverlayKeepsNestedRules(t *testing.T) {
 	forkKeepsNestedRules(t, Overlay)
 }
 
-// Codex review, P1 (2026-12-04), on the overlay: an overlay made before
-// 0.6.11 holds a nested worktree's .git file, in its snapshot or in its
-// upper layer. Loading it cleans it, through the mount when mounted (a
-// whiteout over the snapshot's), else in the layers themselves.
-func TestOverlayOldCopyCleanedOnLoad(t *testing.T) {
+// An overlay made before 0.6.11 may hold a .git that leads to the person's
+// repo: loading it is refused (ErrOldGit), never repaired.
+func TestOverlayOldCopyRefusedOnLoad(t *testing.T) {
 	overlayOK(t)
-	for _, mountedNow := range []bool{true, false} {
-		main := t.TempDir()
-		commitIn(t, main, map[string]string{"a.txt": "a\n", ".gitignore": ".worktrees/\n"})
-		gitDo(t, main, "worktree", "add", "-q", "-b", "side", filepath.Join(main, ".worktrees", "x"))
-		pointer := read(t, filepath.Join(main, ".worktrees", "x", ".git"))
-		_, s := open(t, Overlay, main)
-		// One in the snapshot, one a turn made in the upper layer, written
-		// while nothing is mounted (a layer changed under a mount is not
-		// what the mount shows).
-		if err := unmountAll(s.Root); err != nil {
-			t.Fatal(err)
-		}
-		fixture(t, s.lowerDir(), map[string]string{".worktrees/x/.git": pointer})
-		fixture(t, filepath.Join(s.state(), "u"), map[string]string{"made/.git": pointer, "made/f.txt": "f\n"})
-		if mountedNow {
-			if err := mountSpace(s); err != nil {
-				t.Fatal(err)
-			}
-		}
-		s.NoGitBelow = false
-		if err := s.save(); err != nil {
-			t.Fatal(err)
-		}
-		got, err := LoadID(s.Workdir, s.ID)
-		if err != nil || !got.NoGitBelow {
-			t.Fatalf("mounted %v: load: %v", mountedNow, err)
-		}
-		if err := mountSpace(got); err != nil {
-			t.Fatal(err)
-		}
-		for _, p := range []string{".worktrees/x/.git", "made/.git"} {
-			if exists(filepath.Join(s.Dir, filepath.FromSlash(p))) {
-				t.Fatalf("mounted %v: the old overlay keeps %s", mountedNow, p)
-			}
-		}
-		if read(t, filepath.Join(s.Dir, "made", "f.txt")) != "f\n" {
-			t.Fatalf("mounted %v: the turn's file went", mountedNow)
-		}
+	main := t.TempDir()
+	commitIn(t, main, map[string]string{"a.txt": "a\n"})
+	_, s := open(t, Overlay, main)
+	s.NoGitBelow = false
+	if err := s.save(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadID(s.Workdir, s.ID); !errors.Is(err, ErrOldGit) {
+		t.Fatalf("load of an old overlay: %v, want ErrOldGit", err)
 	}
 }
 
