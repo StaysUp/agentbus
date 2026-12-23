@@ -1217,6 +1217,7 @@ var packageRoutes = []route{
 			"The reply says whether it is valid and, when it is not, the field and why: one refusal, the first found. " +
 			"It refuses any field that could hold a secret (by its name, such as api_key or token, or a value shaped like a key), a value that holds $inputs other than as the whole value $inputs.<name>, an input no field uses, and the kind program, which this release does not add yet; harness is no kind. " +
 			"An agent's spec is checked as POST /api/v0/agents checks its body, with each input's default, first enum value or a fitting sample in its place. " +
+			"An integration's spec is checked as POST /api/v0/integrations checks its body, the same way, and then with each value of each enum in turn. " +
 			"A policy's spec (allow, forbid, budget) is checked rule by rule: each action must be a level (read, write, delete, send, permissions), an operation's name such as startTurn, or tool:read, tool:write, tool:send or tool:delete; " +
 			"on, present, and each resource of except must be Type::name of a known type (Agent, Session, Turn, Workspace, Key, Tool, Model) whose name that type's own names allow, with only a trailing *; an action name in except only under a rule on the level it is filed under, and a tool call's except only tools; " +
 			"an input only in on, each one required or with a default, and its default and every enum value a resource; a decimal only in budget.limit_usd. The check of a policy limits nothing: nothing reads a policy package yet.",

@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,7 +18,8 @@ import (
 )
 
 // checkIntegration checks an integration package's spec: its expressions,
-// and integration's own check with a sample value in place of each input.
+// integration's own check with a sample value in place of each input, and
+// then with each value of each enum.
 func checkIntegration(p Package) *Refusal {
 	used := map[string]bool{}
 	if r := walkInputs(p.Spec, "spec", p.Inputs, used); r != nil {
@@ -45,6 +47,32 @@ func checkIntegration(p Package) *Refusal {
 	}
 	if _, r := integrationInput(fillTree(p.Spec, vals, nil).(map[string]any), "spec"); r != nil {
 		return r
+	}
+	return checkIntegrationEnums(p, vals)
+}
+
+// checkIntegrationEnums refuses an enum value an add can never take: a
+// person may pick any of them. Each is tried with the other inputs at vals,
+// their samples. A refusal of a field another input fills is not the
+// value's: the person may send one that fits.
+func checkIntegrationEnums(p Package, vals map[string]string) *Refusal {
+	if p.Inputs == nil {
+		return nil
+	}
+	for _, name := range sortedKeysOf(p.Inputs.Properties) {
+		for n, value := range p.Inputs.Properties[name].Enum {
+			try := maps.Clone(vals)
+			try[name] = value
+			filled := map[string]string{}
+			_, r := integrationInput(fillTree(p.Spec, try, filled).(map[string]any), "spec")
+			if r == nil {
+				continue
+			}
+			if by, ok := filled[strings.TrimPrefix(r.Field, "spec.")]; ok && by != name {
+				continue
+			}
+			return refuse("inputs.properties."+name+".enum["+strconv.Itoa(n)+"]", "as %s: %s", r.Field, r.Why)
+		}
 	}
 	return nil
 }
@@ -113,6 +141,9 @@ func fill(v any, field string, vals map[string]string, filled map[string]string)
 		return out
 	case string:
 		if m := exprShape.FindStringSubmatch(v); m != nil {
+			if filled != nil {
+				filled[strings.TrimPrefix(field, "spec.")] = m[1]
+			}
 			return vals[m[1]]
 		}
 	}
