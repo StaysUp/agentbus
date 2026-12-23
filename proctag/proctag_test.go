@@ -188,3 +188,21 @@ func TestListReadsThrough(t *testing.T) {
 		t.Fatal("Through(nil) left a reader")
 	}
 }
+
+// Signal hands on the process as it was read, its start time too, and says
+// when the signal did not go out.
+func TestProcSignal(t *testing.T) {
+	was := kill
+	t.Cleanup(func() { kill = was })
+	var sent []string
+	kill = func(pid int, start int64, sig syscall.Signal) error {
+		sent = append(sent, fmt.Sprintf("%d %d %d", pid, start, int(sig)))
+		return errGone
+	}
+	if err := (Proc{PID: 10, Start: 7}).Signal(syscall.SIGTERM); err != errGone {
+		t.Errorf("Signal to a process that has gone: %v, want errGone", err)
+	}
+	if want := []string{fmt.Sprintf("10 7 %d", int(syscall.SIGTERM))}; !slices.Equal(sent, want) {
+		t.Errorf("Signal sent %q, want %q", sent, want)
+	}
+}

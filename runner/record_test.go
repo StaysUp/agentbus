@@ -34,6 +34,7 @@ func (f *fakeControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var b jobs.RecordBatch
 		if json.NewDecoder(r.Body).Decode(&b) != nil || len(b.Events) > jobs.MaxBatch {
 			f.refused++
+			markControl(w)
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}

@@ -433,23 +433,33 @@ func TestDueFactsHaveOneWriter(t *testing.T) {
 	checkDue(t, st, []string{"turn.asked " + j.Turn})
 }
 
-// A take whose turn.asked cannot be written hands nothing over. The attempt
-// was never started, so once its lease runs out the job is taken again.
+// A take whose turn.asked cannot be written hands nothing over, and gives its
+// claim back at once: the next take runs the job, with no clock moved and no
+// sweep, not a lease later. The claim was never handed over and goes as its
+// lease running out would (queue.TestGiveBackQueuesAnUnstartedClaimAtOnce
+// holds that it never starts), and the job's turn.asked is written once.
+// (2026-12-23: the claim was kept, and the job waited out its 30 s lease.)
 func TestTakeHandsOverNothingUnrecorded(t *testing.T) {
-	e, rec, clock := newFailingEnv(t)
+	e, rec, _ := newFailingEnv(t)
 	j := dueTurn(t, e.q, "", "")
 	rec.set(1, 0)
 	var got TakenWork
 	if code := send(t, e.srv, e.tok, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &got); code != 500 || got.Job != nil {
 		t.Fatalf("take with the record failing: %d %+v", code, got.Job)
 	}
-	clock.add(time.Hour)
-	if _, err := e.q.Sweep(); err != nil {
+	first, err := e.q.Get(queue.DefaultTeam, j.ID)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if first.State != queue.Queued || first.Attempt != "" {
+		t.Fatalf("the job after the failed take: %s, attempt %q; want queued with none", first.State, first.Attempt)
 	}
 	got = TakenWork{}
 	if code := send(t, e.srv, e.tok, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &got); code != 200 || got.Job == nil || got.Job.ID != j.ID {
 		t.Fatalf("take again: %d %+v", code, got.Job)
+	}
+	if got.Attempt.Number != 2 {
+		t.Fatalf("the second take's attempt is number %d, want 2: the claim given back was the first", got.Attempt.Number)
 	}
 	checkDue(t, e.st, []string{"turn.asked " + j.Turn})
 }
@@ -671,4 +681,39 @@ func TestNoLogIsNoFault(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkDue(t, st, []string{"turn.asked " + good.Turn})
+}
+
+// A message offered as a note becomes a turn when a runner takes it, so the
+// claim itself makes its turn.asked due. A take that cannot write it gives
+// the claim back, and the turn stays shown: the next take runs it, and its
+// turn.asked and turn.taken are each written once, in order.
+func TestAGivenBackNoteIsAskedOnce(t *testing.T) {
+	e, rec, _ := newFailingEnv(t)
+	e.up(t)
+	a := dueTurn(t, e.q, "", "")
+	ja, base := e.take(t, queue.KindTurn)
+	b := dueTurn(t, e.q, "", a.Session)
+	if !b.Hidden() {
+		t.Fatalf("the message is not hidden: steer %q", b.Links.Steer)
+	}
+	// The session's copy is on this runner, so its next turn comes here.
+	if code := send(t, e.srv, e.tok, "POST", base+"/finish", FinishCall{Number: 1, Status: queue.Finished, Result: []byte(`{}`),
+		Session: string(a.Session), Workspace: &queue.Workspace{Kind: queue.WorkspaceCopy, Space: a.ID}}, nil); code != 200 {
+		t.Fatalf("finish: %d", code)
+	}
+	e.ended(t, a.ID)
+	e.turnEnded(t, ja)
+	rec.set(1, 0)
+	var got TakenWork
+	if code := send(t, e.srv, e.tok, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &got); code != 500 || got.Job != nil {
+		t.Fatalf("take with the record failing: %d %+v", code, got.Job)
+	}
+	got = TakenWork{}
+	if code := send(t, e.srv, e.tok, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &got); code != 200 || got.Job == nil || got.Job.ID != b.ID {
+		t.Fatalf("take again: %d %+v", code, got.Job)
+	}
+	if code := send(t, e.srv, e.tok, "POST", "/api/v0/runner/attempts/"+got.Attempt.ID+"/start", AttemptCall{Number: got.Attempt.Number}, nil); code != 200 {
+		t.Fatalf("start: %d", code)
+	}
+	checkDue(t, e.st, []string{"turn.asked " + a.Turn, "turn.taken " + a.Turn, "turn.asked " + b.Turn, "turn.taken " + b.Turn})
 }

@@ -219,6 +219,8 @@ type API struct {
 	keyUse keyUses
 	// keyReqs are each key's requests in flight, ended by its revoke.
 	keyReqs keyRequests
+	// turnWaits are the reads waiting for a turn to end (turnwait.go).
+	turnWaits turnWaits
 
 	// deciding holds the ids of approvals an answer is in flight for, so two
 	// at once (two tabs, a retry) do not both move the settings or start two
@@ -429,6 +431,11 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// There the token on every API request is the guard, and a rebound page
 	// does not have it. The docs and the description need no token either
 	// way; they hold nothing of the person's.
+	if strings.HasPrefix(r.URL.Path, "/api/v0/runner/") {
+		// A runner reads a refusal as control's only with the mark, and the
+		// ones made here (the Host check) never reach jobs.ServeHTTP.
+		w.Header().Set(jobs.ReplyHeader, jobs.ReplyControl)
+	}
 	if !a.cfg.AnyHost && !slices.Contains(a.hosts, r.Host) {
 		// Before anything else, and without Allow-Origin: a page reaching
 		// us through DNS rebinding learns nothing.

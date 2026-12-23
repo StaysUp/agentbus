@@ -58,6 +58,10 @@ func TestHotReadsUseTheirIndexes(t *testing.T) {
 		{"run.ended of a hold", runEndedOfHoldSQL, []any{"s", "h"}, []string{"INDEX events_session_kind (session=? AND kind=?)"}, ""},
 		{"EventByID", eventByIDSQL, []any{"", "", "x"}, []string{"INDEX events_id (session=? AND turn=? AND <expr>=?)"}, ""},
 		{"WorkspaceOutcome", workspaceOutcomeSQL, []any{"ws", "x"}, []string{"INDEX events_workspace"}, ""},
+		{"copyEnds", copyEndsSQL, []any{"s"},
+			[]string{"INDEX events_session_kind (session=? AND kind=?)", "INDEX events_workspace (<expr>=? AND kind=? AND rowid>?)"}, ""},
+		{"Continuation's told", lastToldSQL, []any{"s"},
+			[]string{"INDEX events_session_kind (session=? AND kind=?)", "INDEX events_turn_kind (session=? AND turn=? AND kind=?)"}, ""},
 		{"lastAction", lastActionSQL, []any{"ws"}, []string{"INDEX events_workspace"}, ""},
 		{"Applied", appliedSQL, []any{"ws"}, []string{"INDEX events_turn_workspace", "INDEX events_turn_kind", "INDEX events_workspace", "INDEX events_session_kind"}, ""},
 		// The page of a session's turns: its calls by events_turn_kind, its

@@ -209,8 +209,14 @@ type Outcome struct {
 
 // Fixed words.
 const (
-	whyRemote      = "the remote could not be reached, or did not take the credential"
-	whyUnread      = "the remote has no such repository, or the credential cannot read it"
+	whyToken       = "the remote refused the token (401); set the integration's secret again, with a token the remote takes"
+	whyRequest     = "the remote refused the request (403); the token may not be allowed to do this, or the remote may have another reason, such as a rate limit"
+	whyRemote      = "the remote could not be reached: no answer came from it"
+	whyAnswer      = "the remote answered in a way AgentBus does not read"
+	whyKept        = "what the remote sent could not be read or kept"
+	whyUnread      = "the remote has no such repository, or the token cannot read it"
+	whyNotAsked    = "the request was not sent to the remote"
+	whyEnded       = "the request ended before the remote answered"
 	whyMirror      = "the mirror of the repository could not be read or written"
 	whyBody        = "the request's body could not be read, or is larger than AgentBus takes (256 MiB)"
 	whyType        = "the request is not git's smart HTTP"
