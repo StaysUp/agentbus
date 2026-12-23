@@ -237,8 +237,14 @@ const (
 // login its turn runs on (home_login). A runner sends logins only to a
 // control whose answers name 18 or more, so a runner of 18 under a control
 // of 17 is not refused for the key; control still takes runners of 13 to
-// 17, which send none.
-const ProtocolVersion = 18
+// 17, which send none. 19: a record batch may carry one event too big for a
+// batch in parts (RecordBatch.EventPiece, EventParts), of any turn, and a
+// runner may send record.left_out for an event bigger than MaxEventBytes. A
+// runner of 19 never works under a control of 18: control refuses a runner
+// protocol newer than its own at the take (speaks), and a runner refuses a
+// control older than itself (runner's refuseControl). So a runner sends them
+// to every control it works under, with no check of control's protocol.
+const ProtocolVersion = 19
 
 // MinProtocol is the oldest runner protocol control takes. A runner of
 // MinProtocol to ProtocolVersion speaks the same routes and fields; only
@@ -311,10 +317,16 @@ type Server struct {
 	prices *cost.Table
 	fin    *finisher   // control's one ender of jobs, with a record (finisher.go)
 	parts  partUploads // pieces being joined from a runner's parts (parts.go)
-	// storing, when set, runs in the record route after its attempt check
-	// and before it stores the batch: a test's hook, to lose the turn in
-	// between.
-	storing func()
+	joins  eventJoins  // events being joined from a runner's parts (eventjoin.go)
+	// lost closes lost turns in the record, for the sweep and a take
+	// (CloseLost). lostMu is held for a look of it, and while the record
+	// route stores a run's start.
+	lostMu sync.Mutex
+	lost   LostCloser
+	// checked and storing, when set, are a test's hooks in the record route,
+	// to lose the turn in between: checked runs after the attempt check,
+	// storing right before the batch is stored.
+	checked, storing func()
 	// Logf writes one line to the service log for each runner that
 	// enrolls. Set before serving; nil: none.
 	Logf func(format string, args ...any)
@@ -1231,7 +1243,9 @@ func (s *Server) take(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
 			return
 		}
 		if ok {
-			if j.Kind == queue.KindTurn && !s.recordDue() { // its turn.asked, before its runner can start it (due.go)
+			// Before its runner can start it: its turn.asked (due.go), and the
+			// end of a lost turn before it in its session (closedLost).
+			if j.Kind == queue.KindTurn && !(s.recordDue() && s.closedLost()) {
 				// Not handed over: the claim goes back at once, so the job
 				// runs on the next take, not a lease later (queue.GiveBack).
 				_ = s.cfg.Queue.GiveBack(rn.ID, a.ID, a.Number)
@@ -1594,6 +1608,7 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 	// The route only saves the finish (Accept) and waits: control's one
 	// finisher writes its outcome to the record and then ends the job
 	// (finisher.go). The same finish sent again changes nothing.
+	defer s.fin.expect(r.PathValue("id"))()
 	cur, ended, err := s.cfg.Queue.Accept(rn.ID, r.PathValue("id"), b.Number, f)
 	if err != nil {
 		s.queueError(w, err)

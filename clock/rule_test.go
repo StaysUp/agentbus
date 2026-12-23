@@ -115,7 +115,7 @@ var clockAllowed = map[string]int{
 	"cmd/agentbus/opensock.go": 5, // the socket server's limits; its probe and client
 	"netjail/netjail.go":       5,
 	// The command: settle waits (guess), count at stop (real), service paces, the test-clock skew.
-	"cmd/agentbus/main.go":       14,
+	"cmd/agentbus/main.go":       13,
 	"cmd/agentbus/builtin.go":    4,
 	"cmd/agentbus/folderside.go": 1, // the folder sweep's pace
 	"cmd/agentbus/signin.go":     1, // how long a sign-in page is kept

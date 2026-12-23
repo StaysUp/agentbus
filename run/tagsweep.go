@@ -57,7 +57,8 @@ func (d *ending) list() ([]proctag.Proc, error) {
 
 // warnTagged sends SIGTERM to each process that carries the turn's tag and is
 // not in its tree, once: the tree signals its own. It logs their pids before
-// it signals them, and returns the tagged processes that run, the tree's too.
+// it signals them, and returns the tagged processes that run, the tree's too,
+// with those a listing before found that have not ended (proctag.Seen).
 // An error says they could not be listed, which is not that none runs.
 func (d *ending) warnTagged(killAt time.Time) (running []proctag.Proc, err error) {
 	if d.turn == "" {
@@ -72,13 +73,15 @@ func (d *ending) warnTagged(killAt time.Time) (running []proctag.Proc, err error
 	if err != nil {
 		return nil, err
 	}
+	for _, p := range ps {
+		if p.Of(d.turn) {
+			running = append(running, p)
+		}
+	}
+	running = d.seen.With(running)
 	var pids []int
 	var found []proctag.Proc
-	for _, p := range ps {
-		if !p.Of(d.turn) {
-			continue
-		}
-		running = append(running, p)
+	for _, p := range running {
 		if start, ok := d.warned[p.PID]; (ok && start == p.Start) || d.tree.has(p.PID, p.Start) {
 			continue
 		}
@@ -94,7 +97,8 @@ func (d *ending) warnTagged(killAt time.Time) (running []proctag.Proc, err error
 	return running, nil
 }
 
-// stopTagged waits until no process carries the turn's tag, and sends
+// stopTagged waits until no process carries the turn's tag, and every one that
+// did has ended, and sends
 // SIGKILL at killAt to every one that still does, also one started since,
 // each named on a run.kill line before its first. It sends it again every
 // tagPoll, for proctag.KillWait at most: what is left then is stuck in the

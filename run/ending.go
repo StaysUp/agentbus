@@ -6,6 +6,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/staysup/agentbus/proctag"
 )
 
 // Why a turn or a command ends before its child ends by itself. Each is the
@@ -45,6 +47,7 @@ type ending struct {
 
 	tagMu  sync.Mutex
 	warned map[int]int64 // the processes only the tag found that got SIGTERM, with their start times
+	seen   proctag.Seen  // the processes the tag found that have not ended
 	over   bool          // the end is over: a listing that comes later signals nothing
 
 	unlisted chan struct{}                        // closed when the end's listings have had their time (listWait)
@@ -55,7 +58,7 @@ func newEnding(tree *procTree, turn, who string, grace time.Duration, logf func(
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
-	return &ending{tree: tree, turn: turn, who: who, grace: grace, logf: logf, exited: exited, warned: map[int]int64{},
+	return &ending{tree: tree, turn: turn, who: who, grace: grace, logf: logf, exited: exited, warned: map[int]int64{}, seen: proctag.Seen{},
 		unlisted: make(chan struct{}), after: time.After}
 }
 

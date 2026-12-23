@@ -222,6 +222,14 @@ type outEntry struct {
 // get through is passed over: an hour of passes.
 const outboxSkipMax = int(time.Hour / OutboxEvery)
 
+// outboxRoomSkip is how many drain passes an entry waits between two asks
+// for room on control for a large event: 10 seconds, always. Its place in
+// control's line is kept for 30 seconds without an ask (jobs/eventjoin.go,
+// waitKeep), so it is not passed over for longer and longer, as an entry
+// whose batch does not get through is, or it would start at the line's end
+// each time (Fable, 2026-12-23).
+const outboxRoomSkip = int(10 * time.Second / OutboxEvery)
+
 func (r *Runner) entryOf(attemptID string) *outEntry {
 	r.entriesMu.Lock()
 	defer r.entriesMu.Unlock()
@@ -246,12 +254,16 @@ func (e *outEntry) paced() bool {
 	return false
 }
 
-// drained notes how the drain's pass of the entry went; called under its
-// lock.
-func (e *outEntry) drained(took bool, v verdict) {
+// drained notes how the drain's pass of the entry went, noRoom that it ended
+// on control having no room for a large event; called under its lock.
+func (e *outEntry) drained(took bool, v verdict, noRoom bool) {
 	if took || v == heard {
 		e.lost.n, e.backoff = 0, 0
 		e.lost.mark = e.lost.r.answers.Load()
+		return
+	}
+	if noRoom {
+		e.skip = outboxRoomSkip
 		return
 	}
 	e.lost.note(v)
@@ -414,7 +426,12 @@ func (r *Runner) drainOutbox(ctx context.Context) {
 			continue
 		}
 		if e, ok := r.readEntry(d); ok && !oe.paced() {
-			oe.drained(r.drainOne(ctx, r.entryAttempt(e), e.Session, true, time.Since(e.Opened) > OutboxMaxAge))
+			at := r.entryAttempt(e)
+			took, v := r.drainOne(ctx, at, e.Session, true, time.Since(e.Opened) > OutboxMaxAge)
+			at.mu.Lock()
+			noRoom := at.noRoom
+			at.mu.Unlock()
+			oe.drained(took, v, noRoom && !took)
 		}
 		oe.mu.Unlock()
 	}
@@ -510,7 +527,17 @@ func (r *Runner) flushSession(ctx context.Context, session string, self *attempt
 				at = r.entryAttempt(e)
 			}
 			var v verdict
+			at.mu.Lock()
+			at.tooLarge, at.noRoom = false, false
+			at.mu.Unlock()
 			took, v = r.drainOne(call, at, e.Session, false, false)
+			at.mu.Lock()
+			tooLarge, noRoom := at.tooLarge, at.noRoom
+			at.mu.Unlock()
+			self.mu.Lock()
+			// The last try's reason stands: the one the flush ended on.
+			self.flushTooLarge, self.flushNoRoom = tooLarge, noRoom && !took
+			self.mu.Unlock()
 			if v == noAnswer && !said {
 				said = true
 				r.cfg.Logf("outbox.flush_waits job=%s session=%s", self.job.ID, session)
@@ -536,6 +563,16 @@ func (r *Runner) flushSession(ctx context.Context, session string, self *attempt
 // FlushFailed is why a turn did not start when control did not take what
 // this runner held of the session's earlier turns.
 const FlushFailed = "control does not hold all of this session's earlier turns yet, and this runner could not send them, so the turn did not start; check that the runner reaches control, then send it again"
+
+// FlushNoRoom is why a turn did not start when control had no room for an
+// event of the session's earlier turns sent in parts (jobs/eventjoin.go):
+// other turns' large events held it.
+const FlushNoRoom = "control is taking other large events now and had no room for one of this session's earlier turns, so the turn did not start; send it again in a few minutes"
+
+// FlushTooLarge is why a turn did not start when a proxy before control
+// refused what this runner held of the session's earlier turns as larger
+// than its body limit, even one part alone (send).
+const FlushTooLarge = "this session's earlier turns could not be sent to control: a proxy before control refused them as larger than its body limit, so the turn did not start; raise that proxy's limit (nginx: client_max_body_size), then send it again"
 
 // liveAttempt is the attempt id this runner works on now, or nil.
 func (r *Runner) liveAttempt(attemptID string) *attempt {

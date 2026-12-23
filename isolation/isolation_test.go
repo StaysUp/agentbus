@@ -16,7 +16,7 @@ import (
 )
 
 // fixture writes files under dir: path -> content.
-func fixture(t *testing.T, dir string, files map[string]string) {
+func fixture(t testing.TB, dir string, files map[string]string) {
 	t.Helper()
 	for p, c := range files {
 		full := filepath.Join(dir, filepath.FromSlash(p))

@@ -47,6 +47,8 @@ var keptFields = map[string][]string{
 		"Previewed.Turn", "Previewed.Turns", "Origin.Session", "Origin.Turn", "Wall.Settings",
 		// A secret's version, random (credentials.Files).
 		"SecretVersion",
+		// The event a record.left_out stands for, by its id.
+		"LeftOut.Event",
 		// An API key's id, wherever the record names who acted (0.6.15).
 		"KeyID", "From.KeyID", "By.KeyID", "By.Session", "By.Turn", "Applied.By.KeyID", "Discarded.By.KeyID", "Failed.By.KeyID", "Updated.By.KeyID", "Added.From.KeyID"},
 	// Names and paths: of a model, a tool, a harness, a folder, a file, a
@@ -63,6 +65,8 @@ var keptFields = map[string][]string{
 		"Secret",
 		// An integration's name, a package's (packages.NameShape).
 		"Integration",
+		// A repository's name, from the turn's own request: matched.
+		"Repository",
 		// Made by the vendor (a tool call's id) or the caller (an idempotency
 		// key): matched, though they look like ids.
 		"ToolID", "IdempotencyKey",
@@ -80,6 +84,9 @@ var keptFields = map[string][]string{
 		"Origin.Kind", "Origin.TurnKind", "By.Kind", "Added.From.Kind", "SecretSource",
 		// What an integration's call does: tool:read, tool:send or tool:delete.
 		"IntegrationKind",
+		// The kind of the event a record.left_out stands for: a kind a runner
+		// sends (jobs.RunnerKinds).
+		"LeftOut.Kind",
 		// Permission bits AgentBus writes as four octal digits.
 		"Previewed.Files.OldMode", "Previewed.Files.NewMode",
 		// Why no diff could be made: fixed wording (workspace.DiffsNoGit).

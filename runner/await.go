@@ -52,7 +52,11 @@ package runner
 // 503 or 504 while control restarts, does not, while it passes control's own
 // replies on with the mark. So a status with the mark is control's answer,
 // and any other non-2xx is no answer from control: callLimit answers it as
-// errNotControl, for every call of the runner. A control before 0.7.2 marks
+// errNotControl, for every call of the runner. One such status is told
+// apart, for one purpose: a proxy's 413 (errTooLarge, still errNotControl,
+// so still no answer) makes the runner send less, a record batch half the
+// size (send) or a finish with its changes cut down (smallFinish). It ends
+// no work. A control before 0.7.2 marks
 // nothing, so its 2xx alone tell the runner it is here, and each of its
 // refusals counts as a call that does not get through; a release runner
 // refuses such a control at its start (refuseControl, on its 2xx), so only a

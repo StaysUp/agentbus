@@ -19,7 +19,14 @@ release, though it never sees a token.
    (`tools/pack-cockpit.sh`), so `StaysUp/agentbus-cockpit` needs `vX.Y.Z` before this repo does.
    **Tag the registry too.** The release packs the registry's packages at the tag of the same
    name (`tools/pack-registry.sh`), so `StaysUp/agentbus-registry` needs `vX.Y.Z` as well. A dry
-   run packs the registry's `main`.
+   run packs the registry's `main`. In both, the build stops before anything is published when:
+   - the registry lacks a package that `tools/release-packages.txt` names;
+   - this version's `agentbus packages check` refuses a package;
+   - a package copied into `packages/testdata/registry` for the tests is not the registry's file.
+     Change a package in the registry first, then copy it here.
+
+   The build clones the public registry for this, so it needs the network. It needs no secret.
+   So run a dry run of `main` before you tag the registry (step 3 uses it too).
 2. **Write the notes.** Add `release-notes/vX.Y.Z.md` on `main`, reviewed like any change. It
    becomes the release body word for word. In the same change, run
    `sh tools/changelog-join.sh X.Y.Z`. It moves every file in `changes/` into `CHANGELOG.md`
@@ -65,7 +72,8 @@ and git drops tag-message lines that start with `#`, which Markdown headings nee
 ## Dry run
 
 Actions → Release → Run workflow, on any branch. `build` makes a snapshot named after the last
-tag, with that tag's cockpit, and gathers what a release would publish. The files are kept as the
+tag, with that tag's cockpit and the registry's `main`, checks the registry's packages as a
+release does, and gathers what a release would publish. The files are kept as the
 run's `release` artifact for 7 days. Nothing is published and no secret is read.
 
 ## One-time setup: the Homebrew tap token

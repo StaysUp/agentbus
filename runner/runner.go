@@ -208,7 +208,11 @@ type Runner struct {
 	// answers counts the replies control itself sent to this runner's calls
 	// (client, await.go): a wait for control reads from it whether control is
 	// here while one call does not get through.
-	answers    atomic.Uint64
+	answers atomic.Uint64
+	// batch is the most bytes a record batch holds (batchCap): learned from
+	// a proxy's 413s, halved on each and grown back after a run that went
+	// through (blobs.Limit, the same rule as the packs').
+	batch      blobs.Limit
 	clientOnce sync.Once
 	counted    *http.Client
 	// clock, for tests only: the waits between tries of a wait for control
@@ -1013,6 +1017,15 @@ type attempt struct {
 	// deliver lets the finish go on it, the record staying in the outbox.
 	heard     verdict
 	unreached bool
+	// tooLarge: a proxy before control refused one item of the record
+	// alone as larger than its body limit (send); flushTooLarge: a flush of
+	// the session's earlier turns failed on it (flushSession), so the turn
+	// fails with FlushTooLarge.
+	tooLarge, flushTooLarge bool
+	// noRoom: control had no room for an event of the record sent in parts
+	// (sendEvent); flushNoRoom: a flush failed on it, so the turn fails with
+	// FlushNoRoom.
+	noRoom, flushNoRoom bool
 	// changesUnsent: the turn's changes did not get through to control's
 	// store while control answered the runner's other calls (deliver).
 	changesUnsent bool
@@ -1445,9 +1458,20 @@ func (at *attempt) deliver(run context.Context, f queue.Finish) bool {
 		}
 	}
 	f.LastSeq = at.lastSeq()
-	end := waitAs(forOutcome, func() verdict {
+	// The finish goes whole, and small when it does not get through
+	// (smallFinish): at once on a proxy's 413, which never gets better, or
+	// once the whole one ended unreached.
+	body, small := f, false
+	shrink := func(why string) {
+		small, body = true, smallFinish(f)
+		at.r.cfg.Logf("job %s: the turn's finish %s; it goes with its changes cut down (smallFinish)", at.job.ID, why)
+	}
+	try := func() verdict {
 		var j queue.Job
-		status, err := at.post(ctx, "finish", jobs.Finishing(at.a.Number, f), &j, nil)
+		status, err := at.post(ctx, "finish", jobs.Finishing(at.a.Number, body), &j, nil)
+		if errors.Is(err, errTooLarge) && !small {
+			shrink("is too big for the way to control (a proxy answered 413)")
+		}
 		v := verdictOf(status, err)
 		switch {
 		case v == heard && status == http.StatusOK:
@@ -1457,12 +1481,58 @@ func (at *attempt) deliver(run context.Context, f queue.Finish) bool {
 			at.r.cfg.Logf("job %s finish refused: %d", at.job.ID, status)
 		}
 		return v
-	})
+	}
+	end := waitAs(forOutcome, try)
+	if (end == awaitUnreached || end == awaitUnusable) && !small {
+		shrink("does not get through while control answers this runner")
+		end = wait(try)
+	}
 	if end != awaitHeard {
 		at.endUnreached(end, "its finish")
 		return false
 	}
 	return true
+}
+
+// smallFinishBody bounds the finish sent when the whole one does not get
+// through (deliver): well under a proxy's usual body limit (nginx's default
+// is 1 MB), while a whole finish may hold up to the protocol's MaxBody.
+const smallFinishBody = 256 << 10
+
+// smallFinish is f with what is large in its result cut down by the
+// changes' own Fit (the files' content, then their diffs, then files from
+// the end of the list), each marked as left out: ContentLeftOut, DiffsCut,
+// Truncated. The changeset it names is whole in control's blob store, so an
+// apply reads every change; the turn's own reply is in the record, never in
+// the finish. An apply's or a preview's result is cut the same way.
+//
+// It is another finish than f, so control takes only one of the two: an
+// attempt keeps the first finish it accepted, and answers a different one
+// with a conflict (queue.ErrFinishConflict, 409) and changes nothing. A
+// small finish after a whole one that arrived, its answer lost, is refused
+// so, and the whole one stands.
+func smallFinish(f queue.Finish) queue.Finish {
+	res, err := queue.ReadResult(f.Result) // a copy of its own: nothing of f is changed
+	if err != nil {
+		return f
+	}
+	c, a, p := res.Changes, res.Apply, res.Preview
+	res.Changes, res.Apply, res.Preview = nil, nil, nil
+	f.Result = mustJSON(res)
+	room := smallFinishBody - len(mustJSON(jobs.Finishing(0, f))) - finishMargin
+	switch {
+	case c != nil:
+		c.Fit(room)
+		res.Changes = c
+	case a != nil:
+		a.Fit(room)
+		res.Apply = a
+	case p != nil:
+		p.Fit(room)
+		res.Preview = p
+	}
+	f.Result = mustJSON(res)
+	return f
 }
 
 // endUnreached logs a turn's end that does not get through to control while
@@ -1481,6 +1551,26 @@ const changesUnsent = "the turn's changes did not get through to control's store
 // MaxRecordBatch bounds the event bytes of one record batch, under the
 // protocol's body limit.
 const MaxRecordBatch = jobs.MaxBody * 3 / 4
+
+// batchCap is the most bytes a record batch of this runner holds now:
+// MaxRecordBatch, or less once a proxy refused a batch as too large
+// (shrinkBatch).
+func (r *Runner) batchCap() int { return int(r.batch.Cap(MaxRecordBatch)) }
+
+// batchWent notes a record batch control took: after a run of them the
+// size learned grows back (blobs.Limit.Went).
+func (r *Runner) batchWent(size int) { r.batch.Went(MaxRecordBatch, int64(size)) }
+
+// shrinkBatch halves the batch size after a proxy refused a batch of size
+// bytes as too large (an unmarked 413): the same items go again in batches
+// of at most half of it, down to one item each (send, attach). The size
+// grows back after a run of batches that went through (blobs.Limit); a
+// runner that starts learns it again, one refusal per halving.
+func (r *Runner) shrinkBatch(size int) {
+	if half, smaller := r.batch.Refused(int64(size)); smaller {
+		r.cfg.Logf("runner.record_too_large bytes=%d: a proxy before control refused a record batch as too large; batches now hold at most %d bytes", size, half)
+	}
+}
 
 // addChanges puts what the job changed in its copy into f's result, and for
 // a session's first job the session and its workspace, so the session's
@@ -1921,8 +2011,17 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 				return
 			}
 			at.space = nil
+			why := FlushFailed
+			at.mu.Lock()
+			switch {
+			case at.flushTooLarge:
+				why = FlushTooLarge
+			case at.flushNoRoom:
+				why = FlushNoRoom
+			}
+			at.mu.Unlock()
 			at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup,
-				Result: mustJSON(queue.Result{Refused: FlushFailed, Status: http.StatusServiceUnavailable})})
+				Result: mustJSON(queue.Result{Refused: why, Status: http.StatusServiceUnavailable})})
 			return
 		}
 		c, err := r.continuation(string(sp.Session))
@@ -3146,6 +3245,13 @@ func callLimit(ctx context.Context, c *http.Client, u, token string, body, out, 
 		// read as it is: no proxy makes one up, and a control before 0.7.2
 		// marks nothing, so its answers still stand.
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		if resp.StatusCode == http.StatusRequestEntityTooLarge {
+			// One status is read, for one purpose: a proxy with a body
+			// limit (nginx's default is 1 MB) answers 413 for good, so the
+			// runner sends less (send, deliver). It is still no answer from
+			// control (errTooLarge is errNotControl), and ends nothing.
+			return 0, errTooLarge
+		}
 		return 0, errNotControl
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, limit))
@@ -3179,6 +3285,9 @@ var (
 	errReplyUnread   = errors.New("runner: the reply could not be read")
 	errReplyNotJSON  = errors.New("runner: the reply is not the expected JSON")
 	errNotControl    = errors.New("runner: the reply did not come from control")
+	// errTooLarge: a proxy, not control, refused the body as too large
+	// (413). errors.Is reads it as errNotControl too.
+	errTooLarge = fmt.Errorf("runner: a proxy refused the body as too large: %w", errNotControl)
 )
 
 // unsent names why a request got no reply, as one of callLimit's errors.

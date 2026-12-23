@@ -107,7 +107,7 @@ var copyAllowed = []string{
 	// folder or a snapshot of it, before any turn runs there. A copy a turn
 	// wrote is read through roots instead: its repos by gitWork.rt
 	// (mirrorGit, readCopy, saveGitRulesIn), a fork's top by ownGit.
-	"isolation/enclosing.go enclosedTracked os.Stat",
+	"isolation/enclosing.go saveTopOffDisk os.Stat",
 	"isolation/enclosing.go gitWork.repoAbove os.ReadFile",
 	"isolation/enclosing.go gitWork.tracked os.Stat",
 	"isolation/enclosing.go isGitDir os.Stat",

@@ -311,8 +311,8 @@ func setIdleDays(t *testing.T, l *lifeRig, n int) {
 }
 
 // Retention archives a session idle for the setting's days by the queue's
-// clock, 7 by default, and none idle less, with work waiting, or brought back
-// since. 0 is off.
+// clock, and none idle less, with work waiting, or brought back since. 0 is
+// off.
 func TestRetentionArchivesIdleSessions(t *testing.T) {
 	const day = 24 * time.Hour
 	l := newLifeRig(t)
@@ -342,6 +342,7 @@ func TestRetentionArchivesIdleSessions(t *testing.T) {
 	young := mk()
 	l.turn(r, busyWS, busy)
 	l.pass(4*day - time.Second)
+	setIdleDays(t, l, 7)
 	retain(0) // a second short of 7 days
 	l.pass(time.Second)
 	setIdleDays(t, l, 0)
@@ -362,8 +363,38 @@ func TestRetentionArchivesIdleSessions(t *testing.T) {
 	}
 }
 
-// Retention comes once a day, and first a day after the release that has it
-// starts, so the setting can be changed before anything goes.
+// With the default policy no session is archived by itself, however long it is
+// idle, and none once another setting is changed. The person's 7 days archives
+// it.
+func TestRetentionIsOffByDefault(t *testing.T) {
+	l := newLifeRig(t)
+	r := l.machine()
+	ws := l.workspace(r)
+	s := l.session(ws)
+	l.ran(r, ws, s)
+	day := func() {
+		l.life.Tick() // books the first pass, or is one
+		l.pass(24 * time.Hour)
+		l.life.Tick()
+	}
+	l.pass(365 * 24 * time.Hour)
+	day()
+	quiet := 45
+	if _, _, err := l.db.ChangePolicy(settings.Policy{Workspaces: settings.Workspaces{PutAwayAfterMinutes: &quiet}}, settings.Any); err != nil {
+		t.Fatal(err)
+	}
+	day()
+	if l.isArchived(s) || len(l.removals()) != 0 {
+		t.Fatalf("a year idle with the default policy: archived %v, %d removals", l.isArchived(s), len(l.removals()))
+	}
+	setIdleDays(t, l, 7)
+	day()
+	if !l.isArchived(s) || len(l.removals()) != 1 {
+		t.Fatalf("a year idle at 7 days: archived %v, %d removals", l.isArchived(s), len(l.removals()))
+	}
+}
+
+// Retention comes once a day, and first a day after control first starts.
 func TestRetentionComesOnceADay(t *testing.T) {
 	l := newLifeRig(t)
 	r := l.machine()
