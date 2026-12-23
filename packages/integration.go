@@ -180,9 +180,6 @@ func fill(v any, field string, vals map[string]string, filled map[string]string)
 		return out
 	case string:
 		if m := exprShape.FindStringSubmatch(v); m != nil {
-			if filled != nil {
-				filled[strings.TrimPrefix(field, "spec.")] = m[1]
-			}
 			return vals[m[1]]
 		}
 	}
