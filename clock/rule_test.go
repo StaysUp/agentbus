@@ -121,6 +121,9 @@ var clockAllowed = map[string]int{
 	"testchild/testchild.go": 1,
 	// A dev tool that times turns; not shipped.
 	"tools/bench/main.go": 16,
+	// A dev tool's one fetch limit (its client's Timeout), so a stalled
+	// download ends; not shipped.
+	"tools/pricecheck/main.go": 1,
 	// Node: two timers in the wall's launcher, checked by text.
 	"wall/launch.mjs": 2,
 }
