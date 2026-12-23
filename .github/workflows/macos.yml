@@ -4,8 +4,10 @@ name: macOS (advisory)
 # and no branch rule waits for it. GitHub cancels a macOS job that got no
 # machine in 15 minutes, with no step run and no test failing (seen from
 # 2026-12-07 on), so its result cannot be required. The check that counts is
-# a maintainer's: before a landing they run the full gate on a Mac, on the
-# exact commit. A test that fails here is still worth reading.
+# a maintainer's: before a landing they run make gate-fast on a Mac, on the
+# exact commit. That leaves SQLite's own code out of the race detector, so
+# these jobs are the only macOS run that checks it. A test that fails here is
+# still worth reading.
 #
 # Not on main: a landing's commit was pushed to land/* first, and the
 # squash merge gives main the same files.
@@ -26,7 +28,7 @@ concurrency:
 
 jobs:
   # The same parts as ci.yml's, in two jobs: gate-rest, and every group of
-  # cmd/agentbus's tests one after another (gate-groups).
+  # the grouped packages' tests one after another (gate-groups).
   #
   # gate-rest on macOS runs the real-wall tests of wall and run too: srt is
   # installed and AGENTBUS_WALL_REQUIRED=1 makes a missing or broken srt

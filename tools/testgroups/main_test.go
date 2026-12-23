@@ -18,7 +18,7 @@ func TestEveryTestInExactlyOneGroup(t *testing.T) {
 	for i := 0; i < 200; i++ {
 		names = append(names, fmt.Sprintf("TestGen%d", i))
 	}
-	for n := 1; n <= 5; n++ {
+	for n := 1; n <= 8; n++ {
 		if p := Check(names, n); len(p) > 0 {
 			t.Errorf("n=%d: %s", n, strings.Join(p, "\n"))
 		}
@@ -57,6 +57,18 @@ func TestNames(t *testing.T) {
 	}
 	if p := Check(names, 3); len(p) > 0 {
 		t.Error(strings.Join(p, "\n"))
+	}
+}
+
+// Names lists a name two packages share once, and Empty names a package
+// that lists no test of its own, so a mistake in GROUPED fails the check.
+func TestNamesOfManyPackages(t *testing.T) {
+	out := []byte("TestA\nTestB\nok  \tm/one\t0.1s\nTestA\nok  \tm/two\t0.1s\nok  \tm/none\t0.1s\n?   \tm/nofiles\t[no test files]\n")
+	if got := strings.Join(Names(out), ","); got != "TestA,TestB" {
+		t.Errorf("Names = %s", got)
+	}
+	if got := strings.Join(Empty(out), ","); got != "m/none,m/nofiles" {
+		t.Errorf("Empty = %s", got)
 	}
 }
 
