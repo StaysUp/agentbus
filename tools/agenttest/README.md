@@ -53,7 +53,10 @@ python3 tools/agenttest/agenttest.py down -dir /tmp/at/data
   commands, inferred calls, or unknown calls. `api_failed` counts the commands that answered 400 or
   more or that the harness refused to run, and the tool calls whose answer is a refusal. Calls that
   worked but were not needed are judged by hand from `show`. For old or incomplete event traces,
-  `mcp_served` and `mcp_errors` are `unknown` rather than inferred.
+  `mcp_served`, `mcp_errors`, and `api_failed` are `unknown` rather than inferred. A trace is
+  complete only when the turn was terminal before collection and every event page was read;
+  `api_failed` is also unknown if a recognized call has no recorded answer. A terminal turn does
+  not guarantee that an already in-flight tool response cannot be recorded later.
 - `down` stops the service by its PID. Remove the data folder yourself once the results are read.
 
 ## What the agent sees

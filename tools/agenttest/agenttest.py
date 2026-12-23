@@ -121,7 +121,7 @@ class Client:
     def all_turns(self):
         return self.get("all_turns").get("turns", [])
 
-    def turn_events(self, session, tid):
+    def turn_events(self, session, tid, finalized):
         """Read every event page and say whether the trace was complete.
 
         A result made by an older agenttest does not carry trace_complete, so
@@ -141,7 +141,7 @@ class Client:
                 path += "&" + urllib.parse.urlencode({"store": store, "after": after})
             try:
                 page = self.call("GET", path)
-            except RuntimeError:
+            except (RuntimeError, OSError, ValueError):
                 return result(False)
             if not isinstance(page, dict) or not isinstance(page.get("events"), list):
                 return result(False)
@@ -157,7 +157,7 @@ class Client:
             events.extend(page["events"])
             after = page_after
             if after is None:
-                return result(True)
+                return result(finalized)
         return result(False)
 
     def asked_by(self, session=None, turn=None):
@@ -418,7 +418,7 @@ def run(args):
     if timed_out:  # stop it, and say so in the result
         c.post("turn_stop", id=tid)
         t = c.wait_turn(tid, 120)
-    diff, events = c.get("turn_diff", id=tid), c.turn_events(sid, tid)
+    diff, events = c.get("turn_diff", id=tid), c.turn_events(sid, tid, (t or {}).get("state") in ENDED)
     tools = {"calls": _pages(c, "turn_tools", tid)}  # the lists moved off /diff onto paged routes
     k = check(c, task, folder, tid, (t or {}).get("reply"), facts)
     res = dict(agent=agent, model=model, task=task, label=label, prompt=PROMPTS[task], session=sid, test_turn=tid,
@@ -478,21 +478,22 @@ def api_calls(res):
     calls = []
     for x in res["tools"]["calls"]:
         o = outs.get(x["id"], "")
+        known = x["id"] in outs
         if is_agentbus_tool(x["name"]):
             calls.append(dict(tool=x["name"], command=tool_text(x)[:200], n=1,
-                              failed=bool(re.search(r"HTTP [45]\d\d|is required|takes no input", o)), output=o[:300]))
+                              failed=bool(re.search(r"HTTP [45]\d\d|is required|takes no input", o)) if known else None, output=o[:300]))
             continue
         if x["name"] == "exec" and TOOL_IN_CODE_RE.search(tool_text(x)):
             n = len(TOOL_IN_CODE_RE.findall(tool_text(x)))
             if n:
                 calls.append(dict(tool="exec", command=tool_text(x)[:200], n=n,
-                                  failed=bool(re.search(r"HTTP [45]\d\d|is required|takes no input", o)), output=o[:300]))
+                                  failed=bool(re.search(r"HTTP [45]\d\d|is required|takes no input", o)) if known else None, output=o[:300]))
             continue
         for cmd in x.get("commands") or []:
             n = len(re.findall(r"agentbus-api |agentbus api |curl ", cmd))
             if not n:
                 continue
-            failed = bool(re.search(r"agentbus api: status [45]\d\d|requires approval|\"exit_code\":[1-9]|^Exit code [1-9]", o))
+            failed = bool(re.search(r"agentbus api: status [45]\d\d|requires approval|\"exit_code\":[1-9]|^Exit code [1-9]", o)) if known else None
             calls.append(dict(tool=x["name"], command=cmd, n=n, failed=failed, output=o[:300]))
     return calls
 
@@ -528,8 +529,9 @@ def summary(res):
     t, u = res.get("turn") or {}, (res.get("turn") or {}).get("usage") or {}
     calls = api_calls(res)
     mcp_served, mcp_errors = mcp_metrics(res)
+    failures = sum(1 for x in calls if x["failed"]) if (res.get("events") or {}).get("trace_complete") is True and all(x["failed"] is not None for x in calls) else "unknown"
     return dict(label=res["label"], task=res["task"], done=res["check"]["done"], first=first_tool(res),
-                api_calls=sum(x["n"] for x in calls), api_failed=sum(1 for x in calls if x["failed"]),
+                api_calls=sum(x["n"] for x in calls), api_failed=failures,
                 mcp_served=mcp_served, mcp_errors=mcp_errors,
                 tool_calls=len(res["tools"]["calls"]), model_calls=t.get("model_calls"),
                 tokens_in=(u.get("input_tokens") or 0) + (u.get("cache_read_tokens") or 0) + (u.get("cache_write_tokens") or 0),

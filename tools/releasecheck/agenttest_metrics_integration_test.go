@@ -1,3 +1,5 @@
+//go:build integration
+
 package releasecheck
 
 import (
@@ -24,8 +26,14 @@ class Fake:
         return {"store": "st_123", "events": [{"seq": self.i}], "next_after": 7 if self.i == 1 else None}
 c = Fake()
 client = m.Client.__new__(m.Client); client.call = c.call
-got = client.turn_events("s", "t")
+got = client.turn_events("s", "t", True)
 assert got == {"store": "st_123", "events": [{"seq": 1}, {"seq": 2}], "next_after": None, "trace_complete": True}, got
+c = Fake(); client.call = c.call
+assert client.turn_events("s", "t", False)["trace_complete"] is False
+for error in (OSError("connection"), ValueError("bad JSON")):
+    def fail(method, path): raise error
+    client.call = fail
+    assert client.turn_events("s", "t", True)["trace_complete"] is False
 `
 	if out, err := exec.Command("python3", "-c", collector, filepath.Join("..", "agenttest", "agenttest.py")).CombinedOutput(); err != nil {
 		t.Fatalf("event pagination collector: %v\n%s", err, out)
@@ -43,7 +51,7 @@ class Fake:
         raise RuntimeError("GET /api/v0/sessions/s/events?turn=t&store=st_123&after=7: 409 {\"error\":\"store mismatch\"}")
 c = Fake()
 client = m.Client.__new__(m.Client); client.call = c.call
-got = client.turn_events("s", "t")
+got = client.turn_events("s", "t", True)
 assert got["trace_complete"] is False and got["events"] == [{"seq": 1}] and got["store"] == "st_123", got
 `
 	if out, err := exec.Command("python3", "-c", failedPage, filepath.Join("..", "agenttest", "agenttest.py")).CombinedOutput(); err != nil {
@@ -56,7 +64,7 @@ m = importlib.util.module_from_spec(spec); m.__spec__ = spec; spec.loader.exec_m
 class Fake:
     def call(self, method, path): return {"store": "st_123", "next_after": None}
 client = m.Client.__new__(m.Client); client.call = Fake().call
-assert client.turn_events("s", "t")["trace_complete"] is False
+assert client.turn_events("s", "t", True)["trace_complete"] is False
 `
 	if out, err := exec.Command("python3", "-c", invalidPage, filepath.Join("..", "agenttest", "agenttest.py")).CombinedOutput(); err != nil {
 		t.Fatalf("invalid event page handling: %v\n%s", err, out)
@@ -74,6 +82,9 @@ assert client.turn_events("s", "t")["trace_complete"] is False
 		"events": map[string]any{"trace_complete": true, "events": []any{
 			map[string]any{"kind": "tool.served", "tool_error": false},
 			map[string]any{"kind": "tool.served", "tool_error": true},
+			map[string]any{"kind": "tool.completed", "tool_id": "current", "tool_output": "HTTP 400"},
+			map[string]any{"kind": "tool.completed", "tool_id": "old", "tool_output": "ok"},
+			map[string]any{"kind": "tool.completed", "tool_id": "exec", "tool_output": "ok"},
 		}},
 	}
 	b, err := json.Marshal(result)
@@ -99,6 +110,9 @@ assert client.turn_events("s", "t")["trace_complete"] is False
 	if !strings.Contains(string(out), `"api_calls": 4`) {
 		t.Fatalf("session-named and legacy tools were not counted accurately: %s", out)
 	}
+	if !strings.Contains(string(out), `"api_failed": 1`) {
+		t.Fatalf("completed tool failures were not counted: %s", out)
+	}
 
 	delete(result["events"].(map[string]any), "trace_complete")
 	legacy := filepath.Join(dir, "legacy.json")
@@ -109,7 +123,7 @@ assert client.turn_events("s", "t")["trace_complete"] is False
 	if err := os.WriteFile(legacy, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := string(show(legacy)); !strings.Contains(got, `"mcp_served": "unknown"`) || !strings.Contains(got, `"mcp_errors": "unknown"`) {
+	if got := string(show(legacy)); !strings.Contains(got, `"mcp_served": "unknown"`) || !strings.Contains(got, `"mcp_errors": "unknown"`) || !strings.Contains(got, `"api_failed": "unknown"`) {
 		t.Fatalf("legacy trace metrics were not marked unknown: %s", got)
 	}
 
@@ -122,7 +136,7 @@ assert client.turn_events("s", "t")["trace_complete"] is False
 	if err := os.WriteFile(empty, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := string(show(empty)); !strings.Contains(got, `"mcp_served": 0`) || !strings.Contains(got, `"mcp_errors": 0`) {
+	if got := string(show(empty)); !strings.Contains(got, `"mcp_served": 0`) || !strings.Contains(got, `"mcp_errors": 0`) || !strings.Contains(got, `"api_failed": "unknown"`) {
 		t.Fatalf("complete trace with no served events was not counted as zero: %s", got)
 	}
 }
