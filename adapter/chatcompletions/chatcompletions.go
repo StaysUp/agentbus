@@ -303,8 +303,14 @@ func (Adapter) TurnBasis(body []byte) []byte {
 }
 
 type usage struct {
-	PromptTokens        int `json:"prompt_tokens"`
-	CompletionTokens    int `json:"completion_tokens"`
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	// TotalTokens is read only to tell whether CompletionTokens include the
+	// reasoning tokens (output).
+	TotalTokens             int `json:"total_tokens"`
+	CompletionTokensDetails struct {
+		ReasoningTokens int `json:"reasoning_tokens"`
+	} `json:"completion_tokens_details"`
 	PromptTokensDetails struct {
 		CachedTokens int `json:"cached_tokens"`
 		// CacheWriteTokens is OpenRouter's count of the prompt tokens written
@@ -344,6 +350,21 @@ func (u *usage) charge() (usd *float64, partial bool) {
 		return &usd, false
 	}
 	return nil, false
+}
+
+// output is the tokens the model wrote, its reasoning included. OpenAI counts
+// reasoning_tokens in completion_tokens. xAI counts them beside it, and only
+// its total_tokens hold both: the example reply in its Chat Completions
+// reference has 32 prompt, 9 completion, 94 reasoning and 135 total tokens
+// (read 2026-12-23, not yet seen live here; litellm's xai chat transformation
+// adds them by the same rule). So the total says which of the two a reply is,
+// whoever the vendor.
+func (u *usage) output() int {
+	reasoning := u.CompletionTokensDetails.ReasoningTokens
+	if reasoning > 0 && u.TotalTokens == u.PromptTokens+u.CompletionTokens+reasoning {
+		return u.CompletionTokens + reasoning
+	}
+	return u.CompletionTokens
 }
 
 // UnmarshalJSON reads usage (adapter.ReadUsage) and notes any field name the
@@ -533,7 +554,7 @@ func fromReply(r parsed, problem string, u *adapter.Unknowns) []event.Event {
 	if x := r.usage; x != nil {
 		resp.Usage = &event.Usage{
 			InputTokens:         x.PromptTokens - x.PromptTokensDetails.CachedTokens - x.PromptTokensDetails.CacheWriteTokens,
-			OutputTokens:        x.CompletionTokens,
+			OutputTokens:        x.output(),
 			CacheReadTokens:     x.PromptTokensDetails.CachedTokens,
 			CacheWriteTokens:    x.PromptTokensDetails.CacheWriteTokens,
 			CacheWrite30mTokens: x.PromptTokensDetails.CacheWriteDetails.TTL30m,
@@ -544,7 +565,7 @@ func fromReply(r parsed, problem string, u *adapter.Unknowns) []event.Event {
 		resp.Usage = x.unread.Mark(resp.Usage, adapter.Counts{
 			Prompt: x.PromptTokens, PromptAt: "prompt_tokens",
 			CachedAt: []string{"prompt_tokens_details.cached_tokens", "prompt_tokens_details.cache_write_tokens"},
-			OutputAt: []string{"completion_tokens"},
+			OutputAt: []string{"completion_tokens", "completion_tokens_details.reasoning_tokens"},
 		})
 		for _, x := range x.unknown {
 			u.Admit(x)
