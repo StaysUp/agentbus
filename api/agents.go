@@ -244,9 +244,13 @@ func (a *API) removeSaved(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusNotFound, noAgents)
 		return
 	}
-	err := a.withLive(r, func() error {
-		return a.cfg.Agents.As(actorOf(r)).Remove(ids.AgentID(id))
-	})
+	remove := func() error {
+		return a.withLive(r, func() error {
+			return a.cfg.Agents.As(actorOf(r)).Remove(ids.AgentID(id))
+		})
+	}
+	// Each machine then removes the agent's own home (jobs/lifecycle.go).
+	err := a.lifecycle().Change(remove)
 	if a.agentFailed(w, err) {
 		return
 	}

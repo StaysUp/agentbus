@@ -48,6 +48,7 @@ history_budget = 0.4         # the share of the model's window a turn's history 
 
 [workspaces]
 put_away_after_minutes = 30  # minutes a settled copy stays quiet before it is put away; 0 is off
+archive_idle_days = 7        # days a session goes with no turn or message before it is archived, which removes its home and copy; 0 is off
 `
 
 // defaultAllow is the allow list of a person who changed nothing: "*" (every
@@ -70,6 +71,9 @@ const (
 	// DefaultPutAwayAfterMinutes is how long a settled workspace stays quiet
 	// before its copy is put away (his call, 2026-11-26).
 	DefaultPutAwayAfterMinutes = 30
+	// DefaultArchiveIdleDays is how long a session goes unused before
+	// control archives it (his call, 2026-12-22).
+	DefaultArchiveIdleDays = 7
 	// DefaultAgentTurnMinutes is the most minutes a turn an agent or
 	// AgentBus started may run (#487, 2026-12-16). Picked from what agents
 	// ran: of 743 turns in the transcripts of agents' copy sessions, the
@@ -116,6 +120,7 @@ type AgentAPI struct {
 // set.
 type Workspaces struct {
 	PutAwayAfterMinutes *int `toml:"put_away_after_minutes" json:"put_away_after_minutes,omitempty" doc:"Minutes a copy whose work is all applied or discarded stays quiet before AgentBus puts it away by itself, in Copy and Sandbox alike. A copy with work not applied, including work whose checkpoint or upload failed, is never touched; the next turn makes a fresh copy. 0 is off. Absent in a PUT: 30."`
+	ArchiveIdleDays     *int `toml:"archive_idle_days" json:"archive_idle_days,omitempty" doc:"Days a session goes with no turn or message before AgentBus archives it by itself. An archive removes the session's home and its workspace's copy from every machine, with any work in the copy that was not applied; the record stays, and a message brings the session back. Checked once a day. A session with a turn or command waiting or running is left alone. 0 is off. Absent in a PUT: 7."`
 }
 
 // HistoryBudget is the share of the model's window own replay keeps a turn's
@@ -155,6 +160,20 @@ func (p Policy) PutAwayAfter() (time.Duration, bool) {
 	return time.Duration(min(int64(m), math.MaxInt64/int64(time.Minute))) * time.Minute, m > 0
 }
 
+// maxArchiveIdleDays bounds archive_idle_days at about a hundred years, so
+// the days never overflow a Duration.
+const maxArchiveIdleDays = 36500
+
+// ArchiveIdle is how long a session goes unused before control archives it
+// ([workspaces] archive_idle_days); false when that is off.
+func (p Policy) ArchiveIdle() (time.Duration, bool) {
+	d := DefaultArchiveIdleDays
+	if v := p.Workspaces.ArchiveIdleDays; v != nil {
+		d = *v
+	}
+	return time.Duration(min(d, maxArchiveIdleDays)) * 24 * time.Hour, d > 0
+}
+
 // Limits are the caps on work agents ask for ([limits]). A pointer is a key
 // left out; once read from a store each is set. The three count limits
 // (max_depth, max_jobs_per_turn, max_jobs_per_tree) retired in 0.6.11, and
@@ -191,6 +210,7 @@ func (p *Policy) fill() {
 		}
 	}
 	setInt(&p.Workspaces.PutAwayAfterMinutes, DefaultPutAwayAfterMinutes)
+	setInt(&p.Workspaces.ArchiveIdleDays, DefaultArchiveIdleDays)
 	setInt(&p.Limits.MaxMinutesPerAgentTurn, DefaultAgentTurnMinutes)
 	if p.Limits.MaxCostUSDPerTree == nil {
 		off := 0.0
@@ -215,6 +235,9 @@ func (p *Policy) Check() error {
 	}
 	if v := p.Workspaces.PutAwayAfterMinutes; v != nil && *v < 0 {
 		return errors.New("[workspaces] put_away_after_minutes must be 0 (off) or more")
+	}
+	if v := p.Workspaces.ArchiveIdleDays; v != nil && (*v < 0 || *v > maxArchiveIdleDays) {
+		return errors.New("[workspaces] archive_idle_days must be 0 (off) or a number of days up to 36500")
 	}
 	if c := p.Limits.MaxCostUSDPerTree; c != nil && (*c < 0 || math.IsNaN(*c) || math.IsInf(*c, 1)) {
 		return errors.New("[limits] max_cost_usd_per_tree must be 0 (off) or a finite positive number")
@@ -384,6 +407,7 @@ func FormatPolicy(p Policy) []byte {
 		"agent_api.apply":                   *p.AgentAPI.Apply,
 		"context.history_budget":            *p.Context.HistoryBudget,
 		"workspaces.put_away_after_minutes": *p.Workspaces.PutAwayAfterMinutes,
+		"workspaces.archive_idle_days":      *p.Workspaces.ArchiveIdleDays,
 	}
 	var out bytes.Buffer
 	section := ""
@@ -550,20 +574,26 @@ func checkCommand(c string) error {
 
 func isControl(r rune) bool { return r < 0x20 || r == 0x7f }
 
-// NoRules are p as a turn with no permission rules runs under it, and their
-// version: every turn but a Sandbox one. Permission rules apply only in
-// Sandbox (his design, DESIGN_one_wall.md: Direct and Copy have none; his
-// call 2026-11-30 for Direct). Copy's one promise, the person's code changed
-// only through review and Apply, is the wall's to keep; Direct promises
-// nothing. So nothing waits for a person's yes. Every command ("*", which agy
-// and OpenCode read for their own shell) and every tool (tool:*: edits,
-// subagents, the tool server) is allowed. The agent's API rules, the limits
-// and the rest stay. Control pins these on such a turn's attempt and the
-// runner starts the turn with them, so the gateway and control's tool gate
-// decide by the same rules (found in review 2026-11-28: the gate read the
-// person's rules while the runner had dropped them).
+// NoRules are p as a Copy or Direct turn runs under it, and their version:
+// every turn but a Sandbox one. Sandbox adds the person's allow and ask
+// lists (his design, DESIGN_one_wall.md; his call 2026-11-30 for Direct):
+// in Copy and Direct every command ("*", which agy and OpenCode read for
+// their own shell) and every tool (tool:*: edits, subagents, the tool
+// server) is allowed, and nothing waits for a person's yes. The forbid list
+// stays: a forbid applies in every mode, so the mode's default widens what
+// is allowed and never takes a forbid away (his decision, 2026-12-21: policy
+// alone decides whether an agent may use a tool, and forbid wins; found in
+// review: a Copy turn called an integration tool its person forbade). The
+// agent's API rules, the limits and the rest stay. Control pins these on
+// such a turn's attempt and the runner starts the turn with them, so the
+// gateway and control's tool gate decide by the same rules (found in review
+// 2026-11-28: the gate read the person's rules while the runner had dropped
+// them).
 func NoRules(p Policy) (Policy, Version) {
 	// Empty, not nil: a nil list reads back as the default one.
-	p.Allow, p.Ask, p.Forbid = []string{"*", "tool:*"}, []string{}, []string{}
+	p.Allow, p.Ask = []string{"*", "tool:*"}, []string{}
+	if p.Forbid == nil {
+		p.Forbid = []string{}
+	}
 	return p, policyVersion(p)
 }

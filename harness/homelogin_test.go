@@ -9,21 +9,26 @@ import (
 
 // Every entry that keeps a login in an agent's home has the switch, a
 // status command and the vendor's own sign-in and sign-out; codex pins file
-// storage on its command line (DESIGN_login_folders 4), claude pins nothing.
-// agy keeps none yet (L4).
+// storage on its command line (DESIGN_login_folders 4), claude and agy pin
+// nothing. agy's switch is HOME, and its sign-in is agy itself, with no
+// arguments and no sign-out (2026-12-22, agy 1.6.1).
 func TestHomeLoginIsData(t *testing.T) {
 	for _, h := range registry {
 		i := h.Info()
 		if i.HomeLogin == nil {
 			continue
 		}
-		if i.ConfigEnv == "" || len(i.StatusArgs) == 0 || len(i.HomeLogin.Login) == 0 || len(i.HomeLogin.Logout) == 0 {
-			t.Errorf("%s: a home login needs ConfigEnv, StatusArgs, Login and Logout", i.Name)
+		if len(i.StatusArgs) == 0 || len(i.HomeLogin.Files) == 0 {
+			t.Errorf("%s: a home login needs StatusArgs and Files", i.Name)
+		}
+		if i.ConfigEnv != "" && (len(i.HomeLogin.Login) == 0 || len(i.HomeLogin.Logout) == 0) {
+			t.Errorf("%s: a home login with a config switch has Login and Logout", i.Name)
 		}
 	}
 	want := map[string][]string{
 		"claude": nil,
 		"codex":  {"-c", `cli_auth_credentials_store="file"`},
+		"agy":    nil,
 	}
 	for name, pin := range want {
 		h, _ := Get(name)
@@ -32,8 +37,9 @@ func TestHomeLoginIsData(t *testing.T) {
 			t.Errorf("%s: home login %+v, want pin %q", name, hl, pin)
 		}
 	}
-	if h, _ := Get("agy"); h.Info().HomeLogin != nil {
-		t.Error("agy keeps a home login: L4 decides that")
+	agy, _ := Get("agy")
+	if hl := agy.Info().HomeLogin; len(hl.Login) != 0 || len(hl.Logout) != 0 || !slices.Equal(HomeEnv(agy.Info(), "/h"), []string{"HOME=/h"}) {
+		t.Errorf("agy's home login: %+v, switch %q", hl, HomeEnv(agy.Info(), "/h"))
 	}
 	codex, _ := Get("codex")
 	if got := HomeCommand(codex.Info(), "/h", []string{"login"}); !slices.Equal(got, []string{"-c", `cli_auth_credentials_store="file"`, "login"}) {
@@ -63,11 +69,23 @@ var codexSources = map[string]string{
 	"CODEX_HOME": "/h/.codex", "CODEX_ACCESS_TOKEN": "", "CODEX_API_KEY": "", "OPENAI_API_KEY": "",
 }
 
+// agySources are agy's (Linux VM, agy 1.6.1, 2026-12-22): HOME is its
+// switch, so the folder variables under it go; any SSH variable moves its
+// token storage; GEMINI_API_KEY is the key it takes (WireAPI).
+var agySources = map[string]string{
+	"HOME": "/h", "XDG_CONFIG_HOME": "", "XDG_DATA_HOME": "", "XDG_STATE_HOME": "", "XDG_CACHE_HOME": "",
+	"SSH_CONNECTION": "", "SSH_CLIENT": "", "SSH_TTY": "", "GEMINI_API_KEY": "",
+	// Finding 3 (2026-12-22): Google's own credential variables, cleared
+	// with no measurement; finding 2: D-Bus off, so no Linux keyring.
+	"GOOGLE_API_KEY": "", "GOOGLE_APPLICATION_CREDENTIALS": "", "GOOGLE_GENAI_USE_VERTEXAI": "",
+	"GOOGLE_CLOUD_PROJECT": "", "GOOGLE_CLOUD_LOCATION": "", "DBUS_SESSION_BUS_ADDRESS": "disabled:",
+}
+
 // Round 1, P1 (2026-12-21): a command on a home's login gets every
 // credential source at the value AgentBus gives it, whatever the
 // environment held: a selector removed, a store pointed into the home.
 func TestHomeLoginEnvHoldsOnlyThePins(t *testing.T) {
-	for name, want := range map[string]map[string]string{"claude": claudeSources, "codex": codexSources} {
+	for name, want := range map[string]map[string]string{"claude": claudeSources, "codex": codexSources, "agy": agySources} {
 		h, _ := Get(name)
 		env := []string{"PATH=/bin"}
 		for k := range want {
@@ -150,20 +168,43 @@ func envSetOf(env []string, name string) (string, bool) {
 	return "", false
 }
 
-// The line a runner reports for a home is the tool's own sign-in, with the
-// switch at the home and the pin, quoted for a shell.
+// The line a runner reports for a home is the tool's own sign-in, in the
+// environment a turn on the home's login gets (2026-12-22): every pin at
+// nothing removed with env -u, Clear first in the entry's order, then the
+// switch and the other pins set, then the tool and its pin, quoted for a
+// shell. Else a sign-in over SSH would keep agy's login where its turns do
+// not look.
 func TestHomeLoginLine(t *testing.T) {
 	claude, _ := Get("claude")
 	codex, _ := Get("codex")
+	agy, _ := Get("agy")
+	claudeUnset := "env -u ANTHROPIC_AUTH_TOKEN -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_REFRESH_TOKEN -u CLAUDE_CODE_OAUTH_SCOPES" +
+		" -u ANTHROPIC_PROFILE -u ANTHROPIC_FEDERATION_RULE_ID -u ANTHROPIC_ORGANIZATION_ID" +
+		" -u CLAUDE_CODE_USE_BEDROCK -u CLAUDE_CODE_USE_VERTEX -u CLAUDE_CODE_USE_FOUNDRY -u CLAUDE_CODE_USE_MANTLE" +
+		" -u CLAUDE_CODE_USE_ANTHROPIC_AWS -u CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD -u CLAUDE_CODE_USE_GATEWAY "
 	for _, c := range []struct {
 		info       Info
 		home, want string
 	}{
-		{claude.Info(), "/r/homes/a_1", "CLAUDE_CONFIG_DIR=/r/homes/a_1/.claude claude auth login"},
-		{codex.Info(), "/r/homes/a_1", `CODEX_HOME=/r/homes/a_1/.codex codex -c 'cli_auth_credentials_store="file"' login`},
-		{claude.Info(), "/r/my homes/a_1", `CLAUDE_CONFIG_DIR='/r/my homes/a_1/.claude' claude auth login`},
+		// claude's --settings is its settings-layer pins, as on its turn and
+		// probe (TestHomeLoginLineIsTheProbesCommand checks the value).
+		{claude.Info(), "/r/homes/a_1", claudeUnset + "CLAUDE_CONFIG_DIR=/r/homes/a_1/.claude ANTHROPIC_CONFIG_DIR=/r/homes/a_1/.config/anthropic" +
+			" CLAUDE_SECURESTORAGE_CONFIG_DIR=/r/homes/a_1/.claude claude --settings '{"},
+		{codex.Info(), "/r/homes/a_1", `env -u CODEX_ACCESS_TOKEN -u CODEX_API_KEY -u OPENAI_API_KEY CODEX_HOME=/r/homes/a_1/.codex codex -c 'cli_auth_credentials_store="file"' login`},
+		{claude.Info(), "/r/my homes/a_1", claudeUnset + "CLAUDE_CONFIG_DIR='/r/my homes/a_1/.claude' ANTHROPIC_CONFIG_DIR='/r/my homes/a_1/.config/anthropic'" +
+			" CLAUDE_SECURESTORAGE_CONFIG_DIR='/r/my homes/a_1/.claude' claude --settings '{"},
+		{agy.Info(), "/r/homes/a_1", "env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY -u GEMINI_API_KEY" +
+			" -u GOOGLE_API_KEY -u GOOGLE_APPLICATION_CREDENTIALS -u GOOGLE_GENAI_USE_VERTEXAI -u GOOGLE_CLOUD_PROJECT -u GOOGLE_CLOUD_LOCATION" +
+			" -u XDG_CACHE_HOME -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME HOME=/r/homes/a_1 DBUS_SESSION_BUS_ADDRESS=disabled: agy"},
 	} {
-		if got := HomeLoginLine(c.info, c.home); got != c.want {
+		got := HomeLoginLine(c.info, c.home)
+		if c.info.Name == "claude" {
+			if !strings.HasPrefix(got, c.want) || !strings.HasSuffix(got, "}}' auth login") {
+				t.Errorf("claude: %s, want it to start %s and end with its sign-in", got, c.want)
+			}
+			continue
+		}
+		if got != c.want {
 			t.Errorf("%s: %s, want %s", c.info.Name, got, c.want)
 		}
 	}
@@ -185,7 +226,14 @@ func TestHomeLoginHarnessLinksNothingIntoTheHome(t *testing.T) {
 				t.Errorf("%s: local login link %s is not in its config folder %s", i.Name, l, i.ConfigDir)
 			}
 		}
-		if i.HomeLogin != nil && (i.ConfigEnv == "" || len(i.HomeLinks) > 0) {
+		// A harness whose switch is HOME keeps its HomeLinks for session
+		// homes; run's inAgentHome never makes them in an agent's home
+		// (TestInAgentHomeUsesEachHarnessSwitch), so its agent home has no
+		// local login at all.
+		if i.HomeLogin != nil && LocalLoginInHome(i) != (i.ConfigEnv != "") {
+			t.Errorf("%s: LocalLoginInHome %v with ConfigEnv %q", i.Name, LocalLoginInHome(i), i.ConfigEnv)
+		}
+		if i.HomeLogin != nil && i.ConfigEnv != "" && len(i.HomeLinks) > 0 {
 			t.Errorf("%s keeps a login in an agent's home but would link the person's files there", i.Name)
 		}
 	}

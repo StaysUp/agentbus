@@ -7,7 +7,7 @@ import "time"
 // disk. The runner walks its folder and reports; control only reads it. No
 // path is in it.
 //
-// The runner manages its own disk (0.7.2 item 14, his decisions 2026-12-21):
+// The runner manages its own disk (0.7.1 item 14, his decisions 2026-12-21):
 // it works out two marks from the disk's size, clears what rebuilds itself
 // when free space is under the tight one, and asks for no new turns under
 // the full one. It says so in state, taking and why. Control reads taking

@@ -49,6 +49,7 @@ func appliedID(j queue.Job) string { return "evt_ta_" + j.ID }
 func discardID(j queue.Job) string { return "evt_wd_" + j.ID }
 func closedID(j queue.Job) string  { return "evt_wx_" + j.ID }
 func keptID(j queue.Job) string    { return "evt_wk_" + j.ID }
+func removedID(j queue.Job) string { return "evt_rm_" + j.ID }
 func updateID(j queue.Job) string  { return "evt_wu_" + j.ID }
 
 // turnUpdateID is the id of the workspace.updated of the i-th update turn
@@ -74,6 +75,8 @@ func OutcomeID(j queue.Job) string {
 		return updateID(j)
 	case queue.KindClose, queue.KindPutAway:
 		return closedID(j)
+	case queue.KindRemove:
+		return removedID(j)
 	}
 	return ""
 }
@@ -340,6 +343,26 @@ func keepOutcomes(rec Recorder, j queue.Job, f queue.Finish) (kept json.RawMessa
 			return nil, err
 		}
 		res.Refused, res.ClosedEvent, moved = "", e.ID, true
+	case queue.KindRemove:
+		e, ok := RemovedOf(j, res, now)
+		if !ok || res.RemovedEvent != "" {
+			break
+		}
+		// The copy is gone as after a close: the workspace's applied state
+		// starts over. Before files.removed, so a reader of that one finds
+		// the workspace closed. It is so whatever became of the home,
+		// and only when this removal was to take the copy.
+		if d := j.Spec.Remove; d.Copy && res.CopyGone {
+			c := event.Event{ID: closedID(j), Kind: event.WorkspaceClosed, Time: now, Workspace: string(d.Workspace), Removed: e.Removed}
+			if _, err := rec.AppendOnce(c); err != nil {
+				return nil, err
+			}
+			res.ClosedEvent = c.ID
+		}
+		if _, err := rec.AppendOnce(e); err != nil {
+			return nil, err
+		}
+		res.Refused, res.Status, res.Removed, res.RemovedEvent, moved = "", 0, nil, e.ID, true
 	case queue.KindFolder:
 		// Folders a person typed were checked and registered on their
 		// machine's runner. folder.registered records each becoming known to

@@ -19,7 +19,7 @@ import (
 // read it.
 type HomeLogin struct {
 	Agent   ids.AgentID        `json:"agent" doc:"The saved agent whose home it is."`
-	Harness string             `json:"harness" doc:"The tool, a harness of the registry whose entry keeps a login in an agent's home (claude, codex)."`
+	Harness string             `json:"harness" doc:"The tool, a harness of the registry whose entry keeps a login in an agent's home (claude, codex, agy)."`
 	Login   harness.LoginState `json:"login" doc:"yes, no or unknown, by the tool's own status command run with its switch at the agent's home. no also when the home holds a link to the person's own login, left by a turn on the local login."`
 	// Own: the home holds a login of its own for the tool (run.AgentHomes.
 	// HoldsOwnLogin), whatever the probe reads now: the runner's probe once
@@ -31,7 +31,7 @@ type HomeLogin struct {
 	// signs it in there: the tool's own sign-in with its switch at the home
 	// (harness.HomeLoginLine). AgentBus runs no sign-in; the person does.
 	Home string `json:"home,omitempty" doc:"The agent's home on the machine, its full path."`
-	Line string `json:"line,omitempty" doc:"The one shell line that signs the agent in to the tool in its home, to run on the machine as you: the tool's own, unmodified sign-in with its config folder set to the home, such as CLAUDE_CONFIG_DIR=/path/.claude claude auth login. Run it again when login reads no."`
+	Line string `json:"line,omitempty" doc:"The one shell line that signs the agent in to the tool in its home, to run on the machine as you: the tool's own, unmodified sign-in with its config folder (or, for agy, HOME) set to the home, in the environment the agent's turns get there: every variable that would make the tool use another credential or store is removed with env -u, such as env -u CODEX_ACCESS_TOKEN -u CODEX_API_KEY -u OPENAI_API_KEY CODEX_HOME=/path/.codex codex -c 'cli_auth_credentials_store=\"file\"' login. Run it again when login reads no."`
 }
 
 // MaxHomeLogins bounds the logins one report carries.

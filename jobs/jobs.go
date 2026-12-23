@@ -56,7 +56,7 @@
 // before it is recorded or sent on.
 //
 // One program per machine. A runner reports its machine's id as
-// capabilities.connector or capabilities.machine (control reads either) and holds that machine's folders, by reference. A job
+// capabilities.machine and holds that machine's folders, by reference. A job
 // that names a machine (spec.machine) goes to that machine's runner and no
 // other, so a session runs on the machine that holds its folder for its
 // whole life: its copy is made there, its turns run there, its changes are
@@ -237,8 +237,14 @@ const (
 // login its turn runs on (home_login). A runner sends logins only to a
 // control whose answers name 18 or more, so a runner of 18 under a control
 // of 17 is not refused for the key; control still takes runners of 13 to
-// 17, which send none.
-const ProtocolVersion = 18
+// 17, which send none. 19: a record batch may carry one event too big for a
+// batch in parts (RecordBatch.EventPiece, EventParts), of any turn, and a
+// runner may send record.left_out for an event bigger than MaxEventBytes. A
+// runner of 19 never works under a control of 18: control refuses a runner
+// protocol newer than its own at the take (speaks), and a runner refuses a
+// control older than itself (runner's refuseControl). So a runner sends them
+// to every control it works under, with no check of control's protocol.
+const ProtocolVersion = 19
 
 // MinProtocol is the oldest runner protocol control takes. A runner of
 // MinProtocol to ProtocolVersion speaks the same routes and fields; only
@@ -311,6 +317,7 @@ type Server struct {
 	prices *cost.Table
 	fin    *finisher   // control's one ender of jobs, with a record (finisher.go)
 	parts  partUploads // pieces being joined from a runner's parts (parts.go)
+	joins  eventJoins  // events being joined from a runner's parts (eventjoin.go)
 	// storing, when set, runs in the record route after its attempt check
 	// and before it stores the batch: a test's hook, to lose the turn in
 	// between.
@@ -380,6 +387,11 @@ func New(cfg Config) (*Server, error) {
 		// Whether AgentBus made a session is in control's record alone: the
 		// queue reads it there for every turn job it makes in a session.
 		cfg.Queue.ReadMadeWith(rec.Made)
+		// A turn asked for in an archived session brings it back
+		// (lifecycle.go).
+		if lr, ok := rec.(LifecycleRecord); ok {
+			(&Lifecycle{Queue: cfg.Queue, Record: lr, Settings: cfg.Settings}).Install()
+		}
 	}
 	// Whether putting copies away is on is read when a put-away comes due,
 	// so turning it off holds for one already queued. Installed here, before
@@ -434,6 +446,7 @@ func New(cfg Config) (*Server, error) {
 	s.mux.HandleFunc("POST /api/v0/runner/register", s.enroll)
 	s.mux.HandleFunc("POST /api/v0/runner/login", s.loginStart)
 	s.mux.HandleFunc("GET /api/v0/runner/login", s.loginState)
+	s.mux.HandleFunc("DELETE /api/v0/runner/login", s.loginWithdraw)
 	s.mux.HandleFunc("POST /api/v0/runner/removed", s.runner(s.removed))
 	s.mux.HandleFunc("POST /api/v0/runner/ended", s.runner(s.ended))
 	s.mux.HandleFunc("POST /api/v0/runner/heartbeat", s.runner(s.runnerBeat))
@@ -481,10 +494,27 @@ func (s *Server) CloseSession(session string) (queue.Workspace, error) {
 	return ws, err
 }
 
+// ReplyHeader, set to ReplyControl on every reply of the runner protocol, says
+// control itself sent it. A runner reads a status as control's only when its
+// reply carries it (FromControl): a proxy in front of control answers 404,
+// 502 or 503 while control restarts, and such a reply is no answer, waited
+// out, never a refusal or a stale attempt that ends work (runner/await.go,
+// runner.callLimit, blobs.Client.Answered). It carries no sign-in, and a
+// runner reads only whether it is there.
+const (
+	ReplyHeader  = "X-Agentbus-Reply"
+	ReplyControl = "control"
+)
+
+// FromControl says whether a reply with header h came from control itself
+// (ReplyHeader). A control before 0.7.2 marks nothing.
+func FromControl(h http.Header) bool { return h.Get(ReplyHeader) == ReplyControl }
+
 // ServeHTTP serves the runner protocol. The API in front of
 // it (package api) has already checked the Host, answered CORS and bounded
 // the body; this checks the tokens.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set(ReplyHeader, ReplyControl)
 	limit := int64(MaxBody)
 	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, BlobPath) {
 		limit = blobs.MaxBlob
@@ -856,8 +886,10 @@ func (s *Server) runnerBeat(w http.ResponseWriter, r *http.Request, rn queue.Run
 	}
 	if named || got.Named {
 		// Its enroll or sign-in named no machine: it is a machine, and
-		// listed, from this report on.
-		s.enrolled(got.Runner)
+		// listed, from this report on. Its runner.enrolled is told from
+		// the queue (runners_named), after its request's runner.asked.
+		s.enrolled(got.Runner, false)
+		s.recordDue()
 	}
 	if got.Changed {
 		s.reported(got.Runner)
@@ -915,9 +947,10 @@ func (s *Server) turnRules(runnerID string, j queue.Job, a queue.Attempt) (*sett
 		if err != nil {
 			return nil, err
 		}
-		// Only a Sandbox turn runs under the person's rules. Every other turn
-		// (Copy, Direct) runs under no rules, kept and pinned as their own
-		// version, so its token is decided by what the turn runs under.
+		// Only a Sandbox turn runs under the person's allow and ask lists.
+		// Every other turn (Copy, Direct) runs under settings.NoRules (all
+		// allowed, the forbids kept), pinned as their own version, so its
+		// token is decided by what the turn runs under.
 		if !queue.RulesApply(j.Kind, j.Spec) {
 			now.Permissions, now.PermissionsVersion = settings.NoRules(now.Permissions)
 		}
@@ -1026,7 +1059,7 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	knownToken(rt)
-	s.enrolled(rn)
+	s.enrolled(rn, true)
 	writeJSON(w, http.StatusCreated, Enrolled{Runner: rn, Token: rt, Heartbeat: s.cfg.Heartbeat.Milliseconds(),
 		Lease: s.cfg.Lease.Milliseconds(), ProbeMS: s.cfg.ProbeEvery.Milliseconds(), ControlVersion: s.cfg.Version, Protocol: ProtocolVersion})
 }
@@ -1097,10 +1130,13 @@ func newRunnerToken() string {
 	return runnerTokenPrefix + queue.NewID("") + queue.NewID("") + queue.NewID("") + queue.NewID("")
 }
 
-// enrolled logs and records a runner added to control. The record names it
-// by its machine id, so a runner whose enroll or sign-in named no machine is
-// recorded by its first report that does (RunnerBeat's Named).
-func (s *Server) enrolled(rn queue.Runner) {
+// enrolled logs a runner added to control, and records it when record says
+// so: only the enroll of the built-in runner, which made no request. The
+// record names it by its machine id, so a runner whose enroll or sign-in
+// named no machine is recorded when its first report names one. An approved
+// sign-in, and a first report that names the machine, are recorded from the
+// queue, after the request (jobs/due.go), never here.
+func (s *Server) enrolled(rn queue.Runner, record bool) {
 	if s.Logf != nil {
 		s.Logf("runner.enrolled id=%s machine=%s name=%q", rn.ID, rn.MachineID(), rn.Name)
 		// Open copies of the machine's sessions that are on no machine a
@@ -1113,7 +1149,7 @@ func (s *Server) enrolled(rn queue.Runner) {
 			s.Logf("runner.copies_held_elsewhere machine=%s copies=%d: these sessions' copies are on no machine a sign-in holds, such as one made by a sign-in that named no machine, so no runner takes their next turns; go on in a new session", rn.MachineID(), rn.Stranded)
 		}
 	}
-	if s.cfg.Record != nil && rn.MachineID() != "" {
+	if record && s.cfg.Record != nil && rn.MachineID() != "" {
 		if _, err := s.cfg.Record.AppendOnce(event.Event{ID: queue.NewID("evt_"), Kind: event.RunnerEnrolled, Time: rn.Created, Runner: rn.MachineID()}); err != nil && s.Logf != nil {
 			s.Logf("store.error what=%s", event.RunnerEnrolled)
 		}
@@ -1200,6 +1236,13 @@ func (s *Server) take(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
 			return
 		}
 		if ok {
+			if j.Kind == queue.KindTurn && !s.recordDue() { // its turn.asked, before its runner can start it (due.go)
+				// Not handed over: the claim goes back at once, so the job
+				// runs on the next take, not a lease later (queue.GiveBack).
+				_ = s.cfg.Queue.GiveBack(rn.ID, a.ID, a.Number)
+				s.internal(w)
+				return
+			}
 			s.directFolder(&j)
 			writeJSON(w, http.StatusOK, TakenWork{Job: &j, Attempt: &a, LeaseUntil: &a.LeaseUntil})
 			return
@@ -1308,6 +1351,10 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, rn queue.Runner) 
 	}
 	st := AttemptStarted{Attempt: a, Cancel: c, Token: s.mint(rn.ID, a.ID, a.Number)}
 	j, err := s.cfg.Queue.Current(rn.ID, a.ID, a.Number)
+	if (err != nil || j.Kind == queue.KindTurn) && !s.recordDue() { // its turn.taken, before its turn.started (due.go)
+		s.internal(w)
+		return
+	}
 	// A turn on its tool's own login gets no stand-in: its calls go to the
 	// vendor on the tool's own login, never through control's relay, and
 	// control holds no credential for them (own.go). Which login, and why
@@ -1552,6 +1599,7 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 	// The route only saves the finish (Accept) and waits: control's one
 	// finisher writes its outcome to the record and then ends the job
 	// (finisher.go). The same finish sent again changes nothing.
+	defer s.fin.expect(r.PathValue("id"))()
 	cur, ended, err := s.cfg.Queue.Accept(rn.ID, r.PathValue("id"), b.Number, f)
 	if err != nil {
 		s.queueError(w, err)

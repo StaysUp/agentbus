@@ -8,7 +8,7 @@ import (
 
 // ResourcesOf is what a run's own processes used, read from its agent's
 // process state once the engine waited for it: the one place a run's CPU
-// time and peak memory are read (0.7.2, item 14). Control only reads what
+// time and peak memory are read (0.7.1, item 14). Control only reads what
 // the runner recorded on run.ended.
 //
 // The OS counts the process it was asked to wait for together with every

@@ -1,7 +1,7 @@
 package api
 
 // POST /api/v0/turns names its agent and its folder by name as well as by id
-// (0.7.2). A name is read from the record only: an agent's from the saved
+// (0.7.1). A name is read from the record only: an agent's from the saved
 // agents, a folder's and a machine's from the machines' reports on the queue
 // (GET /api/v0/runners, GET /api/v0/folders). Control never reads a folder,
 // and nothing here waits for a runner: a folder no report lists is not

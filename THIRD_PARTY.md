@@ -45,7 +45,7 @@ entry, and run the tests: `api/docs_test.go` checks that `/docs` serves the file
 - Source: https://github.com/mvdan/sh
 - License: BSD 3-Clause, Copyright (c) 2016, Daniel Martí.
 
-### golang.org/x/sys v0.48.0
+### golang.org/x/sys v0.50.0
 
 - What: system calls the standard library does not offer: overlay mounts and file clones
   (`isolation/`, `connector/`), user namespaces (`cmd/agentbus`), the network jail (`netjail/`),
@@ -54,13 +54,14 @@ entry, and run the tests: `api/docs_test.go` checks that `/docs` serves the file
 - Source: https://go.googlesource.com/sys
 - License: BSD 3-Clause, Copyright 2009 The Go Authors.
 
-### golang.org/x/text v0.39.0
+### golang.org/x/text v0.44.0
 
 - What: Unicode normalization (`unicode/norm`), so two spellings of one file name, composed and
   decomposed, compare as the disk takes them (`workspace/samename.go`). It was already in the
   binary through kin-openapi; 0.6.8 uses it directly. Its full case folding (`cases`) is used
-  there too. 0.7.1 takes v0.39.0, which fixes an endless loop in `unicode/norm` on invalid UTF-8
-  (GO-2026-5970) and, built with Go 1.27, uses Unicode 17.0.0 tables in place of 15.0.0.
+  there too. 0.7.1 took v0.39.0, which fixes an endless loop in `unicode/norm` on invalid UTF-8
+  (GO-2026-5970) and, built with Go 1.27, uses Unicode 17.0.0 tables in place of 15.0.0. go-git
+  (below) needs v0.44.0, and x/sys v0.50.0 and x/sync v0.25.0.
 - Source: https://go.googlesource.com/text
 - License: BSD 3-Clause, Copyright 2009 The Go Authors.
 
@@ -83,6 +84,51 @@ entry, and run the tests: `api/docs_test.go` checks that `/docs` serves the file
 - Source: https://github.com/go-yaml/yaml
 - License: MIT (the parts ported from libyaml, Copyright (c) 2006-2011 Kirill Simonov) and Apache
   2.0 (the rest, Copyright 2011-2016 Canonical Ltd.).
+
+### modelcontextprotocol/go-sdk v1.9.1
+
+- What: the MCP client control uses to call an integration's MCP server, such as GitHub's, with the
+  integration's secret (`integration/edge.go`). The official Go SDK of the Model Context Protocol.
+- Source: https://github.com/modelcontextprotocol/go-sdk
+- License: MIT, moving to Apache 2.0 for new contributions (its `LICENSE` says which parts are under
+  which).
+- It brings, also in the binary: `github.com/google/jsonschema-go` (MIT), `github.com/segmentio/encoding`
+  and `github.com/segmentio/asm` (MIT), `github.com/yosida95/uritemplate/v3` (BSD 3-Clause),
+  `golang.org/x/oauth2`, `golang.org/x/sync` and `golang.org/x/time` (BSD 3-Clause). Together they add
+  about 1.8 MB to the stripped binary (21.7 MB to 23.5 MB, measured 2026-12-21, linux/arm64).
+
+### go-git v6.0.0-beta.2
+
+- What: the git adapter (`gitmirror/`), the only package that imports it: control's mirror of an
+  integration's repository, fetched from the service and pushed to it as a git client
+  (`plumbing/transport/http`, with the edge's own HTTP client carrying the secret), and served to a
+  turn as a git server over smart HTTP (`plumbing/transport`'s upload-pack and receive-pack, with its
+  pre-receive hook where the edge's rules run). `cmd/agentbus/layers_test.go` fails if another package
+  imports it.
+- Why this version, a pre-release, pinned exactly: go-git's stable v5 line lacks what the mirror needs
+  (probed 2026-12-21 with real git): its server answers no stateless negotiation (have, ACK, NAK), so
+  every fetch after a clone fails, and its receive-pack takes no thin pack, so every fast-forward push
+  fails. v6.0.0-beta.2 (published 2026-12-01) does both.
+- Source: https://github.com/go-git/go-git
+- License: Apache 2.0.
+- It brings, also in the binary, each read from its own licence file:
+  - `github.com/go-git/go-billy/v6` v6.0.0-beta.1: Apache 2.0.
+  - `github.com/pjbgf/sha1cd` v0.8.0: Apache 2.0.
+  - `github.com/go-git/gcfg/v2` v2.0.3: BSD 3-Clause, Copyright (c) 2012 Péter Surányi, portions
+    Copyright (c) 2009 The Go Authors.
+  - `github.com/ProtonMail/go-crypto` v1.5.2: BSD 3-Clause, Copyright (c) 2009 The Go Authors.
+  - `github.com/cloudflare/circl` v1.6.3: BSD 3-Clause, Copyright (c) 2019 Cloudflare.
+  - `github.com/emirpasic/gods` v1.18.1: BSD 2-Clause, Copyright (c) 2015 Emir Pasic, with its AVL
+    tree under ISC, Copyright (c) 2017 Benjamin Scher Purcell.
+  - `github.com/kevinburke/ssh_config` v1.6.0: MIT, Copyright (c) 2017 Kevin Burke, with a part under
+    MIT, Copyright (c) 2013-2017 Thomas Pelletier, Eric Anderton.
+  - `github.com/sergi/go-diff` v1.4.5: MIT, Copyright (c) 2012-2016 The go-diff Authors.
+  - `golang.org/x/crypto` v0.60.0 and `golang.org/x/net` v0.64.0: BSD 3-Clause, Copyright 2009 The Go
+    Authors.
+  - No part under the MPL: `github.com/cyphar/filepath-securejoin` (BSD 3-Clause and MPL 2.0), which
+    go-git v5 linked, is not in the binary with v6 (`go list -deps ./cmd/agentbus`, 2026-12-21).
+- Together they add about 2.6 MB to the stripped binary (23.7 MB to 26.2 MB: the binary with the git
+  adapter and without it, `CGO_ENABLED=0 -ldflags="-s -w"`, measured 2026-12-21, linux/arm64).
 
 ## Shipped beside the binary
 

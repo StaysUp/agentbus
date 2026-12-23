@@ -1,6 +1,6 @@
 package runner
 
-// The runner's disk lifecycle, always on (0.7.2 item 14, round 5; the
+// The runner's disk lifecycle, always on (0.7.1 item 14, round 5; the
 // design's "Disk lifecycle, always on", research/2026-12-21-runner-disk-
 // management.md). Whatever the marks say, each storage step (storage.go: at
 // start, after each job, once a probe interval) clears what has outlived its
@@ -15,7 +15,8 @@ package runner
 // never touched: a home can hold a conversation the record cannot rebuild
 // (agy keeps its own in .gemini, and a vendor's resume state lives there),
 // and a close is reversible, so the runner never removes one on its own. A
-// home goes only when a person removes it (TestOnlyReclaimRemoves).
+// home goes only on an archive or an agent's removal that control recorded
+// (removals.go, TestOnlyReclaimRemoves).
 
 import (
 	"context"
@@ -133,7 +134,12 @@ var spaceID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 
 // copyKeyOf is the key of job's copy, the one rule (workspace.KeyOf): its
 // workspace, or its session for a legacy or hook job with no workspace.
+// A removal names them in what it removes: its own workspace is empty on a
+// machine the copy is not on, and an agent's home is in no copy.
 func copyKeyOf(job queue.Job) workspace.CopyKey {
+	if d := job.Spec.Remove; d != nil {
+		return workspace.KeyOf(string(d.Workspace), d.Session)
+	}
 	return workspace.KeyOf(string(job.Spec.Workspace), job.Session)
 }
 

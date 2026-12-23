@@ -1,7 +1,7 @@
 package credentials
 
 // Model keys: the OpenRouter key, each vendor's API key and each provider's
-// key. Since step 2 of the secret store (0.7.2) each is the secret
+// key. Since step 2 of the secret store (0.7.1) each is the secret
 // model/<name> of control's store (ModelKey), set and removed through
 // /api/v0/secrets, and used only through Use.
 //
@@ -51,7 +51,7 @@ const MaxKeyLen = 512
 // or a control character. Its text never quotes the key.
 var ErrBadKey = errors.New("the key must be one line of at most 512 characters with no spaces")
 
-// KeyFile is where a model key was kept before 0.7.2, in the subscriptions
+// KeyFile is where a model key was kept before 0.7.1, in the subscriptions
 // folder: <name>.key.json. Nothing reads it; it is named only so no turn may
 // edit it.
 func (s *Subscriptions) KeyFile(name string) (string, error) {

@@ -149,6 +149,34 @@ func TestRestartSendsItsFirstReportAgain(t *testing.T) {
 	}
 }
 
+// A proxy's 404 or 401 while control restarts, with no mark of control's
+// (jobs.ReplyHeader), is no answer: a restarted runner waits it out and keeps
+// its saved identity, for its identity check and for its first report alike,
+// never enrolling anew as on control's own refusal. (Review 2026-12-23: any
+// 404 from control's address read as control's.)
+func TestRestartWaitsOutAProxysRefusal(t *testing.T) {
+	for _, check := range []bool{true, false} {
+		for _, code := range []int{http.StatusNotFound, http.StatusUnauthorized} {
+			cfg, _, rn := restartWorld(t)
+			cfg.EnrollToken = enrollTok
+			cfg.HTTP = &http.Client{Transport: &failOnce{fail: func(b jobs.RunnerBeat) (*http.Response, error) {
+				if (b.Generation == 0) != check {
+					return nil, nil // the other call goes through
+				}
+				return &http.Response{StatusCode: code, Header: http.Header{"Content-Type": {"text/plain"}},
+					Body: io.NopCloser(strings.NewReader("404 page not found"))}, nil
+			}}}
+			r, err := Enroll(context.Background(), cfg)
+			if err != nil {
+				t.Fatalf("identity check %v, a proxy's %d: %v", check, code, err)
+			}
+			if r.ID() != rn.ID {
+				t.Fatalf("identity check %v, a proxy's %d: the runner is %q, want the saved %s", check, code, r.ID(), rn.ID)
+			}
+		}
+	}
+}
+
 // A restart that waits for control ends when the runner is stopped, and
 // logs no retry once it is stopping.
 func TestRestartWaitEndsWithTheRunner(t *testing.T) {
@@ -185,7 +213,7 @@ func TestRestartsFirstReportRefused(t *testing.T) {
 			if b.Generation == 0 {
 				return nil, nil // the identity check goes through
 			}
-			return &http.Response{StatusCode: code, Header: http.Header{},
+			return &http.Response{StatusCode: code, Header: controlsHeader(),
 				Body: io.NopCloser(strings.NewReader(`{"error":"no"}`))}, nil
 		}}
 	}
@@ -207,6 +235,10 @@ func TestRestartsFirstReportRefused(t *testing.T) {
 		t.Fatalf("a first report refused with 400: %v, want the error", err)
 	}
 }
+
+// controlsHeader is the header of a reply control itself sends: its mark
+// (jobs.ReplyHeader), without which a status is no answer from control.
+func controlsHeader() http.Header { return http.Header{jobs.ReplyHeader: {jobs.ReplyControl}} }
 
 // cutBody is a reply body cut short, as net/http reads one whose
 // Content-Length is longer than what came before the connection closed.
@@ -232,7 +264,7 @@ func TestRestartRefusedWithAnUnreadableBody(t *testing.T) {
 			if (b.Generation == 0) != check {
 				return nil, nil // the other call goes through
 			}
-			return &http.Response{StatusCode: code, Header: http.Header{}, ContentLength: 100, Body: &cutBody{}}, nil
+			return &http.Response{StatusCode: code, Header: controlsHeader(), ContentLength: 100, Body: &cutBody{}}, nil
 		}}
 	}
 	for _, check := range []bool{false, true} {
@@ -266,7 +298,7 @@ func TestRestartsFirstReportConflictUnreadable(t *testing.T) {
 		if b.Generation == 0 {
 			return nil, nil // the identity check goes through
 		}
-		return &http.Response{StatusCode: http.StatusConflict, Header: http.Header{}, ContentLength: 100, Body: &cutBody{}}, nil
+		return &http.Response{StatusCode: http.StatusConflict, Header: controlsHeader(), ContentLength: 100, Body: &cutBody{}}, nil
 	}}
 	cfg.HTTP = &http.Client{Transport: tr}
 	r, err := Enroll(context.Background(), cfg)

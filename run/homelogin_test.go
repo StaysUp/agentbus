@@ -1,9 +1,11 @@
 package run
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/staysup/agentbus/harness"
@@ -161,6 +163,9 @@ func TestHomeLoginTurnSeesOnlyThePins(t *testing.T) {
 		"claude": {"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE",
 			"ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_ORGANIZATION_ID", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN", "CLAUDE_CODE_USE_BEDROCK"},
 		"codex": {"CODEX_ACCESS_TOKEN", "CODEX_API_KEY", "OPENAI_API_KEY"},
+		// agy 1.6.1, Linux VM, 2026-12-22: any SSH variable moves its token
+		// storage, and HOME is its switch, so the folder variables go.
+		"agy": {"SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "GEMINI_API_KEY", "XDG_CONFIG_HOME", "XDG_DATA_HOME"},
 	}
 	for name, clear := range sources {
 		h, _ := harness.Get(name)
@@ -169,6 +174,9 @@ func TestHomeLoginTurnSeesOnlyThePins(t *testing.T) {
 			base = append(base, k+"=inherited")
 		}
 		e := homeLoginEngine(t)
+		if name == "agy" {
+			signAgyIn(t, e, "a_0123456789abcdef")
+		}
 		set := e.setUpAgentHome("a_0123456789abcdef", t.TempDir(), h, base, true, true, nil, toolsPlace{base: t.TempDir()})
 		if set.why != "" || !set.homeLogin {
 			t.Fatalf("%s: %q, home login %v", name, set.why, set.homeLogin)
@@ -182,6 +190,93 @@ func TestHomeLoginTurnSeesOnlyThePins(t *testing.T) {
 			if v := envValue(set.env, "ANTHROPIC_CONFIG_DIR"); v != filepath.Join(set.dir, ".config", "anthropic") {
 				t.Errorf("claude: ANTHROPIC_CONFIG_DIR=%q, want the home's profile folder", v)
 			}
+		}
+		if name == "agy" && envValue(set.env, "HOME") != set.dir {
+			t.Errorf("agy: HOME=%q, want the agent's home %q", envValue(set.env, "HOME"), set.dir)
+		}
+	}
+}
+
+// signAgyIn makes agent's home hold agy's login file, as agy's own
+// sign-in leaves it (harness.HomeLogin.Files).
+func signAgyIn(t *testing.T, e *Engine, agent ids.AgentID) string {
+	t.Helper()
+	dir, why := e.homes().Make(agent)
+	if why != "" {
+		t.Fatal(why)
+	}
+	agy, _ := harness.Get("agy")
+	f := filepath.Join(dir, agy.Info().HomeLogin.Files[0])
+	if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f, []byte("AGENT"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// personAgyLinks makes real hold the person's agy login files and
+// Keychains folder, and home hold a link to each, as a turn on the local
+// login left them in an agy home before agy kept a login of its own.
+func personAgyLinks(t *testing.T, real, home string) []string {
+	t.Helper()
+	agy, _ := harness.Get("agy")
+	links := append(slices.Clone(agy.Info().HomeLinks), keychainsLink)
+	for _, l := range links {
+		for _, p := range []string{filepath.Join(real, l), filepath.Join(home, l)} {
+			if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(real, l), []byte("PERSON"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(real, l), filepath.Join(home, l)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return links
+}
+
+// Finding 1 (2026-12-22): a home of a harness that keeps a login there
+// holds no link to the person's login, on every turn, whichever login the
+// turn runs on: an agy home that starts with all three links (the login
+// file, the 1.6.1 marker, Library/Keychains) ends with none, each removal
+// in the log, and the person's files as they were. A file of the home's
+// own at such a name stays. No new link is made either.
+func TestAgyAgentHomeLinksNothing(t *testing.T) {
+	const agent = ids.AgentID("a_0123456789abcdef")
+	for _, homeLogin := range []bool{true, false} {
+		real := t.TempDir()
+		e := homeLoginEngine(t)
+		var logged []string
+		e.cfg.Logf = func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }
+		// On the home's login the home is signed in; on the person's it is
+		// not, or the runner refuses it (homeLoginUnheard).
+		dir, _ := e.homes().Make(agent)
+		if homeLogin {
+			dir = signAgyIn(t, e, agent)
+		}
+		links := personAgyLinks(t, real, dir)
+		agy, _ := harness.Get("agy")
+		set := e.setUpAgentHome(agent, real, agy, []string{"HOME=" + real, "SSH_TTY=/dev/pts/0"}, true, homeLogin, nil, toolsPlace{base: t.TempDir()})
+		if set.why != "" || set.homeLogin != homeLogin || !set.moved {
+			t.Fatalf("home login %v: %q, home login %v, moved %v", homeLogin, set.why, set.homeLogin, set.moved)
+		}
+		for _, l := range links {
+			if _, err := os.Lstat(filepath.Join(dir, l)); err == nil {
+				t.Errorf("home login %v: %s is in the agent's home", homeLogin, l)
+			}
+			if b, err := os.ReadFile(filepath.Join(real, l)); err != nil || string(b) != "PERSON" {
+				t.Errorf("home login %v: the person's %s: %q %v", homeLogin, l, b, err)
+			}
+			if !slices.Contains(logged, fmt.Sprintf("run.home_link_removed agent=%s harness=agy path=%q", agent, l)) {
+				t.Errorf("home login %v: no log line for %s: %q", homeLogin, l, logged)
+			}
+		}
+		if b, _ := os.ReadFile(filepath.Join(dir, agy.Info().HomeLogin.Files[0])); homeLogin && string(b) != "AGENT" {
+			t.Errorf("home login %v: the home's own login: %q", homeLogin, b)
 		}
 	}
 }

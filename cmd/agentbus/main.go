@@ -64,8 +64,10 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/gateway"
+	"github.com/staysup/agentbus/gitmirror"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/integration"
 	"github.com/staysup/agentbus/isolation"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/logfile"
@@ -249,6 +251,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	// before its start until a file of its own is there, so it can stop
 	// control in between.
 	c.startHold = getenv("AGENTBUS_TEST_START_HOLD")
+	c.setupHold = getenv("AGENTBUS_TEST_SETUP_HOLD")
 	// Env only, like the start hold: a cross-process test holds a runner's
 	// beat after each CLI probe, so another beat comes in between.
 	c.probeHold = getenv("AGENTBUS_TEST_PROBE_HOLD")
@@ -461,6 +464,9 @@ type config struct {
 	// startHold, test only (AGENTBUS_TEST_START_HOLD): a runner holds each
 	// taken turn before its start until something is at this path.
 	startHold string
+	// setupHold, test only (AGENTBUS_TEST_SETUP_HOLD): a runner holds each
+	// started turn before its setup until something is at this path.
+	setupHold string
 	// probeHold, test only (AGENTBUS_TEST_PROBE_HOLD): a runner holds the
 	// beat after each CLI probe until something is at this path.
 	probeHold string
@@ -786,7 +792,7 @@ func start(c config) (*service, error) {
 	// The data folder's own files, which no turn may edit: a turn that could
 	// would raise its own limits, or read a token.
 	protect := cfgStore.Protected()
-	// Control's subscriptions folder holds the key files kept before 0.7.2
+	// Control's subscriptions folder holds the key files kept before 0.7.1
 	// and the token files a Connect kept before 0.6.11, never read again: no
 	// turn edits them either.
 	subs := subscriptionStore(c.home)
@@ -1255,6 +1261,30 @@ func start(c config) (*service, error) {
 			svcLog.Printf("secrets.untidy")
 		}
 		acfg.Secrets = secrets
+		// The integrations control keeps, a store in its own folder of the
+		// data folder; their calls get the secrets above at the edge.
+		ints, err := openIntegrations(filepath.Join(c.home, integrationsDir))
+		if err != nil {
+			ln.Close()
+			svcLog.Close()
+			st.Close()
+			closeQ()
+			return nil, err
+		}
+		acfg.Integrations = ints
+		// The git adapter's mirrors of the integrations' repositories, in
+		// the data folder: control's own, never a person's folder. The
+		// mirrors package gets an os.Root on that folder and opens no path
+		// of its own, so every file it touches is under it.
+		mirrors, err := openMirrors(filepath.Join(c.home, mirrorsDir))
+		if err != nil {
+			ln.Close()
+			svcLog.Close()
+			st.Close()
+			closeQ()
+			return nil, err
+		}
+		acfg.Mirrors = mirrors
 	}
 	var relayHandler http.Handler
 	if runnerJobs != nil {
@@ -1566,6 +1596,15 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 			s.jobsSrv.RunFinisher(stop)
 		}()
 	}
+	// What came due in the queue goes to the record at once (jobs/due.go);
+	// the tick below is its backstop.
+	if s.store != nil {
+		beside.Add(1)
+		go func() {
+			defer beside.Done()
+			jobs.RunDue(stop, s.queue, s.store, svcLog.Printf)
+		}()
+	}
 	if s.blobSwp != nil {
 		beside.Add(1)
 		go func() { defer beside.Done(); s.blobSwp.Run(ctx) }()
@@ -1582,12 +1621,17 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 			}
 		}
 	}
+	// The life of sessions' and agents' files: archives and removed agents
+	// queue their removals, and idle sessions are archived (jobs/lifecycle.go).
+	var life *jobs.Lifecycle
+	if s.store != nil {
+		life = &jobs.Lifecycle{Queue: s.queue, Record: s.store, Settings: s.settings, Logf: svcLog.Printf}
+	}
 	go func() {
 		defer close(s.sweepDone)
 		defer beside.Wait()
 		t := time.NewTicker(time.Second)
 		defer t.Stop()
-		var presence jobs.Presence
 		var endedCursor *queue.Job // walks ended turn jobs for RecordTurnEnds
 		var lost jobs.LostCloser   // reads the turns lost since it last looked
 		tick := 0
@@ -1615,25 +1659,20 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 				} else if n > 0 {
 					svcLog.Printf("record.lost_applies_closed n=%d", n)
 				}
-				// A runner that stopped answering, or came back.
+				// A runner that stopped answering is marked gone in the
+				// queue, and a request to join past its time expired; the
+				// record is told of both, and of a runner back, as of the
+				// rest of what came due (jobs/due.go, queue/gone.go).
 				if tick++; tick%10 == 0 {
-					gone, back, err := presence.Check(s.queue, time.Now().UTC())
+					gone, err := s.queue.MarkGone()
 					if err != nil {
 						svcLog.Printf("queue.runners_failed")
 					}
 					for _, r := range gone {
 						svcLog.Printf("runner.gone id=%s name=%q seen=%s", r.ID, r.Name, r.Seen.Format(time.RFC3339))
-						// A row that never named its machine is no machine
-						// yet (queue/machines.go): nothing to record.
-						if r.MachineID() == "" {
-							continue
-						}
-						if _, _, err := s.store.Append(event.Event{ID: queue.NewID("evt_"), Kind: event.RunnerGone, Time: time.Now().UTC(), Runner: r.MachineID()}); err != nil {
-							svcLog.Printf("store.error what=%s", event.RunnerGone)
-						}
 					}
-					for _, r := range back {
-						svcLog.Printf("runner.back id=%s name=%q", r.ID, r.Name)
+					if _, err := s.queue.ExpireLogins(); err != nil {
+						svcLog.Printf("queue.logins_failed")
 					}
 				}
 				// Record that each ended turn job ended, AFTER the steps above
@@ -1642,7 +1681,10 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 				// this tick has its turn.ended in the record — after its
 				// run.ended — and is delivered this tick. Idempotent by
 				// job id; the finisher also writes it on its own path.
-				if n, last, err := jobs.RecordTurnEnds(s.queue, s.store, endedCursor, time.Now().Add(-jobs.TurnEndedGrace), 200); err != nil {
+				// What came due in the queue goes first, and no end is
+				// written while it cannot be: a turn's turn.asked is before
+				// its turn.ended (jobs/due.go).
+				if n, last, err := jobs.RecordDueAndEnds(s.queue, s.store, svcLog.Printf, endedCursor, time.Now().Add(-jobs.TurnEndedGrace), 200); err != nil {
 					svcLog.Printf("record.turn_ends_failed")
 				} else {
 					endedCursor = last
@@ -1694,6 +1736,9 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 				} else if n > 0 {
 					svcLog.Printf("queue.put_aways_queued n=%d", n)
 				}
+				if life != nil {
+					life.Tick()
+				}
 			}
 		}
 	}()
@@ -1738,7 +1783,7 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 			return w
 		},
 		Workdir: copiesIn(c.work), StateFile: filepath.Join(c.home, runnerState), Settings: s.settings,
-		Forward: true, NoSecrets: c.noSecrets(), StartHold: c.startHold, ProbeHold: c.probeHold, HoldCopy: c.holdCopy, LimitAfter: c.limitAfter(),
+		Forward: true, NoSecrets: c.noSecrets(), StartHold: c.startHold, SetupHold: c.setupHold, ProbeHold: c.probeHold, HoldCopy: c.holdCopy, LimitAfter: c.limitAfter(),
 		Finishes: filepath.Join(c.home, finishesDir), Outbox: filepath.Join(c.home, outboxDir),
 		Settled: func(session, turn string) bool {
 			for _, g := range s.gws {
@@ -2101,6 +2146,55 @@ const subscriptionsDir = "subscriptions"
 // per name (credentials.Files), in its data folder.
 const secretsDir = "secrets"
 
+// mirrorsDir holds the git adapter's mirrors of the integrations'
+// repositories, under control's data folder (package gitmirror).
+const mirrorsDir = "mirrors"
+
+// integrationsDir holds the integrations store's file (package
+// integration), under control's data folder. Before the store had a folder
+// of its own it kept integrations.json in the data folder itself; no
+// release wrote it there, and a file left there is not read.
+const integrationsDir = "integrations"
+
+// openStoreRoot opens a store's folder, made when it is not there, as the
+// one os.Root the store works in (the stores of layers_test.go). It is never
+// closed: the service uses it while it runs.
+func openStoreRoot(dir string) (*os.Root, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	return os.OpenRoot(dir)
+}
+
+// openMirrors opens the mirrors folder as the one os.Root the git adapter
+// works in.
+func openMirrors(dir string) (*gitmirror.Mirrors, error) {
+	root, err := openStoreRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	m, err := gitmirror.New(root)
+	if err != nil {
+		root.Close()
+		return nil, err
+	}
+	return m, nil
+}
+
+// openIntegrations opens the integrations store's folder as its os.Root.
+func openIntegrations(dir string) (*integration.Store, error) {
+	root, err := openStoreRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	s, err := integration.Open(root)
+	if err != nil {
+		root.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
 // wallFilesDir is where a runner makes each Copy turn's wall files, in its
 // data folder (engine.Config.WallFiles).
 const wallFilesDir = "walls"
@@ -2137,7 +2231,7 @@ func mustParse(s string) *url.URL {
 }
 
 // subscriptionStore is control's subscriptions folder in home: the key files
-// kept before 0.7.2 and the token files a Connect kept before 0.6.11, never
+// kept before 0.7.1 and the token files a Connect kept before 0.6.11, never
 // read, left for the person to remove.
 func subscriptionStore(home string) *credentials.Subscriptions {
 	return &credentials.Subscriptions{Dir: filepath.Join(home, subscriptionsDir)}
@@ -2145,7 +2239,7 @@ func subscriptionStore(home string) *credentials.Subscriptions {
 
 // subscriptionsProtected are the files of subs that no turn may edit: each
 // token file a Connect kept, the home a Connect kept beside one, and every
-// key file kept before 0.7.2.
+// key file kept before 0.7.1.
 func subscriptionsProtected(subs *credentials.Subscriptions) []string {
 	var out []string
 	for _, h := range harness.All() {
@@ -2398,6 +2492,8 @@ func (s *service) stop() { s.once.Do(s.shutdown) }
 func (s *service) shutdown() {
 	s.log.Printf("service.stopping")
 	s.openSock.close()
+	// A read waiting for a turn to end answers now, with the turn as it is.
+	s.api.EndTurnWaits()
 	// up stops watching its built-in runner, which keeps running: its turns
 	// go on and reach control when up is back (builtin.go). One in this
 	// process (a test) stops first, while the API still serves it.

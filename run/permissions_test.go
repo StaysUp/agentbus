@@ -294,7 +294,7 @@ func TestSubagentRuleChangesNothing(t *testing.T) {
 		mode(&spec)
 		env, _ := h.WireOpenRouter(harness.OpenRouterWire{Base: "http://b/openrouter", KeyEnv: "K", Model: "m"})
 		return strings.Join(h.Args(spec), "\x00") + "\x01" + strings.Join(harness.TurnEnv(h, spec, env), "\x00") +
-			"\x01" + h.Refuse(spec) + "\x01" + strings.Join(harness.Unkept(h), "\x00")
+			"\x01" + harness.Refusal(h, spec) + "\x01" + strings.Join(harness.Unkept(h), "\x00")
 	}
 	for _, h := range harness.All() {
 		for mode, m := range modes {

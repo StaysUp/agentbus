@@ -75,7 +75,7 @@ func TestXProcLingeringTurnEndsAfterItsResult(t *testing.T) {
 	if state, why := waitEndedState(t, x, st.Turn); state != "completed" {
 		t.Fatalf("the lingering turn ended %s (%s), want completed: its harness ended it", state, why)
 	}
-	waitFor(t, "the process the agent waited on to be stopped", func() bool { return syscall.Kill(holder, 0) != nil })
+	waitFor(t, "the process the agent waited on to be stopped", func() bool { return !alive(holder) })
 
 	code, raw = x.get("/api/v0/sessions/" + s.Session + "/events")
 	var page struct {

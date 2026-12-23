@@ -81,11 +81,14 @@ func runServiceVendors(t *testing.T, home string, getenv func(string) string, gr
 // oldToolDefaults sets, in home's permissions, the rules the two switches
 // whose defaults 0.5.2 changed were before (subagents on, tools off), for a
 // test that pins a child's arguments for something else: the launch golden
-// pins the defaults themselves. They are rules, so they reach a Sandbox
-// turn only: a Direct or Copy turn runs under no rules.
+// pins the defaults themselves. They are allow rules, so they reach a
+// Sandbox turn only: a Direct or Copy turn has no allow or ask rules of the
+// person's (settings.NoRules). Tools off was a forbid of tool:*; a forbid
+// reaches every mode since 2026-12-21, so these tests, which pin a Direct or
+// Copy child's arguments, keep their tools by leaving it out.
 func oldToolDefaults(t *testing.T, home string) {
 	t.Helper()
-	seedPolicy(t, home, "allow = [\"tool:edit\", \"tool:subagent\"]\nforbid = [\"tool:*\"]\n")
+	seedPolicy(t, home, "allow = [\"tool:edit\", \"tool:subagent\"]\n")
 }
 
 type runEvent struct {
@@ -257,8 +260,8 @@ func TestRunSetsBaseURLInChildOnlyAndClosesWithExitCode(t *testing.T) {
 		t.Fatal("the token reached the child")
 	}
 	// The turn's own token for its tool server, in its environment as every
-	// agent's key is (harness.ToolsKeyEnv), and no address of the service
-	// there (0.6.12).
+	// agent's key is (harness.ToolsKeyEnv), and beside it control's address
+	// as the runner reaches it (harness.URLEnv, 2026-12-21).
 	if r.ToolsBase != "http://"+svc.addr {
 		t.Errorf("child's tool server at %q, want http://%s", r.ToolsBase, svc.addr)
 	}
@@ -266,8 +269,8 @@ func TestRunSetsBaseURLInChildOnlyAndClosesWithExitCode(t *testing.T) {
 	if v := r.ToolsToken; !strings.HasPrefix(v, jobs.TokenPrefix) || v == tok {
 		t.Errorf("child's tool server token is not a turn token (%d bytes)", len(v))
 	}
-	if _, ok := envValue(r.Env, "AGENTBUS_URL"); ok {
-		t.Error("the child's environment holds AGENTBUS_URL")
+	if u, _ := envValue(r.Env, "AGENTBUS_URL"); u != r.ToolsBase {
+		t.Errorf("the child's AGENTBUS_URL is %q, want its tool server's base %q", u, r.ToolsBase)
 	}
 }
 
@@ -298,6 +301,18 @@ func TestPostRunningTakesATurnThatAlreadyEnded(t *testing.T) {
 	}
 }
 
+// endedTurn is session's last turn once it ended: control ends a turn after
+// its run.ended is in the record, so a test that waited for that alone could
+// still read the turn as working (GitHub, 2026-12-23).
+func endedTurn(t *testing.T, st *store.Store, session string) (list store.TurnList, err error) {
+	t.Helper()
+	waitFor(t, "the turn to end", func() bool {
+		list, err = st.Turns(store.TurnQuery{Session: session, Limit: 1})
+		return err != nil || (len(list.Turns) == 1 && list.Turns[0].Ended != nil)
+	})
+	return list, err
+}
+
 // An agent that exits with an error leaves its last stderr lines on its
 // run.ended, with state failed and its own error line as the error, and
 // the turn's error says that line: the record says why it failed, not only
@@ -326,7 +341,7 @@ func TestRunErrorTailOnRunEnded(t *testing.T) {
 		if c.ErrorTail != want || c.State != wantState || c.Error != wantErr {
 			t.Fatalf("exit %s: run.ended %+v, want error_tail %q, state %s, error %q", exit, c, want, wantState, wantErr)
 		}
-		list, err := svc.store.Turns(store.TurnQuery{Session: id, Limit: 1})
+		list, err := endedTurn(t, svc.store, id)
 		if err != nil || len(list.Turns) != 1 {
 			t.Fatalf("turns: %+v %v", list, err)
 		}
@@ -365,7 +380,7 @@ func TestRunErrorIsTheErrorLineNotTheList(t *testing.T) {
 	if c.State != store.TurnFailed || c.Error != errLine || strings.Contains(c.ErrorTail, "invalid model") {
 		t.Fatalf("run.ended %+v", c)
 	}
-	list, err := svc.store.Turns(store.TurnQuery{Session: id, Limit: 1})
+	list, err := endedTurn(t, svc.store, id)
 	if err != nil || len(list.Turns) != 1 || list.Turns[0].Error != errLine || list.Turns[0].ModelCalls != 0 {
 		t.Fatalf("turns: %+v %v", list, err)
 	}
@@ -546,7 +561,7 @@ func TestRunRefusals(t *testing.T) {
 		{"model as a flag", turn(map[string]any{"model": "--dangerously-skip-permissions"}), badModel},
 		{"model with a space", turn(map[string]any{"model": "haiku --tools Bash"}), badModel},
 		{"model with =", turn(map[string]any{"model": "a=b"}), badModel},
-		// A turn's folder opens a new session (0.7.2), so a turn of a
+		// A turn's folder opens a new session (0.7.1), so a turn of a
 		// session that names one too is refused, storing nothing.
 		{"a folder", turn(map[string]any{"folder": folder}), "send session, or folder or folder_ref with agent, not both"},
 		{"unknown field", []byte(`{"session":"` + sess + `","agent":"claude","prompt":"hi","readonly":false}`), badBody},
@@ -563,7 +578,7 @@ func TestRunRefusals(t *testing.T) {
 			t.Fatal(err)
 		} else {
 			for _, e := range notRunners(evs) {
-				if e != "turn.ended" { // control's session-less reactor trigger
+				if e != "turn.asked" && e != "turn.taken" && e != "turn.ended" { // control's own, of no session
 					t.Errorf("%s: a refused turn stored events: %s", tc.name, e)
 				}
 			}

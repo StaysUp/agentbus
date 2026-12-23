@@ -61,8 +61,10 @@ func TestAgentHomeIsMadeOnceAndAPlantedOneIsLeft(t *testing.T) {
 // Each harness is pointed at the agent's home by its own switch, as data:
 // claude by CLAUDE_CONFIG_DIR with its login variable, codex by CODEX_HOME
 // with auth.json linked to the person's, and a harness with no variable
-// (agy) by HOME, with its login file and its 1.6.1 marker linked. HOME
-// stays for the first two. The login is reached only on the tool's own login.
+// (agy) by HOME. HOME stays for the first two. The login is reached only on
+// the tool's own login, and never through a link in the home of a harness
+// that keeps a login there (2026-12-22: agy's home login): agy's login file
+// and 1.6.1 marker, which a session's home still links, are not linked.
 func TestInAgentHomeUsesEachHarnessSwitch(t *testing.T) {
 	real := t.TempDir()
 	for _, f := range []string{".codex/auth.json", ".gemini/antigravity-cli/antigravity-oauth-token", ".gemini/antigravity-unified-session"} {
@@ -112,15 +114,19 @@ func TestInAgentHomeUsesEachHarnessSwitch(t *testing.T) {
 				}
 			}
 			if name == "agy" && len(links) == 0 {
-				t.Errorf("%s: no login link", name)
+				t.Errorf("%s: no login link to hold out", name)
+			}
+			linked := own && h.Info().HomeLogin == nil
+			for _, l := range machineHomeLinks {
+				links[l] = filepath.Join(real, l)
 			}
 			for l, from := range links {
 				got, err := os.Readlink(filepath.Join(home, l))
-				if own && (err != nil || got != from) {
+				if linked && (err != nil || got != from) {
 					t.Errorf("%s: link %s: %q %v", name, l, got, err)
 				}
-				if !own && err == nil {
-					t.Errorf("%s: a key turn linked %s", name, l)
+				if !linked && err == nil {
+					t.Errorf("%s own=%v: linked %s into a home that may keep its own login", name, own, l)
 				}
 			}
 			if name == "claude" {

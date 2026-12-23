@@ -433,7 +433,7 @@ func (r *Runner) beat(ctx context.Context) (ok bool, status int) {
 		}
 		var rep jobs.RunnerBeatReply
 		var stale jobs.StaleReport
-		status, err := callErr(ctx, r.cfg.HTTP, r.cfg.Queue+"/api/v0/runner/heartbeat", r.token, b, &rep, &stale)
+		status, err := callErr(ctx, r.client(), r.cfg.Queue+"/api/v0/runner/heartbeat", r.token, b, &rep, &stale)
 		switch {
 		case err == nil && status == http.StatusOK:
 			r.setInterval(rep.ProbeMS)
@@ -463,7 +463,9 @@ func (r *Runner) beat(ctx context.Context) (ok bool, status int) {
 			r.gen = max(r.gen, stale.Generation) + 1
 			r.ask, full = true, true
 		default:
-			r.ask = full // sent again with the next beat
+			// Sent again with the next beat: the take loop's, once control
+			// answers a take again (loop), if no loop beats before.
+			r.ask = full
 			r.cfg.Logf("runner.report_failed status=%d", status)
 			// Control's status stands whenever it answered, even with a body
 			// that could not be read: a refusal is one. Only a 2xx whose body

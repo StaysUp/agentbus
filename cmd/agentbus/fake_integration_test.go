@@ -123,8 +123,7 @@ func testRunArgs(args []string) bool {
 // fakeAPI is the service's address, as the fake agent's harness was given its
 // tool server (claude's --mcp-config, codex's -c url or opencode's run
 // config), and the turn's own key from its environment (harness.ToolsKeyEnv),
-// which every agent's CLI gets. A turn's environment holds no AGENTBUS_URL
-// since 0.6.12. The fake calls the API over HTTP with that key, as its tool
+// which every agent's CLI gets. The fake calls the API over HTTP with that key, as its tool
 // server client would: its rights are the key's either way.
 func fakeAPI() (base, tok string) {
 	const server = "/api/v0/mcp"
@@ -494,18 +493,18 @@ func fakeAgent() {
 		var sess struct {
 			Session string `json:"session"`
 		}
-		if sresp, err := http.DefaultClient.Do(sreq); err == nil {
-			sout, _ := io.ReadAll(sresp.Body)
-			sresp.Body.Close()
-			json.Unmarshal(sout, &sess)
+		sresp, err := http.DefaultClient.Do(sreq)
+		if sout, ok := askStep("session", sresp, err); ok {
+			if err := json.Unmarshal(sout, &sess); err != nil {
+				fmt.Fprintln(os.Stderr, "fake ask: session: the reply is no JSON")
+			}
 		}
 		if os.Getenv("ABTEST_FAKE_ASK_BARE") != "1" {
 			on, _ := http.NewRequest("POST", url+"/api/v0/ons", strings.NewReader(`{"event":"turn.completed","filter":{"session":"`+sess.Session+`"}}`))
 			on.Header.Set("Content-Type", "application/json")
 			on.Header.Set("Authorization", "Bearer "+tok)
-			if r2, err := http.DefaultClient.Do(on); err == nil {
-				r2.Body.Close()
-			}
+			r2, err := http.DefaultClient.Do(on)
+			askStep("on", r2, err)
 		}
 		var ask map[string]any
 		json.Unmarshal([]byte(b), &ask)
@@ -516,15 +515,19 @@ func fakeAgent() {
 		req, _ := http.NewRequest("POST", url+"/api/v0/turns", strings.NewReader(string(bb)))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+tok)
-		if resp, err := http.DefaultClient.Do(req); err == nil {
-			out, _ := io.ReadAll(resp.Body)
-			resp.Body.Close()
+		resp, err := http.DefaultClient.Do(req)
+		out, _ := askStep("turn", resp, err)
+		if err == nil {
 			if p := os.Getenv("ABTEST_FAKE_ASKED"); p != "" {
 				// Written whole, then renamed: a test waits for the file to
 				// exist and reads it at once, so it must never see it empty.
 				tmp := p + ".part"
-				if os.WriteFile(tmp, []byte(fmt.Sprintf("%d %s", resp.StatusCode, out)), 0o600) == nil {
-					os.Rename(tmp, p)
+				err := os.WriteFile(tmp, []byte(fmt.Sprintf("%d %s", resp.StatusCode, out)), 0o600)
+				if err == nil {
+					err = os.Rename(tmp, p)
+				}
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "fake ask: file: %v\n", err)
 				}
 			}
 		}
@@ -615,18 +618,32 @@ func fakeAgent() {
 		}
 		fmt.Fprint(os.Stderr, strings.Repeat(e, n))
 	}
-	// With ABTEST_FAKE_TOOL, a tool that outlives its agent: `sleep 30`,
+	// With ABTEST_FAKE_TOOL, a tool that outlives its agent: a `sleep`
+	// no slow run outlasts (it was 30 s; the test ends it),
 	// in a session and process group of its own when ABTEST_FAKE_TOOL_SETSID
 	// is 1 (codex-cli 0.164.0 gives each tool its own group), else in a group
-	// of its own only. "<agent pid> <tool pid>" goes to the file named.
+	// of its own only. "<agent pid> <tool pid>" goes to the file named. With
+	// ABTEST_FAKE_TOOL_IGNORE_TERM the tool ignores SIGTERM and its agent does
+	// not: it starts while the agent ignores it, and a child keeps that.
 	if p := os.Getenv("ABTEST_FAKE_TOOL"); p != "" {
-		tool := exec.Command("sleep", "30")
+		tool := exec.Command("sleep", "100000")
 		if os.Getenv("ABTEST_FAKE_TOOL_SETSID") == "1" {
 			tool.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		} else {
 			tool.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		}
-		if err := tool.Start(); err == nil {
+		only := os.Getenv("ABTEST_FAKE_TOOL_IGNORE_TERM") == "1"
+		if only {
+			signal.Ignore(syscall.SIGTERM)
+		}
+		err := tool.Start()
+		if only {
+			// Reset alone leaves an ignored SIGTERM ignored (Go 1.27.5);
+			// Notify puts Go's handler back first.
+			signal.Notify(make(chan os.Signal, 1), syscall.SIGTERM)
+			signal.Reset(syscall.SIGTERM)
+		}
+		if err == nil {
 			os.WriteFile(p+".tmp", []byte(fmt.Sprintf("%d %d", os.Getpid(), tool.Process.Pid)), 0o600)
 			os.Rename(p+".tmp", p)
 		}
@@ -767,6 +784,19 @@ func fakeAgent() {
 			p := filepath.FromSlash(rel)
 			os.MkdirAll(filepath.Dir(p), 0o755)
 			os.WriteFile(p, []byte(c), 0o644)
+		}
+	}
+	// With ABTEST_FAKE_PUSH, a path of control's API that is a git remote
+	// (an integration's remote and "<owner>/<repo>.git"): the turn joins it
+	// to control's address in its environment (harness.URLEnv), clones it
+	// with its own key (harness.ToolsKeyEnv) as git's bearer, commits a file
+	// and pushes to refs/heads/agent/env, in a folder of its own temp
+	// folder. "<exit code>\n<git's output>" goes to ABTEST_FAKE_PUSH_OUT.
+	if remote := os.Getenv("ABTEST_FAKE_PUSH"); remote != "" {
+		code, out := fakePush(os.Getenv(harness.URLEnv)+remote, os.Getenv(harness.ToolsKeyEnv))
+		if p := os.Getenv("ABTEST_FAKE_PUSH_OUT"); p != "" {
+			os.WriteFile(p+".tmp", []byte(strconv.Itoa(code)+"\n"+out), 0o600)
+			os.Rename(p+".tmp", p)
 		}
 	}
 	// A run keeps the child's output out of every reply, so it reports through a file: its
@@ -1238,4 +1268,69 @@ func fakeFollowUp(body string, reply []byte) string {
 		map[string]any{"role": "user", "content": results})
 	out, _ := json.Marshal(req)
 	return string(out)
+}
+
+// fakePush clones remote with tok as git's bearer, commits pushed.txt and
+// pushes it to refs/heads/agent/env, as an agent's shell would through an
+// integration's remote. It gives git's exit code (-1 when it could not
+// start) and its output.
+func fakePush(remote, tok string) (int, string) {
+	dir, err := os.MkdirTemp("", "fakepush")
+	if err != nil {
+		return -1, "no temp folder"
+	}
+	defer os.RemoveAll(dir)
+	auth := []string{"-c", "http.extraHeader=Authorization: Bearer " + tok}
+	var log strings.Builder
+	git := func(in string, args ...string) int {
+		cmd := exec.Command("git", append([]string{"-c", "user.name=fake", "-c", "user.email=fake@example.invalid",
+			"-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false"}, args...)...)
+		cmd.Dir = in
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0")
+		out, err := cmd.CombinedOutput()
+		log.Write(out)
+		if err != nil {
+			if x, ok := err.(*exec.ExitError); ok {
+				return x.ExitCode()
+			}
+			return -1
+		}
+		return 0
+	}
+	work := filepath.Join(dir, "w")
+	if c := git(dir, append(auth, "clone", "-q", remote, work)...); c != 0 {
+		return c, log.String()
+	}
+	if os.WriteFile(filepath.Join(work, "pushed.txt"), []byte("pushed by the turn\n"), 0o644) != nil {
+		return -1, "write"
+	}
+	if c := git(work, "add", "-A"); c != 0 {
+		return c, log.String()
+	}
+	if c := git(work, "commit", "-q", "-m", "from the turn"); c != 0 {
+		return c, log.String()
+	}
+	return git(work, append(auth, "push", "-q", remote, "HEAD:refs/heads/agent/env")...), log.String()
+}
+
+// askStep reads the answer of one call of an ask (ABTEST_FAKE_ASK) whole, and
+// says on stderr what went wrong at that step: the call's error, or a status
+// that is not a success with its body. The token is only in the request's
+// header, which neither holds. ok is false when it went wrong.
+func askStep(step string, resp *http.Response, err error) (body []byte, ok bool) {
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "fake ask: %s: %v\n", step, err)
+		return nil, false
+	}
+	defer resp.Body.Close()
+	body, err = io.ReadAll(resp.Body)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "fake ask: %s: reading the reply: %v\n", step, err)
+		return body, false
+	}
+	if resp.StatusCode/100 != 2 {
+		fmt.Fprintf(os.Stderr, "fake ask: %s: status %d: %s\n", step, resp.StatusCode, body)
+		return body, false
+	}
+	return body, true
 }

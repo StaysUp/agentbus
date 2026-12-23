@@ -148,6 +148,26 @@ to be.
 
 Agents can also run on other machines (early): see `agentbus join --help`.
 
+To keep a Linux runner running, a systemd user unit, in
+`~/.config/systemd/user/agentbus-runner.service`. `ExecStart` is the command
+`agentbus join` printed, with the full path of `agentbus`, and `PATH` names the
+folders your agents' tools are in:
+
+```ini
+[Service]
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/agentbus runner -server https://your-control.example
+Restart=on-failure
+# The kernel may stop a turn's process for memory; keep the runner and the other turns.
+OOMPolicy=continue
+
+[Install]
+WantedBy=default.target
+```
+
+Then `systemctl --user enable --now agentbus-runner`, and `loginctl enable-linger` so it runs
+while you are logged out.
+
 ## Upgrading
 
 Install again the way you installed, then restart `agentbus up`:
@@ -159,16 +179,17 @@ Your data folder, sessions and settings stay as they are. If you run runners on 
 upgrade them too: control refuses a runner on an older protocol.
 
 From before 0.7.1: each runner keeps its own folder, `~/.local/share/agentbus-runner` (or
-`AGENTBUS_RUNNER_HOME`), and starts there as a new machine. Apply or close your open copies before
-you upgrade; the release notes give the steps.
+`AGENTBUS_RUNNER_HOME`). `agentbus up` starts only once the machine's id and sign-in are moved there.
+Without them, `agentbus runner` asks you to join again, and joining makes it a new machine.
+Apply or close your open copies before you upgrade; the release notes give the steps.
 
 From before [0.6.11](https://github.com/StaysUp/agentbus/releases/tag/v0.6.11): Connect is gone. Log in to your tools on each machine that runs plan turns.
 
 ## Known limits
 
 - **Windows** is not supported yet.
-- **Ubuntu 24.04 and later:** Copy is slow until AgentBus's AppArmor profile is installed. This
-  install puts it in place:
+- **Ubuntu 24.04 and later:** Without AgentBus's AppArmor profile, Copy is slow and the wall may not
+  start, so Copy and Sandbox turns do not run. This install puts the profile in place:
   `curl -fsSL https://raw.githubusercontent.com/staysup/agentbus/main/install.sh | sudo AGENTBUS_INSTALL_DIR=/usr/local/bin sh`
 - **Copy protects your code, not your secrets.** Agents read what your terminal reads:
   `~/.aws`, `~/.ssh`, git credentials, a `.env`.

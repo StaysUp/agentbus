@@ -341,7 +341,7 @@ func TestOpenRouterCodexArgs(t *testing.T) {
 // An OpenRouter agent with no key set (the secret model/openrouter) is
 // refused before anything is stored, saying which secret to set and where.
 // A key in the variable it names, where control runs, is not read: since
-// 0.7.2 the store is the one place a key comes from.
+// 0.7.1 the store is the one place a key comes from.
 func TestOpenRouterAgentWithoutKeyRefused(t *testing.T) {
 	t.Parallel()
 	ownEnv(t).Setenv("AB_TEST_OR_KEY", "sk-or-v1-ENVkeyNeverRead0000111122")
@@ -377,7 +377,7 @@ func TestOpenRouterAgentWithoutKeyRefused(t *testing.T) {
 	} else {
 		for _, k := range notRunners(evs) {
 			switch k {
-			case "turn.ended", "workspace.created", "session.created", "folder.registered", "session.agent":
+			case "turn.asked", "turn.taken", "turn.ended", "workspace.created", "session.created", "folder.registered", "session.agent":
 			default:
 				t.Fatalf("a refused turn stored %s", k)
 			}

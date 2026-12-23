@@ -2,17 +2,29 @@ package run
 
 import (
 	"sort"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseStat(t *testing.T) {
 	// The command may hold spaces and ')': fields count after the last ')'.
 	line := "4242 (we ird) (x)) S 4100 4242 4100 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 987654 1000 10 18446744073709551615\n"
-	ppid, sid, start, ok := parseStat(line)
-	if !ok || ppid != 4100 || sid != 4100 || start != 987654 {
-		t.Fatalf("parseStat = %d %d %d %v, want 4100 4100 987654 true", ppid, sid, start, ok)
+	want := proc{ppid: 4100, sid: 4100, start: 987654}
+	if p, ok := parseStat(line); !ok || p != want {
+		t.Fatalf("parseStat = %+v %v, want %+v true", p, ok, want)
 	}
-	if _, _, _, ok := parseStat("12 (short) S 1 2"); ok {
+	want.ended = true
+	if p, ok := parseStat(strings.Replace(line, ") S ", ") Z ", 1)); !ok || p != want {
+		t.Fatalf("parseStat of a zombie = %+v %v, want %+v true", p, ok, want)
+	}
+	// Its main thread exited and two others run on: it has not ended.
+	want.ended = false
+	line = strings.Replace(strings.Replace(line, ") S ", ") Z ", 1), " 20 0 1 0 ", " 20 0 3 0 ", 1)
+	if p, ok := parseStat(line); !ok || p != want {
+		t.Fatalf("parseStat of a process whose main thread exited = %+v %v, want %+v true", p, ok, want)
+	}
+	if _, ok := parseStat("12 (short) S 1 2"); ok {
 		t.Fatal("a short line was read")
 	}
 }
@@ -82,6 +94,28 @@ func TestProcTreeMembers(t *testing.T) {
 	if got := members(tr); !same(got, []int{103}) {
 		t.Fatalf("members after pid reuse %v, want 103", got)
 	}
+}
+
+// A member that ended and was not reaped stays a member, so the group it
+// leads is still signalled, and does not count as running: with no init to
+// reap it, the end of the tree would wait on it for nothing.
+func TestProcTreeZombieIsNotRunning(t *testing.T) {
+	tr := &procTree{root: 100, rootStart: 50, rootGone: true, members: map[int]int64{}}
+	tr.update([]proc{
+		{pid: 101, ppid: 1, sid: 100, start: 51, ended: true},
+		{pid: 102, ppid: 1, sid: 100, start: 52},
+	})
+	if got := members(tr); !same(got, []int{101, 102}) || !tr.ended[101] || tr.ended[102] {
+		t.Fatalf("members %v, ended %v; want 101 102, 101 ended", got, tr.ended)
+	}
+}
+
+// A SIGKILL that has nothing to go to is not told: a stopped turn's timer and
+// its end can both come to the deadline, and the second may find none left.
+func TestProcTreeKillOfNoneTellsNothing(t *testing.T) {
+	tr := &procTree{root: 100, rootStart: 50, rootGone: true, members: map[int]int64{},
+		read: func(int64) ([]proc, error) { return nil, nil }}
+	tr.kill(graceEnds(0), func(_ time.Time, pids []int) { t.Errorf("told of a SIGKILL to %v", pids) })
 }
 
 // A process table that cannot be read leaves the tree empty.

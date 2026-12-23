@@ -18,8 +18,10 @@ import (
 // 0.6.12, agents use tools only, across processes: control and a separate
 // runner process. A Copy turn's environment holds its own key
 // (harness.ToolsKeyEnv), as every agent's CLI does, never the main token the
-// runner's environment held, and nothing else of AgentBus (no AGENTBUS_URL,
-// no word of who asked, no AgentBus program on its PATH). That key reaches
+// runner's environment held, and control's address as its runner reaches it
+// (harness.URLEnv, since 2026-12-21), never the AGENTBUS_URL the runner's
+// environment held, and nothing else of AgentBus (no word of who asked, no
+// AgentBus program on its PATH). That key reaches
 // control's call_api: a read runs, a route the key may not call is refused
 // as over HTTP, and once the turn ends the key is refused.
 func TestXProcAgentUsesToolsOnly(t *testing.T) {
@@ -46,10 +48,13 @@ func TestXProcAgentUsesToolsOnly(t *testing.T) {
 	if err := json.Unmarshal(b, &rep); err != nil {
 		t.Fatal(err)
 	}
+	var url string
 	for _, kv := range rep.Env {
 		k, v, _ := strings.Cut(kv, "=")
 		switch {
-		case k == "AGENTBUS_URL" || strings.HasPrefix(k, "AGENTBUS_ASKED_BY"):
+		case k == harness.URLEnv:
+			url = v
+		case strings.HasPrefix(k, "AGENTBUS_ASKED_BY"):
 			t.Errorf("the turn's environment holds %s", k)
 		case k == harness.ToolsKeyEnv && v == "abr_exported_by_the_person":
 			t.Error("the turn's key is the person's exported main token")
@@ -71,6 +76,9 @@ func TestXProcAgentUsesToolsOnly(t *testing.T) {
 				}
 			}
 		}
+	}
+	if url != x.base {
+		t.Errorf("the turn's %s is %q, want control's address %q", harness.URLEnv, url, x.base)
 	}
 	tok := rep.ToolsToken
 	if !strings.HasPrefix(tok, "abr_") || tok == "abr_exported_by_the_person" || rep.ToolsBase != x.base {

@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -99,7 +100,9 @@ func barrierMessageState(x *xproc, session, id string) (state, turn, deliveredTo
 // first and never the second: no model call of it carries the second, even
 // 40 calls after one carried the first, over several of the runner's
 // heartbeats. Turn 1 ends, the discard runs, then the second message runs as
-// a turn of its own.
+// a turn of its own. The first is never a turn, so the stream never says it was
+// asked; the second is asked once, when it shows: after turn 1's end and
+// before its own start.
 func TestXProcMessageAfterADiscard(t *testing.T) {
 	t.Parallel()
 	var c steerXRun
@@ -124,6 +127,7 @@ func TestXProcMessageAfterADiscard(t *testing.T) {
 		c.afterVar+"=["+c.step1+","+c.step2+"]", "ABTEST_FAKE_AFTER_PROMPT=one",
 		"ABTEST_FAKE_AFTER_UNTIL="+stop0, "ABTEST_FAKE_AFTER_HOLD=1="+stop1)
 	x.addRunner("far", t.TempDir())
+	heard := x.follow()
 	session, ws := sessionIn(t, x, x.folders()[0], "copy")
 	one := startAs(t, x, x.tok, session, c.harness, "one")
 	waitFor(t, "turn 1's first call", func() bool { return len(seen()) >= 1 })
@@ -167,6 +171,36 @@ func TestXProcMessageAfterADiscard(t *testing.T) {
 				t.Fatalf("the record holds the message sent after the discard as a note of turn %s", e.Turn)
 			}
 		}
+	}
+	// The next turn asked: by then the stream has told of all before it.
+	last := startAs(t, x, x.tok, session, c.harness, "last")
+	waitFor(t, "the last turn's turn.asked", func() bool {
+		return slices.ContainsFunc(heard(), func(e event.Event) bool { return e.Kind == event.TurnAsked && e.Turn == last.Turn })
+	})
+	var asked []string
+	var oneEnded, afterAsked, afterTaken, afterStarted int64
+	for _, e := range heard() {
+		switch {
+		case e.Kind == event.TurnAsked:
+			asked = append(asked, e.Turn)
+			if e.Turn == afterTurn {
+				afterAsked = e.Seq
+			}
+		case e.Kind == event.TurnTaken && e.Turn == before.Turn:
+			t.Fatal("turn.taken for the message turn 1 took in")
+		case e.Kind == event.TurnTaken && e.Turn == afterTurn:
+			afterTaken = e.Seq
+		case e.Kind == event.RunEnded && e.Turn == one.Turn:
+			oneEnded = e.Seq
+		case e.Kind == event.TurnStarted && e.Turn == afterTurn:
+			afterStarted = e.Seq
+		}
+	}
+	if want := []string{one.Turn, afterTurn, last.Turn}; !slices.Equal(asked, want) {
+		t.Fatalf("turn.asked of %v, want %v: the message turn 1 took in is %s", asked, want, before.Turn)
+	}
+	if oneEnded == 0 || afterAsked < oneEnded || afterTaken < afterAsked || afterStarted < afterTaken {
+		t.Fatalf("turn 1 ended at %d, the message was asked at %d, taken at %d and started at %d; want that order", oneEnded, afterAsked, afterTaken, afterStarted)
 	}
 	// The discard ran before the message's own turn started.
 	code, evs := x.get("/api/v0/sessions/" + session + "/events")

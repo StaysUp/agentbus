@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -13,7 +14,7 @@ import (
 	"testing"
 )
 
-// The runner manages its own disk (0.7.2 item 14, slice 1), with control
+// The runner manages its own disk (0.7.1 item 14, slice 1), with control
 // and a separate runner process each. The runner's free space is read from a
 // file the test writes (AGENTBUS_TEST_DISK_FREE as a path), so no disk is
 // filled; the runner reads it again on each walk, once a probe interval.
@@ -26,6 +27,7 @@ const plenty = 1_000_000_000_000
 type diskRunner struct {
 	x       *xproc
 	real    string // the runner's own folder, links resolved
+	cmd     *exec.Cmd
 	setFree func(int64)
 }
 
@@ -52,17 +54,23 @@ func startDiskRunner(t *testing.T, folders []string, env ...string) *diskRunner 
 		"ABTEST_FAKE_WRITE=made.txt=made by the turn\n"}, env...)...)
 	root := t.TempDir()
 	t.Cleanup(func() { waitRunnerGoneAt(t, root) })
-	x.startRunnerAt(x.base, "far", root, folders...)
+	cmd := x.startRunnerAt(x.base, "far", root, folders...)
 	real, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &diskRunner{x: x, real: real, setFree: setFree}
+	return &diskRunner{x: x, real: real, cmd: cmd, setFree: setFree}
 }
 
 // copyPath is a path in the runner's copies folder.
 func (d *diskRunner) copyPath(parts ...string) string {
 	return filepath.Join(append([]string{d.real, "work", "copies"}, parts...)...)
+}
+
+// inCopy is the path that reaches name in the copy ws from the test.
+func (d *diskRunner) inCopy(t *testing.T, ws, name string) string {
+	t.Helper()
+	return reachCopy(t, d.cmd, d.real, d.copyPath(ws, name))
 }
 
 // folderWith is a new folder holding a.txt.
@@ -157,10 +165,10 @@ func TestXProcDiskTightClearsQuietCache(t *testing.T) {
 	if _, err := os.Lstat(d.copyPath(".caches", ws)); !os.IsNotExist(err) {
 		t.Errorf("the quiet copy's cache: %v, want it cleared", err)
 	}
-	if b, err := os.ReadFile(d.copyPath(ws, "made.txt")); err != nil || string(b) != "made by the turn\n" {
+	if b, err := os.ReadFile(d.inCopy(t, ws, "made.txt")); err != nil || string(b) != "made by the turn\n" {
 		t.Errorf("the copy's change: %q %v, want it kept", b, err)
 	}
-	if b, err := os.ReadFile(d.copyPath(ws, "a.txt")); err != nil || string(b) != "one\n" {
+	if b, err := os.ReadFile(d.inCopy(t, ws, "a.txt")); err != nil || string(b) != "one\n" {
 		t.Errorf("the copy's own file: %q %v, want it kept", b, err)
 	}
 
@@ -170,7 +178,7 @@ func TestXProcDiskTightClearsQuietCache(t *testing.T) {
 		t.Fatalf("the next turn: %d %+v", code, again)
 	}
 	d.x.waitTurnEnd(again.Turn, "completed")
-	if _, err := os.Stat(d.copyPath(ws, "made.txt")); err != nil {
+	if _, err := os.Stat(d.inCopy(t, ws, "made.txt")); err != nil {
 		t.Errorf("the copy's change after the next turn: %v", err)
 	}
 }

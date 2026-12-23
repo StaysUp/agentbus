@@ -40,6 +40,18 @@ func callsVarHelper() { varHelper() }
 
 func engineRemoveHome(e *run.Engine) { _ = e.RemoveHome("s_0123456789abcdef") }
 
+func engineRemoveAgentHome(e *run.Engine) { _ = e.RemoveAgentHome("a_0123456789abcdef") }
+
+// The runner's own names of the path a decision takes, and a function that
+// makes a decision by itself because a home looks idle.
+type recorded struct{ event string }
+
+const kindRecorded = "recorded"
+
+func reclaimRecorded(kind string, d *recorded) {}
+
+func idleHome() { reclaimRecorded(kindRecorded, &recorded{event: "made up"}) }
+
 // clean removes nothing: it reads where the homes are.
 func clean(e *run.Engine) string {
 	s, _ := e.HomeFolders()

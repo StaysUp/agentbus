@@ -1,7 +1,7 @@
 package api
 
 // The person's keys, and the plans of the tools' own logins: what the
-// cockpit's Keys tab shows. Since 0.7.2 a model key is the secret
+// cockpit's Keys tab shows. Since 0.7.1 a model key is the secret
 // model/<name> of control's secret store, set and removed through
 // /api/v0/secrets (secrets.go); its old routes here answer 410 with where
 // they went (keyRoutes), and api_keys reads whether each is set from the
@@ -18,6 +18,7 @@ package api
 // can plan around a limit: numbers, times and the vendor's word, nothing else.
 
 import (
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/run"
 	"net/http"
 	"path"
@@ -86,21 +87,21 @@ const noSubscriptions = "this service keeps no keys: it is not control"
 func keysGone(name string) string {
 	n, _ := credentials.ModelKey(name)
 	p := path.Join("/api/v0/secrets", n.String())
-	return "this route was removed in 0.7.2: this key is now the secret " + n.String() + ". " +
+	return "this route was removed in 0.7.1: this key is now the secret " + n.String() + ". " +
 		"Set it with PUT " + p + ` and the body {"value": "..."}, with If-None-Match: * for a new one or If-Match with its version; ` +
-		"remove it with DELETE " + p + "; GET /api/v0/secrets lists what is set. A key set here before 0.7.2 is not read: set it again"
+		"remove it with DELETE " + p + "; GET /api/v0/secrets lists what is set. A key set here before 0.7.1 is not read: set it again"
 }
 
-const keysGoneDoc = "Removed in 0.7.2. It answers 410, whatever is sent, with one line saying what to use instead, and reads no body. " +
+const keysGoneDoc = "Removed in 0.7.1. It answers 410, whatever is sent, with one line saying what to use instead, and reads no body. " +
 	"A model key is now the secret model/<name> of control's secret store: PUT /api/v0/secrets/model/<name> sets it and DELETE removes it. " +
-	"A key kept here before 0.7.2 is not read: set it again there."
+	"A key kept here before 0.7.1 is not read: set it again there."
 
 // The keys are the owner's, so every route of them is run.ActAdmin, the
 // reads too. Plan usage is a route of its own rather than a filtered copy of
 // the list, so each route has one action and one reply shape, whoever calls
 // it.
 var subscriptionRoutes = []route{
-	{method: "GET", path: "/api/v0/plan-usage", op: "listPlanUsage", action: run.ActRead,
+	{method: "GET", path: "/api/v0/plan-usage", op: "listPlanUsage", level: policy.Read, action: run.ActRead,
 		tag:     "Settings",
 		summary: "List plan usage",
 		doc: "How much of each tool's plan is used, per window, with when each window resets and the vendor's word for it, as read from the replies of turns on the tool's own login: the usage of GET /api/v0/subscriptions and nothing else of it. " +
@@ -109,7 +110,7 @@ var subscriptionRoutes = []route{
 		replies: []reply{ok(200, PlanUsageList{}, "The usage."), fail(404, noSubscriptions)},
 		at:      atNothing,
 		serve:   plain((*API).listPlanUsage)},
-	{method: "GET", path: "/api/v0/subscriptions", op: "listSubscriptions", action: run.ActAdmin,
+	{method: "GET", path: "/api/v0/subscriptions", op: "listSubscriptions", level: policy.Permissions, action: run.ActAdmin,
 		tag:     "Settings",
 		summary: "List keys and plans",
 		doc: "What the Keys tab shows from control: whether each model key is set (api_keys, read from the secret store: the secret model/<name>, set with PUT /api/v0/secrets/model/<name>), and for each harness whose own login a plan turn uses, how much of its plan is used (usage, with usage_known false when no reading has come yet). " +
@@ -119,7 +120,7 @@ var subscriptionRoutes = []route{
 }
 
 // keyRoutes are PUT and DELETE /api/v0/subscriptions/<name>/key for each
-// model key, retired in 0.7.2: each answers 410 with where the key went
+// model key, retired in 0.7.1: each answers 410 with where the key went
 // (keysGone), so an older cockpit or a note that names them learns the new
 // route. No body is read: a key sent to one goes nowhere.
 func keyRoutes() []route {
@@ -127,13 +128,13 @@ func keyRoutes() []route {
 	gone := []reply{fail(http.StatusGone, "Removed: a model key is the secret model/<name> (PUT /api/v0/secrets/model/<name>). error says what to call instead.")}
 	for _, name := range credentials.KeyNames {
 		op, p := keyOp(name), path.Join("/api/v0/subscriptions", name, "key")
-		out = append(out, route{method: "PUT", path: p, op: "set" + op + "Key", action: run.ActAdmin,
+		out = append(out, route{method: "PUT", path: p, op: "set" + op + "Key", level: policy.Permissions, action: run.ActAdmin,
 			tag:     "Settings",
 			summary: "Set a model key (removed)",
 			doc:     keysGoneDoc,
 			replies: gone,
 			serve:   keysRetired(name)},
-			route{method: "DELETE", path: p, op: "remove" + op + "Key", action: run.ActAdmin,
+			route{method: "DELETE", path: p, op: "remove" + op + "Key", level: policy.Permissions, action: run.ActAdmin,
 				tag:     "Settings",
 				summary: "Remove a model key (removed)",
 				doc:     keysGoneDoc,

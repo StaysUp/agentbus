@@ -85,7 +85,7 @@ func (a *API) turnProcesses(w http.ResponseWriter, r *http.Request, id string) {
 		_, _ = a.cfg.Queue.Cancel(queue.DefaultTeam, job.ID)
 		_ = a.cfg.Queue.DropProcesses(queue.DefaultTeam, job.ID)
 	}()
-	// The home job's wait: up to queue.FolderWait, or until the caller goes.
+	// The home job's wait: up to the queue's folder limit, or until the caller goes.
 	done, err := a.awaitHome(r, job)
 	if err != nil || done.Ended == nil {
 		switch {

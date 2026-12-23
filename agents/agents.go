@@ -68,7 +68,7 @@ type Agent struct {
 	// Home is whose config the agent's harness reads: HomePerson or
 	// HomeAgent. Set when the agent is created, never changed after (design
 	// 16.11). An agent stored without one reads HomePerson.
-	Home string `json:"home,omitempty" doc:"Whose setup the agent's harness reads: person (the person's own config folder on the machine, as before) or agent (a config folder of the agent's own on each machine that runs it, kept across its sessions, which may hold a login of its own: agentbus login <agent> signs it in on a machine; until then it uses your own login there)."`
+	Home string `json:"home,omitempty" doc:"Whose setup the agent's harness reads: person (the person's own config folder on the machine, as before) or agent (a config folder of the agent's own on each machine that runs it, kept across its sessions, which may hold a login of its own: GET /api/v0/runners lists each home's sign-in line under logins: run it on that machine to sign the home in; until then a claude or codex agent uses your own login there, and an agy agent does not run)."`
 	// From is the package the agent was made from, kept as made. Nothing
 	// reads it when a turn runs: the agent's own fields are the whole agent.
 	From    *event.PackageRef `json:"from,omitempty"`
@@ -101,7 +101,7 @@ type Fields struct {
 	Model       string  `json:"model,omitempty" doc:"Optional for subscription and api. Required for openrouter and a provider."`
 	KeyEnv      string  `json:"key_env,omitempty" doc:"For openrouter only: a variable name ending in _KEY, such as OPENROUTER_API_KEY, which is used when this is absent."`
 	Mode        string  `json:"mode,omitempty" doc:"direct, copy or sandbox. Required on a create: absent, or another word, is refused with 400 (mode must be direct, copy or sandbox) and nothing is saved. On an update, absent keeps the agent's mode."`
-	Home        string  `json:"home,omitempty" doc:"person or agent: whose setup the agent's harness reads. person, the default, is the person's own config folder (rules, MCP servers, plugins, skills). agent is a config folder of the agent's own on each machine that runs it, empty at first and kept across its sessions, which may hold the tool's own login for that agent: run agentbus login <agent> on the machine to sign it in with the vendor's own command (claude, codex), and the tool renews it there. A turn runs on that login when the machine's runner reads it signed in (GET /api/v0/runners, logins), and otherwise on the local login, the person's login at its default place on that machine (claude's default Keychain login; codex's ~/.codex/auth.json, never a CODEX_HOME of the person's own). Set on a create only: an update that sends another value than the agent's is refused with 400, and absent keeps it."`
+	Home        string  `json:"home,omitempty" doc:"person or agent: whose setup the agent's harness reads. person, the default, is the person's own config folder (rules, MCP servers, plugins, skills). agent is a config folder of the agent's own on each machine that runs it, empty at first and kept across its sessions, which may hold the tool's own login for that agent: GET /api/v0/runners lists each home's sign-in line under logins: run it on that machine to sign the home in with the vendor's own command, and the tool renews it there. A turn runs on that login when the machine's runner reads it signed in (GET /api/v0/runners, logins), and otherwise on the local login, the person's login at its default place on that machine (claude's default Keychain login; codex's ~/.codex/auth.json, never a CODEX_HOME of the person's own). An agy agent never runs on the person's login. Set on a create only: an update that sends another value than the agent's is refused with 400, and absent keeps it."`
 }
 
 // DefaultMode is the mode of an agent stored with none: a default agent with
@@ -156,8 +156,8 @@ func CheckField(f *Fields) (field, why string) {
 		return "mode", BadMode
 	case f.Home != "" && f.Home != HomePerson && f.Home != HomeAgent:
 		return "home", BadHome
-	case f.Name == "" || len(f.Name) > MaxName || !utf8.ValidString(f.Name) || strings.ContainsAny(f.Name, "\x00\r\n"):
-		return "name", "name must be 1 to 100 bytes of text on one line"
+	case NameWhy(f.Name) != "":
+		return "name", NameWhy(f.Name)
 	case planned(f.Harness):
 		return "harness", "harness " + f.Harness + " is not available yet (planned: " + harness.PlannedList() + "); use " + harness.NameList()
 	case !known(f.Harness):
@@ -188,6 +188,16 @@ func CheckField(f *Fields) (field, why string) {
 		return "key_env", "key_env is for openrouter agents only"
 	}
 	return "", ""
+}
+
+// NameWhy says what is wrong with name as a saved agent's name, or "": 1
+// to 100 bytes of text on one line. CheckField trims it first; a policy's
+// resource Agent::<name> is held to it too (package policy).
+func NameWhy(name string) string {
+	if name == "" || len(name) > MaxName || !utf8.ValidString(name) || strings.ContainsAny(name, "\x00\r\n") {
+		return "name must be 1 to 100 bytes of text on one line"
+	}
+	return ""
 }
 
 // Backend keeps the agents the person added, changed or removed: the
@@ -520,7 +530,7 @@ func (e Editor) Remove(id ids.AgentID) error {
 	if i < 0 {
 		return ErrNotFound
 	}
-	if err := e.b.SetAgent(settings.AgentRow{ID: string(id), Removed: true, Data: removedByPerson}, []string{string(id)}); err != nil {
+	if err := e.b.SetAgent(settings.AgentRow{ID: string(id), Removed: true, Data: removedByPerson}, []string{string(id), string(id) + settings.RemovedKey}); err != nil {
 		return fmt.Errorf("agents: the agent could not be removed: %w", err)
 	}
 	s.list = append(append([]Agent(nil), s.list[:i]...), s.list[i+1:]...)

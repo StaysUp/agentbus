@@ -137,6 +137,10 @@ type Config struct {
 	// something is at this path, or the runner stops
 	// (AGENTBUS_TEST_START_HOLD).
 	StartHold string
+	// SetupHold, for tests only, holds a turn control started, before its
+	// setup (its copy, its history), until something is at this path, or the
+	// runner stops (AGENTBUS_TEST_SETUP_HOLD).
+	SetupHold string
 	// ProbeHold, for tests only, holds each CLI probe's beat, after its rows
 	// are the runner's own and before the probe loop beats, until something
 	// is at this path, or the runner stops (AGENTBUS_TEST_PROBE_HOLD). The
@@ -190,7 +194,29 @@ type Runner struct {
 	// first (holdCopy), under copiesMu.
 	copiesMu sync.Mutex
 	copies   map[workspace.CopyKey][]*copyHolder
+	// agentUse is the turns running in each agent's own home, and homesMu is
+	// held for reading while the homes are probed and for writing while one
+	// is removed (removals.go).
+	agentUse agentUse
+	homesMu  sync.RWMutex
 	down     retry // the take loops' wait while control does not answer
+	// entries are the outbox entries' locks and paces, by attempt
+	// (entryOf).
+	entriesMu sync.Mutex
+	entries   map[string]*outEntry
+	// answers counts the replies control itself sent to this runner's calls
+	// (client, await.go): a wait for control reads from it whether control is
+	// here while one call does not get through.
+	answers atomic.Uint64
+	// batch is the most bytes a record batch holds (batchCap): learned from
+	// a proxy's 413s, halved on each and grown back after a run that went
+	// through (blobs.Limit, the same rule as the packs').
+	batch      blobs.Limit
+	clientOnce sync.Once
+	counted    *http.Client
+	// clock, for tests only: the waits between tries of a wait for control
+	// (await). Nil is the machine's.
+	clock func(time.Duration) <-chan time.Time
 	// probed is the last probe's harnesses, under probeMu: every report
 	// sends it (caps.go). probes counts the probes that set it, so a beat
 	// knows whether control has had the latest (sentProbe).
@@ -309,7 +335,7 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 			// Generation 0 names no report: the identity check alone. Control
 			// answers the generation it holds, which this process counts on from.
 			var err error
-			status, err = call(ctx, r.cfg.HTTP, cfg.Queue+"/api/v0/runner/heartbeat", st.Token,
+			status, err = call(ctx, r.client(), cfg.Queue+"/api/v0/runner/heartbeat", st.Token,
 				jobs.RunnerBeat{Labels: cfg.Labels, Protocol: jobs.ProtocolVersion}, &rn)
 			// A status control answered stands even when its body could not
 			// be read, but a 2xx that could not be used is no answer.
@@ -376,7 +402,7 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 		return nil, ErrNotSignedIn
 	}
 	var e jobs.Enrolled
-	status, err := call(ctx, cfg.HTTP, cfg.Queue+"/api/v0/runner/register", cfg.EnrollToken,
+	status, err := call(ctx, r.client(), cfg.Queue+"/api/v0/runner/register", cfg.EnrollToken,
 		jobs.EnrollRequest{Name: cfg.Name, Labels: cfg.Labels, Protocol: jobs.ProtocolVersion,
 			Capabilities: r.caps(nil, nil)}, &e)
 	if err != nil {
@@ -734,10 +760,19 @@ func (r *Runner) loop(ctx context.Context, lane queue.Lane, do func(queue.Job, q
 			}
 		}()
 	}
+	// failed: the last take got no answer it could use. The next asks
+	// control to answer at once, so the loop hears control is back the
+	// moment it is, not a long poll later (answered, below).
+	failed := false
 	for takeCtx.Err() == nil {
 		var t jobs.TakenWork
-		status, err := call(takeCtx, r.cfg.HTTP, r.cfg.Queue+"/api/v0/runner/take", r.token,
-			jobs.TakeRequest{WaitMS: jobs.MaxWait.Milliseconds(), Protocol: jobs.ProtocolVersion, Lane: lane}, &t)
+		wait := jobs.MaxWait.Milliseconds()
+		if failed {
+			wait = 0
+		}
+		status, err := call(takeCtx, r.client(), r.cfg.Queue+"/api/v0/runner/take", r.token,
+			jobs.TakeRequest{WaitMS: wait, Protocol: jobs.ProtocolVersion, Lane: lane}, &t)
+		failed = takeCtx.Err() == nil && (err != nil || (status != http.StatusOK && status != http.StatusNoContent))
 		switch {
 		case takeCtx.Err() != nil:
 			// A job control handed out as the take was given up is taken
@@ -752,6 +787,18 @@ func (r *Runner) loop(ctx context.Context, lane queue.Lane, do func(queue.Job, q
 			continue
 		case r.down.answered():
 			r.cfg.Logf("control at %s answers again", r.cfg.Queue)
+			// A report control did not take while it was away (a beat
+			// failed: r.ask, or a probe not yet sent) goes now, on the take
+			// loops' own wait, not at the next probe an interval later; a
+			// beat with nothing owed sends nothing (beat). One loop sees
+			// the answer (answered resets the wait), so one beat goes.
+			// (2026-12-23: a new runner whose first report met a stopped
+			// control was routed no turn for a minute after it was back.)
+			// On a goroutine of its own: the job this take returned starts
+			// now, its lease running, whatever the beat waits on (Fable
+			// 2026-12-23). Beats are one at a time (beatMu), and one sent
+			// as the runner stops ends with ctx.
+			go r.beat(ctx)
 		}
 		switch {
 		case status == http.StatusNoContent:
@@ -796,9 +843,8 @@ func (r *Runner) clean(ctx context.Context, w queue.Workspace) {
 			r.forgetUsed(key)
 		}
 	}
-	// The session's own home stays: it can hold a conversation the record
-	// cannot rebuild, and goes only when a person removes it.
-	status, err := call(context.WithoutCancel(ctx), r.cfg.HTTP, r.cfg.Queue+"/api/v0/runner/removed", r.token,
+	// The session's own home stays: only an archive takes it (removals.go).
+	status, err := call(context.WithoutCancel(ctx), r.client(), r.cfg.Queue+"/api/v0/runner/removed", r.token,
 		jobs.RemovedReport{Session: w.Session, Error: msg}, nil)
 	r.cfg.Logf("session %s closed: workspace %s %s (control plane %d, %v)", w.Session, w.Kind, w.Space+w.Folder, status, err)
 	// The report's storage shows the close (storage.go).
@@ -861,6 +907,10 @@ type attempt struct {
 	r   *Runner
 	job queue.Job
 	a   queue.Attempt
+	// run is the runner's context the attempt works under (work): what a
+	// call that waits for control (History.read) stops waiting with. Nil
+	// for an attempt no work holds (entryAttempt, a kept end).
+	run context.Context
 	// copyHeld is the attempt's place in its copy's line once holdCopy gave
 	// it one: the job's end writes the copy's record of use only while it
 	// is still first there (endJob). Never passed to the funnel.
@@ -956,7 +1006,25 @@ type attempt struct {
 	// outOpened when the attempt entered the outbox (outbox.go).
 	refused, fived bool
 	fives          int
-	outOpened      time.Time
+	// heard is the last record batch's verdict (send, await.go), which a
+	// wait for control reads (flushSession). unreached: a final send's wait
+	// ended with control here and the batch not getting through (send);
+	// deliver lets the finish go on it, the record staying in the outbox.
+	heard     verdict
+	unreached bool
+	// tooLarge: a proxy before control refused one item of the record
+	// alone as larger than its body limit (send); flushTooLarge: a flush of
+	// the session's earlier turns failed on it (flushSession), so the turn
+	// fails with FlushTooLarge.
+	tooLarge, flushTooLarge bool
+	// noRoom: control had no room for an event of the record sent in parts
+	// (sendEvent); flushNoRoom: a flush failed on it, so the turn fails with
+	// FlushNoRoom.
+	noRoom, flushNoRoom bool
+	// changesUnsent: the turn's changes did not get through to control's
+	// store while control answered the runner's other calls (deliver).
+	changesUnsent bool
+	outOpened     time.Time
 	// sent is what of the turn's record control holds (record.go).
 	fwdMu sync.Mutex
 	sent  sent
@@ -1037,35 +1105,56 @@ func (h *copyHolder) waitsFor(earlier *copyHolder) bool {
 // of its own (a folder's, a home's) holds nothing.
 func (r *Runner) holdCopy(ctx context.Context, at *attempt) (release func(), ok bool) {
 	switch at.job.Kind {
-	case queue.KindApply, queue.KindPreview, queue.KindFolder, queue.KindHome, queue.KindProcesses:
+	case queue.KindApply, queue.KindPreview, queue.KindFolder, queue.KindHome, queue.KindProcesses, queue.KindRemove:
+		// A removal takes the line itself, once it is reclaimDisk's
+		// (reclaimRecorded).
 		return func() {}, true
 	}
 	key := copyKeyOf(at.job)
 	if key.IsZero() {
 		return func() {}, true
 	}
-	me := &copyHolder{kind: at.job.Kind, done: make(chan struct{})}
+	me, ahead := r.joinLine(key, at.job.Kind)
+	at.copyHeld = me
+	if len(ahead) > 0 {
+		r.cfg.Logf("job %s attempt %d: waits for %d attempt(s) before it in its copy", at.job.ID, at.a.Number, len(ahead))
+	}
+	return r.waitLine(ctx, key, me, ahead, at.stale)
+}
+
+// waitForCopy takes a place in the line of the copy key that waits for
+// everything before it, and that everything after waits for, until release. It
+// says false, holding nothing, when stale closed or ctx ended first.
+func (r *Runner) waitForCopy(ctx context.Context, key workspace.CopyKey, stale <-chan struct{}) (release func(), ok bool) {
+	me, ahead := r.joinLine(key, holdClear)
+	return r.waitLine(ctx, key, me, ahead, stale)
+}
+
+// joinLine puts an attempt of kind at the end of the line of the copy key, and
+// answers its place and the places it waits for (waitsFor).
+func (r *Runner) joinLine(key workspace.CopyKey, kind string) (me *copyHolder, ahead []*copyHolder) {
+	me = &copyHolder{kind: kind, done: make(chan struct{})}
 	r.copiesMu.Lock()
+	defer r.copiesMu.Unlock()
 	if r.copies == nil {
 		r.copies = map[workspace.CopyKey][]*copyHolder{}
 	}
-	var ahead []*copyHolder
 	for _, h := range r.copies[key] {
 		if me.waitsFor(h) {
 			ahead = append(ahead, h)
 		}
 	}
 	r.copies[key] = append(r.copies[key], me)
-	r.copiesMu.Unlock()
-	at.copyHeld = me
+	return me, ahead
+}
+
+// waitLine waits until every place of ahead has let go of the copy key.
+func (r *Runner) waitLine(ctx context.Context, key workspace.CopyKey, me *copyHolder, ahead []*copyHolder, stale <-chan struct{}) (release func(), ok bool) {
 	release = func() { r.leaveCopy(key, me) }
-	if len(ahead) > 0 {
-		r.cfg.Logf("job %s attempt %d: waits for %d attempt(s) before it in its copy", at.job.ID, at.a.Number, len(ahead))
-	}
 	for _, h := range ahead {
 		select {
 		case <-h.done:
-		case <-at.stale:
+		case <-stale:
 			release()
 			return nil, false
 		case <-ctx.Done():
@@ -1164,7 +1253,7 @@ func (at *attempt) post(ctx context.Context, op string, body, out, errOut any) (
 		call, cancel = context.WithTimeout(call, at.r.renewWithin())
 		defer cancel()
 	}
-	status, err := callErr(call, at.r.cfg.HTTP, at.path(op), at.r.token, body, out, errOut)
+	status, err := callErr(call, at.r.client(), at.path(op), at.r.token, body, out, errOut)
 	if err == nil && status == http.StatusOK && renews {
 		at.r.down.heard()
 	}
@@ -1236,7 +1325,7 @@ func (at *attempt) lastSeq() int64 {
 // finish ends the attempt. The turn's end is kept on disk first (pending.go),
 // and taken off once control has it, so a runner that leaves before control
 // is back leaves it to the next runner of this machine. Each step waits for
-// control while the attempt is live (untilAnswered, lease.go): a heartbeat
+// control while the attempt is live (await, forEnd): a heartbeat
 // that control answers, so the changes go to its blob store, then the
 // attempt's events, the turn's record and the finish itself, each safe to send
 // again. Once the attempt is gone (control said it is not current, or its
@@ -1269,52 +1358,195 @@ func (at *attempt) finish(ctx context.Context, f queue.Finish) {
 }
 
 // deliver sends the attempt's end to control, and says whether control has it.
+//
+// Each step waits for control by the runner's one rule (await, forEnd): for
+// as long as control is away, and until the attempt is no longer control's.
+// When control is here and one step does not get through (await.go), that
+// step ends with what the runner knows, so a turn's end is never held for
+// ever by one call while its heartbeats keep its lease. The heartbeat and
+// the finish, which carry the outcome, are tried for at least the attempt's
+// lease first (forOutcome):
+//   - the heartbeat, or the finish itself: deliver ends with the end kept on
+//     disk (pending.go). The attempt's heartbeats stop with its work, so
+//     control ends it by its lease (runner_lost), as for a runner it lost:
+//     the finish is the one word the runner has for control, and none of it
+//     gets through. Nothing runs twice, and the record already sent stands.
+//   - the changes to control's blob store: the end goes with them not kept,
+//     as when control refuses them (notKept).
+//   - the attempt's events: the finish goes, and control notes the events it
+//     lacks (ExpectedSeq above LastSeq).
+//   - the turn's record: the finish goes, the record stays in the outbox for
+//     the drain, and control closes the run whose end it did not get
+//     (jobs.closeOpenRuns), as when it refuses the record.
 func (at *attempt) deliver(run context.Context, f queue.Finish) bool {
 	ctx := context.WithoutCancel(run)
-	wait := func(try func() bool) bool { return untilAnswered(run, at.r.cfg.Retire, at.gone, try) }
-	if !wait(func() bool {
+	waitAs := func(kind waitKind, try func() verdict) awaitEnd {
+		return at.await(run, kind, func(context.Context) verdict { return try() })
+	}
+	wait := func(try func() verdict) awaitEnd { return waitAs(forEnd, try) }
+	answeredIf := func(ok bool) verdict {
+		if ok {
+			return heard
+		}
+		return noAnswer
+	}
+	if end := waitAs(forOutcome, func() verdict {
 		status, err := at.post(ctx, "heartbeat", jobs.AttemptCall{Number: at.a.Number}, &jobs.AttemptBeat{}, nil)
-		return err == nil && status < 500
-	}) {
+		return verdictOf(status, err)
+	}); end != awaitHeard {
+		at.endUnreached(end, "its heartbeat")
 		return false
 	}
 	// The changes go to control's blob store, again while control is away:
 	// a turn's end never reaches control without them.
 	base := f
-	if !wait(func() bool { f = base; return at.addChanges(ctx, &f) }) {
+	switch wait(func() verdict { f = base; return answeredIf(at.addChanges(ctx, &f)) }) {
+	case awaitHeard:
+	case awaitUnreached:
+		at.r.cfg.Logf("job %s: control answers this runner, but the turn's changes do not get through to its store", at.job.ID)
+		f, at.changesUnsent = base, true
+		at.addChanges(ctx, &f)
+	default:
 		return false
 	}
-	if !wait(func() bool { return at.flush(ctx) }) {
+	if end := wait(func() verdict { return answeredIf(at.flush(ctx)) }); end == awaitUnreached {
+		at.r.cfg.Logf("job %s: control answers this runner, but the attempt's events do not get through; its finish goes without them", at.job.ID)
+	} else if end != awaitHeard {
 		return false
 	}
 	// The turn's record goes before its finish, and a finish never goes
-	// without control's answer to it: with none, the end stays kept on disk
-	// for the next runner (pending.go), which sends the record again from the
-	// turn's start. A batch control refused is its answer: the finish goes,
-	// and control closes the run it did not get (jobs.closeOpenRuns).
+	// without control's answer to it while control is away: with none, the
+	// end stays kept on disk for the next runner (pending.go), which sends the
+	// record again from the turn's start. A batch control refused is its
+	// answer: the finish goes, and control closes the run it did not get
+	// (jobs.closeOpenRuns); and so does a batch that does not get through
+	// while control is here (send: at.unreached), its record kept in the
+	// outbox.
+	at.mu.Lock()
+	at.unreached = false
+	at.mu.Unlock()
 	if _, answered := at.forward(run, at.sessionOf(f), true); !answered {
-		return false
-	}
-	f.LastSeq = at.lastSeq()
-	return wait(func() bool {
-		var j queue.Job
-		status, err := at.post(ctx, "finish", jobs.Finishing(at.a.Number, f), &j, nil)
-		switch {
-		case err == nil && status == http.StatusOK:
-			at.r.down.heard()
-			at.r.cfg.Logf("job %s attempt %d %s %s", at.job.ID, at.a.Number, f.Status, f.Reason)
-		case err == nil && status < 500:
-			at.r.cfg.Logf("job %s finish refused: %d", at.job.ID, status)
-		default:
+		at.mu.Lock()
+		unreached := at.unreached
+		at.mu.Unlock()
+		if !unreached {
 			return false
 		}
-		return true
-	})
+	}
+	f.LastSeq = at.lastSeq()
+	// The finish goes whole, and small when it does not get through
+	// (smallFinish): at once on a proxy's 413, which never gets better, or
+	// once the whole one ended unreached.
+	body, small := f, false
+	shrink := func(why string) {
+		small, body = true, smallFinish(f)
+		at.r.cfg.Logf("job %s: the turn's finish %s; it goes with its changes cut down (smallFinish)", at.job.ID, why)
+	}
+	try := func() verdict {
+		var j queue.Job
+		status, err := at.post(ctx, "finish", jobs.Finishing(at.a.Number, body), &j, nil)
+		if errors.Is(err, errTooLarge) && !small {
+			shrink("is too big for the way to control (a proxy answered 413)")
+		}
+		v := verdictOf(status, err)
+		switch {
+		case v == heard && status == http.StatusOK:
+			at.r.down.heard()
+			at.r.cfg.Logf("job %s attempt %d %s %s", at.job.ID, at.a.Number, f.Status, f.Reason)
+		case v == heard:
+			at.r.cfg.Logf("job %s finish refused: %d", at.job.ID, status)
+		}
+		return v
+	}
+	end := waitAs(forOutcome, try)
+	if (end == awaitUnreached || end == awaitUnusable) && !small {
+		shrink("does not get through while control answers this runner")
+		end = wait(try)
+	}
+	if end != awaitHeard {
+		at.endUnreached(end, "its finish")
+		return false
+	}
+	return true
 }
+
+// smallFinishBody bounds the finish sent when the whole one does not get
+// through (deliver): well under a proxy's usual body limit (nginx's default
+// is 1 MB), while a whole finish may hold up to the protocol's MaxBody.
+const smallFinishBody = 256 << 10
+
+// smallFinish is f with what is large in its result cut down by the
+// changes' own Fit (the files' content, then their diffs, then files from
+// the end of the list), each marked as left out: ContentLeftOut, DiffsCut,
+// Truncated. The changeset it names is whole in control's blob store, so an
+// apply reads every change; the turn's own reply is in the record, never in
+// the finish. An apply's or a preview's result is cut the same way.
+//
+// It is another finish than f, so control takes only one of the two: an
+// attempt keeps the first finish it accepted, and answers a different one
+// with a conflict (queue.ErrFinishConflict, 409) and changes nothing. A
+// small finish after a whole one that arrived, its answer lost, is refused
+// so, and the whole one stands.
+func smallFinish(f queue.Finish) queue.Finish {
+	res, err := queue.ReadResult(f.Result) // a copy of its own: nothing of f is changed
+	if err != nil {
+		return f
+	}
+	c, a, p := res.Changes, res.Apply, res.Preview
+	res.Changes, res.Apply, res.Preview = nil, nil, nil
+	f.Result = mustJSON(res)
+	room := smallFinishBody - len(mustJSON(jobs.Finishing(0, f))) - finishMargin
+	switch {
+	case c != nil:
+		c.Fit(room)
+		res.Changes = c
+	case a != nil:
+		a.Fit(room)
+		res.Apply = a
+	case p != nil:
+		p.Fit(room)
+		res.Preview = p
+	}
+	f.Result = mustJSON(res)
+	return f
+}
+
+// endUnreached logs a turn's end that does not get through to control while
+// control answers the runner's other calls (deliver): what, such as "its
+// finish", is the step. Any other end of the wait logs nothing here.
+func (at *attempt) endUnreached(end awaitEnd, what string) {
+	if end == awaitUnreached || end == awaitUnusable {
+		at.r.cfg.Logf("job %s: control answers this runner, but %s does not get through; the end is kept, and control ends the attempt when its lease runs out", at.job.ID, what)
+	}
+}
+
+// changesUnsent is why a turn's changes are not kept when they do not get
+// through to control's store while control answers the runner (deliver).
+const changesUnsent = "the turn's changes did not get through to control's store"
 
 // MaxRecordBatch bounds the event bytes of one record batch, under the
 // protocol's body limit.
 const MaxRecordBatch = jobs.MaxBody * 3 / 4
+
+// batchCap is the most bytes a record batch of this runner holds now:
+// MaxRecordBatch, or less once a proxy refused a batch as too large
+// (shrinkBatch).
+func (r *Runner) batchCap() int { return int(r.batch.Cap(MaxRecordBatch)) }
+
+// batchWent notes a record batch control took: after a run of them the
+// size learned grows back (blobs.Limit.Went).
+func (r *Runner) batchWent(size int) { r.batch.Went(MaxRecordBatch, int64(size)) }
+
+// shrinkBatch halves the batch size after a proxy refused a batch of size
+// bytes as too large (an unmarked 413): the same items go again in batches
+// of at most half of it, down to one item each (send, attach). The size
+// grows back after a run of batches that went through (blobs.Limit); a
+// runner that starts learns it again, one refusal per halving.
+func (r *Runner) shrinkBatch(size int) {
+	if half, smaller := r.batch.Refused(int64(size)); smaller {
+		r.cfg.Logf("runner.record_too_large bytes=%d: a proxy before control refused a record batch as too large; batches now hold at most %d bytes", size, half)
+	}
+}
 
 // addChanges puts what the job changed in its copy into f's result, and for
 // a session's first job the session and its workspace, so the session's
@@ -1360,6 +1592,11 @@ func (at *attempt) addChanges(ctx context.Context, f *queue.Finish) (answered bo
 			// Not read at the end: failed above, with its own reason.
 		case err == nil:
 			res.Changeset, res.Updates = h, ups
+		case at.changesUnsent:
+			// Control answers this runner, and its store does not take them
+			// (deliver): the end goes with them not kept.
+			notKept(f, changesUnsent)
+			res, _ = queue.ReadResult(f.Result)
 		case errors.Is(err, blobs.ErrUnreachable):
 			return false // control did not answer, or not whole (deliver)
 		case !errors.As(err, &local):
@@ -1530,7 +1767,7 @@ func holdUntil(ctx context.Context, path string) {
 }
 
 func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
-	at := &attempt{r: r, job: job, a: a, next: 1,
+	at := &attempt{r: r, job: job, a: a, next: 1, run: ctx,
 		cancel: make(chan struct{}), stale: make(chan struct{})}
 	if r.cfg.StartHold != "" && job.Kind == queue.KindTurn {
 		// Test only (AGENTBUS_TEST_START_HOLD): the moment between a turn's
@@ -1540,22 +1777,33 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 		holdUntil(ctx, r.cfg.StartHold)
 	}
 	// start is safe to send again: a lost reply is retried until control
-	// answers (lease.go). A stale answer means the job is no longer ours.
+	// answers, by the runner's one rule (await.go). A stale answer means the
+	// job is no longer ours. A runner that stops or leaves drops a start it
+	// could not send: nothing was spent, and control queues the job again
+	// when it starts (queue.RenewLeases), or when its lease runs out, as it
+	// does for a start that does not get through while control answers the
+	// runner's other calls. (Review t_fe36d3855a58fd0f P1: a stopped runner's
+	// start loop must end, never spin.)
 	var st jobs.AttemptStarted
-	for {
+	starting, stopStarting := context.WithCancel(ctx)
+	go func() {
+		select {
+		case <-r.cfg.Retire:
+		case <-starting.Done():
+		}
+		stopStarting()
+	}()
+	var status int
+	startEnd := at.await(starting, forStart, func(context.Context) verdict {
+		var err error
 		var e jobs.JobError
-		status, err := at.post(ctx, "start", jobs.AttemptCall{Number: a.Number}, &st, &e)
-		if err == nil && status == http.StatusOK {
-			break
-		}
-		// A runner that stops or leaves drops a start it could not send:
-		// nothing was spent, and control queues the job again when it starts
-		// (queue.RenewLeases). A cancelled sleep returns at once, so the
-		// loop ends with it, never spins (review t_fe36d3855a58fd0f P1).
-		if (err == nil && status < 500) || r.leaving() || !sleep(ctx, time.Second) {
-			r.cfg.Logf("job %s start failed: %d", job.ID, status)
-			return
-		}
+		status, err = at.post(ctx, "start", jobs.AttemptCall{Number: a.Number}, &st, &e)
+		return verdictOf(status, err)
+	})
+	stopStarting()
+	if startEnd != awaitHeard || status != http.StatusOK {
+		r.cfg.Logf("job %s start failed: %d", job.ID, status)
+		return
 	}
 	at.mu.Lock()
 	at.token, at.standIn, at.signin, at.a.OwnLogin = st.Token, st.StandIn, st.Signin, st.Attempt.OwnLogin
@@ -1642,6 +1890,11 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	case job.Kind == queue.KindProcesses:
 		at.finish(ctx, r.processesWork(at))
 		return
+	case job.Kind == queue.KindRemove:
+		if f, ok := r.removeWork(ctx, at); ok {
+			at.finish(ctx, f)
+		}
+		return
 	case job.Kind == queue.KindExec:
 		if f, ok := r.execWork(ctx, at); ok {
 			at.finish(ctx, f)
@@ -1654,6 +1907,19 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 			Result: mustJSON(queue.Result{Refused: fmt.Sprintf("this runner does not run jobs of kind %q", job.Kind), Status: http.StatusBadRequest})})
 		return
 	}
+	// Its place in the record's order, kept before it uses its home and copy,
+	// and its use of its agent's own home: a removal reads both (removals.go).
+	if err := r.markRan(job); err != nil {
+		at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup,
+			Result: mustJSON(queue.Result{Refused: notMarked, Status: http.StatusInternalServerError})})
+		return
+	}
+	if ag := job.Spec.AgentID; ag != "" && job.Spec.AgentHome == queue.HomeAgent {
+		if !r.agentUse.use(ctx, at.stale, ag) {
+			return // control ended it while it waited, or the runner stops
+		}
+		defer r.agentUse.leave(ag)
+	}
 	// A turn control stamped for a wall this runner cannot build is refused
 	// before its copy is made. This only refuses: whether the turn runs in a
 	// wall, and in which shape, is read once its workspace is known (below).
@@ -1663,6 +1929,13 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 				Result: mustJSON(queue.Result{Refused: msg, Status: http.StatusServiceUnavailable})})
 			return
 		}
+	}
+	if r.cfg.SetupHold != "" {
+		// Test only (AGENTBUS_TEST_SETUP_HOLD): the moment between a turn's
+		// start on control and its setup, held open until the test lets it
+		// go, so it can stop control in it.
+		r.cfg.Logf("test.setup_hold job=%s", job.ID)
+		holdUntil(ctx, r.cfg.SetupHold)
 	}
 	// The copy is made under the attempt's own context: a cancel, a stale
 	// attempt or the runner stopping ends it there, as it ends a running
@@ -1704,14 +1977,31 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	// (history.go): what this runner still holds of them goes there first,
 	// and a turn whose history cannot be read there does not start.
 	if sp := at.job.Spec; sp.Session != "" {
-		if r.controlServesHistory() && !r.flushSession(ctx, string(sp.Session), at.a.ID) {
+		if r.controlServesHistory() && !r.flushSession(ctx, string(sp.Session), at) {
+			// A stop that ended the flush's wait for control ends the
+			// turn as the stop asks (setupStopped).
+			if r.setupStopped(ctx, at) {
+				return
+			}
 			at.space = nil
+			why := FlushFailed
+			at.mu.Lock()
+			switch {
+			case at.flushTooLarge:
+				why = FlushTooLarge
+			case at.flushNoRoom:
+				why = FlushNoRoom
+			}
+			at.mu.Unlock()
 			at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup,
-				Result: mustJSON(queue.Result{Refused: FlushFailed, Status: http.StatusServiceUnavailable})})
+				Result: mustJSON(queue.Result{Refused: why, Status: http.StatusServiceUnavailable})})
 			return
 		}
 		c, err := r.continuation(string(sp.Session))
 		if err != nil {
+			if r.setupStopped(ctx, at) {
+				return
+			}
 			at.space = nil
 			res := queue.Result{Refused: ErrControlRead.Error(), Status: http.StatusServiceUnavailable}
 			at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup, Result: mustJSON(res)})
@@ -1729,6 +2019,11 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 			session = req.NewSession
 		}
 		at.forward(ctx, session, true)
+		// A stop that ended a read's wait for control (History.read) ends
+		// the turn as the stop asks, not as a refused start.
+		if r.setupStopped(ctx, at) {
+			return
+		}
 		res := queue.Result{Refused: "the turn could not be started", Status: http.StatusInternalServerError}
 		var rf *run.Refusal
 		if errors.As(err, &rf) {
@@ -1767,21 +2062,28 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 // record, so nothing loads it (isolation/remove.go). It answers false when
 // no stop came, and the setup's own refusal stands.
 func (r *Runner) setupStopped(ctx context.Context, at *attempt) bool {
-	at.space, at.ws = nil, nil
+	// The copy is let go only when a stop ends the turn here: with no stop,
+	// the caller's own refusal stands with what the attempt holds, so a
+	// first turn whose start was recorded still claims its workspace
+	// (claim; Fable 2026-12-23: cleared first, control never learned the
+	// session had a copy on this runner).
 	res := mustJSON(queue.Result{Error: "the turn was stopped before it started"})
 	select {
 	case <-at.stale:
+		at.space, at.ws = nil, nil
 		r.cfg.Logf("job %s attempt %d is no longer current; its setup was stopped", at.job.ID, at.a.Number)
 		return true
 	default:
 	}
 	select {
 	case <-at.cancel:
+		at.space, at.ws = nil, nil
 		at.finish(ctx, queue.Finish{Status: queue.Cancelled, Result: res})
 		return true
 	default:
 	}
 	if ctx.Err() != nil {
+		at.space, at.ws = nil, nil
 		at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: ReasonRunnerStopped, Result: res})
 		return true
 	}
@@ -1847,6 +2149,7 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 		// And its temp files in a folder of its own there, which Close
 		// removes too: the shared /tmp is not writable in the wall.
 		if at.space != nil {
+			req.CopyOfWork = at.space.From != ""
 			req.Cache = isolation.CacheDir(at.space)
 			req.Temp = isolation.TempDir(at.space)
 		}
@@ -2905,6 +3208,24 @@ func callLimit(ctx context.Context, c *http.Client, u, token string, body, out, 
 		return 0, unsent(err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 && !jobs.FromControl(resp.Header) {
+		// A status control did not send (a proxy's 404 or 502 while
+		// control's container restarts) is no answer from control, never a
+		// refusal, a stale attempt or control's own failure: every caller
+		// waits it out as it does a dropped connection (Fable 2026-12-23: a
+		// proxy's 404 to a heartbeat stopped a running turn). A 2xx is
+		// read as it is: no proxy makes one up, and a control before 0.7.2
+		// marks nothing, so its answers still stand.
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		if resp.StatusCode == http.StatusRequestEntityTooLarge {
+			// One status is read, for one purpose: a proxy with a body
+			// limit (nginx's default is 1 MB) answers 413 for good, so the
+			// runner sends less (send, deliver). It is still no answer from
+			// control (errTooLarge is errNotControl), and ends nothing.
+			return 0, errTooLarge
+		}
+		return 0, errNotControl
+	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, limit))
 	if err != nil {
 		if timedOut(err) {
@@ -2935,6 +3256,10 @@ var (
 	errReplyTimedOut = errors.New("runner: the reply could not be read: control did not finish it in time")
 	errReplyUnread   = errors.New("runner: the reply could not be read")
 	errReplyNotJSON  = errors.New("runner: the reply is not the expected JSON")
+	errNotControl    = errors.New("runner: the reply did not come from control")
+	// errTooLarge: a proxy, not control, refused the body as too large
+	// (413). errors.Is reads it as errNotControl too.
+	errTooLarge = fmt.Errorf("runner: a proxy refused the body as too large: %w", errNotControl)
 )
 
 // unsent names why a request got no reply, as one of callLimit's errors.

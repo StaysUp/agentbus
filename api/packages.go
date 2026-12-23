@@ -21,12 +21,12 @@ type PackageList struct {
 // PackageFacts is one package as the list sends it: facts only. The whole
 // package is read from GET /api/v0/packages/{kind}/{id}.
 type PackageFacts struct {
-	Kind    string   `json:"kind" doc:"What adding it creates: agent."`
+	Kind    string   `json:"kind" doc:"Its kind: agent, integration or policy."`
 	Package string   `json:"package" doc:"Its name, unique within its kind."`
 	Title   string   `json:"title" doc:"What a person calls it, such as Founder."`
 	Summary string   `json:"summary" doc:"The first line of its description."`
 	Version int      `json:"version" doc:"Its version: a whole number from 1."`
-	Source  string   `json:"source" doc:"Where it comes from: builtin, bundled into this release from the registry repository."`
+	Source  string   `json:"source" doc:"Where it comes from: builtin (from the registry repository, bundled into this release) or framework (a policy preset every build carries)."`
 	Uses    []string `json:"uses,omitempty" doc:"Other things it expects, each as kind/name, such as program/start_agent."`
 }
 
@@ -45,7 +45,7 @@ type PackageFrom struct {
 
 const (
 	noPackage    = "no such package"
-	badPkgKind   = "kind must be agent, integration or program"
+	badPkgKind   = "kind must be agent, integration, policy or program"
 	badPkgListed = "the query takes kind only"
 )
 

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
@@ -286,5 +287,85 @@ func TestCodexBorrowedLoginNeverResumes(t *testing.T) {
 				t.Error("the agent's home holds an auth.json")
 			}
 		})
+	}
+}
+
+// Finding 4 (2026-12-22): the first turn of a new agy home, sent on the
+// home's login (control has no row for it yet), is refused with the line
+// that signs it in, and agy is never started: no wall is built, so no
+// command runs. The tool's folder is made, so the runner's probe reports
+// the home. A home that holds agy's login file starts as before.
+func TestNewAgyHomeFirstTurnRefusedWithTheLine(t *testing.T) {
+	for i, signedIn := range []bool{false, true} {
+		var got Wall
+		e, _, _ := wallHomeEngine(t, &got, nil)
+		e.cfg.AgentHomes = filepath.Join(realTemp(t), "agents")
+		const agent = ids.AgentID("a_0123456789abcdef")
+		home := filepath.Join(e.cfg.AgentHomes, string(agent))
+		agy, _ := harness.Get("agy")
+		if signedIn {
+			if _, why := e.homes().Make(agent); why != "" {
+				t.Fatal(why)
+			}
+			f := filepath.Join(home, agy.Info().HomeLogin.Files[0])
+			if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(f, []byte("AGENT"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		lastArgv = nil
+		_, err := e.Start(Request{Harness: "agy", Folder: realTemp(t), NewSession: fmt.Sprintf("s%07d", i+31), Prompt: "hi", OwnLogin: true,
+			AgentHome: true, AgentID: agent, HomeLogin: true, Copy: true, Temp: realTemp(t)})
+		if signedIn {
+			if got.Level == "" {
+				t.Errorf("a signed-in agy home did not start: %v", err)
+			}
+			continue
+		}
+		line := harness.HomeLoginLine(agy.Info(), home)
+		if err == nil || !strings.Contains(err.Error(), line) || got.Level != "" || lastArgv != nil {
+			t.Fatalf("a new agy home's first turn: %v, wall %q, argv %q; want refused with %s", err, got.Level, lastArgv, line)
+		}
+		if fi, err := os.Stat(filepath.Join(home, agy.Info().ConfigDir)); err != nil || !fi.IsDir() {
+			t.Errorf("agy's folder in the new home: %v", err)
+		}
+	}
+}
+
+// Finding 5 (2026-12-22), the macOS shape of DESIGN_login_folders 6a (agy
+// 1.6.1, macOS 13.0.1, 2026-12-19): with HOME at an agent's home, agy finds
+// no login Keychain and keeps its login in a file there. So a turn on that
+// home's login starts though the Keychain check finds no item from the
+// home (it checks the person's login, not the home's), and the home gets no
+// Keychains link. A turn on the person's login from such a home would still
+// be checked. Not a live check: that is his, on the Mac.
+func TestAgyHomeLoginNeedsNoKeychain(t *testing.T) {
+	var got Wall
+	e, _, _ := wallHomeEngine(t, &got, nil)
+	e.cfg.AgentHomes = filepath.Join(realTemp(t), "agents")
+	asked := false
+	e.cfg.KeychainHas = func(string, string) (bool, bool) { asked = true; return false, true }
+	const agent = ids.AgentID("a_0123456789abcdef")
+	home, why := e.homes().Make(agent)
+	if why != "" {
+		t.Fatal(why)
+	}
+	agy, _ := harness.Get("agy")
+	f := filepath.Join(home, agy.Info().HomeLogin.Files[0])
+	if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f, []byte("AGENT"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := e.Start(Request{Harness: "agy", Folder: realTemp(t), NewSession: "s0000041", Prompt: "hi", OwnLogin: true,
+		AgentHome: true, AgentID: agent, HomeLogin: true, Copy: true, Temp: realTemp(t)})
+	if got.Level == "" {
+		t.Fatalf("agy on its home's file login did not start: %v (Keychain asked %v)", err, asked)
+	}
+	if _, err := os.Lstat(filepath.Join(home, "Library", "Keychains")); err == nil {
+		t.Error("the agent's home got a Keychains link")
 	}
 }
