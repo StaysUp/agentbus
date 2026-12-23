@@ -330,3 +330,58 @@ func TestBuiltinAnthropicMultipliers(t *testing.T) {
 
 // approx is a == b, to the rounding of a sum of float prices.
 func approx(a, b float64) bool { return math.Abs(a-b) <= 1e-9 }
+
+// Table.Price accumulates token classes and server-tool charges in decimal so
+// equal decimal totals stamp identical floats (for instance, the two Sonnet
+// calls totaling $0.80 reported alongside #666).
+func TestPriceExactDecimalTotals(t *testing.T) {
+	table := Default()
+
+	callA := table.Price(Call{
+		Vendor:       Anthropic,
+		Model:        "claude-sonnet-5-5",
+		ServiceTier:  "standard",
+		InputTokens:  50_000,
+		OutputTokens: 20_000,
+	})
+	if !callA.Complete || callA.USD != 0.30 {
+		t.Fatalf("call A = %.17g (complete=%v), want 0.3", callA.USD, callA.Complete)
+	}
+
+	callB := table.Price(Call{
+		Vendor:             Anthropic,
+		Model:              "claude-sonnet-5-5",
+		ServiceTier:        "standard",
+		InputTokens:        50_000,
+		OutputTokens:       35_000,
+		CacheWrite5mTokens: 20_000,
+	})
+	if !callB.Complete || callB.USD != 0.50 {
+		t.Fatalf("call B = %.17g (complete=%v), want 0.5", callB.USD, callB.Complete)
+	}
+
+	// Server tools + tokens + residency multiplier also avoid float drift.
+	withSearch := table.Price(Call{
+		Vendor:        Anthropic,
+		Model:         "claude-sonnet-5-5",
+		ServiceTier:   "standard",
+		InputTokens:   50_000,
+		OutputTokens:  20_000,
+		ServerToolUse: map[string]int64{"web_search_requests": 1},
+	})
+	if !withSearch.Complete || withSearch.USD != 0.31 {
+		t.Fatalf("search + tokens = %.17g (complete=%v), want 0.31", withSearch.USD, withSearch.Complete)
+	}
+
+	withResidency := table.Price(Call{
+		Vendor:        Anthropic,
+		Model:         "claude-sonnet-5-5",
+		ServiceTier:   "standard",
+		InputTokens:   100_000,
+		OutputTokens:  20_000,
+		DataResidency: true,
+	})
+	if !withResidency.Complete || withResidency.USD != 0.44 {
+		t.Fatalf("residency = %.17g (complete=%v), want 0.44", withResidency.USD, withResidency.Complete)
+	}
+}

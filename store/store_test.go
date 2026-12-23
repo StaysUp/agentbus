@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/cost"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/testwait"
 )
@@ -1000,5 +1001,55 @@ func TestCostOfTurnsDecimalSum(t *testing.T) {
 	empty, err := s.CostOfTurns(nil)
 	if err != nil || empty != 0 {
 		t.Fatalf("empty CostOfTurns = %.17g, %v; want 0, nil", empty, err)
+	}
+}
+
+// End-to-end producer-to-store regression for #666: Sonnet calls stamped by
+// cost.Default().Stamp, stored via Append, and summed via CostOfTurns must hit
+// exact cent caps while keeping stamped sub-cent totals below the limit.
+func TestCostOfTurnsStampedCalls(t *testing.T) {
+	s := newStore(t)
+	table := cost.Default()
+	stampAndStore := func(turn string, u *event.Usage) {
+		e := ev(event.ModelResponded, "s1")
+		e.Vendor = string(cost.Anthropic)
+		e.Model = "claude-sonnet-5-5"
+		e.Turn = turn
+		e.Usage = u
+		table.Stamp(&e)
+		mustAppend(t, s, e)
+	}
+
+	// Reported two-call Sonnet pair: $0.30 + $0.50 = $0.80.
+	stampAndStore("sonnet-a", &event.Usage{
+		InputTokens:  50_000,
+		OutputTokens: 20_000,
+		ServiceTier:  "standard",
+	})
+	stampAndStore("sonnet-b", &event.Usage{
+		InputTokens:        50_000,
+		OutputTokens:       35_000,
+		CacheWriteTokens:   20_000,
+		CacheWrite5mTokens: 20_000,
+		ServiceTier:        "standard",
+	})
+	got, err := s.CostOfTurns([]string{"sonnet-a", "sonnet-b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != 0.80 {
+		t.Fatalf("stamped Sonnet pair = %.17g, want 0.8", got)
+	}
+
+	// Sub-cent stamped calls strictly below $0.80 stay below $0.80:
+	// 399,900 input ($0.7998) + 50 input ($0.0001) = $0.7999 < $0.80.
+	stampAndStore("sub-a", &event.Usage{InputTokens: 399_900, ServiceTier: "standard"})
+	stampAndStore("sub-b", &event.Usage{InputTokens: 50, ServiceTier: "standard"})
+	under, err := s.CostOfTurns([]string{"sub-a", "sub-b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !(under < 0.80) {
+		t.Fatalf("stamped sub-cent total = %.17g, want < 0.8", under)
 	}
 }
