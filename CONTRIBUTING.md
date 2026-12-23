@@ -38,8 +38,8 @@ Use the fast unit tests while you work:
 make test
 ```
 
-Run the full gate before you commit. CI runs the same steps on Linux, and a maintainer runs the full
-gate on a Mac before a landing. GitHub's macOS jobs are advisory:
+Run the gate before you commit. CI runs the same steps on Linux, and a maintainer runs
+`make gate-fast` (below) on a Mac before a landing. GitHub's macOS jobs are advisory:
 
 ```sh
 make gate
@@ -49,6 +49,10 @@ The gate runs gofmt on tracked files, `go vet` with and without the integration 
 test with `-race`, and the build. Tests that start a child process or wait on real time carry the
 `integration` build tag and run only in the gate. Put a new test of that kind in a
 `*_integration_test.go` file.
+
+`make gate-fast` runs the same gate with SQLite's own code left out of the race detector, which is
+most of the slow tests' time. It misses a race that reaches into SQLite, such as one database handle
+used by two goroutines. CI's Linux gate runs the full check, which catches those.
 
 ## Launch check
 

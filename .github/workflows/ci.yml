@@ -27,10 +27,14 @@ jobs:
   # alone ran past it on macOS with no test failing. gate-rest is gofmt on
   # tracked files only (so a local _references/ folder never counts), go vet
   # with and without the integration tag, the check that each test of
-  # cmd/agentbus is in exactly one group, every other package's tests with
-  # -race, the launch golden at /tmp and the build. Each group is about a
-  # fifth of cmd/agentbus's tests, with -race. The parts are parallel jobs,
-  # and the job named CI (ubuntu-latest) passes only when all of them passed.
+  # the grouped packages is in exactly one group, every other package's
+  # tests with -race, the launch golden at /tmp and the build. Each group is
+  # about an eighth of the tests of the Makefile's GROUPED packages
+  # (cmd/agentbus, api, runner, queue, store, replay and jobs), with -race.
+  # The parts are parallel jobs, and the job named CI (ubuntu-latest) passes
+  # only when all of them passed.
+  # tools/gatecheck runs the Makefile's targets as these jobs do and checks
+  # that every test runs exactly once.
   #
   # The real-wall tests (wall's and run's TestRealSrt* and the others that
   # read AGENTBUS_WALL_REQUIRED) skip where srt is missing. So ubuntu-wall
@@ -60,7 +64,7 @@ jobs:
       fail-fast: false
       matrix:
         # 1 to the Makefile's TEST_GROUPS (tools/testgroups checks it).
-        group: [1, 2, 3, 4, 5]
+        group: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -84,8 +88,8 @@ jobs:
   # apparmor job below, each package's test binary runs from a path only
   # root can change, with the profile install.sh writes for agentbus. The
   # profile names one path, so the two binaries take turns at it. Its own
-  # job, in parallel with the others: about 3 minutes, beside ubuntu-rest's
-  # 20 or more, so CI takes no longer.
+  # job, in parallel with the others: about 2 minutes, shorter than the
+  # rest and the groups, so CI takes no longer.
   ubuntu-wall:
     name: CI (ubuntu-24.04) wall
     runs-on: ubuntu-24.04
