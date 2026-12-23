@@ -52,14 +52,18 @@ import (
 // info/exclude, the .gitignore files above the folder, its core.excludesFile
 // when that names a file in the repo outside the folder, and where the
 // folder sits. Every checkpoint of the copy reads that, as a worktree's top
-// keeps its repo's rules (saveFolderGit). The person's side of an update and
-// an apply reads the repo live from the person's folder. The copy never
-// holds or writes the enclosing repo's .git.
+// keeps its repo's rules (saveFolderGit). An update's theirs reads the
+// person's folder live and the repo above it as that update read it once
+// (readEnclosing, theirsWork), the read it keeps for the copy. An apply reads
+// no rules: it writes the changeset a checkpoint made. The copy never holds
+// or writes the enclosing repo's .git.
 //
 // A sparse index holds a folder outside its cone as one entry that only the
 // repo's objects expand. The index is read with those objects lent
 // read-only (enclosedTracked), and a read git could not finish (a partial
-// clone missing a tree) fails, never answers part of the index.
+// clone missing a tree) fails, never answers part of the index. A
+// .gitignore the index holds off the disk is read as git reads it, above
+// the folder, at it and below it (offdisk.go).
 //
 // Names: the path between the repo's top and the folder is matched to the
 // index as the repo's git matches it (core.ignorecase,
@@ -76,12 +80,13 @@ type enclosing struct {
 	top    string // the repo's work-tree top, in the person's folder
 	prefix string // slash path from top to the folder, as the folders list it
 	above  string // a folder with the .gitignore files above the folder, at their paths from top
-	// saved: kept at Open, when excludes is the repo's core.excludesFile as
-	// it was then ("" for none), if it names a file in the repo outside the
-	// folder.
-	saved    bool
+	// Kept by Open or an update (savedEnclosing): excludes is the repo's
+	// core.excludesFile as it was then ("" for none), if it names a file in
+	// the repo outside the folder; tracked, what the repo tracked under the
+	// folder then, by path from it. A live read (saveEnclosing) sets
+	// neither.
 	excludes string
-	tracked  []string // saved: what the repo tracked under the folder at Open, by path from it
+	tracked  []string
 }
 
 // enclosingAt is where the folder sits in its repo, as kept at Open.
@@ -204,8 +209,11 @@ func upDirIn(root, top string) string {
 // dst is made whole in a scratch folder beside it, then renamed into place.
 func saveEnclosing(src, dst string) error {
 	e, err := findEnclosing(src)
-	if err != nil || e == nil {
+	if err != nil {
 		return err
+	}
+	if e == nil {
+		return saveTopOffDisk(src, dst)
 	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return err
@@ -218,9 +226,6 @@ func saveEnclosing(src, dst string) error {
 	if err := writeGitRules(e.gitDir, filepath.Join(tmp, "git")); err != nil {
 		return err
 	}
-	if err := copyAbove(e.above, e.prefix, filepath.Join(tmp, "above")); err != nil {
-		return err
-	}
 	// What the repo tracks under the folder, as its index says now: the
 	// copy reads this list, never the index, which a sparse index can hold
 	// in a form only the repo's objects expand.
@@ -228,13 +233,40 @@ func saveEnclosing(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	cfg := readRepoCfg(context.Background(), cd, e.gitDir)
+	// git is named the rules just kept, never the person's git folder;
+	// the repo's objects are lent read-only.
+	rules, objects := filepath.Join(tmp, "git"), filepath.Join(commonDir(e.gitDir), "objects")
+	cfg := readRepoCfg(context.Background(), cd, rules)
 	sd, err := makeScratch(filepath.Join(tmp, "scratch"), cfg.format)
 	if err != nil {
 		return err
 	}
-	tracked, err := enclosedTracked(context.Background(), sd, e, cfg)
+	r, err := newIndexReader(context.Background(), sd, rules, objects, cfg.format)
 	if err != nil {
+		return err
+	}
+	defer r.close()
+	tracked, entries, err := enclosedTracked(r, e.prefix, cfg)
+	if err != nil {
+		return err
+	}
+	off, err := offDiskIgnores(r, entries, e.top, e.prefix, cfg)
+	if err != nil {
+		return err
+	}
+	if err := copyAbove(e.above, e.prefix, filepath.Join(tmp, "above")); err != nil {
+		return err
+	}
+	for dir, b := range off.above {
+		at := filepath.Join(tmp, "above", filepath.FromSlash(dir))
+		if err := os.MkdirAll(at, 0o700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(at, ".gitignore"), b, 0o600); err != nil {
+			return err
+		}
+	}
+	if err := keepOffDisk(tmp, off, cfg.precompose); err != nil {
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(tmp, "tracked"), []byte(strings.Join(tracked, "\x00")), 0o600); err != nil {
@@ -265,6 +297,81 @@ func saveEnclosing(src, dst string) error {
 		return err
 	}
 	return os.Rename(tmp, dst)
+}
+
+// saveTopOffDisk keeps at dst, for the folder src at a repo's top, the
+// .gitignore files its index holds off the disk (offdisk.go), as
+// saveEnclosing keeps them for a folder inside a repo. Nothing when src is
+// no repo's top or none is off the disk.
+func saveTopOffDisk(src, dst string) error {
+	gd := gitDirOf(src)
+	if gd == "" || !isGitDir(gd) {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp(filepath.Dir(dst), ".part-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	if fi, err := os.Stat(filepath.Join(gd, "index")); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil || !fi.Mode().IsRegular() {
+		return errIndex
+	}
+	// As saveEnclosing: git is named the rules kept here, the objects lent.
+	rules, objects := filepath.Join(tmp, "git"), filepath.Join(commonDir(gd), "objects")
+	if err := writeGitRules(gd, rules); err != nil {
+		return err
+	}
+	ctx := context.Background()
+	cd, err := makeScratch(filepath.Join(tmp, "cfg"), "")
+	if err != nil {
+		return err
+	}
+	cfg := readRepoCfg(ctx, cd, rules)
+	sd, err := makeScratch(filepath.Join(tmp, "scratch"), cfg.format)
+	if err != nil {
+		return err
+	}
+	r, err := newIndexReader(ctx, sd, rules, objects, cfg.format)
+	if err != nil {
+		return err
+	}
+	defer r.close()
+	// Only the .gitignore files are kept of the index, and of a sparse
+	// folder entry's tree; a missing tree keeps nothing under it unless its
+	// folder is on the disk.
+	entries, err := r.read(isIgnoreEntry, func(string) treeWant { return treeIgnores }, func(dir string) bool {
+		fi, err := os.Stat(filepath.Join(src, filepath.FromSlash(dir)))
+		return err == nil && fi.IsDir()
+	})
+	if errors.Is(err, errOldSparse) {
+		return nil // an older git: nothing kept, as before (offdisk.go)
+	}
+	if err != nil {
+		return err
+	}
+	off, err := offDiskIgnores(r, entries, src, "", cfg)
+	if err != nil {
+		return err
+	}
+	keep := filepath.Join(tmp, "keep")
+	if err := os.MkdirAll(keep, 0o700); err != nil {
+		return err
+	}
+	if err := keepOffDisk(keep, off, cfg.precompose); err != nil {
+		return err
+	}
+	if !exists(filepath.Join(keep, "offdisk.json")) {
+		return nil
+	}
+	if err := os.RemoveAll(dst); err != nil {
+		return err
+	}
+	return os.Rename(keep, dst)
 }
 
 // readEnclosing reads, beside an update's theirs, the repo above each of
@@ -407,7 +514,7 @@ func savedEnclosing(dst string) (*enclosing, error) {
 	if err := json.Unmarshal(b, &at); err != nil || at.Prefix == "" {
 		return nil, errNotRead
 	}
-	e := &enclosing{gitDir: filepath.Join(dst, "git"), top: at.Top, prefix: at.Prefix, above: filepath.Join(dst, "above"), saved: true}
+	e := &enclosing{gitDir: filepath.Join(dst, "git"), top: at.Top, prefix: at.Prefix, above: filepath.Join(dst, "above")}
 	b, err = os.ReadFile(filepath.Join(dst, "tracked"))
 	if err != nil {
 		return nil, errNotRead
@@ -433,7 +540,7 @@ func copyAbove(from, prefix, to string) error {
 	parts := strings.Split(prefix, "/")
 	dir := ""
 	for i := range parts {
-		if err := copyIgnoreFile(filepath.Join(from, filepath.FromSlash(dir)), filepath.Join(to, filepath.FromSlash(dir))); err != nil {
+		if _, err := copyIgnoreFile(filepath.Join(from, filepath.FromSlash(dir)), filepath.Join(to, filepath.FromSlash(dir))); err != nil {
 			return err
 		}
 		dir = path.Join(dir, parts[i])
@@ -442,27 +549,29 @@ func copyAbove(from, prefix, to string) error {
 }
 
 // copyIgnoreFile copies the folder src's .gitignore into the folder dst,
-// when it is a regular file.
-func copyIgnoreFile(src, dst string) error {
+// when it is a regular file, and says whether anything is at its path: a
+// link or a folder there reads no rules, and git reads none from the index
+// either (offdisk.go).
+func copyIgnoreFile(src, dst string) (bool, error) {
 	p := filepath.Join(src, ".gitignore")
 	fi, err := os.Lstat(p)
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-		return nil // no such file, or its folder is gone
+		return false, nil // no such file, or its folder is gone
 	}
 	if err != nil {
-		return errNotRead
+		return false, errNotRead
 	}
 	if !fi.Mode().IsRegular() {
-		return nil
+		return true, nil
 	}
 	b, err := os.ReadFile(p)
 	if err != nil {
-		return errNotRead
+		return false, errNotRead
 	}
 	if err := os.MkdirAll(dst, 0o700); err != nil {
-		return err
+		return false, err
 	}
-	return os.WriteFile(filepath.Join(dst, ".gitignore"), b, 0o600)
+	return true, os.WriteFile(filepath.Join(dst, ".gitignore"), b, 0o600)
 }
 
 // frame is the scratch work tree git reads an enclosing repo's rules in: the
@@ -534,34 +643,37 @@ func mirrorIgnores(copyOne func(dir, at string) error, m string, rels []string) 
 
 // copyIgnoreFileIn is copyIgnoreFile of the folder dir of rt (slash, "."
 // or "" its top), read through rt.
-func copyIgnoreFileIn(rt *os.Root, dir, dst string) error {
+func copyIgnoreFileIn(rt *os.Root, dir, dst string) (bool, error) {
 	p := path.Join(dir, ".gitignore")
 	fi, err := rt.Lstat(p)
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-		return nil // no such file, or its folder is gone
+		return false, nil // no such file, or its folder is gone
 	}
 	if err != nil {
-		return errNotRead
+		return false, errNotRead
 	}
 	if !fi.Mode().IsRegular() {
-		return nil
+		return true, nil
 	}
 	f, err := workspace.OpenIn(rt, p, fi)
-	if errors.Is(err, workspace.ErrChanged) || errors.Is(err, fs.ErrNotExist) {
-		return nil
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if errors.Is(err, workspace.ErrChanged) {
+		return true, nil // changed as it was read: something is there
 	}
 	if err != nil {
-		return errNotRead
+		return false, errNotRead
 	}
 	defer f.Close()
 	b, err := io.ReadAll(f)
 	if err != nil {
-		return errNotRead
+		return false, errNotRead
 	}
 	if err := os.MkdirAll(dst, 0o700); err != nil {
-		return err
+		return false, err
 	}
-	return os.WriteFile(filepath.Join(dst, ".gitignore"), b, 0o600)
+	return true, os.WriteFile(filepath.Join(dst, ".gitignore"), b, 0o600)
 }
 
 // repoAbove is repo for the top dir of a folder inside the repo e: what it
@@ -578,17 +690,14 @@ func (w *gitWork) repoAbove(ctx context.Context, dir string, e *enclosing) (map[
 		return nil, err
 	}
 	fr := &frame{dir: sd + "-frame", prefix: e.prefix, nfc: cfg.precompose, seen: map[string]bool{}}
+	// Kept by Open or an update (saveEnclosing), the rules above are whole
+	// in e.above, those off the disk among them.
+	tracked := e.tracked
 	if err := copyAbove(e.above, e.prefix, fr.dir); err != nil {
 		return nil, err
 	}
 	if err := os.MkdirAll(filepath.Join(fr.dir, filepath.FromSlash(e.prefix)), 0o700); err != nil {
 		return nil, err
-	}
-	tracked := e.tracked
-	if !e.saved {
-		if tracked, err = enclosedTracked(ctx, sd, e, cfg); err != nil {
-			return nil, err
-		}
 	}
 	var lines []string
 	exfile := cfg.excludes
@@ -599,11 +708,8 @@ func (w *gitWork) repoAbove(ctx context.Context, dir string, e *enclosing) (map[
 		// As git reads it, from the repo's top: in the repo outside the
 		// folder, the copy reads it as kept at Open; in the folder, from
 		// this tree.
-		if out := e.excludesIn(exfile); out != "" {
-			exfile = out
-			if e.saved {
-				exfile = e.excludes
-			}
+		if e.excludesIn(exfile) != "" {
+			exfile = e.excludes
 		} else {
 			rest, _ := filepath.Rel(filepath.Join(e.top, filepath.FromSlash(e.prefix)), filepath.Join(e.top, exfile))
 			if w.rt != nil {
@@ -644,114 +750,54 @@ func (w *gitWork) repoAbove(ctx context.Context, dir string, e *enclosing) (map[
 	return w.spelled(want)
 }
 
-// enclosedTracked is what the index of the repo e tracks under the folder,
+// enclosedTracked is what the index r reads tracks under the folder prefix,
 // by path from the folder, the folder's path compared as git compares it by
-// the repo's config. git reads the index through the scratch folder sd.
-//
-// A sparse index holds a folder outside its cone as one entry, a tree only
-// the repo's objects expand. Plain ls-files expands it, but where a tree is
-// missing (a partial clone) it lists the rest and exits 0, so a part would
-// pass for the whole. So the index is read unexpanded (ls-files --sparse,
-// git 2.35), and each folder entry on the folder's path is expanded by
-// ls-tree with the repo's objects lent read-only, which fails on a missing
-// tree. Only exit codes count: what git writes on its error stream is not
-// read, since a git program can write there on success (Apple's git shim
-// writes when it cannot cache, in a wall; Codex's review, 2026-12-13).
-//
-// An older git has no --sparse. It reads the index expanded, and so is
-// trusted only where no index can be sparse: index.sparse off.
-func enclosedTracked(ctx context.Context, sd string, e *enclosing, cfg repoCfg) ([]string, error) {
-	index := filepath.Join(e.gitDir, "index")
-	fi, err := os.Stat(index)
+// the repo's config, and the index's entries it kept: those and the
+// skip-worktree .gitignore files. Each sparse folder entry on the folder's
+// path is read whole, a missing tree refused; so is a sparse index an older
+// git cannot read whole.
+// Only exit codes count: what git writes on its error stream is not read,
+// since a git program can write there on success (Apple's git shim writes
+// when it cannot cache, in a wall; Codex's review, 2026-12-13).
+func enclosedTracked(r *indexReader, prefix string, cfg repoCfg) ([]string, []indexEntry, error) {
+	fi, err := os.Stat(filepath.Join(r.rules, "index"))
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil || !fi.Mode().IsRegular() {
-		return nil, errIndex
+		return nil, nil, errIndex
 	}
-	empty := filepath.Join(sd, "empty")
-	if err := os.MkdirAll(empty, 0o700); err != nil {
-		return nil, err
+	n := strings.Count(prefix, "/") + 1
+	under := func(p string) bool {
+		c := strings.SplitN(p, "/", n+1)
+		return len(c) > n && samePrefix(strings.Join(c[:n], "/"), prefix, cfg)
 	}
-	git := func(args ...string) ([]byte, error) {
-		cmd := privateGit(ctx, append([]string{"--git-dir=" + sd, "--work-tree=" + empty,
-			"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
-			"-c", "core.excludesFile=/dev/null", "-c", "core.attributesFile=/dev/null"}, args...)...)
-		cmd.Dir = empty
-		cmd.Env = append(sealedGitEnv(), "GIT_INDEX_FILE="+index,
-			"GIT_ALTERNATE_OBJECT_DIRECTORIES="+quoteAlternate(filepath.Join(commonDir(e.gitDir), "objects")))
-		out, err := cmd.Output()
-		if err != nil {
-			return nil, gitOr(ctx, errIndex)
-		}
-		return out, nil
+	entries, err := r.read(func(p string, skip bool) bool { return under(p) || isIgnoreEntry(p, skip) },
+		func(dir string) treeWant {
+			if onPath(dir, prefix, cfg) {
+				return treeAll
+			}
+			return treeNone
+		}, func(string) bool { return false })
+	if errors.Is(err, errOldSparse) {
+		return nil, nil, errIndex
 	}
-	var paths []string
-	if (&Space{}).privateGitAtLeast(ctx, 2, 35) {
-		// git expands a sparse index as it reads it unless its own repo
-		// keeps one: cone-mode sparse settings and a patterns file, even an
-		// empty one (checked on git 2.37.1, 2026-12-13). Expanded, a
-		// missing tree is lost as before.
-		if err := os.WriteFile(filepath.Join(sd, "info", "sparse-checkout"), nil, 0o600); err != nil {
-			return nil, err
-		}
-		out, err := git("-c", "index.sparse=true", "-c", "core.sparseCheckout=true", "-c", "core.sparseCheckoutCone=true",
-			"ls-files", "-z", "--sparse", "-s")
-		if err != nil {
-			return nil, err
-		}
-		for _, rec := range strings.Split(string(out), "\x00") {
-			// "<mode> <object> <stage>\t<path>"
-			meta, p, ok := strings.Cut(rec, "\t")
-			if !ok {
-				continue
-			}
-			if !strings.HasPrefix(meta, "040000 ") {
-				paths = append(paths, p)
-				continue
-			}
-			dir := strings.TrimSuffix(p, "/")
-			if !onPath(dir, e.prefix, cfg) {
-				continue
-			}
-			f := strings.Fields(meta)
-			if len(f) != 3 {
-				return nil, errIndex
-			}
-			sub, err := git("ls-tree", "-r", "-z", "--full-tree", "--name-only", f[1])
-			if err != nil {
-				return nil, err
-			}
-			for _, q := range strings.Split(string(sub), "\x00") {
-				if q != "" {
-					paths = append(paths, dir+"/"+q)
-				}
-			}
-		}
-	} else {
-		if cfg.sparseIndex {
-			return nil, errIndex
-		}
-		out, err := git("ls-files", "-z")
-		if err != nil {
-			return nil, err
-		}
-		paths = strings.Split(string(out), "\x00")
+	if err != nil {
+		return nil, nil, err
 	}
-	n := strings.Count(e.prefix, "/") + 1
 	var tracked []string
 	seen := map[string]bool{}
-	for _, p := range paths {
-		c := strings.SplitN(p, "/", n+1)
+	for _, en := range entries {
+		c := strings.SplitN(en.path, "/", n+1)
 		if len(c) <= n {
 			continue
 		}
-		if head := strings.Join(c[:n], "/"); samePrefix(head, e.prefix, cfg) && !seen[c[n]] {
+		if head := strings.Join(c[:n], "/"); samePrefix(head, prefix, cfg) && !seen[c[n]] {
 			seen[c[n]] = true // an unmerged path is listed once per stage
 			tracked = append(tracked, c[n])
 		}
 	}
-	return tracked, nil
+	return tracked, entries, nil
 }
 
 // onPath says whether the index's folder dir is the folder prefix, a folder
