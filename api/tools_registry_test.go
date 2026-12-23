@@ -305,6 +305,37 @@ func TestAddAppRejectsStreamingSteps(t *testing.T) {
 	}
 }
 
+func TestAddAppRequiresRequiredQueryParameters(t *testing.T) {
+	t.Parallel()
+	e := mcpEnv(t)
+	cases := []struct {
+		name, operation, parameters, query string
+	}{
+		{"search_missing_query", "searchSession", `"id":"s_1"`, "q"},
+		{"outcome_missing_query", "workspaceOutcome", `"id":"ws_1"`, "event"},
+	}
+	post := func(name, operation, parameters string) (int, string) {
+		body := `{"name":"` + name + `","description":"x","where":"control","inputs":{"type":"object","properties":{}},"run":{"kind":"app","app":{"steps":[{"stepId":"step","operationId":"` + operation + `","parameters":{` + parameters + `}}]}}}`
+		resp, raw := do(t, e.req(t, "POST", "/api/v0/tools", strings.NewReader(body)))
+		return resp.StatusCode, raw
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			want := `needs a \"` + tc.query + `\" parameter`
+			if code, body := post(tc.name, tc.operation, tc.parameters); code != 400 || !strings.Contains(body, want) {
+				t.Fatalf("missing required query parameter: want 400 naming %s, got %d %s", tc.query, code, body)
+			}
+			resp, body := do(t, e.req(t, "GET", "/api/v0/tools/"+tc.name, nil))
+			if resp.StatusCode != 404 {
+				t.Fatalf("rejected app %s was persisted: %d %s", tc.name, resp.StatusCode, body)
+			}
+			if code, body := post(tc.name, tc.operation, tc.parameters+`,"`+tc.query+`":"value"`); code != 201 {
+				t.Fatalf("complete required query parameter: want 201, got %d %s", code, body)
+			}
+		})
+	}
+}
+
 // A tool's MCP hints come from the ROUTE it runs, not from its name or any
 // claim it makes (decision 9: nothing about a tool is trusted). The same name
 // on a GET route is read-only and on a POST route is not.

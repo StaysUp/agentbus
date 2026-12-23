@@ -94,6 +94,24 @@ func TestCheckAppSpecInvalid(t *testing.T) {
 	}
 }
 
+func TestCheckAppRequiresRequiredQueryParameter(t *testing.T) {
+	t.Parallel()
+	a := &API{byOp: opIndex()}
+	tool := askApp()
+	step := &tool.Run.App.Steps[0]
+	step.OperationID = "searchSession"
+	step.RequestBody = nil
+	step.Parameters = map[string]any{"id": "s_1"}
+	step.Outputs = nil
+	if why := a.checkApp(tool); why != `step "session": searchSession needs a "q" parameter` {
+		t.Fatalf("missing required query parameter: got %q", why)
+	}
+	step.Parameters["q"] = "hello"
+	if why := a.checkApp(tool); why != "" {
+		t.Fatalf("required query parameter supplied: %s", why)
+	}
+}
+
 // A main-token-only operation cannot be an app step: an app runs with the
 // caller's own token.
 func TestCheckAppRefusesMainOnly(t *testing.T) {

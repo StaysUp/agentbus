@@ -217,14 +217,14 @@ func TestCallRouteIsTheRoutersRoute(t *testing.T) {
 func TestCallReplyCut(t *testing.T) {
 	t.Parallel()
 	small := strings.Repeat("a", maxCallReply)
-	if callReplyCut(small, 0, true) != small {
+	if callReplyCut(small, 0, true, "") != small {
 		t.Error("a reply within the cap was cut")
 	}
 	big := strings.Repeat("é", maxCallReply+5) // two bytes each
 	var whole strings.Builder
 	from, parts := 0, 0
 	for ; parts < 10; parts++ {
-		got := callReplyCut(big, from, true)
+		got := callReplyCut(big, from, true, "Page this route with ?limit=... and the previous page's next_before as ?before=....")
 		head, note, ok := strings.Cut(got, "\n[part: ")
 		if !ok || len(head) > maxCallReply || !strings.Contains(note, strconv.Itoa(len(big))+" bytes") {
 			t.Fatalf("part %d: %d bytes, note %q", parts, len(head), note)
@@ -240,21 +240,59 @@ func TestCallReplyCut(t *testing.T) {
 		if !strings.Contains(note, "from "+strconv.Itoa(next)+" for the next part") {
 			t.Fatalf("part %d: note %q does not name from %d", parts, note, next)
 		}
+		if !strings.Contains(note, "next_before as ?before=") {
+			t.Fatalf("part %d: note lacks route paging hint: %q", parts, note)
+		}
 		from = next
 	}
 	if whole.String() != big {
 		t.Errorf("the parts join to %d bytes, want the reply's %d", whole.Len(), len(big))
 	}
 	// A from inside a rune starts at that rune; one past the end says so.
-	if got := callReplyCut(big, 1, true); !strings.HasPrefix(got, "é") {
+	if got := callReplyCut(big, 1, true, ""); !strings.HasPrefix(got, "é") {
 		t.Errorf("from inside a rune: %q", got[:4])
 	}
-	if got := callReplyCut("abc", 9, true); !strings.Contains(got, "past its end") {
+	if got := callReplyCut("abc", 9, true, ""); !strings.Contains(got, "past its end") {
 		t.Errorf("from past the end: %q", got)
 	}
 	// A write's cut reply never says to call it again.
-	if got := callReplyCut(big, 0, false); strings.Contains(got, "Call again") || !strings.Contains(got, "not called again") {
+	if got := callReplyCut(big, 0, false, "Page this route with ?limit=... and the previous page's next_before as ?before=...."); strings.Contains(got, "Call again") || !strings.Contains(got, "not called again") {
 		t.Errorf("a write's note: %q", got[len(got)-200:])
+	}
+
+	if got := callReplyCut(big, 0, true, ""); strings.Contains(got, "?limit=") {
+		t.Errorf("unpaged route got pagination advice: %q", got[len(got)-200:])
+	}
+}
+
+func TestPagingHintFollowsRouteCursor(t *testing.T) {
+	t.Parallel()
+	find := func(path string) *route {
+		for i := range routes {
+			if routes[i].method == "GET" && routes[i].path == path {
+				return &routes[i]
+			}
+		}
+		t.Fatalf("missing route %s", path)
+		return nil
+	}
+	if got := pagingHint(find("/api/v0/turns")); got != "Page this route with ?limit=... and the previous page's next_before as ?before=...." {
+		t.Fatalf("turns hint: %q", got)
+	}
+	if got := pagingHint(find("/api/v0/sessions")); got != "Page the first response with ?limit=...; on later pages, send its store and seq and the previous page's next_before as ?store=...&after=...&before=...&limit=...." {
+		t.Fatalf("sessions hint: %q", got)
+	}
+	if got := pagingHint(find("/api/v0/workspaces/{id}/changes")); got != "Page the first response with ?limit=...; on later pages, send its event and next_before as ?event=...&before=...&limit=...." {
+		t.Fatalf("workspace preview hint: %q", got)
+	}
+	if got := pagingHint(find("/api/v0/sessions/{id}/events")); got != "Page the first response with ?limit=...; on later pages, send its store and next_after as ?store=...&after=...&limit=...." {
+		t.Fatalf("events hint: %q", got)
+	}
+	if got := pagingHint(find("/api/v0/agents")); got != "" {
+		t.Fatalf("unpaged hint: %q", got)
+	}
+	if got := pagingHint(nil); got != "" {
+		t.Fatalf("unknown route hint: %q", got)
 	}
 }
 

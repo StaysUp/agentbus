@@ -3,6 +3,8 @@
 package api
 
 import (
+	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -69,5 +71,26 @@ func TestCallAPIGateByMethod(t *testing.T) {
 	}
 	if v := callAPI(t, e, mcpWriteTok, "POST", "/api/v0/sessions", `{}`); !strings.Contains(resultText(v), "no one answered") {
 		t.Errorf("a write under an asked tool was not held: %v", v)
+	}
+}
+
+func TestCallAPICutUsesEventCursorHint(t *testing.T) {
+	t.Parallel()
+	e := mcpEnv(t)
+	data, err := json.Marshal(map[string]string{"payload": strings.Repeat("x", maxCallReply)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := e.store.Append(event.Event{
+		ID: fmt.Sprintf("evt-%d", time.Now().UnixNano()), Kind: "x.test.large", Session: "s1", Time: time.Now(), Data: data,
+	}); err != nil || !ok {
+		t.Fatalf("append large event: ok=%v err=%v", ok, err)
+	}
+	got := resultText(callAPI(t, e, mcpWriteTok, "GET", "/api/v0/sessions/s1/events?limit=1", ""))
+	if !strings.Contains(got, "next_after as ?store=...&after=...&limit=....") {
+		t.Fatalf("event reply lacks its actual cursor hint: %q", got[max(0, len(got)-240):])
+	}
+	if !strings.Contains(got, "Call again with from ") {
+		t.Fatalf("event reply lacks byte continuation: %q", got[max(0, len(got)-240):])
 	}
 }
