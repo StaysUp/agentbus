@@ -50,7 +50,7 @@ func fakeLaunch(dir string) {
 	}
 	cwd, _ := os.Getwd()
 	in, _ := io.ReadAll(os.Stdin)
-	b, _ := json.Marshal(fakeReport{Args: os.Args[1:], Env: os.Environ(), Cwd: cwd, Stdin: string(in)})
+	b, _ := json.Marshal(fakeReport{Args: os.Args[1:], Env: os.Environ(), Cwd: cwd, Stdin: string(in), Files: argFiles(os.Args[1:])})
 	p := filepath.Join(dir, strconv.Itoa(n)+".json")
 	os.WriteFile(p+".tmp", b, 0o600)
 	os.Rename(p+".tmp", p)
@@ -341,10 +341,17 @@ func checkStandIn(t *testing.T, name string, req engine.Request, rep fakeReport,
 	}
 	seen := false
 	for _, a := range rep.Args {
-		if strings.Contains(a, req.Token) {
-			t.Errorf("%s: an argument holds the turn token: %q", name, a)
+		// Neither is on the command line: the stand-in goes in a file of the
+		// turn's own (harness.ArgFiler) or the environment.
+		if strings.Contains(a, req.Token) || strings.Contains(a, req.StandIn) {
+			t.Errorf("%s: an argument holds the turn token or the stand-in: %q", name, a)
 		}
-		seen = seen || strings.Contains(a, req.StandIn)
+	}
+	for _, v := range rep.Files {
+		if strings.Contains(v, req.Token) {
+			t.Errorf("%s: an argument file holds the turn token", name)
+		}
+		seen = seen || strings.Contains(v, req.StandIn)
 	}
 	for _, kv := range rep.Env {
 		if strings.HasPrefix(kv, harness.ToolsKeyEnv+"=") {
@@ -377,19 +384,25 @@ func checkStandIn(t *testing.T, name string, req engine.Request, rep fakeReport,
 var tokenValue = regexp.MustCompile(`(AGENTBUS_TOKEN)=\S+`)
 
 // toolsFolder is a turn's own folder for its tool server files
-// (harness.ToolsFiler), random per turn.
+// (harness.ToolsFiler) and its argument files (harness.ArgFiler), random per
+// turn.
 var toolsFolder = regexp.MustCompile(`agentbus-tools-[0-9a-f]+`)
+
+// turnTempName is a walled turn's own temp folder, a random name in the
+// runner's folder of them (engine.TurnTemps).
+var turnTempName = regexp.MustCompile(`<turntemps>/[0-9a-f]{8}`)
 
 // checkNoTurnVars fails when a turn's environment holds a variable AgentBus
 // once gave a turn but its key (harness.ToolsKeyEnv, which every agent's CLI
-// gets), or its PATH a folder of AgentBus's: an agent reaches AgentBus
-// through tools only (0.6.12).
+// gets) and control's address (harness.URLEnv, since 2026-12-21), or its
+// PATH a folder of AgentBus's: an agent reaches AgentBus through tools
+// (0.6.12).
 func checkNoTurnVars(t *testing.T, name string, env []string, data string) {
 	t.Helper()
 	for _, kv := range env {
 		k, v, _ := strings.Cut(kv, "=")
 		switch {
-		case k == "AGENTBUS_URL" || k == "AGENTBUS_HOME" || strings.HasPrefix(k, "AGENTBUS_ASKED_BY"):
+		case k == "AGENTBUS_HOME" || strings.HasPrefix(k, "AGENTBUS_ASKED_BY"):
 			t.Errorf("%s: the turn's environment holds %s", name, k)
 		case k == "PATH" && (strings.Contains(v, data) || strings.Contains(v, "agentbus")):
 			t.Errorf("%s: the turn's PATH holds a folder of AgentBus's: %s", name, v)
@@ -469,6 +482,10 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 		}
 		return self, nil
 	}
+	// The runner's folder of walled turns' temp folders (engine.TurnTemps):
+	// each turn's is a random name in it, masked as <turn>.
+	turnTempRoot := filepath.Join(realTemp(t), "ab")
+	turnTemps := engine.TurnTempsFor(turnTempRoot, data)
 	st, err := store.Open(filepath.Join(realTemp(t), "events.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -478,7 +495,7 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 	var logs, replayAsked []string
 	lastTurn := map[string]string{}
 	cfg := engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787", Wire: runWire(getenv, func() []string { return environ }, lookPath, func(string) string { return "2.0.0" }),
-		Settings: settings.NewFiles(data), WallFiles: filepath.Join(data, "walls"), ToolsFiles: filepath.Join(data, "tools"),
+		Settings: settings.NewFiles(data), WallFiles: filepath.Join(data, "walls"), ToolsFiles: filepath.Join(data, "tools"), TurnTempRoot: turnTempRoot, TurnTempOwner: data,
 		Protect: []string{permPath, instrPath, filepath.Join(data, "agents.json")},
 		// The wall's stand-in runs the command line as it is, so the golden
 		// shows what the harness is started with inside the wall.
@@ -518,6 +535,7 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 		s = strings.ReplaceAll(s, uniq, "")
 		s = tokenValue.ReplaceAllString(s, "$1=<token>")
 		s = anyToolsName.ReplaceAllString(s, "agentbus_<name>")
+		s = turnTempName.ReplaceAllString(strings.ReplaceAll(s, turnTemps+"/", "<turntemps>/"), "<turntemps>/<turn>")
 		for _, r := range [][2]string{{self, "<bin>"}, {data, "<data>"}, {folder, "<folder>"}, {homes, "<homes>"}, {home, "<home>"},
 			{launch, "<launch>"}, {readFolder, "<readfolder>"},
 			// Paths under the temp folder only: on Linux it is /tmp itself, and a bare
@@ -582,6 +600,13 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 			if rep.Stdin != "" {
 				fmt.Fprintf(&b, "stdin %s\n", mask(strconv.Quote(rep.Stdin)))
 			}
+			// What the harness keeps off its command line (harness.ArgFiler),
+			// by the argument that names each file.
+			for _, a := range rep.Args {
+				if v, ok := rep.Files[a]; ok {
+					fmt.Fprintf(&b, "file %s %s\n", mask(a), mask(strconv.Quote(v)))
+				}
+			}
 			env := append([]string(nil), rep.Env...)
 			sort.Strings(env)
 			hasRaceEnv := false
@@ -631,7 +656,7 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 						fmt.Fprintf(&b, " %s=%d", p.Kind, p.Bytes)
 					}
 					b.WriteString("\n")
-					checkAdded(t, c.name, ev.Added, rep.Args)
+					checkAdded(t, c.name, ev.Added, rep.Args, rep.Files)
 				}
 			}
 		}
@@ -650,7 +675,7 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 // checkAdded fails unless context.added says what the harness got: the
 // pieces of its instruction flag, joined as the engine joins them, are in
 // its arguments as one text, and each piece's bytes is its text's size.
-func checkAdded(t *testing.T, name string, added []event.Added, args []string) {
+func checkAdded(t *testing.T, name string, added []event.Added, args []string, files map[string]string) {
 	t.Helper()
 	var hint []string
 	for _, p := range added {
@@ -666,7 +691,7 @@ func checkAdded(t *testing.T, name string, added []event.Added, args []string) {
 	}
 	want := strings.Join(hint, "\n\n")
 	for _, a := range args {
-		if a == want {
+		if a == want || files[a] == want {
 			return
 		}
 		// codex: -c developer_instructions="<text>", quoted.

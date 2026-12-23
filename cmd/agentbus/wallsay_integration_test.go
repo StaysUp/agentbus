@@ -32,9 +32,8 @@ func TestXProcUpSaysTheWallProblem(t *testing.T) {
 		"ABTEST_FAKE_AGENT=1", "ABTEST_FAKE_MARK=made.txt",
 		"ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=",
 	)
-	addr := freeAddr(t)
-	up := startUp(t, bin, "up", addr, env)
-	t.Cleanup(func() { waitRunnerGone(t, home) })
+	up := startUp(t, bin, "up", "", env)
+	t.Cleanup(func() { waitRunnerGone(t, home, up.addr) })
 	t.Cleanup(func() {
 		if t.Failed() {
 			for _, f := range []string{"service.log", "runner.out"} {
@@ -43,7 +42,7 @@ func TestXProcUpSaysTheWallProblem(t *testing.T) {
 			}
 		}
 	})
-	x := &xproc{t: t, bin: bin, serverHome: home, base: "http://" + addr, tok: readToken(t, home)}
+	x := &xproc{t: t, bin: bin, serverHome: home, base: "http://" + up.addr, tok: readToken(t, home)}
 	var name string
 	var w map[string]any
 	waitFor(t, "the runner's wall report", func() bool { name, w = onlyWall(t, x); return w != nil })

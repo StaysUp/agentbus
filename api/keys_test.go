@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -23,6 +24,7 @@ import (
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/integration"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
@@ -1410,29 +1412,15 @@ func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
 		}
 	})
 
-	t.Run("subscriptions key and tool registry writes refused", func(t *testing.T) {
+	// The model keys' writes are the secret store's now (PUT and DELETE
+	// /api/v0/secrets, in the table of every write below); the old key
+	// routes write nothing.
+	t.Run("tool registry writes refused", func(t *testing.T) {
 		e := newJobsEnv(t)
-		subs := &credentials.Subscriptions{Dir: filepath.Join(t.TempDir(), "subs")}
-		e.api.cfg.Subscriptions = subs
-
-		gone1 := makeKeyAs(t, e, token, "sub-gone")
-		rec := serveHooked(t, e, gone1.Key, "PUT", "/api/v0/subscriptions/anthropic/key",
-			`{"key":"sk-ant-test-key-1234"}`, nil,
-			func() {
-				if code, raw := with(t, e, token, "DELETE", "/api/v0/keys/"+gone1.ID, ""); code != http.StatusNoContent {
-					t.Fatalf("revoke: %d %s", code, raw)
-				}
-			})
-		if rec.Code != http.StatusUnauthorized {
-			t.Fatalf("PUT subscription key: %d %s, want 401", rec.Code, rec.Body.String())
-		}
-		if st, _ := subs.KeyStatus("anthropic"); st.Set {
-			t.Fatalf("subscription key written after revoke: %+v", st)
-		}
 
 		gone2 := makeKeyAs(t, e, token, "tool-gone")
 		toolBody := `{"name":"custom_list","description":"list turns","inputs":{"type":"object","properties":{}},"where":"control","run":{"kind":"api","method":"GET","path":"/api/v0/turns"}}`
-		rec = serveHooked(t, e, gone2.Key, "POST", "/api/v0/tools", toolBody, nil,
+		rec := serveHooked(t, e, gone2.Key, "POST", "/api/v0/tools", toolBody, nil,
 			func() {
 				if code, raw := with(t, e, token, "DELETE", "/api/v0/keys/"+gone2.ID, ""); code != http.StatusNoContent {
 					t.Fatalf("revoke: %d %s", code, raw)
@@ -1642,6 +1630,16 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 	e.api.cfg.Agents = agStore
 	subsDir := filepath.Join(t.TempDir(), "subs")
 	e.api.cfg.Subscriptions = &credentials.Subscriptions{Dir: subsDir}
+	secrets := &credentials.Files{Dir: filepath.Join(t.TempDir(), "secrets"), Record: RecordSecrets(e.store, nil)}
+	e.api.cfg.Secrets = secrets
+	// A secret to remove (DELETE /api/v0/secrets/{kind}/{name}). Made up.
+	seeded, err := credentials.NewValue([]byte("FAKE-seeded-secret-0123456789"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := secrets.Set(mustSecretName(t, "model/openai"), seeded, credentials.Write{Expect: credentials.Expect{None: true}}); err != nil {
+		t.Fatal(err)
+	}
 
 	snapshotState := func() string {
 		t.Helper()
@@ -1706,6 +1704,14 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			t.Fatal(err)
 		}
+		kept, err := secrets.List()
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(&b, "|secrets=%d:", len(kept))
+		for _, s := range kept {
+			fmt.Fprintf(&b, "%s=%s,", s.Name, s.Version)
+		}
 		e.api.signin.mu.Lock()
 		fmt.Fprintf(&b, "|codes=%d", len(e.api.signin.codes))
 		e.api.signin.mu.Unlock()
@@ -1765,6 +1771,48 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.api.rebuildTools()
+
+	// Integrations: one to remove, and one whose http form a live write
+	// passes to a stand-in service with a made-up secret.
+	ints, err := integration.Open(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.api.cfg.Integrations = ints
+	e.api.cfg.Mirrors = testMirrors(t)
+	// The stand-in service answers every call ok; the edge's Sender trusts
+	// its certificate only.
+	service := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "ok") }))
+	t.Cleanup(service.Close)
+	e.api.cfg.IntegrationVia = credentials.NewSender(credentials.SenderOptions{
+		RootsPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: service.Certificate().Raw})})
+	for _, n := range []string{"seeddel", "routes"} {
+		rec, err := integration.Check(integration.Input{Name: n, HTTP: &integration.HTTPInput{Endpoint: service.URL, Auth: "bearer",
+			Paths: []integration.HTTPPath{{Name: "set_label", Method: "POST", Match: "repos/*/*/labels", Kind: integration.KindSend}}},
+			Git: &integration.GitInput{Endpoint: service.URL, User: "x-access-token", Push: []string{"refs/heads/agent/*"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ints.Add(rec, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	routesSecret, err := credentials.NewValue([]byte("FAKE-routes-secret-0123456789"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	routesSt, err := secrets.Set(mustSecretName(t, "integration/routes"), routesSecret, credentials.Write{Expect: credentials.Expect{None: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Bound to that secret, as an add binds it.
+	if err := ints.Bind("routes", routesSt.Version); err != nil {
+		t.Fatal(err)
+	}
+	// The live add's secret, set first, as an add needs.
+	if _, err := secrets.Set(mustSecretName(t, "integration/added"), routesSecret, credentials.Write{Expect: credentials.Expect{None: true}}); err != nil {
+		t.Fatal(err)
+	}
 
 	// Seed base workspace & sessions (one for general writes, two for ons, one for stopTurn, one for withdrawMessage).
 	sb := true
@@ -1954,6 +2002,10 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		"DELETE /api/v0/agents/{id}":                      {path: "/api/v0/agents/" + string(agDel.ID)},
 		"POST /api/v0/tools":                              {path: "/api/v0/tools", body: `{"name":"all_routes_tool","description":"list turns","inputs":{"type":"object","properties":{}},"where":"control","run":{"kind":"api","method":"GET","path":"/api/v0/turns"}}`},
 		"DELETE /api/v0/tools/{id}":                       {path: "/api/v0/tools/seed_del_tool"},
+		"POST /api/v0/integrations":                       {path: "/api/v0/integrations", body: `{"name":"added","http":{"endpoint":"https://api.example","auth":"bearer","paths":[{"name":"get_repo","method":"GET","match":"repos/*/*","kind":"tool:read"}]}}`},
+		"DELETE /api/v0/integrations/{id}":                {path: "/api/v0/integrations/seeddel"},
+		"POST /api/v0/integrations/{id}/http/{path}":      {path: "/api/v0/integrations/routes/http/repos/o/r/labels", body: `{}`},
+		"POST /api/v0/integrations/{id}/git/{path}":       {path: "/api/v0/integrations/routes/git/o/r.git/git-upload-pack", body: `0000`, hdrs: map[string]string{"Content-Type": "application/x-git-upload-pack-request"}},
 		"POST /api/v0/runners/pending/{id}/approve":       {path: "/api/v0/runners/pending/" + loginApprove.ID + "/approve", body: `{"code":"BCDF-GHJK"}`},
 		"POST /api/v0/runners/pending/{id}/refuse":        {path: "/api/v0/runners/pending/" + loginRefuse.ID + "/refuse"},
 		"POST /api/v0/runners/{id}/remove":                {path: "/api/v0/runners/" + offlineRunner.MachineID() + "/remove"},
@@ -1968,24 +2020,27 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 				}
 			},
 		},
-		"POST /api/v0/machine-actions":       {path: "/api/v0/machine-actions", body: `{"kind":"folder.check","machine":"` + machine + `","input":{"folder":"/tmp"}}`},
-		"POST /api/v0/approvals/{id}":        {path: "/api/v0/approvals/ap-all-routes", body: `{"decision":"once"}`},
-		"POST /api/v0/events":                {path: "/api/v0/events", body: `{"kind":"x.test.route","session":"` + sMain + `","text":"ok"}`},
-		"POST /api/v0/mcp":                   {path: "/api/v0/mcp", body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"call_api","arguments":{"method":"POST","path":"/api/v0/events","body":{"kind":"x.test.mcp","session":"` + sMain + `","text":"ok"}}}}`, mcp: true},
-		"POST /api/v0/signin/codes":          {path: "/api/v0/signin/codes"},
-		"PUT /api/v0/settings/permissions":   {path: "/api/v0/settings/permissions", body: `{}`, hdrs: map[string]string{"If-Match": "*"}},
-		"PATCH /api/v0/settings/permissions": {path: "/api/v0/settings/permissions", body: `{}`, hdrs: map[string]string{"If-Match": "*"}},
-		"PUT /api/v0/settings/instructions":  {path: "/api/v0/settings/instructions", body: `{"text":"new instructions"}`, hdrs: map[string]string{"If-Match": "*"}},
-		"POST /api/v0/keys":                  {path: "/api/v0/keys", body: `{"name":"created-live"}`},
-		"DELETE /api/v0/keys/{id}":           {path: "/api/v0/keys/" + spareKey.ID},
-		"POST /api/v0/updates":               {path: "/api/v0/updates", turnToken: true},
-		"POST /api/v0/commands":              {path: "/api/v0/commands", body: `{}`, retired: true},
-		"POST /api/v0/commands/{id}/stop":    {path: "/api/v0/commands/c_0123456789abcdef/stop", retired: true},
+		"POST /api/v0/machine-actions":         {path: "/api/v0/machine-actions", body: `{"kind":"folder.check","machine":"` + machine + `","input":{"folder":"/tmp"}}`},
+		"POST /api/v0/approvals/{id}":          {path: "/api/v0/approvals/ap-all-routes", body: `{"decision":"once"}`},
+		"POST /api/v0/events":                  {path: "/api/v0/events", body: `{"kind":"x.test.route","session":"` + sMain + `","text":"ok"}`},
+		"POST /api/v0/mcp":                     {path: "/api/v0/mcp", body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"call_api","arguments":{"method":"POST","path":"/api/v0/events","body":{"kind":"x.test.mcp","session":"` + sMain + `","text":"ok"}}}}`, mcp: true},
+		"POST /api/v0/signin/codes":            {path: "/api/v0/signin/codes"},
+		"POST /api/v0/packages/check":          {path: "/api/v0/packages/check", body: `{"package":"test_route","kind":"agent","version":1,"title":"Route","description":"Route.","spec":{"name":"Route","harness":"claude","access":"subscription","mode":"copy"}}`},
+		"PUT /api/v0/settings/permissions":     {path: "/api/v0/settings/permissions", body: `{}`, hdrs: map[string]string{"If-Match": "*"}},
+		"PATCH /api/v0/settings/permissions":   {path: "/api/v0/settings/permissions", body: `{}`, hdrs: map[string]string{"If-Match": "*"}},
+		"PUT /api/v0/settings/instructions":    {path: "/api/v0/settings/instructions", body: `{"text":"new instructions"}`, hdrs: map[string]string{"If-Match": "*"}},
+		"POST /api/v0/keys":                    {path: "/api/v0/keys", body: `{"name":"created-live"}`},
+		"PUT /api/v0/secrets/{kind}/{name}":    {path: "/api/v0/secrets/model/anthropic", body: `{"value":"FAKE-secret-value-0123456789"}`, hdrs: map[string]string{"If-Match": "*"}},
+		"DELETE /api/v0/secrets/{kind}/{name}": {path: "/api/v0/secrets/model/openai", hdrs: map[string]string{"If-Match": "*"}},
+		"DELETE /api/v0/keys/{id}":             {path: "/api/v0/keys/" + spareKey.ID},
+		"POST /api/v0/updates":                 {path: "/api/v0/updates", turnToken: true},
+		"POST /api/v0/commands":                {path: "/api/v0/commands", body: `{}`, retired: true},
+		"POST /api/v0/commands/{id}/stop":      {path: "/api/v0/commands/c_0123456789abcdef/stop", retired: true},
 	}
 	for _, name := range credentials.KeyNames {
 		p := "/api/v0/subscriptions/" + name + "/key"
-		cases["PUT "+p] = routeCase{path: p, body: `{"key":"sk-test-key-1234567890"}`}
-		cases["DELETE "+p] = routeCase{path: p}
+		cases["PUT "+p] = routeCase{path: p, body: `{"key":"sk-test-key-1234567890"}`, retired: true}
+		cases["DELETE "+p] = routeCase{path: p, retired: true}
 	}
 
 	seen := map[string]bool{}

@@ -386,18 +386,15 @@ type usage struct {
 	// unknown holds the field names this adapter does not know, for
 	// schema.unexpected.
 	unknown []event.Unexpected
+	unread  adapter.Unread
 }
 
-// UnmarshalJSON reads usage and notes any field name the known lists do not
-// hold, at the top and in the two details objects.
+// UnmarshalJSON reads usage (adapter.ReadUsage) and notes any field name the
+// known lists do not hold, at the top and in the two details objects.
 func (u *usage) UnmarshalJSON(b []byte) error {
-	type plain usage
-	var p plain
-	if err := json.Unmarshal(b, &p); err != nil {
-		return err
-	}
-	*u = usage(p)
-	u.unknown = adapter.UnknownFields(b, "usage", knownUsage, nil)
+	*u = usage{}
+	u.unread = adapter.ReadUsage(b, u)
+	u.unknown = adapter.UnknownFields(b, "usage", knownUsage, u.unread.Reports("usage"))
 	var raw struct {
 		In  json.RawMessage `json:"input_tokens_details"`
 		Out json.RawMessage `json:"output_tokens_details"`
@@ -654,6 +651,11 @@ func fromResponse(r response, problem string) []event.Event {
 			ServerToolUse:       hostedCalls(r.Output),
 		}
 		resp.Usage.CostUSD, resp.Usage.CostPartial = u.Charge()
+		resp.Usage = u.unread.Mark(resp.Usage, adapter.Counts{
+			Prompt: u.InputTokens, PromptAt: "input_tokens",
+			CachedAt: []string{"input_tokens_details.cached_tokens", "input_tokens_details.cache_write_tokens"},
+			OutputAt: []string{"output_tokens"},
+		})
 	}
 	evs := []event.Event{resp}
 	if problem != "" {
@@ -952,6 +954,38 @@ func (Adapter) Line(body []byte) []byte {
 		return nil
 	}
 	return adapter.Canon(req.PromptCacheKey)
+}
+
+// Prompted: a person's message item carries prompt as its text, its parts
+// joined as RequestEvents reads the person's words or as own replay reads a
+// prompt item (PromptText), or one text part. codex 0.164.0 sends its
+// AGENTS.md and environment as user messages of their own, which are not the
+// prompt.
+func (Adapter) Prompted(body []byte, prompt string) bool {
+	var req request
+	if json.Unmarshal(body, &req) != nil {
+		return false
+	}
+	var texts []string
+	for _, it := range req.Input {
+		if !isPerson(it) {
+			continue
+		}
+		for _, sep := range []string{"\n", ""} {
+			if s, err := text(it.Content, sep); err == nil {
+				texts = append(texts, s)
+			}
+		}
+		var ps []part
+		if json.Unmarshal(it.Content, &ps) == nil {
+			for _, p := range ps {
+				if p.Type == "input_text" || p.Type == "text" {
+					texts = append(texts, p.Text)
+				}
+			}
+		}
+	}
+	return adapter.HasPrompt(prompt, texts...)
 }
 
 // hasData says whether a raw JSON value holds anything beyond null, an empty

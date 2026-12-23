@@ -195,6 +195,9 @@ type Recorder interface {
 	OtherTurns(exchange, session, turn string) (bool, error)
 	Continuation(session string) (store.Continuation, error)
 	TurnText(session, turn string) (prompt, reply string, found bool, err error)
+	// Turns lists turns as the record holds them: a turn's start and end,
+	// for how long a command line's turn ran (queue.SpanReader).
+	Turns(q store.TurnQuery) (store.TurnList, error)
 	// ApprovalEvents are every approval.requested and approval.decided, oldest
 	// first: the decision read (decision.go) derives a held approval's state
 	// from them.

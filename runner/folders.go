@@ -116,7 +116,7 @@ func (r *Runner) folderWork(ctx context.Context, at *attempt) queue.Finish {
 		}
 		// Reported before the job ends, so GET /api/v0/folders lists them
 		// by the time the job's result says they are registered.
-		r.beat(ctx, false)
+		r.beat(ctx)
 		res := queue.Result{FolderRef: refs[0]}
 		if len(refs) > 1 {
 			res.FolderRef, res.FolderRefs = "", refs

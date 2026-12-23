@@ -169,3 +169,90 @@ func TestEnrollDoesNotTakeALiveMachine(t *testing.T) {
 		t.Fatalf("the machine's row after: %+v %v, want %s", m, err, again.ID)
 	}
 }
+
+// asV070Row rewrites runner row id as AgentBus 0.7.0 stored it: its runner
+// reported the machine under connector alone (0.7.0's runner/caps.go sets
+// Capabilities.Connector and never Machine), so the row has no machine key.
+// The runners table is otherwise the same in 0.7.0 and now.
+func asV070Row(t *testing.T, q *Queue, id string) {
+	t.Helper()
+	if _, err := q.db.Exec(`UPDATE runners SET caps = json_remove(json_set(caps, '$.connector', json_extract(caps, '$.machine')), '$.machine') WHERE id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A 0.7.0 runner that keeps its sign-in through the upgrade (its runner.json
+// moved to the runner's new folder) names its machine in its first report,
+// and its session's next turn is taken: no 0.7.0 key is read for it.
+func TestV070SignInKeptServesItsSessions(t *testing.T) {
+	q, _ := open(t)
+	old := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
+	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
+	runJob(t, q, old, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	asV070Row(t, q, old.ID)
+	if _, err := q.RunnerBeat(old.ID, Beat{Generation: 1, Report: &Capabilities{Wall: testWall(), Machine: conA}, Probed: true}); err != nil {
+		t.Fatalf("the kept sign-in's first report: %v", err)
+	}
+	if m, err := q.Machine(DefaultTeam, conA); err != nil || m.ID != old.ID {
+		t.Fatalf("the machine's row: %+v %v", m, err)
+	}
+	next := makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
+	if got := takes(t, q, old); got != next.ID {
+		t.Fatalf("the kept sign-in took %q, want the session's next turn %s", got, next.ID)
+	}
+}
+
+// A new sign-in of a machine whose sessions' copies an older sign-in still
+// holds, one adopt does not take over, says how many, by approval and by
+// enroll alike: here a 0.7.0 row, which names its machine under a key
+// nothing reads, and a row that names none. Before (2026-12-20) nothing was
+// said, and every turn of those sessions waited for a runner.
+func TestSignInCountsCopiesHeldElsewhere(t *testing.T) {
+	for _, c := range []struct{ name, how string }{{"v070", "approved"}, {"v070", "enrolled"}, {"none", "approved"}} {
+		t.Run(c.name+" "+c.how, func(t *testing.T) {
+			q, clk := open(t)
+			old := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
+			makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
+			runJob(t, q, old, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+			if c.name == "v070" {
+				asV070Row(t, q, old.ID)
+			} else if _, err := q.db.Exec(`UPDATE runners SET caps = json_remove(caps, '$.machine') WHERE id = ?`, old.ID); err != nil {
+				t.Fatal(err)
+			}
+			caps := &Capabilities{Wall: testWall(), Machine: conA}
+			var again Runner
+			if c.how == "approved" {
+				again = approvedSignIn(t, q, caps)
+			} else {
+				clk.add(RunnerFresh + time.Second)
+				var err error
+				if again, err = q.RegisterRunner(DefaultTeam, "again", nil, HashToken(NewID("tok_")), caps); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if again.Stranded != 1 {
+				t.Fatalf("copies held elsewhere: %d, want 1", again.Stranded)
+			}
+			// Another machine's sign-in counts none of them.
+			if other := approvedSignIn(t, q, &Capabilities{Wall: testWall(), Machine: conB}); other.Stranded != 0 {
+				t.Fatalf("another machine counts %d", other.Stranded)
+			}
+		})
+	}
+}
+
+// A copy of a machine's session held by a live row of another machine is
+// served by that row (machineTake takes a turn by its copy), so a sign-in
+// does not count it.
+func TestSignInDoesNotCountACopyAnotherMachineServes(t *testing.T) {
+	q, _ := open(t)
+	b := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conB})
+	makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conB, Isolate: true})
+	j := runJob(t, q, b, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	if _, err := q.db.Exec(`UPDATE jobs SET spec = json_set(spec, '$.machine', ?) WHERE id = ?`, conA, j.ID); err != nil {
+		t.Fatal(err)
+	}
+	if a := approvedSignIn(t, q, &Capabilities{Wall: testWall(), Machine: conA}); a.Stranded != 0 {
+		t.Fatalf("copies held elsewhere: %d, want 0", a.Stranded)
+	}
+}

@@ -12,7 +12,7 @@ import (
 // A turn's tool server file holds its token, so it goes where no other
 // turn's wall reads it (reported privately 2026-12-17): a Direct turn's in
 // the runner's ToolsFiles, which every wall hides whole, never the shared
-// temp folder; a walled turn's in its session's own temp folder, which its
+// temp folder; a walled turn's in its own temp folder, which its
 // wall opens and every other wall hides. A Direct turn on an engine with no
 // ToolsFiles does not start.
 func TestToolsFilesGoWhereNoOtherTurnReads(t *testing.T) {
@@ -45,12 +45,12 @@ func TestToolsFilesGoWhereNoOtherTurnReads(t *testing.T) {
 		}
 		want := filepath.Join(data, "tools") + string(filepath.Separator)
 		if copied {
-			want = filepath.Join(temps, turn.Session) + string(filepath.Separator)
+			want = turn.temp + string(filepath.Separator)
 		}
 		if !strings.HasPrefix(dir, want) {
 			t.Errorf("copy=%v: the tool server folder %s is not in %s", copied, dir, want)
 		}
-		if strings.HasPrefix(dir, tmp) {
+		if strings.HasPrefix(dir, tmp) && !strings.HasPrefix(dir, e.TurnTemps()+string(filepath.Separator)) {
 			t.Errorf("copy=%v: the tool server folder %s is in the shared temp folder", copied, dir)
 		}
 		if copied && (len(walls) != 1 || !keeps(walls[0].Keep, dir)) {

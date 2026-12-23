@@ -29,7 +29,7 @@ func TestSandboxTurnKeepsTheRules(t *testing.T) {
 	}
 	var levels []string
 	files := settings.NewFiles(filepath.Dir(path))
-	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: files,
+	e, err := New(Config{TurnTempRoot: testTurnTempRoot(t), TurnTempOwner: "test", Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: files,
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", `while [ ! -f go ]; do sleep 0.05; done`}}, nil
 		},
@@ -53,7 +53,7 @@ func TestSandboxTurnKeepsTheRules(t *testing.T) {
 		level   string
 		guarded bool
 		copy    bool
-	}{{"sandbox", true, WallSandbox, true, true}, {"copy", false, WallCopy, false, true}, {"direct", false, "", false, false}} {
+	}{{"sandbox", true, WallSandbox, true, true}, {"copy", false, WallCopy, true, true}, {"direct", false, "", true, false}} {
 		folder := realDir(t)
 		turn, err := e.Start(Request{Harness: "claude", Folder: folder, Copy: c.copy, Temp: realDir(t), Sandbox: c.sandbox, Prompt: "hi"})
 		if err != nil {
@@ -61,10 +61,15 @@ func TestSandboxTurnKeepsTheRules(t *testing.T) {
 		}
 		forbid := e.Forbid(turn.Session, turn.ID)
 		live := e.Unlisted(turn.Session, turn.ID) != 0 // Ask: a live, guarded turn
+		ask := e.Ask(turn.Session, turn.ID)
 		os.WriteFile(filepath.Join(folder, "go"), nil, 0o600)
 		<-turn.Done()
 		if guarded := len(forbid) > 0 && live; guarded != c.guarded {
 			t.Errorf("%s: forbid %q, live %v, want guarded %v", c.name, forbid, live, c.guarded)
+		}
+		// The ask list is Sandbox's only; a forbid holds in every mode.
+		if (len(ask) > 0) != c.sandbox {
+			t.Errorf("%s: ask %q, want the person's in Sandbox only", c.name, ask)
 		}
 		if c.guarded && strings.Join(forbid, ",") != "git push" {
 			t.Errorf("%s: forbid %q, want the person's", c.name, forbid)

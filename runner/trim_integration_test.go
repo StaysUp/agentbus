@@ -60,6 +60,7 @@ func (c *trimHeld) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasSuffix(r.URL.Path, "/attempts/att_new/start"):
 		close(c.started)
 		// No longer current: the job's work stops here.
+		markControl(w)
 		w.WriteHeader(http.StatusConflict)
 		json.NewEncoder(w).Encode(jobs.JobError{Error: "stale", Stale: true})
 	default:
@@ -76,8 +77,7 @@ func TestRunnerTakesAJobBeforeTheTrimEnds(t *testing.T) {
 	relayedTurn(t, w.st, scratch.st, "s1", "t_old")
 	c := &trimHeld{asked: make(chan struct{}), started: make(chan struct{}), release: make(chan struct{})}
 	r := w.historyRunner(t, c)
-	r.cfg.HTTP = r.short
-	eng, err := run.New(run.Config{Store: w.st, BaseURL: "http://127.0.0.1:1", RunGrace: time.Second,
+	eng, err := run.New(run.Config{Store: w.st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), TurnTempRoot: t.TempDir() + "/ab", TurnTempOwner: "test", RunGrace: time.Second,
 		Wire: func(string, string, run.Access) (run.Launch, error) { return run.Launch{}, nil }})
 	if err != nil {
 		t.Fatal(err)

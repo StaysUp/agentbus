@@ -27,7 +27,7 @@ func upWithRunnerFolder(t *testing.T, bin, home, root, addr string) (*xproc, *up
 		"ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=",
 	)
 	up := startUp(t, bin, "up", addr, env)
-	return &xproc{t: t, bin: bin, serverHome: home, base: "http://" + addr, tok: readToken(t, home)}, up
+	return &xproc{t: t, bin: bin, serverHome: home, base: "http://" + up.addr, tok: readToken(t, home)}, up
 }
 
 // copyTurn runs one Copy turn in folder, typed by its path, and answers the
@@ -79,7 +79,7 @@ func TestXProcControlFolderHoldsNothingOfTheRunner(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { waitRunnerGoneAt(t, root) })
-	x, _ := upWithRunnerFolder(t, bin, home, root, freeAddr(t))
+	x, _ := upWithRunnerFolder(t, bin, home, root, "")
 	waitAnyWall(t, x)
 	st := copyTurn(t, x, folder)
 	if !turnChanged(t, x, st.Turn, "made.txt", "ran") {
@@ -129,8 +129,8 @@ func TestXProcRunnerFolderGoesAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { waitRunnerGoneAt(t, root) })
-	addr := freeAddr(t)
-	x, up1 := upWithRunnerFolder(t, bin, home, root, addr)
+	x, up1 := upWithRunnerFolder(t, bin, home, root, "")
+	addr := up1.addr
 	waitAnyWall(t, x)
 	first := copyTurn(t, x, folder)
 	var machine string
@@ -284,6 +284,12 @@ type probeLine struct {
 // what its probe found, read from the turn's changes on control.
 func probeTurn(t *testing.T, x *xproc, folder, mode string) []probeLine {
 	t.Helper()
+	return probeTurnOf(t, x, folder, mode, "claude")
+}
+
+// probeTurnOf is probeTurn on the saved agent named agent.
+func probeTurnOf(t *testing.T, x *xproc, folder, mode, agent string) []probeLine {
+	t.Helper()
 	var ref, machine string
 	waitFor(t, "control lists the folder", func() bool {
 		fs := x.folders()
@@ -293,7 +299,7 @@ func probeTurn(t *testing.T, x *xproc, folder, mode string) []probeLine {
 		ref, machine = fs[0].Ref, fs[0].Machine
 		return true
 	})
-	code, st := x.startTurnX(map[string]any{"folder_ref": ref, "machine": machine, "agent": "claude", "prompt": "probe", "mode": mode})
+	code, st := x.startTurnX(map[string]any{"folder_ref": ref, "machine": machine, "agent": agent, "prompt": "probe", "mode": mode})
 	if code/100 != 2 {
 		t.Fatalf("the %s turn: %d %+v", mode, code, st)
 	}

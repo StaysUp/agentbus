@@ -196,7 +196,7 @@ func (q *Queue) ApplyWorkspace(team string, ws ids.WorkspaceID, turn string, by 
 			} else if found && w.Closed != nil {
 				return Job{}, false, ErrSessionClosed
 			}
-			if busy, berr := q.jobsInFlight(team, ws, `'discard','update','close'`); berr != nil {
+			if busy, berr := q.jobsInFlight(team, ws, `'discard','update','close','remove'`); berr != nil {
 				return Job{}, false, berr
 			} else if busy {
 				return Job{}, false, ErrApplyBusy
@@ -299,7 +299,7 @@ func (q *Queue) planApply(team, turn string, by *By) (plan applyPlan, done Job, 
 	// runs per workspace: an apply while a discard or an update is in flight is
 	// refused (ErrApplyBusy -> 409), the same way a discard is refused while an
 	// apply runs (his call, 2026-11-22).
-	if busy, err := q.jobsInFlight(team, ws, `'discard','update','close'`); err != nil {
+	if busy, err := q.jobsInFlight(team, ws, `'discard','update','close','remove'`); err != nil {
 		return plan, Job{}, false, err
 	} else if busy {
 		return plan, Job{}, false, ErrApplyBusy
@@ -482,7 +482,7 @@ func (q *Queue) PreviewBy(team string, wsID ids.WorkspaceID, by *By) (job Job, t
 			return err
 		}
 		return dropJobsTx(tx, team, KindPreview, `session = ? AND cancel = 1`, string(wsID))
-	})
+	}, nil)
 	return job, turn, applies, err
 }
 
@@ -510,7 +510,7 @@ func (q *Queue) appliableCursor(team string, ws ids.WorkspaceID) (turn string, a
 	// Count applies, discards and updates: each moves the folder's baseline or
 	// the copy, so a new one must retake a stored preview (the preview reuse
 	// cursor is this count).
-	if err := q.db.QueryRow(`SELECT COUNT(*) FROM jobs WHERE team = ? AND `+jobWorkspace+` = ? AND kind IN ('apply','discard','update','close')`,
+	if err := q.db.QueryRow(`SELECT COUNT(*) FROM jobs WHERE team = ? AND `+jobWorkspace+` = ? AND kind IN ('apply','discard','update','close','remove')`,
 		team, string(ws)).Scan(&applies); err != nil {
 		return "", 0, false, fmt.Errorf("queue: count applies: %w", err)
 	}
@@ -532,7 +532,7 @@ func (q *Queue) appliableCursor(team string, ws ids.WorkspaceID) (turn string, a
 func (q *Queue) Discard(team string, ws ids.WorkspaceID, machine string, by *By) (job Job, created bool, err error) {
 	q.applyMu.Lock()
 	defer q.applyMu.Unlock()
-	busy, err := q.jobsInFlight(team, ws, `'apply','discard','update','close'`)
+	busy, err := q.jobsInFlight(team, ws, `'apply','discard','update','close','remove'`)
 	if err != nil {
 		return Job{}, false, err
 	}
@@ -634,15 +634,17 @@ func (q *Queue) MarkDiscarded(team, jobID string, dropped []string) error {
 	return nil
 }
 
-// copyRunner is the state of the runner holding the workspace's copy, in ONE
+// copyRunner is the state of the machine holding the workspace's copy (its
+// live sign-in; copyMachine), in ONE
 // query with no filtering, so closed, removed and offline are distinguished (not
 // conflated into one "seen" flag): the discard runs on that runner, so its state
 // -- not the folder machine's -- decides the discard's fate, with the RIGHT
 // reason. hasCopy is false (and the rest zero) when no copy row exists yet.
 func (q *Queue) copyRunner(team string, ws ids.WorkspaceID) (closed, removed, fresh, hasCopy bool, name string, err error) {
-	var cl, rm, seen sql.NullInt64
+	var cl, seen sql.NullInt64
+	var rm bool
 	var nm sql.NullString
-	err = q.db.QueryRow(`SELECT s.closed, r.removed, r.seen, r.name FROM copies s JOIN runners r ON r.id = s.runner
+	err = q.db.QueryRow(`SELECT s.closed, `+copyMachineGone("s")+`, `+copyMachineSeen("s")+`, `+copyMachineName("s")+` FROM copies s
 		WHERE s.id = ? AND s.team = ?`, string(ws), team).Scan(&cl, &rm, &seen, &nm)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, false, false, false, "", nil
@@ -651,7 +653,7 @@ func (q *Queue) copyRunner(team string, ws ids.WorkspaceID) (closed, removed, fr
 		return false, false, false, false, "", fmt.Errorf("queue: read copy runner: %w", err)
 	}
 	fresh = seen.Valid && seen.Int64 >= nanos(q.now().Add(-RunnerFresh))
-	return cl.Valid, rm.Valid, fresh, true, nm.String, nil
+	return cl.Valid, rm, fresh, true, nm.String, nil
 }
 
 // jobsInFlight reports whether a job of one of kinds (an SQL list of quoted kind

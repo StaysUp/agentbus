@@ -349,6 +349,10 @@ type TranscriptTurn struct {
 	// Ran is the turn's run when it ran no model (Ran.NoModel), as TurnRan
 	// reads it.
 	Ran Ran
+	// CopyGone: the copy the turn ran in was removed or reset since
+	// (copyEndsSQL), so files it changed and nobody applied are not in the
+	// session's folder now.
+	CopyGone bool
 }
 
 // TranscriptTextMax bounds each prompt and reply Transcript reads, in bytes.
@@ -364,6 +368,10 @@ const TranscriptTurns = 50
 // the person's own words, never an earlier turn's transcript (context). A
 // turn that ran no model has Ran, and its prompt is the line it ran.
 func (s *Store) Transcript(session string) ([]TranscriptTurn, error) {
+	closed, discarded, err := s.copyEnds(session)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.r.Query(`WITH t AS (
 			SELECT e.seq, e.session, e.turn,
 				`+lastCall("")+` AS last_call
@@ -383,7 +391,7 @@ func (s *Store) Transcript(session string) ([]TranscriptTurn, error) {
 					ORDER BY p.seq LIMIT 1) AS reply
 			FROM t LEFT JOIN events q ON q.seq = t.last_call
 		)
-		SELECT s.turn, COALESCE(json_extract(s.data, '$.agent'), ''), COALESCE(json_extract(s.data, '$.agent_id'), ''),
+		SELECT s.seq, s.turn, COALESCE(json_extract(s.data, '$.agent'), ''), COALESCE(json_extract(s.data, '$.agent_id'), ''),
 			COALESCE(json_extract(q.data, '$.model'), ''),
 			substr(CAST(COALESCE(json_extract(s.data, '$.text'), '') AS BLOB), 1, ?3),
 			length(CAST(COALESCE(json_extract(s.data, '$.text'), '') AS BLOB)),
@@ -401,10 +409,11 @@ func (s *Store) Transcript(session string) ([]TranscriptTurn, error) {
 	for rows.Next() {
 		var t TranscriptTurn
 		var prompt, reply []byte
-		var promptLen, replyLen int64
-		if err := rows.Scan(&t.Turn, &t.Agent, &t.AgentID, &t.Model, &prompt, &promptLen, &reply, &replyLen); err != nil {
+		var seq, promptLen, replyLen int64
+		if err := rows.Scan(&seq, &t.Turn, &t.Agent, &t.AgentID, &t.Model, &prompt, &promptLen, &reply, &replyLen); err != nil {
 			return nil, fmt.Errorf("store: read a transcript: %w", err)
 		}
+		t.CopyGone = seq < max(closed, discarded)
 		t.Prompt, t.PromptCut = cutText(prompt, promptLen)
 		t.Reply, t.ReplyCut = cutText(reply, replyLen)
 		out = append(out, t)

@@ -29,7 +29,6 @@ func TestRunOldProgramIsRefused(t *testing.T) {
 		refused bool
 	}{{"1.19.6", true}, {"2.1.1", false}} {
 		t.Run(tc.version, func(t *testing.T) {
-			ownEnv(t).Setenv("AB_TEST_OR_KEY", "test-key-value-347")
 			ownEnv(t).Setenv("ABTEST_FAKE_VERSION", tc.version)
 			home := t.TempDir()
 			svc := openRouterService(t, home, "http://127.0.0.1:1/api")

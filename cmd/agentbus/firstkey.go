@@ -27,6 +27,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/staysup/agentbus/tokenshape"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -34,7 +35,6 @@ import (
 
 	"github.com/staysup/agentbus/api"
 	"github.com/staysup/agentbus/event"
-	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
@@ -77,7 +77,7 @@ func firstKey(home string, q *queue.Queue, st *store.Store, now time.Time) (show
 	upgrade := statErr == nil
 	// The file first, then its hash: a stop between the two leaves the file,
 	// which the next start takes as key one.
-	tok, err := loadToken(file, gateway.PersonTokenPrefix)
+	tok, err := loadToken(file, tokenshape.PersonTokenPrefix)
 	if err != nil {
 		return "", "", err
 	}

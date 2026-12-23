@@ -61,7 +61,7 @@ func (a *API) turnByID(w http.ResponseWriter, r *http.Request, id string) (store
 	if !ok {
 		return store.Turn{}, false
 	}
-	held, err := a.cfg.Store.HeldTurns()
+	held, err := a.cfg.Store.HeldTurns([]store.TurnRef{foundRef(rec, j)})
 	if err != nil {
 		a.internal(w)
 		return store.Turn{}, false

@@ -43,13 +43,14 @@ func TestRegistry(t *testing.T) {
 		// The prompt is last, after "--" or joined to its flag by "=", so
 		// it is never read as a flag; or on stdin (StdinPrompter), and then
 		// in no argument.
-		a := h.Args(Turn{Prompt: "-p"})
+		const prompt = "-zz-prompt"
+		a := h.Args(Turn{Prompt: prompt})
 		last := a[len(a)-1]
-		if in, ok := StdinPrompt(h, Turn{Prompt: "-p"}); ok {
-			if in != "-p" || slices.ContainsFunc(a, func(s string) bool { return strings.Contains(s, "-p") }) {
+		if in, ok := StdinPrompt(h, Turn{Prompt: prompt}); ok {
+			if in != prompt || slices.ContainsFunc(a, func(s string) bool { return strings.Contains(s, prompt) }) {
 				t.Errorf("%q: stdin %q and args %q: the prompt goes on stdin only", i.Name, in, a)
 			}
-		} else if !(len(a) >= 2 && last == "-p" && a[len(a)-2] == "--") && !(strings.HasPrefix(last, "--") && strings.HasSuffix(last, "=-p")) {
+		} else if !(len(a) >= 2 && last == prompt && a[len(a)-2] == "--") && !(strings.HasPrefix(last, "--") && strings.HasSuffix(last, "="+prompt)) {
 			t.Errorf("%q: args %q do not end in -- and the prompt", i.Name, a)
 		}
 	}

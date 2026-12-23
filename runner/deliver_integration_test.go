@@ -61,8 +61,8 @@ func TestLeavingRunnerKeepsAnEndWhoseRecordControlNeverGot(t *testing.T) {
 	leave := make(chan struct{})
 	close(leave) // the runner retires
 	dir := t.TempDir()
-	r := &Runner{cfg: Config{Queue: srv.URL, Store: st, Forward: true, Finishes: dir, Retire: leave, Logf: t.Logf},
-		short: srv.Client(), token: "tok"}
+	r := &Runner{cfg: Config{Queue: srv.URL, Store: st, Forward: true, Finishes: dir, Retire: leave, Logf: t.Logf, HTTP: srv.Client()},
+		token: "tok"}
 	at := &attempt{r: r, job: queue.Job{ID: "job_1", Kind: queue.KindTurn, Turn: "t_1"}, session: "s1"}
 	at.a.ID, at.a.Number = "att_1", 1
 	at.finish(context.Background(), queue.Finish{Status: queue.Finished, Session: "s1", Result: []byte(`{"state":"finished"}`)})

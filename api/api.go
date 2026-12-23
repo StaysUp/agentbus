@@ -35,7 +35,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/staysup/agentbus/gitmirror"
+	"github.com/staysup/agentbus/integration"
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
@@ -127,6 +130,9 @@ type Config struct {
 	// Settings, and the token files a Connect kept before 0.6.11, which are
 	// listed but never read or removed (subscriptions.go). Nil: none here.
 	Subscriptions *credentials.Subscriptions
+	// Secrets is control's secret store (secrets.go): set, remove, list,
+	// never read. Nil: the secrets routes answer 404.
+	Secrets credentials.Store
 	// Models are where GET /api/v0/harnesses/{id}/models reads each list.
 	// Nil: it lists none.
 	Models *ModelSources
@@ -144,6 +150,23 @@ type Config struct {
 	// in memory: the built-in tools are still served, and add and remove last
 	// only this process. New sets the built-in tools on it.
 	Tools *toolreg.Registry
+
+	// Packages are the packages control serves (/api/v0/packages), and
+	// from which POST /api/v0/agents makes an agent with from: the
+	// built-ins this binary carries (packages.Builtin). Nil serves none.
+	Packages *packages.Set
+
+	// Integrations are the integrations control keeps (integrations.go).
+	// Nil: the integrations routes answer 404 and none is served.
+	Integrations *integration.Store
+	// Mirrors are the git adapter's mirrors of the integrations' git
+	// repositories, in the data folder (package gitmirror). Nil: no git
+	// form is served.
+	Mirrors *gitmirror.Mirrors
+	// IntegrationVia, when set, is the Sender that carries the
+	// integrations' keyed calls in place of the default one. Only a test
+	// sets it.
+	IntegrationVia *credentials.Sender
 
 	// Logf writes one line to the service log for each change the API
 	// makes to control's own state, such as a settings file written.
@@ -196,6 +219,8 @@ type API struct {
 	keyUse keyUses
 	// keyReqs are each key's requests in flight, ended by its revoke.
 	keyReqs keyRequests
+	// turnWaits are the reads waiting for a turn to end (turnwait.go).
+	turnWaits turnWaits
 
 	// deciding holds the ids of approvals an answer is in flight for, so two
 	// at once (two tabs, a retry) do not both move the settings or start two
@@ -213,6 +238,10 @@ type API struct {
 	// and before the route's handler runs: a test hook to land a revocation in
 	// that gap (routes.go).
 	beforeServe func(*http.Request)
+	// afterRecord, when set, runs once a one-call first turn's plan is in
+	// the record, inside its job's write: an error from it fails that write
+	// as a failed commit would, after the record took the plan. Tests only.
+	afterRecord func() error
 }
 
 // New returns the API.
@@ -241,7 +270,7 @@ func New(cfg Config) (*API, error) {
 			return nil, errors.New("api: a host is a name, without a port")
 		}
 	}
-	if err := checkActions(); err != nil {
+	if err := checkActions(routes, machineKinds); err != nil {
 		return nil, err
 	}
 	if err := checkTools(); err != nil {
@@ -291,7 +320,7 @@ func New(cfg Config) (*API, error) {
 			return nil, fmt.Errorf("api: default app %s: %s", app.Name, why)
 		}
 	}
-	a.rebuildTools()
+	a.syncIntegrations(cfg.Integrations.List())
 	for _, h := range cfg.Hosts {
 		a.hosts = append(a.hosts, h+":"+cfg.Port)
 	}
@@ -339,6 +368,13 @@ func bodyLimit(r *http.Request) int64 {
 	case p == jobs.PackPath:
 		// Many small blobs, streamed to disk (package jobs).
 		return blobs.MaxPackBody
+	case isIntegrationGit(p):
+		// A push through an integration's git form: its pack, streamed
+		// into the mirror (gitmirror, which bounds it unpacked too).
+		return gitmirror.MaxRequest
+	case isIntegrationHTTP(p):
+		// A pass-through's body, held whole (integration.Body).
+		return integration.MaxHTTPBody
 	case strings.HasPrefix(p, "/api/v0/runner/"):
 		// The runner protocol: a finish carries a result with the reply,
 		// and a record batch a turn's events.
@@ -381,7 +417,7 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, bodyLimit(r))
 	if r.ContentLength != 0 {
 		wait := a.cfg.BodyTimeout
-		if (r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, jobs.BlobPath)) || r.URL.Path == jobs.PackPath {
+		if (r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, jobs.BlobPath)) || r.URL.Path == jobs.PackPath || isIntegrationHTTP(r.URL.Path) || isIntegrationGit(r.URL.Path) {
 			wait = BlobTimeout
 		}
 		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(wait))
@@ -395,6 +431,11 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// There the token on every API request is the guard, and a rebound page
 	// does not have it. The docs and the description need no token either
 	// way; they hold nothing of the person's.
+	if strings.HasPrefix(r.URL.Path, "/api/v0/runner/") {
+		// A runner reads a refusal as control's only with the mark, and the
+		// ones made here (the Host check) never reach jobs.ServeHTTP.
+		w.Header().Set(jobs.ReplyHeader, jobs.ReplyControl)
+	}
 	if !a.cfg.AnyHost && !slices.Contains(a.hosts, r.Host) {
 		// Before anything else, and without Allow-Origin: a page reaching
 		// us through DNS rebinding learns nothing.
@@ -441,7 +482,7 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE")
 		// Named, not "*": the wildcard never covers Authorization.
-		h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, If-Match")
+		h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, If-Match, If-None-Match")
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -651,8 +692,7 @@ type Session struct {
 
 // snapshot is a page of sessions, each with closed and archived set from the
 // queue. A closed session is never resumable. Archived sessions are left out
-// unless showArchived, which only changes what the page shows: nothing is
-// removed. A page may hold fewer than limit once archived sessions are left
+// unless showArchived, which only changes what the page shows. A page may hold fewer than limit once archived sessions are left
 // out; NextBefore still steps to the next page.
 func (a *API) snapshot(at, before int64, limit int, showArchived bool) (Snapshot, error) {
 	snap, err := a.cfg.Store.Sessions(at, before, limit)
@@ -686,10 +726,10 @@ func (a *API) snapshot(at, before int64, limit int, showArchived bool) (Snapshot
 
 // sessionStates is the state of each of sessions' latest turn, read now
 // for the whole page: one read of the queue for every session's latest turn
-// job (queue.LatestTurns, by the jobs_session_latest index) and one of the
-// record's held calls (store.HeldTurns), never a read per row. Nothing is
-// kept: the turn owns its state, and a session shows it. Nil on a runner's
-// service, which has no queue.
+// job (queue.LatestTurns, by the jobs_session_latest index) and one of those
+// turns' held calls (store.HeldTurns), never a read per row nor of every
+// approval in the record. Nothing is kept: the turn owns its state, and a
+// session shows it. Nil on a runner's service, which has no queue.
 func (a *API) sessionStates(sessions []store.Session) (map[string]string, error) {
 	if a.cfg.Queue == nil || len(sessions) == 0 {
 		return nil, nil
@@ -702,7 +742,11 @@ func (a *API) sessionStates(sessions []store.Session) (map[string]string, error)
 	if err != nil {
 		return nil, err
 	}
-	held, err := a.cfg.Store.HeldTurns()
+	turns := make([]store.TurnRef, 0, len(latest))
+	for _, j := range latest {
+		turns = append(turns, store.TurnRef{Session: turnSession(j), Turn: j.Turn})
+	}
+	held, err := a.cfg.Store.HeldTurns(turns)
 	if err != nil {
 		return nil, err
 	}
@@ -982,14 +1026,42 @@ func noBody(w http.ResponseWriter, r *http.Request) bool {
 }
 
 // checkActions says every route that takes a token names the one action class
-// it needs, so no route is open or closed by an omission.
-func checkActions() error {
-	for _, rt := range routes {
-		if rt.public || rt.self {
+// it needs, so no route is open or closed by an omission; and that every route
+// of the client API, a public one too, names its level (policy.Level), filed
+// as the classes decide in 0.7.3's first slice: a route is at permissions
+// exactly when its class is admin or keys, so no route of those classes is
+// loosened by its level and none at permissions is open to a turn. A
+// transport (perCall) is at read, and each machine action's kind names its
+// own level under the same rule. The runner protocol's routes take a
+// runner's own token, never a key, and name none.
+func checkActions(table []route, kinds []machineKind) error {
+	manages := func(c run.Action) bool { return c == run.ActAdmin || c == run.ActKeys }
+	for _, rt := range table {
+		if rt.self {
+			if rt.level != 0 {
+				return fmt.Errorf("api: %s %s is the runner protocol's and names no level", rt.method, rt.path)
+			}
+			continue
+		}
+		if !rt.level.Known() {
+			return fmt.Errorf("api: %s %s must name its level", rt.method, rt.path)
+		}
+		if rt.perCall && rt.level != policy.Read {
+			return fmt.Errorf("api: %s %s carries calls of their own, so its level is read", rt.method, rt.path)
+		}
+		if rt.public {
 			continue
 		}
 		if c := rt.action; c == 0 || c&(c-1) != 0 || !run.AllActions.Has(c) {
 			return fmt.Errorf("api: %s %s must name one action class", rt.method, rt.path)
+		}
+		if manages(rt.action) != (rt.level == policy.Permissions) {
+			return fmt.Errorf("api: %s %s is of class %s and at level %s: a route is at permissions exactly when its class is admin or keys", rt.method, rt.path, rt.action, rt.level)
+		}
+	}
+	for _, k := range kinds {
+		if !k.level.Known() || manages(k.grant) != (k.level == policy.Permissions) {
+			return fmt.Errorf("api: machine action %s must name its level, at permissions exactly when its class is admin or keys", k.name)
 		}
 	}
 	return nil

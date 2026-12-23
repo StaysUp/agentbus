@@ -47,6 +47,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/staysup/agentbus/clock"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/runner"
 	"github.com/staysup/agentbus/store"
@@ -444,10 +445,10 @@ func compactRecord(p recordPaths, out io.Writer, env recordEnv) error {
 	if free, err = env.free(dir); err != nil {
 		return fmt.Errorf("the free disk space could not be read")
 	}
-	began := time.Now()
+	began := clock.Now()
 	if est, err := store.EstimateCompact(p.record); err == nil {
 		fmt.Fprintf(out, "disk: %s free; the copy stops, and removes what it wrote, before it leaves less than %s. A guess at its size: %s (%s)\n",
-			gb(free), gb(env.floor), gb(est.Bytes), time.Since(began).Round(time.Millisecond))
+			gb(free), gb(env.floor), gb(est.Bytes), clock.Since(began).Round(time.Millisecond))
 	} else {
 		fmt.Fprintf(out, "disk: %s free; the copy stops, and removes what it wrote, before it leaves less than %s\n", gb(free), gb(env.floor))
 	}
@@ -579,7 +580,7 @@ func buildAndCheck(p recordPaths, out io.Writer, env recordEnv, before int64, ru
 		c = oc
 	}
 
-	began := time.Now()
+	began := clock.Now()
 	room := &store.Room{Floor: env.floor, Stop: run.stopped,
 		Free: func() (int64, error) { return env.free(filepath.Dir(p.fresh)) },
 		Size: func() (int64, error) { return diskUsed(p.fresh) }}
@@ -599,7 +600,7 @@ func buildAndCheck(p recordPaths, out io.Writer, env recordEnv, before int64, ru
 	if env.built != nil {
 		env.built(p.fresh)
 	}
-	took := time.Since(began)
+	took := clock.Since(began)
 	after := sizeOf(p.fresh)
 	fmt.Fprintf(out, "wrote: %s, %s in %s\n", p.fresh, gb(after), took.Round(time.Millisecond))
 	fmt.Fprintf(out, "  calls split: %d, new top pieces: %d; pieces %d -> %d; left out: %v\n",
@@ -613,12 +614,12 @@ func buildAndCheck(p recordPaths, out io.Writer, env recordEnv, before int64, ru
 		printKept(out, res.Kept)
 	}
 
-	began = time.Now()
+	began = clock.Now()
 	rep, err := store.VerifyCompact(p.record, p.fresh, c)
 	if err != nil {
 		return fmt.Errorf("the new file could not be checked: %s", err)
 	}
-	fmt.Fprintf(out, "verify (%s):\n", time.Since(began).Round(time.Millisecond))
+	fmt.Fprintf(out, "verify (%s):\n", clock.Since(began).Round(time.Millisecond))
 	var lines []string
 	for _, ch := range rep.Checks {
 		mark := "ok  "
@@ -648,7 +649,7 @@ func buildAndCheck(p recordPaths, out io.Writer, env recordEnv, before int64, ru
 	if err := syncFile(p.fresh); err != nil {
 		return err
 	}
-	began = time.Now()
+	began = clock.Now()
 	recFact, err := factOf(p.record)
 	if err != nil {
 		return err
@@ -675,7 +676,7 @@ func buildAndCheck(p recordPaths, out io.Writer, env recordEnv, before int64, ru
 		return err
 	}
 	fmt.Fprintf(out, "sizes: before %s, after %s (%.1f%%); hashed both in %s\n", gb(before), gb(after),
-		100*float64(after)/float64(max(before, 1)), time.Since(began).Round(time.Millisecond))
+		100*float64(after)/float64(max(before, 1)), clock.Since(began).Round(time.Millisecond))
 	fmt.Fprintf(out, "ready: the check passed and is recorded in %s. Swap with: agentbus record swap%s\n", p.receipt, runnerFlag(p))
 	return nil
 }
@@ -830,7 +831,7 @@ func swapRecord(p recordPaths, out io.Writer, env recordEnv) error {
 	if fi, err := os.Lstat(p.fresh); err == nil && !fi.Mode().IsRegular() {
 		return fmt.Errorf("%s is not a plain file (a symlink or other link): a swap puts only the checked file itself in place, so put the file at that name, or run agentbus record compact%s again", p.fresh, runnerFlag(p))
 	}
-	began := time.Now()
+	began := clock.Now()
 	for _, f := range []struct {
 		path string
 		want fileFact
@@ -848,7 +849,7 @@ func swapRecord(p recordPaths, out io.Writer, env recordEnv) error {
 			return fmt.Errorf("%s is not the file the check passed (size %d, checked %d): remove %s and %s, then run agentbus record compact%s again", f.what, got.Size, f.want.Size, p.fresh, p.receipt, runnerFlag(p))
 		}
 	}
-	fmt.Fprintf(out, "both files are as checked (%s)\n", time.Since(began).Round(time.Millisecond))
+	fmt.Fprintf(out, "both files are as checked (%s)\n", clock.Since(began).Round(time.Millisecond))
 	// The backup is a second name for the record's file, then the new file
 	// is renamed over the record's name: at every moment events.db names a
 	// whole record, the old or the new, so a stop between the steps never

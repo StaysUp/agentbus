@@ -39,17 +39,33 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/testchild"
 	"github.com/staysup/agentbus/testwait"
+
+	"github.com/staysup/agentbus/isolation"
 )
 
 // agentbusBinary builds the real agentbus binary once per test run and returns
 // its path. The build is a couple of seconds; sync.Once shares it across every
-// cross-process test. The temp folder is left for the OS to clean: a test run
-// cannot remove it until every test that may still spawn from it is done.
+// cross-process test. Its temp folder stays until every test of the run is
+// done, since any of them may still start the binary: TestMain removes it
+// then (removeRunFolders). macOS seldom cleans its temp folder, and each run
+// left ~26 MB there (23 gates made 0.6 GB, seen 2026-12-14).
 var (
 	xbinOnce sync.Once
+	xbinDir  string
 	xbinPath string
 	xbinErr  error
 )
+
+// removeRunFolders removes the folders made once per test run and shared by
+// its tests: the built binary's and the wall stand-in's. TestMain calls it
+// after the tests, when nothing can start from them any more.
+func removeRunFolders() {
+	for _, d := range []string{xbinDir, wallStandInDir} {
+		if d != "" {
+			os.RemoveAll(d)
+		}
+	}
+}
 
 func agentbusBinary(t *testing.T) string {
 	t.Helper()
@@ -59,9 +75,13 @@ func agentbusBinary(t *testing.T) string {
 			xbinErr = err
 			return
 		}
+		xbinDir = dir
 		out := filepath.Join(dir, "agentbus")
 		var errb bytes.Buffer
-		cmd := exec.Command("go", "build", "-o", out, "github.com/staysup/agentbus/cmd/agentbus")
+		// The test build refuses the machine's real root of turns' temp
+		// folders (engine.TurnTempRootVar): a runner a test starts with no
+		// root of the test's own (ownEnv) starts no walled turn.
+		cmd := exec.Command("go", "build", "-tags", "agentbustest", "-o", out, "github.com/staysup/agentbus/cmd/agentbus")
 		cmd.Stderr = &errb
 		if err := cmd.Run(); err != nil {
 			xbinErr = fmt.Errorf("building agentbus: %v: %s", err, errb.String())
@@ -137,6 +157,27 @@ type xproc struct {
 	agentEnv []string
 	// runnerHomes are the data folders of the runners started, by name.
 	runnerHomes map[string]string
+	// control is the server process startServerEnv started, for
+	// whileStopped; nil for a server started some other way.
+	control *xControl
+	// logMu guards logs: every stderr line of every process spawned, its
+	// log, for a test that sweeps it.
+	logMu sync.Mutex
+	logs  []string
+}
+
+// logText is every stderr line the processes spawned wrote so far.
+func (x *xproc) logText() string {
+	x.logMu.Lock()
+	defer x.logMu.Unlock()
+	return strings.Join(x.logs, "\n")
+}
+
+// xControl is control's process, and how it was started.
+type xControl struct {
+	env  []string
+	cmd  *exec.Cmd
+	done chan struct{} // closed once it and every child holding its stderr ended
 }
 
 // startServer builds the binary, starts agentbus server in its own process and
@@ -161,10 +202,35 @@ func startServerEnv(t *testing.T, extra []string, harnesses ...string) *xproc {
 		}
 	}
 	env := append(append(ownEnv(t).Environ(), "AGENTBUS_HOME="+x.serverHome), extra...)
-	addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0"}, env, reListening)
+	addr, cmd, done := x.spawnProc(t, "server", []string{"server", "-listen", "127.0.0.1:0"}, env, reListening)
+	x.control = &xControl{env: env, cmd: cmd, done: done}
 	x.base = "http://" + addr
 	x.tok = readToken(t, x.serverHome)
 	return x
+}
+
+// whileStopped stops control, runs fn, and starts control again on the same
+// address, data folder and environment, so its runners and the test reach it
+// where they did. fn is where a test may open control's own databases: a
+// test never writes the database of a service that is running
+// (TestNoTestWritesARunningServicesDatabase). A runner's turn goes on while
+// control is away.
+func (x *xproc) whileStopped(fn func()) {
+	t := x.t
+	t.Helper()
+	if x.control == nil {
+		t.Fatal("whileStopped: control was not started by startServerEnv")
+	}
+	c := x.control
+	_ = c.cmd.Process.Signal(syscall.SIGTERM)
+	testwait.Recv2(t, fmt.Sprintf("control (pid %d) to stop on SIGTERM", c.cmd.Process.Pid), c.done)
+	fn()
+	want := strings.TrimPrefix(x.base, "http://")
+	addr, cmd, done := x.spawnProc(t, "server", []string{"server", "-listen", want}, c.env, reListening)
+	if addr != want {
+		t.Fatalf("control listens on %s after its restart, want %s", addr, want)
+	}
+	x.control = &xControl{env: c.env, cmd: cmd, done: done}
 }
 
 // startServerUpstream is startServer with control's model upstream pointed at a
@@ -234,6 +300,14 @@ func (x *xproc) startRunnerAt(server, name, home string, folders ...string) *exe
 	}
 	x.runnerHomes[name] = home
 	signInRunner(t, x.base, x.tok, home, name)
+	return x.runRunnerAt(server, name, home, folders...)
+}
+
+// runRunnerAt is startRunnerAt with the sign-in the runner's folder home
+// already holds: it signs in nothing.
+func (x *xproc) runRunnerAt(server, name, home string, folders ...string) *exec.Cmd {
+	t := x.t
+	t.Helper()
 	t.Cleanup(func() {
 		if t.Failed() {
 			b, _ := os.ReadFile(filepath.Join(stateOf(home), "logs", "service.log"))
@@ -283,6 +357,14 @@ func (x *xproc) spawn(t *testing.T, tag string, args, env []string, ready *regex
 // spawnCmd is spawn that answers the process too.
 func (x *xproc) spawnCmd(t *testing.T, tag string, args, env []string, ready *regexp.Regexp) (string, *exec.Cmd) {
 	t.Helper()
+	addr, cmd, _ := x.spawnProc(t, tag, args, env, ready)
+	return addr, cmd
+}
+
+// spawnProc is spawnCmd that answers a channel closed once the process, and
+// every child holding its stderr, has ended.
+func (x *xproc) spawnProc(t *testing.T, tag string, args, env []string, ready *regexp.Regexp) (string, *exec.Cmd, chan struct{}) {
+	t.Helper()
 	cmd := exec.Command(x.bin, args...)
 	cmd.Env = env
 	// Its stacks reach the log when the test fails or the run nears its
@@ -320,6 +402,9 @@ func (x *xproc) spawnCmd(t *testing.T, tag string, args, env []string, ready *re
 		for sc.Scan() {
 			line := sc.Text()
 			testchild.Log(t.Logf, tag, line)
+			x.logMu.Lock()
+			x.logs = append(x.logs, line)
+			x.logMu.Unlock()
 			if m := ready.FindStringSubmatch(line); m != nil {
 				select {
 				case got <- m[1]:
@@ -330,11 +415,11 @@ func (x *xproc) spawnCmd(t *testing.T, tag string, args, env []string, ready *re
 	}()
 	select {
 	case addr := <-got:
-		return addr, cmd
+		return addr, cmd, done
 	case <-done:
 		t.Fatalf("%s exited before it was ready", tag)
 	}
-	return "", cmd
+	return "", cmd, done
 }
 
 // get sends GET path with the main token and returns the status and body.
@@ -369,6 +454,15 @@ func (x *xproc) postWorkspace(wsBody map[string]any) (int, []byte) {
 		return code != http.StatusAccepted && code != http.StatusServiceUnavailable
 	})
 	return code, b
+}
+
+// setModelKey sets the model key named name on control, the secret
+// model/<name>, as the cockpit's secrets page does.
+func (x *xproc) setModelKey(name, key string) {
+	x.t.Helper()
+	if code, raw := x.do("PUT", "/api/v0/secrets/model/"+name, map[string]any{"value": key}); code != http.StatusOK {
+		x.t.Fatalf("set model/%s: %d %s", name, code, raw)
+	}
 }
 
 func (x *xproc) post(path string, body any) (int, []byte) {
@@ -408,6 +502,25 @@ type xFolder struct {
 	Ref     string `json:"ref"`
 	Machine string `json:"machine"`
 	Name    string `json:"name"`
+	// Method is how a new copy of the folder is made on its machine, as its
+	// runner reports it (isolation.PlanFor), in the same report as the folder.
+	Method string `json:"method"`
+}
+
+// needsCopy skips t at once when a new copy of f, made as its runner reports
+// (Method), does not offer what t needs: asked of the backend that makes it
+// (isolation.OffersOf), never found by a wait that does not end. On Linux, a
+// runner in its own namespace makes overlay copies, which offer no Update
+// and are not made file by file.
+func needsCopy(t *testing.T, f xFolder, what string, offered func(isolation.Offered) bool) {
+	t.Helper()
+	o, ok := isolation.OffersOf(f.Method)
+	if !ok {
+		t.Fatalf("the runner reports copy method %q for its folder, which no backend makes", f.Method)
+	}
+	if !offered(o) {
+		t.Skipf("a new copy here is made by %s, which does not offer %s", f.Method, what)
+	}
 }
 
 func (x *xproc) folders() []xFolder {
@@ -749,7 +862,7 @@ func TestXProcCodexRunTimeCmdIsHeld(t *testing.T) {
 	x := startServerTwoUpstreams(t, anth.URL, cg.URL, "codex")
 	// Lists narrowed to named commands: no "*", so a command on no list is
 	// held. Rules apply only in Sandbox, so the turn is a Sandbox one, and a
-	// codex Sandbox turn needs tool:edit allowed (harness codexWalledNoEdit).
+	// codex Sandbox turn needs tool:edit allowed (harness.Refusal).
 	{
 		body, _ := json.Marshal(map[string]any{"allow": []string{"ls", "tool:edit"}, "ask": []string{}, "forbid": []string{}})
 		req, _ := http.NewRequest("PUT", x.base+"/api/v0/settings/permissions", bytes.NewReader(body))

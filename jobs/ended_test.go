@@ -53,7 +53,9 @@ func endTurn(t *testing.T, q *queue.Queue, r queue.Runner, status, reason string
 
 func newRunner(t *testing.T, q *queue.Queue) queue.Runner {
 	t.Helper()
-	r, err := q.RegisterRunner(queue.DefaultTeam, "r", []string{"agent:claude"}, queue.HashToken(queue.NewID("tok_")), nil)
+	// A machine of its own: a session's copy is its machine's (queue/machines.go).
+	r, err := q.RegisterRunner(queue.DefaultTeam, "r", []string{"agent:claude"}, queue.HashToken(queue.NewID("tok_")),
+		&queue.Capabilities{Machine: queue.NewID("con_")})
 	if err != nil {
 		t.Fatal(err)
 	}

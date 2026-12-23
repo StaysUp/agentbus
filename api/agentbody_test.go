@@ -105,8 +105,16 @@ func TestOpenAPIAgentBodiesDifferOnlyInMode(t *testing.T) {
 		slices.Sort(out)
 		return out
 	}
-	if got, want := sorted(made.Required), sorted(append(slices.Clone(edit.Required), "mode")); !slices.Equal(got, want) || len(slices.Compact(slices.Clone(got))) != len(got) {
-		t.Errorf("a new agent requires %v, want unique %v", made.Required, want)
+	// A new agent requires the edit's fields and mode, or from: a package
+	// may give any of them.
+	if len(made.Required) != 0 || len(made.AnyOf) != 2 {
+		t.Fatalf("a new agent requires %v, any of %v; want from, or the whole agent", made.Required, made.AnyOf)
+	}
+	if got, want := sorted(made.AnyOf[0].Value.Required), sorted(append(slices.Clone(edit.Required), "mode")); !slices.Equal(got, want) || len(slices.Compact(slices.Clone(got))) != len(got) {
+		t.Errorf("a new agent without from requires %v, want unique %v", got, want)
+	}
+	if got := made.AnyOf[1].Value.Required; !slices.Equal(got, []string{"from"}) {
+		t.Errorf("a new agent from a package requires %v, want from", got)
 	}
 	for name, s := range map[string]*openapi3.Schema{"NewAgent": made, "AgentRequest": edit} {
 		if s.AdditionalProperties.Has == nil || *s.AdditionalProperties.Has {

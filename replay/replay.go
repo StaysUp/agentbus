@@ -1874,7 +1874,8 @@ func (claude) build(req request, h *history, prompt string) ([]byte, func(http.H
 	// message is kept whole, as a fresh process sends it. The reminder
 	// layout has no such message: its environment is a reminder after the
 	// prompt (fl.after), which goes in whole, after the prompt, as Claude
-	// Code put it.
+	// Code put it. A command's text there goes after the prompt too, and is
+	// no part of the environment.
 	var m1 json.RawMessage
 	env := ""
 	if fl.sys >= 0 {
@@ -1887,7 +1888,9 @@ func (claude) build(req request, h *history, prompt string) ([]byte, func(http.H
 		}
 	} else {
 		for _, b := range append(append([]json.RawMessage{}, fl.env...), fl.after...) {
-			env += textOf(field(b, "text")) + "\n"
+			if isReminder(b) {
+				env += textOf(field(b, "text")) + "\n"
+			}
 		}
 	}
 
@@ -1931,7 +1934,8 @@ func (claude) build(req request, h *history, prompt string) ([]byte, func(http.H
 	// summary's block go first in the new prompt's message, where a later
 	// step finds them (context, summaryIn), and the request alternates as
 	// Claude Code's does. In the reminder layout the reminders after the
-	// prompt (the environment) stay after it.
+	// prompt (the environment) stay after it, as a command's text does in
+	// either layout.
 	textBlock := func(v json.RawMessage) json.RawMessage {
 		return body.Object([]body.Field{{Key: "type", Value: json.RawMessage(`"text"`)}, {Key: "text", Value: v}})
 	}
@@ -2306,6 +2310,12 @@ func samePrompt(a, b string) bool { return strings.TrimSpace(a) == strings.TrimS
 // hasPrompt reports whether a user message carries the turn's prompt: its
 // content as a string, or one of its text blocks.
 func hasPrompt(msgs []json.RawMessage, prompt string) bool {
+	return hasPromptBy(msgs, prompt, samePrompt)
+}
+
+// hasPromptBy is hasPrompt with is telling a text that carries the prompt
+// (Claude Code: claudePrompt).
+func hasPromptBy(msgs []json.RawMessage, prompt string, is func(text, prompt string) bool) bool {
 	if strings.TrimSpace(prompt) == "" {
 		return false
 	}
@@ -2316,14 +2326,14 @@ func hasPrompt(msgs []json.RawMessage, prompt string) bool {
 		c := field(m, "content")
 		var s string
 		if json.Unmarshal(c, &s) == nil {
-			if samePrompt(s, prompt) {
+			if is(s, prompt) {
 				return true
 			}
 			continue
 		}
 		blocks, _ := body.Elements(c)
 		for _, b := range blocks {
-			if body.Label(b, "type") == "text" && json.Unmarshal(field(b, "text"), &s) == nil && samePrompt(s, prompt) {
+			if body.Label(b, "type") == "text" && json.Unmarshal(field(b, "text"), &s) == nil && is(s, prompt) {
 				return true
 			}
 		}

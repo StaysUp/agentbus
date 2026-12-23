@@ -23,21 +23,21 @@ func TestReadModels(t *testing.T) {
 	if dir != filepath.Join(home, ".codex") {
 		t.Fatalf("codex's config folder %q", dir)
 	}
-	e.readModels("codex", dir)
+	e.readModels("codex", cfgPlace{top: dir})
 	if len(e.Models()) != 0 {
 		t.Fatal("models with no cache")
 	}
 	os.MkdirAll(dir, 0o700)
 	os.WriteFile(filepath.Join(dir, "models_cache.json"), []byte(`{"models":[{"slug":"gpt-6.1-sol","visibility":"list"},{"slug":"gpt-reserve","visibility":"hide"}]}`), 0o600)
-	e.readModels("claude", configDir(claude.Info(), []string{"HOME=" + home}, ""))
+	e.readModels("claude", configPlace(claude.Info(), []string{"HOME=" + home}, ""))
 	if len(e.Models()) != 0 {
 		t.Fatal("claude keeps no cache")
 	}
-	e.readModels("codex", "")
+	e.readModels("codex", cfgPlace{})
 	if len(e.Models()) != 0 {
 		t.Fatal("a turn with no home to read was read")
 	}
-	e.readModels("codex", dir)
+	e.readModels("codex", cfgPlace{top: dir})
 	got := e.Models()["codex"]
 	if !slices.Equal(got.Names, []string{"gpt-6.1-sol"}) || !got.At.Equal(at) {
 		t.Fatalf("%+v", got)
@@ -59,7 +59,7 @@ func TestReadModels(t *testing.T) {
 	if err := os.Symlink(other, filepath.Join(dir, "models_cache.json")); err != nil {
 		t.Fatal(err)
 	}
-	e.readModels("codex", dir)
+	e.readModels("codex", cfgPlace{top: dir})
 	if got := e.Models()["codex"]; !slices.Equal(got.Names, []string{"gpt-6.1-sol"}) {
 		t.Fatalf("followed a link out of the home: %+v", got)
 	}
@@ -113,14 +113,14 @@ func TestOwnModelsNotReplacedByATurn(t *testing.T) {
 		return dir
 	}
 	turnDir := write(t.TempDir(), "from-a-turn")
-	e.readModels("codex", turnDir)
+	e.readModels("codex", cfgPlace{top: turnDir})
 	if got := e.Models()["codex"].Names; !slices.Equal(got, []string{"from-a-turn"}) {
 		t.Fatalf("no own list yet: %v, want the turn's", got)
 	}
 	own := t.TempDir()
 	write(own, "own-login")
 	e.ReadOwnModels([]string{"HOME=" + own})
-	e.readModels("codex", turnDir)
+	e.readModels("codex", cfgPlace{top: turnDir})
 	if got := e.Models()["codex"].Names; !slices.Equal(got, []string{"own-login"}) {
 		t.Fatalf("after a turn: %v, want the own home's", got)
 	}
@@ -134,5 +134,32 @@ func TestOwnModelsNotReplacedByATurn(t *testing.T) {
 	e.ReadOwnModels([]string{"HOME=" + own})
 	if got := e.Models()["codex"].Names; !slices.Equal(got, []string{"from-a-turn"}) {
 		t.Fatalf("own cache removed: %v, want the turn's", got)
+	}
+}
+
+// A turn's config folder that a turn made a link out of its home is never
+// read: the folder is looked up through a root on the home, whether HOME
+// names it or the harness's own variable does, as a session's home sets it
+// (CODEX_HOME=<home>/.codex, run/context.go).
+func TestReadModelsStaysInTheHome(t *testing.T) {
+	for name, env := range map[string]func(home string) []string{
+		"HOME": func(home string) []string { return []string{"HOME=" + home} },
+		"CODEX_HOME": func(home string) []string {
+			return []string{"HOME=" + home, "CODEX_HOME=" + filepath.Join(home, ".codex")}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home, out := t.TempDir(), t.TempDir()
+			e := &Engine{cfg: Config{Now: time.Now}}
+			codex, _ := harness.Get("codex")
+			os.WriteFile(filepath.Join(out, "models_cache.json"), []byte(`{"models":[{"slug":"outside","visibility":"list"}]}`), 0o600)
+			if err := os.Symlink(out, filepath.Join(home, ".codex")); err != nil {
+				t.Fatal(err)
+			}
+			e.readModels("codex", configPlace(codex.Info(), env(home), ""))
+			if len(e.Models()) != 0 {
+				t.Fatalf("read through a link out of the home: %+v", e.Models())
+			}
+		})
 	}
 }
