@@ -37,6 +37,12 @@ type Client struct {
 	URL   string // the server, such as http://127.0.0.1:8787
 	Token string
 	HTTP  *http.Client
+	// Answered, when set, says whether a reply came from control itself, by
+	// its headers (jobs.FromControl). A non-2xx reply it says no to is no
+	// answer from control, ErrUnreachable: a proxy's 404 while control
+	// restarts is never "no such blob", nor a refusal that ends a turn's
+	// send. Nil reads every reply as control's.
+	Answered func(http.Header) bool
 }
 
 func (c Client) do(ctx context.Context, method, path string, body io.Reader, size int64, ctype string) (*http.Response, error) {
@@ -58,6 +64,10 @@ func (c Client) do(ctx context.Context, method, path string, body io.Reader, siz
 	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, ErrUnreachable
+	}
+	if resp.StatusCode/100 != 2 && c.Answered != nil && !c.Answered(resp.Header) {
+		resp.Body.Close()
+		return nil, fmt.Errorf("%w: a reply that did not come from control", ErrUnreachable)
 	}
 	if resp.StatusCode >= 500 {
 		resp.Body.Close()

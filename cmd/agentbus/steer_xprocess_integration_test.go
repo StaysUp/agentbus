@@ -54,7 +54,6 @@ func TestXProcSteer(t *testing.T) {
 	t.Parallel()
 	for _, c := range steerXRuns() {
 		t.Run(c.name, func(t *testing.T) {
-			ownEnv(t).Setenv("AB_TEST_OR_KEY", "test-key-value-steer")
 			dir := t.TempDir()
 			gate, stop := filepath.Join(dir, "go"), filepath.Join(dir, "stop")
 			var mu sync.Mutex
@@ -81,6 +80,7 @@ func TestXProcSteer(t *testing.T) {
 			}
 
 			x := startServerEnv(t, []string{c.upstreamVar + "=" + upstream.URL}, c.harness)
+			x.setModelKey("openrouter", testORKey)
 			x.setAgentEnv(c.firstVar+"="+c.first, "ABTEST_FAKE_WAIT="+gate,
 				c.afterVar+"=["+c.step1+","+c.step2+"]", "ABTEST_FAKE_AFTER_UNTIL="+stop, "ABTEST_FAKE_AFTER_PROMPT=one")
 			x.addRunner("far", t.TempDir())

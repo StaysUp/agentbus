@@ -1,11 +1,13 @@
 package jobs
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -90,13 +92,13 @@ func TestExchangeOfRunner(t *testing.T) {
 // commit while the call waits on the record or a renewal (private report,
 // 2026-12-18, item 7).
 func TestRevokedTreeGetsNoKey(t *testing.T) {
-	src := credentials.Plug{credentials.AccessAPI: fixedKey{"claude": {Token: "fake-anth", Header: "X-Api-Key"}}}
+	src := keyStore(t, map[string]string{"anthropic": fakeAnthKey})
 	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { q.Close() })
-	s := &Server{cfg: Config{Credentials: src, Queue: q}}
+	s := &Server{cfg: Config{Secrets: src, Queue: q}}
 	now := time.Unix(1_800_000_000, 0)
 	k, _, err := q.CreateKey(queue.DefaultTeam, "leaked", false, "direct", "", "h-leaked", now)
 	if err != nil {
@@ -107,69 +109,189 @@ func TestRevokedTreeGetsNoKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	up := Upstream{Access: credentials.AccessAPI, Harness: "claude"}
+	up := keyUpstream(t, "https://api.anthropic.com", "claude", "anthropic", "X-Api-Key")
 	if _, _, refused := s.turnCredential(j, up); refused != nil {
 		t.Fatalf("before the revoke: refused %s", refused.Body)
 	}
 	if _, err := q.RevokeKey(queue.DefaultTeam, k.ID, now); err != nil {
 		t.Fatal(err)
 	}
-	set, _, refused := s.turnCredential(j, up)
-	if refused == nil || refused.Status != http.StatusUnauthorized || set != nil {
-		t.Fatalf("after the revoke: refusal %+v, a key set %v", refused, set != nil)
+	send, _, refused := s.turnCredential(j, up)
+	if refused == nil || refused.Status != http.StatusUnauthorized || send != nil {
+		t.Fatalf("after the revoke: refusal %+v, a key sent %v", refused, send != nil)
 	}
 }
 
 // A vendor's API key goes to its own harness's calls only, and in the header
-// that vendor reads: the agent's placeholder, in whichever header, goes.
+// that vendor reads: the agent's placeholder, in whichever header, goes. The
+// key is the secret model/<name> of control's store, sent by the store: the
+// request the relay holds never carries it.
 func TestAPIKeyToItsOwnVendor(t *testing.T) {
-	src := credentials.Plug{credentials.AccessAPI: fixedKey{"claude": {Token: "fake-anth", Header: "X-Api-Key"}, "codex": {Token: "fake-oai"}}}
+	src := keyStore(t, map[string]string{"anthropic": fakeAnthKey, "openai": fakeOAIKey})
 	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { q.Close() })
-	s := &Server{cfg: Config{Credentials: src, Queue: q}}
+	s := &Server{cfg: Config{Secrets: src, Queue: q}}
 	claudeJob := queue.Job{Spec: queue.Spec{Harness: "claude", Access: "api"}}
-	anth := Upstream{Access: credentials.AccessAPI, Harness: "claude"}
-	oai := Upstream{Access: credentials.AccessAPI, Harness: "codex"}
-	set, sub, refused := s.turnCredential(claudeJob, anth)
+	vendor := newSentTo(t)
+	anth := keyUpstream(t, vendor.url, "claude", "anthropic", "X-Api-Key")
+	oai := keyUpstream(t, vendor.url, "codex", "openai", "")
+	anth.Via, oai.Via = vendor.via, vendor.via
+	send, _, refused := s.turnCredential(claudeJob, anth)
 	if refused != nil {
 		t.Fatalf("refused: %s", refused.Body)
 	}
-	// A key is no subscription: its reply's plan usage is stored nowhere.
-	if sub != (gateway.Signin{}) {
-		t.Fatalf("an API key named subscription %+v", sub)
+	req, _ := http.NewRequest("POST", vendor.url+"/v1/messages", nil)
+	req.Header = http.Header{"Authorization": {"Bearer abr_placeholder"}, "X-Goog-Api-Key": {"abr_placeholder"}}
+	resp, err := send(req)
+	if err != nil {
+		t.Fatal(err)
 	}
-	h := http.Header{"Authorization": {"Bearer abr_placeholder"}, "X-Goog-Api-Key": {"abr_placeholder"}}
-	set(h)
-	if h.Get("X-Api-Key") != "fake-anth" || h.Get("Authorization") != "" || h.Get("X-Goog-Api-Key") != "" {
-		t.Fatalf("headers: %v", h)
+	resp.Body.Close()
+	h := vendor.got()
+	if h.Get("X-Api-Key") != fakeAnthKey || h.Get("Authorization") != "" || h.Get("X-Goog-Api-Key") != "" {
+		t.Fatalf("headers sent: %d", len(h))
+	}
+	if req.Header.Get("X-Api-Key") != "" {
+		t.Fatal("the relay's own request holds the key")
 	}
 	if _, _, refused := s.turnCredential(claudeJob, oai); refused == nil || refused.Status != http.StatusForbidden {
 		t.Fatal("claude's key went to OpenAI's path")
 	}
 	// An API-key agent's call on a subscription's path gets nothing either.
-	if _, _, refused := s.turnCredential(claudeJob, Upstream{Access: credentials.AccessSubscription, Harness: "claude"}); refused == nil {
+	if _, _, refused := s.turnCredential(claudeJob, Upstream{URL: anth.URL, Access: credentials.AccessSubscription, Harness: "claude"}); refused == nil {
 		t.Fatal("an API-key agent got the subscription")
 	}
-	set, _, _ = s.turnCredential(queue.Job{Spec: queue.Spec{Harness: "codex", Access: "api"}}, oai)
-	h = http.Header{"Authorization": {"Bearer abr_placeholder"}}
-	set(h)
-	if h.Get("Authorization") != "Bearer fake-oai" {
-		t.Fatalf("codex headers: %v", h)
+	send, _, _ = s.turnCredential(queue.Job{Spec: queue.Spec{Harness: "codex", Access: "api"}}, oai)
+	req, _ = http.NewRequest("POST", vendor.url+"/v1/responses", nil)
+	req.Header.Set("Authorization", "Bearer abr_placeholder")
+	resp, err = send(req)
+	if err != nil || vendor.got().Get("Authorization") != "Bearer "+fakeOAIKey {
+		t.Fatalf("codex: %v", err)
+	}
+	resp.Body.Close()
+}
+
+// With no key set, a turn is refused before it starts and each call in the
+// vendor's place, with the secret to set and where; a key removed between a
+// call's check and its send is answered in the vendor's place too, and
+// nothing is sent.
+func TestAPIKeyNotSetSaysWhere(t *testing.T) {
+	src := keyStore(t, nil)
+	vendor := newSentTo(t)
+	up := keyUpstream(t, vendor.url, "claude", "anthropic", "X-Api-Key")
+	up.Via = vendor.via
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { q.Close() })
+	s := &Server{cfg: Config{Secrets: src, Queue: q, Relay: map[string]Upstream{"key-claude": up}}}
+	j := queue.Job{Kind: queue.KindTurn, Spec: queue.Spec{Harness: "claude", Access: "api"}}
+	const where = "PUT /api/v0/secrets/model/anthropic"
+	if why := s.signin(j); !strings.Contains(why, where) {
+		t.Fatalf("before start: %q", why)
+	}
+	if _, _, refused := s.turnCredential(j, up); refused == nil || !strings.Contains(string(refused.Body), where) {
+		t.Fatalf("a call: %+v", refused)
+	}
+	n, _ := credentials.ModelKey("anthropic")
+	v, _ := credentials.NewValue([]byte(fakeAnthKey))
+	st, err := src.Set(n, v, credentials.Write{Expect: credentials.Expect{None: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if why := s.signin(j); why != "" {
+		t.Fatalf("set, still refused: %q", why)
+	}
+	send, _, refused := s.turnCredential(j, up)
+	if refused != nil {
+		t.Fatal(string(refused.Body))
+	}
+	if err := src.Remove(n, credentials.Write{Expect: credentials.Expect{Version: st.Version}}); err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequest("POST", vendor.url+"/v1/messages", nil)
+	resp, err := send(req)
+	if err != nil || resp.StatusCode != http.StatusForbidden || vendor.got() != nil {
+		t.Fatalf("removed: %v %v sent %v", resp, err, vendor.got() != nil)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(b), where) || strings.Contains(string(b), fakeAnthKey) {
+		t.Fatalf("reply: %s", b)
 	}
 }
 
-// fixedKey gives each harness its key.
-type fixedKey map[string]credentials.Cred
+// Fake keys: no one's credentials.
+const (
+	fakeAnthKey = "sk-ant-FAKErelayKey0123456789abcdef"
+	fakeOAIKey  = "sk-FAKErelayOpenAIKey0123456789abcdef"
+)
 
-func (f fixedKey) Credential(n credentials.Need) (credentials.Cred, error) {
-	c, ok := f[n.Harness]
-	if !ok {
-		return credentials.Cred{}, &credentials.Missing{Why: "none"}
+// keyStore is a secret store in a temporary folder holding keys, by name.
+func keyStore(t *testing.T, keys map[string]string) *credentials.Files {
+	t.Helper()
+	f := &credentials.Files{Dir: filepath.Join(t.TempDir(), "secrets"), Record: func(credentials.Change) error { return nil }}
+	for name, k := range keys {
+		n, err := credentials.ModelKey(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := credentials.NewValue([]byte(k))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Set(n, v, credentials.Write{Expect: credentials.Expect{Any: true}}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	return c, nil
+	return f
+}
+
+// keyUpstream is the API-key upstream of harness at base, with its key.
+func keyUpstream(t *testing.T, base, harness, key, header string) Upstream {
+	t.Helper()
+	u, err := url.Parse(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := credentials.ModelKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Upstream{URL: u, Access: credentials.AccessAPI, Harness: harness, Key: &ModelKey{Secret: n, Header: header, Label: key + " API key"}}
+}
+
+// sentTo is a fake vendor at its own URL, reached by a Sender of default
+// options. It keeps the headers of the last call it got.
+type sentTo struct {
+	mu   sync.Mutex
+	last http.Header
+	via  *credentials.Sender
+	url  string
+}
+
+func (s *sentTo) got() http.Header {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.last
+}
+
+func newSentTo(t *testing.T) *sentTo {
+	t.Helper()
+	s := &sentTo{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		s.last = r.Header.Clone()
+		s.mu.Unlock()
+		w.WriteHeader(200)
+	}))
+	t.Cleanup(srv.Close)
+	s.url = srv.URL
+	s.via = credentials.NewSender(credentials.SenderOptions{})
+	return s
 }
 
 func (c calls) InTurn(string, string, string) (bool, error) { return false, nil }

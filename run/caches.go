@@ -63,6 +63,18 @@ type cacheVar struct {
 // gradle.properties and init scripts from GRADLE_USER_HOME
 // (docs.gradle.org, "Gradle User Home", read 2026-12-07). Maven's settings
 // stay in ~/.m2, since only its repository moves (MAVEN_ARGS).
+//
+// xcrun_db is a file, not a folder: macOS's xcrun shims (/usr/bin's git,
+// make, python3) keep their cache of tool paths there, by default
+// DARWIN_USER_TEMP_DIR/xcrun_db, which no TMPDIR moves. The shim still runs
+// in a wall when a shell profile puts /usr/bin back ahead of the developer
+// tools (wall.MachinePath), and a cache it cannot read or that is stale
+// makes it write a new one there, which the wall refuses: 1,266 of 1,659
+// unexpected refusals in the record (2026-12-21). xcrun's own verbose log
+// (xcrun_verbose=1) names the variable, and with it set the shim wrote its
+// cache at that path and nothing in the system's temp folder (measured
+// 2026-12-21, macOS 13, Xcode's git 2.37.1). The person's own cache stays
+// theirs: a turn reads none of it, as with every other cache here.
 var cacheEnv = []cacheVar{
 	{Env: "XDG_CACHE_HOME"},
 	{Env: "GOCACHE", Dir: "go-build"},
@@ -79,6 +91,7 @@ var cacheEnv = []cacheVar{
 	{Env: "GRADLE_USER_HOME", Dir: "gradle", Home: ".gradle", Links: []string{"gradle.properties", "init.d", "init.gradle", "init.gradle.kts"}},
 	{Env: "MAVEN_ARGS", Dir: "m2", Value: "-Dmaven.repo.local={}"},
 	{Env: "PLAYWRIGHT_BROWSERS_PATH", Dir: "ms-playwright"},
+	{Env: "xcrun_db", Dir: "xcrun_db"},
 	{Env: "TEST_TELEMETRY_DIR", Dir: "go-telemetry", Home: goTelemetryHome(runtime.GOOS), XDGConfig: goTelemetryXDG(runtime.GOOS), Links: []string{"mode"}},
 }
 

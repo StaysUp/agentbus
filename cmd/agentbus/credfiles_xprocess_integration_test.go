@@ -5,9 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"io/fs"
-	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -21,15 +19,16 @@ import (
 // credentialPlaces are the places a runner writes a credential to a file
 // (for a turn, or its own), each as its path from the runner's folder
 // ("TMPDIR/" for the runner's temp folder, "FOLDER/" for the registered
-// folder). The list only shrinks: a credential found in a file
+// folder, "TURNTEMPS/" for the runner's folder of walled turns' temp folders,
+// engine.TurnTemps). The list only shrinks: a credential found in a file
 // no entry names fails TestXProcNoCredentialWhereAnotherWallReads until it
 // is listed here, and so does an entry no turn wrote. Each is checked
 // against every other turn's wall.
 var credentialPlaces = []struct{ where, path string }{
 	// run/run.go newToolsFolder: agy reads its tool server, with the
 	// turn's token, from a file (harness/agy.go ToolsFiles).
-	{"a walled turn's tool server file, in its session's own temp folder",
-		`^work/copies/\.temps/ws_[0-9a-f]+/[0-9a-f]+/agentbus-tools-[0-9a-f]+/\.agents/mcp_config\.json$`},
+	{"a walled turn's tool server file, in its own temp folder",
+		`^TURNTEMPS/[0-9a-f]{8}/agentbus-tools-[0-9a-f]+/\.agents/mcp_config\.json$`},
 	{"a Direct turn's tool server file, in the runner's state",
 		`^state/tools/agentbus-tools-[0-9a-f]+/\.agents/mcp_config\.json$`},
 	// Not a turn's: the runner's own sign-in to control, which no wall
@@ -124,20 +123,26 @@ func TestXProcNoCredentialWhereAnotherWallReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	turnTemps := x.turnTempsOf(x.runnerHomes["far"])
+	if r, err := filepath.EvalSymlinks(turnTemps); err == nil {
+		turnTemps = r
+	}
 	scan := func() []found {
 		var out []found
-		for _, top := range []struct{ dir, as string }{{root, ""}, {tmp, "TMPDIR/"}, {realFolder, "FOLDER/"}} {
+		// The runner's folder of turns' temp folders first, in the test's
+		// own root (turnTempsOf), and a file there is named by it.
+		listed := map[string]bool{}
+		for _, top := range []struct{ dir, as string }{{turnTemps, "TURNTEMPS/"}, {root, ""}, {tmp, "TMPDIR/"}, {realFolder, "FOLDER/"}} {
 			_ = filepath.WalkDir(top.dir, func(p string, d fs.DirEntry, err error) error {
-				if err == nil && d.Type().IsRegular() {
+				if err == nil && d.Type().IsRegular() && !listed[p] {
+					listed[p] = true
 					var b []byte
 					if b, err = os.ReadFile(p); err == nil && tokenShape.Match(b) {
 						rel, _ := filepath.Rel(top.dir, p)
 						out = append(out, found{p, top.as + filepath.ToSlash(rel), tokenShape.FindAllString(string(b), -1)})
 					}
 				}
-				// A file gone while the walk ran is no credential; any other
-				// error leaves a file unread, which the check cannot pass.
-				if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				if scanMissed(p, err) {
 					t.Errorf("a file the scan could not read: %s: %v", p, err)
 				}
 				return nil
@@ -157,17 +162,7 @@ func TestXProcNoCredentialWhereAnotherWallReads(t *testing.T) {
 
 	// A walled agy on its own login needs a Keychain item on macOS; on a key
 	// it starts anywhere.
-	req, _ := http.NewRequest("PUT", x.base+"/api/v0/subscriptions/gemini/key", strings.NewReader(`{"key":"AIzaFakeKeyForTheTest0123456789abcdef"}`))
-	req.Header.Set("Authorization", "Bearer "+x.tok)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusNoContent {
-		t.Fatalf("set the Gemini key: %d", resp.StatusCode)
-	}
+	x.setModelKey("gemini", "AIzaFakeKeyForTheTest0123456789abcdef")
 	code, raw := x.post("/api/v0/agents", map[string]any{"mode": "copy", "name": "agy on its key", "harness": "agy", "access": "api"})
 	var agyKey struct{ ID string }
 	if code != 201 || json.Unmarshal(raw, &agyKey) != nil {

@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
 )
 
 // Snapshot is every session as the stored events up to Seq describe it, or a
@@ -69,9 +70,9 @@ type Session struct {
 	Title string `json:"title,omitempty" doc:"The name from the session's latest session.renamed; without one, the person's words from the first turn.started with text, cut to 120 characters."`
 	// Archived is when the session's latest session.archived set it archived,
 	// nil when it is not archived (never archived, or the latest un-archived
-	// it). Archive is only a view: it hides the session from the default list
-	// and removes nothing.
-	Archived *time.Time `json:"archived,omitempty" doc:"When the session was archived (PATCH archived:true); absent when not archived. Only a view: the list hides archived sessions unless archived=true, and the session still takes a turn."`
+	// it). An archive hides the session from the default list, and each
+	// machine removes its home and copy (jobs/lifecycle.go).
+	Archived *time.Time `json:"archived,omitempty" doc:"When the session was archived, by PATCH archived:true or by retention; absent when not archived. The list hides archived sessions unless archived=true. Its home and copy are removed; a message to it brings it back."`
 	// Workspace is where the session's turns run, and Sandbox is that
 	// workspace's mode, folded in so a list need not read each workspace. The
 	// workspace is the one the session's turn.started events name, or the
@@ -226,6 +227,62 @@ func (s *Store) SetArchived(e event.Event) (out event.Event, changed bool, err e
 	e.Kind = event.SessionArchived
 	out, _, err = s.appendLocked(e)
 	return out, err == nil, err
+}
+
+// ArchiveMark is a session's latest session.archived.
+type ArchiveMark struct {
+	ID       string
+	Seq      int64
+	Time     time.Time
+	Archived bool
+	Why      string // empty on one from before 0.7.2, which removed nothing
+}
+
+// ArchiveOf is session's latest session.archived, the zero mark for a session
+// never archived.
+func (s *Store) ArchiveOf(session string) (ArchiveMark, error) {
+	var m ArchiveMark
+	var when int64
+	err := s.r.QueryRow(`SELECT json_extract(data, '$.id'), seq, time, COALESCE(json_extract(data, '$.archived'), 0), COALESCE(json_extract(data, '$.archive_why'), '')
+		FROM events WHERE kind = 'session.archived' AND session = ? ORDER BY seq DESC LIMIT 1`, session).Scan(&m.ID, &m.Seq, &when, &m.Archived, &m.Why)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ArchiveMark{}, nil
+	}
+	if err != nil {
+		return m, fmt.Errorf("store: read archived: %w", err)
+	}
+	m.Time = time.Unix(0, when).UTC()
+	return m, nil
+}
+
+// OpenSessionsIn says whether a session of workspace ws other than except is
+// not archived: one that may still use its copy. A session is of the
+// workspace its session.created or a turn.started of it names, or of its own
+// id, for one from before workspaces.
+func (s *Store) OpenSessionsIn(ws ids.WorkspaceID, except string) (bool, error) {
+	var open bool
+	err := s.r.QueryRow(`SELECT EXISTS (SELECT 1 FROM (
+			SELECT session FROM events WHERE kind = 'session.created' AND json_extract(data, '$.workspace') = ?1
+			UNION SELECT session FROM events WHERE kind = 'turn.started' AND json_extract(data, '$.workspace') = ?1
+			UNION SELECT session FROM events WHERE session = ?1) o
+		WHERE o.session <> '' AND o.session <> ?2
+			AND COALESCE((SELECT json_extract(a.data, '$.archived') FROM events a WHERE a.kind = 'session.archived' AND a.session = o.session
+				ORDER BY a.seq DESC LIMIT 1), 0) = 0)`, string(ws), except).Scan(&open)
+	if err != nil {
+		return false, fmt.Errorf("store: read the workspace's sessions: %w", err)
+	}
+	return open, nil
+}
+
+// SessionUsedAfter says whether session has an activity after seq: any event
+// of it the session list counts as one (activitySQL).
+func (s *Store) SessionUsedAfter(session string, seq int64) (bool, error) {
+	var used bool
+	err := s.r.QueryRow(`SELECT EXISTS (SELECT 1 FROM events WHERE session = ? AND seq > ? AND kind NOT IN `+notActivity+`)`, session, seq).Scan(&used)
+	if err != nil {
+		return false, fmt.Errorf("store: read activity: %w", err)
+	}
+	return used, nil
 }
 
 // titleOf is the title text gives: a rename's as it is, a first message's

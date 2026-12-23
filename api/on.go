@@ -257,9 +257,8 @@ func (a *API) reportBack(session, report, key string, c *caller, asker *event.Or
 	if a.cfg.Queue == nil {
 		return nil
 	}
-	lim := queueLimits(c.rules)
-	_, err := a.cfg.Queue.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: session}, asker.Session,
-		report, key, queue.Maker{Session: asker.Session, Turn: asker.Turn}, &lim, a.cfg.Store.Last())
+	o := a.reportBackOn(session, report, key, c, asker)
+	_, err := a.cfg.Queue.RegisterWatchOn(queue.DefaultTeam, o.Event, o.Filter, o.To, o.Report, o.Key, o.Maker, o.Budget, o.From)
 	if errors.Is(err, queue.ErrKeyConflict) {
 		// The session's on is already there with another report: one made
 		// before 0.6.11, which reports every turn. A retry keeps it.
@@ -272,6 +271,14 @@ func (a *API) reportBack(session, report, key string, c *caller, asker *event.Or
 		return nil
 	}
 	return err
+}
+
+// reportBackOn is reportBack's on, as the queue writes it: by
+// RegisterWatchOn, or in a first turn's job write (firstTurn).
+func (a *API) reportBackOn(session, report, key string, c *caller, asker *event.Origin) queue.WatchOnRequest {
+	lim := queueLimits(c.rules)
+	return queue.WatchOnRequest{Event: queue.OnTurnCompleted, Filter: queue.OnFilter{Session: session}, To: asker.Session, Report: report,
+		Key: key, Maker: queue.Maker{Session: asker.Session, Turn: asker.Turn}, Budget: &lim, From: a.cfg.Store.Last()}
 }
 
 // GET /api/v0/ons: the ons still waiting to react, oldest first, the ones the

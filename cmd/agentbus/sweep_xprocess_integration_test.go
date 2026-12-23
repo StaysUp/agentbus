@@ -136,6 +136,10 @@ func (x *xproc) startSweepRunner(t *testing.T, home, folder string) *sweepRunner
 	env = append(env, x.agentEnv...)
 	cmd := exec.Command(x.bin, "runner", "-server", x.base, "-name", "far", "-folder", folder, "-replay=false")
 	cmd.Env = env
+	// A group of its own, so kill reaches the runner itself: on Linux, not
+	// root, cmd is the parent outside the runner's namespace, and the
+	// runner its child (userns_linux.go).
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -165,6 +169,19 @@ func (x *xproc) startSweepRunner(t *testing.T, home, folder string) *sweepRunner
 		t.Fatal("the runner exited before it was ready")
 	}
 	return rn
+}
+
+// kill stops the runner hard, as a crash or SIGKILL does, and waits for it.
+// It signals the runner's whole group: on Linux, not root, the process
+// started is only the parent outside the runner's namespace, and SIGKILL to
+// it alone reaches the runner as SIGTERM (Pdeathsig), which stops it
+// cleanly and ends its turns (found 2026-12-23: the saved tree's test then
+// found no tree to sweep). The turns' agents start in sessions of their
+// own, so the group holds none of them.
+func (rn *sweepRunner) kill() {
+	_ = syscall.Kill(-rn.cmd.Process.Pid, syscall.SIGKILL)
+	<-rn.done
+	_ = rn.cmd.Wait()
 }
 
 // stop stops the runner and waits for it. A second stop does nothing.

@@ -164,6 +164,7 @@ func (q *Queue) RegisterOn(team, event, subject, session, key string, maker Make
 	if err != nil {
 		return On{}, err
 	}
+	q.tell()
 	return o, nil
 }
 
@@ -281,11 +282,12 @@ func (q *Queue) RemoveOnBy(team, id, by string) error {
 	q.watchMu.Lock()
 	defer q.watchMu.Unlock()
 
+	defer q.tell()
 	return q.tx(func(tx *sql.Tx) error {
 		if err := live(tx, team, []string{by}); err != nil {
 			return err
 		}
-		res, err := tx.Exec(`UPDATE ons SET off = ? WHERE id = ? AND team = ? AND off IS NULL`, nanos(q.now()), id, team)
+		res, err := tx.Exec(`UPDATE ons SET off = ?, off_why = ? WHERE id = ? AND team = ? AND off IS NULL`, nanos(q.now()), OnWithdrawn, id, team)
 		if err != nil {
 			return fmt.Errorf("queue: remove on: %w", err)
 		}
@@ -446,10 +448,11 @@ func (q *Queue) FireOns(team string, ended func(turn string) (bool, error), to f
 			p.id, p.subject, did, why, nanos(q.now())); err != nil {
 			return n, fmt.Errorf("queue: write on fire: %w", err)
 		}
-		if _, err := q.db.Exec(`UPDATE ons SET off = ? WHERE id = ? AND team = ? AND off IS NULL`,
-			nanos(q.now()), p.id, team); err != nil {
+		if _, err := q.db.Exec(`UPDATE ons SET off = ?, off_why = ? WHERE id = ? AND team = ? AND off IS NULL`,
+			nanos(q.now()), OnFired, p.id, team); err != nil {
 			return n, fmt.Errorf("queue: set on off: %w", err)
 		}
+		q.tell()
 	}
 	return n, nil
 }

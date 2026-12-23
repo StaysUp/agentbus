@@ -25,6 +25,7 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -110,7 +111,7 @@ func (at *attempt) live(ctx context.Context, done <-chan struct{}) {
 // batch it was sent: taken, or refused, which control decided. It sends a batch at
 // a time, from the runner's own record. A batch that cannot be sent waits for
 // the next time; at the end (final) each is tried while the attempt is live,
-// as the finish is (untilAnswered), so a turn that ended while control was
+// as the finish is (await, forEnd), so a turn that ended while control was
 // away is whole in its record once it is back. A runner
 // holds no secret, so each of its model calls went through control's relay,
 // which recorded the call from its own copy; the runner sends only the events
@@ -143,6 +144,7 @@ func (at *attempt) forward(ctx context.Context, session string, final bool) (too
 		}
 		b := jobs.RecordBatch{Number: at.a.Number}
 		size, last, taken := 0, s.after, 0
+		limit := at.r.batchCap()
 		for _, rec := range recs {
 			if at.r.cfg.NoSecrets && !at.isOwnLogin() && relayedCall(rec.Kind, hasExchange(rec.Data)) {
 				// The relay recorded it.
@@ -156,7 +158,7 @@ func (at *attempt) forward(ctx context.Context, session string, final bool) (too
 				last, taken = rec.Seq, taken+1
 				continue
 			}
-			if size+len(rec.Data) > MaxRecordBatch {
+			if size > 0 && size+len(rec.Data) > limit {
 				break
 			}
 			b.Events = append(b.Events, rec.Data)
@@ -169,7 +171,14 @@ func (at *attempt) forward(ctx context.Context, session string, final bool) (too
 		size = at.attach(&b, size)
 		var ack jobs.RecordAck
 		if len(b.Events) > 0 || len(b.Parts)+len(b.Bodies) > 0 {
-			if took, answered, fived := at.send(ctx, "record", b, &ack, final); !took {
+			took, answered, fived, tooBig := at.send(ctx, b, &ack, final)
+			if tooBig {
+				// A proxy refused it as too large: the same events again,
+				// in a batch half the size (shrinkBatch).
+				at.r.shrinkBatch(size)
+				continue
+			}
+			if !took {
 				at.r.cfg.Logf("job %s: the turn's record could not be sent", at.job.ID)
 				at.mu.Lock()
 				if answered {
@@ -210,42 +219,90 @@ func hasExchange(data []byte) bool {
 	return json.Unmarshal(data, &e) == nil && e.Exchange != ""
 }
 
-// send posts body to the attempt's op: once, or when final until control
-// answers while the attempt is control's (untilAnswered). It says whether
+// send posts the record batch b: once, or when final until control
+// answers while the attempt is control's (await, forEnd). It says whether
 // control took it, whether control answered at all: a refusal is an
 // answer (control decided), no answer is not; and whether its last answer
-// was a 5xx.
+// was control's own 5xx (await.go), the one answer that may give a record
+// up.
 //
-// A 5xx answer is tried recordTries times, then counted as an answer: the
+// Such an answer is tried recordTries times, then counted as an answer: the
 // record is given up, the finish goes, and control closes the run whose end
 // it did not get (jobs.closeOpenRuns). That is Buildkite's rule for a job's
 // log chunks (agent/run_job.go: failed chunks are counted, the finish is not
-// held for them). Only no answer at all (control away, as in a restart) is
-// waited out like the finish.
-// recordTries is how many 5xx answers a final record batch takes before it
-// is given up (send).
+// held for them). No answer at all (control away, as in a restart, or a
+// proxy's 502 for it) is waited out like the finish, until the rule says
+// control is here and this batch does not get through (await.go), or its
+// replies cannot be read: then the wait ends with at.unreached set, the
+// record stays in the outbox for the drain (never given up by this), and a
+// final forward lets the finish go (deliver).
+// recordTries is how many such answers in a row a call takes before it is
+// given up: a final record batch (send), a wait for control (await).
 const recordTries = 3
 
-func (at *attempt) send(ctx context.Context, op string, body, out any, final bool) (took, answered, fived bool) {
+// A batch a proxy refused as too large (an unmarked 413, errTooLarge) and
+// that holds more than one item ends at once with tooBig, and nothing else
+// set: the caller sends the same items again in batches half the size
+// (shrinkBatch). One item alone that is refused so is no answer, as any
+// proxy's status is (await.go): it stays in the outbox.
+func (at *attempt) send(ctx context.Context, b jobs.RecordBatch, out *jobs.RecordAck, final bool) (took, answered, fived, tooBig bool) {
 	fives := 0
-	try := func() bool {
-		status, err := at.post(ctx, op, body, out, nil)
-		took = err == nil && status == http.StatusOK
-		answered = err == nil && status < 500
-		fived = err == nil && status >= 500
-		if fived {
-			if fives++; fives >= recordTries {
-				answered = true
+	items := len(b.Events) + len(b.Parts) + len(b.Bodies)
+	said := false
+	try := func(context.Context) verdict {
+		status, err := at.post(ctx, "record", b, out, nil)
+		if errors.Is(err, errTooLarge) {
+			if items > 1 {
+				tooBig = true
+				return heard // ends the wait; the caller sends less
+			}
+			if !said {
+				said = true
+				at.r.cfg.Logf("job %s: one item of the turn's record is too big for the way to control (a proxy answered 413), even alone; it stays in the outbox", at.job.ID)
 			}
 		}
-		return answered
+		// The runner's one rule (await.go), with one more for a record:
+		// only control's own answer may give it up. Control's own 5xx
+		// (unusable with no error from the call) counts towards
+		// recordTries. A reply that cannot be read is unusable to the wait,
+		// but it may be a proxy's or one cut on the way, never control's
+		// word, so it gives nothing up.
+		v := verdictOf(status, err)
+		took = v == heard && status == http.StatusOK
+		answered = v == heard
+		fived = v == unusable && err == nil
+		if fived {
+			fives++
+		} else {
+			fives = 0
+		}
+		at.mu.Lock()
+		at.heard = v
+		at.mu.Unlock()
+		return v
 	}
-	if final {
-		untilAnswered(ctx, at.r.cfg.Retire, at.gone, try)
-	} else {
-		try()
+	if !final {
+		try(ctx)
+		return took, answered, fived, tooBig
 	}
-	return took, answered, fived
+	end := at.await(ctx, forEnd, try)
+	if tooBig {
+		return false, false, false, true
+	}
+	switch end {
+	case awaitUnusable:
+		if fives >= recordTries {
+			answered = true // control's own failure, recordTries in a row
+			break
+		}
+		fallthrough // replies that cannot be read: as one that does not get through
+	case awaitUnreached:
+		at.r.cfg.Logf("job %s: control answers this runner, but the turn's record does not get through; it stays in the outbox", at.job.ID)
+		at.mu.Lock()
+		at.unreached = true
+		at.mu.Unlock()
+	}
+	return took, answered, fived, false
 }
 
 // sessionOf is the turn's session at its end: the result's, or the one it

@@ -287,7 +287,7 @@ func (a *API) runnerLogin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !a.self(w, r) {
-		notAllowed(w, "GET, POST")
+		notAllowed(w, "GET, POST, DELETE")
 	}
 }
 

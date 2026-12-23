@@ -42,7 +42,7 @@ func TestOutboxDrainedWhenTheNextRunnerStarts(t *testing.T) {
 
 	control := &noWork{fakeControl{events: map[string]bool{}}}
 	second := w.runner(t, control, nil)
-	eng, err := run.New(run.Config{Store: w.st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), RunGrace: time.Second,
+	eng, err := run.New(run.Config{Store: w.st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), TurnTempRoot: t.TempDir() + "/ab", TurnTempOwner: "test", RunGrace: time.Second,
 		Wire: func(string, string, run.Access) (run.Launch, error) { return run.Launch{}, nil }})
 	if err != nil {
 		t.Fatal(err)

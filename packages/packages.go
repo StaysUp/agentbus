@@ -9,8 +9,15 @@
 // framework keeps no copy of a package.
 //
 // One check (Parse, and CheckFile for a file of the registry) serves the API's routes, the loader of the
-// built-ins and the registry's CI (agentbus packages check). This slice
-// knows the agent kind only: integration and program are refused by name.
+// built-ins and the registry's CI (agentbus packages check). It knows the
+// agent, integration and policy kinds: program is refused by name.
+//
+// The policy presets (default, read_only, builder, poster, organiser) are
+// the one exception to the registry: the framework carries them itself
+// (presets/policies), since the core's one rule, "nothing chosen, use the
+// package named default", needs default in every build, a source build too
+// (DESIGN_policy_on_keys.md, section 1). A policy the registry packs under a
+// preset's name replaces it, whole (Load). Nothing decides by them yet.
 package packages
 
 import (
@@ -18,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"path"
 	"regexp"
 	"sort"
@@ -40,19 +48,20 @@ const MaxTitle = 100
 // role is its spec's description, bounded by agents.MaxDescription.
 const MaxDescription = 16 << 10
 
-// The kinds a package may be. Only KindAgent is supported in this slice.
+// The kinds a package may be. KindProgram is refused by the check.
 const (
 	KindAgent       = "agent"
 	KindIntegration = "integration"
+	KindPolicy      = "policy"
 	KindProgram     = "program"
 )
 
 // kinds are every kind a package names, in the order lists show them.
-var kinds = []string{KindAgent, KindIntegration, KindProgram}
+var kinds = []string{KindAgent, KindIntegration, KindPolicy, KindProgram}
 
 // Folders maps each folder of the registry repository to the kind of the
 // packages in it: agents/ holds agent packages.
-var Folders = map[string]string{"agents": KindAgent, "integrations": KindIntegration, "programs": KindProgram}
+var Folders = map[string]string{"agents": KindAgent, "integrations": KindIntegration, "policies": KindPolicy, "programs": KindProgram}
 
 // FolderOf is the registry folder of kind's packages: agent is agents.
 func FolderOf(kind string) string {
@@ -67,20 +76,24 @@ func FolderOf(kind string) string {
 // NameShape is the shape of a package's name and of an input's name.
 var NameShape = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
-// SourceBuiltin is the source of a package bundled into the release.
+// SourceBuiltin is the source of a package bundled into the release from
+// the registry repository.
 const SourceBuiltin = "builtin"
+
+// SourceFramework is the source of a policy preset the framework carries.
+const SourceFramework = "framework"
 
 // Package is one package. Source is set by control, never by its writer.
 type Package struct {
 	Package     string         `json:"package" doc:"The package's name: a lowercase letter, then up to 63 lowercase letters, digits and underscores. Unique within its kind. The file name in the registry repository, such as agents/founder.yaml."`
-	Kind        string         `json:"kind" doc:"What adding it creates: agent. integration and program are kinds of later releases, refused by the check today."`
+	Kind        string         `json:"kind" doc:"What adding it creates: agent (POST /api/v0/agents) or integration (POST /api/v0/integrations); policy is a key's or an agent's rules, which nothing reads yet (a later release makes keys from it). program is a kind of a later release, refused by the check today."`
 	Version     int            `json:"version" doc:"A whole number from 1, one up per change of the package."`
 	Title       string         `json:"title" doc:"What a person calls it, such as Founder: 1 to 100 bytes on one line."`
 	Description string         `json:"description" doc:"What the package is for: a first line, then optionally a blank line and more. At most 16 KiB. Lists show the first line."`
 	Inputs      *Inputs        `json:"inputs,omitempty" doc:"What the caller may or must give when adding it, as with on the create call: a JSON Schema object of string properties. Absent: it takes none."`
 	Uses        []string       `json:"uses,omitempty" doc:"Other things it expects, each as kind/name, such as program/start_agent. Facts for the person: nothing is added or granted by them."`
-	Spec        map[string]any `json:"spec" doc:"The body of its kind's create request. For an agent: name, description (the agent's role), harness, access, model and mode, each a string or $inputs.<name>, which the input's value takes the place of. No other expression, and no field that could hold a secret: key_env too is the caller's to send."`
-	Source      string         `json:"source,omitempty" doc:"Where it comes from, set by control: builtin, bundled into this release from the registry repository."`
+	Spec        map[string]any `json:"spec" doc:"The body of its kind's create request. For an agent: name, description (the agent's role), harness, access, model and mode, each a string or $inputs.<name>, which the input's value takes the place of. For an integration: name, title, mcp (endpoint, headers, tools: each tool's name with its kind, tool:read, tool:send or tool:delete) and http (endpoint, auth, user, paths), where any string may be $inputs.<name>. For a policy: allow, forbid and budget, each rule an action (a level, an operation's name or tool:<level>) with optionally on (a resource, Type::name) and except, where on and an except entry may be $inputs.<name>. No other expression, and no field that could hold a secret: key_env too is the caller's to send, and an integration's secret is set in control's store."`
+	Source      string         `json:"source,omitempty" doc:"Where it comes from, set by control: builtin (from the registry repository, bundled into this release) or framework (a policy preset every build carries)."`
 }
 
 // Inputs is a package's inputs: a JSON Schema object whose properties are
@@ -195,7 +208,7 @@ func notYAML(err error) *Refusal {
 
 var yamlLine = regexp.MustCompile(`line (\d+)`)
 
-// plain turns a YAML node into maps of strings, lists, strings, whole
+// plain turns a YAML node into maps of strings, lists, strings, whole and decimal
 // numbers and booleans. field names the node, for a refusal.
 func plain(n *yaml.Node, field string) (any, *Refusal) {
 	switch n.Kind {
@@ -247,6 +260,15 @@ func plain(n *yaml.Node, field string) (any, *Refusal) {
 				return nil, refuse(field, "must be a whole number")
 			}
 			return i, nil
+		case "!!float":
+			// A decimal, such as a budget's limit_usd: 0.01. Only a
+			// policy's budget takes one: fromTree refuses it elsewhere
+			// (noDecimals).
+			f, err := strconv.ParseFloat(n.Value, 64)
+			if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+				return nil, refuse(field, "must be a number")
+			}
+			return f, nil
 		case "!!bool":
 			var b bool
 			if n.Decode(&b) != nil {
@@ -300,11 +322,14 @@ func fromTree(tree any) (Package, error) {
 		return Package{}, r
 	}
 	switch p.Kind {
-	case KindAgent:
-	case KindIntegration, KindProgram:
-		return Package{}, refuse("kind", "kind %s is not supported yet; this release adds agent packages only", p.Kind)
+	case KindAgent, KindIntegration, KindPolicy:
+	case KindProgram:
+		return Package{}, refuse("kind", "kind %s is not supported yet; this release adds agent, integration and policy packages only", p.Kind)
 	default:
 		return Package{}, refuse("kind", "must be %s", strings.Join(kinds, ", "))
+	}
+	if r := noDecimals(m, "", p.Kind); r != nil {
+		return Package{}, r
 	}
 	v, present := m["version"]
 	n, isInt := v.(int)
@@ -342,7 +367,14 @@ func fromTree(tree any) (Package, error) {
 		return Package{}, refuse("spec", "must be an object: the body of the %s's create request", p.Kind)
 	}
 	p.Spec = sm
-	if r := checkAgent(p); r != nil {
+	check := checkAgent
+	switch p.Kind {
+	case KindIntegration:
+		check = checkIntegration
+	case KindPolicy:
+		check = checkPolicy
+	}
+	if r := check(p); r != nil {
 		return Package{}, r
 	}
 	return p, nil
@@ -492,7 +524,7 @@ func inputsOf(v any) (*Inputs, *Refusal) {
 }
 
 // usesShape is a uses entry: kind/name.
-var usesShape = regexp.MustCompile(`^(agent|integration|program)/[a-z][a-z0-9_]{0,63}$`)
+var usesShape = regexp.MustCompile(`^(agent|integration|policy|program)/[a-z][a-z0-9_]{0,63}$`)
 
 func usesOf(v any) ([]string, *Refusal) {
 	if v == nil {
@@ -523,7 +555,7 @@ func CheckFile(name string, data []byte) (Package, error) {
 	folder, file := path.Base(path.Dir(name)), path.Base(name)
 	kind, ok := Folders[folder]
 	if !ok {
-		return Package{}, refuse("", "%s: a package file is in agents/, integrations/ or programs/", name)
+		return Package{}, refuse("", "%s: a package file is in agents/, integrations/, policies/ or programs/", name)
 	}
 	if !strings.HasSuffix(file, ".yaml") {
 		return Package{}, refuse("", "%s: a package file's name ends in .yaml", name)

@@ -6,6 +6,7 @@ package packages
 import (
 	"encoding/json"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/staysup/agentbus/agents"
@@ -75,7 +76,7 @@ func checkAgent(p Package) *Refusal {
 		}
 	}
 	if p.Inputs != nil {
-		for name := range p.Inputs.Properties {
+		for _, name := range sortedKeysOf(p.Inputs.Properties) {
 			if !used[name] {
 				return refuse("inputs.properties."+name, "no field of spec uses it")
 			}
@@ -177,7 +178,14 @@ type Filled struct {
 // are refused with with.<name> named.
 func FillAgent(p Package, with map[string]json.RawMessage) (Filled, *Refusal) {
 	vals := map[string]string{}
-	for name, raw := range with {
+	// By name, so the same create is refused for the same input every time.
+	names := make([]string, 0, len(with))
+	for name := range with {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		raw := with[name]
 		field := "with." + name
 		if p.Inputs == nil {
 			return Filled{}, refuse(field, "package %s takes no inputs", p.Package)

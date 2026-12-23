@@ -83,8 +83,12 @@ func (at *attempt) attach(b *jobs.RecordBatch, size int) int {
 	// sending is the next part of each piece after this batch's parts, so
 	// a piece two bodies share goes once.
 	sending := map[string]int{}
+	// A batch holds at most batchCap bytes, but always one item: a batch
+	// cut down to one part by a proxy's limit (shrinkBatch) still moves.
+	limit := at.r.batchCap()
 	room := func(n int) bool {
-		return len(b.Parts)+len(b.Bodies) < jobs.MaxBatch && size+n <= MaxRecordBatch
+		empty := size == 0 && len(b.Parts)+len(b.Bodies) == 0
+		return len(b.Parts)+len(b.Bodies) < jobs.MaxBatch && (empty || size+n <= limit)
 	}
 	// ready says the pieces are all held; else it adds their parts to b.
 	ready := func(ps []wirePiece) bool {
@@ -271,14 +275,19 @@ func (at *attempt) sendBodies(ctx context.Context, session string, final bool) (
 			return true, true
 		}
 		b := jobs.RecordBatch{Number: at.a.Number}
-		at.attach(&b, 0)
+		size := at.attach(&b, 0)
 		if len(b.Parts)+len(b.Bodies) == 0 {
 			// Nothing owed is kept yet: the next forward tries again.
 			at.r.saveOutbox(at, session, at.sent.after)
 			return true, true
 		}
 		var ack jobs.RecordAck
-		if took, answered, fived := at.send(ctx, "record", b, &ack, final); !took {
+		took, answered, fived, tooBig := at.send(ctx, b, &ack, final)
+		if tooBig {
+			at.r.shrinkBatch(size) // as forward: the same parts, in smaller batches
+			continue
+		}
+		if !took {
 			at.r.cfg.Logf("job %s: the turn's call bodies could not be sent", at.job.ID)
 			// As forward: a refusal is control's answer, and 5xx answers
 			// are counted (outbox.go).

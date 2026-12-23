@@ -31,7 +31,6 @@ package run
 // whose program printed other words brings none.
 
 import (
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -54,7 +53,6 @@ const (
 type wallHint struct {
 	writable []string // the wall's allow-list, as the wall put it in
 	tmp      string   // the turn's $TMPDIR, as its environment holds it
-	tmpReal  string   // the same, as the kernel names it
 	turn     string
 	dir      string                // the wall's own folder (Wall.Dir), where its report is
 	expected func(path string) int // the harnesses' own refused writes (expectedMatch)
@@ -162,8 +160,11 @@ func (w *wallHint) note(report []WallRefusal) string {
 		line += ". "
 		if k == hintTemp {
 			line += "To keep temporary files, use $TMPDIR"
-			if w.tmpReal != "" {
-				line += " (" + w.tmpReal + ")"
+			// The turn's TMPDIR exactly, its trailing slash too: the
+			// runner names it by its real path (rootPathOf), as the
+			// wall's report names what it refused (2026-12-22).
+			if w.tmp != "" {
+				line += " (" + w.tmp + ")"
 			}
 			line += "."
 		} else {
@@ -198,11 +199,7 @@ func refusedAction(op string) string {
 // environment holds it; dir the wall's own folder; expected the harnesses'
 // own refused writes, which a note never names.
 func newWallHint(writable []string, tmp, turn, dir string, expected func(string) int) *wallHint {
-	real := strings.TrimSuffix(tmp, "/")
-	if r, err := filepath.EvalSymlinks(real); err == nil {
-		real = r
-	}
-	return &wallHint{writable: writable, tmp: tmp, tmpReal: real, turn: turn, dir: dir, expected: expected}
+	return &wallHint{writable: writable, tmp: tmp, turn: turn, dir: dir, expected: expected}
 }
 
 // generalHint is the note for a refusal the wall's report does not hold: every
@@ -217,7 +214,7 @@ func generalHint(writable []string, tmp, turn string) string {
 		b.WriteString("  - " + p + "\n")
 	}
 	if tmp != "" {
-		b.WriteString("- Temporary files go in $TMPDIR, which is " + tmp + ", never in /tmp or the system's temp folder. " +
+		b.WriteString("- Temporary files go in $TMPDIR, which is " + tmp + ", never elsewhere in /tmp or in the system's temp folder. " +
 			"Give mktemp a template there: mktemp \"$TMPDIR/x.XXXXXX\".\n")
 	}
 	b.WriteString("- Processes: the wall may refuse programs that list or inspect the machine's processes, such as ps and top. " +

@@ -103,7 +103,7 @@ func TestUpAPIKeyOnlyOnRecordedCalls(t *testing.T) {
 			t.Cleanup(svc.stop)
 			tok := readToken(t, home)
 			var replies []string
-			if code, _ := sendAPI(t, svc, tok, "PUT", "/api/v0/subscriptions/"+tc.key+"/key", map[string]any{"key": keys[tc.key]}); code != http.StatusNoContent {
+			if code, _ := putSecret(t, svc, tok, "model/"+tc.key, keys[tc.key]); code != http.StatusOK {
 				t.Fatalf("set the key: %d", code)
 			}
 			code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": tc.harness + " on its key", "harness": tc.harness, "access": "api"})
@@ -246,7 +246,7 @@ func TestUpAPIKeyOnlyOnRecordedCalls(t *testing.T) {
 			}
 			svc.stop() // the log's last lines are written once it has stopped
 			filepath.WalkDir(home, func(p string, d fs.DirEntry, err error) error {
-				if err != nil || d.IsDir() || strings.HasSuffix(p, tc.key+".key.json") {
+				if err != nil || d.IsDir() || strings.HasSuffix(p, filepath.Join(secretsDir, "model."+tc.key+".json")) {
 					return nil
 				}
 				if b, _ := os.ReadFile(p); strings.Contains(string(b), k) {

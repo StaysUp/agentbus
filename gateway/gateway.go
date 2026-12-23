@@ -31,6 +31,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/staysup/agentbus/tokenshape"
 	"io"
 	"log"
 	"net"
@@ -48,6 +49,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 	"github.com/staysup/agentbus/adapter"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/redact"
 )
 
@@ -155,7 +157,7 @@ func rememberCredentials(h http.Header, rawQuery string) {
 		// The credential after a scheme ("Bearer sk-..."); a value with no
 		// space is remembered whole.
 		redact.Known.RememberHeader(v)
-		redact.Known.Remember(agentBusTokens(v)...)
+		redact.Known.Remember(tokenshape.Tokens(v)...)
 	}
 	// A value under redact.MinCredential is remembered with its name only,
 	// so it is hidden beside that name and never as a bare word.
@@ -253,6 +255,14 @@ func New(upstream *url.URL, a adapter.Adapter, sink event.Sink) *Gateway {
 				if rl != nil && rl.Header != nil {
 					rl.Header(r.Out.Header)
 				}
+				// Send puts the credential on the copy it sends: the
+				// agent's stand-in goes here, so nothing on its way carries
+				// it.
+				if rl != nil && rl.Send != nil {
+					for _, h := range credentialHeaders {
+						r.Out.Header.Del(h)
+					}
+				}
 				if c := credOf(r.In.Context()); c != nil && c.header != nil {
 					c.header(r.Out.Header)
 				}
@@ -268,7 +278,7 @@ func New(upstream *url.URL, a adapter.Adapter, sink event.Sink) *Gateway {
 			}
 			rememberCredentials(r.Out.Header, r.Out.URL.RawQuery)
 		},
-		Transport:      rememberReply{refuser{waitUp{g: g, next: vendorGuard{g: g, next: transport}}}},
+		Transport:      rememberReply{refuser{waitUp{g: g, next: vendorGuard{g: g, next: relaySend{next: transport}}}}},
 		FlushInterval:  -1,
 		ModifyResponse: g.modifyResponse,
 		ErrorHandler:   g.errorHandler,
@@ -370,6 +380,9 @@ type exchange struct {
 	// earlier card (approvals.go).
 	rules     Rules
 	allowOnce []string
+	// replaced: the run turn's replaced tools (Guard.Replaced), refused in
+	// the reply whatever the rules.
+	replaced []harness.Replacement
 	// edited: what AgentBus changed in the harness's request (Rewrite's
 	// Edited, or a relayed call's EditedHeader), put on model.responded.
 	edited []string
@@ -389,6 +402,9 @@ type exchange struct {
 	model string
 	// signin: whose plan the call is on, or zero (plan.go).
 	signin Signin
+	// secret is the name of the secret a relayed call is sent with
+	// (Relayed.Secret), or "": its model.requested names it.
+	secret string
 	// own: the call is of a turn on its tool's own login, sent to the
 	// vendor with the agent's own credential and recorded here (own.go).
 	// runTurn is the turn its path names, which its plan readings carry.
@@ -835,6 +851,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 				Unlisted: g.guard.Unlisted(session, runTurn),
 			}
 			ex.allowOnce = g.guard.AllowOnce(session, runTurn)
+			ex.replaced = g.guard.Replaced(session, runTurn)
 		}
 		var replayed int
 		// A call off the turn's line still goes to the rewriter, whose own
@@ -958,7 +975,7 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 	// for no encoding (Accept-Encoding is dropped); a reply compressed anyway
 	// is not guarded.
 	guarded := false
-	if (ex.rules.guards() || len(ex.allowOnce) > 0) && !ex.probe && status == http.StatusOK {
+	if (ex.rules.guards() || len(ex.allowOnce) > 0 || len(ex.replaced) > 0) && !ex.probe && status == http.StatusOK {
 		switch strings.ToLower(strings.TrimSpace(header.Get("Content-Encoding"))) {
 		case "", "identity":
 			guarded = true
@@ -1338,6 +1355,9 @@ func (g *Gateway) emit(ex *exchange, evs []event.Event) {
 			e.Model = ex.model
 		case e.Kind == event.ModelResponded && e.Model == "":
 			e.Model = ex.model
+		}
+		if e.Kind == event.ModelRequested && ex.secret != "" {
+			e.Secret = ex.secret
 		}
 		if e.Kind == event.ModelResponded && len(ex.edited) > 0 {
 			e.Edited = ex.edited

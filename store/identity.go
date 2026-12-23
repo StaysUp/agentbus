@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
@@ -89,8 +90,10 @@ func identitySeed(x execer, session, turn string) (event.Event, bool, error) {
 	if err != nil {
 		return e, false, err
 	}
-	err = json.Unmarshal([]byte(raw), &e)
-	return e, err == nil, err
+	if err := json.Unmarshal([]byte(raw), &e); err != nil {
+		return e, false, fmt.Errorf("%w: read turn %s: %w", ErrNeverStored, turn, err)
+	}
+	return e, true, nil
 }
 
 const identitySeedOrder = ` ORDER BY CASE kind WHEN 'turn.started' THEN 0 WHEN 'run.started' THEN 1 ELSE 2 END, seq LIMIT 1`

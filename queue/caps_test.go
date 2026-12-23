@@ -209,8 +209,9 @@ func TestAddedColumns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The columns as an earlier build made them: none.
-	for _, s := range []string{`ALTER TABLE runners DROP COLUMN caps`, `ALTER TABLE runners DROP COLUMN folder_since`, `ALTER TABLE copies DROP COLUMN snapshot`} {
+	// The columns as an earlier build made them: none, and so no trigger
+	// that reads them (runners_named, due.go).
+	for _, s := range []string{`DROP TRIGGER runners_named`, `ALTER TABLE runners DROP COLUMN caps`, `ALTER TABLE runners DROP COLUMN folder_since`, `ALTER TABLE copies DROP COLUMN snapshot`} {
 		if _, err := q.db.Exec(s); err != nil {
 			t.Fatal(err)
 		}

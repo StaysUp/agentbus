@@ -3,9 +3,10 @@ package jobs
 // Control's gateway for runners' model calls. A runner holds no secret: its
 // agent's model calls carry the turn's stand-in as their credential
 // (AttemptStarted.StandIn, tokens.go), the runner's own gateway sends them
-// here, and the relay swaps the stand-in for the real credential on the way
-// out: an API key from control's environment or set in Settings (package
-// credentials). A plan turn's calls never come here since 0.6.11: they go to
+// here, and the relay sends each with the real credential in the stand-in's
+// place: a model key, the secret model/<name> of control's secret store
+// (Upstream.Key). The relay never reads it: the store sends the call with it
+// (credentials.Call). A plan turn's calls never come here since 0.6.11: they go to
 // the vendor on the tool's own login on the runner's machine (own.go). The vendor's reply goes back as it came.
 //
 // Which credential, by one rule: that of the agent the stand-in's job names,
@@ -58,6 +59,12 @@ type Upstream struct {
 	// as "v1internal:" for agy's Code Assist methods. Any other path gets
 	// no credential.
 	Under string
+	// Key is the model key its calls get, or nil: none (a plan's vendor,
+	// whose calls the relay refuses since 0.6.11).
+	Key *ModelKey
+	// Via sends its calls with their key (credentials.Call). Nil: a sender
+	// with the settings a gateway's own transport has (vendorTransport).
+	Via *credentials.Sender
 	// Gateways record the calls relayed here, each forwarding to URL: the
 	// first whose adapter records a call takes it, and the first takes any
 	// other, which it refuses with no credential (gateway/recorded.go). One
@@ -65,6 +72,32 @@ type Upstream struct {
 	// one.
 	Gateways []*gateway.Gateway
 }
+
+// ModelKey is the key an Upstream's calls get: the secret, the header that
+// carries it, and its name for the person.
+type ModelKey struct {
+	// Secret is model/<name> (credentials.ModelKey).
+	Secret credentials.Name
+	// Header carries it, such as X-Api-Key. Empty: Authorization, as
+	// Bearer <key>.
+	Header string
+	// Label is its name for the person, such as Anthropic API key.
+	Label string
+}
+
+// via is the sender of up's keyed calls.
+func (up Upstream) via() *credentials.Sender {
+	if up.Via != nil {
+		return up.Via
+	}
+	return defaultVia
+}
+
+// defaultVia sends keyed calls as a gateway's own transport sends any other:
+// Go's default settings (credentials.NewSender), with no compression asked
+// for, so the agent gets the vendor's reply as the vendor sent it
+// (gateway.New).
+var defaultVia = credentials.NewSender(credentials.SenderOptions{DisableCompression: true})
 
 // gatewayFor is the gateway of gs that takes a call of method on path: the
 // first whose adapter records it, or the first, which refuses it.
@@ -161,7 +194,11 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request) {
 	rl.Prepare = func(rl *gateway.Relayed) {
 		rl.Exchange = s.exchangeOf(r, session, j.Turn)
 		if g.Credentialed(r.Method, rl.Path) {
-			rl.Header, rl.Signin, rl.Refuse = s.turnCredential(j, up)
+			var secret credentials.Name
+			rl.Send, secret, rl.Refuse = s.turnCredential(j, up)
+			if rl.Send != nil {
+				rl.Secret = secret.String()
+			}
 		}
 	}
 	g.ServeRelayed(w, r, rl)
@@ -186,44 +223,51 @@ const (
 	otherTurn = "the call's stand-in is another turn's than its path names; control adds a credential only to a turn's own calls"
 )
 
-// turnCredential is the credential for one call of j's turn on up: what
-// sets it on the request to the vendor, a key (control holds no personal
-// login since 0.6.11, so no relayed call is on a plan); or the refusal
-// answered in the vendor's place. The one answer, whether the call
-// came over the relay from a runner or from a gateway of agentbus up in
-// this process (Local).
-func (s *Server) turnCredential(j queue.Job, up Upstream) (func(http.Header), gateway.Signin, *gateway.Refusal) {
-	cred, status, why := s.credential(j, up)
-	// Read again after the credential: the call's stand-in was checked when
-	// it arrived, and the record and a renewal since can take a while. A
-	// revoke that committed in between gets no key handed out.
+// turnCredential is how one call of j's turn on up is sent with its key:
+// the store puts it on the request it sends to the vendor (credentials.Call);
+// or the refusal answered in the vendor's place. Control holds no personal
+// login since 0.6.11, so no relayed call is on a plan. The one answer,
+// whether the call came over the relay from a runner or from a gateway of
+// agentbus up in this process (Local).
+func (s *Server) turnCredential(j queue.Job, up Upstream) (gateway.Send, credentials.Name, *gateway.Refusal) {
+	key, status, why := s.credential(j, up)
+	// Read again after the key's status: the call's stand-in was checked
+	// when it arrived, and the record since can take a while. A revoke that
+	// committed in between gets no key handed out.
 	if why == "" && !s.treeLive(j) {
 		status, why = http.StatusUnauthorized, noTurn
 	}
 	if why != "" {
-		return nil, gateway.Signin{}, refusal(status, why)
+		return nil, credentials.Name{}, refusal(status, why)
 	}
-	return credentialHeader(cred), gateway.Signin{}, nil
+	return s.sendWith(j, key, up.URL.Host, up.via()), key.Secret, nil
 }
 
-// credentialHeader sets cred on a request to the vendor, in place of the
-// agent's stand-in.
-func credentialHeader(cred credentials.Cred) func(http.Header) {
-	return func(h http.Header) {
-		// The agent's stand-in is in one of these: it goes, whichever
-		// header the real credential takes.
-		h.Del("X-Api-Key")
-		h.Del("X-Goog-Api-Key")
-		h.Del("Authorization")
-		if cred.Header == "" {
-			h.Set("Authorization", "Bearer "+cred.Token)
-		} else {
-			h.Set(cred.Header, cred.Token)
+// sendWith sends a call of j's to host with key's secret on it, through the
+// store: the relay never holds the key. A key removed since the call's
+// check is answered in the vendor's place with where to set it.
+func (s *Server) sendWith(j queue.Job, key ModelKey, host string, via *credentials.Sender) gateway.Send {
+	return func(req *http.Request) (*http.Response, error) {
+		var resp *http.Response
+		err := s.cfg.Secrets.Use(key.Secret, credentials.Call{Req: req, Host: host, Header: key.Header, Via: via, Reply: &resp})
+		var missing *credentials.Missing
+		if errors.As(err, &missing) {
+			if resp != nil && resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+			if s.Logf != nil {
+				s.Logf("relay.key_refused session=%s turn=%s secret=%s", assignedSession(j), j.Turn, key.Secret)
+			}
+			return refusal(http.StatusForbidden, keyMissing(key)).Reply(req), nil
 		}
-		for k, v := range cred.Headers {
-			h.Set(k, v)
-		}
+		return resp, err
 	}
+}
+
+// keyMissing says that key is not set, and where to set it.
+func keyMissing(key ModelKey) string {
+	return "no " + key.Label + " is set on control: set it as the secret " + key.Secret.String() +
+		" (PUT /api/v0/secrets/" + key.Secret.String() + ` with {"value": "..."}, or the cockpit's secrets page)`
 }
 
 func refusal(status int, why string) *gateway.Refusal {
@@ -267,20 +311,19 @@ func (s *Server) TurnGate() gateway.Credential {
 	}
 }
 
-// credential is what control adds to the calls of j's turn on up, or the
+// credential is the key control adds to the calls of j's turn on up, or the
 // status and words of the refusal.
-func (s *Server) credential(j queue.Job, up Upstream) (credentials.Cred, int, string) {
-	none := credentials.Cred{}
+func (s *Server) credential(j queue.Job, up Upstream) (ModelKey, int, string) {
 	sp, why := s.agentOf(j)
 	if why != "" {
-		return none, http.StatusForbidden, why
+		return ModelKey{}, http.StatusForbidden, why
 	}
 	access := sp.Access
 	if access == "" {
 		access = credentials.AccessSubscription
 	}
 	if access != up.Access {
-		return none, http.StatusForbidden, "this turn's agent reaches its model by " + access + ", so control adds no credential to a call on this path"
+		return ModelKey{}, http.StatusForbidden, "this turn's agent reaches its model by " + access + ", so control adds no credential to a call on this path"
 	}
 	// A subscription, or a vendor's API key, goes to its own vendor only.
 	if access == credentials.AccessSubscription || access == credentials.AccessAPI {
@@ -289,24 +332,52 @@ func (s *Server) credential(j queue.Job, up Upstream) (credentials.Cred, int, st
 			if access == credentials.AccessAPI {
 				what = "API key"
 			}
-			return none, http.StatusForbidden, "this turn's agent runs " + sp.Harness + ", so control adds its " + what + " to no call on this path"
+			return ModelKey{}, http.StatusForbidden, "this turn's agent runs " + sp.Harness + ", so control adds its " + what + " to no call on this path"
 		}
 	}
-	if s.cfg.Credentials == nil {
-		return none, http.StatusForbidden, "control keeps no credentials for runners"
+	key, status, why := s.keyOf(sp, &up)
+	if why != "" && status == http.StatusInternalServerError && s.Logf != nil {
+		s.Logf("relay.credential_failed session=%s turn=%s access=%s", assignedSession(j), j.Turn, access)
 	}
-	cred, err := s.cfg.Credentials.Credential(credentials.Need{Access: access, Harness: sp.Harness, KeyEnv: sp.KeyEnv})
-	var missing *credentials.Missing
+	return key, status, why
+}
+
+// upstreamOf is the upstream a call of access and harness goes to: for api,
+// its harness's vendor; for any other, the one of that access. Nil: none.
+func (s *Server) upstreamOf(access, harness string) *Upstream {
+	for _, up := range s.cfg.Relay {
+		if up.Access == access && (access != credentials.AccessAPI || up.Harness == harness) {
+			return &up
+		}
+	}
+	return nil
+}
+
+// keyOf is the key up's calls get for sp's turn, read for its status only,
+// or the status and words of the refusal: no key for up, or none set.
+func (s *Server) keyOf(sp queue.Spec, up *Upstream) (ModelKey, int, string) {
+	access := sp.Access
+	if access == "" {
+		access = credentials.AccessSubscription
+	}
+	if up == nil || up.Key == nil {
+		return ModelKey{}, http.StatusForbidden, "control adds no credential for access " + access
+	}
+	if s.cfg.Secrets == nil {
+		return ModelKey{}, http.StatusForbidden, "control keeps no credentials for runners"
+	}
+	key := *up.Key
+	st, err := s.cfg.Secrets.Status(key.Secret)
 	switch {
-	case errors.As(err, &missing):
-		return none, http.StatusForbidden, missing.Why
 	case err != nil:
-		if s.Logf != nil {
-			s.Logf("relay.credential_failed session=%s turn=%s access=%s", assignedSession(j), j.Turn, access)
-		}
-		return none, http.StatusInternalServerError, "control could not read its credentials"
+		return ModelKey{}, http.StatusInternalServerError, "control could not read its credentials"
+	case st.Unusable:
+		return ModelKey{}, http.StatusForbidden, "the " + key.Label + " kept on control (the secret " + key.Secret.String() +
+			") cannot be used: set it again with PUT /api/v0/secrets/" + key.Secret.String()
+	case !st.Set:
+		return ModelKey{}, http.StatusForbidden, keyMissing(key)
 	}
-	return cred, 0, ""
+	return key, 0, ""
 }
 
 // agentOf is the agent whose credential j's calls get: the agent j names,
