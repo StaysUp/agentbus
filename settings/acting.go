@@ -47,7 +47,7 @@ func As(s Store, by json.RawMessage) Store {
 
 // addColumns gives tables made by an older release the columns added
 // since: on changes, actor (0.6.16) and package (0.7.0); on agents, version
-// (0.7.1), which reads 0 on a row stored before it.
+// (#609), which reads 0 on a row stored before it.
 func addColumns(db *sql.DB) error {
 	for _, t := range []struct {
 		table, decl string

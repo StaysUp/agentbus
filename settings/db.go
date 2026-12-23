@@ -84,7 +84,8 @@ type AgentRow struct {
 	From json.RawMessage
 	// Version is the settings version the row's last change made, which
 	// SetAgentAt sets: it moves up with every change and never repeats, a
-	// remove too. 0 for a row stored before 0.7.1 and for a starter row.
+	// remove too. 0 for a row stored before agents had versions and for a
+	// starter row.
 	Version int64
 }
 

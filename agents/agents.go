@@ -79,7 +79,7 @@ type Agent struct {
 	// moves up with every change and never repeats, so a write that names
 	// it (UpdateIf, RemoveIf) is refused once another changed the agent. 0
 	// for a default the person never changed and an agent stored before
-	// 0.7.1, until its next change.
+	// agents had versions, until its next change.
 	Version int64 `json:"-"`
 }
 

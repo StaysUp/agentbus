@@ -8,7 +8,7 @@ import (
 
 // An agent's row keeps the settings version its last change made: every
 // change moves it on, a remove too, and a reopen reads it back. A database
-// made before 0.7.1, without the agents' version column, gets it when
+// made before agents had versions, without the column, gets it when
 // opened, and its rows read version 0 until their next change.
 func TestAgentRowKeepsItsVersion(t *testing.T) {
 	path := filepath.Join(t.TempDir(), DBFile)
