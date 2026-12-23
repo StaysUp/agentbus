@@ -397,12 +397,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	default:
 		// The cockpit's one-time sign-in link: printed, never the token.
 		link := signInLink(svc.addr, svc.api.NewSignInCode())
-		fmt.Fprint(stdout, signInLines(link))
-		if c.mode == modeUp && !c.noOpen {
-			if why := openBrowser(home, link, getenv); why != "" {
-				fmt.Fprint(stdout, noBrowserLines(why, link))
-			}
-		}
+		printSignInLink(stdout, home, link, c.mode == modeUp && !c.noOpen, getenv)
 	}
 
 	// up's built-in runner leaves on its own once it retired (builtin.go).

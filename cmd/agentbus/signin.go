@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"io"
 	"net"
 	"net/url"
 	"os"
@@ -35,6 +36,18 @@ func signInLink(listen, code string) string {
 func signInLines(link string) string {
 	return fmt.Sprintf("\nOpen the cockpit (the link works once, for %d minutes; run agentbus open for a new one):\n  %s\n\n",
 		int(api.SignInTTL.Minutes()), link)
+}
+
+// printSignInLink prints the sign-in link, and when opening was asked and
+// no browser opens, why. up -open and open share it, so the message reads
+// the same from both.
+func printSignInLink(stdout io.Writer, home, link string, tryOpen bool, getenv func(string) string) {
+	fmt.Fprint(stdout, signInLines(link))
+	if tryOpen {
+		if why := openBrowser(home, link, getenv); why != "" {
+			fmt.Fprint(stdout, noBrowserLines(why, link))
+		}
+	}
 }
 
 // linkHost is the host and port a browser on this machine reaches a
@@ -146,12 +159,12 @@ func sshForwardLines(link string) string {
 	case isRoutableIPv6(host):
 		return "No browser opened: this is an SSH session, and the link above uses IPv6 (" + host + "), which has no simple tunnel form. If your browser reaches it directly over a trusted network, just open the link above; otherwise restart with -listen 127.0.0.1:" + port + " and use the new link.\n"
 	case host != "127.0.0.1":
-		return "No browser opened: this is an SSH session. If your browser reaches " + host + " directly over a trusted network or VPN, just open the link above: no tunnel needed. Otherwise, on your own machine (not in this shell), run the same ssh command you used to get here, with this added before its target (replace <host>; leave it running):\n" +
+		return "No browser opened: this is an SSH session. If your browser reaches " + host + " directly over a trusted network or VPN, just open the link above: no tunnel needed. Otherwise, on your own machine (not in this shell), run (replace <host> with the ssh target you used to get here; leave it running):\n" +
 			"  ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:" + port + ":" + host + ":" + port + " <host>\n" +
 			"then open this link on your own machine (the same sign-in, through the tunnel):\n" +
 			"  " + forwardLocalURL(link, port) + "\n"
 	default:
-		return "No browser opened: this is an SSH session, and the link above is that machine's loopback. If it does not open on your machine, forward it first. On your own machine (not in this shell), run the same ssh command you used to get here, with this added before its target (replace <host>; leave it running, then open the link above):\n" +
+		return "No browser opened: this is an SSH session, and the link above is this machine's loopback. If it does not open on your machine, forward it first. On your own machine (not in this shell), run (replace <host> with the ssh target you used to get here; leave it running, then open the link above):\n" +
 			"  ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:" + port + ":127.0.0.1:" + port + " <host>\n" +
 			"The two " + port + "s must match. If ssh says the port is taken, stop what holds it on your machine, or restart with -listen 127.0.0.1:NEWPORT and use the new link.\n"
 	}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
@@ -434,6 +435,52 @@ func TestOpenBrowserAnswersWhy(t *testing.T) {
 	}
 }
 
+// The sign-in block prints the link, and when opening was asked and no
+// browser opens, why: up -open over SSH prints the forward lines, plain up
+// prints the link alone.
+func TestPrintSignInLink(t *testing.T) {
+	t.Parallel()
+	ssh := func(k string) string {
+		if k == "SSH_CONNECTION" {
+			return "1 2 3 4"
+		}
+		return ""
+	}
+	none := func(string) string { return "" }
+	link := "http://127.0.0.1:8787/?t=abc"
+	for _, tc := range []struct {
+		name    string
+		tryOpen bool
+		getenv  func(string) string
+		want    []string
+		absent  []string
+	}{
+		{"up -open over ssh", true, ssh,
+			[]string{link, "No browser opened: this is an SSH session", "ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8787:127.0.0.1:8787 <host>"},
+			nil},
+		{"up without -open over ssh", false, ssh,
+			[]string{link},
+			[]string{"No browser opened"}},
+		{"up -open with no display", true, none,
+			[]string{link, "No browser opened: no display here"},
+			nil},
+	} {
+		var out bytes.Buffer
+		printSignInLink(&out, t.TempDir(), link, tc.tryOpen, tc.getenv)
+		got := out.String()
+		for _, w := range tc.want {
+			if !strings.Contains(got, w) {
+				t.Errorf("%s: missing %q in:\n%s", tc.name, w, got)
+			}
+		}
+		for _, a := range tc.absent {
+			if strings.Contains(got, a) {
+				t.Errorf("%s: unwanted %q in:\n%s", tc.name, a, got)
+			}
+		}
+	}
+}
+
 // The no-browser lines say why and what to do: the SSH lines carry the
 // forward with the link's own host and port, the others point at the link
 // above.
@@ -449,7 +496,7 @@ func TestNoBrowserLines(t *testing.T) {
 			"ssh loopback default port",
 			noBrowserSSH,
 			"http://127.0.0.1:8787/?t=abc",
-			"No browser opened: this is an SSH session, and the link above is that machine's loopback. If it does not open on your machine, forward it first. On your own machine (not in this shell), run the same ssh command you used to get here, with this added before its target (replace <host>; leave it running, then open the link above):\n" +
+			"No browser opened: this is an SSH session, and the link above is this machine's loopback. If it does not open on your machine, forward it first. On your own machine (not in this shell), run (replace <host> with the ssh target you used to get here; leave it running, then open the link above):\n" +
 				"  ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8787:127.0.0.1:8787 <host>\n" +
 				"The two 8787s must match. If ssh says the port is taken, stop what holds it on your machine, or restart with -listen 127.0.0.1:NEWPORT and use the new link.\n",
 		},
@@ -457,7 +504,7 @@ func TestNoBrowserLines(t *testing.T) {
 			"ssh loopback custom port",
 			noBrowserSSH,
 			"http://127.0.0.1:9000/?t=abc",
-			"No browser opened: this is an SSH session, and the link above is that machine's loopback. If it does not open on your machine, forward it first. On your own machine (not in this shell), run the same ssh command you used to get here, with this added before its target (replace <host>; leave it running, then open the link above):\n" +
+			"No browser opened: this is an SSH session, and the link above is this machine's loopback. If it does not open on your machine, forward it first. On your own machine (not in this shell), run (replace <host> with the ssh target you used to get here; leave it running, then open the link above):\n" +
 				"  ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:9000:127.0.0.1:9000 <host>\n" +
 				"The two 9000s must match. If ssh says the port is taken, stop what holds it on your machine, or restart with -listen 127.0.0.1:NEWPORT and use the new link.\n",
 		},
@@ -465,7 +512,7 @@ func TestNoBrowserLines(t *testing.T) {
 			"ssh lan link",
 			noBrowserSSH,
 			"http://192.168.1.10:9003/?t=abc",
-			"No browser opened: this is an SSH session. If your browser reaches 192.168.1.10 directly over a trusted network or VPN, just open the link above: no tunnel needed. Otherwise, on your own machine (not in this shell), run the same ssh command you used to get here, with this added before its target (replace <host>; leave it running):\n" +
+			"No browser opened: this is an SSH session. If your browser reaches 192.168.1.10 directly over a trusted network or VPN, just open the link above: no tunnel needed. Otherwise, on your own machine (not in this shell), run (replace <host> with the ssh target you used to get here; leave it running):\n" +
 				"  ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:9003:192.168.1.10:9003 <host>\n" +
 				"then open this link on your own machine (the same sign-in, through the tunnel):\n" +
 				"  http://127.0.0.1:9003/?t=abc\n",
