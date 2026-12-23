@@ -168,8 +168,8 @@ From before [0.6.11](https://github.com/StaysUp/agentbus/releases/tag/v0.6.11): 
 ## Known limits
 
 - **Windows** is not supported yet.
-- **Ubuntu 24.04 and later:** Copy is slow until AgentBus's AppArmor profile is installed. This
-  install puts it in place:
+- **Ubuntu 24.04 and later:** Without AgentBus's AppArmor profile, Copy is slow and the wall may not
+  start, so Copy and Sandbox turns do not run. This install puts the profile in place:
   `curl -fsSL https://raw.githubusercontent.com/staysup/agentbus/main/install.sh | sudo AGENTBUS_INSTALL_DIR=/usr/local/bin sh`
 - **Copy protects your code, not your secrets.** Agents read what your terminal reads:
   `~/.aws`, `~/.ssh`, git credentials, a `.env`.

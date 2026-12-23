@@ -199,3 +199,44 @@ func TestJoinAndLoginAreOne(t *testing.T) {
 		}
 	}
 }
+
+// onDelete is a transport that calls f before it carries a DELETE.
+type onDelete struct {
+	f    func()
+	next http.RoundTripper
+}
+
+func (o onDelete) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == "DELETE" {
+		o.f()
+	}
+	return o.next.RoundTrip(r)
+}
+
+// Ctrl-C while agentbus join waits: it says it stopped waiting at once,
+// before it tells control, and control lists the request no more.
+func TestJoinStoppedWithdrawsItsRequest(t *testing.T) {
+	t.Parallel()
+	srv, _, q := loginControl(t)
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	var out syncBuf
+	said := make(chan bool, 1)
+	d := testDeps(srv, ctx)
+	d.http = &http.Client{Transport: onDelete{f: func() {
+		said <- strings.Contains(out.String(), "stopped waiting")
+	}, next: srv.Client().Transport}}
+	done := make(chan int, 1)
+	go func() { done <- runLogin([]string{srv.URL, "-name", "box"}, t.TempDir(), &out, &out, d) }()
+	waitCode(t, &out)
+	stop()
+	if code := <-done; code == 0 {
+		t.Fatalf("exit 0 after Ctrl-C: %s", out.String())
+	}
+	if !<-said {
+		t.Fatalf("the request was withdrawn before the line was shown: %s", out.String())
+	}
+	if pend, err := q.PendingLogins(queue.DefaultTeam); err != nil || len(pend) != 0 {
+		t.Fatalf("still waiting: %v %v", pend, err)
+	}
+}

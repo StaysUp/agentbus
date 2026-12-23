@@ -22,6 +22,7 @@ import (
 
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
 )
@@ -74,15 +75,15 @@ var (
 )
 
 var secretRoutes = []route{
-	{method: "GET", path: "/api/v0/secrets", op: "listSecrets", action: run.ActRead,
+	{method: "GET", path: "/api/v0/secrets", op: "listSecrets", level: policy.Permissions, action: run.ActAdmin,
 		at:      atNothing,
 		tag:     "Settings",
 		summary: "List secrets",
 		doc: "The secrets control keeps, by name: whether each is set, when, by whom, the store that keeps it, and its version. Never a value. " +
-			noReadDoc + atRestDoc + "A turn token may read the list too: names, never a value. No body is read.",
+			noReadDoc + atRestDoc + "An API key or a Direct agent's turn only: which secrets are set is the owner's, at level permissions as their writes are, so a Copy or Sandbox turn gets 403 (0.7.3; before, any turn token read the names). No body is read.",
 		replies: []reply{ok(200, SecretList{}, "The secrets."), badRequest, fail(404, noSecrets), storeFailed},
 		serve:   plain((*API).listSecrets)},
-	{method: "PUT", path: "/api/v0/secrets/{kind}/{name}", op: "setSecret", action: run.ActAdmin,
+	{method: "PUT", path: "/api/v0/secrets/{kind}/{name}", op: "setSecret", level: policy.Permissions, action: run.ActAdmin,
 		tag:     "Settings",
 		summary: "Set a secret",
 		doc: "Keep a secret under its name, in place of any value set before. " + secretNameDoc + " " +
@@ -92,12 +93,13 @@ var secretRoutes = []route{
 			"Model keys are secrets of kind model: model/anthropic (claude's access api), model/openai (codex's), model/gemini (agy's), model/openrouter (access openrouter) and model/xai (the xai provider). " +
 			"Control's relay sends each agent's model calls with its key, which the agent never holds (it gets a placeholder); a turn whose key is not set is refused before it starts with the name to set. A key is used only for its own vendor's host. " +
 			"The cockpit's Keys tab reads whether each is set from api_keys in GET /api/v0/subscriptions too. " +
+			"An integration's secret, integration/<name>, is used by its integration (POST /api/v0/integrations): set while that integration is kept, it binds the integration to the new version, so a call started before the set is refused and one after takes the new value. " +
 			"The reply is the secret's status, with its new version, which ETag also carries. An API key or a Direct agent's turn only.",
 		body:    SecretInput{},
 		headers: secretWriteHeaders,
 		replies: []reply{ok(200, SecretStatus{}, "Kept."), badRequest, secretsMissing, secretChanged, secretNoMatch, secretNotKept},
 		serve:   plain((*API).setSecret)},
-	{method: "DELETE", path: "/api/v0/secrets/{kind}/{name}", op: "removeSecret", action: run.ActAdmin,
+	{method: "DELETE", path: "/api/v0/secrets/{kind}/{name}", op: "removeSecret", level: policy.Permissions, action: run.ActAdmin,
 		tag:     "Settings",
 		summary: "Remove a secret",
 		doc: "Forget a secret. " + secretNameDoc + " " +
@@ -243,15 +245,33 @@ func (a *API) setSecret(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// An integration's secret, set while the integration is kept, binds it
+	// to the new version (integration.Record.SecretVersion), in one step
+	// with the set: no remove or add of the integration comes between. The
+	// lock is taken inside withLive, in the order an add and a remove take
+	// them.
+	integ, isInteg := strings.CutPrefix(n.String(), "integration/")
 	var s credentials.Status
+	var bindErr error
 	err = a.withLive(r, func() error {
+		if isInteg {
+			a.toolsMu.Lock()
+			defer a.toolsMu.Unlock()
+		}
 		var err error
 		s, err = a.cfg.Secrets.Set(n, v, credentials.Write{By: actorOf(r), Expect: expect})
+		if err == nil && isInteg {
+			bindErr = a.cfg.Integrations.Bind(integ, s.Version)
+		}
 		return err
 	})
 	a.forgetKeyModels(n)
 	if err != nil {
 		secretWriteFailed(w, err)
+		return
+	}
+	if bindErr != nil {
+		writeError(w, http.StatusInternalServerError, "the secret was set, but the integration "+integ+" could not be bound to it: its calls are refused until the secret is set again, or the integration removed and added again")
 		return
 	}
 	w.Header().Set("ETag", strconv.Quote(s.Version))

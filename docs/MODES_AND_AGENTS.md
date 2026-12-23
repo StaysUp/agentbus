@@ -18,12 +18,13 @@ may make one from a package. An agent's description is its role, up to 16 KiB. A
 Codex turn is told the whole role. OpenCode and Antigravity turns get no instructions (see Known
 limits below), so they do not get the role either.
 
-- **Direct.** The session works in your folder itself, like your terminal. No wall, no rules.
+- **Direct.** The session works in your folder itself, like your terminal. No wall; of your
+  permission rules only Forbid applies.
   A Direct agent acts as you: it can manage AgentBus as you can, its settings, saved agents,
   keys and approvals included.
 - **Copy.** The agent can only change its own copy; your code changes only through
   Apply. Several sessions can work on the same code at
-  once. Copy has no permission rules, so nothing waits for you. A Copy agent acts only on its own
+  once. Of your permission rules only Forbid applies in Copy, so nothing waits for you. A Copy agent acts only on its own
   work: it cannot change settings, saved agents, keys or approvals.
 - **Sandbox.** Copy, with your permission rules on. Allow, Ask and Forbid in
   Settings in the cockpit decide every command and tool, so a call can wait for you or be refused.
@@ -33,6 +34,9 @@ limits below), so they do not get the role either.
   AgentBus tool, such as `tool:ask_agent`. Claude Code's own names, such as `tool:Write`, are
   not rules. A rule no agent can apply is refused when you save it, saying why. One saved
   before is kept and listed as not applying.
+  A Forbid applies in every mode: Direct and Copy allow every command and tool but what you
+  forbid. OpenCode and Antigravity turns refuse to start with a forbidden command, as they do in
+  Sandbox.
 
 Copy keeps the agent's writes to its own copy. It does not hide your secrets: see
 [Known limits](../README.md#known-limits).
@@ -46,7 +50,7 @@ Copy keeps the agent's writes to its own copy. It does not hide your secrets: se
 | Docker, ssh-agent | open | open | open, as Copy |
 | Home | yours | yours, with your setup | as Copy |
 | Secrets | readable | readable | readable, as Copy |
-| Permission rules | none | none | all of them |
+| Permission rules | Forbid only | Forbid only | all of them |
 | The agent's writes reach your folder | at once | only through Review and Apply (Docker is a way past it) | as Copy |
 | On AgentBus | anything you can do | only its own work | as Copy |
 
@@ -62,7 +66,8 @@ turn on a tool's own login can read that tool's login, as the tool does in your 
 are off where the tool allows it (the table under What each agent gets); an agent asks another
 with `ask_agent`. A Codex Sandbox turn whose rules
 forbid edits is refused at its start: Codex's only edit check is its own sandbox, which cannot start
-inside the wall. In the API it is `"mode":"sandbox"` on the agent (`PUT /api/v0/agents/{id}`). Still to come:
+inside the wall. A Copy turn turns each agent's own checks off, so an OpenCode or Antigravity Copy
+turn whose rules forbid edits is refused at its start too, and so is a Codex one. In the API it is `"mode":"sandbox"` on the agent (`PUT /api/v0/agents/{id}`). Still to come:
 hidden secrets, a home of its own, a network allow-list, Docker and ssh-agent closed, and git push
 held until Apply.
 

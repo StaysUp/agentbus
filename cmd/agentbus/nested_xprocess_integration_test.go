@@ -104,5 +104,5 @@ func TestXProcNestedTurnCarriesTheOuterTurn(t *testing.T) {
 	if st := proctag.Stop(func(p proctag.Proc) bool { return p.Of(outer) }, 2*time.Second); st.Signalled == 0 {
 		t.Fatal("the outer turn's end stopped nothing")
 	}
-	waitFor(t, "the holder to be stopped", func() bool { return syscall.Kill(holder, 0) != nil })
+	waitFor(t, "the holder to be stopped", func() bool { return !alive(holder) })
 }

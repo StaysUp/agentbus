@@ -35,7 +35,15 @@ func (agy) Info() Info {
 		AlwaysOff: []Off{{Name: "subagents", Kept: false, Note: AgySubagentsUnkept}},
 		// tool:edit gives or withholds its edit rules (Edit, Args); agy
 		// asks no person, so an ask leaves edits off, as forbid does.
-		ToolRules: []ToolRule{{Name: "edit"}},
+		// Its deny of write_file and edit_file holds with its checks on, in
+		// the wall too. With them off (--dangerously-skip-permissions, a
+		// Copy turn) a deny is not known to hold: not checked live, so a
+		// Copy turn that may not edit does not start (Refusal).
+		// The gateway's guard does not read the Gemini format: forbid could
+		// be only agy's own prefix rule, which a command in another shape
+		// passes (Refusal).
+		Unguarded: true,
+		ToolRules: []ToolRule{{Name: "edit", Kept: Kept{InWall: true, Why: "agy cannot keep edits forbidden in a Copy turn, whose permission checks are off; take tool:edit off the forbid list, run it in Sandbox, or use claude"}}},
 		// Where agy sends its Code Assist calls (Wire sets it). On a Gemini
 		// key agy called GOOGLE_GEMINI_BASE_URL only, never CLOUD_CODE_URL
 		// (agy 1.5.21, 2026-12-01, both at local listeners).
@@ -311,27 +319,10 @@ func (agy) ResumeID(line []byte, current string) string {
 	return current
 }
 
-// Refuse: the gateway's guard does not read the Gemini format, so forbid
-// could only be agy's own prefix rule, which a command in another shape
-// passes. Tool and API rules are checked elsewhere (control and tool gate).
-func (agy) Refuse(t Turn) string {
-	hasShellRules := func(list []string) bool {
-		for _, r := range list {
-			f := strings.Fields(r)
-			if len(f) > 0 && !strings.HasPrefix(f[0], "tool:") && !strings.HasPrefix(f[0], "api:") {
-				return true
-			}
-		}
-		return false
-	}
-	if hasShellRules(t.Forbid) {
-		return "forbid in the Sandbox tab (Settings > Sandbox) is not enforced for agy yet; remove it, or use " + "claude or codex"
-	}
-	if hasShellRules(t.Ask) {
-		return "ask in the Sandbox tab (Settings > Sandbox) is not enforced for agy yet; remove it, or use " + "claude or codex"
-	}
-	return ""
-}
+// Refuse: nothing of its own. The gateway's guard does not read the Gemini
+// format, so a turn with forbid or ask on a shell command is refused by the
+// rule for every harness (Info.Unguarded, Refusal).
+func (agy) Refuse(Turn) string { return "" }
 
 // AgySubagentsUnkept is what each agy turn records on its turn.started
 // (Info.AlwaysOff, Unkept).
@@ -339,7 +330,8 @@ const AgySubagentsUnkept = "Antigravity cannot turn its own subagents off, so th
 
 func (agy) Args(t Turn) []string {
 	a := []string{"--output-format", "json", "--settings", agySettings(t)}
-	// Copy has no permission rules (his call, 2026-11-28): with its checks
+	// Copy has no allow or ask rules (his call, 2026-11-28; its forbids are
+	// the gateway's and the tool gate's, 2026-12-21): with its checks
 	// off every tool call is approved, outside the copy too (--dangerously-
 	// skip-permissions, listed in agy --help, 1.5.18, 2026-11-28: re-check
 	// live). A Sandbox turn keeps agy's checks. agy has no sandbox of its
@@ -409,7 +401,7 @@ func agySettings(t Turn) string {
 		perm["deny"] = deny
 	}
 	// With its checks off (a Copy turn) agy reads and writes outside its
-	// folder too, as the wall allows (Copy has no permission rules).
+	// folder too, as the wall allows (Copy has no allow or ask rules).
 	v := map[string]any{"allowNonWorkspaceAccess": t.NoChecks, "permissions": perm}
 	if t.Access == API {
 		// The Gemini API, with the key in GEMINI_API_KEY (WireAPI):

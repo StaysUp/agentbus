@@ -2,12 +2,12 @@ package run
 
 import (
 	"errors"
+	"maps"
 	"net/http"
 	"os/exec"
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/staysup/agentbus/gateway"
@@ -23,6 +23,9 @@ type runs struct {
 	live     map[*exec.Cmd]*liveTurn
 	byTurn   map[string]*liveTurn // the same runs, by turn id, for Stop
 	wg       sync.WaitGroup
+	// Each run's end (ending): its grace period and where it logs.
+	grace time.Duration
+	logf  func(string, ...any)
 }
 
 // take marks session busy, or says why not: a session runs one turn at a
@@ -64,7 +67,8 @@ func (rs *runs) start(cmd *exec.Cmd, startCmd func() error, session, turn string
 		rs.live = map[*exec.Cmd]*liveTurn{}
 		rs.byTurn = map[string]*liveTurn{}
 	}
-	lt := &liveTurn{session: session, turn: turn, tree: newProcTree(cmd.Process.Pid, joined, file), done: make(chan struct{})}
+	lt := &liveTurn{session: session, turn: turn, done: make(chan struct{}), why: map[string]bool{}}
+	lt.end = newEnding(newProcTree(cmd.Process.Pid, joined, file), turn, "session="+session+" turn="+turn, rs.grace, rs.logf, lt.done)
 	rs.live[cmd] = lt
 	rs.byTurn[turn] = lt
 	rs.wg.Add(1)
@@ -92,18 +96,11 @@ func (rs *runs) release(cmd *exec.Cmd, session string) {
 	}
 }
 
-// signal sends sig to every running child's whole tree: its group and every
-// process procTree counts in it.
-func (rs *runs) signal(sig syscall.Signal) {
+// all is every run with a child.
+func (rs *runs) all() []*liveTurn {
 	rs.mu.Lock()
-	trees := make([]*procTree, 0, len(rs.live))
-	for _, lt := range rs.live {
-		trees = append(trees, lt.tree)
-	}
-	rs.mu.Unlock()
-	for _, t := range trees {
-		t.signal(sig)
-	}
+	defer rs.mu.Unlock()
+	return slices.Collect(maps.Values(rs.live))
 }
 
 func (rs *runs) find(turn string) *liveTurn {
@@ -112,68 +109,58 @@ func (rs *runs) find(turn string) *liveTurn {
 	return rs.byTurn[turn]
 }
 
-// liveTurn is a running turn's child, for a stop.
+// liveTurn is a running turn's child, and how it ends.
 type liveTurn struct {
 	session, turn string
-	tree          *procTree
+	end           *ending
 	done          chan struct{} // closed once the child's own process exited
 
-	mu      sync.Mutex
-	exited  bool      // the child's process exited: a stop comes too late
-	stopped bool      // a stop came while it ran
-	killAt  time.Time // with stopped: when what still runs of the tree gets SIGKILL
-
-	// lingered: it ran on past its harness's end of its turn and the done
-	// grace (Engine.endLingering), which ended it.
-	lingered bool
+	mu     sync.Mutex
+	exited bool            // the child's process exited: a stop comes too late
+	why    map[string]bool // what began its end while it ran (endStop and the rest)
 }
 
-// stop marks the turn stopped, unless its child has exited. first is true for
-// the first stop, which sends the signals.
-func (lt *liveTurn) stop(killAt time.Time) (running, first bool) {
+// begin begins the turn's end for why (ending.begin), once for each why. It
+// says whether the child still ran; when it had exited it does nothing, as
+// the turn is ending by itself. A turn a person stopped does not linger.
+func (lt *liveTurn) begin(why string) (running bool) {
 	lt.mu.Lock()
-	defer lt.mu.Unlock()
 	if lt.exited {
-		return false, false
+		lt.mu.Unlock()
+		return false
 	}
-	first = !lt.stopped
-	if first {
-		lt.stopped, lt.killAt = true, killAt
+	again := lt.why[why] || (why == endLingered && lt.why[endStop])
+	if !again {
+		lt.why[why] = true
 	}
-	return true, first
+	lt.mu.Unlock()
+	if !again {
+		lt.end.begin(why)
+	}
+	return true
 }
 
 // exit marks the child's process exited, and says whether a stop came first,
 // and whether the done grace ended it.
-func (lt *liveTurn) exit() (stopped, lingered bool, killAt time.Time) {
+func (lt *liveTurn) exit() (stopped, lingered bool) {
 	lt.mu.Lock()
 	defer lt.mu.Unlock()
 	if !lt.exited {
 		lt.exited = true
 		close(lt.done)
 	}
-	return lt.stopped, lt.lingered, lt.killAt
-}
-
-// linger marks the child as ended by the done grace, unless it exited or a
-// stop came first, and says whether it did.
-func (lt *liveTurn) linger() bool {
-	lt.mu.Lock()
-	defer lt.mu.Unlock()
-	if lt.exited || lt.stopped {
-		return false
-	}
-	lt.lingered = true
-	return true
+	return lt.why[endStop], lt.why[endLingered]
 }
 
 // turnEnv is the child's environment: env, or the parent's when env is nil,
 // with none of AgentBus's own variables from the runner's environment
 // (AGENTBUS_*) and no GIT_* one (gitVar). The run sets the turn's own key
-// (harness.ToolsKeyEnv) after; an earlier value in the runner's environment,
-// such as a person's exported API key, never passes. A turn gets no
-// address of the service, no PATH entry and no word of who asked in its
-// environment: an agent reaches AgentBus through tools (0.6.12). The run
+// (harness.ToolsKeyEnv) and control's address as its runner reaches it
+// (harness.URLEnv, run.TurnURL) after; an earlier value of either in the
+// runner's environment, such as a person's exported API key, never passes.
+// A turn gets no PATH entry and no word of who asked in its environment: an
+// agent reaches AgentBus through tools (0.6.12), and joins a path the API
+// hands it, such as an integration's remote, to its address (2026-12-21). The run
 // also sets the turn's tag (proctag) after: its own turn and workspace,
 // never its runner's. A command line AgentBus runs gets no AGENTBUS_*
 // variable but its tag (commandEnv).

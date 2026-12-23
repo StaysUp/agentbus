@@ -1,0 +1,169 @@
+package jobs
+
+// turn.asked, turn.taken, on.registered and on.removed: control's record of
+// what changed in the queue with no other event, so a client that follows the
+// record need not poll GET /api/v0/turns and GET /api/v0/ons; and
+// runner.asked, runner.declined, runner.gone and runner.back, so it need not
+// poll GET /api/v0/runners for the machines. The queue marks
+// each due in the transaction that makes it true (queue/due.go); RecordDue,
+// the one place they are written, appends each under an id fixed by its job
+// or on, then clears its mark: the record first, the mark second, as for an
+// outcome with no finish (lost.go).
+//
+// It runs as soon as the queue says something changed (RunDue), and before a
+// runner is handed a turn (Server.take) or told to start it (Server.start),
+// so a turn's turn.asked and turn.taken are always before its turn.started.
+// It also runs at each tick of control's sweep, before the turn ends are
+// written, for whatever a stop or a failed write left.
+
+import (
+	"errors"
+	"strconv"
+	"time"
+
+	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/store"
+)
+
+// duePage is how many due facts one read takes.
+var duePage = 100
+
+// Logf is a log of fixed words and ids. A nil one writes nothing.
+type Logf func(format string, args ...any)
+
+func (l Logf) line(format string, args ...any) {
+	if l != nil {
+		l(format, args...)
+	}
+}
+
+// RecordDue writes the event of each fact due, in order, and says how many.
+// One call runs at a time (queue.SettleDue). A fault of the store stops it,
+// and the next call goes on from there; a fact that can never be recorded is
+// logged by its kind and id, and holds back no other.
+func RecordDue(q *queue.Queue, rec Appender, logf Logf) (int, error) {
+	return q.SettleDue(duePage, func(d queue.Due) error {
+		e := dueEvent(d)
+		if e.ID == "" {
+			return nil // nothing to tell (machineEvent)
+		}
+		_, err := rec.AppendOnce(e)
+		if err == nil && e.Kind == event.RunnerBack {
+			logf.line("runner.back id=%s machine=%s", d.ID, d.Machine)
+		}
+		if errors.Is(err, store.ErrNeverStored) {
+			return queue.ErrNeverRecorded
+		}
+		return err
+	}, func(d queue.Due) {
+		logf.line("record.never_stored kind=%s id=%s", d.What, d.ID)
+	})
+}
+
+// RecordDueAndEnds is a tick's pass: what is due, then the turn ends
+// (RecordTurnEnds). When the first cannot be written no end is, so a
+// turn.ended is never in the record before its turn's turn.asked.
+func RecordDueAndEnds(q *queue.Queue, rec Appender, logf Logf, after *queue.Job, atOrBefore time.Time, limit int) (int, *queue.Job, error) {
+	if _, err := RecordDue(q, rec, logf); err != nil {
+		return 0, after, err
+	}
+	return RecordTurnEnds(q, rec, after, atOrBefore, limit)
+}
+
+// RunDue is RecordDue at its start, for what a stop left, and each time the
+// queue says a fact came due, until stop closes. The sweep's tick tries a
+// failed write again.
+func RunDue(stop <-chan struct{}, q *queue.Queue, rec Appender, logf Logf) {
+	for {
+		if _, err := RecordDue(q, rec, logf); err != nil {
+			logf.line("record.due_failed")
+		}
+		select {
+		case <-stop:
+			return
+		case <-q.Told():
+		}
+	}
+}
+
+// dueEvent is the event of fact d: ids, kinds and the reason, never a
+// prompt. It carries no session, as turn.ended does not (recordTurnEnded says
+// why): JobSession names it.
+func dueEvent(d queue.Due) event.Event {
+	switch d.What {
+	case queue.DueRunnerAsked, queue.DueJoinEnded, queue.DueRunnerGone, queue.DueRunnerBack, queue.DueRunnerNamed:
+		return machineEvent(d)
+	}
+	if d.What == queue.DueTurnAsked || d.What == queue.DueTurnTaken {
+		j := d.Job
+		e := event.Event{ID: "evt_tq_" + j.ID, Kind: event.TurnAsked, Time: time.Unix(0, d.At).UTC(), Turn: j.Turn, JobSession: j.Session,
+			JobWorkspace: string(j.Spec.Workspace), AgentID: j.Spec.AgentID, Origin: jobOrigin(j), Message: j.Links.Message,
+			KeyID: j.Links.KeyID, KeyName: j.Links.KeyName, Policy: PolicyOf(j).Mode}
+		if d.What == queue.DueTurnTaken {
+			e.ID, e.Kind, e.Runner = "evt_tk_"+j.ID, event.TurnTaken, d.By
+		}
+		return e
+	}
+	o := d.On
+	e := event.Event{ID: "evt_on_" + o.ID, Kind: event.OnRegistered, Time: time.Unix(0, o.Created).UTC(), JobSession: o.Session,
+		On: &event.On{ID: o.ID, Event: o.Event, Watches: o.Filter.Session, Subject: o.Subject, Report: o.Report}}
+	if m := o.Maker; m.Turn != "" {
+		e.By = &event.By{Kind: event.ByAgent, Session: m.Session, Turn: m.Turn, Agent: ids.AgentID(d.Agent)}
+	} else if m.Key != "" {
+		e.By = &event.By{Kind: event.ByPerson, KeyID: m.Key, KeyName: d.Key}
+	}
+	if d.What == queue.DueOnRemoved {
+		e.ID, e.Kind, e.Time, e.By = "evt_of_"+o.ID, event.OnRemoved, time.Unix(0, d.Off).UTC(), nil
+		e.On.Reason = d.Why
+	}
+	return e
+}
+
+// machineEvent is the event of a machine's fact d, or one with no id when
+// there is nothing to tell. A request to join is told by its id, its name and
+// when it stops waiting, as the pending list shows it: never its code or its token's hash, which would let a reader approve it
+// or be the machine, nor what it claims of its machine, which nobody has
+// approved. A runner gone or back is told by its machine's id, as
+// runner.enrolled is. The ids are fixed by the row, and for the runner's by
+// when it went or came back, so each absence and each return is one event.
+func machineEvent(d queue.Due) event.Event {
+	l := d.Login
+	switch d.What {
+	case queue.DueRunnerAsked:
+		exp := l.Expires.UTC()
+		return event.Event{ID: "evt_ra_" + l.ID, Kind: event.RunnerAsked, Time: l.Created.UTC(), Join: &event.Join{ID: l.ID, Name: l.Name, Expires: &exp}}
+	case queue.DueJoinEnded:
+		if l.State == queue.LoginApproved {
+			// Its runner enrolled. One whose request named no machine is a
+			// machine from its first report, which tells this (runnerBeat).
+			if d.Machine == "" {
+				return event.Event{}
+			}
+			return event.Event{ID: "evt_re_" + l.ID, Kind: event.RunnerEnrolled, Time: time.Unix(0, d.At).UTC(), Runner: d.Machine}
+		}
+		return event.Event{ID: "evt_rd_" + l.ID, Kind: event.RunnerDeclined, Time: time.Unix(0, d.At).UTC(), Join: &event.Join{ID: l.ID, Name: l.Name, Reason: l.State}}
+	case queue.DueRunnerNamed:
+		return event.Event{ID: "evt_rn_" + d.ID, Kind: event.RunnerEnrolled, Time: time.Unix(0, d.At).UTC(), Runner: d.Machine}
+	case queue.DueRunnerGone:
+		return event.Event{ID: "evt_rg_" + d.ID + "_" + strconv.FormatInt(d.Off, 10), Kind: event.RunnerGone, Time: time.Unix(0, d.Off).UTC(), Runner: d.Machine}
+	}
+	return event.Event{ID: "evt_rb_" + d.ID + "_" + strconv.FormatInt(d.At, 10), Kind: event.RunnerBack, Time: time.Unix(0, d.At).UTC(), Runner: d.Machine}
+}
+
+// recordDue is RecordDue before a runner is handed a turn or told to start
+// it, and says whether it may be: not while its turn.asked or turn.taken is
+// not in the record. A take not answered lets its lease run out unstarted, and
+// the job is taken again; a start not answered is sent again by the runner.
+func (s *Server) recordDue() bool {
+	if s.cfg.Record == nil {
+		return true
+	}
+	logf := Logf(s.Logf)
+	if _, err := RecordDue(s.cfg.Queue, s.cfg.Record, logf); err != nil {
+		logf.line("record.due_failed")
+		return false
+	}
+	return true
+}

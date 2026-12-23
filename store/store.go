@@ -595,6 +595,11 @@ func (s *Store) AppendOnceAll(evs []event.Event) (stored []bool, err error) {
 // name. It is not stored.
 var ErrCallOfAnotherTurn = errors.New("store: the event names a model call of another turn")
 
+// ErrNeverStored: this event can never be stored, whatever the store's own
+// state: it cannot be written as JSON, or what the record holds of its turn's
+// origin cannot be read. Any other error of a write is the store's.
+var ErrNeverStored = errors.New("store: the event can never be stored")
+
 // claims says e claims its model call for its turn (call_turns).
 func claims(e event.Event) bool {
 	return e.Exchange != "" && (e.Kind == event.ModelRequested || e.Kind == event.ModelResponded)
@@ -651,11 +656,11 @@ func (s *Store) appendIn(x execer, e event.Event) (out event.Event, stored bool,
 	// (event.Event.Clean). The event handed back is the one stored.
 	e, err = e.Clean()
 	if err != nil {
-		return e, false, fmt.Errorf("store: encode %s: %w", e.Kind, err)
+		return e, false, fmt.Errorf("%w: encode %s: %w", ErrNeverStored, e.Kind, err)
 	}
 	data, err := json.Marshal(e)
 	if err != nil {
-		return e, false, fmt.Errorf("store: encode %s: %w", e.Kind, err)
+		return e, false, fmt.Errorf("%w: encode %s: %w", ErrNeverStored, e.Kind, err)
 	}
 	res, err := x.Exec(`INSERT INTO events(seq, session, turn, kind, time, client, data)
 		VALUES(?, ?, ?, ?, ?, ?, ?)
@@ -968,6 +973,14 @@ func (s *Store) Continuation(id string) (Continuation, error) {
 				ORDER BY r.seq LIMIT 1), (SELECT json_extract(data, '$.agent') FROM latest)) <> (SELECT json_extract(data, '$.agent') FROM latest), 0),
 			EXISTS(SELECT 1 FROM events t WHERE t.session = ?1 AND t.kind = 'turn.started'
 				AND json_extract(t.data, '$.continuity') = 'none'
+				AND t.seq > (SELECT seq FROM events WHERE session = ?1 AND kind = 'run.ended'
+					AND json_extract(data, '$.resume_id') IS NOT NULL ORDER BY seq DESC LIMIT 1))
+			OR EXISTS(SELECT 1 FROM events t WHERE t.session = ?1 AND t.kind = 'files.removed'
+				AND (json_extract(t.data, '$.removed.home') = 1 OR json_extract(t.data, '$.removed.home_gone') = 1)
+				AND COALESCE((SELECT json_extract(r.data, '$.session_home') FROM events r WHERE r.session = ?1 AND r.kind = 'run.started'
+					AND json_extract(r.data, '$.hold') = (SELECT json_extract(data, '$.hold') FROM events WHERE session = ?1 AND kind = 'run.ended'
+						AND json_extract(data, '$.resume_id') IS NOT NULL ORDER BY seq DESC LIMIT 1)
+					ORDER BY r.seq LIMIT 1), 0)
 				AND t.seq > (SELECT seq FROM events WHERE session = ?1 AND kind = 'run.ended'
 					AND json_extract(data, '$.resume_id') IS NOT NULL ORDER BY seq DESC LIMIT 1)),
 			COALESCE((SELECT json_extract(r.data, '$.own_login') FROM events r WHERE r.session = ?1 AND r.kind = 'run.started'

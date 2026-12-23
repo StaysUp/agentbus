@@ -164,7 +164,8 @@ func (q *Queue) AskFileWithSlot(slot *FileSlot, team, machine string, workspace 
 			if err := tx.QueryRow(`SELECT COUNT(*) FROM jobs
 				WHERE team = ?
 				  AND ((kind = 'close' AND state IN ('queued','taken','running'))
-				    OR (kind = 'put_away' AND state IN ('taken','running')))
+				    OR (kind = 'put_away' AND state IN ('taken','running'))
+				    OR (kind = '`+KindRemove+`' AND json_extract(spec, '$.remove.copy') = 1 AND state IN ('queued','taken','running')))
 				  AND `+jobWorkspace+` = ?`, team, string(workspace)).Scan(&closing); err != nil {
 				return err
 			}
@@ -208,14 +209,15 @@ func (q *Queue) FileClosedSince(team string, ws ids.WorkspaceID, since time.Time
 	if !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
-	// decidePutAways writes Result.Kept directly into the result column when a
-	// put-away keeps its copy without removing files.
+	// copyGone covers a finished close/put-away that did not keep the copy as
+	// well as a finished remove job that removed it.
 	err = q.rd.QueryRow(`SELECT 1 FROM jobs
 		WHERE team = ?
 		  AND `+jobWorkspace+` = ?
 		  AND ((kind = 'close' AND state IN ('queued','taken','running'))
 		    OR (kind = 'put_away' AND state IN ('taken','running'))
-		    OR (kind IN ('close','put_away') AND state = 'finished' AND ended >= ? AND COALESCE(json_extract(result, '$.kept'), '') = ''))
+		    OR (kind = '`+KindRemove+`' AND json_extract(spec, '$.remove.copy') = 1 AND state IN ('queued','taken','running'))
+		    OR (ended >= ? AND `+copyGone("jobs")+`))
 		LIMIT 1`, team, string(ws), nanos(since)).Scan(&one)
 	if err == nil {
 		return true, nil

@@ -94,6 +94,12 @@ type Info struct {
 	// so a command AgentBus runs for the turn would get more than the turn.
 	// Inside the wall (Turn.InWall) that sandbox is off.
 	OwnSandbox bool
+	// Unguarded: the gateway's guard does not read the shell commands of
+	// its API format (gateway/guard.go), so a forbid or an ask on a shell
+	// command could be only the harness's own rule, which a command in
+	// another shape passes, and it has no person to ask. A turn with one
+	// does not start, in any mode (Refusal).
+	Unguarded bool
 	// StatusArgs is its own sign-in status command: exit 0 signed in, 1
 	// not, unless ReadStatus reads its answer. Its output can name the
 	// account: only the fields Plan's Account lists are read, into a one-way
@@ -304,6 +310,25 @@ type ToolRule struct {
 	// an ask would turn them off, as forbid does, so an ask rule on Name is
 	// refused when saved.
 	Hold bool
+	// Kept is where the harness's own flags keep the rule's tools off, so
+	// that a forbid of the rule holds. Where they do not, a turn the rule
+	// keeps off does not start (Refusal).
+	Kept Kept
+}
+
+// Kept is where a harness keeps a tool rule's tools off (ToolRule.Kept).
+// Everywhere else, with its checks on and outside the wall, every harness
+// does.
+type Kept struct {
+	// ChecksOff: also with its own permission checks off (Turn.NoChecks, a
+	// Copy turn).
+	ChecksOff bool
+	// InWall: also inside AgentBus's wall (Turn.InWall), where its own
+	// sandbox is off.
+	InWall bool
+	// Why is what a turn refused where they are not kept reads: which
+	// mode, and what to do instead.
+	Why string
 }
 
 // Off is one thing of a harness's own that AgentBus turns off on every turn
@@ -557,6 +582,10 @@ type Writes struct {
 	// Protect are the data folder's own files: the policy, the
 	// instructions, the saved agents and the tokens. No turn edits them.
 	Protect []string
+	// Withheld says Edit is empty because the turn's rules do not allow
+	// tool:edit, not because the harness left its folder out (Edit's why):
+	// a forbid of edits the harness must keep (Refusal).
+	Withheld bool
 }
 
 // Turn is what one turn's command line is built from.
@@ -604,7 +633,8 @@ type Turn struct {
 	InWall bool
 	// NoChecks says the harness's own permission checks are off: every tool
 	// call is approved, outside the folder too. Only a Copy turn has it, since
-	// Copy has no permission rules (his call, 2026-11-28) and its wall keeps
+	// Copy has no allow or ask rules (his call, 2026-11-28; its forbids are
+	// the gateway's and the tool gate's, 2026-12-21) and its wall keeps
 	// its one promise. A Sandbox turn is in the wall and keeps every check:
 	// the harness maps the turn's rules as it does outside any wall.
 	NoChecks bool
@@ -838,6 +868,14 @@ type ArgFiler interface {
 // the turn ends. A shell the agent starts inherits it; a way in with no key
 // a shell can read is a question for later (0.6.14).
 const ToolsKeyEnv = "AGENTBUS_TOKEN"
+
+// URLEnv is the variable that holds control's address in every agent's CLI
+// environment, beside its key (ToolsKeyEnv): the address the turn's runner
+// reaches control at, which its tool server is under too (his answer,
+// 2026-12-21). A path the API hands a turn, such as an integration's
+// remote, is joined to it. It is never plain http to a host off this
+// machine, since the key goes with every call there (run.TurnURL).
+const URLEnv = "AGENTBUS_URL"
 
 // ToolsFiler is a harness whose CLI reads the tool server from a config file
 // only, with no way to fill the key in from its environment (agy). The run
@@ -1474,4 +1512,68 @@ func HomeLoginEnv(info Info, home string, env []string) []string {
 		k, _, _ := strings.Cut(kv, "=")
 		return slices.Contains(unset, k)
 	}), set)
+}
+
+// Refusal is why a turn t cannot start on h, or "": the one check the
+// engine asks before a turn starts. The harness's own (Refuse) first, then
+// the rule for every harness alike, read from its declared abilities: a
+// harness that cannot keep a forbid where the turn runs refuses the turn,
+// in every mode (review 2 P2 4, as for the command forbids of 2026-12-21).
+// The edit rule is the one a turn's Writes carries: with no edit folder,
+// the harness's own flags must keep edits off (ToolRule.Kept), or the turn
+// does not start.
+func Refusal(h Harness, t Turn) string {
+	if why := h.Refuse(t); why != "" {
+		return why
+	}
+	info := h.Info()
+	if info.Unguarded {
+		// Tool and API rules are checked elsewhere (control and its tool
+		// gate); only a shell command's is the guard's.
+		for _, l := range []struct {
+			name string
+			list []string
+		}{{"forbid", t.Forbid}, {"ask", t.Ask}} {
+			if shellRules(l.list) {
+				return l.name + " in the Sandbox tab (Settings > Sandbox) is not enforced for " + info.Name + " yet; remove it, or use claude or codex"
+			}
+		}
+	}
+	if len(t.Writes.Edit) > 0 {
+		return ""
+	}
+	kept, ok := editKept(info)
+	switch {
+	case !ok:
+		return "" // no edit tools of its own to keep off
+	case t.InWall && !kept.InWall, t.NoChecks && t.Writes.Withheld && !kept.ChecksOff:
+		if kept.Why == "" {
+			return info.Name + " cannot keep edits forbidden in this mode; allow tool:edit, or use claude"
+		}
+		return kept.Why
+	}
+	return ""
+}
+
+// shellRules says list holds a rule on a shell command: one that is no
+// tool: or api: rule.
+func shellRules(list []string) bool {
+	for _, r := range list {
+		f := strings.Fields(r)
+		if len(f) > 0 && !strings.HasPrefix(f[0], "tool:") && !strings.HasPrefix(f[0], "api:") {
+			return true
+		}
+	}
+	return false
+}
+
+// editKept is where info's harness keeps its edit tools off, and whether it
+// has any (a tool rule named edit).
+func editKept(info Info) (Kept, bool) {
+	for _, r := range info.ToolRules {
+		if r.Name == "edit" {
+			return r.Kept, true
+		}
+	}
+	return Kept{}, false
 }

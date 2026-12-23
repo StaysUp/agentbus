@@ -80,9 +80,11 @@ var clockAllowed = map[string]int{
 	"runner/runner.go":           12, // the long-poll client, jobs.MaxWait + 15 s (a guess), the one client of every call; a lease renewal's limit, a third of the lease (real); retry times; heartbeat pace; turn time limit and stop graces (real)
 	"runner/notes.go":            1,  // the ask wait (real)
 	"runner/turnupdate.go":       1,  // the ask wait, 2 s (real)
-	"run/command.go":             2,  // the command's time limit and its stop grace (real)
-	"run/proctree.go":            4,  // the process poll (a pace); the end grace (real)
-	"run/run.go":                 10, // its default clock; the stop, run and done graces (real)
+	"run/command.go":             1,  // the command's time limit (real)
+	"run/proctree.go":            4,  // the process poll (a pace); every end's deadline and the wait for it (real)
+	"run/ending.go":              2,  // the wait for an end's deadline (real)
+	"run/tagsweep.go":            2,  // whether that deadline has come (real); the poll meanwhile (a pace)
+	"run/run.go":                 3,  // its default clock; the done and output graces (real)
 	"run/keychain_darwin.go":     1,  // a call to the keychain (real)
 	// Waits in control's API: folder, fork and diff waits (likely guesses), polls.
 	"api/api.go":           4, // its default clock; a refused body's read deadline; the stream's ping (a pace)
@@ -105,13 +107,13 @@ var clockAllowed = map[string]int{
 	"wall/wall.go":              1,
 	"workspace/gitdiff.go":      1,
 	"cmd/agentbus/keymodels.go": 1,
-	"cmd/agentbus/login.go":     5, // the login's client and poll; its expiry; a replaced file's name
+	"cmd/agentbus/login.go":     3, // the login's client and poll; how long a stopped join waits to withdraw its request (real)
 	// Server header and read limits: Go's server owns the timer (real, for good), and netjail's dial.
 	"cmd/abgateway/main.go":    1,
 	"cmd/agentbus/opensock.go": 5, // the socket server's limits; its probe and client
 	"netjail/netjail.go":       5,
 	// The command: settle waits (guess), count at stop (real), service paces, the test-clock skew.
-	"cmd/agentbus/main.go":       16,
+	"cmd/agentbus/main.go":       14,
 	"cmd/agentbus/builtin.go":    4,
 	"cmd/agentbus/folderside.go": 1, // the folder sweep's pace
 	"cmd/agentbus/signin.go":     1, // how long a sign-in page is kept

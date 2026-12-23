@@ -191,6 +191,11 @@ type Runner struct {
 	// first (holdCopy), under copiesMu.
 	copiesMu sync.Mutex
 	copies   map[workspace.CopyKey][]*copyHolder
+	// agentUse is the turns running in each agent's own home, and homesMu is
+	// held for reading while the homes are probed and for writing while one
+	// is removed (removals.go).
+	agentUse agentUse
+	homesMu  sync.RWMutex
 	down     retry // the take loops' wait while control does not answer
 	// probed is the last probe's harnesses, under probeMu: every report
 	// sends it (caps.go). probes counts the probes that set it, so a beat
@@ -797,8 +802,7 @@ func (r *Runner) clean(ctx context.Context, w queue.Workspace) {
 			r.forgetUsed(key)
 		}
 	}
-	// The session's own home stays: it can hold a conversation the record
-	// cannot rebuild, and goes only when a person removes it.
+	// The session's own home stays: only an archive takes it (removals.go).
 	status, err := call(context.WithoutCancel(ctx), r.cfg.HTTP, r.cfg.Queue+"/api/v0/runner/removed", r.token,
 		jobs.RemovedReport{Session: w.Session, Error: msg}, nil)
 	r.cfg.Logf("session %s closed: workspace %s %s (control plane %d, %v)", w.Session, w.Kind, w.Space+w.Folder, status, err)
@@ -1025,19 +1029,20 @@ type copyHolder struct {
 // exceptions: a turn (the person's or delegated) passes an earlier command
 // (run_command), as control lets a turn run beside one (queue: a command stands
 // in the workspace's lane as delegated work); and a session file upload
-// (KindFile) only serializes with close and put-away, so it never blocks or
-// waits behind turns or commands while still preventing a write from racing
-// workspace retirement. A command, a discard, an update, a close, a put-away,
-// and any kind added later wait for everything earlier.
+// (KindFile) only serializes with close, put-away and copy removal/clearing
+// (holdClear), so it never blocks or waits behind turns or commands while still
+// preventing a write from racing workspace retirement. A command, a discard, an
+// update, a close, a put-away, and any kind added later wait for everything
+// earlier.
 func (h *copyHolder) waitsFor(earlier *copyHolder) bool {
 	if h.kind == queue.KindTurn && earlier.kind == queue.KindExec {
 		return false
 	}
 	if h.kind == queue.KindFile {
-		return earlier.kind == queue.KindClose || earlier.kind == queue.KindPutAway
+		return earlier.kind == queue.KindClose || earlier.kind == queue.KindPutAway || earlier.kind == holdClear
 	}
 	if earlier.kind == queue.KindFile {
-		return h.kind == queue.KindClose || h.kind == queue.KindPutAway
+		return h.kind == queue.KindClose || h.kind == queue.KindPutAway || h.kind == holdClear
 	}
 	return true
 }
@@ -1050,42 +1055,66 @@ func (h *copyHolder) waitsFor(earlier *copyHolder) bool {
 // of its own (a folder's, a home's) holds nothing.
 func (r *Runner) holdCopy(ctx context.Context, at *attempt) (release func(), ok bool) {
 	switch at.job.Kind {
-	case queue.KindApply, queue.KindPreview, queue.KindFolder, queue.KindHome, queue.KindProcesses:
+	case queue.KindApply, queue.KindPreview, queue.KindFolder, queue.KindHome, queue.KindProcesses, queue.KindRemove:
+		// A removal takes the line itself, once it is reclaimDisk's
+		// (reclaimRecorded).
 		return func() {}, true
 	}
 	key := copyKeyOf(at.job)
 	if key.IsZero() {
 		return func() {}, true
 	}
-	me := &copyHolder{kind: at.job.Kind, done: make(chan struct{})}
+	me, ahead := r.joinLine(key, at.job.Kind)
+	if at.job.Kind == queue.KindFile && me == nil {
+		at.closing = true
+		return func() {}, true
+	}
+	at.copyHeld = me
+	if len(ahead) > 0 {
+		r.cfg.Logf("job %s attempt %d: waits for %d attempt(s) before it in its copy", at.job.ID, at.a.Number, len(ahead))
+	}
+	return r.waitLine(ctx, key, me, ahead, at.stale)
+}
+
+// waitForCopy takes a place in the line of the copy key that waits for
+// everything before it, and that everything after waits for, until release. It
+// says false, holding nothing, when stale closed or ctx ended first.
+func (r *Runner) waitForCopy(ctx context.Context, key workspace.CopyKey, stale <-chan struct{}) (release func(), ok bool) {
+	me, ahead := r.joinLine(key, holdClear)
+	return r.waitLine(ctx, key, me, ahead, stale)
+}
+
+// joinLine puts an attempt of kind at the end of the line of the copy key, and
+// answers its place and the places it waits for (waitsFor).
+func (r *Runner) joinLine(key workspace.CopyKey, kind string) (me *copyHolder, ahead []*copyHolder) {
+	me = &copyHolder{kind: kind, done: make(chan struct{})}
 	r.copiesMu.Lock()
+	defer r.copiesMu.Unlock()
 	if r.copies == nil {
 		r.copies = map[workspace.CopyKey][]*copyHolder{}
 	}
-	var ahead []*copyHolder
 	for _, h := range r.copies[key] {
 		if me.waitsFor(h) {
 			ahead = append(ahead, h)
 		}
 	}
-	if at.job.Kind == queue.KindFile && len(ahead) > 0 {
-		// A close or put-away is already in flight for this workspace: refuse
-		// the upload rather than recreating .files/<ws> after retire moves it.
-		r.copiesMu.Unlock()
-		at.closing = true
-		return func() {}, true
+	if kind == queue.KindFile && len(ahead) > 0 {
+		// A close, put-away or removal is already in flight for this
+		// workspace: leave the line unjoined so holdCopy refuses the upload
+		// rather than recreating .files/<ws> after retirement moves it.
+		return nil, ahead
 	}
 	r.copies[key] = append(r.copies[key], me)
-	r.copiesMu.Unlock()
-	at.copyHeld = me
+	return me, ahead
+}
+
+// waitLine waits until every place of ahead has let go of the copy key.
+func (r *Runner) waitLine(ctx context.Context, key workspace.CopyKey, me *copyHolder, ahead []*copyHolder, stale <-chan struct{}) (release func(), ok bool) {
 	release = func() { r.leaveCopy(key, me) }
-	if len(ahead) > 0 {
-		r.cfg.Logf("job %s attempt %d: waits for %d attempt(s) before it in its copy", at.job.ID, at.a.Number, len(ahead))
-	}
 	for _, h := range ahead {
 		select {
 		case <-h.done:
-		case <-at.stale:
+		case <-stale:
 			release()
 			return nil, false
 		case <-ctx.Done():
@@ -1665,6 +1694,11 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	case job.Kind == queue.KindFile:
 		at.finish(ctx, r.fileWork(ctx, at))
 		return
+	case job.Kind == queue.KindRemove:
+		if f, ok := r.removeWork(ctx, at); ok {
+			at.finish(ctx, f)
+		}
+		return
 	case job.Kind == queue.KindExec:
 		if f, ok := r.execWork(ctx, at); ok {
 			at.finish(ctx, f)
@@ -1676,6 +1710,19 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 		at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup,
 			Result: mustJSON(queue.Result{Refused: fmt.Sprintf("this runner does not run jobs of kind %q", job.Kind), Status: http.StatusBadRequest})})
 		return
+	}
+	// Its place in the record's order, kept before it uses its home and copy,
+	// and its use of its agent's own home: a removal reads both (removals.go).
+	if err := r.markRan(job); err != nil {
+		at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup,
+			Result: mustJSON(queue.Result{Refused: notMarked, Status: http.StatusInternalServerError})})
+		return
+	}
+	if ag := job.Spec.AgentID; ag != "" && job.Spec.AgentHome == queue.HomeAgent {
+		if !r.agentUse.use(ctx, at.stale, ag) {
+			return // control ended it while it waited, or the runner stops
+		}
+		defer r.agentUse.leave(ag)
 	}
 	// A turn control stamped for a wall this runner cannot build is refused
 	// before its copy is made. This only refuses: whether the turn runs in a

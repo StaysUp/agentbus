@@ -81,11 +81,14 @@ func runServiceVendors(t *testing.T, home string, getenv func(string) string, gr
 // oldToolDefaults sets, in home's permissions, the rules the two switches
 // whose defaults 0.5.2 changed were before (subagents on, tools off), for a
 // test that pins a child's arguments for something else: the launch golden
-// pins the defaults themselves. They are rules, so they reach a Sandbox
-// turn only: a Direct or Copy turn runs under no rules.
+// pins the defaults themselves. They are allow rules, so they reach a
+// Sandbox turn only: a Direct or Copy turn has no allow or ask rules of the
+// person's (settings.NoRules). Tools off was a forbid of tool:*; a forbid
+// reaches every mode since 2026-12-21, so these tests, which pin a Direct or
+// Copy child's arguments, keep their tools by leaving it out.
 func oldToolDefaults(t *testing.T, home string) {
 	t.Helper()
-	seedPolicy(t, home, "allow = [\"tool:edit\", \"tool:subagent\"]\nforbid = [\"tool:*\"]\n")
+	seedPolicy(t, home, "allow = [\"tool:edit\", \"tool:subagent\"]\n")
 }
 
 type runEvent struct {
@@ -257,8 +260,8 @@ func TestRunSetsBaseURLInChildOnlyAndClosesWithExitCode(t *testing.T) {
 		t.Fatal("the token reached the child")
 	}
 	// The turn's own token for its tool server, in its environment as every
-	// agent's key is (harness.ToolsKeyEnv), and no address of the service
-	// there (0.6.12).
+	// agent's key is (harness.ToolsKeyEnv), and beside it control's address
+	// as the runner reaches it (harness.URLEnv, 2026-12-21).
 	if r.ToolsBase != "http://"+svc.addr {
 		t.Errorf("child's tool server at %q, want http://%s", r.ToolsBase, svc.addr)
 	}
@@ -266,8 +269,8 @@ func TestRunSetsBaseURLInChildOnlyAndClosesWithExitCode(t *testing.T) {
 	if v := r.ToolsToken; !strings.HasPrefix(v, jobs.TokenPrefix) || v == tok {
 		t.Errorf("child's tool server token is not a turn token (%d bytes)", len(v))
 	}
-	if _, ok := envValue(r.Env, "AGENTBUS_URL"); ok {
-		t.Error("the child's environment holds AGENTBUS_URL")
+	if u, _ := envValue(r.Env, "AGENTBUS_URL"); u != r.ToolsBase {
+		t.Errorf("the child's AGENTBUS_URL is %q, want its tool server's base %q", u, r.ToolsBase)
 	}
 }
 
@@ -563,7 +566,7 @@ func TestRunRefusals(t *testing.T) {
 			t.Fatal(err)
 		} else {
 			for _, e := range notRunners(evs) {
-				if e != "turn.ended" { // control's session-less reactor trigger
+				if e != "turn.asked" && e != "turn.taken" && e != "turn.ended" { // control's own, of no session
 					t.Errorf("%s: a refused turn stored events: %s", tc.name, e)
 				}
 			}

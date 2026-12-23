@@ -179,8 +179,8 @@ func (e *Engine) ownHome(session string) (string, bool) {
 
 // RemoveHome removes session's home, with everything its turns left in it.
 // The engine calls it for a home it just made for a turn that did not start,
-// and for a folder in Homes it did not make (ownHome); the runner never does
-// (runner.TestOnlyReclaimRemoves). A service without homes, or a session
+// and for a folder in Homes it did not make (ownHome); the runner calls it only
+// for a session control recorded as archived (runner.TestOnlyReclaimRemoves). A service without homes, or a session
 // that has none, has nothing to remove.
 func (e *Engine) RemoveHome(session string) error {
 	if e.cfg.Homes == "" || !SessionShape.MatchString(session) {

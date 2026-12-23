@@ -5,6 +5,7 @@ package proctag
 import (
 	"encoding/binary"
 	"os"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -91,4 +92,16 @@ func procArgs(b []byte) (args, env []string) {
 		}
 		env = append(env, s)
 	}
+}
+
+// signalAt sends sig to pid only while it still has start, its start time
+// when it was read, read again right before kill: macOS has no pidfd, so
+// only the moment between the two is left.
+func signalAt(pid int, start int64, sig syscall.Signal) error {
+	k, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
+	if err != nil || k.Proc.P_pid != int32(pid) || k.Proc.P_stat == szomb ||
+		int64(k.Proc.P_starttime.Sec)*1e6+int64(k.Proc.P_starttime.Usec) != start {
+		return errGone
+	}
+	return syscall.Kill(pid, sig)
 }

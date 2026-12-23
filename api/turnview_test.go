@@ -286,11 +286,13 @@ func TestRunnerProtocolDescribedApart(t *testing.T) {
 	// before a call carries it). 21 with ended in 0.6.16 (the process sweep
 	// asks which turns ended on its runner). 23 with attempts/{id}/read and
 	// record/held in protocol 15 (a runner reads its sessions' history from
-	// control, and asks what control lacks of a turn before removing it). 24
-	// with attempts/{id}/file (a runner fetches uploaded session file bytes
-	// held in control's memory).
-	if n != 24 {
-		t.Errorf("the runner protocol has %d operations, want 24", n)
+	// control, and asks what control lacks of a turn before removing it).
+	// 24 with DELETE runner/login in 0.7.2 (agentbus join withdraws its
+	// request on Ctrl-C, so the record says so: runner.declined). 25 with
+	// attempts/{id}/file (a runner fetches uploaded session file bytes held
+	// in control's memory).
+	if n != 25 {
+		t.Errorf("the runner protocol has %d operations, want 25", n)
 	}
 	e := newEnv(t)
 	for p, want := range map[string]string{

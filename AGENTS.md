@@ -41,6 +41,12 @@ make test   # unit tests, a few seconds: use this while you work
 make gate   # gofmt, go vet, every test with -race, the build: run before every commit
 ```
 
+`make gate-fast` is the same gate with SQLite's own code (modernc.org/sqlite, modernc.org/libc) left
+out of the race detector, which is most of the slow tests' time: use it for the Mac landing gate and
+builders' runs. It misses a race with one or both sides inside SQLite's code, such as one handle used
+by two goroutines, and Go's pointer checks (checkptr) in those two packages. CI's Linux gate keeps the
+full check.
+
 Tests that start a child process or wait on real time (timeouts, sleeps, streams held open) carry
 `//go:build integration` and run only in `make gate`. Put a new test of that kind in a
 `*_integration_test.go` file. Helpers both kinds use stay in untagged files.
@@ -53,8 +59,9 @@ test is a bug, and a longer timeout is not its fix. `testwait.TestNoWallClockWai
 test file to this; its list of exceptions only shrinks.
 
 CI runs the gate on Linux (`.github/workflows/ci.yml`), and it must pass before a change merges to
-`main`. For macOS, a maintainer runs the full gate on a Mac before a landing, on the exact commit.
-GitHub's own macOS jobs (`.github/workflows/macos.yml`) are advisory: nothing waits for them.
+`main`. For macOS, a maintainer runs `make gate-fast` on a Mac before a landing, on the exact commit.
+GitHub's own macOS jobs (`.github/workflows/macos.yml`) are advisory: nothing waits for them. They are
+the only macOS run that checks SQLite's own code for races.
 
 The gate runs gofmt on `git ls-files`, not `gofmt -l .`. A local `_references/` folder (git-ignored)
 may hold other projects' Go code. Go's own tools skip folders that start with `_`; gofmt does not.

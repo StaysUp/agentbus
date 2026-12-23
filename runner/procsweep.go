@@ -9,6 +9,11 @@ package runner
 // the only source of truth), and stops what still runs of those. It does so
 // at start, which covers a restart, and every SweepEvery after.
 //
+// On Linux the runner runs in a user namespace it makes again at each
+// start, from which no tag of another namespace can be read: its parent,
+// outside it, reads them (proctag.Through, cmd/agentbus/userns_procs_linux.go).
+// The saved trees need only /proc/<pid>/stat, which any namespace reads.
+//
 // The tag misses Apple's own programs on macOS, whose environment the kernel
 // does not give back. The turns' saved process trees (run.SavedTree) are the
 // second source into the same sweep: a saved tree still running is asked
