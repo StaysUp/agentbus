@@ -540,7 +540,6 @@ type response struct {
 		Reason string `json:"reason"`
 	} `json:"incomplete_details"`
 	Error *struct {
-		Code    string `json:"code"`
 		Message string `json:"message"`
 	} `json:"error"`
 }
@@ -611,13 +610,15 @@ func fromResponse(r response, problem string) []event.Event {
 		stop = "incomplete:" + r.IncompleteDetails.Reason
 	}
 	if problem == "" {
-		switch r.Status {
-		case "failed":
+		switch {
+		case r.Error != nil:
 			problem = "the response failed"
-			if r.Error != nil && r.Error.Message != "" {
+			if r.Error.Message != "" {
 				problem = shortError(r.Error.Message)
 			}
-		case "":
+		case r.Status == "failed":
+			problem = "the response failed"
+		case r.Status == "":
 			problem = "the reply has no status"
 		}
 	}
@@ -831,6 +832,9 @@ func readStream(body []byte) ([]event.Event, error) {
 			OutputIndex int             `json:"output_index"`
 			Delta       json.RawMessage `json:"delta"` // text for text deltas; other events carry objects
 			Message     string          `json:"message"`
+			Error       *struct {
+				Message string `json:"message"`
+			} `json:"error"`
 		}
 		if err := json.Unmarshal([]byte(data), &ev); err != nil {
 			// The names seen before the error are still reported.
@@ -855,7 +859,11 @@ func readStream(body []byte) ([]event.Event, error) {
 		case "response.completed", "response.incomplete", "response.failed":
 			final = ev.Response
 		case "error":
-			streamErr = shortError(ev.Message)
+			msg := ev.Message
+			if msg == "" && ev.Error != nil {
+				msg = ev.Error.Message
+			}
+			streamErr = shortError(msg)
 			fault = []byte(data)
 			if streamErr == "" {
 				streamErr = "the stream reported an error"
