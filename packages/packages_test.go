@@ -396,6 +396,7 @@ func TestIntegrationEveryEnumValue(t *testing.T) {
 	const (
 		endpoint = "https://api.example.com"
 		get      = "paths: [{name: read, method: GET, match: \"items/*\", kind: \"tool:read\"}]"
+		long     = "abcdefghijklmnopqrstuvwxyz"
 	)
 	doc := func(inputs, spec string) string {
 		return "package: demo\nkind: integration\nversion: 1\ntitle: Demo\ndescription: A test integration.\n" +
@@ -417,6 +418,14 @@ func TestIntegrationEveryEnumValue(t *testing.T) {
 			http(endpoint, "auth: $inputs.auth, user: x", get)), "inputs.properties.auth.enum[1]", "as spec.http.user: "},
 		{"an auth that goes with some users", doc("    auth: {type: string, enum: [basic, bearer]}\n    user: {type: string}\n  required: [auth]\n",
 			http(endpoint, "auth: $inputs.auth, user: $inputs.user", get)), "", ""},
+		{"a user that goes with some auths", doc("    auth: {type: string, enum: [bearer, basic]}\n    user: {type: string, enum: [\"\", x]}\n  required: [auth, user]\n",
+			http(endpoint, "auth: $inputs.auth, user: $inputs.user", get)), "", ""},
+		{"an auth that goes with no user offered", doc("    auth: {type: string, enum: [basic, bearer]}\n    user: {type: string, enum: [x, y]}\n  required: [auth, user]\n",
+			http(endpoint, "auth: $inputs.auth, user: $inputs.user", get)), "inputs.properties.auth.enum[1]", "as spec.http.user: "},
+		{"an auth that goes with the user left out", doc("    auth: {type: string, enum: [basic, bearer]}\n    user: {type: string, enum: [x, y]}\n  required: [auth]\n",
+			http(endpoint, "auth: $inputs.auth, user: $inputs.user", get)), "", ""},
+		{"a path's name too long for some names", strings.Replace(doc("    name: {type: string, enum: ["+long+", demo]}\n    path: {type: string, enum: [read, "+long+long+"]}\n  required: [name, path]\n",
+			http(endpoint, "auth: bearer", strings.Replace(get, "read,", "$inputs.path,", 1))), "name: demo\n  http", "name: $inputs.name\n  http", 1), "", ""},
 		{"every value fits", doc("    region: {type: string, enum: [\"https://eu.example.com\", \"https://us.example.com\"]}\n  required: [region]\n",
 			http("$inputs.region", "auth: bearer", get)), "", ""},
 	} {
