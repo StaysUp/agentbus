@@ -932,3 +932,18 @@ func TestOpenAPIPolicyBodyRequiresNoKey(t *testing.T) {
 		}
 	}
 }
+
+// Sign-in can be unavailable here, or fail to make the cockpit's key, and
+// answers 503 either way. The document must describe that reply, or a client
+// generated from it has no way to handle it.
+func TestOpenAPISignInDescribesUnavailable(t *testing.T) {
+	t.Parallel()
+	doc := loadSpec(t)
+	item := doc.Paths.Value("/api/v0/signin")
+	if item == nil || item.Post == nil {
+		t.Fatal("POST /api/v0/signin is missing")
+	}
+	if item.Post.Responses.Status(http.StatusServiceUnavailable) == nil {
+		t.Error("POST /api/v0/signin does not describe its 503 reply")
+	}
+}
