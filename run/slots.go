@@ -4,12 +4,14 @@ import (
 	"errors"
 	"net/http"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/staysup/agentbus/gateway"
+	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/netjail"
 )
 
@@ -211,6 +213,9 @@ type turnRule struct {
 	forbid    []string
 	allowOnce []string
 	live      bool
+	// replaced: the turn's harness's replacements, on any turn with the
+	// tool server, guarded or not (replace).
+	replaced []harness.Replacement
 }
 
 // set records a live turn's rules. Every live turn gets an entry, even with
@@ -222,13 +227,34 @@ func (t *turnRules) set(session, turn string, allow, ask, forbid, allowOnce []st
 	if t.m == nil {
 		t.m = map[turnKey]turnRule{}
 	}
-	t.m[turnKey{session, turn}] = turnRule{
+	k := turnKey{session, turn}
+	t.m[k] = turnRule{
+		// The turn's replacements stay, whichever of set and replace came first.
+		replaced:  t.m[k].replaced,
 		allow:     append([]string(nil), allow...),
 		ask:       append([]string(nil), ask...),
 		forbid:    append([]string(nil), forbid...),
 		allowOnce: append([]string(nil), allowOnce...),
 		live:      true,
 	}
+}
+
+// replace records the replacements of a running turn with the tool server
+// (harness.Info.Replacements), for the gateway to refuse whatever the turn's
+// rules. A turn with none is left as it is.
+func (t *turnRules) replace(session, turn string, rs []harness.Replacement) {
+	if len(rs) == 0 {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.m == nil {
+		t.m = map[turnKey]turnRule{}
+	}
+	k := turnKey{session, turn}
+	r := t.m[k]
+	r.replaced = slices.Clone(rs)
+	t.m[k] = r
 }
 
 func (t *turnRules) clear(session, turn string) {
@@ -264,6 +290,12 @@ func (e *Engine) Allow(session, turn string) []string {
 // an earlier card. They run this turn only and are written to no settings.
 func (e *Engine) AllowOnce(session, turn string) []string {
 	return e.turnRules.get(session, turn).allowOnce
+}
+
+// Replaced are a running turn's replaced tools, for the gateway's guard
+// (gateway.Guard). A turn without the tool server, or not running, gets nil.
+func (e *Engine) Replaced(session, turn string) []harness.Replacement {
+	return e.turnRules.get(session, turn).replaced
 }
 
 // Unlisted is the gateway's decision for a command of a live turn on none of

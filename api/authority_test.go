@@ -390,12 +390,13 @@ var agentRefusals = map[string]string{
 	`API.askChecks: msg`:                        limPass,
 	`API.askChecks: turnNoSession`:              limWhere, // no session named: nowhere to run
 	`API.askChecks: turnBranchRefused`:          limWhere, // the tree rule: its own branch only
-	`API.run: limit.Msg`:                        limBrake, // depth, job and cost caps (queue/budget.go)
+	`API.answerQueued: limit.Msg`:               limBrake, // depth, job and cost caps (queue/budget.go)
+	`API.firstTurn: turnBranchRefused`:          limWhere, // the tree rule, on the session it opens
 	`agentLimits.inReach: turnSessionRefused`:   limWhere,
 	`agentLimits.removeOn: turnOnRemoveRefused`: limWhere,
 	`API.writeEvent: turnSessionRefused`:        limWhere,
 	// Sessions and workspaces.
-	`API.createSession: turnWorkspaceRefused`:                                  limWhere,
+	`API.openSession: turnWorkspaceRefused`:                                    limWhere,
 	`API.folderDirectWorkspace: turnWorkspaceRefused`:                          limWhere, // a direct workspace found, outside its reach
 	`API.folderPlace: agentPathRefused`:                                        limWhere, // a typed folder, as a folder.check
 	`agentLimits.home: "a turn token has no workspace to create a session in"`: limWhere,

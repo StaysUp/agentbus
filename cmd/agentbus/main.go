@@ -26,6 +26,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/staysup/agentbus/tokenshape"
 	"io"
 	"io/fs"
 	"log"
@@ -142,7 +143,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	// Two folders, one per part: control's data folder (AGENTBUS_HOME,
 	// dataFolder), which a runner never reads, and the runner's own
 	// (AGENTBUS_RUNNER_HOME, runnerFolder).
-	isRunner := args[0] == modeRunner || args[0] == "join" || args[0] == "login"
+	isRunner := args[0] == modeRunner || args[0] == "join" || args[0] == "login" || args[0] == "logout"
 	home := ""
 	if !isRunner {
 		h, err := dataFolder(getenv)
@@ -313,15 +314,18 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	// sleeps or a control that stalls does.
 	c.clockSkewFile = getenv("AGENTBUS_TEST_CLOCK_SKEW_FILE")
 	// Env only, like the skew: a cross-process test sets the free space its
-	// runner reports for its folder's disk, in bytes, so the low mark can be
-	// tested without filling a disk. The total stays the disk's own.
+	// runner reports for its folder's disk, in bytes, so the marks can be
+	// tested without filling a disk. The total stays the disk's own. A
+	// number holds for the runner's life; the absolute path of a file that
+	// holds one is read at every reading, so a test moves it while the
+	// runner runs, as AGENTBUS_TEST_CLOCK_SKEW_FILE does the clock.
 	if b := getenv("AGENTBUS_TEST_DISK_FREE"); b != "" {
-		n, err := strconv.ParseInt(b, 10, 64)
-		if err != nil || n < 0 {
-			own.Printf("AGENTBUS_TEST_DISK_FREE must be a number of bytes, 0 or more")
+		free, ok := testDiskFree(b)
+		if !ok {
+			own.Printf("AGENTBUS_TEST_DISK_FREE must be a number of bytes, 0 or more, or the absolute path of a file that holds one")
 			return 1
 		}
-		c.diskFree = &n
+		c.diskFree = free
 	}
 	// Env only, like the start delay: a cross-process test holds a copy part
 	// made until the runner hears the stop, so it always stops a copy that is
@@ -524,8 +528,9 @@ type config struct {
 	// every reading, so a test moves it while control runs.
 	clockSkewFile string
 	// diskFree, when set, is the free space the runner reports for its
-	// folder's disk (AGENTBUS_TEST_DISK_FREE): tests only.
-	diskFree *int64
+	// folder's disk (AGENTBUS_TEST_DISK_FREE), read at every reading: tests
+	// only.
+	diskFree func() (int64, error)
 
 	// mode is up (the zero value), server or runner (modes.go).
 	mode string
@@ -781,8 +786,9 @@ func start(c config) (*service, error) {
 	// The data folder's own files, which no turn may edit: a turn that could
 	// would raise its own limits, or read a token.
 	protect := cfgStore.Protected()
-	// Control keeps the keys set in Settings there, and the token files a
-	// Connect kept before 0.6.11: no turn edits them either.
+	// Control's subscriptions folder holds the key files kept before 0.7.2
+	// and the token files a Connect kept before 0.6.11, never read again: no
+	// turn edits them either.
 	subs := subscriptionStore(c.home)
 	if c.hasQueue() {
 		protect = append(protect, subscriptionsProtected(subs)...)
@@ -848,6 +854,11 @@ func start(c config) (*service, error) {
 	var fr *folders.Registry
 	var bs *blobs.Store         // the control plane's blob store (up, server)
 	var blobSweep *jobs.Sweeper // and what cleans it
+	// Control's secret store (credentials.Files): plain 0600 files in its
+	// data folder. The relay sends model calls with its keys; the API sets
+	// and removes them, each change recorded before it answers. Nil
+	// without a queue.
+	var secrets *credentials.Files
 	// Every model.responded is priced, and every turn.started of a run's
 	// session gets the run's agent and folder, before it is stored.
 	// The TurnSink names this service's own machine (the folder registry's),
@@ -934,10 +945,11 @@ func start(c config) (*service, error) {
 		bs.Clean(time.Hour)
 		blobSweep = jobs.NewSweeper(q, bs, nil) // logs once the log is open
 		clk.step("blobs")
-		// Runners' model calls get their credential here: an API key set
-		// in Settings, or else from this process's environment by its
-		// variable's name, or the person's own subscription, connected
-		// once (credentials).
+		// Runners' model calls get their key here: the secret
+		// model/<name> of control's secret store, which sends each call
+		// with it (credentials.Call). Its record and log are set once the
+		// log is open, before anything changes a secret.
+		secrets = &credentials.Files{Dir: filepath.Join(c.home, secretsDir)}
 		orUp := c.openrouter
 		if orUp == nil {
 			orUp, _ = url.Parse(openrouter)
@@ -965,32 +977,28 @@ func start(c config) (*service, error) {
 			// adapter that records it (jobs.gatewayFor), the Responses API's
 			// to openai, Chat Completions' to chatcompletions (opencode), the
 			// Messages API's to anthropic.
-			relayOpenRouter: relayed(jobs.Upstream{URL: orUp, Access: credentials.AccessOpenRouter}, openai.Adapter{}, chatcompletions.Adapter{}, anthropic.Adapter{}),
+			relayOpenRouter: relayed(jobs.Upstream{URL: orUp, Access: credentials.AccessOpenRouter, Key: modelKey(credentials.AccessOpenRouter, "", "OpenRouter key")},
+				openai.Adapter{}, chatcompletions.Adapter{}, anthropic.Adapter{}),
 		}
-		// Each vendor's API, for agents on its API key set in Settings
-		// (harness.Info.APIKey): their calls go to that vendor only.
-		apiKeys := map[string]credentials.VendorKey{}
+		// Each vendor's API, for agents on its API key (harness.Info.APIKey):
+		// their calls go to that vendor only, with the secret model/<name>.
+		// No key for access subscription: since 0.6.11 a plan turn uses its
+		// tool's own login on its machine, and the relay refuses a plan call
+		// it is sent, recorded (design section 6).
 		for _, h := range harness.All() {
 			if k := h.Info().APIKey; k != nil {
-				relay[relayAPIKey(h.Info().Name)] = relayed(jobs.Upstream{URL: c.apiKeyURL(h.Info()), Access: credentials.AccessAPI, Harness: h.Info().Name}, formatAdapter(k.Format))
-				apiKeys[h.Info().Name] = credentials.VendorKey{Name: k.Name, Label: k.Label, Header: k.Header}
+				relay[relayAPIKey(h.Info().Name)] = relayed(jobs.Upstream{URL: c.apiKeyURL(h.Info()), Access: credentials.AccessAPI, Harness: h.Info().Name,
+					Key: modelKey(k.Name, k.Header, k.Label)}, formatAdapter(k.Format))
 			}
 		}
-		// An OpenRouter key set in Settings wins over the variable an agent
-		// names. No source for access subscription: since 0.6.11 a plan
-		// turn uses its tool's own login on its machine, and the relay
-		// refuses a plan call it is sent, recorded (design section 6).
-		creds := credentials.Plug{credentials.AccessOpenRouter: credentials.KeyFirst{Kept: subs, Env: credentials.Env{Getenv: c.getenvOr()}},
-			credentials.AccessAPI: credentials.APIKeys{Kept: subs, Of: apiKeys}}
 		// Each provider's Chat Completions API (harness.Providers), with its
-		// key set in Settings.
+		// key.
 		for _, p := range harness.Providers {
-			relay[relayProvider(p.Name)] = relayed(jobs.Upstream{URL: c.providerURL(p), Access: p.Name}, chatcompletions.Adapter{})
-			creds[p.Name] = credentials.ProviderKey{Kept: subs, Key: p.Key, Label: p.KeyLabel}
+			relay[relayProvider(p.Name)] = relayed(jobs.Upstream{URL: c.providerURL(p), Access: p.Name, Key: modelKey(p.Key, "", p.KeyLabel)}, chatcompletions.Adapter{})
 		}
 		js, err := jobs.New(jobs.Config{Queue: q, TurnKeys: turnKeys, EnrollToken: enrollToken, Version: build(debug.ReadBuildInfo()).Version,
 			Heartbeat: c.heartbeat, ProbeEvery: c.probeEvery, Agents: saved, Settings: cfgStore,
-			Blobs: bs, Sweeper: blobSweep, Record: st, History: st, Relay: relay, Credentials: creds})
+			Blobs: bs, Sweeper: blobSweep, Record: st, History: st, Relay: relay, Secrets: secrets})
 		if err != nil {
 			closeQ()
 			st.Close()
@@ -1165,12 +1173,22 @@ func start(c config) (*service, error) {
 		// home) is in work/, where it reads only its own. The person's
 		// folders (folders.json) are on no list: they are shown, and the
 		// allow-list refuses them as it refuses all else.
+		//
+		// A walled turn's temp folder is in the machine's short root of them
+		// (engine.TurnTempRoot), in a folder of this runner's own: the wall
+		// hides the root whole, every runner's turns in it, and opens the
+		// turn's own folder only.
+		tempRoot := engine.TurnTempRoot(c.getenvOr())
 		wallFolders := func() (own, data []string) {
-			return []string{c.work}, append([]string{c.home}, c.hide...)
+			own = []string{c.work}
+			if tempRoot != "" { // "" in a test build given no root: no walled turn starts
+				own = append(own, tempRoot)
+			}
+			return own, append([]string{c.home}, c.hide...)
 		}
 		eng, err = engine.New(engine.Config{Store: st, History: engineHistory, BaseURL: baseURL, UserHome: c.userHome, ReplayBase: replayBase, AgentName: agentName, Homes: homes, HomesMade: filepath.Join(c.home, homesMadeDir), AgentHomes: agentHomesIn(c.work), Personal: c.builtin != nil,
 			Wall: copyWall(c.lookPath), WallEnv: wall.Environ, WallPath: wall.MachinePath(), WallFolders: wallFolders, WallWritable: wallWritable, WallRefused: wallRefused, WallFiles: filepath.Join(c.home, wallFilesDir), TreeDir: filepath.Join(c.home, treesDir), ToolsFiles: filepath.Join(c.home, toolsFilesDir),
-			KeychainHas: engine.KeychainHas, Settings: cfgStore, Protect: protect, Wire: runWire(c.getenv, c.environ, c.lookPath, versions.read), RunGrace: c.runGrace, DoneGrace: c.doneGrace, Logf: svcLog.Printf,
+			TurnTempRoot: tempRoot, TurnTempOwner: c.home, KeychainHas: engine.KeychainHas, Settings: cfgStore, Protect: protect, Wire: runWire(c.getenv, c.environ, c.lookPath, versions.read), RunGrace: c.runGrace, DoneGrace: c.doneGrace, Logf: svcLog.Printf,
 			RunLog: func(session string, data []byte) {
 				// The session id is the service's own hex, so it is a plain
 				// file name.
@@ -1228,10 +1246,10 @@ func start(c config) (*service, error) {
 		Tools: toolReg, Packages: pkgs, Logf: svcLog.Printf}
 	if q != nil {
 		acfg.Subscriptions = subs
-		acfg.Models = modelSources(c, subs)
-		// Control's secret store: plain 0600 files in its data folder, each
-		// change recorded before it answers (api.RecordSecrets).
-		secrets := &credentials.Files{Dir: filepath.Join(c.home, secretsDir), Record: api.RecordSecrets(st, svcLog.Printf), Logf: svcLog.Printf}
+		acfg.Models = modelSources(c, secrets)
+		// Control's secret store: each change recorded before it answers
+		// (api.RecordSecrets).
+		secrets.Record, secrets.Logf = api.RecordSecrets(st, svcLog.Printf), svcLog.Printf
 		// What a change cut short or failed to clean up left behind.
 		if secrets.Tidy() != nil {
 			svcLog.Printf("secrets.untidy")
@@ -1300,7 +1318,7 @@ func start(c config) (*service, error) {
 	gws = append(gws, orAnth, orOAI, orChat)
 	// An agent on its vendor's API key, under /key/<harness> of its base
 	// URL: to the vendor's API, or, on a runner that holds no secret, to
-	// control's relay, which adds the key set in Settings.
+	// control's relay, which adds the key, the secret model/<name>.
 	keyed := map[string]http.Handler{}
 	for _, h := range harness.All() {
 		k := h.Info().APIKey
@@ -1745,6 +1763,12 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 		cfg.Storage = &runner.Storage{State: c.home, Work: c.work, Store: c.storePath(),
 			BlobCache: filepath.Join(c.home, cacheDir), Logs: filepath.Join(c.home, "logs")}
 		cfg.Storage.TestFree = c.diskFree
+		// A tight disk sweeps the blob cache at once, as its hourly sweep
+		// does (sweepCache).
+		cfg.Storage.SweepBlobCache = func(ctx context.Context) error {
+			_, _, err := store.Sweep(ctx, func(string) bool { return false }, jobs.SweepGrace)
+			return err
+		}
 	}
 	fs := folderSide(c.home, copiesIn(c.work), s.folders, store)
 	cfg.Folders, cfg.FolderSide, cfg.Lender = s.folders, connector.Jobs{Connector: fs, Home: c.userHome}, fs
@@ -1912,12 +1936,14 @@ const (
 )
 
 // modelSources are where control reads the lists of models
-// (api.ModelSources): OpenRouter's list-models call with the OpenRouter key,
-// each vendor's list-models call with its API key set in Settings, and agy's
-// own listing on an API key, in a clean home with no call (keyModelLister).
-// A plan's models come from the runners' reports, or the entry's fixed list:
-// control runs no CLI for them since 0.6.11.
-func modelSources(c config, subs *credentials.Subscriptions) *api.ModelSources {
+// (api.ModelSources): OpenRouter's list-models call, with the OpenRouter key
+// when one is set, each vendor's list-models call with its API key, and
+// agy's own listing on an API key, in a clean home with no call
+// (keyModelLister). Each key is the secret model/<name>, which the store
+// sends the call with (credentials.Call): control never reads it. A plan's
+// models come from the runners' reports, or the entry's fixed list: control
+// runs no CLI for them since 0.6.11.
+func modelSources(c config, secrets credentials.Store) *api.ModelSources {
 	apiBase := map[string]string{}
 	for _, h := range harness.All() {
 		if k := h.Info().APIKey; k != nil {
@@ -1929,21 +1955,17 @@ func modelSources(c config, subs *credentials.Subscriptions) *api.ModelSources {
 		or = mustParse(openrouter)
 	}
 	return &api.ModelSources{Cache: &models.Cache{}, Client: &http.Client{Timeout: 20 * time.Second},
-		OpenRouterBase: or.String(), KeyListed: keyModelLister(c),
-		// The key an OpenRouter agent would get: set in Settings, or else
-		// the default variable's, where control runs.
-		OpenRouterKey: func() string {
-			if k, err := subs.Key(credentials.AccessOpenRouter); err == nil {
-				return k
-			}
-			return c.getenvOr()(agents.DefaultKeyEnv)
-		},
-		APIBase: apiBase,
-		// A vendor's API key: only ever the one set in Settings.
-		APIKey: func(name string) string {
-			k, _ := subs.Key(name)
-			return k
-		}}
+		OpenRouterBase: or.String(), KeyListed: keyModelLister(c), APIBase: apiBase, Secrets: secrets}
+}
+
+// modelKey is the relay's entry for the model key named name: its secret
+// model/<name>, the header that carries it ("" for a bearer) and its label.
+func modelKey(name, header, label string) *jobs.ModelKey {
+	n, err := credentials.ModelKey(name)
+	if err != nil {
+		panic("agentbus: " + name + " is no model key's name")
+	}
+	return &jobs.ModelKey{Secret: n, Header: header, Label: label}
 }
 
 // relayProvider is the relay's name for the provider named name.
@@ -2114,16 +2136,16 @@ func mustParse(s string) *url.URL {
 	return u
 }
 
-// subscriptionStore is control's subscriptions folder in home: the keys set
-// in Settings, and the token files a Connect kept before 0.6.11, left for the
-// person to remove.
+// subscriptionStore is control's subscriptions folder in home: the key files
+// kept before 0.7.2 and the token files a Connect kept before 0.6.11, never
+// read, left for the person to remove.
 func subscriptionStore(home string) *credentials.Subscriptions {
 	return &credentials.Subscriptions{Dir: filepath.Join(home, subscriptionsDir)}
 }
 
 // subscriptionsProtected are the files of subs that no turn may edit: each
 // token file a Connect kept, the home a Connect kept beside one, and every
-// key set in Settings.
+// key file kept before 0.7.2.
 func subscriptionsProtected(subs *credentials.Subscriptions) []string {
 	var out []string
 	for _, h := range harness.All() {
@@ -2500,7 +2522,7 @@ func dataFolder(getenv func(string) string) (string, error) {
 
 // enrollTokenPrefix marks the enrollment token, which adds the built-in
 // runner.
-const enrollTokenPrefix = gateway.EnrollTokenPrefix
+const enrollTokenPrefix = tokenshape.EnrollTokenPrefix
 
 // newToken is a new token, prefix and 64 hex characters, kept nowhere.
 func newToken(prefix string) (string, error) {

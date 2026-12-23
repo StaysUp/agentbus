@@ -36,13 +36,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"github.com/staysup/agentbus/tokenshape"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/staysup/agentbus/event"
-	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
@@ -82,7 +82,7 @@ func NewKey() (string, error) {
 	if _, err := rand.Read(b); err != nil {
 		return "", errors.New("the key could not be made")
 	}
-	return gateway.PersonTokenPrefix + hex.EncodeToString(b), nil
+	return tokenshape.PersonTokenPrefix + hex.EncodeToString(b), nil
 }
 
 // Fixed wording.

@@ -14,16 +14,37 @@ import (
 
 // xStorage is a runner's storage section as GET /api/v0/runners lists it.
 type xStorage struct {
-	DiskFree  int64 `json:"disk_free"`
-	DiskTotal int64 `json:"disk_total"`
-	Low       bool  `json:"low"`
-	Bytes     int64 `json:"bytes"`
-	Kinds     []struct {
+	DiskFree   int64  `json:"disk_free"`
+	DiskTotal  int64  `json:"disk_total"`
+	Low        bool   `json:"low"`
+	TightMark  int64  `json:"tight_mark"`
+	FullMark   int64  `json:"full_mark"`
+	State      string `json:"state"`
+	Taking     *bool  `json:"taking"`
+	Why        string `json:"why"`
+	FreedBytes int64  `json:"freed_bytes"`
+	Outside    *int64 `json:"outside_bytes"`
+	Bytes      int64  `json:"bytes"`
+	Kinds      []struct {
 		Kind  string `json:"kind"`
 		Bytes int64  `json:"bytes"`
 		Count *int   `json:"count"`
+		Freed int64  `json:"freed_bytes"`
 	} `json:"kinds"`
 }
+
+// freed is the bytes of kind k the runner cleared.
+func (s *xStorage) freed(k string) int64 {
+	for _, r := range s.Kinds {
+		if r.Kind == k {
+			return r.Freed
+		}
+	}
+	return 0
+}
+
+// takes says the report says the runner takes turns.
+func (s *xStorage) takes() bool { return s.Taking != nil && *s.Taking }
 
 // kind is the bytes and count of kind k; count -1 when absent.
 func (s *xStorage) kind(k string) (bytes int64, count int) {
@@ -174,46 +195,5 @@ func TestXProcStorageReport(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(real, "state", "homes-made", "agents", "made-by-hand")); err == nil {
 		t.Error("the runner recorded the planted folder as a home it made")
-	}
-}
-
-// 8. With free disk under the mark the report says low, and nothing is
-// removed or refused for it: a Copy turn runs, its copy stays open, and the
-// planted folder stays.
-func TestXProcStorageLowRemovesNothing(t *testing.T) {
-	t.Parallel()
-	x, folder, real, planted := storageSetup(t, "1000")
-	code, st := x.startTurnX(map[string]any{"folder": folder, "agent": "claude", "prompt": "hi", "mode": "copy"})
-	if code/100 != 2 {
-		t.Fatalf("the turn: %d %+v", code, st)
-	}
-	x.waitTurnEnd(st.Turn, "completed")
-	ws := workspaceOf(t, x, st.Session)
-	low := waitStorage(t, x, "far", "low with one copy", func(s *xStorage) bool {
-		_, n := s.kind("copies")
-		return s.Low && n == 1
-	})
-	if low.DiskFree != 1000 {
-		t.Errorf("disk_free %d, want the test's 1000", low.DiskFree)
-	}
-	// A second turn in the same copy: not refused, and the copy is still
-	// the one copy.
-	code, again := x.startTurnX(map[string]any{"session": st.Session, "agent": "claude", "prompt": "again"})
-	if code/100 != 2 {
-		t.Fatalf("the second turn: %d %+v", code, again)
-	}
-	x.waitTurnEnd(again.Turn, "completed")
-	after := waitStorage(t, x, "far", "still low with one copy", func(s *xStorage) bool {
-		_, n := s.kind("copies")
-		return s.Low && n == 1
-	})
-	if b, n := after.kind("unrecorded"); n != 1 || b <= 0 {
-		t.Errorf("unrecorded: %d bytes, count %d, want the planted folder", b, n)
-	}
-	if b, err := os.ReadFile(filepath.Join(real, "work", "copies", ws, "made.txt")); err != nil || string(b) != "made by the turn\n" {
-		t.Errorf("the open copy's work: %q %v", b, err)
-	}
-	if b, err := os.ReadFile(planted); err != nil || string(b) != "kept by hand\n" {
-		t.Errorf("the planted folder: %q %v", b, err)
 	}
 }

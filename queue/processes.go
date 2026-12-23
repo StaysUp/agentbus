@@ -80,7 +80,7 @@ func (q *Queue) AskProcessesBy(team, machine, turn string, by *By) (Job, error) 
 			return err
 		}
 		return dropJobsTx(tx, team, KindProcesses, `cancel = ?`, 1)
-	})
+	}, nil)
 	return job, err
 }
 

@@ -2,11 +2,12 @@
 
 package main
 
-// The OpenRouter key set in Settings: pasted once over the API, kept on
-// control beside the subscriptions, added by the relay to an OpenRouter
-// agent's calls in place of the key in its variable, and never in a reply,
-// the service log, the record or the agent's environment. Every key here
-// is fake.
+// The OpenRouter key, the secret model/openrouter of control's secret store
+// (0.7.2): set once over PUT /api/v0/secrets, added by the relay to an
+// OpenRouter agent's calls, and never in a reply, the service log, the
+// record or the agent's environment. The variable the agent names (key_env)
+// holds only its placeholder: a key there, where control runs, is not read.
+// Every key here is fake.
 
 import (
 	"io/fs"
@@ -23,33 +24,30 @@ import (
 func TestRunnerUsesKeySetInSettings(t *testing.T) {
 	t.Parallel()
 	const settingsKey = "sk-or-v1-fake-settings-key-0000111122223333"
+	const envKey = "sk-or-v1-ENVkeyNeverRead0000111122"
 	ns := startNoSecrets(t)
+	ownEnv(t).Setenv("AB_TEST_OR_KEY", envKey)
 	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"fake-resume-k"}`+"\n")
 	var replies []string
 	keep := func(s string) { replies = append(replies, s) }
 
-	// Nothing set yet: the list says so, and env_keys already reports the
-	// default variable a new openrouter agent reads (OPENROUTER_API_KEY)
-	// though no saved agent names it yet, so the new-agent form can say
-	// whether it is set.
+	// Nothing set yet: the list says so, and lists no variables.
 	code, raw := getAPI(t, ns.server, ns.tok, "/api/v0/subscriptions")
 	keep(raw)
-	if code != 200 || !strings.Contains(raw, `"openrouter":{"set":false}`) ||
-		!strings.Contains(raw, `"OPENROUTER_API_KEY":`) {
+	if code != 200 || !strings.Contains(raw, `"openrouter":{"set":false}`) || strings.Contains(raw, "env_keys") {
 		t.Fatalf("before: %d %s", code, raw)
 	}
 	// A key that cannot be one is refused, and its words quote nothing.
-	code, out := sendAPI(t, ns.server, ns.tok, "PUT", "/api/v0/subscriptions/openrouter/key", map[string]any{"key": "has space " + settingsKey})
+	code, out := putSecret(t, ns.server, ns.tok, "model/openrouter", "has space "+settingsKey)
 	if code != http.StatusBadRequest || strings.Contains(out["error"].(string), settingsKey) {
 		t.Fatalf("a bad key: %d %v", code, out)
 	}
-	// A turn token cannot set it.
-	code, _ = sendAPI(t, ns.server, "abt_not-a-token", "PUT", "/api/v0/subscriptions/openrouter/key", map[string]any{"key": settingsKey})
-	if code != http.StatusUnauthorized {
+	// A wrong token cannot set it.
+	if code, _ = putSecret(t, ns.server, "abt_not-a-token", "model/openrouter", settingsKey); code != http.StatusUnauthorized {
 		t.Fatalf("a wrong token set the key: %d", code)
 	}
-	code, out = sendAPI(t, ns.server, ns.tok, "PUT", "/api/v0/subscriptions/openrouter/key", map[string]any{"key": " " + settingsKey + "\n"})
-	if code != http.StatusNoContent || out != nil {
+	code, out = putSecret(t, ns.server, ns.tok, "model/openrouter", " "+settingsKey+"\n")
+	if code != http.StatusOK || out["set"] != true {
 		t.Fatalf("set: %d %v", code, out)
 	}
 	code, raw = getAPI(t, ns.server, ns.tok, "/api/v0/subscriptions")
@@ -57,20 +55,11 @@ func TestRunnerUsesKeySetInSettings(t *testing.T) {
 	if code != 200 || !strings.Contains(raw, `"openrouter":{"set":true,"set_at":`) {
 		t.Fatalf("after: %d %s", code, raw)
 	}
-	// An agent whose variable is not set anywhere has a key now.
+	// An agent whose variable is not set anywhere has its key.
 	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "DeepSeek", "harness": "claude",
 		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_UNSET_KEY"})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)
-	}
-	// Whether a key is available is answered on subscriptions, the one place:
-	// the Settings key (api_keys.openrouter) covers this agent, whose key_env
-	// is not set in control's environment (env_keys). The harnesses view names
-	// the variable (key_env) but no longer carries its state.
-	code, raw = getAPI(t, ns.server, ns.tok, "/api/v0/subscriptions")
-	keep(raw)
-	if code != 200 || !strings.Contains(raw, `"openrouter":{"set":true,"set_at":`) || !strings.Contains(raw, `"AB_TEST_UNSET_KEY":false`) {
-		t.Fatalf("subscriptions: %d %s", code, raw)
 	}
 	code, raw = getAPI(t, ns.server, ns.tok, "/api/v0/harnesses")
 	keep(raw)
@@ -85,7 +74,8 @@ func TestRunnerUsesKeySetInSettings(t *testing.T) {
 		t.Fatalf("OpenRouter saw %v", got)
 	}
 
-	// A key set in Settings wins over the variable the agent names.
+	// The agent that names AB_TEST_OR_KEY, which holds a key where control
+	// runs, gets the store's key too: the variable is never read.
 	code, envAg := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "DeepSeek env", "harness": "claude",
 		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"})
 	if code != http.StatusCreated {
@@ -99,34 +89,24 @@ func TestRunnerUsesKeySetInSettings(t *testing.T) {
 		t.Fatalf("OpenRouter saw %v", got)
 	}
 
-	// Removed: the variable is read again, as before; the agent whose
-	// variable is not set is refused, in words that say where to set it.
-	if code, _ := sendAPI(t, ns.server, ns.tok, "DELETE", "/api/v0/subscriptions/openrouter/key", nil); code != http.StatusNoContent {
+	// Removed: every OpenRouter agent is refused, in words that name the
+	// secret and where to set it, the one whose variable holds a key too.
+	if code, _ := deleteSecret(t, ns.server, ns.tok, "model/openrouter"); code != http.StatusNoContent {
 		t.Fatalf("remove: %d", code)
 	}
 	code, raw = getAPI(t, ns.server, ns.tok, "/api/v0/subscriptions")
 	keep(raw)
-	// With the Settings key gone, subscriptions still answers "is a key
-	// available" correctly from the environment: the agent keyed only by
-	// key_env (AB_TEST_OR_KEY, set where control runs) reads set, and the one
-	// whose variable is unset (AB_TEST_UNSET_KEY) reads unset.
-	if !strings.Contains(raw, `"openrouter":{"set":false}`) ||
-		!strings.Contains(raw, `"AB_TEST_OR_KEY":true`) || !strings.Contains(raw, `"AB_TEST_UNSET_KEY":false`) {
+	if !strings.Contains(raw, `"openrouter":{"set":false}`) {
 		t.Fatalf("after remove: %s", raw)
 	}
-	j3 := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": envAg["id"], "folder_ref": ns.ref, "machine": ns.connector, "prompt": "hello"})
-	if jj := waitJob(t, ns.server, ns.tok, j3.ID); jj.State != queue.Finished {
-		t.Fatalf("job %s %s %s", jj.State, jj.Reason, jj.Result)
+	for _, id := range []any{envAg["id"], ag["id"]} {
+		j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": id, "folder_ref": ns.ref, "machine": ns.connector, "prompt": "hello"})
+		if jj := waitJob(t, ns.server, ns.tok, j.ID); jj.State != queue.Failed || !strings.Contains(string(jj.Result),
+			`no OpenRouter key is set on control: set it as the secret model/openrouter (PUT /api/v0/secrets/model/openrouter`) {
+			t.Fatalf("with no key: job %s %s", jj.State, jj.Result)
+		}
 	}
-	if got := ns.or.seen(); len(got) != 3 || got[2] != "/v1/messages Bearer fake-openrouter-key-for-tests" {
-		t.Fatalf("OpenRouter saw %v", got)
-	}
-	j4 := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": ag["id"], "folder_ref": ns.ref, "machine": ns.connector, "prompt": "hello"})
-	if jj := waitJob(t, ns.server, ns.tok, j4.ID); jj.State != queue.Failed || !strings.Contains(string(jj.Result),
-		`"refused":"set your OpenRouter key in Settings (Keys), or set AB_TEST_UNSET_KEY where control runs and restart agentbus"`) {
-		t.Fatalf("with no key: job %s %s", jj.State, jj.Result)
-	}
-	if len(ns.or.seen()) != 3 {
+	if len(ns.or.seen()) != 2 {
 		t.Fatalf("a call went out with no key: %v", ns.or.seen())
 	}
 
@@ -139,7 +119,7 @@ func TestRunnerUsesKeySetInSettings(t *testing.T) {
 	for _, svc := range []*service{ns.server, ns.runner} {
 		recs, _ := svc.store.After(0, store.Filter{}, 100000)
 		for _, r := range recs {
-			if strings.Contains(string(r.Data), settingsKey) {
+			if strings.Contains(string(r.Data), settingsKey) || strings.Contains(string(r.Data), envKey) {
 				t.Fatalf("the record holds the key: %s", r.Data)
 			}
 		}
@@ -158,7 +138,7 @@ func TestRunnerUsesKeySetInSettings(t *testing.T) {
 		})
 	}
 	// Removed, no file on control holds it: not the service log, not a
-	// database, not the subscriptions' folder.
+	// database, not the secrets folder.
 	filepath.WalkDir(ns.serverHome, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return nil

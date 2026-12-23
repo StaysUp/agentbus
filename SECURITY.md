@@ -134,8 +134,16 @@ never its value. `GET /api/v0/secrets` shows what is set. To clear the file on
 purpose, delete it. To put the secret back, rename the file to
 `<kind>.<name>.json`.
 
-The model keys set with `PUT /api/v0/subscriptions/{name}/key` are kept the
-same way, in the `subscriptions` folder.
+Model keys are secrets too: `model/anthropic`, `model/openai`,
+`model/gemini`, `model/openrouter` and `model/xai`. Control's relay sends an
+agent's model call with its key on it, and only to that key's vendor. The
+agent holds a placeholder, never the key. Control reads no key from its own
+environment.
+
+Before 0.7.2, model keys were kept as `<name>.key.json` in the
+`subscriptions` folder. AgentBus no longer reads those files and does not
+remove them. They hold a key in plain text: remove them once the new keys
+work.
 
 
 ## Out of scope, and welcome as public issues and PRs

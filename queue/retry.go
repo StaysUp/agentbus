@@ -21,9 +21,21 @@ package queue
 // and makes the next. After Tries continues the turn ends failed for good
 // (ReasonUnreachable).
 //
-// A session has at most one such turn queued or running at a time. A turn
-// that fails the same way while one is there is continued by it (own replay
-// gives it that turn too), and no other is made.
+// A continue runs only while the turn it continues is its session's newest.
+// A turn made later in the session (the person sends the work again, or
+// something else) continues the session itself: own replay gives it what the
+// failed turn did and the note that it did not finish. So a session that has
+// a turn waiting when a turn fails gets no continue (continueTurn), and a turn
+// made in a session ends every continue still queued there (createAt), which
+// would otherwise run after it, tell its model that its last turn could not
+// reach the vendor, and do the work again. A continue a runner held just then
+// and gave back is ended by the sweep in each take, before a job is chosen
+// (endContinuesTx). So a session has at most one continue at a time.
+//
+// A stop holds too: a turn asked to stop is never continued (End), and a stop
+// of a turn that already failed stops the continue that goes on with it
+// (goesOn). While a turn's job has not ended a stop is recorded on it, also
+// once its agent has exited (api stopTurn), so no continue follows it.
 //
 // The asker hears once. A done on over the session (watchon.go) holds a
 // result while the session has a turn that has not ended, and the next try is
@@ -109,7 +121,107 @@ const (
 	// ReasonUnreachable: no turn continues it: the tries ran out, or its
 	// session can take no turn.
 	ReasonUnreachable = "unreachable"
+	// ReasonSuperseded: a continue that never ran, because a turn made
+	// later in its session continues the session instead.
+	ReasonSuperseded = "superseded"
+	// ReasonNotContinued: a continue that never ran, because the failed turn
+	// it goes on with was stopped.
+	ReasonNotContinued = "not_continued"
 )
+
+// supersedeContinues ends the continues of session still queued, other than
+// turn by, in the transaction that makes by or finds it made: they never ran.
+// Each one's result says it was not needed, and why.
+func supersedeContinues(tx *sql.Tx, team, session, by string, now int64) error {
+	res, _ := json.Marshal(Result{Error: "superseded: not needed, as turn " + by + ", made later in its session, goes on with the work"})
+	if _, err := tx.Exec(`UPDATE jobs SET state = ?, reason = ?, result = ?, updated = ?, ended = ?
+		WHERE team = ? AND session = ? AND kind = ? AND state = ? AND turn != ? AND json_extract(links, '$.retry') IS NOT NULL`,
+		Cancelled, ReasonSuperseded, string(res), now, now, team, session, KindTurn, Queued, by); err != nil {
+		return fmt.Errorf("queue: end continues: %w", err)
+	}
+	return nil
+}
+
+// endContinuesTx ends every queued continue whose session has a later turn
+// that waits, runs or ran. A turn made while a runner held the continue could
+// not end it (createAt); when the runner gives it back unstarted (expire), it
+// ends here, in the sweep of the take that would hand it out. A later turn
+// that ended with no runner ever taking it (a message withdrawn, or given to
+// a turn as a note) went on with nothing, so it does not count.
+func endContinuesTx(tx *sql.Tx, now time.Time) error {
+	rows, err := tx.Query(endContinuesSQL)
+	if err != nil {
+		return fmt.Errorf("queue: read continues: %w", err)
+	}
+	var over [][3]string
+	for rows.Next() {
+		var o [3]string
+		if err := rows.Scan(&o[0], &o[1], &o[2]); err != nil {
+			rows.Close()
+			return fmt.Errorf("queue: read continues: %w", err)
+		}
+		over = append(over, o)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("queue: read continues: %w", err)
+	}
+	for _, o := range over {
+		if err := supersedeContinues(tx, o[0], o[1], o[2], nanos(now)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// goesOn is the continue, not yet ended, that goes on with failed turn job
+// id, or "" when id is no such turn or none is left.
+func goesOn(tx *sql.Tx, team, id string) (string, error) {
+	var c string
+	err := tx.QueryRow(goesOnSQL, id, team, Failed, ReasonContinued).Scan(&c)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("queue: read continues: %w", err)
+	}
+	return c, nil
+}
+
+// stopContinue is cancelTx for continue id, as failed turn job of is stopped:
+// one that never starts says it was not needed, and why. One a runner holds
+// but has not started keeps that for its lease running out (expire); any
+// finish of its own replaces it.
+func stopContinue(tx *sql.Tx, team, id, of string, now int64) error {
+	if err := cancelTx(tx, team, id, now); err != nil {
+		return err
+	}
+	var turn string
+	if err := tx.QueryRow(`SELECT turn FROM jobs WHERE id = ?`, of).Scan(&turn); err != nil {
+		return fmt.Errorf("queue: read job: %w", err)
+	}
+	res, _ := json.Marshal(Result{Error: "not needed, as turn " + turn + ", whose work it would go on with, was stopped"})
+	if _, err := tx.Exec(`UPDATE jobs SET reason = ?, result = ? WHERE id = ? AND state IN ('cancelled', 'taken')`, ReasonNotContinued, string(res), id); err != nil {
+		return fmt.Errorf("queue: write job: %w", err)
+	}
+	return nil
+}
+
+// endContinuesSQL reads the queued continues whose session has a later turn,
+// and the newest such turn. It goes from the teams through jobs_queue to the
+// queued jobs only, as endClosedSQL does, and reads a session's turns only for
+// a queued continue: it runs in every sweep and take, in the queue's one
+// writer (TestContinueLookupsUseTheirIndexes). CROSS JOIN keeps that order.
+const endContinuesSQL = `SELECT c.team, c.session, n.turn
+	FROM teams t CROSS JOIN jobs c INDEXED BY jobs_queue ON c.team = t.id AND c.state = 'queued'
+		AND c.kind = 'turn' AND json_extract(c.links, '$.retry') IS NOT NULL
+	CROSS JOIN jobs n ON n.rowid = (SELECT MAX(m.rowid) FROM jobs m INDEXED BY jobs_session
+		WHERE m.session = c.session AND m.team = c.team AND m.kind = 'turn' AND m.rowid > c.rowid
+			AND (m.ended IS NULL OR EXISTS (SELECT 1 FROM attempts ma WHERE ma.job = m.id)))`
+
+// goesOnSQL is goesOn's lookup: of the failed turn's session, only the jobs
+// not ended are read, by jobs_session.
+const goesOnSQL = `SELECT c.id FROM jobs f CROSS JOIN jobs c INDEXED BY jobs_session
+		ON c.session = f.session AND c.state IN ('queued', 'taken', 'running') AND c.team = f.team AND c.kind = f.kind
+			AND json_extract(c.links, '$.retry.first') = COALESCE(json_extract(f.links, '$.retry.first'), f.turn)
+	WHERE f.id = ? AND f.team = ? AND f.state = ? AND f.reason = ?`
 
 // ContinuePrompt is the prompt of a turn that continues one whose vendor
 // could not be reached. Fixed wording: the history before it says what the
@@ -118,8 +230,8 @@ const ContinuePrompt = "[AgentBus] This message is from AgentBus, not from the p
 
 // continueTurn, in End's transaction, makes the turn that continues j, a turn
 // job that failed because its vendor could not be reached, and says the
-// reason j ends with: ReasonContinued when it made one, else
-// ReasonUnreachable.
+// reason j ends with: ReasonContinued when it made one or a turn already
+// waits in the session, else ReasonUnreachable.
 func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 	p := q.retry
 	try, first := 1, j.Turn
@@ -144,29 +256,16 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 			return ReasonUnreachable, nil
 		}
 	}
-	// At most one go-on turn per session at a time. One that is queued or
-	// running already goes on with the whole session, j's work included (own
-	// replay), so j is continued by it and none is added (2026-12-07: an
-	// outage queued ten in session 2bcc782f239aa890, one per turn that failed
-	// there, each starting its own run of tries).
-	var pending int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM jobs WHERE session = ? AND state IN ('queued','taken','running')
-		AND team = ? AND kind = ? AND id != ? AND json_extract(links, '$.retry') IS NOT NULL`,
-		session, j.Team, KindTurn, j.ID).Scan(&pending); err != nil {
+	// A turn already waiting in the session continues it. Another continue is
+	// one too, so a session never has two (2026-12-07: an outage queued ten in
+	// session 2bcc782f239aa890, one per turn that failed there, each starting
+	// its own run of tries).
+	var later int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM jobs WHERE team = ? AND session = ? AND kind = ? AND id != ? AND state IN ('queued','taken','running')`,
+		j.Team, session, KindTurn, j.ID).Scan(&later); err != nil {
 		return "", fmt.Errorf("queue: read session: %w", err)
 	}
-	if pending > 0 {
-		// The go-on turn now goes on with j's work too, so it answers
-		// what j answered (message.go): j ran after it was queued, so j's
-		// target is the session's later one. Only the queued go-on turn's
-		// own target changes; its message and every other row stay.
-		if j.Links.Answers != "" {
-			if _, err := tx.Exec(`UPDATE jobs SET links = json_set(links, '$.answers', ?) WHERE session = ? AND state = 'queued'
-				AND team = ? AND kind = ? AND id != ? AND json_extract(links, '$.retry') IS NOT NULL`,
-				string(j.Links.Answers), session, j.Team, KindTurn, j.ID); err != nil {
-				return "", fmt.Errorf("queue: carry an ask to the go-on turn: %w", err)
-			}
-		}
+	if later > 0 {
 		return ReasonContinued, nil
 	}
 	var open int

@@ -1,7 +1,11 @@
 package api
 
 // The person's keys, and the plans of the tools' own logins: what the
-// cockpit's Keys tab shows. Since 0.6.11 a plan turn uses its tool's own
+// cockpit's Keys tab shows. Since 0.7.2 a model key is the secret
+// model/<name> of control's secret store, set and removed through
+// /api/v0/secrets (secrets.go); its old routes here answer 410 with where
+// they went (keyRoutes), and api_keys reads whether each is set from the
+// store. Since 0.6.11 a plan turn uses its tool's own
 // login on the machine that runs it, and control holds no personal login:
 // Connect and its routes are removed. A token file a Connect kept before is
 // never read, never listed and never removed (keep data): it stays in
@@ -14,7 +18,6 @@ package api
 // can plan around a limit: numbers, times and the vendor's word, nothing else.
 
 import (
-	"errors"
 	"github.com/staysup/agentbus/run"
 	"net/http"
 	"path"
@@ -22,7 +25,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
@@ -31,18 +33,17 @@ import (
 // SubscriptionList is GET /api/v0/subscriptions.
 type SubscriptionList struct {
 	Subscriptions []SubscriptionState `json:"subscriptions" doc:"One per harness whose subscription can be connected here."`
-	// APIKeys is the one place a stored key's "is it set" is answered, by
-	// name (openrouter included). Never a key.
-	APIKeys map[string]credentials.KeyStatus `json:"api_keys" doc:"Whether each vendor's key is set in Settings (PUT /api/v0/subscriptions/{name}/key), by its name: anthropic (claude), openai (codex), gemini (agy), openrouter and xai (the xai provider, for opencode). Never a key."`
-	// EnvKeys answers "is a key available from the environment" for the
-	// variables saved agents name in key_env, so a cockpit can show a key-set
-	// dot without the agent carrying its own copy.
-	EnvKeys map[string]bool `json:"env_keys" doc:"For each environment variable an openrouter agent reads its key from in key_env, whether it is set where control runs, read at request time: always the default OPENROUTER_API_KEY, plus every other key_env a saved openrouter agent names. Names only, never values. A key set in Settings (api_keys.openrouter) covers every openrouter agent regardless of this."`
+	// APIKeys says, by name (openrouter included), whether each model key
+	// is set: read from the secret store. Never a key.
+	APIKeys map[string]KeyStatus `json:"api_keys" doc:"Whether each model key is set, by its name: anthropic (claude), openai (codex), gemini (agy), openrouter, and xai (the xai provider, for opencode). Each is the secret model/<name> of control's secret store, set with PUT /api/v0/secrets/model/<name> and listed, with its version, by GET /api/v0/secrets. Never a key."`
 }
 
-// KeyInput is the body of PUT /api/v0/subscriptions/<name>/key.
-type KeyInput struct {
-	Key string `json:"key" doc:"The key, as pasted. Spaces and line ends around it are removed. It is kept on control and never shown, logged or recorded."`
+// KeyStatus is what may be shown of a model key: never the key.
+type KeyStatus struct {
+	Set   bool       `json:"set" doc:"The secret model/<name> is set on control. Its value is never sent."`
+	SetAt *time.Time `json:"set_at,omitempty" doc:"When it was set."`
+	// Unusable: a file is kept under the name that cannot be read.
+	Unusable bool `json:"unusable,omitempty" doc:"A file is kept under the secret's name but cannot be read as a secret. Set it again."`
 }
 
 // SubscriptionState is one harness whose own login a plan turn uses, and
@@ -80,6 +81,20 @@ type SubscriptionUsage struct {
 
 const noSubscriptions = "this service keeps no keys: it is not control"
 
+// keysGone is the answer of the retired key route of the key named name:
+// where the key went. Fixed words.
+func keysGone(name string) string {
+	n, _ := credentials.ModelKey(name)
+	p := path.Join("/api/v0/secrets", n.String())
+	return "this route was removed in 0.7.2: this key is now the secret " + n.String() + ". " +
+		"Set it with PUT " + p + ` and the body {"value": "..."}, with If-None-Match: * for a new one or If-Match with its version; ` +
+		"remove it with DELETE " + p + "; GET /api/v0/secrets lists what is set. A key set here before 0.7.2 is not read: set it again"
+}
+
+const keysGoneDoc = "Removed in 0.7.2. It answers 410, whatever is sent, with one line saying what to use instead, and reads no body. " +
+	"A model key is now the secret model/<name> of control's secret store: PUT /api/v0/secrets/model/<name> sets it and DELETE removes it. " +
+	"A key kept here before 0.7.2 is not read: set it again there."
+
 // The keys are the owner's, so every route of them is run.ActAdmin, the
 // reads too. Plan usage is a route of its own rather than a filtered copy of
 // the list, so each route has one action and one reply shape, whoever calls
@@ -97,36 +112,42 @@ var subscriptionRoutes = []route{
 	{method: "GET", path: "/api/v0/subscriptions", op: "listSubscriptions", action: run.ActAdmin,
 		tag:     "Settings",
 		summary: "List keys and plans",
-		doc: "What the Keys tab shows from control: the keys set there (api_keys), and for each harness whose own login a plan turn uses, how much of its plan is used (usage, with usage_known false when no reading has come yet). " +
+		doc: "What the Keys tab shows from control: whether each model key is set (api_keys, read from the secret store: the secret model/<name>, set with PUT /api/v0/secrets/model/<name>), and for each harness whose own login a plan turn uses, how much of its plan is used (usage, with usage_known false when no reading has come yet). " +
 			"Since 0.6.11 a plan turn uses its tool's own login on the machine that runs it. Whether each tool is logged in on each machine is in GET /api/v0/runners (login, per CLI, per runner): yes, no, ineligible or unknown. A plan turn on a machine where its tool is not logged in, or logged in with an account its vendor says is not eligible, ends failed with a sentence that says what to do there. Plan usage comes from the tool's model calls, and for agy also from its status command (agy usage), which each runner runs on its own probe schedule. Control holds no personal login, and never reads, lists or removes a token file a Connect kept before 0.6.11.",
 		replies: []reply{ok(200, SubscriptionList{}, "The keys and plans."), fail(404, noSubscriptions)},
 		serve:   plain((*API).listSubscriptions)},
 }
 
-// keyRoutes are PUT and DELETE /api/v0/subscriptions/<name>/key for each key
-// that can be set in Settings: the OpenRouter key, each vendor's API key
-// (harness.Info.APIKey) and each provider's key (harness.Providers).
+// keyRoutes are PUT and DELETE /api/v0/subscriptions/<name>/key for each
+// model key, retired in 0.7.2: each answers 410 with where the key went
+// (keysGone), so an older cockpit or a note that names them learns the new
+// route. No body is read: a key sent to one goes nowhere.
 func keyRoutes() []route {
 	var out []route
+	gone := []reply{fail(http.StatusGone, "Removed: a model key is the secret model/<name> (PUT /api/v0/secrets/model/<name>). error says what to call instead.")}
 	for _, name := range credentials.KeyNames {
-		label, use := keyLabel(name), keyUse(name)
 		op, p := keyOp(name), path.Join("/api/v0/subscriptions", name, "key")
 		out = append(out, route{method: "PUT", path: p, op: "set" + op + "Key", action: run.ActAdmin,
 			tag:     "Settings",
-			summary: "Set the " + label,
-			doc: "Keep the person's " + label + " on control, in place of any set before, as on the Keys tab. It is kept in the subscriptions folder of control's data folder, " +
-				"readable by its owner only, and is never shown, logged or put in the record. " + use + " The reply holds no key.",
-			body:    KeyInput{},
-			replies: []reply{{status: 204, doc: "Kept.", empty: true}, badRequest, fail(404, noSubscriptions), storeFailed},
-			serve:   func(a *API, w http.ResponseWriter, r *http.Request, _ string) { a.setKey(w, r, name) }},
+			summary: "Set a model key (removed)",
+			doc:     keysGoneDoc,
+			replies: gone,
+			serve:   keysRetired(name)},
 			route{method: "DELETE", path: p, op: "remove" + op + "Key", action: run.ActAdmin,
 				tag:     "Settings",
-				summary: "Remove the " + label,
-				doc:     "Forget the " + label + " set in Settings. " + keyGone(name) + " No key set is not an error. No body is read.",
-				replies: []reply{{status: 204, doc: "Removed.", empty: true}, badRequest, fail(404, noSubscriptions), storeFailed},
-				serve:   func(a *API, w http.ResponseWriter, r *http.Request, _ string) { a.removeKey(w, r, name) }})
+				summary: "Remove a model key (removed)",
+				doc:     keysGoneDoc,
+				replies: gone,
+				serve:   keysRetired(name)})
 	}
 	return out
+}
+
+// keysRetired answers the retired key route of the key named name.
+func keysRetired(name string) func(*API, http.ResponseWriter, *http.Request, string) {
+	return func(_ *API, w http.ResponseWriter, _ *http.Request, _ string) {
+		writeError(w, http.StatusGone, keysGone(name))
+	}
 }
 
 // keyOp is name as it goes in an operationId: OpenRouter, Anthropic.
@@ -138,116 +159,6 @@ func keyOp(name string) string {
 		return "OpenAI"
 	}
 	return strings.ToUpper(name[:1]) + name[1:]
-}
-
-// providerOfKey is the provider whose key is named name.
-func providerOfKey(name string) (harness.Provider, bool) {
-	for _, p := range harness.Providers {
-		if p.Key != "" && p.Key == name {
-			return p, true
-		}
-	}
-	return harness.Provider{}, false
-}
-
-// keyLabel is the key's name for the person, such as Anthropic API key.
-func keyLabel(name string) string {
-	if name == credentials.AccessOpenRouter {
-		return "OpenRouter key"
-	}
-	if p, ok := providerOfKey(name); ok {
-		return p.KeyLabel
-	}
-	for _, h := range harness.All() {
-		if k := h.Info().APIKey; k != nil && k.Name == name {
-			return k.Label
-		}
-	}
-	return name + " key"
-}
-
-// keyHarnesses are the harnesses whose access "api" uses the key name.
-func keyHarnesses(name string) []string {
-	var out []string
-	for _, h := range harness.All() {
-		if k := h.Info().APIKey; k != nil && k.Name == name {
-			out = append(out, h.Info().Name)
-		}
-	}
-	return out
-}
-
-// keyUse says what the key named name is used for.
-func keyUse(name string) string {
-	if name == credentials.AccessOpenRouter {
-		return "Control adds it to every OpenRouter agent's model calls; it wins over the variable an agent names (key_env), which is used only while no key is set here."
-	}
-	if p, ok := providerOfKey(name); ok {
-		return "Control's relay adds it to the model calls of every agent with access " + p.Name +
-			", which never holds it: the agent gets a placeholder, and the key goes in on the way to the provider."
-	}
-	return "Control's relay adds it to the model calls of every " + strings.Join(keyHarnesses(name), " and ") +
-		" agent with access api, which never holds it: the agent gets a placeholder, and the key goes in on the way to the vendor."
-}
-
-// keyGone says what happens once the key named name is removed.
-func keyGone(name string) string {
-	if name == credentials.AccessOpenRouter {
-		return "OpenRouter agents then read their key from the variable they name (key_env), where control runs, or are refused."
-	}
-	if p, ok := providerOfKey(name); ok {
-		return "Turns of agents with access " + p.Name + " are then refused until a key is set again."
-	}
-	return "Turns of agents with access api on it are then refused until a key is set again."
-}
-
-func (a *API) setKey(w http.ResponseWriter, r *http.Request, name string) {
-	if a.cfg.Subscriptions == nil {
-		writeError(w, http.StatusNotFound, noSubscriptions)
-		return
-	}
-	var in KeyInput
-	if !decodeObject(r, &in) {
-		writeError(w, http.StatusBadRequest, "the body must be one JSON object with key")
-		return
-	}
-	err := a.withLive(r, func() error {
-		return a.cfg.Subscriptions.SetKey(name, in.Key)
-	})
-	if writeRevoked(w, err) {
-		return
-	}
-	a.forgetModels(name)
-	switch {
-	case errors.Is(err, credentials.ErrBadKey):
-		writeError(w, http.StatusBadRequest, err.Error())
-	case err != nil:
-		writeError(w, http.StatusInternalServerError, "the key could not be kept")
-	default:
-		w.WriteHeader(http.StatusNoContent)
-	}
-}
-
-func (a *API) removeKey(w http.ResponseWriter, r *http.Request, name string) {
-	if !noBody(w, r) {
-		return
-	}
-	if a.cfg.Subscriptions == nil {
-		writeError(w, http.StatusNotFound, noSubscriptions)
-		return
-	}
-	err := a.withLive(r, func() error {
-		return a.cfg.Subscriptions.RemoveKey(name)
-	})
-	if writeRevoked(w, err) {
-		return
-	}
-	a.forgetModels(name)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "the key could not be removed")
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 // planHarnesses are the harnesses whose own login a plan turn uses
@@ -277,27 +188,34 @@ func (a *API) listSubscriptions(w http.ResponseWriter, r *http.Request) {
 		s.UsageKnown = &known
 		out.Subscriptions = append(out.Subscriptions, s)
 	}
-	// A key file that cannot be read shows as not set: a turn then says why.
-	// openrouter is one of the names, so it is in api_keys like the rest.
-	out.APIKeys = map[string]credentials.KeyStatus{}
+	// Each model key's status, from the secret store. A secret that cannot
+	// be read shows as not set: a turn then says why. openrouter is one of
+	// the names, so it is in api_keys like the rest.
+	out.APIKeys = map[string]KeyStatus{}
 	for _, name := range credentials.KeyNames {
-		out.APIKeys[name], _ = m.KeyStatus(name)
-	}
-	// env_keys: the variables saved openrouter agents name in key_env, and
-	// whether control's own environment holds each, read now. So the one
-	// place "is a key available" is answered is here, not a copy on each agent.
-	out.EnvKeys = map[string]bool{}
-	// The default variable a new openrouter agent reads is always reported, so
-	// the new-agent form can say whether it is set before any agent names it.
-	out.EnvKeys[agents.DefaultKeyEnv] = a.envSet(agents.DefaultKeyEnv)
-	if a.cfg.Agents != nil {
-		for _, ag := range a.cfg.Agents.List() {
-			if ag.Access == harness.OpenRouter && ag.KeyEnv != "" {
-				out.EnvKeys[ag.KeyEnv] = a.envSet(ag.KeyEnv)
-			}
-		}
+		out.APIKeys[name] = a.keyStatus(name)
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// keyStatus is whether the model key named name is set, read from the
+// secret store: never the key.
+func (a *API) keyStatus(name string) KeyStatus {
+	n, err := credentials.ModelKey(name)
+	if err != nil || a.cfg.Secrets == nil {
+		return KeyStatus{}
+	}
+	st, err := a.cfg.Secrets.Status(n)
+	switch {
+	case err != nil:
+		return KeyStatus{}
+	case st.Unusable:
+		return KeyStatus{Unusable: true}
+	case !st.Set:
+		return KeyStatus{}
+	}
+	at := st.SetAt
+	return KeyStatus{Set: true, SetAt: &at}
 }
 
 // listPlanUsage is the usage of listSubscriptions and nothing else of it.

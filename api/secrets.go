@@ -1,7 +1,8 @@
 package api
 
 // The secret store's routes (0.7.1, step 1): set, remove and list the
-// secrets control keeps, by name. There is no read: no route, no reply and
+// secrets control keeps, by name. Since step 2 (0.7.2) the model keys are
+// its secrets model/<name>, which control's relay and its model lists use. There is no read: no route, no reply and
 // no event ever holds a value (credentials.Store). Set and remove are the
 // owner's (run.ActAdmin); the list holds names, times, who and versions only.
 //
@@ -88,7 +89,9 @@ var secretRoutes = []route{
 			"Name the version you read: If-Match with the version GET /api/v0/secrets lists, quoted, or * for whatever is kept; or If-None-Match: * for a name with nothing kept. " +
 			"The set is recorded as secret.set, with the name, the new version and who set it, before the reply; a set whose event cannot be stored is undone. " +
 			noReadDoc + atRestDoc +
-			"In this release nothing uses a secret set here yet: model keys are still set with PUT /api/v0/subscriptions/{name}/key. " +
+			"Model keys are secrets of kind model: model/anthropic (claude's access api), model/openai (codex's), model/gemini (agy's), model/openrouter (access openrouter) and model/xai (the xai provider). " +
+			"Control's relay sends each agent's model calls with its key, which the agent never holds (it gets a placeholder); a turn whose key is not set is refused before it starts with the name to set. A key is used only for its own vendor's host. " +
+			"The cockpit's Keys tab reads whether each is set from api_keys in GET /api/v0/subscriptions too. " +
 			"The reply is the secret's status, with its new version, which ETag also carries. An API key or a Direct agent's turn only.",
 		body:    SecretInput{},
 		headers: secretWriteHeaders,
@@ -205,6 +208,9 @@ func (a *API) listSecrets(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// secretIsAgentBusToken: a model key set to a token AgentBus minted.
+const secretIsAgentBusToken = "this value is a token of AgentBus, not the vendor's key, and AgentBus never sends one to a vendor; nothing was set"
+
 func (a *API) setSecret(w http.ResponseWriter, r *http.Request) {
 	if a.cfg.Secrets == nil {
 		writeError(w, http.StatusNotFound, noSecrets)
@@ -225,6 +231,14 @@ func (a *API) setSecret(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, credentials.ErrBadValue.Error())
 		return
 	}
+	// A model key that carries a token AgentBus minted is a paste mistake,
+	// and AgentBus never sends one to a vendor. The value is read as it is
+	// kept, after NewValue trims it (Codex, 2026-12-22: a leading space got
+	// a token past a check of the value as sent), by the guard's own answer.
+	if strings.HasPrefix(n.String(), credentials.ModelKind+"/") && v.CarriesAgentBusToken() {
+		writeError(w, http.StatusBadRequest, secretIsAgentBusToken)
+		return
+	}
 	expect, ok := secretExpect(w, r, true)
 	if !ok {
 		return
@@ -235,6 +249,7 @@ func (a *API) setSecret(w http.ResponseWriter, r *http.Request) {
 		s, err = a.cfg.Secrets.Set(n, v, credentials.Write{By: actorOf(r), Expect: expect})
 		return err
 	})
+	a.forgetKeyModels(n)
 	if err != nil {
 		secretWriteFailed(w, err)
 		return
@@ -263,11 +278,20 @@ func (a *API) removeSecret(w http.ResponseWriter, r *http.Request) {
 	err := a.withLive(r, func() error {
 		return a.cfg.Secrets.Remove(n, credentials.Write{By: actorOf(r), Expect: expect})
 	})
+	a.forgetKeyModels(n)
 	if err != nil {
 		secretWriteFailed(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// forgetKeyModels drops the list of models fetched with n, when n is a
+// model key (model/<name>): it was replaced or removed.
+func (a *API) forgetKeyModels(n credentials.Name) {
+	if kind, name, _ := strings.Cut(n.String(), "/"); kind == credentials.ModelKind {
+		a.forgetModels(name)
+	}
 }
 
 // SecretEvent is the event of a secret's change: names, never a value.

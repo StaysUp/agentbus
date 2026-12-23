@@ -29,7 +29,7 @@ func TestSandboxTurnKeepsTheRules(t *testing.T) {
 	}
 	var levels []string
 	files := settings.NewFiles(filepath.Dir(path))
-	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: files,
+	e, err := New(Config{TurnTempRoot: testTurnTempRoot(t), TurnTempOwner: "test", Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: files,
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", `while [ ! -f go ]; do sleep 0.05; done`}}, nil
 		},

@@ -37,17 +37,17 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"github.com/staysup/agentbus/tokenshape"
 	"strconv"
 	"strings"
 
-	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 )
 
 // TokenPrefix marks a turn token control minted. It is the gateway's, which
 // never sends a token with it to a vendor (gateway/own.go).
-const TokenPrefix = gateway.TokenPrefix
+const TokenPrefix = tokenshape.TokenPrefix
 
 func (s *Server) sign(msg string) string {
 	m := hmac.New(sha256.New, s.tokenKey[:])
@@ -138,7 +138,7 @@ func (s *Server) treeLive(j queue.Job) bool {
 
 // StandInPrefix marks a turn's stand-in credential. It is the gateway's,
 // which never sends a token with it to a vendor (gateway/own.go).
-const StandInPrefix = gateway.StandInPrefix
+const StandInPrefix = tokenshape.StandInPrefix
 
 // TurnKeys are control's two secrets for turns: Turn signs turn tokens, StandIn
 // seals stand-ins. The data folder keeps them (cmd/agentbus, turnKeysFile),

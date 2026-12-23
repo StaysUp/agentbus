@@ -2,7 +2,9 @@ package queue
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"time"
 )
 
 // Lanes: which place a job takes on its runner. A runner takes each lane on
@@ -95,14 +97,24 @@ func (q *Queue) JobDelegated(team, id string) (bool, error) {
 // runner has in it: the folder jobs its report says it runs at once
 // (folderPlaces), its machine's turns at once for delegated turns (atOnce,
 // atonce.go), or -1 for no count.
+//
+// A runner whose report says it takes no turns (its disk under the full
+// mark, StorageReport.TakesTurns) is handed none in either turn lane; its
+// other jobs (a discard, a put-away, a command) still go to it. The runner
+// decides; control reads its report at every take. Such a held turn also
+// holds no place in its workspace's order (heldForDisk).
 func laneFilter(l Lane, atOnce int, caps *Capabilities) (kinds string, places int) {
+	noTurns := ""
+	if caps != nil && !caps.Storage.TakesTurns() {
+		noTurns = ` AND j.kind != '` + KindTurn + `'`
+	}
 	switch l {
 	case LaneFolders:
 		return `j.kind IN ` + folderKinds, caps.folderPlaces()
 	case LaneDelegated:
-		return `j.kind NOT IN ` + folderKinds + ` AND ` + delegatedJob("j"), atOnce
+		return `j.kind NOT IN ` + folderKinds + ` AND ` + delegatedJob("j") + noTurns, atOnce
 	default:
-		return `j.kind NOT IN ` + folderKinds + ` AND NOT ` + delegatedJob("j"), -1
+		return `j.kind NOT IN ` + folderKinds + ` AND NOT ` + delegatedJob("j") + noTurns, -1
 	}
 }
 
@@ -169,4 +181,56 @@ func (q *Queue) Delegated(team string) (DelegatedCount, error) {
 		return c, fmt.Errorf("queue: count jobs: %w", err)
 	}
 	return c, nil
+}
+
+// heldForDisk is, in SQL, that the queued job of alias a is a turn held by a
+// full disk: the runner of the machine it would run on reports that it takes
+// no turns (StorageReport.Taking false). That machine is its copy's, or, for a
+// workspace with no copy yet (its first turn), the machine the turn names.
+// The one rule of the order (laneTake): a turn held for disk that has not
+// started holds no place in its workspace's order, so a discard, update,
+// close, put-away or command made after it runs first, and the turn runs later
+// on the copy as it is then, as any queued turn does after an update. A close
+// or put-away that passed it ends it failed (endClosedTx). Those jobs free
+// space or end work; a full disk must never hold them behind a turn that
+// waits for space.
+func heldForDisk(a string) string {
+	return `(` + a + `.kind = '` + KindTurn + `' AND ` + a + `.state = 'queued' AND EXISTS (SELECT 1 FROM runners hr
+		WHERE hr.team = ` + a + `.team AND hr.removed IS NULL AND json_extract(hr.caps, '$.storage.taking') = 0
+		AND ` + machineColOf("hr") + ` != '' AND ` + machineColOf("hr") + ` = COALESCE(
+			(SELECT ` + copyMachine("hs") + ` FROM copies hs WHERE hs.id = ` + jobCopyKey(a) + ` AND hs.team = ` + a + `.team),
+			json_extract(` + a + `.spec, '$.machine'))))`
+}
+
+// ClosedBeforeStart is why a turn ends that was queued before its
+// workspace's close or put-away and had not started when that finished: a
+// turn held by a full disk lets those pass (heldForDisk), and it is not run
+// on a copy made again after the close the person asked for later.
+const ClosedBeforeStart = "its workspace was closed before this turn started; send the turn again to run it on a new copy"
+
+// endClosedSQL ends the queued turns of team made before the finished close
+// or put-away named by the last argument, in its workspace. Its arguments:
+// state, reason, result, updated, ended, team, the close's id. It names
+// jobs_queue and reads the team's queued jobs only: with no statistics the
+// planner took jobs_message, every turn of the team, and with no team term
+// it scanned every job, in End's writer (Agy review of the disk step).
+const endClosedSQL = `UPDATE jobs INDEXED BY jobs_queue SET state = ?, reason = ?, result = ?, updated = ?, ended = ?
+	WHERE team = ? AND state = 'queued' AND kind = 'turn' AND EXISTS (SELECT 1 FROM jobs c WHERE c.id = ? AND c.team = jobs.team
+		AND c.kind IN ('close', 'put_away') AND c.state = 'finished' AND c.rowid > jobs.rowid
+		AND COALESCE(json_extract(c.result, '$.kept'), '') = ''
+		AND ` + `COALESCE(NULLIF(json_extract(c.spec, '$.workspace'), ''), c.session)` + ` = ` + `COALESCE(NULLIF(json_extract(jobs.spec, '$.workspace'), ''), jobs.session)` + `)`
+
+// endClosedTx ends, failed with ClosedBeforeStart, the queued turns of team
+// in the workspace of closeID, a close or put-away job, that were made before
+// it, when it finished and removed the copy (a put-away that kept it changed
+// nothing). End runs it in the write that ends a close or put-away that
+// finished, so no turn of a closed workspace is still queued once the close
+// is recorded: a turn sent again then is a turn of its own, never a steer of
+// the old one.
+func endClosedTx(tx *sql.Tx, team, closeID string, now time.Time) error {
+	res, _ := json.Marshal(Result{Refused: ClosedBeforeStart, Status: 409}) // 409 Conflict, as the API answers it
+	if _, err := tx.Exec(endClosedSQL, Failed, ReasonSetup, string(res), nanos(now), nanos(now), team, closeID); err != nil {
+		return fmt.Errorf("queue: write job: %w", err)
+	}
+	return nil
 }

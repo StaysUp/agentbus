@@ -66,6 +66,14 @@ func (r *Runner) caps(harnesses []harness.Report, walled *wall.Result) *queue.Ca
 	if storage != nil && r.ctlProto.Load() >= 16 {
 		c.Storage = storage
 	}
+	// Each agent home's own login, only to a control that reads it: one of
+	// protocol 17 or below refuses a report with a key it does not know.
+	r.probeMu.Lock()
+	logins := r.homeLogins
+	r.probeMu.Unlock()
+	if len(logins) > 0 && r.ctlProto.Load() >= 18 {
+		c.Logins = logins
+	}
 	if walled != nil {
 		c.Wall = &queue.WallReport{Engine: wall.Engine, Version: walled.Version, Levels: walled.Levels, Problem: walled.Problem, NoSockets: walled.NoSockets}
 	}
@@ -147,6 +155,12 @@ func (r *Runner) report(ctx context.Context, wg *sync.WaitGroup) {
 			})
 		}()
 	}
+	// Agents' homes, on a loop of their own (homelogins.go).
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		r.homesLoop(ctx)
+	}()
 	r.every(ctx, r.kick, func() {
 		hs := probeHarnesses(ctx, r.cfg.LookPath, r.cfg.Environ, probeGrace, r.cfg.Logf)
 		if ctx.Err() != nil {
@@ -350,6 +364,10 @@ func (r *Runner) probeNow() {
 	case r.kick <- struct{}{}:
 	default:
 	}
+	select {
+	case r.homeKick <- struct{}{}:
+	default:
+	}
 }
 
 // beat sends the runner's heartbeat now, with its last probes: after each
@@ -384,13 +402,19 @@ func (r *Runner) beat(ctx context.Context) (ok bool, status int) {
 	r.beatMu.Lock()
 	defer r.beatMu.Unlock()
 	r.probeMu.Lock()
-	hs, walled, probes := r.probed, r.walled, r.probes
+	hs, walled, probes, homeProbes := r.probed, r.walled, r.probes, r.homeProbes
 	r.probeMu.Unlock()
 	probe := probes != r.sentProbe
+	// A probe of agents' homes is marked on the beat once, as a CLI probe
+	// is, only to a control that reads the mark: one of 17 or below refuses a
+	// key it does not know. The rows' age is that probe's, never the CLI
+	// probe's.
+	homesOn := r.ctlProto.Load() >= 18
+	homesProbe := homesOn && homeProbes != r.sentHomeProbe
 	c := r.caps(hs, walled)
 	key, _ := json.Marshal(c)
 	full := string(key) != r.sentKey || r.ask || time.Since(r.sentAt) >= queue.ReportEvery*r.interval()
-	if !probe && !full {
+	if !probe && !homesProbe && !full {
 		return true, 0
 	}
 	// Every full report is a new generation, and control takes a report only
@@ -403,7 +427,7 @@ func (r *Runner) beat(ctx context.Context) (ok bool, status int) {
 	// At most twice: control may ask for the report a beat named, or refuse
 	// a generation older than its own, and the second send answers either.
 	for range 2 {
-		b := jobs.RunnerBeat{Labels: r.cfg.Labels, Protocol: jobs.ProtocolVersion, Generation: r.gen, Probed: probe}
+		b := jobs.RunnerBeat{Labels: r.cfg.Labels, Protocol: jobs.ProtocolVersion, Generation: r.gen, Probed: probe, HomesProbed: homesProbe}
 		if full {
 			b.Capabilities = c
 		}
@@ -423,6 +447,9 @@ func (r *Runner) beat(ctx context.Context) (ok bool, status int) {
 			}
 			if !rep.Report || full {
 				r.sentProbe = probes
+				if homesProbe {
+					r.sentHomeProbe = homeProbes
+				}
 				return true, 0
 			}
 			r.ask, full = true, true

@@ -25,6 +25,22 @@ const fakeORModelsKey = "sk-or-v1-fake-models-key-0000111122223333"
 // modelsEnv is an API whose lists come from a fake OpenRouter, a fake agy
 // listing and a runner's report, on a control with a subscriptions folder.
 func modelsEnv(t *testing.T) (*env, *credentials.Subscriptions, *atomic.Int32) {
+	e, subs, calls, _ := modelsEnvKeys(t)
+	return e, subs, calls
+}
+
+// setModelKey sets the model key named name, as PUT /api/v0/secrets does.
+func setModelKey(t *testing.T, e *env, name, key string) {
+	t.Helper()
+	r := e.req(t, "PUT", "/api/v0/secrets/model/"+name, strings.NewReader(`{"value":"`+key+`"}`))
+	r.Header.Set("If-Match", "*")
+	if resp, raw := do(t, r); resp.StatusCode != 200 {
+		t.Fatalf("set %s: %d %s", name, resp.StatusCode, raw)
+	}
+}
+
+// modelsEnvKeys is modelsEnv, with its secret store.
+func modelsEnvKeys(t *testing.T) (*env, *credentials.Subscriptions, *atomic.Int32, *credentials.Files) {
 	t.Helper()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "events.db"))
@@ -46,19 +62,19 @@ func modelsEnv(t *testing.T) (*env, *credentials.Subscriptions, *atomic.Int32) {
 	}))
 	t.Cleanup(or.Close)
 	subs := &credentials.Subscriptions{Dir: filepath.Join(dir, "subscriptions")}
-	src := &ModelSources{Cache: &models.Cache{}, Client: or.Client(), OpenRouterBase: or.URL + "/api",
-		OpenRouterKey: func() string { k, _ := subs.Key(credentials.AccessOpenRouter); return k }}
+	secrets := &credentials.Files{Dir: filepath.Join(dir, "secrets"), Record: RecordSecrets(st, nil)}
+	src := &ModelSources{Cache: &models.Cache{}, Client: or.Client(), OpenRouterBase: or.URL + "/api", Secrets: secrets}
 	srv := httptest.NewUnstartedServer(nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
 	a, err := New(Config{Store: st, Keys: keysIn(q, token), Port: port, BaseURL: "http://127.0.0.1:" + port, Queue: q,
-		Subscriptions: subs, Models: src})
+		Subscriptions: subs, Models: src, Secrets: secrets})
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv.Config.Handler = a
 	srv.Start()
 	t.Cleanup(func() { srv.Close(); q.Close(); st.Close() })
-	return &env{srv: srv, api: a, store: st, port: port, q: q}, subs, &calls
+	return &env{srv: srv, api: a, store: st, port: port, q: q}, subs, &calls, secrets
 }
 
 func listOf(t *testing.T, e *env, path string) (int, ModelList, string) {
@@ -106,9 +122,7 @@ func TestModelLists(t *testing.T) {
 	if code != 200 || len(l.Models) != 0 || l.Error != models.ErrRefused.Error() {
 		t.Fatalf("openrouter, no key: %d %s", code, raw)
 	}
-	if err := subs.SetKey(credentials.AccessOpenRouter, fakeORModelsKey); err != nil {
-		t.Fatal(err)
-	}
+	setModelKey(t, e, credentials.AccessOpenRouter, fakeORModelsKey)
 	code, l, raw = listOf(t, e, "/api/v0/harnesses/codex/models?access=openrouter")
 	if code != 200 || l.Source != models.FromAPI || l.FetchedAt == nil || idsOf(l) != "deepseek/deepseek-v4.1-flash=DeepSeek: V4.1 Flash,openai/gpt-oss-120b=OpenAI: gpt-oss-120b" {
 		t.Fatalf("openrouter: %d %s", code, raw)
@@ -153,9 +167,9 @@ const (
 )
 
 // On access api, each harness's list is its vendor's own list-models call,
-// made by control with the key set in Settings, in the header that vendor
-// reads; with no key set no call is made. A key replaced drops the list
-// fetched with the old one. No reply holds a key.
+// made by control with the key, the secret model/<name>, in the header that
+// vendor reads; with no key set no call is made. A key replaced drops the
+// list fetched with the old one. No reply holds a key.
 func TestAPIKeyModelLists(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int32
@@ -174,10 +188,9 @@ func TestAPIKeyModelLists(t *testing.T) {
 		}
 	}))
 	t.Cleanup(vendor.Close)
-	e, subs, _ := modelsEnv(t)
+	e, _, _ := modelsEnv(t)
 	e.api.cfg.Models.Client = vendor.Client()
 	e.api.cfg.Models.APIBase = map[string]string{"anthropic": vendor.URL + "/anthropic", "openai": vendor.URL + "/openai", "gemini": vendor.URL + "/gemini"}
-	e.api.cfg.Models.APIKey = func(name string) string { k, _ := subs.Key(name); return k }
 	// agy takes only the models it knows on a key (harness.KeyModelLister):
 	// its own listing, never the Gemini API's catalogue.
 	var agyRuns atomic.Int32
@@ -199,9 +212,7 @@ func TestAPIKeyModelLists(t *testing.T) {
 		t.Fatal("a list was fetched with no key set")
 	}
 	for name, k := range map[string]string{"anthropic": fakeAnthModelsKey, "openai": fakeOAIModelsKey, "gemini": fakeGeminiModelsKey} {
-		if err := subs.SetKey(name, k); err != nil {
-			t.Fatal(err)
-		}
+		setModelKey(t, e, name, k)
 	}
 	before := calls.Load()
 	for h, want := range map[string]string{"claude": "claude-opus-5-5=Claude Opus 5.5", "codex": "gpt-5.5,gpt-6.1", "agy": "gemini-4-argon-medium=Gemini 4 Argon (Medium)"} {
@@ -222,20 +233,20 @@ func TestAPIKeyModelLists(t *testing.T) {
 	if n := calls.Load() - before; n != 2 || agyRuns.Load() != 1 {
 		t.Fatalf("%d vendor calls and %d agy listings, want 2 and 1: agy's list is never the Gemini API's", n, agyRuns.Load())
 	}
-	// Replaced through Settings: the list fetched with the old key goes.
-	if resp, raw := do(t, e.req(t, "PUT", "/api/v0/subscriptions/anthropic/key", strings.NewReader(`{"key":"sk-ant-api03-fake-other-key-99998888777766665555"}`))); resp.StatusCode != 204 {
-		t.Fatalf("replace: %d %s", resp.StatusCode, raw)
-	}
+	// Replaced: the list fetched with the old key goes.
+	setModelKey(t, e, "anthropic", "sk-ant-api03-fake-other-key-99998888777766665555")
 	code, l, raw := listOf(t, e, "/api/v0/harnesses/claude/models?access=api")
 	if code != 200 || len(l.Models) != 0 || l.Error != models.ErrRefused.Error() {
 		t.Fatalf("after replace: %d %s", code, raw)
 	}
 	// Removed: no list and no call.
-	if resp, raw := do(t, e.req(t, "DELETE", "/api/v0/subscriptions/openai/key", nil)); resp.StatusCode != 204 {
+	rm := e.req(t, "DELETE", "/api/v0/secrets/model/openai", nil)
+	rm.Header.Set("If-Match", "*")
+	if resp, raw := do(t, rm); resp.StatusCode != 204 {
 		t.Fatalf("remove: %d %s", resp.StatusCode, raw)
 	}
 	n := calls.Load()
-	if code, l, raw := listOf(t, e, "/api/v0/harnesses/codex/models?access=api"); code != 200 || len(l.Models) != 0 || l.Error != "set your OpenAI API key in Settings (Keys)" || calls.Load() != n {
+	if code, l, raw := listOf(t, e, "/api/v0/harnesses/codex/models?access=api"); code != 200 || len(l.Models) != 0 || l.Error != "set your OpenAI API key as the secret model/openai (PUT /api/v0/secrets/model/openai)" || calls.Load() != n {
 		t.Fatalf("after remove: %d %s", code, raw)
 	}
 }

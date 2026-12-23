@@ -39,20 +39,18 @@ var clockAllowed = map[string]int{
 	// The one read of the machine's clock.
 	"clock/clock.go": 1,
 	// Default clocks handed in where none is given: a test hands its own.
-	"agents/agents.go":             1,
-	"credentials/secrets.go":       1,
-	"credentials/subscriptions.go": 1,
-	"folders/folders.go":           1,
-	"logfile/logfile.go":           1,
-	"models/models.go":             1,
-	"queue/queue.go":               3, // its default clock; the SQLite lock wait (busy_timeout, a guess: a retry where a transaction begins)
-	"settings/db.go":               3, // its default clock; the SQLite lock wait (guess); the poll for changes (a pace)
-	"queue/ranon.go":               1, // the SQLite lock wait (busy_timeout, guess)
-	"store/compact.go":             1, // the SQLite lock wait (busy_timeout, guess)
+	"agents/agents.go":       1,
+	"credentials/secrets.go": 3, // the Sender's idle limit; its dial and TLS-handshake limits: a transport's setup limit is Go's, runs detached from the request, and cannot take the handed-in clock
+	"folders/folders.go":     1,
+	"logfile/logfile.go":     1,
+	"models/models.go":       1,
+	"queue/queue.go":         3, // its default clock; the SQLite lock wait (busy_timeout, a guess: a retry where a transaction begins)
+	"settings/db.go":         3, // its default clock; the SQLite lock wait (guess); the poll for changes (a pace)
+	"queue/ranon.go":         1, // the SQLite lock wait (busy_timeout, guess)
+	"store/compact.go":       1, // the SQLite lock wait (busy_timeout, guess)
 	// Times stamped on events, files and names: what the record says, no span.
 	"jobs/login.go":              1,
 	"jobs/outcome.go":            2,
-	"jobs/own.go":                1, // the login's read time
 	"jobs/parts.go":              1, // a part's age, PartsMaxAge (real)
 	"isolation/checkpoints.go":   2, // a checkpoint's time; a temp file's name
 	"isolation/copy.go":          3, // when a copy began, against files' change times
@@ -66,7 +64,6 @@ var clockAllowed = map[string]int{
 	"store/calls.go":             1,
 	"store/consumer.go":          3, // two row times; the wait for new events (a pace)
 	"store/workspace.go":         1,
-	"runner/storage.go":          1,  // the time a measure is stamped with
 	"cmd/agentbus/record.go":     3,  // a receipt's time; the lock wait's pause (a pace, twice)
 	"cmd/agentbus/requestlog.go": 2,  // a refused body's read deadline (real: Go's server owns it)
 	"blobs/blobs.go":             5,  // a touch's age; a temp name; the sweep's now; blob ages (real, clock)
@@ -91,7 +88,7 @@ var clockAllowed = map[string]int{
 	"api/api.go":           4, // its default clock; a refused body's read deadline; the stream's ping (a pace)
 	"api/changes.go":       1,
 	"api/harnesses.go":     1,
-	"api/homefiles.go":     2,
+	"api/homefiles.go":     1,
 	"api/models.go":        1, // a call to the outside (real)
 	"api/toolgate.go":      1, // a poll (a pace)
 	"api/turndiff.go":      2,

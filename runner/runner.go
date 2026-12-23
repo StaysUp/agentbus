@@ -30,7 +30,6 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/harness"
-	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/isolation"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/policy"
@@ -190,7 +189,7 @@ type Runner struct {
 	// copies holds, by workspace, the attempts in each copy's line, oldest
 	// first (holdCopy), under copiesMu.
 	copiesMu sync.Mutex
-	copies   map[ids.WorkspaceID][]*copyHolder
+	copies   map[workspace.CopyKey][]*copyHolder
 	down     retry // the take loops' wait while control does not answer
 	// probed is the last probe's harnesses, under probeMu: every report
 	// sends it (caps.go). probes counts the probes that set it, so a beat
@@ -200,10 +199,21 @@ type Runner struct {
 	probes  int64
 	// walled is the last wall probe, under probeMu: nil before the first.
 	walled *wall.Result
+	// homeLogins is the last probe of agents' homes, under probeMu
+	// (homelogins.go): nil before the first. homeProbes counts those probes,
+	// so a beat knows whether control has had the latest (sentHomeProbe).
+	homeLogins []queue.HomeLogin
+	homeProbes int64
 	// storage is the last walk of the runner's folder, under probeMu: nil
 	// before the first (storage.go). meter is that walk's state.
 	storage *queue.StorageReport
 	meter   meter
+	// disk is what the storage loop keeps of the disk across walks: what it
+	// cleared and the state it logged last (disk.go). Only that loop uses it.
+	disk diskBook
+	// privateOnce logs once that a file's own bytes could not be read
+	// (private_darwin.go).
+	privateOnce sync.Once
 	// plansRead is each plan reading the probe loop last stamped, by
 	// harness, account and window (stampPlans). Only the probe loop uses it.
 	plansRead map[planKey]harness.PlanReading
@@ -216,10 +226,15 @@ type Runner struct {
 	sentAt    time.Time
 	ask       bool
 	sentProbe int64
+	// sentHomeProbe is the probe of agents' homes (homeProbes) whose rows
+	// control last took in a beat.
+	sentHomeProbe int64
 	// probeEvery is the probe interval control gave, in nanoseconds; kick
 	// asks the probe loop to probe at once (probeNow).
 	probeEvery atomic.Int64
 	kick       chan struct{}
+	// homeKick asks the probe of agents' homes to probe at once.
+	homeKick chan struct{}
 	// busy counts the jobs this runner runs now (Busy), and agents the
 	// agents it runs now (Agents): a job's agent ends before its end is sent.
 	busy, agents atomic.Int32
@@ -279,7 +294,7 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 	// take ran out at 10 s (a guess), and a restart's first call that did
 	// stopped the runner.
 	fresh := func() *Runner {
-		return &Runner{cfg: cfg, kick: make(chan struct{}, 1), meter: meter{kick: make(chan struct{}, 1)}}
+		return &Runner{cfg: cfg, kick: make(chan struct{}, 1), homeKick: make(chan struct{}, 1), meter: meter{kick: make(chan struct{}, 1)}}
 	}
 	r := fresh()
 	// A saved identity is used again when the control plane still knows it.
@@ -488,6 +503,15 @@ func SavedID(path string) string {
 	return st.Runner
 }
 
+// SavedIdentity is the runner id and token in the identity file at path,
+// as Enroll reads them, for agentbus login on the same machine, which reads
+// a saved agent with the runner's own token. ok is false when path holds
+// none Enroll would try.
+func SavedIdentity(path string) (id, token string, ok bool) {
+	st, ok := loadState(path)
+	return st.Runner, st.Token, ok
+}
+
 // HasIdentity says path holds a runner's identity Enroll would try.
 func HasIdentity(path string) bool {
 	_, ok := loadState(path)
@@ -547,11 +571,10 @@ func (r *Runner) Run(ctx context.Context) {
 	defer r.unmount("stop")
 	// What a close could not remove waits, with no record, out of every
 	// copy's way (isolation/remove.go).
-	for _, wd := range r.workdirs() {
-		if err := isolation.SweepRemoved(wd); err != nil {
-			r.cfg.Logf("isolation.sweep_failed workdir=%q", wd)
-		}
-	}
+	r.reclaimDisk(ctx, candidate{kind: kindRetired, why: whyStart})
+	// The copies a job ran in when a runner here stopped age from this
+	// start, settled before any take loop can start a job (lifecycle.go).
+	r.settleInterrupted()
 	// The reports go on while any job runs, and stop with the take loops:
 	// when ctx ends, or once a retiring runner's last job ended.
 	reportCtx, stopReports := context.WithCancel(ctx)
@@ -756,20 +779,30 @@ func (r *Runner) clean(ctx context.Context, w queue.Workspace) {
 		return
 	}
 	msg := ""
+	key := workspace.KeyOf("", w.Session)
+	// Only under the copy's lock: a copy a job holds or waits for is left
+	// whole, with its home and its record of use, and nothing is reported,
+	// so control hands the cleanup out again once the copy is free.
+	release, held := r.tryHoldCopy(key)
+	if !held {
+		r.cfg.Logf("session %s: its cleanup waits, a job of its copy runs or waits", w.Session)
+		return
+	}
+	defer release()
 	if w.Kind == queue.WorkspaceWorktree || w.Kind == queue.WorkspaceCopy {
-		if err := r.remove(w); err != nil {
+		if err := r.remove(w, key); err != nil {
 			msg = "the " + w.Kind + " could not be removed: " + err.Error()
+		} else {
+			r.forgetUsed(key)
 		}
 	}
-	// The session's own home goes with it (run.Config.Homes).
-	if err := r.cfg.Engine.RemoveHome(w.Session); err != nil && msg == "" {
-		msg = "the session's home could not be removed"
-	}
+	// The session's own home stays: it can hold a conversation the record
+	// cannot rebuild, and goes only when a person removes it.
 	status, err := call(context.WithoutCancel(ctx), r.cfg.HTTP, r.cfg.Queue+"/api/v0/runner/removed", r.token,
 		jobs.RemovedReport{Session: w.Session, Error: msg}, nil)
 	r.cfg.Logf("session %s closed: workspace %s %s (control plane %d, %v)", w.Session, w.Kind, w.Space+w.Folder, status, err)
 	// The report's storage shows the close (storage.go).
-	r.meter.jobEnded([]string{stateName, w.Session, w.Space})
+	r.meter.jobEnded(touch{names: []string{stateName, w.Session}, copy: key})
 	if err == nil && (status == http.StatusNoContent || status == http.StatusNotFound) {
 		if r.cleaned == nil {
 			r.cleaned = map[string]bool{}
@@ -786,14 +819,22 @@ func (r *Runner) clean(ctx context.Context, w queue.Workspace) {
 // hold work, and nothing says what it is. remove then answers
 // isolation.ErrSpaceUnread and leaves the copy and its record as they are.
 //
-// First, every process that carries the workspace's tag is stopped (a copy's
-// id is its workspace's, w.Space): a close waits behind the workspace's
-// turns and commands, so what still runs there is left over.
-func (r *Runner) remove(w queue.Workspace) error {
-	r.sweepWorkspace(w.Space)
+// First, every process that carries the workspace's tag is stopped: turns
+// tag theirs with the copy's key (its workspace), never its space id. A
+// close waits behind the workspace's turns and commands, so what still runs
+// there is left over.
+func (r *Runner) remove(w queue.Workspace, key workspace.CopyKey) error {
+	r.sweepWorkspace(key.String())
+	var roots []string
+	if st := r.cfg.Storage; st != nil {
+		roots = st.TempRoots
+	}
 	s, err := r.loadSpace(w)
 	switch {
 	case err == nil:
+		// The record's own key names the temps (isolation maps a space id
+		// to it once, as it reads the record).
+		s.TempRoots = roots
 		return isolation.Close(s)
 	case errors.Is(err, isolation.ErrSpaceUnread):
 		r.logUnread(w.Space, "the close")
@@ -809,6 +850,7 @@ func (r *Runner) remove(w queue.Workspace) error {
 				return err
 			}
 		}
+		return isolation.ClearKeyTemps(roots, key)
 	}
 	return nil
 }
@@ -819,6 +861,10 @@ type attempt struct {
 	r   *Runner
 	job queue.Job
 	a   queue.Attempt
+	// copyHeld is the attempt's place in its copy's line once holdCopy gave
+	// it one: the job's end writes the copy's record of use only while it
+	// is still first there (endJob). Never passed to the funnel.
+	copyHeld *copyHolder
 	// ran says the job's session has run a model turn before, as control's
 	// record reads it at the turn's start: the turn continues it.
 	ran bool
@@ -994,14 +1040,14 @@ func (r *Runner) holdCopy(ctx context.Context, at *attempt) (release func(), ok 
 	case queue.KindApply, queue.KindPreview, queue.KindFolder, queue.KindHome, queue.KindProcesses:
 		return func() {}, true
 	}
-	key := queue.CopyKey(at.job.Spec.Workspace, at.job.Session)
-	if key == "" {
+	key := copyKeyOf(at.job)
+	if key.IsZero() {
 		return func() {}, true
 	}
 	me := &copyHolder{kind: at.job.Kind, done: make(chan struct{})}
 	r.copiesMu.Lock()
 	if r.copies == nil {
-		r.copies = map[ids.WorkspaceID][]*copyHolder{}
+		r.copies = map[workspace.CopyKey][]*copyHolder{}
 	}
 	var ahead []*copyHolder
 	for _, h := range r.copies[key] {
@@ -1011,23 +1057,8 @@ func (r *Runner) holdCopy(ctx context.Context, at *attempt) (release func(), ok 
 	}
 	r.copies[key] = append(r.copies[key], me)
 	r.copiesMu.Unlock()
-	release = func() {
-		r.copiesMu.Lock()
-		line := r.copies[key]
-		for i, h := range line {
-			if h == me {
-				line = append(line[:i:i], line[i+1:]...)
-				break
-			}
-		}
-		if len(line) == 0 {
-			delete(r.copies, key)
-		} else {
-			r.copies[key] = line
-		}
-		r.copiesMu.Unlock()
-		close(me.done)
-	}
+	at.copyHeld = me
+	release = func() { r.leaveCopy(key, me) }
 	if len(ahead) > 0 {
 		r.cfg.Logf("job %s attempt %d: waits for %d attempt(s) before it in its copy", at.job.ID, at.a.Number, len(ahead))
 	}
@@ -1043,6 +1074,56 @@ func (r *Runner) holdCopy(ctx context.Context, at *attempt) (release func(), ok 
 		}
 	}
 	return release, true
+}
+
+// leaveCopy takes me out of the line of the copy key, and lets go of every
+// attempt that waits for it.
+func (r *Runner) leaveCopy(key workspace.CopyKey, me *copyHolder) {
+	r.copiesMu.Lock()
+	line := r.copies[key]
+	for i, h := range line {
+		if h == me {
+			line = append(line[:i:i], line[i+1:]...)
+			break
+		}
+	}
+	if len(line) == 0 {
+		delete(r.copies, key)
+	} else {
+		r.copies[key] = line
+	}
+	r.copiesMu.Unlock()
+	close(me.done)
+}
+
+// holdClear is the kind of a place in a copy's line that clears its cache and
+// temps (disk.go): every attempt that comes after it waits for it.
+const holdClear = "\x00clear"
+
+// holds says h is first in copy key's line now: the copy's job lock.
+func (r *Runner) holds(key workspace.CopyKey, h *copyHolder) bool {
+	r.copiesMu.Lock()
+	defer r.copiesMu.Unlock()
+	hs := r.copies[key]
+	return len(hs) > 0 && hs[0] == h
+}
+
+// tryHoldCopy takes the place in the line of the copy key only when the line
+// is empty, so no attempt runs or waits there, and never waits: it says
+// false, holding nothing, when the line holds anyone. Every attempt that
+// comes for the copy while it is held waits until release (waitsFor).
+func (r *Runner) tryHoldCopy(key workspace.CopyKey) (release func(), ok bool) {
+	r.copiesMu.Lock()
+	defer r.copiesMu.Unlock()
+	if len(r.copies[key]) > 0 {
+		return nil, false
+	}
+	if r.copies == nil {
+		r.copies = map[workspace.CopyKey][]*copyHolder{}
+	}
+	me := &copyHolder{kind: holdClear, done: make(chan struct{})}
+	r.copies[key] = []*copyHolder{me}
+	return func() { r.leaveCopy(key, me) }, true
 }
 
 // agentStarted counts the attempt as an agent of its runner (Agents), until
@@ -1478,6 +1559,9 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	}
 	at.mu.Lock()
 	at.token, at.standIn, at.signin, at.a.OwnLogin = st.Token, st.StandIn, st.Signin, st.Attempt.OwnLogin
+	// Which login, as control decided and pinned it (Attempt.HomeLogin):
+	// the runner applies it, never decides it (request).
+	at.a.HomeLogin = st.Attempt.HomeLogin
 	at.settings = st.Settings
 	at.agent = st.Agent
 	if st.AgentNames != nil {
@@ -1492,9 +1576,14 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	at.heardNotes(st.Notes)
 	// What the job may change in the runner's folder is measured on every
 	// walk while it runs, and once more after (storage.go).
-	touched := touchNames(job)
-	r.meter.jobBegan(touched)
-	defer r.meter.jobEnded(touched)
+	touched := touchOf(job)
+	r.beginJob(job, touched)
+	// The job's end runs once: under its copy's lock when it held one
+	// (deferred again below, so it runs before the lock's release), or here
+	// when it never did.
+	var endOnce sync.Once
+	end := func() { endOnce.Do(func() { r.endJob(job, at.copyHeld, touched) }) }
+	defer end()
 	done := make(chan struct{})
 	defer close(done)
 	go at.heartbeats(ctx, done)
@@ -1527,6 +1616,7 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 		return // control ended it while it waited, or the runner stops
 	}
 	defer release()
+	defer end() // the record of use is written while the copy is held
 	if st.Cancel {
 		at.finish(ctx, queue.Finish{Status: queue.Cancelled})
 		return
@@ -1803,6 +1893,8 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 	// A turn on its tool's own login runs in this machine's real home, with
 	// its login files open to it (run.Request.OwnLogin).
 	req.OwnLogin = at.a.OwnLogin
+	// Which login: control's decision, applied as it is (run.Request.HomeLogin).
+	req.HomeLogin = at.a.HomeLogin
 	if r.cfg.NoSecrets {
 		req.StandIn, req.Signin = at.standIn, at.signin
 		if at.standIn == "" && at.signin == "" && !at.a.OwnLogin {
@@ -2236,7 +2328,10 @@ func (r *Runner) closeWork(at *attempt) queue.Finish {
 	if at.job.Workspace != nil {
 		w = *at.job.Workspace
 	}
-	if err := r.remove(w); err != nil {
+	// The backend removes the copy with everything of it, its temps outside
+	// the runner's folder too, under the key of the job's own copy lock.
+	// Its record of use goes as the job ends (endJob).
+	if err := r.remove(w, copyKeyOf(at.job)); err != nil {
 		msg := "the copy could not be removed, so the workspace stays open"
 		if errors.Is(err, isolation.ErrSpaceUnread) {
 			msg = closeUnread
@@ -2435,11 +2530,9 @@ func (r *Runner) isolate(ctx context.Context, at *attempt, b isolation.Backend, 
 	// (the person's, and any agent it asks) shares one copy, and an asked turn
 	// edits the asker's copy. Falls back to the session for a job with no
 	// workspace (hook or legacy traffic).
+	req.Key = copyKeyOf(at.job)
 	if req.ID == "" {
-		req.ID = string(at.job.Spec.Workspace)
-		if req.ID == "" {
-			req.ID = at.job.Session
-		}
+		req.ID = req.Key.String()
 	}
 	req.Workdir, req.Ctx, req.HoldCopy = r.cfg.Workdir, ctx, r.cfg.HoldCopy
 	// One copy per workspace, made once: two first turns of one workspace (a

@@ -30,7 +30,7 @@ func lingerEngine(t *testing.T, script string) (*Engine, *store.Store, func() st
 	}
 	var mu sync.Mutex
 	var logged strings.Builder
-	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
+	e, err := New(Config{TurnTempRoot: testTurnTempRoot(t), TurnTempOwner: "test", Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 		DoneGrace: 50 * time.Millisecond, RunGrace: time.Second,
 		Logf: func(f string, a ...any) { mu.Lock(); fmt.Fprintf(&logged, f+"\n", a...); mu.Unlock() },
 		Wire: func(agent, baseURL string, _ Access) (Launch, error) {

@@ -1410,29 +1410,15 @@ func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
 		}
 	})
 
-	t.Run("subscriptions key and tool registry writes refused", func(t *testing.T) {
+	// The model keys' writes are the secret store's now (PUT and DELETE
+	// /api/v0/secrets, in the table of every write below); the old key
+	// routes write nothing.
+	t.Run("tool registry writes refused", func(t *testing.T) {
 		e := newJobsEnv(t)
-		subs := &credentials.Subscriptions{Dir: filepath.Join(t.TempDir(), "subs")}
-		e.api.cfg.Subscriptions = subs
-
-		gone1 := makeKeyAs(t, e, token, "sub-gone")
-		rec := serveHooked(t, e, gone1.Key, "PUT", "/api/v0/subscriptions/anthropic/key",
-			`{"key":"sk-ant-test-key-1234"}`, nil,
-			func() {
-				if code, raw := with(t, e, token, "DELETE", "/api/v0/keys/"+gone1.ID, ""); code != http.StatusNoContent {
-					t.Fatalf("revoke: %d %s", code, raw)
-				}
-			})
-		if rec.Code != http.StatusUnauthorized {
-			t.Fatalf("PUT subscription key: %d %s, want 401", rec.Code, rec.Body.String())
-		}
-		if st, _ := subs.KeyStatus("anthropic"); st.Set {
-			t.Fatalf("subscription key written after revoke: %+v", st)
-		}
 
 		gone2 := makeKeyAs(t, e, token, "tool-gone")
 		toolBody := `{"name":"custom_list","description":"list turns","inputs":{"type":"object","properties":{}},"where":"control","run":{"kind":"api","method":"GET","path":"/api/v0/turns"}}`
-		rec = serveHooked(t, e, gone2.Key, "POST", "/api/v0/tools", toolBody, nil,
+		rec := serveHooked(t, e, gone2.Key, "POST", "/api/v0/tools", toolBody, nil,
 			func() {
 				if code, raw := with(t, e, token, "DELETE", "/api/v0/keys/"+gone2.ID, ""); code != http.StatusNoContent {
 					t.Fatalf("revoke: %d %s", code, raw)
@@ -2005,8 +1991,8 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 	}
 	for _, name := range credentials.KeyNames {
 		p := "/api/v0/subscriptions/" + name + "/key"
-		cases["PUT "+p] = routeCase{path: p, body: `{"key":"sk-test-key-1234567890"}`}
-		cases["DELETE "+p] = routeCase{path: p}
+		cases["PUT "+p] = routeCase{path: p, body: `{"key":"sk-test-key-1234567890"}`, retired: true}
+		cases["DELETE "+p] = routeCase{path: p, retired: true}
 	}
 
 	seen := map[string]bool{}

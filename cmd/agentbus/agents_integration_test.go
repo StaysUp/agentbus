@@ -51,7 +51,29 @@ func openRouterServiceOpt(t *testing.T, home, upstream string, noReplay bool) *s
 		t.Fatal(err)
 	}
 	t.Cleanup(svc.stop)
+	setModelKey(t, svc, readToken(t, home), "openrouter", testORKey)
 	return svc
+}
+
+// testORKey is the OpenRouter key openRouterService sets: made up.
+const testORKey = "sk-or-v1-TESTkey0000111122223333"
+
+// setModelKey sets the model key named name on control, the secret
+// model/<name>, as the cockpit's secrets page does.
+func setModelKey(t *testing.T, svc *service, tok, name, key string) {
+	t.Helper()
+	req, _ := http.NewRequest("PUT", "http://"+svc.addr+"/api/v0/secrets/model/"+name, strings.NewReader(`{"value":"`+key+`"}`))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("If-Match", "*")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("set model/%s: %d %s", name, resp.StatusCode, b)
+	}
 }
 
 func sendAPI(t *testing.T, svc *service, tok, method, path string, body any) (int, map[string]any) {
@@ -75,13 +97,12 @@ func sendAPI(t *testing.T, svc *service, tok, method, path string, body any) (in
 
 // An OpenRouter agent's turn reaches OpenRouter through the gateway: the
 // child is pointed at /openrouter of its base URL with a placeholder as its
-// key, the call is forwarded to OpenRouter's /api/v1/messages with the key
-// from the named variable of control's environment (up's relay adds it, as
-// for a runner's), and neither the child nor the record holds the key.
+// key, the call is forwarded to OpenRouter's /api/v1/messages with the key,
+// the secret model/openrouter (up's relay adds it, as for a runner's), and
+// neither the child nor the record holds the key.
 func TestOpenRouterAgentTurnGoesThroughTheGateway(t *testing.T) {
 	t.Parallel()
-	const keyValue = "test-key-value-0d1f"
-	ownEnv(t).Setenv("AB_TEST_OR_KEY", keyValue)
+	const keyValue = testORKey
 	var mu sync.Mutex
 	var gotPath, gotAuth, gotBody string
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -183,13 +204,12 @@ func TestOpenRouterAgentTurnGoesThroughTheGateway(t *testing.T) {
 
 // An opencode agent's turn reaches OpenRouter's Chat Completions through the
 // gateway: the call opencode's provider makes goes to /api/v1/chat/completions
-// with the key from the named variable of control's environment, the child
+// with the key, the secret model/openrouter, the child
 // holding only the placeholder, and it is recorded by the Chat Completions
 // adapter: the request, the reply, its usage and the turn's end.
 func TestOpenRouterOpencodeTurnIsRecorded(t *testing.T) {
 	t.Parallel()
-	const keyValue = "test-key-value-7c2e"
-	ownEnv(t).Setenv("AB_TEST_OR_KEY", keyValue)
+	const keyValue = testORKey
 	var mu sync.Mutex
 	var gotPath, gotAuth, gotBody string
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -294,7 +314,6 @@ func TestOpenRouterOpencodeTurnIsRecorded(t *testing.T) {
 // the key from the named variable itself, and no ChatGPT base URL.
 func TestOpenRouterCodexArgs(t *testing.T) {
 	t.Parallel()
-	ownEnv(t).Setenv("AB_TEST_OR_KEY", "x")
 	home := t.TempDir()
 	svc := openRouterService(t, home, "http://127.0.0.1:1")
 	tok := readToken(t, home)
@@ -319,14 +338,22 @@ func TestOpenRouterCodexArgs(t *testing.T) {
 	}
 }
 
-// An OpenRouter agent with no key set in Settings and its key variable not
-// set is refused before anything is stored, saying where to set either.
+// An OpenRouter agent with no key set (the secret model/openrouter) is
+// refused before anything is stored, saying which secret to set and where.
+// A key in the variable it names, where control runs, is not read: since
+// 0.7.2 the store is the one place a key comes from.
 func TestOpenRouterAgentWithoutKeyRefused(t *testing.T) {
 	t.Parallel()
-	ownEnv(t).Setenv("AB_TEST_OR_KEY", "")
+	ownEnv(t).Setenv("AB_TEST_OR_KEY", "sk-or-v1-ENVkeyNeverRead0000111122")
 	home := t.TempDir()
 	svc := openRouterService(t, home, "http://127.0.0.1:1")
 	tok := readToken(t, home)
+	req, _ := http.NewRequest("DELETE", "http://"+svc.addr+"/api/v0/secrets/model/openrouter", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("If-Match", "*")
+	if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("remove the key: %v %v", resp, err)
+	}
 	waitFirstReport(t, svc)
 	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "DeepSeek", "harness": "claude",
 		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"})
@@ -335,7 +362,7 @@ func TestOpenRouterAgentWithoutKeyRefused(t *testing.T) {
 	}
 	before := svc.store.Last()
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": ag["id"], "folder": t.TempDir(), "prompt": "hi"})
-	if code != http.StatusBadRequest || !strings.Contains(out["error"].(string), "set your OpenRouter key in Settings (Keys), or set AB_TEST_OR_KEY where control runs") {
+	if code != http.StatusBadRequest || !strings.Contains(out["error"].(string), "no OpenRouter key is set on control: set it as the secret model/openrouter (PUT /api/v0/secrets/model/openrouter") {
 		t.Fatalf("%d %s", code, raw)
 	}
 	// The session and its workspace were created before the turn (the 3-call

@@ -778,3 +778,43 @@ func TestDoneIsNotHeldByAnOldOnBelow(t *testing.T) {
 		t.Fatalf("the coordinator heard %d (first %+v), want once, %s", len(got), got, x.builder.Turn)
 	}
 }
+
+// A message to the reviewer while it works goes in as a note, and its job
+// ends delivered, never run, with no turn.ended: it is no turn to read. Once
+// the review's result has reached the builder and been read, the builder's
+// result reaches the coordinator, once. waits counted the delivered job as
+// a turn still to read, as unread did not, so the coordinator never heard.
+func TestDoneIsNotHeldByAMessageDeliveredAsANote(t *testing.T) {
+	x := newReportRig(t, "")
+	b1 := x.start(x.builder)
+	review := x.ask(x.builder, 2)
+	x.end(b1, x.builder, Finished)
+	x.fire()
+	ra := x.start(review)
+	msg := message(t, x.q, review.Session, Spec{Harness: "claude", Folder: "/x", Prompt: "and the docs"}, Links{})
+	if msg.Links.Steer != SteerOffered {
+		t.Fatalf("the message went in as %q, want a note", msg.Links.Steer)
+	}
+	notes, err := x.q.AttemptNotes(x.r.ID, ra.ID, ra.Number, true)
+	if err != nil || len(notes) != 1 {
+		t.Fatalf("notes %+v %v", notes, err)
+	}
+	claim(t, x.q, x.r, ra, notes[0].ID)
+	if _, err := x.q.End(x.r.ID, ra.ID, ra.Number, Finish{Status: Finished, Notes: []int64{notes[0].ID},
+		Result: json.RawMessage(`{"session":"` + review.Session + `","state":"finished"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if m := get(t, x.q, msg.ID); m.Ended == nil || !m.Hidden() {
+		t.Fatalf("the message's job: %s %s, want ended delivered", m.State, m.Reason)
+	}
+	if n := x.fire(); n != 1 {
+		t.Fatalf("the review ended: %d queued, want 1 (into the builder)", n)
+	}
+	read := x.into(string(x.builder.Session), review)
+	a := x.start(read)
+	x.end(a, read, Finished)
+	x.fire()
+	if got := x.heard(); len(got) != 1 || got[0].Links.ResultOf.Turn != read.Turn {
+		t.Fatalf("the coordinator heard %d (first %+v), want once, %s", len(got), got, read.Turn)
+	}
+}

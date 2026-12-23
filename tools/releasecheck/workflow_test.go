@@ -21,6 +21,8 @@ type workflow struct {
 }
 
 type job struct {
+	Name        string            `yaml:"name"`
+	RunsOn      string            `yaml:"runs-on"`
 	If          string            `yaml:"if"`
 	Permissions map[string]string `yaml:"permissions"`
 	Environment string            `yaml:"environment"`
@@ -178,6 +180,49 @@ func TestPublishRunsNoCode(t *testing.T) {
 	}
 }
 
+// ci.yml's result is what a landing and a release read, so no job of it runs
+// on a macOS machine, which GitHub may not have (2026-12-22: jobs cancelled
+// after 15 minutes with no test failing). macos.yml holds those. Both use
+// GitHub's own machines only: a pull request's code runs on them. The two
+// names are the ones a landing waits for.
+func TestCIAsksForNoMacMachine(t *testing.T) {
+	read := func(f string) workflow {
+		var w workflow
+		if err := yaml.Unmarshal(repoFile(t, f), &w); err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+	names := map[string]bool{}
+	for id, j := range read(".github/workflows/ci.yml").Jobs {
+		names[j.Name] = true
+		if !regexp.MustCompile(`^ubuntu-(latest|[0-9.]+)$`).MatchString(j.RunsOn) {
+			t.Errorf("ci.yml's job %s runs on %q, want GitHub's Ubuntu", id, j.RunsOn)
+		}
+	}
+	for _, n := range []string{"CI (ubuntu-latest)", "Network jail under AppArmor (ubuntu-24.04)"} {
+		if !names[n] {
+			t.Errorf("ci.yml has no job named %q, which a landing waits for", n)
+		}
+	}
+	mac := 0
+	for id, j := range read(".github/workflows/macos.yml").Jobs {
+		switch j.RunsOn {
+		case "macos-latest":
+			mac++
+		case "ubuntu-latest":
+		default:
+			t.Errorf("macos.yml's job %s runs on %q, want one of GitHub's machines", id, j.RunsOn)
+		}
+		if !strings.Contains(j.Name, "advisory") {
+			t.Errorf("macos.yml's job %s is named %q, which does not say it is advisory", id, j.Name)
+		}
+	}
+	if mac != 2 {
+		t.Errorf("macos.yml has %d jobs on macOS, want 2: gate-rest and gate-groups", mac)
+	}
+}
+
 // Every action outside this repository is pinned by a full commit, in every
 // workflow and in our own actions.
 func TestActionsArePinnedByCommit(t *testing.T) {
@@ -186,6 +231,7 @@ func TestActionsArePinnedByCommit(t *testing.T) {
 	for _, f := range []string{
 		".github/workflows/release.yml",
 		".github/workflows/ci.yml",
+		".github/workflows/macos.yml",
 		".github/actions/release-prep/action.yml",
 	} {
 		found := uses.FindAllStringSubmatch(string(repoFile(t, f)), -1)

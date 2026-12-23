@@ -30,7 +30,7 @@ func wallHomeEngine(t *testing.T, got *Wall, inspect func(Wall)) (e *Engine, hom
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	e, err = New(Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
+	e, err = New(Config{TurnTempRoot: testTurnTempRoot(t), TurnTempOwner: "test", Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 		Personal: true, Homes: homes, HomesMade: filepath.Join(data, "homes-made"),
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Env: os.Environ()}, nil

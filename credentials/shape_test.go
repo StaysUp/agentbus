@@ -16,11 +16,6 @@ import (
 // shape test fails.
 var shown = map[string]string{
 	"Missing.Error":         "fixed words that never quote a value",
-	"Plug.Ready":            "fixed words, as Missing",
-	"Env.Ready":             "fixed words, as Missing",
-	"KeyFirst.Ready":        "fixed words, as Missing",
-	"APIKeys.Ready":         "fixed words, as Missing",
-	"ProviderKey.Ready":     "fixed words, as Missing",
 	"Subscriptions.KeyFile": "a file's path",
 	"CleanKey":              "the caller's own input, cleaned; nothing stored",
 	"NewValue":              "made from the caller's own input: the one way in",
@@ -34,25 +29,11 @@ var shown = map[string]string{
 	"Files.List":            "Statuses: name, time, who, source and version",
 }
 
-// stepTwo are today's read-backs of a stored key, which step 2 of the
-// secret store's design removes with the model keys' move behind Use
-// (Plug, KeyFirst, APIKeys, ProviderKey, Subscriptions.Key and key_env go).
-// They are the known exceptions until then. Step 2 empties this list; an
-// entry no function needs fails the test.
-var stepTwo = map[string]string{
-	"Subscriptions.Key":      "the key's value, for control's model-list call",
-	"Plug.Credential":        "Cred.Token, for the relay's swap",
-	"Env.Credential":         "Cred.Token, read from key_env",
-	"KeyFirst.Credential":    "Cred.Token, for the relay's swap",
-	"APIKeys.Credential":     "Cred.Token, for the relay's swap",
-	"ProviderKey.Credential": "Cred.Token, for the relay's swap",
-}
-
 // No exported function or method of this package hands out a stored
 // secret: whatever returns a string, bytes, a Value, or a type that holds
-// one is placed in shown with why it is no secret's value, or is one of
-// stepTwo's known read-backs. Subscriptions.Key, a read-back, is the reason
-// stepTwo exists.
+// one is placed in shown with why it is no secret's value. Step 2 of the
+// secret store removed the last read-backs (Subscriptions.Key and the
+// credential sources the relay read a key from).
 func TestNoExportedReadBack(t *testing.T) {
 	fset := token.NewFileSet()
 	names, err := filepath.Glob("*.go")
@@ -147,15 +128,13 @@ func TestNoExportedReadBack(t *testing.T) {
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		if shown[k] == "" && stepTwo[k] == "" {
+		if shown[k] == "" {
 			t.Errorf("%s returns a string, bytes or a Value, or a type holding one: a secret store has no read; if it is no secret's value, place it in shown with why", k)
 		}
 	}
-	for _, list := range []map[string]string{shown, stepTwo} {
-		for k := range list {
-			if !found[k] {
-				t.Errorf("%s is placed, but no exported function by that name returns a string, bytes or a Value: take it out", k)
-			}
+	for k := range shown {
+		if !found[k] {
+			t.Errorf("%s is placed, but no exported function by that name returns a string, bytes or a Value: take it out", k)
 		}
 	}
 }

@@ -76,7 +76,7 @@ func TestRunnerTakesAJobBeforeTheTrimEnds(t *testing.T) {
 	relayedTurn(t, w.st, scratch.st, "s1", "t_old")
 	c := &trimHeld{asked: make(chan struct{}), started: make(chan struct{}), release: make(chan struct{})}
 	r := w.historyRunner(t, c)
-	eng, err := run.New(run.Config{Store: w.st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), RunGrace: time.Second,
+	eng, err := run.New(run.Config{Store: w.st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), TurnTempRoot: t.TempDir() + "/ab", TurnTempOwner: "test", RunGrace: time.Second,
 		Wire: func(string, string, run.Access) (run.Launch, error) { return run.Launch{}, nil }})
 	if err != nil {
 		t.Fatal(err)

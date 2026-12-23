@@ -38,7 +38,8 @@ Use the fast unit tests while you work:
 make test
 ```
 
-Run the full gate before you commit. CI runs the same steps on Linux and macOS:
+Run the full gate before you commit. CI runs the same steps on Linux, and a maintainer runs the full
+gate on a Mac before a landing. GitHub's macOS jobs are advisory:
 
 ```sh
 make gate

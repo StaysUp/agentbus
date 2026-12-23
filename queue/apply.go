@@ -482,7 +482,7 @@ func (q *Queue) PreviewBy(team string, wsID ids.WorkspaceID, by *By) (job Job, t
 			return err
 		}
 		return dropJobsTx(tx, team, KindPreview, `session = ? AND cancel = 1`, string(wsID))
-	})
+	}, nil)
 	return job, turn, applies, err
 }
 

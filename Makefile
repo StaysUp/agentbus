@@ -48,7 +48,8 @@ gate:
 	else echo "make gate: skipped the launch golden with TMPDIR=/tmp: /tmp is not writable here (a Copy turn's wall); CI's Linux gate runs it with /tmp as the temp folder"; fi
 	go build ./cmd/agentbus
 
-# CI runs the gate in parts (.github/workflows/ci.yml), so no one go test runs
+# CI runs the gate in parts (.github/workflows/ci.yml on Linux, macos.yml on
+# macOS), so no one go test runs
 # near its -timeout: gate-rest is the gate without the tests of $(GROUPED), and
 # gate-group G=k runs group k of those, with its own -timeout. tools/testgroups
 # puts each test in one group by a hash of its name. Locally, make gate runs
@@ -75,9 +76,9 @@ gate-group:
 		echo "go test -race -tags integration -timeout 40m $(TEST_LOAD) -run <group $(G) of $(TEST_GROUPS)> $(GROUPED)"; \
 		go test -race -tags integration -timeout 40m $(TEST_LOAD) -run "$$run" $(GROUPED)
 
-# Every group, one after another, each its own go test: macOS CI runs this in
-# one job, as GitHub gives this plan few macOS machines at once. A failed group
-# does not stop the next.
+# Every group, one after another, each its own go test: macos.yml runs
+# this in one job, as GitHub gives this plan few macOS machines at once. A
+# failed group does not stop the next.
 gate-groups:
 	@failed=; for g in $$(seq 1 $(TEST_GROUPS)); do $(MAKE) --no-print-directory gate-group G=$$g || failed="$$failed $$g"; done; \
 		if [ -n "$$failed" ]; then echo "make gate-groups: group(s)$$failed failed"; exit 1; fi

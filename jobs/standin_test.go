@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/adapter/anthropic"
-	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/queue"
@@ -48,9 +47,11 @@ func TestStandIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { q.Close() })
-	src := credentials.Plug{credentials.AccessAPI: fixedKey{"claude": {Token: "fake-claude-access"}}}
-	relays := map[string]Upstream{"anthropic": {URL: u, Access: credentials.AccessAPI, Harness: "claude", Gateways: []*gateway.Gateway{g}}}
-	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, Credentials: src, Relay: relays})
+	src := keyStore(t, map[string]string{"anthropic": "fake-claude-access-0123456789"})
+	up := keyUpstream(t, vendor.URL, "claude", "anthropic", "")
+	up.Gateways = []*gateway.Gateway{g}
+	relays := map[string]Upstream{"anthropic": up}
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, Secrets: src, Relay: relays})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +117,7 @@ func TestStandIn(t *testing.T) {
 	if code := do(one.stand); code != http.StatusOK {
 		t.Fatalf("the stand-in: %d", code)
 	}
-	if got := calls(); len(got) != 1 || got[0] != "/v1/messages Bearer fake-claude-access" {
+	if got := calls(); len(got) != 1 || got[0] != "/v1/messages Bearer fake-claude-access-0123456789" {
 		t.Fatalf("the vendor saw %v", got)
 	}
 	other, err := New(Config{Queue: q, TurnKeys: TurnKeysOf("another-main-token"), EnrollToken: enrollTok})

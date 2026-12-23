@@ -92,7 +92,7 @@ func stackEnv(t *testing.T, s stack) *env {
 	// A Copy turn runs in a wall. These tests are not about the wall, so the
 	// stand-in runs the harness as it is (run/wall_integration_test.go and
 	// package wall test the wall itself).
-	runCfg := run.Config{Store: st, BaseURL: base, ToolsFiles: t.TempDir(), Wire: s.wire, Settings: cfgStore,
+	runCfg := run.Config{Store: st, BaseURL: base, ToolsFiles: t.TempDir(), TurnTempRoot: t.TempDir() + "/ab", TurnTempOwner: "test", Wire: s.wire, Settings: cfgStore,
 		RunGrace: s.grace, OutputGrace: s.outputGrace, Wall: passWall,
 		// Its turns' scripts print a result line first and then hold, which
 		// no harness does: the done grace would end every held turn.
@@ -119,6 +119,10 @@ func stackEnv(t *testing.T, s stack) *env {
 	// stopped while its test still used it (2026-12-18). The service
 	// never stops a turn for that; neither may its tests.
 	q.ExtendLeasesWhenAway(jobs.Lease)
+	// A folder answer (a folder check, a home's files, a turn's processes)
+	// waits for what the test does, as a turn's route does (turnWait): a
+	// loaded machine's runner that answers late is no refusal.
+	q.SetFolderLimit(time.Hour)
 	fr, err := folders.Open(filepath.Join(dir, "folders.json"))
 	if err != nil {
 		t.Fatal(err)

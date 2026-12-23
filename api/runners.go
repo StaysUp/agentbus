@@ -22,6 +22,14 @@ import (
 	"github.com/staysup/agentbus/store"
 )
 
+// RunnerHomeLogin is one agent home's login as control reads it now, with
+// its own age.
+type RunnerHomeLogin struct {
+	queue.HomeLogin
+	ReportedAt *time.Time `json:"reported_at,omitempty" doc:"When control last heard a probe of this machine's agent homes, by control's clock: these rows' own age, apart from the harness rows'."`
+	Reason     string     `json:"reason,omitempty" doc:"Why login reads unknown whatever the probe said: stale (no probe of homes for 3 intervals), not_reported (none yet) or older_agentbus. Absent while the rows hold."`
+}
+
 // RunnerInfo is one runner in GET /api/v0/runners.
 type RunnerInfo struct {
 	ID   string `json:"id" doc:"The machine's id (con_ and 16 hex digits): the id the machine makes once and keeps in its data folder, so it stays the same when the machine signs in again. Every route names the machine by it (GET /api/v0/runners/{id}, remove, turns-at-once), as do a session's machine, GET /api/v0/harnesses, GET /api/v0/folders and the runner.* events. The same as machine."`
@@ -42,7 +50,8 @@ type RunnerInfo struct {
 	Harnesses []RunnerProbe        `json:"harnesses" doc:"Its last report of each CLI, in the order it reported them: one row per harness in the registry, and from 0.7.1 per custom agent. Empty for a connector, and before its first report."`
 	Folders   []queue.RunnerFolder `json:"folders" doc:"Its report's folders, each as GET /api/v0/folders lists it, which is a view of this section. For a turn token, only the folders its reach holds, as there. Empty before its first report, and when it holds none."`
 	Copies    *queue.CopiesReport  `json:"copies,omitempty" doc:"How it makes copies of folders, as its runner found: whether it can mount an overlay, and when not, why. Each folder's own method is in GET /api/v0/folders. Absent from a runner before 0.6.11."`
-	Storage   *queue.StorageReport `json:"storage,omitempty" doc:"What its runner's own folder holds, by kind, and the free space on that folder's disk, as its runner measured it: control only reads it, and no path is in it. low is true under 8 GB free, and nothing is removed or refused for it. unrecorded is what the runner found in its work folder that it has no record of, such as a folder made there by hand: it never uses it and never removes it. Absent from a runner before protocol 16, and until its first walk of its folder ends."`
+	Logins    []RunnerHomeLogin    `json:"logins,omitempty" doc:"Each agent home on the machine that holds a tool's config folder: its path (home), whether the tool is signed in there on a login of the home's own (login, by the tool's status command run on the machine with its config folder at that home), whether it holds one at all (own), and line, the tool's own sign-in line for that home, which you run on the machine to sign the agent in. AgentBus runs no sign-in. Control decides, when a turn of the agent starts, which login it runs on, and pins it on the attempt: the home's when login reads yes, or when own is true and it reads unknown; none when own is true and it reads no (the turn ends failed, naming line); else your own login on the machine. The rows have their own age, reported_at, apart from the harness rows': once it is 3 probe intervals old every row reads unknown. Absent from a runner before protocol 18, and when the machine holds no such home."`
+	Storage   *queue.StorageReport `json:"storage,omitempty" doc:"What its runner's own folder holds, by kind, and the free space on that folder's disk, as its runner measured it: control only reads it, and no path is in it. state, taking and why say how its disk stands against the runner's marks and whether it asks for new turns; freed_bytes what it cleared to make room; outside_bytes what else uses its disk. unrecorded is what the runner found in its work folder that it has no record of, such as a folder made there by hand: it never uses it and never removes it. Absent from a runner before protocol 16, and until its first walk of its folder ends."`
 	Wall      *RunnerWall          `json:"wall,omitempty" doc:"Its last probe of the wall it can put around a turn's processes. Absent before its first wall probe ends, and from a runner of a build before 0.6.9: such a runner takes no turn that must run in a wall."`
 	// The report's own facts (queue/report.go).
 	ReportedAt *time.Time       `json:"reported_at,omitempty" doc:"When control last heard that its report still stands, by control's clock: a report, or a beat naming the report's generation. The runner probes its CLIs every interval (a minute by default) and beats after each probe. Once this is 3 intervals old every row's login reads unknown with reason stale, though online may still be true: online says the machine asks for work, this says its report is fresh. Absent while its runner has not reported its CLIs since it started, as for the few seconds its first probe takes: harnesses is then empty, and a client says the machine is still checking, not that a CLI is signed out. A runner.reported event says when it lands."`
@@ -277,6 +286,18 @@ func runnerInfo(rn queue.Runner, now time.Time) RunnerInfo {
 	for _, row := range c.CLIs {
 		rd, signedIn := loginReading(rn.ReadCLI(row.Name, now))
 		v.Harnesses = append(v.Harnesses, RunnerProbe{Name: row.Name, Found: row.Installed, Version: row.Version, SignedIn: signedIn, LoginReading: rd})
+	}
+	for _, l := range c.Logins {
+		row, _ := rn.HomeLogin(l.Agent, l.Harness, now)
+		hl := RunnerHomeLogin{HomeLogin: row}
+		if reason, _ := rn.HomesState(now); reason != "" {
+			hl.Reason = reason
+		}
+		if !rn.HomesReported.IsZero() {
+			at := rn.HomesReported
+			hl.ReportedAt = &at
+		}
+		v.Logins = append(v.Logins, hl)
 	}
 	if st := c.Storage; st != nil {
 		cp := *st

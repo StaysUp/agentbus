@@ -68,8 +68,8 @@ type AccessOption struct {
 	Models    []string `json:"models" doc:"Models to offer. A new subscription agent names none, so the harness picks its own; an OpenRouter one starts with the first. An agent may name another one when any_model is true."`
 	AnyModel  bool     `json:"any_model,omitempty" doc:"True when any model name is accepted: an OpenRouter model id, or for a subscription any name its account may offer. A model the vendor refuses fails the turn with the vendor's own words."`
 	UsesLogin bool     `json:"uses_login" doc:"True when this access is the tool's own login on the machine that runs the turn (kind subscription, not disabled): runners[].login says where it is signed in. False: a key or no model, with no login to sign in to."`
-	KeyEnv    string   `json:"key_env,omitempty" doc:"For openrouter: the variable a new agent reads its key from unless it names another. GET /api/v0/subscriptions env_keys says whether it is set."`
-	KeyName   string   `json:"key_name,omitempty" doc:"For api and a provider: the key it uses, as Settings names it (PUT /api/v0/subscriptions/{key_name}/key): anthropic, openai, gemini or xai. GET /api/v0/subscriptions api_keys says whether it is set."`
+	KeyEnv    string   `json:"key_env,omitempty" doc:"For openrouter: the variable a new agent's CLI reads its key from unless it names another. It holds only a placeholder: control's relay adds the key, the secret model/openrouter, and api_keys.openrouter in GET /api/v0/subscriptions says whether it is set."`
+	KeyName   string   `json:"key_name,omitempty" doc:"For api and a provider: the key it uses: the secret model/{key_name} (PUT /api/v0/secrets/model/{key_name}): anthropic, openai, gemini or xai. GET /api/v0/secrets, or api_keys in GET /api/v0/subscriptions, says whether it is set."`
 }
 
 // RunnerHarness is one runner's report of one harness.

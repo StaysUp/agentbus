@@ -30,6 +30,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/packages"
+	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/settings"
 )
 
@@ -205,11 +206,15 @@ var constraints = map[string]func(*openapi3.Schema){
 	// may hold any of them (PolicyBody).
 	"PolicyBody": func(s *openapi3.Schema) { s.Required = nil },
 
-	"TurnRequest":         closed,
-	"TurnRequest.agent":   pattern(sessionID.String()),
-	"TurnRequest.prompt":  minLength(1),
-	"TurnRequest.model":   pattern(runModel.String()),
-	"TurnRequest.session": pattern(sessionID.String()),
+	"TurnRequest": closed,
+	// An agent's id, or its name (0.7.2): within an agent name's bounds.
+	"TurnRequest.agent":      func(s *openapi3.Schema) { minLength(1)(s); maxLength(agents.MaxName)(s) },
+	"TurnRequest.folder":     func(s *openapi3.Schema) { minLength(1)(s); maxLength(maxNamedFolder)(s) },
+	"TurnRequest.folder_ref": pattern(queue.FolderRefShape.String()),
+	"TurnRequest.on":         func(s *openapi3.Schema) { minLength(1)(s); maxLength(maxNamedMachine)(s) },
+	"TurnRequest.prompt":     minLength(1),
+	"TurnRequest.model":      pattern(runModel.String()),
+	"TurnRequest.session":    pattern(sessionID.String()),
 
 	// AgentRequest (PUT) and NewAgent (POST) share the same field rules
 	// (registered once in init below); only mode differs.

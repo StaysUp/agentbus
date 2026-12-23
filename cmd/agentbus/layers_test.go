@@ -33,9 +33,9 @@ const module = "github.com/staysup/agentbus"
 // command wires (plans/IDENTITIES.md and plans/ARCHITECTURE.md in the
 // notes).
 //
-// Within that: harness, what differs per harness, and
-// settings, the person's settings, are at the bottom and use nothing of the
-// module; the gateway and the record know
+// Within that: harness, what differs per harness, settings, the person's
+// settings, and tokenshape, the shapes of AgentBus's tokens, are at the
+// bottom and use nothing of the module; the gateway and the record know
 // nothing about jobs; run, which starts one turn, knows nothing about queues
 // or saved agents; agents, the saved agents, may use run and nothing of the
 // queue side; isolation, the session's copies, may use workspace and
@@ -55,6 +55,10 @@ func TestPackageLayers(t *testing.T) {
 	}{
 		{[]string{"harness"}, anything},
 		{[]string{"settings"}, anything},
+		// tokenshape, the shapes of the tokens AgentBus mints, uses nothing
+		// of the module: the gateway's guard and the secret store's Sender
+		// both read it, and credentials sits below the gateway.
+		{[]string{"tokenshape"}, anything},
 		{[]string{"gateway", "adapter", "event", "cost", "replay", "store", "body", "logfile"},
 			append([]string{"run", "agents", "workspace", "isolation", "api"}, jobSide...)},
 		{[]string{"run"}, append([]string{"agents", "workspace", "isolation", "api"}, jobSide...)},
@@ -83,8 +87,9 @@ func TestPackageLayers(t *testing.T) {
 		// side, which uses the queue's types, must not reach the record.
 		{[]string{"applied"}, anything},
 		// credentials, where control's gateway gets a credential, uses
-		// nothing of the module but redact: the redactor learns each secret
-		// it keeps, so the secret is hidden in any text.
+		// nothing of the module but redact, clock and tokenshape: the
+		// redactor learns each secret it keeps, so the secret is hidden in
+		// any text, and the Sender sends no AgentBus token to a vendor.
 		{[]string{"credentials"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
 			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs"}, jobSide...)},
 		// models, the lists of models control reads, uses nothing of the
@@ -175,15 +180,9 @@ var touchCalls = map[string][]string{
 // may touch files: each reads or writes the control plane's own data
 // folder, never a person's.
 var controlAllowed = []string{
-	// The subscriptions folder: the keys set in Settings, written whole,
-	// read and removed. The token files a Connect kept there before 0.6.11
-	// are never opened, listed or removed.
-	"credentials/subscriptions.go Subscriptions.writeFile os.CreateTemp",
-	"credentials/subscriptions.go Subscriptions.writeFile os.MkdirAll",
-	"credentials/subscriptions.go Subscriptions.writeFile os.Remove",
-	"credentials/subscriptions.go Subscriptions.writeFile os.Rename",
-	"credentials/keys.go Subscriptions.RemoveKey os.Remove",
-	"credentials/keys.go Subscriptions.readKey os.ReadFile",
+	// The subscriptions folder is never opened since 0.7.2: the key files
+	// kept there before, and the token files a Connect kept before 0.6.11,
+	// stay as they are.
 	// Control's secret store: one file per secret in the secrets folder of
 	// its data folder (credentials.Files).
 	"credentials/secrets.go Files.read os.Lstat",

@@ -42,7 +42,7 @@ func TestNewClosesStaleHolds(t *testing.T) {
 	if _, _, err := st.Append(event.Event{ID: "o", Kind: event.RunStarted, Session: "s", Hold: "h1", Time: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := New(Config{Store: st}); err != nil {
+	if _, err := New(Config{TurnTempRoot: testTurnTempRoot(t), TurnTempOwner: "test", Store: st}); err != nil {
 		t.Fatal(err)
 	}
 	if c, err := st.Continuation("s"); err != nil || !c.Known || c.Open {

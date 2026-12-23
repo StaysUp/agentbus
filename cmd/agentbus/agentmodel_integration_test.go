@@ -237,7 +237,6 @@ func TestAgentModelChangeKeepsCodexHistory(t *testing.T) {
 
 func TestAgentModelChangeKeepsOpencodeHistory(t *testing.T) {
 	t.Parallel()
-	ownEnv(t).Setenv("AB_TEST_OR_KEY", "test-key-value-model-change")
 	upstream, bodies := recordingUpstream(t, opencodeStreamedReply)
 	home := t.TempDir()
 	svc := openRouterServiceReplay(t, home, upstream.URL+"/api")

@@ -19,7 +19,7 @@ func transcriptEngine(t *testing.T, names map[string]string) (*Engine, *store.St
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	e, err := New(Config{Store: st, AgentName: func(id string) string { return names[id] }})
+	e, err := New(Config{TurnTempRoot: testTurnTempRoot(t), TurnTempOwner: "test", Store: st, AgentName: func(id string) string { return names[id] }})
 	if err != nil {
 		t.Fatal(err)
 	}

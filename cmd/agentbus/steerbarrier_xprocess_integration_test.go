@@ -111,12 +111,12 @@ func TestXProcMessageAfterADiscard(t *testing.T) {
 	if c.name == "" {
 		t.Fatal("no anthropic/copy case")
 	}
-	ownEnv(t).Setenv("AB_TEST_OR_KEY", "test-key-value-steer")
 	dir := t.TempDir()
 	gate, stop0, stop1 := filepath.Join(dir, "go"), filepath.Join(dir, "stop0"), filepath.Join(dir, "stop1")
 	vendor, seen := barrierVendor(t, c.reply, beforeBarrierX, stop0, stop1, 40)
 
 	x := startServerEnv(t, []string{c.upstreamVar + "=" + vendor}, c.harness)
+	x.setModelKey("openrouter", testORKey)
 	// Turn 1 (prompt "one"): its first call, the wait at the gate, then
 	// step1 until a call carried the first message, then step2 until 40 more
 	// calls came.

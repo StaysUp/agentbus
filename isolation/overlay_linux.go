@@ -87,7 +87,7 @@ func (overlayBackend) Open(r Request) (*Space, error) {
 	if why := overlayWhy(r.Workdir); why != "" {
 		return nil, &Unavailable{Overlay, why}
 	}
-	s := &Space{ID: r.ID, Backend: Overlay, Ref: r.Ref, Root: filepath.Join(r.Workdir, r.ID),
+	s := &Space{ID: r.ID, Key: r.Key.String(), Backend: Overlay, Ref: r.Ref, Root: filepath.Join(r.Workdir, r.ID),
 		Workdir: r.Workdir, Method: MethodOverlay, NoGitBelow: true, stop: ctxOf(r)}
 	s.Dir = s.Root
 	if r.Snapshot != nil {
@@ -569,7 +569,7 @@ func Unmount(workdir string) (int, error) {
 		// unmounted it is opened up, so the person's rm -rf of the data
 		// folder can go through it. The next mount uses it as it is.
 		if p != probe {
-			_ = os.Chmod(filepath.Join(stateDir(real, filepath.Base(p)), "w", "work"), 0o700)
+			_ = os.Chmod(OverlayWorkFolder(real, filepath.Base(p)), 0o700)
 		}
 		n++
 	}

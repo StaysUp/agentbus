@@ -1,6 +1,8 @@
 package queue
 
 import (
+	"database/sql"
+	"encoding/json"
 	"testing"
 
 	"github.com/staysup/agentbus/ids"
@@ -437,5 +439,206 @@ func TestHousekeepingIsNotCountedAndAStoppedTurnFreesItsLane(t *testing.T) {
 	}
 	if got, ok := takeLane(t, q, r, LaneInteractive); !ok || got.ID != cl.ID {
 		t.Fatalf("after the stopped turn ended: %v %s, want the close %s", ok, got.ID, cl.ID)
+	}
+}
+
+// A turn held by a full disk holds no place in its workspace's order: a
+// discard made after it is taken at once, while the turn itself is not
+// handed out until the runner takes turns again (Codex review of the disk
+// step, P1: the held turn kept the discard behind it).
+func TestHeldTurnYieldsToLaterJobs(t *testing.T) {
+	q, _ := open(t)
+	a := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
+	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
+	runJob(t, q, a, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	ws := ids.WorkspaceID(first.Session)
+	held := wsTurn(t, q, string(ws), first.Session, "", false)
+	beat := func(gen int64, taking bool) {
+		t.Helper()
+		if _, err := q.RunnerBeat(a.ID, Beat{Generation: gen, Report: &Capabilities{Wall: testWall(), Machine: conA,
+			Storage: &StorageReport{State: DiskFull, Taking: &taking}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	beat(1, false)
+	d, created, err := q.Discard(DefaultTeam, ws, conA, nil)
+	if err != nil || !created {
+		t.Fatalf("discard: created %v err %v", created, err)
+	}
+	if got := takes(t, q, a); got != d.ID {
+		t.Fatalf("taken %q, want the discard %s ahead of the held turn %s", got, d.ID, held.ID)
+	}
+	if j, ok := takeLane(t, q, a, LaneDelegated); ok {
+		t.Fatalf("the delegated lane took %s while the runner takes no turns", j.ID)
+	}
+}
+
+// A workspace's first turn held by a full disk, which has no copy yet, holds
+// no place either: a close made after it is taken (Codex review of the disk
+// step, P2: the hold read the copy row only). Once the close finished, the
+// held turn ends failed, saying its workspace was closed, never queued on.
+func TestHeldFirstTurnYieldsToClose(t *testing.T) {
+	q, _ := open(t)
+	a := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
+	taking := false
+	if _, err := q.RunnerBeat(a.ID, Beat{Generation: 1, Report: &Capabilities{Wall: testWall(), Machine: conA,
+		Storage: &StorageReport{State: DiskFull, Taking: &taking}}}); err != nil {
+		t.Fatal(err)
+	}
+	held := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
+	ws := CopyKey(held.Spec.Workspace, held.Session)
+	cl, created, err := q.CloseWorkspace(DefaultTeam, ws, conA, nil)
+	if err != nil || !created {
+		t.Fatalf("close: created %v err %v", created, err)
+	}
+	j, att, ok, _, err := q.Take(a.ID, lease, LaneInteractive)
+	if err != nil || !ok || j.ID != cl.ID {
+		t.Fatalf("taken %v %q %v, want the close %s ahead of the held first turn %s", ok, j.ID, err, cl.ID, held.ID)
+	}
+	endJobOf(t, q, a, att)
+	if st, why := jobState(t, q, held.ID); st != Failed || why != ClosedBeforeStart {
+		t.Fatalf("the held turn after the close: %s %q, want failed with %q", st, why, ClosedBeforeStart)
+	}
+}
+
+// jobState is job id's state and, when it was refused, why.
+func jobState(t *testing.T, q *Queue, id string) (state, refused string) {
+	t.Helper()
+	got, err := q.Get(DefaultTeam, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res Result
+	if len(got.Result) > 0 {
+		_ = json.Unmarshal(got.Result, &res)
+	}
+	return got.State, res.Refused
+}
+
+// heldWorkspace is a runner on a full disk with a workspace whose copy its
+// first turn made, and a turn of that workspace's session held, queued. beat
+// reports the disk full (false) or with room (true).
+func heldWorkspace(t *testing.T) (q *Queue, a Runner, ws ids.WorkspaceID, session string, held Job, beat func(bool)) {
+	t.Helper()
+	q, _ = open(t)
+	a = capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
+	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
+	runJob(t, q, a, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	ws = CopyKey(first.Spec.Workspace, first.Session)
+	gen := int64(0)
+	beat = func(taking bool) {
+		t.Helper()
+		gen++
+		state := DiskFull
+		if taking {
+			state = DiskOK
+		}
+		if _, err := q.RunnerBeat(a.ID, Beat{Generation: gen, Report: &Capabilities{Wall: testWall(), Machine: conA,
+			Storage: &StorageReport{State: state, Taking: &taking}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	beat(false)
+	held = wsTurn(t, q, string(ws), first.Session, "", false)
+	return q, a, ws, first.Session, held, beat
+}
+
+// The close that passed a held turn ends it in the write that ends the close
+// (Agy review, P2: a sweep up to a second later left it queued, so a turn
+// sent again right away became a steer of it, hidden from the turns list).
+// A turn sent right after the close's end is a turn of its own, and runs
+// once space returns.
+func TestCloseEndsHeldTurnInItsOwnEnd(t *testing.T) {
+	q, a, ws, session, held, beat := heldWorkspace(t)
+	if _, _, err := q.CloseWorkspace(DefaultTeam, ws, conA, nil); err != nil {
+		t.Fatal(err)
+	}
+	_, att, ok, _, err := q.Take(a.ID, lease, LaneInteractive)
+	if err != nil || !ok {
+		t.Fatalf("the close was not taken: %v", err)
+	}
+	endJobOf(t, q, a, att)
+	if st, why := jobState(t, q, held.ID); st != Failed || why != ClosedBeforeStart {
+		t.Fatalf("the held turn right after the close's end: %s %q, want failed with %q", st, why, ClosedBeforeStart)
+	}
+	again, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Workspace: ws, Session: ids.SessionID(session), Prompt: "again"}, Links{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Links.Steer != "" {
+		t.Fatalf("the turn sent right after the close's end is a steer of the held one (%s)", again.Links.Steer)
+	}
+	beat(true)
+	if j, ok := takeLane(t, q, a, LaneInteractive); !ok || j.ID != again.ID {
+		t.Fatalf("taken once space returned: %v %q, want %s", ok, j.ID, again.ID)
+	}
+}
+
+// A turn made after the close is not ended by it, and runs once space
+// returns.
+func TestTurnAfterCloseRunsWhenSpaceReturns(t *testing.T) {
+	q, a, ws, session, held, beat := heldWorkspace(t)
+	if _, _, err := q.CloseWorkspace(DefaultTeam, ws, conA, nil); err != nil {
+		t.Fatal(err)
+	}
+	after := wsTurn(t, q, string(ws), session, "", false)
+	_, att, ok, _, err := q.Take(a.ID, lease, LaneInteractive)
+	if err != nil || !ok {
+		t.Fatalf("the close was not taken: %v", err)
+	}
+	endJobOf(t, q, a, att)
+	if st, _ := jobState(t, q, held.ID); st != Failed {
+		t.Fatalf("the held turn: %s, want failed", st)
+	}
+	if st, _ := jobState(t, q, after.ID); st != Queued {
+		t.Fatalf("the turn made after the close: %s, want queued", st)
+	}
+	if j, ok := takeLane(t, q, a, LaneInteractive); ok {
+		t.Fatalf("taken while the disk is full: %s", j.ID)
+	}
+	beat(true)
+	if j, ok := takeLane(t, q, a, LaneInteractive); !ok || j.ID != after.ID {
+		t.Fatalf("taken once space returned: %v %q, want %s", ok, j.ID, after.ID)
+	}
+}
+
+// A close that failed fails no turn: the held turn stays queued.
+func TestFailedCloseFailsNoTurn(t *testing.T) {
+	q, a, ws, _, held, _ := heldWorkspace(t)
+	if _, _, err := q.CloseWorkspace(DefaultTeam, ws, conA, nil); err != nil {
+		t.Fatal(err)
+	}
+	_, att, ok, _, err := q.Take(a.ID, lease, LaneInteractive)
+	if err != nil || !ok {
+		t.Fatalf("the close was not taken: %v", err)
+	}
+	if _, _, err := q.Start(a.ID, att.ID, att.Number, lease); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.End(a.ID, att.ID, att.Number, Finish{Status: Failed, Reason: ReasonSetup}); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := jobState(t, q, held.ID); st != Queued {
+		t.Fatalf("the held turn after a failed close: %s, want queued", st)
+	}
+}
+
+// A put-away that kept the copy fails no turn.
+func TestKeptPutAwayFailsNoTurn(t *testing.T) {
+	q, _, ws, _, held, _ := heldWorkspace(t)
+	pa, _, err := q.create(DefaultTeam, KindPutAway, "", Spec{Workspace: ws}, Links{}, nil, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := q.now()
+	if _, err := q.db.Exec(`UPDATE jobs SET state = ?, result = ?, ended = ? WHERE id = ?`,
+		Finished, `{"kept":"work is still unapplied"}`, nanos(now), pa.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.tx(func(tx *sql.Tx) error { return endClosedTx(tx, DefaultTeam, pa.ID, now) }); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := jobState(t, q, held.ID); st != Queued {
+		t.Fatalf("the held turn after a kept put-away: %s, want queued", st)
 	}
 }

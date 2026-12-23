@@ -43,7 +43,6 @@ func TestXProcHeldNoteOfARevokedKey(t *testing.T) {
 	if c.name == "" {
 		t.Fatal("no anthropic case")
 	}
-	ownEnv(t).Setenv("AB_TEST_OR_KEY", "test-key-value-revoked")
 	dir := t.TempDir()
 	gate, carried, stop1, stop2 := filepath.Join(dir, "go"), filepath.Join(dir, "carried"), filepath.Join(dir, "stop1"), filepath.Join(dir, "stop2")
 
@@ -119,6 +118,7 @@ func TestXProcHeldNoteOfARevokedKey(t *testing.T) {
 		revokedPersonX: []map[string]any{{"call": json.RawMessage(own), "until": stop2}},
 	})
 	x := startServerEnv(t, []string{c.upstreamVar + "=" + upstream.URL}, c.harness)
+	x.setModelKey("openrouter", testORKey)
 	x.setAgentEnv(c.firstVar+"="+c.first, "ABTEST_FAKE_WAIT="+gate, "ABTEST_FAKE_WAIT_PROMPT=one", "ABTEST_FAKE_STEPS="+string(steps))
 	x.addRunner("far", t.TempDir())
 	session, _ := sessionIn(t, x, x.folders()[0], "direct")
