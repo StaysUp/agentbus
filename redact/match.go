@@ -304,7 +304,12 @@ func (m *matcher) look(s string, add func(i, j int)) {
 	for _, text := range texts[:n] {
 		if mayHoldOwn(text) {
 			for _, loc := range ownShape.FindAllStringIndex(text, -1) {
-				add(keyStart(text, loc[0]), loc[1])
+				add(loc[0], loc[1])
+			}
+			for _, loc := range ownGlued.FindAllStringIndex(text, -1) {
+				if strings.ContainsAny(text[loc[0]:loc[1]], "0123456789") {
+					add(loc[0]+1, loc[1]) // past the underscore, which is the text's
+				}
 			}
 		}
 		m.findHashed(text, add)
