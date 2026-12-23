@@ -131,8 +131,8 @@ can run. A link to your login that an earlier turn left in its home is removed.
 
 Once its home has been read signed in, an agent never moves to your login on its own. If the tool
 later reads that login signed out, the agent's turn ends and names the line to sign it in again.
-`home` cannot be changed later: to use your own login again, create another agent. A login stays on the machine
-where it was signed in.
+`home` cannot be changed later: to use your own login again, create another agent and start a new
+session with it. A login stays on the machine where it was signed in.
 
 An agent can use an API key instead. Set it once as a secret: an OpenRouter key
 (`model/openrouter`) for any OpenRouter model, or the vendor's own key (`model/anthropic` for Claude
