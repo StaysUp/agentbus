@@ -322,8 +322,8 @@ const retentionKey = "retention_next"
 
 // RetentionDue says whether a pass that comes once every is due now by the
 // queue's clock, and if so books the next. The first one ever is due after
-// every, not at once: whoever starts a release that archives idle sessions by
-// itself has that long to change the setting.
+// every, not at once. The passes are booked with the setting off too, so one
+// can come soon after the person turns it on.
 func (q *Queue) RetentionDue(every time.Duration) (due bool, err error) {
 	err = q.tx(func(tx *sql.Tx) error {
 		due = false

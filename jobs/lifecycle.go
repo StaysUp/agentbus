@@ -49,7 +49,8 @@ var _ LifecycleRecord = (*store.Store)(nil)
 type Lifecycle struct {
 	Queue  *queue.Queue
 	Record LifecycleRecord
-	// Settings hold retention's days. Nil: nothing is archived by itself.
+	// Settings hold retention's days, off by default. Nil: nothing is archived
+	// by itself.
 	Settings settings.Store
 	Logf     func(format string, args ...any)
 }
@@ -264,7 +265,7 @@ func RemovedOf(j queue.Job, res queue.Result, at time.Time) (e event.Event, ok b
 }
 
 // Tick is the control loop's step: it queues what is due and, once a day,
-// archives idle sessions.
+// archives idle sessions, if the person turned that on.
 func (l *Lifecycle) Tick() {
 	if err := l.CatchUp(); err != nil {
 		l.logf("lifecycle.queue_failed")
@@ -289,7 +290,8 @@ func (l *Lifecycle) Tick() {
 // Retain archives every session with no activity for the setting's days, by
 // the queue's clock, and says how many. A session with a turn or a command
 // waiting or running is left alone, and so is one somebody brought back within
-// those days. A policy that cannot be read archives nothing.
+// those days. The setting off, as it is by default, archives nothing, and so
+// does a policy that cannot be read.
 func (l *Lifecycle) Retain() (n int, err error) {
 	if l.Settings == nil {
 		return 0, nil

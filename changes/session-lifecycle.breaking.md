@@ -5,13 +5,11 @@
   the record. A turn that runs then finishes first, and a machine that is off
   removes them when it is back. A copy that another open session of the
   workspace shares stays until that session is archived too.
-- **Sessions idle for 7 days are archived by themselves**, and so lose their
-  home and copy. Set `[workspaces] archive_idle_days` in Settings
-  (Permissions) to another number of days, or to 0 for never. AgentBus looks
-  once a day, and first a day after you upgrade.
-  **A day after the upgrade, every session idle for more than the set days is
-  archived, so work in its copy that was not applied is gone.** To keep that
-  work, apply it, or set `archive_idle_days` to 0, before that day is over.
+- **AgentBus can archive idle sessions for you. It is off unless you turn it
+  on.** Set `[workspaces] archive_idle_days` in Settings (Permissions) to a
+  number of days. AgentBus then looks once a day, and archives each session
+  with no turn or message for that long. Its home and copy go, with any work
+  you did not apply. 0, the default, is off: no session goes by itself.
 - **Only you archive a session by hand.** An agent's turn, in any mode, can no
   longer archive one; it can still rename one or bring one back.
 - **A message to an archived session brings it back**, as `archived: false`
