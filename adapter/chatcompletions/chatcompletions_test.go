@@ -297,6 +297,44 @@ func TestErrorInsideStream(t *testing.T) {
 	}
 }
 
+// An error in a 200 reply that is not a stream is a problem too, in the two
+// shapes OpenRouter documents
+// (openrouter.ai/docs/api_reference/errors-and-debugging, read 2026-12-23)
+// and as text. The turn's end is not claimed.
+func TestErrorInsideWholeReply(t *testing.T) {
+	for _, c := range []struct {
+		name, body, want, text string
+	}{
+		{"no choices", `{"id":"gen-1","error":{"code":502,"message":"the provider is down"}}`,
+			"the provider is down", ""},
+		{"as text", `{"error":"no such model"}`, "no such model", ""},
+		{"in the choice", `{"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"Hel"},` +
+			`"finish_reason":"error","error":{"code":502,"message":"the provider stopped"}}]}`,
+			"the provider stopped", "Hel"},
+		{"finish_reason alone", `{"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"Hel"},` +
+			`"finish_reason":"error"}]}`,
+			"the reply ended with an error", "Hel"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			evs := reply(t, 200, "application/json", []byte(c.body))
+			wantKinds(t, evs, event.ModelResponded)
+			if evs[0].Error != c.want || evs[0].Text != c.text {
+				t.Fatalf("model.responded = %+v", evs[0])
+			}
+		})
+	}
+}
+
+// A null error is no error.
+func TestNullErrorInsideWholeReply(t *testing.T) {
+	evs := reply(t, 200, "application/json", []byte(`{"model":"m","error":null,"choices":[{"index":0,`+
+		`"message":{"role":"assistant","content":"Hi"},"finish_reason":"stop","error":null}]}`))
+	wantKinds(t, evs, event.ModelResponded, event.TurnCompleted)
+	if evs[0].Error != "" {
+		t.Fatalf("model.responded = %+v", evs[0])
+	}
+}
+
 func TestFinishReasons(t *testing.T) {
 	for _, c := range []struct {
 		finish  string

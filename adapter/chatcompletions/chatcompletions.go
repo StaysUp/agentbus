@@ -367,8 +367,8 @@ var (
 	// function (the older tool result) are documented.
 	knownRoles = adapter.Names("system", "developer", "user", "assistant", "tool", "function")
 	// knownFinish: stop, tool_calls and length are seen; content_filter and
-	// function_call are documented.
-	knownFinish = adapter.Names("stop", "length", "tool_calls", "content_filter", "function_call")
+	// function_call are documented; error is OpenRouter's.
+	knownFinish = adapter.Names("stop", "length", "tool_calls", "content_filter", "function_call", "error")
 	// knownUsage: the three counts and prompt_tokens_details are seen;
 	// completion_tokens_details is documented; cost, cost_details and
 	// is_byok are OpenRouter's; cost_in_usd_ticks is xAI's.
@@ -439,6 +439,19 @@ func errorText(body []byte) string {
 	return shortError(msg)
 }
 
+// sentError is the message of the error a 200 reply carries in raw, its
+// "error" field, or "" when it carries none. OpenRouter answers 200 when the
+// provider fails after its headers were sent: a whole reply is then an error
+// and no choices, or a choice with the text so far, its own error and
+// finish_reason "error" (openrouter.ai/docs/api_reference/errors-and-debugging,
+// read 2026-12-23, not yet seen live here).
+func sentError(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	return errorText([]byte(`{"error":` + string(raw) + `}`))
+}
+
 func (Adapter) ResponseEvents(status int, contentType string, body []byte) ([]event.Event, error) {
 	if status != 200 {
 		return []event.Event{{Kind: event.ModelResponded, Status: status, Error: errorText(body)}}, nil
@@ -455,10 +468,12 @@ func (Adapter) ResponseEvents(status int, contentType string, body []byte) ([]ev
 				Refusal   string          `json:"refusal"`
 				ToolCalls []toolCall      `json:"tool_calls"`
 			} `json:"message"`
-			FinishReason string `json:"finish_reason"`
+			FinishReason string          `json:"finish_reason"`
+			Error        json.RawMessage `json:"error"`
 		} `json:"choices"`
-		Usage       *usage `json:"usage"`
-		ServiceTier string `json:"service_tier"`
+		Usage       *usage          `json:"usage"`
+		ServiceTier string          `json:"service_tier"`
+		Error       json.RawMessage `json:"error"`
 	}
 	if err := json.Unmarshal(body, &whole); err != nil {
 		return nil, fmt.Errorf("chat completions reply: %w", err)
@@ -470,12 +485,15 @@ func (Adapter) ResponseEvents(status int, contentType string, body []byte) ([]ev
 		if c.Index != 0 {
 			continue
 		}
-		problem = ""
+		problem = sentError(c.Error)
 		s, err := text(c.Message.Content, "")
 		if err != nil {
 			return nil, fmt.Errorf("chat completions reply content: %w", err)
 		}
 		r.text, r.refusal, r.calls, r.finish = s, c.Message.Refusal, c.Message.ToolCalls, c.FinishReason
+	}
+	if msg := sentError(whole.Error); msg != "" {
+		problem = msg
 	}
 	var u adapter.Unknowns
 	evs := fromReply(r, problem, &u)
@@ -487,6 +505,9 @@ func (Adapter) ResponseEvents(status int, contentType string, body []byte) ([]ev
 func fromReply(r parsed, problem string, u *adapter.Unknowns) []event.Event {
 	if problem == "" && r.finish == "" {
 		problem = "the reply has no finish_reason"
+	}
+	if problem == "" && r.finish == "error" {
+		problem = "the reply ended with an error"
 	}
 	if r.finish != "" {
 		checkName(u, knownFinish, "choices[].finish_reason", r.finish)
@@ -620,11 +641,8 @@ func readStream(body []byte) ([]event.Event, error) {
 		if err := json.Unmarshal([]byte(data), &ch); err != nil {
 			return u.Events(), fmt.Errorf("chat completions stream chunk: %w", err)
 		}
-		if len(ch.Error) > 0 && string(ch.Error) != "null" {
-			streamErr = errorText([]byte(`{"error":` + string(ch.Error) + `}`))
-			if streamErr == "" {
-				streamErr = "the stream reported an error"
-			}
+		if msg := sentError(ch.Error); msg != "" {
+			streamErr = msg
 			continue
 		}
 		if ch.Model != "" {

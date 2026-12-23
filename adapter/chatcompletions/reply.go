@@ -24,8 +24,9 @@ import (
 // vendor sent them; or the same object rebuilt from a stream's deltas. The
 // stop reason is finish_reason, as on model.responded.
 //
-// Only a whole reply is kept. A stream that ended before finish_reason, or
-// reported an error, gives an error: a replay never carries part of a reply.
+// Only a whole reply is kept. A stream that ended before finish_reason, or a
+// reply that reported an error, gives an error: a replay never carries part of
+// a reply.
 func (Adapter) Build(status int, contentType string, data []byte) (json.RawMessage, string, error) {
 	if status != 200 {
 		return nil, "", errors.New("chat completions reply: not a 200")
@@ -36,20 +37,30 @@ func (Adapter) Build(status int, contentType string, data []byte) (json.RawMessa
 	return buildWhole(data)
 }
 
+var errReported = errors.New("chat completions reply: the reply reported an error")
+
 func buildWhole(data []byte) (json.RawMessage, string, error) {
 	var whole struct {
 		Choices []struct {
 			Index        int             `json:"index"`
 			Message      json.RawMessage `json:"message"`
 			FinishReason string          `json:"finish_reason"`
+			Error        json.RawMessage `json:"error"`
 		} `json:"choices"`
+		Error json.RawMessage `json:"error"`
 	}
 	if err := json.Unmarshal(data, &whole); err != nil {
 		return nil, "", errors.New("chat completions reply: not one JSON object")
 	}
+	if sentError(whole.Error) != "" {
+		return nil, "", errReported
+	}
 	for _, c := range whole.Choices {
 		if c.Index != 0 {
 			continue
+		}
+		if sentError(c.Error) != "" || c.FinishReason == "error" {
+			return nil, "", errReported
 		}
 		if len(c.Message) == 0 || c.Message[0] != '{' {
 			return nil, "", errors.New("chat completions reply: no assistant message")
@@ -100,8 +111,8 @@ func buildStream(data []byte) (json.RawMessage, string, error) {
 		if err := json.Unmarshal([]byte(line), &ch); err != nil {
 			return nil, "", errors.New("chat completions reply: a stream chunk is not JSON")
 		}
-		if len(ch.Error) > 0 && string(ch.Error) != "null" {
-			return nil, "", errors.New("chat completions reply: the stream reported an error")
+		if sentError(ch.Error) != "" {
+			return nil, "", errReported
 		}
 		for _, c := range ch.Choices {
 			if c.Index != 0 {
@@ -140,6 +151,9 @@ func buildStream(data []byte) (json.RawMessage, string, error) {
 	}
 	if finish == "" {
 		return nil, "", errors.New("chat completions reply: the stream ended before finish_reason")
+	}
+	if finish == "error" {
+		return nil, "", errReported
 	}
 	idx := make([]int, 0, len(calls))
 	for i := range calls {
