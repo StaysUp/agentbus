@@ -2,7 +2,6 @@
 package anthropic
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -836,18 +835,11 @@ func readStream(body []byte, u *adapter.Unknowns) (reply, string, error) {
 		return p
 	}
 
-	sc := bufio.NewScanner(bytes.NewReader(body))
-	sc.Buffer(make([]byte, 64*1024), 64*1024*1024)
-	for sc.Scan() {
+	for se := range adapter.StreamEvents(body) {
 		// message_stop ends the reply. What follows is not read: a client
 		// that stops reading there leaves a partial line behind.
 		if stopped {
 			break
-		}
-		line := sc.Text()
-		data, ok := strings.CutPrefix(line, "data:")
-		if !ok {
-			continue
 		}
 		var ev struct {
 			Type    string `json:"type"`
@@ -865,7 +857,7 @@ func readStream(body []byte, u *adapter.Unknowns) (reply, string, error) {
 				Message string `json:"message"`
 			} `json:"error"`
 		}
-		if err := json.Unmarshal([]byte(strings.TrimSpace(data)), &ev); err != nil {
+		if err := json.Unmarshal(se.Data, &ev); err != nil {
 			return r, "", fmt.Errorf("anthropic stream event: %w", err)
 		}
 		if (ev.Type == "content_block_start" || ev.Type == "content_block_delta") && ev.Index < 0 {
@@ -958,9 +950,6 @@ func readStream(body []byte, u *adapter.Unknowns) (reply, string, error) {
 				streamErr = "the stream reported an error"
 			}
 		}
-	}
-	if err := sc.Err(); err != nil {
-		return r, "", fmt.Errorf("anthropic stream: %w", err)
 	}
 	indexes := make([]int, 0, len(parts))
 	for i := range parts {

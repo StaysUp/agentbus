@@ -38,6 +38,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/staysup/agentbus/adapter"
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
@@ -779,8 +780,8 @@ func (b *guardBody) firstByte() byte {
 	}
 }
 
-// maxFrame bounds one SSE frame, at the same 64 MiB the adapters' stream
-// scanners allow a line: a vendor line that never ends is cut at the bound
+// maxFrame bounds one SSE frame, at the 64 MiB a whole reply is read up to
+// (maxDecoded): a vendor line that never ends is cut at the bound
 // instead of growing in memory for as long as the stream lasts (443).
 const maxFrame = maxDecoded
 
@@ -821,18 +822,10 @@ func readFrame(br *bufio.Reader) ([]byte, error) {
 
 // frameData is the JSON of a frame's data lines, and the frame's event name.
 func frameData(f []byte) (data []byte, ev string) {
-	for _, line := range bytes.Split(f, []byte("\n")) {
-		line = bytes.TrimRight(line, "\r")
-		if d, ok := bytes.CutPrefix(line, []byte("data:")); ok {
-			if data != nil {
-				data = append(data, '\n')
-			}
-			data = append(data, bytes.TrimPrefix(d, []byte(" "))...)
-		} else if e, ok := bytes.CutPrefix(line, []byte("event:")); ok {
-			ev = string(bytes.TrimSpace(e))
-		}
+	for e := range adapter.StreamEvents(f) {
+		return e.Data, e.Name
 	}
-	return data, ev
+	return nil, ""
 }
 
 func (b *guardBody) frame(f []byte) {

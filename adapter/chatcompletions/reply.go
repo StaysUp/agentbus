@@ -8,7 +8,6 @@ package chatcompletions
 // called a tool) and tool_calls as the vendor sent them.
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -16,6 +15,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/staysup/agentbus/adapter"
 	"github.com/staysup/agentbus/body"
 )
 
@@ -66,15 +66,8 @@ func buildStream(data []byte) (json.RawMessage, string, error) {
 	var content, refusal strings.Builder
 	calls := map[int]*toolCall{}
 	var finish string
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 64*1024), 64*1024*1024)
-	for sc.Scan() {
-		line, ok := strings.CutPrefix(sc.Text(), "data:")
-		if !ok {
-			continue
-		}
-		line = strings.TrimSpace(line)
-		if line == "" || line == "[DONE]" {
+	for se := range adapter.StreamEvents(data) {
+		if adapter.StreamDone(se.Data) {
 			continue
 		}
 		var ch struct {
@@ -97,7 +90,7 @@ func buildStream(data []byte) (json.RawMessage, string, error) {
 			} `json:"choices"`
 			Error json.RawMessage `json:"error"`
 		}
-		if err := json.Unmarshal([]byte(line), &ch); err != nil {
+		if err := json.Unmarshal(se.Data, &ch); err != nil {
 			return nil, "", errors.New("chat completions reply: a stream chunk is not JSON")
 		}
 		if len(ch.Error) > 0 && string(ch.Error) != "null" {
@@ -134,9 +127,6 @@ func buildStream(data []byte) (json.RawMessage, string, error) {
 				finish = *c.FinishReason
 			}
 		}
-	}
-	if err := sc.Err(); err != nil {
-		return nil, "", errors.New("chat completions reply: the stream could not be read")
 	}
 	if finish == "" {
 		return nil, "", errors.New("chat completions reply: the stream ended before finish_reason")

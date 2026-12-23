@@ -19,7 +19,6 @@
 package gemini
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -653,19 +652,9 @@ func (Adapter) ResponseEvents(status int, contentType string, b []byte) ([]event
 			r.add(one.body())
 		}
 	default:
-		sc := bufio.NewScanner(bytes.NewReader(b))
-		sc.Buffer(make([]byte, 64*1024), 64*1024*1024)
-		for sc.Scan() {
-			line, ok := strings.CutPrefix(sc.Text(), "data:")
-			if !ok {
-				continue
-			}
-			line = strings.TrimSpace(line)
-			if line == "" {
-				continue
-			}
+		for se := range adapter.StreamEvents(b) {
 			var e envelope
-			if err := json.Unmarshal([]byte(line), &e); err != nil {
+			if err := json.Unmarshal(se.Data, &e); err != nil {
 				return nil, fmt.Errorf("gemini reply: a stream event is not JSON")
 			}
 			if e.Error != nil {
@@ -673,9 +662,6 @@ func (Adapter) ResponseEvents(status int, contentType string, b []byte) ([]event
 				break
 			}
 			r.add(e.body())
-		}
-		if err := sc.Err(); err != nil {
-			return nil, fmt.Errorf("gemini reply: %w", err)
 		}
 	}
 	if problem == "" && r.finish == "" {
