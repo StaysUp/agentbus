@@ -983,3 +983,30 @@ func TestFolderPlacesFromReport(t *testing.T) {
 		t.Fatalf("no report: %d places, want %d", got, FolderCapacity)
 	}
 }
+
+// End and Cancel answer the job as their own write left it, and read nothing
+// after it has committed: by then the one who waited for a preview may have
+// dropped it (DropPreview), and a runner whose finish was taken was told
+// "not found" (TestSessionChangesBusyNotReused in the Mac gate, 2026-12-23).
+// Here nothing can be read outside the write.
+func TestEndReadsNothingAfterItsWrite(t *testing.T) {
+	q, _ := open(t)
+	r := runner(t, q, 1)
+	turn, waits := job(t, q, "one"), job(t, q, "two")
+	j, at := take(t, q, r)
+	if j.ID != turn.ID {
+		turn, waits = waits, turn
+	}
+	if _, _, err := q.Start(r.ID, at.ID, at.Number, 30*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.rd.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := q.End(r.ID, at.ID, at.Number, Finish{Status: Finished}); err != nil || got.ID != turn.ID || got.State != Finished || len(got.Attempts) != 1 {
+		t.Errorf("End: %+v, %v", got, err)
+	}
+	if got, err := q.Cancel(DefaultTeam, waits.ID); err != nil || got.ID != waits.ID || got.State != Cancelled {
+		t.Errorf("Cancel: %+v, %v", got, err)
+	}
+}

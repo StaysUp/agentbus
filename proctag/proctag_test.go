@@ -206,3 +206,24 @@ func TestProcSignal(t *testing.T) {
 		t.Errorf("Signal sent %q, want %q", sent, want)
 	}
 }
+
+// A process Stop found is waited for until it has ended, though its tag can
+// no longer be read, and one that took its pid since is never taken for it.
+func TestStopWaitsForWhatNoLongerShowsItsTag(t *testing.T) {
+	s := &stopScript{reads: [][]Proc{{{PID: 10, Start: 1, Turn: "t_a"}}, {}, {}, {}}, step: 600 * time.Millisecond}
+	s.use(t)
+	r := runs
+	t.Cleanup(func() { runs = r })
+	var asked []int64
+	runs = func(p Proc) bool { asked = append(asked, p.Start); return len(asked) < 3 }
+	if st := Stop(func(p Proc) bool { return p.Turn == "t_a" }, time.Second); st != (Stopped{Signalled: 1}) {
+		t.Fatalf("Stop: %+v, want 1 signalled, none left", st)
+	}
+	if want := []string{"10 TERM", "10 KILL", "10 KILL"}; !slices.Equal(s.sent, want) || !slices.Equal(asked, []int64{1, 1, 1}) {
+		t.Fatalf("Stop sent %q and asked for starts %v, want %q and 1 three times", s.sent, asked, want)
+	}
+	seen := Seen{10: {PID: 10, Start: 1}}
+	if got := seen.With([]Proc{{PID: 10, Start: 2}}); len(got) != 1 || got[0].Start != 2 {
+		t.Fatalf("a pid taken since reads %+v", got)
+	}
+}

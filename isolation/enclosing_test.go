@@ -2,6 +2,7 @@ package isolation
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -256,6 +257,60 @@ func TestFolderInsideRepoThatTheRepoIgnores(t *testing.T) {
 	}
 }
 
+// sparseCone makes mono's checkout sparse in cone mode on dir, with a
+// sparse index, as git sparse-checkout set --cone --sparse-index dir does
+// from git 2.35. It is built from the settings and git sparse-checkout
+// reapply, which older git reads alike: git 2.34's set took --cone and
+// --sparse-index as patterns, a checkout without cone mode or a sparse
+// index (2026-12-23). The index must come out sparse.
+func sparseCone(t testing.TB, mono, dir string) {
+	t.Helper()
+	gitDo(t, mono, "config", "core.sparseCheckout", "true")
+	gitDo(t, mono, "config", "core.sparseCheckoutCone", "true")
+	gitDo(t, mono, "config", "index.sparse", "true")
+	patterns := "/*\n!/*/\n"
+	parts := strings.Split(dir, "/")
+	for i := range parts[:len(parts)-1] {
+		above := strings.Join(parts[:i+1], "/")
+		patterns += "/" + above + "/\n!/" + above + "/*/\n"
+	}
+	patterns += "/" + dir + "/\n"
+	if err := os.WriteFile(filepath.Join(mono, ".git", "info", "sparse-checkout"), []byte(patterns), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitDo(t, mono, "sparse-checkout", "reapply")
+	index, err := os.ReadFile(filepath.Join(mono, ".git", "index"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(index), "sdir") {
+		t.Fatal("the index is not sparse")
+	}
+}
+
+// readsSparseIndex says whether the git here reads a sparse index
+// unexpanded (ls-files --sparse, git 2.35). An older git's copy refuses
+// a repo whose index can be sparse (errIndex), never reads part of it.
+func readsSparseIndex(t *testing.T) bool {
+	return (&Space{}).privateGitAtLeast(t.Context(), 2, 35)
+}
+
+// openRefused fails the test unless a Copy session on folder is refused
+// with errIndex.
+func openRefused(t *testing.T, folder string) {
+	t.Helper()
+	b, _ := Get(Copy)
+	ref, _ := lenderFor(t, folder)
+	s, err := b.Open(Request{ID: "job_1", Workdir: filepath.Join(t.TempDir(), "worktrees"), Folder: folder, Ref: ref})
+	if err == nil {
+		b.Close(s)
+		t.Fatal("the copy opened on part of the index")
+	}
+	if !errors.Is(err, errIndex) {
+		t.Fatalf("open: %v, want errIndex", err)
+	}
+}
+
 // A sparse checkout, with a sparse index, whose cone holds the folder: the
 // index's entries git can list are found, a folder outside the cone is not
 // on disk, and nothing fails for want of the repo's objects.
@@ -264,9 +319,13 @@ func TestFolderInsideSparseRepo(t *testing.T) {
 	fixture(t, mono, map[string]string{"libs/other/x.py": "o\n"})
 	gitDo(t, mono, "add", "-A")
 	gitDo(t, mono, "commit", "-q", "-m", "libs")
-	gitDo(t, mono, "sparse-checkout", "set", "--cone", "--sparse-index", "services/api")
+	sparseCone(t, mono, "services/api")
 	if _, err := os.Stat(filepath.Join(mono, "libs")); err == nil {
 		t.Fatal("libs is still checked out")
+	}
+	if !readsSparseIndex(t) {
+		openRefused(t, folder)
+		return
 	}
 	b, s := open(t, Copy, folder)
 	issueTurn(t, s.Dir)
@@ -276,6 +335,50 @@ func TestFolderInsideSparseRepo(t *testing.T) {
 	want := []string{"app/main.py", "build/docker/Dockerfile", "build/docker/entry.sh"}
 	if got := changesetNames(t, s, "t1"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("changeset: %v, want %v", got, want)
+	}
+}
+
+// A sparse checkout without cone mode whose patterns leave the repo's top
+// .gitignore off the disk: git reads a skip-worktree .gitignore from the
+// index, so it still leaves the turn's .pyc out, and so does the copy's
+// checkpoint; the apply of that checkpoint leaves the person's .pyc as it
+// was (an apply reads no rules). Before, the copy read the
+// rules above the folder from the disk only and counted the .pyc as work
+// (seen on git 2.34.1, whose sparse-checkout set took --cone as a pattern,
+// 2026-12-23). Built with core.sparseCheckout and read-tree, which every
+// git reads alike.
+func TestFolderInsideSparseRepoRulesOffDisk(t *testing.T) {
+	mono, folder := monoRepo(t)
+	gitDo(t, mono, "config", "core.sparseCheckout", "true")
+	if err := os.WriteFile(filepath.Join(mono, ".git", "info", "sparse-checkout"), []byte("/services/api/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitDo(t, mono, "read-tree", "-mu", "HEAD")
+	if _, err := os.Lstat(filepath.Join(mono, ".gitignore")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the top .gitignore is on disk: %v", err)
+	}
+	pyc := filepath.Join(folder, "app", "__pycache__", "new.cpython-312.pyc")
+	fixture(t, folder, map[string]string{"app/__pycache__/new.cpython-312.pyc": "p"})
+	if err := gitCmd("-C", folder, "check-ignore", "-q", pyc).Run(); err != nil {
+		t.Fatalf("git here does not leave the .pyc out: %v", err)
+	}
+	if err := os.Remove(pyc); err != nil {
+		t.Fatal(err)
+	}
+	b, s := open(t, Copy, folder)
+	issueTurn(t, s.Dir)
+	if _, err := b.Checkpoint(s, "t1"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"app/main.py", "build/docker/Dockerfile", "build/docker/entry.sh"}
+	if got := changesetNames(t, s, "t1"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("changeset: %v, want %v", got, want)
+	}
+	if _, err := applyIn(t, s, folder, Base, "t1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, filepath.Join(folder, "app", "__pycache__", "main.cpython-312.pyc")); got != "v1" {
+		t.Fatalf("the apply wrote the .pyc: %q", got)
 	}
 }
 
@@ -511,9 +614,13 @@ func outsideSparseCone(t *testing.T, mono string) {
 	gitDo(t, mono, "add", "-A")
 	gitDo(t, mono, "add", "-f", "other/pkg/x.gen")
 	gitDo(t, mono, "commit", "-q", "-m", "init")
-	gitDo(t, mono, "sparse-checkout", "set", "--cone", "--sparse-index", "selected")
+	sparseCone(t, mono, "selected")
 	folder := filepath.Join(mono, "other", "pkg")
 	fixture(t, folder, map[string]string{"x.gen": "v1\n", "m.py": "1\n"})
+	if !readsSparseIndex(t) {
+		openRefused(t, folder)
+		return
+	}
 	b, s := open(t, Copy, folder)
 	if got, want := changedBy(t, b, s, "t1", map[string]string{"x.gen": "v2\n", "y.gen": "n"}), []string{"x.gen"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("changeset: %v, want %v", got, want)
@@ -531,6 +638,33 @@ func outsideSparseCone(t *testing.T, mono string) {
 	}
 	if got := read(t, filepath.Join(folder, "x.gen")); got != "v2\n" {
 		t.Fatalf("folder x.gen: %q", got)
+	}
+}
+
+// A folder outside a sparse index's cone whose rules sit in a .gitignore
+// above it that only the index's folder entry holds: git reads it from the
+// repo's objects (checked on git 2.39.5, 2026-12-23), so y.gen is left out
+// of the copy's changes as git check-ignore there leaves it out.
+func TestFolderOutsideSparseConeRulesInEntry(t *testing.T) {
+	mono := t.TempDir()
+	gitDo(t, mono, "init", "-q")
+	fixture(t, mono, map[string]string{"selected/a.txt": "a\n", "other/.gitignore": "*.gen\n", "other/pkg/m.py": "1\n"})
+	gitDo(t, mono, "add", "-A")
+	gitDo(t, mono, "commit", "-q", "-m", "init")
+	sparseCone(t, mono, "selected")
+	folder := filepath.Join(mono, "other", "pkg")
+	fixture(t, folder, map[string]string{"m.py": "1\n"})
+	if _, err := os.Lstat(filepath.Join(mono, "other", ".gitignore")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("other/.gitignore is on disk: %v", err)
+	}
+	wantIgnored(t, folder, map[string]bool{"y.gen": true, "z.txt": false})
+	if !readsSparseIndex(t) {
+		openRefused(t, folder)
+		return
+	}
+	b, s := open(t, Copy, folder)
+	if got, want := changedBy(t, b, s, "t1", map[string]string{"m.py": "2\n", "y.gen": "n", "z.txt": "z"}), []string{"m.py", "z.txt"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("changeset: %v, want %v", got, want)
 	}
 }
 
@@ -673,7 +807,7 @@ func TestFolderOutsideSparseConeMissingTree(t *testing.T) {
 	gitDo(t, mono, "add", "-A")
 	gitDo(t, mono, "commit", "-q", "-m", "init")
 	// other/ leaves the disk whole, so the index holds it as one entry.
-	gitDo(t, mono, "sparse-checkout", "set", "--cone", "--sparse-index", "selected")
+	sparseCone(t, mono, "selected")
 	folder := filepath.Join(mono, "other", "pkg")
 	fixture(t, folder, map[string]string{"m.py": "1\n"})
 	out, err := gitCmd("-C", mono, "rev-parse", "HEAD:other").Output()
@@ -684,16 +818,7 @@ func TestFolderOutsideSparseConeMissingTree(t *testing.T) {
 	if err := os.Remove(filepath.Join(mono, ".git", "objects", tree[:2], tree[2:])); err != nil {
 		t.Fatal(err)
 	}
-	b, _ := Get(Copy)
-	ref, _ := lenderFor(t, folder)
-	s, err := b.Open(Request{ID: "job_1", Workdir: filepath.Join(t.TempDir(), "worktrees"), Folder: folder, Ref: ref})
-	if err == nil {
-		b.Close(s)
-		t.Fatal("the copy opened on part of the index")
-	}
-	if !errors.Is(err, errIndex) {
-		t.Fatalf("open: %v, want errIndex", err)
-	}
+	openRefused(t, folder)
 }
 
 // A git program that writes on its error stream and succeeds (Apple's git

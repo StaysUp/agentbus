@@ -203,7 +203,7 @@ func stackEnv(t *testing.T, s stack) *env {
 	}
 	testwait.Until(t, "the runner's first report in the record", func() bool {
 		evs, err := st.EventsOfKind(string(event.RunnerReported), 0, 1)
-		return err == nil && len(evs) == 1
+		return err == nil && len(evs) == 1 && st.Last() >= evs[0].Seq
 	})
 	return e
 }

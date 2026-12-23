@@ -74,6 +74,9 @@ type gitWork struct {
 	// frames, a top's work tree for its rules when it has one.
 	up     func(dir string) (*enclosing, error)
 	frames map[string]*frame
+	// offDisk is the .gitignore files a top's repo holds off the disk, as
+	// kept by Open or an update (offdisk.go), or nil.
+	offDisk func(top string) (*offDisk, error)
 	// rt is the tree when a turn writes it (the copy), nil for the person's
 	// folder. Then every file of it git's answer needs (a repo's git folder a
 	// turn made, a .gitignore, an excludes file) is read through rt and
@@ -82,13 +85,15 @@ type gitWork struct {
 	// gitdir, a commondir, a core.excludesFile) the turn wrote out of it.
 	rt *os.Root
 	// mirrors: each repo folder's scratch work tree, holding the .gitignore
-	// files read so far, at their paths (rt only).
+	// files read so far, at their paths.
 	mirrors map[string]string
 }
 
 // newWork is the rules of the tree root, whose folders' tops are tops; saved,
 // when not nil, finds the git folder kept for a top or a nested repo at Open.
-// close removes its scratch folders.
+// The caller sets up and offDisk, the repo above a top and the .gitignore
+// files off its disk, as kept for the tree (copyWork, theirsWork). close
+// removes its scratch folders.
 func (s *Space) newWork(ctx context.Context, root string, tops []string, saved func(string) string) (*gitWork, error) {
 	if err := os.MkdirAll(s.state(), 0o700); err != nil {
 		return nil, err
@@ -97,13 +102,7 @@ func (s *Space) newWork(ctx context.Context, root string, tops []string, saved f
 	if err != nil {
 		return nil, err
 	}
-	w := &gitWork{s: s, root: root, tops: map[string]bool{}, saved: saved, tmp: tmp, regs: map[string][]string{}, frames: map[string]*frame{}}
-	if saved == nil {
-		// The person's folder: the repo above a top is found there now.
-		w.up = func(dir string) (*enclosing, error) {
-			return findEnclosing(filepath.Join(root, filepath.FromSlash(dir)))
-		}
-	}
+	w := &gitWork{s: s, root: root, tops: map[string]bool{}, saved: saved, tmp: tmp, regs: map[string][]string{}, frames: map[string]*frame{}, mirrors: map[string]string{}}
 	for _, t := range tops {
 		w.tops[t] = true
 	}
@@ -171,7 +170,6 @@ func (s *Space) copyWork(ctx context.Context) (*gitWork, error) {
 		w.close()
 		return nil, errNotRead
 	}
-	w.mirrors = map[string]string{}
 	// The repo above a top, as kept at Open or by the update nearest on
 	// the copy's line (upRoot); never looked for above the copy, which is no
 	// folder of the person's.
@@ -185,6 +183,12 @@ func (s *Space) copyWork(ctx context.Context) (*gitWork, error) {
 			return nil, nil
 		}
 		return savedEnclosing(upDirIn(root, dir))
+	}
+	w.offDisk = func(dir string) (*offDisk, error) {
+		if !isTop[dir] {
+			return nil, nil
+		}
+		return readOffDisk(upDirIn(root, dir))
 	}
 	return w, nil
 }
@@ -232,16 +236,14 @@ func (w *gitWork) repo(ctx context.Context, dir string, hasGit bool) (map[string
 	} else if hasGit {
 		gitDir = gitDirOf(work)
 	}
-	// git reads the copy's own work tree nowhere: its rules are asked over
-	// the scratch mirror of the repo's .gitignore files (ignored).
-	gitWork := work
-	if w.rt != nil {
-		gitWork = filepath.Join(w.tmp, "mirror-"+strconv.Itoa(len(w.mirrors)))
-		if err := os.MkdirAll(gitWork, 0o700); err != nil {
-			return nil, err
-		}
-		w.mirrors[dir] = gitWork
+	// git reads the tree's own work tree nowhere: its rules are asked over
+	// the scratch mirror of the repo's .gitignore files (ignored), where
+	// those the index holds off the disk stand in (offdisk.go).
+	gitWork := filepath.Join(w.tmp, "mirror-"+strconv.Itoa(len(w.mirrors)))
+	if err := os.MkdirAll(gitWork, 0o700); err != nil {
+		return nil, err
 	}
+	w.mirrors[dir] = gitWork
 	if gitDir == "" && w.saved != nil {
 		gitDir = w.saved(dir)
 	}
@@ -372,9 +374,6 @@ type repoCfg struct {
 	format, excludes       string
 	exset                  bool
 	ignoreCase, precompose bool
-	// sparseIndex: index.sparse is on, so git may write the index sparse,
-	// some folders as one entry only the repo's objects expand.
-	sparseIndex bool
 }
 
 // readRepoCfg is the repoCfg of the repo whose git folder is gitDir, read as
@@ -415,9 +414,6 @@ func readCfgFile(ctx context.Context, sd, config string, c *repoCfg) {
 	}
 	if v, set := configBool(ctx, sd, config, "core.precomposeunicode"); set {
 		c.precompose = v
-	}
-	if v, set := configBool(ctx, sd, config, "index.sparse"); set {
-		c.sparseIndex = v
 	}
 }
 
@@ -513,17 +509,27 @@ func (w *gitWork) ignored(ctx context.Context, paths []string) (map[string]bool,
 		work, ask := src, rels
 		var asked map[string]string // the frame's asked path: the path it is for
 		fr := w.frames[d]
-		// copyOne copies the .gitignore of the folder f (slash, from d; "."
-		// its top) into the folder at.
-		copyOne := func(f, at string) error {
+		// fromTree copies the .gitignore of the folder f (slash, from d; "."
+		// its top) into the folder at, and says whether the tree has one.
+		fromTree := func(f, at string) (bool, error) {
 			return copyIgnoreFile(filepath.Join(src, filepath.FromSlash(f)), at)
 		}
 		if w.rt != nil {
-			copyOne = func(f, at string) error { return copyIgnoreFileIn(w.rt, path.Join(d, f), at) }
+			fromTree = func(f, at string) (bool, error) { return copyIgnoreFileIn(w.rt, path.Join(d, f), at) }
 		}
-		if fr == nil && w.rt != nil {
-			// The copy: asked in the repo's mirror, its .gitignore files
-			// read through rt first.
+		// At a top, a folder with none in the tree takes the one its
+		// repo's index holds off the disk, as git reads it (offdisk.go).
+		var od *offDisk
+		if w.tops[d] && w.offDisk != nil {
+			var err error
+			if od, err = w.offDisk(d); err != nil {
+				return nil, err
+			}
+		}
+		copyOne := od.or(fromTree)
+		if fr == nil {
+			// Asked in the repo's mirror, its .gitignore files read first
+			// (through rt in the copy).
 			m := w.mirrors[d]
 			if err := mirrorIgnores(copyOne, m, rels); err != nil {
 				return nil, err
