@@ -15,35 +15,49 @@ type PageReader interface {
 	PreviewByID(workspace, id string) (event.Event, bool, error)
 }
 
-// ReadGapReader reads a turn's read gap from the record: of the preview it
-// read last, what no page it read whole held, and what it read with no diff.
-// nil when the turn read no page, or every file with its diff.
+// ReadGapReader reads a turn's read gaps from the record, one for each
+// workspace whose changes the turn read pages of: of the preview of it the
+// turn read last, what no page it read whole held, and what it read with no
+// diff. A workspace the turn read in full has none, and never hides the gap
+// of another.
 func ReadGapReader(rec PageReader) queue.ReadGapReader {
-	return func(_, turn string) (*queue.ReadGap, error) {
+	return func(_, turn string) ([]*queue.ReadGap, error) {
 		reads, err := rec.TurnPageReads(turn)
-		if err != nil || len(reads) == 0 {
+		if err != nil {
 			return nil, err
 		}
-		last := reads[len(reads)-1]
-		if last.PageRead == nil {
-			return nil, nil
-		}
-		p, found, err := rec.PreviewByID(last.Workspace, last.PageRead.Preview)
-		if err != nil || !found || p.Previewed == nil {
-			return nil, err
-		}
-		var pages []event.PageRead
+		type preview struct{ workspace, id string }
+		var workspaces []string
+		last := map[string]string{}
+		pages := map[preview][]event.PageRead{}
 		for _, e := range reads {
-			if e.PageRead != nil && e.Workspace == last.Workspace && e.PageRead.Preview == last.PageRead.Preview {
-				pages = append(pages, *e.PageRead)
+			if e.PageRead == nil {
+				continue
 			}
+			if _, ok := last[e.Workspace]; !ok {
+				workspaces = append(workspaces, e.Workspace)
+			}
+			last[e.Workspace] = e.PageRead.Preview
+			k := preview{e.Workspace, e.PageRead.Preview}
+			pages[k] = append(pages[k], *e.PageRead)
 		}
-		g := readGap(p.Previewed, pages)
-		if g.Empty() {
-			return nil, nil
+		var gaps []*queue.ReadGap
+		for _, ws := range workspaces {
+			p, found, err := rec.PreviewByID(ws, last[ws])
+			if err != nil {
+				return nil, err
+			}
+			if !found || p.Previewed == nil {
+				continue
+			}
+			g := readGap(p.Previewed, pages[preview{ws, last[ws]}])
+			if g.Empty() {
+				continue
+			}
+			g.Workspace = ws
+			gaps = append(gaps, g)
 		}
-		g.Workspace = last.Workspace
-		return g, nil
+		return gaps, nil
 	}
 }
 

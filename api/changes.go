@@ -380,13 +380,26 @@ func previewedFrom(applies int, turn string, turns []string, p *queue.PreviewRes
 	return pv
 }
 
-// pageReadKey keys a call_api call's pageReadSlot in its inner request's
-// context.
+// pageReadKey keys the pageReadSlot of a call_api call or an app's step in
+// its inner request's context.
 type pageReadKey struct{}
 
-// pageReadSlot holds the changes.read of a page served to a call_api call,
-// which records it with the part of the reply the call hands on.
+// pageReadSlot holds the changes.read of a page served to a call_api call or
+// an app's step, which records it with what the turn got of the page.
 type pageReadSlot struct{ read *event.Event }
+
+// recordPageReads records changes.read events in order, only while
+// r's caller is live.
+func (a *API) recordPageReads(r *http.Request, reads ...event.Event) error {
+	return a.withLive(r, func() error {
+		for _, read := range reads {
+			if _, _, err := a.cfg.Store.Append(read); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
 
 // writePreviewPage pages a stored changes.previewed event's file list. key is
 // the workspace id the preview is of (the page's workspace field). A page
@@ -404,13 +417,10 @@ func (a *API) writePreviewPage(w http.ResponseWriter, r *http.Request, key strin
 			PageRead: &event.PageRead{Preview: e.ID, From: from, To: from + len(window), Stale: stale}}
 		read.ID, read.Time = newEventID(), a.cfg.Now().UTC()
 		if slot, ok := r.Context().Value(pageReadKey{}).(*pageReadSlot); ok {
-			// call_api records it, once it knows which part of the reply
-			// the turn gets (runCall).
+			// The caller records it, once it knows what the turn gets of the
+			// page (runCall, runApp).
 			slot.read = &read
-		} else if err := a.withLive(r, func() error {
-			_, _, err := a.cfg.Store.Append(read)
-			return err
-		}); writeRevoked(w, err) {
+		} else if err := a.recordPageReads(r, read); writeRevoked(w, err) {
 			return
 		} else if err != nil {
 			a.internal(w)

@@ -29,6 +29,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/toolreg"
 )
@@ -220,8 +221,12 @@ func (a *API) runCall(r *http.Request, st servedTool, args map[string]any) toolR
 	ran := rec.code != http.StatusUnauthorized
 	whole := strings.TrimSpace(rec.body.String())
 	if slot.read != nil && rec.code == http.StatusOK {
-		if err := a.recordPageRead(r, slot, whole, from); err != nil {
-			return toolFail("the page could not be recorded, so it is not handed on: read it again")
+		if err := a.recordPageReads(r, pageReadOf(*slot.read, whole, from)); err != nil {
+			// The route ran, so its tool.served is recorded whatever became
+			// of the caller's key since (toolServed).
+			res := toolFail("the page could not be recorded, so it is not handed on: read it again")
+			res.ran = ran
+			return res
 		}
 	}
 	text := callReplyCut(whole, from, method == http.MethodGet)
@@ -347,18 +352,14 @@ func callReplyPart(text string, from int) (start, end int) {
 	return from, end
 }
 
-// recordPageRead records the changes.read of a page a call_api call got
-// (writePreviewPage left it in slot): with the part of the reply it got,
-// when that is not the whole reply.
-func (a *API) recordPageRead(r *http.Request, slot *pageReadSlot, text string, from int) error {
-	read := *slot.read
+// pageReadOf is the changes.read of a page a call_api call got
+// (writePreviewPage left it in the call's slot): with the part of the reply
+// text it got, when that is not the whole reply.
+func pageReadOf(read event.Event, text string, from int) event.Event {
 	pr := *read.PageRead
 	if start, end := callReplyPart(text, from); start > 0 || end < len(text) {
 		pr.Bytes, pr.ByteFrom, pr.ByteTo = len(text), start, end
 	}
 	read.PageRead = &pr
-	return a.withLive(r, func() error {
-		_, _, err := a.cfg.Store.Append(read)
-		return err
-	})
+	return read
 }

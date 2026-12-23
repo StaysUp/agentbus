@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/workspace"
 )
 
 func asked(session, turn, root string, depth int) Links {
@@ -432,6 +434,45 @@ func TestDeliverToALostSession(t *testing.T) {
 	for range 2 {
 		if n, err := q.FireOns(DefaultTeam, jobEnded(q), nil, nil, nil); err != nil || n != 0 {
 			t.Fatalf("deliver: %d %v", n, err)
+		}
+	}
+}
+
+// However many files and workspaces a result lists, and however long their
+// paths, the whole reply and what is said of each gap stay in the prompt:
+// the lists give way (CodeRabbit on #529).
+func TestResultPromptKeepsTheReplyPastLongLists(t *testing.T) {
+	t.Parallel()
+	r := rand.New(rand.NewPCG(1, 2))
+	paths := func() []string {
+		out := make([]string, r.IntN(2*MaxResultFiles))
+		for i := range out {
+			out[i] = strings.Repeat("p", 1+r.IntN(2*MaxResultLine))
+		}
+		return out
+	}
+	for range 200 {
+		c := &workspace.Changes{}
+		for _, p := range paths() {
+			c.Files = append(c.Files, workspace.Change{Path: p, Change: "modified"})
+		}
+		c.Count = len(c.Files)
+		var gaps []*ReadGap
+		for i := range r.IntN(MaxResultGaps + 1) {
+			gaps = append(gaps, &ReadGap{Workspace: fmt.Sprintf("ws_%d_", i), Unread: paths(), NoDiff: paths(), Stale: true})
+		}
+		reply := strings.Repeat("r", MaxResultReply-10) + "END"
+		p := ResultPrompt(Job{Kind: KindTurn, State: Finished, Result: json.RawMessage(`{"session":"s"}`)}, c, reply, 0, gaps, nil)
+		if len(p) > MaxResultPrompt || !strings.Contains(p, reply) {
+			t.Fatalf("prompt of %d bytes, whole reply %v", len(p), strings.Contains(p, reply))
+		}
+		for _, g := range gaps {
+			if !strings.Contains(p, g.Workspace) {
+				t.Fatalf("the gap of %s is not said", g.Workspace)
+			}
+		}
+		if n := strings.Count(p, "out of date"); n != len(gaps) {
+			t.Fatalf("%d stale warnings, want %d", n, len(gaps))
 		}
 	}
 }

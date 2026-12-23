@@ -19,6 +19,7 @@ package api
 // like any call. Control holds no app-specific knowledge beyond this runner.
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -28,6 +29,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/toolreg"
@@ -470,6 +472,8 @@ func (a *API) runApp(r *http.Request, st servedTool, args map[string]any, callID
 	caller := g.Session
 	stepOut := map[string]map[string]any{}
 	ran := false
+	// The pages of changes the steps read, as far as the app hands them on.
+	var reads []event.Event
 	failApp := func(msg string) toolResult {
 		res := toolFail(msg)
 		res.ran = ran
@@ -502,7 +506,8 @@ func (a *API) runApp(r *http.Request, st servedTool, args map[string]any, callID
 				body["idempotency_key"] = deriveKey(g, st.def.Name, callID, args, s.StepID)
 			}
 		}
-		code, text, why := a.runStep(r, rt, body, params)
+		slot := &pageReadSlot{}
+		code, text, why := a.runStep(r.WithContext(context.WithValue(r.Context(), pageReadKey{}, slot)), rt, body, params)
 		if why != "" {
 			return failApp("app " + st.def.Name + " step " + strconv.Quote(s.StepID) + ": " + why)
 		}
@@ -518,6 +523,9 @@ func (a *API) runApp(r *http.Request, st servedTool, args map[string]any, callID
 			return failApp("app " + st.def.Name + " step " + strconv.Quote(s.StepID) + ": " + why)
 		}
 		stepOut[s.StepID] = outs
+		if slot.read != nil && code == http.StatusOK {
+			reads = append(reads, stepPageReads(st.def.Run.App, s, *slot.read)...)
+		}
 	}
 	result := map[string]any{}
 	for name, expr := range st.def.Run.App.Outputs {
@@ -529,7 +537,50 @@ func (a *API) runApp(r *http.Request, st servedTool, args map[string]any, callID
 	if err != nil {
 		return failApp("the app's result could not be built")
 	}
+	if len(reads) > 0 {
+		if err := a.recordPageReads(r, reads...); err != nil {
+			return failApp("app " + st.def.Name + ": the changes it read could not be recorded, so its result is not handed on")
+		}
+	}
 	return toolResult{Content: []textContent{{"text", string(out)}}, ran: ran}
+}
+
+// stepPageReads is what the turn gets of a page of a workspace's changes that
+// step s read: the files the app's outputs hand on whole. read is the page as
+// served (writePreviewPage left it in the step's slot). An app that hands on
+// none of them, such as only the page's count, records a read of no file, so
+// a delivered result says the turn read none.
+func stepPageReads(app *toolreg.App, s toolreg.Step, read event.Event) []event.Event {
+	part := func(from, to int) event.Event {
+		e, pr := read, *read.PageRead
+		pr.From, pr.To = from, to
+		e.ID, e.PageRead = newEventID(), &pr
+		return e
+	}
+	page := *read.PageRead
+	var out []event.Event
+	for _, expr := range app.Outputs {
+		ref, ok := toolreg.ParseRef(expr)
+		if !ok || ref.Kind != toolreg.RefSteps || ref.A != s.StepID {
+			continue
+		}
+		body, ok := toolreg.ParseRef(s.Outputs[ref.B])
+		if !ok || body.Kind != toolreg.RefResponse {
+			continue
+		}
+		if body.A == "" || body.A == "/" || body.A == "/files" {
+			return []event.Event{read}
+		}
+		// One file of the page; a part of one, such as its path, is no read.
+		rest, ok := strings.CutPrefix(body.A, "/files/")
+		if i, err := strconv.Atoi(rest); ok && err == nil && i >= 0 && i < page.To-page.From && strconv.Itoa(i) == rest {
+			out = append(out, part(page.From+i, page.From+i+1))
+		}
+	}
+	if len(out) == 0 {
+		out = append(out, part(page.From, page.From))
+	}
+	return out
 }
 
 // validateArgs checks a tool call against the app's input schema: every

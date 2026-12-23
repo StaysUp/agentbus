@@ -11,6 +11,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/toolreg"
 )
 
 // readEnv is a turn (mcpWriteTok: session s1, turn t_1) whose workspace s1
@@ -63,14 +64,21 @@ func callPage(t *testing.T, e *env, path string, from int) (string, bool) {
 	return resultText(v), dig(v, "result", "isError") == true
 }
 
-// gapOf is the read gap control gives turn t_1's delivered result.
+// gapOf is the one read gap control gives turn t_1's delivered result, nil for
+// none.
 func gapOf(t *testing.T, e *env) *queue.ReadGap {
 	t.Helper()
-	g, err := jobs.ReadGapReader(e.store)("s1", "t_1")
+	gaps, err := jobs.ReadGapReader(e.store)("s1", "t_1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return g
+	if len(gaps) > 1 {
+		t.Fatalf("%d gaps, want at most one: one workspace was read", len(gaps))
+	}
+	for _, g := range gaps {
+		return g
+	}
+	return nil
 }
 
 func pageDiff(s string) *string { return &s }
@@ -146,7 +154,7 @@ func TestReadGapOfAReviewerThatPages(t *testing.T) {
 			t.Fatalf("gap %+v, want page two's file unread", g)
 		}
 		p := queue.ResultPrompt(queue.Job{Kind: queue.KindTurn, Turn: "t_1", State: queue.Finished,
-			Result: json.RawMessage(`{"session":"s1"}`)}, nil, "Safe to apply.", 0, g, nil)
+			Result: json.RawMessage(`{"session":"s1"}`)}, nil, "Safe to apply.", 0, []*queue.ReadGap{g}, nil)
 		if !strings.Contains(p, issue.Path) || strings.Index(p, issue.Path) > strings.Index(p, "Safe to apply.") {
 			t.Fatalf("the delivered result should name the unread file before the reply:\n%s", p)
 		}
@@ -185,5 +193,74 @@ func TestReadGapOfAPageCutByCallAPI(t *testing.T) {
 	}
 	if g := gapOf(t, e); !g.Empty() {
 		t.Fatalf("every part was read, but the gap is %+v", g)
+	}
+}
+
+// An app reads the page in a step of its own, and the turn gets only what
+// the app's outputs hand on: a file counts as read only when it is handed on
+// whole (CodeRabbit on #529).
+func TestReadGapOfAPageAnAppRead(t *testing.T) {
+	t.Parallel()
+	files := []event.PreviewedFile{
+		{Path: "a.go", Change: "modified", Diff: pageDiff("+a\n")},
+		{Path: "b.go", Change: "modified", Diff: pageDiff("+b\n")},
+	}
+	for _, tc := range []struct {
+		name, pointer string
+		unread        []string
+	}{
+		{"every file", "/files", nil},
+		{"one file", "/files/1", []string{"a.go"}},
+		{"a file's path", "/files/0/path", []string{"a.go", "b.go"}},
+		{"the count", "/count", []string{"a.go", "b.go"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := readEnv(t, files)
+			app := toolreg.Tool{Name: "read_changes", Description: "Read a workspace's changes.",
+				Inputs: map[string]any{"type": "object", "properties": map[string]any{}}, Where: toolreg.WhereControl,
+				Run: toolreg.Run{Kind: toolreg.RunApp, App: &toolreg.App{
+					Steps: []toolreg.Step{{StepID: "read", OperationID: "workspaceChanges",
+						Parameters: map[string]any{"id": "s1", "event": "evt_p"},
+						Outputs:    map[string]string{"got": "$response.body#" + tc.pointer}}},
+					Outputs: map[string]string{"got": "$steps.read.outputs.got"},
+				}}}
+			if why := e.api.checkApp(app); why != "" {
+				t.Fatal(why)
+			}
+			if _, err := e.api.registry.Add(app); err != nil {
+				t.Fatal(err)
+			}
+			e.api.rebuildTools()
+			if failed, text := callText(t, e, mcpWriteTok, "read_changes", `{}`); failed {
+				t.Fatalf("the app failed: %s", text)
+			}
+			var unread []string
+			if g := gapOf(t, e); g != nil {
+				unread = g.Unread
+			}
+			if !slices.Equal(unread, tc.unread) {
+				t.Fatalf("unread %v, want %v", unread, tc.unread)
+			}
+		})
+	}
+}
+
+// The caller's key is revoked after the route answered and before its page
+// is recorded: the page is withheld, and the call that ran still has its
+// tool.served (CodeRabbit on #529).
+func TestPageNotRecordedKeepsToolServed(t *testing.T) {
+	t.Parallel()
+	const diff = "+the page's diff"
+	e := readEnv(t, []event.PreviewedFile{{Path: "a.go", Change: "modified", Diff: pageDiff(diff)}})
+	e.api.cfg.Keys = &failingWithLive{KeyStore: e.api.cfg.Keys, err: queue.ErrTreeRevoked}
+	if text, failed := callPage(t, e, "/api/v0/workspaces/s1/changes?event=evt_p", 0); !failed || strings.Contains(text, diff) {
+		t.Fatalf("the page was handed on: %s", text)
+	}
+	if reads := kindEvents(t, e, event.ChangesRead); len(reads) != 0 {
+		t.Fatalf("%d pages recorded", len(reads))
+	}
+	if served := kindEvents(t, e, event.ToolServed); len(served) != 1 || served[0].ToolError == nil || !*served[0].ToolError {
+		t.Fatalf("tool.served %+v, want the one call, as an error", served)
 	}
 }
