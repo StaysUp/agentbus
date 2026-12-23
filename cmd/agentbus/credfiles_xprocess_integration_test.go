@@ -5,7 +5,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -143,9 +142,7 @@ func TestXProcNoCredentialWhereAnotherWallReads(t *testing.T) {
 						out = append(out, found{p, top.as + filepath.ToSlash(rel), tokenShape.FindAllString(string(b), -1)})
 					}
 				}
-				// A file gone while the walk ran is no credential; any other
-				// error leaves a file unread, which the check cannot pass.
-				if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				if scanMissed(p, err) {
 					t.Errorf("a file the scan could not read: %s: %v", p, err)
 				}
 				return nil

@@ -88,7 +88,7 @@ var clockAllowed = map[string]int{
 	"api/api.go":           4, // its default clock; a refused body's read deadline; the stream's ping (a pace)
 	"api/changes.go":       1,
 	"api/harnesses.go":     1,
-	"api/homefiles.go":     2,
+	"api/homefiles.go":     1,
 	"api/models.go":        1, // a call to the outside (real)
 	"api/toolgate.go":      1, // a poll (a pace)
 	"api/turndiff.go":      2,

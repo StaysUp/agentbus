@@ -569,7 +569,7 @@ func Unmount(workdir string) (int, error) {
 		// unmounted it is opened up, so the person's rm -rf of the data
 		// folder can go through it. The next mount uses it as it is.
 		if p != probe {
-			_ = os.Chmod(filepath.Join(stateDir(real, filepath.Base(p)), "w", "work"), 0o700)
+			_ = os.Chmod(OverlayWorkFolder(real, filepath.Base(p)), 0o700)
 		}
 		n++
 	}

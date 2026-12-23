@@ -31,6 +31,31 @@ import (
 // take it: a job still queued after it ends, and its path is forgotten.
 const FolderWait = 15 * time.Second
 
+// SetFolderLimit sets how long a folder, home or processes job waits for its
+// machine's runner, judged by the queue's clock: the sweep ends a job still
+// queued after it, and the API stops waiting for an answer then
+// (FolderWaitOver). Zero is FolderWait, which control keeps. A test whose
+// stack waits for what the test does sets it past the test's -timeout, so
+// a loaded machine's slow runner is never a refusal (TestFolderHomeFiles,
+// TestAskCaps, 2026-12-22).
+func (q *Queue) SetFolderLimit(d time.Duration) { q.folderLimit.Store(int64(d)) }
+
+// FolderLimit is how long a folder, home or processes job waits for its
+// answer (SetFolderLimit).
+func (q *Queue) FolderLimit() time.Duration {
+	if d := time.Duration(q.folderLimit.Load()); d > 0 {
+		return d
+	}
+	return FolderWait
+}
+
+// FolderWaitOver says whether job, a folder, home or processes job, has
+// waited its limit (FolderLimit) by the queue's clock: the one the sweep
+// ends it by, so the API and the sweep never judge the wait apart.
+func (q *Queue) FolderWaitOver(job Job) bool {
+	return !q.now().Before(job.Created.Add(q.FolderLimit()))
+}
+
 // MaxTyped bounds the paths one folder job checks: a workspace's folders.
 const MaxTyped = 8
 
@@ -220,7 +245,7 @@ func (q *Queue) takeTyped(id string) []string {
 func (q *Queue) forgetTyped(now time.Time) {
 	q.typedMu.Lock()
 	for id, t := range q.typed {
-		if now.Sub(t.made) > FolderWait {
+		if now.Sub(t.made) > q.FolderLimit() {
 			delete(q.typed, id)
 		}
 	}
@@ -282,11 +307,11 @@ func (q *Queue) DropHome(team, id string) error {
 }
 
 // endFoldersTx ends every folder, home or processes job still queued
-// FolderWait after it was made: its runner did not come for it in time, and
+// wait (FolderLimit) after it was made: its runner did not come for it in time, and
 // a home or processes job's caller no longer waits.
-func endFoldersTx(tx *sql.Tx, now time.Time) error {
+func endFoldersTx(tx *sql.Tx, now time.Time, wait time.Duration) error {
 	if _, err := tx.Exec(`UPDATE jobs SET state = ?, cancel = 1, updated = ?, ended = ? WHERE kind IN (?, ?, ?) AND state = ? AND created <= ?`,
-		Cancelled, nanos(now), nanos(now), KindFolder, KindHome, KindProcesses, Queued, nanos(now.Add(-FolderWait))); err != nil {
+		Cancelled, nanos(now), nanos(now), KindFolder, KindHome, KindProcesses, Queued, nanos(now.Add(-wait))); err != nil {
 		return fmt.Errorf("queue: write job: %w", err)
 	}
 	return nil
