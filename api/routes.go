@@ -661,7 +661,7 @@ var routes = slices.Concat([]route{
 			"if that turn ends first, the message runs as the session's next turn and its state becomes turn. " +
 			"A message sent after a discard, update or close of the workspace was asked for is pending too, but never given to the turn working before that: it runs after it, as a turn of its own. state withdrawn: it ended neither given nor run (DELETE on it, a stop of its turn id, or its session ended first). " +
 			"An on watching the turn id POST /api/v0/turns answered for it fires only if the message runs as a turn: a delivered or withdrawn message ends no turn.",
-		replies: []reply{ok(200, Message{}, "The message."), badRequest, fail(404, "No such message in this session.")},
+		replies: []reply{ok(200, Message{}, "The message."), badRequest, fail(404, "No such message in this session."), storeFailed},
 		at:      atSession,
 		serve:   (*API).getMessage},
 	{method: "DELETE", path: "/api/v0/sessions/{id}/messages/{message}", op: "withdrawMessage", level: policy.Delete, action: run.ActRun,
@@ -670,7 +670,7 @@ var routes = slices.Concat([]route{
 		doc: "Withdraw a message whose state is pending: it is never given to the working turn and never runs. Its state becomes withdrawn, and no turn of it shows. " +
 			"A stop of its turn id (POST /api/v0/turns/{id}/stop) does the same. " +
 			"409 when it is not pending (delivered, withdrawn, or a turn of its own: stop that turn), and when the working turn is giving it to its model at that moment: read it again, it becomes delivered or runs as a turn. No body is read.",
-		replies: []reply{ok(200, Message{}, "Withdrawn."), badRequest, fail(404, "No such message in this session."), fail(409, "Not pending, or being given to the working turn.")},
+		replies: []reply{ok(200, Message{}, "Withdrawn."), badRequest, fail(404, "No such message in this session."), fail(409, "Not pending, or being given to the working turn."), storeFailed},
 		at:      atSession,
 		serve:   (*API).withdrawMessage},
 	{method: "PATCH", path: "/api/v0/sessions/{id}", op: "updateSession", level: policy.Write, action: run.ActRun,

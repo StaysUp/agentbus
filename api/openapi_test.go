@@ -200,6 +200,23 @@ func TestOpenAPIDescribesStoreFailures(t *testing.T) {
 	}
 }
 
+// A message's GET and DELETE answer 500 when the queue cannot read the
+// message or withdraw it. The description must list it, as it does for the
+// other session routes.
+func TestOpenAPIMessageRoutesDescribeStoreFailure(t *testing.T) {
+	t.Parallel()
+	doc := loadSpec(t)
+	for _, method := range []string{"GET", "DELETE"} {
+		op := doc.Paths.Find("/api/v0/sessions/{id}/messages/{message}").GetOperation(method)
+		if op == nil {
+			t.Fatalf("%s /api/v0/sessions/{id}/messages/{message} is missing", method)
+		}
+		if resp := op.Responses.Status(http.StatusInternalServerError); resp == nil || resp.Value == nil {
+			t.Errorf("%s /api/v0/sessions/{id}/messages/{message}: no 500 for a store failure", method)
+		}
+	}
+}
+
 // Every operation has a short summary that names its action, the heading
 // and the menu entry on /docs, and a description whose first line says what
 // it does. Each is in one listed tag, and Turns comes first.
