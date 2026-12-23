@@ -181,6 +181,18 @@ func sameJSON(t *testing.T, a, b []byte) bool {
 	return reflect.DeepEqual(x, y)
 }
 
+func TestOpensStream(t *testing.T) {
+	for body, want := range map[string]bool{
+		"data: x\n\n": true, "event: a\n": true, "id: 1\n": true, "retry: 5\n": true, ": note\n": true,
+		"id\ndata: x\n\n": true, "data\r\n": true, "retry\r": true, "event": true, "\ufeffdata: x\n\n": true, "\n\ndata: x\n\n": true,
+		"": false, `{"data":1}`: false, "database\n": false, "identity: x\n": false, "<html>": false,
+	} {
+		if got := adapter.OpensStream([]byte(body)); got != want {
+			t.Errorf("OpensStream(%q) = %v, want %v", body, got, want)
+		}
+	}
+}
+
 // What follows [DONE] is read by neither chat completions reader.
 func TestChatCompletionsEndAtDone(t *testing.T) {
 	const plain = `data: {"model":"m","choices":[{"index":0,"delta":{"content":"Hi"},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n\n"

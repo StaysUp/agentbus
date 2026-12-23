@@ -642,6 +642,7 @@ func (b *guardBody) Read(p []byte) (int, error) {
 func (b *guardBody) step() {
 	if !b.sniffed {
 		b.sniffed = true
+		b.passByteOrderMark()
 		// A JSON object is an unstreamed reply; anything else is a stream.
 		// codex's replies can come without a Content-Type (2026-11-05).
 		// Byte by byte: a stream may send a short first frame and then
@@ -769,6 +770,20 @@ func (b *guardBody) registerApproval() {
 		Commands: commands, Rules: rules}})
 }
 
+// passByteOrderMark hands on the byte order mark a reply can open with. The
+// agent's client passes over it there and nowhere else, so the guard does
+// the same: no event it reads after this has one passed over.
+func (b *guardBody) passByteOrderMark() {
+	const mark = adapter.ByteOrderMark
+	for n := 1; n <= len(mark); n++ { // byte by byte, as firstByte reads
+		if p, _ := b.br.Peek(n); string(p) != mark[:n] {
+			return
+		}
+	}
+	_, _ = b.br.Discard(len(mark))
+	b.out.WriteString(mark)
+}
+
 // firstByte is the reply's first byte that is not white space, or 0.
 func (b *guardBody) firstByte() byte {
 	for n := 1; ; n++ {
@@ -846,10 +861,8 @@ func readFrame(br *bufio.Reader) ([]byte, error) {
 
 // frameData is the JSON of a frame's data lines, and the frame's event name.
 func frameData(f []byte) (data []byte, ev string) {
-	for e := range adapter.StreamEvents(f) {
-		return e.Data, e.Name
-	}
-	return nil, ""
+	e := adapter.ReadStreamEvent(f)
+	return e.Data, e.Name
 }
 
 func (b *guardBody) frame(f []byte) {

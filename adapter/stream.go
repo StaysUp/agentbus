@@ -5,6 +5,9 @@ import (
 	"iter"
 )
 
+// ByteOrderMark may open a stream, and is no part of it.
+const ByteOrderMark = "\ufeff"
+
 // StreamEvent is one server-sent event that carries data.
 type StreamEvent struct {
 	// Name is the event's "event" field, "" when it has none.
@@ -28,11 +31,11 @@ type StreamEvent struct {
 // can be cut there, and its adapter says what a cut means.
 func StreamEvents(body []byte) iter.Seq[StreamEvent] {
 	return func(yield func(StreamEvent) bool) {
-		rest := bytes.TrimPrefix(body, byteOrderMark)
+		rest := bytes.TrimPrefix(body, []byte(ByteOrderMark))
 		for len(rest) > 0 {
 			var one []byte
 			one, rest = CutStreamEvent(rest)
-			ev := readEvent(one)
+			ev := ReadStreamEvent(one)
 			if len(bytes.TrimSpace(ev.Data)) > 0 && !yield(ev) {
 				return
 			}
@@ -56,8 +59,10 @@ func CutStreamEvent(b []byte) (one, rest []byte) {
 	return b[:n:n], rest
 }
 
-// readEvent reads the fields of one event.
-func readEvent(b []byte) StreamEvent {
+// ReadStreamEvent reads the fields of one event, as CutStreamEvent gives it.
+// A byte order mark is no part of a stream only at its start, so none is
+// passed over here: before a field, it makes that field an unknown one.
+func ReadStreamEvent(b []byte) StreamEvent {
 	var ev StreamEvent
 	lines := 0 // the data lines so far
 	for len(b) > 0 {
@@ -82,20 +87,18 @@ func readEvent(b []byte) StreamEvent {
 	return ev
 }
 
-// byteOrderMark may open a stream, and is no part of it.
-var byteOrderMark = []byte("\ufeff")
-
 // OpensStream says whether body, a reply sent with no Content-Type, starts
 // as server-sent events do: with one of the format's fields, or a comment. A
 // JSON body starts with none of them.
 func OpensStream(body []byte) bool {
-	b := bytes.TrimLeft(bytes.TrimPrefix(body, byteOrderMark), " \t\r\n")
-	for _, start := range []string{"event:", "data:", "id:", "retry:", ":"} {
-		if bytes.HasPrefix(b, []byte(start)) {
-			return true
-		}
+	b := bytes.TrimLeft(bytes.TrimPrefix(body, []byte(ByteOrderMark)), " \t\r\n")
+	line, _ := cutLine(b)
+	field, _, colon := bytes.Cut(line, []byte(":"))
+	switch string(field) {
+	case "event", "data", "id", "retry": // the format allows them with no colon
+		return true
 	}
-	return false
+	return colon && len(field) == 0
 }
 
 // cutLine splits b after its first line, whose end (LF, CR or CRLF) is in

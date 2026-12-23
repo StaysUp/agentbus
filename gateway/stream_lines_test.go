@@ -1,6 +1,9 @@
 package gateway
 
 import (
+	"bufio"
+	"bytes"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -32,12 +35,17 @@ func TestGuardReadsEveryEventOfAFrame(t *testing.T) {
 		return b.String()
 	}
 	all := strings.Join(events, "")
+	// A byte order mark opens a stream only. On a later line it makes the
+	// field unknown, so the client passes over the ping and sees the call.
+	fake := strings.Replace(all, "event: content_block_start\n", "\ufeffdata: {\"type\":\"ping\"}\nevent: content_block_start\n", 1)
 	for _, c := range []struct{ name, reply string }{
 		{"LF", all},
 		{"CRLF", strings.ReplaceAll(all, "\n", "\r\n")},
 		{"CR", cr(all)},
 		{"CR first, then LF", mixed(0)},
 		{"LF first, then CR", mixed(1)},
+		{"byte order mark first", "\ufeff" + all},
+		{"byte order mark later", fake},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			out, evs := guardWith(t, c.reply, Rules{Forbid: []string{"git push"}, Unlisted: Allow})
@@ -57,4 +65,39 @@ func TestGuardReadsEveryEventOfAFrame(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Whatever the bytes, the guard, which reads a stream piece by piece, reads
+// the same events as the adapters, which read it whole: a call that is
+// recorded is a call that was decided. And its pieces are the whole stream.
+func FuzzGuardReadsWhatIsRecorded(f *testing.F) {
+	for _, s := range []string{"data: a\n\ndata: b\n\n", "data: a\r\rdata: b\n\n", "\ufeffdata: a\n\n",
+		"data: a\n\n\ufeffdata: b\ndata: c\n\n", "data: a\r\r\ndata: b\r\n\r\n", "event: x\n\ndata\n\ndata: a"} {
+		f.Add([]byte(s))
+	}
+	f.Fuzz(func(t *testing.T, body []byte) {
+		type ev struct{ name, data string }
+		var want, got []ev
+		for e := range adapter.StreamEvents(body) {
+			want = append(want, ev{e.Name, string(e.Data)})
+		}
+		b := &guardBody{br: bufio.NewReaderSize(bytes.NewReader(body), 16)}
+		b.passByteOrderMark()
+		for {
+			one, err := b.nextEvent()
+			if data, name := frameData(one); len(bytes.TrimSpace(data)) > 0 {
+				got = append(got, ev{name, string(data)})
+			}
+			b.out.Write(one)
+			if err != nil {
+				break
+			}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%q: the guard read %q, the adapters read %q", body, got, want)
+		}
+		if !bytes.Equal(b.out.Bytes(), body) {
+			t.Errorf("%q passed on as %q", body, b.out.Bytes())
+		}
+	})
 }
