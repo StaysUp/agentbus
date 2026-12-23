@@ -36,7 +36,8 @@ var UsualHomeFiles = []string{
 // Linux (the Keychain on macOS), and .claude/.claude.json is its account
 // state under CLAUDE_CONFIG_DIR; codex in auth.json (harness/codex.go); agy
 // in its token file (harness/agy.go, agyTokenFile); the Gemini CLI in
-// oauth_creds.json.
+// oauth_creds.json. OpenCode's files are in signInSuffixes, since its data
+// folder is $XDG_DATA_HOME/opencode wherever that variable points.
 var signInFiles = map[string]string{
 	".claude/.credentials.json":                       "Claude Code's sign-in",
 	".claude/.claude.json":                            "Claude Code's account file",
@@ -45,10 +46,28 @@ var signInFiles = map[string]string{
 	".gemini/oauth_creds.json":                        "the Gemini CLI's sign-in",
 }
 
+// signInSuffixes are sign-in files whose place is set by a variable: OpenCode
+// keeps its login in auth.json, and opencode.db, which holds its sessions and
+// any login it imported from auth.json, in $XDG_DATA_HOME/opencode (default
+// ~/.local/share/opencode; harness/opencode.go). A path is one when its last
+// two parts are the name, so a data folder moved anywhere is covered too.
+var signInSuffixes = map[string]string{
+	"opencode/auth.json":   "OpenCode's sign-in",
+	"opencode/opencode.db": "OpenCode's database (its sign-in and sessions)",
+}
+
 // SignInFile says what vendor sign-in path is, when it is one: a path under
 // the home written ~/x, or x alone. "" when it is not one. A folder that
 // holds one is not one: its sign-in is left out when it is copied.
 func SignInFile(path string) string {
-	rel := strings.TrimPrefix(path, "~/")
-	return signInFiles[filepath.Clean(rel)]
+	rel := filepath.Clean(strings.TrimPrefix(path, "~/"))
+	if what := signInFiles[rel]; what != "" {
+		return what
+	}
+	for name, what := range signInSuffixes {
+		if rel == name || strings.HasSuffix(rel, "/"+name) {
+			return what
+		}
+	}
+	return ""
 }
