@@ -413,7 +413,14 @@ def run(args):
 
 # ---- show, table -----------------------------------------------------------
 
-TOOL = "mcp__agentbus__"  # the agentbus server's tools, as both harnesses name them
+# Claude names AgentBus tools after the session's server name. Keep the old
+# bare name accepted for recorded runs made before per-session server names.
+TOOL_RE = re.compile(r"^mcp__agentbus(?:__[a-z0-9_]+|_[0-9a-f]{8}__[a-z0-9_]+)$")
+TOOL_IN_CODE_RE = re.compile(r"tools\.mcp__agentbus(?:__[a-z0-9_]+|_[0-9a-f]{8}__[a-z0-9_]+)")
+
+
+def is_agentbus_tool(name):
+    return bool(TOOL_RE.fullmatch(name or ""))
 
 
 def tool_text(x):
@@ -432,12 +439,12 @@ def api_calls(res):
     calls = []
     for x in res["tools"]["calls"]:
         o = outs.get(x["id"], "")
-        if x["name"].startswith(TOOL):
+        if is_agentbus_tool(x["name"]):
             calls.append(dict(tool=x["name"], command=tool_text(x)[:200], n=1,
                               failed=bool(re.search(r"HTTP [45]\d\d|is required|takes no input", o)), output=o[:300]))
             continue
-        if x["name"] == "exec" and TOOL in tool_text(x):
-            n = len(re.findall(r"tools\." + TOOL, tool_text(x)))
+        if x["name"] == "exec" and TOOL_IN_CODE_RE.search(tool_text(x)):
+            n = len(TOOL_IN_CODE_RE.findall(tool_text(x)))
             if n:
                 calls.append(dict(tool="exec", command=tool_text(x)[:200], n=n,
                                   failed=bool(re.search(r"HTTP [45]\d\d|is required|takes no input", o)), output=o[:300]))
@@ -456,7 +463,7 @@ def first_tool(res):
         cmd = " ".join(x.get("commands") or [])
         if re.search(r"agentbus-api |agentbus api |curl ", cmd):
             return "agentbus-api"
-        if x["name"].startswith(TOOL) or (x["name"] in ("ToolSearch", "exec") and "agentbus" in tool_text(x)):
+        if is_agentbus_tool(x["name"]) or (x["name"] in ("ToolSearch", "exec") and "agentbus" in tool_text(x)):
             return "agentbus tool"
         if x["name"] in ("Agent", "Task", "ListAgents", "SendMessage", "spawn_agent", "send_input"):
             return "built-in " + x["name"]
