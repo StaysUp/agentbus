@@ -98,7 +98,7 @@ const apiRetired = "agentbus api was retired in 0.6.12: an agent calls the API t
 
 // logIn says how a plan turn gets its login since 0.6.11, in every message
 // that once sent the person to Connect.
-const logIn = "log in to the tool on the machine that runs it (claude auth login, codex login, or run agy), or give the agent a key in Settings (Keys)"
+const logIn = "log in to the tool on the machine that runs it (claude auth login, codex login, or run agy), or give the agent an API key: set the secret model/<name> with PUT /api/v0/secrets/model/<name>"
 
 // parse reads a mode's command line into a config. It returns the exit code
 // 2 and writes why to stderr when the line is not one it takes.

@@ -2,14 +2,26 @@ package credentials
 
 import (
 	"bytes"
+	"context"
+	cryptotls "crypto/tls"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"github.com/staysup/agentbus/tokenshape"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httptrace"
+	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -231,9 +243,44 @@ func TestFilesUnrecordedChangeIsUndone(t *testing.T) {
 	}
 }
 
-// Use puts the value on a call to the entry's host only, in place of the
-// stand-in, and never into a home.
-func TestFilesUseHeaderHostOnly(t *testing.T) {
+// vendor is a fake vendor every call of its Sender reaches, whatever host
+// the URL names: its dialer, which is handed only an address, connects
+// here. It keeps the headers of each call it is sent.
+type vendor struct {
+	mu   sync.Mutex
+	got  []http.Header
+	via  *Sender
+	url  string // the vendor's base URL
+	host string // its host:port
+}
+
+func (v *vendor) calls() []http.Header {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return append([]http.Header(nil), v.got...)
+}
+
+func newVendor(t *testing.T) *vendor {
+	t.Helper()
+	v := &vendor{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		v.mu.Lock()
+		v.got = append(v.got, r.Header.Clone())
+		v.mu.Unlock()
+		w.WriteHeader(200)
+	}))
+	t.Cleanup(srv.Close)
+	v.url, v.host = srv.URL, srv.Listener.Addr().String()
+	v.via = NewSender(SenderOptions{})
+	return v
+}
+
+// Use sends the call with the value on it to the entry's host only, in
+// place of the stand-in, and never into a home. It is sealed: the caller's
+// own request never holds the value, the copy is handed to no code of the
+// caller's (Via is a Sender), and the reply names the caller's request
+// (Codex P1 of step 1, TODO:287; Codex P1 of step 2).
+func TestFilesUseCallHostOnlySealed(t *testing.T) {
 	f, _ := files(t)
 	n := name(t, "model/anthropic")
 	if _, err := f.Set(n, value(t, marked), anyVersion); err != nil {
@@ -251,46 +298,72 @@ func TestFilesUseHeaderHostOnly(t *testing.T) {
 		url, host string
 		req       func(*http.Request)
 	}{
-		{"https://evil.example/v1/messages", "api.anthropic.com", nil},
-		{"https://api.anthropic.com.evil.example/v1/messages", "api.anthropic.com", nil},
-		{"https://api.anthropic.com:8443/v1/messages", "api.anthropic.com", nil},
-		{"https://api.anthropic.com/v1/messages", "", nil},
-		{"https://api.anthropic.com/v1/messages", "api.anthropic.com", func(r *http.Request) { r.Host = "evil.example" }},
+		{"http://evil.example/v1/messages", "api.anthropic.com", nil},
+		{"http://api.anthropic.com.evil.example/v1/messages", "api.anthropic.com", nil},
+		{"http://api.anthropic.com:8443/v1/messages", "api.anthropic.com", nil},
+		{"http://api.anthropic.com/v1/messages", "", nil},
+		{"http://api.anthropic.com/v1/messages", "api.anthropic.com", func(r *http.Request) { r.Host = "evil.example" }},
 	} {
 		r := call(c.url)
 		if c.req != nil {
 			c.req(r)
 		}
-		err := f.Use(n, Header{Req: r, Host: c.host, Name: "X-Api-Key"})
+		v := newVendor(t)
+		var resp *http.Response
+		err := f.Use(n, Call{Req: r, Host: c.host, Header: "X-Api-Key", Via: v.via, Reply: &resp})
 		var m *Missing
 		if !errors.As(err, &m) {
 			t.Errorf("%s for %q: %v, want refused", c.url, c.host, err)
 		}
-		if strings.Contains(fmt.Sprint(r.Header), marked) {
-			t.Errorf("%s: the value went on the call", c.url)
+		if len(v.calls()) != 0 || resp != nil || strings.Contains(fmt.Sprint(r.Header), marked) {
+			t.Errorf("%s: the call was sent, or the value went on it", c.url)
 		}
 	}
-	if err := f.Use(n, Header{Host: "api.anthropic.com"}); err == nil {
-		t.Fatal("a sink with no call took the value")
+	var resp *http.Response
+	sender := newVendor(t).via
+	for _, bad := range []Call{{Host: "api.anthropic.com", Via: sender, Reply: &resp},
+		{Req: call("http://api.anthropic.com/v1"), Host: "api.anthropic.com", Reply: &resp},
+		{Req: call("http://api.anthropic.com/v1"), Host: "api.anthropic.com", Via: sender}} {
+		if err := f.Use(n, bad); err == nil {
+			t.Fatal("a call with no request, no sender or no reply took the value")
+		}
 	}
-	r := call("https://API.anthropic.com/v1/messages")
-	if err := f.Use(n, Header{Req: r, Host: "api.anthropic.com", Name: "X-Api-Key"}); err != nil {
+	v := newVendor(t)
+	_, port, _ := net.SplitHostPort(v.host)
+	r := call("http://LOCALHOST:" + port + "/v1/messages")
+	if err := f.Use(n, Call{Req: r, Host: "localhost:" + port, Header: "X-Api-Key", Via: v.via, Reply: &resp}); err != nil {
 		t.Fatal(err)
 	}
-	if r.Header.Get("X-Api-Key") != marked || r.Header.Get("Authorization") != "" {
-		t.Fatalf("headers %v", r.Header.Get("Authorization"))
+	resp.Body.Close()
+	if len(v.calls()) != 1 {
+		t.Fatalf("sent %d", len(v.calls()))
 	}
-	r = call("http://127.0.0.1:9/v1")
-	if err := f.Use(n, Header{Req: r, Host: "127.0.0.1:9"}); err != nil || r.Header.Get("Authorization") != "Bearer "+marked {
+	if got := v.calls()[0]; got.Get("X-Api-Key") != marked || got.Get("Authorization") != "" {
+		t.Fatalf("the copy sent: authorization %q", got.Get("Authorization"))
+	}
+	if r.Header.Get("Authorization") != "Bearer stand-in" || r.Header.Get("X-Api-Key") != "" {
+		t.Fatal("the caller's request changed")
+	}
+	if resp == nil || resp.Request != r {
+		t.Fatal("the reply does not name the caller's request")
+	}
+	v = newVendor(t)
+	r = call(v.url + "/v1")
+	if err := f.Use(n, Call{Req: r, Host: v.host, Via: v.via, Reply: &resp}); err != nil || v.calls()[0].Get("Authorization") != "Bearer "+marked {
 		t.Fatalf("bearer: %v", err)
 	}
+	resp.Body.Close()
 	var env []string
 	if err := f.Use(n, Home{Dir: t.TempDir(), Env: &env, Tool: "codex"}); err == nil || len(env) != 0 {
 		t.Fatalf("control's store filled a home: %v %v", err, len(env))
 	}
 	var m *Missing
-	if err := f.Use(name(t, "model/xai"), Header{Req: call("https://api.x.ai/v1"), Host: "api.x.ai"}); !errors.As(err, &m) || strings.Contains(m.Why, marked) {
+	v = newVendor(t)
+	if err := f.Use(name(t, "model/xai"), Call{Req: call("http://api.x.ai/v1"), Host: "api.x.ai", Via: v.via, Reply: &resp}); !errors.As(err, &m) || strings.Contains(m.Why, marked) || len(v.calls()) != 0 {
 		t.Fatalf("not set: %v", err)
+	}
+	if !strings.Contains(m.Why, "PUT /api/v0/secrets/model/xai") {
+		t.Fatalf("not set says no route: %q", m.Why)
 	}
 }
 
@@ -606,5 +679,260 @@ func TestFilesRemoveUnmarkedIsKept(t *testing.T) {
 		!strings.Contains(logs[0], "GET /api/v0/secrets") ||
 		strings.Contains(logs[0], "before its record") || strings.Contains(logs[0], marked) {
 		t.Fatalf("log %q", logs)
+	}
+}
+
+// marks counts the requests a RoundTripper of outside code is handed that
+// carry the marked value, and passes every request on.
+type marks struct {
+	n    *atomic.Int32
+	next http.RoundTripper
+}
+
+func (m marks) RoundTrip(r *http.Request) (*http.Response, error) {
+	for _, vs := range r.Header {
+		for _, v := range vs {
+			if strings.Contains(v, marked) {
+				m.n.Add(1)
+			}
+		}
+	}
+	if m.next == nil {
+		return nil, http.ErrSkipAltProtocol
+	}
+	return m.next.RoundTrip(r)
+}
+
+// defaultHTTP is the counter of a protocol registered once on
+// http.DefaultTransport for "http": it lets every request through
+// (ErrSkipAltProtocol), so no other test sees it.
+var defaultHTTP = sync.OnceValue(func() *atomic.Int32 {
+	n := &atomic.Int32{}
+	http.DefaultTransport.(*http.Transport).RegisterProtocol("http", marks{n: n})
+	return n
+})
+
+// defaultNextProto counts the keyed requests handed to an "h2" entry that
+// outside code put in http.DefaultTransport's TLSNextProto before its first
+// use, as an init in a program can. A Clone of the default transport would
+// carry it (Go 1.27.5 copies TLSNextProto unless Go filled it itself); a
+// Sender sets up HTTP/2 itself. No other test of this package sends HTTP/2
+// through the default transport.
+var defaultNextProto atomic.Int32
+
+func init() {
+	http.DefaultTransport.(*http.Transport).TLSNextProto = map[string]func(string, *cryptotls.Conn) http.RoundTripper{
+		"h2": func(string, *cryptotls.Conn) http.RoundTripper { return marks{n: &defaultNextProto} },
+	}
+}
+
+// rootsOf is srv's certificate as PEM, the one root a Sender of a test
+// trusts.
+func rootsOf(srv *httptest.Server) []byte {
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+}
+
+// Codex P1 of the clock fix: a Sender is never a Clone of a transport outside
+// code can change. Neither a protocol registered on http.DefaultTransport
+// nor a TLSNextProto entry put on it is handed a Sender's keyed call.
+func TestSenderTakesNothingOfTheDefaultTransport(t *testing.T) {
+	f, _ := files(t)
+	n := name(t, "model/anthropic")
+	if _, err := f.Set(n, value(t, marked), anyVersion); err != nil {
+		t.Fatal(err)
+	}
+	ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
+
+	registered := defaultHTTP()
+	before := registered.Load()
+	plain := httptest.NewServer(ok)
+	t.Cleanup(plain.Close)
+	u, _ := url.Parse(plain.URL)
+	r, _ := http.NewRequest("GET", plain.URL+"/v1/models", nil)
+	var resp *http.Response
+	if err := f.Use(n, Call{Req: r, Host: u.Host, Header: "X-Api-Key", Via: NewSender(SenderOptions{}), Reply: &resp}); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if got := registered.Load() - before; got != 0 {
+		t.Fatalf("a protocol registered on http.DefaultTransport saw %d keyed calls", got)
+	}
+
+	// A vendor that speaks HTTP/2, which every Sender offers.
+	vendor := httptest.NewUnstartedServer(ok)
+	vendor.EnableHTTP2 = true
+	vendor.StartTLS()
+	t.Cleanup(vendor.Close)
+	before = defaultNextProto.Load()
+	u, _ = url.Parse(vendor.URL)
+	r, _ = http.NewRequest("GET", vendor.URL+"/v1/models", nil)
+	err := f.Use(n, Call{Req: r, Host: u.Host, Header: "X-Api-Key", Via: NewSender(SenderOptions{RootsPEM: rootsOf(vendor)}), Reply: &resp})
+	if got := defaultNextProto.Load() - before; got != 0 {
+		t.Fatalf("an h2 entry on http.DefaultTransport saw %d keyed calls", got)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.ProtoMajor != 2 {
+		t.Fatalf("the call went %s, not HTTP/2: the test checks nothing", resp.Proto)
+	}
+}
+
+// Codex P1, third round on the sender: a Sender takes no code of its
+// caller's. NewSender takes SenderOptions only, so a dialer, a transport, a
+// hook or a TLS config does not compile as its argument; and the options
+// type cannot carry one: every field, however deep, is plain data (no
+// function, interface, channel or unsafe pointer).
+func TestSenderOptionsCarryNoCode(t *testing.T) {
+	fn := reflect.TypeOf(NewSender)
+	if fn.NumIn() != 1 {
+		t.Fatalf("NewSender takes %d arguments", fn.NumIn())
+	}
+	var code []string
+	var walk func(reflect.Type, string, map[reflect.Type]bool)
+	walk = func(ty reflect.Type, at string, seen map[reflect.Type]bool) {
+		if seen[ty] {
+			return
+		}
+		seen[ty] = true
+		switch ty.Kind() {
+		case reflect.Func, reflect.Interface, reflect.Chan, reflect.UnsafePointer, reflect.Map:
+			code = append(code, at+" ("+ty.String()+")")
+		case reflect.Pointer, reflect.Slice, reflect.Array:
+			walk(ty.Elem(), at, seen)
+		case reflect.Struct:
+			for i := range ty.NumField() {
+				walk(ty.Field(i).Type, at+"."+ty.Field(i).Name, seen)
+			}
+		}
+	}
+	walk(fn.In(0), fn.In(0).String(), map[reflect.Type]bool{})
+	if len(code) > 0 {
+		t.Fatalf("NewSender's argument can carry code: %s", strings.Join(code, ", "))
+	}
+}
+
+// Codex P2, third round on the sender: connection setup has Go's own
+// limits. Every Sender's transport carries the TLS handshake limit, so a
+// keyed call to a server that never finishes its handshake ends, though
+// nothing in the call's context would end it. Nothing waits here: the
+// call that ends at the limit runs in TestSenderHandshakeEndsAtItsLimit,
+// behind the integration tag, since only net/http's own timer ends it.
+func TestSenderHandshakeHasALimit(t *testing.T) {
+	for _, o := range []SenderOptions{{}, {RootsPEM: []byte("x"), DisableCompression: true}} {
+		if got := NewSender(o).t.TLSHandshakeTimeout; got != senderTLSHandshakeTimeout || got <= 0 {
+			t.Errorf("a Sender of %+v: a handshake limit of %v, want %v", o, got, senderTLSHandshakeTimeout)
+		}
+	}
+}
+
+// Codex P1 of the step 2 re-look: a ClientTrace in the caller's context is
+// handed every header net/http writes. The keyed copy carries none of the
+// caller's context values, so the trace sees no header of it, while the
+// caller's cancellation still ends the call.
+func TestUseHandsTheKeyToNoClientTrace(t *testing.T) {
+	f, _ := files(t)
+	n := name(t, "model/anthropic")
+	if _, err := f.Set(n, value(t, marked), anyVersion); err != nil {
+		t.Fatal(err)
+	}
+	v := newVendor(t)
+	var mu sync.Mutex
+	var traced []string
+	trace := &httptrace.ClientTrace{WroteHeaderField: func(k string, vals []string) {
+		mu.Lock()
+		traced = append(traced, k+": "+strings.Join(vals, ","))
+		mu.Unlock()
+	}}
+	ctx := httptrace.WithClientTrace(context.Background(), trace)
+	r, _ := http.NewRequestWithContext(ctx, "GET", v.url+"/v1/models", nil)
+	var resp *http.Response
+	if err := f.Use(n, Call{Req: r, Host: v.host, Header: "X-Api-Key", Via: v.via, Reply: &resp}); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if len(v.calls()) != 1 || v.calls()[0].Get("X-Api-Key") != marked {
+		t.Fatal("the vendor did not get the key")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(traced) != 0 {
+		t.Fatalf("the caller's trace saw %d headers", len(traced))
+	}
+	// Cancellation still reaches the call.
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r, _ = http.NewRequestWithContext(cctx, "GET", v.url+"/v1/models", nil)
+	if err := f.Use(n, Call{Req: r, Host: v.host, Via: v.via, Reply: &resp}); err == nil {
+		t.Fatal("a canceled call was sent")
+	}
+}
+
+// CodeRabbit on PR #632: a secret that holds a token AgentBus minted, kept
+// before this release or set by a paste mistake, reaches no vendor. The
+// Sender, the one place a value goes on a call, refuses it in fixed words,
+// and the vendor gets nothing.
+func TestSenderSendsNoAgentBusToken(t *testing.T) {
+	for _, p := range tokenshape.Prefixes() {
+		f, _ := files(t)
+		n := name(t, "model/anthropic")
+		tok := p + "0123456789abcdef0123"
+		if _, err := f.Set(n, value(t, tok), anyVersion); err != nil {
+			t.Fatal(err)
+		}
+		v := newVendor(t)
+		r, _ := http.NewRequest("GET", v.url+"/v1/models", nil)
+		var resp *http.Response
+		err := f.Use(n, Call{Req: r, Host: v.host, Header: "X-Api-Key", Via: v.via, Reply: &resp})
+		var m *Missing
+		if !errors.As(err, &m) || m.Why != ErrAgentBusToken || strings.Contains(m.Why, tok) {
+			t.Fatalf("%s: %v, want refused", p, err)
+		}
+		if len(v.calls()) != 0 || resp != nil {
+			t.Fatalf("%s: the vendor got %d calls", p, len(v.calls()))
+		}
+	}
+}
+
+// Codex, 2026-12-22: the Sender asks tokenshape.Carries, the gateway
+// guard's own answer, of the header as it would be sent, so a token inside
+// another form is found too, not only one the value starts with. Each value
+// here carries a token in a form the guard reads, and none starts with a
+// prefix.
+func TestSenderSendsNoAgentBusTokenInAnyForm(t *testing.T) {
+	tok := tokenshape.TokenPrefix + "r.a.1.0123456789abcdef"
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	for _, c := range []struct{ name, value string }{
+		{"after another field", "vendorkey0123456789:" + tok},
+		{"in a list", "vendorkey0123456789," + tok},
+		{"after a name and =", "session=" + tok},
+		{"as Basic's password, in base64", b64("user:" + tok)},
+		{"as Basic's user, in base64url", base64.RawURLEncoding.EncodeToString([]byte(tok + ":pass"))},
+		{"escaped", "%" + fmt.Sprintf("%02X", tok[0]) + tok[1:]},
+		{"escaped twice", "%25" + fmt.Sprintf("%02X", tok[0]) + tok[1:]},
+		{"escaped base64", url.QueryEscape(b64("user:" + tok))},
+	} {
+		if tokenshape.Is(c.value) {
+			t.Fatalf("%s: the value starts with a prefix, so it tests nothing new", c.name)
+		}
+		for _, header := range []string{"", "X-Api-Key"} {
+			f, _ := files(t)
+			n := name(t, "model/anthropic")
+			if _, err := f.Set(n, value(t, c.value), anyVersion); err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+			v := newVendor(t)
+			r, _ := http.NewRequest("GET", v.url+"/v1/models", nil)
+			var resp *http.Response
+			err := f.Use(n, Call{Req: r, Host: v.host, Header: header, Via: v.via, Reply: &resp})
+			var m *Missing
+			if !errors.As(err, &m) || m.Why != ErrAgentBusToken {
+				t.Errorf("%s, header %q: %v, want refused", c.name, header, err)
+			}
+			if len(v.calls()) != 0 || resp != nil {
+				t.Errorf("%s, header %q: the vendor got %d calls", c.name, header, len(v.calls()))
+			}
+		}
 	}
 }

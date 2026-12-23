@@ -283,7 +283,6 @@ func TestXProcNoteLife(t *testing.T) {
 	t.Parallel()
 	for _, c := range noteXCases() {
 		t.Run(c.name, func(t *testing.T) {
-			ownEnv(t).Setenv("AB_TEST_OR_KEY", "test-key-value-notes")
 			dir := t.TempDir()
 			gate, stop := filepath.Join(dir, "go"), filepath.Join(dir, "stop")
 			var mu sync.Mutex
@@ -321,6 +320,7 @@ func TestXProcNoteLife(t *testing.T) {
 
 			after := "[" + c.step1 + "," + c.step2 + "," + c.compacted + "]"
 			x := startServerEnv(t, []string{c.upstreamVar + "=" + upstream.URL}, c.harness)
+			x.setModelKey("openrouter", testORKey)
 			x.setAgentEnv(c.firstVar+"="+c.first, "ABTEST_FAKE_WAIT="+gate,
 				c.afterVar+"="+after, "ABTEST_FAKE_AFTER_UNTIL="+stop, "ABTEST_FAKE_AFTER_PROMPT=one")
 			x.addRunner("far", t.TempDir())
@@ -458,7 +458,6 @@ func TestXProcNoteAfterACompaction(t *testing.T) {
 	t.Parallel()
 	for _, c := range noteXCases() {
 		t.Run(c.name, func(t *testing.T) {
-			ownEnv(t).Setenv("AB_TEST_OR_KEY", "test-key-value-notes")
 			dir := t.TempDir()
 			gate, stop, mid := filepath.Join(dir, "go"), filepath.Join(dir, "stop"), filepath.Join(dir, "mid")
 			compacted := make(chan struct{})
@@ -493,6 +492,7 @@ func TestXProcNoteAfterACompaction(t *testing.T) {
 
 			after := "[" + c.step1 + "," + c.compacted + "," + c.again + "]"
 			x := startServerEnv(t, []string{c.upstreamVar + "=" + upstream.URL}, c.harness)
+			x.setModelKey("openrouter", testORKey)
 			x.setAgentEnv(c.firstVar+"="+c.first, "ABTEST_FAKE_WAIT="+gate,
 				c.afterVar+"="+after, "ABTEST_FAKE_AFTER_UNTIL="+stop, "ABTEST_FAKE_AFTER_HOLD=1="+mid,
 				"ABTEST_FAKE_AFTER_PROMPT=one")

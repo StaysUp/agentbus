@@ -97,6 +97,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/staysup/agentbus/agents"
+	"github.com/staysup/agentbus/tokenshape"
 	"io"
 	"net/http"
 	"strconv"
@@ -108,7 +109,6 @@ import (
 	"github.com/staysup/agentbus/cost"
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
-	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/redact"
@@ -285,10 +285,12 @@ type Config struct {
 	// none.
 	Sweeper *Sweeper
 	// Relay is where control sends runners' model calls, by the name in
-	// their path (relay.go), with the credential Credentials gives. Nil:
-	// no relay.
-	Relay       map[string]Upstream
-	Credentials credentials.Source
+	// their path (relay.go), each with its key (Upstream.Key) from Secrets.
+	// Nil: no relay.
+	Relay map[string]Upstream
+	// Secrets is control's secret store, which sends each relayed call with
+	// its key on it (credentials.Call). Nil: no call gets a key.
+	Secrets credentials.Store
 }
 
 // Server is the http.Handler.
@@ -989,7 +991,7 @@ type Enrolled struct {
 
 // runnerTokenPrefix marks a runner token. It is the gateway's, which never
 // sends a token with it to a vendor (gateway/own.go).
-const runnerTokenPrefix = gateway.TokenPrefix
+const runnerTokenPrefix = tokenshape.TokenPrefix
 
 func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 	tok, ok := bearer(r)
@@ -1365,7 +1367,7 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, rn queue.Runner) 
 }
 
 // signin says why the agent of j's turn, a turn not on its tool's own login,
-// can get no credential from control now (credentials.Plug.Ready), or "". A
+// can get no credential from control now (keyReady), or "". A
 // plan turn here is one whose tool's own login AgentBus cannot use
 // (NotOwnLogin): control holds no personal login to give it. A job whose
 // agent control cannot tell yet gets "": the relay says why on its first
@@ -1388,11 +1390,11 @@ func (s *Server) signin(j queue.Job) string {
 		}
 		return ""
 	}
-	r, ok := s.cfg.Credentials.(interface{ Ready(credentials.Need) string })
-	if !ok {
-		return ""
+	if s.cfg.Secrets == nil {
+		return "" // no store: the relay says why on the first call
 	}
-	return r.Ready(credentials.Need{Access: access, Harness: sp.Harness, KeyEnv: sp.KeyEnv})
+	_, _, why = s.keyOf(sp, s.upstreamOf(access, sp.Harness))
+	return why
 }
 
 // AttemptBeat is the answer to a heartbeat.

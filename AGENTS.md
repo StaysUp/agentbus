@@ -52,7 +52,9 @@ clock the test hands it (a `now` func, `AGENTBUS_TEST_CLOCK_SKEW_MS` across proc
 test is a bug, and a longer timeout is not its fix. `testwait.TestNoWallClockWaits` holds every
 test file to this; its list of exceptions only shrinks.
 
-CI runs `make gate` on Linux and macOS, and it must pass before a change merges to `main`.
+CI runs the gate on Linux (`.github/workflows/ci.yml`), and it must pass before a change merges to
+`main`. For macOS, a maintainer runs the full gate on a Mac before a landing, on the exact commit.
+GitHub's own macOS jobs (`.github/workflows/macos.yml`) are advisory: nothing waits for them.
 
 The gate runs gofmt on `git ls-files`, not `gofmt -l .`. A local `_references/` folder (git-ignored)
 may hold other projects' Go code. Go's own tools skip folders that start with `_`; gofmt does not.
@@ -124,8 +126,9 @@ and every review checks against it. The rules below say how they apply to this c
   or starts a program (`os.Stat`, `os.OpenRoot`, `filepath.EvalSymlinks`, `exec.Command` and the
   like), but the few its own data folder needs, listed in `controlAllowed`. That list only
   shrinks: an entry no call needs fails the test.
-- **The package rule is tested** (`cmd/agentbus/layers_test.go`): `harness/` and `settings/`
-  import nothing of the module, so every package may use them; `gateway/`, `adapter/`,
+- **The package rule is tested** (`cmd/agentbus/layers_test.go`): `harness/`, `settings/` and
+  `tokenshape/` (the shapes of AgentBus's tokens, which the gateway's guard and the secret store's
+  Sender both check) import nothing of the module, so every package may use them; `gateway/`, `adapter/`,
   `event/`, `cost/`, `replay/`, `store/`, `body/` and `logfile/` import nothing from `run/`,
   `workspace/`, `queue/`, `jobs/` or `runner/`; `run/` imports nothing from the queue side;
   `agents/` (the saved agents) may use `run/`, never the queue side or `workspace/`;

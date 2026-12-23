@@ -31,6 +31,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/staysup/agentbus/tokenshape"
 	"io"
 	"log"
 	"net"
@@ -156,7 +157,7 @@ func rememberCredentials(h http.Header, rawQuery string) {
 		// The credential after a scheme ("Bearer sk-..."); a value with no
 		// space is remembered whole.
 		redact.Known.RememberHeader(v)
-		redact.Known.Remember(agentBusTokens(v)...)
+		redact.Known.Remember(tokenshape.Tokens(v)...)
 	}
 	// A value under redact.MinCredential is remembered with its name only,
 	// so it is hidden beside that name and never as a bare word.
@@ -254,6 +255,14 @@ func New(upstream *url.URL, a adapter.Adapter, sink event.Sink) *Gateway {
 				if rl != nil && rl.Header != nil {
 					rl.Header(r.Out.Header)
 				}
+				// Send puts the credential on the copy it sends: the
+				// agent's stand-in goes here, so nothing on its way carries
+				// it.
+				if rl != nil && rl.Send != nil {
+					for _, h := range credentialHeaders {
+						r.Out.Header.Del(h)
+					}
+				}
 				if c := credOf(r.In.Context()); c != nil && c.header != nil {
 					c.header(r.Out.Header)
 				}
@@ -269,7 +278,7 @@ func New(upstream *url.URL, a adapter.Adapter, sink event.Sink) *Gateway {
 			}
 			rememberCredentials(r.Out.Header, r.Out.URL.RawQuery)
 		},
-		Transport:      rememberReply{refuser{waitUp{g: g, next: vendorGuard{g: g, next: transport}}}},
+		Transport:      rememberReply{refuser{waitUp{g: g, next: vendorGuard{g: g, next: relaySend{next: transport}}}}},
 		FlushInterval:  -1,
 		ModifyResponse: g.modifyResponse,
 		ErrorHandler:   g.errorHandler,
@@ -393,6 +402,9 @@ type exchange struct {
 	model string
 	// signin: whose plan the call is on, or zero (plan.go).
 	signin Signin
+	// secret is the name of the secret a relayed call is sent with
+	// (Relayed.Secret), or "": its model.requested names it.
+	secret string
 	// own: the call is of a turn on its tool's own login, sent to the
 	// vendor with the agent's own credential and recorded here (own.go).
 	// runTurn is the turn its path names, which its plan readings carry.
@@ -1343,6 +1355,9 @@ func (g *Gateway) emit(ex *exchange, evs []event.Event) {
 			e.Model = ex.model
 		case e.Kind == event.ModelResponded && e.Model == "":
 			e.Model = ex.model
+		}
+		if e.Kind == event.ModelRequested && ex.secret != "" {
+			e.Secret = ex.secret
 		}
 		if e.Kind == event.ModelResponded && len(ex.edited) > 0 {
 			e.Edited = ex.edited

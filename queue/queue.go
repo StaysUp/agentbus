@@ -31,6 +31,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -1110,10 +1111,14 @@ type Queue struct {
 	shownMu sync.Mutex
 	shown   map[string]shownFolder
 	// files holds uploaded session file bytes in memory only until the
-	// session's runner fetches them or FolderWait passes (files.go).
+	// session's runner fetches them or FolderLimit passes (files.go).
 	fileMu    sync.Mutex
 	files     map[string]pendingFile
 	fileBytes int64
+	// folderLimit is how long a folder, home, processes or file job waits for
+	// its answer, in nanoseconds of the queue's clock (SetFolderLimit);
+	// zero is FolderWait.
+	folderLimit atomic.Int64
 	// changes reads a job's changes from the record (ReadChangesWith).
 	changes ChangesReader
 	// reply reads a turn's whole reply from the record (ReadReplyWith), in
@@ -2036,6 +2041,13 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 		case KindExec:
 			turn = NewID("c_") // the command's id, which its on watches
 		}
+		// Before addSteer: a session with only a waiting continue is idle once
+		// that ends, so the message is a turn, not a note for it (retry.go).
+		if kind == KindTurn && session != "" {
+			if err := supersedeContinues(tx, team, session, turn.(string), now); err != nil {
+				return err
+			}
+		}
 		// A message to a session whose turn has not ended is also a note,
 		// for that turn when it runs on the same agent (notes.go).
 		if kind == KindTurn && session != "" && turn != nil {
@@ -2545,7 +2557,7 @@ func (q *Queue) Take(runnerID string, lease time.Duration, lane Lane) (job Job, 
 	var sweptAt time.Time
 	err = q.tx(func(tx *sql.Tx) error {
 		now := q.txNow()
-		if _, err := sweepTx(tx, now); err != nil {
+		if _, err := sweepTx(tx, now, q.FolderLimit()); err != nil {
 			return err
 		}
 		sweptAt = now
@@ -2796,8 +2808,14 @@ func expire(tx *sql.Tx, now time.Time, a Attempt, j Job) error {
 	var err error
 	switch {
 	case j.CancelRequested:
-		_, err = tx.Exec(`UPDATE jobs SET state = ?, attempt = NULL, reason = ?, updated = ?, ended = ? WHERE id = ?`,
-			Cancelled, reasonIf(a.State == Running, ReasonRunnerLost), nanos(now), nanos(now), j.ID)
+		// One not started keeps the reason its stop gave it (stopContinue).
+		if a.State == Taken {
+			_, err = tx.Exec(`UPDATE jobs SET state = ?, attempt = NULL, updated = ?, ended = ? WHERE id = ?`,
+				Cancelled, nanos(now), nanos(now), j.ID)
+			break
+		}
+		_, err = tx.Exec(`UPDATE jobs SET state = ?, attempt = NULL, reason = ?, result = NULL, updated = ?, ended = ? WHERE id = ?`,
+			Cancelled, ReasonRunnerLost, nanos(now), nanos(now), j.ID)
 	case a.State == Taken:
 		// Nothing was spent: the next take makes a new attempt.
 		_, err = tx.Exec(`UPDATE jobs SET state = ?, attempt = NULL, updated = ? WHERE id = ?`, Queued, nanos(now), j.ID)
@@ -2826,19 +2844,12 @@ func expire(tx *sql.Tx, now time.Time, a Attempt, j Job) error {
 	return nil
 }
 
-func reasonIf(ok bool, r string) string {
-	if ok {
-		return r
-	}
-	return ""
-}
-
 // sweepTx settles every attempt whose lease ran out, ends the queued
 // turns of every ended session (sessionEnded), and ends every folder job
 // that waited too long (endFoldersTx). It answers how many attempts it
 // settled. A saved finish (Accept) is not one: its lease no longer counts,
 // and the finisher ends it.
-func sweepTx(tx *sql.Tx, now time.Time) (int, error) {
+func sweepTx(tx *sql.Tx, now time.Time, folderWait time.Duration) (int, error) {
 	rows, err := tx.Query(`SELECT `+attemptCols+` FROM attempts WHERE state IN ('taken','running') AND lease_until <= ?
 		AND finish_hash IS NULL`, nanos(now))
 	if err != nil {
@@ -2866,7 +2877,7 @@ func sweepTx(tx *sql.Tx, now time.Time) (int, error) {
 			return 0, err
 		}
 	}
-	if err := endFoldersTx(tx, now); err != nil {
+	if err := endFoldersTx(tx, now, folderWait); err != nil {
 		return 0, err
 	}
 	// A session whose runner was removed takes no more work (removed.go).
@@ -2876,6 +2887,10 @@ func sweepTx(tx *sql.Tx, now time.Time) (int, error) {
 	// A turn waiting for a folder check that ended without End (a stop, a
 	// lost runner, a wait that ran out) is settled (awaits.go).
 	if err := settleAllAwaitsTx(tx, nanos(now)); err != nil {
+		return 0, err
+	}
+	// A continue whose session has a later turn ends here (retry.go).
+	if err := endContinuesTx(tx, now); err != nil {
 		return 0, err
 	}
 	// Whatever ended a session's first turn, its queued turns end here,
@@ -3003,7 +3018,7 @@ func (q *Queue) Sweep() (int, error) {
 	err := q.tx(func(tx *sql.Tx) error {
 		var err error
 		at := q.txNow()
-		n, err = sweepTx(tx, at)
+		n, err = sweepTx(tx, at, q.FolderLimit())
 		if err == nil {
 			sweptAt = at
 		}
@@ -3047,7 +3062,7 @@ func (q *Queue) RenewLeases(lease time.Duration) (int, error) {
 			nanos(now)-1); err != nil {
 			return fmt.Errorf("queue: write attempt: %w", err)
 		}
-		_, err = sweepTx(tx, now)
+		_, err = sweepTx(tx, now, q.FolderLimit())
 		return err
 	})
 	if err == nil {
@@ -3489,17 +3504,9 @@ func (q *Queue) End(runnerID, attemptID string, number int, f Finish) (Job, erro
 		case f.Result != nil:
 			result = string(f.Result)
 		}
-		// A turn whose vendor could not be reached is continued by a next turn
-		// made in this same write, so no reader ever sees it ended with
-		// nothing after it (retry.go).
-		reason := f.Reason
-		if f.Unreached && j.Kind == KindTurn && f.Status == Failed {
-			if reason, err = q.continueTurn(tx, j, now); err != nil {
-				return err
-			}
-		}
 		// The notes the turn was given end their messages' queued jobs
-		// first, in this write, before the lane frees (notes.go).
+		// first, in this write, before the lane frees (notes.go),
+		// and before continueTurn asks whether a turn still waits.
 		if j.Kind == KindTurn && len(f.Notes) > 0 && j.Session != "" {
 			if err := deliverNotes(tx, j.Team, j.Session, j.Turn, f.Notes, nanos(now)); err != nil {
 				return err
@@ -3507,6 +3514,17 @@ func (q *Queue) End(runnerID, attemptID string, number int, f Finish) (Job, erro
 		}
 		if err := settleClaims(tx, j, true, nanos(now)); err != nil {
 			return err
+		}
+		// A turn whose vendor could not be reached is continued by a next turn
+		// made in this same write, so no reader ever sees it ended with
+		// nothing after it (retry.go).
+		// A turn the person asked to stop is never continued, even when its
+		// agent ended by itself before the runner heard the stop.
+		reason := f.Reason
+		if f.Unreached && j.Kind == KindTurn && f.Status == Failed && !j.CancelRequested {
+			if reason, err = q.continueTurn(tx, j, now); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.Exec(`UPDATE attempts SET state = ?, ended = ?, reason = ?, finish_hash = ?, result = ?, expected_seq = ?
 			WHERE id = ?`, f.Status, nanos(now), f.Reason, hash, result, f.LastSeq, a.ID); err != nil {
@@ -3767,7 +3785,9 @@ func (q *Queue) jobBySubject(team, turn, kinds string) (Job, error) {
 
 // Cancel asks for a job of team to stop. A queued job is cancelled at once. A
 // taken or running one is marked, and its runner hears it on its next
-// heartbeat. A job that has ended is returned as it is.
+// heartbeat. A job that has ended is returned as it is, but for a failed turn
+// that a continue goes on with (retry.go): the continue is stopped in its
+// place, and returned.
 func (q *Queue) Cancel(team, id string) (Job, error) {
 	return q.CancelBy(team, id, "")
 }
@@ -3779,6 +3799,15 @@ func (q *Queue) CancelBy(team, id, by string) (Job, error) {
 	err := q.tx(func(tx *sql.Tx) error {
 		if err := live(tx, team, []string{by}); err != nil {
 			return err
+		}
+		c, err := goesOn(tx, team, id)
+		if err != nil {
+			return err
+		}
+		if c != "" {
+			of := id
+			id = c
+			return stopContinue(tx, team, id, of, nanos(q.now()))
 		}
 		return cancelTx(tx, team, id, nanos(q.now()))
 	})

@@ -266,8 +266,9 @@ func (q *Queue) forgetFiles(now time.Time) {
 }
 
 func (q *Queue) forgetFilesLocked(now time.Time) {
+	limit := q.FolderLimit()
 	for id, f := range q.files {
-		if now.Sub(f.made) > FolderWait {
+		if now.Sub(f.made) > limit {
 			q.fileBytes -= int64(len(f.data))
 			delete(q.files, id)
 		}

@@ -164,8 +164,6 @@ const opencodeStreamedReply = "data: {\"id\":\"gen-1\",\"object\":\"chat.complet
 // the first reply rebuilt from the stream.
 func TestReplayedOpencodeTurn(t *testing.T) {
 	t.Parallel()
-	const keyValue = "test-key-value-replay-oc"
-	ownEnv(t).Setenv("AB_TEST_OR_KEY", keyValue)
 	var mu sync.Mutex
 	var bodies []string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

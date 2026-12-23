@@ -36,8 +36,8 @@ import (
 // Access kinds: how a harness reaches its model.
 const (
 	Subscription = "subscription" // the harness's own sign-in
-	OpenRouter   = "openrouter"   // an OpenRouter key, set in Settings or from an environment variable
-	API          = "api"          // the vendor's own API key, set in Settings (Info.APIKey)
+	OpenRouter   = "openrouter"   // an OpenRouter key, the secret model/openrouter
+	API          = "api"          // the vendor's own API key, the secret model/<name> (Info.APIKey)
 	None         = "none"         // no model at all: a harness with Info.NoModel
 )
 
@@ -192,8 +192,12 @@ type Info struct {
 	// the line the runner reports (HomeLoginLine), and the tool renews it
 	// there itself. AgentBus never
 	// reads, copies, writes or renews it. Nil: the agent's home always uses
-	// the local login (LocalLoginEnv, LocalLoginLinks). Only a harness with a
-	// ConfigEnv has one: the switch is that variable.
+	// the local login (LocalLoginEnv, LocalLoginLinks). The switch is
+	// ConfigEnv at the home's config folder, or HOME at the home for a
+	// harness with no ConfigEnv (HomeSwitch). An agent home of a harness
+	// that has one never gets a link to the person's login (run's
+	// inAgentHome): on the person's login, a harness with no ConfigEnv
+	// cannot run there at all (LocalLoginInHome).
 	HomeLogin *HomeLogin
 	// ToolServer says the harness takes the tool server for one run
 	// (Turn.Tools), its key read from ToolsKeyEnv as every agent's CLI reads
@@ -414,11 +418,11 @@ func (i Info) Plain(line string) string {
 	return line
 }
 
-// APIKey is the vendor API a harness's access "api" reaches with a key set in
-// Settings.
+// APIKey is the vendor API a harness's access "api" reaches with a key: the
+// secret model/<Name> of control's secret store.
 type APIKey struct {
-	// Name is the key's name in Settings and in its API path, such as
-	// anthropic (PUT /api/v0/subscriptions/anthropic/key). One key serves
+	// Name is the key's name, the second part of its secret's, such as
+	// anthropic (PUT /api/v0/secrets/model/anthropic). One key serves
 	// every harness that names it.
 	Name string
 	// Label is its name for a screen, such as Anthropic API key.
@@ -1245,10 +1249,12 @@ var errNotRegular = errors.New("harness: not a regular file")
 
 // HomeLogin is how a tool keeps a login of its own in an agent's home
 // (Info.HomeLogin): the vendor's own commands, run with the tool's switch
-// (Info.ConfigEnv) at the home's config folder.
+// at the home (HomeSwitch).
 type HomeLogin struct {
 	// Login and Logout are the arguments of the vendor's own sign-in and
-	// sign-out commands, such as auth login. The status command is
+	// sign-out commands, such as auth login. Login is empty for a tool
+	// whose sign-in is the program run with no arguments (agy); Logout is
+	// empty for a tool with no sign-out command. The status command is
 	// Info.StatusArgs.
 	Login, Logout []string
 	// Pin are arguments that go before every other argument of every
@@ -1267,6 +1273,11 @@ type HomeLogin struct {
 	// in each layer that could set it (HomeLoginEnv, Settings).
 	Clear  []string
 	Stores map[string]string
+	// Set are variables a command on a home's login gets at a fixed value,
+	// each NAME to its value, whatever the environment held: a switch the
+	// tool reads to choose where it keeps the login (agy's D-Bus session
+	// bus, off, so a Linux keyring never holds it). Pinned as Clear is.
+	Set map[string]string
 	// Settings, when the tool reads environment variables from settings
 	// files the agent or its folder can write (claude's env blocks), is the
 	// arguments that put pins in the highest of those layers AgentBus
@@ -1284,14 +1295,44 @@ type HomeLogin struct {
 	Files []string
 }
 
-// HomeEnv is the switch that points info's tool at its config folder in
-// an agent's home: ConfigEnv=<home>/<ConfigDir>. Nil for a harness with no
-// HomeLogin.
+// HomeSwitch is the variable that points info's tool at an agent's home,
+// and its value: ConfigEnv at <home>/<ConfigDir>, or, for a harness with no
+// ConfigEnv, HOME at home, which moves every folder the tool keeps under
+// it. ok is false for a harness with no HomeLogin.
+func HomeSwitch(info Info, home string) (name, value string, ok bool) {
+	switch {
+	case info.HomeLogin == nil:
+		return "", "", false
+	case info.ConfigEnv != "":
+		return info.ConfigEnv, filepath.Join(home, info.ConfigDir), true
+	}
+	return "HOME", home, true
+}
+
+// HomeVars are the variables that point a program at a folder of the
+// user's home. A command with HOME moved to another home goes without
+// them, so each falls back under its HOME (run's turns in a home of their
+// own, and HomeLoginPins for a HOME switch).
+var HomeVars = []string{"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"}
+
+// LocalLoginInHome says a turn of info in an agent's own home can run on
+// the person's login (the local login): always for a harness with no
+// HomeLogin, and for one with a ConfigEnv, whose local login is a folder of
+// the turn's own. False for a harness that keeps a login in an agent's home
+// with HOME as its switch: its home holds nothing of the person's login,
+// so a turn there runs on the home's own login or not at all.
+func LocalLoginInHome(info Info) bool {
+	return info.HomeLogin == nil || info.ConfigEnv != ""
+}
+
+// HomeEnv is the switch that points info's tool at an agent's home
+// (HomeSwitch), as NAME=value. Nil for a harness with no HomeLogin.
 func HomeEnv(info Info, home string) []string {
-	if info.HomeLogin == nil || info.ConfigEnv == "" {
+	name, value, ok := HomeSwitch(info, home)
+	if !ok {
 		return nil
 	}
-	return []string{info.ConfigEnv + "=" + filepath.Join(home, info.ConfigDir)}
+	return []string{name + "=" + value}
 }
 
 // HomeCommand is the argv after the program of a command of info on the
@@ -1312,24 +1353,65 @@ func HomeCommand(info Info, home string, args []string) []string {
 
 // HomeLoginLine is the one shell line the person runs on the runner's
 // machine to sign the agent home home in to info's tool: the tool's own,
-// unmodified sign-in, with its switch at the home's config folder and its
-// Pin, such as
+// unmodified sign-in, started as a turn and the probe on the home's login
+// start theirs. Its environment is homeLoginVars, the one source of
+// HomeLoginEnv: every pin at nothing removed with env -u (the Clear ones
+// first, in the entry's order), then the switch and every other pin set.
+// Its arguments are HomeCommand's with Login as the subcommand, so the
+// settings-layer pins (claude's --settings) are on it too. Such as
 //
-//	CLAUDE_CONFIG_DIR=/x/.claude claude auth login
-//	CODEX_HOME=/x/.codex codex -c 'cli_auth_credentials_store="file"' login
+//	env -u CODEX_ACCESS_TOKEN -u CODEX_API_KEY -u OPENAI_API_KEY CODEX_HOME=/x/.codex codex -c 'cli_auth_credentials_store="file"' login
+//	env -u SSH_CONNECTION ... HOME=/x DBUS_SESSION_BUS_ADDRESS=disabled: agy
 //
-// The runner reports it for each agent home (queue.HomeLogin.Line); AgentBus
-// runs no sign-in itself. Each word is quoted for a POSIX shell where it
-// needs to be. "" for a harness with no HomeLogin.
+// So a sign-in run where a variable of the person's shell would move the
+// login (agy over SSH) stores it where the turns look. The runner reports
+// it for each agent home (queue.HomeLogin.Line); AgentBus runs no sign-in
+// itself. Each word is quoted for a POSIX shell where it needs to be. ""
+// for a harness with no HomeLogin.
 func HomeLoginLine(info Info, home string) string {
-	if info.HomeLogin == nil || info.ConfigEnv == "" {
+	unset, set := homeLoginVars(info, home)
+	if set == nil {
 		return ""
 	}
-	words := []string{info.ConfigEnv + "=" + shellWord(filepath.Join(home, info.ConfigDir)), shellWord(info.Name)}
-	for _, a := range append(slices.Clone(info.HomeLogin.Pin), info.HomeLogin.Login...) {
+	words := []string{"env"}
+	for _, k := range unset {
+		words = append(words, "-u", k)
+	}
+	for _, kv := range set {
+		k, v, _ := strings.Cut(kv, "=")
+		words = append(words, k+"="+shellWord(v))
+	}
+	words = append(words, shellWord(info.Name))
+	for _, a := range HomeCommand(info, home, info.HomeLogin.Login) {
 		words = append(words, shellWord(a))
 	}
 	return strings.Join(words, " ")
+}
+
+// homeLoginVars is what a command of info on the login in the agent home
+// home does to its environment, from HomeLoginPins: unset, the variables
+// it removes (Clear in the entry's order, then the others sorted), and
+// set, NAME=value for each it sets (the switch first, then sorted). Nil set
+// for a harness with no HomeLogin.
+func homeLoginVars(info Info, home string) (unset, set []string) {
+	name, value, ok := HomeSwitch(info, home)
+	if !ok {
+		return nil, nil
+	}
+	pins := HomeLoginPins(info, home)
+	unset = slices.Clone(info.HomeLogin.Clear)
+	var rest, others []string
+	for k, v := range pins {
+		switch {
+		case v == "" && !slices.Contains(unset, k):
+			rest = append(rest, k)
+		case v != "" && k != name:
+			others = append(others, k+"="+v)
+		}
+	}
+	slices.Sort(rest)
+	slices.Sort(others)
+	return append(unset, rest...), append([]string{name + "=" + value}, others...)
 }
 
 // shellWord is w as one word of a POSIX shell: as it is when it holds only
@@ -1343,20 +1425,33 @@ func shellWord(w string) string {
 
 // HomeLoginPins is every credential source a command of info on the login
 // in the agent home home may see, each with the value AgentBus gives it:
-// the switch at the home's config folder, each Stores variable at its
-// folder in the home, and each Clear variable, and each LocalLoginEnv
-// variable not already pointed into the home, at nothing. The one list:
+// the switch at the home (HomeSwitch), each Stores variable at its folder
+// in the home, each Set variable at its value, and each Clear variable,
+// each LocalLoginEnv variable not
+// already pointed into the home, and, for a HOME switch, each other of
+// HomeVars, at nothing. The one list:
 // the turn and the probe take their environment
 // (HomeLoginEnv) and their settings layer (HomeCommand) from it, so what
 // the two layers hold cannot drift apart. Nil for a harness with no
 // HomeLogin.
 func HomeLoginPins(info Info, home string) map[string]string {
-	if info.HomeLogin == nil || info.ConfigEnv == "" {
+	name, value, ok := HomeSwitch(info, home)
+	if !ok {
 		return nil
 	}
-	pins := map[string]string{info.ConfigEnv: filepath.Join(home, info.ConfigDir)}
+	pins := map[string]string{name: value}
+	if name == "HOME" {
+		for _, k := range HomeVars {
+			if k != name {
+				pins[k] = ""
+			}
+		}
+	}
 	for k, rel := range info.HomeLogin.Stores {
 		pins[k] = filepath.Join(home, rel)
+	}
+	for k, v := range info.HomeLogin.Set {
+		pins[k] = v
 	}
 	for _, k := range info.HomeLogin.Clear {
 		pins[k] = ""
@@ -1374,17 +1469,9 @@ func HomeLoginPins(info Info, home string) map[string]string {
 // home, with every pin of HomeLoginPins in place of what env held: a pin
 // at nothing is removed, any other set.
 func HomeLoginEnv(info Info, home string, env []string) []string {
-	pins := HomeLoginPins(info, home)
-	var set []string
-	for k, v := range pins {
-		if v != "" {
-			set = append(set, k+"="+v)
-		}
-	}
-	slices.Sort(set)
+	unset, set := homeLoginVars(info, home)
 	return withEnv(slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
 		k, _, _ := strings.Cut(kv, "=")
-		v, ok := pins[k]
-		return ok && v == ""
+		return slices.Contains(unset, k)
 	}), set)
 }

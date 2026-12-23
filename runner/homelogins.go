@@ -56,7 +56,7 @@ func (r *Runner) probeHomes(ctx context.Context) []queue.HomeLogin {
 		home := filepath.Join(dir, name)
 		for _, h := range harness.All() {
 			info := h.Info()
-			if info.HomeLogin == nil || info.ConfigEnv == "" {
+			if info.HomeLogin == nil {
 				continue
 			}
 			fi, err := os.Lstat(filepath.Join(home, info.ConfigDir))
@@ -66,11 +66,25 @@ func (r *Runner) probeHomes(ctx context.Context) []queue.HomeLogin {
 			if len(out) == queue.MaxHomeLogins || ctx.Err() != nil {
 				return out
 			}
-			// The home holds nothing of the person's login (run's
-			// borrowsLogin), so what the tool's status reads with every
-			// credential source pinned is the home's own login.
-			login := harness.ProbeHome(ctx, info, r.cfg.LookPath, environ, home)
 			agent := ids.AgentID(name)
+			// The home holds nothing of the person's login (run's
+			// borrowsLogin, and UnlinkPerson, held here on every probe),
+			// so what the tool's status reads with every credential source
+			// pinned is the home's own login.
+			if err := r.cfg.Engine.UnlinkPerson(agent, info); err != nil {
+				if r.cfg.Logf != nil {
+					r.cfg.Logf("runner.home_links error=unremovable")
+				}
+				continue
+			}
+			// A home that is the only login its tool can use there, with no
+			// login file of its own, reads no without asking the tool
+			// (finding 4, 2026-12-22): control then refuses its turns with
+			// the line.
+			login := harness.LoginNo
+			if harness.LocalLoginInHome(info) || r.cfg.Engine.HoldsOwnLogin(agent, info) {
+				login = harness.ProbeHome(ctx, info, r.cfg.LookPath, environ, home)
+			}
 			// A home read signed in is kept as one with a login of its
 			// own (run.AgentHomes.MarkSignedIn): on macOS no file shows
 			// claude's, and a later no must not move the agent to the

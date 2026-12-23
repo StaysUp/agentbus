@@ -43,6 +43,7 @@ type TurnDiff struct {
 	Files      *FilesSummary `json:"files" doc:"What the turn changed, in summary: the whole list pages at GET /api/v0/turns/{id}/changes. Null when the record holds none: the turn is running, this service did not run it, or it ran in a direct workspace (sandbox false), whose changes go straight into the person's folder and are not recorded."`
 	ModelCalls CallsSummary  `json:"model_calls" doc:"The turn's model calls, in summary: the list pages at GET /api/v0/turns/{id}/calls."`
 	Tools      ToolsSummary  `json:"tools" doc:"The turn's tool calls, in summary: the list pages at GET /api/v0/turns/{id}/tools, each tool call with the commands it ran."`
+	Discarded  bool          `json:"discarded,omitempty" doc:"The turn's file changes were dropped by a discard of its workspace, as GET /api/v0/turns/{id} says. files still describes what the turn did; discarded says those changes are gone from the copy."`
 	Apply      ApplyState    `json:"apply" doc:"Whether the turn's changes were applied to the person's folder. state none when no apply was asked for."`
 }
 
@@ -197,7 +198,7 @@ func (a *API) turnDiff(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	d := TurnDiff{Turn: t.ID, Session: t.Session, Agent: t.Harness, AgentID: t.AgentID, Model: t.Model, State: t.State,
-		Started: t.Started, Ended: t.Ended, Apply: ApplyState{State: "none"},
+		Started: t.Started, Ended: t.Ended, Discarded: t.Discarded, Apply: ApplyState{State: "none"},
 		ModelCalls: CallsSummary{Count: t.ModelCalls, Usage: t.Usage, CostUSD: t.CostUSD, CostComplete: t.CostComplete,
 			Models: []ModelCount{}}}
 	if t.Ended != nil && !t.Started.IsZero() {

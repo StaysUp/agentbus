@@ -478,6 +478,14 @@ const stateFolder = ".isolation"
 
 func stateDir(workdir, id string) string { return filepath.Join(workdir, stateFolder, id) }
 
+// OverlayWorkFolder is the work folder overlayfs makes, mode 000, inside the
+// workdir of the overlay mount of space id under workdir. It is overlayfs's
+// own and holds no file of the copy; a scan of the runner's folder that
+// cannot open it has missed nothing of a turn's.
+func OverlayWorkFolder(workdir, id string) string {
+	return filepath.Join(stateDir(workdir, id), "w", "work")
+}
+
 // RecordPath is where the record of the space id under workdir is, for a
 // runner's own log: a person whose record cannot be read finds it there.
 func RecordPath(workdir, id string) string { return filepath.Join(stateDir(workdir, id), "space.json") }

@@ -120,6 +120,56 @@ func (agy) Info() Info {
 		// Google sign-in ("Launch the CLI without arguments to sign in",
 		// agy usage signed out, 1.5.25).
 		LoginCommand: "agy",
+		// A login of the agent's own (Info.HomeLogin), with HOME at the
+		// agent's home, its switch, since agy has no ConfigEnv. Measured on
+		// a Linux VM, agy 1.6.1, 2026-12-22:
+		//
+		//   - agy picks its token storage by whether it sees an SSH session.
+		//     With SSH_CONNECTION, SSH_CLIENT or SSH_TTY set and not empty
+		//     it logs "Using file-based token storage because SSH session
+		//     detected"; with them unset or empty it logs "Failed to load
+		//     stored token from keyring, falling back to file" and uses a
+		//     file. So a sign-in over SSH and a turn without SSH must see
+		//     the same: the three are cleared on the turn, the probe and the
+		//     line (HomeLoginLine), never set.
+		//   - A sign-in run as env -u SSH_CONNECTION -u SSH_CLIENT -u
+		//     SSH_TTY DBUS_SESSION_BUS_ADDRESS=disabled: HOME=<home> agy
+		//     wrote the login to <home>/.gemini/antigravity-cli/antigravity-
+		//     oauth-token-unified (Files), and <home>/.config/antigravity/
+		//     credential-user-scope.
+		//   - agy usage --json with HOME=<home> then read it (SUCCESS), from
+		//     a shell with no SSH variables and from a systemd user service
+		//     (the runner's way), with D-Bus on and with it disabled. D-Bus
+		//     does not matter for reading, so it is not set.
+		//   - A login the person made over SSH in their own home (12-20) was
+		//     not read by a run without SSH variables. Cause not known.
+		//
+		// On macOS (agy 1.6.1, macOS 13.0.1, 2026-12-19, DESIGN_login_
+		// folders 6a): with HOME at a new home agy could not reach the login
+		// Keychain, timed out saving there after 5 s, and wrote the same
+		// file in the home; the person's Keychain item was left as it was.
+		// So the home holds nothing of the person's login: no HomeLinks and
+		// no Keychains link go into an agent's home (LocalLoginInHome).
+		//
+		// No login subcommand: run with no arguments agy asks for a Google
+		// sign-in (LoginCommand). No sign-out command. Clear: the SSH
+		// variables, GEMINI_API_KEY, the one credential agy was seen to read
+		// from its environment (WireAPI), and the variables Google's own
+		// clients read a credential or a Vertex AI project from
+		// (GOOGLE_API_KEY, GOOGLE_APPLICATION_CREDENTIALS,
+		// GOOGLE_GENAI_USE_VERTEXAI, GOOGLE_CLOUD_PROJECT,
+		// GOOGLE_CLOUD_LOCATION). Those are not measured on agy: clearing a
+		// variable needs no measurement, since agy runs as it would on a
+		// machine that never set it (2026-12-22). Set: D-Bus off
+		// (DBUS_SESSION_BUS_ADDRESS=disabled:, as WireKeyModels sets it), so
+		// a Linux machine with a keyring never stores the home's login
+		// there, where the file check (Files) cannot see it; reading did not
+		// need it either way (above).
+		HomeLogin: &HomeLogin{
+			Clear: []string{"SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "GEMINI_API_KEY",
+				"GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"},
+			Set:   map[string]string{"DBUS_SESSION_BUS_ADDRESS": "disabled:"},
+			Files: []string{agyHomeLoginFile}},
 		// A Connect before 0.6.11 kept agy's home in control's
 		// subscriptions folder under this name. Nothing reads or removes
 		// it, and no turn edits it.
@@ -166,6 +216,11 @@ func (agy) ToolsFiles(t Turn, key string) map[string][]byte {
 // in this file (research 2026-11-11), and a person who has no file gets no
 // link.
 const agyLoginFile = ".gemini/antigravity-cli/antigravity-oauth-token"
+
+// agyHomeLoginFile is where agy 1.6.1 keeps a login it stores in a file,
+// relative to its home (Linux, 2026-12-22; macOS when the Keychain is out
+// of reach, 2026-12-19). Never read: only whether it is a regular file.
+const agyHomeLoginFile = ".gemini/antigravity-cli/antigravity-oauth-token-unified"
 
 // agyUnifiedSession is the empty file agy 1.6.1 writes in its home when it
 // logs in (2026-12-20, macOS 13), and without which it never looks in the

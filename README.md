@@ -133,8 +133,11 @@ to be.
 
 - **Your tools' logins.** A turn on a subscription uses the tool's own login on the machine that
   runs it (`claude auth login`, `codex login`, or `agy`). The Machines page shows each login.
-- **Vendor keys.** An agent can use an API key instead: paste it once in Settings, Keys
-  (OpenRouter, Anthropic, OpenAI or Gemini). With an OpenRouter key, Claude Code can run on any
+- **Vendor keys.** An agent can use an API key instead. Set it once as a secret:
+  `PUT /api/v0/secrets/model/<name>` with `{"value": "..."}` and the header
+  `If-None-Match: *`, where the name is `openrouter`, `anthropic`, `openai`,
+  `gemini` or `xai`. To replace or remove it, send `If-Match: "<version>"`,
+  in quotes, with the version `GET /api/v0/secrets` lists. With an OpenRouter key, Claude Code can run on any
   model OpenRouter offers.
 - **AgentBus API keys,** for scripts and tools that call the API. The first `agentbus up` makes
   your first key and saves it in the data folder's `token` file. Make more with

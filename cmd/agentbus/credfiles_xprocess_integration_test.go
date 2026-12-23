@@ -5,9 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"io/fs"
-	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -144,9 +142,7 @@ func TestXProcNoCredentialWhereAnotherWallReads(t *testing.T) {
 						out = append(out, found{p, top.as + filepath.ToSlash(rel), tokenShape.FindAllString(string(b), -1)})
 					}
 				}
-				// A file gone while the walk ran is no credential; any other
-				// error leaves a file unread, which the check cannot pass.
-				if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				if scanMissed(p, err) {
 					t.Errorf("a file the scan could not read: %s: %v", p, err)
 				}
 				return nil
@@ -166,17 +162,7 @@ func TestXProcNoCredentialWhereAnotherWallReads(t *testing.T) {
 
 	// A walled agy on its own login needs a Keychain item on macOS; on a key
 	// it starts anywhere.
-	req, _ := http.NewRequest("PUT", x.base+"/api/v0/subscriptions/gemini/key", strings.NewReader(`{"key":"AIzaFakeKeyForTheTest0123456789abcdef"}`))
-	req.Header.Set("Authorization", "Bearer "+x.tok)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusNoContent {
-		t.Fatalf("set the Gemini key: %d", resp.StatusCode)
-	}
+	x.setModelKey("gemini", "AIzaFakeKeyForTheTest0123456789abcdef")
 	code, raw := x.post("/api/v0/agents", map[string]any{"mode": "copy", "name": "agy on its key", "harness": "agy", "access": "api"})
 	var agyKey struct{ ID string }
 	if code != 201 || json.Unmarshal(raw, &agyKey) != nil {

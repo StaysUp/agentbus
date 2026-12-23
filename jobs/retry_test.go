@@ -334,8 +334,9 @@ func TestUnreachedRetryOfDeliveredResultStaysDelegated(t *testing.T) {
 
 // At most one go-on turn per session at a time (2026-12-07: an outage queued
 // ten go-on turns in session 2bcc782f239aa890, one run of tries for every turn
-// that failed there). Turns that fail on the vendor while one is queued or
-// running are continued by it; once the vendor answers, the session goes on.
+// that failed there). A turn made while one is queued ends it, and gets its
+// own if it fails on the vendor too; once the vendor answers, the session goes
+// on.
 func TestOneGoOnTurnPerSession(t *testing.T) {
 	e := newRetryEnv(t)
 	unreached := func(j queue.Job) { e.call(t, j, 1, 502, gateway.Unreached) }
@@ -381,11 +382,13 @@ func TestOneGoOnTurnPerSession(t *testing.T) {
 			t.Fatalf("attempt %d took the go-on turn before its wait", i)
 		}
 		if got.Reason != queue.ReasonContinued {
-			t.Fatalf("attempt %d ended %s, want %s: the queued go-on turn continues it", i, got.Reason, queue.ReasonContinued)
+			t.Fatalf("attempt %d ended %s, want %s", i, got.Reason, queue.ReasonContinued)
 		}
-		if g := goOns(session); len(g) != 1 || g[0].ID != goOn.ID {
-			t.Fatalf("attempt %d: go-on turns queued %+v, want only %s", i, g, goOn.ID)
+		g := goOns(session)
+		if len(g) != 1 || g[0].ID == goOn.ID || g[0].Links.Retry.Of != got.Turn {
+			t.Fatalf("attempt %d: go-on turns queued %+v, want only the one of %s", i, g, got.Turn)
 		}
+		goOn, first = g[0], got
 	}
 
 	// The go-on turn now goes on with the person's later message, so it

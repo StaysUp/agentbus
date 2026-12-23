@@ -327,11 +327,12 @@ func (c *capped) String() string { return c.buf.String() }
 
 // ProbeHome asks info's status command whether the agent home home holds a
 // login of the tool's own (Info.HomeLogin): the command runs with the
-// tool's switch at the home (HomeEnv) and its Pin, read as Probe reads it.
+// tool's switch at the home (HomeSwitch), every other credential source
+// pinned (HomeLoginEnv), and its Pin, read as Probe reads it.
 // Unknown when the harness has no HomeLogin or no status command, or when
 // lookPath does not find its program. Nothing of the output leaves it.
 func ProbeHome(ctx context.Context, info Info, lookPath func(string) (string, error), environ func() []string, home string) LoginState {
-	if info.HomeLogin == nil || len(info.StatusArgs) == 0 || info.ConfigEnv == "" {
+	if info.HomeLogin == nil || len(info.StatusArgs) == 0 {
 		return LoginUnknown
 	}
 	bin, ok := find(info, lookPath)

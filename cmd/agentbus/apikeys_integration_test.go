@@ -2,10 +2,10 @@
 
 package main
 
-// Each vendor's API key set in Settings: pasted once over the API, kept on
-// control beside the subscriptions, and added by the relay, in that vendor's
-// own header, to the calls of agents with access api of that vendor's
-// harness only. The agent holds a placeholder. The key is never in a reply,
+// Each vendor's API key, the secret model/<name> of control's secret store
+// (0.7.2): set once with PUT /api/v0/secrets, and added by the relay, in
+// that vendor's own header, to the calls of agents with access api of that
+// vendor's harness only. The agent holds a placeholder. The key is never in a reply,
 // the service log, the record, a file under a home or the agent's
 // environment. Every key here is fake.
 
@@ -62,7 +62,7 @@ func TestRunnerUsesAPIKeysSetInSettings(t *testing.T) {
 
 	// No key set: refused in words that say where to set it, before any call.
 	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"fake-resume-a"}`+"\n")
-	if jj := runOne("claude"); jj.State != queue.Failed || !strings.Contains(string(jj.Result), `set your Anthropic API key in Settings`) {
+	if jj := runOne("claude"); jj.State != queue.Failed || !strings.Contains(string(jj.Result), `no Anthropic API key is set on control: set it as the secret model/anthropic (PUT /api/v0/secrets/model/anthropic`) {
 		t.Fatalf("with no key: %s %s", jj.State, jj.Result)
 	}
 	if got := ns.keyed["claude"].seen(); len(got) != 0 {
@@ -71,18 +71,20 @@ func TestRunnerUsesAPIKeysSetInSettings(t *testing.T) {
 
 	// A key that cannot be one is refused, and its words quote nothing; a
 	// wrong token cannot set one.
-	code, out := sendAPI(t, ns.server, ns.tok, "PUT", "/api/v0/subscriptions/anthropic/key", map[string]any{"key": "has space " + keys["anthropic"]})
+	code, out := putSecret(t, ns.server, ns.tok, "model/anthropic", "has space "+keys["anthropic"])
 	if code != http.StatusBadRequest || strings.Contains(out["error"].(string), keys["anthropic"]) {
 		t.Fatalf("a bad key: %d %v", code, out)
 	}
-	if code, _ = sendAPI(t, ns.server, "abt_not-a-token", "PUT", "/api/v0/subscriptions/anthropic/key", map[string]any{"key": keys["anthropic"]}); code != http.StatusUnauthorized {
+	if code, _ = putSecret(t, ns.server, "abt_not-a-token", "model/anthropic", keys["anthropic"]); code != http.StatusUnauthorized {
 		t.Fatalf("a wrong token set the key: %d", code)
 	}
-	if code, _ = sendAPI(t, ns.server, ns.tok, "PUT", "/api/v0/subscriptions/claude/key", map[string]any{"key": keys["anthropic"]}); code == http.StatusNoContent {
-		t.Fatal("a key was set under a name that is no key")
+	// The old route answers where the key went, and keeps nothing.
+	if code, out = sendAPI(t, ns.server, ns.tok, "PUT", "/api/v0/subscriptions/anthropic/key", map[string]any{"key": keys["anthropic"]}); code != http.StatusGone ||
+		!strings.Contains(out["error"].(string), "PUT /api/v0/secrets/model/anthropic") {
+		t.Fatalf("the old route: %d %v", code, out)
 	}
 	for name, k := range keys {
-		if code, out := sendAPI(t, ns.server, ns.tok, "PUT", "/api/v0/subscriptions/"+name+"/key", map[string]any{"key": " " + k + "\n"}); code != http.StatusNoContent || out != nil {
+		if code, out := putSecret(t, ns.server, ns.tok, "model/"+name, " "+k+"\n"); code != http.StatusOK || out["set"] != true {
 			t.Fatalf("set %s: %d %v", name, code, out)
 		}
 	}
@@ -96,8 +98,8 @@ func TestRunnerUsesAPIKeysSetInSettings(t *testing.T) {
 	if !strings.Contains(raw, `"openrouter":{"set":false}`) {
 		t.Fatalf("a vendor key reads as the OpenRouter key: %s", raw)
 	}
-	// Whether a key is set is answered only by GET /api/v0/subscriptions
-	// (api_keys, checked above). The harnesses/models view names each access's
+	// Whether a key is set is answered by GET /api/v0/subscriptions
+	// (api_keys, checked above) and GET /api/v0/secrets. The harnesses/models view names each access's
 	// key (key_name) but no longer carries its state.
 	code, raw = getAPI(t, ns.server, ns.tok, "/api/v0/harnesses")
 	keep(raw)
@@ -204,13 +206,13 @@ func TestRunnerUsesAPIKeysSetInSettings(t *testing.T) {
 
 	// Removed: the next turn is refused again.
 	for name := range keys {
-		if code, _ := sendAPI(t, ns.server, ns.tok, "DELETE", "/api/v0/subscriptions/"+name+"/key", nil); code != http.StatusNoContent {
+		if code, _ := deleteSecret(t, ns.server, ns.tok, "model/"+name); code != http.StatusNoContent {
 			t.Fatalf("remove %s: %d", name, code)
 		}
 	}
 	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"fake-resume-b"}`+"\n")
 	ownEnv(t).Setenv("ABTEST_FAKE_CALL", "1")
-	if jj := runOne("claude"); jj.State != queue.Failed || !strings.Contains(string(jj.Result), `set your Anthropic API key in Settings`) {
+	if jj := runOne("claude"); jj.State != queue.Failed || !strings.Contains(string(jj.Result), `PUT /api/v0/secrets/model/anthropic`) {
 		t.Fatalf("after remove: %s %s", jj.State, jj.Result)
 	}
 

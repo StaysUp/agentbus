@@ -440,6 +440,15 @@ func (x *xproc) postWorkspace(wsBody map[string]any) (int, []byte) {
 	return code, b
 }
 
+// setModelKey sets the model key named name on control, the secret
+// model/<name>, as the cockpit's secrets page does.
+func (x *xproc) setModelKey(name, key string) {
+	x.t.Helper()
+	if code, raw := x.do("PUT", "/api/v0/secrets/model/"+name, map[string]any{"value": key}); code != http.StatusOK {
+		x.t.Fatalf("set model/%s: %d %s", name, code, raw)
+	}
+}
+
 func (x *xproc) post(path string, body any) (int, []byte) {
 	x.t.Helper()
 	return x.do("POST", path, body)

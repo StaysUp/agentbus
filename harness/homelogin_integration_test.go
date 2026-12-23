@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -47,8 +48,8 @@ func TestProbeHomeAsksTheHome(t *testing.T) {
 	if got := ProbeHome(context.Background(), info, nil, env, other); got != LoginNo {
 		t.Errorf("a home not signed in reads %s, though the machine is", got)
 	}
-	agy, _ := Get("agy")
-	if got := ProbeHome(context.Background(), agy.Info(), nil, env, signed); got != LoginUnknown {
+	opencode, _ := Get("opencode")
+	if got := ProbeHome(context.Background(), opencode.Info(), nil, env, signed); got != LoginUnknown {
 		t.Errorf("a harness with no home login reads %s", got)
 	}
 }
@@ -60,14 +61,14 @@ func TestProbeHomeAsksTheHome(t *testing.T) {
 // settings.json reads signed in otherwise (measured live, claude 2.1.353).
 // So a home reads signed in only on its own login.
 func TestProbeHomeSeesOnlyThePins(t *testing.T) {
-	for name, sources := range map[string]map[string]string{"claude": claudeSources, "codex": codexSources} {
+	for name, sources := range map[string]map[string]string{"claude": claudeSources, "codex": codexSources, "agy": agySources} {
 		h, _ := Get(name)
 		info := h.Info()
 		dir := t.TempDir()
 		home := t.TempDir()
 		dump, argv := filepath.Join(dir, "env"), filepath.Join(dir, "argv")
 		tool := filepath.Join(dir, "tool")
-		if err := os.WriteFile(tool, []byte("#!/bin/sh\nenv > "+dump+"\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > "+argv+"\nexit 1\n"), 0o700); err != nil {
+		if err := os.WriteFile(tool, []byte("#!/bin/sh\nenv > "+dump+"\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > "+argv+"\necho 'Error: Please sign in' >&2\nexit 1\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		info.Program = tool
@@ -115,6 +116,69 @@ func TestProbeHomeSeesOnlyThePins(t *testing.T) {
 			if gv, ok := set.Env[k]; !ok || gv != strings.Replace(v, "/h", home, 1) {
 				t.Errorf("claude's probe --settings env %s=%q (set %v)", k, gv, ok)
 			}
+		}
+	}
+}
+
+// Finding 6 (2026-12-22): the line the person runs and the probe start the
+// tool the same way: for each harness, the line run by a shell and the
+// probe, both with the same inherited environment, give the stand-in the
+// same value (or none) of every variable either names, and the same
+// arguments apart from the subcommand (Login, StatusArgs). So a sign-in
+// keeps the login where the turns and the probe look.
+func TestHomeLoginLineIsTheProbesCommand(t *testing.T) {
+	for _, h := range registry {
+		info := h.Info()
+		if info.HomeLogin == nil {
+			continue
+		}
+		dir, home := t.TempDir(), t.TempDir()
+		tool := filepath.Join(dir, info.Name)
+		script := "#!/bin/sh\nn=probe; [ -f " + filepath.Join(dir, "probe.env") + " ] && n=line\n" +
+			"env > " + dir + "/$n.env\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > " + dir + "/$n.args\n" +
+			"echo 'Error: Please sign in' >&2\nexit 1\n"
+		if err := os.WriteFile(tool, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		base := []string{"PATH=" + dir + ":/bin:/usr/bin", "HOME=/person"}
+		pins := HomeLoginPins(info, home)
+		for k := range pins {
+			if k != "HOME" && k != "PATH" {
+				base = append(base, k+"=inherited")
+			}
+		}
+		probeInfo := info
+		probeInfo.Program = tool
+		ProbeHome(context.Background(), probeInfo, nil, func() []string { return base }, home)
+		line := HomeLoginLine(info, home)
+		cmd := exec.Command("/bin/sh", "-c", line)
+		cmd.Env = base
+		if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "Please sign in") {
+			t.Fatalf("%s: the line did not run the stand-in: %v %s", info.Name, err, out)
+		}
+		read := func(name string) []string {
+			b, err := os.ReadFile(filepath.Join(dir, name))
+			if err != nil {
+				t.Fatalf("%s: %v", info.Name, err)
+			}
+			return strings.Split(strings.TrimSpace(string(b)), "\n")
+		}
+		probeEnv, lineEnv := read("probe.env"), read("line.env")
+		for _, kv := range base {
+			k, _, _ := strings.Cut(kv, "=")
+			pv, pok := envSetOf(probeEnv, k)
+			lv, lok := envSetOf(lineEnv, k)
+			if k != "PATH" && (pv != lv || pok != lok) {
+				t.Errorf("%s: %s is %q (%v) for the probe, %q (%v) for the line", info.Name, k, pv, pok, lv, lok)
+			}
+		}
+		pa, la := read("probe.args"), read("line.args")
+		if len(info.HomeLogin.Login) == 0 && len(la) == 1 && la[0] == "" {
+			la = nil
+		}
+		pa, la = pa[:len(pa)-len(info.StatusArgs)], la[:len(la)-len(info.HomeLogin.Login)]
+		if !slices.Equal(pa, la) {
+			t.Errorf("%s: the probe ran %q before its subcommand, the line %q", info.Name, pa, la)
 		}
 	}
 }

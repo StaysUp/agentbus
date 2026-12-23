@@ -326,9 +326,7 @@ func TestXProcDiskHomeStaysAfterItsWorkspaceCloses(t *testing.T) {
 	folder := folderWith(t)
 	d := startDiskRunner(t, []string{folder})
 	for name, key := range map[string]string{"gemini": "AIzaFakeKeyForTheTest0123456789abcdef", "anthropic": "sk-ant-api03-FakeKeyForTheTest0123456789abcdef"} {
-		if code, raw := d.x.do("PUT", "/api/v0/subscriptions/"+name+"/key", map[string]any{"key": key}); code != http.StatusNoContent {
-			t.Fatalf("set the stand-in %s key: %d %s", name, code, raw)
-		}
+		d.x.setModelKey(name, key)
 	}
 	agentOf := func(name, harness string) string {
 		code, raw := d.x.post("/api/v0/agents", map[string]any{"mode": "copy", "name": name, "harness": harness, "access": "api"})

@@ -111,33 +111,41 @@ lists each agent home on each machine under `logins`: its path, whether it is si
 `line`, the tool's own sign-in line for that home. Run that line on the machine, as you, such as:
 
 ```sh
-CLAUDE_CONFIG_DIR=/path/to/home/.claude claude auth login
-CODEX_HOME=/path/to/home/.codex codex -c 'cli_auth_credentials_store="file"' login
+env -u CODEX_ACCESS_TOKEN -u CODEX_API_KEY -u OPENAI_API_KEY CODEX_HOME=/path/to/home/.codex codex -c 'cli_auth_credentials_store="file"' login
+env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY -u GEMINI_API_KEY -u GOOGLE_API_KEY ... HOME=/path/to/home DBUS_SESSION_BUS_ADDRESS=disabled: agy
 ```
 
-It is the tool's own sign-in, unmodified, with its config folder set to the agent's home. The
-tool keeps the login there and renews it itself. AgentBus never reads, copies or renews it. The
+It is the tool's own sign-in, unmodified, with its config folder set to the agent's home (for
+Antigravity, `HOME`), started as the agent's turns there are: each `env -u` removes a variable
+they run without, and each `NAME=value` is one they get, so the sign-in keeps the login where the
+turns look: Antigravity stores its login another way when
+it sees an SSH session. The tool keeps the login there and renews it itself. AgentBus never reads, copies or renews it. The
 agent's turns on that machine then use it, and no key or token set in the runner's environment or
 in a settings file. Until then they use your own login there. A turn that starts while you sign
 in may fail; run it again. The agent's home never holds anything of your login, so signing it in
 never touches yours. A Codex turn on your login runs with a Codex folder of its own for that turn,
 removed when it ends: Codex's own files of that turn (its history, logs) are not kept, and the
-next turn continues from AgentBus's record.
+next turn continues from AgentBus's record. An Antigravity agent with `home: agent` has no way to
+your login: its turns run on its home's own login, so sign it in on each machine before its turns
+can run. A link to your login that an earlier turn left in its home is removed.
 
 Once its home has been read signed in, an agent never moves to your login on its own. If the tool
 later reads that login signed out, the agent's turn ends and names the line to sign it in again.
 To put the agent back on your login, save it with `home: person`. A login stays on the machine
 where it was signed in.
 
-An agent can use an API key instead. Paste it once in Settings, Keys: an OpenRouter key
-for any OpenRouter model, or the vendor's own key (Anthropic for Claude Code, OpenAI for Codex,
-Gemini for Antigravity). AgentBus adds it only to that vendor's model calls. It never shows it again
-or gives it to an agent. **Replace** and **Remove** change it. An agent's **access** says which it
+An agent can use an API key instead. Set it once as a secret: an OpenRouter key
+(`model/openrouter`) for any OpenRouter model, or the vendor's own key (`model/anthropic` for Claude
+Code, `model/openai` for Codex, `model/gemini` for Antigravity). Set it with
+`PUT /api/v0/secrets/model/<name>`, the body `{"value": "..."}` and the header `If-None-Match: *`.
+To replace it, or to remove it with `DELETE`, send `If-Match: "<version>"`, in quotes, with the
+version `GET /api/v0/secrets` lists. AgentBus adds it only
+to that vendor's model calls. It never shows it again or gives it to an agent. An agent's **access** says which it
 uses:
 
 - `subscription`: the tool's own login on the machine that runs the turn. The model is optional.
 - `openrouter`: an OpenRouter key. The model is required, in OpenRouter's naming.
-- `api`: the vendor's own API key set in Settings. The model is optional.
+- `api`: the vendor's own API key, the secret `model/<name>`. The model is optional.
 
 OpenCode 2 or later (`curl -fsSL https://opencode.ai/v2/install | bash`) runs on an OpenRouter key
 (`openrouter`) or an xAI key; its own sign-in is not used yet.
@@ -145,7 +153,7 @@ OpenCode 2 or later (`curl -fsSL https://opencode.ai/v2/install | bash`) runs on
 ## Use any model
 
 Claude Code can run on any model OpenRouter offers. The agent is still Claude Code; only the model
-behind it changes. Add an OpenRouter key in Settings, Keys. Then add a Claude Code agent
+behind it changes. Set an OpenRouter key (`model/openrouter`). Then add a Claude Code agent
 with access `openrouter` and a model id in OpenRouter's naming, such as `openai/gpt-oss-120b` (GPT)
 or `deepseek/deepseek-v4.1-flash` (DeepSeek). Start a session with it as in the Quickstart. To have
 another model check the work, add a second such agent with another model id, and ask the first
