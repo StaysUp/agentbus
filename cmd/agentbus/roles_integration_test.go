@@ -56,7 +56,9 @@ echo '{"type":"result","subtype":"success","result":"done","session_id":"pin-'$$
 func built(t *testing.T) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "agentbus")
-	cmd := exec.Command("go", "build", "-o", bin, ".")
+	// The test build: no runner it starts uses the machine's real root of
+	// turns' temp folders (engine.TurnTempRootVar, ownEnv).
+	cmd := exec.Command("go", "build", "-tags", "agentbustest", "-o", bin, ".")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}

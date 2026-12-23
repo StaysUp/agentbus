@@ -44,7 +44,7 @@ func (s *stopScript) use(t *testing.T) {
 	t.Cleanup(func() { lister, kill, now, pause = l, k, n, p })
 	s.clock = time.Unix(1000, 0)
 	lister = s.read
-	kill = func(pid int, sig syscall.Signal) error {
+	kill = func(pid int, _ int64, sig syscall.Signal) error {
 		s.sent = append(s.sent, fmt.Sprintf("%d %s", pid, map[syscall.Signal]string{syscall.SIGTERM: "TERM", syscall.SIGKILL: "KILL"}[sig]))
 		return nil
 	}
@@ -161,5 +161,48 @@ func TestNestedAndOf(t *testing.T) {
 	}
 	if p.Of("t_d") || p.Of("") {
 		t.Error("a process is taken for a turn it is not in")
+	}
+}
+
+// Through makes List read the processes with its reader, in place of the
+// kernel: a runner in a user namespace reads them through its parent. List
+// still leaves out its own process and pid 1, and passes the reader's error
+// on; Through(nil) puts the kernel's read back.
+func TestListReadsThrough(t *testing.T) {
+	t.Cleanup(func() { Through(nil) })
+	self := syscall.Getpid()
+	Through(func() ([]Proc, error) {
+		return []Proc{{PID: 1, Turn: "t_1"}, {PID: self, Turn: "t_1"}, {PID: self + 100000, Start: 7, Turn: "t_2"}}, nil
+	})
+	ps, err := List()
+	if err != nil || len(ps) != 1 || ps[0].PID != self+100000 || ps[0].Start != 7 || ps[0].Turn != "t_2" {
+		t.Fatalf("List through = %+v, %v; want the one other process", ps, err)
+	}
+	unread := fmt.Errorf("unread")
+	Through(func() ([]Proc, error) { return nil, unread })
+	if _, err := List(); err != unread {
+		t.Fatalf("List through a reader that failed: %v, want its error", err)
+	}
+	Through(nil)
+	if through.Load() != nil {
+		t.Fatal("Through(nil) left a reader")
+	}
+}
+
+// Signal hands on the process as it was read, its start time too, and says
+// when the signal did not go out.
+func TestProcSignal(t *testing.T) {
+	was := kill
+	t.Cleanup(func() { kill = was })
+	var sent []string
+	kill = func(pid int, start int64, sig syscall.Signal) error {
+		sent = append(sent, fmt.Sprintf("%d %d %d", pid, start, int(sig)))
+		return errGone
+	}
+	if err := (Proc{PID: 10, Start: 7}).Signal(syscall.SIGTERM); err != errGone {
+		t.Errorf("Signal to a process that has gone: %v, want errGone", err)
+	}
+	if want := []string{fmt.Sprintf("10 7 %d", int(syscall.SIGTERM))}; !slices.Equal(sent, want) {
+		t.Errorf("Signal sent %q, want %q", sent, want)
 	}
 }

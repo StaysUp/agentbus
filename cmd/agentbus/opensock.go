@@ -49,6 +49,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/staysup/agentbus/tokenshape"
 	"io"
 	"log"
 	"net"
@@ -58,8 +59,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	"github.com/staysup/agentbus/gateway"
 )
 
 // openSocketFile is the socket's name in the data folder. Short, since a
@@ -127,7 +126,7 @@ func writeOpenProof(path string) (string, error) {
 	if _, err := rand.Read(b); err != nil {
 		return "", err
 	}
-	proof := gateway.OpenProofPrefix + hex.EncodeToString(b)
+	proof := tokenshape.OpenProofPrefix + hex.EncodeToString(b)
 	_ = os.Remove(path)
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {

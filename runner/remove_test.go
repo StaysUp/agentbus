@@ -21,7 +21,7 @@ func TestCloseRemovesACopyWithNoRecord(t *testing.T) {
 	r := &Runner{cfg: Config{Workdir: filepath.Join(data, "sessions")}}
 	left := filepath.Join(r.cfg.Workdir, "ws_0123456789abcdef")
 	write(t, filepath.Join(left, "notes.md"), "n\n")
-	if err := r.remove(queue.Workspace{Kind: queue.WorkspaceCopy, Space: "ws_0123456789abcdef"}); err != nil {
+	if err := r.remove(queue.Workspace{Kind: queue.WorkspaceCopy, Space: "ws_0123456789abcdef"}, keyOf(t, "ws_0123456789abcdef")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(left); !errors.Is(err, fs.ErrNotExist) {

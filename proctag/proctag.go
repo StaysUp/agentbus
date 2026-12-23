@@ -20,6 +20,17 @@
 // The environment read is the one the process was started with: a variable
 // it sets or unsets later is not seen, on either system.
 //
+// On Linux, a process in a user namespace cannot read the environment of a
+// process in any other user namespace but those below its own: the kernel
+// answers EPERM (commoncap's ptrace access check wants the caller in the
+// target's namespace, or holding CAP_SYS_PTRACE there), though /proc/<pid>/stat
+// and a signal still work (measured 2026-12-23, Linux 5.15). A runner runs in
+// a namespace of its own, made again at each start, so a restarted runner
+// could read no tag its earlier namespace left, nor any of its parent's. Its
+// parent, outside, owns every namespace it made and reads them all; Through
+// makes List read there. What the parent cannot read either (a process of a
+// namespace not below the parent's own) is not found.
+//
 // It imports nothing of the module, so every package may use it.
 package proctag
 
@@ -28,6 +39,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -59,6 +71,9 @@ type Proc struct {
 	// Started is when it started, on this machine's clock.
 	Started time.Time
 }
+
+// errGone: the pid no longer names the process read with it. Fixed wording.
+var errGone = errors.New("proctag: the process ended")
 
 // ErrUnsupported: this system's processes cannot be read.
 var ErrUnsupported = errors.New("proctag: processes cannot be read on this system")
@@ -128,7 +143,11 @@ func withinOf(env []string) []string {
 // caller itself. A process that cannot be read (it ended since the listing,
 // or it is not this user's) is left out.
 func List() ([]Proc, error) {
-	ps, err := list()
+	read := list
+	if f := through.Load(); f != nil {
+		read = *f
+	}
+	ps, err := read()
 	if err != nil {
 		return nil, err
 	}
@@ -140,6 +159,23 @@ func List() ([]Proc, error) {
 		}
 	}
 	return out, nil
+}
+
+// through, when set, reads the processes in list's place (Through).
+var through atomic.Pointer[func() ([]Proc, error)]
+
+// Through makes List read the processes with read, in place of this
+// process's own read of the kernel: a runner in a user namespace reads them
+// through its parent outside it. read answers every tagged process it can
+// read, its own caller's process left out, or an error when it cannot read
+// them at all; List leaves out this process itself. Call it before anything
+// lists. Through(nil) makes List read the kernel itself again.
+func Through(read func() ([]Proc, error)) {
+	if read == nil {
+		through.Store(nil)
+		return
+	}
+	through.Store(&read)
 }
 
 // tagOf reads the two variables out of an environment.
@@ -167,11 +203,11 @@ const KillWait = time.Second
 // reads of the processes take.
 func StopTakes(grace time.Duration) time.Duration { return grace + KillWait + poll }
 
-// lister is List, kill is syscall.Kill, and now and pause are time.Now and
+// lister is List, kill is signalAt, and now and pause are time.Now and
 // time.Sleep, or stand-ins in tests.
 var (
 	lister = List
-	kill   = syscall.Kill
+	kill   = signalAt
 	now    = time.Now
 	pause  = time.Sleep
 )
@@ -191,7 +227,10 @@ type Stopped struct {
 // after grace with some still found: those are Left, and the caller says so.
 // A process is signalled by the pid and start time of the read that found
 // it, so a process that took a pid since an earlier read is signalled as
-// itself, by its own tag, never as the one before it. When processes cannot
+// itself, by its own tag, never as the one before it. The start time is read
+// again right before each signal (signalAt), and on Linux the signal goes
+// through a pidfd opened before that read, so a process that took the pid
+// since the read that found it is never signalled. When processes cannot
 // be read it stops nothing; a read that fails later ends the stop, with
 // what the read before found as Left.
 func Stop(match func(Proc) bool, grace time.Duration) Stopped {
@@ -230,14 +269,28 @@ func Stop(match func(Proc) bool, grace time.Duration) Stopped {
 				termed[pid] = start
 				out.Signalled++
 				if t.Before(killFrom) {
-					_ = kill(pid, syscall.SIGTERM)
+					_ = kill(pid, start, syscall.SIGTERM)
 					continue
 				}
 			}
 			if !t.Before(killFrom) {
-				_ = kill(pid, syscall.SIGKILL)
+				_ = kill(pid, start, syscall.SIGKILL)
 			}
 		}
 		pause(poll)
 	}
+}
+
+// Signal sends sig to p only while its pid still names the process that was
+// read, as Stop does (signalAt).
+func (p Proc) Signal(sig syscall.Signal) error { return kill(p.PID, p.Start, sig) }
+
+// StatEnded says a process has ended, from two fields of its Linux
+// /proc/<pid>/stat line (proc(5)): state, field 3, and threads, field 20. It
+// has when it is on its way out (X), or a zombie (Z) with no other thread. The
+// state is the main thread's: one that exited before the others reads Z while
+// they run on. threads counts those, and for a moment also ones that have
+// exited and are not released yet; it is 0 once the kernel let the process go.
+func StatEnded(state, threads string) bool {
+	return state == "X" || state == "x" || state == "Z" && (threads == "0" || threads == "1")
 }

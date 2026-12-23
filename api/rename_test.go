@@ -8,6 +8,9 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/policy"
+	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -150,5 +153,87 @@ func TestRenameSessionRefused(t *testing.T) {
 	resp, _ := do(t, e.req(t, "PUT", "/api/v0/sessions/s1", strings.NewReader(`{"title":"x"}`)))
 	if resp.StatusCode != http.StatusMethodNotAllowed {
 		t.Errorf("PUT: %d, want 405", resp.StatusCode)
+	}
+}
+
+// Only a person's API key archives a session (DESIGN_session_lifecycle: by
+// hand, or retention). A turn of any mode, on its own session, gets 403 for
+// archived true and for the retired closed true, and nothing of its request is
+// done: no session.archived, no removal queued, no new title. It may still
+// rename, and bring a session back.
+func TestNoTurnArchivesASession(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{policy.Copy, policy.Sandbox, policy.Direct} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			e := newJobsEnv(t)
+			if _, err := e.q.RegisterRunner(queue.DefaultTeam, "far", nil, queue.HashToken("abr_far"),
+				&queue.Capabilities{Machine: e.fr.Machine()}); err != nil {
+				t.Fatal(err)
+			}
+			sid := e.newSession(t, t.TempDir(), mode != policy.Direct)
+			j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}, queue.Links{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.api.cfg.RunnerTokens = fakeTurns(e.store, map[string]run.Grant{
+				"tok_turn": {Session: sid, Turn: j.Turn, Root: sid, Policy: policy.Of(mode)},
+			})
+			path := "/api/v0/sessions/" + sid
+			count := func() (archives, renames, removals int) {
+				t.Helper()
+				recs, err := e.store.After(0, store.Filter{}, 1000)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, r := range recs {
+					switch r.Kind {
+					case event.SessionArchived:
+						archives++
+					case event.SessionRenamed:
+						renames++
+					}
+				}
+				all, err := e.q.List(queue.DefaultTeam, queue.Filter{}, 100)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, x := range all {
+					if x.Kind == queue.KindRemove {
+						removals++
+					}
+				}
+				return archives, renames, removals
+			}
+			before := e.store.Last()
+			for _, body := range []string{`{"archived":true}`, `{"closed":true}`, `{"archived":true,"closed":true}`,
+				`{"archived":true,"title":"must not rename"}`, `{"closed":true,"title":"must not rename"}`} {
+				if code, out := callAs(t, e, "tok_turn", "PATCH", path, body); code != http.StatusForbidden || !strings.Contains(out, turnArchiveRefused) {
+					t.Errorf("%s: %d %s, want 403 %q", body, code, out, turnArchiveRefused)
+				}
+			}
+			if a, n, rm := count(); a != 0 || n != 0 || rm != 0 || e.store.Last() != before {
+				t.Errorf("after the refused archives: %d session.archived, %d session.renamed, %d removals; want none", a, n, rm)
+			}
+			if code, out := callAs(t, e, "tok_turn", "PATCH", path, `{"title":"named by a turn"}`); code != 200 {
+				t.Errorf("a turn's rename: %d %s", code, out)
+			}
+			// The person's key archives it, and that queues the removal.
+			if code, out := callAs(t, e, token, "PATCH", path, `{"archived":true}`); code != 200 {
+				t.Fatalf("the person's archive: %d %s", code, out)
+			}
+			if a, n, rm := count(); a != 1 || n != 1 || rm != 1 {
+				t.Errorf("after the person's archive: %d session.archived, %d session.renamed, %d removals; want one of each", a, n, rm)
+			}
+			if code, out := callAs(t, e, "tok_turn", "PATCH", path, `{"archived":false}`); code != 200 {
+				t.Errorf("a turn bringing the session back: %d %s", code, out)
+			}
+			if m, err := e.store.ArchiveOf(sid); err != nil || m.Archived {
+				t.Errorf("the session after a turn brought it back: %+v %v", m, err)
+			}
+			if _, _, rm := count(); rm != 1 {
+				t.Errorf("%d removals after it was brought back, want the one", rm)
+			}
+		})
 	}
 }

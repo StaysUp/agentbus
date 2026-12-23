@@ -36,13 +36,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"github.com/staysup/agentbus/tokenshape"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/staysup/agentbus/event"
-	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
@@ -82,7 +82,7 @@ func NewKey() (string, error) {
 	if _, err := rand.Read(b); err != nil {
 		return "", errors.New("the key could not be made")
 	}
-	return gateway.PersonTokenPrefix + hex.EncodeToString(b), nil
+	return tokenshape.PersonTokenPrefix + hex.EncodeToString(b), nil
 }
 
 // Fixed wording.
@@ -120,7 +120,7 @@ type KeyList struct {
 var noKeys = fail(http.StatusServiceUnavailable, "This service keeps no keys: it is not control.")
 
 var apiKeyRoutes = []route{
-	{method: "POST", path: "/api/v0/keys", op: "createKey", action: run.ActKeys,
+	{method: "POST", path: "/api/v0/keys", op: "createKey", level: policy.Permissions, action: run.ActKeys,
 		at:      atNothing,
 		tag:     "API keys",
 		summary: "Create an API key",
@@ -132,7 +132,7 @@ var apiKeyRoutes = []route{
 			fail(403, "The caller's policy does not hold the key's: a Copy or Sandbox turn makes no key."),
 			fail(409, "There are too many keys: 200 keys work. Revoke one first; a key below a revoked key counts for nothing."), noKeys, storeFailed},
 		serve: plain((*API).createKey)},
-	{method: "GET", path: "/api/v0/keys", op: "listKeys", action: run.ActKeys,
+	{method: "GET", path: "/api/v0/keys", op: "listKeys", level: policy.Permissions, action: run.ActKeys,
 		at:      atNothing,
 		tag:     "API keys",
 		summary: "List API keys",
@@ -141,7 +141,7 @@ var apiKeyRoutes = []route{
 			"Any key may call this, and a Direct agent's turn.",
 		replies: []reply{ok(200, KeyList{}, "The keys."), noKeys, storeFailed},
 		serve:   plain((*API).listKeys)},
-	{method: "DELETE", path: "/api/v0/keys/{id}", op: "revokeKey", action: run.ActKeys,
+	{method: "DELETE", path: "/api/v0/keys/{id}", op: "revokeKey", level: policy.Permissions, action: run.ActKeys,
 		at:      atNothing,
 		idDoc:   "An API key's id (key_ and 16 hex digits), from GET /api/v0/keys.",
 		tag:     "API keys",

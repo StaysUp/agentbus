@@ -17,6 +17,7 @@ import (
 	"github.com/staysup/agentbus/adapter/anthropic"
 	"github.com/staysup/agentbus/adapter/openai"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/testwait"
 )
 
@@ -30,6 +31,9 @@ func (f guardFunc) AllowOnce(session, turn string) []string { return nil }
 // Unlisted is Allow for the fake, so a test with only a forbid list keeps its
 // meaning: a command on no list runs. The real guard returns Ask or Refuse.
 func (f guardFunc) Unlisted(session, turn string) Decision { return Allow }
+
+// Replaced is none for the fake: no tool is replaced.
+func (f guardFunc) Replaced(session, turn string) []harness.Replacement { return nil }
 
 // guardGateway is a gateway with forbid = ["git push"] on turn s1/t_1, in
 // front of a vendor that answers every model call with reply.

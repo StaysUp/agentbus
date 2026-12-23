@@ -129,7 +129,7 @@ func TestControlAwayPastTheLeaseFirstCall(t *testing.T) {
 			}
 		}},
 		{"pin login, three hours", 3 * time.Hour, func(t *testing.T, q *Queue, r, other Runner, a Attempt) {
-			if _, err := q.PinLogin(r.ID, a.ID, 1, false); err != nil {
+			if _, err := q.PinLogin(r.ID, a.ID, 1, LoginChoice{}); err != nil {
 				t.Fatalf("the first pin login: %v", err)
 			}
 		}},
@@ -503,7 +503,7 @@ func TestControlAwayInsideOneTransactionJudgesOneInstant(t *testing.T) {
 			return err
 		}},
 		{"pin login", func(q *Queue, r Runner, a Attempt) error {
-			_, err := q.PinLogin(r.ID, a.ID, 1, false)
+			_, err := q.PinLogin(r.ID, a.ID, 1, LoginChoice{})
 			return err
 		}},
 		{"read of the pinned rules", func(q *Queue, r Runner, a Attempt) error {

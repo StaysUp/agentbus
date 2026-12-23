@@ -13,7 +13,7 @@ import "github.com/staysup/agentbus/ids"
 func (q *Queue) CloseWorkspace(team string, ws ids.WorkspaceID, machine string, by *By) (job Job, created bool, err error) {
 	q.applyMu.Lock()
 	defer q.applyMu.Unlock()
-	busy, err := q.jobsInFlight(team, ws, `'apply','discard','update','close'`)
+	busy, err := q.jobsInFlight(team, ws, `'apply','discard','update','close','remove'`)
 	if err != nil {
 		return Job{}, false, err
 	}

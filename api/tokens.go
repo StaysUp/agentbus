@@ -12,14 +12,16 @@ package api
 // What a Copy or Sandbox turn's token never does is the third: change the
 // settings, the saved agents or the tools, see or make tokens (none is ever
 // in a reply), follow a sign-in, or answer an approval (run.ActAdmin). A
-// Direct turn's token is its owner's grant and does all of these.
+// Direct turn's token is its owner's grant and does all of these. No turn's
+// token archives a session, a Direct one's included: an archive removes files,
+// and only the person or retention makes one (rename.go).
 //
 // One rule decides where a turn token works (inAuthority, readsWorkspace):
 // the sessions of the workspaces in its authority, by the turn's policy,
 // which its job names (jobs.TurnGrant). A Direct turn's authority is the
 // person's, every workspace, since it acts as the person with no wall. A
 // Copy or Sandbox turn's is its own workspace and the workspaces its session
-// made. Reads, search, asks, ons, rename, archive, stop, and a
+// made. Reads, search, asks, ons, rename, stop, and a
 // workspace's discard, update, close and apply all ask it.
 //
 // A request tree is the person's session (its root) and every session work

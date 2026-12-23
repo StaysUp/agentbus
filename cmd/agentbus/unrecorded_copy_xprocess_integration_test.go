@@ -215,8 +215,8 @@ func (s *unrecordedCopy) startRunner() {
 	if err != nil && !os.IsNotExist(err) {
 		s.t.Fatal(err)
 	}
-	env := append(os.Environ(), runnerFolderEnv(s.runnerHome),
-		"PATH="+s.fake+string(os.PathListSeparator)+os.Getenv("PATH"),
+	env := append(ownEnv(s.t).Environ(), runnerFolderEnv(s.runnerHome),
+		"PATH="+s.fake+string(os.PathListSeparator)+ownEnv(s.t).Getenv("PATH"),
 		"ABTEST_FAKE_AGENT=1", "ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CODEX_HOME="+s.t.TempDir(),
 		// Full Copy has the unreadable-directory failure and supports resetting
 		// the copy. An overlay runner can read the directory and cannot reset it.

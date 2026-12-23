@@ -74,6 +74,82 @@ func (q *Queue) CreateTurnLinked(team, key string, spec Spec, links Links, lim L
 	return q.create(team, KindTurn, key, spec, links, budget, string(spec.Session), deliver)
 }
 
+// Opening is what a turn that opens its own session (a one-call first turn,
+// POST /api/v0/turns with a folder) writes only if its job is made: the ons
+// over the new session, and the session itself in control's record.
+type Opening struct {
+	// Ons are written in the job's transaction (registerWatchOnTx).
+	Ons []WatchOnRequest
+	// Record writes the session to control's record, from inside the job's
+	// transaction, as WithLive nests a write: it must never call the queue.
+	// An error makes nothing and is returned. Its writes must be idempotent,
+	// as a retry runs it again when the record took them and the job's
+	// commit then failed.
+	Record func() error
+}
+
+// opening is what createAt takes of a turn a caller asked for by POST
+// /api/v0/turns: its key in its caller's scope and its fingerprint (asked),
+// and, for a turn that opens its session, the write of that session, run
+// last in the job's transaction (write; nil for a turn of a session that is
+// there).
+type opening struct {
+	asked Asked
+	write func(*sql.Tx) error
+}
+
+// CreateAskedTurn is CreateTurnLinked for a turn a caller asked for in a
+// session that is there, by POST /api/v0/turns: its key is k's, in k's
+// scope, and matched on k's fingerprint, as TurnOfKey matches it.
+func (q *Queue) CreateAskedTurn(team string, k Asked, spec Spec, links Links, lim Limits) (Job, bool, error) {
+	if k.Key != "" && k.Sent == "" {
+		return Job{}, false, ErrBadState // a key with no request to match
+	}
+	var budget *Limits
+	if links.Chain != nil && links.Chain.By != "" {
+		budget = &lim
+	}
+	return q.createAt(team, KindTurn, k.Key, spec, links, budget, string(spec.Session), nil, nil, nil, &opening{asked: k})
+}
+
+// CreateOpeningTurn is CreateAskedTurn for a turn that opens its session.
+// Its key is matched on k's fingerprint of every field the request sent,
+// and on nothing control filled in; the fingerprint is never stored but in
+// its hash. It is the same job write (createAt), which writes open's ons and runs its Record
+// last in the job's transaction, once every refusal was checked and the job
+// is written. So a refused turn leaves nothing, and its key is unused. A
+// retry whose key made a job gets that job and writes nothing again. What
+// can still be left is a fault: Record took its writes and the job's commit
+// failed, which leaves a session with no turn and no on.
+func (q *Queue) CreateOpeningTurn(team string, k Asked, spec Spec, links Links, lim Limits, open Opening) (Job, bool, error) {
+	if k.Sent == "" {
+		return Job{}, false, ErrBadState // a request named by nothing
+	}
+	var budget *Limits
+	if links.Chain != nil && links.Chain.By != "" {
+		budget = &lim
+	}
+	if len(open.Ons) > 0 {
+		// The order every on write takes (RegisterWatchOn, FireOns): watchMu,
+		// then the writer.
+		q.watchMu.Lock()
+		defer q.watchMu.Unlock()
+	}
+	then := func(tx *sql.Tx) error {
+		for _, w := range open.Ons {
+			_, err := q.registerWatchOnTx(tx, team, w)
+			if err != nil && !errors.Is(err, errFound) {
+				return err
+			}
+		}
+		if open.Record != nil {
+			return open.Record()
+		}
+		return nil
+	}
+	return q.createAt(team, KindTurn, k.Key, spec, links, budget, string(spec.Session), nil, nil, nil, &opening{asked: k, write: then})
+}
+
 // CreateCommand makes an exec job: a command an agent's turn handed to
 // AgentBus (POST /api/v0/commands), in the asking turn's workspace (spec),
 // asked by the turn links names, held to lim as work that turn asked for, with
@@ -313,7 +389,7 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 	} else if root != "" {
 		links.Chain = &Chain{Root: root, Depth: depth}
 	}
-	d, _, err := q.createAt(team, KindTurn, ResultKey(onID, j.ID, toSession), spec, links, budget, string(spec.Session), nil, nil, guard)
+	d, _, err := q.createAt(team, KindTurn, ResultKey(onID, j.ID, toSession), spec, links, budget, string(spec.Session), nil, nil, guard, nil)
 	var removed *RunnerRemovedError
 	var limit *LimitError
 	switch {

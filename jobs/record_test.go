@@ -58,12 +58,12 @@ func TestRecordRoute(t *testing.T) {
 	if code := send(t, srv, a.Token, "POST", path, batch, &ack); code != 200 || ack.Stored != 0 {
 		t.Fatalf("the same batch again: %d %+v", code, ack)
 	}
-	// The two runners' runner.enrolled are in no session.
+	// The two runners' runner.enrolled and the turn's turn.asked are in no session.
 	recs, _ := st.After(0, store.Filter{Session: session, Only: true}, 100)
 	if len(recs) != 2 {
 		t.Fatalf("%d events stored, want 2", len(recs))
 	}
-	if all, _ := st.After(0, store.Filter{}, 100); len(all) != 4 || !strings.Contains(string(all[0].Data), `"kind":"runner.enrolled","time"`) || !strings.Contains(string(all[0].Data), `"runner":"`+testConnector+`"`) || strings.Contains(string(all[0].Data), a.Runner.ID) {
+	if all, _ := st.After(0, store.Filter{}, 100); len(all) != 5 || !strings.Contains(string(all[0].Data), `"kind":"runner.enrolled","time"`) || !strings.Contains(string(all[0].Data), `"runner":"`+testConnector+`"`) || strings.Contains(string(all[0].Data), a.Runner.ID) {
 		t.Fatalf("%d events, first %s", len(all), all[0].Data)
 	}
 	for _, r := range recs {
@@ -134,11 +134,11 @@ func TestRunnerIdentityBeforeStart(t *testing.T) {
 		t.Fatalf("record: %d %+v", code, ack)
 	}
 	records, err := st.After(0, store.Filter{Turn: taken.Job.Turn}, 10)
-	if err != nil || len(records) != 1 {
+	if err != nil || len(records) != 2 || records[0].Kind != event.TurnAsked { // control's own, then the runner's
 		t.Fatalf("recorded events: %d %v", len(records), err)
 	}
 	var e event.Event
-	if err := json.Unmarshal(records[0].Data, &e); err != nil {
+	if err := json.Unmarshal(records[1].Data, &e); err != nil {
 		t.Fatal(err)
 	}
 	if e.From == nil || e.From.Kind != event.CallerPerson || string(e.From.ID) != st.Owner() ||

@@ -658,7 +658,7 @@ func TestSteerNeverPassesABarrier(t *testing.T) {
 				now := c.now()
 				due, links = &now, Links{Because: &Because{On: "on_x", Event: "evt_x", Seq: 1}}
 			}
-			bar, _, err := q.createAt(DefaultTeam, kind, "", Spec{Workspace: "ws_c"}, links, nil, "", nil, due, nil)
+			bar, _, err := q.createAt(DefaultTeam, kind, "", Spec{Workspace: "ws_c"}, links, nil, "", nil, due, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -732,7 +732,7 @@ func TestSteerBeforeABarrierIsGiven(t *testing.T) {
 	r, at, _, send = barred(t, q)
 	heldCopy(t, q, r)
 	later := c.now().Add(lease / 3) // within the attempt's lease
-	p, _, err := q.createAt(DefaultTeam, KindPutAway, "", Spec{Workspace: "ws_c"}, Links{Because: &Because{On: "on_x", Event: "evt_x", Seq: 1}}, nil, "", nil, &later, nil)
+	p, _, err := q.createAt(DefaultTeam, KindPutAway, "", Spec{Workspace: "ws_c"}, Links{Because: &Because{On: "on_x", Event: "evt_x", Seq: 1}}, nil, "", nil, &later, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -770,7 +770,7 @@ func TestSteerClaimOutlivesAPutAwayComingDue(t *testing.T) {
 	q, c := open(t)
 	r, at, _, send := barred(t, q)
 	later := c.now().Add(lease / 3) // within the attempt's lease
-	if _, _, err := q.createAt(DefaultTeam, KindPutAway, "", Spec{Workspace: "ws_c"}, Links{}, nil, "", nil, &later, nil); err != nil {
+	if _, _, err := q.createAt(DefaultTeam, KindPutAway, "", Spec{Workspace: "ws_c"}, Links{}, nil, "", nil, &later, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	msg := send("also fix the README")

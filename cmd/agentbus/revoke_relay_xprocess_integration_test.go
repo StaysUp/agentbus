@@ -49,7 +49,8 @@ func TestXProcRevokeEndsRelayedKeyAtOnce(t *testing.T) {
 
 	folder := t.TempDir()
 	x := startServerEnv(t, []string{"AGENTBUS_TEST_UPSTREAM=" + vendor.URL,
-		"AGENTBUS_TEST_OPENROUTER_UPSTREAM=" + vendor.URL, "AB_TEST_OR_KEY=" + orKey}, "claude")
+		"AGENTBUS_TEST_OPENROUTER_UPSTREAM=" + vendor.URL}, "claude")
+	x.setModelKey("openrouter", orKey)
 	dir := t.TempDir()
 	report, release := filepath.Join(dir, "report.json"), filepath.Join(dir, "release")
 	// The agent makes one call, reports its environment, then waits.

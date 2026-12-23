@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -40,7 +39,7 @@ func TestShellTurnRunsOnlyItsOwnPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	eng, err := engine.New(engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787", ToolsFiles: t.TempDir(),
+	eng, err := engine.New(engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787", ToolsFiles: t.TempDir(), TurnTempRoot: t.TempDir() + "/ab", TurnTempOwner: "test",
 		Wire:     runWire(getenv, func() []string { return environ }, func(string) (string, error) { return self, nil }, nil),
 		Settings: settings.NewFiles(data), Logf: t.Logf})
 	if err != nil {
@@ -171,7 +170,7 @@ func TestShellTurnsAloneLeaveASessionUnrun(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	eng, err := engine.New(engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787", ToolsFiles: t.TempDir(),
+	eng, err := engine.New(engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787", ToolsFiles: t.TempDir(), TurnTempRoot: t.TempDir() + "/ab", TurnTempOwner: "test",
 		Wire:     runWire(func(string) string { return "" }, func() []string { return environ }, func(string) (string, error) { return self, nil }, nil),
 		Settings: settings.NewFiles(data), Logf: t.Logf})
 	if err != nil {
@@ -215,7 +214,7 @@ func TestShellTurnEndsWhatItStarted(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	eng, err := engine.New(engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787", ToolsFiles: t.TempDir(), RunGrace: time.Second,
+	eng, err := engine.New(engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787", ToolsFiles: t.TempDir(), TurnTempRoot: t.TempDir() + "/ab", TurnTempOwner: "test", RunGrace: time.Second,
 		Wire:     runWire(func(string) string { return "" }, func() []string { return environ }, nil, nil),
 		Settings: settings.NewFiles(data), Logf: t.Logf})
 	if err != nil {
@@ -240,7 +239,7 @@ func TestShellTurnEndsWhatItStarted(t *testing.T) {
 	if err != nil || pid <= 0 {
 		t.Fatalf("pid %q", b)
 	}
-	waitFor(t, "the process the shell turn left to end", func() bool { return syscall.Kill(pid, 0) != nil })
+	waitFor(t, "the process the shell turn left to end", func() bool { return !alive(pid) })
 	if _, err := os.Stat(late); err == nil {
 		t.Fatal("a process the shell turn left running wrote after the turn ended")
 	}

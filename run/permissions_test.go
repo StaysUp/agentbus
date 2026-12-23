@@ -143,7 +143,7 @@ func TestBrokenPermissionsRefusesTurn(t *testing.T) {
 	}
 	t.Cleanup(func() { st.Close() })
 	var wired atomic.Int32
-	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
+	e, err := New(Config{TurnTempRoot: testTurnTempRoot(t), TurnTempOwner: "test", Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 		Wire: func(agent, baseURL string, _ Access) (Launch, error) { wired.Add(1); return Launch{}, ErrNotFound }})
 	if err != nil {
 		t.Fatal(err)
@@ -184,7 +184,7 @@ func TestUnknownAccessHoldsNoSlot(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(),
+	e, err := New(Config{TurnTempRoot: testTurnTempRoot(t), TurnTempOwner: "test", Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(),
 		Wire: func(agent, baseURL string, _ Access) (Launch, error) { return Launch{}, ErrNotFound }})
 	if err != nil {
 		t.Fatal(err)
@@ -216,7 +216,7 @@ func TestUnreachableSettingsRefuseTurn(t *testing.T) {
 	remote := &settings.Remote{Server: "http://127.0.0.1:1", Local: t.TempDir()}
 	remote.Enrolled("rn_1", "rt_x")
 	var wired atomic.Int32
-	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: remote,
+	e, err := New(Config{TurnTempRoot: testTurnTempRoot(t), TurnTempOwner: "test", Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: remote,
 		Wire: func(agent, baseURL string, _ Access) (Launch, error) { wired.Add(1); return Launch{}, ErrNotFound }})
 	if err != nil {
 		t.Fatal(err)
@@ -294,7 +294,7 @@ func TestSubagentRuleChangesNothing(t *testing.T) {
 		mode(&spec)
 		env, _ := h.WireOpenRouter(harness.OpenRouterWire{Base: "http://b/openrouter", KeyEnv: "K", Model: "m"})
 		return strings.Join(h.Args(spec), "\x00") + "\x01" + strings.Join(harness.TurnEnv(h, spec, env), "\x00") +
-			"\x01" + h.Refuse(spec) + "\x01" + strings.Join(harness.Unkept(h), "\x00")
+			"\x01" + harness.Refusal(h, spec) + "\x01" + strings.Join(harness.Unkept(h), "\x00")
 	}
 	for _, h := range harness.All() {
 		for mode, m := range modes {

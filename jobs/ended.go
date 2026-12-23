@@ -59,6 +59,13 @@ func recordTurnEnded(rec appender, j queue.Job, result []byte, state, reason str
 	}
 	switch j.Kind {
 	case queue.KindTurn:
+		// A continue that was dropped says it was not needed, and why
+		// (queue/retry.go).
+		if reason == queue.ReasonSuperseded || reason == queue.ReasonNotContinued {
+			if r, _ := queue.ReadResult(result); r.Error != "" {
+				reason = r.Error
+			}
+		}
 		return rec.AppendOnce(event.Event{ID: endedID(j.ID), Kind: event.TurnEnded, Time: now,
 			Turn: j.Turn, JobSession: j.Session, JobWorkspace: string(j.Spec.Workspace), State: state, Error: reason, AgentID: j.Spec.AgentID, Origin: jobOrigin(j),
 			Message: j.Links.Message, EndSeq: j.EndSeq, KeyID: j.Links.KeyID, KeyName: j.Links.KeyName, Policy: PolicyOf(j).Mode})

@@ -21,7 +21,6 @@ import (
 // 595e01f2431dfaa9).
 func TestXProcSessionStartedWithALineTakesTheNextTurn(t *testing.T) {
 	t.Parallel()
-	ownEnv(t).Setenv("AB_TEST_OR_KEY", "test-key-value-resumable")
 	folder := t.TempDir()
 	var mu sync.Mutex
 	var bodies []string
@@ -35,6 +34,7 @@ func TestXProcSessionStartedWithALineTakesTheNextTurn(t *testing.T) {
 	}))
 	t.Cleanup(upstream.Close)
 	x := startServerEnv(t, []string{"AGENTBUS_TEST_OPENROUTER_UPSTREAM=" + upstream.URL})
+	x.setModelKey("openrouter", testORKey)
 	code, raw := x.post("/api/v0/agents", map[string]any{"mode": "direct", "name": "GLM", "harness": "opencode",
 		"access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"})
 	var ag struct {

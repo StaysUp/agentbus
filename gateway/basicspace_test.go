@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"encoding/base64"
+	"github.com/staysup/agentbus/tokenshape"
 	"net/http"
 	"runtime"
 	"strings"
@@ -32,7 +33,7 @@ func TestBasicWithWhitespaceInsideItsBase64(t *testing.T) {
 		req.Header["Authorization"] = []string{v}
 		return vendorRefused(req, true)
 	}
-	for _, tok := range []string{PersonTokenPrefix + "0123456789abcdef", TokenPrefix + "Zq9_x-0123456789"} {
+	for _, tok := range []string{tokenshape.PersonTokenPrefix + "0123456789abcdef", tokenshape.TokenPrefix + "Zq9_x-0123456789"} {
 		for _, data := range []string{"user:" + tok, tok + ":", tok + ":x", "a-long-user-name:" + tok} {
 			enc := b64(data)
 			if why := refuse("Basic " + enc); why != vendorAgentBusToken {
@@ -106,7 +107,7 @@ func TestBasicReadAsLenientDecodersRead(t *testing.T) {
 		return vs
 	}
 	// "\xfb\xff\xfe" makes base64 with '+' and '/', so base64url's differs.
-	for _, tok := range []string{PersonTokenPrefix + "0123456789abcdef", TokenPrefix + "Zq9_x-0123456789"} {
+	for _, tok := range []string{tokenshape.PersonTokenPrefix + "0123456789abcdef", tokenshape.TokenPrefix + "Zq9_x-0123456789"} {
 		for _, data := range []string{tok + ":", tok + ":x", "user:" + tok, "\xfb\xff\xfe:" + tok, tok + ":\xfb\xff\xfe"} {
 			for _, v := range shapes(data) {
 				if why := refuse(v); why != vendorAgentBusToken {
@@ -133,7 +134,7 @@ func TestBasicReadAsLenientDecodersRead(t *testing.T) {
 	}
 }
 
-// valueForms allocates in proportion to a value, however many places it is
+// tokenshape.Forms allocates in proportion to a value, however many places it is
 // decoded from (review, 2026-12-21: each place copied the rest of its field,
 // so a value of n places cost n² bytes). "A." decodes to zero bytes, one
 // field with no ':', and each '.' is a place: no token ends a search early.
@@ -145,7 +146,7 @@ func TestValueFormsAllocatesLinearly(t *testing.T) {
 			var before, after runtime.MemStats
 			runtime.GC()
 			runtime.ReadMemStats(&before)
-			if forms := valueForms(v); len(forms) != 1 {
+			if forms := tokenshape.Forms(v); len(forms) != 1 {
 				t.Fatalf("read %d forms of %d bytes of zeros", len(forms), n)
 			}
 			runtime.ReadMemStats(&after)

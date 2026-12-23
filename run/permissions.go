@@ -106,6 +106,7 @@ func writesFor(h harness.Harness, folder string, perm settings.Policy, protect [
 	// Temporary glue: mapping tool:edit to harness edit writes until AgentBus's own loop replaces each harness.
 	rules := gateway.Rules{Allow: perm.Allow, Ask: perm.Ask, Forbid: perm.Forbid}
 	if dec, _ := gateway.DecideTool(rules, "tool:edit"); dec != gateway.Allow {
+		w.Withheld = true
 		return w, ""
 	}
 	w.Edit, why = h.Edit(appendReal(nil, folder), w.Protect)

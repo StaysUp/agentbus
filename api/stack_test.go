@@ -14,6 +14,7 @@ import (
 	"github.com/staysup/agentbus/blobs"
 	"github.com/staysup/agentbus/connector"
 
+	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/jobs"
@@ -22,6 +23,7 @@ import (
 	"github.com/staysup/agentbus/runner"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 	"github.com/staysup/agentbus/wall"
 )
 
@@ -47,6 +49,9 @@ type stack struct {
 	// wrap, when set, stands between every caller, the runner among them,
 	// and the API: a test holds a request there to make an order happen.
 	wrap func(http.Handler) http.Handler
+	// holdsReport says wrap holds the runner's first report back, so
+	// stackEnv returns without it.
+	holdsReport bool
 }
 
 // passWall is a stand-in for the wall that runs the harness as it is.
@@ -92,7 +97,7 @@ func stackEnv(t *testing.T, s stack) *env {
 	// A Copy turn runs in a wall. These tests are not about the wall, so the
 	// stand-in runs the harness as it is (run/wall_integration_test.go and
 	// package wall test the wall itself).
-	runCfg := run.Config{Store: st, BaseURL: base, ToolsFiles: t.TempDir(), Wire: s.wire, Settings: cfgStore,
+	runCfg := run.Config{Store: st, BaseURL: base, ToolsFiles: t.TempDir(), TurnTempRoot: t.TempDir() + "/ab", TurnTempOwner: "test", Wire: s.wire, Settings: cfgStore,
 		RunGrace: s.grace, OutputGrace: s.outputGrace, Wall: passWall,
 		// Its turns' scripts print a result line first and then hold, which
 		// no harness does: the done grace would end every held turn.
@@ -119,6 +124,10 @@ func stackEnv(t *testing.T, s stack) *env {
 	// stopped while its test still used it (2026-12-18). The service
 	// never stops a turn for that; neither may its tests.
 	q.ExtendLeasesWhenAway(jobs.Lease)
+	// A folder answer (a folder check, a home's files, a turn's processes)
+	// waits for what the test does, as a turn's route does (turnWait): a
+	// loaded machine's runner that answers late is no refusal.
+	q.SetFolderLimit(time.Hour)
 	fr, err := folders.Open(filepath.Join(dir, "folders.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -185,5 +194,16 @@ func stackEnv(t *testing.T, s stack) *env {
 		q.Close()
 		st.Close()
 	})
-	return &env{srv: srv, api: a, store: st, port: port, q: q, eng: eng, fr: fr, workdir: filepath.Join(dir, "sessions"), runs: true, away: away}
+	e := &env{srv: srv, api: a, store: st, port: port, q: q, eng: eng, fr: fr, workdir: filepath.Join(dir, "sessions"), runs: true, away: away}
+	// The runner's first report is the last event the stack writes of its
+	// own. A test that began before it saw one event more than it made
+	// (TestGetTurn, 2026-12-23).
+	if s.holdsReport {
+		return e
+	}
+	testwait.Until(t, "the runner's first report in the record", func() bool {
+		evs, err := st.EventsOfKind(string(event.RunnerReported), 0, 1)
+		return err == nil && len(evs) == 1
+	})
+	return e
 }

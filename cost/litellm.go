@@ -132,17 +132,24 @@ func parseEntry(name string, entry map[string]json.RawMessage) (Price, bool) {
 		p.LongTiers = long
 	}
 
-	var extra map[string]float64
+	var extra map[string]json.RawMessage
 	if b, ok := entry["provider_specific_entry"]; ok && json.Unmarshal(b, &extra) == nil {
-		if us, ok := extra["us"]; ok && us > 0 {
-			p.Residency = us
+		var us *float64
+		if raw, ok := extra["us"]; ok && json.Unmarshal(raw, &us) == nil && us != nil && *us > 0 {
+			p.Residency = *us
 		}
-		if f, ok := extra["fast"]; ok && f > 0 && p.Tiers[Fast] == nil && p.Tiers[Standard] != nil {
-			fast := Rates{}
-			for cl, rate := range p.Tiers[Standard] {
-				fast[cl] = rate * f
+		var f *float64
+		if raw, ok := extra["fast"]; ok && json.Unmarshal(raw, &f) == nil && f != nil && *f > 0 {
+			for _, tiers := range []map[Tier]Rates{p.Tiers, p.LongTiers} {
+				if tiers == nil || tiers[Fast] != nil || tiers[Standard] == nil {
+					continue
+				}
+				fast := Rates{}
+				for cl, rate := range tiers[Standard] {
+					fast[cl] = rate * *f
+				}
+				tiers[Fast] = fast
 			}
-			p.Tiers[Fast] = fast
 		}
 	}
 	if len(p.Tiers) == 0 && len(p.LongTiers) == 0 {

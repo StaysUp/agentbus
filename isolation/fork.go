@@ -68,7 +68,7 @@ func openFork(r Request) (*Space, error) {
 		return nil, err // a copy of its own, never moved aside for a new one
 	}
 	ctx := ctxOf(r)
-	s := &Space{ID: r.ID, Backend: Copy, Ref: src.Ref, Root: filepath.Join(r.Workdir, r.ID), Workdir: r.Workdir,
+	s := &Space{ID: r.ID, Key: r.Key.String(), Backend: Copy, Ref: src.Ref, Root: filepath.Join(r.Workdir, r.ID), Workdir: r.Workdir,
 		Folders: append([]SpaceFolder(nil), src.Folders...), Nested: src.Nested, NoGitBelow: true,
 		From: src.ID, FromCheckpoint: r.FromCheckpoint, stop: ctx}
 	s.Dir = s.Root
