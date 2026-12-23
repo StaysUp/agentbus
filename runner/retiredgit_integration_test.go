@@ -137,7 +137,7 @@ func TestRetiredWorktreeWorkspace(t *testing.T) {
 		t.Fatalf("the refused first job made a copy: %v", err)
 	}
 
-	if err := r.remove(queue.Workspace{Kind: queue.WorkspaceWorktree, Space: ws}); err != nil {
+	if err := r.remove(queue.Workspace{Kind: queue.WorkspaceWorktree, Space: ws}, keyOf(t, ws)); err != nil {
 		t.Fatalf("close: %v", err)
 	}
 	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {

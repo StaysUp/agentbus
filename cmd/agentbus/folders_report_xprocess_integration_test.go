@@ -37,10 +37,11 @@ func TestXProcTypedFolderOnRemoteRunnerUnderUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := append(ownEnv(t).Environ(), "AGENTBUS_HOME="+home, "AGENTBUS_TEST_PROBE_MS=3000")
-	addr := freeAddr(t)
-	t.Cleanup(func() { waitRunnerGone(t, home) })
-	startUp(t, bin, "up", addr, env)
-	x := &xproc{t: t, bin: bin, serverHome: home, base: "http://" + addr, tok: readToken(t, home)}
+	// Cleanups run last first: up stops (startUp's), then its runner leaves.
+	var up *upProc
+	t.Cleanup(func() { waitRunnerGone(t, home, up.listens()) })
+	up = startUp(t, bin, "up", "", env)
+	x := &xproc{t: t, bin: bin, serverHome: home, base: "http://" + up.addr, tok: readToken(t, home)}
 	t.Cleanup(func() {
 		if t.Failed() {
 			for _, f := range []string{"service.log", "runner.out"} {

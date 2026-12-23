@@ -1,2 +1,2 @@
-- Showing how many jobs are ahead of a turn no longer loads each job's
-  full history.
+- Counting the jobs ahead of a turn reads only the count, not each
+  job's id.

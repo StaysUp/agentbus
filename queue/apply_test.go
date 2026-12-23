@@ -203,24 +203,26 @@ func TestDiscardMakesDroppedTurnsUnappliable(t *testing.T) {
 	}
 }
 
-// A session-less discard is routed by its workspace COPY key to the runner that
-// holds the copy: another runner on the same machine, which does not hold it,
-// cannot take it (Take keys affinity by the copy key, not `session IS NULL`).
+// A session-less discard is routed by its workspace COPY key to the machine
+// that holds the copy (Take keys affinity by the copy key, not `session IS
+// NULL`): a runner of another machine never takes it, and any sign-in of the
+// copy's machine does, the one that made the copy or not (copyMachine).
 func TestDiscardRoutesToTheCopyRunner(t *testing.T) {
 	q, _ := open(t)
 	a := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
-	b := twinRunner(t, q, &Capabilities{Wall: testWall(), Machine: conA}) // same machine, no copy
+	far := twinRunner(t, q, &Capabilities{Wall: testWall(), Machine: conB}) // another machine
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	runJob(t, q, a, Result{Changeset: hexOf('1'), Checkpoint: "cp1"}) // the copy lands on runner a
+	runJob(t, q, a, Result{Changeset: hexOf('1'), Checkpoint: "cp1"}) // the copy lands on conA
 	ws := ids.WorkspaceID(first.Session)
 	if _, created, err := q.Discard(DefaultTeam, ws, conA, nil); err != nil || !created {
 		t.Fatalf("discard: created %v err %v", created, err)
 	}
-	if got := takes(t, q, b); got != "" {
-		t.Fatalf("runner b, which holds no copy, took the discard %s", got)
+	if got := takes(t, q, far); got != "" {
+		t.Fatalf("a runner of another machine took the discard %s", got)
 	}
-	if got := takes(t, q, a); got == "" {
-		t.Fatal("runner a, which holds the copy, did not take the discard")
+	b := twinRunner(t, q, &Capabilities{Wall: testWall(), Machine: conA}) // conA, a sign-in that made no copy
+	if got := takes(t, q, b); got == "" {
+		t.Fatal("a sign-in of the copy's machine did not take the discard")
 	}
 }
 
@@ -651,7 +653,7 @@ func TestApplyNeedsItsMachine(t *testing.T) {
 // starts before it.
 func TestDiffFromIsTheLastTurnControlHolds(t *testing.T) {
 	q, c := open(t)
-	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall()})
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", Folder: "/x", Isolate: true})
 	t1 := runJob(t, q, rn, Result{Changeset: hexOf('1'), Changes: &workspace.Changes{To: "t_end1"}})
 	if t1.ID != first.ID {
@@ -737,7 +739,7 @@ func TestSessionEndsWithItsFirstTurn(t *testing.T) {
 // A session whose first turn finished with its workspace goes on.
 func TestSessionGoesOnAfterItsFirstFinish(t *testing.T) {
 	q, _ := open(t)
-	rn := capsRunner(t, q, nil, nil)
+	rn := capsRunner(t, q, nil, &Capabilities{Machine: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", Folder: "/x"})
 	runJob(t, q, rn, Result{})
 	if _, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Session: ids.SessionID(first.Session), Prompt: "next"}, Links{}); err != nil {

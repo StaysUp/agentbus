@@ -24,7 +24,13 @@ const BlobPath = "/api/v0/runner/blobs/"
 // PackPath is the route that takes a pack of blobs.
 const PackPath = "/api/v0/runner/packs"
 
-func (s *Server) blobsMissing(w http.ResponseWriter, r *http.Request, _ queue.Runner) {
+// blobsMissing answers which of the hashes asked the store lacks, or rn's
+// jobs do not reach: to rn, another session's blob is missing, exactly as a
+// blob nobody holds. It sends that blob again, which Put checks against its
+// hash. Scope is decided first, from rn's jobs alone (unreached), and the
+// store is asked only about the hashes in it: no part of the answer, an
+// error included, depends on whether the store holds a hash outside it.
+func (s *Server) blobsMissing(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
 	if s.cfg.Blobs == nil {
 		fail(w, http.StatusNotFound, "this service keeps no blob store")
 		return
@@ -34,13 +40,44 @@ func (s *Server) blobsMissing(w http.ResponseWriter, r *http.Request, _ queue.Ru
 		fail(w, http.StatusBadRequest, "the body must be one JSON object with hashes, at most 10000")
 		return
 	}
-	missing, err := s.cfg.Blobs.Missing(r.Context(), b.Hashes)
-	if err != nil {
-		fail(w, http.StatusBadRequest, "each hash must be 64 lowercase hex digits")
+	for _, h := range b.Hashes {
+		if !blobs.Valid(h) {
+			fail(w, http.StatusBadRequest, "each hash must be 64 lowercase hex digits")
+			return
+		}
+	}
+	if len(b.Hashes) == 0 {
+		writeJSON(w, http.StatusOK, blobs.MissingReply{Missing: []string{}})
 		return
 	}
-	if missing == nil {
-		missing = []string{}
+	far, err := s.unreached(r.Context(), rn, b.Hashes)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "the runner's jobs could not be read to check this read")
+		return
+	}
+	out := make(map[string]bool, len(far))
+	for _, h := range far {
+		out[h] = true
+	}
+	var near []string
+	for _, h := range b.Hashes {
+		if !out[h] {
+			near = append(near, h)
+		}
+	}
+	lacked, err := s.cfg.Blobs.Missing(r.Context(), near)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "the blob store could not be read")
+		return
+	}
+	for _, h := range lacked {
+		out[h] = true
+	}
+	missing := []string{}
+	for _, h := range b.Hashes {
+		if out[h] {
+			missing = append(missing, h)
+		}
 	}
 	writeJSON(w, http.StatusOK, blobs.MissingReply{Missing: missing})
 }

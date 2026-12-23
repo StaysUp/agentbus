@@ -35,6 +35,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/staysup/agentbus/clock"
 	"github.com/staysup/agentbus/queue"
 )
 
@@ -457,9 +458,9 @@ func (s *service) session(folder, tag string) (runResult, error) {
 				Count int `json:"count"`
 			} `json:"files"`
 		}
-		t0 := time.Now()
+		t0 := clock.Now()
 		code, err := s.call("GET", "/api/v0/turns/"+t.id+"/diff", nil, &diff)
-		*t.diff = time.Since(t0)
+		*t.diff = clock.Since(t0)
 		if err != nil || code != 200 || diff.Files == nil || diff.Files.Count == 0 {
 			return r, fmt.Errorf("diff of %s: %d %v, no changed files", t.id, code, err)
 		}
@@ -476,9 +477,9 @@ func (s *service) session(folder, tag string) (runResult, error) {
 		turn string
 		appl *time.Duration
 	}{{first.ws, first.id, &r.ApplyFirst}, {later.ws, later.id, &r.ApplyLater}} {
-		t0 := time.Now()
+		t0 := clock.Now()
 		result, err := s.apply(t.ws, t.turn)
-		*t.appl = time.Since(t0)
+		*t.appl = clock.Since(t0)
 		if err != nil || result != "applied" {
 			return r, fmt.Errorf("apply of %s (workspace %s): %v, result %q", t.turn, t.ws, err, result)
 		}
@@ -567,7 +568,7 @@ func (s *service) turn(body map[string]any, method *string) (turnDone, string, e
 	}
 	t0 := time.Now()
 	code, err := s.call("POST", "/api/v0/turns", body, &st)
-	reply := time.Since(t0)
+	reply := clock.Since(t0)
 	if err != nil || code != http.StatusAccepted || st.Turn == "" {
 		return turnDone{}, "", fmt.Errorf("POST /turns: %d %v %s", code, err, st.Error)
 	}
@@ -587,7 +588,7 @@ func (s *service) turn(body map[string]any, method *string) (turnDone, string, e
 			return turnDone{}, "", fmt.Errorf("the turn's job: %v", err)
 		}
 		if j.Ended != nil {
-			total, job = time.Since(t0), j
+			total, job = clock.Since(t0), j
 			break
 		}
 		if time.Now().After(deadline) {

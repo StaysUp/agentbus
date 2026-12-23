@@ -33,26 +33,26 @@ func TestSandboxKeepsTheVendorsChecks(t *testing.T) {
 				t.Errorf("copy %t: a turn with no edit rule allows edits: %q", copyTurn, a)
 			}
 		}
-		if (claude{}).Refuse(noEdit(false)) != "" {
+		if Refusal(claude{}, noEdit(false)) != "" {
 			t.Error("claude refuses a Sandbox turn that may not edit: its own checks keep it")
 		}
 	})
 
 	t.Run("codex", func(t *testing.T) {
-		if why := (codex{}).Refuse(noEdit(false)); why != codexWalledNoEdit {
+		if why := Refusal(codex{}, noEdit(false)); why != codexWalledNoEdit {
 			t.Errorf("a Sandbox codex turn that may not edit: refusal %q, want %q", why, codexWalledNoEdit)
 		}
 		edit := noEdit(false)
 		edit.Writes = Writes{Edit: []string{"/f"}}
-		if why := (codex{}).Refuse(edit); why != "" {
+		if why := Refusal(codex{}, edit); why != "" {
 			t.Errorf("a Sandbox codex turn that may edit is refused: %q", why)
 		}
 		copyTurn := noEdit(true)
 		copyTurn.Writes = Writes{Edit: []string{"/f"}}
-		if why := (codex{}).Refuse(copyTurn); why != "" {
+		if why := Refusal(codex{}, copyTurn); why != "" {
 			t.Errorf("a Copy codex turn is refused: %q", why)
 		}
-		if why := (codex{}).Refuse(Turn{Prompt: "p"}); why != "" {
+		if why := Refusal(codex{}, Turn{Prompt: "p"}); why != "" {
 			t.Errorf("a Direct codex turn that may not edit is refused: %q (its read-only sandbox keeps it)", why)
 		}
 	})

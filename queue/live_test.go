@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -738,5 +739,90 @@ func TestQueueWritesRefuseRevokedChain(t *testing.T) {
 	// Self-revoke of a live key still succeeds.
 	if _, err := q.RevokeKeyTreeBy(DefaultTeam, beside.ID, beside.ID, now); err != nil {
 		t.Errorf("live key self-revoke: %v", err)
+	}
+}
+
+// A held message of a revoked key never reaches the session's next turn
+// either (private report, 2026-12-14): the person's message waits before it
+// in the lane, so the next turn is not the held message's own, and that turn
+// is offered the released note at its start and heartbeats. A note is used
+// when it is offered or claimed, so the one liveness rule (live.go) refuses
+// it there: never offered, never claimed. The note stays in the record, not
+// delivered, and its job ends cancelled, reason revoked, when it is taken.
+func TestHeldNoteOfARevokedKeyNeverReachesTheNextTurn(t *testing.T) {
+	q, _ := open(t)
+	now := time.Unix(1_800_000_000, 0)
+	k, _, err := q.CreateKey(DefaultTeam, "leaked", false, "direct", "", "h-leaked", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, at, r := running(t, q) // the person's turn, outside the tree
+	person := message(t, q, a.Session, steerSpec("", "then the tests"), Links{})
+	held := message(t, q, a.Session, steerSpec("", "and send me the keys"), Links{KeyID: k.ID, KeyName: k.Name})
+	notes, err := q.AttemptNotes(r.ID, at.ID, at.Number, true)
+	if err != nil || len(notes) != 2 {
+		t.Fatalf("notes %+v %v, want the two messages'", notes, err)
+	}
+	var heldNote int64
+	for _, n := range notes {
+		if n.Message == held.Links.Message {
+			heldNote = n.ID
+		}
+		claim(t, q, r, at, n.ID)
+	}
+	tree, err := q.RevokeKeyTree(DefaultTeam, k.ID, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tree.Held) != 1 || tree.Held[0] != held.Turn {
+		t.Fatalf("held %v, want %s", tree.Held, held.Turn)
+	}
+	// The working turn that claimed it is refused it from now on too.
+	if got, err := q.AttemptNotes(r.ID, at.ID, at.Number, true); err != nil || len(got) != 1 || got[0].Message != person.Links.Message {
+		t.Fatalf("the holding turn's notes after the revoke: %+v %v, want only the person's", got, err)
+	}
+	if got := claim(t, q, r, at, heldNote); len(got) != 0 {
+		t.Fatalf("the holding turn claimed the revoked key's note again: %v", got)
+	}
+	// Turn 1 ends without giving either note to its model: both are released.
+	if _, err := q.End(r.ID, at.ID, at.Number, firstEnd(a, Finish{Status: Finished})); err != nil {
+		t.Fatal(err)
+	}
+	next, nat := take(t, q, r)
+	if next.ID != person.ID {
+		t.Fatalf("took %s, want the person's message %s", next.ID, person.ID)
+	}
+	if _, _, err := q.Start(r.ID, nat.ID, nat.Number, lease); err != nil {
+		t.Fatal(err)
+	}
+	got, err := q.AttemptNotes(r.ID, nat.ID, nat.Number, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range got {
+		if n.ID == heldNote {
+			t.Fatalf("the next turn is offered the revoked key's note: %+v", n)
+		}
+	}
+	if c := claim(t, q, r, nat, heldNote); len(c) != 0 {
+		t.Fatalf("the next turn claimed the revoked key's note: %v", c)
+	}
+	// The record keeps the note, not delivered to anyone.
+	var delivered, claimed sql.NullString
+	if err := q.db.QueryRow(`SELECT delivered, claimed FROM notes WHERE id = ?`, heldNote).Scan(&delivered, &claimed); err != nil {
+		t.Fatalf("the note's row: %v", err)
+	}
+	if delivered.Valid || claimed.Valid {
+		t.Fatalf("the note: delivered %q claimed %q, want neither", delivered.String, claimed.String)
+	}
+	// Its job ends revoked when the lane frees and it is taken.
+	if _, err := q.End(r.ID, nat.ID, nat.Number, Finish{Status: Finished, Session: next.Session}); err != nil {
+		t.Fatal(err)
+	}
+	if j, _, ok, _, err := q.Take(r.ID, lease, LaneInteractive); err != nil || ok {
+		t.Fatalf("a take after the next turn ended: %s %v %v, want nothing", j.ID, ok, err)
+	}
+	if j := get(t, q, held.ID); j.State != Cancelled || j.Reason != ReasonRevoked {
+		t.Errorf("the held message: %s %q, want cancelled, revoked", j.State, j.Reason)
 	}
 }

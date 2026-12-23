@@ -274,7 +274,7 @@ func TestWatchQueriesUseTheirIndexes(t *testing.T) {
 			plan += detail + " | "
 		}
 		rows.Close()
-		if !strings.Contains(plan, "INDEX "+c.index+" ") {
+		if !strings.Contains(plan, "INDEX "+c.index+" ") || len(scansOf(plan, c.sql, "ons")) > 0 {
 			t.Errorf("%s does not use %s: %s", c.sql, c.index, plan)
 		}
 	}

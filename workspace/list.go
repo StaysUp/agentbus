@@ -31,13 +31,41 @@ type NotListed struct{ Folders []string }
 func (e *NotListed) Error() string        { return ErrNotListed.Error() }
 func (e *NotListed) Is(target error) bool { return target == ErrNotListed }
 
-// IsDotGit says whether name is .git as a disk may read it: in any case, and
-// with any of the characters HFS+ ignores in a name (zero-width joiners,
-// direction marks, a byte order mark) left out, as git's own is_hfs_dotgit
-// reads it. git never records a path through such a name, at any depth and on
-// every disk (its verify_path), so none is ever a file of the work: a snapshot
-// never holds one, and an apply never writes or removes one (Between).
+// IsDotGit says whether name is .git as a disk may read it, by git's own
+// rules (git 2.37.1: read-cache.c verify_path_internal, which refuses a path
+// part when either check below says .git). It is what git refuses:
+//
+//   - HFS+ (utf8.c is_hfs_dotgit): .git in any case, with the characters
+//     HFS+ leaves out of a name (zero-width joiners, direction marks, a byte
+//     order mark) anywhere in it.
+//   - NTFS (path.c is_ntfs_dotgit): .git or git~1 (its 8.3 short name), in
+//     any case but the "~1", then only dots and spaces (which Windows drops
+//     from a name's end), up to the end, a ":" (an alternate data stream,
+//     .git::$INDEX_ALLOCATION), or a slash or backslash. Git checks it at the
+//     start of the name and after each backslash, a separator on Windows.
+//
+// git never records a path through such a name, at any depth and on every
+// disk (core.protectNTFS is on by default, and AgentBus checks HFS+ too), so
+// none is ever a file of the work: a snapshot never holds one, and an apply
+// never writes or removes one (Between).
 func IsDotGit(name string) bool {
+	if isHFSDotGit(name) {
+		return true
+	}
+	for {
+		if isNTFSDotGit(name) {
+			return true
+		}
+		i := strings.IndexByte(name, '\\')
+		if i < 0 {
+			return false
+		}
+		name = name[i+1:]
+	}
+}
+
+// isHFSDotGit is git's is_hfs_dotgit for one name (utf8.c).
+func isHFSDotGit(name string) bool {
 	const want = ".git"
 	i := 0
 	for _, r := range name {
@@ -50,6 +78,37 @@ func IsDotGit(name string) bool {
 		i++
 	}
 	return i == len(want)
+}
+
+// isNTFSDotGit is git's is_ntfs_dotgit (path.c): s starts with .git or
+// git~1, in any case but the "~1", and then holds only dots and spaces up to
+// its end, a ":", a slash or a backslash.
+func isNTFSDotGit(s string) bool {
+	var rest string
+	switch {
+	case len(s) >= 4 && s[0] == '.' && asciiGit(s[1:4]):
+		rest = s[4:]
+	case len(s) >= 5 && asciiGit(s[:3]) && s[3:5] == "~1":
+		rest = s[5:]
+	default:
+		return false
+	}
+	for i := 0; i < len(rest); i++ {
+		switch rest[i] {
+		case '/', '\\', ':':
+			return true
+		case '.', ' ':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// asciiGit says whether the three bytes of s are g, i and t, each in either
+// case, as git compares them: byte by byte, no other folding.
+func asciiGit(s string) bool {
+	return (s[0] == 'g' || s[0] == 'G') && (s[1] == 'i' || s[1] == 'I') && (s[2] == 't' || s[2] == 'T')
 }
 
 // hfsIgnored says whether HFS+ leaves r out when it compares names: the list

@@ -68,13 +68,18 @@ func ownGit(ctx context.Context, dir, name, tmp string) error {
 	}
 	defer os.RemoveAll(scratch)
 	built := filepath.Join(scratch, ".git")
-	// The repo's excludes file is read inside the copy only: a path out of
-	// it is never read.
+	// The repo's excludes file is read inside the copy only, and only when
+	// it is a regular file there (readInRoot): a path out of it, a link or a
+	// named pipe a turn put there is never opened.
 	excludes := func(p string) ([]byte, error) {
 		if filepath.IsAbs(p) {
 			return nil, fs.ErrNotExist
 		}
-		return rt.ReadFile(p)
+		b, ok := readInRoot(rt, p)
+		if !ok {
+			return nil, fs.ErrNotExist
+		}
+		return b, nil
 	}
 	if err := buildStandalone(ctx, from, from, built, true, excludes); err != nil {
 		if ctx.Err() != nil {

@@ -14,7 +14,7 @@ and no screens. Cockpits and programs are clients of the API and live in their o
 
 ## Build and test
 
-You need Go 1.27.1 or later.
+You need Go 1.27.5 or later.
 
 ```sh
 go build ./cmd/agentbus && ./agentbus version
@@ -41,6 +41,12 @@ make test   # unit tests, a few seconds: use this while you work
 make gate   # gofmt, go vet, every test with -race, the build: run before every commit
 ```
 
+`make gate-fast` is the same gate with SQLite's own code (modernc.org/sqlite, modernc.org/libc) left
+out of the race detector, which is most of the slow tests' time: use it for the Mac landing gate and
+builders' runs. It misses a race with one or both sides inside SQLite's code, such as one handle used
+by two goroutines, and Go's pointer checks (checkptr) in those two packages. CI's Linux gate keeps the
+full check.
+
 Tests that start a child process or wait on real time (timeouts, sleeps, streams held open) carry
 `//go:build integration` and run only in `make gate`. Put a new test of that kind in a
 `*_integration_test.go` file. Helpers both kinds use stay in untagged files.
@@ -52,7 +58,10 @@ clock the test hands it (a `now` func, `AGENTBUS_TEST_CLOCK_SKEW_MS` across proc
 test is a bug, and a longer timeout is not its fix. `testwait.TestNoWallClockWaits` holds every
 test file to this; its list of exceptions only shrinks.
 
-CI runs `make gate` on Linux and macOS, and it must pass before a change merges to `main`.
+CI runs the gate on Linux (`.github/workflows/ci.yml`), and it must pass before a change merges to
+`main`. For macOS, a maintainer runs `make gate-fast` on a Mac before a landing, on the exact commit.
+GitHub's own macOS jobs (`.github/workflows/macos.yml`) are advisory: nothing waits for them. They are
+the only macOS run that checks SQLite's own code for races.
 
 The gate runs gofmt on `git ls-files`, not `gofmt -l .`. A local `_references/` folder (git-ignored)
 may hold other projects' Go code. Go's own tools skip folders that start with `_`; gofmt does not.
@@ -124,8 +133,9 @@ and every review checks against it. The rules below say how they apply to this c
   or starts a program (`os.Stat`, `os.OpenRoot`, `filepath.EvalSymlinks`, `exec.Command` and the
   like), but the few its own data folder needs, listed in `controlAllowed`. That list only
   shrinks: an entry no call needs fails the test.
-- **The package rule is tested** (`cmd/agentbus/layers_test.go`): `harness/` and `settings/`
-  import nothing of the module, so every package may use them; `gateway/`, `adapter/`,
+- **The package rule is tested** (`cmd/agentbus/layers_test.go`): `harness/`, `settings/` and
+  `tokenshape/` (the shapes of AgentBus's tokens, which the gateway's guard and the secret store's
+  Sender both check) import nothing of the module, so every package may use them; `gateway/`, `adapter/`,
   `event/`, `cost/`, `replay/`, `store/`, `body/` and `logfile/` import nothing from `run/`,
   `workspace/`, `queue/`, `jobs/` or `runner/`; `run/` imports nothing from the queue side;
   `agents/` (the saved agents) may use `run/`, never the queue side or `workspace/`;

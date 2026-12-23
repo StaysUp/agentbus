@@ -65,7 +65,7 @@ brew trust --formula staysup/tap/agentbus
 brew install staysup/tap/agentbus
 ```
 
-**From source** (Go 1.27.1 or later). A source build serves the API only; `agentbus up` then prints
+**From source** (Go 1.27.5 or later). A source build serves the API only; `agentbus up` then prints
 the one command that adds the cockpit.
 
 ```sh
@@ -133,8 +133,11 @@ to be.
 
 - **Your tools' logins.** A turn on a subscription uses the tool's own login on the machine that
   runs it (`claude auth login`, `codex login`, or `agy`). The Machines page shows each login.
-- **Vendor keys.** An agent can use an API key instead: paste it once in Settings, Keys
-  (OpenRouter, Anthropic, OpenAI or Gemini). With an OpenRouter key, Claude Code can run on any
+- **Vendor keys.** An agent can use an API key instead. Set it once as a secret:
+  `PUT /api/v0/secrets/model/<name>` with `{"value": "..."}` and the header
+  `If-None-Match: *`, where the name is `openrouter`, `anthropic`, `openai`,
+  `gemini` or `xai`. To replace or remove it, send `If-Match: "<version>"`,
+  in quotes, with the version `GET /api/v0/secrets` lists. With an OpenRouter key, Claude Code can run on any
   model OpenRouter offers.
 - **AgentBus API keys,** for scripts and tools that call the API. The first `agentbus up` makes
   your first key and saves it in the data folder's `token` file. Make more with
@@ -156,16 +159,17 @@ Your data folder, sessions and settings stay as they are. If you run runners on 
 upgrade them too: control refuses a runner on an older protocol.
 
 From before 0.7.1: each runner keeps its own folder, `~/.local/share/agentbus-runner` (or
-`AGENTBUS_RUNNER_HOME`), and starts there as a new machine. Apply or close your open copies before
-you upgrade; the release notes give the steps.
+`AGENTBUS_RUNNER_HOME`). `agentbus up` starts only once the machine's id and sign-in are moved there.
+Without them, `agentbus runner` asks you to join again, and joining makes it a new machine.
+Apply or close your open copies before you upgrade; the release notes give the steps.
 
 From before [0.6.11](https://github.com/StaysUp/agentbus/releases/tag/v0.6.11): Connect is gone. Log in to your tools on each machine that runs plan turns.
 
 ## Known limits
 
 - **Windows** is not supported yet.
-- **Ubuntu 24.04 and later:** Copy is slow until AgentBus's AppArmor profile is installed. This
-  install puts it in place:
+- **Ubuntu 24.04 and later:** Without AgentBus's AppArmor profile, Copy is slow and the wall may not
+  start, so Copy and Sandbox turns do not run. This install puts the profile in place:
   `curl -fsSL https://raw.githubusercontent.com/staysup/agentbus/main/install.sh | sudo AGENTBUS_INSTALL_DIR=/usr/local/bin sh`
 - **Copy protects your code, not your secrets.** Agents read what your terminal reads:
   `~/.aws`, `~/.ssh`, git credentials, a `.env`.
@@ -180,6 +184,9 @@ From before [0.6.11](https://github.com/StaysUp/agentbus/releases/tag/v0.6.11): 
   command can run what a rule names.
 - **OpenCode runs on an OpenRouter or xAI key, for now.** Its own login does not work through
   AgentBus yet.
+- **A long Claude turn on Claude's own login, in Copy or Sandbox, can stop with "OAuth access token
+  has expired".** Claude may not be able to save a renewed sign-in from inside the wall. Run
+  `claude auth login` in your own terminal, then ask again.
 - **After an upgrade, new turns wait for the running ones.** The runner on the old build finishes
   the turns it is running, takes no new ones, then hands over to the new build. Upgrade when no
   long turn is running.

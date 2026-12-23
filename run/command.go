@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/staysup/agentbus/clock"
 	"github.com/staysup/agentbus/logfile"
 	"github.com/staysup/agentbus/proctag"
 	"github.com/staysup/agentbus/redact"
@@ -42,6 +43,11 @@ type Command struct {
 	// command's own id (c_ and 16 hex digits) and its workspace. Its end
 	// stops every process that still carries Turn.
 	Turn, Workspace string
+	// Trees is the folder its process tree is saved in (Engine.TreeDir).
+	// Empty saves none.
+	Trees string
+	// Logf, when set, gets the log lines of its end (ending).
+	Logf func(format string, args ...any)
 }
 
 // CommandEnd is how a command ended.
@@ -89,13 +95,18 @@ func RunCommand(ctx context.Context, c Command, stop <-chan struct{}) CommandEnd
 	// A descendant that keeps the output open must not hold the end up past
 	// the grace; it is ended with the rest of the tree below.
 	cmd.WaitDelay = c.Grace
-	began := time.Now()
+	began := clock.Now()
 	if err := cmd.Start(); err != nil {
 		return CommandEnd{ExitCode: -1}
 	}
-	tree := newProcTree(cmd.Process.Pid, nil)
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	tree := newProcTree(cmd.Process.Pid, nil, func(root int, start int64) *treeFile { return newTreeFile(c.Trees, c.Turn, c.Workspace, root, start) })
+	done, exited := make(chan error, 1), make(chan struct{})
+	go func() {
+		err := cmd.Wait()
+		close(exited)
+		done <- err
+	}()
+	ends := newEnding(tree, c.Turn, "turn="+c.Turn, c.Grace, c.Logf, exited)
 
 	end := CommandEnd{Started: true}
 	var limit <-chan time.Time
@@ -103,14 +114,6 @@ func RunCommand(ctx context.Context, c Command, stop <-chan struct{}) CommandEnd
 		t := time.NewTimer(c.Timeout)
 		defer t.Stop()
 		limit = t.C
-	}
-	var kill <-chan time.Time
-	term := func() {
-		if kill != nil {
-			return // stopping already
-		}
-		tree.signal(syscall.SIGTERM)
-		kill = time.After(c.Grace)
 	}
 	quit := ctx.Done()
 	var err error
@@ -121,24 +124,20 @@ wait:
 			break wait
 		case <-stop:
 			stop, end.Stopped = nil, true
-			term()
+			ends.begin(endStop)
 		case <-limit:
 			limit, end.TimedOut = nil, true
-			term()
+			ends.begin(endTimeout)
 		case <-quit:
 			quit, end.Interrupted = nil, true
-			term()
-		case <-kill:
-			tree.signal(syscall.SIGKILL)
+			ends.begin(endInterrupt)
 		}
 	}
-	tree.exited()
-	tree.end(c.Grace)
-	// What left the tree but still carries the command's tag ends too: a
-	// command lives as long as its turn, and nothing it started outlives it.
-	stopTagged(c.Turn, c.Grace)
+	// What it left goes too, its tree and what only its tag finds: a command
+	// lives as long as its turn, and nothing it started outlives it.
+	ends.finish()
 	end.ExitCode = ExitCode(cmd.ProcessState, err)
-	end.Duration = time.Since(began)
+	end.Duration = clock.Since(began)
 	// A start cut inside a line may be the end of a key: its first word goes.
 	b, cut := out.tail.Lines()
 	end.Output, end.OutputBytes = redact.CutStart(strings.ToValidUTF8(string(b), ""), cut), out.n.Load()

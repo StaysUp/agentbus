@@ -35,10 +35,10 @@ func TestXProcOpenCodeVersionGateUsesRunnerProbe(t *testing.T) {
 		t.Run(tc.version, func(t *testing.T) {
 			versionLog := filepath.Join(t.TempDir(), "versions")
 			x := startServerEnv(t, []string{
-				"AB_TEST_OR_KEY=test-key-value-version-xproc",
 				"AGENTBUS_TEST_OPENROUTER_UPSTREAM=" + upstream.URL,
 				"AGENTBUS_TEST_PROBE_MS=600000",
 			})
+			x.setModelKey("openrouter", testORKey)
 			x.setAgentEnv(
 				"ABTEST_FAKE_VERSION="+tc.version,
 				"ABTEST_FAKE_VERSION_LOG="+versionLog,

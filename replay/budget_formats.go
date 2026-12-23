@@ -86,7 +86,7 @@ func partsText(c json.RawMessage) string {
 // Claude Code: Anthropic Messages.
 
 func (claude) isPrompt(m json.RawMessage, prompt string) bool {
-	return role(m) == "user" && hasPrompt([]json.RawMessage{m}, prompt)
+	return role(m) == "user" && hasPromptBy([]json.RawMessage{m}, prompt, claudePrompt)
 }
 
 // shorten: a tool_result block's content (in a user message), or a tool_use

@@ -1,0 +1,79 @@
+package: github
+kind: integration
+version: 3
+title: GitHub
+description: |
+  GitHub's own tools and git, through the edge: an agent reads a
+  repository and its CI, pushes its agent/* branches with git, and opens a
+  pull request from one.
+
+  Control adds the person's token, set as the secret integration/github
+  (PUT /api/v0/secrets/integration/github); no turn ever holds it. The
+  rules decide who calls each tool, by its name: github_<tool>, and
+  github_git_read and github_git_push for git. A push through the edge
+  updates refs/heads/agent/* only, never a tag or another branch, and only
+  as a fast-forward. A pull request is opened only in the configured
+  repository, from an agent/* branch, onto main (checks below, read at the
+  edge before the call leaves). Merge is not offered, nor is a change to a
+  pull request (update_pull_request), nor GitHub's tools that write a
+  branch by name (create_branch, push_files, create_or_update_file,
+  delete_file): git's push makes the agent/* branch.
+
+  git: the remote is <AgentBus>/api/v0/integrations/github/git/<owner>/<repo>.git
+  (GET /api/v0/integrations/github names it), and git sends the turn's own
+  token as a bearer token in its http.extraHeader; push HEAD to
+  refs/heads/agent/<name>. The turn talks to control's mirror of the
+  repository, never to GitHub: control fetches and pushes with the token,
+  and nothing of GitHub's own (its messages, its headers) reaches the turn.
+  The repository's content is its own: a token committed into it is not
+  hidden. GitHub is configuration here, an endpoint and a secret; git is
+  the same adapter for every git host.
+inputs:
+  type: object
+  properties:
+    mcp_endpoint:
+      type: string
+      description: GitHub's MCP server, Streamable HTTP. The hosted one by default.
+      default: https://api.githubcopilot.com/mcp/
+    git_endpoint:
+      type: string
+      description: Where git's own smart HTTP is served.
+      default: https://github.com
+    repo:
+      type: string
+      description: >-
+        The repository pull requests are opened in, as owner/repo, such as
+        staysup/agentbus; owner/* for every repository of the owner the
+        token reaches.
+  required: [repo]
+spec:
+  name: github
+  title: GitHub
+  mcp:
+    endpoint: $inputs.mcp_endpoint
+    headers:
+      X-MCP-Tools: get_me,list_branches,get_commit,get_file_contents,list_pull_requests,pull_request_read,actions_get,actions_list,get_job_logs,create_pull_request
+    tools:
+      get_me: tool:read
+      list_branches: tool:read
+      get_commit: tool:read
+      get_file_contents: tool:read
+      list_pull_requests: tool:read
+      pull_request_read: tool:read
+      actions_get: tool:read
+      actions_list: tool:read
+      get_job_logs: tool:read
+      create_pull_request: tool:send
+    checks:
+      create_pull_request:
+        - args: "{owner}/{repo}"
+          match: [$inputs.repo]
+        - args: "{head}"
+          match: ["agent/*"]
+        - args: "{base}"
+          match: [main]
+  git:
+    endpoint: $inputs.git_endpoint
+    user: x-access-token
+    push:
+      - refs/heads/agent/*

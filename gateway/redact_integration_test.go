@@ -510,68 +510,62 @@ func TestResponseCredentialHeadersHiddenInRecord(t *testing.T) {
 			status: 200,
 			reply:  `{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"lang en-US sid FAKErespSecondE0123456789abcdef"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":2}}`,
 		},
+		{
+			// ReverseProxy removes a header the Connection header names before
+			// ModifyResponse runs (hop-by-hop, RFC 9110 7.6.1), so it must be
+			// remembered as the reply arrives, not where the proxy hands it on.
+			name: "a token header named in Connection",
+			headers: http.Header{
+				"Connection":      {"X-Session-Token"},
+				"X-Session-Token": {"FAKEhopTokenG0123456789abcdef"},
+			},
+			secret: "FAKEhopTokenG0123456789abcdef",
+			status: 200,
+			reply:  `{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"issued FAKEhopTokenG0123456789abcdef"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":2}}`,
+		},
+		{
+			name: "Proxy-Authorization, hop-by-hop by name",
+			headers: http.Header{
+				"Proxy-Authorization": {"Bearer FAKEhopProxyH0123456789abcdef"},
+			},
+			secret: "FAKEhopProxyH0123456789abcdef",
+			status: 401,
+			reply:  `{"type":"error","error":{"type":"authentication_error","message":"proxy refused FAKEhopProxyH0123456789abcdef"}}`,
+		},
+		{
+			// A credential header's value is a credential whatever its length
+			// or letters: eight bytes of digits.
+			name: "a short all-digit Set-Cookie value",
+			headers: http.Header{
+				"Set-Cookie": {"sid=48213977; Path=/; HttpOnly"},
+			},
+			secret: "48213977",
+			keep:   "748213977",
+			status: 200,
+			reply:  `{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"sid 48213977 order 748213977"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":2}}`,
+		},
+		{
+			name: "a short lowercase token header",
+			headers: http.Header{
+				"X-Auth-Token": {"qzmvlrkxwp"},
+			},
+			secret: "qzmvlrkxwp",
+			keep:   "qzmvlrkxwpq",
+			status: 200,
+			reply:  `{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"token qzmvlrkxwp, not qzmvlrkxwpq"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":2}}`,
+		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				io.ReadAll(r.Body)
-				for k, vs := range c.headers {
-					for _, v := range vs {
-						w.Header().Add(k, v)
-					}
-				}
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(c.status)
-				io.WriteString(w, c.reply)
-			}))
-			defer upstream.Close()
-			st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
-			if err != nil {
-				t.Fatal(err)
+			// Every event and body the call writes, read once it is all
+			// written (echoRecord), so the check below sees all of them.
+			all := strings.Builder{}
+			all.WriteString(echoRecord(t, nil, c.headers, okRequest, c.status, c.reply))
+			// A keep that spells the secret inside a longer word is no echo of it.
+			rest := all.String()
+			if c.keep != "" {
+				rest = strings.ReplaceAll(rest, c.keep, "")
 			}
-			defer st.Close()
-			u, _ := url.Parse(upstream.URL)
-			g := New(u, anthropic.Adapter{}, st)
-			g.KeepBodies(st)
-			gw := httptest.NewServer(g)
-			defer gw.Close()
-
-			resp, err := rawClient().Post(gw.URL+"/v1/messages", "application/json", strings.NewReader(okRequest))
-			if err != nil {
-				t.Fatal(err)
-			}
-			io.ReadAll(resp.Body)
-			resp.Body.Close()
-
-			var all strings.Builder
-			testwait.Until(t, "the reply kept", func() bool {
-				recs, err := st.After(0, store.Filter{}, 100)
-				if err != nil {
-					t.Fatal(err)
-				}
-				all.Reset()
-				exchange, responded := "", false
-				for _, r := range recs {
-					all.Write(r.Data)
-					all.WriteByte('\n')
-					var e event.Event
-					json.Unmarshal(r.Data, &e)
-					exchange = e.Exchange
-					responded = responded || e.Kind == event.ModelResponded
-				}
-				if !responded || exchange == "" {
-					return false
-				}
-				if c.status == 200 {
-					r, found, _ := st.Reply(exchange)
-					if !found {
-						return false
-					}
-					b, _ := json.Marshal(r)
-					all.Write(b)
-				}
-				return true
-			})
-			if strings.Contains(all.String(), c.secret) {
+			if strings.Contains(rest, c.secret) {
 				t.Errorf("the record or kept reply holds the response credential %q:\n%s", c.secret, all.String())
 			}
 			if !strings.Contains(all.String(), "[hidden]") {
@@ -664,5 +658,175 @@ func TestResponseCredentialOnUnwatchedPathAndOrdinaryHeader(t *testing.T) {
 	}
 	if !strings.Contains(kept, link) {
 		t.Fatalf("ordinary response header link was hidden:\n%s", kept)
+	}
+}
+
+// A short cookie the agent sends, echoed by the vendor, is hidden: it came
+// from a credential header, so its length and letters do not matter. A value
+// under redact.MinCredential, or one inside a longer word, stays.
+func TestShortRequestCookieEchoedIsHidden(t *testing.T) {
+	const (
+		secret = "70315528"
+		lower  = "kwtrbnzaq"
+		tiny   = "en"
+	)
+	// Every event and body the call writes, read once it is all written
+	// (echoRecord), so the check below sees all of them.
+	got := echoRecord(t, http.Header{"Cookie": {"sid=" + secret + "; user=" + lower + "; lang=" + tiny}}, nil, okRequest,
+		http.StatusUnauthorized,
+		`{"type":"error","error":{"type":"authentication_error","message":"session `+secret+` user `+lower+` lang `+tiny+` ref 9`+secret+`"}}`)
+	if strings.Contains(got, "session "+secret) || strings.Contains(got, "user "+lower) {
+		t.Fatalf("the record holds a short cookie value:\n%s", got)
+	}
+	if !strings.Contains(got, "lang "+tiny) || !strings.Contains(got, "ref 9"+secret) {
+		t.Fatalf("ordinary text was hidden:\n%s", got)
+	}
+}
+
+// shortEcho sends one call through a gateway with header set on it, the
+// vendor answering status with reply as JSON, and returns everything the
+// record and the kept request and reply hold once every event and body of
+// the call is written. The gateway hands a call's events to the record one
+// at a time, after the agent has its reply (tool.requested lands after
+// model.responded), so seeing some of them proves nothing about the rest.
+// Its end is read from two events: closing the gateway's server returns
+// once its handler has, and the handler returns only after the reply was
+// read to its end, which starts the call's finish (Gateway.finishing);
+// closing the gateway then waits for that finish and delivers every event
+// and body it queued.
+func shortEcho(t *testing.T, header http.Header, request string, status int, reply string) string {
+	t.Helper()
+	return echoRecord(t, header, nil, request, status, reply)
+}
+
+// echoRecord is shortEcho with replyHeader added to the vendor's reply.
+func echoRecord(t *testing.T, header, replyHeader http.Header, request string, status int, reply string) string {
+	t.Helper()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.ReadAll(r.Body)
+		for k, vs := range replyHeader {
+			for _, v := range vs {
+				w.Header().Add(k, v)
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		io.WriteString(w, reply)
+	}))
+	defer upstream.Close()
+	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	u, _ := url.Parse(upstream.URL)
+	g := New(u, anthropic.Adapter{}, st)
+	g.KeepBodies(st)
+	gw := httptest.NewServer(g)
+	req, _ := http.NewRequest(http.MethodPost, gw.URL+"/v1/messages", strings.NewReader(request))
+	if header != nil {
+		req.Header = header.Clone()
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := rawClient().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.ReadAll(resp.Body)
+	resp.Body.Close()
+	gw.Close() // the handler returned: the call's finish has started
+	g.Close()  // the finish ended and every event and body it queued is written
+	recs, err := st.After(0, store.Filter{}, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all strings.Builder
+	exchange, responded := "", false
+	for _, r := range recs {
+		all.Write(r.Data)
+		all.WriteByte('\n')
+		var e event.Event
+		json.Unmarshal(r.Data, &e)
+		exchange = e.Exchange
+		responded = responded || e.Kind == event.ModelResponded
+	}
+	if !responded || exchange == "" {
+		t.Fatalf("the call left no model.responded:\n%s", all.String())
+	}
+	cc, found, err := st.CallContext(exchange, true)
+	if err != nil || !found {
+		t.Fatalf("the call's request was not kept (%v):\n%s", err, all.String())
+	}
+	b, _ := json.Marshal(cc)
+	all.Write(b)
+	all.WriteByte('\n')
+	if status == http.StatusOK {
+		r, found, err := st.Reply(exchange)
+		if err != nil || !found {
+			t.Fatalf("the call's reply was not kept (%v):\n%s", err, all.String())
+		}
+		b, _ := json.Marshal(r)
+		all.Write(b)
+	}
+	return all.String()
+}
+
+// A credential under redact.MinCredential bytes, echoed in the shape it was
+// sent in (a cookie pair, a header line), is hidden there; the same value
+// bare stays, so short words are not hidden everywhere.
+func TestShortCredentialBesideItsNameIsHidden(t *testing.T) {
+	h := http.Header{"Cookie": {"tok=k3v9q; lang=en"}, "X-Auth-Token": {"ab12"}}
+	// A reply's text, not an error: an error's text is also matched by shape
+	// (redact.String), which hides a whole "Cookie:" line by itself.
+	got := shortEcho(t, h, okRequest, http.StatusOK,
+		`{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"sent Cookie: tok=k3v9q; and x-auth-token: ab12; bare k3v9q ab12"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":2}}`)
+	if strings.Contains(got, "tok=k3v9q") || strings.Contains(got, "x-auth-token: ab12") {
+		t.Fatalf("the record holds a short credential beside its name:\n%s", got)
+	}
+	if !strings.Contains(got, "tok=[hidden]") || !strings.Contains(got, "bare k3v9q ab12") {
+		t.Fatalf("not hidden by name only:\n%s", got)
+	}
+}
+
+// A short credential after an escaped line break or tab, in a tool's output
+// that is itself quoted JSON, is hidden in the kept request.
+func TestShortCredentialAfterEscapedWhiteSpaceIsHidden(t *testing.T) {
+	h := http.Header{"Cookie": {"sid=48213977; tok=k3v9q"}}
+	request := `{"model":"m","messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"{\"out\":\"line\\n48213977\\tcookie\\ntok=k3v9q\"}"}]}]}`
+	got := shortEcho(t, h, request, http.StatusOK, `{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":2}}`)
+	if strings.Contains(got, "48213977") || strings.Contains(got, "tok=k3v9q") {
+		t.Fatalf("the kept request holds a short credential after an escape:\n%s", got)
+	}
+}
+
+// An all-digit cookie a tool's input echoes as a JSON number is hidden in
+// the tool.requested event and in the kept reply, as the string "[hidden]".
+func TestCredentialEchoedAsNumberIsHidden(t *testing.T) {
+	h := http.Header{"Cookie": {"sid=48213977"}}
+	got := shortEcho(t, h, okRequest, http.StatusOK,
+		`{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"ls","sid":48213977,"n":748213977}}],"stop_reason":"tool_use","usage":{"input_tokens":3,"output_tokens":2}}`)
+	if strings.Contains(got, ":48213977") {
+		t.Fatalf("the record or kept reply holds the cookie as a number:\n%s", got)
+	}
+	if !strings.Contains(got, `"tool_input":{"command":"ls","sid":"[hidden]"`) {
+		t.Fatalf("the tool.requested event does not hide the number:\n%s", got)
+	}
+	if strings.Count(got, `\"sid\":\"[hidden]\"`)+strings.Count(got, `"sid":"[hidden]"`) < 2 || !strings.Contains(got, "748213977") {
+		t.Fatalf("the kept reply does not hide the number, or hid a longer one:\n%s", got)
+	}
+}
+
+// A short header credential sent after a scheme with a digit or punctuation
+// (Token2, X-1) is hidden where the vendor echoes it beside its header name
+// and scheme: learning and matching read the scheme by one rule.
+func TestShortHeaderAfterOddSchemeEchoedIsHidden(t *testing.T) {
+	h := http.Header{"X-Auth-Token": {"Token2 abc123"}, "X-Session-Key": {"X-1 v7"}}
+	got := shortEcho(t, h, okRequest, http.StatusOK,
+		`{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"sent X-Auth-Token: Token2 abc123 and x-session-key: X-1 v7"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":2}}`)
+	if strings.Contains(got, "Token2 abc123") || strings.Contains(got, "X-1 v7") {
+		t.Fatalf("the record holds a short header credential after its scheme:\n%s", got)
+	}
+	if !strings.Contains(got, "Token2 [hidden]") || !strings.Contains(got, "X-1 [hidden]") {
+		t.Fatalf("not hidden beside its name and scheme:\n%s", got)
 	}
 }

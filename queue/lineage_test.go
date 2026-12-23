@@ -122,7 +122,7 @@ func TestLaneRunsInTheOrderJobsWereMade(t *testing.T) {
 					t.Fatal(err)
 				}
 				ahead, err := q.TurnsAhead(DefaultTeam, c.ID)
-				if err != nil || len(ahead) != 1 || ahead[0].ID != turn.ID {
+				if err != nil || len(ahead) != 1 || ahead[0] != turn.ID {
 					t.Fatalf("close's blockers = %+v (%v), want %s", ahead, err, turn.ID)
 				}
 				if j, _ := take(t, q, rn); j.ID != turn.ID {
@@ -181,7 +181,7 @@ func TestCloseWaitsForRunningTurnAcrossClockStep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ahead, err := q.TurnsAhead(DefaultTeam, c.ID); err != nil || len(ahead) != 1 || ahead[0].ID != j.ID {
+	if ahead, err := q.TurnsAhead(DefaultTeam, c.ID); err != nil || len(ahead) != 1 || ahead[0] != j.ID {
 		t.Fatalf("running blockers: %+v %v", ahead, err)
 	}
 	if _, err := q.End(rn.ID, a.ID, a.Number, Finish{Status: Finished, Session: j.Session,
@@ -242,7 +242,7 @@ func TestQueueDisplayListsBlockersInExecutionOrder(t *testing.T) {
 	}
 	for _, expected := range []Job{one, two} {
 		ahead, err := q.TurnsAhead(DefaultTeam, c.ID)
-		if err != nil || len(ahead) == 0 || ahead[0].ID != expected.ID {
+		if err != nil || len(ahead) == 0 || ahead[0] != expected.ID {
 			t.Fatalf("display: %+v %v, want %s first", ahead, err, expected.ID)
 		}
 		got := runJob(t, q, rn, Result{})

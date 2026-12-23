@@ -182,6 +182,24 @@ func TestOpenAPIApprovalsListDescribesStoreFailure(t *testing.T) {
 	}
 }
 
+// These handlers write 500 when the store cannot be read: the runners'
+// reports, as GET /api/v0/runners reads them, or the caller's key. The
+// description must list it, as it does for /runners.
+func TestOpenAPIDescribesStoreFailures(t *testing.T) {
+	t.Parallel()
+	doc := loadSpec(t)
+	for _, c := range []struct{ method, path string }{
+		{"GET", "/api/v0/harnesses"},
+		{"GET", "/api/v0/folders"},
+		{"POST", "/api/v0/packages/check"},
+	} {
+		resp := doc.Paths.Find(c.path).GetOperation(c.method).Responses.Status(http.StatusInternalServerError)
+		if resp == nil || resp.Value == nil {
+			t.Errorf("%s %s: no 500 for a store failure", c.method, c.path)
+		}
+	}
+}
+
 // Every operation has a short summary that names its action, the heading
 // and the menu entry on /docs, and a description whose first line says what
 // it does. Each is in one listed tag, and Turns comes first.
@@ -517,9 +535,14 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	// (0.7.1): the secret store, which starts no turn. 95 with GET
 	// /api/v0/packages, GET /api/v0/packages/{kind}/{id} and POST
 	// /api/v0/packages/check (0.7.1): packages read and checked, which start
-	// no turn.
-	if len(ops) != 95 {
-		t.Errorf("%d endpoints, want 95: %v", len(ops), ops)
+	// no turn. 101 with GET and POST /api/v0/integrations, GET and DELETE
+	// /api/v0/integrations/{id} and GET and POST
+	// /api/v0/integrations/{id}/http/{path} (0.7.2): integrations added,
+	// read and removed, and a path passed through one, which start no turn.
+	// 103 with GET and POST /api/v0/integrations/{id}/git/{path} (0.7.2):
+	// a git repository served from control's mirror, which starts no turn.
+	if len(ops) != 103 {
+		t.Errorf("%d endpoints, want 103: %v", len(ops), ops)
 	}
 	for _, want := range []string{"POST /api/v0/turns", "GET /api/v0/turns", "GET /api/v0/turns/{id}", "POST /api/v0/turns/{id}/stop",
 		"GET /api/v0/turns/{id}/diff", "GET /api/v0/workspaces/{id}/changes", "POST /api/v0/workspaces/{id}/apply",
@@ -554,9 +577,16 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	}
 	req := doc.Components.Schemas["TurnRequest"].Value
 	// agent is required only on a session's first turn on an agent: later
-	// turns run on the session's agent.
-	if !slices.Equal(req.Required, []string{"session", "prompt"}) {
-		t.Errorf("TurnRequest requires %v, want session and prompt: the folder and the mode come from the session's workspace, the agent from the session", req.Required)
+	// turns run on the session's agent. session is required unless a first
+	// turn names its folder (folder or folder_ref) to open one (0.7.1), which
+	// the route checks: the schema requires only prompt.
+	if !slices.Equal(req.Required, []string{"prompt"}) {
+		t.Errorf("TurnRequest requires %v, want prompt only: session, or folder or folder_ref with agent, is checked by the route", req.Required)
+	}
+	for _, f := range []string{"session", "folder", "folder_ref", "on", "agent"} {
+		if req.Properties[f] == nil {
+			t.Errorf("TurnRequest has no %s", f)
+		}
 	}
 	e := newEnv(t)
 	if resp, body := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"prompt":"x"}`))); resp.StatusCode != http.StatusNotFound {
@@ -923,5 +953,20 @@ func TestOpenAPIPolicyBodyRequiresNoKey(t *testing.T) {
 				t.Errorf("%s %s: the reply does not match the spec: %v\n%s", method, in, err, out)
 			}
 		}
+	}
+}
+
+// Sign-in can be unavailable here, or fail to make the cockpit's key, and
+// answers 503 either way. The document must describe that reply, or a client
+// generated from it has no way to handle it.
+func TestOpenAPISignInDescribesUnavailable(t *testing.T) {
+	t.Parallel()
+	doc := loadSpec(t)
+	item := doc.Paths.Value("/api/v0/signin")
+	if item == nil || item.Post == nil {
+		t.Fatal("POST /api/v0/signin is missing")
+	}
+	if item.Post.Responses.Status(http.StatusServiceUnavailable) == nil {
+		t.Error("POST /api/v0/signin does not describe its 503 reply")
 	}
 }

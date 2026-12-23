@@ -119,9 +119,8 @@ func TestXProcAgentHomeIsSharedBySessions(t *testing.T) {
 	)
 	// Only the agent's home sets claude's login variable.
 	env = slices.DeleteFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "CLAUDE_SECURESTORAGE_CONFIG_DIR=") })
-	addr := freeAddr(t)
-	startUp(t, bin, "up", addr, env)
-	x := &xproc{t: t, bin: bin, serverHome: home, base: "http://" + addr, tok: readToken(t, home)}
+	up := startUp(t, bin, "up", "", env)
+	x := &xproc{t: t, bin: bin, serverHome: home, base: "http://" + up.addr, tok: readToken(t, home)}
 	waitAnyWall(t, x)
 
 	own := newAgent(t, x, "Reviewer", "copy", "agent")
@@ -215,7 +214,7 @@ func TestXProcPlantedAgentHomeIsNeverUsed(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { waitRunnerGoneAt(t, root) })
-	x, _ := upWithRunnerFolder(t, bin, home, root, freeAddr(t))
+	x, _ := upWithRunnerFolder(t, bin, home, root, "")
 	waitAnyWall(t, x)
 	own := newAgent(t, x, "Planted", "copy", "agent")
 	real, err := filepath.EvalSymlinks(root)

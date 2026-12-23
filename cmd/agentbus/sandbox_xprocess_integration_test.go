@@ -24,10 +24,12 @@ import (
 //     written in its word is probed as a command line.
 //   - In a Sandbox workspace the runner's gateway refuses the call
 //     (tool.refused), and the turn's start records the sandbox wall.
-//   - In a Copy workspace of the same folder the same call is not refused:
-//     Copy has no permission rules. Its start records the copy wall.
-//   - In a Direct workspace it is not refused either: Direct has no rules
-//     (his call, 2026-11-30). Its start records no wall.
+//   - In a Copy workspace of the same folder the same call is refused too:
+//     Copy has no allow or ask rules, and a forbid applies in every mode (his
+//     decision, 2026-12-21). Its start records the copy wall.
+//   - In a Direct workspace it is refused as well (Direct has no allow or
+//     ask rules, his call, 2026-11-30; a forbid applies). Its start records
+//     no wall.
 //   - On the runner with no srt a Sandbox turn ends failed before it starts,
 //     saying which wall it needs and why the runner cannot build it.
 func TestXProcSandboxKeepsTheRules(t *testing.T) {
@@ -101,8 +103,8 @@ func TestXProcSandboxKeepsTheRules(t *testing.T) {
 		{"sandbox", "git push", true},
 		{"sandbox", "rsync --rsh='git push' a b", true},
 		{"sandbox", `ssh host "git push $R"`, true},
-		{"copy", "git push", false},
-		{"direct", "git push", false},
+		{"copy", "git push", true},
+		{"direct", "git push", true},
 	} {
 		command.Store(c.command)
 		st := start(folders.Ref(folder), farMachine, c.mode)

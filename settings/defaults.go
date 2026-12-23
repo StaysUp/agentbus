@@ -22,6 +22,6 @@ func defaultPolicy() Policy {
 		AgentAPI:   AgentAPI{Apply: &off},
 		Limits:     Limits{MaxCostUSDPerTree: &cost, MaxMinutesPerAgentTurn: num(DefaultAgentTurnMinutes)},
 		Context:    Context{HistoryBudget: &budget},
-		Workspaces: Workspaces{PutAwayAfterMinutes: num(30)},
+		Workspaces: Workspaces{PutAwayAfterMinutes: num(30), ArchiveIdleDays: num(7)},
 	}
 }

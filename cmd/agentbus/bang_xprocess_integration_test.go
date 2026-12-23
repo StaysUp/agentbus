@@ -25,7 +25,6 @@ import (
 // shell turn is refused.
 func TestXProcPersonsLineRunsInTheSessionsCopy(t *testing.T) {
 	t.Parallel()
-	ownEnv(t).Setenv("AB_TEST_OR_KEY", "test-key-value-bang")
 	folder, other := t.TempDir(), t.TempDir()
 	if err := os.WriteFile(filepath.Join(folder, "a.txt"), []byte("base\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -48,6 +47,7 @@ func TestXProcPersonsLineRunsInTheSessionsCopy(t *testing.T) {
 		return append([]string{}, bodies...)
 	}
 	x := startServerEnv(t, []string{"AGENTBUS_TEST_OPENROUTER_UPSTREAM=" + upstream.URL})
+	x.setModelKey("openrouter", testORKey)
 	code, raw := x.post("/api/v0/agents", map[string]any{"mode": "direct", "name": "GLM", "harness": "opencode",
 		"access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"})
 	var ag struct {

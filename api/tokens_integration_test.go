@@ -14,6 +14,7 @@ import (
 
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
 	"github.com/staysup/agentbus/testwait"
@@ -78,10 +79,16 @@ func childVars(t *testing.T, dir string, n int) map[string]string {
 
 // noTurnVars fails when a turn's environment holds a variable AgentBus gave a
 // turn before 0.6.12 but its key (harness.ToolsKeyEnv, which every agent's
-// CLI gets): an agent reaches AgentBus through tools only.
+// CLI gets), or lacks control's address beside it (harness.URLEnv, since
+// 2026-12-21: these tests' control listens on loopback, so plain http): an
+// agent reaches AgentBus through tools, and joins a path such as an
+// integration's remote to that address.
 func noTurnVars(t *testing.T, vars map[string]string) {
 	t.Helper()
-	for _, k := range []string{"AGENTBUS_URL", "AGENTBUS_ASKED_BY_SESSION", "AGENTBUS_ASKED_BY_TURN"} {
+	if u := vars[harness.URLEnv]; vars[harness.ToolsKeyEnv] != "" && !strings.HasPrefix(u, "http://127.0.0.1:") {
+		t.Errorf("the turn's %s is %q, want control's loopback address", harness.URLEnv, u)
+	}
+	for _, k := range []string{"AGENTBUS_ASKED_BY_SESSION", "AGENTBUS_ASKED_BY_TURN"} {
 		if _, ok := vars[k]; ok {
 			t.Errorf("the turn's environment holds %s", k)
 		}
@@ -273,7 +280,8 @@ func TestTurnToken(t *testing.T) {
 		{"GET", "/api/v0/version", "", 200},
 		// Limit 3: it never changes its own brakes.
 		{"POST", "/api/v0/agents", `{"harness":"claude","access":"subscription","name":"x","mode":"copy"}`, 403},
-		// It archives only a session it may read.
+		// It archives no session, its own included (turnArchiveRefused).
+		{"PATCH", "/api/v0/sessions/" + own, `{"archived":true}`, 403},
 		{"PATCH", "/api/v0/sessions/" + other, `{"archived":true}`, 403},
 		// It lists the workspaces in its authority. It makes a workspace
 		// only within its own authority (workspace_grant_integration_test.go):

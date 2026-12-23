@@ -1,7 +1,9 @@
 package api
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"github.com/staysup/agentbus/tokenshape"
 	"io"
 	"io/fs"
 	"net"
@@ -337,5 +339,32 @@ func TestSecretsNotHere(t *testing.T) {
 		if resp.StatusCode != http.StatusNotFound || !strings.Contains(raw, noSecrets) || strings.Contains(raw, secretMark) {
 			t.Fatalf("%s %s: %d %s", c[0], c[1], resp.StatusCode, raw)
 		}
+	}
+}
+
+// CodeRabbit on PR #632: a model key that is a token AgentBus minted (a
+// paste mistake) is refused up front, in fixed words, by the relay's own
+// check (tokenshape.Is). Nothing is kept, and the reply and the
+// service log never hold the value.
+func TestSecretModelKeyIsNoAgentBusToken(t *testing.T) {
+	t.Parallel()
+	e := newSecretsEnv(t)
+	turn := tokenshape.TokenPrefix + "r.a.1.0123456789abcdef"
+	for _, tok := range []string{turn, tokenshape.StandInPrefix + "0123456789abcdef0123", tokenshape.PersonTokenPrefix + "0123456789abcdef0123",
+		// Codex, 2026-12-22: the value is read as it is kept, after
+		// NewValue trims it, so a leading space hides nothing.
+		" " + turn, `\t` + turn, // the JSON escape: NewValue gets a tab
+		// And by the guard's own answer: a token in another form.
+		"vendorkey0123456789:" + turn, base64.StdEncoding.EncodeToString([]byte("user:" + turn))} {
+		resp, raw := secretCall(t, e.env, "PUT", "/api/v0/secrets/model/anthropic", `{"value":"`+tok+`"}`, "If-None-Match", "*")
+		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(raw, secretIsAgentBusToken) || strings.Contains(raw, strings.TrimSpace(tok)) {
+			t.Fatalf("set an AgentBus token as a model key: %d %s", resp.StatusCode, raw)
+		}
+		if strings.Contains(e.log(), tok) {
+			t.Fatal("the service log holds the token")
+		}
+	}
+	if l := secretList(t, e.env); len(l.Secrets) != 0 {
+		t.Fatalf("an AgentBus token was kept: %+v", l.Secrets)
 	}
 }

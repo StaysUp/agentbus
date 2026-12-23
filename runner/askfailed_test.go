@@ -75,7 +75,7 @@ func TestHeldTakesNoEmptyReplyAsHeld(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(reply))
 		}))
-		r := &Runner{cfg: Config{Queue: srv.URL}, short: http.DefaultClient}
+		r := &Runner{cfg: Config{Queue: srv.URL, HTTP: http.DefaultClient}}
 		ok, why := r.held(context.Background(), "s", "t", store.TurnHolding{Events: []store.HeldEvent{{ID: "e", Kind: "turn.started"}}})
 		srv.Close()
 		if ok || why != "control's reply could not be read" {
