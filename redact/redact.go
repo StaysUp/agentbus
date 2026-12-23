@@ -179,6 +179,11 @@ var Shapes = []Shape{
 	{"a PEM private key", regexp.MustCompile(`(?s)-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|\z)`), false},
 }
 
+// secretFlag is a command-line flag whose name says its value is a secret,
+// bare or prefixed: --password, -token, --github-token. flag and quotedFlag
+// are the two ways a command is printed around it.
+const secretFlag = `--?(?:[a-z0-9]+(?:[_-][a-z0-9]+)*[_-])?(?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|private[_-]?key|token|password|passwd|passphrase|credential)`
+
 // The rules that know a secret by its place.
 var (
 	// A name that says its value is a secret, and its separator: key=...,
@@ -200,7 +205,16 @@ var (
 	// hide what follows, a cost taken knowingly as with unexpected_token:
 	// above. A flag starts a word: the -api-key of x-api-key is no flag.
 	// namedSpans hides what follows it, as it does after a name.
-	flag = regexp.MustCompile(`(?i)(?:^|\s)(--?(?:[a-z0-9]+(?:[_-][a-z0-9]+)*[_-])?(?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|private[_-]?key|token|password|passwd|passphrase|credential)\s+)\S`)
+	flag = regexp.MustCompile(`(?i)(?:^|\s)(` + secretFlag + `\s+)\S`)
+	// The same flag as one argument of a command printed with each argument
+	// in quotes: ['--password', 'x'] (Python, Node), ["--password","x"]
+	// (JSON), "--password" "x" (Go's %q, Rust, a shell). The quotes may be
+	// escaped any number of times, as in JSON inside a JSON string. The value
+	// must be in quotes too, and not start with --: "option '--token' is
+	// required" and "one of '--token', '--password'" are messages about a
+	// flag and stay. A value of one leading dash is hidden, as a token can
+	// start with one.
+	quotedFlag = regexp.MustCompile(`(?i)["'](` + secretFlag + `\\*["'](?:\s*,\s*|\s+))\\*["'](?:[^-]|-[^-])`)
 	// The password in a URL: scheme://user:password@host, as Go's url.Parse
 	// splits it: the user runs to the first : and may hold an @ (an e-mail,
 	// user@tenant) or be empty (redis://:password@host); the password runs
@@ -381,6 +395,7 @@ func hide(s string, rest func(text string, i int) (int, int), values map[[2]int]
 			}
 		}
 		namedSpans(flag, text, rest, sp.add)
+		namedSpans(quotedFlag, text, rest, sp.add)
 	}
 	return sp.apply(s, values)
 }

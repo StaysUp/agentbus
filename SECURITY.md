@@ -647,6 +647,8 @@ A prefix counts at the start of a word or right after an `_`
 (`invalid_auth_xoxb-...`), not inside a longer word. Right after an `_`,
 AgentBus's own count only with a digit in what follows, so a name such as
 `mean_abs_percentage_error` stays.
+A flag counts in a printed list of quoted arguments too, such as
+`["--token", "..."]`, when its value is in quotes.
 The same holds for what an integration's tool answers. Where an answer
 is JSON, a label hides to the end of the string it stands in, or the value of
 the field it names, so the rest of a list stays. A string that ends with the

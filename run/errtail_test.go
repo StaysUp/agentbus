@@ -113,6 +113,18 @@ func TestErrorTailHidesNamedFlagAndURLSecrets(t *testing.T) {
 	}
 }
 
+// A failed command printed as a list of quoted arguments, on stderr: the value
+// after a secret flag never reaches run.ended's error_tail (#631).
+func TestErrorTailHidesAFlagsValueInAQuotedCommand(t *testing.T) {
+	in := "Traceback (most recent call last):\n" +
+		"subprocess.CalledProcessError: Command '['mysql', '--password', 'FAKEvalue']' returned non-zero exit status 1.\n"
+	want := "Traceback (most recent call last):\n" +
+		"subprocess.CalledProcessError: Command '['mysql', '--password', [hidden]"
+	if got := errorTail([]byte(in), false); got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}
+
 // A secret name hides the rest of its line, quotes and all; an @ in a
 // URL's query or fragment is not taken for the end of a password; and a flag
 // whose value is a name and its separator hides both, leaving nothing for no
