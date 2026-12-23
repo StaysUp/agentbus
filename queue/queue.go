@@ -2398,18 +2398,24 @@ func (q *Queue) ByKey(team, key string) (Job, error) {
 }
 
 // Get reads one job of team, with its attempts, oldest first.
-func (q *Queue) Get(team, id string) (Job, error) {
-	j, err := scanJob(q.rd.QueryRow(`SELECT `+jobCols+` FROM jobs WHERE id = ? AND team = ?`, id, team))
+func (q *Queue) Get(team, id string) (Job, error) { return jobOf(q.rd, team, id) }
+
+// jobOf is Get through db. A write that answers its job reads it in its own
+// transaction: once that has committed, whoever waited for the job may drop
+// it (DropPreview and the like), and a read after it answers ErrNotFound for a
+// write that was taken (the Mac gate, 2026-12-23).
+func jobOf(db reader, team, id string) (Job, error) {
+	j, err := scanJob(db.QueryRow(`SELECT `+jobCols+` FROM jobs WHERE id = ? AND team = ?`, id, team))
 	if errors.Is(err, sql.ErrNoRows) {
 		return j, ErrNotFound
 	}
 	if err != nil {
 		return j, fmt.Errorf("queue: read job: %w", err)
 	}
-	if j.Workspace, err = workspaceOf(q.rd, j); err != nil {
+	if j.Workspace, err = workspaceOf(db, j); err != nil {
 		return j, err
 	}
-	rows, err := q.rd.Query(`SELECT `+attemptCols+` FROM attempts WHERE job = ? ORDER BY number`, id)
+	rows, err := db.Query(`SELECT `+attemptCols+` FROM attempts WHERE job = ? ORDER BY number`, id)
 	if err != nil {
 		return j, fmt.Errorf("queue: read attempts: %w", err)
 	}
@@ -3525,13 +3531,19 @@ func (q *Queue) End(runnerID, attemptID string, number int, f Finish) (Job, erro
 	}
 	shown := splitShown(&f)
 	hash := hashOf(f)
-	var team, jobID string
-	err := q.tx(func(tx *sql.Tx) error {
+	var out Job
+	err := q.tx(func(tx *sql.Tx) (err error) {
+		var team, jobID string
+		defer func() {
+			if err == nil {
+				out, err = jobOf(tx, team, jobID)
+			}
+		}()
 		now := q.txNow()
 		var done sql.NullString
 		var number0 int
 		var ended bool
-		err := tx.QueryRow(`SELECT a.job, j.team, a.finish_hash, a.number, a.ended IS NOT NULL FROM attempts a JOIN jobs j ON j.id = a.job
+		err = tx.QueryRow(`SELECT a.job, j.team, a.finish_hash, a.number, a.ended IS NOT NULL FROM attempts a JOIN jobs j ON j.id = a.job
 			WHERE a.id = ? AND a.runner = ?`, attemptID, runnerID).Scan(&jobID, &team, &done, &number0, &ended)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
@@ -3631,7 +3643,7 @@ func (q *Queue) End(runnerID, attemptID string, number int, f Finish) (Job, erro
 		return Job{}, err
 	}
 	q.wake() // a slot is free
-	return q.Get(team, jobID)
+	return out, nil
 }
 
 // Waiting reads team's turn and review jobs that no runner has started yet,
@@ -3845,7 +3857,13 @@ func (q *Queue) Cancel(team, id string) (Job, error) {
 // the same transaction as the cancel, so a caller whose chain was revoked
 // first gets ErrTreeRevoked and cancels nothing.
 func (q *Queue) CancelBy(team, id, by string) (Job, error) {
-	err := q.tx(func(tx *sql.Tx) error {
+	var out Job
+	err := q.tx(func(tx *sql.Tx) (err error) {
+		defer func() {
+			if err == nil {
+				out, err = jobOf(tx, team, id)
+			}
+		}()
 		if err := live(tx, team, []string{by}); err != nil {
 			return err
 		}
@@ -3863,7 +3881,7 @@ func (q *Queue) CancelBy(team, id, by string) (Job, error) {
 	if err != nil {
 		return Job{}, err
 	}
-	return q.Get(team, id)
+	return out, nil
 }
 
 // cancelTx is Cancel inside tx, at now: a queued job ends cancelled, a taken

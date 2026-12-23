@@ -287,3 +287,35 @@ func TestDeadlineWaitsOnNoListing(t *testing.T) {
 		})
 	}
 }
+
+// A process the tag found is waited for until it has ended, though a later
+// listing does not show it: on Linux an exiting process loses its tag before
+// its files and folder. Here it is listed once and ignores SIGTERM, so an end
+// that took the empty listing's word would leave it running.
+func TestEndWaitsForWhatNoLongerShowsItsTag(t *testing.T) {
+	turn := testTurn()
+	pid, _ := stray(t, turn, true)
+	ps, err := proctag.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps = slices.DeleteFunc(ps, func(p proctag.Proc) bool { return p.PID != pid })
+	if len(ps) != 1 {
+		t.Fatalf("the stray is listed %d times", len(ps))
+	}
+	var once atomic.Bool
+	proctag.Through(func() ([]proctag.Proc, error) {
+		if once.Swap(true) {
+			return nil, nil
+		}
+		return slices.Clone(ps), nil
+	})
+	t.Cleanup(func() { proctag.Through(nil) })
+	var log endLog
+	exited := make(chan struct{})
+	close(exited)
+	newEnding(noTree(), turn, "turn="+turn, 50*time.Millisecond, log.logf, exited).finish()
+	if proctest.Alive(pid) {
+		t.Errorf("the stray (pid %d) outlived the end:\n%s", pid, log.String())
+	}
+}

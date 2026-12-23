@@ -584,6 +584,12 @@ func (s *Space) theirsWork(ctx context.Context, folder, tmp, top string) (*gitWo
 		}
 		return savedEnclosing(stagedUpDir(tmp, top))
 	}
+	w.offDisk = func(dir string) (*offDisk, error) {
+		if dir != "" {
+			return nil, nil
+		}
+		return readOffDisk(stagedUpDir(tmp, top))
+	}
 	return w, nil
 }
 
