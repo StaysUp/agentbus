@@ -786,7 +786,7 @@ func start(c config) (*service, error) {
 	// The data folder's own files, which no turn may edit: a turn that could
 	// would raise its own limits, or read a token.
 	protect := cfgStore.Protected()
-	// Control's subscriptions folder holds the key files kept before 0.7.2
+	// Control's subscriptions folder holds the key files kept before 0.7.1
 	// and the token files a Connect kept before 0.6.11, never read again: no
 	// turn edits them either.
 	subs := subscriptionStore(c.home)
@@ -2137,7 +2137,7 @@ func mustParse(s string) *url.URL {
 }
 
 // subscriptionStore is control's subscriptions folder in home: the key files
-// kept before 0.7.2 and the token files a Connect kept before 0.6.11, never
+// kept before 0.7.1 and the token files a Connect kept before 0.6.11, never
 // read, left for the person to remove.
 func subscriptionStore(home string) *credentials.Subscriptions {
 	return &credentials.Subscriptions{Dir: filepath.Join(home, subscriptionsDir)}
@@ -2145,7 +2145,7 @@ func subscriptionStore(home string) *credentials.Subscriptions {
 
 // subscriptionsProtected are the files of subs that no turn may edit: each
 // token file a Connect kept, the home a Connect kept beside one, and every
-// key file kept before 0.7.2.
+// key file kept before 0.7.1.
 func subscriptionsProtected(subs *credentials.Subscriptions) []string {
 	var out []string
 	for _, h := range harness.All() {

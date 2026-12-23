@@ -1,6 +1,6 @@
 package runner
 
-// Every removal the runner makes on its own goes through reclaimDisk (0.7.2 item
+// Every removal the runner makes on its own goes through reclaimDisk (0.7.1 item
 // 14, round 6; replacing the mechanism after Codex's review of round 5 found
 // four removals made on the strength of a fact read earlier, the shape of
 // round 2's log finding). Callers pass only a candidate: what might go, and

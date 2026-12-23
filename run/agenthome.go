@@ -446,7 +446,7 @@ func (e *Engine) setUpAgentHome(agent ids.AgentID, realHome string, h harness.Ha
 // there: it ends with the line that signs it in.
 func NotSignedInHome(info harness.Info, line string) string {
 	return info.Label + " uses a login of this agent's own home on this machine, and it isn't signed in there, so the turn did not start." +
-		" Sign it in, give this agent a key, or save the agent with home person to use your own login. To sign it in, run this on this machine as you: " + line
+		" Sign it in, give this agent a key, or create another agent with home person to use your own login. To sign it in, run this on this machine as you: " + line
 }
 
 // inAgentHome returns env with a turn of h pointed at home, its agent's own:

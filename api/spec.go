@@ -207,7 +207,7 @@ var constraints = map[string]func(*openapi3.Schema){
 	"PolicyBody": func(s *openapi3.Schema) { s.Required = nil },
 
 	"TurnRequest": closed,
-	// An agent's id, or its name (0.7.2): within an agent name's bounds.
+	// An agent's id, or its name (0.7.1): within an agent name's bounds.
 	"TurnRequest.agent":      func(s *openapi3.Schema) { minLength(1)(s); maxLength(agents.MaxName)(s) },
 	"TurnRequest.folder":     func(s *openapi3.Schema) { minLength(1)(s); maxLength(maxNamedFolder)(s) },
 	"TurnRequest.folder_ref": pattern(queue.FolderRefShape.String()),

@@ -159,8 +159,9 @@ Your data folder, sessions and settings stay as they are. If you run runners on 
 upgrade them too: control refuses a runner on an older protocol.
 
 From before 0.7.1: each runner keeps its own folder, `~/.local/share/agentbus-runner` (or
-`AGENTBUS_RUNNER_HOME`), and starts there as a new machine. Apply or close your open copies before
-you upgrade; the release notes give the steps.
+`AGENTBUS_RUNNER_HOME`). `agentbus up` starts only once the machine's id and sign-in are moved there.
+Without them, `agentbus runner` asks you to join again, and joining makes it a new machine.
+Apply or close your open copies before you upgrade; the release notes give the steps.
 
 From before [0.6.11](https://github.com/StaysUp/agentbus/releases/tag/v0.6.11): Connect is gone. Log in to your tools on each machine that runs plan turns.
 

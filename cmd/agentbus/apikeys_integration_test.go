@@ -3,7 +3,7 @@
 package main
 
 // Each vendor's API key, the secret model/<name> of control's secret store
-// (0.7.2): set once with PUT /api/v0/secrets, and added by the relay, in
+// (0.7.1): set once with PUT /api/v0/secrets, and added by the relay, in
 // that vendor's own header, to the calls of agents with access api of that
 // vendor's harness only. The agent holds a placeholder. The key is never in a reply,
 // the service log, the record, a file under a home or the agent's

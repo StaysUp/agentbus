@@ -16,7 +16,7 @@ import (
 	"testing"
 )
 
-// Step 2 of the secret store (0.7.2), across processes, control and a
+// Step 2 of the secret store (0.7.1), across processes, control and a
 // separate runner: a model key is the secret model/<name>, set through PUT
 // /api/v0/secrets, and control's relay sends a runner's relayed call with it.
 // With none set, the turn ends failed before any call, saying which secret

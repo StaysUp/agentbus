@@ -546,7 +546,7 @@ func TestRunRefusals(t *testing.T) {
 		{"model as a flag", turn(map[string]any{"model": "--dangerously-skip-permissions"}), badModel},
 		{"model with a space", turn(map[string]any{"model": "haiku --tools Bash"}), badModel},
 		{"model with =", turn(map[string]any{"model": "a=b"}), badModel},
-		// A turn's folder opens a new session (0.7.2), so a turn of a
+		// A turn's folder opens a new session (0.7.1), so a turn of a
 		// session that names one too is refused, storing nothing.
 		{"a folder", turn(map[string]any{"folder": folder}), "send session, or folder or folder_ref with agent, not both"},
 		{"unknown field", []byte(`{"session":"` + sess + `","agent":"claude","prompt":"hi","readonly":false}`), badBody},

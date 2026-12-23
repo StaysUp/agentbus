@@ -140,7 +140,7 @@ agent's model call with its key on it, and only to that key's vendor. The
 agent holds a placeholder, never the key. Control reads no key from its own
 environment.
 
-Before 0.7.2, model keys were kept as `<name>.key.json` in the
+Before 0.7.1, model keys were kept as `<name>.key.json` in the
 `subscriptions` folder. AgentBus no longer reads those files and does not
 remove them. They hold a key in plain text: remove them once the new keys
 work.

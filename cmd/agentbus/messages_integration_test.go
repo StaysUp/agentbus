@@ -585,7 +585,7 @@ func TestRunWithSessionRefusals(t *testing.T) {
 		{"unknown field", `{"prompt":"a","bogus":1}`, badBody},
 		{"an agent not saved", `{"prompt":"a","agent":"nobody"}`,
 			`agent "nobody" is not a saved agent; GET /api/v0/agents lists them`},
-		// A turn's folder opens a new session (0.7.2), so a turn of a
+		// A turn's folder opens a new session (0.7.1), so a turn of a
 		// session that names one too is refused.
 		{"a folder", `{"prompt":"a","folder":"/"}`, "send session, or folder or folder_ref with agent, not both"},
 		{"an agent and a folder", `{"prompt":"a","agent":"codex","folder":"/"}`, "send session, or folder or folder_ref with agent, not both"},

@@ -1,7 +1,7 @@
 package api
 
 // The person's keys, and the plans of the tools' own logins: what the
-// cockpit's Keys tab shows. Since 0.7.2 a model key is the secret
+// cockpit's Keys tab shows. Since 0.7.1 a model key is the secret
 // model/<name> of control's secret store, set and removed through
 // /api/v0/secrets (secrets.go); its old routes here answer 410 with where
 // they went (keyRoutes), and api_keys reads whether each is set from the
@@ -86,14 +86,14 @@ const noSubscriptions = "this service keeps no keys: it is not control"
 func keysGone(name string) string {
 	n, _ := credentials.ModelKey(name)
 	p := path.Join("/api/v0/secrets", n.String())
-	return "this route was removed in 0.7.2: this key is now the secret " + n.String() + ". " +
+	return "this route was removed in 0.7.1: this key is now the secret " + n.String() + ". " +
 		"Set it with PUT " + p + ` and the body {"value": "..."}, with If-None-Match: * for a new one or If-Match with its version; ` +
-		"remove it with DELETE " + p + "; GET /api/v0/secrets lists what is set. A key set here before 0.7.2 is not read: set it again"
+		"remove it with DELETE " + p + "; GET /api/v0/secrets lists what is set. A key set here before 0.7.1 is not read: set it again"
 }
 
-const keysGoneDoc = "Removed in 0.7.2. It answers 410, whatever is sent, with one line saying what to use instead, and reads no body. " +
+const keysGoneDoc = "Removed in 0.7.1. It answers 410, whatever is sent, with one line saying what to use instead, and reads no body. " +
 	"A model key is now the secret model/<name> of control's secret store: PUT /api/v0/secrets/model/<name> sets it and DELETE removes it. " +
-	"A key kept here before 0.7.2 is not read: set it again there."
+	"A key kept here before 0.7.1 is not read: set it again there."
 
 // The keys are the owner's, so every route of them is run.ActAdmin, the
 // reads too. Plan usage is a route of its own rather than a filtered copy of
@@ -119,7 +119,7 @@ var subscriptionRoutes = []route{
 }
 
 // keyRoutes are PUT and DELETE /api/v0/subscriptions/<name>/key for each
-// model key, retired in 0.7.2: each answers 410 with where the key went
+// model key, retired in 0.7.1: each answers 410 with where the key went
 // (keysGone), so an older cockpit or a note that names them learns the new
 // route. No body is read: a key sent to one goes nowhere.
 func keyRoutes() []route {

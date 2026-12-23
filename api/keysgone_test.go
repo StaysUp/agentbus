@@ -10,7 +10,7 @@ import (
 	"github.com/staysup/agentbus/store"
 )
 
-// Step 2 of the secret store (0.7.2): PUT and DELETE
+// Step 2 of the secret store (0.7.1): PUT and DELETE
 // /api/v0/subscriptions/{name}/key are retired. Each answers 410 with the
 // route that replaced it, reads no body and keeps nothing: a key sent there
 // is neither kept nor recorded nor echoed. GET /api/v0/subscriptions still
