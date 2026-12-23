@@ -148,6 +148,26 @@ to be.
 
 Agents can also run on other machines (early): see `agentbus join --help`.
 
+To keep a Linux runner running, a systemd user unit, in
+`~/.config/systemd/user/agentbus-runner.service`. `ExecStart` is the command
+`agentbus join` printed, with the full path of `agentbus`, and `PATH` names the
+folders your agents' tools are in:
+
+```ini
+[Service]
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/agentbus runner -server https://your-control.example
+Restart=on-failure
+# The kernel may stop a turn's process for memory; keep the runner and the other turns.
+OOMPolicy=continue
+
+[Install]
+WantedBy=default.target
+```
+
+Then `systemctl --user enable --now agentbus-runner`, and `loginctl enable-linger` so it runs
+while you are logged out.
+
 ## Upgrading
 
 Install again the way you installed, then restart `agentbus up`:

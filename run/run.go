@@ -225,6 +225,10 @@ type Config struct {
 	AgentName func(id string) string
 	// Now is the clock. Nil means time.Now.
 	Now func() time.Time
+	// MemoryKills is how many processes of the runner's cgroup the kernel's
+	// memory killer has stopped so far, and whether that can be read (oom.go).
+	// Nil reads memory.events (memoryKills); tests hand in counts.
+	MemoryKills func() (int64, bool)
 	// Wall builds the wall every Copy turn runs in (package wall, which the
 	// command wires in: run imports nothing of it, so control never does).
 	// Nil, or an error, refuses every Copy turn: it never runs without it.
@@ -324,6 +328,9 @@ func New(cfg Config) (*Engine, error) {
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
+	}
+	if cfg.MemoryKills == nil {
+		cfg.MemoryKills = memoryKills
 	}
 	if cfg.RunGrace == 0 {
 		cfg.RunGrace = 5 * time.Second
@@ -1907,9 +1914,15 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// A process in a session of its own is found only through its parent,
 	// so the log says when the tree took one in: a stop from then on ends it.
 	joined := func(pid int) { e.cfg.Logf("run.tree session=%s turn=%s pid=%d joined", t.session, t.id, pid) }
+	// The memory killer's count before the child starts, to compare with the
+	// count once it has exited (memoryNote).
+	killsBefore, killsKnown := e.cfg.MemoryKills()
 	code, msg, lt := e.runs.start(cmd, cmd.Start, t.session, t.id, joined, func(root int, start int64) *treeFile {
 		return newTreeFile(e.cfg.TreeDir, t.id, t.workspace, root, start)
 	})
+	if lt != nil && !raiseOOM(cmd.Process.Pid) { // the kernel's memory killer picks it before the runner (oom.go)
+		e.cfg.Logf("run.oom_score_not_raised session=%s turn=%s", t.session, t.id)
+	}
 	pipes.closeWriters() // the child holds its own copies
 	if code != 0 {
 		pipes.closeReaders()
@@ -1933,6 +1946,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	res := &Turn{Session: t.session, ID: t.id, BaseURL: baseURL, temp: turnTemp.pathOf(), done: make(chan struct{})}
 	go func() {
 		err := cmd.Wait()
+		killsAfter, killsKnownAfter := e.cfg.MemoryKills()
 		closeStdin()
 		e.turnRules.clear(t.session, t.id)
 		e.wallHints.clear(t.session, t.id)
@@ -1995,6 +2009,9 @@ func (e *Engine) start(t turn) (*Turn, error) {
 			if r := resultReason(ids.Failed(), hide...); r != "" {
 				why = h.Info().Plain(r)
 			}
+			// What is known of the kernel's memory killer while it ran: how
+			// many it stopped in the runner's cgroup, not whose.
+			why = withMemoryNote(why, memoryNote(killsBefore, killsAfter, killsKnown && killsKnownAfter))
 		}
 		// A harness with no model: its result is the end of its output, kept
 		// on its run.ended so the record holds what it printed (a person's
