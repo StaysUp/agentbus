@@ -331,6 +331,8 @@ A name counts when its last word is `key`, `apikey`, `token`, `secret`,
 **Keys it never handled are hidden only in error text,** by their look: the
 known prefixes of common vendors, a private key block, a password in a URL, and
 what follows a label such as `password:`, a flag such as `--token`, or `Bearer`.
+A flag counts in a printed list of quoted arguments too, such as
+`["--token", "..."]`, when its value is in quotes.
 Ordinary ids, hashes and blockchain addresses are left as they are.
 
 What this does not cover:
