@@ -144,6 +144,9 @@ func startNoSecrets(t *testing.T) *noSecretsSetup {
 	ownEnv(t).Setenv("CODEX_HOME", t.TempDir())
 	ownEnv(t).Setenv("ANTHROPIC_BASE_URL", "")
 	ownEnv(t).Setenv("OPENAI_BASE_URL", "")
+	// The fake agent takes a set key as a turn on a Gemini API key: the
+	// person's own must never reach it (#293).
+	ownEnv(t).Setenv("GEMINI_API_KEY", "")
 	ns := &noSecretsSetup{anth: newFakeVendor(t), or: newFakeVendor(t), chat: newFakeVendor(t), cc: newFakeVendor(t), serverHome: t.TempDir(),
 		keyed: map[string]*fakeVendor{"claude": newFakeVendor(t), "codex": newFakeVendor(t), "agy": newFakeVendor(t)}}
 	apiKeys := map[string]*url.URL{}

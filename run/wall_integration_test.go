@@ -166,6 +166,9 @@ func TestCopyTurnRunsInWall(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			home := realDir(t)
 			t.Setenv("HOME", home)
+			// Looked up before HOME, as in wallHomeEngine (#408).
+			t.Setenv("CLAUDE_CONFIG_DIR", "")
+			t.Setenv("CODEX_HOME", "")
 			t.Setenv("CLAUDE_CODE_TMPDIR", "")
 			folder, temps := realDir(t), realDir(t)
 			cache := filepath.Join(realDir(t), "state", "cache")
