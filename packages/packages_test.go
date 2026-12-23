@@ -107,9 +107,9 @@ func TestEveryRefusalNamesItsField(t *testing.T) {
 	}
 }
 
-// The kinds this slice does not add are refused by name.
+// The kinds this release does not add are refused by name.
 func TestOtherKindsRefusedByName(t *testing.T) {
-	for _, k := range []string{KindIntegration, KindProgram} {
+	for _, k := range []string{KindProgram} {
 		_, err := Parse([]byte(strings.Replace(good, "kind: agent", "kind: "+k, 1)))
 		r := refusal(t, err)
 		if r.Field != "kind" || !strings.Contains(r.Why, "kind "+k+" is not supported yet") {
@@ -119,7 +119,7 @@ func TestOtherKindsRefusedByName(t *testing.T) {
 	// harness is no kind (his decision, 2026-12-17): installing software is
 	// no package's job.
 	_, err := Parse([]byte(strings.Replace(good, "kind: agent", "kind: harness", 1)))
-	if r := refusal(t, err); r.Field != "kind" || r.Why != "must be agent, integration, program" {
+	if r := refusal(t, err); r.Field != "kind" || r.Why != "must be agent, integration, policy, program" {
 		t.Errorf("harness: %v", r)
 	}
 }
@@ -178,7 +178,7 @@ func TestCheckFile(t *testing.T) {
 		{"agents/other.yaml", "package: is test_one, but the file is named other.yaml"},
 		{"programs/test_one.yaml", "kind: is agent, but programs/ holds program packages"},
 		{"agents/test_one.yml", "ends in .yaml"},
-		{"misc/test_one.yaml", "agents/, integrations/ or programs/"},
+		{"misc/test_one.yaml", "agents/, integrations/, policies/ or programs/"},
 	} {
 		if _, err := CheckFile(c.path, []byte(good)); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v, want %q", c.path, err, c.want)
@@ -197,10 +197,11 @@ func TestLoadFixtureRegistry(t *testing.T) {
 	for _, p := range s.List("") {
 		names = append(names, p.Package+":"+p.Source)
 	}
-	if got := strings.Join(names, " "); got != "test_lead:builtin test_plain:builtin" {
+	if got := strings.Join(names, " "); got != "test_lead:builtin test_plain:builtin github:builtin "+
+		"builder:framework default:framework organiser:framework poster:framework read_only:framework" {
 		t.Fatalf("loaded %s", got)
 	}
-	if len(s.List(KindProgram)) != 0 || len(s.List(KindAgent)) != 2 {
+	if len(s.List(KindProgram)) != 0 || len(s.List(KindAgent)) != 2 || len(s.List(KindIntegration)) != 1 || len(s.List(KindPolicy)) != 5 {
 		t.Fatal("by kind")
 	}
 	p, ok := s.Get(KindAgent, "test_lead")
@@ -233,7 +234,8 @@ func TestLoadRefusesABadFile(t *testing.T) {
 	}
 }
 
-// A source build that was not packed carries no built-ins.
+// A source build that was not packed carries none of the registry's
+// packages: only the framework's five policy presets.
 func TestBuiltinUnpacked(t *testing.T) {
 	s, err := Builtin()
 	if err != nil {
@@ -242,8 +244,8 @@ func TestBuiltinUnpacked(t *testing.T) {
 	if _, err := os.Stat("dist/agents"); err == nil {
 		t.Skip("this tree is packed (tools/pack-registry.sh)")
 	}
-	if len(s.List("")) != 0 {
-		t.Fatalf("an unpacked build lists %d built-ins", len(s.List("")))
+	if all, pol := s.List(""), s.List(KindPolicy); len(all) != len(Presets()) || len(pol) != len(Presets()) {
+		t.Fatalf("an unpacked build lists %d built-ins, %d of them policies; want the %d presets only", len(all), len(pol), len(Presets()))
 	}
 }
 
@@ -324,6 +326,65 @@ func TestFirstLine(t *testing.T) {
 	for in, want := range map[string]string{"": "", "one": "one", "\n  one \r\ntwo": "one", "one\n\nthree": "one"} {
 		if got := FirstLine(in); got != want {
 			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}
+
+// An integration package: its spec is the integration's create body, with
+// $inputs.<name> at any depth; the check reads it as integration.Check
+// does, and FillIntegration makes the create body from the caller's inputs.
+func TestIntegrationPackage(t *testing.T) {
+	data, err := os.ReadFile("testdata/registry/integrations/github.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := CheckFile("integrations/github.yaml", data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, r := FillIntegration(p, raw(map[string]string{})); r == nil || r.Field != "with.repo" {
+		t.Fatalf("no repo: %v", r)
+	}
+	in, r := FillIntegration(p, raw(map[string]string{"mcp_endpoint": "http://127.0.0.1:9/mcp", "repo": "o/r"}))
+	if r != nil {
+		t.Fatal(r)
+	}
+	// The pull request checks, from the inputs: the configured repository,
+	// an agent/* head, main as the base; no tool to change a pull request.
+	pr := in.MCP.Checks["create_pull_request"]
+	if len(pr) != 3 || pr[0].Args != "{owner}/{repo}" || strings.Join(pr[0].Match, ",") != "o/r" ||
+		strings.Join(pr[1].Match, ",") != "agent/*" || strings.Join(pr[2].Match, ",") != "main" || in.MCP.Tools["update_pull_request"] != "" {
+		t.Fatalf("checks %+v, tools %v", pr, in.MCP.Tools)
+	}
+	// git is the git form, served from control's mirror; the package has
+	// no http form.
+	if in.Name != "github" || in.MCP.Endpoint != "http://127.0.0.1:9/mcp" || in.HTTP != nil || in.Git == nil || in.Git.Endpoint != "https://github.com" ||
+		in.MCP.Tools["create_pull_request"] != "tool:send" || in.MCP.Tools["get_job_logs"] != "tool:read" ||
+		in.MCP.Tools["merge_pull_request"] != "" || in.MCP.Tools["push_files"] != "" || in.MCP.Tools["create_branch"] != "" || in.Git.User != "x-access-token" || strings.Join(in.Git.Push, ",") != "refs/heads/agent/*" {
+		t.Fatalf("filled %+v %+v %+v", in, in.MCP, in.Git)
+	}
+	if _, r := FillIntegration(p, raw(map[string]string{"mcp_endpoint": "http://evil.example/mcp", "repo": "o/r"})); r == nil || r.Field != "spec.mcp.endpoint" {
+		t.Fatalf("an http endpoint off loopback: %v", r)
+	}
+	if _, r := FillIntegration(p, raw(map[string]string{"nope": "x"})); r == nil || r.Field != "with.nope" {
+		t.Fatalf("an unknown input: %v", r)
+	}
+	for _, c := range []struct{ name, from, to, field string }{
+		{"a credential header", "X-MCP-Tools:", "Authorization:", "spec.mcp.headers.Authorization"},
+		{"a header named as a secret", "X-MCP-Tools:", "X-Api-Key:", "spec.mcp.headers.X-Api-Key"},
+		{"a kind it does not know", "get_me: tool:read", "get_me: tool:admin", "spec.mcp.tools.get_me"},
+		{"a tag pattern", "- refs/heads/agent/*", "- refs/tags/*", "spec.git.push[0]"},
+		{"a user it does not take", "user: x-access-token", "user: a:b", "spec.git.user"},
+		{"an unused input", "endpoint: $inputs.git_endpoint", "endpoint: https://github.com", "inputs.properties.git_endpoint"},
+		{"a field no integration has", "  title: GitHub\n", "  title: GitHub\n  agents: [builder]\n", "spec"},
+	} {
+		_, err := Parse([]byte(strings.Replace(string(data), c.from, c.to, 1)))
+		if err == nil {
+			t.Errorf("%s: taken", c.name)
+			continue
+		}
+		if r := refusal(t, err); r.Field != c.field {
+			t.Errorf("%s: field %q (%v), want %q", c.name, r.Field, r, c.field)
 		}
 	}
 }

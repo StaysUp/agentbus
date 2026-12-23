@@ -39,6 +39,8 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/testchild"
 	"github.com/staysup/agentbus/testwait"
+
+	"github.com/staysup/agentbus/isolation"
 )
 
 // agentbusBinary builds the real agentbus binary once per test run and returns
@@ -158,6 +160,17 @@ type xproc struct {
 	// control is the server process startServerEnv started, for
 	// whileStopped; nil for a server started some other way.
 	control *xControl
+	// logMu guards logs: every stderr line of every process spawned, its
+	// log, for a test that sweeps it.
+	logMu sync.Mutex
+	logs  []string
+}
+
+// logText is every stderr line the processes spawned wrote so far.
+func (x *xproc) logText() string {
+	x.logMu.Lock()
+	defer x.logMu.Unlock()
+	return strings.Join(x.logs, "\n")
 }
 
 // xControl is control's process, and how it was started.
@@ -389,6 +402,9 @@ func (x *xproc) spawnProc(t *testing.T, tag string, args, env []string, ready *r
 		for sc.Scan() {
 			line := sc.Text()
 			testchild.Log(t.Logf, tag, line)
+			x.logMu.Lock()
+			x.logs = append(x.logs, line)
+			x.logMu.Unlock()
 			if m := ready.FindStringSubmatch(line); m != nil {
 				select {
 				case got <- m[1]:
@@ -486,6 +502,25 @@ type xFolder struct {
 	Ref     string `json:"ref"`
 	Machine string `json:"machine"`
 	Name    string `json:"name"`
+	// Method is how a new copy of the folder is made on its machine, as its
+	// runner reports it (isolation.PlanFor), in the same report as the folder.
+	Method string `json:"method"`
+}
+
+// needsCopy skips t at once when a new copy of f, made as its runner reports
+// (Method), does not offer what t needs: asked of the backend that makes it
+// (isolation.OffersOf), never found by a wait that does not end. On Linux, a
+// runner in its own namespace makes overlay copies, which offer no Update
+// and are not made file by file.
+func needsCopy(t *testing.T, f xFolder, what string, offered func(isolation.Offered) bool) {
+	t.Helper()
+	o, ok := isolation.OffersOf(f.Method)
+	if !ok {
+		t.Fatalf("the runner reports copy method %q for its folder, which no backend makes", f.Method)
+	}
+	if !offered(o) {
+		t.Skipf("a new copy here is made by %s, which does not offer %s", f.Method, what)
+	}
 }
 
 func (x *xproc) folders() []xFolder {
@@ -827,7 +862,7 @@ func TestXProcCodexRunTimeCmdIsHeld(t *testing.T) {
 	x := startServerTwoUpstreams(t, anth.URL, cg.URL, "codex")
 	// Lists narrowed to named commands: no "*", so a command on no list is
 	// held. Rules apply only in Sandbox, so the turn is a Sandbox one, and a
-	// codex Sandbox turn needs tool:edit allowed (harness codexWalledNoEdit).
+	// codex Sandbox turn needs tool:edit allowed (harness.Refusal).
 	{
 		body, _ := json.Marshal(map[string]any{"allow": []string{"ls", "tool:edit"}, "ask": []string{}, "forbid": []string{}})
 		req, _ := http.NewRequest("PUT", x.base+"/api/v0/settings/permissions", bytes.NewReader(body))

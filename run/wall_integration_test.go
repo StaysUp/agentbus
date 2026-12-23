@@ -288,10 +288,11 @@ func TestCopyTurnRunsInWall(t *testing.T) {
 	}
 }
 
-// A Copy turn has no permission rules: a forbid and an ask list of the
-// person's do not reach it, and the gateway does not guard it. Nor is a
-// Direct turn: rules apply only in Sandbox (his call, 2026-11-30;
-// TestSandboxTurnKeepsTheRules has the guarded one).
+// A Copy turn has no allow or ask rules of the person's, and nor has a
+// Direct turn: those apply only in Sandbox (his call, 2026-11-30;
+// TestSandboxTurnKeepsTheRules has the Sandbox one). The person's forbid
+// list reaches both, and the gateway guards them by it: a forbid applies in
+// every mode (his decision, 2026-12-21).
 func TestCopyTurnHasNoRules(t *testing.T) {
 	t.Setenv("HOME", realDir(t))
 	path := filepath.Join(t.TempDir(), settings.PolicyFile)
@@ -312,7 +313,7 @@ func TestCopyTurnHasNoRules(t *testing.T) {
 	for _, c := range []struct {
 		copy    bool
 		guarded bool
-	}{{true, false}, {false, false}} {
+	}{{true, true}, {false, true}} {
 		folder := realDir(t)
 		turn, err := e.Start(Request{Harness: "claude", Folder: folder, Copy: c.copy, Temp: realDir(t), Prompt: "hi"})
 		if err != nil {
@@ -320,10 +321,14 @@ func TestCopyTurnHasNoRules(t *testing.T) {
 		}
 		forbid := e.Forbid(turn.Session, turn.ID)
 		live := e.Unlisted(turn.Session, turn.ID) != 0 // Ask: a live, guarded turn
+		ask := e.Ask(turn.Session, turn.ID)
 		os.WriteFile(filepath.Join(folder, "go"), nil, 0o600)
 		<-turn.Done()
-		if c.guarded != (len(forbid) > 0 && live) {
-			t.Errorf("copy=%v: forbid %q, guarded %v, want guarded %v", c.copy, forbid, live, c.guarded)
+		if c.guarded != (len(forbid) > 0 && live) || strings.Join(forbid, ",") != "git push" {
+			t.Errorf("copy=%v: forbid %q, guarded %v, want guarded %v by the person's forbid", c.copy, forbid, live, c.guarded)
+		}
+		if len(ask) != 0 {
+			t.Errorf("copy=%v: ask %q, want none outside Sandbox", c.copy, ask)
 		}
 	}
 }

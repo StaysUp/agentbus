@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -23,6 +24,7 @@ import (
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/integration"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
@@ -1770,6 +1772,48 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 	}
 	e.api.rebuildTools()
 
+	// Integrations: one to remove, and one whose http form a live write
+	// passes to a stand-in service with a made-up secret.
+	ints, err := integration.Open(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.api.cfg.Integrations = ints
+	e.api.cfg.Mirrors = testMirrors(t)
+	// The stand-in service answers every call ok; the edge's Sender trusts
+	// its certificate only.
+	service := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "ok") }))
+	t.Cleanup(service.Close)
+	e.api.cfg.IntegrationVia = credentials.NewSender(credentials.SenderOptions{
+		RootsPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: service.Certificate().Raw})})
+	for _, n := range []string{"seeddel", "routes"} {
+		rec, err := integration.Check(integration.Input{Name: n, HTTP: &integration.HTTPInput{Endpoint: service.URL, Auth: "bearer",
+			Paths: []integration.HTTPPath{{Name: "set_label", Method: "POST", Match: "repos/*/*/labels", Kind: integration.KindSend}}},
+			Git: &integration.GitInput{Endpoint: service.URL, User: "x-access-token", Push: []string{"refs/heads/agent/*"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ints.Add(rec, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	routesSecret, err := credentials.NewValue([]byte("FAKE-routes-secret-0123456789"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	routesSt, err := secrets.Set(mustSecretName(t, "integration/routes"), routesSecret, credentials.Write{Expect: credentials.Expect{None: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Bound to that secret, as an add binds it.
+	if err := ints.Bind("routes", routesSt.Version); err != nil {
+		t.Fatal(err)
+	}
+	// The live add's secret, set first, as an add needs.
+	if _, err := secrets.Set(mustSecretName(t, "integration/added"), routesSecret, credentials.Write{Expect: credentials.Expect{None: true}}); err != nil {
+		t.Fatal(err)
+	}
+
 	// Seed base workspace & sessions (one for general writes, two for ons, one for stopTurn, one for withdrawMessage).
 	sb := true
 	wsBase := queue.NewID("ws_")
@@ -1958,6 +2002,10 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		"DELETE /api/v0/agents/{id}":                      {path: "/api/v0/agents/" + string(agDel.ID)},
 		"POST /api/v0/tools":                              {path: "/api/v0/tools", body: `{"name":"all_routes_tool","description":"list turns","inputs":{"type":"object","properties":{}},"where":"control","run":{"kind":"api","method":"GET","path":"/api/v0/turns"}}`},
 		"DELETE /api/v0/tools/{id}":                       {path: "/api/v0/tools/seed_del_tool"},
+		"POST /api/v0/integrations":                       {path: "/api/v0/integrations", body: `{"name":"added","http":{"endpoint":"https://api.example","auth":"bearer","paths":[{"name":"get_repo","method":"GET","match":"repos/*/*","kind":"tool:read"}]}}`},
+		"DELETE /api/v0/integrations/{id}":                {path: "/api/v0/integrations/seeddel"},
+		"POST /api/v0/integrations/{id}/http/{path}":      {path: "/api/v0/integrations/routes/http/repos/o/r/labels", body: `{}`},
+		"POST /api/v0/integrations/{id}/git/{path}":       {path: "/api/v0/integrations/routes/git/o/r.git/git-upload-pack", body: `0000`, hdrs: map[string]string{"Content-Type": "application/x-git-upload-pack-request"}},
 		"POST /api/v0/runners/pending/{id}/approve":       {path: "/api/v0/runners/pending/" + loginApprove.ID + "/approve", body: `{"code":"BCDF-GHJK"}`},
 		"POST /api/v0/runners/pending/{id}/refuse":        {path: "/api/v0/runners/pending/" + loginRefuse.ID + "/refuse"},
 		"POST /api/v0/runners/{id}/remove":                {path: "/api/v0/runners/" + offlineRunner.MachineID() + "/remove"},

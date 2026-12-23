@@ -101,6 +101,18 @@ func (a *API) ruleWhy(list, rule string) string {
 			}
 		}
 	}
+	// A path of an integration's http form, decided by name as a tool is
+	// (integrations.go).
+	for _, rec := range a.cfg.Integrations.List() {
+		for _, n := range rec.Names() {
+			if !slices.Contains(tools, n) {
+				tools = append(tools, n)
+			}
+			if names(n) {
+				return ""
+			}
+		}
+	}
 	// A tool rule of a harness's own.
 	var agents, follow, hold, ruleNames []string
 	hint := ""

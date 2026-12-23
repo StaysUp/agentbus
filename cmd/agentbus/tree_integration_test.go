@@ -3,19 +3,28 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/proctag"
 	"github.com/staysup/agentbus/proctest"
+	engine "github.com/staysup/agentbus/run"
+	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // alive says pid names a running process. A zombie is not running: kill(2)
@@ -196,9 +205,14 @@ func TestStopRouteEndsTheTurnsTree(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name       string
-		ignoreTerm bool
+		ignoreTerm bool // the agent ignores SIGTERM, and so its tool
+		toolOnly   bool // only the tool does
 		want       int
-	}{{"agent stops on SIGTERM", false, 143}, {"agent ignores SIGTERM", true, 137}} {
+	}{
+		{"agent stops on SIGTERM", false, false, 143},
+		{"agent ignores SIGTERM", true, false, 137},
+		{"only the tool ignores SIGTERM", false, true, 143},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
 			svc := runService(t, home, nil, time.Second)
@@ -206,9 +220,16 @@ func TestStopRouteEndsTheTurnsTree(t *testing.T) {
 			if tc.ignoreTerm {
 				ownEnv(t).Setenv("ABTEST_FAKE_IGNORE_TERM", "1")
 			}
+			if tc.toolOnly {
+				ownEnv(t).Setenv("ABTEST_FAKE_TOOL_IGNORE_TERM", "1")
+			}
 			id, agent, tool, other := startToolRun(t, svc, tok, true)
 			tracked(t, svc, home, tok, id, tool)
 			turn := turnOf(t, svc, tok, id).ID
+			// A process with the turn's tag that is not in its tree: only
+			// the tag sweep finds it. The test starts it, so no poll of the
+			// tree can have taken it in.
+			stray := tagged(t, proctag.Turn+"="+turn)
 			// Two stops at once, and the turn stops once. The first to
 			// arrive gets 202. Nothing makes the second arrive before the
 			// turn ends: an agent that obeys SIGTERM ends within about one
@@ -235,10 +256,6 @@ func TestStopRouteEndsTheTurnsTree(t *testing.T) {
 			if accepted == 0 {
 				t.Error("no stop got 202")
 			}
-			// The tool, which ignores SIGTERM too (it inherits the agent's
-			// ignored signal), gets SIGKILL with the agent. (Whether it got
-			// it at the stop's one deadline, not a grace later, was read as
-			// a time; no time is read now.)
 			c := waitClosed(t, svc.store, id)
 			if c.ExitCode == nil || *c.ExitCode != tc.want || !c.Stopped {
 				t.Fatalf("run.ended %+v, want exit %d and stopped", c, tc.want)
@@ -246,6 +263,18 @@ func TestStopRouteEndsTheTurnsTree(t *testing.T) {
 			if alive(agent) || alive(tool) {
 				t.Fatalf("the agent (pid %d) or its tool (pid %d) outlived the stop", agent, tool)
 			}
+			if alive(stray) {
+				t.Fatalf("a process that carries the turn's tag (pid %d) outlived the stop", stray)
+			}
+			b, err := os.ReadFile(filepath.Join(upRunnerState(home), "logs", "runner.log"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ignores := 0
+			if tc.ignoreTerm || tc.toolOnly {
+				ignores = tool
+			}
+			endedAtOneDeadline(t, string(b), turn, "stop", ignores, stray)
 			if !alive(other) {
 				t.Fatal("a process outside the turn's tree was stopped")
 			}
@@ -260,4 +289,201 @@ func TestStopRouteEndsTheTurnsTree(t *testing.T) {
 			}
 		})
 	}
+}
+
+// endedAtOneDeadline checks the log of a turn or command that has ended. why
+// is the line its end began with ("stop" for run.stop), or "" when its child
+// ended by itself. Every deadline its lines name is the same instant, so
+// nothing got a second grace period, whether its tree found the process
+// (run.kill, issue #302) or its tag did (run.sweep). stray, which only the tag
+// finds, got SIGTERM before anything got SIGKILL. tool, when not 0, ignores
+// SIGTERM and got SIGKILL. Each line is written before the end is, so all of
+// them are there by then. The deadlines are compared with each other, as the
+// log holds them; no clock is read.
+func endedAtOneDeadline(t *testing.T, log, turn, why string, tool, stray int) {
+	t.Helper()
+	var deadline string
+	began, warned, killed, swept := 0, false, false, false
+	for _, k := range regexp.MustCompile(`run\.(\w+) (?:session=\S+ )?turn=`+turn+` (.*)`).FindAllStringSubmatch(log, -1) {
+		f := map[string]string{}
+		for _, kv := range strings.Fields(k[2]) {
+			name, v, _ := strings.Cut(kv, "=")
+			f[name] = v
+		}
+		at := f["kill_at"] + f["due"] // a line has one of the two
+		if at == "" {
+			continue // no line of its end
+		}
+		if deadline == "" {
+			deadline = at
+		}
+		if at != deadline {
+			t.Errorf("a second deadline, %s, after %s: %s", at, deadline, k[0])
+		}
+		has := func(pid int) bool { return slices.Contains(strings.Split(f["pids"], ","), strconv.Itoa(pid)) }
+		switch k[1] {
+		case why:
+			began++
+		case "term":
+			if has(stray) {
+				if warned = true; killed {
+					t.Errorf("the process outside the tree (pid %d) got SIGTERM only once others got SIGKILL: %s", stray, k[0])
+				}
+			}
+		case "kill":
+			if f["pids"] == "" {
+				t.Errorf("a run.kill line names no process: %s", k[0])
+			}
+			killed = killed || has(tool)
+		case "sweep":
+			swept = true
+		}
+	}
+	if why != "" && began != 1 {
+		t.Errorf("%d run.%s lines with a deadline, want 1", began, why)
+	}
+	if !warned {
+		t.Errorf("no run.term line names the process outside the tree (pid %d): it got no SIGTERM", stray)
+	}
+	if tool != 0 && !killed {
+		t.Errorf("no run.kill line names the tool (pid %d), which ignores SIGTERM", tool)
+	}
+	if !swept {
+		t.Error("no run.sweep line: the tag sweep did not see the process outside the tree end")
+	}
+	if t.Failed() {
+		t.Logf("the log:\n%s", log)
+	}
+}
+
+// Every way a turn ends has one deadline, with an agent that ends on SIGTERM
+// and leaves a tool that ignores it, and with one that ignores it too. Before,
+// only a stop had: the rest gave what outlived the child a second grace
+// period, logged no SIGKILL, and a process only the tag finds got its first
+// signal after the tree had ended.
+func TestEveryEndHasOneDeadline(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		why string // "" for a child that ends by itself
+		end func(e *engine.Engine, turn string)
+	}{
+		{"stop", func(e *engine.Engine, turn string) { e.Stop(turn) }},
+		{"interrupt", func(e *engine.Engine, turn string) { e.Interrupt(turn) }},
+		{"shutdown", func(e *engine.Engine, _ string) { e.StopAll() }},
+		{"lingered", nil},
+		{"", nil},
+	} {
+		for _, stubborn := range []bool{false, true} {
+			if tc.why == "" && stubborn {
+				continue // it ends by itself: no signal reaches it
+			}
+			t.Run(fmt.Sprintf("why=%s stubborn=%t", tc.why, stubborn), func(t *testing.T) {
+				folder := realTemp(t)
+				// The tool says through the fifo that it ignores SIGTERM;
+				// only then is its pid written, and the result after that.
+				script := "mkfifo ready; (trap '' TERM; echo > ready; exec sleep 100000) >/dev/null 2>&1 & read x < ready; echo $! > pid.tmp; mv pid.tmp pid; "
+				if stubborn {
+					script = "trap '' TERM; " + script
+				}
+				doneGrace := time.Hour
+				switch tc.why {
+				case "lingered":
+					doneGrace = 50 * time.Millisecond
+					script += `echo '{"type":"result","session_id":"s1","result":"done"}'; wait`
+				case "":
+					script += "exit 0"
+				default:
+					script += "wait"
+				}
+				st, err := store.Open(filepath.Join(realTemp(t), "events.db"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { st.Close() })
+				var mu sync.Mutex
+				var log strings.Builder
+				eng, err := engine.New(engine.Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), TurnTempRoot: t.TempDir() + "/ab", TurnTempOwner: "test",
+					Settings: settings.NewFiles(realTemp(t)), RunGrace: 200 * time.Millisecond, DoneGrace: doneGrace,
+					Logf: func(f string, a ...any) { mu.Lock(); fmt.Fprintf(&log, f+"\n", a...); mu.Unlock() },
+					Wire: func(string, string, engine.Access) (engine.Launch, error) {
+						return engine.Launch{Path: "/bin/sh", Args: []string{"-c", script}}, nil
+					}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(eng.StopAll)
+				turn := "t_1" + turnSuffix(t)
+				// Outside the turn's tree, with its tag, before the turn
+				// starts: it is there whenever the end begins.
+				stray := tagged(t, proctag.Turn+"="+turn)
+				tn, err := eng.Start(engine.Request{Harness: "claude", NewSession: "s1", Turn: turn, Folder: folder, Prompt: "hi"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				tool := 0
+				waitFor(t, "the turn's tool to ignore SIGTERM", func() bool {
+					if b, err := os.ReadFile(filepath.Join(folder, "pid")); err == nil {
+						tool, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+					}
+					return tool > 0
+				})
+				t.Cleanup(func() { _ = syscall.Kill(tool, syscall.SIGKILL) })
+				if tc.end != nil {
+					tc.end(eng, turn)
+				}
+				testwait.Recv(t, "the turn to end", tn.Done())
+				if end := tn.Ended(); end.Stopped != (tc.why == "stop") {
+					t.Errorf("the turn ended %+v, want stopped only for a stop", end)
+				}
+				if alive(tool) || alive(stray) {
+					t.Fatalf("the turn's tool (pid %d) or a process with its tag (pid %d) outlived it", tool, stray)
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				endedAtOneDeadline(t, log.String(), turn, tc.why, tool, stray)
+			})
+		}
+	}
+}
+
+// A stopped command has one deadline as a stopped turn has: what it started
+// that ignores SIGTERM, and a process only its tag finds, are both due their
+// SIGKILL then. Before, its tree got a second grace period once its shell had
+// exited, and its tag a third.
+func TestStoppedCommandHasOneDeadline(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	turn := fmt.Sprintf("c_%016x", time.Now().UnixNano())
+	stray := tagged(t, proctag.Turn+"="+turn)
+	var mu sync.Mutex
+	var log strings.Builder
+	stop, ended := make(chan struct{}), make(chan engine.CommandEnd, 1)
+	go func() {
+		// The child says through the fifo that it ignores SIGTERM; only then
+		// is its pid written, which is what the stop waits for. It holds
+		// none of the command's output: one that does keeps the command from
+		// ending until the deadline, and the tree's own end finds nothing.
+		ended <- engine.RunCommand(context.Background(), engine.Command{Dir: dir, Turn: turn, Grace: 100 * time.Millisecond, OutputMax: 1024,
+			Line: "mkfifo ready; (trap '' TERM; echo > ready; exec sleep 100000) >/dev/null 2>&1 & read x < ready; echo $! > pid.tmp; mv pid.tmp pid; wait",
+			Logf: func(f string, a ...any) { mu.Lock(); fmt.Fprintf(&log, f+"\n", a...); mu.Unlock() }}, stop)
+	}()
+	var child int
+	waitFor(t, "the command's child to ignore SIGTERM", func() bool {
+		b, err := os.ReadFile(filepath.Join(dir, "pid"))
+		if err == nil {
+			child, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+		}
+		return child > 0
+	})
+	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
+	close(stop)
+	if end := testwait.Recv(t, "the command to end", ended); !end.Stopped {
+		t.Fatalf("the command ended %+v, want stopped", end)
+	}
+	if alive(child) || alive(stray) {
+		t.Fatalf("the command's child (pid %d) or a process with its tag (pid %d) outlived the stop", child, stray)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	endedAtOneDeadline(t, log.String(), turn, "stop", child, stray)
 }

@@ -89,7 +89,7 @@ func TestTurnAnswersQueuedAtOnce(t *testing.T) {
 }
 
 // Archiving a session whose first turn is still queued (no runner has started
-// it) SUCCEEDS and hides it: archive is only a view, found through the queue as
+// it) SUCCEEDS and hides it: the session is found through the queue as
 // well as the store, and never refused for busy work (his call, 2026-11-19).
 // The turn runs on.
 func TestArchiveQueuedFirstTurnSucceeds(t *testing.T) {

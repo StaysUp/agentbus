@@ -35,6 +35,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/staysup/agentbus/gitmirror"
+	"github.com/staysup/agentbus/integration"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/policy"
@@ -154,6 +156,18 @@ type Config struct {
 	// built-ins this binary carries (packages.Builtin). Nil serves none.
 	Packages *packages.Set
 
+	// Integrations are the integrations control keeps (integrations.go).
+	// Nil: the integrations routes answer 404 and none is served.
+	Integrations *integration.Store
+	// Mirrors are the git adapter's mirrors of the integrations' git
+	// repositories, in the data folder (package gitmirror). Nil: no git
+	// form is served.
+	Mirrors *gitmirror.Mirrors
+	// IntegrationVia, when set, is the Sender that carries the
+	// integrations' keyed calls in place of the default one. Only a test
+	// sets it.
+	IntegrationVia *credentials.Sender
+
 	// Logf writes one line to the service log for each change the API
 	// makes to control's own state, such as a settings file written.
 	// Never a value. Nil: none.
@@ -254,7 +268,7 @@ func New(cfg Config) (*API, error) {
 			return nil, errors.New("api: a host is a name, without a port")
 		}
 	}
-	if err := checkActions(); err != nil {
+	if err := checkActions(routes, machineKinds); err != nil {
 		return nil, err
 	}
 	if err := checkTools(); err != nil {
@@ -304,7 +318,7 @@ func New(cfg Config) (*API, error) {
 			return nil, fmt.Errorf("api: default app %s: %s", app.Name, why)
 		}
 	}
-	a.rebuildTools()
+	a.syncIntegrations(cfg.Integrations.List())
 	for _, h := range cfg.Hosts {
 		a.hosts = append(a.hosts, h+":"+cfg.Port)
 	}
@@ -352,6 +366,13 @@ func bodyLimit(r *http.Request) int64 {
 	case p == jobs.PackPath:
 		// Many small blobs, streamed to disk (package jobs).
 		return blobs.MaxPackBody
+	case isIntegrationGit(p):
+		// A push through an integration's git form: its pack, streamed
+		// into the mirror (gitmirror, which bounds it unpacked too).
+		return gitmirror.MaxRequest
+	case isIntegrationHTTP(p):
+		// A pass-through's body, held whole (integration.Body).
+		return integration.MaxHTTPBody
 	case strings.HasPrefix(p, "/api/v0/runner/"):
 		// The runner protocol: a finish carries a result with the reply,
 		// and a record batch a turn's events.
@@ -394,7 +415,7 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, bodyLimit(r))
 	if r.ContentLength != 0 {
 		wait := a.cfg.BodyTimeout
-		if (r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, jobs.BlobPath)) || r.URL.Path == jobs.PackPath {
+		if (r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, jobs.BlobPath)) || r.URL.Path == jobs.PackPath || isIntegrationHTTP(r.URL.Path) || isIntegrationGit(r.URL.Path) {
 			wait = BlobTimeout
 		}
 		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(wait))
@@ -664,8 +685,7 @@ type Session struct {
 
 // snapshot is a page of sessions, each with closed and archived set from the
 // queue. A closed session is never resumable. Archived sessions are left out
-// unless showArchived, which only changes what the page shows: nothing is
-// removed. A page may hold fewer than limit once archived sessions are left
+// unless showArchived, which only changes what the page shows. A page may hold fewer than limit once archived sessions are left
 // out; NextBefore still steps to the next page.
 func (a *API) snapshot(at, before int64, limit int, showArchived bool) (Snapshot, error) {
 	snap, err := a.cfg.Store.Sessions(at, before, limit)
@@ -999,14 +1019,42 @@ func noBody(w http.ResponseWriter, r *http.Request) bool {
 }
 
 // checkActions says every route that takes a token names the one action class
-// it needs, so no route is open or closed by an omission.
-func checkActions() error {
-	for _, rt := range routes {
-		if rt.public || rt.self {
+// it needs, so no route is open or closed by an omission; and that every route
+// of the client API, a public one too, names its level (policy.Level), filed
+// as the classes decide in 0.7.3's first slice: a route is at permissions
+// exactly when its class is admin or keys, so no route of those classes is
+// loosened by its level and none at permissions is open to a turn. A
+// transport (perCall) is at read, and each machine action's kind names its
+// own level under the same rule. The runner protocol's routes take a
+// runner's own token, never a key, and name none.
+func checkActions(table []route, kinds []machineKind) error {
+	manages := func(c run.Action) bool { return c == run.ActAdmin || c == run.ActKeys }
+	for _, rt := range table {
+		if rt.self {
+			if rt.level != 0 {
+				return fmt.Errorf("api: %s %s is the runner protocol's and names no level", rt.method, rt.path)
+			}
+			continue
+		}
+		if !rt.level.Known() {
+			return fmt.Errorf("api: %s %s must name its level", rt.method, rt.path)
+		}
+		if rt.perCall && rt.level != policy.Read {
+			return fmt.Errorf("api: %s %s carries calls of their own, so its level is read", rt.method, rt.path)
+		}
+		if rt.public {
 			continue
 		}
 		if c := rt.action; c == 0 || c&(c-1) != 0 || !run.AllActions.Has(c) {
 			return fmt.Errorf("api: %s %s must name one action class", rt.method, rt.path)
+		}
+		if manages(rt.action) != (rt.level == policy.Permissions) {
+			return fmt.Errorf("api: %s %s is of class %s and at level %s: a route is at permissions exactly when its class is admin or keys", rt.method, rt.path, rt.action, rt.level)
+		}
+	}
+	for _, k := range kinds {
+		if !k.level.Known() || manages(k.grant) != (k.level == policy.Permissions) {
+			return fmt.Errorf("api: machine action %s must name its level, at permissions exactly when its class is admin or keys", k.name)
 		}
 	}
 	return nil

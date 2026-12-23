@@ -355,6 +355,7 @@ func New(cfg Config) (*Engine, error) {
 		return nil, err
 	}
 	e := &Engine{cfg: cfg, toolsKey: key}
+	e.runs.grace, e.runs.logf = cfg.RunGrace, cfg.Logf
 	// What a crash of this runner left in its own folder of turns' temp
 	// folders. A root that cannot be used is logged here, and refuses each
 	// walled turn (newTurnTemp); the runner's other turns still run.
@@ -1129,9 +1130,10 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		}
 		return nil, e.unusable(t.harness, reason, err)
 	}
-	// Only a Sandbox turn runs under the person's rules: they are what
-	// Sandbox adds. Every other turn (Copy, Direct) runs under no rules
-	// (settings.NoRules): control pinned them for a job's turn, and a turn
+	// Only a Sandbox turn runs under the person's allow and ask lists: they
+	// are what Sandbox adds. Every other turn (Copy, Direct) runs under
+	// settings.NoRules, every command and tool allowed and the forbid list
+	// kept: control pinned them for a job's turn, and a turn
 	// this service starts takes them here. They are kept under their own
 	// version, which the turn's token names, so the gateway and control's
 	// tool gate decide by the same rules.
@@ -1191,9 +1193,14 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	cmd.Env = setEnv(cmd.Env, l.SetEnv)
 	// Every agent's CLI gets the turn's key in its environment, whatever the
 	// CLI: one rule (harness.ToolsKeyEnv). Its tool server client reads it
-	// there.
+	// there. Beside it, control's address (harness.URLEnv), as this runner
+	// reaches control: a path the API hands the turn, such as an
+	// integration's remote, is joined to it.
 	if !noModel && childTok != "" {
 		cmd.Env = setEnv(cmd.Env, []string{harness.ToolsKeyEnv + "=" + childTok})
+		if u := TurnURL(apiURL); u != "" {
+			cmd.Env = setEnv(cmd.Env, []string{harness.URLEnv + "=" + u})
+		}
 	}
 	// The host's own environment, before e.home swaps in a clean session home:
 	// Copy mode hides the CLI's real login file, which sits under the host HOME,
@@ -1441,11 +1448,10 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// and a command allowed once on an earlier card run this turn only. For
 	// claude and codex alike (gateway/guard.go, gateway/approvals.go); a harness
 	// whose format the guard does not read refuses a turn with forbid or ask
-	// (Harness.Refuse). Only a Sandbox turn is guarded: Copy and Direct have
-	// no rules.
-	if t.sandbox {
-		e.turnRules.set(t.session, t.id, perm.Allow, perm.Ask, perm.Forbid, t.allowOnce)
-	}
+	// (Harness.Refuse). Every turn is guarded: a Copy or Direct turn runs
+	// under settings.NoRules, which allow every command but keep the
+	// person's forbid list, since a forbid applies in every mode.
+	e.turnRules.set(t.session, t.id, perm.Allow, perm.Ask, perm.Forbid, t.allowOnce)
 	// With the tool server, on every turn, the gateway refuses a call of a
 	// tool, or a mode of one, an AgentBus tool replaces, and names the
 	// replacement (Info.Replacements; Args hides the whole tools).
@@ -1581,7 +1587,8 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		walled = &Wall{Level: level, Folder: t.folder, Keep: keep, Own: own, Data: data, Hide: hide, NoSockets: t.wallNoSockets,
 			State: state, Home: envValue(cmd.Env, "HOME")}
 		// Two facts: the harness's own sandbox is off in any wall; its own
-		// permission checks are off in Copy only, which has no rules.
+		// permission checks are off in Copy only, which allows all but its
+		// forbids (the gateway's guard refuses those).
 		spec.InWall = true
 		spec.NoChecks = !t.sandbox
 	}
@@ -1618,8 +1625,9 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		}
 	}
 	// A setting the harness has no way to keep refuses the turn, before
-	// anything is stored (harness.Harness.Refuse).
-	if why := h.Refuse(spec); why != "" {
+	// anything is stored: the one check, for every harness and mode
+	// (harness.Refusal).
+	if why := harness.Refusal(h, spec); why != "" {
 		e.cfg.Logf("run.refused agent=%s reason=harness_setting", t.harness)
 		return nil, refuse(http.StatusBadRequest, why)
 	}
@@ -1898,10 +1906,9 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		e.wallHints.clear(t.session, t.id)
 		// From here a stop is refused: the child has exited. stopped says a
 		// stop came before that.
-		stopped, lingered, killAt := lt.exit()
+		stopped, lingered := lt.exit()
 		code := ExitCode(cmd.ProcessState, err)
 		ended := e.cfg.Now()
-		tree := lt.tree
 		// The turn's end is the end of everything it started (0.6.16, the
 		// process sweep): nothing it started runs on hidden. Its tree goes
 		// first, then every process that still carries its tag, such as one
@@ -1910,17 +1917,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		// with that. Before 0.6.16 a child that ended by itself kept what it
 		// left running; test servers and runners from cut-off gates then
 		// ran on for days (found 2026-12-08 and 12-10).
-		tree.exited()
-		grace := e.cfg.RunGrace
-		if stopped {
-			// The stop's own deadline: no second grace period.
-			grace = max(0, time.Until(killAt))
-		}
-		tree.end(grace)
-		if st := stopTagged(t.id, grace); st.Signalled > 0 {
-			e.cfg.Logf("run.sweep session=%s turn=%s stopped=%d left=%d", t.session, t.id, st.Signalled, st.Left)
-		}
-		tree.forget()
+		lt.end.finish()
 		// A process the child left behind can keep its output open; the
 		// output is given up on that long after the child exits.
 		copied(e.cfg.OutputGrace)
@@ -2074,76 +2071,33 @@ func setEnv(env, set []string) []string {
 	return append(out, set...)
 }
 
-// Stop stops a running turn: SIGTERM to its whole process tree, then SIGKILL
-// after the grace period to what still runs. It returns at once; the turn's
-// run.ended, with stopped true, comes once the tree has ended. running
+// Stop stops a running turn: SIGTERM to all of it, then SIGKILL after the
+// grace period to what still runs (ending). It returns at once; the turn's
+// run.ended, with stopped true, comes once all of it has ended. running
 // is false when this engine runs no such turn.
 func (e *Engine) Stop(turnID string) (running bool) {
 	lt := e.runs.find(turnID)
-	if lt == nil {
-		return false
-	}
-	killAt := time.Now().Add(e.cfg.RunGrace) // real time, not the store's clock
-	running, first := lt.stop(killAt)
-	if running && first {
-		e.cfg.Logf("run.stop session=%s turn=%s", lt.session, lt.turn)
-		lt.tree.signal(syscall.SIGTERM)
-		go func() {
-			select {
-			case <-lt.done:
-			case <-time.After(time.Until(killAt)):
-				lt.tree.signal(syscall.SIGKILL)
-			}
-		}()
-	}
-	return running
+	return lt != nil && lt.begin(endStop)
 }
 
-// Interrupt ends a running turn the way StopAll ends every turn: SIGTERM to
-// its tree, SIGKILL after the grace period. Unlike Stop it is not a stop by a
-// person: the turn's run.ended does not say stopped, and its exit code
-// says the signal. running is false when this engine runs no such turn.
+// Interrupt ends a running turn as Stop does, but is not a stop by a person:
+// the turn's run.ended does not say stopped, and its exit code says the
+// signal. running is false when this engine runs no such turn.
 func (e *Engine) Interrupt(turnID string) (running bool) {
 	lt := e.runs.find(turnID)
-	if lt == nil {
-		return false
-	}
-	lt.mu.Lock()
-	exited := lt.exited
-	lt.mu.Unlock()
-	if exited {
-		return false
-	}
-	e.cfg.Logf("run.interrupt session=%s turn=%s", lt.session, lt.turn)
-	lt.tree.signal(syscall.SIGTERM)
-	go func() {
-		select {
-		case <-lt.done:
-		case <-time.After(e.cfg.RunGrace):
-			lt.tree.signal(syscall.SIGKILL)
-		}
-	}()
-	return true
+	return lt != nil && lt.begin(endInterrupt)
 }
 
-// StopAll refuses new turns, sends every running child's tree SIGTERM, then
-// SIGKILL after the grace period, and returns once each has stored its
-// run.ended. Call it before the store closes.
+// StopAll refuses new turns, ends every running one as Interrupt does, and
+// returns once each has stored its run.ended. Call it before the store closes.
 func (e *Engine) StopAll() {
 	e.runs.mu.Lock()
 	e.runs.stopping = true
 	e.runs.mu.Unlock()
-	e.runs.signal(syscall.SIGTERM)
-	done := make(chan struct{})
-	go func() { e.runs.wg.Wait(); close(done) }()
-	select {
-	case <-done:
-		e.closeTurnTemps()
-		return
-	case <-time.After(e.cfg.RunGrace):
+	for _, lt := range e.runs.all() {
+		lt.begin(endShutdown)
 	}
-	e.runs.signal(syscall.SIGKILL)
-	<-done
+	e.runs.wg.Wait()
 	e.closeTurnTemps()
 }
 
@@ -2387,9 +2341,8 @@ const ToolPath = "/api/v0/mcp"
 const DoneGrace = 10 * time.Second
 
 // endLingering ends lt's child when it has not exited DoneGrace after its
-// harness wrote the end of its turn: SIGTERM to its tree, SIGKILL to what still
-// runs after RunGrace. The child's exit then closes the run as for any end,
-// its tree and its tag swept (start). A stop that came first, or the child's
+// harness wrote the end of its turn, as a stop ends it (ending). The child's
+// exit then closes the run as for any end. A stop that came first, or the child's
 // own exit, leaves it alone. It is the one timer over a turn's end: Claude Code
 // once waited on its own background make gate for 36 minutes after its turn's
 // result, and held the workspace's lane all that time (2026-12-12).
@@ -2399,16 +2352,7 @@ func (e *Engine) endLingering(lt *liveTurn) {
 		return
 	case <-time.After(e.cfg.DoneGrace):
 	}
-	if !lt.linger() {
-		return
-	}
-	e.cfg.Logf("run.lingered session=%s turn=%s grace=%s", lt.session, lt.turn, e.cfg.DoneGrace)
-	lt.tree.signal(syscall.SIGTERM)
-	select {
-	case <-lt.done:
-	case <-time.After(e.cfg.RunGrace):
-		lt.tree.signal(syscall.SIGKILL)
-	}
+	lt.begin(endLingered)
 }
 
 // OutputGrace is how long a run waits for its child's output after the child

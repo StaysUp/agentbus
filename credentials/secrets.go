@@ -17,6 +17,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -190,6 +191,27 @@ var ErrNoExpect = errors.New("a write names the version it read, or that it expe
 // ErrChanged is a write whose expected version is not the one kept.
 var ErrChanged = errors.New("the secret changed since the version named was read")
 
+// NotBound is why a call bound to one version of a secret (Header.Version)
+// is refused when another is kept.
+const NotBound = "the secret was set again or removed since this call was bound to it, so it was not sent"
+
+// ErrNotSent is wrapped by every error Use returns before its call's round
+// trip starts: a bad name, a secret missing, unreadable or not the version
+// bound, a value that carries an AgentBus token, a call it refuses. Nothing
+// left for the host. An error of the round trip itself never wraps it, so
+// errors.Is(err, ErrNotSent) is the caller's one way to know the request
+// never left.
+var ErrNotSent = errors.New("the call was not sent")
+
+// notSent is err, refused before a call's round trip: errors.Is and
+// errors.As see err and ErrNotSent both.
+func notSent(err error) error { return &notSentError{err} }
+
+type notSentError struct{ err error }
+
+func (e *notSentError) Error() string   { return e.err.Error() }
+func (e *notSentError) Unwrap() []error { return []error{e.err, ErrNotSent} }
+
 // ErrNotRecorded is a change whose record could not be written: it was
 // undone.
 var ErrNotRecorded = errors.New("the change could not be recorded, so it was not made")
@@ -238,6 +260,16 @@ type Call struct {
 	// Header is the header that carries it, such as X-Api-Key. Empty:
 	// Authorization, as Bearer <value>.
 	Header string
+	// Basic, when set, is the user name of HTTP Basic auth: the secret goes
+	// as Authorization: Basic base64(<Basic>:<value>), as git's own HTTP
+	// endpoints take a token (GitHub: x-access-token). Header must be empty.
+	Basic string
+	// Version, when set, is the one version of the secret the call may
+	// take (Status.Version): one set since, or none kept, is refused, in
+	// the same read that takes the value. A caller bound to the secret it
+	// read (an integration, bound when it was added) never sends another
+	// that took its name since.
+	Version string
 	// Via sends the call: one hop, no redirect.
 	Via *Sender
 	// Reply gets the vendor's reply, when Via gave one.
@@ -747,32 +779,36 @@ func (f *Files) List() ([]Status, error) {
 
 // Use puts name's secret into the sink: a Call only. Its error is a
 // *Missing, in fixed words, or Via's own error, which quotes no header.
+// Every error returned before the round trip starts wraps ErrNotSent; an
+// error of the round trip itself never does.
 func (f *Files) Use(n Name, into Sink) error {
 	if !n.ok() {
-		return ErrBadName
+		return notSent(ErrBadName)
 	}
 	var c Call
 	switch s := into.(type) {
 	case Call:
 		c = s
 	case Home:
-		return &Missing{Why: "control's store puts a secret on a call only, never into a home"}
+		return notSent(&Missing{Why: "control's store puts a secret on a call only, never into a home"})
 	default:
-		return &Missing{Why: "control's store puts a secret on a call only"}
+		return notSent(&Missing{Why: "control's store puts a secret on a call only"})
 	}
 	if why := c.refused(); why != "" {
-		return &Missing{Why: why}
+		return notSent(&Missing{Why: why})
 	}
 	f.mu.RLock()
 	k, _, has, err := f.read(n)
 	f.mu.RUnlock()
 	switch {
 	case errors.Is(err, errUnusable):
-		return &Missing{Why: "the secret " + n.String() + " kept on control cannot be used; set it again"}
+		return notSent(&Missing{Why: "the secret " + n.String() + " kept on control cannot be used; set it again"})
 	case err != nil:
-		return err
+		return notSent(err)
 	case !has:
-		return &Missing{Why: "no secret " + n.String() + " is set; set it with PUT /api/v0/secrets/" + n.String()}
+		return notSent(&Missing{Why: "no secret " + n.String() + " is set; set it with PUT /api/v0/secrets/" + n.String()})
+	case c.Version != "" && k.Version != c.Version:
+		return notSent(&Missing{Why: NotBound})
 	}
 	return c.send(k.Value)
 }
@@ -781,6 +817,9 @@ func (f *Files) Use(n Name, into Sink) error {
 func (c Call) refused() string {
 	if c.Req == nil || c.Req.URL == nil || c.Host == "" || c.Via == nil || c.Reply == nil {
 		return "a secret goes on a call to a named host only"
+	}
+	if c.Basic != "" && (c.Header != "" || strings.ContainsAny(c.Basic, ":\r\n")) {
+		return "a secret goes as Basic auth with a user name of one line and no colon, in Authorization only"
 	}
 	if !strings.EqualFold(c.Req.URL.Host, c.Host) || (c.Req.Host != "" && !strings.EqualFold(c.Req.Host, c.Host)) {
 		return "this secret may not go to that host"
@@ -807,7 +846,13 @@ func (c Call) send(v string) error {
 	out.Header.Del("X-Goog-Api-Key")
 	out.Header.Del("Authorization")
 	name, sent := c.Header, v
-	if name == "" {
+	switch {
+	case c.Basic != "":
+		basic := base64.StdEncoding.EncodeToString([]byte(c.Basic + ":" + v))
+		// The encoded form is hidden wherever it is written, as the value is.
+		known(basic)
+		name, sent = "Authorization", "Basic "+basic
+	case name == "":
 		name, sent = "Authorization", "Bearer "+v
 	}
 	// The one place a value goes on a call: the header as it would be sent
@@ -816,7 +861,7 @@ func (c Call) send(v string) error {
 	// sent (CodeRabbit on PR #632; Codex, 2026-12-22: a prefix check alone
 	// missed a token in another field or under Basic).
 	if tokenshape.Carries(sent) {
-		return &Missing{Why: ErrAgentBusToken}
+		return notSent(&Missing{Why: ErrAgentBusToken})
 	}
 	out.Header.Set(name, sent)
 	resp, err := c.Via.t.RoundTrip(out)

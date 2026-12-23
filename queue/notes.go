@@ -242,8 +242,8 @@ const sameAgentSQL = `COALESCE(json_extract(nj.spec, '$.agent_id'), '') = ? AND 
 // the vendor refused may carry the note again. Refusing the turn its own
 // claim would have its runner drop a note control still counts as claimed.
 // Its three arguments are the running job's agent, harness and turn.
-func givenSQL(now int64) string {
-	return sameAgentSQL + ` AND (n.claimed = ? OR ` + barriersBefore("nj", now) + ` = 0)`
+func givenSQL() string {
+	return sameAgentSQL + ` AND (n.claimed = ? OR ` + barriersBefore("nj") + ` = 0)`
 }
 
 // noteText is text as a note keeps it, and whether it can be one.
@@ -377,8 +377,8 @@ func pendingNotes(tx *sql.Tx, j Job, now int64) ([]Note, error) {
 	if j.Kind != KindTurn || j.Session == "" {
 		return nil, nil
 	}
-	all, err := readNotes(tx, `n.team = ? AND n.session = ? AND `+pendingNote("n", givenSQL(now)),
-		j.Team, j.Session, string(j.Spec.AgentID), j.Spec.Harness, j.Turn)
+	all, err := readNotes(tx, `n.team = ? AND n.session = ? AND `+pendingNote("n", givenSQL()),
+		j.Team, j.Session, string(j.Spec.AgentID), j.Spec.Harness, j.Turn, now)
 	if err != nil {
 		return nil, err
 	}
@@ -412,10 +412,16 @@ func noteLive(tx *sql.Tx, team, job string) (bool, error) {
 	return jobLive(tx, team, job)
 }
 
+// readNotesSQL is readNotes's query, through boundNow: a where that reads
+// the time (givenSQL) takes it as its last argument.
+func readNotesSQL(where string) string {
+	return boundNow(`SELECT n.id, n.text, COALESCE(n.sender, ''), COALESCE(n.message, ''), COALESCE(n.job, '')
+		FROM notes n WHERE ` + where + ` ORDER BY n.id`)
+}
+
 // readNotes reads the notes where says, oldest first.
 func readNotes(tx *sql.Tx, where string, args ...any) ([]Note, error) {
-	rows, err := tx.Query(`SELECT n.id, n.text, COALESCE(n.sender, ''), COALESCE(n.message, ''), COALESCE(n.job, '')
-		FROM notes n WHERE `+where+` ORDER BY n.id`, args...)
+	rows, err := tx.Query(readNotesSQL(where), args...)
 	if err != nil {
 		return nil, fmt.Errorf("queue: read notes: %w", err)
 	}
@@ -554,9 +560,9 @@ func (q *Queue) ClaimNotes(runnerID, attemptID string, number int, ids []int64) 
 				continue
 			}
 			var got int64
-			err = tx.QueryRow(`UPDATE notes AS n SET claimed = ? WHERE n.id = ? AND n.team = ? AND n.session = ? AND n.job IS NOT NULL
-				AND (n.claimed IS NULL OR n.claimed = ?) AND `+pendingNote("n", givenSQL(nanos(now)))+` RETURNING id`,
-				j.Turn, id, j.Team, j.Session, j.Turn, string(j.Spec.AgentID), j.Spec.Harness, j.Turn).Scan(&got)
+			err = tx.QueryRow(boundNow(`UPDATE notes AS n SET claimed = ? WHERE n.id = ? AND n.team = ? AND n.session = ? AND n.job IS NOT NULL
+				AND (n.claimed IS NULL OR n.claimed = ?) AND `+pendingNote("n", givenSQL())+` RETURNING id`),
+				j.Turn, id, j.Team, j.Session, j.Turn, string(j.Spec.AgentID), j.Spec.Harness, j.Turn, nanos(now)).Scan(&got)
 			if errors.Is(err, sql.ErrNoRows) {
 				continue
 			}

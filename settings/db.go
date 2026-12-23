@@ -58,7 +58,7 @@ type Change struct {
 	ID      string
 	Time    time.Time
 	Setting string   // permissions, instructions or agents
-	Keys    []string // such as limits.max_cost_usd_per_tree, or an agent id
+	Keys    []string // such as limits.max_cost_usd_per_tree, an agent id, or with it <id>.removed (RemovedKey)
 	File    string   // on an import: the file the setting came from
 	Version int64    // the settings version after the change
 	// By is who made the change, as the record's event.By in JSON (the
@@ -641,6 +641,11 @@ func readAgents(q querier) ([]AgentRow, error) {
 	}
 	return out, rows.Err()
 }
+
+// RemovedKey ends the key that says an agent was removed: its change names the
+// agent's id and <id>.removed, so the event tells a removal from the agent's
+// making, which names the id alone.
+const RemovedKey = ".removed"
 
 // SetAgent stores one agent's row, and its change with keys.
 func (d *DB) SetAgent(r AgentRow, keys []string) error {

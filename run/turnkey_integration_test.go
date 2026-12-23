@@ -43,7 +43,7 @@ func toolsEngine(t *testing.T, d string, walls *[]Wall) (*Engine, string) {
 func toolsEnginePolicy(t *testing.T, d string, walls *[]Wall, policy string) (*Engine, string) {
 	t.Helper()
 	t.Setenv("AGENTBUS_TOKEN", "abr_the_main_token")
-	t.Setenv("AGENTBUS_URL", "http://127.0.0.1:2")
+	t.Setenv("AGENTBUS_URL", "http://127.0.0.1:3")
 	t.Setenv("AGENTBUS_ASKED_BY_SESSION", "old")
 	t.Setenv("AGENTBUS_VERSION", "0.6.12")
 	t.Setenv("AGENTBUS_SOMETHING_ELSE", "set")
@@ -95,9 +95,9 @@ func toolsEnginePolicy(t *testing.T, d string, walls *[]Wall, policy string) (*E
 // no token of its own.
 const testTurnKey, testAPIURL = "abr_runner.attempt.1.sig", "http://127.0.0.1:2"
 
-// keyIn is the value of ToolsKeyEnv in env, and whether any other
-// AGENTBUS_ variable besides the turn's key and its tag (proctag), or the
-// main token, is there.
+// keyIn is the value of ToolsKeyEnv in env, and fails when URLEnv is not
+// the runner's address (testAPIURL), or any other AGENTBUS_ variable besides
+// the turn's key and its tag (proctag), or the main token, is there.
 func keyIn(t *testing.T, env string) string {
 	t.Helper()
 	key := ""
@@ -108,6 +108,12 @@ func keyIn(t *testing.T, env string) string {
 			t.Errorf("the turn's environment holds the person's main token, as %s", k)
 		case k == harness.ToolsKeyEnv:
 			key = v
+		case k == harness.URLEnv:
+			// Control's address as the runner handed it, beside the key
+			// (2026-12-21), never the one the runner's environment held.
+			if v != testAPIURL {
+				t.Errorf("the turn's %s is %q, want %q", k, v, testAPIURL)
+			}
 		case k == proctag.Turn || k == proctag.Workspace || k == proctag.Within:
 		case strings.HasPrefix(k, "AGENTBUS_"):
 			t.Errorf("the turn's environment holds %s", k)
@@ -120,8 +126,9 @@ func keyIn(t *testing.T, env string) string {
 // turn's own key in its environment as ToolsKeyEnv, whatever the CLI, in
 // Direct and Copy alike, and its tool server reads it there. The key is the
 // turn's, never the main token the runner's environment held, and it is in
-// no argument. Nothing else of AgentBus reaches the turn: no address, no
-// word of who asked, no PATH entry, no folder of files, and no codex shell
+// no argument. Beside it, control's address as the runner handed it
+// (harness.URLEnv, 2026-12-21), never the runner environment's. Nothing else
+// of AgentBus reaches the turn: no word of who asked, no PATH entry, no folder of files, and no codex shell
 // policy. The instructions name call_api, never a program or a variable.
 func TestTurnKeyEveryHarness(t *testing.T) {
 	for _, h := range []string{"claude", "codex", "opencode", "agy"} {
@@ -144,6 +151,9 @@ func TestTurnKeyEveryHarness(t *testing.T) {
 			if key != testTurnKey {
 				t.Errorf("%s copy=%v: the turn's key %q", h, copied, key)
 				continue
+			}
+			if !slices.Contains(strings.Split(string(env), "\n"), harness.URLEnv+"="+testAPIURL) {
+				t.Errorf("%s copy=%v: the turn's environment lacks %s=%s", h, copied, harness.URLEnv, testAPIURL)
 			}
 			// Its own tag, so its end stops what it started (proctag).
 			if !slices.Contains(strings.Split(string(env), "\n"), proctag.Turn+"="+turn.ID) {

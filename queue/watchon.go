@@ -170,6 +170,7 @@ func (q *Queue) RegisterWatchOn(team, event string, filter OnFilter, to, report,
 	if err != nil {
 		return On{}, err
 	}
+	q.tell()
 	return o, nil
 }
 

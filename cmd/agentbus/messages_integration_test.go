@@ -493,7 +493,7 @@ func TestRunWithSessionRefusals(t *testing.T) {
 		// else. A turn that cannot start touches no copy, so it records no
 		// turn.changed.
 		for _, k := range notRunners(evs) {
-			if k != "turn.ended" && k != "session.agent" {
+			if k != "turn.asked" && k != "turn.taken" && k != "turn.ended" && k != "session.agent" {
 				t.Errorf("a refused turn stored %s", k)
 			}
 		}
@@ -539,7 +539,7 @@ func TestRunWithSessionRefusals(t *testing.T) {
 		t.Fatal(err)
 	} else {
 		for _, k := range notRunners(evs) {
-			if k != "turn.ended" { // control's session-less reactor trigger
+			if k != "turn.asked" && k != "turn.taken" && k != "turn.ended" { // control's own, of no session
 				t.Error("a queued turn stored events before its turn started")
 			}
 		}
@@ -604,7 +604,7 @@ func TestRunWithSessionRefusals(t *testing.T) {
 			t.Fatal(err)
 		} else {
 			for _, e := range evs {
-				if e.Kind != "turn.ended" && !strings.HasPrefix(string(e.Kind), "runner.") { // as notRunners
+				if e.Kind != "turn.asked" && e.Kind != "turn.taken" && e.Kind != "turn.ended" && !strings.HasPrefix(string(e.Kind), "runner.") { // as notRunners
 					t.Errorf("%s: stored %s", tc.name, e.Data)
 				}
 			}
@@ -640,7 +640,7 @@ func TestRunWithSessionRefusals(t *testing.T) {
 			t.Fatal(err)
 		} else {
 			for _, k := range notRunners(evs) {
-				if k != "turn.ended" {
+				if k != "turn.asked" && k != "turn.taken" && k != "turn.ended" {
 					t.Errorf("session %s: stored %s", sess, k)
 				}
 			}

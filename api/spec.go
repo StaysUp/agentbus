@@ -48,11 +48,14 @@ const specIntro = "agentbus runs on your machine, between your coding agents and
 	"- A turn exists from the moment it is asked for: `queued`, then `running`, then `finished`, `failed` or `stopped`.\n" +
 	"- Runners talk to this service through the runner protocol, under `/api/v0/runner/`. It is described on its own, at `/api/v0/runner/openapi.json`, and is not a public promise.\n" +
 	"- A turn started by `POST /api/v0/turns` gets its own token, in its agent CLI's environment as `AGENTBUS_TOKEN`, the same for every agent, so a shell the agent starts can read it too; " +
+	"beside it, `AGENTBUS_URL` is this service's address as the turn's runner reaches it (never plain http to a host off the runner's machine), to which a turn joins a path the API hands it, such as an integration's `remote`; " +
 	"its harness's client of the tool server (`POST /api/v0/mcp`) sends it. An agent reaches AgentBus through tools only, the apps and `call_api`, which makes one call on this API with the turn's token. " +
 	"What it may do is its policy, read from its turn's job: the same policy its wall comes from. A Direct turn acts as its owner, with no exception: it manages AgentBus as the owner does, the settings, saved agents, keys and approvals included, in every workspace; Agents may apply and the cost cap still hold it. " +
 	"A Copy or Sandbox turn may do what its owner may, narrowed by three things only: it reaches its own workspace and the workspaces its session made, and never applies; " +
 	"the owner's brakes (the command and tool rules, and the cost cap); and it never changes its own brakes: " +
-	"it never changes the settings, the saved agents or the tools, never makes or sees a key or a sign-in, and never answers an approval. " +
+	"it never changes the settings, the saved agents or the tools, never makes or sees a key, a sign-in or the secrets' list, and never answers an approval. " +
+	"Every operation names its level in `x-agentbus-level`: read, write, delete, send or permissions; a Copy or Sandbox turn calls no operation at permissions. " +
+	"An operation that carries calls of their own (the tool server, a machine action, an integration's paths) is at read and says `x-agentbus-level-per-call`: each call is decided by its own. " +
 	"Any turn sends work only to its own session and the sessions in its branch: those its session opened, and those below them. Each operation says what a turn token may do there. " +
 	"A result it asks for comes back to a session as a later turn. The token stops working when the turn's child exits. " +
 	"An asked turn finds who asked it in its instructions and in its own turn's origin. " +
@@ -86,7 +89,7 @@ var (
 	docApply   = "A Copy or Sandbox turn's token never applies (403): its work reaches the folder when the person, or a Direct turn, applies it. " +
 		"A Direct turn's token applies a workspace its session made, and any other workspace in its authority when the Agents may apply switch is on in Settings (Permissions) (off by default). " + turnWorkspaces
 	docNewSession   = "A turn token may open a session in a workspace in its authority (its own workspace when workspace is absent). " + turnWorkspaces
-	docRename       = "A turn token may rename or archive a session it may read. " + turnReads
+	docRename       = "A turn token may rename a session it may read, and bring an archived one back with archived false. It never archives one: archived true, or closed true, answers 403 and changes nothing, a title sent with it included. " + turnReads
 	docWorkspace    = "A turn token may read a workspace in its authority. " + turnWorkspaces
 	docCopy         = "A turn token may call this for a workspace in its authority, such as a copy its session made. " + turnWorkspaces
 	docNewWorkspace = "A turn token may make a workspace whose mode is within its own policy (direct, then copy, then sandbox). " +
@@ -104,7 +107,10 @@ var (
 	docReadBrakes     = "A turn token may read this too. Only the owner changes it."
 	docTools          = "A turn token may call this: its list holds the tools its turn may call under permissions (none of them when tool:* is refused), " +
 		"and each call is checked by the operation it names."
-	docSession = "A turn token may call this for a session it may read. " + turnReads
+	// docIntegrationHTTP: a turn passes an integration's path as its rules
+	// decide its name (integrations.go).
+	docIntegrationHTTP = "A turn token may call this when its rules allow the path by its name, <integration>_<path name>; ask holds it for a person, forbid refuses it. An API key's call is the owner's own and is not held to the rules. "
+	docSession         = "A turn token may call this for a session it may read. " + turnReads
 )
 
 // turnTokenDoc is what an operation adds to its description for an agent
@@ -127,6 +133,10 @@ var turnTokenDoc = map[string]string{
 	"listAgents":       docAnyRead,
 	"getAgent":         docAnyRead,
 	"listPackages":     docAnyRead,
+	"listIntegrations": docAnyRead,
+	"getIntegration":   docAnyRead,
+	"integrationGet":   docIntegrationHTTP,
+	"integrationPost":  docIntegrationHTTP,
 	"getPackage":       docAnyRead,
 	"checkPackage":     docAnyRead,
 	"listHarnesses":    docAnyRead,
@@ -638,13 +648,24 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 		}
 		op := &openapi3.Operation{OperationID: rt.op, Tags: []string{rt.tag}, Summary: rt.summary, Description: desc,
 			Deprecated: rt.deprecated, Responses: openapi3.NewResponsesWithCapacity(len(rt.replies) + 2)}
+		if !rt.self {
+			// The route's level (policy.Level); a transport's calls are
+			// each decided by their own.
+			op.Extensions = map[string]any{"x-agentbus-level": rt.level.String()}
+			if rt.perCall {
+				op.Extensions["x-agentbus-level-per-call"] = true
+			}
+		}
 		if len(rt.tools) > 0 {
 			// The tools this operation is, for POST /api/v0/mcp (tools.go).
 			var ts []map[string]string
 			for _, t := range rt.tools {
 				ts = append(ts, map[string]string{"name": t.name, "description": t.doc})
 			}
-			op.Extensions = map[string]any{"x-agentbus-tools": ts}
+			if op.Extensions == nil {
+				op.Extensions = map[string]any{}
+			}
+			op.Extensions["x-agentbus-tools"] = ts
 		}
 		if strings.Contains(rt.path, "{id}") {
 			idDoc := rt.idDoc
@@ -670,6 +691,11 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewPathParameter("message").
 				WithDescription("A message's id (m_ and 16 hex digits), as POST /api/v0/turns named it in message.").
 				WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}, Pattern: sessionID.String()})})
+		}
+		if strings.Contains(rt.path, "{path}") {
+			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewPathParameter("path").
+				WithDescription("A path of the integration's service, one or more parts with their slashes, such as octo/repo.git/info/refs. Only the paths the integration lists are passed.").
+				WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}})})
 		}
 		if strings.Contains(rt.path, "{n}") {
 			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewPathParameter("n").

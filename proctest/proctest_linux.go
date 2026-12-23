@@ -30,6 +30,12 @@ func fromStat(s string) State {
 	}
 	switch f[0] {
 	case "Z":
+		// The main thread's state: while the process has another thread
+		// it has not ended (the rule of proctag.StatEnded, which this
+		// package cannot import: proctag's own tests use it).
+		if len(f) > 17 && f[17] != "0" && f[17] != "1" {
+			return Running
+		}
 		return Zombie
 	case "X", "x":
 		return Gone

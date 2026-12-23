@@ -9,9 +9,9 @@ package run
 // tool's login is the home's own when control says so (Request.HomeLogin),
 // from the runner's probe of the home (harness.ProbeHome); otherwise it comes from the
 // local login (inAgentHome): the person's login at its default place on this
-// machine, reached, never copied. The runner
-// never removes an agent's home
-// (his answer 6, 2026-12-17), and it never uses a folder there it did not
+// machine, reached, never copied. An agent's home goes only when the person
+// removes the agent (RemoveAgentHome, his 2026-12-22, which replaced answer 6
+// of 2026-12-17), and the runner never uses a folder there it did not
 // make (ownAgentHome).
 
 import (

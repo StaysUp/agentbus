@@ -394,14 +394,15 @@ var turnTempName = regexp.MustCompile(`<turntemps>/[0-9a-f]{8}`)
 
 // checkNoTurnVars fails when a turn's environment holds a variable AgentBus
 // once gave a turn but its key (harness.ToolsKeyEnv, which every agent's CLI
-// gets), or its PATH a folder of AgentBus's: an agent reaches AgentBus
-// through tools only (0.6.12).
+// gets) and control's address (harness.URLEnv, since 2026-12-21), or its
+// PATH a folder of AgentBus's: an agent reaches AgentBus through tools
+// (0.6.12).
 func checkNoTurnVars(t *testing.T, name string, env []string, data string) {
 	t.Helper()
 	for _, kv := range env {
 		k, v, _ := strings.Cut(kv, "=")
 		switch {
-		case k == "AGENTBUS_URL" || k == "AGENTBUS_HOME" || strings.HasPrefix(k, "AGENTBUS_ASKED_BY"):
+		case k == "AGENTBUS_HOME" || strings.HasPrefix(k, "AGENTBUS_ASKED_BY"):
 			t.Errorf("%s: the turn's environment holds %s", name, k)
 		case k == "PATH" && (strings.Contains(v, data) || strings.Contains(v, "agentbus")):
 			t.Errorf("%s: the turn's PATH holds a folder of AgentBus's: %s", name, v)
