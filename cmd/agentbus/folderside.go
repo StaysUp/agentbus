@@ -23,9 +23,11 @@ import (
 )
 
 // blobClient is the control plane's blob store over HTTP, with a runner's
-// token: no overall timeout, since a blob is as big as a file.
+// token: no overall timeout, since a blob is as big as a file. A status
+// control did not send (a proxy's, while control restarts) is no answer
+// (jobs.FromControl).
 func blobClient(server, token string) blobs.Client {
-	return blobs.Client{URL: server, Token: token, HTTP: &http.Client{Transport: http.DefaultTransport}}
+	return blobs.Client{URL: server, Token: token, HTTP: &http.Client{Transport: http.DefaultTransport}, Answered: jobs.FromControl}
 }
 
 // cacheDir is a runner's own blob store, in its data

@@ -5,6 +5,7 @@ package gitmirror
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -75,12 +76,76 @@ func unreadable(err error) bool {
 		errors.Is(err, transport.ErrAuthorizationFailed)
 }
 
+// answers notes how the remote answered the last request sent through it:
+// its status, or one of the values below. Only the status: never a header
+// or the body.
+type answers struct {
+	base http.RoundTripper
+	last atomic.Int64
+}
+
+const (
+	noAnswer = 0  // it left, and no answer came
+	keptBack = -1 // it never left (neverLeft)
+	noneYet  = -2 // no request was made
+)
+
+// answersOf is c with its transport's answers noted.
+func answersOf(c *http.Client) (*http.Client, *answers) {
+	a := &answers{base: http.DefaultTransport}
+	if c.Transport != nil {
+		a.base = c.Transport
+	}
+	a.last.Store(noneYet)
+	hc := *c
+	hc.Transport = a
+	return &hc, a
+}
+
+func (a *answers) RoundTrip(r *http.Request) (*http.Response, error) {
+	a.last.Store(noAnswer)
+	resp, err := a.base.RoundTrip(r)
+	switch {
+	case err == nil:
+		a.last.Store(int64(resp.StatusCode))
+	case neverLeft(err):
+		a.last.Store(keptBack)
+	}
+	return resp, err
+}
+
+// refusal is why the last request got nothing AgentBus takes, in fixed
+// words chosen by its status alone, or "" when it was answered 2xx.
+func (a *answers) refusal(ctx context.Context) string {
+	switch s := a.last.Load(); {
+	case s == http.StatusUnauthorized:
+		return whyToken
+	case s == http.StatusForbidden:
+		return whyRequest
+	case s == http.StatusNotFound:
+		return whyUnread
+	case s >= 200 && s <= 299:
+		return ""
+	case s == noneYet:
+		return whyMirror // the mirror itself failed, before the remote was asked
+	case s == keptBack:
+		return whyNotAsked
+	case s != noAnswer:
+		return whyAnswer
+	case ctx.Err() != nil:
+		return whyEnded
+	}
+	return whyRemote
+}
+
 // refresh brings key's mirror up to the remote, under its lock, making it
 // when there is none. An answer that the repository is not there, or not
 // readable with the credential, removes the mirror: what removes an unused
 // mirror is that, and Forget. ok false: w was answered.
 func (m *Mirrors) refresh(ctx context.Context, w http.ResponseWriter, r Remote, gen uint64) (Outcome, bool) {
 	var err error
+	var ans *answers
+	r.Client, ans = answersOf(r.Client)
 	m.locked(r.Key, func() {
 		if !m.exists(r.Key) {
 			err = m.make(ctx, r, gen)
@@ -108,9 +173,9 @@ func (m *Mirrors) refresh(ctx context.Context, w http.ResponseWriter, r Remote, 
 	case errors.Is(err, errGone):
 		return fail(w, http.StatusConflict, whyGone), false
 	case unreadable(err):
-		return fail(w, http.StatusNotFound, whyUnread), false
+		return fail(w, http.StatusNotFound, cmp.Or(ans.refusal(ctx), whyUnread)), false
 	}
-	return fail(w, http.StatusBadGateway, whyRemote), false
+	return fail(w, http.StatusBadGateway, cmp.Or(ans.refusal(ctx), whyKept)), false
 }
 
 // sentTracker notes whether a push's commands and pack were sent (a
@@ -195,7 +260,8 @@ func (t *teeBody) Close() error {
 
 // The push's outcome is outcome's, over the remote's report decoded
 // strictly and go-git's error (report.go); nothing sent is rejected, in
-// words of its own (whyNotSent): the remote never saw it.
+// words of its own (whyNotSent), with why the remote would not give its
+// refs when that is what stopped it: the remote never saw the push.
 // Nothing read later changes it.
 func (m *Mirrors) pushUp(ctx context.Context, stage *staging, r Remote, c *packp.Command) (push, why string) {
 	src := plumbing.ReferenceName("refs/agentbus/pending/" + random())
@@ -204,24 +270,31 @@ func (m *Mirrors) pushUp(ctx context.Context, stage *staging, r Remote, c *packp
 		stage.st.SetReference(plumbing.NewHashReference(track, c.Old)) != nil {
 		return PushRejected, whyRejected
 	}
-	base := http.DefaultTransport
-	if r.Client.Transport != nil {
-		base = r.Client.Transport
-	}
-	tr := &sentTracker{base: base}
-	hc := *r.Client
+	hc, ans := answersOf(r.Client)
+	tr := &sentTracker{base: ans}
 	hc.Transport = tr
 	err := remoteOf(stage.st, r).PushContext(ctx, &git.PushOptions{
 		RemoteName:     remoteName,
 		RefSpecs:       []config.RefSpec{config.RefSpec(src.String() + ":" + c.Name.String())},
 		ForceWithLease: &git.ForceWithLease{RefName: c.Name, Hash: c.Old},
-		ClientOptions:  options(&hc),
+		ClientOptions:  options(hc),
 	})
 	if !tr.sent.Load() {
+		// The remote was asked for its refs first: when that is what it
+		// refused, say so.
+		if why := ans.refusal(ctx); why != "" && ans.last.Load() >= noAnswer {
+			return PushRejected, whyNotSent + ": " + why
+		}
 		return PushRejected, whyNotSent
 	}
 	rep, valid := tr.report()
-	return outcome(rep, valid, c.Name.String(), kindOf(err))
+	push, why = outcome(rep, valid, c.Name.String(), kindOf(err))
+	// A status that refuses the push is no report, so whether it moved the
+	// branch stays unknown; the words add what the status says.
+	if s := ans.refusal(ctx); push == PushUnknown && (s == whyToken || s == whyRequest) {
+		why += ": " + s
+	}
+	return push, why
 }
 
 // errNotEnded: the answer's read never reached its end.

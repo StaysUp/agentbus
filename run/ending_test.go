@@ -17,7 +17,7 @@ func TestOnlyEndingEndsATree(t *testing.T) {
 	may := []string{"ending.go", "tagsweep.go", "treefile.go"}
 	// A pid alone may name another process by now. The tree signals its own,
 	// read again right before; any other goes through proctag.Proc.Signal.
-	bare := regexp.MustCompile(`\bsyscall\.Kill\(`)
+	bare := regexp.MustCompile(`\b(syscall|unix)\.(Kill|Tgkill|PidfdSendSignal)\(|\.Process\.(Kill|Signal)\(`)
 	ents, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatal(err)
@@ -47,6 +47,25 @@ func TestOnlyEndingEndsATree(t *testing.T) {
 	}
 	if seen == 0 {
 		t.Error("the check found no call at all: it no longer reads what it should")
+	}
+}
+
+// A process that took a member's pid is not the member: a tagged one is then
+// the tag's to signal. The child's pid is its own until it is reaped.
+func TestProcTreeHasByStart(t *testing.T) {
+	tr := &procTree{root: 100, rootStart: 50, members: map[int]int64{101: 51}}
+	for _, c := range []struct {
+		pid   int
+		start int64
+		want  bool
+	}{{101, 51, true}, {101, 60, false}, {102, 51, false}, {100, 50, true}} {
+		if got := tr.has(c.pid, c.start); got != c.want {
+			t.Errorf("has(%d, %d) = %t, want %t", c.pid, c.start, got, c.want)
+		}
+	}
+	tr.rootGone = true
+	if tr.has(100, 50) {
+		t.Error("the tree has its child after it was reaped")
 	}
 }
 

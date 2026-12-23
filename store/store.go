@@ -931,6 +931,59 @@ type Continuation struct {
 	// does not hold it, so a turn that would resume gets the earlier turns
 	// as text instead, where it is shown.
 	RanSinceResume bool
+	// CopyReplaced: a turn of the session, one that ran only a command
+	// included, ran in a copy of its workspace that was removed since
+	// (workspace.closed), and no turn that reached its model (reachedModel)
+	// has started after that, so no agent of the session was told. False for
+	// a session with no turn before the removal: it has no earlier work to be
+	// wrong about. Only control's record holds workspace.closed; a runner's
+	// never does.
+	CopyReplaced bool
+	// CopyReset: by the same rule, the copy the next turn runs in was reset by
+	// a discard (workspace.discarded). With CopyReplaced, the new copy was
+	// reset too; a discard before the close is not told, since the copy it
+	// reset is gone.
+	CopyReset bool
+}
+
+// reachedModel is, in SQL, that the turn of turn.started t ran a model that
+// read what the turn was given: the vendor accepted (2xx) a call of the
+// agent's own line, which carries the turn's notes. For a turn whose calls no
+// gateway saw, that its agent exited with no error. A turn that never got
+// that far told its agent nothing, so what it was to be told waits for the
+// next one.
+const reachedModel = `COALESCE(json_extract(t.data, '$.continuity'), '') <> 'none'
+	AND (EXISTS(SELECT 1 FROM events r WHERE r.session = t.session AND r.turn = t.turn AND r.kind = 'model.responded'
+			AND json_extract(r.data, '$.status') BETWEEN 200 AND 299 AND COALESCE(json_extract(r.data, '$.side'), 0) = 0)
+		OR (NOT EXISTS(SELECT 1 FROM events q WHERE q.session = t.session AND q.turn = t.turn AND q.kind = 'model.requested')
+			AND EXISTS(SELECT 1 FROM events d WHERE d.session = t.session AND d.turn = t.turn AND d.kind = 'run.ended'
+				AND json_extract(d.data, '$.exit_code') = 0)))`
+
+// copyEndsSQL reads, for session ?1, the latest close and the latest discard of
+// its workspace after its first turn, 0 for none. Each ended what the turns
+// before it did in the copy and nobody applied: a close removed the copy, a
+// discard reset it. A session's workspace never changes, so the first turn
+// names it. Both wait in the workspace's lane for the turns before them, and
+// their event is stored before a later turn can start, so the record's order
+// is the order they ran in. A discard's dropped_turns are not read: they leave
+// out a turn an update folded into its merge, whose work goes too.
+const copyEndsSQL = `SELECT COALESCE(MAX(CASE c.kind WHEN 'workspace.closed' THEN c.seq END), 0),
+		COALESCE(MAX(CASE c.kind WHEN 'workspace.discarded' THEN c.seq END), 0)
+	FROM events c, (SELECT t.seq AS seq, COALESCE(NULLIF(json_extract(t.data, '$.workspace'), ''), t.session) AS ws
+		FROM events t WHERE t.session = ?1 AND t.kind = 'turn.started' ORDER BY t.seq LIMIT 1) first
+	WHERE json_extract(c.data, '$.workspace') = first.ws AND c.kind IN ('workspace.closed', 'workspace.discarded') AND c.seq > first.seq`
+
+// lastToldSQL is the start of session ?1's latest turn that reached its model,
+// 0 for none: the latest turn that was told what there was to tell.
+const lastToldSQL = `SELECT COALESCE((SELECT t.seq FROM events t WHERE t.session = ?1 AND t.kind = 'turn.started' AND ` + reachedModel + `
+	ORDER BY t.seq DESC LIMIT 1), 0)`
+
+// copyEnds reads copyEndsSQL.
+func (s *Store) copyEnds(session string) (closed, discarded int64, err error) {
+	if err = s.r.QueryRow(copyEndsSQL, session).Scan(&closed, &discarded); err != nil {
+		err = fmt.Errorf("store: read session: %w", err)
+	}
+	return closed, discarded, err
 }
 
 // withModel passes over the events of a turn that ran no model (continuity
@@ -1002,6 +1055,17 @@ func (s *Store) Continuation(id string) (Continuation, error) {
 	c.Harness, c.Folder, c.FolderRef, c.ResumeID = agent.String, folder.String, folderRef.String, resume.String
 	c.AgentID, c.Access, c.KeyEnv, c.Model = ids.AgentID(agentID.String), access.String, keyEnv.String, model.String
 	c.ResumeAgentHome = ids.AgentID(resumeAgentHome)
+	closed, discarded, err := s.copyEnds(id)
+	if err != nil {
+		return c, err
+	}
+	if closed > 0 || discarded > 0 {
+		var told int64
+		if err := s.r.QueryRow(lastToldSQL, id).Scan(&told); err != nil {
+			return c, fmt.Errorf("store: read session: %w", err)
+		}
+		c.CopyReplaced, c.CopyReset = closed > told, discarded > max(told, closed)
+	}
 	holds, err := s.OpenHolds(s.Last())
 	if err != nil {
 		return c, err

@@ -46,6 +46,7 @@ var clockAllowed = map[string]int{
 	"models/models.go":       1,
 	"queue/queue.go":         3, // its default clock; the SQLite lock wait (busy_timeout, a guess: a retry where a transaction begins)
 	"settings/db.go":         3, // its default clock; the SQLite lock wait (guess); the poll for changes (a pace)
+	"runner/await.go":        1, // its default clock: the pace between tries of a wait for control (Runner.clock is a test's)
 	"queue/ranon.go":         1, // the SQLite lock wait (busy_timeout, guess)
 	"store/compact.go":       1, // the SQLite lock wait (busy_timeout, guess)
 	// Times stamped on events, files and names: what the record says, no span.
@@ -76,16 +77,17 @@ var clockAllowed = map[string]int{
 	"runner/caps.go":             6,  // plan read times; the report's pace; when a report was sent
 	"runner/outbox.go":           3,  // when an entry opened; the drain's pace; outbox age 7 d (real)
 	"runner/record.go":           1,  // the live report's pace
-	"runner/retry.go":            2,  // the retry's wait (a pace)
 	"runner/runner.go":           12, // the long-poll client, jobs.MaxWait + 15 s (a guess), the one client of every call; a lease renewal's limit, a third of the lease (real); retry times; heartbeat pace; turn time limit and stop graces (real)
 	"runner/notes.go":            1,  // the ask wait (real)
 	"runner/turnupdate.go":       1,  // the ask wait, 2 s (real)
-	"run/command.go":             1,  // the command's time limit (real)
+	"run/command.go":             3,  // the command's time limit; the wait for its output until its end's deadline (real)
 	"run/proctree.go":            4,  // the process poll (a pace); every end's deadline and the wait for it (real)
-	"run/ending.go":              2,  // the wait for an end's deadline (real)
-	"run/tagsweep.go":            2,  // whether that deadline has come (real); the poll meanwhile (a pace)
+	"run/ending.go":              4,  // the wait for an end's deadline, and for its listings after it (real)
+	"run/tagsweep.go":            3,  // whether that deadline has come (real); the poll meanwhile and a failed listing's next try (paces)
 	"run/run.go":                 3,  // its default clock; the done and output graces (real)
 	"run/keychain_darwin.go":     1,  // a call to the keychain (real)
+	// A limit on an answer from another process: the runner's parent (real).
+	"cmd/agentbus/userns_linux.go": 1,
 	// Waits in control's API: folder, fork and diff waits (likely guesses), polls.
 	"api/api.go":           4, // its default clock; a refused body's read deadline; the stream's ping (a pace)
 	"api/changes.go":       1,

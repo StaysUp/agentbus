@@ -117,7 +117,7 @@ var (
 			replies: []reply{ok(201, IntegrationView{}, "Added."), badRequest, fail(404, noIntegrations),
 				fail(http.StatusForbidden, integrationTurnRefused+"."),
 				fail(http.StatusConflict, "An integration of that name is kept, a tool of the same name is served, or the secret is not set; error says which."),
-				fail(http.StatusBadGateway, "The integration's server could not be reached, or did not list its tools; error says why in fixed words. Nothing was added."), storeFailed},
+				fail(http.StatusBadGateway, "The integration's service refused the token (401) or the request (403), could not be reached, or answered in a way AgentBus does not read; error says which, in fixed words. Nothing was added."), storeFailed},
 			serve: plain((*API).addIntegration)},
 		{method: "DELETE", path: "/api/v0/integrations/{id}", op: "removeIntegration", level: policy.Permissions, action: run.ActAdmin,
 			idDoc:   "An integration's name, such as github. Another shape gets 404.",
@@ -131,7 +131,7 @@ var (
 	// routes.
 	integrationHTTPDoc = "A path of the integration's http form, a request/response API, passed through to its service as it is, with the integration's secret added by control. Never git's smart HTTP: that is the git form (/api/v0/integrations/{id}/git/{path}). " +
 		"Send the turn's own token as a bearer token. Only the paths the integration lists are passed, each decided by the rules as a tool named <integration>_<path name>: allow passes it, ask holds it for a person, forbid refuses it. " +
-		"Only the request's Content-Type, Accept and Content-Encoding go on. Of the answer only a Content-Type of application/json or text/plain comes back, with Cache-Control: no-cache; the answer is read whole and passes the redactor, and one that holds what looks like a credential, or is git's own, gets 502; a non-2xx answer gets its status with fixed words, never the service's body. " +
+		"Only the request's Content-Type, Accept and Content-Encoding go on. Of the answer only a Content-Type of application/json or text/plain comes back, with Cache-Control: no-cache; the answer is read whole and passes the redactor, and one that holds what looks like a credential, or is git's own, gets 502; a non-2xx answer gets its status with fixed words, which say when the service refused the token (401) or the request (403), never the service's body. " +
 		"Recorded as integration.requested and integration.completed. The body is at most 256 MiB."
 	integrationHTTPReplies = []reply{{status: 200, doc: "The service's answer, passed through.", raw: true}, badRequest,
 		fail(http.StatusForbidden, "The rules refuse the path, a person refused it, or the token may not call it."),
@@ -146,11 +146,11 @@ var (
 		"Recorded as integration.requested and integration.completed, a push that the service did not take with its outcome in fixed words. The body is at most 256 MiB, gzip unpacked too."
 	integrationGitReplies = []reply{{status: 200, doc: "git's smart HTTP, written from the mirror.", raw: true}, badRequest,
 		fail(http.StatusForbidden, "The rules refuse the call, a person refused it, or the token may not call it."),
-		fail(http.StatusNotFound, "No such integration, it has no git form, the path is not git's smart HTTP on <owner>/<repo>.git, or the service has no such repository the secret can read."),
+		fail(http.StatusNotFound, "No such integration, it has no git form, the path is not git's smart HTTP on <owner>/<repo>.git, or the service refused the token (401) or the request (403), or has no such repository the token can read; the body says which."),
 		fail(http.StatusConflict, "A fetch or a push before the repository's refs were read, or the integration was removed while its first fetch ran."),
 		fail(http.StatusInsufficientStorage, "The integration keeps mirrors of as many repositories as AgentBus keeps (32)."),
 		fail(http.StatusServiceUnavailable, "The request ended while it waited for a place among the mirror operations running at once."),
-		fail(http.StatusBadGateway, "The secret is not set, or the service could not be reached; error says which.")}
+		fail(http.StatusBadGateway, "The secret cannot be used, the service could not be reached, or what it answered could not be read or kept; the body says which.")}
 	integrationHTTPRoutes = []route{
 		{method: "GET", path: "/api/v0/integrations/{id}/http/{path}", op: "integrationGet", level: policy.Read, perCall: true, action: run.ActRun,
 			at: atBody, toolsSwitch: true, idDoc: "An integration's name, such as github. Another shape gets 404.",

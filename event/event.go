@@ -380,7 +380,7 @@ var Kinds = []KindInfo{
 	{SessionRegistered, "Older stores only: a launcher or a run registered the session, with agent and folder. Nothing writes it now.", []string{"session"}},
 	{RunStarted, "A run's child is starting: hold names it; agent and folder say what and where; turn is the turn it runs. Stored just before the child starts.", []string{"session", "hold"}},
 	{RunEnded, "A run's turn ended: its child exited, or could not start. hold, exit_code, resume_id, turn, state (finished, failed or stopped), error when it failed (the agent's own error line from its stderr, or plain words in its place for a failure its harness knows, else its exit code, or why it could not start), stopped when the person stopped the turn, lingered when its child ran on past its harness's end of the turn and was ended, error_tail (the last lines the agent wrote to stderr, when it exited with an error), unsettled when the gateway could not confirm all of the turn's calls were stored, and resources (the CPU time and peak memory of the agent's own processes, from its runner, once its agent exited). Also stored at start, with unsettled and state failed, for a child the previous service left running, and by control for a turn whose runner stopped answering.", []string{"session"}},
-	{SchemaUnexpected, "The vendor sent a shape the adapter does not know: unexpected, as names only. Show it as a quiet warning.", []string{"unexpected"}},
+	{SchemaUnexpected, "The vendor sent a shape the adapter does not know, or a usage field whose value it cannot read: unexpected, as names only. Show it as a quiet warning.", []string{"unexpected"}},
 	{ReplayFailed, "A model request of a replayed turn (a turn.started with replay_from) could not be given the earlier turn's history: error says why, such as the harness's request layout not being one the gateway knows. The gateway refused that request with 400 and did not send it to the vendor, so the turn fails rather than continue without its history. Show it as an error.", []string{"error"}},
 	{HistoryShortened, "Own replay shortened the history it put in front of the turn, to keep it within the history budget (the policy's context.history_budget, a share of the model's window, 0.4 by default). history holds the step: from (the earlier turn whose history it is), model, window_tokens, budget_tokens, before_tokens and after_tokens (rough counts, AgentBus's own, not the vendor's), results_shortened and inputs_shortened (long tool results and tool-call inputs made a stub that says where the full text is), turns_summarised (the oldest turns folded into AgentBus's summary), turns_left_out (the oldest logs left out of the summary for one line, so it stays bounded), newest_shortened (the newest earlier turn was shortened too: the budget wins over keeping it whole) and turns_whole (the newer turns left whole). On Claude, the signed thinking blocks of the messages after the first one the step changed are left out of the history, because Claude checks each against what came before it. Stored on the turn's first main request, once per step (again if the service restarted inside the turn). Each step is frozen: later turns carry the shortened history byte for byte, so the prompt cache keeps working. The record keeps every byte of every call; the turn's stored requests are what the model saw. Show it as a quiet line.", []string{"history"}},
 	{HistoryCompacted, "The gateway's verdict on one model call of a turn's main thread: its harness had compacted its context, so the request was not in the layout a fresh process sends (the turn's prompt where a fresh process puts it). It went on as the harness sent it (codex's under the session's thread id). Stored on each such call, with its exchange, in any turn, replayed or not. Own replay builds the next turn from the record, from the turn's last call before it, never from the harness's summary. In a replayed turn this event is what says a call was compacted; in a turn with no earlier history, whose stored requests are the agent's own, own replay applies the same layout test to the stored request, so a record from before 0.6.7 reads the same.", []string{"exchange"}},
@@ -391,7 +391,7 @@ var Kinds = []KindInfo{
 	{ApprovalDecided, "A recorded ask command was answered, written by control when a person answers: approval ties it to its approval.requested, rule is the first ask entry, and text says how it ended (allowed or refused) and who answered. Show it beside the request.", []string{"approval"}},
 	{ToolsListed, "Control served the turn's tool list: its agent's tool server (POST /api/v0/mcp, [agent_api] tools in permissions.toml) answered tools/list for the turn's token. Stored once per turn, at the first tools/list, however often the agent asks. server is the tool server's name, as tool names carry it (claude calls a tool mcp__agentbus__<name>); tools are the names it served, which the turn's token may call; tools_hidden are the harness's own tools the turn does not get, each with why. A turn with no tools.listed got no tool server, or its agent never asked for the list. Names only: never an input, a value or a token.", []string{"server"}},
 	{ToolServed, "Control's tool server answered one tool call of the turn's token: tool_name, tool_error (true when it answered with an error: refused, held and not allowed, failed, or a call_api call whose route answered 400 or more), and status (the HTTP status a call_api call got: its route's, or 403 when the turn's token may not call that route; absent when the call was refused before that, such as a malformed path). Written by the tool server itself, so it says how a call ended whichever harness made it; the harness's own tool.completed may carry no error flag. Never the input or the output. Show it as a quiet line.", []string{"tool_name"}},
-	{ContextAdded, "What AgentBus gave the turn besides the person's words, the same for every harness: added, each piece with its kind, bytes and text. Kinds: agents_md (the folder's AGENTS.md, when the harness does not read it by itself), instructions (instructions.md, filled in), asked_by (who asked an asked agent for the work), mcp_instructions (the tool server's own instructions, when the turn has it), and, in records from before 0.5, commands (the shell commands the person ran in the session since its previous turn, with their output). Stored once per turn, after its turn.started, just before its agent starts. Absent when nothing was added. One more kind, note (a short note AgentBus attached to the session's running turn, with its id as note; or a message sent to the session while the turn ran, on the same agent, with the message's id as message and its sender as from), has a context.added of its own, stored once the vendor accepted (2xx) the first model call that carried it, with that call's exchange and the note's place in the conversation (at). Every later model call of the turn carries it again: at that place, or right after the summary in a call whose harness had compacted its context (the call's history.compacted). A note no call the next turn's history is rebuilt from carried, as one given after a compaction, is carried at the next turn's start. Each text is as the agent got it: AGENTS.md is bounded at 32 KiB and instructions.md at 64 KiB.", []string{"added"}},
+	{ContextAdded, "What AgentBus gave the turn besides the person's words, the same for every harness: added, each piece with its kind, bytes and text. Kinds: agents_md (the folder's AGENTS.md, when the harness does not read it by itself), instructions (instructions.md, filled in), asked_by (who asked an asked agent for the work), new_copy (that the session's copy was removed since its last turn and this turn runs in a new one, or that a discard reset it), mcp_instructions (the tool server's own instructions, when the turn has it), and, in records from before 0.5, commands (the shell commands the person ran in the session since its previous turn, with their output). Stored once per turn, after its turn.started, just before its agent starts. Absent when nothing was added. One more kind, note (a short note AgentBus attached to the session's running turn, with its id as note; or a message sent to the session while the turn ran, on the same agent, with the message's id as message and its sender as from), has a context.added of its own, stored once the vendor accepted (2xx) the first model call that carried it, with that call's exchange and the note's place in the conversation (at). Every later model call of the turn carries it again: at that place, or right after the summary in a call whose harness had compacted its context (the call's history.compacted). A note no call the next turn's history is rebuilt from carried, as one given after a compaction, is carried at the next turn's start. A turn of a harness that takes notes is told who asked, and of a new or reset copy, in a note, not in an asked_by or new_copy piece. Each text is as the agent got it: AGENTS.md is bounded at 32 KiB and instructions.md at 64 KiB.", []string{"added"}},
 	{NetworkRefused, "A turn's agent runs closed off from the network ([network] of permissions.toml), and asked its runner's proxy for a host the policy does not allow: host (host:port as asked) and error (why). The connection was refused. Each refusal is its own event. Show it as a warning.", []string{"host"}},
 	{CallRefused, "A turn's agent sent its vendor a call that control adds no credential to, because it is not a call the vendor's adapter records: call (method and vendor path), status and error (why). " +
 		"Refused before sending (a path, method or query the adapter does not read): status 403, the vendor got nothing and the credential went nowhere. " +
@@ -452,8 +452,8 @@ var Kinds = []KindInfo{
 // or field name. Only identifiers, never content.
 type Unexpected struct {
 	Where string `json:"where" doc:"Where on the wire, such as response.content[].type."`
-	Value string `json:"value,omitempty" doc:"The unknown name, or (not a name)."`
-	Field string `json:"field,omitempty" doc:"The unknown field name, or (not a name)."`
+	Value string `json:"value,omitempty" doc:"The unknown name, or (not a name). (unreadable) when where names a known usage field whose value is not of the type it should be: its count is unknown, and the value itself is not kept."`
+	Field string `json:"field,omitempty" doc:"The unknown field name, or (not a name). With value (unreadable), the key in where whose value could not be read."`
 }
 
 // Outcome is how a turn ended, in the framework's words. The vendor's own word
@@ -479,9 +479,14 @@ type Usage struct {
 	// ContextTokens is the size of the prompt the call ended with: input plus
 	// cache reads and writes of the final pass. It differs from the sum of the
 	// token fields when one call spans several passes, as with server-side
-	// compaction, where the counts above are summed for billing. Nil means the
+	// compaction, where the counts above are summed for billing, or when the
+	// cached part of a prompt could not be read, which leaves InputTokens
+	// unknown and the whole prompt known (adapter.Unread.Mark). Nil means the
 	// counts above are the prompt. Zero means the call ended with no prompt.
-	ContextTokens *int `json:"context_tokens,omitempty" doc:"The size of the prompt the call ended with (input plus cache reads and writes of the final pass), when it differs from the summed token counts, as with server-side compaction. Zero means the call ended with no prompt. Absent when the token counts are the prompt."`
+	// When a count of the prompt itself could not be read (CostPartial, and
+	// schema.unexpected names it), the prompt's size is unknown, and this, or
+	// the counts above when it is nil, is a lower bound of it.
+	ContextTokens *int `json:"context_tokens,omitempty" doc:"The size of the prompt the call ended with (input plus cache reads and writes of the final pass), when it differs from the summed token counts, as with server-side compaction. Also set when the cached part of the prompt could not be read: input_tokens is then 0 and unknown, and this is the whole prompt. Zero means the call ended with no prompt. Absent when the token counts are the prompt. When one of the prompt's counts could not be read (cost_partial is true and schema.unexpected names it), this, or the token counts when it is absent, is a lower bound of the prompt."`
 	// CacheWrite5mTokens and CacheWrite1hTokens split CacheWriteTokens by
 	// cache lifetime, when the vendor said which. Each lifetime has its own
 	// price. When they do not add up to CacheWriteTokens, the rest has an
@@ -506,8 +511,9 @@ type Usage struct {
 	// as "web_search_call"). Some are charged per use.
 	ServerToolUse map[string]int `json:"server_tool_use,omitempty" doc:"Counts of tools the vendor ran itself, by the vendor's own name."`
 	// OutputIncomplete means the reply ended before the vendor sent its final
-	// output count, so OutputTokens is a lower bound, not the real number.
-	OutputIncomplete bool `json:"output_incomplete,omitempty" doc:"The reply ended before the final count: output_tokens is a lower bound."`
+	// output count, or that count could not be read, so OutputTokens is a
+	// lower bound, not the real number.
+	OutputIncomplete bool `json:"output_incomplete,omitempty" doc:"The reply ended before the final count, or the count could not be read: output_tokens is a lower bound."`
 	// CostUSD is what the vendor says it charged for the call, in US
 	// dollars: OpenRouter's usage.cost. Nil when it said nothing.
 	CostUSD *float64 `json:"cost_usd,omitempty" doc:"What the vendor says it charged for the call, in US dollars, such as OpenRouter's usage.cost. Absent when it said nothing; then the cost comes from the price table."`
@@ -515,8 +521,10 @@ type Usage struct {
 	// an OpenRouter call on the person's own provider key (BYOK) whose reply
 	// gave OpenRouter's fee but not the provider's charge, or a reply whose
 	// usage carries a pass this adapter does not know how to count (such as
-	// an unknown compaction iteration type).
-	CostPartial bool `json:"cost_partial,omitempty" doc:"The usage or cost_usd leaves out part of the charge, such as the provider's charge on an OpenRouter call with your own key (BYOK) that OpenRouter did not report, or a usage pass the adapter could not count. The call's cost is then incomplete."`
+	// an unknown compaction iteration type), or a usage field whose value could
+	// not be read: that count is 0 here and unknown, and schema.unexpected
+	// names the field.
+	CostPartial bool `json:"cost_partial,omitempty" doc:"The usage or cost_usd leaves out part of the charge, such as the provider's charge on an OpenRouter call with your own key (BYOK) that OpenRouter did not report, a usage pass the adapter could not count, or a usage field whose value could not be read (that count is unknown, and schema.unexpected names the field). The call's cost is then incomplete."`
 }
 
 // WorkspaceFolderEntry is one folder of a workspace with several, on its
@@ -867,7 +875,7 @@ type Event struct {
 	// plain text when its continuity is transcript (before 0.5, then the
 	// person's shell commands since the previous turn). The agent's prompt
 	// was Context followed by Text; Text stays the person's own words.
-	Context string `json:"context,omitempty" doc:"On a turn.started whose continuity is transcript: the session's earlier turns as plain text, each person's message and the agent's final reply, oldest first. Before 0.5 it could also hold the shell commands the person ran since the previous turn (command.ran), after any transcript. The agent got context followed by text as its prompt; text is the person's own words."`
+	Context string `json:"context,omitempty" doc:"On a turn.started whose continuity is transcript: the session's earlier turns as plain text, each person's message and the agent's final reply, oldest first. Before 0.5 it could also hold the shell commands the person ran since the previous turn (command.ran), after any transcript. In a turn whose session's copy was removed or reset by a discard since its last turn, it also says so; for a harness that takes neither notes nor instructions it can hold those words alone, whatever the continuity. The agent got context followed by text as its prompt; text is the person's own words."`
 	// RecoveredFrom and RecoveredReason, only on a next turn's turn.started:
 	// the turn before it did not finish (it was interrupted, its last model
 	// call failed, or it never reached the model), and this turn continues
@@ -1186,7 +1194,7 @@ type HistoryStep struct {
 // Added is one piece of what AgentBus gave a turn besides the person's
 // words (context.added).
 type Added struct {
-	Kind  string `json:"kind" doc:"agents_md, instructions, asked_by, mcp_instructions, note, or commands in records from before 0.5."`
+	Kind  string `json:"kind" doc:"agents_md, instructions, asked_by, new_copy, mcp_instructions, note, or commands in records from before 0.5."`
 	Bytes int    `json:"bytes" doc:"The size of text, in bytes."`
 	Text  string `json:"text" doc:"The text as the agent got it."`
 	Note  int64  `json:"note,omitempty" doc:"For note: the note's id. Each note is given to one turn, once."`
@@ -1205,6 +1213,7 @@ const (
 	AddedAgentsMD        = "agents_md"
 	AddedInstructions    = "instructions"
 	AddedAskedBy         = "asked_by"
+	AddedNewCopy         = "new_copy"
 	AddedMCPInstructions = "mcp_instructions"
 	// AddedNote: a short note AgentBus attached to a running turn, such as
 	// that its folder changed. The gateway adds it to the turn's next

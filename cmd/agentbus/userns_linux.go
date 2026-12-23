@@ -31,6 +31,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -250,7 +251,7 @@ func usernsInside(root string, logf func(string, ...any)) (int, bool) {
 	fmt.Fprintln(report, "ok")
 	report.Close()
 	if procs != nil {
-		proctag.Through(procsThrough(procs))
+		proctag.Through(procsThrough(procs, time.After))
 	} else {
 		logf("the parent outside the namespace passed no socket: a restarted runner finds no process tag its earlier namespace left")
 	}

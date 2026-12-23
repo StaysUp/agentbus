@@ -292,13 +292,14 @@ func (t *procTree) runningPids() []int {
 	return pids
 }
 
-// has says whether pid is the child, not reaped yet, or a member, as of the
-// last reading.
-func (t *procTree) has(pid int) bool {
+// has says whether the process with pid that started at start is the child,
+// not reaped yet, or a member, as of the last reading. A member's pid may name
+// another process by now; the child's cannot before it is reaped.
+func (t *procTree) has(pid int, start int64) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	_, in := t.members[pid]
-	return in || (pid == t.root && !t.rootGone)
+	s, in := t.members[pid]
+	return (in && s == start) || (pid == t.root && !t.rootGone)
 }
 
 // left is how many members are still running. One that ended and was not

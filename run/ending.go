@@ -30,8 +30,8 @@ const (
 // (TestOnlyEndingEndsATree), so a new way to end one is one more begin.
 //
 // Its log lines hold the deadline: kill_at where the end begins (run.<why>,
-// run.term) and due where it has come (run.kill, run.sweep). One turn's are
-// all the same instant.
+// run.term) and due where it has come (run.kill, run.sweep, run.unswept). One
+// turn's are all the same instant.
 type ending struct {
 	tree   *procTree
 	turn   string // the tag its processes carry (proctag.Turn); "" for none
@@ -45,13 +45,18 @@ type ending struct {
 
 	tagMu  sync.Mutex
 	warned map[int]int64 // the processes only the tag found that got SIGTERM, with their start times
+	over   bool          // the end is over: a listing that comes later signals nothing
+
+	unlisted chan struct{}                        // closed when the end's listings have had their time (listWait)
+	after    func(time.Duration) <-chan time.Time // time.After, or a stand-in in tests, for listWait
 }
 
 func newEnding(tree *procTree, turn, who string, grace time.Duration, logf func(string, ...any), exited <-chan struct{}) *ending {
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
-	return &ending{tree: tree, turn: turn, who: who, grace: grace, logf: logf, exited: exited, warned: map[int]int64{}}
+	return &ending{tree: tree, turn: turn, who: who, grace: grace, logf: logf, exited: exited, warned: map[int]int64{},
+		unlisted: make(chan struct{}), after: time.After}
 }
 
 // deadline is the end's one deadline. The first call sets it, and is told so.
@@ -68,6 +73,10 @@ func (d *ending) deadline() (killAt time.Time, first bool) {
 // SIGKILL at the deadline to what the tree still has if the child has not
 // exited by then. It returns at once. A later begin, for another reason, is
 // logged with the same deadline and changes nothing.
+//
+// The wait for the deadline is on its own: a listing of the tagged processes
+// can be slow, or come only when its time limit has passed, as when a runner
+// in a namespace reads them through its parent (proctag.Through).
 func (d *ending) begin(why string) {
 	killAt, first := d.deadline()
 	d.logf("run.%s %s kill_at=%s", why, d.who, logInstant(killAt))
@@ -75,8 +84,8 @@ func (d *ending) begin(why string) {
 		return
 	}
 	d.tree.signal(syscall.SIGTERM)
+	go d.warnTagged(killAt)
 	go func() {
-		d.warnTagged(killAt)
 		select {
 		case <-d.exited:
 		case <-time.After(time.Until(killAt)):
@@ -88,17 +97,30 @@ func (d *ending) begin(why string) {
 // finish ends what is left once the child has exited, whatever ended it, and
 // returns once none of it runs, or what does is stuck in the kernel: the
 // tree first, then every process that still carries the tag. An end that had
-// not begun begins here.
+// not begun begins here. The tree's deadline waits on no listing, as in begin,
+// and all the listings of the end, begin's too, give up together, listWait
+// after the deadline: finish returns by then, whatever answers.
 func (d *ending) finish() {
 	d.tree.exited()
 	killAt, _ := d.deadline()
-	d.warnTagged(killAt)
+	finished := make(chan struct{})
+	defer close(finished)
+	limit := d.after(max(0, time.Until(killAt)) + listWait)
+	go func() {
+		select {
+		case <-limit:
+			close(d.unlisted)
+		case <-finished:
+		}
+	}()
+	go d.warnTagged(killAt)
 	d.tree.endBy(killAt, d.logKill)
 	d.stopTagged(killAt)
 	d.tree.forget()
 }
 
-// logKill is what the tree tells of its SIGKILL (procTree.kill).
+// logKill names what gets SIGKILL: what the tree tells (procTree.kill), and
+// what only the tag finds (stopTagged).
 func (d *ending) logKill(due time.Time, pids []int) {
 	d.logf("run.kill %s due=%s pids=%s", d.who, logInstant(due), pidList(pids))
 }

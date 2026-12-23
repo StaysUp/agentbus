@@ -110,7 +110,7 @@ func (at *attempt) live(ctx context.Context, done <-chan struct{}) {
 // batch it was sent: taken, or refused, which control decided. It sends a batch at
 // a time, from the runner's own record. A batch that cannot be sent waits for
 // the next time; at the end (final) each is tried while the attempt is live,
-// as the finish is (untilAnswered), so a turn that ended while control was
+// as the finish is (await, forEnd), so a turn that ended while control was
 // away is whole in its record once it is back. A runner
 // holds no secret, so each of its model calls went through control's relay,
 // which recorded the call from its own copy; the runner sends only the events
@@ -211,39 +211,66 @@ func hasExchange(data []byte) bool {
 }
 
 // send posts body to the attempt's op: once, or when final until control
-// answers while the attempt is control's (untilAnswered). It says whether
+// answers while the attempt is control's (await, forEnd). It says whether
 // control took it, whether control answered at all: a refusal is an
 // answer (control decided), no answer is not; and whether its last answer
-// was a 5xx.
+// was control's own 5xx (await.go), the one answer that may give a record
+// up.
 //
-// A 5xx answer is tried recordTries times, then counted as an answer: the
+// Such an answer is tried recordTries times, then counted as an answer: the
 // record is given up, the finish goes, and control closes the run whose end
 // it did not get (jobs.closeOpenRuns). That is Buildkite's rule for a job's
 // log chunks (agent/run_job.go: failed chunks are counted, the finish is not
-// held for them). Only no answer at all (control away, as in a restart) is
-// waited out like the finish.
-// recordTries is how many 5xx answers a final record batch takes before it
-// is given up (send).
+// held for them). No answer at all (control away, as in a restart, or a
+// proxy's 502 for it) is waited out like the finish, until the rule says
+// control is here and this batch does not get through (await.go), or its
+// replies cannot be read: then the wait ends with at.unreached set, the
+// record stays in the outbox for the drain (never given up by this), and a
+// final forward lets the finish go (deliver).
+// recordTries is how many such answers in a row a call takes before it is
+// given up: a final record batch (send), a wait for control (await).
 const recordTries = 3
 
 func (at *attempt) send(ctx context.Context, op string, body, out any, final bool) (took, answered, fived bool) {
 	fives := 0
-	try := func() bool {
+	try := func(context.Context) verdict {
 		status, err := at.post(ctx, op, body, out, nil)
-		took = err == nil && status == http.StatusOK
-		answered = err == nil && status < 500
-		fived = err == nil && status >= 500
+		// The runner's one rule (await.go), with one more for a record:
+		// only control's own answer may give it up. Control's own 5xx
+		// (unusable with no error from the call) counts towards
+		// recordTries. A reply that cannot be read is unusable to the wait,
+		// but it may be a proxy's or one cut on the way, never control's
+		// word, so it gives nothing up.
+		v := verdictOf(status, err)
+		took = v == heard && status == http.StatusOK
+		answered = v == heard
+		fived = v == unusable && err == nil
 		if fived {
-			if fives++; fives >= recordTries {
-				answered = true
-			}
+			fives++
+		} else {
+			fives = 0
 		}
-		return answered
+		at.mu.Lock()
+		at.heard = v
+		at.mu.Unlock()
+		return v
 	}
-	if final {
-		untilAnswered(ctx, at.r.cfg.Retire, at.gone, try)
-	} else {
-		try()
+	if !final {
+		try(ctx)
+		return took, answered, fived
+	}
+	switch at.await(ctx, forEnd, try) {
+	case awaitUnusable:
+		if fives >= recordTries {
+			answered = true // control's own failure, recordTries in a row
+			break
+		}
+		fallthrough // replies that cannot be read: as one that does not get through
+	case awaitUnreached:
+		at.r.cfg.Logf("job %s: control answers this runner, but the turn's record does not get through; it stays in the outbox", at.job.ID)
+		at.mu.Lock()
+		at.unreached = true
+		at.mu.Unlock()
 	}
 	return took, answered, fived
 }

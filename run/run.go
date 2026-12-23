@@ -503,10 +503,14 @@ type Request struct {
 	// asker's work as it was at the ask and its token does not reach the
 	// asker's session.
 	AskedApart bool
+	// CopyOfWork: the turn's copy was made from another workspace's work
+	// (isolation.Space.From), not from the person's folder. A turn told that
+	// its copy is a new one (newCopyLine) is told which.
+	CopyOfWork bool
 	// Note, when set, gives the turn a note for its next main-thread model
 	// call (a runner's attempt, runner.localNote), its first one too: who
-	// asked for the turn goes that way, after the history, for a harness own
-	// replay serves.
+	// asked for the turn, and that its copy is a new one, go that way, after
+	// the history, for a harness own replay serves.
 	Note func(text string)
 	// Root and Depth place the turn in a request tree, for its token (Grant):
 	// Root is the session the person's turn ran in, Depth how many agents
@@ -677,18 +681,23 @@ func (e *Engine) Start(req Request) (*Turn, error) {
 	// agent's turn) has not run, so this turn is its first. It is still shown
 	// those turns, as text in front of its prompt, as every model turn of a
 	// session is shown its earlier turns.
-	continuity, context := "", ""
+	// When they ran in a copy removed since, it is told so, as next does.
+	continuity, context, newCopy := "", "", ""
 	if h, ok := harness.Get(req.Harness); ok && !h.Info().NoModel {
-		var err error
-		if context, err = e.transcript(id, len(req.Prompt), transcriptRanHead); err != nil {
+		c, err := e.cfg.History.Continuation(id)
+		if err == nil {
+			newCopy = newCopyOf(req, c)
+			continuity, context, err = e.asText(id, len(req.Prompt), transcriptRanHead, false, newCopy)
+		}
+		if err != nil {
 			e.runs.release(nil, id)
 			return nil, readFailed(err)
 		}
-		if context != "" {
-			continuity = ByTranscript
+		if continuity == ByTranscript {
+			newCopy = "" // the text says it
 		}
 	}
-	return e.start(turn{harness: req.Harness, folder: req.Folder, continuity: continuity, context: context, folderRef: req.FolderRef, workspace: req.Workspace, copy: req.Copy, wallNoSockets: req.WallNoSockets, sandbox: req.Copy && req.Sandbox, cache: req.Cache, temp: req.Temp, session: id, id: req.Turn,
+	return e.start(turn{harness: req.Harness, folder: req.Folder, continuity: continuity, context: context, newCopy: newCopy, folderRef: req.FolderRef, workspace: req.Workspace, copy: req.Copy, wallNoSockets: req.WallNoSockets, sandbox: req.Copy && req.Sandbox, cache: req.Cache, temp: req.Temp, session: id, id: req.Turn,
 		model: model, prompt: req.Prompt, key: req.IdempotencyKey,
 		agentID: req.AgentID, agentName: req.AgentName, agentDescription: req.AgentDescription, agentHome: req.AgentHome, access: req.Access, keyEnv: req.KeyEnv, origin: req.Origin, askedApart: req.AskedApart, note: req.Note, root: req.Root, depth: req.Depth,
 		token: req.Token, apiURL: req.APIURL, standIn: req.StandIn, ownLogin: req.OwnLogin, homeLogin: req.HomeLogin, signin: req.Signin, allowOnce: req.AllowOnce, recorded: req.Recorded,
@@ -760,6 +769,7 @@ func (e *Engine) next(req Request) (*Turn, error) {
 	// (history.missing) and its own context (lostHead).
 	var lostTurn, lostWhy string
 	said := false // the turn's context says it, so its record does too
+	newCopy := newCopyOf(req, c)
 	continuity := e.Continuity(agent)
 	if h, ok := harness.Get(agent); ok && h.Info().NoModel {
 		// A turn with no model runs its own line and reads no conversation
@@ -774,7 +784,7 @@ func (e *Engine) next(req Request) (*Turn, error) {
 		// decides it (store.Session.Resumable shows the same rule).
 		return fail(refuse(http.StatusConflict, notMade))
 	} else if agent != c.Harness || (continuity == ByReplay && !(replayLayout(agent, access) && replayLayout(c.Harness, c.Access))) {
-		if continuity, context, err = e.asText(session, len(req.Prompt), transcriptHead, false); err != nil {
+		if continuity, context, err = e.asText(session, len(req.Prompt), transcriptHead, false, newCopy); err != nil {
 			return fail(readFailed(err))
 		}
 	}
@@ -817,7 +827,7 @@ func (e *Engine) next(req Request) (*Turn, error) {
 				// No history will ever be rebuilt for that turn, so waiting
 				// cannot help: the turn gets the earlier turns as text, as on
 				// a switch of agent, and the session goes on.
-				if continuity, context, err = e.asText(session, len(req.Prompt), lostHead(lostTurn, lostWhy), true); err != nil {
+				if continuity, context, err = e.asText(session, len(req.Prompt), lostHead(lostTurn, lostWhy), true, newCopy); err != nil {
 					return fail(readFailed(err))
 				}
 				said = true
@@ -840,7 +850,7 @@ func (e *Engine) next(req Request) (*Turn, error) {
 		case !c.ResumeStale:
 			head = transcriptRanHead
 		}
-		if continuity, context, err = e.asText(session, len(req.Prompt), head, lost); err != nil {
+		if continuity, context, err = e.asText(session, len(req.Prompt), head, lost, newCopy); err != nil {
 			return fail(readFailed(err))
 		}
 	}
@@ -883,24 +893,24 @@ func (e *Engine) next(req Request) (*Turn, error) {
 		borrowing = borrowsLogin(hh.Info(), req.AgentHome, req.OwnLogin, req.HomeLogin)
 	}
 	if continuity == ByResume && c.ResumeID != "" && borrowing {
-		if continuity, context, err = e.asText(session, len(req.Prompt), ranHead(), lost); err != nil {
+		if continuity, context, err = e.asText(session, len(req.Prompt), ranHead(), lost, newCopy); err != nil {
 			return fail(readFailed(err))
 		}
 	} else if continuity == ByResume && c.ResumeID != "" && (nowAgentHome != "" || c.ResumeAgentHome != "") {
 		if nowAgentHome != c.ResumeAgentHome {
-			if continuity, context, err = e.asText(session, len(req.Prompt), ranHead(), lost); err != nil {
+			if continuity, context, err = e.asText(session, len(req.Prompt), ranHead(), lost, newCopy); err != nil {
 				return fail(readFailed(err))
 			}
 		}
 	} else if continuity == ByResume && c.ResumeID != "" && (nowSessionHome || c.ResumeSessionHome) {
 		if nowSessionHome != c.ResumeSessionHome {
-			if continuity, context, err = e.asText(session, len(req.Prompt), ranHead(), lost); err != nil {
+			if continuity, context, err = e.asText(session, len(req.Prompt), ranHead(), lost, newCopy); err != nil {
 				return fail(readFailed(err))
 			}
 		}
 	} else if continuity == ByResume && c.ResumeID != "" && e.cfg.Homes != "" {
 		if _, clean := e.ownHome(session); resumeElsewhere(clean, e.cfg.Personal, req.OwnLogin, c.ResumeOwnLogin) {
-			if continuity, context, err = e.asText(session, len(req.Prompt), ranHead(), lost); err != nil {
+			if continuity, context, err = e.asText(session, len(req.Prompt), ranHead(), lost, newCopy); err != nil {
 				return fail(readFailed(err))
 			}
 		}
@@ -921,7 +931,7 @@ func (e *Engine) next(req Request) (*Turn, error) {
 			}
 		}
 		if c.ResumeID == "" || used {
-			if continuity, context, err = e.asText(session, len(req.Prompt), ranHead(), lost); err != nil {
+			if continuity, context, err = e.asText(session, len(req.Prompt), ranHead(), lost, newCopy); err != nil {
 				return fail(readFailed(err))
 			}
 		}
@@ -938,6 +948,11 @@ func (e *Engine) next(req Request) (*Turn, error) {
 		agentID: agentID, agentName: req.AgentName, agentDescription: req.AgentDescription, agentHome: req.AgentHome, access: access, keyEnv: keyEnv, origin: req.Origin, askedApart: req.AskedApart, note: req.Note, root: req.Root, depth: req.Depth,
 		token: req.Token, apiURL: req.APIURL, standIn: req.StandIn, ownLogin: req.OwnLogin, homeLogin: req.HomeLogin, signin: req.Signin, allowOnce: req.AllowOnce, recorded: req.Recorded,
 		settings: req.Settings, rulesErr: req.RulesError}
+	// The earlier turns as text say it themselves (headNow), and a turn
+	// with no model has no one to tell.
+	if continuity != ByTranscript && continuity != ByNone {
+		t.newCopy = newCopy
+	}
 	if said && continuity == ByTranscript {
 		t.missing, t.missingWhy = lostTurn, lostWhy
 	}
@@ -958,10 +973,15 @@ func (e *Engine) next(req Request) (*Turn, error) {
 // when no earlier turn fits beside its prompt; with no room for that
 // either, it does not start (Codex review, 2026-12-14: a prompt near
 // MaxPrompt dropped both the notice and history.missing).
-func (e *Engine) asText(session string, promptLen int, head string, lost bool) (continuity, context string, err error) {
-	if context, err = e.transcript(session, promptLen, head); err != nil {
+// newCopy, when set, is told in head, in place of where the files are
+// (headNow).
+func (e *Engine) asText(session string, promptLen int, head string, lost bool, newCopy string) (continuity, context string, err error) {
+	turns, err := e.cfg.History.Transcript(session)
+	if err != nil {
 		return "", "", err
 	}
+	head = headNow(head, newCopy, turns)
+	context = e.transcript(turns, promptLen, head)
 	if context == "" && lost {
 		context = head + transcriptNoneFit + transcriptFoot
 		if promptLen+len(context) > MaxPrompt {
@@ -1068,6 +1088,7 @@ type turn struct {
 	keyEnv                   string      // for openrouter: the name of the key's variable
 	origin                   *event.Origin
 	askedApart               bool
+	newCopy                  string            // what the turn is told of its new or reset copy (newCopyOf), or ""
 	note                     func(text string) // Request.Note
 	missing, missingWhy      string            // the earlier turn whose history it lacks, and why (history.missing)
 	root                     string            // the request tree's root session; "" for this one
@@ -1420,29 +1441,34 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	if t.copy {
 		hint = joinText(hint, WallScratchLine)
 	}
-	// The folder's AGENTS.md, then the instructions, then who asked: the
-	// same for every harness, each once.
+	// The folder's AGENTS.md, then the instructions, then who asked and that
+	// the copy is a new one: the same for every harness, each once.
 	doc, why := folderDoc(h, t.folder)
 	if why != "" {
 		e.cfg.Logf("run.doc session=%s turn=%s left_out=%s", t.session, t.id, why)
 	}
-	askText := askedLine(asked, tools, t.askedApart)
-	// Who asked changes from turn to turn, so it goes after the history: a
-	// note the turn's first model call carries (askNote), where own replay
+	askText, copyText := askedLine(asked, tools, t.askedApart), t.newCopy
+	// Both change from turn to turn, so they go after the history: notes
+	// the turn's first model call carries (notes), where own replay
 	// keeps it at its place for the rest of the turn and in the session's
 	// next turns' history. In the system prompt it changed the start of
 	// every request, and the prompt cache read nothing of the conversation
 	// (2026-12-14). A harness own replay does not serve keeps it in its
 	// instructions: nothing there carries a note.
-	askNote := ""
-	if askText != "" && t.note != nil && e.Continuity(t.harness) == ByReplay && replayLayout(t.harness, t.access) {
-		askNote, askText = askText, ""
+	var notes []string
+	if t.note != nil && e.Continuity(t.harness) == ByReplay && replayLayout(t.harness, t.access) {
+		for _, text := range []string{askText, copyText} {
+			if text != "" {
+				notes = append(notes, text)
+			}
+		}
+		askText, copyText = "", ""
 	}
 	// A note is recorded where a call carries it (context.added, kind note),
-	// so the turn's start records who asked only when its instructions hold
-	// it.
-	added := addedContext(doc, hint, askText)
-	hint = joinText(doc, hint, askText)
+	// so the turn's start records these only when its instructions hold
+	// them.
+	added := addedContext(doc, hint, askText, copyText)
+	hint = joinText(doc, hint, askText, copyText)
 	// The gateway decides every shell command of this turn: forbid refused,
 	// ask held for a person, allow run, a command on no list held for a person,
 	// and a command allowed once on an earlier card run this turn only. For
@@ -1461,6 +1487,12 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	if hint != "" {
 		if why := h.OwnInstructions(cmd.Env, t.folder); why != "" {
 			hint, added = "", nil
+			// A harness with no place for instructions is told of its new
+			// copy before its prompt, as it is given the earlier turns, and
+			// its turn.started keeps the words in context.
+			if copyText != "" {
+				t.context = "[AgentBus: " + copyText + "]\n\n" + t.context
+			}
 			e.cfg.Logf("run.hint session=%s turn=%s left_out=%s", t.session, t.id, why)
 		}
 	}
@@ -1828,10 +1860,10 @@ func (e *Engine) start(t turn) (*Turn, error) {
 			return nil, refuse(http.StatusServiceUnavailable, startNotRecorded)
 		}
 	}
-	// Who asked, for the turn's first model call, before the child can make
-	// it.
-	if askNote != "" {
-		t.note(askNote)
+	// Who asked, and that the copy is a new one, for the turn's first model
+	// call, before the child can make it.
+	for _, text := range notes {
+		t.note(text)
 	}
 	// The output goes through pipes of our own, read by our own goroutines,
 	// so cmd.Wait returns when the child's process exits, not when the last
@@ -2328,6 +2360,51 @@ func askedLine(asked *event.Origin, tools, apart bool) string {
 		"To read what that turn changed, with each file's diff, use:\n" + changes +
 		"\nIts changes are empty while that turn still runs; read it again once its state is no longer running. " +
 		"That session's earlier turns: " + list
+}
+
+// newCopyOf is what the turn of req, in the session c continues, is told of
+// its copy: that it is a new one (newCopyLine), that a discard reset it
+// (copyResetLine), or both in one text. "" when there is nothing to tell.
+func newCopyOf(req Request, c store.Continuation) string {
+	switch {
+	case !req.Copy:
+		return ""
+	case c.CopyReplaced:
+		return newCopyLine(req.CopyOfWork, c.CopyReset)
+	case c.CopyReset:
+		return copyResetLine
+	}
+	return ""
+}
+
+// copyResetLine tells a turn that a discard reset the copy its session works
+// in (store.Continuation.CopyReset). A discard is of the whole copy, never of
+// some files, but it goes back to the last applied state, and it leaves the
+// files git ignores (isolation's resetTo), so it claims neither gone.
+const copyResetLine = "Your working folder was reset after some or all of the earlier turns. Changes made in it before that and not applied were dropped, " +
+	"even where the conversation shows them. Of those, only files git ignores may still be there. " +
+	"Look at the files before you rely on them or say what is there."
+
+// newCopyLine tells a turn that the copy its session's earlier turns worked
+// in was removed and it runs in a new one (store.Continuation.CopyReplaced):
+// its history still shows files that may be gone. The new copy is of the
+// person's folder, or ofWork, of the other workspace's work the first copy was
+// made from too. Another session of the workspace may have worked in it since,
+// so it does not say the copy is unchanged. The earlier turns may be another
+// agent's, or a command's, so it does not call them the agent's own. A command
+// may have run in the new copy already, so what is gone is the removed copy's
+// work; reset, a discard dropped that command's work too.
+func newCopyLine(ofWork, reset bool) string {
+	from, lost, then := "the person's folder", " and not applied to that folder", ""
+	if ofWork {
+		from, lost = "the work this session first started from", ""
+	}
+	if reset {
+		then = "The new copy was then reset too: changes made in it before that and not applied were dropped. "
+	}
+	return "Your working folder is a new copy, made from " + from + ". The copy earlier turns worked in was removed. " +
+		"Work done in that copy" + lost + " is not in the new one, even where the conversation shows it. " + then +
+		"Look at the files before you rely on them or say what is there."
 }
 
 // ToolPath is control's tool server, under a turn's API address: the API as
