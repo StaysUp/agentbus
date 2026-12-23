@@ -1,7 +1,7 @@
 package api
 
 // The secret store's routes (0.7.1, step 1): set, remove and list the
-// secrets control keeps, by name. Since step 2 (0.7.2) the model keys are
+// secrets control keeps, by name. Since step 2 (0.7.1) the model keys are
 // its secrets model/<name>, which control's relay and its model lists use. There is no read: no route, no reply and
 // no event ever holds a value (credentials.Store). Set and remove are the
 // owner's (run.ActAdmin); the list holds names, times, who and versions only.

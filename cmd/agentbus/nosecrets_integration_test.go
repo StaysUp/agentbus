@@ -151,7 +151,7 @@ func startNoSecrets(t *testing.T) *noSecretsSetup {
 		apiKeys[h] = mustURL(v.URL)
 	}
 	look := func(string) (string, error) { return self, nil }
-	// Since 0.7.2 control reads no key from its environment: a test sets
+	// Since 0.7.1 control reads no key from its environment: a test sets
 	// each with PUT /api/v0/secrets (putSecret).
 	serverEnv := func(k string) string { return ownEnv(t).Getenv(k) }
 	ns.server, err = startT(t, config{mode: modeServer, listen: "127.0.0.1:0", home: ns.serverHome, upstream: mustURL(ns.anth.URL),

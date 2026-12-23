@@ -1,6 +1,6 @@
 package runner
 
-// The runner's disk lifecycle, always on (0.7.2 item 14, round 5; the
+// The runner's disk lifecycle, always on (0.7.1 item 14, round 5; the
 // design's "Disk lifecycle, always on", research/2026-12-21-runner-disk-
 // management.md). Whatever the marks say, each storage step (storage.go: at
 // start, after each job, once a probe interval) clears what has outlived its

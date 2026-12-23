@@ -1,6 +1,6 @@
 package runner
 
-// The runner manages its own disk (0.7.2 item 14, slice 1; his decisions
+// The runner manages its own disk (0.7.1 item 14, slice 1; his decisions
 // 2026-12-21, research/2026-12-21-runner-disk-management.md). Before each
 // walk of its folder (storage.go) the runner reads its disk against two
 // marks worked out from the disk's size:

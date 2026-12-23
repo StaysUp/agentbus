@@ -46,8 +46,8 @@ var runnerRoutes = []route{
 		summary: "Register a runner",
 		doc: "Add the built-in runner of agentbus up, with the enrollment token that agentbus up makes at each start, keeps in memory and never writes. The token adds one runner: once a runner has enrolled with it, every enroll is refused (401) until agentbus up makes a new one, which it does at each start of its runner. Every other machine joins by agentbus join (POST /api/v0/runner/login). " +
 			"An enroll whose machine id names a machine with a runner seen in the last minute is refused (409) and adds nothing; a machine moves to a new runner while its runner is there only by agentbus join, which the person approves. " +
-			"The body is the runner's name, labels, capacity, protocol (control takes 13 to 18; a runner of another gets 400) and capabilities: its machine's id (connector or machine; con_ and 16 hex digits, kept in folders.json in the state folder of the runner's own folder) and its folders, by reference. " +
-			"A capabilities.role is refused (400): agentbus connector was retired in 0.5. Control reads the machine id through either key, machine or connector, and sends a job's spec under both, so a runner of a build before 0.6 still reads it. " +
+			"The body is the runner's name, labels, capacity, protocol (control takes 13 to 18; a runner of another gets 400) and capabilities: its machine's id (machine: con_ and 16 hex digits, kept in folders.json in the state folder of the runner's own folder) and its folders, by reference. " +
+			"A capabilities.role is refused (400): agentbus connector was retired in 0.5. The machine's id has one key, machine, here and in a job's spec. " +
 			"The reply holds the runner's own token, this once, control's release, so a runner newer than control refuses to start, and the runner protocol control speaks (protocol), so a runner of 15 knows whether control serves its sessions' history.",
 		body: jobs.EnrollRequest{},
 		replies: []reply{ok(201, jobs.Enrolled{}, "The runner and its token."), badRequest,

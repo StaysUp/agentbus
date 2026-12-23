@@ -56,7 +56,7 @@
 // before it is recorded or sent on.
 //
 // One program per machine. A runner reports its machine's id as
-// capabilities.connector or capabilities.machine (control reads either) and holds that machine's folders, by reference. A job
+// capabilities.machine and holds that machine's folders, by reference. A job
 // that names a machine (spec.machine) goes to that machine's runner and no
 // other, so a session runs on the machine that holds its folder for its
 // whole life: its copy is made there, its turns run there, its changes are

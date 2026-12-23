@@ -180,7 +180,7 @@ var touchCalls = map[string][]string{
 // may touch files: each reads or writes the control plane's own data
 // folder, never a person's.
 var controlAllowed = []string{
-	// The subscriptions folder is never opened since 0.7.2: the key files
+	// The subscriptions folder is never opened since 0.7.1: the key files
 	// kept there before, and the token files a Connect kept before 0.6.11,
 	// stay as they are.
 	// Control's secret store: one file per secret in the secrets folder of
