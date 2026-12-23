@@ -5,6 +5,12 @@
 # is checked first with agentbus packages check, the check the API and the
 # registry's own CI run, so a file this build refuses stops the release here.
 #
+# A ref is a release or its dry run, so two more things must hold for it:
+#   - the registry has every package tools/release-packages.txt names;
+#   - each package copied into packages/testdata/registry for the tests (all
+#     but the made-up test_* ones) is the registry's file, byte for byte.
+# Neither is asked of --from: a registry of your own holds what you choose.
+#
 #   tools/pack-registry.sh v0.7.0       the registry at that tag or branch (a release: goreleaser runs this)
 #   tools/pack-registry.sh --from DIR   copy DIR, a registry checkout of your own
 #
@@ -28,6 +34,53 @@ usage() {
 	exit 2
 }
 
+fail() {
+	echo "pack-registry: $*" >&2
+	exit 1
+}
+
+# folder_of KIND prints the registry folder of a kind's packages.
+folder_of() {
+	case "$1" in
+	agent) echo agents ;;
+	integration) echo integrations ;;
+	policy) echo policies ;;
+	program) echo programs ;;
+	*) return 1 ;;
+	esac
+}
+
+# check_required REF fails when the registry in $src lacks a package the list
+# names, and names every one it lacks.
+check_required() {
+	list=tools/release-packages.txt
+	missing=""
+	named=0
+	while read -r kind name rest || [ -n "$kind" ]; do
+		case "$kind" in "" | "#"*) continue ;; esac
+		folder=$(folder_of "$kind") && [ -n "$name" ] && [ -z "$rest" ] ||
+			fail "$list: '$kind $name${rest:+ $rest}' is not a kind and a name, such as integration github"
+		named=$((named + 1))
+		[ -f "$src/$folder/$name.yaml" ] || missing="$missing${missing:+, }$kind $name"
+	done <"$root/$list"
+	[ "$named" -gt 0 ] || fail "$list names no package"
+	[ -z "$missing" ] || fail "the registry at $1 lacks packages a release must hold: $missing ($list)"
+}
+
+# check_copies REF fails when a package copied for the tests is not the
+# registry's: the tests would have passed on a package that does not ship.
+check_copies() {
+	copies=packages/testdata/registry
+	for f in $folders; do
+		for copy in "$root/$copies/$f"/*.yaml; do
+			name=${copy##*/}
+			case "$name" in test_* | "*.yaml") continue ;; esac
+			cmp -s "$copy" "$src/$f/$name" ||
+				fail "$copies/$f/$name is not the file in the registry at $1: change the package in the registry, then copy it here"
+		done
+	done
+}
+
 [ $# -ge 1 ] || usage
 tmp=""
 case "$1" in
@@ -46,6 +99,8 @@ case "$1" in
 	echo "pack-registry: the registry at $1 from $repo"
 	git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$1" "$repo" "$tmp/registry"
 	src="$tmp/registry"
+	check_required "$1"
+	check_copies "$1"
 	;;
 esac
 
@@ -57,8 +112,7 @@ for f in $folders; do
 	(cd "$root" && find "$src/$f" -mindepth 1 -maxdepth 1 ! -name '.*' -exec go run ./cmd/agentbus packages check {} +)
 done
 if [ "$found" = 0 ]; then
-	echo "pack-registry: $src has none of $folders; is it the registry?" >&2
-	exit 1
+	fail "$src has none of $folders; is it the registry?"
 fi
 
 find "$out" -mindepth 1 ! -name .keep -exec rm -rf {} +
