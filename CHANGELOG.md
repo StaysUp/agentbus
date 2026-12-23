@@ -8,6 +8,277 @@ at release.
 Versions 0.2.0, 0.5.3, 0.6.8, 0.6.9 and 0.6.13 were never released. 0.2.0 was
 tagged but shipped as 0.3.0.
 
+## 0.7.2 (2026-12-23)
+
+[Release notes](https://github.com/StaysUp/agentbus/releases/tag/v0.7.2)
+
+### Security
+
+- **A Copy or Sandbox turn no longer reads the secrets' list**:
+  `GET /api/v0/secrets` is now at level permissions, as setting and removing
+  a secret are, and answers such a turn 403 (it answered 200 with the names).
+  An API key and a Direct turn read it as before.
+
+### Breaking
+
+- **A Forbid rule applies in every mode**: Direct and Copy turns still allow
+  every command and tool, but no longer what you forbid. An OpenCode or
+  Antigravity turn with a forbidden command now refuses to start in Copy and
+  Direct too, as it does in Sandbox. So does an OpenCode or Antigravity Copy
+  turn when you forbid `tool:edit`: with its own checks off it could not
+  keep edits off.
+- **Archiving a session now removes its files.** Its own home and its
+  workspace's copy go from every machine that holds them, with any work in
+  the copy you did not apply. Nothing checks for such work first: apply what
+  you want to keep. Your folder is never touched, and what happened stays in
+  the record. A turn that runs then finishes first, and a machine that is off
+  removes them when it is back. A copy that another open session of the
+  workspace shares stays until that session is archived too.
+- **AgentBus can archive idle sessions for you. It is off unless you turn it
+  on.** Set `[workspaces] archive_idle_days` in Settings (Permissions) to a
+  number of days. AgentBus then looks once a day, and archives each session
+  with no turn or message for that long. Its home and copy go, with any work
+  you did not apply. 0, the default, is off: no session goes by itself.
+- **Only you archive a session by hand.** An agent's turn, in any mode, can no
+  longer archive one; it can still rename one or bring one back.
+- **A message to an archived session brings it back**, as `archived: false`
+  does. Its next turn runs in a fresh copy of your folder and goes on from
+  the record; an agent that kept its history in the session's home, such as
+  Antigravity, gets the earlier turns as text.
+- **Removing a saved agent removes its own home** (`home: agent`) from every
+  machine it ran on, with the files it keeps there.
+- The record says what went: each machine writes `files.removed` with the
+  home, the copy, their bytes, the reason and the event that decided it.
+
+  **Upgrade:** upgrade control and every machine together. An older runner
+  refuses the removal, and the record says so. Sessions you archived and
+  agents you removed before this release keep their files; to clear such a
+  session, bring it back and archive it again.
+
+### Added
+
+- **Integrations**: add another service's MCP tools at the tools edge
+  (`POST /api/v0/integrations`), from a package or by hand, with a person's
+  own API key only: never a turn's token, nor a key a turn made. Control
+  adds its secret (`integration/<name>`) to each call; no turn holds it,
+  and removing the integration removes the secret. Set the secret before
+  you add one. Setting it again later is taken at once; a call that had not
+  left yet then fails, and is made again.
+- **GitHub through the edge**: the `github` package offers GitHub's reading
+  tools and pull requests from `agent/*` branches of one repository onto
+  `main` (no merge, no edits to pull requests), and git's own clone, fetch
+  and push.
+- **What a push may do is GitHub's to say.** Its rulesets and the token's own
+  rights are what limit a push. AgentBus limits no branch and refuses no tag,
+  delete or forced push. Set the rulesets and choose the token's rights
+  before you add the integration, and check that the token cannot bypass
+  them.
+- **git is passed through.** A turn's git reaches the service through
+  control, which adds the token and passes git's bytes on as they come,
+  without reading them. A refused push shows the service's own reason. No
+  header of the service reaches the turn, and its error pages are replaced
+  by fixed words. No size or time limit, and a small fixed buffer of memory
+  for each request. A turn or a key has at most 16 git requests under way at
+  once, and all of them 128.
+- Your rules decide git by two names, `<name>_git_read` and
+  `<name>_git_push`: allow, ask or forbid. An ask shows the repository. A
+  push over 1 MiB asks twice, because git sends it as two requests.
+- Each git request is recorded with its turn, repository, status and the
+  bytes each way. A status of 200 on a push does not say the service took
+  it: only git's own answer says that.
+- Integrations stay a generic pass-through, never an adapter per service. An
+  HTTP form never passes git's smart HTTP: that is the git form.
+- **The record tells of machines asking to join and coming back**:
+  `runner.asked` when a machine asks to join, `runner.declined` when that
+  request is refused, withdrawn or expires, and `runner.back` when a runner
+  that was gone asks for work again. A cockpit follows its Machines page on
+  the event stream instead of polling. `agentbus join` withdraws its request
+  on Ctrl-C (`DELETE /api/v0/runner/login`). `runner.gone` is now found from
+  control's queue, so a restart of control neither repeats nor loses one;
+  a runner's `runner.gone` and `runner.back` always take turns.
+- **Policy packages**: a package of kind `policy` holds a key's or an
+  agent's rules (allow, forbid, budget), and `POST /api/v0/packages/check`
+  checks one, naming any unknown level, action or resource. Every build lists
+  five presets: `default`, `read_only`, `builder`, `poster` and `organiser`.
+  Nothing reads them yet: no preset limits anything in this release.
+- **The event stream says when a turn is asked and taken, and when an on comes
+  or goes.** `GET /api/v0/events` has four new kinds: `turn.asked` (a turn
+  appeared in `GET /api/v0/turns`), `turn.taken` (a runner started on it, and
+  makes its copy next), `on.registered` and `on.removed` (with why). A client
+  can follow them in place of polling `GET /api/v0/turns` and
+  `GET /api/v0/ons`. Each is stored once, and carries ids and reasons, never a
+  prompt. A message a running turn takes in as a note is no turn, and gets no
+  `turn.asked`. Turns and ons from before the upgrade get none.
+- **Every operation names its level** in `openapi.json`, as
+  `x-agentbus-level`: read, write, delete, send or permissions. It decides
+  nothing yet; the classes still do.
+- **A queued turn says when it may start.** `not_before` on a turn is the time
+  it starts no earlier than, such as when AgentBus continues a turn after its
+  vendor could not be reached. It is gone once a runner takes the turn.
+- **A turn knows AgentBus's address**: every agent's environment holds
+  `AGENTBUS_URL` beside `AGENTBUS_TOKEN`, the address its runner reaches
+  control at, never plain http to another machine. An integration's `remote`
+  is now a path a turn joins to it.
+- **Wait for a turn to end with one read.** `GET /api/v0/turns/{id}?wait=25`
+  answers as soon as the turn ends, or after that many seconds (25 at most) with
+  the turn as it stands. A script or an assistant calls it in a loop, with no
+  sleeps of its own.
+
+### Changed
+
+- **A long list of changed files is folded.** In a turn's result message, a
+  list of more than 20 files shows a folder with many as one line, with how
+  many files were added, modified and deleted. The note that your folder
+  changed folds the same way. The record, the changes route and the diff are
+  as before.
+
+### Fixed
+
+- **A turn set up while control restarts goes on once control is back.** It
+  ended failed ("control's record of this session could not be read"), and
+  so did a session's next turn when the runner still held an earlier turn's
+  end to send first. The setup now waits for control, through a proxy's 502
+  too, and a stop meanwhile ends the turn as stopped.
+- **A turn queued while control restarts starts within 5 s of control's
+  return.** A runner whose takes failed while control was away waited up to
+  30 s between them, so such a turn could start a minute after control
+  stopped. The runner now tries again at most 5 s apart.
+- **An agent is told when a discard reset its session's copy.** The changes
+  nobody applied are dropped, but the conversation still shows them. The next
+  agent turn is now told so, once. When the copy was also removed since, it
+  reads one text that says both.
+- **A turn that gets the earlier turns as text is no longer told that dropped
+  files are there.** On every such turn, the text says after which turn the
+  working folder was removed or reset, and claims only the files changed since.
+- **A finished preview is never answered "not found" to its runner.** When the
+  one who asked read a preview the moment it ended, the runner could be told
+  that its job was unknown, though its end was saved. A cancel had the same gap.
+- **An integration says when the service refused its token.** Adding one with
+  a wrong token used to say the service could not be reached. Now the add, an
+  agent's later calls and git each say which it was: the token was refused
+  (401), the request was refused (403, which can also be a rate limit), the
+  service could not be reached, or it answered in a way AgentBus does not read.
+- **After a machine is lost during a turn, the session's next message runs.**
+  When it was already waiting, it could fail with "a turn is already running
+  in this session": the queue let it go a moment before the record showed the
+  lost turn as ended.
+- **An agent is told when its session runs in a new copy.** An archive, a
+  close or AgentBus's own put-away removes a session's copy, and its next turn
+  runs in a new one. The first agent turn there is now told so, and that work
+  the earlier turns did, commands included, and nobody applied is not in it.
+  Before, the agent could still report files from the old copy. The record
+  keeps the words in the turn's `context.added`, or in `context` on its
+  `turn.started` when they go before the prompt, as for Antigravity.
+- **A runner no longer makes an empty `.isolation` folder where it was
+  started.** It did so when it asked git for its version.
+- **On Linux, when the machine runs out of memory, the kernel picks a turn's
+  process before the runner.** Every process of a turn or command is ahead of
+  the runner for the kernel's own memory killer; a service such as
+  systemd-oomd or earlyoom picks by rules of its own. A failed turn says when the
+  kernel stopped a process for memory while it ran. A runner run by systemd
+  needs `OOMPolicy=continue` in its unit; the README shows one.
+- **A session's body may leave `workspace` out in the OpenAPI document**, as
+  the field's description says: with `agent` and `folder` or `folder_ref`,
+  AgentBus picks the workspace (#379).
+- The OpenAPI document lists the 500 that `GET /api/v0/harnesses`,
+  `GET /api/v0/folders` and `POST /api/v0/packages/check` send when the store
+  cannot be read, as it already did for `GET /api/v0/runners`.
+- **OpenRouter's cache writes are counted.** A Chat Completions reply's cache
+  write tokens are now recorded as such, no longer as plain input. Its video
+  and image token counts no longer raise a warning about an unknown field.
+- **A runner behind a proxy with a body limit gets its turns' ends and
+  records through.** A proxy such as nginx answers 413 to a body over its
+  limit (1 MB by default). A turn's record now goes in smaller batches until
+  they get through, and grows back to larger batches after a run of them goes
+  through, so a limit that was raised is used again; a finish too big for the
+  proxy goes again with its changes' diffs and contents left out, and marked
+  as left out. Before, such a turn ended as lost, and every next turn of its
+  session failed for up to 7 days.
+  Not covered yet: a single changed file larger than the proxy's limit, since
+  a file is uploaded whole, and a limit under about 350 KB. Raising the
+  proxy's limit to 10 MB avoids most of these (nginx: `client_max_body_size`).
+- **A proxy's 404 while control restarts no longer stops a running turn.** A
+  runner read any 404 to its heartbeat as "this turn is no longer yours" and
+  stopped the turn, and other refusals from a proxy in front of control could
+  end a turn's setup, its changes or a restarted runner's sign-in. A runner now
+  takes a status as control's only when control marked the reply as its own,
+  and waits out any other as it waits out control being away.
+- **One call that never gets through no longer holds a turn.** When control
+  answers a runner but one call of a turn does not reach it (a proxy that
+  refuses a big record batch with 413, or answers one route 503), the runner
+  stops waiting after three tries in a row: the turn's end goes without what
+  did not get through, and a record batch kept for later is tried less and
+  less often instead of every two seconds. The turn's finish itself is tried
+  for at least the attempt's lease first, so a proxy with one bad backend
+  does not make a turn that finished well end as lost.
+- **A turn's large events reach the record.** An event too big for one record
+  batch, such as a long reply or a tool's whole output, now reaches control
+  whole and in its place, sent in parts. Before, an event over about 1.5 MB
+  was left out with only a line in the runner's log, on any runner, and one
+  over a proxy's body limit held back the rest of its turn's record. When
+  control is busy taking other large events, a turn's end waits for them, for
+  about half a minute at most, and then goes without the rest of its record.
+  What names a model call follows later; an event that names none, sent after
+  the turn's end, is not stored. A turn that cannot start because a proxy
+  refused its session's earlier turns as too large, or because control had no
+  room for them, now says which.
+  Still left out for their size: an event over 16 MiB, which a
+  `record.left_out` in its place names with its kind and size; and every event
+  over about 1.5 MB of a runner older than this release, as before. Behind a
+  proxy whose limit is under about 350 KB, an event larger than that limit
+  stays in the runner's outbox and holds back the rest of its turn's record.
+  Behind a proxy with a body limit, turn changes now go in smaller packs too.
+- **A runner's report reaches control as soon as control is back.** A report
+  that met a stopped control (a new runner's first one, or one that changed:
+  a login that ran out, a tool that appeared) now goes once control answers
+  again, where it waited for the next probe, a minute later; until then a new
+  runner was routed no turn.
+- **Sign-in's 503 reply is described** in the OpenAPI document, so clients
+  can handle sign-in being unavailable here.
+- **A copy of a folder in a partly checked-out repository follows all of the
+  repository's ignore rules.** When a sparse checkout left a `.gitignore` off
+  the disk, above the folder, in it or below it, or in a repository's top, the
+  copy did not see it, so files a turn generated, such as Python's caches,
+  counted as its changes. The copy now reads that file from the repository's
+  index, as git does. Where a partly downloaded repository never fetched an
+  ignore file for a folder you have on disk, the copy, or its update, is
+  refused with a message saying so; running `git status` in the folder
+  fetches it. For a folder not on your disk nothing is refused: if a turn
+  makes it, its files count as changes, as before. With git older than 2.35,
+  a repository's top with a sparse index opens as before, without these
+  rules.
+- **Every end of a turn or command has one deadline.** A process that ignores
+  SIGTERM could get a second grace period, or a third, when a turn or command
+  was stopped, its runner stopped, or a turn ran on after its result. Now all
+  it started gets SIGTERM when the end begins, also a process that detached
+  itself, and SIGKILL when the one grace period ends. The end of a
+  command begins when its shell exits, also when a process it left still holds
+  its output; that process had a grace period of its own before.
+- **The end of a turn cannot hang on a paused parent process** where the runner
+  runs in its own user namespace on Linux. It waits for a listing of processes
+  until 5 seconds after its deadline at most. When none came, the runner's log
+  says so on a `run.unswept` line, and the runner's sweep looks again within
+  about a minute.
+- **A turn's end does not wait on a process that has already ended** where
+  nothing reaps it, as in a container with no init process. It waited 5
+  seconds.
+- **On Linux, a process whose main thread has ended is still stopped** while
+  its other threads run. It read as ended, so a turn's end could leave it.
+- **A restarted runner on Linux stops what an ended turn left running again.**
+  A runner in its own user namespace could not read the turn tags of
+  processes its earlier start left, so its sweep stopped none of them. Its
+  parent, outside the namespace, now reads them for it.
+- **A turn whose take met a record write that failed starts on the next
+  take.** Control kept the job it had claimed, so the turn waited out a 30 s
+  lease before any runner could take it again. Control now gives the claim
+  back at once.
+- **A turn or command that ends leaves nothing running.** One that left a
+  process which ignores SIGTERM could be reported ended a moment before that
+  process was. AgentBus now waits until it is gone, for a second at most.
+- **One usage field of the wrong type no longer loses a reply.** The text and
+  tool calls are recorded, that count is left unknown, the call's cost is
+  marked incomplete, and `schema.unexpected` names the field.
+
 ## 0.7.1 (2026-12-23)
 
 [Release notes](https://github.com/StaysUp/agentbus/releases/tag/v0.7.1)
