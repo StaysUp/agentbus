@@ -209,7 +209,7 @@ func (s *Store) KeepCall(c body.Call) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store: write a call: %w", err)
 	}
-	s.searchEpoch.Add(1)
+	s.invalidateSearch(c.Session)
 	s.wakeIndex()
 	return nil
 }
@@ -247,7 +247,7 @@ func (s *Store) KeepReply(r body.Reply) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store: write a reply: %w", err)
 	}
-	s.searchEpoch.Add(1)
+	s.invalidateExchanges(r.Exchange)
 	s.wakeIndex()
 	return nil
 }

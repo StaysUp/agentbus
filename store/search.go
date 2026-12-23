@@ -137,32 +137,67 @@ type candidate struct {
 	kind, label string
 }
 
-// Keep at most one ordered list for the next pages. It holds references,
-// never bodies or snippets. A read-only store has an external writer whose
-// changes we cannot track. New events advance Last, but late bodies, removal
-// and the index (which changes scan boundaries) have their own epoch.
+// One slot per writable store. A builder reserves it before reading the
+// record. A write can evict the reservation just like a finished plan, so
+// the builder cannot publish stale candidates after the write.
 type searchPlan struct {
-	session    string
-	query      [32]byte
-	hi         int64
-	epoch      uint64
-	candidates []candidate
+	session           string
+	query             [32]byte
+	candidates        []candidate
+	exchanges, pieces map[string]bool
+}
+
+func (s *Store) invalidateSearch(session string) {
+	if p := s.searchPage.Load(); p != nil && p.session == session {
+		s.searchPage.Store(nil)
+	}
+}
+
+// A reply names only its exchange, not its session.
+func (s *Store) invalidateExchanges(exchanges ...string) {
+	if p := s.searchPage.Load(); p != nil {
+		for _, x := range exchanges {
+			if p.exchanges[x] {
+				s.searchPage.Store(nil)
+				return
+			}
+		}
+	}
 }
 
 func (s *Store) orderedCandidates(q SearchQuery) ([]candidate, error) {
-	epoch, hi := s.searchEpoch.Load(), s.Last()
 	digest := sha256.Sum256([]byte(q.Q))
-	if p := s.searchPage.Load(); q.Before != "" && p != nil && p.epoch == epoch && p.hi == hi && p.session == q.Session && p.query == digest {
+	if p := s.searchPage.Load(); q.Before != "" && p != nil && p.candidates != nil && p.session == q.Session && p.query == digest {
 		return p.candidates, nil
 	}
-	cands, err := s.searchCandidates(q.Session, hi, q.Q)
+	// Clone the path segment so the slot cannot retain the whole URL.
+	reservation := &searchPlan{session: strings.Clone(q.Session), query: digest}
+	if s.lock != nil {
+		s.searchPage.Store(reservation)
+	}
+	// Publish dependencies before reading the rows they protect. Earlier
+	// writes are visible to that read. Later ones evict the reservation.
+	// Each step replaces an immutable plan, never a competing search.
+	watch := func(exchanges, pieces map[string]bool) {
+		next := *reservation
+		next.exchanges, next.pieces = exchanges, pieces
+		s.searchPage.CompareAndSwap(reservation, &next)
+		reservation = &next
+	}
+	cands, err := s.searchCandidates(q.Session, s.Last(), q.Q, watch)
 	if err != nil {
+		s.searchPage.CompareAndSwap(reservation, nil)
 		return nil, err
 	}
 	sort.Slice(cands, func(i, j int) bool { return cands[j].less(cands[i].key) })
-	if s.lock != nil && cap(cands) <= 20000 && len(cands) > q.Limit && epoch == s.searchEpoch.Load() && hi == s.Last() {
-		s.searchPage.Store(&searchPlan{session: q.Session, query: digest, hi: hi, epoch: epoch, candidates: cands})
+	const maxEntries = 20000
+	var ready *searchPlan
+	if len(cands) > q.Limit && cap(cands) <= maxEntries && len(reservation.exchanges) <= maxEntries && len(reservation.pieces) <= maxEntries {
+		plan := *reservation
+		plan.candidates = cands
+		ready = &plan
 	}
+	s.searchPage.CompareAndSwap(reservation, ready)
 	return cands, nil
 }
 
@@ -235,12 +270,13 @@ func (s *Store) Search(q SearchQuery) (SearchResult, error) {
 // order. A piece the index says cannot hold query q (searchFilter) is left
 // out, but still counts as seen, so what it stands for is searched nowhere
 // else: a match is never in it, so no hit is lost.
-func (s *Store) searchCandidates(session string, hi int64, q string) ([]candidate, error) {
+func (s *Store) searchCandidates(session string, hi int64, q string, watch func(exchanges, pieces map[string]bool)) ([]candidate, error) {
 	type model struct {
 		requested, responded int64
 		turn                 string
 	}
 	calls := map[string]*model{}
+	exchanges := map[string]bool{}
 	rows, err := s.r.Query(`SELECT seq, kind, turn, COALESCE(json_extract(data, '$.exchange'), '') FROM events
 		WHERE session = ? AND seq <= ? AND kind IN ('model.requested', 'model.responded') ORDER BY seq`, session, hi)
 	if err != nil {
@@ -264,6 +300,7 @@ func (s *Store) searchCandidates(session string, hi int64, q string) ([]candidat
 		switch {
 		case kind == string(event.ModelRequested) && c.requested == 0:
 			c.requested, c.turn = seq, turn
+			exchanges[exchange] = true
 		case kind == string(event.ModelResponded) && c.responded == 0:
 			c.responded = seq
 		}
@@ -281,6 +318,7 @@ func (s *Store) searchCandidates(session string, hi int64, q string) ([]candidat
 		m        *model
 	}
 	var list []stored
+	watch(exchanges, nil)
 	rows, err = s.r.Query(`SELECT c.exchange, c.pieces, COALESCE(r.hash, '') FROM calls c
 		LEFT JOIN replies r ON r.exchange = c.exchange WHERE c.session = ?`, session)
 	if err != nil {
@@ -326,6 +364,7 @@ func (s *Store) searchCandidates(session string, hi int64, q string) ([]candidat
 			hashes = append(hashes, st.reply)
 		}
 	}
+	watch(exchanges, asked)
 	filter := s.searchFilter(q, hashes)
 
 	var out []candidate
@@ -456,6 +495,8 @@ func (s *Store) candidateText(c *candidate, reply *searchReply) ([]byte, error) 
 // replyItems reads a kept reply and returns its items when it is a list (a
 // codex reply's output items), else nil (an Anthropic message).
 func (s *Store) replyItems(hash string) ([]json.RawMessage, error) {
+	// Count reads here too: listing candidates expands replies before
+	// matching. Counting only matches would hide a rebuild on every page.
 	if s.pieceRead != nil {
 		s.pieceRead(hash)
 	}

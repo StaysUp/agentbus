@@ -137,8 +137,7 @@ type Store struct {
 
 	// Search readers never take mu. A write can invalidate a plan even
 	// while a reader is still building it.
-	searchEpoch atomic.Uint64
-	searchPage  atomic.Pointer[searchPlan]
+	searchPage atomic.Pointer[searchPlan]
 
 	subs   map[chan struct{}]struct{}
 	closed bool
@@ -548,7 +547,7 @@ func (s *Store) appendLocked(e event.Event) (out event.Event, stored bool, err e
 		}
 	}
 	if err == nil && stored {
-		s.notify()
+		s.notify(out)
 	}
 	return out, stored, err
 }
@@ -592,7 +591,7 @@ func (s *Store) AppendOnceAll(evs []event.Event) (stored []bool, err error) {
 		return fail(fmt.Errorf("store: write events: %w", err))
 	}
 	if slices.Contains(stored, true) {
-		s.notify()
+		s.notify(evs...)
 	}
 	return stored, nil
 }
@@ -681,8 +680,13 @@ func (s *Store) appendIn(x execer, e event.Event) (out event.Event, stored bool,
 }
 
 // notify signals each reader after a write.
-func (s *Store) notify() {
+func (s *Store) notify(events ...event.Event) {
 	s.committed.Store(s.last)
+	// A new builder must see the committed sequence before we evict the
+	// old plan, and subscribers must wake only after that eviction.
+	for _, e := range events {
+		s.invalidateSearch(e.Session)
+	}
 	for ch := range s.subs {
 		select {
 		case ch <- struct{}{}:

@@ -1,1 +1,1 @@
-- Later pages of history search load faster when the store is unchanged.
+- Later history search pages can load faster while other sessions write.
