@@ -139,23 +139,20 @@ func (a *API) homeFiles(w http.ResponseWriter, r *http.Request, ref string) {
 	writeJSON(w, http.StatusOK, HomeFileList{Folder: ref, Machine: machine, Files: files})
 }
 
-// awaitHome is the home job once it ended, or as it is after
-// queue.FolderWait, or when the caller went away.
+// awaitHome is the home job once it ended, or as it is once it waited its
+// limit (queue.FolderLimit, judged by the queue's clock, as the sweep judges
+// it), or when the caller went away.
 func (a *API) awaitHome(r *http.Request, job queue.Job) (queue.Job, error) {
-	deadline := time.NewTimer(queue.FolderWait)
-	defer deadline.Stop()
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		j, err := a.cfg.Queue.Get(queue.DefaultTeam, job.ID)
-		if err != nil || j.Ended != nil {
+		if err != nil || j.Ended != nil || a.cfg.Queue.FolderWaitOver(job) {
 			return j, err
 		}
 		select {
 		case <-r.Context().Done():
 			return j, r.Context().Err()
-		case <-deadline.C:
-			return j, nil
 		case <-tick.C:
 		}
 	}

@@ -119,6 +119,10 @@ func stackEnv(t *testing.T, s stack) *env {
 	// stopped while its test still used it (2026-12-18). The service
 	// never stops a turn for that; neither may its tests.
 	q.ExtendLeasesWhenAway(jobs.Lease)
+	// A folder answer (a folder check, a home's files, a turn's processes)
+	// waits for what the test does, as a turn's route does (turnWait): a
+	// loaded machine's runner that answers late is no refusal.
+	q.SetFolderLimit(time.Hour)
 	fr, err := folders.Open(filepath.Join(dir, "folders.json"))
 	if err != nil {
 		t.Fatal(err)

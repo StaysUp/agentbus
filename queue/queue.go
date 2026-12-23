@@ -31,6 +31,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -1095,6 +1096,10 @@ type Queue struct {
 	// memory only, never in the file, for FolderKeep (folder.go).
 	shownMu sync.Mutex
 	shown   map[string]shownFolder
+	// folderLimit is how long a folder, home or processes job waits for
+	// its answer, in nanoseconds of the queue's clock (SetFolderLimit);
+	// zero is FolderWait.
+	folderLimit atomic.Int64
 	// changes reads a job's changes from the record (ReadChangesWith).
 	changes ChangesReader
 	// reply reads a turn's whole reply from the record (ReadReplyWith), in
@@ -2532,7 +2537,7 @@ func (q *Queue) Take(runnerID string, lease time.Duration, lane Lane) (job Job, 
 	var sweptAt time.Time
 	err = q.tx(func(tx *sql.Tx) error {
 		now := q.txNow()
-		if _, err := sweepTx(tx, now); err != nil {
+		if _, err := sweepTx(tx, now, q.FolderLimit()); err != nil {
 			return err
 		}
 		sweptAt = now
@@ -2824,7 +2829,7 @@ func expire(tx *sql.Tx, now time.Time, a Attempt, j Job) error {
 // that waited too long (endFoldersTx). It answers how many attempts it
 // settled. A saved finish (Accept) is not one: its lease no longer counts,
 // and the finisher ends it.
-func sweepTx(tx *sql.Tx, now time.Time) (int, error) {
+func sweepTx(tx *sql.Tx, now time.Time, folderWait time.Duration) (int, error) {
 	rows, err := tx.Query(`SELECT `+attemptCols+` FROM attempts WHERE state IN ('taken','running') AND lease_until <= ?
 		AND finish_hash IS NULL`, nanos(now))
 	if err != nil {
@@ -2852,7 +2857,7 @@ func sweepTx(tx *sql.Tx, now time.Time) (int, error) {
 			return 0, err
 		}
 	}
-	if err := endFoldersTx(tx, now); err != nil {
+	if err := endFoldersTx(tx, now, folderWait); err != nil {
 		return 0, err
 	}
 	// A session whose runner was removed takes no more work (removed.go).
@@ -2993,7 +2998,7 @@ func (q *Queue) Sweep() (int, error) {
 	err := q.tx(func(tx *sql.Tx) error {
 		var err error
 		at := q.txNow()
-		n, err = sweepTx(tx, at)
+		n, err = sweepTx(tx, at, q.FolderLimit())
 		if err == nil {
 			sweptAt = at
 		}
@@ -3037,7 +3042,7 @@ func (q *Queue) RenewLeases(lease time.Duration) (int, error) {
 			nanos(now)-1); err != nil {
 			return fmt.Errorf("queue: write attempt: %w", err)
 		}
-		_, err = sweepTx(tx, now)
+		_, err = sweepTx(tx, now, q.FolderLimit())
 		return err
 	})
 	if err == nil {
