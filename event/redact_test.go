@@ -44,7 +44,7 @@ var keptFields = map[string][]string{
 		"Discarded.By.Session", "Discarded.By.Turn", "Failed.By.Session", "Failed.By.Turn",
 		"Updated.From", "Updated.To", "Updated.FoldedTurns", "Updated.HeadTurn", "Updated.TheirsCheckpoint",
 		"Updated.MergedCheckpoint", "Updated.By.Session", "Updated.By.Turn", "Updated.Left.Hash", "Updated.Left.Update",
-		"Previewed.Turn", "Previewed.Turns", "Origin.Session", "Origin.Turn", "Wall.Settings",
+		"Previewed.Turn", "Previewed.Turns", "PageRead.Preview", "Origin.Session", "Origin.Turn", "Wall.Settings",
 		// A secret's version, random (credentials.Files).
 		"SecretVersion",
 		// An API key's id, wherever the record names who acted (0.6.15).

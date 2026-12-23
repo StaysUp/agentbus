@@ -19,6 +19,7 @@ package api
 // like any call. Control holds no app-specific knowledge beyond this runner.
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -28,6 +29,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/toolreg"
@@ -227,8 +229,10 @@ func reviewTurnApp() toolreg.Tool {
 								"GET /api/v0/workspaces/{$steps.session.outputs.reviews_workspace}/changes with " +
 								"your call_api tool: " +
 								"each changed file with its diff, across every unapplied turn. " +
+								reviewAllPages +
 								"If it answers isolated false, the workspace is direct: " + reviewDirect +
-								"Reply with your findings, most serious first, and say plainly whether the changes are safe to apply.",
+								"Reply with your findings, most serious first, and say plainly whether the changes are safe to apply. " +
+								reviewPartial,
 						},
 					},
 					Outputs: map[string]string{"turn": "$response.body#/turn", "session": "$response.body#/session", "message": "$response.body#/message",
@@ -244,6 +248,22 @@ func reviewTurnApp() toolreg.Tool {
 // record of those changes, so there is no diff to read from it.
 const reviewDirect = "AgentBus keeps no record of its changes and gives you no diff. " +
 	"The changes are already in the folder you run in, so find them there yourself. "
+
+// reviewAllPages is the workspace review prompt's word on paging: the changes
+// answer one page at a time, and a call on the first page alone would pass
+// files the reviewer never read.
+const reviewAllPages = "The answer is one page of the files. Read every page before you say whether the changes are safe: " +
+	"while next_before is not null, read the next page with before set to next_before and event set to the first page's event. "
+
+// reviewPartial is the workspace review prompt's word on what it could not
+// read: a file with no diff (diffs_cut, diff_left_out), a preview that lists
+// fewer files than it counts (truncated), one the workspace has moved on
+// from (stale), or a page that failed to load. Such a review is partial,
+// never a plain "safe to apply".
+const reviewPartial = "If any page answers diffs_cut, truncated or stale, or a file has diff_left_out, or a page could not be loaded, " +
+	"your review is partial. Name each file or page you did not review. With truncated, the files past the list are unknown: say how many, from count. " +
+	"With stale, the workspace changed after the preview, and those changes are not reviewed: say so. " +
+	"Call your review partial, and do not say the changes are safe to apply."
 
 // askAgentApp is ask_agent: open a session, which reports its turns' ends to
 // the asking session because the asking turn opened it (reportToOpener,
@@ -452,6 +472,8 @@ func (a *API) runApp(r *http.Request, st servedTool, args map[string]any, callID
 	caller := g.Session
 	stepOut := map[string]map[string]any{}
 	ran := false
+	// The pages of changes the steps read, as far as the app hands them on.
+	var reads []event.Event
 	failApp := func(msg string) toolResult {
 		res := toolFail(msg)
 		res.ran = ran
@@ -484,7 +506,8 @@ func (a *API) runApp(r *http.Request, st servedTool, args map[string]any, callID
 				body["idempotency_key"] = deriveKey(g, st.def.Name, callID, args, s.StepID)
 			}
 		}
-		code, text, why := a.runStep(r, rt, body, params)
+		slot := &pageReadSlot{}
+		code, text, why := a.runStep(r.WithContext(context.WithValue(r.Context(), pageReadKey{}, slot)), rt, body, params)
 		if why != "" {
 			return failApp("app " + st.def.Name + " step " + strconv.Quote(s.StepID) + ": " + why)
 		}
@@ -500,6 +523,9 @@ func (a *API) runApp(r *http.Request, st servedTool, args map[string]any, callID
 			return failApp("app " + st.def.Name + " step " + strconv.Quote(s.StepID) + ": " + why)
 		}
 		stepOut[s.StepID] = outs
+		if slot.read != nil && code == http.StatusOK {
+			reads = append(reads, stepPageReads(st.def.Run.App, s, *slot.read)...)
+		}
 	}
 	result := map[string]any{}
 	for name, expr := range st.def.Run.App.Outputs {
@@ -511,7 +537,50 @@ func (a *API) runApp(r *http.Request, st servedTool, args map[string]any, callID
 	if err != nil {
 		return failApp("the app's result could not be built")
 	}
+	if len(reads) > 0 {
+		if err := a.recordPageReads(r, reads...); err != nil {
+			return failApp("app " + st.def.Name + ": the changes it read could not be recorded, so its result is not handed on")
+		}
+	}
 	return toolResult{Content: []textContent{{"text", string(out)}}, ran: ran}
+}
+
+// stepPageReads is what the turn gets of a page of a workspace's changes that
+// step s read: the files the app's outputs hand on whole. read is the page as
+// served (writePreviewPage left it in the step's slot). An app that hands on
+// none of them, such as only the page's count, records a read of no file, so
+// a delivered result says the turn read none.
+func stepPageReads(app *toolreg.App, s toolreg.Step, read event.Event) []event.Event {
+	part := func(from, to int) event.Event {
+		e, pr := read, *read.PageRead
+		pr.From, pr.To = from, to
+		e.ID, e.PageRead = newEventID(), &pr
+		return e
+	}
+	page := *read.PageRead
+	var out []event.Event
+	for _, expr := range app.Outputs {
+		ref, ok := toolreg.ParseRef(expr)
+		if !ok || ref.Kind != toolreg.RefSteps || ref.A != s.StepID {
+			continue
+		}
+		body, ok := toolreg.ParseRef(s.Outputs[ref.B])
+		if !ok || body.Kind != toolreg.RefResponse {
+			continue
+		}
+		if body.A == "" || body.A == "/" || body.A == "/files" {
+			return []event.Event{read}
+		}
+		// One file of the page; a part of one, such as its path, is no read.
+		rest, ok := strings.CutPrefix(body.A, "/files/")
+		if i, err := strconv.Atoi(rest); ok && err == nil && i >= 0 && i < page.To-page.From && strconv.Itoa(i) == rest {
+			out = append(out, part(page.From+i, page.From+i+1))
+		}
+	}
+	if len(out) == 0 {
+		out = append(out, part(page.From, page.From))
+	}
+	return out
 }
 
 // validateArgs checks a tool call against the app's input schema: every

@@ -249,6 +249,10 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 	if err != nil {
 		return "", "", err
 	}
+	gaps, err := q.gapsOf(j)
+	if err != nil {
+		return "", "", err
+	}
 	// The delivery is a turn in toSession, so it runs in toSession's workspace,
 	// with the same folder, machine and mode as any of its turns -- resolved
 	// from the record (to), or, for a queue-only caller or an unknown session,
@@ -282,7 +286,7 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 		}
 	}
 	spec := Spec{Session: ids.SessionID(toSession), Workspace: ids.WorkspaceID(dt.Workspace), FolderRef: dt.FolderRef, Folders: dt.Folders, Machine: dt.Machine,
-		Isolate: dt.Isolate, Mode: dt.Mode, Fork: dt.Fork, Prompt: ResultPrompt(j, c, reply, ran, name)}
+		Isolate: dt.Isolate, Mode: dt.Mode, Fork: dt.Fork, Prompt: ResultPrompt(j, c, reply, ran, gaps, name)}
 	// The reply runs on the asking turn's agent. An on registered by the main
 	// token names no asking turn (askingTurn ""); then it runs on the agent
 	// that did the work (the subject's own), so the delivery still has one.
@@ -518,8 +522,9 @@ const MaxResultPrompt = 32 << 10
 // did the work, how it ended, where, what it changed (c), and its final reply,
 // or a review's verdict and findings. It says that AgentBus wrote it, not the
 // person. ran is how long the turn ran by the record (Queue.ranOf), 0 when
-// unknown. name gives a saved agent's name; nil names it by id.
-func ResultPrompt(j Job, c *workspace.Changes, reply string, ran time.Duration, name func(id string) string) string {
+// unknown. gaps is what the turn did not read of the changes it read pages of;
+// nil says nothing. name gives a saved agent's name; nil names it by id.
+func ResultPrompt(j Job, c *workspace.Changes, reply string, ran time.Duration, gaps []*ReadGap, name func(id string) string) string {
 	if j.Kind == KindExec {
 		return CommandPrompt(j)
 	}
@@ -575,26 +580,30 @@ func ResultPrompt(j Job, c *workspace.Changes, reply string, ran time.Duration, 
 		fmt.Fprintf(&b, "Error: %s\n", short(msg))
 	}
 	b.WriteString(unreachedLine(j))
+	var parts []*resultPart
 	if c != nil {
-		fmt.Fprintf(&b, "Changed files: %d\n", c.Count)
-		for i, f := range c.Files {
-			if i == MaxResultFiles {
-				b.WriteString("- (more; the list stops here)\n")
-				break
-			}
-			fmt.Fprintf(&b, "- %s (%s)\n", short(f.Path), short(f.Change))
+		var lines []string
+		for _, f := range c.Files {
+			lines = append(lines, fmt.Sprintf("- %s (%s)\n", short(f.Path), short(f.Change)))
 		}
-		if c.Truncated && len(c.Files) <= MaxResultFiles {
-			b.WriteString("- (more; the list stops here)\n")
-		}
+		parts = append(parts, listPart(fmt.Sprintf("Changed files: %d\n", c.Count), lines, c.Truncated))
 	}
+	parts = append(parts, gapParts(gaps)...)
+	var tail strings.Builder
 	if reply != "" {
-		b.WriteString("\nIts final reply:\n\n")
+		tail.WriteString("\nIts final reply:\n\n")
 		if len(reply) > MaxResultReply {
 			reply = strings.ToValidUTF8(reply[:MaxResultReply], "") + "\n(cut here; the whole reply is in its session)"
 		}
-		b.WriteString(quoteBlock(reply))
+		tail.WriteString(quoteBlock(reply))
 	}
+	// The lists give way, never the reply or what is said of a gap: they get
+	// the room the rest leaves.
+	fitLists(parts, MaxResultPrompt-b.Len()-tail.Len())
+	for _, p := range parts {
+		p.writeTo(&b)
+	}
+	b.WriteString(tail.String())
 	// Every part is bounded, and a turn's prompt holds no NUL byte.
 	out := strings.ReplaceAll(b.String(), "\x00", "")
 	if len(out) > MaxResultPrompt {
@@ -681,4 +690,154 @@ func commandPrompt(j Job, line, path string, ran time.Duration) string {
 		b.WriteString("\nIt wrote no output.\n")
 	}
 	return strings.ReplaceAll(b.String(), "\x00", "")
+}
+
+// ReadGap is what a turn did not read of a workspace's changes, from the
+// record: the turn read pages of a preview (changes.read), and these files
+// of it were in no page it read whole, or had no diff. Control fills it
+// (ReadGapsWith); the queue only words it in a delivered result. A gap says
+// nothing of what the turn's reply says: core parses no reply.
+type ReadGap struct {
+	Workspace string
+	// Unread are the files of the preview that were in no page the turn
+	// read whole.
+	Unread []string
+	// NoDiff are the files it read whose diff the preview left out.
+	NoDiff []string
+	// Truncated: the preview lists fewer files than it counts, so some
+	// files are in no page at all.
+	Truncated bool
+	// Stale: a page the turn read was out of date, so the workspace changed
+	// after the preview and those changes are in no page.
+	Stale bool
+}
+
+// Empty says the turn read every file of the preview, each with its diff.
+func (g *ReadGap) Empty() bool {
+	return g == nil || len(g.Unread) == 0 && len(g.NoDiff) == 0 && !g.Truncated && !g.Stale
+}
+
+// ReadGapReader reads what the turn did not read of the changes it read
+// pages of, by its session and turn: one gap for each workspace it did not
+// read in full. None when it read no page, or all.
+type ReadGapReader func(session, turn string) ([]*ReadGap, error)
+
+// ReadGapsWith sets how the queue reads a turn's read gaps from the record,
+// for a delivered result. Set it before the queue is used.
+func (q *Queue) ReadGapsWith(r ReadGapReader) { q.gaps = r }
+
+// gapsOf is job j's turn's read gaps, or nil when no reader is set.
+func (q *Queue) gapsOf(j Job) ([]*ReadGap, error) {
+	if q.gaps == nil || j.Kind != KindTurn || j.Turn == "" {
+		return nil, nil
+	}
+	session := resultSession(j)
+	if session == "" {
+		return nil, nil
+	}
+	return q.gaps(session, j.Turn)
+}
+
+// MaxResultGaps bounds the workspaces a delivered result words a read gap of.
+const MaxResultGaps = 10
+
+// gapParts words read gaps for a delivered result, in fixed wording: what is
+// said of each gap comes before its lists of files, which fitLists may cut.
+func gapParts(gaps []*ReadGap) []*resultPart {
+	var parts []*resultPart
+	worded := 0
+	for _, g := range gaps {
+		if g.Empty() {
+			continue
+		}
+		if worded == MaxResultGaps {
+			parts = append(parts, &resultPart{text: "Changes of more workspaces it did not read in full are not listed here.\n"})
+			break
+		}
+		worded++
+		text := fmt.Sprintf("Changes it did not read in full (workspace %s): its reply covers only part of them.\n", short(g.Workspace))
+		if g.Truncated {
+			text += "The preview lists fewer files than it counts, so it could not read them all.\n"
+		}
+		if g.Stale {
+			text += "The preview it read was out of date: the workspace changed after it, and those changes are in no page it read.\n"
+		}
+		parts = append(parts, &resultPart{text: text})
+		for _, l := range []struct {
+			what  string
+			paths []string
+		}{{"Files it did not read", g.Unread}, {"Files it read with no diff", g.NoDiff}} {
+			if len(l.paths) == 0 {
+				continue
+			}
+			var lines []string
+			for _, p := range l.paths {
+				lines = append(lines, "- "+short(p)+"\n")
+			}
+			parts = append(parts, listPart(fmt.Sprintf("%s: %d\n", l.what, len(l.paths)), lines, false))
+		}
+	}
+	return parts
+}
+
+// resultPart is one part of a delivered result: text, which is always
+// written, and the lines of a list under it, which fitLists may cut.
+type resultPart struct {
+	text  string
+	lines []string
+	more  bool // the list holds more than lines
+}
+
+// listStops ends a list that holds more than it shows.
+const listStops = "- (more; the list stops here)\n"
+
+// listPart is a list of at most MaxResultFiles lines under text. more says
+// the list is already cut.
+func listPart(text string, lines []string, more bool) *resultPart {
+	if len(lines) > MaxResultFiles {
+		lines, more = lines[:MaxResultFiles], true
+	}
+	return &resultPart{text: text, lines: lines, more: more}
+}
+
+// listed is the size of p's list, in bytes.
+func (p *resultPart) listed() int {
+	n := 0
+	for _, l := range p.lines {
+		n += len(l)
+	}
+	if p.more {
+		n += len(listStops)
+	}
+	return n
+}
+
+func (p *resultPart) writeTo(b *strings.Builder) {
+	b.WriteString(p.text)
+	for _, l := range p.lines {
+		b.WriteString(l)
+	}
+	if p.more {
+		b.WriteString(listStops)
+	}
+}
+
+// fitLists cuts the parts' lists until the parts fit in room bytes, the last
+// line of the largest list first, so a short list stays whole beside a long
+// one.
+func fitLists(parts []*resultPart, room int) {
+	for {
+		size := 0
+		var largest *resultPart
+		for _, p := range parts {
+			size += len(p.text) + p.listed()
+			if len(p.lines) > 0 && (largest == nil || p.listed() > largest.listed()) {
+				largest = p
+			}
+		}
+		if size <= room || largest == nil {
+			return
+		}
+		largest.lines, largest.more = largest.lines[:len(largest.lines)-1], true
+	}
 }

@@ -227,6 +227,14 @@ func TestReviewTurnAppPrompt(t *testing.T) {
 	if p, _ := noTurn["prompt"].(string); !strings.Contains(p, "GET /api/v0/workspaces/ws_abc/changes") || strings.Contains(p, "/api/v0/turns/") {
 		t.Fatalf("with no turn, the prompt should read the workspace's unapplied set, not a turn: %q", p)
 	}
+	// The workspace review reads every page before its verdict, and a review
+	// with diffs it could not read is partial; a named turn's review is as before.
+	if p, _ := noTurn["prompt"].(string); !strings.Contains(p, reviewAllPages) || !strings.Contains(p, reviewPartial) {
+		t.Fatalf("with no turn, the prompt should page to the end and report a partial review: %q", p)
+	}
+	if p, _ := withTurn["prompt"].(string); strings.Contains(p, reviewAllPages) || strings.Contains(p, reviewPartial) {
+		t.Fatalf("with a turn, the prompt should be unchanged: %q", p)
+	}
 	// A direct workspace keeps no record of its changes (0.6.5): neither prompt
 	// promises a diff without saying so.
 	for _, p := range []any{withTurn["prompt"], noTurn["prompt"]} {
