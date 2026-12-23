@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -52,6 +53,19 @@ func seqs(rs []Record) []int64 {
 		out = append(out, r.Seq)
 	}
 	return out
+}
+
+func TestWriterSyncsEveryCommit(t *testing.T) {
+	s := newStore(t)
+	// synchronous is per connection. The readers can report FULL even
+	// when the writer runs at NORMAL.
+	var level int
+	if err := s.w.QueryRow(`PRAGMA synchronous`).Scan(&level); err != nil {
+		t.Fatal(err)
+	}
+	if level < 2 {
+		t.Fatalf("events.db writer synchronous = %d, want at least FULL (2)", level)
+	}
 }
 
 func TestSeqGaplessAndIDKeptAcrossReopen(t *testing.T) {
@@ -859,4 +873,29 @@ func TestOneRunEndedPerHold(t *testing.T) {
 		Time: now}); err != nil || !stored {
 		t.Fatalf("another session's hold of the same name: stored %v, %v", stored, err)
 	}
+}
+
+// A closed store's lock is free even while another copy of its file is
+// open, as one is in a child forked beside it until that child execs
+// (2026-12-15: a service stopped and started again in one process read the
+// folder in use). The copy here is a dup of the same open file.
+func TestCloseFreesALockACopyStillHolds(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := syscall.Dup(int(s.lock.Fd()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(child)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Open(path)
+	if err != nil {
+		t.Fatalf("the lock was not freed: %v", err)
+	}
+	again.Close()
 }

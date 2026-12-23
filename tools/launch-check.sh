@@ -10,6 +10,10 @@
 #                                      connected through the API (it prints a link and asks
 #                                      for the code); without it a fake claude stands in
 #   tools/launch-check.sh --keep       keep the scratch folder even when every step passes
+#   tools/launch-check.sh --remote-runner
+#                                      also join the Lima VM agentbus-dev to this check's
+#                                      control as a second machine (--remote-runner=NAME
+#                                      for another VM), and run work there; see below
 #
 # Settings, all optional:
 #   AGENTBUS_INSTALL_SH   install.sh to run: a URL or a path; GitHub main when unset
@@ -20,10 +24,11 @@
 #                         AGENTBUS_RELEASE_URL=file:///tmp/dist AGENTBUS_VERSION=0.6.10-local
 #
 # Everything goes in one scratch folder: the install (install.sh), the data
-# folder (its own AGENTBUS_HOME, never yours), the project folder and the
+# folder and the runner's folder (its own AGENTBUS_HOME and
+# AGENTBUS_RUNNER_HOME, never yours), the project folder and the
 # logs. Homebrew installs where Homebrew does, and the install stays. The check
 # stops what it started and checks that nothing of it still runs. It needs sh,
-# curl and tar; --real also needs claude on PATH.
+# curl and tar; --real also needs claude on PATH, and --remote-runner limactl.
 #
 # The steps, each needing the one before:
 #   install   AgentBus is installed and prints its version (AGENTBUS_VERSION's, when set)
@@ -36,6 +41,30 @@
 #   review    the reviewer reviews the Copy turn and finishes
 #   apply     Apply writes copy.txt into the project
 #   stop      up and its runner stop, and nothing of this check still runs
+#
+# --remote-runner adds these steps, after apply. They check a runner on
+# another machine joining a control, as AGENTS.md asks before each release.
+# The VM gets the same version this machine got: the same install.sh, the
+# same AGENTBUS_VERSION, and for a file:// AGENTBUS_RELEASE_URL the release's
+# checksums.txt and Linux tarballs, copied into the VM. Control is up with
+# -host host.lima.internal, still on loopback only. No sign-in goes to the VM.
+# The VM is shared: the check starts it only when it is stopped, and then
+# stops it at the end. It works in one scratch folder there and never touches
+# the VM's own agentbus-runner or its data. Do not run it beside a gate on
+# this machine: the VM takes much of its CPU.
+#   vm-install    the VM installs AgentBus, the same version as this machine
+#   vm-join       agentbus join on the VM; the check approves it with the code
+#                 join shows (POST /api/v0/runners/pending/{id}/approve)
+#   vm-runner     the runner command join prints is started, and the runner
+#                 is online with a Linux machine of its own (GET /api/v0/runners/{id})
+#   vm-action     a folder.list machine action on that machine is done
+#   vm-workspace  a Direct workspace on a folder of the VM: its folder.check
+#                 machine action names the workspace once done
+#   vm-turn       a shell turn there reads a file of that folder and writes
+#                 one; the file is on the VM
+#   vm-stop       the VM's runner stops, its scratch folder goes, nothing of
+#                 the check runs there, and the VM stops if the check started it
+# The join code, tokens and sign-in links are never printed.
 set -u
 umask 077
 
@@ -45,6 +74,7 @@ install=script
 real=no
 keep=no
 vm=
+rvm=
 for a do
   shift
   case "$a" in
@@ -54,11 +84,18 @@ for a do
     --keep) keep=yes ;;
     --vm) vm=agentbus-dev; continue ;;
     --vm=*) vm=${a#--vm=}; continue ;;
-    -h | --help) sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --remote-runner) rvm=agentbus-dev; continue ;;
+    --remote-runner=*) rvm=${a#--remote-runner=}; continue ;;
+    -h | --help) sed -n '2,/^[^#]/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
     *) say "launch-check: unknown flag $a (see --help)" >&2; exit 2 ;;
   esac
   set -- "$@" "$a"
 done
+
+if [ -n "$rvm" ]; then
+  [ -z "$vm" ] || { say "launch-check: --remote-runner drives the VM from this machine; it cannot run inside --vm" >&2; exit 2; }
+  command -v limactl >/dev/null 2>&1 || { say "FAIL vm-install: limactl is not installed"; exit 1; }
+fi
 
 # --vm: the same check, inside the VM, with the same flags but --vm.
 if [ -n "$vm" ]; then
@@ -86,12 +123,14 @@ done
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/agentbus-launch.XXXXXX") || { say "FAIL install: no scratch folder"; exit 1; }
 tmp=$(cd "$tmp" && pwd -P)
 home=$tmp/data/agentbus
+runner=$tmp/data/agentbus-runner
 proj=$tmp/project
 fake=$tmp/fake
 mkdir -p "$proj" "$fake" "$tmp/data"
 say "launch-check: scratch folder $tmp"
 
 ab=
+ab_version=
 inflight=
 uppid=
 port=
@@ -115,24 +154,27 @@ field() {
   printf '%s' "$resp" | grep -o "\"$1\": *\"[^\"]*\"" | head -n 1 | sed 's/^[^:]*: *"//; s/"$//'
 }
 
-# new_workspace MODE: a workspace of the project in MODE. Sets ws, or why
-# with the refusal's own words. A typed folder is checked on its machine
+# new_workspace MODE [FOLDER MACHINE]: a workspace in MODE of the project,
+# or of FOLDER on MACHINE. Sets ws, or why with the refusal's own words, and
+# ws_check to the folder check's id when the request answered with one. A typed folder is checked on its machine
 # first: the request answers 202 with the check, and the workspace is made
 # once the machine's runner registers the folder (GET
-# /api/v0/folder-checks/{job}: checking, then registered or refused). The
+# /api/v0/machine-actions/{id}, kind folder.check: queued, then done or
+# refused). The
 # wait follows the event stream, never a timer: the check is read again at
 # each line the stream sends, an event or its ping (every 15 s), so a
 # registration is seen as its event lands and a refusal, which writes no
 # event, within one ping. At most 60 s.
 new_workspace() {
   ws=
+  ws_check=
   why=
   rm -f "$tmp/events"
   mkfifo "$tmp/events" || { why="no fifo for the event stream"; return 1; }
   curl -sN --noproxy '*' --max-time 75 -H @"$tmp/auth" "$base/api/v0/events" > "$tmp/events" 2>>"$tmp/curl.log" &
   streampid=$!
   exec 3< "$tmp/events"
-  new_workspace_wait "$1"
+  new_workspace_wait "$@"
   rc=$?
   kill "$streampid" 2>/dev/null
   wait "$streampid" 2>/dev/null
@@ -142,22 +184,27 @@ new_workspace() {
 }
 
 new_workspace_wait() {
-  api POST /api/v0/workspaces "{\"folder\":\"$proj\",\"mode\":\"$1\"}"
+  if [ $# -ge 3 ]; then
+    api POST /api/v0/workspaces "{\"folder\":\"$2\",\"machine\":\"$3\",\"mode\":\"$1\"}"
+  else
+    api POST /api/v0/workspaces "{\"folder\":\"$proj\",\"mode\":\"$1\"}"
+  fi
   case "$code" in
     201) ws=$(field workspace) ;;
     202)
-      job=$(field job)
+      job=$(field id)
       [ -n "$job" ] || { why="POST /api/v0/workspaces ($1) answered 202 with no check: $resp"; return 1; }
+      ws_check=$job
       until=$(($(date +%s) + 60))
       while :; do
-        api GET "/api/v0/folder-checks/$job"
-        [ "$code" = 200 ] || { why="GET /api/v0/folder-checks/$job answered $code: $resp"; return 1; }
+        api GET "/api/v0/machine-actions/$job"
+        [ "$code" = 200 ] || { why="GET /api/v0/machine-actions/$job answered $code: $resp"; return 1; }
         case "$(field state)" in
-          registered) ws=$(field workspace); break ;;
+          done) ws=$(field workspace); break ;;
           refused) why="the folder check refused the workspace ($1): $(field refused)"; return 1 ;;
         esac
-        [ "$(date +%s)" -lt "$until" ] || { why="the folder check $job was still checking after 60 s"; return 1; }
-        IFS= read -r _ <&3 || { why="the event stream ended while the folder check $job was checking"; return 1; }
+        [ "$(date +%s)" -lt "$until" ] || { why="the folder check $job was still queued after 60 s"; return 1; }
+        IFS= read -r _ <&3 || { why="the event stream ended while the folder check $job was queued"; return 1; }
       done
       ;;
     *) why="POST /api/v0/workspaces ($1) answered $code: $resp"; return 1 ;;
@@ -171,7 +218,7 @@ wait_turn() {
   while [ "$n" -lt "$2" ]; do
     api GET "/api/v0/turns/$1"
     state=$(field state)
-    case "$state" in finished | failed | stopped) return 0 ;; esac
+    case "$state" in completed | failed | canceled) return 0 ;; esac
     sleep 1
     n=$((n + 1))
   done
@@ -196,7 +243,7 @@ run_turn() {
   inflight=$turn
   wait_turn "$turn" "$turn_wait" || { why="turn $turn did not end in ${turn_wait}s (state $state)"; return 1; }
   inflight=
-  [ "$state" = finished ] || { why="turn $turn ended $state: $(field error)"; return 1; }
+  [ "$state" = completed ] || { why="turn $turn ended $state: $(field error)"; return 1; }
 }
 
 # The fake claude. It runs no model: it does what the prompt's first words
@@ -246,9 +293,11 @@ case "$prompt" in
     [ -n "$t" ] || { echo "no turn in the review prompt" >&2; exit 1; }
     # claude's --mcp-config is the config itself, inline, its header naming
     # ${AGENTBUS_TOKEN}, which Claude Code fills from its environment: the
-    # turn's key, the one AgentBus variable every agent's CLI gets.
+    # turn's key, the one AgentBus variable every agent's CLI gets. The
+    # process sweep's tag (AGENTBUS_TURN, AGENTBUS_WORKSPACE, AGENTBUS_WITHIN, proctag/) is in
+    # every process a turn starts, by design, so it is not counted.
     [ -n "$mcp" ] || { echo "no tool server in --mcp-config" >&2; exit 1; }
-    env | grep '^AGENTBUS_' | grep -qv '^AGENTBUS_TOKEN=' && { echo "an AGENTBUS_ variable besides the key reached the turn" >&2; exit 1; }
+    env | grep '^AGENTBUS_' | grep -v '^AGENTBUS_\(TOKEN\|TURN\|WORKSPACE\|WITHIN\)=' | grep -q . && { echo "an AGENTBUS_ variable besides the key and the process tag reached the turn" >&2; exit 1; }
     url=$(printf '%s' "$mcp" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p')
     h=$(printf '%s' "$mcp" | sed -n 's/.*"Authorization":"\(Bearer [^"]*\)".*/Authorization: \1/p' | sed "s/\${AGENTBUS_TOKEN}/${AGENTBUS_TOKEN:-}/")
     [ -n "$url" ] && [ -n "$h" ] || { echo "no tool server address or key in --mcp-config" >&2; exit 1; }
@@ -273,6 +322,17 @@ FAKE
   chmod 755 "$fake/claude"
 }
 
+# get_install_sh puts install.sh (AGENTBUS_INSTALL_SH, or GitHub main's) in
+# the scratch folder, once.
+get_install_sh() {
+  [ ! -s "$tmp/install.sh" ] || return 0
+  src=${AGENTBUS_INSTALL_SH:-https://raw.githubusercontent.com/staysup/agentbus/main/install.sh}
+  case "$src" in
+    http://* | https://* | file://*) curl -fsSL -o "$tmp/install.sh" "$src" || { why="could not download $src"; return 1; } ;;
+    *) cp "$src" "$tmp/install.sh" || { why="no install.sh at $src"; return 1; } ;;
+  esac
+}
+
 step_install() {
   case "$install" in
     brew)
@@ -280,16 +340,13 @@ step_install() {
       brew install staysup/tap/agentbus > "$tmp/install.log" 2>&1 || { why="brew install failed; see $tmp/install.log"; return 1; }
       ab="$(brew --prefix)/bin/agentbus" ;;
     script)
-      src=${AGENTBUS_INSTALL_SH:-https://raw.githubusercontent.com/staysup/agentbus/main/install.sh}
-      case "$src" in
-        http://* | https://* | file://*) curl -fsSL -o "$tmp/install.sh" "$src" || { why="could not download $src"; return 1; } ;;
-        *) cp "$src" "$tmp/install.sh" || { why="no install.sh at $src"; return 1; } ;;
-      esac
+      get_install_sh || return 1
       AGENTBUS_INSTALL_DIR="$tmp/bin" sh "$tmp/install.sh" > "$tmp/install.log" 2>&1 ||
         { why="install.sh failed: $(tail -n 3 "$tmp/install.log")"; return 1; }
       ab="$tmp/bin/agentbus" ;;
   esac
   v=$("$ab" version 2>&1) || { why="$ab version failed: $v"; return 1; }
+  ab_version=$v
   say "  $v"
   # With AGENTBUS_VERSION set, the build installed must be that one: a tap or
   # a release that still names the last version would pass every step.
@@ -315,8 +372,13 @@ step_up() {
   # it to its own gateway, and agentbus then refuses every claude turn.
   # Started from a shell that exits at once, so up is not this script's
   # child: once it stops, the system reaps it, and kill -0 says it is gone.
-  uppid=$(env -u ANTHROPIC_BASE_URL PATH="$path" AGENTBUS_HOME="$home" \
-    sh -c '"$0" up -listen "$1" > "$2" 2>&1 & echo $!' "$ab" "127.0.0.1:$port" "$tmp/up.log")
+  # With --remote-runner, up also answers to host.lima.internal, the name
+  # the VM reaches this machine's loopback by: control refuses any other
+  # Host on loopback. It still listens on loopback only.
+  set -- -listen "127.0.0.1:$port"
+  [ -z "$rvm" ] || set -- "$@" -host host.lima.internal
+  uppid=$(env -u ANTHROPIC_BASE_URL PATH="$path" AGENTBUS_HOME="$home" AGENTBUS_RUNNER_HOME="$runner" \
+    sh -c 'ab=$1 log=$2; shift 2; "$ab" up "$@" > "$log" 2>&1 & echo $!' sh "$ab" "$tmp/up.log" "$@")
   n=0
   while [ "$n" -lt 60 ]; do
     if [ -s "$home/token" ]; then
@@ -388,7 +450,7 @@ step_sandbox() {
   run_turn "$author" "$p" || return 1
   api GET "/api/v0/turns/$turn/changes"
   case "$resp" in *'"allowed.txt"'*) ;; *) why="Sandbox turn $turn wrote no allowed.txt under rules that allow edits"; return 1 ;; esac
-  api PATCH /api/v0/settings/permissions '{"forbid":["tool:subagent","tool:edit"]}'
+  api PATCH /api/v0/settings/permissions '{"forbid":["tool:edit"]}'
   [ "$code" = 200 ] || { why="forbidding tool:edit answered $code: $resp"; return 1; }
   new_session sandbox || return 1
   # A real agent is asked for its edit tool by name: the shell is a second
@@ -466,19 +528,263 @@ step_stop() {
   return 1
 }
 
+# The remote runner (--remote-runner). The VM is rvm; its scratch folder is
+# vmdir, which holds the install (bin), the runner's data folder (data), the
+# folder its sessions work in (folder) and the logs.
+vmdir=
+vm_started=
+vm_runner=
+vm_machine=
+vm_ws=
+vmname=launch-check-vm
+
+# in_vm COMMAND...: runs COMMAND in the VM, from /.
+in_vm() { limactl shell --workdir / "$rvm" "$@"; }
+
+# join_code reads agentbus join's output and prints the code it shows, the
+# letters of jobs.codeLetters as XXXX-XXXX.
+join_code() {
+  grep -o '[BCDFGHJKLMNPQRSTVWXZ]\{4\}-[BCDFGHJKLMNPQRSTVWXZ]\{4\}' | head -n 1
+}
+
+# hide_codes copies its input with every join code masked, so a log quoted
+# in a FAIL line never shows one.
+hide_codes() {
+  sed 's/[BCDFGHJKLMNPQRSTVWXZ]\{4\}-[BCDFGHJKLMNPQRSTVWXZ]\{4\}/****-****/g'
+}
+
+# runner_command reads agentbus join's output and prints the runner command
+# it ends with.
+runner_command() {
+  sed -n 's/^Start the runner with: //p' | head -n 1
+}
+
+# vm_tail NAME: the last lines of the VM's log NAME, codes masked.
+vm_tail() {
+  in_vm tail -n 3 "$vmdir/$1" 2>/dev/null | hide_codes | tr '\n' ' '
+}
+
+# vm_up starts the VM only when it is stopped, and notes that this check
+# started it, so vm_down stops only a VM this check started.
+vm_up() {
+  st=$(limactl list --format '{{.Status}}' "$rvm" 2>/dev/null)
+  case "$st" in
+    Running) return 0 ;;
+    "") why="there is no Lima VM $rvm"; return 1 ;;
+  esac
+  # Noted before the start, so a start that fails half way is stopped too.
+  vm_started=yes
+  limactl start --tty=false "$rvm" > "$tmp/vm-start.log" 2>&1 || { why="limactl start $rvm failed; see $tmp/vm-start.log"; return 1; }
+}
+
+vm_down() {
+  [ "$vm_started" = yes ] || return 0
+  limactl stop "$rvm" > "$tmp/vm-stop.log" 2>&1 || { why="limactl stop $rvm failed; see $tmp/vm-stop.log"; return 1; }
+  # Cleared only once stopped, so a cleanup that runs again stops it then.
+  vm_started=
+}
+
+step_vm_install() {
+  vm_up || return 1
+  vmdir=$(in_vm sh -c 'mktemp -d "${TMPDIR:-/tmp}/agentbus-launch-vm.XXXXXX"' 2>>"$tmp/vm.log")
+  # vm_stop removes vmdir whole: it must be the folder mktemp made.
+  case "$vmdir" in
+    /*/agentbus-launch-vm.??????) ;;
+    *) vmdir=; why="no scratch folder in $rvm"; return 1 ;;
+  esac
+  say "  $rvm: scratch folder $vmdir"
+  in_vm sh -c 'mkdir -p "$1/folder" "$1/data" "$1/release" && echo hello-from-the-folder > "$1/folder/a.txt"' sh "$vmdir" 2>>"$tmp/vm.log" ||
+    { why="could not fill the scratch folder in $rvm"; return 1; }
+  get_install_sh || return 1
+  limactl copy "$tmp/install.sh" "$rvm:$vmdir/install.sh" >>"$tmp/vm.log" 2>&1 || { why="could not copy install.sh to $rvm"; return 1; }
+  # The same release as this machine's: a local release folder is copied in,
+  # its Linux tarballs and checksums.txt; a URL the VM reaches itself.
+  rel=${AGENTBUS_RELEASE_URL:-}
+  case "$rel" in
+    file://*)
+      d=${rel#file://}
+      for f in "$d/checksums.txt" "$d/agentbus_${AGENTBUS_VERSION#v}_linux_"*.tar.gz; do
+        [ -f "$f" ] || { why="no $f to copy to $rvm"; return 1; }
+        limactl copy "$f" "$rvm:$vmdir/release/${f##*/}" >>"$tmp/vm.log" 2>&1 || { why="could not copy $f to $rvm"; return 1; }
+      done
+      rel=file://$vmdir/release ;;
+  esac
+  set -- "AGENTBUS_INSTALL_DIR=$vmdir/bin"
+  [ -z "${AGENTBUS_VERSION:-}" ] || set -- "$@" "AGENTBUS_VERSION=$AGENTBUS_VERSION"
+  [ -z "$rel" ] || set -- "$@" "AGENTBUS_RELEASE_URL=$rel"
+  in_vm env "$@" sh "$vmdir/install.sh" > "$tmp/vm-install.log" 2>&1 ||
+    { why="install.sh failed in $rvm: $(tail -n 3 "$tmp/vm-install.log" | tr '\n' ' ')"; return 1; }
+  vv=$(in_vm "$vmdir/bin/agentbus" version 2>&1) || { why="agentbus version failed in $rvm: $vv"; return 1; }
+  say "  $rvm: $vv"
+  # Both installs name one version: a VM on another release would check
+  # something other than the release.
+  [ "$(printf '%s' "$vv" | awk '{print $2}')" = "$(printf '%s' "$ab_version" | awk '{print $2}')" ] ||
+    { why="$rvm installed $vv, this machine $ab_version"; return 1; }
+}
+
+step_vm_join() {
+  # join waits for approval, so it runs on in the VM after limactl returns.
+  in_vm sh -c 'cd "$1" && (AGENTBUS_RUNNER_HOME="$1/data" nohup "$1/bin/agentbus" join "$2" -name "$3" -folder "$1/folder" > "$1/join.log" 2>&1 < /dev/null & echo $! > "$1/join.pid")' \
+    sh "$vmdir" "http://host.lima.internal:$port" "$vmname" 2>>"$tmp/vm.log" || { why="could not start agentbus join in $rvm"; return 1; }
+  # The code join shows; read into a variable only, never printed.
+  jcode=
+  n=0
+  while [ "$n" -lt 30 ]; do
+    jcode=$(in_vm cat "$vmdir/join.log" 2>/dev/null | join_code)
+    [ -z "$jcode" ] || break
+    in_vm sh -c 'kill -0 "$(cat "$1/join.pid")"' sh "$vmdir" 2>/dev/null || { why="agentbus join stopped in $rvm: $(vm_tail join.log)"; return 1; }
+    sleep 1
+    n=$((n + 1))
+  done
+  [ -n "$jcode" ] || { why="agentbus join in $rvm showed no code in 30s: $(vm_tail join.log)"; return 1; }
+  # The check's control is its own: the one machine waiting is the VM.
+  api GET /api/v0/runners
+  [ "$code" = 200 ] || { why="GET /api/v0/runners answered $code: $resp"; return 1; }
+  pend=$(printf '%s' "$resp" | grep -o 'lgn_[0-9a-f]\{16\}' | sort -u)
+  [ "$(printf '%s\n' "$pend" | grep -c .)" = 1 ] || { why="want one machine waiting for approval, have: $(echo $pend)"; return 1; }
+  api POST "/api/v0/runners/pending/$pend/approve" "{\"code\":\"$jcode\"}"
+  jcode=
+  vm_runner=$(field id)
+  [ "$code" = 200 ] && [ -n "$vm_runner" ] || { why="approving $pend answered $code: $(printf '%s' "$resp" | hide_codes)"; return 1; }
+}
+
+step_vm_runner() {
+  # join ends once it has its credential, with the runner command.
+  line=
+  n=0
+  while [ "$n" -lt 30 ]; do
+    line=$(in_vm cat "$vmdir/join.log" 2>/dev/null | runner_command)
+    [ -z "$line" ] || break
+    sleep 1
+    n=$((n + 1))
+  done
+  case "$line" in
+    "AGENTBUS_RUNNER_HOME="*" runner -server "*) ;;
+    *) why="agentbus join in $rvm printed no runner command: $(vm_tail join.log)"; return 1 ;;
+  esac
+  # The line is shell words: AGENTBUS_RUNNER_HOME=..., the binary and its flags.
+  # env runs them, so runner.pid is the runner's own pid.
+  in_vm sh -c 'd=$1; eval "set -- $2"; cd "$d" && (nohup env "$@" > "$d/runner.log" 2>&1 < /dev/null & echo $! > "$d/runner.pid")' \
+    sh "$vmdir" "$line" 2>>"$tmp/vm.log" || { why="could not start the runner in $rvm"; return 1; }
+  n=0
+  while [ "$n" -lt 60 ]; do
+    api GET "/api/v0/runners/$vm_runner"
+    vm_machine=$(field machine)
+    if [ "$code" = 200 ] && [ -n "$vm_machine" ] && [ "$(field os)" = linux ] &&
+      printf '%s' "$resp" | grep -q '"online": *true'; then
+      break
+    fi
+    vm_machine=
+    in_vm sh -c 'kill -0 "$(cat "$1/runner.pid")"' sh "$vmdir" 2>/dev/null || { why="the runner stopped in $rvm: $(vm_tail runner.log)"; return 1; }
+    sleep 1
+    n=$((n + 1))
+  done
+  [ -n "$vm_machine" ] || { why="runner $vm_runner was not online with a Linux machine in 60s: $resp"; return 1; }
+  # Its own machine: the id the VM's runner keeps in its own data folder.
+  # (Counting the id in GET /runners cannot tell this: each of a runner's
+  # folders names its machine too.)
+  own=$(in_vm cat "$vmdir/data/folders.json" 2>/dev/null | tr -d ' \n' | grep -o '"machine":"con_[A-Za-z0-9]*"' | head -1 | cut -d'"' -f4)
+  [ -n "$own" ] && [ "$own" = "$vm_machine" ] ||
+    { why="machine $vm_machine is not the VM's own (its folders.json names '$own')"; return 1; }
+}
+
+step_vm_action() {
+  api POST /api/v0/machine-actions "{\"kind\":\"folder.list\",\"machine\":\"$vm_machine\",\"input\":{\"path\":\"$vmdir\"}}"
+  job=$(field id)
+  [ "$code" = 202 ] && [ -n "$job" ] || { why="POST /api/v0/machine-actions (folder.list) answered $code: $resp"; return 1; }
+  n=0
+  while [ "$n" -lt 60 ]; do
+    api GET "/api/v0/machine-actions/$job"
+    [ "$code" = 200 ] || { why="GET /api/v0/machine-actions/$job answered $code: $resp"; return 1; }
+    case "$(field state)" in
+      done) break ;;
+      refused) why="folder.list $job was refused: $(field refused)"; return 1 ;;
+    esac
+    sleep 1
+    n=$((n + 1))
+  done
+  [ "$(field state)" = done ] || { why="folder.list $job was still queued after 60s"; return 1; }
+  case "$resp" in *'"folder"'*) ;; *) why="folder.list of $vmdir does not list folder: $resp"; return 1 ;; esac
+}
+
+step_vm_workspace() {
+  new_workspace direct "$vmdir/folder" "$vm_machine" || return 1
+  [ -n "$ws_check" ] || { why="POST /api/v0/workspaces on $rvm made workspace $ws with no folder check"; return 1; }
+  api GET "/api/v0/machine-actions/$ws_check"
+  [ "$(field kind)" = folder.check ] || { why="the workspace's check $ws_check is not a folder.check: $resp"; return 1; }
+  vm_ws=$ws
+}
+
+step_vm_turn() {
+  api POST /api/v0/sessions "{\"workspace\":\"$vm_ws\"}"
+  session=$(field session)
+  [ "$code" = 201 ] && [ -n "$session" ] || { why="POST /api/v0/sessions answered $code: $resp"; return 1; }
+  run_turn shell "uname -s; cat a.txt; echo from-the-vm > b.txt" || return 1
+  case "$resp" in
+    *Linux*hello-from-the-folder*) ;;
+    *) why="turn $turn did not run on $rvm in its folder: $resp"; return 1 ;;
+  esac
+  got=$(in_vm cat "$vmdir/folder/b.txt" 2>/dev/null)
+  [ "$got" = from-the-vm ] || { why="turn $turn wrote no b.txt in $vmdir/folder on $rvm"; return 1; }
+}
+
+# vm_stop stops what the check started in the VM: the runner and join, each
+# by its pid; then stops any other process that names the scratch folder,
+# which fails the step, keeps the VM's logs (codes masked), removes the scratch folder, and stops
+# the VM if the check started it. It does each part, whatever failed before.
+vm_stop() {
+  fail=
+  if [ -n "$vmdir" ]; then
+    # The folder goes in as D, never as an argument: then no shell of this
+    # cleanup, its subshells included, names it in its arguments, and the
+    # scan finds only what the check left. UP is the login shell that ran it.
+    left=$(in_vm env "D=$vmdir" sh -c '
+      for p in runner join; do
+        pid=$(cat "$D/$p.pid" 2>/dev/null) || continue
+        kill -TERM "$pid" 2>/dev/null
+        n=0
+        while kill -0 "$pid" 2>/dev/null && [ "$n" -lt 30 ]; do sleep 1; n=$((n + 1)); done
+        kill -0 "$pid" 2>/dev/null && { kill -KILL "$pid"; echo "$p $pid"; }
+      done
+      for pid in $(ps -eo pid=,args= | UP=$PPID awk "index(\$0, ENVIRON[\"D\"]) && \$1 != ENVIRON[\"UP\"] { print \$1 }"); do
+        kill -KILL "$pid" 2>/dev/null && echo "$pid"
+      done
+      exit 0
+    ' 2>>"$tmp/vm.log")
+    if [ $? -ne 0 ]; then
+      # Nothing is known to have stopped: the folder stays, for a person to
+      # look at what still runs from it.
+      fail="could not stop the runner in $rvm; $vmdir is kept there"
+    else
+      [ -z "$left" ] || fail="still running in $rvm, now stopped: $(echo $left)"
+      for f in join.log runner.log; do
+        in_vm cat "$vmdir/$f" 2>/dev/null | hide_codes > "$tmp/vm-$f"
+      done
+      in_vm rm -rf "$vmdir" 2>>"$tmp/vm.log" || fail="${fail:+$fail; }could not remove $vmdir in $rvm"
+    fi
+    vmdir=
+  fi
+  vm_down || fail="${fail:+$fail; }$why"
+  [ -z "$fail" ] && return 0
+  why=$fail
+  return 1
+}
+
 turn_wait=120
 [ "$real" = no ] || turn_wait=600
-trap 'step_stop >/dev/null 2>&1' EXIT
+trap 'vm_stop >/dev/null 2>&1; step_stop >/dev/null 2>&1' EXIT
 trap 'exit 130' INT TERM
 
+steps="install up agents session copy sandbox review apply"
+[ -z "$rvm" ] || steps="$steps vm-install vm-join vm-runner vm-action vm-workspace vm-turn"
 failed=
-for s in install up agents session copy sandbox review apply; do
+for s in $steps; do
   if [ -n "$failed" ]; then
     say "FAIL $s: not run, since $failed failed"
     continue
   fi
   why=
-  if "step_$s"; then
+  if "step_$(printf '%s' "$s" | tr - _)"; then
     say "PASS $s"
   else
     say "FAIL $s: $why"
@@ -486,6 +792,10 @@ for s in install up agents session copy sandbox review apply; do
   fi
 done
 why=
+if [ -n "$rvm" ]; then
+  if vm_stop; then say "PASS vm-stop"; else say "FAIL vm-stop: $why"; failed=${failed:-vm-stop}; fi
+  why=
+fi
 if step_stop; then say "PASS stop"; else say "FAIL stop: $why"; failed=${failed:-stop}; fi
 trap - EXIT
 

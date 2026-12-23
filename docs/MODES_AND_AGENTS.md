@@ -10,14 +10,29 @@ New agent dialog starts on Direct. There is no default: `POST /api/v0/agents` wi
 refused with 400. A session works the way its agent does: a Copy agent in a copy, a Direct agent
 in your folder.
 
+An agent can start from a package: a ready-made agent with a name, a role and a mode.
+`GET /api/v0/packages?kind=agent` lists them, and
+`POST /api/v0/agents {"from": {"package": "reviewer"}, "with": {"harness": "codex"}}` makes one.
+Fields you send win over the package's. The package grants nothing: only who may make an agent
+may make one from a package. An agent's description is its role, up to 16 KiB. A Claude Code or
+Codex turn is told the whole role. OpenCode and Antigravity turns get no instructions (see Known
+limits below), so they do not get the role either.
+
 - **Direct.** The session works in your folder itself, like your terminal. No wall, no rules.
+  A Direct agent acts as you: it can manage AgentBus as you can, its settings, saved agents,
+  keys and approvals included.
 - **Copy.** The agent can only change its own copy; your code changes only through
   Apply. Several sessions can work on the same code at
-  once. Copy has no permission rules, so nothing waits for you.
+  once. Copy has no permission rules, so nothing waits for you. A Copy agent acts only on its own
+  work: it cannot change settings, saved agents, keys or approvals.
 - **Sandbox.** Copy, with your permission rules on. Allow, Ask and Forbid in
   Settings in the cockpit decide every command and tool, so a call can wait for you or be refused.
   The rules guard against mistakes. They are not a security boundary: a program that runs other
   code can get past them. The wall and Apply are the boundary.
+  A tool rule is `tool:edit` (the agent's own file edit tools), `tool:*` (every tool) or an
+  AgentBus tool, such as `tool:ask_agent`. Claude Code's own names, such as `tool:Write`, are
+  not rules. A rule no agent can apply is refused when you save it, saying why. One saved
+  before is kept and listed as not applying.
 
 Copy keeps the agent's writes to its own copy. It does not hide your secrets: see
 [Known limits](../README.md#known-limits).
@@ -33,6 +48,7 @@ Copy keeps the agent's writes to its own copy. It does not hide your secrets: se
 | Secrets | readable | readable | readable, as Copy |
 | Permission rules | none | none | all of them |
 | The agent's writes reach your folder | at once | only through Review and Apply (Docker is a way past it) | as Copy |
+| On AgentBus | anything you can do | only its own work | as Copy |
 
 **The wall.** In Copy and Sandbox the whole agent runs inside one wall that AgentBus builds with
 srt: its commands, hooks, MCP servers and file tools, the same for every agent. The agent writes
@@ -90,15 +106,46 @@ ends with a sentence that says how to log in. The rest of your setup comes along
 runs in your real home: `CLAUDE.md`, hooks, plugins, skills, and logins such as `gh`, `aws`,
 `ssh` and `gitconfig`.
 
-An agent can use an API key instead. Paste it once in Settings, Keys: an OpenRouter key
-for any OpenRouter model, or the vendor's own key (Anthropic for Claude Code, OpenAI for Codex,
-Gemini for Antigravity). AgentBus adds it only to that vendor's model calls. It never shows it again
-or gives it to an agent. **Replace** and **Remove** change it. An agent's **access** says which it
+An agent made with `home: agent` can have a login of its own on a machine. `GET /api/v0/runners`
+lists each agent home on each machine under `logins`: its path, whether it is signed in, and
+`line`, the tool's own sign-in line for that home. Run that line on the machine, as you, such as:
+
+```sh
+env -u CODEX_ACCESS_TOKEN -u CODEX_API_KEY -u OPENAI_API_KEY CODEX_HOME=/path/to/home/.codex codex -c 'cli_auth_credentials_store="file"' login
+env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY -u GEMINI_API_KEY -u GOOGLE_API_KEY ... HOME=/path/to/home DBUS_SESSION_BUS_ADDRESS=disabled: agy
+```
+
+It is the tool's own sign-in, unmodified, with its config folder set to the agent's home (for
+Antigravity, `HOME`), started as the agent's turns there are: each `env -u` removes a variable
+they run without, and each `NAME=value` is one they get, so the sign-in keeps the login where the
+turns look: Antigravity stores its login another way when
+it sees an SSH session. The tool keeps the login there and renews it itself. AgentBus never reads, copies or renews it. The
+agent's turns on that machine then use it, and no key or token set in the runner's environment or
+in a settings file. Until then they use your own login there. A turn that starts while you sign
+in may fail; run it again. The agent's home never holds anything of your login, so signing it in
+never touches yours. A Codex turn on your login runs with a Codex folder of its own for that turn,
+removed when it ends: Codex's own files of that turn (its history, logs) are not kept, and the
+next turn continues from AgentBus's record. An Antigravity agent with `home: agent` has no way to
+your login: its turns run on its home's own login, so sign it in on each machine before its turns
+can run. A link to your login that an earlier turn left in its home is removed.
+
+Once its home has been read signed in, an agent never moves to your login on its own. If the tool
+later reads that login signed out, the agent's turn ends and names the line to sign it in again.
+To put the agent back on your login, save it with `home: person`. A login stays on the machine
+where it was signed in.
+
+An agent can use an API key instead. Set it once as a secret: an OpenRouter key
+(`model/openrouter`) for any OpenRouter model, or the vendor's own key (`model/anthropic` for Claude
+Code, `model/openai` for Codex, `model/gemini` for Antigravity). Set it with
+`PUT /api/v0/secrets/model/<name>`, the body `{"value": "..."}` and the header `If-None-Match: *`.
+To replace it, or to remove it with `DELETE`, send `If-Match: "<version>"`, in quotes, with the
+version `GET /api/v0/secrets` lists. AgentBus adds it only
+to that vendor's model calls. It never shows it again or gives it to an agent. An agent's **access** says which it
 uses:
 
 - `subscription`: the tool's own login on the machine that runs the turn. The model is optional.
 - `openrouter`: an OpenRouter key. The model is required, in OpenRouter's naming.
-- `api`: the vendor's own API key set in Settings. The model is optional.
+- `api`: the vendor's own API key, the secret `model/<name>`. The model is optional.
 
 OpenCode 2 or later (`curl -fsSL https://opencode.ai/v2/install | bash`) runs on an OpenRouter key
 (`openrouter`) or an xAI key; its own sign-in is not used yet.
@@ -106,7 +153,7 @@ OpenCode 2 or later (`curl -fsSL https://opencode.ai/v2/install | bash`) runs on
 ## Use any model
 
 Claude Code can run on any model OpenRouter offers. The agent is still Claude Code; only the model
-behind it changes. Add an OpenRouter key in Settings, Keys. Then add a Claude Code agent
+behind it changes. Set an OpenRouter key (`model/openrouter`). Then add a Claude Code agent
 with access `openrouter` and a model id in OpenRouter's naming, such as `openai/gpt-oss-120b` (GPT)
 or `deepseek/deepseek-v4.1-flash` (DeepSeek). Start a session with it as in the Quickstart. To have
 another model check the work, add a second such agent with another model id, and ask the first
@@ -136,6 +183,18 @@ on the terminal. It is also in the file `token` in the data folder (`$AGENTBUS_H
 Keychain, an environment variable. Make one key per tool with `POST /api/v0/keys`, and revoke any
 key, the last one too, with `DELETE /api/v0/keys/{id}`. Anyone with a key controls your agents, so
 keep keys to yourself. SECURITY.md says how to move the first key out of the data folder.
+
+Every key has a policy, and a key is made with its maker's policy or a narrower one. In this
+release every key is Direct, yours. Each key names who made it: another key, or a Direct agent's
+turn. Revoking a key revokes its tree: every key made below it, and the running turns those keys
+started, with the turns they asked. Copy and Sandbox agents make no keys.
+
+## Following up with an agent
+
+`ask_agent` opens a new session on the agent you ask. To follow up, name that session
+(`session`): your message goes to the same agent, in the same copy with its earlier work. If the
+agent is idle, the message is its next turn; if it is working, the message steers into the running
+turn. An agent may continue a session it opened, or one below it, and no other.
 
 ## Session history
 

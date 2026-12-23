@@ -302,10 +302,16 @@ type Beat struct {
 	// control holds; nil for the cheap beat, which only says Generation
 	// still stands.
 	Report *Capabilities
-	// Probed: the beat follows a CLI probe that just ended. Only such a
-	// beat stamps the report reported: the CLI rows' age is when they were
-	// last probed, never when a wall or folder change was last sent.
+	// Probed: the beat is the first to carry a CLI probe since it ended
+	// (jobs.RunnerBeat.Probed). Only such a beat stamps the report
+	// reported: the CLI rows' age is when they were last probed, never when
+	// a wall or folder change was last sent.
 	Probed bool
+	// HomesProbed: the beat is the first to carry a probe of the runner's
+	// agent homes since it ended (jobs.RunnerBeat.HomesProbed). Only such a
+	// beat, once control holds its generation, stamps the logins rows
+	// reported (Runner.HomesReported).
+	HomesProbed bool
 	// ProbeEvery is the probe interval control gives the runner in its
 	// answer, kept on the runner so its report's age is read in it.
 	ProbeEvery time.Duration
@@ -326,6 +332,11 @@ type BeatAnswer struct {
 	// runner started. Control records runner.reported on it, so a client
 	// reads the report again now rather than at its next poll.
 	Changed bool
+	// Named: the beat's report named the runner's machine for the first time
+	// on its row, so the row is now listed as that machine (machines.go).
+	// Control records runner.enrolled on it for a row whose sign-in named
+	// none.
+	Named bool
 }
 
 // sameCLIs says rows a and b read the same to a client: each row's name,
@@ -355,7 +366,10 @@ func (q *Queue) RunnerBeat(runnerID string, b Beat) (BeatAnswer, error) {
 		var held int64
 		var caps, since, folderSince sql.NullString
 		var wasReported sql.NullInt64
-		err := tx.QueryRow(`SELECT generation, caps, since, folder_since, reported FROM runners WHERE id = ?`, runnerID).Scan(&held, &caps, &since, &folderSince, &wasReported)
+		// A retired sign-in's beat is refused, though its token was looked up
+		// before its retirement: it writes nothing (machines.go).
+		var team string
+		err := tx.QueryRow(`SELECT team, generation, caps, since, folder_since, reported FROM runners WHERE id = ? AND removed IS NULL`, runnerID).Scan(&team, &held, &caps, &since, &folderSince, &wasReported)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -387,6 +401,13 @@ func (q *Queue) RunnerBeat(runnerID string, b Beat) (BeatAnswer, error) {
 			if caps.Valid {
 				_ = json.Unmarshal([]byte(caps.String), &old)
 			}
+			// A report never moves the sign-in to another machine
+			// (machines.go): it keeps the machine it signed in as.
+			named, err := reportMachineTx(tx, team, runnerID, old.Machine, b.Report)
+			if err != nil {
+				return err
+			}
+			ans.Named = named
 			next := nextSince(old.CLIs, sinceOf(since), b.Report.CLIs, now)
 			sb, _ := json.Marshal(sinceNanos(next))
 			fb, _ := json.Marshal(sinceNanos(nextFolderSince(old.Folders, sinceOf(folderSince), b.Report.Folders, now)))
@@ -404,12 +425,21 @@ func (q *Queue) RunnerBeat(runnerID string, b Beat) (BeatAnswer, error) {
 				return fmt.Errorf("queue: write runner: %w", err)
 			}
 			ans.Changed = !sameCLIs(old.CLIs, b.Report.CLIs) || (b.Probed && !wasReported.Valid)
+			if err := stampHomes(tx, runnerID, b.HomesProbed, now); err != nil {
+				return err
+			}
 		case b.Generation == held && !b.Probed:
+			if err := stampHomes(tx, runnerID, b.HomesProbed, now); err != nil {
+				return err
+			}
 		case b.Generation == held:
 			if _, err := tx.Exec(`UPDATE runners SET reported = ? WHERE id = ?`, nanos(now), runnerID); err != nil {
 				return fmt.Errorf("queue: write runner: %w", err)
 			}
 			ans.Changed = !wasReported.Valid
+			if err := stampHomes(tx, runnerID, b.HomesProbed, now); err != nil {
+				return err
+			}
 		default:
 			ans.Ask = true
 		}
@@ -423,6 +453,19 @@ func (q *Queue) RunnerBeat(runnerID string, b Beat) (BeatAnswer, error) {
 		q.wake()
 	}
 	return ans, err
+}
+
+// stampHomes stamps runnerID's logins rows reported now, when the beat
+// carried a probe of its agent homes (Beat.HomesProbed) and control holds
+// its generation: their own age, never the CLI rows'.
+func stampHomes(tx *sql.Tx, runnerID string, probed bool, now time.Time) error {
+	if !probed {
+		return nil
+	}
+	if _, err := tx.Exec(`UPDATE runners SET homes_reported = ? WHERE id = ?`, nanos(now), runnerID); err != nil {
+		return fmt.Errorf("queue: write runner: %w", err)
+	}
+	return nil
 }
 
 // RunnerRefused keeps on a runner that its last call was refused for

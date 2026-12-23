@@ -47,7 +47,7 @@ type Model struct {
 type List struct {
 	Models []Model `json:"models" doc:"The models, in the source's order or sorted by id. Empty when the source has none yet or could not be read."`
 	// Source says where the list came from, for a screen.
-	Source    string     `json:"source" doc:"Where the list comes from: api (the official list-models call of OpenRouter or of the vendor, made by control with the key set in Settings), command (the unmodified harness on an API key, agy's: in a clean home of its own on control, with a placeholder key and no call; control runs no CLI on a login), runner (a plan's list: what the harness left in its models cache after a turn, reported by a runner), fixed (the list in the harness's registry entry, such as claude's aliases)."`
+	Source    string     `json:"source" doc:"Where the list comes from: api (the official list-models call of OpenRouter or of the vendor, made by control with the key, the secret model/<name>), command (the unmodified harness on an API key, agy's: in a clean home of its own on control, with a placeholder key and no call; control runs no CLI on a login), runner (a plan's list: what the harness left in its models cache after a turn, reported by a runner), fixed (the list in the harness's registry entry, such as claude's aliases)."`
 	FetchedAt *time.Time `json:"fetched_at,omitempty" doc:"When the list was fetched or reported. Absent for a fixed list and for one never fetched."`
 	Error     string     `json:"error,omitempty" doc:"Why the list is empty or old, in fixed words, such as no runner has reported Codex's models yet: leave the model empty to use Codex's own default. The models kept from before, if any, are still listed."`
 }
@@ -107,7 +107,7 @@ func keep(ms []Model) []Model {
 
 // Errors, in fixed words.
 var (
-	ErrRefused     = errors.New("the vendor refused the key; set it again in Settings (Keys)")
+	ErrRefused     = errors.New("the vendor refused the key; set it again with PUT /api/v0/secrets/model/<name>")
 	ErrUnreachable = errors.New("the vendor's list of models could not be reached just now")
 	ErrUnreadable  = errors.New("the vendor's list of models could not be read")
 )
@@ -115,15 +115,19 @@ var (
 // maxBody bounds one reply of a list-models call.
 const maxBody = 16 << 20
 
-// get is one GET of u with the headers of set, decoded into v.
-func get(ctx context.Context, c *http.Client, u string, set func(http.Header), v any) error {
+// Do sends one list-models call and gives back the reply. The caller's Do
+// puts the key on the call, if there is one: these functions never hold it.
+type Do func(*http.Request) (*http.Response, error)
+
+// get is one GET of u with the headers of set, sent by do, decoded into v.
+func get(ctx context.Context, do Do, u string, set func(http.Header), v any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return ErrUnreachable
 	}
 	req.Header.Set("Accept", "application/json")
 	set(req.Header)
-	resp, err := c.Do(req)
+	resp, err := do(req)
 	if err != nil {
 		return ErrUnreachable
 	}
@@ -143,20 +147,16 @@ func get(ctx context.Context, c *http.Client, u string, set func(http.Header), v
 
 // OpenRouter lists OpenRouter's models, base such as
 // https://openrouter.ai/api: GET /v1/models, with the key as the bearer when
-// there is one (openrouter.ai/docs/api-reference/models/get-models, read
+// do puts one on (openrouter.ai/docs/api-reference/models/get-models, read
 // 2026-11-13).
-func OpenRouter(ctx context.Context, c *http.Client, base, key string) ([]Model, error) {
+func OpenRouter(ctx context.Context, do Do, base string) ([]Model, error) {
 	var page struct {
 		Data []struct {
 			ID   string `json:"id"`
 			Name string `json:"name"`
 		} `json:"data"`
 	}
-	err := get(ctx, c, strings.TrimSuffix(base, "/")+"/v1/models", func(h http.Header) {
-		if key != "" {
-			h.Set("Authorization", "Bearer "+key)
-		}
-	}, &page)
+	err := get(ctx, do, strings.TrimSuffix(base, "/")+"/v1/models", func(http.Header) {}, &page)
 	if err != nil {
 		return nil, err
 	}
@@ -172,10 +172,11 @@ const maxPages = 10
 
 // Anthropic lists the models of Anthropic's API, base such as
 // https://api.anthropic.com: GET /v1/models, 1000 a page, following
-// has_more and last_id, with the key in x-api-key, as Claude Code itself
-// sends an API key (measured, Claude Code 2.1.321), and anthropic-version
-// (platform.claude.com/docs/en/api/models-list, read 2026-11-13).
-func Anthropic(ctx context.Context, c *http.Client, base, key string) ([]Model, error) {
+// has_more and last_id, with the key in x-api-key (do puts it there), as
+// Claude Code itself sends an API key (measured, Claude Code 2.1.321), and
+// anthropic-version (platform.claude.com/docs/en/api/models-list, read
+// 2026-11-13).
+func Anthropic(ctx context.Context, do Do, base string) ([]Model, error) {
 	var out []Model
 	after := ""
 	for range maxPages {
@@ -191,8 +192,7 @@ func Anthropic(ctx context.Context, c *http.Client, base, key string) ([]Model, 
 		if after != "" {
 			q.Set("after_id", after)
 		}
-		err := get(ctx, c, strings.TrimSuffix(base, "/")+"/v1/models?"+q.Encode(), func(h http.Header) {
-			h.Set("X-Api-Key", key)
+		err := get(ctx, do, strings.TrimSuffix(base, "/")+"/v1/models?"+q.Encode(), func(h http.Header) {
 			h.Set("Anthropic-Version", "2023-06-01")
 		}, &page)
 		if err != nil {
@@ -210,18 +210,17 @@ func Anthropic(ctx context.Context, c *http.Client, base, key string) ([]Model, 
 }
 
 // OpenAI lists the models of OpenAI's API, base such as
-// https://api.openai.com: GET /v1/models, with the key as the bearer, one
-// page (developers.openai.com/api/reference/resources/models/methods/list,
-// read 2026-11-13). Sorted by id: the reply has no order of its own.
-func OpenAI(ctx context.Context, c *http.Client, base, key string) ([]Model, error) {
+// https://api.openai.com: GET /v1/models, with the key as the bearer (do
+// puts it on), one page
+// (developers.openai.com/api/reference/resources/models/methods/list, read
+// 2026-11-13). Sorted by id: the reply has no order of its own.
+func OpenAI(ctx context.Context, do Do, base string) ([]Model, error) {
 	var page struct {
 		Data []struct {
 			ID string `json:"id"`
 		} `json:"data"`
 	}
-	err := get(ctx, c, strings.TrimSuffix(base, "/")+"/v1/models", func(h http.Header) {
-		h.Set("Authorization", "Bearer "+key)
-	}, &page)
+	err := get(ctx, do, strings.TrimSuffix(base, "/")+"/v1/models", func(http.Header) {}, &page)
 	if err != nil {
 		return nil, err
 	}
@@ -235,11 +234,11 @@ func OpenAI(ctx context.Context, c *http.Client, base, key string) ([]Model, err
 
 // Gemini lists the models of the Gemini API, base such as
 // https://generativelanguage.googleapis.com: GET /v1beta/models, 1000 a
-// page, following nextPageToken, with the key in x-goog-api-key, never in
-// the query (aistudio.google.com/api-reference/models/list-models, read
-// 2026-11-13). Only models whose supportedGenerationMethods hold
+// page, following nextPageToken, with the key in x-goog-api-key (do puts it
+// there), never in the query
+// (aistudio.google.com/api-reference/models/list-models, read 2026-11-13). Only models whose supportedGenerationMethods hold
 // generateContent, the call agy makes; "models/" is taken off each name.
-func Gemini(ctx context.Context, c *http.Client, base, key string) ([]Model, error) {
+func Gemini(ctx context.Context, do Do, base string) ([]Model, error) {
 	var out []Model
 	token := ""
 	for range maxPages {
@@ -255,9 +254,7 @@ func Gemini(ctx context.Context, c *http.Client, base, key string) ([]Model, err
 		if token != "" {
 			q.Set("pageToken", token)
 		}
-		err := get(ctx, c, strings.TrimSuffix(base, "/")+"/v1beta/models?"+q.Encode(), func(h http.Header) {
-			h.Set("X-Goog-Api-Key", key)
-		}, &page)
+		err := get(ctx, do, strings.TrimSuffix(base, "/")+"/v1beta/models?"+q.Encode(), func(http.Header) {}, &page)
 		if err != nil {
 			return nil, err
 		}

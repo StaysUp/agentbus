@@ -4,10 +4,12 @@ package main
 // of up (an upgrade, many times a day while developing AgentBus) does not stop
 // the turns it runs. It is a runner as one on another machine is: it takes jobs
 // through the runner protocol, its agents call its own gateway, which relays to
-// control, and it keeps a record of its own that it forwards. It shares up's
-// data folder, all but that record (runner/events.db) and its log
-// (logs/runner.log): the folders (folders.json, which both open), the session
-// copies, the homes, the run logs and its identity (runner.json).
+// control, and it keeps a record of its own that it forwards. It keeps
+// everything in the runner's own folder (runnerFolder), as a runner on
+// another machine does: its record, identity, folders and log in state/, its
+// copies and homes in work/. Nothing of it is in up's data folder but
+// logs/runner.out, the child's output, which up opens. up starts it with its
+// data folder on the runner's hide list (-hide), so no walled turn reads it.
 //
 // up starts it and watches it (superviseRunner): when none runs, up starts one
 // from its own binary. A runner already running, from an earlier up, is kept:
@@ -30,6 +32,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -37,20 +41,27 @@ import (
 
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/redact"
 	"github.com/staysup/agentbus/runner"
 )
 
-// builtinEnv carries "<enrollment token> <build>" from up to the runner it
-// starts. The runner takes it out of its environment at once, so no agent
-// inherits it.
+// builtinEnv marks the runner up starts as its built-in one. It carries no
+// secret: up writes "<enrollment token> <build>" on the runner's standard
+// input, which the runner reads once as it starts (readBuiltin). A process's
+// environment and arguments are no place for a credential, as other
+// processes of the same user can read them. The runner takes the mark out of
+// its environment at once, so no agent inherits it.
 const builtinEnv = "AGENTBUS_BUILTIN_RUNNER"
 
-// builtinDir holds, in up's data folder, what the built-in runner keeps
-// apart: its record, and the build up wants (buildFile).
-const builtinDir = "runner"
+// builtinMark is builtinEnv's value.
+const builtinMark = "stdin"
 
-// buildFile names the build of the up now running: a runner of another build
-// retires.
+// builtinMax bounds what the runner reads of its standard input.
+const builtinMax = 4096
+
+// buildFile names, in the runner's state folder, the build of the up now
+// running: a runner of another build retires.
 const buildFile = "build"
 
 // builtinRunner is what makes a runner up's built-in one.
@@ -60,29 +71,29 @@ type builtinRunner struct {
 	// process: it runs as a process of its own (builtinEnv), so it leaves on
 	// its own (watchRetire). One in a test's process does not.
 	process bool
+	// upHome is up's data folder, where up writes its child's output
+	// (logs/runner.out). Up's side only: the child never has it.
+	upHome string
 }
 
 // builtinConfig is the config of up's built-in runner, for control at server:
-// a runner in up's data folder, as many turns at once as up's -max-runs.
-func (c config) builtinConfig(server, enroll, build string) config {
+// a runner in the runner's own folder root (its real path), hiding up's data
+// folder from its walled turns.
+func (c config) builtinConfig(root, server, enroll, build string) config {
 	rc := c
 	rc.mode, rc.server = modeRunner, server
+	rc.home, rc.work, rc.hide = stateOf(root), workOf(root), []string{c.home}
 	rc.listen = "127.0.0.1:0"
 	// The runner keeps up's -folder list: it registers them, as control
 	// never opens folders.json.
 	rc.origin, rc.hosts, rc.spawn = "", nil, false
-	rc.builtin = &builtinRunner{enroll: enroll, build: build}
+	rc.builtin = &builtinRunner{enroll: enroll, build: build, upHome: c.home}
 	return rc
 }
 
-// storePath is the record's file: up's built-in runner keeps its own beside
-// control's.
-func (c config) storePath() string {
-	if c.builtin != nil {
-		return filepath.Join(c.home, builtinDir, "events.db")
-	}
-	return filepath.Join(c.home, "events.db")
-}
+// storePath is the record's file: control's in its data folder, a runner's
+// in its state folder.
+func (c config) storePath() string { return filepath.Join(c.home, "events.db") }
 
 // logName is the service log's file in logs/.
 func (c config) logName() string {
@@ -129,24 +140,26 @@ func buildOf(path string) string {
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
-// readBuiltinEnv takes builtinEnv out of the environment and answers it.
-func readBuiltinEnv(getenv func(string) string) *builtinRunner {
-	v := getenv(builtinEnv)
-	if v == "" {
+// readBuiltin answers up's built-in runner when builtinEnv marks this runner
+// as one: it takes the mark out of the environment and reads its enrollment
+// token and build from in, its standard input, to the end. Nil for any other
+// runner, whose input it never reads.
+func readBuiltin(getenv func(string) string, in io.Reader) *builtinRunner {
+	if getenv(builtinEnv) == "" {
 		return nil
 	}
 	os.Unsetenv(builtinEnv)
-	enroll, build, _ := strings.Cut(v, " ")
+	b, _ := io.ReadAll(io.LimitReader(in, builtinMax))
+	enroll, build, _ := strings.Cut(strings.TrimSpace(string(b)), " ")
 	return &builtinRunner{enroll: enroll, build: build, process: true}
 }
 
 // seedRunnerRecord gives a built-in runner that has no record yet a copy of
-// control's: the sessions it continues have their history there (own replay,
-// a harness's resume, an earlier turn's agent), as when up ran the runner in
-// its own process. Once only: from then on the runner records its turns
-// itself and forwards them to control.
-func (s *service) seedRunnerRecord(home string) error {
-	dir := filepath.Join(home, builtinDir)
+// control's, in its state folder dir: the sessions it continues have their
+// history there (own replay, a harness's resume, an earlier turn's agent), as
+// when up ran the runner in its own process. Once only: from then on the
+// runner records its turns itself and forwards them to control.
+func (s *service) seedRunnerRecord(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("the runner's folder %s could not be made: %w", dir, err)
 	}
@@ -164,14 +177,19 @@ func (s *service) seedRunnerRecord(home string) error {
 // startBuiltin starts up's built-in runner for control at server: watched,
 // as a process of its own (superviseRunner), or in this process for a test.
 func (s *service) startBuiltin(c config, server, enroll string) error {
-	if err := s.seedRunnerRecord(c.home); err != nil {
+	root, err := realRunnerFolder(c.runnerRoot)
+	if err != nil {
+		return err
+	}
+	if err := s.seedRunnerRecord(stateOf(root)); err != nil {
 		return err
 	}
 	build := ""
 	if c.self != "" {
 		build = buildOf(c.self) + runnerOptions(c)
 	}
-	rc := c.builtinConfig(server, enroll, build)
+	rc := c.builtinConfig(root, server, enroll, build)
+	s.startWallSay(c.logf)
 	if !c.spawn {
 		in, err := start(rc)
 		if err != nil {
@@ -180,7 +198,7 @@ func (s *service) startBuiltin(c config, server, enroll string) error {
 		s.inRunner = in
 		return nil
 	}
-	if err := os.WriteFile(filepath.Join(c.home, builtinDir, buildFile), []byte(build), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(rc.home, buildFile), []byte(build), 0o600); err != nil {
 		return fmt.Errorf("the runner's build could not be written: %w", err)
 	}
 	stop := make(chan struct{})
@@ -214,14 +232,87 @@ func (s *service) superviseRunner(rc config, stop <-chan struct{}) {
 	}
 }
 
+// stoppedLine is the one line a service says when a signal stops it. It
+// always says it stopped, so a stop with no turn running is not silent. When
+// n turns go on in up's built-in runner, a process of its own, it says so
+// too: the stop did not stop them. Fixed wording.
+func stoppedLine(mode string, n int) string {
+	name := "agentbus " + mode
+	if mode == modeUp {
+		name = "agentbus up"
+	}
+	switch {
+	case n <= 0:
+		return name + " stopped"
+	case n == 1:
+		return name + " stopped. 1 turn is still running: stopping agentbus up does not stop it. Start agentbus up again to watch or stop it"
+	}
+	return name + " stopped. " + strconv.Itoa(n) + " turns are still running: stopping agentbus up does not stop them. Start agentbus up again to watch or stop them"
+}
+
+// leftRunningMax bounds the one read turnsLeftRunning makes, and
+// leftRunningWait how long the stop waits for it.
+const (
+	leftRunningMax  = 1000
+	leftRunningWait = 2 * time.Second
+)
+
+// turnsLeftRunning counts the turns that go on when this up stops: the ones a
+// runner has taken and not ended, read from control's queue, never from a
+// runner. A queued turn is not one: no runner takes it while up is away. The
+// count is as the queue stood when the signal came: a turn a runner takes in
+// the moment before up stops serving is not in it. 0 when up's runner stops
+// with it (a test of up in this process), and when the queue cannot be read
+// or does not answer in leftRunningWait: the stop is not held up for a count.
+func (s *service) turnsLeftRunning() int {
+	if s.stopSupervise == nil || s.queue == nil {
+		return 0
+	}
+	got := make(chan int, 1)
+	go func() {
+		open, err := s.queue.List(queue.DefaultTeam, queue.Filter{Kind: queue.KindTurn, Open: true}, leftRunningMax)
+		if err != nil {
+			got <- 0
+			return
+		}
+		got <- runningOf(open)
+	}()
+	select {
+	case n := <-got:
+		return n
+	case <-time.After(leftRunningWait):
+		return 0
+	}
+}
+
+// runningOf counts the jobs a runner holds. List reads the open ones and then
+// each by itself, so one that ended between the two reads comes back ended:
+// it is not counted, and neither is a queued one.
+func runningOf(jobs []queue.Job) int {
+	n := 0
+	for _, j := range jobs {
+		if j.State == queue.Taken || j.State == queue.Running {
+			n++
+		}
+	}
+	return n
+}
+
 // held says another process holds the lock at path.
 func held(path string) bool {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return false
 	}
-	defer f.Close() // closing releases a lock taken here
-	return syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil
+	defer f.Close()
+	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		return true
+	}
+	// Released before the close, not by it: a child another goroutine
+	// forks meanwhile holds a copy of the file until it execs, and would
+	// keep the lock taken here from the store (store.unlockClose).
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	return false
 }
 
 // spawnRunner starts the built-in runner from this program, in a session of
@@ -236,9 +327,30 @@ func (s *service) spawnRunner(rc config) error {
 	for _, f := range rc.folders {
 		args = append(args, "-folder", f)
 	}
+	for _, h := range rc.hide {
+		args = append(args, "-hide", h)
+	}
 	cmd := exec.Command(rc.self, args...)
-	cmd.Env = append(os.Environ(), "AGENTBUS_HOME="+rc.home, builtinEnv+"="+rc.builtin.enroll+" "+rc.builtin.build)
-	out, err := os.OpenFile(filepath.Join(rc.home, "logs", "runner.out"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	// The runner works its folder out by the rule (runnerFolder), from the
+	// environment up has, and never reads AGENTBUS_HOME: it is not passed on.
+	env := slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "AGENTBUS_HOME=") })
+	cmd.Env = append(env, builtinEnv+"="+builtinMark)
+	// Each start gets an enrollment token of its own, on its standard input
+	// only: the one before it adds no runner from now on, and this one adds
+	// one (jobs.Server.NewEnrollToken). A runner that keeps its identity
+	// from an earlier start never uses it.
+	enroll := rc.builtin.enroll
+	if s.jobsSrv != nil {
+		tok, err := newToken(enrollTokenPrefix)
+		if err != nil {
+			return err
+		}
+		redact.Known.Pin(tok)
+		s.jobsSrv.NewEnrollToken(tok)
+		enroll = tok
+	}
+	cmd.Stdin = strings.NewReader(enroll + " " + rc.builtin.build + "\n")
+	out, err := os.OpenFile(filepath.Join(rc.builtin.upHome, "logs", "runner.out"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
 	}
@@ -270,17 +382,24 @@ const retireEvery = 500 * time.Millisecond
 // runner then takes no more jobs and leaves once its agents ended. A turn's end
 // it could not send while control is away is kept on disk for the next runner
 // (runner/pending.go), so it never waits on control to leave.
+//
+// A new build is read first. It is a fact on disk. Away is a guess: it stays
+// set from the takes that failed while up was gone until a call is answered
+// again. So in the moment after up came back from another build and the last
+// agent ended, both hold, and the reason logged must be the new build. (CI,
+// 2026-12-12: the runner logged control_away there, and
+// TestRestartUpNewBuild waited for new_build until the binary's timeout.)
 func (s *service) watchRetire(c config, agents, busy func() int, away func() time.Duration, retire chan struct{}) {
-	file := filepath.Join(c.home, builtinDir, buildFile)
+	file := filepath.Join(c.home, buildFile)
 	for {
 		time.Sleep(retireEvery)
-		if away() > 0 && agents() == 0 {
-			s.log.Printf("runner.retiring why=control_away running=%d", busy())
+		if b, err := os.ReadFile(file); err == nil && len(b) > 0 && string(b) != c.builtin.build {
+			s.log.Printf("runner.retiring why=new_build running=%d", busy())
 			close(retire)
 			return
 		}
-		if b, err := os.ReadFile(file); err == nil && len(b) > 0 && string(b) != c.builtin.build {
-			s.log.Printf("runner.retiring why=new_build running=%d", busy())
+		if away() > 0 && agents() == 0 {
+			s.log.Printf("runner.retiring why=control_away running=%d", busy())
 			close(retire)
 			return
 		}

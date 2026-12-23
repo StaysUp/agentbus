@@ -30,13 +30,13 @@ var keptFields = map[string][]string{
 	// Ids, references, hashes and checkpoints AgentBus or a vendor made.
 	"ids": {"ID", "Session", "Exchange", "Turn", "Run", "Owner", "Approval", "Runner", "Hold", "ResumeID",
 		"From.ID", "From.Turn", "To", "For.ID", "Message", "Origin.ReplyTo", "Added.Message", "Added.From.Session", "Added.From.Turn",
-		"Sessions", "JobSession", "FolderRef", "Workspace", "Machine", "AgentID", "Changeset", "Checkpoint",
+		"Sessions", "Missing", "JobSession", "JobWorkspace", "FolderRef", "Workspace", "Machine", "AgentID", "AgentHome", "Changeset", "Checkpoint",
 		"Folders.FolderRef", "MadeFrom.Workspace", "MadeFrom.Checkpoint", "ReplayFrom", "RecoveredFrom", "ReviewsTurn", "ReviewsWorkspace",
 		"RequestHash", "RulesVersion", "Command.ID", "Plan.Account", "Plan.Runner",
 		"Snapshot.Turns.Turn", "Snapshot.Turns.Changeset", "Snapshot.Turns.Checkpoint", "Snapshot.AppliedTurn",
 		"Snapshot.AppliedTo", "Snapshot.Update.From", "Snapshot.Update.To", "Snapshot.Update.HeadTurn",
 		"Snapshot.Update.TheirsCheckpoint", "Snapshot.Update.MergedCheckpoint", "Snapshot.MarkedBy",
-		"Snapshot.Left.Hash", "Snapshot.Left.Update", "Snapshot.Changed",
+		"Snapshot.Left.Hash", "Snapshot.Left.Update", "Snapshot.Changed", "Snapshot.Unrecorded",
 		"Changes.From", "Changes.To", "Changes.Files.SHA256", "Changes.Files.SHA256Before",
 		"Applied.Turns", "Applied.From", "Applied.To", "Applied.By.Session", "Applied.By.Turn",
 		"Applied.Against.Update", "Applied.Against.Markers", "Applied.Against.Left.Hash", "Applied.Against.Left.Update",
@@ -45,6 +45,8 @@ var keptFields = map[string][]string{
 		"Updated.From", "Updated.To", "Updated.FoldedTurns", "Updated.HeadTurn", "Updated.TheirsCheckpoint",
 		"Updated.MergedCheckpoint", "Updated.By.Session", "Updated.By.Turn", "Updated.Left.Hash", "Updated.Left.Update",
 		"Previewed.Turn", "Previewed.Turns", "Origin.Session", "Origin.Turn", "Wall.Settings",
+		// A secret's version, random (credentials.Files).
+		"SecretVersion",
 		// An API key's id, wherever the record names who acted (0.6.15).
 		"KeyID", "From.KeyID", "By.KeyID", "By.Session", "By.Turn", "Applied.By.KeyID", "Discarded.By.KeyID", "Failed.By.KeyID", "Updated.By.KeyID", "Added.From.KeyID"},
 	// Names and paths: of a model, a tool, a harness, a folder, a file, a
@@ -56,7 +58,9 @@ var keptFields = map[string][]string{
 		"Applied.Against.Left.Path", "Snapshot.Left.Path", "Updated.Conflicts", "Updated.Unresolved",
 		"Updated.Left.Path", "Updated.Unmergeable", "Previewed.Files.Path", "Previewed.Conflicts.Path",
 		"Origin.Agent", "Applied.By.Agent", "Discarded.By.Agent", "Failed.By.Agent", "Updated.By.Agent", "Added.From.Agent", "Unexpected.Where", "Unexpected.Value", "Unexpected.Field",
-		"Plan.Subscription", "Plan.Connection", "Plan.Window",
+		"Plan.Subscription", "Plan.Connection", "Plan.Window", "Package.Package",
+		// A secret's name, never its value.
+		"Secret",
 		// Made by the vendor (a tool call's id) or the caller (an idempotency
 		// key): matched, though they look like ids.
 		"ToolID", "IdempotencyKey",
@@ -65,12 +69,14 @@ var keptFields = map[string][]string{
 	// AgentBus's own fixed words.
 	"fixed words": {"Kind", "Outcome", "History.From",
 		"From.Kind", "For.Kind",
-		"Added.Kind", "Access", "Mode", "State", "Continuity", "Unkept", "CommandLimit", "Wall.Level", "Wall.Engine",
+		"Added.Kind", "Edited", "Access", "Mode", "ModelSource", "Policy", "State", "Continuity", "Unkept", "CommandLimit", "Wall.Level", "Wall.Engine",
 		"Changes.Files.Change", "Applied.Result", "Applied.By.Kind", "PutAway.Kept", "Discarded.By.Kind",
 		"Failed.Action", "Failed.By.Kind", "Updated.Result", "Updated.By.Kind", "Previewed.Files.Change",
-		"Origin.Kind", "Origin.TurnKind", "By.Kind", "Added.From.Kind",
+		"Origin.Kind", "Origin.TurnKind", "By.Kind", "Added.From.Kind", "SecretSource",
 		// Permission bits AgentBus writes as four octal digits.
-		"Previewed.Files.OldMode", "Previewed.Files.NewMode"},
+		"Previewed.Files.OldMode", "Previewed.Files.NewMode",
+		// Why no diff could be made: fixed wording (workspace.DiffsNoGit).
+		"Changes.DiffsWhy", "Previewed.DiffsWhy"},
 	// A vendor's own words, copied from its reply or the fixed list of its
 	// headers in its harness's registry entry (harness.Plan): matched like
 	// names.

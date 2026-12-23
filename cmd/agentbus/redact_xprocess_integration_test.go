@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"github.com/staysup/agentbus/tokenshape"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,8 +14,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-
-	"github.com/staysup/agentbus/gateway"
 )
 
 // A vendor that refuses a call and quotes the key it was sent, across
@@ -23,6 +22,7 @@ import (
 // control's API holds the refusal's reason with no part of the key, nor of
 // the credential control's relay sent. Both are made up.
 func TestXProcRefusalQuotingAKeyReachesNoRecord(t *testing.T) {
+	t.Parallel()
 	const key = "sk-ant-api03-FAKEfake0123456789FAKEfake0123456789FAKExprocKEY"
 	// It also echoes the credential it got, control's subscription, which
 	// has no prefix a shape would know. Only its model path counts: under
@@ -83,7 +83,7 @@ func TestXProcRefusalQuotingAKeyReachesNoRecord(t *testing.T) {
 	}
 	// No model call carried a token of AgentBus, the first or a later one.
 	for _, s := range sent {
-		if gateway.IsAgentBusToken(s) {
+		if tokenshape.Is(s) {
 			t.Fatalf("a model call carried a token of AgentBus: %q", sent)
 		}
 	}
@@ -142,6 +142,7 @@ func (x *xproc) streamFor(path string) string {
 // 2026-12-09: the runner hid only values it had handled). The key is made
 // up and never sent to any API.
 func TestXProcUnseenAPIKeyReachesNoRecord(t *testing.T) {
+	t.Parallel()
 	const key = "abp_0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
 	folder := t.TempDir()
 	x := startServerUpstream(t, "http://127.0.0.1:9", "claude")
@@ -185,6 +186,7 @@ func TestXProcUnseenAPIKeyReachesNoRecord(t *testing.T) {
 // the key hidden. It also writes it into a file, whose diff (turn.changed) is
 // the person's own file and keeps it, as SECURITY.md says. The key is made up.
 func TestXProcRunnerOnlyKeyReachesNoRecord(t *testing.T) {
+	t.Parallel()
 	const key = "FAKErunnerOnly0123456789abcdef"
 	folder := t.TempDir()
 	x := startServerUpstream(t, "http://127.0.0.1:9", "claude")

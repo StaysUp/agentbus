@@ -115,23 +115,32 @@ func (a *API) updateSession(w http.ResponseWriter, r *http.Request, id string) {
 			writeError(w, http.StatusNotFound, "no such session")
 			return
 		}
-		if _, _, err := a.cfg.Store.SetArchived(event.Event{ID: newEventID(), Time: a.cfg.Now().UTC(), Session: id, Archived: *archive}); err != nil {
-			a.internal(w)
-			return
-		}
-		out.Archived = *archive
 	}
-	if body.Title == nil {
-		writeJSON(w, http.StatusOK, out)
+	err = a.withLive(r, func() error {
+		if archive != nil {
+			if _, _, err := a.cfg.Store.SetArchived(event.Event{ID: newEventID(), Time: a.cfg.Now().UTC(), Session: id, Archived: *archive}); err != nil {
+				return err
+			}
+			out.Archived = *archive
+		}
+		if body.Title == nil {
+			return nil
+		}
+		// known is true here: checked above when a title was sent.
+		ev, err := a.cfg.Store.Rename(event.Event{ID: newEventID(), Time: a.cfg.Now().UTC(), Session: id, Title: t})
+		if err != nil {
+			return err
+		}
+		out.Seq, out.Title, out.OldTitle = ev.Seq, ev.Title, ev.OldTitle
+		return nil
+	})
+	if writeRevoked(w, err) {
 		return
 	}
-	// known is true here: checked above when a title was sent.
-	ev, err := a.cfg.Store.Rename(event.Event{ID: newEventID(), Time: a.cfg.Now().UTC(), Session: id, Title: t})
 	if err != nil {
 		a.internal(w)
 		return
 	}
-	out.Seq, out.Title, out.OldTitle = ev.Seq, ev.Title, ev.OldTitle
 	writeJSON(w, http.StatusOK, out)
 }
 

@@ -108,17 +108,27 @@ func TestListAndStopDetached(t *testing.T) {
 	mine := detached(t, Env(turn, ws), "")
 	stubborn := detached(t, Env(turn, ws), "ignore")
 	theirs := detached(t, Env(other, ""), "")
+	exe, _ := os.Executable()
 	for _, pid := range []int{mine, stubborn} {
 		p, ok := listed(t, pid)
 		if !ok || p.Turn != turn || p.Workspace != ws {
 			t.Fatalf("pid %d listed %t as %+v, want turn %s workspace %s", pid, ok, p, turn, ws)
 		}
+		// Its command line and start time come with its tag. The start is
+		// counted from a boot time in whole seconds on Linux, so it is checked
+		// to the second.
+		if len(p.Args) == 0 || filepath.Base(p.Args[0]) != filepath.Base(exe) {
+			t.Fatalf("pid %d's command line %q, want this test binary %s", pid, p.Args, exe)
+		}
+		if p.Started.IsZero() || p.Started.After(time.Now().Add(time.Second)) {
+			t.Fatalf("pid %d started %v, want a time before now", pid, p.Started)
+		}
 	}
 	if p, ok := listed(t, theirs); !ok || p.Turn != other || p.Workspace != "" {
 		t.Fatalf("the other turn's process listed %t as %+v", ok, p)
 	}
-	if n := Stop(func(p Proc) bool { return p.Turn == turn }, 200*time.Millisecond); n != 2 {
-		t.Fatalf("Stop signalled %d, want 2", n)
+	if st := Stop(func(p Proc) bool { return p.Turn == turn }, 200*time.Millisecond); st != (Stopped{Signalled: 2}) {
+		t.Fatalf("Stop: %+v, want 2 signalled, none left", st)
 	}
 	for _, pid := range []int{mine, stubborn} {
 		testwait.Until(t, "the turn's process to end", func() bool { return !proctest.Alive(pid) })
@@ -126,7 +136,7 @@ func TestListAndStopDetached(t *testing.T) {
 	if !proctest.Alive(theirs) {
 		t.Fatal("another turn's process was stopped")
 	}
-	if n := Stop(func(p Proc) bool { return p.Workspace == ws }, time.Second); n != 0 {
-		t.Fatalf("a second Stop signalled %d, want none", n)
+	if st := Stop(func(p Proc) bool { return p.Workspace == ws }, time.Second); st != (Stopped{}) {
+		t.Fatalf("a second Stop: %+v, want nothing signalled", st)
 	}
 }

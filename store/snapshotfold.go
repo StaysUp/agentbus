@@ -431,9 +431,10 @@ const activitySQL = `SELECT session,
 		WHERE ` + inRange + ` AND session <> ''
 		GROUP BY session`
 
-// usageSQL sums each session's replies in a range: the one read of the list
-// that needs an event's data, so only model.responded rows are read.
-const usageSQL = `SELECT session,
+// usageSums is what usageSQL and usageFromStartSQL add up of each session's
+// replies. Each field is spelled as events_replies spells it, so a read
+// through that index takes them from it.
+const usageSums = `SELECT session,
 			SUM(COALESCE(json_type(data, '$.usage'), 'null') = 'object'),
 			SUM(COALESCE(json_type(data, '$.usage'), 'null') <> 'object'),
 			COALESCE(SUM(json_extract(data, '$.usage.input_tokens')), 0),
@@ -446,10 +447,32 @@ const usageSQL = `SELECT session,
 			COALESCE(SUM(json_extract(data, '$.usage.cache_write_12h_tokens')), 0),
 			COALESCE(MAX(json_extract(data, '$.usage.output_incomplete') = 1), 0),
 			COALESCE(SUM(json_extract(data, '$.cost_usd')), 0),
-			SUM(COALESCE(json_extract(data, '$.cost_complete'), 0) <> 1)
+			SUM(COALESCE(json_extract(data, '$.cost_complete'), 0) <> 1)`
+
+// usageSQL sums each session's replies in a range: the one read of the list
+// that needs an event's data, so only model.responded rows are read. A
+// range is a few new events, found by their seq through events_kind.
+const usageSQL = usageSums + `
 		FROM events
 		WHERE ` + inRange + ` AND kind = 'model.responded' AND session <> ''
 		GROUP BY session`
+
+// usageFromStartSQL is usageSQL for a fold from the start: it reads
+// events_replies end to end, in session order, and never a reply's row
+// (0.7.0: through events_kind it read every reply's row, 9.6 s of a 16.8 s
+// first fold at 50,000 replies; TestFoldFromStartReadsNoReplyRow).
+const usageFromStartSQL = usageSums + `
+		FROM events INDEXED BY events_replies
+		WHERE ` + wholeRange + ` AND kind = 'model.responded' AND session <> ''
+		GROUP BY session`
+
+// usageOf is the read of the replies' usage for a fold from lo.
+func usageOf(lo int64) string {
+	if lo == 0 {
+		return usageFromStartSQL
+	}
+	return usageSQL
+}
 
 // foldRange folds the events with seq in (lo, hi]. Each query reads that
 // range only, through the seq (the rowid), so a small range costs little
@@ -500,7 +523,7 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 	}
 	// The usage and cost of the session's replies: the one part of the list
 	// that reads an event's data, so only the model.responded rows are read.
-	if err := each(usageSQL, func(rows *sql.Rows) error {
+	if err := each(usageOf(lo), func(rows *sql.Rows) error {
 		var id string
 		var u event.Usage
 		var withUsage, usageMissing, costMissing int

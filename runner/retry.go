@@ -64,13 +64,14 @@ func (b *retry) away(now time.Time) time.Duration {
 	return now.Sub(b.since)
 }
 
-// retryLine is the log line for a failed take: status 0 is no answer.
-func retryLine(queue string, status int, wait time.Duration) string {
+// retryLine is the log line for a failed call to control, what (such as "a
+// take" or "a heartbeat"): status 0 is no answer.
+func retryLine(queue, what string, status int, wait time.Duration) string {
 	in := strconv.Itoa(int(wait.Round(time.Second)/time.Second)) + "s"
 	if status == 0 {
 		return "control at " + queue + " is not reachable; retrying in " + in
 	}
-	return "control at " + queue + " answered " + strconv.Itoa(status) + " to a take; retrying in " + in
+	return "control at " + queue + " answered " + strconv.Itoa(status) + " to " + what + "; retrying in " + in
 }
 
 // FinishRetry bounds the wait between tries of a turn's end (untilAnswered)

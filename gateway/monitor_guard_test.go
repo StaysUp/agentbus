@@ -56,7 +56,7 @@ func guardWith(t *testing.T, reply string, rules Rules) (string, []event.Event) 
 	mem := &event.Memory{}
 	g := New(&url.URL{}, anthropic.Adapter{}, mem)
 	b := g.guardReply(context.Background(), &exchange{id: "x1", session: "s1", turn: "t_1"}, rules, nil,
-		io.NopCloser(strings.NewReader(reply)), func() {})
+		io.NopCloser(strings.NewReader(reply)), func(error) {})
 	raw, _ := io.ReadAll(b)
 	b.Close()
 	g.Close()
@@ -163,7 +163,7 @@ func TestGuardFixesMonitorHistory(t *testing.T) {
 		toolReply(true, [2]string{"Monitor", `{"command":"git push"}`}))
 	post(t, srv.URL+"/s/s1/t/t_1/v1/messages", runBody)
 	refusedEvents(t, mem, 1)
-	next := `{"model":"m","stream":true,"messages":[{"role":"user","content":"hi"},` +
+	next := `{"model":"m","stream":true,"tools":[{"name":"Monitor","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"hi"},` +
 		`{"role":"assistant","content":[{"type":"tool_use","id":"toolu_a","name":"AgentBusRefused_Monitor","input":{"command":"git push"}}]},` +
 		`{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_a","content":"<tool_use_error>Error: No such tool available: AgentBusRefused_Monitor</tool_use_error>","is_error":true}]}]}`
 	post(t, srv.URL+"/s/s1/t/t_1/v1/messages", next)

@@ -17,13 +17,24 @@ release, though it never sees a token.
 
 1. **Tag the cockpit first.** The release packs the cockpit at the tag of the same name
    (`tools/pack-cockpit.sh`), so `StaysUp/agentbus-cockpit` needs `vX.Y.Z` before this repo does.
+   **Tag the registry too.** The release packs the registry's packages at the tag of the same
+   name (`tools/pack-registry.sh`), so `StaysUp/agentbus-registry` needs `vX.Y.Z` as well. A dry
+   run packs the registry's `main`.
 2. **Write the notes.** Add `release-notes/vX.Y.Z.md` on `main`, reviewed like any change. It
    becomes the release body word for word. In the same change, run
    `sh tools/changelog-join.sh X.Y.Z`. It moves every file in `changes/` into `CHANGELOG.md`
    under the new version, and removes them. The tag check refuses a tag whose `CHANGELOG.md`
    lacks the version or whose `changes/` still holds a change file.
 3. **Run the live check.** AGENTS.md asks for one before every release: a real runner on another
-   machine, connected to control on this one, running a turn.
+   machine, connected to control on this one, running a turn. `--remote-runner` does it with the
+   Lima VM `agentbus-dev` as the other machine. It installs the build of a dry run of `main`
+   (see Dry run below), so nothing is built on a laptop. Download the run's `release` artifact,
+   and set `AGENTBUS_VERSION` to the version its tarballs name (`agentbus_VERSION_linux_arm64.tar.gz`).
+   Not beside a gate on this machine:
+   ```sh
+   gh run download RUN_ID -R staysup/agentbus -n release -D /tmp/agentbus-dry
+   AGENTBUS_RELEASE_URL=file:///tmp/agentbus-dry AGENTBUS_VERSION=VERSION sh tools/launch-check.sh --remote-runner
+   ```
 4. **Push `main`, then tag it and push the tag.** The tag must be on `main`, and a plain
    `vX.Y.Z`. The workflow refuses a prerelease such as `v0.7.0-rc.1`, because the newest release
    is what install.sh and Homebrew take.
@@ -42,9 +53,11 @@ release, though it never sees a token.
    sources. Add a demo video by hand if there is one (`gh release upload vX.Y.Z FILE`). Then check
    both install paths:
    ```sh
-   AGENTBUS_VERSION=X.Y.Z sh tools/launch-check.sh
+   AGENTBUS_VERSION=X.Y.Z sh tools/launch-check.sh --remote-runner
    AGENTBUS_VERSION=X.Y.Z sh tools/launch-check.sh --brew
    ```
+   `--remote-runner` also joins the VM to the check's control and runs a turn there, with the
+   release installed in the VM too. It starts the VM only if it is stopped, and then stops it.
 
 The notes live in a file, not in the tag's message, because a file is reviewed with the code,
 and git drops tag-message lines that start with `#`, which Markdown headings need.

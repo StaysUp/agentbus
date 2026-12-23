@@ -3,7 +3,7 @@ package main
 // The person's first API key, and control's turn keys (0.6.15, his call
 // 2026-12-09).
 //
-// Every key is the same kind (api/keys.go): control keeps only its hash, in
+// Every key has a policy, Direct for this one (api/keys.go): control keeps only its hash, in
 // the queue. The first one is made at setup, or on an upgrade is the token
 // the data folder kept before, so nothing breaks. Its value is written once,
 // to the token file (0600), as before: the file holds it only until the
@@ -27,6 +27,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/staysup/agentbus/tokenshape"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -34,8 +35,8 @@ import (
 
 	"github.com/staysup/agentbus/api"
 	"github.com/staysup/agentbus/event"
-	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/redact"
 	"github.com/staysup/agentbus/store"
@@ -76,12 +77,12 @@ func firstKey(home string, q *queue.Queue, st *store.Store, now time.Time) (show
 	upgrade := statErr == nil
 	// The file first, then its hash: a stop between the two leaves the file,
 	// which the next start takes as key one.
-	tok, err := loadToken(file, gateway.PersonTokenPrefix)
+	tok, err := loadToken(file, tokenshape.PersonTokenPrefix)
 	if err != nil {
 		return "", "", err
 	}
 	redact.Known.Pin(tok)
-	k, _, err := q.CreateKey(queue.DefaultTeam, firstKeyName, false, "", api.HashOf(tok), now)
+	k, _, err := q.CreateKey(queue.DefaultTeam, firstKeyName, false, policy.Direct, "", api.HashOf(tok), now)
 	if err != nil {
 		return "", "", err
 	}

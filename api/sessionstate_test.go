@@ -14,6 +14,7 @@ import (
 // call shows as waiting-for-approval only while its turn works, and a stop
 // shows as canceled at once.
 func TestSessionShowsItsLatestTurnsState(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	sess := e.newSession(t, "/tmp", true)
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"session":"`+sess+`","agent":"claude","prompt":"hi"}`)))

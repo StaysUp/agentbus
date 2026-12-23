@@ -57,6 +57,17 @@ var ErrUnknownEvent = errors.New("queue: unknown on event")
 type Maker struct {
 	Session string `json:"session"`
 	Turn    string `json:"turn"`
+	// Key: the API key that registered it, when no turn did. A delivery it
+	// makes is made by its maker (Links.MadeBy, Ref).
+	Key string `json:"key,omitempty"`
+}
+
+// Ref is m as a link of a maker chain (live.go): its turn, else its key.
+func (m Maker) Ref() string {
+	if m.Turn != "" {
+		return m.Turn
+	}
+	return m.Key
 }
 
 // Delivery, set on a turn create, records a turn.completed on in the SAME
@@ -260,25 +271,37 @@ func (q *Queue) GetOn(team, id string) (On, error) {
 // inside the delivery's own transaction and give up the crash-safe re-delivery
 // the sweep relies on (deliver-first, deduped by on_fires, survives a restart).
 func (q *Queue) RemoveOn(team, id string) error {
+	return q.RemoveOnBy(team, id, "")
+}
+
+// RemoveOnBy is RemoveOn asked by by, a key id (key_...) or turn id: checked
+// in the same transaction as the removal, so a caller whose chain was revoked
+// first gets ErrTreeRevoked and removes nothing.
+func (q *Queue) RemoveOnBy(team, id, by string) error {
 	q.watchMu.Lock()
 	defer q.watchMu.Unlock()
 
-	res, err := q.db.Exec(`UPDATE ons SET off = ? WHERE id = ? AND team = ? AND off IS NULL`, nanos(q.now()), id, team)
-	if err != nil {
-		return fmt.Errorf("queue: remove on: %w", err)
-	}
-	if n, _ := res.RowsAffected(); n > 0 {
-		return nil
-	}
-	var one int
-	switch err := q.db.QueryRow(`SELECT 1 FROM ons WHERE id = ? AND team = ?`, id, team).Scan(&one); {
-	case errors.Is(err, sql.ErrNoRows):
-		return ErrNotFound
-	case err != nil:
-		return fmt.Errorf("queue: remove on: %w", err)
-	default:
-		return nil // already off
-	}
+	return q.tx(func(tx *sql.Tx) error {
+		if err := live(tx, team, []string{by}); err != nil {
+			return err
+		}
+		res, err := tx.Exec(`UPDATE ons SET off = ? WHERE id = ? AND team = ? AND off IS NULL`, nanos(q.now()), id, team)
+		if err != nil {
+			return fmt.Errorf("queue: remove on: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			return nil
+		}
+		var one int
+		switch err := tx.QueryRow(`SELECT 1 FROM ons WHERE id = ? AND team = ?`, id, team).Scan(&one); {
+		case errors.Is(err, sql.ErrNoRows):
+			return ErrNotFound
+		case err != nil:
+			return fmt.Errorf("queue: remove on: %w", err)
+		default:
+			return nil // already off
+		}
+	})
 }
 
 // ListOns returns the team's live (not off) ons, oldest first.
@@ -408,7 +431,7 @@ func (q *Queue) FireOns(team string, ended func(turn string) (bool, error), to f
 		if err != nil {
 			return n, err
 		}
-		did, why, err := q.deliverResult(team, p.id, p.session, mk.Turn, j, to, name, agent, budget, nil)
+		did, why, err := q.deliverResult(team, p.id, p.session, mk, j, to, name, agent, budget, nil)
 		if errors.Is(err, ErrFull) {
 			return n, nil // the queue is full: try again later, the on is still live
 		}

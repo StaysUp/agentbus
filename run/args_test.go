@@ -70,11 +70,12 @@ func TestInstructionsDefault(t *testing.T) {
 	}
 	for _, resume := range []string{"", "r-1"} {
 		a := turnArgs(hn("claude"), got, resume, "", Writes{}, settings.Policy{}, "hi")
-		if i := slices.Index(a, "--append-system-prompt"); i < 0 || a[i+1] != want || a[len(a)-1] != "hi" {
+		// claude reads the prompt on stdin (harness.StdinPrompter).
+		if i := slices.Index(a, "--append-system-prompt"); i < 0 || a[i+1] != want || slices.Contains(a, "hi") {
 			t.Errorf("claude resume %q: %q", resume, a)
 		}
 		a = turnArgs(hn("codex"), got, resume, "", Writes{}, settings.Policy{}, "hi")
-		if i := slices.Index(a, "developer_instructions="+quoteTOML(want)); i < 1 || a[i-1] != "-c" || a[len(a)-1] != "hi" {
+		if i := slices.Index(a, "developer_instructions="+quoteTOML(want)); i < 1 || a[i-1] != "-c" || a[len(a)-1] != "-" || slices.Contains(a, "hi") {
 			t.Errorf("codex resume %q: %q", resume, a)
 		}
 	}
@@ -205,6 +206,12 @@ func TestAgentText(t *testing.T) {
 	}
 	if got := agentText("", "Reviews Go changes."); got != "" {
 		t.Errorf("no saved agent: %q", got)
+	}
+	// A role of many lines, at the 16 KiB limit, is told whole.
+	role := "Reviews Go changes.\n\nRead the diff.\nReport findings with P levels.\n"
+	role += strings.Repeat("r", 16<<10-len(role))
+	if got, want := agentText("Reviewer", role), "You are the AgentBus agent \"Reviewer\". What you are for: "+strings.TrimSpace(role); got != want {
+		t.Errorf("a long role is not told whole: %d bytes, want %d", len(got), len(want))
 	}
 }
 

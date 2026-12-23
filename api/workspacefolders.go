@@ -32,7 +32,7 @@ func (a *API) createMultiWorkspace(w http.ResponseWriter, r *http.Request, body 
 	}
 	// Direct works in the person's folders as they are, with no copy and no
 	// wall, so several folders add nothing there (his call, 2026-11-23).
-	if body.Sandbox != nil && !*body.Sandbox {
+	if body.mode() == store.ModeDirect {
 		writeError(w, http.StatusBadRequest, "a workspace with several folders needs mode copy or sandbox; a direct workspace has one folder")
 		return
 	}
@@ -56,7 +56,7 @@ func (a *API) createMultiWorkspace(w http.ResponseWriter, r *http.Request, body 
 		}
 		parts = append(parts, f.Folder, f.FolderRef)
 	}
-	hash := requestHash(withMaker(parts, maker)...)
+	hash := body.hashOr(requestHash(withMaker(parts, maker)...))
 	// A retry of a workspace already made gets it, whatever its machine's
 	// runner does now.
 	if done := a.workspaceByKey(w, body.IdempotencyKey, hash); done {
@@ -69,11 +69,11 @@ func (a *API) createMultiWorkspace(w http.ResponseWriter, r *http.Request, body 
 	sb := true
 	made := event.Event{Machine: conn, Sandbox: &sb, Mode: body.eventMode(), Folders: folders, Origin: maker}
 	if len(typed) > 0 {
-		a.typedWorkspace(w, conn, typed, body.IdempotencyKey, hash, made)
+		a.typedWorkspace(w, r, conn, typed, body.IdempotencyKey, hash, body.sentHash, made)
 		return
 	}
 	id := queue.NewID("ws_")
-	a.idempotentCreate(w, event.WorkspaceCreated, "$.workspace", body.IdempotencyKey, hash, workspaceConflict, id,
+	a.idempotentCreate(w, r, event.WorkspaceCreated, "$.workspace", body.IdempotencyKey, hash, workspaceConflict, id,
 		func() (event.Event, bool) {
 			made.ID, made.Kind, made.Time, made.Workspace = "wc_"+id, event.WorkspaceCreated, a.cfg.Now().UTC(), id
 			return made, true
@@ -218,7 +218,8 @@ func lastPart(p string) string {
 // folderName makes n a name a folder can sit under in a copy on any disk: one
 // path part of letters, digits, '.', '_' and '-' (each other character is a
 // '-', so two names that differ only in accents or case form never reach one
-// disk as one folder), at most maxFolderName bytes, and not . or .. or .git.
+// disk as one folder), at most maxFolderName bytes, and not . or .. or a
+// spelling of .git (workspace.IsDotGit: .git., say).
 func folderName(n string) string {
 	b := []byte{}
 	for _, r := range n {
@@ -233,7 +234,7 @@ func folderName(n string) string {
 		}
 	}
 	out := string(b)
-	if out == "" || strings.Trim(out, ".") == "" || strings.EqualFold(out, ".git") {
+	if out == "" || strings.Trim(out, ".") == "" || workspace.IsDotGit(out) {
 		return "folder"
 	}
 	return out

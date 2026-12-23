@@ -37,6 +37,7 @@ func workspaceRecord(t *testing.T, e *env, id string) store.Workspace {
 // A person who starts a session picks the agent and the folder only:
 // AgentBus picks the workspace from the agent's mode.
 func TestSessionFromFolderTakesAgentsMode(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	copier := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copier","harness":"claude","access":"subscription","mode":"copy"}`)
@@ -112,6 +113,7 @@ func TestSessionFromFolderTakesAgentsMode(t *testing.T) {
 // agent more room than its mode is refused with 409, and nothing is
 // recorded, neither a session nor a workspace.
 func TestSessionNamingWiderWorkspaceRefused(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	boxed := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Boxed","harness":"claude","access":"subscription","mode":"sandbox"}`)
@@ -140,6 +142,7 @@ func TestSessionNamingWiderWorkspaceRefused(t *testing.T) {
 // A session keeps the workspace it was made with: later sessions of the
 // folder make their own, and its next turn runs in its own.
 func TestSessionFromFolderKeepsItsWorkspace(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	copier := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copier","harness":"claude","access":"subscription","mode":"copy"}`)
@@ -174,6 +177,7 @@ func TestSessionFromFolderKeepsItsWorkspace(t *testing.T) {
 // An idempotency key sent twice gives the same session and the same
 // workspace, and makes one of each.
 func TestSessionFromFolderIdempotent(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	copier := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copier","harness":"claude","access":"subscription","mode":"copy"}`)

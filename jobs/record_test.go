@@ -31,7 +31,7 @@ func TestRecordRoute(t *testing.T) {
 	srv := httptest.NewServer(s)
 	t.Cleanup(func() { srv.Close(); q.Close(); st.Close() })
 	startFinisher(t, s)
-	a, b := enroll(t, srv, 1), enroll(t, srv, 1)
+	a, b := enroll(t, srv, 1), enrollOther(t, srv, 1)
 	makeJob(t, q, queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"})
 	var taken TakenWork
 	if code := send(t, srv, a.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken); code != 200 {
@@ -63,7 +63,7 @@ func TestRecordRoute(t *testing.T) {
 	if len(recs) != 2 {
 		t.Fatalf("%d events stored, want 2", len(recs))
 	}
-	if all, _ := st.After(0, store.Filter{}, 100); len(all) != 4 || !strings.Contains(string(all[0].Data), `"kind":"runner.enrolled","time"`) || !strings.Contains(string(all[0].Data), a.Runner.ID) {
+	if all, _ := st.After(0, store.Filter{}, 100); len(all) != 4 || !strings.Contains(string(all[0].Data), `"kind":"runner.enrolled","time"`) || !strings.Contains(string(all[0].Data), `"runner":"`+testConnector+`"`) || strings.Contains(string(all[0].Data), a.Runner.ID) {
 		t.Fatalf("%d events, first %s", len(all), all[0].Data)
 	}
 	for _, r := range recs {

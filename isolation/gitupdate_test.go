@@ -200,8 +200,17 @@ func TestUpdatePriorHeadUndoesTheMerge(t *testing.T) {
 		t.Fatal("the merge did not bring theirs.txt into the copy")
 	}
 	// Undo: restore to the pre-update head drops the merge, keeps the session's work.
-	if err := b.RestoreTo(s, res.PriorHead); err != nil {
+	// Rollback is not staged Discard: a merge that control cannot record must
+	// still be undone when an unreadable new file cannot be backed up.
+	fixture(t, s.Dir, map[string]string{"unrecorded-merge.tmp": "temporary merge work"})
+	if err := os.Chmod(filepath.Join(s.Dir, "unrecorded-merge.tmp"), 0); err != nil {
 		t.Fatal(err)
+	}
+	if err := b.RollbackUpdate(s, res.PriorHead); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(s.Dir, "unrecorded-merge.tmp")); !os.IsNotExist(err) {
+		t.Fatal("rollback did not clean the temporary merge work")
 	}
 	if _, err := os.Stat(filepath.Join(s.Dir, "theirs.txt")); !os.IsNotExist(err) {
 		t.Fatal("restoring the prior head did not undo the merge (theirs.txt remains)")

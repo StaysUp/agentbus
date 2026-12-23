@@ -44,7 +44,7 @@ func ownLoginWallAfter(t *testing.T, ownLogin bool, access, standIn string, afte
 	}
 	t.Cleanup(func() { st.Close() })
 	var got Wall
-	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)),
+	e, err := New(Config{TurnTempRoot: testTurnTempRoot(t), TurnTempOwner: "test", Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 		Homes: homes, HomesMade: filepath.Join(data, "homes-made"),
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Env: os.Environ()}, nil
@@ -53,7 +53,7 @@ func ownLoginWallAfter(t *testing.T, ownLogin bool, access, standIn string, afte
 			got = w
 			return nil, "", errWallSeen
 		},
-		WallFolders: func() ([]string, string) { return []string{copies}, data },
+		WallFolders: func() ([]string, []string) { return []string{copies}, []string{data} },
 		WallFiles:   filepath.Join(copies, "walls"), Logf: func(string, ...any) {}})
 	if err != nil {
 		t.Fatal(err)
@@ -111,7 +111,7 @@ func TestOwnLoginWall(t *testing.T) {
 	if len(own.Hide) != 0 {
 		t.Errorf("an own-login turn's wall hides %v, want none of the tool's login", own.Hide)
 	}
-	if own.Data == "" || !slices.Contains(hidden(ownSet), resolvedPath(own.Data)) {
+	if len(own.Data) != 1 || !slices.Contains(hidden(ownSet), resolvedPath(own.Data[0])) {
 		t.Errorf("an own-login turn's wall does not hide the data folder %q: %v", own.Data, hidden(ownSet))
 	}
 	for _, h := range hidden(ownSet) {

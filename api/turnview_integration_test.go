@@ -18,6 +18,7 @@ import (
 // the person does: the baseline's 404 for another session's turn without
 // ?session= is gone. A turn outside the tree is refused, by id or by query.
 func TestTurnTokenReadsTreeTurnsByID(t *testing.T) {
+	t.Parallel()
 	e, dir := askEnv(t)
 	psess := e.newSession(t, t.TempDir(), true)
 	p := startTurn(t, e, `{"session":"`+psess+`","agent":"claude","prompt":"parent"}`)
@@ -64,6 +65,7 @@ func TestTurnTokenReadsTreeTurnsByID(t *testing.T) {
 // A turn token's search leaves out its own turn, so the search call itself is
 // never a hit. The main token's search finds every turn.
 func TestSearchLeavesOutTheSearchingTurn(t *testing.T) {
+	t.Parallel()
 	e, dir := childEnv(t)
 	sess := e.newSession(t, t.TempDir(), true)
 	s := startTurn(t, e, `{"session":"`+sess+`","agent":"claude","prompt":"the first needle"}`)
@@ -102,6 +104,7 @@ func TestSearchLeavesOutTheSearchingTurn(t *testing.T) {
 // and can still take a turn, archiving is never refused for a running turn,
 // and the default list hides it while archived=true still shows it.
 func TestCloseSession(t *testing.T) {
+	t.Parallel()
 	e, dir := askEnv(t)
 	ref, machine := e.folderRef(t, t.TempDir())
 	ws := e.makeWorkspace(t, ref, machine, true)
