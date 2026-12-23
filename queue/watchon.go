@@ -29,8 +29,8 @@ package queue
 //     command) and holds a result, has not read a turn of X, or whose X is
 //     itself in flight, recursively.
 //
-// A turn is read when the on has an on_fires row for it: delivered, refused
-// or held. The turns that had ended when the on was made get a row marked
+// A turn is read when the on has an on_fires row for it: delivered, refused,
+// held, or no result (noResult). The turns that had ended when the on was made get a row marked
 // beforeOn as it is made (RegisterWatchOn, markBefore), in the same write, so
 // no time comparison decides which turns are the on's. Their turn.ended may
 // sit before the on's cursor or after it (control writes turn.ended after the
@@ -471,6 +471,11 @@ func (q *Queue) handWatched(team, event, session string, e RecordEvent, to func(
 	if err != nil {
 		return 0, false, err
 	}
+	// The one place that decides whether an ended turn is a result, for every
+	// kind of on: a continue dropped for a later turn (retry.go) never ran, so
+	// it is read and is no one's result. Its row says so (noResult), and
+	// whatever picks a result reads that.
+	dropped := j.Reason == ReasonSuperseded
 	for _, o := range ons {
 		// An on starts reading after its own cursor: an event at or before it
 		// is not its own (made before it, or read before the shared position).
@@ -494,7 +499,9 @@ func (q *Queue) handWatched(team, event, session string, e RecordEvent, to func(
 			continue
 		}
 		did, why, held := "", "", ""
-		if o.report == OnReportDone {
+		if dropped {
+			why = noResult
+		} else if o.report == OnReportDone {
 			held = j.Turn
 		} else {
 			budget, err := limitsOf(o.limits)
@@ -713,6 +720,10 @@ type reader interface {
 // ended when the on was made: the on never reads it, and never sends it.
 const beforeOn = "ended before the on was made"
 
+// noResult is the error column of an on_fires row for a turn the on read that
+// is no result (handWatched): the on never holds it and never sends it.
+const noResult = "superseded: it never ran"
+
 // markBefore marks every turn of session that has ended, as of tx, as one on
 // onID will never read (beforeOn). RegisterWatchOn calls it in the write that
 // makes the on.
@@ -726,7 +737,7 @@ func markBefore(tx *sql.Tx, team, onID, session string) error {
 }
 
 // lastRead is the result a done on over session sends: of the turns it has
-// read itself (never one marked beforeOn), the one that ended last, by the
+// read itself (never one marked beforeOn or noResult), the one that ended last, by the
 // queue's end numbers (end_seq, endNumbers): never a clock, which ties at
 // its resolution, and never the record's order, in which control writes a
 // turn stopped while queued at once and a started one's end late. "" when
@@ -734,8 +745,8 @@ func markBefore(tx *sql.Tx, team, onID, session string) error {
 func lastRead(db reader, team, onID, session string) (string, error) {
 	var turn string
 	switch err := db.QueryRow(`SELECT j.turn FROM jobs j JOIN on_fires f ON f.on_id = ? AND f.key = j.turn
-		WHERE j.team = ? AND j.kind = ? AND j.session = ? AND j.ended IS NOT NULL AND f.error != ?
-		ORDER BY j.end_seq DESC LIMIT 1`, onID, team, KindTurn, session, beforeOn).Scan(&turn); {
+		WHERE j.team = ? AND j.kind = ? AND j.session = ? AND j.ended IS NOT NULL AND f.error NOT IN (?, ?)
+		ORDER BY j.end_seq DESC LIMIT 1`, onID, team, KindTurn, session, beforeOn, noResult).Scan(&turn); {
 	case errors.Is(err, sql.ErrNoRows):
 		return "", nil
 	case err != nil:

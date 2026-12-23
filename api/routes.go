@@ -279,6 +279,7 @@ var routes = slices.Concat([]route{
 			"The reply comes at once; the turn reads canceled once the tree has ended. " +
 			"The session's next turn continues after it, and the model is told that the person stopped it. " +
 			"A second stop while it is stopping gets 202 again and sends nothing more. " +
+			"A stop of a turn that failed because its model's vendor could not be reached stops the retry that goes on with it, and the reply names that retry; 409 when none is left. A stop sent after such a turn's agent exited, while its runner still reports, gets 202 and no retry follows; the turn still reads failed. " +
 			"The turn id of a message offered as a note (steer offered, state pending) withdraws the message: it is never given and never runs, as DELETE /api/v0/sessions/{id}/messages/{message} does; 409 while the working turn is giving it to its model. No body is read.",
 		replies: []reply{ok(202, Stopping{}, "The turn is stopping."),
 			fail(404, "This service keeps no queue, or no turn has this id."),

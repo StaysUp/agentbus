@@ -572,18 +572,21 @@ func (a *API) notStarted(w http.ResponseWriter, j queue.Job) {
 	}
 }
 
-// turnEnded says the record shows the turn ended: its job may still be
-// finishing. A turn this record does not hold, as on a server whose runner
+// recordEnd is the state the record shows the turn ended with, "" while it
+// shows none: its job may still be finishing. A turn this record does not hold, as on a server whose runner
 // keeps its own, is not known to have ended.
-func (a *API) turnEnded(id string) bool {
+func (a *API) recordEnd(id string) string {
 	list, err := a.cfg.Store.Turns(store.TurnQuery{Turn: id, Limit: 1})
-	return err == nil && len(list.Turns) == 1 && list.Turns[0].State != store.TurnWorking
+	if err != nil || len(list.Turns) != 1 || list.Turns[0].State == store.TurnWorking {
+		return ""
+	}
+	return list.Turns[0].State
 }
 
 // Stopping is the answer to a stop.
 type Stopping struct {
 	Session string `json:"session" doc:"The turn's session."`
-	Turn    string `json:"turn" doc:"The turn being stopped. It reads canceled once its process tree has ended; a submitted turn at once."`
+	Turn    string `json:"turn" doc:"The turn being stopped: the one asked for, or the retry that goes on with it. It reads canceled once its process tree has ended; a submitted turn at once."`
 }
 
 const (
@@ -602,11 +605,26 @@ func (a *API) stopTurn(w http.ResponseWriter, r *http.Request, id string) {
 	j, err := a.cfg.Queue.JobByTurn(queue.DefaultTeam, id)
 	switch {
 	case err == nil:
-		if j.Ended != nil || (started(j) && a.turnEnded(id)) {
+		// A turn that failed as its vendor could not be reached has ended, but
+		// a continue may go on with its work: the stop then stops that one
+		// (queue.CancelBy).
+		//
+		// While its job has not ended, a stop is recorded on the job, also
+		// once the record shows its agent failed: the job's end then makes no
+		// continue (queue.End). One the record shows completed or canceled
+		// gets no continue, and a stop recorded on it could only change how
+		// its job ends, so it is refused as ended.
+		over := j.Ended != nil && j.Reason != queue.ReasonContinued
+		if j.Ended == nil && started(j) {
+			s := a.recordEnd(id)
+			over = s != "" && s != store.TurnFailed
+		}
+		if over {
 			writeError(w, http.StatusConflict, turnNotRunning)
 			return
 		}
-		switch _, err := a.cfg.Queue.CancelBy(queue.DefaultTeam, j.ID, callerRef(r)); {
+		c, err := a.cfg.Queue.CancelBy(queue.DefaultTeam, j.ID, callerRef(r))
+		switch {
 		case writeRevoked(w, err):
 			return
 		case errors.Is(err, queue.ErrClaimed):
@@ -616,7 +634,13 @@ func (a *API) stopTurn(w http.ResponseWriter, r *http.Request, id string) {
 			a.internal(w)
 			return
 		}
-		writeJSON(w, http.StatusAccepted, Stopping{turnSession(j), id})
+		// It had ended, or ended before the stop reached it, and nothing goes
+		// on with it.
+		if c.ID == j.ID && c.Ended != nil && !c.CancelRequested {
+			writeError(w, http.StatusConflict, turnNotRunning)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, Stopping{turnSession(c), c.Turn})
 		return
 	case !errors.Is(err, queue.ErrNotFound):
 		a.internal(w)
