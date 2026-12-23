@@ -74,7 +74,9 @@ func TestCheckAppSpecInvalid(t *testing.T) {
 		{"unknown operation", func(t *toolreg.Tool) { t.Run.App.Steps[0].OperationID = "flyTurn" }},
 		{"operation with an unfillable path param", func(t *toolreg.Tool) {
 			// callContext's path has {call}, which the app runtime cannot fill.
+			// The step gives its id, so the path is what is refused.
 			t.Run.App.Steps[0].OperationID = "callContext"
+			t.Run.App.Steps[0].Parameters = map[string]any{"id": "t_1"}
 			t.Run.App.Steps[0].RequestBody = nil
 			t.Run.App.Steps[0].Outputs = nil
 		}},
@@ -91,6 +93,63 @@ func TestCheckAppSpecInvalid(t *testing.T) {
 				t.Fatalf("case %q accepted; expected a refusal", c.name)
 			}
 		})
+	}
+}
+
+// The app runtime fills only {id} in a path. A step on an operation whose path
+// has any other parameter is refused at save, whatever the parameter is called:
+// {message} (getMessage, withdrawMessage) and {kind} (getPackage) came after a
+// check that named only {call} and {n}, and such a step was saved and got 404
+// on every call. A step on an operation with no other parameter is never
+// refused for its path. Each step gives its id where the path has one.
+func TestCheckAppPathParams(t *testing.T) {
+	t.Parallel()
+	a := &API{byOp: opIndex()}
+	forPath := 0
+	for op, rt := range a.byOp {
+		other := false
+		for _, seg := range strings.Split(rt.path, "/") {
+			other = other || (strings.HasPrefix(seg, "{") && seg != "{id}")
+		}
+		step := toolreg.Step{StepID: "one", OperationID: op}
+		if strings.Contains(rt.path, "{id}") {
+			step.Parameters = map[string]any{"id": "x_1"}
+		}
+		tool := toolreg.Tool{
+			Name:        "read_thing",
+			Description: "Read one thing.",
+			Inputs:      map[string]any{"type": "object", "properties": map[string]any{}},
+			Run:         toolreg.Run{Kind: toolreg.RunApp, App: &toolreg.App{Steps: []toolreg.Step{step}}},
+		}
+		if why := toolreg.Check(&tool); why != "" {
+			t.Fatalf("%s: structure refused: %s", op, why)
+		}
+		why := a.checkApp(tool)
+		refusedForPath := strings.Contains(why, "has a path an app cannot fill")
+		switch {
+		case other && why == "":
+			t.Errorf("a step on %s %s was accepted; the app runtime fills only {id}, so every call of it gets 404", rt.method, rt.path)
+		case !other && refusedForPath:
+			t.Errorf("a step on %s %s was refused for its path, which has no parameter but {id}: %s", rt.method, rt.path, why)
+		case refusedForPath:
+			forPath++
+		}
+	}
+	if forPath == 0 {
+		t.Fatal("no step was refused for its path: the route table has no operation to test this with")
+	}
+}
+
+// A single-operation tool fills only {id} in a path too, so no route it may
+// run (one with a built-in tool, or wrappable) has another path parameter.
+// checkTools holds the built-in tools to it at start; nothing else checks a
+// route marked wrappable.
+func TestToolRoutesHaveOnlyIDInPath(t *testing.T) {
+	t.Parallel()
+	for i := range routes {
+		if rt := &routes[i]; routeServableAsTool(rt) && !onlyIDInPath(rt.path) {
+			t.Errorf("%s %s may run as a tool, but a tool fills only {id} in its path", rt.method, rt.path)
+		}
 	}
 }
 

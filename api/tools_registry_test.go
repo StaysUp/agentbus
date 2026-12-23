@@ -305,6 +305,29 @@ func TestAddAppRejectsStreamingSteps(t *testing.T) {
 	}
 }
 
+// An app step on GET /api/v0/sessions/{id}/messages/{message} can never run:
+// the app runtime fills only {id}. Saving it is refused, as for {call}, and
+// nothing is stored. A step on GET /api/v0/sessions/{id} is saved.
+func TestAddAppRejectsStepsWithAPathItCannotFill(t *testing.T) {
+	t.Parallel()
+	e := mcpEnv(t)
+	post := func(name, op string) (int, string) {
+		body := `{"name":"` + name + `","description":"Read one","where":"control","inputs":{"type":"object","properties":{}},` +
+			`"run":{"kind":"app","app":{"steps":[{"stepId":"read","operationId":"` + op + `","parameters":{"id":"s_1"}}]}}}`
+		resp, out := do(t, e.req(t, "POST", "/api/v0/tools", strings.NewReader(body)))
+		return resp.StatusCode, out
+	}
+	if code, out := post("read_message", "getMessage"); code != 400 || !strings.Contains(out, "getMessage") || !strings.Contains(out, "cannot fill") {
+		t.Fatalf("POST app with a getMessage step: want a 400 that says its path cannot be filled, got %d %s", code, out)
+	}
+	if resp, out := do(t, e.req(t, "GET", "/api/v0/tools/read_message", nil)); resp.StatusCode != 404 {
+		t.Fatalf("refused app was saved: %d %s", resp.StatusCode, out)
+	}
+	if code, out := post("read_session", "getSession"); code != 201 {
+		t.Fatalf("POST app with a getSession step: want 201, got %d %s", code, out)
+	}
+}
+
 // A tool's MCP hints come from the ROUTE it runs, not from its name or any
 // claim it makes (decision 9: nothing about a tool is trusted). The same name
 // on a GET route is read-only and on a POST route is not.

@@ -383,10 +383,10 @@ func (a *API) checkApp(def toolreg.Tool) string {
 			return "step " + strconv.Quote(s.StepID) + ": streaming operation " + s.OperationID + " cannot run as an app step"
 		}
 		// The app runtime fills only {id} in a path. An operation with another
-		// path parameter ({call}, {n}) would 404 at run time, so it is refused
-		// at save rather than accepted and always broken (found in review
-		// 2026-11-19). checkTools refuses the same for a single-operation tool.
-		if strings.Contains(rt.path, "{call}") || strings.Contains(rt.path, "{n}") {
+		// path parameter would 404 at run time, so it is refused at save rather
+		// than accepted and always broken (found in review 2026-11-19).
+		// checkTools refuses the same for a single-operation tool.
+		if !onlyIDInPath(rt.path) {
 			return "step " + strconv.Quote(s.StepID) + ": operation " + s.OperationID + " has a path an app cannot fill (only {id} is supported)"
 		}
 		bodyFields := structFields(rt.body)
