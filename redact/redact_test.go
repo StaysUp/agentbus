@@ -286,6 +286,10 @@ func TestOrdinaryTextPassesUnchanged(t *testing.T) {
 		// A prefix inside a longer word is no prefix, underscore or not (#570).
 		"myxoxb-1234567890-abcdefghij and task_list_ghp_cache stay",
 		"set use_hf_hub_download and my_npm_config_cache_dir",
+		// AgentBus's own prefixes inside snake_case names (review of #604).
+		"mean_abs_percentage_error",
+		"get_abs_path_from_config(x)",
+		"user_abt_experiment_group_name",
 		"",
 	} {
 		if got := String(s); got != s {

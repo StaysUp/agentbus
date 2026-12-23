@@ -227,7 +227,8 @@ There, also hidden:
   `rk_test_`, PyPI's `pypi-`, Docker Hub's `dckr_pat_`, DigitalOcean's `dop_v1_` `doo_v1_`
   `dor_v1_`, SendGrid's `SG.<22 chars>.<43 chars>`, and a PEM private key from its `BEGIN` line
   through its `END` line. A prefix counts at the start of a word or right after an `_`
-  (`invalid_auth_xoxb-...`), not inside a longer word.
+  (`invalid_auth_xoxb-...`), not inside a longer word. Right after an `_`, AgentBus's own count only
+  with a digit in what follows, so a name such as `mean_abs_percentage_error` stays.
 - **A value after a label** and `:` or `=`: `api_key`, `access_key`, `secret_key` and `private_key`
   (with `_`, `-` or nothing between the words), `secret`, `password`, `passphrase`, `cookie` and
   `credential` (each also plural), and `token`, `passwd` and `authorization`. The label may be
