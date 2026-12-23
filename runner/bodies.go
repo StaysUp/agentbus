@@ -27,6 +27,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"slices"
 	"unicode/utf8"
 
@@ -274,7 +275,7 @@ func (at *attempt) setOwe(x string, o owe) {
 // the outbox's next pass. (Fable 2026-12-23: a pass stopped after 100
 // batches, 25 MB at one part a batch, and a flush read it as failed.)
 func (at *attempt) sendBodies(ctx context.Context, session string, final bool) (took, answered bool) {
-	for {
+	for range maxBodyBatches {
 		if !final && ctx.Err() != nil {
 			return false, false
 		}
@@ -315,23 +316,32 @@ func (at *attempt) sendBodies(ctx context.Context, session string, final bool) (
 		at.fives = 0
 		at.mu.Unlock()
 		at.r.saveOutbox(at, session, at.sent.after)
-		if at.sent.moved() == was {
+		if at.sent.moved().same(was) {
 			// Bodies still owed and nothing moved: not taken yet, so the
 			// outbox keeps the attempt for its next pass (CodeRabbit).
 			return len(at.sent.owed) == 0, true
 		}
 	}
+	return len(at.sent.owed) == 0, true
 }
 
-// moved is where the bodies being sent stand: the bodies still owed, a
+// maxBodyBatches ends a pass whose batches each move something and never
+// finish, as under a control that asks for the same piece again for ever:
+// the outbox's next pass goes on. 10,000 batches of one part are 2.4 GB.
+const maxBodyBatches = 10000
+
+// stand is where the bodies being sent stand: the bodies still owed, a
 // call's request and its reply each one, the pieces held or refused, and
-// each piece's next part. A batch control took
-// that leaves it the same moved nothing (sendBodies).
-func (s *sent) moved() [4]int {
-	next, owed := 0, 0
-	for _, n := range s.next {
-		next += n
-	}
+// each piece's next part.
+type stand struct {
+	owed, held, refused int
+	next                map[string]int
+}
+
+// moved is the stand now. A batch control took that leaves it the same
+// moved nothing (sendBodies).
+func (s *sent) moved() stand {
+	owed := 0
 	for _, o := range s.owed {
 		if o.Call {
 			owed++
@@ -340,7 +350,11 @@ func (s *sent) moved() [4]int {
 			owed++
 		}
 	}
-	return [4]int{owed, len(s.held), len(s.refused), next}
+	return stand{owed, len(s.held), len(s.refused), maps.Clone(s.next)}
+}
+
+func (a stand) same(b stand) bool {
+	return a.owed == b.owed && a.held == b.held && a.refused == b.refused && maps.Equal(a.next, b.next)
 }
 
 // owedList is the calls still owed, for the outbox entry.

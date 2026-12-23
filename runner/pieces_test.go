@@ -484,3 +484,18 @@ func TestACallWithNoReplyKeptIsTaken(t *testing.T) {
 		t.Fatalf("control took %d bodies, owed %+v; want the request taken and the reply owed", c.bodyBatches, at.sent.owed)
 	}
 }
+
+// Two pieces that move by equal and opposite amounts, as when control
+// restarted and asks for one again from its start, moved.
+func TestStandSeesEachPieceMove(t *testing.T) {
+	s := &sent{next: map[string]int{"a": 3, "b": 0}}
+	was := s.moved()
+	s.next["a"], s.next["b"] = 0, 3
+	if s.moved().same(was) {
+		t.Fatal("two pieces moved, and the batch read as one that moved nothing")
+	}
+	was = s.moved()
+	if !s.moved().same(was) {
+		t.Fatal("nothing moved, and the stand reads as another")
+	}
+}
