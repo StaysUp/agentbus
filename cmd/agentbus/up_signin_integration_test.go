@@ -100,7 +100,7 @@ func upKeyTurn(t *testing.T, vendor *fakeVendor) (svc *service, session, turn, s
 	}
 	t.Cleanup(svc.stop)
 	tok := readToken(t, home)
-	if code, _ := sendAPI(t, svc, tok, "PUT", "/api/v0/subscriptions/anthropic/key", map[string]any{"key": upKey}); code != http.StatusNoContent {
+	if code, _ := putSecret(t, svc, tok, "model/anthropic", upKey); code != http.StatusOK {
 		t.Fatalf("set the key: %d", code)
 	}
 	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "claude on its key", "harness": "claude", "access": "api"})
@@ -228,16 +228,12 @@ func TestUpEveryTurnNamesItsAgent(t *testing.T) {
 	vendor := newFakeVendor(t)
 	chat := newFakeVendor(t)
 	home := t.TempDir()
-	// A fake OpenRouter key in control's environment; no turn here calls
-	// OpenRouter.
-	getenv := func(k string) string {
-		if k == "OPENROUTER_API_KEY" {
-			return "fake-openrouter-key-for-tests"
-		}
-		return ownEnv(t).Getenv(k)
-	}
-	svc := runServiceVendors(t, home, getenv, 0, vendor.URL, chat.URL, true)
+	svc := runServiceVendors(t, home, ownEnv(t).Getenv, 0, vendor.URL, chat.URL, true)
 	tok := readToken(t, home)
+	// A fake OpenRouter key; no turn here calls OpenRouter.
+	if code, _ := putSecret(t, svc, tok, "model/openrouter", "sk-or-v1-FAKEupsignin0000111122"); code != http.StatusOK {
+		t.Fatalf("set the key: %d", code)
+	}
 	ownEnv(t).Setenv("ABTEST_FAKE_OUT", filepath.Join(t.TempDir(), "report"))
 	save := func(fields map[string]any) string {
 		code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", fields)

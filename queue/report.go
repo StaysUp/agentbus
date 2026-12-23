@@ -307,6 +307,11 @@ type Beat struct {
 	// reported: the CLI rows' age is when they were last probed, never when
 	// a wall or folder change was last sent.
 	Probed bool
+	// HomesProbed: the beat is the first to carry a probe of the runner's
+	// agent homes since it ended (jobs.RunnerBeat.HomesProbed). Only such a
+	// beat, once control holds its generation, stamps the logins rows
+	// reported (Runner.HomesReported).
+	HomesProbed bool
 	// ProbeEvery is the probe interval control gives the runner in its
 	// answer, kept on the runner so its report's age is read in it.
 	ProbeEvery time.Duration
@@ -420,12 +425,21 @@ func (q *Queue) RunnerBeat(runnerID string, b Beat) (BeatAnswer, error) {
 				return fmt.Errorf("queue: write runner: %w", err)
 			}
 			ans.Changed = !sameCLIs(old.CLIs, b.Report.CLIs) || (b.Probed && !wasReported.Valid)
+			if err := stampHomes(tx, runnerID, b.HomesProbed, now); err != nil {
+				return err
+			}
 		case b.Generation == held && !b.Probed:
+			if err := stampHomes(tx, runnerID, b.HomesProbed, now); err != nil {
+				return err
+			}
 		case b.Generation == held:
 			if _, err := tx.Exec(`UPDATE runners SET reported = ? WHERE id = ?`, nanos(now), runnerID); err != nil {
 				return fmt.Errorf("queue: write runner: %w", err)
 			}
 			ans.Changed = !wasReported.Valid
+			if err := stampHomes(tx, runnerID, b.HomesProbed, now); err != nil {
+				return err
+			}
 		default:
 			ans.Ask = true
 		}
@@ -439,6 +453,19 @@ func (q *Queue) RunnerBeat(runnerID string, b Beat) (BeatAnswer, error) {
 		q.wake()
 	}
 	return ans, err
+}
+
+// stampHomes stamps runnerID's logins rows reported now, when the beat
+// carried a probe of its agent homes (Beat.HomesProbed) and control holds
+// its generation: their own age, never the CLI rows'.
+func stampHomes(tx *sql.Tx, runnerID string, probed bool, now time.Time) error {
+	if !probed {
+		return nil
+	}
+	if _, err := tx.Exec(`UPDATE runners SET homes_reported = ? WHERE id = ?`, nanos(now), runnerID); err != nil {
+		return fmt.Errorf("queue: write runner: %w", err)
+	}
+	return nil
 }
 
 // RunnerRefused keeps on a runner that its last call was refused for

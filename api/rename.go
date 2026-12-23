@@ -2,11 +2,10 @@ package api
 
 // PATCH /api/v0/sessions/{id}: name a session, or archive it. Each rename is a
 // session.renamed event, so the earlier names stay in the record; the latest
-// names the session in the snapshot (store.Rename). Archive is only a view,
-// recorded as a session.archived event (store.SetArchived) like a rename, so
-// it hides the session from the default list and removes nothing. Close is
-// retired (B14): closed:true maps to archive, so an old client keeps working
-// without removing a copy.
+// names the session in the snapshot (store.Rename). An archive is a
+// session.archived event (store.SetArchived), and the decision by which each
+// machine removes the session's home and copy (jobs/lifecycle.go). Close is
+// retired (B14): closed:true maps to archive.
 
 import (
 	"net/http"
@@ -15,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
 )
@@ -23,8 +23,8 @@ import (
 // closed, or a mix. closed is the retired name for archived.
 type SessionUpdate struct {
 	Title    *string `json:"title,omitempty" doc:"The session's new name: 1 to 120 characters on one line. Spaces at either end are dropped."`
-	Archived *bool   `json:"archived,omitempty" doc:"true hides the session from the default list; false un-hides it. Only a view: the session keeps its copy, history and name, and can still take a turn. Reversible."`
-	Closed   *bool   `json:"closed,omitempty" doc:"Retired: close is gone. true now archives the session (hides it, removes nothing); false is refused. Send archived instead."`
+	Archived *bool   `json:"archived,omitempty" doc:"true archives the session: it leaves the default list, and its home and its workspace's copy are removed from every machine, with any work in the copy that was not applied. Its history and name stay. Only an API key may send true: a turn token gets 403. false brings it back, without its old home or copy."`
+	Closed   *bool   `json:"closed,omitempty" doc:"Retired: close is gone. true archives the session, as archived true does; false is refused. Send archived instead."`
 }
 
 // Renamed is the answer to PATCH /api/v0/sessions/{id}.
@@ -33,7 +33,7 @@ type Renamed struct {
 	Seq      int64  `json:"seq,omitempty" doc:"The seq of the session.renamed stored. Absent when no title was sent."`
 	Title    string `json:"title,omitempty" doc:"The new name, as stored."`
 	OldTitle string `json:"old_title,omitempty" doc:"The name the session had before. Absent when it had none."`
-	Archived bool   `json:"archived,omitempty" doc:"The session is archived: hidden from the default list, nothing removed."`
+	Archived bool   `json:"archived,omitempty" doc:"The session is archived."`
 }
 
 const (
@@ -41,6 +41,9 @@ const (
 	titleEmpty   = "title must hold at least one character that is not a space"
 	titleTooLong = "title is at most 120 characters"
 	titleNotLine = "title is one line: no newline, line separator, tab or other control character"
+	// turnArchiveRefused: an archive removes the session's files, so only the
+	// person's own hand, or retention, makes one (DESIGN_session_lifecycle).
+	turnArchiveRefused = "only a person's API key archives a session, since that removes its home and its copy; a turn may rename one, or bring one back with archived false. Nothing was changed"
 )
 
 // breaksLine says r ends a line or is a control character. Unicode's line and
@@ -75,6 +78,11 @@ func (a *API) updateSession(w http.ResponseWriter, r *http.Request, id string) {
 		yes := true
 		archive = &yes
 	}
+	// Before anything is written, so a title sent with it changes nothing.
+	if c := callerOf(r); archive != nil && *archive && (c.Turn != "" || c.KeyID == "") {
+		writeError(w, http.StatusForbidden, turnArchiveRefused)
+		return
+	}
 	var t string
 	if body.Title != nil {
 		var msg string
@@ -98,10 +106,10 @@ func (a *API) updateSession(w http.ResponseWriter, r *http.Request, id string) {
 	var out Renamed
 	out.ID = id
 	if archive != nil {
-		// Archive is only a view, recorded as a session.archived event like a
-		// rename, so it works on any session this service knows -- through the
-		// record, or through the queue when its first turn is still queued and
-		// has no record yet. It is never refused for busy work.
+		// It works on any session this service knows -- through the record,
+		// or through the queue when its first turn is still queued and has no
+		// record yet. It is never refused for busy work: what it removes goes
+		// once that work ends.
 		exists := known
 		if !exists && a.cfg.Queue != nil {
 			hasWork, werr := a.cfg.Queue.SessionHasWork(queue.DefaultTeam, id)
@@ -116,9 +124,10 @@ func (a *API) updateSession(w http.ResponseWriter, r *http.Request, id string) {
 			return
 		}
 	}
-	err = a.withLive(r, func() error {
+	write := func() error {
 		if archive != nil {
-			if _, _, err := a.cfg.Store.SetArchived(event.Event{ID: newEventID(), Time: a.cfg.Now().UTC(), Session: id, Archived: *archive}); err != nil {
+			if _, _, err := a.cfg.Store.SetArchived(event.Event{ID: newEventID(), Time: a.cfg.Now().UTC(), Session: id, Archived: *archive,
+				ArchiveWhy: event.ArchivePerson, By: jobs.EventBy(askedBy(r))}); err != nil {
 				return err
 			}
 			out.Archived = *archive
@@ -133,7 +142,14 @@ func (a *API) updateSession(w http.ResponseWriter, r *http.Request, id string) {
 		}
 		out.Seq, out.Title, out.OldTitle = ev.Seq, ev.Title, ev.OldTitle
 		return nil
-	})
+	}
+	change := func() error { return a.withLive(r, write) }
+	if archive != nil {
+		err = a.lifecycle().Change(change)
+	} else {
+		err = change()
+	}
+
 	if writeRevoked(w, err) {
 		return
 	}
@@ -142,6 +158,11 @@ func (a *API) updateSession(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// lifecycle is control's part in the life of sessions' files.
+func (a *API) lifecycle() *jobs.Lifecycle {
+	return &jobs.Lifecycle{Queue: a.cfg.Queue, Record: a.cfg.Store}
 }
 
 // normalizeTitle trims a session title and says what is wrong with it, or ""

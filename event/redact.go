@@ -35,6 +35,11 @@ func (e Event) Redacted() Event {
 		a.Conflicts = refusedRedacted(a.Conflicts)
 		e.Applied = &a
 	}
+	if e.Removed != nil {
+		r := *e.Removed
+		r.Error = redact.String(r.Error)
+		e.Removed = &r
+	}
 	if e.Failed != nil {
 		f := *e.Failed
 		f.Error = redact.String(f.Error)
@@ -87,16 +92,16 @@ var RecordJSON = &redact.JSONRule{Own: OwnKeys, Free: map[string]bool{"data": tr
 // itself: ids, references, hashes, checkpoints and its own fixed words.
 var OwnKeys = map[string]bool{
 	"access": true, "account": true, "action": true, "agent_home": true, "agent_id": true, "applied_to": true, "applied_turn": true,
-	"approval": true, "change": true, "changed": true, "changeset": true, "checkpoint": true,
+	"approval": true, "archive_why": true, "change": true, "changed": true, "changeset": true, "checkpoint": true,
 	"command_limit": true, "continuity": true, "diffs_why": true, "dropped_turns": true, "edited": true, "engine": true, "event": true,
 	"exchange": true, "folded_turns": true, "folder_ref": true, "from": true, "head_turn": true,
 	"hold": true, "id": true, "job_session": true, "job_workspace": true, "kept": true, "key_id": true, "kind": true, "level": true,
 	"machine": true, "marked_by": true, "markers": true, "message": true, "model_source": true, "merged_checkpoint": true, "missing": true, "mode": true, "new_mode": true, "old_mode": true,
-	"on": true, "outcome": true, "owner": true, "policy": true, "recovered_from": true, "replay_from": true, "reviews_turn": true, "reviews_workspace": true,
-	"reply_to": true, "request_hash": true, "reset_to": true, "result": true, "resume_id": true, "rules_version": true, "run": true,
-	"runner": true, "secret_source": true, "secret_version": true, "session": true, "sessions": true, "settings": true, "sha256": true,
-	"sha256_before": true, "state": true, "theirs_checkpoint": true, "to": true,
-	"turn": true, "turn_kind": true, "turns": true, "unkept": true, "unrecorded": true, "update": true, "workspace": true,
+	"on": true, "outcome": true, "owner": true, "policy": true, "reason": true, "recovered_from": true, "replay_from": true, "reviews_turn": true, "reviews_workspace": true,
+	"reply_to": true, "report": true, "request_hash": true, "reset_to": true, "result": true, "resume_id": true, "rules_version": true, "run": true,
+	"runner": true, "integration_kind": true, "secret_source": true, "secret_version": true, "session": true, "sessions": true, "settings": true, "sha256": true,
+	"sha256_before": true, "state": true, "subject": true, "theirs_checkpoint": true, "to": true,
+	"turn": true, "turn_kind": true, "turns": true, "unkept": true, "unrecorded": true, "update": true, "watches": true, "workspace": true,
 }
 
 // Clean is e as it may be written anywhere an event is kept or shown: first
@@ -106,17 +111,28 @@ var OwnKeys = map[string]bool{
 // hidden in every other string but AgentBus's own fields (RecordJSON). Every
 // sink that writes events calls it: the store and JSONLines.
 func (e Event) Clean() (Event, error) {
+	e, _, err := e.CleanJSON()
+	return e, err
+}
+
+// CleanJSON is Clean that answers the cleaned event's JSON too, as
+// json.Marshal writes it, so a caller that stores the event encodes it once
+// (store.appendIn: an event of 16 MiB is otherwise encoded twice).
+func (e Event) CleanJSON() (Event, []byte, error) {
 	e = e.Redacted()
 	data, err := json.Marshal(e)
 	if err != nil {
-		return e, err
+		return e, nil, err
 	}
 	if hid, changed := redact.Known.HideJSON(data, RecordJSON); changed {
 		var known Event
 		if err := json.Unmarshal(hid, &known); err != nil {
-			return e, err
+			return e, nil, err
 		}
 		e = known
+		if data, err = json.Marshal(e); err != nil {
+			return e, nil, err
+		}
 	}
-	return e, nil
+	return e, data, nil
 }

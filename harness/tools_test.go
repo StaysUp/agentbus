@@ -337,36 +337,82 @@ func TestAgyMCPRule(t *testing.T) {
 	}
 }
 
-// Every harness denies, with the tool server, the tools its Info says it
-// hides (control names them in the turn's tools.listed), and keeps them
-// without it, but for those it turns off on every turn (Info.AlwaysOff).
+// Every harness denies, with the tool server, the whole tools its Info says
+// another tool replaces (control names them in the turn's tools.listed), and
+// keeps them without it, but for those it turns off on every turn
+// (Info.AlwaysOff). A tool replaced in one mode only is never denied: the
+// gateway refuses it in that mode.
 func TestToolsHiddenAreDenied(t *testing.T) {
 	for _, h := range All() {
 		info := h.Info()
-		if len(info.ToolsHidden) == 0 {
+		if len(info.Replacements) == 0 {
 			continue
 		}
 		if !info.ToolServer {
-			t.Errorf("%s hides tools but takes no tool server", info.Name)
+			t.Errorf("%s replaces tools but takes no tool server", info.Name)
 		}
-		with := strings.Join(h.Args(Turn{Tools: toolsURL, Prompt: "hi"}), " ")
-		without := strings.Join(h.Args(Turn{Prompt: "hi"}), " ")
+		with := deniedTools(h.Args(Turn{Tools: toolsURL, Prompt: "hi"}))
+		without := deniedTools(h.Args(Turn{Prompt: "hi"}))
 		alwaysOff := offSwitches(t, h, Turn{Prompt: "hi"})
-		for _, n := range info.ToolsHidden {
-			if !strings.Contains(with, n) {
-				t.Errorf("%s: %s hidden but not denied: %s", info.Name, n, with)
+		for _, r := range info.Replacements {
+			if r.Tool == "" || r.By == "" || r.Why == "" {
+				t.Errorf("%s: replacement %+v lacks a tool, its replacement or why", info.Name, r)
 			}
-			if strings.Contains(without, n) && !slices.Contains(alwaysOff, n) {
-				t.Errorf("%s: %s denied without the tool server: %s", info.Name, n, without)
+			if msg := replacementValueProblem(r); msg != "" {
+				t.Errorf("%s: replacement %+v: %s", info.Name, r, msg)
+			}
+			if !r.Whole() {
+				if slices.Contains(with, r.Tool) {
+					t.Errorf("%s: %s replaced in one mode but denied whole: %v", info.Name, r.Tool, with)
+				}
+				continue
+			}
+			if !slices.Contains(with, r.Tool) {
+				t.Errorf("%s: %s hidden but not denied: %v", info.Name, r.Tool, with)
+			}
+			if slices.Contains(without, r.Tool) && !slices.Contains(alwaysOff, r.Tool) {
+				t.Errorf("%s: %s denied without the tool server: %v", info.Name, r.Tool, without)
 			}
 		}
 	}
-	if got := (claude{}).Info().ToolsHidden; !slices.Equal(got, []string{"Task", "Agent", "ListAgents", "SendMessage"}) {
-		t.Errorf("claude hides %v", got)
+	want := []string{"Task", "Agent", "ListAgents", "SendMessage", "Monitor", "TaskOutput", "TaskStop"}
+	if got := Hidden((claude{}).Info().Replacements); !slices.Equal(got, want) {
+		t.Errorf("claude hides %v, want %v", got, want)
 	}
-	if got := (codex{}).Info().ToolsHidden; len(got) != 0 {
-		t.Errorf("codex hides %v", got)
+	if got := (codex{}).Info().Replacements; len(got) != 0 {
+		t.Errorf("codex replaces %v", got)
 	}
+}
+
+// Claude Code's Bash with run_in_background true is replaced by run_command,
+// and Bash itself stays: the gateway refuses it in that mode only.
+func TestClaudeBackgroundReplaced(t *testing.T) {
+	var bash []Replacement
+	for _, r := range (claude{}).Info().Replacements {
+		if r.Tool == "Bash" {
+			bash = append(bash, r)
+		}
+	}
+	if len(bash) != 1 || bash[0].Field != "run_in_background" || bash[0].Value != "true" || bash[0].By != "run_command" {
+		t.Fatalf("claude's Bash replacements = %+v", bash)
+	}
+	if got := bash[0].Rule(); got != "Bash run_in_background=true -> run_command" {
+		t.Errorf("Rule = %q", got)
+	}
+	if !strings.Contains(bash[0].Why, "run_command") {
+		t.Errorf("Why names no replacement: %q", bash[0].Why)
+	}
+}
+
+// deniedTools are the tools of an argv's --disallowedTools, by name.
+func deniedTools(args []string) []string {
+	var out []string
+	for i, a := range args {
+		if a == "--disallowedTools" && i+1 < len(args) {
+			out = append(out, strings.Split(args[i+1], ",")...)
+		}
+	}
+	return out
 }
 
 // Every codex turn, with or without the tool server and on resume, runs with
@@ -385,6 +431,40 @@ func TestCodexOwnToolsOff(t *testing.T) {
 			if d < 0 || d > end {
 				t.Errorf("tools %q resume %q: %q", tools, resume, a)
 			}
+		}
+	}
+}
+
+// replacementValueProblem says what is wrong with a replacement's mode: a
+// whole tool has no Value, and a mode's Value is JSON text, which the gateway
+// compares as a JSON value (a Value that is no JSON would take no call).
+func replacementValueProblem(r Replacement) string {
+	if r.Whole() {
+		if r.Value != "" {
+			return "a whole tool with a value"
+		}
+		return ""
+	}
+	if !json.Valid([]byte(r.Value)) {
+		return "its value is no JSON"
+	}
+	return ""
+}
+
+func TestReplacementValueProblem(t *testing.T) {
+	for _, tc := range []struct {
+		r   Replacement
+		bad bool
+	}{
+		{Replacement{Tool: "T"}, false},
+		{Replacement{Tool: "T", Value: "true"}, true},
+		{Replacement{Tool: "T", Field: "f", Value: "true"}, false},
+		{Replacement{Tool: "T", Field: "f", Value: `"x"`}, false},
+		{Replacement{Tool: "T", Field: "f", Value: "x"}, true},
+		{Replacement{Tool: "T", Field: "f", Value: ""}, true},
+	} {
+		if got := replacementValueProblem(tc.r) != ""; got != tc.bad {
+			t.Errorf("%+v: bad %v, want %v", tc.r, got, tc.bad)
 		}
 	}
 }

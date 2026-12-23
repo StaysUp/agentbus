@@ -13,6 +13,8 @@ package run
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -149,20 +151,39 @@ func (e *Engine) TreeDir() string { return e.cfg.TreeDir }
 // never taken for it. A file with no member running, one from another boot
 // and one that cannot be read are removed.
 func (e *Engine) SavedTrees(skip func(turn string) bool) []*SavedTree {
-	return loadTrees(e.cfg.TreeDir, skip, e.cfg.Logf)
+	trees, _ := loadTrees(e.cfg.TreeDir, skip, e.cfg.Logf) // the sweep: what was read counts
+	return trees
 }
 
-func loadTrees(dir string, skip func(turn string) bool, logf func(string, ...any)) []*SavedTree {
+// savedTreesChecked is SavedTrees with no turn skipped, or loadTrees' error
+// when they cannot be read whole. A clear of turns' temp folders clears
+// nothing then (ClearIdleTemps); the process sweep keeps what it read.
+func (e *Engine) savedTreesChecked() ([]*SavedTree, error) {
+	return loadTrees(e.cfg.TreeDir, nil, e.cfg.Logf)
+}
+
+// errTreesUnread is saved process trees that could not be read whole: their
+// folder, the system's boot, or the process table. Fixed wording.
+var errTreesUnread = errors.New("the saved process trees could not be read")
+
+// loadTrees loads the trees saved in dir that still run. Its error says
+// they could not be read whole (review P3, 2026-12-21: a process table
+// that failed read as no tree running), and the trees it answers then are
+// none.
+func loadTrees(dir string, skip func(turn string) bool, logf func(string, ...any)) ([]*SavedTree, error) {
 	if dir == "" {
-		return nil
+		return nil, nil
 	}
 	ents, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, errTreesUnread
 	}
 	boot := bootID()
 	if boot == "" {
-		return nil // no boot to match a file by: nothing is trusted, nothing removed
+		return nil, errTreesUnread // no boot to match a file by: nothing is trusted, nothing removed
 	}
 	var all []*SavedTree
 	minStart := int64(math.MaxInt64)
@@ -198,11 +219,11 @@ func loadTrees(dir string, skip func(turn string) bool, logf func(string, ...any
 		minStart = min(minStart, f.Root.Start)
 	}
 	if len(all) == 0 {
-		return nil
+		return nil, nil
 	}
 	ps, err := procTable(minStart)
 	if err != nil {
-		return nil
+		return nil, errTreesUnread
 	}
 	var out []*SavedTree
 	for _, s := range all {
@@ -216,5 +237,5 @@ func loadTrees(dir string, skip func(turn string) bool, logf func(string, ...any
 		}
 		out = append(out, s)
 	}
-	return out
+	return out, nil
 }

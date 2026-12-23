@@ -5,14 +5,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"github.com/staysup/agentbus/tokenshape"
 	"io"
-	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -41,7 +38,7 @@ func TestOwnLoginNeverSendsAnAgentBusToken(t *testing.T) {
 		return func(r *http.Request) { r.Header.Set("Authorization", v) }
 	}
 	var cases []call
-	for _, p := range tokenPrefixes {
+	for _, p := range tokenshape.Prefixes() {
 		tok := p + "0123456789abcdef0123456789abcdef"
 		for _, c := range []struct {
 			name string
@@ -91,15 +88,15 @@ func TestOwnLoginNeverSendsAnAgentBusToken(t *testing.T) {
 		// the exchange header, and a credential-free call's placeholder.
 		call{name: "a token in the exchange header", set: func(r *http.Request) {
 			r.Header.Set("Authorization", "Bearer "+ownCred)
-			r.Header.Set(ExchangeHeader, TokenPrefix+"0123abcd")
+			r.Header.Set(ExchangeHeader, tokenshape.TokenPrefix+"0123abcd")
 		}},
-		call{name: "a credential-free call with a placeholder", method: "HEAD", path: "/s/s1/t/t_own/api/hello", set: bearer("Bearer " + StandInPrefix + "0123")},
+		call{name: "a credential-free call with a placeholder", method: "HEAD", path: "/s/s1/t/t_own/api/hello", set: bearer("Bearer " + tokenshape.StandInPrefix + "0123")},
 		// Not a credential, so not the guard's (review r3): a header whose
 		// name is a token (HTTP/2 sends names lowercase), and a word with a
 		// prefix in an ordinary header (OpenRouter's HTTP-Referer).
 		call{name: "a token as a header's name", set: func(r *http.Request) {
 			r.Header.Set("Authorization", "Bearer "+ownCred)
-			r.Header[TurnTokenPrefix+"0123456789abcdef"] = []string{"1"}
+			r.Header[tokenshape.TurnTokenPrefix+"0123456789abcdef"] = []string{"1"}
 		}},
 		call{name: "abs_docs in HTTP-Referer", set: func(r *http.Request) {
 			r.Header.Set("Authorization", "Bearer "+ownCred)
@@ -136,7 +133,7 @@ func TestOwnLoginNeverSendsAnAgentBusToken(t *testing.T) {
 			for _, h := range vendor.got() {
 				vals, _ := credentialValues(h, "")
 				for _, v := range vals {
-					if len(agentBusTokens(v)) > 0 {
+					if len(tokenshape.Tokens(v)) > 0 {
 						t.Errorf("%s: the vendor got a token as a credential: %v", c.name, h)
 					}
 				}
@@ -183,7 +180,7 @@ func TestOwnLoginSendsNoTrailer(t *testing.T) {
 	req.ContentLength = -1
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+ownCred)
-	req.Trailer = http.Header{"X-Api-Key": {TokenPrefix + "0123456789abcdef"}}
+	req.Trailer = http.Header{"X-Api-Key": {tokenshape.TokenPrefix + "0123456789abcdef"}}
 	resp, err := rawClient().Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -209,8 +206,8 @@ func TestRelayNeverSendsAnAgentBusToken(t *testing.T) {
 		set  func(http.Header)
 		why  string
 	}{
-		{"a key that is a turn token", func(h http.Header) { h.Set("Authorization", "Bearer "+TokenPrefix+"r.a.1.0123abcd") }, vendorAgentBusToken},
-		{"a key that is a stand-in, in x-api-key", func(h http.Header) { h.Set("X-Api-Key", StandInPrefix+"0123abcd") }, vendorAgentBusToken},
+		{"a key that is a turn token", func(h http.Header) { h.Set("Authorization", "Bearer "+tokenshape.TokenPrefix+"r.a.1.0123abcd") }, vendorAgentBusToken},
+		{"a key that is a stand-in, in x-api-key", func(h http.Header) { h.Set("X-Api-Key", tokenshape.StandInPrefix+"0123abcd") }, vendorAgentBusToken},
 		{"no key", func(h http.Header) {}, vendorNoCredential},
 		{"control's key", func(h http.Header) { h.Set("X-Api-Key", "sk-ant-api03-FAKEcontrolKEY0123456789") }, ""},
 	} {
@@ -229,7 +226,7 @@ func TestRelayNeverSendsAnAgentBusToken(t *testing.T) {
 		}))
 		req, _ := http.NewRequest("POST", srv.URL+"/relay/v1/messages", strings.NewReader(anthRequest))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Api-Key", StandInPrefix+"thestandin")
+		req.Header.Set("X-Api-Key", tokenshape.StandInPrefix+"thestandin")
 		resp, err := rawClient().Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -268,7 +265,7 @@ func TestRelayNeverSendsAnAgentBusToken(t *testing.T) {
 // parameter secretName marks is a credential: the path and other
 // parameters are not the guard's (review r3).
 func TestVendorRefusedReadsCredentialsInTheQuery(t *testing.T) {
-	tok := TurnTokenPrefix + "0123"
+	tok := tokenshape.TurnTokenPrefix + "0123"
 	for _, c := range []struct{ name, raw, want string }{
 		{"a token as key", "/v1/x?key=" + tok, vendorAgentBusToken},
 		{"after a semicolon url.Query drops", "/v1/x?a=1;key=" + tok, vendorAgentBusToken},
@@ -279,7 +276,7 @@ func TestVendorRefusedReadsCredentialsInTheQuery(t *testing.T) {
 		{"escaped five times", "/v1/x?key=%2525252561bt_0123", vendorAgentBusToken},
 		{"escaped past the limit", "/v1/x?key=%" + strings.Repeat("25", 1000) + "61bt_0123", vendorUnreadable},
 		{"a name escaped past the limit", "/v1/x?%" + strings.Repeat("25", 20) + "6bey=x", vendorUnreadable},
-		{"escaped exactly to the limit, harmless", "/v1/x?q=%" + strings.Repeat("25", maxEscapeDepth-1) + "61", ""},
+		{"escaped exactly to the limit, harmless", "/v1/x?q=%" + strings.Repeat("25", tokenshape.MaxEscapeDepth-1) + "61", ""},
 		{"in a list", "/v1/x?api_key=x," + tok, vendorAgentBusToken},
 		{"an escape that cannot be decoded, alone", "/v1/x?key=%zz", ""},
 		{"a vendor's key", "/v1/x?key=AIzaFAKEabr_inside", ""},
@@ -326,25 +323,25 @@ func TestRefusedCallKeepsNoUnlearnedToken(t *testing.T) {
 		}},
 		{"as Basic after two '+' in the query, beside another token", func(r *http.Request, tok string) {
 			r.URL.RawQuery = "authorization=Basic++" + base64.StdEncoding.EncodeToString([]byte("user:"+tok))
-			r.Header.Set("X-Api-Key", TurnTokenPrefix+"another0123456789")
+			r.Header.Set("X-Api-Key", tokenshape.TurnTokenPrefix+"another0123456789")
 		}},
 		{"as Basic in a list, beside another token", func(r *http.Request, tok string) {
 			r.Header.Set("Authorization", "Bearer vendor-key, Basic "+base64.StdEncoding.EncodeToString([]byte("user:"+tok)))
-			r.Header.Set("X-Api-Key", TurnTokenPrefix+"another0123456789")
+			r.Header.Set("X-Api-Key", tokenshape.TurnTokenPrefix+"another0123456789")
 		}},
 		{"as Basic with a '+' in the query, beside another token", func(r *http.Request, tok string) {
 			r.URL.RawQuery = "authorization=" + url.QueryEscape("Basic "+base64.StdEncoding.EncodeToString([]byte("aa~:"+tok)))
-			r.Header.Set("X-Api-Key", TurnTokenPrefix+"another0123456789")
+			r.Header.Set("X-Api-Key", tokenshape.TurnTokenPrefix+"another0123456789")
 		}},
 		{"as a cookie's name", func(r *http.Request, tok string) { r.Header.Set("Cookie", tok+"=1") }},
 		{unreadCase, func(r *http.Request, tok string) {
-			r.URL.RawQuery = "%" + strings.Repeat("25", maxEscapeDepth+1) + "6bey=" + tok
+			r.URL.RawQuery = "%" + strings.Repeat("25", tokenshape.MaxEscapeDepth+1) + "6bey=" + tok
 		}},
 	} {
 		// A token no other test or run has: redact.Known is the process's,
 		// and -count runs every case again in it.
-		tok := TurnTokenPrefix + strings.Map(func(r rune) rune {
-			if notTokenRune(r) {
+		tok := tokenshape.TurnTokenPrefix + strings.Map(func(r rune) rune {
+			if tokenOutside(r) {
 				return -1
 			}
 			return r
@@ -404,7 +401,7 @@ func TestUpstreamCredentialKnownFromTheStart(t *testing.T) {
 			g.Close()
 		}},
 	} {
-		tok := TurnTokenPrefix + "upstream0123456789abcdef" + rand.Text()
+		tok := tokenshape.TurnTokenPrefix + "upstream0123456789abcdef" + rand.Text()
 		if redact.Known.Knows(tok) {
 			t.Fatalf("%s: the token is known before", c.name)
 		}
@@ -419,7 +416,7 @@ func TestUpstreamCredentialKnownFromTheStart(t *testing.T) {
 // credential in the upstream it was given leaves through no gateway.
 func TestPlainGatewayReadsItsUpstream(t *testing.T) {
 	vendor := newHop(t, "application/json", anthReply, nil)
-	u, _ := url.Parse(vendor.URL + "?a=1;key=" + TokenPrefix + "0123")
+	u, _ := url.Parse(vendor.URL + "?a=1;key=" + tokenshape.TokenPrefix + "0123")
 	g := New(u, anthropic.Adapter{}, &event.Memory{})
 	srv := httptest.NewServer(g)
 	t.Cleanup(func() { srv.Close(); g.Close() })
@@ -436,40 +433,10 @@ func TestPlainGatewayReadsItsUpstream(t *testing.T) {
 	}
 }
 
-// Every token prefix AgentBus mints is one of tokenPrefixes: no Go file of
-// the module but own.go writes one as a literal, so a new kind of token
-// names a constant here and vendorGuard knows it.
-func TestTokenPrefixesHaveOneOwner(t *testing.T) {
-	// At a literal's start, so "abz_%s" and "abz_" + x are both found.
-	lit := regexp.MustCompile(`"ab[a-z]_`)
-	err := filepath.WalkDir("..", func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() && p != ".." && strings.HasPrefix(d.Name(), "_") || d.IsDir() && d.Name() == ".git" {
-			return filepath.SkipDir
-		}
-		if d.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") || filepath.ToSlash(p) == "../gateway/own.go" {
-			return nil
-		}
-		b, err := os.ReadFile(p)
-		if err != nil {
-			return err
-		}
-		if m := lit.Find(b); m != nil {
-			t.Errorf("%s writes the token prefix %s: name a constant of gateway/own.go", p, m)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
-// valueForms reads Basic's data wherever the run after the scheme ends,
+// tokenshape.Forms reads Basic's data wherever the run after the scheme ends,
 // base64 that starts with '+' too (review r9).
 func TestValueFormsBasic(t *testing.T) {
-	tok := TurnTokenPrefix + "0123456789abcdef"
+	tok := tokenshape.TurnTokenPrefix + "0123456789abcdef"
 	b64 := func(b string) string { return base64.StdEncoding.EncodeToString([]byte(b)) }
 	for _, c := range []struct{ name, v string }{
 		{"one space", "Basic " + b64("user:"+tok)},
@@ -488,18 +455,18 @@ func TestValueFormsBasic(t *testing.T) {
 		{"padded, after a name and '='", "session=" + b64("user:"+tok+"x")},
 	} {
 		found := false
-		for _, f := range valueForms(c.v) {
-			found = found || len(agentBusTokens(f)) > 0
+		for _, f := range tokenshape.Forms(c.v) {
+			found = found || len(tokenshape.Tokens(f)) > 0
 		}
 		if !found {
-			t.Errorf("%s: %q: no token in %q", c.name, c.v, valueForms(c.v))
+			t.Errorf("%s: %q: no token in %q", c.name, c.v, tokenshape.Forms(c.v))
 		}
 	}
 	// A prefix inside other decoded text is not a token: a JWT whose claims
 	// name an address that starts with one (review r11).
 	jwt := strings.TrimRight(b64(`{"alg":"none"}`), "=") + "." + strings.TrimRight(b64(`{"email":"abs_docs@example.com","sub":"u1"}`), "=") + "."
 	for _, v := range []string{"Bearer " + jwt, "Bearer sk-ant-oat01-FAKE" + b64("abs_docs")} {
-		for _, f := range valueForms(v) {
+		for _, f := range tokenshape.Forms(v) {
 			if f != strings.TrimSpace(v) {
 				t.Errorf("%q: read %q as a token", v, f)
 			}
@@ -521,7 +488,7 @@ func TestUnreadableQueryRefusedBeforeKept(t *testing.T) {
 	g.KeepBodies(k)
 	srv := httptest.NewServer(g)
 	t.Cleanup(func() { srv.Close(); g.Close() })
-	q := "key=%" + strings.Repeat("25", maxEscapeDepth+1) + "61bt_0123456789abcdef"
+	q := "key=%" + strings.Repeat("25", tokenshape.MaxEscapeDepth+1) + "61bt_0123456789abcdef"
 	req, _ := http.NewRequest("POST", srv.URL+"/v1/messages?"+q, strings.NewReader(anthRequest))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Api-Key", "sk-ant-api03-FAKEagentKEY")
@@ -562,4 +529,10 @@ func TestCarriesCredentialInTheQuery(t *testing.T) {
 			t.Errorf("%q: %v, want %v", c.q, got, c.want)
 		}
 	}
+}
+
+// tokenOutside is a character no token of AgentBus holds (tokenshape's own
+// rule): letters, digits, '_', '.' and '-' are inside.
+func tokenOutside(r rune) bool {
+	return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '.' || r == '-')
 }

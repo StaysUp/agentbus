@@ -256,14 +256,21 @@ func TestTurnTokenReadsPlanUsageOnly(t *testing.T) {
 	}
 	t.Cleanup(func() { st.Close(); db.Close() })
 	subs := &credentials.Subscriptions{Dir: filepath.Join(dir, "subscriptions")}
-	const key = "sk-ant-fake-key-77c1"
-	if err := subs.SetKey(credentials.KeyNames[0], key); err != nil {
+	const key = "sk-ant-fake-key-77c1-0123456789"
+	secrets := &credentials.Files{Dir: filepath.Join(dir, "secrets"), Record: RecordSecrets(st, nil)}
+	keyName, _ := credentials.ModelKey(credentials.KeyNames[0])
+	v, err := credentials.NewValue([]byte(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := secrets.Set(keyName, v, credentials.Write{Expect: credentials.Expect{None: true}}); err != nil {
 		t.Fatal(err)
 	}
 	grants := map[string]run.Grant{"abr_turn": {Session: "s1", Turn: "t1", Root: "s1"}}
 	e := planEnv(t, st, subs, func(c *Config) {
 		c.Settings = db
 		c.RunnerTokens = fakeTurns(st, grants)
+		c.Secrets = secrets
 	})
 
 	account := strings.Repeat("cd", 32)
@@ -316,7 +323,7 @@ func TestTurnTokenReadsPlanUsageOnly(t *testing.T) {
 	if n < 7 {
 		t.Fatalf("only %d other routes", n)
 	}
-	if ks, _ := subs.KeyStatus(credentials.KeyNames[0]); !ks.Set {
+	if ks, _ := secrets.Status(keyName); !ks.Set {
 		t.Error("a refused write removed the key")
 	}
 }

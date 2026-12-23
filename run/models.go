@@ -160,11 +160,21 @@ func configDir(i harness.Info, env []string, dir string) string {
 // home, or the turn's working folder) and the path below it (rel), which a
 // turn may have swapped for a link: it is looked up through a root on top
 // only.
-type cfgPlace struct{ top, rel string }
+// sub, when set, is one folder in top that a turn may write in (a walled
+// session's temp folder), checked as openSub checks it.
+type cfgPlace struct {
+	top, rel, sub string
+	held          heldFolder // set: sub is a turn's temp folder (openUnder)
+}
 
-// open opens the config folder, rel looked up in top only.
+// open opens the config folder through openSub, the one opener for a
+// folder a turn could write: top, a folder of the runner's, opened by its
+// path; then sub in it, a folder and not a link, the one checked; then rel
+// looked up inside that root only, where os.Root refuses a link that leads
+// out (review round 5, 2026-12-21: the per-turn Codex folder was opened by
+// its whole path, through the turn's temp folder).
 func (p cfgPlace) open() (*os.Root, error) {
-	t, err := os.OpenRoot(p.top)
+	t, err := openUnder(p.top, p.held, p.sub, false)
 	if err != nil || p.rel == "" {
 		return t, err
 	}
@@ -180,7 +190,7 @@ func (p cfgPlace) open() (*os.Root, error) {
 // (review t_8d5610b311967422 P2: the root was HOME, or the folder itself).
 func modelsPlace(i harness.Info, env []string, dir, agentHome string) cfgPlace {
 	if agentHome != "" {
-		return cfgPlace{agentHome, i.ConfigDir}
+		return cfgPlace{top: agentHome, rel: i.ConfigDir}
 	}
 	return configPlace(i, env, dir)
 }
@@ -190,14 +200,14 @@ func configPlace(i harness.Info, env []string, dir string) cfgPlace {
 	if i.ConfigEnv != "" {
 		if v := envValue(env, i.ConfigEnv); v != "" {
 			if !filepath.IsAbs(v) && dir != "" {
-				return cfgPlace{dir, v}
+				return cfgPlace{top: dir, rel: v}
 			}
 			// A session's home sets it to a folder in the home
 			// (<home>/.codex), which a turn may make a link: the root
 			// is the home, and the rest is looked up in it.
 			if home := envValue(env, "HOME"); filepath.IsAbs(home) && filepath.IsAbs(v) {
 				if rel, err := filepath.Rel(home, v); err == nil && rel != "." && filepath.IsLocal(rel) {
-					return cfgPlace{home, rel}
+					return cfgPlace{top: home, rel: rel}
 				}
 			}
 			return cfgPlace{top: v}
@@ -207,5 +217,5 @@ func configPlace(i harness.Info, env []string, dir string) cfgPlace {
 	if home == "" || i.ConfigDir == "" {
 		return cfgPlace{}
 	}
-	return cfgPlace{home, i.ConfigDir}
+	return cfgPlace{top: home, rel: i.ConfigDir}
 }

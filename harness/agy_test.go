@@ -88,10 +88,10 @@ func TestAgyResumeID(t *testing.T) {
 
 func TestAgyRefuse(t *testing.T) {
 	h := agy{}
-	if h.Refuse(Turn{}) != "" {
+	if Refusal(h, Turn{}) != "" {
 		t.Error("a plain turn refused")
 	}
-	if h.Refuse(Turn{Forbid: []string{"git push"}}) == "" {
+	if Refusal(h, Turn{Forbid: []string{"git push"}}) == "" {
 		t.Error("forbid, which agy cannot keep, was not refused")
 	}
 	// Subagents are off on every turn: agy cannot keep it, so it runs, and
@@ -106,7 +106,7 @@ func TestAgyRefuse(t *testing.T) {
 	}
 	// opencode refuses forbid too, for the same reason (TestOpencodeRefuse).
 	for _, o := range All() {
-		if n := o.Info().Name; n != "agy" && n != "opencode" && o.Refuse(Turn{Forbid: []string{"git push"}}) != "" {
+		if n := o.Info().Name; n != "agy" && n != "opencode" && Refusal(o, Turn{Forbid: []string{"git push"}}) != "" {
 			t.Errorf("%s refused", o.Info().Name)
 		}
 	}

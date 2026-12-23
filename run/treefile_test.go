@@ -107,7 +107,7 @@ func TestLoadTrees(t *testing.T) {
 	}
 	standIn(t, &table)
 	var unreadable []any
-	got := loadTrees(dir, func(turn string) bool { return turn == "t_e" }, func(_ string, a ...any) { unreadable = append(unreadable, a...) })
+	got, _ := loadTrees(dir, func(turn string) bool { return turn == "t_e" }, func(_ string, a ...any) { unreadable = append(unreadable, a...) })
 	by := map[string]*SavedTree{}
 	for _, s := range got {
 		by[s.Turn] = s
@@ -154,7 +154,7 @@ func TestLoadedTreeUnreadableSignalsNothing(t *testing.T) {
 		Members: []savedProc{{101, 51}}})
 	table := []proc{{pid: 1, sid: 1}, {pid: 101, ppid: 1, sid: 100, start: 51}}
 	standIn(t, &table)
-	saved := loadTrees(dir, nil, t.Logf)
+	saved, _ := loadTrees(dir, nil, t.Logf)
 	if len(saved) != 1 {
 		t.Fatalf("loaded %d", len(saved))
 	}
@@ -191,7 +191,7 @@ func TestTreeFileNeedsABoot(t *testing.T) {
 	p := writeSaved(t, dir, "t_a.100.50.json", savedFile{V: 1, Turn: "t_a", Root: savedProc{100, 50}})
 	table := []proc{{pid: 100, ppid: 1, sid: 100, start: 50}}
 	standIn(t, &table)
-	if got := loadTrees(dir, nil, t.Logf); len(got) != 0 {
+	if got, _ := loadTrees(dir, nil, t.Logf); len(got) != 0 {
 		t.Fatalf("a file with no boot loaded %d trees", len(got))
 	}
 	if _, err := os.Stat(p); !os.IsNotExist(err) {

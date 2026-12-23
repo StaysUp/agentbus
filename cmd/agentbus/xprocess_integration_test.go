@@ -39,17 +39,33 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/testchild"
 	"github.com/staysup/agentbus/testwait"
+
+	"github.com/staysup/agentbus/isolation"
 )
 
 // agentbusBinary builds the real agentbus binary once per test run and returns
 // its path. The build is a couple of seconds; sync.Once shares it across every
-// cross-process test. The temp folder is left for the OS to clean: a test run
-// cannot remove it until every test that may still spawn from it is done.
+// cross-process test. Its temp folder stays until every test of the run is
+// done, since any of them may still start the binary: TestMain removes it
+// then (removeRunFolders). macOS seldom cleans its temp folder, and each run
+// left ~26 MB there (23 gates made 0.6 GB, seen 2026-12-14).
 var (
 	xbinOnce sync.Once
+	xbinDir  string
 	xbinPath string
 	xbinErr  error
 )
+
+// removeRunFolders removes the folders made once per test run and shared by
+// its tests: the built binary's and the wall stand-in's. TestMain calls it
+// after the tests, when nothing can start from them any more.
+func removeRunFolders() {
+	for _, d := range []string{xbinDir, wallStandInDir} {
+		if d != "" {
+			os.RemoveAll(d)
+		}
+	}
+}
 
 func agentbusBinary(t *testing.T) string {
 	t.Helper()
@@ -59,9 +75,13 @@ func agentbusBinary(t *testing.T) string {
 			xbinErr = err
 			return
 		}
+		xbinDir = dir
 		out := filepath.Join(dir, "agentbus")
 		var errb bytes.Buffer
-		cmd := exec.Command("go", "build", "-o", out, "github.com/staysup/agentbus/cmd/agentbus")
+		// The test build refuses the machine's real root of turns' temp
+		// folders (engine.TurnTempRootVar): a runner a test starts with no
+		// root of the test's own (ownEnv) starts no walled turn.
+		cmd := exec.Command("go", "build", "-tags", "agentbustest", "-o", out, "github.com/staysup/agentbus/cmd/agentbus")
 		cmd.Stderr = &errb
 		if err := cmd.Run(); err != nil {
 			xbinErr = fmt.Errorf("building agentbus: %v: %s", err, errb.String())
@@ -140,6 +160,17 @@ type xproc struct {
 	// control is the server process startServerEnv started, for
 	// whileStopped; nil for a server started some other way.
 	control *xControl
+	// logMu guards logs: every stderr line of every process spawned, its
+	// log, for a test that sweeps it.
+	logMu sync.Mutex
+	logs  []string
+}
+
+// logText is every stderr line the processes spawned wrote so far.
+func (x *xproc) logText() string {
+	x.logMu.Lock()
+	defer x.logMu.Unlock()
+	return strings.Join(x.logs, "\n")
 }
 
 // xControl is control's process, and how it was started.
@@ -371,6 +402,9 @@ func (x *xproc) spawnProc(t *testing.T, tag string, args, env []string, ready *r
 		for sc.Scan() {
 			line := sc.Text()
 			testchild.Log(t.Logf, tag, line)
+			x.logMu.Lock()
+			x.logs = append(x.logs, line)
+			x.logMu.Unlock()
 			if m := ready.FindStringSubmatch(line); m != nil {
 				select {
 				case got <- m[1]:
@@ -422,6 +456,15 @@ func (x *xproc) postWorkspace(wsBody map[string]any) (int, []byte) {
 	return code, b
 }
 
+// setModelKey sets the model key named name on control, the secret
+// model/<name>, as the cockpit's secrets page does.
+func (x *xproc) setModelKey(name, key string) {
+	x.t.Helper()
+	if code, raw := x.do("PUT", "/api/v0/secrets/model/"+name, map[string]any{"value": key}); code != http.StatusOK {
+		x.t.Fatalf("set model/%s: %d %s", name, code, raw)
+	}
+}
+
 func (x *xproc) post(path string, body any) (int, []byte) {
 	x.t.Helper()
 	return x.do("POST", path, body)
@@ -459,6 +502,25 @@ type xFolder struct {
 	Ref     string `json:"ref"`
 	Machine string `json:"machine"`
 	Name    string `json:"name"`
+	// Method is how a new copy of the folder is made on its machine, as its
+	// runner reports it (isolation.PlanFor), in the same report as the folder.
+	Method string `json:"method"`
+}
+
+// needsCopy skips t at once when a new copy of f, made as its runner reports
+// (Method), does not offer what t needs: asked of the backend that makes it
+// (isolation.OffersOf), never found by a wait that does not end. On Linux, a
+// runner in its own namespace makes overlay copies, which offer no Update
+// and are not made file by file.
+func needsCopy(t *testing.T, f xFolder, what string, offered func(isolation.Offered) bool) {
+	t.Helper()
+	o, ok := isolation.OffersOf(f.Method)
+	if !ok {
+		t.Fatalf("the runner reports copy method %q for its folder, which no backend makes", f.Method)
+	}
+	if !offered(o) {
+		t.Skipf("a new copy here is made by %s, which does not offer %s", f.Method, what)
+	}
 }
 
 func (x *xproc) folders() []xFolder {
@@ -800,7 +862,7 @@ func TestXProcCodexRunTimeCmdIsHeld(t *testing.T) {
 	x := startServerTwoUpstreams(t, anth.URL, cg.URL, "codex")
 	// Lists narrowed to named commands: no "*", so a command on no list is
 	// held. Rules apply only in Sandbox, so the turn is a Sandbox one, and a
-	// codex Sandbox turn needs tool:edit allowed (harness codexWalledNoEdit).
+	// codex Sandbox turn needs tool:edit allowed (harness.Refusal).
 	{
 		body, _ := json.Marshal(map[string]any{"allow": []string{"ls", "tool:edit"}, "ask": []string{}, "forbid": []string{}})
 		req, _ := http.NewRequest("PUT", x.base+"/api/v0/settings/permissions", bytes.NewReader(body))

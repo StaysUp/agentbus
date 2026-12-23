@@ -30,14 +30,13 @@ func storageRunner(t *testing.T) (*Runner, string) {
 	t.Cleanup(func() { st.Close() })
 	eng, err := run.New(run.Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(),
 		Homes: filepath.Join(work, "homes", "sessions"), AgentHomes: filepath.Join(work, "homes", "agents"),
-		HomesMade: filepath.Join(state, "homes-made")})
+		HomesMade: filepath.Join(state, "homes-made"), TurnTempRoot: filepath.Join(root, "ab"), TurnTempOwner: state})
 	if err != nil {
 		t.Fatal(err)
 	}
-	free := int64(1)
 	r := &Runner{cfg: Config{Engine: eng, Workdir: filepath.Join(work, "copies"), Logf: t.Logf,
 		Storage: &Storage{State: state, Work: work, Store: filepath.Join(state, "events.db"),
-			BlobCache: filepath.Join(state, "blob-cache"), Logs: filepath.Join(state, "logs"), TestFree: &free}},
+			BlobCache: filepath.Join(state, "blob-cache"), Logs: filepath.Join(state, "logs"), TestFree: func() (int64, error) { return 1, nil }}},
 		meter: meter{kick: make(chan struct{}, 1)}}
 	return r, root
 }
@@ -78,7 +77,7 @@ func TestStorageKinds(t *testing.T) {
 	copies := filepath.Join(work, "copies")
 	ws := "ws_0123456789abcdef"
 	writeN(t, filepath.Join(copies, ws, "a.txt"), 10000)
-	writeN(t, filepath.Join(copies, ".isolation", ws, "space.json"), 100)
+	writeRecord(t, copies, ws, "")
 	writeN(t, filepath.Join(copies, ".caches", ws, "go", "x"), 5000)
 	writeN(t, filepath.Join(copies, ".temps", ws, "t1", "y"), 5000)
 	writeN(t, filepath.Join(copies, "ws_fedcba9876543210", "b.txt"), 1000) // no record
@@ -100,6 +99,7 @@ func TestStorageKinds(t *testing.T) {
 	}
 
 	rep := r.measureStorage(time.Now())
+	r.disk.fill(rep, r.readDisk(), t.Logf)
 	if c := kindOf(t, rep, queue.StorageCopies); count(c) != 1 || c.Bytes <= 0 {
 		t.Errorf("copies %+v, want count 1 and bytes", c)
 	}
@@ -126,8 +126,8 @@ func TestStorageKinds(t *testing.T) {
 	if rep.Bytes < sum {
 		t.Errorf("bytes %d is less than its kinds' %d", rep.Bytes, sum)
 	}
-	if !rep.Low || rep.DiskFree != 1 || rep.DiskTotal <= 0 {
-		t.Errorf("disk: free %d total %d low %v, want the test's free, the disk's total, and low", rep.DiskFree, rep.DiskTotal, rep.Low)
+	if !rep.Low || rep.DiskFree != 1 || rep.DiskTotal <= 0 || rep.State != queue.DiskFull || rep.Taking == nil || *rep.Taking {
+		t.Errorf("disk: free %d total %d low %v state %q, want the test's free, the disk's total, low and full, taking no turns", rep.DiskFree, rep.DiskTotal, rep.Low, rep.State)
 	}
 	if _, err := os.Stat(planted); err != nil {
 		t.Errorf("the planted folder: %v", err)
@@ -146,7 +146,7 @@ func TestStorageWalksOnlyWhatAJobTouched(t *testing.T) {
 	a, b := "ws_aaaaaaaaaaaaaaaa", "ws_bbbbbbbbbbbbbbbb"
 	for _, ws := range []string{a, b} {
 		writeN(t, filepath.Join(copies, ws, "f"), 4096)
-		writeN(t, filepath.Join(copies, ".isolation", ws, "space.json"), 10)
+		writeRecord(t, copies, ws, "")
 	}
 	now := time.Now()
 	first := kindOf(t, r.measureStorage(now), queue.StorageCopies).Bytes
@@ -154,8 +154,8 @@ func TestStorageWalksOnlyWhatAJobTouched(t *testing.T) {
 	// Both grow; only a's job ends.
 	writeN(t, filepath.Join(copies, a, "g"), 1<<20)
 	writeN(t, filepath.Join(copies, b, "g"), 1<<20)
-	r.meter.jobBegan([]string{a})
-	r.meter.jobEnded([]string{a})
+	r.meter.jobBegan(copyTouch(t, a))
+	r.meter.jobEnded(copyTouch(t, a))
 	second := kindOf(t, r.measureStorage(now.Add(time.Second)), queue.StorageCopies).Bytes
 	if second-first < 1<<20 || second-first >= 2<<20 {
 		t.Errorf("after a's job: grew %d, want a's new MB only", second-first)
@@ -165,12 +165,12 @@ func TestStorageWalksOnlyWhatAJobTouched(t *testing.T) {
 		t.Errorf("a walk with nothing touched: %d, want %d kept", again, second)
 	}
 	// A running job's parts are measured on every walk.
-	r.meter.jobBegan([]string{b})
+	r.meter.jobBegan(copyTouch(t, b))
 	running := kindOf(t, r.measureStorage(now.Add(3*time.Second)), queue.StorageCopies).Bytes
 	if running-second < 1<<20 {
 		t.Errorf("while b's job runs: grew %d, want b's new MB", running-second)
 	}
-	r.meter.jobEnded([]string{b})
+	r.meter.jobEnded(copyTouch(t, b))
 	// Past storageMaxAge everything is measured again.
 	writeN(t, filepath.Join(copies, a, "h"), 1<<20)
 	if late := kindOf(t, r.measureStorage(now.Add(storageMaxAge+time.Hour)), queue.StorageCopies).Bytes; late-running < 1<<20 {
@@ -185,5 +185,24 @@ func TestStorageWalksOnlyWhatAJobTouched(t *testing.T) {
 	}
 	if c := kindOf(t, r.measureStorage(now.Add(storageMaxAge+2*time.Hour)), queue.StorageCopies); count(c) != 1 {
 		t.Errorf("after a's close: copies %+v, want count 1", c)
+	}
+}
+
+// The runner's own folder of turns' temp folders, with only its owner file
+// in it, is no copy's temps: with no turn, the report counts 0 bytes there
+// (found 2026-12-21: the owner file's block showed as 4096 bytes of temps
+// after the last copy closed). A turn's folder in it still counts.
+func TestStorageTempsLeaveTheRunnersOwnFile(t *testing.T) {
+	r, _ := storageRunner(t)
+	dir := r.cfg.Engine.TurnTemps()
+	if _, err := os.Lstat(filepath.Join(dir, ".owner")); err != nil {
+		t.Fatalf("the runner's folder %s has no owner file: %v", dir, err)
+	}
+	if c := kindOf(t, r.measureStorage(time.Now()), queue.StorageTemps); c.Bytes != 0 {
+		t.Errorf("temps with no turn: %d bytes, want 0", c.Bytes)
+	}
+	writeN(t, filepath.Join(dir, "0badc0de", "y"), 5000)
+	if c := kindOf(t, r.measureStorage(time.Now()), queue.StorageTemps); c.Bytes < 5000 {
+		t.Errorf("temps %+v, want the turn's temp folder counted", c)
 	}
 }

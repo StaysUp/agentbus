@@ -44,7 +44,6 @@ func newestStarted(t *testing.T, st *store.Store, session string) map[string]any
 // harness, and every turn names the session's agent.
 func TestSwitchAgentPerMessage(t *testing.T) {
 	t.Parallel()
-	ownEnv(t).Setenv("AB_TEST_OR_KEY", "test-key-switch")
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.ReadAll(r.Body)
 		w.Header().Set("Content-Type", "application/json")

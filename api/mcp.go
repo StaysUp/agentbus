@@ -199,7 +199,13 @@ func (a *API) toolList(r *http.Request) []mcpTool {
 	out := []mcpTool{}
 	for _, st := range a.toolSnap.Load().list {
 		title := ""
-		if st.rt == nil {
+		if st.def.Run.Kind == toolreg.RunIntegration {
+			// STOPGAP until policy on keys: listed to a turn whose rules
+			// allow the tool by name (integrations.go).
+			if !a.integrationListed(c, st.def.Name) {
+				continue
+			}
+		} else if st.rt == nil {
 			// An app or a call tool has no one route; it is listed when the
 			// caller may use the tool server at all, and each call
 			// authorizes itself by its route.
@@ -234,7 +240,7 @@ func listedApp(c *caller) bool {
 
 // toolsListed stores the turn's tools.listed at its first tools/list: the
 // tools list served it, and the harness's own tools hidden from it
-// (harness.Info.ToolsHidden). Only a turn token lists for a turn. Names only.
+// (harness.Info.Replacements, its whole tools). Only a turn token lists for a turn. Names only.
 // A list the store cannot keep is still served: the record misses one event,
 // and the service log says so.
 func (a *API) toolsListed(r *http.Request, list []mcpTool) {
@@ -256,8 +262,10 @@ func (a *API) toolsListed(r *http.Request, list []mcpTool) {
 	}
 	var hidden []event.HiddenTool
 	if h, ok := harness.Get(name); ok {
-		for _, n := range h.Info().ToolsHidden {
-			hidden = append(hidden, event.HiddenTool{Name: n, Why: harness.ToolsHiddenWhy})
+		for _, r := range h.Info().Replacements {
+			if r.Whole() {
+				hidden = append(hidden, event.HiddenTool{Name: r.Tool, Why: r.Why})
+			}
 		}
 	}
 	e := event.Event{ID: newEventID(), Kind: event.ToolsListed, Time: a.cfg.Now().UTC(), Session: g.Session, Turn: g.Turn,
@@ -328,6 +336,11 @@ func (a *API) callTool(r *http.Request, st servedTool, args map[string]any, call
 	if st.def.Run.Kind == toolreg.RunCall {
 		// One call the call itself names, gated by its method (callapi.go).
 		return a.runCall(r, st, args)
+	}
+	if st.def.Run.Kind == toolreg.RunIntegration {
+		// One tool of an integration's server, with its secret, gated by
+		// its name (integrations.go).
+		return a.runIntegration(r, st, args)
 	}
 	fail := func(msg string) toolResult {
 		return toolResult{Content: []textContent{{"text", msg}}, IsError: true}

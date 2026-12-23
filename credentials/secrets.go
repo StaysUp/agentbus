@@ -13,12 +13,19 @@ package credentials
 // (Files.Record) before it answers, with the name and who, never the value.
 
 import (
+	"context"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/staysup/agentbus/clock"
+	"github.com/staysup/agentbus/tokenshape"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -112,6 +119,10 @@ func NewValue(b []byte) (Value, error) {
 // String is Hidden, never the value.
 func (Value) String() string { return Hidden }
 
+// CarriesAgentBusToken says the value, as it is kept, carries a token
+// AgentBus minted in any form AgentBus reads (tokenshape.Carries).
+func (v Value) CarriesAgentBusToken() bool { return tokenshape.Carries(v.s) }
+
 // GoString is Hidden, for %#v.
 func (Value) GoString() string { return Hidden }
 
@@ -180,6 +191,27 @@ var ErrNoExpect = errors.New("a write names the version it read, or that it expe
 // ErrChanged is a write whose expected version is not the one kept.
 var ErrChanged = errors.New("the secret changed since the version named was read")
 
+// NotBound is why a call bound to one version of a secret (Header.Version)
+// is refused when another is kept.
+const NotBound = "the secret was set again or removed since this call was bound to it, so it was not sent"
+
+// ErrNotSent is wrapped by every error Use returns before its call's round
+// trip starts: a bad name, a secret missing, unreadable or not the version
+// bound, a value that carries an AgentBus token, a call it refuses. Nothing
+// left for the host. An error of the round trip itself never wraps it, so
+// errors.Is(err, ErrNotSent) is the caller's one way to know the request
+// never left.
+var ErrNotSent = errors.New("the call was not sent")
+
+// notSent is err, refused before a call's round trip: errors.Is and
+// errors.As see err and ErrNotSent both.
+func notSent(err error) error { return &notSentError{err} }
+
+type notSentError struct{ err error }
+
+func (e *notSentError) Error() string   { return e.err.Error() }
+func (e *notSentError) Unwrap() []error { return []error{e.err, ErrNotSent} }
+
 // ErrNotRecorded is a change whose record could not be written: it was
 // undone.
 var ErrNotRecorded = errors.New("the change could not be recorded, so it was not made")
@@ -208,21 +240,111 @@ const (
 // types are sinks, and Use reads only those it knows.
 type Sink interface{ sink() }
 
-// Header puts a secret on one outgoing call, in place of any stand-in, if
-// the call goes to Host. The entry (Host and Name) comes from whoever needs
-// the secret, such as a harness's APIKey: a secret goes only to the host it
-// was given for.
-type Header struct {
+// Call sends one outgoing call with a secret on it, if the call goes to
+// Host, and hands back the reply. It is sealed: the value goes on a copy of
+// Req that only this package makes, Via (a Sender, which only this package
+// builds) sends that copy once, and the reply names Req, never the copy. No
+// code of the caller's is handed the copy: not a RoundTripper, not a proxy
+// function. So the caller never holds a request with the value on it
+// (Codex P1 of step 2, 2026-12-21: a caller's RoundTripper as Via could keep
+// the copy). A RoundTripper follows no redirect, so the value reaches Host
+// only. The entry (Host and Header) comes from whoever needs the secret, such
+// as a harness's APIKey: a secret goes only to the host it was given for.
+// (Codex P1 of step 1, 2026-12-18: a sink that set the header on the
+// caller's own request let the caller read it back.)
+type Call struct {
 	Req *http.Request
 	// Host is the one host it may go to, as the URL names it: api.anthropic.com,
 	// or 127.0.0.1:8080 with a port.
 	Host string
-	// Name is the header that carries it, such as X-Api-Key. Empty:
+	// Header is the header that carries it, such as X-Api-Key. Empty:
 	// Authorization, as Bearer <value>.
-	Name string
+	Header string
+	// Basic, when set, is the user name of HTTP Basic auth: the secret goes
+	// as Authorization: Basic base64(<Basic>:<value>), as git's own HTTP
+	// endpoints take a token (GitHub: x-access-token). Header must be empty.
+	Basic string
+	// Version, when set, is the one version of the secret the call may
+	// take (Status.Version): one set since, or none kept, is refused, in
+	// the same read that takes the value. A caller bound to the secret it
+	// read (an integration, bound when it was added) never sends another
+	// that took its name since.
+	Version string
+	// Via sends the call: one hop, no redirect.
+	Via *Sender
+	// Reply gets the vendor's reply, when Via gave one.
+	Reply **http.Response
 }
 
-func (Header) sink() {}
+func (Call) sink() {}
+
+// valueless is a context with its parent's deadline, cancellation and
+// cause, and none of its values: no ClientTrace, nothing else a caller put
+// there, reaches a call that carries a secret.
+type valueless struct{ parent context.Context }
+
+func (c valueless) Deadline() (time.Time, bool) { return c.parent.Deadline() }
+func (c valueless) Done() <-chan struct{}       { return c.parent.Done() }
+func (c valueless) Err() error                  { return c.parent.Err() }
+func (valueless) Value(any) any                 { return nil }
+
+// Sender sends a Call's copy: an http.Transport of this package's own, made
+// by NewSender. It has no method, so nothing outside this package sends
+// through it or sees what it sends.
+type Sender struct{ t *http.Transport }
+
+// A Sender's limits and pooling: Go's own, from http.DefaultTransport and
+// its dialer in net/http/transport.go of Go 1.27.5. Constants, so nothing
+// outside this package changes them. A reply's header and an
+// expect-continue have no limit here: the route's limit and the relay's
+// inbound request bound those, through the call's context.
+const (
+	senderDialTimeout         = 30 * time.Second
+	senderDialKeepAlive       = 30 * time.Second
+	senderMaxIdleConns        = 100
+	senderIdleConnTimeout     = 90 * time.Second
+	senderTLSHandshakeTimeout = 10 * time.Second
+)
+
+// handshakeLimit is a Sender's TLS handshake limit: senderTLSHandshakeTimeout,
+// shorter only in a test.
+var handshakeLimit = senderTLSHandshakeTimeout
+
+// SenderOptions is all a caller chooses of a Sender, and it is data only:
+// no dialer, transport, hook or TLS config, nothing that runs code. So no
+// code of the caller's is handed a keyed call, its connection or its bytes
+// (Codex P1, step 2, third round on the sender: a caller's dialer got the
+// keyed headers in plain text). TestSenderOptionsCarryNoCode holds it.
+type SenderOptions struct {
+	// RootsPEM, when set, are the only roots a Sender trusts, as PEM
+	// certificates, such as a test server's. Empty: the system's roots.
+	// Set but holding no certificate: it trusts none.
+	RootsPEM []byte
+	// DisableCompression asks the vendor for no compressed reply, so it
+	// reaches the agent as the vendor sent it.
+	DisableCompression bool
+}
+
+// NewSender is a Sender of this package's own transport, built field by
+// field: Go's dialer, TLS and HTTP/2 with the limits above, and o.
+func NewSender(o SenderOptions) *Sender {
+	dialer := &net.Dialer{Timeout: senderDialTimeout, KeepAlive: senderDialKeepAlive}
+	t := &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		DialContext:         dialer.DialContext,
+		ForceAttemptHTTP2:   true,
+		MaxIdleConns:        senderMaxIdleConns,
+		IdleConnTimeout:     senderIdleConnTimeout,
+		TLSHandshakeTimeout: handshakeLimit,
+		DisableCompression:  o.DisableCompression,
+	}
+	if len(o.RootsPEM) > 0 {
+		roots := x509.NewCertPool()
+		roots.AppendCertsFromPEM(o.RootsPEM)
+		t.TLSClientConfig = &tls.Config{RootCAs: roots}
+	}
+	return &Sender{t: t}
+}
 
 // Home puts a login into a turn's agent home at its start: links in Dir,
 // or variables appended to Env. Tool is the harness's name; the source that
@@ -243,7 +365,7 @@ type Files struct {
 	// Record stores a change in the record. A change whose record cannot
 	// be written is undone. Nil: the store refuses every change.
 	Record func(Change) error
-	Now    func() time.Time // nil: time.Now
+	Now    func() time.Time // nil: clock.Now
 	// Logf writes a line to the service log: names, never a value. Nil:
 	// none.
 	Logf func(format string, args ...any)
@@ -269,7 +391,7 @@ func (f *Files) now() time.Time {
 	if f.Now != nil {
 		return f.Now()
 	}
-	return time.Now()
+	return clock.Now()
 }
 
 // file is name's file.
@@ -655,65 +777,99 @@ func (f *Files) List() ([]Status, error) {
 	return out, nil
 }
 
-// Use puts name's secret into the sink: a Header only.
+// Use puts name's secret into the sink: a Call only. Its error is a
+// *Missing, in fixed words, or Via's own error, which quotes no header.
+// Every error returned before the round trip starts wraps ErrNotSent; an
+// error of the round trip itself never does.
 func (f *Files) Use(n Name, into Sink) error {
 	if !n.ok() {
-		return ErrBadName
+		return notSent(ErrBadName)
 	}
-	var h Header
+	var c Call
 	switch s := into.(type) {
-	case Header:
-		h = s
+	case Call:
+		c = s
 	case Home:
-		return &Missing{Why: "control's store puts a secret on a call only, never into a home"}
+		return notSent(&Missing{Why: "control's store puts a secret on a call only, never into a home"})
 	default:
-		return &Missing{Why: "control's store puts a secret on a call only"}
+		return notSent(&Missing{Why: "control's store puts a secret on a call only"})
 	}
-	if why := h.refused(); why != "" {
-		return &Missing{Why: why}
+	if why := c.refused(); why != "" {
+		return notSent(&Missing{Why: why})
 	}
 	f.mu.RLock()
 	k, _, has, err := f.read(n)
 	f.mu.RUnlock()
 	switch {
 	case errors.Is(err, errUnusable):
-		return &Missing{Why: "the secret " + n.String() + " kept on control cannot be used; set it again"}
+		return notSent(&Missing{Why: "the secret " + n.String() + " kept on control cannot be used; set it again"})
 	case err != nil:
-		return err
+		return notSent(err)
 	case !has:
-		return &Missing{Why: "no secret " + n.String() + " is set; set it with PUT /api/v0/secrets/" + n.String()}
+		return notSent(&Missing{Why: "no secret " + n.String() + " is set; set it with PUT /api/v0/secrets/" + n.String()})
+	case c.Version != "" && k.Version != c.Version:
+		return notSent(&Missing{Why: NotBound})
 	}
-	h.put(k.Value)
-	return nil
+	return c.send(k.Value)
 }
 
-// refused says why h's call may not get a secret, or "".
-func (h Header) refused() string {
-	if h.Req == nil || h.Req.URL == nil || h.Host == "" {
+// refused says why c's call may not get a secret, or "".
+func (c Call) refused() string {
+	if c.Req == nil || c.Req.URL == nil || c.Host == "" || c.Via == nil || c.Reply == nil {
 		return "a secret goes on a call to a named host only"
 	}
-	if !strings.EqualFold(h.Req.URL.Host, h.Host) || (h.Req.Host != "" && !strings.EqualFold(h.Req.Host, h.Host)) {
+	if c.Basic != "" && (c.Header != "" || strings.ContainsAny(c.Basic, ":\r\n")) {
+		return "a secret goes as Basic auth with a user name of one line and no colon, in Authorization only"
+	}
+	if !strings.EqualFold(c.Req.URL.Host, c.Host) || (c.Req.Host != "" && !strings.EqualFold(c.Req.Host, c.Host)) {
 		return "this secret may not go to that host"
 	}
 	return ""
 }
 
-// put sets v on h's call, in place of the stand-in, which is in one of the
-// headers a credential takes.
-func (h Header) put(v string) {
-	hd := h.Req.Header
-	if hd == nil {
-		hd = http.Header{}
-		h.Req.Header = hd
+// ErrAgentBusToken is why a secret that holds a token AgentBus minted was
+// sent nowhere: fixed words, never the value.
+const ErrAgentBusToken = "the secret holds a token of AgentBus, not the vendor's key, and AgentBus never sends one to a vendor; set the vendor's key again"
+
+// send sends a copy of c's call with v on it, in place of the stand-in,
+// which is in one of the headers a credential takes, and hands back the
+// reply, which names c.Req. The copy's context is c.Req's deadline and
+// cancellation only, never its values: net/http hands each header written
+// to a ClientTrace a context carries (httptrace.WroteHeaderField), which
+// would give the caller the value (Codex P1, step 2 re-look, 2026-12-21).
+func (c Call) send(v string) error {
+	out := c.Req.Clone(valueless{c.Req.Context()})
+	if out.Header == nil {
+		out.Header = http.Header{}
 	}
-	hd.Del("X-Api-Key")
-	hd.Del("X-Goog-Api-Key")
-	hd.Del("Authorization")
-	if h.Name == "" {
-		hd.Set("Authorization", "Bearer "+v)
-		return
+	out.Header.Del("X-Api-Key")
+	out.Header.Del("X-Goog-Api-Key")
+	out.Header.Del("Authorization")
+	name, sent := c.Header, v
+	switch {
+	case c.Basic != "":
+		basic := base64.StdEncoding.EncodeToString([]byte(c.Basic + ":" + v))
+		// The encoded form is hidden wherever it is written, as the value is.
+		known(basic)
+		name, sent = "Authorization", "Basic "+basic
+	case name == "":
+		name, sent = "Authorization", "Bearer "+v
 	}
-	hd.Set(h.Name, v)
+	// The one place a value goes on a call: the header as it would be sent
+	// carries no token AgentBus minted in any form AgentBus reads
+	// (tokenshape.Carries, the gateway guard's own answer), or nothing is
+	// sent (CodeRabbit on PR #632; Codex, 2026-12-22: a prefix check alone
+	// missed a token in another field or under Basic).
+	if tokenshape.Carries(sent) {
+		return notSent(&Missing{Why: ErrAgentBusToken})
+	}
+	out.Header.Set(name, sent)
+	resp, err := c.Via.t.RoundTrip(out)
+	if resp != nil {
+		resp.Request = c.Req
+	}
+	*c.Reply = resp
+	return err
 }
 
 // newVersion is a new random version: 16 hex digits, nothing of the value.

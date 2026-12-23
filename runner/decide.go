@@ -39,7 +39,7 @@ func (d *Decider) Decided(ctx context.Context, turn, approval string) (allow, de
 	}
 	u := at.path("decision") + "?number=" + strconv.Itoa(at.a.Number) + "&approval=" + url.QueryEscape(approval)
 	var out jobs.AttemptDecision
-	status, err := call(ctx, d.r.cfg.HTTP, u, d.r.token, nil, &out)
+	status, err := call(ctx, d.r.client(), u, d.r.token, nil, &out)
 	if err != nil || status != http.StatusOK {
 		return false, false, err
 	}
