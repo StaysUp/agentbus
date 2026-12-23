@@ -378,6 +378,11 @@ func (a *API) callTool(r *http.Request, st servedTool, args map[string]any, call
 	// Through the http.Handler, as any request: the route table serves this
 	// handler, so a direct call would make the table refer to itself.
 	http.Handler(a).ServeHTTP(rec, inner)
+	// A route that never wrote a response ran nothing: report the call as
+	// failed, not as a successful call with an empty "HTTP 0 " answer.
+	if rec.code == 0 {
+		return fail("the tool's route did not answer")
+	}
 	ran := rec.code != http.StatusUnauthorized
 	text := strings.TrimSpace(rec.body.String())
 	if rec.code >= 400 {

@@ -315,3 +315,32 @@ func TestCallAPIRefusalIsAsDocumented(t *testing.T) {
 		t.Errorf("the path's description or the guide does not name the one path outside /api/v0/: %q", path)
 	}
 }
+
+// A call whose route writes no answer is not a ran call. The gate used to
+// report ran:true for an unwritten response ("HTTP 0 "), so the agent thought
+// the tool ran when nothing answered. A route the tool server dispatches to
+// but that never writes leaves the recorder at status 0; runCall then must not
+// report it as ran. The route itself is unchanged (only its serve is replaced
+// for the test), so the endpoint count and the OpenAPI description stay the same.
+func TestCallAPINoAnswerIsNotRan(t *testing.T) {
+	e := mcpEnv(t)
+	// plan-usage is a read a turn token may make; swap its serve for one that
+	// writes nothing, then put it back when the test ends.
+	rt := e.api.routes["GET /api/v0/plan-usage"]
+	if rt == nil {
+		t.Fatal("plan-usage route is not in the route table")
+	}
+	saved := rt.serve
+	defer func() { rt.serve = saved }()
+	rt.serve = func(a *API, w http.ResponseWriter, r *http.Request, id string) {
+		// deliberately writes nothing
+	}
+
+	v := callAPI(t, e, mcpWriteTok, "GET", "/api/v0/plan-usage", "")
+	if dig(v, "result", "isError") != true {
+		t.Errorf("no-answer call: %q, want an error (ran:false), not ran:true", resultText(v))
+	}
+	if got := resultText(v); !strings.Contains(got, "the tool's route did not answer") {
+		t.Errorf("no-answer call: %q, want the no-answer failure", got)
+	}
+}

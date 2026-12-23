@@ -212,6 +212,11 @@ func (a *API) runCall(r *http.Request, st servedTool, args map[string]any) toolR
 	}
 	rec := &toolRecorder{header: http.Header{}}
 	http.Handler(a).ServeHTTP(rec, inner)
+	// A route that never wrote a response ran nothing: report the call as
+	// failed, not as a successful call with an empty "HTTP 0 " answer.
+	if rec.code == 0 {
+		return toolFail("the tool's route did not answer")
+	}
 	ran := rec.code != http.StatusUnauthorized
 	text := callReplyCut(strings.TrimSpace(rec.body.String()), from, method == http.MethodGet)
 	if rec.code >= 400 {
