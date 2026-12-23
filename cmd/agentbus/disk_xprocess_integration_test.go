@@ -13,7 +13,7 @@ import (
 	"testing"
 )
 
-// The runner manages its own disk (0.7.2 item 14, slice 1), with control
+// The runner manages its own disk (0.7.1 item 14, slice 1), with control
 // and a separate runner process each. The runner's free space is read from a
 // file the test writes (AGENTBUS_TEST_DISK_FREE as a path), so no disk is
 // filled; the runner reads it again on each walk, once a probe interval.

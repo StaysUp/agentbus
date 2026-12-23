@@ -21,7 +21,7 @@ import (
 // login says; with neither signed in it gets a sentence that names
 // the line that signs it in. A home that holds a login of its own (own) read no ends
 // the turn, and read unknown lets it start. Another agent's signed-in home,
-// or the same agent saved with home person, changes nothing.
+// or an agent with home person, changes nothing.
 func TestPlanTurnOnTheHomesOwnLogin(t *testing.T) {
 	const agent = ids.AgentID("a_0123456789abcdef")
 	for _, c := range []struct {
@@ -43,7 +43,7 @@ func TestPlanTurnOnTheHomesOwnLogin(t *testing.T) {
 		// naming its sign-in line; read unknown, it starts on the home's login.
 		{"own, no", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "claude", Login: harness.LoginNo, Own: true,
 			Home: "/r/a", Line: "CLAUDE_CONFIG_DIR=/r/a/.claude claude auth login"}},
-			"Claude Code is signed out in this agent's own home on r. Sign it in again, or save the agent with home person to use your own login there." +
+			"Claude Code is signed out in this agent's own home on r. Sign it in again, or create another agent with home person to use your own login there." +
 				" To sign it in, run this on r as you: CLAUDE_CONFIG_DIR=/r/a/.claude claude auth login", false},
 		{"own, unknown", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "claude", Login: harness.LoginUnknown, Own: true}}, "", true},
 		// 2026-12-22: agy's home holds nothing of the person's login
@@ -55,7 +55,7 @@ func TestPlanTurnOnTheHomesOwnLogin(t *testing.T) {
 		{"agy, yes", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "agy", Login: harness.LoginYes}}, "", true},
 		{"agy, no", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "agy", Login: harness.LoginNo, Home: "/r/a", Line: "env -u SSH_TTY HOME=/r/a agy"}},
 			"Antigravity uses a login of this agent's own home on r, and it isn't signed in there. Sign it in, give this agent a key," +
-				" or save the agent with home person to use your own login. To sign it in, run this on r as you: env -u SSH_TTY HOME=/r/a agy", false},
+				" or create another agent with home person to use your own login. To sign it in, run this on r as you: env -u SSH_TTY HOME=/r/a agy", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			srv, q := newServerQ(t)

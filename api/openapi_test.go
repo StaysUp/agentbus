@@ -555,7 +555,7 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	req := doc.Components.Schemas["TurnRequest"].Value
 	// agent is required only on a session's first turn on an agent: later
 	// turns run on the session's agent. session is required unless a first
-	// turn names its folder (folder or folder_ref) to open one (0.7.2), which
+	// turn names its folder (folder or folder_ref) to open one (0.7.1), which
 	// the route checks: the schema requires only prompt.
 	if !slices.Equal(req.Required, []string{"prompt"}) {
 		t.Errorf("TurnRequest requires %v, want prompt only: session, or folder or folder_ref with agent, is checked by the route", req.Required)

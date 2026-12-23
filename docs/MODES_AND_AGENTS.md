@@ -121,7 +121,7 @@ they run without, and each `NAME=value` is one they get, so the sign-in keeps th
 turns look: Antigravity stores its login another way when
 it sees an SSH session. The tool keeps the login there and renews it itself. AgentBus never reads, copies or renews it. The
 agent's turns on that machine then use it, and no key or token set in the runner's environment or
-in a settings file. Until then they use your own login there. A turn that starts while you sign
+in a settings file. Until then a Claude Code or Codex agent uses your own login there; an Antigravity agent does not run. A turn that starts while you sign
 in may fail; run it again. The agent's home never holds anything of your login, so signing it in
 never touches yours. A Codex turn on your login runs with a Codex folder of its own for that turn,
 removed when it ends: Codex's own files of that turn (its history, logs) are not kept, and the
@@ -131,7 +131,7 @@ can run. A link to your login that an earlier turn left in its home is removed.
 
 Once its home has been read signed in, an agent never moves to your login on its own. If the tool
 later reads that login signed out, the agent's turn ends and names the line to sign it in again.
-To put the agent back on your login, save it with `home: person`. A login stays on the machine
+`home` cannot be changed later: to use your own login again, create another agent. A login stays on the machine
 where it was signed in.
 
 An agent can use an API key instead. Set it once as a secret: an OpenRouter key

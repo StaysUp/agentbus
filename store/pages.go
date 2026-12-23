@@ -1,7 +1,7 @@
 package store
 
 // Giving the record's free pages back to the disk, for a runner whose disk
-// is tight (runner/disk.go, 0.7.2 item 14). SQLite reuses the pages a delete
+// is tight (runner/disk.go, 0.7.1 item 14). SQLite reuses the pages a delete
 // frees, so the file stops growing, but it never shrinks by itself
 // (auto_vacuum is off): a runner's store that once held many turns keeps
 // their pages (12-21: 3.6 GB of a 3.9 GB file was free). VACUUM writes the

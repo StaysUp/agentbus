@@ -16,7 +16,7 @@ import (
 )
 
 // A walled turn's private temp folder (his decision 2026-12-21, roadmap
-// 0.7.2 item 3). Its TMPDIR is a short path of the turn's own:
+// 0.7.1 item 3). Its TMPDIR is a short path of the turn's own:
 //
 //	/tmp/ab-<uid>/<runner>/<turn>/
 //

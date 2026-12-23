@@ -1,10 +1,10 @@
 package credentials
 
-// Control's subscriptions folder: the key files kept there before 0.7.2
+// Control's subscriptions folder: the key files kept there before 0.7.1
 // (keys.go), and the token files a Connect kept there before 0.6.11.
 //
 // Since 0.6.11 a plan turn uses its tool's own login on the machine that runs
-// it, and control holds no personal login. Since 0.7.2 a model key is a
+// it, and control holds no personal login. Since 0.7.1 a model key is a
 // secret of control's store (secrets.go). No file of this folder is opened
 // again: not for a turn, not to renew it, not to list models. Nothing lists
 // one, and nothing removes one (keep data, decided 2026-12-14): each stays on

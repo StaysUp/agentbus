@@ -3,7 +3,7 @@
 package main
 
 // The OpenRouter key, the secret model/openrouter of control's secret store
-// (0.7.2): set once over PUT /api/v0/secrets, added by the relay to an
+// (0.7.1): set once over PUT /api/v0/secrets, added by the relay to an
 // OpenRouter agent's calls, and never in a reply, the service log, the
 // record or the agent's environment. The variable the agent names (key_env)
 // holds only its placeholder: a key there, where control runs, is not read.
