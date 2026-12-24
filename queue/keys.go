@@ -199,10 +199,15 @@ func (q *Queue) CreateKey(team, name string, signIn bool, mode, madeBy, keyHash 
 
 // liveKeys are team's sign-in keys (signIn) or other keys that work: not
 // revoked, and live through the one walk (live), oldest used first, the
-// order an eviction takes them in.
+// order an eviction takes them in. A key's making counts as its first use.
+// Its last use is kept to the minute (KeyUsed), so its making is read to the
+// minute too, and in a tie a key never used comes first: a key used in the
+// minute the others were made was not used longer ago than they were made.
+// Read at full time, its use sorted before them all, and an eleventh
+// sign-in revoked the key in use.
 func liveKeys(tx *sql.Tx, team string, signIn bool) ([]string, error) {
 	rows, err := tx.Query(`SELECT id FROM api_keys WHERE team = ? AND signin = ? AND revoked IS NULL
-		ORDER BY COALESCE(last_used, created), created, id`, team, signIn)
+		ORDER BY COALESCE(last_used, created - created % ?), last_used IS NOT NULL, created, id`, team, signIn, int64(time.Minute))
 	if err != nil {
 		return nil, fmt.Errorf("queue: read keys: %w", err)
 	}
