@@ -14,7 +14,7 @@
 #   tools/pack-registry.sh v0.7.0       the registry at that tag or branch (a release: goreleaser runs this)
 #   tools/pack-registry.sh --from DIR   copy DIR, a registry checkout of your own
 #
-# The ref build clones REGISTRY_REPO (default the public repository; a local
+# The ref build fetches REGISTRY_REPO (default the public repository; a local
 # checkout's path works too) into a temporary folder. It needs git and Go.
 # Git ignores everything in packages/dist but .keep, so a packed tree is
 # still clean. This is the one way a registry package gets into the binary.
@@ -97,7 +97,16 @@ case "$1" in
 	tmp=$(mktemp -d "${TMPDIR:-/tmp}/agentbus-registry.XXXXXX")
 	trap 'rm -rf "$tmp"' EXIT
 	echo "pack-registry: the registry at $1 from $repo"
-	git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$1" "$repo" "$tmp/registry"
+	# A release (v and a number) is the tag, by its full name; any other ref
+	# is a branch. Named shortly, a branch v1.2.3 would win over the tag.
+	case "$1" in
+	v[0-9]*) ref="refs/tags/$1" ;;
+	*) ref="refs/heads/$1" ;;
+	esac
+	if [ -d "$repo" ]; then repo=$(cd "$repo" && pwd); fi
+	git init --quiet "$tmp/registry"
+	git -C "$tmp/registry" fetch --quiet --depth 1 "$repo" "$ref"
+	git -C "$tmp/registry" -c advice.detachedHead=false checkout --quiet --detach FETCH_HEAD
 	src="$tmp/registry"
 	check_required "$1"
 	check_copies "$1"
