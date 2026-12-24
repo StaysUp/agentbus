@@ -211,11 +211,18 @@ func (q *Queue) EndedTurnsCleared(after *Job, atOrBefore time.Time, cleared int6
 	return out, rows.Err()
 }
 
-// LastEnd is the highest end number given so far, 0 before the first. Every
-// job that ends after it returns has a higher one (endNumbers).
+// lastEndSQL reads jobs_end_seq from its top down to the first job of the two
+// kinds (TestEndNumbersUseTheirIndex).
+const lastEndSQL = `SELECT COALESCE((SELECT end_seq FROM jobs INDEXED BY jobs_end_seq
+	WHERE end_seq IS NOT NULL AND kind IN ('` + KindTurn + `', '` + KindExec + `') ORDER BY end_seq DESC LIMIT 1), 0)`
+
+// LastEnd is the highest end number of the turn and exec jobs, 0 before the
+// first. Each of them that ends after it returns has a higher one: these jobs
+// are never removed. One of another kind may be (dropJobs), and its number is
+// then given again (endNumbers), so none of those counts.
 func (q *Queue) LastEnd() (int64, error) {
 	var seq int64
-	if err := q.rd.QueryRow(maxEndSQL).Scan(&seq); err != nil {
+	if err := q.rd.QueryRow(lastEndSQL).Scan(&seq); err != nil {
 		return 0, fmt.Errorf("queue: last end: %w", err)
 	}
 	return seq, nil

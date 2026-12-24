@@ -204,3 +204,42 @@ func TestEndedTurnsCleared(t *testing.T) {
 		}
 	}
 }
+
+// A job dropped once ended gives its number to the next that ends. LastEnd
+// never says such a number, so a turn that ends after it has a higher one.
+func TestLastEndIsNeverGivenAgain(t *testing.T) {
+	q, _ := open(t)
+	last := func() int64 {
+		t.Helper()
+		n, err := q.LastEnd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	end := func(kind string) Job {
+		t.Helper()
+		j, _, err := q.Create(DefaultTeam, kind, "", Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}, Links{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := q.Cancel(DefaultTeam, j.ID); err != nil {
+			t.Fatal(err)
+		}
+		return get(t, q, j.ID)
+	}
+	for _, kind := range []string{KindTurn, KindExec} {
+		home := end(KindHome)
+		before := last()
+		if before >= home.EndSeq {
+			t.Fatalf("last end %d counts the home job's, %d", before, home.EndSeq)
+		}
+		if err := q.DropHome(DefaultTeam, home.ID); err != nil {
+			t.Fatal(err)
+		}
+		j := end(kind)
+		if j.EndSeq != home.EndSeq || j.EndSeq <= before || last() != j.EndSeq {
+			t.Fatalf("%s ended as %d after a last end of %d and a dropped %d; last end %d", kind, j.EndSeq, before, home.EndSeq, last())
+		}
+	}
+}

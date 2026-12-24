@@ -277,7 +277,8 @@ func TestTurnEndsReadsTheNumberFirst(t *testing.T) {
 	r.want("a grace period after the second", first, second)
 }
 
-// Turns end while the walk runs and the wall clock is set back between them:
+// Turns end while the walk runs, jobs before them end and are dropped, and the
+// wall clock is set back between them:
 // each is recorded once, in order, and none before its grace period.
 func TestTurnEndsWhileTurnsEnd(t *testing.T) {
 	r := newEndsRig(t)
@@ -293,6 +294,18 @@ func TestTurnEndsWhileTurnsEnd(t *testing.T) {
 		for i, j := range all {
 			if i%10 == 5 {
 				r.set(-time.Hour)
+			}
+			// A job dropped once ended gives the turn its end number too.
+			home, _, err := r.q.Create(queue.DefaultTeam, queue.KindHome, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}, queue.Links{})
+			if err == nil {
+				_, err = r.q.Cancel(queue.DefaultTeam, home.ID)
+			}
+			if err == nil {
+				err = r.q.DropHome(queue.DefaultTeam, home.ID)
+			}
+			if err != nil {
+				t.Error(err)
+				return
 			}
 			_, before[i] = r.now()
 			if _, err := r.q.Cancel(queue.DefaultTeam, j.ID); err != nil {
@@ -401,5 +414,82 @@ func TestTurnEndedWhileDueIsWrittenWaitsForItsAsk(t *testing.T) {
 				t.Fatalf("the turn's events are %v, want %v", order, want)
 			}
 		})
+	}
+}
+
+// temp is a job of a kind that is dropped once read, ended now.
+func (r *endsRig) temp(kind string) queue.Job {
+	r.t.Helper()
+	j, _, err := r.q.Create(queue.DefaultTeam, kind, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}, queue.Links{})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.cancel(j)
+	return r.job(j)
+}
+
+func (r *endsRig) job(j queue.Job) queue.Job {
+	r.t.Helper()
+	got, err := r.q.Get(queue.DefaultTeam, j.ID)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return got
+}
+
+func (r *endsRig) drop(j queue.Job) {
+	r.t.Helper()
+	drop := map[string]func(team, id string) error{queue.KindHome: r.q.DropHome, queue.KindPreview: r.q.DropPreview, queue.KindProcesses: r.q.DropProcesses}[j.Kind]
+	if err := drop(queue.DefaultTeam, j.ID); err != nil {
+		r.t.Fatal(err)
+	}
+	if _, err := r.q.Get(queue.DefaultTeam, j.ID); !errors.Is(err, queue.ErrNotFound) {
+		r.t.Fatalf("%s job after its drop: %v", j.Kind, err)
+	}
+}
+
+// A dropped job's end number is given again, to a turn too. The turn keeps
+// all its own grace period, whatever the walk knew of the number before.
+func TestTurnEndsNumberGivenAgain(t *testing.T) {
+	for _, kind := range []string{queue.KindHome, queue.KindPreview, queue.KindProcesses} {
+		for _, c := range []struct {
+			name    string
+			known   time.Duration // how long the walk knew the number before the drop
+			set     time.Duration // the clock's correction, at the drop
+			restart bool
+		}{
+			{name: "in its grace", known: TurnEndedGrace - time.Second},
+			{name: "past its grace", known: TurnEndedGrace},
+			{name: "clock set back", known: TurnEndedGrace, set: -time.Hour},
+			{name: "restart", known: TurnEndedGrace, set: -time.Hour, restart: true},
+		} {
+			t.Run(kind+", "+c.name, func(t *testing.T) {
+				r := newEndsRig(t)
+				first := r.end()
+				gone := r.temp(kind)
+				r.mustTick()
+				r.pass(c.known)
+				r.mustTick()
+				r.drop(gone)
+				r.set(c.set)
+				if c.restart {
+					r.close()
+					r.open()
+				}
+				j := r.job(r.end())
+				if j.EndSeq != gone.EndSeq {
+					t.Fatalf("the turn's end number is %d, want the dropped job's, %d", j.EndSeq, gone.EndSeq)
+				}
+				r.mustTick()
+				r.pass(TurnEndedGrace - 1)
+				r.mustTick()
+				if got := r.recorded(); slices.Contains(got, j.Turn) {
+					t.Fatalf("recorded a nanosecond before its grace is over: %v", got)
+				}
+				r.pass(1)
+				r.mustTick()
+				r.want("as its grace ends", first, j)
+			})
+		}
 	}
 }
