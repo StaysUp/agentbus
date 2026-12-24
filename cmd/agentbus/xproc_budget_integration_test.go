@@ -25,10 +25,11 @@ func xFresh(extra ...string) string {
 }
 
 // xVendor is a fake Anthropic that answers every call with streamedReply and
-// keeps every body it got.
+// keeps every body it got, and the anthropic-beta it came with.
 type xVendor struct {
 	mu     sync.Mutex
 	bodies []string
+	betas  []string
 	srv    *httptest.Server
 }
 
@@ -38,6 +39,7 @@ func newXVendor(t *testing.T) *xVendor {
 		b, _ := io.ReadAll(r.Body)
 		v.mu.Lock()
 		v.bodies = append(v.bodies, string(b))
+		v.betas = append(v.betas, strings.Join(r.Header.Values("anthropic-beta"), "\n"))
 		v.mu.Unlock()
 		w.Header().Set("Content-Type", "text/event-stream")
 		io.WriteString(w, streamedReply)

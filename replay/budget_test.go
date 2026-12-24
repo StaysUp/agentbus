@@ -90,7 +90,7 @@ func (s session) runSrc(t *testing.T, n, budget int) ([]played, *fakeSource) {
 		}
 		loop := s.loop(i, p)
 		if i > 1 {
-			rw := r.Rewrite("s", id, []byte(s.first(i, p)))
+			rw := r.Rewrite("s", id, []byte(s.first(i, p)), true)
 			if rw.Body == nil || rw.Refuse != nil {
 				t.Fatalf("%s %s: first request not spliced: %+v", s.name, id, rw.Events)
 			}
@@ -101,7 +101,7 @@ func (s session) runSrc(t *testing.T, n, budget int) ([]played, *fakeSource) {
 				out[i].fitted += approxTokens(m)
 			}
 			r.mu.Unlock()
-			rw2 := r.Rewrite("s", id, []byte(loop))
+			rw2 := r.Rewrite("s", id, []byte(loop), true)
 			if rw2.Body == nil || rw2.Refuse != nil || len(rw2.Events) != 0 {
 				t.Fatalf("%s %s: loop request: %+v", s.name, id, rw2.Events)
 			}

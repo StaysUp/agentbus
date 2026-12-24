@@ -77,6 +77,7 @@ type Replayer struct {
 	mains map[[2]string]string   // (session, turn): its main thread's system identity
 	// fits: (session, turn) of a replayed turn: the history its requests
 	// carry, fitted to the budget once, at its first main request (fit).
+	// It changes at most once after that (sameModel).
 	fits map[[2]string]*history
 	// carried: (session, turn) of a replayed turn one of whose requests
 	// went on with the history in front.
@@ -217,6 +218,10 @@ type format interface {
 	// step before 0.6.8 summarised away), before the budget fits h. h itself
 	// is never changed.
 	withStanding(h *history, req request) *history
+	// withoutEarlierTools is msgs, a history, without what announced an
+	// earlier process's tools and needs the inline-tools beta (Claude Code:
+	// tool_addition and tool_removal blocks). msgs is never changed.
+	withoutEarlierTools(msgs []json.RawMessage) ([]json.RawMessage, error)
 	// passOn is a main request the harness compacted, as it goes on: its
 	// conversation untouched, under the identity the turn's other requests
 	// went out with, so the record keeps the turn one thread; h is the
@@ -1282,9 +1287,11 @@ func quote(s string) string { b, _ := json.Marshal(s); return string(b) }
 // so the call's model.responded says whether the vendor answered the
 // harness's own bytes or AgentBus's. Notes it left out, to keep the vendor's
 // order rules, wait for the next call, and note.held says why.
-func (r *Replayer) Rewrite(session, turn string, data []byte) gateway.Rewrite {
+//
+// inlineTools says the request carries the inline-tools beta (sameModel).
+func (r *Replayer) Rewrite(session, turn string, data []byte, inlineTools bool) gateway.Rewrite {
 	nc := r.withNotes(session, turn, data)
-	rw := r.rewrite(session, turn, nc.data)
+	rw := r.rewrite(session, turn, nc.data, inlineTools)
 	if nc.held != "" && rw.Refuse == nil {
 		rw.Events = append(rw.Events, event.Event{Kind: event.NoteHeld,
 			Error: "AgentBus sent this request without the turn's notes: with them it would break the vendor's order rules (" + nc.held + "). They wait for the next call."})
@@ -1308,7 +1315,7 @@ func (r *Replayer) Rewrite(session, turn string, data []byte) gateway.Rewrite {
 	return rw
 }
 
-func (r *Replayer) rewrite(session, turn string, data []byte) gateway.Rewrite {
+func (r *Replayer) rewrite(session, turn string, data []byte, inlineTools bool) gateway.Rewrite {
 	ti, err := r.turn(session, turn)
 	if err != nil {
 		return r.refuse("the store could not be read")
@@ -1321,7 +1328,7 @@ func (r *Replayer) rewrite(session, turn string, data []byte) gateway.Rewrite {
 		// are still judged, so a compaction in it is in the record too.
 		return gateway.Rewrite{Events: r.judge(session, ti, data)}
 	}
-	out, hdr, n, pass, evs, err := r.splice(session, ti, data)
+	out, hdr, n, pass, evs, err := r.splice(session, ti, data, inlineTools)
 	if err != nil {
 		return r.refuse(err.Error())
 	}
@@ -1538,7 +1545,7 @@ const maxBreakpoints = 4
 // splice returns the request with the history in front, the header edit
 // that goes with it, and how many history messages went in. pass means the
 // request is not the turn's main thread and goes on unchanged.
-func (r *Replayer) splice(session string, ti turnInfo, data []byte) (out []byte, hdr func(http.Header), n int, pass bool, evs []event.Event, err error) {
+func (r *Replayer) splice(session string, ti turnInfo, data []byte, inlineTools bool) (out []byte, hdr func(http.Header), n int, pass bool, evs []event.Event, err error) {
 	req, ok := r.parse(data, ti.prompt)
 	if !ok || req.side() {
 		// Not this format's, or a side call: it goes on as the harness sent
@@ -1603,6 +1610,8 @@ func (r *Replayer) splice(session string, ti turnInfo, data []byte) (out []byte,
 		other := *h
 		other.messages = msgs
 		h = &other
+	} else if h, err = r.sameModel(session, ti.turn, h, inlineTools); err != nil {
+		return nil, nil, 0, false, nil, errors.New("the history of turn " + ti.from + " cannot be laid out without its earlier tools: " + err.Error())
 	}
 	out, hdr, err = r.f.build(req, h, ti.prompt)
 	if err != nil {
@@ -1623,8 +1632,9 @@ func (r *Replayer) splice(session string, ti turnInfo, data []byte) (out []byte,
 // fitted is the history a replayed turn's requests carry: the earlier turn's,
 // within the budget (fit). It is fitted once, at the turn's first main
 // request, for model, and every later request of the turn carries the same
-// bytes, so the cache holds inside the turn; the memo drops only closed
-// turns. evs, on that first request only, record the step it took, if any.
+// bytes, so the cache holds inside the turn, but for the one change sameModel
+// makes; the memo drops only closed turns. evs, on that first request only,
+// record the step it took, if any.
 // The harness's standing context the history lacks is put in before the fit
 // (withStanding), so the budget counts it.
 func (r *Replayer) fitted(session string, ti turnInfo, req request) (*history, []event.Event, error) {
@@ -1671,6 +1681,51 @@ func (r *Replayer) fitted(session string, ti turnInfo, req request) (*history, [
 		return h, nil, nil
 	}
 	return h, []event.Event{{Kind: event.HistoryShortened, History: step}}, nil
+}
+
+// sameModel is h, the turn's fitted history, as a main request to the model
+// that made it carries it: whole when the request carries the inline-tools
+// beta (inlineTools), whatever its messages announce, and without the earlier
+// processes' tool announcements (withoutEarlierTools) when it does not. That
+// is the API's own condition: "400 messages.1.content.1: tool_addition blocks
+// require anthropic-beta: inline-tools-2026-09-15" (Claude Code 2.1.341,
+// 2026-12-10, #372; 2.1.355, 2026-12-24, on the ninth request of a turn). What
+// the request announces is no sign of it: a turn's first request is often made
+// before its connectors are up, announces nothing, carries the beta and is
+// answered 200 (169 such calls in the record, 2026-12-04 to 12-24).
+//
+// This is the one place that decides it, for every main request, the turn's
+// first included. What it takes out stays out: the turn's fitted history
+// becomes the one without, so a later request that carries the beta sends that
+// one too, and the cache is written again once at most. The budget was fitted
+// with the announcements in, so it still holds.
+//
+// Two requests at once: each works on the history it read, and the layout is
+// the same bytes whichever stores it. A history with the announcements is
+// stored only by fitted, and only where the turn has none yet, so it never
+// comes back over the one without.
+func (r *Replayer) sameModel(session, turn string, h *history, inlineTools bool) (*history, error) {
+	if inlineTools {
+		return h, nil
+	}
+	msgs, err := r.f.withoutEarlierTools(h.messages)
+	if err != nil {
+		return nil, err
+	}
+	if len(msgs) == len(h.messages) && changedFrom(h.messages, msgs) == len(msgs) {
+		return h, nil
+	}
+	// The copy keeps h.sent, so build sees that the history changed inside
+	// the turn, and leaves out the thinking the turn made before it.
+	out := *h
+	out.messages = staleThinking(r.f, h.messages, msgs)
+	k := [2]string{session, turn}
+	r.mu.Lock()
+	if r.fits[k] != nil { // nil: the turn is over (Forget)
+		r.fits[k] = &out
+	}
+	r.mu.Unlock()
+	return &out, nil
 }
 
 // spliced is the history a request of the turn already went on with, in
@@ -2184,7 +2239,6 @@ func toolRefs(msgs []json.RawMessage) map[string]bool {
 func (claude) otherModel(msgs []json.RawMessage) ([]json.RawMessage, error) {
 	out := make([]json.RawMessage, 0, len(msgs))
 	for _, m := range msgs {
-		var drop map[string]bool
 		switch role(m) {
 		case "assistant":
 			if left, ok := (claude{}).withoutThinking(m); ok {
@@ -2197,7 +2251,6 @@ func (claude) otherModel(msgs []json.RawMessage) ([]json.RawMessage, error) {
 			}
 			continue
 		case "system":
-			drop = map[string]bool{"tool_addition": true, "tool_removal": true}
 		default:
 			out = append(out, m)
 			continue
@@ -2212,43 +2265,89 @@ func (claude) otherModel(msgs []json.RawMessage) ([]json.RawMessage, error) {
 				fields = append(fields, f)
 			}
 		}
-		keep := true
-		for i, f := range fields {
-			if f.Key != "content" {
-				continue
-			}
-			blocks, ok := body.Elements(f.Value)
-			if !ok {
-				break // a string: nothing to drop
-			}
-			var left []json.RawMessage
-			for _, b := range blocks {
-				if !drop[body.Label(b, "type")] {
-					left = append(left, b)
-				}
-			}
-			switch {
-			case len(left) == len(blocks):
-			case len(left) == 0:
-				keep = false
-			case allText(left):
-				var sb strings.Builder
-				for _, b := range left {
-					var s string
-					if json.Unmarshal(field(b, "text"), &s) == nil {
-						sb.WriteString(s)
-					}
-				}
-				fields[i].Value = jsonString(sb.String())
-			default:
-				fields[i].Value = joinArray(left)
-			}
-		}
-		if keep {
+		if dropBlocks(fields, toolChanges) {
 			out = append(out, body.Object(fields))
 		}
 	}
 	return out, nil
+}
+
+// toolChanges are the system message blocks that announce a process's
+// deferred tools to the model mid-conversation (Claude Code's MCP and
+// claude.ai connector tools).
+var toolChanges = map[string]bool{"tool_addition": true, "tool_removal": true}
+
+// withoutEarlierTools: the system messages' tool_addition and tool_removal
+// blocks go. A message left with nothing goes; one left with text only becomes
+// a plain string, as in otherModel. A message with no such block stays byte
+// for byte.
+func (claude) withoutEarlierTools(msgs []json.RawMessage) ([]json.RawMessage, error) {
+	out := make([]json.RawMessage, 0, len(msgs))
+	for _, m := range msgs {
+		if role(m) != "system" || !holdsToolChange(m) {
+			out = append(out, m)
+			continue
+		}
+		fields, err := body.Fields(m)
+		if err != nil {
+			return nil, err
+		}
+		if dropBlocks(fields, toolChanges) {
+			out = append(out, body.Object(fields))
+		}
+	}
+	return out, nil
+}
+
+// holdsToolChange reports whether m has a tool_addition or tool_removal block.
+func holdsToolChange(m json.RawMessage) bool {
+	blocks, _ := body.Elements(field(m, "content"))
+	for _, b := range blocks {
+		if toolChanges[body.Label(b, "type")] {
+			return true
+		}
+	}
+	return false
+}
+
+// dropBlocks takes the content blocks whose type drop names out of a
+// message's fields, in place: keep is false when the content was left with
+// none. Content left with text blocks only becomes a plain string, as
+// asHistory lays a system message out.
+func dropBlocks(fields []body.Field, drop map[string]bool) (keep bool) {
+	keep = true
+	for i, f := range fields {
+		if f.Key != "content" {
+			continue
+		}
+		blocks, ok := body.Elements(f.Value)
+		if !ok {
+			break // a string: nothing to drop
+		}
+		var left []json.RawMessage
+		for _, b := range blocks {
+			if !drop[body.Label(b, "type")] {
+				left = append(left, b)
+			}
+		}
+		switch {
+		case len(left) == len(blocks):
+		case len(left) == 0:
+			keep = false
+		case allText(left):
+			var sb strings.Builder
+			for _, b := range left {
+				var s string
+				if json.Unmarshal(field(b, "text"), &s) == nil {
+					sb.WriteString(s)
+				}
+			}
+			fields[i].Value = jsonString(sb.String())
+		default:
+			fields[i].Value = joinArray(left)
+		}
+	}
+	return keep
 }
 
 // thinkingBlocks are the content blocks that hold the model's signed reasoning.
