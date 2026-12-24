@@ -117,8 +117,9 @@ found=0
 for f in $folders; do
 	[ -d "$src/$f" ] || continue
 	found=1
-	# The one check, on every file of a kind's folder but the dot files.
-	(cd "$root" && find "$src/$f" -mindepth 1 -maxdepth 1 ! -name '.*' -exec go run ./cmd/agentbus packages check {} +)
+	# The one check, on every file of a kind's folder but the dot files. Strict:
+	# a line this release would show and never apply stops the pack.
+	(cd "$root" && find "$src/$f" -mindepth 1 -maxdepth 1 ! -name '.*' -exec go run ./cmd/agentbus packages check --strict {} +)
 done
 if [ "$found" = 0 ]; then
 	fail "$src has none of $folders; is it the registry?"

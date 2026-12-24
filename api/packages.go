@@ -21,13 +21,14 @@ type PackageList struct {
 // PackageFacts is one package as the list sends it: facts only. The whole
 // package is read from GET /api/v0/packages/{kind}/{id}.
 type PackageFacts struct {
-	Kind    string   `json:"kind" doc:"Its kind: agent, integration or policy."`
-	Package string   `json:"package" doc:"Its name, unique within its kind."`
-	Title   string   `json:"title" doc:"What a person calls it, such as Founder."`
-	Summary string   `json:"summary" doc:"The first line of its description."`
-	Version int      `json:"version" doc:"Its version: a whole number from 1."`
-	Source  string   `json:"source" doc:"Where it comes from: builtin (from the registry repository, bundled into this release) or framework (a policy preset every build carries)."`
-	Uses    []string `json:"uses,omitempty" doc:"Other things it expects, each as kind/name, such as program/start_agent."`
+	Kind    string          `json:"kind" doc:"Its kind: agent, integration or policy."`
+	Package string          `json:"package" doc:"Its name, unique within its kind."`
+	Title   string          `json:"title" doc:"What a person calls it, such as Founder."`
+	Summary string          `json:"summary" doc:"The first line of its description."`
+	Version int             `json:"version" doc:"Its version: a whole number from 1."`
+	Source  string          `json:"source" doc:"Where it comes from: builtin (from the registry repository, bundled into this release) or framework (a policy preset every build carries)."`
+	Uses    []string        `json:"uses,omitempty" doc:"Other things it expects, each as kind/name, such as program/start_agent."`
+	Needs   *packages.Needs `json:"needs,omitempty" doc:"For an agent: the policy lines its role needs, whole, so you see what an agent made from it may do before you make one. Absent: the agent keeps every line of the key that makes it."`
 }
 
 // PackageChecked is the answer to POST /api/v0/packages/check.
@@ -36,7 +37,7 @@ type PackageChecked struct {
 	Field    string            `json:"field,omitempty" doc:"When not valid: the field the refusal is about, such as spec.harness or inputs.properties.model.type. Absent for the file as a whole (not YAML or JSON, too long)."`
 	Error    string            `json:"error,omitempty" doc:"When not valid: why, in words fit for the person."`
 	Package  *packages.Package `json:"package,omitempty" doc:"When valid: the package as control reads it, without a source."`
-	Warnings []string          `json:"warnings,omitempty" doc:"When valid, for a policy: what of its lines matches nothing in this release, such as an action or a type AgentBus does not know. A line that names something unknown is kept, never refused."`
+	Warnings []string          `json:"warnings,omitempty" doc:"When valid, for a policy or an agent's needs: what of its lines matches nothing in this release, such as an action or a type AgentBus does not know. A line that names something unknown is kept, never refused."`
 }
 
 // PackageFrom is from on POST /api/v0/agents: the package to start from.
@@ -69,7 +70,7 @@ func (a *API) listPackages(w http.ResponseWriter, r *http.Request) {
 	out := []PackageFacts{}
 	for _, p := range a.cfg.Packages.List(kind) {
 		out = append(out, PackageFacts{Kind: p.Kind, Package: p.Package, Title: p.Title, Summary: p.FirstLine(),
-			Version: p.Version, Source: p.Source, Uses: p.Uses})
+			Version: p.Version, Source: p.Source, Uses: p.Uses, Needs: p.Needs})
 	}
 	writeJSON(w, http.StatusOK, PackageList{out})
 }
@@ -111,7 +112,7 @@ func (a *API) checkPackage(w http.ResponseWriter, r *http.Request) {
 	var bad *packages.Refusal
 	switch {
 	case err == nil:
-		writeJSON(w, http.StatusOK, PackageChecked{Valid: true, Package: &p, Warnings: packages.PolicyWarnings(p)})
+		writeJSON(w, http.StatusOK, PackageChecked{Valid: true, Package: &p, Warnings: packages.Warnings(p)})
 	case errors.As(err, &bad):
 		writeJSON(w, http.StatusOK, PackageChecked{Field: bad.Field, Error: bad.Error()})
 	default:
