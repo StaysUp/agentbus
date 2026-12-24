@@ -57,10 +57,25 @@ func ids(ms []Model) string {
 	return strings.Join(s, ",")
 }
 
+// withKey is a Do that puts key in header (a bearer when header is
+// Authorization), as the caller's secret store does; no key, none.
+func withKey(c *http.Client, header, key string) Do {
+	return func(r *http.Request) (*http.Response, error) {
+		switch {
+		case key == "":
+		case header == "Authorization":
+			r.Header.Set(header, "Bearer "+key)
+		default:
+			r.Header.Set(header, key)
+		}
+		return c.Do(r)
+	}
+}
+
 func TestOpenRouterWithAndWithoutKey(t *testing.T) {
 	f := newFake(t, map[string]string{"/api/v1/models": `{"data":[{"id":"deepseek/deepseek-v4.1-flash","name":"DeepSeek: V4.1 Flash"}]}`})
 	for _, key := range []string{fakeKey, ""} {
-		ms, err := OpenRouter(context.Background(), f.Client(), f.URL+"/api", key)
+		ms, err := OpenRouter(context.Background(), withKey(f.Client(), "Authorization", key), f.URL+"/api")
 		if err != nil || ids(ms) != "deepseek/deepseek-v4.1-flash=DeepSeek: V4.1 Flash" {
 			t.Fatalf("%s %v", ids(ms), err)
 		}
@@ -75,12 +90,12 @@ func TestOpenRouterWithAndWithoutKey(t *testing.T) {
 func TestErrorsAreFixedWords(t *testing.T) {
 	for reply, want := range map[string]error{"status:401": ErrRefused, "status:500": ErrUnreachable, "not json": ErrUnreadable} {
 		f := newFake(t, map[string]string{"/api/v1/models": reply})
-		_, err := OpenRouter(context.Background(), f.Client(), f.URL+"/api", fakeKey)
+		_, err := OpenRouter(context.Background(), withKey(f.Client(), "Authorization", fakeKey), f.URL+"/api")
 		if !errors.Is(err, want) || strings.Contains(err.Error(), fakeKey) {
 			t.Fatalf("%s: %v", reply, err)
 		}
 	}
-	if _, err := OpenRouter(context.Background(), http.DefaultClient, "http://127.0.0.1:1", fakeKey); !errors.Is(err, ErrUnreachable) {
+	if _, err := OpenRouter(context.Background(), withKey(http.DefaultClient, "Authorization", fakeKey), "http://127.0.0.1:1"); !errors.Is(err, ErrUnreachable) {
 		t.Fatalf("unreachable: %v", err)
 	}
 }
@@ -154,11 +169,11 @@ func TestVendorListsFollowPages(t *testing.T) {
 		}
 	}))
 	defer f.Close()
-	ms, err := Anthropic(context.Background(), f.Client(), f.URL, fakeKey)
+	ms, err := Anthropic(context.Background(), withKey(f.Client(), "X-Api-Key", fakeKey), f.URL)
 	if err != nil || len(ms) != 2 || ms[0] != (Model{ID: "claude-a", Label: "A"}) || ms[1].ID != "claude-b" {
 		t.Fatalf("anthropic: %v %v", ms, err)
 	}
-	ms, err = Gemini(context.Background(), f.Client(), f.URL, fakeKey)
+	ms, err = Gemini(context.Background(), withKey(f.Client(), "X-Goog-Api-Key", fakeKey), f.URL)
 	if err != nil || len(ms) != 2 || ms[0].ID != "gemini-a" || ms[1] != (Model{ID: "gemini-c", Label: "C"}) {
 		t.Fatalf("gemini: %v %v", ms, err)
 	}

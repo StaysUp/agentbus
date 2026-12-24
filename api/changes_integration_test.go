@@ -3,6 +3,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -21,6 +22,7 @@ import (
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/queue/queuetest"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 	"github.com/staysup/agentbus/testwait"
@@ -65,6 +67,7 @@ func snapshotOf(t *testing.T, dir string) map[string]string {
 // conflict in the preview is the file the apply then refuses. A session
 // fully applied reports nothing unapplied.
 func TestSessionChangesPreview(t *testing.T) {
+	t.Parallel()
 	e, _ := diffEnv(t, filepath.Join(t.TempDir(), settings.PolicyFile))
 	folder := t.TempDir()
 	for p, c := range map[string]string{"a.txt": "one\ntwo\n", "gone.txt": "bye\n"} {
@@ -106,7 +109,7 @@ func TestSessionChangesPreview(t *testing.T) {
 		if f.Diff == nil {
 			t.Fatalf("%s: no diff", f.Path)
 		}
-		if d := workspace.Unified(f.Path, bytesOf(before, f.Path), bytesOf(after, f.Path), f.Change); d != *f.Diff {
+		if d, _, _, _ := workspace.UnifiedCount(context.Background(), f.Path, bytesOf(before, f.Path), bytesOf(after, f.Path), f.Change); d != *f.Diff {
 			t.Errorf("%s: preview %q, the apply's change %q", f.Path, *f.Diff, d)
 		}
 	}
@@ -146,6 +149,7 @@ func TestSessionChangesPreview(t *testing.T) {
 // a close writes no store event, so the route checks the queue and, finding
 // the copy gone, re-runs and answers not isolated rather than reusing it.
 func TestSessionChangesClosedSkipsCache(t *testing.T) {
+	t.Parallel()
 	e, _ := diffEnv(t, filepath.Join(t.TempDir(), settings.PolicyFile))
 	folder := t.TempDir()
 	os.WriteFile(filepath.Join(folder, "a.txt"), []byte("one\ntwo\n"), 0o644)
@@ -172,6 +176,7 @@ func TestSessionChangesClosedSkipsCache(t *testing.T) {
 // record (his rule, 2026-11-22). The workspace's own routes (its /changes) take
 // a workspace id and are the one way to reach it.
 func TestWorkspaceIDIsNotASession(t *testing.T) {
+	t.Parallel()
 	e, _ := diffEnv(t, filepath.Join(t.TempDir(), settings.PolicyFile))
 	folder := t.TempDir()
 	os.WriteFile(filepath.Join(folder, "a.txt"), []byte("one\ntwo\n"), 0o644)
@@ -237,6 +242,7 @@ func TestWorkspaceIDIsNotASession(t *testing.T) {
 // than serving the cached preview. (Re-running after a refusal also shows the
 // person the folder edit that caused it.)
 func TestSessionChangesRerunsAfterRefusedApply(t *testing.T) {
+	t.Parallel()
 	e, _ := diffEnv(t, filepath.Join(t.TempDir(), settings.PolicyFile))
 	folder := t.TempDir()
 	os.WriteFile(filepath.Join(folder, "a.txt"), []byte("one\ntwo\n"), 0o644)
@@ -268,6 +274,7 @@ func TestSessionChangesRerunsAfterRefusedApply(t *testing.T) {
 // A session in the person's folder as it is has nothing to apply, and says
 // so.
 func TestSessionChangesNotIsolated(t *testing.T) {
+	t.Parallel()
 	e, _ := diffEnv(t, "")
 	folder := t.TempDir()
 	os.WriteFile(filepath.Join(folder, "a.txt"), []byte("one\ntwo\n"), 0o644)
@@ -280,18 +287,19 @@ func TestSessionChangesNotIsolated(t *testing.T) {
 	}
 }
 
-// A session whose first turn has not ended has nothing to apply yet, and is
-// isolated as its workspace's sandbox says: a copy when sandbox is true, the
-// folder as it is when false (his rule, 2026-11-21). An older policy file
-// that still holds the retired isolation key, "none" too, changes nothing.
+// A session whose first turn has not ended is isolated as its workspace's
+// sandbox says: a copy when sandbox is true, the folder as it is when false
+// (his rule, 2026-11-21). A copy's changes are not ready until that turn
+// ends: 409, never an empty preview, which read as nothing to apply (#457).
+// The folder as it is has nothing to apply.
 func TestSessionChangesFirstTurnRunning(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, policy      string
 		sandbox, isolated bool
 	}{
 		{"a copy", "", true, true},
 		{"the folder as it is", "", false, false},
-		{"sandbox ignores a retired isolation none", "isolation = \"none\"\n", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			perm := filepath.Join(t.TempDir(), settings.PolicyFile)
@@ -305,12 +313,13 @@ func TestSessionChangesFirstTurnRunning(t *testing.T) {
 			os.WriteFile(filepath.Join(folder, "a.txt"), []byte("one\n"), 0o644)
 			first := e.firstTurn(t, folder, "claude", "hold", tc.sandbox)
 			tokenOf(t, dir, "hold") // the turn is running
-			c := changesOf(t, e, first.Session)
-			why := ""
-			if !tc.isolated {
-				why = changesNotIsolated
-			}
-			if c.Isolated != tc.isolated || c.Unapplied || c.Why != why || c.Turn != "" || len(c.Files) != 0 {
+			if tc.isolated {
+				ws, _, _ := e.store.WorkspaceOf(ids.SessionID(first.Session))
+				code, out := as(t, e, token, "GET", "/api/v0/workspaces/"+string(ws)+"/changes", "")
+				if code != 409 || !strings.Contains(out, applyTurnNotEnded) {
+					t.Fatalf("preview while the first turn runs: %d %s, want 409 not ready", code, out)
+				}
+			} else if c := changesOf(t, e, first.Session); c.Isolated || c.Unapplied || c.Why != changesNotIsolated || c.Turn != "" || len(c.Files) != 0 {
 				t.Fatalf("preview while the first turn runs: %+v", c)
 			}
 			release(dir, "hold")
@@ -345,7 +354,7 @@ func changesQueue(t *testing.T, waits ...time.Duration) (e *env, q *queue.Queue,
 	}
 	dir := t.TempDir()
 	var skew atomic.Int64
-	q, err := queue.Open(filepath.Join(dir, "jobs.db"), func() time.Time { return time.Now().Add(time.Duration(skew.Load())) }, "own_0123456789abcdef")
+	q, err := queuetest.Open(filepath.Join(dir, "jobs.db"), func() time.Time { return time.Now().Add(time.Duration(skew.Load())) }, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -357,7 +366,7 @@ func changesQueue(t *testing.T, waits ...time.Duration) (e *env, q *queue.Queue,
 	t.Cleanup(func() { st.Close() })
 	srv := httptest.NewUnstartedServer(nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
-	a, err := New(Config{Store: st, Keys: keysOf(token), Port: port, BaseURL: "http://127.0.0.1:" + port, Queue: q, TurnWait: wait})
+	a, err := New(Config{Store: st, Keys: keysIn(q, token), Port: port, BaseURL: "http://127.0.0.1:" + port, Queue: q, TurnWait: wait})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -365,7 +374,7 @@ func changesQueue(t *testing.T, waits ...time.Duration) (e *env, q *queue.Queue,
 	srv.Start()
 	t.Cleanup(srv.Close)
 	const con = "con_aaaaaaaaaaaaaaaa"
-	r, err = q.RegisterRunner(queue.DefaultTeam, "r", nil, queue.HashToken(queue.NewID("tok_")), &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Connector: con})
+	r, err = q.RegisterRunner(queue.DefaultTeam, "r", nil, queue.HashToken(queue.NewID("tok_")), &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Machine: con})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -425,6 +434,7 @@ func endJob(t *testing.T, q *queue.Queue, r queue.Runner, folder bool, f queue.F
 // 503 with the folder's machine offline, and a preview cut to fit, passed on
 // as it came, its job dropped once read.
 func TestSessionChangesAnswers(t *testing.T) {
+	t.Parallel()
 	t.Run("busy", func(t *testing.T) {
 		e, q, _, session, turn, _ := changesQueue(t)
 		if _, _, err := q.Apply(queue.DefaultTeam, turn); err != nil {
@@ -499,6 +509,7 @@ func TestSessionChangesAnswers(t *testing.T) {
 // preview is served instead of a 503. Here the session has not changed, so the
 // preview is still current and is not marked stale.
 func TestSessionChangesServesCachedWhenOffline(t *testing.T) {
+	t.Parallel()
 	e, q, r, session, _, later := changesQueue(t)
 	// Cache a preview by running the one preview job the first GET plans.
 	got := make(chan int, 1)
@@ -532,6 +543,7 @@ func TestSessionChangesServesCachedWhenOffline(t *testing.T) {
 // not serve a 200 over an apply in progress. The apply moves the cursor, so
 // the cached preview is not reused and the re-run reports the apply is busy.
 func TestSessionChangesBusyNotReused(t *testing.T) {
+	t.Parallel()
 	e, q, r, session, turn, _ := changesQueue(t)
 	// Cache a preview by running the one preview job the first GET plans.
 	got := make(chan int, 1)
@@ -561,6 +573,7 @@ func TestSessionChangesBusyNotReused(t *testing.T) {
 // before is not served by a plain GET either, which answers the same 409, and
 // a page pinned to it says stale (Codex P2 on 401dad9).
 func TestSessionChangesNotReusedWhileATurnUpdates(t *testing.T) {
+	t.Parallel()
 	e, q, r, session, _, _ := changesQueue(t)
 	got := make(chan int, 1)
 	go func() {
@@ -606,6 +619,7 @@ func TestSessionChangesNotReusedWhileATurnUpdates(t *testing.T) {
 // moves off a preview (here an apply), paging it by its event id still says
 // stale, not only the first page. (Round-7 P1.2: the pinned path dropped it.)
 func TestSessionChangesPinnedPageReportsStale(t *testing.T) {
+	t.Parallel()
 	e, _ := diffEnv(t, filepath.Join(t.TempDir(), settings.PolicyFile))
 	folder := t.TempDir()
 	os.WriteFile(filepath.Join(folder, "a.txt"), []byte("one\ntwo\n"), 0o644)
@@ -635,6 +649,7 @@ func TestSessionChangesPinnedPageReportsStale(t *testing.T) {
 // two racing to store: the first holds the session's gate and runs it, the
 // second waits and reuses its result. Both return the same preview.
 func TestSessionChangesConcurrentGetsRunOnePreview(t *testing.T) {
+	t.Parallel()
 	e, q, r, session, _, _ := changesQueue(t)
 	type ans struct {
 		code int
@@ -671,6 +686,7 @@ func TestSessionChangesConcurrentGetsRunOnePreview(t *testing.T) {
 // rechecked after the run, so a turn or apply that landed during it is not
 // shown as current. (Round-8: the final serve hardcoded not-stale.)
 func TestSessionChangesFreshRunStaleIfChangedWhileRunning(t *testing.T) {
+	t.Parallel()
 	e, q, r, session, turn, _ := changesQueue(t)
 	got := make(chan string, 1)
 	go func() {
@@ -698,6 +714,7 @@ func TestSessionChangesFreshRunStaleIfChangedWhileRunning(t *testing.T) {
 // fresh wait each: a second GET held behind a stuck preview answers the
 // timeout rather than hanging. (Round-8: the gate wait had no deadline.)
 func TestSessionChangesGateWaitBounded(t *testing.T) {
+	t.Parallel()
 	e, q, _, session, _, _ := changesQueue(t, 300*time.Millisecond)
 	// The first GET holds the gate on a preview that never finishes.
 	go getRaw(e, token, "/api/v0/workspaces/"+session+"/changes?fresh=true")

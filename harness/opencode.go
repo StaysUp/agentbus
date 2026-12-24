@@ -26,6 +26,9 @@ func (opencode) Info() Info {
 		Name:    "opencode",
 		Label:   "OpenCode",
 		Product: "OpenCode 2 or later",
+		// Args passes --standalone, which 1.x does not take: it prints its
+		// usage and exits 1 (seen on opencode 1.19.6, 2026-12-09, #347).
+		Oldest: 2,
 		// https://opencode.ai/docs/, Install, first tab (curl); read
 		// 2026-12-01. The npm package of 1.x is opencode-ai, which is
 		// not offered here: Args' --standalone refuses it.
@@ -36,6 +39,17 @@ func (opencode) Info() Info {
 		// Its own subagents (its task tool) are off on every turn, in every
 		// mode (his call, 2026-12-02; opencodePermission).
 		AlwaysOff: []Off{{Name: "subagents", Kept: true, Note: "OpenCode's own subagents are off, in every mode."}},
+		// tool:edit allows or denies its edit permission (opencodePermission);
+		// opencode run has no person to ask, so an ask denies it, as forbid
+		// does.
+		// Its edit deny holds with its checks on, in the wall too. With
+		// them off (a Copy turn) every action is allow (opencodePermission),
+		// so a Copy turn that may not edit does not start (Refusal).
+		// The gateway's guard does not read the Chat Completions format:
+		// forbid and ask on a shell command could be only OpenCode's own
+		// rules, and opencode run has no person to ask (Refusal).
+		Unguarded: true,
+		ToolRules: []ToolRule{{Name: "edit", Kept: Kept{InWall: true, Why: "opencode cannot keep edits forbidden in a Copy turn, whose permission checks are off; take tool:edit off the forbid list, run it in Sandbox, or use claude"}}},
 		// The run's config is OPENCODE_CONFIG_CONTENT (WireOpenRouter): one
 		// set where the service runs could point OpenCode at an endpoint of
 		// the person's.
@@ -204,7 +218,8 @@ func (opencode) TurnEnv(t Turn, env []string) []string {
 //   - With its checks off (Turn.NoChecks, a Copy turn): every action
 //     allow, and task as above. A Sandbox turn is mapped as above.
 func opencodePermission(t Turn) orderedRules {
-	// Copy has no permission rules (his call, 2026-11-28): in the wall the
+	// Copy has no allow or ask rules (his call, 2026-11-28; its forbids are
+	// the gateway's and the tool gate's, 2026-12-21): in the wall the
 	// whole map is allow, so no tool asks, which opencode run would refuse
 	// (a read of a .env file, a folder outside the copy, a rule of the
 	// person's own config for another tool). "*" as a key is every action,
@@ -285,28 +300,10 @@ func (r orderedRules) MarshalJSON() ([]byte, error) {
 	return []byte(b.String()), nil
 }
 
-// Refuse: the gateway's guard does not read the Chat Completions format, so
-// forbid and ask could only be OpenCode's own rules, which a command in
-// another shape passes, and opencode run has no person to ask. Tool and API
-// rules are checked elsewhere (control and tool gate).
-func (opencode) Refuse(t Turn) string {
-	hasShellRules := func(list []string) bool {
-		for _, r := range list {
-			f := strings.Fields(r)
-			if len(f) > 0 && !strings.HasPrefix(f[0], "tool:") && !strings.HasPrefix(f[0], "api:") {
-				return true
-			}
-		}
-		return false
-	}
-	if hasShellRules(t.Forbid) {
-		return "forbid in the Sandbox tab (Settings > Sandbox) is not enforced for opencode yet; remove it, or use claude or codex"
-	}
-	if hasShellRules(t.Ask) {
-		return "ask in the Sandbox tab (Settings > Sandbox) is not enforced for opencode yet; remove it, or use claude or codex"
-	}
-	return ""
-}
+// Refuse: nothing of its own. The gateway's guard does not read the Chat
+// Completions format, so a turn with forbid or ask on a shell command is
+// refused by the rule for every harness (Info.Unguarded, Refusal).
+func (opencode) Refuse(Turn) string { return "" }
 
 // Edit: OpenCode lets its edit tools change any file of its project, which is
 // its folder or, in a git repository, the repository's root (project/
@@ -377,7 +374,7 @@ func (opencode) ResumeID(line []byte, current string) string {
 
 // Args: opencode run, its events as JSON lines, as the run's own agent
 // (TurnEnv). The model is the run's config's (WireOpenRouter). The prompt
-// comes after "--", so it is never read as a flag.
+// is on stdin (StdinPrompt), never on the command line.
 //
 // --standalone: since opencode 2, run hands the turn to a background service
 // shared by every opencode of the user, on one fixed port, started with
@@ -392,5 +389,21 @@ func (opencode) Args(t Turn) []string {
 	if t.ResumeID != "" {
 		a = append(a, "--session", t.ResumeID)
 	}
-	return append(a, "--", t.Prompt)
+	return a
 }
+
+// StdinPrompt: the prompt, as opencode run reads it when no message argument
+// is given: stdin in full, byte for byte (cli/src/run/run.ts, readStdin,
+// opencode 54b4698).
+//
+// Not as an argument. opencode 2.1.1 changes a message given after "--"
+// (seen 2026-12-09, a real opencode 2.1.1 against a local stub server):
+// "hello" reached the model as "hello hello", and "count to three" as
+// "\"count to three\" \"count to three\"". Without "--" it is quoted once
+// when it holds a space, and one that starts with "-" is read as a flag. So
+// the model read every prompt twice, and own replay never found the turn's
+// prompt in its requests, so it never knew the turn's main thread: no call
+// was given a note, and the next turn continued by opencode's own resume
+// (live, 2026-12-09: a steer to turn t_9521bc69b6b7c5f3 reached none of its
+// 61 calls).
+func (opencode) StdinPrompt(t Turn) string { return t.Prompt }

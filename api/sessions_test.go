@@ -12,6 +12,7 @@ import (
 // GET /api/v0/sessions pages like GET /turns: newest activity first, limit per
 // page, next_before to continue, so the list is never the whole snapshot.
 func TestListSessionsPages(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	base := time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC)
 	for i, tc := range []struct{ id, turn string }{{"s1", "t1"}, {"s2", "t2"}, {"s3", "t3"}} {
@@ -53,6 +54,7 @@ func TestListSessionsPages(t *testing.T) {
 // that arrives after is not in the page, and seq stays 0. (Round-3 P2: zero
 // was read as "no pin".)
 func TestListSessionsPinZero(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	if _, _, err := e.store.Append(event.Event{ID: "t1", Kind: event.TurnStarted, Session: "s1", Turn: "t1", Text: "x"}); err != nil {
 		t.Fatal(err)
@@ -71,6 +73,7 @@ func TestListSessionsPinZero(t *testing.T) {
 // check for a grant that reaches everywhere, so the owner's ?session= opened
 // a stream of no session instead of 400.
 func TestSessionQueryShapeOwner(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	for _, path := range []string{
 		"/api/v0/events?session=",

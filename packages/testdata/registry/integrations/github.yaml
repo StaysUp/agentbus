@@ -1,0 +1,68 @@
+package: github
+kind: integration
+version: 5
+title: GitHub
+description: |
+  GitHub's own tools and git, through the edge: an agent reads a
+  repository and its CI, pushes with git, and opens a pull request.
+
+  To add it, save a GitHub token as its secret, integration/github. That is
+  all: PUT /api/v0/secrets/integration/github makes the integration.
+
+  The token decides what agents reach. GitHub keeps its own permissions, by
+  the token's rights and the repositories' rulesets (or branch protection),
+  and AgentBus copies none of them: it limits no repository and no branch,
+  and refuses no tag, delete or forced push. Use a fine-grained token for
+  the repositories you mean, with no more than it needs, and a ruleset that
+  keeps main, and every other branch and tag you care for, from being
+  pushed, forced or deleted by it. A token that may bypass a ruleset is not
+  limited by it.
+
+  Control adds the token to each call; AgentBus gives it to no turn. The rules
+  decide who calls each tool, by its name: github_<tool>, and
+  github_git_read and github_git_push for git. Each call is in the record,
+  with its repository. Not offered: merge, a change to a pull request
+  (update_pull_request), and GitHub's tools that write a branch by name
+  (create_branch, push_files, create_or_update_file, delete_file): git's
+  push makes the branch.
+
+  git: the remote is <AgentBus>/api/v0/integrations/github/git/<owner>/<repo>.git
+  (GET /api/v0/integrations/github names it), and git sends the turn's own
+  token as a bearer token in its http.extraHeader. Control adds the token
+  and passes git's bytes on to GitHub, unread, and GitHub's answer back: a
+  refused push shows GitHub's own reason. The repository's content is its
+  own: a token committed into it is not hidden. GitHub is configuration
+  here, an endpoint and a secret; git works the same with every git host.
+inputs:
+  type: object
+  properties:
+    mcp_endpoint:
+      type: string
+      description: GitHub's MCP server, Streamable HTTP. The hosted one by default.
+      default: https://api.githubcopilot.com/mcp/
+    git_endpoint:
+      type: string
+      description: Where git's own smart HTTP is served.
+      default: https://github.com
+spec:
+  name: github
+  title: GitHub
+  mcp:
+    endpoint: $inputs.mcp_endpoint
+    headers:
+      X-MCP-Tools: get_me,list_branches,get_commit,get_file_contents,list_pull_requests,pull_request_read,actions_get,actions_list,get_job_logs,create_pull_request
+    tools:
+      get_me: tool:read
+      list_branches: tool:read
+      get_commit: tool:read
+      get_file_contents: tool:read
+      list_pull_requests: tool:read
+      pull_request_read: tool:read
+      actions_get: tool:read
+      actions_list: tool:read
+      get_job_logs: tool:read
+      create_pull_request: tool:send
+    repository: "{owner}/{repo}"
+  git:
+    endpoint: $inputs.git_endpoint
+    user: x-access-token

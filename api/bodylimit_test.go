@@ -12,6 +12,7 @@ import (
 // or a finish with a long reply is more than the API's own 64 KiB. A client
 // route keeps the API's own limit.
 func TestBlobBodyLimits(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		method, path string
 		want         int64

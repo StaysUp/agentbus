@@ -16,7 +16,7 @@ import (
 // A runner's turn reaches the control plane's record once, without the
 // runner's path, and only for the runner's own current attempt.
 func TestRecordRoute(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +31,7 @@ func TestRecordRoute(t *testing.T) {
 	srv := httptest.NewServer(s)
 	t.Cleanup(func() { srv.Close(); q.Close(); st.Close() })
 	startFinisher(t, s)
-	a, b := enroll(t, srv, 1), enroll(t, srv, 1)
+	a, b := enroll(t, srv, 1), enrollOther(t, srv, 1)
 	makeJob(t, q, queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"})
 	var taken TakenWork
 	if code := send(t, srv, a.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken); code != 200 {
@@ -58,12 +58,12 @@ func TestRecordRoute(t *testing.T) {
 	if code := send(t, srv, a.Token, "POST", path, batch, &ack); code != 200 || ack.Stored != 0 {
 		t.Fatalf("the same batch again: %d %+v", code, ack)
 	}
-	// The two runners' runner.enrolled are in no session.
+	// The two runners' runner.enrolled and the turn's turn.asked are in no session.
 	recs, _ := st.After(0, store.Filter{Session: session, Only: true}, 100)
 	if len(recs) != 2 {
 		t.Fatalf("%d events stored, want 2", len(recs))
 	}
-	if all, _ := st.After(0, store.Filter{}, 100); len(all) != 4 || !strings.Contains(string(all[0].Data), `"kind":"runner.enrolled","time"`) || !strings.Contains(string(all[0].Data), a.Runner.ID) {
+	if all, _ := st.After(0, store.Filter{}, 100); len(all) != 5 || !strings.Contains(string(all[0].Data), `"kind":"runner.enrolled","time"`) || !strings.Contains(string(all[0].Data), `"runner":"`+testConnector+`"`) || strings.Contains(string(all[0].Data), a.Runner.ID) {
 		t.Fatalf("%d events, first %s", len(all), all[0].Data)
 	}
 	for _, r := range recs {
@@ -97,7 +97,7 @@ func TestRecordRoute(t *testing.T) {
 }
 
 func TestRunnerIdentityBeforeStart(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,11 +134,11 @@ func TestRunnerIdentityBeforeStart(t *testing.T) {
 		t.Fatalf("record: %d %+v", code, ack)
 	}
 	records, err := st.After(0, store.Filter{Turn: taken.Job.Turn}, 10)
-	if err != nil || len(records) != 1 {
+	if err != nil || len(records) != 2 || records[0].Kind != event.TurnAsked { // control's own, then the runner's
 		t.Fatalf("recorded events: %d %v", len(records), err)
 	}
 	var e event.Event
-	if err := json.Unmarshal(records[0].Data, &e); err != nil {
+	if err := json.Unmarshal(records[1].Data, &e); err != nil {
 		t.Fatal(err)
 	}
 	if e.From == nil || e.From.Kind != event.CallerPerson || string(e.From.ID) != st.Owner() ||
@@ -154,7 +154,7 @@ func TestRunnerIdentityBeforeStart(t *testing.T) {
 // impossible; a legacy raw id is bound rather than rejected, so an old runner's
 // batch still stores (the P2 fix). Each case maps to an earlier finding.
 func TestRunnerApprovalDecisionOwnership(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +257,7 @@ func TestRunnerApprovalDecisionOwnership(t *testing.T) {
 // running keeps its hold.
 func TestCloseLost(t *testing.T) {
 	now := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), func() time.Time { return now }, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), func() time.Time { return now }, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

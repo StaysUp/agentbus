@@ -243,7 +243,9 @@ func (a *API) gateCall(r, inner *http.Request, st servedTool, rt *route, method 
 	dec, rule, name := decideCall(rules, st.def.Name, method)
 	switch dec {
 	case gateway.Refuse:
-		a.recordToolRefused(g, name, args, rule)
+		if res, ok := a.recordToolRefused(r, g, name, args, rule); !ok {
+			return false, res
+		}
 		return false, toolFail(refusedToolText(rule))
 	case gateway.Ask:
 		return a.holdToolCall(r, g, name, args)

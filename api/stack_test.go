@@ -3,15 +3,18 @@ package api
 import (
 	"context"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/staysup/agentbus/blobs"
 	"github.com/staysup/agentbus/connector"
 
+	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/jobs"
@@ -20,6 +23,7 @@ import (
 	"github.com/staysup/agentbus/runner"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 	"github.com/staysup/agentbus/wall"
 )
 
@@ -39,6 +43,15 @@ type stack struct {
 	// settings, when set, is the settings store, in place of permissions.
 	settings settings.Store
 	homes    string
+	// userHome is run.Config.UserHome, the machine's home folder as the
+	// runner sees it; "" is the process's.
+	userHome string
+	// wrap, when set, stands between every caller, the runner among them,
+	// and the API: a test holds a request there to make an order happen.
+	wrap func(http.Handler) http.Handler
+	// holdsReport says wrap holds the runner's first report back, so
+	// stackEnv returns without it.
+	holdsReport bool
 }
 
 // passWall is a stand-in for the wall that runs the harness as it is.
@@ -84,8 +97,11 @@ func stackEnv(t *testing.T, s stack) *env {
 	// A Copy turn runs in a wall. These tests are not about the wall, so the
 	// stand-in runs the harness as it is (run/wall_integration_test.go and
 	// package wall test the wall itself).
-	runCfg := run.Config{Store: st, BaseURL: base, Wire: s.wire, Settings: cfgStore,
-		RunGrace: s.grace, OutputGrace: s.outputGrace, Wall: passWall}
+	runCfg := run.Config{Store: st, BaseURL: base, ToolsFiles: t.TempDir(), TurnTempRoot: t.TempDir() + "/ab", TurnTempOwner: "test", Wire: s.wire, Settings: cfgStore,
+		RunGrace: s.grace, OutputGrace: s.outputGrace, Wall: passWall,
+		// Its turns' scripts print a result line first and then hold, which
+		// no harness does: the done grace would end every held turn.
+		DoneGrace: time.Hour, UserHome: s.userHome}
 	if s.homes != "" {
 		runCfg.Homes = s.homes
 	}
@@ -93,10 +109,25 @@ func stackEnv(t *testing.T, s stack) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q, err := queue.Open(filepath.Join(dir, "jobs.db"), nil, ids.OwnerID(st.Owner()))
+	// The queue's clock is the wall clock plus away, which a test moves to
+	// stand for time the machine slept (TestSleepKeepsAHeldTurn).
+	away := new(atomic.Int64)
+	q, err := queue.Open(filepath.Join(dir, "jobs.db"), func() time.Time { return time.Now().Add(time.Duration(away.Load())) },
+		ids.OwnerID(st.Owner()))
 	if err != nil {
 		t.Fatal(err)
 	}
+	// As control does when it starts (cmd/agentbus/main.go): time the
+	// machine slept is taken off the leases. A Mac running these tests
+	// sleeps between short wakes, for minutes, longer than a lease, and
+	// on waking every held turn's attempt had run out of lease and
+	// stopped while its test still used it (2026-12-18). The service
+	// never stops a turn for that; neither may its tests.
+	q.ExtendLeasesWhenAway(jobs.Lease)
+	// A folder answer (a folder check, a home's files, a turn's processes)
+	// waits for what the test does, as a turn's route does (turnWait): a
+	// loaded machine's runner that answers late is no refusal.
+	q.SetFolderLimit(time.Hour)
 	fr, err := folders.Open(filepath.Join(dir, "folders.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -105,8 +136,10 @@ func stackEnv(t *testing.T, s stack) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// New work wakes a waiting take and cleanup cancels it. Keep the normal
+	// long poll so idle lanes don't reopen their requests every half second.
 	js, err := jobs.New(jobs.Config{Queue: q, TurnKeys: jobs.TurnKeysOf(token), EnrollToken: enrollTok, Heartbeat: 50 * time.Millisecond,
-		MaxWait: 500 * time.Millisecond, Blobs: bs, Record: st, Settings: cfgStore})
+		Blobs: bs, Record: st, Settings: cfgStore})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,13 +149,16 @@ func stackEnv(t *testing.T, s stack) *env {
 	if turnWait == 0 {
 		turnWait = time.Hour
 	}
-	cfg := Config{Store: st, Keys: keysOf(token), Port: port, BaseURL: base, Queue: q, Jobs: js, Engine: eng, TurnWait: turnWait,
+	cfg := Config{Store: st, Keys: keysIn(q, token), Port: port, BaseURL: base, Queue: q, Jobs: js, Engine: eng, TurnWait: turnWait,
 		Settings: cfgStore, RunnerTokens: js.TurnGrant}
 	a, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv.Config.Handler = a
+	if s.wrap != nil {
+		srv.Config.Handler = s.wrap(a)
+	}
 	srv.Start()
 	ctx, cancel := context.WithCancel(context.Background())
 	// As in agentbus up: one runner holds the folders, sharing the blob
@@ -139,7 +175,7 @@ func stackEnv(t *testing.T, s stack) *env {
 	if atOnce == 0 {
 		atOnce = 8
 	}
-	if _, err := q.SetTurnsAtOnce(queue.DefaultTeam, rn.ID(), &atOnce); err != nil {
+	if _, err := q.SetTurnsAtOnce(queue.DefaultTeam, fr.Machine(), &atOnce); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan struct{}, 1)
@@ -158,5 +194,16 @@ func stackEnv(t *testing.T, s stack) *env {
 		q.Close()
 		st.Close()
 	})
-	return &env{srv: srv, api: a, store: st, port: port, q: q, eng: eng, fr: fr, workdir: filepath.Join(dir, "sessions")}
+	e := &env{srv: srv, api: a, store: st, port: port, q: q, eng: eng, fr: fr, workdir: filepath.Join(dir, "sessions"), runs: true, away: away}
+	// The runner's first report is the last event the stack writes of its
+	// own. A test that began before it saw one event more than it made
+	// (TestGetTurn, 2026-12-23).
+	if s.holdsReport {
+		return e
+	}
+	testwait.Until(t, "the runner's first report in the record", func() bool {
+		evs, err := st.EventsOfKind(string(event.RunnerReported), 0, 1)
+		return err == nil && len(evs) == 1 && st.Last() >= evs[0].Seq
+	})
+	return e
 }

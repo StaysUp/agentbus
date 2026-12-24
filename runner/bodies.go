@@ -27,7 +27,9 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"slices"
+	"unicode/utf8"
 
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
@@ -82,8 +84,12 @@ func (at *attempt) attach(b *jobs.RecordBatch, size int) int {
 	// sending is the next part of each piece after this batch's parts, so
 	// a piece two bodies share goes once.
 	sending := map[string]int{}
+	// A batch holds at most batchCap bytes, but always one item: a batch
+	// cut down to one part by a proxy's limit (shrinkBatch) still moves.
+	limit := at.r.batchCap()
 	room := func(n int) bool {
-		return len(b.Parts)+len(b.Bodies) < jobs.MaxBatch && size+n <= MaxRecordBatch
+		empty := size == 0 && len(b.Parts)+len(b.Bodies) == 0
+		return len(b.Parts)+len(b.Bodies) < jobs.MaxBatch && (empty || size+n <= limit)
 	}
 	// ready says the pieces are all held; else it adds their parts to b.
 	ready := func(ps []wirePiece) bool {
@@ -163,12 +169,37 @@ func newWirePiece(b []byte) wirePiece {
 	return wirePiece{hash: body.Piece{JSON: b}.Hash(), bytes: b}
 }
 
-// wireCall is a call's pieces as they go to control: its top-level fields,
-// its pieces, and last its manifest naming them.
+// wireCall is a call's pieces as they go to control: its top-level fields'
+// large values (body.SplitTop), its pieces, and last its manifest naming
+// them, with the rest of the top as text between (protocol 14). A large
+// value control holds already, as the same list resent on every call, is
+// not sent again. The manifest, one per call, still holds the skeleton's
+// text and a hash per large value, beside the call's row.
+//
+// A top whose text is not valid UTF-8 goes whole, as one piece named by Top
+// (as protocol 13 sends it): a JSON string would not carry it byte for byte.
 func wireCall(c store.CallContext) []wirePiece {
-	top := newWirePiece(c.Request)
-	cm := jobs.CallManifest{Vendor: c.Vendor, Time: c.Time, Size: c.Size, Top: top.hash}
-	ps := []wirePiece{top}
+	hidden, _ := redact.Known.HideJSON(c.Request, nil)
+	skeleton, tops := body.SplitTop(hidden)
+	texts := body.TopText(skeleton, tops)
+	cm := jobs.CallManifest{Vendor: c.Vendor, Time: c.Time, Size: c.Size}
+	var ps []wirePiece
+	if !slices.ContainsFunc(texts, func(t []byte) bool { return !utf8.Valid(t) }) {
+		for i, text := range texts {
+			if len(text) > 0 {
+				cm.TopParts = append(cm.TopParts, jobs.TopPart{Text: string(text)})
+			}
+			if i < len(tops) {
+				wp := newWirePiece(tops[i].JSON)
+				cm.TopParts = append(cm.TopParts, jobs.TopPart{Hash: wp.hash})
+				ps = append(ps, wp)
+			}
+		}
+	} else {
+		top := newWirePiece(hidden)
+		cm.Top = top.hash
+		ps = append(ps, top)
+	}
 	for _, p := range c.Pieces {
 		wp := newWirePiece(p.JSON)
 		cm.Pieces = append(cm.Pieces, jobs.RecordPiece{Kind: p.Kind, Label: p.Label, Hash: wp.hash})
@@ -237,22 +268,35 @@ func (at *attempt) setOwe(x string, o owe) {
 }
 
 // sendBodies sends the owed bodies the store holds now, in batches of no
-// events, and says whether control took them all (as forward does). It stops
-// when a pass sends nothing more.
+// events, and says whether control took them all (as forward does). It goes
+// on while each batch moves something on control (sent.moved): a backlog of
+// many parts, a batch each behind a proxy's small limit, goes whole in one
+// pass. A batch that moves nothing ends the pass: what is owed then goes on
+// the outbox's next pass. (Fable 2026-12-23: a pass stopped after 100
+// batches, 25 MB at one part a batch, and a flush read it as failed.)
 func (at *attempt) sendBodies(ctx context.Context, session string, final bool) (took, answered bool) {
-	for range 100 {
+	for range maxBodyBatches {
+		if !final && ctx.Err() != nil {
+			return false, false
+		}
 		if len(at.sent.owed) == 0 {
 			return true, true
 		}
 		b := jobs.RecordBatch{Number: at.a.Number}
-		at.attach(&b, 0)
+		size := at.attach(&b, 0)
 		if len(b.Parts)+len(b.Bodies) == 0 {
 			// Nothing owed is kept yet: the next forward tries again.
 			at.r.saveOutbox(at, session, at.sent.after)
 			return true, true
 		}
+		was := at.sent.moved()
 		var ack jobs.RecordAck
-		if took, answered, fived := at.send(ctx, "record", b, &ack, final); !took {
+		took, answered, fived, tooBig := at.send(ctx, b, &ack, final)
+		if tooBig {
+			at.r.shrinkBatch(size) // as forward: the same parts, in smaller batches
+			continue
+		}
+		if !took {
 			at.r.cfg.Logf("job %s: the turn's call bodies could not be sent", at.job.ID)
 			// As forward: a refusal is control's answer, and 5xx answers
 			// are counted (outbox.go).
@@ -272,10 +316,45 @@ func (at *attempt) sendBodies(ctx context.Context, session string, final bool) (
 		at.fives = 0
 		at.mu.Unlock()
 		at.r.saveOutbox(at, session, at.sent.after)
+		if at.sent.moved().same(was) {
+			// Bodies still owed and nothing moved: not taken yet, so the
+			// outbox keeps the attempt for its next pass (CodeRabbit).
+			return len(at.sent.owed) == 0, true
+		}
 	}
-	// Bodies still owed after this pass: not taken yet, so the outbox
-	// keeps the attempt for its next pass (CodeRabbit).
 	return len(at.sent.owed) == 0, true
+}
+
+// maxBodyBatches ends a pass whose batches each move something and never
+// finish, as under a control that asks for the same piece again for ever:
+// the outbox's next pass goes on. 10,000 batches of one part are 2.4 GB.
+const maxBodyBatches = 10000
+
+// stand is where the bodies being sent stand: the bodies still owed, a
+// call's request and its reply each one, the pieces held or refused, and
+// each piece's next part.
+type stand struct {
+	owed, held, refused int
+	next                map[string]int
+}
+
+// moved is the stand now. A batch control took that leaves it the same
+// moved nothing (sendBodies).
+func (s *sent) moved() stand {
+	owed := 0
+	for _, o := range s.owed {
+		if o.Call {
+			owed++
+		}
+		if o.Reply {
+			owed++
+		}
+	}
+	return stand{owed, len(s.held), len(s.refused), maps.Clone(s.next)}
+}
+
+func (a stand) same(b stand) bool {
+	return a.owed == b.owed && a.held == b.held && a.refused == b.refused && maps.Equal(a.next, b.next)
 }
 
 // owedList is the calls still owed, for the outbox entry.

@@ -14,6 +14,7 @@ import (
 // the session then lists with its workspace and mode folded in. An idempotency
 // key returns the same workspace, and a session in an unknown workspace is 404.
 func TestCreateWorkspaceAndSession(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 
 	// A sandbox workspace (the default) by folder reference.
@@ -27,7 +28,7 @@ func TestCreateWorkspaceAndSession(t *testing.T) {
 	}
 
 	// A direct workspace: sandbox false.
-	resp, raw = do(t, e.req(t, "POST", "/api/v0/workspaces", strings.NewReader(`{"folder_ref":"fld_1111111111111111","sandbox":false}`)))
+	resp, raw = do(t, e.req(t, "POST", "/api/v0/workspaces", strings.NewReader(`{"folder_ref":"fld_1111111111111111","mode":"direct"}`)))
 	var direct store.Workspace
 	if resp.StatusCode != http.StatusCreated || json.Unmarshal([]byte(raw), &direct) != nil || direct.Sandbox {
 		t.Fatalf("direct workspace: %d %s", resp.StatusCode, raw)
@@ -88,13 +89,14 @@ func TestCreateWorkspaceAndSession(t *testing.T) {
 // An idempotency key reused with other fields is refused, not silently given
 // the first object; and a session title with a line break is refused.
 func TestWorkspaceSessionIdempotencyMismatchAndTitle(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	first := `{"folder_ref":"fld_0123456789abcdef","idempotency_key":"m1"}`
 	if resp, raw := do(t, e.req(t, "POST", "/api/v0/workspaces", strings.NewReader(first))); resp.StatusCode != http.StatusCreated {
 		t.Fatalf("first: %d %s", resp.StatusCode, raw)
 	}
-	// Same key, different sandbox mode: refused.
-	mismatch := `{"folder_ref":"fld_0123456789abcdef","sandbox":false,"idempotency_key":"m1"}`
+	// Same key, different mode: refused.
+	mismatch := `{"folder_ref":"fld_0123456789abcdef","mode":"direct","idempotency_key":"m1"}`
 	if resp, raw := do(t, e.req(t, "POST", "/api/v0/workspaces", strings.NewReader(mismatch))); resp.StatusCode != http.StatusConflict {
 		t.Fatalf("reused key, other fields: %d %s, want 409", resp.StatusCode, raw)
 	}
@@ -111,6 +113,7 @@ func TestWorkspaceSessionIdempotencyMismatchAndTitle(t *testing.T) {
 // POST /api/v0/workspaces with a typed folder needs a queue (the folder's
 // machine registers it): without one it answers 404, never panics.
 func TestCreateWorkspaceNoQueueFolder(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t) // no queue
 	if resp, raw := do(t, e.req(t, "POST", "/api/v0/workspaces", strings.NewReader(`{"folder":"/tmp"}`))); resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("typed folder with no queue: %d %s, want 404", resp.StatusCode, raw)
@@ -120,6 +123,7 @@ func TestCreateWorkspaceNoQueueFolder(t *testing.T) {
 // A session title is normalized one way (shared with PATCH rename): a
 // whitespace-only title is refused, and surrounding spaces are trimmed.
 func TestCreateSessionTitleNormalized(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	_, raw := do(t, e.req(t, "POST", "/api/v0/workspaces", strings.NewReader(`{"folder_ref":"fld_0123456789abcdef"}`)))
 	var ws store.Workspace
@@ -140,6 +144,7 @@ func TestCreateSessionTitleNormalized(t *testing.T) {
 // Every store-backed create route documents the 409 the shared idempotency
 // guard can return, so a returnable status is not left undocumented.
 func TestCreateRoutesDocumentConflict(t *testing.T) {
+	t.Parallel()
 	doc := loadSpec(t)
 	for _, p := range []string{"/api/v0/workspaces", "/api/v0/sessions"} {
 		op := doc.Paths.Find(p).Post
@@ -152,6 +157,7 @@ func TestCreateRoutesDocumentConflict(t *testing.T) {
 // A workspace needs exactly one of folder or folder_ref, and a bad folder_ref
 // shape is refused.
 func TestCreateWorkspaceValidation(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	for _, tc := range []struct {
 		body string

@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/staysup/agentbus/wall"
@@ -23,8 +24,9 @@ import (
 // The test binary doubles as the stand-in's node: run with
 // ABTEST_FAKE_WALL=node and the launcher's arguments (launch.mjs, srt's
 // library, the settings, the starter, "--", the command), it appends the settings, the
-// command and its folder as one JSON line to ABTEST_FAKE_WALL_LOG when that
-// is set, and runs the command in its place. It holds no wall around a turn.
+// command, its folder and its turn's token (AGENTBUS_TOKEN, so a test can
+// tell whose a credential is) as one JSON line to ABTEST_FAKE_WALL_LOG when
+// that is set, and runs the command in its place. It holds no wall around a turn.
 // With ABTEST_FAKE_WALL_REFUSE set to a path, it leaves one refused write of
 // that path where the launcher keeps them on macOS (wall.Refusals), as if the
 // command's write there had been refused.
@@ -64,20 +66,25 @@ func init() {
 	}
 }
 
-var wallStandInDir string
+var (
+	wallStandInOnce sync.Once
+	wallStandInDir  string
+	wallStandInErr  error
+)
 
 // standInNode is the stand-in's node, a script in a folder of its own that
-// runs self with ABTEST_FAKE_WALL=node, made once.
+// runs self with ABTEST_FAKE_WALL=node, made once: parallel tests'
+// in-process runners ask for it at the same time.
 func standInNode(self string) (string, error) {
-	if wallStandInDir == "" {
+	wallStandInOnce.Do(func() {
 		d, err := os.MkdirTemp("", "agentbus-wall-standin-")
-		if err != nil {
-			return "", err
+		if err == nil {
+			err = writeStandIn(d, self)
 		}
-		if err := writeStandIn(d, self); err != nil {
-			return "", err
-		}
-		wallStandInDir = d
+		wallStandInDir, wallStandInErr = d, err
+	})
+	if wallStandInErr != nil {
+		return "", wallStandInErr
 	}
 	return filepath.Join(wallStandInDir, "node"), nil
 }
@@ -141,7 +148,17 @@ func fakeNode() {
 	argv := a[5:]
 	wd, _ := os.Getwd()
 	if log := os.Getenv("ABTEST_FAKE_WALL_LOG"); log != "" {
-		line, _ := json.Marshal(map[string]any{"settings": json.RawMessage(raw), "argv": argv, "dir": wd})
+		// Each argument that names a file of the turn's own (harness.ArgFiler)
+		// with its content, read now: the turn removes them when it ends.
+		files := map[string]string{}
+		for _, a := range argv {
+			if strings.Contains(a, "/agentbus-tools-") {
+				if b, err := os.ReadFile(a); err == nil {
+					files[a] = string(b)
+				}
+			}
+		}
+		line, _ := json.Marshal(map[string]any{"settings": json.RawMessage(raw), "argv": argv, "files": files, "dir": wd, "token": os.Getenv("AGENTBUS_TOKEN")})
 		if f, err := os.OpenFile(log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
 			f.Write(append(line, '\n'))
 			f.Close()
@@ -189,7 +206,10 @@ func fakeNode() {
 	// that cannot refuse one, so the probe settles on the closed shape.
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	tools, terr := os.MkdirTemp("", "agentbus-wall-standin-tools-")
+	// That unshare's folder goes in the probe's own folder, which
+	// wall.Probe removes. In the system temp folder, a probe stopped before
+	// its end left it behind.
+	tools, terr := os.MkdirTemp(filepath.Dir(filepath.Dir(wd)), "standin-tools-")
 	if terr == nil {
 		code := "1"
 		if os.Getenv("ABTEST_FAKE_WALL_USERNS") == "open" && strings.Contains(string(raw), "allowAllUnixSockets") {

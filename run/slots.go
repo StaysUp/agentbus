@@ -2,14 +2,16 @@ package run
 
 import (
 	"errors"
+	"maps"
 	"net/http"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/staysup/agentbus/gateway"
+	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/netjail"
 )
 
@@ -21,6 +23,9 @@ type runs struct {
 	live     map[*exec.Cmd]*liveTurn
 	byTurn   map[string]*liveTurn // the same runs, by turn id, for Stop
 	wg       sync.WaitGroup
+	// Each run's end (ending): its grace period and where it logs.
+	grace time.Duration
+	logf  func(string, ...any)
 }
 
 // take marks session busy, or says why not: a session runs one turn at a
@@ -44,8 +49,8 @@ func (rs *runs) take(session string) (int, string) {
 // start starts cmd, the child of turn in session, with startCmd, in a slot
 // already taken, unless the engine began stopping, and starts tracking its
 // process tree. joined hears of each process in a session of its own the tree
-// takes in; it may be nil.
-func (rs *runs) start(cmd *exec.Cmd, startCmd func() error, session, turn string, joined func(pid int)) (int, string, *liveTurn) {
+// takes in, and file says where the tree is saved; either may be nil.
+func (rs *runs) start(cmd *exec.Cmd, startCmd func() error, session, turn string, joined func(pid int), file func(root int, start int64) *treeFile) (int, string, *liveTurn) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	if rs.stopping {
@@ -62,7 +67,8 @@ func (rs *runs) start(cmd *exec.Cmd, startCmd func() error, session, turn string
 		rs.live = map[*exec.Cmd]*liveTurn{}
 		rs.byTurn = map[string]*liveTurn{}
 	}
-	lt := &liveTurn{session: session, turn: turn, tree: newProcTree(cmd.Process.Pid, joined), done: make(chan struct{})}
+	lt := &liveTurn{session: session, turn: turn, done: make(chan struct{}), why: map[string]bool{}}
+	lt.end = newEnding(newProcTree(cmd.Process.Pid, joined, file), turn, "session="+session+" turn="+turn, rs.grace, rs.logf, lt.done)
 	rs.live[cmd] = lt
 	rs.byTurn[turn] = lt
 	rs.wg.Add(1)
@@ -90,18 +96,11 @@ func (rs *runs) release(cmd *exec.Cmd, session string) {
 	}
 }
 
-// signal sends sig to every running child's whole tree: its group and every
-// process procTree counts in it.
-func (rs *runs) signal(sig syscall.Signal) {
+// all is every run with a child.
+func (rs *runs) all() []*liveTurn {
 	rs.mu.Lock()
-	trees := make([]*procTree, 0, len(rs.live))
-	for _, lt := range rs.live {
-		trees = append(trees, lt.tree)
-	}
-	rs.mu.Unlock()
-	for _, t := range trees {
-		t.signal(sig)
-	}
+	defer rs.mu.Unlock()
+	return slices.Collect(maps.Values(rs.live))
 }
 
 func (rs *runs) find(turn string) *liveTurn {
@@ -110,52 +109,61 @@ func (rs *runs) find(turn string) *liveTurn {
 	return rs.byTurn[turn]
 }
 
-// liveTurn is a running turn's child, for a stop.
+// liveTurn is a running turn's child, and how it ends.
 type liveTurn struct {
 	session, turn string
-	tree          *procTree
+	end           *ending
 	done          chan struct{} // closed once the child's own process exited
 
-	mu      sync.Mutex
-	exited  bool      // the child's process exited: a stop comes too late
-	stopped bool      // a stop came while it ran
-	killAt  time.Time // with stopped: when what still runs of the tree gets SIGKILL
+	mu     sync.Mutex
+	exited bool            // the child's process exited: a stop comes too late
+	why    map[string]bool // what began its end while it ran (endStop and the rest)
 }
 
-// stop marks the turn stopped, unless its child has exited. first is true for
-// the first stop, which sends the signals.
-func (lt *liveTurn) stop(killAt time.Time) (running, first bool) {
+// begin begins the turn's end for why (ending.begin), once for each why. It
+// says whether the child still ran; when it had exited it does nothing, as
+// the turn is ending by itself. A turn a person stopped does not linger.
+func (lt *liveTurn) begin(why string) (running bool) {
 	lt.mu.Lock()
-	defer lt.mu.Unlock()
 	if lt.exited {
-		return false, false
+		lt.mu.Unlock()
+		return false
 	}
-	first = !lt.stopped
-	if first {
-		lt.stopped, lt.killAt = true, killAt
+	again := lt.why[why] || (why == endLingered && lt.why[endStop])
+	if !again {
+		lt.why[why] = true
 	}
-	return true, first
+	lt.mu.Unlock()
+	if !again {
+		lt.end.begin(why)
+	}
+	return true
 }
 
-// exit marks the child's process exited, and says whether a stop came first.
-func (lt *liveTurn) exit() (stopped bool, killAt time.Time) {
+// exit marks the child's process exited, and says whether a stop came first,
+// and whether the done grace ended it.
+func (lt *liveTurn) exit() (stopped, lingered bool) {
 	lt.mu.Lock()
 	defer lt.mu.Unlock()
 	if !lt.exited {
 		lt.exited = true
 		close(lt.done)
 	}
-	return lt.stopped, lt.killAt
+	return lt.why[endStop], lt.why[endLingered]
 }
 
 // turnEnv is the child's environment: env, or the parent's when env is nil,
 // with none of AgentBus's own variables from the runner's environment
 // (AGENTBUS_*) and no GIT_* one (gitVar). The run sets the turn's own key
-// (harness.ToolsKeyEnv) after; an earlier value in the runner's environment,
-// such as a person's exported API key, never passes. A turn gets no
-// address of the service, no PATH entry and no word of who asked in its
-// environment: an agent reaches AgentBus through tools (0.6.12). A command
-// line AgentBus runs gets no AGENTBUS_* variable at all (commandEnv).
+// (harness.ToolsKeyEnv) and control's address as its runner reaches it
+// (harness.URLEnv, run.TurnURL) after; an earlier value of either in the
+// runner's environment, such as a person's exported API key, never passes.
+// A turn gets no PATH entry and no word of who asked in its environment: an
+// agent reaches AgentBus through tools (0.6.12), and joins a path the API
+// hands it, such as an integration's remote, to its address (2026-12-21). The run
+// also sets the turn's tag (proctag) after: its own turn and workspace,
+// never its runner's. A command line AgentBus runs gets no AGENTBUS_*
+// variable but its tag (commandEnv).
 func turnEnv(env, parent []string) []string {
 	if env == nil {
 		env = parent
@@ -192,24 +200,52 @@ type turnRule struct {
 	forbid    []string
 	allowOnce []string
 	live      bool
+	// noHold: a Copy or Direct turn (settings.NoRules): forbid refuses, and
+	// nothing waits for a person.
+	noHold bool
+	// replaced: the turn's harness's replacements, on any turn with the
+	// tool server, guarded or not (replace).
+	replaced []harness.Replacement
 }
 
 // set records a live turn's rules. Every live turn gets an entry, even with
 // empty lists, so the gateway knows the turn is guarded and holds a command on
-// no list for a person.
-func (t *turnRules) set(session, turn string, allow, ask, forbid, allowOnce []string) {
+// no list for a person (noHold: runs it).
+func (t *turnRules) set(session, turn string, allow, ask, forbid, allowOnce []string, noHold bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.m == nil {
 		t.m = map[turnKey]turnRule{}
 	}
-	t.m[turnKey{session, turn}] = turnRule{
+	k := turnKey{session, turn}
+	t.m[k] = turnRule{
+		// The turn's replacements stay, whichever of set and replace came first.
+		replaced:  t.m[k].replaced,
 		allow:     append([]string(nil), allow...),
 		ask:       append([]string(nil), ask...),
 		forbid:    append([]string(nil), forbid...),
 		allowOnce: append([]string(nil), allowOnce...),
 		live:      true,
+		noHold:    noHold,
 	}
+}
+
+// replace records the replacements of a running turn with the tool server
+// (harness.Info.Replacements), for the gateway to refuse whatever the turn's
+// rules. A turn with none is left as it is.
+func (t *turnRules) replace(session, turn string, rs []harness.Replacement) {
+	if len(rs) == 0 {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.m == nil {
+		t.m = map[turnKey]turnRule{}
+	}
+	k := turnKey{session, turn}
+	r := t.m[k]
+	r.replaced = slices.Clone(rs)
+	t.m[k] = r
 }
 
 func (t *turnRules) clear(session, turn string) {
@@ -247,12 +283,19 @@ func (e *Engine) AllowOnce(session, turn string) []string {
 	return e.turnRules.get(session, turn).allowOnce
 }
 
+// Replaced are a running turn's replaced tools, for the gateway's guard
+// (gateway.Guard). A turn without the tool server, or not running, gets nil.
+func (e *Engine) Replaced(session, turn string) []harness.Replacement {
+	return e.turnRules.get(session, turn).replaced
+}
+
 // Unlisted is the gateway's decision for a command of a live turn on none of
-// its lists: Ask, so it is held for a person. A turn that is not live is not
-// guarded, so a command on no list runs (Allow).
+// its lists: Ask, so it is held for a person. A Copy or Direct turn waits for
+// no one, and a turn that is not live is not guarded, so there a command on no
+// list runs (Allow).
 func (e *Engine) Unlisted(session, turn string) gateway.Decision {
 	r := e.turnRules.get(session, turn)
-	if !r.live {
+	if !r.live || r.noHold {
 		return gateway.Allow
 	}
 	return gateway.Ask

@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
@@ -35,6 +37,7 @@ func workspaceRecord(t *testing.T, e *env, id string) store.Workspace {
 // A person who starts a session picks the agent and the folder only:
 // AgentBus picks the workspace from the agent's mode.
 func TestSessionFromFolderTakesAgentsMode(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	copier := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copier","harness":"claude","access":"subscription","mode":"copy"}`)
@@ -110,6 +113,7 @@ func TestSessionFromFolderTakesAgentsMode(t *testing.T) {
 // agent more room than its mode is refused with 409, and nothing is
 // recorded, neither a session nor a workspace.
 func TestSessionNamingWiderWorkspaceRefused(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	boxed := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Boxed","harness":"claude","access":"subscription","mode":"sandbox"}`)
@@ -138,6 +142,7 @@ func TestSessionNamingWiderWorkspaceRefused(t *testing.T) {
 // A session keeps the workspace it was made with: later sessions of the
 // folder make their own, and its next turn runs in its own.
 func TestSessionFromFolderKeepsItsWorkspace(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	copier := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copier","harness":"claude","access":"subscription","mode":"copy"}`)
@@ -172,6 +177,7 @@ func TestSessionFromFolderKeepsItsWorkspace(t *testing.T) {
 // An idempotency key sent twice gives the same session and the same
 // workspace, and makes one of each.
 func TestSessionFromFolderIdempotent(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	copier := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copier","harness":"claude","access":"subscription","mode":"copy"}`)
@@ -190,5 +196,32 @@ func TestSessionFromFolderIdempotent(t *testing.T) {
 	other := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Other","harness":"claude","access":"subscription","mode":"sandbox"}`)
 	if code, _, raw := folderSession(t, e, fmt.Sprintf(`{"agent":%q,"folder_ref":%q,"machine":%q,"idempotency_key":"k-1"}`, other.ID, ref, machine)); code != http.StatusConflict {
 		t.Fatalf("the key with another agent: %d %s, want 409", code, raw)
+	}
+}
+
+// A session's body may leave workspace out: sent with agent and folder_ref,
+// AgentBus picks the workspace from the agent's mode, as the field's own
+// description says. The document required it, so a client generated from the
+// document could not start a session that way. The body here is one the
+// service answers 201.
+func TestOpenAPISessionBodyLeavesWorkspaceOut(t *testing.T) {
+	body := loadSpec(t).Components.Schemas["SessionRequest"].Value
+	if slices.Contains(body.Required, "workspace") {
+		t.Errorf("SessionRequest requires %v; the description of workspace says to leave it out and send agent with folder or folder_ref", body.Required)
+	}
+	e := newJobsEnv(t)
+	ref, machine := e.folderRef(t, t.TempDir())
+	sent := fmt.Sprintf(`{"agent":"claude","folder_ref":%q,"machine":%q}`, ref, machine)
+	if code, _, raw := folderSession(t, e, sent); code != http.StatusCreated {
+		t.Fatalf("the service: %d %s, want 201", code, raw)
+	}
+	for _, in := range []string{sent, `{"workspace":"ws_0123456789abcdef"}`} {
+		var v any
+		if err := json.Unmarshal([]byte(in), &v); err != nil {
+			t.Fatal(err)
+		}
+		if err := body.VisitJSON(v, openapi3.EnableJSONSchema2020()); err != nil {
+			t.Errorf("the document refuses %s: %v", in, err)
+		}
 	}
 }

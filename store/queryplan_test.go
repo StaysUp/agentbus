@@ -58,11 +58,15 @@ func TestHotReadsUseTheirIndexes(t *testing.T) {
 		{"run.ended of a hold", runEndedOfHoldSQL, []any{"s", "h"}, []string{"INDEX events_session_kind (session=? AND kind=?)"}, ""},
 		{"EventByID", eventByIDSQL, []any{"", "", "x"}, []string{"INDEX events_id (session=? AND turn=? AND <expr>=?)"}, ""},
 		{"WorkspaceOutcome", workspaceOutcomeSQL, []any{"ws", "x"}, []string{"INDEX events_workspace"}, ""},
+		{"copyEnds", copyEndsSQL, []any{"s"},
+			[]string{"INDEX events_session_kind (session=? AND kind=?)", "INDEX events_workspace (<expr>=? AND kind=? AND rowid>?)"}, ""},
+		{"Continuation's told", lastToldSQL, []any{"s"},
+			[]string{"INDEX events_session_kind (session=? AND kind=?)", "INDEX events_turn_kind (session=? AND turn=? AND kind=?)"}, ""},
 		{"lastAction", lastActionSQL, []any{"ws"}, []string{"INDEX events_workspace"}, ""},
 		{"Applied", appliedSQL, []any{"ws"}, []string{"INDEX events_turn_workspace", "INDEX events_turn_kind", "INDEX events_workspace", "INDEX events_session_kind"}, ""},
 		// The page of a session's turns: its calls by events_turn_kind, its
 		// number by events_turn_started, each covering, not row by row.
-		{"Turns", turnsSQL(session), []any{9, 9, 9, "s", 101, 9},
+		{"Turns", turnsSQL(session), []any{9, 9, 9, 9, "s", 101, 9},
 			[]string{"COVERING INDEX events_turn_started (session=?)", "COVERING INDEX events_turn_kind (session=? AND turn=? AND kind=? AND rowid<?)"}, ""},
 		// A page's totals: each turn's own events of four kinds, never its
 		// session's (2026-12-08).
@@ -75,6 +79,7 @@ func TestHotReadsUseTheirIndexes(t *testing.T) {
 		{"fold of a range", activitySQL, []any{5, 9}, []string{"INTEGER PRIMARY KEY (rowid>? AND rowid<?)"}, ""},
 		// Every stored event's identity, under the write lock: the turn's
 		// start and end rows only, never each event of the turn.
+		{"LastIntegrationCall", lastIntegrationCallSQL, []any{"gh", "v"}, []string{"INDEX events_integration (<expr>=?)"}, ""},
 		{"identitySeed", identitySeedSQL, []any{"s", "t", "s"}, []string{"INDEX events_turn_kind (session=? AND turn=? AND kind=?)"}, ""},
 		{"usage of a range", usageSQL, []any{5, 9}, []string{"INDEX events_kind (kind=? AND seq>? AND seq<?)"}, ""},
 	} {
@@ -105,5 +110,16 @@ func TestTurnTotalsSortNoBodies(t *testing.T) {
 	m, sc, g := strings.Index(plan, "MATERIALIZE fields"), strings.Index(plan, "SCAN fields"), strings.Index(plan, "USE TEMP B-TREE FOR GROUP BY")
 	if m < 0 || sc < 0 || g < sc {
 		t.Fatalf("plan %q: want the fields materialized, then grouped from them", plan)
+	}
+}
+
+// The lost-runner sweep reads, every second, the turns that had a run
+// started since its last look. It searches events_kind for those runs only,
+// never every run.started stored.
+func TestRunsStartedBetweenUsesItsIndex(t *testing.T) {
+	s := newStore(t)
+	all := strings.Join(planOf(t, s, runsStartedSQL, 5, 9), " | ")
+	if !strings.HasPrefix(all, "SEARCH events USING INDEX events_kind (kind=? AND seq>? AND seq<?)") {
+		t.Fatalf("plan %q, want a search of events_kind between the two seqs", all)
 	}
 }

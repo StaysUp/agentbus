@@ -33,6 +33,7 @@ import (
 )
 
 func TestXProcOwnLoginTurnRecordedByItsRunner(t *testing.T) {
+	t.Parallel()
 	const (
 		ownToken = "sk-ant-oat01-RUNNER-OWN-LOGIN-FAKE-0123456789"
 		orKey    = "sk-or-v1-CONTROL-KEY-FAKE-0123456789"
@@ -59,7 +60,8 @@ func TestXProcOwnLoginTurnRecordedByItsRunner(t *testing.T) {
 
 	folder := t.TempDir()
 	x := startServerEnv(t, []string{"AGENTBUS_TEST_UPSTREAM=" + vendor.URL,
-		"AGENTBUS_TEST_OPENROUTER_UPSTREAM=" + vendor.URL, "AB_TEST_OR_KEY=" + orKey}, "claude")
+		"AGENTBUS_TEST_OPENROUTER_UPSTREAM=" + vendor.URL}, "claude")
+	x.setModelKey("openrouter", orKey)
 	// The runner's machine: its own claude login (the token claude reads,
 	// and a status command that says logged in and names an account), and
 	// the vendor its own-login calls go to.
@@ -167,7 +169,7 @@ func TestXProcOwnLoginTurnRecordedByItsRunner(t *testing.T) {
 				plans++
 				p := e.Plan
 				if p.Subscription != "claude" || p.Window != "7d" || p.UsedPercent != 42 || p.Account != wantAccount ||
-					!strings.HasPrefix(p.Runner, "run_") || p.Connection != "" || e.Turn != c.turn {
+					!strings.HasPrefix(p.Runner, "con_") || p.Connection != "" || e.Turn != c.turn {
 					t.Errorf("plan.usage %+v %+v", e, p)
 				}
 			}
@@ -199,6 +201,7 @@ func TestXProcOwnLoginTurnRecordedByItsRunner(t *testing.T) {
 // wall inside another wall); run/wall_integration_test.go checks the same
 // with the real srt.
 func TestXProcOwnLoginWalledTurn(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var hits []string
 	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -212,11 +215,11 @@ func TestXProcOwnLoginWalledTurn(t *testing.T) {
 	t.Cleanup(vendor.Close)
 	serverHome := t.TempDir()
 	loginFake(t)
-	realHome, err := filepath.EvalSymlinks(os.Getenv("HOME"))
+	realHome, err := filepath.EvalSymlinks(ownEnv(t).Getenv("HOME"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HOME", realHome)
+	ownEnv(t).Setenv("HOME", realHome)
 	login := filepath.Join(realHome, ".claude", ".credentials.json")
 	if err := os.MkdirAll(filepath.Dir(login), 0o700); err != nil {
 		t.Fatal(err)
@@ -224,7 +227,7 @@ func TestXProcOwnLoginWalledTurn(t *testing.T) {
 	if err := os.WriteFile(login, []byte(`{"claudeAiOauth":{}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	server, err := start(config{mode: modeServer, listen: "127.0.0.1:0", home: serverHome, upstream: mustURL("http://127.0.0.1:1"),
+	server, err := startT(t, config{mode: modeServer, listen: "127.0.0.1:0", home: serverHome, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), apiKeys: map[string]*url.URL{"claude": mustURL(vendor.URL)},
 		logf: t.Logf, heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
 	if err != nil {
@@ -248,7 +251,7 @@ func TestXProcOwnLoginWalledTurn(t *testing.T) {
 		login, _ := r.login("claude")
 		return ok && login == "yes"
 	})
-	if code, _ := sendAPI(t, server, tok, "PUT", "/api/v0/subscriptions/anthropic/key", map[string]any{"key": "sk-ant-api03-FAKE-control-key-0123456789"}); code != http.StatusNoContent {
+	if code, _ := putSecret(t, server, tok, "model/anthropic", "sk-ant-api03-FAKE-control-key-0123456789"); code != http.StatusOK {
 		t.Fatalf("set the key: %d", code)
 	}
 	code, ag := sendAPI(t, server, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "Keyed", "harness": "claude", "access": "api"})
@@ -259,7 +262,7 @@ func TestXProcOwnLoginWalledTurn(t *testing.T) {
 		t.Helper()
 		before := len(wallLines(t, log))
 		os.Remove(report)
-		j := queueTurn(t, server, tok, map[string]any{"folder_ref": folders.Ref(folder), "connector": machine, "isolate": true, "agent": agent, "prompt": "hi"})
+		j := queueTurn(t, server, tok, map[string]any{"folder_ref": folders.Ref(folder), "machine": machine, "isolate": true, "agent": agent, "prompt": "hi"})
 		if j = waitJob(t, server, tok, j.ID); j.State != queue.Finished {
 			t.Fatalf("%s's walled turn: %s %s", agent, j.State, j.Result)
 		}
@@ -272,8 +275,8 @@ func TestXProcOwnLoginWalledTurn(t *testing.T) {
 	under := func(p, dir string) bool { return p == dir || strings.HasPrefix(p, dir+string(filepath.Separator)) }
 
 	own, ownEnv := run("claude")
-	if !slices.Contains(own.Settings.Filesystem.DenyRead, runnerData) {
-		t.Errorf("the own-login turn's wall does not hide the runner's data folder %s: %q", runnerData, own.Settings.Filesystem.DenyRead)
+	if !slices.Contains(own.Settings.Filesystem.DenyRead, stateOf(runnerData)) {
+		t.Errorf("the own-login turn's wall does not hide the runner's state folder %s: %q", stateOf(runnerData), own.Settings.Filesystem.DenyRead)
 	}
 	for _, d := range own.Settings.Filesystem.DenyRead {
 		if under(login, d) || under(d, realHome) {
@@ -291,11 +294,11 @@ func TestXProcOwnLoginWalledTurn(t *testing.T) {
 	}
 
 	key, keyEnv := run(ag["id"].(string))
-	if !slices.Contains(key.Settings.Filesystem.DenyRead, runnerData) || !slices.Contains(key.Settings.Filesystem.DenyRead, login) {
-		t.Errorf("the key turn's wall hides %q, want the data folder %s and the login %s", key.Settings.Filesystem.DenyRead, runnerData, login)
+	if !slices.Contains(key.Settings.Filesystem.DenyRead, stateOf(runnerData)) || !slices.Contains(key.Settings.Filesystem.DenyRead, login) {
+		t.Errorf("the key turn's wall hides %q, want the state folder %s and the login %s", key.Settings.Filesystem.DenyRead, stateOf(runnerData), login)
 	}
 	keyHome, _ := filepath.EvalSymlinks(keyEnv["HOME"])
-	if keyHome == realHome || !under(keyHome, runnerData+copiesSuffix) {
+	if keyHome == realHome || !under(keyHome, workOf(runnerData)) {
 		t.Errorf("the key turn ran with HOME %q, want a clean home of the session's", keyEnv["HOME"])
 	}
 }

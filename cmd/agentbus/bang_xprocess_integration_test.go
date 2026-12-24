@@ -24,7 +24,7 @@ import (
 // An agent's turn token gets none of this: asked for in another session, its
 // shell turn is refused.
 func TestXProcPersonsLineRunsInTheSessionsCopy(t *testing.T) {
-	t.Setenv("AB_TEST_OR_KEY", "test-key-value-bang")
+	t.Parallel()
 	folder, other := t.TempDir(), t.TempDir()
 	if err := os.WriteFile(filepath.Join(folder, "a.txt"), []byte("base\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -47,6 +47,7 @@ func TestXProcPersonsLineRunsInTheSessionsCopy(t *testing.T) {
 		return append([]string{}, bodies...)
 	}
 	x := startServerEnv(t, []string{"AGENTBUS_TEST_OPENROUTER_UPSTREAM=" + upstream.URL})
+	x.setModelKey("openrouter", testORKey)
 	code, raw := x.post("/api/v0/agents", map[string]any{"mode": "direct", "name": "GLM", "harness": "opencode",
 		"access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"})
 	var ag struct {
@@ -72,7 +73,7 @@ func TestXProcPersonsLineRunsInTheSessionsCopy(t *testing.T) {
 				f = c
 			}
 		}
-		code, raw := x.post("/api/v0/workspaces", map[string]any{"machine": f.Machine, "folder_ref": f.Ref, "sandbox": true})
+		code, raw := x.post("/api/v0/workspaces", map[string]any{"machine": f.Machine, "folder_ref": f.Ref, "mode": "copy"})
 		var w struct {
 			Workspace string `json:"workspace"`
 		}
@@ -135,7 +136,7 @@ func TestXProcPersonsLineRunsInTheSessionsCopy(t *testing.T) {
 	}
 
 	// The person's line, in the same session, with the main token.
-	line := `cat a.txt; echo "agentbus vars: $(env | grep -c '^AGENTBUS_')"; echo made > b.txt`
+	line := `cat a.txt; echo "agentbus vars: $(env | grep '^AGENTBUS_' | grep -Ecv '^AGENTBUS_(TURN|WORKSPACE|WITHIN)=')"; echo made > b.txt`
 	code, bang := x.startTurnX(map[string]any{"session": sess, "agent": "shell", "prompt": line})
 	if code != http.StatusAccepted || bang.Session != sess || bang.State != "submitted" {
 		t.Fatalf("the person's line: %d %+v", code, bang)
@@ -145,7 +146,7 @@ func TestXProcPersonsLineRunsInTheSessionsCopy(t *testing.T) {
 		t.Fatalf("the person's line's turn: %+v", v)
 	}
 	// It ran in the session's copy, after the agent's edit, with no AgentBus
-	// variable; its output is on the record.
+	// variable but its tag (proctag); its output is on the record.
 	if !strings.Contains(v.Turn.Output, "by the agent") || !strings.Contains(v.Turn.Output, "agentbus vars: 0") ||
 		v.Turn.OutputBytes != int64(len(v.Turn.Output)) {
 		t.Fatalf("the person's line's output: %+v", v)

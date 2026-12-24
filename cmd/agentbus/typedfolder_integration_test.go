@@ -14,6 +14,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/queue/queuetest"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -23,23 +24,24 @@ import (
 // runs on that machine as one named by reference does. The server keeps no
 // path.
 func TestTypedFolderOnServer(t *testing.T) {
+	t.Parallel()
 	bin, bins := built(t), standInDir(t)
-	serverHome, addr := t.TempDir(), freeAddr(t)
-	sp := startProc(t, bin, serverHome, bins, "server", "-listen", addr, "-replay=false")
-	c := waitService(t, sp, addr, serverHome)
+	serverHome := t.TempDir()
+	sp := startProc(t, bin, serverHome, bins, "server", "-listen", anyPort, "-replay=false")
+	c := waitService(t, sp, serverHome)
 	folder := personFolder(t)
 	// The folder is checked when its workspace is created, before any turn:
 	// the request answers 202 with the check, and its retry under the same
 	// key the outcome.
 	post := func(path string) (int, string) {
 		var e struct{ Error string }
-		code, _ := c.postWorkspace(map[string]any{"folder": path, "sandbox": true}, &e)
+		code, _ := c.postWorkspace(map[string]any{"folder": path, "mode": "copy"}, &e)
 		return code, e.Error
 	}
 
 	// No machine yet: nothing can check the folder.
 	var e struct{ Error string }
-	if code, _ := c.call("POST", "/api/v0/workspaces", map[string]any{"folder": folder, "sandbox": true}, &e); code != http.StatusServiceUnavailable || !strings.HasPrefix(e.Error, "no machine is online") {
+	if code, _ := c.call("POST", "/api/v0/workspaces", map[string]any{"folder": folder, "mode": "copy"}, &e); code != http.StatusServiceUnavailable || !strings.HasPrefix(e.Error, "no machine is online") {
 		t.Fatalf("with no machine: %d %q", code, e.Error)
 	}
 
@@ -73,7 +75,7 @@ func TestTypedFolderOnServer(t *testing.T) {
 	}
 	// A machine named that is not online.
 	if code, _ := c.call("POST", "/api/v0/workspaces", map[string]any{"folder": folder,
-		"machine": "con_0123456789abcdef", "sandbox": true}, nil); code != http.StatusServiceUnavailable {
+		"machine": "con_0123456789abcdef", "mode": "copy"}, nil); code != http.StatusServiceUnavailable {
 		t.Fatalf("an unknown machine: %d", code)
 	}
 
@@ -89,7 +91,7 @@ func TestTypedFolderOnServer(t *testing.T) {
 	if len(fs.Folders) != 1 || fs.Folders[0].Name != filepath.Base(folder) || !queue.ConnectorShape.MatchString(fs.Folders[0].Machine) {
 		t.Fatalf("folders after a typed path: %+v", fs.Folders)
 	}
-	if s := fileText(t, filepath.Join(connHome, "folders.json")); !strings.Contains(s, folder) || strings.Contains(s, missing) {
+	if s := fileText(t, filepath.Join(stateOf(connHome), "folders.json")); !strings.Contains(s, folder) || strings.Contains(s, missing) {
 		t.Fatalf("the runner's folders.json: %s", s)
 	}
 
@@ -140,7 +142,7 @@ func TestTypedFolderOnServer(t *testing.T) {
 	// reference, and no file of the queue holds it.
 	_ = sp.cmd.Process.Signal(syscall.SIGTERM)
 	<-sp.done
-	q, err := queue.Open(filepath.Join(serverHome, "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := queuetest.Open(filepath.Join(serverHome, "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

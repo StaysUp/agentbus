@@ -11,10 +11,13 @@ package jobs
 //     code, so approving needs the machine's own screen.
 //   - GET /api/v0/runner/login, with that token: the machine asks how it
 //     stands, until approved, refused or expired.
+//   - DELETE /api/v0/runner/login, with that token: the machine stops
+//     waiting (agentbus join on Ctrl-C), so the Runners page lists it no
+//     more.
 //
 // Nothing of a waiting sign-in is a runner: it is not listed with the
 // runners, takes no job, and reports no folder. The enrollment token
-// (POST /api/v0/runner/register) still adds a runner at once, as before.
+// (POST /api/v0/runner/register) adds one runner at once, and only once.
 
 import (
 	"crypto/rand"
@@ -44,7 +47,7 @@ type LoginStarted struct {
 
 // LoginState is the answer to GET /api/v0/runner/login.
 type LoginState struct {
-	State string `json:"state" doc:"pending, approved, refused, expired, or removed (approved, and the runner removed since)."`
+	State string `json:"state" doc:"pending, approved, refused, withdrawn (the machine stopped waiting), expired, or removed (approved, and the runner removed since)."`
 	// Runner, Heartbeat and Lease: once approved, as Enrolled has them.
 	Runner    *queue.Runner `json:"runner,omitempty" doc:"The runner, once approved."`
 	Heartbeat int64         `json:"heartbeat_ms,omitempty"`
@@ -166,22 +169,61 @@ func (s *Server) loginState(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// loginWithdraw ends the waiting sign-in of the token: the machine stopped
+// waiting. The token works for nothing from then on.
+func (s *Server) loginWithdraw(w http.ResponseWriter, r *http.Request) {
+	tok, ok := bearer(r)
+	if !ok || tok == "" {
+		fail(w, http.StatusUnauthorized, "the token of a sign-in is required")
+		return
+	}
+	err := s.cfg.Queue.WithdrawLogin(queue.HashToken(tok))
+	switch {
+	case errors.Is(err, queue.ErrNotFound):
+		fail(w, http.StatusUnauthorized, "the token of a sign-in is required")
+	case errors.Is(err, queue.ErrBadState):
+		fail(w, http.StatusConflict, "the request to join waits no more: it was approved, refused, withdrawn or expired")
+	case err != nil:
+		s.internal(w)
+	default:
+		if s.Logf != nil {
+			s.Logf("runner.login_withdrawn")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
 // ApproveLogin approves a waiting sign-in, when code is the one its machine
 // shows (typed with or without its dash): its token becomes a runner's.
 // Errors are the queue's: ErrNotFound, ErrBadState (decided or expired),
 // ErrWrongCode.
 func (s *Server) ApproveLogin(id, code string) (queue.Runner, error) {
-	rn, err := s.cfg.Queue.ApproveLogin(queue.DefaultTeam, id, normalCode(code))
+	return s.ApproveLoginBy(id, code, "")
+}
+
+// ApproveLoginBy is ApproveLogin checked against caller ref by in the same
+// transaction (queue.ApproveLoginBy).
+func (s *Server) ApproveLoginBy(id, code, by string) (queue.Runner, error) {
+	rn, err := s.cfg.Queue.ApproveLoginBy(queue.DefaultTeam, id, normalCode(code), by)
 	if err != nil {
 		return rn, err
 	}
-	s.enrolled(rn)
+	// Its runner.enrolled is told from the queue, after its runner.asked:
+	// written here at once, before the approval answers, as it was.
+	s.enrolled(rn, false)
+	s.recordDue()
 	return rn, nil
 }
 
 // RefuseLogin refuses a waiting sign-in.
 func (s *Server) RefuseLogin(id string) error {
-	err := s.cfg.Queue.RefuseLogin(queue.DefaultTeam, id)
+	return s.RefuseLoginBy(id, "")
+}
+
+// RefuseLoginBy is RefuseLogin checked against caller ref by in the same
+// transaction (queue.RefuseLoginBy).
+func (s *Server) RefuseLoginBy(id, by string) error {
+	err := s.cfg.Queue.RefuseLoginBy(queue.DefaultTeam, id, by)
 	if err == nil && s.Logf != nil {
 		s.Logf("runner.login_refused id=%s", id)
 	}
@@ -192,7 +234,13 @@ func (s *Server) RefuseLogin(id string) error {
 // no longer listed; its sessions, jobs and their events stay. Errors are the
 // queue's: ErrNotFound, ErrRunnerOnline.
 func (s *Server) RemoveRunner(id string) error {
-	if err := s.cfg.Queue.RemoveRunner(queue.DefaultTeam, id); err != nil {
+	return s.RemoveRunnerBy(id, "")
+}
+
+// RemoveRunnerBy is RemoveRunner checked against caller ref by in the same
+// transaction (queue.RemoveRunnerBy).
+func (s *Server) RemoveRunnerBy(id, by string) error {
+	if err := s.cfg.Queue.RemoveRunnerBy(queue.DefaultTeam, id, by); err != nil {
 		return err
 	}
 	if s.Logf != nil {

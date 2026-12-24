@@ -101,8 +101,8 @@ func TestUnstampedCopyJobIsHandedItsWall(t *testing.T) {
 // takes it to refuse it.
 func TestWallRuleCountsOnlyEligibleRunners(t *testing.T) {
 	q, _ := open(t)
-	owner := capsRunner(t, q, nil, &Capabilities{Connector: conA, Wall: &WallReport{Engine: "srt", Problem: "x"}})
-	capsRunner(t, q, nil, &Capabilities{Connector: conB, Wall: &WallReport{Engine: "srt", Levels: []string{"copy"}}})
+	owner := capsRunner(t, q, nil, &Capabilities{Machine: conA, Wall: &WallReport{Engine: "srt", Problem: "x"}})
+	capsRunner(t, q, nil, &Capabilities{Machine: conB, Wall: &WallReport{Engine: "srt", Levels: []string{"copy"}}})
 	j := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	if got := takes(t, q, owner); got != j.ID {
 		t.Fatalf("the folder's runner took %q, want %s", got, j.ID)

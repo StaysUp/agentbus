@@ -170,7 +170,7 @@ func field2(t *testing.T, raw []byte, key string) string {
 // cache_control. Everything else in the request is unchanged.
 func TestSpliceFirstRequestListContent(t *testing.T) {
 	_, r := twoTurns(t)
-	rw := r.Rewrite("s", "t2", []byte(t2First("which word?")))
+	rw := r.Rewrite("s", "t2", []byte(t2First("which word?")), true)
 	if rw.Refuse != nil || rw.Body == nil {
 		t.Fatalf("refused or unchanged: %+v", rw.Events)
 	}
@@ -197,7 +197,7 @@ func TestSpliceFirstRequestListContent(t *testing.T) {
 // added, and the turn's own messages after the system message are unchanged.
 func TestSpliceToolLoopStringContent(t *testing.T) {
 	_, r := twoTurns(t)
-	rw := r.Rewrite("s", "t2", []byte(t2Loop))
+	rw := r.Rewrite("s", "t2", []byte(t2Loop), true)
 	if rw.Refuse != nil || rw.Body == nil {
 		t.Fatalf("refused or unchanged: %+v", rw.Events)
 	}
@@ -215,7 +215,7 @@ func TestSpliceToolLoopStringContent(t *testing.T) {
 // for byte, from the earlier requests and from the stored reply.
 func TestThinkingCarriedByteExact(t *testing.T) {
 	_, r := twoTurns(t)
-	rw := r.Rewrite("s", "t2", []byte(t2Loop))
+	rw := r.Rewrite("s", "t2", []byte(t2Loop), true)
 	for _, b := range []string{`{"type":"thinking","thinking":"","signature":"U0lHLW9uZQ=="}`,
 		`{"type":"thinking","thinking":"","signature":"U0lHLXR3bw=="}`} {
 		if !strings.Contains(string(rw.Body), b) {
@@ -228,12 +228,12 @@ func TestThinkingCarriedByteExact(t *testing.T) {
 // when the fresh request has none, and in front of the turn's own when it has.
 func TestPriorTurnContextCarried(t *testing.T) {
 	_, r := twoTurns(t)
-	rw := r.Rewrite("s", "t2", []byte(t2First("which word?")))
+	rw := r.Rewrite("s", "t2", []byte(t2First("which word?")), true)
 	want := `[{"type":"s","classifier_context":{"v":1,"prior_turn_context":[{"tool_use_ids":["toolu_1"],"context":"c1"}],"classifier_facts":[]}}]`
 	if got := field2(t, rw.Body, "safeguards"); got != want {
 		t.Errorf("first request safeguards\n got %s\nwant %s", got, want)
 	}
-	rw = r.Rewrite("s", "t2", []byte(t2Loop))
+	rw = r.Rewrite("s", "t2", []byte(t2Loop), true)
 	want = `[{"type":"s","classifier_context":{"v":1,"prior_turn_context":[{"tool_use_ids":["toolu_1"],"context":"c1"},{"tool_use_ids":["toolu_2"],"context":"c2"}],"classifier_facts":[]}}]`
 	if got := field2(t, rw.Body, "safeguards"); got != want {
 		t.Errorf("tool-loop safeguards\n got %s\nwant %s", got, want)
@@ -244,10 +244,10 @@ func TestPriorTurnContextCarried(t *testing.T) {
 // history grows, with both prompts, and prior_turn_context with it.
 func TestChainedTurns(t *testing.T) {
 	src, r := twoTurns(t)
-	rw := r.Rewrite("s", "t2", []byte(t2Loop))
+	rw := r.Rewrite("s", "t2", []byte(t2Loop), true)
 	src.addCall(t, "t2", "x-2", string(rw.Body), `{"role":"assistant","content":[{"type":"text","text":"kiwi"}]}`, "end_turn")
 	src.addTurn("t3", "and again?", "t2")
-	rw3 := r.Rewrite("s", "t3", []byte(strings.ReplaceAll(t2First("and again?"), "env two", "env three")))
+	rw3 := r.Rewrite("s", "t3", []byte(strings.ReplaceAll(t2First("and again?"), "env two", "env three")), true)
 	if rw3.Refuse != nil || rw3.Body == nil {
 		t.Fatalf("refused or unchanged: %+v", rw3.Events)
 	}
@@ -274,9 +274,12 @@ func TestLayoutChangesAreRefused(t *testing.T) {
 	for name, req := range map[string]string{
 		"no environment marker": strings.ReplaceAll(t2First("which word?"), `# Environment\n`, `# Surroundings\n`),
 		"prompt as a string":    `{"messages":[{"role":"user","content":"which word?"},{"role":"system","content":"` + sys2 + `"}],` + top + `}`,
-		"no system message":     `{"messages":[{"role":"user","content":[` + reminder + `,{"type":"text","text":"which word?"}]}],` + top + `}`,
+		// Claude Code's reminder layout has no system message, and Claude
+		// Code's reminders in the person's message; without them it is no
+		// layout the gateway knows.
+		"no system message, no reminder": `{"messages":[{"role":"user","content":[{"type":"text","text":"which word?"}]}],` + top + `}`,
 	} {
-		rw := r.Rewrite("s", "t2", []byte(req))
+		rw := r.Rewrite("s", "t2", []byte(req), true)
 		if rw.Refuse == nil || rw.Refuse.Status != 400 || rw.Body != nil {
 			t.Errorf("%s: not refused: %+v", name, rw)
 			continue
@@ -301,7 +304,7 @@ func TestMissingHistoryIsRefused(t *testing.T) {
 	src.addTurn("t1", "remember the word kiwi", "")
 	src.addCall(t, "t1", "x-1", t1Last, "", "end_turn")
 	src.addTurn("t2", "which word?", "t1")
-	rw := New(src).Rewrite("s", "t2", []byte(t2First("which word?")))
+	rw := New(src).Rewrite("s", "t2", []byte(t2First("which word?")), true)
 	if rw.Refuse == nil || len(rw.Events) != 1 || !strings.Contains(rw.Events[0].Error, "t1") {
 		t.Errorf("got %+v, want a refusal naming t1", rw)
 	}
@@ -311,23 +314,23 @@ func TestMissingHistoryIsRefused(t *testing.T) {
 // first turn, a side call with no tools, a subagent's request.
 func TestUnchangedRequests(t *testing.T) {
 	_, r := twoTurns(t)
-	if rw := r.Rewrite("s", "t1", []byte(t1Last)); rw.Body != nil || rw.Refuse != nil {
+	if rw := r.Rewrite("s", "t1", []byte(t1Last), true); rw.Body != nil || rw.Refuse != nil {
 		t.Error("a first turn's request was changed")
 	}
-	if rw := r.Rewrite("s", "unknown", []byte(t2Loop)); rw.Body != nil || rw.Refuse != nil {
+	if rw := r.Rewrite("s", "unknown", []byte(t2Loop), true); rw.Body != nil || rw.Refuse != nil {
 		t.Error("a turn with no turn.started was changed")
 	}
 	// Claude Code's quota check, before the main thread's first request.
 	quota := `{"model":"claude-x","max_tokens":1,"messages":[{"role":"user","content":"quota"}]}`
-	if rw := r.Rewrite("s", "t2", []byte(quota)); rw.Body != nil || rw.Refuse != nil {
+	if rw := r.Rewrite("s", "t2", []byte(quota), true); rw.Body != nil || rw.Refuse != nil {
 		t.Error("a side call without tools was changed")
 	}
 	// A subagent's request, after the main thread's first: its own system
 	// prompt, its own prompt.
-	if rw := r.Rewrite("s", "t2", []byte(t2First("which word?"))); rw.Body == nil {
+	if rw := r.Rewrite("s", "t2", []byte(t2First("which word?")), true); rw.Body == nil {
 		t.Fatal("the main thread's first request was not spliced")
 	}
-	if rw := r.Rewrite("s", "t2", []byte(subagentBody)); rw.Body != nil || rw.Refuse != nil {
+	if rw := r.Rewrite("s", "t2", []byte(subagentBody), true); rw.Body != nil || rw.Refuse != nil {
 		t.Errorf("a subagent's request was changed: %+v", rw)
 	}
 }
@@ -363,7 +366,7 @@ func judgedCompacted(rw gateway.Rewrite) bool {
 // gateway's verdict on the call, as the store does from history.compacted.
 func (f *fakeSource) through(t *testing.T, r *Replayer, turn, x, req string, add func(sent string)) gateway.Rewrite {
 	t.Helper()
-	rw := r.Rewrite("s", turn, []byte(req))
+	rw := r.Rewrite("s", turn, []byte(req), true)
 	if rw.Refuse != nil {
 		t.Fatalf("%s %s refused: %+v", turn, x, rw.Events)
 	}
@@ -392,16 +395,16 @@ func TestCompactedMainRequestPasses(t *testing.T) {
 	_, r := twoTurns(t)
 	compacted := `{"model":"claude-x","messages":[{"role":"user","content":[{"type":"text","text":"This session is being continued from a previous conversation. Summary: ..."}]},` +
 		`{"role":"system","content":"` + sys2 + `"}],` + top + `,"stream":true}`
-	if rw := r.Rewrite("s", "t2", []byte(compacted)); rw.Refuse == nil {
+	if rw := r.Rewrite("s", "t2", []byte(compacted), true); rw.Refuse == nil {
 		t.Error("a request before the main thread's first was not refused")
 	}
-	if rw := r.Rewrite("s", "t2", []byte(t2First("which word?"))); rw.Body == nil {
+	if rw := r.Rewrite("s", "t2", []byte(t2First("which word?")), true); rw.Body == nil {
 		t.Fatal("the main thread's first request was not spliced")
 	}
-	passedCompacted(t, r.Rewrite("s", "t2", []byte(compacted)))
+	passedCompacted(t, r.Rewrite("s", "t2", []byte(compacted), true))
 	// The billing header (system[0]) may differ; the identity leaves it out.
 	other := strings.Replace(compacted, `"text":"a","cache_control"`, `"text":"a2","cache_control"`, 1)
-	passedCompacted(t, r.Rewrite("s", "t2", []byte(other)))
+	passedCompacted(t, r.Rewrite("s", "t2", []byte(other), true))
 }
 
 // While the newest finished reply of the earlier turn is not stored, an
@@ -418,14 +421,14 @@ func TestPendingReplyIsNotPassedOver(t *testing.T) {
 	if got, err := r.Base("s"); !errors.Is(err, ErrPending) {
 		t.Errorf("base %q %v, want ErrPending", got, err)
 	}
-	if rw := r.Rewrite("s", "t2", []byte(t2First("which word?"))); rw.Refuse == nil {
+	if rw := r.Rewrite("s", "t2", []byte(t2First("which word?")), true); rw.Refuse == nil {
 		t.Errorf("spliced with an older reply while the newest was pending: %s", rw.Body)
 	}
 	src.replies["x-1"] = body.Reply{Exchange: "x-1", Status: 200, Stop: "end_turn", Message: json.RawMessage(t1Reply)}
 	if got, err := r.Base("s"); err != nil || got.Turn != "t1" || got.Failed != "" {
 		t.Errorf("base %+v %v, want t1", got, err)
 	}
-	rw := r.Rewrite("s", "t2", []byte(t2First("which word?")))
+	rw := r.Rewrite("s", "t2", []byte(t2First("which word?")), true)
 	if rw.Body == nil || !strings.Contains(string(rw.Body), "Noted: kiwi.") || strings.Contains(string(rw.Body), "cut short") {
 		t.Errorf("got %s, want the newest reply replayed", rw.Body)
 	}
@@ -512,6 +515,58 @@ func TestCutKeepsWhatTheEnvironmentAdds(t *testing.T) {
 	}
 }
 
+// The same two cuts as TestCutWithoutHooks and TestCutKeepsWhatTheEnvironmentAdds,
+// in the <system-reminder>-wrapped shape a live run against Claude Code
+// 2.1.318 sent on 2026-12-14 (each block of its own, blocks separated by a
+// blank line). Without reading this shape too, a session's second turn was
+// refused on every real run, Direct or Copy alike: "the first system
+// message has no \"# Environment\" section, so the harness's layout is not
+// one the gateway knows".
+func TestCutWithoutHooksWrapped(t *testing.T) {
+	got, err := cutTurnSystem("SessionStart hook additional context: x\n\n"+
+		"<system-reminder>\n# Environment\nenv\n</system-reminder>\n\n"+
+		"<system-reminder>\nToday's date is d.\n</system-reminder>", "")
+	if err != nil || got != "SessionStart hook additional context: x" {
+		t.Errorf("got %q %v", got, err)
+	}
+	m, err := cutMessage(json.RawMessage(`{"role":"system","content":"<system-reminder>\n# Environment\nenv\n</system-reminder>\n\n<system-reminder>\nToday's date is d.\n</system-reminder>"}`), "")
+	if err != nil || m != nil {
+		t.Errorf("got %s %v, want the message dropped", m, err)
+	}
+}
+
+func TestCutKeepsWhatTheEnvironmentAddsWrapped(t *testing.T) {
+	const header = "The following deferred tools are now available via ToolSearch. Their schemas are NOT loaded."
+	env := func(names, mcp string) string {
+		s := "SessionStart hook additional context: x\n\n<system-reminder>\n# Environment\nenv\n</system-reminder>\n\n" +
+			"<system-reminder>\n" + header + "\n" + names + "\n</system-reminder>"
+		if mcp != "" {
+			s += "\n\n<system-reminder>\n# MCP Server Instructions\n\nThe following MCP servers have provided instructions:\n\n## agentbus\n" + mcp + "\n</system-reminder>"
+		}
+		return s + "\n\n<system-reminder>\nThe following skills are available for use with the Skill tool:\n\n- a\n</system-reminder>\n\n" +
+			"<system-reminder>\nUserPromptSubmit hook additional context: u\n</system-reminder>\n\n<system-reminder>\nToday's date is d.\n</system-reminder>"
+	}
+	prior := env("CronCreate\nWebFetch", "")
+	fresh := env("CronCreate\nWebFetch\nmcp__agentbus__list_agents\nmcp__agentbus__ask_agent", "Ask other agents.")
+	got, err := cutTurnSystem(fresh, prior)
+	const ups = "<system-reminder>\nUserPromptSubmit hook additional context: u\n</system-reminder>"
+	want := "SessionStart hook additional context: x\n\n" +
+		header + "\nmcp__agentbus__list_agents\nmcp__agentbus__ask_agent\n\n" +
+		"# MCP Server Instructions\n\nThe following MCP servers have provided instructions:\n\n## agentbus\nAsk other agents.\n\n" +
+		ups
+	if err != nil || got != want {
+		t.Errorf("got  %q %v\nwant %q", got, err, want)
+	}
+	// The next turn's history holds what this one added: nothing again.
+	if got, err := cutTurnSystem(fresh, prior+"\n"+got); err != nil || got != "SessionStart hook additional context: x\n\n"+ups {
+		t.Errorf("again: got %q %v", got, err)
+	}
+	// An unchanged environment adds nothing.
+	if got, err := cutTurnSystem(prior, prior); err != nil || got != "SessionStart hook additional context: x\n\n"+ups {
+		t.Errorf("unchanged: got %q %v", got, err)
+	}
+}
+
 // Through the splice: turn 1 ran without the tool server, turn 2 has it. The
 // tools' names reach turn 2's request, in its own system message after the
 // history, and are not lost with the environment it shares with turn 1.
@@ -525,7 +580,7 @@ func TestSpliceAnnouncesNewDeferredTools(t *testing.T) {
 	src.addTurn("t2", "list agents", "t1")
 	req := `{"model":"claude-x","messages":[{"role":"user","content":[{"type":"text","text":"list agents"}]},` +
 		`{"role":"system","content":[{"type":"text","text":"` + sysB + `"}]}],` + top + `,"stream":true}`
-	rw := New(src).Rewrite("s", "t2", []byte(req))
+	rw := New(src).Rewrite("s", "t2", []byte(req), true)
 	if rw.Refuse != nil || rw.Body == nil {
 		t.Fatalf("refused or unchanged: %+v", rw.Events)
 	}
@@ -558,7 +613,7 @@ func TestSpliceCarriesLoadedTools(t *testing.T) {
 		src.addTurn("t2", "again", "t1")
 		req := `{"model":"claude-x","messages":[{"role":"user","content":[{"type":"text","text":"again"}]},` +
 			`{"role":"system","content":[{"type":"text","text":"` + env(names) + `"}]}],"tools":[{"name":"Bash","input_schema":{}},{"name":"ToolSearch","input_schema":{}}],"stream":true}`
-		rw := New(src).Rewrite("s", "t2", []byte(req))
+		rw := New(src).Rewrite("s", "t2", []byte(req), true)
 		if rw.Refuse != nil || rw.Body == nil {
 			t.Fatalf("refused or unchanged: %+v", rw.Events)
 		}
@@ -595,7 +650,7 @@ func TestNotReachedTurnKeepsLoadedTools(t *testing.T) {
 	src.addTurn("t3", "again", "t2")
 	req := `{"model":"claude-x","messages":[{"role":"user","content":[{"type":"text","text":"again"}]},` +
 		`{"role":"system","content":[{"type":"text","text":"` + env + `"}]}],"tools":[{"name":"Bash","input_schema":{}},{"name":"ToolSearch","input_schema":{}}],"stream":true}`
-	rw := New(src).Rewrite("s", "t3", []byte(req))
+	rw := New(src).Rewrite("s", "t3", []byte(req), true)
 	if rw.Refuse != nil || rw.Body == nil {
 		t.Fatalf("refused or unchanged: %+v", rw.Events)
 	}
@@ -625,7 +680,7 @@ func TestReferenceToAToolNotOfferedBecomesText(t *testing.T) {
 		src.addTurn("t2", "again", "t1")
 		req := `{"model":"claude-x","messages":[{"role":"user","content":[{"type":"text","text":"again"}]},` +
 			`{"role":"system","content":[{"type":"text","text":"` + env + `"}]}],"tools":` + tools + `,"stream":true}`
-		rw := New(src).Rewrite("s", "t2", []byte(req))
+		rw := New(src).Rewrite("s", "t2", []byte(req), true)
 		if rw.Refuse != nil || rw.Body == nil {
 			t.Fatalf("refused or unchanged: %+v", rw.Events)
 		}
@@ -685,7 +740,7 @@ func TestBreakpointFollowsClaudeCodesLifetime(t *testing.T) {
 		`{"role":"user","content":[` + reminder + `,{"type":"text","text":"which word?"}]},` +
 		`{"role":"system","content":[{"type":"text","text":"` + sys2 + `"},{"type":"tool_addition","tool":{"definition":{"name":"m1"}}},{"type":"tool_addition","tool":{"definition":{"name":"m2"}},"cache_control":` + bp1h + `}]}` +
 		`],` + top + `,"stream":true}`
-	rw := r.Rewrite("s", "t2", []byte(req))
+	rw := r.Rewrite("s", "t2", []byte(req), true)
 	if rw.Refuse != nil || rw.Body == nil {
 		t.Fatalf("refused or unchanged: %+v", rw.Events)
 	}
@@ -699,29 +754,37 @@ func TestBreakpointFollowsClaudeCodesLifetime(t *testing.T) {
 	}
 }
 
-// A claude run with --tools "" sends its main requests with no tools. They are
-// told by their layout, not by tools: the first is spliced, a later one
-// without the prompt block and with the main system prompt is the harness's
-// compaction and passes, and a
-// side call after them (no tools, its own system prompt) still goes on
-// unchanged.
-func TestMainRequestsWithoutTools(t *testing.T) {
+// A request that offers no tools is a side call, whatever its layout: the
+// gateway's rule (sideCall), which marks its events side. AgentBus's turns
+// always offer tools on their own line (the harness's, and AgentBus's own on
+// claude, codex and opencode), so an earlier premise here, a claude run with
+// --tools "" whose main requests had none, is no layout AgentBus runs. A side
+// call goes on as the harness sent it, never spliced, refused or judged a
+// compaction, even with the main thread's system prompt and the prompt; and
+// a turn whose calls are all side calls never reached its own line.
+func TestRequestsWithoutToolsAreSideCalls(t *testing.T) {
 	src, r := twoTurns(t)
 	strip := func(b string) string {
 		return strings.ReplaceAll(b, `,"tools":[{"name":"Bash","input_schema":{}}]`, "")
 	}
-	rw := r.Rewrite("s", "t2", []byte(strip(t2First("which word?"))))
-	if rw.Body == nil || rw.Replayed != 6 {
-		t.Fatalf("a main request without tools was not spliced: %+v", rw)
+	unchanged := func(what string, rw gateway.Rewrite) {
+		t.Helper()
+		if rw.Body != nil || rw.Refuse != nil || len(rw.Events) != 0 {
+			t.Errorf("%s was not passed on as sent: %+v", what, rw)
+		}
 	}
+	unchanged("a main-layout request without tools", r.Rewrite("s", "t2", []byte(strip(t2First("which word?"))), true))
 	compacted := strip(`{"model":"claude-x","messages":[{"role":"user","content":"Summary: ..."},{"role":"system","content":"` + sys2 + `"}],` + top + `}`)
-	passedCompacted(t, r.Rewrite("s", "t2", []byte(compacted)))
+	unchanged("a compacted-layout request without tools", r.Rewrite("s", "t2", []byte(compacted), true))
 	title := `{"model":"claude-y","system":[{"type":"text","text":"h"},{"type":"text","text":"Write a title."}],"messages":[{"role":"user","content":"Summary: ..."}]}`
-	if rw := r.Rewrite("s", "t2", []byte(title)); rw.Body != nil || rw.Refuse != nil {
-		t.Errorf("a side call was changed: %+v", rw)
+	unchanged("a title call", r.Rewrite("s", "t2", []byte(title), true))
+	// The main thread still goes on: its first request with tools is spliced.
+	if rw := r.Rewrite("s", "t2", []byte(t2First("which word?")), true); rw.Body == nil || rw.Replayed != 6 {
+		t.Fatalf("the main thread's first request after side calls was not spliced: %+v", rw)
 	}
-	// The earlier turn's history is found by layout too: a turn with no
-	// tools offered is still a base.
+	// A stored turn whose only call offered no tools never reached its own
+	// line: its history is that of a turn that made no model call, never one
+	// built from the side call.
 	src.calls["x-1"] = func() store.CallContext {
 		c := src.calls["x-1"]
 		var kept []store.Piece
@@ -733,12 +796,8 @@ func TestMainRequestsWithoutTools(t *testing.T) {
 		c.Pieces = kept
 		return c
 	}()
-	src.order = []string{"t1"} // Base is read before the next turn starts
-	if got, err := New(src).Base("s"); err != nil || got.Turn != "t1" {
-		t.Errorf("base %+v %v", got, err)
-	}
-	if _, err := New(src).history("s", "t1", false); err != nil {
-		t.Errorf("a turn without tools has no history: %v", err)
+	if _, err := New(src).history("s", "t1", false); err == nil || !strings.Contains(err.Error(), "made no model call") {
+		t.Errorf("a turn of side calls only: err %v, want one that made no model call", err)
 	}
 }
 
@@ -765,7 +824,7 @@ func TestCompactedTurnIsRebuiltFromTheRecord(t *testing.T) {
 	if got, err := r.Base("s"); err != nil || got.Turn != "t1" || got.Failed != "" {
 		t.Errorf("base %+v %v, want t1, finished", got, err)
 	}
-	rw := r.Rewrite("s", "t2", []byte(t2First("which word?")))
+	rw := r.Rewrite("s", "t2", []byte(t2First("which word?")), true)
 	if rw.Body == nil || rw.Refuse != nil {
 		t.Fatalf("not spliced: %+v", rw)
 	}
@@ -789,16 +848,16 @@ func TestCompactedTurnIsRebuiltFromTheRecord(t *testing.T) {
 // is not the turn's last main call.
 func TestSubagentWithTheSamePromptIsNotMain(t *testing.T) {
 	src, r := twoTurns(t)
-	if rw := r.Rewrite("s", "t2", []byte(t2First("which word?"))); rw.Body == nil {
+	if rw := r.Rewrite("s", "t2", []byte(t2First("which word?")), true); rw.Body == nil {
 		t.Fatal("the main thread's first request was not spliced")
 	}
 	sub := strings.Replace(t2First("which word?"), `{"type":"text","text":"b","cache_control":{"type":"ephemeral"}}`,
 		`{"type":"text","text":"You are a search agent."}`, 1)
-	if rw := r.Rewrite("s", "t2", []byte(sub)); rw.Body != nil || rw.Refuse != nil {
+	if rw := r.Rewrite("s", "t2", []byte(sub), true); rw.Body != nil || rw.Refuse != nil {
 		t.Errorf("a subagent with the person's words was changed: %+v", rw)
 	}
 	compacted := `{"model":"claude-x","messages":[{"role":"user","content":"Summary: ..."},{"role":"system","content":"` + sys2 + `"}],` + top + `}`
-	passedCompacted(t, r.Rewrite("s", "t2", []byte(compacted)))
+	passedCompacted(t, r.Rewrite("s", "t2", []byte(compacted), true))
 
 	// Stored: the subagent's end_turn call is newer than the main thread's
 	// last call, and is not taken for it.
@@ -816,10 +875,12 @@ func TestSubagentWithTheSamePromptIsNotMain(t *testing.T) {
 }
 
 // Calls come from model.requested. A newest main call whose reply event is
-// missing, or that failed, is never skipped for the older finished one: its
-// own request is replayed, with a note that the turn did not finish. A turn
-// that may be missing events has no history at all.
-func TestNewestCallWithoutReplyEventIsNeverSkipped(t *testing.T) {
+// missing, or that failed, got no 2xx, so it is no base (Codex review,
+// 2026-12-14; until then its own request was replayed): the history is the
+// older call the vendor accepted, with its reply, and the turn's plan says
+// how the newest one ended. A turn that may be missing events has no history
+// at all.
+func TestNewestCallWithoutA2xxIsNoBase(t *testing.T) {
 	for name, c := range map[string]struct {
 		edit func(*fakeSource)
 		note string // "" for a refusal
@@ -852,11 +913,11 @@ func TestNewestCallWithoutReplyEventIsNeverSkipped(t *testing.T) {
 			if !errors.Is(err, ErrUnusable) {
 				t.Errorf("%s: base %+v %v, want ErrUnusable", name, got, err)
 			}
-		} else if err != nil || got.Turn != "t1" || !strings.HasPrefix(got.Failed, c.note) {
+		} else if err != nil || got.Turn != "t1" || got.Failed != c.note {
 			t.Errorf("%s: base %+v %v, want t1 failed with %q", name, got, err, c.note)
 		}
 		src.addTurn("t2", "which word?", "t1")
-		rw := r.Rewrite("s", "t2", []byte(t2First("which word?")))
+		rw := r.Rewrite("s", "t2", []byte(t2First("which word?")), true)
 		if c.note == "" {
 			if rw.Refuse == nil {
 				t.Errorf("%s: spliced %s, want a refusal", name, rw.Body)
@@ -864,8 +925,8 @@ func TestNewestCallWithoutReplyEventIsNeverSkipped(t *testing.T) {
 			continue
 		}
 		b := string(rw.Body)
-		if rw.Refuse != nil || strings.Contains(b, `"text":"older"`) || strings.Contains(b, "Noted: kiwi.") || !strings.Contains(b, c.note) {
-			t.Errorf("%s: got %s, want x-1's request with the note, and no reply", name, b)
+		if rw.Refuse != nil || !strings.Contains(b, `"text":"older"`) || strings.Contains(b, "Noted: kiwi.") {
+			t.Errorf("%s: got %s, want x-0's request and reply, and nothing of x-1", name, b)
 		}
 	}
 }
@@ -874,7 +935,7 @@ func TestNewestCallWithoutReplyEventIsNeverSkipped(t *testing.T) {
 // keeps its own and a same-prompt subagent arriving next is still not main.
 func TestFullMemoKeepsOpenTurnsIdentity(t *testing.T) {
 	src, r := twoTurns(t)
-	if rw := r.Rewrite("s", "t2", []byte(t2First("which word?"))); rw.Body == nil {
+	if rw := r.Rewrite("s", "t2", []byte(t2First("which word?")), true); rw.Body == nil {
 		t.Fatal("the main thread's first request was not spliced")
 	}
 	// Fill the memo with closed turns' identities, then one more turn.
@@ -886,7 +947,7 @@ func TestFullMemoKeepsOpenTurnsIdentity(t *testing.T) {
 		r.mu.Unlock()
 	}
 	src.addTurn("t3", "and again?", "t1")
-	if rw := r.Rewrite("s", "t3", []byte(t2First("and again?"))); rw.Body == nil {
+	if rw := r.Rewrite("s", "t3", []byte(t2First("and again?")), true); rw.Body == nil {
 		t.Fatalf("t3's first request: %+v", rw)
 	}
 	r.mu.Lock()
@@ -898,7 +959,7 @@ func TestFullMemoKeepsOpenTurnsIdentity(t *testing.T) {
 	}
 	sub := strings.Replace(t2First("which word?"), `{"type":"text","text":"b","cache_control":{"type":"ephemeral"}}`,
 		`{"type":"text","text":"You are a search agent."}`, 1)
-	if rw := r.Rewrite("s", "t2", []byte(sub)); rw.Body != nil || rw.Refuse != nil {
+	if rw := r.Rewrite("s", "t2", []byte(sub), true); rw.Body != nil || rw.Refuse != nil {
 		t.Errorf("a same-prompt subagent was taken as main after the memo filled: %+v", rw)
 	}
 }
@@ -909,17 +970,68 @@ func TestFullMemoKeepsOpenTurnsIdentity(t *testing.T) {
 func TestIdentityRecoveredFromTheStore(t *testing.T) {
 	src, _ := twoTurns(t)
 	// t2's first main request is already stored (spliced, as it was sent).
-	first := New(src).Rewrite("s", "t2", []byte(t2First("which word?")))
+	first := New(src).Rewrite("s", "t2", []byte(t2First("which word?")), true)
 	src.addCall(t, "t2", "x-20", string(first.Body), "", "tool_use")
 	sub := strings.Replace(t2First("which word?"), `{"type":"text","text":"b","cache_control":{"type":"ephemeral"}}`,
 		`{"type":"text","text":"You are a search agent."}`, 1)
 	r := New(src) // a fresh memo: t2's identity is not in it
-	if rw := r.Rewrite("s", "t2", []byte(sub)); rw.Body != nil || rw.Refuse != nil {
+	if rw := r.Rewrite("s", "t2", []byte(sub), true); rw.Body != nil || rw.Refuse != nil {
 		t.Errorf("a same-prompt subagent became main with the identity not in memory: %+v", rw)
 	}
 	r2 := New(src)
 	delete(src.calls, "x-20") // its request was not stored
-	if rw := r2.Rewrite("s", "t2", []byte(sub)); rw.Refuse == nil {
+	if rw := r2.Rewrite("s", "t2", []byte(sub), true); rw.Refuse == nil {
 		t.Errorf("with the first call unread, got %+v, want a refusal", rw)
+	}
+}
+
+// #465 (PR #466's case): a live Claude Code 2.1.318 (2026-12-14) wraps each
+// section of its first system message in a <system-reminder> of its own.
+// The session's second turn is spliced, its environment cut to the hook
+// texts, and not refused for want of a bare "# Environment" heading, as
+// every second turn was before.
+func TestWrappedFirstSystemMessageIsSpliced(t *testing.T) {
+	wrap := func(env, ups, date string) string {
+		return `SessionStart hook additional context: hello\n\n<system-reminder>\n# Environment\n` + env +
+			`\n</system-reminder>\n\n<system-reminder>\nUserPromptSubmit hook additional context: ` + ups +
+			`\n</system-reminder>\n\n<system-reminder>\nToday's date is ` + date + `.\n</system-reminder>`
+	}
+	w1, w2 := wrap("env one", "ups one", "2026-12-13"), wrap("env two", "ups two", "2026-12-14")
+	src := newSource()
+	src.addTurn("t1", "remember the word kiwi", "")
+	src.addCall(t, "t1", "x-1", strings.Replace(t1Last, sys1, w1, 1), t1Reply, "end_turn")
+	src.addTurn("t2", "which word?", "t1")
+	rw := New(src).Rewrite("s", "t2", []byte(strings.Replace(t2First("which word?"), sys2, w2, 1)), true)
+	if rw.Refuse != nil || rw.Body == nil {
+		t.Fatalf("turn 2 was not spliced: %+v", rw.Events)
+	}
+	b := string(rw.Body)
+	if !strings.Contains(b, "env one") || strings.Contains(b, "env two") || !strings.Contains(b, "ups two") || strings.Contains(b, "2026-12-14") {
+		t.Fatalf("turn 2's environment was not cut to its hook texts: %s", b)
+	}
+}
+
+// A side call that a build before 0.7.0 recorded as compacted (no tools, the
+// main system prompt, a summary's sign) after the turn's last main call is
+// never the history's base: the history is built from the main call, as if
+// the side call were not there (CodeRabbit, 2026-12-15).
+func TestOldCompactedSideCallIsNotTheBase(t *testing.T) {
+	src, _ := twoTurns(t)
+	side := `{"model":"claude-x","messages":[{"role":"user","content":[{"type":"text","text":"This session is being continued from a previous conversation. Summary: side."}]},` +
+		`{"role":"system","content":"` + sys1 + `"}],"system":[{"type":"text","text":"a","cache_control":{"type":"ephemeral"}},{"type":"text","text":"b","cache_control":{"type":"ephemeral"}}]}`
+	src.addCall(t, "t1", "x-side", side, `{"role":"assistant","content":[{"type":"text","text":"SIDE SUMMARY"}]}`, "end_turn")
+	ft := src.turns["t1"]
+	ft.exchanges[0].Compacted = true
+	src.turns["t1"] = ft
+	h, err := New(src).history("s", "t1", false)
+	if err != nil {
+		t.Fatalf("history: %v", err)
+	}
+	joined := ""
+	for _, m := range h.messages {
+		joined += string(m)
+	}
+	if strings.Contains(joined, "SIDE SUMMARY") || strings.Contains(joined, "Summary: side") || !strings.Contains(joined, "Noted: kiwi.") {
+		t.Errorf("the history was not built from the main call:\n%s", joined)
 	}
 }

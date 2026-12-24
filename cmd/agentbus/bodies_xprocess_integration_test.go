@@ -22,6 +22,7 @@ import (
 // call's header and control never saw, is hidden in a body that quotes it:
 // control could not hide it itself.
 func TestXProcPlanTurnBodiesReachControl(t *testing.T) {
+	t.Parallel()
 	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.Copy(io.Discard, r.Body)
 		w.Header().Set("Content-Type", "application/json")
@@ -77,6 +78,7 @@ func TestXProcPlanTurnBodiesReachControl(t *testing.T) {
 // size, past the protocol's body limit) nor changes their hashes, and the call
 // goes in parts, its pieces ahead of it, then the call naming them by hash.
 func TestXProcLargePlanCallReachesControl(t *testing.T) {
+	t.Parallel()
 	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.Copy(io.Discard, r.Body)
 		w.Header().Set("Content-Type", "application/json")
@@ -136,6 +138,7 @@ func TestXProcLargePlanCallReachesControl(t *testing.T) {
 // for a batch was left out, and control answered 404). It goes as every piece
 // does: in parts, joined on control and checked against its hash.
 func TestXProcSingle2MiBPieceReachesControl(t *testing.T) {
+	t.Parallel()
 	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.Copy(io.Discard, r.Body)
 		w.Header().Set("Content-Type", "application/json")
@@ -184,6 +187,7 @@ func TestXProcSingle2MiBPieceReachesControl(t *testing.T) {
 // entry past a whole batch, so it never went, and control answered 404). The
 // request is a piece like any other, its list of pieces with it.
 func TestXProc20000MessageCallReachesControl(t *testing.T) {
+	t.Parallel()
 	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.Copy(io.Discard, r.Body)
 		w.Header().Set("Content-Type", "application/json")

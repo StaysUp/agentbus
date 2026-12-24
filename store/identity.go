@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
@@ -35,6 +36,11 @@ func (s *Store) identify(x execer, e *event.Event) error {
 	}
 	if found {
 		e.To = ids.AgentID(seed.AgentID)
+		// The key and the policy are the turn's, as control bound them to
+		// its start from the job (jobs/record.go): every event of the turn
+		// names them, a call control's relay stored too, and none keeps a
+		// sender's own.
+		e.KeyID, e.KeyName, e.AgentKeyID, e.Policy = seed.KeyID, seed.KeyName, seed.AgentKeyID, seed.Policy
 		e.Message = seed.Message
 		e.From, err = s.messageCaller(x, seed.Origin, map[string]bool{e.Session + "/" + turn: true})
 		// The person, through the API key control bound to the turn's job
@@ -84,8 +90,10 @@ func identitySeed(x execer, session, turn string) (event.Event, bool, error) {
 	if err != nil {
 		return e, false, err
 	}
-	err = json.Unmarshal([]byte(raw), &e)
-	return e, err == nil, err
+	if err := json.Unmarshal([]byte(raw), &e); err != nil {
+		return e, false, fmt.Errorf("%w: read turn %s: %w", ErrNeverStored, turn, err)
+	}
+	return e, true, nil
 }
 
 const identitySeedOrder = ` ORDER BY CASE kind WHEN 'turn.started' THEN 0 WHEN 'run.started' THEN 1 ELSE 2 END, seq LIMIT 1`

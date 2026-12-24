@@ -2,10 +2,10 @@ package settings
 
 // DB is control's settings store: settings.db in the data folder, beside
 // events.db and jobs.db. It holds only what the person changed: the policy as
-// an overlay on the defaults (defaults.go), the instructions
-// when they differ from the default text, and the saved agents the person
-// added, changed or removed. The API is the only way in; nothing reads a
-// settings file once the import has run (upgrade.go).
+// an overlay on the defaults (defaults.go), and the instructions
+// when they differ from the default text. The saved agents are not here: they
+// are in jobs.db, beside their keys (queue/agents.go). The API is the only way
+// in; no settings file is read.
 //
 // Every change is one transaction that also writes the change's row in the
 // changes table and moves the settings version up by one. A row is the
@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"sync"
@@ -35,15 +36,12 @@ import (
 // DBFile is the settings database in the data folder.
 const DBFile = "settings.db"
 
-// The settings a change names.
+// The settings a settings.changed event names. A change of agents is the
+// queue's (queue/agents.go), not one of this database.
 const (
 	SettingPermissions  = "permissions"
 	SettingInstructions = "instructions"
 	SettingAgents       = "agents"
-	// SettingCompaction is the compaction document of 0.6.7 to 0.6.10. It
-	// went in 0.6.11: the upgrade moves its budget into the policy
-	// (upgradeSteps) and leaves the row on disk, unread.
-	SettingCompaction = "compaction"
 )
 
 // What a turn's refusal says of a stored setting that cannot be used.
@@ -60,20 +58,14 @@ const (
 type Change struct {
 	ID      string
 	Time    time.Time
-	Setting string   // permissions, instructions or agents
-	Keys    []string // such as limits.max_cost_usd_per_tree, or an agent id
+	Setting string   // permissions or instructions
+	Keys    []string // such as limits.max_cost_usd_per_tree
 	File    string   // on an import: the file the setting came from
 	Version int64    // the settings version after the change
-}
-
-// AgentRow is a saved agent as the database keeps it: Data is the agent as
-// JSON. A Removed row is an agent that is not there: one the person
-// removed, whose Data then says so (agents.Store.Remove), or a default a
-// new data folder started without, with no Data.
-type AgentRow struct {
-	ID      string
-	Data    json.RawMessage
-	Removed bool
+	// By is who made the change, as the record's event.By in JSON (the
+	// package imports nothing of the module, so it keeps the bytes). Empty
+	// for AgentBus's own changes (an import, an upgrade) and before 0.6.16.
+	By json.RawMessage
 }
 
 // Info is the settings database's state, for GET /api/v0/settings.
@@ -81,8 +73,8 @@ type Info struct {
 	Version  int64     // moves up by one with every change
 	Created  time.Time // when the database was made
 	Changed  time.Time // when the last change was made; zero for none
-	Imported time.Time // when the old files were imported; zero for none
-	Files    []string  // the files imported
+	Imported time.Time // when a release before 0.7.1 imported the files of 0.4; zero for none
+	Files    []string  // the files it imported
 }
 
 // DB keeps the settings in settings.db.
@@ -104,23 +96,28 @@ type DB struct {
 const schema = `
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY, value TEXT NOT NULL, updated TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS agents(id TEXT PRIMARY KEY, ord INTEGER NOT NULL, data TEXT, removed INTEGER NOT NULL DEFAULT 0, updated TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS changes(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, time TEXT NOT NULL,
-	setting TEXT NOT NULL, keys TEXT NOT NULL, file TEXT NOT NULL DEFAULT '', version INTEGER NOT NULL, published TEXT);
+	setting TEXT NOT NULL, keys TEXT NOT NULL, file TEXT NOT NULL DEFAULT '', version INTEGER NOT NULL, published TEXT,
+	actor TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS changes_unpublished ON changes(seq) WHERE published IS NULL;
 CREATE TABLE IF NOT EXISTS rules(version TEXT PRIMARY KEY, policy TEXT NOT NULL, kept TEXT NOT NULL);
 `
 
+// Open opens or makes the settings database of the data folder dir, whose
+// own files Protected then answers. A database it makes starts on the
+// defaults, at settings version 0. now nil is time.Now.
+func Open(dir string, now func() time.Time) (*DB, error) {
+	d, err := OpenDB(filepath.Join(dir, DBFile), now)
+	if err != nil {
+		return nil, err
+	}
+	d.SetProtected(dir)
+	return d, nil
+}
+
 // OpenDB opens or makes the settings database at path. A new one starts on
 // the defaults as they are, at settings version 0. now nil is time.Now.
 func OpenDB(path string, now func() time.Time) (*DB, error) {
-	return openDB(path, now, len(upgradeSteps))
-}
-
-// openDB is OpenDB, with a new database counting done upgrade steps of
-// upgradeSteps as written: all of them for a new data folder, none for one
-// from 0.4, whose old defaults the upgrade then writes out.
-func openDB(path string, now func() time.Time, done int) (*DB, error) {
 	if now == nil {
 		now = time.Now
 	}
@@ -138,19 +135,34 @@ func openDB(path string, now func() time.Time, done int) (*DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("settings: the database %s could not be made: %w", path, err)
 	}
-	t := now().UTC().Format(time.RFC3339Nano)
-	// The count is set only when the database is new: one made before the
-	// count was kept is read by upgradesDone.
-	if _, err := db.Exec(`INSERT INTO meta(key, value) SELECT 'upgrades', ? WHERE NOT EXISTS (SELECT 1 FROM meta WHERE key = 'created')`,
-		strconv.Itoa(done)); err != nil {
+	if err := addChangesColumns(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("settings: the database %s could not be made: %w", path, err)
 	}
-	if _, err := db.Exec(`INSERT OR IGNORE INTO meta(key, value) VALUES ('version', '0'), ('created', ?)`, t); err != nil {
+	if err := create(db, now()); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("settings: the database %s could not be made: %w", path, err)
 	}
 	return &DB{db: db, now: now}, nil
+}
+
+// create marks a new database made, at version 0. A database made already is
+// left as it is.
+func create(db *sql.DB, now time.Time) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	made, err := meta(tx, "created")
+	if err != nil || made != "" {
+		return err
+	}
+	t := now.UTC().Format(time.RFC3339Nano)
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO meta(key, value) VALUES ('version', '0'), ('created', ?)`, t); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // SetProtected sets what Protected answers: the data folder's own files.
@@ -264,9 +276,10 @@ func (s state) policyOf() (Policy, Version, error) {
 
 // instructionsOf is the text s holds, and its version.
 func (s state) instructionsOf() (string, Version, error) {
+	// A past default an older release stored reads as today's.
 	text := DefaultInstructions
 	if s.instructions != nil {
-		text = *s.instructions
+		text = instructionsReadAs(*s.instructions)
 	}
 	v := versionOf([]byte(text))
 	if err := CheckInstructions([]byte(text)); err != nil {
@@ -422,13 +435,19 @@ func (d *DB) SetPolicy(p Policy, match Version) (Policy, Version, error) {
 // belongs to: the one its change made, or the current one when nothing
 // changed.
 func (d *DB) SetPolicyAt(p Policy, match Version) (Policy, Version, int64, error) {
+	return Acting{DB: d}.SetPolicyAt(p, match)
+}
+
+// SetPolicyAt is DB.SetPolicyAt, its change made by w's actor.
+func (w Acting) SetPolicyAt(p Policy, match Version) (Policy, Version, int64, error) {
+	d := w.DB
 	if err := p.Check(); err != nil {
 		return Policy{}, "", NoRevision, &Invalid{Why: err.Error()}
 	}
 	p.fill()
 	var out Policy
 	var v Version
-	rev, err := d.change(func(tx *sql.Tx, s state) ([]Change, error) {
+	rev, err := w.change(func(tx *sql.Tx, s state) ([]Change, error) {
 		cur, curV, err := s.policyOf()
 		if err != nil {
 			cur = defaultPolicy()
@@ -466,6 +485,12 @@ func (d *DB) ChangePolicy(change Policy, match Version) (Policy, Version, error)
 // ChangePolicyAt is ChangePolicy with the settings version the policy it
 // stored belongs to, as SetPolicyAt.
 func (d *DB) ChangePolicyAt(change Policy, match Version) (Policy, Version, int64, error) {
+	return Acting{DB: d}.ChangePolicyAt(change, match)
+}
+
+// ChangePolicyAt is DB.ChangePolicyAt, its change made by w's actor.
+func (w Acting) ChangePolicyAt(change Policy, match Version) (Policy, Version, int64, error) {
+	d := w.DB
 	if err := change.Check(); err != nil {
 		return Policy{}, "", NoRevision, &Invalid{Why: err.Error()}
 	}
@@ -475,7 +500,7 @@ func (d *DB) ChangePolicyAt(change Policy, match Version) (Policy, Version, int6
 	}
 	var out Policy
 	var v Version
-	rev, err := d.change(func(tx *sql.Tx, s state) ([]Change, error) {
+	rev, err := w.change(func(tx *sql.Tx, s state) ([]Change, error) {
 		_, curV, err := s.policyOf()
 		if err != nil {
 			return nil, &Invalid{Why: "the stored policy cannot be used, so it cannot be changed key by key: replace it whole with PUT"}
@@ -525,11 +550,19 @@ func (d *DB) SetInstructions(text string, match Version) (Version, error) {
 // SetInstructionsAt is SetInstructions with the settings version the text
 // it stored belongs to, as SetPolicyAt.
 func (d *DB) SetInstructionsAt(text string, match Version) (Version, int64, error) {
+	return Acting{DB: d}.SetInstructionsAt(text, match)
+}
+
+// SetInstructionsAt is DB.SetInstructionsAt, its change made by w's actor.
+func (w Acting) SetInstructionsAt(text string, match Version) (Version, int64, error) {
+	d := w.DB
 	if err := CheckInstructions([]byte(text)); err != nil {
 		return "", NoRevision, &Invalid{Why: "text: " + err.Error()}
 	}
-	v := versionOf([]byte(text))
-	rev, err := d.change(func(tx *sql.Tx, s state) ([]Change, error) {
+	// The version of the text as a read will return it, so the next save
+	// that sends it back matches.
+	v := versionOf([]byte(instructionsReadAs(text)))
+	rev, err := w.change(func(tx *sql.Tx, s state) ([]Change, error) {
 		_, curV, _ := s.instructionsOf()
 		if match != Any && match != curV {
 			return nil, ErrChanged
@@ -548,99 +581,10 @@ func (d *DB) SetInstructionsAt(text string, match Version) (Version, int64, erro
 	return v, rev, nil
 }
 
-// Agents are the saved agents the person added, changed or removed, in the
-// order they were first stored.
-func (d *DB) Agents() ([]AgentRow, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return readAgents(d.db)
-}
-
-func readAgents(q querier) ([]AgentRow, error) {
-	rows, err := q.Query(`SELECT id, data, removed FROM agents ORDER BY ord, id`)
-	if err != nil {
-		return nil, fmt.Errorf("settings: the agents could not be read: %w", err)
-	}
-	defer rows.Close()
-	var out []AgentRow
-	for rows.Next() {
-		var r AgentRow
-		var data sql.NullString
-		if err := rows.Scan(&r.ID, &data, &r.Removed); err != nil {
-			return nil, fmt.Errorf("settings: the agents could not be read: %w", err)
-		}
-		if data.Valid {
-			r.Data = json.RawMessage(data.String)
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
-}
-
-// SetAgent stores one agent's row, and its change with keys.
-func (d *DB) SetAgent(r AgentRow, keys []string) error {
-	_, err := d.change(func(tx *sql.Tx, _ state) ([]Change, error) {
-		if err := putAgent(tx, r, d.now()); err != nil {
-			return nil, err
-		}
-		return []Change{{Setting: SettingAgents, Keys: keys}}, nil
-	})
-	return err
-}
-
-// agentModesKey marks, in the meta table, that the 0.6.15 upgrade gave every
-// agent its mode (GiveAgentModes), and when.
-const agentModesKey = "agent_modes"
-
-// AgentModesGiven says the 0.6.15 upgrade that gives every agent its mode
-// has run on this database.
-func (d *DB) AgentModesGiven() (bool, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	v, err := meta(d.db, agentModesKey)
-	return v != "", err
-}
-
-// GiveAgentModes stores rows, the agents with the mode the upgrade gave each,
-// and marks the upgrade done, in one transaction: a start that stops part
-// way gives none, and the next start gives them all. keys name what changed,
-// one change for them all. It answers false, and writes nothing, when the
-// upgrade had already run.
-func (d *DB) GiveAgentModes(rows []AgentRow, keys []string) (bool, error) {
-	given := false
-	_, err := d.change(func(tx *sql.Tx, _ state) ([]Change, error) {
-		if v, err := meta(tx, agentModesKey); err != nil || v != "" {
-			return nil, err
-		}
-		now := d.now()
-		for _, r := range rows {
-			if err := putAgent(tx, r, now); err != nil {
-				return nil, err
-			}
-		}
-		if _, err := tx.Exec(`INSERT INTO meta(key, value) VALUES (?, ?)`, agentModesKey, now.UTC().Format(time.RFC3339Nano)); err != nil {
-			return nil, fmt.Errorf("settings: the agents' modes could not be marked: %w", err)
-		}
-		given = true
-		if len(rows) == 0 {
-			// Nothing changed that a reader sees. The mark is written all the
-			// same: change commits only with a change, so one is returned.
-			return []Change{{Setting: SettingAgents, Keys: []string{}}}, nil
-		}
-		return []Change{{Setting: SettingAgents, Keys: keys}}, nil
-	})
-	return given, err
-}
-
-// Created is when the database was made: the time the default agents read
-// as made.
-func (d *DB) Created() time.Time {
-	s, err := d.read()
-	if err != nil {
-		return time.Time{}
-	}
-	return s.created
-}
+// RemovedKey ends the key that says an agent was removed: its change names the
+// agent's id and <id>.removed, so the event tells a removal from the agent's
+// making, which names the id alone.
+const RemovedKey = ".removed"
 
 func putSetting(tx *sql.Tx, name string, v any, now time.Time) error {
 	b, err := json.Marshal(v)
@@ -652,25 +596,14 @@ func putSetting(tx *sql.Tx, name string, v any, now time.Time) error {
 	return err
 }
 
-// putInstructions keeps text only when it differs from the default text.
+// putInstructions keeps text only when it is not the default text, today's
+// or a past one.
 func putInstructions(tx *sql.Tx, text string, now time.Time) error {
 	body := map[string]*string{}
-	if text != DefaultInstructions {
+	if !IsDefaultInstructions(text) {
 		body["text"] = &text
 	}
 	return putSetting(tx, SettingInstructions, body, now)
-}
-
-func putAgent(tx *sql.Tx, r AgentRow, now time.Time) error {
-	var data any
-	if r.Data != nil {
-		data = string(r.Data)
-	}
-	_, err := tx.Exec(`INSERT INTO agents(id, ord, data, removed, updated)
-		VALUES (?, (SELECT COALESCE(MAX(ord), 0) + 1 FROM agents), ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET data = excluded.data, removed = excluded.removed, updated = excluded.updated`,
-		r.ID, data, r.Removed, now.UTC().Format(time.RFC3339Nano))
-	return err
 }
 
 // change runs f in one transaction with the database's state, and stores
@@ -680,6 +613,12 @@ func putAgent(tx *sql.Tx, r AgentRow, now time.Time) error {
 // transaction: the last one a change made, or the one f read when nothing
 // changed.
 func (d *DB) change(f func(tx *sql.Tx, s state) ([]Change, error)) (int64, error) {
+	return Acting{DB: d}.change(f)
+}
+
+// change is DB.change, each change named as made by w's actor.
+func (w Acting) change(f func(tx *sql.Tx, s state) ([]Change, error)) (int64, error) {
+	d := w.DB
 	d.mu.Lock()
 	rev, err := func() (int64, error) {
 		tx, err := d.db.Begin()
@@ -694,6 +633,9 @@ func (d *DB) change(f func(tx *sql.Tx, s state) ([]Change, error)) (int64, error
 		cs, err := f(tx, s)
 		if err != nil || len(cs) == 0 {
 			return s.version, err
+		}
+		for i := range cs {
+			cs[i].By = w.by
 		}
 		if err := addChanges(tx, s.version, cs, d.now()); err != nil {
 			return 0, err
@@ -716,8 +658,8 @@ func addChanges(tx *sql.Tx, version int64, cs []Change, now time.Time) error {
 			c.Keys = []string{}
 		}
 		keys, _ := json.Marshal(c.Keys)
-		if _, err := tx.Exec(`INSERT INTO changes(id, time, setting, keys, file, version) VALUES (?, ?, ?, ?, ?, ?)`,
-			newChangeID(), now.UTC().Format(time.RFC3339Nano), c.Setting, string(keys), c.File, version); err != nil {
+		if _, err := tx.Exec(`INSERT INTO changes(id, time, setting, keys, file, version, actor) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			newChangeID(), now.UTC().Format(time.RFC3339Nano), c.Setting, string(keys), c.File, version, string(c.By)); err != nil {
 			return fmt.Errorf("settings: the change could not be stored: %w", err)
 		}
 	}
@@ -815,7 +757,7 @@ func (d *DB) Publish() (waiting int) {
 func (d *DB) pending() ([]Change, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	rows, err := d.db.Query(`SELECT id, time, setting, keys, file, version FROM changes WHERE published IS NULL ORDER BY seq`)
+	rows, err := d.db.Query(`SELECT id, time, setting, keys, file, version, actor FROM changes WHERE published IS NULL ORDER BY seq`)
 	if err != nil {
 		return nil, err
 	}
@@ -823,9 +765,12 @@ func (d *DB) pending() ([]Change, error) {
 	var out []Change
 	for rows.Next() {
 		var c Change
-		var t, keys string
-		if err := rows.Scan(&c.ID, &t, &c.Setting, &keys, &c.File, &c.Version); err != nil {
+		var t, keys, by string
+		if err := rows.Scan(&c.ID, &t, &c.Setting, &keys, &c.File, &c.Version, &by); err != nil {
 			return nil, err
+		}
+		if by != "" {
+			c.By = json.RawMessage(by)
 		}
 		c.Time, _ = time.Parse(time.RFC3339Nano, t)
 		_ = json.Unmarshal([]byte(keys), &c.Keys)
@@ -839,17 +784,20 @@ func (d *DB) pending() ([]Change, error) {
 func (d *DB) Changes() (cs []Change, published []bool, err error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	rows, err := d.db.Query(`SELECT id, time, setting, keys, file, version, published IS NOT NULL FROM changes ORDER BY seq`)
+	rows, err := d.db.Query(`SELECT id, time, setting, keys, file, version, published IS NOT NULL, actor FROM changes ORDER BY seq`)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var c Change
-		var t, keys string
+		var t, keys, by string
 		var pub bool
-		if err := rows.Scan(&c.ID, &t, &c.Setting, &keys, &c.File, &c.Version, &pub); err != nil {
+		if err := rows.Scan(&c.ID, &t, &c.Setting, &keys, &c.File, &c.Version, &pub, &by); err != nil {
 			return nil, nil, err
+		}
+		if by != "" {
+			c.By = json.RawMessage(by)
 		}
 		c.Time, _ = time.Parse(time.RFC3339Nano, t)
 		_ = json.Unmarshal([]byte(keys), &c.Keys)

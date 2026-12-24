@@ -34,6 +34,7 @@ func (f *fakeControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var b jobs.RecordBatch
 		if json.NewDecoder(r.Body).Decode(&b) != nil || len(b.Events) > jobs.MaxBatch {
 			f.refused++
+			markControl(w)
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -88,7 +89,7 @@ func TestForwardLeavesRelayedCallsToControl(t *testing.T) {
 	}
 	fc := &fakeControl{events: map[string]bool{}}
 	srv := httptest.NewServer(fc)
-	r := &Runner{cfg: Config{Queue: srv.URL, Store: st, Forward: true, NoSecrets: true, Logf: t.Logf}, short: srv.Client(), token: "tok"}
+	r := &Runner{cfg: Config{Queue: srv.URL, Store: st, Forward: true, NoSecrets: true, Logf: t.Logf, HTTP: srv.Client()}, token: "tok"}
 	at := &attempt{r: r}
 	at.a.ID, at.a.Number = "t_1", 1
 	at.forward(context.Background(), "s1", true)
@@ -167,7 +168,7 @@ func TestForwardSendsOwnLoginCalls(t *testing.T) {
 	}
 	fc := &fakeControl{events: map[string]bool{}}
 	srv := httptest.NewServer(fc)
-	r := &Runner{cfg: Config{Queue: srv.URL, Store: st, Forward: true, NoSecrets: true, Logf: t.Logf}, short: srv.Client(), token: "tok"}
+	r := &Runner{cfg: Config{Queue: srv.URL, Store: st, Forward: true, NoSecrets: true, Logf: t.Logf, HTTP: srv.Client()}, token: "tok"}
 	at := &attempt{r: r}
 	at.a.ID, at.a.Number, at.a.OwnLogin = "t_1", 1, true
 	at.job.Turn = "t_1"
@@ -228,6 +229,27 @@ func TestOwnLoginTurnByPath(t *testing.T) {
 	}
 }
 
+// A turn's start reads its program's version from the latest probe (#347),
+// by the harness's name: none before the first probe, and none for a program
+// the probe did not find or that gave no version.
+func TestProgramVersionIsTheProbesReading(t *testing.T) {
+	r := &Runner{}
+	if v := r.ProgramVersion("opencode"); v != "" {
+		t.Errorf("before a probe: %q", v)
+	}
+	r.probed = []harness.Report{
+		{Name: "codex", Installed: true, Version: "0.174.0", Login: harness.LoginUnknown},
+		{Name: "opencode", Installed: true, Version: "1.19.6", Login: harness.LoginUnknown},
+		{Name: "agy", Installed: true, Login: harness.LoginUnknown},
+		{Name: "claude"},
+	}
+	for name, want := range map[string]string{"opencode": "1.19.6", "codex": "0.174.0", "agy": "", "claude": "", "shell": ""} {
+		if v := r.ProgramVersion(name); v != want {
+			t.Errorf("%s: %q, want %q", name, v, want)
+		}
+	}
+}
+
 // recordAndFinish is a control that keeps the event ids it is sent and
 // answers every other call, finish included.
 type recordAndFinish struct {
@@ -278,8 +300,8 @@ func TestKeptOwnLoginEndSendsItsCalls(t *testing.T) {
 	runnerAt := func(h http.Handler) *Runner {
 		srv := httptest.NewServer(h)
 		t.Cleanup(srv.Close)
-		return &Runner{cfg: Config{Queue: srv.URL, Store: st, Forward: true, NoSecrets: true, Finishes: finishes, Logf: t.Logf},
-			short: srv.Client(), token: "tok", heartbeat: time.Hour}
+		return &Runner{cfg: Config{Queue: srv.URL, Store: st, Forward: true, NoSecrets: true, Finishes: finishes, Logf: t.Logf, HTTP: srv.Client()},
+			token: "tok", heartbeat: time.Hour}
 	}
 	// The first runner keeps the turn's end and is gone: control never
 	// answered it.

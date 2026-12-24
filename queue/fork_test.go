@@ -9,19 +9,20 @@ import (
 	"github.com/staysup/agentbus/ids"
 )
 
-// The first turn of a workspace made from another's copy goes to the runner
+// The first turn of a workspace made from another's copy goes to the machine
 // that holds the source's copy, the only one that can make it; with no copy of
-// the source anywhere, any runner of the machine takes it and its turn says
-// why. Once the workspace has a copy of its own, its jobs follow that copy.
+// the source anywhere, any runner takes it and its turn says why. Once the
+// workspace has a copy of its own, its jobs follow that copy. The fork names
+// no machine here, so only the fork rule keeps it from the other machine.
 func TestForkGoesToTheSourcesRunner(t *testing.T) {
 	q, _ := open(t)
-	holder := capsRunner(t, q, nil, &Capabilities{Connector: conA, Wall: walls("copy").Wall})
+	holder := capsRunner(t, q, nil, &Capabilities{Machine: conA, Wall: walls("copy").Wall})
 	src := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	if j := runJob(t, q, holder, Result{}); j.ID != src.ID {
 		t.Fatalf("ran %s, want the source's first turn", j.ID)
 	}
-	other := capsRunner(t, q, nil, &Capabilities{Connector: conA, Wall: walls("copy").Wall})
-	fork := Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true, Workspace: "ws_f000000000000001",
+	other := twinRunner(t, q, &Capabilities{Machine: conB, Wall: walls("copy").Wall})
+	fork := Spec{Harness: "claude", Isolate: true, Workspace: "ws_f000000000000001",
 		Fork: &Fork{Workspace: ids.WorkspaceID(src.Session), Checkpoint: "base"}}
 	j := makeJob(t, q, fork)
 	if got := takes(t, q, other); got != "" {
@@ -45,7 +46,7 @@ func TestForkGoesToTheSourcesRunner(t *testing.T) {
 // workspace's turn end queues nothing.
 func TestForkIsPutAwayWhenItsTurnEnds(t *testing.T) {
 	c := &clock{t: time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)}
-	q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), c.now, "own_0123456789abcdef")
+	q, err := openRooted(filepath.Join(t.TempDir(), "jobs.db"), c.now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +55,7 @@ func TestForkIsPutAwayWhenItsTurnEnds(t *testing.T) {
 	q.ReadAppliedWith(st.Applied)
 	q.ReadActivityWith(st.WorkspaceUsedAfter)
 	q.ReadPutAwayWith(func() bool { return true })
-	rn := capsRunner(t, q, nil, &Capabilities{Connector: conA, Wall: walls("copy").Wall})
+	rn := capsRunner(t, q, nil, &Capabilities{Machine: conA, Wall: walls("copy").Wall})
 
 	srcJob := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})

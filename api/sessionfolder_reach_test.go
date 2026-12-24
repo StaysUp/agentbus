@@ -17,9 +17,11 @@ import (
 
 // An agent's turn token makes a session from a folder only within its own
 // reach: a walled turn of the folders its workspace holds and never a
-// direct workspace, found or made; any turn on its own machine only; and a
-// typed path only where its reach is the whole machine.
+// direct workspace, found or made, and on its own machine only; a Direct
+// turn as the person may; and a typed path only where its reach is the
+// whole machine.
 func TestSessionFromFolderHeldToTurnReach(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	grants := map[string]run.Grant{}
@@ -68,8 +70,13 @@ func TestSessionFromFolderHeldToTurnReach(t *testing.T) {
 	refused("tok_copy", fmt.Sprintf(`{"agent":%q,"folder_ref":%q,"machine":%q}`, direct.ID, other, machine), agentDirectRefused)
 	// No typed path.
 	refused("tok_copy", fmt.Sprintf(`{"agent":%q,"folder":"/etc","machine":%q,"idempotency_key":"k"}`, copier.ID, machine), agentPathRefused)
-	// A direct turn reaches its machine, never another.
-	refused("tok_direct", fmt.Sprintf(`{"agent":%q,"folder_ref":%q,"machine":"con_ffffffffffffffff"}`, copier.ID, other), agentMachineRefused)
+	// A direct turn holds the person's grant, on every machine (his call,
+	// 2026-12-10).
+	if code, sc, raw := post("tok_direct", fmt.Sprintf(`{"agent":%q,"folder_ref":%q,"machine":"con_ffffffffffffffff"}`, copier.ID, other)); code != http.StatusCreated {
+		t.Fatalf("a direct turn's session on another machine: %d %s", code, raw)
+	} else if ws := workspaceRecord(t, e, sc.Workspace); ws.Machine != "con_ffffffffffffffff" {
+		t.Fatalf("its workspace is on %q, want the machine it named", ws.Machine)
+	}
 	// On its machine, a direct turn finds held's direct workspace.
 	if code, sc, raw := post("tok_direct", fmt.Sprintf(`{"agent":%q,"folder_ref":%q}`, direct.ID, held)); code != http.StatusCreated {
 		t.Fatalf("a direct turn's direct session: %d %s", code, raw)
@@ -82,6 +89,7 @@ func TestSessionFromFolderHeldToTurnReach(t *testing.T) {
 // the folder, makes the session once the folder is registered when the same
 // request is sent again, and answers a refused check's reason.
 func TestSessionFromTypedFolder(t *testing.T) {
+	t.Parallel()
 	at := time.Now()
 	e := newJobsEnvAt(t, func() time.Time { return at })
 	withAgents(t, e)
@@ -107,8 +115,8 @@ func TestSessionFromTypedFolder(t *testing.T) {
 	body := fmt.Sprintf(`{"agent":%q,"folder":"~/code","machine":%q,"idempotency_key":"t1"}`, copier.ID, machine)
 	sessions := countKindAPI(t, e, event.SessionCreated)
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/sessions", strings.NewReader(body)))
-	var chk FolderCheck
-	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &chk) != nil || chk.State != CheckChecking {
+	var chk MachineAction
+	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &chk) != nil || chk.State != ActionQueued || chk.Kind != "folder.check" {
 		t.Fatalf("before the check: %d %s, want 202 checking", resp.StatusCode, raw)
 	}
 	if countKindAPI(t, e, event.SessionCreated) != sessions {
@@ -136,6 +144,7 @@ func TestSessionFromTypedFolder(t *testing.T) {
 
 // Two requests at once with one key make one session and one workspace.
 func TestSessionFromFolderConcurrentKey(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	copier := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copier","harness":"claude","access":"subscription","mode":"copy"}`)
@@ -168,6 +177,7 @@ func TestSessionFromFolderConcurrentKey(t *testing.T) {
 // Without saved agents, an agent named by its harness has no mode, and
 // gets the default mode's workspace: a copy.
 func TestSessionFromFolderNoModeIsCopy(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	ref, machine := e.folderRef(t, t.TempDir())
 	code, sc, raw := folderSession(t, e, fmt.Sprintf(`{"agent":"claude","folder_ref":%q,"machine":%q}`, ref, machine))

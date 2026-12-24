@@ -114,8 +114,8 @@ func TestCheckPassesWhatSpecBuilds(t *testing.T) {
 	for _, patterns := range []bool{true, false} {
 		writePatterns = patterns
 		for _, s := range []Spec{
-			{Dir: filepath.Join(copies, "ws_a"), Keep: []string{filepath.Join(copies, ".temps/ws_a/s_a"), filepath.Join(copies, ".caches/ws_a")}, State: rootedIn(home, state), Home: home, Own: []string{copies}, Data: data},
-			{Dir: filepath.Join(copies, "ws_a"), Keep: []string{filepath.Join(copies, ".temps/ws_a/s_a"), filepath.Join(copies, ".homes/s_a")}, State: rootedIn(home, state), Home: filepath.Join(copies, ".homes/s_a"), Own: []string{copies}, Data: data},
+			{Dir: filepath.Join(copies, "ws_a"), Keep: []string{filepath.Join(copies, ".temps/ws_a/s_a"), filepath.Join(copies, ".caches/ws_a")}, State: rootedIn(home, state), Home: home, Own: []string{copies}, Data: []string{data}},
+			{Dir: filepath.Join(copies, "ws_a"), Keep: []string{filepath.Join(copies, ".temps/ws_a/s_a"), filepath.Join(copies, ".homes/s_a")}, State: rootedIn(home, state), Home: filepath.Join(copies, ".homes/s_a"), Own: []string{copies}, Data: []string{data}},
 		} {
 			if err := Check(built(t, s), protectedOf(s)); err != nil {
 				t.Fatalf("patterns %v: the settings built for %v were refused: %v", patterns, s.Keep, err)
@@ -162,7 +162,7 @@ func TestCheckRefusesATurnFolderAboveAgentBusFolders(t *testing.T) {
 	for i, s := range []Spec{
 		{Level: Copy, Dir: copy, Keep: []string{home}, Own: []string{home, copies}},
 		{Level: Copy, Dir: copy, Keep: []string{root}, Own: []string{copies}},
-		{Level: Copy, Dir: copy, Keep: []string{root}, Data: home},
+		{Level: Copy, Dir: copy, Keep: []string{root}, Data: []string{home}},
 	} {
 		if _, _, err := w.Command(filepath.Join(root, fmt.Sprint("w", i)), s, []string{"sh"}); err == nil {
 			t.Errorf("case %d, Keep %v: the wall was built", i, s.Keep)
@@ -222,7 +222,7 @@ func TestCheckRefusesEachWrongAllowList(t *testing.T) {
 	mkdirs(t, root, "data/blobs", "copies/ws_a", "copies/ws_b", "copies/.caches/ws_a", "home/.claude/projects", "home/Sites/project", "walls/w1")
 	copy, cache := filepath.Join(copies, "ws_a"), filepath.Join(copies, ".caches/ws_a")
 	state := []string{filepath.Join(home, ".claude/projects")}
-	p := Protected{Whole: []string{filepath.Join(root, "walls/w1")}, Ours: []string{copies}, Data: data, Turn: []string{copy, cache}, State: rootedIn(home, state), Home: home}
+	p := Protected{Whole: []string{filepath.Join(root, "walls/w1")}, Ours: []string{copies}, Data: []string{data}, Turn: []string{copy, cache}, State: rootedIn(home, state), Home: home}
 	for name, allow := range map[string][]string{
 		"the whole disk":            {"/", copy, cache},
 		"the home":                  {home, copy, cache},
@@ -263,7 +263,7 @@ func TestCheckRefusesEachWrongAllowList(t *testing.T) {
 	if err := os.Symlink(filepath.Join(data, "blobs"), cache); err != nil {
 		t.Fatal(err)
 	}
-	s := Spec{Dir: copy, Keep: []string{cache}, Own: []string{copies}, Data: data}
+	s := Spec{Dir: copy, Keep: []string{cache}, Own: []string{copies}, Data: []string{data}}
 	if _, _, err := (Wall{Node: "node", Lib: "lib"}).Command(filepath.Join(root, "w2"), s, []string{"sh"}); err == nil {
 		t.Errorf("a linked cache: the wall was built")
 	}
@@ -365,13 +365,16 @@ func TestCheckRefusesAPathSrtReadsAsAPattern(t *testing.T) {
 	}
 }
 
-// On Linux a state pattern is put in as the names it matches on disk when
-// the wall is built: plain paths srt binds.
+// On Linux a state pattern is put in as the regular files it matches on
+// disk when the wall is built: plain paths srt binds. A folder it matches
+// is never bound, since a bound folder is writable whole: Codex's .tmp*
+// matched .tmp, where it stages the plugins a codex outside the wall
+// installs (reported privately 2026-12-14).
 func TestStatePatternOffMacOSIsTheNamesThere(t *testing.T) {
 	noMachine(t)
 	root := realTemp(t)
-	mkdirs(t, root, "home/.codex", "copy")
-	for _, f := range []string{"state_5.sqlite", "state_5.sqlite-wal", "config.toml"} {
+	mkdirs(t, root, "home/.codex", "copy", "home/.codex/state_9.sqlite", "home/.codex/.tmp/plugins")
+	for _, f := range []string{"state_5.sqlite", "state_5.sqlite-wal", "config.toml", ".tmpAbC123"} {
 		if err := os.WriteFile(filepath.Join(root, "home/.codex", f), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -379,12 +382,14 @@ func TestStatePatternOffMacOSIsTheNamesThere(t *testing.T) {
 	was := writePatterns
 	t.Cleanup(func() { writePatterns = was })
 	writePatterns = false
-	s := Spec{Dir: filepath.Join(root, "copy"), State: rootedIn(filepath.Join(root, "home"), []string{filepath.Join(root, "home/.codex/state_*.sqlite*")})}
+	s := Spec{Dir: filepath.Join(root, "copy"), State: rootedIn(filepath.Join(root, "home"),
+		[]string{filepath.Join(root, "home/.codex/state_*.sqlite*"), filepath.Join(root, "home/.codex/.tmp*")})}
 	w, err := s.Writable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{s.Dir, filepath.Join(root, "home/.codex/state_5.sqlite"), filepath.Join(root, "home/.codex/state_5.sqlite-wal")}
+	want := []string{s.Dir, filepath.Join(root, "home/.codex/state_5.sqlite"), filepath.Join(root, "home/.codex/state_5.sqlite-wal"),
+		filepath.Join(root, "home/.codex/.tmpAbC123")}
 	if !slices.Equal(w, want) {
 		t.Errorf("Writable %q, want %q", w, want)
 	}
@@ -424,7 +429,7 @@ func TestCoveredReadsAPatternAsSrtDoes(t *testing.T) {
 func TestCheckRefusesAReadableSecret(t *testing.T) {
 	noMachine(t)
 	root := realTemp(t)
-	mkdirs(t, root, "data/subscriptions", "copies/.bin", "copies/.homes/s_a", "copies/ws_a")
+	mkdirs(t, root, "data/subscriptions", "copies/.bin", "copies/.homes/s_a", "copies/ws_a", "copies/ws_b")
 	data, copies := filepath.Join(root, "data"), filepath.Join(root, "copies")
 	for _, f := range []string{"token", "subscriptions/claude.json"} {
 		if err := os.WriteFile(filepath.Join(data, f), nil, 0o600); err != nil {
@@ -435,7 +440,7 @@ func TestCheckRefusesAReadableSecret(t *testing.T) {
 	if err := os.Symlink(copies, filepath.Join(root, "copies-link")); err != nil {
 		t.Fatal(err)
 	}
-	s := Spec{Dir: copyDir, Keep: []string{home}, Own: []string{copies}, Data: data, Read: []string{bin}}
+	s := Spec{Dir: copyDir, Keep: []string{home}, Own: []string{copies}, Data: []string{data}, Read: []string{bin}}
 	set, err := s.Settings()
 	if err != nil {
 		t.Fatal(err)
@@ -479,6 +484,12 @@ func TestCheckRefusesAReadableSecret(t *testing.T) {
 		"the API client's folder written":       {with("allowWrite", bin), s.Read},
 		"a readable folder not named":           {b, nil},
 		"a read folder through a link":          {b, []string{filepath.Join(root, "copies-link", ".bin")}},
+		"another session's copy opened":         {with("allowRead", filepath.Join(copies, "ws_b")), s.Read},
+		"the work folder opened whole":          {with("allowRead", copies), s.Read},
+		"the data folder opened":                {with("allowRead", data), s.Read},
+		"a folder outside work opened":          {with("allowRead", filepath.Join(root, "elsewhere")), s.Read},
+		"the work folder not hidden":            {without("denyRead", copies), s.Read},
+		"a hidden read that is an opened one":   {with("denyRead", home), s.Read},
 	} {
 		q := p
 		q.Read = c.read
@@ -535,7 +546,7 @@ func TestCheckAcceptsTheTwoShapesOnly(t *testing.T) {
 		if err := Check(b, protectedOf(s)); err != nil {
 			t.Errorf("NoSockets %v: the builder's own settings refused: %v", noSockets, err)
 		}
-		if _, _, _, sockets, _, err := exact(b); err != nil || sockets == noSockets {
+		if _, _, _, _, sockets, _, err := exact(b); err != nil || sockets == noSockets {
 			t.Errorf("NoSockets %v: read as sockets %v, %v", noSockets, sockets, err)
 		}
 		if _, _, err := (Wall{Node: "node", Lib: "index.js"}).Command(filepath.Join(root, fmt.Sprint("wall-", noSockets)), s, []string{"true"}); err != nil {
@@ -617,7 +628,7 @@ func TestCheckNamesSrtsToolsOutsideTheCopy(t *testing.T) {
 // A state path with a link below the person's home is left off the list,
 // wherever the link points: resolved, a ~/.claude/projects linked to a
 // project put the project on it, and the check passed it (found in review
-// 2026-12-07, t_7a79a9ab7008917f). So is a Codex .tmp name or the Keychain
+// 2026-12-07, t_7a79a9ab7008917f). So is a Codex database or the Keychain
 // lock a turn replaced with a link, and a link on the way to either. The
 // home itself may be a link: that is the person's own.
 func TestStateLinksAreNotFollowed(t *testing.T) {

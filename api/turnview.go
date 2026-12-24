@@ -26,12 +26,14 @@ type Turn struct {
 	// leaves them empty: it carries facts only.
 	Prompt string `json:"prompt,omitempty" doc:"Only on GET /api/v0/turns/{id}: the person's whole words from the turn's turn.started. Absent on the turn list, and absent here when the turn has no prompt text. For a queued turn it is the prompt it was asked with."`
 	Output string `json:"output,omitempty" doc:"Only on GET /api/v0/turns/{id}, for a turn with no model (agent shell) once it ended: the end of what its command line wrote to stdout and stderr together, at most 16 KiB, from its run.ended. output_bytes says how much it wrote in all. Absent on the turn list, and for any other turn."`
-	Reply  string `json:"reply,omitempty" doc:"Only on GET /api/v0/turns/{id}: the whole text of the reply to the turn's last model call, read from the record. Absent on the turn list, and absent here while that reply has not come, when it carried no text, or when the turn has no calls."`
+	Reply  string `json:"reply,omitempty" doc:"Only on GET /api/v0/turns/{id}: the whole text of the reply to the turn's last model call, read from the record. A side call (side on its events, such as a harness's check of a command) is never that call, so its text is never the reply. Absent on the turn list, and absent here while that reply has not come, when it carried no text, or when the turn has no calls."`
 	// Replies are every answer the turn gave, oldest first (store.TurnAnswers).
-	Replies []store.Answer `json:"replies,omitempty" doc:"Only on GET /api/v0/turns/{id}: every answer the turn gave, oldest first, each with its whole text and the time of its turn.completed. A turn can answer more than once, as when Claude Code resumes after its own background command ends; reply is the last answer's text once the turn has ended. Absent on the turn list, and absent here until the turn has answered."`
+	Replies []store.Answer `json:"replies,omitempty" doc:"Only on GET /api/v0/turns/{id}: every answer the turn gave, oldest first, each with its whole text and the time of its turn.completed. A side call ends nothing, so it gives no answer. A turn can answer more than once, as when Claude Code resumes after its own background command ends; reply is the last answer's text once the turn has ended. Absent on the turn list, and absent here until the turn has answered."`
 	Kind    string         `json:"kind" doc:"turn. (B15: review is a normal turn — a review_turn app — not a kind of its own.)"`
 	Asked   *time.Time     `json:"asked,omitempty" doc:"When the turn was asked for. Absent for a turn this service did not run."`
-	Ahead   int            `json:"ahead,omitempty" doc:"For a queued turn: how many of its session's turns are before it."`
+	Ahead   int            `json:"ahead,omitempty" doc:"For a queued turn: how many jobs are ahead of it in its workspace's lane, as POST /api/v0/turns describes. Absent when nothing in the lane is ahead."`
+	// NotBefore is the job's, while it is queued and no runner has taken it.
+	NotBefore *time.Time `json:"not_before,omitempty" doc:"For a queued turn with a start time, such as one that continues a turn whose vendor could not be reached: the turn starts no earlier than this. Past it and still queued, it waits as any turn does. Absent when it has no start time, and once a runner took it or it ended."`
 }
 
 // TurnList is a page of turns.
@@ -78,8 +80,11 @@ func (a *API) view(t store.Turn, j *queue.Job, held map[string]bool) Turn {
 	// moment later, once its runner has reported its changes. Until then the
 	// turn reads running, so a client that waits for an end can apply or
 	// review at once. A stopped turn reads stopped once its tree has ended,
-	// as the stop says.
-	if j.Ended == nil && v.State != queue.TurnSubmitted && v.State != queue.TurnCanceled {
+	// as the stop says; but one with a time limit that no person stopped
+	// may have been stopped by its limit, so it reads running until its job
+	// says how it ended, and never canceled on its way to failed (#487).
+	limitStop := j.Spec.TimeLimit > 0 && !j.CancelRequested
+	if j.Ended == nil && v.State != queue.TurnSubmitted && (v.State != queue.TurnCanceled || limitStop) {
 		v.State, v.Ended = queue.TurnWorking, nil
 	}
 	// Once its job has ended, how the turn ended is the job's: control
@@ -96,6 +101,11 @@ func (a *API) view(t store.Turn, j *queue.Job, held map[string]bool) Turn {
 				res, _ := queue.ReadResult(j.Result)
 				v.Error = firstNonEmpty(firstNonEmpty(res.Error, res.Refused), j.Reason)
 			}
+		}
+		// A turn its time limit ended says so, in fixed wording, whatever
+		// its agent said as it was stopped.
+		if j.State == queue.Failed && j.Reason == queue.ReasonTimeout {
+			v.State, v.Error = queue.TurnFailed, queue.TimedOutWhy(j.Spec.TimeLimit)
 		}
 	}
 	if j.Ended == nil {
@@ -127,6 +137,15 @@ func jobState(j queue.Job, held map[string]bool) string {
 	return s
 }
 
+// foundRef is the turn findTurn found, by its session: the record's, else
+// its job's. findTurn always gives one of them.
+func foundRef(rec *store.Turn, j *queue.Job) store.TurnRef {
+	if rec != nil {
+		return store.TurnRef{Session: rec.Session, Turn: rec.ID}
+	}
+	return store.TurnRef{Session: turnSession(*j), Turn: j.Turn}
+}
+
 // waiting is the turn of a job whose turn has not started: queued, or ended
 // before it started, with why.
 func (a *API) waiting(j queue.Job, held map[string]bool) Turn {
@@ -156,6 +175,9 @@ func (a *API) waiting(j queue.Job, held map[string]bool) Turn {
 	v := a.view(t, &j, held)
 	if j.State == queue.Queued && j.Kind == queue.KindTurn {
 		v.Ahead, _ = a.turnsAhead(j.ID)
+		if !j.Taken {
+			v.NotBefore = j.NotBefore
+		}
 	}
 	return v
 }
@@ -197,12 +219,7 @@ func (a *API) turns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := TurnList{Store: list.Store, Seq: list.Seq, Turns: []Turn{}, NextBefore: list.NextBefore}
-	// The held calls, read once for the page: a turn's waiting-for-approval.
-	held, err := a.cfg.Store.HeldTurns()
-	if err != nil {
-		a.internal(w)
-		return
-	}
+	var queued []queue.Job
 	if a.cfg.Queue != nil && tq.Before == 0 {
 		waiting, err := a.cfg.Queue.Waiting(queue.DefaultTeam)
 		if err != nil {
@@ -211,7 +228,7 @@ func (a *API) turns(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, j := range waiting {
 			if !started(j) && (tq.Session == "" || turnSession(j) == tq.Session) {
-				out.Turns = append(out.Turns, a.waiting(j, held))
+				queued = append(queued, j)
 			}
 		}
 	}
@@ -230,6 +247,26 @@ func (a *API) turns(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		a.internal(w)
 		return
+	}
+	// The held calls of the page's turns, read once for the page: a turn's
+	// waiting-for-approval.
+	turns := make([]store.TurnRef, 0, len(queued)+len(list.Turns)+len(never))
+	for _, j := range queued {
+		turns = append(turns, store.TurnRef{Session: turnSession(j), Turn: j.Turn})
+	}
+	for _, t := range list.Turns {
+		turns = append(turns, store.TurnRef{Session: t.Session, Turn: t.ID})
+	}
+	for _, j := range never {
+		turns = append(turns, store.TurnRef{Session: turnSession(j), Turn: j.Turn})
+	}
+	held, err := a.cfg.Store.HeldTurns(turns)
+	if err != nil {
+		a.internal(w)
+		return
+	}
+	for _, j := range queued {
+		out.Turns = append(out.Turns, a.waiting(j, held))
 	}
 	for _, t := range list.Turns {
 		// A turn that ended before it started goes where it was asked for,
@@ -287,8 +324,11 @@ func (a *API) neverStarted(tq store.TurnQuery, list store.TurnList) ([]queue.Job
 
 // GET /api/v0/turns/<id>: one turn, in any state. session picks one
 // session's turn: the same turn id can be in two. Without it the newest is
-// answered.
+// answered. wait holds the read until the turn ends (turnwait.go).
 func (a *API) getTurn(w http.ResponseWriter, r *http.Request, id string) {
+	if !a.waitForTurn(w, r, id) {
+		return
+	}
 	t, found, err := a.oneTurn(w, r, id)
 	if err != nil || !found {
 		return
@@ -304,7 +344,7 @@ func (a *API) oneTurn(w http.ResponseWriter, r *http.Request, id string) (Turn, 
 	if !ok {
 		return Turn{}, false, nil
 	}
-	held, err := a.cfg.Store.HeldTurns()
+	held, err := a.cfg.Store.HeldTurns([]store.TurnRef{foundRef(rec, j)})
 	if err != nil {
 		a.internal(w)
 		return Turn{}, false, err
@@ -445,7 +485,7 @@ type OneSession struct {
 // SessionCopy is where a session's turns run: for debugging, and to know
 // whether its copy is still there.
 type SessionCopy struct {
-	Runner  string     `json:"runner" doc:"The runner that holds it."`
+	Runner  string     `json:"runner" doc:"The machine that holds it, by its id (con_ and 16 hex digits), as GET /api/v0/runners names it. Empty for a copy made by a runner that never named its machine."`
 	Kind    string     `json:"kind" doc:"copy: an isolated copy of the person's folder, removed when the session closes. worktree: a git worktree an older version made (the method retired in 0.6.12): its changes can be applied and it can be closed, but it takes no more turns. folder: the person's folder as it is, never removed."`
 	Name    string     `json:"name,omitempty" doc:"The copy's folder name on its runner, under the runner's data folder: sessions/<name>. Absent for kind folder."`
 	Folder  string     `json:"folder_ref,omitempty" doc:"For kind folder: the person's folder, used as it is, by its reference."`
@@ -490,7 +530,8 @@ func (a *API) getSession(w http.ResponseWriter, _ *http.Request, id string) {
 			return
 		}
 		if ok {
-			cp = &SessionCopy{Runner: wsp.Runner, Kind: wsp.Kind, Name: wsp.Space, Folder: wsp.FolderRef,
+			// The copy belongs to its machine (queue/machines.go).
+			cp = &SessionCopy{Runner: wsp.Machine, Kind: wsp.Kind, Name: wsp.Space, Folder: wsp.FolderRef,
 				Closed: wsp.Closed, Removed: wsp.Removed, Error: wsp.RemovalError}
 			if wsp.Closed != nil {
 				closed[ws] = *wsp.Closed

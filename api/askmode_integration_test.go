@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/staysup/agentbus/agentrow"
 	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/event"
 
@@ -67,6 +68,7 @@ func jobMode(t *testing.T, e *env, turn string) (agent, turnMode string) {
 // the same call finds the same session and makes no second workspace. A
 // follow-up turn in that session runs where it is, as before.
 func TestDirectAskOfACopyAgentGetsACopyWorkspace(t *testing.T) {
+	t.Parallel()
 	e, dir, lead, worker, _ := askModeEnv(t)
 	root := e.firstTurn(t, t.TempDir(), string(lead.ID), "root", false)
 	tok := tokenOf(t, dir, "root")
@@ -118,6 +120,7 @@ func TestDirectAskOfACopyAgentGetsACopyWorkspace(t *testing.T) {
 // the Direct agent runs in Copy mode, never wider. A Copy turn asking a
 // Sandbox agent gets a new Sandbox workspace.
 func TestAskOpensInTheAskersWorkspaceUnlessTheAgentIsNarrower(t *testing.T) {
+	t.Parallel()
 	e, dir, lead, worker, careful := askModeEnv(t)
 	root := e.firstTurn(t, gitRepo(t), string(worker.ID), "root", true)
 	tok := tokenOf(t, dir, "root")
@@ -156,24 +159,21 @@ func TestAskOpensInTheAskersWorkspaceUnlessTheAgentIsNarrower(t *testing.T) {
 // An agent whose mode AgentBus does not know (a row edited by hand) is refused
 // before anything is made: no workspace, no session, no turn.
 func TestAskOfAnAgentWithAnUnknownModeMakesNothing(t *testing.T) {
+	t.Parallel()
 	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
 	if err := os.WriteFile(perm, []byte("allow = [\"ask_agent\"]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	e, dir := askEnvWith(t, perm)
-	db, err := settings.OpenDB(filepath.Join(t.TempDir(), settings.DBFile), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
 	odd := `{"id":"a_0123456789abcdef","name":"Odd","harness":"claude","access":"subscription","mode":"wide"}`
 	lead := `{"id":"a_1123456789abcdef","name":"Lead","harness":"claude","access":"subscription","mode":"direct"}`
-	for _, r := range []settings.AgentRow{{ID: "a_0123456789abcdef", Data: []byte(odd)}, {ID: "a_1123456789abcdef", Data: []byte(lead)}} {
-		if err := db.SetAgent(r, []string{r.ID}); err != nil {
+	for id, data := range map[string]string{"a_0123456789abcdef": odd, "a_1123456789abcdef": lead} {
+		if _, err := e.q.AddAgent(id, []byte(data), agentrow.Change{Keys: []string{id}}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if e.api.cfg.Agents, err = agents.Open(db, event.Owner{Kind: event.OwnerPerson, ID: ids.OwnerID(e.store.Owner())}, nil); err != nil {
+	var err error
+	if e.api.cfg.Agents, err = agents.Open(e.q, event.Owner{Kind: event.OwnerPerson, ID: ids.OwnerID(e.store.Owner())}, nil); err != nil {
 		t.Fatal(err)
 	}
 	e.firstTurn(t, t.TempDir(), "a_1123456789abcdef", "root", false)
@@ -197,6 +197,7 @@ func TestAskOfAnAgentWithAnUnknownModeMakesNothing(t *testing.T) {
 // is a valid one: a Copy agent may be named in a Copy workspace (naming a
 // wider one is refused, TestSessionMadeWithAgentHeldToItsMode).
 func TestANamedWorkspaceAndANarrowedOneAreTwoRequests(t *testing.T) {
+	t.Parallel()
 	e, dir, lead, worker, _ := askModeEnv(t)
 	root := e.firstTurn(t, t.TempDir(), string(lead.ID), "root", true)
 	tok := tokenOf(t, dir, "root")

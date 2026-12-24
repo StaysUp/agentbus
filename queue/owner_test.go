@@ -14,7 +14,7 @@ import (
 func TestJobsCarryTheirOwnerAcrossTheUpgrade(t *testing.T) {
 	const owner ids.OwnerID = "own_0123456789abcdef"
 	path := filepath.Join(t.TempDir(), "jobs.db")
-	q, err := Open(path, nil, owner)
+	q, err := openRooted(path, nil, owner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,7 +25,7 @@ func TestJobsCarryTheirOwnerAcrossTheUpgrade(t *testing.T) {
 	}
 	q.Close()
 
-	q, err = Open(path, nil, owner)
+	q, err = openRooted(path, nil, owner)
 	if err != nil {
 		t.Fatal(err)
 	}

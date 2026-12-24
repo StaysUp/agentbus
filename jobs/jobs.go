@@ -3,9 +3,10 @@
 // api) makes and reads the jobs; this package never answers a client.
 //
 // Two tokens:
-//   - the enrollment token (Config.EnrollToken): POST /api/v0/runner/register only.
-//     agentbus up makes it at each start for its built-in runner and never
-//     writes it; every other machine joins by agentbus login (login.go).
+//   - the enrollment token (Config.EnrollToken): POST /api/v0/runner/register only,
+//     and once: the first enroll that adds a runner spends it. agentbus up
+//     makes it at each start for its built-in runner and never writes it;
+//     every other machine joins by agentbus login (login.go).
 //   - a runner token, made when a runner registers or signs in and returned
 //     once: every other call, for its own runner and the attempts it holds,
 //     and only once its runner exists (a sign-in the person approved) and is
@@ -55,14 +56,14 @@
 // before it is recorded or sent on.
 //
 // One program per machine. A runner reports its machine's id as
-// capabilities.connector or capabilities.machine (control reads either) and holds that machine's folders, by reference. A job
+// capabilities.machine and holds that machine's folders, by reference. A job
 // that names a machine (spec.machine) goes to that machine's runner and no
 // other, so a session runs on the machine that holds its folder for its
 // whole life: its copy is made there, its turns run there, its changes are
-// applied there, and a next job of a session goes to the session's runner.
-// The one exception keeps a session made before 0.5 going: a session whose
-// first turn another machine's runner built from a snapshot stays with that
-// runner, and its applies still go to the folder's machine. Each harness of
+// applied there, and a next job of a session goes to a runner of the
+// machine that holds its copy, whichever sign-in it runs under. The one
+// exception keeps a session made before 0.5 going: a session whose first turn
+// another machine's runner built from a snapshot stays with that machine, and its applies still go to the folder's machine. Each harness of
 // capabilities.harnesses may carry models and models_at: the model names the
 // harness's own cache held after the runner's latest turn of it. The built-in
 // runner of agentbus up is agentbus runner started by up as a process of its
@@ -96,20 +97,23 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/staysup/agentbus/agents"
+	"github.com/staysup/agentbus/tokenshape"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/staysup/agentbus/blobs"
+	"github.com/staysup/agentbus/cost"
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
-	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/redact"
 	"github.com/staysup/agentbus/settings"
+	"github.com/staysup/agentbus/store"
 	"github.com/staysup/agentbus/workspace"
 )
 
@@ -201,14 +205,60 @@ const (
 // it (from, message), which the runner names in the text the agent gets. A
 // runner of 12 names none, so a message given as a note could also run, and
 // one of 13 under a control of 12 would have its finish refused for a key
-// that control does not know; each is refused.
-const ProtocolVersion = 13
+// that control does not know; each is refused. 14: a call manifest sends its
+// top split (CallManifest.TopParts), so control keeps the top once and a
+// large value it holds is not sent again. Control still takes a runner of
+// 13 (MinProtocol): its manifest names the whole top, which control reads
+// as before, and nothing else differs. A runner of 14 under a control of 13
+// is refused, as that control would refuse each of its call bodies. 15: a
+// runner reads its sessions' history from control (history.go: POST
+// .../attempts/{id}/read), and removes a finished turn from its own store once
+// control says it lacks nothing of it (POST /api/v0/runner/record/held).
+// Control's register and heartbeat answers name its protocol, and a runner
+// removes nothing, and reads its own store as before, under a control that
+// names none or one below 15. Control still takes runners of 13 and 14: they
+// never call the two routes and keep their own stores. 16: a report may carry
+// storage (queue.StorageReport), what the runner's own folder holds by kind
+// and the free space on its disk. A runner sends it only to a control whose
+// answers name 16 or more, so a runner of 16 under a control of 15 is not
+// refused for the key; control still takes runners of 13 to 15, which send
+// none. 17: storage carries how the disk stands against the runner's marks
+// (state, taking, why, freed_bytes, outside_bytes), and control hands no
+// turn to a runner whose report says taking is false
+// (queue.StorageReport.TakesTurns). A runner sends storage only to a control
+// whose answers name 17 or more, so a runner of 17 under a control of 16 is
+// not refused for the new keys; it reports no storage there, and its turns
+// are not held back. Control still takes runners of 13 to 16, whose reports
+// say nothing of taking: they take turns. 18: a report may carry logins
+// (queue.HomeLogin), each agent home on the machine, whether it is signed
+// in on a login of its own, and the tool's own line that signs it in, which
+// control reads when a turn of that agent starts (loginOf); a beat says when
+// it carried a probe of the homes (homes_probed); and an attempt says which
+// login its turn runs on (home_login). A runner sends logins only to a
+// control whose answers name 18 or more, so a runner of 18 under a control
+// of 17 is not refused for the key; control still takes runners of 13 to
+// 17, which send none. 19: a record batch may carry one event too big for a
+// batch in parts (RecordBatch.EventPiece, EventParts), of any turn, and a
+// runner may send record.left_out for an event bigger than MaxEventBytes. A
+// runner of 19 never works under a control of 18: control refuses a runner
+// protocol newer than its own at the take (speaks), and a runner refuses a
+// control older than itself (runner's refuseControl). So a runner sends them
+// to every control it works under, with no check of control's protocol.
+const ProtocolVersion = 19
+
+// MinProtocol is the oldest runner protocol control takes. A runner of
+// MinProtocol to ProtocolVersion speaks the same routes and fields; only
+// what a body piece holds differs, and control reads both.
+const MinProtocol = 13
+
+// speaks says control takes a runner of protocol p.
+func speaks(p int) bool { return p >= MinProtocol && p <= ProtocolVersion }
 
 // Config is what the server needs.
 type Config struct {
 	Queue       *queue.Queue
 	TurnKeys    TurnKeys // sign runners' turn tokens and seal their stand-ins (tokens.go)
-	EnrollToken string   // adds a runner
+	EnrollToken string   // adds one runner, once (enroll)
 	// Version is control's release, such as 0.6.0. It is told to a runner when
 	// it enrolls, so a runner newer than control refuses to start (upgrade
 	// control first). Empty is not told, and the runner skips the check.
@@ -234,26 +284,49 @@ type Config struct {
 	// Record is the control plane's record: a runner's turn is sent to it
 	// at the turn's end (record.go). Nil: none is kept.
 	Record Recorder
+	// History answers a runner's reads of its session's history and of
+	// what control lacks of a turn it ran (history.go). Nil: 404.
+	History HistoryReader
 	// Sweeper cleans Blobs; a closed session asks it for a sweep. Nil:
 	// none.
 	Sweeper *Sweeper
 	// Relay is where control sends runners' model calls, by the name in
-	// their path (relay.go), with the credential Credentials gives. Nil:
-	// no relay.
-	Relay       map[string]Upstream
-	Credentials credentials.Source
+	// their path (relay.go), each with its key (Upstream.Key) from Secrets.
+	// Nil: no relay.
+	Relay map[string]Upstream
+	// Secrets is control's secret store, which sends each relayed call with
+	// its key on it (credentials.Call). Nil: no call gets a key.
+	Secrets credentials.Store
 }
 
 // Server is the http.Handler.
 type Server struct {
-	cfg      Config
+	cfg Config
+	// enrol is the enrollment token's hash. It adds one runner: the
+	// first enroll that adds a runner spends it (spent), and every later
+	// one is refused, whoever holds the token.
+	enrolMu  sync.Mutex
 	enrol    [32]byte
+	spent    bool
 	tokenKey [32]byte    // signs runners' turn tokens (tokens.go)
 	sealer   cipher.AEAD // seals their stand-in credentials (tokens.go)
 	mux      *http.ServeMux
-	reads    readScopes  // what each runner may read (blobscope.go)
-	fin      *finisher   // control's one ender of jobs, with a record (finisher.go)
-	parts    partUploads // pieces being joined from a runner's parts (parts.go)
+	reads    readScopes // what each runner may read (blobscope.go)
+	// prices is control's price table: every call a runner sends is priced
+	// by it (record.go), never by the runner's own.
+	prices *cost.Table
+	fin    *finisher   // control's one ender of jobs, with a record (finisher.go)
+	parts  partUploads // pieces being joined from a runner's parts (parts.go)
+	joins  eventJoins  // events being joined from a runner's parts (eventjoin.go)
+	// lost closes lost turns in the record, for the sweep and a take
+	// (CloseLost). lostMu is held for a look of it, and while the record
+	// route stores a run's start.
+	lostMu sync.Mutex
+	lost   LostCloser
+	// checked and storing, when set, are a test's hooks in the record route,
+	// to lose the turn in between: checked runs after the attempt check,
+	// storing right before the batch is stored.
+	checked, storing func()
 	// Logf writes one line to the service log for each runner that
 	// enrolls. Set before serving; nil: none.
 	Logf func(format string, args ...any)
@@ -296,6 +369,17 @@ func New(cfg Config) (*Server, error) {
 			_, reply, _, err := rec.TurnText(session, turn)
 			return reply, err
 		})
+		// How long a turn ran is the record's, from its start to its end, as
+		// GET /api/v0/turns/{id} shows them: the queue reads it there for a
+		// command line's delivered result.
+		cfg.Queue.ReadSpanWith(func(session, turn string) (time.Time, time.Time, bool, error) {
+			list, err := rec.Turns(store.TurnQuery{Session: session, Turn: turn, Limit: 1})
+			if err != nil || len(list.Turns) == 0 || list.Turns[0].Ended == nil {
+				return time.Time{}, time.Time{}, false, err
+			}
+			t := list.Turns[0]
+			return t.Started, *t.Ended, true, nil
+		})
 		// What is applied and what is appliable is the record's: the queue
 		// reads it there, never from its own job rows.
 		cfg.Queue.ReadAppliedWith(rec.Applied)
@@ -308,6 +392,11 @@ func New(cfg Config) (*Server, error) {
 		// Whether AgentBus made a session is in control's record alone: the
 		// queue reads it there for every turn job it makes in a session.
 		cfg.Queue.ReadMadeWith(rec.Made)
+		// A turn asked for in an archived session brings it back
+		// (lifecycle.go).
+		if lr, ok := rec.(LifecycleRecord); ok {
+			(&Lifecycle{Queue: cfg.Queue, Record: lr, Settings: cfg.Settings}).Install()
+		}
 	}
 	// Whether putting copies away is on is read when a put-away comes due,
 	// so turning it off holds for one already queued. Installed here, before
@@ -330,6 +419,19 @@ func New(cfg Config) (*Server, error) {
 		}
 		return queue.Limits{MaxCostUSD: *p.Limits.MaxCostUSDPerTree}, nil
 	})
+	// A turn an agent or AgentBus starts is made with the policy's time
+	// limit as it is then (queue/timelimit.go). No settings is no limit; a
+	// policy that cannot be read makes no turn on a guess.
+	cfg.Queue.ReadTurnLimitWith(func() (int64, error) {
+		if putAwaySettings == nil {
+			return 0, nil
+		}
+		p, _, err := putAwaySettings.Policy()
+		if err != nil {
+			return 0, err
+		}
+		return p.AgentTurnLimit(), nil
+	})
 	cfg.Queue.ReadPutAwayWith(func() bool {
 		if putAwaySettings == nil {
 			return false
@@ -341,7 +443,7 @@ func New(cfg Config) (*Server, error) {
 		_, on := p.PutAwayAfter()
 		return on
 	})
-	s := &Server{cfg: cfg, enrol: sha256.Sum256([]byte(cfg.EnrollToken)), mux: http.NewServeMux(),
+	s := &Server{cfg: cfg, enrol: sha256.Sum256([]byte(cfg.EnrollToken)), mux: http.NewServeMux(), prices: cost.Default(),
 		tokenKey: cfg.TurnKeys.Turn, sealer: standInSealer(cfg.TurnKeys.StandIn)}
 	if cfg.Record != nil {
 		s.fin = newFinisher(cfg.Queue, cfg.Record)
@@ -349,7 +451,9 @@ func New(cfg Config) (*Server, error) {
 	s.mux.HandleFunc("POST /api/v0/runner/register", s.enroll)
 	s.mux.HandleFunc("POST /api/v0/runner/login", s.loginStart)
 	s.mux.HandleFunc("GET /api/v0/runner/login", s.loginState)
+	s.mux.HandleFunc("DELETE /api/v0/runner/login", s.loginWithdraw)
 	s.mux.HandleFunc("POST /api/v0/runner/removed", s.runner(s.removed))
+	s.mux.HandleFunc("POST /api/v0/runner/ended", s.runner(s.ended))
 	s.mux.HandleFunc("POST /api/v0/runner/heartbeat", s.runner(s.runnerBeat))
 	s.mux.HandleFunc("GET /api/v0/runner/settings", s.runner(s.runnerSettings))
 	s.mux.HandleFunc("POST /api/v0/runner/take", s.runner(s.take))
@@ -360,6 +464,8 @@ func New(cfg Config) (*Server, error) {
 	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/notes/claim", s.runner(s.claimNotes))
 	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/record", s.runner(s.record))
 	s.mux.HandleFunc("GET /api/v0/runner/attempts/{id}/decision", s.runner(s.decision))
+	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/read", s.runner(s.read))
+	s.mux.HandleFunc("POST /api/v0/runner/record/held", s.runner(s.held))
 	s.mux.HandleFunc("POST /api/v0/runner/blobs", s.runner(s.blobsMissing))
 	s.mux.HandleFunc("POST /api/v0/runner/packs", s.runner(s.blobPack))
 	s.mux.HandleFunc("POST /api/v0/runner/packs/fetch", s.runner(s.blobFetch))
@@ -393,10 +499,27 @@ func (s *Server) CloseSession(session string) (queue.Workspace, error) {
 	return ws, err
 }
 
+// ReplyHeader, set to ReplyControl on every reply of the runner protocol, says
+// control itself sent it. A runner reads a status as control's only when its
+// reply carries it (FromControl): a proxy in front of control answers 404,
+// 502 or 503 while control restarts, and such a reply is no answer, waited
+// out, never a refusal or a stale attempt that ends work (runner/await.go,
+// runner.callLimit, blobs.Client.Answered). It carries no sign-in, and a
+// runner reads only whether it is there.
+const (
+	ReplyHeader  = "X-Agentbus-Reply"
+	ReplyControl = "control"
+)
+
+// FromControl says whether a reply with header h came from control itself
+// (ReplyHeader). A control before 0.7.2 marks nothing.
+func FromControl(h http.Header) bool { return h.Get(ReplyHeader) == ReplyControl }
+
 // ServeHTTP serves the runner protocol. The API in front of
 // it (package api) has already checked the Host, answered CORS and bounded
 // the body; this checks the tokens.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set(ReplyHeader, ReplyControl)
 	limit := int64(MaxBody)
 	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, BlobPath) {
 		limit = blobs.MaxBlob
@@ -498,7 +621,7 @@ func decodeFrom(rd io.Reader, v any) bool {
 }
 
 // decodeRunner reads a runner's body, which names the runner protocol it
-// speaks, and decodes it strictly only when that is ProtocolVersion: the
+// speaks, and decodes it strictly only when control takes it (speaks): the
 // body of another protocol has that protocol's fields, and its refusal must
 // say the protocol, not the shape. ok is false for a body that is not one
 // JSON object of this protocol's fields.
@@ -515,7 +638,7 @@ func decodeRunner(r *http.Request, v any) (protocol int, ok bool) {
 	if json.Unmarshal(b, &p) != nil || p == nil {
 		return 0, false
 	}
-	if p.Protocol != ProtocolVersion {
+	if !speaks(p.Protocol) {
 		return p.Protocol, true
 	}
 	return p.Protocol, decodeFrom(bytes.NewReader(b), v)
@@ -526,7 +649,7 @@ func decodeRunner(r *http.Request, v any) (protocol int, ok bool) {
 // (queue.RunnerRefused). A newer one is refused only: the runner of a
 // release already refuses a control older than itself.
 func (s *Server) refuseProtocol(w http.ResponseWriter, rn queue.Runner, protocol int) {
-	if protocol < ProtocolVersion {
+	if protocol < MinProtocol {
 		if err := s.cfg.Queue.RunnerRefused(rn.ID, protocol); err != nil {
 			s.internal(w)
 			return
@@ -554,6 +677,56 @@ func (s *Server) queueError(w http.ResponseWriter, err error) {
 	}
 }
 
+// directFolder names, on a turn job of a direct workspace that has no copy
+// row yet, the workspace's folder by its reference, from control's record:
+// the runner reads a turn's place from its job, never from its own store,
+// which keeps no workspace.created and removes what control holds (protocol
+// 15). A workspace of several folders, a copy's, or one the record lacks is
+// left as it was. One made before references gets its folder's path.
+func (s *Server) directFolder(j *queue.Job) {
+	if j.Kind != queue.KindTurn || j.Workspace != nil || j.Spec.Workspace == "" || s.cfg.Record == nil {
+		return
+	}
+	ws, found, err := s.cfg.Record.Workspace(j.Spec.Workspace)
+	if err != nil || !found || ws.Sandbox || (ws.FolderRef == "" && ws.Folder == "") {
+		return
+	}
+	// A workspace made before folder references names its folder by path
+	// only; the job carries that path as such a workspace's row does
+	// (queue.Workspace Folder).
+	j.Workspace = &queue.Workspace{Session: string(j.Spec.Workspace), Kind: queue.WorkspaceFolder, FolderRef: ws.FolderRef, Folder: ws.Folder}
+}
+
+// EndedAsk is the body of POST /api/v0/runner/ended: the turn ids (t_, or a
+// command's c_) the runner found on processes still running on its machine
+// (proctag), at most queue.MaxSweepTurns.
+type EndedAsk struct {
+	Turns []string `json:"turns"`
+}
+
+// EndedReply answers which of the turns asked about have ended on this
+// runner, by the record: it ran them and holds no live attempt of any.
+type EndedReply struct {
+	Ended []string `json:"ended"`
+}
+
+// ended answers a runner's process sweep: which of the turns its machine's
+// processes carry have ended on it. The runner stops what still runs of
+// those. A turn it did not run is never named, so it stops only its own.
+func (s *Server) ended(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
+	var b EndedAsk
+	if !decode(r, &b) || len(b.Turns) > queue.MaxSweepTurns {
+		fail(w, http.StatusBadRequest, "the body must be one JSON object with turns, at most "+strconv.Itoa(queue.MaxSweepTurns)+" ids")
+		return
+	}
+	got, err := s.cfg.Queue.EndedOn(rn.ID, b.Turns)
+	if err != nil {
+		s.internal(w)
+		return
+	}
+	writeJSON(w, http.StatusOK, EndedReply{Ended: append([]string{}, got...)})
+}
+
 // RemovedReport is the body of POST /api/v0/runner/removed. Error says the
 // workspace could not be removed.
 type RemovedReport struct {
@@ -578,11 +751,17 @@ type RunnerBeat struct {
 	// capabilities, and 0 for none (a restarted runner checking the
 	// identity it saved, before its first probe).
 	Generation int64 `json:"generation"`
-	// Probed says the beat follows a probe of the runner's CLIs that just
-	// ended. Only such a beat makes the report fresh (reported_at): a report
-	// the wall loop or a folder job sends replaces the report but leaves its
+	// Probed says the beat is the first to carry a probe of the runner's
+	// CLIs since it ended, whichever of the runner's loops sends it; each
+	// probe is carried probed once. Only such a beat makes the report fresh
+	// (reported_at): any other report replaces the report but leaves its
 	// age, so a stuck CLI probe goes stale whatever else is sent.
-	Probed       bool                `json:"probed,omitempty"`
+	Probed bool `json:"probed,omitempty"`
+	// HomesProbed says the same of the runner's probe of agents' homes
+	// (capabilities.logins, protocol 18): only such a beat makes those rows
+	// fresh (Runner.HomesReported), on their own clock, apart from the CLI
+	// rows'. A runner sends it only to a control of 18 or more.
+	HomesProbed  bool                `json:"homes_probed,omitempty"`
 	Capabilities *queue.Capabilities `json:"capabilities,omitempty"`
 }
 
@@ -593,6 +772,9 @@ type RunnerBeat struct {
 type RunnerBeatReply struct {
 	queue.Runner
 	ControlVersion string `json:"control_version,omitempty"`
+	// Protocol is the runner protocol control speaks (ProtocolVersion), so a
+	// runner knows whether control serves its history (history.go).
+	Protocol int `json:"protocol,omitempty"`
 	// Generation is the report generation control holds, 0 for none. A
 	// restarted runner counts on from it, so its next report is newer.
 	Generation int64 `json:"generation"`
@@ -620,7 +802,7 @@ func (s *Server) runnerBeat(w http.ResponseWriter, r *http.Request, rn queue.Run
 	case !ok:
 		fail(w, http.StatusBadRequest, "the body must be one JSON object with protocol, generation and optionally labels and capabilities")
 		return
-	case protocol < ProtocolVersion:
+	case protocol < MinProtocol:
 		// A runner of an older build: its heartbeat still says the machine
 		// is there. Before 9 a heartbeat named no protocol, so this one says
 		// only that: its take, which names it, keeps the refusal on its row
@@ -630,9 +812,9 @@ func (s *Server) runnerBeat(w http.ResponseWriter, r *http.Request, rn queue.Run
 			s.internal(w)
 			return
 		}
-		writeJSON(w, http.StatusOK, RunnerBeatReply{Runner: rn, ControlVersion: s.cfg.Version, ProbeMS: s.cfg.ProbeEvery.Milliseconds()})
+		writeJSON(w, http.StatusOK, RunnerBeatReply{Runner: rn, ControlVersion: s.cfg.Version, Protocol: ProtocolVersion, ProbeMS: s.cfg.ProbeEvery.Milliseconds()})
 		return
-	case protocol != ProtocolVersion:
+	case !speaks(protocol):
 		fail(w, http.StatusBadRequest, protocolWhy)
 		return
 	case b.Capacity < 0 || b.Capacity > MaxCapacity:
@@ -659,12 +841,46 @@ func (s *Server) runnerBeat(w http.ResponseWriter, r *http.Request, rn queue.Run
 	// which RunnerBeat then takes, is recorded: a stale one's older reading
 	// would read as the latest. Beats of one runner come one at a time
 	// (runner.beat), so the generation rn was read with still holds.
-	if b.Capabilities != nil && b.Generation > rn.Generation {
-		s.recordPlans(rn, b.Capabilities)
+	// A sign-in that holds no machine claims the one its report names first
+	// (queue.NameMachine): a refused claim records nothing, and an accepted
+	// one names the machine its readings are recorded under. A sign-in that
+	// holds a machine and reports another is refused here, before its
+	// readings are recorded, as RunnerBeat would refuse it.
+	newer := b.Capabilities != nil && b.Generation > rn.Generation
+	var named bool
+	var err error
+	if b.Capabilities != nil && rn.MachineID() != "" && b.Capabilities.Machine != "" && b.Capabilities.Machine != rn.MachineID() {
+		err = queue.ErrMachineHeld
+	} else if newer && rn.MachineID() == "" && b.Capabilities.Machine != "" {
+		mid := b.Capabilities.Machine
+		named, err = s.cfg.Queue.NameMachine(rn.ID, mid)
+		if err == nil {
+			c := queue.Capabilities{}
+			if rn.Caps != nil {
+				c = *rn.Caps
+			}
+			c.Machine = mid
+			rn.Caps = &c
+		}
 	}
-	got, err := s.cfg.Queue.RunnerBeat(rn.ID, queue.Beat{Labels: b.Labels, Generation: b.Generation,
-		Report: b.Capabilities, Probed: b.Probed, ProbeEvery: s.cfg.ProbeEvery})
-	if err != nil {
+	var got queue.BeatAnswer
+	if err == nil {
+		if newer {
+			s.recordPlans(rn, b.Capabilities)
+		}
+		got, err = s.cfg.Queue.RunnerBeat(rn.ID, queue.Beat{Labels: b.Labels, Generation: b.Generation, HomesProbed: b.HomesProbed,
+			Report: b.Capabilities, Probed: b.Probed, ProbeEvery: s.cfg.ProbeEvery})
+	}
+	switch {
+	case errors.Is(err, queue.ErrNotFound):
+		// Retired since its token was read: another sign-in of its machine
+		// was let in (queue/machines.go).
+		fail(w, http.StatusUnauthorized, "this runner's sign-in was replaced: run agentbus join on this machine again")
+		return
+	case errors.Is(err, queue.ErrMachineHeld):
+		fail(w, http.StatusBadRequest, "the report names another machine than this runner signed in as; another sign-in holds it")
+		return
+	case err != nil:
 		s.internal(w)
 		return
 	}
@@ -673,10 +889,17 @@ func (s *Server) runnerBeat(w http.ResponseWriter, r *http.Request, rn queue.Run
 			Generation: got.Runner.Generation})
 		return
 	}
-	if got.Changed {
-		s.reported(rn)
+	if named || got.Named {
+		// Its enroll or sign-in named no machine: it is a machine, and
+		// listed, from this report on. Its runner.enrolled is told from
+		// the queue (runners_named), after its request's runner.asked.
+		s.enrolled(got.Runner, false)
+		s.recordDue()
 	}
-	writeJSON(w, http.StatusOK, RunnerBeatReply{Runner: got.Runner, ControlVersion: s.cfg.Version, Generation: got.Runner.Generation,
+	if got.Changed {
+		s.reported(got.Runner)
+	}
+	writeJSON(w, http.StatusOK, RunnerBeatReply{Runner: got.Runner, ControlVersion: s.cfg.Version, Protocol: ProtocolVersion, Generation: got.Runner.Generation,
 		Report: got.Ask, ProbeMS: s.cfg.ProbeEvery.Milliseconds()})
 }
 
@@ -729,9 +952,10 @@ func (s *Server) turnRules(runnerID string, j queue.Job, a queue.Attempt) (*sett
 		if err != nil {
 			return nil, err
 		}
-		// Only a Sandbox turn runs under the person's rules. Every other turn
-		// (Copy, Direct) runs under no rules, kept and pinned as their own
-		// version, so its token is decided by what the turn runs under.
+		// Only a Sandbox turn runs under the person's allow and ask lists.
+		// Every other turn (Copy, Direct) runs under settings.NoRules (all
+		// allowed, the forbids kept), pinned as their own version, so its
+		// token is decided by what the turn runs under.
 		if !queue.RulesApply(j.Kind, j.Spec) {
 			now.Permissions, now.PermissionsVersion = settings.NoRules(now.Permissions)
 		}
@@ -797,16 +1021,18 @@ type Enrolled struct {
 	// ControlVersion is control's release, for the runner to refuse a control
 	// older than itself. Absent when control does not know its release.
 	ControlVersion string `json:"control_version,omitempty"`
+	// Protocol is the runner protocol control speaks (ProtocolVersion).
+	Protocol int `json:"protocol,omitempty"`
 }
 
 // runnerTokenPrefix marks a runner token. It is the gateway's, which never
 // sends a token with it to a vendor (gateway/own.go).
-const runnerTokenPrefix = gateway.TokenPrefix
+const runnerTokenPrefix = tokenshape.TokenPrefix
 
 func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 	tok, ok := bearer(r)
-	if !ok || !same(tok, s.enrol) {
-		fail(w, http.StatusUnauthorized, "the enrollment token is required")
+	if !ok || !s.enrolOpen(tok) {
+		fail(w, http.StatusUnauthorized, enrolRefused)
 		return
 	}
 	var b EnrollRequest
@@ -818,21 +1044,77 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, msg)
 		return
 	}
+	// The token is spent before the runner is added, so two enrolls with it
+	// at once add one runner. An enroll that adds none gives it back.
+	if !s.spendEnrol(tok) {
+		fail(w, http.StatusUnauthorized, enrolRefused)
+		return
+	}
+	spent := sha256.Sum256([]byte(tok))
 	rt := newRunnerToken()
 	rn, err := s.cfg.Queue.RegisterRunner(queue.DefaultTeam, b.Name, b.Labels, queue.HashToken(rt), b.Capabilities)
+	if errors.Is(err, queue.ErrMachineHeld) {
+		s.unspendEnrol(spent)
+		fail(w, http.StatusConflict, "the machine this runner names has a runner now; a machine moves to a new runner only by agentbus join, which the person approves")
+		return
+	}
 	if err != nil {
+		s.unspendEnrol(spent)
 		s.internal(w)
 		return
 	}
 	knownToken(rt)
-	s.enrolled(rn)
+	s.enrolled(rn, true)
 	writeJSON(w, http.StatusCreated, Enrolled{Runner: rn, Token: rt, Heartbeat: s.cfg.Heartbeat.Milliseconds(),
-		Lease: s.cfg.Lease.Milliseconds(), ProbeMS: s.cfg.ProbeEvery.Milliseconds(), ControlVersion: s.cfg.Version})
+		Lease: s.cfg.Lease.Milliseconds(), ProbeMS: s.cfg.ProbeEvery.Milliseconds(), ControlVersion: s.cfg.Version, Protocol: ProtocolVersion})
+}
+
+// enrolRefused is the reply to an enroll without the enrollment token, or
+// with one already spent.
+const enrolRefused = "the enrollment token is required, and adds one runner only"
+
+// enrolOpen says tok is the enrollment token and no runner has enrolled with
+// it yet.
+func (s *Server) enrolOpen(tok string) bool {
+	s.enrolMu.Lock()
+	defer s.enrolMu.Unlock()
+	return !s.spent && same(tok, s.enrol)
+}
+
+// spendEnrol spends the enrollment token if tok is it and it is not spent:
+// it says whether this call spent it.
+func (s *Server) spendEnrol(tok string) bool {
+	s.enrolMu.Lock()
+	defer s.enrolMu.Unlock()
+	if s.spent || !same(tok, s.enrol) {
+		return false
+	}
+	s.spent = true
+	return true
+}
+
+// NewEnrollToken replaces the enrollment token with tok, not spent: the one
+// before it adds no runner from now on. agentbus up makes one for each start
+// of its built-in runner.
+func (s *Server) NewEnrollToken(tok string) {
+	s.enrolMu.Lock()
+	s.enrol, s.spent = sha256.Sum256([]byte(tok)), false
+	s.enrolMu.Unlock()
+}
+
+// unspendEnrol gives the token whose hash is sum back after an enroll that
+// added no runner, unless it was replaced meanwhile (NewEnrollToken).
+func (s *Server) unspendEnrol(sum [32]byte) {
+	s.enrolMu.Lock()
+	if s.enrol == sum {
+		s.spent = false
+	}
+	s.enrolMu.Unlock()
 }
 
 // checkEnroll says what is wrong with an enroll or a sign-in's body, or "".
 func (s *Server) checkEnroll(b EnrollRequest) string {
-	if b.Protocol != ProtocolVersion {
+	if !speaks(b.Protocol) {
 		return protocolWhy
 	}
 	if b.Name == "" || len(b.Name) > 128 || b.Capacity < 0 || b.Capacity > MaxCapacity || len(b.Labels) > 64 {
@@ -853,13 +1135,27 @@ func newRunnerToken() string {
 	return runnerTokenPrefix + queue.NewID("") + queue.NewID("") + queue.NewID("") + queue.NewID("")
 }
 
-// enrolled logs and records a runner added to control.
-func (s *Server) enrolled(rn queue.Runner) {
+// enrolled logs a runner added to control, and records it when record says
+// so: only the enroll of the built-in runner, which made no request. The
+// record names it by its machine id, so a runner whose enroll or sign-in
+// named no machine is recorded when its first report names one. An approved
+// sign-in, and a first report that names the machine, are recorded from the
+// queue, after the request (jobs/due.go), never here.
+func (s *Server) enrolled(rn queue.Runner, record bool) {
 	if s.Logf != nil {
-		s.Logf("runner.enrolled id=%s name=%q", rn.ID, rn.Name)
+		s.Logf("runner.enrolled id=%s machine=%s name=%q", rn.ID, rn.MachineID(), rn.Name)
+		// Open copies of the machine's sessions that are on no machine a
+		// sign-in holds (queue's strandedTx), such as a copy made under a
+		// 0.7.0 sign-in that named its machine under a key nothing reads:
+		// Take gives a session's turns only to a runner of its copy's
+		// machine, so no runner takes them. Said at once, never left to be
+		// found.
+		if rn.Stranded > 0 {
+			s.Logf("runner.copies_held_elsewhere machine=%s copies=%d: these sessions' copies are on no machine a sign-in holds, such as one made by a sign-in that named no machine, so no runner takes their next turns; go on in a new session", rn.MachineID(), rn.Stranded)
+		}
 	}
-	if s.cfg.Record != nil {
-		if _, err := s.cfg.Record.AppendOnce(event.Event{ID: queue.NewID("evt_"), Kind: event.RunnerEnrolled, Time: rn.Created, Runner: rn.ID}); err != nil && s.Logf != nil {
+	if record && s.cfg.Record != nil && rn.MachineID() != "" {
+		if _, err := s.cfg.Record.AppendOnce(event.Event{ID: queue.NewID("evt_"), Kind: event.RunnerEnrolled, Time: rn.Created, Runner: rn.MachineID()}); err != nil && s.Logf != nil {
 			s.Logf("store.error what=%s", event.RunnerEnrolled)
 		}
 	}
@@ -869,10 +1165,10 @@ func (s *Server) enrolled(rn queue.Runner) {
 // its CLIs (queue.BeatAnswer.Changed): runner.reported, which a client
 // follows on the events stream to read the report again now.
 func (s *Server) reported(rn queue.Runner) {
-	if s.cfg.Record == nil {
+	if s.cfg.Record == nil || rn.MachineID() == "" {
 		return
 	}
-	if _, err := s.cfg.Record.AppendOnce(event.Event{ID: queue.NewID("evt_"), Kind: event.RunnerReported, Time: time.Now().UTC(), Runner: rn.ID}); err != nil && s.Logf != nil {
+	if _, err := s.cfg.Record.AppendOnce(event.Event{ID: queue.NewID("evt_"), Kind: event.RunnerReported, Time: time.Now().UTC(), Runner: rn.MachineID()}); err != nil && s.Logf != nil {
 		s.Logf("store.error what=%s", event.RunnerReported)
 	}
 }
@@ -910,7 +1206,7 @@ type TakenWork struct {
 func (s *Server) take(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
 	var b TakeRequest
 	protocol, ok := decodeRunner(r, &b)
-	if ok && protocol != ProtocolVersion {
+	if ok && !speaks(protocol) {
 		s.refuseProtocol(w, rn, protocol)
 		return
 	}
@@ -945,6 +1241,16 @@ func (s *Server) take(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
 			return
 		}
 		if ok {
+			// Before its runner can start it: its turn.asked (due.go), and the
+			// end of a lost turn before it in its session (closedLost).
+			if j.Kind == queue.KindTurn && !(s.recordDue() && s.closedLost()) {
+				// Not handed over: the claim goes back at once, so the job
+				// runs on the next take, not a lease later (queue.GiveBack).
+				_ = s.cfg.Queue.GiveBack(rn.ID, a.ID, a.Number)
+				s.internal(w)
+				return
+			}
+			s.directFolder(&j)
 			writeJSON(w, http.StatusOK, TakenWork{Job: &j, Attempt: &a, LeaseUntil: &a.LeaseUntil})
 			return
 		}
@@ -1052,16 +1358,25 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, rn queue.Runner) 
 	}
 	st := AttemptStarted{Attempt: a, Cancel: c, Token: s.mint(rn.ID, a.ID, a.Number)}
 	j, err := s.cfg.Queue.Current(rn.ID, a.ID, a.Number)
+	if (err != nil || j.Kind == queue.KindTurn) && !s.recordDue() { // its turn.taken, before its turn.started (due.go)
+		s.internal(w)
+		return
+	}
 	// A turn on its tool's own login gets no stand-in: its calls go to the
 	// vendor on the tool's own login, never through control's relay, and
-	// control holds no credential for them (own.go). Decided here, once,
-	// and pinned on the attempt (Attempt.OwnLogin): a start sent again gets
-	// the first one's decision, and the record reads it from the attempt.
+	// control holds no credential for them (own.go). Which login, and why
+	// the turn cannot start if it cannot, are one decision (loginChoice),
+	// made at the attempt's first start and pinned on it
+	// (queue.LoginChoice): a start sent again gets all of the first one's,
+	// never a part decided again; the record reads it from the attempt, and
+	// the runner applies it.
+	var pinned queue.LoginChoice
 	if err == nil {
-		if st.Attempt.OwnLogin, err = s.cfg.Queue.PinLogin(rn.ID, a.ID, a.Number, s.ownLogin(j)); err != nil {
+		if pinned, err = s.cfg.Queue.PinLogin(rn.ID, a.ID, a.Number, s.loginChoice(rn, j)); err != nil {
 			s.queueError(w, err)
 			return
 		}
+		st.Attempt.OwnLogin, st.Attempt.HomeLogin = pinned.Own, pinned.Home
 	}
 	if !st.Attempt.OwnLogin {
 		if st.StandIn = s.standIn(rn.ID, a.ID, a.Number); st.StandIn == "" {
@@ -1070,11 +1385,7 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, rn queue.Runner) 
 		}
 	}
 	if err == nil {
-		if st.Attempt.OwnLogin {
-			st.Signin = s.loginWhy(rn, j)
-		} else {
-			st.Signin = s.signin(j)
-		}
+		st.Signin = pinned.Refused
 		if j.Kind == queue.KindTurn {
 			rules, err := s.turnRules(rn.ID, j, a)
 			var se *settings.Error
@@ -1108,7 +1419,7 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, rn queue.Runner) 
 }
 
 // signin says why the agent of j's turn, a turn not on its tool's own login,
-// can get no credential from control now (credentials.Plug.Ready), or "". A
+// can get no credential from control now (keyReady), or "". A
 // plan turn here is one whose tool's own login AgentBus cannot use
 // (NotOwnLogin): control holds no personal login to give it. A job whose
 // agent control cannot tell yet gets "": the relay says why on its first
@@ -1131,11 +1442,11 @@ func (s *Server) signin(j queue.Job) string {
 		}
 		return ""
 	}
-	r, ok := s.cfg.Credentials.(interface{ Ready(credentials.Need) string })
-	if !ok {
-		return ""
+	if s.cfg.Secrets == nil {
+		return "" // no store: the relay says why on the first call
 	}
-	return r.Ready(credentials.Need{Access: access, Harness: sp.Harness, KeyEnv: sp.KeyEnv})
+	_, _, why = s.keyOf(sp, s.upstreamOf(access, sp.Harness))
+	return why
 }
 
 // AttemptBeat is the answer to a heartbeat.
@@ -1295,6 +1606,7 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 	// The route only saves the finish (Accept) and waits: control's one
 	// finisher writes its outcome to the record and then ends the job
 	// (finisher.go). The same finish sent again changes nothing.
+	defer s.fin.expect(r.PathValue("id"))()
 	cur, ended, err := s.cfg.Queue.Accept(rn.ID, r.PathValue("id"), b.Number, f)
 	if err != nil {
 		s.queueError(w, err)
@@ -1304,12 +1616,13 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 		writeJSON(w, http.StatusOK, cur)
 		return
 	}
-	j, err := s.fin.await(r.Context(), cur.Team, cur.ID, r.PathValue("id"), FinishWait)
+	j, err := s.fin.await(r.Context(), cur.Team, cur.ID, r.PathValue("id"))
 	switch {
 	case errors.Is(err, errOutcome):
 		s.internal(w) // saved: the finisher tries again; so may the runner
 		return
 	case errors.Is(err, errFinishing):
+		// The caller left: nobody reads this answer.
 		fail(w, http.StatusServiceUnavailable, "the finish is saved and is being ended; send it again")
 		return
 	case err != nil:

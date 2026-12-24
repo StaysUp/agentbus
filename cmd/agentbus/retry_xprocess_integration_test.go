@@ -198,6 +198,7 @@ func (x *xproc) turnPrompt(id string) string {
 // the vendor is back and finishes, and its asker hears once, with the turn
 // that finished.
 func TestXProcUnreachedTurnFinishesOnceBackAndItsAskerHearsOnce(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	asked := filepath.Join(t.TempDir(), "asked")
 	v := newAwayVendor(t, "ask someone") // away once the asker's own call is answered
@@ -248,6 +249,7 @@ func TestXProcUnreachedTurnFinishesOnceBackAndItsAskerHearsOnce(t *testing.T) {
 // asker fails while the vendor is away. The asker's session is continued once
 // the vendor is back, and that turn's model call holds the result.
 func TestXProcDeliveredResultFailingOnDialIsDeliveredAgain(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	asked := filepath.Join(t.TempDir(), "asked")
 	v := newAwayVendor(t, "do the work") // away once the asked turn's call is answered
@@ -284,6 +286,7 @@ func TestXProcDeliveredResultFailingOnDialIsDeliveredAgain(t *testing.T) {
 // The vendor never comes back: the work is continued up to the limit, then
 // ends failed, and the asker hears that, once.
 func TestXProcUnreachedPastTheLimitEndsFailedAndTheAskerHears(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	asked := filepath.Join(t.TempDir(), "asked")
 	v := newAwayVendor(t, "ask someone")

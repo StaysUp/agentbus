@@ -242,6 +242,40 @@ func TestRunnerRefusedOlder(t *testing.T) {
 	}
 }
 
+// A refusal recorded at protocol 0 still reads as a refusal. protocol_at
+// owns whether one is outstanding; the protocol a call named cannot stand
+// for its own absence, and a take that names none is refused at 0
+// (jobs.decodeRunner). Without this the row keeps a refusal that every
+// reading of the report then misses, and the report the runner sent before
+// goes on being read as if it held.
+func TestRunnerRefusedAtProtocolZeroStillReadsRefused(t *testing.T) {
+	q, c := open(t)
+	r := capsRunner(t, q, nil, nil)
+	report(t, q, r.ID, 1, time.Minute, row("claude", harness.LoginYes))
+	c.add(time.Second)
+	at := c.now()
+	if err := q.RunnerRefused(r.ID, 0); err != nil {
+		t.Fatal(err)
+	}
+	got, err := q.GetRunner(DefaultTeam, r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reason, since := got.ReportState(c.now())
+	if reason != ReasonOlderAgentBus || !since.Equal(at) {
+		t.Fatalf("refused at protocol 0: report state %q %v, want %q %v", reason, since, ReasonOlderAgentBus, at)
+	}
+	rd, traits := got.ReadCLI("claude", c.now()), got.Traits(c.now())
+	if rd.Login != harness.LoginUnknown || rd.Reason != ReasonOlderAgentBus || len(traits) != 0 {
+		t.Fatalf("refused at protocol 0: read %+v and traits %v, want login %v, reason %q and no traits",
+			rd, traits, harness.LoginUnknown, ReasonOlderAgentBus)
+	}
+	a, err := q.RunnerBeat(r.ID, Beat{Generation: 1, ProbeEvery: time.Minute, Probed: true})
+	if err != nil || !a.Runner.ProtocolAt.IsZero() || a.Runner.ReadCLI("claude", c.now()).Login != harness.LoginYes {
+		t.Fatalf("after a beat in control's protocol: %+v %v", a.Runner, err)
+	}
+}
+
 // Traits come from the rows by one rule: CLI_<NAME> when installed,
 // _LOGGED_IN on a yes (never on ineligible), a custom row by its own name,
 // the OS, arch and walls.

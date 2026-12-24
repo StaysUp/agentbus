@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	codexRequest = `{"model":"gpt-x","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"say hi"}]}]}`
+	codexRequest = `{"model":"gpt-x","tools":[{"type":"function","name":"shell","parameters":{"type":"object"}}],"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"say hi"}]}]}`
 	codexReply   = `{"model":"gpt-x","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hi"}]}],"usage":{"input_tokens":5,"output_tokens":1}}`
 )
 

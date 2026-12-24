@@ -94,7 +94,8 @@ func (s *Store) TurnWall(session, turn string) (string, error) {
 // TurnText reads the whole prompt and whole reply of (session, turn) from the
 // record: the prompt is the person's own words (the turn.started's text,
 // never an earlier turn's transcript), and the reply is the text of the reply
-// to the turn's last model call, paired with that call as in Turns. found is
+// to the turn's last model call, never a side call (lastCall), paired with
+// that call as in Turns. found is
 // false when the turn has no turn.started in the record (a queued turn, or
 // none). reply is empty while that reply has not come, when it carried no
 // text, or when the turn has no calls. Neither is cut: the single turn
@@ -104,8 +105,7 @@ func (s *Store) TurnText(session, turn string) (prompt, reply string, found bool
 	var p, r sql.NullString
 	err = s.r.QueryRow(`WITH t AS (
 			SELECT e.seq, COALESCE(json_extract(e.data, '$.text'), '') AS prompt,
-				(SELECT MAX(c.seq) FROM events c WHERE c.session = e.session AND c.turn = e.turn
-					AND c.kind = 'model.requested') AS last_call
+				`+lastCall("")+` AS last_call
 			FROM events e WHERE e.session = ?1 AND e.turn = ?2 AND e.kind = 'turn.started' ORDER BY e.seq LIMIT 1
 		), u AS (
 			SELECT t.seq, t.prompt,
@@ -349,6 +349,10 @@ type TranscriptTurn struct {
 	// Ran is the turn's run when it ran no model (Ran.NoModel), as TurnRan
 	// reads it.
 	Ran Ran
+	// CopyGone: the copy the turn ran in was removed or reset since
+	// (copyEndsSQL), so files it changed and nobody applied are not in the
+	// session's folder now.
+	CopyGone bool
 }
 
 // TranscriptTextMax bounds each prompt and reply Transcript reads, in bytes.
@@ -364,10 +368,13 @@ const TranscriptTurns = 50
 // the person's own words, never an earlier turn's transcript (context). A
 // turn that ran no model has Ran, and its prompt is the line it ran.
 func (s *Store) Transcript(session string) ([]TranscriptTurn, error) {
+	closed, discarded, err := s.copyEnds(session)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.r.Query(`WITH t AS (
 			SELECT e.seq, e.session, e.turn,
-				(SELECT MAX(c.seq) FROM events c WHERE c.session = e.session AND c.turn = e.turn
-					AND c.kind = 'model.requested') AS last_call
+				`+lastCall("")+` AS last_call
 			FROM events e WHERE e.seq IN (
 				SELECT seq FROM (SELECT seq FROM events WHERE session = ?1 AND kind = 'turn.started' AND turn <> ''
 					AND `+withModel+` ORDER BY seq DESC LIMIT ?2)
@@ -384,7 +391,7 @@ func (s *Store) Transcript(session string) ([]TranscriptTurn, error) {
 					ORDER BY p.seq LIMIT 1) AS reply
 			FROM t LEFT JOIN events q ON q.seq = t.last_call
 		)
-		SELECT s.turn, COALESCE(json_extract(s.data, '$.agent'), ''), COALESCE(json_extract(s.data, '$.agent_id'), ''),
+		SELECT s.seq, s.turn, COALESCE(json_extract(s.data, '$.agent'), ''), COALESCE(json_extract(s.data, '$.agent_id'), ''),
 			COALESCE(json_extract(q.data, '$.model'), ''),
 			substr(CAST(COALESCE(json_extract(s.data, '$.text'), '') AS BLOB), 1, ?3),
 			length(CAST(COALESCE(json_extract(s.data, '$.text'), '') AS BLOB)),
@@ -402,10 +409,11 @@ func (s *Store) Transcript(session string) ([]TranscriptTurn, error) {
 	for rows.Next() {
 		var t TranscriptTurn
 		var prompt, reply []byte
-		var promptLen, replyLen int64
-		if err := rows.Scan(&t.Turn, &t.Agent, &t.AgentID, &t.Model, &prompt, &promptLen, &reply, &replyLen); err != nil {
+		var seq, promptLen, replyLen int64
+		if err := rows.Scan(&seq, &t.Turn, &t.Agent, &t.AgentID, &t.Model, &prompt, &promptLen, &reply, &replyLen); err != nil {
 			return nil, fmt.Errorf("store: read a transcript: %w", err)
 		}
+		t.CopyGone = seq < max(closed, discarded)
 		t.Prompt, t.PromptCut = cutText(prompt, promptLen)
 		t.Reply, t.ReplyCut = cutText(reply, replyLen)
 		out = append(out, t)

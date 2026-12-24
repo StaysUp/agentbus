@@ -28,11 +28,19 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/staysup/agentbus/isolation"
 )
 
-func TestApplyWaitsForATurnsUpdate(t *testing.T) { applyDuringATurn(t, true) }
+func TestApplyWaitsForATurnsUpdate(t *testing.T) {
+	t.Parallel()
+	applyDuringATurn(t, true)
+}
 
-func TestApplyDuringATurnWithoutAnUpdate(t *testing.T) { applyDuringATurn(t, false) }
+func TestApplyDuringATurnWithoutAnUpdate(t *testing.T) {
+	t.Parallel()
+	applyDuringATurn(t, false)
+}
 
 func applyDuringATurn(t *testing.T, update bool) {
 	dir := t.TempDir()
@@ -77,6 +85,9 @@ func applyDuringATurn(t *testing.T, update bool) {
 	}
 	x.addRunner("far", folder)
 	fs := x.folders()
+	if update {
+		needsCopy(t, fs[0], "Update", func(o isolation.Offered) bool { return o.Update })
+	}
 	read := func(p string) string {
 		b, err := os.ReadFile(filepath.Join(folder, p))
 		if err != nil {

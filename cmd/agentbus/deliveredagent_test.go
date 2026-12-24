@@ -9,6 +9,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/queue/queuetest"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
@@ -20,16 +21,17 @@ import (
 // says so, and a record that cannot be read is an error, so the result is
 // tried again rather than refused for good.
 func TestDeliveredResultRunsOnTheSessionsAgent(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, err := settings.OpenDB(filepath.Join(t.TempDir(), settings.DBFile), nil)
+	q, err := queuetest.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
-	saved, err := agents.Open(db, event.Owner{Kind: event.OwnerPerson, ID: ids.OwnerID(st.Owner())}, nil)
+	t.Cleanup(func() { q.Close() })
+	saved, err := agents.Open(q, event.Owner{Kind: event.OwnerPerson, ID: ids.OwnerID(st.Owner())}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +39,7 @@ func TestDeliveredResultRunsOnTheSessionsAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gone, err := saved.Create(agents.Fields{Name: "Gone", Harness: "codex", Access: agents.Subscription})
+	gone, err := saved.Create(agents.Fields{Mode: settings.ModeCopy, Name: "Gone", Harness: "codex", Access: agents.Subscription})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,21 +77,22 @@ func TestDeliveredResultRunsOnTheSessionsAgent(t *testing.T) {
 // A result delivered into a session with no agent runs on the asking turn's
 // agent, which becomes the session's: a later turn runs on it too.
 func TestDeliveredResultBindsAnUnboundSession(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	db, err := settings.OpenDB(filepath.Join(t.TempDir(), settings.DBFile), nil)
+	q, err := queuetest.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
-	saved, err := agents.Open(db, event.Owner{Kind: event.OwnerPerson, ID: ids.OwnerID(st.Owner())}, nil)
+	t.Cleanup(func() { q.Close() })
+	saved, err := agents.Open(q, event.Owner{Kind: event.OwnerPerson, ID: ids.OwnerID(st.Owner())}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	asker, err := saved.Create(agents.Fields{Name: "Asker", Harness: "claude", Access: agents.Subscription})
+	asker, err := saved.Create(agents.Fields{Mode: settings.ModeCopy, Name: "Asker", Harness: "claude", Access: agents.Subscription})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,17 +118,18 @@ func TestDeliveredResultBindsAnUnboundSession(t *testing.T) {
 // used as it is), is refused before the agent becomes the session's (review
 // P2, 2026-12-08), so a Direct agent can still take the session.
 func TestDeliveredResultRefusedByModeLeavesTheSessionFree(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	db, err := settings.OpenDB(filepath.Join(t.TempDir(), settings.DBFile), nil)
+	q, err := queuetest.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
-	saved, err := agents.Open(db, event.Owner{Kind: event.OwnerPerson, ID: ids.OwnerID(st.Owner())}, nil)
+	t.Cleanup(func() { q.Close() })
+	saved, err := agents.Open(q, event.Owner{Kind: event.OwnerPerson, ID: ids.OwnerID(st.Owner())}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -189,6 +189,42 @@ func toolsOf(raw json.RawMessage) []tool {
 	return ts
 }
 
+// itemTools adds the tools an input item offers to out: codex 0.164.0 sends
+// no top-level tools and offers them in an item of type additional_tools,
+// grouped in namespaces, and a tool search's output (tool_search_output)
+// loads more tools for the model to call.
+func itemTools(typ string, raw json.RawMessage, out []string) []string {
+	if typ == "additional_tools" || typ == "tool_search_output" {
+		return toolNames(toolsOf(raw), out)
+	}
+	return out
+}
+
+// ToolNames names the tools a request offers, as model.requested's
+// tools_offered does: its top-level tools (tools, the field's elements),
+// then those its input items offer. Own replay reads a request's tools
+// through it, so the gateway and replay never disagree on whether a request
+// offers any (a side call offers none).
+func ToolNames(tools []json.RawMessage, input []json.RawMessage) []string {
+	out := []string{}
+	for _, raw := range tools {
+		var t tool
+		if json.Unmarshal(raw, &t) == nil {
+			out = toolNames([]tool{t}, out)
+		}
+	}
+	for _, raw := range input {
+		var it struct {
+			Type  string          `json:"type"`
+			Tools json.RawMessage `json:"tools"`
+		}
+		if json.Unmarshal(raw, &it) == nil {
+			out = itemTools(it.Type, it.Tools, out)
+		}
+	}
+	return out
+}
+
 func toolNames(ts []tool, out []string) []string {
 	for _, t := range ts {
 		switch {
@@ -309,14 +345,9 @@ func (Adapter) RequestEvents(body []byte) ([]event.Event, error) {
 		evs = append(evs, event.Event{Kind: event.TurnStarted, Text: prompt})
 	}
 
-	// codex 0.164.0 sends no top-level tools. It offers them in an input item
-	// of type additional_tools, grouped in namespaces.
 	tools := toolNames(req.Tools, []string{})
 	for _, it := range req.Input {
-		// A tool search's output loads more tools for the model to call.
-		if it.Type == "additional_tools" || it.Type == "tool_search_output" {
-			tools = toolNames(toolsOf(it.Tools), tools)
-		}
+		tools = itemTools(it.Type, it.Tools, tools)
 	}
 	evs = append(evs, event.Event{Kind: event.ModelRequested, Model: req.Model, ToolsOffered: tools})
 	var u adapter.Unknowns
@@ -355,18 +386,15 @@ type usage struct {
 	// unknown holds the field names this adapter does not know, for
 	// schema.unexpected.
 	unknown []event.Unexpected
+	unread  adapter.Unread
 }
 
-// UnmarshalJSON reads usage and notes any field name the known lists do not
-// hold, at the top and in the two details objects.
+// UnmarshalJSON reads usage (adapter.ReadUsage) and notes any field name the
+// known lists do not hold, at the top and in the two details objects.
 func (u *usage) UnmarshalJSON(b []byte) error {
-	type plain usage
-	var p plain
-	if err := json.Unmarshal(b, &p); err != nil {
-		return err
-	}
-	*u = usage(p)
-	u.unknown = adapter.UnknownFields(b, "usage", knownUsage, nil)
+	*u = usage{}
+	u.unread = adapter.ReadUsage(b, u)
+	u.unknown = adapter.UnknownFields(b, "usage", knownUsage, u.unread.Reports("usage"))
 	var raw struct {
 		In  json.RawMessage `json:"input_tokens_details"`
 		Out json.RawMessage `json:"output_tokens_details"`
@@ -623,6 +651,11 @@ func fromResponse(r response, problem string) []event.Event {
 			ServerToolUse:       hostedCalls(r.Output),
 		}
 		resp.Usage.CostUSD, resp.Usage.CostPartial = u.Charge()
+		resp.Usage = u.unread.Mark(resp.Usage, adapter.Counts{
+			Prompt: u.InputTokens, PromptAt: "input_tokens",
+			CachedAt: []string{"input_tokens_details.cached_tokens", "input_tokens_details.cache_write_tokens"},
+			OutputAt: []string{"output_tokens"},
+		})
 	}
 	evs := []event.Event{resp}
 	if problem != "" {
@@ -652,7 +685,7 @@ func fromResponse(r response, problem string) []event.Event {
 		default:
 			// Any other call the client must run (tool_search_call with
 			// execution "client", and new ones) is a tool request too.
-			if !strings.HasSuffix(it.Type, "_call") || it.Execution != "client" {
+			if !strings.HasSuffix(it.Type, "_call") || !runsInHarness(it) {
 				continue
 			}
 			calls++
@@ -907,6 +940,54 @@ func (Adapter) TurnBasis(body []byte) []byte {
 	return out
 }
 
+// Line is the request's prompt_cache_key, the key the Responses API caches
+// one conversation under, as own replay names the main thread (replay
+// threadOf), so the two never disagree on which call is the agent's own.
+// codex 0.164.0 names each thread in it: a codex its shell starts, or a
+// subagent, has a thread of its own. Its instructions are the same from
+// every process, so they tell nothing apart.
+func (Adapter) Line(body []byte) []byte {
+	var req struct {
+		PromptCacheKey json.RawMessage `json:"prompt_cache_key"`
+	}
+	if json.Unmarshal(body, &req) != nil {
+		return nil
+	}
+	return adapter.Canon(req.PromptCacheKey)
+}
+
+// Prompted: a person's message item carries prompt as its text, its parts
+// joined as RequestEvents reads the person's words or as own replay reads a
+// prompt item (PromptText), or one text part. codex 0.164.0 sends its
+// AGENTS.md and environment as user messages of their own, which are not the
+// prompt.
+func (Adapter) Prompted(body []byte, prompt string) bool {
+	var req request
+	if json.Unmarshal(body, &req) != nil {
+		return false
+	}
+	var texts []string
+	for _, it := range req.Input {
+		if !isPerson(it) {
+			continue
+		}
+		for _, sep := range []string{"\n", ""} {
+			if s, err := text(it.Content, sep); err == nil {
+				texts = append(texts, s)
+			}
+		}
+		var ps []part
+		if json.Unmarshal(it.Content, &ps) == nil {
+			for _, p := range ps {
+				if p.Type == "input_text" || p.Type == "text" {
+					texts = append(texts, p.Text)
+				}
+			}
+		}
+	}
+	return adapter.HasPrompt(prompt, texts...)
+}
+
 // hasData says whether a raw JSON value holds anything beyond null, an empty
 // string, or an empty list.
 func hasData(raw json.RawMessage) bool {
@@ -917,16 +998,24 @@ func hasData(raw json.RawMessage) bool {
 	return true
 }
 
+// runsInHarness marks calls that need a client result. Legacy local shell
+// calls omit execution even though OpenAI does not run them.
+func runsInHarness(it item) bool {
+	switch it.Type {
+	case "function_call", "custom_tool_call", "local_shell_call":
+		return true
+	default:
+		return it.Execution == "client"
+	}
+}
+
 // hostedCalls counts the tool calls OpenAI ran itself (web_search_call,
 // file_search_call, code_interpreter_call, …) by item type. Some are charged
-// per use. function_call, custom_tool_call and any call with execution
-// "client" are run by the harness and are not counted. Nil when there are
-// none.
+// per use. Calls the harness runs are excluded. Nil when there are none.
 func hostedCalls(output []item) map[string]int {
 	var n map[string]int
 	for _, it := range output {
-		if !strings.HasSuffix(it.Type, "_call") || it.Type == "function_call" ||
-			it.Type == "custom_tool_call" || it.Execution == "client" {
+		if !strings.HasSuffix(it.Type, "_call") || runsInHarness(it) {
 			continue
 		}
 		if n == nil {

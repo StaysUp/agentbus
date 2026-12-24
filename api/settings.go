@@ -2,7 +2,7 @@ package api
 
 // The settings routes: the settings database's state, the policy, and the instructions every turn gets, read and
 // written through the settings store (settings.Store), so a cockpit or a
-// script can show and change them. The saved agents are settings too, at
+// script can show and change them. The saved agents are kept apart, at
 // /api/v0/agents (agents.go).
 //
 // Every write names the version it read, in If-Match, with the ETag a GET
@@ -13,12 +13,14 @@ package api
 // event are saved in one transaction of the settings database, and the event
 // is stored in the record from there (RecordSettings).
 //
-// Only an API key writes settings (run.ActAdmin): an agent never changes
-// its own brakes (O2.3, limit 3). An agent's turn token may read them
-// (route.at atNothing).
+// Only an API key or a Direct turn writes settings (run.ActAdmin): a Copy
+// or Sandbox agent never changes its own brakes (O2.3, limit 3). Its turn
+// token may read them (route.at atNothing).
 
 import (
+	"encoding/json"
 	"errors"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/run"
 	"io"
 	"net/http"
@@ -27,17 +29,18 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
 
 // SettingsInfo is the body of GET /api/v0/settings.
 type SettingsInfo struct {
-	Version       int64      `json:"version" doc:"The settings version: it moves up by one with every change of the policy, the instructions or the saved agents. Each turn records the version it started under (settings_version on turn.started). Also the ETag."`
+	Version       int64      `json:"version" doc:"The settings version: it moves up by one with every change of the policy or the instructions. Each turn records the version it started under (settings_version on turn.started). Also the ETag."`
 	Created       time.Time  `json:"created" doc:"When the settings database was made."`
 	Changed       *time.Time `json:"changed,omitempty" doc:"When the settings last changed. Absent when they never did."`
-	Imported      *time.Time `json:"imported,omitempty" doc:"When the settings files of 0.4 and before were imported into the database. Absent when the import has not run."`
-	ImportedFiles []string   `json:"imported_files" doc:"The files the import read: permissions.toml, instructions.md and agents.json, those that were there. Empty for a new data folder."`
+	Imported      *time.Time `json:"imported,omitempty" doc:"When a release before 0.7.1 imported the settings files of 0.4 and before into the database. Absent when no import ran: 0.7.1 and later import nothing."`
+	ImportedFiles []string   `json:"imported_files" doc:"The files that import read: permissions.toml, instructions.md and agents.json, those that were there. Empty when no import ran."`
 }
 
 // settingsDB is a store that keeps a settings database: control's.
@@ -47,8 +50,25 @@ type settingsDB interface {
 
 // SettingsEvent is the settings.changed event of a change.
 func SettingsEvent(c settings.Change) event.Event {
-	return event.Event{ID: c.ID, Kind: event.SettingsChanged, Time: c.Time.UTC(), Setting: c.Setting,
+	e := event.Event{ID: c.ID, Kind: event.SettingsChanged, Time: c.Time.UTC(), Setting: c.Setting,
 		Keys: c.Keys, File: c.File, SettingsVersion: c.Version}
+	// Who made it, stored with the change (settings.Acting). A by that does
+	// not read as one names nobody, as AgentBus's own changes do.
+	if len(c.By) > 0 {
+		var by event.By
+		if json.Unmarshal(c.By, &by) == nil && by.Kind != "" {
+			e.By = &by
+		}
+	}
+	return e
+}
+
+// actorOf is who r acts as, as the record's by in JSON, for a settings
+// change it makes (settings.As): the person through the key control named,
+// or the agent's turn.
+func actorOf(r *http.Request) json.RawMessage {
+	b, _ := json.Marshal(jobs.EventBy(askedBy(r)))
+	return b
 }
 
 // RecordSettings is the settings database's sink (settings.DB.SetSink): it
@@ -65,6 +85,13 @@ func RecordSettings(st *store.Store) func(settings.Change) error {
 // JSON.
 const MaxSettingsBody = 512 << 10
 
+// PolicyBody is the body PUT and PATCH /api/v0/settings/permissions take: the
+// keys of PolicyAnswer, none of them required, so a client may send back what
+// it read. A key left out takes its default in a PUT and keeps what it holds
+// in a PATCH; not_applying is ignored. The reply is PolicyAnswer, where every
+// value is filled.
+type PolicyBody PolicyAnswer
+
 // InstructionsBody is the body of GET and PUT /api/v0/settings/instructions.
 type InstructionsBody struct {
 	Text string `json:"text" doc:"The text every turn gets as an instruction of its agent's own, before {session} becomes the turn's session id. At most 64 KiB of UTF-8, with no NUL. Empty gives no instructions."`
@@ -80,52 +107,59 @@ var (
 
 const versionDoc = "Send If-Match with the ETag of your GET, or * to replace whatever is there. "
 
+// ruleCheckDoc says how a write checks the entries it adds.
+const ruleCheckDoc = "An entry of allow, ask or forbid that no agent can apply is refused, with a reason that names the entry, the agents and why: " +
+	"a tool:<name> that is neither an AgentBus tool nor a tool rule an agent follows (tool:edit; Claude Code's own names, such as tool:Write, are not ones), " +
+	"an ask on a tool no agent can hold for a person (ask tool:edit: every agent would turn edits off, as forbid does), " +
+	"or a command the guard reads as other words (a chain such as a && b, quotes, FOO=1 or time in front, a variable). " +
+	"An entry already in the same list of the stored policy is kept, never refused, and GET lists it in not_applying. "
+
 var settingsRoutes = []route{
-	{method: "GET", path: "/api/v0/settings", op: "getSettings", action: run.ActRead,
+	{method: "GET", path: "/api/v0/settings", op: "getSettings", level: policy.Read, action: run.ActRead,
 		at:      atNothing,
 		tag:     "Settings",
 		summary: "Read the settings' state",
 		doc: "The settings database's state: the settings version, when the settings last changed, " +
-			"and what the one-time import of the settings files read.\n\n" +
+			"and what an older release's one-time import of the settings files read.\n\n" +
 			"Control keeps the settings in settings.db in its data folder, reached only through this API. The defaults are in the code; " +
-			"the database holds only what the person changed. On its first start, a 0.5 control copies its data folder into it " +
-			"(its name with the date and before-settings-db), then imports permissions.toml, instructions.md and agents.json once. " +
-			"It never reads those files again. When a build changes a default, its first start usually writes the old value into the person's policy, " +
-			"unless they set that key, so nothing changes for them; to take the new default, change that key. " +
-			"A change meant to reach everyone is not kept that way: 0.5.2 turned agent_api.tools on and subagents off for every person who never set them.\n\nETag and Settings-Version are the settings version.",
+			"the database holds only what the person changed. When a build changes a default, every person who never set that key takes the new one, " +
+			"and the release notes say so. A key a build retires is refused like any unknown key. " +
+			"No release since 0.7.1 copies the data folder, imports the files of 0.4, or writes old defaults: upgrade from a release older than 0.7.0 through 0.7.0 first.\n\nETag and Settings-Version are the settings version.",
 		replies:   []reply{ok(200, SettingsInfo{}, "The settings' state."), noSettings, fail(http.StatusInternalServerError, "The settings could not be read.")},
 		versioned: true,
 		serve:     plain((*API).getSettings)},
-	{method: "GET", path: "/api/v0/settings/permissions", op: "getPermissions", action: run.ActRead,
+	{method: "GET", path: "/api/v0/settings/permissions", op: "getPermissions", level: policy.Read, action: run.ActRead,
 		at:      atNothing,
 		tag:     "Settings",
 		summary: "Read the policy",
 		doc: "The policy: what a turn may do without a person to ask, the limits on work agents ask for, what a turn token may call, " +
 			"and the history budget own replay keeps each turn's history within (context.history_budget). " +
 			"Every value is filled: a key the person never changed reads as its default. Folders are as written, ~ and all: " +
-			"they name folders on the machine that runs the turn.\n\n" +
+			"they name folders on the machine that runs the turn. " +
+			"not_applying lists each entry of allow, ask and forbid that no agent applies, with why: one saved before such entries were refused, " +
+			"or a tool rule whose AgentBus tool has gone. AgentBus keeps it as it is and never removes it.\n\n" +
 			"ETag is the policy's version: send it back in If-Match to change it. " +
 			"Settings-Version is the settings version this policy belongs to: compare it to order two answers.",
-		replies:   []reply{ok(200, settings.Policy{}, "The policy."), settingsBroken, noSettings},
+		replies:   []reply{ok(200, PolicyAnswer{}, "The policy, and its entries that apply to no agent."), settingsBroken, noSettings},
 		versioned: true,
 		serve:     plain((*API).getPermissions)},
-	{method: "PUT", path: "/api/v0/settings/permissions", op: "putPermissions", action: run.ActAdmin,
+	{method: "PUT", path: "/api/v0/settings/permissions", op: "putPermissions", level: policy.Permissions, action: run.ActAdmin,
 		tag:     "Settings",
 		summary: "Change the policy",
 		doc: "Replace the policy whole. A key left out takes its default. The next turn runs under it: a turn that runs keeps the rules it took when it started, for its commands, its tools and its calls to this API.\n\n" +
 			versionDoc + "The settings database keeps only the keys whose value differs from the defaults. " +
 			"The change and its settings.changed event, which names the keys that changed and never their values, are saved together. " +
 			"A PUT that changes nothing makes no event and no new settings version: its Settings-Version is the current one. " +
-			"A folder is checked for shape here, and for being there when a turn runs. " +
+			"A folder is checked for shape here, and for being there when a turn runs. " + ruleCheckDoc +
 			"A body from an older client that holds sandbox.read is read with that value as home_files, unless it sets home_files too. " +
 			"Any other retired key in a body is left out and changes nothing: the old switches agent_api.tools, subagents and edit write no rule.",
-		body: settings.Policy{},
-		replies: []reply{ok(200, settings.Policy{}, "The policy, as stored."),
-			fail(http.StatusBadRequest, "A value is refused; error names the key."), settingsReadOnly, settingsChanged, settingsNoMatch, noSettings,
+		body: PolicyBody{},
+		replies: []reply{ok(200, PolicyAnswer{}, "The policy, as stored."),
+			fail(http.StatusBadRequest, "A value is refused, or an entry no agent applies; error names the key or each entry, the agents and why."), settingsReadOnly, settingsChanged, settingsNoMatch, noSettings,
 			fail(http.StatusInternalServerError, "The setting could not be written.")},
 		versioned: true,
 		serve:     plain((*API).putPermissions)},
-	{method: "PATCH", path: "/api/v0/settings/permissions", op: "patchPermissions", action: run.ActAdmin,
+	{method: "PATCH", path: "/api/v0/settings/permissions", op: "patchPermissions", level: policy.Permissions, action: run.ActAdmin,
 		tag:     "Settings",
 		summary: "Change some policy keys",
 		doc: "Change only the keys the body holds, as nested JSON such as {\"limits\":{\"max_cost_usd_per_tree\":5}}. A key left out keeps what it holds now. " +
@@ -133,14 +167,14 @@ var settingsRoutes = []route{
 			"This is how the cockpit's Settings saves: only what the person changed, never a full copy with the defaults filled in. " +
 			"A key sent as null is no change: a key cannot be returned to the default here; PUT replaces the policy whole.\n\n" +
 			versionDoc + "The change and its settings.changed event, which names the keys sent whose stored value changed, are saved together. " +
-			"A PATCH that changes nothing makes no event and answers the current Settings-Version. A stored policy that cannot be used is refused here: replace it with PUT.",
-		body: settings.Policy{},
-		replies: []reply{ok(200, settings.Policy{}, "The policy, as stored, every value filled."),
-			fail(http.StatusBadRequest, "A value is refused; error names the key."), settingsReadOnly, settingsChanged, settingsNoMatch, noSettings,
+			"A PATCH that changes nothing makes no event and answers the current Settings-Version. A stored policy that cannot be used is refused here: replace it with PUT. " + ruleCheckDoc,
+		body: PolicyBody{},
+		replies: []reply{ok(200, PolicyAnswer{}, "The policy, as stored, every value filled."),
+			fail(http.StatusBadRequest, "A value is refused, or an entry no agent applies; error names the key or each entry, the agents and why."), settingsReadOnly, settingsChanged, settingsNoMatch, noSettings,
 			fail(http.StatusInternalServerError, "The setting could not be written.")},
 		versioned: true,
 		serve:     plain((*API).patchPermissions)},
-	{method: "GET", path: "/api/v0/settings/instructions", op: "getInstructions", action: run.ActRead,
+	{method: "GET", path: "/api/v0/settings/instructions", op: "getInstructions", level: policy.Read, action: run.ActRead,
 		at:      atNothing,
 		tag:     "Settings",
 		summary: "Read the instructions",
@@ -150,7 +184,7 @@ var settingsRoutes = []route{
 		replies:   []reply{ok(200, InstructionsBody{}, "The instructions."), settingsBroken, noSettings},
 		versioned: true,
 		serve:     plain((*API).getInstructions)},
-	{method: "PUT", path: "/api/v0/settings/instructions", op: "putInstructions", action: run.ActAdmin,
+	{method: "PUT", path: "/api/v0/settings/instructions", op: "putInstructions", level: policy.Permissions, action: run.ActAdmin,
 		tag:     "Settings",
 		summary: "Change the instructions",
 		doc: "Replace the instructions. The next turn gets them. Keep them the same across a session's turns where you can: " +
@@ -176,7 +210,7 @@ const settingsExposed = "ETag, " + SettingsVersionHeader
 
 // settingsVersionDoc says what SettingsVersionHeader holds, in the spec.
 const settingsVersionDoc = "The settings version the value in this answer belongs to, read with it in one transaction: " +
-	"it moves up by one with every change of the policy, the instructions or the saved agents, so of two answers the one with the higher number is newer. " +
+	"it moves up by one with every change of the policy or the instructions, so of two answers the one with the higher number is newer. " +
 	"ETag says only whether a value differs. A write that changes nothing answers the current settings version. " +
 	"Absent when the service keeps no settings version."
 
@@ -227,6 +261,9 @@ func (a *API) settingsRead(w http.ResponseWriter, err error) {
 
 // settingsWrite answers a write that failed.
 func (a *API) settingsWrite(w http.ResponseWriter, err error) {
+	if writeRevoked(w, err) {
+		return
+	}
 	var inv *settings.Invalid
 	switch {
 	case errors.As(err, &inv):
@@ -266,7 +303,7 @@ func (a *API) getPermissions(w http.ResponseWriter, _ *http.Request) {
 	}
 	setVersion(w, v)
 	setRevision(w, rev)
-	writeJSON(w, http.StatusOK, p)
+	writeJSON(w, http.StatusOK, a.policyAnswer(p))
 }
 
 // PUT /api/v0/settings/permissions
@@ -280,19 +317,28 @@ func (a *API) putPermissions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "the body could not be read")
 		return
 	}
-	p, err := settings.DecodePolicy(b)
+	p, err := settings.DecodePolicy(withoutAnswerOnly(b))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	p, v, rev, err := settings.SetPolicyAt(a.cfg.Settings, p, match)
+	if a.refuseUnapplied(w, p) {
+		return
+	}
+	var v settings.Version
+	var rev int64
+	err = a.withLive(r, func() error {
+		var err error
+		p, v, rev, err = settings.SetPolicyAt(settings.As(a.cfg.Settings, actorOf(r)), p, match)
+		return err
+	})
 	if err != nil {
 		a.settingsWrite(w, err)
 		return
 	}
 	setVersion(w, v)
 	setRevision(w, rev)
-	writeJSON(w, http.StatusOK, p)
+	writeJSON(w, http.StatusOK, a.policyAnswer(p))
 }
 
 // PATCH /api/v0/settings/permissions
@@ -306,19 +352,29 @@ func (a *API) patchPermissions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "the body could not be read")
 		return
 	}
-	change, err := settings.DecodePolicyChange(b)
+	change, err := settings.DecodePolicyChange(withoutAnswerOnly(b))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	p, v, rev, err := settings.ChangePolicyAt(a.cfg.Settings, change, match)
+	if a.refuseUnapplied(w, change) {
+		return
+	}
+	var p settings.Policy
+	var v settings.Version
+	var rev int64
+	err = a.withLive(r, func() error {
+		var err error
+		p, v, rev, err = settings.ChangePolicyAt(settings.As(a.cfg.Settings, actorOf(r)), change, match)
+		return err
+	})
 	if err != nil {
 		a.settingsWrite(w, err)
 		return
 	}
 	setVersion(w, v)
 	setRevision(w, rev)
-	writeJSON(w, http.StatusOK, p)
+	writeJSON(w, http.StatusOK, a.policyAnswer(p))
 }
 
 // GET /api/v0/settings/instructions
@@ -348,7 +404,13 @@ func (a *API) putInstructions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "the body must be one JSON object with text")
 		return
 	}
-	v, rev, err := settings.SetInstructionsAt(a.cfg.Settings, body.Text, match)
+	var v settings.Version
+	var rev int64
+	err := a.withLive(r, func() error {
+		var err error
+		v, rev, err = settings.SetInstructionsAt(settings.As(a.cfg.Settings, actorOf(r)), body.Text, match)
+		return err
+	})
 	if err != nil {
 		a.settingsWrite(w, err)
 		return

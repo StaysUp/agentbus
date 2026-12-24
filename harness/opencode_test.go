@@ -154,12 +154,19 @@ func TestOpencodeAllowEveryCommand(t *testing.T) {
 
 func TestOpencodeArgs(t *testing.T) {
 	h, _ := Get("opencode")
-	if got, want := h.Args(Turn{Prompt: "hi", Model: "m"}), []string{"run", "--standalone", "--format", "json", "--agent", "agentbus", "--", "hi"}; !slices.Equal(got, want) {
+	// The prompt is on stdin, never an argument: opencode 2.1.1 changes a
+	// message argument (StdinPrompt).
+	if got, want := h.Args(Turn{Prompt: "hi", Model: "m"}), []string{"run", "--standalone", "--format", "json", "--agent", "agentbus"}; !slices.Equal(got, want) {
 		t.Errorf("args %q, want %q", got, want)
 	}
 	id := "ses_19a7c2e4f5b6Ab3dE4fG5hI6jK"
-	if got, want := h.Args(Turn{Prompt: "-p", ResumeID: id}), []string{"run", "--standalone", "--format", "json", "--agent", "agentbus", "--session", id, "--", "-p"}; !slices.Equal(got, want) {
+	if got, want := h.Args(Turn{Prompt: "-p", ResumeID: id}), []string{"run", "--standalone", "--format", "json", "--agent", "agentbus", "--session", id}; !slices.Equal(got, want) {
 		t.Errorf("args %q, want %q", got, want)
+	}
+	for _, p := range []string{"hi", "-p", "count to 30\n\"one\" per line"} {
+		if got, ok := StdinPrompt(h, Turn{Prompt: p}); !ok || got != p {
+			t.Errorf("stdin %q %t, want %q", got, ok, p)
+		}
 	}
 }
 
@@ -187,13 +194,13 @@ func TestOpencodeResumeID(t *testing.T) {
 // Tool and API rules do not.
 func TestOpencodeRefuse(t *testing.T) {
 	h, _ := Get("opencode")
-	if h.Refuse(Turn{Forbid: []string{"tool:subagent"}, Ask: []string{"api:x"}}) != "" {
+	if Refusal(h, Turn{Forbid: []string{"tool:subagent"}, Ask: []string{"api:x"}}) != "" {
 		t.Error("a turn with tool and API rules only was refused")
 	}
-	if !strings.Contains(h.Refuse(Turn{Forbid: []string{"git push"}}), "forbid") {
+	if !strings.Contains(Refusal(h, Turn{Forbid: []string{"git push"}}), "forbid") {
 		t.Error("forbid on a command was not refused")
 	}
-	if !strings.Contains(h.Refuse(Turn{Ask: []string{"curl"}}), "ask") {
+	if !strings.Contains(Refusal(h, Turn{Ask: []string{"curl"}}), "ask") {
 		t.Error("ask on a command was not refused")
 	}
 }

@@ -10,6 +10,7 @@ import (
 // The docs are answered by the service itself, without the token, and never
 // forwarded to a vendor.
 func TestDocsAnsweredLocally(t *testing.T) {
+	t.Parallel()
 	var hits atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)

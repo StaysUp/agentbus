@@ -40,7 +40,7 @@ func newServerQ(t *testing.T) (*httptest.Server, *queue.Queue) {
 // newServerQWait is newServerQ with its own bound on a take's long poll.
 func newServerQWait(t *testing.T, maxWait time.Duration) (*httptest.Server, *queue.Queue) {
 	t.Helper()
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,6 +51,17 @@ func newServerQWait(t *testing.T, maxWait time.Duration) (*httptest.Server, *que
 	srv := httptest.NewServer(s)
 	t.Cleanup(func() { srv.Close(); q.Close() })
 	return srv, q
+}
+
+// rearm makes srv's enrollment token enrollTok again, not spent, as agentbus
+// up does for each start of its runner: the token adds one runner only.
+func rearm(t *testing.T, srv *httptest.Server) {
+	t.Helper()
+	s, ok := srv.Config.Handler.(*Server)
+	if !ok {
+		t.Fatal("the test server's handler is not the jobs server")
+	}
+	s.NewEnrollToken(enrollTok)
 }
 
 // makeJob makes a turn job of spec, its folder kept by its reference.
@@ -104,9 +115,24 @@ func send(t *testing.T, srv *httptest.Server, tok, method, path string, body any
 
 func enroll(t *testing.T, srv *httptest.Server, capacity int) Enrolled {
 	t.Helper()
+	return enrollOn(t, srv, capacity, testConnector)
+}
+
+// enrollOther enrolls a runner of a machine of its own. A second enroll on
+// testConnector is that machine signing in again, which retires the first
+// (queue/machines.go).
+func enrollOther(t *testing.T, srv *httptest.Server, capacity int) Enrolled {
+	t.Helper()
+	return enrollOn(t, srv, capacity, queue.NewID("con_"))
+}
+
+// enrollOn enrolls a runner of machine.
+func enrollOn(t *testing.T, srv *httptest.Server, capacity int, machine string) Enrolled {
+	t.Helper()
 	var e Enrolled
+	rearm(t, srv)
 	if code := send(t, srv, enrollTok, "POST", "/api/v0/runner/register", EnrollRequest{Name: "r", Capacity: capacity, Protocol: ProtocolVersion,
-		Capabilities: &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Connector: testConnector}}, &e); code != 201 {
+		Capabilities: &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Machine: machine}}, &e); code != 201 {
 		t.Fatalf("enroll: %d", code)
 	}
 	if !strings.HasPrefix(e.Token, runnerTokenPrefix) || len(e.Token) != len(runnerTokenPrefix)+64 {
@@ -119,8 +145,11 @@ func enroll(t *testing.T, srv *httptest.Server, capacity int) Enrolled {
 // attempts. The main token reaches none of the runner protocol.
 func TestTokenScopes(t *testing.T) {
 	srv, q := newServerQ(t)
-	a, b := enroll(t, srv, 1), enroll(t, srv, 1)
+	a, b := enroll(t, srv, 1), enrollOther(t, srv, 1)
 	j := makeJob(t, q, queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"})
+	// A's enroll spent the token; the bad bodies below are refused on
+	// their body, with a token not spent.
+	rearm(t, srv)
 	for _, c := range []struct {
 		tok, method, path string
 		body              any
@@ -205,7 +234,7 @@ func TestTakeLongPoll(t *testing.T) {
 	made := make(chan error, 1)
 	go func() {
 		testwait.Until(t, "the take to wait for work", func() bool { return q.Listeners() == 1 })
-		_, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Session: "s1", Prompt: "next"}, queue.Links{})
+		_, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Session: "s1", Prompt: "next"}, queue.Links{})
 		made <- err
 	}()
 	var taken TakenWork
@@ -221,7 +250,7 @@ func TestTakeLongPoll(t *testing.T) {
 // A runner's capabilities are checked at enroll and on its heartbeat.
 func TestEnrollCapabilities(t *testing.T) {
 	srv := newServer(t)
-	bad := &queue.Capabilities{Connector: "con_short"}
+	bad := &queue.Capabilities{Machine: "con_short"}
 	if code := send(t, srv, enrollTok, "POST", "/api/v0/runner/register", EnrollRequest{Name: "r", Capacity: 1, Protocol: ProtocolVersion, Capabilities: bad}, nil); code != 400 {
 		t.Fatalf("bad capabilities at enroll: %d", code)
 	}
@@ -233,7 +262,7 @@ func TestEnrollCapabilities(t *testing.T) {
 		t.Fatalf("bad capabilities on a heartbeat: %d", code)
 	}
 	var rn queue.Runner
-	good := &queue.Capabilities{OS: "linux", Arch: "arm64", Connector: testConnector}
+	good := &queue.Capabilities{OS: "linux", Arch: "arm64", Machine: testConnector}
 	if code := send(t, srv, e.Token, "POST", "/api/v0/runner/heartbeat", RunnerBeat{Protocol: ProtocolVersion, Generation: 1, Capacity: 1, Capabilities: good}, &rn); code != 200 ||
 		rn.Caps == nil || rn.Caps.Arch != "arm64" {
 		t.Fatalf("heartbeat: %d %+v", code, rn.Caps)
@@ -244,7 +273,7 @@ func TestEnrollCapabilities(t *testing.T) {
 // heartbeat, for the runner the token names.
 func TestSessionRoutes(t *testing.T) {
 	srv := newServer(t)
-	a, b := enroll(t, srv, 1), enroll(t, srv, 1)
+	a, b := enroll(t, srv, 1), enrollOther(t, srv, 1)
 	if got := send(t, srv, a.Token, "POST", "/api/v0/runner/removed", RemovedReport{Session: "s_none"}, nil); got != 404 {
 		t.Fatalf("removed unknown: %d", got)
 	}
@@ -273,7 +302,7 @@ func TestSessionRoutes(t *testing.T) {
 // call: a hand edit on the server is in the next read. A token that is not
 // a runner's is refused, and a broken file is 503 with why.
 func TestRunnerSettings(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +313,7 @@ func TestRunnerSettings(t *testing.T) {
 	}
 	srv := httptest.NewServer(s)
 	t.Cleanup(func() { srv.Close(); q.Close() })
-	a, b := enroll(t, srv, 1), enroll(t, srv, 1)
+	a, b := enroll(t, srv, 1), enrollOther(t, srv, 1)
 	path := "/api/v0/runner/settings"
 	var got settings.RunnerSettings
 	if code := send(t, srv, a.Token, "GET", path, nil, &got); code != 200 || got.Instructions != settings.DefaultInstructions || !slices.Contains(got.Permissions.Allow, "tool:*") {
@@ -316,7 +345,7 @@ func TestRunnerSettings(t *testing.T) {
 // turn on it records the version it ran under; and the history budget, so its
 // own replay keeps the person's.
 func TestRunnerSettingsVersion(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -350,7 +379,7 @@ const testConnector = "con_0123456789abcdef"
 
 func testFolders(t *testing.T) (*folders.Registry, error) {
 	p := filepath.Join(t.TempDir(), "folders.json")
-	if err := os.WriteFile(p, []byte(`{"connector":"`+testConnector+`","folders":{}}`), 0o600); err != nil {
+	if err := os.WriteFile(p, []byte(`{"machine":"`+testConnector+`","folders":{}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return folders.Open(p)

@@ -67,6 +67,7 @@ func (p *finishHoldProxy) finished() bool {
 }
 
 func TestXProcTurnTokenEndsWhenChildExits(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	x := startServer(t, "claude")
 	p := newFinishHoldProxy(t, x.base)

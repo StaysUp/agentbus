@@ -15,12 +15,11 @@ import (
 // the next call (0.5.1).
 func TestLostApplyGetsWorkspaceApplied(t *testing.T) {
 	e, rec, clock := newFailingEnv(t)
-	spec := queue.Spec{Session: "s_1", Machine: testConnector, FolderRef: "fld_0123456789abcdef", ApplyTo: "blob2"}
+	spec := queue.Spec{Harness: "claude", Session: "s_1", Machine: testConnector, FolderRef: "fld_0123456789abcdef", ApplyTo: "blob2"}
 	links := queue.Links{AppliesTurn: "t_1", AppliesTurns: []string{"t_1"}}
 	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindApply, "a1", spec, links); err != nil {
 		t.Fatal(err)
 	}
-	e.tok = enrollConnector(t, e.srv)
 	j, _ := e.take(t, queue.KindApply)
 	if n, err := CloseLostApplies(e.q, rec); err != nil || n != 0 {
 		t.Fatalf("a running apply: %d %v", n, err)
@@ -73,10 +72,9 @@ func TestLostAppliesReadPastFailures(t *testing.T) {
 	lostPage = 1
 	t.Cleanup(func() { lostPage = old })
 	e, rec, clock := newFailingEnv(t)
-	e.tok = enrollConnector(t, e.srv)
 	var ids []string
 	for _, key := range []string{"a1", "a2", "a3"} {
-		spec := queue.Spec{Session: "s_1", Machine: testConnector, FolderRef: "fld_0123456789abcdef", ApplyTo: "blob2"}
+		spec := queue.Spec{Harness: "claude", Session: "s_1", Machine: testConnector, FolderRef: "fld_0123456789abcdef", ApplyTo: "blob2"}
 		if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindApply, key, spec, queue.Links{AppliesTurn: "t_1"}); err != nil {
 			t.Fatal(err)
 		}

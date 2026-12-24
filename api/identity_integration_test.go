@@ -17,23 +17,20 @@ import (
 )
 
 func TestPersonAskAndReviewEventIdentity(t *testing.T) {
+	t.Parallel()
 	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
 	if err := os.WriteFile(perm, []byte("allow = [\"ask_agent\", \"review_turn\"]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	e, dir := askEnvWith(t, perm)
-	db, err := settings.OpenDB(filepath.Join(t.TempDir(), "settings.db"), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
-	e.api.cfg.Agents, err = agents.Open(db, event.Owner{Kind: event.OwnerPerson, ID: ids.OwnerID(e.store.Owner())}, nil)
+	var err error
+	e.api.cfg.Agents, err = agents.Open(e.q, event.Owner{Kind: event.OwnerPerson, ID: ids.OwnerID(e.store.Owner())}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	save := func(name, harness string) string {
 		t.Helper()
-		code, raw := as(t, e, token, "POST", "/api/v0/agents", fmt.Sprintf(`{"name":%q,"harness":%q,"access":"subscription"}`, name, harness))
+		code, raw := as(t, e, token, "POST", "/api/v0/agents", fmt.Sprintf(`{"name":%q,"harness":%q,"access":"subscription","mode":"copy"}`, name, harness))
 		var a struct{ ID string }
 		if code != 201 || json.Unmarshal([]byte(raw), &a) != nil || a.ID == "" {
 			t.Fatalf("save agent: %d %s", code, raw)

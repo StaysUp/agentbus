@@ -113,6 +113,11 @@ func (a *API) rebuildTools() {
 // method — a GET only reads — not from any claim the tool makes about itself,
 // since nothing about a tool is trusted (his decision, DESIGN_0_6_tools.md #9).
 func (a *API) resolveServed(def toolreg.Tool) (servedTool, bool) {
+	if def.Run.Kind == toolreg.RunIntegration {
+		// An integration's tool: control calls its server (integrations.go).
+		// Its hints come from its kind in the package.
+		return servedTool{def: def, annot: integrationAnnotations(def.Run.IntegrationKind)}, true
+	}
 	if def.Run.Kind == toolreg.RunApp || def.Run.Kind == toolreg.RunCall {
 		// An app has no single route; it runs several (apps.go). A call tool
 		// names its route in each call (callapi.go). Neither is read-only: each
@@ -293,6 +298,10 @@ func (a *API) createTool(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if t.Run.Kind == toolreg.RunIntegration {
+		writeError(w, http.StatusBadRequest, "an integration's tools come from the integration: add it with POST /api/v0/integrations")
+		return
+	}
 	// An app's workflow is validated against the route table: the spec-aware
 	// half toolreg.Check cannot do (apps.go). A step's operation must exist, be
 	// callable by a turn token, and its fields and outputs must be real.
@@ -304,12 +313,17 @@ func (a *API) createTool(w http.ResponseWriter, r *http.Request) {
 	}
 	// The change and the rebuild it triggers are one critical section, so two
 	// changes at once cannot publish a snapshot that misses one.
-	a.toolsMu.Lock()
-	saved, err := a.registry.Add(t)
-	if err == nil {
-		a.rebuildTools()
-	}
-	a.toolsMu.Unlock()
+	var saved toolreg.Tool
+	err := a.withLive(r, func() error {
+		a.toolsMu.Lock()
+		defer a.toolsMu.Unlock()
+		var err error
+		saved, err = a.registry.Add(t)
+		if err == nil {
+			a.rebuildTools()
+		}
+		return err
+	})
 	if a.toolFailed(w, err) {
 		return
 	}
@@ -321,12 +335,15 @@ func (a *API) removeTool(w http.ResponseWriter, r *http.Request, id string) {
 	if !noBody(w, r) {
 		return
 	}
-	a.toolsMu.Lock()
-	err := a.registry.Remove(id)
-	if err == nil {
-		a.rebuildTools()
-	}
-	a.toolsMu.Unlock()
+	err := a.withLive(r, func() error {
+		a.toolsMu.Lock()
+		defer a.toolsMu.Unlock()
+		err := a.registry.Remove(id)
+		if err == nil {
+			a.rebuildTools()
+		}
+		return err
+	})
 	if a.toolFailed(w, err) {
 		return
 	}
@@ -335,10 +352,16 @@ func (a *API) removeTool(w http.ResponseWriter, r *http.Request, id string) {
 
 // toolFailed answers err, if there is one, and says whether it did.
 func (a *API) toolFailed(w http.ResponseWriter, err error) bool {
+	if writeRevoked(w, err) {
+		return true
+	}
 	var bad *toolreg.Invalid
+	var owned *toolreg.Owned
 	switch {
 	case err == nil:
 		return false
+	case errors.As(err, &owned):
+		writeError(w, http.StatusConflict, owned.Error())
 	case errors.As(err, &bad):
 		writeError(w, http.StatusBadRequest, bad.Why)
 	case errors.Is(err, toolreg.ErrExists):
@@ -347,6 +370,8 @@ func (a *API) toolFailed(w http.ResponseWriter, err error) bool {
 		writeError(w, http.StatusConflict, "too many tools; remove some first")
 	case errors.Is(err, toolreg.ErrNotFound):
 		writeError(w, http.StatusNotFound, noSuchTool)
+	case errors.Is(err, toolreg.ErrIntegration):
+		writeError(w, http.StatusConflict, "an integration's tool goes with its integration: DELETE /api/v0/integrations/{id}")
 	default:
 		a.internal(w)
 	}

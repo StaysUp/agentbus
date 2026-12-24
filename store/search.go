@@ -23,8 +23,9 @@ package store
 //
 // Inside a piece only the string values are read, decoded from JSON, so an
 // escaped quote or é matches as the character it is. Ids, types, roles,
-// signatures, encrypted reasoning and base64 data are skipped. A match ignores
-// case, rune by rune (Unicode simple folding).
+// signatures, encrypted reasoning and base64 data are skipped, but not in a
+// tool call's input: its keys are the tool's, so an id there is what the agent
+// asked for. A match ignores case, rune by rune (Unicode simple folding).
 //
 // A call with no model.requested event stored for it (the event queue fell
 // behind) has no seq and no turn, so it is not searched.
@@ -146,7 +147,10 @@ func (s *Store) Search(q SearchQuery) (SearchResult, error) {
 		}
 		before = k
 	}
-	cands, err := s.searchCandidates(q.Session, s.Last())
+	// The index says which pieces cannot hold the query (searchindex.go):
+	// they are left out of the candidates, unread. Everything else is read
+	// and matched as before, so the hits are the same with or without it.
+	cands, err := s.searchCandidates(q.Session, s.Last(), q.Q)
 	if err != nil {
 		return res, err
 	}
@@ -199,8 +203,10 @@ func (s *Store) Search(q SearchQuery) (SearchResult, error) {
 }
 
 // searchCandidates lists what Search reads for session, up to seq hi, in no
-// order.
-func (s *Store) searchCandidates(session string, hi int64) ([]candidate, error) {
+// order. A piece the index says cannot hold query q (searchFilter) is left
+// out, but still counts as seen, so what it stands for is searched nowhere
+// else: a match is never in it, so no hit is lost.
+func (s *Store) searchCandidates(session string, hi int64, q string) ([]candidate, error) {
 	type model struct {
 		requested, responded int64
 		turn                 string
@@ -276,6 +282,22 @@ func (s *Store) searchCandidates(session string, hi int64) ([]candidate, error) 
 	// call that carried it, and a reply sent back in the next request is
 	// searched as the reply.
 	sort.Slice(list, func(i, j int) bool { return list[i].m.requested < list[j].m.requested })
+	// The index is asked of this session's searched pieces only.
+	var hashes []string
+	asked := map[string]bool{}
+	for _, st := range list {
+		for _, r := range st.refs {
+			if searchedRef(r) && !asked[r.Hash] {
+				asked[r.Hash] = true
+				hashes = append(hashes, r.Hash)
+			}
+		}
+		if st.reply != "" && !asked[st.reply] {
+			asked[st.reply] = true
+			hashes = append(hashes, st.reply)
+		}
+	}
+	filter := s.searchFilter(q, hashes)
 
 	var out []candidate
 	seen := map[string]bool{}
@@ -286,10 +308,13 @@ func (s *Store) searchCandidates(session string, hi int64) ([]candidate, error) 
 	replied := map[string]bool{}
 	for _, st := range list {
 		for n, r := range st.refs {
-			if (r.Kind != body.Message && r.Kind != body.InputItem) || toolItems[r.Label] || seen[r.Hash] {
+			if !searchedRef(r) || seen[r.Hash] {
 				continue
 			}
 			seen[r.Hash] = true
+			if filter.skips(r.Hash) {
+				continue
+			}
 			out = append(out, candidate{key: key{st.m.requested, n + 1}, source: "request", turn: st.m.turn,
 				call: st.exchange, piece: n, hash: r.Hash, kind: r.Kind, label: r.Label})
 		}
@@ -300,6 +325,11 @@ func (s *Store) searchCandidates(session string, hi int64) ([]candidate, error) 
 			continue
 		}
 		seen[st.reply] = true
+		// A reply with no match holds none in any of its items either: it
+		// is not read, not even to split it.
+		if filter.skips(st.reply) {
+			continue
+		}
 		k := key{st.m.responded, 0}
 		if st.m.responded == 0 {
 			k = key{st.m.requested, len(st.refs) + 1}
@@ -373,6 +403,9 @@ func (s *Store) candidateText(c *candidate, reply *searchReply) ([]byte, error) 
 	}
 	if c.source == "reply" && c.item >= 0 {
 		if reply.hash != c.hash {
+			if s.pieceRead != nil {
+				s.pieceRead(c.hash)
+			}
 			items, err := s.replyItems(c.hash)
 			if err != nil {
 				return nil, err
@@ -383,6 +416,9 @@ func (s *Store) candidateText(c *candidate, reply *searchReply) ([]byte, error) 
 			return nil, fmt.Errorf("store: search: a reply item is missing")
 		}
 		return reply.items[c.item], nil
+	}
+	if s.pieceRead != nil {
+		s.pieceRead(c.hash)
 	}
 	var data []byte
 	if err := s.r.QueryRow(`SELECT bytes FROM pieces WHERE hash = ?`, c.hash).Scan(&data); err != nil {
@@ -442,6 +478,10 @@ var skipKeys = map[string]bool{
 	"signature": true, "encrypted_content": true, "data": true, "media_type": true, "cache_control": true,
 }
 
+// callBlocks are the Anthropic blocks whose input is a tool call's arguments
+// as JSON. OpenAI's calls carry theirs as one string, read whole.
+var callBlocks = map[string]bool{"tool_use": true, "server_tool_use": true, "mcp_tool_use": true}
+
 // matcher finds one query in text, ignoring case.
 type matcher struct {
 	q []rune
@@ -499,7 +539,7 @@ func (m *matcher) find(data []byte, c *candidate) (SearchHit, bool) {
 		return hit, ok
 	}
 	found := false
-	walk(v, "", func(text, block string) bool {
+	walk(v, "", false, func(text, block string) bool {
 		if snip, ok := m.snippet(text); ok {
 			hit.Snippet, hit.Block, found = snip, block, true
 			return true
@@ -510,31 +550,33 @@ func (m *matcher) find(data []byte, c *candidate) (SearchHit, bool) {
 }
 
 // walk calls f on every string value of v outside skipKeys, with the type of
-// the object nearest around it, until f returns true.
-func walk(v any, block string, f func(text, block string) bool) bool {
+// the object nearest around it, until f returns true. In a tool call's input
+// (input) no key is skipped, and the type stays the call's: a key named type
+// there is the tool's own.
+func walk(v any, block string, input bool, f func(text, block string) bool) bool {
 	switch x := v.(type) {
 	case string:
 		return f(x, block)
 	case []any:
 		for _, e := range x {
-			if walk(e, block, f) {
+			if walk(e, block, input, f) {
 				return true
 			}
 		}
 	case map[string]any:
-		if t, ok := x["type"].(string); ok {
+		if t, ok := x["type"].(string); ok && !input {
 			block = t
 		}
 		// In a fixed order, so the same piece always gives the same hit.
 		keys := make([]string, 0, len(x))
 		for k := range x {
-			if !skipKeys[k] {
+			if input || !skipKeys[k] {
 				keys = append(keys, k)
 			}
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			if walk(x[k], block, f) {
+			if walk(x[k], block, input || k == "input" && callBlocks[block], f) {
 				return true
 			}
 		}

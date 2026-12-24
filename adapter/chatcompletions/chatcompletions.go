@@ -215,6 +215,55 @@ func (Adapter) RequestEvents(body []byte) ([]event.Event, error) {
 	return append(evs, u.Events()...), nil
 }
 
+// Line is the request's system and developer messages, wherever they sit,
+// as own replay names the main thread (replay chatCompletions parts), so the
+// two never disagree on which call is the agent's own.
+func (Adapter) Line(body []byte) []byte {
+	var req struct {
+		Messages []json.RawMessage `json:"messages"`
+	}
+	if json.Unmarshal(body, &req) != nil {
+		return nil
+	}
+	var sys []json.RawMessage
+	for _, raw := range req.Messages {
+		var m struct {
+			Role string `json:"role"`
+		}
+		if json.Unmarshal(raw, &m) == nil && (m.Role == "system" || m.Role == "developer") {
+			sys = append(sys, raw)
+		}
+	}
+	return adapter.Canon(sys...)
+}
+
+// Prompted: a user message carries prompt as its content, its text parts
+// joined as RequestEvents reads the person's words, or one text part.
+func (Adapter) Prompted(body []byte, prompt string) bool {
+	var req request
+	if json.Unmarshal(body, &req) != nil {
+		return false
+	}
+	var texts []string
+	for _, m := range req.Messages {
+		if m.Role != "user" {
+			continue
+		}
+		if s, err := text(m.Content, "\n"); err == nil {
+			texts = append(texts, s)
+		}
+		var ps []part
+		if json.Unmarshal(m.Content, &ps) == nil {
+			for _, p := range ps {
+				if p.Type == "text" {
+					texts = append(texts, p.Text)
+				}
+			}
+		}
+	}
+	return adapter.HasPrompt(prompt, texts...)
+}
+
 // TurnBasis is the messages up to and including the user message that
 // started the turn, each re-encoded with sorted keys and no spacing. In the
 // captures the request that sent the tool result repeated the turn's first
@@ -258,6 +307,18 @@ type usage struct {
 	CompletionTokens    int `json:"completion_tokens"`
 	PromptTokensDetails struct {
 		CachedTokens int `json:"cached_tokens"`
+		// CacheWriteTokens is OpenRouter's count of the prompt tokens written
+		// to the cache (named in the record's schema.unexpected of the week to
+		// 2026-12-10). prompt_tokens include them, as they include
+		// cached_tokens. CacheWriteDetails splits it by write lifetime when
+		// the provider bills by lifetime, as OpenAI's Responses usage does
+		// (OpenRouter's API description and prompt caching page, read
+		// 2026-12-23; the split is not yet seen here).
+		CacheWriteTokens  int `json:"cache_write_tokens"`
+		CacheWriteDetails struct {
+			TTL30m int `json:"ttl_30m_tokens"`
+			TTL12h int `json:"ttl_12h_tokens"`
+		} `json:"cache_write_tokens_details"`
 	} `json:"prompt_tokens_details"`
 	// OpenRouterCost is OpenRouter's charge for the call: cost, is_byok and
 	// cost_details.
@@ -268,6 +329,7 @@ type usage struct {
 	// is no charge reported.
 	CostTicks *int64 `json:"cost_in_usd_ticks"`
 	unknown   []event.Unexpected
+	unread    adapter.Unread
 }
 
 // charge is the vendor's own charge for the call in US dollars, or nil when
@@ -284,16 +346,12 @@ func (u *usage) charge() (usd *float64, partial bool) {
 	return nil, false
 }
 
-// UnmarshalJSON reads usage and notes any field name the known lists do not
-// hold, at the top and in the two details objects.
+// UnmarshalJSON reads usage (adapter.ReadUsage) and notes any field name the
+// known lists do not hold, at the top and in the details objects.
 func (u *usage) UnmarshalJSON(b []byte) error {
-	type plain usage
-	var p plain
-	if err := json.Unmarshal(b, &p); err != nil {
-		return err
-	}
-	*u = usage(p)
-	u.unknown = adapter.UnknownFields(b, "usage", knownUsage, nil)
+	*u = usage{}
+	u.unread = adapter.ReadUsage(b, u)
+	u.unknown = adapter.UnknownFields(b, "usage", knownUsage, u.unread.Reports("usage"))
 	var raw struct {
 		In  json.RawMessage `json:"prompt_tokens_details"`
 		Out json.RawMessage `json:"completion_tokens_details"`
@@ -301,6 +359,12 @@ func (u *usage) UnmarshalJSON(b []byte) error {
 	if json.Unmarshal(b, &raw) == nil {
 		if len(raw.In) > 0 {
 			u.unknown = adapter.UnknownFields(raw.In, "usage.prompt_tokens_details", knownPromptDetails, u.unknown)
+			var in struct {
+				Writes json.RawMessage `json:"cache_write_tokens_details"`
+			}
+			if json.Unmarshal(raw.In, &in) == nil && len(in.Writes) > 0 {
+				u.unknown = adapter.UnknownFields(in.Writes, "usage.prompt_tokens_details.cache_write_tokens_details", knownCacheWriteDetails, u.unknown)
+			}
 		}
 		if len(raw.Out) > 0 {
 			u.unknown = adapter.UnknownFields(raw.Out, "usage.completion_tokens_details", knownCompletionDetails, u.unknown)
@@ -325,9 +389,19 @@ var (
 	// is_byok are OpenRouter's; cost_in_usd_ticks is xAI's.
 	knownUsage = adapter.Names("prompt_tokens", "completion_tokens", "total_tokens",
 		"prompt_tokens_details", "completion_tokens_details", "cost", "cost_details", "is_byok", "cost_in_usd_ticks")
-	knownPromptDetails     = adapter.Names("cached_tokens", "audio_tokens")
+	// knownPromptDetails and knownCompletionDetails: cache_write_tokens,
+	// video_tokens and image_tokens are OpenRouter's, named in the record's
+	// schema.unexpected of the week to 2026-12-10. video_tokens and
+	// image_tokens are parts of prompt_tokens and completion_tokens, which
+	// are counted whole, so they are not read. cache_write_tokens_details is
+	// in OpenRouter's API description (read 2026-12-23), unseen here.
+	knownPromptDetails = adapter.Names("cached_tokens", "audio_tokens",
+		"cache_write_tokens", "cache_write_tokens_details", "video_tokens")
 	knownCompletionDetails = adapter.Names("reasoning_tokens", "audio_tokens",
-		"accepted_prediction_tokens", "rejected_prediction_tokens")
+		"accepted_prediction_tokens", "rejected_prediction_tokens", "image_tokens")
+	// knownCacheWriteDetails: the write lifetimes in
+	// cache_write_tokens_details. A new lifetime is reported.
+	knownCacheWriteDetails = adapter.Names("ttl_30m_tokens", "ttl_12h_tokens")
 )
 
 func checkName(u *adapter.Unknowns, known adapter.Set, where, name string) {
@@ -454,15 +528,24 @@ func fromReply(r parsed, problem string, u *adapter.Unknowns) []event.Event {
 		resp.Text = r.refusal
 	}
 	// A reply without usage keeps Usage nil: absent is not zero. The prompt
-	// tokens include the cached ones; the framework's input tokens do not.
+	// tokens include the cache reads and writes; the framework's input tokens
+	// are neither, so both come out.
 	if x := r.usage; x != nil {
 		resp.Usage = &event.Usage{
-			InputTokens:     x.PromptTokens - x.PromptTokensDetails.CachedTokens,
-			OutputTokens:    x.CompletionTokens,
-			CacheReadTokens: x.PromptTokensDetails.CachedTokens,
-			ServiceTier:     r.serviceTier,
+			InputTokens:         x.PromptTokens - x.PromptTokensDetails.CachedTokens - x.PromptTokensDetails.CacheWriteTokens,
+			OutputTokens:        x.CompletionTokens,
+			CacheReadTokens:     x.PromptTokensDetails.CachedTokens,
+			CacheWriteTokens:    x.PromptTokensDetails.CacheWriteTokens,
+			CacheWrite30mTokens: x.PromptTokensDetails.CacheWriteDetails.TTL30m,
+			CacheWrite12hTokens: x.PromptTokensDetails.CacheWriteDetails.TTL12h,
+			ServiceTier:         r.serviceTier,
 		}
 		resp.Usage.CostUSD, resp.Usage.CostPartial = x.charge()
+		resp.Usage = x.unread.Mark(resp.Usage, adapter.Counts{
+			Prompt: x.PromptTokens, PromptAt: "prompt_tokens",
+			CachedAt: []string{"prompt_tokens_details.cached_tokens", "prompt_tokens_details.cache_write_tokens"},
+			OutputAt: []string{"completion_tokens"},
+		})
 		for _, x := range x.unknown {
 			u.Admit(x)
 		}

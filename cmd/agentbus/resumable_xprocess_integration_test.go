@@ -20,7 +20,7 @@ import (
 // waited for one, so every session started with "!" was stuck (0.6.10, session
 // 595e01f2431dfaa9).
 func TestXProcSessionStartedWithALineTakesTheNextTurn(t *testing.T) {
-	t.Setenv("AB_TEST_OR_KEY", "test-key-value-resumable")
+	t.Parallel()
 	folder := t.TempDir()
 	var mu sync.Mutex
 	var bodies []string
@@ -34,6 +34,7 @@ func TestXProcSessionStartedWithALineTakesTheNextTurn(t *testing.T) {
 	}))
 	t.Cleanup(upstream.Close)
 	x := startServerEnv(t, []string{"AGENTBUS_TEST_OPENROUTER_UPSTREAM=" + upstream.URL})
+	x.setModelKey("openrouter", testORKey)
 	code, raw := x.post("/api/v0/agents", map[string]any{"mode": "direct", "name": "GLM", "harness": "opencode",
 		"access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"})
 	var ag struct {
@@ -51,7 +52,7 @@ func TestXProcSessionStartedWithALineTakesTheNextTurn(t *testing.T) {
 			f = c
 		}
 	}
-	code, raw = x.post("/api/v0/workspaces", map[string]any{"machine": f.Machine, "folder_ref": f.Ref, "sandbox": true})
+	code, raw = x.post("/api/v0/workspaces", map[string]any{"machine": f.Machine, "folder_ref": f.Ref, "mode": "copy"})
 	var w struct {
 		Workspace string `json:"workspace"`
 	}

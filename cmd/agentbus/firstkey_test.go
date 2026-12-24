@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"io/fs"
@@ -18,12 +20,22 @@ import (
 	"github.com/staysup/agentbus/redact"
 )
 
+// ofPerson are the keys of ks that are no agent's.
+func ofPerson(ks []queue.Key) (out []queue.Key) {
+	for _, k := range ks {
+		if k.Agent == "" {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
 func keysService(t *testing.T, home string) *service {
 	t.Helper()
-	t.Setenv("ANTHROPIC_BASE_URL", "")
-	t.Setenv("OPENAI_BASE_URL", "")
+	ownEnv(t).Setenv("ANTHROPIC_BASE_URL", "")
+	ownEnv(t).Setenv("OPENAI_BASE_URL", "")
 	loginFake(t)
-	svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
+	svc, err := startT(t, config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf})
 	if err != nil {
 		t.Fatal(err)
@@ -49,6 +61,7 @@ func keyCall(t *testing.T, svc *service, key, method, path, body string) (int, s
 // An upgrade: the token an older control made becomes key one, kept as a
 // hash, and still works; nothing breaks. The next start makes no other.
 func TestUpgradeTurnsTheOldTokenIntoKeyOne(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	const old = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	if err := os.WriteFile(filepath.Join(home, tokenFile), []byte(old+"\n"), 0o600); err != nil {
@@ -60,12 +73,12 @@ func TestUpgradeTurnsTheOldTokenIntoKeyOne(t *testing.T) {
 	}
 	code, raw := keyCall(t, svc, old, "GET", "/api/v0/keys", "")
 	var l struct{ Keys []queue.Key }
-	if code != http.StatusOK || json.Unmarshal([]byte(raw), &l) != nil || len(l.Keys) != 1 || l.Keys[0].Name != firstKeyName {
+	if code != http.StatusOK || json.Unmarshal([]byte(raw), &l) != nil || len(ofPerson(l.Keys)) != 1 || l.Keys[0].Name != firstKeyName {
 		t.Fatalf("keys after the upgrade: %d %s", code, raw)
 	}
 	svc.stop()
 	svc2 := keysService(t, home)
-	if code, raw := keyCall(t, svc2, old, "GET", "/api/v0/keys", ""); code != http.StatusOK || strings.Count(raw, `"id"`) != 1 {
+	if code, raw := keyCall(t, svc2, old, "GET", "/api/v0/keys", ""); code != http.StatusOK || json.Unmarshal([]byte(raw), &l) != nil || len(ofPerson(l.Keys)) != 1 {
 		t.Fatalf("keys after a restart: %d %s", code, raw)
 	}
 }
@@ -74,6 +87,7 @@ func TestUpgradeTurnsTheOldTokenIntoKeyOne(t *testing.T) {
 // is now a key the person may revoke. A revoked key must leave nothing it
 // could sign (found in review, 2026-12-09).
 func TestUpgradeTurnKeysDeriveFromNoKey(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	const old = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 	if err := os.WriteFile(filepath.Join(home, tokenFile), []byte(old+"\n"), 0o600); err != nil {
@@ -96,14 +110,19 @@ func TestUpgradeTurnKeysDeriveFromNoKey(t *testing.T) {
 // gone from the data folder, a start pins its hash, so the value is hidden
 // wherever it appears: revoked or not, never seen by this process before.
 func TestOldKeyHiddenByItsHash(t *testing.T) {
+	t.Parallel()
 	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer q.Close()
-	// Made up, and never pinned by value in this process.
-	const old = "0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9"
-	k, _, err := q.CreateKey(queue.DefaultTeam, firstKeyName, false, "", api.HashOf(old), time.Now())
+	// Made up for this run, so never pinned in this process: redact.Known
+	// is the process's, and a fixed value stayed pinned from the run
+	// before under -count=2.
+	raw := make([]byte, 32)
+	rand.Read(raw)
+	old := hex.EncodeToString(raw)
+	k, _, err := q.CreateKey(queue.DefaultTeam, firstKeyName, false, "direct", "", api.HashOf(old), time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,6 +146,7 @@ func TestOldKeyHiddenByItsHash(t *testing.T) {
 // and never prints it, since the output may be a log (found in review,
 // 2026-12-09).
 func TestFirstKeyPrintedOnATerminalOnly(t *testing.T) {
+	t.Parallel()
 	const key = "abp_00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 	const file = "/data/token"
 	if got := firstKeyOutput(key, file, true); strings.Count(got, key) != 1 {
@@ -184,6 +204,7 @@ func signInWith(t *testing.T, svc *service, code string) string {
 // token file (0600) for the person to save, and only its hash is kept: once
 // the person removes the file, the key still works.
 func TestFirstKeyWorksAfterItsFileIsRemoved(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := keysService(t, home)
 	key := readToken(t, home)
@@ -221,15 +242,16 @@ func TestFirstKeyWorksAfterItsFileIsRemoved(t *testing.T) {
 // machine still makes a sign-in link, with no key, and the link signs the
 // cockpit in: the way back in. A start after that makes no new first key.
 func TestOpenSignsInWithEveryKeyRevoked(t *testing.T) {
+	t.Parallel()
 	home := shortHome(t)
 	svc := keysService(t, home)
-	if say := svc.listenOpen(home, kernelPeerUID); say != "" {
+	if say := svc.listenOpen(home, kernelPeerUID, true); say != "" {
 		t.Fatal(say)
 	}
 	key := readToken(t, home)
 	code, raw := keyCall(t, svc, key, "GET", "/api/v0/keys", "")
 	var l struct{ Keys []queue.Key }
-	if code != http.StatusOK || json.Unmarshal([]byte(raw), &l) != nil || len(l.Keys) != 1 {
+	if code != http.StatusOK || json.Unmarshal([]byte(raw), &l) != nil || len(ofPerson(l.Keys)) != 1 {
 		t.Fatalf("keys: %d %s", code, raw)
 	}
 	if code, raw := keyCall(t, svc, key, "DELETE", "/api/v0/keys/"+l.Keys[0].ID, ""); code != http.StatusNoContent {
@@ -244,7 +266,7 @@ func TestOpenSignsInWithEveryKeyRevoked(t *testing.T) {
 	signIn := func(svc *service) {
 		t.Helper()
 		rc, out, errb := runOpenTest(home, nil)
-		m := regexp.MustCompile(`/\?t=([0-9a-f]+)`).FindStringSubmatch(out)
+		m := regexp.MustCompile(`(?:/\?t=|"code":")([0-9a-f]+)`).FindStringSubmatch(out)
 		if rc != 0 || m == nil {
 			t.Fatalf("agentbus open with every key revoked: %d %q %q", rc, out, errb)
 		}
@@ -264,7 +286,7 @@ func TestOpenSignsInWithEveryKeyRevoked(t *testing.T) {
 		t.Error("a clean stop left the socket")
 	}
 	svc2 := keysService(t, home)
-	if say := svc2.listenOpen(home, kernelPeerUID); say != "" {
+	if say := svc2.listenOpen(home, kernelPeerUID, true); say != "" {
 		t.Fatal(say)
 	}
 	if svc2.newKey != "" {
@@ -280,6 +302,7 @@ func TestOpenSignsInWithEveryKeyRevoked(t *testing.T) {
 // and never holds its value. No file of the data folder holds a made key's
 // value, and none but the token file the first key's.
 func TestKeyCallsAreLoggedByName(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := keysService(t, home)
 	first := readToken(t, home)

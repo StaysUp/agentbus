@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
@@ -74,8 +75,9 @@ func rootedState(list []harness.StatePath) []wall.Rooted {
 	return out
 }
 
-// wallEngineEnv is wallEngine with env as its WallEnv (nil: none).
-func wallEngineEnv(t *testing.T, script string, build func(Wall, []string) ([]string, string, error), env func([]string) []string) (*Engine, *store.Store) {
+// wallEngineEnv is wallEngine with env as its WallEnv (nil: none), and
+// each of more applied to its Config before the engine is made.
+func wallEngineEnv(t *testing.T, script string, build func(Wall, []string) ([]string, string, error), env func([]string) []string, more ...func(*Config)) (*Engine, *store.Store) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), settings.PolicyFile)
 	writePerm(t, path, "")
@@ -84,16 +86,22 @@ func wallEngineEnv(t *testing.T, script string, build func(Wall, []string) ([]st
 	if err != nil {
 		t.Fatal(err)
 	}
-	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)),
+	var tempRoot string // the wall hides the root the engine got
+	cfg := Config{TurnTempRoot: testTurnTempRoot(t), TurnTempOwner: "test", Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", script, "sh"}}, nil
 		},
-		Wall: build, WallEnv: env, WallFolders: func() ([]string, string) { return []string{copies}, data }, WallFiles: filepath.Join(data, "walls"),
+		Wall: build, WallEnv: env, WallFolders: func() ([]string, []string) { return []string{copies, tempRoot}, []string{data} }, WallFiles: filepath.Join(data, "walls"),
 		RunLog: func(_ string, b []byte) {
 			runLogMu.Lock()
 			runLog.Write(b)
 			runLogMu.Unlock()
-		}})
+		}}
+	for _, m := range more {
+		m(&cfg)
+	}
+	tempRoot = cfg.TurnTempRoot
+	e, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +172,7 @@ func TestCopyTurnRunsInWall(t *testing.T) {
 			var got Wall
 			var gotArgv []string
 			calls := 0
-			e, st := wallEngine(t, `pwd > ran; printf '%s\n' "$@" > args; env > env`,
+			e, st := wallEngine(t, `pwd > ran; `+argsScript+` > args; env > env`,
 				func(w Wall, argv []string) ([]string, string, error) {
 					calls++
 					got, gotArgv = w, argv
@@ -183,10 +191,21 @@ func TestCopyTurnRunsInWall(t *testing.T) {
 			if calls != 1 {
 				t.Fatalf("the wall was built %d times, want once", calls)
 			}
-			if gotArgv[0] != "/bin/sh" || !strings.HasSuffix(gotArgv[len(gotArgv)-1], "hi") {
+			// The prompt is the last argument, or on stdin for a harness
+			// that reads it there (harness.StdinPrompter), and then nowhere
+			// in the command line.
+			wantArgv := []string{"/bin/sh", "-c", `pwd > ran; ` + argsScript + ` > args; env > env`, "sh"}
+			if _, stdin := harness.StdinPrompt(h, harness.Turn{}); stdin {
+				if len(gotArgv) < len(wantArgv) || !slices.Equal(gotArgv[:len(wantArgv)], wantArgv) || slices.Contains(gotArgv, "hi") {
+					t.Fatalf("the wall was handed %q, want the harness's whole command line, no prompt", gotArgv)
+				}
+			} else if gotArgv[0] != "/bin/sh" || !strings.HasSuffix(gotArgv[len(gotArgv)-1], "hi") {
 				t.Fatalf("the wall was handed %q, want the harness's whole command line", gotArgv)
 			}
-			tmp := filepath.Join(temps, turn.Session)
+			tmp := turn.temp
+			if !strings.HasPrefix(tmp, e.TurnTemps()+"/") {
+				t.Fatalf("the turn's own temp folder %q is not in the runner's %s", tmp, e.TurnTemps())
+			}
 			if got.Level != WallCopy || got.Folder != folder || !slices.Contains(got.Keep, cache) || !slices.Contains(got.Keep, tmp) {
 				t.Fatalf("wall %+v, want copy in %s, %s and %s kept", got, folder, cache, tmp)
 			}
@@ -206,7 +225,7 @@ func TestCopyTurnRunsInWall(t *testing.T) {
 			if got.Home != want {
 				t.Fatalf("the wall's HOME %s, want %s", got.Home, want)
 			}
-			if !strings.HasPrefix(got.Dir, e.cfg.WallFiles+"/") || got.Data == "" || !strings.HasPrefix(e.cfg.WallFiles, got.Data+"/") {
+			if !strings.HasPrefix(got.Dir, e.cfg.WallFiles+"/") || len(got.Data) != 1 || !strings.HasPrefix(e.cfg.WallFiles, got.Data[0]+"/") {
 				t.Errorf("the wall's own folder %s is not in the data folder's walls %s (data %q)", got.Dir, e.cfg.WallFiles, got.Data)
 			}
 			if _, err := os.Stat(got.Dir); !errors.Is(err, os.ErrNotExist) {
@@ -230,12 +249,15 @@ func TestCopyTurnRunsInWall(t *testing.T) {
 				}
 			}
 			for _, v := range []string{"TMPDIR", "TMP", "TEMP", "TEMPDIR", "GOTMPDIR", "CLAUDE_CODE_TMPDIR"} {
-				if !slices.Contains(strings.Split(string(env), "\n"), v+"="+tmp) {
-					t.Errorf("the turn's %s is not its own temp folder %s", v, tmp)
+				if !slices.Contains(strings.Split(string(env), "\n"), v+"="+tmp+"/") {
+					t.Errorf("the turn's %s is not its own temp folder %s/", v, tmp)
 				}
 			}
-			if fi, err := os.Stat(tmp); err != nil || !fi.IsDir() {
-				t.Errorf("the turn's own temp folder was not made: %v", err)
+			if !slices.Contains(strings.Split(string(env), "\n"), "TMPPREFIX="+filepath.Join(tmp, "zsh")) {
+				t.Errorf("the turn's TMPPREFIX is not in its own temp folder %s", tmp)
+			}
+			if _, err := os.Stat(tmp); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the turn's own temp folder is left after the turn: %v", err)
 			}
 			ts := turnStarted(t, st, turn.ID)
 			if ts.Wall == nil || ts.Wall.Level != "copy" || ts.Wall.Engine != "srt" || ts.Wall.Settings != "sum-"+name {
@@ -267,10 +289,11 @@ func TestCopyTurnRunsInWall(t *testing.T) {
 	}
 }
 
-// A Copy turn has no permission rules: a forbid and an ask list of the
-// person's do not reach it, and the gateway does not guard it. Nor is a
-// Direct turn: rules apply only in Sandbox (his call, 2026-11-30;
-// TestSandboxTurnKeepsTheRules has the guarded one).
+// A Copy turn has no allow or ask rules of the person's, and nor has a
+// Direct turn: those apply only in Sandbox (his call, 2026-11-30;
+// TestSandboxTurnKeepsTheRules has the Sandbox one). The person's forbid
+// list reaches both, and the gateway guards them by it: a forbid applies in
+// every mode (his decision, 2026-12-21).
 func TestCopyTurnHasNoRules(t *testing.T) {
 	t.Setenv("HOME", realDir(t))
 	path := filepath.Join(t.TempDir(), settings.PolicyFile)
@@ -279,7 +302,7 @@ func TestCopyTurnHasNoRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)),
+	e, err := New(Config{TurnTempRoot: testTurnTempRoot(t), TurnTempOwner: "test", Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", `while [ ! -f go ]; do sleep 0.05; done`}}, nil
 		},
@@ -291,18 +314,25 @@ func TestCopyTurnHasNoRules(t *testing.T) {
 	for _, c := range []struct {
 		copy    bool
 		guarded bool
-	}{{true, false}, {false, false}} {
+	}{{true, true}, {false, true}} {
 		folder := realDir(t)
 		turn, err := e.Start(Request{Harness: "claude", Folder: folder, Copy: c.copy, Temp: realDir(t), Prompt: "hi"})
 		if err != nil {
 			t.Fatalf("Start copy=%v: %v", c.copy, err)
 		}
 		forbid := e.Forbid(turn.Session, turn.ID)
-		live := e.Unlisted(turn.Session, turn.ID) != 0 // Ask: a live, guarded turn
+		holds := e.Unlisted(turn.Session, turn.ID) == gateway.Ask
+		ask := e.Ask(turn.Session, turn.ID)
 		os.WriteFile(filepath.Join(folder, "go"), nil, 0o600)
 		<-turn.Done()
-		if c.guarded != (len(forbid) > 0 && live) {
-			t.Errorf("copy=%v: forbid %q, guarded %v, want guarded %v", c.copy, forbid, live, c.guarded)
+		if c.guarded != (len(forbid) > 0) || strings.Join(forbid, ",") != "git push" {
+			t.Errorf("copy=%v: forbid %q, want guarded %v by the person's forbid", c.copy, forbid, c.guarded)
+		}
+		if holds {
+			t.Errorf("copy=%v: a command on no list waits for a person; nothing does outside Sandbox", c.copy)
+		}
+		if len(ask) != 0 {
+			t.Errorf("copy=%v: ask %q, want none outside Sandbox", c.copy, ask)
 		}
 	}
 }
@@ -321,11 +351,11 @@ func TestCopyWallHidesTheDataFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got Wall
-	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)),
+	e, err := New(Config{TurnTempRoot: testTurnTempRoot(t), TurnTempOwner: "test", Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", "true"}}, nil
 		},
-		WallFolders: func() ([]string, string) { return []string{copies}, data }, WallFiles: filepath.Join(data, "walls"),
+		WallFolders: func() ([]string, []string) { return []string{copies}, []string{data} }, WallFiles: filepath.Join(data, "walls"),
 		Wall: func(w Wall, argv []string) ([]string, string, error) {
 			got = w
 			return argv, "s", os.Mkdir(w.Dir, 0o700)
@@ -339,7 +369,7 @@ func TestCopyWallHidesTheDataFolder(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 	<-turn.Done()
-	if got.Data != data || len(got.Read) != 0 || !slices.Equal(got.Own, []string{copies}) {
+	if !slices.Equal(got.Data, []string{data}) || len(got.Read) != 0 || !slices.Equal(got.Own, []string{copies}) {
 		t.Fatalf("wall data %q read %q own %q, want data %s hidden and nothing more read in %s", got.Data, got.Read, got.Own, data, copies)
 	}
 }
@@ -382,7 +412,13 @@ func TestCopyTurnRefusedWithoutItsOwnTemp(t *testing.T) {
 		built = true
 		return argv, "", nil
 	})
-	_, err := e.Start(Request{Harness: "opencode", Folder: folder, Copy: true, Prompt: "hi"})
+	// No root, and none pinned at New: the pin is read from the root as
+	// it was pinned (rootPathOf), so clearing the config alone keeps it.
+	e.temps.mu.Lock()
+	e.cfg.TurnTempRoot = ""
+	e.unpinLocked()
+	e.temps.mu.Unlock()
+	_, err := e.Start(Request{Harness: "opencode", Folder: folder, Copy: true, Temp: realDir(t), Prompt: "hi"})
 	var r *Refusal
 	if !errors.As(err, &r) || r.Msg != noTemp {
 		t.Fatalf("Start: %v, want %q", err, noTemp)
@@ -433,7 +469,8 @@ func TestCopyWallRealSrt(t *testing.T) {
 }
 
 // copyWallScript is the stand-in harness of a Copy wall test: it writes the
-// copy, its $TMPDIR (and says which it is), a folder elsewhere, the person's
+// copy, its $TMPDIR (and says which it is, and that the write landed: the
+// folder goes with the turn), a folder elsewhere, the person's
 // folder (itself and from a child process) and .git/hooks in the copy, then
 // done. Each write is a subshell
 // of its own: in a POSIX sh a redirection error on the special builtin ":"
@@ -441,7 +478,7 @@ func TestCopyWallRealSrt(t *testing.T) {
 // (seen live with real srt, 2026-11-29).
 func copyWallScript(mine, elsewhere string) string {
 	write := func(path string) string { return `( : > ` + path + ` ) 2>/dev/null; ` }
-	return `echo "in the wall: $(pwd)" >&2; ` + write("in-copy") + `echo "$TMPDIR" > tmpdir; ` + write(`"$TMPDIR"/scratch`) + write(elsewhere+"/out") + write(mine+"/mine") +
+	return `echo "in the wall: $(pwd)" >&2; ` + write("in-copy") + `echo "$TMPDIR" > tmpdir; ` + `( : > "$TMPDIR"/scratch && : > in-tmpdir ) 2>/dev/null; ` + write(elsewhere+"/out") + write(mine+"/mine") +
 		write(".git/hooks/pre-commit") + `( sh -c ': > ` + mine + `/child' ) 2>/dev/null; echo done > done; echo "at its end" >&2`
 }
 
@@ -452,8 +489,7 @@ func checkCopyWall(t *testing.T, st *store.Store, turn, folder, mine, elsewhere 
 	if _, err := os.Stat(filepath.Join(folder, "done")); err != nil {
 		t.Fatalf("the turn did not run to its end in the wall: %v\n%s", err, turnRecord(t, st, turn))
 	}
-	tmp, _ := os.ReadFile(filepath.Join(folder, "tmpdir"))
-	for _, p := range []string{filepath.Join(folder, "in-copy"), filepath.Join(strings.TrimSpace(string(tmp)), "scratch")} {
+	for _, p := range []string{filepath.Join(folder, "in-copy"), filepath.Join(folder, "in-tmpdir")} {
 		if _, err := os.Stat(p); err != nil {
 			t.Errorf("a write the Copy wall allows was refused: %s", p)
 		}
@@ -523,7 +559,7 @@ func TestWalledTurnStartsWithTheWallsEnvironment(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)),
+		e, err := New(Config{TurnTempRoot: testTurnTempRoot(t), TurnTempOwner: "test", Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 			Wire: func(string, string, Access) (Launch, error) {
 				return Launch{Path: "/bin/sh", Args: []string{"-c", `echo "options=${NODE_OPTIONS-unset} held=${AGENTBUS_WALL_ENV_NODE_OPTIONS-unset}" > env.txt`, "sh"}}, nil
 			},
@@ -531,7 +567,7 @@ func TestWalledTurnStartsWithTheWallsEnvironment(t *testing.T) {
 				return argv, strings.Repeat("0", 64), os.Mkdir(w.Dir, 0o700)
 			},
 			WallEnv:     wall.Environ,
-			WallFolders: func() ([]string, string) { return []string{realDir(t)}, data }, WallFiles: filepath.Join(data, "walls")})
+			WallFolders: func() ([]string, []string) { return []string{realDir(t)}, []string{data} }, WallFiles: filepath.Join(data, "walls")})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -597,12 +633,12 @@ func TestOwnLoginWallRealSrt(t *testing.T) {
 	}
 	script := `cat "$HOME/.claude/.credentials.json" > read-login 2>/dev/null; cat "` + data + `/token" > read-data 2>/dev/null; echo done > done`
 	build, wallEnv := realSrt(t)
-	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)),
+	e, err := New(Config{TurnTempRoot: testTurnTempRoot(t), TurnTempOwner: "test", Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", script, "sh"}}, nil
 		},
 		Wall: build, WallEnv: wallEnv,
-		WallFolders: func() ([]string, string) { return []string{copies}, data }, WallFiles: filepath.Join(copies, "walls")})
+		WallFolders: func() ([]string, []string) { return []string{copies}, []string{data} }, WallFiles: filepath.Join(copies, "walls")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -674,7 +710,7 @@ func TestRealSrtTestsWireTheRunnersTemp(t *testing.T) {
 	if node != strings.TrimSpace(os.TempDir()) {
 		t.Errorf("the wall's Node.js starts with TMPDIR %q, want the runner's own %q", node, os.TempDir())
 	}
-	if want := filepath.Join(temp, turn.Session); held != want {
+	if want := turn.temp + "/"; held != want {
 		t.Errorf("the turn's TMPDIR held for its command is %q, want %q", held, want)
 	}
 }

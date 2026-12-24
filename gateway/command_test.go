@@ -295,3 +295,40 @@ func TestForbiddenSeesAnOptionsValueInItsWord(t *testing.T) {
 		t.Errorf("tar --use-compress-program=xz: %v, want allowed", d)
 	}
 }
+
+// A word with a part known only at run time is probed by what is read of it:
+// the shell line of its literal parts, and the run of words from it when its
+// name is read exactly ("$HOME/bin/gzip" is gzip).
+func TestForbiddenSeesAWordWithARunTimePart(t *testing.T) {
+	r := Rules{Allow: []string{"*"}, Forbid: []string{"git push"}, Unlisted: Ask}
+	for _, line := range []string{
+		`ssh host "git push $R"`,
+		`ssh host "cd $D && git push"`,
+		`watch "git push $R"`,
+		`rsync --rsh="git push $R" a b`,
+		`ssh host "if $C; then git push; fi"`,
+		`ssh host "git push $(cat f)"`,
+	} {
+		if d, rule := DecideCommand(r, line); d != Refuse || rule != "git push" {
+			t.Errorf("%s: %v %q, want refused by git push", line, d, rule)
+		}
+	}
+	r.Forbid = []string{"gzip"}
+	for _, line := range []string{
+		`tar -I "gzip $L" -cf a.tar x`,
+		`tar -I"gzip $L" -cf a.tar x`,
+		`tar -I "$HOME/bin/gzip" -cf a.tar x`,
+		`PAGER="gzip $L" man ls`,
+		`ssh -o "ProxyCommand=gzip $H" host`,
+		`tar "--$F=gzip" -cf a.tar x`,
+	} {
+		if d, rule := DecideCommand(r, line); d != Refuse || rule != "gzip" {
+			t.Errorf("%s: %v %q, want refused by gzip", line, d, rule)
+		}
+	}
+	for _, line := range []string{`ssh host "$CMD"`, `tar -I "xz $L" -cf a.tar x`, `ssh host "${X}gzip -d f"`, `tar -I"$X" -cf a.tar x`, `curl "$API/items?a=1&b=$N"`} {
+		if d, _ := DecideCommand(r, line); d != Allow {
+			t.Errorf("%s: %v, want allowed", line, d)
+		}
+	}
+}

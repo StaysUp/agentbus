@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/workspace"
 )
@@ -48,6 +49,7 @@ func appliedID(j queue.Job) string { return "evt_ta_" + j.ID }
 func discardID(j queue.Job) string { return "evt_wd_" + j.ID }
 func closedID(j queue.Job) string  { return "evt_wx_" + j.ID }
 func keptID(j queue.Job) string    { return "evt_wk_" + j.ID }
+func removedID(j queue.Job) string { return "evt_rm_" + j.ID }
 func updateID(j queue.Job) string  { return "evt_wu_" + j.ID }
 
 // turnUpdateID is the id of the workspace.updated of the i-th update turn
@@ -73,6 +75,8 @@ func OutcomeID(j queue.Job) string {
 		return updateID(j)
 	case queue.KindClose, queue.KindPutAway:
 		return closedID(j)
+	case queue.KindRemove:
+		return removedID(j)
 	}
 	return ""
 }
@@ -339,6 +343,26 @@ func keepOutcomes(rec Recorder, j queue.Job, f queue.Finish) (kept json.RawMessa
 			return nil, err
 		}
 		res.Refused, res.ClosedEvent, moved = "", e.ID, true
+	case queue.KindRemove:
+		e, ok := RemovedOf(j, res, now)
+		if !ok || res.RemovedEvent != "" {
+			break
+		}
+		// The copy is gone as after a close: the workspace's applied state
+		// starts over. Before files.removed, so a reader of that one finds
+		// the workspace closed. It is so whatever became of the home,
+		// and only when this removal was to take the copy.
+		if d := j.Spec.Remove; d.Copy && res.CopyGone {
+			c := event.Event{ID: closedID(j), Kind: event.WorkspaceClosed, Time: now, Workspace: string(d.Workspace), Removed: e.Removed}
+			if _, err := rec.AppendOnce(c); err != nil {
+				return nil, err
+			}
+			res.ClosedEvent = c.ID
+		}
+		if _, err := rec.AppendOnce(e); err != nil {
+			return nil, err
+		}
+		res.Refused, res.Status, res.Removed, res.RemovedEvent, moved = "", 0, nil, e.ID, true
 	case queue.KindFolder:
 		// Folders a person typed were checked and registered on their
 		// machine's runner. folder.registered records each becoming known to
@@ -354,7 +378,8 @@ func keepOutcomes(rec Recorder, j queue.Job, f queue.Finish) (kept json.RawMessa
 		if j.State != queue.Finished {
 			break
 		}
-		res.Workspace = ""
+		// Places, like Workspace, is control's: rebuilt on each pass.
+		res.Workspace, res.Places = "", nil
 		refs := res.FolderRefs
 		if len(refs) == 0 && res.FolderRef != "" {
 			refs = []string{res.FolderRef}
@@ -396,6 +421,10 @@ func keepOutcomes(rec Recorder, j queue.Job, f queue.Finish) (kept json.RawMessa
 			return nil, err
 		}
 		res.Workspace, moved = e.Workspace, true
+		// A turn that waited for it gets its folders (queue/awaits.go).
+		for _, f := range e.Folders {
+			res.Places = append(res.Places, workspace.Place{Name: ids.FolderName(f.Name), Ref: f.FolderRef})
+		}
 	case queue.KindUpdate:
 		if res.UpdatedEvent != "" || res.FailedEvent != "" {
 			break
@@ -525,7 +554,7 @@ func EventChanges(c *workspace.Changes) *event.TurnChanges {
 		return nil
 	}
 	out := &event.TurnChanges{Isolated: c.From != "" && c.To != "", From: c.From, To: c.To, Count: c.Count,
-		Truncated: c.Truncated, Partial: c.Partial, DiffsCut: c.DiffsCut, ContentLeftOut: c.ContentLeftOut, Error: c.Error,
+		Truncated: c.Truncated, Partial: c.Partial, DiffsCut: c.DiffsCut, DiffsWhy: c.DiffsWhy, ContentLeftOut: c.ContentLeftOut, Error: c.Error,
 		Files: make([]event.ChangedFile, len(c.Files))}
 	for i, f := range c.Files {
 		out.Files[i] = event.ChangedFile{Path: f.Path, Change: f.Change, Size: f.Size, SHA256: f.SHA256,
@@ -541,7 +570,7 @@ func WorkspaceChanges(c *event.TurnChanges) *workspace.Changes {
 		return nil
 	}
 	out := &workspace.Changes{Kind: workspace.KindSnapshot, From: c.From, To: c.To, Count: c.Count, Truncated: c.Truncated,
-		Partial: c.Partial, DiffsCut: c.DiffsCut, ContentLeftOut: c.ContentLeftOut, Error: c.Error,
+		Partial: c.Partial, DiffsCut: c.DiffsCut, DiffsWhy: c.DiffsWhy, ContentLeftOut: c.ContentLeftOut, Error: c.Error,
 		Files: make([]workspace.Change, len(c.Files))}
 	for i, f := range c.Files {
 		out.Files[i] = workspace.Change{Path: f.Path, Change: f.Change, Size: f.Size, SHA256: f.SHA256,

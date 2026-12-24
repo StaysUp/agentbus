@@ -11,7 +11,7 @@ import (
 // session, as POST /api/v0/commands does.
 func commandIn(t *testing.T, q *Queue, ws ids.WorkspaceID, session, asking, line string) Job {
 	t.Helper()
-	c, created, err := q.CreateCommand(DefaultTeam, "", Spec{Session: ids.SessionID(session), Workspace: ws, Machine: conA, Isolate: true,
+	c, created, err := q.CreateCommand(DefaultTeam, "", Spec{Harness: "claude", Session: ids.SessionID(session), Workspace: ws, Machine: conA, Isolate: true,
 		Command: line, CommandTimeout: 60},
 		Links{Chain: &Chain{Root: session, Depth: 1, By: asking}}, Limits{},
 		&Delivery{Session: session, Maker: Maker{Session: session, Turn: asking}})
@@ -36,12 +36,12 @@ func startTaken(t *testing.T, q *Queue, rn Runner) (Job, Attempt) {
 // close does; and a second command waits for the first.
 func TestCommandLane(t *testing.T) {
 	q, _ := open(t)
-	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	ws, sess := ids.WorkspaceID(first.Session), first.Session
 
-	asking := makeJob(t, q, Spec{Session: ids.SessionID(sess)})
+	asking := makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(sess)})
 	aj, aa := startTaken(t, q, rn)
 	if aj.ID != asking.ID {
 		t.Fatalf("took %s, want the asking turn", aj.ID)
@@ -50,7 +50,7 @@ func TestCommandLane(t *testing.T) {
 	if !strings.HasPrefix(c.Turn, "c_") || c.Session != "" || c.Kind != KindExec {
 		t.Fatalf("the command's job: kind %s turn %s session %q", c.Kind, c.Turn, c.Session)
 	}
-	if ahead, err := q.TurnsAhead(DefaultTeam, c.ID); err != nil || len(ahead) != 1 || ahead[0].ID != asking.ID {
+	if ahead, err := q.TurnsAhead(DefaultTeam, c.ID); err != nil || len(ahead) != 1 || ahead[0] != asking.ID {
 		t.Fatalf("the command waits for %+v (%v), want the asking turn", ahead, err)
 	}
 	if got := takes(t, q, rn); got != "" {
@@ -71,7 +71,7 @@ func TestCommandLane(t *testing.T) {
 		t.Fatalf("took %s (%s), want the command", cj.ID, cj.Kind)
 	}
 	// While it runs: the person's next turn does not wait for it.
-	next := makeJob(t, q, Spec{Session: ids.SessionID(sess)})
+	next := makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(sess)})
 	if ahead, err := q.TurnsAhead(DefaultTeam, next.ID); err != nil || len(ahead) != 0 {
 		t.Fatalf("the person's turn waits for %+v (%v), want nothing", ahead, err)
 	}
@@ -93,8 +93,8 @@ func TestCommandLane(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitsFor := map[string]bool{}
-	for _, j := range ahead {
-		waitsFor[j.ID] = true
+	for _, id := range ahead {
+		waitsFor[id] = true
 	}
 	if !waitsFor[c.ID] || !waitsFor[c2.ID] {
 		t.Fatalf("the close waits for %+v, want both commands among them", ahead)
@@ -141,13 +141,13 @@ func TestCommandLane(t *testing.T) {
 // turn's commands past the old per-turn count of 10 each run.
 func TestCommandsPastTheOldPerTurnCountRun(t *testing.T) {
 	q, _ := open(t)
-	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	ws, sess := ids.WorkspaceID(first.Session), first.Session
 	lim := Limits{}
 	mk := func() error {
-		_, _, err := q.CreateCommand(DefaultTeam, "", Spec{Session: ids.SessionID(sess), Workspace: ws, Command: "true"},
+		_, _, err := q.CreateCommand(DefaultTeam, "", Spec{Harness: "claude", Session: ids.SessionID(sess), Workspace: ws, Command: "true"},
 			Links{Chain: &Chain{Root: sess, Depth: 1, By: first.Turn}}, lim, &Delivery{Session: sess, Maker: Maker{Session: sess, Turn: first.Turn}})
 		return err
 	}
@@ -165,7 +165,7 @@ func ptr[T any](v T) *T { return &v }
 // no agent (review P2, 2026-11-27).
 func TestOwnerOnOverACommandDelivers(t *testing.T) {
 	q, _ := open(t)
-	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", AgentID: "a_1", FolderRef: refX, Machine: conA, Isolate: true})
 	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	ws, sess := ids.WorkspaceID(first.Session), first.Session
@@ -206,19 +206,19 @@ func TestOwnerOnOverACommandDelivers(t *testing.T) {
 // command does not start beside that turn, though the turn was made after it.
 func TestCommandIsDelegatedInTheLane(t *testing.T) {
 	q, _ := open(t)
-	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	ws, sess := ids.WorkspaceID(first.Session), first.Session
 
-	asking := makeJob(t, q, Spec{Session: ids.SessionID(sess)})
+	asking := makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(sess)})
 	_, aa := startTaken(t, q, rn)
 	c := commandIn(t, q, ws, sess, asking.Turn, "make gate")
-	person := makeJob(t, q, Spec{Session: ids.SessionID(sess)})
+	person := makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(sess)})
 	if _, err := q.End(rn.ID, aa.ID, aa.Number, Finish{Status: Finished, Result: mustResult(Result{Changeset: hexOf('2'), Checkpoint: "cp2"})}); err != nil {
 		t.Fatal(err)
 	}
-	if ahead, err := q.TurnsAhead(DefaultTeam, c.ID); err != nil || len(ahead) != 1 || ahead[0].ID != person.ID {
+	if ahead, err := q.TurnsAhead(DefaultTeam, c.ID); err != nil || len(ahead) != 1 || ahead[0] != person.ID {
 		t.Fatalf("the queued command waits for %+v (%v), want the person's later turn", ahead, err)
 	}
 	pj, pa := startTaken(t, q, rn)

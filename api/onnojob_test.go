@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/queue/queuetest"
 	"github.com/staysup/agentbus/run"
 )
 
@@ -18,12 +19,13 @@ func onEnv(t *testing.T) (*env, *queue.Queue) {
 	grants := map[string]run.Grant{"abr_copy": {Session: "s_asker", Turn: "t_copy", Root: "s_asker"}}
 	e, _ := rulesEnv(t, grants)
 	seedReach(t, e.store)
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := queuetest.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { q.Close() })
 	e.api.cfg.Queue = q
+	e.api.cfg.Keys = keysIn(q, token)
 	return e, q
 }
 
@@ -33,6 +35,7 @@ func onEnv(t *testing.T) (*env, *queue.Queue) {
 // target when it names none. An on may not deliver in a circle, a session
 // must exist, and the body must name the event and the filter.
 func TestOnOverASession(t *testing.T) {
+	t.Parallel()
 	e, q := onEnv(t)
 	post := func(tok, body string, want int, says string) OnView {
 		t.Helper()
@@ -82,6 +85,7 @@ func TestOnOverASession(t *testing.T) {
 // send instead, for every token, and register nothing: the on over one turn
 // (POST /api/v0/ons with turn) and POST /api/v0/turns' delivery.
 func TestRemovedOnFormsAnswerGone(t *testing.T) {
+	t.Parallel()
 	e, q := onEnv(t)
 	for _, tok := range []string{token, "abr_copy"} {
 		code, out := callAs(t, e, tok, "POST", "/api/v0/ons", `{"turn":"t_x","session":"s_mine"}`)

@@ -30,10 +30,30 @@ const steerX = "also update the README when the tests pass"
 // call: it never reaches the model, though the runner may have heard of it.
 const withdrawnX = "never mind the changelog"
 
-func TestXProcSteer(t *testing.T) {
+// steerXRun is one case of TestXProcSteer: a format, in a Direct or a Copy
+// workspace.
+type steerXRun struct {
+	noteXCase
+	copy bool
+}
+
+func steerXRuns() []steerXRun {
+	var out []steerXRun
 	for _, c := range noteXCases() {
+		out = append(out, steerXRun{c, false})
+		c.name += "/copy"
+		out = append(out, steerXRun{c, true})
+	}
+	return out
+}
+
+// Each format in a Copy workspace too: the live check that found opencode's
+// steer never delivered (2026-12-09, opencode 2.1.1) ran in Copy, and Claude
+// had passed only in Direct.
+func TestXProcSteer(t *testing.T) {
+	t.Parallel()
+	for _, c := range steerXRuns() {
 		t.Run(c.name, func(t *testing.T) {
-			t.Setenv("AB_TEST_OR_KEY", "test-key-value-steer")
 			dir := t.TempDir()
 			gate, stop := filepath.Join(dir, "go"), filepath.Join(dir, "stop")
 			var mu sync.Mutex
@@ -60,6 +80,7 @@ func TestXProcSteer(t *testing.T) {
 			}
 
 			x := startServerEnv(t, []string{c.upstreamVar + "=" + upstream.URL}, c.harness)
+			x.setModelKey("openrouter", testORKey)
 			x.setAgentEnv(c.firstVar+"="+c.first, "ABTEST_FAKE_WAIT="+gate,
 				c.afterVar+"=["+c.step1+","+c.step2+"]", "ABTEST_FAKE_AFTER_UNTIL="+stop, "ABTEST_FAKE_AFTER_PROMPT=one")
 			x.addRunner("far", t.TempDir())
@@ -69,11 +90,23 @@ func TestXProcSteer(t *testing.T) {
 				agent = c.agent(x)
 			}
 			code, st := x.startTurnX(map[string]any{"agent": agent, "folder_ref": fs[0].Ref,
-				"machine": fs[0].Machine, "prompt": "one", "isolate": false})
+				"machine": fs[0].Machine, "prompt": "one", "isolate": c.copy})
 			if code/100 != 2 || st.Session == "" || st.Turn == "" {
 				t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
 			}
 			waitFor(t, "the turn's first call", func() bool { return len(seen()) >= 1 })
+			mode := "direct"
+			if c.copy {
+				mode = "copy"
+			}
+			var sv struct {
+				Session struct {
+					Mode string `json:"mode"`
+				} `json:"session"`
+			}
+			if code, raw := x.get("/api/v0/sessions/" + st.Session); code != 200 || json.Unmarshal(raw, &sv) != nil || sv.Session.Mode != mode {
+				t.Fatalf("the session, want mode %s: %d %s", mode, code, raw)
+			}
 
 			// The person sends a message while the turn works.
 			code, raw := x.post("/api/v0/turns", map[string]any{"session": st.Session, "prompt": steerX})

@@ -16,6 +16,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/staysup/agentbus/applied"
@@ -49,6 +50,16 @@ type RecordBatch struct {
 	// digest last.
 	Parts  []RecordPart `json:"parts,omitempty" doc:"Of a turn on its tool's own login: parts of the pieces of its model calls' bodies. Parts and bodies together at most 500."`
 	Bodies []RecordBody `json:"bodies,omitempty" doc:"Of a turn on its tool's own login: its model calls' kept requests and replies, each by the hash of its manifest piece."`
+	// EventPiece and EventParts carry one event too big for a batch, of any
+	// turn (protocol 19): its JSON is a piece, sent in parts as a body's
+	// pieces are, and the batch that names it holds no other event. Control
+	// joins the parts (parts.go) and, once the piece is whole and matches
+	// its hash, takes it as the batch's one event, by the same rules as any
+	// other, and answers the hash in Held. A piece not whole yet is no
+	// event: control answers the part it needs next, and holds the joined
+	// bytes in memory only, never on disk.
+	EventPiece string       `json:"event_piece,omitempty" doc:"The SHA-256 of one event's JSON that is too big for a batch, in hex. The batch holds no other event, and its event_parts are of this piece."`
+	EventParts []RecordPart `json:"event_parts,omitempty" doc:"Parts of event_piece, in order from the part control needs next. Control takes the event once its parts are whole, and answers its hash in held; the same parts after it took the event are answered held too. While control has no room for the event (other attempts' large events hold it), next names part 0 and no part is taken: send them again later. While it still stores the event for an earlier request, next names the first part sent: the same. A 5xx after the last part keeps the event on control, and the same parts again store it."`
 }
 
 // PartSize is the size of every part of a piece but its last. Its base64
@@ -87,12 +98,33 @@ type RecordBody struct {
 // CallManifest is a model call's kept request (store.CallContext), as the
 // runner's store holds it, every credential the runner handled hidden: its
 // top-level fields and its pieces, each a piece named by hash.
+//
+// A runner of protocol 13 names the whole top as one piece (Top). One of 14
+// sends it split (body.SplitTop) as TopParts: the skeleton's text between
+// placeholders, and the top's large values as pieces named by hash between
+// them. Control joins them, so it holds no piece of the whole top as well as
+// the call's row, and a large value it already holds is not sent again. The
+// manifest piece, one per call, still holds the skeleton's text and a hash
+// per large value.
 type CallManifest struct {
-	Vendor string        `json:"vendor"`
-	Time   time.Time     `json:"time"`
-	Size   int           `json:"size"`
-	Top    string        `json:"top"`
-	Pieces []RecordPiece `json:"pieces"`
+	Vendor   string        `json:"vendor"`
+	Time     time.Time     `json:"time"`
+	Size     int           `json:"size"`
+	Top      string        `json:"top,omitempty"`
+	TopParts []TopPart     `json:"top_parts,omitempty"`
+	Pieces   []RecordPiece `json:"pieces"`
+}
+
+// TopPart is one part of a CallManifest's top: text of its skeleton, or a
+// piece named by hash. Exactly one is set. Text is a JSON string, so control
+// hides its own credentials in it when it keeps the manifest
+// (store.KeepPiece), as it does in every other piece; base64 would hide
+// them from that (Fable t_22f2d2290ae8dee0 P2). A string carries only valid
+// UTF-8 byte for byte, so a runner sends a top whose text is not valid UTF-8
+// whole, in Top.
+type TopPart struct {
+	Text string `json:"text,omitempty"`
+	Hash string `json:"hash,omitempty"`
 }
 
 // RecordPiece is one piece of a CallManifest, by its hash.
@@ -125,8 +157,12 @@ var RunnerKinds = map[event.Kind]bool{
 	event.ToolRequested: true, event.ToolCompleted: true, event.TurnCompleted: true,
 	event.RunStarted: true, event.RunEnded: true, event.ContextAdded: true,
 	event.NetworkRefused: true, event.SchemaUnexpected: true, event.ReplayFailed: true,
-	event.HistoryShortened: true, event.HistoryCompacted: true,
-	event.ToolRefused: true, event.CallRefused: true, event.VendorCalled: true,
+	event.HistoryShortened: true, event.HistoryCompacted: true, event.NoteHeld: true,
+	// The run engine records a turn's start without part of its session's
+	// history beside its turn.started, in the batch that starts the turn
+	// (run/run.go): a kind left off here refused the turn's start.
+	event.HistoryMissing: true,
+	event.ToolRefused:    true, event.CallRefused: true, event.VendorCalled: true,
 	// A runner's gateway raises approval.requested when it holds an Ask, and
 	// records approval.decided itself when the hold times out or the agent
 	// disconnects (gateway/hold.go); both must reach control's record, so the
@@ -138,6 +174,9 @@ var RunnerKinds = map[event.Kind]bool{
 	// refused the whole batch, run.ended with it (found in review
 	// 2026-12-07, t_be441d7bc08a9c3d).
 	event.WallRefused: true,
+	// A runner tells an event too big for the record in its place
+	// (protocol 19).
+	event.RecordLeftOut: true,
 }
 
 // RecordAck answers a RecordBatch: how many events were new, and where each
@@ -170,6 +209,9 @@ type Recorder interface {
 	OtherTurns(exchange, session, turn string) (bool, error)
 	Continuation(session string) (store.Continuation, error)
 	TurnText(session, turn string) (prompt, reply string, found bool, err error)
+	// Turns lists turns as the record holds them: a turn's start and end,
+	// for how long a command line's turn ran (queue.SpanReader).
+	Turns(q store.TurnQuery) (store.TurnList, error)
 	// ApprovalEvents are every approval.requested and approval.decided, oldest
 	// first: the decision read (decision.go) derives a held approval's state
 	// from them.
@@ -189,6 +231,10 @@ type Recorder interface {
 	// OpenHoldsOfTurn are the runs of a turn the record saw start and not end
 	// (closeOpenRuns).
 	OpenHoldsOfTurn(turn string) ([]store.OpenHold, error)
+	// Last and RunsStartedBetween are what a LostCloser reads besides
+	// (CloseLost).
+	Last() int64
+	RunsStartedBetween(lo, hi int64) ([]string, error)
 	// Made says AgentBus made the session (queue.MadeReader): control puts
 	// it on every turn job in an existing session.
 	Made(session string) (bool, error)
@@ -208,8 +254,12 @@ type Recorder interface {
 	PieceBytes(hash string) ([]byte, bool, error)
 	// KeepPiece keeps a joined piece when its bytes, as sent, hash to hash:
 	// with control's credentials hidden, under their own hash, and hash
-	// reads them (PieceBytes).
+	// reads them (PieceBytes). It waits apart until a body uses it.
 	KeepPiece(hash string, b []byte) (bool, error)
+	// ForgetSent lets go of the joined pieces a kept body used, by the
+	// hashes they were sent under: the body's content is kept with it, and
+	// its manifest is a transport copy, never kept.
+	ForgetSent(hashes []string) error
 	Finder
 }
 
@@ -221,6 +271,10 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 	var b RecordBatch
 	if !decode(r, &b) || len(b.Events) > MaxBatch || len(b.Parts)+len(b.Bodies) > MaxBatch || !validParts(b.Parts) || !validBodies(b.Bodies) {
 		fail(w, http.StatusBadRequest, "the body must be one JSON object with number, at most 500 events and at most 500 parts and bodies, each part whole and each body a call or reply by hash")
+		return
+	}
+	if !validEventPiece(b) {
+		fail(w, http.StatusBadRequest, "an event_piece is a hash, its batch holds no other event, and its event_parts, at most 500, are its own")
 		return
 	}
 	// The attempt this runner ran, current or ended: a runner sends its
@@ -263,12 +317,49 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 			ownTool = sp.Harness
 		}
 	}
+	// An event in parts (protocol 19) is joined first (eventjoin.go): while
+	// its piece is not whole it is no event, and the answer says the part
+	// control needs next, the same while it has no room for it; once whole,
+	// it is the batch's one event, taken as any other is. Its join keeps its
+	// room until this request is answered below 500, the store having taken
+	// the event or the batch refused; a 5xx keeps the decoded event for the
+	// next try, which sends no part again (eventJoins.done). The same parts
+	// after the store took it are answered as held (the answer was lost).
+	var pieced *event.Event
+	if b.EventPiece != "" {
+		step := s.joins.add(a.ID, b.EventPiece, b.EventParts, partsNow())
+		if step.stored {
+			writeJSON(w, http.StatusOK, RecordAck{Held: []string{b.EventPiece}})
+			return
+		}
+		if step.whole == nil {
+			writeJSON(w, http.StatusOK, RecordAck{Next: map[string]int{b.EventPiece: step.next}})
+			return
+		}
+		s.joins.store.Lock()
+		defer s.joins.store.Unlock()
+		sw := &statusOf{ResponseWriter: w}
+		w = sw
+		defer func() { s.joins.done(step.whole, sw.status, partsNow()) }()
+		ev, err := s.joins.decode(step.whole)
+		if err != nil {
+			fail(w, http.StatusBadRequest, "the event's parts did not join into JSON matching its hash")
+			return
+		}
+		pieced, b.Events = &ev, []json.RawMessage{nil}
+	}
 	evs := make([]event.Event, 0, len(b.Events))
 	for _, raw := range b.Events {
 		var e event.Event
+		bad := false
+		if pieced != nil {
+			e = *pieced
+		} else {
+			bad = json.Unmarshal(raw, &e) != nil
+		}
 		// A probe of the run has no turn and names the run instead
 		// (event.Event Run): the job's turn either way.
-		if json.Unmarshal(raw, &e) != nil || e.ID == "" || e.Kind == "" || len(e.Kind) > 64 || turn == "" || e.Session == "" ||
+		if bad || e.ID == "" || e.Kind == "" || len(e.Kind) > 64 || turn == "" || e.Session == "" ||
 			(e.Turn != turn && (e.Turn != "" || e.Run != turn || !e.Probe)) {
 			fail(w, http.StatusBadRequest, "every event needs an id, a kind, a session, and the job's turn as turn, or as run on a probe")
 			return
@@ -288,7 +379,7 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 				return
 			}
 			p := *e.Plan
-			p.Runner, p.Connection = rn.ID, ""
+			p.Runner, p.Connection = rn.MachineID(), ""
 			e.Plan = &p
 		}
 		if late && e.Exchange == "" {
@@ -297,11 +388,24 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 		e.Seq, e.Folder = 0, ""
 		// Identity comes from control's job even before a start arrives.
 		e.AgentID, e.Origin, e.Message = j.Spec.AgentID, jobOrigin(j), j.Links.Message
-		// The API key the person started the turn with, or none: never what
-		// the runner sent (the store names the person through it, from).
+		// The API key the turn's request was started with (carried down the
+		// tree, queue/keyof.go), or none: never what the runner sent.
 		e.KeyID, e.KeyName = j.Links.KeyID, j.Links.KeyName
+		// And the key the turn acts with, its agent's.
+		e.AgentKeyID = j.Spec.AgentKey
+		// The turn's policy, from its job (PolicyOf), never the runner's.
+		e.Policy = PolicyOf(j).Mode
+		// A call is priced by control at API prices, a call on the tool's
+		// own login (a subscription) too: the runner's cost is not taken.
+		s.prices.Stamp(&e)
 		if e.Kind == event.TurnStarted || e.Kind == event.RunStarted {
 			e.Folder = folder
+		}
+		// Why the turn runs its model is the job's (queue.ModelSourceOf),
+		// on its start only, never the runner's word.
+		e.ModelSource = ""
+		if e.Kind == event.TurnStarted {
+			e.ModelSource = queue.ModelSourceOf(j)
 		}
 		evs = append(evs, e)
 	}
@@ -371,7 +475,33 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 			e.Unsettled = true
 		}
 	}
+	if s.checked != nil {
+		s.checked()
+	}
+	// A run's start is stored under the lock a look for lost turns takes
+	// (CloseLost), its attempt asked for again under it: the look comes
+	// before, and the attempt is no longer current, so the start is dropped
+	// as late; or after, and the look sees the run and closes it. Otherwise
+	// the session's next turn could be handed out with this run open.
+	starts := func(e event.Event) bool { return e.Kind == event.RunStarted }
+	unlock := func() {}
+	if slices.ContainsFunc(evs, starts) {
+		s.lostMu.Lock()
+		unlock = sync.OnceFunc(s.lostMu.Unlock)
+		defer unlock()
+		_, _, err := s.cfg.Queue.CurrentAttempt(rn.ID, a.ID, b.Number)
+		if errors.Is(err, queue.ErrStale) {
+			evs = slices.DeleteFunc(evs, func(e event.Event) bool { return e.Exchange == "" })
+		} else if err != nil {
+			s.queueError(w, err)
+			return
+		}
+	}
+	if s.storing != nil {
+		s.storing()
+	}
 	stored, err := s.cfg.Record.AppendOnceAll(evs)
+	unlock()
 	if errors.Is(err, store.ErrCallOfAnotherTurn) {
 		fail(w, http.StatusBadRequest, "a model call's event names a call of another turn")
 		return
@@ -401,7 +531,52 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 		return
 	}
 	ack.Stored = n
+	if pieced != nil {
+		// Control is done with the event: in the record now or before, or,
+		// in a batch after its attempt ended, dropped as such a batch's
+		// events of no call are (late). The runner goes on past it either
+		// way. (It is joined first: whether it names a call is inside it.)
+		ack.held(b.EventPiece)
+	}
 	writeJSON(w, http.StatusOK, ack)
+}
+
+// statusOf notes the status a reply was written with.
+type statusOf struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusOf) WriteHeader(code int) {
+	if s.status == 0 {
+		s.status = code
+	}
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *statusOf) Write(b []byte) (int, error) {
+	if s.status == 0 {
+		s.status = http.StatusOK
+	}
+	return s.ResponseWriter.Write(b)
+}
+
+// validEventPiece says a batch's event in parts is well formed: a hash, no
+// other event in the batch, and at most MaxBatch parts, each whole and of
+// that piece.
+func validEventPiece(b RecordBatch) bool {
+	if b.EventPiece == "" {
+		return len(b.EventParts) == 0
+	}
+	if !validHash(b.EventPiece) || len(b.Events) > 0 || len(b.EventParts) > MaxBatch || !validParts(b.EventParts) {
+		return false
+	}
+	for _, p := range b.EventParts {
+		if p.Hash != b.EventPiece || p.Count*PartSize > event.MaxEventBytes {
+			return false
+		}
+	}
+	return true
 }
 
 // validParts says each part is one of its piece: a hash, a place within
@@ -448,10 +623,22 @@ func validHash(h string) bool {
 // named in the answer's missing. A body is kept only for a call the record
 // names as the turn's (InTurn) and no other turn's (ExchangeElsewhere), so a
 // runner keeps nothing under another turn's call.
+//
+// Once the batch's bodies are kept, the joined pieces they used are let go
+// (ForgetSent): the call and reply rows hold their content, and the
+// manifests and whole tops are transport copies, read here once. They go
+// after the last body, not after each, so two bodies of one batch that
+// share a piece both find it.
 func (s *Server) keepBodies(attempt string, b RecordBatch, session, turn string) (ack RecordAck, err error) {
 	if err := s.joinParts(attempt, b.Parts, &ack); err != nil {
 		return ack, err
 	}
+	var used []string
+	defer func() {
+		if err == nil {
+			err = s.cfg.Record.ForgetSent(used)
+		}
+	}()
 	ours := func(exchange string) (bool, error) {
 		if session == "" {
 			return false, nil
@@ -500,11 +687,16 @@ func (s *Server) keepBodies(attempt string, b RecordBatch, session, turn string)
 		switch bd.Kind {
 		case BodyCall:
 			var cm CallManifest
-			if json.Unmarshal(m[0], &cm) != nil || !validHash(cm.Top) {
+			if json.Unmarshal(m[0], &cm) != nil {
 				bad()
 				continue
 			}
-			hs := []string{cm.Top}
+			tops, ok := topHashes(cm)
+			if !ok {
+				bad()
+				continue
+			}
+			hs := slices.Clone(tops)
 			for _, p := range cm.Pieces {
 				hs = append(hs, p.Hash)
 			}
@@ -519,14 +711,26 @@ func (s *Server) keepBodies(attempt string, b RecordBatch, session, turn string)
 			if !all {
 				continue
 			}
+			var top []byte
+			if cm.Top != "" {
+				top = got[0]
+			} else {
+				top = joinTopParts(cm.TopParts, got[:len(tops)])
+				if !json.Valid(top) {
+					bad()
+					continue
+				}
+			}
+			n := len(tops)
 			pieces := make([]body.Piece, len(cm.Pieces))
 			for i, p := range cm.Pieces {
-				pieces[i] = body.Piece{Kind: p.Kind, Label: p.Label, JSON: got[i+1]}
+				pieces[i] = body.Piece{Kind: p.Kind, Label: p.Label, JSON: got[n+i]}
 			}
 			if err := s.cfg.Record.KeepCall(body.Call{Exchange: bd.Exchange, Session: session, Vendor: cm.Vendor, Time: cm.Time, Size: cm.Size,
-				Request: body.Request{Top: got[0], Pieces: pieces}}); err != nil {
+				Request: body.Request{Top: top, Pieces: pieces}}); err != nil {
 				return ack, err
 			}
+			used = append(append(used, bd.Hash), hs...)
 		case BodyReply:
 			var rm ReplyManifest
 			if json.Unmarshal(m[0], &rm) != nil || !validHash(rm.Message) {
@@ -543,9 +747,49 @@ func (s *Server) keepBodies(attempt string, b RecordBatch, session, turn string)
 			if err := s.cfg.Record.KeepReply(body.Reply{Exchange: bd.Exchange, Status: rm.Status, Stop: rm.Stop, Time: rm.Time, Message: got[0]}); err != nil {
 				return ack, err
 			}
+			used = append(used, bd.Hash, rm.Message)
 		}
 	}
 	return ack, nil
+}
+
+// topHashes is the pieces a call manifest's top names, in order: the whole
+// top (protocol 13), or the pieces among its parts (14). ok is false for a
+// manifest that names neither or both, or a part that is both text and a
+// piece.
+func topHashes(cm CallManifest) (hs []string, ok bool) {
+	switch {
+	case cm.Top != "" && len(cm.TopParts) == 0:
+		return []string{cm.Top}, true
+	case cm.Top == "" && len(cm.TopParts) > 0:
+		for _, p := range cm.TopParts {
+			if p.Hash == "" {
+				continue
+			}
+			if p.Text != "" {
+				return nil, false
+			}
+			hs = append(hs, p.Hash)
+		}
+		return hs, true
+	}
+	return nil, false
+}
+
+// joinTopParts is the top a manifest's parts make: each part's text, or the
+// bytes of the piece it names, got in the order topHashes named them.
+func joinTopParts(parts []TopPart, got [][]byte) []byte {
+	var out []byte
+	k := 0
+	for _, p := range parts {
+		if p.Hash == "" {
+			out = append(out, p.Text...)
+			continue
+		}
+		out = append(out, got[k]...)
+		k++
+	}
+	return out
 }
 
 // RunnerLostText is what the person reads when a turn's runner stopped
@@ -561,32 +805,150 @@ const RunnerLostText = "The runner stopped answering; send the turn again."
 // the job ends (closeOpenRuns): between the two, every run control saw start
 // ends there. It is what store.CloseStaleHolds does at start for an engine's
 // own turns.
+//
+// CloseLost reads every turn ever lost. The service, which looks every second
+// and at each turn it hands out, keeps a LostCloser instead (Server.CloseLost), which reads only what changed
+// since it last looked.
 func CloseLost(q *queue.Queue, st *store.Store, now time.Time) (int, error) {
-	holds, err := st.OpenHolds(st.Last())
-	if err != nil || len(holds) == 0 {
+	var c LostCloser
+	return c.Close(q, st, now)
+}
+
+// LostCloser is CloseLost for a sweep that runs again and again. It reads
+// the queue and the record only past two marks, never every run's start and
+// end, and it finds every open run of a lost turn from those two alone:
+//
+//   - The turns the queue lost past its end-number mark (queue.LostTurns, a
+//     few rows): each one's open runs are read (store.OpenHoldsOfTurn) after
+//     the record's last seq is taken, so they include every run.started
+//     stored up to that seq.
+//   - The turns that had a run.started stored past its record mark, up to
+//     that same seq (store.RunsStartedBetween), each asked whether it was
+//     lost: a start the record route checked while the attempt was current
+//     and stored after the turn was read above.
+//
+// So a run.started is seen either by its turn's read, or by the next look
+// at the starts stored since. Both marks move only once every close of the
+// look has been stored, so a close that fails is tried again by the next
+// sweep, from the record and the queue, whoever else comes back. The marks
+// are the only memory; the zero value reads every lost turn once, so a new
+// process rebuilds them from the queue and the record.
+type LostCloser struct {
+	mark  int64 // the next job end number to read
+	seq   int64 // the record seq read up to
+	ready bool  // seq was taken by an earlier look
+}
+
+// LostRecord is what a LostCloser reads of the record and writes to it.
+type LostRecord interface {
+	Last() int64
+	RunsStartedBetween(lo, hi int64) ([]string, error)
+	lostRecord
+}
+
+// Close is CloseLost past c's marks. It stores run.ended for each open hold
+// of a lost turn and moves the marks past what it read.
+func (c *LostCloser) Close(q *queue.Queue, rec LostRecord, now time.Time) (int, error) {
+	seq := rec.Last()
+	lost, next, err := q.LostTurns(c.mark)
+	if err != nil {
 		return 0, err
 	}
 	var turns []string
-	for _, h := range holds {
-		if h.Turn != "" {
-			turns = append(turns, h.Turn)
+	seen := map[string]bool{}
+	for _, l := range lost {
+		if !seen[l.Turn] {
+			seen[l.Turn] = true
+			turns = append(turns, l.Turn)
 		}
 	}
-	lost, err := q.Lost(turns)
+	if c.ready && seq > c.seq {
+		started, err := rec.RunsStartedBetween(c.seq, seq)
+		if err != nil {
+			return 0, err
+		}
+		var ask []string
+		for _, t := range started {
+			if !seen[t] {
+				ask = append(ask, t)
+			}
+		}
+		if len(ask) > 0 {
+			gone, err := q.Lost(ask)
+			if err != nil {
+				return 0, err
+			}
+			for _, t := range ask {
+				if gone[t] {
+					seen[t] = true
+					turns = append(turns, t)
+				}
+			}
+		}
+	}
+	n := 0
+	for _, t := range turns {
+		k, err := closeLostRuns(rec, t, now)
+		n += k
+		if err != nil {
+			return n, err
+		}
+	}
+	c.mark, c.seq, c.ready = next, seq, true
+	return n, nil
+}
+
+// CloseLost is a look of the server's one LostCloser: the sweep's each second,
+// and a take's before it hands a turn over (closedLost). One runs at a time.
+func (s *Server) CloseLost() (int, error) {
+	if s.cfg.Record == nil {
+		return 0, nil
+	}
+	s.lostMu.Lock()
+	defer s.lostMu.Unlock()
+	return s.lost.Close(s.cfg.Queue, s.cfg.Record, s.cfg.Queue.Now().UTC())
+}
+
+// closedLost closes the lost turns in the record before a runner is handed a
+// turn, and says whether it may be. A take settles the leases that ran out
+// itself (queue.Take), so it can free a session whose turn was just lost and
+// claim its next turn before the sweep's own look. The record then still
+// shows the lost turn running, and the next one would be refused for it
+// (run.TurnRunning). A take not answered gives its claim back, as for
+// recordDue.
+func (s *Server) closedLost() bool {
+	if _, err := s.CloseLost(); err != nil {
+		Logf(s.Logf).line("record.close_lost_failed")
+		return false
+	}
+	return true
+}
+
+// lostRecord is what closeLostRuns needs of the record.
+type lostRecord interface {
+	OpenHoldsOfTurn(turn string) ([]store.OpenHold, error)
+	AppendOnce(e event.Event) (bool, error)
+}
+
+// closeLostRuns stores run.ended, unsettled and failed, for each run of a
+// lost turn that the record holds open, and says how many it stored. The
+// store keeps one run.ended per run, so a run closed twice is closed once.
+func closeLostRuns(rec lostRecord, turn string, now time.Time) (int, error) {
+	holds, err := rec.OpenHoldsOfTurn(turn)
 	if err != nil {
 		return 0, err
 	}
 	n := 0
 	for _, h := range holds {
-		if !lost[h.Turn] {
-			continue
-		}
-		if _, _, err := st.Append(event.Event{ID: queue.NewID("evt_"), Kind: event.RunEnded, Time: now,
+		stored, err := rec.AppendOnce(event.Event{ID: queue.NewID("evt_"), Kind: event.RunEnded, Time: now,
 			Session: h.Session, Turn: h.Turn, Hold: h.Hold, Unsettled: true, State: store.RunFailed,
-			Error: RunnerLostText}); err != nil {
+			Error: RunnerLostText})
+		if err != nil {
 			return n, err
 		}
-		n++
+		if stored {
+			n++
+		}
 	}
 	return n, nil
 }

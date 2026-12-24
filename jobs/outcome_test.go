@@ -32,7 +32,7 @@ type outcomeEnv struct {
 
 func newOutcomeEnv(t *testing.T) *outcomeEnv {
 	t.Helper()
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,13 +150,12 @@ func TestTurnAppliedKept(t *testing.T) {
 	e := newOutcomeEnv(t)
 	by := &queue.By{Kind: event.ByAgent, Session: "s_asker", Turn: "t_asker"}
 	links := queue.Links{AppliesTurn: "t_2", AppliesJob: "job_x", AppliesTurns: []string{"t_1", "t_2"}, ApplyBy: by}
-	spec := queue.Spec{Session: "s_1", Machine: testConnector, FolderRef: "fld_0123456789abcdef", ApplyTo: "blob2",
+	spec := queue.Spec{Harness: "claude", Session: "s_1", Machine: testConnector, FolderRef: "fld_0123456789abcdef", ApplyTo: "blob2",
 		CheckLeft: []queue.LeftFile{{Path: "b.txt", Hash: "h", Update: "u1"}},
 		Against:   &applied.Against{Update: "u1", Markers: []string{"u1"}, Left: []applied.LeftFile{{Path: "b.txt", Hash: "h", Update: "u1"}}}}
 	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindApply, "a1", spec, links); err != nil {
 		t.Fatal(err)
 	}
-	e.tok = enrollConnector(t, e.srv)
 	j, base := e.take(t, queue.KindApply)
 	refused := queue.Result{Refused: "a file in your folder changed", Status: 409,
 		Apply: &queue.ApplyResult{Files: []string{}, Conflicts: []queue.ApplyConflict{{Path: "a.txt", Why: "changed since the turn started"}}}}
@@ -210,7 +209,6 @@ func TestFolderRegisteredKept(t *testing.T) {
 	if _, _, err := e.q.RegisterFolder(queue.DefaultTeam, queue.FolderRequest{Machine: testConnector, Paths: []string{"/home/user/proj"}}); err != nil {
 		t.Fatal(err)
 	}
-	e.tok = enrollConnector(t, e.srv)
 	res := queue.Result{FolderRef: "fld_0123456789abcdef"}
 	_, base := e.take(t, queue.KindFolder)
 	if code := e.finish(t, base, queue.Finished, "", res); code != 200 {
@@ -262,7 +260,6 @@ func TestFolderJobMakesWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.tok = enrollConnector(t, e.srv)
 	_, base := e.take(t, queue.KindFolder)
 	// The runner also names a workspace, which is control's to name: it is
 	// ignored, and the workspace the check promised is still made.
@@ -313,18 +310,6 @@ func mustJSON(v any) json.RawMessage {
 		panic(err)
 	}
 	return b
-}
-
-// enrollConnector enrolls the runner of the machine testConnector, which takes apply
-// jobs, and answers its token.
-func enrollConnector(t *testing.T, srv *httptest.Server) string {
-	t.Helper()
-	var e Enrolled
-	if code := send(t, srv, enrollTok, "POST", "/api/v0/runner/register", EnrollRequest{Name: "c", Capacity: 2, Protocol: ProtocolVersion,
-		Capabilities: &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Connector: testConnector}}, &e); code != 201 {
-		t.Fatalf("enroll: %d", code)
-	}
-	return e.Token
 }
 
 // failingRecord is a record whose next writes fail: fail of them store
@@ -382,7 +367,7 @@ func (c *testClock) add(d time.Duration) {
 func newFailingEnv(t *testing.T) (*outcomeEnv, *failingRecord, *testClock) {
 	t.Helper()
 	clock := &testClock{t: time.Now().UTC()}
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), clock.now, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), clock.now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -464,11 +449,10 @@ func TestOutcomeBeforeFinish(t *testing.T) {
 						}
 						res = queue.Result{Changes: turnChanges("cp2")}
 					case queue.KindApply:
-						spec := queue.Spec{Session: "s_1", Machine: testConnector, FolderRef: "fld_0123456789abcdef", ApplyTo: "blob2"}
+						spec := queue.Spec{Harness: "claude", Session: "s_1", Machine: testConnector, FolderRef: "fld_0123456789abcdef", ApplyTo: "blob2"}
 						if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindApply, "a1", spec, queue.Links{AppliesTurn: "t_1"}); err != nil {
 							t.Fatal(err)
 						}
-						e.tok = enrollConnector(t, e.srv)
 						res = queue.Result{Apply: &queue.ApplyResult{Files: []string{"a.txt"}, Count: 1}}
 					}
 					j, base := e.take(t, kind)

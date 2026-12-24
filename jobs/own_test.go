@@ -39,7 +39,7 @@ func TestOwnLoginStartAndRecord(t *testing.T) {
 		{"a harness with no own login", true, queue.Spec{Harness: "opencode", Folder: "/x", Prompt: "hi"}, false, 400},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+			q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -89,8 +89,8 @@ func TestOwnLoginStartAndRecord(t *testing.T) {
 			if err != nil || len(evs) != 1 {
 				t.Fatalf("plan usage %d %v", len(evs), err)
 			}
-			if p := evs[0].Plan; p.Runner != a.Runner.ID || p.Connection != "" || p.Account != account || p.UsedPercent != 25 {
-				t.Errorf("stored %+v, want runner %s and no connection", p, a.Runner.ID)
+			if p := evs[0].Plan; p.Runner != testConnector || p.Connection != "" || p.Account != account || p.UsedPercent != 25 {
+				t.Errorf("stored %+v, want runner %s and no connection", p, testConnector)
 			}
 			for name, bad := range map[string]*event.Plan{
 				"no plan":         nil,
@@ -114,7 +114,7 @@ func TestOwnLoginStartAndRecord(t *testing.T) {
 // P1: the quota probe's events never reached control).
 func TestOwnLoginDecidedOnceAtStart(t *testing.T) {
 	dir := t.TempDir()
-	q, err := queue.Open(filepath.Join(dir, "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(dir, "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,14 +203,14 @@ func TestPlanTurnNotLoggedIn(t *testing.T) {
 		{"codex, yes", "codex", harness.LoginYes, ""},
 		{"codex, unknown", "codex", harness.LoginUnknown, ""},
 		{"agy, unknown", "agy", harness.LoginUnknown, ""},
-		{"agy, no", "agy", harness.LoginNo, "Antigravity isn't logged in on r. Log in to Antigravity there, or give this agent a key."},
+		{"agy, no", "agy", harness.LoginNo, "Antigravity isn't logged in on r. Run `agy` there, or give this agent a key."},
 		{"agy, ineligible", "agy", harness.LoginIneligible, "Antigravity is logged in on r with an account it says is not eligible. Log in there with another account, or give this agent a key."},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			srv, q := newServerQ(t)
 			e := enroll(t, srv, 1)
 			body, _ := json.Marshal(RunnerBeat{Protocol: ProtocolVersion, Capacity: 1, Probed: true, Generation: 1,
-				Capabilities: &queue.Capabilities{OS: "linux", Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Connector: testConnector,
+				Capabilities: &queue.Capabilities{OS: "linux", Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Machine: testConnector,
 					CLIs: []harness.Report{{Name: c.harness, Installed: true, Login: c.login}}}})
 			if code, b := raw(t, srv.URL, e.Token, "/api/v0/runner/heartbeat", string(body)); code != 200 {
 				t.Fatalf("report: %d %s", code, b)
@@ -254,7 +254,14 @@ type ownWorld struct {
 
 func newOwnWorld(t *testing.T, own bool) *ownWorld {
 	t.Helper()
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	return newOwnWorldWith(t, own, nil)
+}
+
+// newOwnWorldWith is newOwnWorld with control's record as wrap makes it of
+// the store (nil: the store itself).
+func newOwnWorldWith(t *testing.T, own bool, wrap func(*store.Store) Recorder) *ownWorld {
+	t.Helper()
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +269,11 @@ func newOwnWorld(t *testing.T, own bool) *ownWorld {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, MaxWait: 200 * time.Millisecond, Record: st})
+	var rec Recorder = st
+	if wrap != nil {
+		rec = wrap(st)
+	}
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, MaxWait: 200 * time.Millisecond, Record: rec})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -454,7 +465,7 @@ func TestOwnLoginPartsJoined(t *testing.T) {
 // no body is kept under that call (Codex t_640640cb3ee6ed63 P1: the event
 // made InTurn pass, and the forged reply was kept for good).
 func TestOwnLoginBodyOfAnotherTurnsCallRefused(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
