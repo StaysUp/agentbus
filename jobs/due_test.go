@@ -464,6 +464,9 @@ func TestTakeHandsOverNothingUnrecorded(t *testing.T) {
 	checkDue(t, e.st, []string{"turn.asked " + j.Turn})
 }
 
+// endsAt is a new walk over turn ends whose clock reads at.
+func endsAt(at time.Time) *TurnEnds { return &TurnEnds{Now: func() time.Time { return at }} }
+
 // A tick that cannot write what is due writes no turn's end either, so
 // turn.asked is always before turn.ended.
 func TestNoEndIsRecordedBeforeTheAsk(t *testing.T) {
@@ -474,14 +477,14 @@ func TestNoEndIsRecordedBeforeTheAsk(t *testing.T) {
 	}
 	rec := &failingRecord{Store: st}
 	rec.set(1, 0)
-	late := time.Now().Add(time.Hour)
-	if n, last, err := RecordDueAndEnds(q, rec, nil, nil, late, 10); err == nil || n != 0 || last != nil {
-		t.Fatalf("with the first write failing: %d ends, after %v, %v", n, last, err)
+	ends := endsAt(time.Now().Add(time.Hour))
+	if n, err := RecordDueAndEnds(q, rec, nil, ends, 10); err == nil || n != 0 || ends.last != nil {
+		t.Fatalf("with the first write failing: %d ends, after %v, %v", n, ends.last, err)
 	}
 	if ended, err := st.TurnEnded(j.Turn); err != nil || ended {
 		t.Fatalf("turn.ended with no turn.asked: %v %v", ended, err)
 	}
-	if n, _, err := RecordDueAndEnds(q, rec, nil, nil, late, 10); err != nil || n != 1 {
+	if n, err := RecordDueAndEnds(q, rec, nil, ends, 10); err != nil || n != 1 {
 		t.Fatalf("the next tick: %d ends, %v", n, err)
 	}
 	checkDue(t, st, []string{"turn.asked " + j.Turn})
@@ -529,11 +532,12 @@ func TestAFactNeverStoredHoldsBackNoOther(t *testing.T) {
 	var lines []string
 	logf := func(f string, args ...any) { lines = append(lines, fmt.Sprintf(f, args...)) }
 	rec := &refusingRecord{Store: st, id: "evt_tq_" + bad.ID}
-	n, last, err := RecordDueAndEnds(q, rec, logf, nil, time.Now().Add(time.Hour), 10)
+	ends := endsAt(time.Now().Add(time.Hour))
+	n, err := RecordDueAndEnds(q, rec, logf, ends, 10)
 	if err != nil || n != 2 {
 		t.Fatalf("%d ends recorded, %v; want 2", n, err)
 	}
-	if _, _, err := RecordDueAndEnds(q, rec, logf, last, time.Now().Add(time.Hour), 10); err != nil {
+	if _, err := RecordDueAndEnds(q, rec, logf, ends, 10); err != nil {
 		t.Fatal(err)
 	}
 	checkDue(t, st, []string{"turn.asked " + good.Turn})
@@ -588,7 +592,7 @@ func TestTurnTakenOnceItStarts(t *testing.T) {
 		checkDue(t, e.st, taken)
 	}
 	lose()
-	if n, _, err := RecordDueAndEnds(e.q, e.st, nil, nil, clock.now().Add(time.Hour), 10); err != nil || n != 1 {
+	if n, err := RecordDueAndEnds(e.q, e.st, nil, endsAt(clock.now().Add(time.Hour)), 10); err != nil || n != 1 {
 		t.Fatalf("the lost turn's end: %d %v", n, err)
 	}
 	checkDue(t, e.st, taken)
@@ -599,7 +603,7 @@ func TestTurnTakenOnceItStarts(t *testing.T) {
 	rec.set(1, 0)
 	send(t, e.srv, e.tok, "POST", start, AttemptCall{Number: 1}, nil)
 	lose()
-	if n, _, err := RecordDueAndEnds(e.q, e.st, nil, nil, clock.now().Add(time.Hour), 10); err != nil || n != 1 {
+	if n, err := RecordDueAndEnds(e.q, e.st, nil, endsAt(clock.now().Add(time.Hour)), 10); err != nil || n != 1 {
 		t.Fatalf("the second lost turn's end: %d %v", n, err)
 	}
 	checkDue(t, e.st, append(taken, "turn.asked "+j.Turn, "turn.taken "+j.Turn))

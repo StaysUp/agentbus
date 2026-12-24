@@ -1625,7 +1625,7 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 		defer beside.Wait()
 		t := time.NewTicker(time.Second)
 		defer t.Stop()
-		var endedCursor *queue.Job // walks ended turn jobs for RecordTurnEnds
+		ends := &jobs.TurnEnds{Now: time.Now} // walks ended turn jobs
 		tick := 0
 		for {
 			select {
@@ -1676,13 +1676,10 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 				// What came due in the queue goes first, and no end is
 				// written while it cannot be: a turn's turn.asked is before
 				// its turn.ended (jobs/due.go).
-				if n, last, err := jobs.RecordDueAndEnds(s.queue, s.store, svcLog.Printf, endedCursor, time.Now().Add(-jobs.TurnEndedGrace), 200); err != nil {
+				if n, err := jobs.RecordDueAndEnds(s.queue, s.store, svcLog.Printf, ends, 200); err != nil {
 					svcLog.Printf("record.turn_ends_failed")
-				} else {
-					endedCursor = last
-					if n > 0 {
-						svcLog.Printf("record.turn_ends n=%d", n)
-					}
+				} else if n > 0 {
+					svcLog.Printf("record.turn_ends n=%d", n)
 				}
 				// An on that matured: asked work that ended delivers its
 				// result as the asking session's next turn (queue/on.go,

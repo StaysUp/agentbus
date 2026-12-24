@@ -172,3 +172,35 @@ func TestEndedTurnsSkipsHiddenEndBeforeGrace(t *testing.T) {
 		t.Fatalf("hidden end appeared in completion recovery: %+v, %v", page, err)
 	}
 }
+
+// LastEnd is the newest end's number whatever its time, and EndedTurnsCleared
+// lists the ends up to a number though their times are still to come.
+func TestEndedTurnsCleared(t *testing.T) {
+	q, c := open(t)
+	if n, err := q.LastEnd(); err != nil || n != 0 {
+		t.Fatalf("no end yet: %d, %v", n, err)
+	}
+	var seqs []int64
+	for range 3 {
+		j := job(t, q, "")
+		if _, err := q.Cancel(DefaultTeam, j.ID); err != nil {
+			t.Fatal(err)
+		}
+		n, err := q.LastEnd()
+		if err != nil || n != get(t, q, j.ID).EndSeq {
+			t.Fatalf("last end %d, %v; want %s's", n, err, j.ID)
+		}
+		seqs = append(seqs, n)
+		c.add(-time.Second)
+	}
+	for i := range 4 {
+		var cleared int64
+		if i > 0 {
+			cleared = seqs[i-1]
+		}
+		page, err := q.EndedTurnsCleared(nil, c.now().Add(-time.Hour), cleared, 10)
+		if err != nil || len(page) != i {
+			t.Fatalf("cleared to %d: %d ends, %v; want %d", cleared, len(page), err, i)
+		}
+	}
+}

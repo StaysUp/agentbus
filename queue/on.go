@@ -179,6 +179,13 @@ func (q *Queue) RegisterOn(team, event, subject, session, key string, maker Make
 // durable order: wall times can tie or move backward. An end still in its
 // grace period stops the page, so the cursor never passes one to revisit.
 func (q *Queue) EndedTurns(after *Job, atOrBefore time.Time, limit int) ([]Job, error) {
+	return q.EndedTurnsCleared(after, atOrBefore, 0, limit)
+}
+
+// EndedTurnsCleared is EndedTurns where the ends numbered up to cleared are
+// past their grace period whatever their times say: a clock set back leaves
+// the ends before it with times still to come (jobs.TurnEnds).
+func (q *Queue) EndedTurnsCleared(after *Job, atOrBefore time.Time, cleared int64, limit int) ([]Job, error) {
 	var seq int64
 	if after != nil {
 		seq = after.EndSeq
@@ -196,12 +203,22 @@ func (q *Queue) EndedTurns(after *Job, atOrBefore time.Time, limit int) ([]Job, 
 		if err != nil {
 			return nil, fmt.Errorf("queue: list ended turns: %w", err)
 		}
-		if j.Ended.After(atOrBefore) {
+		if j.EndSeq > cleared && j.Ended.After(atOrBefore) {
 			break
 		}
 		out = append(out, j)
 	}
 	return out, rows.Err()
+}
+
+// LastEnd is the highest end number given so far, 0 before the first. Every
+// job that ends after it returns has a higher one (endNumbers).
+func (q *Queue) LastEnd() (int64, error) {
+	var seq int64
+	if err := q.rd.QueryRow(maxEndSQL).Scan(&seq); err != nil {
+		return 0, fmt.Errorf("queue: last end: %w", err)
+	}
+	return seq, nil
 }
 
 // onByKey reads the on idempotency key names, or ErrNotFound: the on it made,
