@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/agentrow"
+	"github.com/staysup/agentbus/policy"
 )
 
 // agentState is every agent, key and owed change, as one string.
@@ -29,7 +30,7 @@ func agentState(t *testing.T, q *Queue) string {
 func TestAStopBetweenTheWritesOfAnAgent(t *testing.T) {
 	q := keysQueue(t)
 	add := func() error {
-		_, err := q.AddAgent("a_new", json.RawMessage(`{"id":"a_new"}`), agentrow.Change{Keys: []string{"a_new"}})
+		_, err := q.AddAgent("a_new", json.RawMessage(`{"id":"a_new"}`), policy.Spec{}, agentrow.Change{Keys: []string{"a_new"}})
 		return err
 	}
 	remove := func() error { return q.RemoveAgent("a_new", agentrow.Change{Keys: []string{"a_new"}}) }
@@ -129,15 +130,15 @@ func TestAWaitingTurnIsHeldToItsAgentsKeyAtTheTake(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			q, _ := open(t)
-			first, _, err := q.CreateKey(DefaultTeam, "first", false, "direct", "", "h-first", time.Now())
+			first, _, err := q.CreateKey(DefaultTeam, "first", false, policy.Spec{}, "", "h-first", time.Now())
 			if err != nil {
 				t.Fatal(err)
 			}
-			maker, _, err := q.CreateKey(DefaultTeam, "maker", false, "direct", "", "h-maker", time.Now())
+			maker, _, err := q.CreateKey(DefaultTeam, "maker", false, policy.Spec{}, "", "h-maker", time.Now())
 			if err != nil {
 				t.Fatal(err)
 			}
-			own, err := q.AddAgent("a_waits", json.RawMessage(`{"id":"a_waits"}`), agentrow.Change{Ref: maker.ID, Keys: []string{"a_waits"}})
+			own, err := q.AddAgent("a_waits", json.RawMessage(`{"id":"a_waits"}`), policy.Spec{}, agentrow.Change{Ref: maker.ID, Keys: []string{"a_waits"}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -177,7 +178,7 @@ func TestEveryKeysMakingAndEndIsDue(t *testing.T) {
 	t.Cleanup(func() { q.Close() })
 	mk := func(name string, signIn bool, by string) Key {
 		t.Helper()
-		k, _, err := q.CreateKeyBy(DefaultTeam, name, signIn, "direct", by, "h-"+name, json.RawMessage(`{"kind":"person"}`), now)
+		k, _, err := q.CreateKeyBy(DefaultTeam, name, signIn, policy.Spec{}, by, "h-"+name, json.RawMessage(`{"kind":"person"}`), now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -185,7 +186,7 @@ func TestEveryKeysMakingAndEndIsDue(t *testing.T) {
 	}
 	root := mk("first", false, "")
 	mk("script", false, root.ID)
-	if _, err := q.AddAgent("a_gone", json.RawMessage(`{"id":"a_gone"}`), agentrow.Change{Keys: []string{"a_gone"}}); err != nil {
+	if _, err := q.AddAgent("a_gone", json.RawMessage(`{"id":"a_gone"}`), policy.Spec{}, agentrow.Change{Keys: []string{"a_gone"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := q.RemoveAgent("a_gone", agentrow.Change{Keys: []string{"a_gone"}}); err != nil {

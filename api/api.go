@@ -29,6 +29,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -217,6 +218,8 @@ type API struct {
 	signin signIns
 	// keyUse throttles keys' last_used writes (keys.go).
 	keyUse keyUses
+	// refused counts the refusals not recorded one by one (refusals.go).
+	refused refusalCounts
 	// gitPlaces are the git requests under way (integrationgit.go).
 	gitPlaces gitPlaces
 	// turnWaits are the reads waiting for a turn to end (turnwait.go).
@@ -533,14 +536,15 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // authorized resolves the bearer token to the grant it carries. Two kinds of
-// token are taken: an API key of the person's (keys.go), every one the same
-// kind, to every action in every workspace for the record's owner, through
-// that key's name (run.KeyGrant); and a turn's token, which control made
-// for one attempt of one job (jobs/tokens.go), to the grant built from that
-// job (jobs.TurnGrant): its owner, its mode, its place in its request tree.
-// Its reach the door works out (authority.go). ok is false for any other
-// token. This is the one place a token becomes a grant; everything after
-// reads the grant.
+// token are taken: an API key (keys.go), to the key's chain, its rules and
+// those of every key above it, for the record's owner, through that key's
+// name (run.KeyGrant); and a turn's token, which control made for one attempt
+// of one job (jobs/tokens.go), to the grant built from that job
+// (jobs.TurnGrant): its owner, its mode and its place in its request tree,
+// with the chain of the key it acts with. Each chain is read by the one call
+// that says the token is live (queue.Chain), once per request, and every decision after reads it in memory. Its reach the door
+// works out (authority.go). ok is false for any other token. This is the one
+// place a token becomes a grant; everything after reads the grant.
 func (a *API) authorized(r *http.Request) (g run.Grant, ok bool) {
 	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok {
@@ -549,10 +553,24 @@ func (a *API) authorized(r *http.Request) (g run.Grant, ok bool) {
 	// Hashed first, so the compare takes the same time whatever the length.
 	sum := sha256.Sum256([]byte(got))
 	if k, ok := a.keyOf(sum); ok {
-		return run.KeyGrant(a.grantOwner(), k.ID, k.Name, policy.Of(k.Policy)), true
+		g := run.KeyGrant(a.grantOwner(), k.ID, k.Name, k.Chain)
+		if k.Acts != "" {
+			g.Acts = k.Acts
+		}
+		return g, true
 	}
 	if a.cfg.RunnerTokens != nil {
 		if g, ok = a.cfg.RunnerTokens(got); ok {
+			// A turn's chain is the one it started with (queue.Chain), so a
+			// narrowing of its agent's key reaches its next turn. What its
+			// mode takes away is the last link.
+			if a.cfg.Keys != nil {
+				chain, err := a.cfg.Keys.Chain(queue.DefaultTeam, g.Turn)
+				if err != nil {
+					return run.Grant{}, false
+				}
+				g.Chain = policy.Under(chain, g.Policy)
+			}
 			return g, true
 		}
 	}
@@ -586,12 +604,18 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 // writeError answers with fixed wording. The text never quotes the request.
 func writeError(w http.ResponseWriter, status int, msg string) {
-	writeJSON(w, status, Error{msg})
+	writeJSON(w, status, Error{Error: msg})
 }
 
 // Error is every error the API answers with.
 type Error struct {
 	Error string `json:"error" doc:"Fixed wording. It never quotes the request."`
+	// The rest is a policy's refusal alone (refuse).
+	Action string   `json:"action,omitempty" doc:"On a 403 a policy gave: the action refused, such as startTurn."`
+	On     string   `json:"on,omitempty" doc:"On a 403 a policy gave: the object it was asked on, Type::name. Absent for an action on no typed object."`
+	Rule   string   `json:"rule,omitempty" doc:"On a 403 a policy gave: the line that refused, with the key that holds it, such as key_ab12 forbid send."`
+	Side   string   `json:"side,omitempty" doc:"On a 403 a policy gave: asker, a key acting for itself or a turn asking for a turn; agent, a turn's own action."`
+	Chain  []string `json:"chain,omitempty" doc:"On a 403 a policy gave: the acting key, then each key above it. A Copy or Sandbox turn's starts with mode_copy or mode_sandbox, what its mode takes away."`
 }
 
 // StoreMismatch is the 409 for a cursor of another store.
@@ -776,12 +800,14 @@ func (a *API) sessions(w http.ResponseWriter, r *http.Request) {
 		a.internal(w)
 		return
 	}
-	// A turn token lists the sessions its reach holds (O2.3). A page may hold
-	// fewer than limit; NextBefore still steps to the next.
-	if c := callerOf(r); !c.everywhere(run.ActRead) {
+	// Each session is asked of the caller's policy (listSessions on it), and
+	// of a turn token's reach (O2.3). A page may hold fewer than limit;
+	// NextBefore still steps to the next.
+	{
+		c := callerOf(r)
 		kept := snap.Sessions[:0]
 		for _, s := range snap.Sessions {
-			in, err := c.reaches(run.InSession(s.ID))
+			in, err := c.keeps("listSessions", policy.Named("Session", s.ID), run.InSession(s.ID))
 			if err != nil {
 				a.internal(w)
 				return
@@ -870,6 +896,21 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 	ping := time.NewTicker(a.cfg.Ping)
 	defer ping.Stop()
 	id := a.cfg.Store.ID()
+	// Each event is asked of the caller's policy as the stream sends it
+	// (eventReader): one it may not read is left out, so a line that forbids a
+	// session holds for the stream's whole life, a session made after it opened
+	// too. The key is read again for each page it sends and at each ping, never
+	// for each event: a stream is one request that never ends, so a key's end or
+	// change has to reach it here.
+	c := callerOf(r)
+	events := a.eventsFor(c, "streamEvents")
+	live := func() bool {
+		now, ok := a.keyAgain(r, c)
+		if ok && now != c {
+			c, events = now, a.eventsFor(now, "streamEvents")
+		}
+		return ok
+	}
 	for {
 		for {
 			if r.Context().Err() != nil {
@@ -879,14 +920,20 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return // the stream ends; the cockpit reconnects with its cursor
 			}
+			if len(recs) > 0 && !live() {
+				return
+			}
 			for _, rec := range recs {
 				if r.Context().Err() != nil {
 					return
 				}
+				after = rec.Seq
+				if !events.reads(rec.Data) {
+					continue
+				}
 				if _, err := fmt.Fprintf(w, "id: %s/%d\nevent: %s\ndata: %s\n\n", id, rec.Seq, oneLine(string(rec.Kind)), rec.Data); err != nil {
 					return
 				}
-				after = rec.Seq
 			}
 			if len(recs) > 0 {
 				flusher.Flush()
@@ -900,12 +947,39 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-notify:
 		case <-ping.C:
+			if !live() {
+				return
+			}
 			if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
 				return
 			}
 			flusher.Flush()
 		}
 	}
+}
+
+// keyAgain is c, a stream's caller, as its key is now: c itself when nothing
+// changed, one with the new lines when they did, and false when the key, or one
+// above it, has ended, or its lines let it open this stream no more. A turn is
+// not asked: it keeps the lines it started with, and its token ends with it.
+func (a *API) keyAgain(r *http.Request, c *caller) (*caller, bool) {
+	if c.Turn != "" || c.KeyID == "" {
+		return c, true
+	}
+	g, ok := a.authorized(r)
+	if !ok {
+		return nil, false
+	}
+	if reflect.DeepEqual(g.Chain, c.Chain) {
+		return c, true
+	}
+	now := *c
+	now.Chain = g.Chain
+	on := policy.Every(policy.Session)
+	if q := r.URL.Query(); q.Has("session") {
+		on = inSessionOn(q.Get("session"))
+	}
+	return &now, now.Decide(policy.Ask{Action: "streamEvents", On: on}).Allow
 }
 
 // oneLine keeps a kind from breaking the stream's framing.
@@ -974,8 +1048,12 @@ func (a *API) eventPage(w http.ResponseWriter, r *http.Request, f store.Filter) 
 		next = &last
 	}
 	evs := make([]json.RawMessage, 0, len(recs))
+	// A drop that names the session is of none itself, so each is asked.
+	events := a.eventsFor(callerOf(r), "sessionEvents")
 	for _, rec := range recs {
-		evs = append(evs, rec.Data)
+		if events.reads(rec.Data) {
+			evs = append(evs, rec.Data)
+		}
 	}
 	writeJSON(w, http.StatusOK, Page{a.cfg.Store.ID(), evs, next})
 }
@@ -997,43 +1075,64 @@ func noBody(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// checkActions says every route that takes a token names the one action class
-// it needs, so no route is open or closed by an omission; and that every route
-// of the client API, a public one too, names its level (policy.Level), filed
-// as the classes decide in 0.7.3's first slice: a route is at permissions
-// exactly when its class is admin or keys, so no route of those classes is
-// loosened by its level and none at permissions is open to a turn. A
-// transport (perCall) is at read, and each machine action's kind names its
-// own level under the same rule. The runner protocol's routes take a
-// runner's own token, never a key, and name none.
+// inOfAt is the one way a route acting at its place takes to its session:
+// the door finds the session from the path.
+var inOfAt = map[int]inSession{atSession: inPath, atTurn: inTurn, atJob: inTurn, atSessionQuery: inQuery, atWorkspace: inWorkspace}
+
+// checkIn says why rt's in is refused, or "": every route names it; a route
+// whose place is a session, a turn, the session query or a workspace takes
+// the door's way to its session, and only such a route does; and a route on
+// a session, a turn or a workspace never says it touches no session.
+func checkIn(rt route) string {
+	want, byPlace := inOfAt[rt.at]
+	switch {
+	case rt.in == inUnset:
+		return "must name in: where its resource sits among sessions"
+	case byPlace && rt.in != want:
+		return "acts at a session's place, so its in is the door's way to it"
+	case !byPlace && (rt.in == inPath || rt.in == inTurn || rt.in == inQuery || rt.in == inWorkspace):
+		return "names a way to its session that its place does not give the door"
+	case rt.in == inNone && rt.res == policy.Session:
+		return "acts on a session and says it touches none"
+	}
+	return ""
+}
+
+// checkActions says every route of the client API, a public one too, names
+// its level (policy.Level), the level the vocabulary files its op under
+// (policy.ActionLevel), so no route is open or closed by an omission and
+// Decide reads the route as the table shows it; and that the resource type it
+// names is one of policy.ResourceTypes. A transport (perCall) is at read, and
+// each machine action's kind names its own action and level under the same
+// rule. The runner protocol's routes take a runner's own token, never a key,
+// and name neither.
 func checkActions(table []route, kinds []machineKind) error {
-	manages := func(c run.Action) bool { return c == run.ActAdmin || c == run.ActKeys }
 	for _, rt := range table {
 		if rt.self {
-			if rt.level != 0 {
+			if rt.level != 0 || rt.res != "" || rt.in != inUnset {
 				return fmt.Errorf("api: %s %s is the runner protocol's and names no level", rt.method, rt.path)
 			}
 			continue
 		}
+		if msg := checkIn(rt); msg != "" {
+			return fmt.Errorf("api: %s %s %s", rt.method, rt.path, msg)
+		}
 		if !rt.level.Known() {
 			return fmt.Errorf("api: %s %s must name its level", rt.method, rt.path)
+		}
+		if l, ok := policy.ActionLevel(rt.asks()); !ok || l != rt.level {
+			return fmt.Errorf("api: %s %s is at level %s, and the vocabulary files %s at %s", rt.method, rt.path, rt.level, rt.asks(), l)
 		}
 		if rt.perCall && rt.level != policy.Read {
 			return fmt.Errorf("api: %s %s carries calls of their own, so its level is read", rt.method, rt.path)
 		}
-		if rt.public {
-			continue
-		}
-		if c := rt.action; c == 0 || c&(c-1) != 0 || !run.AllActions.Has(c) {
-			return fmt.Errorf("api: %s %s must name one action class", rt.method, rt.path)
-		}
-		if manages(rt.action) != (rt.level == policy.Permissions) {
-			return fmt.Errorf("api: %s %s is of class %s and at level %s: a route is at permissions exactly when its class is admin or keys", rt.method, rt.path, rt.action, rt.level)
+		if rt.res != "" && !slices.Contains(policy.ResourceTypes, rt.res) {
+			return fmt.Errorf("api: %s %s names %s, no type of resource", rt.method, rt.path, rt.res)
 		}
 	}
 	for _, k := range kinds {
-		if !k.level.Known() || manages(k.grant) != (k.level == policy.Permissions) {
-			return fmt.Errorf("api: machine action %s must name its level, at permissions exactly when its class is admin or keys", k.name)
+		if l, ok := policy.ActionLevel(k.action); !ok || !k.level.Known() || l != k.level {
+			return fmt.Errorf("api: machine action %s must name its action and the level the vocabulary files it at", k.name)
 		}
 	}
 	return nil

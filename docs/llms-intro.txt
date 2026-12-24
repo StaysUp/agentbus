@@ -68,7 +68,13 @@ start_agent agent=<agent id> prompt=...         # start another agent in a new c
 `T` is a turn id (`t_` and 16 hex digits). `S` is a session id. `W` is a workspace id (`ws_` and 16
 hex digits), from `GET /api/v0/workspaces`.
 
-**Your token** may do what the person may, narrowed by three things only:
+**Your token** may do what your agent's own key may do, whoever asked for your turn: the lines of
+that key and of every key above it, as they were when your turn started. `GET /api/v0/keys/me` shows the key as it is now.
+A change to it, or its revoke, reaches your next turn, not this one. A refusal is 403 with the line
+that refused (`rule`), whose act it was (`side`) and the keys that decided (`chain`): do not try
+another way round it, say what you were refused. Asking an agent is decided on that agent
+(`Agent::<name>`). A line on a session holds for everything in it: its turns, their records, its
+events and its workspace. Within the lines, three things narrow you:
 
 1. **Your mode.** A Direct turn (the person's folder as it is) reaches every workspace on your
    machine. A Copy or Sandbox turn reaches your own workspace and the workspaces your session

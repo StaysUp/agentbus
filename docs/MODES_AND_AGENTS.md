@@ -20,8 +20,13 @@ limits below), so they do not get the role either.
 
 - **Direct.** The session works in your folder itself, like your terminal. No wall; of your
   permission rules only Forbid applies.
-  A Direct agent acts as you: it can manage AgentBus as you can, its settings, saved agents,
-  keys and approvals included.
+  A Direct agent reaches what you reach. It may do what its own key may do. Each agent has one, made
+  with it, and it takes nothing away unless you say so: a Direct agent can then manage AgentBus as
+  you can, its settings, saved agents, keys and approvals included. To let it do less, narrow its
+  key: send `policy` with `POST /api/v0/agents`, or change it later with
+  `PATCH /api/v0/keys/{id}`. `GET /api/v0/keys` lists each agent's key by `agent`. For example,
+  `{"forbid": [{"action": "permissions"}]}` keeps it from all of the above. The change holds from
+  its next turn.
 - **Copy.** The agent can only change its own copy; your code changes only through
   Apply. Several sessions can work on the same code at
   once. Of your permission rules only Forbid applies in Copy, so nothing waits for you. A Copy agent acts only on its own
@@ -189,14 +194,39 @@ Keychain, an environment variable. Make one key per tool with `POST /api/v0/keys
 key, the last one too, with `DELETE /api/v0/keys/{id}`. Anyone with a key controls your agents, so
 keep keys to yourself. SECURITY.md says how to move the first key out of the data folder.
 
-Every key has a policy, and a key is made with its maker's policy or a narrower one. In this
-release every key is Direct, yours. Each key names the key that made it, up to your first key, the
-root. Every agent has a key of its own, made with it, which has no value: its turns act with it, and
-what they make is below it. Copy and Sandbox agents make no keys.
+Your first key is the root key. It holds everything. Every other key is made from a key and starts
+with all that one may do. Its policy only takes away:
 
-Revoking a key ends it and every key made below it, from their next use. Turns that key
-asked for still run, since a turn acts with its agent's key. An agent whose key ended, or that you
-removed, takes no new turn: the refusal names the key.
+```json
+{"name": "weekly report", "policy": {
+  "allow":  [{"action": "read"}, {"action": "startTurn", "on": "Agent::Writer"}],
+  "forbid": [{"action": "read", "on": "Session::s_private"}]}}
+```
+
+- **`allow` absent** keeps everything the key above holds. **`allow` with lines** keeps only those.
+  **`allow: []`** keeps nothing.
+- **`forbid`** takes away, and wins over `allow`.
+- **`action`** is a level (`read`, `write`, `delete`, `send`, `permissions`) or one action, such as
+  `startTurn`. **`on`** names what it is about, such as `Agent::Writer`. `*` in a name matches
+  anything but `/`, and `**` matches anything. Agent names can hold a `/`, so write `Agent::**` for
+  every agent.
+
+You cannot hand down more than a key holds. A line that names something that does not exist yet is
+kept, with a warning, and matches nothing until it does. Change a key's policy with
+`PATCH /api/v0/keys/{id}` and the `version` you read. The key's next request follows it, and an
+agent follows it from its next turn: a running turn keeps what it started with.
+
+A refused call answers 403 and says which key and which line refused it. The record keeps it too.
+
+**Every agent has a key of its own**, made with it. Its turns act with that key, whoever asked, and
+what they make is below it. It has no value. To make an agent that may do less, send `policy` with
+`POST /api/v0/agents`; to change it later, `PATCH` the key its `key_id` names. Copy and Sandbox
+agents make no keys.
+
+Revoking a key ends it and every key and agent made below it, from their next use.
+`GET /api/v0/keys/{id}/made` lists them first. Apart from them it lists the turns that key asked for,
+which go on, for you to stop. An agent whose key ended, or that you removed, takes no new turn: the
+refusal names the key.
 
 ## Following up with an agent
 

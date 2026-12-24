@@ -11,7 +11,11 @@
 //   - the first key becomes the root. Every other key stays below the key that
 //     made it; one that no key made goes below the root, and one an agent's
 //     turn made goes below that agent's key, or below the root when that agent
-//     was removed;
+//     was removed. What a cockpit sign-in made, a key or an on, goes below the
+//     key the sign-in holds, so it does not end with the browser's sign-in;
+//   - each key gets its policy, which changes nothing it may do: the root holds
+//     every level, and every other key, an agent's too, narrows nothing. A copy
+//     or sandbox agent's mode still takes permissions from its turns;
 //   - every turn still waiting or running, and every turn whose on is still
 //     live, gets its agent's key;
 //   - a message or another job that still waited though a key above it had been

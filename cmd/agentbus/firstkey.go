@@ -3,9 +3,10 @@ package main
 // The person's first API key, and control's turn keys (0.6.15, his call
 // 2026-12-09).
 //
-// Every key has a policy, Direct for this one (api/keys.go): control keeps only its hash, in
-// the queue. The first one is made at setup, or on an upgrade is the token
-// the data folder kept before, so nothing breaks. Its value is written once,
+// Every key has a policy; this one is the root key, with every level
+// (policy.Root): control keeps only its hash, in the queue.
+// The first one is made at setup, or on an upgrade is the token the data
+// folder kept before, so nothing breaks. Its value is written once,
 // to the token file (0600), as before: the file holds it only until the
 // person has saved it where they keep secrets. Nothing of AgentBus reads the
 // file to decide anything; up says, at each start the file is still there,
@@ -81,9 +82,10 @@ func upgradeProgram(bin string) string {
 }
 
 // firstKey makes the person's first API key when the queue has never had
-// one: the token file's value on an upgrade, else a new key written to the
-// token file. shown is the new key's value when this start made it, for up to
-// show once; on an upgrade the person has it already. say is what the
+// one: the token file's value on an upgrade from before 0.6.15, else a new
+// key written to the token file. A queue that holds keys gets no new one; keys
+// from before 0.7.3 get their policies from the upgrade program. shown is the new key's value
+// when this start made it, for up to show once; on an upgrade the person has it already. say is what the
 // service log should tell the person while the token file exists, or "". A
 // queue whose keys were all revoked gets no new one: agentbus open on this
 // machine is the way back in.
@@ -109,7 +111,8 @@ func firstKey(home string, q *queue.Queue, st *store.Store, now time.Time) (show
 		return "", "", err
 	}
 	redact.Known.Pin(tok)
-	if _, _, err := q.CreateKey(queue.DefaultTeam, firstKeyName, false, policy.Direct, "", api.HashOf(tok), now); err != nil {
+	// The root key: every level (policy.Root).
+	if _, _, err := q.CreateKey(queue.DefaultTeam, firstKeyName, false, policy.Root(), "", api.HashOf(tok), now); err != nil {
 		return "", "", err
 	}
 	// Its key.created, and those of the built-in agents' keys made with it.

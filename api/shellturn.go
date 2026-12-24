@@ -27,7 +27,6 @@ import (
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
-	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -42,7 +41,6 @@ const MaxCommandLine = 16 << 10
 
 // Refusals of a shell turn. Fixed wording.
 const (
-	commandOnlyTurns     = "only an API key runs a command line outside a turn: an agent's turn uses run_command"
 	commandBeyondTurn    = "AgentBus runs a command with no wall of its own yet, so it runs one only where it would get no more than your turn may do, and here it would: "
 	commandLimitUnknown  = "your turn's runner runs an agentbus from before commands, so its record does not say what a command of your turn may do, and the command does not run; run it in your own shell"
 	commandNoStart       = "control's record holds no start of your turn, so it cannot say what a command of your turn may do, and the command does not run"
@@ -96,12 +94,10 @@ func (a *API) shellTurn(w http.ResponseWriter, c *caller, body *TurnRequest, key
 		// The person's own line, in any session the grant reaches, after its
 		// earlier turns: a turn with no model reads no conversation (run:
 		// ByNone), so none of it reaches the line. No
-		// command rule decides it, so only a grant that may change those
-		// rules (run.ActAdmin) may send one: an API key.
-		if !c.Actions.Has(run.ActAdmin) {
-			writeError(w, http.StatusForbidden, commandOnlyTurns)
-			return 0, false
-		}
+		// command rule decides it, so it is its own action, runShell, at
+		// permissions (DESIGN_policy.md section 4), decided with the turn's
+		// other checks (decideTurn): the "!" line is the person's, and only a
+		// key whose policy allows it sends one.
 		return int64(minutes) * 60, true
 	}
 	if c.Session == "" {

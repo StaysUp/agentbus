@@ -198,10 +198,10 @@ func TestLoadFixtureRegistry(t *testing.T) {
 		names = append(names, p.Package+":"+p.Source)
 	}
 	if got := strings.Join(names, " "); got != "test_lead:builtin test_plain:builtin github:builtin "+
-		"builder:framework default:framework organiser:framework poster:framework read_only:framework" {
+		"builder:framework organiser:framework poster:framework read_only:framework" {
 		t.Fatalf("loaded %s", got)
 	}
-	if len(s.List(KindProgram)) != 0 || len(s.List(KindAgent)) != 2 || len(s.List(KindIntegration)) != 1 || len(s.List(KindPolicy)) != 5 {
+	if len(s.List(KindProgram)) != 0 || len(s.List(KindAgent)) != 2 || len(s.List(KindIntegration)) != 1 || len(s.List(KindPolicy)) != len(Presets()) {
 		t.Fatal("by kind")
 	}
 	p, ok := s.Get(KindAgent, "test_lead")
@@ -235,7 +235,7 @@ func TestLoadRefusesABadFile(t *testing.T) {
 }
 
 // A source build that was not packed carries none of the registry's
-// packages: only the framework's five policy presets.
+// packages: only the framework's four policy presets.
 func TestBuiltinUnpacked(t *testing.T) {
 	s, err := Builtin()
 	if err != nil {

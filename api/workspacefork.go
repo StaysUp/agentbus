@@ -97,9 +97,15 @@ func (a *API) createForkWorkspace(w http.ResponseWriter, r *http.Request, body W
 		f.Workspace = string(own)
 	}
 	src := ids.WorkspaceID(f.Workspace)
+	// The new copy holds the source's files, so making it reads the source,
+	// and every session's work in it: the caller's policy decides
+	// getWorkspace on each of its sessions.
+	if !a.decideWorkspace(w, c, "getWorkspace", src) {
+		return
+	}
 	// The new copy holds the source's files, so making it reads the source:
 	// a turn token may make one only from a workspace it may read.
-	may, err := c.May(run.ActRead, run.InWorkspace(src))
+	may, err := c.May("getWorkspace", run.InWorkspace(src))
 	if err != nil {
 		a.internal(w)
 		return

@@ -278,6 +278,7 @@ CREATE TABLE IF NOT EXISTS attempts (
 	own_login   INTEGER,
 	home_login  INTEGER,
 	login_refused TEXT,
+	lines       TEXT,
 	UNIQUE(job, number)
 );
 CREATE INDEX IF NOT EXISTS attempts_runner ON attempts(runner, state);
@@ -483,6 +484,10 @@ type Spec struct {
 	// (createAt), never by a caller, and not part of the request's hash. Never
 	// a value: an agent's key has none.
 	AgentKey string `json:"agent_key,omitempty"`
+	// AgentName: the name of the saved agent the turn runs on, as a policy's
+	// line names it. Never stored: it is read where the turn of an on is
+	// decided (onMayStart).
+	AgentName string `json:"-"`
 	// ApplyFrom and ApplyTo, for an apply job: the changesets
 	// (workspace.Changeset) it goes from and to, by their blobs in the
 	// control plane's store. ApplyFrom empty is the session's base: no turn
@@ -656,6 +661,7 @@ func (spec Spec) asked() Spec {
 		a.Harness = string(a.AgentID)
 	}
 	a.AgentID, a.Access, a.KeyEnv, a.AgentModel, a.AgentMode, a.AgentHome, a.Wall, a.AgentKey = "", "", "", "", "", "", "", ""
+	a.AgentName = ""
 	a.Made, a.RecordSeq = false, 0
 	// Workspace is derived from the session by the control plane, so it is not
 	// part of what the caller asked: a retry matches whatever the workspace is.
@@ -3185,6 +3191,20 @@ func (q *Queue) Start(runnerID, attemptID string, number int, lease time.Duratio
 			}
 			if _, err := tx.Exec(`UPDATE jobs SET state = ?, updated = ? WHERE id = ?`, Running, nanos(now), j.ID); err != nil {
 				return fmt.Errorf("queue: write job: %w", err)
+			}
+			if j.Kind == KindTurn {
+				// The turn keeps the lines it starts with (live.go). One
+				// whose key ended since it was taken does not run.
+				ok, err := pinLines(tx, j, a.ID)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					if _, err := tx.Exec(`UPDATE jobs SET cancel = 1 WHERE id = ?`, j.ID); err != nil {
+						return fmt.Errorf("queue: write job: %w", err)
+					}
+					j.CancelRequested = true
+				}
 			}
 		} else if _, err := tx.Exec(`UPDATE attempts SET lease_until = ? WHERE id = ?`, nanos(now.Add(lease)), a.ID); err != nil {
 			return fmt.Errorf("queue: write attempt: %w", err)

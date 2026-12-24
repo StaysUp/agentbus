@@ -81,7 +81,7 @@ func (a *API) checkFolders(w http.ResponseWriter, r *http.Request, req queue.Fol
 	req.By = askedBy(r)
 	job, _, err := a.cfg.Queue.RegisterFolder(queue.DefaultTeam, req)
 	switch {
-	case writeJobKeyEnded(w, r, err):
+	case a.writeKeyEnded(w, r, err):
 		return job, false
 	case errors.Is(err, queue.ErrFull):
 		writeError(w, http.StatusTooManyRequests, "too many jobs are waiting; wait for some to end and retry")

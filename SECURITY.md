@@ -51,11 +51,29 @@ rules](https://code.claude.com/docs/en/permissions).
 
 ## What a key can do
 
-**Every API key holds your full authority.** There is one exception: a key that
-a turn made cannot add or remove an integration, and it follows your Forbid
-rules when it calls one. That is a guard, not a boundary: such a key can change
-the rules. Anyone with a key controls your agents, and a Direct agent can do on
-your machine what you can.
+**Your first key is the root key, and it holds your full authority.** Anyone
+with it controls your agents, and a Direct agent can do on your machine what you
+can. Any other key may do what the key it was made from may do, less what its
+own policy takes away. Made with no policy, it may do all of it.
+
+**One check decides.** Every request passes only if every key up the chain, from
+the root key to the one that acts, lets it. So a key is never wider than the key
+above it, whatever its own policy says. AgentBus also refuses to make a key, or
+change one, with a line the keys above do not cover. A key may narrow itself,
+never widen itself. A key above it may give back what it took away.
+
+**A turn acts with one key: its agent's.** Whoever asks is checked once, when
+they ask: may their key start that agent. After that the key that asked is a
+name in the record, and nothing decides by it. So a narrow key that may start an
+agent gets work done that it could not do itself: let it start only agents you
+would trust it with. A reply that comes back, and a retry, are not asked again.
+A trigger asks with its own key each time it fires.
+
+**A change reaches the next turn.** A turn keeps the lines its agent's key had
+when it started. Press Stop to end it now. While it finishes under a key that
+has ended, it makes no key and no agent, and starts no turn.
+
+The table shows what each may do when no policy takes anything away.
 
 | | An API key | A Direct turn | A Copy or Sandbox turn |
 |---|---|---|---|
@@ -64,7 +82,7 @@ your machine what you can.
 | Stop turns, run commands, set triggers, open sessions and copies, discard or close a copy | yes | yes | within the same reach |
 | Apply changes to your folder | yes | copies its session made; others when Settings allow it (a guard: it can change Settings) | never |
 | Change settings, agents, secrets and machines, and list the names of secrets | yes | yes | no |
-| Add or remove an integration | yes, unless a turn made the key | no (a guard: it acts as you) | no |
+| Add or remove an integration | yes | yes | no |
 | Archive a session, which removes its files | yes | no (a guard: it acts as you) | no |
 | Answer approvals | yes | yes | no |
 | Make and revoke keys | yes | yes | no |
@@ -73,16 +91,49 @@ A Copy or Sandbox turn can also read what is shared: the saved agents, the
 settings, the tools, the integrations, the list of machines and plan usage. It
 does not read the names of your secrets, or their values.
 
-A turn never gets an API key from AgentBus. It gets a token of its own.
+A turn never gets an API key from AgentBus. It gets a token of its own. A Copy
+or Sandbox turn has no permissions (keys, secrets, agents, settings), whatever
+its key holds: its mode takes them away.
+
+**What a policy is not.** It decides what goes through AgentBus's API. It does
+not hold an agent's own processes: that is the wall, and a Direct turn has none.
+In this release a line on `Integration::` decides who adds or removes that
+integration (`createIntegration`, `removeIntegration`), and not who uses it. Any
+other line on `Integration::`, and one on `Model::`, `Folder::` or `Box::`, is
+kept, with a warning, and not applied. A key with `read` alone can still push
+through an integration's git path. The record shows each push.
+
+**Names are weak.** Policies name agents and keys by name. A renamed agent no
+longer matches the lines that named it, and the rename says which. Two keys may
+have the same name; name a key by its id when it matters. `Agent::*` does not
+match a name with a `/` in it; `Agent::**` matches every name.
+
+**Refusals are recorded.** Each one, a refused read too, answers 403 with the
+line that refused and writes an `action.refused` event. The same refusal again
+within a minute is counted, not written: the next one says how many were left
+out, in `repeats`. A refused refresh of a models list, and a save of a secret
+that may not add its integration, answer 200 without that part, and are recorded
+too.
+
+**The event stream shows a key what it may read.** An event of a session goes to
+a key that may read the session. Any other event goes to a key that may read
+what it holds: a key's policy to one that may read that key, a stored key's name
+to one that may list them. The rest is left out, with no notice. A change of the
+key's policy holds on a stream that is open already. A revoke closes it.
+
+**A policy that cannot be read allows nothing.** That holds for a key, and for
+the lines a turn started with.
 
 **Making a key.** AgentBus shows a key once and keeps only its hash. `GET
-/api/v0/keys` lists each key's name and who made it. The record names the key on
-the turns it starts, the keys it makes and the copies it applies or closes. The
-service log has a line for every call it makes, reads included.
+/api/v0/keys` lists each key's name, its policy and the key it was made from.
+The record names the key on the turns it starts, the keys it makes and the
+copies it applies or closes. The service log has a line for every call it makes,
+reads included.
 
 **The tree of keys.** Every key names the key that made it. Your first key is the
 root, and every other key leads up to it. What a cockpit sign-in makes is made
-by the key that made the sign-in, so signing in again ends nothing.
+by the key that made the sign-in, so signing in again ends nothing. A sign-in
+has no policy of its own and takes none: change the key it holds instead.
 
 **An agent's key.** Every agent has a key of its own, made with it. The agent's
 turns act with it. It has no value, so nobody can use it from outside. What an
@@ -111,12 +162,14 @@ key started:
 
 To find and stop them:
 
-1. Read the record from its start with `GET /api/v0/events?store=ID&after=0`.
-   The store id is in the answer to `GET /api/v0/turns`. Each `turn.asked` event
-   names a turn and, as `key_id`, the key that asked first. The turns that turn
-   asked for name the same key.
-2. Stop each one that waits or runs: `POST /api/v0/turns/{id}/stop`.
-3. Look there for what the turns made. A `key.created`, `settings.changed` or
+1. Read `GET /api/v0/keys/{id}/made`, before the revoke or after it. `ends`
+   lists the keys, agents and triggers a revoke ends. `goes_on` lists the turns
+   that name the key and still wait or run, with the triggers they set.
+2. Stop each of those turns: `POST /api/v0/turns/{id}/stop`.
+3. Look in the record for what its turns made, those that ended too. Read it from
+   its start with `GET /api/v0/events?store=ID&after=0`. The store id is in the
+   answer to `GET /api/v0/turns`. Each `turn.asked` event names a turn and, as
+   `key_id`, the key that asked first. A `key.created`, `settings.changed` or
    `on.registered` event says in `by` which turn or key made it. Revoke the keys,
    remove the agents, and remove the triggers with `DELETE /api/v0/ons/{id}`.
 4. If you cannot tell what an agent made, remove the agent. That ends
@@ -131,7 +184,11 @@ sign-in link and needs no key. It works through a socket in the data folder,
 with a proof that is made new at each start. Only your OS user can read that
 folder. The wall hides it from Copy and Sandbox turns, with the exceptions under
 [Ways past the wall](#ways-past-the-wall). Each sign-in gets a key of its own,
-which you can revoke. Past ten of them, the one used longest ago is revoked.
+which you can revoke. It acts with the root key, or with the key that made its
+code, as that key is at each call. What you make in the browser belongs to that
+key, so ending a sign-in ends nothing else. Past ten of them, the one used
+longest ago is revoked. When the root key was revoked, the sign-in gets a new
+root key above it.
 
 **Your first key.** `agentbus up` makes it at the first start and shows it once
 if it runs in a terminal. It is also in the data folder's `token` file (mode
@@ -181,8 +238,21 @@ is a stored key, `integration/<name>`. **Saving the token of a service AgentBus
 has a package for adds the integration:** AgentBus sends the token to that
 service at once, to the addresses the package names, to read its tools. If the
 service refuses it or does not answer within 30 seconds, the token stays
-stored, and the answer says why. Only your own API key adds one. A turn's save
-stores the token and sends it nowhere, unless the integration is already there.
+stored, and the answer says why. Adding one is the action `createIntegration`,
+which your key and a Direct agent's hold. Take it away from an agent with a line
+on its key: forbid `createIntegration`. A save by a key without it stores the
+token and sends it nowhere, unless the integration is already there.
+
+**A stored token goes only to its package's own addresses.** A service at any
+other address can be added too, by you or by a Direct agent. That add must bring
+the token itself, and its key must also hold `setSecret`. AgentBus never sends a
+token it already stores to such an address. The token and the integration are
+stored together, or neither is.
+
+**A new token for a service at another address needs your word.** Someone else
+may have added that integration. So AgentBus refuses the save, keeps and sends
+nothing, and names the hosts. Save again with those names in `hosts` if you know
+them. If you do not, remove the integration.
 
 Control adds the token to each call. No turn is given it. Your permission rules
 decide which of its tools a turn may use. Removing the integration removes its
@@ -350,11 +420,14 @@ make one of them worse is.
 - **A key that a Direct turn makes keeps working after the turn ends.** Revoke
   it, or a key above it, or remove the agent.
 - **A revoke does not cut off work the key asked for.** Its turns run, those that
-  wait too, with their model calls and their calls to the API. A request that was open, such as
-  an event stream, stays open until it closes: whoever holds a leaked key's
-  stream reads new events until then. Restarting `agentbus up` closes them all.
+  wait too, with their model calls and their calls to the API. An event stream
+  opened with the key does end: it sends no event recorded after the revoke, and
+  closes within 15 seconds.
 - **Agents do not come back when the root key is revoked.** `agentbus open`
   signs you in again below a new root key, and you make your agents again.
+- **A running turn keeps the lines it started with.** A narrower key, or an
+  ended one, reaches the agent's next turn. A turn with no person watching ends
+  at its time limit, 180 minutes unless Settings say otherwise.
 - **A revoke cannot take back what already left.** A model call already sent
   still gets its reply. A message already handed to a working turn may still
   reach that turn's model.

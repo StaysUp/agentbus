@@ -2,6 +2,9 @@ package event
 
 import (
 	"encoding/json"
+	"net/url"
+	"path"
+	"strings"
 
 	"github.com/staysup/agentbus/redact"
 )
@@ -18,11 +21,14 @@ import (
 // command's line and output, the shell turn's output, file diffs and a
 // program's own data. A pattern there would change code and text the person
 // works on. Every credential AgentBus handled is hidden there by its exact
-// value, before this runs (RecordJSON).
+// value, before this runs (RecordJSON). One place in a tool's input is known to
+// hold a secret before AgentBus handled it: the value a call of AgentBus's own
+// API sets one with (WithoutSecret).
 func (e Event) Redacted() Event {
 	e.Error = redact.String(e.Error)
 	e.ErrorTail = redact.String(e.ErrorTail)
 	e.StopReason = redact.String(e.StopReason)
+	e.ToolInput = WithoutSecret(e.ToolInput)
 	e.RecoveredReason = redact.String(e.RecoveredReason)
 	if e.Changes != nil && e.Changes.Error != "" {
 		c := *e.Changes
@@ -66,6 +72,86 @@ func (e Event) Redacted() Event {
 	return e
 }
 
+// WithoutSecret is input, a tool's, with the value of a secret it sends to
+// AgentBus's API hidden: value in the body of a call_api on
+// /api/v0/secrets/... or /api/v0/integrations, the two routes that take one.
+// The call is recorded as the model asks for it, before control has read the
+// value, and one that is held or refused never brings it there; so it is known
+// here by its place. The input is decoded and its names compared as the routes
+// decode them, so no spelling of a name (escaped, or in capitals) hides one. A
+// body to those routes that is no object is hidden whole. Any other input is as
+// it was.
+func WithoutSecret(input json.RawMessage) json.RawMessage {
+	var text string
+	if json.Unmarshal(input, &text) == nil { // a harness may send the object as text
+		if hid := WithoutSecret(json.RawMessage(text)); string(hid) != text {
+			out, _ := json.Marshal(string(hid))
+			return out
+		}
+		return input
+	}
+	var call map[string]json.RawMessage
+	if json.Unmarshal(input, &call) != nil {
+		return input
+	}
+	sends := false
+	for name, v := range call {
+		var to string
+		sends = sends || strings.EqualFold(name, "path") && json.Unmarshal(v, &to) == nil && takesSecret(to)
+	}
+	if !sends {
+		return input
+	}
+	hid := false
+	for name, v := range call {
+		if strings.EqualFold(name, "body") {
+			b, did := bodyWithoutValue(v)
+			call[name], hid = b, hid || did
+		}
+	}
+	out, err := json.Marshal(call)
+	if !hid || err != nil {
+		return input
+	}
+	return out
+}
+
+// bodyWithoutValue is body, sent to a route that takes a secret, with its value
+// hidden, and whether anything was: null alone and an object with no value are
+// as they were.
+func bodyWithoutValue(body json.RawMessage) (json.RawMessage, bool) {
+	marker, _ := json.Marshal(redact.Marker)
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(body, &fields) != nil {
+		return marker, true
+	}
+	hid := false
+	for name := range fields {
+		if strings.EqualFold(name, "value") {
+			fields[name], hid = marker, true
+		}
+	}
+	if !hid {
+		return body, false
+	}
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return marker, true
+	}
+	return out, true
+}
+
+// takesSecret says the API path to, as a call names it, is one a secret's value
+// is sent to. It is read as the router reads it, decoded and clean.
+func takesSecret(to string) bool {
+	u, err := url.Parse(to)
+	if err != nil {
+		return strings.Contains(to, "/api/v0/")
+	}
+	p := path.Clean(u.Path)
+	return strings.HasPrefix(p, "/api/v0/secrets/") || p == "/api/v0/integrations"
+}
+
 // refusedRedacted is files with each why redacted, in a new slice: the
 // caller's stays as it was.
 func refusedRedacted(files []RefusedFile) []RefusedFile {
@@ -97,7 +183,7 @@ var OwnKeys = map[string]bool{
 	"exchange": true, "folded_turns": true, "folder_ref": true, "from": true, "head_turn": true,
 	"agent_key_id": true, "hold": true, "id": true, "job_session": true, "job_workspace": true, "kept": true, "key_id": true, "kind": true, "level": true,
 	"machine": true, "marked_by": true, "markers": true, "message": true, "model_source": true, "merged_checkpoint": true, "missing": true, "mode": true, "new_mode": true, "old_mode": true,
-	"on": true, "outcome": true, "owner": true, "policy": true, "reason": true, "recovered_from": true, "replay_from": true, "reviews_turn": true, "reviews_workspace": true,
+	"on": true, "outcome": true, "owner": true, "policy": true, "policy_chain": true, "policy_side": true, "reason": true, "recovered_from": true, "replay_from": true, "reviews_turn": true, "reviews_workspace": true,
 	"reply_to": true, "report": true, "request_hash": true, "reset_to": true, "result": true, "resume_id": true, "rules_version": true, "run": true,
 	"runner": true, "integration_kind": true, "secret_source": true, "secret_version": true, "session": true, "sessions": true, "settings": true, "sha256": true,
 	"sha256_before": true, "state": true, "subject": true, "theirs_checkpoint": true, "to": true,

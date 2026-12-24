@@ -12,12 +12,11 @@
 // built-ins and the registry's CI (agentbus packages check). It knows the
 // agent, integration and policy kinds: program is refused by name.
 //
-// The policy presets (default, read_only, builder, poster, organiser) are
-// the one exception to the registry: the framework carries them itself
-// (presets/policies), since the core's one rule, "nothing chosen, use the
-// package named default", needs default in every build, a source build too
-// (DESIGN_policy_on_keys.md, section 1). A policy the registry packs under a
-// preset's name replaces it, whole (Load). Nothing decides by them yet.
+// The policy presets (read_only, builder, poster, organiser)
+// are the one exception to the registry: the framework carries them itself
+// (presets/policies), so every build, a source build too, lists them. Nothing
+// reads them yet. A policy the registry packs under a
+// preset's name replaces it, whole (Load).
 package packages
 
 import (
@@ -261,9 +260,8 @@ func plain(n *yaml.Node, field string) (any, *Refusal) {
 			}
 			return i, nil
 		case "!!float":
-			// A decimal, such as a budget's limit_usd: 0.01. Only a
-			// policy's budget takes one: fromTree refuses it elsewhere
-			// (noDecimals).
+			// A decimal: no field takes one, and fromTree says which
+			// held it (noDecimals).
 			f, err := strconv.ParseFloat(n.Value, 64)
 			if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
 				return nil, refuse(field, "must be a number")
@@ -328,7 +326,7 @@ func fromTree(tree any) (Package, error) {
 	default:
 		return Package{}, refuse("kind", "must be %s", strings.Join(kinds, ", "))
 	}
-	if r := noDecimals(m, "", p.Kind); r != nil {
+	if r := noDecimals(m, ""); r != nil {
 		return Package{}, r
 	}
 	v, present := m["version"]

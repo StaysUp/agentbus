@@ -116,7 +116,7 @@ func (f *fakeService) sent() []string {
 }
 
 // integrationEnv is a tool gate env with an integrations store, a secret
-// store holding intMarked as integration/gh, a fake service, a Copy turn
+// store with no secret kept, a fake service, a Copy turn
 // (mcpWriteTok) and a Direct turn (intDirectTok). Its rules ask for
 // gh_git_push.
 func integrationEnv(t *testing.T) (*env, *fakeService) {
@@ -139,7 +139,6 @@ func integrationEnvWith(t *testing.T, timeout time.Duration, shape func(*setting
 	e.api.cfg.Integrations = ints
 	secrets := &credentials.Files{Dir: filepath.Join(t.TempDir(), "secrets"), Record: RecordSecrets(e.store, nil)}
 	e.api.cfg.Secrets = secrets
-	setIntSecret(t, e)
 	return e, newFakeService(t, e)
 }
 
@@ -155,7 +154,7 @@ func setIntSecret(t *testing.T, e *env) {
 }
 
 func intBody(f *fakeService, host string) string {
-	return `{"name":"gh","mcp":{"endpoint":"` + host + `/mcp","tools":{"get_me":"tool:read"}},` +
+	return `{"name":"gh","value":"` + intMarked + `","mcp":{"endpoint":"` + host + `/mcp","tools":{"get_me":"tool:read"}},` +
 		`"git":{"endpoint":"` + host + `/git","user":"x-access-token"}}`
 }
 
@@ -180,16 +179,13 @@ func intEvents(t *testing.T, e *env, kinds ...event.Kind) []event.Event {
 	return out
 }
 
-// A turn's token never adds or removes an integration, a Direct agent's
-// neither: a turn that may use the secret would choose where it goes
-// (review P1 2). Removing one removes its secret, so an add that points
-// it elsewhere needs the secret set again.
-func TestIntegrationTurnTokenNeverChangesOne(t *testing.T) {
+// A Copy or Sandbox turn has no permissions, so it neither adds nor removes an
+// integration. Removing one removes its secret, so an add that points it
+// elsewhere needs the secret set again, whoever asks.
+func TestACopyTurnNeverChangesAnIntegration(t *testing.T) {
 	e, f := integrationEnv(t)
-	for _, tok := range []string{intDirectTok, mcpWriteTok} {
-		if code, raw := with(t, e, tok, "POST", "/api/v0/integrations", intBody(f, f.srv.URL)); code != http.StatusForbidden {
-			t.Fatalf("a turn adds: %d %s", code, raw)
-		}
+	if code, raw := with(t, e, mcpWriteTok, "POST", "/api/v0/integrations", intBody(f, f.srv.URL)); code != http.StatusForbidden {
+		t.Fatalf("a Copy turn adds: %d %s", code, raw)
 	}
 	if f.requests != 0 {
 		t.Fatalf("a refused add reached the service: %d", f.requests)
@@ -197,8 +193,8 @@ func TestIntegrationTurnTokenNeverChangesOne(t *testing.T) {
 	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", intBody(f, f.srv.URL)); code != http.StatusCreated {
 		t.Fatalf("the owner adds: %d %s", code, raw)
 	}
-	if code, raw := with(t, e, intDirectTok, "DELETE", "/api/v0/integrations/gh", ""); code != http.StatusForbidden {
-		t.Fatalf("a Direct turn removes: %d %s", code, raw)
+	if code, raw := with(t, e, mcpWriteTok, "DELETE", "/api/v0/integrations/gh", ""); code != http.StatusForbidden {
+		t.Fatalf("a Copy turn removes: %d %s", code, raw)
 	}
 	if code, raw := with(t, e, token, "DELETE", "/api/v0/integrations/gh", ""); code != http.StatusNoContent {
 		t.Fatalf("the owner removes: %d %s", code, raw)
@@ -207,12 +203,13 @@ func TestIntegrationTurnTokenNeverChangesOne(t *testing.T) {
 	if err != nil || st.Set {
 		t.Fatalf("the secret outlived its integration: %+v %v", st, err)
 	}
-	// Added again, at another host: nothing is sent until the secret is
-	// set again.
+	// Added again, at another host, with no secret sent: nothing leaves.
 	other := strings.Replace(f.srv.URL, "127.0.0.1", "localhost", 1)
 	before := f.requests
-	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", intBody(f, other)); code != http.StatusConflict || !strings.Contains(raw, "no secret integration/gh is set") {
-		t.Fatalf("an add with no secret: %d %s", code, raw)
+	for _, tok := range []string{token, intDirectTok} {
+		if code, raw := with(t, e, tok, "POST", "/api/v0/integrations", strings.Replace(intBody(f, other), `"value":"`+intMarked+`",`, "", 1)); code != http.StatusBadRequest || !strings.Contains(raw, "value: is required") {
+			t.Fatalf("an add with no secret: %d %s", code, raw)
+		}
 	}
 	if f.requests != before {
 		t.Fatal("the add with no secret reached the service")
@@ -292,27 +289,18 @@ func TestIntegrationRemoteIsAPath(t *testing.T) {
 	}
 }
 
-// A key never has more than whoever made it (review 2 P1 3): one a Direct
-// agent's turn made, or a key that key made, is no person's, so it never
-// adds or removes an integration, and its calls through one are held to the
-// rules a Direct turn takes, as the turn's own are: each forbid refuses, an
-// MCP tool and a path alike. The person's own key is not held to them.
+// A key never has more than whoever made it (review 2 P1 3): the calls through
+// an integration of one a Direct agent's turn made, or of a key that key made,
+// are held to the rules a Direct turn takes, as the turn's own are: each forbid
+// refuses, an MCP tool and a path alike. The person's own key is not held to
+// them.
 func TestIntegrationKeyOfATurnHasNoMoreThanItsTurn(t *testing.T) {
 	e, f := integrationEnvWith(t, 50*time.Millisecond, func(p *settings.Policy) {
 		p.Forbid = []string{"tool:gh_get_me", "tool:gh_git_push"}
 	})
 	made := makeKeyAs(t, e, makeKeyAs(t, e, intDirectTok, "made by a turn").Key, "made by its key")
-	if code, raw := with(t, e, made.Key, "POST", "/api/v0/integrations", intBody(f, f.srv.URL)); code != http.StatusForbidden {
-		t.Fatalf("a turn's key adds: %d %s", code, raw)
-	}
-	if f.requests != 0 {
-		t.Fatalf("a refused add reached the service: %d", f.requests)
-	}
 	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", intBody(f, f.srv.URL)); code != http.StatusCreated {
 		t.Fatalf("the owner adds: %d %s", code, raw)
-	}
-	if code, raw := with(t, e, made.Key, "DELETE", "/api/v0/integrations/gh", ""); code != http.StatusForbidden {
-		t.Fatalf("a turn's key removes: %d %s", code, raw)
 	}
 	_, v := rpc(t, e, made.Key, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"gh_get_me","arguments":{}}}`)
 	if dig(v, "result", "isError") != true || f.toolCalls != 0 {
@@ -370,7 +358,7 @@ func TestIntegrationSecretSetAgainBindsIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := e.req(t, "PUT", "/api/v0/secrets/integration/gh", strings.NewReader(`{"value":"`+intRotated+`"}`))
+	r := e.req(t, "PUT", "/api/v0/secrets/integration/gh", strings.NewReader(`{"value":"`+intRotated+`","hosts":["`+strings.TrimPrefix(f.srv.URL, "http://")+`"]}`))
 	r.Header.Set("Authorization", "Bearer "+token)
 	r.Header.Set("If-Match", `"`+st.Version+`"`)
 	if resp, raw := do(t, r); resp.StatusCode != http.StatusOK {

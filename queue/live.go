@@ -25,6 +25,10 @@ package queue
 // turn as a caller is not walked here. What it makes that outlives it is
 // another use: a turn it asks for, a command, a folder job, a key or an agent.
 //
+// What it may do is its agent's key's lines and those of every key above it
+// (Chain). Start pins them on the attempt, so a turn keeps the lines it started
+// with, and a change of a key reaches its agent's next turn.
+//
 // Prior art: a macaroon, a Biscuit token and a UCAN hold only while every
 // link of their delegation chain holds, checked at use.
 //
@@ -35,7 +39,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+
+	"github.com/staysup/agentbus/policy"
 )
 
 // ErrTreeRevoked: the key, or one above it, is revoked. The error that says
@@ -106,24 +113,163 @@ func (q *Queue) WithLive(team, ref string, fn func() error) error {
 func live(db rowReader, team string, refs []string) error {
 	seen := map[string]bool{}
 	for _, ref := range refs {
-		for strings.HasPrefix(ref, "key_") && !seen[ref] {
-			seen[ref] = true
-			var revoked bool
-			var name string
-			var madeBy sql.NullString
-			err := db.QueryRow(`SELECT revoked IS NOT NULL, name, made_by FROM api_keys WHERE team = ? AND id = ?`, team, ref).Scan(&revoked, &name, &madeBy)
-			switch {
-			case errors.Is(err, sql.ErrNoRows):
-				return &KeyEnded{ID: ref}
-			case err != nil:
-				return fmt.Errorf("queue: read key: %w", err)
-			case revoked:
-				return &KeyEnded{ID: ref, Name: name}
-			}
-			ref = madeBy.String
+		if _, err := walkUp(db, team, ref, seen); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// isKey says ref is a key's id, and not a turn's.
+func isKey(ref string) bool { return strings.HasPrefix(ref, "key_") }
+
+// walkUp is the one walk up a key's makers: live asks it, and chainOf reads
+// each key's lines from it, so what says a key works and what says what it may
+// do are the same read. It gives the links it read, key's own first, and stops
+// at one in seen.
+func walkUp(db rowReader, team, key string, seen map[string]bool) (up []policy.Link, err error) {
+	for isKey(key) && !seen[key] {
+		seen[key] = true
+		var revoked bool
+		var name, col string
+		var madeBy sql.NullString
+		err := db.QueryRow(liveKeySQL, team, key).Scan(&revoked, &name, &madeBy, &col)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return nil, &KeyEnded{ID: key}
+		case err != nil:
+			return nil, fmt.Errorf("queue: read key: %w", err)
+		case revoked:
+			return nil, &KeyEnded{ID: key, Name: name}
+		}
+		up = append(up, policy.Link{Key: key, Spec: specOfColumn(col)})
+		key = madeBy.String
+	}
+	return up, nil
+}
+
+const liveKeySQL = `SELECT revoked IS NOT NULL, name, made_by, policy FROM api_keys WHERE team = ? AND id = ?`
+
+// chainOf is key's policy chain as it is now, the root first; a KeyEnded when
+// it, or a key above it, is revoked. No key is no chain, which policy.Decide
+// refuses.
+func chainOf(db rowReader, team, key string) ([]policy.Link, error) {
+	up, err := walkUp(db, team, key, map[string]bool{})
+	slices.Reverse(up)
+	return up, err
+}
+
+// Chain is the policy chain ref acts under, a key's id or a turn's, the root
+// first. A key's is its own and that of every key above it. A turn's is its
+// agent's key's: as it was when the turn started, while the turn runs, and
+// before that as it is now.
+func (q *Queue) Chain(team, ref string) ([]policy.Link, error) {
+	if ref == "" || isKey(ref) {
+		return chainOf(q.rd, team, ref)
+	}
+	if chain, err := pinned(q.rd, team, ref); err != nil || len(chain) > 0 {
+		return chain, err
+	}
+	key, err := keyOfTurn(q.rd, team, ref)
+	if err != nil {
+		return nil, err
+	}
+	return chainOf(q.rd, team, key)
+}
+
+// pinned is the chain turn started with, while its attempt runs; none for a
+// turn that is not running, or that pinned nothing.
+func pinned(db rowReader, team, turn string) ([]policy.Link, error) {
+	var raw sql.NullString
+	err := db.QueryRow(pinnedSQL, team, turn).Scan(&raw)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("queue: read attempt: %w", err)
+	case !raw.Valid || raw.String == "":
+		return nil, nil
+	}
+	var chain []policy.Link
+	if err := json.Unmarshal([]byte(raw.String), &chain); err != nil || len(chain) == 0 {
+		// Lines that cannot be read allow nothing, as a key's (specOfColumn);
+		// never the key's lines as they are now.
+		return []policy.Link{{Key: "turn_start"}}, nil
+	}
+	return chain, nil
+}
+
+const pinnedSQL = `SELECT a.lines FROM jobs j JOIN attempts a ON a.id = j.attempt WHERE j.team = ? AND j.turn = ? AND a.state = 'running'`
+
+// pinLines pins on attempt the lines the turn of job j starts with, in the
+// transaction that starts it. live is false when the key it acts with ended
+// since it was taken: nothing is pinned, and the turn must not run.
+func pinLines(tx *sql.Tx, j Job, attempt string) (live bool, err error) {
+	chain, err := chainOf(tx, j.Team, j.Spec.AgentKey)
+	if errors.Is(err, ErrTreeRevoked) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	b, err := json.Marshal(chain)
+	if err != nil {
+		return false, fmt.Errorf("queue: write attempt: %w", err)
+	}
+	if _, err := tx.Exec(`UPDATE attempts SET lines = ? WHERE id = ?`, string(b), attempt); err != nil {
+		return false, fmt.Errorf("queue: write attempt: %w", err)
+	}
+	return true, nil
+}
+
+// onMayStart is why an on of maker may not start a turn on spec's agent, or
+// "": the check POST /api/v0/turns makes for its caller, asked with the on's
+// own key: the one that registered it, or its turn's agent's. An on of nobody
+// has no lines to ask by.
+func (q *Queue) onMayStart(team string, maker Maker, spec Spec) (string, error) {
+	if maker.Ref() == "" {
+		return "", nil
+	}
+	key, err := actingKey(q.rd, team, maker.Ref())
+	if err != nil || key == "" {
+		return "", err
+	}
+	chain, err := chainOf(q.rd, team, key)
+	if errors.Is(err, ErrTreeRevoked) {
+		return endedWhy(err) + ", so the result was not delivered", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	name := spec.AgentName
+	if name == "" {
+		name = agentOfSpec(spec)
+	}
+	if d := policy.Decide(chain, policy.Ask{Action: "startTurn", On: policy.Named(policy.Agent, name)}); !d.Allow {
+		return "the policy refuses startTurn: " + d.Rule, nil
+	}
+	return "", nil
+}
+
+// specOfColumn is a key's own lines as its policy column holds them, written
+// by SpecColumn. Text that is no policy is nil: lines that cannot be read,
+// which allow nothing.
+func specOfColumn(col string) *policy.Spec {
+	var s policy.Spec
+	if err := json.Unmarshal([]byte(col), &s); err != nil {
+		return nil
+	}
+	return &s
+}
+
+// SpecColumn is spec as a key's policy column holds it, the one way a policy is
+// kept. The one-time upgrade writes the older keys' with it.
+func SpecColumn(spec policy.Spec) (string, error) {
+	b, err := json.Marshal(spec)
+	if err != nil {
+		return "", fmt.Errorf("queue: key policy: %w", err)
+	}
+	return string(b), nil
 }
 
 // linkKeys are the keys that ask for work with links l: the API key the person
@@ -161,7 +307,7 @@ func askerKey(db rowReader, team string, l Links) (string, error) {
 	case l.Chain != nil:
 		turn = l.Chain.By
 	}
-	if turn == "" || strings.HasPrefix(turn, "key_") {
+	if turn == "" || isKey(turn) {
 		return "", nil
 	}
 	return keyOfTurn(db, team, turn)

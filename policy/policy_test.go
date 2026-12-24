@@ -27,7 +27,7 @@ func TestLimitsOfThePresets(t *testing.T) {
 		mode string
 		want Limits
 	}{
-		{Direct, Limits{Manage: true}},
+		{Direct, Limits{}},
 		{Copy, Limits{OwnOnly: true, Wall: WallCopy}},
 		{Sandbox, Limits{OwnOnly: true, Wall: WallSandbox}},
 		{"", Limits{OwnOnly: true, Wall: WallSandbox}},

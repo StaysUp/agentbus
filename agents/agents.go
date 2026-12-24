@@ -25,6 +25,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
 )
@@ -207,8 +208,9 @@ func NameWhy(name string) string {
 // Each write is one transaction, and refuses a caller whose key has ended.
 type Backend interface {
 	Agents() ([]agentrow.Row, error)
-	// AddAgent makes the agent and its key, and answers the key's id.
-	AddAgent(id string, data json.RawMessage, c agentrow.Change) (key string, err error)
+	// AddAgent makes the agent and its key, with its own lines, and answers the
+	// key's id.
+	AddAgent(id string, data json.RawMessage, lines policy.Spec, c agentrow.Change) (key string, err error)
 	SetAgent(id string, data json.RawMessage, c agentrow.Change) error
 	// RemoveAgent removes the agent and ends its key.
 	RemoveAgent(id string, c agentrow.Change) error
@@ -225,6 +227,8 @@ type Store struct {
 	// removed are the agents that were removed, each with the id of its key,
 	// so a turn that names one is told so (RemovedError).
 	removed map[ids.AgentID]string
+	// were are the names of the removed ones (Name).
+	were map[ids.AgentID]string
 	// builtIn are the harnesses a turn may name by themselves
 	// (agentrow.BuiltIn).
 	builtIn map[ids.AgentID]bool
@@ -290,13 +294,17 @@ func Open(b Backend, owner event.Owner, now func() time.Time) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{b: b, owner: owner, now: now, removed: map[ids.AgentID]string{}, builtIn: map[ids.AgentID]bool{}}
+	s := &Store{b: b, owner: owner, now: now, removed: map[ids.AgentID]string{}, were: map[ids.AgentID]string{}, builtIn: map[ids.AgentID]bool{}}
 	for _, r := range rows {
 		switch r.State {
 		case agentrow.BuiltIn:
 			s.builtIn[ids.AgentID(r.ID)] = true
 		case agentrow.Removed:
 			s.removed[ids.AgentID(r.ID)] = r.Key
+			var a Agent // a built-in one, removed, has no fields
+			if json.Unmarshal(r.Data, &a) == nil {
+				s.were[ids.AgentID(r.ID)] = a.Name
+			}
 		default:
 			var a Agent
 			if err := json.Unmarshal(r.Data, &a); err != nil || string(a.ID) != r.ID || !idShape.MatchString(r.ID) {
@@ -330,6 +338,20 @@ func (s *Store) Get(id ids.AgentID) (Agent, error) {
 	return Agent{}, ErrNotFound
 }
 
+// Name is agent id's name, a removed one's as it was: the record holds what was
+// done to it by its id, and a policy's line names it by its name. "" for one
+// that has none, or that is not known.
+func (s *Store) Name(id ids.AgentID) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, a := range s.list {
+		if a.ID == id {
+			return a.Name
+		}
+	}
+	return s.were[id]
+}
+
 // Named is the agent called name, ignoring case, as names are unique
 // (nameTaken). A removed agent is called nothing.
 func (s *Store) Named(name string) (Agent, bool) {
@@ -349,15 +371,20 @@ func (s *Store) Named(name string) (Agent, bool) {
 func (s *Store) Create(f Fields) (Agent, error) { return Editor{s: s}.Create(f) }
 
 // Create is Store.Create, its change made by e's caller.
-func (e Editor) Create(f Fields) (Agent, error) { return e.CreateFrom(f, nil) }
+func (e Editor) Create(f Fields) (Agent, error) { return e.CreateFrom(f, nil, policy.Spec{}) }
 
 // CreateFrom is Create of an agent made from the package from: the agent
 // keeps from, and the change's settings.changed event names it. f is the
-// whole agent, filled from the package by the caller; nil from is Create.
-func (e Editor) CreateFrom(f Fields, from *event.PackageRef) (Agent, error) {
+// whole agent, filled from the package by the caller; nil from is one made
+// without. lines are its key's own policy, held to the caller's key's
+// (*policy.Gap); an empty one narrows nothing.
+func (e Editor) CreateFrom(f Fields, from *event.PackageRef, lines policy.Spec) (Agent, error) {
 	s := e.s
 	if f.Mode == "" {
 		return Agent{}, &Invalid{BadMode}
+	}
+	if strings.Contains(strings.TrimSpace(f.Name), "*") {
+		return Agent{}, &Invalid{NoPattern}
 	}
 	if why := Check(&f); why != "" {
 		return Agent{}, &Invalid{why}
@@ -388,7 +415,7 @@ func (e Editor) CreateFrom(f Fields, from *event.PackageRef) (Agent, error) {
 			return Agent{}, err
 		}
 	}
-	if a.KeyID, err = s.b.AddAgent(string(a.ID), data, c); err != nil {
+	if a.KeyID, err = s.b.AddAgent(string(a.ID), data, lines, c); err != nil {
 		return Agent{}, fmt.Errorf("agents: the agent could not be saved: %w", err)
 	}
 	s.list = append(append([]Agent(nil), s.list...), a)
@@ -451,7 +478,7 @@ func (e Editor) Remove(id ids.AgentID) error {
 	if err := s.b.RemoveAgent(string(id), e.change(string(id), string(id)+settings.RemovedKey)); err != nil {
 		return fmt.Errorf("agents: the agent could not be removed: %w", err)
 	}
-	s.removed[id] = s.list[i].KeyID
+	s.removed[id], s.were[id] = s.list[i].KeyID, s.list[i].Name
 	s.list = append(append([]Agent(nil), s.list[:i]...), s.list[i+1:]...)
 	return nil
 }
@@ -519,6 +546,11 @@ func (a *Agent) set(f Fields) {
 		a.Mode = f.Mode
 	}
 }
+
+// NoPattern is why a new agent's name is refused when it holds *: a policy's
+// line names an agent as Agent::<name>, where * is a pattern, so a name with
+// one could never be named alone.
+const NoPattern = "name must not hold *: a policy's line reads * as a pattern"
 
 func (s *Store) index(id ids.AgentID) int {
 	for i, a := range s.list {

@@ -16,6 +16,7 @@ import (
 
 	"github.com/staysup/agentbus/api"
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/redact"
 )
@@ -122,7 +123,7 @@ func TestOldKeyHiddenByItsHash(t *testing.T) {
 	raw := make([]byte, 32)
 	rand.Read(raw)
 	old := hex.EncodeToString(raw)
-	k, _, err := q.CreateKey(queue.DefaultTeam, firstKeyName, false, "direct", "", api.HashOf(old), time.Now())
+	k, _, err := q.CreateKey(queue.DefaultTeam, firstKeyName, false, policy.Root(), "", api.HashOf(old), time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

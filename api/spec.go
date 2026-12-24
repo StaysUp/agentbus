@@ -50,11 +50,10 @@ const specIntro = "agentbus runs on your machine, between your coding agents and
 	"- A turn started by `POST /api/v0/turns` gets its own token, in its agent CLI's environment as `AGENTBUS_TOKEN`, the same for every agent, so a shell the agent starts can read it too; " +
 	"beside it, `AGENTBUS_URL` is this service's address as the turn's runner reaches it (never plain http to a host off the runner's machine), to which a turn joins a path the API hands it, such as an integration's `remote`; " +
 	"its harness's client of the tool server (`POST /api/v0/mcp`) sends it. An agent reaches AgentBus through tools only, the apps and `call_api`, which makes one call on this API with the turn's token. " +
-	"What it may do is its policy, read from its turn's job: the same policy its wall comes from. A Direct turn acts as its owner, with no exception: it manages AgentBus as the owner does, the settings, saved agents, keys and approvals included, in every workspace; Agents may apply and the cost cap still hold it. " +
-	"A Copy or Sandbox turn may do what its owner may, narrowed by three things only: it reaches its own workspace and the workspaces its session made, and never applies; " +
-	"the owner's brakes (the command and tool rules, and the cost cap); and it never changes its own brakes: " +
-	"it never changes the settings, the saved agents or the tools, never makes or sees a key, a sign-in or the secrets' list, and never answers an approval. " +
-	"Every operation names its level in `x-agentbus-level`: read, write, delete, send or permissions; a Copy or Sandbox turn calls no operation at permissions. " +
+	"What any token may do is decided by one function, for keys and turns alike: by the lines of the key it acts with and of every key above it (made_by), from the root key down. A key's allow list keeps only what it names (absent, it keeps everything above it; empty, nothing), a forbid takes away and wins. A turn acts with its agent's own key, whoever asked for it, with the lines that key had when the turn started, so a change reaches the agent's next turn; a Copy or Sandbox turn has no permissions besides. A refusal is a 403 with the action, the object, the line that refused, whose act it was (side) and the keys that decided (chain), and one `action.refused` event says the same. " +
+	"A line on a session holds for everything in it: its turns, their record, diff, changes and stop, its events, its held calls, the ons it watches or is delivered, and the workspace that holds it. All of them are decided on the session, once. Starting a turn is decided on its agent, in a session that goes on too. A list or the event stream leaves out what it may not read; a named one is refused. " +
+	"Where a turn reaches is still its mode's: a Copy or Sandbox turn reaches its own workspace and the workspaces its session made, and never applies; the owner's command and tool rules and the cost cap hold every turn. " +
+	"Every operation names its level in `x-agentbus-level`: read, write, delete, send or permissions, and in `x-agentbus-session` how it finds the session it is decided on: path (its {id} is the session), turn (its {id} is a turn, in its session), query (the session query; without one, each item), body (the body or the record names it), items (each item of a list), workspace (its {id} is a workspace: every session in it), or none. " +
 	"An operation that carries calls of their own (the tool server, a machine action, an integration's paths) is at read and says `x-agentbus-level-per-call`: each call is decided by its own. " +
 	"Any turn sends work only to its own session and the sessions in its branch: those its session opened, and those below them. Each operation says what a turn token may do there. " +
 	"A result it asks for comes back to a session as a later turn. The token stops working when the turn's child exits. " +
@@ -417,11 +416,14 @@ func (c *components) collect(t reflect.Type) {
 }
 
 // fieldsOf is t's fields, with an embedded struct's fields in its place, as
-// encoding/json sends them.
+// encoding/json sends them: a field tagged json:"-" is never sent.
 func fieldsOf(t reflect.Type) []reflect.StructField {
 	var out []reflect.StructField
 	for i := range t.NumField() {
 		f := t.Field(i)
+		if f.Tag.Get("json") == "-" {
+			continue
+		}
 		if f.Anonymous && f.Tag.Get("json") == "" && f.Type.Kind() == reflect.Struct {
 			out = append(out, fieldsOf(f.Type)...)
 			continue
@@ -648,7 +650,7 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 		if !rt.self {
 			// The route's level (policy.Level); a transport's calls are
 			// each decided by their own.
-			op.Extensions = map[string]any{"x-agentbus-level": rt.level.String()}
+			op.Extensions = map[string]any{"x-agentbus-level": rt.level.String(), "x-agentbus-session": rt.in.String()}
 			if rt.perCall {
 				op.Extensions["x-agentbus-level-per-call"] = true
 			}
@@ -892,7 +894,7 @@ func accessReplies(rt route) []reply {
 	forbidden := fail(http.StatusForbidden, "The service is on loopback and the Host header does not name it on 127.0.0.1, localhost or [::1].")
 	forbidden.name = "ForbiddenHost"
 	if !rt.public && !rt.self {
-		forbidden.doc += " Or a turn token was sent outside its authority, past a brake its owner set, or to an operation only the owner calls."
+		forbidden.doc += " Or a turn token was sent outside its authority, past a brake its owner set, or to an operation only the owner calls; or a policy refused the call: then action, on, rule, side and chain say what refused it."
 		forbidden.name = "ForbiddenToken"
 	}
 	if rt.public {

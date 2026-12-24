@@ -16,6 +16,7 @@ import (
 
 	"github.com/staysup/agentbus/agentrow"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 )
 
@@ -50,16 +51,16 @@ type key struct {
 	madeBy                 string // a key's id, a turn's, or ""
 }
 
-// policyOf is the policy each key is stored with. It is the one place a key's
-// policy is decided: k is a key from before, or nil for the key of an agent of
-// mode ("" for a built-in one). Today every key keeps the word it had, and a
-// mode still decides what its agent's turns may do (DESIGN_policy.md section
-// 10 says what each key gets).
-func policyOf(k *key, mode string) string {
-	if k != nil {
-		return k.policy
+// policyOf is the policy a key other than the root is stored with, as the queue
+// reads it (queue.SpecColumn). It changes nothing a key may do (DESIGN_policy.md
+// section 10): a key narrows nothing, an agent's own too, whose turns their mode
+// narrows as before. was is what 0.7.2 kept on a person's key, direct on every
+// one it made; a key that says anything else is not made wider than direct was.
+func policyOf(was string) (string, error) {
+	if was == policy.Direct {
+		return queue.SpecColumn(policy.Spec{})
 	}
-	return "direct"
+	return queue.SpecColumn(policy.Spec{Forbid: []policy.Rule{{Action: policy.Permissions.String()}}})
 }
 
 var errStopped = errors.New("stopped by a test")
@@ -321,8 +322,12 @@ func (u *upgrade) write(tx *sql.Tx, agents []agent) (string, error) {
 		if a.state == agentrow.Removed {
 			revoked = at
 		}
+		lines, err := queue.SpecColumn(policy.Spec{}) // its mode narrows its turns
+		if err != nil {
+			return "", err
+		}
 		if err := u.exec(tx, `INSERT INTO api_keys (id, team, name, created, revoked, policy, made_by, agent, made_due) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			id, queue.DefaultTeam, queue.AgentKeyName(a.id), at, revoked, policyOf(nil, a.mode), u.root, a.id, made); err != nil {
+			id, queue.DefaultTeam, queue.AgentKeyName(a.id), at, revoked, lines, u.root, a.id, made); err != nil {
 			return "", err
 		}
 		var data any
@@ -375,8 +380,9 @@ func (u *upgrade) readKeys(tx *sql.Tx) error {
 	return rows.Err()
 }
 
-// writeKeys gives the keys their new table, each below the key that made it, and
-// all below one root: the oldest key of the person's that works and is no cockpit
+// writeKeys gives the keys their new table, each below the key that made it; one
+// a cockpit sign-in made goes below the key that sign-in holds (maker). All are
+// below one root: the oldest key of the person's that works and is no cockpit
 // sign-in. A revoked key would end every key below it, and a sign-in is evicted
 // by later ones, so neither may be it. With none left, a root is made that has no
 // value.
@@ -398,6 +404,10 @@ func (u *upgrade) writeKeys(tx *sql.Tx, said *strings.Builder) error {
 			return err
 		}
 	}
+	root, err := queue.SpecColumn(policy.Root())
+	if err != nil {
+		return err
+	}
 	if k := u.byID[u.root]; k != nil {
 		fmt.Fprintf(said, "Key %s (%s) is the root key.\n", k.id, k.name)
 	} else {
@@ -406,35 +416,34 @@ func (u *upgrade) writeKeys(tx *sql.Tx, said *strings.Builder) error {
 			return err
 		}
 		u.root = id
-		if err := u.exec(tx, `INSERT INTO api_keys (id, team, name, created, policy, made_due) VALUES (?, ?, 'root key', ?, ?, ?)`, id, queue.DefaultTeam, u.now.UnixNano(), policyOf(nil, ""), u.owe()); err != nil {
+		if err := u.exec(tx, `INSERT INTO api_keys (id, team, name, created, policy, made_due) VALUES (?, ?, 'root key', ?, ?, ?)`, id, queue.DefaultTeam, u.now.UnixNano(), root, u.owe()); err != nil {
 			return err
 		}
 		fmt.Fprintf(said, "No key of yours could be the root, so key %s was made. It has no value.\n", id)
 	}
 	byAgents, orphans := 0, []*key(nil)
 	for _, k := range u.keys {
-		var madeBy, revoked, used, over any
+		var byTurn, revoked, used, over any
+		madeBy := ""
 		if k.revoked.Valid {
 			revoked = k.revoked.Int64
 		}
-		switch {
-		case k.id == u.root:
-		case u.byID[k.madeBy] != nil:
-			madeBy = k.madeBy // its own end, or one above it, still ends it
-		default:
-			// Its maker is no key, so the keys above it change. One that
-			// worked no more, since a key above it was revoked, says so
-			// itself from now on.
-			if at, ended := endedAt[k.id]; ended && !k.revoked.Valid {
+		if k.id != u.root {
+			made := u.maker(k.madeBy)
+			if madeBy, err = u.keyNow(tx, made); err != nil {
+				return err
+			}
+			// When the keys above it are others now, one that worked no more,
+			// since a key above it was revoked, says so itself from now on.
+			_, stays := endedAt[made]
+			if at, ended := endedAt[k.id]; ended && !stays && !k.revoked.Valid {
 				revoked, over = at, u.owe()
 			}
-			madeBy = u.root
-			if k.madeBy != "" {
-				own, err := u.keyOfTurn(tx, k.madeBy)
-				if err != nil {
-					return err
+			if made != "" && u.byID[made] == nil { // a turn
+				if made == k.madeBy {
+					byTurn = made
 				}
-				if madeBy = own; own != u.root {
+				if madeBy != u.root {
 					byAgents++
 				} else if revoked == nil {
 					orphans = append(orphans, k)
@@ -444,8 +453,14 @@ func (u *upgrade) writeKeys(tx *sql.Tx, said *strings.Builder) error {
 		if k.lastUsed.Valid {
 			used = k.lastUsed.Int64
 		}
-		if err := u.exec(tx, `INSERT INTO api_keys (id, team, name, signin, key_hash, created, last_used, revoked, policy, made_by, revoked_due) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			k.id, queue.DefaultTeam, k.name, k.signIn, k.hash, k.created, used, revoked, policyOf(k, ""), madeBy, over); err != nil {
+		lines := root
+		if k.id != u.root {
+			if lines, err = policyOf(k.policy); err != nil {
+				return err
+			}
+		}
+		if err := u.exec(tx, `INSERT INTO api_keys (id, team, name, signin, key_hash, created, last_used, revoked, policy, made_by, by_turn, revoked_due) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			k.id, queue.DefaultTeam, k.name, k.signIn, k.hash, k.created, used, revoked, lines, sql.NullString{String: madeBy, Valid: madeBy != ""}, byTurn, over); err != nil {
 			return err
 		}
 	}
@@ -455,13 +470,36 @@ func (u *upgrade) writeKeys(tx *sql.Tx, said *strings.Builder) error {
 	}
 	for _, s := range []string{`DROP TABLE api_keys_before`,
 		// They served the walk down a revoked key's turns, which is gone.
-		`DROP INDEX IF EXISTS jobs_maker_key`, `DROP INDEX IF EXISTS jobs_maker_made_by`, `DROP INDEX IF EXISTS jobs_maker_chain`,
+		`DROP INDEX IF EXISTS jobs_maker_made_by`, `DROP INDEX IF EXISTS jobs_maker_chain`,
 		`DROP INDEX IF EXISTS jobs_maker_result`, `DROP INDEX IF EXISTS jobs_maker_retry`} {
 		if err := u.exec(tx, s); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// maker is who made what ref made: ref itself, a key's or a turn's id, or, for a
+// cockpit sign-in's key, whoever made that sign-in, up to the first that is no
+// sign-in. A sign-in only holds its maker's key in a browser, so its end ends
+// nothing it made (queue.actingKey).
+func (u *upgrade) maker(ref string) string {
+	for k := u.byID[ref]; k != nil && k.signIn; k = u.byID[ref] {
+		ref = k.madeBy
+	}
+	return ref
+}
+
+// keyNow is the key of made, a maker: the key itself, a turn's agent's, or the
+// root for none.
+func (u *upgrade) keyNow(tx *sql.Tx, made string) (string, error) {
+	switch {
+	case made == "":
+		return u.root, nil
+	case u.byID[made] != nil:
+		return made, nil
+	}
+	return u.keyOfTurn(tx, made)
 }
 
 // endedAt says which key ended what traces back to refs, keys and turns, and
@@ -559,7 +597,9 @@ func (u *upgrade) endRefused(tx *sql.Tx) (int, error) {
 // endOns turns off each live on whose maker, a key or a turn, had ended. 0.7.2
 // refused what it delivered. A delivery is held to its maker's own key now, which
 // for a turn is its agent's and has not ended, so the on would fire. It is kept as
-// one that was removed is, and its on.removed is due.
+// one that was removed is, and its on.removed is due. One that goes on and that a
+// cockpit sign-in made is from now on the key's that sign-in holds, so it does not
+// end with the browser's.
 func (u *upgrade) endOns(tx *sql.Tx) (int, error) {
 	rows, err := tx.Query(`SELECT id, event, COALESCE(json_extract(maker, '$.key'), ''), COALESCE(json_extract(maker, '$.turn'), '') FROM ons WHERE off IS NULL ORDER BY created, id`)
 	if err != nil {
@@ -597,6 +637,16 @@ func (u *upgrade) endOns(tx *sql.Tx) (int, error) {
 			return 0, err
 		}
 		if over == nil {
+			// One a sign-in made is the key's that sign-in holds.
+			if made := u.maker(o.key); o.turn == "" && made != o.key {
+				id, err := u.keyNow(tx, made)
+				if err != nil {
+					return 0, err
+				}
+				if err := u.exec(tx, `UPDATE ons SET maker = json_set(maker, '$.key', ?) WHERE id = ?`, id, o.id); err != nil {
+					return 0, err
+				}
+			}
 			continue
 		}
 		if err := u.exec(tx, `UPDATE ons SET off = ?, off_why = ? WHERE id = ?`, u.now.UnixNano(), queue.OnWithdrawn, o.id); err != nil {

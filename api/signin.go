@@ -8,7 +8,12 @@ package api
 // that same address, sends the code once to POST /api/v0/signin and gets an
 // API key of its own back, so nobody pastes a key. Control keeps no key's
 // value (0.6.15), so each sign-in makes a key named after its browser and
-// the day (signInKeyName), the same kind as every other. Past
+// the day (signInKeyName), the same kind as every other, through the one
+// function that makes keys (newKey). It holds its maker's key in a browser
+// and nothing more (queue.CreateKey): a code a key made trades for a key that
+// acts with that one, a code a turn made for one that acts with the turn's
+// agent's key, and a code up or agentbus open made for one that acts with the root
+// key. So signing in again, or revoking a browser's key, ends nothing. Past
 // queue.MaxSignInKeys of the sign-in's keys, the one used longest ago is
 // revoked. A code works once, for SignInTTL.
 //
@@ -33,6 +38,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 )
 
@@ -57,7 +63,7 @@ type SignInRequest struct {
 
 // SignedIn is POST /api/v0/signin's reply.
 type SignedIn struct {
-	Token string `json:"token" doc:"The cockpit's own API key: send it as the bearer token on every other call. A key named after the browser and the day, such as cockpit, Chrome, Dec 9, with the person's authority, as every key has (GET /api/v0/keys lists it)."`
+	Token string `json:"token" doc:"The cockpit's own API key: send it as the bearer token on every other call. A key named after the browser and the day, such as cockpit, Chrome, Dec 9 (GET /api/v0/keys lists it). It acts with the key that made the code, or, from a link agentbus up or agentbus open made, with the root key: it may do what that key may, as that key is at each call, and what is made with it is made by that key."`
 }
 
 // SignInCode is POST /api/v0/signin/codes's reply.
@@ -71,8 +77,7 @@ type signIns struct {
 	codes map[[32]byte]signInCode
 }
 
-// signInCode is a code's expiry and the API key that made it, by id and
-// name (empty for up and agentbus open's socket, which no key makes).
+// signInCode is a code's expiry and who made it.
 type signInCode struct {
 	exp time.Time
 	// by made it: a key, or a Direct agent's turn; nil for up and agentbus
@@ -82,8 +87,8 @@ type signInCode struct {
 	by *queue.By
 }
 
-// NewSignInCode makes a new one-time code that no key made. Only its hash is
-// kept.
+// NewSignInCode makes a new one-time code that no key made: it trades for a
+// key that acts with the root key. Only its hash is kept.
 func (a *API) NewSignInCode() string { return a.newCode(nil) }
 
 // newCode makes a new one-time code, made by by. Only its hash is kept.
@@ -119,9 +124,10 @@ func (a *API) newCode(by *queue.By) string {
 // makes at its start.
 func (a *API) newSignInCode(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	c := callerOf(r)
 	var code string
 	err := a.withLive(r, func() error {
-		code = a.recordedCode(callerOf(r).actor())
+		code = a.recordedCode(c.actor())
 		return nil
 	})
 	if writeRevoked(w, err) {
@@ -151,16 +157,16 @@ func (a *API) recordedCode(by *queue.By) string {
 }
 
 // take uses up code: true once, while it has not expired, with who made it.
-func (a *API) take(code string) (*queue.By, bool) {
+func (a *API) take(code string) (signInCode, bool) {
 	sum := sha256.Sum256([]byte(code))
 	a.signin.mu.Lock()
 	defer a.signin.mu.Unlock()
 	c, ok := a.signin.codes[sum]
 	if !ok {
-		return nil, false
+		return signInCode{}, false
 	}
 	delete(a.signin.codes, sum)
-	return c.by, a.cfg.Now().Before(c.exp)
+	return c, a.cfg.Now().Before(c.exp)
 }
 
 // signIn answers POST /api/v0/signin. ServeHTTP calls it after the Host
@@ -185,7 +191,7 @@ func (a *API) signIn(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "the body must be {\"code\": \"...\"}")
 		return
 	}
-	maker, ok := a.take(req.Code)
+	taken, ok := a.take(req.Code)
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "the sign-in code is wrong, used or expired; run agentbus open for a new link")
 		return
@@ -194,11 +200,11 @@ func (a *API) signIn(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, noKeysHere)
 		return
 	}
-	// The new key is the person's. maker is the key or Direct turn that made
-	// the code, so a key made from its code traces back to it and ends with
-	// it; absent when up or agentbus open's socket made the code: the root
-	// key makes it then (found in review, 2026-12-09 and 2026-12-10).
-	made, err := a.makeKey(signInKeyName(r.Header.Get("User-Agent"), a.cfg.Now()), true, maker, keyPolicy)
+	// by is the key or turn that made the code, so a key made from its code
+	// acts with its key and goes with its tree; absent when up or agentbus
+	// open's socket made the code (found in review, 2026-12-09 and
+	// 2026-12-10).
+	made, err := a.makeKey(signInKeyName(r.Header.Get("User-Agent"), a.cfg.Now()), true, taken.by, policy.Spec{})
 	if errors.Is(err, queue.ErrMakerRevoked) {
 		// The code's maker is below a revoked key (queue.Live): its codes
 		// trade for nothing, one stored as the revoke landed included. A

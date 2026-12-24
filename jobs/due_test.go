@@ -14,6 +14,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
 	"github.com/staysup/agentbus/testwait"
@@ -284,7 +285,7 @@ func TestRunDueWritesAtOnce(t *testing.T) {
 // and saved agent, or the person, with the key.
 func TestOnRegisteredSaysWho(t *testing.T) {
 	q, st := openQS(t)
-	k, _, err := q.CreateKey(queue.DefaultTeam, "deploy", false, "direct", "", "h-deploy", time.Now())
+	k, _, err := q.CreateKey(queue.DefaultTeam, "deploy", false, policy.Root(), "", "h-deploy", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

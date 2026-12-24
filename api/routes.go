@@ -33,10 +33,36 @@ type route struct {
 	// level is what the route's action can do (policy.Level): read, write,
 	// delete, send or permissions, shown in the description as
 	// x-agentbus-level. Every route names one, public ones too; New refuses
-	// a table where one does not. In 0.7.3's first slice it decides nothing:
-	// action does. A route of the admin or keys class is at permissions, and
-	// every route at permissions is of one of them (checkActions).
+	// a table where one does not, or where it is not the level the
+	// vocabulary files op under (policy.ActionLevel). The door decides op,
+	// the route's action, by policy.Decide (authority.go).
 	level policy.Level
+	// action is the action Decide is asked, when it is not op: GET
+	// /api/v0/keys/{id}/made is getKey, as reading the key is.
+	action string
+	// always marks the one route no line can refuse: the calling key read by
+	// itself.
+	always bool
+	// res is the type of object the route acts on (policy.ResourceTypes),
+	// such as Session, or "" for none of them (a setting, a runner, a tool, a
+	// secret, a workspace), which only a line with no on matches. The door
+	// asks Decide about the one its path names (a session's {id}, a turn's
+	// session, a workspace's sessions, a key's or agent's {id}, the session
+	// query), or about every item of the type (policy.Every) for a list, a
+	// create, or a route whose body names the item, whose handler then asks
+	// about the item itself.
+	res string
+	// fresh marks a create of a thing that has no name to ask about, now or
+	// in the handler: the door asks policy.New(res), which a line on another
+	// item of the type does not match.
+	fresh bool
+	// in is where the route's resource sits among sessions (inSession): a
+	// rule on a session holds for everything in it, so a route that gives
+	// or changes a session's content by another name asks its session too
+	// (caller.decideIn), and that alone. Every route names it; the table's check and
+	// TestEveryRouteAsksItsSession refuse one that does not, or that names a
+	// way its handler does not take.
+	in inSession
 	// perCall marks a transport: a route that carries calls of their own,
 	// such as the tool server's tools or a machine action's kinds. Its level
 	// is the least, read, what the door asks; the handler decides each call
@@ -59,13 +85,9 @@ type route struct {
 	// public routes need no token. The router skips them: public answers
 	// them before the token check.
 	public bool
-	// action is the one class of action the route needs (run.Action). A
-	// token's grant must hold it. Every route that takes a token names one;
-	// New refuses a table where one does not.
-	action run.Action
 	// at says where the route acts (authority.go): a session, a turn, a
-	// workspace, none, or the body's. The door asks the grant whether it may do
-	// the route's action there (run.Grant.May). The zero value, atControl, is
+	// workspace, none, or the body's. The door asks the grant's reach whether
+	// it holds that place (run.Grant.May). The zero value, atControl, is
 	// control's state as a whole, every workspace: a route that cannot say whose
 	// workspace it acts on is for a grant that reaches every workspace.
 	at int
@@ -192,7 +214,7 @@ var tags = []struct {
 	{name: "Tools", doc: "The tools control serves to agents: the built-in ones and the person's own, in one stored format. List, add and remove them. Only an API key or a Direct agent's turn adds or removes one: a tool's name is what the rules match."},
 	{name: "Reactions", doc: "An on is a standing instruction: when an event happens, do something. The on you register watches an event kind on the record with a filter: every turn.completed in one session, delivered to another session as its next turn. Register one, list it and remove it here. A session a turn opens (POST /api/v0/sessions with a turn token) gets one at its opening, delivering to the opening turn's session: that is how ask_agent, review_turn and run_command hear back. Control also keeps ons of its own: built-in ons that put a sandbox copy away once its work is applied or discarded and it has been quiet. A row on control; nothing waits."},
 	{name: "Settings", doc: "The policy and the instructions every turn gets, and the subscriptions control holds for runners. Only an API key or a Direct agent's turn changes them or reads a subscription; a Copy or Sandbox turn may read the rest, and each subscription's plan usage (GET /api/v0/plan-usage)."},
-	{name: "API keys", doc: "The person's API keys: every key has a name and a policy, made within its maker's, and in this release every key is direct, the person's authority. Each names the key that made it (made_by), up to the root, the person's first key. Every agent has a key of its own, made with it, that has no value: its turns act with it. A key is shown once, only its hash is kept, and it works until revoked. Any key may be revoked, the last one too, and its revoke ends every key below it, each refused at its next use; turns that run finish; agentbus open on the machine signs the person in again with no key. Every call made with one is recorded under its name. Where the person keeps a key is theirs: a password manager, the Keychain, an environment variable or a 0600 file. Any key, or a Direct agent's turn, makes, lists and revokes them."},
+	{name: "API keys", doc: "The person's API keys. The first one is the root key, which holds everything. A key is made from another and starts with all that one may do; its policy only takes away, so no key is wider than the key above it. Every agent has a key of its own, made with it, that has no value: its turns act with it. A key's policy has a version and changes with PATCH. A key is shown once, only its hash is kept, and it works until revoked. Any key may be revoked, the last one too, and its revoke ends every key and code below it, each refused at its next use; turns that run finish; agentbus open on the machine signs the person in again with no key. Every call made with one is recorded under its name. Where the person keeps a key is theirs: a password manager, the Keychain, an environment variable or a 0600 file."},
 	{name: "Approvals", doc: "The commands the gateway held for a person (an ask entry, or a command on none of the lists under the ask default): list them and answer one, once, always or refuse. Only an API key or a Direct agent's turn answers one."},
 	{name: "Events", doc: "The record as a live stream, for a cockpit, an export or a program, and a program's own events."},
 	{name: "Service", doc: "Which build this is, and this description."},
@@ -208,7 +230,7 @@ const (
 )
 
 var routes = slices.Concat([]route{
-	{method: "POST", path: "/api/v0/turns", op: "startTurn", level: policy.Write, action: run.ActRun,
+	{method: "POST", path: "/api/v0/turns", op: "startTurn", level: policy.Write, in: inNone, res: policy.Agent,
 		tag:     "Turns",
 		summary: "Start a turn",
 		doc: "Start the next turn of a session. The reply names the turn at once; every event of the turn carries its id.\n\n" +
@@ -216,6 +238,7 @@ var routes = slices.Concat([]route{
 			"A first turn takes two calls: POST /api/v0/sessions with the agent and the folder, where the agent's mode picks the workspace, then this one. Or three, naming a workspace made with POST /api/v0/workspaces. " +
 			"Or one: this call with agent and the folder (folder, its name, or folder_ref) in place of session opens the new session as POST /api/v0/sessions would, and runs its first turn; the reply names the session. " +
 			"Nothing is made unless the turn is queued, so a refused one leaves no workspace, session or on and its idempotency_key unused; only a fault (a store or disk error, answered 500) can leave the session, with no turn and nothing queued or watching it, which the same request sent again with its key then uses. " +
+			"The caller's policy decides startTurn on the agent, as Agent::<name>, in a session that goes on too (a command line, agent shell, is runShell for a key and runCommand on its session for a turn). What the turn then does is decided by its agent's own key, whoever asked. " +
 			"agent is a saved agent's id or its name, and folder a folder's name as GET /api/v0/folders lists it; both are read from the record, never from a disk, so a name resolves at once and never waits for a runner, and the turn and its session record the ids it names. " +
 			"Two folders of one name are 409, naming each folder_ref and its machine, until on names the machine (its name or id, as GET /api/v0/runners lists it). An agent, a folder or a machine no name or id matches is 400, naming what was not found. " +
 			"A turn token may send a turn to its own session and to the sessions in its branch: those its session opened, and those below them, at any depth, whose policy is within its own; any other is 403, even one it may read (the tree rule; ask_agent with session sends one this way). Whoever sends it, a turn to a session whose turn is running is a message to that turn first: when that turn runs on the same agent and its harness takes notes, it is offered to it as a note (steer offered) and runs as no turn of its own; otherwise, or if that turn ends first, it is queued and runs as the next turn, in the same workspace with the earlier work (steer, below, says which). In an idle session it is the next turn at once. " +
@@ -256,7 +279,7 @@ var routes = slices.Concat([]route{
 			fail(http.StatusGone, "The body sent delivery, removed in 0.6.8: register an on over the session (POST /api/v0/ons) instead."),
 			fail(http.StatusTooManyRequests, "Too many turns are waiting; wait for some to end."), turnFailed, stopping},
 		serve: plain((*API).run)},
-	{method: "GET", path: "/api/v0/turns", op: "listTurns", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/turns", op: "listTurns", level: policy.Read, in: inQuery, res: policy.Session,
 		tag:     "Turns",
 		summary: "List turns",
 		doc: "The turns, newest first, and the seq they were computed at.\n\n" +
@@ -271,7 +294,7 @@ var routes = slices.Concat([]route{
 		at:        atSessionQuery,
 		wrappable: true,
 		serve:     plain((*API).turns)},
-	{method: "GET", path: "/api/v0/turns/{id}", op: "getTurn", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/turns/{id}", op: "getTurn", level: policy.Read, in: inTurn, res: policy.Session,
 		idDoc:   turnIDDoc,
 		tag:     "Turns",
 		summary: "Get a turn",
@@ -290,7 +313,7 @@ var routes = slices.Concat([]route{
 		at:        atTurn,
 		wrappable: true,
 		serve:     (*API).getTurn},
-	{method: "POST", path: "/api/v0/turns/{id}/stop", op: "stopTurn", level: policy.Write, action: run.ActRun,
+	{method: "POST", path: "/api/v0/turns/{id}/stop", op: "stopTurn", level: policy.Write, in: inTurn, res: policy.Session,
 		idDoc:   turnIDDoc,
 		tag:     "Turns",
 		summary: "Stop a turn",
@@ -308,7 +331,7 @@ var routes = slices.Concat([]route{
 			storeFailed},
 		at:    atJob,
 		serve: (*API).stopTurn},
-	{method: "POST", path: "/api/v0/ons", op: "registerOn", level: policy.Write, action: run.ActRun,
+	{method: "POST", path: "/api/v0/ons", op: "registerOn", level: policy.Write, in: inBody, res: policy.Session,
 		tag:     "Reactions",
 		summary: "Register an on",
 		doc: "Register a standing instruction over an event kind on the record: turn.completed in the session filter.session names, from now on, has its reply delivered to a session as that session's next turn. " +
@@ -332,7 +355,7 @@ var routes = slices.Concat([]route{
 			fail(http.StatusGone, "The body named one turn (turn), a form removed in 0.6.8: watch the turn's session instead.")},
 		at:    atBody,
 		serve: plain((*API).registerOn)},
-	{method: "GET", path: "/api/v0/ons", op: "listOns", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/ons", op: "listOns", level: policy.Read, in: inItems, res: policy.Session,
 		at:      atList,
 		tag:     "Reactions",
 		summary: "List ons",
@@ -342,7 +365,7 @@ var routes = slices.Concat([]route{
 		query:   []param{{name: "session", doc: "Only the ons that deliver to this session. Sent twice, empty or not a session id, it is refused (400)."}},
 		replies: []reply{ok(200, OnList{}, "The ons."), badRequest, storeFailed},
 		serve:   plain((*API).listOns)},
-	{method: "DELETE", path: "/api/v0/ons/{id}", op: "removeOn", level: policy.Delete, action: run.ActRun,
+	{method: "DELETE", path: "/api/v0/ons/{id}", op: "removeOn", level: policy.Delete, in: inBody, res: policy.Session,
 		idDoc:   "An on's id (on_...), as POST /api/v0/ons named it.",
 		tag:     "Reactions",
 		summary: "Remove an on",
@@ -352,7 +375,7 @@ var routes = slices.Concat([]route{
 			fail(404, "This service keeps no queue, or no on has this id.")},
 		at:    atBody,
 		serve: (*API).removeOn},
-	{method: "GET", path: "/api/v0/turns/{id}/diff", op: "turnDiff", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/turns/{id}/diff", op: "turnDiff", level: policy.Read, in: inTurn, res: policy.Session,
 		idDoc:   turnIDDoc,
 		tag:     "Turns",
 		summary: "Get a turn's diff summary",
@@ -363,7 +386,7 @@ var routes = slices.Concat([]route{
 		at:        atTurn,
 		wrappable: true,
 		serve:     (*API).turnDiff},
-	{method: "GET", path: "/api/v0/turns/{id}/changes", op: "turnChanges", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/turns/{id}/changes", op: "turnChanges", level: policy.Read, in: inTurn, res: policy.Session,
 		idDoc:   turnIDDoc,
 		tag:     "Turns",
 		summary: "List a turn's file changes",
@@ -377,7 +400,7 @@ var routes = slices.Concat([]route{
 		at:        atTurn,
 		wrappable: true,
 		serve:     (*API).turnChanges},
-	{method: "GET", path: "/api/v0/turns/{id}/calls", op: "turnCalls", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/turns/{id}/calls", op: "turnCalls", level: policy.Read, in: inTurn, res: policy.Session,
 		idDoc:   turnIDDoc,
 		tag:     "Turns",
 		summary: "List a turn's model calls",
@@ -391,7 +414,7 @@ var routes = slices.Concat([]route{
 		at:        atTurn,
 		wrappable: true,
 		serve:     (*API).turnCalls},
-	{method: "GET", path: "/api/v0/turns/{id}/tools", op: "turnTools", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/turns/{id}/tools", op: "turnTools", level: policy.Read, in: inTurn, res: policy.Session,
 		idDoc:   turnIDDoc,
 		tag:     "Turns",
 		summary: "List a turn's tool calls",
@@ -405,7 +428,7 @@ var routes = slices.Concat([]route{
 		at:        atTurn,
 		wrappable: true,
 		serve:     (*API).turnTools},
-	{method: "GET", path: "/api/v0/turns/{id}/processes", op: "turnProcesses", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/turns/{id}/processes", op: "turnProcesses", level: policy.Read, in: inTurn, res: policy.Session,
 		idDoc:   turnIDDoc,
 		tag:     "Turns",
 		summary: "List a turn's processes",
@@ -422,7 +445,7 @@ var routes = slices.Concat([]route{
 			fail(504, "The machine that ran the turn did not answer within 15 seconds."), storeFailed},
 		at:    atTurn,
 		serve: (*API).turnProcesses},
-	{method: "GET", path: "/api/v0/turns/{id}/record", op: "turnRecord", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/turns/{id}/record", op: "turnRecord", level: policy.Read, in: inTurn, res: policy.Session,
 		idDoc:   turnIDDoc,
 		tag:     "Turns",
 		summary: "Read a turn's record",
@@ -434,7 +457,7 @@ var routes = slices.Concat([]route{
 		at:        atTurn,
 		wrappable: true,
 		serve:     (*API).turnRecord},
-	{method: "GET", path: "/api/v0/turns/{id}/context", op: "turnContext", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/turns/{id}/context", op: "turnContext", level: policy.Read, in: inTurn, res: policy.Session,
 		idDoc:   turnIDDoc,
 		tag:     "Turns",
 		summary: "Read a turn's context",
@@ -452,7 +475,7 @@ var routes = slices.Concat([]route{
 	// B15: the review route is removed. Review is a default app (review_turn,
 	// apps.go) — ask_agent with a review prompt — so core holds no review route,
 	// kind, verdict or recipe. A review is a normal turn.
-	{method: "GET", path: "/api/v0/turns/{id}/calls/{call}", op: "callContext", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/turns/{id}/calls/{call}", op: "callContext", level: policy.Read, in: inTurn, res: policy.Session,
 		idDoc:   turnIDDoc,
 		tag:     "Turns",
 		summary: "Read a model call",
@@ -462,7 +485,7 @@ var routes = slices.Concat([]route{
 			fail(404, "The turn has no such call, or no request body is stored for it."), storeFailed},
 		at:    atTurn,
 		serve: callOfTurn((*API).callContext)},
-	{method: "GET", path: "/api/v0/turns/{id}/calls/{call}/pieces/{n}", op: "callPiece", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/turns/{id}/calls/{call}/pieces/{n}", op: "callPiece", level: policy.Read, in: inTurn, res: policy.Session,
 		idDoc:   turnIDDoc,
 		tag:     "Turns",
 		summary: "Read a call's piece",
@@ -472,7 +495,7 @@ var routes = slices.Concat([]route{
 		at:    atTurn,
 		serve: callOfTurn((*API).callPiece)},
 
-	{method: "POST", path: "/api/v0/workspaces", op: "createWorkspace", level: policy.Write, action: run.ActWorkspaceCreate,
+	{method: "POST", path: "/api/v0/workspaces", op: "createWorkspace", level: policy.Write, in: inBody,
 		tag:     "Workspaces",
 		summary: "Create a workspace",
 		doc: "Create a workspace: where turns run. Send folder (an absolute path, or ~/... on the folder's machine) or folder_ref, optionally machine, and mode (copy by default: turns run in a copy of the folder behind a wall, under the forbid rules only; sandbox: the same, under all the permission rules; direct: in the folder as it is, under the forbid rules only). A body that sends sandbox, the switch from before mode, is refused with 400 like any unknown field. The reply names the workspace; create a session in it (POST /api/v0/sessions), then run the session's turns.\n\n" +
@@ -486,14 +509,14 @@ var routes = slices.Concat([]route{
 			fail(503, "The service is stopping, or a typed folder's machine (the one named, or every machine) is offline: error says which. Send it again once the machine's runner runs.")),
 		at:    atBody,
 		serve: plain((*API).createWorkspace)},
-	{method: "GET", path: "/api/v0/workspaces", op: "listWorkspaces", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/workspaces", op: "listWorkspaces", level: policy.Read, in: inItems, res: policy.Session,
 		at:      atList,
 		tag:     "Workspaces",
 		summary: "List workspaces",
 		doc:     "Every workspace, newest first, each with its folder, machine, mode and apply state.",
 		replies: []reply{ok(200, WorkspacesPage{}, "The workspaces."), storeFailed},
 		serve:   plain((*API).listWorkspaces)},
-	{method: "GET", path: "/api/v0/workspaces/{id}", op: "getWorkspace", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/workspaces/{id}", op: "getWorkspace", level: policy.Read, in: inWorkspace, res: policy.Session,
 		tag:     "Workspaces",
 		summary: "Get a workspace",
 		idDoc:   "A workspace id (ws_ and 16 hex digits), as POST /api/v0/workspaces named it. Another shape gets 404.",
@@ -502,7 +525,7 @@ var routes = slices.Concat([]route{
 		replies: []reply{ok(200, store.Workspace{}, "The workspace."), fail(404, "No such workspace. One still being made says so and names its folder check (GET /api/v0/machine-actions/{id}); one whose check was refused says why."), storeFailed},
 		at:      atWorkspace,
 		serve:   (*API).getWorkspace},
-	{method: "GET", path: "/api/v0/workspaces/{id}/outcome", op: "workspaceOutcome", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/workspaces/{id}/outcome", op: "workspaceOutcome", level: policy.Read, in: inWorkspace, res: policy.Session,
 		tag:     "Workspaces",
 		summary: "Get a workspace action's outcome",
 		idDoc:   "A workspace id (ws_ and 16 hex digits). Another shape gets 404.",
@@ -512,7 +535,7 @@ var routes = slices.Concat([]route{
 		replies: []reply{ok(200, event.Event{}, "The outcome."), badRequest, fail(404, "No such workspace, or no outcome with this event yet."), storeFailed},
 		at:      atWorkspace,
 		serve:   (*API).workspaceOutcome},
-	{method: "POST", path: "/api/v0/workspaces/{id}/discard", op: "discardWorkspace", level: policy.Delete, action: run.ActCopy,
+	{method: "POST", path: "/api/v0/workspaces/{id}/discard", op: "discardWorkspace", level: policy.Delete, in: inWorkspace, res: policy.Session,
 		tag:     "Workspaces",
 		summary: "Discard a workspace's unapplied changes",
 		idDoc:   "A workspace id (ws_ and 16 hex digits). Another shape gets 404.",
@@ -527,7 +550,7 @@ var routes = slices.Concat([]route{
 			tooMany, fail(503, "The runner holding the copy has not been seen for a minute. Nothing was discarded."), storeFailed},
 		at:    atWorkspace,
 		serve: (*API).discardWorkspace},
-	{method: "POST", path: "/api/v0/workspaces/{id}/close", op: "closeWorkspace", level: policy.Delete, action: run.ActCopy,
+	{method: "POST", path: "/api/v0/workspaces/{id}/close", op: "closeWorkspace", level: policy.Delete, in: inWorkspace, res: policy.Session,
 		tag:     "Workspaces",
 		summary: "Close a workspace",
 		idDoc:   "A workspace id (ws_ and 16 hex digits). Another shape gets 404.",
@@ -543,7 +566,7 @@ var routes = slices.Concat([]route{
 			tooMany, fail(503, "The runner holding the copy has not been seen for a minute. Nothing was closed."), storeFailed},
 		at:    atWorkspace,
 		serve: (*API).closeWorkspace},
-	{method: "POST", path: "/api/v0/workspaces/{id}/update", op: "updateWorkspace", level: policy.Write, action: run.ActCopy,
+	{method: "POST", path: "/api/v0/workspaces/{id}/update", op: "updateWorkspace", level: policy.Write, in: inWorkspace, res: policy.Session,
 		tag:     "Workspaces",
 		summary: "Update a workspace's copy",
 		idDoc:   "A workspace id (ws_ and 16 hex digits). Another shape gets 404.",
@@ -561,7 +584,7 @@ var routes = slices.Concat([]route{
 			tooMany, fail(503, "The runner holding the copy has not been seen for a minute. Nothing changed."), storeFailed},
 		at:    atWorkspace,
 		serve: (*API).updateWorkspace},
-	{method: "GET", path: "/api/v0/workspaces/{id}/changes", op: "workspaceChanges", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/workspaces/{id}/changes", op: "workspaceChanges", level: policy.Read, in: inWorkspace, res: policy.Session,
 		tag:     "Workspaces",
 		summary: "Preview a workspace's changes",
 		idDoc:   "A workspace id (ws_ and 16 hex digits). Another shape gets 404.",
@@ -584,7 +607,7 @@ var routes = slices.Concat([]route{
 			fail(504, "The folder's machine did not answer within 30 seconds. Nothing was written."), storeFailed},
 		at:    atWorkspace,
 		serve: (*API).workspaceChanges},
-	{method: "POST", path: "/api/v0/workspaces/{id}/apply", op: "applyWorkspace", level: policy.Write, action: run.ActApply,
+	{method: "POST", path: "/api/v0/workspaces/{id}/apply", op: "applyWorkspace", level: policy.Write, in: inWorkspace, res: policy.Session,
 		tag:     "Workspaces",
 		summary: "Apply a workspace's changes",
 		idDoc:   "A workspace id (ws_ and 16 hex digits). Another shape gets 404.",
@@ -614,7 +637,7 @@ var routes = slices.Concat([]route{
 			tooMany, fail(503, "The runner of the folder's machine has not been seen for a minute. Nothing was written and no apply was made."), storeFailed},
 		at:    atWorkspace,
 		serve: (*API).applyWorkspace},
-	{method: "POST", path: "/api/v0/sessions", op: "createSession", level: policy.Write, action: run.ActSessionCreate,
+	{method: "POST", path: "/api/v0/sessions", op: "createSession", level: policy.Write, in: inBody, fresh: true, res: policy.Session,
 		tag:     "Sessions",
 		summary: "Create a session",
 		doc: "Create a session: a conversation whose turns run in one workspace. Send agent and the folder (folder_ref, or folder with idempotency_key), and optionally title. AgentBus picks the workspace from the agent's mode: a copy agent gets a new copy of the folder, a sandbox agent a new Sandbox copy, and a direct agent the folder itself, in the folder's direct workspace (the oldest, or one made the first time). The reply names the session and its workspace; run its turns with POST /api/v0/turns. " +
@@ -630,7 +653,7 @@ var routes = slices.Concat([]route{
 		// The handler checks the named workspace exists (404).
 		at:    atBody,
 		serve: plain((*API).createSession)},
-	{method: "GET", path: "/api/v0/sessions", op: "listSessions", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/sessions", op: "listSessions", level: policy.Read, in: inItems, res: policy.Session,
 		at:      atList,
 		tag:     "Sessions",
 		summary: "List sessions",
@@ -646,7 +669,7 @@ var routes = slices.Concat([]route{
 			{name: "archived", doc: "archived=true also lists archived sessions (hidden by default). Any other value, or absent, leaves them out. A page may then hold fewer than limit, and next_before still steps to the next page."}},
 		replies: []reply{ok(200, Snapshot{}, "A page of sessions."), badRequest, mismatch, storeFailed},
 		serve:   plain((*API).sessions)},
-	{method: "GET", path: "/api/v0/sessions/{id}", op: "getSession", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/sessions/{id}", op: "getSession", level: policy.Read, in: inPath, res: policy.Session,
 		tag:     "Sessions",
 		summary: "Get a session",
 		doc: "One session, as GET /api/v0/sessions lists it, and its copy: the runner that holds the session's isolated copy of its folder, " +
@@ -655,7 +678,7 @@ var routes = slices.Concat([]route{
 		replies: []reply{ok(200, OneSession{}, "The session."), noSession, storeFailed},
 		at:      atSession,
 		serve:   (*API).getSession},
-	{method: "GET", path: "/api/v0/sessions/{id}/messages/{message}", op: "getMessage", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/sessions/{id}/messages/{message}", op: "getMessage", level: policy.Read, in: inPath, res: policy.Session,
 		tag:     "Sessions",
 		summary: "Get a message",
 		doc: "Where a message sent to this session is (the message POST /api/v0/turns named). state turn: it is, or was, a turn of its own, turn. " +
@@ -667,7 +690,7 @@ var routes = slices.Concat([]route{
 		replies: []reply{ok(200, Message{}, "The message."), badRequest, fail(404, "No such message in this session.")},
 		at:      atSession,
 		serve:   (*API).getMessage},
-	{method: "DELETE", path: "/api/v0/sessions/{id}/messages/{message}", op: "withdrawMessage", level: policy.Delete, action: run.ActRun,
+	{method: "DELETE", path: "/api/v0/sessions/{id}/messages/{message}", op: "withdrawMessage", level: policy.Delete, in: inPath, res: policy.Session,
 		tag:     "Sessions",
 		summary: "Withdraw a pending message",
 		doc: "Withdraw a message whose state is pending: it is never given to the working turn and never runs. Its state becomes withdrawn, and no turn of it shows. " +
@@ -676,7 +699,7 @@ var routes = slices.Concat([]route{
 		replies: []reply{ok(200, Message{}, "Withdrawn."), badRequest, fail(404, "No such message in this session."), fail(409, "Not pending, or being given to the working turn.")},
 		at:      atSession,
 		serve:   (*API).withdrawMessage},
-	{method: "PATCH", path: "/api/v0/sessions/{id}", op: "updateSession", level: policy.Write, action: run.ActRun,
+	{method: "PATCH", path: "/api/v0/sessions/{id}", op: "updateSession", level: policy.Write, in: inPath, res: policy.Session,
 		tag:     "Sessions",
 		summary: "Rename or archive a session",
 		doc: "Give a session a name, or archive it. Send title, archived, closed, or a mix.\n\n" +
@@ -693,7 +716,7 @@ var routes = slices.Concat([]route{
 			fail(403, "A turn token's request is refused: error says why."), noSession, storeFailed},
 		at:    atSession,
 		serve: (*API).updateSession},
-	{method: "GET", path: "/api/v0/sessions/{id}/events", op: "sessionEvents", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/sessions/{id}/events", op: "sessionEvents", level: policy.Read, in: inPath, res: policy.Session,
 		tag:     "Sessions",
 		summary: "Read a session's events",
 		doc: "One session's stored events, oldest first, a page at a time. With turn, only that turn's events. " +
@@ -706,7 +729,7 @@ var routes = slices.Concat([]route{
 		replies: []reply{ok(200, Page{}, "A page."), badRequest, mismatch, storeFailed},
 		at:      atSession,
 		serve:   (*API).sessionEvents},
-	{method: "GET", path: "/api/v0/sessions/{id}/search", op: "searchSession", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/sessions/{id}/search", op: "searchSession", level: policy.Read, in: inPath, res: policy.Session,
 		tag:     "Sessions",
 		summary: "Search a session",
 		doc:     "Search one session's stored history for a piece of text, newest first.\n\n" + searchDoc,
@@ -718,7 +741,7 @@ var routes = slices.Concat([]route{
 		at:        atSession,
 		wrappable: true,
 		serve:     (*API).search},
-	{method: "GET", path: "/api/v0/sessions/{id}/context", op: "sessionContext", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/sessions/{id}/context", op: "sessionContext", level: policy.Read, in: inPath, res: policy.Session,
 		tag:     "Sessions",
 		summary: "Read a session's context",
 		doc: "A session's context: its token totals and a page of its turns, newest first, so the context's growth across the session is visible. Nothing is stored: the session's model.responded events are read now.\n\n" +
@@ -731,7 +754,7 @@ var routes = slices.Concat([]route{
 		wrappable: true,
 		serve:     (*API).sessionContext},
 
-	{method: "GET", path: "/api/v0/agents", op: "listAgents", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/agents", op: "listAgents", level: policy.Read, in: inNone, res: policy.Agent,
 		tag:     "Agents",
 		summary: "List agents",
 		doc: "The saved agents, in the order they were made. A turn names one by id in agent.\n\n" +
@@ -741,11 +764,11 @@ var routes = slices.Concat([]route{
 		at:        atNothing,
 		wrappable: true,
 		serve:     plain((*API).listSaved)},
-	{method: "POST", path: "/api/v0/agents", op: "createAgent", level: policy.Permissions, action: run.ActAdmin,
+	{method: "POST", path: "/api/v0/agents", op: "createAgent", level: policy.Permissions, in: inNone, res: policy.Agent,
 		tag:     "Agents",
 		summary: "Save an agent",
 		doc: "Save a new agent: a harness, how it reaches its model, the model, a name and its mode. It gets a new id.\n\n" +
-			"It gets a key of its own too, made with it in one write: key_id names it. The key is made by the caller's: the API key that asks (for a cockpit sign-in, the key that made the sign-in), or, for a turn, the key of that turn's agent. So it ends when that key does. No request names or attaches a key for an agent.\n\n" +
+			"It gets a key of its own too, made with it in one write: key_id names it. The key is made by the caller's: the API key that asks (for a cockpit sign-in, the key that made the sign-in), or, for a turn, the key of that turn's agent. So it ends when that key does, and may do no more than it. policy takes away from it, as POST /api/v0/keys takes one, and is held to the same rule. PATCH /api/v0/keys/{key_id} changes it later. No request names or attaches a key for an agent.\n\n" +
 			"mode is required: direct, copy or sandbox. It is the room the agent gets, so the caller says it; there is no default. " +
 			"A body without mode, or with another word, is refused with 400 and the error mode must be direct, copy or sandbox, and nothing is saved.\n\n" +
 			"access subscription uses the tool's own login on the machine that runs the turn (GET /api/v0/runners shows each login). access openrouter needs a model in OpenRouter's naming. Control's relay adds the OpenRouter key, the secret model/openrouter (PUT /api/v0/secrets/model/openrouter), to the agent's model calls. " +
@@ -758,9 +781,9 @@ var routes = slices.Concat([]route{
 			"The agent records once what it was made from: the reply and every later read carry from {package, version}, read-only, and the create's settings.changed event carries the same under package {package, version}. " +
 			"Nothing compares it with a newer package or updates the agent from it; a newer package is a new agent to make.",
 		body:    NewAgent{},
-		replies: []reply{ok(201, SavedAgent{}, "Saved."), badRequest, fail(403, "The caller is a turn whose agent's key has ended, so it makes no agent."), fail(404, "This service keeps no saved agents."), fail(409, "Too many agents."), storeFailed},
+		replies: []reply{ok(201, SavedAgent{}, "Saved."), badRequest, fail(403, "The caller's policy refuses createAgent, or a key above does not cover a line of policy: rule names it. Or the caller is a turn whose agent's key has ended: error names the key."), fail(404, "This service keeps no saved agents."), fail(409, "Too many agents."), storeFailed},
 		serve:   plain((*API).createSaved)},
-	{method: "GET", path: "/api/v0/agents/{id}", op: "getAgent", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/agents/{id}", op: "getAgent", level: policy.Read, in: inNone, res: policy.Agent,
 		idDoc:   "A saved agent's id. Another shape gets 404.",
 		tag:     "Agents",
 		summary: "Get an agent",
@@ -768,7 +791,7 @@ var routes = slices.Concat([]route{
 		replies: []reply{ok(200, SavedAgent{}, "The agent."), badRequest, fail(404, "No such agent.")},
 		at:      atNothing,
 		serve:   (*API).getSaved},
-	{method: "PUT", path: "/api/v0/agents/{id}", op: "updateAgent", level: policy.Permissions, action: run.ActAdmin,
+	{method: "PUT", path: "/api/v0/agents/{id}", op: "updateAgent", level: policy.Permissions, in: inNone, res: policy.Agent,
 		idDoc:   "A saved agent's id. Another shape gets 404.",
 		tag:     "Agents",
 		summary: "Edit an agent",
@@ -777,7 +800,7 @@ var routes = slices.Concat([]route{
 		body:    AgentRequest{},
 		replies: []reply{ok(200, SavedAgent{}, "Saved."), badRequest, fail(404, "No such agent."), storeFailed},
 		serve:   (*API).updateSaved},
-	{method: "DELETE", path: "/api/v0/agents/{id}", op: "removeAgent", level: policy.Permissions, action: run.ActAdmin,
+	{method: "DELETE", path: "/api/v0/agents/{id}", op: "removeAgent", level: policy.Permissions, in: inNone, res: policy.Agent,
 		idDoc:   "A saved agent's id. Another shape gets 404.",
 		tag:     "Agents",
 		summary: "Remove an agent",
@@ -786,7 +809,7 @@ var routes = slices.Concat([]route{
 			"A turn that names it afterwards is refused with 403, \"was removed; pick another\", and the id of its key. No body is read.",
 		replies: []reply{{status: 204, doc: "Removed.", empty: true}, badRequest, fail(404, "No such agent."), storeFailed},
 		serve:   (*API).removeSaved},
-	{method: "GET", path: "/api/v0/tools", op: "listTools", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/tools", op: "listTools", level: policy.Read, in: inNone,
 		at:      atNothing,
 		tag:     "Tools",
 		summary: "List tools",
@@ -796,7 +819,7 @@ var routes = slices.Concat([]route{
 			"object and what it runs) is read from GET /api/v0/tools/{id}.",
 		replies: []reply{ok(200, ToolList{}, "The tools."), badRequest},
 		serve:   plain((*API).listTools)},
-	{method: "POST", path: "/api/v0/tools", op: "addTool", level: policy.Permissions, action: run.ActAdmin,
+	{method: "POST", path: "/api/v0/tools", op: "addTool", level: policy.Permissions, in: inNone,
 		tag:     "Tools",
 		summary: "Add a tool",
 		doc: "Add a custom tool in the stored format. A tool whose run kind is api names an AgentBus route by method and path; " +
@@ -804,7 +827,7 @@ var routes = slices.Concat([]route{
 		body:    toolreg.Tool{},
 		replies: []reply{ok(201, toolreg.Tool{}, "Added."), badRequest, fail(409, "A tool of that name already exists, an integration has the name, or there are too many."), storeFailed},
 		serve:   plain((*API).createTool)},
-	{method: "GET", path: "/api/v0/tools/{id}", op: "getTool", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/tools/{id}", op: "getTool", level: policy.Read, in: inNone,
 		at:      atNothing,
 		idDoc:   "A tool's name.",
 		tag:     "Tools",
@@ -813,7 +836,7 @@ var routes = slices.Concat([]route{
 			"what it runs and where it runs. A tool carries no effect. The list (GET /api/v0/tools) carries facts only; this is where a tool's whole definition is read.",
 		replies: []reply{ok(200, toolreg.Tool{}, "The tool."), badRequest, fail(404, "No such tool.")},
 		serve:   (*API).getTool},
-	{method: "DELETE", path: "/api/v0/tools/{id}", op: "removeTool", level: policy.Permissions, action: run.ActAdmin,
+	{method: "DELETE", path: "/api/v0/tools/{id}", op: "removeTool", level: policy.Permissions, in: inNone,
 		idDoc:   "A tool's name. Another shape gets 404.",
 		tag:     "Tools",
 		summary: "Remove a tool",
@@ -821,7 +844,7 @@ var routes = slices.Concat([]route{
 			"A removed built-in can be re-added as a custom tool. No body is read.",
 		replies: []reply{{status: 204, doc: "Removed.", empty: true}, badRequest, fail(404, "No such tool."), storeFailed},
 		serve:   (*API).removeTool},
-	{method: "GET", path: "/api/v0/harnesses", op: "listHarnesses", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/harnesses", op: "listHarnesses", level: policy.Read, in: inNone,
 		tag:     "Machines",
 		summary: "List harnesses",
 		doc: "The harnesses an agent can run on: whether a runner finds each, its version, whether it is logged in there (yes, no, ineligible or unknown), " +
@@ -832,7 +855,7 @@ var routes = slices.Concat([]route{
 		replies: []reply{ok(200, HarnessList{}, "The harnesses."), badRequest, storeFailed},
 		at:      atNothing,
 		serve:   plain((*API).listHarnesses)},
-	{method: "GET", path: "/api/v0/runners", op: "listRunners", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/runners", op: "listRunners", level: policy.Read, in: inNone,
 		at:      atNothing,
 		tag:     "Machines",
 		summary: "List runners",
@@ -861,7 +884,7 @@ var routes = slices.Concat([]route{
 			"No token is in the answer. No body is read.",
 		replies: []reply{ok(200, RunnerList{}, "The runners."), badRequest, storeFailed},
 		serve:   plain((*API).listRunners)},
-	{method: "GET", path: "/api/v0/runners/{id}", op: "getRunner", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/runners/{id}", op: "getRunner", level: policy.Read, in: inNone,
 		at:      atNothing,
 		idDoc:   "A machine's id (con_ and 16 hex digits), as id in GET /api/v0/runners names it. Any other shape gets 404, a runner's sign-in id (run_...) of a build before 0.7.1 among them.",
 		tag:     "Machines",
@@ -871,7 +894,7 @@ var routes = slices.Concat([]route{
 			"A connector of a build before 0.5 whose machine a runner reports is not listed, and is 404 here too. No token is in the answer. No body is read.",
 		replies: []reply{ok(200, RunnerInfo{}, "The runner."), badRequest, fail(404, "No machine by that id."), storeFailed},
 		serve:   (*API).getRunner},
-	{method: "POST", path: "/api/v0/runners/pending/{id}/approve", op: "approveMachine", level: policy.Permissions, action: run.ActAdmin,
+	{method: "POST", path: "/api/v0/runners/pending/{id}/approve", op: "approveMachine", level: policy.Permissions, in: inNone,
 		idDoc:   "A waiting machine's id (lgn_ and 16 hex digits), from pending in GET /api/v0/runners. Another shape gets 404.",
 		tag:     "Machines",
 		summary: "Approve a machine",
@@ -883,7 +906,7 @@ var routes = slices.Concat([]route{
 		replies: []reply{{status: 204, doc: "Approved.", empty: true}, badRequest, fail(404, "No machine waits by that id."),
 			fail(409, "It was approved or refused already, or waited longer than 15 minutes."), storeFailed},
 		serve: (*API).approveMachine},
-	{method: "POST", path: "/api/v0/runners/pending/{id}/refuse", op: "refuseMachine", level: policy.Permissions, action: run.ActAdmin,
+	{method: "POST", path: "/api/v0/runners/pending/{id}/refuse", op: "refuseMachine", level: policy.Permissions, in: inNone,
 		idDoc:   "A waiting machine's id (lgn_ and 16 hex digits), from pending in GET /api/v0/runners. Another shape gets 404.",
 		tag:     "Machines",
 		summary: "Refuse a machine",
@@ -891,7 +914,7 @@ var routes = slices.Concat([]route{
 		replies: []reply{{status: 204, doc: "Refused.", empty: true}, badRequest, fail(404, "No machine waits by that id."),
 			fail(409, "It was approved or refused already, or waited longer than 15 minutes."), storeFailed},
 		serve: (*API).refuseMachine},
-	{method: "POST", path: "/api/v0/runners/{id}/remove", op: "removeRunner", level: policy.Permissions, action: run.ActAdmin,
+	{method: "POST", path: "/api/v0/runners/{id}/remove", op: "removeRunner", level: policy.Permissions, in: inNone,
 		idDoc:   "A machine's id (con_ and 16 hex digits), as id in GET /api/v0/runners names it. Any other shape gets 404, a runner's sign-in id (run_...) of a build before 0.7.1 among them.",
 		tag:     "Machines",
 		summary: "Remove a runner",
@@ -901,7 +924,7 @@ var routes = slices.Concat([]route{
 		replies: []reply{{status: 204, doc: "Removed.", empty: true}, badRequest, fail(404, "No machine by that id."),
 			fail(409, "It is online."), storeFailed},
 		serve: (*API).removeRunner},
-	{method: "PUT", path: "/api/v0/runners/{id}/turns-at-once", op: "setTurnsAtOnce", level: policy.Permissions, action: run.ActAdmin,
+	{method: "PUT", path: "/api/v0/runners/{id}/turns-at-once", op: "setTurnsAtOnce", level: policy.Permissions, in: inNone,
 		idDoc:   "A machine's id (con_ and 16 hex digits), as id in GET /api/v0/runners names it. Any other shape gets 404, a runner's sign-in id (run_...) of a build before 0.7.1 among them.",
 		tag:     "Machines",
 		summary: "Set turns at once",
@@ -912,7 +935,7 @@ var routes = slices.Concat([]route{
 		body:    TurnsAtOnce{},
 		replies: []reply{ok(200, RunnerInfo{}, "The runner, with its new capacity."), badRequest, fail(404, "No machine by that id."), storeFailed},
 		serve:   (*API).setTurnsAtOnce},
-	{method: "GET", path: "/api/v0/folders", op: "listFolders", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/folders", op: "listFolders", level: policy.Read, in: inNone,
 		at:      atList,
 		tag:     "Machines",
 		summary: "List folders",
@@ -924,7 +947,7 @@ var routes = slices.Concat([]route{
 			"A session's copy is never listed, though a turn may run in one. No body is read.",
 		replies: []reply{ok(200, FolderList{}, "The folders."), badRequest, storeFailed},
 		serve:   plain((*API).listFolders)},
-	{method: "POST", path: "/api/v0/machine-actions", op: "startMachineAction", level: policy.Read, perCall: true, action: run.ActRead,
+	{method: "POST", path: "/api/v0/machine-actions", op: "startMachineAction", level: policy.Read, in: inNone, perCall: true,
 		at:      atBody,
 		tag:     "Machines",
 		summary: "Ask a machine to act",
@@ -935,7 +958,7 @@ var routes = slices.Concat([]route{
 			fail(404, "This service keeps no queue."), fail(409, "idempotency_key already asked for another action, or on another machine."),
 			tooMany, fail(503, "The machine named, or every machine, is offline."), storeFailed},
 		serve: plain((*API).startMachineAction)},
-	{method: "GET", path: "/api/v0/machine-actions/{id}", op: "getMachineAction", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/machine-actions/{id}", op: "getMachineAction", level: policy.Read, in: inNone,
 		at:      atBody,
 		idDoc:   "A machine action's id (job_ and 16 hex digits), from the 202 of POST /api/v0/machine-actions, or of POST /api/v0/workspaces or POST /api/v0/sessions with a typed folder. Another shape gets 404.",
 		tag:     "Machines",
@@ -946,7 +969,7 @@ var routes = slices.Concat([]route{
 			"A turn token may read an action only when its own workspace works in that machine's folders as they are; any other is 404 to it. No body is read.",
 		replies: []reply{ok(200, MachineAction{}, "The action."), fail(404, "No such machine action."), storeFailed},
 		serve:   (*API).machineAction},
-	{method: "GET", path: "/api/v0/folders/{id}/home-files", op: "folderHomeFiles", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/folders/{id}/home-files", op: "folderHomeFiles", level: policy.Read, in: inNone,
 		at:      atBody,
 		idDoc:   "A folder's reference (fld_ and 16 hex digits), from GET /api/v0/folders. Another shape gets 404.",
 		tag:     "Machines",
@@ -964,7 +987,7 @@ var routes = slices.Concat([]route{
 			fail(503, "The folder's machine is offline."), fail(504, "The folder's machine did not answer within 15 seconds."), storeFailed},
 		serve: (*API).homeFiles},
 
-	{method: "GET", path: "/api/v0/approvals", op: "listApprovals", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/approvals", op: "listApprovals", level: policy.Read, in: inItems, res: policy.Session,
 		at:      atList,
 		tag:     "Approvals",
 		summary: "List commands to approve",
@@ -974,7 +997,7 @@ var routes = slices.Concat([]route{
 		query:   []param{{name: "state", doc: `Only "pending" is kept here; decided commands are in the events. Absent or "pending" lists them.`}},
 		replies: []reply{ok(200, HeldCalls{}, "The commands to approve, oldest first."), badRequest, storeFailed},
 		serve:   plain((*API).listApprovals)},
-	{method: "POST", path: "/api/v0/approvals/{id}", op: "decideApproval", level: policy.Permissions, action: run.ActAdmin,
+	{method: "POST", path: "/api/v0/approvals/{id}", op: "decideApproval", level: policy.Permissions, in: inBody, res: policy.Session,
 		idDoc:   "A command's id, from GET /api/v0/approvals. Another shape gets 404.",
 		tag:     "Approvals",
 		summary: "Answer a command",
@@ -984,20 +1007,21 @@ var routes = slices.Concat([]route{
 		replies: []reply{{status: 204, doc: "Answered.", empty: true}, badRequest, fail(404, "No command by that id."),
 			fail(409, "That command was answered already, or is being answered now."), storeFailed},
 		serve: (*API).decideApproval},
-	{method: "GET", path: "/api/v0/events", op: "streamEvents", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/events", op: "streamEvents", level: policy.Read, in: inQuery, res: policy.Session,
 		at:      atSessionQuery,
 		tag:     "Events",
 		summary: "Stream events",
 		doc: "A live stream of the record's events: every session's, or one session's. A cockpit follows it; an export reads it from the start. " +
 			"turn.asked, turn.taken, turn.ended, on.registered and on.removed belong to no session, so one session's stream leaves them out: job_session names theirs. " +
 			"With them a client follows GET /api/v0/turns and GET /api/v0/ons without polling either. " +
+			"An event of a session is sent to a caller whose policy lets it read that session. One of no session is sent to a caller that may read what it holds: a key's to one that may read the key, a turn's to one that may read its session, a setting's, a secret's or a machine's to one that may list them. The rest is left out, with no notice. A key's lines hold on its open streams from the next event; a stream whose key has ended closes. " +
 			"So it follows GET /api/v0/runners with runner.asked, runner.declined, runner.enrolled, runner.gone, runner.back, runner.reported and runner.removed, which belong to no session either.\n\n" + streamDoc,
 		query: []param{qStore, qAfter,
 			{name: "session", doc: "Only this session's events, plus the drops that name it. Sent twice, empty or not a session id, it is refused (400), whoever asks."}},
 		replies: []reply{streamReply("The stream.", eventsExample), badRequest, mismatch, tooMany,
 			fail(500, "This connection cannot stream.")},
 		serve: plain((*API).stream)},
-	{method: "POST", path: "/api/v0/events", op: "writeEvent", level: policy.Write, action: run.ActRun,
+	{method: "POST", path: "/api/v0/events", op: "writeEvent", level: policy.Write, in: inBody, res: policy.Session,
 		at:      atBody,
 		tag:     "Events",
 		summary: "Write a program event",
@@ -1006,7 +1030,7 @@ var routes = slices.Concat([]route{
 		replies: []reply{ok(201, Written{}, "Stored."), badRequest, noSession, storeFailed},
 		serve:   plain((*API).writeEvent)},
 
-	{method: "POST", path: "/api/v0/mcp", op: "mcp", level: policy.Read, perCall: true, action: run.ActRun,
+	{method: "POST", path: "/api/v0/mcp", op: "mcp", level: policy.Read, in: inNone, perCall: true,
 		tag:     "Service",
 		summary: "Call the API as tools",
 		doc: "The operations an agent uses, as tools, over the Model Context Protocol: stateless Streamable HTTP, one JSON-RPC message per POST, answered as JSON. " +
@@ -1021,20 +1045,20 @@ var routes = slices.Concat([]route{
 		replies: []reply{{status: 200, doc: "The JSON-RPC answer.", raw: true}, {status: 202, doc: "A notification or a response, taken.", empty: true}, badRequest},
 		at:      atBody, toolsSwitch: true,
 		serve: plain((*API).mcp)},
-	{method: "GET", path: "/api/v0/version", op: "getVersion", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/version", op: "getVersion", level: policy.Read, in: inNone,
 		at:      atNothing,
 		tag:     "Service",
 		summary: "Get the version",
 		doc:     "Which build of AgentBus this service is: the values agentbus version prints. No body is read.",
 		replies: []reply{ok(200, Version{}, "The version."), badRequest},
 		serve:   plain((*API).version)},
-	{method: "GET", path: "/api/v0/openapi.json", op: "openapi", level: policy.Read,
+	{method: "GET", path: "/api/v0/openapi.json", op: "openapi", level: policy.Read, in: inNone,
 		tag:     "Service",
 		summary: "Get this description",
 		doc:     "This description. The runner protocol's is at /api/v0/runner/openapi.json.",
 		replies: []reply{ok(200, map[string]any{}, "This document.")},
 		public:  true},
-	{method: "POST", path: SignInPath, op: "signIn", level: policy.Permissions,
+	{method: "POST", path: SignInPath, op: "signIn", level: policy.Permissions, in: inNone,
 		tag:     "Service",
 		summary: "Sign in with a code",
 		doc: "Trade a one-time sign-in code for an API key: how the cockpit that agentbus up serves signs in. " +
@@ -1049,19 +1073,36 @@ var routes = slices.Concat([]route{
 			fail(http.StatusUnsupportedMediaType, "The body is not application/json."),
 			fail(http.StatusServiceUnavailable, "Sign-in is not available here, or the cockpit's key could not be made.")},
 		public: true},
-	{method: "POST", path: SignInCodesPath, op: "newSignInCode", level: policy.Permissions, action: run.ActAdmin,
+	{method: "POST", path: SignInCodesPath, op: "newSignInCode", level: policy.Permissions, in: inNone,
 		tag:     "Service",
 		summary: "Make a sign-in code",
 		doc: "Make a new one-time sign-in code for the cockpit, with no restart: what agentbus open calls. " +
 			"The link is http://<this service's address>/?t=<code>; it works once, for 10 minutes, through POST /api/v0/signin. " +
-			"Takes an API key, or a Direct agent's turn. agentbus open does not call this: it asks the service through its socket in the data folder, which only the person's OS user can open, with a proof read from the data folder that no Copy or Sandbox turn can read, and which needs no key, so the person gets back in with every key revoked. A Copy or Sandbox turn's token gets 403, since the code trades for an API key; a Direct turn may make one, as it may make a key. Each code made is recorded as a signin.code_made event, never the code. No body is read.",
+			"The key it trades for acts with the key that makes the code. Takes an API key, or a Direct agent's turn. agentbus open does not call this: it asks the service through its socket in the data folder, which only the person's OS user can open, with a proof read from the data folder that no Copy or Sandbox turn can read, and which needs no key, so the person gets back in with every key revoked. A Copy or Sandbox turn's token gets 403, since the code trades for an API key; a Direct turn may make one, as it may make a key. Each code made is recorded as a signin.code_made event, never the code. No body is read.",
 		replies: []reply{ok(200, SignInCode{}, "The new code."), badRequest},
 		serve:   plain((*API).newSignInCode)},
 }, packageRoutes, commandRoutes, updateRoutes, runnerRoutes, settingsRoutes, subscriptionRoutes, keyRoutes(), secretRoutes, integrationRoutes, integrationHTTPRoutes, apiKeyRoutes, []route{modelsRoute})
 
+// wholePaths are the routes' paths that hold no parameter.
+var wholePaths = map[string]bool{}
+
+func init() {
+	for i := range routes {
+		if p := routes[i].path; !strings.Contains(p, "{") {
+			wholePaths[p] = true
+		}
+	}
+}
+
 // match reports whether p is rt's path, the id in it, and the values of its
 // other parameters, by name.
+//
+// A path some route names whole (/api/v0/keys/me) is that route's alone: no
+// route's {id} takes it, for any method.
 func (rt *route) match(p string) (id string, vals map[string]string, ok bool) {
+	if p != rt.path && wholePaths[p] {
+		return "", nil, false
+	}
 	want, got := strings.Split(rt.path, "/"), strings.Split(p, "/")
 	if last := len(want) - 1; want[last] == "{path}" && len(got) > len(want) {
 		// {path}, last: one or more parts, kept whole (an integration's
@@ -1194,23 +1235,23 @@ func plannedRefused() string {
 // served are the built-ins this binary carries; adding one is
 // POST /api/v0/agents with from.
 var packageRoutes = []route{
-	{method: "GET", path: "/api/v0/packages", op: "listPackages", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/packages", op: "listPackages", level: policy.Read, in: inNone,
 		tag:     "Packages",
 		summary: "List packages",
 		doc: "The packages control serves, by kind and then name: facts only, with the first line of each description as summary. The whole package is read from GET /api/v0/packages/{kind}/{id}.\n\n" +
 			"Today these are the built-ins: the packages of the public registry repository, StaysUp/agentbus-registry, bundled into this release. " +
 			"A folder of that repository holds one kind, one file per package: agents/ holds the agent packages, and agents/founder.yaml is the agent package founder. " +
 			"A build from source that was not packed (tools/pack-registry.sh) carries none of the registry's. " +
-			"Every build lists the five policy presets the framework carries itself, kind policy, source framework: default (read, write, delete and send; never permissions), read_only, builder, poster and organiser. " +
+			"Every build lists the four policy presets the framework carries itself, kind policy, source framework: read_only, builder, poster and organiser. " +
 			"A policy the registry packs under a preset's name replaces it, whole, with source builtin. " +
-			"A policy package is a key's or an agent's rules; nothing reads one yet, so none limits anything today. " +
+			"Nothing reads a policy package yet: a key takes its policy in the call that makes it. " +
 			"A package of kind program is refused by its check, so none is listed.",
 		query:     []param{{name: "kind", doc: "Only packages of this kind: agent, integration, policy or program. Another word is 400."}},
 		replies:   []reply{ok(200, PackageList{}, "The packages."), badRequest},
 		at:        atNothing,
 		wrappable: true,
 		serve:     plain((*API).listPackages)},
-	{method: "GET", path: "/api/v0/packages/{kind}/{id}", op: "getPackage", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/packages/{kind}/{id}", op: "getPackage", level: policy.Read, in: inNone,
 		idDoc:   "The package's name, such as founder.",
 		tag:     "Packages",
 		summary: "Get a package",
@@ -1219,7 +1260,7 @@ var packageRoutes = []route{
 		replies: []reply{ok(200, packages.Package{}, "The package."), badRequest, fail(404, "No such package.")},
 		at:      atNothing,
 		serve:   (*API).getPackage},
-	{method: "POST", path: "/api/v0/packages/check", op: "checkPackage", level: policy.Read, action: run.ActRead,
+	{method: "POST", path: "/api/v0/packages/check", op: "checkPackage", level: policy.Read, in: inNone,
 		tag:     "Packages",
 		summary: "Check a package",
 		doc: "Check a package, sent as the body in YAML or JSON, as a file of the registry repository holds it. Nothing is stored. " +
@@ -1227,9 +1268,8 @@ var packageRoutes = []route{
 			"The reply says whether it is valid and, when it is not, the field and why: one refusal, the first found. " +
 			"It refuses any field that could hold a secret (by its name, such as api_key or token, or a value shaped like a key), a value that holds $inputs other than as the whole value $inputs.<name>, an input no field uses, and the kind program, which this release does not add yet; harness is no kind. " +
 			"An agent's spec is checked as POST /api/v0/agents checks its body, with each input's default, first enum value or a fitting sample in its place. " +
-			"A policy's spec (allow, forbid, budget) is checked rule by rule: each action must be a level (read, write, delete, send, permissions), an operation's name such as startTurn, or tool:read, tool:write, tool:send or tool:delete; " +
-			"on, present, and each resource of except must be Type::name of a known type (Agent, Session, Turn, Workspace, Key, Tool, Model) whose name that type's own names allow, with only a trailing *; an action name in except only under a rule on the level it is filed under, and a tool call's except only tools; " +
-			"an input only in on, each one required or with a default, and its default and every enum value a resource; a decimal only in budget.limit_usd. The check of a policy limits nothing: nothing reads a policy package yet.",
+			"A policy's spec (allow, forbid) is checked by its shape: each line has an action, and optionally on and except; on, present, and each object of except must be written Type::name, never empty; " +
+			"an input stands only in on, each one required or with a default, and its default and every enum value an object; no field takes a decimal. A line that names an action, a type or an object AgentBus does not know is kept: warnings names it, and it matches nothing.",
 		body:    packages.Package{},
 		replies: []reply{ok(200, PackageChecked{}, "Checked: valid, or the field and why."), badRequest, fail(413, "The body is over 64 KiB."), storeFailed},
 		at:      atNothing,

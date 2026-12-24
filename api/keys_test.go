@@ -239,7 +239,7 @@ func TestRevokeInFlightWins(t *testing.T) {
 		t.Errorf("a code stored after its key's revoke: %d %s, want 401", resp.StatusCode, body)
 	}
 	by := &queue.By{Kind: event.ByPerson, KeyID: k.ID, KeyName: k.Name}
-	if _, err := e.api.makeKey("late", false, by, keyPolicy); !errors.Is(err, queue.ErrMakerRevoked) {
+	if _, err := e.api.makeKey("late", false, by, policy.Spec{}); !errors.Is(err, queue.ErrMakerRevoked) {
 		t.Errorf("POST /api/v0/keys after its key's revoke: %v, want ErrMakerRevoked", err)
 	}
 	l, raw := listKeysAs(t, e, token)
@@ -376,8 +376,8 @@ func TestKeyChangeNeedsItsRecord(t *testing.T) {
 }
 
 // A revoked key is refused from its next use: its next request, and a sign-in
-// code it made, at the trade. A request it has open is not touched, and ends by
-// itself (DESIGN_policy.md section 5). A code no key made is left alone.
+// code it made, at the trade. Its open event stream closes, and sends nothing
+// recorded since. A code no key made is left alone.
 func TestRevokedKeyIsRefusedFromItsNextUse(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -404,12 +404,9 @@ func TestRevokedKeyIsRefusedFromItsNextUse(t *testing.T) {
 	if _, _, err := e.store.Append(event.Event{ID: "evt_after", Kind: "x.after", Time: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
-	for sc := bufio.NewScanner(resp.Body); ; {
-		if !sc.Scan() {
-			t.Fatal("the open stream ended with the revoke")
-		}
-		if strings.Contains(sc.Text(), "x.after") {
-			break
+	for sc := bufio.NewScanner(resp.Body); sc.Scan(); {
+		if strings.Contains(sc.Text(), "x.after") || strings.Contains(sc.Text(), "key.revoked") {
+			t.Fatalf("the revoked key's open stream went on: %s", sc.Text())
 		}
 	}
 	// The code is refused where it is used: its maker is the
@@ -531,7 +528,7 @@ func TestKeyValuesStayOutOfListRecordAndFiles(t *testing.T) {
 		}
 	}
 	l, raw := listKeysAs(t, e, token)
-	l.Keys = slices.DeleteFunc(l.Keys, func(k queue.Key) bool { return k.Agent != "" }) // no value, so no use
+	l.Keys = slices.DeleteFunc(l.Keys, func(k KeyView) bool { return k.Agent != "" }) // no value, so no use
 	if len(l.Keys) != 3 {
 		t.Fatalf("list: %s", raw)
 	}
@@ -580,11 +577,11 @@ func TestKeyValuesStayOutOfListRecordAndFiles(t *testing.T) {
 	})
 }
 
-// Every key has a policy within its maker's, and names its maker (his call,
-// 2026-12-10). A key made by a key, or by a Direct agent's turn, is Direct,
-// made by it or by the turn's agent's key. A Copy turn makes no key: the door refuses it. And the check
-// itself: a maker whose policy does not hold the key's makes none.
-func TestKeysAreWithinTheirMaker(t *testing.T) {
+// Every key names the key that made it: the one the request came with, or, for a
+// turn's, its agent's key, and then the turn too. With no policy asked it holds
+// no line of its own, so it keeps every line above it. A Copy turn makes no key:
+// createKey is at permissions, which its mode takes away.
+func TestKeysNameTheirMaker(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	e.api.cfg.RunnerTokens = fakeTurns(e.store, map[string]run.Grant{
@@ -597,18 +594,23 @@ func TestKeysAreWithinTheirMaker(t *testing.T) {
 	byTurn := makeKeyAs(t, e, "tok_direct", "by turn")
 	l, _ = listKeysAs(t, e, token)
 	for _, k := range l.Keys {
-		want := map[string]string{first: "", byKey.ID: first, byTurn.ID: "key_of_t_direct", "key_of_t_direct": first}[k.ID]
-		if k.Policy != policy.Direct || k.MadeBy != want {
-			t.Errorf("key %s: policy %q made by %q, want direct, made by %q", k.Name, k.Policy, k.MadeBy, want)
+		want := map[string][]string{first: {}, byKey.ID: {first}, byTurn.ID: {"key_of_t_direct", first}, "key_of_t_direct": {first}}[k.ID]
+		by, turn := "", ""
+		if len(want) > 0 {
+			by = want[0]
+		}
+		if k.ID == byTurn.ID {
+			turn = "t_direct"
+		}
+		if k.MadeBy != by || k.ByTurn != turn || k.Version != 1 || !slices.Equal(k.Inherits, want) {
+			t.Errorf("key %s: %+v, want version 1, by turn %q, inheriting %v", k.Name, k, turn, want)
+		}
+		if k.ID == byKey.ID && (k.Policy == nil || k.Policy.Allow != nil || k.Policy.Forbid != nil) {
+			t.Errorf("a key asked for with no policy holds %+v, want nothing of its own", k.Policy)
 		}
 	}
-	if code, raw := with(t, e, "tok_copy", "POST", "/api/v0/keys", `{"name":"by copy"}`); code != http.StatusForbidden {
+	if code, raw := with(t, e, "tok_copy", "POST", "/api/v0/keys", `{"name":"by copy"}`); code != http.StatusForbidden || !strings.Contains(raw, "mode_copy forbid permissions") {
 		t.Fatalf("a Copy turn makes a key: %d %s", code, raw)
-	}
-	for _, maker := range []string{policy.Copy, policy.Sandbox, ""} {
-		if _, err := e.api.makeKey("narrow", false, &queue.By{Kind: event.ByAgent, Turn: "t_copy"}, policy.Of(maker)); !errors.Is(err, errKeyWider) {
-			t.Errorf("a key made by a %q maker: %v, want refused as wider", maker, err)
-		}
 	}
 }
 
@@ -728,16 +730,17 @@ func TestARunningTurnOutlivesItsKeys(t *testing.T) {
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	ag := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Worker","harness":"claude","access":"subscription","mode":"direct"}`)
-	k, _, err := e.q.CreateKey(queue.DefaultTeam, "asks", false, "direct", "", HashOf("abp_asks"), time.Now())
+	k := makeKeyAs(t, e, token, "asks")
+	sid := e.newSession(t, t.TempDir(), false)
+	j, err := e.q.JobByTurn(queue.DefaultTeam, startTurnAs(t, e, k.Key, sid, ag.ID))
 	if err != nil {
 		t.Fatal(err)
 	}
-	sid := sessionOf(t, e, ag)
-	j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Session: ids.SessionID(sid), Harness: "claude", AgentID: ag.ID, Folder: "/x", Prompt: "hi"},
-		queue.Links{KeyID: k.ID, KeyName: k.Name})
+	r, err := e.q.Machine(queue.DefaultTeam, j.Spec.Machine)
 	if err != nil {
 		t.Fatal(err)
 	}
+	pinTurn(t, e, r, j.Turn) // it runs, so it keeps the lines it started with
 	e.api.cfg.RunnerTokens = fakeTurns(e.store, map[string]run.Grant{
 		"tok_turn": {Session: sid, Turn: j.Turn, Root: sid, Agent: ag.ID, Policy: policy.Of(policy.Direct)},
 	})
@@ -1242,7 +1245,7 @@ func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
 			if i == 0 {
 				hash = HashOf(oldest)
 			}
-			if _, _, err := e.q.CreateKey(queue.DefaultTeam, "cockpit", true, "direct", "", hash, base.Add(time.Duration(i)*time.Second)); err != nil {
+			if _, _, err := e.q.CreateKey(queue.DefaultTeam, "cockpit", true, policy.Spec{}, "", hash, base.Add(time.Duration(i)*time.Second)); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -1666,9 +1669,6 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The live add's secret, set first, as an add needs.
-	if _, err := secrets.Set(mustSecretName(t, "integration/added"), routesSecret, credentials.Write{Expect: credentials.Expect{None: true}}); err != nil {
-		t.Fatal(err)
-	}
 
 	// Seed base workspace & sessions (one for general writes, two for ons, one for stopTurn, one for withdrawMessage).
 	sb := true
@@ -1829,6 +1829,7 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 	// Seed approval and spare key to revoke.
 	seedApproval(t, e, "ap-all-routes", sMain, "t_ap", []string{"git push"}, []string{"git push"})
 	spareKey := makeKeyAs(t, e, token, "spare-target")
+	patchKey := makeKeyAs(t, e, token, "patch-target")
 
 	type routeCase struct {
 		path       string
@@ -1858,7 +1859,7 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		"DELETE /api/v0/agents/{id}":                      {path: "/api/v0/agents/" + string(agDel.ID)},
 		"POST /api/v0/tools":                              {path: "/api/v0/tools", body: `{"name":"all_routes_tool","description":"list turns","inputs":{"type":"object","properties":{}},"where":"control","run":{"kind":"api","method":"GET","path":"/api/v0/turns"}}`},
 		"DELETE /api/v0/tools/{id}":                       {path: "/api/v0/tools/seed_del_tool"},
-		"POST /api/v0/integrations":                       {path: "/api/v0/integrations", body: `{"name":"added","http":{"endpoint":"https://api.example","auth":"bearer","paths":[{"name":"get_repo","method":"GET","match":"repos/*/*","kind":"tool:read"}]}}`},
+		"POST /api/v0/integrations":                       {path: "/api/v0/integrations", body: `{"name":"added","value":"FAKE-added-value-0123456789","http":{"endpoint":"https://api.example","auth":"bearer","paths":[{"name":"get_repo","method":"GET","match":"repos/*/*","kind":"tool:read"}]}}`},
 		"DELETE /api/v0/integrations/{id}":                {path: "/api/v0/integrations/seeddel"},
 		"POST /api/v0/integrations/{id}/http/{path}":      {path: "/api/v0/integrations/routes/http/repos/o/r/labels", body: `{}`},
 		"POST /api/v0/integrations/{id}/git/{path}":       {path: "/api/v0/integrations/routes/git/o/r.git/git-upload-pack", body: `0000`, hdrs: map[string]string{"Content-Type": "application/x-git-upload-pack-request"}},
@@ -1889,6 +1890,7 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		"PUT /api/v0/secrets/{kind}/{name}":    {path: "/api/v0/secrets/model/anthropic", body: `{"value":"FAKE-secret-value-0123456789"}`, hdrs: map[string]string{"If-Match": "*"}},
 		"DELETE /api/v0/secrets/{kind}/{name}": {path: "/api/v0/secrets/model/openai", hdrs: map[string]string{"If-Match": "*"}},
 		"DELETE /api/v0/keys/{id}":             {path: "/api/v0/keys/" + spareKey.ID},
+		"PATCH /api/v0/keys/{id}":              {path: "/api/v0/keys/" + patchKey.ID, body: `{"version":1,"policy":{"allow":[{"action":"read"}]}}`},
 		"POST /api/v0/updates":                 {path: "/api/v0/updates", turnToken: true},
 		"POST /api/v0/commands":                {path: "/api/v0/commands", body: `{}`, retired: true},
 		"POST /api/v0/commands/{id}/stop":      {path: "/api/v0/commands/c_0123456789abcdef/stop", retired: true},
@@ -1995,7 +1997,11 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 			if tc.body != "" {
 				rd = strings.NewReader(tc.body)
 			}
-			req := httptest.NewRequest(rt.method, e.srv.URL+tc.path, rd)
+			path := tc.path
+			if rt.op == "updateKey" { // a key changes itself, or one below it
+				path = "/api/v0/keys/" + live.ID
+			}
+			req := httptest.NewRequest(rt.method, e.srv.URL+path, rd)
 			req.Header.Set("Authorization", "Bearer "+live.Key)
 			if tc.body != "" {
 				req.Header.Set("Content-Type", "application/json")

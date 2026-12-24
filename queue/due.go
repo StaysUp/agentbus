@@ -42,8 +42,9 @@ package queue
 // only when approved, as its runner's runner.enrolled (logins.asked).
 //
 // A change of a saved agent (settings.changed), the making of a
-// key (key.created) and the end of any key (key.revoked) are marked by
-// the write that makes them (agents.go, keys.go), with who did it.
+// key (key.created), a change of its policy (key.updated) and the end of any key
+// (key.revoked) are marked by the write that makes them (agents.go, keys.go),
+// with who did it.
 
 import (
 	"database/sql"
@@ -76,6 +77,7 @@ const (
 
 	DueAgentChanged = "agent.changed"
 	DueKeyMade      = "key.made"
+	DueKeyUpdated   = "key.updated"
 	DueKeyRevoked   = "key.revoked"
 )
 
@@ -103,8 +105,9 @@ type Due struct {
 	// Machine is the machine id of a runner.gone's or runner.back's row (ID
 	// is the row's own, run_...), or of an approved join.ended's runner.
 	Machine string
-	// APIKey is the key of a key.made or a key.revoked, with when (At) and who
-	// (Actor, the record's by in JSON). Change is an agent.changed's, with
+	// APIKey is the key of a key.made, a key.updated or a key.revoked, with
+	// when (At) and who (Actor, the record's by in JSON). Its Policy and
+	// Version are what the fact set: as made, or as that one change left them. Change is an agent.changed's, with
 	// when (At).
 	APIKey Key
 	Actor  json.RawMessage
@@ -131,6 +134,7 @@ var dueKinds = []struct{ what, table, column string }{
 	{DueRunnerNamed, "runners", "named_due"},
 	{DueAgentChanged, "agent_changes", "due"},
 	{DueKeyMade, "api_keys", "made_due"},
+	{DueKeyUpdated, "key_changes", "due"},
 	{DueKeyRevoked, "api_keys", "revoked_due"},
 }
 
@@ -297,7 +301,7 @@ func (q *Queue) DueFacts(limit int) ([]Due, error) {
 			err = q.dueRunner(d)
 		case DueAgentChanged:
 			err = q.dueAgent(d)
-		case DueKeyMade, DueKeyRevoked:
+		case DueKeyMade, DueKeyUpdated, DueKeyRevoked:
 			err = q.dueKey(d)
 		default:
 			err = q.dueOn(d)
@@ -398,9 +402,27 @@ func (q *Queue) dueAgent(d *Due) error {
 
 // dueKey fills d's key, when it was made or ended, and who did it.
 func (q *Queue) dueKey(d *Due) error {
+	id, col := d.ID, ""
+	if d.What == DueKeyUpdated {
+		var version int
+		var by string
+		if err := q.rd.QueryRow(`SELECT key, time, version, policy, actor FROM key_changes WHERE id = ?`, d.ID).Scan(&id, &d.At, &version, &col, &by); err != nil {
+			return err
+		}
+		d.Actor = json.RawMessage(by)
+		defer func() { d.APIKey.Policy, d.APIKey.Version = specOfColumn(col), version }()
+	}
 	var err error
-	if d.APIKey, err = scanKey(q.rd.QueryRow(`SELECT `+keyCols+` FROM api_keys WHERE id = ?`, d.ID)); err != nil {
+	if d.APIKey, err = scanKey(q.rd.QueryRow(`SELECT `+keyCols+` FROM api_keys WHERE id = ?`, id)); err != nil || d.What == DueKeyUpdated {
 		return err
+	}
+	if d.What == DueKeyMade && d.APIKey.Version > 1 {
+		// Changed before this was told: the first change kept the lines it
+		// was made with.
+		if err := q.rd.QueryRow(`SELECT was FROM key_changes WHERE key = ? ORDER BY seq LIMIT 1`, id).Scan(&col); err != nil {
+			return err
+		}
+		d.APIKey.Policy, d.APIKey.Version = specOfColumn(col), 1
 	}
 	at, actor := "created", "made_actor"
 	if d.What == DueKeyRevoked {

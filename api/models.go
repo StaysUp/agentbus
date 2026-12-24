@@ -7,8 +7,6 @@ package api
 
 import (
 	"context"
-	"github.com/staysup/agentbus/policy"
-	"github.com/staysup/agentbus/run"
 	"net/http"
 	"net/url"
 	"time"
@@ -17,6 +15,7 @@ import (
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/models"
+	"github.com/staysup/agentbus/policy"
 )
 
 // ModelList is the answer to GET /api/v0/harnesses/{id}/models.
@@ -48,7 +47,7 @@ type ModelSources struct {
 	KeyListed func(ctx context.Context, harness string) ([]byte, error)
 }
 
-var modelsRoute = route{method: "GET", path: "/api/v0/harnesses/{id}/models", op: "listModels", level: policy.Read, action: run.ActRead,
+var modelsRoute = route{method: "GET", path: "/api/v0/harnesses/{id}/models", op: "listModels", level: policy.Read, in: inNone, res: policy.Model,
 	idDoc:   "A harness, such as claude. Another shape gets 404.",
 	tag:     "Agents",
 	summary: "List a harness's models",
@@ -95,17 +94,27 @@ func (a *API) listModels(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	// The vendor call, on refresh=true or a list not fetched within the
 	// hour, is its own action, refreshModels, at level write
-	// (DESIGN_policy_on_keys.md section 2): the route is a read, and a
-	// caller whose grant holds no run class gets what is kept, with no call.
-	f := fetchAs{refresh: q.Get("refresh") == "true", never: !callerOf(r).Actions.Has(refreshModels)}
+	// (DESIGN_policy.md section 4), decided here: the route is a
+	// read, and a caller whose policy refuses refreshModels gets what is
+	// kept, with no call. A refresh it asked for and was refused is
+	// recorded as action.refused.
+	c := callerOf(r)
+	f := fetchAs{refresh: q.Get("refresh") == "true"}
+	ask := policy.Ask{Action: refreshModels, On: policy.Every(policy.Model)}
+	if d := c.Decide(ask); !d.Allow {
+		f.never = true
+		if f.refresh {
+			a.recordRefusal(c, ask, d)
+		}
+	}
 	ctx, cancel := a.outside(r.Context())
 	defer cancel()
 	writeJSON(w, http.StatusOK, ModelList{Harness: id, Access: access, List: a.modelList(ctx, h, access, f)})
 }
 
-// refreshModels is the class the vendor call of a models list needs: a
-// write, which the eight classes file under run.
-const refreshModels = run.ActRun
+// refreshModels is the action of the vendor call of a models list, at
+// level write (policy.ActionLevel).
+const refreshModels = "refreshModels"
 
 // fetchAs is how a models list may be fetched: again now (refresh), or
 // never, only what is kept (a caller without refreshModels).

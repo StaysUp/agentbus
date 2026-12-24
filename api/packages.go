@@ -32,10 +32,11 @@ type PackageFacts struct {
 
 // PackageChecked is the answer to POST /api/v0/packages/check.
 type PackageChecked struct {
-	Valid   bool              `json:"valid" doc:"The package passes the check: adding it would be refused only for what the caller sends."`
-	Field   string            `json:"field,omitempty" doc:"When not valid: the field the refusal is about, such as spec.harness or inputs.properties.model.type. Absent for the file as a whole (not YAML or JSON, too long)."`
-	Error   string            `json:"error,omitempty" doc:"When not valid: why, in words fit for the person."`
-	Package *packages.Package `json:"package,omitempty" doc:"When valid: the package as control reads it, without a source."`
+	Valid    bool              `json:"valid" doc:"The package passes the check: adding it would be refused only for what the caller sends."`
+	Field    string            `json:"field,omitempty" doc:"When not valid: the field the refusal is about, such as spec.harness or inputs.properties.model.type. Absent for the file as a whole (not YAML or JSON, too long)."`
+	Error    string            `json:"error,omitempty" doc:"When not valid: why, in words fit for the person."`
+	Package  *packages.Package `json:"package,omitempty" doc:"When valid: the package as control reads it, without a source."`
+	Warnings []string          `json:"warnings,omitempty" doc:"When valid, for a policy: what of its lines matches nothing in this release, such as an action or a type AgentBus does not know. A line that names something unknown is kept, never refused."`
 }
 
 // PackageFrom is from on POST /api/v0/agents: the package to start from.
@@ -110,7 +111,7 @@ func (a *API) checkPackage(w http.ResponseWriter, r *http.Request) {
 	var bad *packages.Refusal
 	switch {
 	case err == nil:
-		writeJSON(w, http.StatusOK, PackageChecked{Valid: true, Package: &p})
+		writeJSON(w, http.StatusOK, PackageChecked{Valid: true, Package: &p, Warnings: packages.PolicyWarnings(p)})
 	case errors.As(err, &bad):
 		writeJSON(w, http.StatusOK, PackageChecked{Field: bad.Field, Error: bad.Error()})
 	default:

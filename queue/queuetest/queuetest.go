@@ -9,6 +9,7 @@ import (
 
 	"github.com/staysup/agentbus/agentrow"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 )
 
@@ -21,7 +22,7 @@ func Open(path string, now func() time.Time, owner ids.OwnerID, agents ...string
 	}
 	has, err := q.HasKeys(queue.DefaultTeam)
 	if err == nil && !has {
-		if _, _, err = q.CreateKey(queue.DefaultTeam, "root", false, "direct", "", "hash-of-the-test-root", q.Now()); err == nil {
+		if _, _, err = q.CreateKey(queue.DefaultTeam, "root", false, policy.Root(), "", "hash-of-the-test-root", q.Now()); err == nil {
 			err = Agents(q, agents...)
 		}
 		if err == nil {
@@ -38,7 +39,7 @@ func Open(path string, now func() time.Time, owner ids.OwnerID, agents ...string
 // Agents saves a bare agent row for each id, made by the root.
 func Agents(q *queue.Queue, ids ...string) error {
 	for _, id := range ids {
-		if _, err := q.AddAgent(id, json.RawMessage(`{"id":"`+id+`"}`), agentrow.Change{Keys: []string{id}}); err != nil {
+		if _, err := q.AddAgent(id, json.RawMessage(`{"id":"`+id+`"}`), policy.Spec{}, agentrow.Change{Keys: []string{id}}); err != nil {
 			return err
 		}
 	}

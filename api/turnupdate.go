@@ -12,7 +12,6 @@ import (
 
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
-	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/toolreg"
 )
 
@@ -50,6 +49,10 @@ func (a *API) askUpdate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, updateOnlyTurns)
 		return
 	}
+	// The update is a note into the asking turn's own session.
+	if !c.decideIn(a, w, "askUpdate", c.Session) {
+		return
+	}
 	switch err := a.cfg.Queue.AskUpdate(queue.DefaultTeam, c.Turn); {
 	case writeRevoked(w, err):
 	case errors.Is(err, queue.ErrNotFound):
@@ -69,7 +72,7 @@ func (a *API) askUpdate(w http.ResponseWriter, r *http.Request) {
 
 // updateRoutes are the route of a running turn's own update.
 var updateRoutes = []route{
-	{method: "POST", path: "/api/v0/updates", op: "askUpdate", level: policy.Write, action: run.ActRun,
+	{method: "POST", path: "/api/v0/updates", op: "askUpdate", level: policy.Write, in: inBody, res: policy.Session,
 		tag:     "Workspaces",
 		summary: "Update a running turn's files",
 		doc: "Ask for the person's folder, as it is now, to be taken into your running turn's files (the update_files tool). Only an agent's turn token may call it, for its own turn, in a sandbox copy. No body is read. " +

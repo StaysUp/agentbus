@@ -11,6 +11,7 @@ import (
 	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
@@ -485,7 +486,7 @@ func TestAgentRemovalGoesToEachMachine(t *testing.T) {
 func TestARevokedKeyTakesTheHomesBelowIt(t *testing.T) {
 	l := newLifeRig(t)
 	r := l.machine()
-	k, _, err := l.q.CreateKey(queue.DefaultTeam, "maker", false, "direct", "", "h-maker", l.clock())
+	k, _, err := l.q.CreateKey(queue.DefaultTeam, "maker", false, policy.Spec{}, "", "h-maker", l.clock())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -676,7 +677,7 @@ func TestOnlyTheKeysEndRemovesAnAgentsHome(t *testing.T) {
 	if _, err := l.saved.Update(kept.ID, agents.Fields{Name: "Kept two", Harness: "claude", Access: agents.Subscription}); err != nil {
 		t.Fatal(err)
 	}
-	k, _, err := l.q.CreateKey(queue.DefaultTeam, "script", false, "direct", "", "h-script", l.clock())
+	k, _, err := l.q.CreateKey(queue.DefaultTeam, "script", false, policy.Spec{}, "", "h-script", l.clock())
 	if err != nil {
 		t.Fatal(err)
 	}

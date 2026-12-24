@@ -294,9 +294,8 @@ func incompressible(n int, seed byte) []byte {
 }
 
 // A request started under one integration never sends the secret of another:
-// a push held for a person while the integration is removed, its secret set
-// again and the integration added at another host, once allowed, sends
-// nothing. A push started after takes the new secret to the new host.
+// a push held for a person while the integration is removed and added at another
+// host with a secret of its own, once allowed, sends nothing. A push started after takes the new secret to the new host.
 func TestGitHeldPushNeverTakesANewSecret(t *testing.T) {
 	e, f := gitEnv(t, func(p *settings.Policy) { p.Ask = []string{"tool:gh_git_push"} })
 	bare := gitBackend(t, f)
@@ -323,15 +322,8 @@ func TestGitHeldPushNeverTakesANewSecret(t *testing.T) {
 	if code, raw := with(t, e, token, "DELETE", "/api/v0/integrations/gh", ""); code != http.StatusNoContent {
 		t.Fatalf("remove: %d %s", code, raw)
 	}
-	v, err := credentials.NewValue([]byte(intRotated))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.api.cfg.Secrets.Set(mustSecretName(t, "integration/gh"), v, credentials.Write{Expect: credentials.Expect{None: true}}); err != nil {
-		t.Fatal(err)
-	}
 	other := strings.Replace(f.srv.URL, "127.0.0.1", "localhost", 1)
-	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", intBody(f, other)); code != http.StatusCreated {
+	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", strings.Replace(intBody(f, other), intMarked, intRotated, 1)); code != http.StatusCreated {
 		t.Fatalf("add again: %d %s", code, raw)
 	}
 	decide(e, first, "allowed once by a person")
