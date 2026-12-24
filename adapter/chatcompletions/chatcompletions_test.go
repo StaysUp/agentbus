@@ -542,6 +542,12 @@ func TestReasoningTokensInOutput(t *testing.T) {
 		{"inside completion_tokens, a prompt count that cannot be read",
 			`{"prompt_tokens":"94","completion_tokens":103,"total_tokens":197,"completion_tokens_details":{"reasoning_tokens":94}}`,
 			event.Usage{OutputTokens: 103, OutputIncomplete: true, CostPartial: true}},
+		{"inside completion_tokens, no prompt count",
+			`{"completion_tokens":103,"total_tokens":197,"completion_tokens_details":{"reasoning_tokens":94}}`,
+			event.Usage{OutputTokens: 103}},
+		{"inside completion_tokens, a null prompt count",
+			`{"prompt_tokens":null,"completion_tokens":103,"total_tokens":197,"completion_tokens_details":{"reasoning_tokens":94}}`,
+			event.Usage{OutputTokens: 103}},
 		{"beside completion_tokens, a total that cannot be read",
 			`{"prompt_tokens":32,"completion_tokens":9,"total_tokens":"135","completion_tokens_details":{"reasoning_tokens":94}}`,
 			event.Usage{InputTokens: 32, OutputTokens: 9, OutputIncomplete: true, CostPartial: true}},
@@ -549,8 +555,8 @@ func TestReasoningTokensInOutput(t *testing.T) {
 			`{"prompt_tokens":32,"completion_tokens":9,"total_tokens":"41"}`,
 			event.Usage{InputTokens: 32, OutputTokens: 9, CostPartial: true}},
 		{"counts whose sum overflows",
-			`{"prompt_tokens":0,"completion_tokens":9223372036854775807,"total_tokens":-2,"completion_tokens_details":{"reasoning_tokens":9223372036854775807}}`,
-			event.Usage{OutputTokens: 9223372036854775807}},
+			`{"prompt_tokens":1,"completion_tokens":9223372036854775807,"total_tokens":-1,"completion_tokens_details":{"reasoning_tokens":9223372036854775807}}`,
+			event.Usage{InputTokens: 1, OutputTokens: 9223372036854775807}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			whole := reply(t, 200, "application/json", []byte(`{"model":"grok-4.7","choices":[{"index":0,"finish_reason":"stop",`+

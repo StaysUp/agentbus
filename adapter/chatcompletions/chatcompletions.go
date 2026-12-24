@@ -358,16 +358,16 @@ func (u *usage) charge() (usd *float64, partial bool) {
 // reference has 32 prompt, 9 completion, 94 reasoning and 135 total tokens
 // (read 2026-12-23, not yet seen live here; litellm's xai chat transformation
 // adds them by the same rule). So the total says which of the two a reply is,
-// whoever the vendor, and only when every count it is told from was read: a
-// count that cannot be read is no zero.
+// whoever the vendor.
+//
+// A count that is missing or cannot be read is zero here, and it must not
+// decide. No reply has a prompt of zero tokens, so a prompt above zero, and a
+// total no smaller, say that both were read.
 func (u *usage) output() int {
 	prompt, completion, reasoning := u.PromptTokens, u.CompletionTokens, u.CompletionTokensDetails.ReasoningTokens
-	if reasoning <= 0 || u.unread.Has(u.outputAt()...) {
-		return completion
-	}
 	// Taken from the total, not added up: a sum of the vendor's numbers can
 	// overflow.
-	if prompt >= 0 && completion >= 0 && u.TotalTokens >= prompt && u.TotalTokens-prompt-completion == reasoning {
+	if prompt > 0 && u.TotalTokens >= prompt && completion >= 0 && reasoning > 0 && u.TotalTokens-prompt-completion == reasoning {
 		return u.TotalTokens - prompt
 	}
 	return completion
