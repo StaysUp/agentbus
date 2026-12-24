@@ -323,6 +323,24 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 	if resp.StatusCode != http.StatusUnauthorized || len(ns.or.seen()) != 1 {
 		t.Fatalf("a running turn's token as a credential: %d, %d calls", resp.StatusCode, len(ns.or.seen()))
 	}
+	// The runner's own copy of the call, read while the turn waits: once the
+	// turn ends and control holds it all, the runner removes it (runner/trim.go).
+	runnerIDs := map[string]bool{}
+	waitFor(t, "the call in the runner's record", func() bool {
+		recs, err := ns.runner.store.After(0, store.Filter{Turn: turn}, 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := false
+		for _, r := range recs {
+			var e event.Event
+			if json.Unmarshal(r.Data, &e) == nil && e.Exchange == exchange {
+				runnerIDs[e.ID] = true
+				done = done || e.Kind == event.ModelResponded
+			}
+		}
+		return done
+	})
 	os.WriteFile(ns.release, nil, 0o600)
 	if jj := waitJob(t, ns.server, ns.tok, j.ID); jj.State != queue.Finished {
 		t.Fatalf("job %s %s %s", jj.State, jj.Reason, jj.Result)
@@ -330,19 +348,8 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 	// The call is in the server's record once, from the relay's own copy:
 	// the runner sent none of its call's events. Both name the call by the
 	// runner's exchange.
-	runnerIDs := map[string]bool{}
-	recs, _ := ns.runner.store.After(0, store.Filter{Turn: turn}, 1000)
-	for _, r := range recs {
-		var e event.Event
-		if json.Unmarshal(r.Data, &e) == nil && e.Exchange == exchange {
-			runnerIDs[e.ID] = true
-		}
-	}
-	if len(runnerIDs) == 0 {
-		t.Fatalf("the runner's record has no call %s", exchange)
-	}
 	counts := map[string]int{}
-	recs, _ = ns.server.store.After(0, store.Filter{Turn: turn}, 1000)
+	recs, _ := ns.server.store.After(0, store.Filter{Turn: turn}, 1000)
 	for _, r := range recs {
 		var e event.Event
 		if json.Unmarshal(r.Data, &e) != nil || e.Exchange == "" {
