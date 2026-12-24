@@ -325,6 +325,13 @@ fi
 
 # The tools first: a new binary checks its bundle, an old one never looks.
 install_tools "$dir"
+# The one-time upgrade of older data, which agentbus names when it needs it.
+# Before agentbus, so it is there. A release before 0.7.3 has none.
+if [ -f "$tmp/upgrade073" ]; then
+  cp "$tmp/upgrade073" "$dir/.upgrade073.new"
+  chmod 755 "$dir/.upgrade073.new"
+  mv -f "$dir/.upgrade073.new" "$dir/upgrade073"
+fi
 # Copy then rename, so a running agentbus is never half overwritten.
 cp "$tmp/agentbus" "$dir/.agentbus.new"
 chmod 755 "$dir/.agentbus.new"
