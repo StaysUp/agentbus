@@ -172,7 +172,7 @@ func reviewTurnApp() toolreg.Tool {
 			"With no turn it reviews your workspace's whole unapplied set (every change applying would write to the person's folder, across turns) — this is what you want for \"review my changes\". " +
 			"With a turn (its id) it reviews that one turn's diff instead. " +
 			"The reviewer reads the changes through its call_api tool and replies with its findings, so pick an agent whose harness takes AgentBus's tools (GET /api/v0/harnesses says which). " +
-			"It reads what its own key lets it, your session's work among it. A reviewer whose mode is narrower than your workspace's reviews from a workspace of its own mode, as ask_agent's asked agent does, and its writes stay there. " +
+			"It reads what its own key lets it, your session's work among it. From a Copy workspace (or with a reviewer whose mode is narrower than your workspace's), it reviews from a workspace of its own copy and its writes stay there. " +
 			"A turn your key may not read is refused. " +
 			askedTimeLimit +
 			"The reply comes back to your session as a later turn: do not wait or poll for it. " +
@@ -199,11 +199,9 @@ func reviewTurnApp() toolreg.Tool {
 				// its call_api tool, not a copy. The session step hands on its
 				// workspace (the asker's own, by the grant) so the no-turn prompt
 				// can name it.
-				// It names the reviewer, so a reviewer whose mode is narrower
-				// than the asker's workspace reviews from a workspace of its own
-				// mode (askedWorkspace), and what it reviews, so its token may
-				// read that turn, or the asker's unapplied set, and nothing more
-				// of the asker's (reviewReads).
+				// It names the reviewer and what it reviews, so a review of a
+				// Copy workspace (or with a narrower reviewer) runs in a
+				// workspace of its own copy (agentWorkspace).
 				{StepID: "session", OperationID: "createSession",
 					RequestBody: map[string]any{"agent": "$inputs.agent",
 						"reviews": map[string]any{"if_present": "$inputs.turn", "then": "$inputs.turn", "else": ReviewsChanges}},
@@ -297,7 +295,7 @@ func askAgentApp() toolreg.Tool {
 				// before the turn starts.
 				// The session names the asked agent, so an agent whose mode is
 				// narrower than the asker's workspace opens in a new workspace
-				// of its own mode on the same folders (askedWorkspace).
+				// of its own mode on the same folders (agentWorkspace).
 				// With session, the ask continues that session: no new one is
 				// opened (unless), and the message goes to it as any message
 				// does, a next turn or a steer, held to the tree rule

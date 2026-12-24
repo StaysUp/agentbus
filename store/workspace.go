@@ -42,7 +42,7 @@ type Workspace struct {
 	// of its checkpoints (workspace.created's made_from). Nil for one made from
 	// its folders.
 	// Asked: AgentBus made it for an asked session (event.Event.Asked).
-	Asked bool                 `json:"asked,omitempty" doc:"True for a workspace AgentBus made for an asked agent whose mode was narrower than its asker's workspace (ask_agent, review_turn). Its copy is put away when a turn of it ends with nothing left to apply. Absent otherwise."`
+	Asked bool                 `json:"asked,omitempty" doc:"True for a workspace AgentBus made for an asked session (ask_agent with a narrower mode, or review_turn). Its copy is put away when a turn of it ends with nothing left to apply. Absent otherwise."`
 	From  *event.WorkspaceFrom `json:"from,omitempty" doc:"For a workspace made from another workspace's copy: that workspace and the checkpoint its copy starts from. Its changes are kept in the record and never applied to the folders. Absent for a workspace made from its folders."`
 	// HeadTurn is the workspace's latest turn that recorded a changeset
 	// (turn.changed), the turn an apply would go up to. Empty when no turn of
