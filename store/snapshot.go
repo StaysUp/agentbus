@@ -67,7 +67,7 @@ type Session struct {
 	// Title is the title of the session's latest session.renamed, else the
 	// text of its first turn.started that has text, the person's own words,
 	// cut to TitleRunes. Absent with neither.
-	Title string `json:"title,omitempty" doc:"The name from the session's latest session.renamed; without one, the person's words from the first turn.started with text, cut to 120 characters."`
+	Title string `json:"title,omitempty" doc:"The name from the session's latest session.renamed; without one, the first line with text of the person's words in the first turn.started with text, markdown marks dropped, cut to 120 characters."`
 	// Archived is when the session's latest session.archived set it archived,
 	// nil when it is not archived (never archived, or the latest un-archived
 	// it). An archive hides the session from the default list, and each
@@ -286,15 +286,26 @@ func (s *Store) SessionUsedAfter(session string, seq int64) (bool, error) {
 }
 
 // titleOf is the title text gives: a rename's as it is, a first message's
-// (first true) on one line, each run of spaces, line breaks and other
-// control characters made one space, as a rename must be.
+// (first true) its first line with text, without markdown (plainTitle). A
+// message that is only marks keeps its own words on one line. Either way the
+// title is one line, as a rename must be.
 func titleOf(first bool, text string) string {
 	if first {
-		text = strings.Join(strings.FieldsFunc(text, func(r rune) bool {
-			return unicode.IsSpace(r) || unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
-		}), " ")
+		if plain := plainTitle(text); plain != "" {
+			text = plain
+		} else {
+			text = oneLine(text)
+		}
 	}
 	return title(text)
+}
+
+// oneLine is text with each run of spaces, line breaks and other control
+// characters made one space, and none at either end.
+func oneLine(text string) string {
+	return strings.Join(strings.FieldsFunc(text, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
+	}), " ")
 }
 
 // title is text cut to TitleRunes runes, ending in "…" when cut.
