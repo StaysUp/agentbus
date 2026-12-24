@@ -176,7 +176,7 @@ func TestApplyWaitsForATurnThatTookInTheFolder(t *testing.T) {
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	t1 := runJob(t, q, rn, Result{Changeset: hexOf('1')})
-	next := makeJob(t, q, Spec{Session: ids.SessionID(first.Session), Isolate: true})
+	next := makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(first.Session), Isolate: true})
 	nj, na := take(t, q, rn)
 	if nj.ID != next.ID {
 		t.Fatalf("took %s, want the next turn %s", nj.ID, next.ID)
@@ -219,7 +219,7 @@ func TestAskUpdateWaitsForAnApply(t *testing.T) {
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	t1 := runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
-	next := makeJob(t, q, Spec{Session: ids.SessionID(first.Session), Isolate: true})
+	next := makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(first.Session), Isolate: true})
 	nj, na := take(t, q, rn)
 	if nj.ID != next.ID {
 		t.Fatalf("took %s, want the next turn %s", nj.ID, next.ID)

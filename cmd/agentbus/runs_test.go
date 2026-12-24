@@ -313,15 +313,13 @@ func modeWord(copied bool) string {
 
 // seedPolicy stores the policy the permissions.toml text toml gives in the
 // settings database of home, a data folder no service has started on yet.
-// The database is made with no starting agent rows, so it has every default
-// agent.
 func seedPolicy(t *testing.T, home, toml string) {
 	t.Helper()
 	p, err := settings.ParsePolicy([]byte(toml))
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, err := settings.Open(home, nil, nil)
+	db, err := settings.Open(home, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

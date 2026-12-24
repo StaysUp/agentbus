@@ -2,7 +2,7 @@ package api
 
 // The settings routes: the settings database's state, the policy, and the instructions every turn gets, read and
 // written through the settings store (settings.Store), so a cockpit or a
-// script can show and change them. The saved agents are settings too, at
+// script can show and change them. The saved agents are kept apart, at
 // /api/v0/agents (agents.go).
 //
 // Every write names the version it read, in If-Match, with the ETag a GET
@@ -36,7 +36,7 @@ import (
 
 // SettingsInfo is the body of GET /api/v0/settings.
 type SettingsInfo struct {
-	Version       int64      `json:"version" doc:"The settings version: it moves up by one with every change of the policy, the instructions or the saved agents. Each turn records the version it started under (settings_version on turn.started). Also the ETag."`
+	Version       int64      `json:"version" doc:"The settings version: it moves up by one with every change of the policy or the instructions. Each turn records the version it started under (settings_version on turn.started). Also the ETag."`
 	Created       time.Time  `json:"created" doc:"When the settings database was made."`
 	Changed       *time.Time `json:"changed,omitempty" doc:"When the settings last changed. Absent when they never did."`
 	Imported      *time.Time `json:"imported,omitempty" doc:"When a release before 0.7.1 imported the settings files of 0.4 and before into the database. Absent when no import ran: 0.7.1 and later import nothing."`
@@ -58,13 +58,6 @@ func SettingsEvent(c settings.Change) event.Event {
 		var by event.By
 		if json.Unmarshal(c.By, &by) == nil && by.Kind != "" {
 			e.By = &by
-		}
-	}
-	// The package an agent was made from, on its create only.
-	if len(c.Package) > 0 {
-		var from event.PackageRef
-		if json.Unmarshal(c.Package, &from) == nil && from.Package != "" {
-			e.Package = &from
 		}
 	}
 	return e
@@ -217,7 +210,7 @@ const settingsExposed = "ETag, " + SettingsVersionHeader
 
 // settingsVersionDoc says what SettingsVersionHeader holds, in the spec.
 const settingsVersionDoc = "The settings version the value in this answer belongs to, read with it in one transaction: " +
-	"it moves up by one with every change of the policy, the instructions or the saved agents, so of two answers the one with the higher number is newer. " +
+	"it moves up by one with every change of the policy or the instructions, so of two answers the one with the higher number is newer. " +
 	"ETag says only whether a value differs. A write that changes nothing answers the current settings version. " +
 	"Absent when the service keeps no settings version."
 

@@ -141,8 +141,8 @@ to be.
   model OpenRouter offers.
 - **AgentBus API keys,** for scripts and tools that call the API. The first `agentbus up` makes
   your first key and saves it in the data folder's `token` file. Make more with
-  `POST /api/v0/keys`, revoke any with `DELETE /api/v0/keys/{id}`. Revoking a key also revokes
-  the keys made below it and stops their running turns. Anyone with a key controls your agents.
+  `POST /api/v0/keys`, revoke any with `DELETE /api/v0/keys/{id}`. Revoking a key also ends
+  the keys and agents made below it. Turns it asked for still run. Anyone with a key controls your agents.
 - **The sign-in link.** `agentbus up` prints a one-time link to the cockpit. For a new one, run
   `agentbus open`. It also gets you back in if you revoke every key.
 

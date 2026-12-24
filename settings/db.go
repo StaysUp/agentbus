@@ -2,10 +2,10 @@ package settings
 
 // DB is control's settings store: settings.db in the data folder, beside
 // events.db and jobs.db. It holds only what the person changed: the policy as
-// an overlay on the defaults (defaults.go), the instructions
-// when they differ from the default text, and the saved agents the person
-// added, changed or removed. The API is the only way in; no settings file is
-// read.
+// an overlay on the defaults (defaults.go), and the instructions
+// when they differ from the default text. The saved agents are not here: they
+// are in jobs.db, beside their keys (queue/agents.go). The API is the only way
+// in; no settings file is read.
 //
 // Every change is one transaction that also writes the change's row in the
 // changes table and moves the settings version up by one. A row is the
@@ -36,7 +36,8 @@ import (
 // DBFile is the settings database in the data folder.
 const DBFile = "settings.db"
 
-// The settings a change names.
+// The settings a settings.changed event names. A change of agents is the
+// queue's (queue/agents.go), not one of this database.
 const (
 	SettingPermissions  = "permissions"
 	SettingInstructions = "instructions"
@@ -57,31 +58,14 @@ const (
 type Change struct {
 	ID      string
 	Time    time.Time
-	Setting string   // permissions, instructions or agents
-	Keys    []string // such as limits.max_cost_usd_per_tree, an agent id, or with it <id>.removed (RemovedKey)
+	Setting string   // permissions or instructions
+	Keys    []string // such as limits.max_cost_usd_per_tree
 	File    string   // on an import: the file the setting came from
 	Version int64    // the settings version after the change
 	// By is who made the change, as the record's event.By in JSON (the
 	// package imports nothing of the module, so it keeps the bytes). Empty
 	// for AgentBus's own changes (an import, an upgrade) and before 0.6.16.
 	By json.RawMessage
-	// Package is the package an agent was made from, as the record's
-	// event.PackageRef in JSON, on that agent's create only. Empty on every
-	// other change.
-	Package json.RawMessage
-}
-
-// AgentRow is a saved agent as the database keeps it: Data is the agent as
-// JSON. A Removed row is an agent that is not there: one the person
-// removed, whose Data then says so (agents.Store.Remove), or a default a
-// new data folder started without, with no Data.
-type AgentRow struct {
-	ID      string
-	Data    json.RawMessage
-	Removed bool
-	// From is not kept in the row: it is the package a create made the
-	// agent from (Change.Package), which the change's event names.
-	From json.RawMessage
 }
 
 // Info is the settings database's state, for GET /api/v0/settings.
@@ -112,21 +96,18 @@ type DB struct {
 const schema = `
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY, value TEXT NOT NULL, updated TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS agents(id TEXT PRIMARY KEY, ord INTEGER NOT NULL, data TEXT, removed INTEGER NOT NULL DEFAULT 0, updated TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS changes(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, time TEXT NOT NULL,
 	setting TEXT NOT NULL, keys TEXT NOT NULL, file TEXT NOT NULL DEFAULT '', version INTEGER NOT NULL, published TEXT,
-	actor TEXT NOT NULL DEFAULT '', package TEXT NOT NULL DEFAULT '');
+	actor TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS changes_unpublished ON changes(seq) WHERE published IS NULL;
 CREATE TABLE IF NOT EXISTS rules(version TEXT PRIMARY KEY, policy TEXT NOT NULL, kept TEXT NOT NULL);
 `
 
 // Open opens or makes the settings database of the data folder dir, whose
 // own files Protected then answers. A database it makes starts on the
-// defaults, at settings version 0, with starters' agent rows, written in the
-// one transaction that makes it; starters nil writes none, so the folder has
-// every default agent. now nil is time.Now.
-func Open(dir string, starters func() []AgentRow, now func() time.Time) (*DB, error) {
-	d, err := openDB(filepath.Join(dir, DBFile), starters, now)
+// defaults, at settings version 0. now nil is time.Now.
+func Open(dir string, now func() time.Time) (*DB, error) {
+	d, err := OpenDB(filepath.Join(dir, DBFile), now)
 	if err != nil {
 		return nil, err
 	}
@@ -134,14 +115,9 @@ func Open(dir string, starters func() []AgentRow, now func() time.Time) (*DB, er
 	return d, nil
 }
 
-// OpenDB opens or makes the settings database at path, with no starting
-// agent rows. A new one starts on the defaults as they are, at settings
-// version 0. now nil is time.Now.
+// OpenDB opens or makes the settings database at path. A new one starts on
+// the defaults as they are, at settings version 0. now nil is time.Now.
 func OpenDB(path string, now func() time.Time) (*DB, error) {
-	return openDB(path, nil, now)
-}
-
-func openDB(path string, starters func() []AgentRow, now func() time.Time) (*DB, error) {
 	if now == nil {
 		now = time.Now
 	}
@@ -163,17 +139,16 @@ func openDB(path string, starters func() []AgentRow, now func() time.Time) (*DB,
 		db.Close()
 		return nil, fmt.Errorf("settings: the database %s could not be made: %w", path, err)
 	}
-	if err := create(db, starters, now()); err != nil {
+	if err := create(db, now()); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("settings: the database %s could not be made: %w", path, err)
 	}
 	return &DB{db: db, now: now}, nil
 }
 
-// create marks a new database made, at version 0, with starters' agent rows,
-// in one transaction: a start that stops before it commits makes it again
-// on the next start. A database made already is left as it is.
-func create(db *sql.DB, starters func() []AgentRow, now time.Time) error {
+// create marks a new database made, at version 0. A database made already is
+// left as it is.
+func create(db *sql.DB, now time.Time) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return err
@@ -186,13 +161,6 @@ func create(db *sql.DB, starters func() []AgentRow, now time.Time) error {
 	t := now.UTC().Format(time.RFC3339Nano)
 	if _, err := tx.Exec(`INSERT OR IGNORE INTO meta(key, value) VALUES ('version', '0'), ('created', ?)`, t); err != nil {
 		return err
-	}
-	if starters != nil {
-		for _, r := range starters() {
-			if err := putAgent(tx, r, now); err != nil {
-				return err
-			}
-		}
 	}
 	return tx.Commit()
 }
@@ -613,66 +581,10 @@ func (w Acting) SetInstructionsAt(text string, match Version) (Version, int64, e
 	return v, rev, nil
 }
 
-// Agents are the saved agents the person added, changed or removed, in the
-// order they were first stored.
-func (d *DB) Agents() ([]AgentRow, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return readAgents(d.db)
-}
-
-func readAgents(q querier) ([]AgentRow, error) {
-	rows, err := q.Query(`SELECT id, data, removed FROM agents ORDER BY ord, id`)
-	if err != nil {
-		return nil, fmt.Errorf("settings: the agents could not be read: %w", err)
-	}
-	defer rows.Close()
-	var out []AgentRow
-	for rows.Next() {
-		var r AgentRow
-		var data sql.NullString
-		if err := rows.Scan(&r.ID, &data, &r.Removed); err != nil {
-			return nil, fmt.Errorf("settings: the agents could not be read: %w", err)
-		}
-		if data.Valid {
-			r.Data = json.RawMessage(data.String)
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
-}
-
 // RemovedKey ends the key that says an agent was removed: its change names the
 // agent's id and <id>.removed, so the event tells a removal from the agent's
 // making, which names the id alone.
 const RemovedKey = ".removed"
-
-// SetAgent stores one agent's row, and its change with keys.
-func (d *DB) SetAgent(r AgentRow, keys []string) error {
-	return Acting{DB: d}.SetAgent(r, keys)
-}
-
-// SetAgent is DB.SetAgent, its change made by w's actor.
-func (w Acting) SetAgent(r AgentRow, keys []string) error {
-	d := w.DB
-	_, err := w.change(func(tx *sql.Tx, _ state) ([]Change, error) {
-		if err := putAgent(tx, r, d.now()); err != nil {
-			return nil, err
-		}
-		return []Change{{Setting: SettingAgents, Keys: keys, Package: r.From}}, nil
-	})
-	return err
-}
-
-// Created is when the database was made: the time the default agents read
-// as made.
-func (d *DB) Created() time.Time {
-	s, err := d.read()
-	if err != nil {
-		return time.Time{}
-	}
-	return s.created
-}
 
 func putSetting(tx *sql.Tx, name string, v any, now time.Time) error {
 	b, err := json.Marshal(v)
@@ -692,18 +604,6 @@ func putInstructions(tx *sql.Tx, text string, now time.Time) error {
 		body["text"] = &text
 	}
 	return putSetting(tx, SettingInstructions, body, now)
-}
-
-func putAgent(tx *sql.Tx, r AgentRow, now time.Time) error {
-	var data any
-	if r.Data != nil {
-		data = string(r.Data)
-	}
-	_, err := tx.Exec(`INSERT INTO agents(id, ord, data, removed, updated)
-		VALUES (?, (SELECT COALESCE(MAX(ord), 0) + 1 FROM agents), ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET data = excluded.data, removed = excluded.removed, updated = excluded.updated`,
-		r.ID, data, r.Removed, now.UTC().Format(time.RFC3339Nano))
-	return err
 }
 
 // change runs f in one transaction with the database's state, and stores
@@ -758,8 +658,8 @@ func addChanges(tx *sql.Tx, version int64, cs []Change, now time.Time) error {
 			c.Keys = []string{}
 		}
 		keys, _ := json.Marshal(c.Keys)
-		if _, err := tx.Exec(`INSERT INTO changes(id, time, setting, keys, file, version, actor, package) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			newChangeID(), now.UTC().Format(time.RFC3339Nano), c.Setting, string(keys), c.File, version, string(c.By), string(c.Package)); err != nil {
+		if _, err := tx.Exec(`INSERT INTO changes(id, time, setting, keys, file, version, actor) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			newChangeID(), now.UTC().Format(time.RFC3339Nano), c.Setting, string(keys), c.File, version, string(c.By)); err != nil {
 			return fmt.Errorf("settings: the change could not be stored: %w", err)
 		}
 	}
@@ -857,7 +757,7 @@ func (d *DB) Publish() (waiting int) {
 func (d *DB) pending() ([]Change, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	rows, err := d.db.Query(`SELECT id, time, setting, keys, file, version, actor, package FROM changes WHERE published IS NULL ORDER BY seq`)
+	rows, err := d.db.Query(`SELECT id, time, setting, keys, file, version, actor FROM changes WHERE published IS NULL ORDER BY seq`)
 	if err != nil {
 		return nil, err
 	}
@@ -865,15 +765,12 @@ func (d *DB) pending() ([]Change, error) {
 	var out []Change
 	for rows.Next() {
 		var c Change
-		var t, keys, by, pkg string
-		if err := rows.Scan(&c.ID, &t, &c.Setting, &keys, &c.File, &c.Version, &by, &pkg); err != nil {
+		var t, keys, by string
+		if err := rows.Scan(&c.ID, &t, &c.Setting, &keys, &c.File, &c.Version, &by); err != nil {
 			return nil, err
 		}
 		if by != "" {
 			c.By = json.RawMessage(by)
-		}
-		if pkg != "" {
-			c.Package = json.RawMessage(pkg)
 		}
 		c.Time, _ = time.Parse(time.RFC3339Nano, t)
 		_ = json.Unmarshal([]byte(keys), &c.Keys)
@@ -887,23 +784,20 @@ func (d *DB) pending() ([]Change, error) {
 func (d *DB) Changes() (cs []Change, published []bool, err error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	rows, err := d.db.Query(`SELECT id, time, setting, keys, file, version, published IS NOT NULL, actor, package FROM changes ORDER BY seq`)
+	rows, err := d.db.Query(`SELECT id, time, setting, keys, file, version, published IS NOT NULL, actor FROM changes ORDER BY seq`)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var c Change
-		var t, keys, by, pkg string
+		var t, keys, by string
 		var pub bool
-		if err := rows.Scan(&c.ID, &t, &c.Setting, &keys, &c.File, &c.Version, &pub, &by, &pkg); err != nil {
+		if err := rows.Scan(&c.ID, &t, &c.Setting, &keys, &c.File, &c.Version, &pub, &by); err != nil {
 			return nil, nil, err
 		}
 		if by != "" {
 			c.By = json.RawMessage(by)
-		}
-		if pkg != "" {
-			c.Package = json.RawMessage(pkg)
 		}
 		c.Time, _ = time.Parse(time.RFC3339Nano, t)
 		_ = json.Unmarshal([]byte(keys), &c.Keys)

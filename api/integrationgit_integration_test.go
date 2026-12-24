@@ -592,9 +592,10 @@ func TestGitCutHalfWayIsRecorded(t *testing.T) {
 	}
 }
 
-// A request ends when its key is revoked, though its caller holds the
-// connection open and reads nothing, so a write of the answer waits.
-func TestGitEndsWithItsKey(t *testing.T) {
+// A request open when its key is revoked goes on, and the key's next one is
+// refused. It ends when its caller goes, though the caller read nothing, so a
+// write of the answer waited.
+func TestGitOutlivesItsKeyUntilTheCallerGoes(t *testing.T) {
 	e, f := gitEnv(t, func(*settings.Policy) {})
 	begun := make(chan struct{})
 	f.setGit(func(w http.ResponseWriter, r *http.Request) {
@@ -618,7 +619,14 @@ func TestGitEndsWithItsKey(t *testing.T) {
 	if code, raw := with(t, e, token, "DELETE", "/api/v0/keys/"+key.ID, ""); code/100 != 2 {
 		t.Fatalf("revoke: %d %s", code, raw)
 	}
-	testwait.Until(t, "the request to end with its key", func() bool {
+	if code, _ := with(t, e, key.Key, "GET", "/api/v0/integrations/gh/git/o/r.git/info/refs?service=git-upload-pack", ""); code != http.StatusUnauthorized {
+		t.Errorf("the revoked key's next request: %d, want 401", code)
+	}
+	if evs := gitCallEvents(t, e, event.IntegrationCompleted, "gh_git_read"); len(evs) != 0 {
+		t.Errorf("the open request ended with the revoke: %+v", evs)
+	}
+	conn.Close()
+	testwait.Until(t, "the request to end once its caller went", func() bool {
 		evs := gitCallEvents(t, e, event.IntegrationCompleted, "gh_git_read")
 		return len(evs) == 1 && evs[0].Error != ""
 	})

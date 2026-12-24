@@ -34,7 +34,6 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/api"
-	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
@@ -52,6 +51,21 @@ const (
 
 // firstKeyName names the person's first key.
 const firstKeyName = "first key"
+
+// upgraded refuses a data folder from before 0.7.3: its agents have no keys.
+// upgrade073, which ships with this release, gives it the new shape once
+// (tools/upgrade073).
+func upgraded(home string) error {
+	path := filepath.Join(home, "jobs.db")
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	err := queue.CheckShape(path)
+	if errors.Is(err, queue.ErrNotUpgraded) {
+		return fmt.Errorf("the data folder %s is from before agentbus 0.7.3: run upgrade073, which comes with this release, with your data folder (upgrade073 %q), then start again", home, home)
+	}
+	return err
+}
 
 // firstKey makes the person's first API key when the queue has never had
 // one: the token file's value on an upgrade, else a new key written to the
@@ -82,11 +96,11 @@ func firstKey(home string, q *queue.Queue, st *store.Store, now time.Time) (show
 		return "", "", err
 	}
 	redact.Known.Pin(tok)
-	k, _, err := q.CreateKey(queue.DefaultTeam, firstKeyName, false, policy.Direct, "", api.HashOf(tok), now)
-	if err != nil {
+	if _, _, err := q.CreateKey(queue.DefaultTeam, firstKeyName, false, policy.Direct, "", api.HashOf(tok), now); err != nil {
 		return "", "", err
 	}
-	if _, _, err := st.Append(event.Event{ID: "evt_key_" + k.ID, Kind: event.KeyCreated, Time: now.UTC(), KeyID: k.ID, KeyName: k.Name}); err != nil {
+	// Its key.created, and those of the built-in agents' keys made with it.
+	if _, err := jobs.RecordDue(q, st, nil); err != nil {
 		return "", "", errors.New("the first key's record could not be stored")
 	}
 	if upgrade {

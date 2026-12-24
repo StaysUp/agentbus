@@ -201,7 +201,7 @@ func TestFoldersListed(t *testing.T) {
 func TestAddedColumns(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "jobs.db")
-	q, err := Open(path, nil, "own_0123456789abcdef")
+	q, err := openRooted(path, nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +217,7 @@ func TestAddedColumns(t *testing.T) {
 		}
 	}
 	q.Close()
-	if q, err = Open(path, nil, "own_0123456789abcdef"); err != nil {
+	if q, err = openRooted(path, nil, "own_0123456789abcdef"); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { q.Close() })
@@ -238,7 +238,7 @@ func TestAddedColumns(t *testing.T) {
 func TestFillTurnFromStartedAttempt(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "jobs.db")
-	q, err := Open(path, nil, "own_0123456789abcdef")
+	q, err := openRooted(path, nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,14 +256,13 @@ func TestFillTurnFromStartedAttempt(t *testing.T) {
 	// As an earlier build left it: the lease ran out, expiry cleared
 	// jobs.attempt, and there is no turn column.
 	for _, s := range []string{`UPDATE attempts SET state = 'lost'`, `UPDATE jobs SET attempt = NULL, state = 'failed', ended = 1 WHERE id = '` + j.ID + `'`,
-		`DROP INDEX jobs_turn`, `DROP INDEX jobs_maker_key`, `DROP INDEX jobs_maker_made_by`, `DROP INDEX jobs_maker_chain`,
-		`DROP INDEX jobs_maker_result`, `DROP INDEX jobs_maker_retry`, `ALTER TABLE jobs DROP COLUMN turn`} {
+		`DROP INDEX jobs_turn`, `ALTER TABLE jobs DROP COLUMN turn`} {
 		if _, err := q.db.Exec(s); err != nil {
 			t.Fatal(s, err)
 		}
 	}
 	q.Close()
-	if q, err = Open(path, nil, "own_0123456789abcdef"); err != nil {
+	if q, err = openRooted(path, nil, "own_0123456789abcdef"); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { q.Close() })

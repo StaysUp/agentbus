@@ -391,6 +391,8 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 		// The API key the turn's request was started with (carried down the
 		// tree, queue/keyof.go), or none: never what the runner sent.
 		e.KeyID, e.KeyName = j.Links.KeyID, j.Links.KeyName
+		// And the key the turn acts with, its agent's.
+		e.AgentKeyID = j.Spec.AgentKey
 		// The turn's policy, from its job (PolicyOf), never the runner's.
 		e.Policy = PolicyOf(j).Mode
 		// A call is priced by control at API prices, a call on the tool's

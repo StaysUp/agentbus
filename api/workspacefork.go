@@ -208,10 +208,6 @@ func (a *API) checkpointNow(w http.ResponseWriter, r *http.Request, turn string)
 			a.internal(w)
 			return "", false
 		case done && why != "":
-			if a.revoked(r) {
-				writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
-				return "", false
-			}
 			if why == queue.ErrTurnNotRunning.Error() {
 				why = fromNowStopped
 			}
@@ -222,19 +218,8 @@ func (a *API) checkpointNow(w http.ResponseWriter, r *http.Request, turn string)
 		}
 		select {
 		case <-r.Context().Done():
-			if a.revoked(r) {
-				writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
-			}
 			return "", false
 		case <-deadline.C:
-			if ref := callerRef(r); a.cfg.Keys != nil && ref != "" {
-				if err := a.cfg.Keys.Live(queue.DefaultTeam, ref); writeRevoked(w, err) {
-					return "", false
-				} else if err != nil {
-					a.internal(w)
-					return "", false
-				}
-			}
 			writeError(w, http.StatusGatewayTimeout, fromNowSlow)
 			return "", false
 		case <-tick.C:

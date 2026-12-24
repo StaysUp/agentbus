@@ -40,6 +40,10 @@ package queue
 // in a report (runner.named: its runner.enrolled), on its runners row. A
 // request from before the marks was never told as asked, so its end is told
 // only when approved, as its runner's runner.enrolled (logins.asked).
+//
+// A change of a saved agent (settings.changed), the making of a
+// key (key.created) and the end of any key (key.revoked) are marked by
+// the write that makes them (agents.go, keys.go), with who did it.
 
 import (
 	"database/sql"
@@ -47,6 +51,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/staysup/agentbus/agentrow"
 )
 
 // Why an on ended (ons.off_why).
@@ -67,6 +73,10 @@ const (
 	DueRunnerGone  = "runner.gone"
 	DueRunnerBack  = "runner.back"
 	DueRunnerNamed = "runner.named"
+
+	DueAgentChanged = "agent.changed"
+	DueKeyMade      = "key.made"
+	DueKeyRevoked   = "key.revoked"
 )
 
 // Due is one fact the record does not hold yet: Job for a turn.asked and a
@@ -93,7 +103,13 @@ type Due struct {
 	// Machine is the machine id of a runner.gone's or runner.back's row (ID
 	// is the row's own, run_...), or of an approved join.ended's runner.
 	Machine string
-	Unread  error
+	// APIKey is the key of a key.made or a key.revoked, with when (At) and who
+	// (Actor, the record's by in JSON). Change is an agent.changed's, with
+	// when (At).
+	APIKey Key
+	Actor  json.RawMessage
+	Change agentrow.Change
+	Unread error
 
 	mark int64
 }
@@ -113,6 +129,9 @@ var dueKinds = []struct{ what, table, column string }{
 	{DueRunnerGone, "runners", "gone_due"},
 	{DueRunnerBack, "runners", "back_due"},
 	{DueRunnerNamed, "runners", "named_due"},
+	{DueAgentChanged, "agent_changes", "due"},
+	{DueKeyMade, "api_keys", "made_due"},
+	{DueKeyRevoked, "api_keys", "revoked_due"},
 }
 
 // isDue is the one test of a mark that is due, as SQL: above 0. No mark is
@@ -128,6 +147,28 @@ var nextDue = func() string {
 	}
 	return `(SELECT MAX(` + strings.Join(highest, ", ") + `) + 1)`
 }()
+
+// HighestDue is the highest mark still due in db, 0 with none. It reads a file
+// from before too, one that has not every mark's column: the one-time upgrade
+// (tools/upgrade073) numbers its own marks after it.
+func HighestDue(db *sql.Tx) (int, error) {
+	highest := 0
+	for _, k := range dueKinds {
+		var has bool
+		if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM pragma_table_info(?) WHERE name = ?)`, k.table, k.column).Scan(&has); err != nil {
+			return 0, fmt.Errorf("queue: read tables: %w", err)
+		}
+		if !has {
+			continue
+		}
+		var n int
+		if err := db.QueryRow(`SELECT COALESCE(MAX(` + k.column + `), 0) FROM ` + k.table + ` WHERE ` + isDue(k.column)).Scan(&n); err != nil {
+			return 0, fmt.Errorf("queue: read what is due: %w", err)
+		}
+		highest = max(highest, n)
+	}
+	return highest, nil
+}
 
 // dueSQL reads the due marks in order, each through its own index.
 var dueSQL = func() string {
@@ -254,6 +295,10 @@ func (q *Queue) DueFacts(limit int) ([]Due, error) {
 			err = q.dueLogin(d)
 		case DueRunnerGone, DueRunnerBack, DueRunnerNamed:
 			err = q.dueRunner(d)
+		case DueAgentChanged:
+			err = q.dueAgent(d)
+		case DueKeyMade, DueKeyRevoked:
+			err = q.dueKey(d)
 		default:
 			err = q.dueOn(d)
 		}
@@ -339,6 +384,34 @@ func (q *Queue) dueLogin(d *Due) error {
 func (q *Queue) dueRunner(d *Due) error {
 	return q.rd.QueryRow(`SELECT `+machineCol+`, COALESCE(went, 0), CASE WHEN ? THEN COALESCE(named, 0) ELSE COALESCE(back, 0) END
 		FROM runners WHERE id = ?`, d.What == DueRunnerNamed, d.ID).Scan(&d.Machine, &d.Off, &d.At)
+}
+
+// dueAgent fills d's change of a saved agent.
+func (q *Queue) dueAgent(d *Due) error {
+	var keys, by, from string
+	if err := q.rd.QueryRow(`SELECT time, keys, actor, package FROM agent_changes WHERE id = ?`, d.ID).Scan(&d.At, &keys, &by, &from); err != nil {
+		return err
+	}
+	d.Change.By, d.Change.Package = json.RawMessage(by), json.RawMessage(from)
+	return json.Unmarshal([]byte(keys), &d.Change.Keys)
+}
+
+// dueKey fills d's key, when it was made or ended, and who did it.
+func (q *Queue) dueKey(d *Due) error {
+	var err error
+	if d.APIKey, err = scanKey(q.rd.QueryRow(`SELECT `+keyCols+` FROM api_keys WHERE id = ?`, d.ID)); err != nil {
+		return err
+	}
+	at, actor := "created", "made_actor"
+	if d.What == DueKeyRevoked {
+		at, actor = "revoked", "revoked_actor"
+	}
+	var by string
+	if err := q.rd.QueryRow(`SELECT `+at+`, `+actor+` FROM api_keys WHERE id = ?`, d.ID).Scan(&d.At, &by); err != nil {
+		return err
+	}
+	d.Actor = json.RawMessage(by)
+	return nil
 }
 
 // setDue writes d's mark, only where it still stands as it was read.

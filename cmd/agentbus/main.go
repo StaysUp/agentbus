@@ -750,6 +750,11 @@ func start(c config) (*service, error) {
 	if c.hasEngine() && c.work == "" {
 		return nil, errors.New("the runner has no work folder")
 	}
+	if c.hasQueue() {
+		if err := upgraded(c.home); err != nil {
+			return nil, err
+		}
+	}
 	// Control's turn keys (firstkey.go). The person's API keys are kept, by
 	// hash, in the queue: the first is made below, once the queue opens. A
 	// runner keeps neither: its client API takes no key, so it answers no one
@@ -764,11 +769,10 @@ func start(c config) (*service, error) {
 	// newKey is the first API key's value when this start made it: up shows
 	// it once (run), and keeps it nowhere else in memory after.
 	var newKey string
-	// The settings: the policy, the instructions every turn gets and the
-	// saved agents. up and server keep them in settings.db in the data
-	// folder, reached only through the API; a new one starts with the
-	// starting agents (settings.Open). A runner reads the server's, through
-	// the runner protocol, so every runner follows one policy.
+	// The settings: the policy and the instructions every turn gets. up and
+	// server keep them in settings.db in the data folder, reached only through
+	// the API. A runner reads the server's, through the runner protocol, so
+	// every runner follows one policy.
 	var cfgStore settings.Store
 	var remote *settings.Remote
 	var sdb *settings.DB
@@ -782,7 +786,7 @@ func start(c config) (*service, error) {
 		remote = &settings.Remote{Server: strings.TrimSuffix(c.server, "/"), Local: c.home}
 		cfgStore = remote
 	} else {
-		if sdb, err = settings.Open(c.home, agents.Starters, nil); err != nil {
+		if sdb, err = settings.Open(c.home, nil); err != nil {
 			return nil, err
 		}
 		cfgStore = sdb
@@ -903,10 +907,6 @@ func start(c config) (*service, error) {
 		}
 	}
 	if c.hasQueue() {
-		if saved, err = agents.Open(sdb, event.Owner{Kind: event.OwnerPerson, ID: ids.OwnerID(st.Owner())}, nil); err != nil {
-			st.Close()
-			return nil, err
-		}
 		var now func() time.Time
 		if skew, file := c.clockSkew, c.clockSkewFile; skew > 0 || file != "" {
 			now = func() time.Time { return time.Now().Add(skew + skewFrom(file)) }
@@ -929,6 +929,13 @@ func start(c config) (*service, error) {
 			c.logf("%s", say)
 		}
 		if err := pinKeyHashes(q); err != nil {
+			closeQ()
+			st.Close()
+			return nil, err
+		}
+		// After the first key: it is the root, and makes the built-in agents
+		// with it (queue/agents.go).
+		if saved, err = agents.Open(q, event.Owner{Kind: event.OwnerPerson, ID: ids.OwnerID(st.Owner())}, nil); err != nil {
 			closeQ()
 			st.Close()
 			return nil, err

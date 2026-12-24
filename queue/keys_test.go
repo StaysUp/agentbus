@@ -9,9 +9,10 @@ import (
 	"time"
 )
 
+// keysQueue is a queue with its root key, as control has one once it started.
 func keysQueue(t *testing.T) *Queue {
 	t.Helper()
-	q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openRooted(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,12 +24,20 @@ func keysQueue(t *testing.T) *Queue {
 // off. A queue that had keys still says so with all of them revoked, so no
 // start makes a new first key behind the person's back.
 func TestKeysKeepOnlyHashesAndAnyIsRevoked(t *testing.T) {
-	q := keysQueue(t)
+	q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { q.Close() })
 	now := time.Unix(1_800_000_000, 0)
 	if has, err := q.HasKeys(DefaultTeam); err != nil || has {
 		t.Fatalf("a new queue has keys: %v %v", has, err)
 	}
-	one, _, err := q.CreateKey(DefaultTeam, "first key", false, "direct", "", "hash-one", now)
+	root, _, err := q.CreateKey(DefaultTeam, "first key", false, "direct", "", "hash-root", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	one, _, err := q.CreateKey(DefaultTeam, "one", false, "direct", "", "hash-one", now.Add(time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +47,7 @@ func TestKeysKeepOnlyHashesAndAnyIsRevoked(t *testing.T) {
 	if k, err := q.KeyByHash("hash-one"); err != nil || k.ID != one.ID {
 		t.Fatalf("the key by its hash: %v", err)
 	}
-	two, _, err := q.CreateKey(DefaultTeam, "two", false, "direct", "", "hash-two", now)
+	two, _, err := q.CreateKey(DefaultTeam, "two", false, "direct", "", "hash-two", now.Add(2*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,16 +60,16 @@ func TestKeysKeepOnlyHashesAndAnyIsRevoked(t *testing.T) {
 	if err := q.KeyUsed(two.ID, now.Add(90*time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	ks, err := q.Keys(DefaultTeam)
-	if err != nil || len(ks) != 1 || ks[0].ID != two.ID || ks[0].LastUsed == nil || !ks[0].LastUsed.Equal(now.Add(time.Minute).UTC()) {
-		t.Fatalf("list %+v %v", ks, err)
+	ks := personKeys(t, q)
+	if len(ks) != 2 || ks[0].ID != root.ID || ks[0].MadeBy != "" || ks[1].ID != two.ID || ks[1].MadeBy != root.ID || ks[1].LastUsed == nil || !ks[1].LastUsed.Equal(now.Add(time.Minute).UTC()) {
+		t.Fatalf("list %+v", ks)
 	}
-	// The last key goes too.
-	if _, err := q.RevokeKey(DefaultTeam, two.ID, now); err != nil {
-		t.Fatalf("revoke the last key: %v", err)
+	// The root goes too, and with it every key, the agents' among them.
+	if _, err := q.RevokeKey(DefaultTeam, root.ID, now); err != nil {
+		t.Fatalf("revoke the root: %v", err)
 	}
 	if _, err := q.KeyByHash("hash-two"); !errors.Is(err, ErrNotFound) {
-		t.Errorf("the last key, revoked, is found: %v", err)
+		t.Errorf("a key below the revoked root is found: %v", err)
 	}
 	if ks, err := q.Keys(DefaultTeam); err != nil || len(ks) != 0 {
 		t.Errorf("keys with every one revoked: %+v %v", ks, err)
@@ -90,7 +99,7 @@ func TestSignInKeysArePruned(t *testing.T) {
 		}
 	}
 	_, revoked, err := q.CreateKey(DefaultTeam, "cockpit", true, "direct", "", "hash-more", now.Add(time.Hour))
-	if err != nil || revoked == nil || revoked.Key.ID != first.ID {
+	if err != nil || revoked == nil || revoked.ID != first.ID {
 		t.Fatalf("one sign-in past the bound revoked %+v, want the oldest; err %v", revoked, err)
 	}
 	if _, err := q.KeyByHash("hash-mine"); err != nil {
@@ -104,7 +113,7 @@ func TestSignInKeysArePruned(t *testing.T) {
 func TestSignInPassesTheKeyLimit(t *testing.T) {
 	q := keysQueue(t)
 	now := time.Unix(1_800_000_000, 0)
-	for i := 0; i < MaxKeys; i++ {
+	for i := 1; i < MaxKeys; i++ { // the root is one
 		if _, _, err := q.CreateKey(DefaultTeam, "tool", false, "direct", "", fmt.Sprintf("hash-tool-%d", i), now); err != nil {
 			t.Fatalf("key %d: %v", i, err)
 		}
@@ -197,7 +206,7 @@ func TestKeyHashesIncludeRevoked(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := q.KeyHashes(DefaultTeam)
-	if err != nil || len(got) != 1 || got[0] != "hash-one" {
+	if err != nil || len(got) != 2 || got[1] != "hash-one" { // the root's first; an agent's key has none
 		t.Fatalf("hashes: %v %v", got, err)
 	}
 }

@@ -20,6 +20,16 @@ import (
 	"github.com/staysup/agentbus/redact"
 )
 
+// ofPerson are the keys of ks that are no agent's.
+func ofPerson(ks []queue.Key) (out []queue.Key) {
+	for _, k := range ks {
+		if k.Agent == "" {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
 func keysService(t *testing.T, home string) *service {
 	t.Helper()
 	ownEnv(t).Setenv("ANTHROPIC_BASE_URL", "")
@@ -63,12 +73,12 @@ func TestUpgradeTurnsTheOldTokenIntoKeyOne(t *testing.T) {
 	}
 	code, raw := keyCall(t, svc, old, "GET", "/api/v0/keys", "")
 	var l struct{ Keys []queue.Key }
-	if code != http.StatusOK || json.Unmarshal([]byte(raw), &l) != nil || len(l.Keys) != 1 || l.Keys[0].Name != firstKeyName {
+	if code != http.StatusOK || json.Unmarshal([]byte(raw), &l) != nil || len(ofPerson(l.Keys)) != 1 || l.Keys[0].Name != firstKeyName {
 		t.Fatalf("keys after the upgrade: %d %s", code, raw)
 	}
 	svc.stop()
 	svc2 := keysService(t, home)
-	if code, raw := keyCall(t, svc2, old, "GET", "/api/v0/keys", ""); code != http.StatusOK || strings.Count(raw, `"id"`) != 1 {
+	if code, raw := keyCall(t, svc2, old, "GET", "/api/v0/keys", ""); code != http.StatusOK || json.Unmarshal([]byte(raw), &l) != nil || len(ofPerson(l.Keys)) != 1 {
 		t.Fatalf("keys after a restart: %d %s", code, raw)
 	}
 }
@@ -241,7 +251,7 @@ func TestOpenSignsInWithEveryKeyRevoked(t *testing.T) {
 	key := readToken(t, home)
 	code, raw := keyCall(t, svc, key, "GET", "/api/v0/keys", "")
 	var l struct{ Keys []queue.Key }
-	if code != http.StatusOK || json.Unmarshal([]byte(raw), &l) != nil || len(l.Keys) != 1 {
+	if code != http.StatusOK || json.Unmarshal([]byte(raw), &l) != nil || len(ofPerson(l.Keys)) != 1 {
 		t.Fatalf("keys: %d %s", code, raw)
 	}
 	if code, raw := keyCall(t, svc, key, "DELETE", "/api/v0/keys/"+l.Keys[0].ID, ""); code != http.StatusNoContent {

@@ -6,35 +6,43 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/event"
-	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/packages"
-	"github.com/staysup/agentbus/settings"
 )
 
-// withPackages gives e's API the fixture registry's packages, and a saved
-// agents store whose settings database the test can read.
-func withPackages(t *testing.T, e *env) *settings.DB {
+// withPackages gives e's API the fixture registry's packages, and the saved
+// agents of its queue.
+func withPackages(t *testing.T, e *env) {
 	t.Helper()
 	set, err := packages.Load(os.DirFS("../packages/testdata/registry"), packages.SourceBuiltin)
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.api.cfg.Packages = set
-	db, err := settings.OpenDB(filepath.Join(t.TempDir(), settings.DBFile), nil)
-	if err != nil {
+	withAgents(t, e)
+}
+
+// lastAgentChange is the record's newest settings.changed, with what the queue
+// owes the record written first, as control does.
+func lastAgentChange(t *testing.T, e *env) event.Event {
+	t.Helper()
+	if _, err := jobs.RecordDue(e.q, e.store, nil); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
-	if e.api.cfg.Agents, err = agents.Open(db, event.Owner{Kind: event.OwnerPerson, ID: ids.OwnerID(e.store.Owner())}, nil); err != nil {
-		t.Fatal(err)
+	evs := kindEvents(t, e, event.SettingsChanged)
+	if len(evs) == 0 {
+		t.Fatal("no settings.changed in the record")
 	}
-	return db
+	ev := evs[len(evs)-1]
+	if ev.Setting != "agents" || ev.By == nil {
+		t.Fatalf("the change's event: %+v, want one of agents that says who", ev)
+	}
+	return ev
 }
 
 func readJSON(t *testing.T, e *env, path string, v any) int {
@@ -159,7 +167,7 @@ func TestPackagesCheck(t *testing.T) {
 // named.
 func TestAgentFromPackage(t *testing.T) {
 	e := newJobsEnv(t)
-	db := withPackages(t, e)
+	withPackages(t, e)
 	post := func(body string) (int, string) {
 		t.Helper()
 		resp, raw := do(t, e.req(t, "POST", "/api/v0/agents", strings.NewReader(body)))
@@ -180,11 +188,7 @@ func TestAgentFromPackage(t *testing.T) {
 	if resp.StatusCode != 200 || !strings.Contains(raw, `"from":{"package":"test_lead","version":3}`) {
 		t.Fatalf("from on the wire: %d %s", resp.StatusCode, raw)
 	}
-	cs, _, err := db.Changes()
-	if err != nil || len(cs) == 0 {
-		t.Fatal(cs, err)
-	}
-	ev := SettingsEvent(cs[len(cs)-1])
+	ev := lastAgentChange(t, e)
 	if ev.Package == nil || *ev.Package != *made.From || len(ev.Keys) != 1 || ev.Keys[0] != string(made.ID) {
 		t.Fatalf("the create's event: %+v", ev)
 	}
@@ -211,9 +215,8 @@ func TestAgentFromPackage(t *testing.T) {
 	}
 	// An edit keeps from, and its event names no package.
 	edited := saveAgent(t, e, "PUT", "/api/v0/agents/"+string(tuned.ID), `{"name":"Tuned","harness":"claude","access":"subscription","model":"opus"}`)
-	cs, _, _ = db.Changes()
-	if edited.From == nil || edited.From.Package != "test_lead" || SettingsEvent(cs[len(cs)-1]).Package != nil {
-		t.Fatalf("edit: %+v, event %+v", edited, SettingsEvent(cs[len(cs)-1]))
+	if ev := lastAgentChange(t, e); edited.From == nil || edited.From.Package != "test_lead" || ev.Package != nil || ev.Keys[0] != string(tuned.ID)+".model" {
+		t.Fatalf("edit: %+v, event %+v", edited, ev)
 	}
 
 	for _, c := range []struct{ name, body, want string }{
@@ -272,7 +275,7 @@ func TestAgentFromPackageWithHome(t *testing.T) {
 // agent or its event.
 func TestAgentWithoutFromUnchanged(t *testing.T) {
 	e := newJobsEnv(t)
-	db := withPackages(t, e)
+	withPackages(t, e)
 	a := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Plain","harness":"claude","access":"subscription","mode":"copy","description":"Does things."}`)
 	if a.From != nil || a.Description != "Does things." {
 		t.Fatalf("saved %+v", a)
@@ -281,8 +284,7 @@ func TestAgentWithoutFromUnchanged(t *testing.T) {
 	if resp.StatusCode != 200 || strings.Contains(raw, `"from"`) {
 		t.Fatalf("read: %d %s", resp.StatusCode, raw)
 	}
-	cs, _, _ := db.Changes()
-	if ev := SettingsEvent(cs[len(cs)-1]); ev.Package != nil {
+	if ev := lastAgentChange(t, e); ev.Package != nil {
 		t.Fatalf("event %+v", ev)
 	}
 	resp, raw = do(t, e.req(t, "POST", "/api/v0/agents", strings.NewReader(`{"name":"NoMode","harness":"claude","access":"subscription"}`)))

@@ -64,6 +64,10 @@ func TestPackageLayers(t *testing.T) {
 		// of the module: the gateway's guard and the secret store's Sender
 		// both read it, and credentials sits below the gateway.
 		{[]string{"tokenshape"}, anything},
+		// agentrow, a saved agent as control's database keeps it, uses
+		// nothing of the module: the queue stores it and agents reads it, and
+		// neither may use the other.
+		{[]string{"agentrow"}, anything},
 		{[]string{"gateway", "adapter", "event", "cost", "replay", "store", "body", "logfile"},
 			append([]string{"run", "agents", "workspace", "isolation", "api"}, jobSide...)},
 		{[]string{"run"}, append([]string{"agents", "workspace", "isolation", "api"}, jobSide...)},

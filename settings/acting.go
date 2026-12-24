@@ -46,7 +46,7 @@ func As(s Store, by json.RawMessage) Store {
 }
 
 // addChangesColumns gives a changes table made by an older release the
-// columns added since: actor (0.6.16) and package (0.7.0).
+// column added since: actor (0.6.16).
 func addChangesColumns(db *sql.DB) error {
 	rows, err := db.Query(`SELECT name FROM pragma_table_info('changes')`)
 	if err != nil {
@@ -65,7 +65,7 @@ func addChangesColumns(db *sql.DB) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	for _, col := range []string{"actor", "package"} {
+	for _, col := range []string{"actor"} {
 		if has[col] {
 			continue
 		}

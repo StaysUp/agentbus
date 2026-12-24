@@ -404,6 +404,12 @@ var agentRefusals = map[string]string{
 	// the secret goes and what a call may do with it, so a turn that used
 	// it would take its own brakes off (his decision, 2026-12-21).
 	`API.integrationPerson: integrationTurnRefused`: limOwn,
+	// The owner ended a key the work needs: the agent's, or one above it.
+	`API.agentFailed: agentMakerEnded`: limBrake,
+	`API.createKey: turnMakerEnded`:    limBrake,
+	`API.turnAgent: why.Error()`:       limBrake,
+	`API.writeKeyEnded: "the turn was not started: " + why + ", so no new turn acts with it or below it"`: limBrake,
+	`writeJobKeyEnded: "nothing was done: " + ended.Why() + ", so your turn asks for no more work"`:       limBrake,
 	// Sessions and workspaces.
 	// An archive removes files: the person's own hand, or retention, only
 	// (his call, 2026-12-22, DESIGN_session_lifecycle).

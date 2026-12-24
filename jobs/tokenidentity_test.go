@@ -16,7 +16,7 @@ import (
 // carries no agent.
 func TestTurnTokenCarriesTheAgent(t *testing.T) {
 	const owner ids.OwnerID = "own_0123456789abcdef"
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, owner)
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, owner)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -842,8 +842,8 @@ func (a *API) integrationActorOf(c *caller) (integrationActor, error) {
 	return integrationActor{rules: gateway.Rules{Allow: p.Allow, Ask: p.Ask, Forbid: p.Forbid}}, nil
 }
 
-// keyMadeByAgent says a turn made key id, or a key a turn made, at any
-// depth (queue.Key.MadeBy). A link the keys no longer list was revoked:
+// keyMadeByAgent says an agent's turn made key id, or a key above it: an
+// agent's own key is up its chain (queue.Key.MadeBy, Agent). A link the keys no longer list was revoked:
 // queue.ErrTreeRevoked, so the answer is never wider than the record shows.
 func (a *API) keyMadeByAgent(id string) (bool, error) {
 	if a.cfg.Keys == nil {
@@ -863,10 +863,10 @@ func (a *API) keyMadeByAgent(id string) (bool, error) {
 		switch {
 		case !ok:
 			return true, queue.ErrTreeRevoked
+		case k.Agent != "":
+			return true, nil
 		case k.MadeBy == "":
 			return false, nil
-		case !strings.HasPrefix(k.MadeBy, "key_"):
-			return true, nil // a turn's id
 		}
 		id = k.MadeBy
 	}
@@ -1063,9 +1063,7 @@ func (a *API) runIntegration(r *http.Request, st servedTool, args map[string]any
 			why = ref.Why
 		}
 		ic.completed(ans.Status, ans.Bytes, why)
-		res := toolFail("The call through the integration " + rec.Name + " did not complete: " + why)
-		res.ran = true
-		return res
+		return toolFail("The call through the integration " + rec.Name + " did not complete: " + why)
 	}
 	why := ""
 	if ans.IsError {
@@ -1076,7 +1074,7 @@ func (a *API) runIntegration(r *http.Request, st servedTool, args map[string]any
 	if text == "" {
 		text = "(the tool answered with no text)"
 	}
-	return toolResult{Content: []textContent{{"text", text}}, IsError: ans.IsError, ran: true}
+	return toolResult{Content: []textContent{{"text", text}}, IsError: ans.IsError}
 }
 
 // integrationHTTP passes one request of a turn through an integration's

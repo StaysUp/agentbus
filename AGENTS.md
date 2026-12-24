@@ -149,11 +149,15 @@ and every review checks against it. The rules below say how they apply to this c
   diffed and closed by its backend, never by git calls or file copies elsewhere. Its changes go
   out as a changeset (`isolation.ChangesetOf`); applying them is the folder side's (`connector/`). A new
   backend (a VM) is one more entry in its registry; nothing above it changes.
-- **Settings go through `settings.Store`.** The policy, the instructions and the saved agents are
+- **Settings go through `settings.Store`.** The policy and the instructions are
   read and written through the store, never by a path. Control's store is `settings.DB`
   (`settings.db` in the data folder, since 808b51a): every change is one transaction with its
   `settings.changed` event. A runner's store is `settings.Remote`, read from its server.
   `settings.Files` keeps settings as files for tests only; no service reads it.
+- **An agent and its key are one write.** The saved agents are in `jobs.db`, beside the keys
+  (`queue/agents.go`), and the schema refuses an agent with no key of its own. A turn acts with
+  one key, its agent's. The key that asked is checked once, when the ask is made, and is a name in
+  the record after that.
 - **A live run beats a fixture.** Vendors change their wire formats. Check a change against a real
   agent when it touches an adapter or the gateway.
 - **The principles apply as written** in `DESIGN_PRINCIPLES.md`: no custom rulings in core (#9),
