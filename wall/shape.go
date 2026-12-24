@@ -17,7 +17,7 @@ var ErrPattern = errors.New("wall: a folder's path holds a character srt reads a
 // back by its own copy here, so a change to one without the other refuses.
 const (
 	shapeDeniedDomains = `[]`
-	shapeMachLookup    = `["com.apple.trustd.agent"]`
+	shapeMachLookup    = `["com.apple.trustd.agent","com.apple.FSEvents"]`
 	shapeTrue          = `true`
 )
 

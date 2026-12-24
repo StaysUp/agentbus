@@ -457,6 +457,82 @@ func TestRealSrtHidesTheDataFolder(t *testing.T) {
 	}
 }
 
+// watchScript watches a folder and its subfolders (argv 1), as a dev server
+// does. It writes in the copy (argv 2) until its first event, says "ready",
+// then prints each name it is told of, up to the file named "last". Every
+// wait is for an event.
+const watchScript = `const fs = require("fs"), path = require("path");
+const [root, copy] = process.argv.slice(1);
+let ready = false, n = 0;
+const fail = (e) => { console.log("failed " + e.code); process.exit(0); };
+const poke = setInterval(() => fs.writeFileSync(path.join(copy, "poke"), String(n++)), 50);
+try {
+  fs.watch(root, { recursive: true }, (_, name) => {
+    if (!ready) { ready = true; clearInterval(poke); console.log("ready"); }
+    console.log("saw " + name);
+    if (path.basename(name) === "last") process.exit(0);
+  }).on("error", fail);
+} catch (e) { fail(e); }`
+
+// Through the real wall on a Mac, a command watches files with FSEvents, and
+// is told no name from a folder the wall hides. Without com.apple.FSEvents,
+// Node falls back to one open file per watch and fails with EMFILE, so Metro
+// (Expo) stopped as it started (seen 2026-12-24, Node 26.8.1, macOS 26.6.2).
+func TestRealSrtWatchesFiles(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("FSEvents is macOS's")
+	}
+	w, here := realWall(t)
+	if !here {
+		return
+	}
+	root := realTemp(t)
+	data, copies := filepath.Join(root, "agentbus"), filepath.Join(root, "agentbus-copies")
+	copyDir := filepath.Join(copies, "ws_a")
+	for _, d := range []string{data, copyDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	args, _, err := w.Command(filepath.Join(data, "w1"), Spec{Level: Copy, Dir: copyDir, Own: []string{copies}, Data: []string{data}},
+		[]string{w.Node, "-e", watchScript, root, copyDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(args[0], args[1:]...)
+	cmd.Dir, cmd.Env = copyDir, Environ(os.Environ())
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var said []string
+	for lines := bufio.NewScanner(out); lines.Scan(); {
+		said = append(said, lines.Text())
+		if lines.Text() != "ready" {
+			continue
+		}
+		// The hidden name first, so it would be told before the last one.
+		for _, f := range []string{filepath.Join(data, "hidden-name"), filepath.Join(copyDir, "last")} {
+			if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("the wall: %v, it said %q", err, said)
+	}
+	all := strings.Join(said, "\n")
+	if !strings.Contains(all, "saw agentbus-copies/ws_a/last") {
+		t.Fatalf("the command in the wall could not watch its copy: %q", said)
+	}
+	if strings.Contains(all, "hidden-name") {
+		t.Errorf("the command in the wall was told a name in the data folder: %q", said)
+	}
+}
+
 // Through the real wall, a Copy turn reads nothing of another session's
 // folders in the work folder, those made after its wall was built included
 // (reported privately 2026-12-17: a session's tool server file, with its
