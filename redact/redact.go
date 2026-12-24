@@ -58,6 +58,22 @@ type Shape struct {
 // review, 2026-12-09).
 var ownShape = regexp.MustCompile(`\bab[eoqrstmp]_[A-Za-z0-9._-]{16,}`)
 
+// awsKeyID is an AWS access key id. Its start is checked by awsKeyStart, since
+// RE2 has no look-behind to say "not after a letter or digit" in the pattern.
+var awsKeyID = regexp.MustCompile(`(?:AKIA|ASIA)[0-9A-Z]{16}`)
+
+// awsKeyStart is whether a match of awsKeyID at i may start there: the start
+// of the text, or after a byte that is not a letter or digit. An underscore
+// before the key is allowed (denied_AKIA...), a letter before it is not
+// (XAKIA... is one word, not a key).
+func awsKeyStart(text string, i int) bool {
+	if i == 0 {
+		return true
+	}
+	c := text[i-1]
+	return !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9')
+}
+
 // Shapes are the kinds of credential known by their look. Per-vendor facts
 // live here as data, one row each; nothing else in the module branches on a
 // vendor to hide a key. A row's minimum length is short enough to catch a key
@@ -73,8 +89,12 @@ var Shapes = []Shape{
 	// Personal (ghp_), OAuth (gho_), app (ghs_, ghu_) and refresh (ghr_)
 	// tokens, and fine-grained personal tokens.
 	{"a GitHub token", regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})`), false},
-	// A long-term (AKIA) or temporary (ASIA) access key id.
-	{"an AWS access key id", regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`), false},
+	// A long-term (AKIA) or temporary (ASIA) access key id. No \b at either
+	// end (found 2026-12-22, #644): _ is a word character, so a key glued to
+	// words by underscores (denied_AKIA..._rejected) had no boundary. The
+	// fixed count bounds the match at its end; its start must follow no
+	// letter or digit (awsKeyStart), so XAKIA... stays unmatched.
+	{"an AWS access key id", awsKeyID, true},
 	// Header and claims are base64url JSON objects. "{" then a quote or a
 	// space encodes as ey, "{" then a line break or a tab as ew (RFC 7519
 	// allows the white space). The signature may be empty (alg none).
@@ -295,6 +315,9 @@ func String(s string, known ...string) string {
 		for _, sh := range Shapes {
 			if sh.glued {
 				for _, m := range allStarts(sh.re, text) {
+					if sh.re == awsKeyID && !awsKeyStart(text, m[0]) {
+						continue
+					}
 					sp.add(m[0], m[1])
 				}
 				continue
