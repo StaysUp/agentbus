@@ -185,9 +185,18 @@ func TestXProcStorageReport(t *testing.T) {
 	}
 
 	x.closeWorkspace(ws)
-	closed := waitStorage(t, x, "far", "no copy", func(s *xStorage) bool {
+	// The whole closed state: a report made in the middle of the close counts
+	// no copy, as its record went first, yet still its bytes, and its folder
+	// as unrecorded.
+	closed := waitStorage(t, x, "far", "the copy gone whole", func(s *xStorage) bool {
 		_, n := s.kind("copies")
-		return n == 0
+		_, u := s.kind("unrecorded")
+		left := int64(0)
+		for _, k := range []string{"copies", "caches", "temps"} {
+			b, _ := s.kind(k)
+			left += b
+		}
+		return n == 0 && u == 1 && left == 0
 	})
 	for _, k := range []string{"copies", "caches", "temps"} {
 		if b, _ := closed.kind(k); b != 0 {

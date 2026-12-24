@@ -106,6 +106,10 @@ exec '%s' "$@"
 				git(t, reg, "add", ".")
 				git(t, reg, "commit", "-q", "-m", "packages")
 				git(t, reg, "tag", "v9.9.9")
+				// A branch of the tag's name, with nothing a pack takes.
+				git(t, reg, "checkout", "-q", "-b", "v9.9.9")
+				git(t, reg, "rm", "-q", "-r", ".")
+				git(t, reg, "commit", "-q", "--allow-empty", "-m", "not the release")
 				t.Setenv("REGISTRY_REPO", reg)
 			}
 
