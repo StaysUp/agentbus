@@ -5,8 +5,11 @@ package packages
 
 import (
 	"encoding/json"
+	"maps"
 	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/staysup/agentbus/agents"
@@ -45,8 +48,7 @@ func inputOf(value, field string, in *Inputs) (string, *Refusal) {
 }
 
 // checkAgent checks an agent package's spec: its fields, their
-// expressions, and agents' own check with a sample value in place of each
-// input.
+// expressions, and agents' own check of the agents its inputs offer.
 func checkAgent(p Package) *Refusal {
 	used := map[string]bool{}
 	bound := map[string]string{} // field → input
@@ -82,22 +84,123 @@ func checkAgent(p Package) *Refusal {
 			}
 		}
 	}
-	f := sample(p, bound)
-	if field, why := agents.CheckField(&f); why != "" {
+	return checkChoices(p, bound)
+}
+
+// checkChoices refuses an enum value that fits beside no choice of the other
+// inputs, and defaults that do not fit together. A value that fits beside
+// some choices only is taken: the create refuses the pairs that do not fit.
+func checkChoices(p Package, bound map[string]string) *Refusal {
+	if field, why := try(p, bound, nil); why != "" {
+		return refuse("spec."+field, "%s", why)
+	}
+	if p.Inputs == nil {
+		return nil
+	}
+	names := sortedKeysOf(p.Inputs.Properties)
+	works := map[string]string{} // the defaults, then the last choice that made an agent
+	enums := map[string][]string{}
+	var together []string
+	for _, name := range names {
+		i := p.Inputs.Properties[name]
+		if i.Default != nil {
+			works[name] = *i.Default
+		}
+		if i.Enum == nil {
+			continue
+		}
+		enums[name] = slices.Compact(slices.Sorted(slices.Values(i.Enum)))
+		if slices.ContainsFunc(judgedTogether, func(k string) bool { return bound[k] == name }) {
+			together = append(together, name)
+		}
+	}
+	unusable := func(name, v, field, why string) *Refusal {
+		n := strconv.Itoa(slices.Index(p.Inputs.Properties[name].Enum, v))
+		return refuse("inputs.properties."+name+".enum["+n+"]", "%.40q as spec.%s: %s", v, field, why)
+	}
+	// The caller can send the model an access needs, so a spec without one
+	// makes no value unusable: "" is no input's name, and sample fills it.
+	open, openBound := p, bound
+	if _, set := p.Spec["model"]; !set {
+		open.Spec, openBound = maps.Clone(p.Spec), maps.Clone(bound)
+		open.Spec["model"], openBound["model"] = "", ""
+	}
+	// Alone first, so a bad value is refused for itself, not for its partner.
+	for _, name := range names {
+		for _, v := range enums[name] {
+			if field, why := try(open, openBound, map[string]string{name: v}); why != "" {
+				return unusable(name, v, field, why)
+			}
+		}
+	}
+	if field, why := fits(p, bound, enums, works, together); why != "" {
 		if in, ok := bound[field]; ok {
 			return refuse("spec."+field, "from $inputs.%s: %s", in, why)
 		}
 		return refuse("spec."+field, "%s", why)
 	}
+	for _, name := range together {
+		for _, v := range enums[name] {
+			// Most values fit where the last one did, which saves a search.
+			next := maps.Clone(works)
+			next[name] = v
+			if _, why := try(open, openBound, next); why == "" {
+				continue
+			}
+			next = map[string]string{name: v}
+			if field, why := fits(open, openBound, enums, next, together); why != "" {
+				return unusable(name, v, field, why)
+			}
+			works = next
+		}
+	}
 	return nil
 }
 
-// sample is p's agent with a sample in place of each input: its default,
-// else its first enum value, else a value that fits the field, so agents'
-// check reads the literal fields as they would be on a create.
-func sample(p Package, bound map[string]string) agents.Fields {
+// judgedTogether are the fields agents.CheckField judges by each other
+// (TestCheckFieldJudgesTheRestAlone).
+var judgedTogether = []string{"harness", "access", "model"}
+
+// fits adds to choice an enum value for each input of beside that it lacks,
+// so that it makes an agent, or returns the first refusal it met.
+func fits(p Package, bound map[string]string, enums map[string][]string, choice map[string]string, beside []string) (field, why string) {
+	// Refused with the rest open is refused whatever the rest are.
+	if field, why = try(p, bound, choice); why != "" || len(beside) == 0 {
+		return field, why
+	}
+	name, rest := beside[0], beside[1:]
+	if _, ok := choice[name]; ok {
+		return fits(p, bound, enums, choice, rest)
+	}
+	for _, v := range enums[name] {
+		choice[name] = v
+		f, w := fits(p, bound, enums, choice, rest)
+		if w == "" {
+			return "", ""
+		}
+		if why == "" {
+			field, why = f, w
+		}
+	}
+	delete(choice, name)
+	return field, why
+}
+
+// try is agents' check of p's agent with choice, as a create runs it.
+func try(p Package, bound, choice map[string]string) (field, why string) {
+	f := sample(p, bound, choice)
+	// CheckField takes an empty mode, as an update may send one.
+	if _, set := p.Spec["mode"]; set && f.Mode == "" {
+		return "mode", agents.BadMode
+	}
+	return agents.CheckField(&f)
+}
+
+// sample is p's agent with choice's value for each input it has, and a
+// fitting value for the others.
+func sample(p Package, bound, choice map[string]string) agents.Fields {
 	vals := map[string]string{}
-	open := map[string]bool{} // input fields with no default and no enum
+	open := map[string]bool{}
 	for k, v := range p.Spec {
 		s, _ := v.(string)
 		in, isInput := bound[k]
@@ -105,14 +208,10 @@ func sample(p Package, bound map[string]string) agents.Fields {
 			vals[k] = s
 			continue
 		}
-		i := p.Inputs.Properties[in]
-		switch {
-		case i.Default != nil:
-			vals[k] = *i.Default
-		case len(i.Enum) > 0:
-			vals[k] = i.Enum[0]
-		default:
-			open[k] = true // filled below
+		if v, ok := choice[in]; ok {
+			vals[k] = v
+		} else {
+			open[k] = true
 		}
 	}
 	fill := func(k, v string) {
@@ -150,6 +249,20 @@ func sample(p Package, bound map[string]string) agents.Fields {
 					break
 				}
 			}
+		}
+	}
+	// An input fills every field that names it with one value. The first
+	// three take few words, and no word is right for two of them.
+	given := map[string]string{}
+	for _, k := range []string{"harness", "access", "mode", "model", "name", "description"} {
+		in, ok := bound[k]
+		if !ok {
+			continue
+		}
+		if v, ok := given[in]; ok {
+			vals[k] = v
+		} else {
+			given[in] = vals[k]
 		}
 	}
 	return fieldsOf(vals)
