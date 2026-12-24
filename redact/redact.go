@@ -56,13 +56,12 @@ type Shape struct {
 // included: an API key a Direct agent made reaches a runner's record inside
 // the agent's tool output, and only control knew its value (found in
 // review, 2026-12-09).
-var ownShape = regexp.MustCompile(`\bab[eoqrstmp]_[A-Za-z0-9._-]{16,}`)
-
-// ownGlued is ownShape right after an underscore, as in refused_abp_... (#570).
-// There a snake_case name such as mean_abs_percentage_error looks the same, so
-// it counts only with a digit in it (match.go). Every AgentBus credential ends
-// in 64 or more hex digits, so one with no digit does not occur in practice.
-var ownGlued = regexp.MustCompile(`_ab[eoqrstmp]_[A-Za-z0-9._-]{16,}`)
+//
+// Right after an underscore a snake_case name such as mean_abs_error_v2 has
+// the same look, so there the prefix counts only with the hex every AgentBus
+// credential starts with: 64 digits or more, or the 16 of a runner's id in a
+// turn's token (abr_run_<id>.<attempt>.<number>.<sum>, jobs/tokens.go).
+var ownShape = regexp.MustCompile(`\bab[eoqrstmp]_[A-Za-z0-9._-]{16,}|_ab[eoqrstmp]_(?:run_)?[0-9a-f]{16,}[A-Za-z0-9._-]*`)
 
 // Shapes are the kinds of credential known by their look. Per-vendor facts
 // live here as data, one row each; nothing else in the module branches on a
@@ -96,8 +95,7 @@ var Shapes = []Shape{
 	// listing of models (abm_), and the person's API keys (abp_, every key
 	// made since 0.6.15). A key that was an older install's main token has
 	// no prefix: 64 hex digits look like a SHA-256, so only its value finds
-	// it (known.go), on a start that reads it from the token file. One right
-	// after an underscore is Known's to find (ownGlued).
+	// it (known.go), on a start that reads it from the token file.
 	{"an AgentBus token", ownShape, false},
 	// Personal (glpat-), deploy (gldt-), runner (glrt-) and pipeline
 	// trigger (glptt-) tokens.

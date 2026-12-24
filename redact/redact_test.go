@@ -304,6 +304,10 @@ func TestOrdinaryTextPassesUnchanged(t *testing.T) {
 		"mean_abs_percentage_error",
 		"get_abs_path_from_config(x)",
 		"user_abt_experiment_group_name",
+		"mean_abs_percentage_error_v2",
+		"test_abs_path_resolution_2024",
+		"max_abs_tolerance_1e-6_check",
+		"mean_abs_error_top10_results",
 		"",
 	} {
 		if got := String(s); got != s {
