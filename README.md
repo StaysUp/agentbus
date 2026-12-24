@@ -1,3 +1,4 @@
+---
 <!--
 For people who edit this README. It is for the person who uses AgentBus:
 what it does for them and how to start, in the fewest true words. Details live
@@ -204,6 +205,8 @@ From before [0.6.11](https://github.com/StaysUp/agentbus/releases/tag/v0.6.11): 
   command can run what a rule names.
 - **OpenCode runs on an OpenRouter or xAI key, for now.** Its own login does not work through
   AgentBus yet.
+- **Claude Code on Bedrock, Vertex or Foundry is not supported yet.** AgentBus turns those settings
+  off so calls can't skip the gateway.
 - **A long Claude turn on Claude's own login, in Copy or Sandbox, can stop with "OAuth access token
   has expired".** Claude may not be able to save a renewed sign-in from inside the wall. Run
   `claude auth login` in your own terminal, then ask again.
