@@ -502,6 +502,23 @@ func TestRunCommandNeverGetsMoreThanItsTurn(t *testing.T) {
 	if _, _, err := e.server.sdb.SetPolicy(p, settings.Any); err != nil {
 		t.Fatal(err)
 	}
+	// A command named only at run time is on no rule: a Direct and a Copy
+	// turn's is taken, as their own shells run it (it was refused for want of
+	// a person, 2026-12-24). A Sandbox turn's is refused, under the default
+	// rules too, whose lists are the same as those of a turn with no rules.
+	named := line
+	line = `$NOWHERE/tool version` // in quotes it is one word, read as tool
+	mode = "direct"
+	if got := try("claude", false); !strings.HasPrefix(got, "202 ") {
+		t.Errorf("claude in a direct folder, a run-time name: %s, want 202", got)
+	}
+	mode = "copy"
+	if got := try("claude", true); !strings.Contains(got, `\"state\":\"submitted\"`) {
+		t.Errorf("claude in a copy, a run-time name: %s, want its shell turn queued", got)
+	}
+	mode = "sandbox"
+	refused("claude sandbox, a run-time name", try("claude", true), "needs a person's answer")
+	line = named
 	// The shell turns so far (the Direct turn's, over HTTP) are not walled;
 	// only those the Copy turns make below are counted.
 	direct := map[string]bool{}

@@ -850,6 +850,8 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 				Forbid:   g.guard.Forbid(session, runTurn),
 				Unlisted: g.guard.Unlisted(session, runTurn),
 			}
+			// A turn that runs what is on no list waits for no one.
+			ex.rules.NoHold = ex.rules.Unlisted == Allow
 			ex.allowOnce = g.guard.AllowOnce(session, runTurn)
 			ex.replaced = g.guard.Replaced(session, runTurn)
 		}

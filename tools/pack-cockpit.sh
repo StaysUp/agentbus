@@ -3,6 +3,7 @@
 # cockpit/cockpit.go embeds, with the cockpit's `npm run build` output.
 #
 #   tools/pack-cockpit.sh v0.5.4        build the cockpit at that tag (a release: goreleaser runs this)
+#   tools/pack-cockpit.sh main          build a branch (a dry run)
 #   tools/pack-cockpit.sh --from DIR    copy DIR, a cockpit's dist folder you built yourself
 #
 # The tag build clones COCKPIT_REPO (default the public repository; a local

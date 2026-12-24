@@ -6,11 +6,12 @@ Changes not yet released are files in [changes/](changes/). They join this file
 at release.
 
 Versions 0.2.0, 0.5.3, 0.6.8, 0.6.9 and 0.6.13 were never released. 0.2.0 was
-tagged but shipped as 0.3.0.
+tagged but shipped as 0.3.0. 0.7.2 was tagged but never published: its work
+ships in 0.7.3.
 
 ## 0.7.2 (2026-12-23)
 
-[Release notes](https://github.com/StaysUp/agentbus/releases/tag/v0.7.2)
+Tagged, never published. Everything here ships in 0.7.3.
 
 ### Security
 
