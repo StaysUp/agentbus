@@ -116,6 +116,9 @@ type Config struct {
 	// once the jobs it runs have ended on their own and been finished. The
 	// built-in runner of agentbus up retires when up is started from another
 	// build, so the next runner is the new one (cmd/agentbus/builtin.go).
+	// When Retire is set, Enroll also stops when control does not answer its
+	// identity check or first report after a restart, since up may be gone
+	// (waitDown).
 	Retire <-chan struct{}
 
 	// Storage is the runner's own folder, which it walks and reports by
