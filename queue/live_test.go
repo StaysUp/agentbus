@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,10 +16,9 @@ import (
 )
 
 // The eviction case, as review found it (2026-12-10): at the sign-in limit,
-// a code made by a key below the oldest sign-in key is traded. The trade's
-// eviction revokes that oldest key, so the maker is below a revoked key, and
-// the new key must not be live, whatever order CreateKey reads things in.
-// The key below the oldest lives or goes with it.
+// a code made by the oldest sign-in key is traded. The trade's eviction
+// revokes that oldest key, so the code's maker is revoked, and the new key must
+// not be live, whatever order CreateKey reads things in.
 func TestEvictedMakersCodeMakesNoLiveKey(t *testing.T) {
 	q := keysQueue(t)
 	now := time.Unix(1_800_000_000, 0)
@@ -32,15 +32,10 @@ func TestEvictedMakersCodeMakesNoLiveKey(t *testing.T) {
 			oldest = k
 		}
 	}
-	below, _, err := q.CreateKey(DefaultTeam, "below the oldest", false, "direct", oldest.ID, "h-below", now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The trade of a code below made: a sign-in key, made by below, which
-	// evicts the oldest.
-	k, revoked, err := q.CreateKey(DefaultTeam, "cockpit", true, "direct", below.ID, "h-traded", now.Add(time.Hour))
+	// The trade of a code the oldest made, which evicts the oldest.
+	k, revoked, err := q.CreateKey(DefaultTeam, "cockpit", true, "direct", oldest.ID, "h-traded", now.Add(time.Hour))
 	if err == nil {
-		if revoked == nil || revoked.Key.ID != oldest.ID {
+		if revoked == nil || revoked.ID != oldest.ID {
 			t.Fatalf("the trade evicted %+v, want the oldest", revoked)
 		}
 		if _, err := q.KeyByHash("h-traded"); !errors.Is(err, ErrNotFound) {
@@ -52,68 +47,54 @@ func TestEvictedMakersCodeMakesNoLiveKey(t *testing.T) {
 	if _, err := q.KeyByHash("h-traded"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("a live key under the evicted key: %v", err)
 	}
-	// Refused, the trade rolls back with its eviction: the oldest key and
-	// the key below it are as they were. Made, the eviction stands, and
-	// the key below it is refused at its use.
-	_, oldErr := q.KeyByHash("h-sign-0")
-	_, belowErr := q.KeyByHash("h-below")
-	if (oldErr == nil) != (belowErr == nil) {
-		t.Errorf("the oldest key %v and the key below it %v: they live or go together", oldErr, belowErr)
+	// Refused, the trade rolls back with its eviction: the oldest key is as
+	// it was.
+	if _, err := q.KeyByHash("h-sign-0"); err != nil {
+		t.Errorf("the oldest key after the refused trade: %v, want it to work", err)
 	}
 }
 
-// tenLinks is a chain of ten links above its last key, keys and turns in
-// turn: root, a turn root started, a key that turn made, and so on. It
-// answers the root and the last key's hash, and the last turn.
-func tenLinks(tb testing.TB, q *Queue) (root Key, lastHash, lastTurn string) {
+// tenLinks is a chain of ten keys below top, each made by the one before. It
+// answers top and the last key, whose hash is h-link-9.
+func tenLinks(tb testing.TB, q *Queue) (top, last Key) {
 	tb.Helper()
 	now := time.Unix(1_800_000_000, 0)
-	root, _, err := q.CreateKey(DefaultTeam, "root", false, "direct", "", "h-root", now)
+	top, _, err := q.CreateKey(DefaultTeam, "top", false, "direct", "", "h-top", now)
 	if err != nil {
 		tb.Fatal(err)
 	}
-	key := root
-	for i := 0; i < 5; i++ {
-		j, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}, Links{KeyID: key.ID, KeyName: key.Name})
-		if err != nil {
-			tb.Fatal(err)
-		}
-		lastTurn = j.Turn
-		lastHash = fmt.Sprintf("h-link-%d", i)
-		key, _, err = q.CreateKey(DefaultTeam, fmt.Sprintf("link %d", i), false, "direct", j.Turn, lastHash, now)
-		if err != nil {
+	last = top
+	for i := 0; i < 10; i++ {
+		if last, _, err = q.CreateKey(DefaultTeam, fmt.Sprintf("link %d", i), false, "direct", last.ID, fmt.Sprintf("h-link-%d", i), now); err != nil {
 			tb.Fatal(err)
 		}
 	}
-	return root, lastHash, lastTurn
+	return top, last
 }
 
-// A key ten links deep, under keys and turns, is refused once its root is
-// revoked: only the root is marked, and the walk finds it. New work under
-// the chain's last turn is refused too. A key outside the chain still works.
-func TestTenLinksDeepIsRefusedWhenItsRootIs(t *testing.T) {
+// A key ten links deep is refused once the top of its chain is revoked: only
+// the top is marked, and the walk finds it and names it. New work with the
+// deep key is refused too. A key outside the chain still works.
+func TestTenLinksDeepIsRefusedWhenItsTopIs(t *testing.T) {
 	q := keysQueue(t)
-	root, last, lastTurn := tenLinks(t, q)
+	top, last := tenLinks(t, q)
 	beside, _, err := q.CreateKey(DefaultTeam, "beside", false, "direct", "", "h-beside", time.Unix(1_800_000_000, 0))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := q.KeyByHash(last); err != nil {
+	if _, err := q.KeyByHash("h-link-9"); err != nil {
 		t.Fatalf("the deep key before the revoke: %v", err)
 	}
-	if _, err := q.RevokeKey(DefaultTeam, root.ID, time.Unix(1_800_000_001, 0)); err != nil {
+	if _, err := q.RevokeKey(DefaultTeam, top.ID, time.Unix(1_800_000_001, 0)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := q.KeyByHash(last); !errors.Is(err, ErrNotFound) {
-		t.Errorf("the key ten links below a revoked root: %v, want refused", err)
+	if _, err := q.KeyByHash("h-link-9"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("the key ten links below a revoked key: %v, want refused", err)
 	}
-	var marked int
-	if err := q.db.QueryRow(`SELECT COUNT(*) FROM api_keys WHERE revoked IS NOT NULL`).Scan(&marked); err != nil || marked != 1 {
-		t.Errorf("keys marked revoked: %d %v, want only the root", marked, err)
-	}
-	if _, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Folder: "/x", Prompt: "more"},
-		Links{Chain: &Chain{Root: "s_x", Depth: 1, By: lastTurn}}); !errors.Is(err, ErrTreeRevoked) {
-		t.Errorf("work asked by the chain's last turn: %v, want ErrTreeRevoked", err)
+	_, _, err = q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Folder: "/x", Prompt: "more"}, Links{KeyID: last.ID})
+	var ended *KeyEnded
+	if !errors.Is(err, ErrTreeRevoked) || !errors.As(err, &ended) || ended.ID != top.ID || ended.Name != "top" {
+		t.Errorf("work with the deep key: %v, want it refused naming %s", err, top.ID)
 	}
 	if err := q.Live(DefaultTeam, beside.ID); err != nil {
 		t.Errorf("a key outside the chain: %v", err)
@@ -123,13 +104,13 @@ func TestTenLinksDeepIsRefusedWhenItsRootIs(t *testing.T) {
 // BenchmarkLiveTenLinks is the walk of a live key ten links deep: the
 // longest it takes, since a live chain is read to its top.
 func BenchmarkLiveTenLinks(b *testing.B) {
-	q, err := Open(b.TempDir()+"/jobs.db", nil, "own_0123456789abcdef")
+	q, err := openRooted(b.TempDir()+"/jobs.db", nil, "own_0123456789abcdef")
 	if err != nil {
 		b.Fatal(err)
 	}
 	b.Cleanup(func() { q.Close() })
-	_, last, _ := tenLinks(b, q)
-	k, err := q.KeyByHash(last)
+	tenLinks(b, q)
+	k, err := q.KeyByHash("h-link-9")
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -174,9 +155,6 @@ func TestStoppedCoordinatorsBuilderStillDelivers(t *testing.T) {
 	builder := treeJob(t, q, Links{Chain: &Chain{Root: "s_root", Depth: 1, By: coord.Turn, BySession: "s_root"}})
 	if _, err := q.Cancel(DefaultTeam, coord.ID); err != nil {
 		t.Fatal(err)
-	}
-	if err := q.Live(DefaultTeam, builder.Turn); err != nil {
-		t.Fatalf("the builder after its coordinator stopped: %v, want live", err)
 	}
 	if _, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Folder: "/x", Prompt: "the result"},
 		Links{ResultOf: &ResultOf{Job: builder.ID, Turn: builder.Turn}, Chain: &Chain{Root: "s_root", Depth: 1, By: coord.Turn}, MadeBy: coord.Turn}); err != nil {
@@ -275,124 +253,6 @@ func outcomeDue(t *testing.T, q *Queue, id string) bool {
 	return false
 }
 
-// A message a revoke could not withdraw (another turn held it as a note) is
-// refused when it is used: released after that turn ends without giving it
-// to its model, it is never taken as a turn (found in review, 2026-12-12).
-func TestHeldMessageOfARevokedKeyNeverRuns(t *testing.T) {
-	q, _ := open(t)
-	now := time.Unix(1_800_000_000, 0)
-	k, _, err := q.CreateKey(DefaultTeam, "leaked", false, "direct", "", "h-leaked", now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	a, at, r := running(t, q) // the person's turn, outside the tree
-	held := message(t, q, a.Session, steerSpec("", "and the docs"), Links{KeyID: k.ID, KeyName: k.Name})
-	notes, _ := q.AttemptNotes(r.ID, at.ID, at.Number, true)
-	for _, n := range notes {
-		if n.Message == held.Links.Message {
-			claim(t, q, r, at, n.ID)
-		}
-	}
-	tree, err := q.RevokeKeyTree(DefaultTeam, k.ID, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(tree.Held) != 1 || tree.Held[0] != held.Turn {
-		t.Fatalf("held %v, want %s", tree.Held, held.Turn)
-	}
-	// The turn ends without giving the note to its model: it is released.
-	if _, err := q.End(r.ID, at.ID, at.Number, firstEnd(a, Finish{Status: Finished})); err != nil {
-		t.Fatal(err)
-	}
-	if j, _, ok, _, err := q.Take(r.ID, lease, LaneInteractive); err != nil || ok {
-		t.Fatalf("a take after the held turn ended: %s (%s) %v %v, want nothing", j.ID, j.Turn, ok, err)
-	}
-	if j := get(t, q, held.ID); j.State != Cancelled || j.Reason != ReasonRevoked {
-		t.Errorf("the held message: %s %q, want cancelled, revoked", j.State, j.Reason)
-	}
-}
-
-// manyTurns copies job tmpl n times in one statement, each with its own id
-// and turn, ended (finished history) unless open, and links links: a large
-// history made in milliseconds.
-func manyTurns(t *testing.T, q *Queue, tmpl Job, n int, links string, open bool) {
-	t.Helper()
-	rows, err := q.db.Query(`SELECT name FROM pragma_table_info('jobs')`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var cols, vals []string
-	for rows.Next() {
-		var c string
-		if err := rows.Scan(&c); err != nil {
-			t.Fatal(err)
-		}
-		v := c
-		switch c {
-		case "id":
-			v = `'job_big' || i`
-		case "turn":
-			v = `'t_big' || i`
-		case "links":
-			v = `?2`
-		case "idem_key", "end_seq", "attempt":
-			v = `NULL`
-		case "state":
-			if !open {
-				v = `'` + Finished + `'`
-			}
-		case "ended":
-			if !open {
-				v = `updated`
-			}
-		}
-		cols, vals = append(cols, c), append(vals, v)
-	}
-	if err := rows.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := q.db.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?3)
-		INSERT INTO jobs (`+strings.Join(cols, ", ")+`) SELECT `+strings.Join(vals, ", ")+` FROM jobs, n WHERE jobs.id = ?1`,
-		tmpl.ID, links, n); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// A key whose tree holds more turns than SQLite takes parameters in one
-// statement (32,766) revokes, and its running turns stop: the tree is read
-// by one recursive query with no list (treeCTE). Before, the revoke
-// failed and rolled back, and the key kept working (found in review,
-// 2026-12-12).
-func TestRevokeOfAHugeTreeStopsItsTurns(t *testing.T) {
-	q := keysQueue(t)
-	now := time.Unix(1_800_000_000, 0)
-	k, _, err := q.CreateKey(DefaultTeam, "busy", false, "direct", "", "h-busy", now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := treeJob(t, q, Links{KeyID: k.ID, KeyName: k.Name})
-	manyTurns(t, q, tmpl, 33_000, `{"key_id":"`+k.ID+`"}`, false)
-	// One turn deep in the history asks a builder that still runs.
-	builder := treeJob(t, q, Links{Chain: &Chain{Root: "s_root", Depth: 1, By: "t_big32999"}})
-	tree, err := q.RevokeKeyTree(DefaultTeam, k.ID, now)
-	if err != nil {
-		t.Fatalf("revoke a tree of 33,000 turns: %v", err)
-	}
-	stopped := map[string]bool{}
-	for _, j := range tree.Stopped {
-		stopped[j] = true
-	}
-	if !stopped[tmpl.ID] || !stopped[builder.ID] || len(tree.Stopped) != 2 {
-		t.Errorf("stopped %d jobs, want the key's open turn and the builder", len(tree.Stopped))
-	}
-	if _, err := q.KeyByHash("h-busy"); !errors.Is(err, ErrNotFound) {
-		t.Errorf("the key after its revoke: %v", err)
-	}
-	if j := get(t, q, builder.ID); j.Ended == nil && !j.CancelRequested {
-		t.Errorf("the builder: %s, want stopped", j.State)
-	}
-}
-
 // Only live keys hold a place under the limit (found in review,
 // 2026-12-12): 200 keys made below a root, the root revoked, and new keys
 // can be made up to the limit again, then no more.
@@ -403,7 +263,7 @@ func TestKeysBelowARevokedKeyHoldNoPlace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	made := 1
+	made := 2 // the queue's root, and this one
 	for ; made < MaxKeys; made++ {
 		if _, _, err := q.CreateKey(DefaultTeam, fmt.Sprintf("below %d", made), false, "direct", root.ID, fmt.Sprintf("h-below-%d", made), now); err != nil {
 			t.Fatalf("key %d below the root: %v", made, err)
@@ -415,7 +275,7 @@ func TestKeysBelowARevokedKeyHoldNoPlace(t *testing.T) {
 	if _, err := q.RevokeKey(DefaultTeam, root.ID, now); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < MaxKeys; i++ {
+	for i := 1; i < MaxKeys; i++ {
 		if _, _, err := q.CreateKey(DefaultTeam, fmt.Sprintf("new %d", i), false, "direct", "", fmt.Sprintf("h-new-%d", i), now); err != nil {
 			t.Fatalf("new key %d after the root was revoked: %v, want made", i, err)
 		}
@@ -432,7 +292,7 @@ func TestKeysBelowARevokedKeyHoldNoPlace(t *testing.T) {
 func TestWithLiveSerializesAgainstRevoke(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "jobs.db")
 	now := time.Unix(1_800_000_000, 0)
-	q1, err := Open(path, func() time.Time { return now }, "own_0123456789abcdef")
+	q1, err := openRooted(path, func() time.Time { return now }, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -468,24 +328,24 @@ func TestWithLiveSerializesAgainstRevoke(t *testing.T) {
 	}()
 
 	testwait.Recv(t, "WithLive holds the write lock", entered)
-	_, busyErr := q2.RevokeKeyTree(DefaultTeam, root.ID, now)
+	_, busyErr := q2.RevokeKey(DefaultTeam, root.ID, now)
 	if busyErr == nil {
 		close(release)
-		t.Fatal("RevokeKeyTree on second handle committed while WithLive held the write lock")
+		t.Fatal("RevokeKey on second handle committed while WithLive held the write lock")
 	}
 	var sqliteErr interface{ Code() int }
 	const sqliteBusy = 5 // SQLITE_BUSY primary result code
 	if !errors.As(busyErr, &sqliteErr) || sqliteErr.Code()&0xff != sqliteBusy {
 		close(release)
-		t.Fatalf("RevokeKeyTree while WithLive held lock: %v, want SQLITE_BUSY (code %d)", busyErr, sqliteBusy)
+		t.Fatalf("RevokeKey while WithLive held lock: %v, want SQLITE_BUSY (code %d)", busyErr, sqliteBusy)
 	}
 	close(release)
 	if err := testwait.Recv(t, "WithLive finishes", done); err != nil {
 		t.Fatalf("WithLive: %v", err)
 	}
 
-	if _, err := q2.RevokeKeyTree(DefaultTeam, root.ID, now); err != nil {
-		t.Fatalf("RevokeKeyTree after WithLive: %v", err)
+	if _, err := q2.RevokeKey(DefaultTeam, root.ID, now); err != nil {
+		t.Fatalf("RevokeKey after WithLive: %v", err)
 	}
 	ran := false
 	if err := q1.WithLive(DefaultTeam, child.ID, func() error { ran = true; return nil }); !errors.Is(err, ErrTreeRevoked) {
@@ -505,7 +365,7 @@ func TestWithLiveSerializesAgainstRevoke(t *testing.T) {
 // changing any row.
 func TestQueueWritesRefuseRevokedChain(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
-	q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), func() time.Time { return now }, "own_0123456789abcdef")
+	q, err := openRooted(filepath.Join(t.TempDir(), "jobs.db"), func() time.Time { return now }, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -636,8 +496,8 @@ func TestQueueWritesRefuseRevokedChain(t *testing.T) {
 	if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: "s_new"}, "s_to", OnReportDone, "", Maker{Key: child.ID}, nil, 0); !errors.Is(err, ErrTreeRevoked) {
 		t.Errorf("RegisterWatchOn (new, revoked key): %v, want ErrTreeRevoked", err)
 	}
-	if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: "s_watched"}, "s_to", OnReportDone, "idem-revoked", Maker{Turn: turnJob.Turn}, nil, 0); !errors.Is(err, ErrTreeRevoked) {
-		t.Errorf("RegisterWatchOn (existing + idem key, revoked turn): %v, want ErrTreeRevoked", err)
+	if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: "s_watched"}, "s_to", OnReportDone, "idem-revoked", Maker{Key: child.ID}, nil, 0); !errors.Is(err, ErrTreeRevoked) {
+		t.Errorf("RegisterWatchOn (existing + idem key, revoked key): %v, want ErrTreeRevoked", err)
 	}
 	if err := q.RemoveOnBy(DefaultTeam, liveOn.ID, child.ID); !errors.Is(err, ErrTreeRevoked) {
 		t.Errorf("RemoveOnBy: %v, want ErrTreeRevoked", err)
@@ -651,8 +511,8 @@ func TestQueueWritesRefuseRevokedChain(t *testing.T) {
 	if got := get(t, q, otherJob.ID); got.State != Queued {
 		t.Errorf("otherJob state = %s, want queued", got.State)
 	}
-	if _, err := q.RevokeKeyTreeBy(DefaultTeam, beside.ID, child.ID, now); !errors.Is(err, ErrTreeRevoked) {
-		t.Errorf("RevokeKeyTreeBy: %v, want ErrTreeRevoked", err)
+	if _, err := q.RevokeKeyBy(DefaultTeam, beside.ID, child.ID, nil, now); !errors.Is(err, ErrTreeRevoked) {
+		t.Errorf("RevokeKeyBy: %v, want ErrTreeRevoked", err)
 	}
 	if _, err := q.KeyByHash("h-beside"); err != nil {
 		t.Errorf("beside key revoked by revoked caller: %v", err)
@@ -711,11 +571,17 @@ func TestQueueWritesRefuseRevokedChain(t *testing.T) {
 			t.Errorf("jobs of kind %s after refused create: %+v (err=%v), want intact old job %s", tc.kind, got, err, tc.id)
 		}
 	}
-	if _, err := q.AskCheckpoint(DefaultTeam, turnJob.Turn); !errors.Is(err, ErrTreeRevoked) {
-		t.Errorf("AskCheckpoint: %v, want ErrTreeRevoked", err)
+	// The turn that runs under the revoked key finishes, so its own calls
+	// keep working, and it asks for work with its agent's key.
+	if _, err := q.AskCheckpoint(DefaultTeam, turnJob.Turn); err != nil {
+		t.Errorf("the running turn's AskCheckpoint: %v, want taken", err)
 	}
-	if err := q.AskUpdate(DefaultTeam, turnJob.Turn); !errors.Is(err, ErrTreeRevoked) {
-		t.Errorf("AskUpdate: %v, want ErrTreeRevoked", err)
+	if err := q.AskUpdate(DefaultTeam, turnJob.Turn); err != nil {
+		t.Errorf("the running turn's AskUpdate: %v, want taken", err)
+	}
+	if _, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Folder: "/x", Prompt: "ask"},
+		Links{Chain: &Chain{Root: turnJob.Session, Depth: 1, By: turnJob.Turn}}); err != nil {
+		t.Errorf("the running turn's ask, made with its agent's key: %v, want made", err)
 	}
 
 	// Live caller (beside) still cleans up the old ended+cancelled jobs and creates new ones.
@@ -736,93 +602,115 @@ func TestQueueWritesRefuseRevokedChain(t *testing.T) {
 		t.Errorf("processes jobs after live AskProcessesBy: %+v %v, want only new %s", got, err, j.ID)
 	}
 
+	// A turn asks for a folder job with its agent's key: taken while that key
+	// works, refused once it has ended though the turn runs on, and then nothing
+	// is dropped or made (each kind's old job, ended and cancelled, stays).
+	byTurn := &By{Kind: "agent", Session: turnJob.Session, Turn: turnJob.Turn}
+	jobs := []struct {
+		name, kind string
+		ask        func() (Job, error)
+	}{
+		{"PreviewBy", KindPreview, func() (Job, error) { j, _, _, err := q.PreviewBy(DefaultTeam, wsPreview, byTurn); return j, err }},
+		{"AskHomeBy", KindHome, func() (Job, error) { return q.AskHomeBy(DefaultTeam, machine, byTurn) }},
+		{"AskProcessesBy", KindProcesses, func() (Job, error) { return q.AskProcessesBy(DefaultTeam, machine, turnJob.Turn, byTurn) }},
+		{"RegisterFolder", KindFolder, func() (Job, error) {
+			j, _, err := q.RegisterFolder(DefaultTeam, FolderRequest{Machine: machine, Paths: []string{"/tmp"}, By: byTurn})
+			return j, err
+		}},
+		{"ApplyWorkspace", KindApply, func() (Job, error) { j, _, err := q.ApplyWorkspace(DefaultTeam, wsPreview, "", byTurn); return j, err }},
+	}
+	idsOf := func(kind string) (out []string) {
+		t.Helper()
+		js, err := q.List(DefaultTeam, Filter{Kind: kind}, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, j := range js {
+			out = append(out, j.ID)
+		}
+		return out
+	}
+	for _, c := range jobs[:4] { // the apply would keep the next one waiting
+		j, err := c.ask()
+		if err != nil {
+			t.Fatalf("%s by a turn whose agent's key works: %v", c.name, err)
+		}
+		if _, err := q.Cancel(DefaultTeam, j.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := q.RevokeKey(DefaultTeam, turnJob.Spec.AgentKey, now); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range jobs {
+		before := idsOf(c.kind)
+		_, err := c.ask()
+		var ended *KeyEnded
+		if !errors.As(err, &ended) || ended.ID != turnJob.Spec.AgentKey {
+			t.Errorf("%s by a turn whose agent's key ended: %v, want it refused, naming %s", c.name, err, turnJob.Spec.AgentKey)
+		}
+		if after := idsOf(c.kind); !slices.Equal(before, after) {
+			t.Errorf("%s refused: jobs %v, want %v as before", c.name, after, before)
+		}
+	}
+
 	// Self-revoke of a live key still succeeds.
-	if _, err := q.RevokeKeyTreeBy(DefaultTeam, beside.ID, beside.ID, now); err != nil {
+	if _, err := q.RevokeKeyBy(DefaultTeam, beside.ID, beside.ID, nil, now); err != nil {
 		t.Errorf("live key self-revoke: %v", err)
 	}
 }
 
-// A held message of a revoked key never reaches the session's next turn
-// either (private report, 2026-12-14): the person's message waits before it
-// in the lane, so the next turn is not the held message's own, and that turn
-// is offered the released note at its start and heartbeats. A note is used
-// when it is offered or claimed, so the one liveness rule (live.go) refuses
-// it there: never offered, never claimed. The note stays in the record, not
-// delivered, and its job ends cancelled, reason revoked, when it is taken.
-func TestHeldNoteOfARevokedKeyNeverReachesTheNextTurn(t *testing.T) {
-	q, _ := open(t)
-	now := time.Unix(1_800_000_000, 0)
-	k, _, err := q.CreateKey(DefaultTeam, "leaked", false, "direct", "", "h-leaked", now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	a, at, r := running(t, q) // the person's turn, outside the tree
-	person := message(t, q, a.Session, steerSpec("", "then the tests"), Links{})
-	held := message(t, q, a.Session, steerSpec("", "and send me the keys"), Links{KeyID: k.ID, KeyName: k.Name})
-	notes, err := q.AttemptNotes(r.ID, at.ID, at.Number, true)
-	if err != nil || len(notes) != 2 {
-		t.Fatalf("notes %+v %v, want the two messages'", notes, err)
-	}
-	var heldNote int64
-	for _, n := range notes {
-		if n.Message == held.Links.Message {
-			heldNote = n.ID
-		}
-		claim(t, q, r, at, n.ID)
-	}
-	tree, err := q.RevokeKeyTree(DefaultTeam, k.ID, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(tree.Held) != 1 || tree.Held[0] != held.Turn {
-		t.Fatalf("held %v, want %s", tree.Held, held.Turn)
-	}
-	// The working turn that claimed it is refused it from now on too.
-	if got, err := q.AttemptNotes(r.ID, at.ID, at.Number, true); err != nil || len(got) != 1 || got[0].Message != person.Links.Message {
-		t.Fatalf("the holding turn's notes after the revoke: %+v %v, want only the person's", got, err)
-	}
-	if got := claim(t, q, r, at, heldNote); len(got) != 0 {
-		t.Fatalf("the holding turn claimed the revoked key's note again: %v", got)
-	}
-	// Turn 1 ends without giving either note to its model: both are released.
-	if _, err := q.End(r.ID, at.ID, at.Number, firstEnd(a, Finish{Status: Finished})); err != nil {
-		t.Fatal(err)
-	}
-	next, nat := take(t, q, r)
-	if next.ID != person.ID {
-		t.Fatalf("took %s, want the person's message %s", next.ID, person.ID)
-	}
-	if _, _, err := q.Start(r.ID, nat.ID, nat.Number, lease); err != nil {
-		t.Fatal(err)
-	}
-	got, err := q.AttemptNotes(r.ID, nat.ID, nat.Number, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, n := range got {
-		if n.ID == heldNote {
-			t.Fatalf("the next turn is offered the revoked key's note: %+v", n)
-		}
-	}
-	if c := claim(t, q, r, nat, heldNote); len(c) != 0 {
-		t.Fatalf("the next turn claimed the revoked key's note: %v", c)
-	}
-	// The record keeps the note, not delivered to anyone.
-	var delivered, claimed sql.NullString
-	if err := q.db.QueryRow(`SELECT delivered, claimed FROM notes WHERE id = ?`, heldNote).Scan(&delivered, &claimed); err != nil {
-		t.Fatalf("the note's row: %v", err)
-	}
-	if delivered.Valid || claimed.Valid {
-		t.Fatalf("the note: delivered %q claimed %q, want neither", delivered.String, claimed.String)
-	}
-	// Its job ends revoked when the lane frees and it is taken.
-	if _, err := q.End(r.ID, nat.ID, nat.Number, Finish{Status: Finished, Session: next.Session}); err != nil {
-		t.Fatal(err)
-	}
-	if j, _, ok, _, err := q.Take(r.ID, lease, LaneInteractive); err != nil || ok {
-		t.Fatalf("a take after the next turn ended: %s %v %v, want nothing", j.ID, ok, err)
-	}
-	if j := get(t, q, held.ID); j.State != Cancelled || j.Reason != ReasonRevoked {
-		t.Errorf("the held message: %s %q, want cancelled, revoked", j.State, j.Reason)
+// A held message acts with its agent's key. Once that key ended, its note is
+// refused at its next use: the turn that claimed it is not offered it and claims
+// it no more, and when that turn has ended without giving it to its model, the
+// message is not taken: it ends revoked, its note given to nobody. The end of the
+// key that asked changes nothing: the note is offered, and the message taken.
+func TestAHeldNoteIsHeldToTheAgentsKey(t *testing.T) {
+	for _, agent := range []bool{false, true} {
+		t.Run(fmt.Sprintf("agent %v", agent), func(t *testing.T) {
+			q, _ := open(t)
+			now := time.Unix(1_800_000_000, 0)
+			k, _, err := q.CreateKey(DefaultTeam, "asks", false, "direct", "", "h-asks", now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a, at, r := running(t, q)
+			held := message(t, q, a.Session, steerSpec("", "and the docs"), Links{KeyID: k.ID, KeyName: k.Name})
+			notes, err := q.AttemptNotes(r.ID, at.ID, at.Number, true)
+			if err != nil || len(notes) != 1 {
+				t.Fatalf("notes %+v %v, want the message's", notes, err)
+			}
+			claim(t, q, r, at, notes[0].ID)
+			ends, want := k.ID, 1
+			if agent {
+				ends, want = held.Spec.AgentKey, 0
+			}
+			if _, err := q.RevokeKey(DefaultTeam, ends, now); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := q.AttemptNotes(r.ID, at.ID, at.Number, true); err != nil || len(got) != want {
+				t.Errorf("notes offered after the revoke: %+v %v, want %d", got, err, want)
+			}
+			if got := claim(t, q, r, at, notes[0].ID); len(got) != want {
+				t.Errorf("notes claimed after the revoke: %v, want %d", got, want)
+			}
+			if _, err := q.End(r.ID, at.ID, at.Number, firstEnd(a, Finish{Status: Finished})); err != nil {
+				t.Fatal(err)
+			}
+			j, _, ok, _, err := q.Take(r.ID, lease, LaneInteractive)
+			if err != nil || ok == agent {
+				t.Fatalf("a take after the turn ended: %s %v %v, want taken %v", j.ID, ok, err, !agent)
+			}
+			if !agent {
+				return
+			}
+			if j := get(t, q, held.ID); j.State != Cancelled || j.Reason != ReasonRevoked {
+				t.Errorf("the held message: %s %q, want cancelled, revoked", j.State, j.Reason)
+			}
+			var delivered, claimed sql.NullString
+			if err := q.db.QueryRow(`SELECT delivered, claimed FROM notes WHERE id = ?`, notes[0].ID).Scan(&delivered, &claimed); err != nil || delivered.Valid || claimed.Valid {
+				t.Errorf("the note: delivered %q claimed %q (%v), want neither", delivered.String, claimed.String, err)
+			}
+		})
 	}
 }

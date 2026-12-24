@@ -3,26 +3,38 @@
 package main
 
 import (
+	"database/sql"
 	"errors"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
-
-	"github.com/staysup/agentbus/settings"
 )
 
-// keepDefaults makes home a data folder from before new folders started
-// blank: its settings database holds no agent rows, so it has every default
-// agent (claude, codex, agy) until the person changes or removes one.
+// keepDefaults makes home a data folder whose agents claude, codex and agy are
+// the person's, as the upgrade leaves one from before new folders started blank
+// (tools/upgrade073): each a saved agent named by its harness.
 func keepDefaults(t *testing.T, home string) {
 	t.Helper()
-	db, err := settings.Open(home, nil, nil)
+	svc := startService(t, home, "http://127.0.0.1:1")
+	svc.stop()
+	db, err := sql.Open("sqlite", filepath.Join(home, "jobs.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	db.Close()
+	defer db.Close()
+	for i, h := range []string{"claude", "codex", "agy"} {
+		res, err := db.Exec(`UPDATE agents SET state = '', ord = ?, data = json_object('id', id, 'name', ?, 'harness', id, 'access', 'subscription', 'mode', 'copy', 'home', 'person') WHERE id = ?`,
+			-3+i, "Default "+h, h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			t.Fatalf("no built-in agent %s to make the person's", h)
+		}
+	}
 }
 
 // startersService is up (or mode) on home with only the harnesses in found

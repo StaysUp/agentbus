@@ -148,7 +148,7 @@ func TestANewSignInTakesItsMachinesSessions(t *testing.T) {
 			if err := q.db.QueryRow(`SELECT removed IS NOT NULL FROM runners WHERE id = ?`, old.ID).Scan(&retired); err != nil || !retired {
 				t.Fatalf("the older sign-in is not retired: %v", err)
 			}
-			next := makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
+			next := makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(first.Session)})
 			if got := takes(t, q, far); got != "" {
 				t.Fatalf("a runner of another machine took %s", got)
 			}
@@ -171,7 +171,7 @@ func TestRemovingTheMachineEndsTheSessionOfAnOlderSignIn(t *testing.T) {
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	runJob(t, q, old, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	approvedSignIn(t, q, &Capabilities{Wall: testWall(), Machine: conA})
-	next := makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
+	next := makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(first.Session)})
 	clk.add(RunnerFresh + time.Second)
 	if err := q.RemoveRunner(DefaultTeam, conA); err != nil {
 		t.Fatal(err)

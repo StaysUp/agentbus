@@ -23,12 +23,8 @@ func TestPersonAskAndReviewEventIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	e, dir := askEnvWith(t, perm)
-	db, err := settings.OpenDB(filepath.Join(t.TempDir(), "settings.db"), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
-	e.api.cfg.Agents, err = agents.Open(db, event.Owner{Kind: event.OwnerPerson, ID: ids.OwnerID(e.store.Owner())}, nil)
+	var err error
+	e.api.cfg.Agents, err = agents.Open(e.q, event.Owner{Kind: event.OwnerPerson, ID: ids.OwnerID(e.store.Owner())}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

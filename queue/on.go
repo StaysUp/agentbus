@@ -62,7 +62,7 @@ type Maker struct {
 	Key string `json:"key,omitempty"`
 }
 
-// Ref is m as a link of a maker chain (live.go): its turn, else its key.
+// Ref is who made it, by id: its turn, else its key.
 func (m Maker) Ref() string {
 	if m.Turn != "" {
 		return m.Turn

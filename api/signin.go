@@ -194,10 +194,10 @@ func (a *API) signIn(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, noKeysHere)
 		return
 	}
-	// The new key is the person's. by is the key or Direct turn that made
-	// the code, so a key made from its code traces back to it and goes with
-	// its tree; absent when up or agentbus open's socket made the code
-	// (found in review, 2026-12-09 and 2026-12-10).
+	// The new key is the person's. maker is the key or Direct turn that made
+	// the code, so a key made from its code traces back to it and ends with
+	// it; absent when up or agentbus open's socket made the code: the root
+	// key makes it then (found in review, 2026-12-09 and 2026-12-10).
 	made, err := a.makeKey(signInKeyName(r.Header.Get("User-Agent"), a.cfg.Now()), true, maker, keyPolicy)
 	if errors.Is(err, queue.ErrMakerRevoked) {
 		// The code's maker is below a revoked key (queue.Live): its codes

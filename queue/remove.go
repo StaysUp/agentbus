@@ -3,7 +3,7 @@ package queue
 // Removing what an archived session, or a removed agent, holds on a machine.
 //
 // The decision is an event in control's record: a session.archived with its
-// why, or the settings.changed that removed the agent. Control queues one
+// why, or the key.revoked that ended the agent's key. Control queues one
 // remove job for each machine that may hold something, named by that event
 // (Removal), and the machine's runner removes it through its one removal
 // function (runner/reclaim.go). Control knows the machines from its own rows:
@@ -45,7 +45,8 @@ const KindRemove = "remove"
 // Removal is what a remove job removes, and by which event of the record.
 type Removal struct {
 	// Event and Seq are the event that decided it, and Why its reason
-	// (event.ArchivePerson, ArchiveRetention or RemovedAgentRemoved).
+	// (event.ArchivePerson, ArchiveRetention, RemovedAgentRemoved or
+	// RemovedKeyRevoked).
 	Event string `json:"event"`
 	Seq   int64  `json:"seq"`
 	Why   string `json:"why"`
@@ -116,7 +117,14 @@ func (q *Queue) SessionBusy(team, session string) (bool, error) {
 // removalKey names a removal's job on machine, so one decision queues one job
 // there however often it is read. The '/' keeps it apart from every key a
 // caller can send (checkIdempotencyKey).
-func removalKey(event, machine string) string { return "remove/" + event + "/" + machine }
+// One key's end may end several agents, so an agent's removal names it.
+func removalKey(r Removal, machine string) string {
+	key := "remove/" + r.Event + "/" + machine
+	if r.Agent != "" {
+		key += "/" + string(r.Agent)
+	}
+	return key
+}
 
 // QueueRemoval queues r on every machine that may hold something of it, and
 // says how many jobs it made. machine is the one the session's workspace names
@@ -139,7 +147,7 @@ func (q *Queue) QueueRemoval(team string, r Removal, machine string) (n int, gon
 			continue
 		}
 		seen[m] = true
-		key := removalKey(r.Event, m)
+		key := removalKey(r, m)
 		if done, err := q.HasKey(team, key); err != nil {
 			return n, gone, err
 		} else if done {

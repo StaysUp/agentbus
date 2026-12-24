@@ -190,9 +190,13 @@ key, the last one too, with `DELETE /api/v0/keys/{id}`. Anyone with a key contro
 keep keys to yourself. SECURITY.md says how to move the first key out of the data folder.
 
 Every key has a policy, and a key is made with its maker's policy or a narrower one. In this
-release every key is Direct, yours. Each key names who made it: another key, or a Direct agent's
-turn. Revoking a key revokes its tree: every key made below it, and the running turns those keys
-started, with the turns they asked. Copy and Sandbox agents make no keys.
+release every key is Direct, yours. Each key names the key that made it, up to your first key, the
+root. Every agent has a key of its own, made with it, which has no value: its turns act with it, and
+what they make is below it. Copy and Sandbox agents make no keys.
+
+Revoking a key ends it and every key made below it, from their next use. Turns that key
+asked for still run, since a turn acts with its agent's key. An agent whose key ended, or that you
+removed, takes no new turn: the refusal names the key.
 
 ## Following up with an agent
 

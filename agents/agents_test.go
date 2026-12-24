@@ -8,8 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/agentrow"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/settings"
 )
 
@@ -21,45 +23,48 @@ const (
 
 func fixed() time.Time { return time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC) }
 
-// openAt opens the agents of the settings database in dir.
-func openAt(t *testing.T, dir string) (*Store, *settings.DB) {
+// noted is control's queue, keeping each change of an agent as it was asked.
+type noted struct {
+	*queue.Queue
+	changes []agentrow.Change
+}
+
+func (n *noted) AddAgent(id string, data json.RawMessage, c agentrow.Change) (string, error) {
+	n.changes = append(n.changes, c)
+	return n.Queue.AddAgent(id, data, c)
+}
+
+func (n *noted) SetAgent(id string, data json.RawMessage, c agentrow.Change) error {
+	n.changes = append(n.changes, c)
+	return n.Queue.SetAgent(id, data, c)
+}
+
+func (n *noted) RemoveAgent(id string, c agentrow.Change) error {
+	n.changes = append(n.changes, c)
+	return n.Queue.RemoveAgent(id, c)
+}
+
+// openAt opens the agents of the queue in dir.
+func openAt(t *testing.T, dir string) (*Store, *noted) {
 	t.Helper()
-	db, err := settings.OpenDB(filepath.Join(dir, settings.DBFile), fixed)
+	q, err := queue.Open(filepath.Join(dir, "jobs.db"), fixed, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() { q.Close() })
+	if has, err := q.HasKeys(queue.DefaultTeam); err != nil {
+		t.Fatal(err)
+	} else if !has {
+		if _, _, err := q.CreateKey(queue.DefaultTeam, "root", false, "direct", "", "hash-of-the-test-root", fixed()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db := &noted{Queue: q}
 	s, err := Open(db, testOwner, fixed)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return s, db
-}
-
-// The defaults are in code: a new database holds no agent, and lists them.
-// A removed default stays removed; the database holds that one row.
-func TestOpenListsDefaults(t *testing.T) {
-	dir := t.TempDir()
-	s, db := openAt(t, dir)
-	if rows, err := db.Agents(); err != nil || len(rows) != 0 {
-		t.Fatalf("a new database holds %v %v", rows, err)
-	}
-	l := s.List()
-	if len(l) != 3 || l[0].ID != Claude || l[0].Harness != Claude || l[0].Access != Subscription ||
-		l[1].ID != Codex || l[1].Name != "Codex" || l[1].Model != "" || l[2].ID != "agy" || l[2].Access != Subscription {
-		t.Fatalf("defaults %+v", l)
-	}
-	if err := s.Remove(Claude); err != nil {
-		t.Fatal(err)
-	}
-	// A removed default is not listed again on the next open.
-	s, db = openAt(t, dir)
-	if l := s.List(); len(l) != 2 || l[0].ID != Codex {
-		t.Fatalf("after reopen %+v", l)
-	}
-	if rows, _ := db.Agents(); len(rows) != 1 || rows[0].ID != Claude || !rows[0].Removed {
-		t.Fatalf("rows %+v", rows)
-	}
 }
 
 func TestCreateUpdateRemove(t *testing.T) {
@@ -84,7 +89,7 @@ func TestCreateUpdateRemove(t *testing.T) {
 		t.Fatalf("update of none: %v", err)
 	}
 	// Kept in the database.
-	s2, _ := openAt(t, dir)
+	s2, db2 := openAt(t, dir)
 	if g, err := s2.Get(a.ID); err != nil || g.KeyEnv != "MY_OR_KEY" {
 		t.Fatalf("reopened %+v %v", g, err)
 	}
@@ -94,17 +99,17 @@ func TestCreateUpdateRemove(t *testing.T) {
 	if err := s2.Remove(a.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("second remove: %v", err)
 	}
-	// Each change is a settings change naming the agent, and the fields an
-	// update changed, never a value.
-	cs, _, err := db.Changes()
-	if err != nil || len(cs) != 3 {
-		t.Fatalf("changes %+v %v", cs, err)
+	// Each change names the agent, and the fields an update changed, never a
+	// value.
+	cs := append(db.changes, db2.changes...)
+	if len(cs) != 3 || cs[0].Keys[0] != string(a.ID) {
+		t.Fatalf("changes %+v", cs)
 	}
-	if cs[0].Setting != settings.SettingAgents || cs[0].Keys[0] != string(a.ID) || cs[0].Version != 1 {
-		t.Errorf("create: %+v", cs[0])
-	}
-	if strings.Join(cs[1].Keys, ",") != string(a.ID)+".harness,"+string(a.ID)+".key_env" || cs[1].Version != 2 {
+	if strings.Join(cs[1].Keys, ",") != string(a.ID)+".harness,"+string(a.ID)+".key_env" {
 		t.Errorf("update: %+v", cs[1])
+	}
+	if strings.Join(cs[2].Keys, ",") != string(a.ID)+","+string(a.ID)+settings.RemovedKey {
+		t.Errorf("remove: %+v", cs[2])
 	}
 	if b, _ := json.Marshal(cs); strings.Contains(string(b), "MY_OR_KEY") || strings.Contains(string(b), "deepseek") {
 		t.Errorf("a change holds a value: %s", b)
@@ -156,59 +161,43 @@ func TestCheckRefuses(t *testing.T) {
 	}
 }
 
-// Each turn reads the agent it names, as it is now: a default the person
-// removed is removed, and its harness name gives no way past the saved
-// agents (his rule, 2026-11-12).
-func TestResolveRemovedDefault(t *testing.T) {
-	s, db := openAt(t, t.TempDir())
-	s.Remove(Codex)
-	if a, err := s.Resolve(Codex); !errors.Is(err, ErrRemoved) {
-		t.Fatalf("removed default: %+v %v", a, err)
+// Each turn reads the agent it names, as it is now: a removed one is removed,
+// on the next start too, and says which key ended with it.
+func TestResolveRemoved(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := openAt(t, dir)
+	a, err := s.Create(Fields{Mode: settings.ModeCopy, Name: "Gone", Harness: Codex, Access: Subscription})
+	if err != nil || a.KeyID == "" {
+		t.Fatalf("created %+v %v, want it with a key", a, err)
 	}
-	// It stays removed once read again from the database.
-	again, err := Open(db, testOwner, fixed)
-	if err != nil {
+	if err := s.Remove(a.ID); err != nil {
 		t.Fatal(err)
 	}
-	if a, err := again.Resolve(Codex); !errors.Is(err, ErrRemoved) {
-		t.Fatalf("removed default, read again: %+v %v", a, err)
-	}
-	if a, err := s.Resolve(Claude); err != nil || a.ID != Claude {
-		t.Fatalf("saved default: %+v %v", a, err)
+	again, _ := openAt(t, dir)
+	for _, s := range []*Store{s, again} {
+		var gone *RemovedError
+		if got, err := s.Resolve(a.ID); !errors.Is(err, ErrRemoved) || !errors.As(err, &gone) || gone.KeyID != a.KeyID {
+			t.Fatalf("a removed agent: %+v %v, want its key %s named", got, err, a.KeyID)
+		}
 	}
 	if _, err := s.Resolve("a_none"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown: %v", err)
 	}
 }
 
-// A new data folder starts with no agents; a turn naming a default it
-// started without still runs that harness on its own subscription.
-func TestStarters(t *testing.T) {
-	db, err := settings.OpenDB(filepath.Join(t.TempDir(), settings.DBFile), fixed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
-	for _, r := range Starters() {
-		if err := db.SetAgent(r, []string{r.ID}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	s, err := Open(db, testOwner, fixed)
-	if err != nil {
-		t.Fatal(err)
-	}
+// A new data folder starts with no agents; a turn that names a harness by
+// itself runs it on its own subscription, and is no saved agent.
+func TestBuiltInHarnesses(t *testing.T) {
+	s, _ := openAt(t, t.TempDir())
 	if got := s.List(); len(got) != 0 {
 		t.Fatalf("agents of a new folder: %+v, want none", got)
 	}
-	// A default the folder started without was never the person's: a
-	// turn naming its harness still runs it on its subscription.
 	for _, h := range []string{Claude, Codex, "agy"} {
-		if a, err := s.Resolve(ids.AgentID(h)); err != nil || a.Harness != h || a.Access != Subscription {
+		if a, err := s.Resolve(ids.AgentID(h)); err != nil || a.ID != "" || a.Harness != h || a.Access != Subscription {
 			t.Fatalf("a turn naming %s: %+v %v", h, a, err)
 		}
 	}
-	// opencode offers no subscription, so it has no default to fall back on.
+	// opencode offers no subscription, so its name alone runs nothing.
 	if a, err := s.Resolve("opencode"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("a turn naming opencode: %+v %v", a, err)
 	}
@@ -247,12 +236,11 @@ func TestLookup(t *testing.T) {
 // testOwner owns the agents of a test's store.
 var testOwner = event.Owner{Kind: event.OwnerPerson, ID: "own_0123456789abcdef"}
 
-// Every agent has an owner: one made now is the store's owner's, and one
-// stored before owners reads as the store's owner's. A description is kept
+// Every agent has an owner, the store's. A description is kept
 // by an update that leaves it out, cleared by an empty one, and bounded.
 func TestOwnerAndDescription(t *testing.T) {
 	dir := t.TempDir()
-	s, db := openAt(t, dir)
+	s, _ := openAt(t, dir)
 	what := "Reviews Go changes"
 	a, err := s.Create(Fields{Mode: settings.ModeCopy, Name: "Reviewer", Harness: Codex, Access: Subscription, Description: &what})
 	if err != nil || a.Owner != testOwner || a.Description != what {
@@ -271,15 +259,7 @@ func TestOwnerAndDescription(t *testing.T) {
 	if _, err := s.Create(Fields{Mode: settings.ModeCopy, Name: "Long", Harness: Codex, Access: Subscription, Description: &long}); !errors.As(err, &bad) {
 		t.Fatalf("a description over %d bytes: %v", MaxDescription, err)
 	}
-	// A row stored before owners has none: it reads as the store's owner's.
-	old, _ := json.Marshal(Agent{ID: "a_old", Name: "Old", Harness: Claude, Access: Subscription})
-	if err := db.SetAgent(settings.AgentRow{ID: "a_old", Data: old}, []string{"a_old"}); err != nil {
-		t.Fatal(err)
-	}
-	again, err := Open(db, testOwner, fixed)
-	if err != nil {
-		t.Fatal(err)
-	}
+	again, _ := openAt(t, dir)
 	for _, ag := range again.List() {
 		if ag.Owner != testOwner {
 			t.Errorf("%s owner %+v", ag.ID, ag.Owner)

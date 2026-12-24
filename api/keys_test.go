@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -126,23 +127,25 @@ func TestNewKeyWorksIsRecordedAndRevoked(t *testing.T) {
 	if code, _ := with(t, e, token, "DELETE", "/api/v0/keys/"+made.ID, ""); code != http.StatusNotFound {
 		t.Fatalf("a second revoke: %d, want 404", code)
 	}
-	seen := map[event.Kind]bool{}
+	// The keys control made at its start are in the record too: only this
+	// key's events are read, one making and one end.
+	seen := map[event.Kind]int{}
 	recs, err := e.store.After(0, store.Filter{}, 10000)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, r := range recs {
 		var ev event.Event
-		if json.Unmarshal(r.Data, &ev) != nil || (ev.Kind != event.KeyCreated && ev.Kind != event.KeyRevoked) {
+		if json.Unmarshal(r.Data, &ev) != nil || ev.KeyID != made.ID || (ev.Kind != event.KeyCreated && ev.Kind != event.KeyRevoked) {
 			continue
 		}
-		if ev.KeyID != made.ID || ev.KeyName != "deploy script" || ev.By == nil || ev.By.Kind != event.ByPerson || ev.By.KeyName != "test" {
+		if ev.KeyName != "deploy script" || ev.By == nil || ev.By.Kind != event.ByPerson || ev.By.KeyName != "test" {
 			t.Errorf("%s: %+v by %+v, want by the person through test", ev.Kind, ev, ev.By)
 		}
-		seen[ev.Kind] = true
+		seen[ev.Kind]++
 	}
-	if !seen[event.KeyCreated] || !seen[event.KeyRevoked] {
-		t.Errorf("key events in the record: %v", seen)
+	if seen[event.KeyCreated] != 1 || seen[event.KeyRevoked] != 1 {
+		t.Errorf("the key's events in the record: %v, want one making and one end", seen)
 	}
 }
 
@@ -324,6 +327,30 @@ func TestLastKeyCanBeRevoked(t *testing.T) {
 // A sign-in trades its code for a key named after the browser and the day,
 // read from the User-Agent's product tokens only. The key is in the list,
 // works, and can be revoked.
+// A key made and taken back, since the record could not be written, is told once
+// it can be: its making first, then its end, never an end of a key the record
+// never met.
+func TestAKeyTakenBackIsMadeThenEndedInTheRecord(t *testing.T) {
+	t.Parallel()
+	e := newJobsEnv(t)
+	e.store.Close()
+	if code, raw := with(t, e, token, "POST", "/api/v0/keys", `{"name":"unrecorded"}`); code != http.StatusInternalServerError {
+		t.Fatalf("make a key with no record: %d %s", code, raw)
+	}
+	var told []string
+	if _, err := e.q.SettleDue(100, func(d queue.Due) error {
+		if d.APIKey.Name == "unrecorded" {
+			told = append(told, d.What)
+		}
+		return nil
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(told, []string{queue.DueKeyMade, queue.DueKeyRevoked}) {
+		t.Errorf("the record is owed %v of the key, want its making, then its end", told)
+	}
+}
+
 // A key change is never missing from the record. When the record cannot be
 // written, a new key is not made (500, its value never shown) and stays out
 // of the list; a revoke still shuts the key off and answers 500, so the
@@ -348,30 +375,20 @@ func TestKeyChangeNeedsItsRecord(t *testing.T) {
 	}
 }
 
-// A revoked key is shut off at once: an event stream it opened ends, and a
-// sign-in code it made trades for nothing, refused at the trade. Another key's stream and a code
-// no key made are left alone (found in review, 2026-12-09).
-func TestRevokeEndsTheKeysStreamsAndCodes(t *testing.T) {
+// A revoked key is refused from its next use: its next request, and a sign-in
+// code it made, at the trade. A request it has open is not touched, and ends by
+// itself (DESIGN_policy.md section 5). A code no key made is left alone.
+func TestRevokedKeyIsRefusedFromItsNextUse(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	gone := makeKeyAs(t, e, token, "gone")
-	stays := makeKeyAs(t, e, token, "stays")
-	open := func(key string) (ended chan struct{}) {
-		r := e.req(t, "GET", "/api/v0/events", nil)
-		r.Header.Set("Authorization", "Bearer "+key)
-		resp, err := http.DefaultClient.Do(r)
-		if err != nil || resp.StatusCode != http.StatusOK {
-			t.Fatalf("open a stream: %v %v", resp, err)
-		}
-		t.Cleanup(func() { resp.Body.Close() })
-		ended = make(chan struct{})
-		go func() {
-			_, _ = io.Copy(io.Discard, resp.Body)
-			close(ended)
-		}()
-		return ended
+	req := e.req(t, "GET", "/api/v0/events", nil)
+	req.Header.Set("Authorization", "Bearer "+gone.Key)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("open a stream: %v %v", resp, err)
 	}
-	goneStream, staysStream := open(gone.Key), open(stays.Key)
+	t.Cleanup(func() { resp.Body.Close() })
 	code, raw := with(t, e, gone.Key, "POST", "/api/v0/signin/codes", "")
 	var made SignInCode
 	if code != http.StatusOK || json.Unmarshal([]byte(raw), &made) != nil || made.Code == "" {
@@ -381,13 +398,21 @@ func TestRevokeEndsTheKeysStreamsAndCodes(t *testing.T) {
 	if code, raw := with(t, e, token, "DELETE", "/api/v0/keys/"+gone.ID, ""); code != http.StatusNoContent {
 		t.Fatalf("revoke: %d %s", code, raw)
 	}
-	testwait.Recv(t, "the revoked key's stream to end", goneStream)
-	select {
-	case <-staysStream:
-		t.Error("another key's stream ended with the revoke")
-	default:
+	if code, _ := with(t, e, gone.Key, "GET", "/api/v0/sessions", ""); code != http.StatusUnauthorized {
+		t.Errorf("the revoked key's next request: %d, want 401", code)
 	}
-	// The code is refused where it is used: its maker chain reaches the
+	if _, _, err := e.store.Append(event.Event{ID: "evt_after", Kind: "x.after", Time: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	for sc := bufio.NewScanner(resp.Body); ; {
+		if !sc.Scan() {
+			t.Fatal("the open stream ended with the revoke")
+		}
+		if strings.Contains(sc.Text(), "x.after") {
+			break
+		}
+	}
+	// The code is refused where it is used: its maker is the
 	// revoked key (queue.Live), so the trade makes no key.
 	if resp, body := trade(t, e.srv, made.Code, e.srv.URL, nil); resp.StatusCode != http.StatusUnauthorized {
 		t.Errorf("a code the revoked key made still trades: %d %s", resp.StatusCode, body)
@@ -397,299 +422,21 @@ func TestRevokeEndsTheKeysStreamsAndCodes(t *testing.T) {
 	}
 }
 
-// revokedAtTheDoor revokes id right after the door's first KeyByHash read
-// (before ServeHTTP calls keyReqs.add), runs onRecheck on the second lookup
-// for the same hash so the test verifies keyReqs.add ran first, and runs
-// onKeyUsed when noteKeyUse calls KeyUsed after the second lookup passes.
-type revokedAtTheDoor struct {
-	KeyStore
-	mu        sync.Mutex
-	id        string
-	hash      string
-	lookups   int
-	revoke    func()
-	onRecheck func()
-	onKeyUsed func()
-}
-
-func (s *revokedAtTheDoor) KeyByHash(hash string) (queue.Key, error) {
-	s.mu.Lock()
-	var check func()
-	if s.hash != "" && hash == s.hash {
-		check = s.onRecheck
-		s.onRecheck = nil
-	}
-	s.mu.Unlock()
-	if check != nil {
-		check()
-	}
-
-	k, err := s.KeyStore.KeyByHash(hash)
-	if err == nil && k.ID == s.id {
-		s.mu.Lock()
-		s.lookups++
-		f := s.revoke
-		if f != nil {
-			s.revoke = nil
-			s.hash = hash
-		}
-		s.mu.Unlock()
-		if f != nil {
-			f()
-		}
-	}
-	return k, err
-}
-
-func (s *revokedAtTheDoor) KeyUsed(id string, now time.Time) error {
-	if id == s.id {
-		s.mu.Lock()
-		f := s.onKeyUsed
-		s.onKeyUsed = nil
-		s.mu.Unlock()
-		if f != nil {
-			f()
-		}
-	}
-	return s.KeyStore.KeyUsed(id, now)
-}
-
-// A key revoked between ServeHTTP's first authorization read and keyReqs.add
-// cannot open a stream or run a handler, checks liveness only after keyReqs.add
-// registers the request, leaves no map entry in keyReqs, and does not stamp
-// CallerNote as an authenticated caller.
-func TestRevokeAtTheDoorClosesEventStream(t *testing.T) {
+// A client that went before its stream's headers gets nothing written.
+func TestCanceledStreamWritesNothing(t *testing.T) {
 	t.Parallel()
-	openCount := func(e *env, id string) (int, bool) {
-		e.api.keyReqs.mu.Lock()
-		defer e.api.keyReqs.mu.Unlock()
-		m, ok := e.api.keyReqs.open[id]
-		return len(m), ok
+	e := newEnv(t)
+	if _, _, err := e.store.Append(event.Event{ID: "evt_replay_1", Kind: "turn.started"}); err != nil {
+		t.Fatal(err)
 	}
-
-	t.Run("event stream", func(t *testing.T) {
-		e := newEnv(t)
-		gone := makeKeyAs(t, e, token, "gone")
-		var code, registeredAtRecheck atomic.Int32
-		var rechecked atomic.Bool
-		e.api.cfg.Keys = &revokedAtTheDoor{
-			KeyStore: e.api.cfg.Keys,
-			id:       gone.ID,
-			revoke: func() {
-				c, _ := with(t, e, token, "DELETE", "/api/v0/keys/"+gone.ID, "")
-				code.Store(int32(c))
-			},
-			onRecheck: func() {
-				rechecked.Store(true)
-				n, _ := openCount(e, gone.ID)
-				registeredAtRecheck.Store(int32(n))
-			},
-		}
-		r := e.req(t, "GET", "/api/v0/events", nil)
-		r.Header.Set("Authorization", "Bearer "+gone.Key)
-		resp, err := http.DefaultClient.Do(r)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if resp.StatusCode != http.StatusUnauthorized {
-			resp.Body.Close()
-			n, _ := openCount(e, gone.ID)
-			t.Fatalf("stream opened by key revoked at the door: HTTP %d, want 401; %d in-flight request(s) still registered", resp.StatusCode, n)
-		}
-		_, _ = io.Copy(io.Discard, resp.Body)
-		resp.Body.Close()
-		if got := int(code.Load()); got != http.StatusNoContent {
-			t.Fatalf("revoke: %d", got)
-		}
-		if !rechecked.Load() || registeredAtRecheck.Load() != 1 {
-			t.Fatalf("recheck ran=%v with %d registered request(s), want ran=true and 1 registered before recheck", rechecked.Load(), registeredAtRecheck.Load())
-		}
-		testwait.Until(t, "revoked key removed from keyReqs", func() bool {
-			_, exists := openCount(e, gone.ID)
-			return !exists
-		})
-		e.api.keyUse.mu.Lock()
-		_, touched := e.api.keyUse.last[gone.ID]
-		e.api.keyUse.mu.Unlock()
-		if touched {
-			t.Fatalf("rejected request left %s in keyUse", gone.ID)
-		}
-	})
-
-	t.Run("regular route and caller note", func(t *testing.T) {
-		e := newEnv(t)
-		gone := makeKeyAs(t, e, token, "gone")
-		var code, registeredAtRecheck int
-		var rechecked bool
-		e.api.cfg.Keys = &revokedAtTheDoor{
-			KeyStore: e.api.cfg.Keys,
-			id:       gone.ID,
-			revoke: func() {
-				code, _ = with(t, e, token, "DELETE", "/api/v0/keys/"+gone.ID, "")
-			},
-			onRecheck: func() {
-				rechecked = true
-				registeredAtRecheck, _ = openCount(e, gone.ID)
-			},
-		}
-		req := httptest.NewRequest("GET", e.srv.URL+"/api/v0/sessions", nil)
-		req.Header.Set("Authorization", "Bearer "+gone.Key)
-		req, note := NoteCaller(req)
-		rec := httptest.NewRecorder()
-		e.api.ServeHTTP(rec, req)
-		if code != http.StatusNoContent {
-			t.Fatalf("revoke: %d", code)
-		}
-		if rec.Code != http.StatusUnauthorized {
-			t.Fatalf("GET /api/v0/sessions after door revoke: %d %s, want 401", rec.Code, rec.Body.String())
-		}
-		if !rechecked || registeredAtRecheck != 1 {
-			t.Fatalf("recheck ran=%v with %d registered request(s), want ran=true and 1 registered before recheck", rechecked, registeredAtRecheck)
-		}
-		if note.Kind != "" || note.KeyName != "" {
-			t.Fatalf("caller note stamped on rejected request: %+v", note)
-		}
-		if n, exists := openCount(e, gone.ID); exists {
-			t.Fatalf("revoked key still has entry in keyReqs (len %d)", n)
-		}
-		e.api.keyUse.mu.Lock()
-		_, touched := e.api.keyUse.last[gone.ID]
-		e.api.keyUse.mu.Unlock()
-		if touched {
-			t.Fatalf("rejected request left %s in keyUse", gone.ID)
-		}
-	})
-
-	t.Run("revoked after second lookup before routing refuses GET sessions", func(t *testing.T) {
-		e := newEnv(t)
-		gone := makeKeyAs(t, e, token, "gone")
-		var code int
-		hook := &revokedAtTheDoor{
-			KeyStore: e.api.cfg.Keys,
-			id:       gone.ID,
-			onKeyUsed: func() {
-				code, _ = with(t, e, token, "DELETE", "/api/v0/keys/"+gone.ID, "")
-			},
-		}
-		e.api.cfg.Keys = hook
-		req := httptest.NewRequest("GET", e.srv.URL+"/api/v0/sessions", nil)
-		req.Header.Set("Authorization", "Bearer "+gone.Key)
-		req, note := NoteCaller(req)
-		rec := httptest.NewRecorder()
-		e.api.ServeHTTP(rec, req)
-		if code != http.StatusNoContent {
-			t.Fatalf("revoke: %d", code)
-		}
-		hook.mu.Lock()
-		lookups := hook.lookups
-		hook.mu.Unlock()
-		if lookups != 2 {
-			t.Fatalf("KeyByHash lookups = %d, want 2 (revoke must fire after second lookup)", lookups)
-		}
-		if rec.Code != http.StatusUnauthorized {
-			t.Fatalf("GET /api/v0/sessions after post-recheck revoke: %d %s, want 401", rec.Code, rec.Body.String())
-		}
-		if note.Kind != "" || note.KeyName != "" {
-			t.Fatalf("caller note stamped on canceled request: %+v", note)
-		}
-		if n, exists := openCount(e, gone.ID); exists {
-			t.Fatalf("revoked key still has entry in keyReqs (len %d)", n)
-		}
-		e.api.keyUse.mu.Lock()
-		_, touched := e.api.keyUse.last[gone.ID]
-		e.api.keyUse.mu.Unlock()
-		if touched {
-			t.Fatalf("canceled request left %s in keyUse", gone.ID)
-		}
-	})
-
-	t.Run("revoked after second lookup before routing refuses POST events", func(t *testing.T) {
-		e := newEnv(t)
-		sid := seenSession(t, e)
-		gone := makeKeyAs(t, e, token, "gone")
-		before := e.store.Last()
-		var code int
-		hook := &revokedAtTheDoor{
-			KeyStore: e.api.cfg.Keys,
-			id:       gone.ID,
-			onKeyUsed: func() {
-				code, _ = with(t, e, token, "DELETE", "/api/v0/keys/"+gone.ID, "")
-			},
-		}
-		e.api.cfg.Keys = hook
-		body := `{"kind":"x.review.finding","session":"` + sid + `","text":"must not append"}`
-		req := httptest.NewRequest("POST", e.srv.URL+"/api/v0/events", strings.NewReader(body))
-		req.Header.Set("Authorization", "Bearer "+gone.Key)
-		req.Header.Set("Content-Type", "application/json")
-		req, note := NoteCaller(req)
-		rec := httptest.NewRecorder()
-		e.api.ServeHTTP(rec, req)
-		if code != http.StatusNoContent {
-			t.Fatalf("revoke: %d", code)
-		}
-		hook.mu.Lock()
-		lookups := hook.lookups
-		hook.mu.Unlock()
-		if lookups != 2 {
-			t.Fatalf("KeyByHash lookups = %d, want 2 (revoke must fire after second lookup)", lookups)
-		}
-		if rec.Code != http.StatusUnauthorized {
-			t.Fatalf("POST /api/v0/events after post-recheck revoke: %d %s, want 401", rec.Code, rec.Body.String())
-		}
-		if note.Kind != "" || note.KeyName != "" {
-			t.Fatalf("caller note stamped on canceled request: %+v", note)
-		}
-		recs, _, err := e.store.Page(before, store.Filter{}, 100, store.PageBytes)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, r := range recs {
-			if r.Kind == "x.review.finding" {
-				t.Fatalf("POST /api/v0/events appended event after key was revoked: %+v", r)
-			}
-		}
-		if n, exists := openCount(e, gone.ID); exists {
-			t.Fatalf("revoked key still has entry in keyReqs (len %d)", n)
-		}
-		e.api.keyUse.mu.Lock()
-		_, touched := e.api.keyUse.last[gone.ID]
-		e.api.keyUse.mu.Unlock()
-		if touched {
-			t.Fatalf("canceled request left %s in keyUse", gone.ID)
-		}
-	})
-
-	t.Run("canceled parent context writes 401 for internal recorder", func(t *testing.T) {
-		e := newEnv(t)
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
-		req := httptest.NewRequest("GET", e.srv.URL+"/api/v0/sessions", nil).WithContext(ctx)
-		req.Header.Set("Authorization", "Bearer "+token)
-		req, note := NoteCaller(req)
-		rec := &toolRecorder{header: http.Header{}}
-		e.api.ServeHTTP(rec, req)
-		if rec.code != http.StatusUnauthorized {
-			t.Fatalf("internal recorder status = %d body=%q, want 401", rec.code, rec.body.String())
-		}
-		if note.Kind != "" || note.KeyName != "" {
-			t.Fatalf("caller note stamped on canceled request: %+v", note)
-		}
-	})
-
-	t.Run("canceled context before stream headers sends no replay", func(t *testing.T) {
-		e := newEnv(t)
-		if _, _, err := e.store.Append(event.Event{ID: "evt_replay_1", Kind: "turn.started"}); err != nil {
-			t.Fatal(err)
-		}
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
-		req := httptest.NewRequest("GET", e.srv.URL+"/api/v0/events?store="+e.store.ID()+"&after=0", nil).WithContext(ctx)
-		rec := httptest.NewRecorder()
-		e.api.stream(rec, req)
-		if rec.Header().Get("Content-Type") != "" || rec.Body.Len() != 0 {
-			t.Fatalf("canceled event stream wrote headers/body: ct=%q body=%q", rec.Header().Get("Content-Type"), rec.Body.String())
-		}
-	})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	req := httptest.NewRequest("GET", e.srv.URL+"/api/v0/events?store="+e.store.ID()+"&after=0", nil).WithContext(ctx)
+	rec := httptest.NewRecorder()
+	e.api.stream(rec, req)
+	if rec.Header().Get("Content-Type") != "" || rec.Body.Len() != 0 {
+		t.Fatalf("canceled event stream wrote headers/body: ct=%q body=%q", rec.Header().Get("Content-Type"), rec.Body.String())
+	}
 }
 
 func TestSignInKeyIsNamedListedAndRevoked(t *testing.T) {
@@ -784,6 +531,7 @@ func TestKeyValuesStayOutOfListRecordAndFiles(t *testing.T) {
 		}
 	}
 	l, raw := listKeysAs(t, e, token)
+	l.Keys = slices.DeleteFunc(l.Keys, func(k queue.Key) bool { return k.Agent != "" }) // no value, so no use
 	if len(l.Keys) != 3 {
 		t.Fatalf("list: %s", raw)
 	}
@@ -834,7 +582,7 @@ func TestKeyValuesStayOutOfListRecordAndFiles(t *testing.T) {
 
 // Every key has a policy within its maker's, and names its maker (his call,
 // 2026-12-10). A key made by a key, or by a Direct agent's turn, is Direct,
-// made by it. A Copy turn makes no key: the door refuses it. And the check
+// made by it or by the turn's agent's key. A Copy turn makes no key: the door refuses it. And the check
 // itself: a maker whose policy does not hold the key's makes none.
 func TestKeysAreWithinTheirMaker(t *testing.T) {
 	t.Parallel()
@@ -849,7 +597,7 @@ func TestKeysAreWithinTheirMaker(t *testing.T) {
 	byTurn := makeKeyAs(t, e, "tok_direct", "by turn")
 	l, _ = listKeysAs(t, e, token)
 	for _, k := range l.Keys {
-		want := map[string]string{first: "", byKey.ID: first, byTurn.ID: "t_direct"}[k.ID]
+		want := map[string]string{first: "", byKey.ID: first, byTurn.ID: "key_of_t_direct", "key_of_t_direct": first}[k.ID]
 		if k.Policy != policy.Direct || k.MadeBy != want {
 			t.Errorf("key %s: policy %q made by %q, want direct, made by %q", k.Name, k.Policy, k.MadeBy, want)
 		}
@@ -864,9 +612,8 @@ func TestKeysAreWithinTheirMaker(t *testing.T) {
 	}
 }
 
-// Revoking a key shuts off the keys made below it, through keys and through
-// the Direct turns it started, and leaves the rest. Only the one key is
-// marked; the walk refuses the rest at use (queue.Live).
+// Revoking a key shuts off the keys made below it, and leaves the rest. Only
+// the one key is marked; the walk refuses the rest at use (queue.Live).
 func TestRevokeTakesTheKeysBelow(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -921,12 +668,9 @@ func kindEvents(t *testing.T, e *env, kind event.Kind) []event.Event {
 	return out
 }
 
-// A sign-in code a Direct turn makes trades for a key made by that turn, so
-// revoking the turn's tree reaches the key, and a code still unused then
-// trades for nothing (queue.Live refuses what is below a revoked key).
-// Before, the code kept only a key's id, empty for a turn, and its key had
-// no maker (found in review, 2026-12-10).
-func TestDirectTurnsCodeKeyIsMadeByTheTurn(t *testing.T) {
+// A sign-in code a Direct turn makes trades for a key made by that turn's
+// agent's key, so ending the agent ends the key too.
+func TestDirectTurnsCodeKeyIsMadeByItsAgent(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	e.api.cfg.RunnerTokens = fakeTurns(e.store, map[string]run.Grant{
@@ -945,8 +689,8 @@ func TestDirectTurnsCodeKeyIsMadeByTheTurn(t *testing.T) {
 	for _, k := range l.Keys {
 		if strings.HasPrefix(k.Name, "cockpit") {
 			found = true
-			if k.MadeBy != "t_direct" {
-				t.Errorf("the key traded from a Direct turn's code is made by %q, want t_direct", k.MadeBy)
+			if k.MadeBy != "key_of_t_direct" {
+				t.Errorf("the key traded from a Direct turn's code is made by %q, want the turn's agent's key", k.MadeBy)
 			}
 		}
 	}
@@ -955,32 +699,150 @@ func TestDirectTurnsCodeKeyIsMadeByTheTurn(t *testing.T) {
 	}
 }
 
-// A turn's token holds only while its maker chain is live (queue.Live): once
-// the key its turn was asked with is revoked, the door refuses the token,
-// whether or not the revoke's stop has reached the turn yet.
-func TestTurnTokenBelowARevokedKeyIsRefused(t *testing.T) {
+// sessionOf is a new session of ag, in a folder used as it is.
+func sessionOf(t *testing.T, e *env, ag SavedAgent) string {
+	t.Helper()
+	direct := false
+	ws, sid := queue.NewID("ws_"), queue.NewID("s_")
+	for _, ev := range []event.Event{
+		{ID: "wc_" + ws, Kind: event.WorkspaceCreated, Workspace: ws, FolderRef: "fld_0123456789abcdef", Machine: "con_0123456789abcdef", Sandbox: &direct, Mode: store.ModeDirect},
+		{ID: "sc_" + sid, Kind: event.SessionCreated, Session: sid, Workspace: ws},
+	} {
+		ev.Time = time.Now().UTC()
+		if _, err := e.store.AppendOnce(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := e.store.SetSessionAgent(ids.SessionID(sid), ag.ID, ag.Harness, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	return sid
+}
+
+// A turn acts with its agent's key. The end of the key that asked for it changes
+// nothing for it, its asks included. When its agent's key ended it still finishes,
+// and its own calls keep working until it ends, but what it makes that outlives
+// it is refused with 403: a turn, naming the key, a key or an agent.
+func TestARunningTurnOutlivesItsKeys(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
+	withAgents(t, e)
+	ag := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Worker","harness":"claude","access":"subscription","mode":"direct"}`)
 	k, _, err := e.q.CreateKey(queue.DefaultTeam, "asks", false, "direct", "", HashOf("abp_asks"), time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"},
+	sid := sessionOf(t, e, ag)
+	j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Session: ids.SessionID(sid), Harness: "claude", AgentID: ag.ID, Folder: "/x", Prompt: "hi"},
 		queue.Links{KeyID: k.ID, KeyName: k.Name})
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.api.cfg.RunnerTokens = fakeTurns(e.store, map[string]run.Grant{
-		"tok_turn": {Session: "s_t", Turn: j.Turn, Root: "s_t", Policy: policy.Of(policy.Direct)},
+		"tok_turn": {Session: sid, Turn: j.Turn, Root: sid, Agent: ag.ID, Policy: policy.Of(policy.Direct)},
 	})
-	if code, raw := with(t, e, "tok_turn", "GET", "/api/v0/keys", ""); code != http.StatusOK {
-		t.Fatalf("the turn's token before the revoke: %d %s", code, raw)
+	calls := func(when string) {
+		t.Helper()
+		if code, raw := with(t, e, "tok_turn", "GET", "/api/v0/keys", ""); code != http.StatusOK {
+			t.Errorf("a read %s: %d %s, want 200", when, code, raw)
+		}
+		if code, raw := with(t, e, "tok_turn", "POST", "/api/v0/events", `{"kind":"x.test.note","session":"`+sid+`","text":"ok"}`); code/100 != 2 {
+			t.Errorf("a write %s: %d %s, want 2xx", when, code, raw)
+		}
 	}
-	if _, err := e.q.RevokeKey(queue.DefaultTeam, k.ID, time.Now()); err != nil {
-		t.Fatal(err)
+	ask := func(when, key string) {
+		t.Helper()
+		code, raw := with(t, e, "tok_turn", "POST", "/api/v0/turns", `{"session":"`+sid+`","prompt":"help"}`)
+		if key == "" {
+			if code/100 != 2 {
+				t.Errorf("an ask %s: %d %s, want 2xx", when, code, raw)
+			}
+			return
+		}
+		if code != http.StatusForbidden || !strings.Contains(raw, key) {
+			t.Errorf("an ask %s: %d %s, want 403 naming %s", when, code, raw, key)
+		}
 	}
-	if code, raw := with(t, e, "tok_turn", "GET", "/api/v0/keys", ""); code != http.StatusUnauthorized {
-		t.Errorf("the turn's token after its key was revoked: %d %s, want 401", code, raw)
+	calls("before the revoke")
+	if code, raw := with(t, e, token, "DELETE", "/api/v0/keys/"+k.ID, ""); code != http.StatusNoContent {
+		t.Fatalf("revoke: %d %s", code, raw)
+	}
+	calls("after its first key was revoked")
+	ask("after the key that asked was revoked", "")
+	// Its agent's key still works, so what it makes is live.
+	if code, raw := with(t, e, "tok_turn", "POST", "/api/v0/keys", `{"name":"made late"}`); code != http.StatusCreated {
+		t.Errorf("a key it makes while its agent's key works: %d %s, want 201", code, raw)
+	}
+	if code, raw := with(t, e, token, "DELETE", "/api/v0/agents/"+string(ag.ID), ""); code != http.StatusNoContent {
+		t.Fatalf("remove the agent: %d %s", code, raw)
+	}
+	calls("after its agent was removed")
+	ask("after its agent was removed", ag.KeyID)
+	for path, body := range map[string]string{
+		"/api/v0/keys":   `{"name":"too late"}`,
+		"/api/v0/agents": `{"name":"Too late","harness":"claude","access":"subscription","mode":"copy"}`,
+	} {
+		if code, raw := with(t, e, "tok_turn", "POST", path, body); code != http.StatusForbidden {
+			t.Errorf("POST %s after its agent was removed: %d %s, want 403", path, code, raw)
+		}
+	}
+	// So is a folder job, here a close of a copy.
+	e.q.ReadAppliedWith(e.store.Applied)
+	ref, machine := e.folderRef(t, "/tmp")
+	ws := e.makeWorkspace(t, ref, machine, true)
+	if code, raw := with(t, e, "tok_turn", "POST", "/api/v0/workspaces/"+ws+"/close", ""); code != http.StatusForbidden || !strings.Contains(raw, ag.KeyID) {
+		t.Errorf("a folder job it asks for after its agent was removed: %d %s, want 403 naming %s", code, raw, ag.KeyID)
+	}
+	// The person's own next turn on the removed agent names its key too.
+	code, raw := with(t, e, token, "POST", "/api/v0/turns", `{"session":"`+sid+`","prompt":"again"}`)
+	if code != http.StatusForbidden || !strings.Contains(raw, ag.KeyID) || !strings.Contains(raw, "was removed; pick another") {
+		t.Errorf("a turn of the removed agent: %d %s, want 403 naming %s", code, raw, ag.KeyID)
+	}
+}
+
+// An agent's key is listed with the agent's id and has no value. No request
+// makes one or names one. A revoke of it, or of a key above it, ends the agent:
+// its turn is refused with 403 naming the key that ended.
+func TestAnAgentHasAKeyOfItsOwn(t *testing.T) {
+	t.Parallel()
+	e := newJobsEnv(t)
+	withAgents(t, e)
+	maker := makeKeyAs(t, e, token, "maker")
+	code, raw := with(t, e, maker.Key, "POST", "/api/v0/agents", `{"name":"Made","harness":"claude","access":"subscription","mode":"direct"}`)
+	var made SavedAgent
+	if code != http.StatusCreated || json.Unmarshal([]byte(raw), &made) != nil || made.KeyID == "" {
+		t.Fatalf("make an agent: %d %s, want 201 with key_id", code, raw)
+	}
+	own := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Own","harness":"claude","access":"subscription","mode":"direct"}`)
+	l, raw := listKeysAs(t, e, token)
+	found := false
+	for _, k := range l.Keys {
+		if k.ID == made.KeyID {
+			found = k.Agent == made.ID && k.MadeBy == maker.ID
+		}
+	}
+	if !found {
+		t.Fatalf("the list has no key %s of %s made by %s: %s", made.KeyID, made.ID, maker.ID, raw)
+	}
+	for path, body := range map[string]string{
+		"/api/v0/keys":   `{"name":"x","agent":"` + string(made.ID) + `"}`,
+		"/api/v0/agents": `{"name":"y","harness":"claude","access":"subscription","mode":"copy","key_id":"` + own.KeyID + `"}`,
+	} {
+		if code, raw := with(t, e, token, "POST", path, body); code/100 == 2 && strings.Contains(raw, own.KeyID) {
+			t.Errorf("POST %s took a key for an agent: %d %s", path, code, raw)
+		}
+	}
+	for _, c := range []struct {
+		agent SavedAgent
+		ended string
+	}{{made, maker.ID}, {own, own.KeyID}} {
+		if code, raw := with(t, e, token, "DELETE", "/api/v0/keys/"+c.ended, ""); code != http.StatusNoContent {
+			t.Fatalf("revoke %s: %d %s", c.ended, code, raw)
+		}
+		sid := sessionOf(t, e, c.agent)
+		if code, raw := with(t, e, token, "POST", "/api/v0/turns", `{"session":"`+sid+`","prompt":"hi"}`); code != http.StatusForbidden || !strings.Contains(raw, c.ended) {
+			t.Errorf("a turn of %s: %d %s, want 403 naming %s", c.agent.Name, code, raw, c.ended)
+		}
 	}
 }
 
@@ -1066,7 +928,6 @@ func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
 		rec := serveHooked(t, e, gone.Key, "POST", "/api/v0/events",
 			`{"kind":"x.review.finding","session":"`+sid+`","text":"must not append"}`, nil,
 			func() {
-				// Direct queue revocation bypasses keyReqs.end, leaving r.Context() uncanceled.
 				if _, err := e.q.RevokeKey(queue.DefaultTeam, gone.ID, time.Now()); err != nil {
 					t.Fatalf("RevokeKey: %v", err)
 				}
@@ -1112,7 +973,7 @@ func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
 		}
 	})
 
-	t.Run("turn token POST events revoked via ancestor key", func(t *testing.T) {
+	t.Run("a running turn writes on when a key above it is revoked at handler entry", func(t *testing.T) {
 		e := newJobsEnv(t)
 		sid := seenSession(t, e)
 		k := makeKeyAs(t, e, token, "asks")
@@ -1132,17 +993,19 @@ func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
 					t.Fatalf("RevokeKey: %v", err)
 				}
 			})
-		if rec.Code != http.StatusUnauthorized {
-			t.Fatalf("turn POST /api/v0/events: %d %s, want 401", rec.Code, rec.Body.String())
+		if rec.Code/100 != 2 {
+			t.Fatalf("turn POST /api/v0/events: %d %s, want 2xx", rec.Code, rec.Body.String())
 		}
 		recs, _, err := e.store.Page(before, store.Filter{}, 100, store.PageBytes)
 		if err != nil {
 			t.Fatal(err)
 		}
+		written := false
 		for _, r := range recs {
-			if r.Kind == "x.review.finding" {
-				t.Fatalf("turn event appended after ancestor revoke: %+v", r)
-			}
+			written = written || r.Kind == "x.review.finding"
+		}
+		if !written {
+			t.Fatal("the running turn's event is not in the record")
 		}
 	})
 
@@ -1370,27 +1233,22 @@ func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
 		e := newJobsEnv(t)
 		sid := seenSession(t, e)
 		base := time.Unix(1_800_000_000, 0)
-		var oldest queue.Key
-		for i := 0; i < queue.MaxSignInKeys; i++ {
-			k, _, err := e.q.CreateKey(queue.DefaultTeam, "cockpit", true, "direct", "", fmt.Sprintf("h-si-%d", i), base.Add(time.Duration(i)*time.Second))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if i == 0 {
-				oldest = k
-			}
-		}
-		// Child key made below the oldest sign-in key.
-		childRaw, err := NewKey()
+		oldest, err := NewKey()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := e.q.CreateKey(queue.DefaultTeam, "below-oldest", false, "direct", oldest.ID, HashOf(childRaw), base); err != nil {
-			t.Fatal(err)
+		for i := 0; i < queue.MaxSignInKeys; i++ {
+			hash := fmt.Sprintf("h-si-%d", i)
+			if i == 0 {
+				hash = HashOf(oldest)
+			}
+			if _, _, err := e.q.CreateKey(queue.DefaultTeam, "cockpit", true, "direct", "", hash, base.Add(time.Duration(i)*time.Second)); err != nil {
+				t.Fatal(err)
+			}
 		}
 		before := e.store.Last()
 		code11 := e.api.NewSignInCode()
-		rec := serveHooked(t, e, childRaw, "POST", "/api/v0/events",
+		rec := serveHooked(t, e, oldest, "POST", "/api/v0/events",
 			`{"kind":"x.review.finding","session":"`+sid+`","text":"evicted"}`, nil,
 			func() {
 				resp, body := trade(t, e.srv, code11, e.srv.URL, nil)
@@ -1434,25 +1292,23 @@ func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
 		}
 	})
 
-	t.Run("MCP turn token revoked at handler entry appends no events and does not hold", func(t *testing.T) {
+	t.Run("a running turn's tool calls go on when a key above it is revoked", func(t *testing.T) {
 		for _, tc := range []struct {
 			name    string
 			shape   func(*settings.Policy)
 			rpcBody string
+			want    event.Kind
 		}{
 			{
 				name:    "tools/list",
+				want:    event.ToolsListed,
 				rpcBody: `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
 			},
 			{
 				name:    "forbidden tool call",
+				want:    event.ToolRefused,
 				shape:   func(p *settings.Policy) { p.Forbid = append(p.Forbid, "tool:call_api:POST") },
 				rpcBody: `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"call_api","arguments":{"method":"POST","path":"/api/v0/events","body":{"kind":"x.test.leak","session":"seen1","text":"secret-arg"}}}}`,
-			},
-			{
-				name:    "ask-gated tool hold",
-				shape:   func(p *settings.Policy) { p.Ask = append(p.Ask, "tool:call_api:POST") },
-				rpcBody: `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"call_api","arguments":{"method":"POST","path":"/api/v0/events","body":{"kind":"x.test.leak","session":"seen1","text":"must-not-hold"}}}}`,
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -1466,7 +1322,6 @@ func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
 					t.Fatal(err)
 				}
 				e.api.cfg.Settings = settings.NewFiles(dir)
-				e.api.cfg.ToolHoldTimeout = time.Hour // would hang if holdToolCall entered the poll loop
 				sid := seenSession(t, e)
 				k := makeKeyAs(t, e, token, "mcp-root")
 				j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"},
@@ -1488,23 +1343,19 @@ func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
 				if rec.Code != http.StatusOK {
 					t.Fatalf("POST /api/v0/mcp: %d %s, want 200 JSON-RPC envelope", rec.Code, rec.Body.String())
 				}
-				if tc.name != "tools/list" {
-					var v map[string]any
-					if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil {
-						t.Fatalf("decode MCP reply: %v (%s)", err, rec.Body.String())
-					}
-					if dig(v, "result", "isError") != true || !strings.Contains(resultText(v), "HTTP 401 Unauthorized") {
-						t.Fatalf("MCP %s reply = %v, want isError=true with HTTP 401 Unauthorized", tc.name, v)
-					}
+				if strings.Contains(rec.Body.String(), "401") {
+					t.Fatalf("MCP %s after the revoke: %s, want it answered as before", tc.name, rec.Body.String())
 				}
 				recs, _, err := e.store.Page(before, store.Filter{}, 100, store.PageBytes)
 				if err != nil {
 					t.Fatal(err)
 				}
+				recorded := false
 				for _, r := range recs {
-					if r.Kind == event.ToolsListed || r.Kind == event.ToolRefused || r.Kind == event.ToolServed || r.Kind == event.ApprovalRequested || r.Kind == "x.test.leak" {
-						t.Fatalf("MCP %s appended event after revoke: %+v", tc.name, r)
-					}
+					recorded = recorded || r.Kind == tc.want
+				}
+				if !recorded {
+					t.Fatalf("MCP %s after the revoke left no %s in the record", tc.name, tc.want)
 				}
 			})
 		}
@@ -1602,7 +1453,8 @@ func (f *failingWithLive) WithLive(string, string, func() error) error { return 
 // TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry walks every non-GET,
 // non-public, non-self route in routes. For each route it sends a valid write
 // request twice: first with a key (or turn token) revoked inside beforeServe
-// (after the door and grant checks pass), asserting 401; then immediately with
+// (after the door and grant checks pass), asserting 401 for a key and 2xx for a
+// running turn, whose own calls work until it ends; then immediately with
 // a live credential, asserting 2xx — proving the request reaches the real
 // mutation and that the revoked attempt neither mutated nor consumed the
 // target. Adding a new write route without covering it fails this test.
@@ -1623,7 +1475,7 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 	}
 	t.Cleanup(func() { db.Close() })
 	e.api.cfg.Settings = db
-	agStore, err := agents.Open(db, event.Owner{Kind: event.OwnerPerson, ID: ids.OwnerID(e.store.Owner())}, nil)
+	agStore, err := agents.Open(e.q, event.Owner{Kind: event.OwnerPerson, ID: ids.OwnerID(e.store.Owner())}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2078,18 +1930,14 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 				return
 			}
 			if tc.turnToken {
-				var before string
 				rec := serveHooked(t, e, "tok_upd_rev", rt.method, tc.path, tc.body, tc.hdrs, func() {
 					if _, err := e.q.RevokeKey(queue.DefaultTeam, updRevokeKey.ID, clock()); err != nil {
 						t.Fatalf("RevokeKey: %v", err)
 					}
-					before = snapshotState()
 				})
-				if rec.Code != http.StatusUnauthorized {
-					t.Fatalf("%s (revoked turn): %d %s, want 401", key, rec.Code, rec.Body.String())
-				}
-				if after := snapshotState(); after != before {
-					t.Fatalf("%s (revoked turn) mutated state:\nbefore: %s\nafter:  %s", key, before, after)
+				// A running turn's own call works until it ends.
+				if rec.Code < 200 || rec.Code >= 300 {
+					t.Fatalf("%s (a running turn whose key was revoked): %d %s, want 2xx", key, rec.Code, rec.Body.String())
 				}
 				if code, raw := with(t, e, "tok_upd_live", rt.method, tc.path, tc.body); code < 200 || code >= 300 {
 					t.Fatalf("%s (live turn): %d %s, want 2xx", key, code, raw)
@@ -2207,466 +2055,59 @@ func TestMCPCallAPIKeyRevokeDoesNotDeadlock(t *testing.T) {
 	}
 }
 
-// turnLiveHook intercepts KeyStore.Live for one turn id so tests can revoke an
-// ancestor key between ServeHTTP's authorized() call and keyReqs.addTurn().
-type turnLiveHook struct {
-	KeyStore
-	mu           sync.Mutex
-	turn         string
-	calls        int
-	onFirstLive  func()
-	onSecondLive func()
-}
-
-func (h *turnLiveHook) Live(team, ref string) error {
-	if ref == h.turn {
-		h.mu.Lock()
-		h.calls++
-		n := h.calls
-		var first, second func()
-		if n == 1 {
-			first = h.onFirstLive
-			h.onFirstLive = nil
-		} else if n == 2 {
-			second = h.onSecondLive
-			h.onSecondLive = nil
-		}
-		h.mu.Unlock()
-		if second != nil {
-			second()
-		}
-		err := h.KeyStore.Live(team, ref)
-		if first != nil {
-			first()
-		}
-		return err
-	}
-	return h.KeyStore.Live(team, ref)
-}
-
-// replayInterruptWriter wraps httptest.ResponseRecorder and fires onFirstEvent
-// immediately after the first SSE event frame is written during replay.
-type replayInterruptWriter struct {
-	*httptest.ResponseRecorder
-	once         sync.Once
-	onFirstEvent func()
-}
-
-func (w *replayInterruptWriter) Write(p []byte) (int, error) {
-	n, err := w.ResponseRecorder.Write(p)
-	if strings.Contains(string(p), "event: ") && w.onFirstEvent != nil {
-		w.once.Do(w.onFirstEvent)
-	}
-	return n, err
-}
-
-// Revoking an ancestor key must terminate SSE streams opened with a descendant
-// Direct turn token: at the door before addTurn, during live delivery, during
-// event replay, and upon sign-in key eviction. A Direct turn revoking its own
-// ancestor key still receives 204 without deadlocking.
-func TestTurnTokenEventStreamEndsOnAncestorRevoke(t *testing.T) {
+// A Direct turn may revoke the key above it: the call answers 204 without a
+// deadlock on jobs.db, over HTTP and through the tool server, its tool.served is
+// in the record, and the turn's open stream goes on.
+func TestADirectTurnMayRevokeItsOwnKey(t *testing.T) {
 	t.Parallel()
-	turnCount := func(e *env, turn string) (int, bool) {
-		e.api.keyReqs.mu.Lock()
-		defer e.api.keyReqs.mu.Unlock()
-		m, ok := e.api.keyReqs.turns[turn]
-		return len(m), ok
-	}
-
-	mkDirectTurn := func(t *testing.T, e *env, parentKey MadeKey, tok string) (string, string) {
+	e := newJobsEnv(t)
+	e.api.cfg.Ping = time.Hour
+	mk := func(name, tok string) (MadeKey, string) {
 		t.Helper()
+		k := makeKeyAs(t, e, token, name)
 		sid := seenSession(t, e)
 		j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "",
 			queue.Spec{Session: ids.SessionID(sid), Harness: "claude", Folder: "/x", Prompt: "direct"},
-			queue.Links{KeyID: parentKey.ID, KeyName: parentKey.Name})
+			queue.Links{KeyID: k.ID, KeyName: k.Name})
 		if err != nil {
 			t.Fatal(err)
 		}
 		e.api.cfg.RunnerTokens = fakeTurns(e.store, map[string]run.Grant{
 			tok: {Session: sid, Turn: j.Turn, Root: sid, Policy: policy.Of(policy.Direct)},
 		})
-		return sid, j.Turn
+		return k, j.Turn
 	}
-
-	t.Run("door race before addTurn", func(t *testing.T) {
-		e := newJobsEnv(t)
-		root := makeKeyAs(t, e, token, "turn-sse-root")
-		child := makeKeyAs(t, e, root.Key, "turn-sse-child")
-		_, turn := mkDirectTurn(t, e, child, "tok_door")
-
-		var revokeCode, registeredAtRecheck atomic.Int32
-		var rechecked atomic.Bool
-		e.api.cfg.Keys = &turnLiveHook{
-			KeyStore: e.api.cfg.Keys,
-			turn:     turn,
-			onFirstLive: func() {
-				c, _ := with(t, e, token, "DELETE", "/api/v0/keys/"+root.ID, "")
-				revokeCode.Store(int32(c))
-			},
-			onSecondLive: func() {
-				rechecked.Store(true)
-				n, _ := turnCount(e, turn)
-				registeredAtRecheck.Store(int32(n))
-			},
+	one, _ := mk("own-1", "tok_http")
+	req := e.req(t, "GET", "/api/v0/events", nil)
+	req.Header.Set("Authorization", "Bearer tok_http")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("open the turn's stream: %v %v", resp, err)
+	}
+	defer resp.Body.Close()
+	if code, raw := with(t, e, "tok_http", "DELETE", "/api/v0/keys/"+one.ID, ""); code != http.StatusNoContent {
+		t.Fatalf("a turn revoking the key above it: %d %s, want 204", code, raw)
+	}
+	for sc := bufio.NewScanner(resp.Body); ; {
+		if !sc.Scan() {
+			t.Fatal("the turn's open stream ended with the revoke")
 		}
-
-		req := e.req(t, "GET", "/api/v0/events", nil)
-		req.Header.Set("Authorization", "Bearer tok_door")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
+		if strings.Contains(sc.Text(), "event: "+string(event.KeyRevoked)) {
+			break
 		}
-		_, _ = io.Copy(io.Discard, resp.Body)
-		resp.Body.Close()
-
-		if resp.StatusCode != http.StatusUnauthorized {
-			t.Fatalf("turn SSE revoked at door: HTTP %d, want 401", resp.StatusCode)
-		}
-		if got := int(revokeCode.Load()); got != http.StatusNoContent {
-			t.Fatalf("revoke root: %d", got)
-		}
-		if !rechecked.Load() || registeredAtRecheck.Load() != 1 {
-			t.Fatalf("recheck ran=%v with %d registered turn(s), want ran=true and 1", rechecked.Load(), registeredAtRecheck.Load())
-		}
-		testwait.Until(t, "revoked turn removed from keyReqs.turns", func() bool {
-			_, exists := turnCount(e, turn)
-			return !exists
-		})
-	})
-
-	t.Run("live delivery stops on ancestor revoke", func(t *testing.T) {
-		e := newJobsEnv(t)
-		e.api.cfg.Ping = time.Hour
-		root := makeKeyAs(t, e, token, "live-root")
-		child := makeKeyAs(t, e, root.Key, "live-child")
-		sid, turn := mkDirectTurn(t, e, child, "tok_live_sse")
-
-		req := e.req(t, "GET", "/api/v0/events", nil)
-		req.Header.Set("Authorization", "Bearer tok_live_sse")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("open turn SSE: HTTP %d, want 200", resp.StatusCode)
-		}
-
-		if _, _, err := e.store.Append(event.Event{ID: "evt_before_1", Kind: "x.stream.before", Time: time.Now().UTC(), Session: sid, Text: "before"}); err != nil {
-			t.Fatal(err)
-		}
-		gotBefore := make(chan bool, 1)
-		rest := make(chan string, 1)
-		go func() {
-			sc := bufio.NewScanner(resp.Body)
-			var afterBuf strings.Builder
-			seen := false
-			for sc.Scan() {
-				line := sc.Text()
-				if !seen {
-					if strings.Contains(line, "x.stream.before") {
-						seen = true
-						gotBefore <- true
-					}
-					continue
-				}
-				afterBuf.WriteString(line)
-				afterBuf.WriteByte('\n')
-			}
-			if !seen {
-				gotBefore <- false
-			}
-			rest <- afterBuf.String()
-		}()
-		if !testwait.Recv(t, "live event before revoke", gotBefore) {
-			t.Fatal("stream closed before delivering initial live event")
-		}
-
-		if code, raw := with(t, e, token, "DELETE", "/api/v0/keys/"+root.ID, ""); code != http.StatusNoContent {
-			t.Fatalf("revoke root: %d %s", code, raw)
-		}
-		if _, _, err := e.store.Append(event.Event{ID: "evt_after_1", Kind: "x.stream.after", Time: time.Now().UTC(), Session: sid, Text: "after"}); err != nil {
-			t.Fatal(err)
-		}
-		tail := testwait.Recv(t, "turn SSE closes on ancestor revoke", rest)
-		if strings.Contains(tail, "x.stream.after") {
-			t.Fatalf("revoked turn SSE delivered post-revoke event: %s", tail)
-		}
-		testwait.Until(t, "revoked turn removed from keyReqs.turns", func() bool {
-			_, exists := turnCount(e, turn)
-			return !exists
-		})
-	})
-
-	t.Run("replay stops mid-page on ancestor revoke", func(t *testing.T) {
-		e := newJobsEnv(t)
-		root := makeKeyAs(t, e, token, "replay-root")
-		child := makeKeyAs(t, e, root.Key, "replay-child")
-		sid, turn := mkDirectTurn(t, e, child, "tok_replay_sse")
-		start := e.store.Last()
-		for i := 1; i <= 4; i++ {
-			if _, _, err := e.store.Append(event.Event{
-				ID:      fmt.Sprintf("evt_replay_%d", i),
-				Kind:    event.Kind(fmt.Sprintf("x.replay.e%d", i)),
-				Time:    time.Now().UTC(),
-				Session: sid,
-				Text:    fmt.Sprintf("msg-%d", i),
-			}); err != nil {
-				t.Fatal(err)
-			}
-		}
-
-		req := httptest.NewRequest("GET", fmt.Sprintf("%s/api/v0/events?store=%s&after=%d", e.srv.URL, e.store.ID(), start), nil)
-		req.Header.Set("Authorization", "Bearer tok_replay_sse")
-		rw := &replayInterruptWriter{
-			ResponseRecorder: httptest.NewRecorder(),
-			onFirstEvent: func() {
-				if code, raw := with(t, e, token, "DELETE", "/api/v0/keys/"+root.ID, ""); code != http.StatusNoContent {
-					t.Errorf("revoke root during replay: %d %s", code, raw)
-				}
-			},
-		}
-		e.api.ServeHTTP(rw, req)
-		body := rw.Body.String()
-		if !strings.Contains(body, "x.replay.e1") {
-			t.Fatalf("expected first replayed event before revoke, got: %s", body)
-		}
-		if strings.Contains(body, "x.replay.e2") || strings.Contains(body, "x.replay.e3") || strings.Contains(body, "x.replay.e4") {
-			t.Fatalf("replay continued after ancestor revoke: %s", body)
-		}
-		if _, exists := turnCount(e, turn); exists {
-			t.Fatalf("turn %s still in keyReqs.turns after replay stopped", turn)
-		}
-	})
-
-	t.Run("sign-in eviction closes descendant turn SSE", func(t *testing.T) {
-		base := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-		var step atomic.Int64
-		clock := func() time.Time { return base.Add(time.Duration(step.Add(1)) * time.Second) }
-		e := newJobsEnvAt(t, clock)
-		e.api.cfg.Now = clock
-		e.api.cfg.Ping = time.Hour
-
-		var oldest MadeKey
-		for i := 0; i < queue.MaxSignInKeys; i++ {
-			code := e.api.NewSignInCode()
-			resp, body := trade(t, e.srv, code, e.srv.URL, nil)
-			if resp.StatusCode != http.StatusOK {
-				t.Fatalf("sign-in %d: %d %s", i, resp.StatusCode, body)
-			}
-			var got SignedIn
-			if err := json.Unmarshal([]byte(body), &got); err != nil {
-				t.Fatal(err)
-			}
-			if i == 0 {
-				k, err := e.q.KeyByHash(HashOf(got.Token))
-				if err != nil {
-					t.Fatal(err)
-				}
-				oldest = MadeKey{ID: k.ID, Key: got.Token, Name: k.Name}
-			}
-		}
-		sid, turn := mkDirectTurn(t, e, oldest, "tok_evict_sse")
-
-		req := e.req(t, "GET", "/api/v0/events", nil)
-		req.Header.Set("Authorization", "Bearer tok_evict_sse")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("open SSE under oldest sign-in: %d", resp.StatusCode)
-		}
-		if _, _, err := e.store.Append(event.Event{ID: "evt_ev_before", Kind: "x.evict.before", Time: clock(), Session: sid}); err != nil {
-			t.Fatal(err)
-		}
-		ready := make(chan bool, 1)
-		closed := make(chan struct{}, 1)
-		go func() {
-			sc := bufio.NewScanner(resp.Body)
-			seen := false
-			for sc.Scan() {
-				if !seen && strings.Contains(sc.Text(), "x.evict.before") {
-					seen = true
-					ready <- true
-				}
-			}
-			if !seen {
-				ready <- false
-			}
-			closed <- struct{}{}
-		}()
-		if !testwait.Recv(t, "initial event before eviction", ready) {
-			t.Fatal("stream closed before initial event")
-		}
-
-		// One more sign-in evicts oldest and must close the descendant turn's SSE stream.
-		extra := e.api.NewSignInCode()
-		if resp2, body := trade(t, e.srv, extra, e.srv.URL, nil); resp2.StatusCode != http.StatusOK {
-			t.Fatalf("evicting sign-in: %d %s", resp2.StatusCode, body)
-		}
-		testwait.Recv(t, "turn SSE closed on sign-in eviction", closed)
-		testwait.Until(t, "evicted turn removed from keyReqs.turns", func() bool {
-			_, exists := turnCount(e, turn)
-			return !exists
-		})
-	})
-
-	t.Run("direct turn revoking own ancestor via HTTP and MCP completes without deadlock", func(t *testing.T) {
-		e := newJobsEnv(t)
-		e.api.cfg.Ping = time.Hour
-		root1 := makeKeyAs(t, e, token, "self-anc-1")
-		_, turn1 := mkDirectTurn(t, e, root1, "tok_self_http")
-
-		// Open a sibling SSE stream with turn1, then revoke root1 using turn1 itself.
-		req := e.req(t, "GET", "/api/v0/events", nil)
-		req.Header.Set("Authorization", "Bearer tok_self_http")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("open sibling SSE: %d", resp.StatusCode)
-		}
-		closed := make(chan struct{}, 1)
-		go func() {
-			_, _ = io.Copy(io.Discard, resp.Body)
-			closed <- struct{}{}
-		}()
-		testwait.Until(t, "sibling SSE registered", func() bool {
-			n, _ := turnCount(e, turn1)
-			return n == 1
-		})
-
-		if code, raw := with(t, e, "tok_self_http", "DELETE", "/api/v0/keys/"+root1.ID, ""); code != http.StatusNoContent {
-			t.Fatalf("direct turn self-ancestor DELETE: %d %s, want 204", code, raw)
-		}
-		testwait.Recv(t, "sibling SSE closed after self-ancestor revoke", closed)
-
-		// Also via MCP call_api -> DELETE /api/v0/keys/{root2.ID}: must
-		// complete with 204 AND preserve Control's tool.served completion record
-		// even though the call revoked its own ancestor key.
-		root2 := makeKeyAs(t, e, token, "self-anc-2")
-		_, turn2 := mkDirectTurn(t, e, root2, "tok_self_mcp")
-		v := callAPI(t, e, "tok_self_mcp", "DELETE", "/api/v0/keys/"+root2.ID, "")
-		if dig(v, "result", "isError") == true || resultText(v) != "HTTP 204 No Content" {
-			t.Fatalf("direct turn MCP self-ancestor revoke: %v, want HTTP 204 No Content", v)
-		}
-		var foundServed bool
-		for _, ev := range kindEvents(t, e, event.ToolServed) {
-			if ev.Turn == turn2 && ev.ToolName == "call_api" && ev.ToolError != nil && !*ev.ToolError && ev.Status == http.StatusNoContent {
-				foundServed = true
-			}
-		}
-		if !foundServed {
-			t.Fatalf("tool.served missing for completed call_api self-ancestor revoke (turn %s)", turn2)
-		}
-
-		// Plain client disconnect on a live key must not clear its keyUse stamp.
-		liveKey := makeKeyAs(t, e, token, "live-disconnect")
-		if code, raw := with(t, e, liveKey.Key, "GET", "/api/v0/keys", ""); code != http.StatusOK {
-			t.Fatalf("live key warm-up: %d %s", code, raw)
-		}
-		cctx, ccancel := context.WithCancel(context.Background())
-		ccancel()
-		dreq := httptest.NewRequest("GET", e.srv.URL+"/api/v0/keys", nil).WithContext(cctx)
-		dreq.Header.Set("Authorization", "Bearer "+liveKey.Key)
-		e.api.ServeHTTP(httptest.NewRecorder(), dreq)
-		e.api.keyUse.mu.Lock()
-		_, stillStamped := e.api.keyUse.last[liveKey.ID]
-		e.api.keyUse.mu.Unlock()
-		if !stillStamped {
-			t.Fatalf("client disconnect on live key %s cleared its keyUse stamp", liveKey.ID)
-		}
-	})
-
-	t.Run("fork checkpoint wait returns 401 on ancestor revoke", func(t *testing.T) {
-		base := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-		clock := func() time.Time { return base }
-		e := newJobsEnvAt(t, clock)
-		e.api.cfg.Now = clock
-		e.api.cfg.TurnWait = time.Hour
-		const machine = "con_0123456789abcdef"
-		const ref = "fld_0123456789abcdef"
-
-		r, err := e.q.RegisterRunner(queue.DefaultTeam, "fork-runner", nil, queue.HashToken("tok-fork"),
-			&queue.Capabilities{
-				Wall:      &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy, queue.WallSandbox}},
-				Machine:   machine,
-				Inventory: &queue.Inventory{Turns: queue.Class{Total: 4}, FolderJobs: queue.Class{Total: 4}, CPUs: 4},
-				Folders:   []queue.FolderInfo{{Ref: ref, Name: "repo"}},
-			})
-		if err != nil {
-			t.Fatal(err)
-		}
-		sb := true
-		wsID := queue.NewID("ws_")
-		sID := "s_fork_wait"
-		if _, err := e.store.AppendOnce(event.Event{ID: "wc_" + wsID, Kind: event.WorkspaceCreated, Time: base,
-			Workspace: wsID, FolderRef: ref, Machine: machine, Sandbox: &sb, Mode: store.ModeCopy}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := e.store.AppendOnce(event.Event{ID: "sc_" + sID, Kind: event.SessionCreated, Time: base, Session: sID, Workspace: wsID}); err != nil {
-			t.Fatal(err)
-		}
-
-		root := makeKeyAs(t, e, token, "fork-root")
-		child := makeKeyAs(t, e, root.Key, "fork-child")
-		j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "",
-			queue.Spec{Session: ids.SessionID(sID), Workspace: ids.WorkspaceID(wsID), FolderRef: ref, Machine: machine, Isolate: true, Harness: "claude", Prompt: "run"},
-			queue.Links{KeyID: child.ID, KeyName: child.Name})
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, at, ok, _, err := e.q.Take(r.ID, time.Minute, queue.LaneInteractive)
-		if err != nil || !ok {
-			t.Fatalf("take fork turn: ok=%v err=%v", ok, err)
-		}
-		if _, _, err := e.q.Start(r.ID, at.ID, at.Number, time.Minute); err != nil {
-			t.Fatal(err)
-		}
-		e.api.cfg.RunnerTokens = fakeTurns(e.store, map[string]run.Grant{
-			"tok_fork_wait": {Session: sID, Turn: j.Turn, Root: sID, Policy: policy.Of(policy.Copy)},
-		})
-
-		type resp struct {
-			code int
-			body string
-		}
-		done := make(chan resp, 1)
-		go func() {
-			req := httptest.NewRequest("POST", e.srv.URL+"/api/v0/workspaces", strings.NewReader(`{"from":{}}`))
-			req.Header.Set("Authorization", "Bearer tok_fork_wait")
-			req.Header.Set("Content-Type", "application/json")
-			rec := httptest.NewRecorder()
-			e.api.ServeHTTP(rec, req)
-			done <- resp{rec.Code, rec.Body.String()}
-		}()
-
-		testwait.Until(t, "checkpoint ask queued", func() bool {
-			asks, err := e.q.AttemptCheckpoints(r.ID, at.ID, at.Number)
-			return err == nil && len(asks) > 0
-		})
-		seqBefore := e.store.Last()
-		if code, raw := with(t, e, token, "DELETE", "/api/v0/keys/"+root.ID, ""); code != http.StatusNoContent {
-			t.Fatalf("revoke fork-root: %d %s", code, raw)
-		}
-		got := testwait.Recv(t, "fork request returns 401", done)
-		if got.code != http.StatusUnauthorized {
-			t.Fatalf("POST /api/v0/workspaces canceled by ancestor revoke: %d %s, want 401", got.code, got.body)
-		}
-		recs, _, err := e.store.Page(seqBefore, store.Filter{}, 100, store.PageBytes)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, r := range recs {
-			if r.Kind == event.WorkspaceCreated {
-				t.Fatalf("workspace created after ancestor revoke: %+v", r)
-			}
-		}
-	})
+	}
+	two, turn := mk("own-2", "tok_mcp")
+	v := callAPI(t, e, "tok_mcp", "DELETE", "/api/v0/keys/"+two.ID, "")
+	if dig(v, "result", "isError") == true || resultText(v) != "HTTP 204 No Content" {
+		t.Fatalf("through the tool server: %v, want HTTP 204 No Content", v)
+	}
+	served := false
+	for _, ev := range kindEvents(t, e, event.ToolServed) {
+		served = served || ev.Turn == turn && ev.ToolName == "call_api" && ev.ToolError != nil && !*ev.ToolError && ev.Status == http.StatusNoContent
+	}
+	if !served {
+		t.Fatalf("tool.served missing for turn %s's call", turn)
+	}
 }
 
 // GET routes that enqueue runner jobs or append durable events must also check

@@ -167,4 +167,5 @@ push, makes it one.
 
 A 403 says why, and it is one of the three: a session, workspace or folder outside your authority;
 a brake the person set (a call switched off in `[agent_api]` of the settings, a rule, a limit in
-`[limits]`: a cost per request tree, off by default); or a route only the person calls. A 404 means no such turn, session or agent. Errors are JSON: `{"error":"..."}`.
+`[limits]`: a cost per request tree, off by default); or a route only the person calls. One that names a key that has ended means the person ended it:
+your turn goes on, but it starts no new turn. A 404 means no such turn, session or agent. Errors are JSON: `{"error":"..."}`.

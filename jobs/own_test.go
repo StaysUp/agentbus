@@ -39,7 +39,7 @@ func TestOwnLoginStartAndRecord(t *testing.T) {
 		{"a harness with no own login", true, queue.Spec{Harness: "opencode", Folder: "/x", Prompt: "hi"}, false, 400},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+			q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -114,7 +114,7 @@ func TestOwnLoginStartAndRecord(t *testing.T) {
 // P1: the quota probe's events never reached control).
 func TestOwnLoginDecidedOnceAtStart(t *testing.T) {
 	dir := t.TempDir()
-	q, err := queue.Open(filepath.Join(dir, "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(dir, "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +261,7 @@ func newOwnWorld(t *testing.T, own bool) *ownWorld {
 // the store (nil: the store itself).
 func newOwnWorldWith(t *testing.T, own bool, wrap func(*store.Store) Recorder) *ownWorld {
 	t.Helper()
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -465,7 +465,7 @@ func TestOwnLoginPartsJoined(t *testing.T) {
 // no body is kept under that call (Codex t_640640cb3ee6ed63 P1: the event
 // made InTurn pass, and the forged reply was kept for good).
 func TestOwnLoginBodyOfAnotherTurnsCallRefused(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

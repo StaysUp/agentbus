@@ -187,7 +187,7 @@ func (a *API) firstTurn(w http.ResponseWriter, r *http.Request, body *TurnReques
 			}
 			return a.afterRecord()
 		}})
-	a.answerQueued(w, job, created, err)
+	a.answerQueued(w, r, job, created, err)
 }
 
 // sessionPlan is the session a one-call first turn opens, planned and not

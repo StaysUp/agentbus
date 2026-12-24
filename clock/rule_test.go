@@ -44,7 +44,7 @@ var clockAllowed = map[string]int{
 	"folders/folders.go":     1,
 	"logfile/logfile.go":     1,
 	"models/models.go":       1,
-	"queue/queue.go":         3, // its default clock; the SQLite lock wait (busy_timeout, a guess: a retry where a transaction begins)
+	"queue/queue.go":         2, // its default clock; the SQLite lock wait (busy_timeout, a guess: a retry where a transaction begins)
 	"settings/db.go":         3, // its default clock; the SQLite lock wait (guess); the poll for changes (a pace)
 	"runner/await.go":        1, // its default clock: the pace between tries of a wait for control (Runner.clock is a test's)
 	"queue/ranon.go":         1, // the SQLite lock wait (busy_timeout, guess)

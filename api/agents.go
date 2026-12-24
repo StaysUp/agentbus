@@ -15,6 +15,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/packages"
+	"github.com/staysup/agentbus/queue"
 )
 
 // AgentList is the answer to GET /api/v0/agents.
@@ -34,9 +35,10 @@ type SavedAgent struct {
 	Access      string            `json:"access" doc:"How the harness reaches its model: subscription (the tool's own login on the machine that runs the turn), openrouter (the OpenRouter key, the secret model/openrouter), api (the vendor's API key, the secret model/<name>), or a provider: xai (the xAI API key, the secret model/xai). Each key is set with PUT /api/v0/secrets/model/<name>."`
 	Model       string            `json:"model,omitempty" doc:"The model, passed as --model. Absent: the harness's own default."`
 	KeyEnv      string            `json:"key_env,omitempty" doc:"For openrouter: the name of the variable the agent's CLI reads its key from. It holds only a placeholder: control's relay adds the key, the secret model/openrouter. Control reads no key from its environment. Never the key."`
+	KeyID       string            `json:"key_id" doc:"The id of the agent's own key, made with it: its turns act with it. It has no value, and GET /api/v0/keys lists it. Revoking it, or a key above it, ends the agent's work: it takes no new turn. Removing the agent ends it, and every key and agent made below it."`
 	From        *event.PackageRef `json:"from,omitempty" doc:"The package the agent was made from: its name and version, kept as made and read-only. Absent for an agent made without one. Nothing reads it when a turn runs: the agent's own fields are the whole agent."`
-	Mode        string            `json:"mode" doc:"What the agent may do, and every session of it: direct (acts as you: works where it is pointed, the folder as it is too, and may apply), copy (works in its own copy; you apply) or sandbox (its own copy, under the permission rules, which decide what it may run and reach). A copy or sandbox agent always works in a copy, and a sandbox agent in a sandbox workspace: a turn of it in a workspace that gives more room (one that works in the folder as it is, or a copy one for a sandbox agent) is refused with 409. Whoever opens a session never picks it. An agent saved before 0.6.15 took the mode of its latest session, or copy when it had none."`
-	Home        string            `json:"home" doc:"Whose setup the agent's harness reads: person (the person's own config folder, as before) or agent (a config folder of the agent's own on each machine that runs it, kept across its sessions, with only the tool's login shared: the local login, at its default place on that machine only, so a CODEX_HOME of the person's own is not reached). Set when the agent is created, and fixed after. An agent saved before it existed reads person."`
+	Mode        string            `json:"mode" doc:"What the agent may do, and every session of it: direct (acts as you: works where it is pointed, the folder as it is too, and may apply), copy (works in its own copy; you apply) or sandbox (its own copy, under the permission rules, which decide what it may run and reach). A copy or sandbox agent always works in a copy, and a sandbox agent in a sandbox workspace: a turn of it in a workspace that gives more room (one that works in the folder as it is, or a copy one for a sandbox agent) is refused with 409. Whoever opens a session never picks it."`
+	Home        string            `json:"home" doc:"Whose setup the agent's harness reads: person (the person's own config folder, as before) or agent (a config folder of the agent's own on each machine that runs it, kept across its sessions, with only the tool's login shared: the local login, at its default place on that machine only, so a CODEX_HOME of the person's own is not reached). Set when the agent is created, and fixed after."`
 	Created     time.Time         `json:"created"`
 	Updated     time.Time         `json:"updated"`
 }
@@ -60,11 +62,14 @@ const (
 	badNewAgent = "the body must be one JSON object with name, harness, access and mode, and optionally model, key_env, description and home; or with from, optionally with, and any of those fields"
 	badAgent    = "the body must be one JSON object with name, harness and access, and optionally model, key_env, description and mode"
 	tooManyAgs  = "too many agents; remove some first"
+	// agentMakerEnded: a running turn whose agent's key has ended makes no
+	// agent, since the new agent's key would have ended with it.
+	agentMakerEnded = "the key this agent's key would be made by has ended; no agent was saved"
 )
 
 func (a *API) saved(ag agents.Agent) SavedAgent {
 	return SavedAgent{ID: ag.ID, Name: ag.Name, Description: ag.Description, Owner: ag.Owner, Harness: ag.Harness, Access: ag.Access, Model: ag.Model,
-		KeyEnv: ag.KeyEnv, From: ag.From, Mode: ag.Mode, Home: ag.Home, Created: ag.Created, Updated: ag.Updated}
+		KeyEnv: ag.KeyEnv, KeyID: ag.KeyID, From: ag.From, Mode: ag.Mode, Home: ag.Home, Created: ag.Created, Updated: ag.Updated}
 }
 
 func (a *API) listSaved(w http.ResponseWriter, r *http.Request) {
@@ -164,13 +169,8 @@ func (a *API) createSaved(w http.ResponseWriter, r *http.Request) {
 // createAgent saves f as a new agent, made from the package from when it is
 // not nil, and writes the reply.
 func (a *API) createAgent(w http.ResponseWriter, r *http.Request, f agents.Fields, from *event.PackageRef) {
-	var ag agents.Agent
-	err := a.withLive(r, func() error {
-		var err error
-		ag, err = a.cfg.Agents.As(actorOf(r)).CreateFrom(f, from)
-		return err
-	})
-	if a.agentFailed(w, err) {
+	ag, err := a.agentsAs(r).CreateFrom(f, from)
+	if a.agentFailed(w, r, err) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, a.saved(ag))
@@ -224,13 +224,8 @@ func (a *API) updateSaved(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusBadRequest, badAgent)
 		return
 	}
-	var ag agents.Agent
-	err := a.withLive(r, func() error {
-		var err error
-		ag, err = a.cfg.Agents.As(actorOf(r)).Update(ids.AgentID(id), agents.Fields(f))
-		return err
-	})
-	if a.agentFailed(w, err) {
+	ag, err := a.agentsAs(r).Update(ids.AgentID(id), agents.Fields(f))
+	if a.agentFailed(w, r, err) {
 		return
 	}
 	writeJSON(w, http.StatusOK, a.saved(ag))
@@ -244,28 +239,30 @@ func (a *API) removeSaved(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusNotFound, noAgents)
 		return
 	}
-	remove := func() error {
-		return a.withLive(r, func() error {
-			return a.cfg.Agents.As(actorOf(r)).Remove(ids.AgentID(id))
-		})
-	}
-	// Each machine then removes the agent's own home (jobs/lifecycle.go).
-	err := a.lifecycle().Change(remove)
-	if a.agentFailed(w, err) {
+	// Its key ends with it. The key.revoked in the record then has each machine
+	// remove the agent's own home (jobs/lifecycle.go).
+	err := a.agentsAs(r).Remove(ids.AgentID(id))
+	if a.agentFailed(w, r, err) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// agentsAs is the saved agents, written by r's caller: a new agent's key is
+// made by its key, or, for a turn, by its agent's.
+func (a *API) agentsAs(r *http.Request) agents.Editor {
+	return a.cfg.Agents.As(callerRef(r), actorOf(r))
+}
+
 // agentFailed answers err, if there is one, and says whether it did.
-func (a *API) agentFailed(w http.ResponseWriter, err error) bool {
-	if writeRevoked(w, err) {
-		return true
-	}
+func (a *API) agentFailed(w http.ResponseWriter, r *http.Request, err error) bool {
 	var bad *agents.Invalid
 	switch {
 	case err == nil:
 		return false
+	case errors.Is(err, queue.ErrMakerRevoked), errors.Is(err, queue.ErrTreeRevoked) && callerOf(r).Turn != "":
+		writeError(w, http.StatusForbidden, agentMakerEnded)
+	case writeRevoked(w, err):
 	case errors.As(err, &bad):
 		writeError(w, http.StatusBadRequest, bad.Why)
 	case errors.Is(err, agents.ErrNotFound):

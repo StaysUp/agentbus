@@ -1,12 +1,14 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
 )
 
@@ -15,17 +17,19 @@ type memKeys struct {
 	mu   sync.Mutex
 	n    int
 	keys map[string]*memKey // by id
+	due  []queue.Due        // what the record is owed
 }
 
 type memKey struct {
 	k       queue.Key
 	hash    string
+	signIn  bool
 	revoked bool
 }
 
 // keysIn is q as the key store, with one key, named test, that is key: an
 // API built on a real queue keeps its keys there, as control does, so the
-// walk of a job's maker chain (queue.Live) finds them.
+// walk up a job's keys (queue.Live) finds them.
 func keysIn(q *queue.Queue, key string) *queue.Queue {
 	if _, _, err := q.CreateKey(queue.DefaultTeam, "test", false, "direct", "", HashOf(key), time.Now()); err != nil {
 		panic(err)
@@ -42,7 +46,26 @@ func keysOf(key string) *memKeys {
 	return m
 }
 
-func (m *memKeys) CreateKey(_, name string, _ bool, mode, maker, hash string, now time.Time) (queue.Key, *queue.KeyRevoke, error) {
+func (m *memKeys) CreateKey(team, name string, signIn bool, mode, maker, hash string, now time.Time) (queue.Key, *queue.Key, error) {
+	return m.CreateKeyBy(team, name, signIn, mode, maker, hash, nil, now)
+}
+
+// SettleDue gives each key's making and end to write, in order, as the queue
+// does, but for the first key's making, which control records at its start.
+func (m *memKeys) SettleDue(_ int, write func(queue.Due) error, _ func(queue.Due)) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for ; len(m.due) > 0; m.due = m.due[1:] {
+		if err := write(m.due[0]); err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
+}
+
+func (m *memKeys) CreateKeyBy(_, name string, signIn bool, mode, maker, hash string, actor json.RawMessage, now time.Time) (queue.Key, *queue.Key, error) {
 	if !queue.ValidKeyName(name) {
 		return queue.Key{}, nil, queue.ErrKeyName
 	}
@@ -51,9 +74,33 @@ func (m *memKeys) CreateKey(_, name string, _ bool, mode, maker, hash string, no
 	if m.live(maker) != nil {
 		return queue.Key{}, nil, queue.ErrMakerRevoked
 	}
+	// The acting key makes it, as in the queue: a sign-in's maker, the root for
+	// the person with none, and for a turn its agent's key, made here the
+	// first time the turn makes one.
+	root := ""
+	for id, k := range m.keys {
+		if k.k.MadeBy == "" && !k.revoked {
+			root = id
+		}
+	}
+	switch k, ok := m.keys[maker]; {
+	case maker == "":
+		maker = root
+	case !ok:
+		id := "key_of_" + maker
+		if m.keys[id] == nil {
+			m.keys[id] = &memKey{k: queue.Key{ID: id, Name: "agent of " + maker, Created: now.UTC(), Policy: mode, MadeBy: root, Agent: ids.AgentID("agent_of_" + maker)}}
+		}
+		maker = id
+	case k.signIn && k.k.MadeBy != "":
+		maker = k.k.MadeBy
+	}
 	m.n++
 	k := queue.Key{ID: fmt.Sprintf("key_%016x", m.n), Name: name, Created: now.UTC(), Policy: mode, MadeBy: maker}
-	m.keys[k.ID] = &memKey{k: k, hash: hash}
+	m.keys[k.ID] = &memKey{k: k, hash: hash, signIn: signIn}
+	if m.n > 1 {
+		m.due = append(m.due, queue.Due{What: queue.DueKeyMade, ID: k.ID, APIKey: k, Actor: actor, At: now.UnixNano()})
+	}
 	return k, nil, nil
 }
 
@@ -68,8 +115,7 @@ func (m *memKeys) KeyByHash(hash string) (queue.Key, error) {
 	return queue.Key{}, queue.ErrNotFound
 }
 
-// Live is queue.Live over memKeys' keys. It keeps no jobs, so a turn is the
-// top of its chain, as a turn no job holds is in the queue's walk.
+// Live is queue.Live over memKeys' keys.
 func (m *memKeys) Live(_, ref string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -115,48 +161,23 @@ func (m *memKeys) Keys(string) ([]queue.Key, error) {
 	return out, nil
 }
 
-func (m *memKeys) RevokeKey(_, id string, _ time.Time) (queue.Key, error) {
+func (m *memKeys) RevokeKey(team, id string, now time.Time) (queue.Key, error) {
+	return m.RevokeKeyBy(team, id, "", nil, now)
+}
+
+func (m *memKeys) RevokeKeyBy(_, id, by string, actor json.RawMessage, now time.Time) (queue.Key, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := m.live(by); err != nil {
+		return queue.Key{}, err
+	}
 	k, ok := m.keys[id]
 	if !ok || k.revoked {
 		return queue.Key{}, queue.ErrNotFound
 	}
 	k.revoked = true
+	m.due = append(m.due, queue.Due{What: queue.DueKeyRevoked, ID: id, APIKey: k.k, Actor: actor, At: now.UnixNano()})
 	return k.k, nil
-}
-
-// RevokeKeyTree revokes id; the keys below it stop working through live,
-// and are named in Below. memKeys keeps no jobs, so it stops none.
-func (m *memKeys) RevokeKeyTree(team, id string, now time.Time) (queue.KeyRevoke, error) {
-	return m.RevokeKeyTreeBy(team, id, "", now)
-}
-
-func (m *memKeys) RevokeKeyTreeBy(_, id, by string, _ time.Time) (queue.KeyRevoke, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if err := m.live(by); err != nil {
-		return queue.KeyRevoke{}, err
-	}
-	k, ok := m.keys[id]
-	if !ok || k.revoked {
-		return queue.KeyRevoke{}, queue.ErrNotFound
-	}
-	out := queue.KeyRevoke{Key: k.k}
-	for below := []string{id}; len(below) > 0; {
-		var next []string
-		for _, o := range m.keys {
-			for _, b := range below {
-				if o.k.MadeBy == b && !o.revoked {
-					out.Below = append(out.Below, o.k)
-					next = append(next, o.k.ID)
-				}
-			}
-		}
-		below = next
-	}
-	k.revoked = true
-	return out, nil
 }
 
 func (m *memKeys) KeyUsed(id string, now time.Time) error {

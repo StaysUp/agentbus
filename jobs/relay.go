@@ -231,12 +231,6 @@ const (
 // agentbus up in this process (Local).
 func (s *Server) turnCredential(j queue.Job, up Upstream) (gateway.Send, credentials.Name, *gateway.Refusal) {
 	key, status, why := s.credential(j, up)
-	// Read again after the key's status: the call's stand-in was checked
-	// when it arrived, and the record since can take a while. A revoke that
-	// committed in between gets no key handed out.
-	if why == "" && !s.treeLive(j) {
-		status, why = http.StatusUnauthorized, noTurn
-	}
 	if why != "" {
 		return nil, credentials.Name{}, refusal(status, why)
 	}

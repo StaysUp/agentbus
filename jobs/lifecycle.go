@@ -1,8 +1,9 @@
 package jobs
 
 // The life of a session's files. An archive, by the person or by retention,
-// is a session.archived in control's record, and removing a saved agent is a
-// settings.changed. Each is a decision: every machine that may hold the
+// is a session.archived in control's record. The end of an agent's key, its own
+// or one above it, ends the agent's work: that is a key.revoked, and removing an
+// agent ends its key, so it is one too. Each is a decision: every machine that may hold the
 // session's home, its workspace's copy or the agent's home then removes it,
 // and the record says what went (files.removed). Control touches no folder: it
 // queues a job for each machine (queue/remove.go).
@@ -10,13 +11,11 @@ package jobs
 // The record comes first and the jobs are made from it. CatchUp reads the
 // decisions past a cursor the record keeps, and queues each one's jobs once,
 // so a control that stopped between the event and its jobs makes them when it
-// starts. Each event says by itself that it removes something (archive_why, a
-// removed agent's key), so the first read of an older record goes through all of
-// it and finds nothing to do: an archive or a removed agent from before 0.7.2
-// removes nothing.
+// starts. The first read of an older record goes through all of it and finds
+// nothing to do: an archive from before 0.7.2 says no why, and no agent's key is
+// below a key revoked before agents had keys.
 
 import (
-	"strings"
 	"time"
 
 	"github.com/staysup/agentbus/event"
@@ -57,7 +56,7 @@ type Lifecycle struct {
 
 // lifecycleKinds are the record's decisions, each read past a cursor of its
 // own (lifecycleCursor).
-var lifecycleKinds = []event.Kind{event.SessionArchived, event.SettingsChanged}
+var lifecycleKinds = []event.Kind{event.SessionArchived, event.KeyRevoked}
 
 func lifecycleCursor(k event.Kind) string { return "lifecycle/" + string(k) }
 
@@ -159,17 +158,18 @@ func (l *Lifecycle) decided(k event.Kind, e store.KindEvent) error {
 		}
 		return l.archived(e)
 	}
-	if e.Setting != settings.SettingAgents {
-		return nil
+	// The home of every agent whose key this ended goes, once no turn of it is
+	// left (queue/remove.go).
+	below, removed, err := l.Queue.AgentsBelow(queue.DefaultTeam, e.KeyID)
+	if err != nil {
+		return err
 	}
-	for _, key := range e.Keys {
-		// Only the removal itself names its agent so (settings.RemovedKey): not
-		// the agent's making or an edit, and no removal from before 0.7.2.
-		id, removed := strings.CutSuffix(key, settings.RemovedKey)
-		if !removed {
-			continue
+	for _, id := range below {
+		why := event.RemovedKeyRevoked
+		if removed[id] {
+			why = event.RemovedAgentRemoved
 		}
-		if err := l.queue(queue.Removal{Event: e.ID, Seq: e.Seq, Why: event.RemovedAgentRemoved, Agent: ids.AgentID(id)}, ""); err != nil {
+		if err := l.queue(queue.Removal{Event: e.ID, Seq: e.Seq, Why: why, Agent: id}, ""); err != nil {
 			return err
 		}
 	}
@@ -223,7 +223,11 @@ func (l *Lifecycle) queue(r queue.Removal, machine string) error {
 		return err
 	}
 	for _, m := range gone {
-		e := removedEvent("evt_rm_"+r.Event+"_"+m, r, m, queue.RemovedFiles{}, queue.MachineRemovedWhy, l.Queue.Now().UTC())
+		id := "evt_rm_" + r.Event + "_" + m
+		if r.Agent != "" {
+			id += "_" + string(r.Agent) // one key's end may end several agents
+		}
+		e := removedEvent(id, r, m, queue.RemovedFiles{}, queue.MachineRemovedWhy, l.Queue.Now().UTC())
 		if _, err := l.Record.AppendOnce(e); err != nil {
 			return err
 		}

@@ -31,7 +31,7 @@ func TestTurnRecordsItsTree(t *testing.T) {
 	other := job(t, q, "")
 	// An asked turn that continues another session belongs to the asker's
 	// tree; that session's own turn stays in its own.
-	cont, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Session: ids.SessionID(other.Session), Prompt: "go on"},
+	cont, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Session: ids.SessionID(other.Session), Prompt: "go on"},
 		asked(parent.Session, parent.Turn, parent.Session, 1), testLimits, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -56,7 +56,7 @@ func TestCostCountsTheTreesTurnsOnly(t *testing.T) {
 	q.ReadCostWith(costs(spent))
 	lim := testLimits
 	lim.MaxCostUSD = 1
-	cont, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Session: ids.SessionID(other.Session), Prompt: "go on"},
+	cont, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Session: ids.SessionID(other.Session), Prompt: "go on"},
 		asked(parent.Session, parent.Turn, parent.Session, 1), lim, nil)
 	if err != nil {
 		t.Fatalf("continuing a session another tree spent in: %v, want allowed", err)
@@ -71,7 +71,7 @@ func TestCostCountsTheTreesTurnsOnly(t *testing.T) {
 		t.Fatalf("past the cost cap: %v, want the cost cap", err)
 	}
 	// The person's own turn is held to no cap.
-	if _, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Session: ids.SessionID(parent.Session), Prompt: "mine"}, Links{}, lim, nil); err != nil {
+	if _, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Session: ids.SessionID(parent.Session), Prompt: "mine"}, Links{}, lim, nil); err != nil {
 		t.Fatalf("the person's own turn past the cap: %v", err)
 	}
 }

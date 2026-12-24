@@ -80,13 +80,51 @@ A turn never gets an API key from AgentBus. It gets a token of its own.
 the turns it starts, the keys it makes and the copies it applies or closes. The
 service log has a line for every call it makes, reads included.
 
-**Revoking a key.** `DELETE /api/v0/keys/{id}` works on any key, the last one
-too. It also ends every key and sign-in code made below it. It stops the turns
-that key and those keys started, with the turns they asked for. From then on
-control refuses those turns, and adds no stored key to their calls. After a
-leak, look in the record and the service log for what the key did. A revoke does
-not undo it: machines it approved, triggers it registered and changes its turns
-made all stay.
+**The tree of keys.** Every key names the key that made it. Your first key is the
+root, and every other key leads up to it. What a cockpit sign-in makes is made
+by the key that made the sign-in, so signing in again ends nothing.
+
+**An agent's key.** Every agent has a key of its own, made with it. The agent's
+turns act with it. It has no value, so nobody can use it from outside. What an
+agent's turn makes, a key or another agent, is below that agent's key. `GET
+/api/v0/keys` lists it with the agent's id.
+
+**Revoking a key.** `DELETE /api/v0/keys/{id}` works on any key. The key, and
+every key made below it, is refused from its next use, and so is a sign-in code
+it made. An agent whose key ended takes no new turn: one that waited is
+cancelled, and its homes are removed from its machines. A turn of it that runs
+finishes, and its own calls work until it ends. But it can no longer ask for
+work: not for a turn, and not for an apply or another job on your folder.
+Removing an agent ends its key in the same way. Revoking the root key ends every
+key and every agent.
+
+**A turn acts with its agent's key.** The key that asked for the turn is checked
+once, when it asks. After that it is a name in the record.
+
+**After a leak,** revoke the key. That stops the key. It does not stop what the
+key started:
+
+- Turns it started go on. Turns that wait still start.
+- What those turns made stays: keys, agents and triggers (`ons`). They are below
+  the agent's key, not the leaked one.
+- Machines it approved and changes its turns made stay too.
+
+To find and stop them:
+
+1. Read the record from its start with `GET /api/v0/events?store=ID&after=0`.
+   The store id is in the answer to `GET /api/v0/turns`. Each `turn.asked` event
+   names a turn and, as `key_id`, the key that asked first. The turns that turn
+   asked for name the same key.
+2. Stop each one that waits or runs: `POST /api/v0/turns/{id}/stop`.
+3. Look there for what the turns made. A `key.created`, `settings.changed` or
+   `on.registered` event says in `by` which turn or key made it. Revoke the keys,
+   remove the agents, and remove the triggers with `DELETE /api/v0/ons/{id}`.
+4. If you cannot tell what an agent made, remove the agent. That ends
+   every key, agent and trigger it made.
+5. Read the service log for the key's own calls, reads included.
+
+A leaked cockpit sign-in makes keys and agents below the key that made the
+sign-in. Revoking the sign-in does not end them, so look for those too.
 
 **Getting back in.** Run `agentbus open` on the machine. It prints a one-time
 sign-in link and needs no key. It works through a socket in the data folder,
@@ -310,10 +348,13 @@ make one of them worse is.
 ### Keys and revokes
 
 - **A key that a Direct turn makes keeps working after the turn ends.** Revoke
-  it, or a key above it.
-- **A revoke does not cut off a turn on a tool's own login at once.** Control
-  refuses its API calls. Its model calls go straight from its machine to the
-  vendor, until the runner there stops the turn.
+  it, or a key above it, or remove the agent.
+- **A revoke does not cut off work the key asked for.** Its turns run, those that
+  wait too, with their model calls and their calls to the API. A request that was open, such as
+  an event stream, stays open until it closes: whoever holds a leaked key's
+  stream reads new events until then. Restarting `agentbus up` closes them all.
+- **Agents do not come back when the root key is revoked.** `agentbus open`
+  signs you in again below a new root key, and you make your agents again.
 - **A revoke cannot take back what already left.** A model call already sent
   still gets its reply. A message already handed to a working turn may still
   reach that turn's model.

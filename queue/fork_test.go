@@ -46,7 +46,7 @@ func TestForkGoesToTheSourcesRunner(t *testing.T) {
 // workspace's turn end queues nothing.
 func TestForkIsPutAwayWhenItsTurnEnds(t *testing.T) {
 	c := &clock{t: time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)}
-	q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), c.now, "own_0123456789abcdef")
+	q, err := openRooted(filepath.Join(t.TempDir(), "jobs.db"), c.now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

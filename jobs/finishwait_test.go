@@ -40,7 +40,7 @@ func (r *heldRecord) AppendOnce(e event.Event) (bool, error) {
 // caller's leaving ends the wait. (Flake shape 1, 2026-12-20: under load the
 // finisher's pass outlasted the route's own 5 s limit, FinishWait, a guess.)
 func TestFinishWaitsForTheFinisherAsLongAsTheCaller(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestFinishWaitsForTheFinisherAsLongAsTheCaller(t *testing.T) {
 // runner heard "not found" for a finish that was taken (Fable's review,
 // 2026-12-23).
 func TestFinishAnswersAJobDroppedAsItEnded(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

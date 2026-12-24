@@ -197,8 +197,7 @@ func (g *gitPlaces) enter(c *caller) (free func(), full string) {
 }
 
 // whileTurnRuns is r's context, ended too when its turn's token stops
-// working: the turn ended, or a key above it was revoked (keyRequests ends
-// r's own context then). The record says a turn ended (turnwait.go); the
+// working, as the turn ended. The record says a turn ended (turnwait.go); the
 // connection may not, since a body the service has stopped taking is not
 // read, and an unread connection does not show that git closed it. Once it
 // ends, no read or write of the connection waits any more. leave must be

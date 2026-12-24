@@ -40,7 +40,7 @@ func (s *Store) identify(x execer, e *event.Event) error {
 		// its start from the job (jobs/record.go): every event of the turn
 		// names them, a call control's relay stored too, and none keeps a
 		// sender's own.
-		e.KeyID, e.KeyName, e.Policy = seed.KeyID, seed.KeyName, seed.Policy
+		e.KeyID, e.KeyName, e.AgentKeyID, e.Policy = seed.KeyID, seed.KeyName, seed.AgentKeyID, seed.Policy
 		e.Message = seed.Message
 		e.From, err = s.messageCaller(x, seed.Origin, map[string]bool{e.Session + "/" + turn: true})
 		// The person, through the API key control bound to the turn's job

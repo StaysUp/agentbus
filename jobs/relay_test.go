@@ -89,13 +89,12 @@ func TestExchangeOfRunner(t *testing.T) {
 	}
 }
 
-// A turn below a revoked key gets no stored key, read when the credential is
-// read: its stand-in was checked when the call came in, and a revoke may
-// commit while the call waits on the record or a renewal (private report,
-// 2026-12-18, item 7).
-func TestRevokedTreeGetsNoKey(t *testing.T) {
+// A turn that runs when its key is revoked finishes, and its model calls keep
+// their key until it ends (DESIGN_policy.md section 5): the relay reads no key
+// of the tree.
+func TestARevokedKeysRunningTurnKeepsItsModelKey(t *testing.T) {
 	src := keyStore(t, map[string]string{"anthropic": fakeAnthKey})
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,9 +117,8 @@ func TestRevokedTreeGetsNoKey(t *testing.T) {
 	if _, err := q.RevokeKey(queue.DefaultTeam, k.ID, now); err != nil {
 		t.Fatal(err)
 	}
-	send, _, refused := s.turnCredential(j, up)
-	if refused == nil || refused.Status != http.StatusUnauthorized || send != nil {
-		t.Fatalf("after the revoke: refusal %+v, a key sent %v", refused, send != nil)
+	if send, _, refused := s.turnCredential(j, up); refused != nil || send == nil {
+		t.Fatalf("after the revoke: refusal %+v, a key sent %v; want the key", refused, send != nil)
 	}
 }
 
@@ -130,7 +128,7 @@ func TestRevokedTreeGetsNoKey(t *testing.T) {
 // request the relay holds never carries it.
 func TestAPIKeyToItsOwnVendor(t *testing.T) {
 	src := keyStore(t, map[string]string{"anthropic": fakeAnthKey, "openai": fakeOAIKey})
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +183,7 @@ func TestAPIKeyNotSetSaysWhere(t *testing.T) {
 	vendor := newSentTo(t)
 	up := keyUpstream(t, vendor.url, "claude", "anthropic", "X-Api-Key")
 	up.Via = vendor.via
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

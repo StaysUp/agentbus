@@ -282,8 +282,7 @@ func (a *API) waitForTurn(w http.ResponseWriter, r *http.Request, id string) boo
 		select {
 		case <-t.wake:
 		case <-r.Context().Done():
-			// The caller went, or their key was revoked (keyRequests), which
-			// is answered 401. A caller who went is still answered, with the
+			// The caller went. They are still answered, with the
 			// turn as it stands: an app goes on with its steps when its
 			// caller goes, and a step with no status reads as an empty 200.
 			return a.mayStillRead(w, r, id)

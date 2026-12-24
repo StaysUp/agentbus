@@ -160,7 +160,7 @@ func TestDueFactsAreRecordedOnceInOrder(t *testing.T) {
 func TestDueFactsSurviveAStop(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "jobs.db")
 	open := func() *queue.Queue {
-		q, err := queue.Open(path, nil, "own_0123456789abcdef")
+		q, err := openQueue(path, nil, "own_0123456789abcdef")
 		if err != nil {
 			t.Fatal(err)
 		}

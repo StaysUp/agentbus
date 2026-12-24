@@ -1,0 +1,136 @@
+// How v071.tar.gz was made: a test of tag v0.7.1 itself, so the data is what that
+// release wrote. Put this in cmd/agentbus/makefixture_integration_test.go of a tree
+// of that tag. The databases hold key hashes, never a value.
+
+//go:build integration
+
+package main
+
+// Makes the 0.7.1 data folder the upgrade's tests start from. Run in a tree of
+// tag v0.7.1:
+//   FIXTURE_OUT=dir go test -tags integration -run TestMakeUpgradeFixture ./cmd/agentbus
+
+import (
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/staysup/agentbus/folders"
+	"github.com/staysup/agentbus/queue"
+)
+
+func TestMakeUpgradeFixture(t *testing.T) {
+	out := os.Getenv("FIXTURE_OUT")
+	if out == "" {
+		t.Skip("FIXTURE_OUT is not set")
+	}
+	dir := t.TempDir()
+	work := realTemp(t)
+	x := startServerEnv(t, nil, "claude")
+	lead, builder, boxed, gone := saveAgentOf(t, x, "Lead", "direct"), saveAgentOf(t, x, "Builder", "copy"), saveAgentOf(t, x, "Boxed", "sandbox"), saveAgentOf(t, x, "Gone", "direct")
+	mk := func(tok, name string) (id, key string) {
+		code, raw := doAs(t, x, tok, "POST", "/api/v0/keys", map[string]any{"name": name})
+		var k struct{ ID, Key string }
+		if code != 201 || json.Unmarshal(raw, &k) != nil {
+			t.Fatalf("key %s: %d", name, code)
+		}
+		return k.ID, k.Key
+	}
+	script, scriptKey := mk(x.tok, "script")
+	child, _ := mk(scriptKey, "child")
+	leaked, leakedKey := mk(x.tok, "leaked")
+	below, _ := mk(leakedKey, "below leaked")
+	outF := func(n string) string { return filepath.Join(dir, n) }
+	steps := map[string]any{
+		"lead one": []map[string]any{{"post": `/api/v0/keys {"name":"made by Lead"}`, "out": outF("lead")}},
+		"gone one": []map[string]any{{"post": `/api/v0/keys {"name":"made by Gone"}`, "out": outF("gone")}},
+	}
+	raw, _ := json.Marshal(steps)
+	x.setAgentEnv("ABTEST_FAKE_STEPS="+string(raw), `ABTEST_FAKE_STDOUT={"type":"result","session_id":"old","result":"done"}`)
+	run := x.startRunner(x.base, "box", work)
+	x.waitFolders(1)
+	f := x.folders()[0]
+	done := func(st turnStart) {
+		waitFor(t, "turn "+st.Turn, func() bool { return x.turnState(st.Turn) == queue.TurnCompleted })
+	}
+	sLead, _ := sessionIn(t, x, f, "direct")
+	done(startAs(t, x, scriptKey, sLead, lead, "lead one"))
+	sBuilder, wBuilder := sessionIn(t, x, f, "copy")
+	done(startAs(t, x, x.tok, sBuilder, builder, "builder one"))
+	sBoxed, wBoxed := sessionIn(t, x, f, "sandbox")
+	done(startAs(t, x, x.tok, sBoxed, boxed, "boxed one"))
+	sGone, _ := sessionIn(t, x, f, "direct")
+	done(startAs(t, x, x.tok, sGone, gone, "gone one"))
+	sBare, _ := sessionIn(t, x, f, "direct")
+	done(startAs(t, x, x.tok, sBare, "claude", "bare one"))
+	// The copies go, so the upgraded control's runner makes them afresh.
+	for _, ws := range []string{wBuilder, wBoxed} {
+		if code, b := x.post("/api/v0/workspaces/"+ws+"/close", nil); code/100 != 2 {
+			t.Fatalf("close: %d %s", code, b)
+		}
+		waitFor(t, "close of "+ws, func() bool { _, b := x.get("/api/v0/workspaces/" + ws); return strings.Contains(string(b), `"closed"`) })
+	}
+	code, b := doAs(t, x, scriptKey, "POST", "/api/v0/ons", map[string]any{"event": "turn.completed", "filter": map[string]any{"session": sBuilder}, "session": sLead, "report": "every"})
+	if code != 201 {
+		t.Fatalf("on: %d %s", code, b)
+	}
+	var on struct{ ID string }
+	_ = json.Unmarshal(b, &on)
+	_ = run.Process.Signal(syscall.SIGTERM)
+	_, _ = run.Process.Wait()
+	waiting := startAs(t, x, scriptKey, sLead, lead, "waits over the upgrade")
+	if code, b := x.do("DELETE", "/api/v0/agents/"+gone, nil); code != http.StatusNoContent {
+		t.Fatalf("remove Gone: %d %s", code, b)
+	}
+	if code, b := x.do("DELETE", "/api/v0/keys/"+leaked, nil); code != http.StatusNoContent {
+		t.Fatalf("revoke leaked: %d %s", code, b)
+	}
+	code, cb := x.post("/api/v0/signin/codes", nil)
+	var c struct{ Code string }
+	if code != 200 || json.Unmarshal(cb, &c) != nil {
+		t.Fatalf("code: %d", code)
+	}
+	req, _ := http.NewRequest("POST", x.base+"/api/v0/signin", strings.NewReader(`{"code":"`+c.Code+`"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", x.base)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("sign in: %v %v", resp, err)
+	}
+	resp.Body.Close()
+	x.whileStopped(func() {
+		for _, n := range []string{"jobs.db", "settings.db", "events.db"} {
+			db, err := sql.Open("sqlite", filepath.Join(x.serverHome, n))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n == "settings.db" {
+				// As in a folder from before new folders started blank: codex
+				// is a default nobody changed, and agy one the person removed.
+				for _, s := range []string{`DELETE FROM agents WHERE id = 'codex'`, `UPDATE agents SET data = '{"removed_by":"person"}' WHERE id = 'agy'`} {
+					if _, err := db.Exec(s); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			dst := filepath.Join(out, n)
+			os.Remove(dst)
+			if _, err := db.Exec(`VACUUM INTO ?`, dst); err != nil {
+				t.Fatal(err)
+			}
+			db.Close()
+		}
+		m, _ := json.MarshalIndent(map[string]any{"folder_ref": folders.Ref(work), "machine": f.Machine,
+			"agents":   map[string]string{"Lead": lead, "Builder": builder, "Boxed": boxed, "Gone": gone},
+			"sessions": map[string]string{"Lead": sLead, "Builder": sBuilder, "Boxed": sBoxed, "Gone": sGone, "claude": sBare},
+			"keys":     map[string]string{"script": script, "child": child, "leaked": leaked, "below leaked": below}, "on": on.ID, "waiting": waiting.Turn}, "", "  ")
+		if err := os.WriteFile(filepath.Join(out, "fixture.json"), append(m, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	})
+}

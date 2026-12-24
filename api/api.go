@@ -217,8 +217,6 @@ type API struct {
 	signin signIns
 	// keyUse throttles keys' last_used writes (keys.go).
 	keyUse keyUses
-	// keyReqs are each key's requests in flight, ended by its revoke.
-	keyReqs keyRequests
 	// gitPlaces are the git requests under way (integrationgit.go).
 	gitPlaces gitPlaces
 	// turnWaits are the reads waiting for a turn to end (turnwait.go).
@@ -528,50 +526,7 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if g.KeyID != "" {
-		// Ended by a revoke of its key (keyRequests).
-		ctx, cancel := context.WithCancel(r.Context())
-		defer cancel()
-		defer a.keyReqs.add(g.KeyID, cancel)()
-		// Read again now that a revoke finds this request: one that landed
-		// between authorized above and add found none to end.
-		if !a.keyActive(r, g.KeyID) {
-			writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
-			return
-		}
-		if ctx.Err() == nil {
-			a.noteKeyUse(g.KeyID)
-		}
-		// A revoke that landed after keyActive (for example while noteKeyUse
-		// wrote last_used) canceled ctx through keyReqs; refuse before routing.
-		// Always write 401: internal call_api, MCP and app requests share the
-		// outer key request's context and treat an unwritten status 0 as OK.
-		if ctx.Err() != nil {
-			if r.Context().Err() == nil || a.revoked(r) {
-				a.keyUse.forget(g.KeyID)
-			}
-			writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
-			return
-		}
-		r = r.WithContext(ctx)
-	} else if g.Turn != "" {
-		// Ended by a revoke of an ancestor key (keyRequests).
-		ctx, cancel := context.WithCancel(r.Context())
-		defer cancel()
-		defer a.keyReqs.addTurn(g.Turn, cancel)()
-		// Read again now that a revoke finds this request: one that landed
-		// between authorized above and addTurn found none to end.
-		if a.cfg.Keys != nil && a.cfg.Keys.Live(queue.DefaultTeam, g.Turn) != nil {
-			writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
-			return
-		}
-		// A revoke that landed right after Live canceled ctx through keyReqs;
-		// refuse before routing, while leaving a pre-canceled client context
-		// alone so server-side app steps still complete on disconnect.
-		if r.Context().Err() == nil && ctx.Err() != nil {
-			writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
-			return
-		}
-		r = r.WithContext(ctx)
+		a.noteKeyUse(g.KeyID)
 	}
 	noteCaller(r, g)
 	a.route(w, r, g)
@@ -598,11 +553,6 @@ func (a *API) authorized(r *http.Request) (g run.Grant, ok bool) {
 	}
 	if a.cfg.RunnerTokens != nil {
 		if g, ok = a.cfg.RunnerTokens(got); ok {
-			// A turn's token holds only while its maker chain is live
-			// (queue.Live): a turn below a revoked key is refused.
-			if a.cfg.Keys != nil && a.cfg.Keys.Live(queue.DefaultTeam, g.Turn) != nil {
-				return run.Grant{}, false
-			}
 			return g, true
 		}
 	}
@@ -908,9 +858,6 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Context().Err() != nil {
-		if a.revoked(r) {
-			writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
-		}
 		return
 	}
 	h := w.Header()
