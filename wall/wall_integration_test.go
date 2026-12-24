@@ -511,11 +511,16 @@ func TestRealSrtWatchesFiles(t *testing.T) {
 	var said []string
 	for lines := bufio.NewScanner(out); lines.Scan(); {
 		said = append(said, lines.Text())
-		if lines.Text() != "ready" {
-			continue
+		// The last file is made only once the first is told, so a hidden name
+		// told late, in the first one's batch, still comes before the end.
+		var files []string
+		switch lines.Text() {
+		case "ready":
+			files = []string{filepath.Join(data, "hidden-name"), filepath.Join(copyDir, "first")}
+		case "saw agentbus-copies/ws_a/first":
+			files = []string{filepath.Join(copyDir, "last")}
 		}
-		// The hidden name first, so it would be told before the last one.
-		for _, f := range []string{filepath.Join(data, "hidden-name"), filepath.Join(copyDir, "last")} {
+		for _, f := range files {
 			if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
 				t.Error(err)
 			}
