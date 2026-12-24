@@ -333,3 +333,73 @@ func TestTurnEndsWhileTurnsEnd(t *testing.T) {
 		}
 	}
 }
+
+// hookRecord runs during once, inside the first append: after a pass has
+// read what is due, and before it returns.
+type hookRecord struct {
+	Appender
+	during func()
+}
+
+func (h *hookRecord) AppendOnce(e event.Event) (bool, error) {
+	if during := h.during; during != nil {
+		h.during = nil
+		during()
+	}
+	return h.Appender.AppendOnce(e)
+}
+
+// A turn asked and canceled while a tick writes what is due may not be in
+// that write. Its end waits for the next tick, which writes the ask first,
+// also when the write takes longer than the grace period, and when the wall
+// clock is set back during it, so that the end's time is long past.
+func TestTurnEndedWhileDueIsWrittenWaitsForItsAsk(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		before, after time.Duration // how the clock moves before the turn ends, and after
+	}{
+		{name: "slow write", after: TurnEndedGrace + time.Second},
+		{name: "clock set back", before: -time.Hour},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newEndsRig(t)
+			r.ends.Now = func() time.Time { wall, _ := r.now(); return wall }
+			r.create() // its turn.asked is what the first tick writes
+			var j queue.Job
+			rec := &hookRecord{Appender: r.st, during: func() {
+				r.set(c.before)
+				j = r.end()
+				r.set(c.after)
+			}}
+			tick := func() {
+				t.Helper()
+				if _, err := RecordDueAndEnds(r.q, rec, nil, r.ends, 200); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tick()
+			r.want("in the tick that did not write its ask")
+			tick()
+			r.set(2 * time.Hour)
+			tick()
+			r.want("once its grace is over", j)
+			recs, err := r.st.After(0, store.Filter{Only: true, Kinds: []string{string(event.TurnAsked), string(event.TurnEnded)}}, 100)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var order []event.Kind
+			for _, rec := range recs {
+				var e event.Event
+				if err := json.Unmarshal(rec.Data, &e); err != nil {
+					t.Fatal(err)
+				}
+				if e.Turn == j.Turn {
+					order = append(order, e.Kind)
+				}
+			}
+			if want := []event.Kind{event.TurnAsked, event.TurnEnded}; !slices.Equal(order, want) {
+				t.Fatalf("the turn's events are %v, want %v", order, want)
+			}
+		})
+	}
+}
