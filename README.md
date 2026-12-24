@@ -175,8 +175,12 @@ Install again the way you installed, then restart `agentbus up`:
 - **Install script:** run the same `curl ... | sh` line. It replaces the binary.
 - **Homebrew:** `brew upgrade staysup/tap/agentbus`.
 
-Your data folder, sessions and settings stay as they are. If you run runners on other machines,
+Your sessions and settings stay as they are. If you run runners on other machines,
 upgrade them too: control refuses a runner on an older protocol.
+
+From before 0.7.3: stop agentbus and run `upgrade073 ~/.local/share/agentbus` once, then start again.
+The program comes with the release and copies your jobs database first. Until then the new version
+does not start on that folder, and it prints the command to run.
 
 From before 0.7.1: each runner keeps its own folder, `~/.local/share/agentbus-runner` (or
 `AGENTBUS_RUNNER_HOME`). `agentbus up` starts only once the machine's id and sign-in are moved there.

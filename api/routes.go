@@ -107,6 +107,7 @@ type param struct {
 type reply struct {
 	status  int
 	doc     string
+	name    string // for a shared error reply: its name in components.responses
 	body    any    // a zero value of the JSON type; nil means Error
 	stream  bool   // text/event-stream
 	raw     bool   // application/json of any shape, sent as stored
@@ -139,7 +140,7 @@ var (
 	stopping    = fail(http.StatusServiceUnavailable, "The service is stopping.")
 	badRequest  = fail(http.StatusBadRequest, "The request is refused; error says why.")
 	// A folder job a turn asks for (writeJobKeyEnded).
-	jobKeyEnded = fail(http.StatusForbidden, "The key of the agent whose turn asks has ended: error names it. Nothing was done.")
+	jobKeyEnded = fail(http.StatusForbidden, "The key of the agent whose turn asks, or one above it, has ended: error names it. Nothing was done.")
 	noSession   = fail(http.StatusNotFound, "No such session.")
 	mismatch    = ok(http.StatusConflict, StoreMismatch{}, "The cursor belongs to another store. Start over from the snapshot.")
 
@@ -414,7 +415,7 @@ var routes = slices.Concat([]route{
 			"The reply waits up to 15 seconds for that machine. The answer is kept nowhere: each request asks the machine again.",
 		query: []param{{name: "session", doc: turnSessionDoc}},
 		replies: []reply{ok(200, TurnProcesses{}, "The processes the turn started that run now."), badRequest,
-			fail(403, "The caller may not read this turn: a turn token reads the turns of the sessions in its authority, by the usual read rules. Or the asking turn's agent's key has ended: error names it."),
+			fail(403, "The caller may not read this turn: a turn token reads the turns of the sessions in its authority, by the usual read rules. Or the asking turn's agent's key, or one above it, has ended: error names it."),
 			fail(404, "No such turn."),
 			fail(409, "The machine's runner could not list its processes, or it runs a build of AgentBus before this route; error says why."),
 			tooMany, fail(503, "The machine that ran the turn is offline: its runner has not been seen for a minute."),
@@ -624,7 +625,7 @@ var routes = slices.Concat([]route{
 			"It is an on over the session (GET /api/v0/ons lists it, by the opening turn), held to that turn's caps as POST /api/v0/ons is, and that turn may remove it with DELETE /api/v0/ons/{id}. A retry with idempotency_key makes no second one. A session an API key opens reports to no session.",
 		body: SessionRequest{},
 		replies: createReplies(ok(201, CreateSessionResponse{}, "The session."), ok(202, MachineAction{}, "A session made from a typed folder: its check (kind folder.check) is queued, and its machine's runner has not registered the folder yet. Send the same request again."), fail(404, "No such workspace (none made, and no folder check of this service makes it), or this service keeps no queue."),
-			fail(403, "A turn token with no workspace to create a session in, or a workspace or folder outside its reach. Or the asking turn's agent's key has ended: error names it."), tooMany,
+			fail(403, "A turn token with no workspace to create a session in, or a workspace or folder outside its reach. Or the asking turn's agent's key, or one above it, has ended: error names it."), tooMany,
 			fail(503, "A typed folder's machine (the one named, or every machine) is offline: error says which. Send it again once the machine's runner runs.")),
 		// The handler checks the named workspace exists (404).
 		at:    atBody,
@@ -930,7 +931,7 @@ var routes = slices.Concat([]route{
 		doc:     machineActionsDoc(),
 		body:    MachineActionRequest{},
 		replies: []reply{ok(202, MachineAction{}, "The action, queued."), badRequest,
-			fail(403, "The token's grant does not hold the kind's class, or a turn token may not reach that machine. Or the asking turn's agent's key has ended: error names it."),
+			fail(403, "The token's grant does not hold the kind's class, or a turn token may not reach that machine. Or the asking turn's agent's key, or one above it, has ended: error names it."),
 			fail(404, "This service keeps no queue."), fail(409, "idempotency_key already asked for another action, or on another machine."),
 			tooMany, fail(503, "The machine named, or every machine, is offline."), storeFailed},
 		serve: plain((*API).startMachineAction)},
