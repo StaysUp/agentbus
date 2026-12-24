@@ -56,6 +56,7 @@ part. Your shell has no AgentBus program and no address of this API: call the to
 ```
 call_api GET /api/v0/turns                      # this session's turns, newest first
 call_api GET /api/v0/turns/T                    # one turn: state, cost, prompt and reply
+call_api GET /api/v0/costs?by=agent             # what each agent cost; also acting_key, starting_key, session, turn
 call_api POST /api/v0/workspaces/W/apply        # Direct turns, as allowed: put W's changes in the person's folder
 call_api POST /api/v0/turns/T/stop              # stop a queued or running turn
 call_api GET /api/v0/turns/T/diff               # a turn's summary: counts, cost, apply state

@@ -102,6 +102,13 @@ CREATE INDEX IF NOT EXISTS events_replies ON events(kind, session, turn, COALESC
 	json_extract(data, '$.usage.cache_write_30m_tokens'), json_extract(data, '$.usage.cache_write_12h_tokens'),
 	json_extract(data, '$.usage.output_incomplete'), json_extract(data, '$.cost_usd'), json_extract(data, '$.cost_complete'))
 	WHERE kind = 'model.responded';
+-- Every field of a reply a cost is summed by (costsSQL), by the reply's time,
+-- so a week's cost reads that week's entries and no reply's row.
+CREATE INDEX IF NOT EXISTS events_costs ON events(kind, time, session, turn,
+	json_extract(data, '$.key_id'), json_extract(data, '$.agent_key_id'), json_extract(data, '$.to'),
+	json_extract(data, '$.model'), json_type(data, '$.usage'),
+	json_extract(data, '$.cost_usd'), json_extract(data, '$.cost_complete'))
+	WHERE kind = 'model.responded';
 -- A model call is one turn's: its first event claims its exchange here, in
 -- the same step as the event's write (appendIn), and an event of another
 -- turn naming it is never stored (ErrCallOfAnotherTurn). A schema rule, so

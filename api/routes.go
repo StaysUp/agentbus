@@ -355,6 +355,7 @@ var routes = slices.Concat([]route{
 			fail(http.StatusGone, "The body named one turn (turn), a form removed in 0.6.8: watch the turn's session instead.")},
 		at:    atBody,
 		serve: plain((*API).registerOn)},
+	costsRoute,
 	{method: "GET", path: "/api/v0/ons", op: "listOns", level: policy.Read, in: inItems, res: policy.Session,
 		at:      atList,
 		tag:     "Reactions",

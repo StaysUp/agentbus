@@ -543,9 +543,10 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	// git passed on to an integration's service, which starts no turn.
 	// 107 with GET and PATCH /api/v0/keys/{id}, GET /api/v0/keys/me and GET
 	// /api/v0/keys/{id}/made (0.7.3): a key read, changed, and what it made,
-	// which start no turn.
-	if len(ops) != 107 {
-		t.Errorf("%d endpoints, want 107: %v", len(ops), ops)
+	// which start no turn. 108 with GET /api/v0/costs (0.7.3), a read of
+	// what work cost, which starts no turn.
+	if len(ops) != 108 {
+		t.Errorf("%d endpoints, want 108: %v", len(ops), ops)
 	}
 	for _, want := range []string{"POST /api/v0/turns", "GET /api/v0/turns", "GET /api/v0/turns/{id}", "POST /api/v0/turns/{id}/stop",
 		"GET /api/v0/turns/{id}/diff", "GET /api/v0/workspaces/{id}/changes", "POST /api/v0/workspaces/{id}/apply",

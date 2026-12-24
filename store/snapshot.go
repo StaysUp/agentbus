@@ -309,8 +309,13 @@ func title(text string) string {
 // drops reads the events.dropped up to seq hi: all is true when one said every
 // session lost events, and named holds each session one listed.
 func (s *Store) drops(hi int64) (all bool, named map[string]bool, err error) {
+	return s.dropsWhere(`seq <= ?`, hi)
+}
+
+// dropsWhere is drops over the events.dropped that where picks.
+func (s *Store) dropsWhere(where string, args ...any) (all bool, named map[string]bool, err error) {
 	rows, err := s.r.Query(`SELECT json_extract(data, '$.all_sessions'), json_extract(data, '$.sessions')
-		FROM events WHERE seq <= ? AND kind = 'events.dropped'`, hi)
+		FROM events INDEXED BY events_kind WHERE kind = 'events.dropped' AND `+where, args...)
 	if err != nil {
 		return false, nil, fmt.Errorf("store: read drops: %w", err)
 	}

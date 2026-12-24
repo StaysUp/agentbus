@@ -56,6 +56,21 @@ func TestPriceBuiltin(t *testing.T) {
 			InputTokens: 1000, OutputTokens: 2000, CacheReadTokens: 3000,
 			CacheWrite5mTokens: 4000, CacheWrite1hTokens: 5000,
 		}, 0.0523, true},
+		// 5.6 costs what 5.5 does, class by class. Opus: 1000*4 + 2000*20 +
+		// 3000*0.2 + 4000*5 + 5000*8; its fast and batch tiers; Sonnet as above.
+		{"opus 5.6 all classes", Call{
+			Vendor: Anthropic, Model: "claude-opus-5-6",
+			InputTokens: 1000, OutputTokens: 2000, CacheReadTokens: 3000,
+			CacheWrite5mTokens: 4000, CacheWrite1hTokens: 5000,
+		}, 0.1046, true},
+		{"opus 5.6 fast", Call{Vendor: Anthropic, Model: "claude-opus-5-6", InputTokens: million, OutputTokens: million, Speed: "fast"}, 48, true},
+		{"opus 5.6 batch in the US", Call{Vendor: Anthropic, Model: "claude-opus-5-6", OutputTokens: million, ServiceTier: "batch", DataResidency: true}, 11, true},
+		{"sonnet 5.6 all classes", Call{
+			Vendor: Anthropic, Model: "claude-sonnet-5-6",
+			InputTokens: 1000, OutputTokens: 2000, CacheReadTokens: 3000,
+			CacheWrite5mTokens: 4000, CacheWrite1hTokens: 5000,
+		}, 0.0523, true},
+		{"sonnet 5.6 has no fast mode", Call{Vendor: Anthropic, Model: "claude-sonnet-5-6", InputTokens: million, Speed: "fast"}, 0, false},
 		{"fable 5.2 all classes", Call{
 			Vendor: Anthropic, Model: "claude-fable-5-2",
 			InputTokens: million, OutputTokens: million, CacheReadTokens: million,
@@ -171,8 +186,8 @@ func TestBuiltinTableIsWellFormed(t *testing.T) {
 		"anthropic/claude-haiku-4-5", "anthropic/claude-haiku-5-5",
 		"anthropic/claude-mythos-5", "anthropic/claude-mythos-5-1", "anthropic/claude-mythos-5-2",
 		"anthropic/claude-opus-4-5", "anthropic/claude-opus-4-6", "anthropic/claude-opus-4-7", "anthropic/claude-opus-4-8",
-		"anthropic/claude-opus-5", "anthropic/claude-opus-5-5",
-		"anthropic/claude-sonnet-4-6", "anthropic/claude-sonnet-5", "anthropic/claude-sonnet-5-5",
+		"anthropic/claude-opus-5", "anthropic/claude-opus-5-5", "anthropic/claude-opus-5-6",
+		"anthropic/claude-sonnet-4-6", "anthropic/claude-sonnet-5", "anthropic/claude-sonnet-5-5", "anthropic/claude-sonnet-5-6",
 		"openai/gpt-6-astra", "openai/gpt-6-luna",
 		"openai/gpt-6-sol", "openai/gpt-6.1-sol", "openai/gpt-6.1-terra", "openai/gpt-6.2-astra",
 		"openai/gpt-6.2-sol", "openai/gpt-6.3-astra",

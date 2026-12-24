@@ -97,6 +97,7 @@ var (
 		"Its session may then open sessions in the new workspace (POST /api/v0/sessions) and start their turns, read the new workspace's changes, " +
 		"and, for a Direct turn only, apply them."
 	docListSessions   = "A turn token may call this: it lists the sessions it may read. " + turnReads
+	docListCosts      = "A turn token may call this: it sums the sessions it may read. " + turnReads
 	docListWorkspaces = "A turn token may call this: it lists the workspaces in its authority. " + turnWorkspaces
 	docListApprovals  = "A turn token may call this: it lists the held calls of the sessions it may read. Only the owner answers one. " + turnReads
 	docListFolders    = "A turn token may call this: a Direct agent's lists every folder, as an API key's does; a Copy or Sandbox agent's lists only its own workspace's folders."
@@ -145,6 +146,7 @@ var turnTokenDoc = map[string]string{
 	"closeWorkspace":   docCopy,
 	"updateWorkspace":  docCopy,
 	"listSessions":     docListSessions,
+	"listCosts":        docListCosts,
 	"listWorkspaces":   docListWorkspaces,
 	"listApprovals":    docListApprovals,
 	"listFolders":      docListFolders,

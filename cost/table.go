@@ -24,6 +24,11 @@ package cost
 // which Lookup resolves to these rows. The retired ones (Opus 4.1, Opus 4,
 // Sonnet 4.5, Sonnet 4) are left out.
 //
+// The claude-opus-5-6 and claude-sonnet-5-6 rows were read from the same page
+// on 2026-12-24 (its "Model pricing", "Batch processing", "Fast mode pricing"
+// and "Cache hit multiplier" tables): the prices of Opus 5.5 and Sonnet 5.5.
+// Fast mode is on Opus 5.6 only.
+//
 // OpenAI: https://developers.openai.com/api/docs/pricing (read as
 // https://developers.openai.com/api/docs/pricing.md), fetched 2026-11-05.
 // Tables "Standard", "Batch", "Flex" and "Fast" (Priority was renamed Fast on
@@ -76,6 +81,23 @@ func openaiRates(input, output, read, write30m, write12h float64) Rates {
 
 var builtin = []Price{
 	// Anthropic, columns: input, 5m write, 1h write, cache read, output.
+	{
+		Vendor: Anthropic, Model: "claude-opus-5-6",
+		Tiers: map[Tier]Rates{
+			Standard: anthropicRates(4, 5, 8, 0.20, 20),
+			Batch:    anthropicRates(2, 2.5, 4, 0.10, 10),
+			Fast:     anthropicRates(8, 10, 16, 0.40, 40),
+		},
+		Residency: 1.1,
+	},
+	{
+		Vendor: Anthropic, Model: "claude-sonnet-5-6",
+		Tiers: map[Tier]Rates{
+			Standard: anthropicRates(2, 2.5, 4, 0.10, 10),
+			Batch:    anthropicRates(1, 1.25, 2, 0.05, 5),
+		},
+		Residency: 1.1,
+	},
 	{
 		Vendor: Anthropic, Model: "claude-opus-5-5",
 		Tiers: map[Tier]Rates{
