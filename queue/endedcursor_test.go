@@ -85,7 +85,7 @@ func TestEndedTurnsWaitsAtGracePeriod(t *testing.T) {
 func TestEndedTurnsCursorSurvivesReopen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "jobs.db")
 	c := &clock{t: time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)}
-	q, err := Open(path, c.now, "own_0123456789abcdef")
+	q, err := openRooted(path, c.now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestEndedTurnsCursorSurvivesReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.add(-time.Minute)
-	reopened, err := Open(path, c.now, "own_0123456789abcdef")
+	reopened, err := openRooted(path, c.now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

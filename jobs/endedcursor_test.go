@@ -16,7 +16,7 @@ import (
 // No runner or model is needed: queued cancellations are control's own work.
 func TestReconcileAfterClockMovesBackDelivers(t *testing.T) {
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), func() time.Time { return now }, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), func() time.Time { return now }, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
