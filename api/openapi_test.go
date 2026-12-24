@@ -956,6 +956,22 @@ func TestOpenAPIPolicyBodyRequiresNoKey(t *testing.T) {
 	}
 }
 
+// POST /api/v0/signin refuses another origin with 403, and so does a wrong
+// Host. Both reasons are in its one 403, so a client reading the document
+// learns why it was refused.
+func TestOpenAPISignInListsOriginRefusal(t *testing.T) {
+	t.Parallel()
+	resp := loadSpec(t).Paths.Find("/api/v0/signin").Post.Responses.Status(http.StatusForbidden)
+	if resp == nil || resp.Value == nil || resp.Value.Description == nil {
+		t.Fatal("POST /api/v0/signin: no 403")
+	}
+	for _, want := range []string{"this service's own address", "Host header"} {
+		if !strings.Contains(*resp.Value.Description, want) {
+			t.Errorf("POST /api/v0/signin 403 = %q, want it to contain %q", *resp.Value.Description, want)
+		}
+	}
+}
+
 // Sign-in can be unavailable here, or fail to make the cockpit's key, and
 // answers 503 either way. The document must describe that reply, or a client
 // generated from it has no way to handle it.
