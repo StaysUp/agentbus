@@ -121,3 +121,112 @@ func TestTurnRecordRunningState(t *testing.T) {
 		t.Fatalf("a running turn has no checkpoint yet; files %+v", rec.Files)
 	}
 }
+
+// After a Copy workspace's unapplied changes are discarded, GET
+// /api/v0/turns/{id}/record reports discarded: true consistently with
+// GET /api/v0/turns/{id} and GET /api/v0/turns/{id}/diff, while preserving the
+// historical changed files list. Non-discarded turns (before discard, or a
+// later turn in the same workspace after discard) omit discarded.
+func TestTurnRecordDiscarded(t *testing.T) {
+	t.Parallel()
+	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
+	e, _ := diffEnv(t, perm)
+	folder := t.TempDir()
+	for p, c := range map[string]string{"a.txt": "one\ntwo\n", "gone.txt": "bye\n"} {
+		if err := os.WriteFile(filepath.Join(folder, p), []byte(c), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	assertDiscarded := func(turnID string, want bool) TurnRecord {
+		t.Helper()
+		code, turnBody := as(t, e, token, "GET", "/api/v0/turns/"+turnID, "")
+		if code != 200 {
+			t.Fatalf("turn %s: %d %s", turnID, code, turnBody)
+		}
+		var one OneTurn
+		if err := json.Unmarshal([]byte(turnBody), &one); err != nil {
+			t.Fatal(err)
+		}
+		diff := diffOf(t, e, turnID)
+
+		code, recBody := as(t, e, token, "GET", "/api/v0/turns/"+turnID+"/record", "")
+		if code != 200 {
+			t.Fatalf("record %s: %d %s", turnID, code, recBody)
+		}
+		var rec TurnRecord
+		if err := json.Unmarshal([]byte(recBody), &rec); err != nil {
+			t.Fatal(err)
+		}
+		var raw map[string]any
+		if err := json.Unmarshal([]byte(recBody), &raw); err != nil {
+			t.Fatal(err)
+		}
+		got, present := raw["discarded"]
+		gotBool, isBool := got.(bool)
+
+		if one.Turn.Discarded != want || diff.Discarded != want {
+			t.Fatalf("turn %s: /turns discarded=%v, /diff discarded=%v, want %v", turnID, one.Turn.Discarded, diff.Discarded, want)
+		}
+		if rec.Discarded != want {
+			t.Errorf("turn %s: TurnRecord.Discarded=%v, want %v", turnID, rec.Discarded, want)
+		}
+		if want {
+			if !present || !isBool || !gotBool {
+				t.Errorf("turn %s: /record discarded=%v (present=%v), want true (matching /turns and /diff)", turnID, got, present)
+			}
+		} else if present {
+			t.Errorf("turn %s: /record unexpectedly included discarded=%v, want omitted", turnID, got)
+		}
+		return rec
+	}
+
+	checkFiles := func(rec TurnRecord, want map[string]string) {
+		t.Helper()
+		if len(rec.Files) != len(want) {
+			t.Fatalf("files %+v, want %d entries (%v)", rec.Files, len(want), want)
+		}
+		got := map[string]string{}
+		for _, f := range rec.Files {
+			got[f.Path] = f.Change
+			if f.Diff != nil || f.Content != nil {
+				t.Errorf("record should not embed per-file diffs or content: %s", f.Path)
+			}
+		}
+		for path, change := range want {
+			if got[path] != change {
+				t.Errorf("file %s: change %q, want %q", path, got[path], change)
+			}
+		}
+	}
+
+	sess := e.newSession(t, folder, true)
+	first := startTurn(t, e, `{"session":"`+sess+`","agent":"claude","prompt":"edit1"}`)
+	outcomeKept(t, e, first.Turn)
+
+	wantFirstFiles := map[string]string{
+		"a.txt":    "modified",
+		"b.txt":    "added",
+		"gone.txt": "deleted",
+	}
+
+	// Before discard: not marked discarded, historical files present.
+	checkFiles(assertDiscarded(first.Turn, false), wantFirstFiles)
+
+	// Discard the workspace's unapplied changes and wait for the recorded outcome.
+	ws := wsOfTurn(t, e, first.Turn)
+	if d := actWS(t, e, token, ws, "discard", ""); d.Kind != event.WorkspaceDiscarded {
+		t.Fatalf("discard: %+v", d)
+	}
+
+	// After discard: /record agrees with /turns and /diff, and preserves files.
+	checkFiles(assertDiscarded(first.Turn, true), wantFirstFiles)
+
+	// A later non-discarded turn in the same workspace is not marked discarded.
+	kept := startTurn(t, e, `{"session":"`+sess+`","agent":"claude","prompt":"edit2"}`)
+	outcomeKept(t, e, kept.Turn)
+	checkFiles(assertDiscarded(kept.Turn, false), map[string]string{"a.txt": "modified"})
+
+	// The earlier discarded turn remains discarded with its historical files.
+	checkFiles(assertDiscarded(first.Turn, true), wantFirstFiles)
+}

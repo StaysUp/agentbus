@@ -158,6 +158,7 @@ type TurnRecord struct {
 	// The machine half, files first.
 	Files          []FileChange     `json:"files" doc:"The files the turn changed, the changeset without per-file diffs. Empty for a turn with no checkpoint (a direct-mode turn, which records commands only), or while it runs."`
 	FilesTruncated bool             `json:"files_truncated,omitempty" doc:"The file list was cut; the whole list pages at GET /api/v0/turns/{id}/changes."`
+	Discarded      bool             `json:"discarded,omitempty" doc:"The turn's file changes were dropped by a discard of its workspace, as GET /api/v0/turns/{id} says. files still lists what the turn changed; discarded says those changes are gone from the copy."`
 	Commands       []CommandRecord  `json:"commands" doc:"Each shell command the turn ran, oldest first, with its output, as the agent's tool calls reported them. A tool call the gateway refused is left out: it never ran."`
 	Network        []NetworkRefusal `json:"network" doc:"Each host the turn was refused when closed off from the network, oldest first."`
 	// The agent half.
@@ -276,7 +277,7 @@ func (a *API) turnRecord(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	rec := TurnRecord{Store: a.cfg.Store.ID(), Seq: seq,
 		Turn: t.ID, Session: t.Session, Agent: t.Harness, State: t.State,
-		Files: []FileChange{}, Commands: []CommandRecord{}, Network: []NetworkRefusal{},
+		Files: []FileChange{}, Discarded: t.Discarded, Commands: []CommandRecord{}, Network: []NetworkRefusal{},
 		ModelCalls: CallsSummary{Count: t.ModelCalls, Usage: t.Usage, CostUSD: t.CostUSD,
 			CostComplete: t.CostComplete, Models: []ModelCount{}}}
 	// Running until the job has ended, unless it was stopped, as

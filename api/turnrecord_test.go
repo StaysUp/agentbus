@@ -367,3 +367,55 @@ func TestTurnRecordQueuedDirectKeepsFilesEmpty(t *testing.T) {
 		t.Fatalf("files %+v, want an empty list", rec.Files)
 	}
 }
+
+// The turn record says a turn was discarded exactly when GET /api/v0/turns/{id}
+// and GET /api/v0/turns/{id}/diff do (#636): for the turn a discard dropped,
+// not for a turn of the same workspace it did not drop, and not for a turn of
+// another workspace that shares the dropped turn's id.
+func TestTurnRecordSaysDiscardedAsTheTurnDoes(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	now := time.Now().UTC()
+	appendAll(t, e.store,
+		event.Event{ID: "evt_1", Kind: event.TurnStarted, Time: now, Session: "s1", Workspace: "ws1", Turn: "t_a", Text: "one", Harness: "claude"},
+		event.Event{ID: "evt_2", Kind: event.TurnStarted, Time: now.Add(time.Second), Session: "s1", Workspace: "ws1", Turn: "t_b", Text: "two", Harness: "claude"},
+		event.Event{ID: "evt_3", Kind: event.TurnStarted, Time: now.Add(2 * time.Second), Session: "s2", Workspace: "ws2", Turn: "t_b", Text: "three", Harness: "claude"},
+		event.Event{ID: "evt_4", Kind: event.WorkspaceDiscarded, Time: now.Add(3 * time.Second), Session: "s1", Workspace: "ws1",
+			Discarded: &event.Discarded{ResetTo: "base", DroppedTurns: []string{"t_b"}}},
+	)
+	for _, c := range []struct {
+		turn, session string
+		want          bool
+	}{
+		{"t_b", "s1", true},  // the turn the discard dropped
+		{"t_a", "s1", false}, // the same workspace, not dropped
+		{"t_b", "s2", false}, // the same id in another workspace
+	} {
+		resp, body := do(t, e.req(t, "GET", "/api/v0/turns/"+c.turn+"?session="+c.session, nil))
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("turn %s in %s: %d %s", c.turn, c.session, resp.StatusCode, body)
+		}
+		var one OneTurn
+		if err := json.Unmarshal([]byte(body), &one); err != nil {
+			t.Fatal(err)
+		}
+		resp, body = do(t, e.req(t, "GET", "/api/v0/turns/"+c.turn+"/record?session="+c.session, nil))
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("record of %s in %s: %d %s", c.turn, c.session, resp.StatusCode, body)
+		}
+		var rec TurnRecord
+		if err := json.Unmarshal([]byte(body), &rec); err != nil {
+			t.Fatal(err)
+		}
+		var raw map[string]any
+		if err := json.Unmarshal([]byte(body), &raw); err != nil {
+			t.Fatal(err)
+		}
+		got, present := raw["discarded"]
+		gotBool, _ := got.(bool)
+		if one.Turn.Discarded != c.want || rec.Discarded != c.want || gotBool != c.want || present != c.want {
+			t.Errorf("turn %s in %s: GET /turns says discarded=%v, /record says struct=%v json=%v (present=%v); want %v",
+				c.turn, c.session, one.Turn.Discarded, rec.Discarded, got, present, c.want)
+		}
+	}
+}

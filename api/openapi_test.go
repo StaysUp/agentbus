@@ -970,3 +970,24 @@ func TestOpenAPISignInDescribesUnavailable(t *testing.T) {
 		t.Error("POST /api/v0/signin does not describe its 503 reply")
 	}
 }
+
+// TurnRecord exposes discarded as a documented optional boolean, matching
+// TurnDiff (#636).
+func TestOpenAPITurnRecordDiscarded(t *testing.T) {
+	t.Parallel()
+	doc := loadSpec(t)
+	s := doc.Components.Schemas["TurnRecord"].Value
+	prop := s.Properties["discarded"]
+	if prop == nil || prop.Value == nil {
+		t.Fatal("TurnRecord schema has no discarded property")
+	}
+	if !reflect.DeepEqual(prop.Value.Type, &openapi3.Types{"boolean"}) {
+		t.Errorf("TurnRecord.discarded type = %v, want [boolean]", prop.Value.Type)
+	}
+	if slices.Contains(s.Required, "discarded") {
+		t.Error("TurnRecord.discarded should be optional")
+	}
+	if prop.Value.Description == "" {
+		t.Error("TurnRecord.discarded has no description")
+	}
+}
