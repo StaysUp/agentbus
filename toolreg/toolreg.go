@@ -20,6 +20,7 @@ package toolreg
 
 import (
 	"errors"
+	"maps"
 	"regexp"
 	"sort"
 	"strconv"
@@ -615,6 +616,9 @@ type Registry struct {
 	// integrations are the integrations' tools, in order, made from the
 	// integrations control keeps (SetIntegrations). Never in the overlay.
 	integrations []Tool
+	// owned are the names the integrations have, served or not, each with its
+	// integration's name (SetIntegrations). No custom tool takes one.
+	owned map[string]string
 	// added are the person's tools and re-added defaults, by name.
 	added map[string]Tool
 	// removed are the names of defaults the person removed.
@@ -661,11 +665,42 @@ func (r *Registry) SetDefaults(defaults []Tool) {
 // SetIntegrations sets the integrations' tools, in place of those set
 // before. They are made from the integrations control keeps, as the defaults
 // are made from code; the overlay never holds them. A name a default
-// already serves is left out (an integration's add refuses it).
-func (r *Registry) SetIntegrations(tools []Tool) {
+// already serves is left out (an integration's add refuses it). owned are all
+// the names the integrations have, with those of tools their servers do not
+// list now, each with its integration's name.
+func (r *Registry) SetIntegrations(tools []Tool, owned map[string]string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.integrations = append([]Tool(nil), tools...)
+	r.owned = maps.Clone(owned)
+}
+
+// Owned is a name an integration has, which no custom tool takes.
+type Owned struct{ Integration string }
+
+func (e *Owned) Error() string {
+	return "the integration " + e.Integration + " has this name, and keeps it until it is removed, whether or not its service lists the tool now; use another name"
+}
+
+// Taken reports whether a tool is served by name, or an integration has it.
+func (r *Registry) Taken(name string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.taken(name) != nil
+}
+
+// taken is why no tool may be added by name: *Owned, ErrExists, or nil when
+// it is free. The one rule of it, for a custom tool and for an integration.
+func (r *Registry) taken(name string) error {
+	if owner := r.owned[name]; owner != "" {
+		return &Owned{owner}
+	}
+	for _, s := range r.list() {
+		if s.Name == name {
+			return ErrExists
+		}
+	}
+	return nil
 }
 
 // List is the tools served, in a stable order: the defaults in their order,
@@ -723,7 +758,8 @@ func (r *Registry) Get(name string) (Tool, error) {
 	return Tool{}, ErrNotFound
 }
 
-// Add saves t as a new tool. It refuses a name already served, unless that
+// Add saves t as a new tool. It refuses a name an integration has (*Owned),
+// by the name it saves (Check trims it), and a name already served, unless that
 // name is a default the person removed, which this re-adds as a custom tool.
 // It validates t and persists the overlay.
 func (r *Registry) Add(t Tool) (Tool, error) {
@@ -732,10 +768,8 @@ func (r *Registry) Add(t Tool) (Tool, error) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, s := range r.list() {
-		if s.Name == t.Name {
-			return Tool{}, ErrExists
-		}
+	if err := r.taken(t.Name); err != nil {
+		return Tool{}, err
 	}
 	if len(r.added) >= MaxTools {
 		return Tool{}, ErrFull
@@ -783,7 +817,10 @@ func (r *Registry) Remove(name string) error {
 	if !served {
 		return ErrNotFound
 	}
-	if _, custom := r.added[name]; !custom && !isDefault {
+	// The one served by that name is an integration's when no custom tool has
+	// it and no built-in is served by it: a built-in removed before left the
+	// name free.
+	if _, custom := r.added[name]; !custom && (!isDefault || r.removed[name]) {
 		for _, t := range r.integrations {
 			if t.Name == name {
 				return ErrIntegration

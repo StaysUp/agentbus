@@ -100,6 +100,9 @@ func TestMCPSaysHowTheServiceRefused(t *testing.T) {
 				if op == list {
 					_, err = e.ListTools(context.Background(), rec)
 				} else {
+					for i := range rec.MCP.Tools { // as a read of them leaves it
+						rec.MCP.Tools[i].Inputs = map[string]any{"type": "object"}
+					}
 					_, err = e.CallTool(context.Background(), rec, "get_me", nil)
 				}
 				var ref *Refused

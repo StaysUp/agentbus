@@ -356,9 +356,12 @@ func (a *API) toolFailed(w http.ResponseWriter, err error) bool {
 		return true
 	}
 	var bad *toolreg.Invalid
+	var owned *toolreg.Owned
 	switch {
 	case err == nil:
 		return false
+	case errors.As(err, &owned):
+		writeError(w, http.StatusConflict, owned.Error())
 	case errors.As(err, &bad):
 		writeError(w, http.StatusBadRequest, bad.Why)
 	case errors.Is(err, toolreg.ErrExists):
