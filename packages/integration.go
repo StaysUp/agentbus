@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,7 +18,8 @@ import (
 )
 
 // checkIntegration checks an integration package's spec: its expressions,
-// and integration's own check with a sample value in place of each input.
+// integration's own check with a sample value in place of each input, and
+// then with each value of each enum.
 func checkIntegration(p Package) *Refusal {
 	used := map[string]bool{}
 	if r := walkInputs(p.Spec, "spec", p.Inputs, used); r != nil {
@@ -46,7 +48,72 @@ func checkIntegration(p Package) *Refusal {
 	if _, r := integrationInput(fillTree(p.Spec, vals, nil).(map[string]any), "spec"); r != nil {
 		return r
 	}
+	return checkIntegrationEnums(p, vals)
+}
+
+// checkIntegrationEnums refuses an enum value an add can never take: a
+// person may pick any of them. Each is tried with the other inputs at vals,
+// their samples, but where a sample does not go with it (goWith).
+func checkIntegrationEnums(p Package, vals map[string]string) *Refusal {
+	if p.Inputs == nil {
+		return nil
+	}
+	by := map[string]string{} // a field -> the input that fills it
+	fillTree(p.Spec, vals, by)
+	for _, name := range sortedKeysOf(p.Inputs.Properties) {
+		for n, value := range p.Inputs.Properties[name].Enum {
+			try := maps.Clone(vals)
+			try[name] = value
+			goWith(p.Inputs, by, try, name)
+			if _, r := integrationInput(fillTree(p.Spec, try, nil).(map[string]any), "spec"); r != nil {
+				return refuse("inputs.properties."+name+".enum["+strconv.Itoa(n)+"]", "as %s: %s", r.Field, r.Why)
+			}
+		}
+	}
 	return nil
+}
+
+// goWith gives the inputs beside name values that go with its value in try,
+// where they may hold one. Two pairs of fields depend on each other: only
+// basic takes a user, and an integration's name and a path's fit one tool
+// name together.
+func goWith(in *Inputs, by, try map[string]string, name string) {
+	value := try[name]
+	hold := func(field string, fits func(string) bool) {
+		other := by[field]
+		if other == "" || other == name || fits(try[other]) {
+			return
+		}
+		i := in.Properties[other]
+		offers := i.Enum
+		if offers == nil { // any text: one of these fits
+			offers = []string{"a", "", integration.AuthBasic, integration.AuthBearer}
+		}
+		for _, v := range offers {
+			if fits(v) {
+				try[other] = v
+				return
+			}
+		}
+		if i.Default == nil && !contains(in.Required, other) && fits("") {
+			delete(try, other) // left out
+		}
+	}
+	short := func(v string) bool { return len(integration.ToolName(value, v)) <= integration.MaxToolName }
+	for field, input := range by {
+		switch {
+		case field == "http.auth" && input == name:
+			hold("http.user", func(v string) bool { return (v != "") == (value == integration.AuthBasic) })
+		case field == "http.user" && input == name:
+			hold("http.auth", func(v string) bool { return (v == integration.AuthBasic) == (value != "") })
+		case strings.HasPrefix(field, "http.paths[") && strings.HasSuffix(field, "].name"):
+			if input == name {
+				hold("name", short)
+			} else if by["name"] == name {
+				hold(field, short)
+			}
+		}
+	}
 }
 
 // walkInputs refuses a string of v that holds $inputs but is not one whole

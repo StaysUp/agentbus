@@ -388,3 +388,57 @@ func TestIntegrationPackage(t *testing.T) {
 		}
 	}
 }
+
+// Every value an integration's input offers is one an add takes, not only
+// the first or the default: a person picks any of them. A value that fits
+// only with some values of another input is taken.
+func TestIntegrationEveryEnumValue(t *testing.T) {
+	const (
+		endpoint = "https://api.example.com"
+		get      = "paths: [{name: read, method: GET, match: \"items/*\", kind: \"tool:read\"}]"
+		long     = "abcdefghijklmnopqrstuvwxyz"
+	)
+	doc := func(inputs, spec string) string {
+		return "package: demo\nkind: integration\nversion: 1\ntitle: Demo\ndescription: A test integration.\n" +
+			"inputs:\n  type: object\n  properties:\n" + inputs + "spec:\n  name: demo\n" + spec
+	}
+	http := func(endpoint, auth, paths string) string {
+		return "  http: {endpoint: " + endpoint + ", " + auth + ", " + paths + "}\n"
+	}
+	for _, c := range []struct {
+		name, doc, field, why string // field "" when the package is taken
+	}{
+		{"an endpoint", doc("    region: {type: string, enum: [\"https://eu.example.com\", \"http://us.example.com\"]}\n  required: [region]\n",
+			http("$inputs.region", "auth: bearer", get)), "inputs.properties.region.enum[1]", "as spec.http.endpoint: "},
+		{"beside a good default", doc("    region: {type: string, enum: [\"us.example.com\", \"https://eu.example.com\"], default: \"https://eu.example.com\"}\n",
+			http("$inputs.region", "auth: bearer", get)), "inputs.properties.region.enum[0]", "as spec.http.endpoint: "},
+		{"in a list", doc("    branch: {type: string, enum: [refs/heads/agent/*, refs/tags/*]}\n  required: [branch]\n",
+			"  git: {endpoint: \"https://git.example.com\", user: x, push: [$inputs.branch]}\n"), "inputs.properties.branch.enum[1]", "as spec.git.push[0]: "},
+		{"an auth the spec's user does not go with", doc("    auth: {type: string, enum: [basic, bearer]}\n  required: [auth]\n",
+			http(endpoint, "auth: $inputs.auth, user: x", get)), "inputs.properties.auth.enum[1]", "as spec.http.user: "},
+		{"an auth that goes with some users", doc("    auth: {type: string, enum: [basic, bearer]}\n    user: {type: string}\n  required: [auth]\n",
+			http(endpoint, "auth: $inputs.auth, user: $inputs.user", get)), "", ""},
+		{"a user that goes with some auths", doc("    auth: {type: string, enum: [bearer, basic]}\n    user: {type: string, enum: [\"\", x]}\n  required: [auth, user]\n",
+			http(endpoint, "auth: $inputs.auth, user: $inputs.user", get)), "", ""},
+		{"an auth that goes with no user offered", doc("    auth: {type: string, enum: [basic, bearer]}\n    user: {type: string, enum: [x, y]}\n  required: [auth, user]\n",
+			http(endpoint, "auth: $inputs.auth, user: $inputs.user", get)), "inputs.properties.auth.enum[1]", "as spec.http.user: "},
+		{"an auth that goes with the user left out", doc("    auth: {type: string, enum: [basic, bearer]}\n    user: {type: string, enum: [x, y]}\n  required: [auth]\n",
+			http(endpoint, "auth: $inputs.auth, user: $inputs.user", get)), "", ""},
+		{"a path's name too long for some names", strings.Replace(doc("    name: {type: string, enum: ["+long+", demo]}\n    path: {type: string, enum: [read, "+long+long+"]}\n  required: [name, path]\n",
+			http(endpoint, "auth: bearer", strings.Replace(get, "read,", "$inputs.path,", 1))), "name: demo\n  http", "name: $inputs.name\n  http", 1), "", ""},
+		{"every value fits", doc("    region: {type: string, enum: [\"https://eu.example.com\", \"https://us.example.com\"]}\n  required: [region]\n",
+			http("$inputs.region", "auth: bearer", get)), "", ""},
+	} {
+		_, err := Parse([]byte(c.doc))
+		switch {
+		case c.field == "" && err != nil:
+			t.Errorf("%s: %v, want it taken", c.name, err)
+		case c.field != "" && err == nil:
+			t.Errorf("%s: taken, want %s refused", c.name, c.field)
+		case c.field != "":
+			if r := refusal(t, err); r.Field != c.field || !strings.HasPrefix(r.Why, c.why) {
+				t.Errorf("%s: %s: %s, want %s: %s...", c.name, r.Field, r.Why, c.field, c.why)
+			}
+		}
+	}
+}
