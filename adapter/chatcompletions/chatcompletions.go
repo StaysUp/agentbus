@@ -358,13 +358,29 @@ func (u *usage) charge() (usd *float64, partial bool) {
 // reference has 32 prompt, 9 completion, 94 reasoning and 135 total tokens
 // (read 2026-12-23, not yet seen live here; litellm's xai chat transformation
 // adds them by the same rule). So the total says which of the two a reply is,
-// whoever the vendor.
+// whoever the vendor, and only when every count it is told from was read: a
+// count that cannot be read is no zero.
 func (u *usage) output() int {
-	reasoning := u.CompletionTokensDetails.ReasoningTokens
-	if reasoning > 0 && u.TotalTokens == u.PromptTokens+u.CompletionTokens+reasoning {
-		return u.CompletionTokens + reasoning
+	prompt, completion, reasoning := u.PromptTokens, u.CompletionTokens, u.CompletionTokensDetails.ReasoningTokens
+	if reasoning <= 0 || u.unread.Has(u.outputAt()...) {
+		return completion
 	}
-	return u.CompletionTokens
+	// Taken from the total, not added up: a sum of the vendor's numbers can
+	// overflow.
+	if prompt >= 0 && completion >= 0 && u.TotalTokens >= prompt && u.TotalTokens-prompt-completion == reasoning {
+		return u.TotalTokens - prompt
+	}
+	return completion
+}
+
+// outputAt are the paths of the counts output is told from. The prompt and the
+// total are among them only for a reply that reports reasoning tokens.
+func (u *usage) outputAt() []string {
+	at := []string{"completion_tokens", "completion_tokens_details.reasoning_tokens"}
+	if u.CompletionTokensDetails.ReasoningTokens > 0 {
+		at = append(at, "prompt_tokens", "total_tokens")
+	}
+	return at
 }
 
 // UnmarshalJSON reads usage (adapter.ReadUsage) and notes any field name the
@@ -565,7 +581,7 @@ func fromReply(r parsed, problem string, u *adapter.Unknowns) []event.Event {
 		resp.Usage = x.unread.Mark(resp.Usage, adapter.Counts{
 			Prompt: x.PromptTokens, PromptAt: "prompt_tokens",
 			CachedAt: []string{"prompt_tokens_details.cached_tokens", "prompt_tokens_details.cache_write_tokens"},
-			OutputAt: []string{"completion_tokens", "completion_tokens_details.reasoning_tokens"},
+			OutputAt: x.outputAt(),
 		})
 		for _, x := range x.unknown {
 			u.Admit(x)
