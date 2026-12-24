@@ -38,6 +38,7 @@ var actions = map[string]Level{
 	"integrationPost":    Read,
 	"listAgents":         Read,
 	"listApprovals":      Read,
+	"listCosts":          Read,
 	"listFolders":        Read,
 	"listHarnesses":      Read,
 	"listIntegrations":   Read,
