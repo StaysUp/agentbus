@@ -138,6 +138,8 @@ var (
 	tooMany     = fail(http.StatusTooManyRequests, "Too many at once; close one, or wait, and retry.")
 	stopping    = fail(http.StatusServiceUnavailable, "The service is stopping.")
 	badRequest  = fail(http.StatusBadRequest, "The request is refused; error says why.")
+	// A folder job a turn asks for (writeJobKeyEnded).
+	jobKeyEnded = fail(http.StatusForbidden, "The key of the agent whose turn asks has ended: error names it. Nothing was done.")
 	noSession   = fail(http.StatusNotFound, "No such session.")
 	mismatch    = ok(http.StatusConflict, StoreMismatch{}, "The cursor belongs to another store. Start over from the snapshot.")
 
@@ -412,7 +414,7 @@ var routes = slices.Concat([]route{
 			"The reply waits up to 15 seconds for that machine. The answer is kept nowhere: each request asks the machine again.",
 		query: []param{{name: "session", doc: turnSessionDoc}},
 		replies: []reply{ok(200, TurnProcesses{}, "The processes the turn started that run now."), badRequest,
-			fail(403, "The caller may not read this turn: a turn token reads the turns of the sessions in its authority, by the usual read rules."),
+			fail(403, "The caller may not read this turn: a turn token reads the turns of the sessions in its authority, by the usual read rules. Or the asking turn's agent's key has ended: error names it."),
 			fail(404, "No such turn."),
 			fail(409, "The machine's runner could not list its processes, or it runs a build of AgentBus before this route; error says why."),
 			tooMany, fail(503, "The machine that ran the turn is offline: its runner has not been seen for a minute."),
@@ -479,7 +481,7 @@ var routes = slices.Concat([]route{
 			"Send from {workspace, checkpoint} instead of a folder to make the workspace from another workspace's copy, as it was at one of its checkpoints: base, or a turn of it that changed files. It has that workspace's folders and machine and works in a copy. Its first turn makes the copy on the runner that holds the other copy, from the files the checkpoint recorded and the ignored folders that copy holds (a copy that keeps no history of its own, such as an overlay on Linux, gives its files as they are when the fork is made); that turn ends failed when the other copy is gone or holds no such checkpoint. Its turns run beside the other workspace's and never write in its copy. Their changes are recorded, never applied: apply, update and the preview refuse it. Once a turn of it ends, its copy is put away. A turn token makes one only from a workspace it may read.",
 		body: WorkspaceRequest{},
 		replies: createReplies(ok(201, store.Workspace{}, "The workspace."), ok(202, MachineAction{}, "The check of the typed folders (kind folder.check), queued: the workspace is made once it registers them."),
-			fail(404, "This service keeps no queue, or no such machine."), tooMany,
+			jobKeyEnded, fail(404, "This service keeps no queue, or no such machine."), tooMany,
 			fail(503, "The service is stopping, or a typed folder's machine (the one named, or every machine) is offline: error says which. Send it again once the machine's runner runs.")),
 		at:    atBody,
 		serve: plain((*API).createWorkspace)},
@@ -519,7 +521,7 @@ var routes = slices.Concat([]route{
 		replies: []reply{ok(200, DiscardState{}, "Nothing to do: already true, nothing was unapplied."),
 			ok(202, DiscardState{}, "Queued: event names the outcome the record will hold once the discard has run."),
 			badRequest,
-			fail(404, "This service keeps no queue, or no such workspace."),
+			jobKeyEnded, fail(404, "This service keeps no queue, or no such workspace."),
 			ok(409, DiscardState{}, "Refused: an apply or discard of the workspace is still running or waiting. Nothing was dropped."),
 			tooMany, fail(503, "The runner holding the copy has not been seen for a minute. Nothing was discarded."), storeFailed},
 		at:    atWorkspace,
@@ -535,7 +537,7 @@ var routes = slices.Concat([]route{
 		replies: []reply{ok(200, CloseState{}, "Nothing to do: already true, this workspace was permanently closed by an older build."),
 			ok(202, CloseState{}, "Queued: the close runs after what waits in the workspace lane; event names the outcome the record will hold once it has run."),
 			badRequest,
-			fail(404, "This service keeps no queue, or no such workspace."),
+			jobKeyEnded, fail(404, "This service keeps no queue, or no such workspace."),
 			ok(409, CloseState{}, "Refused: an apply, discard, update or close of the workspace is still running or waiting. Nothing was removed."),
 			tooMany, fail(503, "The runner holding the copy has not been seen for a minute. Nothing was closed."), storeFailed},
 		at:    atWorkspace,
@@ -553,7 +555,7 @@ var routes = slices.Concat([]route{
 		bodyOpt: true,
 		replies: []reply{ok(202, UpdateState{}, "Queued: event names the outcome the record will hold once the update has run."),
 			badRequest,
-			fail(404, "This service keeps no queue, or no such workspace."),
+			jobKeyEnded, fail(404, "This service keeps no queue, or no such workspace."),
 			ok(409, UpdateState{}, "Refused: an apply, discard or update of the workspace is still running or waiting, or (a merge) a turn of it is. Nothing changed."),
 			tooMany, fail(503, "The runner holding the copy has not been seen for a minute. Nothing changed."), storeFailed},
 		at:    atWorkspace,
@@ -575,7 +577,7 @@ var routes = slices.Concat([]route{
 			{name: "before", doc: "Only files before this position: the previous page's next_before.", integer: true, min: 1},
 			{name: "limit", doc: "Files per page. 100 when absent.", integer: true, min: 1, max: maxTurnLimit}},
 		replies: []reply{ok(200, WorkspaceChangesPage{}, "A page of the preview."),
-			badRequest, fail(404, "No such workspace."),
+			badRequest, jobKeyEnded, fail(404, "No such workspace."),
 			fail(409, "An apply of the workspace has not ended (ask again once it has), a running turn of it took in the folder (ask again once it ends), a turn of it has not ended and nothing earlier is unapplied, so its changes are not ready (ask again on turn.ended), or the preview could not be made: error says why. Nothing was written."),
 			tooMany, fail(503, "The runner of the folder's machine has not been seen for a minute. Nothing was written."),
 			fail(504, "The folder's machine did not answer within 30 seconds. Nothing was written."), storeFailed},
@@ -606,7 +608,7 @@ var routes = slices.Concat([]route{
 		replies: []reply{ok(200, ApplyState{}, "Nothing to do: already true, nothing was unapplied, and nothing more was written. files lists what the apply that covers it wrote, when there is one."),
 			ok(202, ApplyState{}, "Queued (or an apply of the same turn already waits or runs): event names the outcome the record will hold once it has run."),
 			badRequest,
-			fail(404, "This service keeps no queue, or no such workspace, or the named turn is not this service's."),
+			jobKeyEnded, fail(404, "This service keeps no queue, or no such workspace, or the named turn is not this service's."),
 			fail(409, "An apply of an earlier turn of the workspace has not ended, a discard, update or close of it still waits or runs, a running turn of it took in the folder (update_files) and has not ended, or, with no turn named, a turn of it has not ended and nothing earlier is unapplied. Nothing was queued."),
 			tooMany, fail(503, "The runner of the folder's machine has not been seen for a minute. Nothing was written and no apply was made."), storeFailed},
 		at:    atWorkspace,
@@ -622,7 +624,7 @@ var routes = slices.Concat([]route{
 			"It is an on over the session (GET /api/v0/ons lists it, by the opening turn), held to that turn's caps as POST /api/v0/ons is, and that turn may remove it with DELETE /api/v0/ons/{id}. A retry with idempotency_key makes no second one. A session an API key opens reports to no session.",
 		body: SessionRequest{},
 		replies: createReplies(ok(201, CreateSessionResponse{}, "The session."), ok(202, MachineAction{}, "A session made from a typed folder: its check (kind folder.check) is queued, and its machine's runner has not registered the folder yet. Send the same request again."), fail(404, "No such workspace (none made, and no folder check of this service makes it), or this service keeps no queue."),
-			fail(403, "A turn token with no workspace to create a session in, or a workspace or folder outside its reach."), tooMany,
+			fail(403, "A turn token with no workspace to create a session in, or a workspace or folder outside its reach. Or the asking turn's agent's key has ended: error names it."), tooMany,
 			fail(503, "A typed folder's machine (the one named, or every machine) is offline: error says which. Send it again once the machine's runner runs.")),
 		// The handler checks the named workspace exists (404).
 		at:    atBody,
@@ -928,7 +930,7 @@ var routes = slices.Concat([]route{
 		doc:     machineActionsDoc(),
 		body:    MachineActionRequest{},
 		replies: []reply{ok(202, MachineAction{}, "The action, queued."), badRequest,
-			fail(403, "The token's grant does not hold the kind's class, or a turn token may not reach that machine."),
+			fail(403, "The token's grant does not hold the kind's class, or a turn token may not reach that machine. Or the asking turn's agent's key has ended: error names it."),
 			fail(404, "This service keeps no queue."), fail(409, "idempotency_key already asked for another action, or on another machine."),
 			tooMany, fail(503, "The machine named, or every machine, is offline."), storeFailed},
 		serve: plain((*API).startMachineAction)},
@@ -957,7 +959,7 @@ var routes = slices.Concat([]route{
 			"Nothing is stored. The reply waits up to 15 seconds for the folder's machine. No body is read.",
 		query: []param{{name: "machine", doc: "The folder's machine (con_ and 16 hex digits), from GET /api/v0/folders: needed only when two machines hold a folder of that reference."}},
 		replies: []reply{ok(200, HomeFileList{}, "The config files that machine's home holds."), badRequest,
-			fail(404, "No runner holds that folder."), fail(409, "The machine's runner could not list its home: error says why."), tooMany,
+			jobKeyEnded, fail(404, "No runner holds that folder."), fail(409, "The machine's runner could not list its home: error says why."), tooMany,
 			fail(503, "The folder's machine is offline."), fail(504, "The folder's machine did not answer within 15 seconds."), storeFailed},
 		serve: (*API).homeFiles},
 

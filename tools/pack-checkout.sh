@@ -44,7 +44,12 @@ expand() {
 # section NAME prints the lines of .goreleaser.yaml's top-level key NAME.
 section() { awk -v k="$1:" '/^[a-z]/ { on = ($1 == k) } on' "$conf"; }
 
-ldflags=$(expand "$(section builds | sed -n 's/^ *- \(-s .*\)$/\1/p')")
+# The archive's programs, a line each: its package, its name and its ldflags.
+programs=$(section builds | awk '
+	$1 == "main:" { main = $2 }
+	$1 == "binary:" { binary = $2 }
+	$1 == "-" && $2 == "-s" { sub(/^ *- /, ""); print main, binary, $0 }')
+[ -n "$programs" ] || fail "found no builds in .goreleaser.yaml"
 name=$(expand "$(section archives | sed -n 's/^ *name_template: "\(.*\)"$/\1/p')")
 # The archive's files: "- PATH" lines, and the one "- src:" entry, the tools
 # bundle. Another src: entry is one this script cannot pack.
@@ -73,7 +78,12 @@ for f in $entries; do
 	esac
 done
 
-(cd "$root" && CGO_ENABLED=0 go build -trimpath -ldflags "$ldflags" -o "$stage/agentbus" ./cmd/agentbus)
+printf '%s\n' "$programs" >"$stage/.programs"
+while read -r main binary flags; do
+	flags=$(expand "$flags")
+	(cd "$root" && CGO_ENABLED=0 go build -trimpath -ldflags "$flags" -o "$stage/$binary" "$main")
+done <"$stage/.programs"
+rm "$stage/.programs"
 
 (cd "$stage" && tar -czf "$out/$name.tar.gz" -- *)
 cd "$out"
