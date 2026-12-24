@@ -343,6 +343,7 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 		return "", noAgentToHear, nil
 	}
 	spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentModel, spec.AgentMode, spec.AgentHome = from.Harness, from.AgentID, from.Access, from.KeyEnv, from.AgentModel, from.AgentMode, from.AgentHome
+	spec.AgentName = from.AgentName
 	// The reply runs in the receiving session's workspace, held to its
 	// agent's mode as every turn is (ModeRefusal): one that would get more
 	// room is not delivered, and says why.
@@ -350,7 +351,7 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 		return "", why, nil
 	}
 	res := &ResultOf{Job: j.ID, Kind: j.Kind, Session: resultSession(j), Turn: j.Turn, Agent: agentName(j.Spec), ReplyTo: j.Answering()}
-	// Its maker is the on's: the delivery's link up in its chain (live.go).
+	// Its maker is the on's, whose key must be live (live.go).
 	links := Links{ResultOf: res, MadeBy: maker.Ref()}
 	// Who pays for a delivered turn is decided here, once, for every on (his
 	// rule, 2026-11-28, replacing "a delivery is free"). A delivery an on of a
@@ -389,6 +390,19 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 	} else if root != "" {
 		links.Chain = &Chain{Root: root, Depth: depth}
 	}
+	// A reply that comes back to the session that asked is no new ask: it was
+	// decided when the ask was made. An on that starts a turn anywhere else
+	// asks with its own key (DESIGN_policy.md, section 5): the key that
+	// registered it, or the one its turn acts with, as that key is now.
+	if maker.Key != "" || maker.Session != toSession {
+		why, err := q.onMayStart(team, maker, spec)
+		if err != nil {
+			return "", "", err
+		}
+		if why != "" {
+			return "", why, nil
+		}
+	}
 	d, _, err := q.createAt(team, KindTurn, ResultKey(onID, j.ID, toSession), spec, links, budget, string(spec.Session), nil, nil, guard, nil)
 	var removed *RunnerRemovedError
 	var limit *LimitError
@@ -400,7 +414,9 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 	case err == nil:
 		return d.ID, "", nil
 	case errors.Is(err, ErrTreeRevoked):
-		return "", "the key this work traces back to is revoked", nil
+		return "", endedWhy(err) + ", so the result was not delivered", nil
+	case errors.Is(err, ErrNoAgentKey):
+		return "", "the session's agent is not a saved agent, so the result was not delivered", nil
 	case errors.Is(err, ErrFull):
 		return "", "", ErrFull
 	case errors.Is(err, ErrSessionClosed):

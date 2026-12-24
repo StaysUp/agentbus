@@ -14,12 +14,12 @@
 #   tools/pack-registry.sh v0.7.0       the registry at that tag or branch (a release: goreleaser runs this)
 #   tools/pack-registry.sh --from DIR   copy DIR, a registry checkout of your own
 #
-# The ref build clones REGISTRY_REPO (default the public repository; a local
+# The ref build fetches REGISTRY_REPO (default the public repository; a local
 # checkout's path works too) into a temporary folder. It needs git and Go.
 # Git ignores everything in packages/dist but .keep, so a packed tree is
 # still clean. This is the one way a registry package gets into the binary.
-# The framework keeps a copy of one kind only: the five policy presets
-# (packages/presets/policies), so every build has default. A policy packed
+# The framework keeps a copy of one kind only: the four policy presets
+# (packages/presets/policies), so every build has them. A policy packed
 # here under a preset's name replaces that preset, whole; it passes the same
 # check first, so a bad one stops the pack, never the start of agentbus up.
 set -eu
@@ -97,7 +97,16 @@ case "$1" in
 	tmp=$(mktemp -d "${TMPDIR:-/tmp}/agentbus-registry.XXXXXX")
 	trap 'rm -rf "$tmp"' EXIT
 	echo "pack-registry: the registry at $1 from $repo"
-	git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$1" "$repo" "$tmp/registry"
+	# A release (v and a number) is the tag, by its full name; any other ref
+	# is a branch. Named shortly, a branch v1.2.3 would win over the tag.
+	case "$1" in
+	v[0-9]*) ref="refs/tags/$1" ;;
+	*) ref="refs/heads/$1" ;;
+	esac
+	if [ -d "$repo" ]; then repo=$(cd "$repo" && pwd); fi
+	git init --quiet "$tmp/registry"
+	git -C "$tmp/registry" fetch --quiet --depth 1 "$repo" "$ref"
+	git -C "$tmp/registry" -c advice.detachedHead=false checkout --quiet --detach FETCH_HEAD
 	src="$tmp/registry"
 	check_required "$1"
 	check_copies "$1"
@@ -108,8 +117,9 @@ found=0
 for f in $folders; do
 	[ -d "$src/$f" ] || continue
 	found=1
-	# The one check, on every file of a kind's folder but the dot files.
-	(cd "$root" && find "$src/$f" -mindepth 1 -maxdepth 1 ! -name '.*' -exec go run ./cmd/agentbus packages check {} +)
+	# The one check, on every file of a kind's folder but the dot files. Strict:
+	# a line this release would show and never apply stops the pack.
+	(cd "$root" && find "$src/$f" -mindepth 1 -maxdepth 1 ! -name '.*' -exec go run ./cmd/agentbus packages check --strict {} +)
 done
 if [ "$found" = 0 ]; then
 	fail "$src has none of $folders; is it the registry?"

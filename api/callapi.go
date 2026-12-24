@@ -212,18 +212,16 @@ func (a *API) runCall(r *http.Request, st servedTool, args map[string]any) toolR
 	}
 	rec := &toolRecorder{header: http.Header{}}
 	http.Handler(a).ServeHTTP(rec, inner)
-	ran := rec.code != http.StatusUnauthorized
 	text := callReplyCut(strings.TrimSpace(rec.body.String()), from, method == http.MethodGet)
 	if rec.code >= 400 {
 		res := toolFail(toolStatus(rec.code) + ": " + text)
 		res.status = rec.code
-		res.ran = ran
 		return res
 	}
 	if text == "" {
 		text = toolStatus(rec.code)
 	}
-	return toolResult{Content: []textContent{{"text", text}}, status: rec.code, ran: ran}
+	return toolResult{Content: []textContent{{"text", text}}, status: rec.code}
 }
 
 // gateCall decides one call tool's call, in the gate's own order (toolgate.go):

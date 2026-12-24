@@ -73,6 +73,9 @@ CREATE INDEX IF NOT EXISTS events_workspace ON events(json_extract(data, '$.work
 -- (resolvedWorkspace).
 CREATE INDEX IF NOT EXISTS events_turn_workspace ON events((COALESCE(NULLIF(json_extract(data, '$.workspace'), ''), session)), session, turn)
 	WHERE kind = 'turn.started';
+-- An integration's calls, in order (LastIntegrationCall).
+CREATE INDEX IF NOT EXISTS events_integration ON events(json_extract(data, '$.integration'), seq)
+	WHERE kind = 'integration.completed';
 -- A session's events of one kind, and a turn's: the turn list counts a turn's
 -- calls and numbers its turns through them without reading an event's row.
 -- Each ends in its equality columns, so the seq (the rowid) that follows
@@ -98,6 +101,13 @@ CREATE INDEX IF NOT EXISTS events_replies ON events(kind, session, turn, COALESC
 	json_extract(data, '$.usage.cache_write_5m_tokens'), json_extract(data, '$.usage.cache_write_1h_tokens'),
 	json_extract(data, '$.usage.cache_write_30m_tokens'), json_extract(data, '$.usage.cache_write_12h_tokens'),
 	json_extract(data, '$.usage.output_incomplete'), json_extract(data, '$.cost_usd'), json_extract(data, '$.cost_complete'))
+	WHERE kind = 'model.responded';
+-- Every field of a reply a cost is summed by (costsSQL), by the reply's time,
+-- so a week's cost reads that week's entries and no reply's row.
+CREATE INDEX IF NOT EXISTS events_costs ON events(kind, time, session, turn,
+	json_extract(data, '$.key_id'), json_extract(data, '$.agent_key_id'), json_extract(data, '$.to'),
+	json_extract(data, '$.model'), json_type(data, '$.usage'),
+	json_extract(data, '$.cost_usd'), json_extract(data, '$.cost_complete'))
 	WHERE kind = 'model.responded';
 -- A model call is one turn's: its first event claims its exchange here, in
 -- the same step as the event's write (appendIn), and an event of another
@@ -654,11 +664,7 @@ func (s *Store) appendIn(x execer, e event.Event) (out event.Event, stored bool,
 	}
 	// Every event reaches the record through here, so no credential does
 	// (event.Event.Clean). The event handed back is the one stored.
-	e, err = e.Clean()
-	if err != nil {
-		return e, false, fmt.Errorf("%w: encode %s: %w", ErrNeverStored, e.Kind, err)
-	}
-	data, err := json.Marshal(e)
+	e, data, err := e.CleanJSON()
 	if err != nil {
 		return e, false, fmt.Errorf("%w: encode %s: %w", ErrNeverStored, e.Kind, err)
 	}

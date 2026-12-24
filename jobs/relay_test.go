@@ -18,6 +18,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
 )
@@ -26,6 +27,8 @@ import (
 type calls map[string][2]string
 
 func (c calls) OpenHoldsOfTurn(string) ([]store.OpenHold, error)        { return nil, nil }
+func (c calls) Last() int64                                             { return 0 }
+func (c calls) RunsStartedBetween(int64, int64) ([]string, error)       { return nil, nil }
 func (c calls) Made(string) (bool, error)                               { return false, nil }
 func (c calls) AppendOnce(event.Event) (bool, error)                    { return true, nil }
 func (c calls) ApprovalEvents() ([]event.Event, error)                  { return nil, nil }
@@ -87,20 +90,19 @@ func TestExchangeOfRunner(t *testing.T) {
 	}
 }
 
-// A turn below a revoked key gets no stored key, read when the credential is
-// read: its stand-in was checked when the call came in, and a revoke may
-// commit while the call waits on the record or a renewal (private report,
-// 2026-12-18, item 7).
-func TestRevokedTreeGetsNoKey(t *testing.T) {
+// A turn that runs when its key is revoked finishes, and its model calls keep
+// their key until it ends (DESIGN_policy.md section 5): the relay reads no key
+// of the tree.
+func TestARevokedKeysRunningTurnKeepsItsModelKey(t *testing.T) {
 	src := keyStore(t, map[string]string{"anthropic": fakeAnthKey})
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { q.Close() })
 	s := &Server{cfg: Config{Secrets: src, Queue: q}}
 	now := time.Unix(1_800_000_000, 0)
-	k, _, err := q.CreateKey(queue.DefaultTeam, "leaked", false, "direct", "", "h-leaked", now)
+	k, _, err := q.CreateKey(queue.DefaultTeam, "leaked", false, policy.Spec{}, "", "h-leaked", now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,9 +118,8 @@ func TestRevokedTreeGetsNoKey(t *testing.T) {
 	if _, err := q.RevokeKey(queue.DefaultTeam, k.ID, now); err != nil {
 		t.Fatal(err)
 	}
-	send, _, refused := s.turnCredential(j, up)
-	if refused == nil || refused.Status != http.StatusUnauthorized || send != nil {
-		t.Fatalf("after the revoke: refusal %+v, a key sent %v", refused, send != nil)
+	if send, _, refused := s.turnCredential(j, up); refused != nil || send == nil {
+		t.Fatalf("after the revoke: refusal %+v, a key sent %v; want the key", refused, send != nil)
 	}
 }
 
@@ -128,7 +129,7 @@ func TestRevokedTreeGetsNoKey(t *testing.T) {
 // request the relay holds never carries it.
 func TestAPIKeyToItsOwnVendor(t *testing.T) {
 	src := keyStore(t, map[string]string{"anthropic": fakeAnthKey, "openai": fakeOAIKey})
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +184,7 @@ func TestAPIKeyNotSetSaysWhere(t *testing.T) {
 	vendor := newSentTo(t)
 	up := keyUpstream(t, vendor.url, "claude", "anthropic", "X-Api-Key")
 	up.Via = vendor.via
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

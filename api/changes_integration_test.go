@@ -22,6 +22,7 @@ import (
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/queue/queuetest"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 	"github.com/staysup/agentbus/testwait"
@@ -353,7 +354,7 @@ func changesQueue(t *testing.T, waits ...time.Duration) (e *env, q *queue.Queue,
 	}
 	dir := t.TempDir()
 	var skew atomic.Int64
-	q, err := queue.Open(filepath.Join(dir, "jobs.db"), func() time.Time { return time.Now().Add(time.Duration(skew.Load())) }, "own_0123456789abcdef")
+	q, err := queuetest.Open(filepath.Join(dir, "jobs.db"), func() time.Time { return time.Now().Add(time.Duration(skew.Load())) }, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

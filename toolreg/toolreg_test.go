@@ -74,6 +74,41 @@ func TestListOrder(t *testing.T) {
 	}
 }
 
+// Removing a tool an integration serves by the name of a built-in removed
+// before is refused, as any integration's tool: it would change nothing.
+func TestRemoveRefusesAnIntegrationsTool(t *testing.T) {
+	r := withDefaults(t, nil)
+	if err := r.Remove("get_turn"); err != nil {
+		t.Fatal(err)
+	}
+	r.SetIntegrations([]Tool{tool("get_turn"), tool("gh_get_me")}, nil)
+	for _, name := range []string{"get_turn", "gh_get_me"} {
+		if err := r.Remove(name); !errors.Is(err, ErrIntegration) {
+			t.Errorf("remove %s: %v", name, err)
+		}
+	}
+}
+
+// A name an integration has is refused by the name Add saves, however it was
+// sent, also while its server does not list the tool.
+func TestAddRefusesAnIntegrationsName(t *testing.T) {
+	r := withDefaults(t, nil)
+	r.SetIntegrations(nil, map[string]string{"gh_get_me": "gh"})
+	for _, name := range []string{"gh_get_me", " gh_get_me", "gh_get_me\n"} {
+		var owned *Owned
+		if _, err := r.Add(tool(name)); !errors.As(err, &owned) || owned.Integration != "gh" {
+			t.Errorf("add %q: %v", name, err)
+		}
+	}
+	if !r.Taken("gh_get_me") || !r.Taken("get_turn") || r.Taken("gh_other") {
+		t.Error("taken names")
+	}
+	r.SetIntegrations(nil, nil)
+	if _, err := r.Add(tool("gh_get_me")); err != nil {
+		t.Errorf("add once it is removed: %v", err)
+	}
+}
+
 // Add refuses a name already served and a tool that does not check out.
 func TestAddRefuses(t *testing.T) {
 	r := withDefaults(t, nil)

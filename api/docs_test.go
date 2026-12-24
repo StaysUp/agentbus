@@ -205,9 +205,19 @@ func TestServedGuideListsExactlyTheRoutes(t *testing.T) {
 			t.Errorf("the served guide lacks %q", frag)
 		}
 	}
-	person := body[strings.Index(body, "### Person and Direct turns only"):]
+	person := body[strings.Index(body, permissionsHeading):]
 	if !strings.Contains(person, "`PUT /api/v0/settings/permissions`") || strings.Contains(body[:len(body)-len(person)], "`PUT /api/v0/settings/permissions`") {
-		t.Error("an admin route is not listed under Person and Direct turns only, or is listed above it")
+		t.Error("an admin route is not listed under the permissions level, or is listed above it")
+	}
+	// The policy decides those routes: a Direct turn's by its key, and a Copy
+	// or Sandbox turn's mode takes them away (TestAModesTurnMakesNoKey).
+	if strings.Contains(body, "Direct turns only") || strings.Contains(body, "acts as its owner and may call them") {
+		t.Error("the served guide says a Direct turn may call the permissions routes as its owner")
+	}
+	for _, frag := range []string{"A key's policy decides them", "when the key it acts with allows it"} {
+		if !strings.Contains(person, frag) {
+			t.Errorf("the guide's permissions routes lack %q", frag)
+		}
 	}
 	if strings.Contains(body, "/api/v0/commands") {
 		t.Error("a removed route is in the guide")

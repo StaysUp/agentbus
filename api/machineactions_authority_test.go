@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
@@ -75,8 +76,8 @@ func TestMachineActionAuthorityIsTheFolderRoutes(t *testing.T) {
 		{"a Sandbox turn", "tok_sandbox", answer{http.StatusForbidden, agentPathRefused}, answer{http.StatusNotFound, noAction}},
 	}
 	for _, k := range machineKinds {
-		if k.grant != run.ActWorkspaceCreate {
-			t.Fatalf("kind %s needs %v: say here what the callers get", k.name, k.grant)
+		if k.level != policy.Write {
+			t.Fatalf("kind %s is at %v: say here what the callers get", k.name, k.level)
 		}
 		// An action the owner asked, which each caller reads.
 		code, mine, raw := postAction(t, e, body(k.name))

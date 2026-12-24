@@ -1,6 +1,7 @@
 // Package packages holds the package record and its one check. A package is
 // a named, versioned definition: a shortcut for the fields of one kind's
-// create request. It runs nothing, holds no credential and grants nothing.
+// create request. It runs nothing, holds no credential and grants nothing: the
+// lines an agent package needs (needs.go) only narrow what its maker holds.
 //
 // The built-in packages live only in the public registry repository
 // (StaysUp/agentbus-registry), one file per package in agents/,
@@ -12,12 +13,11 @@
 // built-ins and the registry's CI (agentbus packages check). It knows the
 // agent, integration and policy kinds: program is refused by name.
 //
-// The policy presets (default, read_only, builder, poster, organiser) are
-// the one exception to the registry: the framework carries them itself
-// (presets/policies), since the core's one rule, "nothing chosen, use the
-// package named default", needs default in every build, a source build too
-// (DESIGN_policy_on_keys.md, section 1). A policy the registry packs under a
-// preset's name replaces it, whole (Load). Nothing decides by them yet.
+// The policy presets (read_only, builder, poster, organiser)
+// are the one exception to the registry: the framework carries them itself
+// (presets/policies), so every build, a source build too, lists them. Nothing
+// reads them yet. A policy the registry packs under a
+// preset's name replaces it, whole (Load).
 package packages
 
 import (
@@ -92,7 +92,8 @@ type Package struct {
 	Description string         `json:"description" doc:"What the package is for: a first line, then optionally a blank line and more. At most 16 KiB. Lists show the first line."`
 	Inputs      *Inputs        `json:"inputs,omitempty" doc:"What the caller may or must give when adding it, as with on the create call: a JSON Schema object of string properties. Absent: it takes none."`
 	Uses        []string       `json:"uses,omitempty" doc:"Other things it expects, each as kind/name, such as program/start_agent. Facts for the person: nothing is added or granted by them."`
-	Spec        map[string]any `json:"spec" doc:"The body of its kind's create request. For an agent: name, description (the agent's role), harness, access, model and mode, each a string or $inputs.<name>, which the input's value takes the place of. For an integration: name, title, mcp (endpoint, headers, tools: each tool's name with its kind, tool:read, tool:send or tool:delete) and http (endpoint, auth, user, paths), where any string may be $inputs.<name>. For a policy: allow, forbid and budget, each rule an action (a level, an operation's name or tool:<level>) with optionally on (a resource, Type::name) and except, where on and an except entry may be $inputs.<name>. No other expression, and no field that could hold a secret: key_env too is the caller's to send, and an integration's secret is set in control's store."`
+	Needs       *Needs         `json:"needs,omitempty" doc:"For an agent: what its role needs. Today policy only, the lines an agent made from the package gets on its key; another field is refused. Absent: the agent keeps every line of the key that makes it."`
+	Spec        map[string]any `json:"spec" doc:"The body of its kind's create request. For an agent: name, description (the agent's role), harness, access, model and mode, each a string or $inputs.<name>, which the input's value takes the place of. For an integration: name (the package's own), title, mcp (endpoint, headers, tools: each tool's name with its kind, tool:read, tool:send or tool:delete; repository; auth), http (endpoint, auth, user, paths) and git (endpoint, user), where any string may be $inputs.<name>. For a policy: allow, forbid and budget, each rule an action (a level, an operation's name or tool:<level>) with optionally on (a resource, Type::name) and except, where on and an except entry may be $inputs.<name>. No other expression, and no field that could hold a secret: key_env too is the caller's to send, and an integration's secret is set in control's store."`
 	Source      string         `json:"source,omitempty" doc:"Where it comes from, set by control: builtin (from the registry repository, bundled into this release) or framework (a policy preset every build carries)."`
 }
 
@@ -148,7 +149,7 @@ func refuse(field, why string, args ...any) *Refusal {
 
 // header are the fields a package's writer sets, in the order a file has
 // them.
-var header = []string{"package", "kind", "version", "title", "description", "inputs", "uses", "spec"}
+var header = []string{"package", "kind", "version", "title", "description", "inputs", "uses", "needs", "spec"}
 
 // Parse reads one package from data, YAML or JSON, and checks it (Check).
 func Parse(data []byte) (Package, error) {
@@ -261,9 +262,8 @@ func plain(n *yaml.Node, field string) (any, *Refusal) {
 			}
 			return i, nil
 		case "!!float":
-			// A decimal, such as a budget's limit_usd: 0.01. Only a
-			// policy's budget takes one: fromTree refuses it elsewhere
-			// (noDecimals).
+			// A decimal: no field takes one, and fromTree says which
+			// held it (noDecimals).
 			f, err := strconv.ParseFloat(n.Value, 64)
 			if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
 				return nil, refuse(field, "must be a number")
@@ -328,7 +328,7 @@ func fromTree(tree any) (Package, error) {
 	default:
 		return Package{}, refuse("kind", "must be %s", strings.Join(kinds, ", "))
 	}
-	if r := noDecimals(m, "", p.Kind); r != nil {
+	if r := noDecimals(m, ""); r != nil {
 		return Package{}, r
 	}
 	v, present := m["version"]
@@ -356,6 +356,9 @@ func fromTree(tree any) (Package, error) {
 		return Package{}, r
 	}
 	if p.Uses, r = usesOf(m["uses"]); r != nil {
+		return Package{}, r
+	}
+	if p.Needs, r = needsOf(m, p.Kind); r != nil {
 		return Package{}, r
 	}
 	spec, present := m["spec"]

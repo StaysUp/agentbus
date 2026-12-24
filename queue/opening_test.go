@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/policy"
 )
 
 // openingFor is an Opening whose Record notes that it ran, with the opener's
@@ -97,7 +98,7 @@ func TestCreateOpeningTurnWritesOnlyWhenMade(t *testing.T) {
 		func(err error) bool { var l *LimitError; return errors.As(err, &l) })
 
 	// A revoked key above the request.
-	k, _, err := q.CreateKey(DefaultTeam, "gone", false, "direct", "", HashToken(NewID("tok_")), time.Now())
+	k, _, err := q.CreateKey(DefaultTeam, "gone", false, policy.Root(), "", HashToken(NewID("tok_")), time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

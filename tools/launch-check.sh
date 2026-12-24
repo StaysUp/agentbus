@@ -353,6 +353,14 @@ step_install() {
   v=$("$ab" version 2>&1) || { why="$ab version failed: $v"; return 1; }
   ab_version=$v
   say "  $v"
+  # The one-time upgrade comes beside it: agentbus names it when it refuses an
+  # older data folder. Here it is given a folder that holds no data.
+  mkdir -p "$tmp/nodata"
+  up=$("$(dirname "$ab")/upgrade073" "$tmp/nodata" 2>&1) || :
+  case "$up" in
+    *"holds no jobs.db"*) ;;
+    *) why="upgrade073 is not installed beside agentbus, or does not run: $up"; return 1 ;;
+  esac
   # With AGENTBUS_VERSION set, the build installed must be that one: a tap or
   # a release that still names the last version would pass every step.
   if [ -n "${AGENTBUS_VERSION:-}" ]; then

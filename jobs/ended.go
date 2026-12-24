@@ -66,9 +66,15 @@ func recordTurnEnded(rec appender, j queue.Job, result []byte, state, reason str
 				reason = r.Error
 			}
 		}
+		// One refused because a key ended names the key.
+		if reason == queue.ReasonRevoked {
+			if r, _ := queue.ReadResult(result); r.Refused != "" {
+				reason += ": " + r.Refused
+			}
+		}
 		return rec.AppendOnce(event.Event{ID: endedID(j.ID), Kind: event.TurnEnded, Time: now,
 			Turn: j.Turn, JobSession: j.Session, JobWorkspace: string(j.Spec.Workspace), State: state, Error: reason, AgentID: j.Spec.AgentID, Origin: jobOrigin(j),
-			Message: j.Links.Message, EndSeq: j.EndSeq, KeyID: j.Links.KeyID, KeyName: j.Links.KeyName, Policy: PolicyOf(j).Mode})
+			Message: j.Links.Message, EndSeq: j.EndSeq, KeyID: j.Links.KeyID, KeyName: j.Links.KeyName, AgentKeyID: j.Spec.AgentKey, Policy: PolicyOf(j).Mode})
 	case queue.KindExec:
 		return rec.AppendOnce(commandEnded(j, result, state, reason, now))
 	}

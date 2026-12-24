@@ -17,6 +17,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
@@ -287,16 +288,18 @@ func TestTurnWaitChecksTheCallerTwice(t *testing.T) {
 	if code, raw := with(t, e, token, "DELETE", "/api/v0/keys/"+key.ID, ""); code != http.StatusNoContent {
 		t.Fatalf("revoke: %d %s", code, raw)
 	}
-	if a := testwait.Recv(t, "the revoked key's wait", revoked); a.code != http.StatusUnauthorized {
-		t.Errorf("a revoked key's wait: %d %s, want 401 at once", a.code, a.body)
-	}
 	ends, moves := waitOn(e, "tok_ends", "t_1"), waitOn(e, "tok_moves", "t_1")
-	untilWaiting(t, e, 2)
+	untilWaiting(t, e, 3)
 	mu.Lock()
 	delete(grants, "tok_ends")
 	grants["tok_moves"] = run.Grant{Session: "s2", Turn: "t_b", Root: "s2"}
 	mu.Unlock()
 	appendAll(t, e.store, runEnd("s1", "t_1"))
+	// The revoke ends no request: the wait goes on, and its caller is
+	// refused when it is answered.
+	if a := testwait.Recv(t, "the revoked key's wait", revoked); a.code != http.StatusUnauthorized {
+		t.Errorf("a revoked key's wait: %d %s, want 401", a.code, a.body)
+	}
 	if a := testwait.Recv(t, "the ended token's wait", ends); a.code != http.StatusUnauthorized {
 		t.Errorf("a token that ended while it waited: %d %s, want 401", a.code, a.body)
 	}
@@ -438,7 +441,7 @@ func BenchmarkRecordWithTurnWaits(b *testing.B) {
 			var toks []string
 			for i := 0; i < n; i += MaxTurnWaitsEach {
 				toks = append(toks, fmt.Sprintf("tok_%d", i))
-				if _, _, err := keys.CreateKey(queue.DefaultTeam, fmt.Sprintf("k%d", i), false, "direct", "", HashOf(toks[len(toks)-1]), time.Now()); err != nil {
+				if _, _, err := keys.CreateKey(queue.DefaultTeam, fmt.Sprintf("k%d", i), false, policy.Root(), "", HashOf(toks[len(toks)-1]), time.Now()); err != nil {
 					b.Fatal(err)
 				}
 			}

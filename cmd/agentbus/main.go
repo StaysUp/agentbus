@@ -64,7 +64,6 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/gateway"
-	"github.com/staysup/agentbus/gitmirror"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/integration"
@@ -751,6 +750,11 @@ func start(c config) (*service, error) {
 	if c.hasEngine() && c.work == "" {
 		return nil, errors.New("the runner has no work folder")
 	}
+	if c.hasQueue() {
+		if err := upgraded(c.home); err != nil {
+			return nil, err
+		}
+	}
 	// Control's turn keys (firstkey.go). The person's API keys are kept, by
 	// hash, in the queue: the first is made below, once the queue opens. A
 	// runner keeps neither: its client API takes no key, so it answers no one
@@ -765,11 +769,10 @@ func start(c config) (*service, error) {
 	// newKey is the first API key's value when this start made it: up shows
 	// it once (run), and keeps it nowhere else in memory after.
 	var newKey string
-	// The settings: the policy, the instructions every turn gets and the
-	// saved agents. up and server keep them in settings.db in the data
-	// folder, reached only through the API; a new one starts with the
-	// starting agents (settings.Open). A runner reads the server's, through
-	// the runner protocol, so every runner follows one policy.
+	// The settings: the policy and the instructions every turn gets. up and
+	// server keep them in settings.db in the data folder, reached only through
+	// the API. A runner reads the server's, through the runner protocol, so
+	// every runner follows one policy.
 	var cfgStore settings.Store
 	var remote *settings.Remote
 	var sdb *settings.DB
@@ -783,7 +786,7 @@ func start(c config) (*service, error) {
 		remote = &settings.Remote{Server: strings.TrimSuffix(c.server, "/"), Local: c.home}
 		cfgStore = remote
 	} else {
-		if sdb, err = settings.Open(c.home, agents.Starters, nil); err != nil {
+		if sdb, err = settings.Open(c.home, nil); err != nil {
 			return nil, err
 		}
 		cfgStore = sdb
@@ -904,10 +907,6 @@ func start(c config) (*service, error) {
 		}
 	}
 	if c.hasQueue() {
-		if saved, err = agents.Open(sdb, event.Owner{Kind: event.OwnerPerson, ID: ids.OwnerID(st.Owner())}, nil); err != nil {
-			st.Close()
-			return nil, err
-		}
 		var now func() time.Time
 		if skew, file := c.clockSkew, c.clockSkewFile; skew > 0 || file != "" {
 			now = func() time.Time { return time.Now().Add(skew + skewFrom(file)) }
@@ -930,6 +929,13 @@ func start(c config) (*service, error) {
 			c.logf("%s", say)
 		}
 		if err := pinKeyHashes(q); err != nil {
+			closeQ()
+			st.Close()
+			return nil, err
+		}
+		// After the first key: it is the root, and makes the built-in agents
+		// with it (queue/agents.go).
+		if saved, err = agents.Open(q, event.Owner{Kind: event.OwnerPerson, ID: ids.OwnerID(st.Owner())}, nil); err != nil {
 			closeQ()
 			st.Close()
 			return nil, err
@@ -1272,19 +1278,6 @@ func start(c config) (*service, error) {
 			return nil, err
 		}
 		acfg.Integrations = ints
-		// The git adapter's mirrors of the integrations' repositories, in
-		// the data folder: control's own, never a person's folder. The
-		// mirrors package gets an os.Root on that folder and opens no path
-		// of its own, so every file it touches is under it.
-		mirrors, err := openMirrors(filepath.Join(c.home, mirrorsDir))
-		if err != nil {
-			ln.Close()
-			svcLog.Close()
-			st.Close()
-			closeQ()
-			return nil, err
-		}
-		acfg.Mirrors = mirrors
 	}
 	var relayHandler http.Handler
 	if runnerJobs != nil {
@@ -1633,7 +1626,6 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 		t := time.NewTicker(time.Second)
 		defer t.Stop()
 		var endedCursor *queue.Job // walks ended turn jobs for RecordTurnEnds
-		var lost jobs.LostCloser   // reads the turns lost since it last looked
 		tick := 0
 		for {
 			select {
@@ -1647,7 +1639,7 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 				}
 				// A remote turn whose runner was lost: its hold in the
 				// record is closed, so the session takes its next turn.
-				if n, err := lost.Close(s.queue, s.store, time.Now().UTC()); err != nil {
+				if n, err := s.jobsSrv.CloseLost(); err != nil {
 					svcLog.Printf("record.close_lost_failed")
 				} else if n > 0 {
 					svcLog.Printf("record.lost_turns_closed n=%d", n)
@@ -1967,7 +1959,7 @@ func sessionAgentOf(st *store.Store, saved *agents.Store) queue.AgentOf {
 				return sessionAgentOf(st, saved)(session, asking)
 			}
 		}
-		return queue.Spec{Harness: ag.Harness, AgentID: ag.ID, Access: ag.Access, KeyEnv: ag.KeyEnv, AgentModel: ag.Model, AgentMode: ag.Mode, AgentHome: ag.Home}, "", nil
+		return queue.Spec{Harness: ag.Harness, AgentID: ag.ID, Access: ag.Access, KeyEnv: ag.KeyEnv, AgentModel: ag.Model, AgentMode: ag.Mode, AgentHome: ag.Home, AgentName: ag.Name}, "", nil
 	}
 }
 
@@ -2146,10 +2138,6 @@ const subscriptionsDir = "subscriptions"
 // per name (credentials.Files), in its data folder.
 const secretsDir = "secrets"
 
-// mirrorsDir holds the git adapter's mirrors of the integrations'
-// repositories, under control's data folder (package gitmirror).
-const mirrorsDir = "mirrors"
-
 // integrationsDir holds the integrations store's file (package
 // integration), under control's data folder. Before the store had a folder
 // of its own it kept integrations.json in the data folder itself; no
@@ -2164,21 +2152,6 @@ func openStoreRoot(dir string) (*os.Root, error) {
 		return nil, err
 	}
 	return os.OpenRoot(dir)
-}
-
-// openMirrors opens the mirrors folder as the one os.Root the git adapter
-// works in.
-func openMirrors(dir string) (*gitmirror.Mirrors, error) {
-	root, err := openStoreRoot(dir)
-	if err != nil {
-		return nil, err
-	}
-	m, err := gitmirror.New(root)
-	if err != nil {
-		root.Close()
-		return nil, err
-	}
-	return m, nil
 }
 
 // openIntegrations opens the integrations store's folder as its os.Root.

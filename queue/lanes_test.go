@@ -106,7 +106,7 @@ func TestWhichTurnsAreDelegated(t *testing.T) {
 	if !isDelegated(t, q, a) {
 		t.Fatalf("an asked turn is not delegated: tree %q session %q", a.Tree, a.Session)
 	}
-	m, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Session: ids.SessionID(a.Session), Prompt: "and this"}, Links{})
+	m, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Session: ids.SessionID(a.Session), Prompt: "and this"}, Links{})
 	if err != nil {
 		t.Fatal(err)
 	}

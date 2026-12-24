@@ -11,6 +11,7 @@ import (
 	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
@@ -37,7 +38,7 @@ func newLifeRig(t *testing.T) *lifeRig {
 	if l.st, err = store.Open(filepath.Join(t.TempDir(), "events.db")); err != nil {
 		t.Fatal(err)
 	}
-	if l.q, err = queue.Open(filepath.Join(t.TempDir(), "jobs.db"), l.clock, "own_0123456789abcdef"); err != nil {
+	if l.q, err = openQueue(filepath.Join(t.TempDir(), "jobs.db"), l.clock, "own_0123456789abcdef"); err != nil {
 		t.Fatal(err)
 	}
 	if l.db, err = settings.OpenDB(filepath.Join(t.TempDir(), settings.DBFile), nil); err != nil {
@@ -48,7 +49,7 @@ func newLifeRig(t *testing.T) *lifeRig {
 		_, err := l.st.AppendOnce(event.Event{ID: c.ID, Kind: event.SettingsChanged, Time: c.Time, Setting: c.Setting, Keys: c.Keys})
 		return err
 	}, t.Logf)
-	if l.saved, err = agents.Open(l.db, event.Owner{Kind: event.OwnerPerson, ID: "o_test"}, l.clock); err != nil {
+	if l.saved, err = agents.Open(l.q, event.Owner{Kind: event.OwnerPerson, ID: "o_test"}, l.clock); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := New(Config{Queue: l.q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, Record: l.st, Settings: l.db, Agents: l.saved}); err != nil {
@@ -73,6 +74,18 @@ func (l *lifeRig) append(e event.Event) event.Event {
 		l.t.Fatal(err)
 	}
 	return out
+}
+
+// catchUp writes what the queue owes the record, then queues what the record's
+// decisions remove, as control's tick does.
+func (l *lifeRig) catchUp() {
+	l.t.Helper()
+	if _, err := RecordDue(l.q, l.st, nil); err != nil {
+		l.t.Fatal(err)
+	}
+	if err := l.life.CatchUp(); err != nil {
+		l.t.Fatal(err)
+	}
 }
 
 // machine is a runner of a machine of its own.
@@ -311,8 +324,8 @@ func setIdleDays(t *testing.T, l *lifeRig, n int) {
 }
 
 // Retention archives a session idle for the setting's days by the queue's
-// clock, 7 by default, and none idle less, with work waiting, or brought back
-// since. 0 is off.
+// clock, and none idle less, with work waiting, or brought back since. 0 is
+// off.
 func TestRetentionArchivesIdleSessions(t *testing.T) {
 	const day = 24 * time.Hour
 	l := newLifeRig(t)
@@ -342,6 +355,7 @@ func TestRetentionArchivesIdleSessions(t *testing.T) {
 	young := mk()
 	l.turn(r, busyWS, busy)
 	l.pass(4*day - time.Second)
+	setIdleDays(t, l, 7)
 	retain(0) // a second short of 7 days
 	l.pass(time.Second)
 	setIdleDays(t, l, 0)
@@ -362,8 +376,38 @@ func TestRetentionArchivesIdleSessions(t *testing.T) {
 	}
 }
 
-// Retention comes once a day, and first a day after the release that has it
-// starts, so the setting can be changed before anything goes.
+// With the default policy no session is archived by itself, however long it is
+// idle, and none once another setting is changed. The person's 7 days archives
+// it.
+func TestRetentionIsOffByDefault(t *testing.T) {
+	l := newLifeRig(t)
+	r := l.machine()
+	ws := l.workspace(r)
+	s := l.session(ws)
+	l.ran(r, ws, s)
+	day := func() {
+		l.life.Tick() // books the first pass, or is one
+		l.pass(24 * time.Hour)
+		l.life.Tick()
+	}
+	l.pass(365 * 24 * time.Hour)
+	day()
+	quiet := 45
+	if _, _, err := l.db.ChangePolicy(settings.Policy{Workspaces: settings.Workspaces{PutAwayAfterMinutes: &quiet}}, settings.Any); err != nil {
+		t.Fatal(err)
+	}
+	day()
+	if l.isArchived(s) || len(l.removals()) != 0 {
+		t.Fatalf("a year idle with the default policy: archived %v, %d removals", l.isArchived(s), len(l.removals()))
+	}
+	setIdleDays(t, l, 7)
+	day()
+	if !l.isArchived(s) || len(l.removals()) != 1 {
+		t.Fatalf("a year idle at 7 days: archived %v, %d removals", l.isArchived(s), len(l.removals()))
+	}
+}
+
+// Retention comes once a day, and first a day after control first starts.
 func TestRetentionComesOnceADay(t *testing.T) {
 	l := newLifeRig(t)
 	r := l.machine()
@@ -406,9 +450,10 @@ func TestAgentRemovalGoesToEachMachine(t *testing.T) {
 	l.ran(c, wc, l.session(wc))
 	l.turn(b, wb, l.session(wb), in)
 	run, at := l.take(b)
-	if err := l.life.Change(func() error { return l.saved.Remove(ag.ID) }); err != nil {
+	if err := l.saved.Remove(ag.ID); err != nil {
 		t.Fatal(err)
 	}
+	l.catchUp()
 	if rm := l.removals(); len(rm) != 2 {
 		t.Fatalf("%d removals, want one for each of two machines", len(rm))
 	}
@@ -431,6 +476,52 @@ func TestAgentRemovalGoesToEachMachine(t *testing.T) {
 	got := l.events(event.FilesRemoved)
 	if len(got) != 2 || got[0].Session != "" || got[0].Removed.Agent != ag.ID || got[0].Machine == got[1].Machine {
 		t.Errorf("files.removed: %+v", got)
+	}
+}
+
+// The end of an agent's key ends its home as the agent's removal does: a
+// revoke of a key above two agents' keys takes both homes, each once, and
+// leaves the home of an agent beside them. An agent that is only below the
+// revoked key is not removed.
+func TestARevokedKeyTakesTheHomesBelowIt(t *testing.T) {
+	l := newLifeRig(t)
+	r := l.machine()
+	k, _, err := l.q.CreateKey(queue.DefaultTeam, "maker", false, policy.Spec{}, "", "h-maker", l.clock())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk := func(as agents.Editor, name string) ids.AgentID {
+		ag, err := as.Create(agents.Fields{Mode: settings.ModeCopy, Name: name, Harness: "claude", Access: agents.Subscription, Home: agents.HomeAgent})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ws := l.workspace(r)
+		l.ran(r, ws, l.session(ws), func(sp *queue.Spec) {
+			sp.AgentID, sp.AgentHome, sp.AgentMode = ag.ID, queue.HomeAgent, settings.ModeCopy
+		})
+		return ag.ID
+	}
+	one, two := mk(l.saved.As(k.ID, nil), "One"), mk(l.saved.As(k.ID, nil), "Two")
+	beside := mk(l.saved.As("", nil), "Beside")
+	if _, err := l.q.RevokeKey(queue.DefaultTeam, k.ID, l.clock()); err != nil {
+		t.Fatal(err)
+	}
+	l.catchUp()
+	l.catchUp()
+	got := map[ids.AgentID]int{}
+	for _, j := range l.removals() {
+		if j.Spec.Remove.Why != event.RemovedKeyRevoked {
+			t.Errorf("why %q, want %q", j.Spec.Remove.Why, event.RemovedKeyRevoked)
+		}
+		got[j.Spec.Remove.Agent]++
+	}
+	if len(got) != 2 || got[one] != 1 || got[two] != 1 || got[beside] != 0 {
+		t.Errorf("homes to remove: %v, want %s and %s once each", got, one, two)
+	}
+	for _, id := range []ids.AgentID{one, two, beside} {
+		if _, err := l.saved.Get(id); err != nil {
+			t.Errorf("%s: %v, want it still saved", id, err)
+		}
 	}
 }
 
@@ -560,50 +651,53 @@ func TestPartRemovalClosesTheWorkspace(t *testing.T) {
 	}
 }
 
-// Only an agent's removal removes its home. The record's first read, whenever
-// it comes, finds nothing in a removal from before 0.7.2, which named the id
-// alone (Agy review, P1), and an archive that is the record's very first event
-// is not passed over. An agent made and removed before the record is read gives
-// one removal, which cites the removal (P3).
-func TestOnlyTheRemovalEventRemovesAnAgentsHome(t *testing.T) {
+// Only the end of an agent's key removes its home: an edit of the agent does
+// not, nor the end of a key that is above no agent's. An agent made and removed
+// before the record is read gives one removal, which cites the key's end. An
+// archive that is the record's very first event is not passed over.
+func TestOnlyTheKeysEndRemovesAnAgentsHome(t *testing.T) {
 	l := newLifeRig(t)
 	r := l.machine()
-	in := func(id ids.AgentID) func(*queue.Spec) {
-		return func(sp *queue.Spec) { sp.AgentID, sp.AgentHome, sp.AgentMode = id, queue.HomeAgent, settings.ModeCopy }
+	first := l.append(event.Event{Kind: event.SessionArchived, Session: "s_none", Archived: true, ArchiveWhy: event.ArchivePerson})
+	if first.Seq != 1 {
+		t.Fatalf("the archive is event %d, want the record's first", first.Seq)
 	}
-	mk := func(name string) ids.AgentID {
+	mk := func(name string) agents.Agent {
 		ag, err := l.saved.Create(agents.Fields{Mode: settings.ModeCopy, Name: name, Harness: "claude", Access: agents.Subscription, Home: agents.HomeAgent})
 		if err != nil {
 			t.Fatal(err)
 		}
 		ws := l.workspace(r)
-		l.ran(r, ws, l.session(ws), in(ag.ID))
-		return ag.ID
+		l.ran(r, ws, l.session(ws), func(sp *queue.Spec) {
+			sp.AgentID, sp.AgentHome, sp.AgentMode = ag.ID, queue.HomeAgent, settings.ModeCopy
+		})
+		return ag
 	}
-	first := l.append(event.Event{Kind: event.SessionArchived, Session: "s_none", Archived: true, ArchiveWhy: event.ArchivePerson})
-	if first.Seq != 1 {
-		t.Fatalf("the archive is event %d, want the record's first", first.Seq)
-	}
-	// Before 0.7.2: removed, its event naming the id alone.
-	old := ids.AgentID("a_0123456789abcdef")
-	ws := l.workspace(r)
-	l.ran(r, ws, l.session(ws), in(old))
-	l.append(event.Event{Kind: event.SettingsChanged, Setting: settings.SettingAgents, Keys: []string{string(old)}})
-	gone := mk("Short") // made and removed before anything read either
-	if err := l.saved.Remove(gone); err != nil {
+	kept, gone := mk("Kept"), mk("Short")
+	if _, err := l.saved.Update(kept.ID, agents.Fields{Name: "Kept two", Harness: "claude", Access: agents.Subscription}); err != nil {
 		t.Fatal(err)
 	}
-	if err := l.life.CatchUp(); err != nil {
+	k, _, err := l.q.CreateKey(queue.DefaultTeam, "script", false, policy.Spec{}, "", "h-script", l.clock())
+	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := l.q.RevokeKey(queue.DefaultTeam, k.ID, l.clock()); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.saved.Remove(gone.ID); err != nil {
+		t.Fatal(err)
+	}
+	l.catchUp()
 	rm := l.removals()
-	if len(rm) != 1 || rm[0].Spec.Remove.Agent != gone {
-		t.Fatalf("%d removals %+v, want the one of %s", len(rm), rm, gone)
+	if len(rm) != 1 || rm[0].Spec.Remove.Agent != gone.ID {
+		t.Fatalf("%d removals %+v, want the one of %s", len(rm), rm, gone.ID)
 	}
-	for _, e := range l.events(event.SettingsChanged) {
-		if e.ID == rm[0].Spec.Remove.Event && !strings.Contains(strings.Join(e.Keys, " "), string(gone)+settings.RemovedKey) {
-			t.Errorf("the removal cites %v, want the agent's removal", e.Keys)
-		}
+	cited := false
+	for _, e := range l.events(event.KeyRevoked) {
+		cited = cited || e.ID == rm[0].Spec.Remove.Event && e.KeyID == gone.KeyID && e.AgentID == gone.ID
+	}
+	if !cited {
+		t.Errorf("the removal cites %s, want the end of the agent's key", rm[0].Spec.Remove.Event)
 	}
 	if at, err := l.st.Cursor(lifecycleCursor(event.SessionArchived)); err != nil || at != 1 {
 		t.Errorf("the archives are read to %d (%v), want 1", at, err)

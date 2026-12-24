@@ -148,7 +148,7 @@ func TestPlanTurnLoginDecidedOnceByControl(t *testing.T) {
 	const agent = ids.AgentID("a_0123456789abcdef")
 	var clock atomic.Int64
 	clock.Store(time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC).UnixNano())
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), func() time.Time { return time.Unix(0, clock.Load()).UTC() }, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), func() time.Time { return time.Unix(0, clock.Load()).UTC() }, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -33,7 +33,7 @@ type Session struct {
 	Client  string    `json:"client" doc:"The harness, from its latest event that named one."`
 	Folder  string    `json:"folder" doc:"From the session's latest turn.started or run that names one, passing over a turn with no model. Empty for a session no such run started."`
 	Started time.Time `json:"started"`
-	Last    time.Time `json:"last"`
+	Last    time.Time `json:"last" doc:"The time of the session's last activity: its latest event, such as a turn's or a model call's. A rename, an archive or bringing it back, a change of its agent, a stored preview and the removal of its files are no activity. [workspaces] archive_idle_days counts from this time; a session brought back from an archive also stays that many days from then."`
 	Open    bool      `json:"open" doc:"A run's child for this session is running: a run.started without its run.ended."`
 	Turns   int       `json:"turns"`
 	// FirstAgent and FirstAgentID are agent and agent_id, kept for clients
@@ -309,8 +309,13 @@ func title(text string) string {
 // drops reads the events.dropped up to seq hi: all is true when one said every
 // session lost events, and named holds each session one listed.
 func (s *Store) drops(hi int64) (all bool, named map[string]bool, err error) {
+	return s.dropsWhere(`seq <= ?`, hi)
+}
+
+// dropsWhere is drops over the events.dropped that where picks.
+func (s *Store) dropsWhere(where string, args ...any) (all bool, named map[string]bool, err error) {
 	rows, err := s.r.Query(`SELECT json_extract(data, '$.all_sessions'), json_extract(data, '$.sessions')
-		FROM events WHERE seq <= ? AND kind = 'events.dropped'`, hi)
+		FROM events INDEXED BY events_kind WHERE kind = 'events.dropped' AND `+where, args...)
 	if err != nil {
 		return false, nil, fmt.Errorf("store: read drops: %w", err)
 	}

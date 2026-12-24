@@ -32,7 +32,7 @@ const quiet = 30 * time.Minute
 func newPutAwayRig(t *testing.T, res Result) *putAwayRig {
 	t.Helper()
 	c := &clock{t: time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)}
-	q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), c.now, "own_0123456789abcdef")
+	q, err := openRooted(filepath.Join(t.TempDir(), "jobs.db"), c.now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +192,7 @@ func TestUseSinceKeepsTheCopy(t *testing.T) {
 	r := newPutAwayRig(t, Result{})
 	p := r.settle(t)
 	r.c.add(time.Minute)
-	turn := makeJob(t, r.q, Spec{Session: ids.SessionID(r.ws)})
+	turn := makeJob(t, r.q, Spec{Harness: "claude", Session: ids.SessionID(r.ws)})
 	if j := runJob(t, r.q, r.rn, Result{}); j.ID != turn.ID {
 		t.Fatalf("ran %s (%s), want the turn sent meanwhile", j.ID, j.Kind)
 	}
@@ -208,7 +208,7 @@ func TestWaitingWorkKeepsTheCopy(t *testing.T) {
 	r := newPutAwayRig(t, Result{})
 	p := r.settle(t)
 	r.c.add(quiet)
-	turn := makeJob(t, r.q, Spec{Session: ids.SessionID(r.ws)})
+	turn := makeJob(t, r.q, Spec{Harness: "claude", Session: ids.SessionID(r.ws)})
 	if j, _ := take(t, r.q, r.rn); j.ID != turn.ID {
 		t.Fatalf("took %s (%s), want the waiting turn", j.ID, j.Kind)
 	}

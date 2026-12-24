@@ -18,7 +18,7 @@ import (
 	"sync"
 
 	"github.com/staysup/agentbus/docs"
-	"github.com/staysup/agentbus/run"
+	"github.com/staysup/agentbus/policy"
 )
 
 // guide is the page served at /docs/llms.txt.
@@ -39,7 +39,7 @@ var guide = sync.OnceValue(func() []byte {
 				continue
 			}
 			row := "| `" + rt.method + " " + rt.path + "` | " + guideLine(rt) + " |\n"
-			if rt.action.Has(run.ActAdmin) {
+			if rt.level == policy.Permissions {
 				person = append(person, row)
 			} else {
 				rows = append(rows, row)
@@ -53,12 +53,23 @@ var guide = sync.OnceValue(func() []byte {
 			b.WriteString(r)
 		}
 	}
-	b.WriteString("\n### Person and Direct turns only\n\nA Copy or Sandbox turn gets 403 on these; a Direct turn acts as its owner and may call them. They change the settings, the saved agents, the tools, the runners or the sign-ins, or answer an approval.\n\n| Route | What it does |\n|---|---|\n")
+	b.WriteString("\n" + permissionsHeading + "\n\n" + permissionsNote + "\n\n| Route | What it does |\n|---|---|\n")
 	for _, r := range person {
 		b.WriteString(r)
 	}
 	return []byte(b.String())
 })
+
+// permissionsHeading and permissionsNote open the guide's routes at the
+// permissions level: a policy decides them, as every route, and a Copy or
+// Sandbox turn's mode takes them away.
+const (
+	permissionsHeading = "### At the permissions level"
+	permissionsNote    = "They change the settings, the saved agents, the tools, the runners, the keys or the sign-ins, or answer an approval. " +
+		"A key's policy decides them, as every route: a key that forbids permissions may not call them. " +
+		"A Direct turn may call one when the key it acts with allows it. " +
+		"A Copy or Sandbox turn never calls them."
+)
 
 // removedRoute reports a route that only answers 410.
 func removedRoute(rt route) bool {

@@ -301,6 +301,18 @@ func TestPostRunningTakesATurnThatAlreadyEnded(t *testing.T) {
 	}
 }
 
+// endedTurn is session's last turn once it ended: control ends a turn after
+// its run.ended is in the record, so a test that waited for that alone could
+// still read the turn as working (GitHub, 2026-12-23).
+func endedTurn(t *testing.T, st *store.Store, session string) (list store.TurnList, err error) {
+	t.Helper()
+	waitFor(t, "the turn to end", func() bool {
+		list, err = st.Turns(store.TurnQuery{Session: session, Limit: 1})
+		return err != nil || (len(list.Turns) == 1 && list.Turns[0].Ended != nil)
+	})
+	return list, err
+}
+
 // An agent that exits with an error leaves its last stderr lines on its
 // run.ended, with state failed and its own error line as the error, and
 // the turn's error says that line: the record says why it failed, not only
@@ -329,7 +341,7 @@ func TestRunErrorTailOnRunEnded(t *testing.T) {
 		if c.ErrorTail != want || c.State != wantState || c.Error != wantErr {
 			t.Fatalf("exit %s: run.ended %+v, want error_tail %q, state %s, error %q", exit, c, want, wantState, wantErr)
 		}
-		list, err := svc.store.Turns(store.TurnQuery{Session: id, Limit: 1})
+		list, err := endedTurn(t, svc.store, id)
 		if err != nil || len(list.Turns) != 1 {
 			t.Fatalf("turns: %+v %v", list, err)
 		}
@@ -368,7 +380,7 @@ func TestRunErrorIsTheErrorLineNotTheList(t *testing.T) {
 	if c.State != store.TurnFailed || c.Error != errLine || strings.Contains(c.ErrorTail, "invalid model") {
 		t.Fatalf("run.ended %+v", c)
 	}
-	list, err := svc.store.Turns(store.TurnQuery{Session: id, Limit: 1})
+	list, err := endedTurn(t, svc.store, id)
 	if err != nil || len(list.Turns) != 1 || list.Turns[0].Error != errLine || list.Turns[0].ModelCalls != 0 {
 		t.Fatalf("turns: %+v %v", list, err)
 	}

@@ -395,3 +395,57 @@ func (s *Store) EnsureDirectWorkspace(session, folder, folderRef, machine string
 		Time: time.Now().UTC(), Workspace: session, Folder: folder, FolderRef: folderRef, Machine: machine, Sandbox: &sb, Mode: ModeDirect})
 	return err
 }
+
+// workspaceSessionsSQL is every (workspace, session) pair the record binds:
+// a session.created or a turn.started that names its workspace. A session of
+// no workspace field (from before workspaces) is its own workspace.
+const workspaceSessionsSQL = `SELECT DISTINCT COALESCE(NULLIF(json_extract(data, '$.workspace'), ''), session), session FROM events
+	WHERE kind IN ('session.created', 'turn.started') AND session <> ''`
+
+// SessionsIn are the sessions of workspace ws, in one read: those whose
+// session.created or turn.started names it, and ws itself when the record
+// knows a session of that id from before workspaces. A policy's rule on a
+// session holds for the workspace that holds it (api, decideWorkspace).
+func (s *Store) SessionsIn(ws ids.WorkspaceID) ([]string, error) {
+	rows, err := s.r.Query(`SELECT session FROM events WHERE json_extract(data, '$.workspace') = ?1 AND kind IN ('session.created', 'turn.started') AND session <> ''
+		UNION SELECT session FROM events WHERE session = ?1 AND kind IN ('session.created', 'turn.started') AND COALESCE(json_extract(data, '$.workspace'), '') = ''
+		ORDER BY 1`, string(ws))
+	if err != nil {
+		return nil, fmt.Errorf("store: read the workspace's sessions: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("store: read the workspace's sessions: %w", err)
+		}
+		out = append(out, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: read the workspace's sessions: %w", err)
+	}
+	return out, nil
+}
+
+// WorkspaceSessions are the sessions of every workspace, by workspace, in one
+// read: what a list of workspaces asks a policy about, once per request.
+func (s *Store) WorkspaceSessions() (map[ids.WorkspaceID][]string, error) {
+	rows, err := s.r.Query(workspaceSessionsSQL)
+	if err != nil {
+		return nil, fmt.Errorf("store: read the workspaces' sessions: %w", err)
+	}
+	defer rows.Close()
+	out := map[ids.WorkspaceID][]string{}
+	for rows.Next() {
+		var ws, session string
+		if err := rows.Scan(&ws, &session); err != nil {
+			return nil, fmt.Errorf("store: read the workspaces' sessions: %w", err)
+		}
+		out[ids.WorkspaceID(ws)] = append(out[ids.WorkspaceID(ws)], session)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: read the workspaces' sessions: %w", err)
+	}
+	return out, nil
+}
