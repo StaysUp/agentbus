@@ -941,7 +941,7 @@ var routes = slices.Concat([]route{
 		tag:     "Approvals",
 		summary: "List commands to approve",
 		doc: "The commands a person must answer: each one's id, its session and turn, the agent's shell tool, the commands, every entry an always would add to allow (rules: the ask entries they matched, or ones suggested from commands on no list), and when they were recorded. " +
-			"The gateway holds a call whose command matches ask, or is on none of the lists under the ask default, and records it here; it holds the call up to 60 seconds for an answer, and with none the call is refused and the turn ends. An MCP tool call that needs approval is held up to 55 seconds, and with no answer only that call is refused. GET it here, then POST your answer. " +
+			"The gateway holds a call whose command matches ask, or is on none of the lists under the ask default, and records it here; it holds the call up to 60 seconds for an answer, and with none the call is refused and the turn ends. An MCP tool call that needs approval is held up to 55 seconds by default, counted from when the request arrived, and with no answer only that call is refused. GET it here, then POST your answer. " +
 			"Once answered a command leaves this list; its approval.decided event says how it ended. No token or header value is in the answer. No body is read.",
 		query:   []param{{name: "state", doc: `Only "pending" is kept here; decided commands are in the events. Absent or "pending" lists them.`}},
 		replies: []reply{ok(200, HeldCalls{}, "The commands to approve, oldest first."), badRequest, storeFailed},

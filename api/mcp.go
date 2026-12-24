@@ -13,6 +13,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -89,6 +90,7 @@ type toolResult struct {
 
 // POST /api/v0/mcp
 func (a *API) mcp(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(context.WithValue(r.Context(), arrivedKey{}, a.cfg.Now()))
 	data, err := io.ReadAll(r.Body)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "the body could not be read")

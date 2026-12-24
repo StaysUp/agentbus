@@ -76,10 +76,11 @@ type Config struct {
 	// BodyTimeout bounds how long a request that is not a stream may take to
 	// send its body. Zero means 10 seconds.
 	BodyTimeout time.Duration
-	// ToolHoldTimeout and ToolHoldPoll are how long the tool gate holds an Ask
-	// tool call before it refuses it for want of an answer, and how often it
-	// reads control's record for the decision meanwhile (B6, toolgate.go). Zero
-	// means defaultToolHoldTimeout and gateway.PollInterval.
+	// ToolHoldTimeout and ToolHoldPoll are how long after a request arrives the
+	// tool gate holds its Ask tool call before it refuses it for want of an
+	// answer, and how often it reads control's record for the decision meanwhile
+	// (B6, toolgate.go). Zero means defaultToolHoldTimeout and
+	// gateway.PollInterval.
 	ToolHoldTimeout time.Duration
 	ToolHoldPoll    time.Duration
 	// ToolHoldMax bounds how many Ask tool calls the gate holds at once across

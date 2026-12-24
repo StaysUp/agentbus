@@ -21,7 +21,8 @@ package api
 // token); the authorize step refuses a call the caller may not make (out of its
 // tree, [agent_api] off) at once, before any hold.
 //
-// Ask holds the call here, on control's MCP endpoint, for up to 55 s.
+// Ask holds the call here, on control's MCP endpoint, for up to 55 s
+// from the request's arrival by default.
 // The agent's tool-call HTTP request is a plain
 // request we keep open; control records the call as one approval.requested
 // (shown on the Ask card like a command) and reads its OWN record for the
@@ -50,6 +51,9 @@ import (
 // Claude Code 2.1.330, 2026-11-22). A streamed shell hold has pings and
 // keeps its own deadline.
 const defaultToolHoldTimeout = 55 * time.Second
+
+// arrivedKey carries when an MCP request arrived, before its body was read.
+type arrivedKey struct{}
 
 // maxToolHolds bounds how many Ask tool calls the gate holds at once, across
 // all turns. A legitimate reply holds a few parallel calls; past this a call is
@@ -158,7 +162,13 @@ func (a *API) holdToolCall(r *http.Request, g *run.Grant, name string, args map[
 	}
 
 	timeout, poll := a.toolHoldTiming()
-	deadline := a.cfg.Now().Add(timeout)
+	// The client's own timeout has run since it sent the request, so a slow
+	// body comes out of the hold.
+	arrived, ok := r.Context().Value(arrivedKey{}).(time.Time)
+	if !ok {
+		arrived = a.cfg.Now()
+	}
+	deadline := arrived.Add(timeout)
 	ctx := r.Context()
 	for {
 		switch a.toolApprovalState(id) {

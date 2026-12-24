@@ -2,12 +2,14 @@ package api
 
 import (
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -545,6 +547,32 @@ func TestToolHoldEndsBeforeClientTimeout(t *testing.T) {
 		t.Fatalf("default tool hold %v plus one poll %v leaves no time to reply before a one-minute client timeout", timeout, poll)
 	}
 }
+
+// The hold counts from the request's arrival: a body that takes longer to
+// arrive than the hold leaves no time to wait for an answer.
+func TestToolHoldCountsTheTimeTheBodyTook(t *testing.T) {
+	t.Parallel()
+	e := toolGateEnv(t, 5*time.Second, 0, askAgentAsked)
+	var late atomic.Int64
+	start := time.Now()
+	e.api.cfg.Now = func() time.Time { return start.Add(time.Duration(late.Load())) }
+
+	body := io.MultiReader(readerFunc(func([]byte) (int, error) {
+		late.Store(int64(6 * time.Second))
+		return 0, io.EOF
+	}), strings.NewReader(askCall))
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:"+e.port+"/api/v0/mcp", body)
+	req.Header.Set("Authorization", "Bearer "+mcpWriteTok)
+	rec := httptest.NewRecorder()
+	e.api.ServeHTTP(rec, req)
+	if !strings.Contains(rec.Body.String(), "no one answered") {
+		t.Errorf("a call whose body took longer than the hold: %s", rec.Body)
+	}
+}
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
 
 func TestRenderToolCallKeepsWholeCharacters(t *testing.T) {
 	prompt, err := os.ReadFile("testdata/ask_agent_prompt.txt")
