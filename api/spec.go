@@ -589,13 +589,10 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 		if rt.self != runner {
 			continue
 		}
-		for _, r := range rt.replies {
+		for _, r := range repliesOf(rt) {
 			if r.errorOnly() {
 				uses[replyKey(r.status, r.doc)]++
 			}
-		}
-		for _, r := range accessReplies(rt) {
-			uses[replyKey(r.status, r.doc)]++
 		}
 	}
 	doc.Components.Responses = openapi3.ResponseBodies{}
@@ -741,7 +738,7 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 			}
 			op.RequestBody = &openapi3.RequestBodyRef{Value: openapi3.NewRequestBody().WithRequired(!rt.bodyOpt).WithJSONSchemaRef(ref)}
 		}
-		for _, r := range rt.replies {
+		for _, r := range repliesOf(rt) {
 			var resp *openapi3.ResponseRef
 			switch {
 			case r.stream:
@@ -755,7 +752,7 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 			case r.empty:
 				resp = &openapi3.ResponseRef{Value: openapi3.NewResponse().WithDescription(r.doc)}
 			case r.body == nil && !(rt.versioned && r.status == http.StatusServiceUnavailable):
-				resp = errorFor(r.status, r.doc, "")
+				resp = errorFor(r.status, r.doc, r.name)
 			case r.body == nil:
 				resp = errorReply(r.doc)
 			default:
@@ -780,9 +777,6 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 				return nil, fmt.Errorf("api: %s %s lists %d twice", rt.method, rt.path, r.status)
 			}
 			op.Responses.Set(strconv.Itoa(r.status), resp)
-		}
-		for _, r := range accessReplies(rt) {
-			op.Responses.Set(strconv.Itoa(r.status), errorFor(r.status, r.doc, r.name))
 		}
 		if rt.public {
 			op.Security = openapi3.NewSecurityRequirements()
@@ -875,27 +869,38 @@ func replyKey(status int, doc string) string { return strconv.Itoa(status) + " "
 // describe may share between operations.
 func (r reply) errorOnly() bool { return r.body == nil && !r.stream && !r.raw && !r.empty }
 
-// accessReply is a reply every route of a kind gives: the 403 for a wrong
-// Host or token, and the 401. name is its entry in components.responses.
-type accessReply struct {
-	status    int
-	doc, name string
-}
-
-// accessReplies are the 403 and, for a route with a token, the 401 that
-// describe adds to rt.
-func accessReplies(rt route) []accessReply {
-	forbidden := "The service is on loopback and the Host header does not name it on 127.0.0.1, localhost or [::1]."
-	name := "ForbiddenHost"
-	if !rt.public && !rt.self {
-		forbidden += " Or a turn token was sent outside its authority, past a brake its owner set, or to an operation only the owner calls."
-		name = "ForbiddenToken"
-	}
-	out := []accessReply{{status: http.StatusForbidden, doc: forbidden, name: name}}
-	if !rt.public {
-		out = append(out, accessReply{status: http.StatusUnauthorized, doc: "A missing or wrong token.", name: "Unauthorized"})
+// repliesOf are rt's replies as describe tells them: its own, then the 403 and,
+// for a route with a token, the 401 that the service answers before the route.
+// A route that lists one of those itself has both told in one text, its own
+// first.
+func repliesOf(rt route) []reply {
+	out := slices.Clone(rt.replies)
+	for _, r := range accessReplies(rt) {
+		i := slices.IndexFunc(out, func(own reply) bool { return own.status == r.status })
+		if i < 0 {
+			out = append(out, r)
+			continue
+		}
+		out[i].doc += " Or: " + r.doc
 	}
 	return out
+}
+
+// accessReplies are the 403 and, for a route with a token, the 401 that the
+// service answers before rt.
+func accessReplies(rt route) []reply {
+	forbidden := fail(http.StatusForbidden, "The service is on loopback and the Host header does not name it on 127.0.0.1, localhost or [::1].")
+	forbidden.name = "ForbiddenHost"
+	if !rt.public && !rt.self {
+		forbidden.doc += " Or a turn token was sent outside its authority, past a brake its owner set, or to an operation only the owner calls."
+		forbidden.name = "ForbiddenToken"
+	}
+	if rt.public {
+		return []reply{forbidden}
+	}
+	missing := fail(http.StatusUnauthorized, "A missing or wrong token.")
+	missing.name = "Unauthorized"
+	return []reply{forbidden, missing}
 }
 
 // runnerIntro opens the runner protocol's description.

@@ -31,6 +31,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/staysup/agentbus/api"
@@ -62,9 +63,21 @@ func upgraded(home string) error {
 	}
 	err := queue.CheckShape(path)
 	if errors.Is(err, queue.ErrNotUpgraded) {
-		return fmt.Errorf("the data folder %s is from before agentbus 0.7.3: run upgrade073, which comes with this release, with your data folder (upgrade073 %q), then start again", home, home)
+		return fmt.Errorf("the data folder %s is from before agentbus 0.7.3: run upgrade073, which comes with this release, with your data folder (%s %q), then start again", home, upgradeProgram(self()), home)
 	}
 	return err
+}
+
+// upgradeProgram is upgrade073 as the person can run it: by its path when it is
+// beside the program bin, as every install puts it, since that folder is often
+// not on PATH.
+func upgradeProgram(bin string) string {
+	const name = "upgrade073"
+	path := filepath.Join(filepath.Dir(bin), name)
+	if info, err := os.Stat(path); bin == "" || err != nil || !info.Mode().IsRegular() {
+		return name
+	}
+	return strconv.Quote(path)
 }
 
 // firstKey makes the person's first API key when the queue has never had

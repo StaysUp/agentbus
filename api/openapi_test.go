@@ -970,3 +970,31 @@ func TestOpenAPISignInDescribesUnavailable(t *testing.T) {
 		t.Error("POST /api/v0/signin does not describe its 503 reply")
 	}
 }
+
+// A route's own 403 is told in the description, beside the one the service
+// answers before any route; the second once took the first's place.
+func TestOpenAPITellsARoutesOwn403(t *testing.T) {
+	doc := loadSpec(t)
+	own := 0
+	for _, rt := range routes {
+		if rt.self {
+			continue
+		}
+		got := *doc.Paths.Value(rt.path).GetOperation(rt.method).Responses.Value("403").Value.Description
+		if !strings.Contains(got, "The service is on loopback") {
+			t.Errorf("%s %s: 403 %q lacks the service's own", rt.method, rt.path, got)
+		}
+		for _, r := range rt.replies {
+			if r.status != http.StatusForbidden {
+				continue
+			}
+			own++
+			if !strings.HasPrefix(got, r.doc) {
+				t.Errorf("%s %s: 403 %q, want the route's %q in it", rt.method, rt.path, got, r.doc)
+			}
+		}
+	}
+	if own == 0 {
+		t.Fatal("no route lists a 403 of its own")
+	}
+}
