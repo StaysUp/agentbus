@@ -101,6 +101,10 @@ func TestPackageLayers(t *testing.T) {
 		// any text, and the Sender sends no AgentBus token to a vendor.
 		{[]string{"credentials"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
 			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs"}, jobSide...)},
+		// integrationrow, a change of an integration as control's database
+		// keeps it, uses nothing of the module, as agentrow: the queue stores
+		// it and integration writes it, and neither may use the other.
+		{[]string{"integrationrow"}, anything},
 		// integration, the integrations block, uses credentials (the one
 		// place a secret goes on a call) and redact, and nothing of the
 		// turn, queue, record or folder side: it is control's edge to
@@ -347,14 +351,14 @@ func TestControlTouchesNoFolder(t *testing.T) {
 		}
 	}
 	calls = append(calls, storeTouches(t)...)
-	for _, e := range touchFailures(calls, controlAllowed) {
+	for _, e := range touchFailures(calls, controlAllowed, storeOf) {
 		t.Error(e)
 	}
 }
 
 // touchFailures are the calls allowed does not list, and the entries of
 // allowed no call needs: the list only shrinks.
-func touchFailures(calls, allowed []string) []string {
+func touchFailures(calls, allowed []string, storeOf func(pkg string) string) []string {
 	var out []string
 	seen := map[string]bool{}
 	for _, call := range calls {
@@ -806,7 +810,7 @@ func TestB(t *testing.T) {
 // Control keeps state only through stores (DESIGN_store_adapters.md in the
 // notes): a store is one package that owns one folder of control's data
 // folder, and is the only code that reads or writes it. The command opens
-// that folder once, as an os.Root (openStoreRoot), and hands the store the
+// that folder once, as an os.Root, and hands the store the
 // handle; os.Root refuses any name that leaves it, links too. The check
 // holds a store to the ways of touching a file by path it lists: os's
 // functions, syscall, unix, exec, ioutil and filepath's walks (storeDenied),
@@ -821,10 +825,12 @@ func TestB(t *testing.T) {
 //
 // The folder is named here by the command's own constant, so it is named
 // once, in the command.
-var stores = []struct{ pkg, dir string }{
-	// The integrations control keeps, written whole by rename.
-	{"integration", integrationsDir},
-}
+//
+// None today. The integrations were the first, and are rows of jobs.db since
+// 0.7.3 (queue/integrations.go), so package integration touches no file at all
+// and is held to that as every control package is. A store added here is held
+// to the rule above.
+var stores []struct{ pkg, dir string }
 
 // storeOf is the folder of the store that is package pkg, or "".
 func storeOf(pkg string) string {
@@ -884,6 +890,9 @@ func storeDenies(o types.Object) bool {
 // another build (import "C", a build tag), which a plain build may compile.
 func storeTouches(t *testing.T) []string {
 	t.Helper()
+	if len(stores) == 0 {
+		return nil // go list with no package named would list this folder's
+	}
 	var pkgs []string
 	for _, s := range stores {
 		pkgs = append(pkgs, module+"/"+s.pkg)
@@ -1223,16 +1232,22 @@ func TestTouchFailures(t *testing.T) {
 	t.Parallel()
 	store := "integration/store.go Open os.ReadFile"
 	other := "api/x.go f os.Stat"
-	if got := touchFailures([]string{store, store}, []string{store}); len(got) != 0 {
+	storeOf := func(pkg string) string {
+		if pkg == module+"/integration" {
+			return "integrations"
+		}
+		return ""
+	}
+	if got := touchFailures([]string{store, store}, []string{store}, storeOf); len(got) != 0 {
 		t.Errorf("an allowed store call: %q", got)
 	}
-	if got := touchFailures([]string{store}, nil); len(got) != 1 || !strings.Contains(got[0], "a store touches a file by path") {
+	if got := touchFailures([]string{store}, nil, storeOf); len(got) != 1 || !strings.Contains(got[0], "a store touches a file by path") {
 		t.Errorf("a store's call by path: %q", got)
 	}
-	if got := touchFailures([]string{other}, nil); len(got) != 1 || !strings.Contains(got[0], "a control package touches files") {
+	if got := touchFailures([]string{other}, nil, storeOf); len(got) != 1 || !strings.Contains(got[0], "a control package touches files") {
 		t.Errorf("a control package's call: %q", got)
 	}
-	if got := touchFailures(nil, []string{store}); len(got) != 1 || !strings.Contains(got[0], "which no call needs any more") {
+	if got := touchFailures(nil, []string{store}, storeOf); len(got) != 1 || !strings.Contains(got[0], "which no call needs any more") {
 		t.Errorf("an entry no call needs: %q", got)
 	}
 }

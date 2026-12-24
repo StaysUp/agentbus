@@ -16,6 +16,7 @@ import (
 
 	"github.com/staysup/agentbus/agentrow"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/integration"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 )
@@ -40,6 +41,10 @@ type upgrade struct {
 	// highest one still due before: the queue writes them, in this order, when
 	// it next starts (queue/due.go).
 	due int
+	// file is the SHA-256 of the integrations.json to bring in, "" for none, and
+	// ints what it holds (integrations.go).
+	file string
+	ints []integration.Row
 }
 
 // key is a key as 0.7.2 kept it.
@@ -84,12 +89,17 @@ func (u *upgrade) run() error {
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return errors.New("agentbus is running on this data folder: stop it, then run this again. Nothing was changed")
 	}
-	switch err := queue.CheckShape(jobs); {
-	case err == nil:
+	err = queue.CheckShape(jobs)
+	done := err == nil
+	if err != nil && !errors.Is(err, queue.ErrNotUpgraded) {
+		return err
+	}
+	if err := u.readIntegrations(jobs, done); err != nil {
+		return err
+	}
+	if done && u.file == "" {
 		fmt.Fprintln(u.out, "This data folder is upgraded already. Nothing was changed.")
 		return nil
-	case !errors.Is(err, queue.ErrNotUpgraded):
-		return err
 	}
 	db, err := queue.OpenFile(jobs, false)
 	if err != nil {
@@ -97,19 +107,11 @@ func (u *upgrade) run() error {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	var columns int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('api_keys') WHERE name IN ('policy', 'made_by')`).Scan(&columns); err != nil {
-		return err
-	}
-	if columns != 2 {
-		return errOlder
-	}
-	old, err := u.readAgents()
-	if errors.Is(err, errOlder) {
-		return err
-	}
-	if err != nil {
-		return fmt.Errorf("the agents could not be read, so nothing was changed: %w", err)
+	var old []agent
+	if !done {
+		if old, err = u.readBefore(db); err != nil {
+			return err
+		}
 	}
 	saved := jobs + ".before-0.7.3-" + u.now.UTC().Format("20060102T150405.000000000")
 	if _, err := db.Exec(`VACUUM INTO ?`, saved); err != nil {
@@ -125,15 +127,43 @@ func (u *upgrade) run() error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	said, err := u.write(tx, old)
-	if err != nil {
-		return fmt.Errorf("nothing was changed: %w", err)
+	said := ""
+	if !done {
+		if said, err = u.write(tx, old); err != nil {
+			return fmt.Errorf("nothing was changed: %w", err)
+		}
+	}
+	if u.file != "" {
+		brought, err := u.writeIntegrations(tx)
+		if err != nil {
+			return fmt.Errorf("nothing was changed: %w", err)
+		}
+		said += brought
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("nothing was changed: %w", err)
 	}
 	fmt.Fprintf(u.out, "%sDone. Start agentbus again.\nTo go back: stop agentbus, put %s in the place of jobs.db, and start the older version.\n", said, saved)
 	return nil
+}
+
+// readBefore are the agents of a folder from before 0.7.3, whose jobs.db is db.
+func (u *upgrade) readBefore(db *sql.DB) ([]agent, error) {
+	var columns int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('api_keys') WHERE name IN ('policy', 'made_by')`).Scan(&columns); err != nil {
+		return nil, err
+	}
+	if columns != 2 {
+		return nil, errOlder
+	}
+	old, err := u.readAgents()
+	if errors.Is(err, errOlder) {
+		return nil, err
+	}
+	if err != nil {
+		return nil, fmt.Errorf("the agents could not be read, so nothing was changed: %w", err)
+	}
+	return old, nil
 }
 
 // exec is one write.

@@ -234,25 +234,26 @@ folder's `subscriptions` folder. AgentBus no longer reads them and does not
 remove them. Remove them once your new keys work.
 
 **Integrations.** An integration is another service, such as GitHub. Its token
-is a stored key, `integration/<name>`. **Saving the token of a service AgentBus
-has a package for adds the integration:** AgentBus sends the token to that
-service at once, to the addresses the package names, to read its tools. If the
-service refuses it or does not answer within 30 seconds, the token stays
-stored, and the answer says why. Adding one is the action `createIntegration`,
-which your key and a Direct agent's hold. Take it away from an agent with a line
-on its key: forbid `createIntegration`. A save by a key without it stores the
-token and sends it nowhere, unless the integration is already there.
+is a stored key, `integration/<name>`. You add the integration first, from a
+package AgentBus comes with, then set its token. Adding it is the action
+`createIntegration`; setting the token is `setSecret`. Your key and a Direct
+agent's hold both. Take one away from an agent with a line on its key, such as
+forbid `createIntegration`. Neither does the other's work: an add takes no
+token, and a token adds nothing.
 
-**A stored token goes only to its package's own addresses.** A service at any
-other address can be added too, by you or by a Direct agent. That add must bring
-the token itself, and its key must also hold `setSecret`. AgentBus never sends a
-token it already stores to such an address. The token and the integration are
-stored together, or neither is.
+**A token goes only to its package's own addresses.** The package fixes them. No
+request, no setting and no stored row of AgentBus names another, and a service
+at another address is another package. When you set the token, AgentBus sends it
+to that service at once, to read its tools. If the service refuses it or does
+not answer within 30 seconds, the token stays stored, and the answer says why.
+A token kept under that name before the add is not used until you set it again.
+A build you make from source also takes a test setting that replaces the
+packages; a release ignores it.
 
-**A new token for a service at another address needs your word.** Someone else
-may have added that integration. So AgentBus refuses the save, keeps and sends
-nothing, and names the hosts. Save again with those names in `hosts` if you know
-them. If you do not, remove the integration.
+**A token is not bound to the address you set it for.** If a later release
+changes a package's address, the stored token goes to the new one. If a release
+no longer has the package, the token goes nowhere, and you can only remove the
+integration.
 
 Control adds the token to each call. No turn is given it. Your permission rules
 decide which of its tools a turn may use. Removing the integration removes its
@@ -282,7 +283,7 @@ token, which never goes to the service.
 
 - **The service decides what a push may do.** AgentBus limits no branch and
   refuses no tag, delete or forced push. At GitHub that is the repository's
-  rulesets and the token's own rights. Set them before you save the token,
+  rulesets and the token's own rights. Set them before you set the token,
   and check that the token cannot bypass them. Your permission rules decide
   whether a turn may fetch or push at all, and an Ask rule shows you the
   repository.

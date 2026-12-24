@@ -1629,7 +1629,7 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 
 	// Integrations: one to remove, and one whose http form a live write
 	// passes to a stand-in service with a made-up secret.
-	ints, err := integration.Open(nil)
+	ints, err := integration.Open(e.q, func(name string) (integration.Record, bool) { return e.api.cfg.Packages.Integration(name) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1645,14 +1645,16 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 	t.Cleanup(service.Close)
 	e.api.cfg.IntegrationVia = credentials.NewSender(credentials.SenderOptions{
 		RootsPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: service.Certificate().Raw})})
+	docs := map[string]string{}
+	for _, n := range []string{"seeddel", "routes", "added"} {
+		docs[n] = "package: " + n + "\nkind: integration\nversion: 1\ntitle: T\ndescription: Made up.\nspec:\n  name: " + n +
+			"\n  http:\n    endpoint: " + service.URL + "\n    auth: bearer\n    paths:\n      - {name: set_label, method: POST, match: \"repos/*/*/labels\", kind: tool:send}\n" +
+			"  git:\n    endpoint: " + service.URL + "\n    user: x-access-token\n"
+	}
+	bundle(t, e, docs)
 	for _, n := range []string{"seeddel", "routes"} {
-		rec, err := integration.Check(integration.Input{Name: n, HTTP: &integration.HTTPInput{Endpoint: service.URL, Auth: "bearer",
-			Paths: []integration.HTTPPath{{Name: "set_label", Method: "POST", Match: "repos/*/*/labels", Kind: integration.KindSend}}},
-			Git: &integration.GitInput{Endpoint: service.URL, User: "x-access-token"}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := ints.Add(rec, nil); err != nil {
+		rec, _ := e.api.cfg.Packages.Integration(n)
+		if err := ints.Add(integration.Caller{}, rec, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1665,10 +1667,9 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Bound to that secret, as an add binds it.
-	if err := ints.Bind("routes", routesSt.Version); err != nil {
+	if err := ints.Bind(integration.Caller{}, "routes", func() (string, error) { return routesSt.Version, nil }); err != nil {
 		t.Fatal(err)
 	}
-	// The live add's secret, set first, as an add needs.
 
 	// Seed base workspace & sessions (one for general writes, two for ons, one for stopTurn, one for withdrawMessage).
 	sb := true
@@ -1859,7 +1860,7 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		"DELETE /api/v0/agents/{id}":                      {path: "/api/v0/agents/" + string(agDel.ID)},
 		"POST /api/v0/tools":                              {path: "/api/v0/tools", body: `{"name":"all_routes_tool","description":"list turns","inputs":{"type":"object","properties":{}},"where":"control","run":{"kind":"api","method":"GET","path":"/api/v0/turns"}}`},
 		"DELETE /api/v0/tools/{id}":                       {path: "/api/v0/tools/seed_del_tool"},
-		"POST /api/v0/integrations":                       {path: "/api/v0/integrations", body: `{"name":"added","value":"FAKE-added-value-0123456789","http":{"endpoint":"https://api.example","auth":"bearer","paths":[{"name":"get_repo","method":"GET","match":"repos/*/*","kind":"tool:read"}]}}`},
+		"POST /api/v0/integrations":                       {path: "/api/v0/integrations", body: `{"from":{"package":"added"}}`},
 		"DELETE /api/v0/integrations/{id}":                {path: "/api/v0/integrations/seeddel"},
 		"POST /api/v0/integrations/{id}/http/{path}":      {path: "/api/v0/integrations/routes/http/repos/o/r/labels", body: `{}`},
 		"POST /api/v0/integrations/{id}/git/{path}":       {path: "/api/v0/integrations/routes/git/o/r.git/git-upload-pack", body: `0000`, hdrs: map[string]string{"Content-Type": "application/x-git-upload-pack-request"}},

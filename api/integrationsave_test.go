@@ -5,21 +5,22 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/integration"
-	"github.com/staysup/agentbus/packages"
+	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 	"github.com/staysup/agentbus/testwait"
@@ -43,25 +44,24 @@ spec:
 ` + mcp
 }
 
-// saveEnv is integrationEnv with no secret kept and the package gh, whose
-// service is front, or the fake itself when front is nil.
+// saveEnv is integrationEnv with the package gh, whose service is front, or the
+// fake itself when front is nil, and its integration added, unless it takes no
+// secret: that add reads its tools.
 func saveEnv(t *testing.T, front http.Handler, mcp string) (*env, *fakeService) {
 	t.Helper()
 	e, f := integrationEnv(t)
-	if err := e.api.cfg.Secrets.Remove(mustSecretName(t, "integration/gh"), credentials.Write{Expect: credentials.Expect{Any: true}}); err != nil {
-		t.Fatal(err)
-	}
 	base := f.srv.URL
 	if front != nil {
 		srv := httptest.NewServer(front)
 		t.Cleanup(srv.Close)
 		base = srv.URL
 	}
-	set, err := packages.Load(fstest.MapFS{"integrations/gh.yaml": {Data: []byte(ghPackage(base, mcp))}}, packages.SourceBuiltin)
-	if err != nil {
-		t.Fatal(err)
+	bundle(t, e, map[string]string{"gh": ghPackage(base, mcp)})
+	if !strings.Contains(mcp, "auth: none") {
+		if code, raw := with(t, e, token, "POST", "/api/v0/integrations", addGHBody); code != http.StatusCreated {
+			t.Fatalf("add: %d %s", code, raw)
+		}
 	}
-	e.api.cfg.Packages = set
 	return e, f
 }
 
@@ -92,42 +92,42 @@ func listInts(t *testing.T, e *env, tok string) IntegrationList {
 	return l
 }
 
-// Saving a package's secret makes its integration, ready, and the list moves
-// it from packages to integrations. Saving again replaces the secret and
-// keeps the integration. Another name is only a secret.
-func TestSavingTheSecretMakesTheIntegration(t *testing.T) {
-	e, f := saveEnv(t, nil, "")
+// Adding and configuring are two steps. An add asks for no secret and contacts
+// no service; the secret, set after, makes the integration ready, and set again
+// keeps it. Each step is recorded once, with who did it.
+func TestAddThenSetItsSecret(t *testing.T) {
+	e, f := integrationEnv(t)
+	bundle(t, e, map[string]string{"gh": ghPackage(f.srv.URL, "")})
 	l := listInts(t, e, token)
-	if len(l.Integrations) != 0 || len(l.Packages) != 1 {
+	if len(l.Integrations) != 0 || len(l.Packages) != 1 || l.Packages[0].Package != "gh" || l.Packages[0].Title != "GH" || l.Packages[0].Secret != "integration/gh" {
 		t.Fatalf("before: %+v", l)
 	}
-	if p := l.Packages[0]; p.Package != "gh" || p.Title != "GH" || p.Secret != "integration/gh" || p.Ready ||
-		p.SecretSet == nil || *p.SecretSet || !strings.Contains(p.Why, "no secret integration/gh is set") {
-		t.Fatalf("the package before: %+v", p)
+	code, raw := with(t, e, token, "POST", "/api/v0/integrations", addGHBody)
+	if code != http.StatusCreated || !strings.Contains(raw, `"ready":false`) || !strings.Contains(raw, "no secret integration/gh is set; the person sets it with PUT /api/v0/secrets/integration/gh") {
+		t.Fatalf("add: %d %s", code, raw)
+	}
+	if f.requests != 0 {
+		t.Fatalf("an add with no secret contacted the service %d times", f.requests)
+	}
+	if l = listInts(t, e, token); len(l.Integrations) != 1 || len(l.Packages) != 0 || l.Integrations[0].SecretSet == nil || *l.Integrations[0].SecretSet {
+		t.Fatalf("added: %+v", l)
 	}
 	s := saveSecret(t, e, token, intMarked)
-	if i := s.Integration; i == nil || i.Name != "gh" || i.Title != "GH" || !i.Added || !i.Ready || i.Why != "" {
-		t.Fatalf("the save: %+v", i)
+	if i := s.Integration; i == nil || i.Name != "gh" || i.Title != "GH" || !i.Ready || i.Why != "" || !slices.Equal(i.Hosts, []string{strings.TrimPrefix(f.srv.URL, "http://")}) {
+		t.Fatalf("the secret set: %+v", i)
 	}
-	l = listInts(t, e, token)
-	if len(l.Integrations) != 1 || len(l.Packages) != 0 {
-		t.Fatalf("after: %+v", l)
-	}
-	was := l.Integrations[0]
-	if !was.Ready || was.SecretSet == nil || !*was.SecretSet || was.From == nil || was.From.Package != "gh" || was.SecretVersion != s.Version {
+	was := listInts(t, e, token).Integrations[0]
+	if !was.Ready || was.From == nil || was.From.Package != "gh" || was.SecretVersion != s.Version {
 		t.Fatalf("the integration: %+v", was)
 	}
-	evs := intEvents(t, e, event.IntegrationAdded)
-	if len(evs) != 1 || evs[0].Integration != "gh" || evs[0].Package == nil || evs[0].By == nil || evs[0].By.Kind != event.ByPerson {
-		t.Fatalf("recorded %+v", evs)
-	}
 	s = saveSecret(t, e, token, intRotated)
-	if i := s.Integration; i == nil || i.Added || !i.Ready {
-		t.Fatalf("saved again: %+v", i)
+	if i := s.Integration; i == nil || !i.Ready {
+		t.Fatalf("set again: %+v", i)
 	}
 	now := listInts(t, e, token).Integrations[0]
-	if !now.Added.Equal(was.Added) || now.SecretVersion != s.Version || len(intEvents(t, e, event.IntegrationAdded)) != 1 {
-		t.Fatalf("saved again, the integration: %+v", now)
+	evs := intEvents(t, e, event.IntegrationAdded)
+	if !now.Added.Equal(was.Added) || now.SecretVersion != s.Version || len(evs) != 1 || evs[0].Integration != "gh" || evs[0].Package == nil || evs[0].By == nil || evs[0].By.Kind != event.ByPerson {
+		t.Fatalf("set again, the integration: %+v, recorded %+v", now, evs)
 	}
 	_, v := rpc(t, e, mcpWriteTok, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"gh_get_me","arguments":{"owner":"o","repo":"r"}}}`)
 	if dig(v, "result", "isError") == true || f.toolCalls != 1 {
@@ -140,33 +140,147 @@ func TestSavingTheSecretMakesTheIntegration(t *testing.T) {
 		c.SecretVersion != s.Version || c.By == nil || c.By.Turn != "t_1" {
 		t.Fatalf("the call recorded: %+v by %+v", c, c.By)
 	}
-	r := e.req(t, "PUT", "/api/v0/secrets/integration/other", strings.NewReader(`{"value":"`+intMarked+`"}`))
-	r.Header.Set("If-None-Match", "*")
-	if resp, raw := do(t, r); resp.StatusCode != 200 || strings.Contains(raw, `"integration":`) {
-		t.Fatalf("a secret of no package: %d %s", resp.StatusCode, raw)
+}
+
+// A secret is an integration's setting: with none of its name added, with one
+// that takes none, or with one whose package is gone, nothing is kept or sent.
+func TestASecretAddsNoIntegration(t *testing.T) {
+	e, f := integrationEnv(t)
+	bundle(t, e, map[string]string{"gh": ghPackage(f.srv.URL, "")})
+	refused := func(want string) {
+		t.Helper()
+		was := len(e.api.cfg.Integrations.List())
+		r := e.req(t, "PUT", "/api/v0/secrets/integration/gh", strings.NewReader(`{"value":"`+intMarked+`"}`))
+		r.Header.Set("If-None-Match", "*")
+		resp, raw := do(t, r)
+		if resp.StatusCode != http.StatusConflict || !strings.Contains(raw, want) {
+			t.Fatalf("%d %s, want 409: %s", resp.StatusCode, raw, want)
+		}
+		if st, err := e.api.cfg.Secrets.Status(mustSecretName(t, "integration/gh")); err != nil || st.Set || len(e.api.cfg.Integrations.List()) != was {
+			t.Fatalf("kept: %+v %v, %d integrations", st, err, len(e.api.cfg.Integrations.List()))
+		}
+	}
+	refused("add it first with POST /api/v0/integrations")
+	if f.requests != 0 {
+		t.Fatalf("%d requests", f.requests)
+	}
+	bundle(t, e, map[string]string{"gh": ghPackage(f.srv.URL, "    auth: none\n")})
+	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", addGHBody); code != http.StatusCreated {
+		t.Fatalf("add: %d %s", code, raw)
+	}
+	refused("takes no secret")
+	bundle(t, e, nil)
+	refused("can only be removed")
+}
+
+// An add takes no secret kept under its name before it: nothing is sent until
+// one is set for the integration.
+func TestAnAddTakesNoSecretKeptBefore(t *testing.T) {
+	e, f := integrationEnv(t)
+	bundle(t, e, map[string]string{"gh": ghPackage(f.srv.URL, "")})
+	st := keepSecret(t, e, "integration/gh", intMarked)
+	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", addGHBody); code != http.StatusCreated || !strings.Contains(raw, `"ready":false`) || !strings.Contains(raw, "has not taken the secret") || strings.Contains(raw, st.Version) || f.requests != 0 {
+		t.Fatalf("add: %d %s, %d requests", code, raw, f.requests)
+	}
+	if s := saveSecret(t, e, token, intMarked); s.Integration == nil || !s.Integration.Ready || f.requests == 0 {
+		t.Fatalf("set: %+v, %d requests", s.Integration, f.requests)
+	}
+}
+
+// With no secret a call is refused before a person is asked and before anything
+// is sent or recorded as a call, in words that say what to do and who can: a
+// tool's, git's and a path's. A Copy turn reads the one fixed reason.
+func TestAnIntegrationWithNoSecretTakesNoCall(t *testing.T) {
+	e, f := integrationEnvWith(t, time.Hour, func(p *settings.Policy) { p.Ask = []string{"tool:gh_get_me", "tool:gh_git_read"} })
+	path := "  http:\n    endpoint: " + f.srv.URL + "/api\n    auth: bearer\n    paths:\n      - {name: get_repo, method: GET, match: \"repos/*/*\", kind: tool:read}\n"
+	bundle(t, e, map[string]string{"gh": ghGit(f.srv.URL) + path})
+	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", addGHBody); code != http.StatusCreated {
+		t.Fatalf("add: %d %s", code, raw)
+	}
+	n := mustSecretName(t, "integration/gh")
+	check := func(when string) {
+		t.Helper()
+		sent, calls := f.requests, len(intEvents(t, e, event.IntegrationRequested))
+		for tok, want := range map[string]string{token: "the person sets it with PUT /api/v0/secrets/integration/gh", mcpWriteTok: notReady} {
+			_, v := rpc(t, e, tok, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"gh_get_me","arguments":{}}}`)
+			b, _ := json.Marshal(v)
+			gitCode, git := with(t, e, tok, "GET", "/api/v0/integrations/gh/git/o/r.git/info/refs?service=git-upload-pack", "")
+			httpCode, passed := with(t, e, tok, "GET", "/api/v0/integrations/gh/http/repos/o/r", "")
+			if dig(v, "result", "isError") != true || gitCode != http.StatusBadGateway || httpCode != http.StatusBadGateway {
+				t.Fatalf("%s: a call %s, git %d %s, a path %d %s", when, b, gitCode, git, httpCode, passed)
+			}
+			for _, got := range []string{string(b), git, passed} {
+				if !strings.Contains(got, want) || tok == mcpWriteTok && strings.Contains(got, "no secret") {
+					t.Errorf("%s: read %q, want %q", when, got, want)
+				}
+			}
+		}
+		if f.requests != sent || len(intEvents(t, e, event.IntegrationRequested)) != calls || len(intEvents(t, e, event.ApprovalRequested)) != 0 {
+			t.Errorf("%s: %d requests sent, %d calls recorded, or a person was asked", when, f.requests-sent, len(intEvents(t, e, event.IntegrationRequested))-calls)
+		}
+	}
+	check("never set")
+	saveSecret(t, e, token, intMarked)
+	if err := e.api.cfg.Secrets.Remove(n, credentials.Write{Expect: credentials.Expect{Any: true}}); err != nil {
+		t.Fatal(err)
+	}
+	check("removed")
+}
+
+// A turn whose rules allow a tool lists it only while its integration has its
+// secret: not before it is set, nor once it is removed, though described by then.
+func TestToolsAreListedOnlyWithTheSecret(t *testing.T) {
+	e, _ := saveEnv(t, nil, "")
+	listed := func(when string, want bool) {
+		t.Helper()
+		if _, v := rpc(t, e, mcpWriteTok, `{"jsonrpc":"2.0","id":4,"method":"tools/list"}`); strings.Contains(fmt.Sprint(v), "gh_get_me") != want {
+			t.Errorf("%s: listed %v, want %v", when, !want, want)
+		}
+	}
+	listed("never set", false)
+	saveSecret(t, e, token, intMarked)
+	listed("set", true)
+	if err := e.api.cfg.Secrets.Remove(mustSecretName(t, "integration/gh"), credentials.Write{Expect: credentials.Expect{Any: true}}); err != nil {
+		t.Fatal(err)
+	}
+	listed("removed", false)
+}
+
+// An integration whose package this release does not have is not ready and says
+// so, sends nothing, and can be removed, its secret with it.
+func TestAnIntegrationWhosePackageIsGone(t *testing.T) {
+	e, f := integrationEnv(t)
+	addGH(t, e, f.srv.URL)
+	bundle(t, e, nil)
+	sent := f.requests
+	if i := listInts(t, e, token).Integrations; len(i) != 1 || i[0].Ready || !strings.Contains(i[0].Why, "has no integration package gh") || i[0].MCP != nil {
+		t.Fatalf("listed: %+v", i)
+	}
+	if code, raw := with(t, e, token, "GET", "/api/v0/integrations/gh/git/o/r.git/info/refs?service=git-upload-pack", ""); code != http.StatusBadGateway || !strings.Contains(raw, "has no integration package gh") {
+		t.Errorf("git: %d %s", code, raw)
+	}
+	if _, v := rpc(t, e, token, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"gh_get_me","arguments":{}}}`); dig(v, "result", "isError") != true || f.requests != sent {
+		t.Errorf("a call: %v, %d requests", v, f.requests-sent)
+	}
+	if code, raw := with(t, e, token, "DELETE", "/api/v0/integrations/gh", ""); code != http.StatusNoContent {
+		t.Fatalf("remove: %d %s", code, raw)
+	}
+	if st, err := e.api.cfg.Secrets.Status(mustSecretName(t, "integration/gh")); err != nil || st.Set {
+		t.Fatalf("its secret stayed: %+v %v", st, err)
 	}
 }
 
 // A service that refuses the token, or that no answer comes from, keeps the
-// secret, and the save and the list say why. Saving again, or an add with
-// the secret kept, works later.
+// secret and the integration, and the set and the list say why. Set again, it
+// works later.
 func TestSavedSecretStaysWhenTheServiceDoesNotTakeIt(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		status int // 0 drops the connection
 		want   string
-		later  func(*testing.T, *env)
 	}{
-		{"refused, then saved again", 401, "refused the token (401)", func(t *testing.T, e *env) {
-			if i := saveSecret(t, e, token, intRotated).Integration; i == nil || !i.Added || !i.Ready {
-				t.Fatalf("saved again: %+v", i)
-			}
-		}},
-		{"not reached, then added", 0, "could not be reached", func(t *testing.T, e *env) {
-			if code, raw := with(t, e, token, "POST", "/api/v0/integrations", `{"from":{"package":"gh"}}`); code != http.StatusCreated || !strings.Contains(raw, `"ready":true`) {
-				t.Fatalf("added later: %d %s", code, raw)
-			}
-		}},
+		{"refused", 401, "refused the token (401)"},
+		{"not reached", 0, "could not be reached"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var f *fakeService
@@ -183,22 +297,24 @@ func TestSavedSecretStaysWhenTheServiceDoesNotTakeIt(t *testing.T) {
 				}
 			}), "")
 			s := saveSecret(t, e, token, intMarked)
-			if i := s.Integration; i == nil || i.Added || i.Ready || !strings.Contains(i.Why, c.want) {
+			if i := s.Integration; i == nil || i.Ready || !strings.Contains(i.Why, c.want) {
 				t.Fatalf("the save: %+v", i)
 			}
 			if st, err := e.api.cfg.Secrets.Status(mustSecretName(t, "integration/gh")); err != nil || !st.Set || st.Version != s.Version {
 				t.Fatalf("the secret: %+v %v", st, err)
 			}
 			l := listInts(t, e, token)
-			if len(l.Integrations) != 0 || len(l.Packages) != 1 || l.Packages[0].Ready || !*l.Packages[0].SecretSet || !strings.Contains(l.Packages[0].Why, c.want) {
+			if len(l.Integrations) != 1 || l.Integrations[0].Ready || !*l.Integrations[0].SecretSet || !strings.Contains(l.Integrations[0].Why, c.want) {
 				t.Fatalf("the list: %+v", l)
 			}
 			// A Copy turn is not told whether a secret is set.
-			if p := listInts(t, e, mcpWriteTok).Packages[0]; p.SecretSet != nil || p.Why != "it is not added" {
+			if p := listInts(t, e, mcpWriteTok).Integrations[0]; p.SecretSet != nil || p.Why != notReady {
 				t.Fatalf("a Copy turn reads: %+v", p)
 			}
 			refuse.Store(false)
-			c.later(t, e)
+			if i := saveSecret(t, e, token, intRotated).Integration; !i.Ready {
+				t.Fatalf("set again: %+v", i)
+			}
 			if l := listInts(t, e, token); len(l.Integrations) != 1 || !l.Integrations[0].Ready || len(l.Packages) != 0 {
 				t.Fatalf("later: %+v", l)
 			}
@@ -229,7 +345,7 @@ func TestIntegrationReadyFollowsTheRecord(t *testing.T) {
 		t.Fatalf("after a refused call: %+v", i.IntegrationState)
 	}
 	// Another secret the service refuses: kept, bound, and not ready.
-	if i := saveSecret(t, e, token, intRotated).Integration; i == nil || i.Added || i.Ready || !strings.Contains(i.Why, "refused the token (401)") {
+	if i := saveSecret(t, e, token, intRotated).Integration; i == nil || i.Ready || !strings.Contains(i.Why, "refused the token (401)") {
 		t.Fatalf("another secret refused: %+v", i)
 	}
 	refuse.Store(false)
@@ -246,9 +362,9 @@ func TestIntegrationReadyFollowsTheRecord(t *testing.T) {
 	}
 }
 
-// Two saves at once make one integration, bound to the secret kept. Each
+// Two sets at once leave the integration bound to the secret kept. Each
 // one's read of the service is held until both secrets are set.
-func TestTwoSavesMakeOneIntegration(t *testing.T) {
+func TestTwoSetsAtOnce(t *testing.T) {
 	var f *fakeService
 	arrived, release := make(chan struct{}, 2), make(chan struct{})
 	e, f := saveEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -282,61 +398,21 @@ func TestTwoSavesMakeOneIntegration(t *testing.T) {
 	}
 	close(release)
 	wg.Wait()
-	l := listInts(t, e, token)
-	if len(l.Integrations) != 1 || !l.Integrations[0].Ready || len(intEvents(t, e, event.IntegrationAdded)) != 1 {
-		t.Fatalf("kept: %+v", l)
+	st, err := e.api.cfg.Secrets.Status(mustSecretName(t, "integration/gh"))
+	if i := listInts(t, e, token).Integrations[0]; err != nil || !i.Ready || i.SecretVersion != st.Version {
+		t.Fatalf("kept: %+v, the secret %+v %v", i, st, err)
 	}
-	added := 0
 	for _, s := range saved {
-		if s.Integration == nil {
-			t.Fatalf("a save says nothing of the integration: %+v", s)
+		if s.Integration == nil || s.Integration.Ready != (s.Version == st.Version) {
+			t.Errorf("a set, of the version kept %v, says %+v", s.Version == st.Version, s.Integration)
 		}
-		if s.Integration.Added {
-			added++
-			if s.Version != l.Integrations[0].SecretVersion {
-				t.Error("the integration is bound to the secret that was replaced")
-			}
-		}
-	}
-	if added != 1 {
-		t.Errorf("%d saves say they added it", added)
-	}
-}
-
-// noIntegrationKey makes a key that neither adds nor removes the integration on
-// names: its save of a secret adds none.
-func noIntegrationKey(t *testing.T, e *env, name, on string) string {
-	t.Helper()
-	code, raw := with(t, e, token, "POST", "/api/v0/keys", `{"name":"`+name+`","policy":{"forbid":[{"action":"createIntegration","on":"`+on+`"},{"action":"removeIntegration","on":"`+on+`"}]}}`)
-	var m MadeKey
-	if code != http.StatusCreated || json.Unmarshal([]byte(raw), &m) != nil {
-		t.Fatalf("make key: %d %s", code, raw)
-	}
-	return m.Key
-}
-
-// A save takes its own secret only: one that finds another in its place sends
-// it nowhere and adds nothing.
-func TestASaveTakesItsOwnSecretOnly(t *testing.T) {
-	e, f := saveEnv(t, nil, "")
-	held := noIntegrationKey(t, e, "held", "Integration::gh")
-	first := saveSecret(t, e, held, intMarked).Version
-	saveSecret(t, e, held, intRotated)
-	r := e.req(t, "PUT", "/api/v0/secrets/integration/gh", nil)
-	p, _ := e.api.cfg.Packages.Get(packages.KindIntegration, "gh")
-	rec, err := e.api.recordFrom(p, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := e.api.makeIntegration(r, rec, first, nil); !errors.Is(err, errSecretMoved) || f.requests != 0 {
-		t.Fatalf("a save whose secret was replaced: %v, %d requests", err, f.requests)
 	}
 }
 
 // A secret replaced once the service has answered with its tools, so the edge
-// has no more calls to refuse, is still found as the integration is kept:
-// none is kept bound to a secret that is gone.
-func TestASecretReplacedAtTheLastMomentAddsNothing(t *testing.T) {
+// has no more calls to refuse, leaves the integration not ready: what was read
+// was read with a secret that is gone.
+func TestASecretReplacedAtTheLastMoment(t *testing.T) {
 	var e *env
 	var f *fakeService
 	e, f = saveEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -348,25 +424,26 @@ func TestASecretReplacedAtTheLastMomentAddsNothing(t *testing.T) {
 		f.srv.Config.Handler.ServeHTTP(w, r)
 	}), "")
 	i := saveSecret(t, e, token, intRotated).Integration
-	if i == nil || i.Added || i.Ready || !strings.Contains(i.Why, "was set again or removed while it was being added") {
+	if i == nil || i.Ready || !strings.Contains(i.Why, "set again or removed") {
 		t.Fatalf("the save: %+v", i)
-	}
-	if l := listInts(t, e, token); len(l.Integrations) != 0 {
-		t.Fatalf("kept: %+v", l)
 	}
 }
 
-// Who adds an integration is a line of the key, never who holds it: a Direct
-// turn's save adds it, and so does a key a turn made.
-func TestATurnsSaveAddsItsIntegration(t *testing.T) {
+// Who adds an integration, or sets its secret, is a line of the key, never who
+// holds it: a Direct turn does both, and so does a key a turn made.
+func TestATurnAddsAndSetsAnIntegration(t *testing.T) {
 	for _, made := range []bool{false, true} {
-		e, _ := saveEnv(t, nil, "")
+		e, f := integrationEnv(t)
+		bundle(t, e, map[string]string{"gh": ghPackage(f.srv.URL, "")})
 		tok := intDirectTok
 		if made {
 			tok = makeKeyAs(t, e, intDirectTok, "made by a turn").Key
 		}
-		if i := saveSecret(t, e, tok, intMarked).Integration; i == nil || !i.Added || !i.Ready {
-			t.Fatalf("made by a turn %v: the save: %+v", made, i)
+		if code, raw := with(t, e, tok, "POST", "/api/v0/integrations", addGHBody); code != http.StatusCreated {
+			t.Fatalf("made by a turn %v: the add: %d %s", made, code, raw)
+		}
+		if i := saveSecret(t, e, tok, intMarked).Integration; i == nil || !i.Ready {
+			t.Fatalf("made by a turn %v: the secret: %+v", made, i)
 		}
 		if code, raw := with(t, e, tok, "DELETE", "/api/v0/integrations/gh", ""); code != http.StatusNoContent {
 			t.Fatalf("made by a turn %v: the remove: %d %s", made, code, raw)
@@ -374,30 +451,39 @@ func TestATurnsSaveAddsItsIntegration(t *testing.T) {
 	}
 }
 
-// A key whose lines do not hold createIntegration on the integration keeps the
-// secret and sends it nowhere. Its POST and its remove are refused by the line.
-func TestAForbidStopsAnIntegration(t *testing.T) {
-	e, f := saveEnv(t, nil, "")
-	held := noIntegrationKey(t, e, "held", "Integration::gh")
-	if i := saveSecret(t, e, held, intMarked).Integration; i == nil || i.Added || i.Ready || !strings.Contains(i.Why, "may not createIntegration") {
-		t.Fatalf("the save: %+v", i)
-	}
-	refused := func(method, path, body string) {
+// A key with one of createIntegration and setSecret does not do the other's
+// work, and a line on one integration is not a line on another.
+func TestAddingAndSettingAreTwoRights(t *testing.T) {
+	e, f := integrationEnv(t)
+	bundle(t, e, map[string]string{"gh": ghPackage(f.srv.URL, "")})
+	adds := keyWith(t, e, token, "adds", `"policy":{"allow":[{"action":"createIntegration","on":"Integration::gh"}]}`).Key
+	other := keyWith(t, e, token, "other", `"policy":{"allow":[{"action":"createIntegration","on":"Integration::linear"}]}`).Key
+	sets := keyWith(t, e, token, "sets", `"policy":{"allow":[{"action":"setSecret"}]}`).Key
+	put := func(tok string) (int, string) {
 		t.Helper()
-		code, raw := with(t, e, held, method, path, body)
-		if code != http.StatusForbidden || !strings.Contains(raw, `"on":"Integration::gh"`) || !strings.Contains(raw, "forbid") {
-			t.Fatalf("%s %s: %d %s", method, path, code, raw)
+		r := e.req(t, "PUT", "/api/v0/secrets/integration/gh", strings.NewReader(`{"value":"`+intMarked+`"}`))
+		r.Header.Set("Authorization", "Bearer "+tok)
+		r.Header.Set("If-Match", "*")
+		resp, raw := do(t, r)
+		return resp.StatusCode, raw
+	}
+	for _, tok := range []string{sets, other} {
+		if code, raw := with(t, e, tok, "POST", "/api/v0/integrations", addGHBody); code != http.StatusForbidden || !strings.Contains(raw, `"action":"createIntegration"`) {
+			t.Fatalf("an add without the right: %d %s", code, raw)
 		}
 	}
-	refused("POST", "/api/v0/integrations", `{"from":{"package":"gh"}}`)
-	if f.requests != 0 || len(listInts(t, e, token).Integrations) != 0 {
-		t.Fatalf("a refused add reached the service %d times, or added it", f.requests)
+	if code, raw := put(sets); code != http.StatusConflict || len(e.api.cfg.Integrations.List()) != 0 {
+		t.Fatalf("a secret with no integration: %d %s", code, raw)
 	}
-	other := noIntegrationKey(t, e, "other", "Integration::linear")
-	if code, raw := with(t, e, other, "POST", "/api/v0/integrations", `{"from":{"package":"gh"}}`); code != http.StatusCreated {
-		t.Fatalf("a forbid on another integration: %d %s", code, raw)
+	if code, raw := with(t, e, adds, "POST", "/api/v0/integrations", addGHBody); code != http.StatusCreated {
+		t.Fatalf("the add: %d %s", code, raw)
 	}
-	refused("DELETE", "/api/v0/integrations/gh", "")
+	if code, raw := put(adds); code != http.StatusForbidden || !strings.Contains(raw, `"action":"setSecret"`) || f.requests != 0 {
+		t.Fatalf("a secret without the right: %d %s", code, raw)
+	}
+	if code, raw := put(sets); code != http.StatusOK || !strings.Contains(raw, `"ready":true`) || strings.Contains(raw, `"why"`) {
+		t.Fatalf("the secret: %d %s", code, raw)
+	}
 }
 
 // pastLimit is a context whose time is up once passed is closed: a test's
@@ -473,16 +559,26 @@ func TestAServiceThatNeverAnswersHoldsNoSave(t *testing.T) {
 			}
 			const words = "the integration's service did not answer in time"
 			raw := ask("PUT", "/api/v0/secrets/integration/gh", `{"value":"`+intMarked+`"}`)
-			if !strings.HasPrefix(raw, "200 ") || !strings.Contains(raw, words) || !strings.Contains(raw, `"added":false,"ready":false`) {
+			if !strings.HasPrefix(raw, "200 ") || !strings.Contains(raw, words) || !strings.Contains(raw, `"ready":false`) {
 				t.Fatalf("the save: %s", raw)
 			}
 			if st, err := e.api.cfg.Secrets.Status(mustSecretName(t, "integration/gh")); err != nil || !st.Set {
 				t.Fatalf("the secret: %+v %v", st, err)
 			}
-			if raw := ask("POST", "/api/v0/integrations", `{"from":{"package":"gh"}}`); !strings.HasPrefix(raw, "502 ") || !strings.Contains(raw, "nothing was added: "+words) {
+			// Another in its place, whose service needs no secret.
+			rec, _ := e.api.cfg.Integrations.Get("gh")
+			at := strings.TrimSuffix(rec.MCP.Endpoint, "/mcp")
+			if err := e.api.cfg.Integrations.Remove(integration.Caller{}, "gh", nil); err != nil {
+				t.Fatal(err)
+			}
+			e.api.toolsMu.Lock()
+			e.api.syncIntegrations(nil)
+			e.api.toolsMu.Unlock()
+			bundle(t, e, map[string]string{"gh": ghPackage(at, "    auth: none\n")})
+			if raw := ask("POST", "/api/v0/integrations", addGHBody); !strings.HasPrefix(raw, "201 ") || !strings.Contains(raw, words) {
 				t.Fatalf("the add: %s", raw)
 			}
-			if l := listInts(t, e, token); len(l.Integrations) != 0 || l.Packages[0].Why != words {
+			if l := listInts(t, e, token); len(l.Integrations) != 1 || l.Integrations[0].Why != words {
 				t.Fatalf("the list: %+v", l)
 			}
 		})
@@ -514,10 +610,10 @@ func TestAPackageThatNeedsNoSecret(t *testing.T) {
 		}
 		f.srv.Config.Handler.ServeHTTP(w, r)
 	}), "    auth: none\n")
-	if p := listInts(t, e, token).Packages[0]; p.Secret != "" || p.SecretSet != nil {
+	if p := listInts(t, e, token).Packages[0]; p.Secret != "" {
 		t.Fatalf("the package: %+v", p)
 	}
-	code, raw := with(t, e, token, "POST", "/api/v0/integrations", `{"from":{"package":"gh"}}`)
+	code, raw := with(t, e, token, "POST", "/api/v0/integrations", addGHBody)
 	if code != http.StatusCreated || !strings.Contains(raw, `"ready":true`) {
 		t.Fatalf("add: %d %s", code, raw)
 	}
@@ -533,7 +629,7 @@ func setUnchecked(t *testing.T, e *env) {
 	t.Helper()
 	setIntSecret(t, e)
 	st, err := e.api.cfg.Secrets.Status(mustSecretName(t, "integration/gh"))
-	if err != nil || e.api.cfg.Integrations.Bind("gh", st.Version) != nil {
+	if err != nil || e.api.cfg.Integrations.Bind(integration.Caller{}, "gh", func() (string, error) { return st.Version, nil }) != nil {
 		t.Fatal("not bound")
 	}
 }
@@ -637,11 +733,15 @@ func TestUncheckedIsNotReady(t *testing.T) {
 	if s := state(); !s.Ready || s.Why != "" {
 		t.Fatalf("once checked: %+v", s)
 	}
-	if err := e.api.cfg.Integrations.Remove("gh", nil); err != nil {
+	if err := e.api.cfg.Integrations.Remove(integration.Caller{}, "gh", nil); err != nil {
 		t.Fatal(err)
 	}
-	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", `{"name":"own","value":"`+intMarked+`","git":{"endpoint":"`+f.srv.URL+`/git","user":"x"}}`); code != http.StatusCreated || !strings.Contains(raw, `"ready":true`) {
+	bundle(t, e, map[string]string{"gh": "package: gh\nkind: integration\nversion: 1\ntitle: GH\ndescription: Git alone.\nspec:\n  name: gh\n  git:\n    endpoint: " + f.srv.URL + "/git\n    user: x\n"})
+	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", addGHBody); code != http.StatusCreated {
 		t.Fatalf("with no MCP server: %d %s", code, raw)
+	}
+	if s := saveSecret(t, e, token, intMarked).Integration; s == nil || !s.Ready {
+		t.Fatalf("with no MCP server: %+v", s)
 	}
 }
 
@@ -732,6 +832,9 @@ func TestAnIntegrationKeepsItsNames(t *testing.T) {
 	var says atomic.Value
 	says.Store("") // its server lists no tool
 	e, f := saveEnv(t, listing(&f, &says, nil), "")
+	if code, raw := addCustom(t, e, "gh_get_me"); code != http.StatusConflict || !strings.Contains(raw, "the integration gh has this name") {
+		t.Fatalf("a custom tool of a name with no secret set: %d %s", code, raw)
+	}
 	saveSecret(t, e, token, intMarked)
 	if code, raw := addCustom(t, e, "gh_get_me"); code != http.StatusConflict || !strings.Contains(raw, "the integration gh has this name") {
 		t.Fatalf("a custom tool of a name not served: %d %s", code, raw)
@@ -756,30 +859,8 @@ func TestAnIntegrationKeepsItsNames(t *testing.T) {
 	// The other order: the custom tool has the name, so nothing is asked of
 	// the service and nothing is added.
 	n := f.requests
-	i := saveSecret(t, e, token, intMarked).Integration
-	if i == nil || i.Added || !strings.Contains(i.Why, "a tool named gh_get_me is served already") || f.requests != n {
-		t.Fatalf("an integration whose name a custom tool has: %+v, %d requests", i, f.requests-n)
-	}
-}
-
-// A custom tool added while the integration's server is read has the name:
-// the integration is not kept, and the person's tool stays the one served.
-func TestAToolAddedWhileTheServerIsReadKeepsItsName(t *testing.T) {
-	var e *env
-	var f *fakeService
-	var says atomic.Value
-	says.Store("The service's.")
-	added := 0
-	e, f = saveEnv(t, listing(&f, &says, func() { added, _ = addCustom(t, e, "gh_get_me") }), "")
-	i := saveSecret(t, e, token, intMarked).Integration
-	if added != http.StatusCreated || i == nil || i.Added || !strings.Contains(i.Why, "a tool named gh_get_me is served already") {
-		t.Fatalf("the tool %d, the save: %+v", added, i)
-	}
-	if st, ok := e.api.servedByName("gh_get_me"); !ok || !strings.Contains(st.def.Description, "The person's own.") {
-		t.Fatalf("served: %+v", st.def)
-	}
-	if l := listInts(t, e, token); len(l.Integrations) != 0 {
-		t.Fatalf("kept: %+v", l)
+	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", addGHBody); code != http.StatusConflict || !strings.Contains(raw, "a tool named gh_get_me is served already") || f.requests != n || len(e.api.cfg.Integrations.List()) != 0 {
+		t.Fatalf("an integration whose name a custom tool has: %d %s, %d requests", code, raw, f.requests-n)
 	}
 }
 
@@ -817,9 +898,7 @@ func TestALateCallOfAToolNotServedSendsNothing(t *testing.T) {
 	e, f := integrationEnvWith(t, time.Hour, func(p *settings.Policy) { p.Ask = []string{"tool:gh_get_me"} })
 	front := httptest.NewServer(listing(&f, &says, nil))
 	t.Cleanup(front.Close)
-	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", intBody(f, front.URL)); code != http.StatusCreated {
-		t.Fatalf("add: %d %s", code, raw)
-	}
+	addGH(t, e, front.URL)
 	was, _ := e.api.servedByName("gh_get_me")
 	r := e.req(t, "POST", "/api/v0/tools", nil)
 	r = r.WithContext(context.WithValue(r.Context(), callerKey{}, &caller{}))
@@ -852,16 +931,14 @@ func TestALateCallOfAToolNotServedSendsNothing(t *testing.T) {
 // that take none, so only the integration's identity stops it.
 func TestAHeldCallNeverOutlivesItsIntegration(t *testing.T) {
 	e, f := integrationEnvWith(t, time.Hour, func(p *settings.Policy) { p.Ask = []string{"tool:gh_get_me"} })
-	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", intBody(f, f.srv.URL)); code != http.StatusCreated {
-		t.Fatalf("add: %d %s", code, raw)
-	}
+	addGH(t, e, f.srv.URL)
 	held, ask := holdCall(t, e)
 	rec, _ := e.api.cfg.Integrations.Get("gh")
-	if err := e.api.cfg.Integrations.Remove("gh", nil); err != nil {
+	if err := e.api.cfg.Integrations.Remove(integration.Caller{}, "gh", nil); err != nil {
 		t.Fatal(err)
 	}
 	rec.Added = rec.Added.Add(time.Second)
-	if err := e.api.cfg.Integrations.Add(rec, nil); err != nil {
+	if err := e.api.cfg.Integrations.Add(integration.Caller{}, rec, nil); err != nil {
 		t.Fatal(err)
 	}
 	e.api.changed(event.Event{Kind: event.ApprovalDecided, Session: "s1", Turn: "t_1", Approval: ask, Text: "allowed once by a person"}, "")
@@ -870,14 +947,35 @@ func TestAHeldCallNeverOutlivesItsIntegration(t *testing.T) {
 	}
 }
 
+// A turn whose rules forbid an integration's calls reads the same refusal
+// whether its secret is set or not.
+func TestAForbiddenCallTellsNothingOfTheSecret(t *testing.T) {
+	e, f := integrationEnvWith(t, time.Hour, func(p *settings.Policy) { p.Forbid = []string{"tool:gh_get_me", "tool:gh_git_read"} })
+	bundle(t, e, map[string]string{"gh": ghGit(f.srv.URL)})
+	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", addGHBody); code != http.StatusCreated {
+		t.Fatalf("add: %d %s", code, raw)
+	}
+	reads := func() string {
+		_, v := rpc(t, e, mcpWriteTok, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"gh_get_me","arguments":{}}}`)
+		code, git := with(t, e, mcpWriteTok, "GET", "/api/v0/integrations/gh/git/o/r.git/info/refs?service=git-upload-pack", "")
+		other, none := with(t, e, mcpWriteTok, "GET", "/api/v0/integrations/gh/git/x", "")
+		return fmt.Sprint(v, code, git, other, none)
+	}
+	before := reads()
+	saveSecret(t, e, token, intMarked)
+	if after := reads(); before != after || !strings.Contains(before, "Refused by the AgentBus gateway") {
+		t.Errorf("before the secret is set it reads\n%s\nand after\n%s", before, after)
+	}
+}
+
 // Removing an integration removes the secret its record names, and no other:
 // one that takes none leaves a secret of its name, as a removal of none does.
 func TestRemovingOneThatTakesNoSecretKeepsTheSecret(t *testing.T) {
 	e, _ := saveEnv(t, nil, "    auth: none\n")
-	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", `{"from":{"package":"gh"}}`); code != http.StatusCreated {
+	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", addGHBody); code != http.StatusCreated {
 		t.Fatalf("add: %d %s", code, raw)
 	}
-	saveSecret(t, e, token, intMarked)
+	keepSecret(t, e, "integration/gh", intMarked)
 	for _, want := range []int{http.StatusNoContent, http.StatusNotFound} {
 		if code, raw := with(t, e, token, "DELETE", "/api/v0/integrations/gh", ""); code != want {
 			t.Fatalf("remove: %d %s, want %d", code, raw, want)
@@ -899,6 +997,96 @@ func TestSavedTokenIsInNoEvent(t *testing.T) {
 	for _, r := range recs {
 		if strings.Contains(string(r.Data), intMarked) {
 			t.Fatalf("a %s holds the token", r.Kind)
+		}
+	}
+}
+
+// watchedSecrets says, as each change of a secret begins, whether jobs.db keeps
+// an integration: what a stop just then would leave.
+type watchedSecrets struct {
+	credentials.Store
+	q    *queue.Queue
+	seen []string
+}
+
+func (w *watchedSecrets) look(t string) {
+	rows, _ := w.q.Integrations()
+	w.seen = append(w.seen, t+" "+strconv.Itoa(len(rows)))
+}
+
+func (w *watchedSecrets) Set(n credentials.Name, v credentials.Value, x credentials.Write) (credentials.Status, error) {
+	w.look("set")
+	return w.Store.Set(n, v, x)
+}
+
+func (w *watchedSecrets) Remove(n credentials.Name, x credentials.Write) error {
+	w.look("remove")
+	return w.Store.Remove(n, x)
+}
+
+func watchSecrets(e *env) *watchedSecrets {
+	w := &watchedSecrets{Store: e.api.cfg.Secrets, q: e.api.cfg.Keys.(intQueue).q}
+	e.api.cfg.Secrets = w
+	return w
+}
+
+// A secret is set only while its integration is kept, and a removal takes the
+// secret before the integration, so no stop leaves a secret with none.
+func TestASecretIsNeverKeptWithoutItsIntegration(t *testing.T) {
+	e, f := integrationEnv(t)
+	w := watchSecrets(e)
+	addGH(t, e, f.srv.URL)
+	if code, raw := with(t, e, token, "DELETE", "/api/v0/integrations/gh", ""); code != http.StatusNoContent {
+		t.Fatalf("remove: %d %s", code, raw)
+	}
+	if want := []string{"set 1", "remove 1"}; !slices.Equal(w.seen, want) {
+		t.Fatalf("each change of the secret, with the integrations kept: %v, want %v", w.seen, want)
+	}
+}
+
+// failingSettle is a key store that cannot write what is due while fail is set.
+type failingSettle struct {
+	KeyStore
+	fail bool
+}
+
+func (f *failingSettle) SettleDue(page int, write func(queue.Due) error, aside func(queue.Due)) (int, error) {
+	if f.fail {
+		return 0, errors.New("the record is full")
+	}
+	return f.KeyStore.SettleDue(page, write, aside)
+}
+
+// A record that cannot be written undoes no change: the reply says what is made,
+// and the event is written later, once.
+func TestAnEventNotWrittenIsStillDue(t *testing.T) {
+	e, f := integrationEnv(t)
+	bundle(t, e, map[string]string{"gh": ghPackage(f.srv.URL, "")})
+	k := &failingSettle{KeyStore: e.api.cfg.Keys, fail: true}
+	e.api.cfg.Keys = k
+	for _, c := range []struct {
+		method, path, body, words string
+		kind                      event.Kind
+		kept                      int
+	}{
+		{"POST", "/api/v0/integrations", addGHBody, "the integration was added, but", event.IntegrationAdded, 1},
+		{"DELETE", "/api/v0/integrations/gh", "", "the integration was removed, but", event.IntegrationRemoved, 0},
+	} {
+		k.fail = true
+		if code, raw := with(t, e, token, c.method, c.path, c.body); code != http.StatusInternalServerError || !strings.Contains(raw, c.words) {
+			t.Fatalf("%s: %d %s", c.method, code, raw)
+		}
+		if n := len(e.api.cfg.Integrations.List()); n != c.kept || len(intEvents(t, e, c.kind)) != 0 {
+			t.Fatalf("%s: %d kept, want %d, and nothing recorded yet", c.method, n, c.kept)
+		}
+		k.fail = false
+		for range 2 {
+			if err := e.api.recordIntegrations(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if evs := intEvents(t, e, c.kind); len(evs) != 1 || evs[0].Integration != "gh" || evs[0].By == nil {
+			t.Fatalf("%s: recorded %+v, want one", c.method, evs)
 		}
 	}
 }

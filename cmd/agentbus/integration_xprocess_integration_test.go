@@ -214,7 +214,7 @@ func mustEdgeGit(t *testing.T, dir string, args ...string) string {
 // file of control's (but its secret file) or the runner's.
 // edgeFixture is control and a separate runner process, a fake GitHub with
 // the repository o/r (main with keep.txt and gone.txt), the secret
-// integration/github saved, which added the github package's integration.
+// integration/github set for the github package's integration, added before it.
 type edgeFixture struct {
 	x               *xproc
 	gh              *fakeGitHub
@@ -226,7 +226,7 @@ type edgeFixture struct {
 }
 
 // registryAt is a copy of the tests' registry whose github package has the
-// service at base as its default endpoints: what saving the secret uses.
+// service at base.
 func registryAt(t *testing.T, base string) string {
 	t.Helper()
 	reg := t.TempDir()
@@ -239,11 +239,11 @@ func registryAt(t *testing.T, base string) string {
 		t.Fatal(err)
 	}
 	text := string(b)
-	for from, to := range map[string]string{"default: https://api.githubcopilot.com/mcp/\n": base + "/mcp/", "default: https://github.com\n": base + "/git"} {
+	for from, to := range map[string]string{"endpoint: https://api.githubcopilot.com/mcp/\n": base + "/mcp/", "endpoint: https://github.com\n": base + "/git"} {
 		if strings.Count(text, from) != 1 {
 			t.Fatalf("the github package has no %q", from)
 		}
-		text = strings.Replace(text, from, "default: "+to+"\n", 1)
+		text = strings.Replace(text, from, "endpoint: "+to+"\n", 1)
 	}
 	if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
@@ -255,7 +255,6 @@ func registryAt(t *testing.T, base string) string {
 type savedSecret struct {
 	Integration *struct {
 		Name  string `json:"name"`
-		Added bool   `json:"added"`
 		Ready bool   `json:"ready"`
 		Why   string `json:"why"`
 	} `json:"integration"`
@@ -280,7 +279,8 @@ func (x *xproc) saveSecret(t *testing.T, name, value string) (out savedSecret) {
 	return out
 }
 
-func newEdgeFixture(t *testing.T, agentEnv ...string) *edgeFixture {
+// addedEdgeFixture is an edgeFixture whose integration has no secret yet.
+func addedEdgeFixture(t *testing.T, agentEnv ...string) *edgeFixture {
 	t.Helper()
 	f := &edgeFixture{gh: newFakeGitHub(t)}
 	seed := t.TempDir()
@@ -302,10 +302,20 @@ func newEdgeFixture(t *testing.T, agentEnv ...string) *edgeFixture {
 	f.x.setAgentEnv(agentEnv...)
 	f.x.addRunner("far", folder)
 
-	// The secret alone: saving it makes the package's integration.
+	if code, raw := f.x.post("/api/v0/integrations", map[string]any{"from": map[string]any{"package": "github"}}); code != 201 {
+		t.Fatalf("add the integration: %d %s", code, raw)
+	}
+	f.fs = f.x.folders()
+	return f
+}
+
+// newEdgeFixture is addedEdgeFixture with the secret set.
+func newEdgeFixture(t *testing.T, agentEnv ...string) *edgeFixture {
+	t.Helper()
+	f := addedEdgeFixture(t, agentEnv...)
 	saved := f.x.saveSecret(t, "integration/github", ghMarked)
-	if saved.Integration == nil || !saved.Integration.Added || !saved.Integration.Ready || saved.Integration.Name != "github" {
-		t.Fatalf("saving the secret: %+v", saved.Integration)
+	if saved.Integration == nil || !saved.Integration.Ready || saved.Integration.Name != "github" {
+		t.Fatalf("set the secret: %+v", saved.Integration)
 	}
 	code, raw := f.x.get("/api/v0/integrations/github")
 	var added struct {
@@ -326,7 +336,6 @@ func newEdgeFixture(t *testing.T, agentEnv ...string) *edgeFixture {
 			f.unlisted = append(f.unlisted, tool.Name)
 		}
 	}
-	f.fs = f.x.folders()
 	return f
 }
 
@@ -400,6 +409,51 @@ func hasName(list []string, n string) bool {
 		}
 	}
 	return false
+}
+
+// Adding and configuring are two steps, across control and a runner's turn: with
+// no token set, the turn's call and its git are refused with the fixed reason and
+// nothing reaches the service; once the person sets it, the same turn's call goes.
+func TestXProcAnIntegrationAddedThenConfigured(t *testing.T) {
+	t.Parallel()
+	f := addedEdgeFixture(t)
+	f.setRules(t, []string{"tool:github_get_me", "tool:github_git_read"}, nil)
+	st, rep := f.turn(t, "copy")
+	call := func() (string, bool) {
+		return callText(mcpCall(t, rep.ToolsBase, rep.ToolsToken, "tools/call", map[string]any{"name": "github_get_me", "arguments": map[string]any{}}))
+	}
+	if text, isErr := call(); !isErr || !strings.Contains(text, "it is not ready; the person can see why in AgentBus") || strings.Contains(text, "secret") {
+		t.Fatalf("a call with no token: %v %s", isErr, text)
+	}
+	if hasName(listedTools(t, rep.ToolsBase, rep.ToolsToken), "github_get_me") {
+		t.Error("a tool of an integration with no token is listed")
+	}
+	req, _ := http.NewRequest("GET", f.x.base+"/api/v0/integrations/github/git/o/r.git/info/refs?service=git-upload-pack", nil)
+	req.Header.Set("Authorization", "Bearer "+rep.ToolsToken)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(string(b), "it is not ready") {
+		t.Fatalf("git with no token: %d %s", resp.StatusCode, b)
+	}
+	f.gh.mu.Lock()
+	if n := len(f.gh.headers); n != 0 {
+		t.Errorf("with no token, the service was sent %d headers", n)
+	}
+	f.gh.mu.Unlock()
+	if saved := f.x.saveSecret(t, "integration/github", ghMarked); saved.Integration == nil || !saved.Integration.Ready {
+		t.Fatalf("set the token: %+v", saved.Integration)
+	}
+	if text, isErr := call(); isErr {
+		t.Fatalf("a call once it is set: %s", text)
+	}
+	if !hasName(listedTools(t, rep.ToolsBase, rep.ToolsToken), "github_get_me") {
+		t.Error("its tool is not listed once the token is set")
+	}
+	f.endTurn(t, st)
 }
 
 func TestXProcGitHubThroughTheEdge(t *testing.T) {
@@ -532,7 +586,7 @@ func TestXProcGitHubThroughTheEdge(t *testing.T) {
 	gh.mu.Unlock()
 	v = mcpCall(t, rep.ToolsBase, tok, "tools/call", map[string]any{"name": "github_get_me", "arguments": map[string]any{}})
 	text, isErr = callText(v)
-	if !isErr || !strings.Contains(text, "no secret integration/github is set") {
+	if !isErr || !strings.Contains(text, "it is not ready; the person can see why in AgentBus") {
 		t.Fatalf("with no secret: %v %s", isErr, text)
 	}
 	gh.mu.Lock()

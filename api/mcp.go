@@ -158,6 +158,15 @@ func (a *API) mcp(w http.ResponseWriter, r *http.Request) {
 		}
 		st, ok := a.servedByName(p.Name)
 		if !ok {
+			res, theirs, err := a.unserved(r, callerOf(r), p.Name, p.Arguments)
+			if err != nil {
+				res = toolFail("the integration that has this name could not be read; try again")
+			}
+			if theirs {
+				a.toolServed(r, p.Name, res)
+				reply(req.ID, res, nil)
+				return
+			}
 			reply(req.ID, nil, &rpcError{rpcInvalidParams, "no such tool; tools/list names them"})
 			return
 		}
@@ -191,12 +200,16 @@ func rpcID(id json.RawMessage) bool {
 func (a *API) toolList(r *http.Request) []mcpTool {
 	c := callerOf(r)
 	out := []mcpTool{}
+	usable := map[string]bool{} // integrations whose calls can go
+	for _, rec := range a.cfg.Integrations.List() {
+		usable[rec.Name] = a.edge().Usable(rec) == nil
+	}
 	for _, st := range a.toolSnap.Load().list {
 		title := ""
 		if st.def.Run.Kind == toolreg.RunIntegration {
 			// STOPGAP until policy on keys: listed to a turn whose rules
 			// allow the tool by name (integrations.go).
-			if !a.integrationListed(c, st.def.Name) {
+			if !usable[st.def.Run.Integration] || !a.integrationListed(c, st.def.Name) {
 				continue
 			}
 		} else if st.rt == nil {

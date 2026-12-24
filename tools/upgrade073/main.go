@@ -21,7 +21,10 @@
 //   - a message or another job that still waited though a key above it had been
 //     revoked is ended: 0.7.2 refused it, and it does not run now either;
 //   - an on whose maker, a key or a turn, came from a revoked key is turned off:
-//     0.7.2 refused what it delivered.
+//     0.7.2 refused what it delivered;
+//   - the integrations a build of main before 0.7.3 kept in integrations.json
+//     move there too (integrations.go). No release wrote that file. A folder
+//     that has the shape of 0.7.3 already gets this alone.
 //
 // It removes no file. The home of an agent removed before stays where it is.
 //

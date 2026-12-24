@@ -256,7 +256,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	c.probeHold = getenv("AGENTBUS_TEST_PROBE_HOLD")
 	// Env only, like the start hold: a cross-process test serves its own
 	// fixture packages, as a source build carries no built-ins.
-	c.testPackages = getenv("AGENTBUS_TEST_PACKAGES")
+	c.testPackages = testPackages(getenv)
 	// Env only, like the start hold: a cross-process test shortens the probe
 	// interval control gives its runners, so a report goes stale in seconds,
 	// not 3 minutes.
@@ -1267,9 +1267,9 @@ func start(c config) (*service, error) {
 			svcLog.Printf("secrets.untidy")
 		}
 		acfg.Secrets = secrets
-		// The integrations control keeps, a store in its own folder of the
-		// data folder; their calls get the secrets above at the edge.
-		ints, err := openIntegrations(filepath.Join(c.home, integrationsDir))
+		// The integrations control keeps, in the queue's jobs.db beside the
+		// agents and keys; their calls get the secrets above at the edge.
+		ints, err := integration.Open(q, pkgs.Integration)
 		if err != nil {
 			ln.Close()
 			svcLog.Close()
@@ -2130,6 +2130,15 @@ func wallError(err error) error {
 	return errors.New("its settings could not be written")
 }
 
+// testPackages is the folder of fixture packages a test names, or "". Never in
+// a release: packages say where an integration's secret goes.
+func testPackages(getenv func(string) string) string {
+	if version != "dev" {
+		return ""
+	}
+	return getenv("AGENTBUS_TEST_PACKAGES")
+}
+
 // subscriptionsDir is where control keeps connected subscriptions, in its
 // data folder.
 const subscriptionsDir = "subscriptions"
@@ -2137,36 +2146,6 @@ const subscriptionsDir = "subscriptions"
 // secretsDir is where control's secret store keeps each secret, one file
 // per name (credentials.Files), in its data folder.
 const secretsDir = "secrets"
-
-// integrationsDir holds the integrations store's file (package
-// integration), under control's data folder. Before the store had a folder
-// of its own it kept integrations.json in the data folder itself; no
-// release wrote it there, and a file left there is not read.
-const integrationsDir = "integrations"
-
-// openStoreRoot opens a store's folder, made when it is not there, as the
-// one os.Root the store works in (the stores of layers_test.go). It is never
-// closed: the service uses it while it runs.
-func openStoreRoot(dir string) (*os.Root, error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
-	return os.OpenRoot(dir)
-}
-
-// openIntegrations opens the integrations store's folder as its os.Root.
-func openIntegrations(dir string) (*integration.Store, error) {
-	root, err := openStoreRoot(dir)
-	if err != nil {
-		return nil, err
-	}
-	s, err := integration.Open(root)
-	if err != nil {
-		root.Close()
-		return nil, err
-	}
-	return s, nil
-}
 
 // wallFilesDir is where a runner makes each Copy turn's wall files, in its
 // data folder (engine.Config.WallFiles).

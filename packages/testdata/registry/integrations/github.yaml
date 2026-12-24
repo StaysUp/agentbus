@@ -1,13 +1,13 @@
 package: github
 kind: integration
-version: 5
+version: 6
 title: GitHub
 description: |
   GitHub's own tools and git, through the edge: an agent reads a
   repository and its CI, pushes with git, and opens a pull request.
 
-  To add it, save a GitHub token as its secret, integration/github. That is
-  all: PUT /api/v0/secrets/integration/github makes the integration.
+  Add it first, then save a GitHub token as integration/github, with
+  PUT /api/v0/secrets/integration/github. Until then it is not ready.
 
   The token decides what agents reach. GitHub keeps its own permissions, by
   the token's rights and the repositories' rulesets (or branch protection),
@@ -31,24 +31,14 @@ description: |
   token as a bearer token in its http.extraHeader. Control adds the token
   and passes git's bytes on to GitHub, unread, and GitHub's answer back: a
   refused push shows GitHub's own reason. The repository's content is its
-  own: a token committed into it is not hidden. GitHub is configuration
-  here, an endpoint and a secret; git works the same with every git host.
-inputs:
-  type: object
-  properties:
-    mcp_endpoint:
-      type: string
-      description: GitHub's MCP server, Streamable HTTP. The hosted one by default.
-      default: https://api.githubcopilot.com/mcp/
-    git_endpoint:
-      type: string
-      description: Where git's own smart HTTP is served.
-      default: https://github.com
+  own: a token committed into it is not hidden.
+
+  Its addresses are fixed here: GitHub at another address is another package.
 spec:
   name: github
   title: GitHub
   mcp:
-    endpoint: $inputs.mcp_endpoint
+    endpoint: https://api.githubcopilot.com/mcp/
     headers:
       X-MCP-Tools: get_me,list_branches,get_commit,get_file_contents,list_pull_requests,pull_request_read,actions_get,actions_list,get_job_logs,create_pull_request
     tools:
@@ -64,5 +54,5 @@ spec:
       create_pull_request: tool:send
     repository: "{owner}/{repo}"
   git:
-    endpoint: $inputs.git_endpoint
+    endpoint: https://github.com
     user: x-access-token

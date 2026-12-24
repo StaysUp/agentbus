@@ -169,20 +169,6 @@ type Write struct {
 	// secret and recorded with the change, never read here.
 	By     json.RawMessage
 	Expect Expect
-	// Version, on a set, is the version it makes: that of a Trial which was
-	// tried and is now kept. Empty: a new one.
-	Version string
-	// Record, when set, records the change in place of the store's own, for a
-	// change that is one step with another: both are in the record or neither.
-	Record func(Change) error
-}
-
-// recorder is what records a change made with w.
-func (f *Files) recorder(w Write) func(Change) error {
-	if w.Record != nil {
-		return w.Record
-	}
-	return f.Record
 }
 
 // Expect is what a write expects to find kept: anything (Any), nothing
@@ -553,11 +539,9 @@ func (f *Files) Set(n Name, v Value, w Write) (Status, error) {
 	if err := check(w.Expect, has, old.Version); err != nil {
 		return Status{}, err
 	}
-	version := w.Version
-	if version == "" {
-		if version, err = newVersion(); err != nil {
-			return Status{}, errors.New("credentials: the secret could not be kept")
-		}
+	version, err := newVersion()
+	if err != nil {
+		return Status{}, errors.New("credentials: the secret could not be kept")
 	}
 	k := kept{Value: v.s, SetAt: f.now().UTC(), SetBy: w.By, Version: version}
 	b, err := json.Marshal(k)
@@ -584,7 +568,7 @@ func (f *Files) Set(n Name, v Value, w Write) (Status, error) {
 		f.drop(aside)
 		return Status{}, errors.New("credentials: the secret could not be kept")
 	}
-	if f.recorder(w)(Change{Kind: ChangeSet, Name: n, Source: SourceControl, Version: version, By: w.By, Time: k.SetAt}) != nil {
+	if f.Record(Change{Kind: ChangeSet, Name: n, Source: SourceControl, Version: version, By: w.By, Time: k.SetAt}) != nil {
 		if f.undo(n, aside) != nil {
 			return Status{}, ErrNotUndone
 		}
@@ -628,7 +612,7 @@ func (f *Files) Remove(n Name, w Write) error {
 		return errors.New("credentials: the secret could not be removed")
 	}
 	f.step("record")
-	if f.recorder(w)(Change{Kind: ChangeRemoved, Name: n, Source: SourceControl, By: w.By, Time: f.now().UTC()}) != nil {
+	if f.Record(Change{Kind: ChangeRemoved, Name: n, Source: SourceControl, By: w.By, Time: f.now().UTC()}) != nil {
 		if f.undo(n, aside) != nil {
 			return ErrNotUndone
 		}

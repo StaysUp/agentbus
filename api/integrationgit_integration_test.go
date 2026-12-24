@@ -29,9 +29,7 @@ import (
 func gitEnv(t *testing.T, shape func(*settings.Policy)) (*env, *fakeService) {
 	t.Helper()
 	e, f := integrationEnvWith(t, time.Hour, shape)
-	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", intBody(f, f.srv.URL)); code != http.StatusCreated {
-		t.Fatalf("add: %d %s", code, raw)
-	}
+	addGH(t, e, f.srv.URL)
 	return e, f
 }
 
@@ -323,9 +321,7 @@ func TestGitHeldPushNeverTakesANewSecret(t *testing.T) {
 		t.Fatalf("remove: %d %s", code, raw)
 	}
 	other := strings.Replace(f.srv.URL, "127.0.0.1", "localhost", 1)
-	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", strings.Replace(intBody(f, other), intMarked, intRotated, 1)); code != http.StatusCreated {
-		t.Fatalf("add again: %d %s", code, raw)
-	}
+	addGHWith(t, e, other, intRotated)
 	decide(e, first, "allowed once by a person")
 	if got := testwait.Recv(t, "the held push ends", done); !strings.Contains(got, "HTTP 502") || len(f.sent()) != 0 {
 		t.Fatalf("the held push: %s; %d reached the service", got, len(f.sent()))

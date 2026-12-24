@@ -10,12 +10,16 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/integration"
+	"github.com/staysup/agentbus/integrationrow"
+	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/policy"
+	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
@@ -132,14 +136,55 @@ func integrationEnvWith(t *testing.T, timeout time.Duration, shape func(*setting
 		mcpWriteTok:  {Session: "s1", Turn: "t_1", Root: "s1"},
 		intDirectTok: {Session: "s_d", Turn: "t_direct", Root: "s_d", Policy: policy.Of(policy.Direct)},
 	})
-	ints, err := integration.Open(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.api.cfg.Integrations = ints
+	withIntegrations(t, e)
 	secrets := &credentials.Files{Dir: filepath.Join(t.TempDir(), "secrets"), Record: RecordSecrets(e.store, nil)}
 	e.api.cfg.Secrets = secrets
 	return e, newFakeService(t, e)
+}
+
+// intQueue is a queue that keeps an env's integrations, with the env's keys: a
+// change of one is refused as the key store refuses its caller, and what the
+// queue owes the record is told with what the keys owe.
+type intQueue struct {
+	KeyStore
+	q *queue.Queue
+}
+
+func (k intQueue) Integrations() ([]json.RawMessage, error) { return k.q.Integrations() }
+
+func (k intQueue) ChangeIntegration(ref string, fn func() (*integrationrow.Change, error)) error {
+	return k.WithLive(queue.DefaultTeam, ref, func() error { return k.q.ChangeIntegration("", fn) })
+}
+
+func (k intQueue) SettleDue(page int, write func(queue.Due) error, aside func(queue.Due)) (int, error) {
+	n, err := k.KeyStore.SettleDue(page, write, aside)
+	if err != nil {
+		return n, err
+	}
+	m, err := k.q.SettleDue(page, func(d queue.Due) error {
+		if d.What != queue.DueIntegrationChanged {
+			return nil
+		}
+		return write(d)
+	}, aside)
+	return n + m, err
+}
+
+// withIntegrations gives e an integrations store in a jobs.db of its own.
+func withIntegrations(t *testing.T, e *env) *queue.Queue {
+	t.Helper()
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { q.Close() })
+	k := intQueue{e.api.cfg.Keys, q}
+	ints, err := integration.Open(k, func(name string) (integration.Record, bool) { return e.api.cfg.Packages.Integration(name) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.api.cfg.Keys, e.api.cfg.Integrations = k, ints
+	return q
 }
 
 func setIntSecret(t *testing.T, e *env) {
@@ -153,9 +198,39 @@ func setIntSecret(t *testing.T, e *env) {
 	}
 }
 
-func intBody(f *fakeService, host string) string {
-	return `{"name":"gh","value":"` + intMarked + `","mcp":{"endpoint":"` + host + `/mcp","tools":{"get_me":"tool:read"}},` +
-		`"git":{"endpoint":"` + host + `/git","user":"x-access-token"}}`
+// bundle makes the packages docs, by name, the ones this release has.
+func bundle(t *testing.T, e *env, docs map[string]string) {
+	t.Helper()
+	files := fstest.MapFS{}
+	for name, doc := range docs {
+		files["integrations/"+name+".yaml"] = &fstest.MapFile{Data: []byte(doc)}
+	}
+	set, err := packages.Load(files, packages.SourceBuiltin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.api.cfg.Packages = set
+}
+
+const addGHBody = `{"from":{"package":"gh"}}`
+
+// ghGit is ghPackage with a git form too.
+func ghGit(base string) string {
+	return ghPackage(base, "  git:\n    endpoint: "+base+"/git\n    user: x-access-token\n")
+}
+
+// addGH adds gh, whose package has its service at base, and sets its secret.
+func addGH(t *testing.T, e *env, base string) { addGHWith(t, e, base, intMarked) }
+
+func addGHWith(t *testing.T, e *env, base, value string) {
+	t.Helper()
+	bundle(t, e, map[string]string{"gh": ghGit(base)})
+	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", addGHBody); code != http.StatusCreated {
+		t.Fatalf("add: %d %s", code, raw)
+	}
+	if i := saveSecret(t, e, token, value).Integration; i == nil || !i.Ready {
+		t.Fatalf("set its secret: %+v", i)
+	}
 }
 
 func intEvents(t *testing.T, e *env, kinds ...event.Kind) []event.Event {
@@ -180,19 +255,18 @@ func intEvents(t *testing.T, e *env, kinds ...event.Kind) []event.Event {
 }
 
 // A Copy or Sandbox turn has no permissions, so it neither adds nor removes an
-// integration. Removing one removes its secret, so an add that points it
-// elsewhere needs the secret set again, whoever asks.
+// integration. Removing one removes its secret, so one added again needs it set
+// again.
 func TestACopyTurnNeverChangesAnIntegration(t *testing.T) {
 	e, f := integrationEnv(t)
-	if code, raw := with(t, e, mcpWriteTok, "POST", "/api/v0/integrations", intBody(f, f.srv.URL)); code != http.StatusForbidden {
+	bundle(t, e, map[string]string{"gh": ghGit(f.srv.URL)})
+	if code, raw := with(t, e, mcpWriteTok, "POST", "/api/v0/integrations", addGHBody); code != http.StatusForbidden {
 		t.Fatalf("a Copy turn adds: %d %s", code, raw)
 	}
-	if f.requests != 0 {
-		t.Fatalf("a refused add reached the service: %d", f.requests)
+	if len(e.api.cfg.Integrations.List()) != 0 {
+		t.Fatal("a refused add was made")
 	}
-	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", intBody(f, f.srv.URL)); code != http.StatusCreated {
-		t.Fatalf("the owner adds: %d %s", code, raw)
-	}
+	addGH(t, e, f.srv.URL)
 	if code, raw := with(t, e, mcpWriteTok, "DELETE", "/api/v0/integrations/gh", ""); code != http.StatusForbidden {
 		t.Fatalf("a Copy turn removes: %d %s", code, raw)
 	}
@@ -203,16 +277,9 @@ func TestACopyTurnNeverChangesAnIntegration(t *testing.T) {
 	if err != nil || st.Set {
 		t.Fatalf("the secret outlived its integration: %+v %v", st, err)
 	}
-	// Added again, at another host, with no secret sent: nothing leaves.
-	other := strings.Replace(f.srv.URL, "127.0.0.1", "localhost", 1)
 	before := f.requests
-	for _, tok := range []string{token, intDirectTok} {
-		if code, raw := with(t, e, tok, "POST", "/api/v0/integrations", strings.Replace(intBody(f, other), `"value":"`+intMarked+`",`, "", 1)); code != http.StatusBadRequest || !strings.Contains(raw, "value: is required") {
-			t.Fatalf("an add with no secret: %d %s", code, raw)
-		}
-	}
-	if f.requests != before {
-		t.Fatal("the add with no secret reached the service")
+	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", addGHBody); code != http.StatusCreated || !strings.Contains(raw, `"ready":false`) || f.requests != before {
+		t.Fatalf("added again: %d %s, %d requests", code, raw, f.requests-before)
 	}
 }
 
@@ -221,9 +288,7 @@ func TestACopyTurnNeverChangesAnIntegration(t *testing.T) {
 // who (review P2 7, 9). A key's own tool call names the key too.
 func TestIntegrationDiscoveryAndCallsAreRecorded(t *testing.T) {
 	e, f := integrationEnv(t)
-	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", intBody(f, f.srv.URL)); code != http.StatusCreated {
-		t.Fatalf("add: %d %s", code, raw)
-	}
+	addGH(t, e, f.srv.URL)
 	if len(f.recorded) == 0 || !f.recorded[0] {
 		t.Fatalf("the tools list left before it was recorded: %v", f.recorded)
 	}
@@ -256,11 +321,7 @@ func TestIntegrationDiscoveryAndCallsAreRecorded(t *testing.T) {
 // address the turn reaches it by.
 func TestIntegrationRemoteIsAPath(t *testing.T) {
 	e, f := integrationEnv(t)
-	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", intBody(f, f.srv.URL)); code != http.StatusCreated {
-		t.Fatalf("add: %d %s", code, raw)
-	} else if !strings.Contains(raw, `"remote":"/api/v0/integrations/gh/git/"`) {
-		t.Fatalf("the add's answer: %s", raw)
-	}
+	addGH(t, e, f.srv.URL)
 	e.api.cfg.AnyHost = true
 	const want = "/api/v0/integrations/gh/git/"
 	for _, host := range []string{"control.example", "10.0.0.5:8787", "127.0.0.1:" + e.port, "[::1]:" + e.port} {
@@ -299,9 +360,7 @@ func TestIntegrationKeyOfATurnHasNoMoreThanItsTurn(t *testing.T) {
 		p.Forbid = []string{"tool:gh_get_me", "tool:gh_git_push"}
 	})
 	made := makeKeyAs(t, e, makeKeyAs(t, e, intDirectTok, "made by a turn").Key, "made by its key")
-	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", intBody(f, f.srv.URL)); code != http.StatusCreated {
-		t.Fatalf("the owner adds: %d %s", code, raw)
-	}
+	addGH(t, e, f.srv.URL)
 	_, v := rpc(t, e, made.Key, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"gh_get_me","arguments":{}}}`)
 	if dig(v, "result", "isError") != true || f.toolCalls != 0 {
 		t.Fatalf("a forbidden call with a turn's key: %v, %d calls", v, f.toolCalls)
@@ -326,9 +385,7 @@ func TestIntegrationKeyOfATurnHasNoMoreThanItsTurn(t *testing.T) {
 // keeps the integration, and the record holds no removal.
 func TestIntegrationRemovedIsRecordedOnlyOnceRemoved(t *testing.T) {
 	e, f := integrationEnv(t)
-	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", intBody(f, f.srv.URL)); code != http.StatusCreated {
-		t.Fatalf("add: %d %s", code, raw)
-	}
+	addGH(t, e, f.srv.URL)
 	keep := RecordSecrets(e.store, nil)
 	e.api.cfg.Secrets = &credentials.Files{Dir: e.api.cfg.Secrets.(*credentials.Files).Dir, Record: func(c credentials.Change) error {
 		if c.Kind == credentials.ChangeRemoved {
@@ -351,14 +408,12 @@ func TestIntegrationRemovedIsRecordedOnlyOnceRemoved(t *testing.T) {
 // token, binds the integration to it: its destination did not change.
 func TestIntegrationSecretSetAgainBindsIt(t *testing.T) {
 	e, f := integrationEnv(t)
-	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", intBody(f, f.srv.URL)); code != http.StatusCreated {
-		t.Fatalf("add: %d %s", code, raw)
-	}
+	addGH(t, e, f.srv.URL)
 	st, err := e.api.cfg.Secrets.Status(mustSecretName(t, "integration/gh"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := e.req(t, "PUT", "/api/v0/secrets/integration/gh", strings.NewReader(`{"value":"`+intRotated+`","hosts":["`+strings.TrimPrefix(f.srv.URL, "http://")+`"]}`))
+	r := e.req(t, "PUT", "/api/v0/secrets/integration/gh", strings.NewReader(`{"value":"`+intRotated+`"}`))
 	r.Header.Set("Authorization", "Bearer "+token)
 	r.Header.Set("If-Match", `"`+st.Version+`"`)
 	if resp, raw := do(t, r); resp.StatusCode != http.StatusOK {

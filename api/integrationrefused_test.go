@@ -11,11 +11,10 @@ import (
 	"github.com/staysup/agentbus/event"
 )
 
-// What the person reads at the add, what an agent reads at a later call and
-// what is recorded each say how the service refused, with the service's
-// status in the event and none of its words anywhere. The add keeps
-// "nothing was added", which a cockpit reads as safe to try again. Before
-// 2026-12-23 a refused token read as a service not reached.
+// What the person reads as they set the secret, what an agent reads at a later
+// call and what is recorded each say how the service refused, with the service's
+// status in the event and none of its words anywhere. Before 2026-12-23 a
+// refused token read as a service not reached.
 func TestIntegrationSaysHowTheServiceRefused(t *testing.T) {
 	const words = "SERVICEWORDS"
 	for _, c := range []struct {
@@ -60,16 +59,20 @@ func TestIntegrationSaysHowTheServiceRefused(t *testing.T) {
 				}
 			}
 
-			code, raw := with(t, e, token, "POST", "/api/v0/integrations", intBody(f, front.URL))
-			if code != http.StatusBadGateway || !strings.Contains(raw, "nothing was added: "+c.want) {
-				t.Errorf("the add: %d %s", code, raw)
+			bundle(t, e, map[string]string{"gh": ghGit(front.URL)})
+			if code, raw := with(t, e, token, "POST", "/api/v0/integrations", addGHBody); code != http.StatusCreated {
+				t.Fatalf("add: %d %s", code, raw)
 			}
-			clean("the add", raw)
-			completed("the add")
+			i := saveSecret(t, e, token, intMarked).Integration
+			if i == nil || i.Ready || !strings.HasPrefix(i.Why, c.want) {
+				t.Fatalf("the secret set: %+v", i)
+			}
+			clean("the secret set", i.Why)
+			completed("the secret set")
 
 			refuse.Store(false)
-			if code, raw := with(t, e, token, "POST", "/api/v0/integrations", intBody(f, front.URL)); code != http.StatusCreated {
-				t.Fatalf("the add tried again: %d %s", code, raw)
+			if i := saveSecret(t, e, token, intMarked).Integration; !i.Ready {
+				t.Fatalf("set again: %+v", i)
 			}
 			refuse.Store(true)
 			_, v := rpc(t, e, mcpWriteTok, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"gh_get_me","arguments":{}}}`)

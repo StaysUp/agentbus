@@ -44,7 +44,8 @@ package queue
 // A change of a saved agent (settings.changed), the making of a
 // key (key.created), a change of its policy (key.updated) and the end of any key
 // (key.revoked) are marked by the write that makes them (agents.go, keys.go),
-// with who did it.
+// with who did it. The add and the removal of an integration (integration.added,
+// integration.removed) are marked the same way (integrations.go).
 
 import (
 	"database/sql"
@@ -54,6 +55,7 @@ import (
 	"strings"
 
 	"github.com/staysup/agentbus/agentrow"
+	"github.com/staysup/agentbus/integrationrow"
 )
 
 // Why an on ended (ons.off_why).
@@ -79,6 +81,8 @@ const (
 	DueKeyMade      = "key.made"
 	DueKeyUpdated   = "key.updated"
 	DueKeyRevoked   = "key.revoked"
+
+	DueIntegrationChanged = "integration.changed"
 )
 
 // Due is one fact the record does not hold yet: Job for a turn.asked and a
@@ -112,7 +116,10 @@ type Due struct {
 	APIKey Key
 	Actor  json.RawMessage
 	Change agentrow.Change
-	Unread error
+	// Integration is an integration.changed's: an add or a removal, with
+	// when (At). It has no Data.
+	Integration integrationrow.Change
+	Unread      error
 
 	mark int64
 }
@@ -136,6 +143,7 @@ var dueKinds = []struct{ what, table, column string }{
 	{DueKeyMade, "api_keys", "made_due"},
 	{DueKeyUpdated, "key_changes", "due"},
 	{DueKeyRevoked, "api_keys", "revoked_due"},
+	{DueIntegrationChanged, "integration_changes", "due"},
 }
 
 // isDue is the one test of a mark that is due, as SQL: above 0. No mark is
@@ -303,6 +311,8 @@ func (q *Queue) DueFacts(limit int) ([]Due, error) {
 			err = q.dueAgent(d)
 		case DueKeyMade, DueKeyUpdated, DueKeyRevoked:
 			err = q.dueKey(d)
+		case DueIntegrationChanged:
+			err = q.dueIntegration(d)
 		default:
 			err = q.dueOn(d)
 		}
