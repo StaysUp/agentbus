@@ -127,6 +127,11 @@ var Shapes = []Shape{
 	{"a PEM private key", regexp.MustCompile(`(?s)-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|\z)`), false},
 }
 
+// secretFlag is a command-line flag whose name says its value is a secret,
+// bare or prefixed: --password, -token, --github-token. flag and quotedFlag
+// are the two ways a command is printed around it.
+const secretFlag = `--?(?:[a-z0-9]+(?:[_-][a-z0-9]+)*[_-])?(?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|private[_-]?key|token|password|passwd|passphrase|credential)`
+
 // The rules that know a secret by its place.
 var (
 	// A name that says its value is a secret, and its separator: key=...,
@@ -148,7 +153,19 @@ var (
 	// hide what follows, a cost taken knowingly as with unexpected_token:
 	// above. A flag starts a word: the -api-key of x-api-key is no flag.
 	// namedSpans hides what follows it, as it does after a name.
-	flag = regexp.MustCompile(`(?i)(?:^|\s)(--?(?:[a-z0-9]+(?:[_-][a-z0-9]+)*[_-])?(?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|private[_-]?key|token|password|passwd|passphrase|credential)\s+)\S`)
+	flag = regexp.MustCompile(`(?i)(?:^|\s)(` + secretFlag + `\s+)\S`)
+	// The same flag as one argument of a command printed with each argument
+	// in quotes: ['--password', 'x'] (Python, Node), ["--password","x"]
+	// (JSON), "--password" "x" (Go's %q, Rust, a shell). The quotes, and the
+	// white space between arguments, may be escaped any number of times, as
+	// in JSON inside a JSON string. The value must be in quotes too: "option
+	// '--token' is required" is a message about a flag and stays.
+	quotedFlag = regexp.MustCompile(`(?i)["'](` + secretFlag + `\\*["'](?:(?:\s|\\+[nrt])*,(?:\s|\\+[nrt])*|(?:\s|\\+[nrt])+))\\*["']`)
+	// What follows a quoted flag when it is another flag and no value: one of
+	// two dashes, or a secret flag of one, whole. "one of '--token',
+	// '-password' is required" stays. Any other value of one leading dash is
+	// hidden, as a token can start with one.
+	nextFlag = regexp.MustCompile(`(?i)^\\*["'](?:--|` + secretFlag + `\\*["'])`)
 	// The password in a URL: scheme://user:password@host, as Go's url.Parse
 	// splits it: the user runs to the first : and may hold an @ (an e-mail,
 	// user@tenant) or be empty (redis://:password@host); the password runs
@@ -255,6 +272,19 @@ func readings(s string) (texts [2]string, n int) {
 // are secret; one shorter than 6 bytes is not looked for, as it would hide
 // ordinary words. String of its own result is that result.
 func String(s string, known ...string) string {
+	return hide(s, false, known)
+}
+
+// ErrorText is String for text that says why something failed: it also hides
+// the value after a secret flag in a command printed with its arguments in
+// quotes (quotedFlag). String leaves that alone, as it also decides whether a
+// package or an integration's answer is taken, and a page of setup steps
+// often holds "args": ["--api-key", "YOUR_KEY"].
+func ErrorText(s string, known ...string) string {
+	return hide(s, true, known)
+}
+
+func hide(s string, errorText bool, known []string) string {
 	if s == "" {
 		return s
 	}
@@ -312,6 +342,9 @@ func String(s string, known ...string) string {
 			}
 		}
 		namedSpans(flag, text, sp.add)
+		if errorText {
+			quotedSpan(text, sp.add)
+		}
 	}
 	return sp.apply(s)
 }
@@ -392,6 +425,23 @@ func isWord(w string) bool {
 func namedSpans(re *regexp.Regexp, s string, add func(i, j int)) {
 	for _, m := range re.FindAllStringSubmatchIndex(s, -1) {
 		add(rest(s, m[3]))
+	}
+}
+
+// quotedSpan calls add with the place of what follows the first quoted secret
+// flag that has a value, to the end of the text, as namedSpans does. After a
+// flag that another flag follows it looks again from that one.
+func quotedSpan(s string, add func(i, j int)) {
+	for i := 0; ; {
+		m := quotedFlag.FindStringSubmatchIndex(s[i:])
+		if m == nil {
+			return
+		}
+		i += m[3]
+		if !nextFlag.MatchString(s[i:]) {
+			add(rest(s, i))
+			return
+		}
 	}
 }
 
