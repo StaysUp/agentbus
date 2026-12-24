@@ -117,6 +117,11 @@ func TestPriceBuiltin(t *testing.T) {
 		// speed=fast doubles Opus 5.5, cache multipliers on top.
 		{"fast input and output", opus(Call{InputTokens: million, OutputTokens: million, Speed: "fast"}), 48, true},
 		{"fast cache classes", opus(Call{CacheReadTokens: million, CacheWrite5mTokens: million, CacheWrite1hTokens: million, Speed: "fast"}), 0.40 + 10 + 16, true},
+		{"opus 5.6 fast all classes", Call{
+			Vendor: Anthropic, Model: "claude-opus-5-6", Speed: "fast",
+			InputTokens: million, OutputTokens: million, CacheReadTokens: million,
+			CacheWrite5mTokens: million, CacheWrite1hTokens: million,
+		}, 8 + 40 + 0.40 + 10 + 16, true},
 		{"fast on a model without fast prices", Call{Vendor: Anthropic, Model: "claude-sonnet-5-5", InputTokens: million, Speed: "fast"}, 0, false},
 		{"fast with batch", opus(Call{InputTokens: million, Speed: "fast", ServiceTier: "batch"}), 0, false},
 		{"unknown speed", opus(Call{InputTokens: million, Speed: "turbo"}), 0, false},
@@ -171,8 +176,8 @@ func TestBuiltinTableIsWellFormed(t *testing.T) {
 		"anthropic/claude-haiku-4-5", "anthropic/claude-haiku-5-5",
 		"anthropic/claude-mythos-5", "anthropic/claude-mythos-5-1", "anthropic/claude-mythos-5-2",
 		"anthropic/claude-opus-4-5", "anthropic/claude-opus-4-6", "anthropic/claude-opus-4-7", "anthropic/claude-opus-4-8",
-		"anthropic/claude-opus-5", "anthropic/claude-opus-5-5",
-		"anthropic/claude-sonnet-4-6", "anthropic/claude-sonnet-5", "anthropic/claude-sonnet-5-5",
+		"anthropic/claude-opus-5", "anthropic/claude-opus-5-5", "anthropic/claude-opus-5-6",
+		"anthropic/claude-sonnet-4-6", "anthropic/claude-sonnet-5", "anthropic/claude-sonnet-5-5", "anthropic/claude-sonnet-5-6",
 		"openai/gpt-6-astra", "openai/gpt-6-luna",
 		"openai/gpt-6-sol", "openai/gpt-6.1-sol", "openai/gpt-6.1-terra", "openai/gpt-6.2-astra",
 		"openai/gpt-6.2-sol", "openai/gpt-6.3-astra",
@@ -246,10 +251,10 @@ func TestBuiltinStandardRatesPinned(t *testing.T) {
 }
 
 // Every Anthropic model on the pricing page that is not retired has a price,
-// so a call on one is never recorded as $0 (read 2026-12-17). Each row is the
-// page's five standard columns: input, 5m write, 1h write, cache read,
-// output, then its batch input and output, its fast input and output (0:
-// none), and whether inference_geo "us" is priced.
+// so a call on one is never recorded as $0 (read 2026-12-17, the 5.6 rows
+// 2026-12-23). Each row is the page's five standard columns: input, 5m write,
+// 1h write, cache read, output, then its batch input and output, its fast
+// input and output (0: none), and whether inference_geo "us" is priced.
 func TestBuiltinAnthropicModelsOnSale(t *testing.T) {
 	cases := []struct {
 		model                   string
@@ -258,6 +263,8 @@ func TestBuiltinAnthropicModelsOnSale(t *testing.T) {
 		fastIn, fastOut         float64
 		residency               bool
 	}{
+		{"claude-opus-5-6", 4, 5, 8, 0.20, 20, 2, 10, 8, 40, true},
+		{"claude-sonnet-5-6", 2, 2.50, 4, 0.10, 10, 1, 5, 0, 0, true},
 		{"claude-mythos-5-2", 8, 10, 16, 0.20, 40, 4, 20, 16, 80, true},
 		{"claude-mythos-5-1", 10, 12.50, 20, 0.25, 50, 5, 25, 0, 0, true},
 		{"claude-fable-5", 10, 12.50, 20, 1, 50, 5, 25, 0, 0, true},
