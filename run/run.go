@@ -1484,7 +1484,9 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// (Harness.Refuse). Every turn is guarded: a Copy or Direct turn runs
 	// under settings.NoRules, which allow every command but keep the
 	// person's forbid list, since a forbid applies in every mode.
-	e.turnRules.set(t.session, t.id, perm.Allow, perm.Ask, perm.Forbid, t.allowOnce)
+	// There nothing waits for a person (2026-12-24: "$DIR/tool", a name known
+	// only at run time, was held for 60 s and refused in a Direct turn).
+	e.turnRules.set(t.session, t.id, perm.Allow, perm.Ask, perm.Forbid, t.allowOnce, !t.sandbox)
 	// With the tool server, on every turn, the gateway refuses a call of a
 	// tool, or a mode of one, an AgentBus tool replaces, and names the
 	// replacement (Info.Replacements; Args hides the whole tools).

@@ -25,6 +25,7 @@ import (
 	"strings"
 
 	"github.com/staysup/agentbus/gateway"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
@@ -150,12 +151,16 @@ func (a *API) shellTurn(w http.ResponseWriter, c *caller, body *TurnRequest, key
 		return 0, false
 	}
 	// The turn's own command rules decide the line, as the gateway decides its
-	// shell commands; one held for a person is refused, since no one is there.
-	// A Copy turn started with no command rules (run: the wall keeps it), so
-	// none refuse its line here either. It reaches only workspaces that are
+	// shell commands. In Sandbox one held for a person is refused, since no one
+	// is there. A Copy or Direct turn waits for no one, so only its forbid
+	// list refuses its line; the mode says so, not the lists, since a Sandbox
+	// turn's may be the same. A Copy turn reaches only workspaces that are
 	// copies (tokens.go, workspaces.go), so its shell turn is a Copy turn:
 	// control marks it for the wall, and a runner without one refuses it.
 	rules := gateway.Rules{Allow: c.rules.Allow, Ask: c.rules.Ask, Forbid: c.rules.Forbid, Unlisted: gateway.Ask}
+	if m := c.Policy.Mode; m == policy.Direct || m == policy.Copy {
+		rules.Unlisted, rules.NoHold = gateway.Allow, true
+	}
 	if c.limits.gated() {
 		switch dec, rule := gateway.DecideCommand(rules, body.Prompt); dec {
 		case gateway.Refuse:
