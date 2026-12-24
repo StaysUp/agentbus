@@ -36,6 +36,10 @@ func TestDecide(t *testing.T) {
 		{"a read key starts no turn", []Link{top, {"key_r", readOnly}}, Ask{Action: "startTurn", On: "Agent::X"}, false, "key_r: no allow matches"},
 		{"a maker without write caps a key that allows it", []Link{top, {"key_r", readOnly}, {"key_w", &root}}, Ask{Action: "startTurn", On: "Agent::X"}, false, "key_r: no allow matches"},
 		{"the rule is the allow nearest the acting key", []Link{top, {"key_r", readOnly}, {"key_n", spec(nil, nil)}}, Ask{Action: "getSession", On: "Session::s1"}, true, "key_r allow read"},
+		// The registry's reviewer: its commands run, and it asks no other agent.
+		{"all agents but one: the one", forbids(Rule{Action: "startTurn", Except: []string{"Agent::shell"}}), Ask{Action: "startTurn", On: "Agent::shell"}, true, "key_root allow write"},
+		{"all agents but one: another", forbids(Rule{Action: "startTurn", Except: []string{"Agent::shell"}}), Ask{Action: "startTurn", On: "Agent::Builder"}, false, "key_a forbid startTurn except Agent::shell"},
+		{"all agents but one: some agent", forbids(Rule{Action: "startTurn", Except: []string{"Agent::shell"}}), Ask{Action: "startTurn", On: Every(Agent)}, true, "key_root allow write"},
 		{"no chain is no", nil, Ask{Action: "getSession", On: "Session::s1"}, false, "~no key"},
 		{"lines that cannot be read allow nothing", []Link{{"key_old", nil}}, Ask{Action: "getSession", On: "Session::s1"}, false, "~key_old holds no policy that can be read"},
 		{"a root of forbids alone lets the rest", []Link{{"key_root", spec(nil, []Rule{{Action: "send"}})}}, Ask{Action: "getVersion"}, true, "~key_root"},

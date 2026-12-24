@@ -14,7 +14,10 @@ An agent can start from a package: a ready-made agent with a name, a role and a 
 `GET /api/v0/packages?kind=agent` lists them, and
 `POST /api/v0/agents {"from": {"package": "reviewer"}, "with": {"harness": "codex"}}` makes one.
 Fields you send win over the package's. The package grants nothing: only who may make an agent
-may make one from a package. An agent's description is its role, up to 16 KiB. A Claude Code or
+may make one from a package. A package can list the policy lines its role needs, under
+`needs.policy`. The list shows them before you make the agent, and the agent's key gets them. Your
+own key must hold each `allow` line. Send `policy` to use your own lines in place of the package's. A newer
+package changes no agent you already have. An agent's description is its role, up to 16 KiB. A Claude Code or
 Codex turn is told the whole role. OpenCode and Antigravity turns get no instructions (see Known
 limits below), so they do not get the role either.
 

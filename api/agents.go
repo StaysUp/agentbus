@@ -57,7 +57,7 @@ type AgentRequest agents.Fields
 type NewAgent struct {
 	agents.Fields
 	From   *PackageFrom               `json:"from,omitempty" doc:"Start from this agent package (GET /api/v0/packages?kind=agent): control fills the agent's fields from the package's spec and with, then lays this body's own fields over them, and saves it as any create. name, harness, access and mode may then be left out where the package gives them. The reply keeps from."`
-	Policy *policy.Spec               `json:"policy,omitempty" doc:"What the agent's own key narrows of the key that makes the agent: allow and forbid, as POST /api/v0/keys takes them, and held to the same rule: a key above that does not cover an allow line refuses it. Its turns act with that key. Absent: nothing, so the agent may do what its maker may, less what its mode takes away. PATCH /api/v0/keys/{key_id} changes it."`
+	Policy *policy.Spec               `json:"policy,omitempty" doc:"What the agent's own key narrows of the key that makes the agent: allow and forbid, as POST /api/v0/keys takes them, and held to the same rule: a key above that does not cover an allow line refuses it. Its turns act with that key. Absent: the lines the package lists under needs.policy, when made from one that lists any; else nothing, so the agent may do what its maker may, less what its mode takes away. Sent with from, it takes the place of the package's lines, whole: {} keeps every line of the maker. PATCH /api/v0/keys/{key_id} changes it."`
 	With   map[string]json.RawMessage `json:"with,omitempty" doc:"With from: the package's inputs by name, each a string. An input the package does not have, one not a string or not in its enum, and a required one missing are refused with 400 naming with.<name>."`
 }
 
@@ -168,6 +168,10 @@ func (a *API) createSaved(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fields := over(filled.Fields, f.Fields, sent)
+	// A policy the body sent wins over the package's, whole, as any field does.
+	if f.Policy == nil {
+		lines = p.Lines()
+	}
 	// The refusal names the field where its value came from: the body, an
 	// input (with.<name>), or the package's own spec.
 	check := fields
