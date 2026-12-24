@@ -475,9 +475,10 @@ try {
 } catch (e) { fail(e); }`
 
 // Through the real wall on a Mac, a command watches files with FSEvents, and
-// is told no name from a folder the wall hides. Without com.apple.FSEvents,
-// Node falls back to one open file per watch and fails with EMFILE, so Metro
-// (Expo) stopped as it started (seen 2026-12-24, Node 26.8.1, macOS 26.6.2).
+// is told no name in the data folder or in another session's copy, which the
+// wall hides. Without com.apple.FSEvents, Node falls back to one open file per
+// watch and fails with EMFILE, so Metro (Expo) stopped as it started (seen
+// 2026-12-24, Node 26.8.1, macOS 26.6.2).
 func TestRealSrtWatchesFiles(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("FSEvents is macOS's")
@@ -488,8 +489,8 @@ func TestRealSrtWatchesFiles(t *testing.T) {
 	}
 	root := realTemp(t)
 	data, copies := filepath.Join(root, "agentbus"), filepath.Join(root, "agentbus-copies")
-	copyDir := filepath.Join(copies, "ws_a")
-	for _, d := range []string{data, copyDir} {
+	copyDir, other := filepath.Join(copies, "ws_a"), filepath.Join(copies, "ws_b")
+	for _, d := range []string{data, copyDir, other} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -516,7 +517,7 @@ func TestRealSrtWatchesFiles(t *testing.T) {
 		var files []string
 		switch lines.Text() {
 		case "ready":
-			files = []string{filepath.Join(data, "hidden-name"), filepath.Join(copyDir, "first")}
+			files = []string{filepath.Join(data, "hidden-name"), filepath.Join(other, "other-name"), filepath.Join(copyDir, "first")}
 		case "saw agentbus-copies/ws_a/first":
 			files = []string{filepath.Join(copyDir, "last")}
 		}
@@ -535,6 +536,9 @@ func TestRealSrtWatchesFiles(t *testing.T) {
 	}
 	if strings.Contains(all, "hidden-name") {
 		t.Errorf("the command in the wall was told a name in the data folder: %q", said)
+	}
+	if strings.Contains(all, "ws_b") {
+		t.Errorf("the command in the wall was told of a change in another session's copy: %q", said)
 	}
 }
 

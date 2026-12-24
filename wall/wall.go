@@ -881,9 +881,10 @@ func (s Spec) Settings() (map[string]any, error) {
 		// Code and curl carry their own CA lists.
 		//
 		// FSEvents: file watching. Without it Node fails with EMFILE,
-		// and Metro (Expo) stopped as it started (seen 2026-12-24). It
-		// tells a turn no name from a folder the wall hides
-		// (TestRealSrtWatchesFiles).
+		// and Metro (Expo) stopped as it started (seen 2026-12-24).
+		// Tested in a Copy turn with Node's fs.watch on a folder above
+		// them: no name came from the data folder or from another
+		// session's copy (TestRealSrtWatchesFiles).
 		"allowMachLookup": []string{"com.apple.trustd.agent", "com.apple.FSEvents"},
 	}
 	if !s.NoSockets {
