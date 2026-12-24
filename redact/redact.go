@@ -138,7 +138,7 @@ var (
 	// hidden, and so is unexpected_token:, a cost taken knowingly. The
 	// separator, and the value, may start on the next line, as JSON allows. "token" takes no plural:
 	// max_tokens=4096 is a count.
-	named = regexp.MustCompile(`(?i)((?:api[_-]?keys?|access[_-]?keys?|secret(?:[_-]?key)?s?|private[_-]?keys?|token|passwords?|passwd|authorization|(?:set-)?cookies?|credentials?|\b[a-z0-9]+(?:-[a-z0-9]+)*-(?:key|apikey|token|secret|password|passwd|authorization|credential|cookie|signature))\\?["']?\s*[:=]\s*)`)
+	named = regexp.MustCompile(`(?i)((?:api[_-]?keys?|access[_-]?keys?|secret(?:[_-]?key)?s?|private[_-]?keys?|token|passwords?|passwd|passphrases?|authorization|(?:set-)?cookies?|credentials?|\b[a-z0-9]+(?:-[a-z0-9]+)*-(?:key|apikey|token|secret|password|passwd|passphrase|authorization|credential|cookie|signature))\\?["']?\s*[:=]\s*)`)
 	// A header line whose name says its value is a secret
 	// (SecretName): the value is hidden to the end of the line.
 	headerLine = regexp.MustCompile(`(?m)^[ \t]*([A-Za-z0-9][A-Za-z0-9_-]*)[ \t]*:[ \t]*([^\r\n]*)`)
@@ -148,7 +148,7 @@ var (
 	// hide what follows, a cost taken knowingly as with unexpected_token:
 	// above. A flag starts a word: the -api-key of x-api-key is no flag.
 	// namedSpans hides what follows it, as it does after a name.
-	flag = regexp.MustCompile(`(?i)(?:^|\s)(--?(?:[a-z0-9]+(?:[_-][a-z0-9]+)*[_-])?(?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|private[_-]?key|token|password|passwd|credential)\s+)\S`)
+	flag = regexp.MustCompile(`(?i)(?:^|\s)(--?(?:[a-z0-9]+(?:[_-][a-z0-9]+)*[_-])?(?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|private[_-]?key|token|password|passwd|passphrase|credential)\s+)\S`)
 	// The password in a URL: scheme://user:password@host, as Go's url.Parse
 	// splits it: the user runs to the first : and may hold an @ (an e-mail,
 	// user@tenant) or be empty (redis://:password@host); the password runs
@@ -162,7 +162,7 @@ var (
 	// ordinary English is left alone. A labelled lowercase scheme
 	// ("Authorization: bearer ...") is still hidden by the named and header
 	// rules to the end of its text.
-	scheme = regexp.MustCompile(`(?i)\b(bearer|basic)[ \t]+([A-Za-z0-9._~+/=-]+)`)
+	scheme = regexp.MustCompile(`(?i)\b(bearer|basic)[ \t]+\\?["']?([A-Za-z0-9._~+/=-]+)`)
 )
 
 // escapeAt is the escape s starts with, one that may write a space, a tab or
@@ -307,16 +307,20 @@ func String(s string, known ...string) string {
 	// so no escape hides one from it.
 	texts, n := readings(s)
 	for _, text := range texts[:n] {
-		for _, m := range scheme.FindAllStringSubmatchIndex(text, -1) {
-			schemeWord := text[m[2]:m[3]]
-			w := text[m[4]:m[5]]
+		for _, loc := range allStarts(scheme, text) {
+			m := scheme.FindStringSubmatchIndex(text[loc[0]:loc[1]])
+			if m == nil {
+				continue
+			}
+			schemeWord := text[loc[0]+m[2] : loc[0]+m[3]]
+			w := text[loc[0]+m[4] : loc[0]+m[5]]
 			if schemeProse(w) {
 				// The value itself is prose (authentication, tokens, etc.):
 				// left as it is, unless a credential follows it on the same
 				// line (afterProse). Applied in the readings loop so escaped
 				// separators (\u0020, %20, \n, ...) are normalized first and
 				// get the same protection as raw separators.
-				afterProse(text, m[5], sp.add)
+				afterProse(text, loc[0]+m[5], sp.add)
 				continue
 			}
 			// A short ordinary word (letters only, under 8 chars) after the
@@ -334,7 +338,7 @@ func String(s string, known ...string) string {
 			if schemeWord == "basic" && isWord(w) && len(w) < 16 {
 				continue
 			}
-			sp.add(m[4], m[5])
+			sp.add(loc[0]+m[4], loc[0]+m[5])
 		}
 		for _, sh := range Shapes {
 			if sh.glued {
