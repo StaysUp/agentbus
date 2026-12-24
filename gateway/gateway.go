@@ -9,6 +9,10 @@
 // model call is read by the vendor's adapter and turned into events, after the
 // reply has been handed on, so events never slow the agent down.
 //
+// Of a request's anthropic-beta header the gateway reads one fact, whether it
+// carries the inline-tools beta (inlineTools), and only that yes or no goes on,
+// to the Rewriter.
+//
 // No header value reaches an event, an error message or a log, with two
 // exceptions: the User-Agent's first token, and only when it has the shape
 // name/version, which names the harness; and the vendor's plan usage, read
@@ -289,9 +293,31 @@ func New(upstream *url.URL, a adapter.Adapter, sink event.Sink) *Gateway {
 }
 
 // Rewriter may change the body of a model request of a run's turn, a request
-// whose base URL names its turn, before it goes on. It gets the body decoded.
+// whose base URL names its turn, before it goes on. It gets the body decoded,
+// and of the request's headers one yes or no: whether it carries Anthropic's
+// inline-tools beta (inlineTools), without which the API refuses
+// tool_addition blocks. A caller with no request headers to read passes true,
+// which changes nothing for the blocks.
 type Rewriter interface {
-	Rewrite(session, turn string, body []byte) Rewrite
+	Rewrite(session, turn string, body []byte, inlineTools bool) Rewrite
+}
+
+// inlineTools reports whether a request's anthropic-beta header lines name the
+// inline-tools beta, by its name without its date, as Claude Code sends it:
+// one of the header's comma-separated values, "inline-tools-2026-09-15"
+// (2.1.341, 2026-12-10; 2.1.355, 2026-12-24). Seen live on 2.1.355: a request
+// that announces no tool carries it too, and one sent again after several 400s
+// does not. The header goes on to the vendor unchanged, and nothing else of it
+// is kept.
+func inlineTools(h http.Header) bool {
+	for _, line := range h.Values("Anthropic-Beta") {
+		for v := range strings.SplitSeq(line, ",") {
+			if strings.HasPrefix(strings.TrimSpace(v), "inline-tools-") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Rewrite is a Rewriter's answer.
@@ -861,7 +887,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 		// so a main request is never sent without its history on this
 		// gateway's word alone.
 		if g.rewrite != nil && runTurn != "" && rl == nil && !bare {
-			rw := g.rewrite.Rewrite(session, runTurn, plain)
+			rw := g.rewrite.Rewrite(session, runTurn, plain, inlineTools(r.Header))
 			g.emit(ex, rw.Events)
 			if rw.Refuse != nil {
 				// The agent's own request is kept: it shows the layout the

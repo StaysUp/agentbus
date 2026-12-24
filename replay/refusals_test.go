@@ -70,7 +70,7 @@ const wallHintText = "the wall's hint: write in $TMPDIR"
 // the vendor gets it.
 func sendRefusal(t *testing.T, r *Replayer, c refusalCase, req string) []string {
 	t.Helper()
-	rw := r.Rewrite("s", "t1", []byte(req))
+	rw := r.Rewrite("s", "t1", []byte(req), true)
 	if rw.Refuse != nil {
 		t.Fatalf("refused: %+v", rw.Events)
 	}
@@ -174,7 +174,7 @@ func TestRefusalInThePromptBringsTheHint(t *testing.T) {
 			r := c.replayer(src)
 			notes := &fakeNotes{hint: wallHintText}
 			r.SetNotes(notes)
-			rw := r.Rewrite("s", "t1", []byte(c.head(prompt)+c.tail))
+			rw := r.Rewrite("s", "t1", []byte(c.head(prompt)+c.tail), true)
 			if rw.Refuse != nil || rw.Body == nil {
 				t.Fatalf("the first call was refused or not changed: %+v", rw.Events)
 			}
