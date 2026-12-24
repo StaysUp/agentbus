@@ -48,7 +48,7 @@ history_budget = 0.4         # the share of the model's window a turn's history 
 
 [workspaces]
 put_away_after_minutes = 30  # minutes a settled copy stays quiet before it is put away; 0 is off
-archive_idle_days = 7        # days a session goes with no turn or message before it is archived, which removes its home and copy; 0 is off
+archive_idle_days = 0        # days a session goes with no turn or message before it is archived, which removes its home and copy; 0 is off, the default
 `
 
 // defaultAllow is the allow list of a person who changed nothing: "*" (every
@@ -71,9 +71,9 @@ const (
 	// DefaultPutAwayAfterMinutes is how long a settled workspace stays quiet
 	// before its copy is put away (his call, 2026-11-26).
 	DefaultPutAwayAfterMinutes = 30
-	// DefaultArchiveIdleDays is how long a session goes unused before
-	// control archives it (his call, 2026-12-22).
-	DefaultArchiveIdleDays = 7
+	// DefaultArchiveIdleDays is off: control archives an idle session only
+	// when the person sets a number of days (his call, 2026-12-23).
+	DefaultArchiveIdleDays = 0
 	// DefaultAgentTurnMinutes is the most minutes a turn an agent or
 	// AgentBus started may run (#487, 2026-12-16). Picked from what agents
 	// ran: of 743 turns in the transcripts of agents' copy sessions, the
@@ -120,7 +120,7 @@ type AgentAPI struct {
 // set.
 type Workspaces struct {
 	PutAwayAfterMinutes *int `toml:"put_away_after_minutes" json:"put_away_after_minutes,omitempty" doc:"Minutes a copy whose work is all applied or discarded stays quiet before AgentBus puts it away by itself, in Copy and Sandbox alike. A copy with work not applied, including work whose checkpoint or upload failed, is never touched; the next turn makes a fresh copy. 0 is off. Absent in a PUT: 30."`
-	ArchiveIdleDays     *int `toml:"archive_idle_days" json:"archive_idle_days,omitempty" doc:"Days a session goes with no turn or message before AgentBus archives it by itself. An archive removes the session's home and its workspace's copy from every machine, with any work in the copy that was not applied; the record stays, and a message brings the session back. Checked once a day. A session with a turn or command waiting or running is left alone. 0 is off. Absent in a PUT: 7."`
+	ArchiveIdleDays     *int `toml:"archive_idle_days" json:"archive_idle_days,omitempty" doc:"Days a session goes with no turn or message before AgentBus archives it by itself. Off by default: no session is archived by itself until a number of days is set here. An archive removes the session's home and its workspace's copy from every machine, with any work in the copy that was not applied; the record stays, and a message brings the session back. Checked once a day. A session with a turn or command waiting or running is left alone. 0 is off. Absent in a PUT: 0."`
 }
 
 // HistoryBudget is the share of the model's window own replay keeps a turn's

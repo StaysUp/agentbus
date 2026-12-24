@@ -51,11 +51,29 @@ rules](https://code.claude.com/docs/en/permissions).
 
 ## What a key can do
 
-**Every API key holds your full authority.** There is one exception: a key that
-a turn made cannot add or remove an integration, and it follows your Forbid
-rules when it calls one. That is a guard, not a boundary: such a key can change
-the rules. Anyone with a key controls your agents, and a Direct agent can do on
-your machine what you can.
+**Your first key is the root key, and it holds your full authority.** Anyone
+with it controls your agents, and a Direct agent can do on your machine what you
+can. Any other key may do what the key it was made from may do, less what its
+own policy takes away. Made with no policy, it may do all of it.
+
+**One check decides.** Every request passes only if every key up the chain, from
+the root key to the one that acts, lets it. So a key is never wider than the key
+above it, whatever its own policy says. AgentBus also refuses to make a key, or
+change one, with a line the keys above do not cover. A key may narrow itself,
+never widen itself. A key above it may give back what it took away.
+
+**A turn acts with one key: its agent's.** Whoever asks is checked once, when
+they ask: may their key start that agent. After that the key that asked is a
+name in the record, and nothing decides by it. So a narrow key that may start an
+agent gets work done that it could not do itself: let it start only agents you
+would trust it with. A reply that comes back, and a retry, are not asked again.
+A trigger asks with its own key each time it fires.
+
+**A change reaches the next turn.** A turn keeps the lines its agent's key had
+when it started. Press Stop to end it now. While it finishes under a key that
+has ended, it makes no key and no agent, and starts no turn.
+
+The table shows what each may do when no policy takes anything away.
 
 | | An API key | A Direct turn | A Copy or Sandbox turn |
 |---|---|---|---|
@@ -64,7 +82,7 @@ your machine what you can.
 | Stop turns, run commands, set triggers, open sessions and copies, discard or close a copy | yes | yes | within the same reach |
 | Apply changes to your folder | yes | copies its session made; others when Settings allow it (a guard: it can change Settings) | never |
 | Change settings, agents, secrets and machines, and list the names of secrets | yes | yes | no |
-| Add or remove an integration | yes, unless a turn made the key | no (a guard: it acts as you) | no |
+| Add or remove an integration | yes | yes | no |
 | Archive a session, which removes its files | yes | no (a guard: it acts as you) | no |
 | Answer approvals | yes | yes | no |
 | Make and revoke keys | yes | yes | no |
@@ -73,27 +91,104 @@ A Copy or Sandbox turn can also read what is shared: the saved agents, the
 settings, the tools, the integrations, the list of machines and plan usage. It
 does not read the names of your secrets, or their values.
 
-A turn never gets an API key from AgentBus. It gets a token of its own.
+A turn never gets an API key from AgentBus. It gets a token of its own. A Copy
+or Sandbox turn has no permissions (keys, secrets, agents, settings), whatever
+its key holds: its mode takes them away.
+
+**What a policy is not.** It decides what goes through AgentBus's API. It does
+not hold an agent's own processes: that is the wall, and a Direct turn has none.
+In this release a line on `Integration::` decides who adds or removes that
+integration (`createIntegration`, `removeIntegration`), and not who uses it. Any
+other line on `Integration::`, and one on `Model::`, `Folder::` or `Box::`, is
+kept, with a warning, and not applied. A key with `read` alone can still push
+through an integration's git path. The record shows each push.
+
+**Names are weak.** Policies name agents and keys by name. A renamed agent no
+longer matches the lines that named it, and the rename says which. Two keys may
+have the same name; name a key by its id when it matters. `Agent::*` does not
+match a name with a `/` in it; `Agent::**` matches every name.
+
+**Refusals are recorded.** Each one, a refused read too, answers 403 with the
+line that refused and writes an `action.refused` event. The same refusal again
+within a minute is counted, not written: the next one says how many were left
+out, in `repeats`. A refused refresh of a models list, and a save of a secret
+that may not add its integration, answer 200 without that part, and are recorded
+too.
+
+**The event stream shows a key what it may read.** An event of a session goes to
+a key that may read the session. Any other event goes to a key that may read
+what it holds: a key's policy to one that may read that key, a stored key's name
+to one that may list them. The rest is left out, with no notice. A change of the
+key's policy holds on a stream that is open already. A revoke closes it.
+
+**A policy that cannot be read allows nothing.** That holds for a key, and for
+the lines a turn started with.
 
 **Making a key.** AgentBus shows a key once and keeps only its hash. `GET
-/api/v0/keys` lists each key's name and who made it. The record names the key on
-the turns it starts, the keys it makes and the copies it applies or closes. The
-service log has a line for every call it makes, reads included.
+/api/v0/keys` lists each key's name, its policy and the key it was made from.
+The record names the key on the turns it starts, the keys it makes and the
+copies it applies or closes. The service log has a line for every call it makes,
+reads included.
 
-**Revoking a key.** `DELETE /api/v0/keys/{id}` works on any key, the last one
-too. It also ends every key and sign-in code made below it. It stops the turns
-that key and those keys started, with the turns they asked for. From then on
-control refuses those turns, and adds no stored key to their calls. After a
-leak, look in the record and the service log for what the key did. A revoke does
-not undo it: machines it approved, triggers it registered and changes its turns
-made all stay.
+**The tree of keys.** Every key names the key that made it. Your first key is the
+root, and every other key leads up to it. What a cockpit sign-in makes is made
+by the key that made the sign-in, so signing in again ends nothing. A sign-in
+has no policy of its own and takes none: change the key it holds instead.
+
+**An agent's key.** Every agent has a key of its own, made with it. The agent's
+turns act with it. It has no value, so nobody can use it from outside. What an
+agent's turn makes, a key or another agent, is below that agent's key. `GET
+/api/v0/keys` lists it with the agent's id.
+
+**Revoking a key.** `DELETE /api/v0/keys/{id}` works on any key. The key, and
+every key made below it, is refused from its next use, and so is a sign-in code
+it made. An agent whose key ended takes no new turn: one that waited is
+cancelled, and its homes are removed from its machines. A turn of it that runs
+finishes, and its own calls work until it ends. But it can no longer ask for
+work: not for a turn, and not for an apply or another job on your folder.
+Removing an agent ends its key in the same way. Revoking the root key ends every
+key and every agent.
+
+**A turn acts with its agent's key.** The key that asked for the turn is checked
+once, when it asks. After that it is a name in the record.
+
+**After a leak,** revoke the key. That stops the key. It does not stop what the
+key started:
+
+- Turns it started go on. Turns that wait still start.
+- What those turns made stays: keys, agents and triggers (`ons`). They are below
+  the agent's key, not the leaked one.
+- Machines it approved and changes its turns made stay too.
+
+To find and stop them:
+
+1. Read `GET /api/v0/keys/{id}/made`, before the revoke or after it. `ends`
+   lists the keys, agents and triggers a revoke ends. `goes_on` lists the turns
+   that name the key and still wait or run, with the triggers they set.
+2. Stop each of those turns: `POST /api/v0/turns/{id}/stop`.
+3. Look in the record for what its turns made, those that ended too. Read it from
+   its start with `GET /api/v0/events?store=ID&after=0`. The store id is in the
+   answer to `GET /api/v0/turns`. Each `turn.asked` event names a turn and, as
+   `key_id`, the key that asked first. A `key.created`, `settings.changed` or
+   `on.registered` event says in `by` which turn or key made it. Revoke the keys,
+   remove the agents, and remove the triggers with `DELETE /api/v0/ons/{id}`.
+4. If you cannot tell what an agent made, remove the agent. That ends
+   every key, agent and trigger it made.
+5. Read the service log for the key's own calls, reads included.
+
+A leaked cockpit sign-in makes keys and agents below the key that made the
+sign-in. Revoking the sign-in does not end them, so look for those too.
 
 **Getting back in.** Run `agentbus open` on the machine. It prints a one-time
 sign-in link and needs no key. It works through a socket in the data folder,
 with a proof that is made new at each start. Only your OS user can read that
 folder. The wall hides it from Copy and Sandbox turns, with the exceptions under
 [Ways past the wall](#ways-past-the-wall). Each sign-in gets a key of its own,
-which you can revoke. Past ten of them, the one used longest ago is revoked.
+which you can revoke. It acts with the root key, or with the key that made its
+code, as that key is at each call. What you make in the browser belongs to that
+key, so ending a sign-in ends nothing else. Past ten of them, the one used
+longest ago is revoked. When the root key was revoked, the sign-in gets a new
+root key above it.
 
 **Your first key.** `agentbus up` makes it at the first start and shows it once
 if it runs in a terminal. It is also in the data folder's `token` file (mode
@@ -138,27 +233,73 @@ Model keys from before 0.7.1 are still in `<name>.key.json` files in the data
 folder's `subscriptions` folder. AgentBus no longer reads them and does not
 remove them. Remove them once your new keys work.
 
-**Integrations.** An integration is another service, such as GitHub, that you
-add. Its token is a stored key, `integration/<name>`. Control adds it to each
-call. No turn is given it. Your permission rules decide which of its tools a
-turn may use. Removing the integration removes its token. An agent acts there
-with the token's rights, so give it a token that can do no more than you want.
+**Integrations.** An integration is another service, such as GitHub. Its token
+is a stored key, `integration/<name>`. **Saving the token of a service AgentBus
+has a package for adds the integration:** AgentBus sends the token to that
+service at once, to the addresses the package names, to read its tools. If the
+service refuses it or does not answer within 30 seconds, the token stays
+stored, and the answer says why. Adding one is the action `createIntegration`,
+which your key and a Direct agent's hold. Take it away from an agent with a line
+on its key: forbid `createIntegration`. A save by a key without it stores the
+token and sends it nowhere, unless the integration is already there.
 
-**An integration's git.** Git that a turn runs through an integration never
-talks to the service. (Git it runs with your own credentials does, as in your
-terminal.) Control keeps a mirror of each repository in the `mirrors` folder of
-its data folder. It fetches and pushes with the token, and the turn talks only
-to the mirror, with its own turn token.
+**A stored token goes only to its package's own addresses.** A service at any
+other address can be added too, by you or by a Direct agent. That add must bring
+the token itself, and its key must also hold `setSecret`. AgentBus never sends a
+token it already stores to such an address. The token and the integration are
+stored together, or neither is.
 
-- **What a turn gets:** the repository's own content, as it is. That is its
-  files, commits, and branch and tag names. No header, message or report of the
-  service reaches the turn. A token someone committed to the repository is part
-  of its content, and is not hidden.
-- **What a push does:** it is received in a place of its own. That is read only
-  to check the rules and to push to the service, and is removed when the push
-  ends, or at the next start if control stopped in the middle.
-- **What the mirror holds:** only what control fetched from the service. No turn
-  can fetch from it what a push brought and the service never got.
+**A new token for a service at another address needs your word.** Someone else
+may have added that integration. So AgentBus refuses the save, keeps and sends
+nothing, and names the hosts. Save again with those names in `hosts` if you know
+them. If you do not, remove the integration.
+
+Control adds the token to each call. No turn is given it. Your permission rules
+decide which of its tools a turn may use. Removing the integration removes its
+token, if it takes one.
+
+**The service decides what the token reaches.** AgentBus copies none of its
+rules: it does not limit an agent to a repository or a branch, for a push or for
+a pull request. An agent acts there with the token's rights, so give it a token
+that can do no more than you want.
+
+**A service you give a token to holds that token.** So add only services you
+trust with it. AgentBus hides the token where it sees it as it is, or in the
+form it was sent, in the service's tool texts and its answers. It cannot
+recognise a token the service hands back in a changed form, such as split or
+encoded another way: a turn could then read it, and the record could hold it.
+Git's answers are not read at all, as below.
+
+Each call is recorded: who called, the tool, the repository when the call names
+one, the service's status and the size of its answer. AgentBus never writes the
+token there.
+
+**An integration's git.** Git that a turn runs through an integration goes to
+the service through control. (Git it runs with your own credentials does not, as
+in your terminal.) Control adds the token and passes git's own bytes on, both
+ways, without reading them. The turn signs in to control with its own turn
+token, which never goes to the service.
+
+- **The service decides what a push may do.** AgentBus limits no branch and
+  refuses no tag, delete or forced push. At GitHub that is the repository's
+  rulesets and the token's own rights. Set them before you save the token,
+  and check that the token cannot bypass them. Your permission rules decide
+  whether a turn may fetch or push at all, and an Ask rule shows you the
+  repository.
+- **What a turn gets:** git's own answer, as the service wrote it: the
+  repository's content, and the service's messages, such as why it refused a
+  branch. No header of the service reaches the turn, and a page or an error of
+  the service is replaced by AgentBus's own words. A token someone committed to
+  the repository is part of its content, and is not hidden.
+- **What AgentBus does not check:** the answer's body is passed on unread. A
+  service that wrote your token into its own git answer would hand it to the
+  turn. You trust the service with the token when you add it.
+- **What the record says:** who called, the repository, fetch or push, the
+  service's status and the bytes each way. A push recorded with status 200 may
+  still have been refused: git's own answer says so, and AgentBus does not read
+  it.
+- **A request already under way** when you remove the integration or change its
+  token goes on to its end. New ones stop at once.
 
 **The network.** AgentBus listens on this machine only, unless you start it with
 another `-listen` address. Then the API key guards the API. The paths that lead
@@ -265,8 +406,10 @@ make one of them worse is.
   is archived too.
 - **Removing a saved agent removes its own home,** with the files in it, from
   every machine it ran on.
-- **A session idle for 7 days is archived by itself.** Set `archive_idle_days`
-  in Settings to another number, or to 0 for never.
+- **No session is archived by itself unless you ask for it.** Set
+  `archive_idle_days` in Settings to a number of days, and a session idle that
+  long is archived, with the same loss of work you did not apply. 0, the
+  default, is off.
 - **A machine that is off removes the files when it is back.** Until then they
   stay on its disk.
 - **Sessions archived and agents removed before 0.7.2 keep their files.** To
@@ -275,10 +418,16 @@ make one of them worse is.
 ### Keys and revokes
 
 - **A key that a Direct turn makes keeps working after the turn ends.** Revoke
-  it, or a key above it.
-- **A revoke does not cut off a turn on a tool's own login at once.** Control
-  refuses its API calls. Its model calls go straight from its machine to the
-  vendor, until the runner there stops the turn.
+  it, or a key above it, or remove the agent.
+- **A revoke does not cut off work the key asked for.** Its turns run, those that
+  wait too, with their model calls and their calls to the API. An event stream
+  opened with the key does end: it sends no event recorded after the revoke, and
+  closes within 15 seconds.
+- **Agents do not come back when the root key is revoked.** `agentbus open`
+  signs you in again below a new root key, and you make your agents again.
+- **A running turn keeps the lines it started with.** A narrower key, or an
+  ended one, reaches the agent's next turn. A turn with no person watching ends
+  at its time limit, 180 minutes unless Settings say otherwise.
 - **A revoke cannot take back what already left.** A model call already sent
   still gets its reply. A message already handed to a working turn may still
   reach that turn's model.
@@ -303,15 +452,6 @@ make one of them worse is.
   whole, gets no git in its copy.**
 - **Where the disk cannot clone files, such as ext4, a copy may be a full
   copy.**
-
-### Integrations' git
-
-- **A large repository can use much memory on control.** The git library
-  AgentBus uses, go-git, decodes a pack in memory, and AgentBus cannot bound
-  that. One first clone of a 108 MB repository of 20,000 commits peaked at 1.0
-  GB (measured 2026-12-21). At most four mirror operations run at once, so the
-  worst case is about four of those. A larger repository costs more. A push that
-  waits for your answer holds none of go-git's memory.
 
 ### How keys are hidden in the record
 
@@ -384,8 +524,7 @@ when a fix is out.
 - **The gateway.** AgentBus sending a login or key anywhere but to its own
   vendor, or forwarding a call without the turn's rules.
 - **Integrations.** AgentBus giving a token to a turn, or sending it to a host
-  it was not set for, a push that goes out without the rules, or a turn that
-  fetches what the service never got.
+  it was not set for, or a fetch or a push that goes out against your rules.
 - **Approvals that grant more than you approved.**
 - **Joining.** A machine that takes work without your approval, or that takes
   another machine's place.
@@ -395,6 +534,7 @@ when a fix is out.
 
 - Getting a command past Forbid or Ask by writing it another way.
 - What a Direct agent can do.
-- A token committed to a repository that reaches a turn through the mirror.
-- A large repository that uses much memory on control.
+- A token committed to a repository that reaches a turn through git.
+- A push the service took that you did not want: the service's own rules and the
+  token's rights decide that.
 - Anything under [Known limits](#known-limits), unless you can make it worse.

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/staysup/agentbus/policy"
 )
 
 // The idempotency hash must not change across the 0.6 upgrade that added the
@@ -306,7 +308,7 @@ func TestIdempotencyKeyMakesOneJobThroughManyKeysAtOnce(t *testing.T) {
 // does not hold is no live key (live.go), so the tests use saved ones.
 func keyLinks(t *testing.T, q *Queue, name string) Links {
 	t.Helper()
-	k, _, err := q.CreateKey(DefaultTeam, name, false, "direct", "", "hash-"+name, q.now())
+	k, _, err := q.CreateKey(DefaultTeam, name, false, policy.Root(), "", "hash-"+name, q.now())
 	if err != nil {
 		t.Fatal(err)
 	}

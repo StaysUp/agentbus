@@ -125,10 +125,15 @@ func (a *API) listApprovals(w http.ResponseWriter, r *http.Request) {
 	out := []HeldCall{}
 	harnessOf := map[string]string{} // one lookup per session, not per command
 	c := callerOf(r)
-	every := c.everywhere(run.ActRead)
+	every := c.everywhere()
 	for _, h := range replies {
-		// A turn token sees the held calls of the sessions its reach holds; it
-		// never answers one (run.ActAdmin).
+		// A held call is its turn's: one the caller's policy may not read in
+		// its session is left out. A turn token sees the held calls of the
+		// sessions its reach holds; it never answers one (decideApproval is
+		// at permissions).
+		if !c.keepsIn("listApprovals", h.session) {
+			continue
+		}
 		if !every {
 			in, err := c.reaches(run.InSession(h.session))
 			if err != nil {
@@ -207,6 +212,11 @@ func (a *API) decideApproval(w http.ResponseWriter, r *http.Request, id string) 
 	}
 	if decided {
 		writeError(w, http.StatusConflict, "that command was answered already")
+		return
+	}
+	// The answer lets a held call of a turn run, or refuses it: the caller's
+	// policy decides decideApproval on that turn, in its session.
+	if !callerOf(r).decideIn(a, w, "decideApproval", h.session) {
 		return
 	}
 	// Do the work before recording the answer, so a failure leaves it pending

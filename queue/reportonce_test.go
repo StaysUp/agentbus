@@ -214,7 +214,7 @@ func TestEveryReportsEachTurn(t *testing.T) {
 func TestDoneWaitsForACommand(t *testing.T) {
 	x := newReportRig(t, "")
 	b1 := x.start(x.builder)
-	cmd, _, err := x.q.CreateCommand(DefaultTeam, "", Spec{Session: ids.SessionID(x.builder.Session), Workspace: ids.WorkspaceID(x.builder.Session), Command: "make gate"},
+	cmd, _, err := x.q.CreateCommand(DefaultTeam, "", Spec{Harness: "claude", Session: ids.SessionID(x.builder.Session), Workspace: ids.WorkspaceID(x.builder.Session), Command: "make gate"},
 		asked(string(x.builder.Session), x.builder.Turn, x.coord.Session, 2), testLimits,
 		&Delivery{Session: string(x.builder.Session), Maker: Maker{Session: string(x.builder.Session), Turn: x.builder.Turn}})
 	if err != nil {
@@ -451,7 +451,7 @@ func TestDoneIgnoresAFiredOneShotOnLeftLive(t *testing.T) {
 	x, m := manualRig(t)
 	x.watch()
 	b := x.start(x.builder)
-	cmd, _, err := x.q.CreateCommand(DefaultTeam, "", Spec{Session: ids.SessionID(x.builder.Session), Workspace: ids.WorkspaceID(x.builder.Session), Command: "make gate"},
+	cmd, _, err := x.q.CreateCommand(DefaultTeam, "", Spec{Harness: "claude", Session: ids.SessionID(x.builder.Session), Workspace: ids.WorkspaceID(x.builder.Session), Command: "make gate"},
 		asked(string(x.builder.Session), x.builder.Turn, x.coord.Session, 2), testLimits,
 		&Delivery{Session: string(x.builder.Session), Maker: Maker{Session: string(x.builder.Session), Turn: x.builder.Turn}})
 	if err != nil {
@@ -545,7 +545,7 @@ func (x *reportRig) reopen(change ...string) {
 	if err := x.q.Close(); err != nil {
 		x.t.Fatal(err)
 	}
-	q, err := Open(path, x.q.now, "own_0123456789abcdef")
+	q, err := openRooted(path, x.q.now, "own_0123456789abcdef")
 	if err != nil {
 		x.t.Fatal(err)
 	}

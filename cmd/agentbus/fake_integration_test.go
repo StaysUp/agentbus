@@ -372,6 +372,11 @@ func fakeAgent() {
 			req.Header.Set("Authorization", "Bearer "+tok)
 			req.Header.Set("anthropic-beta", "oauth-2025-04-20")
 		}
+		// With ABTEST_FAKE_BETA, a call whose own body holds "with the beta"
+		// carries it as its anthropic-beta.
+		if b := os.Getenv("ABTEST_FAKE_BETA"); b != "" && strings.Contains(body, "with the beta") {
+			req.Header.Set("anthropic-beta", b)
+		}
 		resp, err := http.DefaultClient.Do(req)
 		if err == nil {
 			lastBody = body

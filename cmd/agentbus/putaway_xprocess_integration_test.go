@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/event"
 )
 
 // A copy whose work is applied is put away by itself, through control and a
@@ -15,7 +17,10 @@ import (
 // recorded, it comes due after the quiet time ([workspaces]
 // put_away_after_minutes, 1 here), control reads the record and lets the
 // runner holding the copy remove it, and the record says so. The person's
-// folder keeps the applied work, and the next turn makes a fresh copy.
+// folder keeps the applied work, and the next turn makes a fresh copy. The
+// quiet time passes on control's clock (AGENTBUS_TEST_CLOCK_SKEW_FILE), which
+// the put-away's due time is read against, not the machine's: a minute the
+// test does not wait.
 func TestXProcSettledCopyIsPutAway(t *testing.T) {
 	t.Parallel()
 	folder := t.TempDir()
@@ -26,7 +31,8 @@ func TestXProcSettledCopyIsPutAway(t *testing.T) {
 	// The quiet time is the person's setting, stored before control starts.
 	seedPolicy(t, x.serverHome, "[workspaces]\nput_away_after_minutes = 1\n")
 	loginFake(t)
-	env := append(ownEnv(t).Environ(), "AGENTBUS_HOME="+x.serverHome)
+	clock := filepath.Join(t.TempDir(), "clock")
+	env := append(ownEnv(t).Environ(), "AGENTBUS_HOME="+x.serverHome, "AGENTBUS_TEST_CLOCK_SKEW_FILE="+clock)
 	addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0", "-replay=false"}, env, reListening)
 	x.base, x.tok = "http://"+addr, readToken(t, x.serverHome)
 	x.setAgentEnv("ABTEST_FAKE_WRITE=session.txt=session\n",
@@ -86,24 +92,38 @@ func TestXProcSettledCopyIsPutAway(t *testing.T) {
 			return state.Turn.State == "completed"
 		})
 	}
+	var putAway *event.PutAway // the closed workspace's last_action says why
 	closed := func() bool {
 		code, raw := x.get("/api/v0/workspaces/" + ws.Workspace)
 		var w struct {
-			Closed *time.Time `json:"closed"`
+			Closed     *time.Time   `json:"closed"`
+			LastAction *event.Event `json:"last_action"`
 		}
 		if code != 200 || json.Unmarshal(raw, &w) != nil {
 			t.Fatalf("workspace: %d %s", code, raw)
 		}
+		if w.Closed != nil && w.LastAction != nil {
+			putAway = w.LastAction.PutAway
+		}
 		return w.Closed != nil
 	}
 	start()
-	if e := x.act(ws.Workspace, "apply", map[string]any{}); e.Applied == nil || e.Applied.Result != "applied" {
-		t.Fatalf("apply: %+v", e)
+	applied := x.act(ws.Workspace, "apply", map[string]any{})
+	if applied.Applied == nil || applied.Applied.Result != "applied" {
+		t.Fatalf("apply: %+v", applied)
 	}
 	if closed() {
 		t.Fatal("put away before its quiet time")
 	}
+	// The quiet time passes on control's clock. Nothing holds a lease now,
+	// so the one step is no away for any (queue.ExtendLeasesWhenAway).
+	moveClockOn(t, clock, time.Minute+time.Second)
 	waitFor(t, "the settled copy to be put away", closed)
+	// It came due the quiet time after the apply, by the record's times: a
+	// wrong quiet time fails here, not only a slower test.
+	if putAway == nil || putAway.Event != applied.ID || !putAway.Due.Equal(applied.Time.Add(time.Minute)) {
+		t.Fatalf("put away %+v, want due a minute after the apply %s at %s", putAway, applied.ID, applied.Time)
+	}
 	if got, err := os.ReadFile(filepath.Join(folder, "session.txt")); err != nil || string(got) != "session\n" {
 		t.Fatalf("folder after the put-away: %q %v", got, err)
 	}

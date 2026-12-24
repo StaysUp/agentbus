@@ -41,11 +41,29 @@ builds:
       # agentbus version prints these (cmd/agentbus/version.go). A source
       # build keeps version "dev" and reads its commit from Go's build info.
       - -s -w -X main.version={{ .Version }} -X main.commit={{ .FullCommit }}
+  # The one-time upgrade of a data folder from before 0.7.3, beside agentbus and
+  # from the same commit. agentbus names it when it refuses such a folder.
+  - id: upgrade073
+    main: ./tools/upgrade073
+    binary: upgrade073
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
 
 archives:
   - id: agentbus
     ids:
       - agentbus
+      - upgrade073
     formats:
       - tar.gz
     # agentbus_0.1.0_darwin_arm64.tar.gz; install.sh builds the same name.
@@ -109,7 +127,7 @@ brews:
     # binary looks for it (../libexec/agentbus-tools/<bundle> from the
     # Cellar's bin).
     install: |
-      bin.install "agentbus"
+      bin.install "agentbus", "upgrade073"
       libexec.install "libexec/agentbus-tools"
     test: |
       assert_match "usage: agentbus up", shell_output("#{bin}/agentbus 2>&1", 2)

@@ -11,6 +11,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/queue/queuetest"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -30,7 +31,7 @@ func newBigList(tb testing.TB, bigTurns, small int) *bigList {
 	if err != nil {
 		tb.Fatal(err)
 	}
-	q, err := queue.Open(filepath.Join(dir, "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := queuetest.Open(filepath.Join(dir, "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		tb.Fatal(err)
 	}

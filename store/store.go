@@ -73,6 +73,9 @@ CREATE INDEX IF NOT EXISTS events_workspace ON events(json_extract(data, '$.work
 -- (resolvedWorkspace).
 CREATE INDEX IF NOT EXISTS events_turn_workspace ON events((COALESCE(NULLIF(json_extract(data, '$.workspace'), ''), session)), session, turn)
 	WHERE kind = 'turn.started';
+-- An integration's calls, in order (LastIntegrationCall).
+CREATE INDEX IF NOT EXISTS events_integration ON events(json_extract(data, '$.integration'), seq)
+	WHERE kind = 'integration.completed';
 -- A session's events of one kind, and a turn's: the turn list counts a turn's
 -- calls and numbers its turns through them without reading an event's row.
 -- Each ends in its equality columns, so the seq (the rowid) that follows
@@ -654,11 +657,7 @@ func (s *Store) appendIn(x execer, e event.Event) (out event.Event, stored bool,
 	}
 	// Every event reaches the record through here, so no credential does
 	// (event.Event.Clean). The event handed back is the one stored.
-	e, err = e.Clean()
-	if err != nil {
-		return e, false, fmt.Errorf("%w: encode %s: %w", ErrNeverStored, e.Kind, err)
-	}
-	data, err := json.Marshal(e)
+	e, data, err := e.CleanJSON()
 	if err != nil {
 		return e, false, fmt.Errorf("%w: encode %s: %w", ErrNeverStored, e.Kind, err)
 	}

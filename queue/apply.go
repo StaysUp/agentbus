@@ -478,7 +478,7 @@ func (q *Queue) PreviewBy(team string, wsID ids.WorkspaceID, by *By) (job Job, t
 	// Check caller liveness and clean up inside the same transaction as the
 	// insert so a revoked caller changes nothing.
 	job, _, err = q.createAt(team, KindPreview, "", p.spec, p.links, nil, string(wsID), nil, nil, func(tx *sql.Tx) error {
-		if err := live(tx, team, linkParents(p.links)); err != nil {
+		if _, err := askLive(tx, team, p.links); err != nil {
 			return err
 		}
 		return dropJobsTx(tx, team, KindPreview, `session = ? AND cancel = 1`, string(wsID))

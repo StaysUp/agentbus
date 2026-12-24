@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/cgi"
@@ -34,9 +33,10 @@ type fakeGitHub struct {
 	root string // GIT_PROJECT_ROOT
 
 	mu      sync.Mutex
-	mcp     int      // MCP requests
-	headers []string // every header value sent to it
-	calls   []string // tools/call names
+	silent  func(w http.ResponseWriter, r *http.Request) // answers git in the backend's place, when set
+	mcp     int                                          // MCP requests
+	headers []string                                     // every header value sent to it
+	calls   []string                                     // tools/call names
 }
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
@@ -64,6 +64,15 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 			}
 			r2 := r.Clone(r.Context())
 			r2.URL.Path = strings.TrimPrefix(r.URL.Path, "/git")
+			// net/http/cgi takes no chunked body; git http-backend does.
+			r2.TransferEncoding = nil
+			g.mu.Lock()
+			silent := g.silent
+			g.mu.Unlock()
+			if silent != nil {
+				silent(w, r2)
+				return
+			}
 			git.ServeHTTP(w, r2)
 		case r.URL.Path == "/mcp/":
 			g.serveMCP(w, r)
@@ -192,20 +201,20 @@ func mustEdgeGit(t *testing.T, dir string, args ...string) string {
 }
 
 // The test of 0.7.2 item 1, across processes: control and a separate
-// runner. The person sets the secret integration/github and adds the github
-// package's integration pointed at a fake GitHub. A turn whose rules allow
+// runner. The person saves the secret integration/github, which adds the
+// github package's integration, pointed at a fake GitHub. A turn whose rules allow
 // the github_* tools lists them and opens a pull request: the call reaches
 // the fake with the secret and without the turn's token, and the record
 // holds integration.requested before integration.completed, kind tool:send,
 // secret integration/github. A turn whose rules do not allow them does not
 // list them. git's own push through the edge lands a commit with a deleted,
-// a binary and an executable file on agent/*; main, a tag and a
-// non-fast-forward are refused at the edge. With the secret removed a call
+// a binary and an executable file (TestXProcGitOperations does the rest of
+// git). With the secret removed a call
 // is refused and nothing leaves. The token is in no answer, event, log or
 // file of control's (but its secret file) or the runner's.
 // edgeFixture is control and a separate runner process, a fake GitHub with
 // the repository o/r (main with keep.txt and gone.txt), the secret
-// integration/github set and the github package's integration added.
+// integration/github saved, which added the github package's integration.
 type edgeFixture struct {
 	x               *xproc
 	gh              *fakeGitHub
@@ -214,6 +223,61 @@ type edgeFixture struct {
 	remote          string
 	unlisted        []string
 	fs              []xFolder
+}
+
+// registryAt is a copy of the tests' registry whose github package has the
+// service at base as its default endpoints: what saving the secret uses.
+func registryAt(t *testing.T, base string) string {
+	t.Helper()
+	reg := t.TempDir()
+	if err := os.CopyFS(reg, os.DirFS("../../packages/testdata/registry")); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(reg, "integrations", "github.yaml")
+	b, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(b)
+	for from, to := range map[string]string{"default: https://api.githubcopilot.com/mcp/\n": base + "/mcp/", "default: https://github.com\n": base + "/git"} {
+		if strings.Count(text, from) != 1 {
+			t.Fatalf("the github package has no %q", from)
+		}
+		text = strings.Replace(text, from, "default: "+to+"\n", 1)
+	}
+	if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return reg
+}
+
+// savedSecret is what the tests read of a secret's save.
+type savedSecret struct {
+	Integration *struct {
+		Name  string `json:"name"`
+		Added bool   `json:"added"`
+		Ready bool   `json:"ready"`
+		Why   string `json:"why"`
+	} `json:"integration"`
+}
+
+// saveSecret sets the secret name, whatever is kept, as the person does.
+func (x *xproc) saveSecret(t *testing.T, name, value string) (out savedSecret) {
+	t.Helper()
+	req, _ := http.NewRequest("PUT", x.base+"/api/v0/secrets/"+name, strings.NewReader(`{"value":"`+value+`"}`))
+	req.Header.Set("Authorization", "Bearer "+x.tok)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("If-Match", "*")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || strings.Contains(string(b), value) || json.Unmarshal(b, &out) != nil {
+		t.Fatalf("set the secret: %d %s", resp.StatusCode, strings.ReplaceAll(string(b), value, "[value]"))
+	}
+	return out
 }
 
 func newEdgeFixture(t *testing.T, agentEnv ...string) *edgeFixture {
@@ -229,10 +293,7 @@ func newEdgeFixture(t *testing.T, agentEnv ...string) *edgeFixture {
 	mustEdgeGit(t, f.gh.root, "clone", "-q", "--bare", seed, f.bare)
 	mustEdgeGit(t, f.bare, "config", "http.receivepack", "true")
 
-	reg, err := filepath.Abs("../../packages/testdata/registry")
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := registryAt(t, f.gh.srv.URL)
 	folder := t.TempDir()
 	f.x = startServerEnv(t, []string{"AGENTBUS_TEST_PACKAGES=" + reg}, "claude")
 	f.report = filepath.Join(t.TempDir(), "report")
@@ -241,27 +302,30 @@ func newEdgeFixture(t *testing.T, agentEnv ...string) *edgeFixture {
 	f.x.setAgentEnv(agentEnv...)
 	f.x.addRunner("far", folder)
 
-	// The secret, then the integration from the package.
-	req, _ := http.NewRequest("PUT", f.x.base+"/api/v0/secrets/integration/github", strings.NewReader(`{"value":"`+ghMarked+`"}`))
-	req.Header.Set("Authorization", "Bearer "+f.x.tok)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("If-None-Match", "*")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil || resp.StatusCode != 200 {
-		t.Fatalf("set the secret: %v %v", err, resp)
+	// The secret alone: saving it makes the package's integration.
+	saved := f.x.saveSecret(t, "integration/github", ghMarked)
+	if saved.Integration == nil || !saved.Integration.Added || !saved.Integration.Ready || saved.Integration.Name != "github" {
+		t.Fatalf("saving the secret: %+v", saved.Integration)
 	}
-	resp.Body.Close()
-	code, raw := f.x.post("/api/v0/integrations", map[string]any{"from": map[string]any{"package": "github"},
-		"with": map[string]any{"mcp_endpoint": f.gh.srv.URL + "/mcp/", "git_endpoint": f.gh.srv.URL + "/git", "repo": "o/r"}})
-	if code != 201 {
-		t.Fatalf("add the integration: %d %s", code, raw)
-	}
+	code, raw := f.x.get("/api/v0/integrations/github")
 	var added struct {
-		Remote   string   `json:"remote"`
-		Unlisted []string `json:"unlisted"`
+		Remote string `json:"remote"`
+		MCP    struct {
+			Tools []struct {
+				Name   string         `json:"name"`
+				Inputs map[string]any `json:"inputs"`
+			} `json:"tools"`
+		} `json:"mcp"`
 	}
-	json.Unmarshal(raw, &added)
-	f.remote, f.unlisted = added.Remote, added.Unlisted
+	if code != 200 || json.Unmarshal(raw, &added) != nil {
+		t.Fatalf("read the integration: %d %s", code, raw)
+	}
+	f.remote = added.Remote
+	for _, tool := range added.MCP.Tools {
+		if tool.Inputs == nil {
+			f.unlisted = append(f.unlisted, tool.Name)
+		}
+	}
 	f.fs = f.x.folders()
 	return f
 }
@@ -361,26 +425,10 @@ func TestXProcGitHubThroughTheEdge(t *testing.T) {
 	if !has(listed, "github_create_pull_request") || !has(listed, "github_get_me") || has(listed, "github_merge_pull_request") || has(listed, "github_push_files") || has(listed, "github_create_branch") || has(listed, "github_update_pull_request") {
 		t.Fatalf("the allowed turn lists %v", listed)
 	}
-	// A pull request from main, or into another repository, is refused at
-	// the edge by the package's checks, and nothing reaches the fake.
-	for _, args := range []map[string]any{
-		{"owner": "o", "repo": "r", "head": "main", "base": "main", "title": "t"},
-		{"owner": "o", "repo": "other", "head": "agent/s1", "base": "main", "title": "t"},
-		{"owner": "o", "repo": "r", "head": "agent/s1", "base": "release", "title": "t"},
-	} {
-		v := mcpCall(t, rep.ToolsBase, tok, "tools/call", map[string]any{"name": "github_create_pull_request", "arguments": args})
-		if text, isErr := callText(v); !isErr || !strings.Contains(text, "refused at the edge") {
-			t.Fatalf("a pull request %v: %v %s", args, isErr, text)
-		}
-	}
-	gh.mu.Lock()
-	if len(gh.calls) != 0 {
-		t.Fatalf("a refused pull request reached the fake: %v", gh.calls)
-	}
-	gh.mu.Unlock()
-	// It opens a pull request.
+	// It opens a pull request, in any repository and between any branches:
+	// that is the service's to allow.
 	v := mcpCall(t, rep.ToolsBase, tok, "tools/call", map[string]any{"name": "github_create_pull_request",
-		"arguments": map[string]any{"owner": "o", "repo": "r", "head": "agent/s1", "base": "main", "title": "t"}})
+		"arguments": map[string]any{"owner": "o", "repo": "other", "head": "topic", "base": "release", "title": "t"}})
 	text, isErr := callText(v)
 	if isErr || !strings.Contains(text, `"number":7`) || strings.Contains(text, ghMarked) {
 		t.Fatalf("create_pull_request: %v %q", isErr, strings.ReplaceAll(text, ghMarked, "[marked]"))
@@ -416,39 +464,6 @@ func TestXProcGitHubThroughTheEdge(t *testing.T) {
 	if b := mustEdgeGit(t, bare, "cat-file", "-p", "agent/s1:bin.dat"); !strings.Contains(b, "x") {
 		t.Fatalf("bin.dat: %q", b)
 	}
-	mainTip := mustEdgeGit(t, bare, "rev-parse", "main")
-	// main and a tag are refused at the edge, with git showing why.
-	for _, ref := range []string{"HEAD:refs/heads/main", "HEAD:refs/tags/v1"} {
-		out, ok := edgeGit(t, work, "-c", auth, "push", remote, ref)
-		if ok || !strings.Contains(out, "updates only refs/heads/agent/*") {
-			t.Fatalf("push %s: %v %s", ref, ok, out)
-		}
-	}
-	if mustEdgeGit(t, bare, "rev-parse", "main") != mainTip {
-		t.Fatal("main moved")
-	}
-	if out, _ := edgeGit(t, bare, "tag", "-l"); strings.TrimSpace(out) != "" {
-		t.Fatalf("a tag landed: %s", out)
-	}
-	// A non-fast-forward (an amended commit, forced) is refused.
-	s1 := mustEdgeGit(t, bare, "rev-parse", "agent/s1")
-	mustEdgeGit(t, work, "commit", "-q", "--amend", "-m", "rewritten")
-	out, ok := edgeGit(t, work, "-c", auth, "push", "--force", remote, "HEAD:refs/heads/agent/s1")
-	if ok || !strings.Contains(out, "fast-forward") {
-		t.Fatalf("force push: %v %s", ok, out)
-	}
-	if mustEdgeGit(t, bare, "rev-parse", "agent/s1") != s1 {
-		t.Fatal("agent/s1 was rewritten")
-	}
-	// A plain fast-forward on agent/s1 still goes.
-	mustEdgeGit(t, work, "reset", "-q", "--hard", s1)
-	os.WriteFile(filepath.Join(work, "more.txt"), []byte("more\n"), 0o644)
-	mustEdgeGit(t, work, "add", "-A")
-	mustEdgeGit(t, work, "commit", "-q", "-m", "more")
-	if out, ok := edgeGit(t, work, "-c", auth, "push", remote, "HEAD:refs/heads/agent/s1"); !ok {
-		t.Fatalf("fast-forward: %s", out)
-	}
-
 	// The record: requested before completed, by name, kind and secret.
 	var events []map[string]any
 	testwait.Until(t, "the integration events in the session's record", func() bool {
@@ -464,7 +479,7 @@ func TestXProcGitHubThroughTheEdge(t *testing.T) {
 				n++
 			}
 		}
-		return n >= 6
+		return n >= 6 // a pull request, a clone's 3 requests and a push's 2
 	})
 	var req1, done1 int = -1, -1
 	for i, e := range events {
@@ -475,17 +490,10 @@ func TestXProcGitHubThroughTheEdge(t *testing.T) {
 		case "integration.requested":
 			req1 = i
 		case "integration.completed":
-			if e["error"] != nil {
-				// One the package's checks refused: nothing was sent.
-				if e["status"] != nil || !strings.Contains(fmt.Sprint(e["error"]), "nothing was sent") {
-					t.Errorf("a refused pull request's integration.completed: %v", e)
-				}
-				continue
-			}
 			done1 = i
 			by, _ := e["by"].(map[string]any)
 			if e["integration_kind"] != "tool:send" || e["secret"] != "integration/github" || e["integration"] != "github" || e["status"] != float64(200) ||
-				by["kind"] != "agent" || by["turn"] != st.Turn {
+				e["repository"] != "o/other" || e["error"] != nil || by["kind"] != "agent" || by["turn"] != st.Turn {
 				t.Errorf("integration.completed: %v", e)
 			}
 		}
@@ -493,14 +501,18 @@ func TestXProcGitHubThroughTheEdge(t *testing.T) {
 	if req1 < 0 || done1 < req1 {
 		t.Fatalf("requested at %d, completed at %d", req1, done1)
 	}
-	var refusedPush bool
+	var pushed bool
 	for _, e := range events {
-		if e["kind"] == "integration.completed" && e["tool_name"] == "github_git_push" && strings.Contains(fmt.Sprint(e["error"]), "refs/heads/main") {
-			refusedPush = true
+		by, _ := e["by"].(map[string]any)
+		if e["kind"] == "integration.completed" && e["tool_name"] == "github_git_push" && e["repository"] == "o/r" && e["status"] == float64(200) &&
+			e["integration_kind"] == "tool:send" && by["turn"] == st.Turn {
+			sent, _ := e["integration_sent_bytes"].(float64)
+			got, _ := e["integration_bytes"].(float64)
+			pushed = sent > 100 && got > 0
 		}
 	}
-	if !refusedPush {
-		t.Error("no integration.completed says the push to main was refused")
+	if !pushed {
+		t.Error("no integration.completed holds the push: its turn, repository, status and the bytes each way")
 	}
 
 	// With the secret removed, a call is refused and nothing leaves.

@@ -540,9 +540,12 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	// /api/v0/integrations/{id}/http/{path} (0.7.2): integrations added,
 	// read and removed, and a path passed through one, which start no turn.
 	// 103 with GET and POST /api/v0/integrations/{id}/git/{path} (0.7.2):
-	// a git repository served from control's mirror, which starts no turn.
-	if len(ops) != 103 {
-		t.Errorf("%d endpoints, want 103: %v", len(ops), ops)
+	// git passed on to an integration's service, which starts no turn.
+	// 107 with GET and PATCH /api/v0/keys/{id}, GET /api/v0/keys/me and GET
+	// /api/v0/keys/{id}/made (0.7.3): a key read, changed, and what it made,
+	// which start no turn.
+	if len(ops) != 107 {
+		t.Errorf("%d endpoints, want 107: %v", len(ops), ops)
 	}
 	for _, want := range []string{"POST /api/v0/turns", "GET /api/v0/turns", "GET /api/v0/turns/{id}", "POST /api/v0/turns/{id}/stop",
 		"GET /api/v0/turns/{id}/diff", "GET /api/v0/workspaces/{id}/changes", "POST /api/v0/workspaces/{id}/apply",
@@ -968,5 +971,33 @@ func TestOpenAPISignInDescribesUnavailable(t *testing.T) {
 	}
 	if item.Post.Responses.Status(http.StatusServiceUnavailable) == nil {
 		t.Error("POST /api/v0/signin does not describe its 503 reply")
+	}
+}
+
+// A route's own 403 is told in the description, beside the one the service
+// answers before any route; the second once took the first's place.
+func TestOpenAPITellsARoutesOwn403(t *testing.T) {
+	doc := loadSpec(t)
+	own := 0
+	for _, rt := range routes {
+		if rt.self {
+			continue
+		}
+		got := *doc.Paths.Value(rt.path).GetOperation(rt.method).Responses.Value("403").Value.Description
+		if !strings.Contains(got, "The service is on loopback") {
+			t.Errorf("%s %s: 403 %q lacks the service's own", rt.method, rt.path, got)
+		}
+		for _, r := range rt.replies {
+			if r.status != http.StatusForbidden {
+				continue
+			}
+			own++
+			if !strings.HasPrefix(got, r.doc) {
+				t.Errorf("%s %s: 403 %q, want the route's %q in it", rt.method, rt.path, got, r.doc)
+			}
+		}
+	}
+	if own == 0 {
+		t.Fatal("no route lists a 403 of its own")
 	}
 }

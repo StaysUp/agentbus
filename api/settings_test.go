@@ -110,6 +110,10 @@ func TestSettingsPolicyReadWrite(t *testing.T) {
 	if resp.StatusCode != 200 || !strings.Contains(out, `"tool:*"`) {
 		t.Fatalf("GET with nothing changed: %d %s", resp.StatusCode, out)
 	}
+	// No session is archived by itself until the person sets the days.
+	if !strings.Contains(out, `"archive_idle_days":0`) {
+		t.Errorf("the default settings do not say archive_idle_days is off: %s", out)
+	}
 	v0 := resp.Header.Get("ETag")
 	if v0 == "" || resp.Header.Get("Access-Control-Expose-Headers") != "ETag, Settings-Version" {
 		t.Fatal("no ETag, or not exposed to a page on another origin")

@@ -123,7 +123,7 @@ func TestDiscardTargetsAppliedPointAndExcludesOthers(t *testing.T) {
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	turns := []Job{runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})}
 	for _, c := range []byte{'2', '3'} {
-		makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
+		makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(first.Session)})
 		turns = append(turns, runJob(t, q, rn, Result{Changeset: hexOf(c), Checkpoint: "cp" + string(c)}))
 	}
 	ws := ids.WorkspaceID(first.Session)
@@ -164,7 +164,7 @@ func TestDiscardMakesDroppedTurnsUnappliable(t *testing.T) {
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	t1 := runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
-	makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
+	makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(first.Session)})
 	runJob(t, q, rn, Result{Changeset: hexOf('2'), Checkpoint: "cp2"})
 	ws := ids.WorkspaceID(first.Session)
 
@@ -242,7 +242,7 @@ func TestDiscardWhileOnlyTurnRunsIsNotAlready(t *testing.T) {
 	}
 	runKind(t, q, conn, Result{Apply: &ApplyResult{Files: []string{"a.txt"}}}, true)
 	// Turn 2 is running; no ended unapplied turn exists.
-	makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
+	makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(first.Session)})
 	_, a2 := take(t, q, rn)
 	if _, _, err := q.Start(rn.ID, a2.ID, a2.Number, lease); err != nil {
 		t.Fatal(err)
@@ -316,7 +316,7 @@ func TestDiscardQueuedWhileTurnRunsDropsBoth(t *testing.T) {
 	ws := ids.WorkspaceID(first.Session)
 
 	// Turn 2 is running (taken, started, not ended) when the discard is queued.
-	makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
+	makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(first.Session)})
 	j2, a2 := take(t, q, rn)
 	if _, _, err := q.Start(rn.ID, a2.ID, a2.Number, lease); err != nil {
 		t.Fatal(err)
@@ -343,7 +343,7 @@ func TestDiscardToBaseDropsEveryTurn(t *testing.T) {
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	turns := []Job{runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})}
-	makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
+	makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(first.Session)})
 	turns = append(turns, runJob(t, q, rn, Result{Changeset: hexOf('2'), Checkpoint: "cp2"}))
 	ws := ids.WorkspaceID(first.Session)
 	d, created, err := q.Discard(DefaultTeam, ws, conA, nil)
@@ -370,7 +370,7 @@ func TestApplyUpToATurn(t *testing.T) {
 	var turns []Job
 	turns = append(turns, t1)
 	for _, c := range []byte{'2', '3'} {
-		makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
+		makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(first.Session)})
 		turns = append(turns, runJob(t, q, rn, Result{Changeset: hexOf(c)}))
 	}
 	a2, created, err := q.Apply(DefaultTeam, turns[1].Turn)
@@ -429,7 +429,7 @@ func TestTakeRoutesByMachine(t *testing.T) {
 		t.Fatalf("the folder's machine took %q, want %s", got, turn.ID)
 	}
 	// A next turn of the session stays on the session's runner.
-	makeJob(t, q, Spec{Session: ids.SessionID(turn.Session)})
+	makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(turn.Session)})
 	if got := takes(t, q, onB); got != "" {
 		t.Fatalf("another machine took the next turn %s", got)
 	}
@@ -463,7 +463,7 @@ func TestSessionFromBeforeKeepsItsRunner(t *testing.T) {
 		Workspace: &Workspace{Kind: WorkspaceCopy, Space: j.ID}}); err != nil {
 		t.Fatal(err)
 	}
-	next := makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
+	next := makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(first.Session)})
 	if got := takes(t, q, home); got != "" {
 		t.Fatalf("the folder's machine took the next turn of a session another runner holds: %s", got)
 	}
@@ -495,7 +495,7 @@ func TestApplyDoesNotWaitForRunningTurn(t *testing.T) {
 		t.Fatalf("ran %s", t1.ID)
 	}
 	// A second turn of the same workspace is running (taken and started).
-	next := makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
+	next := makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(first.Session)})
 	nj, na := take(t, q, rn)
 	if nj.ID != next.ID {
 		t.Fatalf("took %s, want the next turn %s", nj.ID, next.ID)
@@ -565,7 +565,7 @@ func TestApplyAtOnce(t *testing.T) {
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	turns := []Job{runJob(t, q, rn, Result{Changeset: hexOf('1')})}
 	for _, c := range []byte{'2', '3'} {
-		makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
+		makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(first.Session)})
 		turns = append(turns, runJob(t, q, rn, Result{Changeset: hexOf(c)}))
 	}
 	type answer struct {
@@ -659,7 +659,7 @@ func TestDiffFromIsTheLastTurnControlHolds(t *testing.T) {
 	if t1.ID != first.ID {
 		t.Fatalf("ran %s", t1.ID)
 	}
-	makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
+	makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(first.Session)})
 	_, a := take(t, q, rn)
 	if _, _, err := q.Start(rn.ID, a.ID, a.Number, lease); err != nil {
 		t.Fatal(err)
@@ -672,7 +672,7 @@ func TestDiffFromIsTheLastTurnControlHolds(t *testing.T) {
 	if _, err := q.End(rn.ID, a.ID, a.Number, Finish{Status: Finished, Result: b}); err == nil {
 		t.Fatal("the finish after the lease ran out was taken")
 	}
-	makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
+	makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(first.Session)})
 	j, _ := take(t, q, rn)
 	if j.Workspace == nil || j.Workspace.DiffFrom != "t_end1" {
 		t.Fatalf("workspace %+v", j.Workspace)
@@ -716,7 +716,7 @@ func TestSessionEndsWithItsFirstTurn(t *testing.T) {
 				t.Fatal(err)
 			}
 			clk.add(time.Millisecond) // made after the first, as on a real clock
-			next, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Session: ids.SessionID(first.Session), Prompt: "next"}, Links{})
+			next, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Session: ids.SessionID(first.Session), Prompt: "next"}, Links{})
 			if err != nil {
 				t.Fatalf("behind the first turn: %v", err)
 			}
@@ -729,7 +729,7 @@ func TestSessionEndsWithItsFirstTurn(t *testing.T) {
 			if got.State != Failed || got.Reason != ReasonSetup || r.Refused != SessionEnded {
 				t.Fatalf("the queued next turn: %s %s %q", got.State, got.Reason, r.Refused)
 			}
-			if _, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Session: ids.SessionID(first.Session), Prompt: "again"}, Links{}); !errors.Is(err, ErrSessionEnded) {
+			if _, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Session: ids.SessionID(first.Session), Prompt: "again"}, Links{}); !errors.Is(err, ErrSessionEnded) {
 				t.Fatalf("a new turn: %v", err)
 			}
 		})
@@ -742,7 +742,7 @@ func TestSessionGoesOnAfterItsFirstFinish(t *testing.T) {
 	rn := capsRunner(t, q, nil, &Capabilities{Machine: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", Folder: "/x"})
 	runJob(t, q, rn, Result{})
-	if _, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Session: ids.SessionID(first.Session), Prompt: "next"}, Links{}); err != nil {
+	if _, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Session: ids.SessionID(first.Session), Prompt: "next"}, Links{}); err != nil {
 		t.Fatal(err)
 	}
 	if j, _ := take(t, q, rn); j.Workspace == nil {
@@ -767,7 +767,7 @@ func TestDropPreviews(t *testing.T) {
 	q, _ := open(t)
 	mk := func(session string) Job {
 		t.Helper()
-		j, _, err := q.create(DefaultTeam, KindPreview, "", Spec{Session: ids.SessionID(session)}, Links{}, nil, session, nil)
+		j, _, err := q.create(DefaultTeam, KindPreview, "", Spec{Harness: "claude", Session: ids.SessionID(session)}, Links{}, nil, session, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -821,7 +821,7 @@ func TestAppliableCursor(t *testing.T) {
 		t.Fatalf("after t1: turn %q applied %d ok %v err %v", turn, applied, ok, err)
 	}
 	// A second turn that has not ended is not appliable: cursor unchanged (R2).
-	makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
+	makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(first.Session)})
 	if turn2, applied2, _, _ := q.AppliableCursor(DefaultTeam, ids.WorkspaceID(first.Session)); turn2 != t1.Turn || applied2 != 0 {
 		t.Fatalf("a not-ended turn moved the cursor: turn %q applied %d", turn2, applied2)
 	}

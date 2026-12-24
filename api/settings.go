@@ -2,7 +2,7 @@ package api
 
 // The settings routes: the settings database's state, the policy, and the instructions every turn gets, read and
 // written through the settings store (settings.Store), so a cockpit or a
-// script can show and change them. The saved agents are settings too, at
+// script can show and change them. The saved agents are kept apart, at
 // /api/v0/agents (agents.go).
 //
 // Every write names the version it read, in If-Match, with the ETag a GET
@@ -20,8 +20,6 @@ package api
 import (
 	"encoding/json"
 	"errors"
-	"github.com/staysup/agentbus/policy"
-	"github.com/staysup/agentbus/run"
 	"io"
 	"net/http"
 	"strconv"
@@ -30,13 +28,14 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
 
 // SettingsInfo is the body of GET /api/v0/settings.
 type SettingsInfo struct {
-	Version       int64      `json:"version" doc:"The settings version: it moves up by one with every change of the policy, the instructions or the saved agents. Each turn records the version it started under (settings_version on turn.started). Also the ETag."`
+	Version       int64      `json:"version" doc:"The settings version: it moves up by one with every change of the policy or the instructions. Each turn records the version it started under (settings_version on turn.started). Also the ETag."`
 	Created       time.Time  `json:"created" doc:"When the settings database was made."`
 	Changed       *time.Time `json:"changed,omitempty" doc:"When the settings last changed. Absent when they never did."`
 	Imported      *time.Time `json:"imported,omitempty" doc:"When a release before 0.7.1 imported the settings files of 0.4 and before into the database. Absent when no import ran: 0.7.1 and later import nothing."`
@@ -58,13 +57,6 @@ func SettingsEvent(c settings.Change) event.Event {
 		var by event.By
 		if json.Unmarshal(c.By, &by) == nil && by.Kind != "" {
 			e.By = &by
-		}
-	}
-	// The package an agent was made from, on its create only.
-	if len(c.Package) > 0 {
-		var from event.PackageRef
-		if json.Unmarshal(c.Package, &from) == nil && from.Package != "" {
-			e.Package = &from
 		}
 	}
 	return e
@@ -122,7 +114,7 @@ const ruleCheckDoc = "An entry of allow, ask or forbid that no agent can apply i
 	"An entry already in the same list of the stored policy is kept, never refused, and GET lists it in not_applying. "
 
 var settingsRoutes = []route{
-	{method: "GET", path: "/api/v0/settings", op: "getSettings", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/settings", op: "getSettings", level: policy.Read, in: inNone,
 		at:      atNothing,
 		tag:     "Settings",
 		summary: "Read the settings' state",
@@ -135,7 +127,7 @@ var settingsRoutes = []route{
 		replies:   []reply{ok(200, SettingsInfo{}, "The settings' state."), noSettings, fail(http.StatusInternalServerError, "The settings could not be read.")},
 		versioned: true,
 		serve:     plain((*API).getSettings)},
-	{method: "GET", path: "/api/v0/settings/permissions", op: "getPermissions", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/settings/permissions", op: "getPermissions", level: policy.Read, in: inNone,
 		at:      atNothing,
 		tag:     "Settings",
 		summary: "Read the policy",
@@ -150,7 +142,7 @@ var settingsRoutes = []route{
 		replies:   []reply{ok(200, PolicyAnswer{}, "The policy, and its entries that apply to no agent."), settingsBroken, noSettings},
 		versioned: true,
 		serve:     plain((*API).getPermissions)},
-	{method: "PUT", path: "/api/v0/settings/permissions", op: "putPermissions", level: policy.Permissions, action: run.ActAdmin,
+	{method: "PUT", path: "/api/v0/settings/permissions", op: "putPermissions", level: policy.Permissions, in: inNone,
 		tag:     "Settings",
 		summary: "Change the policy",
 		doc: "Replace the policy whole. A key left out takes its default. The next turn runs under it: a turn that runs keeps the rules it took when it started, for its commands, its tools and its calls to this API.\n\n" +
@@ -166,7 +158,7 @@ var settingsRoutes = []route{
 			fail(http.StatusInternalServerError, "The setting could not be written.")},
 		versioned: true,
 		serve:     plain((*API).putPermissions)},
-	{method: "PATCH", path: "/api/v0/settings/permissions", op: "patchPermissions", level: policy.Permissions, action: run.ActAdmin,
+	{method: "PATCH", path: "/api/v0/settings/permissions", op: "patchPermissions", level: policy.Permissions, in: inNone,
 		tag:     "Settings",
 		summary: "Change some policy keys",
 		doc: "Change only the keys the body holds, as nested JSON such as {\"limits\":{\"max_cost_usd_per_tree\":5}}. A key left out keeps what it holds now. " +
@@ -181,7 +173,7 @@ var settingsRoutes = []route{
 			fail(http.StatusInternalServerError, "The setting could not be written.")},
 		versioned: true,
 		serve:     plain((*API).patchPermissions)},
-	{method: "GET", path: "/api/v0/settings/instructions", op: "getInstructions", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/settings/instructions", op: "getInstructions", level: policy.Read, in: inNone,
 		at:      atNothing,
 		tag:     "Settings",
 		summary: "Read the instructions",
@@ -191,7 +183,7 @@ var settingsRoutes = []route{
 		replies:   []reply{ok(200, InstructionsBody{}, "The instructions."), settingsBroken, noSettings},
 		versioned: true,
 		serve:     plain((*API).getInstructions)},
-	{method: "PUT", path: "/api/v0/settings/instructions", op: "putInstructions", level: policy.Permissions, action: run.ActAdmin,
+	{method: "PUT", path: "/api/v0/settings/instructions", op: "putInstructions", level: policy.Permissions, in: inNone,
 		tag:     "Settings",
 		summary: "Change the instructions",
 		doc: "Replace the instructions. The next turn gets them. Keep them the same across a session's turns where you can: " +
@@ -217,7 +209,7 @@ const settingsExposed = "ETag, " + SettingsVersionHeader
 
 // settingsVersionDoc says what SettingsVersionHeader holds, in the spec.
 const settingsVersionDoc = "The settings version the value in this answer belongs to, read with it in one transaction: " +
-	"it moves up by one with every change of the policy, the instructions or the saved agents, so of two answers the one with the higher number is newer. " +
+	"it moves up by one with every change of the policy or the instructions, so of two answers the one with the higher number is newer. " +
 	"ETag says only whether a value differs. A write that changes nothing answers the current settings version. " +
 	"Absent when the service keeps no settings version."
 

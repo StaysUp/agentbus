@@ -13,7 +13,7 @@ import (
 // their own value, and none when they turned it off. The person's own turn
 // gets none (#487).
 func TestAskedTurnsTakeThePolicysTimeLimit(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

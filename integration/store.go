@@ -159,9 +159,43 @@ func (s *Store) Remove(name string, done func([]Record) error) error {
 	return nil
 }
 
+// Refresh gives the integration kept the tools of r, as its server listed
+// them again, then runs done as Add does. Only if it is the one r was read
+// from, still at that version of its secret: otherwise nothing changes, and
+// done does not run.
+func (s *Store) Refresh(r Record, done func([]Record) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old := s.list
+	next := append([]Record(nil), old...)
+	found := false
+	for i := range next {
+		if next[i].Same(r) && next[i].SecretVersion == r.SecretVersion {
+			next[i].MCP, found = r.MCP, true
+		}
+	}
+	if !found {
+		return nil
+	}
+	if err := s.save(next); err != nil {
+		return err
+	}
+	s.list = next
+	if done != nil {
+		if err := done(append([]Record(nil), next...)); err != nil {
+			if s.save(old) == nil {
+				s.list = old
+			}
+			return err
+		}
+	}
+	return nil
+}
+
 // Bind binds the integration named name to version of its secret
 // (Record.SecretVersion), as a person sets the secret again while it is
-// kept: its destination is the same. None of that name is no error.
+// kept: its destination is the same. None of that name is no error, nor is
+// one that takes no secret, which is left as it is.
 func (s *Store) Bind(name, version string) error {
 	if s == nil {
 		return nil
@@ -171,7 +205,7 @@ func (s *Store) Bind(name, version string) error {
 	next := append([]Record(nil), s.list...)
 	found := false
 	for i := range next {
-		if next[i].Name == name {
+		if next[i].Name == name && next[i].Secret != "" {
 			next[i].SecretVersion, found = version, true
 		}
 	}

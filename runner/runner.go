@@ -116,6 +116,9 @@ type Config struct {
 	// once the jobs it runs have ended on their own and been finished. The
 	// built-in runner of agentbus up retires when up is started from another
 	// build, so the next runner is the new one (cmd/agentbus/builtin.go).
+	// When Retire is set, Enroll also stops when control does not answer its
+	// identity check or first report after a restart, since up may be gone
+	// (waitDown).
 	Retire <-chan struct{}
 
 	// Storage is the runner's own folder, which it walks and reports by
@@ -208,11 +211,10 @@ type Runner struct {
 	// (client, await.go): a wait for control reads from it whether control is
 	// here while one call does not get through.
 	answers atomic.Uint64
-	// batchMax is the most bytes a record batch holds (batchCap), 0 for
-	// MaxRecordBatch: halved each time a proxy refuses a batch as too large
-	// (shrinkBatch), and kept for the runner's life once a batch of that
-	// size went through.
-	batchMax   atomic.Int64
+	// batch is the most bytes a record batch holds (batchCap): learned from
+	// a proxy's 413s, halved on each and grown back after a run that went
+	// through (blobs.Limit, the same rule as the packs').
+	batch      blobs.Limit
 	clientOnce sync.Once
 	counted    *http.Client
 	// clock, for tests only: the waits between tries of a wait for control
@@ -329,6 +331,7 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 	// did not answer, answered 5xx or answered 2xx with a reply that could
 	// not be read, is tried again until ctx ends, so a
 	// control that is slow or away when the runner starts stops nothing.
+	// up's built-in runner stops at status 0 instead (waitDown).
 	if st, ok := loadState(cfg.StateFile); ok {
 		var rn jobs.RunnerBeatReply
 		var status int
@@ -1013,6 +1016,15 @@ type attempt struct {
 	// deliver lets the finish go on it, the record staying in the outbox.
 	heard     verdict
 	unreached bool
+	// tooLarge: a proxy before control refused one item of the record
+	// alone as larger than its body limit (send); flushTooLarge: a flush of
+	// the session's earlier turns failed on it (flushSession), so the turn
+	// fails with FlushTooLarge.
+	tooLarge, flushTooLarge bool
+	// noRoom: control had no room for an event of the record sent in parts
+	// (sendEvent); flushNoRoom: a flush failed on it, so the turn fails with
+	// FlushNoRoom.
+	noRoom, flushNoRoom bool
 	// changesUnsent: the turn's changes did not get through to control's
 	// store while control answered the runner's other calls (deliver).
 	changesUnsent bool
@@ -1523,30 +1535,20 @@ const MaxRecordBatch = jobs.MaxBody * 3 / 4
 // batchCap is the most bytes a record batch of this runner holds now:
 // MaxRecordBatch, or less once a proxy refused a batch as too large
 // (shrinkBatch).
-func (r *Runner) batchCap() int {
-	if n := r.batchMax.Load(); n > 0 {
-		return int(n)
-	}
-	return MaxRecordBatch
-}
+func (r *Runner) batchCap() int { return int(r.batch.Cap(MaxRecordBatch)) }
+
+// batchWent notes a record batch control took: after a run of them the
+// size learned grows back (blobs.Limit.Went).
+func (r *Runner) batchWent(size int) { r.batch.Went(MaxRecordBatch, int64(size)) }
 
 // shrinkBatch halves the batch size after a proxy refused a batch of size
 // bytes as too large (an unmarked 413): the same items go again in batches
-// of at most half of it, down to one item each (send, attach). The size is
-// kept for the runner's life, so the batches that go through after it are
-// sent at that size from then on; a runner that starts learns it again, one
-// refusal per halving.
+// of at most half of it, down to one item each (send, attach). The size
+// grows back after a run of batches that went through (blobs.Limit); a
+// runner that starts learns it again, one refusal per halving.
 func (r *Runner) shrinkBatch(size int) {
-	half := int64(max(size/2, 1))
-	for {
-		cur := r.batchMax.Load()
-		if cur > 0 && cur <= half {
-			return
-		}
-		if r.batchMax.CompareAndSwap(cur, half) {
-			r.cfg.Logf("runner.record_too_large bytes=%d: a proxy before control refused a record batch as too large; batches now hold at most %d bytes", size, half)
-			return
-		}
+	if half, smaller := r.batch.Refused(int64(size)); smaller {
+		r.cfg.Logf("runner.record_too_large bytes=%d: a proxy before control refused a record batch as too large; batches now hold at most %d bytes", size, half)
 	}
 }
 
@@ -1986,8 +1988,17 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 				return
 			}
 			at.space = nil
+			why := FlushFailed
+			at.mu.Lock()
+			switch {
+			case at.flushTooLarge:
+				why = FlushTooLarge
+			case at.flushNoRoom:
+				why = FlushNoRoom
+			}
+			at.mu.Unlock()
 			at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup,
-				Result: mustJSON(queue.Result{Refused: FlushFailed, Status: http.StatusServiceUnavailable})})
+				Result: mustJSON(queue.Result{Refused: why, Status: http.StatusServiceUnavailable})})
 			return
 		}
 		c, err := r.continuation(string(sp.Session))
@@ -3121,9 +3132,12 @@ func mustJSON(v any) json.RawMessage {
 // waitDown waits the take loops' retry (r.down) after a heartbeat of a
 // restart (the identity check or the first report) that control did not
 // answer (status 0) or answered with status, and says false once ctx ended.
-// A runner that is stopping logs no retry.
+// A runner that is stopping logs no retry. up's built-in runner (Config.Retire)
+// stops at status 0: up may be gone, nothing watches for that before Enroll
+// returns (watchRetire, cmd/agentbus/builtin.go), and an up that still runs
+// starts the next one.
 func (r *Runner) waitDown(ctx context.Context, status int) bool {
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || (r.cfg.Retire != nil && status == 0) {
 		return false
 	}
 	wait, grew := r.down.failed(clock.Now())

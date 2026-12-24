@@ -918,6 +918,7 @@ func TestXProcCodexRunTimeCmdIsHeld(t *testing.T) {
 // chained xargs under lists that allow only "a"; before the work had a bound,
 // the guard read it for seconds and allowed it.
 func TestXProcSpentWorkIsHeld(t *testing.T) {
+	t.Parallel() // its own vendor, control, runner and data folders; the guard's bound is a count of work, not time
 	line := "a" + strings.Repeat(" xargs b", 22)
 	input, _ := json.Marshal(map[string]string{"command": line})
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

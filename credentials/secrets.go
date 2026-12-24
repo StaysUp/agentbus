@@ -27,6 +27,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -113,6 +114,9 @@ func NewValue(b []byte) (Value, error) {
 	if err != nil || !redact.Rememberable(s) {
 		return Value{}, ErrBadValue
 	}
+	// Hidden from here on in all this process writes, whatever becomes of the
+	// request that carried it.
+	known(s)
 	return Value{s: s}, nil
 }
 
@@ -165,6 +169,20 @@ type Write struct {
 	// secret and recorded with the change, never read here.
 	By     json.RawMessage
 	Expect Expect
+	// Version, on a set, is the version it makes: that of a Trial which was
+	// tried and is now kept. Empty: a new one.
+	Version string
+	// Record, when set, records the change in place of the store's own, for a
+	// change that is one step with another: both are in the record or neither.
+	Record func(Change) error
+}
+
+// recorder is what records a change made with w.
+func (f *Files) recorder(w Write) func(Change) error {
+	if w.Record != nil {
+		return w.Record
+	}
+	return f.Record
 }
 
 // Expect is what a write expects to find kept: anything (Any), nothing
@@ -291,7 +309,10 @@ func (valueless) Value(any) any                 { return nil }
 // Sender sends a Call's copy: an http.Transport of this package's own, made
 // by NewSender. It has no method, so nothing outside this package sends
 // through it or sees what it sends.
-type Sender struct{ t *http.Transport }
+type Sender struct {
+	t   *http.Transport
+	own bool // SenderOptions.OwnConn
+}
 
 // A Sender's limits and pooling: Go's own, from http.DefaultTransport and
 // its dialer in net/http/transport.go of Go 1.27.5. Constants, so nothing
@@ -323,10 +344,16 @@ type SenderOptions struct {
 	// DisableCompression asks the vendor for no compressed reply, so it
 	// reaches the agent as the vendor sent it.
 	DisableCompression bool
+	// OwnConn gives each call a connection of its own, HTTP/1.1 and closed
+	// after it: a call whose side stopped reading then holds up no other, as
+	// it can on an HTTP/2 connection they share. Once that connection has
+	// closed, the call's body is closed too (ownConn).
+	OwnConn bool
 }
 
 // NewSender is a Sender of this package's own transport, built field by
-// field: Go's dialer, TLS and HTTP/2 with the limits above, and o.
+// field: Go's dialer and TLS, and HTTP/2 unless o says not, with the limits
+// above, and o.
 func NewSender(o SenderOptions) *Sender {
 	dialer := &net.Dialer{Timeout: senderDialTimeout, KeepAlive: senderDialKeepAlive}
 	t := &http.Transport{
@@ -338,12 +365,64 @@ func NewSender(o SenderOptions) *Sender {
 		TLSHandshakeTimeout: handshakeLimit,
 		DisableCompression:  o.DisableCompression,
 	}
+	if o.OwnConn {
+		t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			c, err := dialer.DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			return &ownConn{Conn: c, gone: make(chan struct{})}, nil
+		}
+		t.DisableKeepAlives = true
+		t.ForceAttemptHTTP2 = false
+		t.Protocols = new(http.Protocols)
+		t.Protocols.SetHTTP1(true)
+	}
 	if len(o.RootsPEM) > 0 {
 		roots := x509.NewCertPool()
 		roots.AppendCertsFromPEM(o.RootsPEM)
 		t.TLSClientConfig = &tls.Config{RootCAs: roots}
 	}
-	return &Sender{t: t}
+	return &Sender{t: t, own: o.OwnConn}
+}
+
+// ownConn is the connection of one call of an OwnConn Sender. net/http
+// closes it when the vendor's side ends it, but tells the caller only after
+// its own read of the call's body returned (transport.go, mapRoundTripError,
+// Go 1.27.5). A body whose source waits would hold the call for as long, so
+// the body is closed as the connection is, which ends that read.
+type ownConn struct {
+	net.Conn
+	once sync.Once
+	gone chan struct{} // closed as the connection is
+}
+
+func (c *ownConn) Close() error {
+	c.once.Do(func() { close(c.gone) })
+	return c.Conn.Close()
+}
+
+// closesBody is r, whose body is closed once the connection it is given has
+// closed. The trace is this package's own, on a context with none of the
+// caller's values (valueless), and is handed the connection only.
+func closesBody(r *http.Request) *http.Request {
+	if r.Body == nil || r.Body == http.NoBody {
+		return r
+	}
+	body := r.Body
+	return r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) {
+		conn := i.Conn
+		// TLS to the vendor, and under it TLS to an https proxy.
+		for t, ok := conn.(*tls.Conn); ok; t, ok = conn.(*tls.Conn) {
+			conn = t.NetConn()
+		}
+		if c, ok := conn.(*ownConn); ok {
+			go func() {
+				<-c.gone
+				_ = body.Close()
+			}()
+		}
+	}}))
 }
 
 // Home puts a login into a turn's agent home at its start: links in Dir,
@@ -464,7 +543,6 @@ func (f *Files) Set(n Name, v Value, w Write) (Status, error) {
 	if f.Record == nil {
 		return Status{}, ErrNotRecorded
 	}
-	known(v.s)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	_ = f.tidy(false)
@@ -475,9 +553,11 @@ func (f *Files) Set(n Name, v Value, w Write) (Status, error) {
 	if err := check(w.Expect, has, old.Version); err != nil {
 		return Status{}, err
 	}
-	version, err := newVersion()
-	if err != nil {
-		return Status{}, errors.New("credentials: the secret could not be kept")
+	version := w.Version
+	if version == "" {
+		if version, err = newVersion(); err != nil {
+			return Status{}, errors.New("credentials: the secret could not be kept")
+		}
 	}
 	k := kept{Value: v.s, SetAt: f.now().UTC(), SetBy: w.By, Version: version}
 	b, err := json.Marshal(k)
@@ -504,7 +584,7 @@ func (f *Files) Set(n Name, v Value, w Write) (Status, error) {
 		f.drop(aside)
 		return Status{}, errors.New("credentials: the secret could not be kept")
 	}
-	if f.Record(Change{Kind: ChangeSet, Name: n, Source: SourceControl, Version: version, By: w.By, Time: k.SetAt}) != nil {
+	if f.recorder(w)(Change{Kind: ChangeSet, Name: n, Source: SourceControl, Version: version, By: w.By, Time: k.SetAt}) != nil {
 		if f.undo(n, aside) != nil {
 			return Status{}, ErrNotUndone
 		}
@@ -548,7 +628,7 @@ func (f *Files) Remove(n Name, w Write) error {
 		return errors.New("credentials: the secret could not be removed")
 	}
 	f.step("record")
-	if f.Record(Change{Kind: ChangeRemoved, Name: n, Source: SourceControl, By: w.By, Time: f.now().UTC()}) != nil {
+	if f.recorder(w)(Change{Kind: ChangeRemoved, Name: n, Source: SourceControl, By: w.By, Time: f.now().UTC()}) != nil {
 		if f.undo(n, aside) != nil {
 			return ErrNotUndone
 		}
@@ -777,6 +857,20 @@ func (f *Files) List() ([]Status, error) {
 	return out, nil
 }
 
+// callOf is the call a sink is, the one sink control's stores put a secret in.
+func callOf(into Sink) (Call, error) {
+	switch s := into.(type) {
+	case Call:
+		if why := s.refused(); why != "" {
+			return Call{}, notSent(&Missing{Why: why})
+		}
+		return s, nil
+	case Home:
+		return Call{}, notSent(&Missing{Why: "control's store puts a secret on a call only, never into a home"})
+	}
+	return Call{}, notSent(&Missing{Why: "control's store puts a secret on a call only"})
+}
+
 // Use puts name's secret into the sink: a Call only. Its error is a
 // *Missing, in fixed words, or Via's own error, which quotes no header.
 // Every error returned before the round trip starts wraps ErrNotSent; an
@@ -785,17 +879,9 @@ func (f *Files) Use(n Name, into Sink) error {
 	if !n.ok() {
 		return notSent(ErrBadName)
 	}
-	var c Call
-	switch s := into.(type) {
-	case Call:
-		c = s
-	case Home:
-		return notSent(&Missing{Why: "control's store puts a secret on a call only, never into a home"})
-	default:
-		return notSent(&Missing{Why: "control's store puts a secret on a call only"})
-	}
-	if why := c.refused(); why != "" {
-		return notSent(&Missing{Why: why})
+	c, err := callOf(into)
+	if err != nil {
+		return err
 	}
 	f.mu.RLock()
 	k, _, has, err := f.read(n)
@@ -864,6 +950,9 @@ func (c Call) send(v string) error {
 		return notSent(&Missing{Why: ErrAgentBusToken})
 	}
 	out.Header.Set(name, sent)
+	if c.Via.own {
+		out = closesBody(out)
+	}
 	resp, err := c.Via.t.RoundTrip(out)
 	if resp != nil {
 		resp.Request = c.Req

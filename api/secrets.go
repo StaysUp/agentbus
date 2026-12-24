@@ -23,7 +23,6 @@ import (
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/policy"
-	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -44,9 +43,16 @@ type SecretStatus struct {
 	Version  string     `json:"version,omitempty" doc:"The secret's version: it changes with every set. Send it quoted in If-Match to replace or remove this value."`
 }
 
+// SecretSaved is the answer to PUT /api/v0/secrets/{kind}/{name}.
+type SecretSaved struct {
+	SecretStatus
+	Integration *SecretIntegration `json:"integration,omitempty" doc:"For a secret integration/<name> that an integration or an integration package has: what the save did for it. The secret is kept whatever it says. Absent: the secret is only a secret."`
+}
+
 // SecretInput is the body of PUT /api/v0/secrets/{kind}/{name}.
 type SecretInput struct {
-	Value string `json:"value" doc:"The secret, as pasted: one line of 16 to 512 characters with no spaces, not only digits, and not only small letters and . _ : / -, so AgentBus can hide it wherever it would be written. Spaces and line ends around it are removed. It is kept on control and never shown, logged or recorded."`
+	Value string   `json:"value" doc:"The secret, as pasted: one line of 16 to 512 characters with no spaces, not only digits, and not only small letters and . _ : / -, so AgentBus can hide it wherever it would be written. Spaces and line ends around it are removed. It is kept on control and never shown, logged or recorded."`
+	Hosts []string `json:"hosts,omitempty" doc:"For the secret of an integration kept at any address but its package's own: each host the secret will go to, as you know them, such as github.example.com. Without them, or with others, the save is refused with 409, which names the hosts, and nothing is kept or sent. Not needed otherwise."`
 }
 
 const (
@@ -75,7 +81,7 @@ var (
 )
 
 var secretRoutes = []route{
-	{method: "GET", path: "/api/v0/secrets", op: "listSecrets", level: policy.Permissions, action: run.ActAdmin,
+	{method: "GET", path: "/api/v0/secrets", op: "listSecrets", level: policy.Permissions, in: inNone,
 		at:      atNothing,
 		tag:     "Settings",
 		summary: "List secrets",
@@ -83,7 +89,7 @@ var secretRoutes = []route{
 			noReadDoc + atRestDoc + "An API key or a Direct agent's turn only: which secrets are set is the owner's, at level permissions as their writes are, so a Copy or Sandbox turn gets 403 (0.7.3; before, any turn token read the names). No body is read.",
 		replies: []reply{ok(200, SecretList{}, "The secrets."), badRequest, fail(404, noSecrets), storeFailed},
 		serve:   plain((*API).listSecrets)},
-	{method: "PUT", path: "/api/v0/secrets/{kind}/{name}", op: "setSecret", level: policy.Permissions, action: run.ActAdmin,
+	{method: "PUT", path: "/api/v0/secrets/{kind}/{name}", op: "setSecret", level: policy.Permissions, in: inNone,
 		tag:     "Settings",
 		summary: "Set a secret",
 		doc: "Keep a secret under its name, in place of any value set before. " + secretNameDoc + " " +
@@ -93,13 +99,15 @@ var secretRoutes = []route{
 			"Model keys are secrets of kind model: model/anthropic (claude's access api), model/openai (codex's), model/gemini (agy's), model/openrouter (access openrouter) and model/xai (the xai provider). " +
 			"Control's relay sends each agent's model calls with its key, which the agent never holds (it gets a placeholder); a turn whose key is not set is refused before it starts with the name to set. A key is used only for its own vendor's host. " +
 			"The cockpit's Keys tab reads whether each is set from api_keys in GET /api/v0/subscriptions too. " +
-			"An integration's secret, integration/<name>, is used by its integration (POST /api/v0/integrations): set while that integration is kept, it binds the integration to the new version, so a call started before the set is refused and one after takes the new value. " +
+			"An integration's secret, integration/<name>, is used by its integration. When none is kept and an integration package has that name (GET /api/v0/integrations lists them in packages), saving it adds the integration: AgentBus reads the service's tools once with it and keeps the integration. That takes createIntegration on Integration::<name>; a caller whose key does not hold it keeps the secret and adds nothing, and why says so. " +
+			"Set while the integration is kept, it binds the integration to the new version, so a call started before the set is refused and one after takes the new value, and the service's tools are read once with it, which says whether it takes it; the tools read are served from then on, and a read that fails keeps those there were. " +
+			"integration on the reply says which integration it is, whether this save added it, and whether it is ready, and hosts names each host the token goes to. **An integration kept at any address but its package's own** may have been added by someone else, so its new secret is not taken on trust: send hosts, each host the secret will go to. Without them the save gets 409, which names them, and nothing is kept or sent. When the service refused the token or could not be reached, the reply is still 200: the secret is kept, and why says what happened. Save another, or add it later with POST /api/v0/integrations. The reply waits for the service, 30 seconds at most. " +
 			"The reply is the secret's status, with its new version, which ETag also carries. An API key or a Direct agent's turn only.",
 		body:    SecretInput{},
 		headers: secretWriteHeaders,
-		replies: []reply{ok(200, SecretStatus{}, "Kept."), badRequest, secretsMissing, secretChanged, secretNoMatch, secretNotKept},
+		replies: []reply{ok(200, SecretSaved{}, "Kept."), badRequest, secretsMissing, fail(http.StatusConflict, "The integration of that name is kept at an address that is not its package's own, and hosts does not name where the secret would go; error names the hosts. Nothing was kept or sent."), secretChanged, secretNoMatch, secretNotKept},
 		serve:   plain((*API).setSecret)},
-	{method: "DELETE", path: "/api/v0/secrets/{kind}/{name}", op: "removeSecret", level: policy.Permissions, action: run.ActAdmin,
+	{method: "DELETE", path: "/api/v0/secrets/{kind}/{name}", op: "removeSecret", level: policy.Permissions, in: inNone,
 		tag:     "Settings",
 		summary: "Remove a secret",
 		doc: "Forget a secret. " + secretNameDoc + " " +
@@ -213,6 +221,20 @@ func (a *API) listSecrets(w http.ResponseWriter, r *http.Request) {
 // secretIsAgentBusToken: a model key set to a token AgentBus minted.
 const secretIsAgentBusToken = "this value is a token of AgentBus, not the vendor's key, and AgentBus never sends one to a vendor; nothing was set"
 
+// readSecret is the secret a body carried in sent, which it empties, or false
+// once it has answered. Every route that takes a value reads it here, first of
+// all it does with the body: from then on this process hides it in all it
+// writes (credentials.NewValue), whatever the request comes to. A call_api that
+// carries one is recorded without it (event.WithoutSecret).
+func readSecret(w http.ResponseWriter, sent *string) (credentials.Value, bool) {
+	v, err := credentials.NewValue([]byte(*sent))
+	*sent = ""
+	if err != nil {
+		writeError(w, http.StatusBadRequest, credentials.ErrBadValue.Error())
+	}
+	return v, err == nil
+}
+
 func (a *API) setSecret(w http.ResponseWriter, r *http.Request) {
 	if a.cfg.Secrets == nil {
 		writeError(w, http.StatusNotFound, noSecrets)
@@ -227,10 +249,8 @@ func (a *API) setSecret(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "the body must be one JSON object with value")
 		return
 	}
-	v, err := credentials.NewValue([]byte(in.Value))
-	in.Value = ""
-	if err != nil {
-		writeError(w, http.StatusBadRequest, credentials.ErrBadValue.Error())
+	v, ok := readSecret(w, &in.Value)
+	if !ok {
 		return
 	}
 	// A model key that carries a token AgentBus minted is a paste mistake,
@@ -252,11 +272,16 @@ func (a *API) setSecret(w http.ResponseWriter, r *http.Request) {
 	// them.
 	integ, isInteg := strings.CutPrefix(n.String(), "integration/")
 	var s credentials.Status
-	var bindErr error
-	err = a.withLive(r, func() error {
+	var bindErr, elsewhere error
+	err := a.withLive(r, func() error {
 		if isInteg {
 			a.toolsMu.Lock()
 			defer a.toolsMu.Unlock()
+			// Under the lock: no integration is added or changed between
+			// the check and the set.
+			if elsewhere = a.goesElsewhere(integ, in.Hosts); elsewhere != nil {
+				return nil
+			}
 		}
 		var err error
 		s, err = a.cfg.Secrets.Set(n, v, credentials.Write{By: actorOf(r), Expect: expect})
@@ -265,6 +290,10 @@ func (a *API) setSecret(w http.ResponseWriter, r *http.Request) {
 		}
 		return err
 	})
+	if err == nil && elsewhere != nil {
+		writeError(w, http.StatusConflict, elsewhere.Error())
+		return
+	}
 	a.forgetKeyModels(n)
 	if err != nil {
 		secretWriteFailed(w, err)
@@ -274,9 +303,22 @@ func (a *API) setSecret(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "the secret was set, but the integration "+integ+" could not be bound to it: its calls are refused until the secret is set again, or the integration removed and added again")
 		return
 	}
+	out := SecretSaved{SecretStatus: secretStatus(s)}
+	if isInteg {
+		// After the set is made and recorded, and with no lock held: the
+		// service may take its time, and nothing here undoes the set.
+		out.Integration, err = a.savedSecret(r, integ, s.Version)
+		if writeRevoked(w, err) {
+			return
+		}
+		if err != nil {
+			out.Integration = &SecretIntegration{Name: integ, IntegrationState: IntegrationState{SecretSet: shown(true),
+				Why: "the secret was saved, but its integration could not be brought up to date with it; GET /api/v0/integrations says whether it is ready"}}
+		}
+	}
 	w.Header().Set("ETag", strconv.Quote(s.Version))
 	w.Header().Set("Access-Control-Expose-Headers", "ETag")
-	writeJSON(w, http.StatusOK, secretStatus(s))
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (a *API) removeSecret(w http.ResponseWriter, r *http.Request) {

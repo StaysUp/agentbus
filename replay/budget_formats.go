@@ -427,6 +427,11 @@ func (codex) context(m json.RawMessage) ([]json.RawMessage, json.RawMessage) { r
 // withStanding: codex's context items come with each fresh request (build).
 func (codex) withStanding(h *history, _ request) *history { return h }
 
+// withoutEarlierTools: codex's tools come with each request; its history announces none.
+func (codex) withoutEarlierTools(msgs []json.RawMessage) ([]json.RawMessage, error) {
+	return msgs, nil
+}
+
 // withoutThinking: reasoning items stay as the vendor sent them. OpenAI
 // documents that the API drops a reasoning item that follows a changed
 // prefix, not that the request fails (the reasoning guide, read 2026-11-29),
@@ -510,6 +515,11 @@ func (chatCompletions) summaryIn(m json.RawMessage) (string, json.RawMessage, bo
 
 // withStanding: OpenCode's system message comes with a fresh request (build).
 func (chatCompletions) withStanding(h *history, _ request) *history { return h }
+
+// withoutEarlierTools: OpenCode's tools come with each request; its history announces none.
+func (chatCompletions) withoutEarlierTools(msgs []json.RawMessage) ([]json.RawMessage, error) {
+	return msgs, nil
+}
 
 // withoutThinking: reasoning fields stay as the vendor sent them. The Chat
 // Completions format has no documented rule that a changed prefix fails a

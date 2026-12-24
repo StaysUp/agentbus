@@ -292,7 +292,7 @@ func (q *Queue) AskHomeBy(team, machine string, by *By) (Job, error) {
 	// cancelled, and stays until that caller drops it.
 	links := Links{ApplyBy: by}
 	job, _, err := q.createAt(team, KindHome, "", Spec{Machine: machine}, links, nil, "", nil, nil, func(tx *sql.Tx) error {
-		if err := live(tx, team, linkParents(links)); err != nil {
+		if _, err := askLive(tx, team, links); err != nil {
 			return err
 		}
 		return dropJobsTx(tx, team, KindHome, `cancel = ?`, 1)

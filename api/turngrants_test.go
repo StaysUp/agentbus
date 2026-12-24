@@ -11,7 +11,8 @@ import (
 // test with no queue: grants maps a token to the grant its turn's job would
 // give it (jobs.TurnGrant). A grant that names no owner gets the record's,
 // and one that names no mode gets its session's workspace's mode, as control
-// sets a turn job's mode from the workspace it runs in.
+// sets a turn job's mode from the workspace it runs in. Its chain is its key's,
+// with what its mode takes away, read at the door.
 func fakeTurns(st *store.Store, grants map[string]run.Grant) func(string) (run.Grant, bool) {
 	return func(tok string) (run.Grant, bool) {
 		g, ok := grants[tok]

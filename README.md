@@ -141,12 +141,32 @@ to be.
   model OpenRouter offers.
 - **AgentBus API keys,** for scripts and tools that call the API. The first `agentbus up` makes
   your first key and saves it in the data folder's `token` file. Make more with
-  `POST /api/v0/keys`, revoke any with `DELETE /api/v0/keys/{id}`. Revoking a key also revokes
-  the keys made below it and stops their running turns. Anyone with a key controls your agents.
+  `POST /api/v0/keys`, revoke any with `DELETE /api/v0/keys/{id}`. Revoking a key also ends
+  the keys and agents made below it. Turns it asked for still run. Anyone with a key controls your agents.
 - **The sign-in link.** `agentbus up` prints a one-time link to the cockpit. For a new one, run
   `agentbus open`. It also gets you back in if you revoke every key.
 
 Agents can also run on other machines (early): see `agentbus join --help`.
+
+To keep a Linux runner running, a systemd user unit, in
+`~/.config/systemd/user/agentbus-runner.service`. `ExecStart` is the command
+`agentbus join` printed, with the full path of `agentbus`, and `PATH` names the
+folders your agents' tools are in:
+
+```ini
+[Service]
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/agentbus runner -server https://your-control.example
+Restart=on-failure
+# The kernel may stop a turn's process for memory; keep the runner and the other turns.
+OOMPolicy=continue
+
+[Install]
+WantedBy=default.target
+```
+
+Then `systemctl --user enable --now agentbus-runner`, and `loginctl enable-linger` so it runs
+while you are logged out.
 
 ## Upgrading
 
@@ -155,8 +175,12 @@ Install again the way you installed, then restart `agentbus up`:
 - **Install script:** run the same `curl ... | sh` line. It replaces the binary.
 - **Homebrew:** `brew upgrade staysup/tap/agentbus`.
 
-Your data folder, sessions and settings stay as they are. If you run runners on other machines,
+Your sessions and settings stay as they are. If you run runners on other machines,
 upgrade them too: control refuses a runner on an older protocol.
+
+From before 0.7.3: stop agentbus and run `upgrade073 ~/.local/share/agentbus` once, then start again.
+The program comes with the release and copies your jobs database first. Until then the new version
+does not start on that folder, and it prints the command to run.
 
 From before 0.7.1: each runner keeps its own folder, `~/.local/share/agentbus-runner` (or
 `AGENTBUS_RUNNER_HOME`). `agentbus up` starts only once the machine's id and sign-in are moved there.

@@ -200,6 +200,9 @@ type turnRule struct {
 	forbid    []string
 	allowOnce []string
 	live      bool
+	// noHold: a Copy or Direct turn (settings.NoRules): forbid refuses, and
+	// nothing waits for a person.
+	noHold bool
 	// replaced: the turn's harness's replacements, on any turn with the
 	// tool server, guarded or not (replace).
 	replaced []harness.Replacement
@@ -207,8 +210,8 @@ type turnRule struct {
 
 // set records a live turn's rules. Every live turn gets an entry, even with
 // empty lists, so the gateway knows the turn is guarded and holds a command on
-// no list for a person.
-func (t *turnRules) set(session, turn string, allow, ask, forbid, allowOnce []string) {
+// no list for a person (noHold: runs it).
+func (t *turnRules) set(session, turn string, allow, ask, forbid, allowOnce []string, noHold bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.m == nil {
@@ -223,6 +226,7 @@ func (t *turnRules) set(session, turn string, allow, ask, forbid, allowOnce []st
 		forbid:    append([]string(nil), forbid...),
 		allowOnce: append([]string(nil), allowOnce...),
 		live:      true,
+		noHold:    noHold,
 	}
 }
 
@@ -286,11 +290,12 @@ func (e *Engine) Replaced(session, turn string) []harness.Replacement {
 }
 
 // Unlisted is the gateway's decision for a command of a live turn on none of
-// its lists: Ask, so it is held for a person. A turn that is not live is not
-// guarded, so a command on no list runs (Allow).
+// its lists: Ask, so it is held for a person. A Copy or Direct turn waits for
+// no one, and a turn that is not live is not guarded, so there a command on no
+// list runs (Allow).
 func (e *Engine) Unlisted(session, turn string) gateway.Decision {
 	r := e.turnRules.get(session, turn)
-	if !r.live {
+	if !r.live || r.noHold {
 		return gateway.Allow
 	}
 	return gateway.Ask

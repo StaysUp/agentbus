@@ -336,8 +336,6 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 	// It repeats the failed turn's message, so it keeps that message's id,
 	// and answers what that turn answered.
 	links := Links{Chain: j.Links.Chain, Retry: &Retry{Of: j.Turn, First: first, Try: try}, Message: j.Links.Message, Answers: j.Links.Answers}
-	sb, _ := json.Marshal(spec)
-	lb, _ := json.Marshal(stored(links))
 	specBytes, err := spec.asked().hashBytes()
 	if err != nil {
 		return "", err
@@ -351,18 +349,24 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 	if j.Tree != "" {
 		tree = j.Tree
 	}
-	// A turn of a revoked key's tree is not continued: it ends as it would
-	// with no tries left.
-	if err := live(tx, j.Team, linkParents(links)); errors.Is(err, ErrTreeRevoked) {
+	// It carries the key of the turn it continues (keyof.go), a name for the
+	// record, and its agent's, after the hash. With its agent's ended the turn
+	// is not continued: it ends as it would with no tries left (live.go).
+	if links.KeyID, links.KeyName, err = keyOf(tx, j.Team, links); err != nil {
+		return "", err
+	}
+	if spec.AgentKey, err = keyOfAgent(tx, spec); errors.Is(err, ErrNoAgentKey) {
 		return ReasonUnreachable, nil
 	} else if err != nil {
 		return "", err
 	}
-	// It carries the key of the turn it continues (keyof.go), after the hash.
-	if links.KeyID, links.KeyName, err = keyOf(tx, j.Team, links); err != nil {
+	if err := live(tx, j.Team, []string{spec.AgentKey}); errors.Is(err, ErrTreeRevoked) {
+		return ReasonUnreachable, nil
+	} else if err != nil {
 		return "", err
 	}
-	lb, _ = json.Marshal(stored(links))
+	sb, _ := json.Marshal(spec)
+	lb, _ := json.Marshal(stored(links))
 	at := nanos(now)
 	// The go-on turn acts for the owner the ended one did.
 	if _, err := tx.Exec(`INSERT INTO jobs(id, team, kind, state, request_hash, spec, links, turn, session, created, updated, tree, not_before, owner)

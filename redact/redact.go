@@ -105,7 +105,10 @@ var Shapes = []Shape{
 	// hf_hub_download and npm_config_cache have an _ inside the run.
 	{"a Hugging Face token", regexp.MustCompile(`(?:\b|_)hf_[A-Za-z0-9]{30,}`), false},
 	{"an npm token", regexp.MustCompile(`(?:\b|_)npm_[A-Za-z0-9]{30,}`), false},
-	{"a Slack token", regexp.MustCompile(`(?:\b|_)xox[abeoprs]-[A-Za-z0-9-]{10,}`), false},
+	// Bot, user and other xox?- tokens, and app-level tokens in the form
+	// Slack issues them, with a version digit (xapp-1-...): xapp- alone is
+	// also Linux Mint's XApp (xapp-sn-watcher, xapp-gtk3-module).
+	{"a Slack token", regexp.MustCompile(`(?:\b|_)(?:xox[abeoprs]-|xapp-[0-9]-)[A-Za-z0-9-]{10,}`), false},
 	// Secret (sk_) and restricted (rk_) keys, live and test.
 	{"a Stripe key", regexp.MustCompile(`(?:\b|_)(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}`), false},
 	// These four rows have no \b at either end (found in review, 2026-12-14):
