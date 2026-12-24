@@ -1,0 +1,1 @@
+- **GPT-5.6 Terra turn costs are included in estimated spend.**
