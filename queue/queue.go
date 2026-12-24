@@ -1376,7 +1376,7 @@ func openOn(driver, path string, now func() time.Time, owner ids.OwnerID) (*Queu
 			return nil, fmt.Errorf("queue: migrate sessions to copies: %w", err)
 		}
 	}
-	if _, err := db.Exec(schema + loginsSchema + notesSchema + checkpointAsksSchema + updateAsksSchema + KeysSchema + AgentsSchema); err != nil {
+	if _, err := db.Exec(schema + loginsSchema + notesSchema + checkpointAsksSchema + updateAsksSchema + KeysSchema + AgentsSchema + IntegrationsSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("queue: create tables: %w", err)
 	}

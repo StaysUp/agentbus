@@ -5,11 +5,18 @@ package queue
 // a program the person runs once makes it (tools/upgrade073). A file says it
 // has the shape by one row of meta, written as the file is made, so a file with
 // tables and no such row is from before.
+//
+// The mark says the agents and the keys are here, and no more. A table a later
+// build of 0.7.3 adds, such as the integrations' (integrations.go), is made as
+// the file is opened, so a file with the mark and without that table is whole
+// from its next Open on. What such a build of main kept elsewhere is a fact of
+// its own: IntegrationsFileKey.
 
 import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"time"
 )
 
@@ -18,6 +25,31 @@ const (
 	ShapeKey = "shape"
 	Shape    = "0.7.3"
 )
+
+// IntegrationsFileKey is the row of meta that says which integrations.json was
+// brought into this jobs.db: the SHA-256 of the file, in hex. Builds of main
+// before 0.7.3 kept the integrations in that file; no release did. The one-time
+// upgrade (tools/upgrade073) brings it in and writes the row, and the service
+// does not start beside a file no row names.
+const IntegrationsFileKey = "integrations.json"
+
+// IntegrationsFilePath is where that file is in the data folder.
+var IntegrationsFilePath = filepath.Join("integrations", "integrations.json")
+
+// IntegrationsFile is that row of the jobs.db at path, "" for none. It changes
+// nothing.
+func IntegrationsFile(path string) (string, error) {
+	db, err := OpenFile(path, true)
+	if err != nil {
+		return "", err
+	}
+	defer db.Close()
+	var v string
+	if err := db.QueryRow(`SELECT value FROM meta WHERE key = ?`, IntegrationsFileKey).Scan(&v); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("queue: read meta: %w", err)
+	}
+	return v, nil
+}
 
 // ErrNotUpgraded: the file is from before 0.7.3.
 var ErrNotUpgraded = errors.New("queue: the data is from before " + Shape)

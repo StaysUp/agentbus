@@ -24,6 +24,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/integrationrow"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
@@ -104,6 +105,8 @@ func dueEvent(d queue.Due) event.Event {
 		return machineEvent(d)
 	case queue.DueAgentChanged:
 		return agentChanged(d)
+	case queue.DueIntegrationChanged:
+		return integrationChanged(d)
 	case queue.DueKeyMade:
 		return keyEvent("evt_kc_", event.KeyCreated, d.APIKey, byOf(d.Actor), time.Unix(0, d.At))
 	case queue.DueKeyUpdated:
@@ -141,15 +144,29 @@ func dueEvent(d queue.Due) event.Event {
 // agentChanged is the settings.changed of a change of a saved agent. It has no
 // settings version: the agents are not kept with the settings.
 func agentChanged(d queue.Due) event.Event {
-	e := event.Event{ID: d.ID, Kind: event.SettingsChanged, Time: time.Unix(0, d.At).UTC(), Setting: settings.SettingAgents,
-		Keys: d.Change.Keys, By: byOf(d.Change.By)}
-	if len(d.Change.Package) > 0 {
-		var from event.PackageRef
-		if json.Unmarshal(d.Change.Package, &from) == nil && from.Package != "" {
-			e.Package = &from
-		}
+	return event.Event{ID: d.ID, Kind: event.SettingsChanged, Time: time.Unix(0, d.At).UTC(), Setting: settings.SettingAgents,
+		Keys: d.Change.Keys, By: byOf(d.Change.By), Package: packageOf(d.Change.Package)}
+}
+
+// integrationChanged is the integration.added or integration.removed of an add
+// or a removal. Its id is the change's own: a name is added more than once.
+func integrationChanged(d queue.Due) event.Event {
+	c := d.Integration
+	e := event.Event{ID: d.ID, Kind: event.IntegrationAdded, Time: time.Unix(0, d.At).UTC(), Integration: c.Name, By: byOf(c.By), Package: packageOf(c.Package)}
+	if c.Kind == integrationrow.Removed {
+		e.Kind = event.IntegrationRemoved
 	}
 	return e
+}
+
+// packageOf reads the package something was made from, as it was kept with it;
+// nil for none.
+func packageOf(raw json.RawMessage) *event.PackageRef {
+	var from event.PackageRef
+	if len(raw) == 0 || json.Unmarshal(raw, &from) != nil || from.Package == "" {
+		return nil
+	}
+	return &from
 }
 
 // byOf reads who made a change, as it was kept with it. One that names nobody

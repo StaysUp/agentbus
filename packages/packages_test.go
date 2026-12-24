@@ -330,53 +330,53 @@ func TestFirstLine(t *testing.T) {
 	}
 }
 
-// An integration package: its spec is the integration's create body, with
-// $inputs.<name> at any depth; the check reads it as integration.Check
-// does, and FillIntegration makes the create body from the caller's inputs.
+// An integration package fixes all its integration is: Integration makes it from
+// the package alone, and the check refuses inputs and any expression.
 func TestIntegrationPackage(t *testing.T) {
 	data, err := os.ReadFile("testdata/registry/integrations/github.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := CheckFile("integrations/github.yaml", data)
+	set, err := Load(os.DirFS("testdata/registry"), SourceBuiltin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A package plus a secret, and nothing else: no input is needed, and a
-	// repository is none of them.
-	if _, r := FillIntegration(p, nil); r != nil {
-		t.Fatalf("no inputs: %v", r)
+	if _, ok := set.Integration("gitlab"); ok {
+		t.Fatal("an integration of no package")
 	}
-	if _, r := FillIntegration(p, raw(map[string]string{"repo": "o/r"})); r == nil || r.Field != "with.repo" {
-		t.Fatalf("a repository: %v", r)
+	rec, ok := set.Integration("github")
+	if !ok {
+		t.Fatal("no github")
 	}
-	in, r := FillIntegration(p, raw(map[string]string{"mcp_endpoint": "http://127.0.0.1:9/mcp"}))
-	if r != nil {
-		t.Fatal(r)
-	}
-	if in.MCP.Repository != "{owner}/{repo}" || in.MCP.Tools["update_pull_request"] != "" {
-		t.Fatalf("repository %q, tools %v", in.MCP.Repository, in.MCP.Tools)
+	kinds := map[string]string{}
+	for _, tool := range rec.MCP.Tools {
+		kinds[tool.Name] = tool.Kind
 	}
 	// git is the git form, which names no branch: what a push may do is
 	// GitHub's to say. The package has no http form.
-	if in.Name != "github" || in.MCP.Endpoint != "http://127.0.0.1:9/mcp" || in.HTTP != nil || in.Git == nil || in.Git.Endpoint != "https://github.com" ||
-		in.MCP.Tools["create_pull_request"] != "tool:send" || in.MCP.Tools["get_job_logs"] != "tool:read" ||
-		in.MCP.Tools["merge_pull_request"] != "" || in.MCP.Tools["push_files"] != "" || in.MCP.Tools["create_branch"] != "" || in.Git.User != "x-access-token" {
-		t.Fatalf("filled %+v %+v %+v", in, in.MCP, in.Git)
+	if rec.Name != "github" || rec.Secret != "integration/github" || rec.From.Package != "github" || rec.From.Version != 6 ||
+		rec.MCP.Endpoint != "https://api.githubcopilot.com/mcp/" || rec.MCP.Repository != "{owner}/{repo}" || rec.HTTP != nil ||
+		rec.Git == nil || rec.Git.Endpoint != "https://github.com" || rec.Git.User != "x-access-token" ||
+		kinds["create_pull_request"] != "tool:send" || kinds["get_job_logs"] != "tool:read" || kinds["update_pull_request"] != "" ||
+		kinds["merge_pull_request"] != "" || kinds["push_files"] != "" || kinds["create_branch"] != "" {
+		t.Fatalf("made %+v %+v %+v", rec, rec.MCP, rec.Git)
 	}
-	if _, r := FillIntegration(p, raw(map[string]string{"mcp_endpoint": "http://evil.example/mcp"})); r == nil || r.Field != "spec.mcp.endpoint" {
-		t.Fatalf("an http endpoint off loopback: %v", r)
+	// Each is a new one: what one caller writes into it is not in the next.
+	rec.MCP.Tools[0].Inputs = map[string]any{}
+	if again, _ := set.Integration("github"); again.MCP.Tools[0].Inputs != nil {
+		t.Error("two callers share one integration")
 	}
-	if _, r := FillIntegration(p, raw(map[string]string{"nope": "x"})); r == nil || r.Field != "with.nope" {
-		t.Fatalf("an unknown input: %v", r)
-	}
+	const inputs = "inputs:\n  type: object\n  properties:\n    at: {type: string, default: https://github.com}\nspec:\n"
 	for _, c := range []struct{ name, from, to, field string }{
 		{"a credential header", "X-MCP-Tools:", "Authorization:", "spec.mcp.headers.Authorization"},
 		{"a header named as a secret", "X-MCP-Tools:", "X-Api-Key:", "spec.mcp.headers.X-Api-Key"},
 		{"a kind it does not know", "get_me: tool:read", "get_me: tool:admin", "spec.mcp.tools.get_me"},
 		{"a branch list, which no git form has", "    user: x-access-token\n", "    user: x-access-token\n    push: [refs/heads/agent/*]\n", "spec"},
 		{"a user it does not take", "user: x-access-token", "user: a:b", "spec.git.user"},
-		{"an unused input", "endpoint: $inputs.git_endpoint", "endpoint: https://github.com", "inputs.properties.git_endpoint"},
+		{"inputs", "spec:\n", inputs, "inputs"},
+		{"an input for an address", "endpoint: https://github.com", "endpoint: $inputs.at", "spec.git.endpoint"},
+		{"an input for a header", "X-MCP-Tools: get_me", "X-MCP-Tools: $inputs.tools", "spec.mcp.headers.X-MCP-Tools"},
+		{"an http address off loopback", "https://api.githubcopilot.com", "http://api.githubcopilot.com", "spec.mcp.endpoint"},
 		{"a field its mcp has not", "    repository:", "    checks: {}\n    repository:", "spec"},
 		{"a repository that names no argument", "\"{owner}/{repo}\"", "owner/repo", "spec.mcp.repository"},
 		{"a name of its own", "  name: github\n", "  name: hub\n", "spec.name"},

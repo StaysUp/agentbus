@@ -22,6 +22,7 @@ import (
 
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/integration"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/store"
 )
@@ -46,13 +47,12 @@ type SecretStatus struct {
 // SecretSaved is the answer to PUT /api/v0/secrets/{kind}/{name}.
 type SecretSaved struct {
 	SecretStatus
-	Integration *SecretIntegration `json:"integration,omitempty" doc:"For a secret integration/<name> that an integration or an integration package has: what the save did for it. The secret is kept whatever it says. Absent: the secret is only a secret."`
+	Integration *SecretIntegration `json:"integration,omitempty" doc:"For a secret integration/<name>: the integration that takes it, and whether it is ready with it."`
 }
 
 // SecretInput is the body of PUT /api/v0/secrets/{kind}/{name}.
 type SecretInput struct {
-	Value string   `json:"value" doc:"The secret, as pasted: one line of 16 to 512 characters with no spaces, not only digits, and not only small letters and . _ : / -, so AgentBus can hide it wherever it would be written. Spaces and line ends around it are removed. It is kept on control and never shown, logged or recorded."`
-	Hosts []string `json:"hosts,omitempty" doc:"For the secret of an integration kept at any address but its package's own: each host the secret will go to, as you know them, such as github.example.com. Without them, or with others, the save is refused with 409, which names the hosts, and nothing is kept or sent. Not needed otherwise."`
+	Value string `json:"value" doc:"The secret, as pasted: one line of 16 to 512 characters with no spaces, not only digits, and not only small letters and . _ : / -, so AgentBus can hide it wherever it would be written. Spaces and line ends around it are removed. It is kept on control and never shown, logged or recorded."`
 }
 
 const (
@@ -99,13 +99,14 @@ var secretRoutes = []route{
 			"Model keys are secrets of kind model: model/anthropic (claude's access api), model/openai (codex's), model/gemini (agy's), model/openrouter (access openrouter) and model/xai (the xai provider). " +
 			"Control's relay sends each agent's model calls with its key, which the agent never holds (it gets a placeholder); a turn whose key is not set is refused before it starts with the name to set. A key is used only for its own vendor's host. " +
 			"The cockpit's Keys tab reads whether each is set from api_keys in GET /api/v0/subscriptions too. " +
-			"An integration's secret, integration/<name>, is used by its integration. When none is kept and an integration package has that name (GET /api/v0/integrations lists them in packages), saving it adds the integration: AgentBus reads the service's tools once with it and keeps the integration. That takes createIntegration on Integration::<name>; a caller whose key does not hold it keeps the secret and adds nothing, and why says so. " +
-			"Set while the integration is kept, it binds the integration to the new version, so a call started before the set is refused and one after takes the new value, and the service's tools are read once with it, which says whether it takes it; the tools read are served from then on, and a read that fails keeps those there were. " +
-			"integration on the reply says which integration it is, whether this save added it, and whether it is ready, and hosts names each host the token goes to. **An integration kept at any address but its package's own** may have been added by someone else, so its new secret is not taken on trust: send hosts, each host the secret will go to. Without them the save gets 409, which names them, and nothing is kept or sent. When the service refused the token or could not be reached, the reply is still 200: the secret is kept, and why says what happened. Save another, or add it later with POST /api/v0/integrations. The reply waits for the service, 30 seconds at most. " +
+			"An integration's secret, integration/<name>, is the setting of an integration that is added (POST /api/v0/integrations). It adds none: with no integration of that name the set gets 409, and nothing is kept or sent. " +
+			"It goes to the addresses the integration's package names in this release, and to no other; hosts on the reply names them. " +
+			"The set binds the integration to the new version, so a call started before the set is refused and one after takes the new value, and the service's tools are read once with it, which says whether it takes it; the tools read are served from then on, and a read that fails keeps those there were. " +
+			"integration on the reply says whether it is ready. When the service refused the token or could not be reached, the reply is still 200: the secret is kept, and why says what happened. Set it again to try again. The reply waits for the service, 30 seconds at most. " +
 			"The reply is the secret's status, with its new version, which ETag also carries. An API key or a Direct agent's turn only.",
 		body:    SecretInput{},
 		headers: secretWriteHeaders,
-		replies: []reply{ok(200, SecretSaved{}, "Kept."), badRequest, secretsMissing, fail(http.StatusConflict, "The integration of that name is kept at an address that is not its package's own, and hosts does not name where the secret would go; error names the hosts. Nothing was kept or sent."), secretChanged, secretNoMatch, secretNotKept},
+		replies: []reply{ok(200, SecretSaved{}, "Kept."), badRequest, secretsMissing, fail(http.StatusConflict, "For integration/<name>: no integration of that name is added, it takes no secret, or its package is not in this release; error says which. Nothing was kept or sent."), secretChanged, secretNoMatch, secretNotKept},
 		serve:   plain((*API).setSecret)},
 	{method: "DELETE", path: "/api/v0/secrets/{kind}/{name}", op: "removeSecret", level: policy.Permissions, in: inNone,
 		tag:     "Settings",
@@ -265,51 +266,63 @@ func (a *API) setSecret(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// An integration's secret, set while the integration is kept, binds it
-	// to the new version (integration.Record.SecretVersion), in one step
-	// with the set: no remove or add of the integration comes between. The
-	// lock is taken inside withLive, in the order an add and a remove take
-	// them.
+	// An integration's secret is its setting: with no integration to take it,
+	// none is kept. The set binds the integration to the new version
+	// (integration.Record.SecretVersion), in one step: no remove or add of it
+	// comes between.
 	integ, isInteg := strings.CutPrefix(n.String(), "integration/")
 	var s credentials.Status
-	var bindErr, elsewhere error
-	err := a.withLive(r, func() error {
-		if isInteg {
-			a.toolsMu.Lock()
-			defer a.toolsMu.Unlock()
-			// Under the lock: no integration is added or changed between
-			// the check and the set.
-			if elsewhere = a.goesElsewhere(integ, in.Hosts); elsewhere != nil {
-				return nil
-			}
-		}
+	var err error
+	made := false
+	set := func() (string, error) {
 		var err error
 		s, err = a.cfg.Secrets.Set(n, v, credentials.Write{By: actorOf(r), Expect: expect})
-		if err == nil && isInteg {
-			bindErr = a.cfg.Integrations.Bind(integ, s.Version)
-		}
-		return err
-	})
-	if err == nil && elsewhere != nil {
-		writeError(w, http.StatusConflict, elsewhere.Error())
-		return
+		made = err == nil
+		return s.Version, err
+	}
+	switch {
+	case !isInteg:
+		err = a.withLive(r, func() error { _, err := set(); return err })
+	case a.cfg.Integrations == nil:
+		err = integration.ErrNotFound
+	default:
+		err = a.cfg.Integrations.Bind(integrationCaller(r), integ, set)
 	}
 	a.forgetKeyModels(n)
-	if err != nil {
+	switch {
+	case err == nil:
+	case made:
+		writeError(w, http.StatusInternalServerError, "the secret was set, but the integration "+integ+" could not be bound to it: its calls are refused until the secret is set again, or the integration removed and added again")
+		return
+	case errors.Is(err, integration.ErrNotFound):
+		writeError(w, http.StatusConflict, "no integration "+integ+" is added, so nothing was kept or sent: add it first with POST /api/v0/integrations, then set its secret")
+		return
+	case errors.Is(err, integration.ErrGone):
+		writeError(w, http.StatusConflict, "the integration "+integ+" has no package in this release of AgentBus, so nothing was kept or sent: it can only be removed")
+		return
+	case errors.Is(err, integration.ErrNoSecret):
+		writeError(w, http.StatusConflict, "the integration "+integ+" takes no secret, so nothing was kept or sent")
+		return
+	default:
 		secretWriteFailed(w, err)
 		return
 	}
-	if bindErr != nil {
-		writeError(w, http.StatusInternalServerError, "the secret was set, but the integration "+integ+" could not be bound to it: its calls are refused until the secret is set again, or the integration removed and added again")
-		return
-	}
 	out := SecretSaved{SecretStatus: secretStatus(s)}
-	if isInteg {
+	if rec, kept := a.cfg.Integrations.Get(integ); isInteg && kept {
 		// After the set is made and recorded, and with no lock held: the
 		// service may take its time, and nothing here undoes the set.
-		out.Integration, err = a.savedSecret(r, integ, s.Version)
+		now, err := a.checkIntegration(r, rec)
 		if writeRevoked(w, err) {
 			return
+		}
+		out.Integration = &SecretIntegration{Name: now.Name, Title: now.Title, Hosts: now.Hosts(), ToolsRead: now.ToolsRead, IntegrationState: now.IntegrationState}
+		// The version kept, not the one shown: a caller who may not list
+		// secrets is shown none.
+		if last, _ := a.cfg.Integrations.Get(integ); err == nil && last.SecretVersion != s.Version {
+			// Another set, or a removal, came since: what is kept now says
+			// nothing of this value.
+			out.Integration = &SecretIntegration{Name: integ, IntegrationState: IntegrationState{
+				Why: "the secret was set again or removed since this one was saved; GET /api/v0/integrations says whether it is ready"}}
 		}
 		if err != nil {
 			out.Integration = &SecretIntegration{Name: integ, IntegrationState: IntegrationState{SecretSet: shown(true),

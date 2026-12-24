@@ -25,6 +25,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -66,7 +67,27 @@ func upgraded(home string) error {
 	if errors.Is(err, queue.ErrNotUpgraded) {
 		return fmt.Errorf("the data folder %s is from before agentbus 0.7.3: run upgrade073, which comes with this release, with your data folder (%s %q), then start again", home, upgradeProgram(self()), home)
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	// A build of main before 0.7.3 kept the integrations in a file of its own.
+	// It is never passed over in silence: upgrade073 brings it in, and says in
+	// jobs.db which file it read.
+	b, err := os.ReadFile(filepath.Join(home, queue.IntegrationsFilePath))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("%s could not be read, and it may hold integrations: %w", filepath.Join(home, queue.IntegrationsFilePath), err)
+	}
+	read, err := queue.IntegrationsFile(path)
+	if err != nil {
+		return err
+	}
+	if sum := sha256.Sum256(b); read != hex.EncodeToString(sum[:]) {
+		return fmt.Errorf("the data folder %s keeps integrations in %s, as a test build of agentbus wrote them, and this one keeps them in jobs.db: run upgrade073, which comes with this release, with your data folder (%s %q), then start again", home, queue.IntegrationsFilePath, upgradeProgram(self()), home)
+	}
+	return nil
 }
 
 // upgradeProgram is upgrade073 as the person can run it: by its path when it is

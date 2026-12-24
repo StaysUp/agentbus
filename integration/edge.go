@@ -123,7 +123,7 @@ func (e *Edge) secretFor(rec Record) (credentials.Name, string, error) {
 	}
 	switch {
 	case rec.SecretVersion == "":
-		return credentials.Name{}, "", &Refused{Why: "the integration is bound to no version of its secret; remove it and add it again", NotSent: true}
+		return credentials.Name{}, "", &Refused{Why: "the integration has not taken the secret " + n.String() + "; the person sets it again with PUT /api/v0/secrets/" + n.String(), NotSent: true}
 	case st.Version != rec.SecretVersion:
 		return credentials.Name{}, "", &Refused{Why: "the secret " + n.String() + " " + credentials.NotBound, NotSent: true}
 	}
@@ -151,25 +151,13 @@ func (e *Edge) secretStatus(rec Record) (credentials.Name, credentials.Status, e
 	return n, st, nil
 }
 
-// Bind is rec bound to the version of its secret kept now: an add binds
-// the record it keeps, and a set of the secret while it is kept binds it
-// again. Every call of rec takes that version only (secretFor).
-func (e *Edge) Bind(rec Record) (Record, error) {
-	if rec.Secret == "" {
-		return rec, nil // its server takes none
-	}
-	_, st, err := e.secretStatus(rec)
-	if err != nil {
-		return rec, err
-	}
-	rec.SecretVersion = st.Version
-	return rec, nil
-}
-
-// Usable says why no call of rec can leave now, or nil: its secret is not
-// set, cannot be used, or is not the version rec is bound to. It sends
-// nothing.
+// Usable says why no call of rec can leave now, or nil: its package is gone, or
+// its secret is not set, cannot be used, or is not the version rec is bound to.
+// It sends nothing.
 func (e *Edge) Usable(rec Record) error {
+	if rec.Gone() {
+		return &Refused{Why: "this release of AgentBus has no integration package " + rec.Name + ", so nothing says where its calls go; the person can remove it with DELETE /api/v0/integrations/" + rec.Name, NotSent: true}
+	}
 	if rec.Secret == "" {
 		return nil
 	}

@@ -440,7 +440,6 @@ func TestOpenServerGetsNoSecret(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := &Edge{Secrets: secrets(t), Version: "test"}
-	rec = bound(t, e, rec)
 	if rec.Secret != "" || rec.SecretVersion != "" || e.Usable(rec) != nil {
 		t.Fatalf("record %+v", rec)
 	}
@@ -461,13 +460,14 @@ func TestOpenServerGetsNoSecret(t *testing.T) {
 	}
 }
 
-// bound is rec bound to the secret e keeps now, as an add binds it.
+// bound is rec bound to the secret e keeps now, as a set of it binds it.
 func bound(t *testing.T, e *Edge, rec Record) Record {
 	t.Helper()
-	rec, err := e.Bind(rec)
+	_, st, err := e.secretStatus(rec)
 	if err != nil {
 		t.Fatal(err)
 	}
+	rec.SecretVersion = st.Version
 	return rec
 }
 

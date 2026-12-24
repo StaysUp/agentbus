@@ -74,7 +74,8 @@ func (e Event) Redacted() Event {
 
 // WithoutSecret is input, a tool's, with the value of a secret it sends to
 // AgentBus's API hidden: value in the body of a call_api on
-// /api/v0/secrets/... or /api/v0/integrations, the two routes that take one.
+// /api/v0/secrets/..., the route that takes one, or /api/v0/integrations, which
+// refuses one: an agent may send it there by mistake.
 // The call is recorded as the model asks for it, before control has read the
 // value, and one that is held or refused never brings it there; so it is known
 // here by its place. The input is decoded and its names compared as the routes

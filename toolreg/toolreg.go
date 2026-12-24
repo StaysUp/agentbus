@@ -728,7 +728,9 @@ func (r *Registry) list() []Tool {
 		seen[d.Name] = true
 	}
 	for _, t := range r.integrations {
-		if !seen[t.Name] {
+		// A tool a person added has its name before a later release's package
+		// may give it to an integration.
+		if _, theirs := r.added[t.Name]; !theirs && !seen[t.Name] {
 			out = append(out, t)
 			seen[t.Name] = true
 		}

@@ -22,7 +22,7 @@ import (
 
 const integrationGitDoc = "The integration's git repositories, for git itself: a git remote is $AGENTBUS_URL<remote><owner>/<repo>.git, where GET /api/v0/integrations/{id} names remote, a path. Send the turn's own token as a bearer token (git: http.extraHeader). It takes git's smart HTTP on <owner>/<repo>.git and nothing else: GET info/refs with service=git-upload-pack or service=git-receive-pack, POST git-upload-pack and POST git-receive-pack. " +
 	"Control passes each request on to the service with the integration's secret added, and the answer back, each as it comes: it never reads git's protocol, holds no repository, and bounds neither size nor time. At most 16 requests of one turn or key are under way at once, and 128 on the service: one more is 429, and nothing leaves. " +
-	"What a push may do is the service's to say, by its own rules (GitHub: rulesets) and the token's rights; AgentBus checks no branch, tag, delete or forced push. Set them before you add the integration. " +
+	"What a push may do is the service's to say, by its own rules (GitHub: rulesets) and the token's rights; AgentBus checks no branch, tag, delete or forced push. Set them before you set its secret. " +
 	"The rules decide each request before anything leaves and before its body is read: a clone, a fetch and a refs list as <integration>_git_read, a push as <integration>_git_push. Allow passes it, ask holds it for a person and shows the repository, forbid refuses it. The refs list git reads before a push changes nothing, so it is a read, and an ask on pushes asks at the push itself; where the rules forbid the push, its refs list is refused too, since git shows the words of a refused refs list and only the status of a refused push. git sends a push over its http.postBuffer (1 MiB) as two requests, an empty one first, so an ask holds each. " +
 	"Of the request only Content-Type, Accept, Content-Encoding and Git-Protocol go on, each in the shape git sends it. Of the answer only a 2xx with git's own Content-Type comes back, with that type and Cache-Control: no-cache; anything else is fixed words in plain text, never the service's body or headers. A redirect is never followed. " +
 	"Recorded as integration.requested and integration.completed, with the repository, the service's status and the bytes each way. A 200 on a push does not say the service took it: a refused branch is a 200 too. git's own answer says that, and AgentBus does not read it. " +
@@ -34,7 +34,7 @@ var (
 		fail(http.StatusNotFound, "No such integration, it has no git form, the path is not git's smart HTTP on <owner>/<repo>.git, or the service has no such repository the token can see; the body says which."),
 		fail(http.StatusUnsupportedMediaType, "The request's Content-Type or Content-Encoding is not one git sends."),
 		fail(http.StatusTooManyRequests, "Too many git requests are under way: 16 of this turn or key, or 128 on this service; the body says which. Nothing left."),
-		fail(http.StatusBadGateway, "The secret cannot be used, the service refused the token (401), could not be reached, sent the request elsewhere, or answered with something that is not git's; the body says which. Never 401 for the service's own, which would make git ask for a password.")}
+		fail(http.StatusBadGateway, "The integration is not ready, such as with no secret set, and nothing was sent; or the service refused the token (401), could not be reached, sent the request elsewhere, or answered with something that is not git's; the body says which. Never 401 for the service's own, which would make git ask for a password.")}
 )
 
 // gitTurnEnded is a request whose turn or token ended before it left.
@@ -48,8 +48,12 @@ func (a *API) integrationGit(w http.ResponseWriter, r *http.Request, id string) 
 		return
 	}
 	rec, ok := a.cfg.Integrations.Get(id)
-	if !ok || rec.Git == nil {
+	if !ok || rec.Git == nil && !rec.Gone() {
 		gitError(w, http.StatusNotFound, noIntegration)
+		return
+	}
+	if rec.Gone() {
+		gitError(w, http.StatusBadGateway, a.unready(callerOf(r), rec))
 		return
 	}
 	_, escaped, _ := strings.Cut(strings.TrimPrefix(r.URL.EscapedPath(), integrationPrefix+"/"), "/git/")
@@ -80,7 +84,7 @@ func (a *API) integrationGit(w http.ResponseWriter, r *http.Request, id string) 
 		part, kind = integration.GitPush, integration.KindSend
 	}
 	name := integration.ToolName(rec.Name, part)
-	if ok, res := a.gateIntegration(r, c, name, map[string]any{"repository": rt.Repo}); !ok {
+	if ok, res := a.gateIntegration(r, c, name, map[string]any{"repository": rt.Repo}, a.unready(c, rec)); !ok {
 		status := res.status
 		if status == 0 {
 			status = http.StatusForbidden
@@ -136,7 +140,7 @@ func (a *API) integrationGit(w http.ResponseWriter, r *http.Request, id string) 
 			// Never a clean end: git would read what it got as whole.
 			panic(http.ErrAbortHandler)
 		}
-		gitError(w, ref.Status, ref.Why)
+		gitError(w, ref.Status, a.told(c, rec, ref))
 	default:
 		ic.completed(sent.Status, sent.Down, "the call through the integration failed")
 		panic(http.ErrAbortHandler)
