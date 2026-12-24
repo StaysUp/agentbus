@@ -89,7 +89,10 @@ leaves the box: model calls, tools, delivery.
 
 17. **References first.** Before designing a core piece, read how existing
     systems solved the same problem, and say in one line what we take and why
-    ours differs.
+    ours differs. References are also the drift check: a feature that goes
+    against how they solve the same problem is changed, or the difference is
+    justified in writing. They do not design the product; they show when we
+    drift.
 18. **Fix the root cause.** No defensive backstop on top of a root fix.
 19. **When one area keeps failing review, replace the mechanism.** If two review
     rounds in a row find new problems of the same shape, stop patching: find the
