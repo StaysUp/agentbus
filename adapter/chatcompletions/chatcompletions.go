@@ -19,7 +19,6 @@
 package chatcompletions
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -439,8 +438,7 @@ func isStream(contentType string, body []byte) bool {
 	if contentType != "" {
 		return false
 	}
-	b := bytes.TrimLeft(body, " \t\r\n")
-	return bytes.HasPrefix(b, []byte("event:")) || bytes.HasPrefix(b, []byte("data:")) || bytes.HasPrefix(b, []byte(":"))
+	return adapter.OpensStream(body)
 }
 
 // errorText reads an error body: OpenAI's and llama-server's
@@ -614,19 +612,9 @@ func readStream(body []byte) ([]event.Event, error) {
 	calls := map[int]*toolCall{}
 	streamErr := ""
 
-	sc := bufio.NewScanner(bytes.NewReader(body))
-	sc.Buffer(make([]byte, 64*1024), 64*1024*1024)
-	for sc.Scan() {
-		data, ok := strings.CutPrefix(sc.Text(), "data:")
-		if !ok {
-			continue
-		}
-		data = strings.TrimSpace(data)
-		if data == "[DONE]" {
+	for se := range adapter.StreamEvents(body) {
+		if adapter.StreamDone(se.Data) {
 			break
-		}
-		if data == "" {
-			continue
 		}
 		var ch struct {
 			Model   string `json:"model"`
@@ -651,7 +639,7 @@ func readStream(body []byte) ([]event.Event, error) {
 			ServiceTier string          `json:"service_tier"`
 			Error       json.RawMessage `json:"error"`
 		}
-		if err := json.Unmarshal([]byte(data), &ch); err != nil {
+		if err := json.Unmarshal(se.Data, &ch); err != nil {
 			return u.Events(), fmt.Errorf("chat completions stream chunk: %w", err)
 		}
 		if len(ch.Error) > 0 && string(ch.Error) != "null" {
@@ -701,9 +689,6 @@ func readStream(body []byte) ([]event.Event, error) {
 				r.finish = *c.FinishReason
 			}
 		}
-	}
-	if err := sc.Err(); err != nil {
-		return u.Events(), fmt.Errorf("chat completions stream: %w", err)
 	}
 	r.text, r.refusal = b.String(), refusal.String()
 	idx := make([]int, 0, len(calls))

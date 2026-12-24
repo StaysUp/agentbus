@@ -6,7 +6,6 @@
 package openai
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -566,8 +565,7 @@ func isStream(contentType string, body []byte) bool {
 	if contentType != "" {
 		return false
 	}
-	b := bytes.TrimLeft(body, " \t\r\n")
-	return bytes.HasPrefix(b, []byte("event:")) || bytes.HasPrefix(b, []byte("data:")) || bytes.HasPrefix(b, []byte(":"))
+	return adapter.OpensStream(body)
 }
 
 func (Adapter) ResponseEvents(status int, contentType string, body []byte) ([]event.Event, error) {
@@ -801,21 +799,14 @@ func readStream(body []byte) ([]event.Event, error) {
 	var u adapter.Unknowns
 	deltas := map[int]*strings.Builder{}
 
-	sc := bufio.NewScanner(bytes.NewReader(body))
-	sc.Buffer(make([]byte, 64*1024), 64*1024*1024)
-	for sc.Scan() {
+	for se := range adapter.StreamEvents(body) {
 		// The terminal event ends the reply. What follows is not read:
 		// codex-cli 0.164.0 stops reading after response.completed, so a
 		// copy can end in a partial line such as "data: [DO".
 		if final != nil {
 			break
 		}
-		data, ok := strings.CutPrefix(sc.Text(), "data:")
-		if !ok {
-			continue
-		}
-		data = strings.TrimSpace(data)
-		if data == "[DONE]" {
+		if adapter.StreamDone(se.Data) {
 			continue
 		}
 		var ev struct {
@@ -825,7 +816,7 @@ func readStream(body []byte) ([]event.Event, error) {
 			Delta       json.RawMessage `json:"delta"` // text for text deltas; other events carry objects
 			Message     string          `json:"message"`
 		}
-		if err := json.Unmarshal([]byte(data), &ev); err != nil {
+		if err := json.Unmarshal(se.Data, &ev); err != nil {
 			// The names seen before the error are still reported.
 			return u.Events(), fmt.Errorf("openai stream event: %w", err)
 		}
@@ -853,9 +844,6 @@ func readStream(body []byte) ([]event.Event, error) {
 				streamErr = "the stream reported an error"
 			}
 		}
-	}
-	if err := sc.Err(); err != nil {
-		return u.Events(), fmt.Errorf("openai stream: %w", err)
 	}
 	if final != nil {
 		checkResponse(&u, *final)
