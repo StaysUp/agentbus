@@ -39,8 +39,9 @@ import (
 // answer, each bounded. git has none: its bodies are streamed, never held.
 //
 // No time limit of the edge's own: product code ends work on time only by
-// a limit from a handed-in clock (package clock's rule, 6af4f54), which the
-// time-limits design has not built yet. A call ends when the turn's request
+// a limit from a handed-in clock (package clock's rule, 6af4f54). The read of
+// a service's tools, which a person waits for, gets one in its context
+// (api/models.go, outsideLimit). A turn's call ends when the turn's request
 // ends: the agent's tool call or git's connection closing, or the turn's
 // token revoked.
 const (
@@ -87,6 +88,7 @@ const (
 	refusedToken   = "the integration's service refused the token (401); set the integration's secret again, with a token the service takes"
 	refusedRequest = "the integration's service refused the request (403); the token may not be allowed to do this, or the service may have another reason, such as a rate limit"
 	unreachable    = "the integration's service could not be reached: no answer came from it"
+	tooSlow        = "the integration's service did not answer in time"
 	unreadable     = "the integration's service answered in a way AgentBus does not read"
 )
 
@@ -153,6 +155,9 @@ func (e *Edge) secretStatus(rec Record) (credentials.Name, credentials.Status, e
 // the record it keeps, and a set of the secret while it is kept binds it
 // again. Every call of rec takes that version only (secretFor).
 func (e *Edge) Bind(rec Record) (Record, error) {
+	if rec.Secret == "" {
+		return rec, nil // its server takes none
+	}
 	_, st, err := e.secretStatus(rec)
 	if err != nil {
 		return rec, err
@@ -161,9 +166,23 @@ func (e *Edge) Bind(rec Record) (Record, error) {
 	return rec, nil
 }
 
+// Usable says why no call of rec can leave now, or nil: its secret is not
+// set, cannot be used, or is not the version rec is bound to. It sends
+// nothing.
+func (e *Edge) Usable(rec Record) error {
+	if rec.Secret == "" {
+		return nil
+	}
+	_, _, err := e.secretFor(rec)
+	return err
+}
+
 // errNotSent is the carrier's error for a request that never left: the
 // store refused its secret before the round trip (carrier.why says why).
 var errNotSent = errors.New("integration: secret refused, nothing sent")
+
+// errOver is the carrier's error for a request of a read that is over.
+var errOver = errors.New("integration: the read is over, nothing sent")
 
 // carrier is the round tripper of one call: each request gets the fixed
 // headers and the secret, on the endpoint's host only, and each answer is
@@ -173,6 +192,12 @@ type carrier struct {
 	own     *credentials.Sender // the form's own Sender; nil: defaultVia
 	secret  credentials.Name
 	version string // the only version of secret it takes
+	open    bool   // the server takes no credential: the store is not asked
+	// ends, when set, is the read of a service's tools: once it is over, no
+	// request of it is sent and none goes on. The MCP client sends its
+	// session's end, and the notice that it gave up, on contexts of its own,
+	// which outlive the read's. A turn's call sets none.
+	ends    context.Context
 	host    string
 	basic   string
 	headers map[string]string
@@ -201,7 +226,16 @@ func (c *carrier) via() *credentials.Sender {
 }
 
 func (c *carrier) RoundTrip(r *http.Request) (*http.Response, error) {
-	out := r.Clone(r.Context())
+	ctx := r.Context()
+	if c.ends != nil {
+		if c.ends.Err() != nil {
+			return nil, errOver
+		}
+		var end context.CancelFunc
+		ctx, end = context.WithCancel(ctx)
+		context.AfterFunc(c.ends, end)
+	}
+	out := r.Clone(ctx)
 	for k, v := range c.headers {
 		out.Header.Set(k, v)
 	}
@@ -218,6 +252,9 @@ func (c *carrier) RoundTrip(r *http.Request) (*http.Response, error) {
 	// version bound, a token of AgentBus's), so nothing reached the
 	// service. Any other error is the round trip's own: maybe sent.
 	var resp *http.Response
+	if c.open {
+		return c.sendOpen(out, counts)
+	}
 	if err := c.edge.Secrets.Use(c.secret, credentials.Call{Req: out, Host: c.host, Basic: c.basic, Version: c.version,
 		Via: c.via(), Reply: &resp}); err != nil {
 		if !errors.Is(err, credentials.ErrNotSent) {
@@ -242,17 +279,36 @@ func (c *carrier) RoundTrip(r *http.Request) (*http.Response, error) {
 		c.mu.Unlock()
 		return nil, errNotSent
 	}
+	return c.took(resp, counts), nil
+}
+
+// openVia sends the calls of servers that take no credential. No secret is
+// ever on a request it carries: a carrier with one never reaches it.
+var openVia = http.DefaultTransport
+
+// sendOpen sends out as it is, with no credential.
+func (c *carrier) sendOpen(out *http.Request, counts bool) (*http.Response, error) {
 	c.mu.Lock()
 	c.sent = true
 	c.mu.Unlock()
+	resp, err := openVia.RoundTrip(out)
+	if err != nil {
+		return nil, err
+	}
+	return c.took(resp, counts), nil
+}
+
+// took notes an answer that came, and counts its bytes as they are read.
+func (c *carrier) took(resp *http.Response, counts bool) *http.Response {
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sent = true
 	c.status = resp.StatusCode
 	if counts {
 		c.answered = resp.StatusCode
 	}
-	c.mu.Unlock()
 	resp.Body = &counted{rc: resp.Body, c: c}
-	return resp, nil
+	return resp
 }
 
 // counted counts an answer's bytes against the call's limit.
@@ -292,6 +348,8 @@ func (c *carrier) refusal(ctx context.Context, err error) *Refused {
 		return &Refused{Why: refusedBy(c.answered)}
 	case errors.Is(err, errTooLarge) || (c.limit > 0 && c.bytes > c.limit):
 		return &Refused{Why: "the integration's answer is larger than AgentBus takes (" + strconv.FormatInt(c.limit>>20, 10) + " MiB)"}
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return &Refused{Why: tooSlow}
 	case ctx.Err() != nil:
 		return &Refused{Why: "the call was ended before the integration's service answered", NotSent: !c.sent}
 	case c.answered == 0:
@@ -304,15 +362,20 @@ func (e *Edge) mcpCarrier(rec Record) (*carrier, error) {
 	if rec.MCP == nil {
 		return nil, &Refused{Why: "the integration has no MCP server", NotSent: true}
 	}
-	n, version, err := e.secretFor(rec)
-	if err != nil {
-		return nil, err
+	var n credentials.Name
+	var version string
+	open := rec.Secret == ""
+	if !open {
+		var err error
+		if n, version, err = e.secretFor(rec); err != nil {
+			return nil, err
+		}
 	}
 	u, err := url.Parse(rec.MCP.Endpoint)
 	if err != nil || u.Host == "" {
 		return nil, &Refused{Why: "the integration's endpoint cannot be read", NotSent: true}
 	}
-	return &carrier{edge: e, secret: n, version: version, host: u.Host, headers: rec.MCP.Headers, limit: MaxMCPAnswer}, nil
+	return &carrier{edge: e, secret: n, version: version, open: open, host: u.Host, headers: rec.MCP.Headers, limit: MaxMCPAnswer}, nil
 }
 
 // session opens one MCP session with rec's server through c.
@@ -345,6 +408,9 @@ type Listed struct {
 // not served (review P1, 2026-12-21). A schema with a part hidden would no
 // longer say what the tool takes (an enum, a default, a pattern), and a
 // server that hands the secret back in its tools is not trusted with them.
+//
+// ctx's deadline is the limit of the whole read, the session's end with it
+// (carrier.ends): past it nothing more is sent, and ListTools returns.
 func (e *Edge) ListTools(ctx context.Context, rec Record) (Listed, error) {
 	c, err := e.mcpCarrier(rec)
 	if err != nil {
@@ -356,6 +422,7 @@ func (e *Edge) ListTools(ctx context.Context, rec Record) (Listed, error) {
 		l.Status, l.Bytes = c.status, c.bytes
 		return l
 	}
+	c.ends = ctx
 	s, err := e.session(ctx, rec, c)
 	if err != nil {
 		return sent(Listed{}), c.refusal(ctx, err)
@@ -373,6 +440,9 @@ func (e *Edge) ListTools(ctx context.Context, rec Record) (Listed, error) {
 	m.Tools = nil
 	var l Listed
 	for _, t := range rec.MCP.Tools {
+		// Nothing of an earlier read stays: a tool listed no more, or
+		// refused now, is not served with the schema it had.
+		t.Description, t.Inputs = "", nil
 		got, ok := listed[t.Name]
 		if !ok {
 			l.Missing = append(l.Missing, t.Name)
@@ -405,13 +475,15 @@ func (e *Edge) ListTools(ctx context.Context, rec Record) (Listed, error) {
 	return sent(l), nil
 }
 
-// CallTool calls one tool of rec's server, with the secret, and answers
-// what it answered. err is a *Refused: the call was refused at the edge or
+// notServed is a call of a tool rec does not serve (Record.Served).
+const notServed = "the integration does not offer this tool now"
+
+// CallTool calls one tool rec serves, by its name at the server, with the
+// secret, and answers what it answered. err is a *Refused: the call was refused at the edge or
 // failed, and Answer holds what was counted.
 func (e *Edge) CallTool(ctx context.Context, rec Record, tool string, args map[string]any) (Answer, error) {
-	// The package's checks of the arguments, before anything leaves.
-	if why := rec.CheckArgs(tool, args); why != "" {
-		return Answer{}, &Refused{Why: why, NotSent: true}
+	if _, ok := rec.ServedTool(ToolName(rec.Name, tool)); !ok {
+		return Answer{}, &Refused{Why: notServed, NotSent: true}
 	}
 	c, err := e.mcpCarrier(rec)
 	if err != nil {
