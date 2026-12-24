@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 )
 
@@ -11,7 +12,7 @@ import (
 // change, so the record says who did it, and its key is made by the caller's.
 func TestEditorNamesItsCaller(t *testing.T) {
 	s, db := openAt(t, t.TempDir())
-	k, _, err := db.CreateKey(queue.DefaultTeam, "deploy", false, "direct", "", "h-deploy", fixed())
+	k, _, err := db.CreateKey(queue.DefaultTeam, "deploy", false, policy.Spec{}, "", "h-deploy", fixed())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -169,33 +169,34 @@ func TestGrantsAndEventsNameTheOwner(t *testing.T) {
 	}
 }
 
-// O2.1: one check. The grant answers May; an empty grant may do nothing, the
-// owner's may do everything everywhere, and a turn's grant reaches nowhere
-// until the door works out its reach.
+// O2.1: one place check. The grant's reach answers May; an empty grant
+// reaches nothing, the owner's every place, and a turn's grant reaches
+// nowhere until the door works out its reach. What a grant may do is
+// policy.Decide's (TestDecideAtTheDoor).
 func TestGrantMay(t *testing.T) {
 	t.Parallel()
-	owner := run.OwnerGrant("own_x")
+	owner := run.KeyGrant("own_x", "key_1", "first key", nil)
 	turn := run.ForTurn(run.Grant{Owner: "own_x", Session: "s1", Turn: "t_1", Policy: policy.Of(policy.Copy)})
 	for _, c := range []struct {
 		name string
 		g    run.Grant
-		act  run.Action
+		act  string
 		w    run.Where
 		want bool
 	}{
-		{"empty, nowhere", run.Grant{}, run.ActRead, run.Where{}, false},
-		{"owner, everywhere", owner, run.ActAdmin, run.Everywhere, true},
-		{"owner, a session", owner, run.ActRun, run.InSession("s9"), true},
-		{"turn, no admin", turn, run.ActAdmin, run.Where{}, false},
-		{"turn before the door, a copy", turn, run.ActCopy, run.InWorkspace("w"), false},
-		{"turn before the door, its own session", turn, run.ActRead, run.InSession("s1"), false},
-		// A place is stated: Nowhere needs the class only, and a missing
-		// place (a session or workspace given as "") is refused whoever asks
-		// (review P1, 2026-11-25).
-		{"owner, nowhere", owner, run.ActRead, run.Nowhere, true},
-		{"owner, an empty session", owner, run.ActRead, run.InSession(""), false},
-		{"owner, an empty workspace", owner, run.ActRead, run.InWorkspace(""), false},
-		{"owner, no place stated", owner, run.ActRead, run.Where{}, false},
+		{"empty, nowhere", run.Grant{}, "getSession", run.Where{}, false},
+		{"owner, everywhere", owner, "createKey", run.Everywhere, true},
+		{"owner, a session", owner, "startTurn", run.InSession("s9"), true},
+		{"turn, nowhere stated", turn, "createKey", run.Where{}, false},
+		{"turn before the door, a copy", turn, "updateWorkspace", run.InWorkspace("w"), false},
+		{"turn before the door, its own session", turn, "getSession", run.InSession("s1"), false},
+		// A place is stated: Nowhere needs no reach, and a missing place (a
+		// session or workspace given as "") is refused whoever asks (review
+		// P1, 2026-11-25).
+		{"owner, nowhere", owner, "getSession", run.Nowhere, true},
+		{"owner, an empty session", owner, "getSession", run.InSession(""), false},
+		{"owner, an empty workspace", owner, "getSession", run.InWorkspace(""), false},
+		{"owner, no place stated", owner, "getSession", run.Where{}, false},
 	} {
 		if got, err := c.g.May(c.act, c.w); err != nil || got != c.want {
 			t.Errorf("%s: %v %v, want %v", c.name, got, err, c.want)
@@ -224,7 +225,7 @@ func TestOneDoor(t *testing.T) {
 		ast.Inspect(file, func(n ast.Node) bool {
 			if sel, ok := n.(*ast.SelectorExpr); ok {
 				switch sel.Sel.Name {
-				case "TurnsOnly", "TurnsGrant", "OwnerGrant", "ForTurn":
+				case "TurnsOnly", "TurnsGrant", "ForTurn":
 					t.Errorf("%s: %s reads what kind of token was sent; ask the caller's grant", fset.Position(sel.Pos()), sel.Sel.Name)
 				}
 			}
@@ -241,7 +242,7 @@ func TestTurnTokenDocs(t *testing.T) {
 	for i := range routes {
 		rt := &routes[i]
 		ops[rt.op] = true
-		if rt.public || rt.self || rt.at == atControl || !everyTurn.Has(rt.action) || rt.toolsSwitch && rt.op != "mcp" {
+		if rt.public || rt.self || rt.at == atControl || !forEveryTurn(rt) || rt.toolsSwitch && rt.op != "mcp" {
 			continue
 		}
 		if turnTokenDoc[rt.op] == "" && !strings.Contains(rt.doc, "turn token") {
@@ -270,8 +271,8 @@ func TestTurnGrantWithoutTurnIsNoOwner(t *testing.T) {
 			t.Errorf("%s: %d, want 403", path, code)
 		}
 	}
-	// Its lists hold only its reach: s1 is in no workspace, so none.
-	if code, out := callAs(t, e, "abr_blank", "GET", "/api/v0/workspaces", ""); code != 200 || !strings.Contains(out, `"workspaces":[]`) {
+	// It traces back to no key, so nothing lets it do anything, a list too.
+	if code, out := callAs(t, e, "abr_blank", "GET", "/api/v0/workspaces", ""); code != http.StatusForbidden || !strings.Contains(out, "no key") {
 		t.Errorf("workspaces: %d %s", code, out)
 	}
 }
@@ -372,12 +373,18 @@ var agentRefusals = map[string]string{
 	`API.runnerLogin: "a machine asks to join only with agentbus join, not from a web page"`:   limNoAgent,
 	// The door: a route's own switch (limits.route: AgentBus tools), a class the
 	// grant lacks (admin), and where the route acts.
-	`API.allow: msg`:                 limBrake,
-	`API.allow: c.limits.refusal()`:  limOwn,
-	`API.within: msg`:                limPass,
+	`API.allow: msg`:  limBrake,
+	`API.within: msg`: limPass,
+	// A key's policy, changed by a key that may not, or to more than there is
+	// to give (DESIGN_policy.md, section 6), a turn's too: its key's.
+	`API.updateKey: "a key only narrows itself: " + widens.Why`:                   limOwn,
+	`API.updateKey: gap.Error()`:                                                  limOwn,
+	`API.updateKey: "only the key itself, or a key above it, changes its policy"`: limOwn,
+	`API.updateKey: "only the root key changes its own policy"`:                   limOwn,
 	`API.within: why.msg`:            limBrake,
 	`API.within: outside`:            limPass,
 	`API.within: turnSessionRefused`: limWhere,
+	`API.askOf: turnSessionRefused`:  limWhere, // a turn named in two sessions at once
 	`API.within: turnStopRefused`:    limWhere,
 	`API.within: turnWriteRefused`:   limOwn,
 	// mayApply: a Copy or Sandbox turn never applies (limit 1); a Direct turn
@@ -385,7 +392,6 @@ var agentRefusals = map[string]string{
 	// (limit 2).
 	`agentLimits.Holds: why`: limWhere,
 	`agentLimits.route: turnSwitchedOff("use the agentbus MCP tools", "AgentBus tools")`: limBrake,
-	`agentLimits.refusal: turnWriteRefused`:                                              limOwn,
 	// Asking and its results.
 	`API.askChecks: msg`:                        limPass,
 	`API.askChecks: turnNoSession`:              limWhere, // no session named: nowhere to run
@@ -399,17 +405,9 @@ var agentRefusals = map[string]string{
 	// the branches its package names, a delete or a non-fast-forward. The
 	// owner's rules for that integration, set in its package.
 	`API.integrationHTTP: refused.Why`: limBrake,
-	// A turn's token, a Direct agent's too, never adds, changes or removes
-	// an integration: its endpoint, its tools and their checks bound where
-	// the secret goes and what a call may do with it, so a turn that used
-	// it would take its own brakes off (his decision, 2026-12-21).
-	`API.integrationPerson: integrationTurnRefused`: limOwn,
 	// The owner ended a key the work needs: the agent's, or one above it.
-	`API.agentFailed: agentMakerEnded`: limBrake,
-	`API.createKey: turnMakerEnded`:    limBrake,
-	`API.turnAgent: why.Error()`:       limBrake,
-	`API.writeKeyEnded: "the turn was not started: " + why + ", so no new turn acts with it or below it"`: limBrake,
-	`writeJobKeyEnded: "nothing was done: " + ended.Why() + ", so your turn asks for no more work"`:       limBrake,
+	`API.turnAgent: why.Error()`: limBrake,
+	`API.writeKeyEnded: why + ", so nothing new is started or made with it or below it"`: limBrake,
 	// Sessions and workspaces.
 	// An archive removes files: the person's own hand, or retention, only
 	// (his call, 2026-12-22, DESIGN_session_lifecycle).
@@ -419,10 +417,7 @@ var agentRefusals = map[string]string{
 	`API.folderPlace: agentPathRefused`:                                        limWhere, // a typed folder, as a folder.check
 	`agentLimits.home: "a turn token has no workspace to create a session in"`: limWhere,
 	`API.workspaceAuthority: msg`:                                              limPass,
-	// A key is made within its maker's policy: a Copy or Sandbox turn makes
-	// none, since it would take its own brakes off.
-	`API.createKey: keyWiderThanMaker`:           limOwn,
-	`API.workspaceAuthority: agentDirectRefused`: limWhere,
+	`API.workspaceAuthority: agentDirectRefused`:                               limWhere,
 	// A Sandbox agent that made a Copy workspace would work on without the
 	// person's permission rules: it would take its own brakes off.
 	`API.workspaceAuthority: agentCopyRefused`:    limOwn,
@@ -432,7 +427,6 @@ var agentRefusals = map[string]string{
 	`API.workspaceAuthority: agentPathRefused`:    limWhere,
 	`API.homeFiles: homeRefused`:                  limWhere,
 	`API.startMachineAction: agentPathRefused`:    limWhere, // a machine acts only for a reach of the whole machine
-	`API.startMachineAction: c.limits.refusal()`:  limOwn,   // the kind's class, as the door refuses a route's
 	`API.createForkWorkspace: fromOutsideReach`:   limWhere,
 	`API.foldersOf: foldersOfOutside`:             limWhere, // start_agent: the folders of a workspace it may not read
 	`API.foldersOf: agentNoWorkspace`:             limWhere,
@@ -440,7 +434,6 @@ var agentRefusals = map[string]string{
 	`API.sessionReviews: reviewsUnread`:           limWhere,   // a review grants nothing its asker does not hold
 	`API.createForkWorkspace: fromNowTurns`:       limNoAgent, // the main token has no turn whose copy to record
 	// A shell turn (run_command): what POST /api/v0/commands held a command to.
-	`API.shellTurn: commandOnlyTurns`:                       limNoAgent,
 	`API.shellTurn: commandLimitUnknown`:                    limWhere,
 	`API.shellTurn: commandNoStart`:                         limWhere,
 	`API.shellTurn: commandRefusedPrefix + quoteRule(rule)`: limBrake,
@@ -467,23 +460,16 @@ func TestAgentRefusalsAreTheThree(t *testing.T) {
 			t.Errorf("agentRefusals names %q, which is no refusal any more: remove it", site)
 		}
 	}
-	// The classes a Copy or Sandbox agent lacks are admin (limit 3) and keys,
-	// which only a Direct turn holds (run.FromPolicy).
-	if everyTurn != run.AllActions&^run.ActAdmin&^run.ActKeys {
-		t.Errorf("an agent's classes are %q: every class but admin and keys", everyTurn)
-	}
+	// What an agent on the default package's forbids lacks is the
+	// permissions level (limit 3).
 	for _, rt := range routes {
 		if rt.public || rt.self {
 			continue
 		}
-		if !everyTurn.Has(rt.action) && rt.action != run.ActAdmin && rt.action != run.ActKeys {
-			t.Errorf("%s %s: needs %q, which an agent lacks and is not admin", rt.method, rt.path, rt.action)
-		}
 		// atControl is every workspace, which no Copy or Sandbox agent
-		// reaches: on a route such an agent has the class for, it would
-		// refuse it outright.
-		if everyTurn.Has(rt.action) && rt.at == atControl {
-			t.Errorf("%s %s: an agent holds %q but the route acts at control, so every agent is refused; say where it acts", rt.method, rt.path, rt.action)
+		// reaches: on a route below permissions it would refuse it outright.
+		if forEveryTurn(&rt) && rt.at == atControl {
+			t.Errorf("%s %s: an agent may call it but the route acts at control, so every agent is refused; say where it acts", rt.method, rt.path)
 		}
 	}
 }
@@ -633,7 +619,9 @@ func TestAgentMayWhatOwnerMay(t *testing.T) {
 				may(tok, c[0], c[1], c[2])
 				continue
 			}
-			refused(tok, c[0], c[1], c[2], turnWriteRefused)
+			// Each is at the permissions level, which its mode takes away
+			// (policy.Under), before the door looks where it acts.
+			refused(tok, c[0], c[1], c[2], "mode_copy forbid permissions")
 		}
 	}
 }

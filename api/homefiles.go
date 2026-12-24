@@ -91,7 +91,7 @@ func (a *API) homeFiles(w http.ResponseWriter, r *http.Request, ref string) {
 	}
 	job, err := a.cfg.Queue.AskHomeBy(queue.DefaultTeam, machine, callerOf(r).actor())
 	switch {
-	case writeJobKeyEnded(w, r, err):
+	case a.writeKeyEnded(w, r, err):
 		return
 	case errors.Is(err, queue.ErrFull):
 		writeError(w, http.StatusTooManyRequests, "too many jobs are waiting; wait for some to end and retry")

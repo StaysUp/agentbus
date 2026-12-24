@@ -433,6 +433,8 @@ func addColumns(db *sql.DB) error {
 		{"notes", "message", "TEXT"},
 		{"notes", "sender", "TEXT"},
 		{"notes", "claimed", "TEXT"},
+		// 0.7.3: an attempt keeps the lines its turn started with (live.go).
+		{"attempts", "lines", "TEXT"},
 		// 0.7.2: what the record does not hold yet, and why an on ended
 		// (due.go).
 		{"jobs", "asked_due", "INTEGER"},
@@ -535,6 +537,10 @@ func addColumns(db *sql.DB) error {
 	// A key's tree is read down its makers (AgentsBelow).
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS api_keys_made_by ON api_keys(team, made_by) WHERE made_by IS NOT NULL`); err != nil {
 		return fmt.Errorf("queue: index keys by maker: %w", err)
+	}
+	// The turns a key is named on (OpenWork), never a scan of every job's JSON.
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS jobs_maker_key ON jobs(json_extract(links, '$.key_id')) WHERE turn IS NOT NULL`); err != nil {
+		return fmt.Errorf("queue: index jobs by key: %w", err)
 	}
 	// GET /api/v0/sessions/{id}/messages/{message} finds a message's job by its id (JobByMessage).
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS jobs_message ON jobs(team, kind, json_extract(links, '$.message'))`); err != nil {

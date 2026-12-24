@@ -137,6 +137,10 @@ func (a *API) firstTurn(w http.ResponseWriter, r *http.Request, body *TurnReques
 	if !ok {
 		return
 	}
+	// The agent is decided here, before the session is made.
+	if !who.decideTurn(a, w, "", named) {
+		return
+	}
 	ref, machine, status, msg, err := a.namedFolder(r, body.Folder, body.FolderRef, body.On)
 	if err != nil {
 		a.internal(w)
@@ -175,7 +179,7 @@ func (a *API) firstTurn(w http.ResponseWriter, r *http.Request, body *TurnReques
 	// The agent's mode is checked by the job write (queue.ModeRefusal), after
 	// its key lookup: a retry of a key that made a turn gets that turn, even
 	// once the agent's mode has changed, and a new turn is held to it there.
-	spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentMode, spec.AgentHome = named.Harness, named.ID, named.Access, named.KeyEnv, named.Mode, named.Home
+	a.withAgent(&spec, named)
 	spec.TimeLimit = timeLimit
 	if spec.Model == "" {
 		spec.AgentModel = named.Model

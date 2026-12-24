@@ -114,6 +114,9 @@ func NewValue(b []byte) (Value, error) {
 	if err != nil || !redact.Rememberable(s) {
 		return Value{}, ErrBadValue
 	}
+	// Hidden from here on in all this process writes, whatever becomes of the
+	// request that carried it.
+	known(s)
 	return Value{s: s}, nil
 }
 
@@ -166,6 +169,20 @@ type Write struct {
 	// secret and recorded with the change, never read here.
 	By     json.RawMessage
 	Expect Expect
+	// Version, on a set, is the version it makes: that of a Trial which was
+	// tried and is now kept. Empty: a new one.
+	Version string
+	// Record, when set, records the change in place of the store's own, for a
+	// change that is one step with another: both are in the record or neither.
+	Record func(Change) error
+}
+
+// recorder is what records a change made with w.
+func (f *Files) recorder(w Write) func(Change) error {
+	if w.Record != nil {
+		return w.Record
+	}
+	return f.Record
 }
 
 // Expect is what a write expects to find kept: anything (Any), nothing
@@ -526,7 +543,6 @@ func (f *Files) Set(n Name, v Value, w Write) (Status, error) {
 	if f.Record == nil {
 		return Status{}, ErrNotRecorded
 	}
-	known(v.s)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	_ = f.tidy(false)
@@ -537,9 +553,11 @@ func (f *Files) Set(n Name, v Value, w Write) (Status, error) {
 	if err := check(w.Expect, has, old.Version); err != nil {
 		return Status{}, err
 	}
-	version, err := newVersion()
-	if err != nil {
-		return Status{}, errors.New("credentials: the secret could not be kept")
+	version := w.Version
+	if version == "" {
+		if version, err = newVersion(); err != nil {
+			return Status{}, errors.New("credentials: the secret could not be kept")
+		}
 	}
 	k := kept{Value: v.s, SetAt: f.now().UTC(), SetBy: w.By, Version: version}
 	b, err := json.Marshal(k)
@@ -566,7 +584,7 @@ func (f *Files) Set(n Name, v Value, w Write) (Status, error) {
 		f.drop(aside)
 		return Status{}, errors.New("credentials: the secret could not be kept")
 	}
-	if f.Record(Change{Kind: ChangeSet, Name: n, Source: SourceControl, Version: version, By: w.By, Time: k.SetAt}) != nil {
+	if f.recorder(w)(Change{Kind: ChangeSet, Name: n, Source: SourceControl, Version: version, By: w.By, Time: k.SetAt}) != nil {
 		if f.undo(n, aside) != nil {
 			return Status{}, ErrNotUndone
 		}
@@ -610,7 +628,7 @@ func (f *Files) Remove(n Name, w Write) error {
 		return errors.New("credentials: the secret could not be removed")
 	}
 	f.step("record")
-	if f.Record(Change{Kind: ChangeRemoved, Name: n, Source: SourceControl, By: w.By, Time: f.now().UTC()}) != nil {
+	if f.recorder(w)(Change{Kind: ChangeRemoved, Name: n, Source: SourceControl, By: w.By, Time: f.now().UTC()}) != nil {
 		if f.undo(n, aside) != nil {
 			return ErrNotUndone
 		}
@@ -839,6 +857,20 @@ func (f *Files) List() ([]Status, error) {
 	return out, nil
 }
 
+// callOf is the call a sink is, the one sink control's stores put a secret in.
+func callOf(into Sink) (Call, error) {
+	switch s := into.(type) {
+	case Call:
+		if why := s.refused(); why != "" {
+			return Call{}, notSent(&Missing{Why: why})
+		}
+		return s, nil
+	case Home:
+		return Call{}, notSent(&Missing{Why: "control's store puts a secret on a call only, never into a home"})
+	}
+	return Call{}, notSent(&Missing{Why: "control's store puts a secret on a call only"})
+}
+
 // Use puts name's secret into the sink: a Call only. Its error is a
 // *Missing, in fixed words, or Via's own error, which quotes no header.
 // Every error returned before the round trip starts wraps ErrNotSent; an
@@ -847,17 +879,9 @@ func (f *Files) Use(n Name, into Sink) error {
 	if !n.ok() {
 		return notSent(ErrBadName)
 	}
-	var c Call
-	switch s := into.(type) {
-	case Call:
-		c = s
-	case Home:
-		return notSent(&Missing{Why: "control's store puts a secret on a call only, never into a home"})
-	default:
-		return notSent(&Missing{Why: "control's store puts a secret on a call only"})
-	}
-	if why := c.refused(); why != "" {
-		return notSent(&Missing{Why: why})
+	c, err := callOf(into)
+	if err != nil {
+		return err
 	}
 	f.mu.RLock()
 	k, _, has, err := f.read(n)

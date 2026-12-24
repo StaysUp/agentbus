@@ -106,6 +106,10 @@ func dueEvent(d queue.Due) event.Event {
 		return agentChanged(d)
 	case queue.DueKeyMade:
 		return keyEvent("evt_kc_", event.KeyCreated, d.APIKey, byOf(d.Actor), time.Unix(0, d.At))
+	case queue.DueKeyUpdated:
+		e := keyEvent("", event.KeyUpdated, d.APIKey, byOf(d.Actor), time.Unix(0, d.At))
+		e.ID = d.ID // the change's own: a key changes more than once
+		return e
 	case queue.DueKeyRevoked:
 		return keyEvent("evt_kr_", event.KeyRevoked, d.APIKey, byOf(d.Actor), time.Unix(0, d.At))
 	}
@@ -159,9 +163,17 @@ func byOf(raw json.RawMessage) *event.By {
 }
 
 // keyEvent is the event of a key's making or end. Its id is fixed by the key,
-// which is made once and ends once.
+// which is made once and ends once. Made or changed, it holds the key's own
+// lines and their version.
 func keyEvent(prefix string, kind event.Kind, k queue.Key, by *event.By, at time.Time) event.Event {
-	return event.Event{ID: prefix + k.ID, Kind: kind, Time: at.UTC(), KeyID: k.ID, KeyName: k.Name, AgentID: k.Agent, By: by}
+	e := event.Event{ID: prefix + k.ID, Kind: kind, Time: at.UTC(), KeyID: k.ID, KeyName: k.Name, AgentID: k.Agent, By: by}
+	if kind != event.KeyRevoked && k.Policy != nil {
+		if b, err := json.Marshal(k.Policy); err == nil {
+			e.KeyPolicy = string(b)
+		}
+		e.KeyVersion = k.Version
+	}
+	return e
 }
 
 // machineEvent is the event of a machine's fact d, or one with no id when

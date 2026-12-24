@@ -151,9 +151,9 @@ func readOut(t *testing.T, path string) (string, []byte) {
 
 // One policy decides both of a turn's limits (policy.LimitsOf): change the
 // agent's policy from Direct to Copy and both change together. The Direct
-// turn, acting as the person, saves an agent and makes a key, the key
-// direct and made by its turn, and runs with no wall. The Copy turn may do
-// neither and runs in the Copy wall the runner, a process of its own, built
+// turn acts with its agent's key, which narrows nothing: it saves an agent and
+// makes a key below its own, and runs with no wall. The Copy turn may do
+// neither, since its mode takes permissions away, and runs in the Copy wall the runner, a process of its own, built
 // from the same call.
 func TestXProcPolicyGivesTheWallAndTheGrant(t *testing.T) {
 	t.Parallel()
@@ -211,8 +211,8 @@ func TestXProcPolicyGivesTheWallAndTheGrant(t *testing.T) {
 		switch k.Name {
 		case "made by direct":
 			found = true
-			if k.Policy != "direct" || !agentKeys[k.MadeBy] {
-				t.Errorf("the Direct turn's key: %+v, want direct, made by its agent's key", k)
+			if k.Policy == nil || k.ByTurn != turns["direct"] || !agentKeys[k.MadeBy] {
+				t.Errorf("the Direct turn's key: %+v, want a policy, made by its agent's key for %s", k, turns["direct"])
 			}
 		case "made by copy":
 			t.Errorf("the Copy turn made a key: %+v", k)

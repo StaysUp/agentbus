@@ -284,6 +284,16 @@ func (a *API) turns(w http.ResponseWriter, r *http.Request) {
 	for _, j := range never {
 		out.Turns = append(out.Turns, a.waiting(j, held))
 	}
+	// Each turn is asked of the caller's policy in its session: one it may
+	// not read is left out (the door asked the session query's, when sent).
+	c := callerOf(r)
+	kept := out.Turns[:0]
+	for _, t := range out.Turns {
+		if c.keepsIn("listTurns", t.Session) {
+			kept = append(kept, t)
+		}
+	}
+	out.Turns = kept
 	writeJSON(w, http.StatusOK, out)
 }
 

@@ -20,12 +20,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/staysup/agentbus/agentrow"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/policy"
 )
 
 // AgentsSchema makes the agents' tables. The one-time upgrade
@@ -107,8 +107,9 @@ func (q *Queue) Agents() ([]agentrow.Row, error) {
 
 // AddAgent makes an agent and its key in one transaction, with their events
 // due, and answers the key's id. The key is made by the caller's acting key
-// (actingKey).
-func (q *Queue) AddAgent(id string, data json.RawMessage, c agentrow.Change) (key string, err error) {
+// (actingKey), and spec is its own lines, held to that key's as any new key's are
+// (policyUnder, *policy.Gap).
+func (q *Queue) AddAgent(id string, data json.RawMessage, spec policy.Spec, c agentrow.Change) (key string, err error) {
 	now := q.now()
 	err = q.tx(func(tx *sql.Tx) error {
 		if err := live(tx, DefaultTeam, []string{c.Ref}); err != nil {
@@ -118,7 +119,7 @@ func (q *Queue) AddAgent(id string, data json.RawMessage, c agentrow.Change) (ke
 		if err != nil {
 			return err
 		}
-		if key, err = agentKeyTx(tx, id, maker, c.By, now); err != nil {
+		if key, err = agentKeyTx(tx, id, maker, spec, c.By, now); err != nil {
 			return err
 		}
 		if err := putAgentTx(tx, id, data, agentrow.Saved, key, now); err != nil {
@@ -215,27 +216,31 @@ func agentChangedTx(tx *sql.Tx, c agentrow.Change, now time.Time) error {
 	return nil
 }
 
-// agentKeyTx makes the key of agent id, made by key maker: a row with no
-// hash.
-func agentKeyTx(tx *sql.Tx, id, maker string, by json.RawMessage, now time.Time) (string, error) {
+// agentKeyTx makes the key of agent id, made by key maker, with its own lines
+// spec: a row with no hash.
+func agentKeyTx(tx *sql.Tx, id, maker string, spec policy.Spec, by json.RawMessage, now time.Time) (string, error) {
 	if maker == "" {
 		return "", ErrMakerRevoked // no key is left to make it
 	}
 	if err := live(tx, DefaultTeam, []string{maker}); err != nil {
 		return "", err
 	}
-	return valuelessKeyTx(tx, AgentKeyName(id), id, maker, by, now)
+	return valuelessKeyTx(tx, AgentKeyName(id), id, maker, spec, by, now)
 }
 
 // valuelessKeyTx inserts a key with no hash: an agent's, or a root nobody
 // holds (newRootTx). Its key.created is due with it.
-func valuelessKeyTx(tx *sql.Tx, name, agent, maker string, by json.RawMessage, now time.Time) (string, error) {
+func valuelessKeyTx(tx *sql.Tx, name, agent, maker string, spec policy.Spec, by json.RawMessage, now time.Time) (string, error) {
 	key, err := NewKeyID()
 	if err != nil {
 		return "", err
 	}
-	if _, err := tx.Exec(`INSERT INTO api_keys (id, team, name, created, made_by, agent, made_actor, made_due) VALUES (?, ?, ?, ?, ?, ?, ?, `+nextDue+`)`,
-		key, DefaultTeam, name, nanos(now), nullable(maker), nullable(agent), string(by)); err != nil {
+	col, err := policyUnder(tx, DefaultTeam, maker, spec)
+	if err != nil {
+		return "", err
+	}
+	if _, err := tx.Exec(`INSERT INTO api_keys (id, team, name, created, policy, made_by, agent, made_actor, made_due) VALUES (?, ?, ?, ?, ?, ?, ?, ?, `+nextDue+`)`,
+		key, DefaultTeam, name, nanos(now), col, nullable(maker), nullable(agent), string(by)); err != nil {
 		return "", fmt.Errorf("queue: keep key: %w", err)
 	}
 	return key, nil
@@ -262,7 +267,7 @@ func builtInsTx(tx *sql.Tx, root string, again bool, now time.Time) error {
 				return err
 			}
 		}
-		if key, err = agentKeyTx(tx, name, root, nil, now); err != nil {
+		if key, err = agentKeyTx(tx, name, root, policy.Spec{}, nil, now); err != nil {
 			return err
 		}
 		if !found {
@@ -319,23 +324,29 @@ func keyOfTurn(db rowReader, team, turn string) (string, error) {
 // for a cockpit sign-in the key that made it, since a sign-in only holds its
 // maker's key in a browser, so rotating sign-ins ends nothing they made; an
 // API key itself; and the root for the person with none.
-func actingKey(tx *sql.Tx, team, ref string) (string, error) {
+func actingKey(db rowReader, team, ref string) (string, error) {
 	switch {
 	case ref == "":
-		return rootOf(tx, team)
-	case !strings.HasPrefix(ref, "key_"):
-		return keyOfTurn(tx, team, ref)
+		return rootOf(db, team)
+	case !isKey(ref):
+		return keyOfTurn(db, team, ref)
 	}
-	var signIn bool
-	var maker sql.NullString
-	err := tx.QueryRow(`SELECT signin, made_by FROM api_keys WHERE team = ? AND id = ?`, team, ref).Scan(&signIn, &maker)
+	k, err := scanKey(db.QueryRow(`SELECT `+keyCols+` FROM api_keys WHERE team = ? AND id = ?`, team, ref))
 	if err != nil {
 		return "", fmt.Errorf("queue: read key: %w", err)
 	}
-	if signIn && maker.String != "" {
-		return maker.String, nil
+	return k.acting(), nil
+}
+
+// acting is the key k acts with: for a cockpit sign-in the key it holds in the
+// browser, its maker; any other key itself. A sign-in holds no lines of its own,
+// and none can be given to it (UpdateKey). One whose row holds some all the same,
+// or some that cannot be read, acts as itself, so that they bind what it makes.
+func (k Key) acting() string {
+	if k.SignIn && k.MadeBy != "" && k.Policy != nil && k.Policy.Allow == nil && len(k.Policy.Forbid) == 0 {
+		return k.MadeBy
 	}
-	return ref, nil
+	return k.ID
 }
 
 // AgentsBelow are the agents whose key is key or one made below it, at any

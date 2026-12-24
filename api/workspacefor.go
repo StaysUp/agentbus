@@ -67,7 +67,7 @@ func (a *API) foldersOf(w http.ResponseWriter, r *http.Request, body *WorkspaceR
 		writeError(w, http.StatusBadRequest, foldersOfBad)
 		return false
 	}
-	may, err := c.May(run.ActRead, run.InWorkspace(src))
+	may, err := c.May("getWorkspace", run.InWorkspace(src))
 	if err != nil {
 		a.internal(w)
 		return false

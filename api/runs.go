@@ -240,7 +240,12 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentMode, spec.AgentHome = ag.Harness, ag.ID, ag.Access, ag.KeyEnv, ag.Mode, ag.Home
+	// startTurn is decided on the session's agent, now that it is known, so a
+	// follow-up turn that names no agent is decided too.
+	if !who.decideTurn(a, w, body.Session, ag) {
+		return
+	}
+	a.withAgent(&spec, ag)
 	spec.TimeLimit = timeLimit
 	if spec.Model == "" {
 		spec.AgentModel = ag.Model
@@ -384,6 +389,10 @@ func (a *API) sessionTurnAgent(w http.ResponseWriter, r *http.Request, session i
 	if !found {
 		if asked == "" {
 			writeError(w, http.StatusBadRequest, noSessionAgent)
+			return agents.Agent{}, false
+		}
+		// A turn the caller may not ask for binds nothing.
+		if !callerOf(r).decideTurn(a, w, string(session), named) {
 			return agents.Agent{}, false
 		}
 		where.AgentID, where.AgentMode = named.ID, named.Mode

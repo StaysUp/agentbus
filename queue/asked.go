@@ -343,6 +343,7 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 		return "", noAgentToHear, nil
 	}
 	spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentModel, spec.AgentMode, spec.AgentHome = from.Harness, from.AgentID, from.Access, from.KeyEnv, from.AgentModel, from.AgentMode, from.AgentHome
+	spec.AgentName = from.AgentName
 	// The reply runs in the receiving session's workspace, held to its
 	// agent's mode as every turn is (ModeRefusal): one that would get more
 	// room is not delivered, and says why.
@@ -388,6 +389,19 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 		return "", "", err
 	} else if root != "" {
 		links.Chain = &Chain{Root: root, Depth: depth}
+	}
+	// A reply that comes back to the session that asked is no new ask: it was
+	// decided when the ask was made. An on that starts a turn anywhere else
+	// asks with its own key (DESIGN_policy.md, section 5): the key that
+	// registered it, or the one its turn acts with, as that key is now.
+	if maker.Key != "" || maker.Session != toSession {
+		why, err := q.onMayStart(team, maker, spec)
+		if err != nil {
+			return "", "", err
+		}
+		if why != "" {
+			return "", why, nil
+		}
 	}
 	d, _, err := q.createAt(team, KindTurn, ResultKey(onID, j.ID, toSession), spec, links, budget, string(spec.Session), nil, nil, guard, nil)
 	var removed *RunnerRemovedError

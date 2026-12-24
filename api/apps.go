@@ -375,7 +375,7 @@ func (a *API) checkApp(def toolreg.Tool) string {
 		if rt == nil {
 			return "step " + strconv.Quote(s.StepID) + ": no API operation named " + s.OperationID
 		}
-		if rt.public || rt.self || rt.at == atControl || !everyTurn.Has(rt.action) {
+		if rt.public || rt.self || rt.at == atControl || !forEveryTurn(rt) {
 			return "step " + strconv.Quote(s.StepID) + ": operation " + s.OperationID + " cannot be called with a turn's own token"
 		}
 		// App steps capture a complete response and cannot consume a stream.

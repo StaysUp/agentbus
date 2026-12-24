@@ -206,7 +206,7 @@ func TestMCPToolListFollowsAgentAPI(t *testing.T) {
 	}
 	// tool:* refused refuses the tool server to a turn token, naming the
 	// switch as Settings shows it.
-	toolListRoute := &route{at: atBody, toolsSwitch: true, action: run.ActRun}
+	toolListRoute := &route{at: atBody, toolsSwitch: true}
 	forbidTools := settings.DefaultPolicy()
 	forbidTools.Allow, forbidTools.Ask, forbidTools.Forbid = nil, nil, []string{"tool:*"}
 	if msg := (agentLimits{}).route(toolListRoute, forbidTools); !strings.Contains(msg, "AgentBus tools is off in Settings (Permissions)") ||

@@ -303,19 +303,32 @@ func TestTwoSavesMakeOneIntegration(t *testing.T) {
 	}
 }
 
-// A save takes its own secret only: one that finds another in its place, a
-// turn's perhaps, sends it nowhere and adds nothing.
+// noIntegrationKey makes a key that neither adds nor removes the integration on
+// names: its save of a secret adds none.
+func noIntegrationKey(t *testing.T, e *env, name, on string) string {
+	t.Helper()
+	code, raw := with(t, e, token, "POST", "/api/v0/keys", `{"name":"`+name+`","policy":{"forbid":[{"action":"createIntegration","on":"`+on+`"},{"action":"removeIntegration","on":"`+on+`"}]}}`)
+	var m MadeKey
+	if code != http.StatusCreated || json.Unmarshal([]byte(raw), &m) != nil {
+		t.Fatalf("make key: %d %s", code, raw)
+	}
+	return m.Key
+}
+
+// A save takes its own secret only: one that finds another in its place sends
+// it nowhere and adds nothing.
 func TestASaveTakesItsOwnSecretOnly(t *testing.T) {
 	e, f := saveEnv(t, nil, "")
-	first := saveSecret(t, e, intDirectTok, intMarked).Version
-	saveSecret(t, e, intDirectTok, intRotated)
+	held := noIntegrationKey(t, e, "held", "Integration::gh")
+	first := saveSecret(t, e, held, intMarked).Version
+	saveSecret(t, e, held, intRotated)
 	r := e.req(t, "PUT", "/api/v0/secrets/integration/gh", nil)
 	p, _ := e.api.cfg.Packages.Get(packages.KindIntegration, "gh")
 	rec, err := e.api.recordFrom(p, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := e.api.makeIntegration(r, rec, first); !errors.Is(err, errSecretMoved) || f.requests != 0 {
+	if _, _, err := e.api.makeIntegration(r, rec, first, nil); !errors.Is(err, errSecretMoved) || f.requests != 0 {
 		t.Fatalf("a save whose secret was replaced: %v, %d requests", err, f.requests)
 	}
 }
@@ -343,19 +356,48 @@ func TestASecretReplacedAtTheLastMomentAddsNothing(t *testing.T) {
 	}
 }
 
-// Only a person adds an integration: a Direct turn's save, or a turn's key's,
-// keeps the secret, as before, and sends it nowhere.
-func TestATurnsSaveMakesNoIntegration(t *testing.T) {
-	e, f := saveEnv(t, nil, "")
-	for _, tok := range []string{intDirectTok, makeKeyAs(t, e, intDirectTok, "made by a turn").Key} {
-		i := saveSecret(t, e, tok, intMarked).Integration
-		if i == nil || i.Added || i.Ready || i.Why != integrationTurnRefused {
-			t.Fatalf("a turn's save: %+v", i)
+// Who adds an integration is a line of the key, never who holds it: a Direct
+// turn's save adds it, and so does a key a turn made.
+func TestATurnsSaveAddsItsIntegration(t *testing.T) {
+	for _, made := range []bool{false, true} {
+		e, _ := saveEnv(t, nil, "")
+		tok := intDirectTok
+		if made {
+			tok = makeKeyAs(t, e, intDirectTok, "made by a turn").Key
+		}
+		if i := saveSecret(t, e, tok, intMarked).Integration; i == nil || !i.Added || !i.Ready {
+			t.Fatalf("made by a turn %v: the save: %+v", made, i)
+		}
+		if code, raw := with(t, e, tok, "DELETE", "/api/v0/integrations/gh", ""); code != http.StatusNoContent {
+			t.Fatalf("made by a turn %v: the remove: %d %s", made, code, raw)
 		}
 	}
-	if f.requests != 0 || len(listInts(t, e, token).Integrations) != 0 {
-		t.Fatalf("a turn's save reached the service %d times, or added it", f.requests)
+}
+
+// A key whose lines do not hold createIntegration on the integration keeps the
+// secret and sends it nowhere. Its POST and its remove are refused by the line.
+func TestAForbidStopsAnIntegration(t *testing.T) {
+	e, f := saveEnv(t, nil, "")
+	held := noIntegrationKey(t, e, "held", "Integration::gh")
+	if i := saveSecret(t, e, held, intMarked).Integration; i == nil || i.Added || i.Ready || !strings.Contains(i.Why, "may not createIntegration") {
+		t.Fatalf("the save: %+v", i)
 	}
+	refused := func(method, path, body string) {
+		t.Helper()
+		code, raw := with(t, e, held, method, path, body)
+		if code != http.StatusForbidden || !strings.Contains(raw, `"on":"Integration::gh"`) || !strings.Contains(raw, "forbid") {
+			t.Fatalf("%s %s: %d %s", method, path, code, raw)
+		}
+	}
+	refused("POST", "/api/v0/integrations", `{"from":{"package":"gh"}}`)
+	if f.requests != 0 || len(listInts(t, e, token).Integrations) != 0 {
+		t.Fatalf("a refused add reached the service %d times, or added it", f.requests)
+	}
+	other := noIntegrationKey(t, e, "other", "Integration::linear")
+	if code, raw := with(t, e, other, "POST", "/api/v0/integrations", `{"from":{"package":"gh"}}`); code != http.StatusCreated {
+		t.Fatalf("a forbid on another integration: %d %s", code, raw)
+	}
+	refused("DELETE", "/api/v0/integrations/gh", "")
 }
 
 // pastLimit is a context whose time is up once passed is closed: a test's
@@ -598,8 +640,7 @@ func TestUncheckedIsNotReady(t *testing.T) {
 	if err := e.api.cfg.Integrations.Remove("gh", nil); err != nil {
 		t.Fatal(err)
 	}
-	setIntSecret(t, e) // no answer in the record is of this one
-	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", `{"name":"gh","git":{"endpoint":"`+f.srv.URL+`/git","user":"x"}}`); code != http.StatusCreated || !strings.Contains(raw, `"ready":true`) {
+	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", `{"name":"own","value":"`+intMarked+`","git":{"endpoint":"`+f.srv.URL+`/git","user":"x"}}`); code != http.StatusCreated || !strings.Contains(raw, `"ready":true`) {
 		t.Fatalf("with no MCP server: %d %s", code, raw)
 	}
 }

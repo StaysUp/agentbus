@@ -50,11 +50,13 @@ var keptFields = map[string][]string{
 		// The event a record.left_out stands for, by its id.
 		"LeftOut.Event",
 		// An API key's id, wherever the record names who acted (0.6.15).
-		"KeyID", "AgentKeyID", "From.KeyID", "By.KeyID", "By.Session", "By.Turn", "Applied.By.KeyID", "Discarded.By.KeyID", "Failed.By.KeyID", "Updated.By.KeyID", "Added.From.KeyID"},
+		"KeyID", "AgentKeyID", "From.KeyID", "By.KeyID", "By.Session", "By.Turn", "Applied.By.KeyID", "Discarded.By.KeyID", "Failed.By.KeyID", "Updated.By.KeyID", "Added.From.KeyID",
+		// The keys that decided a refusal (action.refused), by id.
+		"PolicyChain"},
 	// Names and paths: of a model, a tool, a harness, a folder, a file, a
 	// setting, a policy entry, a call (method and path, never its query), a
 	// host, and the adapter's unknown shapes (names only, adapter.clean).
-	"names": {"Vendor", "Client", "Model", "ToolsOffered", "ToolName", "Rule", "Rules", "Server", "Tools",
+	"names": {"Vendor", "Client", "Model", "ToolsOffered", "ToolName", "Rule", "Rules", "Action", "Resource", "KeyPolicy", "Server", "Tools",
 		"ToolsHidden.Name", "History.Model", "Call", "Host", "Setting", "Keys", "File", "Harness", "Folder",
 		"KeyEnv", "Folders.Name", "Folders.Folder", "Refused.Path", "Refused.Process", "Refused.Operation", "Changes.Files.Path", "Applied.Files", "Applied.Conflicts.Path",
 		"Applied.Against.Left.Path", "Snapshot.Left.Path", "Updated.Conflicts", "Updated.Unresolved",
@@ -76,7 +78,7 @@ var keptFields = map[string][]string{
 		// An API key's name, which the person chose: matched, never its value.
 		"KeyName", "From.KeyName", "By.KeyName", "By.Agent", "Applied.By.KeyName", "Discarded.By.KeyName", "Failed.By.KeyName", "Updated.By.KeyName", "Added.From.KeyName"},
 	// AgentBus's own fixed words.
-	"fixed words": {"Kind", "Outcome", "On.Event", "On.Report", "On.Reason", "Join.Reason", "History.From",
+	"fixed words": {"Kind", "Outcome", "PolicySide", "On.Event", "On.Report", "On.Reason", "Join.Reason", "History.From",
 		"From.Kind", "For.Kind",
 		"Added.Kind", "Edited", "Access", "Mode", "ModelSource", "Policy", "State", "Continuity", "Unkept", "CommandLimit", "Wall.Level", "Wall.Engine",
 		"Changes.Files.Change", "Applied.Result", "Applied.By.Kind", "PutAway.Kept", "ArchiveWhy", "Removed.Why", "Removed.Kept", "Discarded.By.Kind",
@@ -262,5 +264,62 @@ func TestKnownPrefixOfALongerKey(t *testing.T) {
 	e, err := Event{ID: "e1", Kind: ModelResponded, Error: "refused sk-proj-FAKEprefix0123456789FAKEsuffix0123456789 here"}.Clean()
 	if err != nil || e.Error != "refused [hidden] here" {
 		t.Fatalf("Error = %q, %v", e.Error, err)
+	}
+}
+
+// A key's policy is a person's words: a credential this process handled,
+// pasted into a line's on, its action or its except, is hidden in the record.
+func TestAKeysPolicyIsMatched(t *testing.T) {
+	const secret = "fake-credential-value-0123456789abcdef"
+	redact.Known.Pin(secret)
+	for _, line := range []string{`{"action":"read","on":"Agent::` + secret + `"}`, `{"action":"` + secret + `"}`, `{"action":"read","except":["Key::` + secret + `"]}`} {
+		_, b, err := Event{ID: "e", Kind: KeyUpdated, KeyID: "key_1", KeyName: "k", KeyVersion: 2, KeyPolicy: `{"forbid":[` + line + `]}`}.CleanJSON()
+		if err != nil || strings.Contains(string(b), secret) {
+			t.Errorf("%s reaches the record: %s %v", line, b, err)
+		}
+	}
+}
+
+// The value of a secret an agent sends through call_api is in no recorded call,
+// though this process never handled it: it is known by its place. Any other
+// input stays as it is.
+func TestASecretsValueIsInNoToolInput(t *testing.T) {
+	const mark = "FAKE-value-0123456789-abcdef"
+	obj := func(path string) string {
+		return `{"body":{"title":"T","value":"` + mark + `"},"method":"PUT","path":"` + path + `"}`
+	}
+	text, _ := json.Marshal(obj("/api/v0/integrations"))
+	for _, in := range []string{obj("/api/v0/secrets/integration/github"), obj("/api/v0/integrations"), obj("/api/v0/integrations?x=1"), obj("/api/v0/%73ecrets/model/openai"), obj("/api/v0//secrets/a/b"), obj("/api/v0/secrets/%zz"), string(text)} {
+		for _, k := range []Kind{ToolRequested, ToolRefused} {
+			e, err := Event{ID: "e1", Kind: k, ToolInput: json.RawMessage(in)}.Clean()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := string(e.ToolInput); strings.Contains(got, mark) || !strings.Contains(got, "api/v0") || !strings.Contains(got, "title") || !json.Valid(e.ToolInput) {
+				t.Errorf("%s of %s: %s", k, in, got)
+			}
+		}
+	}
+	for _, in := range []string{obj("/api/v0/events"), `{"value":"` + mark + `"}`, `"value"`, `{"path":"/api/v0/secrets/a/b","method":"GET"}`, `{"path":"/api/v0/secrets/a/b","body":{"title":"T"}}`, ``} {
+		if got := string(WithoutSecret(json.RawMessage(in))); got != in {
+			t.Errorf("%s became %s", in, got)
+		}
+	}
+	// However its names are spelt, and whatever shape its body has.
+	asText, _ := json.Marshal(`{"value":"` + mark + `"}`)
+	for _, in := range []string{
+		`{"path":"/api/v0/secrets/a/b","body":{"\u0076alue":"` + mark + `"}}`,
+		`{"path":"/api/v0/secrets/a/b","body":{"Value":"` + mark + `"}}`,
+		`{"path":"/api/v0/secrets/a/b","body":{"value":"x","VALUE":"` + mark + `"}}`,
+		`{"path":"/api/v0/secrets/a/b","\u0062ody":{"value":"` + mark + `"}}`,
+		`{"\u0070ath":"/api/v0/secrets/a/b","Body":{"value":"` + mark + `"}}`,
+		`{"path":"\/api\/v0\/integrations","body":{"value":"` + mark + `"}}`,
+		`{"path":"/api/v0/secrets/a/b","body":{"value":{"deep":"` + mark + `"}}}`,
+		`{"path":"/api/v0/secrets/a/b","body":["` + mark + `"]}`,
+		`{"path":"/api/v0/secrets/a/b","body":` + string(asText) + `}`,
+	} {
+		if got := WithoutSecret(json.RawMessage(in)); strings.Contains(string(got), mark) || !json.Valid(got) || !strings.Contains(string(got), "v0") {
+			t.Errorf("%s became %s", in, got)
+		}
 	}
 }

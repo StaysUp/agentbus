@@ -18,6 +18,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
 )
@@ -101,7 +102,7 @@ func TestARevokedKeysRunningTurnKeepsItsModelKey(t *testing.T) {
 	t.Cleanup(func() { q.Close() })
 	s := &Server{cfg: Config{Secrets: src, Queue: q}}
 	now := time.Unix(1_800_000_000, 0)
-	k, _, err := q.CreateKey(queue.DefaultTeam, "leaked", false, "direct", "", "h-leaked", now)
+	k, _, err := q.CreateKey(queue.DefaultTeam, "leaked", false, policy.Spec{}, "", "h-leaked", now)
 	if err != nil {
 		t.Fatal(err)
 	}

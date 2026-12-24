@@ -22,6 +22,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
 )
@@ -85,6 +86,23 @@ func change(t *testing.T, home string, stmts ...string) {
 		if _, err := db.Exec(s); err != nil {
 			t.Fatal(s, err)
 		}
+	}
+}
+
+// setMode gives the agent called name the mode, in settings.db as 0.7.2 kept it.
+func setMode(t *testing.T, home, name, mode string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(home, "settings.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	res, err := db.Exec(`UPDATE agents SET data = json_set(data, '$.mode', ?) WHERE json_extract(data, '$.name') = ?`, mode, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		t.Fatalf("%d agents are called %s", n, name)
 	}
 }
 
@@ -645,5 +663,186 @@ func TestWhatWasDueBeforeComesFirst(t *testing.T) {
 	if len(told) < 5 || !slices.Equal(told[:2], []string{queue.DueTurnAsked, queue.DueRunnerGone}) || slices.Contains(told[2:], queue.DueTurnAsked) ||
 		!slices.Contains(told, queue.DueKeyMade) || !slices.Contains(told, queue.DueKeyRevoked) || !slices.Contains(told, queue.DueOnRemoved) {
 		t.Errorf("told %v, want what was due before first, then the upgrade's own", told)
+	}
+}
+
+// may are the actions chain lets happen, one a line.
+func may(chain []policy.Link) string {
+	var out []string
+	for action := range policy.Actions() {
+		if policy.Decide(chain, policy.Ask{Action: action}).Allow {
+			out = append(out, action)
+		}
+	}
+	for _, l := range policy.Levels() {
+		if l != policy.Permissions && policy.Decide(chain, policy.Ask{Action: policy.Use, Level: l}).Allow {
+			out = append(out, "use at "+l.String())
+		}
+	}
+	slices.Sort(out)
+	return strings.Join(out, "\n")
+}
+
+// had is what 0.7.2 let one with mode do: a key of the person's, and a turn of a
+// Direct agent, everything (run/grant.go then: ActKeys and ActAdmin were
+// Direct's); a Copy or Sandbox turn, all but what is at permissions.
+func had(mode string) string {
+	root, forbid := policy.Root(), policy.Spec{Forbid: []policy.Rule{{Action: "permissions"}}}
+	if mode == policy.Direct {
+		return may([]policy.Link{{Key: "before", Spec: &root}})
+	}
+	return may([]policy.Link{{Key: "before", Spec: &root}, {Key: "mode", Spec: &forbid}})
+}
+
+// The upgrade changes nothing anybody may do (principle 28): each key that
+// worked, and a turn of an agent of each mode, may do what it could, no less and
+// no more. An agent's key narrows nothing, whatever its mode: the mode does, so
+// the agent made Direct later may do what it could in 0.7.1. So a key its turn
+// made while it was Direct keeps its permissions below it.
+func TestNobodyMayDoLessOrMoreThanBefore(t *testing.T) {
+	t.Parallel()
+	for _, lead := range []string{policy.Direct, policy.Copy, policy.Sandbox} {
+		t.Run("Lead is "+lead, func(t *testing.T) {
+			t.Parallel()
+			home, fx := folder071(t)
+			setMode(t, home, "Lead", lead)
+			upgraded(t, home)
+			q := openQueue(t, home)
+			list, err := q.Keys(queue.DefaultTeam)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mode := map[string]string{"claude": "", fx.Agents["Lead"]: lead, fx.Agents["Builder"]: policy.Copy, fx.Agents["Boxed"]: policy.Sandbox}
+			seen := map[string]bool{}
+			for _, k := range list {
+				chain, err := q.Chain(queue.DefaultTeam, k.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				seen[k.Name] = true
+				if k.Agent == "" {
+					if may(chain) != had(policy.Direct) {
+						t.Errorf("key %s may do\n%s\nwant everything, as before", k.Name, may(chain))
+					}
+					continue
+				}
+				m, asked := mode[string(k.Agent)]
+				if !asked {
+					continue
+				}
+				// Its turn acts under its key and the mode of the room it runs
+				// in, which is within its agent's. A harness named by itself has
+				// no mode of its own, and runs in any.
+				for _, room := range []string{policy.Direct, policy.Copy, policy.Sandbox} {
+					if k.Agent != "claude" && !policy.Of(room).Within(policy.Of(m)) {
+						continue
+					}
+					if got := may(policy.Under(chain, policy.Of(room))); got != had(room) {
+						t.Errorf("a %s turn of %s may do\n%s\nwant\n%s", room, k.Name, got, had(room))
+					}
+				}
+				if may(chain) != had(policy.Direct) {
+					t.Errorf("the key of %s, %s, holds\n%s\nwant everything", k.Name, m, may(chain))
+				}
+				for action, level := range policy.Actions() {
+					if level == policy.Permissions && m != "" && m != policy.Direct && policy.Decide(policy.Under(chain, policy.Of(m)), policy.Ask{Action: action}).Allow {
+						t.Errorf("a turn of %s, a %s agent, may %s", k.Name, m, action)
+					}
+				}
+				delete(mode, string(k.Agent))
+			}
+			if len(mode) != 0 {
+				t.Errorf("no key for agents %v", mode)
+			}
+			for _, name := range []string{"first key", "script", "child", "made by Lead", "made by Gone", "cockpit, Dec 24"} {
+				if !seen[name] {
+					t.Errorf("key %q works no more", name)
+				}
+			}
+			for _, k := range list {
+				if k.Name != "made by Lead" {
+					continue
+				}
+				maker, err := q.Key(queue.DefaultTeam, k.MadeBy)
+				if err != nil || k.ByTurn == "" || maker.Agent != ids.AgentID(fx.Agents["Lead"]) {
+					t.Errorf("made by Lead: made by %+v, asked for by %q (%v)", maker, k.ByTurn, err)
+				}
+			}
+		})
+	}
+}
+
+// What a cockpit sign-in made, and what one made by it made, is below the key the
+// sign-in holds: a key and an on alike. So it outlives the browser's sign-in, and
+// ends with that key. What had ended because the sign-in had stays ended.
+func TestWhatASignInMadeIsTheKeysItHolds(t *testing.T) {
+	t.Parallel()
+	for _, ended := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the sign-in had ended %v", ended), func(t *testing.T) {
+			t.Parallel()
+			home, fx := folder071(t)
+			script, child := fx.Keys["script"], fx.Keys["child"]
+			const browser, second, byTurn, made = "key_00000000000000b1", "key_00000000000000b2", "key_00000000000000b3", "key_00000000000000b4"
+			key := func(id, name, by string, signIn int) string {
+				return fmt.Sprintf(`INSERT INTO api_keys (id, team, name, signin, key_hash, created, policy, made_by) SELECT '%s', team, '%s', %d, 'h-%s', created + 1, policy, %s FROM api_keys WHERE id = '%s'`, id, name, signIn, id, by, script)
+			}
+			change(t, home, key(browser, "cockpit, one", "'"+script+"'", 1), key(second, "cockpit, two", "'"+browser+"'", 1),
+				key(byTurn, "cockpit, by a turn", "(SELECT turn FROM jobs WHERE state = 'finished' AND session = '"+fx.Sessions["Lead"]+"')", 1),
+				key(made, "from a turn", "'"+byTurn+"'", 0),
+				`UPDATE api_keys SET made_by = '`+second+`' WHERE id = '`+child+`'`,
+				`UPDATE ons SET maker = '{"session":"","turn":"","key":"`+second+`"}' WHERE id = '`+fx.On+`'`)
+			if ended {
+				change(t, home, `UPDATE api_keys SET revoked = created + 1 WHERE id = '`+browser+`'`)
+			}
+			upgraded(t, home)
+			q := openQueue(t, home)
+			db, err := sql.Open("sqlite", filepath.Join(home, "jobs.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			var maker string
+			var off sql.NullInt64
+			if err := db.QueryRow(`SELECT json_extract(maker, '$.key'), off FROM ons WHERE id = ?`, fx.On).Scan(&maker, &off); err != nil {
+				t.Fatal(err)
+			}
+			if ended {
+				if err := q.Live(queue.DefaultTeam, child); !errors.Is(err, queue.ErrTreeRevoked) || !off.Valid {
+					t.Errorf("child, ended with the sign-in: %v, its on off %v; want both ended", err, off.Valid)
+				}
+				return
+			}
+			for id, want := range map[string]string{child: script, second: script, browser: script} {
+				if k, err := q.Key(queue.DefaultTeam, id); err != nil || k.MadeBy != want || k.ByTurn != "" {
+					t.Errorf("%s is made by %s, asked for by %q (%v), want %s", id, k.MadeBy, k.ByTurn, err, want)
+				}
+			}
+			if maker != script || off.Valid {
+				t.Errorf("the on's maker %s, off %v; want script's, on", maker, off.Valid)
+			}
+			k, err := q.Key(queue.DefaultTeam, made)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if m, err := q.Key(queue.DefaultTeam, k.MadeBy); err != nil || m.Agent != ids.AgentID(fx.Agents["Lead"]) {
+				t.Errorf("a key from a turn's sign-in is made by %+v (%v), want Lead's key", m, err)
+			}
+			for _, id := range []string{browser, second, byTurn} {
+				if _, err := q.RevokeKey(queue.DefaultTeam, id, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, id := range []string{child, made} {
+				if err := q.Live(queue.DefaultTeam, id); err != nil {
+					t.Errorf("%s ended with the browser's sign-in: %v", id, err)
+				}
+			}
+			if _, err := q.RevokeKey(queue.DefaultTeam, script, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if err := q.Live(queue.DefaultTeam, child); !errors.Is(err, queue.ErrTreeRevoked) {
+				t.Errorf("child after script's revoke: %v, want ended", err)
+			}
+		})
 	}
 }

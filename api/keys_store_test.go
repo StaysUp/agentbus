@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 )
 
@@ -30,24 +32,40 @@ type memKey struct {
 // keysIn is q as the key store, with one key, named test, that is key: an
 // API built on a real queue keeps its keys there, as control does, so the
 // walk up a job's keys (queue.Live) finds them.
-func keysIn(q *queue.Queue, key string) *queue.Queue {
-	if _, _, err := q.CreateKey(queue.DefaultTeam, "test", false, "direct", "", HashOf(key), time.Now()); err != nil {
+func keysIn(q *queue.Queue, key string) queueKeys {
+	k, _, err := q.CreateKey(queue.DefaultTeam, "test", false, policy.Root(), "", HashOf(key), time.Now())
+	if err != nil {
 		panic(err)
 	}
-	return q
+	return queueKeys{q, k.ID}
+}
+
+// queueKeys is a queue as the key store. A turn that a test's fake token names
+// (fakeTurns) and no job holds has no agent, so its chain is the test key's.
+type queueKeys struct {
+	*queue.Queue
+	first string
+}
+
+func (k queueKeys) Chain(team, ref string) ([]policy.Link, error) {
+	chain, err := k.Queue.Chain(team, ref)
+	if err != nil || len(chain) > 0 || ref == "" {
+		return chain, err
+	}
+	return k.Queue.Chain(team, k.first)
 }
 
 // keysOf is a key store whose one key, named test, is key.
 func keysOf(key string) *memKeys {
 	m := &memKeys{keys: map[string]*memKey{}}
-	if _, _, err := m.CreateKey(queue.DefaultTeam, "test", false, "direct", "", HashOf(key), time.Now()); err != nil {
+	if _, _, err := m.CreateKey(queue.DefaultTeam, "test", false, policy.Root(), "", HashOf(key), time.Now()); err != nil {
 		panic(err)
 	}
 	return m
 }
 
-func (m *memKeys) CreateKey(team, name string, signIn bool, mode, maker, hash string, now time.Time) (queue.Key, *queue.Key, error) {
-	return m.CreateKeyBy(team, name, signIn, mode, maker, hash, nil, now)
+func (m *memKeys) CreateKey(team, name string, signIn bool, spec policy.Spec, maker, hash string, now time.Time) (queue.Key, *queue.Key, error) {
+	return m.CreateKeyBy(team, name, signIn, spec, maker, hash, nil, now)
 }
 
 // SettleDue gives each key's making and end to write, in order, as the queue
@@ -65,7 +83,7 @@ func (m *memKeys) SettleDue(_ int, write func(queue.Due) error, _ func(queue.Due
 	return n, nil
 }
 
-func (m *memKeys) CreateKeyBy(_, name string, signIn bool, mode, maker, hash string, actor json.RawMessage, now time.Time) (queue.Key, *queue.Key, error) {
+func (m *memKeys) CreateKeyBy(_, name string, signIn bool, spec policy.Spec, maker, hash string, actor json.RawMessage, now time.Time) (queue.Key, *queue.Key, error) {
 	if !queue.ValidKeyName(name) {
 		return queue.Key{}, nil, queue.ErrKeyName
 	}
@@ -77,7 +95,7 @@ func (m *memKeys) CreateKeyBy(_, name string, signIn bool, mode, maker, hash str
 	// The acting key makes it, as in the queue: a sign-in's maker, the root for
 	// the person with none, and for a turn its agent's key, made here the
 	// first time the turn makes one.
-	root := ""
+	by, root := maker, ""
 	for id, k := range m.keys {
 		if k.k.MadeBy == "" && !k.revoked {
 			root = id
@@ -89,14 +107,23 @@ func (m *memKeys) CreateKeyBy(_, name string, signIn bool, mode, maker, hash str
 	case !ok:
 		id := "key_of_" + maker
 		if m.keys[id] == nil {
-			m.keys[id] = &memKey{k: queue.Key{ID: id, Name: "agent of " + maker, Created: now.UTC(), Policy: mode, MadeBy: root, Agent: ids.AgentID("agent_of_" + maker)}}
+			m.keys[id] = &memKey{k: queue.Key{ID: id, Name: "agent of " + maker, Created: now.UTC(), Policy: &policy.Spec{}, Version: 1, MadeBy: root, Agent: ids.AgentID("agent_of_" + maker)}}
 		}
 		maker = id
 	case k.signIn && k.k.MadeBy != "":
 		maker = k.k.MadeBy
 	}
+	if signIn {
+		spec = policy.Spec{}
+	}
+	if gap := policy.Covered(m.chain(maker), spec); gap != nil {
+		return queue.Key{}, nil, gap
+	}
 	m.n++
-	k := queue.Key{ID: fmt.Sprintf("key_%016x", m.n), Name: name, Created: now.UTC(), Policy: mode, MadeBy: maker}
+	k := queue.Key{ID: fmt.Sprintf("key_%016x", m.n), Name: name, Created: now.UTC(), Policy: &spec, Version: 1, MadeBy: maker, SignIn: signIn}
+	if by != "" && !strings.HasPrefix(by, "key_") {
+		k.ByTurn = by
+	}
 	m.keys[k.ID] = &memKey{k: k, hash: hash, signIn: signIn}
 	if m.n > 1 {
 		m.due = append(m.due, queue.Due{What: queue.DueKeyMade, ID: k.ID, APIKey: k, Actor: actor, At: now.UnixNano()})
@@ -109,10 +136,82 @@ func (m *memKeys) KeyByHash(hash string) (queue.Key, error) {
 	defer m.mu.Unlock()
 	for _, k := range m.keys {
 		if k.hash == hash && !k.revoked && m.live(k.k.ID) == nil {
-			return k.k, nil
+			return m.full(k), nil
 		}
 	}
 	return queue.Key{}, queue.ErrNotFound
+}
+
+// chain is key ref's policy chain, the root first; m.mu is held.
+func (m *memKeys) chain(ref string) []policy.Link {
+	var up []policy.Link
+	for k := m.keys[ref]; k != nil; k = m.keys[k.k.MadeBy] {
+		up = append([]policy.Link{{Key: k.k.ID, Spec: k.k.Policy}}, up...)
+	}
+	return up
+}
+
+// firstMem is the store's first key, the test key: the root.
+const firstMem = "key_0000000000000001"
+
+// Chain is queue.Chain over memKeys' keys. A turn has no job here, so it acts
+// with the test key.
+func (m *memKeys) Chain(_, ref string) ([]policy.Link, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if ref == "" {
+		return nil, nil // no turn, no key
+	}
+	if !strings.HasPrefix(ref, "key_") {
+		ref = firstMem
+	}
+	if err := m.live(ref); err != nil {
+		return nil, err
+	}
+	return m.chain(ref), nil
+}
+
+// full is k with its chain and the key it acts with; m.mu is held.
+func (m *memKeys) full(k *memKey) queue.Key {
+	out := k.k
+	out.Chain, out.Acts = m.chain(out.ID), out.ID
+	if k.signIn && out.MadeBy != "" {
+		out.Acts = out.MadeBy
+	}
+	return out
+}
+
+func (m *memKeys) KeyName(_, id string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if k := m.keys[id]; k != nil {
+		return k.k.Name, nil
+	}
+	return "", queue.ErrNotFound
+}
+
+func (m *memKeys) Key(_, id string) (queue.Key, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := m.keys[id]
+	if k == nil || m.live(id) != nil {
+		return queue.Key{}, queue.ErrNotFound
+	}
+	return m.full(k), nil
+}
+
+// UpdateKey, MadeBelow and OpenWork need the queue's rows: a test of them runs
+// on one (newJobsEnv).
+func (m *memKeys) UpdateKey(string, string, string, int, policy.Spec, json.RawMessage, time.Time) (queue.Key, error) {
+	return queue.Key{}, errors.New("memKeys changes no key: use newJobsEnv")
+}
+
+func (m *memKeys) MadeBelow(string, string) ([]queue.Key, []queue.On, error) {
+	return nil, nil, errors.New("memKeys lists nothing a key made: use newJobsEnv")
+}
+
+func (m *memKeys) OpenWork(string, string) ([]queue.Job, []queue.On, bool, error) {
+	return nil, nil, false, errors.New("memKeys keeps no jobs: use newJobsEnv")
 }
 
 // Live is queue.Live over memKeys' keys.

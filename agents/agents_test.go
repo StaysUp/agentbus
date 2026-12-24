@@ -11,6 +11,7 @@ import (
 	"github.com/staysup/agentbus/agentrow"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/settings"
 )
@@ -29,9 +30,9 @@ type noted struct {
 	changes []agentrow.Change
 }
 
-func (n *noted) AddAgent(id string, data json.RawMessage, c agentrow.Change) (string, error) {
+func (n *noted) AddAgent(id string, data json.RawMessage, lines policy.Spec, c agentrow.Change) (string, error) {
 	n.changes = append(n.changes, c)
-	return n.Queue.AddAgent(id, data, c)
+	return n.Queue.AddAgent(id, data, lines, c)
 }
 
 func (n *noted) SetAgent(id string, data json.RawMessage, c agentrow.Change) error {
@@ -55,7 +56,7 @@ func openAt(t *testing.T, dir string) (*Store, *noted) {
 	if has, err := q.HasKeys(queue.DefaultTeam); err != nil {
 		t.Fatal(err)
 	} else if !has {
-		if _, _, err := q.CreateKey(queue.DefaultTeam, "root", false, "direct", "", "hash-of-the-test-root", fixed()); err != nil {
+		if _, _, err := q.CreateKey(queue.DefaultTeam, "root", false, policy.Spec{}, "", "hash-of-the-test-root", fixed()); err != nil {
 			t.Fatal(err)
 		}
 	}

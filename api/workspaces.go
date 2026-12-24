@@ -567,7 +567,7 @@ func (a *API) discardWorkspace(w http.ResponseWriter, r *http.Request, id string
 	j, _, err := a.cfg.Queue.Discard(queue.DefaultTeam, wsID, ws.Machine, askedBy(r))
 	var removed *queue.RunnerRemovedError
 	switch {
-	case writeJobKeyEnded(w, r, err):
+	case a.writeKeyEnded(w, r, err):
 		return
 	case errors.Is(err, queue.ErrAllApplied):
 		writeJSON(w, http.StatusOK, DiscardState{Already: true})
@@ -635,7 +635,7 @@ func (a *API) closeWorkspace(w http.ResponseWriter, r *http.Request, id string) 
 	j, _, err := a.cfg.Queue.CloseWorkspace(queue.DefaultTeam, wsID, ws.Machine, askedBy(r))
 	var removed *queue.RunnerRemovedError
 	switch {
-	case writeJobKeyEnded(w, r, err):
+	case a.writeKeyEnded(w, r, err):
 		return
 	case errors.Is(err, queue.ErrApplyBusy):
 		writeJSON(w, http.StatusConflict, CloseState{State: "failed", Error: "an apply, discard, update or close of this workspace is still running or waiting; wait for it to end before closing"})
@@ -714,7 +714,7 @@ func (a *API) updateWorkspace(w http.ResponseWriter, r *http.Request, id string)
 	j, _, err := a.cfg.Queue.Update(queue.DefaultTeam, wsID, ws.Machine, askedBy(r), body.Mode == "merge")
 	var removed *queue.RunnerRemovedError
 	switch {
-	case writeJobKeyEnded(w, r, err):
+	case a.writeKeyEnded(w, r, err):
 		return
 	case errors.Is(err, queue.ErrApplyBusy):
 		writeJSON(w, http.StatusConflict, UpdateState{State: "failed", Error: "an apply, discard or update of this workspace is still running or waiting; wait for it to end before updating"})
@@ -790,7 +790,7 @@ func (a *API) applyWorkspace(w http.ResponseWriter, r *http.Request, id string) 
 	// the same fold head_turn shows and the preview reads.
 	j, created, err := a.cfg.Queue.ApplyWorkspace(queue.DefaultTeam, wsID, body.Turn, askedBy(r))
 	switch {
-	case writeJobKeyEnded(w, r, err):
+	case a.writeKeyEnded(w, r, err):
 		return
 	case errors.Is(err, queue.ErrAllApplied):
 		// Nothing the workspace can apply: the folder already holds its changes.
@@ -894,15 +894,36 @@ func (a *API) listWorkspaces(w http.ResponseWriter, r *http.Request) {
 		a.internal(w)
 		return
 	}
-	if c := callerOf(r); !c.everywhere(run.ActRead) {
+	// Each workspace is asked of the caller's policy, on every session of it
+	// (read for the whole list at once), and of a turn token's reach.
+	{
+		c := callerOf(r)
+		sessions, err := a.cfg.Store.WorkspaceSessions()
+		if err != nil {
+			a.internal(w)
+			return
+		}
 		kept := make([]store.Workspace, 0, len(ws))
+	each:
 		for _, x := range ws {
-			in, err := c.reaches(run.InWorkspace(ids.WorkspaceID(x.ID)))
+			in := sessions[ids.WorkspaceID(x.ID)]
+			for _, s := range in {
+				if !c.keepsIn("listWorkspaces", s) {
+					continue each
+				}
+			}
+			if len(in) == 0 && !c.keepsIn("listWorkspaces", "") {
+				continue
+			}
+			reached, err := c.everywhere(), error(nil)
+			if !reached {
+				reached, err = c.reaches(run.InWorkspace(ids.WorkspaceID(x.ID)))
+			}
 			if err != nil {
 				a.internal(w)
 				return
 			}
-			if in {
+			if reached {
 				kept = append(kept, x)
 			}
 		}
@@ -1017,7 +1038,7 @@ func (a *API) openSession(w http.ResponseWriter, r *http.Request, body SessionRe
 		wsID = home
 	}
 	if wsID != "" {
-		may, err := c.May(run.ActSessionCreate, run.InWorkspace(wsID))
+		may, err := c.May("createSession", run.InWorkspace(wsID))
 		if err != nil {
 			a.internal(w)
 			return
@@ -1386,7 +1407,7 @@ func (a *API) folderDirectWorkspace(w http.ResponseWriter, r *http.Request, c *c
 		}
 	}
 	if found != "" {
-		may, err := c.May(run.ActSessionCreate, run.InWorkspace(ids.WorkspaceID(found)))
+		may, err := c.May("createSession", run.InWorkspace(ids.WorkspaceID(found)))
 		if err != nil {
 			a.internal(w)
 			return "", false
@@ -1515,6 +1536,11 @@ func (a *API) sessionReviews(w http.ResponseWriter, c *caller, reviews string) (
 			writeError(w, http.StatusConflict, commandNoWorkspace)
 			return "", "", false
 		}
+		// The review reads the workspace's unapplied changes: every
+		// session's work in it.
+		if !a.decideWorkspace(w, c, "workspaceChanges", own) {
+			return "", "", false
+		}
 		return "", string(own), true
 	case !sessionID.MatchString(reviews):
 		writeError(w, http.StatusBadRequest, reviewsBad)
@@ -1529,7 +1555,12 @@ func (a *API) sessionReviews(w http.ResponseWriter, c *caller, reviews string) (
 		writeError(w, http.StatusNotFound, noTurn)
 		return "", "", false
 	}
-	may, err := c.May(run.ActRead, run.InSession(s))
+	// The review reads the turn: the caller's policy decides getTurn on its
+	// session.
+	if !c.decideIn(a, w, "getTurn", s) {
+		return "", "", false
+	}
+	may, err := c.May("getTurn", run.InSession(s))
 	if err != nil {
 		a.internal(w)
 		return "", "", false

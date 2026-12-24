@@ -237,7 +237,7 @@ func (a *API) runPreview(w http.ResponseWriter, r *http.Request, id string, ws i
 	job, turn, applies, err := a.cfg.Queue.PreviewBy(queue.DefaultTeam, ws, callerOf(r).actor())
 	out.Turn = turn
 	switch {
-	case writeJobKeyEnded(w, r, err):
+	case a.writeKeyEnded(w, r, err):
 		return
 	case errors.Is(err, queue.ErrNotFound):
 		a.changesWithoutQueue(w, id, sandbox)

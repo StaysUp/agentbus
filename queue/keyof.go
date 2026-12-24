@@ -20,8 +20,8 @@ import (
 )
 
 // keyOf is the API key work with links l carries: l's own, else the key of
-// the first work up its maker chain that names one (the asking turn, the
-// turn whose result it delivers, the turn it continues, the on's maker), or
+// the first work up its maker chain that names one (the on's maker, the
+// asking turn, the turn whose result it delivers, the turn it continues), or
 // the maker key itself. "" when the chain reaches the person with no key,
 // which is so for work under a turn made before 0.6.15. Each link is one
 // indexed point read, as live's are; work made since 0.6.16 names its key,
@@ -71,11 +71,14 @@ func keyOf(db rowReader, team string, l Links) (id, name string, err error) {
 	return "", "", nil
 }
 
-// keyParents are the links up a key is carried down: the asking turn, the
-// turn whose result is delivered, the turn continued, and the on's maker, in
-// that order. An apply's asker is no parent: an apply is no turn.
+// keyParents are the links up a key is carried down: the on's maker first,
+// then the asking turn, the turn whose result is delivered and the turn
+// continued. A turn an on delivers carries the key of the on's maker, never
+// that of the turn it watched: a narrow key's on over a wide key's session
+// runs with the narrow key's authority and budget (DESIGN_policy.md,
+// section 5). An apply's asker is no parent: an apply is no turn.
 func keyParents(l Links) []string {
-	var up []string
+	up := []string{l.MadeBy}
 	if l.Chain != nil {
 		up = append(up, l.Chain.By)
 	}
@@ -85,5 +88,5 @@ func keyParents(l Links) []string {
 	if l.Retry != nil {
 		up = append(up, l.Retry.Of)
 	}
-	return append(up, l.MadeBy)
+	return up
 }

@@ -123,7 +123,16 @@ func TestXProcUpgradeFromV071(t *testing.T) {
 		t.Fatalf("the upgrade: %v\n%s", err, out)
 	}
 
-	x.setAgentEnv(`ABTEST_FAKE_STDOUT={"type":"result","session_id":"new","result":"done"}`)
+	// Each agent's next turn tries to make a key. claude's session, named by its
+	// harness alone, works in the folder as it is, so its turns are Direct.
+	made := t.TempDir()
+	names := map[string]string{"Lead": "201", "Builder": "403", "Boxed": "403", "claude": "201"}
+	steps := map[string]any{}
+	for name := range names {
+		steps["after "+name] = []map[string]any{{"post": `/api/v0/keys {"name":"by ` + name + `"}`, "out": filepath.Join(made, name)}}
+	}
+	raw, _ := json.Marshal(steps)
+	x.setAgentEnv("ABTEST_FAKE_STEPS="+string(raw), `ABTEST_FAKE_STDOUT={"type":"result","session_id":"new","result":"done"}`)
 	addr, cmd, done := x.spawnProc(t, "server", []string{"server", "-listen", "127.0.0.1:0"}, env, reListening)
 	x.control = &xControl{env: env, cmd: cmd, done: done}
 	x.base, x.tok = "http://"+addr, keys["first key"]
@@ -150,20 +159,25 @@ func TestXProcUpgradeFromV071(t *testing.T) {
 	// Each session's next turn runs, asked with a script's key, on the agent
 	// it had: of each mode, and claude by its name.
 	for _, name := range []string{"Lead", "Builder", "Boxed", "claude"} {
-		code, raw := doAs(t, x, keys["script"], "POST", "/api/v0/turns", map[string]any{"session": fx.Sessions[name], "prompt": "after"})
+		code, raw := doAs(t, x, keys["script"], "POST", "/api/v0/turns", map[string]any{"session": fx.Sessions[name], "prompt": "after " + name})
 		var st turnStart
 		if code/100 != 2 || json.Unmarshal(raw, &st) != nil {
 			t.Errorf("the next turn of %s's session: %d %s", name, code, raw)
 			continue
 		}
 		completed(name+"'s next turn", st.Turn)
+		// A Direct turn makes a key, as before, and no other does. The body
+		// would hold its value, so it is not printed.
+		if status, _ := readOut(t, filepath.Join(made, name)); status != names[name] {
+			t.Errorf("%s's turn makes a key: %s, want %s", name, status, names[name])
+		}
 	}
 	// The removed agent's session is refused as before.
 	if code, raw := x.post("/api/v0/turns", map[string]any{"session": fx.Sessions["Gone"], "prompt": "after"}); code != http.StatusForbidden || !strings.Contains(string(raw), "was removed") {
 		t.Errorf("a turn of the removed agent: %d %s, want 403", code, raw)
 	}
 	for name, want := range map[string]int{"first key": 200, "script": 200, "child": 200, "made by Lead": 200, "made by Gone": 200, "cockpit, Dec 24": 200, "below leaked": 401} {
-		if code, _ := doAs(t, x, keys[name], "GET", "/api/v0/agents", nil); code != want {
+		if code, _ := doAs(t, x, keys[name], "GET", "/api/v0/keys", nil); code != want { // at permissions
 			t.Errorf("key %q after the upgrade: %d, want %d", name, code, want)
 		}
 	}

@@ -28,6 +28,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -539,6 +540,33 @@ func (r Record) ServedTool(name string) (ServerTool, bool) {
 		}
 	}
 	return ServerTool{}, false
+}
+
+// Endpoints are the addresses r's calls go to: its MCP server's, its HTTP
+// form's and its git form's, "" for a form it does not have.
+func (r Record) Endpoints() []string {
+	out := make([]string, 3)
+	if r.MCP != nil {
+		out[0] = r.MCP.Endpoint
+	}
+	if r.HTTP != nil {
+		out[1] = r.HTTP.Endpoint
+	}
+	if r.Git != nil {
+		out[2] = r.Git.Endpoint
+	}
+	return out
+}
+
+// Hosts are the hosts of Endpoints, each once: where its secret goes.
+func (r Record) Hosts() []string {
+	var out []string
+	for _, e := range r.Endpoints() {
+		if u, err := url.Parse(e); err == nil && u.Host != "" && !slices.Contains(out, u.Host) {
+			out = append(out, u.Host)
+		}
+	}
+	return out
 }
 
 // Names are every name a turn's rules decide r's calls by: its tools',

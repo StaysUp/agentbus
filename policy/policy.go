@@ -1,26 +1,22 @@
-// Package policy is what an actor may do: every actor has a key, and every
-// key has a policy (his call, 2026-12-10, plans/DESIGN_authority.md, "Keys
-// and policies, in four lines"). The person's keys and sign-in keys hold the
-// person's policy, Direct. Everything below them (a key made by a key or by
-// a turn, a turn, the turns it asks) gets the same policy or a narrower one,
-// never a wider one (Within). One policy is stored per saved agent and per
-// key, and both of its limits come from it in one function (LimitsOf): the
-// wall the runner sets up, and what the key may do on the API.
+// Package policy is what an actor may do. Two things live here, side by side
+// until 0.7.4 retires the first:
 //
-// In this first slice a policy holds only its preset, Direct, Copy or
-// Sandbox. Finer limits later become more fields of the same struct, and
-// Within and LimitsOf read them too.
+//   - The mode (Direct, Copy, Sandbox): the wall a turn's processes run in
+//     and where on the record a turn reaches (Within, LimitsOf).
+//   - The lines (Spec, Rule) a key holds, and the one function that decides
+//     every action of a key or a turn by them (Decide), up the key's whole
+//     chain (DESIGN_policy.md, sections 3 to 6).
 //
 // The package imports nothing of the module, so every package may use it:
 // the queue (which keeps the keys and holds a turn to its agent's mode), the
-// runner (which builds the wall) and the API (which builds the grant).
+// runner (which builds the wall) and the API (which decides at its door).
 package policy
 
 // The presets, the same words as settings.ModeDirect, ModeCopy and
 // ModeSandbox and queue.ModeDirect, ModeCopy and ModeSandbox.
 const (
-	// Direct is the person: no wall, every action, managing AgentBus
-	// included.
+	// Direct works as the person does: no wall, every workspace in reach.
+	// What it may do is its key's lines' (Decide).
 	Direct = "direct"
 	// Copy works in its own copy behind a wall, and acts only on its own
 	// work.
@@ -30,7 +26,8 @@ const (
 	Sandbox = "sandbox"
 )
 
-// Policy is what one actor may do: one stored per saved agent and per key.
+// Policy is a saved agent's or a turn's mode. A key's lines are a Spec, held
+// apart (Link), since a key is tied to no copy.
 type Policy struct {
 	// Mode is the preset: Direct, Copy or Sandbox.
 	Mode string
@@ -66,13 +63,9 @@ const (
 	WallSandbox = "sandbox"
 )
 
-// Limits are what a policy lets its actor do, on both sides: the machine's
-// (the wall) and AgentBus's (the key's actions and reach).
+// Limits are what a mode gives its actor: its wall, and where it reaches.
+// What it may do is no mode's but permissions (Under): its key's lines decide it (Decide).
 type Limits struct {
-	// Manage: the actor may manage AgentBus as the person does: the
-	// settings, the saved agents, the tools, the runners, the keys, the
-	// approvals (run.ActAdmin and run.ActKeys).
-	Manage bool
 	// OwnOnly: the actor reaches only its own copy and the copies its
 	// session made, and never applies. False: it reaches what the person
 	// reaches.
@@ -82,17 +75,33 @@ type Limits struct {
 	Wall string
 }
 
-// LimitsOf is the one function both of p's limits come from (point 4 of the
-// design): the wall the runner sets up and what the key may do. Direct
-// manages AgentBus, reaches everything and runs with no wall. Copy and
-// Sandbox act only on their own work, in their wall. A policy AgentBus does
-// not know may do nothing and runs in the tightest wall.
+// LimitsOf is the one function both of p's limits come from: the wall the
+// runner sets up and where its turn reaches. Direct reaches everything and
+// runs with no wall. Copy and Sandbox act only on their own work, in their
+// wall. A policy AgentBus does not know runs in the tightest wall.
 func LimitsOf(p Policy) Limits {
 	switch p.Mode {
 	case Direct:
-		return Limits{Manage: true}
+		return Limits{}
 	case Copy:
 		return Limits{OwnOnly: true, Wall: WallCopy}
 	}
 	return Limits{OwnOnly: true, Wall: WallSandbox}
+}
+
+// Under is chain with what mode p takes from a turn. A Copy or Sandbox turn has
+// no permissions, whatever its key holds: it could make a key that is under no
+// wall. A job of no known mode, such as a command a turn handed over
+// (run_command), may do nothing on the API, as before 0.7.3. It is one more link
+// at the end of the chain, so Decide knows no modes. A Direct turn loses
+// nothing. It goes with the modes, in 0.7.4.
+func Under(chain []Link, p Policy) []Link {
+	if p.Mode == Direct || len(chain) == 0 {
+		return chain // with no key, Decide refuses it and says so
+	}
+	last := Link{Key: "mode_unknown", Spec: &Spec{Allow: []Rule{}}}
+	if p.Known() {
+		last = Link{Key: "mode_" + p.Mode, Spec: &Spec{Forbid: []Rule{{Action: Permissions.String()}}}}
+	}
+	return append(append(make([]Link, 0, len(chain)+1), chain...), last)
 }
