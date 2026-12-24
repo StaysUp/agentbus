@@ -154,6 +154,36 @@ func TestCreateRoutesDocumentConflict(t *testing.T) {
 	}
 }
 
+// POST /workspaces and /sessions document every 409 their handlers return, not
+// only an idempotency_key clash, so clients read error for the case.
+func TestOpenAPICreate409RoutesDescribe(t *testing.T) {
+	t.Parallel()
+	doc := loadSpec(t)
+	for _, p := range []string{"/api/v0/workspaces", "/api/v0/sessions"} {
+		op := doc.Paths.Find(p).Post
+		if op == nil {
+			t.Fatalf("POST %s is missing", p)
+		}
+		resp := op.Responses.Status(http.StatusConflict)
+		if resp == nil || resp.Value == nil {
+			t.Fatalf("POST %s does not document 409", p)
+		}
+		desc := ""
+		if resp.Value.Description != nil {
+			desc = *resp.Value.Description
+		}
+		if !strings.Contains(desc, "`error`") {
+			t.Errorf("POST %s 409 should tell clients to read error: %q", p, desc)
+		}
+		if !strings.Contains(desc, "more room") {
+			t.Errorf("POST %s 409 should document mode/workspace refusal: %q", p, desc)
+		}
+		if strings.Contains(desc, "send a new key") && !strings.Contains(desc, "other fields") {
+			t.Errorf("POST %s 409 ties a new idempotency_key only to other fields: %q", p, desc)
+		}
+	}
+}
+
 // A workspace needs exactly one of folder or folder_ref, and a bad folder_ref
 // shape is refused.
 func TestCreateWorkspaceValidation(t *testing.T) {
