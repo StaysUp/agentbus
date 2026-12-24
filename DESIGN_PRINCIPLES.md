@@ -79,7 +79,11 @@ leaves the box: model calls, tools, delivery.
 26. **Record first, act later.** The first step for anything new that AgentBus
     sees (a vendor's side call, a changed tool, a machine fact) is to record it
     and show it. Acting on it, by refusing, asking or deciding, comes in a later
-    step, built on what the record shows.
+    step, built on what the record shows, and never blocks work that runs today
+    (principle 28).
+28. **A new limit never blocks work that runs today.** A new rule or permission
+    starts open wherever today is open. Narrowing is a separate, deliberate
+    step, decided from the record.
 
 ## How we decide and change things
 
