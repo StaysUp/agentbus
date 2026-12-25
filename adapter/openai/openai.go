@@ -823,9 +823,7 @@ func readStream(body []byte) ([]event.Event, error) {
 			OutputIndex int             `json:"output_index"`
 			Delta       json.RawMessage `json:"delta"` // text for text deltas; other events carry objects
 			Message     string          `json:"message"`
-			Error       *struct {
-				Message string `json:"message"`
-			} `json:"error"`
+			Error       json.RawMessage `json:"error"`
 		}
 		if err := json.Unmarshal([]byte(data), &ev); err != nil {
 			// The names seen before the error are still reported.
@@ -851,8 +849,16 @@ func readStream(body []byte) ([]event.Event, error) {
 			final = ev.Response
 		case "error":
 			msg := ev.Message
-			if msg == "" && ev.Error != nil {
-				msg = ev.Error.Message
+			if msg == "" && len(ev.Error) > 0 {
+				var nested struct {
+					Message string `json:"message"`
+				}
+				var text string
+				if json.Unmarshal(ev.Error, &nested) == nil && nested.Message != "" {
+					msg = nested.Message
+				} else if json.Unmarshal(ev.Error, &text) == nil && text != "" {
+					msg = text
+				}
 			}
 			streamErr = shortError(msg)
 			if streamErr == "" {

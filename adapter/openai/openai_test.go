@@ -308,6 +308,16 @@ func TestErrorStatuses(t *testing.T) {
 	if evs[0].Error != "Rate limit reached" {
 		t.Errorf("nested stream error: %+v", evs[0])
 	}
+
+	// Non-error SSE event with a non-object error field must not abort decoding
+	// before the terminal response arrives.
+	nonObjectErrStream := "event: response.in_progress\ndata: {\"type\":\"response.in_progress\",\"error\":\"diagnostic\"}\n\n" +
+		"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"model\":\"m\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}]}}\n\n"
+	evs = reply(t, 200, "text/event-stream", []byte(nonObjectErrStream))
+	wantKinds(t, evs, event.ModelResponded, event.TurnCompleted)
+	if evs[0].Error != "" || evs[0].Text != "ok" {
+		t.Errorf("non-object error on nonterminal event: %+v", evs[0])
+	}
 }
 
 func TestStatusOutcomes(t *testing.T) {
