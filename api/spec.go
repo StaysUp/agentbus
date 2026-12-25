@@ -26,8 +26,11 @@ import (
 	"github.com/getkin/kin-openapi/openapi3gen"
 
 	"github.com/staysup/agentbus/body"
+	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/packages"
+	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/settings"
 )
 
@@ -45,11 +48,13 @@ const specIntro = "agentbus runs on your machine, between your coding agents and
 	"- A turn exists from the moment it is asked for: `queued`, then `running`, then `finished`, `failed` or `stopped`.\n" +
 	"- Runners talk to this service through the runner protocol, under `/api/v0/runner/`. It is described on its own, at `/api/v0/runner/openapi.json`, and is not a public promise.\n" +
 	"- A turn started by `POST /api/v0/turns` gets its own token, in its agent CLI's environment as `AGENTBUS_TOKEN`, the same for every agent, so a shell the agent starts can read it too; " +
+	"beside it, `AGENTBUS_URL` is this service's address as the turn's runner reaches it (never plain http to a host off the runner's machine), to which a turn joins a path the API hands it, such as an integration's `remote`; " +
 	"its harness's client of the tool server (`POST /api/v0/mcp`) sends it. An agent reaches AgentBus through tools only, the apps and `call_api`, which makes one call on this API with the turn's token. " +
-	"What it may do is its policy, read from its turn's job: the same policy its wall comes from. A Direct turn acts as its owner, with no exception: it manages AgentBus as the owner does, the settings, saved agents, keys and approvals included, in every workspace; Agents may apply and the cost cap still hold it. " +
-	"A Copy or Sandbox turn may do what its owner may, narrowed by three things only: it reaches its own workspace and the workspaces its session made, and never applies; " +
-	"the owner's brakes (the command and tool rules, and the cost cap); and it never changes its own brakes: " +
-	"it never changes the settings, the saved agents or the tools, never makes or sees a key or a sign-in, and never answers an approval. " +
+	"What any token may do is decided by one function, for keys and turns alike: by the lines of the key it acts with and of every key above it (made_by), from the root key down. A key's allow list keeps only what it names (absent, it keeps everything above it; empty, nothing), a forbid takes away and wins. A turn acts with its agent's own key, whoever asked for it, with the lines that key had when the turn started, so a change reaches the agent's next turn; a Copy or Sandbox turn has no permissions besides. A refusal is a 403 with the action, the object, the line that refused, whose act it was (side) and the keys that decided (chain), and one `action.refused` event says the same. " +
+	"A line on a session holds for everything in it: its turns, their record, diff, changes and stop, its events, its held calls, the ons it watches or is delivered, and the workspace that holds it. All of them are decided on the session, once. Starting a turn is decided on its agent, in a session that goes on too. A list or the event stream leaves out what it may not read; a named one is refused. " +
+	"Where a turn reaches is still its mode's: a Copy or Sandbox turn reaches its own workspace and the workspaces its session made, and never applies; the owner's command and tool rules and the cost cap hold every turn. " +
+	"Every operation names its level in `x-agentbus-level`: read, write, delete, send or permissions, and in `x-agentbus-session` how it finds the session it is decided on: path (its {id} is the session), turn (its {id} is a turn, in its session), query (the session query; without one, each item), body (the body or the record names it), items (each item of a list), workspace (its {id} is a workspace: every session in it), or none. " +
+	"An operation that carries calls of their own (the tool server, a machine action, an integration's paths) is at read and says `x-agentbus-level-per-call`: each call is decided by its own. " +
 	"Any turn sends work only to its own session and the sessions in its branch: those its session opened, and those below them. Each operation says what a turn token may do there. " +
 	"A result it asks for comes back to a session as a later turn. The token stops working when the turn's child exits. " +
 	"An asked turn finds who asked it in its instructions and in its own turn's origin. " +
@@ -83,7 +88,7 @@ var (
 	docApply   = "A Copy or Sandbox turn's token never applies (403): its work reaches the folder when the person, or a Direct turn, applies it. " +
 		"A Direct turn's token applies a workspace its session made, and any other workspace in its authority when the Agents may apply switch is on in Settings (Permissions) (off by default). " + turnWorkspaces
 	docNewSession   = "A turn token may open a session in a workspace in its authority (its own workspace when workspace is absent). " + turnWorkspaces
-	docRename       = "A turn token may rename or archive a session it may read. " + turnReads
+	docRename       = "A turn token may rename a session it may read, and bring an archived one back with archived false. It never archives one: archived true, or closed true, answers 403 and changes nothing, a title sent with it included. " + turnReads
 	docWorkspace    = "A turn token may read a workspace in its authority. " + turnWorkspaces
 	docCopy         = "A turn token may call this for a workspace in its authority, such as a copy its session made. " + turnWorkspaces
 	docNewWorkspace = "A turn token may make a workspace whose mode is within its own policy (direct, then copy, then sandbox). " +
@@ -92,6 +97,7 @@ var (
 		"Its session may then open sessions in the new workspace (POST /api/v0/sessions) and start their turns, read the new workspace's changes, " +
 		"and, for a Direct turn only, apply them."
 	docListSessions   = "A turn token may call this: it lists the sessions it may read. " + turnReads
+	docListCosts      = "A turn token may call this: it sums the sessions it may read. " + turnReads
 	docListWorkspaces = "A turn token may call this: it lists the workspaces in its authority. " + turnWorkspaces
 	docListApprovals  = "A turn token may call this: it lists the held calls of the sessions it may read. Only the owner answers one. " + turnReads
 	docListFolders    = "A turn token may call this: a Direct agent's lists every folder, as an API key's does; a Copy or Sandbox agent's lists only its own workspace's folders."
@@ -101,7 +107,10 @@ var (
 	docReadBrakes     = "A turn token may read this too. Only the owner changes it."
 	docTools          = "A turn token may call this: its list holds the tools its turn may call under permissions (none of them when tool:* is refused), " +
 		"and each call is checked by the operation it names."
-	docSession = "A turn token may call this for a session it may read. " + turnReads
+	// docIntegrationHTTP: a turn passes an integration's path as its rules
+	// decide its name (integrations.go).
+	docIntegrationHTTP = "A turn token may call this when its rules allow the path by its name, <integration>_<path name>; ask holds it for a person, forbid refuses it. An API key's call is the owner's own and is not held to the rules. "
+	docSession         = "A turn token may call this for a session it may read. " + turnReads
 )
 
 // turnTokenDoc is what an operation adds to its description for an agent
@@ -123,6 +132,13 @@ var turnTokenDoc = map[string]string{
 	"stopTurn":         docStop,
 	"listAgents":       docAnyRead,
 	"getAgent":         docAnyRead,
+	"listPackages":     docAnyRead,
+	"listIntegrations": docAnyRead,
+	"getIntegration":   docAnyRead,
+	"integrationGet":   docIntegrationHTTP,
+	"integrationPost":  docIntegrationHTTP,
+	"getPackage":       docAnyRead,
+	"checkPackage":     docAnyRead,
 	"listHarnesses":    docAnyRead,
 	"listModels":       docAnyRead,
 	"workspaceChanges": docChanges,
@@ -130,6 +146,7 @@ var turnTokenDoc = map[string]string{
 	"closeWorkspace":   docCopy,
 	"updateWorkspace":  docCopy,
 	"listSessions":     docListSessions,
+	"listCosts":        docListCosts,
 	"listWorkspaces":   docListWorkspaces,
 	"listApprovals":    docListApprovals,
 	"listFolders":      docListFolders,
@@ -200,11 +217,15 @@ var constraints = map[string]func(*openapi3.Schema){
 	// may hold any of them (PolicyBody).
 	"PolicyBody": func(s *openapi3.Schema) { s.Required = nil },
 
-	"TurnRequest":         closed,
-	"TurnRequest.agent":   pattern(sessionID.String()),
-	"TurnRequest.prompt":  minLength(1),
-	"TurnRequest.model":   pattern(runModel.String()),
-	"TurnRequest.session": pattern(sessionID.String()),
+	"TurnRequest": closed,
+	// An agent's id, or its name (0.7.1): within an agent name's bounds.
+	"TurnRequest.agent":      func(s *openapi3.Schema) { minLength(1)(s); maxLength(agents.MaxName)(s) },
+	"TurnRequest.folder":     func(s *openapi3.Schema) { minLength(1)(s); maxLength(maxNamedFolder)(s) },
+	"TurnRequest.folder_ref": pattern(queue.FolderRefShape.String()),
+	"TurnRequest.on":         func(s *openapi3.Schema) { minLength(1)(s); maxLength(maxNamedMachine)(s) },
+	"TurnRequest.prompt":     minLength(1),
+	"TurnRequest.model":      pattern(runModel.String()),
+	"TurnRequest.session":    pattern(sessionID.String()),
 
 	// AgentRequest (PUT) and NewAgent (POST) share the same field rules
 	// (registered once in init below); only mode differs.
@@ -215,13 +236,27 @@ var constraints = map[string]func(*openapi3.Schema){
 		s.Type = &openapi3.Types{"string", "null"}
 		s.Enum = []any{"", settings.ModeDirect, settings.ModeCopy, settings.ModeSandbox, nil}
 	},
+	// A new agent needs name, harness, access and mode, or from: a package
+	// may give any of them, and the body's own fields lie over it.
 	"NewAgent": func(s *openapi3.Schema) {
 		closed(s)
-		if !slices.Contains(s.Required, "mode") {
-			s.Required = append(s.Required, "mode")
+		whole := slices.Clone(s.Required)
+		if !slices.Contains(whole, "mode") {
+			whole = append(whole, "mode")
 		}
+		s.Required = nil
+		// with is read only with from.
+		noWith := &openapi3.SchemaRef{Value: &openapi3.Schema{Required: []string{"with"}}}
+		s.AnyOf = openapi3.SchemaRefs{{Value: &openapi3.Schema{Required: whole, Not: noWith}}, {Value: &openapi3.Schema{Required: []string{"from"}}}}
 	},
-	"NewAgent.mode": modeEnum,
+	"NewAgent.with": func(s *openapi3.Schema) {
+		s.Type = &openapi3.Types{"object"}
+		s.Format, s.Items = "", nil
+		s.AdditionalProperties = openapi3.AdditionalProperties{Schema: &openapi3.SchemaRef{Value: openapi3.NewStringSchema()}}
+	},
+	"PackageFrom":         closed,
+	"PackageFrom.package": pattern(packages.NameShape.String()),
+	"NewAgent.mode":       modeEnum,
 
 	"EventRequest":         closed,
 	"EventRequest.kind":    pattern(customKind.String()),
@@ -383,11 +418,14 @@ func (c *components) collect(t reflect.Type) {
 }
 
 // fieldsOf is t's fields, with an embedded struct's fields in its place, as
-// encoding/json sends them.
+// encoding/json sends them: a field tagged json:"-" is never sent.
 func fieldsOf(t reflect.Type) []reflect.StructField {
 	var out []reflect.StructField
 	for i := range t.NumField() {
 		f := t.Field(i)
+		if f.Tag.Get("json") == "-" {
+			continue
+		}
 		if f.Anonymous && f.Tag.Get("json") == "" && f.Type.Kind() == reflect.Struct {
 			out = append(out, fieldsOf(f.Type)...)
 			continue
@@ -555,13 +593,10 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 		if rt.self != runner {
 			continue
 		}
-		for _, r := range rt.replies {
+		for _, r := range repliesOf(rt) {
 			if r.errorOnly() {
 				uses[replyKey(r.status, r.doc)]++
 			}
-		}
-		for _, r := range accessReplies(rt) {
-			uses[replyKey(r.status, r.doc)]++
 		}
 	}
 	doc.Components.Responses = openapi3.ResponseBodies{}
@@ -614,13 +649,24 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 		}
 		op := &openapi3.Operation{OperationID: rt.op, Tags: []string{rt.tag}, Summary: rt.summary, Description: desc,
 			Deprecated: rt.deprecated, Responses: openapi3.NewResponsesWithCapacity(len(rt.replies) + 2)}
+		if !rt.self {
+			// The route's level (policy.Level); a transport's calls are
+			// each decided by their own.
+			op.Extensions = map[string]any{"x-agentbus-level": rt.level.String(), "x-agentbus-session": rt.in.String()}
+			if rt.perCall {
+				op.Extensions["x-agentbus-level-per-call"] = true
+			}
+		}
 		if len(rt.tools) > 0 {
 			// The tools this operation is, for POST /api/v0/mcp (tools.go).
 			var ts []map[string]string
 			for _, t := range rt.tools {
 				ts = append(ts, map[string]string{"name": t.name, "description": t.doc})
 			}
-			op.Extensions = map[string]any{"x-agentbus-tools": ts}
+			if op.Extensions == nil {
+				op.Extensions = map[string]any{}
+			}
+			op.Extensions["x-agentbus-tools"] = ts
 		}
 		if strings.Contains(rt.path, "{id}") {
 			idDoc := rt.idDoc
@@ -630,6 +676,12 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewPathParameter("id").
 				WithDescription(idDoc).
 				WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}, Pattern: sessionID.String()})})
+		}
+		// {kind} is a package's kind here, and a secret's first part below.
+		if strings.HasPrefix(rt.path, "/api/v0/packages") && strings.Contains(rt.path, "{kind}") {
+			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewPathParameter("kind").
+				WithDescription("The package's kind, the singular word: agent. Its folder in the registry repository is the plural, agents/.").
+				WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}, Enum: anys(packages.Kinds())})})
 		}
 		if strings.Contains(rt.path, "{call}") {
 			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewPathParameter("call").
@@ -641,10 +693,29 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 				WithDescription("A message's id (m_ and 16 hex digits), as POST /api/v0/turns named it in message.").
 				WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}, Pattern: sessionID.String()})})
 		}
+		if strings.Contains(rt.path, "{path}") {
+			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewPathParameter("path").
+				WithDescription("A path of the integration's service, one or more parts with their slashes, such as octo/repo.git/info/refs. Only the paths the integration lists are passed.").
+				WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}})})
+		}
 		if strings.Contains(rt.path, "{n}") {
 			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewPathParameter("n").
 				WithDescription("The piece's index, from 0, or reply for the call's kept reply.").
 				WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}, Pattern: pieceNumber.String()})})
+		}
+		for _, part := range []struct{ name, doc string }{
+			{"kind", "The first part of the secret's name, such as model in model/anthropic."},
+			{"name", "The second part of the secret's name, such as anthropic in model/anthropic."},
+		} {
+			if strings.HasPrefix(rt.path, "/api/v0/secrets") && strings.Contains(rt.path, "{"+part.name+"}") {
+				op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewPathParameter(part.name).
+					WithDescription(part.doc + " Another shape gets 404.").
+					WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}, Pattern: credentials.NamePart})})
+			}
+		}
+		for _, h := range rt.headers {
+			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewHeaderParameter(h.name).
+				WithRequired(h.required).WithDescription(h.doc).WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}})})
 		}
 		for _, q := range rt.query {
 			s := &openapi3.Schema{Type: &openapi3.Types{"string"}}
@@ -671,7 +742,7 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 			}
 			op.RequestBody = &openapi3.RequestBodyRef{Value: openapi3.NewRequestBody().WithRequired(!rt.bodyOpt).WithJSONSchemaRef(ref)}
 		}
-		for _, r := range rt.replies {
+		for _, r := range repliesOf(rt) {
 			var resp *openapi3.ResponseRef
 			switch {
 			case r.stream:
@@ -685,7 +756,7 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 			case r.empty:
 				resp = &openapi3.ResponseRef{Value: openapi3.NewResponse().WithDescription(r.doc)}
 			case r.body == nil && !(rt.versioned && r.status == http.StatusServiceUnavailable):
-				resp = errorFor(r.status, r.doc, "")
+				resp = errorFor(r.status, r.doc, r.name)
 			case r.body == nil:
 				resp = errorReply(r.doc)
 			default:
@@ -710,9 +781,6 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 				return nil, fmt.Errorf("api: %s %s lists %d twice", rt.method, rt.path, r.status)
 			}
 			op.Responses.Set(strconv.Itoa(r.status), resp)
-		}
-		for _, r := range accessReplies(rt) {
-			op.Responses.Set(strconv.Itoa(r.status), errorFor(r.status, r.doc, r.name))
 		}
 		if rt.public {
 			op.Security = openapi3.NewSecurityRequirements()
@@ -805,27 +873,38 @@ func replyKey(status int, doc string) string { return strconv.Itoa(status) + " "
 // describe may share between operations.
 func (r reply) errorOnly() bool { return r.body == nil && !r.stream && !r.raw && !r.empty }
 
-// accessReply is a reply every route of a kind gives: the 403 for a wrong
-// Host or token, and the 401. name is its entry in components.responses.
-type accessReply struct {
-	status    int
-	doc, name string
-}
-
-// accessReplies are the 403 and, for a route with a token, the 401 that
-// describe adds to rt.
-func accessReplies(rt route) []accessReply {
-	forbidden := "The service is on loopback and the Host header does not name it on 127.0.0.1, localhost or [::1]."
-	name := "ForbiddenHost"
-	if !rt.public && !rt.self {
-		forbidden += " Or a turn token was sent outside its authority, past a brake its owner set, or to an operation only the owner calls."
-		name = "ForbiddenToken"
-	}
-	out := []accessReply{{status: http.StatusForbidden, doc: forbidden, name: name}}
-	if !rt.public {
-		out = append(out, accessReply{status: http.StatusUnauthorized, doc: "A missing or wrong token.", name: "Unauthorized"})
+// repliesOf are rt's replies as describe tells them: its own, then the 403 and,
+// for a route with a token, the 401 that the service answers before the route.
+// A route that lists one of those itself has both told in one text, its own
+// first.
+func repliesOf(rt route) []reply {
+	out := slices.Clone(rt.replies)
+	for _, r := range accessReplies(rt) {
+		i := slices.IndexFunc(out, func(own reply) bool { return own.status == r.status })
+		if i < 0 {
+			out = append(out, r)
+			continue
+		}
+		out[i].doc += " Or: " + r.doc
 	}
 	return out
+}
+
+// accessReplies are the 403 and, for a route with a token, the 401 that the
+// service answers before rt.
+func accessReplies(rt route) []reply {
+	forbidden := fail(http.StatusForbidden, "The service is on loopback and the Host header does not name it on 127.0.0.1, localhost or [::1].")
+	forbidden.name = "ForbiddenHost"
+	if !rt.public && !rt.self {
+		forbidden.doc += " Or a turn token was sent outside its authority, past a brake its owner set, or to an operation only the owner calls; or a policy refused the call: then action, on, rule, side and chain say what refused it."
+		forbidden.name = "ForbiddenToken"
+	}
+	if rt.public {
+		return []reply{forbidden}
+	}
+	missing := fail(http.StatusUnauthorized, "A missing or wrong token.")
+	missing.name = "Unauthorized"
+	return []reply{forbidden, missing}
 }
 
 // runnerIntro opens the runner protocol's description.

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/staysup/agentbus/tokenshape"
 	"io"
 	"net"
 	"net/http"
@@ -11,8 +12,6 @@ import (
 	"sync"
 	"syscall"
 	"testing"
-
-	"github.com/staysup/agentbus/gateway"
 )
 
 // shortHome is a data folder whose socket path fits every system's limit:
@@ -156,7 +155,7 @@ func TestOpenSocketStopKeepsALaterStartsProof(t *testing.T) {
 		t.Fatal(say)
 	}
 	proofPath := filepath.Join(home, openProofFile)
-	later := gateway.OpenProofPrefix + strings.Repeat("1", 64)
+	later := tokenshape.OpenProofPrefix + strings.Repeat("1", 64)
 	f, err := os.OpenFile(proofPath, os.O_WRONLY|os.O_TRUNC, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -227,14 +226,14 @@ func TestOpenSocketNeedsTheProof(t *testing.T) {
 	}
 	raw, _ := os.ReadFile(proofPath)
 	first := strings.TrimSpace(string(raw))
-	if !strings.HasPrefix(first, gateway.OpenProofPrefix) || len(first) != len(gateway.OpenProofPrefix)+64 {
+	if !strings.HasPrefix(first, tokenshape.OpenProofPrefix) || len(first) != len(tokenshape.OpenProofPrefix)+64 {
 		t.Fatalf("the proof's shape: %d bytes", len(first))
 	}
 	for name, body := range map[string]string{
 		"no body":       "",
 		"no proof":      `{}`,
 		"empty proof":   `{"proof":""}`,
-		"a wrong proof": `{"proof":"` + gateway.OpenProofPrefix + strings.Repeat("0", 64) + `"}`,
+		"a wrong proof": `{"proof":"` + tokenshape.OpenProofPrefix + strings.Repeat("0", 64) + `"}`,
 		"not JSON":      first,
 	} {
 		code, out, err := sockCallWith(t, home, "POST", "/code", body)

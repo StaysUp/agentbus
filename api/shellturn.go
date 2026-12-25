@@ -25,8 +25,8 @@ import (
 	"strings"
 
 	"github.com/staysup/agentbus/gateway"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
-	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -41,7 +41,6 @@ const MaxCommandLine = 16 << 10
 
 // Refusals of a shell turn. Fixed wording.
 const (
-	commandOnlyTurns     = "only an API key runs a command line outside a turn: an agent's turn uses run_command"
 	commandBeyondTurn    = "AgentBus runs a command with no wall of its own yet, so it runs one only where it would get no more than your turn may do, and here it would: "
 	commandLimitUnknown  = "your turn's runner runs an agentbus from before commands, so its record does not say what a command of your turn may do, and the command does not run; run it in your own shell"
 	commandNoStart       = "control's record holds no start of your turn, so it cannot say what a command of your turn may do, and the command does not run"
@@ -82,7 +81,7 @@ func (a *API) sessionHasTurns(session string) (bool, error) {
 
 // shellTurn checks a no-model turn's prompt, its caller and its time limit,
 // and answers the limit in seconds, or false once it has answered why not.
-func (a *API) shellTurn(w http.ResponseWriter, c *caller, body *TurnRequest) (int64, bool) {
+func (a *API) shellTurn(w http.ResponseWriter, c *caller, body *TurnRequest, key queue.Asked) (int64, bool) {
 	if strings.TrimSpace(body.Prompt) == "" || len(body.Prompt) > MaxCommandLine || strings.ContainsRune(body.Prompt, 0) {
 		writeError(w, http.StatusBadRequest, commandBadLine)
 		return 0, false
@@ -95,12 +94,10 @@ func (a *API) shellTurn(w http.ResponseWriter, c *caller, body *TurnRequest) (in
 		// The person's own line, in any session the grant reaches, after its
 		// earlier turns: a turn with no model reads no conversation (run:
 		// ByNone), so none of it reaches the line. No
-		// command rule decides it, so only a grant that may change those
-		// rules (run.ActAdmin) may send one: an API key.
-		if !c.Actions.Has(run.ActAdmin) {
-			writeError(w, http.StatusForbidden, commandOnlyTurns)
-			return 0, false
-		}
+		// command rule decides it, so it is its own action, runShell, at
+		// permissions (DESIGN_policy.md section 4), decided with the turn's
+		// other checks (decideTurn): the "!" line is the person's, and only a
+		// key whose policy allows it sends one.
 		return int64(minutes) * 60, true
 	}
 	if c.Session == "" {
@@ -115,7 +112,7 @@ func (a *API) shellTurn(w http.ResponseWriter, c *caller, body *TurnRequest) (in
 	// A retry (its key already made a turn) is not a second turn: the queue
 	// answers it with the first, or 409 when its fields differ (review P2,
 	// 2026-11-28: checked first, a retry was refused by the turn it had made).
-	retry, err := a.cfg.Queue.HasKey(queue.DefaultTeam, body.IdempotencyKey)
+	retry, err := a.cfg.Queue.HasAskedKey(queue.DefaultTeam, key)
 	if err != nil {
 		a.internal(w)
 		return 0, false
@@ -150,12 +147,16 @@ func (a *API) shellTurn(w http.ResponseWriter, c *caller, body *TurnRequest) (in
 		return 0, false
 	}
 	// The turn's own command rules decide the line, as the gateway decides its
-	// shell commands; one held for a person is refused, since no one is there.
-	// A Copy turn started with no command rules (run: the wall keeps it), so
-	// none refuse its line here either. It reaches only workspaces that are
+	// shell commands. In Sandbox one held for a person is refused, since no one
+	// is there. A Copy or Direct turn waits for no one, so only its forbid
+	// list refuses its line; the mode says so, not the lists, since a Sandbox
+	// turn's may be the same. A Copy turn reaches only workspaces that are
 	// copies (tokens.go, workspaces.go), so its shell turn is a Copy turn:
 	// control marks it for the wall, and a runner without one refuses it.
 	rules := gateway.Rules{Allow: c.rules.Allow, Ask: c.rules.Ask, Forbid: c.rules.Forbid, Unlisted: gateway.Ask}
+	if m := c.Policy.Mode; m == policy.Direct || m == policy.Copy {
+		rules.Unlisted, rules.NoHold = gateway.Allow, true
+	}
 	if c.limits.gated() {
 		switch dec, rule := gateway.DecideCommand(rules, body.Prompt); dec {
 		case gateway.Refuse:

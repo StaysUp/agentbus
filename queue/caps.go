@@ -28,12 +28,21 @@ type Capabilities struct {
 	// Copies is how this machine makes a copy of a folder, as its runner
 	// found (DESIGN_0_6_11 3.1b). Nil from a runner before it.
 	Copies *CopiesReport `json:"copies,omitempty"`
+	// Storage is what the runner's own folder holds, by kind, and the free
+	// space on its disk (storage.go). Nil from a runner before protocol 16,
+	// and until its first walk of the folder ends.
+	Storage *StorageReport `json:"storage,omitempty"`
 	// CLIs: one row per registry CLI (and, from 0.7.1, per custom agent,
 	// named CUSTOM_ and its name): installed, its version, and whether it is
 	// logged in. Nil until the runner's first probe has ended. Protocol 9
 	// renamed harnesses to clis; a runner of 8 is refused before its body is
 	// read (jobs.ProtocolVersion), so no old key is kept.
 	CLIs []harness.Report `json:"clis,omitempty"`
+	// Logins: for each agent home on the machine that holds a tool's config
+	// folder, whether the tool is signed in there on the home's own login
+	// (homelogins.go). Nil from a runner before protocol 18, which sends it
+	// only to a control of 18 or more, and before its first probe of homes.
+	Logins []HomeLogin `json:"logins,omitempty"`
 	// Inventory is what the runner can run at once, per class (report.go).
 	// Absent from a runner's enroll, before its first report.
 	Inventory *Inventory `json:"inventory,omitempty"`
@@ -148,11 +157,17 @@ func (c Capabilities) Check() string {
 	if msg := checkCLIs(c.CLIs); msg != "" {
 		return msg
 	}
+	if msg := checkLogins(c.Logins); msg != "" {
+		return msg
+	}
 	if msg := c.Inventory.check(); msg != "" {
 		return msg
 	}
 	if c.Copies != nil && len(c.Copies.OverlayWhy) > 1024 {
 		return "capabilities.copies.overlay_why is at most 1024 bytes"
+	}
+	if msg := c.Storage.check(); msg != "" {
+		return msg
 	}
 	if w := c.Wall; w != nil {
 		if len(w.Engine) > 32 || len(w.Version) > 64 || len(w.Problem) > 512 || len(w.Levels) > 16 {
@@ -177,7 +192,7 @@ const RunnerFresh = time.Minute
 // machine, with every label it asks for) does, or this runner has not
 // reported yet, any runner may take it, and its engine refuses it with how
 // to install the program, as on one machine. A job of a known session goes
-// to the session's runner whatever it reports.
+// to its copy's machine whatever it reports.
 const harnessTake = `(j.session IS NOT NULL AND EXISTS (SELECT 1 FROM copies s WHERE s.id = COALESCE(NULLIF(json_extract(j.spec, '$.workspace'), ''), j.session) AND s.team = j.team))
 	OR COALESCE(json_extract(j.spec, '$.agent'), '') = ''
 	OR json_extract(r.caps, '$.clis') IS NULL
@@ -191,12 +206,12 @@ const harnessTake = `(j.session IS NOT NULL AND EXISTS (SELECT 1 FROM copies s W
 // machineTake: a job that names a machine (spec.machine) goes to the runner
 // on that machine and no other. A session runs on the machine that holds its
 // folder. One exception keeps a session made before 0.5 going: a next job of
-// a session another machine's runner already holds (its first turn was built
-// there from a snapshot) stays with that runner. Folder jobs never take it:
+// a session whose copy another machine holds (its first turn was built there
+// from a snapshot) stays with that machine (copyHeldBy). Folder jobs never take it:
 // an apply is always the folder's own machine's.
-const machineTake = `COALESCE(json_extract(j.spec, '$.machine'), '') = ''
+var machineTake = `COALESCE(json_extract(j.spec, '$.machine'), '') = ''
 	OR json_extract(j.spec, '$.machine') = json_extract(r.caps, '$.machine')
-	OR (j.kind NOT IN ` + folderKinds + ` AND EXISTS (SELECT 1 FROM copies s WHERE s.id = COALESCE(NULLIF(json_extract(j.spec, '$.workspace'), ''), j.session) AND s.team = j.team AND s.runner = r.id))`
+	OR (j.kind NOT IN ` + folderKinds + ` AND EXISTS (SELECT 1 FROM copies s WHERE s.id = COALESCE(NULLIF(json_extract(j.spec, '$.workspace'), ''), j.session) AND s.team = j.team AND ` + copyHeldBy("s", "r") + `))`
 
 // folderKinds are the jobs a runner does to its machine's folders, not in a
 // session's copy: they take a runner's folder places (Take), not its turn
@@ -380,6 +395,7 @@ func addColumns(db *sql.DB) error {
 		{"ons", "limits", "TEXT"},
 		{"jobs", "tree", "TEXT"},
 		{"jobs", "not_before", "INTEGER"},
+		{"jobs", "idem_scope", "TEXT NOT NULL DEFAULT ''"},
 		{"ons", "action", "TEXT"},
 		{"ons", "cursor", "INTEGER"},
 		{"ons", "filter", "TEXT"},
@@ -392,7 +408,14 @@ func addColumns(db *sql.DB) error {
 		{"runners", "folder_since", "TEXT"},
 		{"runners", "protocol", "INTEGER NOT NULL DEFAULT 0"},
 		{"runners", "protocol_at", "INTEGER"},
+		// 0.7.1: when a beat last carried the runner's probe of agent homes
+		// (protocol 18, homelogins.go).
+		{"runners", "homes_reported", "INTEGER"},
 		{"attempts", "own_login", "INTEGER"},
+		// 0.7.1: the turn runs on its agent home's own login (Attempt.HomeLogin).
+		{"attempts", "home_login", "INTEGER"},
+		// 0.7.1: why the attempt's turn cannot start, pinned with its login (LoginChoice).
+		{"attempts", "login_refused", "TEXT"},
 		// 0.6.11: turns at once, set on the machine's row (atonce.go). NULL is
 		// the machine's default.
 		{"runners", "at_once", "INTEGER"},
@@ -410,11 +433,34 @@ func addColumns(db *sql.DB) error {
 		{"notes", "message", "TEXT"},
 		{"notes", "sender", "TEXT"},
 		{"notes", "claimed", "TEXT"},
-		// 0.6.16: a key's stored policy and who made it (keys.go). A key
-		// made before is the person's own: direct, made by no one, so an
-		// upgrade changes nothing it may do.
-		{"api_keys", "policy", "TEXT NOT NULL DEFAULT 'direct'"},
-		{"api_keys", "made_by", "TEXT"},
+		// 0.7.3: an attempt keeps the lines its turn started with (live.go).
+		{"attempts", "lines", "TEXT"},
+		// 0.7.2: what the record does not hold yet, and why an on ended
+		// (due.go).
+		{"jobs", "asked_due", "INTEGER"},
+		{"jobs", "taken_due", "INTEGER"},
+		{"ons", "made_due", "INTEGER"},
+		{"ons", "off_due", "INTEGER"},
+		{"ons", "off_why", "TEXT"},
+		// 0.7.2: the machines' facts the record does not hold yet (due.go,
+		// gone.go): a request to join and its end, and a runner gone, when
+		// control found it so (gone, cleared when it asks again; went keeps
+		// it), and back, when it asked again. A runner quiet at the upgrade
+		// is told gone once.
+		{"logins", "asked_due", "INTEGER"},
+		{"logins", "over_due", "INTEGER"},
+		// 1 once its runner.asked was marked: only such a request's end
+		// is told (due.go).
+		{"logins", "asked", "INTEGER"},
+		{"runners", "gone", "INTEGER"},
+		{"runners", "went", "INTEGER"},
+		{"runners", "back", "INTEGER"},
+		{"runners", "gone_due", "INTEGER"},
+		{"runners", "back_due", "INTEGER"},
+		// When a sign-in that named no machine first named one, and its
+		// mark (runner.enrolled).
+		{"runners", "named", "INTEGER"},
+		{"runners", "named_due", "INTEGER"},
 	} {
 		var n int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.column).Scan(&n); err != nil {
@@ -456,6 +502,9 @@ func addColumns(db *sql.DB) error {
 	if err := endNumbers(db); err != nil {
 		return err
 	}
+	if err := dueMarks(db); err != nil {
+		return err
+	}
 	if _, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS jobs_turn ON jobs(turn) WHERE turn IS NOT NULL`); err != nil {
 		return fmt.Errorf("queue: index jobs.turn: %w", err)
 	}
@@ -485,22 +534,26 @@ func addColumns(db *sql.DB) error {
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS attempts_job ON attempts(job)`); err != nil {
 		return fmt.Errorf("queue: index attempts by job: %w", err)
 	}
-	// A key's tree (treeCTE, keys.go) is read down its maker links: each
-	// step is a search of these indexes, never a scan of every job's JSON.
+	// A key's tree is read down its makers (AgentsBelow).
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS api_keys_made_by ON api_keys(team, made_by) WHERE made_by IS NOT NULL`); err != nil {
 		return fmt.Errorf("queue: index keys by maker: %w", err)
 	}
-	for _, m := range []struct{ name, path string }{
-		{"key", "$.key_id"}, {"made_by", "$.made_by"}, {"chain", "$.chain.by"},
-		{"result", "$.result_of.turn"}, {"retry", "$.retry.of"},
-	} {
-		if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS jobs_maker_` + m.name + ` ON jobs(json_extract(links, '` + m.path + `')) WHERE turn IS NOT NULL`); err != nil {
-			return fmt.Errorf("queue: index jobs by maker: %w", err)
-		}
+	// The turns a key is named on (OpenWork), never a scan of every job's JSON.
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS jobs_maker_key ON jobs(json_extract(links, '$.key_id')) WHERE turn IS NOT NULL`); err != nil {
+		return fmt.Errorf("queue: index jobs by key: %w", err)
 	}
 	// GET /api/v0/sessions/{id}/messages/{message} finds a message's job by its id (JobByMessage).
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS jobs_message ON jobs(team, kind, json_extract(links, '$.message'))`); err != nil {
 		return fmt.Errorf("queue: index jobs by message: %w", err)
+	}
+	// One job per idempotency key in its caller's scope (idem_scope, Asked):
+	// the same key from two callers is two keys. It replaces jobs_key, one job
+	// per key in the team, and is made after the column exists, as ons_idem.
+	if _, err := db.Exec(`DROP INDEX IF EXISTS jobs_key`); err != nil {
+		return fmt.Errorf("queue: drop index jobs_key: %w", err)
+	}
+	if _, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS jobs_scoped_key ON jobs(team, idem_scope, idem_key) WHERE idem_key IS NOT NULL`); err != nil {
+		return fmt.Errorf("queue: index jobs by key: %w", err)
 	}
 	// One on per idempotency key (B15): added after the column exists, since a
 	// fresh queue has it from the schema and an older one gets it from the ALTER

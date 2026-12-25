@@ -16,7 +16,7 @@ import (
 // carries no agent.
 func TestTurnTokenCarriesTheAgent(t *testing.T) {
 	const owner ids.OwnerID = "own_0123456789abcdef"
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, owner)
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, owner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,8 +47,8 @@ func TestTurnTokenCarriesTheAgent(t *testing.T) {
 			t.Fatal(err)
 		}
 		g, live := s.TurnGrant(s.mint(rn.ID, a.ID, a.Number))
-		if !live || g.Agent != c.agent || g.Owner != owner || g.Actions != wantActions(g.Policy.Mode) || g.Reach != nil {
-			t.Fatalf("%s: live %v, agent %q, want %q, owner %q, actions %v", c.name, live, g.Agent, c.agent, g.Owner, g.Actions)
+		if !live || g.Agent != c.agent || g.Owner != owner || g.Chain != nil || g.Reach != nil {
+			t.Fatalf("%s: live %v, agent %q, want %q, owner %q, chain %v", c.name, live, g.Agent, c.agent, g.Owner, g.Chain)
 		}
 		// The job is in the folder as it is: a Direct turn.
 		if g.Policy.Mode != settings.ModeDirect {

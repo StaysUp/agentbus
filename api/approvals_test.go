@@ -12,6 +12,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/queue/queuetest"
 	"github.com/staysup/agentbus/settings"
 )
 
@@ -53,7 +54,11 @@ func askStack(t *testing.T) *env {
 	if err := os.WriteFile(filepath.Join(dir, "permissions.toml"), []byte("ask = [\"git push\"]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return stackEnv(t, stack{permissions: filepath.Join(dir, "permissions.toml")})
+	e := stackEnv(t, stack{permissions: filepath.Join(dir, "permissions.toml")})
+	if err := queuetest.Agents(e.q, "a1"); err != nil {
+		t.Fatal(err)
+	}
+	return e
 }
 
 // The bug this fixes: an ask command refused by a gateway on a separate runner

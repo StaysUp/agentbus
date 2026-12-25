@@ -57,5 +57,8 @@ func (overlayBackend) UpdateFrom(*Space, string, FolderPaths, bool) (UpdateResul
 }
 func (overlayBackend) Close(*Space) error { return errOverlayLinux }
 
+// Offers nothing: no overlay is made here.
+func (overlayBackend) Offers() Offered { return Offered{} }
+
 // unmountLeft has nothing to unmount where no overlay mounts.
 func unmountLeft(string) error { return nil }

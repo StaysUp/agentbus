@@ -113,7 +113,10 @@ type wallLine struct {
 		} `json:"filesystem"`
 	} `json:"settings"`
 	Argv []string `json:"argv"`
-	Dir  string   `json:"dir"`
+	// Files is the content of each argument file of the turn's own
+	// (harness.ArgFiler), by the argument that names it.
+	Files map[string]string `json:"files"`
+	Dir   string            `json:"dir"`
 }
 
 // wallLines are the walls in log, the probe's left out.
@@ -205,7 +208,11 @@ func TestXProcWallReportAndRefusal(t *testing.T) {
 		if filepath.Base(w.Argv[0]) != h {
 			t.Fatalf("the wall's command is %q, want %s", w.Argv, h)
 		}
+		// With what each argument file holds, where claude reads its settings.
 		args := strings.Join(w.Argv, " ")
+		for _, v := range w.Files {
+			args += " " + v
+		}
 		if off := map[string]string{"claude": `"sandbox":{"enabled":false}`, "codex": "--sandbox danger-full-access"}[h]; !strings.Contains(args, off) {
 			t.Errorf("%s's own sandbox is not off: %s", h, args)
 		}

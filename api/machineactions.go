@@ -19,8 +19,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
-	"github.com/staysup/agentbus/run"
 )
 
 // MachineActionRequest is the body of POST /api/v0/machine-actions.
@@ -56,8 +56,15 @@ type machineKind struct {
 	// input and result are zero values of the kind's input and result
 	// types, for the description (spec.go).
 	input, result any
-	// grant is the class a token's grant must hold to ask for it.
-	grant run.Action
+	// action is the kind's own action, decided by policy.Decide here, in the
+	// handler: the route is a transport at read.
+	action string
+	// level is the kind's own level (policy.Level), shown in the route's
+	// description: the level the vocabulary files action under. Every kind
+	// of a folder is write, folder.list too: the narrower of what it needed
+	// before 0.7.3 and the design's read is kept (DESIGN_policy.md
+	// section 4 names it read).
+	level policy.Level
 	// keyed says the kind takes an idempotency_key.
 	keyed bool
 	// stored says its result is recorded on control. False: it is held in
@@ -74,7 +81,7 @@ type machineKind struct {
 
 // machineKinds is every kind of machine action. A new action is a new row.
 var machineKinds = []machineKind{
-	{name: "folder.check", input: FolderCheckInput{}, result: FolderCheckResult{}, grant: run.ActWorkspaceCreate, keyed: true, stored: true,
+	{name: "folder.check", input: FolderCheckInput{}, result: FolderCheckResult{}, action: "checkFolder", level: policy.Write, keyed: true, stored: true,
 		doc: "Check a typed folder on its machine and register it: that machine's runner expands ~, checks the folder exists and can be read, registers it and reports it. " +
 			"Its result is the folder's reference, and the folder is then listed in GET /api/v0/folders. Control never reads the folder and never stores its path. " +
 			"POST /api/v0/workspaces and POST /api/v0/sessions answer a typed folder's check as this kind too.",
@@ -90,7 +97,7 @@ var machineKinds = []machineKind{
 		},
 		is:   func(j queue.Job) bool { return j.Kind == queue.KindFolder && j.Spec.FolderOp == "" },
 		read: func(_ *API, j queue.Job) (any, string) { return folderCheckOutcome(j) }},
-	{name: "folder.list", input: FolderListInput{}, result: FolderListResult{}, grant: run.ActWorkspaceCreate,
+	{name: "folder.list", input: FolderListInput{}, result: FolderListResult{}, action: "listFolder", level: policy.Write,
 		doc: "List the folders inside one folder of a machine, to pick a session's folder: that machine's runner lists the folder at path, or its own user's home when path is empty. " +
 			"To go down, list path joined with one of folders; to go up, list parent. Folders only, hidden ones included, names only: no file is listed or read, and the listing stays on that machine. " +
 			"Refused with the plain reason when the folder is not there, is a file, or cannot be read.",
@@ -110,7 +117,7 @@ var machineKinds = []machineKind{
 		},
 		is:   func(j queue.Job) bool { return j.Kind == queue.KindFolder && j.Spec.FolderOp == queue.FolderList },
 		read: (*API).folderListOutcome},
-	{name: "folder.make", input: FolderMakeInput{}, result: FolderMakeResult{}, grant: run.ActWorkspaceCreate, keyed: true,
+	{name: "folder.make", input: FolderMakeInput{}, result: FolderMakeResult{}, action: "makeFolder", level: policy.Write, keyed: true,
 		doc: "Make a new folder, name, inside the folder at path on a machine: that machine's runner makes it with mode 0755 (under its umask). " +
 			"The folder at path must be there; it is never made. A name that is empty, . or .., holds /, or is longer than 255 bytes is refused with 400 before anything is queued. A file or folder already of that name is refused, never reused. " +
 			"It makes a folder and nothing more: it registers nothing and starts no session. To start a session in it, type path as folder in POST /api/v0/sessions or POST /api/v0/workspaces. " +
@@ -170,6 +177,7 @@ func machineActionsDoc() string {
 		"The machine is the one named, or else the only machine online: 503 when it, or every machine, is offline, and 400 naming each when several are online and none is named. " +
 		"An action its runner does not take within 15 seconds is refused. " +
 		"A turn token may ask only when its own workspace works in that machine's folders as they are (a Direct agent's), as for a typed folder; any other turn token gets 403.\n\n" +
+		"The route is at level read, and each kind is decided by its own level, named with it. " +
 		"The kinds, each with its input (input) and its result (result):")
 	for _, k := range machineKinds {
 		b.WriteString("\n\n- " + k.name + ": " + k.doc)
@@ -179,6 +187,7 @@ func machineActionsDoc() string {
 		if k.keyed {
 			b.WriteString(" Takes idempotency_key.")
 		}
+		b.WriteString(" Level: " + k.level.String() + ".")
 	}
 	return b.String()
 }
@@ -220,8 +229,7 @@ func (a *API) startMachineAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := callerOf(r)
-	if !c.Actions.Has(k.grant) {
-		writeError(w, http.StatusForbidden, c.limits.refusal())
+	if !c.decide(a, w, k.action, "") {
 		return
 	}
 	if body.IdempotencyKey != "" && !k.keyed {

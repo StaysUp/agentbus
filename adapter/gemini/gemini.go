@@ -213,6 +213,30 @@ func (Adapter) Line(b []byte) []byte {
 	return adapter.Canon(raw.System)
 }
 
+// Prompted: a user content carries prompt as its text, thoughts left out,
+// whole or inside agy's <USER_REQUEST> tag (personsWords), as RequestEvents
+// reads the person's words, or as one text part.
+func (Adapter) Prompted(b []byte, prompt string) bool {
+	r, err := decodeRequest(b)
+	if err != nil {
+		return false
+	}
+	var texts []string
+	for _, c := range r.body().Contents {
+		if c.Role != "user" {
+			continue
+		}
+		t := text(c.Parts)
+		texts = append(texts, t, personsWords(t))
+		for _, p := range c.Parts {
+			if p.Text != nil && !p.Thought {
+				texts = append(texts, *p.Text, personsWords(*p.Text))
+			}
+		}
+	}
+	return adapter.HasPrompt(prompt, texts...)
+}
+
 // TurnBasis is the conversation up to and including the content that started
 // the turn: each content's role and parts, re-encoded so key order and
 // spacing do not matter, with thoughtSignature left out, an opaque value the
@@ -512,6 +536,14 @@ type usage struct {
 	CandidatesTokenCount    int `json:"candidatesTokenCount"`
 	ThoughtsTokenCount      int `json:"thoughtsTokenCount"`
 	CachedContentTokenCount int `json:"cachedContentTokenCount"`
+	unread                  adapter.Unread
+}
+
+// UnmarshalJSON reads usage (adapter.ReadUsage).
+func (u *usage) UnmarshalJSON(b []byte) error {
+	*u = usage{}
+	u.unread = adapter.ReadUsage(b, u)
+	return nil
 }
 
 type chunk struct {
@@ -650,6 +682,11 @@ func (Adapter) ResponseEvents(status int, contentType string, b []byte) ([]event
 		problem = "the reply ended without a finish reason"
 	}
 	var u adapter.Unknowns
+	if r.usage != nil {
+		for _, x := range r.usage.unread.Reports("response.usageMetadata") {
+			u.Admit(x)
+		}
+	}
 	if r.finish != "" && !knownFinish.Has(r.finish) {
 		u.Value("response.candidates[].finishReason", strings.ToLower(r.finish))
 	}
@@ -674,6 +711,11 @@ func fromReply(r reply, status int, problem string) []event.Event {
 			OutputTokens:    u.CandidatesTokenCount + u.ThoughtsTokenCount,
 			CacheReadTokens: u.CachedContentTokenCount,
 		}
+		resp.Usage = u.unread.Mark(resp.Usage, adapter.Counts{
+			Prompt: u.PromptTokenCount, PromptAt: "promptTokenCount",
+			CachedAt: []string{"cachedContentTokenCount"},
+			OutputAt: []string{"candidatesTokenCount", "thoughtsTokenCount"},
+		})
 	}
 	evs := []event.Event{resp}
 	if problem != "" {

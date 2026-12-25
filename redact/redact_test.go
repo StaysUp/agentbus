@@ -40,6 +40,8 @@ func TestHidesEachShape(t *testing.T) {
 		{"AWS", "The security token included in the request is invalid: AKIAIOSFODNN7EXAMPLE",
 			"AKIAIOSFODNN7EXAMPLE", "The security token included in the request is invalid: "},
 		{"AWS temporary", "key ASIAFAKEFAKEFAKE0123 expired", "ASIAFAKEFAKEFAKE0123", " expired"},
+		{"Slack app-level", "slack: invalid_auth for xapp-1-A0123456789-1234567890123-FAKEfake0123456789",
+			"FAKEfake0123456789", "slack: invalid_auth for "},
 		{"Bearer", "refused header Authorization: Bearer fakeToken0123456789.abc", "fakeToken0123456789", "refused header Authorization: "},
 		{"Bearer alone", "sent Bearer fake.token.0123456789 and was refused", "fake.token.0123456789", " and was refused"},
 		{"JWT", "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmYWtlIn0.FAKEsignature0123456789_-abc is expired",
@@ -60,6 +62,11 @@ func TestHidesEachShape(t *testing.T) {
 		{"Bearer of letters only, no header name", "refused Bearer ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef", "ABCDEFGHIJKLMNOP", "refused Bearer "},
 		{"Bearer, small letters only", "refused Bearer abcdefghijklmnopqrstuvwxyz", "abcdefghijklmnop", "refused Bearer "},
 		{"Basic of letters only", "refused Basic YWJjOmRlZmdo", "YWJjOmRlZmdo", "refused Basic "},
+		{"Bearer double-quoted", `sent Bearer "fake.token.0123456789" and was refused`, "fake.token.0123456789", `sent Bearer "[hidden]" and was refused`},
+		{"Bearer single-quoted", `sent Bearer 'fake.token.0123456789' and was refused`, "fake.token.0123456789", `sent Bearer '[hidden]' and was refused`},
+		{"Bearer JSON-escaped quote", `{"error":"invalid Bearer \"fake.token.0123456789\""}`, "fake.token.0123456789", `{"error":"invalid Bearer \"[hidden]\""}`},
+		{"Basic double-quoted", `sent Basic "YWJjOmRlZmdo" and was refused`, "YWJjOmRlZmdo", `sent Basic "[hidden]" and was refused`},
+		{"Bearer nested after quoted lookalike", `sent Bearer "tokens-Bearer fake.token.0123456789"`, "fake.token.0123456789", `sent Bearer "`},
 		{"a named value on the next line", "{\"detail\":\"refused\",\"api_key\":\n\"FAKEproxy0123456789\"}", "FAKEproxy0123456789", `{"detail":"refused"`},
 		// A header line: its value is hidden to the end of the line.
 		{"a named value with a semicolon", "X-Api-Key: FAKEproxy;secondPart0123456789 refused", "secondPart0123456789", "X-Api-Key: "},
@@ -71,6 +78,16 @@ func TestHidesEachShape(t *testing.T) {
 		{"prefixed password flag", "psql --db-password FAKEdbpass0123456789", "FAKEdbpass0123456789", "--db-password "},
 		{"prefixed secret flag", "oauth --client-secret FAKEsecret0123456789", "FAKEsecret0123456789", "--client-secret "},
 		{"credential flag", "failed with --credential top-secret-val", "top-secret-val", "failed with --credential "},
+		// #564: a passphrase is hidden as a password is, in each shape
+		// ssh-keygen, gpg or a signing step can quote it in.
+		{"passphrase named", "ssh-keygen: incorrect passphrase supplied; passphrase=FAKEhorse0123456789", "FAKEhorse0123456789", "ssh-keygen: incorrect passphrase supplied; passphrase="},
+		{"passphrase flag", "gpg --batch --passphrase FAKEhorse0123456789 --decrypt f.gpg: failed", "FAKEhorse0123456789", "gpg --batch --passphrase "},
+		{"prefixed passphrase flag", "sign --key-passphrase FAKEhorse0123456789 failed", "FAKEhorse0123456789", "sign --key-passphrase "},
+		{"passphrase in JSON", `{"passphrase": "FAKEhorse0123456789"}`, "FAKEhorse0123456789", `{"passphrase": `},
+		{"passphrases in JSON", `{"passphrases": "FAKEhorse0123456789"}`, "FAKEhorse0123456789", `{"passphrases": `},
+		{"passphrase environment variable", "SSH_PASSPHRASE=FAKEhorse0123456789", "FAKEhorse0123456789", "SSH_PASSPHRASE="},
+		{"passphrase header", "X-Passphrase: FAKEhorse0123456789", "FAKEhorse0123456789", "X-Passphrase: "},
+		{"passphrase header mid-text", "proxy refused X-Key-Passphrase: FAKEhorse0123456789 here", "FAKEhorse0123456789", "proxy refused X-Key-Passphrase: "},
 		{"underscore-prefixed flag", "failed with --client_secret top-secret-val", "top-secret-val", "failed with --client_secret "},
 		{"single-dash prefixed flag", "failed with -github-token FAKEghflag0123456789", "FAKEghflag0123456789", "-github-token "},
 		{"PyPI", "upload failed with pypi-AgEIcHlwaS5vcmcCJGQ1ZTIzNDU2LTc4OWEtNGJjZC1lZjAxLTIzNDU2Nzg5MGFiYwACJXsicGVybWlzc2lvbnMiOiAidXNlciIsICJ2ZXJzaW9uIjogMX0AAAYgFAKE1234567890abcdefghijklmnop",
@@ -241,6 +258,10 @@ func TestOrdinaryTextPassesUnchanged(t *testing.T) {
 		"the agent exited with code 2 and wrote no reason to its error output",
 		"overloaded_error: Overloaded",
 		"end_turn",
+		// Linux Mint's XApp, not a Slack app-level token: those are xapp-1-...
+		"/usr/libexec/xapp-sn-watcher failed to start",
+		"unable to locate package xapp-gtk3-module",
+		"invalid xapp-descriptor.json",
 		"turn t_0123456789abcdef in session s_0123456789abcdef of workspace ws_3bb47fa82f20e47b",
 		"event evt_tn_job_0123456789abcdef, folder fld_0123456789abcdef, machine con_0123456789abcdef",
 		"sha256 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -257,6 +278,7 @@ func TestOrdinaryTextPassesUnchanged(t *testing.T) {
 		"cli run --max-tokens 4096 rejected",
 		"usage: input_tokens: 5, output_tokens: 1",
 		"Bearer tokens and Basic authentication are both refused",
+		`Bearer "tokens" and Basic "authentication" are both refused`,
 		"-----BEGIN CERTIFICATE-----\nMIIDdzCCAl+gAwIBAgIEAgAAuTANBgkqhkiG9w0BAQUFADBaMQswCQYDVQQGEwJJ\n-----END CERTIFICATE-----",
 		"-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----END PUBLIC KEY-----",
 		"the key file must hold a PEM private key",
@@ -360,6 +382,8 @@ func TestSecretName(t *testing.T) {
 		"KEYMAP": false, "XKB_DEFAULT_LAYOUT": false, "": false,
 		// Codex round 4, #7: a path to a file of credentials.
 		"GOOGLE_APPLICATION_CREDENTIALS": false, "AWS_SHARED_CREDENTIALS_FILE": false,
+		// #564: a passphrase is a secret as a password is; a file of one is not.
+		"SSH_PASSPHRASE": true, "X-Passphrase": true, "GPG_PASSPHRASE_FILE": false,
 	} {
 		if got := SecretName(name); got != want {
 			t.Errorf("SecretName(%q) = %v, want %v", name, got, want)

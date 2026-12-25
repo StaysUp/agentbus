@@ -28,7 +28,7 @@ func TestActingNamesItsActor(t *testing.T) {
 	if _, _, err := As(d, by).SetPolicy(Policy{Forbid: []string{"rm -rf /"}}, Any); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.As(by).SetAgent(AgentRow{ID: "a_1", Data: json.RawMessage(`{}`)}, []string{"a_1"}); err != nil {
+	if _, _, err := As(d, by).SetPolicy(Policy{Forbid: []string{"rm -rf /x"}}, Any); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := d.SetInstructions("own", Any); err != nil {

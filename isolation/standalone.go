@@ -63,6 +63,8 @@ import (
 // tmp is a folder of the copy's state on the same disk. A repo that cannot be
 // built without a link out, or at all, leaves dst with no .git. Only a stop
 // is an error. src may be dst (a copy cleaned in place).
+//
+// A fork's top, whose .git came from a copy a turn wrote, is ownGit's.
 func standaloneGit(ctx context.Context, src, dst, tmp string) error {
 	out := filepath.Join(dst, ".git")
 	if err := os.MkdirAll(tmp, 0o700); err != nil {
@@ -82,7 +84,7 @@ func standaloneGit(ctx context.Context, src, dst, tmp string) error {
 		}
 		// Moved in only from a repo that is all here: a commondir would name
 		// another repo's store, which is never moved.
-		return buildInto(ctx, src, from, commonDir(from) == from, out, tmp)
+		return buildInto(ctx, from, commonDir(from) == from, out, tmp, readUnder(src))
 	case err == nil:
 		if err := os.Remove(out); err != nil {
 			return err
@@ -94,14 +96,26 @@ func standaloneGit(ctx context.Context, src, dst, tmp string) error {
 	if err != nil || !sfi.Mode().IsRegular() {
 		return nil
 	}
-	return buildInto(ctx, src, gitDirOf(src), false, out, tmp)
+	return buildInto(ctx, gitDirOf(src), false, out, tmp, readUnder(src))
 }
 
-// buildInto builds the repo at out from the git folder gitDir, of the work
-// tree src, in a scratch folder under tmp, then puts it in place. move says
+// readUnder reads the repo's excludes file as git reads it for the work tree
+// src: a relative path from its top.
+func readUnder(src string) func(string) ([]byte, error) {
+	return func(p string) ([]byte, error) {
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(src, p)
+		}
+		return os.ReadFile(p)
+	}
+}
+
+// buildInto builds the repo at out from the git folder gitDir in a scratch
+// folder under tmp, then puts it in place. excludes reads the repo's
+// core.excludesFile. move says
 // gitDir's object store is the copy's own and is moved, not cloned. Any
 // failure but a stop leaves no repo at out.
-func buildInto(ctx context.Context, src, gitDir string, move bool, out, tmp string) error {
+func buildInto(ctx context.Context, gitDir string, move bool, out, tmp string, excludes func(string) ([]byte, error)) error {
 	if gi, err := os.Stat(gitDir); gitDir == "" || err != nil || !gi.IsDir() {
 		return nil
 	}
@@ -115,7 +129,7 @@ func buildInto(ctx context.Context, src, gitDir string, move bool, out, tmp stri
 	}
 	defer os.RemoveAll(scratch)
 	built := filepath.Join(scratch, ".git")
-	if err := buildStandalone(ctx, src, gitDir, common, built, move); err != nil {
+	if err := buildStandalone(ctx, gitDir, common, built, move, excludes); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -153,7 +167,7 @@ func hasAlternates(objects string) bool {
 	return false
 }
 
-func buildStandalone(ctx context.Context, src, gitDir, common, out string, move bool) error {
+func buildStandalone(ctx context.Context, gitDir, common, out string, move bool, excludes func(string) ([]byte, error)) error {
 	objDir := "" // where gitDir's objects are once moved into out
 	// git reads the person's repo only: for-each-ref, symbolic-ref and
 	// rev-parse write nothing, and the sealed environment reads no user or
@@ -307,7 +321,7 @@ func buildStandalone(ctx context.Context, src, gitDir, common, out string, move 
 			return err
 		}
 	}
-	return standaloneRules(ctx, read, write, src, common, out)
+	return standaloneRules(ctx, read, write, excludes, common, out)
 }
 
 // standaloneRules copies what the person's repo leaves out and how it reads
@@ -316,7 +330,7 @@ func buildStandalone(ctx context.Context, src, gitDir, common, out string, move 
 // win. A repo that sets core.excludesFile reads no user's file: the copy's
 // repo sets it to "" for the same answer.
 func standaloneRules(ctx context.Context, read func(...string) ([]byte, int, error), write func(string, ...string) error,
-	src, common, out string) error {
+	excludes func(string) ([]byte, error), common, out string) error {
 	if err := os.MkdirAll(filepath.Join(out, "info"), 0o755); err != nil {
 		return err
 	}
@@ -332,10 +346,8 @@ func standaloneRules(ctx context.Context, read func(...string) ([]byte, int, err
 	}
 	if code == 0 {
 		if p := strings.TrimSpace(string(b)); p != "" {
-			if !filepath.IsAbs(p) {
-				p = filepath.Join(src, p) // as git reads it: from the work tree's top
-			}
-			if c, err := os.ReadFile(p); err == nil {
+			c, err := excludes(p)
+			if err == nil && c != nil {
 				exclude = append(append(exclude, c...), '\n')
 			}
 		}

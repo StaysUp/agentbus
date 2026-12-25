@@ -212,10 +212,10 @@ func TestSearchUnknownAndWorkspaceID(t *testing.T) {
 	check(t, doc, e, "GET", "/api/v0/sessions/s_empty/search?q=needle", "", true, 200)
 }
 
-// inTurn stores the turn's turn.started and a model.requested of the call in
+// inTurnOf stores the turn's turn.started and a model.requested of the call in
 // it, as a run and the gateway do: GET /api/v0/turns/{id}/calls/{call}
 // answers only a turn's own calls, in the turn's own session.
-func inTurn(t *testing.T, e *env, session, turn, exchange string) {
+func inTurnOf(t *testing.T, e *env, session, turn, exchange string) {
 	t.Helper()
 	if _, err := e.store.AppendOnce(event.Event{ID: "ts-" + session + "-" + turn, Kind: event.TurnStarted, Time: time.Now().UTC(),
 		Session: session, Turn: turn}); err != nil {
@@ -232,8 +232,8 @@ func inTurn(t *testing.T, e *env, session, turn, exchange string) {
 func TestCallPieceRoute(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
-	inTurn(t, e, "s1", "t_1", "x-1")
-	inTurn(t, e, "s1", "t_2", "x-2")
+	inTurnOf(t, e, "s1", "t_1", "x-1")
+	inTurnOf(t, e, "s1", "t_2", "x-2")
 	msg := `{"role":"user", "content":"<a> & é"}`
 	if err := e.store.KeepCall(body.Call{Exchange: "x-1", Session: "s1", Vendor: "anthropic", Time: time.Now(),
 		Request: body.Request{Top: json.RawMessage(`{}`), Pieces: []body.Piece{
@@ -274,7 +274,7 @@ func TestCallPieceRoute(t *testing.T) {
 func TestCallPieceExposesHeadersToOrigin(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t) // configured with origin
-	inTurn(t, e, "s1", "t_1", "x-1")
+	inTurnOf(t, e, "s1", "t_1", "x-1")
 	if err := e.store.KeepCall(body.Call{Exchange: "x-1", Session: "s1", Vendor: "anthropic", Time: time.Now(),
 		Request: body.Request{Top: json.RawMessage(`{}`), Pieces: []body.Piece{{Kind: body.Message, Label: "user", JSON: json.RawMessage(`{"role":"user","content":"hi"}`)}}}}); err != nil {
 		t.Fatal(err)
@@ -302,7 +302,7 @@ func TestCallPieceExposesHeadersToOrigin(t *testing.T) {
 func TestCallPieceExposesHeadersToAnyOrigin(t *testing.T) {
 	t.Parallel()
 	e := newEnvOrigin(t, filepath.Join(t.TempDir(), "events.db"), "")
-	inTurn(t, e, "s1", "t_1", "x-1")
+	inTurnOf(t, e, "s1", "t_1", "x-1")
 	if err := e.store.KeepCall(body.Call{Exchange: "x-1", Session: "s1", Vendor: "anthropic", Time: time.Now(),
 		Request: body.Request{Top: json.RawMessage(`{}`), Pieces: []body.Piece{{Kind: body.Message, Label: "user", JSON: json.RawMessage(`{"role":"user","content":"hi"}`)}}}}); err != nil {
 		t.Fatal(err)

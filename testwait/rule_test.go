@@ -214,3 +214,185 @@ func moduleRoot(t *testing.T) string {
 		dir = up
 	}
 }
+
+// portAllowed counts, per file, the helpers TestNoPortReservation still
+// finds there, with the reason. Empty since freeAddr went
+// (cmd/agentbus/roles_integration_test.go): every service a test starts
+// listens on a port the kernel picks and says which. The list only
+// shrinks: a file with more fails, and a file with fewer fails until its
+// count here is lowered or its entry removed.
+var portAllowed = map[string]int{}
+
+// TestNoPortReservation holds every test file in the module to one rule: a
+// test never hands a process a port it chose. A helper that opens a
+// listener, closes it and returns its address hands out a port that is free
+// for a moment only: another test, or the kernel's next pick for anyone,
+// can take it before the process binds it, and the test then fails to
+// start its service or talks to another test's (freeAddr, flaky in
+// TestTypedFolderOnServer, TestOneMachineFilesPinned and
+// TestSessionRunsOnItsFolderMachine through 12-18). The process listens on
+// :0 and reports its address instead; a restart reuses the port the first
+// process held.
+func TestNoPortReservation(t *testing.T) {
+	root := moduleRoot(t)
+	found := map[string][]string{}
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		name := d.Name()
+		if d.IsDir() {
+			if p != root && (strings.HasPrefix(name, "_") || strings.HasPrefix(name, ".") || name == "testdata") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(name, "_test.go") {
+			return nil
+		}
+		rel, _ := filepath.Rel(root, p)
+		rel = filepath.ToSlash(rel)
+		if rel == "testwait/rule_test.go" {
+			return nil
+		}
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, p, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found[rel] = append(found[rel], portReservations(fset, f)...)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var files []string
+	for f, hs := range found {
+		if len(hs) > 0 {
+			files = append(files, f)
+		}
+	}
+	sort.Strings(files)
+	for _, f := range files {
+		if hs := found[f]; len(hs) > portAllowed[f] {
+			t.Errorf("%s hands out a port it reserved and released (%d helpers, %d allowed): start the process on 127.0.0.1:0 and read the address it reports:\n\t%s",
+				f, len(hs), portAllowed[f], strings.Join(hs, "\n\t"))
+		}
+	}
+	for f, n := range portAllowed {
+		if got := len(found[f]); got < n {
+			t.Errorf("portAllowed lets %s keep %d port reservations and it has %d: lower its count, the list only shrinks", f, n, got)
+		}
+	}
+}
+
+// portReservations lists, as "line: name", each function in f (a
+// declaration or a function literal) that assigns a Listen call's result to
+// a name, closes that name in its own body (directly or by defer), and
+// returns an expression that reads the name's Addr.
+func portReservations(fset *token.FileSet, f *ast.File) []string {
+	var out []string
+	check := func(name string, pos token.Pos, body *ast.BlockStmt) {
+		if body == nil {
+			return
+		}
+		listeners := map[string]bool{}
+		closed := map[string]bool{}
+		returned := map[string]bool{}
+		// Only this function's own statements: a nested function literal is
+		// checked on its own, and a Close in a t.Cleanup is no release.
+		ast.Inspect(body, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.FuncLit:
+				return false
+			case *ast.AssignStmt:
+				for i, r := range n.Rhs {
+					call, ok := r.(*ast.CallExpr)
+					if !ok || !isListen(call) || len(n.Lhs) == 0 {
+						continue
+					}
+					if len(n.Rhs) > 1 && i < len(n.Lhs) {
+						if id, ok := n.Lhs[i].(*ast.Ident); ok {
+							listeners[id.Name] = true
+						}
+					} else if id, ok := n.Lhs[0].(*ast.Ident); ok {
+						listeners[id.Name] = true
+					}
+				}
+			case *ast.CallExpr:
+				if sel, ok := n.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Close" && len(n.Args) == 0 {
+					if id, ok := sel.X.(*ast.Ident); ok {
+						closed[id.Name] = true
+					}
+				}
+			case *ast.ReturnStmt:
+				for _, r := range n.Results {
+					ast.Inspect(r, func(m ast.Node) bool {
+						if sel, ok := m.(*ast.SelectorExpr); ok && sel.Sel.Name == "Addr" {
+							if id, ok := sel.X.(*ast.Ident); ok {
+								returned[id.Name] = true
+							}
+						}
+						return true
+					})
+				}
+			}
+			return true
+		})
+		for ln := range listeners {
+			if closed[ln] && returned[ln] {
+				out = append(out, strconv.Itoa(fset.Position(pos).Line)+": "+name)
+				return
+			}
+		}
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncDecl:
+			check(n.Name.Name, n.Pos(), n.Body)
+		case *ast.FuncLit:
+			check("func literal", n.Pos(), n.Body)
+		}
+		return true
+	})
+	sort.Strings(out)
+	return out
+}
+
+// isListen says whether call is a Listen of any package or value (net.Listen,
+// net.ListenTCP, a ListenConfig's Listen): what opens a listener.
+func isListen(call *ast.CallExpr) bool {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	return ok && strings.HasPrefix(sel.Sel.Name, "Listen")
+}
+
+// The check itself must see a reservation: freeAddr as it was, and the same
+// shape in a function literal. A listener closed in a cleanup, or kept open,
+// is no reservation.
+func TestNoPortReservationSeesFreeAddr(t *testing.T) {
+	src := `package p
+func freeAddr(t *testing.T) string {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	return ln.Addr().String()
+}
+var port = func() int { l, _ := net.Listen("tcp", ":0"); l.Close(); return l.Addr().(*net.TCPAddr).Port }
+func held(t *testing.T) string {
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	t.Cleanup(func() { ln.Close() })
+	return ln.Addr().String()
+}
+`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "p_test.go", src, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(portReservations(fset, f), "; ")
+	if want := "10: func literal; 2: freeAddr"; got != want {
+		t.Fatalf("found %q, want %q", got, want)
+	}
+}

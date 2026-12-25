@@ -38,7 +38,7 @@ func (e *retryEnv) now() time.Time {
 func newRetryEnv(t *testing.T) *retryEnv {
 	t.Helper()
 	e := &retryEnv{start: time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)}
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), e.now, retryOwner)
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), e.now, retryOwner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,8 +51,10 @@ func newRetryEnv(t *testing.T) *retryEnv {
 	q.ReadCostWith(func([]string) (float64, error) { return 0, nil })
 	// Its report names its default turns at once, as every runner's does
 	// (protocol 11): control makes up none for a machine that reports none.
+	// It names its machine, as every runner does: a session's copy is its
+	// machine's (queue/machines.go).
 	r, err := q.RegisterRunner(queue.DefaultTeam, "r", nil, "hash",
-		&queue.Capabilities{Inventory: &queue.Inventory{Turns: queue.Class{Total: 2}, FolderJobs: queue.Class{Total: queue.FolderCapacity}}})
+		&queue.Capabilities{Machine: "con_aaaaaaaaaaaaaaaa", Inventory: &queue.Inventory{Turns: queue.Class{Total: 2}, FolderJobs: queue.Class{Total: queue.FolderCapacity}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +250,7 @@ func TestUnreachedTriesEndAtTheLimit(t *testing.T) {
 			if q := e.queued(t, got.Session); len(q) != 0 {
 				t.Fatalf("%d turns queued past the limit", len(q))
 			}
-			p := queue.ResultPrompt(got, nil, "", nil)
+			p := queue.ResultPrompt(got, nil, "", 0, nil)
 			if !strings.Contains(p, "could not be reached") || !strings.Contains(p, "continued this work 3 times") || !strings.Contains(p, first) {
 				t.Fatalf("the result at the limit does not say so:\n%s", p)
 			}
@@ -332,8 +334,9 @@ func TestUnreachedRetryOfDeliveredResultStaysDelegated(t *testing.T) {
 
 // At most one go-on turn per session at a time (2026-12-07: an outage queued
 // ten go-on turns in session 2bcc782f239aa890, one run of tries for every turn
-// that failed there). Turns that fail on the vendor while one is queued or
-// running are continued by it; once the vendor answers, the session goes on.
+// that failed there). A turn made while one is queued ends it, and gets its
+// own if it fails on the vendor too; once the vendor answers, the session goes
+// on.
 func TestOneGoOnTurnPerSession(t *testing.T) {
 	e := newRetryEnv(t)
 	unreached := func(j queue.Job) { e.call(t, j, 1, 502, gateway.Unreached) }
@@ -379,11 +382,13 @@ func TestOneGoOnTurnPerSession(t *testing.T) {
 			t.Fatalf("attempt %d took the go-on turn before its wait", i)
 		}
 		if got.Reason != queue.ReasonContinued {
-			t.Fatalf("attempt %d ended %s, want %s: the queued go-on turn continues it", i, got.Reason, queue.ReasonContinued)
+			t.Fatalf("attempt %d ended %s, want %s", i, got.Reason, queue.ReasonContinued)
 		}
-		if g := goOns(session); len(g) != 1 || g[0].ID != goOn.ID {
-			t.Fatalf("attempt %d: go-on turns queued %+v, want only %s", i, g, goOn.ID)
+		g := goOns(session)
+		if len(g) != 1 || g[0].ID == goOn.ID || g[0].Links.Retry.Of != got.Turn {
+			t.Fatalf("attempt %d: go-on turns queued %+v, want only the one of %s", i, g, got.Turn)
 		}
+		goOn, first = g[0], got
 	}
 
 	// The go-on turn now goes on with the person's later message, so it

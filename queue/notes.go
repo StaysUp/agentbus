@@ -48,6 +48,11 @@ package queue
 // twice (Codex review t_fce357b6dda49306, P1: a lost runner's lane freed while
 // the vendor had accepted the note).
 //
+// A message whose agent's key has ended (jobLive) is never
+// offered or claimed (noteLive), even by the turn that claimed it before the
+// revoke. Its note stays in the
+// record, undelivered, and its job ends revoked when it would be taken.
+//
 // opencode does the same: a message to a busy session is a "steer" by
 // default, taken at the running turn's next step
 // (packages/core/src/session/prompt.ts:52, session/runner/llm.ts:94-120).
@@ -103,6 +108,8 @@ type Note struct {
 	// of AgentBus's own has neither.
 	From    *By           `json:"from,omitempty"`
 	Message ids.MessageID `json:"message,omitempty"`
+	// job is the message's job, for a steer's note: control's, never sent.
+	job string
 }
 
 // What became of a message's note (Links.Steer), set by control when the
@@ -235,8 +242,8 @@ const sameAgentSQL = `COALESCE(json_extract(nj.spec, '$.agent_id'), '') = ? AND 
 // the vendor refused may carry the note again. Refusing the turn its own
 // claim would have its runner drop a note control still counts as claimed.
 // Its three arguments are the running job's agent, harness and turn.
-func givenSQL(now int64) string {
-	return sameAgentSQL + ` AND (n.claimed = ? OR ` + barriersBefore("nj", now) + ` = 0)`
+func givenSQL() string {
+	return sameAgentSQL + ` AND (n.claimed = ? OR ` + barriersBefore("nj") + ` = 0)`
 }
 
 // noteText is text as a note keeps it, and whether it can be one.
@@ -370,14 +377,57 @@ func pendingNotes(tx *sql.Tx, j Job, now int64) ([]Note, error) {
 	if j.Kind != KindTurn || j.Session == "" {
 		return nil, nil
 	}
-	return readNotes(tx, `n.team = ? AND n.session = ? AND `+pendingNote("n", givenSQL(now)),
-		j.Team, j.Session, string(j.Spec.AgentID), j.Spec.Harness, j.Turn)
+	all, err := readNotes(tx, `n.team = ? AND n.session = ? AND `+pendingNote("n", givenSQL()),
+		j.Team, j.Session, string(j.Spec.AgentID), j.Spec.Harness, j.Turn, now)
+	if err != nil {
+		return nil, err
+	}
+	var out []Note
+	for _, n := range all {
+		ok, err := noteLive(tx, j.Team, n.job)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			out = append(out, n)
+		}
+	}
+	return out, nil
+}
+
+// noteLive says whether a note whose message is job (empty for a note of
+// AgentBus's own) may be offered or claimed: the job's agent's key is live
+// (jobLive), the one rule every turn is held to at its use.
+// Offering a note and claiming it are its uses (private report, 2026-12-14:
+// a message a revoke could not withdraw, as a working turn held its note,
+// was released at that turn's end and given to the session's next turn).
+// A note that fails it is refused and left as it is in the record, neither
+// delivered nor claimed; its job stays queued, behind the running turn in
+// its lane, and ends cancelled, reason revoked, when a runner would take it
+// (revokedJob), which withdraws the note for good (pendingNote).
+func noteLive(tx *sql.Tx, team, job string) (bool, error) {
+	if job == "" {
+		return true, nil
+	}
+	switch err := jobLive(tx, team, job); {
+	case errors.Is(err, ErrTreeRevoked):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return true, nil
+}
+
+// readNotesSQL is readNotes's query, through boundNow: a where that reads
+// the time (givenSQL) takes it as its last argument.
+func readNotesSQL(where string) string {
+	return boundNow(`SELECT n.id, n.text, COALESCE(n.sender, ''), COALESCE(n.message, ''), COALESCE(n.job, '')
+		FROM notes n WHERE ` + where + ` ORDER BY n.id`)
 }
 
 // readNotes reads the notes where says, oldest first.
 func readNotes(tx *sql.Tx, where string, args ...any) ([]Note, error) {
-	rows, err := tx.Query(`SELECT n.id, n.text, COALESCE(n.sender, ''), COALESCE(n.message, '')
-		FROM notes n WHERE `+where+` ORDER BY n.id`, args...)
+	rows, err := tx.Query(readNotesSQL(where), args...)
 	if err != nil {
 		return nil, fmt.Errorf("queue: read notes: %w", err)
 	}
@@ -386,7 +436,7 @@ func readNotes(tx *sql.Tx, where string, args ...any) ([]Note, error) {
 	for rows.Next() {
 		var n Note
 		var from, msg string
-		if err := rows.Scan(&n.ID, &n.Text, &from, &msg); err != nil {
+		if err := rows.Scan(&n.ID, &n.Text, &from, &msg, &n.job); err != nil {
 			return nil, fmt.Errorf("queue: read notes: %w", err)
 		}
 		if from != "" {
@@ -480,8 +530,11 @@ var ErrClaimed = errors.New("queue: the message's note is being given to the wor
 // note its turn may be given (pendingNotes), or one it claimed before. A
 // note of AgentBus's own needs no claim. The runner gives only the notes
 // claimed, and drops the rest: their message was cancelled, runs as a turn
-// of its own, or waits behind a barrier of its workspace (a put-away that
-// came due ends kept at the next take, and the note is offered again).
+// of its own, waits behind a barrier of its workspace (a put-away that
+// came due ends kept at the next take, and the note is offered again), or
+// traces back to a revoked key (noteLive). That last one is refused even to
+// the turn that claimed it before the revoke: its claim stays, to be settled
+// at the turn's end as any claim is, but no call carries the note again.
 func (q *Queue) ClaimNotes(runnerID, attemptID string, number int, ids []int64) ([]int64, error) {
 	var out []int64
 	err := q.tx(func(tx *sql.Tx) error {
@@ -494,10 +547,28 @@ func (q *Queue) ClaimNotes(runnerID, attemptID string, number int, ids []int64) 
 			return nil
 		}
 		for _, id := range ids {
+			var job sql.NullString
+			err := tx.QueryRow(`SELECT job FROM notes WHERE id = ? AND team = ? AND session = ?`, id, j.Team, j.Session).Scan(&job)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("queue: read note: %w", err)
+			}
+			if !job.Valid {
+				continue
+			}
+			ok, err := noteLive(tx, j.Team, job.String)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				continue
+			}
 			var got int64
-			err := tx.QueryRow(`UPDATE notes AS n SET claimed = ? WHERE n.id = ? AND n.team = ? AND n.session = ? AND n.job IS NOT NULL
-				AND (n.claimed IS NULL OR n.claimed = ?) AND `+pendingNote("n", givenSQL(nanos(now)))+` RETURNING id`,
-				j.Turn, id, j.Team, j.Session, j.Turn, string(j.Spec.AgentID), j.Spec.Harness, j.Turn).Scan(&got)
+			err = tx.QueryRow(boundNow(`UPDATE notes AS n SET claimed = ? WHERE n.id = ? AND n.team = ? AND n.session = ? AND n.job IS NOT NULL
+				AND (n.claimed IS NULL OR n.claimed = ?) AND `+pendingNote("n", givenSQL())+` RETURNING id`),
+				j.Turn, id, j.Team, j.Session, j.Turn, string(j.Spec.AgentID), j.Spec.Harness, j.Turn, nanos(now)).Scan(&got)
 			if errors.Is(err, sql.ErrNoRows) {
 				continue
 			}

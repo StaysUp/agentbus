@@ -33,12 +33,12 @@ const (
 const (
 	transcriptHead = "[AgentBus: this conversation started before you joined it. Earlier turns ran on other agents. " +
 		"Below is each message the person sent and the final reply the agent gave, oldest first. " +
-		"Tool calls are left out. Any files those agents changed are in your current folder.]\n\n"
+		"Tool calls are left out. " + filesHereSwitched + "]\n\n"
 	transcriptLostHead = "[AgentBus: the earlier turns of this conversation cannot be sent to you in full: " +
 		"their history was not all stored, as when AgentBus stopped during a turn. " +
 		"Below is each message the person sent and the final reply the agent gave, oldest first. " +
-		"Tool calls are left out. Any files changed in those turns are in your current folder. " +
-		"The newest of them may not have finished and may have changed files in part: check the folder before going on.]\n\n"
+		"Tool calls are left out. " + filesHereLost + " " +
+		lostUnfinished + "]\n\n"
 	// transcriptRanHead opens the earlier turns when some of them ran a
 	// command line and no model: before the session's first agent turn, or
 	// after the turn a vendor's resume would carry on from. It also opens
@@ -46,21 +46,26 @@ const (
 	// session used own replay).
 	transcriptRanHead = "[AgentBus: this conversation's earlier turns follow as text, oldest first: " +
 		"each message the person sent and the final reply the agent gave, and each command line that ran in the folder, " +
-		"with its exit code and output. Tool calls are left out. Any files changed are in your current folder.]\n\n"
-	transcriptFoot = "[AgentBus: end of the earlier turns. The person's new message to you follows.]\n\n"
+		"with its exit code and output. Tool calls are left out. " + filesHere + "]\n\n"
+	// Where each head says the earlier turns' files are. That is not so for a
+	// turn whose copy was removed or reset since (headNow).
+	filesHereSwitched = "Any files those agents changed are in your current folder."
+	filesHereLost     = "Any files changed in those turns are in your current folder."
+	filesHere         = "Any files changed are in your current folder."
+	// lostUnfinished is of the turns' files too: where the newest turn's are
+	// gone, it is lostUnfinishedGone.
+	lostUnfinished     = "The newest of these turns may not have finished and may have changed files in part: check the folder before going on."
+	lostUnfinishedGone = "The newest of the earlier turns may not have finished."
+	transcriptFoot     = "[AgentBus: end of the earlier turns. The person's new message to you follows.]\n\n"
 	// transcriptNoneFit stands for the earlier turns when none fits beside
 	// the prompt, under a head that says the history is lost.
 	transcriptNoneFit = "[No earlier turn fits beside the new message, so none is shown.]\n\n"
 )
 
-// transcript is the context for a turn of session that gets the earlier turns
-// as text, for a prompt of promptLen bytes, opening with head. It is "" when
-// the session has no earlier turn with words in it.
-func (e *Engine) transcript(session string, promptLen int, head string) (string, error) {
-	turns, err := e.cfg.History.Transcript(session)
-	if err != nil {
-		return "", err
-	}
+// transcript is the context for a turn that gets turns, its session's earlier
+// ones, as text, for a prompt of promptLen bytes, opening with head. It is ""
+// when none of them has words in it, or none fits.
+func (e *Engine) transcript(turns []store.TranscriptTurn, promptLen int, head string) string {
 	budget := TranscriptMax
 	if room := MaxPrompt - promptLen; room < budget {
 		budget = room
@@ -88,7 +93,7 @@ func (e *Engine) transcript(session string, promptLen int, head string) (string,
 		parts = append(parts, part)
 	}
 	if len(parts) == 0 {
-		return "", nil
+		return ""
 	}
 	var b strings.Builder
 	b.WriteString(head)
@@ -99,7 +104,7 @@ func (e *Engine) transcript(session string, promptLen int, head string) (string,
 		b.WriteString(parts[i])
 	}
 	b.WriteString(transcriptFoot)
-	return b.String(), nil
+	return b.String()
 }
 
 // countWords counts the turns with words in them.
@@ -174,6 +179,35 @@ func (e *Engine) agentLabel(id, harnessName, model string) string {
 		name += " (model " + model + ")"
 	}
 	return name
+}
+
+// headNow is head with its words on the earlier turns' files true for this
+// turn. news, when set, is what the turn is told of its copy (newCopyOf), and
+// stands in their place. Without it, when the copy some of turns ran in was
+// removed or reset since, as an agent was told on an earlier turn, they say up
+// to which turn, and claim only the files changed after it.
+func headNow(head, news string, turns []store.TranscriptTurn) string {
+	files, unfinished := news, lostUnfinishedGone
+	if news == "" {
+		gone, after := 0, false
+		for i, t := range turns {
+			if !hasWords(t) {
+				continue
+			}
+			if after = !t.CopyGone; t.CopyGone {
+				gone = i + 1
+			}
+		}
+		if gone == 0 {
+			return head
+		}
+		files = "The working folder was removed or reset after turn " + strconv.Itoa(gone) +
+			", so files changed up to then may not be in your current folder, even where the conversation shows them."
+		if after {
+			files, unfinished = files+" Files changed after that turn are.", lostUnfinished
+		}
+	}
+	return strings.NewReplacer(filesHereSwitched, files, filesHereLost, files, filesHere, files, lostUnfinished, unfinished).Replace(head)
 }
 
 // lostHead is transcriptLostHead naming the turn whose history is missing

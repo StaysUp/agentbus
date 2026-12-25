@@ -17,6 +17,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/folders"
+	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
@@ -380,6 +381,22 @@ func TestHostChecked(t *testing.T) {
 	}
 }
 
+// The Host check's refusal of a runner's call carries control's mark, so the
+// runner reads it as control's own and stops with it, never as a proxy's,
+// which it would wait out for good. No other route's reply is marked.
+func TestHostRefusalOfARunnerIsMarked(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	for path, want := range map[string]bool{"/api/v0/runner/heartbeat": true, "/api/v0/sessions": false} {
+		r := e.req(t, "GET", path, nil)
+		r.Host = "evil.example:" + e.port
+		resp, _ := do(t, r)
+		if resp.StatusCode != 403 || jobs.FromControl(resp.Header) != want {
+			t.Errorf("%s: %d, marked %v; want 403, %v", path, resp.StatusCode, jobs.FromControl(resp.Header), want)
+		}
+	}
+}
+
 // With AnyHost, the service is beyond loopback: any Host is served, and the
 // token is still needed on every API call.
 func TestAnyHost(t *testing.T) {
@@ -471,7 +488,7 @@ func TestPreflightOnlyForAllowedOrigin(t *testing.T) {
 	if resp.StatusCode/100 != 2 ||
 		resp.Header.Get("Access-Control-Allow-Origin") != origin ||
 		resp.Header.Get("Access-Control-Allow-Methods") != "GET, POST, PUT, PATCH, DELETE" ||
-		resp.Header.Get("Access-Control-Allow-Headers") != "Authorization, Content-Type, If-Match" {
+		resp.Header.Get("Access-Control-Allow-Headers") != "Authorization, Content-Type, If-Match, If-None-Match" {
 		t.Fatalf("allowed preflight: %d %v", resp.StatusCode, resp.Header)
 	}
 	for _, o := range []string{"http://evil.example", "http://localhost:5174", "null"} {
@@ -496,7 +513,7 @@ func TestAnyOriginWithoutConfiguredOrigin(t *testing.T) {
 		resp, _ := do(t, r)
 		if resp.StatusCode != 204 || resp.Header.Get("Access-Control-Allow-Origin") != "*" ||
 			resp.Header.Get("Access-Control-Allow-Methods") != "GET, POST, PUT, PATCH, DELETE" ||
-			resp.Header.Get("Access-Control-Allow-Headers") != "Authorization, Content-Type, If-Match" ||
+			resp.Header.Get("Access-Control-Allow-Headers") != "Authorization, Content-Type, If-Match, If-None-Match" ||
 			resp.Header.Get("Access-Control-Allow-Credentials") != "" {
 			t.Errorf("preflight from %q: %d %v", o, resp.StatusCode, resp.Header)
 		}

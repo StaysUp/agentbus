@@ -3,23 +3,27 @@ package api
 // Turn tokens. POST /api/v0/turns gives each turn its own token, in its agent
 // CLI's environment (harness.ToolsKeyEnv), the same for every agent: its tool
 // server client sends it, and the agent calls AgentBus through tools. With it the
-// agent does what its owner may, narrowed by three things only (O2.3, his
-// call 2026-11-25; authority.go): where it works, the owner's brakes, and
-// never changing its own brakes. Each result it asks for comes back to a
+// agent does what the key it acts with may do, as that key was when the turn
+// started (policy.Decide), narrowed further by where it works, the owner's
+// brakes, and never changing its own brakes (O2.3, his call 2026-11-25;
+// authority.go). Each result it asks for comes back to a
 // session as a later turn, delivered by an on row the ask path registers
 // (queue/on.go, FireOns).
 //
 // What a Copy or Sandbox turn's token never does is the third: change the
 // settings, the saved agents or the tools, see or make tokens (none is ever
-// in a reply), follow a sign-in, or answer an approval (run.ActAdmin). A
-// Direct turn's token is its owner's grant and does all of these.
+// in a reply), follow a sign-in, or answer an approval: those are at
+// permissions, which its mode takes away (policy.Under). A Direct turn does
+// all of these as far as its key may. No turn's
+// token archives a session, a Direct one's included: an archive removes files,
+// and only the person or retention makes one (rename.go).
 //
 // One rule decides where a turn token works (inAuthority, readsWorkspace):
 // the sessions of the workspaces in its authority, by the turn's policy,
 // which its job names (jobs.TurnGrant). A Direct turn's authority is the
 // person's, every workspace, since it acts as the person with no wall. A
 // Copy or Sandbox turn's is its own workspace and the workspaces its session
-// made. Reads, search, asks, ons, rename, archive, stop, and a
+// made. Reads, search, asks, ons, rename, stop, and a
 // workspace's discard, update, close and apply all ask it.
 //
 // A request tree is the person's session (its root) and every session work

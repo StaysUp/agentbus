@@ -9,6 +9,10 @@
 // model call is read by the vendor's adapter and turned into events, after the
 // reply has been handed on, so events never slow the agent down.
 //
+// Of a request's anthropic-beta header the gateway reads one fact, whether it
+// carries the inline-tools beta (inlineTools), and only that yes or no goes on,
+// to the Rewriter.
+//
 // No header value reaches an event, an error message or a log, with two
 // exceptions: the User-Agent's first token, and only when it has the shape
 // name/version, which names the harness; and the vendor's plan usage, read
@@ -31,6 +35,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/staysup/agentbus/tokenshape"
 	"io"
 	"log"
 	"net"
@@ -48,6 +53,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 	"github.com/staysup/agentbus/adapter"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/redact"
 )
 
@@ -63,6 +69,10 @@ type Gateway struct {
 	guard   Guard      // nil unless SetGuard was called
 	refused refusals   // the refusal text of each refused call (guard.go)
 	plans   planSeen   // the plan usage last stored (plan.go)
+	// prompts, when set, reads a run turn's prompt (SetPrompts): the request
+	// that carries it fixes the turn's line (offLine). Nil: no line is known,
+	// so no call is off it.
+	prompts func(session, turn string) (prompt string, found bool)
 	// decider, when set, is how a held Ask reply learns its decision from
 	// control's record (SetDecider, hold.go); nil refuses Ask calls inline.
 	decider Decider
@@ -141,7 +151,7 @@ func secretName(name string) bool {
 // has them hidden. Every credential a call carries is remembered before
 // anything of the call is kept or recorded: serve does what the agent sent
 // first, rememberSet what control's credential puts in its place as soon
-// as it is read, Rewrite what goes on to the vendor, and modifyResponse
+// as it is read, Rewrite what goes on to the vendor, and rememberReply
 // what the vendor's reply headers return (such as Set-Cookie).
 // It reads the same list vendorGuard does, so a call the guard refuses never
 // has a token kept that redaction did not learn first.
@@ -151,7 +161,12 @@ func rememberCredentials(h http.Header, rawQuery string) {
 		// The credential after a scheme ("Bearer sk-..."); a value with no
 		// space is remembered whole.
 		redact.Known.RememberHeader(v)
-		redact.Known.Remember(agentBusTokens(v)...)
+		redact.Known.Remember(tokenshape.Tokens(v)...)
+	}
+	// A value under redact.MinCredential is remembered with its name only,
+	// so it is hidden beside that name and never as a bare word.
+	for _, p := range credentialPairs(h, rawQuery) {
+		redact.Known.RememberPair(p.name, p.sep, p.value)
 	}
 }
 
@@ -226,6 +241,7 @@ func New(upstream *url.URL, a adapter.Adapter, sink event.Sink) *Gateway {
 			// them.
 			r.Out.Header.Del(ExchangeHeader)
 			r.Out.Header.Del(EditedHeader)
+			r.Out.Header.Del(LineHeader)
 			ex, ok := r.In.Context().Value(exchangeKey{}).(*exchange)
 			switch {
 			case ok && ex.call.NoCredential:
@@ -243,6 +259,14 @@ func New(upstream *url.URL, a adapter.Adapter, sink event.Sink) *Gateway {
 				if rl != nil && rl.Header != nil {
 					rl.Header(r.Out.Header)
 				}
+				// Send puts the credential on the copy it sends: the
+				// agent's stand-in goes here, so nothing on its way carries
+				// it.
+				if rl != nil && rl.Send != nil {
+					for _, h := range credentialHeaders {
+						r.Out.Header.Del(h)
+					}
+				}
 				if c := credOf(r.In.Context()); c != nil && c.header != nil {
 					c.header(r.Out.Header)
 				}
@@ -252,10 +276,13 @@ func New(upstream *url.URL, a adapter.Adapter, sink event.Sink) *Gateway {
 				if len(ex.edited) > 0 {
 					r.Out.Header.Set(EditedHeader, strings.Join(ex.edited, ","))
 				}
+				if ex.offLine {
+					r.Out.Header.Set(LineHeader, LineOff)
+				}
 			}
 			rememberCredentials(r.Out.Header, r.Out.URL.RawQuery)
 		},
-		Transport:      refuser{waitUp{g: g, next: vendorGuard{g: g, next: transport}}},
+		Transport:      rememberReply{refuser{waitUp{g: g, next: vendorGuard{g: g, next: relaySend{next: transport}}}}},
 		FlushInterval:  -1,
 		ModifyResponse: g.modifyResponse,
 		ErrorHandler:   g.errorHandler,
@@ -266,9 +293,31 @@ func New(upstream *url.URL, a adapter.Adapter, sink event.Sink) *Gateway {
 }
 
 // Rewriter may change the body of a model request of a run's turn, a request
-// whose base URL names its turn, before it goes on. It gets the body decoded.
+// whose base URL names its turn, before it goes on. It gets the body decoded,
+// and of the request's headers one yes or no: whether it carries Anthropic's
+// inline-tools beta (inlineTools), without which the API refuses
+// tool_addition blocks. A caller with no request headers to read passes true,
+// which changes nothing for the blocks.
 type Rewriter interface {
-	Rewrite(session, turn string, body []byte) Rewrite
+	Rewrite(session, turn string, body []byte, inlineTools bool) Rewrite
+}
+
+// inlineTools reports whether a request's anthropic-beta header lines name the
+// inline-tools beta, by its name without its date, as Claude Code sends it:
+// one of the header's comma-separated values, "inline-tools-2026-09-15"
+// (2.1.341, 2026-12-10; 2.1.355, 2026-12-24). Seen live on 2.1.355: a request
+// that announces no tool carries it too, and one sent again after several 400s
+// does not. The header goes on to the vendor unchanged, and nothing else of it
+// is kept.
+func inlineTools(h http.Header) bool {
+	for _, line := range h.Values("Anthropic-Beta") {
+		for v := range strings.SplitSeq(line, ",") {
+			if strings.HasPrefix(strings.TrimSpace(v), "inline-tools-") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Rewrite is a Rewriter's answer.
@@ -309,6 +358,15 @@ type Refusal struct {
 // SetRewriter sets the Rewriter. Call it before serving.
 func (g *Gateway) SetRewriter(r Rewriter) { g.rewrite = r }
 
+// SetPrompts sets where the gateway reads a run turn's prompt, the words its
+// agent was started with (its turn.started's context and text, as own replay
+// reads them): the first request of the turn that offers tools and carries
+// them fixes the turn's line (offLine). found is false when the prompt cannot
+// be read; the turn then has no line, and no call is off it. Call it before
+// serving, on the gateway the agent calls; control's relay takes the
+// runner's word instead (LineHeader).
+func (g *Gateway) SetPrompts(f func(session, turn string) (prompt string, found bool)) { g.prompts = f }
+
 // SetPrefix makes the gateway serve the vendor's paths under prefix, such as
 // /openrouter: /openrouter/v1/messages is read and forwarded as
 // /v1/messages. A path not under it is forwarded unchanged. Call it before
@@ -338,12 +396,19 @@ type exchange struct {
 	// side: the request is a side call (sideCall, or offLine), so every
 	// event of the exchange carries Side, and its reply ends no turn.
 	side bool
+	// offLine: the request offers tools off the turn's line (offLine, or the
+	// runner's word in LineHeader). A runner's gateway says so to control's
+	// relay.
+	offLine bool
 	// rules: the run turn's command lists (allow, ask, forbid) and the unlisted
 	// default, which the guard applies to every shell command in the reply
 	// (guard.go). allowOnce: command lines allowed once for this turn, from an
 	// earlier card (approvals.go).
 	rules     Rules
 	allowOnce []string
+	// replaced: the run turn's replaced tools (Guard.Replaced), refused in
+	// the reply whatever the rules.
+	replaced []harness.Replacement
 	// edited: what AgentBus changed in the harness's request (Rewrite's
 	// Edited, or a relayed call's EditedHeader), put on model.responded.
 	edited []string
@@ -363,6 +428,9 @@ type exchange struct {
 	model string
 	// signin: whose plan the call is on, or zero (plan.go).
 	signin Signin
+	// secret is the name of the secret a relayed call is sent with
+	// (Relayed.Secret), or "": its model.requested names it.
+	secret string
 	// own: the call is of a turn on its tool's own login, sent to the
 	// vendor with the agent's own credential and recorded here (own.go).
 	// runTurn is the turn its path names, which its plan readings carry.
@@ -780,7 +848,15 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 		for _, e := range evs {
 			bare = bare || (evErr == nil && sideCall(e))
 		}
-		ex.side = bare || (evErr == nil && runTurn != "" && g.offLine(session, runTurn, evs, plain))
+		// The turn's line is known where its prompt is, on the gateway the
+		// agent calls: control's relay takes that gateway's word (LineHeader)
+		// and keeps no line of its own, so a restart of control forgets none.
+		if rl != nil {
+			ex.offLine = rl.OffLine && !bare
+		} else {
+			ex.offLine = evErr == nil && runTurn != "" && g.offLine(session, runTurn, evs, plain)
+		}
+		ex.side = bare || ex.offLine
 		// A call the guard refused earlier goes back to the model under its
 		// real name, with the refusal as its output (guard.go). The vendor
 		// then gets the body plain, as after a rewrite.
@@ -800,7 +876,10 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 				Forbid:   g.guard.Forbid(session, runTurn),
 				Unlisted: g.guard.Unlisted(session, runTurn),
 			}
+			// A turn that runs what is on no list waits for no one.
+			ex.rules.NoHold = ex.rules.Unlisted == Allow
 			ex.allowOnce = g.guard.AllowOnce(session, runTurn)
+			ex.replaced = g.guard.Replaced(session, runTurn)
 		}
 		var replayed int
 		// A call off the turn's line still goes to the rewriter, whose own
@@ -808,7 +887,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 		// so a main request is never sent without its history on this
 		// gateway's word alone.
 		if g.rewrite != nil && runTurn != "" && rl == nil && !bare {
-			rw := g.rewrite.Rewrite(session, runTurn, plain)
+			rw := g.rewrite.Rewrite(session, runTurn, plain, inlineTools(r.Header))
 			g.emit(ex, rw.Events)
 			if rw.Refuse != nil {
 				// The agent's own request is kept: it shows the layout the
@@ -871,11 +950,24 @@ func turnID(session string, basis []byte) string {
 	return "t_" + hex.EncodeToString(h.Sum(nil))[:16]
 }
 
+// rememberReply remembers every credential header of each reply
+// (Set-Cookie, X-Api-Key, Authorization, a header Connection names) as the
+// transport returns it: the one place the reply's headers are whole, before
+// anything of it is read, kept or recorded, on unwatched and service paths
+// too. ReverseProxy removes the hop-by-hop headers (one Connection names,
+// Proxy-Authorization) before ModifyResponse runs, so a credential in one,
+// echoed in the body, was never learned there (Codex review, 2026-12-12).
+type rememberReply struct{ next http.RoundTripper }
+
+func (t rememberReply) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.next.RoundTrip(req)
+	if resp != nil {
+		rememberCredentials(resp.Header, "")
+	}
+	return resp, err
+}
+
 func (g *Gateway) modifyResponse(resp *http.Response) error {
-	// Every credential header the vendor returns (Set-Cookie, X-Api-Key,
-	// Authorization, etc.) is remembered before anything of the reply is
-	// read, kept or recorded — on unwatched and service paths too.
-	rememberCredentials(resp.Header, "")
 	// chatgpt.com streams codex's reply with no Content-Type. Go's server
 	// would then add one it guessed from the first bytes, "text/plain;
 	// charset=utf-8", and the runner's gateway would read the stream as one
@@ -911,7 +1003,7 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 	// for no encoding (Accept-Encoding is dropped); a reply compressed anyway
 	// is not guarded.
 	guarded := false
-	if (ex.rules.guards() || len(ex.allowOnce) > 0) && !ex.probe && status == http.StatusOK {
+	if (ex.rules.guards() || len(ex.allowOnce) > 0 || len(ex.replaced) > 0) && !ex.probe && status == http.StatusOK {
 		switch strings.ToLower(strings.TrimSpace(header.Get("Content-Encoding"))) {
 		case "", "identity":
 			guarded = true
@@ -1292,6 +1384,9 @@ func (g *Gateway) emit(ex *exchange, evs []event.Event) {
 		case e.Kind == event.ModelResponded && e.Model == "":
 			e.Model = ex.model
 		}
+		if e.Kind == event.ModelRequested && ex.secret != "" {
+			e.Secret = ex.secret
+		}
 		if e.Kind == event.ModelResponded && len(ex.edited) > 0 {
 			e.Edited = ex.edited
 		}
@@ -1332,8 +1427,9 @@ func sideCall(e event.Event) bool {
 // when its run ends (EndTurn), so only a turn whose end never reached the
 // gateway stays on. At the bound the quarter of the lines least recently
 // used, by the last call of their turn, is let go: a running turn calls the
-// model more recently than those whose end the gateway never heard. A turn whose line went has it set again
-// by its next call that offers tools.
+// model more recently than those whose end the gateway never heard. A turn
+// whose line went has it fixed again by its next call that carries its
+// prompt (offLine).
 const maxLines = 4096
 
 // turnLine is a run turn's line (offLine) and when its turn last called.
@@ -1354,17 +1450,29 @@ func (g *Gateway) EndTurn(session, turn string) {
 
 // offLine is the other rule for a side call, the same for every API format:
 // a request of a run turn that offers tools, on another line than the
-// turn's. A turn's line is that of its first request that offers tools
-// (adapter Line: the system prompt, or the conversation's cache key where
-// the format has one, read as own replay names the main thread): the
-// agent's own line, since
-// the harness asks before anything it starts can. Any other program that
-// calls the model through the turn's gateway, such as a `claude -p` the
-// agent's shell runs, or a subagent, sends a system prompt of its own
-// (2026-12-17: turn t_d2db0c737fbc4c92's shell ran claude -p four times, and
-// their "OK" replies showed as the turn's). The line is read from the
-// harness's own bytes, before any rewrite. A probe, a request the adapter
-// could not read, and a call with no turn are never off the line.
+// turn's. A turn's line (adapter Line: the system prompt, or the
+// conversation's cache key where the format has one, read as own replay names
+// the main thread) is fixed by its first request that offers tools and
+// carries the turn's prompt as the person's words (adapter Prompted). That is
+// what marks the agent's own line, whenever it calls: the person's message is
+// what the agent was started with, and every request of its line carries it.
+// Own replay fixes its main thread by the prompt too (replay isMain). Until
+// the line is fixed, a request that offers tools without the prompt is off
+// it: another program calling through the turn's gateway, such as a hook that
+// runs before the agent's first request or a `claude -p` its shell runs,
+// sends words of its own (issue #544, 2026-12-18: a hook's call made before
+// the agent's first became the turn's line, and the agent's own calls side
+// calls). Fixing the line by which request came first was that bug.
+//
+// The line is kept in memory, and a line let go (EndTurn, the bound, a
+// restart) is fixed again by the agent's next request, which still carries
+// the prompt; only a line compacted since cannot be, and its requests then
+// read as off the line until the turn ends.
+//
+// The line is read from the harness's own bytes, before any rewrite. A probe,
+// a request the adapter could not read, a call with no turn, and every call
+// of a turn whose prompt cannot be read (no SetPrompts, no turn.started, an
+// empty prompt) are never off the line.
 func (g *Gateway) offLine(session, turn string, evs []event.Event, body []byte) bool {
 	tools := false
 	for _, e := range evs {
@@ -1372,18 +1480,25 @@ func (g *Gateway) offLine(session, turn string, evs []event.Event, body []byte) 
 			tools = !e.Probe && e.Error == "" && len(e.ToolsOffered) > 0
 		}
 	}
-	if !tools {
+	if !tools || g.prompts == nil {
 		return false
 	}
 	line := sha256.Sum256(g.adapter.Line(body))
 	k := turnKey{session, turn}
+	if off, known := g.onLine(k, line); known {
+		return off
+	}
+	prompt, found := g.prompts(session, turn)
+	if !found || strings.TrimSpace(prompt) == "" {
+		return false
+	}
+	if !g.adapter.Prompted(body, prompt) {
+		return true
+	}
 	g.openMu.Lock()
 	defer g.openMu.Unlock()
 	if first, ok := g.lines[k]; ok {
-		// Each call of the turn makes its line new again, so the bound lets
-		// go of the lines least recently used.
-		g.lineSeq++
-		g.lines[k] = turnLine{sum: first.sum, seq: g.lineSeq}
+		// Another request fixed it meanwhile.
 		return first.sum != line
 	}
 	if len(g.lines) >= maxLines {
@@ -1402,6 +1517,21 @@ func (g *Gateway) offLine(session, turn string, evs []event.Event, body []byte) 
 	g.lineSeq++
 	g.lines[k] = turnLine{sum: line, seq: g.lineSeq}
 	return false
+}
+
+// onLine compares line with turn k's line, when it is known: off says it is
+// another. Each call of the turn makes its line new again, so the bound lets
+// go of the lines least recently used.
+func (g *Gateway) onLine(k turnKey, line [sha256.Size]byte) (off, known bool) {
+	g.openMu.Lock()
+	defer g.openMu.Unlock()
+	first, ok := g.lines[k]
+	if !ok {
+		return false, false
+	}
+	g.lineSeq++
+	g.lines[k] = turnLine{sum: first.sum, seq: g.lineSeq}
+	return first.sum != line, true
 }
 
 // admit says whether a schema.unexpected shape is new to the exchange and

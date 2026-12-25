@@ -129,7 +129,7 @@ func TestControlAwayPastTheLeaseFirstCall(t *testing.T) {
 			}
 		}},
 		{"pin login, three hours", 3 * time.Hour, func(t *testing.T, q *Queue, r, other Runner, a Attempt) {
-			if _, err := q.PinLogin(r.ID, a.ID, 1, false); err != nil {
+			if _, err := q.PinLogin(r.ID, a.ID, 1, LoginChoice{}); err != nil {
 				t.Fatalf("the first pin login: %v", err)
 			}
 		}},
@@ -503,7 +503,7 @@ func TestControlAwayInsideOneTransactionJudgesOneInstant(t *testing.T) {
 			return err
 		}},
 		{"pin login", func(q *Queue, r Runner, a Attempt) error {
-			_, err := q.PinLogin(r.ID, a.ID, 1, false)
+			_, err := q.PinLogin(r.ID, a.ID, 1, LoginChoice{})
 			return err
 		}},
 		{"read of the pinned rules", func(q *Queue, r Runner, a Attempt) error {
@@ -538,7 +538,7 @@ func TestControlAwayInsideOneTransactionJudgesOneInstant(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &clock{t: time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)}
 			j := &jumping{c: c}
-			q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), j.now, "own_0123456789abcdef")
+			q, err := openRooted(filepath.Join(t.TempDir(), "jobs.db"), j.now, "own_0123456789abcdef")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -566,7 +566,7 @@ func TestControlAwayInsideOneTransactionJudgesOneInstant(t *testing.T) {
 func TestLeaseJudgedByTheClockWithoutWatching(t *testing.T) {
 	c := &clock{t: time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)}
 	j := &jumping{c: c}
-	q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), j.now, "own_0123456789abcdef")
+	q, err := openRooted(filepath.Join(t.TempDir(), "jobs.db"), j.now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -596,7 +596,7 @@ func TestLeaseJudgedByTheClockWithoutWatching(t *testing.T) {
 func TestControlStallAfterACallBeganIsAGapForTheNext(t *testing.T) {
 	c := &clock{t: time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)}
 	j := &jumping{c: c}
-	q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), j.now, "own_0123456789abcdef")
+	q, err := openRooted(filepath.Join(t.TempDir(), "jobs.db"), j.now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

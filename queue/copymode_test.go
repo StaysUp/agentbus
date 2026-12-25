@@ -16,7 +16,7 @@ import (
 // of a session that works in its folder stays Direct.
 func TestOlderCopyContinuationOpensAsCopy(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "jobs.db")
-	q, err := Open(path, nil, "own_0123456789abcdef")
+	q, err := openRooted(path, nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +37,7 @@ func TestOlderCopyContinuationOpensAsCopy(t *testing.T) {
 	}
 	q.Close()
 
-	q, err = Open(path, nil, "own_0123456789abcdef")
+	q, err = openRooted(path, nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

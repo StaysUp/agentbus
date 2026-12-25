@@ -25,6 +25,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/staysup/agentbus/clock"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
 
@@ -72,6 +73,9 @@ CREATE INDEX IF NOT EXISTS events_workspace ON events(json_extract(data, '$.work
 -- (resolvedWorkspace).
 CREATE INDEX IF NOT EXISTS events_turn_workspace ON events((COALESCE(NULLIF(json_extract(data, '$.workspace'), ''), session)), session, turn)
 	WHERE kind = 'turn.started';
+-- An integration's calls, in order (LastIntegrationCall).
+CREATE INDEX IF NOT EXISTS events_integration ON events(json_extract(data, '$.integration'), seq)
+	WHERE kind = 'integration.completed';
 -- A session's events of one kind, and a turn's: the turn list counts a turn's
 -- calls and numbers its turns through them without reading an event's row.
 -- Each ends in its equality columns, so the seq (the rowid) that follows
@@ -97,6 +101,13 @@ CREATE INDEX IF NOT EXISTS events_replies ON events(kind, session, turn, COALESC
 	json_extract(data, '$.usage.cache_write_5m_tokens'), json_extract(data, '$.usage.cache_write_1h_tokens'),
 	json_extract(data, '$.usage.cache_write_30m_tokens'), json_extract(data, '$.usage.cache_write_12h_tokens'),
 	json_extract(data, '$.usage.output_incomplete'), json_extract(data, '$.cost_usd'), json_extract(data, '$.cost_complete'))
+	WHERE kind = 'model.responded';
+-- Every field of a reply a cost is summed by (costsSQL), by the reply's time,
+-- so a week's cost reads that week's entries and no reply's row.
+CREATE INDEX IF NOT EXISTS events_costs ON events(kind, time, session, turn,
+	json_extract(data, '$.key_id'), json_extract(data, '$.agent_key_id'), json_extract(data, '$.to'),
+	json_extract(data, '$.model'), json_type(data, '$.usage'),
+	json_extract(data, '$.cost_usd'), json_extract(data, '$.cost_complete'))
 	WHERE kind = 'model.responded';
 -- A model call is one turn's: its first event claims its exchange here, in
 -- the same step as the event's write (appendIn), and an event of another
@@ -295,10 +306,12 @@ func fileURI(path string, q url.Values) string {
 }
 
 func (s *Store) init() error {
-	last := time.Now()
+	last := clock.Now()
 	step := func(name string) {
-		now := time.Now()
-		s.openSteps = append(s.openSteps, OpenStep{name, now.Sub(last)})
+		now := clock.Now()
+		// A wall clock set back during the open reads as no time, not a
+		// negative span in the log.
+		s.openSteps = append(s.openSteps, OpenStep{name, max(0, now.Sub(last))})
 		last = now
 	}
 	tx, err := s.w.Begin()
@@ -592,6 +605,11 @@ func (s *Store) AppendOnceAll(evs []event.Event) (stored []bool, err error) {
 // name. It is not stored.
 var ErrCallOfAnotherTurn = errors.New("store: the event names a model call of another turn")
 
+// ErrNeverStored: this event can never be stored, whatever the store's own
+// state: it cannot be written as JSON, or what the record holds of its turn's
+// origin cannot be read. Any other error of a write is the store's.
+var ErrNeverStored = errors.New("store: the event can never be stored")
+
 // claims says e claims its model call for its turn (call_turns).
 func claims(e event.Event) bool {
 	return e.Exchange != "" && (e.Kind == event.ModelRequested || e.Kind == event.ModelResponded)
@@ -646,13 +664,9 @@ func (s *Store) appendIn(x execer, e event.Event) (out event.Event, stored bool,
 	}
 	// Every event reaches the record through here, so no credential does
 	// (event.Event.Clean). The event handed back is the one stored.
-	e, err = e.Clean()
+	e, data, err := e.CleanJSON()
 	if err != nil {
-		return e, false, fmt.Errorf("store: encode %s: %w", e.Kind, err)
-	}
-	data, err := json.Marshal(e)
-	if err != nil {
-		return e, false, fmt.Errorf("store: encode %s: %w", e.Kind, err)
+		return e, false, fmt.Errorf("%w: encode %s: %w", ErrNeverStored, e.Kind, err)
 	}
 	res, err := x.Exec(`INSERT INTO events(seq, session, turn, kind, time, client, data)
 		VALUES(?, ?, ?, ?, ?, ?, ?)
@@ -914,11 +928,68 @@ type Continuation struct {
 	// session's own home in a wall (its run.started's session_home), so the
 	// resume is there, whatever its login.
 	ResumeSessionHome bool
+	// ResumeAgentHome: the run that gave ResumeID ran in this saved agent's
+	// own home (its run.started's agent_home), so the resume is there. Empty
+	// when it ran in the person's config.
+	ResumeAgentHome ids.AgentID
 	// RanSinceResume: a turn that ran no model (continuity none) started
 	// after the run.ended that gave ResumeID. The vendor's conversation
 	// does not hold it, so a turn that would resume gets the earlier turns
 	// as text instead, where it is shown.
 	RanSinceResume bool
+	// CopyReplaced: a turn of the session, one that ran only a command
+	// included, ran in a copy of its workspace that was removed since
+	// (workspace.closed), and no turn that reached its model (reachedModel)
+	// has started after that, so no agent of the session was told. False for
+	// a session with no turn before the removal: it has no earlier work to be
+	// wrong about. Only control's record holds workspace.closed; a runner's
+	// never does.
+	CopyReplaced bool
+	// CopyReset: by the same rule, the copy the next turn runs in was reset by
+	// a discard (workspace.discarded). With CopyReplaced, the new copy was
+	// reset too; a discard before the close is not told, since the copy it
+	// reset is gone.
+	CopyReset bool
+}
+
+// reachedModel is, in SQL, that the turn of turn.started t ran a model that
+// read what the turn was given: the vendor accepted (2xx) a call of the
+// agent's own line, which carries the turn's notes. For a turn whose calls no
+// gateway saw, that its agent exited with no error. A turn that never got
+// that far told its agent nothing, so what it was to be told waits for the
+// next one.
+const reachedModel = `COALESCE(json_extract(t.data, '$.continuity'), '') <> 'none'
+	AND (EXISTS(SELECT 1 FROM events r WHERE r.session = t.session AND r.turn = t.turn AND r.kind = 'model.responded'
+			AND json_extract(r.data, '$.status') BETWEEN 200 AND 299 AND COALESCE(json_extract(r.data, '$.side'), 0) = 0)
+		OR (NOT EXISTS(SELECT 1 FROM events q WHERE q.session = t.session AND q.turn = t.turn AND q.kind = 'model.requested')
+			AND EXISTS(SELECT 1 FROM events d WHERE d.session = t.session AND d.turn = t.turn AND d.kind = 'run.ended'
+				AND json_extract(d.data, '$.exit_code') = 0)))`
+
+// copyEndsSQL reads, for session ?1, the latest close and the latest discard of
+// its workspace after its first turn, 0 for none. Each ended what the turns
+// before it did in the copy and nobody applied: a close removed the copy, a
+// discard reset it. A session's workspace never changes, so the first turn
+// names it. Both wait in the workspace's lane for the turns before them, and
+// their event is stored before a later turn can start, so the record's order
+// is the order they ran in. A discard's dropped_turns are not read: they leave
+// out a turn an update folded into its merge, whose work goes too.
+const copyEndsSQL = `SELECT COALESCE(MAX(CASE c.kind WHEN 'workspace.closed' THEN c.seq END), 0),
+		COALESCE(MAX(CASE c.kind WHEN 'workspace.discarded' THEN c.seq END), 0)
+	FROM events c, (SELECT t.seq AS seq, COALESCE(NULLIF(json_extract(t.data, '$.workspace'), ''), t.session) AS ws
+		FROM events t WHERE t.session = ?1 AND t.kind = 'turn.started' ORDER BY t.seq LIMIT 1) first
+	WHERE json_extract(c.data, '$.workspace') = first.ws AND c.kind IN ('workspace.closed', 'workspace.discarded') AND c.seq > first.seq`
+
+// lastToldSQL is the start of session ?1's latest turn that reached its model,
+// 0 for none: the latest turn that was told what there was to tell.
+const lastToldSQL = `SELECT COALESCE((SELECT t.seq FROM events t WHERE t.session = ?1 AND t.kind = 'turn.started' AND ` + reachedModel + `
+	ORDER BY t.seq DESC LIMIT 1), 0)`
+
+// copyEnds reads copyEndsSQL.
+func (s *Store) copyEnds(session string) (closed, discarded int64, err error) {
+	if err = s.r.QueryRow(copyEndsSQL, session).Scan(&closed, &discarded); err != nil {
+		err = fmt.Errorf("store: read session: %w", err)
+	}
+	return closed, discarded, err
 }
 
 // withModel passes over the events of a turn that ran no model (continuity
@@ -935,6 +1006,7 @@ const withModel = `COALESCE(json_extract(data, '$.continuity'), '') <> 'none'`
 func (s *Store) Continuation(id string) (Continuation, error) {
 	var c Continuation
 	var agent, folder, folderRef, resume, agentID, access, keyEnv, model sql.NullString
+	var resumeAgentHome string
 	err := s.r.QueryRow(`WITH latest AS (SELECT data FROM events
 				WHERE session = ?1 AND `+agentFrom+` AND `+withModel+` ORDER BY seq DESC LIMIT 1)
 		SELECT
@@ -961,6 +1033,14 @@ func (s *Store) Continuation(id string) (Continuation, error) {
 			EXISTS(SELECT 1 FROM events t WHERE t.session = ?1 AND t.kind = 'turn.started'
 				AND json_extract(t.data, '$.continuity') = 'none'
 				AND t.seq > (SELECT seq FROM events WHERE session = ?1 AND kind = 'run.ended'
+					AND json_extract(data, '$.resume_id') IS NOT NULL ORDER BY seq DESC LIMIT 1))
+			OR EXISTS(SELECT 1 FROM events t WHERE t.session = ?1 AND t.kind = 'files.removed'
+				AND (json_extract(t.data, '$.removed.home') = 1 OR json_extract(t.data, '$.removed.home_gone') = 1)
+				AND COALESCE((SELECT json_extract(r.data, '$.session_home') FROM events r WHERE r.session = ?1 AND r.kind = 'run.started'
+					AND json_extract(r.data, '$.hold') = (SELECT json_extract(data, '$.hold') FROM events WHERE session = ?1 AND kind = 'run.ended'
+						AND json_extract(data, '$.resume_id') IS NOT NULL ORDER BY seq DESC LIMIT 1)
+					ORDER BY r.seq LIMIT 1), 0)
+				AND t.seq > (SELECT seq FROM events WHERE session = ?1 AND kind = 'run.ended'
 					AND json_extract(data, '$.resume_id') IS NOT NULL ORDER BY seq DESC LIMIT 1)),
 			COALESCE((SELECT json_extract(r.data, '$.own_login') FROM events r WHERE r.session = ?1 AND r.kind = 'run.started'
 				AND json_extract(r.data, '$.hold') = (SELECT json_extract(data, '$.hold') FROM events WHERE session = ?1 AND kind = 'run.ended'
@@ -969,13 +1049,29 @@ func (s *Store) Continuation(id string) (Continuation, error) {
 			COALESCE((SELECT json_extract(r.data, '$.session_home') FROM events r WHERE r.session = ?1 AND r.kind = 'run.started'
 				AND json_extract(r.data, '$.hold') = (SELECT json_extract(data, '$.hold') FROM events WHERE session = ?1 AND kind = 'run.ended'
 					AND json_extract(data, '$.resume_id') IS NOT NULL ORDER BY seq DESC LIMIT 1)
-				ORDER BY r.seq LIMIT 1), 0)`,
-		id).Scan(&c.Known, &c.Ran, &agent, &folder, &folderRef, &agentID, &access, &keyEnv, &model, &resume, &c.ResumeStale, &c.RanSinceResume, &c.ResumeOwnLogin, &c.ResumeSessionHome)
+				ORDER BY r.seq LIMIT 1), 0),
+			COALESCE((SELECT json_extract(r.data, '$.agent_home') FROM events r WHERE r.session = ?1 AND r.kind = 'run.started'
+				AND json_extract(r.data, '$.hold') = (SELECT json_extract(data, '$.hold') FROM events WHERE session = ?1 AND kind = 'run.ended'
+					AND json_extract(data, '$.resume_id') IS NOT NULL ORDER BY seq DESC LIMIT 1)
+				ORDER BY r.seq LIMIT 1), '')`,
+		id).Scan(&c.Known, &c.Ran, &agent, &folder, &folderRef, &agentID, &access, &keyEnv, &model, &resume, &c.ResumeStale, &c.RanSinceResume, &c.ResumeOwnLogin, &c.ResumeSessionHome, &resumeAgentHome)
 	if err != nil {
 		return c, fmt.Errorf("store: read session: %w", err)
 	}
 	c.Harness, c.Folder, c.FolderRef, c.ResumeID = agent.String, folder.String, folderRef.String, resume.String
 	c.AgentID, c.Access, c.KeyEnv, c.Model = ids.AgentID(agentID.String), access.String, keyEnv.String, model.String
+	c.ResumeAgentHome = ids.AgentID(resumeAgentHome)
+	closed, discarded, err := s.copyEnds(id)
+	if err != nil {
+		return c, err
+	}
+	if closed > 0 || discarded > 0 {
+		var told int64
+		if err := s.r.QueryRow(lastToldSQL, id).Scan(&told); err != nil {
+			return c, fmt.Errorf("store: read session: %w", err)
+		}
+		c.CopyReplaced, c.CopyReset = closed > told, discarded > max(told, closed)
+	}
 	holds, err := s.OpenHolds(s.Last())
 	if err != nil {
 		return c, err

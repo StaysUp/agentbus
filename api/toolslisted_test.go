@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
 )
@@ -55,8 +56,14 @@ func TestToolsListedOncePerTurn(t *testing.T) {
 		t.Errorf("tools.listed = turn %q server %q tools %v, want t_1, agentbus, %v", ev.Turn, ev.Server, ev.Tools, served)
 	}
 	var want []event.HiddenTool
-	for _, n := range []string{"Task", "Agent", "ListAgents", "SendMessage"} {
-		want = append(want, event.HiddenTool{Name: n, Why: "replaced by AgentBus tools"})
+	claude, _ := harness.Get("claude")
+	for _, r := range claude.Info().Replacements {
+		if r.Whole() {
+			want = append(want, event.HiddenTool{Name: r.Tool, Why: r.Why})
+		}
+	}
+	if len(want) != 7 || want[4].Name != "Monitor" {
+		t.Fatalf("claude's hidden tools = %v", want)
 	}
 	if !slices.Equal(ev.ToolsHidden, want) {
 		t.Errorf("tools_hidden = %v, want %v", ev.ToolsHidden, want)
@@ -109,7 +116,7 @@ func TestToolsListedHarnessFromTheSession(t *testing.T) {
 		}
 	}
 	toolNames(t, e2, tok2)
-	if got := toolsListedOf(t, e2, "s3"); len(got) != 1 || len(got[0].ToolsHidden) != 4 {
-		t.Fatalf("claude by the latest agent: %+v, want 4 hidden", got)
+	if got := toolsListedOf(t, e2, "s3"); len(got) != 1 || len(got[0].ToolsHidden) != 7 {
+		t.Fatalf("claude by the latest agent: %+v, want 7 hidden", got)
 	}
 }

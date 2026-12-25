@@ -76,12 +76,13 @@ func folderDoc(h harness.Harness, folder string) (text, why string) {
 }
 
 // addedContext is the context.added pieces of a turn's hint: the folder's
-// AGENTS.md, the instructions and who asked, in the order joinText joins
-// them. A part that is empty is not given, so it is not listed.
-func addedContext(doc, instructions, asked string) []event.Added {
+// AGENTS.md, the instructions, who asked and that its copy is a new one, in
+// the order joinText joins them. A part that is empty is not given, so it is
+// not listed.
+func addedContext(doc, instructions, asked, newCopy string) []event.Added {
 	var out []event.Added
 	for _, p := range []event.Added{{Kind: event.AddedAgentsMD, Text: doc}, {Kind: event.AddedInstructions, Text: instructions},
-		{Kind: event.AddedAskedBy, Text: asked}} {
+		{Kind: event.AddedAskedBy, Text: asked}, {Kind: event.AddedNewCopy, Text: newCopy}} {
 		if p.Text != "" {
 			p.Bytes = len(p.Text)
 			out = append(out, p)
@@ -97,8 +98,8 @@ func joinText(parts ...string) string {
 
 // homeVars are the variables that point a program at a folder of the
 // runner user's home. A turn in a home of its own goes without them, so each
-// falls back under its HOME.
-var homeVars = []string{"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"}
+// falls back under its HOME. One list with a home login's pins.
+var homeVars = harness.HomeVars
 
 // home returns env with a turn of h pointed at session's home: HOME, and h's
 // own config variable at its config folder there (harness.Info.ConfigEnv).
@@ -112,15 +113,18 @@ func (e *Engine) home(session string, first bool, h harness.Harness, env []strin
 		if !first {
 			return env, false, nil
 		}
-		made = true
 		// Mkdir, not MkdirAll: a name made there since ownHome looked is
-		// refused, never used.
+		// refused, never used. made is set only once this call made the
+		// folder: a home already there (one ownHome refused on a passing
+		// Lstat error of its record) is not this turn's to remove when the
+		// turn does not start (Agy's review, 12-22, P3).
 		if err := os.MkdirAll(e.cfg.Homes, 0o700); err != nil {
-			return nil, made, err
+			return nil, false, err
 		}
 		if err := os.Mkdir(dir, 0o700); err != nil {
-			return nil, made, err
+			return nil, false, err
 		}
+		made = true
 		if e.cfg.HomesMade != "" {
 			if err := os.MkdirAll(e.cfg.HomesMade, 0o700); err != nil {
 				return nil, made, err
@@ -175,7 +179,9 @@ func (e *Engine) ownHome(session string) (string, bool) {
 }
 
 // RemoveHome removes session's home, with everything its turns left in it.
-// Call it when the session is removed. A service without homes, or a session
+// The engine calls it for a home it just made for a turn that did not start,
+// and for a folder in Homes it did not make (ownHome); the runner calls it only
+// for a session control recorded as archived (runner.TestOnlyReclaimRemoves). A service without homes, or a session
 // that has none, has nothing to remove.
 func (e *Engine) RemoveHome(session string) error {
 	if e.cfg.Homes == "" || !SessionShape.MatchString(session) {
@@ -183,18 +189,9 @@ func (e *Engine) RemoveHome(session string) error {
 	}
 	dir := filepath.Join(e.cfg.Homes, session)
 	_ = os.Remove(e.grantsRecord(session))
-	if err := os.RemoveAll(dir); err == nil {
-		return nil
-	}
 	// A read-only folder, as a module cache a turn filled has, keeps what
-	// it holds until it may be written.
-	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err == nil && d.IsDir() {
-			_ = os.Chmod(p, 0o700)
-		}
-		return nil
-	})
-	return os.RemoveAll(dir)
+	// it holds until it may be written (removeTree).
+	return removeTree(dir)
 }
 
 // linkHome links each of links, files of the person's home (realHome),
@@ -244,4 +241,16 @@ func linkIn(r *os.Root, dir, realHome string, links []string) error {
 		}
 	}
 	return nil
+}
+
+// removeTree is os.RemoveAll that also removes what a read-only folder
+// holds, as a module cache a turn filled has (removeIn), through an os.Root
+// on dir's parent. A link is removed, never followed.
+func removeTree(dir string) error {
+	r, err := os.OpenRoot(filepath.Dir(dir))
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	return removeIn(r, filepath.Base(dir), nil)
 }

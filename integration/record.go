@@ -1,0 +1,602 @@
+// Package integration is the integrations block: another service an agent
+// reaches through the tools edge on control, with a secret control adds and
+// the turn never holds. An integration is data: a name, the service's MCP
+// endpoint and the tools it offers there, each with its kind; optionally
+// an HTTP form, paths of a request/response API passed through as they are;
+// and optionally a git form, the service's repositories reached with git
+// itself (git.go). No code here names a service: GitHub is a package
+// (packages, kind integration) that fills this record.
+//
+// No integration gets an adapter of its own: each form is a pass-through,
+// git's too, and a git host is configuration here: an endpoint and a user
+// name for its secret. What a push may do there is the host's to say.
+//
+// Who may use an integration's tools is the policy's to say, never the
+// integration's: it holds no list of agents. Until policy on keys lands, the
+// turn's rules by tool name decide (<integration>_<tool>), as for every
+// AgentBus tool: that is the stopgap (api/integrations.go).
+//
+// The secret is always integration/<name> in control's secret store
+// (credentials.Store). One place adds it to a call (edge.go): a request built
+// here, copying no header of the turn's, through credentials.Header, which
+// refuses any host but the endpoint's. No header reaches an event, a log or
+// a file.
+package integration
+
+import (
+	"net"
+	"net/url"
+	"path"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/staysup/agentbus/credentials"
+	"github.com/staysup/agentbus/redact"
+)
+
+// The kinds of a call, as a package labels each tool and path: what it does
+// with the person's authority at the service. A tool the package lists with
+// no kind takes KindDelete, the most a call could do.
+const (
+	KindRead   = "tool:read"
+	KindSend   = "tool:send"
+	KindDelete = "tool:delete"
+)
+
+// Kinds are the kinds, in order.
+var Kinds = []string{KindRead, KindSend, KindDelete}
+
+// The auth an HTTP form's endpoint takes.
+const (
+	AuthBearer = "bearer"
+	AuthBasic  = "basic"
+	// AuthNone, on an MCP server, is one that takes no credential.
+	AuthNone = "none"
+)
+
+// Limits.
+const (
+	MaxTools   = 200
+	MaxPaths   = 32
+	MaxHeaders = 16
+	// MaxName bounds an integration's name, so each tool's name,
+	// <name>_<tool>, fits a tool's (toolreg.MaxName).
+	MaxName = 32
+)
+
+// Record is one integration as control keeps it.
+type Record struct {
+	Name  string `json:"name" doc:"The integration's name: small letters only, at most 32, such as github. Its tools are named <name>_<tool>, and its secret is integration/<name>."`
+	Title string `json:"title,omitempty" doc:"What a person calls it, such as GitHub."`
+	// Secret is integration/<name>, always: one owner of the fact.
+	// Empty: its server takes no credential (MCP.Auth none), and no call of
+	// it goes near the secret store.
+	Secret string `json:"secret,omitempty" doc:"The name of the secret control adds to each call, integration/<name>, set with PUT /api/v0/secrets/integration/<name>. Never its value. Absent: its server takes none (mcp.auth none)."`
+	// SecretVersion is the one version of the secret its calls take
+	// (credentials.Header.Version): the version kept when it was added, or
+	// set since while it was kept. A request uses the version of the record
+	// it started with, so a request of an integration removed and added
+	// again never takes the new one's secret to the old one's host.
+	SecretVersion string    `json:"secret_version,omitempty" doc:"The version of the secret this integration is bound to: the one set last since it was added. A call takes that version only: one started before the secret changed is refused at the edge, and nothing is sent; call again. Absent when it takes none or none is set yet, and for a Copy or Sandbox turn, which may not know when a secret is set."`
+	MCP           *MCP      `json:"mcp,omitempty" doc:"The service's MCP server, and the tools offered from it."`
+	HTTP          *HTTP     `json:"http,omitempty" doc:"Paths of a request/response API passed through as they are. Never git's smart HTTP: that is the git form."`
+	Git           *Git      `json:"git,omitempty" doc:"The service's git repositories: a turn's git reaches them through control, which adds the secret and passes the bytes on. What a push may do is the service's to say, by its own rules and the token's rights."`
+	From          *From     `json:"from,omitempty" doc:"The package it was made from: its name, and its version at the add. Its addresses, tools and paths are those of the package in this release."`
+	Added         time.Time `json:"added" doc:"When it was added."`
+}
+
+// MCP is an integration's MCP server.
+type MCP struct {
+	Endpoint string            `json:"endpoint" doc:"The server's Streamable HTTP address: https, or http on loopback."`
+	Headers  map[string]string `json:"headers,omitempty" doc:"Fixed headers sent on each call, such as a server's own switches. Never a credential: control adds the secret."`
+	Tools    []ServerTool      `json:"tools" doc:"The tools offered, each with its kind. A tool the server lists that is not here is not offered."`
+	Auth     string            `json:"auth,omitempty" doc:"none: the server takes no credential, and none is sent. Absent: the integration's secret, as Authorization: Bearer."`
+	// Repository names the repository a tool call acts on, for the record.
+	Repository string `json:"repository,omitempty" doc:"The arguments of a tool call that name its repository, such as {owner}/{repo}: the call's events carry it. It limits nothing."`
+}
+
+// ServerTool is one tool of an integration's server.
+type ServerTool struct {
+	Name        string         `json:"name" doc:"The tool's name at the server, such as create_pull_request. A turn calls it as <integration>_<name>."`
+	Kind        string         `json:"kind" doc:"What it does, from the package: tool:read, tool:send or tool:delete."`
+	Description string         `json:"description,omitempty" doc:"The server's description, from the last read of its tools that succeeded: at the add, or at a set of the secret since."`
+	Inputs      map[string]any `json:"inputs,omitempty" doc:"The server's input schema, from the last read of its tools that succeeded: at the add, or at a set of the secret since. Absent: the server did not list the tool then, or AgentBus refused its description or schema for holding a credential, and the tool is not served."`
+}
+
+// HTTP is an integration's pass-through form.
+type HTTP struct {
+	Endpoint string     `json:"endpoint" doc:"The service's base address: https, or http on loopback. A path is passed to <endpoint>/<path>."`
+	Auth     string     `json:"auth" doc:"How the secret goes on a call: bearer (Authorization: Bearer) or basic (Authorization: Basic, with user)."`
+	User     string     `json:"user,omitempty" doc:"With basic: the user name, such as x-access-token."`
+	Paths    []HTTPPath `json:"paths" doc:"The paths passed through, each with its kind. Any other is refused."`
+}
+
+// HTTPPath is one path an HTTP form passes through.
+type HTTPPath struct {
+	Name   string `json:"name" doc:"The name the rules decide it by, as <integration>_<name>, such as git_push."`
+	Method string `json:"method" doc:"GET or POST."`
+	Match  string `json:"match" doc:"The path under the endpoint, as a pattern: * stands for one part with no slash, such as */*/git-receive-pack."`
+	Kind   string `json:"kind" doc:"What it does: tool:read, tool:send or tool:delete."`
+}
+
+// Git is an integration's git form: the service's repositories, reached with
+// git itself through the edge. A turn reads them as <name>_git_read and
+// pushes as <name>_git_push.
+type Git struct {
+	Endpoint string `json:"endpoint" doc:"Where the service serves git's smart HTTP: https, or http on loopback, such as https://github.com. A repository is <endpoint>/<owner>/<repo>.git."`
+	User     string `json:"user" doc:"The user name the secret goes with, as Basic, such as x-access-token."`
+}
+
+// The names a git form's calls are decided by: <integration>_git_read for
+// a clone, a fetch and the refs list git reads before either and before a
+// push, <integration>_git_push for a push.
+const (
+	GitRead = "git_read"
+	GitPush = "git_push"
+)
+
+// GitInput is a git form as a create sends it.
+type GitInput struct {
+	Endpoint string `json:"endpoint" doc:"Where the service serves git's smart HTTP, such as https://github.com."`
+	User     string `json:"user" doc:"The user name the secret goes with, as Basic, such as x-access-token."`
+}
+
+// From is the package an integration was made from.
+type From struct {
+	Package string `json:"package" doc:"The package's name."`
+	Version int    `json:"version" doc:"Its version."`
+}
+
+// Input is what an integration package's spec holds. Tools are by name, each with its kind.
+type Input struct {
+	Name  string     `json:"name" doc:"The integration's name: small letters only, at most 32, such as github."`
+	Title string     `json:"title,omitempty" doc:"What a person calls it."`
+	MCP   *MCPInput  `json:"mcp,omitempty" doc:"The service's MCP server and its tools."`
+	HTTP  *HTTPInput `json:"http,omitempty" doc:"Paths of a request/response API passed through as they are."`
+	Git   *GitInput  `json:"git,omitempty" doc:"The service's git repositories, reached with git itself."`
+}
+
+// MCPInput is an MCP form as a create sends it.
+type MCPInput struct {
+	Endpoint   string            `json:"endpoint" doc:"The server's Streamable HTTP address: https, or http on loopback."`
+	Headers    map[string]string `json:"headers,omitempty" doc:"Fixed headers sent on each call. Never a credential."`
+	Tools      map[string]string `json:"tools" doc:"The tools offered, by their name at the server, each with its kind: tool:read, tool:send or tool:delete. An empty kind is tool:delete."`
+	Auth       string            `json:"auth,omitempty" doc:"none, for a server that takes no credential: the integration then has no secret, and no http or git. Absent: the integration's secret, as Authorization: Bearer."`
+	Repository string            `json:"repository,omitempty" doc:"The arguments of a tool call that name its repository, each as {name}, such as {owner}/{repo}. Each call's events then carry the repository. It limits nothing."`
+}
+
+// HTTPInput is an HTTP form as a create sends it.
+type HTTPInput struct {
+	Endpoint string     `json:"endpoint" doc:"The service's base address."`
+	Auth     string     `json:"auth" doc:"bearer or basic."`
+	User     string     `json:"user,omitempty" doc:"With basic: the user name."`
+	Paths    []HTTPPath `json:"paths" doc:"The paths passed through."`
+}
+
+// Invalid says why an input was refused, naming the field.
+type Invalid struct{ Field, Why string }
+
+func (e *Invalid) Error() string {
+	if e.Field == "" {
+		return e.Why
+	}
+	return e.Field + ": " + e.Why
+}
+
+func bad(field, why string) *Invalid { return &Invalid{Field: field, Why: why} }
+
+var (
+	nameShape = regexp.MustCompile(`^[a-z]{1,32}$`)
+	// partShape is a tool's or a path's name after <integration>_: the
+	// whole must be a tool name, <verb>_<noun> in small letters
+	// (toolreg's nameShape).
+	partShape   = regexp.MustCompile(`^[a-z]+(_[a-z]+)*$`)
+	headerShape = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,63}$`)
+	userShape   = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+)
+
+// refusedHeaders are headers a package may not fix: the credential's, the
+// transport's and MCP's own.
+var refusedHeaders = map[string]bool{
+	"authorization": true, "proxy-authorization": true, "cookie": true, "host": true,
+	"content-type": true, "content-length": true, "content-encoding": true, "transfer-encoding": true,
+	"connection": true, "accept": true, "user-agent": true, "mcp-session-id": true, "mcp-protocol-version": true,
+	"last-event-id": true,
+}
+
+// SecretOf is the name of an integration's secret: integration/<name>.
+func SecretOf(name string) (credentials.Name, error) {
+	return credentials.NameOf("integration", name)
+}
+
+// ToolName is the name a turn calls an integration's tool or path by:
+// <integration>_<part>.
+func ToolName(integration, part string) string { return integration + "_" + part }
+
+// Check checks in and makes the record it describes, with no tool read from
+// the server yet. Every refusal names its field.
+func Check(in Input) (Record, error) {
+	if !nameShape.MatchString(in.Name) {
+		return Record{}, bad("name", "must be small letters only, 1 to 32, such as github")
+	}
+	if len(in.Title) > 100 || strings.ContainsAny(in.Title, "\r\n") {
+		return Record{}, bad("title", "must be at most 100 bytes on one line")
+	}
+	if in.MCP == nil && in.HTTP == nil && in.Git == nil {
+		return Record{}, bad("", "an integration has mcp, http, git or more than one")
+	}
+	sec, err := SecretOf(in.Name)
+	if err != nil {
+		return Record{}, bad("name", "must be small letters only, 1 to 32, such as github")
+	}
+	rec := Record{Name: in.Name, Title: in.Title, Secret: sec.String()}
+	names := map[string]string{} // a tool's or path's name -> its field
+	if m := in.MCP; m != nil {
+		if why := checkEndpoint(m.Endpoint); why != "" {
+			return Record{}, bad("mcp.endpoint", why)
+		}
+		if len(m.Headers) > MaxHeaders {
+			return Record{}, bad("mcp.headers", "at most "+strconv.Itoa(MaxHeaders)+" headers")
+		}
+		for _, k := range sortedKeys(m.Headers) {
+			field := "mcp.headers." + k
+			if !headerShape.MatchString(k) {
+				return Record{}, bad(field, "a header's name is letters, digits and -")
+			}
+			if refusedHeaders[strings.ToLower(k)] || redact.SecretName(k) {
+				return Record{}, bad(field, "a package fixes no credential and none of the transport's headers; control adds the secret")
+			}
+			v := m.Headers[k]
+			if len(v) > 4096 || strings.ContainsAny(v, "\r\n\x00") {
+				return Record{}, bad(field, "a header's value is one line of at most 4096 bytes")
+			}
+			if redact.String(v) != v {
+				return Record{}, bad(field, "looks like it holds a secret; control adds the secret")
+			}
+		}
+		if len(m.Tools) == 0 {
+			return Record{}, bad("mcp.tools", "list the tools offered, each with its kind")
+		}
+		if len(m.Tools) > MaxTools {
+			return Record{}, bad("mcp.tools", "at most "+strconv.Itoa(MaxTools)+" tools")
+		}
+		switch {
+		case m.Auth == "":
+		case m.Auth != AuthNone:
+			return Record{}, bad("mcp.auth", "must be none, for a server that takes no credential, or left out")
+		case in.HTTP != nil || in.Git != nil:
+			return Record{}, bad("mcp.auth", "none is for an integration with an MCP server alone: http and git take the secret")
+		default:
+			rec.Secret = ""
+		}
+		out := &MCP{Endpoint: m.Endpoint, Headers: m.Headers, Auth: m.Auth}
+		for _, t := range sortedKeys(m.Tools) {
+			field := "mcp.tools." + t
+			if why := checkPart(in.Name, t); why != "" {
+				return Record{}, bad(field, why)
+			}
+			kind := m.Tools[t]
+			if kind == "" {
+				kind = KindDelete
+			}
+			if !knownKind(kind) {
+				return Record{}, bad(field, "the kind is tool:read, tool:send or tool:delete")
+			}
+			names[t] = field
+			out.Tools = append(out.Tools, ServerTool{Name: t, Kind: kind})
+		}
+		if m.Repository != "" {
+			if why := checkArgNames(m.Repository); why != "" {
+				return Record{}, bad("mcp.repository", why)
+			}
+			out.Repository = m.Repository
+		}
+		rec.MCP = out
+	}
+	if h := in.HTTP; h != nil {
+		if why := checkEndpoint(h.Endpoint); why != "" {
+			return Record{}, bad("http.endpoint", why)
+		}
+		switch h.Auth {
+		case AuthBearer:
+			if h.User != "" {
+				return Record{}, bad("http.user", "only basic takes a user")
+			}
+		case AuthBasic:
+			if !userShape.MatchString(h.User) {
+				return Record{}, bad("http.user", "basic takes a user name of letters, digits, . _ and -, such as x-access-token")
+			}
+		default:
+			return Record{}, bad("http.auth", "must be bearer or basic")
+		}
+		if len(h.Paths) == 0 || len(h.Paths) > MaxPaths {
+			return Record{}, bad("http.paths", "list 1 to "+strconv.Itoa(MaxPaths)+" paths")
+		}
+		for i, p := range h.Paths {
+			field := "http.paths[" + strconv.Itoa(i) + "]"
+			if why := checkPart(in.Name, p.Name); why != "" {
+				return Record{}, bad(field+".name", why)
+			}
+			if f, dup := names[p.Name]; dup && !strings.HasPrefix(f, "http.") {
+				return Record{}, bad(field+".name", "is also a tool's name; each name is one thing")
+			}
+			names[p.Name] = field
+			if p.Method != "GET" && p.Method != "POST" {
+				return Record{}, bad(field+".method", "must be GET or POST")
+			}
+			if why := checkPattern(p.Match); why != "" {
+				return Record{}, bad(field+".match", why)
+			}
+			if !knownKind(p.Kind) {
+				return Record{}, bad(field+".kind", "the kind is tool:read, tool:send or tool:delete")
+			}
+			if gitPath(p.Match) {
+				return Record{}, bad(field+".match", "is git's smart HTTP, which goes through the git form, never passed through")
+			}
+		}
+		rec.HTTP = &HTTP{Endpoint: strings.TrimSuffix(h.Endpoint, "/"), Auth: h.Auth, User: h.User, Paths: h.Paths}
+	}
+	if g := in.Git; g != nil {
+		if why := checkEndpoint(g.Endpoint); why != "" {
+			return Record{}, bad("git.endpoint", why)
+		}
+		if !userShape.MatchString(g.User) {
+			return Record{}, bad("git.user", "a user name of letters, digits, . _ and -, such as x-access-token")
+		}
+		for _, part := range []string{GitRead, GitPush} {
+			if f, dup := names[part]; dup {
+				return Record{}, bad(f, "is also the git form's name, "+ToolName(in.Name, part)+"; each name is one thing")
+			}
+		}
+		rec.Git = &Git{Endpoint: strings.TrimSuffix(g.Endpoint, "/"), User: g.User}
+	}
+	return rec, nil
+}
+
+// gitPath says a path pattern is git's smart HTTP, which the HTTP form
+// never passes: it ends in info/refs or one of git's services, or a part
+// names a repository (.git). An answer of git's own type is refused too
+// (Pass), whatever the path.
+func gitPath(match string) bool {
+	parts := strings.Split(match, "/")
+	last := parts[len(parts)-1]
+	switch {
+	case strings.HasPrefix(last, "git-"):
+		return true
+	case len(parts) >= 2 && parts[len(parts)-2] == "info" && last == "refs":
+		return true
+	}
+	for _, p := range parts {
+		if strings.HasSuffix(p, ".git") {
+			return true
+		}
+	}
+	return false
+}
+
+// argRef is one {name} of arguments put together (Repository).
+var argRef = regexp.MustCompile(`\{([a-z][a-z0-9_]{0,63})\}`)
+
+// checkArgNames says what is wrong with t as arguments put together.
+func checkArgNames(t string) string {
+	if t == "" || len(t) > 256 || !argRef.MatchString(t) {
+		return "names one argument or more as {name}, such as {owner}/{repo}"
+	}
+	if strings.ContainsAny(argRef.ReplaceAllString(t, ""), "{}") {
+		return "a brace only around an argument's name, such as {owner}"
+	}
+	return ""
+}
+
+// RepositoryOf is the repository a tool call with args acts on, as
+// <owner>/<repo>, for the record; "" when the integration names none, or the
+// arguments do not say one in the shape git's own have (gitName), so no other
+// text of the turn's gets into the record this way.
+func (r Record) RepositoryOf(args map[string]any) string {
+	if r.MCP == nil || r.MCP.Repository == "" {
+		return ""
+	}
+	whole := argRef.ReplaceAllStringFunc(r.MCP.Repository, func(ref string) string {
+		v, _ := args[ref[1:len(ref)-1]].(string)
+		return v
+	})
+	owner, repo, _ := strings.Cut(whole, "/")
+	if !repoPart(owner) || !repoPart(repo) || redact.String(whole) != whole {
+		return ""
+	}
+	return whole
+}
+
+// checkPart says what is wrong with part as a tool's or path's name.
+func checkPart(integration, part string) string {
+	if !partShape.MatchString(part) {
+		return "a name is small letters and _, such as create_pull_request"
+	}
+	if len(ToolName(integration, part)) > MaxToolName {
+		return "the tool's name, <integration>_<name>, is at most 64 bytes"
+	}
+	return ""
+}
+
+// MaxToolName bounds a tool's whole name (toolreg.MaxName).
+const MaxToolName = 64
+
+// checkEndpoint says what is wrong with u as an endpoint: https, or http on
+// loopback; a host; no user, query or fragment.
+func checkEndpoint(u string) string {
+	p, err := url.Parse(u)
+	if err != nil || p.Host == "" || p.User != nil || p.RawQuery != "" || p.Fragment != "" || p.Opaque != "" {
+		return "must be an address such as https://example.com/mcp/, with no user, query or fragment"
+	}
+	switch p.Scheme {
+	case "https":
+	case "http":
+		if !loopback(p.Hostname()) {
+			return "must be https; http is taken on loopback only"
+		}
+	default:
+		return "must be https"
+	}
+	return ""
+}
+
+func loopback(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// checkPattern says what is wrong with a path pattern.
+func checkPattern(m string) string {
+	if m == "" || strings.HasPrefix(m, "/") || strings.Contains(m, "..") || strings.Contains(m, "//") || strings.ContainsAny(m, "?#\\") {
+		return "a path under the endpoint, with no leading /, .., query or fragment, such as */*/info/refs"
+	}
+	if _, err := path.Match(m, ""); err != nil {
+		return "is not a pattern this edge reads"
+	}
+	return ""
+}
+
+func knownKind(k string) bool {
+	for _, x := range Kinds {
+		if x == k {
+			return true
+		}
+	}
+	return false
+}
+
+func sortedKeys(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// PathFor is the path entry of h that takes method on rest, a path under the
+// endpoint, or false. rest must be clean: no empty part, no . or ..
+func (h *HTTP) PathFor(method, rest string) (HTTPPath, bool) {
+	if h == nil || !cleanRest(rest) {
+		return HTTPPath{}, false
+	}
+	for _, p := range h.Paths {
+		if p.Method != method {
+			continue
+		}
+		if ok, _ := path.Match(p.Match, rest); ok {
+			return p, true
+		}
+	}
+	return HTTPPath{}, false
+}
+
+func cleanRest(rest string) bool {
+	if rest == "" || strings.ContainsAny(rest, "\\\x00") {
+		return false
+	}
+	for _, part := range strings.Split(rest, "/") {
+		if part == "" || part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+// Gone reports whether r's package is not in this release: nothing says where
+// its calls go, so none does. It can only be removed.
+func (r Record) Gone() bool { return r.MCP == nil && r.HTTP == nil && r.Git == nil }
+
+// Same reports whether r and o are one integration, of one add: not one
+// removed and another added since by its name.
+func (r Record) Same(o Record) bool { return r.Name == o.Name && r.Added.Equal(o.Added) }
+
+// Served are the tools of r's MCP form that are served: those the last read
+// of its server's tools gave an input schema. The one rule of it, for what is
+// listed to a turn (the registry) and for what a call takes. The others stay
+// in the record and keep their names (Names): a later read may serve them.
+func (r Record) Served() []ServerTool {
+	if r.MCP == nil {
+		return nil
+	}
+	var out []ServerTool
+	for _, t := range r.MCP.Tools {
+		if t.Inputs != nil {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// ServedTool is the served tool a turn calls name, or false.
+func (r Record) ServedTool(name string) (ServerTool, bool) {
+	for _, t := range r.Served() {
+		if ToolName(r.Name, t.Name) == name {
+			return t, true
+		}
+	}
+	return ServerTool{}, false
+}
+
+// Endpoints are the addresses r's calls go to: its MCP server's, its HTTP
+// form's and its git form's, "" for a form it does not have.
+func (r Record) Endpoints() []string {
+	out := make([]string, 3)
+	if r.MCP != nil {
+		out[0] = r.MCP.Endpoint
+	}
+	if r.HTTP != nil {
+		out[1] = r.HTTP.Endpoint
+	}
+	if r.Git != nil {
+		out[2] = r.Git.Endpoint
+	}
+	return out
+}
+
+// Hosts are the hosts of Endpoints, each once: where its secret goes.
+func (r Record) Hosts() []string {
+	var out []string
+	for _, e := range r.Endpoints() {
+		if u, err := url.Parse(e); err == nil && u.Host != "" && !slices.Contains(out, u.Host) {
+			out = append(out, u.Host)
+		}
+	}
+	return out
+}
+
+// Names are every name a turn's rules decide r's calls by: its tools',
+// served or not, and its paths', each <integration>_<part>, deduplicated, in
+// order. They are r's from its add to its removal: no other tool takes one.
+func (r Record) Names() []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(n string) {
+		if !seen[n] {
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
+	if r.MCP != nil {
+		for _, t := range r.MCP.Tools {
+			add(ToolName(r.Name, t.Name))
+		}
+	}
+	if r.HTTP != nil {
+		for _, p := range r.HTTP.Paths {
+			add(ToolName(r.Name, p.Name))
+		}
+	}
+	if r.Git != nil {
+		add(ToolName(r.Name, GitRead))
+		add(ToolName(r.Name, GitPush))
+	}
+	return out
+}

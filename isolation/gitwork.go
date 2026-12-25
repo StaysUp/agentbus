@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -11,6 +12,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/staysup/agentbus/workspace"
 )
 
 // Which files of a tree are the work is git's answer, asked again at every
@@ -55,7 +58,8 @@ type treeRules interface {
 	ignored(ctx context.Context, paths []string) (map[string]bool, error)
 }
 
-// gitWork answers treeRules for the tree root, by git.
+// gitWork answers treeRules for the tree root (the person's folder; for the
+// copy, rt and no root), by git.
 type gitWork struct {
 	s     *Space
 	root  string
@@ -70,11 +74,28 @@ type gitWork struct {
 	// frames, a top's work tree for its rules when it has one.
 	up     func(dir string) (*enclosing, error)
 	frames map[string]*frame
+	// offDisk is the .gitignore files a top's repo holds off the disk, as
+	// kept by Open or an update (offdisk.go), or nil; offDisks, what it read
+	// for each top, so each is read once (offDiskOf).
+	offDisk  func(top string) (*offDisk, error)
+	offDisks map[string]*offDisk
+	// rt is the tree when a turn writes it (the copy), nil for the person's
+	// folder. Then every file of it git's answer needs (a repo's git folder a
+	// turn made, a .gitignore, an excludes file) is read through rt and
+	// copied into the scratch folder, and git is asked there: git is never
+	// handed a path in the copy, and never follows a pointer (a .git file's
+	// gitdir, a commondir, a core.excludesFile) the turn wrote out of it.
+	rt *os.Root
+	// mirrors: each repo folder's scratch work tree, holding the .gitignore
+	// files read so far, at their paths.
+	mirrors map[string]string
 }
 
 // newWork is the rules of the tree root, whose folders' tops are tops; saved,
 // when not nil, finds the git folder kept for a top or a nested repo at Open.
-// close removes its scratch folders.
+// The caller sets up and offDisk, the repo above a top and the .gitignore
+// files off its disk, as kept for the tree (copyWork, theirsWork). close
+// removes its scratch folders.
 func (s *Space) newWork(ctx context.Context, root string, tops []string, saved func(string) string) (*gitWork, error) {
 	if err := os.MkdirAll(s.state(), 0o700); err != nil {
 		return nil, err
@@ -83,13 +104,7 @@ func (s *Space) newWork(ctx context.Context, root string, tops []string, saved f
 	if err != nil {
 		return nil, err
 	}
-	w := &gitWork{s: s, root: root, tops: map[string]bool{}, saved: saved, tmp: tmp, regs: map[string][]string{}, frames: map[string]*frame{}}
-	if saved == nil {
-		// The person's folder: the repo above a top is found there now.
-		w.up = func(dir string) (*enclosing, error) {
-			return findEnclosing(filepath.Join(root, filepath.FromSlash(dir)))
-		}
-	}
+	w := &gitWork{s: s, root: root, tops: map[string]bool{}, saved: saved, tmp: tmp, regs: map[string][]string{}, frames: map[string]*frame{}, mirrors: map[string]string{}}
 	for _, t := range tops {
 		w.tops[t] = true
 	}
@@ -102,7 +117,12 @@ func (s *Space) newWork(ctx context.Context, root string, tops []string, saved f
 	return w, nil
 }
 
-func (w *gitWork) close() { os.RemoveAll(w.tmp) }
+func (w *gitWork) close() {
+	if w.rt != nil {
+		w.rt.Close()
+	}
+	os.RemoveAll(w.tmp)
+}
 
 // copyWork is the rules of the copy itself.
 func (s *Space) copyWork(ctx context.Context) (*gitWork, error) {
@@ -130,7 +150,9 @@ func (s *Space) copyWork(ctx context.Context) (*gitWork, error) {
 	for _, de := range des {
 		kept[de.Name()] = de.IsDir()
 	}
-	w, err := s.newWork(ctx, s.Dir, tops, func(dir string) string {
+	// The copy is named to git's rules by no path at all: only through rt
+	// (opened below), so no code of the rules can read it by a path.
+	w, err := s.newWork(ctx, "", tops, func(dir string) string {
 		if !isTop[dir] {
 			if d := s.nestedGitDir(dir); kept[filepath.Base(d)] {
 				return d
@@ -146,6 +168,10 @@ func (s *Space) copyWork(ctx context.Context) (*gitWork, error) {
 	if err != nil {
 		return nil, err
 	}
+	if w.rt, err = os.OpenRoot(s.Dir); err != nil {
+		w.close()
+		return nil, errNotRead
+	}
 	// The repo above a top, as kept at Open or by the update nearest on
 	// the copy's line (upRoot); never looked for above the copy, which is no
 	// folder of the person's.
@@ -159,6 +185,12 @@ func (s *Space) copyWork(ctx context.Context) (*gitWork, error) {
 			return nil, nil
 		}
 		return savedEnclosing(upDirIn(root, dir))
+	}
+	w.offDisk = func(dir string) (*offDisk, error) {
+		if !isTop[dir] {
+			return nil, nil
+		}
+		return readOffDisk(upDirIn(root, dir))
 	}
 	return w, nil
 }
@@ -196,10 +228,24 @@ func (w *gitWork) repo(ctx context.Context, dir string, hasGit bool) (map[string
 	// now. The git folder kept at Open stands in only where the copy holds
 	// no .git (a worktree's or a submodule's at the top, whose .git file
 	// went, and every repo below the top).
-	gitDir := ""
-	if hasGit {
+	gitDir, made := "", false
+	if hasGit && w.rt != nil {
+		g, err := w.mirrorGit(dir)
+		if err != nil {
+			return nil, err
+		}
+		gitDir, made = g, g != ""
+	} else if hasGit {
 		gitDir = gitDirOf(work)
 	}
+	// git reads the tree's own work tree nowhere: its rules are asked over
+	// the scratch mirror of the repo's .gitignore files (ignored), where
+	// those the index holds off the disk stand in (offdisk.go).
+	gitWork := filepath.Join(w.tmp, "mirror-"+strconv.Itoa(len(w.mirrors)))
+	if err := os.MkdirAll(gitWork, 0o700); err != nil {
+		return nil, err
+	}
+	w.mirrors[dir] = gitWork
 	if gitDir == "" && w.saved != nil {
 		gitDir = w.saved(dir)
 	}
@@ -220,7 +266,7 @@ func (w *gitWork) repo(ctx context.Context, dir string, hasGit bool) (map[string
 	var tracked []string
 	exfile, exset := cfg.excludes, cfg.exset
 	if gitDir != "" {
-		if tracked, err = w.tracked(ctx, sd, work, gitDir); err != nil {
+		if tracked, err = w.tracked(ctx, sd, gitWork, gitDir); err != nil {
 			return nil, err
 		}
 	}
@@ -261,7 +307,20 @@ func (w *gitWork) repo(ctx context.Context, dir string, hasGit bool) (map[string
 		if !exset {
 			exfile = w.glob
 		}
-		if exfile != "" {
+		switch {
+		case exfile == "":
+		case w.rt != nil && exset && (made || !filepath.IsAbs(exfile)):
+			// Named by a config the turn wrote, or relative to the copy's
+			// folder: read inside the copy, through rt, or not at all.
+			if b, ok := w.readCopy(exfile, dir); ok {
+				lines = append(lines, strings.TrimRight(string(b), "\n"))
+			}
+		case !filepath.IsAbs(exfile) && w.rt != nil:
+			// The user's own, relative: as git reads it, from the work tree.
+			if b, ok := w.readCopy(exfile, dir); ok {
+				lines = append(lines, strings.TrimRight(string(b), "\n"))
+			}
+		default:
 			if !filepath.IsAbs(exfile) {
 				exfile = filepath.Join(work, exfile) // as git reads it: from the work tree's top
 			}
@@ -281,12 +340,12 @@ func (w *gitWork) repo(ctx context.Context, dir string, hasGit bool) (map[string
 	if err := os.WriteFile(excludes, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 		return nil, err
 	}
-	w.regs[dir] = w.args(sd, work, excludes)
+	w.regs[dir] = w.args(sd, gitWork, excludes)
 	want := map[string]bool{}
 	for _, p := range tracked {
 		want[path.Join(dir, p)] = true
 	}
-	return spelled(w.root, want)
+	return w.spelled(want)
 }
 
 // args are the sealed git arguments of the scratch git folder sd over the work
@@ -317,9 +376,6 @@ type repoCfg struct {
 	format, excludes       string
 	exset                  bool
 	ignoreCase, precompose bool
-	// sparseIndex: index.sparse is on, so git may write the index sparse,
-	// some folders as one entry only the repo's objects expand.
-	sparseIndex bool
 }
 
 // readRepoCfg is the repoCfg of the repo whose git folder is gitDir, read as
@@ -360,9 +416,6 @@ func readCfgFile(ctx context.Context, sd, config string, c *repoCfg) {
 	}
 	if v, set := configBool(ctx, sd, config, "core.precomposeunicode"); set {
 		c.precompose = v
-	}
-	if v, set := configBool(ctx, sd, config, "index.sparse"); set {
-		c.sparseIndex = v
 	}
 }
 
@@ -438,6 +491,26 @@ func (w *gitWork) matching(ctx context.Context, sd string, rules, paths []string
 	return used, nil
 }
 
+// offDiskOf is what offDisk reads for the folder d when it is a top, read
+// once for each top in the gitWork's life: a walk asks once per level.
+func (w *gitWork) offDiskOf(d string) (*offDisk, error) {
+	if !w.tops[d] || w.offDisk == nil {
+		return nil, nil
+	}
+	if od, ok := w.offDisks[d]; ok {
+		return od, nil
+	}
+	od, err := w.offDisk(d)
+	if err != nil {
+		return nil, err
+	}
+	if w.offDisks == nil {
+		w.offDisks = map[string]*offDisk{}
+	}
+	w.offDisks[d] = od
+	return od, nil
+}
+
 // ignored asks each path's own repo, all of one repo's paths at once.
 func (w *gitWork) ignored(ctx context.Context, paths []string) (map[string]bool, error) {
 	groups := map[string][]string{}
@@ -458,10 +531,34 @@ func (w *gitWork) ignored(ctx context.Context, paths []string) (map[string]bool,
 		work, ask := src, rels
 		var asked map[string]string // the frame's asked path: the path it is for
 		fr := w.frames[d]
+		// fromTree copies the .gitignore of the folder f (slash, from d; "."
+		// its top) into the folder at, and says whether the tree has one.
+		fromTree := func(f, at string) (bool, error) {
+			return copyIgnoreFile(filepath.Join(src, filepath.FromSlash(f)), at)
+		}
+		if w.rt != nil {
+			fromTree = func(f, at string) (bool, error) { return copyIgnoreFileIn(w.rt, path.Join(d, f), at) }
+		}
+		// At a top, a folder with none in the tree takes the one its
+		// repo's index holds off the disk, as git reads it (offdisk.go).
+		od, err := w.offDiskOf(d)
+		if err != nil {
+			return nil, err
+		}
+		copyOne := od.or(fromTree)
+		if fr == nil {
+			// Asked in the repo's mirror, its .gitignore files read first
+			// (through rt in the copy).
+			m := w.mirrors[d]
+			if err := mirrorIgnores(copyOne, m, rels); err != nil {
+				return nil, err
+			}
+			work = m
+		}
 		if fr != nil {
 			// A folder inside a repo: asked in its frame, at its path in the
 			// repo, its own .gitignore files copied in first (enclosing.go).
-			if err := fr.mirror(src, rels); err != nil {
+			if err := fr.mirror(copyOne, rels); err != nil {
 				return nil, err
 			}
 			work, ask = fr.dir, make([]string, len(rels))
@@ -503,6 +600,157 @@ func (w *gitWork) owner(p string) (string, bool) {
 			return "", false
 		}
 	}
+}
+
+// spelled is spelled of the tree: through rt for the copy, else the person's
+// folder at root.
+func (w *gitWork) spelled(want map[string]bool) (map[string]bool, error) {
+	if w.rt != nil {
+		return spelled(w.rt, want)
+	}
+	return spelledAt(w.root, want)
+}
+
+// mirrorGit is the git folder of a repo a turn made in the copy at dir,
+// copied into the scratch folder through rt (gitRulesIn). "" when there is
+// no such repo.
+func (w *gitWork) mirrorGit(dir string) (string, error) {
+	w.n++
+	dst := filepath.Join(w.tmp, "git-"+strconv.Itoa(w.n))
+	ok, err := gitRulesIn(w.rt, dir, dst)
+	if err != nil || !ok {
+		return "", err
+	}
+	return dst, nil
+}
+
+// gitRulesIn writes into dst what writeGitRules writes of the repo at the
+// folder dir of rt, read through rt: its index (and shared index files), its
+// common config and info/exclude, and its config.worktree. Its .git is a
+// folder, or a file whose gitdir names one; a gitdir or a commondir is
+// followed only inside rt, never to an absolute path or out of it: rt is a
+// copy a turn writes, and its pointers are the turn's. false when there is
+// no such repo.
+func gitRulesIn(rt *os.Root, dir, dst string) (bool, error) {
+	gd := path.Join(dir, ".git")
+	fi, err := rt.Lstat(gd)
+	switch {
+	case err != nil:
+		return false, nil
+	case fi.IsDir():
+	case fi.Mode().IsRegular():
+		b, ok := readInRoot(rt, gd)
+		if !ok {
+			return false, nil
+		}
+		g, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir:")
+		if !ok {
+			return false, nil
+		}
+		if gd, ok = insideCopy(dir, strings.TrimSpace(g)); !ok {
+			return false, nil
+		}
+		if fi, err := rt.Lstat(gd); err != nil || !fi.IsDir() {
+			return false, nil
+		}
+	default:
+		return false, nil
+	}
+	common := gd
+	if b, ok := readInRoot(rt, path.Join(gd, "commondir")); ok {
+		c, ok := insideCopy(gd, strings.TrimSpace(string(b)))
+		if !ok {
+			return false, nil
+		}
+		common = c
+	}
+	if err := os.MkdirAll(filepath.Join(dst, "info"), 0o700); err != nil {
+		return false, err
+	}
+	files := []struct{ from, name string }{
+		{gd, "index"}, {common, "config"}, {common, "info/exclude"}, {gd, "config.worktree"},
+	}
+	if des, err := readDirIn(rt, gd); err == nil {
+		for _, de := range des {
+			if strings.HasPrefix(de.Name(), "sharedindex.") {
+				files = append(files, struct{ from, name string }{gd, de.Name()})
+			}
+		}
+	}
+	for _, f := range files {
+		b, ok := readInRoot(rt, path.Join(f.from, f.name))
+		if !ok {
+			continue // a repo need not have one
+		}
+		if err := os.WriteFile(filepath.Join(dst, filepath.FromSlash(f.name)), b, 0o600); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// saveGitRulesIn is saveGitRules of the repo at the folder dir of rt, read
+// through rt (gitRulesIn).
+func saveGitRulesIn(rt *os.Root, dir, dst string) error {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp(filepath.Dir(dst), ".part-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	ok, err := gitRulesIn(rt, dir, tmp)
+	if err != nil || !ok {
+		return err
+	}
+	if err := os.RemoveAll(dst); err != nil {
+		return err
+	}
+	return os.Rename(tmp, dst)
+}
+
+// insideCopy is the slash path p names from the folder base, both of the
+// copy, when it stays inside the copy: never an absolute path, never one
+// that climbs out of it.
+func insideCopy(base, p string) (string, bool) {
+	if p == "" || filepath.IsAbs(p) {
+		return "", false
+	}
+	q := path.Clean(path.Join(base, filepath.ToSlash(p)))
+	if q == ".." || strings.HasPrefix(q, "../") || strings.HasPrefix(q, "/") {
+		return "", false
+	}
+	return q, true
+}
+
+// readIn is the content of the regular file rel of the copy, read through
+// rt: a link there, or a file that is not regular, is not read.
+func (w *gitWork) readIn(rel string) ([]byte, bool) { return readInRoot(w.rt, rel) }
+
+// readInRoot is the content of the regular file rel of rt.
+func readInRoot(rt *os.Root, rel string) ([]byte, bool) {
+	fi, err := rt.Lstat(rel)
+	if err != nil || !fi.Mode().IsRegular() {
+		return nil, false
+	}
+	f, err := workspace.OpenIn(rt, rel, fi)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	b, err := io.ReadAll(f)
+	return b, err == nil
+}
+
+// readCopy is the excludes file p, as git reads it from the repo at dir:
+// relative to the repo's top, and only inside the copy.
+func (w *gitWork) readCopy(p, dir string) ([]byte, bool) {
+	q, ok := insideCopy(dir, p)
+	if !ok {
+		return nil, false
+	}
+	return w.readIn(q)
 }
 
 // gitDirOf is the git folder of the repo whose work tree is work, as git finds

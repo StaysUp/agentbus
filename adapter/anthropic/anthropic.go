@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/staysup/agentbus/adapter"
 	"github.com/staysup/agentbus/event"
@@ -86,6 +87,7 @@ type usage struct {
 	// unknown holds the field names this adapter does not know, for
 	// schema.unexpected.
 	unknown []event.Unexpected
+	unread  adapter.Unread
 }
 
 type iteration struct {
@@ -97,16 +99,16 @@ type iteration struct {
 	CacheCreation            *cacheCreation `json:"cache_creation"`
 }
 
-// UnmarshalJSON reads usage and notes any field name not in knownUsage, and
-// any cache lifetime not in knownCacheCreation.
+// outputAt are the fields a call's output count is read from.
+var outputAt = []string{"output_tokens", "iterations[].output_tokens"}
+
+// UnmarshalJSON reads usage (adapter.ReadUsage) and notes any field name not
+// in knownUsage, and any cache lifetime not in knownCacheCreation.
 func (u *usage) UnmarshalJSON(b []byte) error {
-	type plain usage
-	var p plain
-	if err := json.Unmarshal(b, &p); err != nil {
-		return err
-	}
-	*u = usage(p)
-	u.unknown = adapter.UnknownFields(b, "usage", knownUsage, nil)
+	*u = usage{}
+	u.unread = adapter.ReadUsage(b, u)
+	u.unknown = adapter.UnknownFields(b, "usage", knownUsage, u.unread.Reports("usage"))
+	u.outputIncomplete = u.unread.Has(outputAt...)
 	var raw struct {
 		CacheCreation json.RawMessage   `json:"cache_creation"`
 		Iterations    []json.RawMessage `json:"iterations"`
@@ -211,6 +213,9 @@ func checkUsage(u *adapter.Unknowns, us *usage) {
 		u.Admit(x)
 	}
 	for _, it := range us.Iterations {
+		if it.Type == "" && us.unread.Has("iterations[].type") {
+			continue // reported as unread, not as a pass with no type
+		}
 		checkName(u, knownIterations, "usage.iterations[].type", it.Type)
 	}
 }
@@ -246,16 +251,21 @@ func (u *usage) totals() (in, out, cacheRead, cacheWrite, write5m, write1h int, 
 // contextTokens is the effective prompt of the call: input plus cache reads
 // and writes of the final message pass. Nil when there are no iterations, so
 // readers fall back to the top-level counts. Without a message pass (on-demand
-// compaction that produced no reply) it is zero, not the pre-compaction history.
+// compaction that produced no reply) it is zero, not the pre-compaction history;
+// when a pass's type could not be read, whether there was one is unknown: nil.
 func (u *usage) contextTokens() *int {
 	if len(u.Iterations) == 0 {
 		return nil
 	}
-	n := 0
+	n, found := 0, false
 	for _, it := range u.Iterations {
 		if it.Type == "message" {
+			found = true
 			n = it.InputTokens + it.CacheReadInputTokens + it.CacheCreationInputTokens
 		}
+	}
+	if !found && u.unread.Has("iterations[].type") {
+		return nil
 	}
 	return &n
 }
@@ -453,6 +463,58 @@ func (Adapter) Line(body []byte) []byte {
 		return nil
 	}
 	return adapter.Canon(blocks[1:]...)
+}
+
+// Prompted: a user message carries prompt as its content string, as one of
+// its text blocks, or as its words with Claude Code's reminder blocks left
+// out (personsWords), as RequestEvents reads the person's words; or, for a
+// prompt that runs a command, the block that names it (commandBlock).
+func (Adapter) Prompted(body []byte, prompt string) bool {
+	var req request
+	if json.Unmarshal(body, &req) != nil {
+		return false
+	}
+	var texts []string
+	for _, m := range req.Messages {
+		if m.Role != "user" {
+			continue
+		}
+		bs, err := blocks(m.Content)
+		if err != nil {
+			continue
+		}
+		texts = append(texts, personsWords(bs))
+		for _, b := range bs {
+			if b.Type == "text" {
+				texts = append(texts, b.Text)
+			}
+		}
+	}
+	return adapter.HasPrompt(prompt, texts...) || adapter.HasPrompt(commandBlock(prompt), texts...)
+}
+
+// commandBlock is the text block Claude Code sends in place of a prompt that
+// runs a command or a skill ("/name arguments"), the command's own text in a
+// block after it; "" for a prompt that starts with no slash, as one with a
+// space before the slash, which is sent as typed. With no arguments their tag
+// is left out (2.1.353, 2026-12-19, issue #574: no request carried the
+// prompt, so the agent's own calls read as side calls).
+// /review, and a skill with context: fork, run in a subagent of Claude Code's
+// and send no such block.
+func commandBlock(prompt string) string {
+	name, ok := strings.CutPrefix(prompt, "/")
+	args := ""
+	if i := strings.IndexFunc(name, unicode.IsSpace); i >= 0 {
+		name, args = name[:i], strings.TrimSpace(name[i:])
+	}
+	if !ok || name == "" {
+		return ""
+	}
+	b := "<command-message>" + name + "</command-message>\n<command-name>/" + name + "</command-name>\n"
+	if args != "" {
+		b += "<command-args>" + args + "</command-args>\n"
+	}
+	return b
 }
 
 // canonContent decodes a content field with numbers kept as written, then
@@ -700,6 +762,9 @@ func fromReply(r reply, status int, problem string) []event.Event {
 		if unknownIter {
 			resp.Usage.CostPartial = true
 		}
+		// The output count's own mark is outputIncomplete: a stream sends
+		// that count twice, and only the last one matters.
+		resp.Usage = u.unread.Mark(resp.Usage, adapter.Counts{})
 	}
 	evs := []event.Event{resp}
 	if problem != "" {
@@ -835,11 +900,16 @@ func readStream(body []byte, u *adapter.Unknowns) (reply, string, error) {
 				r.StopReason = ev.Delta.StopReason
 			}
 			if u := ev.Usage; u != nil {
-				finalCount = true
 				if r.Usage == nil {
-					r.Usage = &usage{}
+					r.Usage = &usage{unread: u.unread}
 				}
-				r.Usage.OutputTokens = u.OutputTokens
+				r.Usage.unread.Add(u.unread)
+				// An unread final count leaves message_start's placeholder,
+				// a lower bound, as in a stream cut before this event.
+				finalCount = !u.outputIncomplete
+				if !u.unread.Has("output_tokens") {
+					r.Usage.OutputTokens = u.OutputTokens
+				}
 				if u.InputTokens != 0 {
 					r.Usage.InputTokens = u.InputTokens
 				}

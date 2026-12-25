@@ -218,7 +218,8 @@ func lastPart(p string) string {
 // folderName makes n a name a folder can sit under in a copy on any disk: one
 // path part of letters, digits, '.', '_' and '-' (each other character is a
 // '-', so two names that differ only in accents or case form never reach one
-// disk as one folder), at most maxFolderName bytes, and not . or .. or .git.
+// disk as one folder), at most maxFolderName bytes, and not . or .. or a
+// spelling of .git (workspace.IsDotGit: .git., say).
 func folderName(n string) string {
 	b := []byte{}
 	for _, r := range n {
@@ -233,7 +234,7 @@ func folderName(n string) string {
 		}
 	}
 	out := string(b)
-	if out == "" || strings.Trim(out, ".") == "" || strings.EqualFold(out, ".git") {
+	if out == "" || strings.Trim(out, ".") == "" || workspace.IsDotGit(out) {
 		return "folder"
 	}
 	return out

@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/staysup/agentbus/testwait"
@@ -827,10 +828,23 @@ func TestLauncherKilledLeavesItsReportIncomplete(t *testing.T) {
 	// canary until it is stopped.
 	cmd.Dir, cmd.Env = copyDir, append(os.Environ(), "STUB_SEEN="+filepath.Join(dir, "seen"), "STUB_LOG="+filepath.Join(dir, "syslog"),
 		"STUB_LOG_ARGS="+filepath.Join(dir, "log-args"), "AGENTBUS_TEST_CANARY_MS=60000")
+	// Its own process group: SIGKILL stops the launcher alone, and its
+	// children (the log stream, the command) live on and keep writing in
+	// dir. The cleanup stops the whole group and waits for it to be gone,
+	// before the temp folder is removed (CI macOS, 2026-12-18: "directory
+	// not empty").
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+	pg := cmd.Process.Pid
+	t.Cleanup(func() {
+		syscall.Kill(-pg, syscall.SIGKILL)
+		cmd.Wait()
+		testwait.Until(t, "the launcher's children to end", func() bool {
+			return syscall.Kill(-pg, 0) == syscall.ESRCH
+		})
+	})
 	testwait.Until(t, "the launcher's log stream", func() bool {
 		_, err := os.Stat(filepath.Join(dir, "log-args"))
 		return err == nil

@@ -65,11 +65,15 @@ func (a *API) writeEvent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "data must be a JSON object, at most 64 KiB")
 		return
 	}
-	// A turn token writes into the sessions its reach holds (O2.3), and the
+	// The caller's policy decides writeEvent on the session the body names,
+	// and a turn token writes into the sessions its reach holds (O2.3); the
 	// record names its turn as the event's origin, beside the owner.
 	c := callerOf(r)
-	if !c.everywhere(run.ActRun) {
-		in, err := c.May(run.ActRun, run.InSession(body.Session))
+	if !c.decideIn(a, w, "writeEvent", body.Session) {
+		return
+	}
+	if !c.everywhere() {
+		in, err := c.May("writeEvent", run.InSession(body.Session))
 		if err != nil {
 			a.internal(w)
 			return
@@ -114,7 +118,12 @@ func (a *API) writeEvent(w http.ResponseWriter, r *http.Request) {
 // refused.
 func decodeObject(r *http.Request, v any) bool {
 	data, err := io.ReadAll(r.Body)
-	if t := bytes.TrimLeft(data, " \t\r\n"); err != nil || len(t) == 0 || t[0] != '{' {
+	return err == nil && decodeObjectBytes(data, v)
+}
+
+// decodeObjectBytes is decodeObject of a body already read.
+func decodeObjectBytes(data []byte, v any) bool {
+	if t := bytes.TrimLeft(data, " \t\r\n"); len(t) == 0 || t[0] != '{' {
 		return false
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))

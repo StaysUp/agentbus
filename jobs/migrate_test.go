@@ -39,7 +39,7 @@ func newMigEnv(t *testing.T) *migEnv {
 func newMigEnvClock(t *testing.T, now func() time.Time) *migEnv {
 	t.Helper()
 	dir := t.TempDir()
-	q, err := queue.Open(filepath.Join(dir, "jobs.db"), now, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(dir, "jobs.db"), now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func (e *migEnv) append(ev event.Event) {
 // pre05, the turn.changed an older finisher wrote: no changeset in it.
 func (e *migEnv) oldTurn(session ids.SessionID, c, cp string, pre05 bool) queue.Job {
 	e.t.Helper()
-	spec := queue.Spec{Session: session, Prompt: "next"}
+	spec := queue.Spec{Harness: "claude", Session: session, Prompt: "next"}
 	if session == "" {
 		spec = queue.Spec{Harness: "claude", FolderRef: migRef, Machine: migCon, Isolate: true, Prompt: "hi"}
 	}
@@ -123,7 +123,7 @@ func (e *migEnv) oldTurn(session ids.SessionID, c, cp string, pre05 bool) queue.
 // Without a record the queue cannot say what is applied, and says so rather
 // than answering from its job rows.
 func TestQueueWithoutRecordRefuses(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

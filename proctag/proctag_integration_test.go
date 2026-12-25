@@ -140,3 +140,31 @@ func TestListAndStopDetached(t *testing.T) {
 		t.Fatalf("a second Stop: %+v, want nothing signalled", st)
 	}
 }
+
+// signalAt signals a process only by the start time it was read with: a pid
+// whose start time is another (one another process took since the read) is
+// left alone, and the one read is signalled.
+func TestSignalAtChecksTheStartTime(t *testing.T) {
+	turn := id(t, "t_")
+	pid := detached(t, Env(turn, ""), "")
+	var p Proc
+	testwait.Until(t, "the holder to read as tagged", func() bool {
+		var ok bool
+		p, ok = listed(t, pid)
+		return ok
+	})
+	if err := signalAt(pid, p.Start+1, syscall.SIGTERM); err != errGone {
+		t.Fatalf("signalAt with another start time: %v, want errGone", err)
+	}
+	if _, ok := listed(t, pid); !ok {
+		t.Fatal("signalAt with another start time signalled the process")
+	}
+	if err := signalAt(pid, p.Start, syscall.SIGTERM); err != nil {
+		t.Fatalf("signalAt with its own start time: %v", err)
+	}
+	// A process of several threads may be out of the list a moment before
+	// its last thread ends, and until then it is still there to signal.
+	testwait.Until(t, "signalAt to say the ended holder is gone", func() bool {
+		return signalAt(pid, p.Start, syscall.SIGTERM) == errGone
+	})
+}

@@ -74,6 +74,82 @@ func (q *Queue) CreateTurnLinked(team, key string, spec Spec, links Links, lim L
 	return q.create(team, KindTurn, key, spec, links, budget, string(spec.Session), deliver)
 }
 
+// Opening is what a turn that opens its own session (a one-call first turn,
+// POST /api/v0/turns with a folder) writes only if its job is made: the ons
+// over the new session, and the session itself in control's record.
+type Opening struct {
+	// Ons are written in the job's transaction (registerWatchOnTx).
+	Ons []WatchOnRequest
+	// Record writes the session to control's record, from inside the job's
+	// transaction, as WithLive nests a write: it must never call the queue.
+	// An error makes nothing and is returned. Its writes must be idempotent,
+	// as a retry runs it again when the record took them and the job's
+	// commit then failed.
+	Record func() error
+}
+
+// opening is what createAt takes of a turn a caller asked for by POST
+// /api/v0/turns: its key in its caller's scope and its fingerprint (asked),
+// and, for a turn that opens its session, the write of that session, run
+// last in the job's transaction (write; nil for a turn of a session that is
+// there).
+type opening struct {
+	asked Asked
+	write func(*sql.Tx) error
+}
+
+// CreateAskedTurn is CreateTurnLinked for a turn a caller asked for in a
+// session that is there, by POST /api/v0/turns: its key is k's, in k's
+// scope, and matched on k's fingerprint, as TurnOfKey matches it.
+func (q *Queue) CreateAskedTurn(team string, k Asked, spec Spec, links Links, lim Limits) (Job, bool, error) {
+	if k.Key != "" && k.Sent == "" {
+		return Job{}, false, ErrBadState // a key with no request to match
+	}
+	var budget *Limits
+	if links.Chain != nil && links.Chain.By != "" {
+		budget = &lim
+	}
+	return q.createAt(team, KindTurn, k.Key, spec, links, budget, string(spec.Session), nil, nil, nil, &opening{asked: k})
+}
+
+// CreateOpeningTurn is CreateAskedTurn for a turn that opens its session.
+// Its key is matched on k's fingerprint of every field the request sent,
+// and on nothing control filled in; the fingerprint is never stored but in
+// its hash. It is the same job write (createAt), which writes open's ons and runs its Record
+// last in the job's transaction, once every refusal was checked and the job
+// is written. So a refused turn leaves nothing, and its key is unused. A
+// retry whose key made a job gets that job and writes nothing again. What
+// can still be left is a fault: Record took its writes and the job's commit
+// failed, which leaves a session with no turn and no on.
+func (q *Queue) CreateOpeningTurn(team string, k Asked, spec Spec, links Links, lim Limits, open Opening) (Job, bool, error) {
+	if k.Sent == "" {
+		return Job{}, false, ErrBadState // a request named by nothing
+	}
+	var budget *Limits
+	if links.Chain != nil && links.Chain.By != "" {
+		budget = &lim
+	}
+	if len(open.Ons) > 0 {
+		// The order every on write takes (RegisterWatchOn, FireOns): watchMu,
+		// then the writer.
+		q.watchMu.Lock()
+		defer q.watchMu.Unlock()
+	}
+	then := func(tx *sql.Tx) error {
+		for _, w := range open.Ons {
+			_, err := q.registerWatchOnTx(tx, team, w)
+			if err != nil && !errors.Is(err, errFound) {
+				return err
+			}
+		}
+		if open.Record != nil {
+			return open.Record()
+		}
+		return nil
+	}
+	return q.createAt(team, KindTurn, k.Key, spec, links, budget, string(spec.Session), nil, nil, nil, &opening{asked: k, write: then})
+}
+
 // CreateCommand makes an exec job: a command an agent's turn handed to
 // AgentBus (POST /api/v0/commands), in the asking turn's workspace (spec),
 // asked by the turn links names, held to lim as work that turn asked for, with
@@ -169,6 +245,10 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 	if err != nil {
 		return "", "", err
 	}
+	ran, err := q.ranOf(j)
+	if err != nil {
+		return "", "", err
+	}
 	// The delivery is a turn in toSession, so it runs in toSession's workspace,
 	// with the same folder, machine and mode as any of its turns -- resolved
 	// from the record (to), or, for a queue-only caller or an unknown session,
@@ -202,7 +282,7 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 		}
 	}
 	spec := Spec{Session: ids.SessionID(toSession), Workspace: ids.WorkspaceID(dt.Workspace), FolderRef: dt.FolderRef, Folders: dt.Folders, Machine: dt.Machine,
-		Isolate: dt.Isolate, Mode: dt.Mode, Fork: dt.Fork, Prompt: ResultPrompt(j, c, reply, name)}
+		Isolate: dt.Isolate, Mode: dt.Mode, Fork: dt.Fork, Prompt: ResultPrompt(j, c, reply, ran, name)}
 	// The reply runs on the asking turn's agent. An on registered by the main
 	// token names no asking turn (askingTurn ""); then it runs on the agent
 	// that did the work (the subject's own), so the delivery still has one.
@@ -262,7 +342,8 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 	if h, ok := harness.Get(from.Harness); ok && h.Info().NoModel {
 		return "", noAgentToHear, nil
 	}
-	spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentModel, spec.AgentMode = from.Harness, from.AgentID, from.Access, from.KeyEnv, from.AgentModel, from.AgentMode
+	spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentModel, spec.AgentMode, spec.AgentHome = from.Harness, from.AgentID, from.Access, from.KeyEnv, from.AgentModel, from.AgentMode, from.AgentHome
+	spec.AgentName = from.AgentName
 	// The reply runs in the receiving session's workspace, held to its
 	// agent's mode as every turn is (ModeRefusal): one that would get more
 	// room is not delivered, and says why.
@@ -270,7 +351,7 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 		return "", why, nil
 	}
 	res := &ResultOf{Job: j.ID, Kind: j.Kind, Session: resultSession(j), Turn: j.Turn, Agent: agentName(j.Spec), ReplyTo: j.Answering()}
-	// Its maker is the on's: the delivery's link up in its chain (live.go).
+	// Its maker is the on's, whose key must be live (live.go).
 	links := Links{ResultOf: res, MadeBy: maker.Ref()}
 	// Who pays for a delivered turn is decided here, once, for every on (his
 	// rule, 2026-11-28, replacing "a delivery is free"). A delivery an on of a
@@ -309,7 +390,20 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 	} else if root != "" {
 		links.Chain = &Chain{Root: root, Depth: depth}
 	}
-	d, _, err := q.createAt(team, KindTurn, ResultKey(onID, j.ID, toSession), spec, links, budget, string(spec.Session), nil, nil, guard)
+	// A reply that comes back to the session that asked is no new ask: it was
+	// decided when the ask was made. An on that starts a turn anywhere else
+	// asks with its own key (DESIGN_policy.md, section 5): the key that
+	// registered it, or the one its turn acts with, as that key is now.
+	if maker.Key != "" || maker.Session != toSession {
+		why, err := q.onMayStart(team, maker, spec)
+		if err != nil {
+			return "", "", err
+		}
+		if why != "" {
+			return "", why, nil
+		}
+	}
+	d, _, err := q.createAt(team, KindTurn, ResultKey(onID, j.ID, toSession), spec, links, budget, string(spec.Session), nil, nil, guard, nil)
 	var removed *RunnerRemovedError
 	var limit *LimitError
 	switch {
@@ -320,7 +414,9 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 	case err == nil:
 		return d.ID, "", nil
 	case errors.Is(err, ErrTreeRevoked):
-		return "", "the key this work traces back to is revoked", nil
+		return "", endedWhy(err) + ", so the result was not delivered", nil
+	case errors.Is(err, ErrNoAgentKey):
+		return "", "the session's agent is not a saved agent, so the result was not delivered", nil
 	case errors.Is(err, ErrFull):
 		return "", "", ErrFull
 	case errors.Is(err, ErrSessionClosed):
@@ -422,9 +518,10 @@ func agentName(sp Spec) string {
 // MaxResultReply bounds the reply a delivered result quotes, in bytes.
 const MaxResultReply = 8 << 10
 
-// MaxResultFiles bounds the changed files and findings a delivered result
-// lists.
-const MaxResultFiles = 50
+// MaxResultFiles bounds the lines a delivered result lists the changed files
+// in. A list of more files is folded to fit (workspace.Fold): of the last 400
+// commits here on 2026-12-23, four in five changed no more than this.
+const MaxResultFiles = 20
 
 // MaxResultLine bounds one listed line of a delivered result (a finding's
 // summary, a path, an error), in bytes.
@@ -437,15 +534,19 @@ const MaxResultPrompt = 32 << 10
 // ResultPrompt is the prompt of the turn that delivers job j's result: who
 // did the work, how it ended, where, what it changed (c), and its final reply,
 // or a review's verdict and findings. It says that AgentBus wrote it, not the
-// person. name gives a saved agent's name; nil names it by id.
-func ResultPrompt(j Job, c *workspace.Changes, reply string, name func(id string) string) string {
+// person. ran is how long the turn ran by the record (Queue.ranOf), 0 when
+// unknown. name gives a saved agent's name; nil names it by id.
+func ResultPrompt(j Job, c *workspace.Changes, reply string, ran time.Duration, name func(id string) string) string {
 	if j.Kind == KindExec {
 		return CommandPrompt(j)
 	}
 	// A turn of a harness with no model ran one command line (run_command):
-	// its result reads as a command's always did.
+	// its result reads as a command's always did. How long it ran is the
+	// record's, from the turn's start to its end: a runner's own clock counts
+	// only its last attempt (2026-12-20: a turn recorded over 47 minutes was
+	// delivered as "Ran for: 3m23s").
 	if h, ok := harness.Get(j.Spec.Harness); ok && h.Info().NoModel {
-		return commandPrompt(j, j.Spec.Prompt, "/api/v0/turns/")
+		return commandPrompt(j, j.Spec.Prompt, "/api/v0/turns/", ran)
 	}
 	r, _ := ReadResult(j.Result)
 	var b strings.Builder
@@ -492,15 +593,25 @@ func ResultPrompt(j Job, c *workspace.Changes, reply string, name func(id string
 	}
 	b.WriteString(unreachedLine(j))
 	if c != nil {
-		fmt.Fprintf(&b, "Changed files: %d\n", c.Count)
-		for i, f := range c.Files {
-			if i == MaxResultFiles {
-				b.WriteString("- (more; the list stops here)\n")
-				break
+		lines, rest := workspace.Fold(c.Files, MaxResultFiles, !c.Truncated)
+		fmt.Fprintf(&b, "Changed files: %d", c.Count)
+		if len(c.Files) > MaxResultFiles {
+			// A list that was cut is cut in the record too, which the route
+			// reads.
+			listed := "each file"
+			if c.Truncated {
+				listed = fmt.Sprintf("the first %d files", len(c.Files))
 			}
-			fmt.Fprintf(&b, "- %s (%s)\n", short(f.Path), short(f.Change))
+			fmt.Fprintf(&b, " (folders with many are one line; GET /api/v0/turns/%s/changes lists %s)", j.Turn, listed)
 		}
-		if c.Truncated && len(c.Files) <= MaxResultFiles {
+		b.WriteString("\n")
+		for _, l := range lines {
+			fmt.Fprintf(&b, "- %s\n", l.Text(short))
+		}
+		if rest.Files > 0 {
+			fmt.Fprintf(&b, "- %s\n", rest.Text(short))
+		}
+		if c.Truncated {
 			b.WriteString("- (more; the list stops here)\n")
 		}
 	}
@@ -553,12 +664,17 @@ func oneLine(s string) string {
 
 // CommandPrompt is the prompt of the turn that delivers exec job j's result:
 // the command, how it ended, its exit code and the end of its output. It says
-// that AgentBus wrote it, not the person.
-func CommandPrompt(j Job) string { return commandPrompt(j, j.Spec.Command, "/api/v0/commands/") }
+// that AgentBus wrote it, not the person. How long it ran is its result's,
+// which its command.ended in the record holds too: an exec job has no
+// turn.started.
+func CommandPrompt(j Job) string {
+	r, _ := ReadResult(j.Result)
+	return commandPrompt(j, j.Spec.Command, "/api/v0/commands/", time.Duration(r.DurationMS)*time.Millisecond)
+}
 
 // commandPrompt is CommandPrompt for the command line line, whose id the
-// route at path reads.
-func commandPrompt(j Job, line, path string) string {
+// route at path reads, that ran for ran (0 when unknown).
+func commandPrompt(j Job, line, path string, ran time.Duration) string {
 	r, _ := ReadResult(j.Result)
 	var b strings.Builder
 	b.WriteString("[AgentBus] This message is from AgentBus, not from the person: the command you asked AgentBus to run has ended, and this is its result.\n\n")
@@ -575,8 +691,8 @@ func commandPrompt(j Job, line, path string) string {
 	if r.ExitCode != nil {
 		fmt.Fprintf(&b, "Exit code: %d\n", *r.ExitCode)
 	}
-	if r.DurationMS > 0 {
-		fmt.Fprintf(&b, "Ran for: %s\n", (time.Duration(r.DurationMS) * time.Millisecond).Round(time.Second))
+	if ran > 0 {
+		fmt.Fprintf(&b, "Ran for: %s\n", ran.Round(time.Second))
 	}
 	if msg := firstOf(r.Refused, r.Error); msg != "" {
 		fmt.Fprintf(&b, "Error: %s\n", short(msg))

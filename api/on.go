@@ -26,7 +26,6 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/queue"
-	"github.com/staysup/agentbus/run"
 )
 
 // OnRequest is the body of POST /api/v0/ons.
@@ -152,7 +151,12 @@ func (a *API) registerOn(w http.ResponseWriter, r *http.Request) {
 	// An on a key registers is made by that key: what it delivers is made
 	// by it too, and goes with it when it is revoked (queue.Live).
 	if maker.Turn == "" {
-		maker.Key = c.KeyID
+		maker.Key = c.Acts
+	}
+	// The on reads the session it watches and writes into the one it
+	// delivers to: the caller's policy decides registerOn on both.
+	if !c.decideIn(a, w, "registerOn", body.Filter.Session) || !c.decideIn(a, w, "registerOn", to) {
+		return
 	}
 	// Both sessions must exist, whoever asks: a session the record does not
 	// hold would make an on that can never fire, or never deliver.
@@ -257,9 +261,8 @@ func (a *API) reportBack(session, report, key string, c *caller, asker *event.Or
 	if a.cfg.Queue == nil {
 		return nil
 	}
-	lim := queueLimits(c.rules)
-	_, err := a.cfg.Queue.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: session}, asker.Session,
-		report, key, queue.Maker{Session: asker.Session, Turn: asker.Turn}, &lim, a.cfg.Store.Last())
+	o := a.reportBackOn(session, report, key, c, asker)
+	_, err := a.cfg.Queue.RegisterWatchOn(queue.DefaultTeam, o.Event, o.Filter, o.To, o.Report, o.Key, o.Maker, o.Budget, o.From)
 	if errors.Is(err, queue.ErrKeyConflict) {
 		// The session's on is already there with another report: one made
 		// before 0.6.11, which reports every turn. A retry keeps it.
@@ -272,6 +275,14 @@ func (a *API) reportBack(session, report, key string, c *caller, asker *event.Or
 		return nil
 	}
 	return err
+}
+
+// reportBackOn is reportBack's on, as the queue writes it: by
+// RegisterWatchOn, or in a first turn's job write (firstTurn).
+func (a *API) reportBackOn(session, report, key string, c *caller, asker *event.Origin) queue.WatchOnRequest {
+	lim := queueLimits(c.rules)
+	return queue.WatchOnRequest{Event: queue.OnTurnCompleted, Filter: queue.OnFilter{Session: session}, To: asker.Session, Report: report,
+		Key: key, Maker: queue.Maker{Session: asker.Session, Turn: asker.Turn}, Budget: &lim, From: a.cfg.Store.Last()}
 }
 
 // GET /api/v0/ons: the ons still waiting to react, oldest first, the ones the
@@ -297,9 +308,22 @@ func (a *API) listOns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := callerOf(r)
-	every := c.everywhere(run.ActRead)
+	every := c.everywhere()
 	for _, on := range ons {
 		if !queue.Delivers(on.Event) || sent && on.Session != session {
+			continue
+		}
+		// Each on is asked of the caller's policy, by the session it
+		// delivers to and the session it watches: both must be readable.
+		// An on over one turn (Turn, no Filter) is asked by the session it
+		// delivers to only, and that is enough: nothing makes one now
+		// (queue.RegisterOn and a create's Delivery have no caller but tests;
+		// one left in a database was recorded with the turn its asker
+		// started), and neither its view nor its removal holds the watched
+		// turn's result: the view names the turn's id, and the reply lands
+		// only in the session it delivers to, asked here.
+		if !c.keepsIn("listOns", on.Session) ||
+			on.Filter.Session != "" && !c.keepsIn("listOns", on.Filter.Session) {
 			continue
 		}
 		if !every {
@@ -323,7 +347,20 @@ func (a *API) removeOn(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusNotFound, noOn)
 		return
 	}
-	if !callerOf(r).limits.removeOn(a, w, id) {
+	c := callerOf(r)
+	// Removing an on changes what is delivered to its session: the caller's
+	// policy decides removeOn on the session it delivers to and the one it
+	// watches. One it cannot find is the queue's 404 below.
+	if on, err := a.cfg.Queue.GetOn(queue.DefaultTeam, id); err == nil {
+		if !c.decideIn(a, w, "removeOn", on.Session) ||
+			on.Filter.Session != "" && !c.decideIn(a, w, "removeOn", on.Filter.Session) {
+			return
+		}
+	} else if !errors.Is(err, queue.ErrNotFound) {
+		a.internal(w)
+		return
+	}
+	if !c.limits.removeOn(a, w, id) {
 		return
 	}
 	switch err := a.cfg.Queue.RemoveOnBy(queue.DefaultTeam, id, callerRef(r)); {

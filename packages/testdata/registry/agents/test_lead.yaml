@@ -1,0 +1,30 @@
+package: test_lead
+kind: agent
+version: 3
+title: Test lead
+description: |
+  Leads a test team.
+
+  The rest of the description, which lists leave out.
+inputs:
+  type: object
+  properties:
+    harness:
+      type: string
+      description: The harness it runs on.
+      enum: [claude, codex]
+    model:
+      type: string
+  required: [harness]
+uses:
+  - program/start_agent
+spec:
+  name: Test lead
+  description: |
+    Leads a test team.
+
+    Reads a brief, then starts one agent per part of it.
+  harness: $inputs.harness
+  access: subscription
+  model: $inputs.model
+  mode: direct

@@ -1,0 +1,343 @@
+package api
+
+// Who reads an event (DESIGN_policy.md, section 4). An event of a session is the
+// session's, as everything in it is: a caller reads it when its policy lets it
+// read that session's events. An event of no session is read by whoever may
+// read what it holds: each kind names here the read that guards its contents,
+// and the object. A kind that names none is served only to a caller that holds
+// everything, so a new kind shows nothing until someone says who may read it
+// (TestEveryKindSaysWhoReadsIt).
+//
+// Both routes that serve events as the record holds them ask here: the stream
+// (GET /api/v0/events) and a session's page (GET /api/v0/sessions/{id}/events).
+// Every other read of the record serves a view of its own, decided as that
+// route's action.
+
+import (
+	"encoding/json"
+	"strings"
+
+	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/policy"
+	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/settings"
+)
+
+// eventReader is one caller's reads of one request's events.
+type eventReader struct {
+	a *API
+	c *caller
+	// action is the route's own, asked of each event's session.
+	action string
+	// all: the caller holds everything, so nothing is asked per event.
+	all bool
+	// sessions are the answers for each session, and keys the names of keys
+	// that lines may name: both are asked once per request. A change of the
+	// caller's policy applies to its next request.
+	sessions map[string]bool
+	keys     map[string]string
+}
+
+// eventsFor is c's reads of the events a route serves; action is the route's.
+func (a *API) eventsFor(c *caller, action string) *eventReader {
+	return &eventReader{a: a, c: c, action: action, all: policy.Everything(c.Chain), sessions: map[string]bool{}, keys: map[string]string{}}
+}
+
+// reads says the caller may read the event data holds. One that cannot be read
+// is served to a caller that holds everything alone.
+func (r *eventReader) reads(data []byte) bool {
+	if r.all {
+		return true
+	}
+	var of struct {
+		Session string `json:"session"`
+	}
+	if json.Unmarshal(data, &of) != nil {
+		return false
+	}
+	if of.Session != "" {
+		return r.session(of.Session)
+	}
+	var e event.Event
+	if json.Unmarshal(data, &e) != nil {
+		return false
+	}
+	guard := eventGuards[e.Kind]
+	return guard != nil && guard(r, &e)
+}
+
+// eventGuard says whether r's caller may read what e, an event of no session,
+// holds.
+type eventGuard func(r *eventReader, e *event.Event) bool
+
+// eventGuards is every kind's. The action named is the one that reads the same
+// facts on the API.
+var eventGuards = map[event.Kind]eventGuard{
+	// A key's own policy, its name and its version.
+	event.KeyCreated: byKey,
+	event.KeyUpdated: byKey,
+	event.KeyRevoked: byKey,
+	// It quotes a line of a key's policy and names the keys above the one that
+	// asked, so it is read as those keys are; and it names an object, so that
+	// one's own read is asked too. No route lists refusals: GET /keys/{id} is
+	// where the line it quotes is read.
+	event.ActionRefused: func(r *eventReader, e *event.Event) bool {
+		if e.By != nil && e.By.KeyID != "" && !r.key(e.By.KeyID, e.By.KeyName) {
+			return false
+		}
+		if len(e.PolicyChain) == 0 && !r.may("listKeys", policy.Every(policy.KeyType)) {
+			return false
+		}
+		for _, id := range e.PolicyChain {
+			if strings.HasPrefix(id, "key_") && !r.key(id, "") {
+				return false // any other link is no key: a mode's (policy.Under)
+			}
+		}
+		return r.object(e.Resource)
+	},
+	// The code makes a key.
+	event.SignInCodeMade: asks("listKeys", policy.Every(policy.KeyType)),
+
+	event.SettingsChanged: func(r *eventReader, e *event.Event) bool {
+		switch e.Setting {
+		case settings.SettingPermissions:
+			return r.may("getPermissions", "")
+		case settings.SettingInstructions:
+			return r.may("getInstructions", "")
+		case settings.SettingAgents:
+			for _, k := range e.Keys {
+				id, _, _ := strings.Cut(k, ".")
+				if !r.agent(ids.AgentID(id)) {
+					return false
+				}
+			}
+			return len(e.Keys) > 0
+		}
+		return r.may("getSettings", "")
+	},
+	event.SecretSet:     asks("listSecrets", ""),
+	event.SecretRemoved: asks("listSecrets", ""),
+	// Through an integration with no turn: the read of its tools, a key's call.
+	event.IntegrationAdded:     byIntegration,
+	event.IntegrationRemoved:   byIntegration,
+	event.IntegrationRequested: byIntegration,
+	event.IntegrationCompleted: byIntegration,
+
+	event.RunnerEnrolled:        asks("listRunners", ""),
+	event.RunnerGone:            asks("listRunners", ""),
+	event.RunnerBack:            asks("listRunners", ""),
+	event.RunnerAsked:           asks("listRunners", ""),
+	event.RunnerDeclined:        asks("listRunners", ""),
+	event.RunnerReported:        asks("listRunners", ""),
+	event.RunnerRemoved:         asks("listRunners", ""),
+	event.FolderRegistered:      asks("listFolders", ""),
+	event.PlanUsage:             asks("listPlanUsage", ""),
+	event.SubscriptionConnected: asks("listSubscriptions", ""),
+	event.SubscriptionFailed:    asks("listSubscriptions", ""),
+
+	// Facts of a turn, an on or a command, which carry no session so that what
+	// waits on them reads them: job_session, or who asked, names theirs.
+	event.TurnAsked:    byTurn,
+	event.TurnTaken:    byTurn,
+	event.TurnEnded:    byTurn,
+	event.OnRegistered: byOn,
+	event.OnRemoved:    byOn,
+	event.CommandEnded: func(r *eventReader, e *event.Event) bool {
+		return e.Origin != nil && e.Origin.Session != "" && r.c.keepsIn("getCommand", e.Origin.Session)
+	},
+	// A drop holds one count and the sessions it may have been of, so it is
+	// read by a caller that may read every one of them.
+	event.EventsDropped: func(r *eventReader, e *event.Event) bool {
+		if e.AllSessions || len(e.Sessions) == 0 {
+			return r.session("")
+		}
+		for _, s := range e.Sessions {
+			if !r.session(s) {
+				return false
+			}
+		}
+		return true
+	},
+
+	// Facts of a workspace: every session's work in it.
+	event.WorkspaceCreated:   byWorkspace("getWorkspace"),
+	event.WorkspaceClosed:    byWorkspace("getWorkspace"),
+	event.WorkspaceFailed:    byWorkspace("getWorkspace"),
+	event.WorkspaceKept:      byWorkspace("getWorkspace"),
+	event.WorkspaceApplied:   byWorkspace("workspaceChanges"),
+	event.WorkspaceDiscarded: byWorkspace("workspaceChanges"),
+	event.WorkspaceUpdated:   byWorkspace("workspaceChanges"),
+	event.WorkspaceSnapshot:  byWorkspace("workspaceChanges"),
+	event.ChangesPreviewed:   byWorkspace("workspaceChanges"),
+	event.FilesRemoved: func(r *eventReader, e *event.Event) bool {
+		if e.Removed != nil && e.Removed.Agent != "" {
+			return r.agent(e.Removed.Agent)
+		}
+		return e.Workspace != "" && r.workspace("getWorkspace", e.Workspace)
+	},
+
+	// These are always of a session. One that names none is of no session
+	// anyone can be asked about.
+	event.TurnStarted:          ofASession,
+	event.ModelRequested:       ofASession,
+	event.ModelResponded:       ofASession,
+	event.ToolRequested:        ofASession,
+	event.ToolCompleted:        ofASession,
+	event.TurnCompleted:        ofASession,
+	event.SessionRegistered:    ofASession,
+	event.RunStarted:           ofASession,
+	event.RunEnded:             ofASession,
+	event.SchemaUnexpected:     ofASession,
+	event.ReplayFailed:         ofASession,
+	event.HistoryShortened:     ofASession,
+	event.HistoryCompacted:     ofASession,
+	event.HistoryMissing:       ofASession,
+	event.NoteHeld:             ofASession,
+	event.ToolRefused:          ofASession,
+	event.ApprovalRequested:    ofASession,
+	event.ApprovalDecided:      ofASession,
+	event.ToolsListed:          ofASession,
+	event.ToolServed:           ofASession,
+	event.ContextAdded:         ofASession,
+	event.NetworkRefused:       ofASession,
+	event.CallRefused:          ofASession,
+	event.VendorCalled:         ofASession,
+	event.CommandQueued:        ofASession,
+	event.CommandStarted:       ofASession,
+	event.CommandRan:           ofASession,
+	event.CommandFailed:        ofASession,
+	event.TurnChanged:          ofASession,
+	event.TurnApplied:          ofASession,
+	event.RecordLeftOut:        ofASession,
+	event.WallRefused:          ofASession,
+	event.DeliveryRefused:      ofASession,
+	event.SessionCreated:       ofASession,
+	event.SessionRenamed:       ofASession,
+	event.SessionStatusChanged: ofASession,
+	event.SessionAgent:         ofASession,
+	event.SessionArchived:      ofASession,
+}
+
+func ofASession(*eventReader, *event.Event) bool { return false }
+
+// asks is a kind whose contents one read guards, on the object on.
+func asks(action, on string) eventGuard {
+	return func(r *eventReader, _ *event.Event) bool { return r.may(action, on) }
+}
+
+func byKey(r *eventReader, e *event.Event) bool { return r.key(e.KeyID, e.KeyName) }
+
+// byIntegration asks for the version of a secret too, which the integration
+// itself shows only to a caller that may list secrets (viewOf).
+func byIntegration(r *eventReader, e *event.Event) bool {
+	return r.may("getIntegration", "") && (e.SecretVersion == "" || r.may("listSecrets", ""))
+}
+
+func byTurn(r *eventReader, e *event.Event) bool {
+	session := e.JobSession
+	if session == "" { // an older record's
+		var err error
+		if session, err = r.a.sessionOfTurn(e.Turn, ""); err != nil {
+			return false
+		}
+	}
+	return session != "" && r.c.keepsIn("getTurn", session)
+}
+
+// byOn asks as GET /api/v0/ons does: for the session it tells and the one it
+// watches.
+func byOn(r *eventReader, e *event.Event) bool {
+	return e.On != nil && r.c.keepsIn("listOns", e.JobSession) && (e.On.Watches == "" || r.c.keepsIn("listOns", e.On.Watches))
+}
+
+func byWorkspace(action string) eventGuard {
+	return func(r *eventReader, e *event.Event) bool {
+		return e.Workspace != "" && r.workspace(action, e.Workspace)
+	}
+}
+
+func (r *eventReader) may(action, on string) bool {
+	return r.c.Decide(policy.Ask{Action: action, On: on}).Allow
+}
+
+// session says the caller reads the events of session, or of none in particular
+// for "".
+func (r *eventReader) session(session string) bool {
+	keep, ok := r.sessions[session]
+	if !ok {
+		keep = r.c.keepsIn(r.action, session)
+		r.sessions[session] = keep
+	}
+	return keep
+}
+
+// key says the caller reads key id. A line may name a key by its name, so one
+// whose name is not known is not read.
+func (r *eventReader) key(id, name string) bool {
+	if name == "" {
+		var ok bool
+		if name, ok = r.keys[id]; !ok {
+			if r.a.cfg.Keys == nil {
+				return false
+			}
+			var err error
+			if name, err = r.a.cfg.Keys.KeyName(queue.DefaultTeam, id); err != nil {
+				return false
+			}
+			r.keys[id] = name
+		}
+	}
+	return r.c.readsKey(queue.Key{ID: id, Name: name})
+}
+
+// agent says the caller reads agent id, a removed one by the name it had. A
+// harness by itself is named by its own name.
+func (r *eventReader) agent(id ids.AgentID) bool {
+	if r.a.cfg.Agents == nil {
+		return false
+	}
+	name := r.a.cfg.Agents.Name(id)
+	if name == "" {
+		name = string(id)
+	}
+	return r.may("getAgent", policy.Named(policy.Agent, name))
+}
+
+// workspace says the caller may do action in every session of ws
+// (decideWorkspace).
+func (r *eventReader) workspace(action, ws string) bool {
+	in, err := r.a.cfg.Store.SessionsIn(ids.WorkspaceID(ws))
+	if err != nil {
+		return false
+	}
+	for _, s := range in {
+		if !r.c.keepsIn(action, s) {
+			return false
+		}
+	}
+	return len(in) > 0 || r.c.keepsIn(action, "")
+}
+
+// object says the caller reads the object a refusal names, by its type; one that
+// stands for a whole type, or is of none, names nothing.
+func (r *eventReader) object(on string) bool {
+	typ, name, _ := strings.Cut(on, "::")
+	if name == "" || name == "*" {
+		return true
+	}
+	switch typ {
+	case policy.Session:
+		return r.session(name)
+	case policy.Agent:
+		return r.may("getAgent", on)
+	case policy.Integration:
+		return r.may("getIntegration", "") // as its route asks
+	case policy.KeyType:
+		if strings.HasPrefix(name, "key_") {
+			return r.key(name, "")
+		}
+		return r.may("getKey", on)
+	}
+	return true
+}

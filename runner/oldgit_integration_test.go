@@ -53,7 +53,7 @@ func copyWorld(t *testing.T) (*Runner, *isolation.Space, string) {
 	t.Cleanup(func() { b.Close(s) })
 	srv := httptest.NewServer(&finishes{})
 	t.Cleanup(srv.Close)
-	r := &Runner{cfg: Config{Queue: srv.URL, Workdir: workdir, Logf: t.Logf}, short: srv.Client(), token: "tok", heartbeat: time.Hour}
+	r := &Runner{cfg: Config{Queue: srv.URL, Workdir: workdir, Logf: t.Logf, HTTP: srv.Client()}, token: "tok", heartbeat: time.Hour}
 	return r, s, main
 }
 

@@ -15,7 +15,7 @@ import (
 // holds them then: an edit of the description shows from the next turn, and
 // a turn that names no saved agent gets none.
 func TestTurnStartNamesItsAgent(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,7 +23,7 @@ func TestTurnStartNamesItsAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	saved, err := agents.Open(db, event.Owner{Kind: event.OwnerPerson, ID: "o_test"}, nil)
+	saved, err := agents.Open(q, event.Owner{Kind: event.OwnerPerson, ID: "o_test"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

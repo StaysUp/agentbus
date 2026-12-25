@@ -182,6 +182,24 @@ func TestOpenAPIApprovalsListDescribesStoreFailure(t *testing.T) {
 	}
 }
 
+// These handlers write 500 when the store cannot be read: the runners'
+// reports, as GET /api/v0/runners reads them, or the caller's key. The
+// description must list it, as it does for /runners.
+func TestOpenAPIDescribesStoreFailures(t *testing.T) {
+	t.Parallel()
+	doc := loadSpec(t)
+	for _, c := range []struct{ method, path string }{
+		{"GET", "/api/v0/harnesses"},
+		{"GET", "/api/v0/folders"},
+		{"POST", "/api/v0/packages/check"},
+	} {
+		resp := doc.Paths.Find(c.path).GetOperation(c.method).Responses.Status(http.StatusInternalServerError)
+		if resp == nil || resp.Value == nil {
+			t.Errorf("%s %s: no 500 for a store failure", c.method, c.path)
+		}
+	}
+}
+
 // Every operation has a short summary that names its action, the heading
 // and the menu entry on /docs, and a description whose first line says what
 // it does. Each is in one listed tag, and Turns comes first.
@@ -325,7 +343,7 @@ func specOps(doc *openapi3.T) []string {
 	var ops []string
 	for p, item := range doc.Paths.Map() {
 		for m := range item.Operations() {
-			ops = append(ops, m+" "+strings.NewReplacer("{id}", "abc", "{call}", "abc", "{message}", "abc", "{n}", "0").Replace(p))
+			ops = append(ops, m+" "+strings.NewReplacer("{id}", "abc", "{call}", "abc", "{message}", "abc", "{n}", "0", "{kind}", "abc", "{name}", "abc").Replace(p))
 		}
 	}
 	sort.Strings(ops)
@@ -358,7 +376,7 @@ func routeLiterals(t *testing.T) (paths, prefixes, words []string) {
 				return true
 			}
 			s, _ := strconv.Unquote(lit.Value)
-			s = strings.NewReplacer("{id}", "abc", "{call}", "abc").Replace(s)
+			s = strings.NewReplacer("{id}", "abc", "{call}", "abc", "{kind}", "abc", "{name}", "abc").Replace(s)
 			switch {
 			case strings.HasPrefix(s, "/api/") && strings.HasSuffix(s, "/"):
 				prefixes = append(prefixes, s)
@@ -512,9 +530,23 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	// /api/v0/machine-actions/{id} in place of POST /api/v0/folders, POST
 	// /api/v0/folder-lists, POST /api/v0/folder-makes and GET
 	// /api/v0/folder-checks/{id}, and with GET /api/v0/runners/{id} (0.7.0):
-	// one route asks a machine to act, and starts no turn.
-	if len(ops) != 89 {
-		t.Errorf("%d endpoints, want 89: %v", len(ops), ops)
+	// one route asks a machine to act, and starts no turn. 92 with GET
+	// /api/v0/secrets and PUT and DELETE /api/v0/secrets/{kind}/{name}
+	// (0.7.1): the secret store, which starts no turn. 95 with GET
+	// /api/v0/packages, GET /api/v0/packages/{kind}/{id} and POST
+	// /api/v0/packages/check (0.7.1): packages read and checked, which start
+	// no turn. 101 with GET and POST /api/v0/integrations, GET and DELETE
+	// /api/v0/integrations/{id} and GET and POST
+	// /api/v0/integrations/{id}/http/{path} (0.7.2): integrations added,
+	// read and removed, and a path passed through one, which start no turn.
+	// 103 with GET and POST /api/v0/integrations/{id}/git/{path} (0.7.2):
+	// git passed on to an integration's service, which starts no turn.
+	// 107 with GET and PATCH /api/v0/keys/{id}, GET /api/v0/keys/me and GET
+	// /api/v0/keys/{id}/made (0.7.3): a key read, changed, and what it made,
+	// which start no turn. 108 with GET /api/v0/costs (0.7.3), a read of
+	// what work cost, which starts no turn.
+	if len(ops) != 108 {
+		t.Errorf("%d endpoints, want 108: %v", len(ops), ops)
 	}
 	for _, want := range []string{"POST /api/v0/turns", "GET /api/v0/turns", "GET /api/v0/turns/{id}", "POST /api/v0/turns/{id}/stop",
 		"GET /api/v0/turns/{id}/diff", "GET /api/v0/workspaces/{id}/changes", "POST /api/v0/workspaces/{id}/apply",
@@ -549,9 +581,16 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	}
 	req := doc.Components.Schemas["TurnRequest"].Value
 	// agent is required only on a session's first turn on an agent: later
-	// turns run on the session's agent.
-	if !slices.Equal(req.Required, []string{"session", "prompt"}) {
-		t.Errorf("TurnRequest requires %v, want session and prompt: the folder and the mode come from the session's workspace, the agent from the session", req.Required)
+	// turns run on the session's agent. session is required unless a first
+	// turn names its folder (folder or folder_ref) to open one (0.7.1), which
+	// the route checks: the schema requires only prompt.
+	if !slices.Equal(req.Required, []string{"prompt"}) {
+		t.Errorf("TurnRequest requires %v, want prompt only: session, or folder or folder_ref with agent, is checked by the route", req.Required)
+	}
+	for _, f := range []string{"session", "folder", "folder_ref", "on", "agent"} {
+		if req.Properties[f] == nil {
+			t.Errorf("TurnRequest has no %s", f)
+		}
 	}
 	e := newEnv(t)
 	if resp, body := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"prompt":"x"}`))); resp.StatusCode != http.StatusNotFound {
@@ -918,5 +957,48 @@ func TestOpenAPIPolicyBodyRequiresNoKey(t *testing.T) {
 				t.Errorf("%s %s: the reply does not match the spec: %v\n%s", method, in, err, out)
 			}
 		}
+	}
+}
+
+// Sign-in can be unavailable here, or fail to make the cockpit's key, and
+// answers 503 either way. The document must describe that reply, or a client
+// generated from it has no way to handle it.
+func TestOpenAPISignInDescribesUnavailable(t *testing.T) {
+	t.Parallel()
+	doc := loadSpec(t)
+	item := doc.Paths.Value("/api/v0/signin")
+	if item == nil || item.Post == nil {
+		t.Fatal("POST /api/v0/signin is missing")
+	}
+	if item.Post.Responses.Status(http.StatusServiceUnavailable) == nil {
+		t.Error("POST /api/v0/signin does not describe its 503 reply")
+	}
+}
+
+// A route's own 403 is told in the description, beside the one the service
+// answers before any route; the second once took the first's place.
+func TestOpenAPITellsARoutesOwn403(t *testing.T) {
+	doc := loadSpec(t)
+	own := 0
+	for _, rt := range routes {
+		if rt.self {
+			continue
+		}
+		got := *doc.Paths.Value(rt.path).GetOperation(rt.method).Responses.Value("403").Value.Description
+		if !strings.Contains(got, "The service is on loopback") {
+			t.Errorf("%s %s: 403 %q lacks the service's own", rt.method, rt.path, got)
+		}
+		for _, r := range rt.replies {
+			if r.status != http.StatusForbidden {
+				continue
+			}
+			own++
+			if !strings.HasPrefix(got, r.doc) {
+				t.Errorf("%s %s: 403 %q, want the route's %q in it", rt.method, rt.path, got, r.doc)
+			}
+		}
+	}
+	if own == 0 {
+		t.Fatal("no route lists a 403 of its own")
 	}
 }
