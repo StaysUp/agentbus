@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"io"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -403,7 +402,7 @@ var Kinds = []KindInfo{
 	{ApprovalDecided, "A recorded ask command was answered, written by control when a person answers: approval ties it to its approval.requested, rule is the first ask entry, and text says how it ended (allowed or refused) and who answered. Show it beside the request.", []string{"approval"}},
 	{ToolsListed, "Control served the turn's tool list: its agent's tool server (POST /api/v0/mcp) answered tools/list for the turn's token. Stored once per turn, at the first tools/list, however often the agent asks. server is the tool server's name, as tool names carry it (claude calls a tool mcp__agentbus__<name>); tools are the names it served, which the turn's token may call; tools_hidden are the harness's own tools the turn does not get, each with why. A turn with no tools.listed got no tool server, or its agent never asked for the list. Names only: never an input, a value or a token.", []string{"server"}},
 	{ToolServed, "Control's tool server answered one tool call of the turn's token: tool_name, tool_error (true when it answered with an error: refused, held and not allowed, failed, or a call_api call whose route answered 400 or more), and status (the HTTP status a call_api call got: its route's, or 403 when the turn's token may not call that route; absent when the call was refused before that, such as a malformed path). Written by the tool server itself, so it says how a call ended whichever harness made it; the harness's own tool.completed may carry no error flag. Never the input or the output. Show it as a quiet line.", []string{"tool_name"}},
-	{ContextAdded, "What AgentBus gave the turn besides the person's words, the same for every harness: added, each piece with its kind, bytes and text. Kinds: agents_md (the folder's AGENTS.md, when the harness does not read it by itself), instructions (the saved agent's name and role, and the turn's own facts: its session, its mode and how it reaches AgentBus; before 0.7.4, the instructions text of the settings in place of those facts), asked_by (who asked an asked agent for the work), new_copy (that the session's copy was removed since its last turn and this turn runs in a new one, or that a discard reset it), mcp_instructions (the tool server's own instructions, when the turn has it), and, in records from before 0.5, commands (the shell commands the person ran in the session since its previous turn, with their output). Stored once per turn, after its turn.started, just before its agent starts. Absent when nothing was added. One more kind, note (a short note AgentBus attached to the session's running turn, with its id as note; or a message sent to the session while the turn ran, on the same agent, with the message's id as message and its sender as from), has a context.added of its own, stored once the vendor accepted (2xx) the first model call that carried it, with that call's exchange and the note's place in the conversation (at). Every later model call of the turn carries it again: at that place, or right after the summary in a call whose harness had compacted its context (the call's history.compacted). A note no call the next turn's history is rebuilt from carried, as one given after a compaction, is carried at the next turn's start. A turn of a harness that takes notes is told who asked, and of a new or reset copy, in a note, not in an asked_by or new_copy piece. Each text is as the agent got it: AGENTS.md is bounded at 32 KiB.", []string{"added"}},
+	{ContextAdded, "What AgentBus gave the turn besides the person's words, the same for every harness: added, each piece with its kind, bytes and text. Kinds: agents_md (the folder's AGENTS.md, when the harness does not read it by itself), instructions (the saved agent's name and role, and the turn's own facts: its session, where it works and how it reaches AgentBus; before 0.7.4, the instructions text of the settings in place of those facts), asked_by (who asked an asked agent for the work), new_copy (that the session's copy was removed since its last turn and this turn runs in a new one, or that a discard reset it), mcp_instructions (the tool server's own instructions, when the turn has it), and, in records from before 0.5, commands (the shell commands the person ran in the session since its previous turn, with their output). Stored once per turn, after its turn.started, just before its agent starts. Absent when nothing was added. One more kind, note (a short note AgentBus attached to the session's running turn, with its id as note; or a message sent to the session while the turn ran, on the same agent, with the message's id as message and its sender as from), has a context.added of its own, stored once the vendor accepted (2xx) the first model call that carried it, with that call's exchange and the note's place in the conversation (at). Every later model call of the turn carries it again: at that place, or right after the summary in a call whose harness had compacted its context (the call's history.compacted). A note no call the next turn's history is rebuilt from carried, as one given after a compaction, is carried at the next turn's start. A turn of a harness that takes notes is told who asked, and of a new or reset copy, in a note, not in an asked_by or new_copy piece. Each text is as the agent got it: AGENTS.md is bounded at 32 KiB.", []string{"added"}},
 	{NetworkRefused, "A turn's agent runs closed off from the network ([network] of permissions.toml), and asked its runner's proxy for a host the policy does not allow: host (host:port as asked) and error (why). The connection was refused. Each refusal is its own event. Show it as a warning.", []string{"host"}},
 	{CallRefused, "A turn's agent sent its vendor a call that control adds no credential to, because it is not a call the vendor's adapter records: call (method and vendor path), status and error (why). " +
 		"Refused before sending (a path, method or query the adapter does not read): status 403, the vendor got nothing and the credential went nowhere. " +
@@ -1276,41 +1275,6 @@ const (
 	AddedCommands = "commands"
 )
 
-// NoteMark starts every note as the agent gets it, so own replay knows the
-// message the gateway added (replay/notes.go, replay/chatcompletions.go).
-const NoteMark = "[AgentBus] A note"
-
-// NotePrefix starts a note of AgentBus's own, so the agent never takes it
-// for the person's words.
-const NotePrefix = NoteMark + " from AgentBus, not from the person: "
-
-// NoteMessage starts a note that carries a message sent to a session while
-// its turn worked. Who sent it follows, in words ("from the person"), then
-// NoteMessageSent and the rest of the note's first paragraph; the message's
-// text comes after a blank line (runner/notes.go, noteText).
-const (
-	NoteMessage     = NoteMark + " with a message "
-	NoteMessageSent = ", sent to this session while you work"
-)
-
-// MessageOfNote reads a note that carries a message back: who sent it, in
-// the note's own words, and the message's text. ok is false for any other
-// text, a note of AgentBus's own (NotePrefix) too. What reads a turn's notes
-// back as the conversation knows them reads them through it, so the note's
-// layout has one owner.
-func MessageOfNote(note string) (who, text string, ok bool) {
-	rest, ok := strings.CutPrefix(note, NoteMessage)
-	if !ok {
-		return "", "", false
-	}
-	head, text, _ := strings.Cut(rest, "\n\n")
-	who, _, ok = strings.Cut(head, NoteMessageSent)
-	if !ok {
-		return "", "", false
-	}
-	return who, text, true
-}
-
 // NotesGiven are the ids of the notes e gave its turn: e's note pieces, when
 // e is a context.added.
 func NotesGiven(e Event) []int64 {
@@ -1328,7 +1292,7 @@ func NotesGiven(e Event) []int64 {
 
 // Origin says who started a turn when the person did not.
 type Origin struct {
-	Kind string `json:"kind" doc:"asked: another agent's turn started this turn through the API with its turn token. result: AgentBus started this turn to deliver the result of work this session asked for; text is that result. Its prompt starts [AgentBus] This message is from AgentBus, not from the person, and names the agent, the turn, its state and session, the changed files (in at most 20 lines, and one for the rest: in a longer list a folder with many is one line, with how many were added, modified and deleted), and the reply (at most 8 KiB). A review's findings are in its reply. retry: AgentBus started this turn to go on with its session's turn that failed because the model's vendor could not be reached (no connection could be made); turn is that failed turn. It waits before it starts, longer each try, and a turn that fails the same way gets the next try, up to a limit; until the last of them ends, an asker of the session is not told. A turn made later in the session, or a stop of the failed turn, ends a retry that has not started: it reads canceled, and its error says it was not needed and why."`
+	Kind string `json:"kind" doc:"asked: another agent's turn started this turn through the API with its turn token. result: AgentBus started this turn to deliver the result of work this session asked for; text is that result. Its prompt starts [AgentBus notice: result, from agent <name>] ([AgentBus notice: command result, from AgentBus] for a command) and names the agent, the turn, its state and session, the changed files (in at most 20 lines, and one for the rest: in a longer list a folder with many is one line, with how many were added, modified and deleted), and the reply (at most 8 KiB). A review's findings are in its reply. retry: AgentBus started this turn to go on with its session's turn that failed because the model's vendor could not be reached (no connection could be made); turn is that failed turn. It waits before it starts, longer each try, and a turn that fails the same way gets the next try, up to a limit; until the last of them ends, an asker of the session is not told. A turn made later in the session, or a stop of the failed turn, ends a retry that has not started: it reads canceled, and its error says it was not needed and why."`
 	// For asked: the session and turn that asked. For result: the session
 	// and turn of the work whose result this is.
 	Session string `json:"session,omitempty" doc:"asked: the session of the turn that asked. result: the session the work ran in. retry: the turn's own session."`

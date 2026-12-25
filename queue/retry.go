@@ -64,6 +64,7 @@ import (
 
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/notice"
 )
 
 // RetryPolicy is how a turn whose vendor could not be reached is continued.
@@ -221,7 +222,7 @@ const goesOnSQL = `SELECT c.id FROM jobs f CROSS JOIN jobs c INDEXED BY jobs_ses
 // ContinuePrompt is the prompt of a turn that continues one whose vendor
 // could not be reached. Fixed wording: the history before it says what the
 // failed turn was asked and did.
-const ContinuePrompt = "[AgentBus] This message is from AgentBus, not from the person: your last turn stopped because the model's vendor could not be reached. AgentBus started this turn to go on with it. Go on with that work from where it stopped."
+var ContinuePrompt = notice.Of(notice.Retry, "Your last turn stopped because the model's vendor could not be reached. AgentBus started this turn to go on with it. Go on with that work from where it stopped.")
 
 // continueTurn, in End's transaction, makes the turn that continues j, a turn
 // job that failed because its vendor could not be reached, and says the

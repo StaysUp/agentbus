@@ -21,7 +21,7 @@ per copy block. No section that only says "see elsewhere".
 
 </div>
 
-This page is for you, the person who uses AgentBus. An agent in a turn reads `/docs/llms.txt`, a
+This page is for you, the person who uses AgentBus. An agent, in a turn or outside with a key, reads `/docs/llms.txt`, a
 script reads `/api/v0/openapi.json`, and anyone changing the code reads
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -225,7 +225,7 @@ The running service describes its own API, without the token or the internet:
 - `http://127.0.0.1:8787/docs`: the API reference, as a page.
 - `http://127.0.0.1:8787/api/v0/openapi.json`: the same, as OpenAPI 3.1. It is the contract.
   Generate a client from it in any language.
-- `http://127.0.0.1:8787/docs/llms.txt`: one short page for coding agents.
+- `http://127.0.0.1:8787/docs/llms.txt`: one short page for agents, in a turn or outside with a key.
 
 How the modes, the wall and each agent work in detail: [docs/MODES_AND_AGENTS.md](docs/MODES_AND_AGENTS.md).
 

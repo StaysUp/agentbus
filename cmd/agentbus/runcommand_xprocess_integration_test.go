@@ -125,7 +125,7 @@ func TestXProcRunCommandSeesTheCopyAtTheCall(t *testing.T) {
 			return false
 		}
 		for _, tn := range list.Turns {
-			if p := turnOf(tn.ID).Turn.Prompt; strings.Contains(p, "the command you asked AgentBus to run has ended") {
+			if p := turnOf(tn.ID).Turn.Prompt; strings.HasPrefix(p, "[AgentBus notice: command result, from AgentBus]\n\n") {
 				prompt = p
 				return true
 			}

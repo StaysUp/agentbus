@@ -28,33 +28,37 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/notice"
 	"github.com/staysup/agentbus/queue"
 )
 
-// noteText is a note as the agent gets it: marked as AgentBus's, and, for a
-// message sent while the turn ran, naming who sent it, so the agent never
-// takes an agent's words, or AgentBus's, for the person's.
+// noteText is a note as the agent gets it: a notice of AgentBus's, or one that
+// carries a message sent while the turn ran and says who sent it, so the
+// agent never takes an agent's words, or AgentBus's, for the person's. A piece
+// of the turn's context is a notice already (run.contextText) and goes as it
+// is.
 func noteText(n queue.Note) string {
 	if n.From == nil {
-		return event.NotePrefix + n.Text
+		if c, ok := notice.Read(n.Text); ok && c.Kind == notice.Context {
+			return n.Text
+		}
+		return notice.Of(notice.Note, n.Text)
 	}
-	var who string
+	m := notice.Message{By: "AgentBus", ID: string(n.Message), Text: n.Text}
 	switch n.From.Kind {
 	case event.ByPerson:
-		who = "from the person"
+		m.By = "the person"
 	case event.ByAgent:
-		who = "from another agent, not from the person"
+		m.By = "another agent"
 		if n.From.Agent != "" {
-			who = "from agent " + string(n.From.Agent) + ", not from the person"
+			m.Agent = string(n.From.Agent)
+			m.By = "agent " + m.Agent
 		}
 		if n.From.Turn != "" {
-			who += " (session " + n.From.Session + ", turn " + n.From.Turn + ")"
+			m.By += " (session " + n.From.Session + ", turn " + n.From.Turn + ")"
 		}
-	default:
-		who = "from AgentBus, not from the person"
 	}
-	return event.NoteMessage + who + event.NoteMessageSent + " (message " + string(n.Message) +
-		"). It is the session's next message: it will not be sent again. You decide whether to act on it now or after the work in hand.\n\n" + n.Text
+	return m.Notice().Text()
 }
 
 // heardNotes keeps the notes control sent that the attempt has neither given

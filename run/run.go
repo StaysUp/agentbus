@@ -198,6 +198,9 @@ type Config struct {
 	// elsewhere, as on a runner that holds no secrets. Empty runs every turn
 	// in the service's own HOME, with the harness's own sign-in.
 	Homes string
+	// RunnerName answers this runner's name on control, as a turn is told
+	// where its working folder is (placeText). Nil, or "", names none.
+	RunnerName func() string
 	// HomesMade is where the runner records each home it makes in Homes,
 	// one file per session, in a folder no Copy turn can read or write (the
 	// data folder). A home in Homes without its record is never used
@@ -1422,28 +1425,36 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// The turn is told the mode of the workspace it runs in, from its wall,
 	// not its agent's saved mode: a Direct agent asked from a Copy session
 	// runs in the asker's copy. A session's workspace never changes, so
-	// neither does the text. Whether it may apply, the guide and call_api say.
-	mode := settings.ModeDirect
+	// neither does the text. Whether it may apply, the guide says. A turn in
+	// scratch has no folder of the person's, so none is named.
+	mode, place := settings.ModeDirect, t.folder
 	switch {
 	case t.scratch:
-		mode = ""
+		place = ""
 	case t.copy:
 		mode = settings.ModeCopy
 	}
+	runnerName := ""
+	if e.cfg.RunnerName != nil {
+		runnerName = e.cfg.RunnerName()
+	}
 	// Its saved agent's name and role come first, then the turn's own facts.
-	hint := joinText(agentText(t.agentName, t.agentDescription), turnText(t.session, mode, tools))
+	hint := joinText(agentText(t.agentName, t.agentDescription), turnText(t.session, placeText(mode, place, runnerName), tools))
 	// Every walled turn is told where its scratch files go: the shared /tmp
 	// is not writable in the wall, and its own temp folder is.
 	if t.walled {
 		hint = joinText(hint, WallScratchLine)
 	}
+	hint = contextText(hint)
 	// The folder's AGENTS.md, then the instructions, then who asked and that
-	// the copy is a new one: the same for every harness, each once.
+	// the copy is a new one: the same for every harness, each once, and each a
+	// notice of its own.
 	doc, why := folderDoc(h, t.folder)
 	if why != "" {
 		e.cfg.Logf("run.doc session=%s turn=%s left_out=%s", t.session, t.id, why)
 	}
-	askText, copyText := askedLine(asked, tools, t.askedApart), t.newCopy
+	doc = contextText(doc)
+	askText, copyText := contextText(askedLine(asked, tools, t.askedApart)), contextText(t.newCopy)
 	// Both change from turn to turn, so they go after the history: notes
 	// the turn's first model call carries (notes), where own replay
 	// keeps it at its place for the rest of the turn and in the session's
@@ -1476,9 +1487,12 @@ func (e *Engine) start(t turn) (*Turn, error) {
 			hint, added = "", nil
 			// A harness with no place for instructions is told of its new
 			// copy before its prompt, as it is given the earlier turns, and
-			// its turn.started keeps the words in context.
+			// its turn.started keeps the words in context. It is in the
+			// brackets of the earlier turns' heads (transcript.go), not a
+			// notice: a notice runs to its text's end, and here the
+			// person's own message follows in the same text.
 			if copyText != "" {
-				t.context = "[AgentBus: " + copyText + "]\n\n" + t.context
+				t.context = "[AgentBus: " + t.newCopy + "]\n\n" + t.context
 			}
 			e.cfg.Logf("run.hint session=%s turn=%s left_out=%s", t.session, t.id, why)
 		}
@@ -2320,7 +2334,7 @@ func askedBy(o *event.Origin) *event.Origin {
 
 // askedLine tells an asked agent where it was asked from and what its folder
 // holds. In its asker's workspace, with tools, it says how to read that
-// session's changes through call_api. Apart (a workspace AgentBus made for
+// session's changes through read_api. Apart (a workspace AgentBus made for
 // the ask, of the agent's own narrower mode), its folder holds the asker's
 // work as it was at the ask, which is what it is to read, so it names no read
 // of the asker's session. "" for a turn nobody asked for.
@@ -2337,7 +2351,7 @@ func askedLine(asked *event.Origin, tools, apart bool) string {
 	if !tools {
 		return who
 	}
-	get := `call_api GET "%s"`
+	get := `read_api "%s"`
 	changes := fmt.Sprintf(get, "/api/v0/turns/"+asked.Turn+"/changes?session="+asked.Session)
 	list := fmt.Sprintf(get, "/api/v0/turns?session="+asked.Session)
 	return who + " Your own turn's origin says so too (" + fmt.Sprintf(get, "/api/v0/turns") + "). Your folder may not hold its changes. " +

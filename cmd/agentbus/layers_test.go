@@ -95,6 +95,10 @@ func TestPackageLayers(t *testing.T) {
 		// the module: the record folds it, the queue holds it, and the folder
 		// side, which uses the queue's types, must not reach the record.
 		{[]string{"applied"}, anything},
+		// notice, the one shape of what AgentBus adds to a turn, uses nothing
+		// of the module: the queue, the runner side and replay write or read
+		// it, and the folder side must not reach the record through it.
+		{[]string{"notice"}, anything},
 		// credentials, where control's gateway gets a credential, uses
 		// nothing of the module but redact, clock and tokenshape: the
 		// redactor learns each secret it keeps, so the secret is hidden in

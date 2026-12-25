@@ -585,7 +585,9 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 				case event.ContextAdded:
 					fmt.Fprintf(&b, "context.added")
 					for _, p := range ev.Added {
-						fmt.Fprintf(&b, " %s=%d", p.Kind, p.Bytes)
+						// The masked text's size: the turn is told its folder, whose
+						// name here is as long as the temp folder's is.
+						fmt.Fprintf(&b, " %s=%d", p.Kind, len(mask(p.Text)))
 					}
 					b.WriteString("\n")
 					checkAdded(t, c.name, ev.Added, rep.Args, rep.Files)

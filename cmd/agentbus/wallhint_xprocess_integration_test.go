@@ -100,7 +100,7 @@ func TestXProcRefusalBringsTheWallHint(t *testing.T) {
 			} `json:"content"`
 		}
 		if err := json.Unmarshal([]byte(msgs[len(msgs)-1]), &last); err != nil || len(last.Content) != 1 ||
-			!strings.HasPrefix(last.Content[0].Text, event.NotePrefix) {
+			!strings.HasPrefix(last.Content[0].Text, "[AgentBus notice: note, from AgentBus]\n\n") {
 			t.Fatalf("refused call %d does not end with AgentBus's note: %s", i+1, msgs[len(msgs)-1])
 		}
 		for _, w := range want {

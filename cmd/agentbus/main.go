@@ -1127,6 +1127,16 @@ func start(c config) (*service, error) {
 			}
 			return rn.AgentName(id)
 		}
+		// The name control has for the runner, once it enrolled: not this
+		// process's -name, which a runner that joined under another leaves out.
+		runnerName := func() string {
+			gate.mu.RLock()
+			defer gate.mu.RUnlock()
+			if gate.rn == nil {
+				return ""
+			}
+			return gate.rn.Name()
+		}
 		if saved != nil {
 			agentName = func(id string) string {
 				a, err := saved.Get(ids.AgentID(id))
@@ -1173,7 +1183,7 @@ func start(c config) (*service, error) {
 			}
 			return own, append([]string{c.home}, c.hide...)
 		}
-		eng, err = engine.New(engine.Config{Store: st, History: engineHistory, BaseURL: baseURL, UserHome: c.userHome, ReplayBase: replayBase, AgentName: agentName, Homes: homes, HomesMade: filepath.Join(c.home, homesMadeDir), AgentHomes: agentHomesIn(c.work), Personal: c.builtin != nil,
+		eng, err = engine.New(engine.Config{Store: st, History: engineHistory, RunnerName: runnerName, BaseURL: baseURL, UserHome: c.userHome, ReplayBase: replayBase, AgentName: agentName, Homes: homes, HomesMade: filepath.Join(c.home, homesMadeDir), AgentHomes: agentHomesIn(c.work), Personal: c.builtin != nil,
 			Wall: copyWall(c.lookPath), WallEnv: wall.Environ, WallPath: wall.MachinePath(), WallFolders: wallFolders, WallWritable: wallWritable, WallRefused: wallRefused, WallFiles: filepath.Join(c.home, wallFilesDir), TreeDir: filepath.Join(c.home, treesDir), ToolsFiles: filepath.Join(c.home, toolsFilesDir),
 			TurnTempRoot: tempRoot, TurnTempOwner: c.home, KeychainHas: engine.KeychainHas, Settings: cfgStore, Protect: protect, Wire: runWire(c.getenv, c.environ, c.lookPath, versions.read), RunGrace: c.runGrace, DoneGrace: c.doneGrace, Logf: svcLog.Printf,
 			RunLog: func(session string, data []byte) {

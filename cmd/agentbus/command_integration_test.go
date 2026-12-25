@@ -262,7 +262,7 @@ func TestRunCommandEndsTheTurnAndWakesTheSession(t *testing.T) {
 	if d.Session != sess || d.State != queue.Finished {
 		t.Fatalf("the delivered turn: session %s, %s %s", d.Session, d.State, d.Result)
 	}
-	for _, want := range []string{"[AgentBus]", "Command: echo first-line", "Id: " + id, "State: failed (exit)", "Exit code: 3", "first-line", "to-stderr"} {
+	for _, want := range []string{"[AgentBus notice: command result, from AgentBus]\n\nCommand: echo first-line", "Id: " + id, "State: failed (exit)", "Exit code: 3", "first-line", "to-stderr"} {
 		if !strings.Contains(d.Spec.Prompt, want) {
 			t.Errorf("the delivered prompt lacks %q:\n%s", want, d.Spec.Prompt)
 		}

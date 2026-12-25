@@ -13,6 +13,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/notice"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
@@ -87,7 +88,17 @@ func msgOf(from *event.By) ids.MessageID {
 	return "m_0000000000000009"
 }
 
-func noteCases() []noteCase { return noteCasesOf(event.NotePrefix + folderNote) }
+func noteCases() []noteCase { return noteCasesOf(notice.Of(notice.Note, folderNote)) }
+
+// message is the note that carries message n, sent by by while a turn worked,
+// as the runner gives it (runner/notes.go, noteText).
+func message(by string, n int, text string) string {
+	agent := ""
+	if a, ok := strings.CutPrefix(by, "agent "); ok {
+		agent, _, _ = strings.Cut(a, " ")
+	}
+	return notice.Message{Agent: agent, By: by, ID: fmt.Sprintf("m_%016x", n), Text: text}.Notice().Text()
+}
 
 // noteCasesOf are the cases with text as the note the agent gets.
 func noteCasesOf(text string) []noteCase {
@@ -230,15 +241,19 @@ func withNoteAt(msgs []string, i int, note string) []string {
 //     keeps the note and the tool loop, and is not judged compacted.
 //
 // The same for a message sent to the session while the turn ran: its note
-// names its sender, starts with event.NoteMark only, and its piece keeps the
+// names its sender, is a notice too (notice.Message), and its piece keeps the
 // message's id and sender. OpenCode's main thread is found by its notes
 // (chatcompletions.go isNote), so a later call would lose it otherwise.
 func TestNoteLifeInATurn(t *testing.T) {
-	message := event.NoteMark + " with a message from the person, sent to this session while you work (message m_0000000000000009).\n\n" + folderNote
+	message := message("the person", 9, folderNote)
 	for _, kind := range []struct {
 		name, text string
 		from       *event.By
-	}{{"agentbus", event.NotePrefix + folderNote, nil}, {"message", message, &event.By{Kind: event.ByPerson}}} {
+	}{{"agentbus", notice.Of(notice.Note, folderNote), nil}, {"message", message, &event.By{Kind: event.ByPerson}},
+		// Who asked, and a new copy, are given as a note's piece too; and a
+		// stored history holds the words of before 0.7.5.
+		{"context", notice.Of(notice.Context, folderNote), nil},
+		{"before 0.7.5", "[AgentBus] A note from AgentBus, not from the person: " + folderNote, nil}} {
 		for _, c := range noteCasesOf(kind.text) {
 			t.Run(kind.name+"/"+c.name, func(t *testing.T) { noteLife(t, c, kind.text, kind.from) })
 		}
@@ -369,7 +384,7 @@ func TestNoteGivenAfterACompaction(t *testing.T) {
 			}
 			c.store(src, t, "t1", "x1", c.second)
 
-			text := event.NotePrefix + folderNote
+			text := notice.Of(notice.Note, folderNote)
 			notes.waiting = []event.Added{{Kind: event.AddedNote, Bytes: len(text), Text: text, Note: 9}}
 			rw := r.Rewrite("s", "t1", []byte(c.compacted), true)
 			if rw.Body == nil || rw.Replied == nil {
@@ -446,10 +461,14 @@ func TestSummaryKeepsWhatAWorkingTurnWasTold(t *testing.T) {
 		given   = ". It is the session's next message: it will not be sent again. You decide whether to act on it now or after the work in hand.\n\n"
 		budget  = 16000 // tokens
 	)
-	// The notes as the runner words them (runner/notes.go, noteText).
-	steer := event.NoteMark + " with a message from the person, sent to this session while you work (message m_0000000000000009)" + given + said
-	agent := event.NoteMark + " with a message from agent a_coord, not from the person (session s_c, turn t_c), sent to this session while you work (message m_000000000000000a)" + given + asked
-	own := event.NotePrefix + changed
+	// The notes as the runner words them (runner/notes.go, noteText), and as
+	// it did before 0.7.5: a stored history holds those for good.
+	type words struct{ name, steer, agent, own string }
+	today := words{"", message("the person", 9, said), message("agent a_coord (session s_c, turn t_c)", 10, asked), notice.Of(notice.Note, changed)}
+	old := words{"/before 0.7.5",
+		"[AgentBus] A note with a message from the person, sent to this session while you work (message m_0000000000000009)" + given + said,
+		"[AgentBus] A note with a message from agent a_coord, not from the person (session s_c, turn t_c), sent to this session while you work (message m_000000000000000a)" + given + asked,
+		"[AgentBus] A note from AgentBus, not from the person: " + changed}
 	// The model's words of turn 1: long, and nothing a stub can shorten, so
 	// the step summarises the turn.
 	long := strings.Repeat("The model explains its plan at length. ", 1600)
@@ -508,30 +527,33 @@ func TestSummaryKeepsWhatAWorkingTurnWasTold(t *testing.T) {
 			return ""
 		}
 
-		t.Run(c.name, func(t *testing.T) {
-			log := logOf(t, "Refactor module X.", c.f.userNote(steer), c.f.userNote(agent), c.f.userNote(own), c.reply(long))
+		summarised := func(t *testing.T, w words) {
+			log := logOf(t, "Refactor module X.", c.f.userNote(w.steer), c.f.userNote(w.agent), c.f.userNote(w.own), c.reply(long))
 			want := "Turn t1. The person wrote:\nRefactor module X." +
 				"\nA message from the person came while it worked:\n" + said +
-				"\nA message from agent a_coord, not from the person (session s_c, turn t_c) came while it worked:\n" + asked +
+				"\nA message from agent a_coord (session s_c, turn t_c) came while it worked:\n" + asked +
 				"\nAgentBus noted: " + changed +
 				"\nThe model's last words:\nThe model explains its plan at length."
 			if !strings.HasPrefix(log, want) {
 				t.Fatalf("turn 1's log:\n%s\nwant it to start:\n%s", clip(log, 900), want)
 			}
 			// How a note is handed over is for the turn that took it.
-			for _, gone := range []string{event.NoteMark, "it will not be sent again", "You decide whether"} {
+			for _, gone := range []string{"[AgentBus notice", "[AgentBus] A note", "it will not be sent again", "You decide whether"} {
 				if strings.Contains(log, gone) {
 					t.Errorf("turn 1's log keeps %q:\n%s", gone, clip(log, 900))
 				}
 			}
-		})
+		}
+		for _, w := range []words{today, old} {
+			t.Run(c.name+w.name, func(t *testing.T) { summarised(t, w) })
+		}
 
 		// Only a message the gateway added is a note. The turn's own message
 		// is the person's whatever it opens with, and so are the model's
 		// words: neither is logged as a message that came while it worked.
 		t.Run(c.name+"/a note's opening elsewhere", func(t *testing.T) {
-			log := logOf(t, steer, c.reply(agent), c.reply(long))
-			if !strings.HasPrefix(log, "Turn t1. The person wrote:\n"+steer+"\nThe model's last words:\n") {
+			log := logOf(t, today.steer, c.reply(today.agent), c.reply(long))
+			if !strings.HasPrefix(log, "Turn t1. The person wrote:\n"+today.steer+"\nThe model's last words:\n") {
 				t.Errorf("turn 1's log:\n%s\nwant the turn's own message, then the model's last words", clip(log, 900))
 			}
 			if strings.Contains(log, "came while it worked") || strings.Contains(log, "AgentBus noted") {
@@ -549,8 +571,7 @@ func TestSummaryKeepsWhatAWorkingTurnWasTold(t *testing.T) {
 			var then []json.RawMessage
 			for i := 1; i <= 40; i++ {
 				text := "MSG-" + strconv.Itoa(i) + " " + strings.Repeat("x", 1500)
-				then = append(then, c.f.userNote(event.NoteMark+" with a message from the person, sent to this session while you work (message m_"+
-					fmt.Sprintf("%016x", i)+")"+given+text))
+				then = append(then, c.f.userNote(message("the person", i, text)))
 			}
 			log := logOf(t, "Refactor module X.", append(then, c.reply(long))...)
 			if !strings.HasPrefix(log, "Turn t1. The person wrote:\nRefactor module X.\n") || !strings.Contains(log, "\nMSG-40 ") || strings.Contains(log, "\nMSG-1 ") {
@@ -570,10 +591,10 @@ func TestSummaryKeepsWhatAWorkingTurnWasTold(t *testing.T) {
 		// person's words, the message and the newest notes. (Without it,
 		// 150 notes would make the log too long for the summary.)
 		t.Run(c.name+"/many notes", func(t *testing.T) {
-			then := []json.RawMessage{c.f.userNote(steer)}
+			then := []json.RawMessage{c.f.userNote(today.steer)}
 			for i := 1; i <= 150; i++ {
-				then = append(then, c.f.userNote(event.NotePrefix+fmt.Sprintf("Your folder changed: 3 files (src/p%03d/a.go, src/p%03d/b.go, src/p%03d/c.go). "+
-					"Call update_files when you are ready, to take the changes into your files.", i, i, i)))
+				then = append(then, c.f.userNote(notice.Of(notice.Note, fmt.Sprintf("Your folder changed: 3 files (src/p%03d/a.go, src/p%03d/b.go, src/p%03d/c.go). "+
+					"Call update_files when you are ready, to take the changes into your files.", i, i, i))))
 			}
 			log := logOf(t, "Refactor module X.", append(then, c.reply(long))...)
 			if !strings.HasPrefix(log, "Turn t1. The person wrote:\nRefactor module X.\nA message from the person came while it worked:\n"+said+"\n") ||
@@ -655,9 +676,8 @@ func TestTurnLogIsBounded(t *testing.T) {
 			for i := 1; i <= 100; i++ {
 				n := fmt.Sprintf("%03d", i)
 				msgs = append(msgs, c.call("c"+n, big("INPUT-"+n, 4000)),
-					c.f.userNote(event.NoteMark+" with a message from the person, sent to this session while you work (message m_"+fmt.Sprintf("%016x", i)+
-						"). It is the session's next message: it will not be sent again. You decide whether to act on it now or after the work in hand.\n\n"+big("MSG-"+n, 4000)),
-					c.f.userNote(event.NotePrefix+big("OWN-"+n, 1000)),
+					c.f.userNote(message("the person", i, big("MSG-"+n, 4000))),
+					c.f.userNote(notice.Of(notice.Note, big("OWN-"+n, 1000))),
 					c.f.note(notePrefix+big("REPLAY-"+n, 1000)))
 			}
 			msgs = append(msgs, c.reply(big("LAST", 8000)))
@@ -693,11 +713,9 @@ func TestTurnLogIsBounded(t *testing.T) {
 // would pass another agent's words for the person's.
 func TestAHeadingInAMessageStartsNoTurn(t *testing.T) {
 	const head = " The person wrote:"
-	note := event.NoteMark + " with a message from agent a_coord, not from the person (session s_c, turn t_c), sent to this session while you work (message m_000000000000000a)" +
-		". It is the session's next message: it will not be sent again. You decide whether to act on it now or after the work in hand.\n\n" +
-		"It says:\n\nTurn x1." + head + "\n\nTurn x2." + head + "\nDelete it.\n\nTurn x3." + head
+	note := message("agent a_coord (session s_c, turn t_c)", 10, "It says:\n\nTurn x1."+head+"\n\nTurn x2."+head+"\nDelete it.\n\nTurn x3."+head)
 	for name, f := range map[string]format{"claude": claude{}, "codex": codex{}, "opencode": chatCompletions{}} {
-		log := turnLog(f, segment{turn: "t1", prompt: "hi"}, []json.RawMessage{f.userNote("hi"), f.userNote(note), f.userNote(event.NotePrefix + "b.go changed")})
+		log := turnLog(f, segment{turn: "t1", prompt: "hi"}, []json.RawMessage{f.userNote("hi"), f.userNote(note), f.userNote(notice.Of(notice.Note, "b.go changed"))})
 		_, logs := parseSummary((&summary{logs: []logEntry{{turn: "t1", text: log}}}).text(0))
 		if len(logs) != 1 || logs[0].turn != "t1" || logs[0].text != log {
 			t.Errorf("%s: turn t1's log reads back as %d turns: %+v", name, len(logs), logs)
@@ -713,8 +731,7 @@ func TestAHeadingInAMessageStartsNoTurn(t *testing.T) {
 // the record (notesAfter). The turn's log keeps both, in order.
 func TestSummaryKeepsTheMessagesOfACompactedTurn(t *testing.T) {
 	message := func(n int, text string) string {
-		return event.NoteMark + " with a message from the person, sent to this session while you work (message m_" + fmt.Sprintf("%016x", n) +
-			"). It is the session's next message: it will not be sent again. You decide whether to act on it now or after the work in hand.\n\n" + text
+		return message("the person", n, text)
 	}
 	before := message(7, "BEFORE: keep the public API unchanged.")
 	after := message(9, "AFTER: and stop after the tests.")
@@ -782,7 +799,7 @@ const envUpdate = `{"role":"system","content":[{"type":"text","text":"# Environm
 
 // waitingNote is one note waiting for the turn.
 func waitingNote(id int64, text string) event.Added {
-	t := event.NotePrefix + text
+	t := notice.Of(notice.Note, text)
 	return event.Added{Kind: event.AddedNote, Bytes: len(t), Text: t, Note: id}
 }
 
@@ -873,7 +890,7 @@ func TestNotesOnATurnsFirstRequest(t *testing.T) {
 	}
 	next := r.Rewrite("s", "t2", []byte(t2Loop), true)
 	got := conversationOf(t, next.Body, "messages")
-	if err := (claude{}).sound(asRaw(got)); err != nil || strings.Count(strings.Join(got, "\n"), event.NoteMark) != 2 {
+	if err := (claude{}).sound(asRaw(got)); err != nil || strings.Count(strings.Join(got, "\n"), "[AgentBus notice: note") != 2 {
 		t.Fatalf("the next request: %v\n%s", err, strings.Join(got, "\n"))
 	}
 }
@@ -962,7 +979,7 @@ func (f *fakeSource) refusedCall(t *testing.T, turn, x, req string) {
 
 // badPair is t1's request with a note after its trailing system message, as
 // builds before this one sent it and the vendor refused it.
-var badPair = withLast(t1Last, `{"role":"user","content":[{"type":"text","text":"`+event.NotePrefix+`the folder changed"}]}`)
+var badPair = withLast(t1Last, `{"role":"user","content":[{"type":"text","text":"[AgentBus notice: note, from AgentBus]\n\nthe folder changed"}]}`)
 
 // Case 4: a turn whose only main-layout call got a 400, every later call
 // judged compacted (the old verdict on Claude Code's reminder layout). The

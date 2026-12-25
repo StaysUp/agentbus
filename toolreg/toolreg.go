@@ -22,6 +22,7 @@ import (
 	"errors"
 	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -43,7 +44,8 @@ const WhereControl = "control"
 //   - call: one call on the AgentBus API that the call itself names: its
 //     method, its path and its body are inputs (CallInputs), so one tool
 //     reaches every route the caller's own token may (call_api, 0.6.12).
-//     The run holds no other field.
+//     The run may fix the method, as read_api fixes GET: the call then names
+//     its path only. It holds no other field.
 //
 //   - integration: one tool of an integration's MCP server, called by
 //     control with the integration's secret (package integration). The run
@@ -62,6 +64,9 @@ const (
 // under /api/v0/ and an optional JSON body. Its inputs schema must have each
 // as a property.
 var CallInputs = []string{"method", "path", "body"}
+
+// ReadInputs are the inputs of a call tool whose run fixes the method GET.
+var ReadInputs = []string{"path"}
 
 // MaxSteps bounds how many steps an app's workflow may have.
 const MaxSteps = 32
@@ -96,7 +101,7 @@ type Run struct {
 	// Kind is api.
 	Kind string `json:"kind" doc:"api: a call on the AgentBus API. app: several calls in order (app). call: one call whose method, path and body are the call's own inputs. integration: one tool of an integration's server (integration and tool), made from the integrations control keeps; never added through POST /api/v0/tools."`
 	// Method and Path are the API request the call makes. Path may hold {id}.
-	Method string `json:"method" doc:"The API method, such as GET or POST."`
+	Method string `json:"method" doc:"The API method, such as GET or POST. For call: GET for a tool that only reads, else empty."`
 	Path   string `json:"path" doc:"The API path, such as /api/v0/turns/{id}/diff. {id} is filled from id_input."`
 	// IDInput is the input that fills {id} in Path; "" when Path has none.
 	IDInput string `json:"id_input,omitempty" doc:"The input whose value fills {id} in path; absent when the path has no {id}."`
@@ -273,14 +278,23 @@ func checkIntegrationRun(t *Tool) string {
 	return ""
 }
 
-// checkCallRun validates a call tool's run: it holds no other field, and its
-// inputs are the method, the path and the body (CallInputs).
+// checkCallRun validates a call tool's run: it holds no other field but the
+// method GET, for a tool that only reads, and its inputs are the method, the
+// path and the body (CallInputs), or the path alone (ReadInputs).
 func checkCallRun(t *Tool) string {
 	r := t.Run
-	if r.Method != "" || r.Path != "" || r.IDInput != "" || r.OwnSession || len(r.Query) > 0 || r.Body || r.App != nil || r.Integration != "" || r.Tool != "" || r.IntegrationKind != "" {
-		return "a call tool's run is its kind only: the call names its method, path and body as inputs"
+	if r.Method != "" && r.Method != "GET" || r.Path != "" || r.IDInput != "" || r.OwnSession || len(r.Query) > 0 || r.Body || r.App != nil || r.Integration != "" || r.Tool != "" || r.IntegrationKind != "" {
+		return "a call tool's run is its kind only, or its kind and method GET: the call names the rest as inputs"
 	}
 	props, _ := t.Inputs["properties"].(map[string]any)
+	if r.Method != "" {
+		for _, in := range CallInputs {
+			if _, ok := props[in]; ok != slices.Contains(ReadInputs, in) {
+				return "the inputs of a call tool that only reads must have path, and no method or body"
+			}
+		}
+		return ""
+	}
 	for _, in := range CallInputs {
 		if _, ok := props[in]; !ok {
 			return "a call tool's inputs must have method, path and body"

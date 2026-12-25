@@ -188,6 +188,7 @@ type Runner struct {
 	// after a newer removal leaves that removal's sweep due.
 	removals, swept atomic.Int64
 	id, token       string
+	name            string // its name on control
 	heartbeat       time.Duration
 	lease           time.Duration
 	cleanMu         sync.Mutex      // one workspace removal at a time
@@ -362,7 +363,7 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 			if refuseControl(rn.ControlVersion, cfg.Version) {
 				return nil, oldControlErr(rn.ControlVersion, cfg.Version)
 			}
-			r.id, r.token = st.Runner, st.Token
+			r.id, r.token, r.name = st.Runner, st.Token, rn.Name
 			r.ctlProto.Store(int32(rn.Protocol))
 			r.heartbeat, r.lease = time.Duration(st.HeartbeatMS)*time.Millisecond, time.Duration(st.LeaseMS)*time.Millisecond
 			r.gen = rn.Generation
@@ -425,7 +426,7 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 	if refuseControl(e.ControlVersion, cfg.Version) {
 		return nil, oldControlErr(e.ControlVersion, cfg.Version)
 	}
-	r.id, r.token = e.Runner.ID, e.Token
+	r.id, r.token, r.name = e.Runner.ID, e.Token, e.Runner.Name
 	r.ctlProto.Store(int32(e.Protocol))
 	r.heartbeat, r.lease = time.Duration(e.Heartbeat)*time.Millisecond, time.Duration(e.Lease)*time.Millisecond
 	r.setInterval(e.ProbeMS)
@@ -582,6 +583,9 @@ func saveState(path string, st state) error {
 
 // ID is the runner's id.
 func (r *Runner) ID() string { return r.id }
+
+// Name is the runner's name on control, as it was enrolled or joined.
+func (r *Runner) Name() string { return r.name }
 
 // Token is the runner's own token, for the settings it reads from the server
 // (settings.Remote). It is never logged.

@@ -11,7 +11,7 @@ import (
 
 	"github.com/staysup/agentbus/adapter/openai"
 	"github.com/staysup/agentbus/body"
-	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/notice"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -126,7 +126,7 @@ func (claude) said(m json.RawMessage) (texts, calls []string) {
 			// The person's words are the segment's prompt; a user text
 			// block is said only when it is what a turn with no model ran,
 			// or a note the turn was given while it worked.
-			if x := textOf(field(b, "text")); store.IsRanText(x) || strings.HasPrefix(x, event.NoteMark) {
+			if x := textOf(field(b, "text")); store.IsRanText(x) || notice.WhileWorking(x) {
 				texts = append(texts, x)
 			}
 		case r == "user":
@@ -392,7 +392,7 @@ func (codex) said(m json.RawMessage) (texts, calls []string) {
 		for _, p := range parts {
 			t := textOf(field(p, "text"))
 			if strings.TrimSpace(t) == "" || (r == "developer" && !strings.HasPrefix(t, notePrefix)) ||
-				(r == "user" && !store.IsRanText(t) && !strings.HasPrefix(t, event.NoteMark)) {
+				(r == "user" && !store.IsRanText(t) && !notice.WhileWorking(t)) {
 				continue
 			}
 			texts = append(texts, t)
@@ -495,7 +495,7 @@ func (chatCompletions) said(m json.RawMessage) (texts, calls []string) {
 			calls = append(calls, callLine(textOf(field(fn, "name")), textOf(field(fn, "arguments"))))
 		}
 	case "user":
-		if t := textOf(field(m, "content")); strings.HasPrefix(t, notePrefix) || store.IsRanText(t) || strings.HasPrefix(t, event.NoteMark) {
+		if t := textOf(field(m, "content")); strings.HasPrefix(t, notePrefix) || store.IsRanText(t) || notice.WhileWorking(t) {
 			texts = append(texts, t)
 		}
 	}

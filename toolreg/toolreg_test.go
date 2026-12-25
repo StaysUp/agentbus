@@ -168,6 +168,38 @@ func TestAddRefuses(t *testing.T) {
 	}
 }
 
+// A call tool names its calls itself, or fixes GET and takes a path only.
+func TestCallToolRuns(t *testing.T) {
+	call := func(method string, inputs ...string) Tool {
+		props := map[string]any{}
+		for _, in := range inputs {
+			props[in] = map[string]any{"type": "string"}
+		}
+		x := tool("ok_tool")
+		x.Inputs = map[string]any{"type": "object", "properties": props}
+		x.Run = Run{Kind: RunCall, Method: method}
+		return x
+	}
+	for _, c := range []struct {
+		name string
+		tool Tool
+		ok   bool
+	}{
+		{"any call", call("", "method", "path", "body"), true},
+		{"a read", call("GET", "path"), true},
+		{"a read with more inputs of its own", call("GET", "path", "from"), true},
+		{"any call with no body", call("", "method", "path"), false},
+		{"a fixed POST", call("POST", "path"), false},
+		{"a read that takes a method", call("GET", "path", "method"), false},
+		{"a read that takes a body", call("GET", "path", "body"), false},
+		{"a read with no path", call("GET", "from"), false},
+	} {
+		if why := Check(&c.tool); (why == "") != c.ok {
+			t.Errorf("%s: %q, want taken %v", c.name, why, c.ok)
+		}
+	}
+}
+
 // Remove drops a custom tool, marks a default removed, and refuses a name that
 // is not served. A removed default can be re-added as a custom tool.
 func TestRemoveAndReadd(t *testing.T) {
