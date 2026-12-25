@@ -1550,10 +1550,6 @@ func start(c config) (*service, error) {
 				g.SetPrompts(turnPrompt)
 				if eng != nil {
 					g.SetGuard(eng)
-					g.SetDecider(holdDecider)
-				}
-				if rn := gate.enrolled(); rn != nil {
-					g.SetApprovalScope(rn.ScopeApproval)
 				}
 				egs.add(harness.ProviderPrefix(e.Name), g)
 			}

@@ -452,12 +452,6 @@ func (g *turnGate) closeOwnLogin(session, turn string) {
 	}
 }
 
-func (g *turnGate) enrolled() *runner.Runner {
-	g.mu.RLock()
-	defer g.mu.RUnlock()
-	return g.rn
-}
-
 func (g *turnGate) credential() gateway.Credential {
 	return gateway.Credential{
 		Turn: func(r *http.Request, session, turn string) *gateway.Refusal {

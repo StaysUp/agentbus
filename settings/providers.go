@@ -34,7 +34,7 @@ import (
 const SettingProviders = "providers"
 
 // providerPrefix is the settings row's name of one provider: provider.<name>,
-// beside permissions and instructions. The name is the access kind an agent
+// beside the policy. The name is the access kind an agent
 // names, so it is small letters, digits, - and _ (credentials.NamePart).
 const providerPrefix = "provider."
 
@@ -61,7 +61,7 @@ func (e *Invalid) Error() string { return e.Why }
 // change, so its settings.changed event names who made it. Reads are the
 // database's own.
 //
-// 0.7.4 made the policy and instructions read-only; providers are still kept
+// 0.7.4 keeps the policy read-only; providers are still kept
 // and changed through this store, one row at a time.
 type Acting struct {
 	*DB
@@ -114,8 +114,7 @@ type namedProvider struct {
 
 // readProviders reads every provider row in q, one read, by the settings
 // table. It is called inside one transaction with the rest of the state, so
-// the providers belong to the same version as the policy and instructions it
-// read. A row that does not read as a provider is left out rather than
+// the providers belong to the same version as the policy it read. A row that does not read as a provider is left out rather than
 // failing the read, so one corrupt row does not hide the rest.
 func readProviders(q querier) ([]namedProvider, error) {
 	rows, err := q.Query(`SELECT name, value FROM settings WHERE name LIKE 'provider.%' ORDER BY name`)

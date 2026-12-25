@@ -20,7 +20,7 @@ import (
 	"strings"
 
 	"github.com/staysup/agentbus/credentials"
-	"github.com/staysup/agentbus/run"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/settings"
 )
 
@@ -94,24 +94,26 @@ func (a *API) providerChanged(eps []settings.Provider, name string) {
 }
 
 var providerRoutes = []route{
-	{method: "GET", path: "/api/v0/providers", op: "listProviders", action: run.ActRead,
+	{method: "GET", path: "/api/v0/providers", op: "listProviders", level: policy.Read, in: inNone,
 		tag:     "Settings",
 		summary: "List providers",
-		at:      atNothing,
+		at:      atNone,
 		doc:     "The person's custom OpenAI-compatible providers, each an access kind an agent can name like xai: its name, label, API base (above /v1) and the models it last offered or the person listed. Never a key: a key is the secret model/<name>, optional, set with PUT /api/v0/secrets/model/{name}. A provider is added or changed with PUT and removed with DELETE, and its list is read again on the next request. " + noReadDoc + "A turn token may read the list too: names, labels, URLs and models, never a key.",
 		replies: []reply{ok(200, ProviderList{}, "The providers."), fail(404, "This service keeps no providers: a runner's settings are the server's."), storeFailed},
 		serve:   plain((*API).listProviders)},
-	{method: "PUT", path: "/api/v0/providers/{name}", op: "setProvider", action: run.ActAdmin,
+	{method: "PUT", path: "/api/v0/providers/{name}", op: "setProvider", level: policy.Permissions, in: inNone,
 		tag:     "Settings",
 		summary: "Add or change a provider",
+		at:      atNone,
 		doc: "Keep one custom provider, adding it when its name is new and replacing it when it is not. The name is the access kind an agent names: small letters, digits, - and _, 1 to 64, and not a model key's name (openrouter, xai, anthropic, openai, gemini), which is reserved to that key. The body is the provider's label, its API base above /v1 (http or https with a host; calls go to <url>/v1/chat/completions and the list to <url>/v1/models) and optionally the person's own model ids, used when the provider's own list cannot be read, and optionally the key its calls get, kept as the secret model/<name>. " + noReadDoc +
 			"The change is recorded as a settings.changed event named providers with the name as its key, with who made it. An API key or a Direct agent's turn only.",
 		body:    ProviderInput{},
 		replies: []reply{ok(200, settings.Provider{}, "The provider as stored."), badRequest, fail(404, "This service keeps no providers: a runner's settings are the server's."), storeFailed},
 		serve:   plain((*API).setProvider)},
-	{method: "DELETE", path: "/api/v0/providers/{name}", op: "removeProvider", action: run.ActAdmin,
+	{method: "DELETE", path: "/api/v0/providers/{name}", op: "removeProvider", level: policy.Permissions, in: inNone,
 		tag:     "Settings",
 		summary: "Remove a provider",
+		at:      atNone,
 		doc:     "Forget one custom provider by its name. A name that is not there is 404 and changes nothing; a turn that named it is refused with the same wording rather than run against a missing model. The change is recorded as a settings.changed event named providers with the name as its key, with who made it. No body is read. An API key or a Direct agent's turn only.",
 		replies: []reply{{status: 204, doc: "Removed.", empty: true}, badRequest, fail(404, "No such provider, or this service keeps no providers."), storeFailed},
 		serve:   plain((*API).removeProvider)},

@@ -173,7 +173,7 @@ func (a *API) modelList(ctx context.Context, h harness.Harness, access string, f
 	// listed for the provider, and any other id is still accepted. A key that
 	// is not set sends no credential at all.
 	if p, ok := harness.ExtraProviderOf(access); ok {
-		list := providerModels(ctx, src, client, p, refresh)
+		list := providerModels(ctx, src, client, p, f.refresh)
 		if len(list.Models) == 0 && len(p.Models) > 0 {
 			return models.Fixed(p.Models)
 		}
