@@ -5,6 +5,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -827,5 +828,100 @@ func TestPatchOfASignInNamesTheKeyItHolds(t *testing.T) {
 		if code != http.StatusBadRequest || !strings.Contains(raw, "acts as the key "+me.MadeBy) {
 			t.Errorf("a change of the sign-in's key: %d %s, want 400 naming %s", code, raw, me.MadeBy)
 		}
+	}
+}
+
+type failingKeyName struct {
+	KeyStore
+	err error
+}
+
+func (f *failingKeyName) KeyName(string, string) (string, error) { return "", f.err }
+
+// A policy line that names a key by its name still decides GET /keys/{id}/made
+// once that key, or a key above it, is revoked, and a store error looking up
+// the name returns 500 instead of dropping it.
+func TestKeyPolicyByNameHoldsAfterRevoke(t *testing.T) {
+	t.Parallel()
+	e := newJobsEnv(t)
+	withAgents(t, e)
+	lead := saveAgentBody(t, e, `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct"}`)
+	s := e.newSession(t, t.TempDir(), false)
+
+	parent := keyWith(t, e, token, "parent", "")
+	leaked := keyWith(t, e, token, "leaked", "")
+	child := keyWith(t, e, parent.Key, "child", "")
+	startTurnAs(t, e, leaked.Key, s, lead)
+	startTurnAs(t, e, child.Key, s, lead)
+
+	forbidLeaked := keyWith(t, e, token, "no leaked", `"policy":{"forbid":[{"action":"getKey","on":"Key::leaked"}]}`)
+	allowLeaked := keyWith(t, e, token, "only leaked", `"policy":{"allow":[{"action":"read"},{"action":"getKey","on":"Key::leaked"}]}`)
+	forbidChild := keyWith(t, e, token, "no child", `"policy":{"forbid":[{"action":"getKey","on":"Key::child"}]}`)
+	allowChild := keyWith(t, e, token, "only child", `"policy":{"allow":[{"action":"read"},{"action":"getKey","on":"Key::child"}]}`)
+	forbidLeakedAll := keyWith(t, e, token, "no leaked any", `"policy":{"forbid":[{"action":"permissions","on":"Key::leaked"}]}`)
+	allowLeakedAll := keyWith(t, e, token, "only leaked any", `"policy":{"allow":[{"action":"permissions","on":"Key::leaked"}]}`)
+
+	check := func(phase, key, targetID string, want int) {
+		t.Helper()
+		code, raw := with(t, e, key, "GET", "/api/v0/keys/"+targetID+"/made", "")
+		if code != want {
+			t.Errorf("%s GET /keys/%s/made: %d %s, want %d", phase, targetID, code, raw, want)
+		}
+	}
+
+	// Baseline while both keys are live.
+	check("live forbid leaked", forbidLeaked.Key, leaked.ID, http.StatusForbidden)
+	check("live allow leaked", allowLeaked.Key, leaked.ID, http.StatusOK)
+	check("live forbid child", forbidChild.Key, child.ID, http.StatusForbidden)
+	check("live allow child", allowChild.Key, child.ID, http.StatusOK)
+
+	// Direct revoke of leaked, and ancestor revoke ending child.
+	if _, err := e.q.RevokeKey(queue.DefaultTeam, leaked.ID, e.api.cfg.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.q.RevokeKey(queue.DefaultTeam, parent.ID, e.api.cfg.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	check("revoked forbid leaked", forbidLeaked.Key, leaked.ID, http.StatusForbidden)
+	check("revoked allow leaked", allowLeaked.Key, leaked.ID, http.StatusOK)
+	check("ancestor-revoked forbid child", forbidChild.Key, child.ID, http.StatusForbidden)
+	check("ancestor-revoked allow child", allowChild.Key, child.ID, http.StatusOK)
+
+	// A revoked key's GET, PATCH and DELETE routes keep name-based policies too.
+	patchBody := `{"version":1,"policy":{}}`
+	for _, tc := range []struct {
+		name, key, method, body string
+		want                    int
+	}{
+		{"revoked forbid GET", forbidLeaked.Key, "GET", "", http.StatusForbidden},
+		{"revoked forbid PATCH", forbidLeakedAll.Key, "PATCH", patchBody, http.StatusForbidden},
+		{"revoked forbid DELETE", forbidLeakedAll.Key, "DELETE", "", http.StatusForbidden},
+		{"revoked allow PATCH", allowLeakedAll.Key, "PATCH", patchBody, http.StatusNotFound},
+		{"revoked allow DELETE", allowLeakedAll.Key, "DELETE", "", http.StatusNotFound},
+	} {
+		if code, raw := with(t, e, tc.key, tc.method, "/api/v0/keys/"+leaked.ID, tc.body); code != tc.want {
+			t.Errorf("%s /keys/%s: %d %s, want %d", tc.name, leaked.ID, code, raw, tc.want)
+		}
+	}
+
+	// A store error reading the key's name must fail closed (500) for a
+	// constrained caller across GET, PATCH, DELETE and /made, while a root key
+	// holding policy.Everything can still revoke a live leaked key (204).
+	liveLeaked := keyWith(t, e, token, "live leaked", "")
+	e.api.cfg.Keys = &failingKeyName{KeyStore: e.api.cfg.Keys, err: errors.New("queue unavailable")}
+	check("store error forbid leaked", forbidLeaked.Key, leaked.ID, http.StatusInternalServerError)
+	for _, tc := range []struct {
+		name, method, body string
+	}{
+		{"store error forbid PATCH", "PATCH", patchBody},
+		{"store error forbid DELETE", "DELETE", ""},
+	} {
+		if code, raw := with(t, e, forbidLeakedAll.Key, tc.method, "/api/v0/keys/"+leaked.ID, tc.body); code != http.StatusInternalServerError {
+			t.Errorf("%s /keys/%s: %d %s, want 500", tc.name, leaked.ID, code, raw)
+		}
+	}
+	if code, raw := with(t, e, token, "DELETE", "/api/v0/keys/"+liveLeaked.ID, ""); code != http.StatusNoContent {
+		t.Errorf("store error root DELETE /keys/%s: %d %s, want 204", liveLeaked.ID, code, raw)
 	}
 }
