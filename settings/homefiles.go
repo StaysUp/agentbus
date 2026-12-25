@@ -42,6 +42,7 @@ var signInFiles = map[string]string{
 	".claude/.claude.json":                            "Claude Code's account file",
 	".codex/auth.json":                                "codex's sign-in",
 	".gemini/antigravity-cli/antigravity-oauth-token": "agy's sign-in",
+	".gemini/antigravity-cli/antigravity-oauth-token-unified": "agy's sign-in",
 	".gemini/oauth_creds.json":                        "the Gemini CLI's sign-in",
 }
 

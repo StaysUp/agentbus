@@ -223,6 +223,7 @@ func personAgyLinks(t *testing.T, real, home string) []string {
 	t.Helper()
 	agy, _ := harness.Get("agy")
 	links := append(slices.Clone(agy.Info().HomeLinks), keychainsLink)
+	var made []string
 	for _, l := range links {
 		for _, p := range []string{filepath.Join(real, l), filepath.Join(home, l)} {
 			if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
@@ -232,11 +233,15 @@ func personAgyLinks(t *testing.T, real, home string) []string {
 		if err := os.WriteFile(filepath.Join(real, l), []byte("PERSON"), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		if _, err := os.Lstat(filepath.Join(home, l)); err == nil {
+			continue
+		}
 		if err := os.Symlink(filepath.Join(real, l), filepath.Join(home, l)); err != nil {
 			t.Fatal(err)
 		}
+		made = append(made, l)
 	}
-	return links
+	return made
 }
 
 // Finding 1 (2026-12-22): a home of a harness that keeps a login there
