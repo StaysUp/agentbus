@@ -104,7 +104,7 @@ func (a *API) listModels(w http.ResponseWriter, r *http.Request, id string) {
 	if d := c.Decide(ask); !d.Allow {
 		f.never = true
 		if f.refresh {
-			a.recordRefusal(c, ask, d)
+			a.recordRefusal(c, ask, d, "")
 		}
 	}
 	ctx, cancel := a.outside(r.Context())

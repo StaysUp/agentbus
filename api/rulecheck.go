@@ -26,6 +26,7 @@ import (
 
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/toolreg"
 )
@@ -86,6 +87,9 @@ func (a *API) ruleWhy(list, rule string) string {
 	var tools []string
 	if snap := a.toolSnap.Load(); snap != nil {
 		for _, st := range snap.list {
+			if st.def.Run.Kind == toolreg.RunIntegration {
+				continue // no rule decides one: below
+			}
 			tools = append(tools, st.def.Name)
 			if names(st.def.Name) {
 				return ""
@@ -101,16 +105,11 @@ func (a *API) ruleWhy(list, rule string) string {
 			}
 		}
 	}
-	// A path of an integration's http form, decided by name as a tool is
-	// (integrations.go).
+	// A call through an integration is its caller's key's to decide, never a
+	// rule's (integrations.go, useOf).
 	for _, rec := range a.cfg.Integrations.List() {
-		for _, n := range rec.Names() {
-			if !slices.Contains(tools, n) {
-				tools = append(tools, n)
-			}
-			if names(n) {
-				return ""
-			}
+		if slices.ContainsFunc(rec.Names(), names) {
+			return "a rule here decides no call of the integration " + rec.Name + "; a line on the agent's key does: use, read, write, send or delete on " + policy.Named(policy.Integration, rec.Name)
 		}
 	}
 	// A tool rule of a harness's own.

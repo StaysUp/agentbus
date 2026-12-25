@@ -97,11 +97,8 @@ its key holds: its mode takes them away.
 
 **What a policy is not.** It decides what goes through AgentBus's API. It does
 not hold an agent's own processes: that is the wall, and a Direct turn has none.
-In this release a line on `Integration::` decides who adds or removes that
-integration (`createIntegration`, `removeIntegration`), and not who uses it. Any
-other line on `Integration::`, and one on `Model::`, `Folder::` or `Box::`, is
-kept, with a warning, and not applied. A key with `read` alone can still push
-through an integration's git path. The record shows each push.
+In this release a line on `Model::`, `Folder::` or `Box::` is kept, with a
+warning, and not applied.
 
 **Names are weak.** Policies name agents and keys by name. A renamed agent no
 longer matches the lines that named it, and the rename says which. Two keys may
@@ -263,9 +260,34 @@ refused and not sent. Setting the token still reads the service's tools, as
 above. A Copy or Sandbox agent reads whether an integration is ready, and never
 whether its token is set.
 
-Control adds the token to each call. No turn is given it. Your permission rules
-decide which of its tools a turn may use. Removing the integration removes its
-token, if it takes one.
+Control adds the token to each call. No turn is given it. Removing the
+integration removes its token, if it takes one.
+
+**A key decides who uses an integration.** The action is `use` on
+`Integration::<name>`. It covers the integration's tools, its HTTP paths and its
+git. Each call has a level, which the package gives it:
+
+- `read`: it changes nothing there. A clone and a fetch are reads.
+- `write`: it makes or changes something. A push and opening a pull request are
+  writes.
+- `send`: it posts as you, in public.
+- `delete`: it removes something. A tool the package gives no kind is one.
+
+A line on a level holds for these calls too. A key that forbids `send` calls no
+sending tool, and does not see one in its list. A key with `read` alone fetches
+and does not push. To let an agent only read at GitHub, forbid `write` on
+`Integration::github`. A key you have not narrowed uses every integration.
+
+A call goes or is refused at once. Nothing of an integration waits for you, and
+your permission rules decide none of it. Each refusal is an `action.refused`
+with the line and the tool. An agent needs `read` as well, to reach the
+integrations at all.
+
+**The package's word is final.** A service also says what its tools do, and
+AgentBus decides nothing by that. A tool the package does not name is offered to
+nobody. The record names it once (`integration.tool_unoffered`), with what the
+service says of it. So a service that changes its tools opens nothing. AgentBus
+does not check that a tool does only what the package says it does.
 
 **The service decides what the token reaches.** AgentBus copies none of its
 rules: it does not limit an agent to a repository or a branch, for a push or for
@@ -292,9 +314,8 @@ token, which never goes to the service.
 - **The service decides what a push may do.** AgentBus limits no branch and
   refuses no tag, delete or forced push. At GitHub that is the repository's
   rulesets and the token's own rights. Set them before you set the token,
-  and check that the token cannot bypass them. Your permission rules decide
-  whether a turn may fetch or push at all, and an Ask rule shows you the
-  repository.
+  and check that the token cannot bypass them. A key decides
+  whether an agent may fetch (`read`) or push (`write`) at all.
 - **What a turn gets:** git's own answer, as the service wrote it: the
   repository's content, and the service's messages, such as why it refused a
   branch. No header of the service reaches the turn, and a page or an error of

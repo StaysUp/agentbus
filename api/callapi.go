@@ -227,11 +227,14 @@ func (a *API) runCall(r *http.Request, st servedTool, args map[string]any) toolR
 // gateCall decides one call tool's call, in the gate's own order (toolgate.go):
 // authorize by the route's own door, then decide by the method, then hold if
 // Ask. A call that is not an agent's own (no turn token) is not gated: the
-// route decides it. rt nil: no route answers the path, and the router says so.
+// route decides it. Nor is one through an integration, which no rule decides. rt nil: no route answers the path, and the router says so.
 func (a *API) gateCall(r, inner *http.Request, st servedTool, rt *route, method string, args map[string]any) (bool, toolResult) {
 	c := callerOf(r)
 	if !c.limits.gated() {
 		return true, toolResult{}
+	}
+	if isIntegrationHTTP(inner.URL.Path) || isIntegrationGit(inner.URL.Path) {
+		return true, toolResult{} // the route decides it, by the caller's key alone
 	}
 	g := &c.Grant
 	if rt != nil {

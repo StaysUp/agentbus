@@ -35,7 +35,6 @@ func (f *edgeFixture) gitCompleted(session, tool string) []event.Event {
 func TestXProcGitOperations(t *testing.T) {
 	t.Parallel()
 	f := newEdgeFixture(t)
-	f.setRules(t, []string{"tool:github_git_read", "tool:github_git_push"}, nil)
 	// The service's own rule: main takes no push.
 	hook := "#!/bin/sh\nif [ \"$1\" = refs/heads/main ]; then echo 'GH013: main is protected at the service' >&2; exit 1; fi\n"
 	if err := os.WriteFile(filepath.Join(f.bare, "hooks", "update"), []byte(hook), 0o755); err != nil {
@@ -147,7 +146,6 @@ func TestXProcGitOperations(t *testing.T) {
 func TestXProcGitSilentServiceHoldsOneTurn(t *testing.T) {
 	t.Parallel()
 	f := newEdgeFixture(t)
-	f.setRules(t, []string{"tool:github_git_read", "tool:github_git_push"}, nil)
 	st, rep := f.turn(t, "sandbox")
 	url := f.x.base + f.remote + "o/r.git/"
 

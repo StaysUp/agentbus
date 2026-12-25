@@ -48,7 +48,8 @@ limits below), so they do not get the role either.
   The rules guard against mistakes. They are not a security boundary: a program that runs other
   code can get past them. The wall and Apply are the boundary.
   A tool rule is `tool:edit` (the agent's own file edit tools), `tool:*` (every tool) or an
-  AgentBus tool, such as `tool:ask_agent`. Claude Code's own names, such as `tool:Write`, are
+  AgentBus tool, such as `tool:ask_agent`; an integration's tools take no rule here (see
+  [API keys](#api-keys)). Claude Code's own names, such as `tool:Write`, are
   not rules. A rule no agent can apply is refused when you save it, saying why. One saved
   before is kept and listed as not applying.
   A Forbid applies in every mode: Direct and Copy allow every command and tool but what you
@@ -222,6 +223,17 @@ with all that one may do. Its policy only takes away:
   `startTurn`. **`on`** names what it is about, such as `Agent::Writer`. `*` in a name matches
   anything but `/`, and `**` matches anything. Agent names can hold a `/`, so write `Agent::**` for
   every agent.
+
+**An integration is used by a line too.** The action is `use` on `Integration::github`. Each call is
+also at a level: a clone or a fetch is `read`, a push or a new pull request is `write`. This keeps an
+agent to reading GitHub:
+
+```json
+{"forbid": [{"action": "write", "on": "Integration::github"}]}
+```
+
+A key with no such line uses every integration you add. Your permission rules decide none of these
+calls, and none waits for you.
 
 You cannot hand down more than a key holds. A line that names something that does not exist yet is
 kept, with a warning, and matches nothing until it does. Change a key's policy with

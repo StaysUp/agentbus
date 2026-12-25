@@ -354,10 +354,10 @@ func TestIntegrationPackage(t *testing.T) {
 	}
 	// git is the git form, which names no branch: what a push may do is
 	// GitHub's to say. The package has no http form.
-	if rec.Name != "github" || rec.Secret != "integration/github" || rec.From.Package != "github" || rec.From.Version != 8 ||
+	if rec.Name != "github" || rec.Secret != "integration/github" || rec.From.Package != "github" || rec.From.Version != 9 ||
 		rec.MCP.Endpoint != "https://api.githubcopilot.com/mcp/" || rec.MCP.Repository != "{owner}/{repo}" || rec.HTTP != nil ||
 		rec.Git == nil || rec.Git.Endpoint != "https://github.com" || rec.Git.User != "x-access-token" ||
-		kinds["create_pull_request"] != "tool:send" || kinds["get_job_logs"] != "tool:read" || kinds["update_pull_request"] != "" ||
+		kinds["create_pull_request"] != "tool:write" || kinds["get_job_logs"] != "tool:read" || kinds["update_pull_request"] != "" ||
 		kinds["merge_pull_request"] != "" || kinds["push_files"] != "" || kinds["create_branch"] != "" {
 		t.Fatalf("made %+v %+v %+v", rec, rec.MCP, rec.Git)
 	}

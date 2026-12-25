@@ -2,7 +2,7 @@ package api
 
 // The git form's routes: GET and POST /api/v0/integrations/{id}/git/{path}.
 // A turn's git reaches the service through a plain pass-through at the edge
-// (integration.Edge.Git): the rules decide the request by name before
+// (integration.Edge.Git): the caller's key decides the request before
 // anything leaves and before its body is read, the call is recorded, control
 // adds the secret, and the bytes go on as they come, each way. The service
 // decides what is allowed there (his decision, 2026-12-23).
@@ -15,7 +15,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/integration"
 	"github.com/staysup/agentbus/queue"
 )
@@ -23,14 +22,14 @@ import (
 const integrationGitDoc = "The integration's git repositories, for git itself: a git remote is $AGENTBUS_URL<remote><owner>/<repo>.git, where GET /api/v0/integrations/{id} names remote, a path. Send the turn's own token as a bearer token (git: http.extraHeader). It takes git's smart HTTP on <owner>/<repo>.git and nothing else: GET info/refs with service=git-upload-pack or service=git-receive-pack, POST git-upload-pack and POST git-receive-pack. " +
 	"Control passes each request on to the service with the integration's secret added, and the answer back, each as it comes: it never reads git's protocol, holds no repository, and bounds neither size nor time. At most 16 requests of one turn or key are under way at once, and 128 on the service: one more is 429, and nothing leaves. " +
 	"What a push may do is the service's to say, by its own rules (GitHub: rulesets) and the token's rights; AgentBus checks no branch, tag, delete or forced push. Set them before you set its secret. " +
-	"The rules decide each request before anything leaves and before its body is read: a clone, a fetch and a refs list as <integration>_git_read, a push as <integration>_git_push. Allow passes it, ask holds it for a person and shows the repository, forbid refuses it. The refs list git reads before a push changes nothing, so it is a read, and an ask on pushes asks at the push itself; where the rules forbid the push, its refs list is refused too, since git shows the words of a refused refs list and only the status of a refused push. git sends a push over its http.postBuffer (1 MiB) as two requests, an empty one first, so an ask holds each. " +
+	"The caller's key decides each request before anything leaves and before its body is read: use on Integration::<name>, at read for a clone, a fetch and a refs list, and at write for a push. It is let through or refused at once, never held for a person. The refs list git reads before a push changes nothing, so it is a read; for a key that may not push it is refused too, since git shows the words of a refused refs list and only the status of a refused push. A key also needs getting here at all: integrationGitGet and integrationGitPost, at read. " +
 	"Of the request only Content-Type, Accept, Content-Encoding and Git-Protocol go on, each in the shape git sends it. Of the answer only a 2xx with git's own Content-Type comes back, with that type and Cache-Control: no-cache; anything else is fixed words in plain text, never the service's body or headers. A redirect is never followed. " +
 	"Recorded as integration.requested and integration.completed, with the repository, the service's status and the bytes each way. A 200 on a push does not say the service took it: a refused branch is a 200 too. git's own answer says that, and AgentBus does not read it. " +
 	"The request ends when git closes it, or when the turn or its token ends. Removing the integration or setting its secret again stops new requests at once; one the service has already begun to take goes on to its end."
 
 var (
 	integrationGitReplies = []reply{{status: 200, doc: "The service's answer, passed through as it comes.", raw: true}, badRequest,
-		fail(http.StatusForbidden, "The rules refuse the call, a person refused it, the token may not call it, or the service refused the request (403); the body, plain text, says which."),
+		fail(http.StatusForbidden, "The caller's key does not let it use the integration at the call's level, or the service refused the request (403); the body, plain text, says which."),
 		fail(http.StatusNotFound, "No such integration, it has no git form, the path is not git's smart HTTP on <owner>/<repo>.git, or the service has no such repository the token can see; the body says which."),
 		fail(http.StatusUnsupportedMediaType, "The request's Content-Type or Content-Encoding is not one git sends."),
 		fail(http.StatusTooManyRequests, "Too many git requests are under way: 16 of this turn or key, or 128 on this service; the body says which. Nothing left."),
@@ -67,8 +66,7 @@ func (a *API) integrationGit(w http.ResponseWriter, r *http.Request, id string) 
 		gitError(w, http.StatusBadRequest, "this path is for git itself: use it as a git remote, not through call_api")
 		return
 	}
-	// Its place is held until the request is over: while a person is asked,
-	// and until its upload and its answer have ended.
+	// Its place is held until its upload and its answer have ended.
 	free, full := a.gitPlaces.enter(callerOf(r))
 	if full != "" {
 		gitError(w, http.StatusTooManyRequests, full)
@@ -79,17 +77,19 @@ func (a *API) integrationGit(w http.ResponseWriter, r *http.Request, id string) 
 	defer leave()
 	r = r.WithContext(ctx)
 	c := callerOf(r)
+	// The refs list of a push is a read. It is asked as the push for a key that
+	// may not push: git shows why a refs list was refused, and of a push only 403.
 	part, kind := integration.GitRead, integration.KindRead
-	if rt.Push && (!rt.Refs || a.integrationForbids(c, integration.ToolName(rec.Name, integration.GitPush))) {
-		part, kind = integration.GitPush, integration.KindSend
+	if rt.Push && (!rt.Refs || !c.Decide(useOf(rec.Name, integration.KindWrite)).Allow) {
+		part, kind = integration.GitPush, integration.KindWrite
 	}
 	name := integration.ToolName(rec.Name, part)
-	if ok, res := a.gateIntegration(r, c, name, map[string]any{"repository": rt.Repo}, a.unready(c, rec)); !ok {
-		status := res.status
-		if status == 0 {
-			status = http.StatusForbidden
-		}
-		gitError(w, status, toolText(res))
+	if why := a.mayUse(c, rec, name, kind); why != nil {
+		gitError(w, http.StatusForbidden, why.Error+" The line: "+why.Rule)
+		return
+	}
+	if why := a.unready(c, rec); why != "" {
+		gitError(w, http.StatusBadGateway, why)
 		return
 	}
 	ic := a.newIntegrationCall(r, c, rec, name, kind)
@@ -249,18 +249,4 @@ func gitError(w http.ResponseWriter, status int, why string) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(status)
 	_, _ = io.WriteString(w, why+"\n")
-}
-
-// integrationForbids says the caller's rules refuse name outright.
-func (a *API) integrationForbids(c *caller, name string) bool {
-	act, err := a.integrationActorOf(c)
-	if err != nil {
-		return true // the gate answers why
-	}
-	if act.person {
-		return false
-	}
-	dec, _ := gateway.DecideTool(act.rules, name)
-	all, _ := gateway.DecideTool(act.rules, "tool:*")
-	return dec == gateway.Refuse || all == gateway.Refuse
 }

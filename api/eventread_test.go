@@ -81,6 +81,7 @@ func TestAnEventOfNoSessionIsReadByWhatItHolds(t *testing.T) {
 		{ID: "rules", Kind: event.SettingsChanged, Setting: "permissions", Keys: []string{"limits"}},
 		{ID: "secret", Kind: event.SecretSet, Secret: "model/openai"},
 		{ID: "integ", Kind: event.IntegrationAdded, Integration: "gh"},
+		{ID: "extra", Kind: event.IntegrationToolUnoffered, Integration: "gh", ToolName: "merge", ToolHints: &event.ToolHints{}},
 		{ID: "asked1", Kind: event.TurnAsked, Turn: x.t1, JobSession: x.s1},
 		{ID: "ended2", Kind: event.TurnEnded, Turn: x.t2, JobSession: x.s2},
 		{ID: "old1", Kind: event.TurnEnded, Turn: x.t1},
@@ -117,8 +118,10 @@ func TestAnEventOfNoSessionIsReadByWhatItHolds(t *testing.T) {
 		{"no getAgent on one removed", forbid("getAgent", "Agent::Gone"), without("gone", "lost", "new")},
 		{"no read of the session s1", forbid("read", "Session::"+x.s1), without("asked1", "old1", "on1", "cmd1", "ws1", "prev1", "drop1", "drop12", "lost", "new")},
 		{"no getPermissions", forbid("getPermissions", ""), without("rules", "lost", "new")},
-		{"no getIntegration", forbid("getIntegration", ""), without("integ", "lost", "new")},
-		{"reads alone", policy.Spec{Allow: []policy.Rule{{Action: "read"}}}, without("made", "refused", "secret", "lost", "new")},
+		{"no getIntegration", forbid("getIntegration", ""), without("integ", "extra", "lost", "new")},
+		// It says the service took a secret, which only one that may list them knows.
+		{"no permissions, as a Copy turn", forbid("permissions", ""), without("made", "refused", "secret", "extra", "lost", "new")},
+		{"reads alone", policy.Spec{Allow: []policy.Rule{{Action: "read"}}}, without("made", "refused", "secret", "extra", "lost", "new")},
 		{"the stream alone", policy.Spec{Allow: []policy.Rule{{Action: "streamEvents"}}}, "drop1 drop12"},
 	} {
 		if got := readsOf(t, x.env, c.spec, evs); got != c.want {

@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -121,11 +122,13 @@ func (f *fakeService) sent() []string {
 
 // integrationEnv is a tool gate env with an integrations store, a secret
 // store with no secret kept, a fake service, a Copy turn
-// (mcpWriteTok) and a Direct turn (intDirectTok). Its rules ask for
-// gh_git_push.
+// (mcpWriteTok) and a Direct turn (intDirectTok). Its Settings rules ask for the
+// push and forbid the tool and the read, and decide none of them.
 func integrationEnv(t *testing.T) (*env, *fakeService) {
 	t.Helper()
-	return integrationEnvWith(t, 50*time.Millisecond, func(p *settings.Policy) { p.Ask = []string{"tool:gh_git_push"} })
+	return integrationEnvWith(t, 50*time.Millisecond, func(p *settings.Policy) {
+		p.Ask, p.Forbid = []string{"tool:gh_git_push"}, []string{"tool:gh_get_me", "tool:gh_git_read"}
+	})
 }
 
 // integrationEnvWith is integrationEnv with its hold timeout and rules.
@@ -350,32 +353,23 @@ func TestIntegrationRemoteIsAPath(t *testing.T) {
 	}
 }
 
-// A key never has more than whoever made it (review 2 P1 3): the calls through
-// an integration of one a Direct agent's turn made, or of a key that key made,
-// are held to the rules a Direct turn takes, as the turn's own are: each forbid
-// refuses, an MCP tool and a path alike. The person's own key is not held to
-// them.
-func TestIntegrationKeyOfATurnHasNoMoreThanItsTurn(t *testing.T) {
-	e, f := integrationEnvWith(t, 50*time.Millisecond, func(p *settings.Policy) {
-		p.Forbid = []string{"tool:gh_get_me", "tool:gh_git_push"}
-	})
-	made := makeKeyAs(t, e, makeKeyAs(t, e, intDirectTok, "made by a turn").Key, "made by its key")
+// A key never has more than the keys above it: one a Direct agent's turn made,
+// or that key made, uses an integration as far as its whole chain does.
+func TestIntegrationKeyHasNoMoreThanTheKeysAbove(t *testing.T) {
+	e, f := integrationEnv(t)
 	addGH(t, e, f.srv.URL)
-	_, v := rpc(t, e, made.Key, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"gh_get_me","arguments":{}}}`)
-	if dig(v, "result", "isError") != true || f.toolCalls != 0 {
-		t.Fatalf("a forbidden call with a turn's key: %v, %d calls", v, f.toolCalls)
-	}
-	// A forbidden push is refused before its pack is read: nothing reaches
-	// the service.
+	above := keyWith(t, e, intDirectTok, "above", `"policy":{"forbid":[{"action":"use","on":"Integration::gh"}]}`)
+	made := keyWith(t, e, above.Key, "below", "")
 	before := f.requests
-	if code, raw := with(t, e, made.Key, "POST", "/api/v0/integrations/gh/git/o/r.git/git-receive-pack", "0000"); code != http.StatusForbidden || f.gitCalls != 0 || f.requests != before {
-		t.Fatalf("a forbidden push with a turn's key: %d %s, %d git calls, %d requests", code, raw, f.gitCalls, f.requests)
+	_, v := rpc(t, e, made.Key, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"gh_get_me","arguments":{}}}`)
+	if dig(v, "result", "isError") != true || !strings.Contains(fmt.Sprint(v), above.ID+" forbid use on Integration::gh") {
+		t.Fatalf("a call its maker may not make: %v", v)
 	}
-	if evs := intEvents(t, e, event.ToolRefused); len(evs) != 2 {
-		t.Fatalf("the refusals recorded: %+v", evs)
+	// A refused push is refused before its pack is read.
+	if code, raw := with(t, e, made.Key, "POST", "/api/v0/integrations/gh/git/o/r.git/git-receive-pack", "0000"); code != http.StatusForbidden || !strings.Contains(raw, above.ID+" forbid use on Integration::gh") || f.requests != before {
+		t.Fatalf("a push its maker may not make: %d %s, %d requests", code, raw, f.requests-before)
 	}
-	_, v = rpc(t, e, token, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"gh_get_me","arguments":{}}}`)
-	if dig(v, "result", "isError") == true || f.toolCalls != 1 {
+	if _, v = rpc(t, e, token, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"gh_get_me","arguments":{}}}`); dig(v, "result", "isError") == true || f.toolCalls != 1 {
 		t.Fatalf("the person's own call: %v", v)
 	}
 }

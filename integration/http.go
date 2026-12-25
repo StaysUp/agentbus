@@ -173,9 +173,3 @@ func setGiven(w http.ResponseWriter, media string) {
 	}
 	w.Header().Set("Cache-Control", "no-cache")
 }
-
-// PassArgs are what a pass-through does, as the arguments its gate decides
-// on and an approval shows: the path. Never a header or the body's data.
-func PassArgs(rest string) map[string]any {
-	return map[string]any{"path": rest}
-}

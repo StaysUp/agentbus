@@ -118,9 +118,9 @@ type Run struct {
 	Integration string `json:"integration,omitempty" doc:"The integration whose server the call goes to. Present only when kind is integration."`
 	Tool        string `json:"tool,omitempty" doc:"The tool's name at the integration's server. Present only when kind is integration."`
 	// IntegrationKind is what the tool does, from its package: tool:read,
-	// tool:send or tool:delete. A fact for the record and MCP's hints, never
-	// a grant: the rules decide a call by the tool's name.
-	IntegrationKind string `json:"integration_kind,omitempty" doc:"What the tool does, from the integration's package: tool:read, tool:send or tool:delete. Present only when kind is integration. The rules still decide each call by the tool's name."`
+	// tool:write, tool:send or tool:delete. The caller's key decides at its
+	// level whether the tool is listed (integration.Level).
+	IntegrationKind string `json:"integration_kind,omitempty" doc:"What the tool does, from the integration's package: tool:read, tool:write, tool:send or tool:delete. Present only when kind is integration. The caller's key decides at that level, read, write, send or delete: use on Integration::<integration>."`
 }
 
 // App is one Arazzo workflow: ordered steps over AgentBus API operations, each

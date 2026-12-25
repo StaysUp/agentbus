@@ -130,9 +130,11 @@ var actions = map[string]Level{
 	"updateKey":           Permissions,
 }
 
-// Use is the one action of an outside thing: a tool of an integration, a
-// model. It has no level of its own: each call is filed under the level its
-// package gives it, which the caller of Decide hands in (Ask.Level).
+// Use is the one action of an outside thing: an integration, by its tools, its
+// HTTP paths and its git; later a model. It has no level of its own: each call is
+// filed under the level its package gives it, which the caller of Decide hands in
+// (Ask.Level). The routes that carry such calls (integrationGet and the like) are
+// actions of their own, at read, as the tool server's is.
 const Use = "use"
 
 // useLevels are the levels a call of use can have.

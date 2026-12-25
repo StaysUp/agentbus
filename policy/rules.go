@@ -269,9 +269,9 @@ func (s Spec) Warnings(exists Exists) []string {
 		switch {
 		case !slices.Contains(ResourceTypes, typ):
 			warn(field, strconv.Quote(typ)+" is no type AgentBus knows ("+strings.Join(ResourceTypes, ", ")+"); it matches nothing")
-		case typ == Integration && (action == "createIntegration" || action == "removeIntegration" || action == Permissions.String()):
-		case typ == Integration:
-			warn(field, "this release decides on an Integration only who adds or removes one (createIntegration, removeIntegration, or permissions); this line is kept and not applied")
+		case typ == Integration && !onIntegration(action):
+			warn(field, action+" is decided on no Integration: use, a level, createIntegration and removeIntegration are; the line is kept and not applied")
+		case typ == Integration && (action == "createIntegration" || action == Permissions.String()): // for one not added yet too
 		case typ == Model || typ == Folder || typ == Box:
 			warn(field, "this release decides nothing on "+typ+" yet; it is kept and not applied")
 		case hasStar(parts(name, true)) || exists == nil:
@@ -287,8 +287,8 @@ func (s Spec) Warnings(exists Exists) []string {
 			switch {
 			case !knownAction(r.Action):
 				warn(f+".action", strconv.Quote(r.Action)+" is no action AgentBus knows; the line matches nothing")
-			case r.Action == "box" || r.Action == Use && r.On == "":
-				warn(f+".action", "this release does not decide "+r.Action+" yet; the line is kept and not applied")
+			case r.Action == "box":
+				warn(f+".action", "this release does not decide box yet; the line is kept and not applied")
 			}
 			if r.On != "" {
 				object(r.Action, f+".on", r.On)
@@ -312,6 +312,13 @@ func (s Spec) Warnings(exists Exists) []string {
 		}
 	}
 	return out
+}
+
+// onIntegration says some call asks action, or an action filed under it, on an
+// integration.
+func onIntegration(action string) bool {
+	_, level := LevelOf(action)
+	return level || action == Use || action == "createIntegration" || action == "removeIntegration"
 }
 
 // Naming are the lines of s, as text (forbid startTurn on Agent::X), that

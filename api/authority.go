@@ -16,6 +16,9 @@ package api
 // Every refusal by Decide is answered with one 403 shape and recorded once as
 // action.refused (refuse).
 //
+// A call through an integration is one action, use, on Integration::<name>, at
+// the level of the call's kind (integrations.go, useOf).
+//
 // Where a turn reaches is still its mode's until 0.7.4 (agentLimits): a
 // Direct turn reaches every workspace, a Copy or Sandbox turn its own
 // workspace and the workspaces its session made, and never applies. A turn
@@ -198,7 +201,7 @@ const (
 // but for one like it within a minute (refusalCounts). The line is the policy's own words and the object a name the route
 // checked: neither quotes a header, and no secret is in either.
 func (a *API) refuse(w http.ResponseWriter, c *caller, ask policy.Ask, d policy.Decision) {
-	a.recordRefusal(c, ask, d)
+	a.recordRefusal(c, ask, d, "")
 	writeJSON(w, http.StatusForbidden, a.refusalOf(c, ask, d))
 }
 
@@ -206,7 +209,8 @@ func (a *API) refuse(w http.ResponseWriter, c *caller, ask policy.Ask, d policy.
 func (a *API) refusalOf(c *caller, ask policy.Ask, d policy.Decision) Error {
 	what := ask.Action
 	if what == policy.Use {
-		what = ask.Level.String()
+		_, name, _ := strings.Cut(ask.On, "::")
+		what = "use " + name + " at level " + ask.Level.String()
 	}
 	why := d.Rule
 	switch {
@@ -244,20 +248,24 @@ func (a *API) calls(c *caller) string {
 
 // recordRefusal records a refusal by policy.Decide as action.refused, for
 // refuse, and for a route that answers without the refused part, such as a
-// models list asked to refresh that serves what is kept.
-func (a *API) recordRefusal(c *caller, ask policy.Ask, d policy.Decision) {
+// models list asked to refresh that serves what is kept. tool is the call of a use,
+// such as github_git_push, or "".
+func (a *API) recordRefusal(c *caller, ask policy.Ask, d policy.Decision, tool string) {
 	if a.cfg.Store == nil {
 		return
 	}
 	r := a.refusalOf(c, ask, d)
-	who := c.Turn
+	who, kind := c.Turn, ""
 	if who == "" {
 		who = c.KeyID
 	}
+	if ask.Action == policy.Use {
+		kind = "tool:" + ask.Level.String()
+	}
 	a.refused.note(a.cfg.Now(), func(left int) error {
-		return a.recordChanged(event.Event{Kind: event.ActionRefused, Action: r.Action, Resource: r.On, Rule: r.Rule, PolicySide: r.Side, PolicyChain: r.Chain, Repeats: left, By: jobs.EventBy(c.actor())},
+		return a.recordChanged(event.Event{Kind: event.ActionRefused, Action: r.Action, Resource: r.On, Rule: r.Rule, PolicySide: r.Side, PolicyChain: r.Chain, ToolName: tool, IntegrationKind: kind, Repeats: left, By: jobs.EventBy(c.actor())},
 			"action.refused action=%s", ask.Action)
-	}, who, r.Action, r.On, r.Rule)
+	}, who, r.Action, r.On, r.Rule, tool, kind)
 }
 
 // toolRules are c's allow, ask and forbid lists, as the tool gate reads them.

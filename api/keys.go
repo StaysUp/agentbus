@@ -457,6 +457,12 @@ func (a *API) existsFor(c *caller) policy.Exists {
 			}
 			_, found, err := a.workspaceOf(name)
 			return found, err == nil
+		case policy.Integration:
+			if a.cfg.Integrations == nil || !reads("getIntegration", policy.Ask{}) {
+				return false, false
+			}
+			_, kept := a.cfg.Integrations.Get(name)
+			return kept, true
 		case policy.KeyType:
 			if a.cfg.Keys == nil || !reads("getKey", ask) {
 				return false, false

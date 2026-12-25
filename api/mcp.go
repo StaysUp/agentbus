@@ -158,7 +158,7 @@ func (a *API) mcp(w http.ResponseWriter, r *http.Request) {
 		}
 		st, ok := a.servedByName(p.Name)
 		if !ok {
-			res, theirs, err := a.unserved(r, callerOf(r), p.Name, p.Arguments)
+			res, theirs, err := a.unserved(callerOf(r), p.Name)
 			if err != nil {
 				res = toolFail("the integration that has this name could not be read; try again")
 			}
@@ -207,9 +207,8 @@ func (a *API) toolList(r *http.Request) []mcpTool {
 	for _, st := range a.toolSnap.Load().list {
 		title := ""
 		if st.def.Run.Kind == toolreg.RunIntegration {
-			// STOPGAP until policy on keys: listed to a turn whose rules
-			// allow the tool by name (integrations.go).
-			if !usable[st.def.Run.Integration] || !a.integrationListed(c, st.def.Name) {
+			// Listed when the call itself would be let through.
+			if !usable[st.def.Run.Integration] || !c.Decide(useOf(st.def.Run.Integration, st.def.Run.IntegrationKind)).Allow {
 				continue
 			}
 		} else if st.rt == nil {
@@ -328,8 +327,8 @@ func (a *API) callTool(r *http.Request, st servedTool, args map[string]any, call
 		return a.runCall(r, st, args)
 	}
 	if st.def.Run.Kind == toolreg.RunIntegration {
-		// One tool of an integration's server, with its secret, gated by
-		// its name (integrations.go).
+		// One tool of an integration's server, with its secret, decided by
+		// the caller's key (integrations.go).
 		return a.runIntegration(r, st, args)
 	}
 	fail := func(msg string) toolResult {

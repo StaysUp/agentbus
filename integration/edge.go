@@ -25,6 +25,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -386,8 +388,53 @@ type Listed struct {
 	Record  Record
 	Missing []string // the package names them, the server did not list them
 	Refused []string // listed with a credential in their description or schema
-	Status  int
-	Bytes   int64
+	// Unoffered are the tools the server listed and the package does not
+	// name: for the record alone.
+	Unoffered []Unoffered
+	Status    int
+	Bytes     int64
+}
+
+// Unoffered is a tool a server lists that its package does not name, so no turn
+// is offered it: its name there, and MCP's hints as the server gave them. A hint
+// is the server's claim. Nothing is decided by one.
+type Unoffered struct {
+	Name  string
+	Hints Hints
+}
+
+// Hints are MCP's tool annotations that say what a tool does. Absent
+// destructive and open-world hints stay absent: the protocol gives them
+// defaults, which are not the server's word.
+type Hints struct {
+	ReadOnly    bool
+	Destructive *bool
+	Idempotent  bool
+	OpenWorld   *bool
+}
+
+// unofferedShape is a tool's name as MCP writes one. One of another shape is
+// left out of the record, as text of the service's that is no name.
+var unofferedShape = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
+
+// unoffered are the tools of listed that rec does not name, by name, at most
+// MaxTools. A name that holds a credential AgentBus knows, or looks like one, is
+// left out.
+func unoffered(rec Record, listed map[string]*mcp.Tool) []Unoffered {
+	var out []Unoffered
+	for name, t := range listed {
+		if slices.ContainsFunc(rec.MCP.Tools, func(s ServerTool) bool { return s.Name == name }) ||
+			!unofferedShape.MatchString(name) || redact.Known.Hide(name) != name || redact.String(name) != name {
+			continue
+		}
+		u := Unoffered{Name: name}
+		if a := t.Annotations; a != nil {
+			u.Hints = Hints{ReadOnly: a.ReadOnlyHint, Destructive: a.DestructiveHint, Idempotent: a.IdempotentHint, OpenWorld: a.OpenWorldHint}
+		}
+		out = append(out, u)
+	}
+	slices.SortFunc(out, func(a, b Unoffered) int { return strings.Compare(a.Name, b.Name) })
+	return out[:min(len(out), MaxTools)]
 }
 
 // ListTools reads the tools rec's server lists, with the secret: each tool
@@ -462,7 +509,7 @@ func (e *Edge) ListTools(ctx context.Context, rec Record) (Listed, error) {
 		m.Tools = append(m.Tools, t)
 	}
 	out.MCP = &m
-	l.Record = out
+	l.Record, l.Unoffered = out, unoffered(rec, listed)
 	return sent(l), nil
 }
 

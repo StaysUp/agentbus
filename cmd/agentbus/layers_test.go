@@ -106,7 +106,8 @@ func TestPackageLayers(t *testing.T) {
 		// it and integration writes it, and neither may use the other.
 		{[]string{"integrationrow"}, anything},
 		// integration, the integrations block, uses credentials (the one
-		// place a secret goes on a call) and redact, and nothing of the
+		// place a secret goes on a call), redact and policy (a kind's level),
+		// and nothing of the
 		// turn, queue, record or folder side: it is control's edge to
 		// another service.
 		{[]string{"integration"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",

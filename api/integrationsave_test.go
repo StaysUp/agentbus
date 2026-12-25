@@ -21,7 +21,6 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/integration"
 	"github.com/staysup/agentbus/queue"
-	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 	"github.com/staysup/agentbus/testwait"
 )
@@ -194,11 +193,11 @@ func TestAnAddTakesNoSecretKeptBefore(t *testing.T) {
 	}
 }
 
-// With no secret a call is refused before a person is asked and before anything
+// With no secret a call is refused before anything
 // is sent or recorded as a call, in words that say what to do and who can: a
 // tool's, git's and a path's. A Copy turn reads the one fixed reason.
 func TestAnIntegrationWithNoSecretTakesNoCall(t *testing.T) {
-	e, f := integrationEnvWith(t, time.Hour, func(p *settings.Policy) { p.Ask = []string{"tool:gh_get_me", "tool:gh_git_read"} })
+	e, f := integrationEnv(t)
 	path := "  http:\n    endpoint: " + f.srv.URL + "/api\n    auth: bearer\n    paths:\n      - {name: get_repo, method: GET, match: \"repos/*/*\", kind: tool:read}\n"
 	bundle(t, e, map[string]string{"gh": ghGit(f.srv.URL) + path})
 	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", addGHBody); code != http.StatusCreated {
@@ -222,8 +221,8 @@ func TestAnIntegrationWithNoSecretTakesNoCall(t *testing.T) {
 				}
 			}
 		}
-		if f.requests != sent || len(intEvents(t, e, event.IntegrationRequested)) != calls || len(intEvents(t, e, event.ApprovalRequested)) != 0 {
-			t.Errorf("%s: %d requests sent, %d calls recorded, or a person was asked", when, f.requests-sent, len(intEvents(t, e, event.IntegrationRequested))-calls)
+		if f.requests != sent || len(intEvents(t, e, event.IntegrationRequested)) != calls {
+			t.Errorf("%s: %d requests sent, %d calls recorded", when, f.requests-sent, len(intEvents(t, e, event.IntegrationRequested))-calls)
 		}
 	}
 	check("never set")
@@ -871,45 +870,19 @@ func TestAnIntegrationKeepsItsNames(t *testing.T) {
 	}
 }
 
-// holdCall calls gh_get_me as a turn whose rules ask a person, and comes back
-// once it is held: what it answers in the end, and the approval it waits for.
-func holdCall(t *testing.T, e *env) (<-chan string, string) {
-	t.Helper()
-	held := make(chan string, 1)
-	go func() {
-		q := e.req(t, "POST", "/api/v0/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"gh_get_me","arguments":{}}}`))
-		q.Header.Set("Authorization", "Bearer "+mcpWriteTok)
-		resp, err := http.DefaultClient.Do(q)
-		if err != nil {
-			held <- err.Error()
-			return
-		}
-		defer resp.Body.Close()
-		b, _ := io.ReadAll(resp.Body)
-		held <- string(b)
-	}()
-	var asks []event.Event
-	testwait.Until(t, "the call is held", func() bool {
-		asks = intEvents(t, e, event.ApprovalRequested)
-		return len(asks) == 1
-	})
-	return held, asks[0].Approval
-}
-
-// A call that started while its tool was served, and one a person is asked
-// about, send nothing once the integration serves the tool no more.
+// A call that started while its tool was served sends nothing once the integration
+// serves the tool no more.
 func TestALateCallOfAToolNotServedSendsNothing(t *testing.T) {
 	var f *fakeService
 	var says atomic.Value
 	says.Store("The service's.")
-	e, f := integrationEnvWith(t, time.Hour, func(p *settings.Policy) { p.Ask = []string{"tool:gh_get_me"} })
+	e, f := integrationEnv(t)
 	front := httptest.NewServer(listing(&f, &says, nil))
 	t.Cleanup(front.Close)
 	addGH(t, e, front.URL)
 	was, _ := e.api.servedByName("gh_get_me")
 	r := e.req(t, "POST", "/api/v0/tools", nil)
 	r = r.WithContext(context.WithValue(r.Context(), callerKey{}, &caller{}))
-	held, ask := holdCall(t, e)
 	// Its record as it is but for the tool: only the rule of what is served
 	// stops the call, not the version of the secret.
 	rec, _ := e.api.cfg.Integrations.Get("gh")
@@ -919,12 +892,7 @@ func TestALateCallOfAToolNotServedSendsNothing(t *testing.T) {
 	if err := e.api.keepTools(r, rec); err != nil {
 		t.Fatal(err)
 	}
-	e.api.changed(event.Event{Kind: event.ApprovalDecided, Session: "s1", Turn: "t_1", Approval: ask, Text: "allowed once by a person"}, "")
-	const words = "no longer offers this tool"
-	if got := testwait.Recv(t, "the held call's end", held); !strings.Contains(got, words) {
-		t.Errorf("the held call: %s", got)
-	}
-	if res := e.api.runIntegration(r, was, nil); !res.IsError || !strings.Contains(res.Content[0].Text, words) {
+	if res := e.api.runIntegration(r, was, nil); !res.IsError || !strings.Contains(res.Content[0].Text, "no longer offers this tool") {
 		t.Errorf("a late call: %+v", res)
 	}
 	if f.toolCalls != 0 {
@@ -932,45 +900,27 @@ func TestALateCallOfAToolNotServedSendsNothing(t *testing.T) {
 	}
 }
 
-// A call held for a person while its integration is removed and another added
-// by its name sends nothing once allowed, to either: the person allowed the
-// first one's call. The version of the secret is the same here, as with two
-// that take none, so only the integration's identity stops it.
-func TestAHeldCallNeverOutlivesItsIntegration(t *testing.T) {
-	e, f := integrationEnvWith(t, time.Hour, func(p *settings.Policy) { p.Ask = []string{"tool:gh_get_me"} })
-	addGH(t, e, f.srv.URL)
-	held, ask := holdCall(t, e)
-	rec, _ := e.api.cfg.Integrations.Get("gh")
-	if err := e.api.cfg.Integrations.Remove(integration.Caller{}, "gh", nil); err != nil {
-		t.Fatal(err)
-	}
-	rec.Added = rec.Added.Add(time.Second)
-	if err := e.api.cfg.Integrations.Add(integration.Caller{}, rec, nil); err != nil {
-		t.Fatal(err)
-	}
-	e.api.changed(event.Event{Kind: event.ApprovalDecided, Session: "s1", Turn: "t_1", Approval: ask, Text: "allowed once by a person"}, "")
-	if got := testwait.Recv(t, "the held call's end", held); !strings.Contains(got, "no longer offers this tool") || f.toolCalls != 0 {
-		t.Errorf("the held call: %s; %d calls reached the service", got, f.toolCalls)
-	}
-}
-
-// A turn whose rules forbid an integration's calls reads the same refusal
-// whether its secret is set or not.
+// A caller whose key forbids an integration reads the same refusal whether its
+// secret is set or not.
 func TestAForbiddenCallTellsNothingOfTheSecret(t *testing.T) {
-	e, f := integrationEnvWith(t, time.Hour, func(p *settings.Policy) { p.Forbid = []string{"tool:gh_get_me", "tool:gh_git_read"} })
-	bundle(t, e, map[string]string{"gh": ghGit(f.srv.URL)})
+	e, f := integrationEnv(t)
+	path := "  http:\n    endpoint: " + f.srv.URL + "/api\n    auth: bearer\n    paths:\n      - {name: get_repo, method: GET, match: \"repos/*/*\", kind: tool:read}\n"
+	bundle(t, e, map[string]string{"gh": ghGit(f.srv.URL) + path})
 	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", addGHBody); code != http.StatusCreated {
 		t.Fatalf("add: %d %s", code, raw)
 	}
+	no := keyWith(t, e, token, "no gh", `"policy":{"forbid":[{"action":"use","on":"Integration::gh"},{"action":"permissions"}]}`)
 	reads := func() string {
-		_, v := rpc(t, e, mcpWriteTok, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"gh_get_me","arguments":{}}}`)
-		code, git := with(t, e, mcpWriteTok, "GET", "/api/v0/integrations/gh/git/o/r.git/info/refs?service=git-upload-pack", "")
-		other, none := with(t, e, mcpWriteTok, "GET", "/api/v0/integrations/gh/git/x", "")
-		return fmt.Sprint(v, code, git, other, none)
+		_, v := rpc(t, e, no.Key, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"gh_get_me","arguments":{}}}`)
+		_, list := rpc(t, e, no.Key, `{"jsonrpc":"2.0","id":4,"method":"tools/list"}`)
+		code, git := with(t, e, no.Key, "GET", "/api/v0/integrations/gh/git/o/r.git/info/refs?service=git-upload-pack", "")
+		passed, answer := with(t, e, no.Key, "GET", "/api/v0/integrations/gh/http/repos/o/r", "")
+		other, none := with(t, e, no.Key, "GET", "/api/v0/integrations/gh/git/x", "")
+		return fmt.Sprint(v, list, code, git, passed, answer, other, none)
 	}
 	before := reads()
 	saveSecret(t, e, token, intMarked)
-	if after := reads(); before != after || !strings.Contains(before, "Refused by the AgentBus gateway") {
+	if after := reads(); before != after || strings.Count(before, no.ID+" forbid use on Integration::gh") != 3 {
 		t.Errorf("before the secret is set it reads\n%s\nand after\n%s", before, after)
 	}
 }

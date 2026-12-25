@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -202,11 +203,11 @@ func mustEdgeGit(t *testing.T, dir string, args ...string) string {
 
 // The test of 0.7.2 item 1, across processes: control and a separate
 // runner. The person saves the secret integration/github, which adds the
-// github package's integration, pointed at a fake GitHub. A turn whose rules allow
-// the github_* tools lists them and opens a pull request: the call reaches
+// github package's integration, pointed at a fake GitHub. A turn whose key narrows
+// nothing lists its tools and opens a pull request: the call reaches
 // the fake with the secret and without the turn's token, and the record
-// holds integration.requested before integration.completed, kind tool:send,
-// secret integration/github. A turn whose rules do not allow them does not
+// holds integration.requested before integration.completed, kind tool:write,
+// secret integration/github. A turn whose key forbids it does not
 // list them. git's own push through the edge lands a commit with a deleted,
 // a binary and an executable file (TestXProcGitOperations does the rest of
 // git). With the secret removed a call
@@ -339,38 +340,29 @@ func newEdgeFixture(t *testing.T, agentEnv ...string) *edgeFixture {
 	return f
 }
 
-// setRules sets the policy's allow list to allow, with no tool:* and no
-// tool:github_* rule of before, and its forbid list to forbid.
-func (f *edgeFixture) setRules(t *testing.T, allow, forbid []string) {
+// agent saves an agent of mode whose own key holds the lines spec, and answers
+// its id.
+func (f *edgeFixture) agent(t *testing.T, name, mode string, spec map[string]any) string {
 	t.Helper()
-	code, raw := f.x.get("/api/v0/settings/permissions")
-	if code != 200 {
-		t.Fatalf("permissions: %d %s", code, raw)
+	code, raw := f.x.post("/api/v0/agents", map[string]any{"name": name, "mode": mode, "harness": "claude", "access": "subscription", "policy": spec})
+	var a struct{ ID string }
+	if code != 201 || json.Unmarshal(raw, &a) != nil || a.ID == "" {
+		t.Fatalf("save agent %s: %d %s", name, code, raw)
 	}
-	var p map[string]any
-	json.Unmarshal(raw, &p)
-	delete(p, "not_applying")
-	list := []any{}
-	if a, ok := p["allow"].([]any); ok {
-		for _, r := range a {
-			// tool:*, the default, allows every tool, these too: the
-			// rules here name each tool or none.
-			if s, _ := r.(string); !strings.HasPrefix(s, "tool:github_") && s != "tool:*" {
-				list = append(list, r)
-			}
+	return a.ID
+}
+
+// forbids is a policy that forbids each line, an action and its object.
+func forbids(lines ...[2]string) map[string]any {
+	var out []any
+	for _, l := range lines {
+		r := map[string]any{"action": l[0]}
+		if l[1] != "" {
+			r["on"] = l[1]
 		}
+		out = append(out, r)
 	}
-	for _, r := range allow {
-		list = append(list, r)
-	}
-	p["allow"] = list
-	p["forbid"] = forbid
-	if forbid == nil {
-		p["forbid"] = []string{}
-	}
-	if code, raw := f.x.do("PUT", "/api/v0/settings/permissions", p); code != 200 {
-		t.Fatalf("set permissions: %d %s", code, raw)
-	}
+	return map[string]any{"forbid": out}
 }
 
 // turn starts a turn in a workspace of mode and waits for its agent's
@@ -378,9 +370,15 @@ func (f *edgeFixture) setRules(t *testing.T, allow, forbid []string) {
 // is written.
 func (f *edgeFixture) turn(t *testing.T, mode string) (turnStart, fakeReport) {
 	t.Helper()
+	return f.turnOf(t, "claude", mode)
+}
+
+// turnOf is turn, of a saved agent.
+func (f *edgeFixture) turnOf(t *testing.T, agent, mode string) (turnStart, fakeReport) {
+	t.Helper()
 	os.Remove(f.report)
 	os.Remove(f.release)
-	code, st := f.x.startTurnX(map[string]any{"agent": "claude", "folder_ref": f.fs[0].Ref, "machine": f.fs[0].Machine, "prompt": "work", "mode": mode})
+	code, st := f.x.startTurnX(map[string]any{"agent": agent, "folder_ref": f.fs[0].Ref, "machine": f.fs[0].Machine, "prompt": "work", "mode": mode})
 	if code/100 != 2 || st.Turn == "" {
 		t.Fatalf("start: %d %+v", code, st)
 	}
@@ -417,7 +415,6 @@ func hasName(list []string, n string) bool {
 func TestXProcAnIntegrationAddedThenConfigured(t *testing.T) {
 	t.Parallel()
 	f := addedEdgeFixture(t)
-	f.setRules(t, []string{"tool:github_get_me", "tool:github_git_read"}, nil)
 	st, rep := f.turn(t, "copy")
 	call := func() (string, bool) {
 		return callText(mcpCall(t, rep.ToolsBase, rep.ToolsToken, "tools/call", map[string]any{"name": "github_get_me", "arguments": map[string]any{}}))
@@ -466,11 +463,6 @@ func TestXProcGitHubThroughTheEdge(t *testing.T) {
 	added := struct{ Remote string }{f.remote}
 	release := f.release
 
-	// The rules: builders may open pull requests and push agent/* without
-	// asking (his answer 4), by name: the stopgap until policy on keys.
-	allow := []string{"tool:github_get_me", "tool:github_create_pull_request", "tool:github_git_read", "tool:github_git_push"}
-	setRules := func(allow []string) { f.setRules(t, allow, nil) }
-	setRules(allow)
 	turn := func() (turnStart, fakeReport) { return f.turn(t, "sandbox") }
 	has := hasName
 	st, rep := turn()
@@ -546,7 +538,7 @@ func TestXProcGitHubThroughTheEdge(t *testing.T) {
 		case "integration.completed":
 			done1 = i
 			by, _ := e["by"].(map[string]any)
-			if e["integration_kind"] != "tool:send" || e["secret"] != "integration/github" || e["integration"] != "github" || e["status"] != float64(200) ||
+			if e["integration_kind"] != "tool:write" || e["secret"] != "integration/github" || e["integration"] != "github" || e["status"] != float64(200) ||
 				e["repository"] != "o/other" || e["error"] != nil || by["kind"] != "agent" || by["turn"] != st.Turn {
 				t.Errorf("integration.completed: %v", e)
 			}
@@ -559,7 +551,7 @@ func TestXProcGitHubThroughTheEdge(t *testing.T) {
 	for _, e := range events {
 		by, _ := e["by"].(map[string]any)
 		if e["kind"] == "integration.completed" && e["tool_name"] == "github_git_push" && e["repository"] == "o/r" && e["status"] == float64(200) &&
-			e["integration_kind"] == "tool:send" && by["turn"] == st.Turn {
+			e["integration_kind"] == "tool:write" && by["turn"] == st.Turn {
 			sent, _ := e["integration_sent_bytes"].(float64)
 			got, _ := e["integration_bytes"].(float64)
 			pushed = sent > 100 && got > 0
@@ -600,15 +592,14 @@ func TestXProcGitHubThroughTheEdge(t *testing.T) {
 		return strings.Contains(string(b), `"state":"completed"`) || strings.Contains(string(b), `"state":"failed"`)
 	})
 
-	// A turn whose rules do not allow the github tools does not list them.
-	setRules(nil)
-	os.Remove(release)
-	st2, rep2 := turn()
+	// Set again, a turn whose agent's key may not use it lists none of its tools.
+	x.saveSecret(t, "integration/github", ghMarked)
+	no := f.agent(t, "Nothing there", "sandbox", forbids([2]string{"use", "Integration::github"}))
+	st2, rep2 := f.turnOf(t, no, "sandbox")
 	if listed := listedTools(t, rep2.ToolsBase, rep2.ToolsToken); has(listed, "github_create_pull_request") || has(listed, "github_get_me") {
-		_, perm := x.get("/api/v0/settings/permissions")
-		t.Fatalf("a turn the rules do not allow lists %v (rules %s; first token %v)", listed, perm, rep2.ToolsToken == tok)
+		t.Fatalf("a turn whose key forbids it lists %v", listed)
 	}
-	os.WriteFile(release, nil, 0o600)
+	f.endTurn(t, st2)
 	_, b := x.get("/api/v0/sessions/" + st2.Session + "/events")
 	var page struct {
 		Store string `json:"store"`
@@ -643,42 +634,77 @@ func TestXProcGitHubThroughTheEdge(t *testing.T) {
 	}
 }
 
-// A forbid applies in every mode (review P1 1; his decision, 2026-12-21:
-// policy alone decides, and forbid wins). With the default allow of tool:*
-// and the github tools forbidden by name, a Copy turn and a Direct turn on
-// a separate runner list none of them, a call of one is refused, and git
-// through the edge is refused too: nothing reaches the fake GitHub.
-func TestXProcForbidReachesCopyAndDirect(t *testing.T) {
+// An agent's own key decides what its turns do through an integration, in every
+// mode, with the turn on a separate runner: control reads the lines, whatever the
+// runner is. With the lines of the agent packages an agent reads, pushes and opens
+// pull requests, as with none. One that may not write there lists the read tools
+// alone, clones and does not push; one that may not use it does nothing there.
+// Each refusal is one action.refused with its line, none waits for a person, and
+// nothing refused reaches the service.
+func TestXProcAnAgentsKeyDecidesItsIntegrations(t *testing.T) {
 	t.Parallel()
 	f := newEdgeFixture(t)
-	forbid := []string{"tool:github_get_me", "tool:github_create_pull_request", "tool:github_git_read", "tool:github_git_push"}
-	f.setRules(t, []string{"tool:*"}, forbid)
-	for _, mode := range []string{"copy", "direct"} {
-		st, rep := f.turn(t, mode)
+	const gh = "Integration::github"
+	packaged := forbids([2]string{"delete"}, [2]string{"send"}, [2]string{"permissions"}, [2]string{"applyWorkspace"})
+	for _, c := range []struct {
+		name, mode  string
+		spec        map[string]any
+		read, write string // the line that refuses it; "" when it goes
+	}{
+		{"Packaged", "copy", packaged, "", ""},
+		{"Reads there", "copy", forbids([2]string{"write", gh}), "", "forbid write on " + gh},
+		{"Direct reader", "direct", forbids([2]string{"write", gh}), "", "forbid write on " + gh},
+		{"Not there", "direct", forbids([2]string{"use", gh}), "forbid use on " + gh, "forbid use on " + gh},
+	} {
+		id := f.agent(t, c.name, c.mode, c.spec)
+		key := agentKeyOf(t, f.x, id)
+		st, rep := f.turnOf(t, id, c.mode)
 		listed := listedTools(t, rep.ToolsBase, rep.ToolsToken)
-		if hasName(listed, "github_get_me") || hasName(listed, "github_create_pull_request") || !hasName(listed, "call_api") {
-			t.Fatalf("%s: a turn lists %v", mode, listed)
+		if hasName(listed, "github_get_me") != (c.read == "") || hasName(listed, "github_create_pull_request") != (c.write == "") || !hasName(listed, "call_api") {
+			t.Errorf("%s: a turn lists %v", c.name, listed)
 		}
-		v := mcpCall(t, rep.ToolsBase, rep.ToolsToken, "tools/call", map[string]any{"name": "github_get_me", "arguments": map[string]any{}})
-		if text, isErr := callText(v); !isErr || !strings.Contains(text, "tool:github_get_me") {
-			t.Fatalf("%s: a forbidden call: %v %s", mode, isErr, text)
+		var want []string // the refusals it is due, each a call and its kind
+		check := func(what, line, kind string, ok bool, out string, sent func() int, before int) {
+			t.Helper()
+			if ok != (line == "") || line != "" && (!strings.Contains(out, key+" "+line) || sent() != before) {
+				t.Errorf("%s: %s: %v %s; %d reached the service", c.name, what, ok, out, sent()-before)
+			}
+			if line != "" {
+				want = append(want, what+" "+kind+" "+key+" "+line)
+			}
 		}
-		// git's fetch, by the same rule's name.
+		headers := func() int { f.gh.mu.Lock(); defer f.gh.mu.Unlock(); return len(f.gh.headers) }
+		for _, call := range []struct{ tool, line, kind string }{{"github_get_me", c.read, "tool:read"}, {"github_create_pull_request", c.write, "tool:write"}} {
+			before := headers()
+			text, isErr := callText(mcpCall(t, rep.ToolsBase, rep.ToolsToken, "tools/call", map[string]any{"name": call.tool, "arguments": map[string]any{}}))
+			check(call.tool, call.line, call.kind, !isErr, text, headers, before)
+		}
+		remote, auth := f.x.base+f.remote+"o/r.git", "http.extraHeader=Authorization: Bearer "+rep.ToolsToken
 		work := filepath.Join(t.TempDir(), "w")
-		out, ok := edgeGit(t, filepath.Dir(work), "-c", "http.extraHeader=Authorization: Bearer "+rep.ToolsToken, "clone", "-q", f.x.base+f.remote+"o/r.git", work)
-		if ok || !strings.Contains(out, "403") {
-			t.Fatalf("%s: a forbidden clone: %v %s", mode, ok, out)
+		before := headers()
+		out, ok := edgeGit(t, filepath.Dir(work), "-c", auth, "clone", "-q", remote, work)
+		check("github_git_read", c.read, "tool:read", ok, out, headers, before)
+		if !ok {
+			mustEdgeGit(t, filepath.Dir(work), "clone", "-q", f.bare, work)
 		}
+		mustEdgeGit(t, work, "commit", "-q", "--allow-empty", "-m", "x")
+		before = headers()
+		out, ok = edgeGit(t, work, "-c", auth, "push", remote, "HEAD:refs/heads/agent/"+id)
+		check("github_git_push", c.write, "tool:write", ok, out, headers, before)
 		f.endTurn(t, st)
-	}
-	f.gh.mu.Lock()
-	defer f.gh.mu.Unlock()
-	if len(f.gh.calls) != 0 {
-		t.Errorf("a forbidden call reached the fake GitHub: %v", f.gh.calls)
-	}
-	for _, h := range f.gh.headers {
-		if strings.Contains(h, "x-access-token") || strings.HasPrefix(h, "Basic ") {
-			t.Error("git reached the fake GitHub")
+		var got []string
+		for _, e := range f.x.refusedOnControl() {
+			if e.By != nil && e.By.Turn == st.Turn {
+				got = append(got, e.ToolName+" "+e.IntegrationKind+" "+e.Rule)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: refused in the record %q, want %q", c.name, got, want)
+		}
+		for _, k := range f.x.recordKinds(st.Session) {
+			if k == "approval.requested" || k == "tool.refused" {
+				t.Errorf("%s: the record holds %s", c.name, k)
+			}
 		}
 	}
 }
@@ -701,7 +727,6 @@ func TestXProcTurnPushesByItsURL(t *testing.T) {
 	if f.remote != remote {
 		t.Fatalf("the add's remote: %q, want the path %q", f.remote, remote)
 	}
-	f.setRules(t, []string{"tool:github_git_read", "tool:github_git_push"}, nil)
 	st, rep := f.turn(t, "sandbox")
 	var url string
 	for _, kv := range rep.Env {
@@ -759,4 +784,44 @@ func TestXProcTurnPushesByItsURL(t *testing.T) {
 			return nil
 		})
 	}
+}
+
+// Turn and Workspace are no types of a line any more. A key that holds one is kept
+// with a warning, control starts on it, and the line gives nothing: an allow on one
+// allows nothing, and a forbid that skips one still forbids all.
+func TestXProcALineOnARetiredTypeGivesNothing(t *testing.T) {
+	t.Parallel()
+	x := startServerEnv(t, nil, "claude")
+	type made struct {
+		ID, Key  string
+		Warnings []string
+	}
+	key := func(name, policy string) (k made) {
+		t.Helper()
+		code, raw := x.post("/api/v0/keys", map[string]any{"name": name, "policy": json.RawMessage(policy)})
+		if code != 201 || json.Unmarshal(raw, &k) != nil || len(k.Warnings) == 0 {
+			t.Fatalf("make %s: %d, warnings %v", name, code, k.Warnings)
+		}
+		return k
+	}
+	keys := []made{
+		key("allows a turn", `{"allow":[{"action":"read","on":"Turn::t_1"},{"action":"use","on":"Workspace::ws_1"}]}`),
+		key("skips a workspace", `{"forbid":[{"action":"read","except":["Workspace::ws_1","Turn::t_1"]}]}`),
+	}
+	check := func(when string) {
+		t.Helper()
+		for _, k := range keys {
+			for _, path := range []string{"/api/v0/sessions", "/api/v0/turns/t_1", "/api/v0/workspaces/ws_1", "/api/v0/integrations"} {
+				if code, raw := doAs(t, x, k.Key, "GET", path, nil); code == http.StatusOK {
+					t.Errorf("%s: %s reads %s: %s", when, k.ID, path, raw)
+				}
+			}
+			if code, raw := doAs(t, x, k.Key, "GET", "/api/v0/integrations", nil); code != http.StatusForbidden || !strings.Contains(string(raw), k.ID) {
+				t.Errorf("%s: %s: %d %s", when, k.ID, code, raw)
+			}
+		}
+	}
+	check("made")
+	x.whileStopped(func() {})
+	check("after another start")
 }

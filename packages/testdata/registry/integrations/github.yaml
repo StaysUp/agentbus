@@ -1,6 +1,6 @@
 package: github
 kind: integration
-version: 8
+version: 9
 title: GitHub
 description: |
   Read repositories and their CI, push with git, and open pull requests.
@@ -17,10 +17,12 @@ description: |
   pushed, forced or deleted by it. A token that may bypass a ruleset is not
   limited by it.
 
-  Control adds the token to each call; AgentBus gives it to no turn. The rules
-  decide who calls each tool, by its name: github_<tool>, and
-  github_git_read and github_git_push for git. Each call is in the record,
-  with its repository. Not offered: merge, a change to a pull request
+  Control adds the token to each call; AgentBus gives it to no turn. A key
+  decides who uses it, by the action use on Integration::github, at the level
+  of each call. A clone, a fetch and most tools are read. A push and
+  create_pull_request are write: forbid write on Integration::github, and an
+  agent only reads here. Nothing here is send or delete. Each call is in the
+  record, with its repository. Not offered: merge, a change to a pull request
   (update_pull_request), and GitHub's tools that write a branch by name
   (create_branch, push_files, create_or_update_file, delete_file): git's
   push makes the branch.
@@ -63,7 +65,7 @@ spec:
       actions_get: tool:read
       actions_list: tool:read
       get_job_logs: tool:read
-      create_pull_request: tool:send
+      create_pull_request: tool:write
     repository: "{owner}/{repo}"
   git:
     endpoint: https://github.com

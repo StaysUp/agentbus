@@ -123,6 +123,10 @@ var eventGuards = map[event.Kind]eventGuard{
 	event.IntegrationRemoved:   byIntegration,
 	event.IntegrationRequested: byIntegration,
 	event.IntegrationCompleted: byIntegration,
+	// Its tools were read, so its secret was set then.
+	event.IntegrationToolUnoffered: func(r *eventReader, _ *event.Event) bool {
+		return r.may("getIntegration", "") && r.may("listSecrets", "")
+	},
 
 	event.RunnerEnrolled:        asks("listRunners", ""),
 	event.RunnerGone:            asks("listRunners", ""),
