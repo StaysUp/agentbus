@@ -626,6 +626,7 @@ func (Adapter) RequestEvents(body []byte) ([]event.Event, error) {
 	if quotaCheck(body) {
 		return []event.Event{{Kind: event.ModelRequested, Model: req.Model, ToolsOffered: []string{}, Probe: true}}, nil
 	}
+	summary := compactionSummary(req.Messages)
 	var evs []event.Event
 	if i := lastTurnMessage(req.Messages); i >= 0 && req.Messages[i].Role == "user" {
 		bs, err := blocks(req.Messages[i].Content)
@@ -666,7 +667,13 @@ func (Adapter) RequestEvents(body []byte) ([]event.Event, error) {
 			checkName(&u, knownBlocks, "request.messages[].content[].type", t)
 		}
 	}
-	return append(evs, u.Events()...), nil
+	evs = append(evs, u.Events()...)
+	if summary {
+		for i := range evs {
+			evs[i].CompactionSummary = true
+		}
+	}
+	return evs, nil
 }
 
 // maxError bounds a vendor error message kept in an event.

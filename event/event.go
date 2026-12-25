@@ -592,18 +592,25 @@ type Event struct {
 	// it, so the gateway that sent it can hand its record on with the run's.
 	Run string `json:"run,omitempty" doc:"On a probe's events made inside a run: the run's turn. The probe has no turn of its own."`
 	// Side marks every event of a side call: a model call made through the
-	// turn's gateway beside the agent's own line. Two rules mark one, the
-	// same for every API format, read from the request: it offers the model
-	// no tools (the gateway's sideCall), such as Claude Code's check of a
-	// command, a title or a summary; or it offers tools on another line than
-	// the turn's (offLine: another system prompt, or another conversation
-	// key, than the turn's line, set by its first request that offers tools
-	// and carries the turn's prompt), such as a subagent, a hook's program
-	// that called before the agent, or another program the agent's shell
-	// ran. A side call keeps
+	// turn's gateway beside the agent's own line. Three rules mark one, read
+	// from the request: it offers the model no tools (the gateway's sideCall),
+	// such as Claude Code's check of a command or a title; it is Claude Code's
+	// compaction summary request (CompactionSummary), which can offer tools;
+	// or it offers tools on another line than the turn's (offLine: another
+	// system prompt, or another conversation key, than the turn's line, set by
+	// its first request that offers tools and carries the turn's prompt), such
+	// as a subagent, a hook's program that called before the agent, or another
+	// program the agent's shell ran. A side call keeps
 	// its turn; its reply is never the turn's reply and never ends the turn,
 	// so it has no turn.completed.
-	Side bool `json:"side,omitempty" doc:"On every event of a side call: a model call made through the turn's gateway beside the agent's own line. Either its request offered the model no tools (such as Claude Code's check of a command, a title or a summary), or it offered tools under another system prompt, or another conversation key, than the turn's line: that of the turn's first request that offered tools and carried the person's message (such as a subagent, a hook's program that called before the agent, or a claude -p the agent's shell ran). It belongs to its turn and is recorded with its cost, but its reply is never the turn's reply and never ends the turn: a side call has no turn.completed. A side call that offers no tools is passed on as the harness sent it. A cockpit folds it under its turn. Absent on the agent's own calls, on events recorded before 0.7.0, and, for calls that offered tools, on events recorded before 0.7.1."`
+	Side bool `json:"side,omitempty" doc:"On every event of a side call: a model call made through the turn's gateway beside the agent's own line. Its request offered the model no tools (such as Claude Code's check of a command or a title), was Claude Code's compaction summary request (compaction_summary, which can offer tools), or offered tools under another system prompt, or another conversation key, than the turn's line: that of the turn's first request that offered tools and carried the person's message (such as a subagent, a hook's program that called before the agent, or a claude -p the agent's shell ran). It belongs to its turn and is recorded with its cost, but its reply is never the turn's reply and never ends the turn: a side call has no turn.completed. A side call that offers no tools, and a compaction summary request, are passed on as the harness sent them. A cockpit folds it under its turn. Absent on the agent's own calls, on events recorded before 0.7.0, and, for calls that offered tools, on events recorded before 0.7.1."`
+	// CompactionSummary marks every event of Claude Code's compaction
+	// summary request: the harness asks the model for a summary of the
+	// conversation before replacing it with that summary. Such a request can
+	// offer tools, so Side's no-tools rule does not catch it; the gateway
+	// marks it side by this too, passes it on as sent and ends no turn. A
+	// cockpit can show it apart from the conversation's messages.
+	CompactionSummary bool `json:"compaction_summary,omitempty" doc:"On every event of Claude Code's compaction summary request: the harness asks the model for a summary of the conversation before replacing it with that summary. Its request can offer tools, so side is true too. It is passed on as sent, its tokens and cost are recorded, and its reply never ends the turn or becomes the reply. A cockpit can show it apart from the conversation's messages."`
 	// CostUSD and CostComplete, only on model.responded. CostUSD is nil when
 	// the cost is unknown (KnownCost): no usage, or nothing in the call had a
 	// price. CostComplete false means CostUSD is a lower bound, or absent.

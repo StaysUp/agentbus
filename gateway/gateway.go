@@ -367,9 +367,15 @@ type exchange struct {
 	// probe: the adapter marked the request as the harness's own check, so
 	// every event of the exchange carries Probe.
 	probe bool
-	// side: the request is a side call (sideCall, or offLine), so every
-	// event of the exchange carries Side, and its reply ends no turn.
+	// side: the request is a side call (sideCall, compactionSummary, or
+	// offLine), so every event of the exchange carries Side, and its reply
+	// ends no turn.
 	side bool
+	// compactionSummary: the request is Claude Code's compaction summary
+	// (adapter marked it), so every event of the exchange carries
+	// CompactionSummary too. It is a side call even when it offers tools: it
+	// goes on as the harness sent it and ends no turn.
+	compactionSummary bool
 	// offLine: the request offers tools off the turn's line (offLine, or the
 	// runner's word in LineHeader). A runner's gateway says so to control's
 	// relay.
@@ -819,25 +825,36 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 		evs, evErr := g.adapter.RequestEvents(plain)
 		replaced := false
 		bare := false // a side call that offers no tools (sideCall)
+		summary := false
 		for _, e := range evs {
 			bare = bare || (evErr == nil && sideCall(e))
+			summary = summary || (evErr == nil && e.CompactionSummary)
 		}
+		ex.compactionSummary = summary
+		// A compaction summary request is a side call passed on as the
+		// harness sent it, even when it offers tools: it carries the
+		// conversation to summarize, so it never fixes the turn's line and
+		// takes no history, note or rewrite.
+		pass := bare || summary
 		// The turn's line is known where its prompt is, on the gateway the
 		// agent calls: control's relay takes that gateway's word (LineHeader)
 		// and keeps no line of its own, so a restart of control forgets none.
-		if rl != nil {
+		switch {
+		case summary:
+			ex.offLine = false
+		case rl != nil:
 			ex.offLine = rl.OffLine && !bare
-		} else {
+		default:
 			ex.offLine = evErr == nil && runTurn != "" && g.offLine(session, runTurn, evs, plain)
 		}
-		ex.side = bare || ex.offLine
+		ex.side = pass || ex.offLine
 		// A call the guard refused earlier goes back to the model under its
 		// real name, with the refusal as its output (guard.go). The vendor
 		// then gets the body plain, as after a rewrite.
 		// A relayed call was fixed by the runner's gateway already. A call
 		// off the turn's line (offLine) offers tools, so the guard may have
 		// refused one of its calls: it is fixed too.
-		if fixed, ok := g.fixHistory(g.adapter.Vendor(), plain); ok && rl == nil && !bare {
+		if fixed, ok := g.fixHistory(g.adapter.Vendor(), plain); ok && rl == nil && !pass {
 			plain, replaced = fixed, true
 			r.Body = io.NopCloser(bytes.NewReader(plain))
 			r.ContentLength = int64(len(plain))
@@ -860,7 +877,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 		// rule for the main thread passes it on unchanged (replay isMain),
 		// so a main request is never sent without its history on this
 		// gateway's word alone.
-		if g.rewrite != nil && runTurn != "" && rl == nil && !bare {
+		if g.rewrite != nil && runTurn != "" && rl == nil && !pass {
 			rw := g.rewrite.Rewrite(session, runTurn, plain)
 			g.emit(ex, rw.Events)
 			if rw.Refuse != nil {
@@ -1373,6 +1390,7 @@ func (g *Gateway) emit(ex *exchange, evs []event.Event) {
 		e.Turn = ex.turn
 		e.Probe = ex.probe
 		e.Side = ex.side
+		e.CompactionSummary = ex.compactionSummary
 		if ex.probe && ex.turn == "" {
 			// The probe has no turn; its run names where it was made
 			// (event.Event Run), whichever gateway records it.
@@ -1392,7 +1410,9 @@ func (g *Gateway) emit(ex *exchange, evs []event.Event) {
 // in turn t_3ef57837010a04ee, about 22 checks each with a turn.completed),
 // OpenCode's title call, a summary. Each adapter reads its own format's tools
 // into tools_offered. A request the adapter could not read (Error) and the
-// harness's probe (Probe) are not side calls.
+// harness's probe (Probe) are not side calls. Claude Code's compaction summary
+// request can offer tools; its adapter marks it CompactionSummary, which the
+// gateway treats as a side call too.
 func sideCall(e event.Event) bool {
 	return e.Kind == event.ModelRequested && !e.Probe && e.Error == "" && len(e.ToolsOffered) == 0
 }

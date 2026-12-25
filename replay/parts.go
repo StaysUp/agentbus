@@ -20,6 +20,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/staysup/agentbus/adapter/anthropic"
 	"github.com/staysup/agentbus/adapter/openai"
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/store"
@@ -58,6 +59,11 @@ type request struct {
 	// in order.go); only a request that is not fresh and carries it is
 	// compacted.
 	prompted, main, fresh, summarised bool
+	// summary: the request is Claude Code's compaction summary request, a
+	// harness task beside the conversation. It is a side call even when it
+	// offers tools, never the main thread and never compacted; summarised
+	// still means only that the request carries a prior summary.
+	summary bool
 	// at is where a fresh request has its parts (Claude Code's freshLayout;
 	// for the others only at.at, the prompt's message). person is where the
 	// person's message ends, without AgentBus's notes after it, in either of
@@ -67,14 +73,15 @@ type request struct {
 	person int
 }
 
-// side says the request is a side call that offers the model no tools: the
-// gateway's first rule for a side call (gateway sideCall, which marks its
-// events side), read from this parser's count of the request's tools. A side
-// call is never the main thread's and never fixes its identity: it goes on
-// as the harness sent it, with no history and no note. A request that offers
-// tools on another line (gateway offLine) still comes here, and isMain
-// judges it.
-func (q request) side() bool { return q.tools == 0 }
+// side says the request is a side call: it offers the model no tools (the
+// gateway's first rule for a side call, gateway sideCall, which marks its
+// events side), read from this parser's count of the request's tools, or it
+// is Claude Code's compaction summary request, which the gateway marks side by
+// its adapter's marker even when it offers tools. A side call is never the
+// main thread's and never fixes its identity: it goes on as the harness sent
+// it, with no history and no note. A request that offers tools on another line
+// (gateway offLine) still comes here, and isMain judges it.
+func (q request) side() bool { return q.tools == 0 || q.summary }
 
 // parse reads a request as it comes; ok is false for a body that is not
 // this format's, which passes unchanged.
@@ -166,10 +173,11 @@ func (claude) splitCall(c store.CallContext) input { return splitPieces(c, body.
 // carried by the block that names it (claudePrompt).
 func (claude) parts(in input, prompt string) request {
 	req := request{fields: in.fields, system: in.system, msgs: in.msgs, tools: len(in.tools), id: identityOf(in.system)}
+	req.summary = anthropic.IsCompactionSummary(in.msgs)
 	req.prompted = hasPromptBy(in.msgs, prompt, claudePrompt)
 	req.at, req.fresh = freshLayout(in.msgs, prompt)
 	req.person = personEnd(in.msgs)
-	if req.prompted {
+	if req.prompted && !req.summary {
 		for _, m := range in.msgs {
 			switch role(m) {
 			case "system":
@@ -182,7 +190,7 @@ func (claude) parts(in input, prompt string) request {
 			}
 		}
 	}
-	req.summarised = !req.fresh && claude{}.summarised(req, prompt)
+	req.summarised = !req.summary && !req.fresh && claude{}.summarised(req, prompt)
 	return req
 }
 
