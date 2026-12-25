@@ -560,7 +560,7 @@ func shortError(msg string) string {
 // comment line, which the server-sent events format allows; a JSON body
 // never starts with one.
 func isStream(contentType string, body []byte) bool {
-	if strings.HasPrefix(contentType, "text/event-stream") {
+	if adapter.EventStream(contentType) {
 		return true
 	}
 	if contentType != "" {

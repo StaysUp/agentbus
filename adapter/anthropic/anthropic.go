@@ -701,7 +701,7 @@ func (Adapter) ResponseEvents(status int, contentType string, body []byte) ([]ev
 	var r reply
 	var problem string
 	var u adapter.Unknowns
-	if strings.HasPrefix(contentType, "text/event-stream") {
+	if adapter.EventStream(contentType) {
 		var err error
 		r, problem, err = readStream(body, &u)
 		if err != nil {
