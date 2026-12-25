@@ -156,10 +156,10 @@ func TestVendorListsFollowPages(t *testing.T) {
 		seen = append(seen, r.URL.Path+"?"+r.URL.RawQuery+" x-api-key="+r.Header.Get("X-Api-Key")+" goog="+r.Header.Get("X-Goog-Api-Key"))
 		q := r.URL.Query()
 		switch {
-		case r.URL.Path == "/v1/models" && q.Get("after_id") == "":
-			w.Write([]byte(`{"data":[{"id":"claude-a","display_name":"A"}],"has_more":true,"last_id":"claude-a"}`))
-		case r.URL.Path == "/v1/models" && q.Get("after_id") == "claude-a":
-			w.Write([]byte(`{"data":[{"id":"claude-b"}],"has_more":false,"last_id":"claude-b"}`))
+		case r.URL.Path == "/v1/models" && q.Get("after_id") == "" && q.Get("lifecycle[]") == "active":
+			w.Write([]byte(`{"data":[{"id":"claude-a","display_name":"A","lifecycle":"active"},{"id":"claude-old","lifecycle":"deprecated"}],"has_more":true,"last_id":"claude-a"}`))
+		case r.URL.Path == "/v1/models" && q.Get("after_id") == "claude-a" && q.Get("lifecycle[]") == "active":
+			w.Write([]byte(`{"data":[{"id":"claude-b","lifecycle":"active"},{"id":"claude-retired","lifecycle":"retired"}],"has_more":false,"last_id":"claude-b"}`))
 		case r.URL.Path == "/v1beta/models" && q.Get("pageToken") == "":
 			w.Write([]byte(`{"models":[{"name":"models/gemini-a","supportedGenerationMethods":["generateContent"]}],"nextPageToken":"p2"}`))
 		case r.URL.Path == "/v1beta/models" && q.Get("pageToken") == "p2":
@@ -170,11 +170,14 @@ func TestVendorListsFollowPages(t *testing.T) {
 	}))
 	defer f.Close()
 	ms, err := Anthropic(context.Background(), withKey(f.Client(), "X-Api-Key", fakeKey), f.URL)
-	if err != nil || len(ms) != 2 || ms[0] != (Model{ID: "claude-a", Label: "A"}) || ms[1].ID != "claude-b" {
+	if err != nil || len(ms) != 2 || ms[0].ID != "claude-a" || ms[0].Label != "A" || ms[1].ID != "claude-b" {
 		t.Fatalf("anthropic: %v %v", ms, err)
 	}
+	if !strings.Contains(seen[0], "lifecycle%5B%5D=active") {
+		t.Fatalf("Anthropic request did not ask for active models: %v", seen)
+	}
 	ms, err = Gemini(context.Background(), withKey(f.Client(), "X-Goog-Api-Key", fakeKey), f.URL)
-	if err != nil || len(ms) != 2 || ms[0].ID != "gemini-a" || ms[1] != (Model{ID: "gemini-c", Label: "C"}) {
+	if err != nil || len(ms) != 2 || ms[0].ID != "gemini-a" || ms[1].ID != "gemini-c" || ms[1].Label != "C" {
 		t.Fatalf("gemini: %v %v", ms, err)
 	}
 	for _, s := range seen {
@@ -184,5 +187,54 @@ func TestVendorListsFollowPages(t *testing.T) {
 	}
 	if len(seen) != 4 {
 		t.Errorf("calls %v", seen)
+	}
+}
+
+func TestOpenAIUsesItsShutdownDateAndOwnPagination(t *testing.T) {
+	var seen []string
+	f := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.URL.Path+"?"+r.URL.RawQuery)
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("after") == "gpt-6.2-sol" {
+			w.Write([]byte(`{"data":[{"id":"gpt-6.1-legacy","shutdown_date":"2026-12-20"},{"id":"gpt-6.1","shutdown_date":null}],"has_more":false,"last_id":"gpt-6.1"}`))
+			return
+		}
+		w.Write([]byte(`{"data":[` +
+			`{"id":"gpt-6.3-astra","shutdown_date":null},` +
+			`{"id":"gpt-6.2-sol","shutdown_date":"2027-02-01"},` +
+			`{"id":"gpt-5.5","shutdown_date":"2026-12-01"}` +
+			`],"has_more":true,"last_id":"gpt-6.2-sol"}`))
+	}))
+	defer f.Close()
+	got, err := OpenAI(context.Background(), f.Client().Do, f.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids(got) != "gpt-6.1,gpt-6.3-astra" {
+		t.Fatalf("OpenAI should exclude every exact ID with a non-null shutdown_date: %s", ids(got))
+	}
+	if len(seen) != 2 || !strings.Contains(seen[0], "limit=10000") || !strings.Contains(seen[1], "after=gpt-6.2-sol") {
+		t.Fatalf("OpenAI cursor pagination: %v", seen)
+	}
+}
+
+func TestGeminiLifecycleUsesExactDeveloperAPIIDsOnly(t *testing.T) {
+	f := newFake(t, map[string]string{"/v1beta/models": `{"models":[` +
+		`{"name":"models/gemini-4-argon","displayName":"Argon","supportedGenerationMethods":["generateContent"]},` +
+		`{"name":"models/gemini-4-carbon","displayName":"Carbon","supportedGenerationMethods":["generateContent"]},` +
+		`{"name":"models/gemini-3.7-flash","displayName":"Flash 3.7","supportedGenerationMethods":["generateContent"]},` +
+		`{"name":"models/gemini-3.8-flash","displayName":"Flash 3.8","supportedGenerationMethods":["generateContent"]},` +
+		`{"name":"models/gemini-3.1-flash-lite","displayName":"Flash Lite","supportedGenerationMethods":["generateContent"]},` +
+		`{"name":"models/gemini-2.5-flash-lite","displayName":"Flash Lite 2.5","supportedGenerationMethods":["generateContent"]},` +
+		`{"name":"models/text-embedding-9","displayName":"Embedding","supportedGenerationMethods":["embedContent"]}]}`})
+	got, err := Gemini(context.Background(), f.Client().Do, f.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids(got) != "gemini-4-carbon=Carbon,gemini-3.8-flash=Flash 3.8,gemini-2.5-flash-lite=Flash Lite 2.5" {
+		t.Fatalf("Gemini exact deprecation filter: %s", ids(got))
+	}
+	if googleGeminiShutdownDate("gemini-3.1-flash-lite") == "" || googleGeminiShutdownDate("gemini-2.5-flash-lite") != "" {
+		t.Fatal("Gemini deprecated and active model identities were conflated")
 	}
 }

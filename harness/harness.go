@@ -238,6 +238,13 @@ type Info struct {
 	// and reports the names to control (Report.Models). Empty: none.
 	ModelsCache     string
 	ReadModelsCache func([]byte) []string
+	// ModelsArgs is the harness's own command for refreshing the signed-in
+	// account's model catalog. The runner executes it on the same machine as
+	// the CLI and its login. ReadModels keeps only exact model IDs; a stream
+	// parser is available for JSON catalogs with large/private extra fields.
+	ModelsArgs       []string
+	ReadModels       func([]byte) []string
+	ReadModelsStream func(io.Reader) ([]string, error)
 	// LoginCommand is the vendor's own command that logs the tool in on a
 	// machine, for the sentence a plan turn ends with when its machine's
 	// row says it is not logged in, such as "codex login". Empty: the tool
@@ -516,27 +523,12 @@ func Offers(info Info, kind string) bool {
 	return false
 }
 
-// OpenRouterModels are offered first for an OpenRouter agent; any OpenRouter
-// model id is accepted. Each one is listed on OpenRouter's /api/v1/models with
-// "tools" among its supported parameters, since every harness calls tools.
-// GLM 5.3 Flash, MiniMax M3.1 Flash, MiMo V2.6 Flash and Kimi K3.1 Pro are in
-// the top ten of openrouter.ai/rankings by tokens in the week through
-// 2026-11-20.
-var OpenRouterModels = []string{
-	"deepseek/deepseek-v4.1-flash",
-	"openai/gpt-oss-120b",
-	"z-ai/glm-5.3-flash",
-	"minimax/minimax-m3.1-flash",
-	"xiaomi/mimo-v2.6-flash",
-	"moonshotai/kimi-k3.1-pro",
-}
-
 // standardAccess is a subscription, an OpenRouter key, and the vendor's API
 // key (Info.APIKey), labelled apiLabel.
 func standardAccess(subLabel string, subModels []string, apiLabel string) []Access {
 	return []Access{
 		{Kind: Subscription, Label: subLabel, Models: subModels, AnyModel: true},
-		{Kind: OpenRouter, Label: "OpenRouter key", Models: OpenRouterModels, AnyModel: true},
+		{Kind: OpenRouter, Label: "OpenRouter key", Models: []string{}, AnyModel: true},
 		{Kind: API, Label: apiLabel, Models: []string{}, AnyModel: true},
 	}
 }

@@ -15,6 +15,11 @@ import (
 type claude struct{}
 
 func (claude) Info() Info {
+	// Claude Code's subscription exposes moving --model family aliases, not
+	// an account-specific API model inventory. Use its own documented aliases
+	// instead of pinning versioned Anthropic API IDs as subscription choices.
+	// Full exact model IDs may still be typed when the account supports them.
+	access := standardAccess("Claude Code's own login", []string{"opus", "fable", "sonnet", "haiku"}, "Anthropic API key")
 	return Info{
 		Name:    "claude",
 		Label:   "Claude Code",
@@ -40,7 +45,7 @@ func (claude) Info() Info {
 		// refused ..."; an expired login: "Failed to authenticate: ... Run
 		// `claude auth login`", 0.6.12 first run). Its subtype said success.
 		ErrorEnd:           &ErrorEnd{When: map[string]any{"type": "result", "is_error": true}, Text: "result"},
-		Access:             standardAccess("Claude Code's own login", []string{"sonnet", "opus", "haiku"}, "Anthropic API key"),
+		Access:             access,
 		Replay:             FormatAnthropic,
 		ReplayOnOpenRouter: true,
 		// Claude Code keeps its settings, memory, plugins, transcripts and

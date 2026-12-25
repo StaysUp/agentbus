@@ -773,18 +773,18 @@ var routes = slices.Concat([]route{
 			"It gets a key of its own too, made with it in one write: key_id names it. The key is made by the caller's: the API key that asks (for a cockpit sign-in, the key that made the sign-in), or, for a turn, the key of that turn's agent. So it ends when that key does, and may do no more than it. policy takes away from it, as POST /api/v0/keys takes one, and is held to the same rule. PATCH /api/v0/keys/{key_id} changes it later. No request names or attaches a key for an agent.\n\n" +
 			"mode is required: direct, copy or sandbox. It is the room the agent gets, so the caller says it; there is no default. " +
 			"A body without mode, or with another word, is refused with 400 and the error mode must be direct, copy or sandbox, and nothing is saved.\n\n" +
-			"access subscription uses the tool's own login on the machine that runs the turn (GET /api/v0/runners shows each login). access openrouter needs a model in OpenRouter's naming. Control's relay adds the OpenRouter key, the secret model/openrouter (PUT /api/v0/secrets/model/openrouter), to the agent's model calls. " +
+			"access subscription uses the tool's own login on the machine that runs the turn (GET /api/v0/runners shows each login). access openrouter needs an exact model ID in OpenRouter's naming. Before a new assignment or edit is saved, control reads OpenRouter's current public expiration inventory (and the account inventory when its key is set) and refuses an exact route OpenRouter has marked with a non-null expiration_date. It also refuses a native Mistral deprecation only when the current endpoint API proves every serving host for that exact route is Mistral; a multi-host or unverified route is not guessed to be retired. If lifecycle cannot be verified, the save returns 503 rather than relying on an old cached list. IDs absent from the visible account list are not rejected solely for being absent: an intentional custom ID may still be used. Control's relay adds the OpenRouter key, the secret model/openrouter (PUT /api/v0/secrets/model/openrouter), to the agent's model calls. " +
 			"key_env names the variable the agent's CLI reads its key from: it holds only a placeholder, never the key, and control reads no key from its own environment. " +
 			"The key itself is never sent to a runner or an agent, and never shown or logged. " +
 			"access api uses the vendor's own API key, the secret model/<name> (PUT /api/v0/secrets/model/<name>: anthropic for claude, openai for codex, gemini for agy); control's relay adds it to the agent's calls, which carry only a placeholder, and a turn while none is set is refused with the secret to set. " +
-			"access xai (a provider) needs a model in xAI's naming, such as grok-4.7; control's relay adds the xAI API key, the secret model/xai (PUT /api/v0/secrets/model/xai), to the agent's calls, which carry only a placeholder, and a turn while none is set is refused. " +
+			"access xai (a provider) uses the model IDs and aliases returned by xAI's authenticated language-model catalog for the configured API key; control's relay adds the xAI API key, the secret model/xai (PUT /api/v0/secrets/model/xai), to the agent's calls, which carry only a placeholder, and a turn while none is set is refused. " +
 			"opencode runs on access openrouter or xai." + plannedRefused() + "\n\n" +
 			"Made from a package: send from {package} and with (its inputs), and any of the fields above over the package's. " +
 			"Its key gets the lines the package lists under needs.policy (GET /api/v0/packages shows them), held to the same rule: a key above that does not cover one refuses the create with 403 and names the line. policy in the body takes their place, whole; the two are never joined. A package that lists none leaves the agent every line of its maker. " +
 			"The agent records once what it was made from: the reply and every later read carry from {package, version}, read-only, and the create's settings.changed event carries the same under package {package, version}. " +
 			"Nothing compares it with a newer package, or updates the agent or its key from it; a newer package is a new agent to make.",
 		body:    NewAgent{},
-		replies: []reply{ok(201, SavedAgent{}, "Saved."), badRequest, fail(403, "The caller's policy refuses createAgent, or a key above does not cover a line of policy, or of the package's needs.policy: rule names it. Or the caller is a turn whose agent's key has ended: error names the key."), fail(404, "This service keeps no saved agents."), fail(409, "Too many agents."), storeFailed},
+		replies: []reply{ok(201, SavedAgent{}, "Saved."), badRequest, fail(403, "The caller's policy refuses createAgent or the fresh refreshModels check, or a key above does not cover a line of policy or of the package's needs.policy: rule names it. Or the caller is a turn whose agent's key has ended: error names the key."), fail(404, "This service keeps no saved agents."), fail(409, "Too many agents."), fail(503, "OpenRouter's current lifecycle inventory or configured key status could not be verified; no agent was saved."), storeFailed},
 		serve:   plain((*API).createSaved)},
 	{method: "GET", path: "/api/v0/agents/{id}", op: "getAgent", level: policy.Read, in: inNone, res: policy.Agent,
 		idDoc:   "A saved agent's id. Another shape gets 404.",
@@ -798,10 +798,10 @@ var routes = slices.Concat([]route{
 		idDoc:   "A saved agent's id. Another shape gets 404.",
 		tag:     "Agents",
 		summary: "Edit an agent",
-		doc: "Replace a saved agent's fields; its id stays. The same rules as saving one, but mode may be left out: then the agent keeps its mode. " +
+		doc: "Replace a saved agent's fields; its id stays. The same rules as saving one, but mode may be left out: then the agent keeps its mode. Changing its harness, access or model is a new model assignment and, for OpenRouter, needs the fresh refreshModels lifecycle check. A metadata-only edit (such as renaming the agent or changing its description) does not reassign the model and does not repeat that check. " +
 			"A session already started keeps the harness and access its turns recorded; its next turns use them, not the edit.",
 		body:    AgentRequest{},
-		replies: []reply{ok(200, SavedAgent{}, "Saved."), badRequest, fail(404, "No such agent."), storeFailed},
+		replies: []reply{ok(200, SavedAgent{}, "Saved."), badRequest, fail(403, "The caller's policy refuses the fresh refreshModels check."), fail(404, "No such agent."), fail(503, "OpenRouter's current lifecycle inventory or configured key status could not be verified; the agent was not changed."), storeFailed},
 		serve:   (*API).updateSaved},
 	{method: "DELETE", path: "/api/v0/agents/{id}", op: "removeAgent", level: policy.Permissions, in: inNone, res: policy.Agent,
 		idDoc:   "A saved agent's id. Another shape gets 404.",

@@ -133,3 +133,22 @@ func TestCodexModelsCache(t *testing.T) {
 		t.Fatalf("%v", got)
 	}
 }
+
+func TestCodexSubscriptionModelsComeFromItsNativeLiveCatalog(t *testing.T) {
+	i := codex{}.Info()
+	if !slices.Equal(i.ModelsArgs, []string{"debug", "models"}) || i.ReadModelsStream == nil {
+		t.Fatalf("Codex model probe is not its native catalog command: %+v", i)
+	}
+	input := `{"models":[` +
+		`{"slug":"gpt-6.3-astra","visibility":"list","instructions":"do not forward this"},` +
+		`{"slug":"gpt-6.2-sol","visibility":"hide"},` +
+		`{"slug":"gpt-6-luna"},` +
+		`{"slug":"bad id","visibility":"list"}]}`
+	got, err := i.ReadModelsStream(strings.NewReader(input))
+	if err != nil || !slices.Equal(got, []string{"gpt-6.3-astra", "gpt-6-luna"}) {
+		t.Fatalf("Codex live catalog: %v %v", got, err)
+	}
+	if _, err := i.ReadModelsStream(strings.NewReader("not json")); err == nil {
+		t.Fatal("malformed Codex catalog should not be reported as a fresh empty list")
+	}
+}

@@ -1979,9 +1979,15 @@ const (
 // runs no CLI for them since 0.6.11.
 func modelSources(c config, secrets credentials.Store) *api.ModelSources {
 	apiBase := map[string]string{}
+	providerBase := map[string]string{}
 	for _, h := range harness.All() {
 		if k := h.Info().APIKey; k != nil {
 			apiBase[k.Name] = c.apiKeyURL(h.Info()).String()
+		}
+	}
+	for _, p := range harness.Providers {
+		if p.Catalog != "" {
+			providerBase[p.Name] = c.providerURL(p).String()
 		}
 	}
 	or := c.openrouter
@@ -1989,7 +1995,7 @@ func modelSources(c config, secrets credentials.Store) *api.ModelSources {
 		or = mustParse(openrouter)
 	}
 	return &api.ModelSources{Cache: &models.Cache{}, Client: &http.Client{Timeout: 20 * time.Second},
-		OpenRouterBase: or.String(), KeyListed: keyModelLister(c), APIBase: apiBase, Secrets: secrets}
+		OpenRouterBase: or.String(), KeyListed: keyModelLister(c), APIBase: apiBase, ProviderBase: providerBase, Secrets: secrets}
 }
 
 // modelKey is the relay's entry for the model key named name: its secret

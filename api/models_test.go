@@ -9,12 +9,16 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/staysup/agentbus/credentials"
+	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/models"
+	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/queue/queuetest"
 	"github.com/staysup/agentbus/store"
 )
@@ -54,11 +58,17 @@ func modelsEnvKeys(t *testing.T) (*env, *credentials.Subscriptions, *atomic.Int3
 	var calls atomic.Int32
 	or := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		if r.URL.Path != "/api/v1/models" || r.Header.Get("Authorization") != "Bearer "+fakeORModelsKey {
+		if r.URL.Path == "/api/v1/models" {
+			w.Write([]byte(`{"data":[{"id":"deepseek/deepseek-v4.1-flash","name":"DeepSeek: V4.1 Flash","expiration_date":null},{"id":"openai/gpt-oss-120b","name":"OpenAI: gpt-oss-120b","expiration_date":"2027-01-31"},{"id":"qwen/qwen3.5","name":"Qwen: Qwen 3.5","expiration_date":null}]}`))
+			return
+		}
+		if r.URL.Path != "/api/v1/models/user" || r.Header.Get("Authorization") != "Bearer "+fakeORModelsKey {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		w.Write([]byte(`{"data":[{"id":"deepseek/deepseek-v4.1-flash","name":"DeepSeek: V4.1 Flash"},{"id":"openai/gpt-oss-120b","name":"OpenAI: gpt-oss-120b"}]}`))
+		// Account scope is intentionally narrower and has its own display
+		// label: this proves setting a key invalidates the public-list cache.
+		w.Write([]byte(`{"data":[{"id":"deepseek/deepseek-v4.1-flash","name":"DeepSeek: Account Plan"},{"id":"openai/gpt-oss-120b","name":"OpenAI: gpt-oss-120b"}]}`))
 	}))
 	t.Cleanup(or.Close)
 	subs := &credentials.Subscriptions{Dir: filepath.Join(dir, "subscriptions")}
@@ -97,13 +107,49 @@ func idsOf(l ModelList) string {
 	return strings.Join(s, ",")
 }
 
+func TestSubscriptionModelReportExpiresEvenWhenRunnerIsFresh(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	oldAt := now.Add(-models.MaxAge - time.Minute)
+	freshAt := now.Add(-models.MaxAge + time.Minute)
+	runners := []queue.Runner{
+		{
+			Name: "runner-online-with-stale-catalog",
+			Seen: now,
+			Caps: &queue.Capabilities{CLIs: []harness.Report{{
+				Name: "codex", Installed: true, Login: harness.LoginYes,
+				Models: []string{"gpt-old"}, ModelsAt: &oldAt,
+			}}},
+		},
+		{
+			Name: "runner-with-fresh-catalog",
+			Seen: now,
+			Caps: &queue.Capabilities{CLIs: []harness.Report{{
+				Name: "codex", Installed: true, Login: harness.LoginYes,
+				Models: []string{"gpt-current"}, ModelsAt: &freshAt,
+			}}},
+		},
+	}
+	got, at := aggregateReportedModels(runners, "codex", now)
+	if idsOf(ModelList{List: models.List{Models: got}}) != "gpt-current" || !at.Equal(freshAt) {
+		t.Fatalf("stale runner cache must expire independently of runner heartbeat: models=%v at=%v", got, at)
+	}
+
+	// If every runner's catalog is old, the subscription picker must fall
+	// back to its explicit empty/default state rather than showing yesterday's
+	// account model list merely because machines still send heartbeats.
+	got, at = aggregateReportedModels(runners[:1], "codex", now)
+	if len(got) != 0 || !at.IsZero() {
+		t.Fatalf("all expired catalogs must be empty: models=%v at=%v", got, at)
+	}
+}
+
 func TestModelLists(t *testing.T) {
 	t.Parallel()
 	e, subs, orCalls := modelsEnv(t)
 
 	// claude on its subscription: the aliases, fixed.
 	code, l, raw := listOf(t, e, "/api/v0/harnesses/claude/models?access=subscription")
-	if code != 200 || l.Source != models.FromFixed || idsOf(l) != "sonnet,opus,haiku" || l.FetchedAt != nil {
+	if code != 200 || l.Source != models.FromFixed || idsOf(l) != "opus,fable,sonnet,haiku" || l.FetchedAt != nil {
 		t.Fatalf("claude: %d %s", code, raw)
 	}
 	// No such harness, or an access it does not offer.
@@ -117,14 +163,14 @@ func TestModelLists(t *testing.T) {
 		t.Errorf("no access: %d %s", code, raw)
 	}
 
-	// OpenRouter: with no key set, OpenRouter refuses, in fixed words.
+	// OpenRouter: without a saved key, the public route inventory is used.
 	code, l, raw = listOf(t, e, "/api/v0/harnesses/claude/models?access=openrouter")
-	if code != 200 || len(l.Models) != 0 || l.Error != models.ErrRefused.Error() {
-		t.Fatalf("openrouter, no key: %d %s", code, raw)
+	if code != 200 || l.Source != models.FromAPI || idsOf(l) != "deepseek/deepseek-v4.1-flash=DeepSeek: V4.1 Flash,qwen/qwen3.5=Qwen: Qwen 3.5" || len(l.Excluded) != 1 || l.Excluded[0].ID != "openai/gpt-oss-120b" {
+		t.Fatalf("openrouter public inventory: %d %s", code, raw)
 	}
 	setModelKey(t, e, credentials.AccessOpenRouter, fakeORModelsKey)
 	code, l, raw = listOf(t, e, "/api/v0/harnesses/codex/models?access=openrouter")
-	if code != 200 || l.Source != models.FromAPI || l.FetchedAt == nil || idsOf(l) != "deepseek/deepseek-v4.1-flash=DeepSeek: V4.1 Flash,openai/gpt-oss-120b=OpenAI: gpt-oss-120b" {
+	if code != 200 || l.Source != models.FromAPI || l.FetchedAt == nil || idsOf(l) != "deepseek/deepseek-v4.1-flash=DeepSeek: Account Plan" || len(l.Excluded) != 1 {
 		t.Fatalf("openrouter: %d %s", code, raw)
 	}
 	// Kept: one list for every harness, fetched again only on demand.
@@ -134,27 +180,26 @@ func TestModelLists(t *testing.T) {
 		t.Fatal("fetched again within the hour")
 	}
 	listOf(t, e, "/api/v0/harnesses/claude/models?access=openrouter&refresh=true")
-	if orCalls.Load() != n+1 {
+	if orCalls.Load() != n+2 {
 		t.Fatal("refresh=true did not fetch again")
 	}
 	if strings.Contains(raw, fakeORModelsKey) {
 		t.Fatal("a reply holds the key")
 	}
 
-	// agy on its own login: its entry's fixed list. Control runs no CLI
-	// for a plan's models since 0.6.11, and a token file left from a
-	// Connect changes nothing.
+	// Antigravity's account model IDs come from `agy models` on the runner.
+	// A local subscription record is not treated as proof of a model catalog.
 	os.MkdirAll(subs.Dir, 0o700)
 	os.WriteFile(filepath.Join(subs.Dir, "agy.json"), []byte(`{"connected_at":"2026-11-20T08:00:00Z"}`), 0o600)
 	code, l, raw = listOf(t, e, "/api/v0/harnesses/agy/models?access=subscription")
-	if code != 200 || l.Source != models.FromFixed || idsOf(l) != "gemini-helium-low,gemini-helium-medium,gemini-helium-high,gemini-helium-xhigh,gemini-4-hydrogen-low,gemini-4-hydrogen-medium,gemini-4-hydrogen-high,gemini-4-hydrogen-xhigh" {
+	if code != 200 || l.Source != models.FromRunner || len(l.Models) != 0 || !strings.Contains(l.Error, "no runner has reported Antigravity's current models yet") {
 		t.Fatalf("agy: %d %s", code, raw)
 	}
 	// codex on its own login: what a runner found in codex's own models
 	// cache; none reported yet says so, and that an empty model uses
 	// codex's own default.
 	code, l, raw = listOf(t, e, "/api/v0/harnesses/codex/models?access=subscription")
-	if code != 200 || len(l.Models) != 0 || l.Error != "no runner has reported Codex's models yet: leave the model empty to use Codex's own default" {
+	if code != 200 || len(l.Models) != 0 || !strings.Contains(l.Error, "no runner has reported Codex's current models yet") {
 		t.Fatalf("codex, none reported: %d %s", code, raw)
 	}
 }
@@ -177,11 +222,11 @@ func TestAPIKeyModelLists(t *testing.T) {
 		calls.Add(1)
 		switch {
 		case r.URL.Path == "/anthropic/v1/models" && r.Header.Get("X-Api-Key") == fakeAnthModelsKey && r.Header.Get("Anthropic-Version") != "":
-			w.Write([]byte(`{"data":[{"id":"claude-opus-5-5","display_name":"Claude Opus 5.5"}],"has_more":false}`))
+			w.Write([]byte(`{"data":[{"id":"claude-opus-5-5","display_name":"Claude Opus 5.5","lifecycle":"active"}],"has_more":false}`))
 		case r.URL.Path == "/openai/v1/models" && r.Header.Get("Authorization") == "Bearer "+fakeOAIModelsKey:
-			w.Write([]byte(`{"object":"list","data":[{"id":"gpt-6.1"},{"id":"gpt-5.5"}]}`))
+			w.Write([]byte(`{"object":"list","data":[{"id":"gpt-6.1","shutdown_date":null},{"id":"gpt-5.5","shutdown_date":null}]}`))
 		case r.URL.Path == "/gemini/v1beta/models" && r.Header.Get("X-Goog-Api-Key") == fakeGeminiModelsKey && r.URL.Query().Get("key") == "":
-			w.Write([]byte(`{"models":[{"name":"models/gemini-4-argon","displayName":"Gemini 4 Argon","supportedGenerationMethods":["generateContent","countTokens"]},` +
+			w.Write([]byte(`{"models":[{"name":"models/gemini-4-carbon","displayName":"Gemini 4 Carbon","supportedGenerationMethods":["generateContent","countTokens"]},` +
 				`{"name":"models/text-embedding-9","supportedGenerationMethods":["embedContent"]}]}`))
 		default:
 			w.WriteHeader(http.StatusUnauthorized)
@@ -248,5 +293,101 @@ func TestAPIKeyModelLists(t *testing.T) {
 	n := calls.Load()
 	if code, l, raw := listOf(t, e, "/api/v0/harnesses/codex/models?access=api"); code != 200 || len(l.Models) != 0 || l.Error != "set your OpenAI API key as the secret model/openai (PUT /api/v0/secrets/model/openai)" || calls.Load() != n {
 		t.Fatalf("after remove: %d %s", code, raw)
+	}
+}
+
+func TestOpenRouterAgentSaveAndUpdateEnforceExactCurrentLifecycle(t *testing.T) {
+	t.Parallel()
+	e, _, _ := modelsEnv(t)
+	withAgents(t, e)
+	post := func(body string) (int, string) {
+		t.Helper()
+		resp, raw := do(t, e.req(t, http.MethodPost, "/api/v0/agents", strings.NewReader(body)))
+		return resp.StatusCode, raw
+	}
+	base := `"harness":"opencode","access":"openrouter","mode":"copy"`
+	code, raw := post(`{"name":"Expired",` + base + `,"model":"openai/gpt-oss-120b"}`)
+	if code != http.StatusBadRequest || !strings.Contains(raw, "excluded from new agent assignments") || !strings.Contains(raw, "2027-01-31") {
+		t.Fatalf("an exact OpenRouter route with a future published expiration must be refused at create: %d %s", code, raw)
+	}
+
+	// A custom exact ID absent from the account list is not assumed to be
+	// deprecated. The live catalog is an exclusion authority, not an
+	// exhaustive allowlist of everything a user might intentionally type.
+	custom := saveAgent(t, e, http.MethodPost, "/api/v0/agents", `{"name":"Custom",`+base+`,"model":"custom/provider-model"}`)
+	metadataEdit := `{"name":"Custom Renamed",` + base + `,"model":"custom/provider-model"}`
+	resp, raw := do(t, e.req(t, http.MethodPut, "/api/v0/agents/"+string(custom.ID), strings.NewReader(metadataEdit)))
+	if resp.StatusCode != http.StatusOK || !strings.Contains(raw, "Custom Renamed") {
+		t.Fatalf("a metadata-only edit of an existing custom assignment should remain possible: %d %s", resp.StatusCode, raw)
+	}
+
+	// The same exact exclusion applies when a previously saved agent is
+	// explicitly edited, not only when the cockpit is listing models.
+	edit := `{"name":"Custom Renamed",` + base + `,"model":"openai/gpt-oss-120b"}`
+	resp, raw = do(t, e.req(t, http.MethodPut, "/api/v0/agents/"+string(custom.ID), strings.NewReader(edit)))
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(raw, "excluded from new agent assignments") {
+		t.Fatalf("an exact OpenRouter route with a future published expiration must be refused at update: %d %s", resp.StatusCode, raw)
+	}
+
+	// If current lifecycle cannot be read, do not trust an old selectable
+	// snapshot. The request must not save an assignment with unknown status.
+	e.api.cfg.Models.OpenRouterBase = "http://127.0.0.1:1/api"
+	code, raw = post(`{"name":"Unknown",` + base + `,"model":"custom/another-model"}`)
+	if code != http.StatusServiceUnavailable || !strings.Contains(raw, "lifecycle could not be verified") {
+		t.Fatalf("unverifiable lifecycle must fail closed: %d %s", code, raw)
+	}
+}
+
+func TestXAIProviderUsesItsConfiguredLiveCatalogAndInvalidatesOnKeyReplacement(t *testing.T) {
+	t.Parallel()
+	const fakeXAI = "xai-fake-model-list-key-000011112222"
+	var calls atomic.Int32
+	var activeKey atomic.Value
+	activeKey.Store(fakeXAI)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Header.Get("Authorization") != "Bearer "+activeKey.Load().(string) {
+			http.Error(w, "wrong key", http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/v1/models":
+			w.Write([]byte(`{"data":[{"id":"grok-4.7","context_length":262144},{"id":"grok-imagine-image","context_length":1024}]}`))
+		case "/v1/language-models":
+			w.Write([]byte(`{"models":[{"id":"grok-4.7","aliases":["grok-latest"],"input_modalities":["text","image"],"output_modalities":["text"],"capabilities":{"reasoning_effort":["low","high"]}}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	e, _, _ := modelsEnv(t)
+	e.api.cfg.Models.Client = server.Client()
+	e.api.cfg.Models.ProviderBase = map[string]string{"xai": server.URL}
+	setModelKey(t, e, "xai", fakeXAI)
+
+	path := "/api/v0/harnesses/opencode/models?access=xai"
+	code, list, raw := listOf(t, e, path)
+	if code != http.StatusOK || list.Source != models.FromProvider || idsOf(list) != "grok-4.7,grok-latest=grok-latest (alias for grok-4.7)" {
+		t.Fatalf("xAI live catalog: %d %s", code, raw)
+	}
+	if list.Models[0].ContextLength != 262144 || !slices.Contains(list.Models[0].Thinking, "high") || !slices.Contains(list.Models[0].Capabilities, "vision") {
+		t.Fatalf("xAI metadata: %+v", list.Models[0])
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("expected two initial xAI catalog reads, got %d", calls.Load())
+	}
+	listOf(t, e, path)
+	if calls.Load() != 2 {
+		t.Fatalf("xAI catalog was not cached: %d calls", calls.Load())
+	}
+
+	// Replacing the provider secret must invalidate provider/<name>, not only
+	// the API-key cache namespace, so the next read fetches the new account.
+	replacement := "xai-fake-replacement-key-999988887777"
+	activeKey.Store(replacement)
+	setModelKey(t, e, "xai", replacement)
+	code, list, raw = listOf(t, e, path)
+	if code != http.StatusOK || list.Source != models.FromProvider || idsOf(list) != "grok-4.7,grok-latest=grok-latest (alias for grok-4.7)" || calls.Load() != 4 {
+		t.Fatalf("xAI catalog after key replacement: calls=%d %d %s", calls.Load(), code, raw)
 	}
 }

@@ -29,6 +29,9 @@ func (agy) Info() Info {
 		StatusArgs:    []string{"usage", "--json"},
 		StatusTimeout: 12 * time.Second,
 		ReadStatus:    readAgyUsage,
+		// Antigravity's own CLI is the account catalog. Do not copy a set of
+		// family names observed on one account into every runner's picker.
+		ModelsArgs: []string{"models"}, ReadModels: agyModelIDs,
 		// agy has no switch that turns its own subagents off: a deny rule on
 		// invoke_subagent did not stop one. Its turns run, and each says so
 		// on its turn.started (his call, 2026-11-13; Unkept).
@@ -66,9 +69,7 @@ func (agy) Info() Info {
 			// model this list lacks; agy refuses one the account does not
 			// have ("is not recognized as a known model"). Before: the
 			// Hydrogen names only (agy 1.5.21, 2026-12-02).
-			{Kind: Subscription, Label: "Antigravity's own login", Models: []string{
-				"gemini-helium-low", "gemini-helium-medium", "gemini-helium-high", "gemini-helium-xhigh",
-				"gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh"}, AnyModel: true},
+			{Kind: Subscription, Label: "Antigravity's own login", Models: []string{}, AnyModel: true},
 			{Kind: OpenRouter, Label: "OpenRouter key", Disabled: true, Models: []string{}},
 			{Kind: API, Label: "Gemini API key", Models: []string{}, AnyModel: true},
 		},
@@ -194,6 +195,39 @@ func (agy) Info() Info {
 		// turn's own, added to its workspace (ToolsFiles, Args).
 		ToolServer: true,
 	}
+}
+
+// agyModelIDs reads only model IDs from agy's table output. It accepts the
+// tab-separated ID/label format and the whitespace-column format, discarding
+// headings, account text, banners, labels and duplicate IDs.
+func agyModelIDs(b []byte) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		id := ""
+		if first, _, ok := strings.Cut(line, "\t"); ok {
+			id = strings.TrimSpace(first)
+		} else {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 {
+				id = strings.TrimLeft(fields[0], "*•·")
+			}
+		}
+		if !strings.Contains(id, "-") || !modelIDShape.MatchString(id) ||
+			strings.EqualFold(id, "model") || strings.EqualFold(id, "model-id") || strings.EqualFold(id, "id") || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+		if len(out) == 500 {
+			break
+		}
+	}
+	return out
 }
 
 // ToolsFiles: agy refuses mcpServers in --settings and reads MCP servers

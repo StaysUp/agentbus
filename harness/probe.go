@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -23,6 +24,17 @@ import (
 // entry sets no StatusTimeout.
 const ProbeTimeout = 5 * time.Second
 
+// ModelProbeTimeout bounds one harness-native model catalog refresh. A slow
+// vendor is retried on the next machine probe rather than holding the runner's
+// whole capability report open.
+const ModelProbeTimeout = time.Second
+
+// ModelOutputMax bounds stdout from one model catalog command.
+const ModelOutputMax = 16 << 20
+
+// MaxReportedModels bounds the number of exact IDs one runner reports.
+const MaxReportedModels = 500
+
 // ProbeEvery is how often a runner probes again, unless control says
 // otherwise when the runner joins (jobs.Enrolled.ProbeMS). It is more than
 // ProbeWorst, so a probe always ends within the interval it began in.
@@ -33,14 +45,18 @@ const ProbeEvery = time.Minute
 const probeWait = time.Second
 
 // ProbeWorst is the longest one ProbeAll can take: every command of every
-// runnable harness (--version, and its status command when it has one) run
-// to its timeout, one after another.
+// runnable harness (--version, status and any configured model command)
+// run to their timeout, one after another.
 func ProbeWorst() time.Duration {
 	var n time.Duration
 	for _, h := range registry {
 		n += ProbeTimeout + probeWait
-		if info := h.Info(); len(info.StatusArgs) > 0 {
+		info := h.Info()
+		if len(info.StatusArgs) > 0 {
 			n += statusTimeout(info) + probeWait
+		}
+		if len(info.ModelsArgs) > 0 {
+			n += ModelProbeTimeout + probeWait
 		}
 	}
 	return n
@@ -152,10 +168,10 @@ type Report struct {
 	Version   string `json:"version,omitempty"`
 	// Login is set when Installed, and absent when not.
 	Login LoginState `json:"login,omitempty"`
-	// Models are the model names the harness's own cache (Info.ModelsCache)
-	// held at the runner's latest read of it (after a turn, or in the
-	// machine's home on a probe), and ModelsAt since when it held them.
-	// None: no cache, or the harness is not installed.
+	// Models are exact model IDs from the harness's own cache or native
+	// account catalog. Only validated IDs cross to control: command output,
+	// prompt templates, instructions and account details do not. ModelsAt is
+	// when the runner read the list. None: no catalog yet or not installed.
 	Models   []string   `json:"models,omitempty"`
 	ModelsAt *time.Time `json:"models_at,omitempty"`
 	// Account is the one-way key of the account its status command names
@@ -222,7 +238,80 @@ func Probe(ctx context.Context, info Info, lookPath func(string) (string, error)
 			rep.Plan = cleanPlan(got.Plan)
 		}
 	}
+	// Read a native subscription catalog on the same machine as the harness
+	// and its sign-in. If the status command clearly says signed out, an empty
+	// catalog with a new timestamp clears any older list from this runner.
+	if len(info.ModelsArgs) > 0 && (info.ReadModels != nil || info.ReadModelsStream != nil) {
+		if rep.Login == LoginNo || rep.Login == LoginIneligible {
+			rep.Models = []string{}
+			at := time.Now().UTC()
+			rep.ModelsAt = &at
+		} else {
+			var ids []string
+			var ok bool
+			if info.ReadModelsStream != nil {
+				ids, ok = runModelStreamProbe(ctx, environ, bin, info.ReadModelsStream, info.ModelsArgs...)
+			} else {
+				out := runProbe(ctx, environ, ModelProbeTimeout, ModelOutputMax, bin, info.ModelsArgs...)
+				if out.Code == 0 {
+					ids, ok = info.ReadModels([]byte(out.Stdout)), true
+				}
+			}
+			if ok {
+				rep.Models = cleanModelIDs(ids)
+				at := time.Now().UTC()
+				rep.ModelsAt = &at
+			}
+		}
+	}
 	return rep
+}
+
+// cleanModelIDs is the only data allowed from a harness model command into a
+// shared runner report: bounded, validated and de-duplicated exact IDs.
+func cleanModelIDs(ids []string) []string {
+	seen := make(map[string]bool, len(ids))
+	out := make([]string, 0, min(len(ids), MaxReportedModels))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if !modelIDShape.MatchString(id) || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+		if len(out) == MaxReportedModels {
+			break
+		}
+	}
+	return out
+}
+
+func runModelStreamProbe(ctx context.Context, environ func() []string, bin string, parse func(io.Reader) ([]string, error), args ...string) ([]string, bool) {
+	ctx, cancel := context.WithTimeout(ctx, ModelProbeTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.WaitDelay = probeWait
+	if environ != nil {
+		cmd.Env = environ()
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, false
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, false
+	}
+	limited := &io.LimitedReader{R: stdout, N: ModelOutputMax}
+	ids, parseErr := parse(limited)
+	// Drain the remaining bounded output before Wait, even when the decoder
+	// stops after the JSON value. This avoids blocking the child on a full
+	// stdout pipe. Anything beyond the cap is rejected.
+	_, drainErr := io.Copy(io.Discard, limited)
+	waitErr := cmd.Wait()
+	if ctx.Err() != nil || waitErr != nil || parseErr != nil || drainErr != nil || limited.N == 0 {
+		return nil, false
+	}
+	return cleanModelIDs(ids), true
 }
 
 // exitStatus reads a status command by its exit code alone: 0 logged in, 1
@@ -295,7 +384,11 @@ func TooOld(info Info, version string) bool {
 	return info.Oldest > 0 && err == nil && n < info.Oldest
 }
 
-var versionShape = regexp.MustCompile(`^v?([0-9]+\.[0-9]+(\.[0-9]+)?([-+][0-9A-Za-z.-]+)?)$`)
+var (
+	versionShape = regexp.MustCompile(`^v?([0-9]+\.[0-9]+(\.[0-9]+)?([-+][0-9A-Za-z.-]+)?)$`)
+	// Shared runner reports carry exact IDs only, not arbitrary CLI output.
+	modelIDShape = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$`)
+)
 
 // VersionToken is the first word of out shaped like a version: "2.1.318" from
 // "2.1.318 (Claude Code)", "0.164.0" from "codex-cli 0.164.0".

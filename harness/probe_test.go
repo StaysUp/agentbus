@@ -2,6 +2,7 @@ package harness
 
 import (
 	"math"
+	"slices"
 	"strconv"
 	"testing"
 )
@@ -39,6 +40,20 @@ func TestProbeWithoutLookPathFindsNothing(t *testing.T) {
 func TestProbeWorstFitsTheInterval(t *testing.T) {
 	if w := ProbeWorst(); w >= ProbeEvery {
 		t.Fatalf("the slowest probe takes %v, not less than the interval %v", w, ProbeEvery)
+	}
+}
+
+func TestCleanModelIDsBoundsAndDeduplicatesRunnerReports(t *testing.T) {
+	got := cleanModelIDs([]string{" gpt-6.3-astra ", "gpt-6.3-astra", "bad id", "", "grok-4.7"})
+	if !slices.Equal(got, []string{"gpt-6.3-astra", "grok-4.7"}) {
+		t.Fatalf("clean model IDs: %v", got)
+	}
+	many := make([]string, MaxReportedModels+5)
+	for i := range many {
+		many[i] = "model-" + strconv.Itoa(i)
+	}
+	if got := cleanModelIDs(many); len(got) != MaxReportedModels || got[0] != "model-0" || got[len(got)-1] != "model-499" {
+		t.Fatalf("runner report is not bounded to %d IDs: len=%d last=%v", MaxReportedModels, len(got), got[len(got)-1])
 	}
 }
 

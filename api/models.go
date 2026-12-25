@@ -9,6 +9,8 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"slices"
+	"sort"
 	"time"
 
 	"github.com/staysup/agentbus/agents"
@@ -16,6 +18,7 @@ import (
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/models"
 	"github.com/staysup/agentbus/policy"
+	"github.com/staysup/agentbus/queue"
 )
 
 // ModelList is the answer to GET /api/v0/harnesses/{id}/models.
@@ -35,6 +38,10 @@ type ModelSources struct {
 	// APIBase is each vendor API of access "api", by its key's name
 	// (harness.APIKey.Name), such as https://api.anthropic.com.
 	APIBase map[string]string
+	// ProviderBase is each configured Chat Completions provider's model
+	// catalog endpoint, by registry name. It is deployment-owned; an agent
+	// or request cannot choose an upstream host.
+	ProviderBase map[string]string
 	// Secrets is control's secret store: a list-models call with a key is
 	// sent by the store with the secret model/<name> on it
 	// (credentials.Call), so control never reads the key. Nil: no call
@@ -52,13 +59,11 @@ var modelsRoute = route{method: "GET", path: "/api/v0/harnesses/{id}/models", op
 	tag:     "Agents",
 	summary: "List a harness's models",
 	doc: "The models a harness can use now on an access, for a form that saves an agent, from each source's own data. " +
-		"access openrouter: OpenRouter's list-models call, made by control with the OpenRouter key. " +
-		"access subscription (the tool's own login on the machine that runs the turn): for a tool that keeps a models cache (codex), the newest list a runner read from that cache and reported (source runner): each runner reads it in its machine's home when it starts and on each probe after, and after each turn of the tool; or none, with why, while no runner has found one: an agent that names no model then uses the tool's own default; " +
-		"for the others the entry's fixed list: claude's aliases opus, sonnet and haiku (always the newest of each), agy's Gemini models. Control runs no CLI and holds no login for this list. " +
-		"access api: the vendor's list-models call, made by control with the key, the secret model/<name> (sent by the secret store, which control never reads it from); for agy, whose --model takes only the models agy knows, not the Gemini API's whole list, " +
-		"agy's own agy models instead, run unmodified on control in a clean home of its own with the Gemini provider and a placeholder key, which makes no call. " +
-		"access xai (a provider): the models AgentBus offers first for it (source fixed), with no call; any other xAI model id is accepted. " +
-		"No subscription's own endpoint is called by AgentBus. A fetched list is kept with the time it was fetched and fetched again at most once an hour, or now with refresh=true; refresh changes nothing for a runner's report or a fixed list. " +
+		"access openrouter: OpenRouter's tool-capable route inventory, selected from /models/user when its secret key is set and from /models otherwise. The public inventory is also read for exact expiration_date exclusions, so account guardrails cannot hide a global expiration. " +
+		"access subscription: the runner on each machine reads the signed-in tool's own catalog during its normal machine probe and reports only validated model IDs; available_on shows which runners reported each one. Control never runs the user's CLI or reads its sign-in. The saved Agent is not machine-bound, so choose an ID available on every runner that may execute it. Claude Code uses its documented moving aliases because its subscription does not expose a separate control-readable catalog. " +
+		"access api: control lists models using the vendor's own API and the secret model/<name>, sent by the credential store without exposing the key to control. Anthropic lifecycle[]=active, OpenAI shutdown_date and Google's exact Gemini Developer API deprecations are separate vendor-specific rules; none is applied to the other APIs, Antigravity, Vertex or OpenRouter by namespace guess. Antigravity uses its own agy models command because its accepted IDs are not the same as the full Gemini Developer API list. " +
+		"access xai: xAI's authenticated /v1/language-models catalog, including exact IDs, aliases and supported metadata. " +
+		"Provider and API-key catalogs are cached for at most an hour and fetched again with refresh=true. A catalog refresh failure clears an expired selectable snapshot instead of serving stale IDs. If policy forbids refresh, a still-fresh snapshot may be returned without a vendor call; an expired snapshot is shown as empty with a fixed stale-catalog reason. Subscription catalogs refresh on the runner's normal probe schedule. " +
 		"The route is a read; the vendor call it makes is the action refreshModels, at level write, so a token that may not start turns gets the list kept, or none, and no call. " +
 		"An agent may still name a model the list lacks, and one that names none uses the tool's own default.",
 	query: []param{{name: "access", required: true, doc: "subscription, openrouter, api or a provider (xai). Required."},
@@ -128,6 +133,23 @@ func (f fetchAs) get(c *models.Cache, key, source string, fetch func() ([]models
 	return c.Get(key, source, f.refresh, fetch)
 }
 
+// getFresh is for catalogs where a stale fallback could re-offer a model
+// after the provider has announced its deprecation. Policy-denied callers
+// still receive only the kept snapshot and never cause an upstream request.
+func (f fetchAs) getFresh(c *models.Cache, key, source string, fetch func() ([]models.Model, error)) models.List {
+	if f.never {
+		return c.KeptFresh(key, source)
+	}
+	return c.GetFresh(key, source, f.refresh, fetch)
+}
+
+func (f fetchAs) getFreshCatalog(c *models.Cache, key, source string, fetch func() (models.List, error)) models.List {
+	if f.never {
+		return c.KeptFresh(key, source)
+	}
+	return c.GetFreshCatalog(key, source, f.refresh, fetch)
+}
+
 // modelList is h's list on access.
 func (a *API) modelList(ctx context.Context, h harness.Harness, access string, f fetchAs) models.List {
 	info := h.Info()
@@ -147,33 +169,43 @@ func (a *API) modelList(ctx context.Context, h harness.Harness, access string, f
 		if src.OpenRouterBase == "" {
 			return none(models.FromAPI, "this service lists no OpenRouter models")
 		}
-		// OpenRouter's list needs no key: with none set it is read
-		// without one.
-		do, ok := src.withKey(client, credentials.AccessOpenRouter, "", src.OpenRouterBase)
-		if !ok {
-			do = client.Do
+		// When a key is configured, the credential store sends it directly
+		// to OpenRouter and the account catalog is selected. Without one, use
+		// the public catalog. The key itself is never read by control.
+		do, account, why := src.openRouterDo(client)
+		if why != "" {
+			return none(models.FromAPI, why)
 		}
-		return f.get(src.Cache, "openrouter", models.FromAPI, func() ([]models.Model, error) {
-			return models.OpenRouter(ctx, do, src.OpenRouterBase)
+		return f.getFreshCatalog(src.Cache, "openrouter", models.FromAPI, func() (models.List, error) {
+			return models.OpenRouterCatalog(ctx, client, do, src.OpenRouterBase, account)
 		})
 	case agents.API:
 		return a.apiKeyModels(ctx, client, h, f)
 	}
-	// A provider: the models it offers first (harness.Providers); any other
-	// id is accepted.
+	// A provider owns its catalog protocol. It is not a list of hardcoded
+	// starter IDs: the source returns only models it currently exposes.
 	if p, ok := harness.ProviderOf(access); ok {
-		list := make([]models.Model, len(p.Models))
-		for i, id := range p.Models {
-			list[i] = models.Model{ID: id}
+		if p.Catalog != "" && src.ProviderBase[p.Name] != "" {
+			var do models.Do = client.Do
+			if p.Key != "" {
+				var hasKey bool
+				do, hasKey = src.withKey(client, p.Key, "", src.ProviderBase[p.Name])
+				if !hasKey {
+					return none(models.FromProvider, "set your "+p.KeyLabel+" as the secret model/"+p.Key+" (PUT /api/v0/secrets/model/"+p.Key+")")
+				}
+			}
+			return f.getFresh(src.Cache, "provider/"+p.Name, models.FromProvider, func() ([]models.Model, error) {
+				return models.Provider(ctx, do, p.Catalog, src.ProviderBase[p.Name])
+			})
 		}
-		return models.List{Models: list, Source: models.FromFixed}
+		return models.List{Models: models.IDs(p.Models), Source: models.FromFixed}
 	}
 	// A plan (the tool's own login): what a runner found in the tool's
 	// own models cache (Info.ModelsCache), else the entry's fixed
 	// list. Control runs no CLI for it since 0.6.11.
-	if info.ModelsCache != "" {
-		ids, at := a.reportedModels(ctx, info.Name)
-		return models.Reported(ids, at, "no runner has reported "+info.Label+"'s models yet: leave the model empty to use "+info.Label+"'s own default")
+	if info.ModelsCache != "" || len(info.ModelsArgs) > 0 {
+		catalog, at := a.reportedModels(ctx, info.Name)
+		return models.ReportedModels(catalog, at, "no runner has reported "+info.Label+"'s current models yet; the list is read on the machine where the CLI and subscription are installed")
 	}
 	for _, ac := range info.Access {
 		if ac.Kind == harness.Subscription {
@@ -183,24 +215,93 @@ func (a *API) modelList(ctx context.Context, h harness.Harness, access string, f
 	return none(models.FromFixed, "")
 }
 
+// openRouterDo distinguishes an absent key (public catalog) from a key whose
+// status cannot be trusted (no catalog). A stored but unusable or unreadable
+// credential must never silently downgrade an account-scoped request to the
+// public list. When set, the key is still sent only through the secret store.
+func (src *ModelSources) openRouterDo(client *http.Client) (models.Do, bool, string) {
+	if client == nil {
+		client = http.DefaultClient
+	}
+	if src.Secrets == nil {
+		return client.Do, false, ""
+	}
+	name, err := credentials.ModelKey(credentials.AccessOpenRouter)
+	if err != nil {
+		return nil, false, "the OpenRouter key name could not be checked"
+	}
+	status, err := src.Secrets.Status(name)
+	if err != nil {
+		return nil, false, "the OpenRouter key status could not be checked"
+	}
+	if status.Unusable {
+		return nil, false, "the OpenRouter key on control is unusable; set it again before refreshing the catalog"
+	}
+	if !status.Set {
+		return client.Do, false, ""
+	}
+	do, ok := src.withKey(client, credentials.AccessOpenRouter, "", src.OpenRouterBase)
+	if !ok {
+		return nil, false, "the OpenRouter key on control could not be used; set it again before refreshing the catalog"
+	}
+	return do, true, ""
+}
+
 // reportedModels are the model names the newest report of harness's models
 // cache holds, from the runners seen within queue.RunnerFresh, and when it
 // was read.
-func (a *API) reportedModels(ctx context.Context, name string) ([]string, time.Time) {
+func (a *API) reportedModels(ctx context.Context, name string) ([]models.Model, time.Time) {
 	runners, err := a.reportedRunners(ctx)
 	if err != nil {
 		return nil, time.Time{}
 	}
-	var ids []string
+	return aggregateReportedModels(runners, name, a.cfg.Now())
+}
+
+// aggregateReportedModels joins a subscription catalog only from recent
+// model reads. A runner heartbeat can stay fresh while a specific CLI's
+// model command keeps failing; its old ModelsAt must not make that model
+// list appear current indefinitely. The one-hour limit matches API/provider
+// catalog freshness.
+func aggregateReportedModels(runners []queue.Runner, name string, now time.Time) ([]models.Model, time.Time) {
+	type reportedOn struct {
+		names []string
+	}
+	byID := map[string]*reportedOn{}
 	var at time.Time
 	for _, rn := range runners {
+		if rn.Caps == nil {
+			continue
+		}
 		for _, rep := range rn.Caps.CLIs {
-			if rep.Name == name && rep.ModelsAt != nil && rep.ModelsAt.After(at) && len(rep.Models) > 0 {
-				ids, at = rep.Models, *rep.ModelsAt
+			if rep.Name != name || rep.ModelsAt == nil || now.Sub(*rep.ModelsAt) >= models.MaxAge {
+				continue
+			}
+			if rep.ModelsAt.After(at) {
+				at = *rep.ModelsAt
+			}
+			for _, id := range rep.Models {
+				entry := byID[id]
+				if entry == nil {
+					entry = &reportedOn{}
+					byID[id] = entry
+				}
+				if !slices.Contains(entry.names, rn.Name) {
+					entry.names = append(entry.names, rn.Name)
+				}
 			}
 		}
 	}
-	return ids, at
+	ids := make([]string, 0, len(byID))
+	for id := range byID {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	out := make([]models.Model, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, models.Model{ID: id, AvailableOn: byID[id].names})
+	}
+	return out, at
 }
 
 // apiKeyModels is the list of h's access "api": its vendor's list-models
@@ -225,7 +326,7 @@ func (a *API) apiKeyModels(ctx context.Context, client *http.Client, h harness.H
 		if src.KeyListed == nil {
 			return models.List{Models: []models.Model{}, Source: models.FromCommand, Error: "this service runs no harness to list its models"}
 		}
-		return f.get(src.Cache, "key-own/"+info.Name, models.FromCommand, func() ([]models.Model, error) {
+		return f.getFresh(src.Cache, "key-own/"+info.Name, models.FromCommand, func() ([]models.Model, error) {
 			out, err := src.KeyListed(ctx, info.Name)
 			if err != nil {
 				return nil, err
@@ -241,7 +342,7 @@ func (a *API) apiKeyModels(ctx context.Context, client *http.Client, h harness.H
 		list = models.Gemini
 	}
 	base := src.APIBase[k.Name]
-	return f.get(src.Cache, keyModels(k.Name), models.FromAPI, func() ([]models.Model, error) {
+	return f.getFresh(src.Cache, keyModels(k.Name), models.FromAPI, func() ([]models.Model, error) {
 		return list(ctx, do, base)
 	})
 }
@@ -292,5 +393,8 @@ func keyModels(name string) string {
 func (a *API) forgetModels(name string) {
 	if a.cfg.Models != nil && a.cfg.Models.Cache != nil {
 		a.cfg.Models.Cache.Forget(keyModels(name))
+		// Provider catalogs have their own protocol cache key. A replaced or
+		// removed provider credential must invalidate that snapshot too.
+		a.cfg.Models.Cache.Forget("provider/" + name)
 	}
 }

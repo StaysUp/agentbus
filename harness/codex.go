@@ -2,6 +2,7 @@ package harness
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -184,6 +185,10 @@ func (codex) Info() Info {
 		// visibility only). Only the slugs of
 		// listed models are read; nothing else of the file or the folder.
 		ModelsCache: "models_cache.json", ReadModelsCache: codexModels,
+		// codex debug models refreshes the signed-in account catalog by
+		// default. --bundled would skip that refresh and freeze discovery to
+		// the catalog shipped in this CLI binary.
+		ModelsArgs: []string{"debug", "models"}, ReadModelsStream: codexModelsStream,
 		ToolServer: true,
 		// OpenAI's API takes a key as "Authorization: Bearer"
 		// (platform.openai.com/docs/api-reference/authentication, read
@@ -268,6 +273,33 @@ func codexModels(b []byte) []string {
 		}
 	}
 	return out
+}
+
+// codexModelsStream retains only the visible exact slugs from the live JSON
+// catalog. Unknown fields (including model instructions and prompt templates)
+// are skipped by the decoder and never cross the runner/control boundary.
+func codexModelsStream(r io.Reader) ([]string, error) {
+	var v struct {
+		Models []struct {
+			Slug       string `json:"slug"`
+			Visibility string `json:"visibility"`
+		} `json:"models"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r, 16<<20)).Decode(&v); err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, model := range v.Models {
+		if modelIDShape.MatchString(model.Slug) && model.Visibility != "hide" && !seen[model.Slug] {
+			seen[model.Slug] = true
+			out = append(out, model.Slug)
+			if len(out) == 500 {
+				break
+			}
+		}
+	}
+	return out, nil
 }
 
 // apiProvider is the id codex files a turn on the OpenAI API key under.

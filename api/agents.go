@@ -17,6 +17,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/models"
 	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
@@ -220,6 +221,9 @@ func (a *API) createAgent(w http.ResponseWriter, r *http.Request, f agents.Field
 	if !callerOf(r).decide(a, w, "createAgent", policy.Named(policy.Agent, strings.TrimSpace(f.Name))) {
 		return
 	}
+	if a.openRouterAssignmentFailed(w, r, f) {
+		return
+	}
 	ag, err := a.agentsAs(r).CreateFrom(f, from, lines)
 	var gap *policy.Gap
 	if errors.As(err, &gap) {
@@ -298,6 +302,14 @@ func (a *API) updateSaved(w http.ResponseWriter, r *http.Request, id string) {
 			return
 		}
 	}
+	// A metadata-only edit (rename, description, etc.) does not make a new
+	// model assignment. Recheck lifecycle only when the executable tuple
+	// changes; this lets an owner maintain an existing agent while preventing
+	// an edit from assigning a newly excluded route.
+	assignmentChanged := gerr == nil && (old.Harness != f.Harness || old.Access != f.Access || old.Model != f.Model)
+	if assignmentChanged && a.openRouterAssignmentFailed(w, r, agents.Fields(f)) {
+		return
+	}
 	ag, err := a.agentsAs(r).Update(ids.AgentID(id), agents.Fields(f))
 	if a.agentFailed(w, r, err) {
 		return
@@ -307,6 +319,57 @@ func (a *API) updateSaved(w http.ResponseWriter, r *http.Request, id string) {
 		out.Warnings = a.linesNaming(callerOf(r), old.Name)
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// openRouterAssignmentFailed enforces exact route exclusions at the API save
+// boundary, not only in the picker. It fetches the current source lifecycle
+// inventory with the caller's refreshModels permission, then rejects only an
+// exact ID that the authoritative catalog excludes. Other custom IDs remain
+// possible because a caller may intentionally use an ID outside the visible
+// account inventory. If lifecycle cannot be verified, saving is refused:
+// serving an old cached route could silently reintroduce a deprecated model.
+func (a *API) openRouterAssignmentFailed(w http.ResponseWriter, r *http.Request, f agents.Fields) bool {
+	if f.Access != agents.OpenRouter || strings.TrimSpace(f.Model) == "" {
+		return false
+	}
+	c := callerOf(r)
+	ask := policy.Ask{Action: refreshModels, On: policy.Every(policy.Model)}
+	if !c.decideAsk(a, w, ask) {
+		return true
+	}
+	src := a.cfg.Models
+	if src == nil || src.OpenRouterBase == "" {
+		writeError(w, http.StatusServiceUnavailable, "OpenRouter model lifecycle could not be verified; try saving again when the catalog is available")
+		return true
+	}
+	client := src.Client
+	if client == nil {
+		client = http.DefaultClient
+	}
+	do, account, why := src.openRouterDo(client)
+	if why != "" {
+		writeError(w, http.StatusServiceUnavailable, "OpenRouter model lifecycle could not be verified; "+why)
+		return true
+	}
+	ctx, cancel := a.outside(r.Context())
+	defer cancel()
+	catalog, err := models.OpenRouterCatalog(ctx, client, do, src.OpenRouterBase, account)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "OpenRouter model lifecycle could not be verified; try saving again when the catalog is available")
+		return true
+	}
+	for _, excluded := range catalog.Excluded {
+		if excluded.ID != f.Model {
+			continue
+		}
+		why := excluded.Reason
+		if excluded.Date != "" {
+			why += " (" + excluded.Date + ")"
+		}
+		writeError(w, http.StatusBadRequest, "this OpenRouter model is excluded from new agent assignments: "+why)
+		return true
+	}
+	return false
 }
 
 // linesNaming says, for the reply to a rename, which lines name an agent by

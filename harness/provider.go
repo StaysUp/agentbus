@@ -3,7 +3,9 @@ package harness
 // A provider is a model API that speaks Chat Completions, reached by a
 // harness that can be pointed at any such endpoint (OpenCode). It is data:
 // its name (the access kind an agent names), its base URL, the key set in
-// Settings that control adds to its calls, and the models offered first. Its calls go through the service at ProviderPrefix(name) and on to
+// Settings that control adds to its calls, and its optional live catalog
+// protocol. When Catalog is set, the provider's exact current IDs and aliases
+// replace a checked-in starter list. Its calls go through the service at ProviderPrefix(name) and on to
 // URL + /v1/chat/completions, recorded by adapter/chatcompletions, as an
 // OpenRouter agent's are. The child never holds the key: it gets a
 // placeholder, and control's relay puts the key on the call.
@@ -25,20 +27,24 @@ type Provider struct {
 	Key string
 	// KeyLabel is the key's name for the person, such as "xAI API key".
 	KeyLabel string
-	// Models are offered first; any model id is accepted.
+	// Models are optional static suggestions only when Catalog is empty. A
+	// live Catalog is authoritative for the visible choices, though custom
+	// IDs may still be typed where the harness permits them.
 	Models []string
+	// Catalog is the provider-owned model-list protocol. Empty means the
+	// provider has no machine-readable catalog and uses only optional IDs.
+	Catalog string
 }
 
 // Providers are every provider an agent can name.
 //
-// xai: xAI's API, https://api.x.ai/v1/chat/completions with an xAI API key
-// (OpenCode's own xai provider, packages/core/src/plugin/provider/xai.ts,
-// opencode 54b4698, 2026-11-17). Its usage reports its own charge as
-// cost_in_usd_ticks (adapter/chatcompletions). grok-4.7 is litellm's newest
-// xai/ chat model (model_prices_and_context_window.json, 2026-11-24).
+// xai: xAI's API at https://api.grok.com/v1/chat/completions. Its authenticated
+// GET /v1/language-models catalog is the source for chat IDs, aliases,
+// modalities and reasoning metadata; exact context lengths are joined from
+// GET /v1/models (docs.grok.com, checked 2026-12-24).
 var Providers = []Provider{
-	{Name: "xai", Label: "xAI key", URL: "https://api.x.ai", Key: "xai", KeyLabel: "xAI API key",
-		Models: []string{"grok-4.7", "grok-4.6", "grok-4.5"}},
+	{Name: "xai", Label: "xAI key", URL: "https://api.grok.com", Key: "xai", KeyLabel: "xAI API key",
+		Models: []string{}, Catalog: "xai"},
 }
 
 // ProviderOf is the provider an access kind names.
