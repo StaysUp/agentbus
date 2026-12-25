@@ -113,6 +113,7 @@ func TestXProcCompactionSummaryIsASideCall(t *testing.T) {
 		Events []struct {
 			Kind              string `json:"kind"`
 			Exchange          string `json:"exchange"`
+			Turn              string `json:"turn"`
 			Model             string `json:"model"`
 			Side              bool   `json:"side"`
 			CompactionSummary bool   `json:"compaction_summary"`
@@ -131,15 +132,21 @@ func TestXProcCompactionSummaryIsASideCall(t *testing.T) {
 		t.Fatalf("control's record holds %d summary exchanges, want 2: %s", len(summaryEx), b)
 	}
 	seen := map[string]map[string]bool{}
-	ended := 0
+	summaryTurns := map[string]bool{}
+	requests := map[string]int{}
+	completed := map[string]int{}
 	for _, e := range page.Events {
 		if e.Kind == "turn.completed" {
-			ended++
+			completed[e.Turn]++
+		}
+		if e.Kind == "model.requested" {
+			requests[e.Turn]++
 		}
 		if summaryEx[e.Exchange] {
 			if !e.Side || !e.CompactionSummary {
 				t.Errorf("the summary call's %s is side %v compaction_summary %v", e.Kind, e.Side, e.CompactionSummary)
 			}
+			summaryTurns[e.Turn] = true
 			if seen[e.Exchange] == nil {
 				seen[e.Exchange] = map[string]bool{}
 			}
@@ -149,9 +156,6 @@ func TestXProcCompactionSummaryIsASideCall(t *testing.T) {
 		if e.Side || e.CompactionSummary {
 			t.Errorf("the agent's %s on exchange %q is side %v compaction_summary %v", e.Kind, e.Exchange, e.Side, e.CompactionSummary)
 		}
-	}
-	if ended != 2 {
-		t.Errorf("control recorded %d turn.completed, want one per turn (2)", ended)
 	}
 	for ex, kinds := range seen {
 		if !kinds["model.requested"] || !kinds["model.responded"] {
@@ -170,19 +174,20 @@ func TestXProcCompactionSummaryIsASideCall(t *testing.T) {
 	if code != 200 || json.Unmarshal(b, &list) != nil || len(list.Turns) != 2 {
 		t.Fatalf("GET turns: %d %s", code, b)
 	}
+	// Find each turn by its prompt, then check its calls, its reply, and its
+	// share of the recorded events. Neither a turn's reply check nor the
+	// association of the summary calls with the first turn depends on the
+	// call counts matching.
+	turnID := map[string]string{}
+	calls := map[string]int{}
 	for _, tr := range list.Turns {
 		if tr.Model != "claude-x" {
 			t.Errorf("turn %s model %q, want the agent's claude-x", tr.ID, tr.Model)
 		}
-		if tr.ModelCalls != 3 && tr.ModelCalls != 1 {
-			t.Errorf("turn %s has %d model calls, want 3 (first turn: two summaries and the agent's) or 1 (second turn)", tr.ID, tr.ModelCalls)
-		}
-		if tr.ModelCalls != 3 {
-			continue
-		}
 		code, b = x.get("/api/v0/turns/" + tr.ID)
 		var one struct {
 			Turn struct {
+				Prompt  string `json:"prompt"`
 				Reply   string `json:"reply"`
 				Replies []struct {
 					Text string `json:"text"`
@@ -192,8 +197,30 @@ func TestXProcCompactionSummaryIsASideCall(t *testing.T) {
 		if code != 200 || json.Unmarshal(b, &one) != nil {
 			t.Fatalf("GET turn %s: %d %s", tr.ID, code, b)
 		}
-		if one.Turn.Reply != "Noted: kiwi." || len(one.Turn.Replies) != 1 || one.Turn.Replies[0].Text != "Noted: kiwi." {
-			t.Errorf("turn %s reply %q, replies %+v, want the agent's answer once", tr.ID, one.Turn.Reply, one.Turn.Replies)
+		if _, dup := turnID[one.Turn.Prompt]; dup {
+			t.Errorf("two turns have prompt %q", one.Turn.Prompt)
 		}
+		turnID[one.Turn.Prompt] = tr.ID
+		calls[one.Turn.Prompt] = tr.ModelCalls
+		if one.Turn.Reply != "Noted: kiwi." || len(one.Turn.Replies) != 1 || one.Turn.Replies[0].Text != "Noted: kiwi." {
+			t.Errorf("turn %q (%s) reply %q, replies %+v, want the agent's answer once", one.Turn.Prompt, tr.ID, one.Turn.Reply, one.Turn.Replies)
+		}
+	}
+	first, firstOK := turnID["turn one"]
+	second, secondOK := turnID["turn two"]
+	if !firstOK || !secondOK {
+		t.Fatalf("turns by prompt: %v, want one for %q and one for %q", turnID, "turn one", "turn two")
+	}
+	if calls["turn one"] != 3 || calls["turn two"] != 1 {
+		t.Errorf("model calls per turn: first %d (want 3: two summaries and the agent's), second %d (want 1)", calls["turn one"], calls["turn two"])
+	}
+	if len(summaryTurns) != 1 || !summaryTurns[first] {
+		t.Errorf("summary calls recorded on turns %v, want only the first turn %s", summaryTurns, first)
+	}
+	if requests[first] != 3 || requests[second] != 1 {
+		t.Errorf("model.requested per turn: first %d (want 3), second %d (want 1)", requests[first], requests[second])
+	}
+	if completed[first] != 1 || completed[second] != 1 {
+		t.Errorf("turn.completed per turn: first %d, second %d, want one on each", completed[first], completed[second])
 	}
 }
