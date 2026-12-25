@@ -1329,7 +1329,7 @@ type Origin struct {
 	TurnKind string `json:"turn_kind,omitempty" doc:"result: turn or review: the kind of the work's turn."`
 	Agent    string `json:"agent,omitempty" doc:"result: the saved agent, or harness, that did the work."`
 	// ReplyTo, for result: the message the delivered work answers.
-	ReplyTo ids.MessageID `json:"reply_to,omitempty" doc:"result: the id of the message the delivered work answers: the latest message its session was given before the work ended, not counting results delivered into it. For an ask_agent session it is the ask (ask_agent's message). Absent for a command's result and for work asked for before 0.6.14."`
+	ReplyTo ids.MessageID `json:"reply_to,omitempty" doc:"result: the id of the message the delivered work answers: the latest message its session was given before the work ended, not counting results delivered into it. For an ask_agent session it is the ask (ask_agent's message). Absent for a command's result, for work on a result that ended before its session was given a message, and for work asked for before 0.6.14."`
 }
 
 // Origin kinds.

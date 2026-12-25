@@ -2137,6 +2137,16 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 			if links.Answers, err = answersOf(tx, team, session, links); err != nil {
 				return err
 			}
+			// An answer names its work's ask as it stands now (askedFor).
+			// The request's hash is of the stored one, so a retried delivery
+			// still finds its job.
+			if r := links.ResultOf; r != nil {
+				of := *r
+				if of.ReplyTo, err = askedFor(tx, team, r.Job, r.ReplyTo); err != nil {
+					return err
+				}
+				links.ResultOf = &of
+			}
 		case KindExec:
 			turn = NewID("c_") // the command's id, which its on watches
 		}
@@ -3733,8 +3743,11 @@ func (q *Queue) NeverStarted(team, session string, from, to time.Time) ([]Job, e
 // ended IS NOT NULL and a page's created bound let it read
 // jobs_ended_created from the page's time on, never every job
 // (TestNeverStartedUsesItsIndex).
-var neverStartedWhere = `team = ? AND kind IN ('turn', 'review') AND ended IS NOT NULL AND NOT ` + hiddenSQL + `
-	AND NOT EXISTS (SELECT 1 FROM attempts a JOIN attempt_events e ON e.attempt = a.id
+var neverStartedWhere = `team = ? AND kind IN ('turn', 'review') AND ended IS NOT NULL AND NOT ` + hiddenSQL + ` AND ` + noTurnSQL
+
+// noTurnSQL says no turn of a job of the jobs table is known to have started.
+// A runner sends a turn's start before its end.
+const noTurnSQL = `NOT EXISTS (SELECT 1 FROM attempts a JOIN attempt_events e ON e.attempt = a.id
 		WHERE a.job = jobs.id AND e.kind = 'turn.created')`
 
 // neverStartedSQL is NeverStarted's read for where, newest first.
