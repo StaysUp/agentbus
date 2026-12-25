@@ -65,9 +65,7 @@ func (rs *runs) start(cmd *exec.Cmd, startCmd func() error, session, turn string
 	rs.mu.Unlock()
 
 	if err := startCmd(); err != nil {
-		rs.mu.Lock()
 		rs.wg.Done() // balance the Add above for a failed launch
-		rs.mu.Unlock()
 		var ne *netjail.Error
 		if errors.As(err, &ne) {
 			return http.StatusInternalServerError, event.Named(ne.Error(), "the agent's network could not be closed off on this machine", func(why string) string { return why }), nil
@@ -75,21 +73,19 @@ func (rs *runs) start(cmd *exec.Cmd, startCmd func() error, session, turn string
 		return http.StatusInternalServerError, "the agent could not be started", nil
 	}
 
+	tree := newProcTree(cmd.Process.Pid, joined, file)
+
 	rs.mu.Lock()
-	stopping := rs.stopping
-	rs.mu.Unlock()
-	if stopping {
-		// Shutdown began while we were launching. The child is running but
-		// not yet tracked, so StopAll's signal() never saw it. Kill its whole
-		// process tree (consistent with run/proctree.go signal), then balance
-		// the Add above: release() will never be called for this process.
-		// Kill before Done so StopAll's wg.Wait() cannot return before the
-		// tree is terminated.
-		tree := newProcTree(cmd.Process.Pid, nil)
-		tree.signal(syscall.SIGKILL)
-		rs.mu.Lock()
-		rs.wg.Done()
+	if rs.stopping {
 		rs.mu.Unlock()
+		// Shutdown began while we were launching. The child is running but
+		// not yet tracked, so StopAll's signal() never saw it. End it through
+		// its ending (the only allowed way to signal a tree) and balance the
+		// startup's WaitGroup count.
+		lt := &liveTurn{session: session, turn: turn, done: make(chan struct{}), why: map[string]bool{}}
+		lt.end = newEnding(tree, turn, "session="+session+" turn="+turn, rs.grace, rs.logf, lt.done)
+		lt.end.begin(endShutdown)
+		rs.wg.Done()
 		return http.StatusServiceUnavailable, "the service is stopping", nil
 	}
 
@@ -98,9 +94,11 @@ func (rs *runs) start(cmd *exec.Cmd, startCmd func() error, session, turn string
 		rs.byTurn = map[string]*liveTurn{}
 	}
 	lt := &liveTurn{session: session, turn: turn, done: make(chan struct{}), why: map[string]bool{}}
-	lt.end = newEnding(newProcTree(cmd.Process.Pid, joined, file), turn, "session="+session+" turn="+turn, rs.grace, rs.logf, lt.done)
+	lt.end = newEnding(tree, turn, "session="+session+" turn="+turn, rs.grace, rs.logf, lt.done)
 	rs.live[cmd] = lt
 	rs.byTurn[turn] = lt
+	rs.mu.Unlock()
+
 	return 0, "", lt
 }
 
