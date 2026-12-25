@@ -126,7 +126,7 @@ func (e *Edge) secretFor(rec Record) (credentials.Name, string, error) {
 	}
 	switch {
 	case rec.SecretVersion == "":
-		return credentials.Name{}, "", &Refused{Why: "the integration has not taken the secret " + n.String() + "; the person sets it again with PUT /api/v0/secrets/" + n.String(), NotSent: true, NoSecret: true}
+		return credentials.Name{}, "", &Refused{Why: "the secret " + n.String() + " was saved before the integration was added; set it again", NotSent: true, NoSecret: true}
 	case st.Version != rec.SecretVersion:
 		return credentials.Name{}, "", &Refused{Why: "the secret " + n.String() + " " + credentials.NotBound, NotSent: true}
 	}
@@ -149,7 +149,7 @@ func (e *Edge) secretStatus(rec Record) (credentials.Name, credentials.Status, e
 	case st.Unusable:
 		return credentials.Name{}, credentials.Status{}, &Refused{Why: "the secret " + n.String() + " kept on control cannot be used; set it again", NotSent: true, NoSecret: true}
 	case !st.Set:
-		return credentials.Name{}, credentials.Status{}, &Refused{Why: "no secret " + n.String() + " is set; the person sets it with PUT /api/v0/secrets/" + n.String(), NotSent: true, NoSecret: true}
+		return credentials.Name{}, credentials.Status{}, &Refused{Why: "the secret " + n.String() + " is not set", NotSent: true, NoSecret: true}
 	}
 	return n, st, nil
 }

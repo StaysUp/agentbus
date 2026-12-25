@@ -1,10 +1,9 @@
 package: github
 kind: integration
-version: 7
+version: 8
 title: GitHub
 description: |
-  GitHub's own tools and git, through the edge: an agent reads a
-  repository and its CI, pushes with git, and opens a pull request.
+  Read repositories and their CI, push with git, and open pull requests.
 
   Add it first, then save a GitHub token as integration/github, with
   PUT /api/v0/secrets/integration/github. Until then it is not ready.

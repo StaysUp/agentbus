@@ -108,7 +108,7 @@ func TestXProcAStopBeforeAnIntegrationsEvent(t *testing.T) {
 		Ready bool   `json:"ready"`
 		Why   string `json:"why"`
 	}
-	if code != 200 || json.Unmarshal(raw, &v) != nil || v.Ready || !strings.Contains(v.Why, "no secret integration/own is set") {
+	if code != 200 || json.Unmarshal(raw, &v) != nil || v.Ready || !strings.Contains(v.Why, "the secret integration/own is not set") {
 		t.Fatalf("the integration: %d %s", code, raw)
 	}
 	stopped(func(s *integration.Store) error { return s.Remove(integration.Caller{}, "own", nil) })

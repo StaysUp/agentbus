@@ -110,7 +110,7 @@ func TestAddThenSetItsSecret(t *testing.T) {
 		t.Fatalf("before: %+v", l)
 	}
 	code, raw := with(t, e, token, "POST", "/api/v0/integrations", addGHBody)
-	if code != http.StatusCreated || !strings.Contains(raw, `"ready":false`) || !strings.Contains(raw, "no secret integration/gh is set; the person sets it with PUT /api/v0/secrets/integration/gh") {
+	if code != http.StatusCreated || !strings.Contains(raw, `"ready":false`) || !strings.Contains(raw, "the secret integration/gh is not set") {
 		t.Fatalf("add: %d %s", code, raw)
 	}
 	if f.requests != 0 {
@@ -186,7 +186,7 @@ func TestAnAddTakesNoSecretKeptBefore(t *testing.T) {
 	e, f := integrationEnv(t)
 	bundle(t, e, map[string]string{"gh": ghPackage(f.srv.URL, "")})
 	st := keepSecret(t, e, "integration/gh", intMarked)
-	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", addGHBody); code != http.StatusCreated || !strings.Contains(raw, `"ready":false`) || !strings.Contains(raw, "has not taken the secret") || strings.Contains(raw, st.Version) || f.requests != 0 {
+	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", addGHBody); code != http.StatusCreated || !strings.Contains(raw, `"ready":false`) || !strings.Contains(raw, "was saved before the integration was added") || strings.Contains(raw, st.Version) || f.requests != 0 {
 		t.Fatalf("add: %d %s, %d requests", code, raw, f.requests)
 	}
 	if s := saveSecret(t, e, token, intMarked); s.Integration == nil || !s.Integration.Ready || f.requests == 0 {
@@ -208,7 +208,7 @@ func TestAnIntegrationWithNoSecretTakesNoCall(t *testing.T) {
 	check := func(when string) {
 		t.Helper()
 		sent, calls := f.requests, len(intEvents(t, e, event.IntegrationRequested))
-		for tok, want := range map[string]string{token: "the person sets it with PUT /api/v0/secrets/integration/gh", mcpWriteTok: notReady} {
+		for tok, want := range map[string]string{token: "the secret integration/gh is not set", mcpWriteTok: notReady} {
 			_, v := rpc(t, e, tok, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"gh_get_me","arguments":{}}}`)
 			b, _ := json.Marshal(v)
 			gitCode, git := with(t, e, tok, "GET", "/api/v0/integrations/gh/git/o/r.git/info/refs?service=git-upload-pack", "")
@@ -364,7 +364,7 @@ func TestIntegrationReadyFollowsTheRecord(t *testing.T) {
 	if err := e.api.cfg.Secrets.Remove(mustSecretName(t, "integration/gh"), credentials.Write{Expect: credentials.Expect{Any: true}}); err != nil {
 		t.Fatal(err)
 	}
-	if i := listInts(t, e, token).Integrations[0]; i.Ready || *i.SecretSet || !strings.Contains(i.Why, "no secret integration/gh is set") {
+	if i := listInts(t, e, token).Integrations[0]; i.Ready || *i.SecretSet || !strings.Contains(i.Why, "the secret integration/gh is not set") {
 		t.Fatalf("with no secret: %+v", i.IntegrationState)
 	}
 }
@@ -677,7 +677,7 @@ func TestACopyTurnReadsOneReasonOnly(t *testing.T) {
 		{"unchecked", "has not been checked yet", func() { setUnchecked(t, e) }},
 		{"refused", "refused the token (401)", func() { refuse.Store(true); saveSecret(t, e, token, intRotated) }},
 		{"not bound", "was set again or removed", func() { setIntSecret(t, e) }},
-		{"not set", "no secret integration/gh is set", func() {
+		{"not set", "the secret integration/gh is not set", func() {
 			if err := e.api.cfg.Secrets.Remove(mustSecretName(t, "integration/gh"), credentials.Write{Expect: credentials.Expect{Any: true}}); err != nil {
 				t.Fatal(err)
 			}

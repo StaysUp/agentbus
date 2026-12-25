@@ -273,7 +273,7 @@ func TestGitTakesOnlyTheSecretItIsBoundTo(t *testing.T) {
 	if err := e.Secrets.(*credentials.Files).Remove(n, credentials.Write{Expect: credentials.Expect{Any: true}}); err != nil {
 		t.Fatal(err)
 	}
-	refused("removed", "no secret integration/gh is set")
+	refused("removed", "the secret integration/gh is not set")
 	if calls != 0 {
 		t.Fatalf("%d calls left", calls)
 	}

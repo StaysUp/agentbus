@@ -73,7 +73,7 @@ func TestASecretNeedIsOneStatus(t *testing.T) {
 	if m := met(token); m == nil || *m {
 		t.Errorf("no secret set: met %v, want false", m)
 	}
-	if s := listInts(t, e, token).Integrations[0]; s.Ready || !strings.Contains(s.Why, "no secret integration/gh is set") || !strings.HasSuffix(s.Why, ". "+ghHow) {
+	if s := listInts(t, e, token).Integrations[0]; s.Ready || !strings.Contains(s.Why, "the secret integration/gh is not set") || !strings.HasSuffix(s.Why, ". "+ghHow) {
 		t.Errorf("no secret set: %+v", s.IntegrationState)
 	}
 	// Each caller of a call: the person's key reads the how, a Copy turn not.
@@ -115,7 +115,7 @@ func TestAPackageNotAddedShowsItsNeeds(t *testing.T) {
 	if n := listInts(t, e, mcpWriteTok).Packages[0].Needs; n == nil || n.Secret.How != ghHow || n.Secret.Met != nil {
 		t.Errorf("a Copy turn reads %+v", n)
 	}
-	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", addGHBody); code != http.StatusCreated || !strings.Contains(raw, "has not taken the secret") || !strings.Contains(raw, ghHow) {
+	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", addGHBody); code != http.StatusCreated || !strings.Contains(raw, "was saved before the integration was added") || !strings.Contains(raw, ghHow) {
 		t.Errorf("added with a secret kept before: %d %s", code, raw)
 	}
 }

@@ -22,7 +22,8 @@ package changes no key of an agent you already have.
 A package can also say what a runner's machine must have, such as `codex`, and how to install it,
 under `needs.runner`. The list shows whether each is there now. You can make the agent before it is:
 the agent then shows `ready: false`, with the package's own words in `why`. A name no runner can
-report yet, such as `browseros`, always shows as missing. AgentBus installs nothing. A turn on a
+report yet, such as `browseros`, always shows as missing. A harness the agent does not run on is not
+counted. AgentBus installs nothing. A turn on a
 machine without the agent's program ends failed, and says how to install it.
 
 An agent's description is its role, up to 16 KiB. A Claude Code or
