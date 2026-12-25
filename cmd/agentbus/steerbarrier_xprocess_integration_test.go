@@ -120,6 +120,8 @@ func TestXProcMessageAfterADiscard(t *testing.T) {
 
 	x := startServerEnv(t, []string{c.upstreamVar + "=" + vendor}, c.harness)
 	x.setModelKey("openrouter", testORKey)
+	// Discard requires a full copy. Linux overlays cannot restore a checkpoint.
+	x.setAgentEnv("AGENTBUS_USERNS=off")
 	// Turn 1 (prompt "one"): its first call, the wait at the gate, then
 	// step1 until a call carried the first message, then step2 until 40 more
 	// calls came.

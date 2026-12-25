@@ -162,6 +162,8 @@ func startCopyTold(t *testing.T, body string) *copyTold {
 	}))
 	t.Cleanup(upstream.Close)
 	c.xproc = startServerEnv(t, []string{"AGENTBUS_TEST_UPSTREAM=" + upstream.URL}, "claude")
+	// Discard requires a full copy. Linux overlays cannot restore a checkpoint.
+	c.setAgentEnv("AGENTBUS_USERNS=off")
 	c.setAgentEnv(body, "ABTEST_FAKE_WRITE=note.txt=made by the turn\n", "ABTEST_FAKE_WRITE_PROMPT=one")
 	c.r = addLifeRunner(t, c.xproc, "far")
 	c.r.start()
