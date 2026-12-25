@@ -3,17 +3,23 @@ package run
 import (
 	"os"
 	"regexp"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/proctag"
 )
 
 // Only ending signals the processes of a running turn or command, so each
 // way one ends has the one deadline. The rest of the package calls its begin
 // and finish. A saved tree (treefile.go) belongs to a turn that ended.
 func TestOnlyEndingEndsATree(t *testing.T) {
-	calls := regexp.MustCompile(`\btree\.(signal|kill|end|endBy)\(|\bproctag\.Stop\(`)
+	calls := regexp.MustCompile(`\btree\.(signal|kill|end|endBy|gone)\(|\bproctag\.Stop\(`)
 	may := []string{"ending.go", "tagsweep.go", "treefile.go"}
 	// A pid alone may name another process by now. The tree signals its own,
 	// read again right before; any other goes through proctag.Proc.Signal.
@@ -89,5 +95,67 @@ func TestProcTreeKillTellsWhatRuns(t *testing.T) {
 	})
 	if !same(told, []int{base + 2}) {
 		t.Fatalf("told %v, want only %d, which runs", told, base+2)
+	}
+}
+
+// An end signals a script before the command it runs, and reads what only the
+// tag finds after that: the tag can find a command the tree has not read yet.
+// So it is when a turn is stopped, and when its child exits by itself. The
+// pids are past any a system gives.
+func TestAnEndTellsAParentFirstAndTheTagAfter(t *testing.T) {
+	// Eight processes, each run by the one before it, with falling pids.
+	const base, chain = 1 << 30, 8
+	var want []string
+	for i := range chain {
+		want = append(want, strconv.Itoa(chain-i)+" terminated")
+	}
+	want = append(want, "tag")
+	for name, end := range map[string]func(*ending){
+		"stopped": func(d *ending) { d.begin(endStop) },
+		"exited":  func(d *ending) { d.finish() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var mu sync.Mutex
+			var did []string
+			note := func(s string) { mu.Lock(); defer mu.Unlock(); did = append(did, s) }
+			ended := false // set and read by the tree's own calls, under its lock
+			tr := &procTree{root: base, rootStart: 50, rootGone: true, members: map[int]int64{}, stop: make(chan struct{})}
+			for i := range chain {
+				tr.members[base+chain-i] = int64(51 + i)
+			}
+			tr.read = func(int64) ([]proc, error) {
+				for range 2000 {
+					runtime.Gosched() // a listing begun too early would come now
+				}
+				var ps []proc
+				for i := range chain {
+					ps = append(ps, proc{pid: base + chain - i, ppid: base + chain - i + 1, sid: base + chain, start: int64(51 + i), ended: ended})
+				}
+				return ps, nil
+			}
+			tr.sent = func(pid int, sig syscall.Signal) {
+				if pid > 0 {
+					note(strconv.Itoa(pid-base) + " " + sig.String())
+				}
+				ended = true // by the next reading
+			}
+			exited := make(chan struct{})
+			close(exited)
+			d := newEnding(tr, "t_order", "turn=t_order", time.Hour, nil, exited)
+			listed := make(chan struct{})
+			var once sync.Once
+			d.listed = func() ([]proctag.Proc, error) {
+				note("tag")
+				once.Do(func() { close(listed) })
+				return nil, nil
+			}
+			end(d)
+			<-listed
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(did[:min(len(want), len(did))], want) {
+				t.Fatalf("the end went %q, want first %q", did, want)
+			}
+		})
 	}
 }
