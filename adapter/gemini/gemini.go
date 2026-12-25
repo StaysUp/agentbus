@@ -710,6 +710,9 @@ func fromReply(r reply, status int, problem string) []event.Event {
 			InputTokens:     u.PromptTokenCount - u.CachedContentTokenCount,
 			OutputTokens:    u.CandidatesTokenCount + u.ThoughtsTokenCount,
 			CacheReadTokens: u.CachedContentTokenCount,
+			// The finish chunk carries the final count. Without a finish reason
+			// the last count seen is from an earlier chunk, a lower bound.
+			OutputIncomplete: r.finish == "",
 		}
 		resp.Usage = u.unread.Mark(resp.Usage, adapter.Counts{
 			Prompt: u.PromptTokenCount, PromptAt: "promptTokenCount",
