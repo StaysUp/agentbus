@@ -606,8 +606,8 @@ func TestRunnerAgyOwnLogin(t *testing.T) {
 // back to the asking session as its next turn, all in the server's record.
 func TestRunnerAgentAsksAnother(t *testing.T) {
 	t.Parallel()
+	loginFake(t) // before the runner's first look at who is signed in
 	ns := startNoSecrets(t)
-	loginFake(t)
 	ownEnv(t).Setenv("ABTEST_FAKE_CALL", "")
 	asked := filepath.Join(t.TempDir(), "asked")
 	ownEnv(t).Setenv("ABTEST_FAKE_ASK", `{"agent":"claude","prompt":"answer me"}`)
@@ -681,13 +681,16 @@ func TestRunnerAgentAsksAnother(t *testing.T) {
 // already: what its start wrote is sent at once.
 func TestRunnerTurnShownBeforeItsFirstCall(t *testing.T) {
 	t.Parallel()
+	loginFake(t) // before the runner's first look at who is signed in
 	ns := startNoSecrets(t)
-	loginFake(t)
 	ownEnv(t).Setenv("ABTEST_FAKE_CALL", "")
 	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", ns.release)
 	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": "claude", "folder_ref": ns.ref, "machine": ns.connector, "prompt": "hello"})
 	waitFor(t, "the waiting turn in the server's record", func() bool {
 		jj := waitState(t, ns.server, ns.tok, j.ID)
+		if jj.State == queue.Finished || jj.State == queue.Failed || jj.State == queue.Cancelled {
+			t.Fatalf("the turn ended before it was seen at work: %s %s %s", jj.State, jj.Reason, jj.Result)
+		}
 		if len(jj.Attempts) == 0 {
 			return false
 		}
