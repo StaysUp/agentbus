@@ -33,17 +33,10 @@ entry, and run the tests: `api/docs_test.go` checks that `/docs` serves the file
 
 ### BurntSushi/toml v1.5.0
 
-- What: reads `permissions.toml` in the data folder at the start of every turn
-  (`run/permissions.go`), with the line of a parse error for the reply.
+- What: reads a `permissions.toml` for the settings store that tests use (`settings/files.go`), with
+  the line of a parse error.
 - Source: https://github.com/BurntSushi/toml
 - License: MIT, Copyright (c) 2013 TOML authors.
-
-### mvdan.cc/sh v3.14.1
-
-- What: parses each shell command a model asks to run, so the gateway's guard can match every
-  simple command in it against `forbid` (`gateway/command.go`, its `syntax` package only).
-- Source: https://github.com/mvdan/sh
-- License: BSD 3-Clause, Copyright (c) 2016, Daniel Martí.
 
 ### golang.org/x/sys v0.50.0
 

@@ -62,12 +62,12 @@ func TestTurnText(t *testing.T) {
 		t.Errorf("instructions name a variable or a place left unfilled:\n%s", got)
 	}
 	for _, resume := range []string{"", "r-1"} {
-		a := turnArgs(hn("claude"), got, resume, "", Writes{}, settings.Policy{}, "hi")
+		a := turnArgs(hn("claude"), got, resume, "", Writes{}, "hi")
 		// claude reads the prompt on stdin (harness.StdinPrompter).
 		if i := slices.Index(a, "--append-system-prompt"); i < 0 || a[i+1] != want || slices.Contains(a, "hi") {
 			t.Errorf("claude resume %q: %q", resume, a)
 		}
-		a = turnArgs(hn("codex"), got, resume, "", Writes{}, settings.Policy{}, "hi")
+		a = turnArgs(hn("codex"), got, resume, "", Writes{}, "hi")
 		if i := slices.Index(a, "developer_instructions="+quoteTOML(want)); i < 1 || a[i-1] != "-c" || a[len(a)-1] != "-" || slices.Contains(a, "hi") {
 			t.Errorf("codex resume %q: %q", resume, a)
 		}
@@ -75,12 +75,11 @@ func TestTurnText(t *testing.T) {
 }
 
 // A turn is told the mode of the workspace it runs in, and nothing untrue
-// for it: a Direct turn hears nothing of a copy, a Copy or Sandbox turn
+// for it: a Direct turn hears nothing of a copy, a Copy turn
 // nothing of edits landing at once. With the tools it is pointed to the
 // guide; without them it is told it cannot reach AgentBus. Whether the turn
-// may apply ([agent_api] apply) is no input of the text: the guide and
-// call_api say it, so the text is the same with it on or off, and never
-// offers applying or says the turn cannot.
+// may apply is no input of the text: the guide and call_api say it, so the
+// text never offers applying or says the turn cannot.
 func TestTurnTextFollowsMode(t *testing.T) {
 	for _, tc := range []struct {
 		mode      string
@@ -90,8 +89,6 @@ func TestTurnTextFollowsMode(t *testing.T) {
 			[]string{"copy", "Copy", "applied", "Sandbox", "rules decide"}},
 		{settings.ModeCopy, []string{"Your mode is Copy", "your own copy of the person's folder", "only when applied"},
 			[]string{"Direct", "at once", "folder itself", "Sandbox", "rules decide"}},
-		{settings.ModeSandbox, []string{"Your mode is Sandbox", "your own copy of the person's folder", "only when applied", "rules decide each command and tool"},
-			[]string{"Direct", "at once", "folder itself"}},
 	} {
 		for _, tools := range []bool{true, false} {
 			got := turnText("abc", tc.mode, tools)
@@ -189,12 +186,9 @@ func TestAskedLine(t *testing.T) {
 	}
 }
 
-// No turn's rules carry an AgentBus program: the whole Bash tool is allowed,
-// so the gateway is the one gate for shell, and the person's lists are as
-// they wrote them.
+// The whole Bash tool is allowed, and no rule names an AgentBus program.
 func TestNoAPIClientRule(t *testing.T) {
-	own := settings.Policy{Allow: []string{"go test"}, Forbid: []string{"git push"}}
-	a := turnArgs(hn("claude"), "", "", "", Writes{}, own, "hi")
+	a := turnArgs(hn("claude"), "", "", "", Writes{}, "hi")
 	got := strings.Join(a, " ")
 	if !strings.Contains(got, "Bash") || strings.Contains(got, "Bash(") || strings.Contains(got, "agentbus-api") {
 		t.Errorf("want the whole Bash tool allowed and no per-command Bash rule: %s", got)

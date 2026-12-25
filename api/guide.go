@@ -61,14 +61,14 @@ var guide = sync.OnceValue(func() []byte {
 })
 
 // permissionsHeading and permissionsNote open the guide's routes at the
-// permissions level: a policy decides them, as every route, and a Copy or
-// Sandbox turn's mode takes them away.
+// permissions level: a policy decides them, as every route, and a Copy
+// turn's mode takes them away.
 const (
 	permissionsHeading = "### At the permissions level"
-	permissionsNote    = "They change the settings, the saved agents, the tools, the runners, the keys or the sign-ins, or answer an approval. " +
+	permissionsNote    = "They change the saved agents, the tools, the runners, the keys or the sign-ins. " +
 		"A key's policy decides them, as every route: a key that forbids permissions may not call them. " +
 		"A Direct turn may call one when the key it acts with allows it. " +
-		"A Copy or Sandbox turn never calls them."
+		"A Copy turn never calls them."
 )
 
 // removedRoute reports a route that only answers 410.

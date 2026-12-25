@@ -114,7 +114,7 @@ func TestResultDeliveredIntoTerminalSessionEndsFailed(t *testing.T) {
 		if err != nil || !ok {
 			return queue.DeliverTo{}, false, err
 		}
-		return queue.DeliverTo{Workspace: w.ID, FolderRef: w.FolderRef, Folders: Places(w), Machine: w.Machine, Isolate: w.Sandbox, Mode: ModeOf(w), Fork: ForkOf(w)}, true, nil
+		return queue.DeliverTo{Workspace: w.ID, FolderRef: w.FolderRef, Folders: Places(w), Machine: w.Machine, Isolate: w.Sandbox, Fork: ForkOf(w)}, true, nil
 	}
 	var delivered string
 	testwait.Until(t, "a result delivered into the terminal session", func() bool {

@@ -10,11 +10,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/policy"
-	"github.com/staysup/agentbus/settings"
 )
 
 // useTools are the tools of the package these tests add, each with its kind: one
@@ -113,13 +111,10 @@ func listedUse(t *testing.T, e *env, tok string) []string {
 
 // A key lists the tools it may call and no other, whatever shape its lines have,
 // and a path of the same kind follows the same line. The server calls its sending
-// tool read-only: the package's word decides. Settings' rules, which here ask or
-// forbid each of them, decide none. A refusal is one event with its line.
+// tool read-only: the package's word decides.
+// A refusal is one event with its line.
 func TestAKeysLinesDecideTheListAndTheCall(t *testing.T) {
-	e, _ := integrationEnvWith(t, 50*time.Millisecond, func(p *settings.Policy) {
-		p.Forbid = []string{"tool:gh_get_me", "tool:gh_post_note", "tool:gh_get_repo"}
-		p.Ask = []string{"tool:gh_open_change", "tool:gh_set_label", "tool:call_api"}
-	})
+	e, _ := integrationEnv(t)
 	var served []any
 	for name := range useTools {
 		served = append(served, servedAs(name, map[string]any{"readOnlyHint": true, "destructiveHint": false}))
@@ -240,21 +235,5 @@ func TestAToolThePackageDoesNotNameIsRecordedOnce(t *testing.T) {
 	}
 	if _, v := rpc(t, e, token, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"gh_merge_change","arguments":{}}}`); dig(v, "error", "code") != float64(rpcInvalidParams) || s.calls.Load() != 0 {
 		t.Errorf("a call of it: %v", v)
-	}
-}
-
-// A rule in Settings that names an integration's tool, path or git is refused when
-// it is saved, and says where the line goes: kept, it would look like a limit and
-// be none.
-func TestARuleOnAnIntegrationsCallIsRefused(t *testing.T) {
-	e, f := integrationEnv(t)
-	addGH(t, e, f.srv.URL)
-	for _, rule := range []string{"tool:gh_get_me", "tool:gh_git_push"} {
-		if why := e.api.ruleWhy("forbid", rule); !strings.Contains(why, "Integration::gh") {
-			t.Errorf("%s: %q", rule, why)
-		}
-	}
-	if why := e.api.ruleWhy("forbid", "tool:call_api"); why != "" {
-		t.Errorf("tool:call_api: %q", why)
 	}
 }

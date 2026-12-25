@@ -5,13 +5,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"github.com/staysup/agentbus/redact"
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/redact"
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"

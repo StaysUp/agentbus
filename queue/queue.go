@@ -56,16 +56,16 @@ const (
 // (a2a.proto, enum TaskState): our turn is A2A's task, and a session is the
 // context that groups them. A session has no state of its own; a view shows
 // its latest turn's (0.6.14, his rule: one owner). AgentBus alone sets each
-// one, from its queue and the record's held calls: no agent sets a state,
+// one, from its queue and the record: no agent sets a state,
 // and an agent with a question asks it in its reply (his call, 2026-12-08).
-// A2A's input-required is not one of them.
+// A2A's input-required and auth-required are not among them: no call waits for
+// a person.
 const (
-	TurnSubmitted          = "submitted"            // asked for; no runner has started it
-	TurnWorking            = "working"              // its agent runs
-	TurnWaitingForApproval = "waiting-for-approval" // A2A's auth-required: a call is held by Ask
-	TurnCompleted          = "completed"
-	TurnFailed             = "failed"
-	TurnCanceled           = "canceled" // someone stopped it
+	TurnSubmitted = "submitted" // asked for; no runner has started it
+	TurnWorking   = "working"   // its agent runs
+	TurnCompleted = "completed"
+	TurnFailed    = "failed"
+	TurnCanceled  = "canceled" // someone stopped it
 )
 
 // TurnState is the state of a turn whose job is in state: submitted until a
@@ -105,13 +105,13 @@ const (
 	// runner of the folder's machine runs the apply's own code and writes
 	// nothing (apply.go). It starts no turn and records no event.
 	KindPreview = "preview"
-	// KindDiscard drops a sandbox workspace's unapplied changes: the runner
+	// KindDiscard drops a Copy workspace's unapplied changes: the runner
 	// holding the copy resets it to the last applied checkpoint, or to base when
 	// nothing was applied, and control records workspace.discarded. It changes
 	// the copy, so it waits in the workspace lane behind a running turn
 	// (laneKinds). It starts no turn.
 	KindDiscard = "discard"
-	// KindClose removes a sandbox workspace's copy to reclaim its disk: the
+	// KindClose removes a Copy workspace's copy to reclaim its disk: the
 	// runner holding the copy removes it, and control records workspace.closed.
 	// The next turn rebuilds a fresh copy from the folder. Like a discard it is a
 	// lane job (laneKinds): it waits behind a running or queued turn, and changes
@@ -120,7 +120,7 @@ const (
 	// record's applied state. It starts no turn.
 	KindClose = "close"
 	// KindPutAway is a close that AgentBus asks for itself (putaway.go): the
-	// built-in on queues one when a sandbox workspace's work is applied or
+	// built-in on queues one when a Copy workspace's work is applied or
 	// discarded, to run once the workspace has been quiet for the setting's
 	// time (not_before). When it is due, control reads the record and the lane
 	// before any runner gets it: if anything happened in the workspace since
@@ -438,14 +438,8 @@ type Spec struct {
 	// A workspace with one folder names it in FolderRef, as always.
 	Folders []workspace.Place `json:"folders,omitempty"`
 	Isolate bool              `json:"isolate,omitempty"`
-	// Mode is ModeSandbox for a turn of a Sandbox workspace, as its
-	// workspace record says (workspace.created's mode), else empty. Control
-	// fills it from that record wherever it makes a job. A Sandbox turn runs
-	// in the Sandbox wall under the person's permission rules; a Copy turn
-	// runs in the Copy wall with none (WallOf).
-	Mode    string `json:"mode,omitempty"`
-	Repo    string `json:"repo,omitempty"`
-	RepoRef string `json:"repo_ref,omitempty"`
+	Repo    string            `json:"repo,omitempty"`
+	RepoRef string            `json:"repo_ref,omitempty"`
 	// Machine is the id of the machine whose runner takes the job.
 	Machine string `json:"machine,omitempty"`
 	Base    string `json:"base,omitempty"`
@@ -577,17 +571,11 @@ type Spec struct {
 	// may run before the runner stops it.
 	Command        string `json:"command,omitempty"`
 	CommandTimeout int64  `json:"command_timeout,omitempty"`
-	// AllowOnce are command lines a person allowed once on an earlier card
-	// (api/approvals.go, decision "once"): the continuation turn's gateway
-	// lets exactly these run, this turn only, and nothing is written to the
-	// settings. Carried on the job so control's record is the only source.
-	AllowOnce []string `json:"allow_once,omitempty"`
-	// Wall is the level of the wall the turn's processes run under (package
-	// wall on the runner), filled by control, never by a caller: WallSandbox
-	// for every turn job of a Sandbox workspace, else WallCopy, but for a turn
-	// in the folder as it is that asks for no box (WallOf). A job with one
-	// goes only to a runner that reports it can build that level (wallTake),
-	// and any other runner refuses it. It is not part of the request's hash.
+	// Wall is the wall the turn's processes run in (package wall on the
+	// runner), filled by control, never by a caller: WallCopy for every turn
+	// but one in the folder as it is that asks for no box (WallOf). A job with
+	// one goes only to a runner that reports it can build it (wallTake), and
+	// any other runner refuses it. It is not part of the request's hash.
 	Wall string `json:"wall,omitempty"`
 	// Fork, on a job of a workspace made from another workspace's copy: the
 	// source and the checkpoint its copy is made from. Filled by control from
@@ -803,20 +791,16 @@ type Job struct {
 }
 
 // TurnMode is the mode a job of kind with spec runs in, the one rule for it
-// on control (wallOf is the same rule in SQL): ModeDirect for a turn in
-// the folder as it is; for a turn in a copy (an isolated copy, or a
-// worktree), ModeSandbox when its workspace is a Sandbox one (Spec.Mode),
-// else ModeCopy. "" for a job that is no turn. The turn's rules and its
-// grant on the API are read from it (RulesApply, jobs.TurnGrant); its box is
-// not (WallOf).
+// on control: ModeDirect for a turn in the folder as it is, ModeCopy for a turn
+// in a copy (an isolated copy, or a worktree). "" for a job that is no turn. The
+// turn's reach on the API is read from it (jobs.TurnGrant); its box is not
+// (WallOf).
 func TurnMode(kind string, spec Spec) string {
 	switch {
 	case kind != KindTurn:
 		return ""
 	case !(spec.Isolate || spec.Repo != "" || spec.RepoRef != ""):
 		return ModeDirect
-	case spec.Mode == ModeSandbox:
-		return ModeSandbox
 	}
 	return ModeCopy
 }
@@ -824,13 +808,12 @@ func TurnMode(kind string, spec Spec) string {
 // ModeRefusal is why a turn job of kind with spec may not be made, or "":
 // the one rule that holds a turn to its agent's policy (spec.AgentMode, the
 // saved agent's stored policy). The policy its workspace gives it
-// (TurnMode) must be within its agent's (policy.Policy.Within): a Copy or
-// Sandbox agent always works in a copy, and a Sandbox agent in a Sandbox
-// one. A Direct agent works where it is pointed, in the workspace's mode. A
+// (TurnMode) must be within its agent's (policy.Policy.Within): a Copy
+// agent always works in a copy. A Direct agent works where it is pointed, in the workspace's mode. A
 // turn on no saved agent is held to nothing here. Fixed wording: the API
 // answers it with 409, and a delivery or a retry that it stops names it.
 func ModeRefusal(kind string, spec Spec) string {
-	agent := spec.AgentMode
+	agent := policy.StoredMode(spec.AgentMode)
 	if kind != KindTurn || agent == "" {
 		return ""
 	}
@@ -855,43 +838,26 @@ func (e *ModeRefused) Error() string { return e.Why }
 
 // WallOf is the wall a job of kind with spec runs in, the one rule for it:
 // "" for a job that is no turn, and for a turn that runs with no box
-// (NoBox); WallSandbox for a turn of a Sandbox workspace; WallCopy for every
-// other turn, in a copy or in the folder as it is. Control stamps it on the
-// job and routes the job by it to a runner that can build it (caps.go, where
-// wallOf is the same rule in SQL), and the runner builds what it says.
+// (NoBox); WallCopy for every other turn, in a copy or in the folder as it is.
+// Control stamps it on the job and routes the job by it to a runner that can
+// build it (caps.go, where wallOf is the same rule in SQL), and the runner
+// builds what it says.
 func WallOf(kind string, spec Spec) string {
-	switch {
-	case kind != KindTurn || NoBox(kind, spec):
+	if kind != KindTurn || NoBox(kind, spec) {
 		return ""
-	case TurnMode(kind, spec) == ModeSandbox:
-		return WallSandbox
 	}
 	return WallCopy
 }
 
-// RulesApply says a job of kind with spec runs under the person's
-// permission rules, allow and ask too: only a Sandbox turn does (TurnMode).
-// Every other turn, Copy and Direct, runs under settings.NoRules: all
-// allowed but the person's forbids, which apply in every mode.
-func RulesApply(kind string, spec Spec) bool {
-	return TurnMode(kind, spec) == ModeSandbox
-}
+// WallCopy is the one wall a turn runs in (Spec.Wall); the runner's package
+// wall names it the same.
+const WallCopy = "copy"
 
-// The walls a turn runs in (Spec.Wall); the runner's package wall names
-// them the same (WallOf).
+// The modes TurnMode names, the same words as settings.ModeDirect and ModeCopy
+// (the queue may not import settings: the folder side uses its types).
 const (
-	WallCopy    = "copy"
-	WallSandbox = "sandbox"
-)
-
-// The modes TurnMode names, the same words as settings.ModeDirect, ModeCopy
-// and ModeSandbox (the queue may not import settings: the folder side uses
-// its types). ModeSandbox is also Spec.Mode, and a workspace.created's mode,
-// for a Sandbox workspace.
-const (
-	ModeDirect  = "direct"
-	ModeCopy    = "copy"
-	ModeSandbox = "sandbox"
+	ModeDirect = "direct"
+	ModeCopy   = "copy"
 )
 
 // Workspace kinds.

@@ -5,8 +5,6 @@ package api
 import (
 	"encoding/json"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -17,9 +15,7 @@ import (
 // made. The request tree no longer decides a read.
 func TestTurnTokenReadsItsAuthority(t *testing.T) {
 	t.Parallel()
-	perm := filepath.Join(t.TempDir(), "permissions.toml")
-	os.WriteFile(perm, nil, 0o600)
-	e, dir := askEnvWith(t, perm)
+	e, dir := askEnv(t)
 	defer func() {
 		for _, p := range []string{"elsewhere", "walled", "coord", "builder", "reviewer"} {
 			release(dir, p)

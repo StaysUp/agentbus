@@ -126,7 +126,7 @@ func (a *API) agentMode(w http.ResponseWriter, r *http.Request, body *WorkspaceR
 		mode = agents.DefaultMode
 	}
 	if !policy.Of(mode).Known() {
-		writeError(w, http.StatusConflict, "agent "+strconv.Quote(string(body.Agent))+" has a mode AgentBus does not know; set its mode to direct, copy or sandbox")
+		writeError(w, http.StatusConflict, "agent "+strconv.Quote(string(body.Agent))+" has a mode AgentBus does not know; set its mode to direct or copy")
 		return false
 	}
 	if body.Mode != "" {

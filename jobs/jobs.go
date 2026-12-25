@@ -96,14 +96,15 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
-	"github.com/staysup/agentbus/agents"
-	"github.com/staysup/agentbus/tokenshape"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/staysup/agentbus/agents"
+	"github.com/staysup/agentbus/tokenshape"
 
 	"github.com/staysup/agentbus/blobs"
 	"github.com/staysup/agentbus/cost"
@@ -448,7 +449,6 @@ func New(cfg Config) (*Server, error) {
 	s.mux.HandleFunc("GET /api/v0/runner/attempts/{id}/calls/{call}", s.runner(s.readLocalCall))
 	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/calls/{call}", s.runner(s.answerLocalCall))
 	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/record", s.runner(s.record))
-	s.mux.HandleFunc("GET /api/v0/runner/attempts/{id}/decision", s.runner(s.decision))
 	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/read", s.runner(s.read))
 	s.mux.HandleFunc("POST /api/v0/runner/record/held", s.runner(s.held))
 	s.mux.HandleFunc("POST /api/v0/runner/blobs", s.runner(s.blobsMissing))
@@ -922,13 +922,10 @@ func (s *Server) settingsNow() (settings.RunnerSettings, error) {
 }
 
 // turnRules are the settings attempt a of runnerID's turn runs under, taken
-// once, when it starts: control keeps the rules (settings.Keep) and pins them
-// on the attempt, the whole snapshot with their version (queue.PinRules), so a
-// start sent again gets what the first one took, read from the attempt and
-// never from the settings as they are now, and the turn's calls to the API are
-// decided by the same rules as its commands and tools (O2.4). A setting that
-// cannot be used is the *settings.Error the turn is refused with.
-func (s *Server) turnRules(runnerID string, j queue.Job, a queue.Attempt) (*settings.RunnerSettings, error) {
+// once, when it starts, and pinned on the attempt, the whole snapshot with their
+// version (queue.PinRules), so a start sent again gets what the first one took.
+// A setting that cannot be used is the *settings.Error the turn is refused with.
+func (s *Server) turnRules(runnerID string, a queue.Attempt) (*settings.RunnerSettings, error) {
 	rules, snap, err := s.cfg.Queue.Pinned(runnerID, a.ID, a.Number)
 	if err != nil {
 		return nil, err
@@ -937,18 +934,6 @@ func (s *Server) turnRules(runnerID string, j queue.Job, a queue.Attempt) (*sett
 		now, err := s.settingsNow()
 		if err != nil {
 			return nil, err
-		}
-		// Only a Sandbox turn runs under the person's allow and ask lists.
-		// Every other turn (Copy, Direct) runs under settings.NoRules (all
-		// allowed, the forbids kept), pinned as their own version, so its
-		// token is decided by what the turn runs under.
-		if !queue.RulesApply(j.Kind, j.Spec) {
-			now.Permissions, now.PermissionsVersion = settings.NoRules(now.Permissions)
-		}
-		if s.cfg.Settings != nil {
-			if err := settings.Keep(s.cfg.Settings, now.Permissions, now.PermissionsVersion); err != nil {
-				return nil, err
-			}
 		}
 		b, err := json.Marshal(now)
 		if err != nil {
@@ -961,7 +946,7 @@ func (s *Server) turnRules(runnerID string, j queue.Job, a queue.Attempt) (*sett
 	var out settings.RunnerSettings
 	if len(snap) == 0 || json.Unmarshal(snap, &out) != nil {
 		// An attempt pinned before control kept the whole snapshot.
-		return nil, &settings.Error{Setting: settings.SettingPermissions, Where: "the rules this turn started under",
+		return nil, &settings.Error{Setting: settings.SettingPermissions, Where: "the settings this turn started under",
 			Why: "control no longer keeps them", Fix: "Start the turn again"}
 	}
 	return &out, nil
@@ -1288,10 +1273,9 @@ type AttemptStarted struct {
 	// starts, so the person reads it rather than a vendor's error.
 	Signin string `json:"signin,omitempty"`
 	// Settings, on a turn's attempt, are the settings the turn runs under,
-	// taken once when it starts (turnRules): its commands and tools at the
-	// gateway and its calls to control's API are all decided by these rules.
-	// RulesRefused, set instead, is why control has no rules to give it: the
-	// turn is refused with it.
+	// taken once when it starts (turnRules).
+	// RulesRefused, set instead, is why control has none to give it: the turn
+	// is refused with it.
 	Settings     *settings.RunnerSettings `json:"settings,omitempty"`
 	RulesRefused *RulesRefusal            `json:"rules_refused,omitempty"`
 	// AgentNames, on a turn's attempt, are the saved agents' names by their
@@ -1378,7 +1362,7 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, rn queue.Runner) 
 	if err == nil {
 		st.Signin = pinned.Refused
 		if j.Kind == queue.KindTurn {
-			rules, err := s.turnRules(rn.ID, j, a)
+			rules, err := s.turnRules(rn.ID, a)
 			var se *settings.Error
 			switch {
 			case errors.As(err, &se):

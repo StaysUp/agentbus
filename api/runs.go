@@ -156,7 +156,7 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 	}
 	// A turn token asks: its checks (tokens.go) verify the session is in its
 	// reach, and name the asking turn.
-	links, ok := who.limits.ask(a, w, who.rules, &body)
+	links, ok := who.limits.ask(a, w, &body)
 	if !ok {
 		return
 	}
@@ -193,7 +193,7 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// The turn runs in its session's workspace: the folder, the machine and the
-	// sandbox mode are the workspace's, the one source (his API rules,
+	// mode are the workspace's, the one source (his API rules,
 	// 2026-11-21). The session must already exist (POST /api/v0/sessions).
 	ws, found, err := a.cfg.Store.WorkspaceOf(ids.SessionID(body.Session))
 	if err != nil {
@@ -222,7 +222,7 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	spec := queue.Spec{Prompt: body.Prompt, Model: body.Model, Session: ids.SessionID(body.Session),
-		Workspace: ids.WorkspaceID(wsp.ID), FolderRef: wsp.FolderRef, Folders: Places(wsp), Machine: wsp.Machine, Isolate: wsp.Sandbox, Mode: ModeOf(wsp), Fork: ForkOf(wsp), Asked: wsp.Asked, Awaits: awaits}
+		Workspace: ids.WorkspaceID(wsp.ID), FolderRef: wsp.FolderRef, Folders: Places(wsp), Machine: wsp.Machine, Isolate: wsp.Sandbox, Fork: ForkOf(wsp), Asked: wsp.Asked, Awaits: awaits}
 	// A command line is no agent's: it runs in any session as named. Every
 	// other turn runs on the session's agent (DESIGN_roles, 2026-12-06), held
 	// to its mode in this session's workspace (spec).

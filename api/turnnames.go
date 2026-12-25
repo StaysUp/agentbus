@@ -175,7 +175,7 @@ func (a *API) firstTurn(w http.ResponseWriter, r *http.Request, body *TurnReques
 		}
 	}
 	spec := queue.Spec{Prompt: body.Prompt, Model: body.Model, Session: ids.SessionID(body.Session),
-		Workspace: ids.WorkspaceID(wsp.ID), FolderRef: wsp.FolderRef, Folders: Places(wsp), Machine: wsp.Machine, Isolate: wsp.Sandbox, Mode: ModeOf(wsp), Fork: ForkOf(wsp), Asked: wsp.Asked}
+		Workspace: ids.WorkspaceID(wsp.ID), FolderRef: wsp.FolderRef, Folders: Places(wsp), Machine: wsp.Machine, Isolate: wsp.Sandbox, Fork: ForkOf(wsp), Asked: wsp.Asked}
 	// The agent's mode is checked by the job write (queue.ModeRefusal), after
 	// its key lookup: a retry of a key that made a turn gets that turn, even
 	// once the agent's mode has changed, and a new turn is held to it there.

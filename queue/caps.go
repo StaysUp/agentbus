@@ -244,16 +244,14 @@ const inCopy = `(COALESCE(json_extract(j.spec, '$.isolate'), 0) != 0
 // box is one.
 const boxInPlace = `(j.kind = 'turn' AND NOT ` + inCopy + ` AND COALESCE(json_extract(j.spec, '$.agent_box'), '') != '` + policy.BoxNone + `')`
 
-// wallOf is the wall a job's turn runs in, from the job itself: every turn
-// in a copy runs in the Sandbox wall when its workspace is a Sandbox one
-// (spec.mode), else in the Copy wall, and so does a turn in the box in the
-// folder as it is: the rule create stamps as spec.wall (WallOf). It is read
+// wallOf is the wall a job's turn runs in, from the job itself: the Copy wall
+// for every turn in a copy, and for a turn in the box in the folder as it is:
+// the rule create stamps as spec.wall (WallOf). It is read
 // from the job's own fields, never the stamp, so a job queued before the stamp
 // existed (by a build before 0.6.9, then taken again after a lapsed attempt,
 // or found again by an idempotent retry) needs the wall all the same (found
 // in review 2026-11-28).
-const wallOf = `(CASE WHEN ` + boxInPlace + ` THEN '` + WallCopy + `' WHEN j.kind = 'turn' AND ` + inCopy + `
-	THEN (CASE WHEN COALESCE(json_extract(j.spec, '$.mode'), '') = '` + ModeSandbox + `' THEN '` + WallSandbox + `' ELSE '` + WallCopy + `' END) ELSE '' END)`
+const wallOf = `(CASE WHEN ` + boxInPlace + ` OR j.kind = 'turn' AND ` + inCopy + ` THEN '` + WallCopy + `' ELSE '' END)`
 
 // wallTake: a job whose turn runs in a wall (wallOf) goes to a runner whose
 // last wall probe lists that level. When no runner that could take the job

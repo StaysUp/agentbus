@@ -292,11 +292,7 @@ func callAskAgent(t *testing.T, e *env, tok, body string) (turn, session string)
 // asking session.
 func TestAskAgentAppDelivers(t *testing.T) {
 	t.Parallel()
-	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
-	if err := os.WriteFile(perm, []byte("allow = [\"ask_agent\"]\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	e, dir := askEnvWith(t, perm)
+	e, dir := askEnv(t)
 	repo := gitRepo(t)
 	root := e.firstTurn(t, repo, "claude", "root", true)
 	tok := tokenOf(t, dir, "root")
@@ -376,11 +372,7 @@ func onWatches(t *testing.T, e *env, tok, session string) []string {
 // the asking session. The verdict is that reply; core parses nothing.
 func TestReviewTurnAppDelivers(t *testing.T) {
 	t.Parallel()
-	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
-	if err := os.WriteFile(perm, []byte("allow = [\"review_turn\"]\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	e, dir := askEnvWith(t, perm)
+	e, dir := askEnv(t)
 	folder := t.TempDir()
 	os.WriteFile(filepath.Join(folder, "a.txt"), []byte("one\n"), 0o644)
 	// The turn to review: a normal turn that ends with a change.
@@ -428,11 +420,7 @@ func TestReviewTurnAppDelivers(t *testing.T) {
 // the call. The reviewer's prompt points at the workspace changes route.
 func TestReviewTurnAppNoTurnDelivers(t *testing.T) {
 	t.Parallel()
-	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
-	if err := os.WriteFile(perm, []byte("allow = [\"review_turn\"]\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	e, dir := askEnvWith(t, perm)
+	e, dir := askEnv(t)
 	folder := t.TempDir()
 	os.WriteFile(filepath.Join(folder, "a.txt"), []byte("one\n"), 0o644)
 	// A turn that ends with a change, then a live follow-up turn drives the review.
@@ -481,11 +469,7 @@ func TestReviewTurnAppNoTurnDelivers(t *testing.T) {
 // turn finally runs, its reply still delivers.
 func TestAskAgentAppQueuedStillGetsOn(t *testing.T) {
 	t.Parallel()
-	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
-	if err := os.WriteFile(perm, []byte("allow = [\"ask_agent\"]\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	e, dir := askEnvWith(t, perm)
+	e, dir := askEnv(t)
 	repo := gitRepo(t)
 	root := e.firstTurn(t, repo, "claude", "root", true)
 	tok := tokenOf(t, dir, "root") // root is running now, in the workspace's lane
@@ -531,11 +515,7 @@ func TestAskAgentAppQueuedStillGetsOn(t *testing.T) {
 // queued delegated turn holds no copy. Before the fix it ran after all three.
 func TestPersonsMessageGoesAheadOfAskedBuilders(t *testing.T) {
 	t.Parallel()
-	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
-	if err := os.WriteFile(perm, []byte("allow = [\"ask_agent\"]\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	e, dir := askEnvWith(t, perm)
+	e, dir := askEnv(t)
 	root := e.firstTurn(t, gitRepo(t), "claude", "root", true)
 	tok := tokenOf(t, dir, "root")
 	for i, b := range []string{"b1", "b2", "b3"} {
@@ -569,7 +549,7 @@ func TestPersonsMessageGoesAheadOfAskedBuilders(t *testing.T) {
 // that session is not.
 func TestAgentTurnInTheRootSessionIsDelegated(t *testing.T) {
 	t.Parallel()
-	e, dir := askEnvWith(t, "")
+	e, dir := askEnv(t)
 	root := e.firstTurn(t, gitRepo(t), "claude", "root", true)
 	tok := tokenOf(t, dir, "root")
 	code, out := as(t, e, tok, "POST", "/api/v0/turns", fmt.Sprintf(`{"session":%q,"agent":"claude","prompt":"again"}`, root.Session))
@@ -597,11 +577,7 @@ func TestAgentTurnInTheRootSessionIsDelegated(t *testing.T) {
 // the reply still delivers (his call (a), 2026-11-19).
 func TestAskAgentDisconnectStillDelivers(t *testing.T) {
 	t.Parallel()
-	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
-	if err := os.WriteFile(perm, []byte("allow = [\"ask_agent\"]\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	e, dir := askEnvWith(t, perm)
+	e, dir := askEnv(t)
 	repo := gitRepo(t)
 	root := e.firstTurn(t, repo, "claude", "root", true)
 	tok := tokenOf(t, dir, "root")
@@ -632,11 +608,7 @@ func TestAskAgentDisconnectStillDelivers(t *testing.T) {
 // delivers to the caller's session.
 func TestAskAgentCallerStoppedStillDelivers(t *testing.T) {
 	t.Parallel()
-	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
-	if err := os.WriteFile(perm, []byte("allow = [\"ask_agent\"]\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	e, dir := askEnvWith(t, perm)
+	e, dir := askEnv(t)
 	repo := gitRepo(t)
 	root := e.firstTurn(t, repo, "claude", "root", true)
 	tok := tokenOf(t, dir, "root")
@@ -757,11 +729,7 @@ func TestOnAPIAuth(t *testing.T) {
 // past the old tree cap of 2.
 func TestOnsDoNotCountAsAskedWork(t *testing.T) {
 	t.Parallel()
-	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
-	if err := os.WriteFile(perm, []byte(""), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	e, dir := askEnvWith(t, perm)
+	e, dir := askEnv(t)
 	e.firstTurn(t, gitRepo(t), "claude", "parent", true)
 	ptok := tokenOf(t, dir, "parent")
 	ask(t, e, ptok, `{"agent":"claude","prompt":"child"}`)
@@ -795,11 +763,7 @@ func TestOnsDoNotCountAsAskedWork(t *testing.T) {
 // reached the builder alone.
 func TestReviewResultReachesWhoAskedForTheWork(t *testing.T) {
 	t.Parallel()
-	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
-	if err := os.WriteFile(perm, []byte("allow = [\"ask_agent\", \"review_turn\"]\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	e, dir := askEnvWith(t, perm)
+	e, dir := askEnv(t)
 	coord := e.firstTurn(t, gitRepo(t), "claude", "coord", true)
 	ctok := tokenOf(t, dir, "coord")
 	_, builder := callAskAgent(t, e, ctok,
@@ -1005,16 +969,12 @@ func TestAskCaps(t *testing.T) {
 	release(dir, "ro")
 }
 
-// permissions.toml decides what a turn token may do, as the turn took it when
-// it started (O2.4): a cap changed in the file, or a broken file, applies from
-// the next turn and never reaches a running one; a count cap a file still
-// holds, retired in 0.6.11, binds nothing; and a cost cap stops asking
-// once the tree has spent it. Within its request tree a turn token always reads, lists
-// agents, starts, reviews, stops and renames: the switches 0.5.2 retired
-// still read, and change nothing. In a copy, a session of another tree in its
-// own copy is outside its authority, and it reaches nothing there. No
-// setting opens the routes that change agents or tokens.
-func TestAskPolicyFromPermissions(t *testing.T) {
+// A settings file that cannot be read never reaches a running turn. Within its
+// request tree a turn token reads, lists agents, starts, reviews, stops and
+// renames. In a copy, a session of another tree in its own copy is outside its
+// authority, and it reaches nothing there. No route that changes agents or tokens
+// opens to it.
+func TestAskedWorkWithinItsAuthority(t *testing.T) {
 	t.Parallel()
 	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
 	write := func(s string) {
@@ -1037,7 +997,7 @@ func TestAskPolicyFromPermissions(t *testing.T) {
 	// Phase 1 checks that need the asker's own live token: a broken file does
 	// not reach it either, and the routes that stay closed to a turn token
 	// (they take the main token), while rename in its own tree is allowed.
-	write("[agent_api]\napply = all\n")
+	write("home_files = all\n")
 	if code, out := as(t, e, tok, "GET", "/api/v0/harnesses", ""); code != 200 {
 		t.Errorf("a file broken mid-turn reached the running turn: %d %s", code, out)
 	}
@@ -1049,16 +1009,9 @@ func TestAskPolicyFromPermissions(t *testing.T) {
 		{"POST", "/api/v0/agents", `{"name":"x","harness":"claude","access":"subscription","mode":"copy"}`},
 		{"PUT", "/api/v0/agents/a_x", `{"name":"x","harness":"claude","access":"subscription"}`},
 		{"DELETE", "/api/v0/agents/a_x", ""},
-		// The settings: a turn token reads them but never writes them (O2.3).
-		{"PUT", "/api/v0/settings/permissions", `{"forbid":[]}`},
 	} {
 		if code, out := as(t, e, tok, r[0], r[1], r[2]); code != 403 || !strings.Contains(out, "takes an API key") && !strings.Contains(out, " forbid permissions") {
 			t.Errorf("%s %s: %d %s, want 403", r[0], r[1], code, out)
-		}
-	}
-	for _, path := range []string{"/api/v0/settings/permissions"} {
-		if code, out := as(t, e, tok, "GET", path, ""); code != 200 {
-			t.Errorf("GET %s: %d %s, want 200", path, code, out)
 		}
 	}
 

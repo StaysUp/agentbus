@@ -8,15 +8,8 @@ package api
 //
 // Its rights are the caller's token's, exactly: the call goes through
 // ServeHTTP with the caller's own Authorization header, as any tool call does
-// (callTool), so the token check, the route's own door (allow)
-// decide it. Nothing here grants anything.
-//
-// The gate is one rule from the method, not from the route: a GET reads, so
-// it runs; any other method acts, so it is decided like any tool, by allow,
-// ask or forbid. A person's rule names the tool (call_api) or the tool and a
-// method (call_api:POST), with or without tool: in front. A rule naming the
-// method wins over one naming the tool alone; a GET no rule names runs; any
-// other call falls to the catch-alls (tool:*) and then to Ask, as any tool.
+// (callTool), so the token check, the route's own door (allow) and
+// policy.Decide decide it. Nothing here grants or refuses anything.
 
 import (
 	"bytes"
@@ -28,7 +21,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/toolreg"
 )
 
@@ -56,8 +48,8 @@ func callAPITool() toolreg.Tool {
 		Description: "Call the AgentBus API of this service, with your turn's own rights. " +
 			"Read your session's turns (GET /api/v0/turns), a turn (GET /api/v0/turns/{id}), its diff (GET /api/v0/turns/{id}/diff) or its changes file by file (GET /api/v0/turns/{id}/changes), search your session (GET /api/v0/sessions/{id}/search?q=...), list the saved agents (GET /api/v0/agents), stop a turn (POST /api/v0/turns/{id}/stop), and the rest of the routes your turn may call. " +
 			"GET /docs/llms.txt is a short guide to every route; GET /api/v0/openapi.json has every parameter. " +
-			"A GET runs at once. Any other method acts, so the person's rules may hold it for them or refuse it. " +
-			"A call your turn may not make is refused, as it would be over HTTP: the reply is an error that starts with the status, such as HTTP 403 Forbidden, then the route's JSON error, which says why. A Settings rule that refuses the call answers an error that starts Refused by the AgentBus gateway. The reply of a call that ran is the route's own JSON, cut at 64 KiB with a note that, for a GET, names the from to read the next part at; a list pages with ?limit= and ?before=.",
+			"A GET reads. Any other method acts. " +
+			"A call your turn may not make is refused, as it would be over HTTP: the reply is an error that starts with the status, such as HTTP 403 Forbidden, then the route's JSON error, which says why. The reply of a call that ran is the route's own JSON, cut at 64 KiB with a note that, for a GET, names the from to read the next part at; a list pages with ?limit= and ?before=.",
 		Inputs: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -172,9 +164,9 @@ func streams(rt *route) bool {
 	return slices.ContainsFunc(rt.replies, func(r reply) bool { return r.stream })
 }
 
-// runCall runs one call tool's call: built from its arguments, decided by the
-// gate (gateCall), then sent through ServeHTTP with the caller's own token.
-func (a *API) runCall(r *http.Request, st servedTool, args map[string]any) toolResult {
+// runCall runs one call tool's call: built from its arguments, then sent
+// through ServeHTTP with the caller's own token, where its route decides it.
+func (a *API) runCall(r *http.Request, args map[string]any) toolResult {
 	method, target, body, from, why := callRequest(args)
 	if why != "" {
 		return toolFail(why)
@@ -207,9 +199,6 @@ func (a *API) runCall(r *http.Request, st servedTool, args map[string]any) toolR
 	if rt != nil && streams(rt) {
 		return toolFail("this route is a stream, which a tool call cannot follow: read the record with GET /api/v0/sessions/{id}/events instead")
 	}
-	if ok, result := a.gateCall(r, inner, st, rt, method, args); !ok {
-		return result
-	}
 	rec := &toolRecorder{header: http.Header{}}
 	http.Handler(a).ServeHTTP(rec, inner)
 	text := callReplyCut(strings.TrimSpace(rec.body.String()), from, method == http.MethodGet)
@@ -222,80 +211,6 @@ func (a *API) runCall(r *http.Request, st servedTool, args map[string]any) toolR
 		text = toolStatus(rec.code)
 	}
 	return toolResult{Content: []textContent{{"text", text}}, status: rec.code}
-}
-
-// gateCall decides one call tool's call, in the gate's own order (toolgate.go):
-// authorize by the route's own door, then decide by the method, then hold if
-// Ask. A call that is not an agent's own (no turn token) is not gated: the
-// route decides it. Nor is one through an integration, which no rule decides. rt nil: no route answers the path, and the router says so.
-func (a *API) gateCall(r, inner *http.Request, st servedTool, rt *route, method string, args map[string]any) (bool, toolResult) {
-	c := callerOf(r)
-	if !c.limits.gated() {
-		return true, toolResult{}
-	}
-	if isIntegrationHTTP(inner.URL.Path) || isIntegrationGit(inner.URL.Path) {
-		return true, toolResult{} // the route decides it, by the caller's key alone
-	}
-	g := &c.Grant
-	if rt != nil {
-		if res, ok := a.authorizeToolCall(inner, rt, *g); !ok {
-			return false, res
-		}
-	}
-	rules := c.toolRules()
-	dec, rule, name := decideCall(rules, st.def.Name, method)
-	switch dec {
-	case gateway.Refuse:
-		if res, ok := a.recordToolRefused(r, g, name, args, rule); !ok {
-			return false, res
-		}
-		return false, toolFail(refusedToolText(rule))
-	case gateway.Ask:
-		return a.holdToolCall(r, g, name, args)
-	}
-	return true, toolResult{}
-}
-
-// decideCall decides a call tool's call by the method (the package's doc):
-// an entry naming tool and method first, then one naming the tool, then a
-// GET runs, then the catch-alls and Ask, as for any tool. name is what the
-// call is recorded and held as: the tool and its method, such as
-// call_api:POST, so "always allow" on its card allows that method only.
-func decideCall(rules gateway.Rules, tool, method string) (gateway.Decision, string, string) {
-	named := tool + ":" + method
-	own := gateway.Rules{Allow: withoutCatchAll(rules.Allow), Ask: withoutCatchAll(rules.Ask), Forbid: withoutCatchAll(rules.Forbid)}
-	// Forbid wins over every allow at every level: a forbid naming the tool
-	// or the tool and method refuses the call before any allow is read
-	// (review P2, 2026-12-06: an allow on tool:call_api:POST ran a POST that
-	// a forbid on tool:call_api refused).
-	for _, n := range []string{named, tool} {
-		if d, rule := gateway.DecideTool(gateway.Rules{Forbid: own.Forbid}, n); d == gateway.Refuse {
-			return d, rule, named
-		}
-	}
-	for _, n := range []string{named, tool} {
-		// With the catch-alls taken out, DecideTool's Ask with no rule is
-		// "no entry names it".
-		if d, rule := gateway.DecideTool(own, n); d != gateway.Ask || rule != "" {
-			return d, rule, named
-		}
-	}
-	if method == http.MethodGet {
-		return gateway.Allow, "", named
-	}
-	d, rule := gateway.DecideTool(rules, named)
-	return d, rule, named
-}
-
-// withoutCatchAll is list without tool:*.
-func withoutCatchAll(list []string) []string {
-	out := make([]string, 0, len(list))
-	for _, r := range list {
-		if strings.TrimSpace(r) != "tool:*" {
-			out = append(out, r)
-		}
-	}
-	return out
 }
 
 // callReplyCut is the part of text that starts at byte from, cut to

@@ -7,10 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/docs"
-	"github.com/staysup/agentbus/gateway"
 )
 
 // callAPI sends one call_api tools/call with tok and returns the JSON-RPC
@@ -65,20 +63,16 @@ func callStatus(t *testing.T, v map[string]any) int {
 // call_api does exactly what the turn's token could do over HTTP, no more: a
 // route the token may not call stays refused with the same status, one it may
 // call answers as it would, and an unknown path or method answers as the
-// router does. A read runs at once; the default rules (tool:* allowed) let a
-// write through to its route.
+// router does.
 func TestCallAPIIsTheTurnTokensRights(t *testing.T) {
 	t.Parallel()
-	e := toolGateEnv(t, 50*time.Millisecond, 0, nil)
+	e := mcpEnv(t)
 	for _, c := range []struct{ method, path, body string }{
 		{"GET", "/api/v0/turns", ""},                       // its own session's turns
 		{"GET", "/api/v0/agents", ""},                      // the saved agents
 		{"GET", "/api/v0/sessions/s1", ""},                 // its own session
 		{"GET", "/api/v0/tools", ""},                       // control's own: refused
 		{"POST", "/api/v0/agents", `{"name":"x"}`},         // never changes the saved agents
-		{"GET", "/api/v0/settings/permissions", ""},        // never reads its brakes' file
-		{"PUT", "/api/v0/settings/permissions", `{}`},      // never changes its brakes
-		{"GET", "/api/v0/approvals", ""},                   // never answers an approval
 		{"GET", "/api/v0/sessions/other", ""},              // out of its tree
 		{"POST", "/api/v0/turns/t_none/stop", ""},          // no such turn
 		{"GET", "/api/v0/nothing", ""},                     // no such path
@@ -92,15 +86,12 @@ func TestCallAPIIsTheTurnTokensRights(t *testing.T) {
 		if got := callStatus(t, v); got != want {
 			t.Errorf("%s %s: call_api %d (%q), over HTTP %d", c.method, c.path, got, resultText(v), want)
 		}
-		if strings.Contains(resultText(v), "no one answered") {
-			t.Errorf("%s %s was held", c.method, c.path)
-		}
 	}
 	// The guide for agents, the one path outside /api/v0/.
 	if v := callAPI(t, e, mcpWriteTok, "GET", "/docs/llms.txt", ""); dig(v, "result", "isError") == true || !strings.Contains(resultText(v), "call_api") {
 		t.Errorf("the guide: %v", v)
 	}
-	// The owner's token is not held to the rules, and gets the route's answer.
+	// The owner's token gets the route's answer.
 	if v := callAPI(t, e, token, "GET", "/api/v0/tools", ""); callStatus(t, v) != http.StatusOK {
 		t.Errorf("the owner's call: %v", v)
 	}
@@ -111,7 +102,7 @@ func TestCallAPIIsTheTurnTokensRights(t *testing.T) {
 // carries no body. Each is refused before it is sent, in fixed words.
 func TestCallAPIRefusesABadCall(t *testing.T) {
 	t.Parallel()
-	e := toolGateEnv(t, 50*time.Millisecond, 0, nil)
+	e := mcpEnv(t)
 	for _, c := range []struct{ method, path, body, why string }{
 		{"GET", "http://evil.example/api/v0/turns", "", "must start /api/v0/"},
 		{"GET", "//evil.example/api/v0/turns", "", "must start /api/v0/"},
@@ -158,36 +149,11 @@ func TestCallAPIRefusesABadCall(t *testing.T) {
 	}
 }
 
-// decideCall's order, by the rules alone.
-func TestDecideCall(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		name   string
-		rules  gateway.Rules
-		method string
-		want   gateway.Decision
-	}{
-		{"read, no rule", gateway.Rules{}, "GET", gateway.Allow},
-		{"write, no rule", gateway.Rules{}, "POST", gateway.Ask},
-		{"write, catch-all allow", gateway.Rules{Allow: []string{"tool:*"}}, "POST", gateway.Allow},
-		{"read, catch-all forbid", gateway.Rules{Forbid: []string{"tool:*"}}, "GET", gateway.Allow},
-		{"write, catch-all forbid", gateway.Rules{Forbid: []string{"tool:*"}}, "PUT", gateway.Refuse},
-		{"write, method allowed over catch-all ask", gateway.Rules{Ask: []string{"tool:*"}, Allow: []string{"call_api:PATCH"}}, "PATCH", gateway.Allow},
-		{"read, tool asked", gateway.Rules{Ask: []string{"tool:call_api"}}, "GET", gateway.Ask},
-		{"read, tool asked, read allowed", gateway.Rules{Ask: []string{"call_api"}, Allow: []string{"tool:call_api:GET"}}, "GET", gateway.Allow},
-		{"write, another method forbidden", gateway.Rules{Forbid: []string{"call_api:DELETE"}, Allow: []string{"tool:*"}}, "POST", gateway.Allow},
-	} {
-		if got, _, name := decideCall(c.rules, CallAPITool, c.method); got != c.want || name != "call_api:"+c.method {
-			t.Errorf("%s: %v %s, want %v", c.name, got, name, c.want)
-		}
-	}
-}
-
 // The route a call names is the route the router picks, for every route of
 // the table a token may call.
 func TestCallRouteIsTheRoutersRoute(t *testing.T) {
 	t.Parallel()
-	e := toolGateEnv(t, 50*time.Millisecond, 0, nil)
+	e := mcpEnv(t)
 	for i := range routes {
 		rt := &routes[i]
 		if rt.public || rt.self {
@@ -258,38 +224,12 @@ func TestCallReplyCut(t *testing.T) {
 	}
 }
 
-// call_api is listed to a turn whose rules let it use the tool server, with
-// the apps, and to no token that is not a turn's.
+// call_api is listed to a turn, with the apps, and to no token that is not a turn's.
 func TestCallAPIListed(t *testing.T) {
 	t.Parallel()
 	e := mcpEnv(t)
 	if !slices.Contains(toolNames(t, e, mcpWriteTok), CallAPITool) {
 		t.Errorf("call_api is not listed: %v", toolNames(t, e, mcpWriteTok))
-	}
-	e = mcpEnvTools(t, false)
-	if code, _ := rpc(t, e, mcpWriteTok, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`); code != 403 {
-		t.Errorf("tools off: tools/list answered %d", code)
-	}
-}
-
-// Forbid wins over every allow at every level (review P2, 2026-12-06): a
-// forbid on the whole tool refuses a method its own allow names, and a forbid
-// on one method refuses that method under an allow on the whole tool, while
-// another method still runs.
-func TestCallAPIForbidWinsAtEveryLevel(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		rules  gateway.Rules
-		method string
-		want   gateway.Decision
-	}{
-		{gateway.Rules{Allow: []string{"tool:call_api:POST"}, Forbid: []string{"tool:call_api"}}, "POST", gateway.Refuse},
-		{gateway.Rules{Allow: []string{"tool:call_api"}, Forbid: []string{"tool:call_api:POST"}}, "POST", gateway.Refuse},
-		{gateway.Rules{Allow: []string{"tool:call_api"}, Forbid: []string{"tool:call_api:POST"}}, "GET", gateway.Allow},
-	} {
-		if got, _, _ := decideCall(c.rules, CallAPITool, c.method); got != c.want {
-			t.Errorf("%+v %s: %v, want %v", c.rules, c.method, got, c.want)
-		}
 	}
 }
 
@@ -298,7 +238,7 @@ func TestCallAPIForbidWinsAtEveryLevel(t *testing.T) {
 // Forbidden, then the route's JSON error.
 func TestCallAPIRefusalIsAsDocumented(t *testing.T) {
 	t.Parallel()
-	e := toolGateEnv(t, 50*time.Millisecond, 0, nil)
+	e := mcpEnv(t)
 	v := callAPI(t, e, mcpWriteTok, "GET", "/api/v0/sessions/other", "") // out of its tree
 	want := toolStatus(http.StatusForbidden) + `: {"error":`
 	if dig(v, "result", "isError") != true || !strings.HasPrefix(resultText(v), want) {

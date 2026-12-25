@@ -1085,57 +1085,6 @@ func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
 		}
 	})
 
-	t.Run("settings and approval always leave state unchanged", func(t *testing.T) {
-		e := newJobsEnv(t)
-		db, err := settings.OpenDB(filepath.Join(t.TempDir(), settings.DBFile), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { db.Close() })
-		e.api.cfg.Settings = db
-		_, origV, err := db.Policy()
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		gone1 := makeKeyAs(t, e, token, "settings-gone")
-		rec := serveHooked(t, e, gone1.Key, "PUT", "/api/v0/settings/permissions",
-			`{"forbid":["must not save"]}`, map[string]string{"If-Match": "*"},
-			func() {
-				if code, raw := with(t, e, token, "DELETE", "/api/v0/keys/"+gone1.ID, ""); code != http.StatusNoContent {
-					t.Fatalf("revoke: %d %s", code, raw)
-				}
-			})
-		if rec.Code != http.StatusUnauthorized {
-			t.Fatalf("PUT /api/v0/settings/permissions: %d %s, want 401", rec.Code, rec.Body.String())
-		}
-		if _, got, err := db.Policy(); err != nil || got != origV {
-			t.Fatalf("the policy changed after revoke: got=%q want=%q err=%v", got, origV, err)
-		}
-
-		// Approval with decision=always: neither settings nor approval.decided is written,
-		// and the in-process claim is released so a live key can still answer it.
-		sid := seenSession(t, e)
-		seedApproval(t, e, "ap-revoked-1", sid, "t_1", []string{"git push"}, []string{"git push"})
-		gone2 := makeKeyAs(t, e, token, "approval-gone")
-		rec = serveHooked(t, e, gone2.Key, "POST", "/api/v0/approvals/ap-revoked-1",
-			`{"decision":"always"}`, nil,
-			func() {
-				if code, raw := with(t, e, token, "DELETE", "/api/v0/keys/"+gone2.ID, ""); code != http.StatusNoContent {
-					t.Fatalf("revoke: %d %s", code, raw)
-				}
-			})
-		if rec.Code != http.StatusUnauthorized {
-			t.Fatalf("POST /api/v0/approvals: %d %s, want 401", rec.Code, rec.Body.String())
-		}
-		if p, _, err := db.Policy(); err != nil || contains(p.Allow, "git push") {
-			t.Fatalf("policy updated after revoke: allow=%v err=%v", p.Allow, err)
-		}
-		if code, raw := with(t, e, token, "POST", "/api/v0/approvals/ap-revoked-1", `{"decision":"once"}`); code != http.StatusNoContent {
-			t.Fatalf("live key answering approval after revoked attempt: %d %s, want 204", code, raw)
-		}
-	})
-
 	t.Run("DELETE keys by revoked caller leaves target active", func(t *testing.T) {
 		e := newJobsEnv(t)
 		caller := makeKeyAs(t, e, token, "caller")
@@ -1298,7 +1247,6 @@ func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
 	t.Run("a running turn's tool calls go on when a key above it is revoked", func(t *testing.T) {
 		for _, tc := range []struct {
 			name    string
-			shape   func(*settings.Policy)
 			rpcBody string
 			want    event.Kind
 		}{
@@ -1308,23 +1256,13 @@ func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
 				rpcBody: `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
 			},
 			{
-				name:    "forbidden tool call",
-				want:    event.ToolRefused,
-				shape:   func(p *settings.Policy) { p.Forbid = append(p.Forbid, "tool:call_api:POST") },
-				rpcBody: `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"call_api","arguments":{"method":"POST","path":"/api/v0/events","body":{"kind":"x.test.leak","session":"seen1","text":"secret-arg"}}}}`,
+				name:    "a refused tool call",
+				want:    event.ActionRefused,
+				rpcBody: `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"call_api","arguments":{"method":"POST","path":"/api/v0/keys","body":{"name":"mine"}}}}`,
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				e := newJobsEnv(t)
-				dir := t.TempDir()
-				p := settings.DefaultPolicy()
-				if tc.shape != nil {
-					tc.shape(&p)
-				}
-				if err := os.WriteFile(filepath.Join(dir, settings.PolicyFile), settings.FormatPolicy(p), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				e.api.cfg.Settings = settings.NewFiles(dir)
 				sid := seenSession(t, e)
 				k := makeKeyAs(t, e, token, "mcp-root")
 				j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"},
@@ -1332,9 +1270,8 @@ func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				// Use Sandbox policy so the tool gate runs for this turn token.
 				e.api.cfg.RunnerTokens = fakeTurns(e.store, map[string]run.Grant{
-					"tok_mcp": {Session: sid, Turn: j.Turn, Root: sid, Policy: policy.Of(policy.Sandbox)},
+					"tok_mcp": {Session: sid, Turn: j.Turn, Root: sid, Policy: policy.Of(policy.Copy)},
 				})
 				before := e.store.Last()
 				rec := serveHooked(t, e, "tok_mcp", "POST", "/api/v0/mcp", tc.rpcBody, nil,
@@ -1364,86 +1301,6 @@ func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
 		}
 	})
 
-	t.Run("MCP holdToolCall returns immediately on non-revoked WithLive error", func(t *testing.T) {
-		e := newJobsEnv(t)
-		dir := t.TempDir()
-		p := settings.DefaultPolicy()
-		p.Ask = append(p.Ask, "tool:call_api:POST")
-		if err := os.WriteFile(filepath.Join(dir, settings.PolicyFile), settings.FormatPolicy(p), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		e.api.cfg.Settings = settings.NewFiles(dir)
-		sid := seenSession(t, e)
-		e.api.cfg.ToolHoldTimeout = time.Hour // would hang if holdToolCall entered the poll loop
-		k := makeKeyAs(t, e, token, "mcp-err")
-		j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"},
-			queue.Links{KeyID: k.ID, KeyName: k.Name})
-		if err != nil {
-			t.Fatal(err)
-		}
-		e.api.cfg.RunnerTokens = fakeTurns(e.store, map[string]run.Grant{
-			"tok_err": {Session: sid, Turn: j.Turn, Root: sid, Policy: policy.Of(policy.Sandbox)},
-		})
-		e.api.cfg.Keys = &failingWithLive{KeyStore: e.api.cfg.Keys, err: errors.New("queue unavailable")}
-		before := e.store.Last()
-		req := httptest.NewRequest("POST", e.srv.URL+"/api/v0/mcp",
-			strings.NewReader(`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"call_api","arguments":{"method":"POST","path":"/api/v0/events","body":{"kind":"x.test.err","session":"`+sid+`"}}}}`))
-		req.Header.Set("Authorization", "Bearer tok_err")
-		req.Header.Set("Content-Type", "application/json")
-		rec := httptest.NewRecorder()
-		e.api.ServeHTTP(rec, req)
-		var v map[string]any
-		if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil {
-			t.Fatalf("decode reply: %v (%s)", err, rec.Body.String())
-		}
-		if dig(v, "result", "isError") != true || !strings.Contains(resultText(v), "HTTP 500 Internal Server Error") {
-			t.Fatalf("holdToolCall on WithLive error: %v, want isError=true with HTTP 500", v)
-		}
-		recs, _, err := e.store.Page(before, store.Filter{}, 100, store.PageBytes)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, r := range recs {
-			if r.Kind == event.ApprovalRequested || r.Kind == event.ApprovalDecided {
-				t.Fatalf("orphan approval event recorded on WithLive error: %+v", r)
-			}
-		}
-	})
-
-	t.Run("MCP holdToolCall returns immediately on Store.Append error", func(t *testing.T) {
-		e := newJobsEnv(t)
-		dir := t.TempDir()
-		p := settings.DefaultPolicy()
-		p.Ask = append(p.Ask, "tool:call_api:POST")
-		if err := os.WriteFile(filepath.Join(dir, settings.PolicyFile), settings.FormatPolicy(p), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		e.api.cfg.Settings = settings.NewFiles(dir)
-		sid := seenSession(t, e)
-		e.api.cfg.ToolHoldTimeout = time.Hour // would hang if holdToolCall entered the poll loop
-		k := makeKeyAs(t, e, token, "mcp-store-err")
-		j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"},
-			queue.Links{KeyID: k.ID, KeyName: k.Name})
-		if err != nil {
-			t.Fatal(err)
-		}
-		e.api.cfg.RunnerTokens = fakeTurns(e.store, map[string]run.Grant{
-			"tok_store_err": {Session: sid, Turn: j.Turn, Root: sid, Policy: policy.Of(policy.Sandbox)},
-		})
-		// Close the event store right at handler entry so recording
-		// approval.requested fails inside withLive.
-		rec := serveHooked(t, e, "tok_store_err", "POST", "/api/v0/mcp",
-			`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"call_api","arguments":{"method":"POST","path":"/api/v0/events","body":{"kind":"x.test.err","session":"`+sid+`"}}}}`,
-			nil,
-			func() { _ = e.store.Close() })
-		var v map[string]any
-		if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil {
-			t.Fatalf("decode reply: %v (%s)", err, rec.Body.String())
-		}
-		if dig(v, "result", "isError") != true || !strings.Contains(resultText(v), "HTTP 500 Internal Server Error") {
-			t.Fatalf("holdToolCall on Store.Append error: %v, want isError=true with HTTP 500", v)
-		}
-	})
 }
 
 type failingWithLive struct {
@@ -1540,11 +1397,11 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		for _, r := range runners {
 			fmt.Fprintf(&b, "%s=%d/%v,", r.ID, r.Capacity, r.CapacitySet)
 		}
-		changes, _, err := db.Changes()
+		in, err := db.Info()
 		if err != nil {
 			t.Fatal(err)
 		}
-		fmt.Fprintf(&b, "|settings=%d", len(changes))
+		fmt.Fprintf(&b, "|settings=%d", in.Version)
 		tools := e.api.registry.List()
 		fmt.Fprintf(&b, "|tools=%d:", len(tools))
 		for _, tl := range tools {
@@ -1583,7 +1440,7 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 	clockShift.Store(int64(2 * queue.RunnerFresh))
 	onlineRunner, err := e.q.RegisterRunner(queue.DefaultTeam, "online-box", nil, queue.HashToken("tok-online"),
 		&queue.Capabilities{
-			Wall:      &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy, queue.WallSandbox}, InPlace: true},
+			Wall:      &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}, InPlace: true},
 			Machine:   machine,
 			Inventory: &queue.Inventory{Turns: queue.Class{Total: 8}, FolderJobs: queue.Class{Total: 4}, CPUs: 4},
 			Folders:   []queue.FolderInfo{{Ref: ref, Name: "repo"}},
@@ -1725,7 +1582,7 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		t.Fatalf("msgPending state = %s (steer=%s), want pending", state, msgPending.Links.Steer)
 	}
 
-	// Seed four independent ready sandbox workspaces (each with one finished
+	// Seed four independent ready workspaces (each with one finished
 	// turn with changeset & checkpoint) for apply, discard, update, and close.
 	appliedByWS := map[ids.WorkspaceID]applied.State{}
 	e.q.ReadAppliedWith(func(ws ids.WorkspaceID) (applied.State, error) {
@@ -1827,8 +1684,7 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Seed approval and spare key to revoke.
-	seedApproval(t, e, "ap-all-routes", sMain, "t_ap", []string{"git push"}, []string{"git push"})
+	// Seed a spare key to revoke.
 	spareKey := makeKeyAs(t, e, token, "spare-target")
 	patchKey := makeKeyAs(t, e, token, "patch-target")
 
@@ -1879,13 +1735,10 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 			},
 		},
 		"POST /api/v0/machine-actions":         {path: "/api/v0/machine-actions", body: `{"kind":"folder.check","machine":"` + machine + `","input":{"folder":"/tmp"}}`},
-		"POST /api/v0/approvals/{id}":          {path: "/api/v0/approvals/ap-all-routes", body: `{"decision":"once"}`},
 		"POST /api/v0/events":                  {path: "/api/v0/events", body: `{"kind":"x.test.route","session":"` + sMain + `","text":"ok"}`},
 		"POST /api/v0/mcp":                     {path: "/api/v0/mcp", body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"call_api","arguments":{"method":"POST","path":"/api/v0/events","body":{"kind":"x.test.mcp","session":"` + sMain + `","text":"ok"}}}}`, mcp: true},
 		"POST /api/v0/signin/codes":            {path: "/api/v0/signin/codes"},
 		"POST /api/v0/packages/check":          {path: "/api/v0/packages/check", body: `{"package":"test_route","kind":"agent","version":1,"title":"Route","description":"Route.","spec":{"name":"Route","harness":"claude","access":"subscription","mode":"copy"}}`},
-		"PUT /api/v0/settings/permissions":     {path: "/api/v0/settings/permissions", body: `{}`, hdrs: map[string]string{"If-Match": "*"}},
-		"PATCH /api/v0/settings/permissions":   {path: "/api/v0/settings/permissions", body: `{}`, hdrs: map[string]string{"If-Match": "*"}},
 		"POST /api/v0/keys":                    {path: "/api/v0/keys", body: `{"name":"created-live"}`},
 		"PUT /api/v0/secrets/{kind}/{name}":    {path: "/api/v0/secrets/model/anthropic", body: `{"value":"FAKE-secret-value-0123456789"}`, hdrs: map[string]string{"If-Match": "*"}},
 		"DELETE /api/v0/secrets/{kind}/{name}": {path: "/api/v0/secrets/model/openai", hdrs: map[string]string{"If-Match": "*"}},
@@ -2131,7 +1984,7 @@ func TestGETWorkRoutesRefuseRevokedKey(t *testing.T) {
 
 	r, err := e.q.RegisterRunner(queue.DefaultTeam, "work-runner", nil, queue.HashToken("tok-work"),
 		&queue.Capabilities{
-			Wall:      &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy, queue.WallSandbox}, InPlace: true},
+			Wall:      &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}, InPlace: true},
 			Machine:   machine,
 			Inventory: &queue.Inventory{Turns: queue.Class{Total: 4}, FolderJobs: queue.Class{Total: 4}, CPUs: 4},
 			Folders:   []queue.FolderInfo{{Ref: ref, Name: "repo"}},

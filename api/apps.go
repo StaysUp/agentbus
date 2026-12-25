@@ -28,7 +28,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/toolreg"
@@ -65,7 +64,7 @@ func startAgentApp() toolreg.Tool {
 		Name: "start_agent",
 		Description: "Start a saved AgentBus agent (from GET /api/v0/agents, any vendor) on work of its own, in a new workspace of your folder. " +
 			"Your folder is the person's folder your workspace works on: from a copy, the folder your copy came from, as it is now, without your unapplied changes. " +
-			"The workspace's mode is the agent's own, narrowed to yours when the agent's is wider: from a Copy turn a Direct agent works in a copy, and from a Sandbox turn in a Sandbox copy. " +
+			"The workspace's mode is the agent's own, narrowed to yours when the agent's is wider: from a Copy turn a Direct agent works in a copy. " +
 			"mode asks for a narrower one; a mode wider than yours or the agent's is refused, saying why, and nothing is made. " +
 			"Its work stays in that workspace until someone applies it, and it never holds up your own session: your next message runs at once. " +
 			askedTimeLimit +
@@ -80,7 +79,7 @@ func startAgentApp() toolreg.Tool {
 				"prompt": map[string]any{"type": "string", "description": "What to ask it to do."},
 				"report": map[string]any{"type": "string", "enum": []any{"done", "every", "none"},
 					"description": "Optional. When you hear back: done (the default), once when its work is done; every, after each of its turns; none, never."},
-				"mode": map[string]any{"type": "string", "enum": []any{"direct", "copy", "sandbox"},
+				"mode": map[string]any{"type": "string", "enum": []any{"direct", "copy"},
 					"description": "Optional. The new workspace's mode, only to narrow it: no wider than your own or the agent's. Absent: the agent's own mode, narrowed to yours."},
 			},
 			"required":             []any{"agent", "prompt"},
@@ -124,9 +123,9 @@ func runCommandApp() toolreg.Tool {
 			"Nothing runs hidden in the background. A long-lived process, such as a server, belongs in your turn or in a run_command. " +
 			"It lives as long as that turn, shows in Waiting on with Stop, and is stopped when the turn ends. AgentBus stops the processes the turn started, detached ones too, as best it can: a process that clears its own environment can slip past. " +
 			"So do not use a background shell command or nohup: it is stopped when your turn ends. " +
-			"It runs on a copy of your workspace's files as they are when you call (in a direct workspace, in the folder itself), on the runner that holds it, under your command rules; what it writes stays in that copy. " +
+			"It runs on a copy of your workspace's files as they are when you call (in a direct workspace, in the folder itself), on the runner that holds it; what it writes stays in that copy. " +
 			"In a Copy session it runs in the same kind of wall as your turn. " +
-			"It never gets more than your turn may do, so it is refused, saying why, when your turn may not edit or your harness runs your commands in its own sandbox (codex in a Direct folder). " +
+			"It never gets more than your turn may do, so it is refused, saying why, when your turn runs read-only or your harness runs your commands in its own sandbox (codex in a Direct folder). " +
 			"The reply names the command at once; when it ends, its exit code and the end of its output come back to your session as a later turn: end your turn, and do not wait or poll for it. " +
 			"Stop it with call_api POST /api/v0/turns/{id}/stop. It does not give the command your turn's token.",
 		Inputs: map[string]any{
@@ -258,8 +257,7 @@ func askAgentApp() toolreg.Tool {
 		Description: "Ask a saved AgentBus agent (from GET /api/v0/agents, any vendor) to do work. " +
 			"It starts a new session on that agent, in your workspace (the same folder or copy your turn runs in). " +
 			"When the agent's mode is narrower than your workspace's, it runs instead in a new workspace of its own mode, made for you: " +
-			"a copy agent asked from a direct workspace gets a copy of the same folder, which holds your work; " +
-			"a sandbox agent asked from a copy gets a copy made from yours as it is now, your unapplied changes included, and its own changes there are kept in the record and never applied. " +
+			"a copy agent asked from a direct workspace gets a copy of the same folder, which holds your work. " +
 			"Either way the agent sees your work as it was when you asked, and its writes stay in its own workspace. " +
 			"The reply names that workspace; its copy is put away once a turn of it ends with nothing left to apply. " +
 			askedTimeLimit +
@@ -426,15 +424,13 @@ func (a *API) checkApp(def toolreg.Tool) string {
 	return ""
 }
 
-// runApp runs an app's workflow: gate by name, then each step with the caller's
+// runApp runs an app's workflow: each step with the caller's
 // own token, outputs passed forward. It returns the app's outputs as the tool
 // result, or a failure naming the step that stopped it.
 func (a *API) runApp(r *http.Request, st servedTool, args map[string]any, callID string) toolResult {
 	// Validate the call against the app's input schema before anything runs, as
 	// the single-operation tool path does (tools_registry.go): an unknown input
-	// or a missing required one is refused here, not carried into a step. This
-	// runs before the gate, like the route tool's own check, so a malformed call
-	// is never held.
+	// or a missing required one is refused here, not carried into a step.
 	if why := validateArgs(st.def.Inputs, args); why != "" {
 		return toolFail(why)
 	}
@@ -446,9 +442,6 @@ func (a *API) runApp(r *http.Request, st servedTool, args map[string]any, callID
 	// the list, so it cannot run one.
 	if g.Turn == "" {
 		return toolFail("this app runs only for an agent's turn; use the AgentBus API directly instead")
-	}
-	if ok, result := a.gateAppCall(r, c, st, args); !ok {
-		return result
 	}
 	caller := g.Session
 	stepOut := map[string]map[string]any{}
@@ -556,30 +549,6 @@ func jsonTypeIs(v any, want string) bool {
 		return ok
 	}
 	return true
-}
-
-// gateAppCall decides an app call by its name, as the tool gate decides any
-// tool call (toolgate.go), and holds it if the rules say Ask. It does NOT run
-// the per-route authorize the single-operation gate does: an app has no one
-// route, and each step authorizes itself through its own route when it runs. A
-// call that is not an agent's own (no turn token) is not gated here.
-func (a *API) gateAppCall(r *http.Request, c *caller, st servedTool, args map[string]any) (bool, toolResult) {
-	if !c.limits.gated() {
-		return true, toolResult{}
-	}
-	g := &c.Grant
-	rules := c.toolRules()
-	switch dec, rule := gateway.DecideTool(rules, st.def.Name); dec {
-	case gateway.Refuse:
-		if res, ok := a.recordToolRefused(r, g, st.def.Name, args, rule); !ok {
-			return false, res
-		}
-		return false, toolFail(refusedToolText(rule))
-	case gateway.Ask:
-		return a.holdToolCall(r, g, st.def.Name, args)
-	default:
-		return true, toolResult{}
-	}
 }
 
 // resolveStep resolves a step's request body and parameters: each value is a
@@ -737,7 +706,7 @@ func stepTool(rt *route) toolreg.Tool {
 
 // serveStep sends one request back through the handler, as callTool does for a
 // single-operation tool: the caller's Authorization, Host and address, so the
-// token check, [agent_api] and the handler decide it as any HTTP call.
+// token check, the route's door and the handler decide it as any HTTP call.
 func (a *API) serveStep(r *http.Request, method, target string, body []byte) (int, string) {
 	var rd io.Reader = http.NoBody
 	if body != nil {

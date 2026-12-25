@@ -206,11 +206,11 @@ func TestServedGuideListsExactlyTheRoutes(t *testing.T) {
 		}
 	}
 	person := body[strings.Index(body, permissionsHeading):]
-	if !strings.Contains(person, "`PUT /api/v0/settings/permissions`") || strings.Contains(body[:len(body)-len(person)], "`PUT /api/v0/settings/permissions`") {
+	if !strings.Contains(person, "`PATCH /api/v0/keys/{id}`") || strings.Contains(body[:len(body)-len(person)], "`PATCH /api/v0/keys/{id}`") {
 		t.Error("an admin route is not listed under the permissions level, or is listed above it")
 	}
 	// The policy decides those routes: a Direct turn's by its key, and a Copy
-	// or Sandbox turn's mode takes them away (TestAModesTurnMakesNoKey).
+	// turn's mode takes them away (TestAModesTurnMakesNoKey).
 	if strings.Contains(body, "Direct turns only") || strings.Contains(body, "acts as its owner and may call them") {
 		t.Error("the served guide says a Direct turn may call the permissions routes as its owner")
 	}

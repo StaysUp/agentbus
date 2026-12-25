@@ -1427,7 +1427,7 @@ func markIn(s, text string) (idx, skip int, wrapped, ok bool) {
 // prior is the text of the history's system messages. What the environment
 // adds to it is kept too, between the two hook texts, where the environment
 // was (newInEnv): a turn whose tools changed since the earlier one, such as
-// one given the tool server after [agent_api] tools was turned on, would
+// one whose turn got the tool server for the first time, would
 // otherwise see only the earlier turn's copy, and never learn of its new
 // tools (found on his runner, 2026-11-11: the tools were listed and the
 // model never saw their names).

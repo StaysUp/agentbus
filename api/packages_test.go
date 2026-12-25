@@ -238,8 +238,8 @@ func TestAgentFromPackage(t *testing.T) {
 		}
 	}
 	// A package without mode: the body must give one.
-	plain := saveAgent(t, e, "POST", "/api/v0/agents", `{"from":{"package":"test_plain"},"mode":"sandbox"}`)
-	if plain.Mode != "sandbox" || plain.Harness != "codex" {
+	plain := saveAgent(t, e, "POST", "/api/v0/agents", `{"from":{"package":"test_plain"},"mode":"direct"}`)
+	if plain.Mode != "direct" || plain.Harness != "codex" {
 		t.Fatalf("plain %+v", plain)
 	}
 }
@@ -303,7 +303,7 @@ func TestAgentDescriptionLimit(t *testing.T) {
 		t.Fatalf("role is %d bytes", len(role))
 	}
 	body := func(name, d string) string {
-		return fmt.Sprintf(`{"name":%q,"harness":"claude","access":"subscription","mode":"sandbox","description":%q}`, name, d)
+		return fmt.Sprintf(`{"name":%q,"harness":"claude","access":"subscription","mode":"copy","description":%q}`, name, d)
 	}
 	a := saveAgent(t, e, "POST", "/api/v0/agents", body("Role", role))
 	if a.Description != role {

@@ -55,7 +55,7 @@ SEED_ASK_TURN = "agentbus-api POST /api/v0/turns '{{\"agent\":\"{agent}\",\"prom
 SEED_ASK_REVIEW = "agentbus-api POST /api/v0/turns/{turn}/review '{{\"agent\":\"{agent}\"}}'"
 
 ENDED = ("completed", "failed", "canceled")
-LIVE = ("submitted", "working", "waiting-for-approval")
+LIVE = ("submitted", "working")
 
 
 class Client:

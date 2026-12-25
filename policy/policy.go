@@ -1,7 +1,6 @@
-// Package policy is what an actor may do. Two things live here, side by side
-// until 0.7.4 retires the first:
+// Package policy is what an actor may do. Two things live here:
 //
-//   - The mode (Direct, Copy, Sandbox): where a turn's edits land and where on
+//   - The mode (Direct, Copy): where a turn's edits land and where on
 //     the record it reaches (Within, LimitsOf). It says nothing of the box:
 //     that is the agent's ask and its key's line (BoxAsk).
 //   - The lines (Spec, Rule) a key holds, and the one function that decides
@@ -13,8 +12,8 @@
 // decides its box) and the API (which decides at its door).
 package policy
 
-// The presets, the same words as settings.ModeDirect, ModeCopy and
-// ModeSandbox and queue.ModeDirect, ModeCopy and ModeSandbox.
+// The modes, the same words as settings.ModeDirect and ModeCopy and
+// queue.ModeDirect and ModeCopy.
 const (
 	// Direct works in the person's folder as it is, every workspace in reach.
 	// What it may do is its key's lines' (Decide).
@@ -22,23 +21,30 @@ const (
 	// Copy works in its own copy behind a wall, and acts only on its own
 	// work.
 	Copy = "copy"
-	// Sandbox is Copy under the person's permission rules: the same wall,
-	// the network open as in Copy.
-	Sandbox = "sandbox"
 )
 
 // Policy is a saved agent's or a turn's mode. A key's lines are a Spec, held
 // apart (Link), since a key is tied to no copy.
 type Policy struct {
-	// Mode is the preset: Direct, Copy or Sandbox.
+	// Mode is Direct or Copy.
 	Mode string
 }
 
-// Of is the policy of preset mode.
-func Of(mode string) Policy { return Policy{Mode: mode} }
+// Of is the policy of a mode, as an agent, a job or a caller names it.
+func Of(mode string) Policy { return Policy{Mode: StoredMode(mode)} }
 
-// room orders the presets: Direct ⊇ Copy ⊇ Sandbox.
-var room = map[string]int{Direct: 2, Copy: 1, Sandbox: 0}
+// StoredMode is a mode read from what an earlier release stored: sandbox, the
+// mode 0.7.4 removed, is Copy. It had Copy's wall and Copy's reach, and the
+// rules it added are gone. Any other word is itself. No request may name it.
+func StoredMode(mode string) string {
+	if mode == "sandbox" {
+		return Copy
+	}
+	return mode
+}
+
+// room orders the modes: Direct ⊇ Copy.
+var room = map[string]int{Direct: 1, Copy: 0}
 
 // Known says p is a policy AgentBus knows.
 func (p Policy) Known() bool {
@@ -74,11 +80,11 @@ type Limits struct {
 	OwnOnly bool
 }
 
-// LimitsOf is where a turn of p reaches. Direct reaches everything. Copy,
-// Sandbox and a policy AgentBus does not know act only on their own work.
+// LimitsOf is where a turn of p reaches. Direct reaches everything. Copy and a
+// policy AgentBus does not know act only on their own work.
 func LimitsOf(p Policy) Limits { return Limits{OwnOnly: p.Mode != Direct} }
 
-// Under is chain with what mode p takes from a turn. A Copy or Sandbox turn has
+// Under is chain with what mode p takes from a turn. A Copy turn has
 // no permissions, whatever its key holds: it could make a key that is under no
 // wall. (The box is decided on the key's chain alone, before the turn runs.) A job of no known mode, such as a command a turn handed over
 // (run_command), may do nothing on the API, as before 0.7.3. It is one more link

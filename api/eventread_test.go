@@ -117,7 +117,7 @@ func TestAnEventOfNoSessionIsReadByWhatItHolds(t *testing.T) {
 		{"no getAgent on Secret", forbid("getAgent", "Agent::Secret"), without("agent", "refused", "lost", "new")},
 		{"no getAgent on one removed", forbid("getAgent", "Agent::Gone"), without("gone", "lost", "new")},
 		{"no read of the session s1", forbid("read", "Session::"+x.s1), without("asked1", "old1", "on1", "cmd1", "ws1", "prev1", "drop1", "drop12", "lost", "new")},
-		{"no getPermissions", forbid("getPermissions", ""), without("rules", "lost", "new")},
+		{"no getSettings", forbid("getSettings", ""), without("rules", "lost", "new")},
 		{"no getIntegration", forbid("getIntegration", ""), without("integ", "extra", "lost", "new")},
 		// It says the service took a secret, which only one that may list them knows.
 		{"no permissions, as a Copy turn", forbid("permissions", ""), without("made", "refused", "secret", "extra", "lost", "new")},

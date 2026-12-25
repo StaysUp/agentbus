@@ -17,7 +17,7 @@ func TestCreateWorkspaceAndSession(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 
-	// A sandbox workspace (the default) by folder reference.
+	// A Copy workspace (the default) by folder reference.
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/workspaces", strings.NewReader(`{"folder_ref":"fld_0123456789abcdef"}`)))
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create workspace: %d %s", resp.StatusCode, raw)

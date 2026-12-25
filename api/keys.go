@@ -56,7 +56,6 @@ import (
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/redact"
 	"github.com/staysup/agentbus/run"
-	"github.com/staysup/agentbus/store"
 )
 
 // KeyStore keeps the person's API keys by hash. Control's is its queue
@@ -199,7 +198,7 @@ type OpenTurn struct {
 	ID      string      `json:"id" doc:"The turn's id."`
 	Session string      `json:"session" doc:"Its session."`
 	Agent   ids.AgentID `json:"agent,omitempty" doc:"The saved agent it runs on. Absent for a turn on none."`
-	State   string      `json:"state" doc:"Its state, as GET /api/v0/turns/{id} says it: submitted while it waits, working, or waiting-for-approval. Never completed, failed or canceled: those are over."`
+	State   string      `json:"state" doc:"Its state, as GET /api/v0/turns/{id} says it: submitted while it waits, or working. Never completed, failed or canceled: those are over."`
 	Asked   time.Time   `json:"asked" doc:"When it was asked for."`
 }
 
@@ -626,18 +625,9 @@ func (a *API) getKeyMade(w http.ResponseWriter, r *http.Request, id string) {
 		a.internal(w)
 		return
 	}
-	refs := make([]store.TurnRef, 0, len(turns))
-	for _, j := range turns {
-		refs = append(refs, store.TurnRef{Session: turnSession(j), Turn: j.Turn})
-	}
-	held, err := a.cfg.Store.HeldTurns(refs)
-	if err != nil {
-		a.internal(w)
-		return
-	}
 	for _, j := range turns {
 		if c.keepsIn("listTurns", turnSession(j)) {
-			out.GoesOn.Turns = append(out.GoesOn.Turns, OpenTurn{ID: j.Turn, Session: turnSession(j), Agent: j.Spec.AgentID, State: jobState(j, held), Asked: j.Created})
+			out.GoesOn.Turns = append(out.GoesOn.Turns, OpenTurn{ID: j.Turn, Session: turnSession(j), Agent: j.Spec.AgentID, State: queue.TurnState(j.State), Asked: j.Created})
 		}
 	}
 	writeJSON(w, http.StatusOK, out)

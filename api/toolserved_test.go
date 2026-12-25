@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/store"
@@ -38,7 +37,7 @@ func toolServedOf(t *testing.T, e *env, session string) []event.Event {
 // the output.
 func TestToolServedRecordsEachCall(t *testing.T) {
 	t.Parallel()
-	e := toolGateEnv(t, 50*time.Millisecond, 0, nil)
+	e := mcpEnv(t)
 	callAPI(t, e, mcpWriteTok, "GET", "/api/v0/turns", "")
 	callAPI(t, e, mcpWriteTok, "GET", "/api/v0/subscriptions", "")
 	callAPI(t, e, mcpWriteTok, "GET", "/api/v0/../v0/turns", "")

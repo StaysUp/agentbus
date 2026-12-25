@@ -36,7 +36,7 @@ type TurnDiff struct {
 	Agent      string        `json:"agent" doc:"The harness that ran the turn, from its turn.started."`
 	AgentID    ids.AgentID   `json:"agent_id,omitempty" doc:"The saved agent that ran the turn, from its turn.started."`
 	Model      string        `json:"model" doc:"The model the turn's last call asked for. Empty when it made no calls."`
-	State      string        `json:"state" doc:"The turn's state, as GET /api/v0/turns/{id} says: submitted, working, waiting-for-approval, completed, failed or canceled."`
+	State      string        `json:"state" doc:"The turn's state, as GET /api/v0/turns/{id} says: submitted, working, completed, failed or canceled."`
 	Started    time.Time     `json:"started"`
 	Ended      *time.Time    `json:"ended,omitempty" doc:"Absent while running."`
 	DurationMS *int64        `json:"duration_ms" doc:"From started to ended. Null while running."`
@@ -109,7 +109,7 @@ type ToolCall struct {
 	InputCut    bool            `json:"input_left_out,omitempty" doc:"The input is over 4 KiB: GET /api/v0/sessions/{id}/events?turn={turn} has it whole."`
 	Commands    []string        `json:"commands,omitempty" doc:"The shell commands the call runs, when it runs any."`
 	Error       *bool           `json:"error,omitempty" doc:"From the call's tool.completed. Absent until it came, or when the vendor did not say."`
-	RefusedRule string          `json:"refused_rule,omitempty" doc:"The forbid entry the gateway refused the call by, or the harness's replacement, such as Bash run_in_background=true -> run_command."`
+	RefusedRule string          `json:"refused_rule,omitempty" doc:"The harness's replacement the gateway refused the call by, such as Bash run_in_background=true -> run_command. On a turn from before 0.7.4 it can be a forbid entry of the permission rules."`
 }
 
 // CommandRecord is one shell command a turn ran, as its agent's tool call
@@ -154,7 +154,7 @@ type TurnRecord struct {
 	Turn    string `json:"turn"`
 	Session string `json:"session"`
 	Agent   string `json:"agent" doc:"The harness that ran the turn."`
-	State   string `json:"state" doc:"The turn's state, as GET /api/v0/turns/{id} says: submitted, working, waiting-for-approval, completed, failed or canceled."`
+	State   string `json:"state" doc:"The turn's state, as GET /api/v0/turns/{id} says: submitted, working, completed, failed or canceled."`
 	// The machine half, files first.
 	Files          []FileChange     `json:"files" doc:"The files the turn changed, the changeset without per-file diffs. Empty for a turn with no checkpoint (a direct-mode turn, which records commands only), or while it runs."`
 	FilesTruncated bool             `json:"files_truncated,omitempty" doc:"The file list was cut; the whole list pages at GET /api/v0/turns/{id}/changes."`
@@ -219,7 +219,7 @@ func (a *API) turnDiff(w http.ResponseWriter, r *http.Request, id string) {
 					}
 					d.Files = filesSummary(c)
 				}
-				if j.Ended == nil && d.State != queue.TurnCanceled && d.State != queue.TurnSubmitted && d.State != queue.TurnWaitingForApproval {
+				if j.Ended == nil && d.State != queue.TurnCanceled && d.State != queue.TurnSubmitted {
 					// As GET /api/v0/turns/{id}: running until its job has
 					// ended, unless it was stopped or has not started.
 					d.State, d.Ended, d.DurationMS = queue.TurnWorking, nil, nil
@@ -281,14 +281,14 @@ func (a *API) turnRecord(w http.ResponseWriter, r *http.Request, id string) {
 			CostComplete: t.CostComplete, Models: []ModelCount{}}}
 	// Running until the job has ended, unless it was stopped, as
 	// GET /api/v0/turns/{id} and /diff say. Files are the turn's changeset, but
-	// only an isolated one: a sandbox checkpoint. A direct-mode turn records
+	// only an isolated one: a copy's checkpoint. A direct-mode turn records
 	// commands only, so its (non-isolated) changeset is not shown as files.
 	if haveJob {
 		res, _ := queue.ReadResult(j.Result)
 		if j.Session == t.Session || res.Session == t.Session {
 			if j.Ended == nil {
 				switch rec.State {
-				case queue.TurnCanceled, queue.TurnSubmitted, queue.TurnWaitingForApproval:
+				case queue.TurnCanceled, queue.TurnSubmitted:
 				default:
 					rec.State = queue.TurnWorking
 				}

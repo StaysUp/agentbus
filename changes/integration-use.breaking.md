@@ -6,10 +6,9 @@
   A push and opening a pull request are `write`. A key that forbids `send` does
   not list a sending tool, and cannot call one.
 - **A key you gave `read` alone no longer pushes.** It still fetches and reads.
-- **Your permission rules decide no integration call.** An Allow, Ask or Forbid
-  that names one, such as `tool:github_git_push`, does nothing now. Settings
-  lists it as not applying, and a new one is refused when you save it. Put a line
-  on the agent's key instead. Nothing of an integration waits for you any more.
+- **No integration call waits for you.** An Allow, Ask or Forbid that named one,
+  such as `tool:github_git_push`, does nothing now. Put a line on the agent's key
+  instead.
 - **A key's tool list has the integrations' tools it may use.** Only a turn's
   list had them before.
 - **A refused call is an `action.refused`** with the line, the tool and its kind.

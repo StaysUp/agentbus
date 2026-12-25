@@ -53,7 +53,6 @@ func TestReplayedClaudeTurn(t *testing.T) {
 	}))
 	t.Cleanup(upstream.Close)
 	home := t.TempDir()
-	oldToolDefaults(t, home)
 	svc := runServiceWith(t, home, nil, 0, upstream.URL, false)
 	tok := readToken(t, home)
 
@@ -246,7 +245,6 @@ func TestReplayedOpencodeTurn(t *testing.T) {
 func TestReplayFallsBackToResumeForOldSessions(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
-	oldToolDefaults(t, home)
 	svc := runServiceWith(t, home, nil, 0, "http://127.0.0.1:1", false)
 	tok := readToken(t, home)
 	id, _ := startRunDirect(t, svc, tok, "claude", claudeResultA)

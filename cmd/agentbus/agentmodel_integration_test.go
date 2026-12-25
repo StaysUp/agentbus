@@ -141,7 +141,6 @@ func TestAgentModelChangeKeepsClaudeHistory(t *testing.T) {
 	t.Parallel()
 	upstream, bodies := recordingUpstream(t, streamedReply)
 	home := t.TempDir()
-	oldToolDefaults(t, home)
 	svc := runServiceWith(t, home, nil, 0, upstream.URL, false)
 	tok := readToken(t, home)
 	fields := map[string]any{"mode": "direct", "box": "none", "name": "Chief", "harness": "claude", "access": "subscription", "model": "claude-x"}

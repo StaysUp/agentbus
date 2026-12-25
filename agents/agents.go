@@ -65,7 +65,7 @@ type Agent struct {
 	KeyEnv  string      `json:"key_env,omitempty" doc:"For openrouter: the name of the variable the agent's CLI reads its key from. It holds only a placeholder: control's relay adds the key, the secret model/openrouter. Control reads no key from its environment. Never the key."`
 	// Mode is what the agent may do, and its sessions take it: never whoever
 	// opens one.
-	Mode string `json:"mode" doc:"What the agent may do: direct (acts as you: works in your folder as it is when pointed there, and may apply), copy (works in its own copy; you apply) or sandbox (its own copy, under the permission rules, which decide what it may run and reach). Its sessions take it. A copy or sandbox agent always works in a copy, and a sandbox agent in a sandbox workspace: its turn in a workspace that gives more room than its mode (a direct one, or a copy one for a sandbox agent) is refused with 409. A direct agent works where it is pointed, in the workspace's mode."`
+	Mode string `json:"mode" doc:"What the agent may do: direct (acts as you: works in your folder as it is when pointed there) or copy (works in its own copy; you apply). Its sessions take it. A copy agent always works in a copy: its turn in a direct workspace is refused with 409. A direct agent works where it is pointed, in the workspace's mode. An agent saved as sandbox by a release before 0.7.4 reads as copy."`
 	// Box is policy.BoxNone for an agent that asks to run with no box; empty,
 	// its turns run in the box. An ask, never a grant: its key decides it
 	// (queue/box.go).
@@ -108,7 +108,7 @@ type Fields struct {
 	Access      string  `json:"access" doc:"subscription, openrouter or api. api uses the vendor's API key, the secret model/<name> (claude: anthropic, codex: openai, agy: gemini). opencode runs on openrouter, or on a provider: xai (the secret model/xai)."`
 	Model       string  `json:"model,omitempty" doc:"Optional for subscription and api. Required for openrouter and a provider."`
 	KeyEnv      string  `json:"key_env,omitempty" doc:"For openrouter only: a variable name ending in _KEY, such as OPENROUTER_API_KEY, which is used when this is absent."`
-	Mode        string  `json:"mode,omitempty" doc:"direct, copy or sandbox. Required on a create: absent, or another word, is refused with 400 (mode must be direct, copy or sandbox) and nothing is saved. On an update, absent keeps the agent's mode."`
+	Mode        string  `json:"mode,omitempty" doc:"direct or copy. Required on a create: absent, or another word, is refused with 400 (mode must be direct or copy) and nothing is saved. On an update, absent keeps the agent's mode."`
 	// Box is a pointer so an update that leaves it out keeps it.
 	Box  *string `json:"box,omitempty" doc:"none asks to run the agent's turns with no box, the wall AgentBus builds around a turn's processes. It holds only where the agent works in the folder as it is (mode direct, in a direct workspace): in a copy the box always stays. Asking grants nothing: the agent's key must allow the action box on Box::none, as the root key does and every key not narrowed. When it does not, each such turn ends failed and names the line. Absent on a create, or an empty string: the box. On an update, absent keeps what the agent has."`
 	Home string  `json:"home,omitempty" doc:"person or agent: whose setup the agent's harness reads. person, the default, is the person's own config folder (rules, MCP servers, plugins, skills). agent is a config folder of the agent's own on each machine that runs it, empty at first and kept across its sessions, which may hold the tool's own login for that agent: GET /api/v0/runners lists each home's sign-in line under logins: run it on that machine to sign the home in with the vendor's own command, and the tool renews it there. A turn runs on that login when the machine's runner reads it signed in (GET /api/v0/runners, logins), and otherwise on the local login, the person's login at its default place on that machine (claude's default Keychain login; codex's ~/.codex/auth.json, never a CODEX_HOME of the person's own). An agy agent never runs on the person's login. Set on a create only: an update that sends another value than the agent's is refused with 400, and absent keeps it."`
@@ -121,14 +121,14 @@ const DefaultMode = settings.ModeCopy
 
 // BadMode is why a mode is refused: absent on a create, or a word that names
 // no mode. The cockpit matches this text, so keep it fixed.
-const BadMode = "mode must be direct, copy or sandbox"
+const BadMode = "mode must be direct or copy"
 
 // BadBox is why a box is refused: a word that names none.
 const BadBox = "box must be none, or left out for the box"
 
 // validMode says m names a mode.
 func validMode(m string) bool {
-	return m == settings.ModeDirect || m == settings.ModeCopy || m == settings.ModeSandbox
+	return m == settings.ModeDirect || m == settings.ModeCopy
 }
 
 // keyEnvShape is a variable name an OpenRouter agent may read. It must end in
@@ -321,7 +321,7 @@ func Open(b Backend, owner event.Owner, now func() time.Time) (*Store, error) {
 			if err := json.Unmarshal(r.Data, &a); err != nil || string(a.ID) != r.ID || !idShape.MatchString(r.ID) {
 				return nil, fmt.Errorf("agents: the stored agent %s cannot be read", strconv.Quote(r.ID))
 			}
-			a.KeyID = r.Key
+			a.KeyID, a.Mode = r.Key, policy.StoredMode(a.Mode)
 			s.list = append(s.list, a)
 		}
 	}

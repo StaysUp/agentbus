@@ -3,28 +3,22 @@ package settings
 // DB is control's settings store: settings.db in the data folder, beside
 // events.db and jobs.db. It holds only what the person changed: the policy, as
 // an overlay on the defaults (defaults.go). The saved agents are not here: they
-// are in jobs.db, beside their keys (queue/agents.go). The API is the only way
-// in; no settings file is read.
+// are in jobs.db, beside their keys (queue/agents.go). No settings file is read.
 //
-// Every change is one transaction that also writes the change's row in the
-// changes table and moves the settings version up by one. A row is the
-// settings.changed event waiting to be stored in the record: after the
-// commit it is handed to the sink, and a sink that fails is tried again
-// until it takes the row. So a change is never kept without its event, and
-// the event names keys, never values, so no secret reaches the record.
+// Nothing in the service changes a value (0.7.4): the store reads what is
+// there. The changes table holds each change an earlier release made. One not
+// yet in the record when that release stopped is handed to the sink, and tried
+// again until the sink takes it, so no change is missing from the record. A
+// row names keys, never values.
 
 import (
-	"bytes"
 	"context"
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"sync"
 	"time"
@@ -44,8 +38,8 @@ const (
 
 // What a turn's refusal says of a stored setting that cannot be used.
 const (
-	dbPolicyWhere = "the permissions in the settings database"
-	dbPolicyFix   = "Change them with PUT /api/v0/settings/permissions"
+	dbPolicyWhere = "the values in the settings database"
+	dbPolicyFix   = "Check settings.db in the data folder"
 )
 
 // Change is one change of the settings, as the record keeps it
@@ -77,7 +71,7 @@ type Info struct {
 type DB struct {
 	db   *sql.DB
 	now  func() time.Time
-	mu   sync.Mutex // one change at a time
+	mu   sync.Mutex // one use of the database at a time
 	pubM sync.Mutex // one publish at a time
 
 	sinkMu sync.Mutex
@@ -96,7 +90,6 @@ CREATE TABLE IF NOT EXISTS changes(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEX
 	setting TEXT NOT NULL, keys TEXT NOT NULL, file TEXT NOT NULL DEFAULT '', version INTEGER NOT NULL, published TEXT,
 	actor TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS changes_unpublished ON changes(seq) WHERE published IS NULL;
-CREATE TABLE IF NOT EXISTS rules(version TEXT PRIMARY KEY, policy TEXT NOT NULL, kept TEXT NOT NULL);
 `
 
 // Open opens or makes the settings database of the data folder dir, whose
@@ -140,6 +133,37 @@ func OpenDB(path string, now func() time.Time) (*DB, error) {
 		return nil, fmt.Errorf("settings: the database %s could not be made: %w", path, err)
 	}
 	return &DB{db: db, now: now}, nil
+}
+
+// addChangesColumns gives a changes table made by an older release the
+// column added since: actor (0.6.16).
+func addChangesColumns(db *sql.DB) error {
+	rows, err := db.Query(`SELECT name FROM pragma_table_info('changes')`)
+	if err != nil {
+		return err
+	}
+	has := map[string]bool{}
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			rows.Close()
+			return err
+		}
+		has[n] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, col := range []string{"actor"} {
+		if has[col] {
+			continue
+		}
+		if _, err := db.Exec(`ALTER TABLE changes ADD COLUMN ` + col + ` TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("add %s: %w", col, err)
+		}
+	}
+	return nil
 }
 
 // create marks a new database made, at version 0. A database made already is
@@ -240,20 +264,15 @@ func readState(q querier) (state, error) {
 }
 
 // policyOf is the policy s holds, and its version. A stored overlay that
-// cannot be used is an *Error whose version is the overlay's, so a writer
-// can replace it.
+// cannot be used is an *Error.
 func (s state) policyOf() (Policy, Version, error) {
 	if s.overlay == nil {
-		v := Version("broken")
-		return Policy{}, v, &Error{Setting: SettingPermissions, Where: dbPolicyWhere, Why: "they are not readable", Fix: dbPolicyFix, Version: v}
+		return Policy{}, "", &Error{Setting: SettingPermissions, Where: dbPolicyWhere, Why: "they are not readable", Fix: dbPolicyFix}
 	}
 	p, err := applyOverlay(defaultPolicy(), s.overlay)
 	if err != nil {
-		b, _ := json.Marshal(s.overlay)
-		v := versionOf(b)
-		return Policy{}, v, &Error{Setting: SettingPermissions, Where: dbPolicyWhere, Why: err.Error(), Fix: dbPolicyFix, Version: v}
+		return Policy{}, "", &Error{Setting: SettingPermissions, Where: dbPolicyWhere, Why: err.Error(), Fix: dbPolicyFix}
 	}
-	p.where, p.fix = dbPolicyWhere, dbPolicyFix
 	return p, policyVersion(p), nil
 }
 
@@ -281,19 +300,11 @@ func (d *DB) read() (state, error) {
 
 // Policy is the policy: the defaults with the person's changes on top.
 func (d *DB) Policy() (Policy, Version, error) {
-	p, v, _, err := d.PolicyAt()
-	return p, v, err
-}
-
-// PolicyAt is Policy with the settings version it belongs to, from the same
-// read.
-func (d *DB) PolicyAt() (Policy, Version, int64, error) {
 	s, err := d.read()
 	if err != nil {
-		return Policy{}, "", NoRevision, err
+		return Policy{}, "", err
 	}
-	p, v, err := s.policyOf()
-	return p, v, s.version, err
+	return s.policyOf()
 }
 
 // Snapshot is the policy and the settings version, read at one moment.
@@ -309,43 +320,6 @@ func (d *DB) Snapshot() (Snapshot, error) {
 	}
 	out.HistoryBudget = out.Policy.HistoryBudget()
 	return out, nil
-}
-
-// KeepRules keeps p under its version v: the rules a turn took at its start.
-// A turn's later requests are decided by them (RulesOf), whatever the policy
-// is by then. Kept once per version; a version already kept keeps its row.
-func (d *DB) KeepRules(p Policy, v Version) error {
-	b, err := json.Marshal(p)
-	if err != nil {
-		return fmt.Errorf("settings: keep rules: %w", err)
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if _, err := d.db.Exec(`INSERT OR IGNORE INTO rules(version, policy, kept) VALUES(?, ?, ?)`,
-		string(v), string(b), d.now().UTC().Format(time.RFC3339Nano)); err != nil {
-		return fmt.Errorf("settings: keep rules: %w", err)
-	}
-	return nil
-}
-
-// Rules is the policy KeepRules kept under v. found is false when none was.
-func (d *DB) Rules(v Version) (p Policy, found bool, err error) {
-	d.mu.Lock()
-	var b string
-	err = d.db.QueryRow(`SELECT policy FROM rules WHERE version = ?`, string(v)).Scan(&b)
-	d.mu.Unlock()
-	if errors.Is(err, sql.ErrNoRows) {
-		return Policy{}, false, nil
-	}
-	if err != nil {
-		return Policy{}, false, &Error{Setting: SettingPermissions, Where: dbPolicyWhere, Why: "the rules a turn took could not be read", Fix: dbPolicyFix}
-	}
-	if err := json.Unmarshal([]byte(b), &p); err != nil {
-		return Policy{}, false, &Error{Setting: SettingPermissions, Where: dbPolicyWhere, Why: "the rules a turn took could not be read", Fix: dbPolicyFix}
-	}
-	p.fill()
-	p.where, p.fix = dbPolicyWhere, dbPolicyFix
-	return p, true, nil
 }
 
 // Info is the database's state.
@@ -372,208 +346,10 @@ func (d *DB) Info() (Info, error) {
 	return in, nil
 }
 
-// SetPolicy stores p as the person's policy when the policy is still at
-// match. Only the keys that differ from the defaults are kept.
-func (d *DB) SetPolicy(p Policy, match Version) (Policy, Version, error) {
-	out, v, _, err := d.SetPolicyAt(p, match)
-	return out, v, err
-}
-
-// SetPolicyAt is SetPolicy with the settings version the policy it stored
-// belongs to: the one its change made, or the current one when nothing
-// changed.
-func (d *DB) SetPolicyAt(p Policy, match Version) (Policy, Version, int64, error) {
-	return Acting{DB: d}.SetPolicyAt(p, match)
-}
-
-// SetPolicyAt is DB.SetPolicyAt, its change made by w's actor.
-func (w Acting) SetPolicyAt(p Policy, match Version) (Policy, Version, int64, error) {
-	d := w.DB
-	if err := p.Check(); err != nil {
-		return Policy{}, "", NoRevision, &Invalid{Why: err.Error()}
-	}
-	p.fill()
-	var out Policy
-	var v Version
-	rev, err := w.change(func(tx *sql.Tx, s state) ([]Change, error) {
-		cur, curV, err := s.policyOf()
-		if err != nil {
-			cur = defaultPolicy()
-		}
-		if match != Any && match != curV {
-			return nil, ErrChanged
-		}
-		out, v = p, policyVersion(p)
-		out.where, out.fix = dbPolicyWhere, dbPolicyFix
-		if err == nil && curV == v {
-			return nil, nil // nothing changes
-		}
-		if err := putSetting(tx, SettingPermissions, overlayOf(defaultPolicy(), p), d.now()); err != nil {
-			return nil, err
-		}
-		return []Change{{Setting: SettingPermissions, Keys: changedKeys(cur, p)}}, nil
-	})
-	if err != nil {
-		return Policy{}, "", NoRevision, err
-	}
-	return out, v, rev, nil
-}
-
-// ChangePolicy stores the keys change sets, on top of what the person set
-// before, when the policy is still at match: PATCH. Each key it sets is kept
-// as the person's own, even when its value is the default, so a later build
-// that changes that default keeps their value. A key it leaves out keeps
-// what it holds. A stored policy that cannot be used is refused here: it is
-// replaced whole (SetPolicy, PUT), never changed key by key.
-func (d *DB) ChangePolicy(change Policy, match Version) (Policy, Version, error) {
-	out, v, _, err := d.ChangePolicyAt(change, match)
-	return out, v, err
-}
-
-// ChangePolicyAt is ChangePolicy with the settings version the policy it
-// stored belongs to, as SetPolicyAt.
-func (d *DB) ChangePolicyAt(change Policy, match Version) (Policy, Version, int64, error) {
-	return Acting{DB: d}.ChangePolicyAt(change, match)
-}
-
-// ChangePolicyAt is DB.ChangePolicyAt, its change made by w's actor.
-func (w Acting) ChangePolicyAt(change Policy, match Version) (Policy, Version, int64, error) {
-	d := w.DB
-	if err := change.Check(); err != nil {
-		return Policy{}, "", NoRevision, &Invalid{Why: err.Error()}
-	}
-	set, err := change.setKeys()
-	if err != nil {
-		return Policy{}, "", NoRevision, &Invalid{Why: err.Error()}
-	}
-	var out Policy
-	var v Version
-	rev, err := w.change(func(tx *sql.Tx, s state) ([]Change, error) {
-		_, curV, err := s.policyOf()
-		if err != nil {
-			return nil, &Invalid{Why: "the stored policy cannot be used, so it cannot be changed key by key: replace it whole with PUT"}
-		}
-		if match != Any && match != curV {
-			return nil, ErrChanged
-		}
-		o := flat{}
-		for k, val := range s.overlay {
-			o[k] = val
-		}
-		var keys []string
-		for k, val := range set {
-			if old, had := o[k]; !had || !bytes.Equal(old, val) {
-				keys = append(keys, k)
-			}
-			o[k] = val
-		}
-		p, err := applyOverlay(defaultPolicy(), o)
-		if err != nil {
-			return nil, &Invalid{Why: err.Error()}
-		}
-		out, v = p, policyVersion(p)
-		out.where, out.fix = dbPolicyWhere, dbPolicyFix
-		if len(keys) == 0 {
-			return nil, nil // nothing changes
-		}
-		sort.Strings(keys)
-		if err := putSetting(tx, SettingPermissions, o, d.now()); err != nil {
-			return nil, err
-		}
-		return []Change{{Setting: SettingPermissions, Keys: keys}}, nil
-	})
-	if err != nil {
-		return Policy{}, "", NoRevision, err
-	}
-	return out, v, rev, nil
-}
-
 // RemovedKey ends the key that says an agent was removed: its change names the
 // agent's id and <id>.removed, so the event tells a removal from the agent's
 // making, which names the id alone.
 const RemovedKey = ".removed"
-
-func putSetting(tx *sql.Tx, name string, v any, now time.Time) error {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(`INSERT INTO settings(name, value, updated) VALUES (?, ?, ?)
-		ON CONFLICT(name) DO UPDATE SET value = excluded.value, updated = excluded.updated`, name, string(b), now.UTC().Format(time.RFC3339Nano))
-	return err
-}
-
-// change runs f in one transaction with the database's state, and stores
-// each change f returns with the next settings version, in the same
-// transaction. f returning no changes writes nothing. The changes are then
-// handed to the sink. It returns the settings version after the
-// transaction: the last one a change made, or the one f read when nothing
-// changed.
-func (d *DB) change(f func(tx *sql.Tx, s state) ([]Change, error)) (int64, error) {
-	return Acting{DB: d}.change(f)
-}
-
-// change is DB.change, each change named as made by w's actor.
-func (w Acting) change(f func(tx *sql.Tx, s state) ([]Change, error)) (int64, error) {
-	d := w.DB
-	d.mu.Lock()
-	rev, err := func() (int64, error) {
-		tx, err := d.db.Begin()
-		if err != nil {
-			return 0, fmt.Errorf("settings: %w", err)
-		}
-		defer tx.Rollback()
-		s, err := readState(tx)
-		if err != nil {
-			return 0, fmt.Errorf("settings: %w", err)
-		}
-		cs, err := f(tx, s)
-		if err != nil || len(cs) == 0 {
-			return s.version, err
-		}
-		for i := range cs {
-			cs[i].By = w.by
-		}
-		if err := addChanges(tx, s.version, cs, d.now()); err != nil {
-			return 0, err
-		}
-		return s.version + int64(len(cs)), tx.Commit()
-	}()
-	d.mu.Unlock()
-	if err != nil {
-		return NoRevision, err
-	}
-	d.Publish()
-	return rev, nil
-}
-
-// addChanges stores cs as the next versions after version.
-func addChanges(tx *sql.Tx, version int64, cs []Change, now time.Time) error {
-	for _, c := range cs {
-		version++
-		if c.Keys == nil {
-			c.Keys = []string{}
-		}
-		keys, _ := json.Marshal(c.Keys)
-		if _, err := tx.Exec(`INSERT INTO changes(id, time, setting, keys, file, version, actor) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			newChangeID(), now.UTC().Format(time.RFC3339Nano), c.Setting, string(keys), c.File, version, string(c.By)); err != nil {
-			return fmt.Errorf("settings: the change could not be stored: %w", err)
-		}
-	}
-	if _, err := tx.Exec(`UPDATE meta SET value = ? WHERE key = 'version'`, strconv.FormatInt(version, 10)); err != nil {
-		return fmt.Errorf("settings: the change could not be stored: %w", err)
-	}
-	return nil
-}
-
-// newChangeID is a change's id, which is its event's id in the record.
-func newChangeID() string {
-	b := make([]byte, 8)
-	if _, err := rand.Read(b); err != nil {
-		panic(err)
-	}
-	return "evt_" + hex.EncodeToString(b)
-}
 
 // RetryEvery is how often changes the sink refused are tried again.
 var RetryEvery = 5 * time.Second
@@ -674,32 +450,4 @@ func (d *DB) pending() ([]Change, error) {
 		out = append(out, c)
 	}
 	return out, rows.Err()
-}
-
-// Changes are every change stored, oldest first, with whether each is in
-// the record yet.
-func (d *DB) Changes() (cs []Change, published []bool, err error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	rows, err := d.db.Query(`SELECT id, time, setting, keys, file, version, published IS NOT NULL, actor FROM changes ORDER BY seq`)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var c Change
-		var t, keys, by string
-		var pub bool
-		if err := rows.Scan(&c.ID, &t, &c.Setting, &keys, &c.File, &c.Version, &pub, &by); err != nil {
-			return nil, nil, err
-		}
-		if by != "" {
-			c.By = json.RawMessage(by)
-		}
-		c.Time, _ = time.Parse(time.RFC3339Nano, t)
-		_ = json.Unmarshal([]byte(keys), &c.Keys)
-		cs = append(cs, c)
-		published = append(published, pub)
-	}
-	return cs, published, rows.Err()
 }

@@ -26,7 +26,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/staysup/agentbus/tokenshape"
 	"io"
 	"io/fs"
 	"log"
@@ -44,6 +43,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/staysup/agentbus/tokenshape"
 
 	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/clock"
@@ -336,18 +337,6 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	// made until the runner hears the stop, so it always stops a copy that is
 	// not whole.
 	c.holdCopy = getenv("AGENTBUS_TEST_HOLD_COPY") == "1"
-	// Env only, like the hold: control runs plan turns on each tool's own
-	// login on its runner's machine (jobs.Config.OwnLogin). 0.6.11 slice 4
-	// builds that path and leaves it off; a cross-process test and the live
-	// check turn it on.
-	if ms := getenv("AGENTBUS_TEST_HOLD_MS"); ms != "" {
-		n, err := strconv.Atoi(ms)
-		if err != nil || n <= 0 {
-			own.Printf("AGENTBUS_TEST_HOLD_MS must be a positive number of milliseconds")
-			return 1
-		}
-		c.holdMS = n
-	}
 	// Before start, which makes the folder.
 	fresh := freshFolder(home)
 	svc, err := start(c)
@@ -454,11 +443,6 @@ type config struct {
 	runnerRoot string
 	upstream   *url.URL // Anthropic
 	chatgpt    *url.URL // codex's ChatGPT backend
-	// holdMS, when > 0, shortens the Ask hold's timeout to that many ms (its
-	// ping and poll scaled down with it), so a two-process test can exercise the
-	// hold's timeout without a real minute. Env only (AGENTBUS_TEST_HOLD_MS),
-	// never a flag or in any help or doc, like the test upstreams above.
-	holdMS int
 	// testPackages, test only (AGENTBUS_TEST_PACKAGES): a folder laid out
 	// as the registry repository, whose packages control serves in place of
 	// the built-ins this binary carries.
@@ -562,32 +546,6 @@ type config struct {
 // relay refuses the connection (gateway.SetUpstreamWait): long enough for a
 // restart of control, short of the agents' own request timeouts.
 const controlWait = 2 * time.Minute
-
-// lazyDecider is the gateways' Ask-hold Decider, set on each guarded gateway
-// before serving (as SetGuard is) and filled in once the runner that backs it
-// is enrolled (startRunner). It satisfies gateway.Decider; the lock keeps the
-// gateway's read race-free with that later write. Nil (before the runner is up)
-// reads as "not yet decided", so a hold keeps holding rather than acting.
-type lazyDecider struct {
-	mu sync.RWMutex
-	d  gateway.Decider
-}
-
-func (l *lazyDecider) set(d gateway.Decider) {
-	l.mu.Lock()
-	l.d = d
-	l.mu.Unlock()
-}
-
-func (l *lazyDecider) Decided(ctx context.Context, turn, approval string) (bool, bool, error) {
-	l.mu.RLock()
-	d := l.d
-	l.mu.RUnlock()
-	if d == nil {
-		return false, false, nil
-	}
-	return d.Decided(ctx, turn, approval)
-}
 
 // lazyVersions gives a turn's start (wireAgent) the version the runner's
 // latest probe read of a harness's program (runner.ProgramVersion), once that
@@ -698,18 +656,12 @@ type service struct {
 	// or nil: a runner has none, nor a system with no peer check.
 	openSock *openSocket
 
-	// holdDecider is the Ask-hold Decider set on the guarded gateways before
-	// serving; startRunner fills in the runner that backs it once it is up
-	// (gateway/hold.go, runner/decide.go). guardedGws are those gateways, so
-	// startRunner can also give them the runner's approval-id scope.
-	holdDecider *lazyDecider
 	// notes backs own replay's notes (lazyNotes); nil without own replay.
 	notes *lazyNotes
 	gate  *turnGate // the runner's gateways' turn check, set once it enrolled
 	// versions backs a turn's start's reading of its program's version
 	// (lazyVersions).
-	versions   *lazyVersions
-	guardedGws []*gateway.Gateway
+	versions *lazyVersions
 
 	// The built-in runner, and the lease sweep: stopped before the API.
 	stopRunner func()
@@ -1424,10 +1376,6 @@ func start(c config) (*service, error) {
 		g.KeepBodies(keep)
 		g.SetLog(svcLog.Printf)
 	}
-	// holdDecider backs every guarded gateway's Ask hold; startRunner fills in
-	// the runner that polls control for the decision (H1).
-	holdDecider := &lazyDecider{}
-	var guardedGws []*gateway.Gateway
 	// Only the three gateways a plan turn's agent calls take a turn on its
 	// tool's own login; a key's gateways send every call to control's relay.
 	if relayBase != "" {
@@ -1459,23 +1407,10 @@ func start(c config) (*service, error) {
 		if relayBase != "" {
 			g.SetCredential(gate.credential())
 		}
-		// The command rules of permissions.toml (allow, ask, forbid), applied
-		// to each run turn's replies: refuse, hold for a person, or run. A
-		// command on none of the lists is held for a person.
+		// A call of a tool an AgentBus tool replaces is refused in a run
+		// turn's replies (gateway/guard.go).
 		if eng != nil {
 			g.SetGuard(eng)
-			// A held Ask reply (H1) learns its decision from control's record
-			// through the decider; startRunner fills in the runner that polls it,
-			// so without a runner a guarded gateway refuses Ask inline, as before.
-			g.SetDecider(holdDecider)
-			guardedGws = append(guardedGws, g)
-			if c.holdMS > 0 {
-				// Test only: shorten the hold so its timeout path is quick. Ping
-				// and poll scale down with it, keeping their order (poll < ping <
-				// timeout).
-				t := time.Duration(c.holdMS) * time.Millisecond
-				g.SetHoldTiming(t, t/3, t/20)
-			}
 		}
 	}
 	if claudeReplay != nil {
@@ -1487,7 +1422,7 @@ func start(c config) (*service, error) {
 	}
 	host, _, _ := net.SplitHostPort(c.listen)
 	s := &service{userHome: c.userHome, hist: hist, replays: []*replay.Replayer{claudeReplay, codexReplay, chatReplay}, addr: addr, shown: net.JoinHostPort(host, port), loopback: loopback, gws: append(gws, relayGws...), api: a, eng: eng, store: st, blobs: bs, blobSwp: blobSweep, jobsSrv: runnerJobs,
-		queue: q, saved: saved, remote: remote, settings: cfgStore, sdb: sdb, folders: fr, log: svcLog, holdDecider: holdDecider, notes: notes, gate: gate, versions: versions, guardedGws: guardedGws, done: make(chan error, 1),
+		queue: q, saved: saved, remote: remote, settings: cfgStore, sdb: sdb, folders: fr, log: svcLog, notes: notes, gate: gate, versions: versions, done: make(chan error, 1),
 		newKey: newKey}
 	sdbHanded = true
 	routed := vendors{anthropic: anth, openai: oai, openrouterAnth: orAnth, openrouterResps: orOAI, openrouterChat: orChat, gemini: handler(gem), keyed: keyed, relay: relayHandler}
@@ -1618,7 +1553,7 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 		beside.Add(1)
 		go func() { defer beside.Done(); s.blobSwp.Run(ctx) }()
 	}
-	// The built-in ons: a sandbox workspace whose work was applied or discarded
+	// The built-in ons: a Copy workspace whose work was applied or discarded
 	// gets a put-away, queued to run once it has been quiet ([workspaces]
 	// put_away_after_minutes). Registered once by key; a new one reads the
 	// record from now on, so an upgrade does not queue one for every apply ever
@@ -1722,7 +1657,7 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 					if err != nil || !ok {
 						return queue.DeliverTo{}, false, err
 					}
-					return queue.DeliverTo{Workspace: w.ID, FolderRef: w.FolderRef, Folders: api.Places(w), Machine: w.Machine, Isolate: w.Sandbox, Mode: api.ModeOf(w), Fork: api.ForkOf(w), Asked: w.Asked}, true, nil
+					return queue.DeliverTo{Workspace: w.ID, FolderRef: w.FolderRef, Folders: api.Places(w), Machine: w.Machine, Isolate: w.Sandbox, Fork: api.ForkOf(w), Asked: w.Asked}, true, nil
 				}
 				if n, err := s.queue.FireOns(queue.DefaultTeam, s.store.Ended, deliverTo, name, s.deliveredAgent); err != nil {
 					svcLog.Printf("queue.fire_ons_failed")
@@ -1829,12 +1764,6 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 	if err != nil {
 		return fail(fmt.Errorf("the runner could not enroll with %s: %w", self, err))
 	}
-	// Now the guarded gateways can hold an Ask: the runner polls control for the
-	// decision, scoped to its own attempt (runner/decide.go, jobs/decision.go),
-	// and scopes each raised approval id to the attempt that raised it.
-	if s.holdDecider != nil {
-		s.holdDecider.set(rn.Decider())
-	}
 	if s.hist != nil {
 		s.hist.Use(rn)
 		for _, rp := range s.replays {
@@ -1851,9 +1780,6 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 	}
 	if s.versions != nil {
 		s.versions.set(rn)
-	}
-	for _, g := range s.guardedGws {
-		g.SetApprovalScope(rn.ScopeApproval)
 	}
 	redact.Known.Pin(rn.Token())
 	client := blobClient(self, rn.Token())
@@ -1902,7 +1828,7 @@ func (s *service) workspacePlace(ws string) (queue.DeliverTo, bool, error) {
 	if err != nil || !ok {
 		return queue.DeliverTo{}, false, err
 	}
-	return queue.DeliverTo{Workspace: w.ID, FolderRef: w.FolderRef, Folders: api.Places(w), Machine: w.Machine, Isolate: w.Sandbox, Mode: api.ModeOf(w), Fork: api.ForkOf(w), Asked: w.Asked}, true, nil
+	return queue.DeliverTo{Workspace: w.ID, FolderRef: w.FolderRef, Folders: api.Places(w), Machine: w.Machine, Isolate: w.Sandbox, Fork: api.ForkOf(w), Asked: w.Asked}, true, nil
 }
 
 // jobDelay is how long a job an on over the record queues waits before a
@@ -2098,7 +2024,7 @@ var (
 	findWall  = wall.Find
 )
 
-// copyWall builds a Copy or Sandbox turn's wall with srt, found through look on each
+// copyWall builds a turn's wall with srt, found through look on each
 // turn: what the engine runs in place of the harness, in the shape the turn
 // came with (engine.Wall.NoSockets). Its errors are fixed wording.
 func copyWall(look func(string) (string, error)) func(engine.Wall, []string) ([]string, string, error) {

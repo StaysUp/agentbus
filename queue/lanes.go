@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -32,8 +33,6 @@ import (
 // person's message waits for a turn that runs there and for its own session's
 // earlier turns, but goes ahead of delegated turns that have not started
 // (laneOrder), since those hold no copy yet.
-
-import "fmt"
 
 // Lane is which of a runner's places a take is for.
 type Lane string

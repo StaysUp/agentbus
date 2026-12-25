@@ -113,33 +113,33 @@ func TestTurnWaitQuery(t *testing.T) {
 	if resp, body := do(t, e.req(t, "GET", "/api/v0/turns/t_1?wait=25", strings.NewReader("x"))); resp.StatusCode != http.StatusBadRequest {
 		t.Errorf("a wait with a body: %d %s, want 400", resp.StatusCode, body)
 	}
-	// Ended, and held for the person: both answer at once.
+	// Ended: it answers at once. An approval.requested an earlier release
+	// recorded changes no state.
+	appendAll(t, e.store, event.Event{ID: "h_1", Kind: event.ApprovalRequested, Time: time.Now().UTC(), Session: "s1", Turn: "t_1", Approval: "ap_1"})
+	if code, body := getRaw(e, token, "/api/v0/turns/t_1"); code != http.StatusOK || !strings.Contains(body, `"state":"working"`) {
+		t.Errorf("a working turn with an old approval: %d %s", code, body)
+	}
 	appendAll(t, e.store, runEnd("s1", "t_1"))
 	if s := testwait.Recv(t, "a wait on an ended turn", waitOn(e, token, "t_1")).state(t); s != "completed" {
 		t.Errorf("an ended turn reads %s", s)
 	}
-	runs(t, e, "s1", "t_2")
-	appendAll(t, e.store, event.Event{ID: "h_2", Kind: event.ApprovalRequested, Time: time.Now().UTC(), Session: "s1", Turn: "t_2", Approval: "ap_2"})
-	if s := testwait.Recv(t, "a wait on a held turn", waitOn(e, token, "t_2")).state(t); s != "waiting-for-approval" {
-		t.Errorf("a held turn reads %s", s)
-	}
 }
 
-// A wait ends when its turn ends or is held, by the event alone (the clock
-// stands still), and another turn's end leaves it waiting.
-func TestTurnWaitHearsTheEndAndTheHold(t *testing.T) {
+// A wait ends when its turn ends, by the event alone (the clock stands still),
+// and another turn's end leaves it waiting.
+func TestTurnWaitHearsTheEnd(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	stillClock(e)
 	runs(t, e, "s1", "t_1")
 	runs(t, e, "s1", "t_2")
 	runs(t, e, "s1", "t_3")
-	ends, held := waitOn(e, token, "t_1"), waitOn(e, token, "t_2")
+	ends, other := waitOn(e, token, "t_1"), waitOn(e, token, "t_2")
 	untilWaiting(t, e, 2)
 	appendAll(t, e.store, runEnd("s1", "t_3"))
-	appendAll(t, e.store, event.Event{ID: "h_2", Kind: event.ApprovalRequested, Time: time.Now().UTC(), Session: "s1", Turn: "t_2", Approval: "ap_2"})
-	if s := testwait.Recv(t, "the held turn's wait", held).state(t); s != "waiting-for-approval" {
-		t.Errorf("the held turn reads %s", s)
+	appendAll(t, e.store, runEnd("s1", "t_2"))
+	if s := testwait.Recv(t, "the other turn's wait", other).state(t); s != "completed" {
+		t.Errorf("the other turn reads %s", s)
 	}
 	select {
 	case a := <-ends:

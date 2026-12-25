@@ -25,7 +25,7 @@ spec:
   description: Reviews things.
   harness: $inputs.harness
   access: subscription
-  mode: sandbox
+  mode: copy
 `
 
 func refusal(t *testing.T, err error) *Refusal {
@@ -81,14 +81,14 @@ func TestEveryRefusalNamesItsField(t *testing.T) {
 		{"uses shape", swap("spec:", "uses: [start_agent]\nspec:"), "uses[0]"},
 		{"uses names no harness kind", swap("spec:", "uses: [harness/codex]\nspec:"), "uses[0]"},
 		{"no spec", good[:strings.Index(good, "spec:")], "spec"},
-		{"spec field unknown", swap("  mode: sandbox", "  mode: sandbox\n  tools: all"), "spec.tools"},
-		{"spec key_env", swap("  mode: sandbox", "  mode: sandbox\n  key_env: OPENROUTER_API_KEY"), "spec.key_env"},
-		{"spec not a string", swap("  mode: sandbox", "  mode: 3"), "spec.mode"},
+		{"spec field unknown", swap("  mode: copy", "  mode: copy\n  tools: all"), "spec.tools"},
+		{"spec key_env", swap("  mode: copy", "  mode: copy\n  key_env: OPENROUTER_API_KEY"), "spec.key_env"},
+		{"spec not a string", swap("  mode: copy", "  mode: 3"), "spec.mode"},
 		{"spec missing harness", swap("  harness: $inputs.harness\n", ""), "spec.harness"},
 		{"expression in text", swap("description: Reviews things.", "description: Reviews $inputs.harness things."), "spec.description"},
 		{"expression of another kind", swap("harness: $inputs.harness", "harness: ${{ inputs.harness }}"), "spec.harness"},
 		{"expression names no input", swap("harness: $inputs.harness", "harness: $inputs.other"), "spec.harness"},
-		{"agent check: mode", swap("mode: sandbox", "mode: admin"), "spec.mode"},
+		{"agent check: mode", swap("mode: copy", "mode: admin"), "spec.mode"},
 		{"agent check: access", swap("access: subscription", "access: telepathy"), "spec.access"},
 		{"agent check: name", swap("  name: Test one", `  name: "two\nlines"`), "spec.name"},
 		{"agent check: description", swap("description: Reviews things.", "description: "+strings.Repeat("x", 16<<10+1)), "spec.description"},
@@ -129,7 +129,7 @@ func TestOtherKindsRefusedByName(t *testing.T) {
 func TestSecretShapedFieldsRefused(t *testing.T) {
 	for _, c := range []struct{ name, doc, field string }{
 		{"api_key in the header", good + "api_key: x\n", "api_key"},
-		{"token in the spec", strings.Replace(good, "  mode: sandbox", "  mode: sandbox\n  token: abc", 1), "spec.token"},
+		{"token in the spec", strings.Replace(good, "  mode: copy", "  mode: copy\n  token: abc", 1), "spec.token"},
 		{"password as an input", strings.Replace(good, "    harness: {type: string}", "    harness: {type: string}\n    password: {type: string}", 1), "inputs.properties.password"},
 		{"a key as a value", strings.Replace(good, "description: Reviews things.", "description: sk-ant-api03-"+strings.Repeat("a", 90), 1), "spec.description"},
 		{"a key in a comment", "# sk-ant-api03-" + strings.Repeat("a", 90) + "\n" + good, ""},

@@ -41,7 +41,7 @@ func TestWorkspaceRetryIsAnsweredByItsKey(t *testing.T) {
 	// A typed folder, one or two, whose check is still running: the agent's
 	// mode changes, and the retry gets the same check.
 	for _, c := range []struct{ name, folders, mode string }{
-		{"one", `"folder":"~/one"`, "sandbox"},
+		{"one", `"folder":"~/one"`, "direct"},
 		{"two", `"folders":[{"folder":"~/two-a"},{"folder":"~/two-b"}]`, "direct"},
 	} {
 		saveAgent(t, e, "PUT", "/api/v0/agents/"+string(worker.ID), `{"name":"Worker","harness":"claude","access":"subscription","mode":"copy"}`)

@@ -102,7 +102,7 @@ var eventGuards = map[event.Kind]eventGuard{
 	event.SettingsChanged: func(r *eventReader, e *event.Event) bool {
 		switch e.Setting {
 		case settings.SettingPermissions:
-			return r.may("getPermissions", "")
+			return r.may("getSettings", "")
 		case settings.SettingAgents:
 			for _, k := range e.Keys {
 				id, _, _ := strings.Cut(k, ".")

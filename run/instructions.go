@@ -56,8 +56,6 @@ func modeText(mode string) string {
 		return "Your mode is Direct: you work in the person's folder itself, and your edits land there at once."
 	case settings.ModeCopy:
 		return "Your mode is Copy: you work in your own copy of the person's folder, and your edits reach it only when applied."
-	case settings.ModeSandbox:
-		return "Your mode is Sandbox: like Copy, you work in your own copy of the person's folder, and your edits reach it only when applied. The person's rules decide each command and tool."
 	}
 	return ""
 }
@@ -69,8 +67,8 @@ func modeText(mode string) string {
 const toolsText = `AgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).
 Work you hand to others comes back as a later turn: don't wait for it.`
 
-// noToolsText is told to a turn without them: the person's rules refuse the
-// tools (tool:*), or the harness takes no tool server. Such a turn cannot
+// noToolsText is told to a turn without them: the harness takes no tool
+// server. Such a turn cannot
 // reach AgentBus at all: an agent reaches it through tools only.
 const noToolsText = `This turn has no AgentBus tools, so it cannot reach AgentBus: it cannot ask other agents or read the record.`
 

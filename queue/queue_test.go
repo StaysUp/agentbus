@@ -3,12 +3,13 @@ package queue
 import (
 	"encoding/json"
 	"errors"
-	"github.com/staysup/agentbus/ids"
 	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/ids"
 )
 
 const lease = 30 * time.Second

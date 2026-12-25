@@ -212,7 +212,8 @@ func TestUpgradeKeepsAgentsAndKeys(t *testing.T) {
 			t.Errorf("%s: owner %q home %q created %v", a.Name, a.Owner.ID, a.Home, a.Created)
 		}
 	}
-	if len(modes) != 4 || modes["Lead"] != "direct" || modes["Builder"] != "copy" || modes["Boxed"] != "sandbox" || modes["Codex"] != "copy" {
+	if len(modes) != 4 || modes["Lead"] != "direct" || modes["Builder"] != "copy" || modes["Boxed"] != "copy" || // stored as sandbox, which reads as copy since 0.7.4
+		modes["Codex"] != "copy" {
 		t.Errorf("agents after the upgrade: %v", modes)
 	}
 	for _, id := range []string{fx.Agents["Gone"], "agy"} {
@@ -701,7 +702,7 @@ func had(mode string) string {
 // made while it was Direct keeps its permissions below it.
 func TestNobodyMayDoLessOrMoreThanBefore(t *testing.T) {
 	t.Parallel()
-	for _, lead := range []string{policy.Direct, policy.Copy, policy.Sandbox} {
+	for _, lead := range []string{policy.Direct, policy.Copy, "sandbox"} {
 		t.Run("Lead is "+lead, func(t *testing.T) {
 			t.Parallel()
 			home, fx := folder071(t)
@@ -712,7 +713,7 @@ func TestNobodyMayDoLessOrMoreThanBefore(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			mode := map[string]string{"claude": "", fx.Agents["Lead"]: lead, fx.Agents["Builder"]: policy.Copy, fx.Agents["Boxed"]: policy.Sandbox}
+			mode := map[string]string{"claude": "", fx.Agents["Lead"]: lead, fx.Agents["Builder"]: policy.Copy, fx.Agents["Boxed"]: "sandbox"}
 			seen := map[string]bool{}
 			for _, k := range list {
 				chain, err := q.Chain(queue.DefaultTeam, k.ID)
@@ -733,7 +734,7 @@ func TestNobodyMayDoLessOrMoreThanBefore(t *testing.T) {
 				// Its turn acts under its key and the mode of the room it runs
 				// in, which is within its agent's. A harness named by itself has
 				// no mode of its own, and runs in any.
-				for _, room := range []string{policy.Direct, policy.Copy, policy.Sandbox} {
+				for _, room := range []string{policy.Direct, policy.Copy, "sandbox"} {
 					if k.Agent != "claude" && !policy.Of(room).Within(policy.Of(m)) {
 						continue
 					}

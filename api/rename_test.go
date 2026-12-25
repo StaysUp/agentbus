@@ -163,7 +163,7 @@ func TestRenameSessionRefused(t *testing.T) {
 // rename, and bring a session back.
 func TestNoTurnArchivesASession(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{policy.Copy, policy.Sandbox, policy.Direct} {
+	for _, mode := range []string{policy.Copy, policy.Direct} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			e := newJobsEnv(t)

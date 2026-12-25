@@ -235,7 +235,7 @@ func TestXProcRealWallKeepsTurnsOutOfTheRunnersState(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, mode := range []string{"copy", "sandbox"} {
+	for _, mode := range []string{"copy"} {
 		t.Run(mode, func(t *testing.T) {
 			// Session A marks its own four folders, which the probe names.
 			if err := os.WriteFile(others, nil, 0o600); err != nil {

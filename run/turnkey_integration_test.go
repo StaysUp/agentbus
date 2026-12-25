@@ -395,32 +395,3 @@ func TestAgyToolsFolderNotThroughALinkedTemp(t *testing.T) {
 		_ = os.Remove(at)
 	}
 }
-
-// A Sandbox policy that allows one tool only (call_api's reads), with no rule
-// for every tool, still gives the turn its tool server: control's tool gate
-// decides each call (review P2, 2026-12-06). A policy that forbids every
-// tool gives none.
-func TestToolServerByPolicy(t *testing.T) {
-	name := regexp.MustCompile(`agentbus_[0-9a-f]{8}`)
-	for _, tc := range []struct {
-		policy settings.Policy
-		want   bool
-	}{
-		{settings.Policy{Allow: []string{"*", "tool:call_api:GET"}}, true},
-		{settings.Policy{Allow: []string{"*"}, Ask: []string{"tool:*"}}, true},
-		{settings.Policy{Allow: []string{"*", "tool:call_api:GET"}, Forbid: []string{"tool:*"}}, false},
-	} {
-		d := t.TempDir()
-		var walls []Wall
-		e, _ := toolsEnginePolicy(t, d, &walls, string(settings.FormatPolicy(tc.policy)))
-		turn, err := e.Start(Request{Harness: "claude", Folder: realDir(t), Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL, Copy: true, Temp: realDir(t), Sandbox: true, Cache: filepath.Join(realDir(t), "cache")})
-		if err != nil {
-			t.Fatalf("%+v: %v", tc.policy, err)
-		}
-		<-turn.Done()
-		args, _ := os.ReadFile(filepath.Join(d, "args"))
-		if got := name.Match(args); got != tc.want {
-			t.Errorf("%+v: tool server %v, want %v:\n%s", tc.policy, got, tc.want, args)
-		}
-	}
-}

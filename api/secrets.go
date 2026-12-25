@@ -59,7 +59,7 @@ const (
 	noSecrets = "this service keeps no secrets: it is not control"
 	// atRestDoc says plainly how control keeps a secret (his answer,
 	// 2026-12-17).
-	atRestDoc = "Control keeps each secret as a plain text file, readable by its OS user only (0600), in the secrets folder of its data folder (0700). It is not encrypted. Anyone who can read your files as you, or a backup of them, can read it. No Copy or Sandbox turn can read the data folder; a Direct turn runs as you and can. "
+	atRestDoc = "Control keeps each secret as a plain text file, readable by its OS user only (0600), in the secrets folder of its data folder (0700). It is not encrypted. Anyone who can read your files as you, or a backup of them, can read it. No Copy turn can read the data folder; a Direct turn runs as you and can. "
 	noReadDoc = "A secret can be set and removed, never read back: no route, reply, event or log line holds its value. "
 )
 
@@ -86,7 +86,7 @@ var secretRoutes = []route{
 		tag:     "Settings",
 		summary: "List secrets",
 		doc: "The secrets control keeps, by name: whether each is set, when, by whom, the store that keeps it, and its version. Never a value. " +
-			noReadDoc + atRestDoc + "An API key or a Direct agent's turn only: which secrets are set is the owner's, at level permissions as their writes are, so a Copy or Sandbox turn gets 403 (0.7.3; before, any turn token read the names). No body is read.",
+			noReadDoc + atRestDoc + "An API key or a Direct agent's turn only: which secrets are set is the owner's, at level permissions as their writes are, so a Copy turn gets 403 (0.7.3; before, any turn token read the names). No body is read.",
 		replies: []reply{ok(200, SecretList{}, "The secrets."), badRequest, fail(404, noSecrets), storeFailed},
 		serve:   plain((*API).listSecrets)},
 	{method: "PUT", path: "/api/v0/secrets/{kind}/{name}", op: "setSecret", level: policy.Permissions, in: inNone,

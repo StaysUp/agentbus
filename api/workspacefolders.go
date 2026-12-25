@@ -33,14 +33,14 @@ func (a *API) createMultiWorkspace(w http.ResponseWriter, r *http.Request, body 
 	// Direct works in the person's folders as they are, with no copy and no
 	// wall, so several folders add nothing there (his call, 2026-11-23).
 	if body.mode() == store.ModeDirect {
-		writeError(w, http.StatusBadRequest, "a workspace with several folders needs mode copy or sandbox; a direct workspace has one folder")
+		writeError(w, http.StatusBadRequest, "a workspace with several folders needs mode copy; a direct workspace has one folder")
 		return
 	}
 	if body.Machine != "" && !queue.ConnectorShape.MatchString(body.Machine) {
 		writeError(w, http.StatusBadRequest, "machine must be "+queue.ConnectorShape.String())
 		return
 	}
-	parts := withMode([]string{body.Machine, "true"}, body)
+	parts := []string{body.Machine, "true"}
 	for _, f := range body.Folders {
 		if (f.Folder == "") == (f.FolderRef == "") {
 			writeError(w, http.StatusBadRequest, "each of folders needs folder or folder_ref, not both and not neither")
@@ -184,17 +184,6 @@ func Places(w store.Workspace) []workspace.Place {
 		out[i] = workspace.Place{Name: f.Name, Ref: f.FolderRef}
 	}
 	return out
-}
-
-// ModeOf is a workspace's mode as a job names it (queue.Spec.Mode):
-// queue.ModeSandbox for a Sandbox workspace, else empty. Every job made of a
-// workspace takes it from the record here, so its turn runs in the Sandbox
-// wall under the permission rules.
-func ModeOf(w store.Workspace) string {
-	if w.Mode == store.ModeSandbox {
-		return queue.ModeSandbox
-	}
-	return ""
 }
 
 // ForkOf is where a workspace made from another workspace's copy comes from,

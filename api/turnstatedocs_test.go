@@ -15,7 +15,7 @@ import (
 // submitted, which they give for a turn no runner has started.
 func TestOpenAPITurnStateFieldsNameEveryState(t *testing.T) {
 	t.Parallel()
-	states := []string{queue.TurnSubmitted, queue.TurnWorking, queue.TurnWaitingForApproval,
+	states := []string{queue.TurnSubmitted, queue.TurnWorking,
 		queue.TurnCompleted, queue.TurnFailed, queue.TurnCanceled}
 	doc := loadSpec(t)
 	names := make([]string, 0, len(doc.Components.Schemas))

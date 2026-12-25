@@ -13,8 +13,8 @@ import (
 )
 
 // 0.6.15 step 0: the mode is the agent's, and a session's turns are held to
-// it. A Copy agent's turn in a workspace that works in the folder as it is,
-// or a Sandbox agent's in a Copy one, is refused with 409 before the agent
+// it. A Copy agent's turn in a workspace that works in the folder as it is is
+// refused with 409 before the agent
 // becomes the session's, so the session can still take another agent. A
 // Direct agent works where it is pointed, in that workspace's mode. The
 // agent's mode is on its job, where every later rule reads it.
@@ -24,9 +24,8 @@ func TestSessionTurnsAreHeldToTheAgentsMode(t *testing.T) {
 	withAgents(t, e)
 	worker := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Worker","harness":"claude","access":"subscription","mode":"copy"}`)
 	lead := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
-	careful := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Careful","harness":"claude","access":"subscription","mode":"sandbox"}`)
-	if worker.Mode != settings.ModeCopy || lead.Mode != settings.ModeDirect || careful.Mode != settings.ModeSandbox {
-		t.Fatalf("modes %q %q %q, want copy, direct, sandbox", worker.Mode, lead.Mode, careful.Mode)
+	if worker.Mode != settings.ModeCopy || lead.Mode != settings.ModeDirect {
+		t.Fatalf("modes %q %q, want copy, direct", worker.Mode, lead.Mode)
 	}
 	post := func(session string, agent ids.AgentID) (int, string) {
 		t.Helper()
@@ -55,9 +54,6 @@ func TestSessionTurnsAreHeldToTheAgentsMode(t *testing.T) {
 	}
 
 	copied := e.newSession(t, t.TempDir(), true)
-	if code, raw := post(copied, careful.ID); code != http.StatusConflict || !strings.Contains(raw, `\"`+string(careful.ID)+`\" has mode sandbox, and this session's workspace has mode copy`) {
-		t.Fatalf("a Sandbox agent's turn in a Copy workspace: %d %s, want 409", code, raw)
-	}
 	code, raw = post(copied, lead.ID)
 	if code != http.StatusAccepted {
 		t.Fatalf("a Direct agent's turn in a copy: %d %s, want 202", code, raw)
@@ -102,11 +98,12 @@ func TestCreateAgentNeedsAMode(t *testing.T) {
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	before := len(e.api.cfg.Agents.List())
-	want := `{"error":"mode must be direct, copy or sandbox"}`
+	want := `{"error":"mode must be direct or copy"}`
 	for _, body := range []string{
 		`{"name":"Plain","harness":"claude","access":"subscription"}`,
 		`{"name":"Plain","harness":"claude","access":"subscription","mode":""}`,
 		`{"name":"Plain","harness":"claude","access":"subscription","mode":"admin"}`,
+		`{"name":"Plain","harness":"claude","access":"subscription","mode":"sandbox"}`,
 	} {
 		resp, raw := do(t, e.req(t, "POST", "/api/v0/agents", strings.NewReader(body)))
 		if resp.StatusCode != http.StatusBadRequest || strings.TrimSpace(raw) != want {

@@ -186,7 +186,7 @@ func (e *env) newSession(t *testing.T, folder string, sandbox bool) string {
 	return e.makeSession(t, e.makeWorkspace(t, ref, machine, sandbox))
 }
 
-// startFlow creates a sandbox workspace in folder, a session in it, and starts
+// startFlow creates a Copy workspace in folder, a session in it, and starts
 // a turn, returning the POST /turns response and its body.
 func (e *env) startFlow(t *testing.T, folder, agent, prompt string) (*http.Response, string) {
 	t.Helper()

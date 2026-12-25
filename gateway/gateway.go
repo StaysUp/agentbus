@@ -73,19 +73,7 @@ type Gateway struct {
 	// that carries it fixes the turn's line (offLine). Nil: no line is known,
 	// so no call is off it.
 	prompts func(session, turn string) (prompt string, found bool)
-	// decider, when set, is how a held Ask reply learns its decision from
-	// control's record (SetDecider, hold.go); nil refuses Ask calls inline.
-	decider Decider
-	// approvalScope, when set, scopes a raised approval's id to the attempt that
-	// raised it, as <attempt>.<id> (SetApprovalScope, guard.go), so control can
-	// bind every approval to one attempt and no runner can name another's.
-	approvalScope func(turn, localID string) string
-	// holdTimeout, pingInterval and pollInterval override the hold's gaps for
-	// tests (SetHoldTiming); zero takes the measured defaults.
-	holdTimeout  time.Duration
-	pingInterval time.Duration
-	pollInterval time.Duration
-	prefix       string // cut from the vendor path before anything reads it (SetPrefix)
+	prefix  string // cut from the vendor path before anything reads it (SetPrefix)
 	// upWait: how long a call whose next hop refuses the connection is held
 	// and tried again (SetUpstreamWait, waitUp); zero sends the error on.
 	upWait time.Duration
@@ -400,14 +388,8 @@ type exchange struct {
 	// runner's word in LineHeader). A runner's gateway says so to control's
 	// relay.
 	offLine bool
-	// rules: the run turn's command lists (allow, ask, forbid) and the unlisted
-	// default, which the guard applies to every shell command in the reply
-	// (guard.go). allowOnce: command lines allowed once for this turn, from an
-	// earlier card (approvals.go).
-	rules     Rules
-	allowOnce []string
 	// replaced: the run turn's replaced tools (Guard.Replaced), refused in
-	// the reply whatever the rules.
+	// the reply.
 	replaced []harness.Replacement
 	// edited: what AgentBus changed in the harness's request (Rewrite's
 	// Edited, or a relayed call's EditedHeader), put on model.responded.
@@ -815,8 +797,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 	// (2026-11-05).
 	//
 	// A request the gateway cannot read is refused here and sent nowhere: its
-	// turn's rules were never read for it, so its reply could not be guarded
-	// or its calls checked. err is decode's own fixed wording.
+	// reply could not be guarded (guard.go). err is decode's own fixed wording.
 	if plain, err := decode(r.Header.Get("Content-Encoding"), body, "request", false); err != nil {
 		g.emit(ex, []event.Event{{Kind: event.ModelRequested, Error: err.Error()},
 			{Kind: event.ModelResponded, Error: unreadableRequest}})
@@ -870,15 +851,6 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 			r.Header.Del("Content-Encoding")
 		}
 		if g.guard != nil && runTurn != "" && rl == nil {
-			ex.rules = Rules{
-				Allow:    g.guard.Allow(session, runTurn),
-				Ask:      g.guard.Ask(session, runTurn),
-				Forbid:   g.guard.Forbid(session, runTurn),
-				Unlisted: g.guard.Unlisted(session, runTurn),
-			}
-			// A turn that runs what is on no list waits for no one.
-			ex.rules.NoHold = ex.rules.Unlisted == Allow
-			ex.allowOnce = g.guard.AllowOnce(session, runTurn)
 			ex.replaced = g.guard.Replaced(session, runTurn)
 		}
 		var replayed int
@@ -1003,7 +975,7 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 	// for no encoding (Accept-Encoding is dropped); a reply compressed anyway
 	// is not guarded.
 	guarded := false
-	if (ex.rules.guards() || len(ex.allowOnce) > 0 || len(ex.replaced) > 0) && !ex.probe && status == http.StatusOK {
+	if len(ex.replaced) > 0 && !ex.probe && status == http.StatusOK {
 		switch strings.ToLower(strings.TrimSpace(header.Get("Content-Encoding"))) {
 		case "", "identity":
 			guarded = true
@@ -1071,7 +1043,7 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 	if guarded {
 		// The agent gets the reply with each refused call renamed; the
 		// adapter reads the tee, so it sees the calls as the model wrote them.
-		resp.Body = g.guardReply(resp.Request.Context(), ex, ex.rules, ex.allowOnce, resp.Body, guardEnd)
+		resp.Body = g.guardReply(ex, resp.Body, guardEnd)
 		resp.Header.Del("Content-Length")
 		resp.ContentLength = -1
 	}

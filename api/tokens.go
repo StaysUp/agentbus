@@ -4,16 +4,13 @@ package api
 // CLI's environment (harness.ToolsKeyEnv), the same for every agent: its tool
 // server client sends it, and the agent calls AgentBus through tools. With it the
 // agent does what the key it acts with may do, as that key was when the turn
-// started (policy.Decide), narrowed further by where it works, the owner's
-// brakes, and never changing its own brakes (O2.3, his call 2026-11-25;
-// authority.go). Each result it asks for comes back to a
+// started (policy.Decide), narrowed further by where it works (authority.go). Each result it asks for comes back to a
 // session as a later turn, delivered by an on row the ask path registers
 // (queue/on.go, FireOns).
 //
-// What a Copy or Sandbox turn's token never does is the third: change the
-// settings, the saved agents or the tools, see or make tokens (none is ever
-// in a reply), follow a sign-in, or answer an approval: those are at
-// permissions, which its mode takes away (policy.Under). A Direct turn does
+// What a Copy turn's token never does: change the saved agents or the tools,
+// see or make tokens (none is ever in a reply), or follow a sign-in: those are
+// at permissions, which its mode takes away (policy.Under). A Direct turn does
 // all of these as far as its key may. No turn's
 // token archives a session, a Direct one's included: an archive removes files,
 // and only the person makes one (rename.go).
@@ -22,7 +19,7 @@ package api
 // the sessions of the workspaces in its authority, by the turn's policy,
 // which its job names (jobs.TurnGrant). A Direct turn's authority is the
 // person's, every workspace, since it acts as the person with no wall. A
-// Copy or Sandbox turn's is its own workspace and the workspaces its session
+// Copy turn's is its own workspace and the workspaces its session
 // made. Reads, search, asks, ons, rename, stop, and a
 // workspace's discard, update, close and apply all ask it.
 //
@@ -40,14 +37,12 @@ package api
 // runs.
 
 import (
-	"errors"
 	"net/http"
 
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
-	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -66,54 +61,6 @@ const (
 	turnBranchRefused = "a turn token sends work only to its own session and the sessions in its branch: those its session opened, and those below them. " +
 		"To ask another agent, open a new session with ask_agent"
 )
-
-// The refusal when [agent_api] turns a kind of call off, naming the
-// switch as the cockpit's Settings shows it. Fixed wording.
-func turnSwitchedOff(what, label string) string {
-	return "a turn token may not " + what + " here: " + label + " is off in Settings (Permissions)"
-}
-
-// turnPolicyBroken is the refusal when the policy cannot be used. It names
-// where the policy is, never what is wrong with it.
-func turnPolicyBroken(err error) string {
-	where := "the permissions"
-	var se *settings.Error
-	if errors.As(err, &se) {
-		where = se.Where
-	}
-	return where + " cannot be used, so a turn token's requests are refused; fix it"
-}
-
-// rulesOf is the policy turn grant g is held to: the rules its turn took at
-// its start (O2.4), so its calls to the API are decided by the same rules as
-// its commands and tools at the gateway, and a change of the permissions
-// applies from the next turn. A turn whose token names no rules started before
-// they were kept (an attempt from an older control): it is held to the
-// policy as it is now, as it was then. Where this service runs turns, its
-// folders must be folders here, as a turn's are: a policy a turn could not
-// start under refuses its token's requests too. Rules that are not kept any
-// more refuse them as well: nothing is decided by other rules in their place.
-func (a *API) rulesOf(g run.Grant) (settings.Policy, error) {
-	if a.cfg.Settings == nil {
-		return settings.DefaultPolicy(), nil
-	}
-	var p settings.Policy
-	var err error
-	if g.Rules == "" {
-		p, _, err = a.cfg.Settings.Policy()
-	} else {
-		var found bool
-		p, found, err = settings.RulesOf(a.cfg.Settings, g.Rules)
-		if err == nil && !found {
-			err = &settings.Error{Setting: settings.SettingPermissions, Where: "the rules this turn started under",
-				Why: "they are no longer kept", Fix: "Stop the turn and start it again"}
-		}
-	}
-	if err != nil || a.cfg.Engine == nil {
-		return p, err
-	}
-	return p.Resolve(a.cfg.Engine.UserHome())
-}
 
 // mayReadTurn is the one check of whether g may read turn id: the turn's
 // session (session when sent, else the turn's newest) is in g's authority
@@ -195,7 +142,7 @@ func (a *API) inAuthority(g run.Grant, session string) (bool, error) {
 
 // readsWorkspace says ws is in g's authority, by g's policy. A Direct turn
 // holds the person's grant (run.FromPolicy, his call 2026-12-10): every
-// workspace. A Copy or Sandbox turn has its own workspace and the workspaces
+// workspace. A Copy turn has its own workspace and the workspaces
 // its session made (ownWorkspace), so work in a narrower copy never reaches
 // back into the wider folders' sessions.
 func (a *API) readsWorkspace(g run.Grant, ws ids.WorkspaceID) (bool, error) {

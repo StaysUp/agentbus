@@ -13,11 +13,12 @@ agent can make a mistake. It can also follow instructions someone planted in a
 file or a web page it reads. AgentBus protects these things from that agent,
 from other users of the machine, and from callers with no key:
 
-- **Your code, in Copy and Sandbox.** The agent works in its own copy, inside a
-  wall. Your folder changes only when you, or a Direct agent, apply the copy.
+- **Your code, in Copy.** The agent works in its own copy, inside a
+  wall. Your folder changes only when you, or the Direct agent whose session made
+  the copy, apply it.
 - **Control of AgentBus.** Nobody can read your work or act through the API
   without a key, a turn's own token or the token of a machine you approved. A
-  Copy or Sandbox turn acts only on its own work.
+  Copy turn acts only on its own work.
 - **The keys and tokens you store.** AgentBus adds them to a call itself. The
   agent gets a stand-in for a model key, and nothing for an integration's token.
   No route gives a stored value back.
@@ -45,13 +46,9 @@ still hardening it. Its exceptions are under [Known limits](#known-limits).
 - **Your data, from your own OS user.** The record and your stored keys are
   plain files that only your OS user can read. They are not encrypted.
 
-The permission rules (Allow, Ask, Forbid) are **a guard against mistakes, not a
-security boundary.** Forbid applies in every mode. Allow and Ask apply in
-Sandbox only. The rules read the command the agent writes. A program that runs
-other code can get past them: an interpreter with inline code, a shell that
-reads a file or a pipe, or an option that names a command. Claude Code's docs
-[say the same of its own Bash
-rules](https://code.claude.com/docs/en/permissions).
+**AgentBus reads no command to allow or refuse it, and no call waits for you.** A
+`git push` or an `rm` runs when the box and your own credentials let it. The box
+limits what a turn can write. A key's lines limit what it does through AgentBus.
 
 ## What a key can do
 
@@ -79,25 +76,25 @@ has ended, it makes no key and no agent, and starts no turn.
 
 The table shows what each may do when no policy takes anything away.
 
-| | An API key | A Direct turn | A Copy or Sandbox turn |
+| | An API key | A Direct turn | A Copy turn |
 |---|---|---|---|
 | Start turns and ask agents | yes | yes, in its own session and those below it | the same |
 | Read sessions and turns | all | all | those in its own copy and in copies its session made, and the turn or changes it was asked to review |
 | Stop turns, run commands, set triggers, open sessions and copies, discard or close a copy | yes | yes | within the same reach |
-| Apply changes to your folder | yes | copies its session made; others when Settings allow it (a guard: it can change Settings) | never |
-| Change settings, agents, secrets and machines, and list the names of secrets | yes | yes | no |
+| Apply changes to your folder | yes | only copies its session made | never |
+| Change agents, secrets and machines, and list the names of secrets | yes | yes | no |
 | Add or remove an integration | yes | yes | no |
 | Archive a session, which removes its files | yes | no (a guard: it acts as you) | no |
-| Answer approvals | yes | yes | no |
 | Make and revoke keys | yes | yes | no |
 
-A Copy or Sandbox turn can also read what is shared: the saved agents, the
+A Copy turn can also read what is shared: the saved agents, the state of the
 settings, the tools, the integrations, the list of machines and plan usage. It
 does not read the names of your secrets, or their values.
 
 A turn never gets an API key from AgentBus. It gets a token of its own. A Copy
-or Sandbox turn has no permissions (keys, secrets, agents, settings), whatever
-its key holds: its mode takes them away.
+turn has no permissions (keys, secrets, agents, machines), whatever its key
+holds: its mode takes them away. The line `forbid applyWorkspace` on an agent's
+key stops a Direct agent from applying.
 
 **What a policy is not.** It decides what goes through AgentBus's API. It does
 not hold an agent's own processes: that is the wall, and a turn with
@@ -185,7 +182,7 @@ sign-in. Revoking the sign-in does not end them, so look for those too.
 **Getting back in.** Run `agentbus open` on the machine. It prints a one-time
 sign-in link and needs no key. It works through a socket in the data folder,
 with a proof that is made new at each start. Only your OS user can read that
-folder. The wall hides it from Copy and Sandbox turns, with the exceptions under
+folder. The wall hides it from turns in the box, with the exceptions under
 [Ways past the wall](#ways-past-the-wall). Each sign-in gets a key of its own,
 which you can revoke. It acts with the root key, or with the key that made its
 code, as that key is at each call. What you make in the browser belongs to that
@@ -263,7 +260,7 @@ says how to get its token and what a runner must have. AgentBus shows you that
 text and installs nothing. It checks a need only in its own secret store and the
 runners' last reports. While one is not met, a call through the integration is
 refused and not sent. Setting the token still reads the service's tools, as
-above. A Copy or Sandbox agent reads whether an integration is ready, and never
+above. A Copy agent reads whether an integration is ready, and never
 whether its token is set.
 
 Control adds the token to each call. No turn is given it. Removing the
@@ -284,9 +281,8 @@ sending tool, and does not see one in its list. A key with `read` alone fetches
 and does not push. To let an agent only read at GitHub, forbid `write` on
 `Integration::github`. A key you have not narrowed uses every integration.
 
-A call goes or is refused at once. Nothing of an integration waits for you, and
-your permission rules decide none of it. Each refusal is an `action.refused`
-with the line and the tool. An agent needs `read` as well, to reach the
+A call goes or is refused at once. Nothing of an integration waits for you. Each
+refusal is an `action.refused` with the line and the tool. An agent needs `read` as well, to reach the
 integrations at all.
 
 **The package's word is final.** A service also says what its tools do, and
@@ -373,14 +369,13 @@ takes no work until you approve it with the code it shows.
 
 ## What each mode walls off
 
-| | Direct | Copy | Sandbox |
-|---|---|---|---|
-| Works in | your folder | its own copy | its own copy |
-| Wall | yes; none with `box: none` | yes | the same wall |
-| Permission rules | Forbid only | Forbid only | Allow, Ask and Forbid |
-| Can write | your folder, and the rest as Copy; anything you can with `box: none` | its own copy, temp folder, caches and home folders of its own, and a few state files of the agent tools | as Copy |
-| Can read | as Copy; anything you can with `box: none` | what you can, except AgentBus's own folders and other sessions' work | as Copy |
-| Network, Docker, ssh-agent | open | open | open |
+| | Direct | Copy |
+|---|---|---|
+| Works in | your folder | its own copy |
+| Wall | yes; none with `box: none` | yes |
+| Can write | your folder, and the rest as Copy; anything you can with `box: none` | its own copy, temp folder, caches and home folders of its own, and a few state files of the agent tools |
+| Can read | as Copy; anything you can with `box: none` | what you can, except AgentBus's own folders and other sessions' work |
+| Network, Docker, ssh-agent | open | open |
 
 **An agent with `box: none` has no wall.** It runs as you. It can read and
 change AgentBus's data folder, with your stored keys and tokens and the record in
@@ -394,7 +389,8 @@ hooks, MCP servers and file tools. AgentBus builds it with
 that is not on the list above: your code wherever it is, your shell and tool
 config, the shared `/tmp`, and folders on your PATH. It hides the runner's
 record, its sign-in and its folder list, other sessions' copies and homes, and
-control's data folder.
+control's data folder. In it the agent tools' own permission checks and sandboxes
+are off: the wall is the limit.
 
 **The copy has a git repository of its own,** with no link back to yours. It has
 none of your hooks or remotes. No `.git` a turn makes reaches your folder
@@ -414,7 +410,7 @@ make one of them worse is.
 
 - **Docker can write your folder and read AgentBus's.** Docker runs outside the
   wall. A turn can ask it to mount any folder you can reach, and write there
-  with no Apply. Docker is open in Copy and Sandbox by design.
+  with no Apply. Docker is open in the box by design.
 - **Programs already running on your machine do what a turn asks.** Loopback and
   Unix sockets are open, so a turn can use ssh-agent or any local service.
 - **A runner you start by hand beside `agentbus server` does not hide control's
@@ -446,14 +442,12 @@ make one of them worse is.
 - **On Linux an agent cannot make a new state file in your home.** The wall
   there allows only the files that exist when the turn starts.
 - **On Linux with bubblewrap older than 0.8, or setuid, Docker and ssh-agent are
-  closed in Copy and Sandbox.** With them open, a command could undo the wall.
+  closed in the box.** With them open, a command could undo the wall.
   The runner tests this when it starts. If the wall cannot hold either way, it
-  runs no Copy or Sandbox turn.
+  runs no turn in the box.
 - **On Ubuntu 24.04 and later, install AgentBus's AppArmor profile.** Without it
-  copies are slow, and the wall may not start, so Copy and Sandbox turns do not
-  run. The [README](README.md#known-limits) has the command.
-- **A home folder whose path holds `*`, `?`, `[` or `]` stops Copy and Sandbox
-  turns.** The wall reads such a path as a pattern and refuses to start.
+  copies are slow, and the wall may not start, so turns in the box do not run. The [README](README.md#known-limits) has the command.
+- **A home folder whose path holds `*`, `?`, `[` or `]` stops turns in the box.** The wall reads such a path as a pattern and refuses to start.
 - **A relative path in your global Cargo config does not resolve in the wall.**
   Use an absolute one.
 
@@ -583,20 +577,21 @@ when a fix is out.
 - **A change that reaches your folder without Apply,** or an Apply that writes
   something other than the change it shows.
 - **Keys and tokens.** Calling the API without one, using a revoked one, a Copy
-  or Sandbox turn doing what the table above says it cannot, or reading a stored
+  turn doing what the table above says it cannot, or reading a stored
   key back.
 - **The gateway.** AgentBus sending a login or key anywhere but to its own
-  vendor, or forwarding a call without the turn's rules.
+  vendor.
 - **Integrations.** AgentBus giving a token to a turn, or sending it to a host
-  it was not set for, or a fetch or a push that goes out against your rules.
-- **Approvals that grant more than you approved.**
+  it was not set for, or a fetch or a push that goes out against the lines of
+  the caller's key.
+- **A key's line that does not hold.** AgentBus doing what a line on the key, or
+  on one above it, refuses.
 - **Joining.** A machine that takes work without your approval, or that takes
   another machine's place.
 - **A secret in the record** that the rules above say is hidden.
 
 **Not a vulnerability, and welcome as a public issue or pull request:**
 
-- Getting a command past Forbid or Ask by writing it another way.
 - What a Direct agent can do.
 - A token committed to a repository that reaches a turn through git.
 - A push the service took that you did not want: the service's own rules and the

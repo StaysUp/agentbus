@@ -149,20 +149,18 @@ func TestWallOfInSQL(t *testing.T) {
 	q, _ := open(t)
 	for _, kind := range []string{KindTurn, KindPutAway} {
 		for _, place := range []Spec{{Folder: "/x"}, {Folder: "/x", Isolate: true}, {RepoRef: "fld_0123456789abcdef"}} {
-			for _, mode := range []string{"", ModeSandbox} {
-				for _, box := range []string{"", "none", "None", "other"} {
-					sp := place
-					sp.Mode, sp.AgentBox = mode, box
-					b, _ := json.Marshal(sp)
-					var wall string
-					var inPlace bool
-					if err := q.db.QueryRow(`SELECT `+wallOf+`, `+boxInPlace+` FROM (SELECT ? AS kind, ? AS spec) j`, kind, string(b)).Scan(&wall, &inPlace); err != nil {
-						t.Fatal(err)
-					}
-					want := WallOf(kind, sp)
-					if wall != want || inPlace != (want != "" && TurnMode(kind, sp) == ModeDirect) {
-						t.Errorf("%s %s: SQL says wall %q, in place %v; WallOf says %q", kind, b, wall, inPlace, want)
-					}
+			for _, box := range []string{"", "none", "None", "other"} {
+				sp := place
+				sp.AgentBox = box
+				b, _ := json.Marshal(sp)
+				var wall string
+				var inPlace bool
+				if err := q.db.QueryRow(`SELECT `+wallOf+`, `+boxInPlace+` FROM (SELECT ? AS kind, ? AS spec) j`, kind, string(b)).Scan(&wall, &inPlace); err != nil {
+					t.Fatal(err)
+				}
+				want := WallOf(kind, sp)
+				if wall != want || inPlace != (want != "" && TurnMode(kind, sp) == ModeDirect) {
+					t.Errorf("%s %s: SQL says wall %q, in place %v; WallOf says %q", kind, b, wall, inPlace, want)
 				}
 			}
 		}
@@ -175,7 +173,7 @@ func TestWallOfInSQL(t *testing.T) {
 // of this build that can build no wall takes the boxed one, and refuses it.
 func TestAnOlderRunnerGetsNoBoxedTurnInTheFolder(t *testing.T) {
 	q, _ := open(t)
-	old := capsRunner(t, q, nil, &Capabilities{Machine: conA, Wall: &WallReport{Engine: "srt", Levels: []string{WallCopy, WallSandbox}}})
+	old := capsRunner(t, q, nil, &Capabilities{Machine: conA, Wall: &WallReport{Engine: "srt", Levels: []string{WallCopy, "sandbox"}}})
 	boxed := unboxed("boxed", "/boxed")
 	boxed.AgentBox = ""
 	waits := makeJob(t, q, boxed)

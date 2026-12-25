@@ -10,7 +10,7 @@ package api
 //
 // The list is discovery only. A call is sent back through ServeHTTP as the
 // HTTP request it names, with the caller's own token, so the token check,
-// [agent_api] and the handler decide it exactly as they decide an
+// the route's door and the handler decide it exactly as they decide an
 // HTTP call. A tool left out of a token's list is still refused by its
 // route when it is called.
 
@@ -27,11 +27,10 @@ import (
 )
 
 // tool is one tool a route is. It carries no effect: nothing about a tool is
-// trusted, and a call is decided by its NAME against the one rules list (his
-// decision, 2026-11-18, DESIGN_0_6_tools.md #9). AgentBus still knows which of
-// its OWN routes only read — a GET — and ships those tools as allow rules and
-// reads their MCP read-only hint off the method, but that is AgentBus's
-// knowledge of its routes, not a field on the tool format.
+// trusted, and a call is decided as its route is, by the lines of the turn's
+// key (policy.Decide). AgentBus reads the MCP read-only hint of its own tools
+// off the route's method, which is its knowledge of its routes, not a field on
+// the tool format.
 type tool struct {
 	// name is stable: <verb>_<noun>. A model and a recorded tool call name
 	// it, so a rename breaks both. No agentbus_ prefix: each harness puts
@@ -72,7 +71,7 @@ func allTools() []toolRoute {
 }
 
 // forEveryTurn says a tool or an app step may be on rt: it is for every
-// agent, so it names no route at permissions, which a Copy or Sandbox turn may
+// agent, so it names no route at permissions, which a Copy turn may
 // not call.
 func forEveryTurn(rt *route) bool { return rt.level != policy.Permissions }
 

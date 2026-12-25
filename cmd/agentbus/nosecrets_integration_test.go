@@ -289,8 +289,8 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 	if code, raw := getAPI(t, ns.server, agentTok, "/api/v0/subscriptions"); code != http.StatusOK || strings.Contains(raw, nsORKey) {
 		t.Fatalf("a Direct turn token on /api/v0/subscriptions: %d %s, want 200 with no key", code, raw)
 	}
-	if code, _ := getAPI(t, ns.server, agentTok, "/api/v0/settings/permissions"); code != http.StatusOK {
-		t.Fatalf("a turn token reading the policy: %d", code)
+	if code, _ := getAPI(t, ns.server, agentTok, "/api/v0/settings"); code != http.StatusOK {
+		t.Fatalf("a turn token reading the settings' state: %d", code)
 	}
 	// The vendor got the server's key; the agent never had it. On this relayed
 	// OpenRouter turn ANTHROPIC_AUTH_TOKEN is pinned in --settings (a stand-in);

@@ -48,11 +48,8 @@ func (a *API) pendingWorkspace(ws ids.WorkspaceID) (p store.Workspace, check, re
 	}
 	sandbox := made.Sandbox == nil || *made.Sandbox
 	mode := store.ModeCopy
-	switch {
-	case !sandbox:
+	if !sandbox {
 		mode = store.ModeDirect
-	case made.Mode == store.ModeSandbox:
-		mode = store.ModeSandbox
 	}
 	p = store.Workspace{ID: string(ws), Machine: j.Spec.Machine, Sandbox: sandbox, Mode: mode}
 	if j.Ended != nil {

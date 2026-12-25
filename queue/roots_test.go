@@ -2,10 +2,11 @@ package queue
 
 import (
 	"encoding/json"
-	"github.com/staysup/agentbus/ids"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/ids"
 )
 
 // A session's snapshot and changesets are roots until it closes; a snapshot

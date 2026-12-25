@@ -35,7 +35,7 @@ func TestDeliveredResultRunsOnTheSessionsAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	chief, err := saved.Create(agents.Fields{Name: "Chief", Harness: "claude", Access: agents.Subscription, Model: "m-new", Mode: settings.ModeSandbox})
+	chief, err := saved.Create(agents.Fields{Name: "Chief", Harness: "claude", Access: agents.Subscription, Model: "m-new", Mode: settings.ModeCopy})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestDeliveredResultRunsOnTheSessionsAgent(t *testing.T) {
 
 	sp, why, err := s.deliveredAgent("s_chief", asking)
 	if err != nil || why != "" || sp.AgentID != chief.ID || sp.Harness != "claude" || sp.AgentModel != "m-new" ||
-		sp.AgentMode != settings.ModeSandbox {
+		sp.AgentMode != settings.ModeCopy {
 		t.Fatalf("into the chief's session: %+v %q %v", sp, why, err)
 	}
 	// The default codex is copy, so this one is delivered into a copy.

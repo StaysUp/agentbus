@@ -92,7 +92,7 @@ func TestOpenAPISpecValid(t *testing.T) {
 
 func TestOpenAPIRequiredQueryParameters(t *testing.T) {
 	t.Parallel()
-	client, runner := loadSpec(t), loadRunnerSpec(t)
+	client := loadSpec(t)
 	text := openapi3.NewStringSchema()
 	for _, tc := range []struct {
 		doc         *openapi3.T
@@ -109,8 +109,6 @@ func TestOpenAPIRequiredQueryParameters(t *testing.T) {
 		{client, "/api/v0/sessions/{id}/search", "limit", false, openapi3.NewIntegerSchema().WithMin(1).WithMax(200), "20 when absent"},
 		{client, "/api/v0/workspaces/{id}/outcome", "event", true, text, "evt_"},
 		{client, "/api/v0/workspaces/{id}/changes", "event", false, text, "changes.previewed"},
-		{runner, "/api/v0/runner/attempts/{id}/decision", "approval", true, text, "held approval"},
-		{runner, "/api/v0/runner/attempts/{id}/decision", "number", true, openapi3.NewIntegerSchema().WithMin(1), "attempt"},
 	} {
 		t.Run(tc.path+"/"+tc.name, func(t *testing.T) {
 			item := tc.doc.Paths.Value(tc.path)
@@ -164,21 +162,6 @@ func TestRequiredQueryParametersAtRuntime(t *testing.T) {
 		if resp, raw := do(t, e.req(t, "GET", path, nil)); resp.StatusCode != 200 {
 			t.Errorf("GET %s = %d %s, want 200", path, resp.StatusCode, raw)
 		}
-	}
-}
-
-// GET /api/v0/approvals reads the record through the store, so the 500 its
-// handler writes is a reply the description must list.
-func TestOpenAPIApprovalsListDescribesStoreFailure(t *testing.T) {
-	t.Parallel()
-	op := loadSpec(t).Paths.Find("/api/v0/approvals").Get
-	resp := op.Responses.Status(http.StatusInternalServerError)
-	if resp == nil || resp.Value == nil {
-		t.Fatal("GET /api/v0/approvals: no 500 for a store failure")
-	}
-	want := "The store could not be read or written."
-	if resp.Value.Description == nil || *resp.Value.Description != want {
-		t.Errorf("500 description = %v, want %q", resp.Value.Description, want)
 	}
 }
 
@@ -484,7 +467,7 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	// sandbox mode), and POST /api/v0/sessions, which creates a session in a
 	// workspace. All four start no turn: a workspace, then a session in it,
 	// then the session's turns. 77 with POST /api/v0/workspaces/{id}/discard,
-	// which drops a sandbox workspace's unapplied changes by resetting its copy,
+	// which drops a Copy workspace's unapplied changes by resetting its copy,
 	// and POST /api/v0/workspaces/{id}/apply, which applies them to the person's
 	// folder (apply and the changes preview above moved from the turn and the
 	// session to the workspace, so the count is unchanged). 78 with POST
@@ -545,9 +528,11 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	// /api/v0/keys/{id}/made (0.7.3): a key read, changed, and what it made,
 	// which start no turn. 108 with GET /api/v0/costs (0.7.3), a read of
 	// what work cost, which starts no turn. 106 without GET and PUT
-	// /api/v0/settings/instructions (0.7.4), whose setting is gone.
-	if len(ops) != 106 {
-		t.Errorf("%d endpoints, want 106: %v", len(ops), ops)
+	// /api/v0/settings/instructions (0.7.4), whose setting is gone. 101
+	// without the two approvals routes and the three of
+	// /api/v0/settings/permissions (0.7.4).
+	if len(ops) != 101 {
+		t.Errorf("%d endpoints, want 101: %v", len(ops), ops)
 	}
 	for _, want := range []string{"POST /api/v0/turns", "GET /api/v0/turns", "GET /api/v0/turns/{id}", "POST /api/v0/turns/{id}/stop",
 		"GET /api/v0/turns/{id}/diff", "GET /api/v0/workspaces/{id}/changes", "POST /api/v0/workspaces/{id}/apply",
@@ -907,57 +892,6 @@ func TestOpenAPIStreamsHaveExamples(t *testing.T) {
 	}
 	if n == 0 {
 		t.Fatal("no stream replies found; the test checks nothing")
-	}
-}
-
-// The policy's body takes any of its keys: a PUT gives a key left out its
-// default, a PATCH keeps what it holds. The document must say so, or a client
-// generated from it has to send all eight. Each body here is one the service
-// answers 200, and the reply still holds every key.
-func TestOpenAPIPolicyBodyRequiresNoKey(t *testing.T) {
-	t.Parallel()
-	doc := loadSpec(t)
-	e, _ := settingsEnv(t)
-	const path = "/api/v0/settings/permissions"
-	item := doc.Paths.Value(path)
-	if item == nil {
-		t.Fatal(path + " is missing")
-	}
-	reply := doc.Components.Schemas["PolicyAnswer"].Value
-	if len(reply.Required) != len(reply.Properties) {
-		t.Errorf("the reply requires %v of its %d keys, want all: every value is filled", reply.Required, len(reply.Properties))
-	}
-	for _, method := range []string{"PUT", "PATCH"} {
-		op := item.GetOperation(method)
-		if op == nil || op.RequestBody == nil {
-			t.Fatalf("%s %s has no body", method, path)
-		}
-		body := op.RequestBody.Value.Content.Get("application/json").Schema.Value
-		if len(body.Required) != 0 {
-			t.Errorf("%s body requires %v, want no key", method, body.Required)
-		}
-		if got, want := slices.Sorted(maps.Keys(body.Properties)), slices.Sorted(maps.Keys(reply.Properties)); !slices.Equal(got, want) {
-			t.Errorf("%s body has the keys %v, the reply has %v", method, got, want)
-		}
-		for _, in := range []string{`{}`, `{"ask":["git commit"],"forbid":["git push"]}`, `{"context":{"history_budget":0.3}}`} {
-			var sent, got any
-			if err := json.Unmarshal([]byte(in), &sent); err != nil {
-				t.Fatal(err)
-			}
-			if err := body.VisitJSON(sent); err != nil {
-				t.Errorf("%s %s: the body does not match the spec: %v", method, in, err)
-			}
-			resp, out := send(t, e, method, path, "*", in)
-			if resp.StatusCode != 200 {
-				t.Fatalf("%s %s: %d %s, want 200", method, in, resp.StatusCode, out)
-			}
-			if err := json.Unmarshal([]byte(out), &got); err != nil {
-				t.Fatal(err)
-			}
-			if err := reply.VisitJSON(got); err != nil {
-				t.Errorf("%s %s: the reply does not match the spec: %v\n%s", method, in, err, out)
-			}
-		}
 	}
 }
 

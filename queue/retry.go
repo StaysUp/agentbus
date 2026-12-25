@@ -310,7 +310,6 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 		return ReasonUnreachable, nil
 	}
 	spec.Session, spec.Prompt = ids.SessionID(session), ContinuePrompt
-	spec.AllowOnce = nil // allowed for that turn only
 	// The same tree and the same asker as the turn it continues, so lanes and
 	// caps read it as they read that turn; not the result it delivered, so it
 	// is never counted as a second delivery of it.

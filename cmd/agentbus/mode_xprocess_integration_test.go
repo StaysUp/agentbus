@@ -102,9 +102,9 @@ func TestXProcModeReachesTheRemoteTurn(t *testing.T) {
 	if code, out := as(directTok, "GET", "/api/v0/sessions/"+copySession); code != 200 {
 		t.Fatalf("the Direct turn reads a session on its machine: %d %s", code, out)
 	}
-	// Refused by the switch, a brake the owner sets, never by the mode.
-	if code, out := as(directTok, "POST", "/api/v0/workspaces/"+copyWS+"/apply"); code != 403 || !strings.Contains(out, "Agents may apply is off") {
-		t.Fatalf("the Direct turn's apply with the switch off: %d %s", code, out)
+	// It applies only a workspace its session made.
+	if code, out := as(directTok, "POST", "/api/v0/workspaces/"+copyWS+"/apply"); code != 403 || !strings.Contains(out, "applies only a workspace its session made") {
+		t.Fatalf("the Direct turn's apply of a copy its session did not make: %d %s", code, out)
 	}
 	end(directSession)
 }

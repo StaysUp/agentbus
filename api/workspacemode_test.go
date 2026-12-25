@@ -9,10 +9,9 @@ import (
 	"github.com/staysup/agentbus/store"
 )
 
-// POST /api/v0/workspaces takes mode: direct, copy (the default) or sandbox.
-// The older sandbox switch is still read and must agree with it. The
+// POST /api/v0/workspaces takes mode: direct or copy (the default). The
 // workspace reads back with its mode, a session in it lists with it, and a
-// workspace made from a Sandbox one is a Sandbox one.
+// workspace made from a copy is one.
 func TestWorkspaceMode(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -31,7 +30,6 @@ func TestWorkspaceMode(t *testing.T) {
 		{`{"folder_ref":"fld_0000000000000001"}`, store.ModeCopy, true},
 		{`{"folder_ref":"fld_0000000000000003","mode":"copy"}`, store.ModeCopy, true},
 		{`{"folder_ref":"fld_0000000000000005","mode":"direct"}`, store.ModeDirect, false},
-		{`{"folder_ref":"fld_0000000000000007","mode":"sandbox"}`, store.ModeSandbox, true},
 	} {
 		code, ws, raw := make(c.body)
 		if code != http.StatusCreated || ws.Mode != c.mode || ws.Sandbox != c.sandbox {
@@ -48,8 +46,10 @@ func TestWorkspaceMode(t *testing.T) {
 			t.Errorf("GET of %s: %d %s", c.body, resp.StatusCode, raw)
 		}
 	}
-	if code, _, raw := make(`{"folder_ref":"fld_0000000000000009","mode":"locked"}`); code != http.StatusBadRequest || !strings.Contains(raw, "mode must be direct, copy or sandbox") {
-		t.Errorf("mode locked: %d %s, want 400", code, raw)
+	for _, mode := range []string{"locked", "sandbox"} {
+		if code, _, raw := make(`{"folder_ref":"fld_0000000000000009","mode":"` + mode + `"}`); code != http.StatusBadRequest || !strings.Contains(raw, "mode must be direct or copy") {
+			t.Errorf("mode %s: %d %s, want 400", mode, code, raw)
+		}
 	}
 	// sandbox, the switch from before mode, is gone: a body that sends it is
 	// refused as any unknown field is.
@@ -66,16 +66,16 @@ func TestWorkspaceMode(t *testing.T) {
 	if code, _, raw := make(`{"folder_ref":"fld_000000000000000a","idempotency_key":"m1"}`); code != http.StatusCreated {
 		t.Fatalf("keyed: %d %s", code, raw)
 	}
-	if code, _, raw := make(`{"folder_ref":"fld_000000000000000a","idempotency_key":"m1","mode":"sandbox"}`); code != http.StatusConflict {
+	if code, _, raw := make(`{"folder_ref":"fld_000000000000000a","idempotency_key":"m1","mode":"direct"}`); code != http.StatusConflict {
 		t.Errorf("the key with another mode: %d %s, want 409", code, raw)
 	}
 	if code, ws, raw := make(`{"folder_ref":"fld_000000000000000a","idempotency_key":"m1","mode":"copy"}`); code/100 != 2 || ws.Mode != store.ModeCopy {
 		t.Errorf("the key with the default mode spelled out: %d %s", code, raw)
 	}
 
-	// A session in a Sandbox workspace lists with its mode.
-	_, sb, _ := make(`{"folder_ref":"fld_000000000000000b","mode":"sandbox"}`)
-	resp, raw := do(t, e.req(t, "POST", "/api/v0/sessions", strings.NewReader(`{"workspace":"`+sb.ID+`"}`)))
+	// A session in a copy lists with its mode.
+	_, cp, _ := make(`{"folder_ref":"fld_000000000000000b","mode":"copy"}`)
+	resp, raw := do(t, e.req(t, "POST", "/api/v0/sessions", strings.NewReader(`{"workspace":"`+cp.ID+`"}`)))
 	var sc SessionCreated
 	if resp.StatusCode != http.StatusCreated || json.Unmarshal([]byte(raw), &sc) != nil {
 		t.Fatalf("session: %d %s", resp.StatusCode, raw)
@@ -88,17 +88,15 @@ func TestWorkspaceMode(t *testing.T) {
 	found := false
 	for _, s := range snap.Sessions {
 		if s.ID == sc.Session {
-			found = s.Mode == store.ModeSandbox && s.Sandbox && s.Workspace == sb.ID
+			found = s.Mode == store.ModeCopy && s.Sandbox && s.Workspace == cp.ID
 		}
 	}
 	if !found {
-		t.Errorf("the Sandbox session does not list with mode sandbox: %s", raw)
+		t.Errorf("the session does not list with mode copy: %s", raw)
 	}
 
-	// A workspace made from a Sandbox one's copy is a Sandbox one, and one
-	// made from a Copy one is a Copy one; naming another mode is refused.
-	_, cp, _ := make(`{"folder_ref":"fld_000000000000000c"}`)
-	for _, c := range []struct{ from, mode, other string }{{sb.ID, store.ModeSandbox, store.ModeCopy}, {cp.ID, store.ModeCopy, store.ModeSandbox}} {
+	// A workspace made from a copy is one; naming another mode is refused.
+	for _, c := range []struct{ from, mode, other string }{{cp.ID, store.ModeCopy, store.ModeDirect}} {
 		code, ws, raw := make(`{"from":{"workspace":"` + c.from + `","checkpoint":"base"}}`)
 		if code != http.StatusCreated || ws.Mode != c.mode || ws.From == nil {
 			t.Errorf("a workspace made from a %s one: %d %s", c.mode, code, raw)
@@ -109,7 +107,7 @@ func TestWorkspaceMode(t *testing.T) {
 		if code, ws, raw := make(`{"from":{"workspace":"` + c.from + `","checkpoint":"base"},"mode":"` + c.mode + `"}`); code != http.StatusCreated || ws.Mode != c.mode {
 			t.Errorf("made from a %s one, naming its mode: %d %s", c.mode, code, raw)
 		}
-		if code, _, raw := make(`{"from":{"workspace":"` + c.from + `","checkpoint":"base"},"mode":"` + c.other + `"}`); code != http.StatusBadRequest || !strings.Contains(raw, "has that workspace's mode") {
+		if code, _, raw := make(`{"from":{"workspace":"` + c.from + `","checkpoint":"base"},"mode":"` + c.other + `"}`); code != http.StatusBadRequest || !strings.Contains(raw, fromDirect) {
 			t.Errorf("made from a %s one, naming %s: %d %s, want 400", c.mode, c.other, code, raw)
 		}
 	}
@@ -122,20 +120,10 @@ func TestWorkspaceMode(t *testing.T) {
 	if code != http.StatusCreated || first.Mode != store.ModeCopy {
 		t.Fatalf("the keyed fork: %d %s", code, raw)
 	}
-	if code, _, raw := make(keyed + `,"mode":"sandbox"}`); code != http.StatusConflict {
-		t.Errorf("the keyed fork retried with mode sandbox: %d %s, want 409", code, raw)
+	if code, _, raw := make(keyed + `,"mode":"direct"}`); code/100 != 4 {
+		t.Errorf("the keyed fork retried with mode direct: %d %s, want it refused", code, raw)
 	}
 	if code, again, raw := make(keyed + `}`); code/100 != 2 || again.ID != first.ID {
 		t.Errorf("the keyed fork retried as it was: %d %s, want %s", code, raw, first.ID)
-	}
-}
-
-// ModeOf is the only way a job learns its workspace is a Sandbox one.
-func TestModeOf(t *testing.T) {
-	t.Parallel()
-	for mode, want := range map[string]string{store.ModeSandbox: "sandbox", store.ModeCopy: "", store.ModeDirect: "", "": ""} {
-		if got := ModeOf(store.Workspace{Mode: mode}); got != want {
-			t.Errorf("ModeOf(%q) = %q, want %q", mode, got, want)
-		}
 	}
 }

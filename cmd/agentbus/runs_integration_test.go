@@ -78,19 +78,6 @@ func runServiceVendors(t *testing.T, home string, getenv func(string) string, gr
 	return svc
 }
 
-// oldToolDefaults sets, in home's permissions, the rules the two switches
-// whose defaults 0.5.2 changed were before (subagents on, tools off), for a
-// test that pins a child's arguments for something else: the launch golden
-// pins the defaults themselves. They are allow rules, so they reach a
-// Sandbox turn only: a Direct or Copy turn has no allow or ask rules of the
-// person's (settings.NoRules). Tools off was a forbid of tool:*; a forbid
-// reaches every mode since 2026-12-21, so these tests, which pin a Direct or
-// Copy child's arguments, keep their tools by leaving it out.
-func oldToolDefaults(t *testing.T, home string) {
-	t.Helper()
-	seedPolicy(t, home, "allow = [\"tool:edit\", \"tool:subagent\"]\n")
-}
-
 type runEvent struct {
 	Kind      string `json:"kind"`
 	Session   string `json:"session"`
@@ -191,7 +178,6 @@ func envValue(env []string, k string) (string, bool) {
 func TestRunSetsBaseURLInChildOnlyAndClosesWithExitCode(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
-	oldToolDefaults(t, home)
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
 	report := filepath.Join(t.TempDir(), "report")
@@ -423,7 +409,6 @@ func TestRunHoldsSessionOpenUntilChildExits(t *testing.T) {
 func TestRunReadOnlyRetired(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
-	oldToolDefaults(t, home)
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
 	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
@@ -890,7 +875,6 @@ func TestCodexOwnInstructionsLeaveOutTheHint(t *testing.T) {
 func TestFirstCopyTurnIsWalled(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
-	oldToolDefaults(t, home)
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
 	report := filepath.Join(t.TempDir(), "report")

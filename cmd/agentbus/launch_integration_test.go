@@ -63,7 +63,6 @@ func fakeLaunch(dir string) {
 
 type launchCase struct {
 	name        string
-	perm        string   // permissions.toml; "" for none
 	env         []string // more of the service's environment
 	missing     bool     // no binary on PATH
 	replay      bool     // own replay on (a stub ReplayBase)
@@ -103,22 +102,11 @@ func TestLaunchGolden(t *testing.T) {
 	ownLogin := func(r *engine.Request) { r.Token, r.OwnLogin = "abr_test-token", true }
 	// access api there: control's relay adds the key set in Settings.
 	apiKey := func(r *engine.Request) { relayed(r); r.Access = "api" }
-	lists := "allow = [\"go test\", \"git commit\"]\nforbid = [\"git push\", \"rm -rf\"]\n"
-	// The rules the switches retired in 0.6 (edit, subagents, [agent_api]
-	// tools) were read as, written out, so each case keeps its policy.
-	editNone := "allow = [\"tool:*\"]\nask = [\"tool:edit\"]\nforbid = [\"tool:subagent\"]\n"
-	subagentsOff := "allow = [\"tool:*\", \"tool:edit\"]\nforbid = [\"tool:subagent\"]\n"
-	subagentsOn := "allow = [\"tool:*\", \"tool:edit\", \"tool:subagent\"]\n"
-	listsToolsOn := "allow = [\"go test\", \"git commit\", \"tool:*\", \"tool:edit\"]\nforbid = [\"git push\", \"rm -rf\", \"tool:subagent\"]\n"
-	// A Sandbox turn: in a copy, in the Sandbox wall, under the rules.
-	sandboxed := func(r *engine.Request) { r.Copy, r.Sandbox = true, true }
-	noEdits := "forbid = [\"tool:edit\"]\n"
 	var cases []launchCase
 	for _, h := range []string{"claude", "codex"} {
 		cases = append(cases,
 			launchCase{name: h + " subscription, then resume", turns: []engine.Request{first(h), next("t_2")}},
-			launchCase{name: h + " edit none", perm: editNone, turns: []engine.Request{first(h)}},
-			launchCase{name: h + " lists, model", perm: lists,
+			launchCase{name: h + " model",
 				turns: []engine.Request{with(first(h), func(r *engine.Request) { r.Model = "opus" })}},
 			launchCase{name: h + " openrouter", env: []string{"OPENROUTER_API_KEY=test-key"},
 				turns: []engine.Request{with(first(h), func(r *engine.Request) { or(r); r.Model = "deepseek/deepseek-v4.1-flash" })}},
@@ -139,8 +127,6 @@ func TestLaunchGolden(t *testing.T) {
 			launchCase{name: h + " api key, relayed, then resume", turns: []engine.Request{with(first(h), apiKey), with(next("t_2"), apiKey)}},
 			launchCase{name: h + " subscription, own login on a runner, then resume", turns: []engine.Request{with(first(h), ownLogin), with(next("t_2"), ownLogin)}},
 			launchCase{name: h + " api key, relayed, with a model", turns: []engine.Request{with(first(h), func(r *engine.Request) { apiKey(r); r.Model = "opus" })}},
-			launchCase{name: h + " subagents off, then resume", perm: subagentsOff, turns: []engine.Request{first(h), next("t_2")}},
-			launchCase{name: h + " subagents on, said", perm: subagentsOn, turns: []engine.Request{first(h)}},
 			launchCase{name: h + " in a home of its own, then resume", homes: true, codexConfig: true,
 				env:   []string{"CLAUDE_CONFIG_DIR=<home>/.claude", "CODEX_HOME=<home>/.codex", "XDG_CONFIG_HOME=<home>/.config"},
 				turns: []engine.Request{first(h), next("t_2")}},
@@ -152,47 +138,20 @@ func TestLaunchGolden(t *testing.T) {
 				turns: []engine.Request{first(h)}},
 		)
 	}
-	toolsOn := subagentsOff
-	for _, h := range []string{"claude", "codex"} {
-		cases = append(cases,
-			launchCase{name: h + " tools on, then resume", perm: toolsOn, turns: []engine.Request{first(h), next("t_2")}},
-			launchCase{name: h + " tools on, subagents off, with lists", perm: listsToolsOn, turns: []engine.Request{first(h)}},
-			launchCase{name: h + " tools on, asked by another agent", perm: toolsOn,
-				turns: []engine.Request{with(first(h), func(r *engine.Request) { r.Origin = asked })}},
-		)
-	}
-	allowOnly := "allow = [\"go test\", \"git commit\"]\n"
 	cases = append(cases,
 		// Copy mode: every harness runs in AgentBus's wall (a stand-in here,
-		// which runs the command line as it is), with its own sandbox off and
-		// no permission rules, the person's lists given or not.
+		// which runs the command line as it is), with its own sandbox and its own
+		// checks off.
 		launchCase{name: "claude copy", turns: []engine.Request{with(first("claude"), func(r *engine.Request) { r.Copy = true })}},
-		launchCase{name: "claude copy, with lists", perm: lists, turns: []engine.Request{with(first("claude"), func(r *engine.Request) { r.Copy = true })}},
 		launchCase{name: "codex copy", turns: []engine.Request{with(first("codex"), func(r *engine.Request) { r.Copy = true })}},
 		launchCase{name: "agy copy", turns: []engine.Request{with(first("agy"), func(r *engine.Request) { r.Copy = true })}},
-		launchCase{name: "agy copy, with lists", perm: lists, turns: []engine.Request{with(first("agy"), func(r *engine.Request) { r.Copy = true })}},
-		// Sandbox: in the wall, each harness's own sandbox off, its own
-		// permission checks kept, and the person's rules mapped as outside
-		// any wall. Edits forbidden keep the harness's own edit refusal, and
-		// codex, which cannot keep it in the wall, is refused.
-		launchCase{name: "claude sandbox, with lists", perm: lists, turns: []engine.Request{with(first("claude"), sandboxed)}},
-		launchCase{name: "claude sandbox, edits forbidden", perm: noEdits, turns: []engine.Request{with(first("claude"), sandboxed)}},
-		launchCase{name: "codex sandbox, with lists", perm: lists, turns: []engine.Request{with(first("codex"), sandboxed)}},
-		launchCase{name: "codex sandbox, edits forbidden", perm: noEdits, turns: []engine.Request{with(first("codex"), sandboxed)}},
-		launchCase{name: "codex sandbox, edits allowed", perm: "allow = [\"go test\", \"tool:edit\"]\nforbid = [\"git push\"]\n",
-			turns: []engine.Request{with(first("codex"), sandboxed)}},
-		launchCase{name: "agy sandbox, allow list", perm: allowOnly, turns: []engine.Request{with(first("agy"), sandboxed)}},
-		launchCase{name: "agy sandbox, edits forbidden", perm: noEdits, turns: []engine.Request{with(first("agy"), sandboxed)}},
-		launchCase{name: "agy sandbox, forbid", perm: lists, turns: []engine.Request{with(first("agy"), sandboxed)}},
+		// In the box in the folder as it is: started as in a copy. Codex cannot
+		// keep a file unedited there, so it does not start over one of AgentBus's.
+		launchCase{name: "claude in the box, in the folder", turns: []engine.Request{with(first("claude"), func(r *engine.Request) { r.Boxed = true })}},
+		launchCase{name: "codex in the box, folder holds the data folder", dataInside: true, turns: []engine.Request{with(first("codex"), func(r *engine.Request) { r.Boxed = true })}},
 		launchCase{name: "agy subscription, then resume", turns: []engine.Request{first("agy"), next("t_2")}},
-		launchCase{name: "agy lists, model", perm: allowOnly,
+		launchCase{name: "agy model",
 			turns: []engine.Request{with(first("agy"), func(r *engine.Request) { r.Model = "gemini-3.8-flash-medium" })}},
-		launchCase{name: "agy edit none", perm: editNone, turns: []engine.Request{first("agy")}},
-		launchCase{name: "agy forbid", perm: lists, turns: []engine.Request{first("agy")}},
-		// [agent_api] tools = true: the tool server for claude, codex and
-		// opencode, none for agy, which takes it from no per-run setting.
-		launchCase{name: "agy tools on", perm: toolsOn, turns: []engine.Request{first("agy")}},
-		launchCase{name: "agy subagents off", perm: subagentsOff, turns: []engine.Request{first("agy")}},
 		launchCase{name: "agy openrouter", env: []string{"OPENROUTER_API_KEY=test-key"},
 			turns: []engine.Request{with(first("agy"), func(r *engine.Request) { or(r); r.Model = "deepseek/deepseek-v4.1-flash" })}},
 		launchCase{name: "agy own endpoint", env: []string{"CLOUD_CODE_URL=http://elsewhere"}, turns: []engine.Request{first("agy")}},
@@ -234,19 +193,6 @@ func TestLaunchGolden(t *testing.T) {
 		launchCase{name: "opencode openrouter, key not set", turns: []engine.Request{with(first("opencode"), ocOR)}},
 		launchCase{name: "opencode openrouter, relayed, then resume", turns: []engine.Request{
 			with(first("opencode"), func(r *engine.Request) { relayed(r); ocOR(r) }), with(next("t_2"), relayed)}},
-		launchCase{name: "opencode allow list", perm: allowOnly,
-			env: orKey, turns: []engine.Request{with(first("opencode"), ocOR)}},
-		launchCase{name: "opencode edit none", perm: editNone, env: orKey,
-			turns: []engine.Request{with(first("opencode"), ocOR)}},
-		launchCase{name: "opencode subagents on", perm: subagentsOn, env: orKey,
-			turns: []engine.Request{with(first("opencode"), ocOR)}},
-		launchCase{name: "opencode forbid", perm: lists, env: orKey, turns: []engine.Request{with(first("opencode"), ocOR)}},
-		launchCase{name: "opencode sandbox, allow list", perm: allowOnly, env: orKey,
-			turns: []engine.Request{with(first("opencode"), func(r *engine.Request) { ocOR(r); sandboxed(r) })}},
-		launchCase{name: "opencode sandbox, edits forbidden", perm: noEdits, env: orKey,
-			turns: []engine.Request{with(first("opencode"), func(r *engine.Request) { ocOR(r); sandboxed(r) })}},
-		launchCase{name: "opencode sandbox, forbid", perm: lists, env: orKey,
-			turns: []engine.Request{with(first("opencode"), func(r *engine.Request) { ocOR(r); sandboxed(r) })}},
 		launchCase{name: "opencode own endpoint", env: append([]string{`OPENCODE_CONFIG_CONTENT={"model":"x/y"}`}, orKey...),
 			turns: []engine.Request{with(first("opencode"), ocOR)}},
 		launchCase{name: "opencode missing", missing: true, env: orKey, turns: []engine.Request{with(first("opencode"), ocOR)}},
@@ -423,11 +369,6 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 		}
 	}
 	permPath := filepath.Join(data, "permissions.toml")
-	if c.perm != "" {
-		if err := os.WriteFile(permPath, []byte(strings.ReplaceAll(c.perm, "<readfolder>", readFolder)), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
 	if c.codexConfig {
 		if err := os.MkdirAll(filepath.Join(home, ".codex"), 0o700); err != nil {
 			t.Fatal(err)

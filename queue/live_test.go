@@ -395,7 +395,7 @@ func TestQueueWritesRefuseRevokedChain(t *testing.T) {
 	const machine = "con_0123456789abcdef"
 	const ref = "fld_0123456789abcdef"
 	r, err := q.RegisterRunner(DefaultTeam, "box-main", nil, "h-main", &Capabilities{
-		Wall:      &WallReport{Engine: "srt", Levels: []string{WallCopy, WallSandbox}},
+		Wall:      &WallReport{Engine: "srt", Levels: []string{WallCopy}},
 		Machine:   machine,
 		Inventory: &Inventory{Turns: Class{Total: 4}, FolderJobs: Class{Total: 4}, CPUs: 4},
 		Folders:   []FolderInfo{{Ref: ref, Name: "repo"}},

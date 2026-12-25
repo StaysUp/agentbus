@@ -290,9 +290,10 @@ func TestRunnerProtocolDescribedApart(t *testing.T) {
 	// 24 with DELETE runner/login in 0.7.2 (agentbus join withdraws its
 	// request on Ctrl-C, so the record says so: runner.declined).
 	// 26 with GET and POST attempts/{id}/calls/{call} in protocol 20 (a runner
-	// makes its turn's call of a server on its own machine).
-	if n != 26 {
-		t.Errorf("the runner protocol has %d operations, want 26", n)
+	// makes its turn's call of a server on its own machine). 25 without
+	// attempts/{id}/decision (0.7.4): no call waits for a person.
+	if n != 25 {
+		t.Errorf("the runner protocol has %d operations, want 25", n)
 	}
 	e := newEnv(t)
 	for p, want := range map[string]string{
@@ -336,44 +337,37 @@ func TestTurnRunsUntilItsJobEnds(t *testing.T) {
 		{store.TurnCanceled, nil, 60, true, queue.TurnCanceled},
 	} {
 		j := queue.Job{Kind: queue.KindTurn, Created: now, Ended: c.jobEnded, Spec: queue.Spec{TimeLimit: c.limit}, CancelRequested: c.stopped}
-		v := a.view(store.Turn{ID: "t_1", State: c.record, Ended: &ended}, &j, nil)
+		v := a.view(store.Turn{ID: "t_1", State: c.record, Ended: &ended}, &j)
 		if v.State != c.want || (v.State == queue.TurnWorking) != (v.Ended == nil) {
 			t.Errorf("record %s, job ended %v, limit %d, stopped %v: state %s, ended %v; want %s", c.record, c.jobEnded != nil, c.limit, c.stopped, v.State, v.Ended, c.want)
 		}
 	}
 }
 
-// A turn's state adds what the queue and the held calls know (0.6.14): a
-// call held for a person reads waiting-for-approval while the turn works,
-// and an ended turn reads how it ended. Every state is AgentBus's own.
-func TestTurnStateHeldCalls(t *testing.T) {
+// A turn's state is what the queue knows of it: working while it works, and an
+// ended turn reads how it ended. Every state is AgentBus's own.
+func TestTurnStateIsTheQueues(t *testing.T) {
 	t.Parallel()
 	a := &API{}
 	ended := time.Now()
-	held := map[string]bool{"t_1": true}
 	for _, c := range []struct {
 		name     string
 		jobState string
 		ended    bool
-		held     map[string]bool
 		want     string
 	}{
-		{"working", queue.Running, false, nil, queue.TurnWorking},
-		{"held", queue.Running, false, held, queue.TurnWaitingForApproval},
-		{"held, ended", queue.Finished, true, held, queue.TurnCompleted},
-		{"failed", queue.Failed, true, nil, queue.TurnFailed},
-		{"canceled", queue.Cancelled, true, nil, queue.TurnCanceled},
+		{"working", queue.Running, false, queue.TurnWorking},
+		{"completed", queue.Finished, true, queue.TurnCompleted},
+		{"failed", queue.Failed, true, queue.TurnFailed},
+		{"canceled", queue.Cancelled, true, queue.TurnCanceled},
 	} {
 		j := queue.Job{Kind: queue.KindTurn, Turn: "t_1", State: c.jobState}
 		if c.ended {
 			j.Ended = &ended
 		}
 		rec := store.Turn{ID: "t_1", State: store.TurnWorking}
-		if got := a.view(rec, &j, c.held).State; got != c.want {
+		if got := a.view(rec, &j).State; got != c.want {
 			t.Errorf("%s: the turn reads %s, want %s", c.name, got, c.want)
-		}
-		if got := jobState(j, c.held); got != c.want {
-			t.Errorf("%s: its session reads %s, want %s", c.name, got, c.want)
 		}
 	}
 }

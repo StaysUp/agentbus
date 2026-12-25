@@ -62,8 +62,8 @@ type IntegrationList struct {
 // IntegrationState is whether an integration is ready.
 type IntegrationState struct {
 	Ready     bool   `json:"ready" doc:"Its calls can go: all its package needs is met, such as its secret, and the last answer that says so, in the record, shows the service took it. That is the read of its tools when its secret was set, or any call since. With an MCP server and no such answer yet, it is not ready, and why says it has not been checked. One with no MCP server has nothing to check it with, so it is ready until a call shows otherwise."`
-	Why       string `json:"why,omitempty" doc:"When not ready: why, in words for the person, such as that its secret is not set, with how to get one, that a runner lacks what its package needs, that the service refused the token (401), could not be reached or has not been checked yet. A Copy or Sandbox turn, which may not know which secrets are set, reads the same words whatever the reason; one whose key lets it use the integration still learns how each of its calls ended."`
-	SecretSet *bool  `json:"secret_set,omitempty" doc:"Its secret is saved. Absent when it takes none, and for a Copy or Sandbox turn, which may not know which secrets are set."`
+	Why       string `json:"why,omitempty" doc:"When not ready: why, in words for the person, such as that its secret is not set, with how to get one, that a runner lacks what its package needs, that the service refused the token (401), could not be reached or has not been checked yet. A Copy turn, which may not know which secrets are set, reads the same words whatever the reason; one whose key lets it use the integration still learns how each of its calls ended."`
+	SecretSet *bool  `json:"secret_set,omitempty" doc:"Its secret is saved. Absent when it takes none, and for a Copy turn, which may not know which secrets are set."`
 }
 
 // IntegrationPackage is one integration a person can add.
@@ -112,7 +112,7 @@ type IntegrationFrom struct {
 const (
 	noIntegrations    = "this service keeps no integrations: it is not control"
 	noIntegration     = "no such integration"
-	integrationAuthor = "Adding one is createIntegration and removing one removeIntegration, both at permissions, on Integration::<name>: an ordinary line of the caller's key decides, for a turn as for an API key. A Copy or Sandbox turn holds no permissions."
+	integrationAuthor = "Adding one is createIntegration and removing one removeIntegration, both at permissions, on Integration::<name>: an ordinary line of the caller's key decides, for a turn as for an API key. A Copy turn holds no permissions."
 	integrationDoc    = "An integration is another service an agent reaches through AgentBus's tools edge on control: its MCP server's tools, served as <integration>_<tool> beside AgentBus's own, and optionally paths of an HTTP API, and its git repositories for git itself, passed through as they are. " +
 		"It takes two steps: add it from its package (POST /api/v0/integrations), then set its secret (PUT /api/v0/secrets/integration/<name>). Its package fixes where its calls go: no request names an address, and a service at another address is another package. What it may reach is the service's to say, by the token's own rights: AgentBus copies none of that. Control adds the secret to each call: AgentBus gives it to no turn, and writes it to no event, log or file but its secret store. The service holds it too, and one that handed it back in a changed form would not be caught. Git's answers are passed on unread: a service that wrote the token into its own git answer would hand it to the turn. So add only a service you trust with it. " +
 		"Who may use it is each key's to say, by the action use on Integration::<name>, or a level on it; the integration holds no list of agents. Each tool, path and git request has a kind, from the package: read, write, send or delete, and is decided at that level, so a key that forbids send lists no sending tool and calls none. A key that names no line on it keeps what the key above it holds. A call is let through or refused at once, never held for a person, and a refusal is recorded as action.refused with the line. The rules in Settings decide none of it. " +
@@ -316,7 +316,7 @@ func (a *API) addable(c *caller) []IntegrationPackage {
 }
 
 // seesSecrets says c may know which secrets are set: one whose policy lets it
-// list them (GET /api/v0/secrets), so a Copy or Sandbox turn is not told here
+// list them (GET /api/v0/secrets), so a Copy turn is not told here
 // either.
 func seesSecrets(c *caller) bool { return c.Decide(policy.Ask{Action: "listSecrets"}).Allow }
 

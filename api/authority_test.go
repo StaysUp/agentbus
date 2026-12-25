@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -46,44 +45,6 @@ func rulesEnv(t *testing.T, grants map[string]run.Grant) (*env, *settings.DB) {
 	return &env{srv: srv, api: a, store: st, port: port}, db
 }
 
-// setTools sets the tool:* rule of db's policy: allowed, or refused.
-func setTools(t *testing.T, db *settings.DB, on bool) settings.Version {
-	t.Helper()
-	p, _, err := db.Policy()
-	if err != nil {
-		t.Fatal(err)
-	}
-	p.Allow = slices.DeleteFunc(p.Allow, func(s string) bool { return s == "tool:*" })
-	p.Forbid = slices.DeleteFunc(p.Forbid, func(s string) bool { return s == "tool:*" })
-	if on {
-		p.Allow = append(p.Allow, "tool:*")
-	} else {
-		p.Forbid = append(p.Forbid, "tool:*")
-	}
-	if _, _, err := db.SetPolicy(p, settings.Any); err != nil {
-		t.Fatal(err)
-	}
-	snap, err := settings.Read(db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return snap.PolicyVersion
-}
-
-// keep keeps db's policy as it is now, as a turn's start does, and says its
-// version.
-func keep(t *testing.T, db *settings.DB) settings.Version {
-	t.Helper()
-	snap, err := settings.Read(db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := settings.Keep(db, snap.Policy, snap.PolicyVersion); err != nil {
-		t.Fatal(err)
-	}
-	return snap.PolicyVersion
-}
-
 func callAs(t *testing.T, e *env, tok, method, path, body string) (int, string) {
 	t.Helper()
 	var r *http.Request
@@ -96,45 +57,6 @@ func callAs(t *testing.T, e *env, tok, method, path, body string) (int, string) 
 	r.Header.Set("Authorization", "Bearer "+tok)
 	resp, out := do(t, r)
 	return resp.StatusCode, out
-}
-
-const toolsList = `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`
-
-// O2.4: a turn's calls to the API follow the rules the turn took at its start.
-// A change of the permissions while it runs reaches the next turn, never it.
-func TestTurnCallsFollowItsOwnRules(t *testing.T) {
-	t.Parallel()
-	grants := map[string]run.Grant{}
-	e, db := rulesEnv(t, grants)
-	setTools(t, db, true)
-	started := keep(t, db) // a turn starts: tools on
-	grants["abr_running"] = run.Grant{Session: "s1", Turn: "t_run", Root: "s1", Rules: started}
-
-	setTools(t, db, false) // the person turns the tools off while it runs
-	next := keep(t, db)    // the next turn starts under that
-	grants["abr_next"] = run.Grant{Session: "s2", Turn: "t_next", Root: "s2", Rules: next}
-	// A turn from before rules were kept names none: it follows the policy as
-	// it is now, as every turn did then.
-	grants["abr_old"] = run.Grant{Session: "s3", Turn: "t_old", Root: "s3"}
-
-	if code, out := callAs(t, e, "abr_running", "POST", "/api/v0/mcp", toolsList); code != 200 {
-		t.Errorf("the running turn lost the tools it started with: %d %s", code, out)
-	}
-	for _, tok := range []string{"abr_next", "abr_old"} {
-		if code, out := callAs(t, e, tok, "POST", "/api/v0/mcp", toolsList); code != 403 || !strings.Contains(out, "AgentBus tools is off") {
-			t.Errorf("%s: the tools are off for it: %d %s", tok, code, out)
-		}
-	}
-	// Rules no longer kept refuse the turn's requests: nothing is decided by
-	// other rules in their place.
-	grants["abr_lost"] = run.Grant{Session: "s4", Turn: "t_lost", Root: "s4", Rules: "not-kept"}
-	if code, _ := callAs(t, e, "abr_lost", "POST", "/api/v0/mcp", toolsList); code != http.StatusServiceUnavailable {
-		t.Errorf("rules not kept: %d, want 503", code)
-	}
-	// The owner's own token is held to no rule.
-	if code, _ := callAs(t, e, token, "POST", "/api/v0/mcp", toolsList); code != 200 {
-		t.Errorf("the owner's tool list: %d", code)
-	}
 }
 
 // O2.2: every grant names the record's owner, the owner's token's and an
@@ -242,7 +164,7 @@ func TestTurnTokenDocs(t *testing.T) {
 	for i := range routes {
 		rt := &routes[i]
 		ops[rt.op] = true
-		if rt.public || rt.self || rt.at == atControl || !forEveryTurn(rt) || rt.toolsSwitch && rt.op != "mcp" {
+		if rt.public || rt.self || rt.at == atControl || !forEveryTurn(rt) {
 			continue
 		}
 		if turnTokenDoc[rt.op] == "" && !strings.Contains(rt.doc, "turn token") {
@@ -373,7 +295,6 @@ var agentRefusals = map[string]string{
 	`API.runnerLogin: "a machine asks to join only with agentbus join, not from a web page"`:   limNoAgent,
 	// The door: a route's own switch (limits.route: AgentBus tools), a class the
 	// grant lacks (admin), and where the route acts.
-	`API.allow: msg`:  limBrake,
 	`API.within: msg`: limPass,
 	// A key's policy, changed by a key that may not, or to more than there is
 	// to give (DESIGN_policy.md, section 6), a turn's too: its key's.
@@ -387,11 +308,10 @@ var agentRefusals = map[string]string{
 	`API.askOf: turnSessionRefused`:  limWhere, // a turn named in two sessions at once
 	`API.within: turnStopRefused`:    limWhere,
 	`API.within: turnWriteRefused`:   limOwn,
-	// mayApply: a Copy or Sandbox turn never applies (limit 1); a Direct turn
+	// mayApply: a Copy turn never applies (limit 1); a Direct turn
 	// outside a workspace its session made, while Agents may apply is off
 	// (limit 2).
 	`agentLimits.Holds: why`: limWhere,
-	`agentLimits.route: turnSwitchedOff("use the agentbus MCP tools", "AgentBus tools")`: limBrake,
 	// Asking and its results.
 	`API.askChecks: msg`:                        limPass,
 	`API.askChecks: turnNoSession`:              limWhere, // no session named: nowhere to run
@@ -419,7 +339,6 @@ var agentRefusals = map[string]string{
 	`API.workspaceAuthority: agentDirectRefused`:                               limWhere,
 	// A Sandbox agent that made a Copy workspace would work on without the
 	// person's permission rules: it would take its own brakes off.
-	`API.workspaceAuthority: agentCopyRefused`:    limOwn,
 	`API.workspaceAuthority: agentFolderRefused`:  limWhere,
 	`API.workspaceAuthority: agentMachineRefused`: limWhere,
 	`API.workspaceAuthority: agentNoWorkspace`:    limWhere,
@@ -433,10 +352,8 @@ var agentRefusals = map[string]string{
 	`API.sessionReviews: reviewsUnread`:           limWhere,   // a review grants nothing its asker does not hold
 	`API.createForkWorkspace: fromNowTurns`:       limNoAgent, // the main token has no turn whose copy to record
 	// A shell turn (run_command): what POST /api/v0/commands held a command to.
-	`API.shellTurn: commandLimitUnknown`:                    limWhere,
-	`API.shellTurn: commandNoStart`:                         limWhere,
-	`API.shellTurn: commandRefusedPrefix + quoteRule(rule)`: limBrake,
-	`API.shellTurn: commandNeedsPerson`:                     limBrake,
+	`API.shellTurn: commandLimitUnknown`: limWhere,
+	`API.shellTurn: commandNoStart`:      limWhere,
 	// Commands an agent hands to AgentBus (H1).
 	`refuseLimit: commandBeyondTurn + limit`: limWhere,   // the turn's shell wall the command would leave
 	`API.askUpdate: updateOnlyTurns`:         limNoAgent, // the main token and the turns token: no turn of their own to update
@@ -465,7 +382,7 @@ func TestAgentRefusalsAreTheThree(t *testing.T) {
 		if rt.public || rt.self {
 			continue
 		}
-		// atControl is every workspace, which no Copy or Sandbox agent
+		// atControl is every workspace, which no Copy agent
 		// reaches: on a route below permissions it would refuse it outright.
 		if forEveryTurn(&rt) && rt.at == atControl {
 			t.Errorf("%s %s: an agent may call it but the route acts at control, so every agent is refused; say where it acts", rt.method, rt.path)
@@ -482,7 +399,7 @@ func TestAgentMayWhatOwnerMay(t *testing.T) {
 		"abr_copy":   {Session: "s_asker", Turn: "t_copy", Root: "s_asker"},
 		"abr_direct": {Session: "s_d", Turn: "t_direct", Root: "s_d"},
 	}
-	e, db := rulesEnv(t, grants)
+	e, _ := rulesEnv(t, grants)
 	seedReach(t, e.store)
 	may := func(tok, method, path, body string) string {
 		t.Helper()
@@ -529,7 +446,7 @@ func TestAgentMayWhatOwnerMay(t *testing.T) {
 	// version, settings and approvals.
 	may("abr_copy", "PATCH", "/api/v0/sessions/s_mine", `{"title":"named by a turn","archived":false}`)
 	may("abr_copy", "POST", "/api/v0/events", `{"kind":"x.prog.note","session":"s_mine"}`)
-	for _, path := range []string{"/api/v0/tools", "/api/v0/runners", "/api/v0/version", "/api/v0/settings/permissions",
+	for _, path := range []string{"/api/v0/tools", "/api/v0/runners", "/api/v0/version", "/api/v0/settings",
 		"/api/v0/settings", "/api/v0/approvals", "/api/v0/folders"} {
 		may("abr_copy", "GET", path, "")
 	}
@@ -570,36 +487,15 @@ func TestAgentMayWhatOwnerMay(t *testing.T) {
 	// session made.
 	refused("abr_copy", "POST", "/api/v0/workspaces/ws_made/apply", "{}", turnApplyWalled)
 	may("abr_direct", "POST", "/api/v0/workspaces/ws_dmade/apply", "{}")
-	// Limit 2, the owner's brakes: a Direct agent's apply of a copy its
-	// session did not make waits for the switch, read at the turn's start;
-	// the tools switch closes the tool routes.
-	refused("abr_direct", "POST", "/api/v0/workspaces/ws_e/apply", "{}", "Agents may apply is off")
-	p, _, err := db.Policy()
-	if err != nil {
-		t.Fatal(err)
-	}
-	on := true
-	p.AgentAPI.Apply = &on
-	if _, _, err := db.SetPolicy(p, settings.Any); err != nil {
-		t.Fatal(err)
-	}
-	grants["abr_dapply"] = run.Grant{Session: "s_d", Turn: "t_dapply", Root: "s_d", Rules: keep(t, db)}
-	may("abr_dapply", "POST", "/api/v0/workspaces/ws_e/apply", "{}")
-	// The switch never lets a Copy agent apply: its mode decides.
-	grants["abr_apply"] = run.Grant{Session: "s_asker", Turn: "t_apply", Root: "s_asker", Rules: keep(t, db)}
-	refused("abr_apply", "POST", "/api/v0/workspaces/ws_made/apply", "{}", turnApplyWalled)
-	setTools(t, db, false)
-	grants["abr_notools"] = run.Grant{Session: "s_asker", Turn: "t_nt", Root: "s_asker", Rules: keep(t, db)}
-	refused("abr_notools", "POST", "/api/v0/mcp", toolsList, "AgentBus tools is off")
+	// One its session did not make is the person's to apply.
+	refused("abr_direct", "POST", "/api/v0/workspaces/ws_e/apply", "{}", turnApplyOthers)
 
-	// Limit 3, never its own brakes: no settings, saved agents, tools,
-	// runners, keys, sign-ins or approvals, from a Copy agent. A Direct
+	// Limit 2, never its own brakes: no saved agents, tools, runners, keys or
+	// sign-ins, from a Copy agent. A Direct
 	// agent holds the person's grant: each passes its door, and what follows
 	// is the route's.
 	for _, tok := range []string{"abr_copy", "abr_direct"} {
 		for _, c := range [][3]string{
-			{"PUT", "/api/v0/settings/permissions", "{}"},
-			{"PATCH", "/api/v0/settings/permissions", "{}"},
 			{"POST", "/api/v0/agents", "{}"},
 			// A package grants nothing: an agent made from one passes the
 			// same door as any create.
@@ -611,7 +507,6 @@ func TestAgentMayWhatOwnerMay(t *testing.T) {
 			{"GET", "/api/v0/subscriptions", ""},
 			{"PUT", "/api/v0/secrets/model/anthropic", `{"value":"FAKE-copy-turn-secret-0123456789"}`},
 			{"DELETE", "/api/v0/secrets/model/anthropic", ""},
-			{"POST", "/api/v0/approvals/ap_1", `{"decision":"once"}`},
 		} {
 			if tok == "abr_direct" {
 				may(tok, c[0], c[1], c[2])

@@ -9,7 +9,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"sort"
 	"strings"
 )
 
@@ -72,18 +71,6 @@ func (f flat) policy() (Policy, error) {
 	return p, nil
 }
 
-// overlayOf is what p changes from base: the keys whose value differs.
-func overlayOf(base, p Policy) flat {
-	b, q := flatten(base), flatten(p)
-	out := flat{}
-	for k, v := range q {
-		if !bytes.Equal(b[k], v) {
-			out[k] = v
-		}
-	}
-	return out
-}
-
 // applyOverlay is base with o on top. Keys base does not have are ignored.
 func applyOverlay(base Policy, o flat) (Policy, error) {
 	f := flatten(base)
@@ -93,19 +80,6 @@ func applyOverlay(base Policy, o flat) (Policy, error) {
 		}
 	}
 	return f.policy()
-}
-
-// changedKeys are the keys whose value differs between a and b, sorted.
-func changedKeys(a, b Policy) []string {
-	fa, fb := flatten(a), flatten(b)
-	var out []string
-	for k, v := range fb {
-		if !bytes.Equal(fa[k], v) {
-			out = append(out, k)
-		}
-	}
-	sort.Strings(out)
-	return out
 }
 
 // policyVersion names the policy p, for an ETag.

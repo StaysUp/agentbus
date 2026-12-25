@@ -12,7 +12,7 @@ import (
 )
 
 // The description takes the body of a new agent, and of an edit, exactly when
-// the service does: a create needs mode (one of direct, copy or sandbox), and
+// the service does: a create needs mode (direct or copy), and
 // an edit takes those three or keeps the agent's mode when mode is omitted,
 // empty or null.
 func TestOpenAPIAgentBodiesMatchTheService(t *testing.T) {
@@ -35,7 +35,7 @@ func TestOpenAPIAgentBodiesMatchTheService(t *testing.T) {
 		{"POST", `null`, http.StatusBadRequest, ""},
 		{"POST", `{"name":"Four","harness":"claude","access":"subscription","mode":"direct"}`, http.StatusCreated, "direct"},
 		{"POST", `{"name":"Five","harness":"claude","access":"subscription","mode":"copy"}`, http.StatusCreated, "copy"},
-		{"POST", `{"name":"Six","harness":"claude","access":"subscription","mode":"sandbox"}`, http.StatusCreated, "sandbox"},
+		{"POST", `{"name":"Six","harness":"claude","access":"subscription","mode":"sandbox"}`, http.StatusBadRequest, ""},
 		{"PUT", `{"name":"Lead","harness":"claude","access":"subscription"}`, http.StatusOK, "direct"},
 		{"PUT", `{"name":"Lead","harness":"claude","access":"subscription","mode":""}`, http.StatusOK, "direct"},
 		{"PUT", `{"name":"Lead","harness":"claude","access":"subscription","mode":null}`, http.StatusOK, "direct"},

@@ -1,60 +1,15 @@
 package runner
 
-// The runner's gateway holds a reply at an Ask and learns the decision by
-// polling control's record through the runner protocol (gateway/hold.go,
-// jobs/decision.go). The gateway is shared across turns, so the Decider maps
-// the held reply's turn to the attempt running it, then reads that attempt's
-// decision — scoped to the runner's own current attempt. agentbus up's built-in
-// runner polls its own control over loopback; a remote runner polls control
-// over the network. One code path (his call, 2026-11-18).
+// What the runner knows of its running attempts by their turns: its gateway asks
+// it whose a call is.
 
 import (
-	"context"
-	"net/http"
-	"net/url"
-	"strconv"
-
 	"github.com/staysup/agentbus/harness"
-	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
 )
 
-// Decider returns the runner's gateway decider. It satisfies gateway.Decider
-// without this package importing gateway, so main wires it with g.SetDecider.
-func (r *Runner) Decider() *Decider { return &Decider{r: r} }
-
-// Decider resolves a held reply's turn to the attempt running it and reads that
-// attempt's decision from control.
-type Decider struct{ r *Runner }
-
-// Decided reports whether the approval the gateway is holding for turn was
-// answered, and how. A turn with no current attempt of this runner, or any read
-// error, is "not yet decided", so a hold is never released or refused on a poll
-// the runner cannot ground in its own current attempt: it keeps holding until a
-// later poll succeeds or the 60 s timeout ends it.
-func (d *Decider) Decided(ctx context.Context, turn, approval string) (allow, decided bool, err error) {
-	at := d.r.attemptForTurn(turn)
-	if at == nil {
-		return false, false, nil
-	}
-	u := at.path("decision") + "?number=" + strconv.Itoa(at.a.Number) + "&approval=" + url.QueryEscape(approval)
-	var out jobs.AttemptDecision
-	status, err := call(ctx, d.r.client(), u, d.r.token, nil, &out)
-	if err != nil || status != http.StatusOK {
-		return false, false, err
-	}
-	switch out.State {
-	case jobs.DecisionAllowed:
-		return true, true, nil
-	case jobs.DecisionRefused:
-		return false, true, nil
-	default:
-		return false, false, nil
-	}
-}
-
-// registerAttempt records a running attempt by its turn, so the Decider can
-// find it; unregisterAttempt removes it at the turn's end. A turn runs one
+// registerAttempt records a running attempt by its turn, so what a gateway or a
+// note asks of the turn finds it; unregisterAttempt removes it at the turn's end. A turn runs one
 // attempt at a time, so by-turn is enough; a retry replaces the earlier one,
 // and unregister removes only its own entry.
 func (r *Runner) registerAttempt(at *attempt) {
@@ -87,23 +42,6 @@ func (r *Runner) attemptForTurn(turn string) *attempt {
 	r.attemptsMu.Lock()
 	defer r.attemptsMu.Unlock()
 	return r.attempts[turn]
-}
-
-// ScopeApproval scopes a raised approval's local id to the attempt running turn,
-// as <attempt>.<local> (gateway.SetApprovalScope). So the id names its one
-// owning attempt, and control binds every approval to the attempt that raised
-// it. A turn with no current attempt leaves the local id alone — control then
-// refuses it as unscoped, which is correct: an approval with no attempt to own
-// it is not one a person should answer for a runner.
-func (r *Runner) ScopeApproval(turn, localID string) string {
-	at := r.attemptForTurn(turn)
-	if at == nil {
-		return localID
-	}
-	// The attempt id is t_<hex> (no '-'), so '-' is an unambiguous prefix
-	// separator, and the composite stays within the id charset the client
-	// approvals route accepts ([A-Za-z0-9_-]).
-	return at.a.ID + "-" + localID
 }
 
 // CallOwner says whether a model call on the path of session's turn, carrying

@@ -12,7 +12,6 @@ import (
 	"sync"
 	"testing"
 	"testing/fstest"
-	"time"
 
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
@@ -22,7 +21,6 @@ import (
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
-	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -120,21 +118,12 @@ func (f *fakeService) sent() []string {
 	return append([]string(nil), f.gitSent...)
 }
 
-// integrationEnv is a tool gate env with an integrations store, a secret
-// store with no secret kept, a fake service, a Copy turn
-// (mcpWriteTok) and a Direct turn (intDirectTok). Its Settings rules ask for the
-// push and forbid the tool and the read, and decide none of them.
+// integrationEnv is an API with an integrations store, a secret store with no
+// secret kept, a fake service, a Copy turn (mcpWriteTok) and a Direct turn
+// (intDirectTok).
 func integrationEnv(t *testing.T) (*env, *fakeService) {
 	t.Helper()
-	return integrationEnvWith(t, 50*time.Millisecond, func(p *settings.Policy) {
-		p.Ask, p.Forbid = []string{"tool:gh_git_push"}, []string{"tool:gh_get_me", "tool:gh_git_read"}
-	})
-}
-
-// integrationEnvWith is integrationEnv with its hold timeout and rules.
-func integrationEnvWith(t *testing.T, timeout time.Duration, shape func(*settings.Policy)) (*env, *fakeService) {
-	t.Helper()
-	e := toolGateEnv(t, timeout, 0, shape)
+	e := mcpEnv(t)
 	e.api.cfg.RunnerTokens = fakeTurns(e.store, map[string]run.Grant{
 		mcpWriteTok:  {Session: "s1", Turn: "t_1", Root: "s1"},
 		intDirectTok: {Session: "s_d", Turn: "t_direct", Root: "s_d", Policy: policy.Of(policy.Direct)},
@@ -258,7 +247,7 @@ func intEvents(t *testing.T, e *env, kinds ...event.Kind) []event.Event {
 	return out
 }
 
-// A Copy or Sandbox turn has no permissions, so it neither adds nor removes an
+// A Copy turn has no permissions, so it neither adds nor removes an
 // integration. Removing one removes its secret, so one added again needs it set
 // again.
 func TestACopyTurnNeverChangesAnIntegration(t *testing.T) {

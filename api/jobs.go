@@ -5,9 +5,9 @@ package api
 // and are described from it.
 
 import (
-	"github.com/staysup/agentbus/blobs"
 	"net/http"
 
+	"github.com/staysup/agentbus/blobs"
 	"github.com/staysup/agentbus/integration"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
@@ -115,7 +115,7 @@ var runnerRoutes = []route{
 	{method: "GET", path: "/api/v0/runner/settings", op: "runnerSettings",
 		tag:     "Runners",
 		summary: "Read a turn's settings",
-		doc: "The policy, read fresh, as GET /api/v0/settings/permissions sends it. " +
+		doc: "The values the settings keep (home_files, the history budget, the put-away minutes), read fresh. " +
 			"A runner reads them before each turn it starts, so every runner follows the server's settings, never its own files. " +
 			"When they cannot be had (a server that cannot be reached, stored settings that cannot be used, or a server too old to serve this route), the turn does not start: the job fails with reason setup and its result says why. " +
 			"A runner never falls back to a policy it read before, since a forbid rule just added on the server must hold. The reply carries settings_version, which the turn records on its turn.started.",
@@ -211,29 +211,15 @@ var runnerRoutes = []route{
 			"Each event names the job's turn as turn, or, only on a probe (the harness's own check, such as Claude Code's quota call), no turn and the job's turn as run. " +
 			"At most 500 events a call. One rule decides who records a call: the gateway that sends it to the vendor. " +
 			"For an attempt on its tool's own login, the runner's gateway sent every call, so the runner sends every event of them, plan readings and probes included. " +
-			"For any other attempt, control's relay carried the calls and recorded them, so a runner that holds no secret leaves out every event of a model call (one with an exchange) except the few only its own gateway makes: tool.refused, replay.failed, history.shortened, history.compacted, call.refused, approval.requested and approval.decided. " +
+			"For any other attempt, control's relay carried the calls and recorded them, so a runner that holds no secret leaves out every event of a model call (one with an exchange) except the few only its own gateway makes: tool.refused, replay.failed, history.shortened, history.compacted and call.refused. " +
 			"A runner keeps sending the attempt's record until control holds it all, after the attempt ended too (a call that outlasted the turn's end, or a runner that stopped mid-turn and started again): control takes a batch from the runner that ran the attempt, current or ended; another runner's gets 404, a wrong number 409. " +
 			"Once the attempt ended, control holds the turn's run and its end, so it stores only a call's events (those with an exchange) and leaves the rest of the batch out: a run.ended sent after the end is not stored. " +
-			"An approval.requested or approval.decided is bound to the attempt that raised it: control scopes its id to this attempt, whatever the runner sent, and a runner may record only a refusal, never an allow (a person's allow is control's own). " +
 			"Every event must be of the session control assigned the job: a turn job's session, or for a review the one control named when it made the job. " +
 			"Control stores a turn's run.ended only after the relay has recorded the turn's calls; it waits at most 5 seconds, then stores it with unsettled true. " +
 			"When a turn's job has ended and the runner's run.ended never arrived, control writes it, unsettled, from the job's result; the record keeps one run.ended per run, so the runner's own, sent first, wins. " +
 			"A record batch answered 5xx three times is given up: the runner's finish goes, and control closes the run whose end it did not get.",
 		body:    jobs.RecordBatch{},
 		replies: []reply{ok(200, jobs.RecordAck{}, "Stored."), badRequest, noAttempt, staleReply, storeFailed},
-		self:    true, serve: jobsRoute},
-	{method: "GET", path: "/api/v0/runner/attempts/{id}/decision", op: "attemptDecision",
-		idDoc:   "The attempt id, from take. Another shape gets 404.",
-		tag:     "Attempts",
-		summary: "Read a held approval's decision",
-		doc: "The decision read a holding gateway polls for H1 (0.6.1): with number (the current attempt) and approval (the held reply's id), " +
-			"it answers {\"state\": pending | allowed | refused} from control's record, the same for a built-in and a remote runner. The gateway polls about once a second. Scoped to the runner's own current attempt: an approval " +
-			"not scoped to this attempt reads pending, never another turn's answer. An allow releases the held call so the agent runs it in the same turn; a refusal, or no answer in 60 seconds, refuses it, and no continuation turn is started. " +
-			"Added in 0.6.1 without a protocol change: a runner refuses a control older than itself, so one that holds an Ask always meets a control that serves this read.",
-		query: []param{
-			{name: "number", required: true, integer: true, min: 1, doc: "The current attempt's number, from take."},
-			{name: "approval", required: true, doc: "The id of the held approval."}},
-		replies: []reply{ok(200, jobs.AttemptDecision{}, "The approval's state."), badRequest, noAttempt, staleReply, storeFailed},
 		self:    true, serve: jobsRoute},
 	{method: "POST", path: "/api/v0/runner/attempts/{id}/read", op: "readAttemptHistory",
 		idDoc:   "The attempt id, from take. Another shape gets 404.",

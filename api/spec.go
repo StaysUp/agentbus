@@ -13,7 +13,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"github.com/staysup/agentbus/agents"
 	"net/http"
 	"reflect"
 	"slices"
@@ -21,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/staysup/agentbus/agents"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3gen"
@@ -41,7 +42,7 @@ const specIntro = "agentbus runs on your machine, between your coding agents and
 	"This document is generated from the code at startup, and it is the contract. " +
 	"A short guide for coding agents is at `/docs/llms.txt`.\n\n" +
 	"- `agentbus up` runs turns on this machine. `agentbus server` queues them for runners on other machines. " +
-	"A runner's own service starts no turns (404) and keeps no settings of its own (409 on a change).\n" +
+	"A runner's own service starts no turns (404).\n" +
 	"- Three nouns: an agent is a saved setup, a session is a conversation, and a turn is one message, its reply and its changes. " +
 	"Every action is on a turn: start, stop, diff, apply, review and its model calls.\n" +
 	"- Every request but this document sends `Authorization: Bearer <token>`: the file `token` in the data folder. Never put it in a URL. " +
@@ -51,9 +52,9 @@ const specIntro = "agentbus runs on your machine, between your coding agents and
 	"- A turn started by `POST /api/v0/turns` gets its own token, in its agent CLI's environment as `AGENTBUS_TOKEN`, the same for every agent, so a shell the agent starts can read it too; " +
 	"beside it, `AGENTBUS_URL` is this service's address as the turn's runner reaches it (never plain http to a host off the runner's machine), to which a turn joins a path the API hands it, such as an integration's `remote`; " +
 	"its harness's client of the tool server (`POST /api/v0/mcp`) sends it. An agent reaches AgentBus through tools only, the apps and `call_api`, which makes one call on this API with the turn's token. " +
-	"What any token may do is decided by one function, for keys and turns alike: by the lines of the key it acts with and of every key above it (made_by), from the root key down. A key's allow list keeps only what it names (absent, it keeps everything above it; empty, nothing), a forbid takes away and wins. A turn acts with its agent's own key, whoever asked for it, with the lines that key had when the turn started, so a change reaches the agent's next turn; a Copy or Sandbox turn has no permissions besides. A refusal is a 403 with the action, the object, the line that refused, whose act it was (side) and the keys that decided (chain), and one `action.refused` event says the same. " +
-	"A line on a session holds for everything in it: its turns, their record, diff, changes and stop, its events, its held calls, the ons it watches or is delivered, and the workspace that holds it. All of them are decided on the session, once. Starting a turn is decided on its agent, in a session that goes on too. A list or the event stream leaves out what it may not read; a named one is refused. " +
-	"Where a turn reaches is still its mode's: a Copy or Sandbox turn reaches its own workspace and the workspaces its session made, and never applies; the owner's command and tool rules hold every turn. " +
+	"What any token may do is decided by one function, for keys and turns alike: by the lines of the key it acts with and of every key above it (made_by), from the root key down. A key's allow list keeps only what it names (absent, it keeps everything above it; empty, nothing), a forbid takes away and wins. A turn acts with its agent's own key, whoever asked for it, with the lines that key had when the turn started, so a change reaches the agent's next turn; a Copy turn has no permissions besides. A refusal is a 403 with the action, the object, the line that refused, whose act it was (side) and the keys that decided (chain), and one `action.refused` event says the same. " +
+	"A line on a session holds for everything in it: its turns, their record, diff, changes and stop, its events, the ons it watches or is delivered, and the workspace that holds it. All of them are decided on the session, once. Starting a turn is decided on its agent, in a session that goes on too. A list or the event stream leaves out what it may not read; a named one is refused. " +
+	"Where a turn reaches is still its mode's: a Copy turn reaches its own workspace and the workspaces its session made, and never applies. No call waits for a person: it is allowed or refused at once. " +
 	"Every operation names its level in `x-agentbus-level`: read, write, delete, send or permissions, and in `x-agentbus-session` how it finds the session it is decided on: path (its {id} is the session), turn (its {id} is a turn, in its session), query (the session query; without one, each item), body (the body or the record names it), items (each item of a list), workspace (its {id} is a workspace: every session in it), or none. " +
 	"An operation that carries calls of their own (the tool server, a machine action, an integration's paths) is at read and says `x-agentbus-level-per-call`: each call is decided by its own. " +
 	"Any turn sends work only to its own session and the sessions in its branch: those its session opened, and those below them. Each operation says what a turn token may do there. " +
@@ -86,27 +87,26 @@ var (
 	docStop    = "A turn token may stop any turn in a session it may read. " + turnReads
 	docAnyRead = "A turn token may call this too."
 	docChanges = "A turn token may preview the changes of a workspace in its authority. " + turnWorkspaces
-	docApply   = "A Copy or Sandbox turn's token never applies (403): its work reaches the folder when the person, or a Direct turn, applies it. " +
-		"A Direct turn's token applies a workspace its session made, and any other workspace in its authority when the Agents may apply switch is on in Settings (Permissions) (off by default). " + turnWorkspaces
+	docApply   = "A Copy turn's token never applies (403): its work reaches the folder when the person, or a Direct turn, applies it. " +
+		"A Direct turn's token applies a workspace its session made, and no other. Its key's lines may take that away (forbid applyWorkspace). " + turnWorkspaces
 	docNewSession   = "A turn token may open a session in a workspace in its authority (its own workspace when workspace is absent). " + turnWorkspaces
 	docRename       = "A turn token may rename a session it may read, and bring an archived one back with archived false. It never archives one: archived true, or closed true, answers 403 and changes nothing, a title sent with it included. " + turnReads
 	docWorkspace    = "A turn token may read a workspace in its authority. " + turnWorkspaces
 	docCopy         = "A turn token may call this for a workspace in its authority, such as a copy its session made. " + turnWorkspaces
-	docNewWorkspace = "A turn token may make a workspace whose mode is within its own policy (direct, then copy, then sandbox). " +
+	docNewWorkspace = "A turn token may make a workspace whose mode is within its own policy (direct, then copy). " +
 		"A Direct turn, which acts as its owner, any workspace on any machine, as an API key may. " +
-		"A Copy or Sandbox turn, on its own workspace's machine, only a copy of folders its own workspace holds, named by folder_ref (GET /api/v0/workspaces/{id} of its own workspace lists them), and a Sandbox turn only a sandbox one. " +
+		"A Copy turn, on its own workspace's machine, only a copy of folders its own workspace holds, named by folder_ref (GET /api/v0/workspaces/{id} of its own workspace lists them). " +
 		"Its session may then open sessions in the new workspace (POST /api/v0/sessions) and start their turns, read the new workspace's changes, " +
 		"and, for a Direct turn only, apply them."
 	docListSessions   = "A turn token may call this: it lists the sessions it may read. " + turnReads
 	docListCosts      = "A turn token may call this: it sums the sessions it may read. " + turnReads
 	docListWorkspaces = "A turn token may call this: it lists the workspaces in its authority. " + turnWorkspaces
-	docListApprovals  = "A turn token may call this: it lists the held calls of the sessions it may read. Only the owner answers one. " + turnReads
-	docListFolders    = "A turn token may call this: a Direct agent's lists every folder, as an API key's does; a Copy or Sandbox agent's lists only its own workspace's folders."
+	docListFolders    = "A turn token may call this: a Direct agent's lists every folder, as an API key's does; a Copy agent's lists only its own workspace's folders."
 	docHomeFiles      = "A turn token may call this only when its own workspace works in the folder as it is, for a folder of that machine: a machine's home is outside every copy."
 	docStream         = "A turn token may stream a session it may read: without session, its own is used. " + turnReads
 	docWriteEvent     = "A turn token may write into a session it may read; the event's origin names its turn. " + turnReads
 	docReadBrakes     = "A turn token may read this too. Only the owner changes it."
-	docTools          = "A turn token may call this: its list holds the tools its turn may call under permissions (none of them when tool:* is refused), " +
+	docTools          = "A turn token may call this: its list holds the tools its turn's key lets it call, " +
 		"and each call is checked by the operation it names."
 	// docIntegration: a call through an integration is its caller's key's to
 	// decide (integrations.go, useOf).
@@ -151,7 +151,6 @@ var turnTokenDoc = map[string]string{
 	"listSessions":       docListSessions,
 	"listCosts":          docListCosts,
 	"listWorkspaces":     docListWorkspaces,
-	"listApprovals":      docListApprovals,
 	"listFolders":        docListFolders,
 	"folderHomeFiles":    docHomeFiles,
 	"streamEvents":       docStream,
@@ -162,7 +161,6 @@ var turnTokenDoc = map[string]string{
 	"getRunner":          docReadBrakes,
 	"getVersion":         docAnyRead,
 	"getSettings":        docReadBrakes,
-	"getPermissions":     docReadBrakes,
 	"applyWorkspace":     docApply,
 	"createSession":      docNewSession,
 	"updateSession":      docRename,
@@ -181,11 +179,11 @@ var turnTokenDoc = map[string]string{
 // request tree decides no read.
 const turnReads = "A turn token reads the sessions of the workspaces in its authority: " +
 	"a Direct turn's, which acts as its owner, is every workspace; " +
-	"a Copy or Sandbox turn's is its own workspace and each workspace its session made."
+	"a Copy turn's is its own workspace and each workspace its session made."
 
 // turnWorkspaces is the one rule for which workspaces a turn token works in.
 const turnWorkspaces = "A turn token's authority, for a Direct turn, which acts as its owner, is every workspace; " +
-	"for a Copy or Sandbox turn, its own workspace and each workspace its session made."
+	"for a Copy turn, its own workspace and each workspace its session made."
 
 // askTimeLimit says how long a turn no person started may run.
 var askTimeLimit = "Each turn an agent or AgentBus starts has a time limit, " + strconv.Itoa(queue.AgentTurnMinutes) + " minutes unless the request names timeout_minutes: " +
@@ -211,10 +209,6 @@ var constraints = map[string]func(*openapi3.Schema){
 		s.Type = &openapi3.Types{"object"}
 	},
 
-	// The reply's type marks every key of the policy required. Its body
-	// may hold any of them (PolicyBody).
-	"PolicyBody": func(s *openapi3.Schema) { s.Required = nil },
-
 	"TurnRequest": closed,
 	// An agent's id, or its name (0.7.1): within an agent name's bounds.
 	"TurnRequest.agent":      func(s *openapi3.Schema) { minLength(1)(s); maxLength(agents.MaxName)(s) },
@@ -233,7 +227,7 @@ var constraints = map[string]func(*openapi3.Schema){
 	"AgentRequest":       closed,
 	"AgentRequest.mode": func(s *openapi3.Schema) {
 		s.Type = &openapi3.Types{"string", "null"}
-		s.Enum = []any{"", settings.ModeDirect, settings.ModeCopy, settings.ModeSandbox, nil}
+		s.Enum = []any{"", settings.ModeDirect, settings.ModeCopy, nil}
 	},
 	// A new agent needs name, harness, access and mode, or from: a package
 	// may give any of them, and the body's own fields lie over it.
@@ -272,7 +266,7 @@ var constraints = map[string]func(*openapi3.Schema){
 }
 
 func modeEnum(s *openapi3.Schema) {
-	s.Enum = []any{settings.ModeDirect, settings.ModeCopy, settings.ModeSandbox}
+	s.Enum = []any{settings.ModeDirect, settings.ModeCopy}
 }
 
 func init() {
@@ -737,11 +731,6 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewQueryParameter(q.name).
 				WithRequired(q.required).WithDescription(q.doc).WithSchema(s)})
 		}
-		if rt.versioned && rt.method != http.MethodGet {
-			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewHeaderParameter("If-Match").WithRequired(true).
-				WithDescription("The ETag of your GET, as it came, or * to replace whatever is there.").
-				WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}})})
-		}
 		if rt.body != nil {
 			ref, err := c.ref(rt.body)
 			if err != nil {
@@ -762,10 +751,8 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 					WithContent(openapi3.NewContentWithJSONSchema(&openapi3.Schema{}))}
 			case r.empty:
 				resp = &openapi3.ResponseRef{Value: openapi3.NewResponse().WithDescription(r.doc)}
-			case r.body == nil && !(rt.versioned && r.status == http.StatusServiceUnavailable):
-				resp = errorFor(r.status, r.doc, r.name)
 			case r.body == nil:
-				resp = errorReply(r.doc)
+				resp = errorFor(r.status, r.doc, r.name)
 			default:
 				ref, err := c.ref(r.body)
 				if err != nil {
@@ -773,12 +760,10 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 				}
 				resp = &openapi3.ResponseRef{Value: openapi3.NewResponse().WithDescription(r.doc).WithJSONSchemaRef(ref)}
 			}
-			if rt.versioned && (r.status == http.StatusOK || r.status == http.StatusServiceUnavailable) {
-				resp.Value.Headers = openapi3.Headers{"ETag": &openapi3.HeaderRef{Value: &openapi3.Header{Parameter: openapi3.Parameter{
-					Description: "The setting's version, quoted. Send it in If-Match to change the setting.",
-					Schema:      &openapi3.SchemaRef{Value: &openapi3.Schema{Type: &openapi3.Types{"string"}}}}}}}
-			}
 			if rt.versioned && r.status == http.StatusOK {
+				resp.Value.Headers = openapi3.Headers{"ETag": &openapi3.HeaderRef{Value: &openapi3.Header{Parameter: openapi3.Parameter{
+					Description: "The settings version, quoted.",
+					Schema:      &openapi3.SchemaRef{Value: &openapi3.Schema{Type: &openapi3.Types{"string"}}}}}}}
 				min := float64(0)
 				resp.Value.Headers[SettingsVersionHeader] = &openapi3.HeaderRef{Value: &openapi3.Header{Parameter: openapi3.Parameter{
 					Description: settingsVersionDoc,

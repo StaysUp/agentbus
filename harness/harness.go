@@ -94,12 +94,6 @@ type Info struct {
 	// so a command AgentBus runs for the turn would get more than the turn.
 	// Inside the wall (Turn.InWall) that sandbox is off.
 	OwnSandbox bool
-	// Unguarded: the gateway's guard does not read the shell commands of
-	// its API format (gateway/guard.go), so a forbid or an ask on a shell
-	// command could be only the harness's own rule, which a command in
-	// another shape passes, and it has no person to ask. A turn with one
-	// does not start, in any mode (Refusal).
-	Unguarded bool
 	// StatusArgs is its own sign-in status command: exit 0 signed in, 1
 	// not, unless ReadStatus reads its answer. Its output can name the
 	// account: only the fields Plan's Account lists are read, into a one-way
@@ -142,7 +136,7 @@ type Info struct {
 	// its config, and never a folder whose files run later outside a wall
 	// (hooks, plugins, a program it puts on PATH). Each is in a folder of
 	// the person's that a variable may move (StateDir), as the harness
-	// reads it. A Copy or Sandbox turn's wall lets every turn write each
+	// reads it. A turn's wall lets every turn write each
 	// harness's State, whatever its agent (a Claude turn may run codex
 	// exec), and nothing else of the person's (wall.Spec.State). A last
 	// part may hold "*" (Codex's logs_*.sqlite*); on Linux that part
@@ -211,18 +205,11 @@ type Info struct {
 	// through tools only (0.6.12); their replies still reach whoever asked.
 	ToolServer bool
 	// AlwaysOff is what of the harness's own AgentBus turns off on every
-	// turn, in every mode (Direct, Copy and Sandbox alike), as data: the
+	// turn, in every mode (Direct and Copy alike), as data: the
 	// harness's Args carries the deny of each one it keeps, and one it
 	// cannot keep (Kept false) is said on each of its turns' turn.started
 	// (Unkept). No setting changes it. GET /api/v0/harnesses lists it.
 	AlwaysOff []Off
-	// ToolRules are the tool rules (tool:<name>) the harness's own tools
-	// follow, as data: the one place that says which such rule a harness
-	// can apply, and how. A tool rule that no harness lists here and that
-	// names no AgentBus tool is refused when it is saved (control's rule
-	// check), and one stored before is listed as not applying. A harness
-	// with none follows no tool rule of its own.
-	ToolRules []ToolRule
 	// Replacements are the harness's own tools, or a mode of one, that a
 	// turn with the tool server does not get, because an AgentBus tool
 	// replaces them. A whole tool (no Field) is hidden: the harness's Args
@@ -292,43 +279,6 @@ type Info struct {
 	// Plan is how its vendor says plan usage, and how its status command
 	// names the account (plan.go). Nil: no plan usage is read.
 	Plan *Plan
-}
-
-// ToolRule is one tool rule a harness applies to its own tools
-// (Info.ToolRules).
-type ToolRule struct {
-	// Name is the rule's name after tool:, such as edit.
-	Name string
-	// Own are the harness's own tools the rule turns on or off, by the
-	// names the harness shows in its turns, such as Claude Code's Edit. A
-	// rule written with one of them (tool:Edit) never matches; the save
-	// check names Name in its place. Empty when the rule maps to a mode of
-	// the harness, not to tools (codex's sandbox).
-	Own []string
-	// Hold says the harness can hold one such call for a person, so an ask
-	// rule asks. False: the harness can only turn the tools on or off, and
-	// an ask would turn them off, as forbid does, so an ask rule on Name is
-	// refused when saved.
-	Hold bool
-	// Kept is where the harness's own flags keep the rule's tools off, so
-	// that a forbid of the rule holds. Where they do not, a turn the rule
-	// keeps off does not start (Refusal).
-	Kept Kept
-}
-
-// Kept is where a harness keeps a tool rule's tools off (ToolRule.Kept).
-// Everywhere else, with its checks on and outside the wall, every harness
-// does.
-type Kept struct {
-	// ChecksOff: also with its own permission checks off (Turn.NoChecks, a
-	// Copy turn).
-	ChecksOff bool
-	// InWall: also inside AgentBus's wall (Turn.InWall), where its own
-	// sandbox is off.
-	InWall bool
-	// Why is what a turn refused where they are not kept reads: which
-	// mode, and what to do instead.
-	Why string
 }
 
 // Off is one thing of a harness's own that AgentBus turns off on every turn
@@ -582,10 +532,6 @@ type Writes struct {
 	// Protect are the data folder's own files: the policy, the
 	// instructions, the saved agents and the tokens. No turn edits them.
 	Protect []string
-	// Withheld says Edit is empty because the turn's rules do not allow
-	// tool:edit, not because the harness left its folder out (Edit's why):
-	// a forbid of edits the harness must keep (Refusal).
-	Withheld bool
 }
 
 // Turn is what one turn's command line is built from.
@@ -597,13 +543,9 @@ type Turn struct {
 	ResumeID string
 	Model    string
 	Writes   Writes
-	// The lists of permissions.toml. Ask commands wait for a person: the
-	// gateway holds them (gateway/approvals.go), and claude lets them through
-	// its own rules as Allow does, so it does not refuse one after an allow.
-	Allow, Ask, Forbid []string
 	// Tools, when not empty, is the address of the turn's tool server:
-	// control's POST /api/v0/mcp, which serves the API as agentbus MCP tools
-	// ([agent_api] tools). The harness's client sends the turn's key from
+	// control's POST /api/v0/mcp, which serves the API as agentbus MCP tools.
+	// The harness's client sends the turn's key from
 	// its own environment (ToolsKeyEnv), so the key is in no argument.
 	// Never a settings file of the person's.
 	Tools string
@@ -625,19 +567,14 @@ type Turn struct {
 	// B12). Names only: never a server's settings, which may hold a token.
 	OwnServers []string
 	// InWall says AgentBus's own wall (package wall) holds every process of
-	// the turn, at any level (Copy or Sandbox): the harness's own sandbox is
+	// the turn. The harness's own sandbox is
 	// off, since macOS cannot build one Seatbelt sandbox inside another
 	// ("sandbox_apply: Operation not permitted", measured 2026-11-11 on macOS
-	// 13.0.1) and a nested bwrap weakens the outer one on Linux. It says
-	// nothing of the harness's permission checks: NoChecks does.
+	// 13.0.1) and a nested bwrap weakens the outer one on Linux. Its own
+	// permission checks are off too, outside the folder as well: nobody is
+	// there to answer one, and the wall is the limit. Outside the wall the
+	// harness keeps both, with every command allowed.
 	InWall bool
-	// NoChecks says the harness's own permission checks are off: every tool
-	// call is approved, outside the folder too. Only a Copy turn has it, since
-	// Copy has no allow or ask rules (his call, 2026-11-28; its forbids are
-	// the gateway's and the tool gate's, 2026-12-21) and its wall keeps
-	// its one promise. A Sandbox turn is in the wall and keeps every check:
-	// the harness maps the turn's rules as it does outside any wall.
-	NoChecks bool
 	// Access is how the turn's agent reaches its model: "" or
 	// Subscription, OpenRouter or API. A harness whose flags differ by
 	// access reads it (agy's provider).
@@ -757,9 +694,8 @@ type Harness interface {
 	// ResumeID reads one line of the child's stdout and returns the resume
 	// id so far: current, or the id that line names.
 	ResumeID(line []byte, current string) string
-	// Refuse says why a turn of t's settings cannot run on this harness,
-	// in words fit for the person, or "": a setting of permissions.toml it
-	// has no way to keep. Nothing is started or stored for a refused turn.
+	// Refuse says why turn t cannot run on this harness, in words fit for
+	// the person, or "". Nothing is started or stored for a refused turn.
 	Refuse(t Turn) string
 }
 
@@ -1512,68 +1448,4 @@ func HomeLoginEnv(info Info, home string, env []string) []string {
 		k, _, _ := strings.Cut(kv, "=")
 		return slices.Contains(unset, k)
 	}), set)
-}
-
-// Refusal is why a turn t cannot start on h, or "": the one check the
-// engine asks before a turn starts. The harness's own (Refuse) first, then
-// the rule for every harness alike, read from its declared abilities: a
-// harness that cannot keep a forbid where the turn runs refuses the turn,
-// in every mode (review 2 P2 4, as for the command forbids of 2026-12-21).
-// The edit rule is the one a turn's Writes carries: with no edit folder,
-// the harness's own flags must keep edits off (ToolRule.Kept), or the turn
-// does not start.
-func Refusal(h Harness, t Turn) string {
-	if why := h.Refuse(t); why != "" {
-		return why
-	}
-	info := h.Info()
-	if info.Unguarded {
-		// Tool and API rules are checked elsewhere (control and its tool
-		// gate); only a shell command's is the guard's.
-		for _, l := range []struct {
-			name string
-			list []string
-		}{{"forbid", t.Forbid}, {"ask", t.Ask}} {
-			if shellRules(l.list) {
-				return l.name + " in the Sandbox tab (Settings > Sandbox) is not enforced for " + info.Name + " yet; remove it, or use claude or codex"
-			}
-		}
-	}
-	if len(t.Writes.Edit) > 0 {
-		return ""
-	}
-	kept, ok := editKept(info)
-	switch {
-	case !ok:
-		return "" // no edit tools of its own to keep off
-	case t.InWall && !kept.InWall, t.NoChecks && t.Writes.Withheld && !kept.ChecksOff:
-		if kept.Why == "" {
-			return info.Name + " cannot keep edits forbidden in this mode; allow tool:edit, or use claude"
-		}
-		return kept.Why
-	}
-	return ""
-}
-
-// shellRules says list holds a rule on a shell command: one that is no
-// tool: or api: rule.
-func shellRules(list []string) bool {
-	for _, r := range list {
-		f := strings.Fields(r)
-		if len(f) > 0 && !strings.HasPrefix(f[0], "tool:") && !strings.HasPrefix(f[0], "api:") {
-			return true
-		}
-	}
-	return false
-}
-
-// editKept is where info's harness keeps its edit tools off, and whether it
-// has any (a tool rule named edit).
-func editKept(info Info) (Kept, bool) {
-	for _, r := range info.ToolRules {
-		if r.Name == "edit" {
-			return r.Kept, true
-		}
-	}
-	return Kept{}, false
 }

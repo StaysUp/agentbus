@@ -9,12 +9,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/integration"
 	"github.com/staysup/agentbus/integrationrow"
-	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -119,24 +117,17 @@ func TestASecretGoesOnlyWhereABundledPackageSays(t *testing.T) {
 
 // The value a set of an integration's secret carries is in no reply, event, log
 // line or file but the secret's own, however it ends: through call_api too, where
-// a rule may hold or refuse the call before its route reads it.
+// the turn may not set one.
 func TestASecretsValueIsFoundNowhere(t *testing.T) {
-	for name, rules := range map[string]func(*settings.Policy){
-		"allowed": nil,
-		"forbidden": func(p *settings.Policy) {
-			p.Forbid = []string{"tool:call_api:POST", "tool:call_api:PUT"}
-		},
-		"held": func(p *settings.Policy) { p.Ask = []string{"tool:call_api"}; p.Allow = nil },
+	for name, tok := range map[string]string{
+		"allowed":   intDirectTok,
+		"forbidden": mcpWriteTok, // a Copy turn holds no permissions
 	} {
 		t.Run(name, func(t *testing.T) {
 			// Its own values: one this process handled is hidden everywhere
 			// from then on, and would hide what this looks for.
 			own, put := "FAKE-Own-"+name+"-0123456789-abcdef", "FAKE-Put-"+name+"-0123456789-abcdef"
-			e, f := integrationEnvWith(t, 20*time.Millisecond, func(p *settings.Policy) {
-				if rules != nil {
-					rules(p)
-				}
-			})
+			e, f := integrationEnv(t)
 			dir := t.TempDir()
 			e.api.cfg.Secrets = &credentials.Files{Dir: filepath.Join(dir, "secrets"), Record: RecordSecrets(e.store, nil)}
 			var mu sync.Mutex
@@ -153,7 +144,7 @@ func TestASecretsValueIsFoundNowhere(t *testing.T) {
 			}
 			call := func(method, path, body string) {
 				msg := `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"call_api","arguments":{"method":"` + method + `","path":"` + path + `","body":` + body + `}}}`
-				_, v := rpc(t, e, intDirectTok, msg)
+				_, v := rpc(t, e, tok, msg)
 				b, _ := json.Marshal(v)
 				said.Write(b)
 			}

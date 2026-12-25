@@ -739,16 +739,16 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 	}); err != nil {
 		return nil, err
 	}
-	// A workspace's mode: its latest workspace.created's sandbox and mode.
-	if err := each(`SELECT json_extract(data, '$.workspace'), COALESCE(json_extract(data, '$.sandbox'), 0), MAX(seq), COALESCE(json_extract(data, '$.mode'), '') FROM events
+	// A workspace's mode: its latest workspace.created's sandbox.
+	if err := each(`SELECT json_extract(data, '$.workspace'), COALESCE(json_extract(data, '$.sandbox'), 0), MAX(seq) FROM events
 		WHERE `+inRange+` AND kind = 'workspace.created' GROUP BY json_extract(data, '$.workspace')`, func(rows *sql.Rows) error {
-		var ws, mode string
+		var ws string
 		var sandbox int
 		var seq int64
-		if err := rows.Scan(&ws, &sandbox, &seq, &mode); err != nil {
+		if err := rows.Scan(&ws, &sandbox, &seq); err != nil {
 			return err
 		}
-		f.sandbox[ws] = atSeq[string]{seq, modeOf(sandbox != 0, mode)}
+		f.sandbox[ws] = atSeq[string]{seq, modeOf(sandbox != 0)}
 		return nil
 	}); err != nil {
 		return nil, err

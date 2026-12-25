@@ -11,14 +11,9 @@ package settings
 // in full, so a change of fill() cannot change it.
 func defaultPolicy() Policy {
 	putAway := DefaultPutAwayAfterMinutes
-	off := false
 	budget := DefaultHistoryBudget
 	return Policy{
-		Allow:      append([]string(nil), defaultAllow...),
-		Ask:        []string{},
-		Forbid:     append([]string{}, defaultForbid...),
 		HomeFiles:  []string{},
-		AgentAPI:   AgentAPI{Apply: &off},
 		Context:    Context{HistoryBudget: &budget},
 		Workspaces: Workspaces{PutAwayAfterMinutes: &putAway},
 	}

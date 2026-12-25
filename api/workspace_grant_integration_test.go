@@ -19,15 +19,12 @@ import (
 // call 2026-11-24): a copy, never direct; on its own machine; a Direct agent of
 // any folder there, a Copy agent only of the folders its own workspace holds,
 // named by folder_ref. Its session then opens sessions and runs turns there,
-// reads it, registers an on for its turn, and applies it when that adds no
-// power (its own workspace is Direct) or the person's switch says so.
+// reads it, registers an on for its turn, and, a Direct agent, applies it.
 func TestAgentMakesWorkspaceWithinAuthority(t *testing.T) {
 	t.Parallel()
-	perm := filepath.Join(t.TempDir(), "permissions.toml")
-	os.WriteFile(perm, nil, 0o600) // Agents may apply: off
-	e, dir := askEnvWith(t, perm)
+	e, dir := askEnv(t)
 	defer func() {
-		for _, p := range []string{"direct", "copy", "builder", "nested", "copybuilder", "sibling", "copy2", "copybuilder2"} {
+		for _, p := range []string{"direct", "copy", "builder", "nested", "copybuilder", "sibling"} {
 			release(dir, p)
 		}
 	}()
@@ -162,18 +159,10 @@ func TestAgentMakesWorkspaceWithinAuthority(t *testing.T) {
 	if again := mustWS(dtok, keyed); again.ID != first.ID {
 		t.Fatalf("the maker's retry: %s, want %s", again.ID, first.ID)
 	}
-	// A Copy agent never applies, not even a workspace it made, and not with
-	// the switch on when its turn started (0.6.15: its mode decides). Its
-	// work lands when the person, or a Direct agent, applies it.
+	// A Copy agent never applies, not even a workspace it made (0.6.15: its
+	// mode decides). Its work lands when the person, or a Direct agent, applies it.
 	start(ctok, session(ctok, cw.ID), "copybuilder")
 	refused(ctok, "POST", "/api/v0/workspaces/"+cw.ID+"/apply", "{}", turnApplyWalled)
-	os.WriteFile(perm, []byte("[agent_api]\napply = true\n"), 0o600)
-	e.firstTurn(t, f1, "claude", "copy2", true)
-	c2tok := tokenOf(t, dir, "copy2")
-	cw2 := mustWS(c2tok, `{"folder_ref":"`+ref1+`"}`)
-	start(c2tok, session(c2tok, cw2.ID), "copybuilder2")
-	refused(c2tok, "POST", "/api/v0/workspaces/"+cw2.ID+"/apply", "{}", turnApplyWalled)
-	os.WriteFile(perm, nil, 0o600)
 
 	// Chaining reaches no further: the builder in the Direct agent's copy of f2
 	// is itself walled to f2.

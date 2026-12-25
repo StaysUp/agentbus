@@ -269,7 +269,7 @@ func TestNoFieldIsADecimal(t *testing.T) {
 	}
 	doc := strings.Replace(string(integ), "spec:\n", "spec:\n  timeout: 1.5\n", 1)
 	refusedAt(t, "an integration's decimal", doc, "spec.timeout", "no field takes a decimal")
-	refusedAt(t, "an agent's decimal", strings.Replace(good, "  mode: sandbox", "  mode: 1.5", 1), "spec.mode", "no field takes a decimal")
+	refusedAt(t, "an agent's decimal", strings.Replace(good, "  mode: copy", "  mode: 1.5", 1), "spec.mode", "no field takes a decimal")
 	refusedAt(t, "a policy's decimal elsewhere", swapIn(t, goodPolicy, "version: 1", "version: 1.5"), "version", "no field takes a decimal")
 }
 

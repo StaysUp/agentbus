@@ -3,29 +3,28 @@ package queue
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/staysup/agentbus/ids"
 )
 
 // 0.6.15 step 0: a turn is held to its agent's mode. Its workspace may give
-// it as much room as its agent's mode or less, never more: a Copy or Sandbox
-// agent always works in a copy, a Sandbox agent in a Sandbox one, and a
-// Direct agent works where it is pointed. A turn on no saved agent (a harness
+// it as much room as its agent's mode or less, never more: a Copy agent
+// always works in a copy, and a Direct agent works where it is pointed. A turn on no saved agent (a harness
 // named alone, a command line) is held to nothing here.
 func TestModeRefusalHoldsATurnToItsAgent(t *testing.T) {
 	where := map[string]Spec{
-		ModeDirect:  {Folder: "/x"},
-		ModeCopy:    {Folder: "/x", Isolate: true},
-		ModeSandbox: {Folder: "/x", Isolate: true, Mode: ModeSandbox},
+		ModeDirect: {Folder: "/x"},
+		ModeCopy:   {Folder: "/x", Isolate: true},
 	}
 	allowed := map[[2]string]bool{ // {agent, workspace}
-		{ModeDirect, ModeDirect}: true, {ModeDirect, ModeCopy}: true, {ModeDirect, ModeSandbox}: true,
-		{ModeCopy, ModeCopy}: true, {ModeCopy, ModeSandbox}: true,
-		{ModeSandbox, ModeSandbox}: true,
-		{"", ModeDirect}:           true, {"", ModeCopy}: true, {"", ModeSandbox}: true,
+		{ModeDirect, ModeDirect}: true, {ModeDirect, ModeCopy}: true,
+		{ModeCopy, ModeCopy}:  true,
+		{"sandbox", ModeCopy}: true, // stored by a release before 0.7.4: Copy
+		{"", ModeDirect}:      true, {"", ModeCopy}: true,
 	}
-	for _, agent := range []string{"", ModeDirect, ModeCopy, ModeSandbox} {
+	for _, agent := range []string{"", ModeDirect, ModeCopy, "sandbox"} {
 		for ws, spec := range where {
 			spec.AgentMode = agent
 			why := ModeRefusal(KindTurn, spec)
@@ -33,6 +32,10 @@ func TestModeRefusalHoldsATurnToItsAgent(t *testing.T) {
 				t.Errorf("agent %q in a %s workspace: refused %q, want allowed %v", agent, ws, why, ok)
 			}
 		}
+	}
+	// The refusal names the mode the agent has now, never the stored word.
+	if why := ModeRefusal(KindTurn, Spec{Folder: "/x", AgentMode: "sandbox"}); !strings.Contains(why, "has mode copy") || strings.Contains(why, "sandbox") {
+		t.Errorf("an agent stored as sandbox is refused with %q", why)
 	}
 	if why := ModeRefusal(KindTurn, Spec{Folder: "/x", Isolate: true, AgentMode: "admin"}); why == "" {
 		t.Error("an agent mode AgentBus does not know was allowed")

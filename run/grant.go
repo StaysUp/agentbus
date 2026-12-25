@@ -1,11 +1,8 @@
 package run
 
 import (
-	"time"
-
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/policy"
-	"github.com/staysup/agentbus/settings"
 )
 
 // Where is the place a request acts in: one session, one workspace, every
@@ -116,13 +113,6 @@ type Grant struct {
 	Agent ids.AgentID
 	// Harness is the turn's harness, such as claude, when the job names it.
 	Harness string
-	// Rules is the version of the rules the turn took at its start
-	// (settings.Snapshot.PolicyVersion), and RulesAt when it took them.
-	// Everything the turn does is decided by them: its commands and tools at
-	// the gateway, and its calls to the API (O2.4). Empty for the owner's own
-	// token, which no rule holds.
-	Rules   settings.Version
-	RulesAt time.Time
 }
 
 // Direct says g's policy is Direct: the person's, acting with no wall.

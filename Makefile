@@ -110,7 +110,7 @@ gate-groups:
 # its wall job, so a changed route or flag fails the change that made it. The
 # wall's tools must be on PATH (tools/ci-srt.sh installs srt), or this
 # platform's tools bundle in build/tools (tools/pack-tools.sh). Not from an
-# agent's Copy or Sandbox turn: its wall cannot start inside another.
+# agent's turn in the box: its wall cannot start inside another.
 LAUNCH_CHECK_VERSION := 0.0.0-checkout
 launch-check:
 	sh tools/pack-checkout.sh build/launch-check $(LAUNCH_CHECK_VERSION)

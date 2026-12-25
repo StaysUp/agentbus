@@ -255,7 +255,7 @@ func TestOneCallFirstTurnRetryAfterModeChangeGetsItsTurn(t *testing.T) {
 	if code != http.StatusAccepted {
 		t.Fatalf("the first turn: %d %s", code, raw)
 	}
-	saveAgent(t, e, "PUT", "/api/v0/agents/"+string(ag.ID), `{"name":"Copier","harness":"claude","access":"subscription","mode":"sandbox"}`)
+	saveAgent(t, e, "PUT", "/api/v0/agents/"+string(ag.ID), `{"name":"Copier","harness":"claude","access":"subscription","mode":"direct"}`)
 	before := leftNow(t, e)
 	code, again, raw := postTurnBody(t, e, body)
 	if code != http.StatusAccepted || again.Turn != first.Turn || again.Session != first.Session || !again.Existing {

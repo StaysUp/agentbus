@@ -79,8 +79,8 @@ type Session struct {
 	// session's own id for a session migrated from before workspaces. The
 	// mode comes from the workspace's workspace.created.
 	Workspace string `json:"workspace,omitempty" doc:"The session's workspace, where its turns run (ws_ and 16 hex digits, or the session's own id for a migrated session)."`
-	Sandbox   bool   `json:"sandbox" doc:"True when the session's workspace is a copy behind a wall (mode copy or sandbox), false for the person's real folder. Kept for clients from before mode."`
-	Mode      string `json:"mode" doc:"The session's workspace mode: direct (the person's folder as it is), copy (a copy behind the Copy wall, no permission rules) or sandbox (a copy behind the Sandbox wall, under the permission rules)."`
+	Sandbox   bool   `json:"sandbox" doc:"True when the session's workspace is a copy behind a wall (mode copy), false for the person's real folder. Kept for clients from before mode."`
+	Mode      string `json:"mode" doc:"The session's workspace mode: direct (the person's folder as it is) or copy (a copy behind a wall)."`
 
 	// LastSeq is the seq of the session's latest activity (the same events that
 	// set last, so not a rename or a stored preview). Sessions are ordered by

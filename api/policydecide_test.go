@@ -417,7 +417,7 @@ func TestACommandsTokenDoesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	// As control's own does for any attempt's token (jobs.Server.TurnGrant).
-	e.api.cfg.RunnerTokens = func(tok string) (run.Grant, bool) { return jobs.TurnGrant(c, queue.Attempt{}), tok == "tok_command" }
+	e.api.cfg.RunnerTokens = func(tok string) (run.Grant, bool) { return jobs.TurnGrant(c), tok == "tok_command" }
 	for _, path := range []string{"/api/v0/version", "/api/v0/turns", "/api/v0/keys"} {
 		if code, raw := with(t, e, "tok_command", "GET", path, ""); code != http.StatusForbidden || !strings.Contains(raw, "mode_unknown: no allow matches") {
 			t.Errorf("a command's token on %s: %d %s, want 403", path, code, raw)
@@ -651,7 +651,7 @@ func jobTurnTokens(e *env) {
 		if err != nil {
 			return run.Grant{}, false
 		}
-		return jobs.TurnGrant(j, queue.Attempt{}), true
+		return jobs.TurnGrant(j), true
 	}
 }
 

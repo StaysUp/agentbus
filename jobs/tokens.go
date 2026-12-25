@@ -37,9 +37,10 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"github.com/staysup/agentbus/tokenshape"
 	"strconv"
 	"strings"
+
+	"github.com/staysup/agentbus/tokenshape"
 
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
@@ -92,7 +93,7 @@ func (s *Server) attemptJob(msg string) (queue.Job, run.Grant, bool) {
 	if err != nil {
 		return queue.Job{}, run.Grant{}, false
 	}
-	j, a, err := s.cfg.Queue.CurrentAttempt(parts[0], parts[1], number)
+	j, _, err := s.cfg.Queue.CurrentAttempt(parts[0], parts[1], number)
 	if err != nil {
 		return queue.Job{}, run.Grant{}, false
 	}
@@ -113,11 +114,11 @@ func (s *Server) attemptJob(msg string) (queue.Job, run.Grant, bool) {
 			return queue.Job{}, run.Grant{}, false
 		}
 	}
-	// Everything the grant says of the turn is read from its job and attempt,
+	// Everything the grant says of the turn is read from its job,
 	// the one copy, by the one function that builds a turn's grant: its owner,
 	// its mode, its place in the request tree (the tree the job recorded when
-	// it was made), and the rules it took when it started.
-	return j, TurnGrant(j, a), true
+	// it was made).
+	return j, TurnGrant(j), true
 }
 
 // StandInPrefix marks a turn's stand-in credential. It is the gateway's,

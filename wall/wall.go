@@ -55,27 +55,8 @@ const (
 // changes only through Apply.
 const Copy = "copy"
 
-// Sandbox is the wall of a Sandbox turn. Its write rule is Copy's, one rule
-// for both: what Sandbox adds is not the wall's to keep, it is the person's
-// permission rules, which a Copy turn runs without and a Sandbox turn runs
-// under (control and the gateway decide by them). It is a level of its own
-// so the record says which mode a turn ran in, a runner of a build that
-// knows only Copy refuses a Sandbox turn, and the settings can narrow later
-// (a network allow-list, sockets closed) with nothing above the wall
-// changing.
-//
-// Its Linux counterpart is a bwrap or systemd-run unit with a seccomp
-// filter; in Kubernetes, a pod's securityContext with an admission policy
-// (OPA Gatekeeper, Kyverno) in front of it. Those decide once, when the
-// process or pod is admitted, from its declared spec. Ours also decides
-// each command and tool call as the agent asks for it, in the gateway,
-// because what an agent will run is not known when its turn starts, and a
-// rule may hold one call for a person's answer, which no admission check
-// can do.
-const Sandbox = "sandbox"
-
 // Levels are the walls this build can put around a turn.
-var Levels = []string{Copy, Sandbox}
+var Levels = []string{Copy}
 
 // Builds says this build can put a wall of the level around a turn.
 func Builds(level string) bool {
@@ -493,7 +474,7 @@ func findTools(look func(string) (string, error)) (Tools, error) {
 
 // Spec is one turn's wall.
 type Spec struct {
-	// Level is the wall's level: Copy or Sandbox.
+	// Level is the wall's level: Copy.
 	Level string
 	// Dir is the folder the turn works in, its copy. srt anchors its
 	// mandatory denies there (.git/hooks, .git/config and the like), so the

@@ -267,3 +267,27 @@ func TestOwnerAndDescription(t *testing.T) {
 		}
 	}
 }
+
+// An agent a release before 0.7.4 saved as sandbox is a Copy agent when it is
+// read, by its id and in the list. Its stored row is left as it is.
+func TestStoredSandboxAgentIsCopy(t *testing.T) {
+	dir := t.TempDir()
+	s, n := openAt(t, dir)
+	a, err := s.Create(Fields{Name: "Boxed", Harness: Claude, Access: "subscription", Mode: policy.Copy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Mode = "sandbox"
+	row, err := json.Marshal(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := n.Queue.SetAgent(string(a.ID), row, agentrow.Change{}); err != nil {
+		t.Fatal(err)
+	}
+	n.Close()
+	s, _ = openAt(t, dir)
+	if got, err := s.Get(a.ID); err != nil || got.Mode != policy.Copy || s.List()[len(s.List())-1].Mode != policy.Copy {
+		t.Fatalf("read back %+v %v, want mode copy", got, err)
+	}
+}

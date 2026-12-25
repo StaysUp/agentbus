@@ -75,7 +75,7 @@ var updateRoutes = []route{
 	{method: "POST", path: "/api/v0/updates", op: "askUpdate", level: policy.Write, in: inBody, res: policy.Session,
 		tag:     "Workspaces",
 		summary: "Update a running turn's files",
-		doc: "Ask for the person's folder, as it is now, to be taken into your running turn's files (the update_files tool). Only an agent's turn token may call it, for its own turn, in a sandbox copy. No body is read. " +
+		doc: "Ask for the person's folder, as it is now, to be taken into your running turn's files (the update_files tool). Only an agent's turn token may call it, for its own turn, in a copy. No body is read. " +
 			"The reply comes at once. Control never writes into a copy: at your turn's next model call, while your agent waits for the model, the runner saves your files as they stand, merges the folder's changes in (a line both changed gets conflict markers), and writes the result file by file. It never writes over a file changed since that save, such as by a command your agent left running: that file keeps its change, joined with the folder's where both are text, and what a file held when it was replaced at the last moment is saved outside the files, and the note gives that text (the next update's answer gives what is too long or not text). No file is written over in place: each is put in place by an atomic swap, with its mode. " +
 			"New files are staged outside the copy, so nothing of AgentBus's own is ever a file of it. " +
 			"In a workspace with several folders, the note names the folder that changed, one note for each, and the update takes in every folder that moved. " +
@@ -100,7 +100,7 @@ func updateFilesApp() toolreg.Tool {
 			"Your own edits are saved first and kept. At your next step a note says which files came in, and which have conflict markers (<<<<<<< and >>>>>>>) for you to resolve. " +
 			"If a note says a file's earlier content is too long or not text to show, call this again and the answer gives it. " +
 			updateLimits + " " +
-			"It takes no inputs. It works only in a sandbox copy, and never changes the person's folder.",
+			"It takes no inputs. It works only in a copy, and never changes the person's folder.",
 		Inputs: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false},
 		Where:  toolreg.WhereControl,
 		Run: toolreg.Run{Kind: toolreg.RunApp, App: &toolreg.App{

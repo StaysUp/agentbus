@@ -272,9 +272,8 @@ type Runner struct {
 	names   map[string]string
 	// beatMu keeps one report in flight at a time (beat).
 	beatMu sync.Mutex
-	// attempts are the running attempts by their turn, under attemptsMu, so the
-	// gateway's hold can find the attempt a held reply's turn runs in and poll
-	// its decision (decide.go). A turn runs one attempt at a time.
+	// attempts are the running attempts by their turn, under attemptsMu
+	// (turnattempts.go). A turn runs one attempt at a time.
 	attemptsMu sync.Mutex
 	attempts   map[string]*attempt
 }
@@ -1970,7 +1969,7 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	// 2026-11-29, t_d30bb016c76d34ec). The one reading of the probe allows
 	// the turn and names its wall's shape.
 	if r.boxed(at) {
-		msg, noSockets := r.wallReading(wallLevel(at))
+		msg, noSockets := r.wallReading(queue.WallCopy)
 		if msg != "" {
 			at.space, at.ws = nil, nil
 			at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup,
@@ -2114,8 +2113,8 @@ func (r *Runner) copyTurn(at *attempt) bool {
 }
 
 // wallOf is the wall control's job says its turn runs in (queue.WallOf):
-// queue.WallCopy, queue.WallSandbox, or "" for none, which only a job that
-// asks for no box says. The runner decides nothing of it: whether the turn may
+// queue.WallCopy, or "" for none, which only a job that asks for no box says.
+// The runner decides nothing of it: whether the turn may
 // have none is control's, settled as the attempt started (queue/box.go). It
 // is never read from the job's stamp (Spec.Wall), which an older control may
 // leave out.
@@ -2125,26 +2124,13 @@ func wallOf(job queue.Job) string { return queue.WallOf(job.Kind, job.Spec) }
 // runs in a copy, whatever its job says (copyTurn).
 func (r *Runner) boxed(at *attempt) bool { return wallOf(at.job) != "" || r.copyTurn(at) }
 
-// wallLevel is the level of a turn's wall (boxed): its job's
-// (wallOf), and at least the Copy wall, since a continuation an older build
-// queued can name a Copy workspace with no isolate in its spec (the turn's copyTurn). The
-// probe is read for this level and the engine builds this level, so a
-// runner that cannot build the Sandbox wall never runs a Sandbox turn in the
-// Copy one.
-func wallLevel(at *attempt) string {
-	if wallOf(at.job) == queue.WallSandbox {
-		return queue.WallSandbox
-	}
-	return queue.WallCopy
-}
-
 // request is the turn the attempt runs. Its id is the job's turn. A turn
 // job's first turn opens the session the queue named for it; a review opens
 // one of its own, in the reviewed job's folder, as a normal turn (B12).
 func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 	sp := at.job.Spec
 	req := run.Request{Turn: at.job.Turn, Prompt: sp.Prompt, Model: sp.Model, Workspace: string(sp.Workspace),
-		IdempotencyKey: at.job.IdempotencyKey, AllowOnce: sp.AllowOnce,
+		IdempotencyKey: at.job.IdempotencyKey,
 		// Who asked goes to the turn as a note of the runner's own, after
 		// the history (run.Request.Note).
 		Note: at.localNote}
@@ -2154,8 +2140,6 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 		req.Boxed = r.boxed(at)
 	} else {
 		req.Copy = true
-		// A Sandbox workspace's turn keeps the person's permission rules.
-		req.Sandbox = wallLevel(at) == queue.WallSandbox
 		// Its commands keep their caches in the workspace's own state, which
 		// Close removes, never in the person's cache folders.
 		// And its temp files in a folder of its own there, which Close
@@ -2171,9 +2155,7 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 	// token.
 	if at.token != "" {
 		req.Token, req.APIURL = at.token, r.cfg.Queue
-		// The rules control took for the turn with its token: the turn's
-		// commands and tools here are decided by the same rules as its calls
-		// to control's API.
+		// The settings control took for the turn when its attempt started.
 		req.Settings, req.RulesError = at.settings, at.rulesErr
 	}
 	if at.agent != nil {
@@ -2682,7 +2664,7 @@ func (r *Runner) discardWork(at *attempt) queue.Finish {
 	if s == nil {
 		// No copy anywhere to reset. Refuse, so a discard that reset nothing does
 		// NOT record a workspace.discarded or answer "discarded".
-		return refuse("there is no sandbox copy to discard", http.StatusBadRequest)
+		return refuse("there is no copy to discard", http.StatusBadRequest)
 	}
 	if isolation.Retired(s) {
 		// A worktree an older version made: it was never reset, and is not now.
@@ -2744,7 +2726,7 @@ func (r *Runner) updateWork(ctx context.Context, at *attempt) queue.Finish {
 		}
 	}
 	if s == nil {
-		return refuse("there is no sandbox copy to update", http.StatusBadRequest)
+		return refuse("there is no copy to update", http.StatusBadRequest)
 	}
 	if isolation.Retired(s) {
 		// A worktree an older version made: it was never updated, and is not now.

@@ -3,7 +3,7 @@
 The README gives the short version. This page has the details: what the wall allows, what
 each agent gets, logins and keys. The code and [SECURITY.md](../SECURITY.md) are the source.
 
-## The three modes
+## The two modes
 
 Each agent has a mode. You choose it when you make the agent, and you can change it later. The
 New agent dialog starts on Direct. There is no default: `POST /api/v0/agents` without `mode` is
@@ -31,11 +31,10 @@ Codex turn is told the whole role. OpenCode and Antigravity turns get no instruc
 limits below), so they do not get the role either.
 
 - **Direct.** The session works in your folder itself. It runs in a wall too, round that folder,
-  unless the agent asks for none: see [The box](#the-box). Of your permission rules only Forbid
-  applies.
+  unless the agent asks for none: see [The box](#the-box).
   A Direct agent reaches what you reach. It may do what its own key may do. Each agent has one, made
   with it, and it takes nothing away unless you say so: a Direct agent can then manage AgentBus as
-  you can, its settings, saved agents, keys and approvals included. To let it do less, narrow its
+  you can, its saved agents, keys, secrets and machines included. To let it do less, narrow its
   key: send `policy` with `POST /api/v0/agents`, or change it later with
   `PATCH /api/v0/keys/{id}`. `GET /api/v0/keys` lists each agent's key by `agent`. For example,
   `{"forbid": [{"action": "permissions", "except": ["box"]}]}` keeps it from all of the above. The
@@ -43,36 +42,27 @@ limits below), so they do not get the role either.
   it asks for none, its turns then end failed.
 - **Copy.** The agent can only change its own copy; your code changes only through
   Apply. Several sessions can work on the same code at
-  once. Of your permission rules only Forbid applies in Copy, so nothing waits for you. A Copy agent acts only on its own
-  work: it cannot change settings, saved agents, keys or approvals.
-- **Sandbox.** Copy, with your permission rules on. Allow, Ask and Forbid in
-  Settings in the cockpit decide every command and tool, so a call can wait for you or be refused.
-  The rules guard against mistakes. They are not a security boundary: a program that runs other
-  code can get past them. The wall and Apply are the boundary.
-  A tool rule is `tool:edit` (the agent's own file edit tools), `tool:*` (every tool) or an
-  AgentBus tool, such as `tool:ask_agent`; an integration's tools take no rule here (see
-  [API keys](#api-keys)). Claude Code's own names, such as `tool:Write`, are
-  not rules. A rule no agent can apply is refused when you save it, saying why. One saved
-  before is kept and listed as not applying.
-  A Forbid applies in every mode: Direct and Copy allow every command and tool but what you
-  forbid. OpenCode and Antigravity turns refuse to start with a forbidden command, as they do in
-  Sandbox.
+  once. A Copy agent acts only on its own work: it cannot change saved agents, keys, secrets or
+  machines, and it never applies.
+
+No tool call waits for you, in either mode, and AgentBus reads no command to allow or refuse it. The
+box limits what a turn's commands can write. The lines on an agent's key limit what it does in
+AgentBus and with your integrations. An agent saved as Sandbox by an older release is a Copy agent.
 
 Copy keeps the agent's writes to its own copy. It does not hide your secrets: see
 [Known limits](../README.md#known-limits).
 
-| | Direct | Copy | Sandbox |
-|---|---|---|---|
-| Works in | your folder | its own copy | its own copy |
-| Wall around the agent | srt; none for an agent with `box: none` | srt | srt |
-| Writes | your folder, and the rest as Copy; anywhere with `box: none` | its copy, its own temp folder, its caches, each agent's own state | as Copy |
-| Network | open | open | open, as Copy |
-| Docker, ssh-agent | open | open | open, as Copy |
-| Home | yours | yours, with your setup | as Copy |
-| Secrets | readable | readable | readable, as Copy |
-| Permission rules | Forbid only | Forbid only | all of them |
-| The agent's writes reach your folder | at once | only through Review and Apply (Docker is a way past it) | as Copy |
-| On AgentBus | anything you can do | only its own work | as Copy |
+| | Direct | Copy |
+|---|---|---|
+| Works in | your folder | its own copy |
+| Wall around the agent | srt; none for an agent with `box: none` | srt |
+| Writes | your folder, and the rest as Copy; anywhere with `box: none` | its copy, its own temp folder, its caches, each agent's own state |
+| Network | open | open |
+| Docker, ssh-agent | open | open |
+| Home | yours | yours, with your setup |
+| Secrets | readable | readable |
+| The agent's writes reach your folder | at once | only through Review and Apply (Docker is a way past it) |
+| On AgentBus | anything you can do, unless its key says less; it applies only what its own session made | only its own work |
 
 ## The box
 
@@ -88,7 +78,7 @@ back.
   the box instead.
 - **A copy always has the box.** `box: none` holds only in your folder itself. A Direct agent that
   works in a copy, asked from a Copy session say, is in the box there. AgentBus says so when you save
-  a Copy or Sandbox agent with `box: none`.
+  a Copy agent with `box: none`.
 - **What an agent hands on.** A command (`run_command`), or a harness named by itself, such as
   `claude`, runs in the box when the turn that asked is in it. A saved agent runs as it is saved,
   whoever asks it. Your own "!" line in your folder runs with no wall, like your terminal.
@@ -107,14 +97,12 @@ refused write is in the record. Closing the session removes the temp folder and 
 wall hides AgentBus's data folder (its keys and record). Your setup comes in read only. A
 turn on a tool's own login can read that tool's login, as the tool does in your terminal.
 
-**Sandbox** keeps each agent's own permission checks on. In every mode each tool's own subagents
-are off where the tool allows it (the table under What each agent gets); an agent asks another
-with `ask_agent`. A Codex Sandbox turn whose rules
-forbid edits is refused at its start: Codex's only edit check is its own sandbox, which cannot start
-inside the wall. A Copy turn turns each agent's own checks off, so an OpenCode or Antigravity Copy
-turn whose rules forbid edits is refused at its start too, and so is a Codex one. In the API it is `"mode":"sandbox"` on the agent (`PUT /api/v0/agents/{id}`). Still to come:
-hidden secrets, a home of its own, a network allow-list, Docker and ssh-agent closed, and git push
-held until Apply.
+**In the box each tool's own checks are off.** AgentBus turns off Claude Code's, Codex's,
+OpenCode's and Antigravity's own permission checks, and Claude Code's and Codex's own sandbox: the
+wall is the limit. With no box, no tool asks before a command either. Codex then keeps its own
+sandbox, which lets it write your folder and temp folders only. In both modes each tool's own
+subagents are off where the tool allows it (the table under What each agent gets); an agent asks
+another with `ask_agent`.
 
 **What the box needs.** A runner needs srt for every turn in the box. The release tarball and Homebrew ship
 AgentBus's own tools, pinned, in `libexec/agentbus-tools` beside `agentbus`: srt, the Node.js it
@@ -126,7 +114,7 @@ also bwrap, socat and ripgrep), until it fetches the tools itself.
 
 ## Review, apply, discard
 
-A Copy or Sandbox session's **workspace** holds its copy, and its file changes are held for you. Open the
+A Copy session's **workspace** holds its copy, and its file changes are held for you. Open the
 session, read what each turn changed, and ask another model to check it with **Review**, right next
 to Apply. Then **Apply** writes the changes into your folder, or **Discard** drops the copy. What a
 turn's commands did outside the copy is shown in the turn view; it is not undone.
@@ -137,14 +125,13 @@ turn's commands did outside the copy is shown in the turn view; it is not undone
 |---|---|---|---|---|---|
 | Access | its own login (Claude subscription), or an Anthropic API key | its own login (ChatGPT), or an OpenAI API key | OpenRouter or xAI key (its own login: not yet) | its own login (Google), or a Gemini API key | none: it runs no model |
 | Copy: AgentBus's wall around the whole turn | yes, checked live | yes, checked live | yes, checked live | yes, checked live on its own login | yes: run_command's in a fork of the asker's copy, a "!" line in the session's own copy |
-| Sandbox: the permission rules apply | all | all | all | tool and API rules; shell Forbid and Ask rules are refused, since the gateway cannot read Gemini's format | command rules for run_command; none for a "!" line (the mode's wall still holds) |
 | Every model call recorded | yes | yes | yes | yes | no model calls |
 | AgentBus builds each turn's history (own replay) | yes | yes | yes | no: the vendor's own resume | not needed |
 | A note reaches a running turn | yes | yes | yes | at the next turn's start | no |
 | Can ask other agents, review, run_command | yes | yes | yes | yes | no |
 | Can be the reviewer (review_turn) | yes | yes | yes | yes | no: it has no model to read a turn |
 | Turned off by AgentBus | its own subagents and agent messaging: it asks with `ask_agent` | its own subagents, ChatGPT apps and plugins | its own subagents | nothing: it cannot turn off its own subagents | none |
-| Known limits | chained commands can be blocked by its own rules in Sandbox; its Chrome browser does not run, since it needs the tool's own sign-in | a Sandbox turn whose rules forbid edits is refused | gets no instructions, only AgentBus's tools; a turn with forbidden or asked commands is refused; a command on no list is refused, not held; below a git repository's root it runs without edits, since OpenCode would edit the whole repository | gets no instructions, only AgentBus's tools; a turn with forbidden or asked commands is refused; it cannot turn off its own subagents | runs one command line; an agent starts one with run_command, you with a "!" line |
+| Known limits | its Chrome browser does not run, since it needs the tool's own sign-in | does not run in the box in a folder that holds AgentBus's own data folder | gets no instructions, only AgentBus's tools; below a git repository's root it runs without edits, since OpenCode would edit the whole repository | gets no instructions, only AgentBus's tools; it cannot turn off its own subagents | runs one command line; an agent starts one with run_command, you with a "!" line |
 
 ## Logins and keys
 
@@ -262,19 +249,26 @@ agent to reading GitHub:
 An integration such as `browseros` has its server on the runner's machine. The same lines decide it.
 Only a turn can use it, since an API key alone runs on no machine.
 
-A key with no such line uses every integration you add. Your permission rules decide none of these
-calls, and none waits for you.
+A key with no such line uses every integration you add. No call waits for you.
 
 You cannot hand down more than a key holds. A line that names something that does not exist yet is
 kept, with a warning, and matches nothing until it does. Change a key's policy with
 `PATCH /api/v0/keys/{id}` and the `version` you read. The key's next request follows it, and an
 agent follows it from its next turn: a running turn keeps what it started with.
 
+**To limit what an agent does,** write lines on its key. This one starts no other agent but Reviewer,
+and applies nothing:
+
+```json
+{"forbid": [{"action": "startTurn", "on": "Agent::**", "except": ["Agent::Reviewer"]},
+            {"action": "applyWorkspace"}]}
+```
+
 A refused call answers 403 and says which key and which line refused it. The record keeps it too.
 
 **Every agent has a key of its own**, made with it. Its turns act with that key, whoever asked, and
 what they make is below it. It has no value. To make an agent that may do less, send `policy` with
-`POST /api/v0/agents`; to change it later, `PATCH` the key its `key_id` names. Copy and Sandbox
+`POST /api/v0/agents`; to change it later, `PATCH` the key its `key_id` names. Copy
 agents make no keys.
 
 Revoking a key ends it and every key and agent made below it, from their next use.

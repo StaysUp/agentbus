@@ -474,7 +474,7 @@ func TestXProcGitHubThroughTheEdge(t *testing.T) {
 	added := struct{ Remote string }{f.remote}
 	release := f.release
 
-	turn := func() (turnStart, fakeReport) { return f.turn(t, "sandbox") }
+	turn := func() (turnStart, fakeReport) { return f.turn(t, "copy") }
 	has := hasName
 	st, rep := turn()
 	tok := rep.ToolsToken
@@ -605,8 +605,8 @@ func TestXProcGitHubThroughTheEdge(t *testing.T) {
 
 	// Set again, a turn whose agent's key may not use it lists none of its tools.
 	x.saveSecret(t, "integration/github", ghMarked)
-	no := f.agent(t, "Nothing there", "sandbox", forbids([2]string{"use", "Integration::github"}))
-	st2, rep2 := f.turnOf(t, no, "sandbox")
+	no := f.agent(t, "Nothing there", "copy", forbids([2]string{"use", "Integration::github"}))
+	st2, rep2 := f.turnOf(t, no, "copy")
 	if listed := listedTools(t, rep2.ToolsBase, rep2.ToolsToken); has(listed, "github_create_pull_request") || has(listed, "github_get_me") {
 		t.Fatalf("a turn whose key forbids it lists %v", listed)
 	}
@@ -738,7 +738,7 @@ func TestXProcTurnPushesByItsURL(t *testing.T) {
 	if f.remote != remote {
 		t.Fatalf("the add's remote: %q, want the path %q", f.remote, remote)
 	}
-	st, rep := f.turn(t, "sandbox")
+	st, rep := f.turn(t, "copy")
 	var url string
 	for _, kv := range rep.Env {
 		if k, v, _ := strings.Cut(kv, "="); k == "AGENTBUS_URL" {

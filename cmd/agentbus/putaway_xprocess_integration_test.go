@@ -29,7 +29,7 @@ func TestXProcSettledCopyIsPutAway(t *testing.T) {
 	}
 	x := &xproc{t: t, bin: agentbusBinary(t), serverHome: t.TempDir()}
 	// The quiet time is the person's setting, stored before control starts.
-	seedPolicy(t, x.serverHome, "[workspaces]\nput_away_after_minutes = 1\n")
+	seedPolicy(t, x.serverHome, `{"workspaces.put_away_after_minutes":1}`)
 	loginFake(t)
 	clock := filepath.Join(t.TempDir(), "clock")
 	env := append(ownEnv(t).Environ(), "AGENTBUS_HOME="+x.serverHome, "AGENTBUS_TEST_CLOCK_SKEW_FILE="+clock)
@@ -37,15 +37,6 @@ func TestXProcSettledCopyIsPutAway(t *testing.T) {
 	x.base, x.tok = "http://"+addr, readToken(t, x.serverHome)
 	x.setAgentEnv("ABTEST_FAKE_WRITE=session.txt=session\n",
 		`ABTEST_FAKE_STDOUT={"type":"result","session_id":"putaway-test","result":"done"}`)
-	code, raw := x.get("/api/v0/settings/permissions")
-	var p struct {
-		Workspaces struct {
-			Minutes int `json:"put_away_after_minutes"`
-		} `json:"workspaces"`
-	}
-	if code != 200 || json.Unmarshal(raw, &p) != nil || p.Workspaces.Minutes != 1 {
-		t.Fatalf("settings: %d %s", code, raw)
-	}
 	runnerHome := t.TempDir()
 	signInRunner(t, x.base, x.tok, runnerHome, "far")
 	fakeDir := fakeAgentDir(t)
@@ -56,7 +47,7 @@ func TestXProcSettledCopyIsPutAway(t *testing.T) {
 	x.spawn(t, "runner:far", []string{"runner", "-server", x.base, "-name", "far", "-folder", folder, "-replay=false"}, runnerEnv, reRunnerReady)
 	x.waitFolders(1)
 	f := x.folders()[0]
-	code, raw = x.post("/api/v0/workspaces", map[string]any{"machine": f.Machine, "folder_ref": f.Ref})
+	code, raw := x.post("/api/v0/workspaces", map[string]any{"machine": f.Machine, "folder_ref": f.Ref})
 	var ws struct {
 		Workspace string `json:"workspace"`
 	}
