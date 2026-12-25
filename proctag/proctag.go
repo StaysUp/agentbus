@@ -35,6 +35,7 @@
 package proctag
 
 import (
+	"cmp"
 	"errors"
 	"os"
 	"slices"
@@ -269,7 +270,7 @@ type Stopped struct {
 // what the read before found as Left.
 func Stop(match func(Proc) bool, grace time.Duration) Stopped {
 	seen := Seen{}
-	picked := func() (map[int]int64, bool) {
+	picked := func() ([]Proc, bool) {
 		ps, err := lister()
 		if err != nil {
 			return nil, false
@@ -280,11 +281,9 @@ func Stop(match func(Proc) bool, grace time.Duration) Stopped {
 				matched = append(matched, p)
 			}
 		}
-		m := map[int]int64{}
-		for _, p := range seen.With(matched) {
-			m[p.PID] = p.Start
-		}
-		return m, true
+		matched = seen.With(matched)
+		ParentsFirst(matched)
+		return matched, true
 	}
 	var out Stopped
 	termed := map[int]int64{}
@@ -303,7 +302,8 @@ func Stop(match func(Proc) bool, grace time.Duration) Stopped {
 		if out.Signalled > 0 && !t.Before(giveUp) {
 			return out
 		}
-		for pid, start := range found {
+		for _, p := range found {
+			pid, start := p.PID, p.Start
 			if s, ok := termed[pid]; !ok || s != start {
 				termed[pid] = start
 				out.Signalled++
@@ -318,6 +318,14 @@ func Stop(match func(Proc) bool, grace time.Duration) Stopped {
 		}
 		pause(poll)
 	}
+}
+
+// ParentsFirst sorts ps by when each started, so a parent comes before its
+// children: a script whose command is signalled before it could go on to its
+// next line. Two that started within one unit of the clock (10 ms on Linux) go
+// by pid, which is the wrong order only when the pids began again between them.
+func ParentsFirst(ps []Proc) {
+	slices.SortFunc(ps, func(a, b Proc) int { return cmp.Or(cmp.Compare(a.Start, b.Start), a.PID-b.PID) })
 }
 
 // Signal sends sig to p only while its pid still names the process that was

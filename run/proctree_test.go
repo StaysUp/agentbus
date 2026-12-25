@@ -1,6 +1,7 @@
 package run
 
 import (
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -152,5 +153,23 @@ func TestProcTreeJoinedAfterSetsid(t *testing.T) {
 	tr.update([]proc{root, {pid: 101, ppid: 100, sid: 101, start: 51}})
 	if !same(told, []int{101}) {
 		t.Fatalf("told %v, want 101 once", told)
+	}
+}
+
+// A member is signalled after its parent, whatever their pids: a script whose
+// command is stopped before it would go on to its next line.
+func TestAParentIsSignalledBeforeItsChildren(t *testing.T) {
+	tr := &procTree{root: 100, rootStart: 50, members: map[int]int64{}}
+	// 100 runs 900, which runs 300, which runs 700 and 200. 400 left its
+	// parent: init has it, and only its session says whose it is.
+	tr.update([]proc{{pid: 100, ppid: 1, sid: 100, start: 50}, {pid: 200, ppid: 300, sid: 100, start: 54}, {pid: 300, ppid: 900, sid: 100, start: 52},
+		{pid: 400, ppid: 1, sid: 100, start: 53}, {pid: 700, ppid: 300, sid: 100, start: 53}, {pid: 900, ppid: 100, sid: 100, start: 51}})
+	if got := tr.parentsFirst(); !slices.Equal(got, []int{400, 900, 300, 200, 700}) {
+		t.Fatalf("signalled in the order %v", got)
+	}
+	// A reused pid can make two members each other's parent: it still ends.
+	tr.parent[900] = 700
+	if got := tr.parentsFirst(); len(got) != 5 {
+		t.Fatalf("with a loop: %v", got)
 	}
 }
