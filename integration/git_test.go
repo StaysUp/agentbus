@@ -339,6 +339,27 @@ func TestGitTellsACutFromAnEnd(t *testing.T) {
 	})
 }
 
+// The service may answer the half of a body it got before the call's own error
+// comes, which Go's transport then picks between by chance. Either way it is
+// the turn's side that broke, never the service that answered wrongly.
+func TestGitBrokenUploadIsNotTheServicesFault(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	whole := NewUpload(strings.NewReader("WHOLE"))
+	whole.start()
+	if b, err := io.ReadAll(whole); string(b) != "WHOLE" || err != nil || whole.broken(ctx) != "" {
+		t.Fatalf("a whole body: %q %v %q", b, err, whole.broken(ctx))
+	}
+	cut := NewUpload(io.MultiReader(strings.NewReader("HALF"), errReader{io.ErrUnexpectedEOF}))
+	cut.start()
+	if b, err := io.ReadAll(cut); string(b) != "HALF" || err == nil || cut.broken(ctx) != gitUploadCut {
+		t.Fatalf("a cut body: %q %v %q", b, err, cut.broken(ctx))
+	}
+	cancel()
+	if got := whole.broken(ctx); got != gitTurnGone {
+		t.Fatalf("the turn gone: %q", got)
+	}
+}
+
 type errReader struct{ err error }
 
 func (r errReader) Read([]byte) (int, error) { return 0, r.err }
