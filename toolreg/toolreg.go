@@ -148,7 +148,7 @@ type Step struct {
 	// expression ($inputs.<name>, $steps.<id>.outputs.<name>, $caller.session).
 	RequestBody map[string]any `json:"requestBody,omitempty" doc:"The request body fields: each value a literal or a runtime expression."`
 	// Parameters hold path and query parameters, same forms as RequestBody.
-	Parameters map[string]any `json:"parameters,omitempty" doc:"The path and query parameters: each value a literal or a runtime expression."`
+	Parameters map[string]any `json:"parameters,omitempty" doc:"The path and query parameters: each value a literal or a runtime expression. Declare every required query parameter; its resolved value is checked when the step runs."`
 	// Outputs name values the step exposes, each a JSON Pointer into the
 	// reply body ($response.body#/<pointer>).
 	Outputs map[string]string `json:"outputs,omitempty" doc:"The values this step exposes: each a JSON Pointer into its reply, $response.body#/<pointer>."`
