@@ -269,9 +269,10 @@ var agentRefusals = map[string]string{
 	`API.updateKey: "only the root key changes its own policy"`:                   limOwn,
 	// Asking and its results.
 	`API.askChecks: msg`:               limPass,
-	`API.askChecks: turnNoSession`:     limWhere, // no session named: nowhere to run
 	`API.askChecks: turnBranchRefused`: limWhere, // the tree rule: its own branch only
 	`API.firstTurn: turnBranchRefused`: limWhere, // the tree rule, on the session it opens
+	// A copy's promise: no turn it asks for in scratch goes without the box.
+	`API.mayAskUnboxed: turnUnboxedRefused`: limWhere,
 	// A push through an integration that the edge refuses: a ref other than
 	// the branches its package names, a delete or a non-fast-forward. The
 	// owner's rules for that integration, set in its package.

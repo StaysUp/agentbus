@@ -94,6 +94,18 @@ func (a *API) createForkWorkspace(w http.ResponseWriter, r *http.Request, body W
 			return
 		}
 		f.Workspace = string(own)
+		// A session with no folder has no copy to take and no workspace to make:
+		// what is asked works in the same scratch, after this turn, as from a
+		// folder used as it is.
+		owner, ok, err := a.cfg.Store.ScratchAt(own)
+		if err != nil {
+			a.internal(w)
+			return
+		}
+		if ok {
+			writeJSON(w, http.StatusCreated, scratchPlace(owner))
+			return
+		}
 	}
 	src := ids.WorkspaceID(f.Workspace)
 	// The new copy holds the source's files, so making it reads the source,

@@ -63,11 +63,15 @@ type Removal struct {
 
 // RemovedFiles is what a remove job's runner removed (Result.Removed).
 type RemovedFiles struct {
-	Home      bool   `json:"home,omitempty"`
-	HomeBytes int64  `json:"home_bytes,omitempty"`
-	Copy      bool   `json:"copy,omitempty"`
-	CopyBytes int64  `json:"copy_bytes,omitempty"`
-	Kept      string `json:"kept,omitempty"`
+	Home      bool  `json:"home,omitempty"`
+	HomeBytes int64 `json:"home_bytes,omitempty"`
+	Copy      bool  `json:"copy,omitempty"`
+	CopyBytes int64 `json:"copy_bytes,omitempty"`
+	// Scratch: the session's scratch folder went, for a session with no
+	// working folder. The runner finds it by the session's id.
+	Scratch      bool   `json:"scratch,omitempty"`
+	ScratchBytes int64  `json:"scratch_bytes,omitempty"`
+	Kept         string `json:"kept,omitempty"`
 	// HomeGone: the session's own home is not on the machine any more, removed
 	// by this attempt or by one before it whose end never came.
 	HomeGone bool `json:"home_gone,omitempty"`

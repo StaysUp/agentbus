@@ -63,6 +63,10 @@ type Config struct {
 	// Workdir holds the isolated copies this runner makes, one per session,
 	// each named after its session (package isolation).
 	Workdir string
+	// Scratch holds the scratch folder of each session with no working folder,
+	// named after the session (scratch.go), beside Workdir in the runner's
+	// work folder. Empty: the runner takes no such session's turn.
+	Scratch string
 	// Settings are the policy a turn runs under. Nil: the defaults.
 	Settings settings.Store
 	// StateFile keeps the runner's id and token across restarts, so a
@@ -2134,7 +2138,7 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 		// Who asked goes to the turn as a note of the runner's own, after
 		// the history (run.Request.Note).
 		Note: at.localNote}
-	req.WallNoSockets = at.wallNoSockets
+	req.WallNoSockets, req.Scratch = at.wallNoSockets, sp.Scratch != ""
 	if !r.copyTurn(at) {
 		// In the folder as it is: in the box too, unless control's job says none.
 		req.Boxed = r.boxed(at)
@@ -2303,6 +2307,10 @@ func (r *Runner) logGone(id, job string) {
 // workspace. It answers why the job cannot run, or nil.
 func (r *Runner) prepare(ctx context.Context, at *attempt) *queue.Result {
 	sp := at.job.Spec
+	// A session with no folder has no workspace, and nothing below is about it.
+	if sp.Scratch != "" {
+		return r.useScratch(at)
+	}
 	// A workspace whose record names a copy runs in that copy when it is on
 	// this runner, before anything else is read. The copy is self-contained: it
 	// needs no source folder, so a continuation whose folder was removed or

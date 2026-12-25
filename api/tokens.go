@@ -43,7 +43,6 @@ const (
 	turnEditsRefused   = "a turn that works in a copy changes only its own copy and the copies its session made: this workspace is neither"
 	turnDeliverRefused = "a turn that works in a copy has replies delivered only to sessions of its own workspace and of the workspaces its session made: each reply starts a turn there"
 	turnSessionTwice   = "send session once: it names the one session the turn is read in"
-	turnNoSession      = "a turn needs a session: create one in your workspace with POST /api/v0/sessions, then run its turn"
 	// turnBranchRefused: a turn sent to a session outside the asker's
 	// branch (inBranch).
 	turnBranchRefused = "a turn token sends work only to its own session and the sessions in its branch: those its session opened, and those below them. " +
@@ -135,16 +134,14 @@ func (a *API) machineOf(ws store.Workspace) string {
 
 // askChecks checks a turn token's POST /api/v0/turns body: the turn runs in
 // a session in the asker's branch (inBranch), a new one or one that already
-// ran, its own too. A message to a session whose turn is running steers into
+// ran, its own too. A turn that names no session opens one (firstTurn), and
+// never gets here. A message to a session whose turn is running steers into
 // it, as the person's do; to an idle one, it is that session's next turn, in
 // the same workspace with its earlier work. It says why not, and has then answered.
 func (a *API) askChecks(w http.ResponseWriter, g run.Grant, body *TurnRequest) (queue.Links, bool) {
 	refuse := func(msg string) (queue.Links, bool) {
 		writeError(w, http.StatusForbidden, msg)
 		return queue.Links{}, false
-	}
-	if body.Session == "" {
-		return refuse(turnNoSession)
 	}
 	in, err := a.inBranch(g, body.Session)
 	if err != nil {
@@ -186,7 +183,7 @@ func (a *API) inBranch(g run.Grant, session string) (bool, error) {
 	if err != nil || !found {
 		return false, err
 	}
-	w, _, _, found, err := a.workspaceOrPending(ws)
+	w, _, _, _, found, err := a.place(ws)
 	if err != nil || !found {
 		return false, err
 	}

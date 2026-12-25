@@ -255,7 +255,7 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 		if ferr != nil {
 			return "", "", ferr
 		}
-		dt = DeliverTo{Workspace: string(first.Workspace), FolderRef: first.FolderRef, Folders: first.Folders, Machine: first.Machine, Isolate: first.Isolate, Fork: first.Fork}
+		dt = DeliverTo{Workspace: string(first.Workspace), FolderRef: first.FolderRef, Folders: first.Folders, Machine: first.Machine, Isolate: first.Isolate, Fork: first.Fork, Scratch: first.Scratch}
 		if dt.Workspace == "" {
 			// The delivery session's first turn named no workspace, so the session
 			// is its own workspace: take that from the resolver (workspaceID), never
@@ -264,7 +264,7 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 		}
 	}
 	spec := Spec{Session: ids.SessionID(toSession), Workspace: ids.WorkspaceID(dt.Workspace), FolderRef: dt.FolderRef, Folders: dt.Folders, Machine: dt.Machine,
-		Isolate: dt.Isolate, Fork: dt.Fork, Prompt: ResultPrompt(j, c, reply, ran, name)}
+		Isolate: dt.Isolate, Fork: dt.Fork, Scratch: dt.Scratch, Prompt: ResultPrompt(j, c, reply, ran, name)}
 	// The reply runs on the asking turn's agent. An on registered by the main
 	// token names no asking turn (askingTurn ""); then it runs on the agent
 	// that did the work (the subject's own), so the delivery still has one.
@@ -305,8 +305,8 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 		// session's workspace), so it can refuse an agent that workspace gives
 		// more room than its mode before it becomes the session's.
 		where := from
-		where.Workspace, where.FolderRef, where.Folders, where.Machine, where.Isolate, where.Fork =
-			spec.Workspace, spec.FolderRef, spec.Folders, spec.Machine, spec.Isolate, spec.Fork
+		where.Workspace, where.FolderRef, where.Folders, where.Machine, where.Isolate, where.Fork, where.Scratch =
+			spec.Workspace, spec.FolderRef, spec.Folders, spec.Machine, spec.Isolate, spec.Fork, spec.Scratch
 		where.Folder, where.Repo, where.RepoRef = spec.Folder, spec.Repo, spec.RepoRef
 		as, why, err := agent(ids.SessionID(toSession), where)
 		if err != nil {

@@ -1654,6 +1654,14 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 						return queue.DeliverTo{}, false, err
 					}
 					w, ok, err := s.store.Workspace(ws)
+					if err == nil && !ok {
+						// A session with no folder has no workspace: it runs in
+						// scratch, its own or its asker's.
+						var owner ids.SessionID
+						if owner, ok, err = s.store.ScratchAt(ws); err == nil && ok {
+							return queue.DeliverTo{Workspace: string(ws), Scratch: owner}, true, nil
+						}
+					}
 					if err != nil || !ok {
 						return queue.DeliverTo{}, false, err
 					}
@@ -1725,7 +1733,7 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 			}
 			return w
 		},
-		Workdir: copiesIn(c.work), StateFile: filepath.Join(c.home, runnerState), Settings: s.settings,
+		Workdir: copiesIn(c.work), Scratch: scratchIn(c.work), StateFile: filepath.Join(c.home, runnerState), Settings: s.settings,
 		Forward: true, NoSecrets: c.noSecrets(), StartHold: c.startHold, SetupHold: c.setupHold, ProbeHold: c.probeHold, HoldCopy: c.holdCopy, LimitAfter: c.limitAfter(),
 		Finishes: filepath.Join(c.home, finishesDir), Outbox: filepath.Join(c.home, outboxDir),
 		Settled: func(session, turn string) bool {

@@ -21,6 +21,7 @@ const (
 	StorageTemps        = "temps"
 	StorageAgentHomes   = "agent_homes"
 	StorageSessionHomes = "session_homes"
+	StorageScratch      = "scratch"
 	StorageBlobCache    = "blob_cache"
 	StorageLogs         = "logs"
 	StorageUnrecorded   = "unrecorded"
@@ -28,7 +29,7 @@ const (
 
 // StorageKinds are the kinds a report lists, in the order it lists them.
 var StorageKinds = []string{StorageStore, StorageCopies, StorageCaches, StorageTemps,
-	StorageAgentHomes, StorageSessionHomes, StorageBlobCache, StorageLogs, StorageUnrecorded}
+	StorageAgentHomes, StorageSessionHomes, StorageScratch, StorageBlobCache, StorageLogs, StorageUnrecorded}
 
 // StorageReport is what a runner's folder holds, as its last walk found.
 type StorageReport struct {
@@ -44,14 +45,14 @@ type StorageReport struct {
 	FreedBytes int64         `json:"freed_bytes,omitempty" doc:"Bytes the runner cleared to make room since it started, all kinds together; each kind's row says its part."`
 	Outside    int64         `json:"outside_bytes,omitempty" doc:"Bytes used on the disk by what is not the runner's folder: the person's own caches, vendor transcripts, other programs, and control's record when it shares the disk. The runner never touches them; this says how much of the disk they take. On macOS it also holds the blocks two copies share only with each other, which no kind counts (Kinds bytes)."`
 	Bytes      int64         `json:"bytes" doc:"Bytes the runner's folder takes on disk, whole: every kind, and the rest of its state folder (its identity, outbox, wall files and home records)."`
-	Kinds      []StorageKind `json:"kinds" doc:"What the folder holds, one row per kind, always in this order: store, copies, caches, temps, agent_homes, session_homes, blob_cache, logs, unrecorded."`
+	Kinds      []StorageKind `json:"kinds" doc:"What the folder holds, one row per kind, always in this order: store, copies, caches, temps, agent_homes, session_homes, scratch, blob_cache, logs, unrecorded."`
 }
 
 // StorageKind is one kind of what a runner's folder holds.
 type StorageKind struct {
-	Kind  string `json:"kind" doc:"store: the runner's own record (events.db). copies: each open copy of a folder with its record and checkpoints. caches: the copies' build and package caches. temps: the copies' private temp folders. agent_homes: the homes of agents whose home is their own; the runner never removes one. session_homes: the sessions' homes; the runner never removes one, after a close or a put-away too, since a home can hold a conversation the record cannot rebuild. blob_cache: the blobs it fetched from control. logs: its logs. unrecorded: what is in its work folder that it has no record of, such as a folder made by hand there; the runner never uses it and never removes it."`
+	Kind  string `json:"kind" doc:"store: the runner's own record (events.db). copies: each open copy of a folder with its record and checkpoints. caches: the copies' build and package caches. temps: the copies' private temp folders. agent_homes: the homes of agents whose home is their own; the runner never removes one. session_homes: the sessions' homes; the runner never removes one, after a close or a put-away too, since a home can hold a conversation the record cannot rebuild. scratch: the folders of sessions with no working folder; one goes when its session is removed. blob_cache: the blobs it fetched from control. logs: its logs. unrecorded: what is in its work folder that it has no record of, such as a folder made by hand there; the runner never uses it and never removes it."`
 	Bytes int64  `json:"bytes" doc:"Bytes the kind takes on disk. On macOS a file counts its own bytes, those no other file shares: a copy cloned from the person's folder counts what it changed, not what it shares. That is a lower bound, since blocks shared only between copies count in no kind (they land in outside_bytes); a file whose own bytes cannot be read counts by its blocks, and the runner logs that once. On Linux a file counts by its blocks allocated, so a reflink copy counts in full. A file linked twice is counted twice."`
-	Count *int   `json:"count,omitempty" doc:"How many there are: copies, agent homes, session homes, and unrecorded top-level names. Absent for the other kinds."`
+	Count *int   `json:"count,omitempty" doc:"How many there are: copies, agent homes, session homes, scratch folders, and unrecorded top-level names. Absent for the other kinds."`
 	Freed int64  `json:"freed_bytes,omitempty" doc:"Bytes of this kind the runner cleared since it started, to make room or as their time came: temps, caches, blob_cache, store and logs only."`
 }
 

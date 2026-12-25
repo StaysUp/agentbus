@@ -1103,7 +1103,8 @@ func (a *API) openSession(w http.ResponseWriter, r *http.Request, body SessionRe
 		// A workspace still being made (its folder is being checked)
 		// takes the session: its turns wait for the workspace
 		// (pendingWorkspace). One whose check was refused does not.
-		ws, _, refused, ok, err := a.workspaceOrPending(wsID)
+		// A turn whose session has no folder opens one that shares its scratch.
+		ws, _, _, refused, ok, err := a.place(wsID)
 		if plan != nil {
 			ws, ok, err = plan.workspace, true, nil // as planned, written or not
 		}

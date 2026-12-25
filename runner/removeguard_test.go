@@ -37,6 +37,7 @@ var removeAllowed = map[string]string{
 	"reclaimRecorded":  "the one function's removed agent's home, on a decision control recorded",
 	"reclaimCopy":      "the one function's archived workspace's copy, on a decision control recorded",
 	"reclaimHome":      "the one function's archived session's home, on a decision control recorded",
+	"reclaimScratch":   "the one function's removed session's scratch, on a decision control recorded",
 	// Not a removal of the runner's own choosing:
 	//
 	// A close or put-away job removes its own copy through its backend,
@@ -65,6 +66,7 @@ var removeAllowed = map[string]string{
 // removals are in homeRemovals.
 var homePath = map[string][]string{
 	"reclaimHome":     {"reclaimRecorded"},
+	"reclaimScratch":  {"reclaimRecorded"},
 	"reclaimCopy":     {"reclaimRecorded"},
 	"reclaimRecorded": {"reclaimDisk"},
 	"kindRecorded":    {"reclaimDisk", "removeWork"},
