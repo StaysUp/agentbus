@@ -129,7 +129,16 @@ func (r *Runner) openOutbox(at *attempt) string {
 	at.outbox = true
 	at.outOpened = time.Now().UTC()
 	at.mu.Unlock()
-	if !r.saveOutbox(at, at.session, 0) {
+	// work has not learned the turn's session yet: key the entry by the one
+	// the job names, as request opens it.
+	session := at.session
+	if session == "" {
+		session = string(at.job.Spec.Session)
+	}
+	if session == "" {
+		session = at.job.Session
+	}
+	if !r.saveOutbox(at, session, 0) {
 		return NoOutbox
 	}
 	return ""
@@ -166,6 +175,11 @@ func (r *Runner) saveOutbox(at *attempt, session string, after int64) bool {
 		tmp := r.outboxPath(e.Attempt) + ".tmp"
 		if err = os.WriteFile(tmp, b, 0o600); err == nil {
 			err = os.Rename(tmp, r.outboxPath(e.Attempt))
+		}
+		if err != nil {
+			// A half-made entry is not one: left behind, it would count
+			// against OutboxFull and never be drained.
+			os.Remove(tmp)
 		}
 	}
 	if err != nil {
