@@ -26,6 +26,8 @@ import (
 // API sets one with (WithoutSecret).
 func (e Event) Redacted() Event {
 	e.Error = redact.String(e.Error)
+	e.ErrorType = redact.String(e.ErrorType)
+	e.RequestID = redact.String(e.RequestID)
 	e.ErrorTail = redact.String(e.ErrorTail)
 	e.StopReason = redact.String(e.StopReason)
 	e.ToolInput = WithoutSecret(e.ToolInput)

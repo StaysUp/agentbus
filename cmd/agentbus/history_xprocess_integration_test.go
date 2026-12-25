@@ -179,7 +179,7 @@ func TestXProcEarlierToolsFollowTheBeta(t *testing.T) {
 		if got := strings.Contains(v.bodies[i], effort); got != want.blocks {
 			t.Errorf("turn %d holds the earlier output_config: %v, want %v: %s", i+1, got, want.blocks, v.bodies[i])
 		}
-		if v.betas[i] != want.beta && (want.beta != "" || strings.Contains(v.betas[i], "inline-tools")) {
+		if v.betas[i] != want.beta && (want.beta != "" || strings.Contains(v.betas[i], "inline-tools") || strings.Contains(v.betas[i], "per-turn-control")) {
 			t.Errorf("turn %d reached the vendor with anthropic-beta %q, want %q", i+1, v.betas[i], want.beta)
 		}
 	}

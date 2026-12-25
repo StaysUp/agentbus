@@ -9,10 +9,12 @@ package api
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
@@ -29,9 +31,11 @@ type Turn struct {
 	Reply  string `json:"reply,omitempty" doc:"Only on GET /api/v0/turns/{id}: the whole text of the reply to the turn's last model call, read from the record. A side call (side on its events, such as a harness's check of a command) is never that call, so its text is never the reply. Absent on the turn list, and absent here while that reply has not come, when it carried no text, or when the turn has no calls."`
 	// Replies are every answer the turn gave, oldest first (store.TurnAnswers).
 	Replies []store.Answer `json:"replies,omitempty" doc:"Only on GET /api/v0/turns/{id}: every answer the turn gave, oldest first, each with its whole text and the time of its turn.completed. A side call ends nothing, so it gives no answer. A turn can answer more than once, as when Claude Code resumes after its own background command ends; reply is the last answer's text once the turn has ended. Absent on the turn list, and absent here until the turn has answered."`
-	Kind    string         `json:"kind" doc:"turn. (B15: review is a normal turn — a review_turn app — not a kind of its own.)"`
-	Asked   *time.Time     `json:"asked,omitempty" doc:"When the turn was asked for. Absent for a turn this service did not run."`
-	Ahead   int            `json:"ahead,omitempty" doc:"For a queued turn: how many jobs are ahead of it in its workspace's lane, as POST /api/v0/turns describes. Absent when nothing in the lane is ahead."`
+	// FailedCalls are why the turn's model calls failed (store.FailedCalls).
+	FailedCalls []store.FailedCalls `json:"failed_calls,omitempty" doc:"Only on GET /api/v0/turns/{id}: why the turn's model calls failed, one entry for each error and status, with how many calls and the first and last. Side calls count too; a call the agent closed itself, as when its turn is stopped, does not. A turn that completed can have them: its agent tried again. GET /api/v0/turns/{id}/calls has each call. Absent on the turn list, and when no call failed."`
+	Kind        string              `json:"kind" doc:"turn. (B15: review is a normal turn — a review_turn app — not a kind of its own.)"`
+	Asked       *time.Time          `json:"asked,omitempty" doc:"When the turn was asked for. Absent for a turn this service did not run."`
+	Ahead       int                 `json:"ahead,omitempty" doc:"For a queued turn: how many jobs are ahead of it in its workspace's lane, as POST /api/v0/turns describes. Absent when nothing in the lane is ahead."`
 	// NotBefore is the job's, while it is queued and no runner has taken it.
 	NotBefore *time.Time `json:"not_before,omitempty" doc:"For a queued turn with a start time, such as one that continues a turn whose vendor could not be reached: the turn starts no earlier than this. Past it and still queued, it waits as any turn does. Absent when it has no start time, and once a runner took it or it ended."`
 }
@@ -326,6 +330,14 @@ func (a *API) oneTurn(w http.ResponseWriter, r *http.Request, id string) (Turn, 
 		a.internal(w)
 		return Turn{}, false, err
 	}
+	if v.FailedCalls, err = a.cfg.Store.FailedCalls(v.Session, v.ID); err != nil {
+		a.internal(w)
+		return Turn{}, false, err
+	}
+	// A call the agent closed, as when its turn was stopped, did not fail.
+	v.FailedCalls = slices.DeleteFunc(v.FailedCalls, func(f store.FailedCalls) bool {
+		return f.Status == 0 && f.Error == gateway.AgentClosed
+	})
 	return v, true, nil
 }
 

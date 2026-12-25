@@ -261,8 +261,8 @@ func New(upstream *url.URL, a adapter.Adapter, sink event.Sink) *Gateway {
 			}
 			if ok && g.sendExchange && rl == nil && !own {
 				r.Out.Header.Set(ExchangeHeader, ex.id)
-				if len(ex.edited) > 0 {
-					r.Out.Header.Set(EditedHeader, strings.Join(ex.edited, ","))
+				if v := editedValue(ex.edited, ex.changed); v != "" {
+					r.Out.Header.Set(EditedHeader, v)
 				}
 				if ex.offLine {
 					r.Out.Header.Set(LineHeader, LineOff)
@@ -336,6 +336,10 @@ type Rewrite struct {
 	// one word of a fixed list (EditedNotes, EditedHistory). It goes on the
 	// call's model.responded, and to control's relay in EditedHeader.
 	Edited []string
+	// Changed counts what the Rewriter left out of the request, nil for
+	// nothing. It goes on the call's model.requested, and to control's
+	// relay in EditedHeader.
+	Changed *event.ReplayChanged
 	// Replied, when set, is called once the call's fate is known: with the
 	// vendor's status when its reply begins, or 0 when no vendor answered
 	// (the vendor could not be reached, the agent closed the call, the reply
@@ -402,6 +406,9 @@ type exchange struct {
 	// edited: what AgentBus changed in the harness's request (Rewrite's
 	// Edited, or a relayed call's EditedHeader), put on model.responded.
 	edited []string
+	// changed: what own replay left out of it (Rewrite's Changed, or a
+	// relayed call's EditedHeader), put on model.requested.
+	changed *event.ReplayChanged
 	// relayed: control's relay took the call for a runner's turn
 	// (ServeRelayed).
 	relayed bool
@@ -794,7 +801,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 	if rl != nil {
 		// The runner's gateway changed the call (EditedHeader); control's
 		// record says so on its model.responded.
-		ex.edited = rl.Edited
+		ex.edited, ex.changed = rl.Edited, rl.Changed
 	}
 	g.signinOf(ex, r)
 	if runTurn != "" {
@@ -880,7 +887,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 				return
 			}
 			ex.replied = rw.Replied
-			ex.edited = rw.Edited
+			ex.edited, ex.changed = rw.Edited, rw.Changed
 			if rw.Body != nil {
 				// What the vendor gets, sent plain: a compressed request is
 				// decoded once and not compressed again.
@@ -1366,6 +1373,9 @@ func (g *Gateway) emit(ex *exchange, evs []event.Event) {
 		}
 		if e.Kind == event.ModelRequested && ex.secret != "" {
 			e.Secret = ex.secret
+		}
+		if e.Kind == event.ModelRequested {
+			e.ReplayChanged = ex.changed
 		}
 		if e.Kind == event.ModelResponded && len(ex.edited) > 0 {
 			e.Edited = ex.edited

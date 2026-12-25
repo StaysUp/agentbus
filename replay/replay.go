@@ -286,6 +286,10 @@ type history struct {
 	// sent is what the turn's requests have sent of the history (Claude
 	// Code), set when the turn's history is fitted.
 	sent *sentHistory
+	// held counts what the turn's requests are compared with (tally): what
+	// the history holds after the budget's step, and what went from the turns
+	// the step kept when the standing context was put back.
+	held event.ReplayChanged
 	// src is where each message's full bytes are in the record, for the
 	// stubs the budget writes; shorter than messages when the last ones
 	// are AgentBus's own (a note, a result that never came).
@@ -1329,14 +1333,11 @@ func (r *Replayer) rewrite(session, turn string, data []byte, betas gateway.Beta
 		// are still judged, so a compaction in it is in the record too.
 		return gateway.Rewrite{Events: r.judge(session, ti, data)}
 	}
-	out, hdr, n, pass, evs, err := r.splice(session, ti, data, betas)
+	rw, err := r.splice(session, ti, data, betas)
 	if err != nil {
 		return r.refuse(err.Error())
 	}
-	if pass {
-		return gateway.Rewrite{Events: evs}
-	}
-	return gateway.Rewrite{Body: out, Replayed: n, Header: hdr, Events: evs}
+	return rw
 }
 
 // judge records a compaction in a turn that carries no history: a request of
@@ -1544,14 +1545,15 @@ func systemText(msgs []json.RawMessage) string {
 const maxBreakpoints = 4
 
 // splice returns the request with the history in front, the header edit
-// that goes with it, and how many history messages went in. pass means the
-// request is not the turn's main thread and goes on unchanged.
-func (r *Replayer) splice(session string, ti turnInfo, data []byte, betas gateway.Betas) (out []byte, hdr func(http.Header), n int, pass bool, evs []event.Event, err error) {
+// that goes with it, how many history messages went in, and what was left out.
+// No Body means the request is not the turn's main thread and goes on
+// unchanged.
+func (r *Replayer) splice(session string, ti turnInfo, data []byte, betas gateway.Betas) (rw gateway.Rewrite, err error) {
 	req, ok := r.parse(data, ti.prompt)
 	if !ok || req.side() {
 		// Not this format's, or a side call: it goes on as the harness sent
 		// it, whatever its messages carry.
-		return nil, nil, 0, true, nil, nil
+		return gateway.Rewrite{}, nil
 	}
 	fresh := req.fresh
 	// The one rule (isMain). The main thread's identity is fixed by the
@@ -1559,14 +1561,14 @@ func (r *Replayer) splice(session string, ti turnInfo, data []byte, betas gatewa
 	// is never changed after.
 	main, known, err := r.mainIdentity(session, ti, req.id, fresh)
 	if err != nil {
-		return nil, nil, 0, false, nil, err
+		return gateway.Rewrite{}, err
 	}
 	carried := r.spliced(session, ti.turn)
 	switch {
 	case known && !isMain(req, main, known):
 		// Another system prompt (codex: another thread): a subagent, never
 		// main, whatever its messages carry.
-		return nil, nil, 0, true, nil, nil
+		return gateway.Rewrite{}, nil
 	case known && !fresh && carried != nil && req.summarised:
 		// The main thread with the harness's summary in place of its
 		// conversation, after its requests carried the history: the harness
@@ -1579,55 +1581,57 @@ func (r *Replayer) splice(session string, ti turnInfo, data []byte, betas gatewa
 		// depends on it, since the next turn is built from the record
 		// (compactedHistory), not from the harness's summary.
 		out, hdr := r.f.passOn(req, carried)
-		return out, hdr, 0, out == nil, compactedEvent(), nil
+		return gateway.Rewrite{Body: out, Header: hdr, Events: compactedEvent()}, nil
 	case known && !fresh && carried != nil:
 		// Neither fresh nor compacted: a layout the gateway does not know.
-		return nil, nil, 0, false, nil, errors.New("a request of the turn's main thread " + r.f.freshRule() + ", and carries no summary of a compaction, so the replayed history cannot be placed")
+		return gateway.Rewrite{}, errors.New("a request of the turn's main thread " + r.f.freshRule() + ", and carries no summary of a compaction, so the replayed history cannot be placed")
 	case known && !fresh:
 		// No request of the turn carried the history yet (its first was
 		// refused, or the service restarted inside the turn): sent on, it
 		// would give the model a turn with no past. Refused.
-		return nil, nil, 0, false, nil, errors.New("a request of the turn's main thread " + r.f.freshRule() + ", as after a compaction or a layout change, before any of its requests carried the history, so the replayed history cannot be placed")
+		return gateway.Rewrite{}, errors.New("a request of the turn's main thread " + r.f.freshRule() + ", as after a compaction or a layout change, before any of its requests carried the history, so the replayed history cannot be placed")
 	case !known:
 		// Before the main thread's first request, and not a side call: a
 		// layout the gateway does not know.
-		return nil, nil, 0, false, nil, errors.New("a request came before the turn's main thread's first one, in a layout the gateway does not know, so the replayed history cannot be placed")
+		return gateway.Rewrite{}, errors.New("a request came before the turn's main thread's first one, in a layout the gateway does not know, so the replayed history cannot be placed")
 	}
 	h, evs, err := r.fitted(session, ti, req)
 	if err != nil {
 		var miss *missing
 		if errors.As(err, &miss) {
-			return nil, nil, 0, false, nil, fmt.Errorf("the history of turn %s cannot be read: %s", ti.from, miss.why)
+			return gateway.Rewrite{}, fmt.Errorf("the history of turn %s cannot be read: %s", ti.from, miss.why)
 		}
-		return nil, nil, 0, false, nil, errors.New("the store could not be read")
+		return gateway.Rewrite{}, errors.New("the store could not be read")
 	}
 	// A request to another model than the history's, as after a switch of
 	// agent on the same harness: the history is laid out for it.
 	if m := requestModel(req.fields); h.model != "" && m != "" && m != h.model {
 		msgs, err := r.f.otherModel(h.messages)
 		if err != nil {
-			return nil, nil, 0, false, nil, errors.New("the history of turn " + ti.from + " cannot be laid out for another model: " + err.Error())
+			return gateway.Rewrite{}, errors.New("the history of turn " + ti.from + " cannot be laid out for another model: " + err.Error())
 		}
 		other := *h
 		other.messages = msgs
 		h = &other
 	} else if h, err = r.sameModel(session, ti.turn, h, betas); err != nil {
-		return nil, nil, 0, false, nil, errors.New("the history of turn " + ti.from + " cannot be laid out without its earlier tools: " + err.Error())
+		return gateway.Rewrite{}, errors.New("the history of turn " + ti.from + " cannot be laid out without its earlier tools: " + err.Error())
 	}
-	out, hdr, err = r.f.build(req, h, ti.prompt)
+	out, hdr, err := r.f.build(req, h, ti.prompt)
 	if err != nil {
-		return nil, nil, 0, false, nil, err
+		return gateway.Rewrite{}, err
 	}
 	// The spliced body keeps the vendor's order rules. One that breaks
 	// them is refused, as any request whose history cannot be placed: sent
 	// on as the harness sent it, the model would get a turn with no past.
-	if built, ok := r.parse(out, ti.prompt); !ok {
-		return nil, nil, 0, false, nil, errors.New("the request with the history in front cannot be read")
+	built, ok := r.parse(out, ti.prompt)
+	if !ok {
+		return gateway.Rewrite{}, errors.New("the request with the history in front cannot be read")
 	} else if err := changedSound(r.f, req.msgs, built.msgs); err != nil {
-		return nil, nil, 0, false, nil, errors.New("the request with the history of turn " + ti.from + " in front breaks the vendor's order rules: " + err.Error())
+		return gateway.Rewrite{}, errors.New("the request with the history of turn " + ti.from + " in front breaks the vendor's order rules: " + err.Error())
 	}
 	r.mark(r.carried, session, ti.turn)
-	return out, hdr, len(h.messages), false, evs, nil
+	return gateway.Rewrite{Body: out, Replayed: len(h.messages), Header: hdr, Events: evs,
+		Changed: missingFrom(tally(built.msgs), h.held, tally(req.msgs))}, nil
 }
 
 // fitted is the history a replayed turn's requests carry: the earlier turn's,
@@ -1651,7 +1655,9 @@ func (r *Replayer) fitted(session string, ti turnInfo, req request) (*history, [
 	if err != nil {
 		return nil, nil, err
 	}
-	full = r.f.withStanding(full, req)
+	bare := full
+	full = r.f.withStanding(bare, req)
+	stood := full != bare // it was put back
 	// The budget the turn recorded at its start; a turn that recorded none
 	// (one the gateway saw start, or from before 0.6.14) takes the setting.
 	share := ti.budget
@@ -1661,6 +1667,23 @@ func (r *Replayer) fitted(session string, ti turnInfo, req request) (*history, [
 	h, step := r.fit(session, ti.from, full, model, share)
 	own := *h
 	own.sent = new(sentHistory)
+	own.held = tally(own.messages)
+	if stood {
+		// The thinking that went to put the standing context back is left
+		// out by this turn too. Only that of the turns the step kept:
+		// history.shortened says which went into the summary, always the
+		// oldest.
+		kept := 0
+		if step != nil && step.TurnsSummarised > 0 {
+			kept = len(bare.messages)
+			if segs := r.segments(session, ti.from, full.messages); step.TurnsSummarised < len(segs) {
+				kept = segs[step.TurnsSummarised].start
+			}
+		}
+		if lost := missingFrom(tally(full.messages[kept:]), tally(bare.messages[kept:])); lost != nil {
+			own.held = plus(own.held, *lost)
+		}
+	}
 	h = &own
 	r.mu.Lock()
 	if len(r.fits) >= memoMax {

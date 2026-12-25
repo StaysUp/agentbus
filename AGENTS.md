@@ -94,7 +94,8 @@ and every review checks against it. The rules below say how they apply to this c
   a plan. A new name goes on that list, never a prefix. An account the tool names leaves the
   runner only as a one-way hash (`harness.AccountKey`). The gateways' own headers from a runner
   to control's relay are no sign-in: `X-Agentbus-Exchange` is read only as an exchange id's shape,
-  `X-Agentbus-Edited` only as words of a fixed list (`gateway.EditedOf`), and `X-Agentbus-Line`
+  `X-Agentbus-Edited` only as words of a fixed list and counts under such words
+  (`gateway.EditedOf`, `gateway.ChangedOf`), and `X-Agentbus-Line`
   only as its one word (`gateway.OffLineOf`). A vendor gets none of them. The gateway also reads
   whether a request's `anthropic-beta` header names the inline-tools beta and the per-turn-control
   one (`gateway.Betas`), and only those two yes or no leave the gateway, to own replay.

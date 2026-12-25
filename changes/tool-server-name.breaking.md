@@ -7,4 +7,6 @@
   model reads the session once at the full input price. You have nothing to do,
   with one exception: if a config of yours has an MCP server named `agentbus`, or
   a name that starts with `agentbus_`, rename it. Those names are AgentBus's own.
-  A turn does not use yours, and Codex will not start if yours runs a command.
+  A turn does not use a server of yours named `agentbus`, and Codex will not start
+  if yours runs a command. One with a longer name is still loaded, and OpenCode
+  runs its tools without asking, as it does AgentBus's.

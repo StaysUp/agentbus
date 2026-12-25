@@ -380,8 +380,8 @@ var Kinds = []KindInfo{
 	{WorkspaceFailed, "A discard, update or close of a Copy workspace ended without doing its work (POST /api/v0/workspaces/{id}/discard, /update or /close): workspace names it, and failed holds the action (discard, update or close), why it failed (error), and who asked. The action may be sent again. It has the id the action's success event would have had, the event the route's 202 named, so one request has one outcome. A refused apply is not one: workspace.applied records it, with result refused and the files. Stored once per action. Show it as an error.", []string{"workspace", "failed"}},
 	{WorkspaceKept, "AgentBus came to put a Copy workspace's copy away and kept it: workspace names it, and put_away holds the on and the event that queued the put-away, when it was queued, when it came due, and why it kept the copy (putting copies away was turned off, a put-away for a later event decides instead, other work waiting or running, the workspace used since, work not applied or discarded, no copy, or the record could not be read). Nothing was removed. Stored once per put-away.", []string{"workspace", "put_away"}},
 	{TurnStarted, "A person's message started a turn. Stored once per turn id; text holds their words; agent and folder name the run's agent and folder, empty when no run started the session (a record from before 0.6.10 only). A turn started by POST /api/v0/turns has its turn.started stored by the API, with the prompt as sent, before its agent starts. Since 0.6.10 only a run starts a turn: a model call never writes a turn.started.", nil},
-	{ModelRequested, "The harness sent a request to the model: model and tools_offered. A request that offers no tools is a side call, and so is one of a run turn that offers tools under another system prompt (or conversation key) than the turn's line, set by its first request that offers tools and carries the person's message: side is set on every event of its exchange.", nil},
-	{ModelResponded, "The model replied: status, text, stop_reason, usage, latency_ms, cost_usd, or error.", nil},
+	{ModelRequested, "The harness sent a request to the model: model and tools_offered, and replay_changed when AgentBus left something out of it. A request that offers no tools is a side call, and so is one of a run turn that offers tools under another system prompt (or conversation key) than the turn's line, set by its first request that offers tools and carries the person's message: side is set on every event of its exchange.", nil},
+	{ModelResponded, "The model replied: status, text, stop_reason, usage, latency_ms, cost_usd, or error, with the vendor's error_type and request_id when its error body has them.", nil},
 	{ToolRequested, "The model asked for a tool: tool_id, tool_name, tool_input.", []string{"tool_id"}},
 	{ToolCompleted, "A tool's result reached the model: tool_id, tool_output, tool_error. Match it to its call by tool_id, never by turn.", []string{"tool_id"}},
 	{TurnCompleted, "The turn ended, from the model's stop reason: outcome and stop_reason. A side call (side) never writes one. " +
@@ -592,6 +592,10 @@ type Event struct {
 	LatencyMS    *int64   `json:"latency_ms,omitempty"`
 	Status       int      `json:"status,omitempty" doc:"The HTTP status of the vendor's reply. Absent on a call the agent closed before the vendor replied, as when its turn is stopped."`
 	Error        string   `json:"error,omitempty" doc:"Why it failed or was refused, such as the vendor's own error message. Anything in it shaped like a credential (an API key, a token, a value named as a secret) is replaced by [hidden], as in every field that says why something ended. A credential AgentBus handled (a key or token it sent, got or gave a turn) is replaced by [hidden] in the vendor and tool text of every event too, the conversation included. A file's content and diff in a turn's changes are the person's own and may keep one (SECURITY.md)."`
+	// ErrorType and RequestID, on a failed model.responded: what the vendor's
+	// error body says beside its message (adapter.Fault). Never a header.
+	ErrorType string `json:"error_type,omitempty" doc:"On a failed model.responded: the vendor's own word for the kind of error, from its error body, such as invalid_request_error. Absent when the body names none, and before 0.7.4."`
+	RequestID string `json:"request_id,omitempty" doc:"On a failed model.responded: the vendor's id of the call, from its error body, to quote to the vendor. No header is read, so it is absent when the body holds none (OpenAI sends it in a header only), and before 0.7.4."`
 	// Probe marks every event of an exchange that is the harness's own check,
 	// not a person's request, such as Claude Code's startup quota check. Such
 	// an exchange starts no turn and has no turn id. A cockpit may hide it.
@@ -953,6 +957,9 @@ type Event struct {
 	// vendor's answer to the harness's own bytes from its answer to
 	// AgentBus's (principle 26).
 	Edited []string `json:"edited,omitempty" doc:"On model.responded: what AgentBus changed in the harness's request before the vendor got it, each one word: notes (it put the turn's notes in), history (it put the earlier turn's history in front). Absent when the vendor got the harness's request as sent."`
+	// ReplayChanged, only on model.requested: what own replay left out of the
+	// request, as counts.
+	ReplayChanged *ReplayChanged `json:"replay_changed,omitempty" doc:"On model.requested of a turn that carries the session's history: what AgentBus left out of the request, as counts. Absent when it left nothing out, and before 0.7.4."`
 
 	// Data, only on a program's own event (kind x.<program>.<name>): the JSON
 	// object it sent.
@@ -1218,6 +1225,33 @@ type ToolHints struct {
 type HiddenTool struct {
 	Name string `json:"name" doc:"The tool's name, as the harness names it, such as Task."`
 	Why  string `json:"why" doc:"Why the turn does not get it, such as replaced by AgentBus tools."`
+}
+
+// ReplayChanged counts what own replay left out of one request: of the
+// history as the turn first got it (after the budget's step, which
+// history.shortened records), and of the turn's own messages. Counts only,
+// never a name or a word of the content.
+type ReplayChanged struct {
+	ReferencesDropped    int `json:"references_dropped,omitempty" doc:"Tool references of earlier tool searches that load nothing now, since this request does not offer the tool. Each became a line of text, or went when another tool of the same result still loads."`
+	AnnouncementsDropped int `json:"announcements_dropped,omitempty" doc:"Announcements of tools added or removed in earlier turns, left out because the request lacks the beta they need, or asks another model."`
+	EffortsDropped       int `json:"efforts_dropped,omitempty" doc:"Effort settings on earlier messages (output_config), left out for the same reasons."`
+	ThinkingDropped      int `json:"thinking_dropped,omitempty" doc:"Pieces of the model's earlier signed reasoning, left out because something before them changed, or the request asks another model."`
+}
+
+// Counts are c's counts, each under its word: its JSON name.
+func (c *ReplayChanged) Counts() []ReplayCount {
+	return []ReplayCount{
+		{"references_dropped", &c.ReferencesDropped},
+		{"announcements_dropped", &c.AnnouncementsDropped},
+		{"efforts_dropped", &c.EffortsDropped},
+		{"thinking_dropped", &c.ThinkingDropped},
+	}
+}
+
+// ReplayCount is one count of a ReplayChanged and its word.
+type ReplayCount struct {
+	Word string
+	N    *int
 }
 
 // HistoryStep is one step of own replay's history budget (history.shortened).

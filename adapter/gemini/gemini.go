@@ -560,9 +560,7 @@ type chunk struct {
 type envelope struct {
 	Response *chunk `json:"response"`
 	chunk
-	Error *struct {
-		Message string `json:"message"`
-	} `json:"error"`
+	Error *vendorError `json:"error"`
 }
 
 func (e *envelope) body() *chunk {
@@ -578,6 +576,36 @@ type reply struct {
 	parts  []part
 	finish string
 	usage  *usage
+	// fault is the chunk that carried the vendor's error, or nil
+	// (adapter.Fault).
+	fault []byte
+}
+
+// failed keeps e, the error a reply of status 200 carried, and is why the
+// reply failed: never empty, so such a reply is never read as a whole one.
+func (r *reply) failed(e *vendorError) string {
+	r.fault, _ = json.Marshal(map[string]json.RawMessage{"error": e.raw})
+	if why := shortError(e.Message); why != "" {
+		return why
+	}
+	return "the stream reported an error"
+}
+
+// vendorError is an error object: its message, and the whole as sent.
+type vendorError struct {
+	Message string
+	raw     json.RawMessage
+}
+
+func (e *vendorError) UnmarshalJSON(b []byte) error {
+	var m struct {
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(b, &m); err != nil {
+		return err
+	}
+	e.Message, e.raw = m.Message, bytes.Clone(b)
+	return nil
 }
 
 func (r *reply) add(c *chunk) {
@@ -624,7 +652,9 @@ func errorMessage(b []byte) string {
 // JSON object (generateContent).
 func (Adapter) ResponseEvents(status int, contentType string, b []byte) ([]event.Event, error) {
 	if status != 200 {
-		return []event.Event{{Kind: event.ModelResponded, Status: status, Error: shortError(errorMessage(b))}}, nil
+		ev := event.Event{Kind: event.ModelResponded, Status: status, Error: shortError(errorMessage(b))}
+		adapter.Fault(&ev, b)
+		return []event.Event{ev}, nil
 	}
 	var r reply
 	var problem string
@@ -637,7 +667,7 @@ func (Adapter) ResponseEvents(status int, contentType string, b []byte) ([]event
 		}
 		for i := range list {
 			if list[i].Error != nil {
-				problem = shortError(list[i].Error.Message)
+				problem = r.failed(list[i].Error)
 				break
 			}
 			r.add(list[i].body())
@@ -648,7 +678,7 @@ func (Adapter) ResponseEvents(status int, contentType string, b []byte) ([]event
 			return nil, fmt.Errorf("gemini reply: %w", err)
 		}
 		if one.Error != nil {
-			problem = shortError(one.Error.Message)
+			problem = r.failed(one.Error)
 		} else {
 			r.add(one.body())
 		}
@@ -669,7 +699,7 @@ func (Adapter) ResponseEvents(status int, contentType string, b []byte) ([]event
 				return nil, fmt.Errorf("gemini reply: a stream event is not JSON")
 			}
 			if e.Error != nil {
-				problem = shortError(e.Error.Message)
+				problem = r.failed(e.Error)
 				break
 			}
 			r.add(e.body())
@@ -703,6 +733,9 @@ var knownFinish = adapter.Names("STOP", "MAX_TOKENS", "SAFETY", "RECITATION", "L
 func fromReply(r reply, status int, problem string) []event.Event {
 	resp := event.Event{Kind: event.ModelResponded, Model: r.model, Text: text(r.parts), StopReason: r.finish,
 		Status: status, Error: problem}
+	if r.fault != nil {
+		adapter.Fault(&resp, r.fault)
+	}
 	if u := r.usage; u != nil {
 		// promptTokenCount counts the cached tokens too, and thoughts are
 		// paid as output: the same split as the other adapters'.
