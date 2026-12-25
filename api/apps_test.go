@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http/httptest"
 	"reflect"
 	"strings"
@@ -306,5 +307,46 @@ func TestStepObjectValuesResolve(t *testing.T) {
 	tool.Run.App.Steps[1].RequestBody["filter"] = map[string]any{"session": "$steps.later.outputs.session"}
 	if why := toolreg.Check(&tool); why == "" {
 		t.Fatal("a reference to a later step inside an object was accepted")
+	}
+}
+
+// timeout_minutes goes from ask_agent and start_agent to the turn they start,
+// and is left out when the call names none. A bad one is refused before the
+// first step, in the route's words; 0 is none, as the route reads it.
+func TestAskedTimeLimitIsTheRoutes(t *testing.T) {
+	t.Parallel()
+	a := &API{}
+	out := map[string]map[string]any{"session": {"session": "s_new"}}
+	for _, app := range []toolreg.Tool{askAgentApp(), startAgentApp()} {
+		steps := app.Run.App.Steps
+		start := steps[len(steps)-1]
+		body, _, why := a.resolveStep(start, map[string]any{"agent": "a_1", "prompt": "hi", "timeout_minutes": 7.0}, "s_caller", out)
+		if why != "" || body["timeout_minutes"] != 7.0 {
+			t.Errorf("%s with 7 sends %v (%s)", app.Name, body, why)
+		}
+		body, _, why = a.resolveStep(start, map[string]any{"agent": "a_1", "prompt": "hi"}, "s_caller", out)
+		if _, there := body["timeout_minutes"]; there || why != "" {
+			t.Errorf("%s with none sends %v (%s)", app.Name, body, why)
+		}
+	}
+	for _, app := range []toolreg.Tool{askAgentApp(), startAgentApp(), runCommandApp()} {
+		// As written in code, and as read back from the store.
+		stored := map[string]any{}
+		b, err := json.Marshal(app.Inputs)
+		if err != nil || json.Unmarshal(b, &stored) != nil {
+			t.Fatal(err)
+		}
+		for _, inputs := range []map[string]any{app.Inputs, stored} {
+			for v, want := range map[any]string{0.0: "", 1.0: "", 240.0: "", -1.0: commandBadTimeout, 241.0: commandBadTimeout,
+				1.5: "timeout_minutes must be a integer", "7": "timeout_minutes must be a integer"} {
+				args := map[string]any{"timeout_minutes": v}
+				for _, r := range schemaRequired(inputs) {
+					args[r] = "x"
+				}
+				if got := validateArgs(inputs, args); got != want {
+					t.Errorf("%s timeout_minutes %v: %q, want %q", app.Name, v, got, want)
+				}
+			}
+		}
 	}
 }

@@ -1,38 +1,49 @@
 package: github
 kind: integration
-version: 9
+version: 10
 title: GitHub
 description: |
   Read repositories and their CI, push with git, and open pull requests.
 
-  Add it first, then save a GitHub token as integration/github, with
-  PUT /api/v0/secrets/integration/github. Until then it is not ready.
+  To set it up, a person adds it, then saves a GitHub token for it: in the
+  cockpit, on the Integrations page, or through the API as the secret
+  integration/github. Until then it is not ready and its calls are refused.
+  An agent never needs the token. If it is not set, ask the person for it.
 
-  The token decides what agents reach. GitHub keeps its own permissions, by
-  the token's rights and the repositories' rulesets (or branch protection),
-  and AgentBus copies none of them: it limits no repository and no branch,
-  and refuses no tag, delete or forced push. Use a fine-grained token for
-  the repositories you mean, with no more than it needs, and a ruleset that
-  keeps main, and every other branch and tag you care for, from being
-  pushed, forced or deleted by it. A token that may bypass a ruleset is not
-  limited by it.
+  Two things decide what an agent can do here: its key and the token.
 
-  Control adds the token to each call; AgentBus gives it to no turn. A key
-  decides who uses it, by the action use on Integration::github, at the level
-  of each call. A clone, a fetch and most tools are read. A push and
-  create_pull_request are write: forbid write on Integration::github, and an
-  agent only reads here. Nothing here is send or delete. Each call is in the
-  record, with its repository. Not offered: merge, a change to a pull request
+  The key decides which calls the agent may make. The action is use on
+  Integration::github, and each call has a level. Read: a clone, a fetch and
+  every tool but create_pull_request. Write: a push and create_pull_request.
+  Nothing here is send or delete. For an agent that only reads GitHub, put
+  this line in its key: forbid write on Integration::github. A call the key
+  does not allow is refused at once, and the refusal names the line.
+
+  The token decides what those calls reach. GitHub holds them to the token's
+  rights and to the repositories' rulesets or branch protection. AgentBus
+  copies none of that: it limits no repository and no branch, and a key that
+  may push may also push a tag, delete a branch or force a push. So use a
+  fine-grained token for only the repositories you mean, with no more rights
+  than it needs. Add a ruleset that keeps main, and every other branch and
+  tag you care for, from being pushed, forced or deleted. A token that may
+  bypass a ruleset is not limited by it.
+
+  Tools: an agent sees each tool its key allows as github_<tool>, such as
+  github_list_pull_requests. Not offered: merge, a change to a pull request
   (update_pull_request), and GitHub's tools that write a branch by name
-  (create_branch, push_files, create_or_update_file, delete_file): git's
-  push makes the branch.
+  (create_branch, push_files, create_or_update_file, delete_file). To make a
+  branch, push it with git.
 
-  git: the remote is <AgentBus>/api/v0/integrations/github/git/<owner>/<repo>.git
-  (GET /api/v0/integrations/github names it), and git sends the turn's own
-  token as a bearer token in its http.extraHeader. Control adds the token
-  and passes git's bytes on to GitHub, unread, and GitHub's answer back: a
-  refused push shows GitHub's own reason. The repository's content is its
-  own: a token committed into it is not hidden.
+  git: the remote is
+  $AGENTBUS_URL/api/v0/integrations/github/git/<owner>/<repo>.git. A turn has
+  AGENTBUS_URL in its environment, and its own AgentBus token too: git sends
+  that one as a bearer token, in http.extraHeader. The guide,
+  GET /docs/llms.txt, has the whole command.
+
+  Control adds the GitHub token to each call and gives it to no turn. It
+  passes git's bytes on unread, and GitHub's answer back, so a refused push
+  shows GitHub's own reason. Each call is in the record, with its repository.
+  A token committed into a repository is not hidden.
 
   Its addresses are fixed here: GitHub at another address is another package.
 needs:

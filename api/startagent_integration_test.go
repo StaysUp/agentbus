@@ -190,3 +190,28 @@ func TestAFolderCheckKeyDoesNotSkipTheModeCheck(t *testing.T) {
 		t.Fatalf("a refused workspace made %d workspaces", after-before)
 	}
 }
+
+// start_agent's timeout_minutes is its turn's time limit, and one out of
+// bounds makes no workspace.
+func TestStartAgentSetsItsTurnsTimeLimit(t *testing.T) {
+	t.Parallel()
+	e, dir, lead, _ := startAgentEnv(t)
+	e.firstTurn(t, t.TempDir(), string(lead.ID), "root", false)
+	defer release(dir, "root")
+	tok := tokenOf(t, dir, "root")
+	before := workspacesMade(t, e)
+	if _, _, _, failed := startAgent(t, e, tok, 1, map[string]any{"agent": string(lead.ID), "prompt": "quick", "timeout_minutes": 241}); failed != commandBadTimeout {
+		t.Fatalf("241 minutes: %q, want %q", failed, commandBadTimeout)
+	}
+	if n := workspacesMade(t, e); n != before {
+		t.Fatalf("a refused start made %d workspaces", n-before)
+	}
+	turn, _, _, failed := startAgent(t, e, tok, 2, map[string]any{"agent": string(lead.ID), "prompt": "quick", "timeout_minutes": 7})
+	if failed != "" {
+		t.Fatal(failed)
+	}
+	j, err := e.q.JobByTurn(queue.DefaultTeam, turn)
+	if err != nil || j.Spec.TimeLimit != 7*60 {
+		t.Fatalf("the turn's limit is %d seconds (%v), want 420", j.Spec.TimeLimit, err)
+	}
+}

@@ -72,6 +72,8 @@ ask_agent agent=<agent id> prompt=...           # ask another agent, in your wor
 start_agent agent=<agent id> prompt=...         # start another agent in a new copy of your folder
 ```
 
+Both take `timeout_minutes`, from 1 to 240: the most minutes that turn may run. Without it the limit is 180.
+
 `T` is a turn id (`t_` and 16 hex digits). `S` is a session id. `W` is a workspace id (`ws_` and 16
 hex digits), from `GET /api/v0/workspaces`.
 

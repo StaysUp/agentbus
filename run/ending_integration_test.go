@@ -31,6 +31,7 @@ import (
 const (
 	strayEnv     = "RUN_TEST_STRAY"
 	strayIgnores = "RUN_TEST_STRAY_IGNORES"
+	strayRuns    = "RUN_TEST_STRAY_RUNS" // on SIGTERM it runs a command and waits for it, as a script's trap does
 )
 
 func TestMain(m *testing.M) {
@@ -46,6 +47,9 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 		<-c
+		if os.Getenv(strayRuns) != "" {
+			_ = exec.Command("sleep", "100000").Run()
+		}
 		if os.WriteFile(file, nil, 0o600) != nil {
 			os.Exit(1)
 		}
@@ -317,5 +321,61 @@ func TestEndWaitsForWhatNoLongerShowsItsTag(t *testing.T) {
 	newEnding(noTree(), turn, "turn="+turn, 50*time.Millisecond, log.logf, exited).finish()
 	if proctest.Alive(pid) {
 		t.Errorf("the stray (pid %d) outlived the end:\n%s", pid, log.String())
+	}
+}
+
+// A command that a stopped turn starts, as a script that traps the stop does,
+// gets SIGTERM too: the script goes on once it has ended, and the turn ends
+// long before its grace period, an hour here. Before, the command heard
+// nothing until SIGKILL.
+func TestACommandStartedAfterTheStopHearsIt(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	told := filepath.Join(t.TempDir(), "told")
+	cmd := exec.Command(exe, "script")
+	cmd.Env = append(os.Environ(), strayEnv+"="+told, strayRuns+"=1")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(exited) }()
+	t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); <-exited })
+	testwait.Until(t, "the script to be ready", func() bool { return exists(told + ".ready") })
+	var log endLog
+	d := newEnding(newProcTree(cmd.Process.Pid, nil, nil), "", "command", time.Hour, log.logf, exited)
+	d.begin(endStop)
+	testwait.Recv(t, "the script to end", exited)
+	d.finish()
+	if !exists(told) || strings.Contains(log.String(), "run.kill") {
+		t.Fatalf("the script did not go on after its command, or got SIGKILL:\n%s", log.String())
+	}
+}
+
+// A process only the tag finds that starts after the stop gets SIGTERM while
+// the child still runs, not only once it has exited.
+func TestATaggedProcessStartedAfterTheStopHearsIt(t *testing.T) {
+	turn := testTurn()
+	var log endLog
+	exited, listed := make(chan struct{}), make(chan struct{})
+	tree := noTree()
+	tree.polled = make(chan struct{}) // the test is the poll
+	d := newEnding(tree, turn, "turn="+turn, time.Hour, log.logf, exited)
+	list, once := d.listed, sync.Once{}
+	d.listed = func() ([]proctag.Proc, error) {
+		defer once.Do(func() { close(listed) })
+		return list()
+	}
+	d.begin(endStop)
+	testwait.Recv(t, "the stop's first listing", listed)
+	_, told := stray(t, turn, false)
+	tree.polled <- struct{}{}
+	testwait.Until(t, "the later process to get SIGTERM", func() bool { return exists(told) })
+	close(exited)
+	d.finish()
+	if strings.Contains(log.String(), "run.kill") {
+		t.Fatalf("it got SIGKILL:\n%s", log.String())
 	}
 }
