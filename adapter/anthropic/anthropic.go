@@ -154,7 +154,7 @@ var (
 		"text_editor_code_execution_tool_result", "tool_search_tool_result",
 		"mcp_tool_use", "mcp_tool_result", "container_upload")
 	// knownStops: the stop reasons turnEnd maps.
-	knownStops = adapter.Names("end_turn", "stop_sequence", "max_tokens", "refusal", "tool_use", "pause_turn")
+	knownStops = adapter.Names("end_turn", "stop_sequence", "max_tokens", "model_context_window_exceeded", "refusal", "tool_use", "pause_turn")
 	// knownStreamEvents: read, plus content_block_stop and ping (seen,
 	// ignored).
 	knownStreamEvents = adapter.Names("message_start", "content_block_start", "content_block_delta",
@@ -797,7 +797,7 @@ func turnEnd(stop string) (event.Outcome, bool) {
 		return "", false
 	case "end_turn", "stop_sequence":
 		return event.Finished, true
-	case "max_tokens":
+	case "max_tokens", "model_context_window_exceeded": // as cutStops
 		return event.Partial, true
 	case "refusal":
 		return event.Refused, true
