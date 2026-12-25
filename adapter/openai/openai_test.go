@@ -285,6 +285,39 @@ func TestErrorStatuses(t *testing.T) {
 	if evs[0].Error != "Slow down" {
 		t.Errorf("got %+v", evs[0])
 	}
+
+	// HTTP 200 JSON error body without status (e.g. proxy error).
+	evs = reply(t, 200, "application/json", []byte(`{"error":{"code":502,"message":"the provider is down"}}`))
+	wantKinds(t, evs, event.ModelResponded)
+	if evs[0].Status != 200 || evs[0].Error != "the provider is down" {
+		t.Errorf("200 error without status: %+v", evs[0])
+	}
+
+	// HTTP 200 JSON error body alongside status "completed".
+	evs = reply(t, 200, "application/json", []byte(`{"model":"m","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Hel"}]}],"error":{"code":502,"message":"the provider stopped"}}`))
+	wantKinds(t, evs, event.ModelResponded)
+	if evs[0].Error != "the provider stopped" {
+		t.Errorf("200 error with completed status: %+v", evs[0])
+	}
+
+	// SSE error event with nested error.message.
+	nestedStreamErr := "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"model\":\"m\",\"status\":\"in_progress\"}}\n\n" +
+		"event: error\ndata: {\"type\":\"error\",\"error\":{\"code\":502,\"message\":\"Rate limit reached\"}}\n\n"
+	evs = reply(t, 200, "", []byte(nestedStreamErr))
+	wantKinds(t, evs, event.ModelResponded)
+	if evs[0].Error != "Rate limit reached" {
+		t.Errorf("nested stream error: %+v", evs[0])
+	}
+
+	// Non-error SSE event with a non-object error field must not abort decoding
+	// before the terminal response arrives.
+	nonObjectErrStream := "event: response.in_progress\ndata: {\"type\":\"response.in_progress\",\"error\":\"diagnostic\"}\n\n" +
+		"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"model\":\"m\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}]}}\n\n"
+	evs = reply(t, 200, "text/event-stream", []byte(nonObjectErrStream))
+	wantKinds(t, evs, event.ModelResponded, event.TurnCompleted)
+	if evs[0].Error != "" || evs[0].Text != "ok" {
+		t.Errorf("non-object error on nonterminal event: %+v", evs[0])
+	}
 }
 
 func TestStatusOutcomes(t *testing.T) {
