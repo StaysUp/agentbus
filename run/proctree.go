@@ -48,6 +48,7 @@ type procTree struct {
 	ended     map[int]bool                         // of the child and the members, those that had ended at the last reading: zombies
 	parent    map[int]int                          // each member's parent, at the last reading
 	read      func(minStart int64) ([]proc, error) // procTable, when the tree began
+	sent      func(pid int, sig syscall.Signal)    // stands in for syscall.Kill in tests; nil: the system's
 	// joined, when set, hears of each member in a session of its own: one
 	// only the parent link finds, and only while the poll still sees it.
 	// It hears once per member, when a reading first finds it in a session
@@ -274,14 +275,23 @@ func (t *procTree) signal(sig syscall.Signal) {
 		return
 	}
 	if !t.rootGone {
-		_ = syscall.Kill(-t.root, sig)
+		t.send(-t.root, sig)
 	}
 	for _, pid := range t.parentsFirst() {
-		_ = syscall.Kill(pid, sig)
+		t.send(pid, sig)
 		// A pid that names a group names the group its process leads; the
 		// kernel never gives a live group's id to another process.
-		_ = syscall.Kill(-pid, sig)
+		t.send(-pid, sig)
 	}
+}
+
+// send sends sig to pid, or to the group -pid names.
+func (t *procTree) send(pid int, sig syscall.Signal) {
+	if t.sent != nil {
+		t.sent(pid, sig)
+		return
+	}
+	_ = syscall.Kill(pid, sig)
 }
 
 // kill sends SIGKILL as signal does, because due, the end of a grace period,

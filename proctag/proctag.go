@@ -322,7 +322,8 @@ func Stop(match func(Proc) bool, grace time.Duration) Stopped {
 
 // ParentsFirst sorts ps by when each started, so a parent comes before its
 // children: a script whose command is signalled before it could go on to its
-// next line. Two that started within one unit of the clock go by pid.
+// next line. Two that started within one unit of the clock (10 ms on Linux) go
+// by pid, which is the wrong order only when the pids began again between them.
 func ParentsFirst(ps []Proc) {
 	slices.SortFunc(ps, func(a, b Proc) int { return cmp.Or(cmp.Compare(a.Start, b.Start), a.PID-b.PID) })
 }

@@ -31,7 +31,7 @@ const listTries = 3
 // errUnlisted: the end's listings have had their time. Fixed wording.
 var errUnlisted = errors.New("run: the processes were not listed in time")
 
-// list is proctag.List, tried again when it fails, until d.unlisted closes.
+// list is d.listed, tried again when it fails, until d.unlisted closes.
 func (d *ending) list() ([]proctag.Proc, error) {
 	type listing struct {
 		ps  []proctag.Proc
@@ -40,7 +40,7 @@ func (d *ending) list() ([]proctag.Proc, error) {
 	for try := 1; ; try++ {
 		got := make(chan listing, 1)
 		go func() {
-			ps, err := proctag.List()
+			ps, err := d.listed()
 			got <- listing{ps, err}
 		}()
 		select {
