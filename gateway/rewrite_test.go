@@ -20,7 +20,7 @@ import (
 
 type rewriteFunc func(session, turn string, body []byte) Rewrite
 
-func (f rewriteFunc) Rewrite(session, turn string, body []byte, _ bool) Rewrite {
+func (f rewriteFunc) Rewrite(session, turn string, body []byte, _ Betas) Rewrite {
 	return f(session, turn, body)
 }
 
@@ -431,33 +431,35 @@ func TestRewriteRepliedHearsTheStatus(t *testing.T) {
 	}
 }
 
-// betaAsked is a Rewriter that keeps the yes or no it was given.
-type betaAsked struct{ got chan bool }
+// betaAsked is a Rewriter that keeps what it was told of the betas.
+type betaAsked struct{ got chan Betas }
 
-func (b betaAsked) Rewrite(_, _ string, _ []byte, inlineTools bool) Rewrite {
-	b.got <- inlineTools
+func (b betaAsked) Rewrite(_, _ string, _ []byte, betas Betas) Rewrite {
+	b.got <- betas
 	return Rewrite{}
 }
 
-// The Rewriter learns whether the request carries the inline-tools beta, and
-// nothing else of its headers (#372). The beta is matched by its name without
-// its date, among the comma-separated values of every anthropic-beta line, as
+// The Rewriter learns whether the request carries the inline-tools beta
+// (#372) and the per-turn-control one (#763), and nothing else of its
+// headers. Each is matched by its name without its date, among the comma-separated values of every anthropic-beta line, as
 // Claude Code sends it (2.1.355, 2026-12-24). The lines reach the vendor
 // unchanged, and no event and no kept call holds any of them.
-func TestRewriterLearnsOfTheInlineToolsBetaAlone(t *testing.T) {
+func TestRewriterLearnsOfTwoBetasAlone(t *testing.T) {
 	const mark = "2026-09-15"
 	for name, tc := range map[string]struct {
 		lines []string
-		want  bool
+		want  Betas
 	}{
-		"no header":           {nil, false},
-		"alone":               {[]string{"inline-tools-" + mark}, true},
-		"among others":        {[]string{"oauth-" + mark + ",inline-tools-" + mark + ",effort-" + mark}, true},
-		"after a space":       {[]string{"oauth-" + mark + ", inline-tools-" + mark}, true},
-		"on the second line":  {[]string{"oauth-" + mark, "inline-tools-" + mark}, true},
-		"with another date":   {[]string{"inline-tools-2027-01-01," + mark}, true},
-		"others only":         {[]string{"oauth-" + mark + ",effort-" + mark}, false},
-		"inside another name": {[]string{"no-inline-tools-" + mark + ",inline-toolset-" + mark}, false},
+		"no header":           {nil, Betas{}},
+		"per-turn control":    {[]string{"effort-" + mark + ",per-turn-control-" + mark}, Betas{TurnControl: true}},
+		"both":                {[]string{"per-turn-control-" + mark + ",inline-tools-" + mark}, Betas{InlineTools: true, TurnControl: true}},
+		"alone":               {[]string{"inline-tools-" + mark}, Betas{InlineTools: true}},
+		"among others":        {[]string{"oauth-" + mark + ",inline-tools-" + mark + ",effort-" + mark}, Betas{InlineTools: true}},
+		"after a space":       {[]string{"oauth-" + mark + ", inline-tools-" + mark}, Betas{InlineTools: true}},
+		"on the second line":  {[]string{"oauth-" + mark, "inline-tools-" + mark}, Betas{InlineTools: true}},
+		"with another date":   {[]string{"inline-tools-2027-01-01," + mark}, Betas{InlineTools: true}},
+		"others only":         {[]string{"oauth-" + mark + ",effort-" + mark}, Betas{}},
+		"inside another name": {[]string{"no-inline-tools-" + mark + ",inline-toolset-" + mark + ",no-per-turn-control-" + mark}, Betas{}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			sent := make(chan []string, 1)
@@ -468,7 +470,7 @@ func TestRewriterLearnsOfTheInlineToolsBetaAlone(t *testing.T) {
 			}))
 			t.Cleanup(upstream.Close)
 			u, _ := url.Parse(upstream.URL)
-			mem, k, asked := &event.Memory{}, &keepAll{}, betaAsked{make(chan bool, 1)}
+			mem, k, asked := &event.Memory{}, &keepAll{}, betaAsked{make(chan Betas, 1)}
 			g := New(u, anthropic.Adapter{}, mem)
 			g.KeepBodies(k)
 			g.SetRewriter(asked)
@@ -502,7 +504,7 @@ func TestRewriterLearnsOfTheInlineToolsBetaAlone(t *testing.T) {
 			if err != nil || len(k.calls) != 1 {
 				t.Fatalf("%d calls kept (%v)", len(k.calls), err)
 			}
-			for _, s := range []string{mark, "inline-tools", "anthropic-beta"} {
+			for _, s := range []string{mark, "inline-tools", "per-turn-control", "anthropic-beta"} {
 				if strings.Contains(strings.ToLower(string(record)), s) {
 					t.Errorf("the record holds %q: %s", s, record)
 				}

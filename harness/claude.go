@@ -429,7 +429,7 @@ func (claude) Args(t Turn) []string {
 	}
 	// The tool server comes in by --mcp-config on every turn that has it.
 	if t.Tools != "" {
-		a = append(a, "--mcp-config", claudeMCPConfig(t.Tools, t.ToolsName))
+		a = append(a, "--mcp-config", claudeMCPConfig(t.Tools))
 	}
 	// A review is a normal turn now (read-only retired, B12): it loads the
 	// person's own servers like any turn, in a session's home from Home
@@ -563,11 +563,11 @@ const (
 )
 
 // claudeMCPConfig is the --mcp-config value of a turn with the tool server at
-// url, under the turn's own name for it (Turn.ToolsName). Claude Code expands ${AGENTBUS_TOKEN} (ToolsKeyEnv) from its own
+// url, named ToolServer. Claude Code expands ${AGENTBUS_TOKEN} (ToolsKeyEnv) from its own
 // environment when it loads the server (2.1.321, 2026-11-11, checked live),
 // so the key is in no argument.
-func claudeMCPConfig(url, name string) string {
-	b, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{name: map[string]any{
+func claudeMCPConfig(url string) string {
+	b, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{ToolServer: map[string]any{
 		"type": "http", "url": url,
 		"headers": map[string]string{"Authorization": "Bearer ${" + ToolsKeyEnv + "}"}}}})
 	return string(b)
@@ -759,14 +759,12 @@ var claudeValueFlags = map[string]bool{
 
 // claudeTools is the --allowedTools rule that lets the tool server's tools run
 // without asking: a -p turn has nobody to ask. What a call may do is the
-// turn token's to say. mcp__<server> names one server's tools, that server
-// being this turn's own name for the tool server (Turn.ToolsName), which no
-// server of the person's has.
+// turn token's to say. mcp__<server> names one server's tools (ToolServer).
 func claudeTools(t Turn) []string {
 	if t.Tools == "" {
 		return nil
 	}
-	return []string{"mcp__" + t.ToolsName}
+	return []string{"mcp__" + ToolServer}
 }
 
 // ruleSafe says p can go inside a Claude Code rule as it is: a comma or a

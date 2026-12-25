@@ -49,8 +49,8 @@ and `failed.error` says why).
 ## Calling the API from a turn
 
 A turn reaches AgentBus through tools only: the MCP server at `POST /api/v0/mcp`, which a claude,
-codex or opencode turn has as tools of its own, named `agentbus_` and 8 hex digits only that
-turn uses (so its tools read like `mcp__agentbus_1a2b3c4d__call_api` in claude). Its apps are `ask_agent`,
+codex or opencode turn has as tools of its own, from a server
+named `agentbus` on every turn (so its tools read like `mcp__agentbus__call_api` in claude). Its apps are `ask_agent`,
 `start_agent`, `review_turn`, `run_command` and any other app. `call_api` makes one call on this API with your
 turn's own token: give it `method`, `path` (starting `/api/v0/`; the one path outside it is this guide,
 `GET /docs/llms.txt`) and, for a write, `body`. Every call runs or is refused at once: none waits for the

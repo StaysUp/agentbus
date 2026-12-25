@@ -180,7 +180,7 @@ func (opencode) TurnEnv(t Turn, env []string) []string {
 		if servers == nil {
 			servers = map[string]any{}
 		}
-		servers[t.ToolsName] = map[string]any{
+		servers[ToolServer] = map[string]any{
 			"type": "remote", "url": t.Tools, "enabled": true, "oauth": false, "timeout": opencodeToolsTimeout,
 			"headers": map[string]string{"Authorization": "Bearer {env:" + ToolsKeyEnv + "}"},
 		}
@@ -221,11 +221,11 @@ func opencodePermission(t Turn) orderedRules {
 	// The tool server's tools run without asking: opencode run refuses what
 	// asks, and control decides each call by the turn's key.
 	// OpenCode names a server's tool <server>_<tool> and checks that name
-	// (tool/mcp.ts). The server's name is this turn's own (Turn.ToolsName),
-	// which no server of the person's has, so <name>_* allows this turn's
-	// tool server and nothing else.
+	// (tool/mcp.ts), so <name>_* allows the tool server's tools. It covers a server
+	// of the person's whose name starts agentbus_ too: such names are AgentBus's
+	// own (changes/tool-server-name.breaking.md).
 	if t.Tools != "" {
-		r[t.ToolsName+"_*"] = "allow"
+		r[ToolServer+"_*"] = "allow"
 	}
 	return r
 }

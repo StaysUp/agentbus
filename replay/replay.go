@@ -218,10 +218,11 @@ type format interface {
 	// step before 0.6.8 summarised away), before the budget fits h. h itself
 	// is never changed.
 	withStanding(h *history, req request) *history
-	// withoutEarlierTools is msgs, a history, without what announced an
-	// earlier process's tools and needs the inline-tools beta (Claude Code:
-	// tool_addition and tool_removal blocks). msgs is never changed.
-	withoutEarlierTools(msgs []json.RawMessage) ([]json.RawMessage, error)
+	// withoutRefused is msgs, a history, without what an earlier process sent
+	// under a beta the request does not carry, which the API refuses (Claude
+	// Code: tool_addition and tool_removal blocks, a message's output_config).
+	// msgs is never changed.
+	withoutRefused(msgs []json.RawMessage, betas gateway.Betas) ([]json.RawMessage, error)
 	// passOn is a main request the harness compacted, as it goes on: its
 	// conversation untouched, under the identity the turn's other requests
 	// went out with, so the record keeps the turn one thread; h is the
@@ -1288,10 +1289,10 @@ func quote(s string) string { b, _ := json.Marshal(s); return string(b) }
 // harness's own bytes or AgentBus's. Notes it left out, to keep the vendor's
 // order rules, wait for the next call, and note.held says why.
 //
-// inlineTools says the request carries the inline-tools beta (sameModel).
-func (r *Replayer) Rewrite(session, turn string, data []byte, inlineTools bool) gateway.Rewrite {
+// betas says which betas the request carries (sameModel).
+func (r *Replayer) Rewrite(session, turn string, data []byte, betas gateway.Betas) gateway.Rewrite {
 	nc := r.withNotes(session, turn, data)
-	rw := r.rewrite(session, turn, nc.data, inlineTools)
+	rw := r.rewrite(session, turn, nc.data, betas)
 	if nc.held != "" && rw.Refuse == nil {
 		rw.Events = append(rw.Events, event.Event{Kind: event.NoteHeld,
 			Error: "AgentBus sent this request without the turn's notes: with them it would break the vendor's order rules (" + nc.held + "). They wait for the next call."})
@@ -1315,7 +1316,7 @@ func (r *Replayer) Rewrite(session, turn string, data []byte, inlineTools bool) 
 	return rw
 }
 
-func (r *Replayer) rewrite(session, turn string, data []byte, inlineTools bool) gateway.Rewrite {
+func (r *Replayer) rewrite(session, turn string, data []byte, betas gateway.Betas) gateway.Rewrite {
 	ti, err := r.turn(session, turn)
 	if err != nil {
 		return r.refuse("the store could not be read")
@@ -1328,7 +1329,7 @@ func (r *Replayer) rewrite(session, turn string, data []byte, inlineTools bool) 
 		// are still judged, so a compaction in it is in the record too.
 		return gateway.Rewrite{Events: r.judge(session, ti, data)}
 	}
-	out, hdr, n, pass, evs, err := r.splice(session, ti, data, inlineTools)
+	out, hdr, n, pass, evs, err := r.splice(session, ti, data, betas)
 	if err != nil {
 		return r.refuse(err.Error())
 	}
@@ -1545,7 +1546,7 @@ const maxBreakpoints = 4
 // splice returns the request with the history in front, the header edit
 // that goes with it, and how many history messages went in. pass means the
 // request is not the turn's main thread and goes on unchanged.
-func (r *Replayer) splice(session string, ti turnInfo, data []byte, inlineTools bool) (out []byte, hdr func(http.Header), n int, pass bool, evs []event.Event, err error) {
+func (r *Replayer) splice(session string, ti turnInfo, data []byte, betas gateway.Betas) (out []byte, hdr func(http.Header), n int, pass bool, evs []event.Event, err error) {
 	req, ok := r.parse(data, ti.prompt)
 	if !ok || req.side() {
 		// Not this format's, or a side call: it goes on as the harness sent
@@ -1610,7 +1611,7 @@ func (r *Replayer) splice(session string, ti turnInfo, data []byte, inlineTools 
 		other := *h
 		other.messages = msgs
 		h = &other
-	} else if h, err = r.sameModel(session, ti.turn, h, inlineTools); err != nil {
+	} else if h, err = r.sameModel(session, ti.turn, h, betas); err != nil {
 		return nil, nil, 0, false, nil, errors.New("the history of turn " + ti.from + " cannot be laid out without its earlier tools: " + err.Error())
 	}
 	out, hdr, err = r.f.build(req, h, ti.prompt)
@@ -1684,10 +1685,11 @@ func (r *Replayer) fitted(session string, ti turnInfo, req request) (*history, [
 }
 
 // sameModel is h, the turn's fitted history, as a main request to the model
-// that made it carries it: whole when the request carries the inline-tools
-// beta (inlineTools), whatever its messages announce, and without the earlier
-// processes' tool announcements (withoutEarlierTools) when it does not. That
-// is the API's own condition: "400 messages.1.content.1: tool_addition blocks
+// that made it carries it: whole when the request carries both betas
+// (gateway.Betas), whatever its messages announce, and without what a missing
+// one covers (withoutRefused) when it does not: the earlier processes' tool
+// announcements need inline-tools, a message's output_config per-turn control.
+// That is the API's own condition: "400 messages.1.content.1: tool_addition blocks
 // require anthropic-beta: inline-tools-2026-09-15" (Claude Code 2.1.341,
 // 2026-12-10, #372; 2.1.355, 2026-12-24, on the ninth request of a turn). What
 // the request announces is no sign of it: a turn's first request is often made
@@ -1697,18 +1699,18 @@ func (r *Replayer) fitted(session string, ti turnInfo, req request) (*history, [
 // This is the one place that decides it, for every main request, the turn's
 // first included. What it takes out stays out: the turn's fitted history
 // becomes the one without, so a later request that carries the beta sends that
-// one too, and the cache is written again once at most. The budget was fitted
+// one too, and the cache is written again once at most for each beta. The budget was fitted
 // with the announcements in, so it still holds.
 //
 // Two requests at once: each works on the history it read, and the layout is
 // the same bytes whichever stores it. A history with the announcements is
 // stored only by fitted, and only where the turn has none yet, so it never
 // comes back over the one without.
-func (r *Replayer) sameModel(session, turn string, h *history, inlineTools bool) (*history, error) {
-	if inlineTools {
+func (r *Replayer) sameModel(session, turn string, h *history, betas gateway.Betas) (*history, error) {
+	if betas.InlineTools && betas.TurnControl {
 		return h, nil
 	}
-	msgs, err := r.f.withoutEarlierTools(h.messages)
+	msgs, err := r.f.withoutRefused(h.messages, betas)
 	if err != nil {
 		return nil, err
 	}
@@ -2172,10 +2174,11 @@ func unreferenced(msgs []json.RawMessage, offered map[string]bool) ([]json.RawMe
 				var loads []json.RawMessage // the references that stay
 				for x, ib := range inner {
 					var n string
-					if body.Label(ib, "type") != "tool_reference" || json.Unmarshal(field(ib, "tool_name"), &n) != nil || offered[n] {
-						if body.Label(ib, "type") == "tool_reference" {
-							loads = append(loads, ib)
-						}
+					if body.Label(ib, "type") != "tool_reference" || json.Unmarshal(field(ib, "tool_name"), &n) != nil {
+						continue
+					}
+					if offered[n] {
+						loads = append(loads, ib)
 						continue
 					}
 					inner[x] = body.Object([]body.Field{{Key: "type", Value: json.RawMessage(`"text"`)},
@@ -2299,15 +2302,15 @@ func roleAndContent(all []body.Field) []body.Field {
 // claude.ai connector tools).
 var toolChanges = map[string]bool{"tool_addition": true, "tool_removal": true}
 
-// withoutEarlierTools: the system messages' tool_addition and tool_removal
-// blocks go, and so does every field but role and content, such as the
-// output_config the earlier process set its effort with: a request without the
-// betas is refused for that too ("400 messages.60.output_config: Extra inputs
-// are not permitted", Claude Code 2.1.358 on its ninth request of a turn,
-// 2026-12-25). A message left with nothing goes; one left with text only
-// becomes a plain string, as in otherModel. A message with neither stays byte
-// for byte.
-func (claude) withoutEarlierTools(msgs []json.RawMessage) ([]json.RawMessage, error) {
+// withoutRefused: the system messages lose what the request's betas do not
+// cover. Without the inline-tools beta the tool_addition and tool_removal
+// blocks go (#372). Without per-turn control the output_config goes, which the
+// earlier process set its effort with: "400 messages.60.output_config: Extra
+// inputs are not permitted" (Claude Code 2.1.358, a turn's ninth request, which
+// carried neither beta, 2026-12-25, #763). A message left with nothing goes;
+// one left with text only becomes a plain string, as in otherModel. A message
+// that loses nothing stays byte for byte.
+func (claude) withoutRefused(msgs []json.RawMessage, betas gateway.Betas) ([]json.RawMessage, error) {
 	out := make([]json.RawMessage, 0, len(msgs))
 	for _, m := range msgs {
 		if role(m) != "system" {
@@ -2318,12 +2321,18 @@ func (claude) withoutEarlierTools(msgs []json.RawMessage) ([]json.RawMessage, er
 		if err != nil {
 			return nil, err
 		}
-		fields := roleAndContent(all)
-		if len(fields) == len(all) && !holdsToolChange(m) {
+		fields, drop := all, map[string]bool(nil)
+		if !betas.TurnControl {
+			fields = roleAndContent(all)
+		}
+		if !betas.InlineTools && holdsToolChange(m) {
+			drop = toolChanges
+		}
+		if len(fields) == len(all) && drop == nil {
 			out = append(out, m)
 			continue
 		}
-		if dropBlocks(fields, toolChanges) {
+		if dropBlocks(fields, drop) {
 			out = append(out, body.Object(fields))
 		}
 	}
@@ -2342,18 +2351,20 @@ func holdsToolChange(m json.RawMessage) bool {
 }
 
 // dropBlocks takes the content blocks whose type drop names out of a
-// message's fields, in place: keep is false when the content was left with
-// none. Content left with text blocks only becomes a plain string, as
+// message's fields, in place: keep is false when no content is left, also when
+// there was none, as in a message that only set output_config: the API refuses
+// a message with neither. Content left with text blocks only becomes a plain string, as
 // asHistory lays a system message out.
 func dropBlocks(fields []body.Field, drop map[string]bool) (keep bool) {
-	keep = true
 	for i, f := range fields {
 		if f.Key != "content" {
 			continue
 		}
 		blocks, ok := body.Elements(f.Value)
-		if !ok {
-			break // a string: nothing to drop
+		if !ok { // a string: nothing to drop
+			var s string
+			keep = json.Unmarshal(f.Value, &s) != nil || s != ""
+			continue
 		}
 		var left []json.RawMessage
 		for _, b := range blocks {
@@ -2361,10 +2372,9 @@ func dropBlocks(fields []body.Field, drop map[string]bool) (keep bool) {
 				left = append(left, b)
 			}
 		}
+		keep = len(left) > 0
 		switch {
-		case len(left) == len(blocks):
-		case len(left) == 0:
-			keep = false
+		case !keep:
 		case allText(left):
 			var sb strings.Builder
 			for _, b := range left {
@@ -2373,6 +2383,7 @@ func dropBlocks(fields []body.Field, drop map[string]bool) (keep bool) {
 					sb.WriteString(s)
 				}
 			}
+			keep = sb.Len() > 0
 			fields[i].Value = jsonString(sb.String())
 		default:
 			fields[i].Value = joinArray(left)

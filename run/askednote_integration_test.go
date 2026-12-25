@@ -60,23 +60,3 @@ func TestAskedLineStaysWithoutReplay(t *testing.T) {
 		t.Errorf("notes %q, args:\n%s", notes, args)
 	}
 }
-
-// Every turn of one session names the tool server alike, so its tools are
-// the same bytes from one turn to the next; another session's name differs,
-// and neither is made from the session's id alone (harness.ToolsNameFor).
-func TestToolsNamePerSession(t *testing.T) {
-	d := t.TempDir()
-	var walls []Wall
-	e, _ := toolsEngine(t, d, &walls)
-	a, b := e.toolsName("s0000001"), e.toolsName("s0000001")
-	if a != b {
-		t.Fatalf("one session, two names: %s %s", a, b)
-	}
-	if c := e.toolsName("s0000002"); c == a {
-		t.Fatalf("two sessions share the name %s", a)
-	}
-	e2, _ := toolsEngine(t, t.TempDir(), &walls)
-	if e2.toolsName("s0000001") == a {
-		t.Fatal("another runner's key gives the same name")
-	}
-}

@@ -127,9 +127,8 @@ const (
 	SessionStatusChanged Kind = "session.status_changed"
 
 	// ToolsListed: control served a turn's tool list (the tool server's
-	// tools/list), once per turn. Server is the start of
-	// the tool server's name, agentbus (harness.ToolServer: the turn's own
-	// name adds _ and 8 hex digits), Tools the tools it served, and
+	// tools/list), once per turn. Server is
+	// the tool server's name, agentbus (harness.ToolServer), Tools the tools it served, and
 	// ToolsHidden the harness's own tools the turn does not get, with why.
 	// Names only, never a value.
 	ToolsListed Kind = "tools.listed"
@@ -649,7 +648,7 @@ type Event struct {
 	// Server, Tools and ToolsHidden, only on tools.listed: the tool
 	// server's name, the tools it served the turn, and the harness's own
 	// tools hidden from the turn.
-	Server      string       `json:"server,omitempty" doc:"On tools.listed: the start of the tool server's name, agentbus. A turn's harness names the server agentbus_ and 8 hex digits only that turn uses, and its tool names carry that whole name (mcp__agentbus_1a2b3c4d__call_api in claude)."`
+	Server      string       `json:"server,omitempty" doc:"On tools.listed: the tool server's name, agentbus. A harness's tool names carry it (mcp__agentbus__call_api in claude). Before 0.7.4 a turn's own name added _ and 8 hex digits."`
 	Tools       []string     `json:"tools,omitempty" doc:"On tools.listed: the names of the tools the server served the turn, in its order. Absent when it served none."`
 	ToolsHidden []HiddenTool `json:"tools_hidden,omitempty" doc:"On tools.listed: the harness's own tools the turn does not get, each with why. Absent when none are hidden."`
 	// History, only on history.shortened: the step own replay took.

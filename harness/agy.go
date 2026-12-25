@@ -196,11 +196,11 @@ func (agy) Info() Info {
 // a header as written, with no variable filled in ($V, ${V}, ${env:V},
 // {env:V} and {{V}} each went out as typed), so the key is in the file.
 func (agy) ToolsFiles(t Turn, key string) map[string][]byte {
-	if t.Tools == "" || t.ToolsName == "" {
+	if t.Tools == "" {
 		return nil
 	}
 	b, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{
-		t.ToolsName: map[string]any{"serverUrl": t.Tools, "headers": map[string]string{"Authorization": "Bearer " + key}},
+		ToolServer: map[string]any{"serverUrl": t.Tools, "headers": map[string]string{"Authorization": "Bearer " + key}},
 	}})
 	return map[string][]byte{agyToolsConfig: b}
 }

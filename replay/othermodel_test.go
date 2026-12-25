@@ -34,7 +34,7 @@ func TestSpliceForAnotherModel(t *testing.T) {
 	r := New(src)
 
 	other := strings.Replace(t2Loop, `"model":"claude-x"`, `"model":"deepseek/deepseek-v4.1-flash"`, 1)
-	rw := r.Rewrite("s", "t2", []byte(other), true)
+	rw := r.Rewrite("s", "t2", []byte(other), allBetas)
 	if rw.Refuse != nil || rw.Body == nil {
 		t.Fatalf("refused or unchanged: %+v", rw.Events)
 	}
@@ -55,7 +55,7 @@ func TestSpliceForAnotherModel(t *testing.T) {
 	}
 
 	// The same model keeps the history as it was.
-	rw = r.Rewrite("s", "t2", []byte(t2Loop), true)
+	rw = r.Rewrite("s", "t2", []byte(t2Loop), allBetas)
 	for _, s := range []string{`"signature":"U0lHLXR3bw=="`, `"tool_addition"`, `"output_config"`, `"tool_removal"`} {
 		if !strings.Contains(string(rw.Body), s) {
 			t.Errorf("same model: the request lacks %s", s)
@@ -69,7 +69,8 @@ func TestSpliceForAnotherModel(t *testing.T) {
 // inline-tools beta. With the earlier blocks replayed, its first call was
 // refused: "400 messages.1.content.1: tool_addition blocks require
 // anthropic-beta: inline-tools-2026-09-15". The history loses the earlier
-// process's tool_addition and tool_removal blocks and keeps the rest; the
+// process's tool_addition and tool_removal blocks and its output_config (#763)
+// and keeps the rest; the
 // thinking after the changed message goes, as after any change before it.
 // Every request of the turn sends the same history.
 func TestSpliceDropsAnEarlierProcesssToolChanges(t *testing.T) {
@@ -89,7 +90,7 @@ func TestSpliceDropsAnEarlierProcesssToolChanges(t *testing.T) {
 	src.addTurn("t2", "which word?", "t1")
 	r := New(src)
 
-	rw := r.Rewrite("s", "t2", []byte(t2Loop), false)
+	rw := r.Rewrite("s", "t2", []byte(t2Loop), noBetas)
 	if rw.Refuse != nil || rw.Body == nil {
 		t.Fatalf("refused or unchanged: %+v", rw.Events)
 	}
@@ -125,7 +126,7 @@ func TestSpliceDropsAnEarlierProcesssToolChanges(t *testing.T) {
 	loop := mustElements(t, field([]byte(t2Loop), "messages"))
 	later := strings.Replace(t2Loop, string(loop[3]),
 		string(loop[3])+`,{"role":"system","content":[{"type":"tool_addition","tool":{"name":"mcp_y"}}]}`, 1)
-	again := r.Rewrite("s", "t2", []byte(later), true)
+	again := r.Rewrite("s", "t2", []byte(later), allBetas)
 	if again.Refuse != nil || again.Body == nil {
 		t.Fatalf("later request refused or unchanged: %+v", again.Events)
 	}
@@ -143,7 +144,7 @@ func TestCodexSpliceForAnotherModel(t *testing.T) {
 	_, r := codexTwoTurns(t)
 	fresh := strings.Replace(codexReq(thread2, append(context("b", "read-only"), prompt("b", p2))...),
 		`"model":"gpt-x"`, `"model":"gpt-y"`, 1)
-	rw := r.Rewrite("s", "t2", []byte(fresh), true)
+	rw := r.Rewrite("s", "t2", []byte(fresh), allBetas)
 	if rw.Refuse != nil || rw.Body == nil {
 		t.Fatalf("not spliced: %+v", rw.Events)
 	}
@@ -164,7 +165,7 @@ func TestNotReachedTranscriptTurnStandsAlone(t *testing.T) {
 	src.setEnd("t2", store.TurnEnd{Closed: true, ExitCode: intp(1)})
 	src.addTurn("t3", "again?", "t2")
 	r := New(src)
-	rw := r.Rewrite("s", "t3", []byte(t2First("again?")), true)
+	rw := r.Rewrite("s", "t3", []byte(t2First("again?")), allBetas)
 	if rw.Refuse != nil || rw.Body == nil {
 		t.Fatalf("refused or unchanged: %+v", rw.Events)
 	}
@@ -183,7 +184,7 @@ func TestNotReachedKeepsTheHistoryModel(t *testing.T) {
 	src.addTurn("t3", "again?", "t2")
 	r := New(src)
 	other := strings.Replace(t2First("again?"), `"model":"claude-x"`, `"model":"deepseek/deepseek-v4.1-flash"`, 1)
-	rw := r.Rewrite("s", "t3", []byte(other), true)
+	rw := r.Rewrite("s", "t3", []byte(other), allBetas)
 	if rw.Refuse != nil || rw.Body == nil {
 		t.Fatalf("refused or unchanged: %+v", rw.Events)
 	}

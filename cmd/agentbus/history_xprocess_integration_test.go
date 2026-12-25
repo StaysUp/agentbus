@@ -137,20 +137,22 @@ func TestXProcNextTurnReadsHistoryFromControl(t *testing.T) {
 }
 
 // The runner's gateway reads whether a request carries the inline-tools beta
-// (#372): the earlier turn's tool_addition blocks stay in the history of one
-// that does, and go from the history of one that does not. The header reaches
+// (#372) and per-turn control (#763): the earlier turn's tool_addition blocks
+// and its message's output_config stay in the history of one that does, and go
+// from the history of one that does not. The header reaches
 // the vendor unchanged through control's relay, and control's record holds
 // nothing of it.
 func TestXProcEarlierToolsFollowTheBeta(t *testing.T) {
 	t.Parallel()
 	const (
-		beta      = "oauth-2025-04-20,inline-tools-2026-09-15"
+		beta      = "oauth-2025-04-20,per-turn-control-2026-07-01,inline-tools-2026-09-15"
 		announced = `{"type":"tool_addition","tool":{"name":"mcp_x"}}`
+		effort    = `"output_config":{"effort":"low"}`
 	)
 	v := newXVendor(t)
 	x := startServerUpstream(t, v.srv.URL, "claude")
-	announcing := strings.Replace(xFresh(), `}]}],"tools"`, `},`+announced+`]}],"tools"`, 1)
-	if !strings.Contains(announcing, announced) {
+	announcing := strings.Replace(xFresh(), `}]}],"tools"`, `},`+announced+`],`+effort+`}],"tools"`, 1)
+	if !strings.Contains(announcing, announced+"],"+effort) {
 		t.Fatalf("the first turn announces nothing: %s", announcing)
 	}
 	bodies, _ := json.Marshal(map[string][]string{"first with the beta": {announcing}, "*": {xFresh()}})
@@ -174,11 +176,14 @@ func TestXProcEarlierToolsFollowTheBeta(t *testing.T) {
 		if got := strings.Contains(v.bodies[i], announced); got != want.blocks {
 			t.Errorf("turn %d holds the blocks: %v, want %v: %s", i+1, got, want.blocks, v.bodies[i])
 		}
+		if got := strings.Contains(v.bodies[i], effort); got != want.blocks {
+			t.Errorf("turn %d holds the earlier output_config: %v, want %v: %s", i+1, got, want.blocks, v.bodies[i])
+		}
 		if v.betas[i] != want.beta && (want.beta != "" || strings.Contains(v.betas[i], "inline-tools")) {
 			t.Errorf("turn %d reached the vendor with anthropic-beta %q, want %q", i+1, v.betas[i], want.beta)
 		}
 	}
-	if _, b := x.get("/api/v0/sessions/" + session + "/events"); strings.Contains(string(b), "inline-tools") {
+	if _, b := x.get("/api/v0/sessions/" + session + "/events"); strings.Contains(string(b), "inline-tools") || strings.Contains(string(b), "per-turn-control") {
 		t.Errorf("control's record holds the header: %s", b)
 	}
 }

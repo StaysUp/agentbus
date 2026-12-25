@@ -34,9 +34,8 @@ import (
 type tool struct {
 	// name is stable: <verb>_<noun>. A model and a recorded tool call name
 	// it, so a rename breaks both. No agentbus_ prefix: each harness puts
-	// the turn's own server name in front already (harness.Turn.ToolsName:
-	// mcp__agentbus_<part>__<name> in claude, agentbus_<part>_<name> in
-	// OpenCode).
+	// the server's name in front already (harness.ToolServer:
+	// mcp__agentbus__<name> in claude, agentbus_<name> in OpenCode).
 	name string
 	// doc is the description a model reads: what it does and its scope
 	// first, then what it does not do.

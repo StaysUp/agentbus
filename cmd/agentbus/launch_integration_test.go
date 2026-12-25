@@ -466,7 +466,6 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 	mask := func(s string) string {
 		s = strings.ReplaceAll(s, uniq, "")
 		s = tokenValue.ReplaceAllString(s, "$1=<token>")
-		s = anyToolsName.ReplaceAllString(s, "agentbus_<name>")
 		s = turnTempName.ReplaceAllString(strings.ReplaceAll(s, turnTemps+"/", "<turntemps>/"), "<turntemps>/<turn>")
 		for _, r := range [][2]string{{self, "<bin>"}, {data, "<data>"}, {folder, "<folder>"}, {homes, "<homes>"}, {home, "<home>"},
 			{launch, "<launch>"}, {readFolder, "<readfolder>"},

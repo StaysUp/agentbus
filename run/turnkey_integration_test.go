@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -207,64 +206,46 @@ func TestLaunchExplicitSettings(t *testing.T) {
 	}
 }
 
-// Every harness with the tool server gets it under a name only that session
-// uses (harness.ToolsNameFor): the same in each of its turns, so the tools
-// are the same bytes and the prompt cache reads the conversation behind
-// them (usage report #457, 2026-12-14: a new name each turn wrote the whole
-// conversation to the cache again); another session's differs. It gets it
-// even when the person's own config has a server named agentbus: no config
-// of theirs is read for it, and none can be in its way.
-func TestToolsNamePerTurn(t *testing.T) {
-	name := regexp.MustCompile(`agentbus_[0-9a-f]{8}`)
-	for _, h := range []string{"claude", "codex", "opencode", "agy"} {
-		d := t.TempDir()
-		var walls []Wall
-		e, _ := toolsEngine(t, d, &walls)
-		// The person's own server named agentbus, in each harness's
-		// config of the (empty) home toolsEngine set.
-		home := os.Getenv("HOME")
-		os.MkdirAll(filepath.Join(home, ".codex"), 0o700)
-		os.WriteFile(filepath.Join(home, ".codex", "config.toml"), []byte("[mcp_servers.agentbus]\nurl = \"http://theirs\"\n"), 0o600)
-		os.WriteFile(filepath.Join(home, ".claude.json"), []byte(`{"mcpServers":{"agentbus":{"type":"http","url":"http://theirs"}}}`), 0o600)
-		os.MkdirAll(filepath.Join(home, ".config", "opencode"), 0o700)
-		os.WriteFile(filepath.Join(home, ".config", "opencode", "opencode.json"), []byte(`{"mcp":{"agentbus":{"type":"remote","url":"http://theirs"}}}`), 0o600)
-		named := func() string {
-			env, _ := os.ReadFile(filepath.Join(d, "env"))
-			args, _ := os.ReadFile(filepath.Join(d, "args"))
-			files, _ := os.ReadFile(filepath.Join(d, "tools"))
-			n := name.FindString(string(args) + string(env) + string(files))
-			if n == "" {
-				t.Fatalf("%s: no tool server under a session's own name:\n%s", h, args)
-			}
-			return n
-		}
-		var names, turns []string
+// Every harness gets the tool server under one name, on every session and
+// every runner (harness.ToolServer), so its tools stay the same across a
+// restart (#763). The agent here is a script that reads no config: which server
+// each real one takes when the person's config names one too is in ToolServer's
+// comment.
+func TestToolServerHasOneName(t *testing.T) {
+	want := map[string]string{"claude": `{"mcpServers":{"agentbus":{`, "codex": "mcp_servers.agentbus.url=", "opencode": `"agentbus":{"enabled":true`, "agy": `{"mcpServers":{"agentbus":{`}
+	for h, w := range want {
 		for _, session := range []string{"s0000001", "s0000002"} {
+			d := t.TempDir()
+			var walls []Wall
+			e, _ := toolsEngine(t, d, &walls) // another runner each time
 			turn, err := e.Start(Request{Harness: h, Folder: realDir(t), NewSession: session, Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL})
 			if err != nil {
 				t.Fatalf("%s: %v", h, err)
 			}
 			<-turn.Done()
-			names, turns = append(names, named()), append(turns, turn.ID)
-		}
-		if names[0] == names[1] {
-			t.Errorf("%s: two sessions share the name %s", h, names[0])
-		}
-		// The first session's next turn: the same name.
-		e.cfg.ReplayBase = func(string, string) (ReplayPlan, error) { return ReplayPlan{Turn: turns[0]}, nil }
-		turn, err := e.Start(Request{Harness: h, Session: "s0000001", Made: true, Prompt: "again", Token: testTurnKey, APIURL: testAPIURL})
-		if err != nil && h == "agy" {
-			// agy continues by its own resume, which this fake never gives.
-			t.Logf("%s: no next turn here: %v", h, err)
-		} else if err != nil {
-			t.Fatalf("%s: next turn: %v", h, err)
-		} else {
-			<-turn.Done()
-			if n := named(); n != names[0] {
-				t.Errorf("%s: the session's next turn names the server %s, its first %s", h, n, names[0])
+			named := func(when string) {
+				t.Helper()
+				var got string
+				for _, f := range []string{"env", "args", "tools"} {
+					b, _ := os.ReadFile(filepath.Join(d, f))
+					got += string(b)
+				}
+				if !strings.Contains(got, w) {
+					t.Errorf("%s, %s: no tool server under %s:\n%s", h, when, w, got)
+				}
 			}
+			named("first turn")
+			if h == "agy" { // it continues by its own resume, which this script never gives
+				continue
+			}
+			first := turn.ID
+			e.cfg.ReplayBase = func(string, string) (ReplayPlan, error) { return ReplayPlan{Turn: first}, nil }
+			if turn, err = e.Start(Request{Harness: h, Session: session, Made: true, Prompt: "again", Token: testTurnKey, APIURL: testAPIURL}); err != nil {
+				t.Fatalf("%s: next turn: %v", h, err)
+			}
+			<-turn.Done()
+			named("next turn")
 		}
-		e.cfg.ReplayBase = nil
 	}
 }
 

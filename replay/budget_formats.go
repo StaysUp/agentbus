@@ -12,6 +12,7 @@ import (
 	"github.com/staysup/agentbus/adapter/openai"
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -427,8 +428,8 @@ func (codex) context(m json.RawMessage) ([]json.RawMessage, json.RawMessage) { r
 // withStanding: codex's context items come with each fresh request (build).
 func (codex) withStanding(h *history, _ request) *history { return h }
 
-// withoutEarlierTools: codex's tools come with each request; its history announces none.
-func (codex) withoutEarlierTools(msgs []json.RawMessage) ([]json.RawMessage, error) {
+// withoutRefused: codex's tools come with each request; its history announces none.
+func (codex) withoutRefused(msgs []json.RawMessage, _ gateway.Betas) ([]json.RawMessage, error) {
 	return msgs, nil
 }
 
@@ -516,8 +517,8 @@ func (chatCompletions) summaryIn(m json.RawMessage) (string, json.RawMessage, bo
 // withStanding: OpenCode's system message comes with a fresh request (build).
 func (chatCompletions) withStanding(h *history, _ request) *history { return h }
 
-// withoutEarlierTools: OpenCode's tools come with each request; its history announces none.
-func (chatCompletions) withoutEarlierTools(msgs []json.RawMessage) ([]json.RawMessage, error) {
+// withoutRefused: OpenCode's tools come with each request; its history announces none.
+func (chatCompletions) withoutRefused(msgs []json.RawMessage, _ gateway.Betas) ([]json.RawMessage, error) {
 	return msgs, nil
 }
 

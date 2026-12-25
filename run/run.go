@@ -301,10 +301,7 @@ type Config struct {
 
 // Engine starts and stops turns. It is safe for concurrent use.
 type Engine struct {
-	cfg Config
-	// toolsKey makes each session's own name for the tool server
-	// (harness.ToolsNameFor): random, made at New, never shown.
-	toolsKey  []byte
+	cfg       Config
 	runs      runs
 	replaced  replacements // the running turns' replaced tools, for the gateway (slots.go)
 	wallHints wallHints    // the live walled turns' hints, for their runner (wallhint.go)
@@ -355,11 +352,7 @@ func New(cfg Config) (*Engine, error) {
 			return nil, err
 		}
 	}
-	key, err := harness.NewToolsKey()
-	if err != nil {
-		return nil, err
-	}
-	e := &Engine{cfg: cfg, toolsKey: key}
+	e := &Engine{cfg: cfg}
 	e.runs.grace, e.runs.logf = cfg.RunGrace, cfg.Logf
 	// What a crash of this runner left in its own folder of turns' temp
 	// folders. A root that cannot be used is logged here, and refuses each
@@ -1398,21 +1391,14 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		e.cfg.Logf("run.refused agent=%s reason=home_files", t.harness)
 		return nil, refuse(http.StatusBadRequest, why+", so the turn did not start. Fix it on this runner, or change Home files in the cockpit's Settings.")
 	}
-	// The tool server, for a harness that takes it, under a
-	// name only this session uses (harness.ToolsNameFor), so no server of
-	// the person's is in its way, whatever their config holds, and the
-	// tools are the same bytes in every turn of the session.
+	// The tool server, for a harness that takes it, named harness.ToolServer.
 	// Control decides each call by the key the turn acts with. A turn control
 	// handed no token cannot call it, so it gets no tools.
 	tools := h.Info().ToolServer && childTok != ""
-	var toolsName string
 	var toolsDir toolsFolder
 	// Where the turn's tool server files go (newToolsFolder): a walled
 	// turn's own temp folder, else the runner's ToolsFiles.
 	toolsAt := toolsPlace{base: e.cfg.ToolsFiles}
-	if tools {
-		toolsName = e.toolsName(t.session)
-	}
 	toolsURL := strings.TrimSuffix(apiURL, "/") + ToolPath
 	// The turn is told the mode of the workspace it runs in, from its wall,
 	// not its agent's saved mode: a Direct agent asked from a Copy session
@@ -1605,7 +1591,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		e.cfg.Logf("run.own_servers session=%s turn=%s names=%q", t.session, t.id, strings.Join(spec.OwnServers, ","))
 	}
 	if tools {
-		spec.Tools, spec.ToolsName = toolsURL, toolsName
+		spec.Tools = toolsURL
 	}
 	// A harness that reads its tool server from a file only gets a folder of
 	// the turn's own for it (harness.ToolsFiler): in a wall, in the turn's
@@ -2985,9 +2971,3 @@ func sharedTemp(p string) bool { return inSharedTmp(p) || darwinUserTemp.MatchSt
 // kernel names it: /private/var/folders/<x>/<id>/T or below. /var is a link
 // to /private/var, so /var/folders is matched too.
 var darwinUserTemp = regexp.MustCompile(`^(/private)?/var/folders/[^/]+/[^/]+/T(/|$)`)
-
-// toolsName is session's own name for the tool server: the same for each of
-// its turns this engine runs (harness.ToolsNameFor).
-func (e *Engine) toolsName(session string) string {
-	return harness.ToolsNameFor(e.toolsKey, session)
-}
