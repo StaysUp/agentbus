@@ -165,15 +165,21 @@ func (s *Store) Costs(q CostQuery) ([]TurnCost, error) {
 	return out, nil
 }
 
-// sessionBeganSQL is the time of a session's first event, null when it has
-// none. Its arguments: the session, and the highest seq.
-const sessionBeganSQL = `SELECT MIN(time) FROM events INDEXED BY events_activity WHERE session = ? AND seq <= ?`
+// sessionBeganSQL is when a session began, null when the record cannot say. Its
+// arguments: the session, and the highest seq. A session AgentBus made has one
+// of these kinds first, written before its first model call and never through
+// the gateway's queue, so never dropped. One seen only through the gateway has
+// none: its first event may be a later call than those it lost. turn.started is
+// not one of them: gateways before 0.6.10 stored it from a model call.
+const sessionBeganSQL = `SELECT CASE WHEN MIN(CASE WHEN kind IN ('session.created', 'session.registered', 'session.agent', 'run.started') THEN time END) = MIN(time) THEN MIN(time) END
+		FROM events INDEXED BY events_activity WHERE session = ? AND seq <= ?`
 
 // CostsLost is the sessions that may have lost replies q picks, whether or not
 // another reply of theirs is left for Costs to mark: all of them, or those
 // named, in no order. A drop does not say when its events were lost, only that
 // it was before the report. So it may be of any range that began before the
-// report and ended after the session's first event, and of no earlier one.
+// report, except one that ended before the session began. Where the record
+// cannot say when that was, no earlier range is left out.
 func (s *Store) CostsLost(q CostQuery) (all bool, sessions []string, err error) {
 	from, to := q.times()
 	all, named, err := s.dropsSince(from, q.At)
@@ -183,7 +189,7 @@ func (s *Store) CostsLost(q CostQuery) (all bool, sessions []string, err error) 
 	for id := range named {
 		var began sql.NullInt64
 		if err := s.r.QueryRow(sessionBeganSQL, id, q.At).Scan(&began); err != nil {
-			return false, nil, fmt.Errorf("store: read a session's first event: %w", err)
+			return false, nil, fmt.Errorf("store: read when a session began: %w", err)
 		}
 		if !began.Valid || began.Int64 < to {
 			sessions = append(sessions, id)

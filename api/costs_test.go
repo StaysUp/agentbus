@@ -310,6 +310,7 @@ func TestCostsTotalKnowsASessionThatLostEveryReply(t *testing.T) {
 	noS1 := keyWith(t, e, token, "no s1", `"policy":{"forbid":[{"action":"read","on":"Session::s1"}]}`)
 	day := 24 * time.Hour
 	// s1 works on the 21st, and what it lost is reported on the 22nd.
+	appendAll(t, e.store, event.Event{ID: "made-s1", Kind: event.SessionCreated, Time: costDay, Session: "s1"})
 	costTurn{id: "t_a", session: "s1"}.start(t, e)
 	appendAll(t, e.store, event.Event{ID: "drop-s1", Kind: event.EventsDropped, Time: costDay.Add(day), Dropped: 2, Sessions: []string{"s1"}})
 	wantCosts(t, "nothing but the lost", costsAs(t, e, token, "by=session"), "total=?+/0")

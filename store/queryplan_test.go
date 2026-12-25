@@ -84,7 +84,7 @@ func TestHotReadsUseTheirIndexes(t *testing.T) {
 		// A time range's costs read that range's index entries, and no reply's
 		// row.
 		{"Costs", costsSQL, []any{1, 2, 9}, []string{"COVERING INDEX events_costs (kind=? AND time>? AND time<?)"}, ""},
-		{"a session's first event", sessionBeganSQL, []any{"s", 9}, []string{"COVERING INDEX events_activity (session=?)"}, ""},
+		{"when a session began", sessionBeganSQL, []any{"s", 9}, []string{"COVERING INDEX events_activity (session=?)"}, ""},
 		{"a turn's agent", turnAgentSQL, []any{"s", "t"}, []string{"INDEX events_turn_started (session=? AND turn=?)"}, ""},
 		{"usage of a range", usageSQL, []any{5, 9}, []string{"INDEX events_kind (kind=? AND seq>? AND seq<?)"}, ""},
 	} {

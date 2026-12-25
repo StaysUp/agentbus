@@ -82,6 +82,7 @@ func TestCostsLostNamesASessionWithNoReplyLeft(t *testing.T) {
 	at := func(e event.Event, h int) event.Event { e.Time = hour(h); return e }
 	drop := ev(event.EventsDropped, "")
 	drop.Dropped, drop.Sessions = 2, []string{"s1"}
+	mustAppend(t, s, at(inTurn(event.RunStarted, "s1", "t1"), 1))
 	mustAppend(t, s, at(started("s1", "t1", "go"), 1))
 	mustAppend(t, s, at(turnCost("s2", "t2", 1, true), 1))
 	mustAppend(t, s, at(drop, 3))
@@ -107,6 +108,40 @@ func TestCostsLostNamesASessionWithNoReplyLeft(t *testing.T) {
 		if got := fmt.Sprint(all, sessions); err != nil || got != c.want {
 			t.Errorf("%s: %s %v, want %s", c.what, got, err, c.want)
 		}
+	}
+}
+
+// A session seen only through the gateway can lose its first calls and keep a
+// later one, so its first event does not say when it began: every range from
+// before the report may lack some of its cost.
+func TestCostsLostDoesNotTrustAGatewaySessionsFirstEvent(t *testing.T) {
+	hour := func(h int) time.Time { return t0.Add(time.Duration(h) * time.Hour) }
+	at := func(e event.Event, h int) event.Event { e.Time = hour(h); return e }
+	for _, c := range []struct {
+		what  string
+		first []event.Event
+		want  string
+	}{
+		{"a reply first", []event.Event{at(turnCost("s1", "", 1, true), 3)}, "false [s1]"},
+		{"a rename before the reply", []event.Event{at(ev(event.SessionRenamed, "s1"), 2), at(turnCost("s1", "", 1, true), 3)}, "false [s1]"},
+		{"a turn an older gateway read from a call", []event.Event{at(started("s1", "t1", "go"), 2), at(turnCost("s1", "t1", 1, true), 3)}, "false [s1]"},
+		{"no event of its own", nil, "false [s1]"},
+		{"a session AgentBus made", []event.Event{at(ev(event.SessionCreated, "s1"), 2), at(turnCost("s1", "", 1, true), 3)}, "false []"},
+		{"a run", []event.Event{at(inTurn(event.RunStarted, "s1", "t1"), 2), at(started("s1", "t1", "go"), 3)}, "false []"},
+	} {
+		t.Run(c.what, func(t *testing.T) {
+			s := newStore(t)
+			for _, e := range c.first {
+				mustAppend(t, s, e)
+			}
+			drop := ev(event.EventsDropped, "")
+			drop.Dropped, drop.Sessions = 2, []string{"s1"}
+			mustAppend(t, s, at(drop, 5))
+			all, sessions, err := s.CostsLost(CostQuery{At: s.Last(), To: hour(1)})
+			if got := fmt.Sprint(all, sessions); err != nil || got != c.want {
+				t.Errorf("a range that ended before its first event: %s %v, want %s", got, err, c.want)
+			}
+		})
 	}
 }
 
