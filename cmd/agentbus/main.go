@@ -1172,7 +1172,7 @@ func start(c config) (*service, error) {
 			}
 			return own, append([]string{c.home}, c.hide...)
 		}
-		eng, err = engine.New(engine.Config{Store: st, History: engineHistory, BaseURL: baseURL, UserHome: c.userHome, ReplayBase: replayBase, AgentName: agentName, Homes: homes, HomesMade: filepath.Join(c.home, homesMadeDir), AgentHomes: agentHomesIn(c.work), Personal: c.builtin != nil,
+		eng, err = engine.New(engine.Config{Store: st, History: engineHistory, RunnerName: c.nameOfRunner(), BaseURL: baseURL, UserHome: c.userHome, ReplayBase: replayBase, AgentName: agentName, Homes: homes, HomesMade: filepath.Join(c.home, homesMadeDir), AgentHomes: agentHomesIn(c.work), Personal: c.builtin != nil,
 			Wall: copyWall(c.lookPath), WallEnv: wall.Environ, WallPath: wall.MachinePath(), WallFolders: wallFolders, WallWritable: wallWritable, WallRefused: wallRefused, WallFiles: filepath.Join(c.home, wallFilesDir), TreeDir: filepath.Join(c.home, treesDir), ToolsFiles: filepath.Join(c.home, toolsFilesDir),
 			TurnTempRoot: tempRoot, TurnTempOwner: c.home, KeychainHas: engine.KeychainHas, Settings: cfgStore, Protect: protect, Wire: runWire(c.getenv, c.environ, c.lookPath, versions.read), RunGrace: c.runGrace, DoneGrace: c.doneGrace, Logf: svcLog.Printf,
 			RunLog: func(session string, data []byte) {
@@ -1687,13 +1687,9 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 	}()
 }
 
-// startRunner enrolls the built-in runner and starts it, holding this
-// machine's folders: it makes each session's copy from its folder and does
-// the folders' jobs (applies, typed folders) itself, so one program runs on
-// the machine. Every runner, up's built-in one too (a process of its own,
-// builtin.go), keeps its own blob store (blob-cache/), with control's behind
-// it, and sends control only what it lacks, over HTTP.
-func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfile.Log) error {
+// nameOfRunner is the name the service's runner goes by: the one it was given,
+// else the machine's.
+func (c config) nameOfRunner() string {
 	name := c.runnerName
 	if name == "" {
 		name, _ = os.Hostname()
@@ -1701,6 +1697,17 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 	if name == "" {
 		name = "built-in"
 	}
+	return name
+}
+
+// startRunner enrolls the built-in runner and starts it, holding this
+// machine's folders: it makes each session's copy from its folder and does
+// the folders' jobs (applies, typed folders) itself, so one program runs on
+// the machine. Every runner, up's built-in one too (a process of its own,
+// builtin.go), keeps its own blob store (blob-cache/), with control's behind
+// it, and sends control only what it lacks, over HTTP.
+func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfile.Log) error {
+	name := c.nameOfRunner()
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
 	fail := func(err error) error {

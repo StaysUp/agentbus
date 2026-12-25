@@ -35,7 +35,7 @@ func TestAskedLineGoesAsANote(t *testing.T) {
 		if strings.Contains(string(args), "Another agent asked") {
 			t.Errorf("%s: who asked is in the agent's instructions:\n%s", h, args)
 		}
-		if len(notes) != 1 || !strings.HasPrefix(notes[0], "Another agent asked for this work, from session s0000001, turn t_asker.") {
+		if len(notes) != 1 || !strings.HasPrefix(notes[0], "[AgentBus notice: context, from AgentBus]\n\nAnother agent asked for this work, from session s0000001, turn t_asker.") {
 			t.Errorf("%s: notes %q, want who asked, once", h, notes)
 		}
 	}

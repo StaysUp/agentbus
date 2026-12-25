@@ -40,7 +40,7 @@ const specIntro = "agentbus runs on your machine, between your coding agents and
 	"It stores each step of their work as an event. This API reads those events, starts agents, " +
 	"and takes a program's own events.\n\n" +
 	"This document is generated from the code at startup, and it is the contract. " +
-	"A short guide for coding agents is at `/docs/llms.txt`.\n\n" +
+	"A short guide for agents, inside a turn or outside with a key, is at `/docs/llms.txt`.\n\n" +
 	"- `agentbus up` runs turns on this machine. `agentbus server` queues them for runners on other machines. " +
 	"A runner's own service starts no turns (404).\n" +
 	"- Three nouns: an agent is a saved setup, a session is a conversation, and a turn is one message, its reply and its changes. " +
@@ -51,7 +51,7 @@ const specIntro = "agentbus runs on your machine, between your coding agents and
 	"- Runners talk to this service through the runner protocol, under `/api/v0/runner/`. It is described on its own, at `/api/v0/runner/openapi.json`, and is not a public promise.\n" +
 	"- A turn started by `POST /api/v0/turns` gets its own token, in its agent CLI's environment as `AGENTBUS_TOKEN`, the same for every agent, so a shell the agent starts can read it too; " +
 	"beside it, `AGENTBUS_URL` is this service's address as the turn's runner reaches it (never plain http to a host off the runner's machine), to which a turn joins a path the API hands it, such as an integration's `remote`; " +
-	"its harness's client of the tool server (`POST /api/v0/mcp`) sends it. An agent reaches AgentBus through tools only, the apps and `call_api`, which makes one call on this API with the turn's token. " +
+	"its harness's client of the tool server (`POST /api/v0/mcp`) sends it. An agent reaches AgentBus through tools only: the apps, `read_api`, which makes one GET on this API with the turn's token, and `call_api`, which makes any one call. " +
 	"What any token may do is decided by one function, for keys and turns alike: by the lines of the key it acts with and of every key above it (made_by), from the root key down. A key's allow list keeps only what it names (absent, it keeps everything above it; empty, nothing), a forbid takes away and wins. A turn acts with its agent's own key, whoever asked for it, with the lines that key had when the turn started, so a change reaches the agent's next turn. Its mode allows and refuses no action. A refusal is a 403 with the action, the object, the line that refused, whose act it was (side) and the keys that decided (chain), and one `action.refused` event says the same. " +
 	"A line on a session holds for everything in it: its turns, their record, diff, changes and stop, its events, the ons it watches or is delivered, and the workspace that holds it. All of them are decided on the session, once. Starting a turn is decided on its agent, in a session that goes on too. A list or the event stream leaves out what it may not read; a named one is refused. " +
 	"The mode says only where a turn's edits land: in the folder as it is (direct), or in a copy. A turn that works in a copy puts work only in its own workspace and the workspaces its session made, and has only its own workspace's folders. No call waits for a person: it is allowed or refused at once. " +

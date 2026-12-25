@@ -200,7 +200,7 @@ func TestDeliver(t *testing.T) {
 	if !isDelegated(t, q, child) || isDelegated(t, q, *d) {
 		t.Fatalf("child delegated %v, delivery into the person's session delegated %v", isDelegated(t, q, child), isDelegated(t, q, *d))
 	}
-	for _, want := range []string{"[AgentBus]", "not from the person", "Agent: claude", "Folder: /w/1", "Changed files: 2",
+	for _, want := range []string{"[AgentBus notice: result, from agent claude]\n\nAgent: claude", "Folder: /w/1", "Changed files: 2",
 		"- a.go (modified)", "- b.go (added)", "the whole answer", "Session: " + child.Session} {
 		if !strings.Contains(d.Spec.Prompt, want) {
 			t.Errorf("prompt lacks %q:\n%s", want, d.Spec.Prompt)
@@ -229,7 +229,7 @@ func TestDeliver(t *testing.T) {
 func TestResultPrompt(t *testing.T) {
 	p := ResultPrompt(Job{ID: "job_1", Kind: KindTurn, State: Finished, Spec: Spec{AgentID: "codex", Model: "m-1"},
 		Result: json.RawMessage(`{"session":"rs"}`)}, nil, "", 0, func(id string) string { return map[string]string{"codex": "Codex"}[id] })
-	for _, want := range []string{"the turn you asked for", "Agent: Codex (id codex, model m-1)", "Session: rs"} {
+	for _, want := range []string{"[AgentBus notice: result, from agent Codex]\n\nAgent: Codex (id codex, model m-1)", "Session: rs"} {
 		if !strings.Contains(p, want) {
 			t.Errorf("result prompt lacks %q:\n%s", want, p)
 		}

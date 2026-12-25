@@ -1,12 +1,14 @@
 package api
 
-// call_api: the one generic tool (0.6.12, plans/DESIGN_agents_use_tools.md).
-// An agent reaches AgentBus only through the tool server: the apps
-// (ask_agent, review_turn, run_command, update_files) and this tool, which
-// makes one call on this control's API that the call itself names. It takes
-// no host, so it reaches only this control.
+// read_api and call_api: the two generic tools (call_api in 0.6.12,
+// plans/DESIGN_agents_use_tools.md; read_api in 0.7.5). Each makes one call on
+// this control's API that the call itself names. read_api makes a GET only, so
+// it carries MCP's read-only hint and a client can let it run unasked;
+// call_api makes any call. They take no host, so they reach only this control.
+// A key is served both, as a turn is: with the guide they are an assistant's
+// whole way in.
 //
-// Its rights are the caller's token's, exactly: the call goes through
+// Their rights are the caller's token's, exactly: the call goes through
 // ServeHTTP with the caller's own Authorization header, as any tool call does
 // (callTool), so the token check, the route's own door (allow) and
 // policy.Decide decide it. Nothing here grants or refuses anything.
@@ -24,57 +26,79 @@ import (
 	"github.com/staysup/agentbus/toolreg"
 )
 
-// CallAPITool is the generic tool's name.
-const CallAPITool = "call_api"
+// The generic tools' names.
+const (
+	ReadAPITool = "read_api"
+	CallAPITool = "call_api"
+)
 
-// maxCallReply bounds the text of one call_api reply. A longer one is cut,
+// maxCallReply bounds the text of one such reply. A longer one is cut,
 // with a note that says so and where the next part starts (callReplyCut).
 const maxCallReply = 64 << 10
 
-// callFrom is call_api's optional input that names the byte of the reply to
+// callFrom is the generic tools' optional input that names the byte of the reply to
 // start at, so a reply over maxCallReply is read in parts: one diff of a
 // single large file pages no further (review P2, 2026-12-04).
 const callFrom = "from"
 
-// callGuide is the one path outside /api/v0/ call_api reads: the short guide
-// to every route, written for coding agents (guide.go).
+// callGuide is the one path outside /api/v0/ the generic tools read: the guide
+// (guide.go).
 const callGuide = "/docs/llms.txt"
 
-// callAPITool is call_api as a stored tool: a call run, whose method, path
-// and body are its inputs.
-func callAPITool() toolreg.Tool {
-	return toolreg.Tool{
-		Name: CallAPITool,
-		Description: "Call the AgentBus API of this service, with your turn's own rights. " +
-			"Read your session's turns (GET /api/v0/turns), a turn (GET /api/v0/turns/{id}), its diff (GET /api/v0/turns/{id}/diff) or its changes file by file (GET /api/v0/turns/{id}/changes), search your session (GET /api/v0/sessions/{id}/search?q=...), list the saved agents (GET /api/v0/agents), stop a turn (POST /api/v0/turns/{id}/stop), and the rest of the routes your turn may call. " +
-			"GET /docs/llms.txt is a short guide to every route; GET /api/v0/openapi.json has every parameter. " +
-			"A GET reads. Any other method acts. " +
-			"A call your turn may not make is refused, as it would be over HTTP: the reply is an error that starts with the status, such as HTTP 403 Forbidden, then the route's JSON error, which says why. The reply of a call that ran is the route's own JSON, cut at 64 KiB with a note that, for a GET, names the from to read the next part at; a list pages with ?limit= and ?before=.",
+// apiTools are read_api and call_api as stored tools: a call run, whose path,
+// and for call_api method and body, are its inputs. Each description is one
+// sentence that names the guide, which holds the rest.
+func apiTools() []toolreg.Tool {
+	path := func(get string) map[string]any {
+		return map[string]any{"type": "string",
+			"description": "The path, starting /api/v0/, with any query string, such as /api/v0/turns?limit=20, or " + callGuide + get + ". No host: the call goes to this service."}
+	}
+	from := func(only string) map[string]any {
+		return map[string]any{"type": "integer", "minimum": 0,
+			"description": only + "The byte of the reply to start at, when a reply was cut: its note names it. 0 by default."}
+	}
+	return []toolreg.Tool{{
+		Name:        ReadAPITool,
+		Description: "Read AgentBus with one GET on its API, with your own key's rights; read " + callGuide + ", the guide, first.",
+		Inputs: map[string]any{
+			"type":                 "object",
+			"properties":           map[string]any{"path": path(""), callFrom: from("Optional. ")},
+			"required":             []any{"path"},
+			"additionalProperties": false,
+		},
+		Where: toolreg.WhereControl,
+		Run:   toolreg.Run{Kind: toolreg.RunCall, Method: http.MethodGet},
+	}, {
+		Name:        CallAPITool,
+		Description: "Act on AgentBus with one call on its API, with your own key's rights; the guide, read_api " + callGuide + ", names every call and what a refusal says.",
 		Inputs: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"method": map[string]any{"type": "string", "enum": []any{"GET", "POST", "PUT", "PATCH", "DELETE"},
-					"description": "The HTTP method."},
-				"path": map[string]any{"type": "string",
-					"description": "The path, starting /api/v0/, with any query string, such as /api/v0/turns?limit=20. One path outside /api/v0/ is taken too: /docs/llms.txt, the guide, with GET. No host: the call goes to this service."},
+					"description": "The HTTP method. A GET reads. Any other acts."},
+				"path": path(" with GET"),
 				"body": map[string]any{"type": "object",
 					"description": "Optional. The JSON body of a POST, PUT or PATCH, as an object."},
-				callFrom: map[string]any{"type": "integer", "minimum": 0,
-					"description": "Optional, for a GET only. The byte of the reply to start at, to read the rest of a reply that was cut: the cut note names it. 0 by default."},
+				callFrom: from("Optional, for a GET only. "),
 			},
 			"required":             []any{"method", "path"},
 			"additionalProperties": false,
 		},
 		Where: toolreg.WhereControl,
 		Run:   toolreg.Run{Kind: toolreg.RunCall},
-	}
+	}}
 }
 
 // callRequest is the request a call tool's arguments name: the method, the
 // path with its query, and the body, or why not, in fixed words that never
-// quote a value.
-func callRequest(args map[string]any) (method, target string, body []byte, from int, why string) {
+// quote a value. only is the method the tool's run fixes, "" for none: such a
+// call names no method and no body.
+func callRequest(only string, args map[string]any) (method, target string, body []byte, from int, why string) {
+	inputs, takes := toolreg.CallInputs, "method, path, body and from"
 	method, _ = args["method"].(string)
+	if only != "" {
+		inputs, takes, method = toolreg.ReadInputs, "path and from", only
+	}
 	target, _ = args["path"].(string)
 	switch {
 	case !slices.Contains(callMethods, method):
@@ -85,8 +109,8 @@ func callRequest(args map[string]any) (method, target string, body []byte, from 
 		return "", "", nil, 0, "path must be one URL path with an optional query string"
 	}
 	for k := range args {
-		if !slices.Contains(toolreg.CallInputs, k) && k != callFrom {
-			return "", "", nil, 0, "this tool takes method, path, body and from only"
+		if !slices.Contains(inputs, k) && k != callFrom {
+			return "", "", nil, 0, "this tool takes " + takes + " only"
 		}
 	}
 	if b, ok := args["body"]; ok && b != nil {
@@ -166,8 +190,9 @@ func streams(rt *route) bool {
 
 // runCall runs one call tool's call: built from its arguments, then sent
 // through ServeHTTP with the caller's own token, where its route decides it.
-func (a *API) runCall(r *http.Request, args map[string]any) toolResult {
-	method, target, body, from, why := callRequest(args)
+// only is the method the tool's run fixes (callRequest).
+func (a *API) runCall(r *http.Request, only string, args map[string]any) toolResult {
+	method, target, body, from, why := callRequest(only, args)
 	if why != "" {
 		return toolFail(why)
 	}
@@ -189,8 +214,13 @@ func (a *API) runCall(r *http.Request, args map[string]any) toolResult {
 	}
 	inner.Host, inner.RemoteAddr = r.Host, r.RemoteAddr
 	inner.Header.Set("Authorization", r.Header.Get("Authorization"))
-	if ua := r.Header.Get("User-Agent"); ua != "" {
-		inner.Header.Set("User-Agent", ua)
+	// User-Agent, and what says a web page made the call: a route that refuses
+	// a page (the sign-in's and the runner's login, signin.go) refuses it here
+	// too, as it would directly.
+	for _, h := range []string{"User-Agent", "Origin", "Sec-Fetch-Site"} {
+		if v := r.Header.Get(h); v != "" {
+			inner.Header.Set(h, v)
+		}
 	}
 	if body != nil {
 		inner.Header.Set("Content-Type", "application/json")

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/notice"
 )
 
 // refusalCase is one API format's requests of a turn whose prompt is "one",
@@ -145,8 +146,8 @@ func TestOnlyANewRefusalBringsTheHint(t *testing.T) {
 // A refusal in a note the call takes, a command's result sent to the session
 // while the turn ran, brings the hint on the same call, after that note.
 func TestRefusalInANoteBringsTheHint(t *testing.T) {
-	result := event.NoteMark + " with a message from AgentBus, not from the person.\n\n" +
-		"Command: sh gate.sh\nExit code: 1\n\nIts output:\n\n> /bin/sh: /tmp/gate.95226: Operation not permitted\n"
+	result := notice.Of(notice.Note, "A message from AgentBus.\n\n"+
+		"Command: sh gate.sh\nExit code: 1\n\nIts output:\n\n> /bin/sh: /tmp/gate.95226: Operation not permitted\n")
 	for _, c := range refusalCases() {
 		t.Run(c.name, func(t *testing.T) {
 			r, notes := newRefusalTurn(c)
@@ -165,8 +166,7 @@ func TestRefusalInANoteBringsTheHint(t *testing.T) {
 // A delivered result as the turn's prompt is what the agent read before it
 // first speaks: a refusal in it brings the hint on the turn's first call.
 func TestRefusalInThePromptBringsTheHint(t *testing.T) {
-	prompt := "[AgentBus] This message is from AgentBus, not from the person: the command you asked AgentBus to run has ended.\n\n" +
-		"Its output:\n\n> /bin/sh: /tmp/gate.95226: Operation not permitted"
+	prompt := notice.Of(notice.CommandResult, "Its output:\n\n> /bin/sh: /tmp/gate.95226: Operation not permitted")
 	for _, c := range refusalCases() {
 		t.Run(c.name, func(t *testing.T) {
 			src := newSource()

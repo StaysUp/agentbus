@@ -998,7 +998,7 @@ var routes = slices.Concat([]route{
 		summary: "Call the API as tools",
 		doc: "The operations an agent uses, as tools, over the Model Context Protocol: stateless Streamable HTTP, one JSON-RPC message per POST, answered as JSON. " +
 			"A turn's harness is pointed here with the turn's own token, so its agent sees the apps it may call, such as ask_agent, as tools of its own. " +
-			"Reading the record (turns, diffs, sessions, saved agents), applying and stopping are the API's own routes, which an agent calls with the call_api tool: one call it names by method, path and body, with its own token. " +
+			"Reading the record (turns, diffs, sessions, saved agents), applying and stopping are the API's own routes, which a turn and a key alike call with two tools: read_api makes one GET, call_api any one call it names by method, path and body, each with the caller's own token. " +
 			"Its route decides it, as for any call. Its reply is cut at 64 KiB, with a note naming, for a GET, the from argument that reads the next part; a write is never called again.\n\n" +
 			"tools/list answers the tools the token's key lets it call. " +
 			"The list is discovery only. tools/call sends the operation it names through this API with the same token, so it is refused, limited and answered exactly as that HTTP call is. " +

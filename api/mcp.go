@@ -212,10 +212,10 @@ func (a *API) toolList(r *http.Request) []mcpTool {
 				continue
 			}
 		} else if st.rt == nil {
-			// An app or a call tool has no one route; it is listed when the
-			// caller may use the tool server at all, and each call
-			// authorizes itself by its route.
-			if !listedApp(c) {
+			// An app or a call tool has no one route; each call authorizes
+			// itself by its route. A call tool is listed to every caller of
+			// the tool server, an app to a turn only.
+			if st.def.Run.Kind == toolreg.RunApp && !listedApp(c) {
 				continue
 			}
 		} else {
@@ -233,7 +233,7 @@ func (a *API) toolList(r *http.Request) []mcpTool {
 // listedApp says an app (a tool with no single route) is in a caller's list.
 // Apps are for agents only: a turn token (Turn set).
 // An API key has no turn grant and never sees or runs an
-// app; they reach the API directly. (Each app's steps need a turn's folder and
+// app; it has read_api and call_api. (Each app's steps need a turn's folder and
 // session, which only a turn token carries.)
 func listedApp(c *caller) bool { return c.Turn != "" }
 
@@ -317,7 +317,7 @@ func (a *API) callTool(r *http.Request, st servedTool, args map[string]any, call
 	}
 	if st.def.Run.Kind == toolreg.RunCall {
 		// One call the call itself names (callapi.go).
-		return a.runCall(r, args)
+		return a.runCall(r, st.def.Run.Method, args)
 	}
 	if st.def.Run.Kind == toolreg.RunIntegration {
 		// One tool of an integration's server, with its secret, decided by

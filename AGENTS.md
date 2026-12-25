@@ -1,7 +1,7 @@
 # AGENTS.md: working in this repository
 
-For people and coding agents who change AgentBus. Using it? Read `README.md`. An agent in a turn
-reads `/docs/llms.txt`, and a script reads `/api/v0/openapi.json`. `CLAUDE.md` is a symlink to
+For people and coding agents who change AgentBus. Using it? Read `README.md`. An agent, in a
+turn or outside, reads `/docs/llms.txt`, and a script reads `/api/v0/openapi.json`. `CLAUDE.md` is a symlink to
 this file, so every agent reads the same text. Keep it a symlink.
 
 If `AGENTS.local.md` exists in this folder, read it too.

@@ -50,11 +50,12 @@ func TestIDScanner(t *testing.T) {
 // Every turn of a session gets the same instructions, naming that session,
 // through the agent's own instruction flag and never inside the prompt: own
 // replay and the vendor's prompt cache need the text the same on every turn.
-// It names the session and the turn's mode, and points to the tools
-// and the guide for the rest.
+// It names the session and where the turn works, and points to the tools and
+// the guide for the rest.
 func TestTurnText(t *testing.T) {
-	got := turnText("abc", settings.ModeCopy, true)
-	want := "You work through AgentBus, in session abc. " + modeText(settings.ModeCopy) + "\n" + toolsText
+	place := placeText(settings.ModeCopy, "/copies/ws_1", "mac")
+	got := turnText("abc", place, true)
+	want := "You run in AgentBus, in session abc. " + place + "\n" + toolsText
 	if got != want {
 		t.Fatalf("instructions\n got %q\nwant %q", got, want)
 	}
@@ -74,41 +75,45 @@ func TestTurnText(t *testing.T) {
 	}
 }
 
-// A turn is told the mode of the workspace it runs in, and nothing untrue
-// for it: a Direct turn hears nothing of a copy, a Copy turn
+// A turn is told where it works, and nothing untrue for it: its working folder
+// and its runner, or that it has none, and nothing of a copy; a Copy turn
 // nothing of edits landing at once. With the tools it is pointed to the
 // guide; without them it is told it cannot reach AgentBus. Whether the turn
-// may apply is no input of the text: the guide and call_api say it, so the
-// text never offers applying or says the turn cannot.
-func TestTurnTextFollowsMode(t *testing.T) {
+// may apply is no input of the text: the guide says it, so the text never
+// offers applying or says the turn cannot.
+func TestTurnTextSaysWhereItWorks(t *testing.T) {
 	for _, tc := range []struct {
-		mode      string
-		say, deny []string
+		name, mode, folder, runner string
+		say, deny                  []string
 	}{
-		{settings.ModeDirect, []string{"Your mode is Direct", "the person's folder itself", "land there at once"},
-			[]string{"copy", "Copy", "applied", "Sandbox", "rules decide"}},
-		{settings.ModeCopy, []string{"Your mode is Copy", "your own copy of the person's folder", "only when applied"},
-			[]string{"Direct", "at once", "folder itself", "Sandbox", "rules decide"}},
+		{"a folder", settings.ModeDirect, "/w/site", "mac", []string{"Your working folder is /w/site on the runner mac.", "your edits land there at once"},
+			[]string{"copy", "Copy", "applied", "no working folder", "Your mode"}},
+		{"a runner with no name", settings.ModeDirect, "/w/site", "", []string{"Your working folder is /w/site. "},
+			[]string{"runner", "copy", "Copy"}},
+		{"no folder", settings.ModeDirect, "", "vm", []string{"You have no working folder.", "scratch on the runner vm, which goes with the session"},
+			[]string{"copy", "Copy", "the person", "land there"}},
+		{"a copy", settings.ModeCopy, "/copies/ws_1", "mac", []string{"Your mode is Copy", "your own copy of the person's folder", "only when applied"},
+			[]string{"Direct", "at once", "/copies"}},
 	} {
 		for _, tools := range []bool{true, false} {
-			got := turnText("abc", tc.mode, tools)
+			got := turnText("abc", placeText(tc.mode, tc.folder, tc.runner), tools)
 			for _, s := range tc.say {
 				if !strings.Contains(got, s) {
-					t.Errorf("%s, tools %v: lacks %q:\n%s", tc.mode, tools, s, got)
+					t.Errorf("%s, tools %v: lacks %q:\n%s", tc.name, tools, s, got)
 				}
 			}
-			// Never untrue for the mode, and never a fact the guide or a
-			// tool owns: no route, no tool name, no apply rule.
+			// Never untrue for the turn, and never a fact the guide or a
+			// tool owns: no route, no app, no apply rule.
 			for _, s := range append(tc.deny, "/apply", "you cannot", "may apply", "/api/v0/", "run_command", "ask_agent", "review_turn", "{mode}", "{tools}") {
 				if strings.Contains(got, s) {
-					t.Errorf("%s, tools %v: says %q:\n%s", tc.mode, tools, s, got)
+					t.Errorf("%s, tools %v: says %q:\n%s", tc.name, tools, s, got)
 				}
 			}
-			if tools != strings.Contains(got, "call_api GET /docs/llms.txt") || tools == strings.Contains(got, "no AgentBus tools") {
-				t.Errorf("%s, tools %v: how it reaches AgentBus:\n%s", tc.mode, tools, got)
+			if tools != strings.Contains(got, "read_api /docs/llms.txt") || tools == strings.Contains(got, "no AgentBus tools") {
+				t.Errorf("%s, tools %v: how it reaches AgentBus:\n%s", tc.name, tools, got)
 			}
 			if n := strings.Count(got, "\n"); tools && n != 2 || !tools && n != 1 {
-				t.Errorf("%s, tools %v: %d lines:\n%s", tc.mode, tools, n+1, got)
+				t.Errorf("%s, tools %v: %d lines:\n%s", tc.name, tools, n+1, got)
 			}
 		}
 	}
@@ -154,13 +159,13 @@ func TestTurnEnv(t *testing.T) {
 }
 
 // The line names who asked, and with tools the asking turn's diff and its
-// session's turns through call_api; nothing for a turn nobody asked for. A
+// session's turns through read_api; nothing for a turn nobody asked for. A
 // turn token may always read its own request tree, so there is no setting
 // that leaves it out. It names no variable and no program.
 func TestAskedLine(t *testing.T) {
 	o := &event.Origin{Kind: event.OriginAsked, Session: "s1", Turn: "t_1"}
 	line := askedLine(askedBy(o), true, false)
-	for _, want := range []string{"session s1, turn t_1", `call_api GET "/api/v0/turns/t_1/changes?session=s1"`, `call_api GET "/api/v0/turns?session=s1"`} {
+	for _, want := range []string{"session s1, turn t_1", `read_api "/api/v0/turns/t_1/changes?session=s1"`, `read_api "/api/v0/turns?session=s1"`} {
 		if !strings.Contains(line, want) {
 			t.Errorf("line lacks %q: %s", want, line)
 		}
@@ -171,7 +176,7 @@ func TestAskedLine(t *testing.T) {
 	// Apart, in a workspace made for the ask: what its folder holds, and no
 	// read of the asker's session, which its token does not reach.
 	apart := askedLine(askedBy(o), true, true)
-	if !strings.Contains(apart, "holds that agent's work as it was when it asked") || strings.Contains(apart, "call_api") {
+	if !strings.Contains(apart, "holds that agent's work as it was when it asked") || strings.Contains(apart, "read_api") {
 		t.Errorf("apart: %s", apart)
 	}
 	for _, line := range []string{line, askedLine(askedBy(o), false, false), apart} {
