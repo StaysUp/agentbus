@@ -76,13 +76,20 @@ func (rs *runs) start(cmd *exec.Cmd, startCmd func() error, session, turn string
 	}
 
 	rs.mu.Lock()
-	defer rs.mu.Unlock()
-	if rs.stopping {
+	stopping := rs.stopping
+	rs.mu.Unlock()
+	if stopping {
 		// Shutdown began while we were launching. The child is running but
-		// not yet tracked, so StopAll never saw it. Terminate it and balance
+		// not yet tracked, so StopAll's signal() never saw it. Kill its whole
+		// process tree (consistent with run/proctree.go signal), then balance
 		// the Add above: release() will never be called for this process.
-		_ = cmd.Process.Kill()
+		// Kill before Done so StopAll's wg.Wait() cannot return before the
+		// tree is terminated.
+		tree := newProcTree(cmd.Process.Pid, nil)
+		tree.signal(syscall.SIGKILL)
+		rs.mu.Lock()
 		rs.wg.Done()
+		rs.mu.Unlock()
 		return http.StatusServiceUnavailable, "the service is stopping", nil
 	}
 
