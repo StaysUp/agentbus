@@ -90,9 +90,11 @@ func (agy) Info() Info {
 		// since agy 1.5.29 the login is in the Keychain, reached through the
 		// home's Keychains link (agyLoginFile). agy 1.6.1 looks there only
 		// when the home holds its empty marker (agyUnifiedSession), so that
-		// is linked too.
+		// is linked too. Where agy 1.6.1 keeps its login in a file instead
+		// (Linux, and macOS with no Keychain), it writes agyHomeLoginFile,
+		// which the home needs as well.
 		WallHome:  true,
-		HomeLinks: []string{agyLoginFile, agyUnifiedSession},
+		HomeLinks: []string{agyLoginFile, agyHomeLoginFile, agyUnifiedSession},
 		// What the record showed agy try in the person's home on 1.5.x
 		// (2026-12-08 to 12-11), refused on purpose (Expected): its
 		// self-update check, a file in ~/.local/bin, a folder on PATH; and

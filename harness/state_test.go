@@ -118,7 +118,7 @@ func TestOnlyAgyRunsInTheSessionsHome(t *testing.T) {
 		if i.WallHome != (i.Name == "agy") {
 			t.Errorf("%s: WallHome %v", i.Name, i.WallHome)
 		}
-		if want := map[string][]string{"agy": {".gemini/antigravity-cli/antigravity-oauth-token", ".gemini/antigravity-unified-session"}}[i.Name]; !slices.Equal(i.HomeLinks, want) {
+		if want := map[string][]string{"agy": {".gemini/antigravity-cli/antigravity-oauth-token", ".gemini/antigravity-cli/antigravity-oauth-token-unified", ".gemini/antigravity-unified-session"}}[i.Name]; !slices.Equal(i.HomeLinks, want) {
 			t.Errorf("%s links %v", i.Name, i.HomeLinks)
 		}
 		if !slices.Equal(i.LocalLoginEnv, vars[i.Name]) {

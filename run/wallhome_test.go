@@ -72,10 +72,11 @@ func realTemp(t *testing.T) string {
 // never keeps.
 func TestAgyRunsInTheSessionsHomeInAWall(t *testing.T) {
 	var got Wall
-	var linkedTo, keychainsTo, markerTo string
-	var linkErr, keychainsErr, markerErr error
+	var linkedTo, unifiedTo, keychainsTo, markerTo string
+	var linkErr, unifiedErr, keychainsErr, markerErr error
 	e, home, homes := wallHomeEngine(t, &got, func(w Wall) {
 		linkedTo, linkErr = os.Readlink(filepath.Join(w.Home, ".gemini/antigravity-cli/antigravity-oauth-token"))
+		unifiedTo, unifiedErr = os.Readlink(filepath.Join(w.Home, ".gemini/antigravity-cli/antigravity-oauth-token-unified"))
 		keychainsTo, keychainsErr = os.Readlink(filepath.Join(w.Home, "Library/Keychains"))
 		markerTo, markerErr = os.Readlink(filepath.Join(w.Home, ".gemini/antigravity-unified-session"))
 	})
@@ -83,6 +84,10 @@ func TestAgyRunsInTheSessionsHomeInAWall(t *testing.T) {
 	// Keychain (harness.Info.KeychainNeeds): linked like the login file.
 	marker := filepath.Join(home, ".gemini/antigravity-unified-session")
 	login := filepath.Join(home, ".gemini/antigravity-cli/antigravity-oauth-token")
+	// The file agy 1.6.1+ writes where it keeps the login in a file rather
+	// than the Keychain, as on Linux. A Copy turn's home links it like the
+	// older file, or agy waits on its sign-in prompt.
+	unified := filepath.Join(home, ".gemini/antigravity-cli/antigravity-oauth-token-unified")
 	if err := os.MkdirAll(filepath.Dir(login), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -91,6 +96,9 @@ func TestAgyRunsInTheSessionsHomeInAWall(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(login, []byte("token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(unified, []byte("token"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(marker, nil, 0o600); err != nil {
@@ -102,6 +110,9 @@ func TestAgyRunsInTheSessionsHomeInAWall(t *testing.T) {
 	}
 	if markerErr != nil || markerTo != marker {
 		t.Fatalf("agy's marker in the session's home: %q %v, want a link to %s", markerTo, markerErr, marker)
+	}
+	if unifiedErr != nil || unifiedTo != unified {
+		t.Fatalf("agy's file login in the session's home: %q %v, want a link to %s", unifiedTo, unifiedErr, unified)
 	}
 	sessionHome := got.Home
 	if filepath.Dir(sessionHome) != homes || !slices.Contains(got.Keep, sessionHome) || slices.Contains(got.Keep, home) {
