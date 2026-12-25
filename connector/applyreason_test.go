@@ -189,3 +189,32 @@ func TestApplySaysWhichFileCouldNotBeStaged(t *testing.T) {
 		}
 	})
 }
+
+// A folder that is there but may not be read, or lies in one that may not be
+// searched, is not missing: permission was denied, in words that leave out
+// the machine's path.
+func TestApplyToAFolderItMayNotOpenIsNotMissing(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens any folder")
+	}
+	for _, locked := range []string{"parent", "parent/folder"} {
+		t.Run(locked, func(t *testing.T) {
+			top := t.TempDir()
+			folder := filepath.Join(top, "parent", "folder")
+			write(t, folder, map[string]string{"keep.txt": "keep\n"})
+			c, ref := newConnector(t, folder)
+			cs := putChangeset(t, c, workspace.Changeset{Space: "s", Checkpoint: "t1", Files: []workspace.FileChange{
+				{Path: "a.txt", Now: fileOf("A\n", 0o644)},
+			}}, map[string]string{"a": "A\n"})
+			dir := filepath.Join(top, filepath.FromSlash(locked))
+			if err := os.Chmod(dir, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(dir, 0o755) })
+			res, err := Jobs{Connector: c}.ApplyJob(context.Background(), []workspace.Place{{Ref: ref}}, "", cs, false)
+			if err == nil || res.Reason != queue.ApplyNotWritable || res.Wrote != queue.WroteNone || strings.Contains(err.Error(), top) {
+				t.Fatalf("apply: %+v, %v; want not_writable, wrote none, no path in the error", res, err)
+			}
+		})
+	}
+}

@@ -85,6 +85,7 @@ type Taken struct {
 var (
 	ErrUnknown   = errors.New("this machine does not hold the folder")
 	ErrNotFolder = errors.New("the folder is not an existing directory")
+	ErrNoAccess  = errors.New("the folder cannot be opened: permission denied")
 	ErrTooMany   = errors.New("the folder has more files than a snapshot holds")
 	ErrChanged   = errors.New("the folder changed while its snapshot was taken; send the turn again")
 )
@@ -110,9 +111,18 @@ func (c *Connector) path(ref string) (string, error) {
 		}
 	}
 	if fi, err := os.Stat(p); err != nil || !fi.IsDir() {
-		return "", ErrNotFolder
+		return "", notOpened(err)
 	}
 	return p, nil
+}
+
+// notOpened is why a folder could not be opened, in fixed wording: err itself
+// names its path on this machine.
+func notOpened(err error) error {
+	if errors.Is(err, fs.ErrPermission) {
+		return ErrNoAccess
+	}
+	return ErrNotFolder
 }
 
 // Snapshot takes a snapshot of the folder ref: every file hashed (but one
@@ -420,7 +430,7 @@ func reasonOf(dir string, err error) string {
 		return queue.ApplyFolderMissing
 	case errors.Is(err, syscall.EXDEV):
 		return queue.ApplyOtherFilesystem
-	case errors.Is(err, fs.ErrPermission), errors.Is(err, syscall.EROFS):
+	case errors.Is(err, ErrNoAccess), errors.Is(err, fs.ErrPermission), errors.Is(err, syscall.EROFS):
 		return queue.ApplyNotWritable
 	}
 	if dir != "" && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)) {
@@ -835,7 +845,7 @@ func (c *Connector) applyDir(ctx context.Context, dir string, csFrom, csTo *work
 	// it can take a write outside it.
 	rt, err := os.OpenRoot(dir)
 	if err != nil {
-		return Applied{}, none, ErrNotFolder
+		return Applied{}, none, notOpened(err)
 	}
 	defer rt.Close()
 	type op struct {
