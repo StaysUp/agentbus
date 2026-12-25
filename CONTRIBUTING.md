@@ -6,6 +6,10 @@ its own copy of your folder.
 
 Read `DESIGN_PRINCIPLES.md` before you design a change. Reviews check against it.
 
+For changes involving multiple machines, runner registration, job placement or
+workspace ownership, start with [the machine architecture guide](docs/machine-architecture.md)
+and the package-boundary rules in [AGENTS.md](AGENTS.md).
+
 ## Build and run it
 
 You need Go 1.27.1 or later, and `claude`, `codex` or `agy` installed to run a real turn.
