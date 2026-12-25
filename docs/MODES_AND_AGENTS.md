@@ -259,6 +259,9 @@ agent to reading GitHub:
 {"forbid": [{"action": "write", "on": "Integration::github"}]}
 ```
 
+An integration such as `browseros` has its server on the runner's machine. The same lines decide it.
+Only a turn can use it, since an API key alone runs on no machine.
+
 A key with no such line uses every integration you add. Your permission rules decide none of these
 calls, and none waits for you.
 

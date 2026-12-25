@@ -128,7 +128,7 @@ func (a *API) integrationGit(w http.ResponseWriter, r *http.Request, id string) 
 		// the server, for this long at most.
 		setReadDeadline(w, a.cfg.BodyTimeout)
 	}()
-	sent, err := a.edge().Git(ctx, rec, rt, r, up, w)
+	sent, err := a.edge(c).Git(ctx, rec, rt, r, up, w)
 	ic.sent = sent.Up
 	var ref *integration.Refused
 	switch {

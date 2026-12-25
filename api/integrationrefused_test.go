@@ -31,7 +31,7 @@ func TestIntegrationSaysHowTheServiceRefused(t *testing.T) {
 			e, f := integrationEnv(t)
 			var refuse atomic.Bool
 			refuse.Store(true)
-			front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			front := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if !refuse.Load() {
 					f.srv.Config.Handler.ServeHTTP(w, r)
 					return

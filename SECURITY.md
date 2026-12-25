@@ -295,6 +295,35 @@ nobody. The record names it once (`integration.tool_unoffered`), with what the
 service says of it. So a service that changes its tools opens nothing. AgentBus
 does not check that a tool does only what the package says it does.
 
+**An integration's server on the runner's machine.** Some services run on the
+machine itself, such as the BrowserOS browser. The package's address is then
+`http` on loopback. AgentBus never calls it from control:
+
+- **The decision is the same.** Control asks the key and records the call. Then
+  the runner of that turn sends it, on its own machine.
+- **One address.** The agent picks a tool and its arguments, never the address.
+  The runner checks that the address is its own loopback, and calls no other
+  port or path. It follows no redirect and uses no proxy.
+- **No token.** A service there that needs one is refused as a package. AgentBus
+  sends no secret to a runner for it.
+- **Any agent on that machine can call it directly,** in the box or not, past
+  its key and the record: the box leaves the network open, and such a service
+  asks nobody who they are. So a line on `Integration::` limits what an agent
+  does through AgentBus, not what it could do. Run such a service only where
+  you trust every agent of the machine with it.
+- **AgentBus does not check what answers there.** Any program on that machine
+  that listens on the port first gets the calls. It also writes the tools'
+  descriptions if it is the first to be read, and every agent on every machine
+  then sees those until you remove the integration.
+- **BrowserOS acts as you,** in the accounts you signed it in to. Opening an
+  address, clicking and typing are `send`. AgentBus cannot tell what a click
+  does, so an agent that may send there can also delete.
+- **A browser may open files of its machine.** BrowserOS shows a `file://`
+  address in a new tab (checked 2026-12-25), also one the box hides from the
+  agent, such as AgentBus's own folders. AgentBus does not look at the address.
+  Forbidding `send` on `Integration::browseros` stops this through AgentBus, and
+  not a direct call.
+
 **The service decides what the token reaches.** AgentBus copies none of its
 rules: it does not limit an agent to a repository or a branch, for a push or for
 a pull request. An agent acts there with the token's rights, so give it a token

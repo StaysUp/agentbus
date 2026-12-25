@@ -93,7 +93,7 @@ func TestTheReadsLimitCoversTheSessionsEnd(t *testing.T) {
 			}
 			done := make(chan read, 1)
 			go func() {
-				l, err := (&Edge{Version: "t"}).ListTools(ctx, Record{Name: "gh", MCP: &MCP{Endpoint: "http://127.0.0.1/mcp",
+				l, err := (&Edge{Version: "t"}).ListTools(ctx, Record{Name: "gh", MCP: &MCP{Endpoint: "https://127.0.0.1/mcp",
 					Tools: []ServerTool{{Name: "get_me", Kind: KindRead}}}})
 				done <- read{l, err}
 			}()

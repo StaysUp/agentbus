@@ -56,11 +56,14 @@ const (
 // Sender that carries each keyed request (a test's, trusting its own
 // roots), else defaultVia; Version names AgentBus in the User-Agent. A
 // request with the secret on it is sent only by the store's Call, through
-// a Sender: no round tripper of the edge's holds it.
+// a Sender: no round tripper of the edge's holds it. Local hands a call of a
+// local server to the runner of the turn that asks (local.go), and names that
+// runner; nil when no turn asks, and the call is refused.
 type Edge struct {
 	Secrets credentials.Store
 	Via     *credentials.Sender
 	Version string
+	Local   func(ctx context.Context, call LocalCall) (ans LocalAnswer, runner string, err error)
 }
 
 // defaultVia sends the integrations' calls: Go's default settings
@@ -184,8 +187,9 @@ type carrier struct {
 	edge    *Edge
 	own     *credentials.Sender // the form's own Sender; nil: defaultVia
 	secret  credentials.Name
-	version string // the only version of secret it takes
-	open    bool   // the server takes no credential: the store is not asked
+	version string            // the only version of secret it takes
+	open    bool              // the server takes no credential: the store is not asked
+	local   http.RoundTripper // carries an open call of a local server; nil: openVia
 	// ends, when set, is the read of a service's tools: once it is over, no
 	// request of it is sent and none goes on. The MCP client sends its
 	// session's end, and the notice that it gave up, on contexts of its own,
@@ -284,7 +288,11 @@ func (c *carrier) sendOpen(out *http.Request, counts bool) (*http.Response, erro
 	c.mu.Lock()
 	c.sent = true
 	c.mu.Unlock()
-	resp, err := openVia.RoundTrip(out)
+	via := openVia
+	if c.local != nil {
+		via = c.local
+	}
+	resp, err := via.RoundTrip(out)
 	if err != nil {
 		return nil, err
 	}
@@ -449,7 +457,12 @@ func unoffered(rec Record, listed map[string]*mcp.Tool) []Unoffered {
 //
 // ctx's deadline is the limit of the whole read, the session's end with it
 // (carrier.ends): past it nothing more is sent, and ListTools returns.
+//
+// A local server's are read by the turn's runner (localTools).
 func (e *Edge) ListTools(ctx context.Context, rec Record) (Listed, error) {
+	if rec.Local() {
+		return e.localTools(ctx, rec)
+	}
 	c, err := e.mcpCarrier(rec)
 	if err != nil {
 		return Listed{}, err
@@ -473,10 +486,15 @@ func (e *Edge) ListTools(ctx context.Context, rec Record) (Listed, error) {
 		}
 		listed[t.Name] = t
 	}
+	return sent(fill(rec, listed, Listed{})), nil
+}
+
+// fill is l with rec, each of its tools as listed describes it, and what was
+// left out.
+func fill(rec Record, listed map[string]*mcp.Tool, l Listed) Listed {
 	out := rec
 	m := *rec.MCP
 	m.Tools = nil
-	var l Listed
 	for _, t := range rec.MCP.Tools {
 		// Nothing of an earlier read stays: a tool listed no more, or
 		// refused now, is not served with the schema it had.
@@ -510,7 +528,7 @@ func (e *Edge) ListTools(ctx context.Context, rec Record) (Listed, error) {
 	}
 	out.MCP = &m
 	l.Record, l.Unoffered = out, unoffered(rec, listed)
-	return sent(l), nil
+	return l
 }
 
 // notServed is a call of a tool rec does not serve (Record.Served).
@@ -522,6 +540,10 @@ const notServed = "the integration does not offer this tool now"
 func (e *Edge) CallTool(ctx context.Context, rec Record, tool string, args map[string]any) (Answer, error) {
 	if _, ok := rec.ServedTool(ToolName(rec.Name, tool)); !ok {
 		return Answer{}, &Refused{Why: notServed, NotSent: true}
+	}
+	if rec.Local() {
+		ans, err := e.callLocal(ctx, rec, tool, args)
+		return Answer{Text: redact.String(ans.Text), IsError: ans.IsError, Status: ans.Status, Bytes: ans.Bytes}, err
 	}
 	c, err := e.mcpCarrier(rec)
 	if err != nil {

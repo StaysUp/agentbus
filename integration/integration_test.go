@@ -78,12 +78,6 @@ func TestCheck(t *testing.T) {
 			t.Errorf("%s: the refusal quotes the value", c.field)
 		}
 	}
-	// Loopback http is taken, for a stand-in.
-	in := goodInput()
-	in.MCP.Endpoint = "http://127.0.0.1:9/mcp"
-	if _, err := Check(in); err != nil {
-		t.Fatal(err)
-	}
 }
 
 // PathFor matches a listed path only, on clean paths only.
@@ -124,7 +118,7 @@ func secrets(t *testing.T) *credentials.Files {
 func TestPassAddsTheSecretOnly(t *testing.T) {
 	var got http.Header
 	var calls int
-	svc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	svc := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		got = r.Header.Clone()
 		w.Header().Set("Content-Type", "application/json")
@@ -170,9 +164,9 @@ func TestPassAddsTheSecretOnly(t *testing.T) {
 // A redirect is never followed, so the secret never goes to another host.
 func TestPassFollowsNoRedirect(t *testing.T) {
 	var other int
-	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { other++ }))
+	elsewhere := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { other++ }))
 	defer elsewhere.Close()
-	svc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	svc := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, elsewhere.URL+"/steal", http.StatusFound)
 	}))
 	defer svc.Close()
@@ -198,7 +192,7 @@ func TestPassFollowsNoRedirect(t *testing.T) {
 // not at all, since git is never passed through. An upstream that echoes
 // the token everywhere it can.
 func TestPassGivesNothingOfTheAnswerBack(t *testing.T) {
-	svc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	svc := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		echo := r.Header.Get("Authorization")
 		w.Header().Set("X-Echo", echo)
 		w.Header().Set("Cache-Control", "private, "+echo)
@@ -290,7 +284,7 @@ type fakeMCP struct {
 
 func newFakeMCP(t *testing.T) *fakeMCP {
 	f := &fakeMCP{}
-	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	f.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.auths = append(f.auths, r.Header.Get("Authorization"))
 		if r.Method != "POST" {
 			w.WriteHeader(http.StatusMethodNotAllowed)
@@ -476,7 +470,7 @@ func bound(t *testing.T, e *Edge, rec Record) Record {
 // refused before anything leaves, and the record bound again calls.
 func TestPassTakesOnlyTheSecretItIsBoundTo(t *testing.T) {
 	calls := 0
-	svc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	svc := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, "{}")
@@ -523,12 +517,12 @@ func TestCallTakesOnlyItsVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got []string
-	svc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	svc := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got = append(got, r.Header.Get("Authorization"))
 	}))
 	defer svc.Close()
-	host := strings.TrimPrefix(svc.URL, "http://")
-	via := credentials.NewSender(credentials.SenderOptions{})
+	host := strings.TrimPrefix(svc.URL, "https://")
+	via := defaultVia
 	var resp *http.Response
 	if err := f.Use(n, credentials.Call{Req: get(t, svc.URL+"/x"), Host: host, Version: st.Version, Via: via, Reply: &resp}); err != nil || len(got) != 1 || got[0] == "" {
 		t.Fatalf("its own version: %v, %d calls", err, len(got))

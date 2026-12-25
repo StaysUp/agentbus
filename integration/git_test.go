@@ -72,7 +72,7 @@ func TestGitRouteOf(t *testing.T) {
 // gitEdge is an edge with marked kept, and a git integration at svc.
 func gitEdge(t *testing.T, svc http.Handler) (*Edge, Record, *httptest.Server) {
 	t.Helper()
-	srv := httptest.NewServer(svc)
+	srv := httptest.NewTLSServer(svc)
 	t.Cleanup(srv.Close)
 	in := goodInput()
 	in.Git.Endpoint = srv.URL + "/git"
@@ -180,7 +180,7 @@ func TestGitRefusesWhatGitNeverSends(t *testing.T) {
 // with a status that is never 401, and none of the service's own words.
 func TestGitGivesBackOnlyGitsAnswer(t *testing.T) {
 	elsewhere := 0
-	away := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { elsewhere++ }))
+	away := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { elsewhere++ }))
 	defer away.Close()
 	for _, c := range []struct {
 		name   string
@@ -462,11 +462,11 @@ func TestGitServiceGoneEndsAPausedUpload(t *testing.T) {
 			}
 			defer srv.Close()
 			in := goodInput()
-			in.Git.Endpoint = srv.URL
 			rec, err := Check(in)
 			if err != nil {
 				t.Fatal(err)
 			}
+			rec.Git.Endpoint = srv.URL // http too, which Check refuses
 			e := &Edge{Secrets: secrets(t), Version: "test", Via: credentials.NewSender(o)}
 			rec = bound(t, e, rec)
 			pr, pw := io.Pipe()

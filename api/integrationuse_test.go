@@ -33,7 +33,7 @@ func newUseService(t *testing.T, tools ...any) *useService {
 	t.Helper()
 	s := &useService{}
 	s.tools.Store(tools)
-	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s.Server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path != "/mcp" {
 			s.calls.Add(1)

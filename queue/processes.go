@@ -60,6 +60,21 @@ func (q *Queue) TurnMachine(team, turn string) (machine string, ok bool, err err
 	return m.String, m.String != "", nil
 }
 
+// TurnAttempt is the attempt that runs turn now, or its command, and the name of
+// the runner that holds it. ok is false when none does: no runner has taken it,
+// it ended, or its lease ran out and a sweep said so.
+func (q *Queue) TurnAttempt(team, turn string) (attempt, runner string, ok bool, err error) {
+	err = q.readRow(`SELECT a.id, r.name FROM jobs j JOIN attempts a ON a.id = j.attempt JOIN runners r ON r.id = a.runner
+		WHERE j.team = ? AND j.turn = ? AND a.state IN ('taken','running') ORDER BY a.taken DESC LIMIT 1`, team, turn).Scan(&attempt, &runner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", false, nil
+	}
+	if err != nil {
+		return "", "", false, fmt.Errorf("queue: read turn attempt: %w", err)
+	}
+	return attempt, runner, true, nil
+}
+
 // AskProcesses makes a processes job (KindProcesses): the runner of machine
 // lists the processes that carry turn's tag. The API waits for it up to
 // FolderWait, reads it (ProcessesShown), and drops it (DropProcesses).

@@ -72,12 +72,18 @@ var modelsRoute = route{method: "GET", path: "/api/v0/harnesses/{id}/models", op
 // being added or given another secret. Never a turn's own call.
 const outsideLimit = 30 * time.Second
 
-// outside is ctx, ended past outsideLimit.
-func (a *API) outside(ctx context.Context) (context.Context, context.CancelFunc) {
+// localToolsLimit bounds the read of a local server's tools, which a turn's own
+// list waits for (readLocalTools): short, since a harness gives its tool servers
+// little time to start (codex 10 seconds). It leaves room for the heartbeat that
+// carries the read to the runner (jobs.Heartbeat).
+const localToolsLimit = 5 * time.Second
+
+// outside is ctx, ended past d.
+func (a *API) outside(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
 	if a.limit != nil {
-		return a.limit(ctx, outsideLimit)
+		return a.limit(ctx, d)
 	}
-	return context.WithTimeout(ctx, outsideLimit)
+	return context.WithTimeout(ctx, d)
 }
 
 func (a *API) listModels(w http.ResponseWriter, r *http.Request, id string) {
@@ -107,7 +113,7 @@ func (a *API) listModels(w http.ResponseWriter, r *http.Request, id string) {
 			a.recordRefusal(c, ask, d, "")
 		}
 	}
-	ctx, cancel := a.outside(r.Context())
+	ctx, cancel := a.outside(r.Context(), outsideLimit)
 	defer cancel()
 	writeJSON(w, http.StatusOK, ModelList{Harness: id, Access: access, List: a.modelList(ctx, h, access, f)})
 }

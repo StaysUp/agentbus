@@ -289,8 +289,10 @@ func TestRunnerProtocolDescribedApart(t *testing.T) {
 	// control, and asks what control lacks of a turn before removing it).
 	// 24 with DELETE runner/login in 0.7.2 (agentbus join withdraws its
 	// request on Ctrl-C, so the record says so: runner.declined).
-	if n != 24 {
-		t.Errorf("the runner protocol has %d operations, want 24", n)
+	// 26 with GET and POST attempts/{id}/calls/{call} in protocol 20 (a runner
+	// makes its turn's call of a server on its own machine).
+	if n != 26 {
+		t.Errorf("the runner protocol has %d operations, want 26", n)
 	}
 	e := newEnv(t)
 	for p, want := range map[string]string{

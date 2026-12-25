@@ -249,8 +249,11 @@ const (
 // for none (queue.Spec.AgentBox); a runner of 19 runs every such turn with no
 // wall. So a runner's wall report says in_place (queue.WallReport.InPlace), and
 // control hands a turn in the box in the folder as it is to no runner that
-// does not say it (queue's wallTake). Control still takes runners of 13 to 19,
-// for every other job.
+// does not say it (queue's wallTake). A runner of 20 also makes its turns' calls
+// of a server on its own machine (localcall.go): an attempt's heartbeat answer
+// names them (local_calls), and the runner reads each and posts its answer; an
+// older one's next heartbeat ends such a call, with why. Control still takes
+// runners of 13 to 19, for every other job.
 const ProtocolVersion = 20
 
 // MinProtocol is the oldest runner protocol control takes. A runner of
@@ -328,6 +331,7 @@ type Server struct {
 	fin    *finisher   // control's one ender of jobs, with a record (finisher.go)
 	parts  partUploads // pieces being joined from a runner's parts (parts.go)
 	joins  eventJoins  // events being joined from a runner's parts (eventjoin.go)
+	local  localCalls  // the calls under way of servers on runners' machines (localcall.go)
 	// lost closes lost turns in the record, for the sweep and a take
 	// (CloseLost). lostMu is held for a look of it, and while the record
 	// route stores a run's start.
@@ -441,6 +445,8 @@ func New(cfg Config) (*Server, error) {
 	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/events", s.runner(s.events))
 	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/finish", s.runner(s.finish))
 	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/notes/claim", s.runner(s.claimNotes))
+	s.mux.HandleFunc("GET /api/v0/runner/attempts/{id}/calls/{call}", s.runner(s.readLocalCall))
+	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/calls/{call}", s.runner(s.answerLocalCall))
 	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/record", s.runner(s.record))
 	s.mux.HandleFunc("GET /api/v0/runner/attempts/{id}/decision", s.runner(s.decision))
 	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/read", s.runner(s.read))
@@ -504,6 +510,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		limit = blobs.MaxBlob
 	} else if r.URL.Path == PackPath {
 		limit = blobs.MaxPackBody
+	} else if IsLocalAnswer(r) {
+		limit = MaxLocalAnswer
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	if _, pattern := s.mux.Handler(r); pattern == "" {
@@ -1452,6 +1460,11 @@ type AttemptBeat struct {
 	// yet (queue/checkpoints.go). The runner records each now, and answers
 	// on its next heartbeat, which it sends at once.
 	Checkpoints []queue.CheckpointAsk `json:"checkpoints,omitempty"`
+	// LocalCalls are the turn's calls of a server on the runner's own machine
+	// that wait for their answer, by id, each until it has ended (localcall.go).
+	// The runner reads each, makes it once, and posts the answer; one it makes
+	// that is named no more, it ends.
+	LocalCalls []string `json:"local_calls,omitempty"`
 }
 
 func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
@@ -1484,7 +1497,8 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request, rn queue.Runn
 		s.queueError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, AttemptBeat{LeaseUntil: until, Cancel: c, Notes: notes, Checkpoints: asks, Update: update})
+	writeJSON(w, http.StatusOK, AttemptBeat{LeaseUntil: until, Cancel: c, Notes: notes, Checkpoints: asks, Update: update,
+		LocalCalls: s.localWaiting(rn, r.PathValue("id"), b.Protocol)})
 }
 
 // NoteClaim is the body of a notes claim, and its answer: the notes that

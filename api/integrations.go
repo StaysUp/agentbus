@@ -19,12 +19,19 @@ package api
 // the same about each tool. A call is let through or refused at once: nothing is
 // held for a person, and no rule of Settings is read.
 //
+// An integration whose server is on a runner's machine (integration.Record.Local)
+// is called by the runner of the turn that asks (LocalCall, jobs/localcall.go),
+// after the same decision and the same record; a caller with no turn has no
+// runner, and is refused. Its tools are read as a turn that may use it first
+// lists its own (readLocalTools), so an add asks no machine.
+//
 // Each call that leaves is recorded integration.requested before it leaves
 // and integration.completed once answered: who called, names, kind, the
 // repository where there is one, secret name and version, status, time and
 // size, never a header, an input or an answer.
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -109,6 +116,7 @@ const (
 	integrationDoc    = "An integration is another service an agent reaches through AgentBus's tools edge on control: its MCP server's tools, served as <integration>_<tool> beside AgentBus's own, and optionally paths of an HTTP API, and its git repositories for git itself, passed through as they are. " +
 		"It takes two steps: add it from its package (POST /api/v0/integrations), then set its secret (PUT /api/v0/secrets/integration/<name>). Its package fixes where its calls go: no request names an address, and a service at another address is another package. What it may reach is the service's to say, by the token's own rights: AgentBus copies none of that. Control adds the secret to each call: AgentBus gives it to no turn, and writes it to no event, log or file but its secret store. The service holds it too, and one that handed it back in a changed form would not be caught. Git's answers are passed on unread: a service that wrote the token into its own git answer would hand it to the turn. So add only a service you trust with it. " +
 		"Who may use it is each key's to say, by the action use on Integration::<name>, or a level on it; the integration holds no list of agents. Each tool, path and git request has a kind, from the package: read, write, send or delete, and is decided at that level, so a key that forbids send lists no sending tool and calls none. A key that names no line on it keeps what the key above it holds. A call is let through or refused at once, never held for a person, and a refusal is recorded as action.refused with the line. The rules in Settings decide none of it. " +
+		"An integration whose mcp.endpoint is http on loopback has its server on the runner's machine: the runner of the turn that calls makes the call there, once it is decided and recorded here. A caller with no turn is refused. Its tools are read as a turn that may use it first lists its tools, and none is listed before; the add asks no machine. " +
 		"Each call is recorded as integration.requested before it leaves and integration.completed once answered: who called, names, kind, the repository where there is one, the secret's name and version, status, time and size. "
 )
 
@@ -134,7 +142,7 @@ var (
 			summary: "Add an integration",
 			doc: "Add the integration of a package. It asks for no secret: the integration is not ready, and nothing is sent to its service, until PUT /api/v0/secrets/integration/<name> sets it. " + integrationDoc +
 				"A secret of its name that was kept before the add is not used: set it again. " +
-				"With an MCP server that needs no secret, control reads its tools/list once, for 30 seconds at most, and keeps each listed tool's description and inputs. A service that cannot be reached leaves the integration added and not ready, and why says so. " +
+				"With an MCP server control calls that needs no secret, control reads its tools/list once, for 30 seconds at most, and keeps each listed tool's description and inputs. A service that cannot be reached leaves the integration added and not ready, and why says so. " +
 				"The integration is bound to one version of its secret (secret_version), and each call takes that version only, so a call started before the integration was removed and added again, or before its secret was set again, is refused and sends nothing. " +
 				"Its tools' names are its own from the add to its removal, whether or not they are served yet. A name already kept, or a tool name another tool has, gets 409. The add is recorded as integration.added before the reply. " + integrationAuthor,
 			body: IntegrationRequest{},
@@ -260,6 +268,15 @@ func (a *API) stateOf(c *caller, rec integration.Record) (IntegrationState, erro
 		}
 	}
 	if st.Why = a.integrationNeeds(c, rec); st.Why != "" {
+		return st, nil
+	}
+	if rec.Local() {
+		// Whether its server answers is each runner's own, so a call that found
+		// none on one machine says nothing of the next.
+		if len(rec.Served()) == 0 {
+			st.Why = "its tools have not been read yet: its server is on the runner's machine (" + rec.MCP.Endpoint + "), and the runner of the next turn that may use it reads them there"
+		}
+		st.Ready = st.Why == ""
 		return st, nil
 	}
 	why, answered, err := a.lastRefusal(rec)
@@ -391,13 +408,14 @@ func (a *API) createIntegration(w http.ResponseWriter, r *http.Request) {
 // and answers how the integration stands. A read that fails keeps the tools there
 // were. It asks for the secret only, not for what a runner must have: it goes
 // from control, and the integration is then ready as soon as a runner has that.
+// A local server's are not read here: no turn asks, so there is no runner.
 // It holds no lock: the service may take its time. Its error is the
 // caller's key revoked, or the record or the store unread.
 func (a *API) checkIntegration(r *http.Request, rec integration.Record) (IntegrationView, error) {
 	var read ToolsRead
 	why := ""
-	if rec.MCP != nil && a.edge().Usable(rec) == nil {
-		listed, failed, err := a.readTools(r, rec)
+	if rec.MCP != nil && !rec.Local() && a.edge(callerOf(r)).Usable(rec) == nil {
+		listed, failed, err := a.readTools(r, rec, outsideLimit)
 		if err == nil && failed == "" {
 			read = ToolsRead{Unlisted: listed.Missing, Refused: listed.Refused}
 			err = a.keepTools(r, listed.Record)
@@ -483,21 +501,45 @@ func (a *API) namesFree(rec integration.Record) error {
 	return nil
 }
 
+// readLocalTools reads the tools of each local server that has none read yet, as
+// the turn that asks lists its own: by that turn's runner, if its key lets it read
+// there. The read is recorded as any call. One that fails lists none of them to
+// this turn, and the next turn's list tries again. Once read they are kept, for
+// every turn on every runner, until the integration is removed.
+func (a *API) readLocalTools(r *http.Request) {
+	c := callerOf(r)
+	if c.Turn == "" || a.cfg.LocalCall == nil {
+		return
+	}
+	for _, rec := range a.cfg.Integrations.List() {
+		if !rec.Local() || len(rec.Served()) > 0 || !c.Decide(useOf(rec.Name, integration.KindRead)).Allow || a.unready(c, rec) != "" {
+			continue
+		}
+		listed, why, err := a.readTools(r, rec, localToolsLimit)
+		if err == nil && why == "" {
+			err = a.keepTools(r, listed.Record)
+		}
+		if err != nil && a.cfg.Logf != nil {
+			a.cfg.Logf("integration.tools_not_kept name=%s", rec.Name)
+		}
+	}
+}
+
 // readTools reads the tools rec's server lists, with its secret, within
-// outsideLimit: a service that never answers holds no save and no add. It is a
+// limit: a service that never answers holds no save and no add. It is a
 // call with the secret: recorded as one, requested before it leaves and
 // completed once answered (review P2, 2026-12-21). why says, in fixed words, how
 // a read failed; its error is the caller's key revoked.
-func (a *API) readTools(r *http.Request, rec integration.Record) (listed integration.Listed, why string, err error) {
+func (a *API) readTools(r *http.Request, rec integration.Record, limit time.Duration) (listed integration.Listed, why string, err error) {
 	ic := a.newIntegrationCall(r, callerOf(r), rec, integration.ListToolsName, integration.KindRead)
 	if err := ic.requested(); errors.Is(err, queue.ErrTreeRevoked) {
 		return listed, "", err
 	} else if err != nil {
 		return listed, "the read of its tools could not be recorded, so they were not asked for", nil
 	}
-	ctx, end := a.outside(r.Context())
+	ctx, end := a.outside(r.Context(), limit)
 	defer end()
-	if listed, err = a.edge().ListTools(ctx, rec); err != nil {
+	if listed, err = a.edge(callerOf(r)).ListTools(ctx, rec); err != nil {
 		why = callFailed
 		var ref *integration.Refused
 		if errors.As(err, &ref) {
@@ -585,6 +627,9 @@ func (a *API) unserved(c *caller, name string) (toolResult, bool, error) {
 		}
 		if why := a.mayUse(c, rec, name, rec.MCP.Tools[i].Kind); why != nil {
 			return refusedUse(why), true, nil
+		}
+		if why := noRunner(c, rec); why != "" {
+			return notNow(why), true, nil
 		}
 		st, err := a.keptState(c, rec)
 		if err != nil {
@@ -706,9 +751,25 @@ func (a *API) syncIntegrations(list []integration.Record) {
 	a.rebuildTools()
 }
 
-// edge is the integrations' edge: control's secret store.
-func (a *API) edge() *integration.Edge {
-	return &integration.Edge{Secrets: a.cfg.Secrets, Via: a.cfg.IntegrationVia, Version: a.cfg.Build.Version}
+// edge is the integrations' edge for c's calls: control's secret store, and for a
+// local server the runner of c's turn.
+func (a *API) edge(c *caller) *integration.Edge {
+	e := &integration.Edge{Secrets: a.cfg.Secrets, Via: a.cfg.IntegrationVia, Version: a.cfg.Build.Version}
+	if c.Turn != "" && a.cfg.LocalCall != nil {
+		e.Local = func(ctx context.Context, call integration.LocalCall) (integration.LocalAnswer, string, error) {
+			return a.cfg.LocalCall(ctx, c.Turn, call)
+		}
+	}
+	return e
+}
+
+// noRunner is why c calls no tool of rec, or "": rec's server is on a runner's
+// machine, and c, an API key, has no turn that runs on one.
+func noRunner(c *caller, rec integration.Record) string {
+	if c.Turn != "" || !rec.Local() {
+		return ""
+	}
+	return "the integration " + rec.Name + " takes no call from an API key, and nothing was sent: its server is on the runner's machine, and a key runs on none. Start a turn that uses it"
 }
 
 // integrationAnnotations are MCP's hints for an integration tool, from its
@@ -838,6 +899,9 @@ func (a *API) runIntegration(r *http.Request, st servedTool, args map[string]any
 	if why := a.mayUse(c, rec, st.def.Name, tool.Kind); why != nil {
 		return refusedUse(why)
 	}
+	if why := noRunner(c, rec); why != "" {
+		return notNow(why)
+	}
 	if why := a.unready(c, rec); why != "" {
 		return notNow(why)
 	}
@@ -850,7 +914,7 @@ func (a *API) runIntegration(r *http.Request, st servedTool, args map[string]any
 		}
 		return res
 	}
-	ans, err := a.edge().CallTool(r.Context(), rec, tool.Name, args)
+	ans, err := a.edge(c).CallTool(r.Context(), rec, tool.Name, args)
 	var ref *integration.Refused
 	if err != nil {
 		why, told := callFailed, callFailed
@@ -922,7 +986,7 @@ func (a *API) integrationHTTP(w http.ResponseWriter, r *http.Request, id string)
 		writeError(w, http.StatusForbidden, refused.Why)
 		return
 	}
-	sent, err := a.edge().Pass(r.Context(), rec, rest, r.URL.RawQuery, r, body, w)
+	sent, err := a.edge(c).Pass(r.Context(), rec, rest, r.URL.RawQuery, r, body, w)
 	var ref *integration.Refused
 	switch {
 	case err == nil:

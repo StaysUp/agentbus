@@ -144,6 +144,7 @@ func (a *API) mcp(w http.ResponseWriter, r *http.Request) {
 	case "ping":
 		reply(req.ID, map[string]any{}, nil)
 	case "tools/list":
+		a.readLocalTools(r)
 		list := a.toolList(r)
 		a.toolsListed(r, list)
 		reply(req.ID, map[string]any{"tools": list}, nil)
@@ -202,7 +203,7 @@ func (a *API) toolList(r *http.Request) []mcpTool {
 	out := []mcpTool{}
 	usable := map[string]bool{} // integrations whose calls can go
 	for _, rec := range a.cfg.Integrations.List() {
-		usable[rec.Name] = a.integrationNeeds(c, rec) == ""
+		usable[rec.Name] = a.integrationNeeds(c, rec) == "" && noRunner(c, rec) == ""
 	}
 	for _, st := range a.toolSnap.Load().list {
 		title := ""

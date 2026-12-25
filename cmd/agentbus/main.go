@@ -257,6 +257,9 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	// Env only, like the start hold: a cross-process test serves its own
 	// fixture packages, as a source build carries no built-ins.
 	c.testPackages = testPackages(getenv)
+	if c.testPackages != "" {
+		c.testRoots = getenv("AGENTBUS_TEST_INTEGRATION_ROOTS")
+	}
 	// Env only, like the start hold: a cross-process test shortens the probe
 	// interval control gives its runners, so a report goes stale in seconds,
 	// not 3 minutes.
@@ -460,6 +463,10 @@ type config struct {
 	// as the registry repository, whose packages control serves in place of
 	// the built-ins this binary carries.
 	testPackages string
+	// testRoots, test only (AGENTBUS_TEST_INTEGRATION_ROOTS), and only beside
+	// testPackages: a PEM file with the certificate of the services those
+	// packages name, the only one the integrations' keyed calls then trust.
+	testRoots string
 	// startHold, test only (AGENTBUS_TEST_START_HOLD): a runner holds each
 	// taken turn before its start until something is at this path.
 	startHold string
@@ -1264,6 +1271,17 @@ func start(c config) (*service, error) {
 			svcLog.Printf("secrets.untidy")
 		}
 		acfg.Secrets = secrets
+		if c.testRoots != "" {
+			pem, err := os.ReadFile(c.testRoots)
+			if err != nil {
+				ln.Close()
+				svcLog.Close()
+				st.Close()
+				closeQ()
+				return nil, errors.New("the test's certificate file could not be read")
+			}
+			acfg.IntegrationVia = credentials.NewSender(credentials.SenderOptions{RootsPEM: pem, OwnConn: true, DisableCompression: true})
+		}
 		// The integrations control keeps, in the queue's jobs.db beside the
 		// agents and keys; their calls get the secrets above at the edge.
 		ints, err := integration.Open(q, pkgs.Integration)
@@ -1279,6 +1297,7 @@ func start(c config) (*service, error) {
 	var relayHandler http.Handler
 	if runnerJobs != nil {
 		acfg.RunnerTokens, relayHandler = runnerJobs.TurnGrant, runnerJobs.Relay()
+		acfg.LocalCall = runnerJobs.LocalCall
 	}
 	a, err := api.New(acfg)
 	if err != nil {

@@ -46,7 +46,7 @@ func (a *API) needsNow(c *caller, p packages.Package, rec *integration.Record, f
 	}
 	now = &PackageNeeds{Policy: n.Policy}
 	if rec != nil {
-		if err := a.edge().Usable(*rec); err != nil {
+		if err := a.edge(c).Usable(*rec); err != nil {
 			why = err.Error() // a *integration.Refused: fixed words
 			var ref *integration.Refused
 			if errors.As(err, &ref) && ref.NoSecret && n.Secret != nil {

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"io"
 	"net/http"
 	"net/http/cgi"
@@ -50,7 +51,7 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 	git := &cgi.Handler{Path: filepath.Join(strings.TrimSpace(string(backend)), "git-http-backend"),
 		Env: []string{"GIT_PROJECT_ROOT=" + g.root, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_NOSYSTEM=1", "HOME=" + g.root}}
 	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+ghMarked))
-	g.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	g.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		for _, vs := range r.Header {
 			g.headers = append(g.headers, vs...)
@@ -252,6 +253,16 @@ func registryAt(t *testing.T, base string) string {
 	return reg
 }
 
+// certFile is a PEM file with srv's certificate.
+func certFile(t *testing.T, srv *httptest.Server) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "cert.pem")
+	if err := os.WriteFile(file, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
 // savedSecret is what the tests read of a secret's save.
 type savedSecret struct {
 	Integration *struct {
@@ -296,7 +307,7 @@ func addedEdgeFixture(t *testing.T, agentEnv ...string) *edgeFixture {
 
 	reg := registryAt(t, f.gh.srv.URL)
 	folder := t.TempDir()
-	f.x = startServerEnv(t, []string{"AGENTBUS_TEST_PACKAGES=" + reg}, "claude")
+	f.x = startServerEnv(t, []string{"AGENTBUS_TEST_PACKAGES=" + reg, "AGENTBUS_TEST_INTEGRATION_ROOTS=" + certFile(t, f.gh.srv)}, "claude")
 	f.report = filepath.Join(t.TempDir(), "report")
 	f.release = filepath.Join(t.TempDir(), "go")
 	f.x.setAgentEnv("ABTEST_FAKE_OUT="+f.report, "ABTEST_FAKE_WAIT="+f.release, "ABTEST_FAKE_STDOUT=done")

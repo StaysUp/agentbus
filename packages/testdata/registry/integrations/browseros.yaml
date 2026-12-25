@@ -1,0 +1,62 @@
+package: browseros
+kind: integration
+version: 1
+title: BrowserOS
+description: |
+  Use the BrowserOS browser on the machine where the agent runs.
+
+  BrowserOS neo is a browser for agents, signed in to the accounts you signed
+  it in to. An agent acts in it as you.
+
+  Install it on each machine whose agents should use it. On a Mac: brew tap
+  browseros-ai/tap, then brew install --cask browseros-neo. Open it once, and
+  leave it open. AgentBus installs nothing, and does not look for it. Where it
+  is not running, a call fails and says so.
+
+  It takes no token. AgentBus decides and records each call, then the runner
+  of the turn sends it to http://127.0.0.1:9010/mcp on its own machine. A call
+  needs a turn: an API key alone cannot make one. The first turn that lists its
+  tools where BrowserOS runs reads their descriptions.
+
+  A key decides who uses it, by the action use on Integration::browseros, at
+  the level of each call. Read looks at a page that is open, and at the
+  history. Write changes the browser: its windows and tab groups, and a page
+  saved as a PDF. Send is all that can act as you: open or load an address,
+  click and type, start a download, and run code in a page. What a click or a
+  script does, AgentBus cannot tell, so one of these can also delete. An
+  agent whose key forbids send only looks at pages that are open already.
+
+  Not offered: saved passwords and payment cards (credentials,
+  payment_cards), and run, whose scripts reach both. Upload, since it hands a
+  page any file of the machine. Saving a skill, since other agents would follow
+  it. And five that serve one task of one client (name_session,
+  mark_skill_run, read_output, request_human_help, await_human_help).
+
+  Each call is a connection of its own. BrowserOS answers with a session
+  value: an agent that passes it on, as session, keeps its tabs.
+
+  Known limits: BrowserOS asks nobody on its machine who they are. Any agent
+  there can call it directly, in the box or not, past its key and the record.
+  And it can show an agent the files of its machine, past the box.
+spec:
+  name: browseros
+  title: BrowserOS
+  mcp:
+    endpoint: http://127.0.0.1:9010/mcp
+    auth: none
+    tools:
+      snapshot: tool:read
+      diff: tool:read
+      read: tool:read
+      grep: tool:read
+      screenshot: tool:read
+      wait: tool:read
+      history: tool:read
+      windows: tool:write
+      tab_groups: tool:write
+      pdf: tool:write
+      tabs: tool:send
+      navigate: tool:send
+      act: tool:send
+      download: tool:send
+      evaluate_in_page: tool:send

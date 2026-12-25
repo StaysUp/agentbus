@@ -8,6 +8,7 @@ import (
 	"github.com/staysup/agentbus/blobs"
 	"net/http"
 
+	"github.com/staysup/agentbus/integration"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/settings"
@@ -46,7 +47,7 @@ var runnerRoutes = []route{
 		summary: "Register a runner",
 		doc: "Add the built-in runner of agentbus up, with the enrollment token that agentbus up makes at each start, keeps in memory and never writes. The token adds one runner: once a runner has enrolled with it, every enroll is refused (401) until agentbus up makes a new one, which it does at each start of its runner. Every other machine joins by agentbus join (POST /api/v0/runner/login). " +
 			"An enroll whose machine id names a machine with a runner seen in the last minute is refused (409) and adds nothing; a machine moves to a new runner while its runner is there only by agentbus join, which the person approves. " +
-			"The body is the runner's name, labels, capacity, protocol (control takes 13 to 18; a runner of another gets 400) and capabilities: its machine's id (machine: con_ and 16 hex digits, kept in folders.json in the state folder of the runner's own folder) and its folders, by reference. " +
+			"The body is the runner's name, labels, capacity, protocol (control takes 13 to 20; a runner of another gets 400) and capabilities: its machine's id (machine: con_ and 16 hex digits, kept in folders.json in the state folder of the runner's own folder) and its folders, by reference. " +
 			"A capabilities.role is refused (400): agentbus connector was retired in 0.5. The machine's id has one key, machine, here and in a job's spec. " +
 			"The reply holds the runner's own token, this once, control's release, so a runner newer than control refuses to start, and the runner protocol control speaks (protocol), so a runner of 15 knows whether control serves its sessions' history.",
 		body: jobs.EnrollRequest{},
@@ -156,7 +157,7 @@ var runnerRoutes = []route{
 		idDoc:   "The attempt id, from take. Another shape gets 404.",
 		tag:     "Attempts",
 		summary: "Renew a lease",
-		doc:     "Renew the attempt's 30-second lease. Send it every 2 seconds. cancel in the reply says the job was asked to stop. When control restarts, a running attempt gets a fresh lease, and a taken attempt not yet started is queued again, so its heartbeat is answered stale. After a sleep of control's machine or a stall, a gap of more than half a lease does not count against the lease; a shorter one does.",
+		doc:     "Renew the attempt's 30-second lease. Send it every 2 seconds. cancel in the reply says the job was asked to stop. local_calls names the turn's calls of a server on the runner's own machine that wait, each until it has ended (GET .../calls/{call}). When control restarts, a running attempt gets a fresh lease, and a taken attempt not yet started is queued again, so its heartbeat is answered stale. After a sleep of control's machine or a stall, a gap of more than half a lease does not count against the lease; a shorter one does.",
 		body:    jobs.AttemptCall{},
 		replies: []reply{ok(200, jobs.AttemptBeat{}, "Renewed."), badRequest, noAttempt, staleReply, storeFailed},
 		self:    true, serve: jobsRoute},
@@ -168,6 +169,24 @@ var runnerRoutes = []route{
 			"The finish settles each claim: delivered when it names the note in notes (a call that carried it got a 2xx), else released, and the message runs next. A turn that ends with no finish counts its claims as delivered.",
 		body:    jobs.NoteClaim{},
 		replies: []reply{ok(200, jobs.NoteClaim{}, "The notes the turn holds."), badRequest, noAttempt, staleReply, storeFailed},
+		self:    true, serve: jobsRoute},
+	{method: "GET", path: "/api/v0/runner/attempts/{id}/calls/{call}", op: "readLocalCall",
+		idDoc:   "The attempt id, from take. Another shape gets 404.",
+		tag:     "Attempts",
+		summary: "Read a local call",
+		doc: "Protocol 20: one call of a server on the runner's own machine that the attempt's turn made through an integration. Control decided and recorded it, and the heartbeat's answer named it in local_calls. " +
+			"The runner makes it once, at endpoint alone, which it checks is http on loopback, dials its own loopback, and follows no redirect. 404: nobody waits for it any more.",
+		query:   []param{{name: "number", required: true, integer: true, min: 1, doc: "The current attempt's number, from take."}},
+		replies: []reply{ok(200, integration.LocalCall{}, "The call."), noAttempt, staleReply, storeFailed},
+		self:    true, serve: jobsRoute},
+	{method: "POST", path: "/api/v0/runner/attempts/{id}/calls/{call}", op: "answerLocalCall",
+		idDoc:   "The attempt id, from take. Another shape gets 404.",
+		tag:     "Attempts",
+		summary: "Answer a local call",
+		doc: "Protocol 20: what came of a local call, which ends the turn's wait for it: the server's answer, or failed, one word control has the sentence for. The first answer stands. " +
+			"404: nobody waits for it any more. The body is at most 25 MiB; the text in it, 4 MiB.",
+		body:    jobs.LocalAnswered{},
+		replies: []reply{{status: 204, doc: "Taken.", empty: true}, badRequest, noAttempt, staleReply, storeFailed},
 		self:    true, serve: jobsRoute},
 	{method: "POST", path: "/api/v0/runner/attempts/{id}/events", op: "addAttemptEvents",
 		idDoc:   "The attempt id, from take. Another shape gets 404.",

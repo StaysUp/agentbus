@@ -5,4 +5,5 @@
 agent builder
 agent designer
 agent reviewer
+integration browseros
 integration github

@@ -27,7 +27,7 @@ type thief struct {
 
 func newThief(t *testing.T) *thief {
 	th := &thief{}
-	th.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	th.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		th.mu.Lock()
 		th.got = append(th.got, r.Header.Get("Authorization"))
 		th.mu.Unlock()

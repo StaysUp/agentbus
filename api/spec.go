@@ -687,8 +687,12 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 				WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}, Enum: anys(packages.Kinds())})})
 		}
 		if strings.Contains(rt.path, "{call}") {
+			doc := "A model call of the turn: the exchange field of its events, as GET /api/v0/turns/{id}/calls lists it."
+			if strings.HasPrefix(rt.path, "/api/v0/runner/") {
+				doc = "A local call's id (lc_ and 16 hex digits), as a heartbeat's answer named it in local_calls."
+			}
 			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewPathParameter("call").
-				WithDescription("A model call of the turn: the exchange field of its events, as GET /api/v0/turns/{id}/calls lists it.").
+				WithDescription(doc).
 				WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}, Pattern: sessionID.String()})})
 		}
 		if strings.Contains(rt.path, "{message}") {

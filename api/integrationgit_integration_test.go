@@ -73,7 +73,7 @@ func TestGitShowsWhyAndNeverAsks(t *testing.T) {
 	gitBackend(t, f)
 	clone, _ := boxClone(t, e, mcpWriteTok)
 	backend := f.git
-	away := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("a redirect was followed") }))
+	away := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("a redirect was followed") }))
 	defer away.Close()
 	remote := e.srv.URL + "/api/v0/integrations/gh/git/o/r.git"
 	auth := "http.extraHeader=Authorization: Bearer " + mcpWriteTok
@@ -208,17 +208,18 @@ func TestGitStartedBeforeNeverTakesANewSecret(t *testing.T) {
 	if code, raw := with(t, e, token, "DELETE", "/api/v0/integrations/gh", ""); code != http.StatusNoContent {
 		t.Fatalf("remove: %d %s", code, raw)
 	}
-	other := strings.Replace(f.srv.URL, "127.0.0.1", "localhost", 1)
-	addGHWith(t, e, other, intRotated)
+	other := httptest.NewTLSServer(f.srv.Config.Handler) // the same service at another host
+	defer other.Close()
+	addGHWith(t, e, other.URL, intRotated)
 	before := f.count()
 	r := httptest.NewRequest("GET", "/", nil)
-	_, err := e.api.edge().Git(r.Context(), was, integration.GitRoute{Repo: "o/r", Refs: true}, r, integration.NewUpload(r.Body), httptest.NewRecorder())
+	_, err := e.api.edge(&caller{}).Git(r.Context(), was, integration.GitRoute{Repo: "o/r", Refs: true}, r, integration.NewUpload(r.Body), httptest.NewRecorder())
 	var ref *integration.Refused
 	if !errors.As(err, &ref) || !ref.NotSent || !strings.Contains(ref.Why, credentials.NotBound) || f.count() != before {
 		t.Fatalf("the request started before: %v, %d requests", err, f.count()-before)
 	}
 	intGit(t, clone, "push", "origin", "agent/x")
-	if len(f.sent()) != 1 || !strings.HasPrefix(f.sent()[0], "localhost:") || !strings.HasSuffix(f.sent()[0], intBasic(intRotated)) {
+	if len(f.sent()) != 1 || !strings.HasPrefix(f.sent()[0], other.Listener.Addr().String()+" ") || !strings.HasSuffix(f.sent()[0], intBasic(intRotated)) {
 		t.Fatalf("the new push: %d reached the service", len(f.sent()))
 	}
 	if at := intGit(t, bare, "rev-parse", "refs/heads/agent/x"); at != id {

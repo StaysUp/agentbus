@@ -164,6 +164,10 @@ type Config struct {
 	// integrations' keyed calls in place of the default one. Only a test
 	// sets it.
 	IntegrationVia *credentials.Sender
+	// LocalCall hands a call of an integration's local server to the runner of
+	// turn, and answers with that runner's name (jobs.Server.LocalCall). Nil:
+	// no such call is made.
+	LocalCall func(ctx context.Context, turn string, call integration.LocalCall) (ans integration.LocalAnswer, runner string, err error)
 
 	// Logf writes one line to the service log for each change the API
 	// makes to control's own state, such as a settings file written.
@@ -377,6 +381,9 @@ func bodyLimit(r *http.Request) int64 {
 	case isIntegrationHTTP(p):
 		// A pass-through's body, held whole (integration.Body).
 		return integration.MaxHTTPBody
+	case jobs.IsLocalAnswer(r):
+		// The answer of an integration's local server.
+		return jobs.MaxLocalAnswer
 	case strings.HasPrefix(p, "/api/v0/runner/"):
 		// The runner protocol: a finish carries a result with the reply,
 		// and a record batch a turn's events.

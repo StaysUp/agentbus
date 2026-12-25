@@ -102,10 +102,10 @@ type Record struct {
 
 // MCP is an integration's MCP server.
 type MCP struct {
-	Endpoint string            `json:"endpoint" doc:"The server's Streamable HTTP address: https, or http on loopback."`
+	Endpoint string            `json:"endpoint" doc:"The server's Streamable HTTP address: https, which control calls, or http on loopback, a server on the runner's own machine: the runner of the turn that asks calls it there."`
 	Headers  map[string]string `json:"headers,omitempty" doc:"Fixed headers sent on each call, such as a server's own switches. Never a credential: control adds the secret."`
 	Tools    []ServerTool      `json:"tools" doc:"The tools offered, each with its kind. A tool the server lists that is not here is not offered."`
-	Auth     string            `json:"auth,omitempty" doc:"none: the server takes no credential, and none is sent. Absent: the integration's secret, as Authorization: Bearer."`
+	Auth     string            `json:"auth,omitempty" doc:"none: the server takes no credential, and none is sent; always, for a server on the runner's own machine. Absent: the integration's secret, as Authorization: Bearer."`
 	// Repository names the repository a tool call acts on, for the record.
 	Repository string `json:"repository,omitempty" doc:"The arguments of a tool call that name its repository, such as {owner}/{repo}: the call's events carry it. It limits nothing."`
 }
@@ -114,13 +114,13 @@ type MCP struct {
 type ServerTool struct {
 	Name        string         `json:"name" doc:"The tool's name at the server, such as create_pull_request. A turn calls it as <integration>_<name>."`
 	Kind        string         `json:"kind" doc:"What it does, from the package: tool:read, tool:write, tool:send or tool:delete."`
-	Description string         `json:"description,omitempty" doc:"The server's description, from the last read of its tools that succeeded: at the add, or at a set of the secret since."`
-	Inputs      map[string]any `json:"inputs,omitempty" doc:"The server's input schema, from the last read of its tools that succeeded: at the add, or at a set of the secret since. Absent: the server did not list the tool then, or AgentBus refused its description or schema for holding a credential, and the tool is not served."`
+	Description string         `json:"description,omitempty" doc:"The server's description, from the last read of its tools that succeeded: at the add, at a set of the secret since, or, with its server on the runner's own machine, as a turn first listed its tools."`
+	Inputs      map[string]any `json:"inputs,omitempty" doc:"The server's input schema, from the last read of its tools that succeeded: at the add, at a set of the secret since, or, with its server on the runner's own machine, as a turn first listed its tools. Absent: the server did not list the tool then, or AgentBus refused its description or schema for holding a credential, and the tool is not served."`
 }
 
 // HTTP is an integration's pass-through form.
 type HTTP struct {
-	Endpoint string     `json:"endpoint" doc:"The service's base address: https, or http on loopback. A path is passed to <endpoint>/<path>."`
+	Endpoint string     `json:"endpoint" doc:"The service's base address: https. A path is passed to <endpoint>/<path>."`
 	Auth     string     `json:"auth" doc:"How the secret goes on a call: bearer (Authorization: Bearer) or basic (Authorization: Basic, with user)."`
 	User     string     `json:"user,omitempty" doc:"With basic: the user name, such as x-access-token."`
 	Paths    []HTTPPath `json:"paths" doc:"The paths passed through, each with its kind. Any other is refused."`
@@ -138,7 +138,7 @@ type HTTPPath struct {
 // git itself through the edge. A turn reads them as <name>_git_read and
 // pushes as <name>_git_push.
 type Git struct {
-	Endpoint string `json:"endpoint" doc:"Where the service serves git's smart HTTP: https, or http on loopback, such as https://github.com. A repository is <endpoint>/<owner>/<repo>.git."`
+	Endpoint string `json:"endpoint" doc:"Where the service serves git's smart HTTP: https, such as https://github.com. A repository is <endpoint>/<owner>/<repo>.git."`
 	User     string `json:"user" doc:"The user name the secret goes with, as Basic, such as x-access-token."`
 }
 
@@ -173,10 +173,10 @@ type Input struct {
 
 // MCPInput is an MCP form as a create sends it.
 type MCPInput struct {
-	Endpoint   string            `json:"endpoint" doc:"The server's Streamable HTTP address: https, or http on loopback."`
+	Endpoint   string            `json:"endpoint" doc:"The server's Streamable HTTP address: https, which control calls, or http on loopback, a server on the runner's own machine: the runner of the turn that asks calls it there."`
 	Headers    map[string]string `json:"headers,omitempty" doc:"Fixed headers sent on each call. Never a credential."`
 	Tools      map[string]string `json:"tools" doc:"The tools offered, by their name at the server, each with its kind: tool:read, tool:write, tool:send or tool:delete. An empty kind is tool:delete."`
-	Auth       string            `json:"auth,omitempty" doc:"none, for a server that takes no credential: the integration then has no secret, and no http or git. Absent: the integration's secret, as Authorization: Bearer."`
+	Auth       string            `json:"auth,omitempty" doc:"none, for a server that takes no credential, as one on the runner's own machine must be: the integration then has no secret, and no http or git. Absent: the integration's secret, as Authorization: Bearer."`
 	Repository string            `json:"repository,omitempty" doc:"The arguments of a tool call that name its repository, each as {name}, such as {owner}/{repo}. Each call's events then carry the repository. It limits nothing."`
 }
 
@@ -247,7 +247,7 @@ func Check(in Input) (Record, error) {
 	rec := Record{Name: in.Name, Title: in.Title, Secret: sec.String()}
 	names := map[string]string{} // a tool's or path's name -> its field
 	if m := in.MCP; m != nil {
-		if why := checkEndpoint(m.Endpoint); why != "" {
+		if why := checkEndpoint(m.Endpoint, true); why != "" {
 			return Record{}, bad("mcp.endpoint", why)
 		}
 		if len(m.Headers) > MaxHeaders {
@@ -276,6 +276,9 @@ func Check(in Input) (Record, error) {
 			return Record{}, bad("mcp.tools", "at most "+strconv.Itoa(MaxTools)+" tools")
 		}
 		switch {
+		case m.Auth == "" && localAddress(m.Endpoint):
+			// No secret goes to a runner (local.go).
+			return Record{}, bad("mcp.auth", "must be none: a server on the runner's own machine (http on loopback) is called there, and AgentBus sends no secret to a runner")
 		case m.Auth == "":
 		case m.Auth != AuthNone:
 			return Record{}, bad("mcp.auth", "must be none, for a server that takes no credential, or left out")
@@ -309,7 +312,7 @@ func Check(in Input) (Record, error) {
 		rec.MCP = out
 	}
 	if h := in.HTTP; h != nil {
-		if why := checkEndpoint(h.Endpoint); why != "" {
+		if why := checkEndpoint(h.Endpoint, false); why != "" {
 			return Record{}, bad("http.endpoint", why)
 		}
 		switch h.Auth {
@@ -352,7 +355,7 @@ func Check(in Input) (Record, error) {
 		rec.HTTP = &HTTP{Endpoint: strings.TrimSuffix(h.Endpoint, "/"), Auth: h.Auth, User: h.User, Paths: h.Paths}
 	}
 	if g := in.Git; g != nil {
-		if why := checkEndpoint(g.Endpoint); why != "" {
+		if why := checkEndpoint(g.Endpoint, false); why != "" {
 			return Record{}, bad("git.endpoint", why)
 		}
 		if !userShape.MatchString(g.User) {
@@ -436,9 +439,10 @@ func checkPart(integration, part string) string {
 // MaxToolName bounds a tool's whole name (toolreg.MaxName).
 const MaxToolName = 64
 
-// checkEndpoint says what is wrong with u as an endpoint: https, or http on
-// loopback; a host; no user, query or fragment.
-func checkEndpoint(u string) string {
+// checkEndpoint says what is wrong with u as an endpoint: https, or, where local
+// says a server on a runner's machine is taken, http on loopback; a host; no
+// user, query or fragment.
+func checkEndpoint(u string, local bool) string {
 	p, err := url.Parse(u)
 	if err != nil || p.Host == "" || p.User != nil || p.RawQuery != "" || p.Fragment != "" || p.Opaque != "" {
 		return "must be an address such as https://example.com/mcp/, with no user, query or fragment"
@@ -446,8 +450,11 @@ func checkEndpoint(u string) string {
 	switch p.Scheme {
 	case "https":
 	case "http":
+		if !local {
+			return "must be https"
+		}
 		if !loopback(p.Hostname()) {
-			return "must be https; http is taken on loopback only"
+			return "must be https; http is taken on loopback only, for a server on the runner's own machine"
 		}
 	default:
 		return "must be https"

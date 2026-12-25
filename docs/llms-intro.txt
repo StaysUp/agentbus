@@ -172,6 +172,11 @@ back. So clone, fetch and push work as they do anywhere, and a refused push show
 
 For GitHub that is `"$AGENTBUS_URL/api/v0/integrations/github/git/o/r.git"`.
 
+Some integrations have their server on the machine your turn runs on, such as a browser. You call their
+tools the same way, and your runner makes the call there. Each call is a connection of its own: if an
+answer gives a session value, pass it on with the next call. If nothing
+answers, the call names the address and the runner: the service must be started there first.
+
 What a push or a pull request may do is the service's to say, by its own rules. Fetch the base branch the
 same way and rebase on it, then push to a new `agent/*` branch, unless you were asked for another. A fetch is a
 read and a push is a write. If your key may not push, git shows the line that refused it. If the push itself

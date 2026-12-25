@@ -1691,6 +1691,8 @@ func (at *attempt) heartbeats(ctx context.Context, done <-chan struct{}) {
 	taking := map[string]bool{}
 	results := make(chan queue.CheckpointTaken)
 	var answers []queue.CheckpointTaken
+	local := localRuns{}
+	defer local.end()
 	for {
 		select {
 		case <-done:
@@ -1721,6 +1723,7 @@ func (at *attempt) heartbeats(ctx context.Context, done <-chan struct{}) {
 			}
 			at.heardNotes(b.Notes)
 			at.heardUpdate(b.Update)
+			local.heard(ctx, at, b.LocalCalls)
 		case err == nil && (e.Stale || status == http.StatusNotFound):
 			at.staleOnce.Do(func() { close(at.stale) })
 			return

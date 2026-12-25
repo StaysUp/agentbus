@@ -51,7 +51,7 @@ type fakeService struct {
 
 func newFakeService(t *testing.T, e *env) *fakeService {
 	f := &fakeService{e: e}
-	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	f.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requested := false
 		recs, _, _ := e.store.Page(0, store.Filter{}, 1000, store.PageBytes)
 		for _, rec := range recs {
@@ -142,6 +142,7 @@ func integrationEnvWith(t *testing.T, timeout time.Duration, shape func(*setting
 	withIntegrations(t, e)
 	secrets := &credentials.Files{Dir: filepath.Join(t.TempDir(), "secrets"), Record: RecordSecrets(e.store, nil)}
 	e.api.cfg.Secrets = secrets
+	e.api.cfg.IntegrationVia = credentials.NewSender(credentials.SenderOptions{RootsPEM: testCert, OwnConn: true, DisableCompression: true})
 	return e, newFakeService(t, e)
 }
 

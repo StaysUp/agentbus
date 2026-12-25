@@ -58,7 +58,7 @@ func saveEnv(t *testing.T, front http.Handler, mcp string) (*env, *fakeService) 
 	e, f := integrationEnv(t)
 	base := f.srv.URL
 	if front != nil {
-		srv := httptest.NewServer(front)
+		srv := httptest.NewTLSServer(front)
 		t.Cleanup(srv.Close)
 		base = srv.URL
 	}
@@ -119,7 +119,7 @@ func TestAddThenSetItsSecret(t *testing.T) {
 		t.Fatalf("added: %+v", l)
 	}
 	s := saveSecret(t, e, token, intMarked)
-	if i := s.Integration; i == nil || i.Name != "gh" || i.Title != "GH" || !i.Ready || i.Why != "" || !slices.Equal(i.Hosts, []string{strings.TrimPrefix(f.srv.URL, "http://")}) {
+	if i := s.Integration; i == nil || i.Name != "gh" || i.Title != "GH" || !i.Ready || i.Why != "" || !slices.Equal(i.Hosts, []string{strings.TrimPrefix(f.srv.URL, "https://")}) {
 		t.Fatalf("the secret set: %+v", i)
 	}
 	was := listInts(t, e, token).Integrations[0]
@@ -877,7 +877,7 @@ func TestALateCallOfAToolNotServedSendsNothing(t *testing.T) {
 	var says atomic.Value
 	says.Store("The service's.")
 	e, f := integrationEnv(t)
-	front := httptest.NewServer(listing(&f, &says, nil))
+	front := httptest.NewTLSServer(listing(&f, &says, nil))
 	t.Cleanup(front.Close)
 	addGH(t, e, front.URL)
 	was, _ := e.api.servedByName("gh_get_me")
