@@ -201,9 +201,9 @@ func secretLine(data []byte) int {
 	return 0
 }
 
-// secretHow is the start of needs.secret written with a brace, its how on the
-// same line or the next.
-var secretHow = regexp.MustCompile(`"?\bsecret"?\s*:\s*\{\s*(?:"?how\b|$)`)
+// secretHow is the start of needs.secret written with a brace, its first text
+// on the same line or the next.
+var secretHow = regexp.MustCompile(`"?\bsecret"?\s*:\s*\{\s*(?:"?(?:how|short|url)\b|$)`)
 
 // notYAML is the refusal of a file YAML cannot read, with its line when the
 // parser named one. The parser's own words are never passed on.

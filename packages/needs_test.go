@@ -74,11 +74,25 @@ func TestNeedsRefusals(t *testing.T) {
 		{"needs: {runner: [{how: x}]}\n", "needs.runner[0].name", "is required"},
 		{"needs: {runner: [{name: 'Bad Name', how: x}]}\n", "needs.runner[0].name", "is required"},
 		{"needs: {runner: [{name: codex}]}\n", "needs.runner[0].how", "is required"},
-		{"needs: {runner: [{name: codex, how: ' '}]}\n", "needs.runner[0].how", "is required"},
-		{"needs: {runner: [{name: codex, how: 5}]}\n", "needs.runner[0].how", "is required"},
+		{"needs: {runner: [{name: codex, how: ' '}]}\n", "needs.runner[0].how", "not empty"},
+		{"needs: {runner: [{name: codex, how: 5}]}\n", "needs.runner[0].how", "not empty"},
 		{"needs: {runner: [{name: codex, how: " + strings.Repeat("x", MaxHow+1) + "}]}\n", "needs.runner[0].how", "at most 1024 bytes"},
 		{"needs: {runner: [{name: codex, how: 'Install $inputs.harness.'}]}\n", "needs.runner[0].how", "takes no input"},
 		{"needs: {runner: [{name: codex, how: 'Install ${x}.'}]}\n", "needs.runner[0].how", "takes no input"},
+		{"needs: {runner: [{name: codex, how: x, short: }]}\n", "needs.runner[0].short", "not empty"},
+		{"needs: {runner: [{name: codex, how: x, short: " + strings.Repeat("é", MaxShort+1) + "}]}\n", "needs.runner[0].short", "at most 80 characters"},
+		{"needs: {runner: [{name: codex, how: x, short: \"two\\nlines\"}]}\n", "needs.runner[0].short", "one line"},
+		{"needs: {runner: [{name: codex, how: x, short: 'Install $inputs.harness'}]}\n", "needs.runner[0].short", "takes no input"},
+		{"needs: {runner: [{name: codex, how: x, url: 'http://example.invalid/'}]}\n", "needs.runner[0].url", "https address"},
+		{"needs: {runner: [{name: codex, how: x, url: 'javascript:alert(1)'}]}\n", "needs.runner[0].url", "https address"},
+		{"needs: {runner: [{name: codex, how: x, url: 'https:///path'}]}\n", "needs.runner[0].url", "https address"},
+		{"needs: {runner: [{name: codex, how: x, url: 'https://github.com@example.invalid/'}]}\n", "needs.runner[0].url", "https address"},
+		{"needs: {runner: [{name: codex, how: x, url: 'https://example.invalid/a b'}]}\n", "needs.runner[0].url", "https address"},
+		{"needs: {runner: [{name: codex, how: x, url: 'https://example.invalid/" + strings.Repeat("x", MaxURL) + "'}]}\n", "needs.runner[0].url", "https address"},
+		{"needs: {runner: [{name: codex, how: x, url: 'https://g\u0456thub.example.invalid/'}]}\n", "needs.runner[0].url", "https address"},
+		{"needs: {runner: [{name: codex, how: x, url: 'https://example.invalid/\"><img/src=x>'}]}\n", "needs.runner[0].url", "https address"},
+		{"needs: {runner: [{name: codex, how: x, short: \"Get it\\u202Egro.elpmaxe\"}]}\n", "needs.runner[0].short", "invisible"},
+		{"needs: {runner: [{name: codex, how: \"Get\\u2028it\"}]}\n", "needs.runner[0].how", "invisible"},
 		{"needs: {runner: [{name: codex, how: x, version: 2}]}\n", "needs.runner[0].version", "is not supported"},
 		{"needs: {runner: [{name: codex, how: x}, {name: codex, how: y}]}\n", "needs.runner[1].name", "listed twice"},
 		{"needs: {policy: {allow: [{action: startTurn, on: $inputs.harness}]}}\n", "needs.policy.allow[0].on", "takes no input"},
@@ -135,6 +149,20 @@ func TestNeedsOfAnIntegration(t *testing.T) {
 	p, err := Parse([]byte(doc("needs: {secret: {how: Make a token.}, runner: [{name: codex, how: Install it.}]}\n", "")))
 	if err != nil || p.Needs.Secret.How != "Make a token." || p.HowOnRunner("codex") == "" {
 		t.Fatalf("%v %+v", err, p.Needs)
+	}
+	// Its short line and its link are kept, whichever of the three comes first.
+	for _, s := range []string{"how: Make a token., short: Make one, url: 'https://example.invalid/new'", "short: Make one, how: Make a token., url: 'https://example.invalid/new'", "url: 'https://example.invalid/new', short: Make one, how: Make a token."} {
+		p, err := Parse([]byte(doc("needs: {secret: {"+s+"}}\n", "")))
+		if err != nil || *p.Needs.Secret != (SecretNeed{How: "Make a token.", Short: "Make one", URL: "https://example.invalid/new"}) {
+			t.Errorf("%s: %v %+v", s, err, p.Needs)
+		}
+	}
+	// At the bounds, in characters for the short line and in bytes for the link.
+	short, link := strings.Repeat("\u00e9", MaxShort), "https://example.invalid/"
+	link += strings.Repeat("x", MaxURL-len(link))
+	p, err = Parse([]byte(doc("needs: {secret: {how: Make a token., short: "+short+", url: '"+link+"'}}\n", "")))
+	if err != nil || p.Needs.Secret.Short != short || p.Needs.Secret.URL != link {
+		t.Fatalf("at the bounds: %v %+v", err, p.Needs)
 	}
 	// Read back from its own JSON too, as the API sends it.
 	b, _ := json.Marshal(p)

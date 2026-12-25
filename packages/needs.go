@@ -9,15 +9,22 @@ package packages
 // to say (api/needs.go).
 
 import (
+	"net/url"
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/staysup/agentbus/policy"
 )
 
-// MaxHow bounds a need's how, in bytes.
-const MaxHow = 1024
+// The bounds of a need's texts: its how and its url in bytes, its short line in
+// characters.
+const (
+	MaxHow   = 1024
+	MaxShort = 80
+	MaxURL   = 512
+)
 
 // Needs is what a package needs to do its job.
 type Needs struct {
@@ -28,13 +35,17 @@ type Needs struct {
 
 // SecretNeed is the secret an integration's service takes.
 type SecretNeed struct {
-	How string `json:"how" doc:"How a person gets the secret, such as which token to make, with which rights, and where. Plain text, at most 1024 bytes."`
+	How   string `json:"how" doc:"How a person gets the secret, such as which token to make, with which rights, and where. Plain text, at most 1024 bytes."`
+	Short string `json:"short,omitempty" doc:"What the person does, in a few words, such as Create a fine-grained token: a screen shows it in place of how. Plain text, at most 80 characters. Absent: the package has none."`
+	URL   string `json:"url,omitempty" doc:"The page where the person does it, https, in plain ASCII, at most 512 bytes, with no name or password in it. Absent: the package names none."`
 }
 
 // RunnerNeed is one thing a runner's machine must have.
 type RunnerNeed struct {
-	Name string `json:"name" doc:"What it is: a harness, as a runner reports it, such as codex, or another name, such as browseros, which no runner can report yet."`
-	How  string `json:"how" doc:"How a person installs it. Plain text, at most 1024 bytes."`
+	Name  string `json:"name" doc:"What it is: a harness, as a runner reports it, such as codex, or another name, such as browseros, which no runner can report yet."`
+	How   string `json:"how" doc:"How a person installs it. Plain text, at most 1024 bytes."`
+	Short string `json:"short,omitempty" doc:"What the person does, in a few words, such as Install Codex: a screen shows it in place of how. Plain text, at most 80 characters. Absent: the package has none."`
+	URL   string `json:"url,omitempty" doc:"The page where the person does it, https, in plain ASCII, at most 512 bytes, with no name or password in it. Absent: the package names none."`
 }
 
 // Lines are the lines the key of an agent made from p gets, a copy. A package
@@ -123,24 +134,24 @@ func policyNeed(v any) (*policy.Spec, *Refusal) {
 func secretNeed(v any) (*SecretNeed, *Refusal) {
 	m, ok := v.(map[string]any)
 	if !ok {
-		return nil, refuse("needs.secret", "must be an object with how")
+		return nil, refuse("needs.secret", "must be an object with how, and optionally short and url")
 	}
 	for _, k := range sortedKeys(m) {
-		if k != "how" {
-			return nil, refuse("needs.secret."+k, "is not supported; a secret need has how only, and the secret is integration/<package>")
+		if k != "how" && k != "short" && k != "url" {
+			return nil, refuse("needs.secret."+k, "is not supported; a secret need has how, and optionally short and url, and the secret is integration/<package>")
 		}
 	}
-	how, r := howOf(m, "needs.secret")
+	how, short, link, r := textsOf(m, "needs.secret")
 	if r != nil {
 		return nil, r
 	}
-	return &SecretNeed{How: how}, nil
+	return &SecretNeed{How: how, Short: short, URL: link}, nil
 }
 
 func runnerNeeds(v any) ([]RunnerNeed, *Refusal) {
 	list, ok := v.([]any)
 	if !ok || len(list) == 0 {
-		return nil, refuse("needs.runner", "must be a list of objects with name and how")
+		return nil, refuse("needs.runner", "must be a list of objects with name and how, and optionally short and url")
 	}
 	var out []RunnerNeed
 	seen := map[string]bool{}
@@ -148,11 +159,11 @@ func runnerNeeds(v any) ([]RunnerNeed, *Refusal) {
 		field := "needs.runner[" + strconv.Itoa(i) + "]"
 		m, ok := e.(map[string]any)
 		if !ok {
-			return nil, refuse(field, "must be an object with name and how")
+			return nil, refuse(field, "must be an object with name and how, and optionally short and url")
 		}
 		for _, k := range sortedKeys(m) {
-			if k != "name" && k != "how" {
-				return nil, refuse(field+"."+k, "is not supported; a runner need has name and how")
+			if k != "name" && k != "how" && k != "short" && k != "url" {
+				return nil, refuse(field+"."+k, "is not supported; a runner need has name and how, and optionally short and url")
 			}
 		}
 		name, _ := m["name"].(string)
@@ -163,27 +174,64 @@ func runnerNeeds(v any) ([]RunnerNeed, *Refusal) {
 			return nil, refuse(field+".name", "%s is listed twice", name)
 		}
 		seen[name] = true
-		how, r := howOf(m, field)
+		how, short, link, r := textsOf(m, field)
 		if r != nil {
 			return nil, r
 		}
-		out = append(out, RunnerNeed{Name: name, How: how})
+		out = append(out, RunnerNeed{Name: name, How: how, Short: short, URL: link})
 	}
 	return out, nil
 }
 
-// howOf is m's how, the text of the need at field: a person reads it as it is.
-func howOf(m map[string]any, field string) (string, *Refusal) {
-	field += ".how"
-	s, ok := m["how"].(string)
+// textsOf are the texts of the need m at field: its how, always, and its short
+// line and its link, "" for one it has not.
+func textsOf(m map[string]any, field string) (how, short, link string, r *Refusal) {
+	if _, ok := m["how"]; !ok {
+		return "", "", "", refuse(field+".how", "is required: how a person gets it, in plain text")
+	}
+	if how, r = needText(m, field, "how"); r != nil {
+		return "", "", "", r
+	}
+	if len(how) > MaxHow {
+		return "", "", "", refuse(field+".how", "must be at most %d bytes", MaxHow)
+	}
+	if _, ok := m["short"]; ok {
+		if short, r = needText(m, field, "short"); r != nil {
+			return "", "", "", r
+		}
+		if utf8.RuneCountInString(short) > MaxShort {
+			return "", "", "", refuse(field+".short", "must be at most %d characters", MaxShort)
+		}
+	}
+	if _, ok := m["url"]; ok {
+		if link, r = needText(m, field, "url"); r != nil {
+			return "", "", "", r
+		}
+		// A screen opens it as it is, so it is a web page and nothing else.
+		u, err := url.Parse(link)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || strings.ContainsFunc(link, notInLink) || len(link) > MaxURL {
+			return "", "", "", refuse(field+".url", "must be an https address in plain ASCII, with no name or password in it, at most %d bytes", MaxURL)
+		}
+	}
+	return how, short, link, nil
+}
+
+// notInLink is any rune but the visible ASCII ones, which keeps out a host that
+// only looks like another, and the quotes and brackets that could end the
+// markup a link is written into.
+func notInLink(r rune) bool { return r <= ' ' || r > '~' || strings.ContainsRune("\"<>`\\", r) }
+
+// needText is m's text k, of the need at field: a person reads it as it is.
+func needText(m map[string]any, field, k string) (string, *Refusal) {
+	field += "." + k
+	s, ok := m[k].(string)
 	if s = strings.TrimSpace(s); !ok || s == "" {
-		return "", refuse(field, "is required: how a person gets it, in plain text")
+		return "", refuse(field, "must be plain text, not empty")
 	}
-	if len(s) > MaxHow {
-		return "", refuse(field, "must be at most %d bytes", MaxHow)
-	}
-	if strings.ContainsFunc(s, unicode.IsControl) {
-		return "", refuse(field, "must be plain text on one line; a folded YAML text (>-) may take several")
+	// Not printable: control characters, line breaks of any kind, and what is
+	// invisible or turns the order of the text round.
+	if strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsPrint(r) }) {
+		return "", refuse(field, "must be plain text on one line, with no invisible character; a folded YAML text (>-) may take several lines in the file")
 	}
 	if r := noInputs(s, field); r != nil {
 		return "", r

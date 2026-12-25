@@ -24,15 +24,19 @@ type PackageNeeds struct {
 
 // SecretNeedNow is a package's secret need as it stands.
 type SecretNeedNow struct {
-	How string `json:"how" doc:"How a person gets the secret, in the package's own words."`
-	Met *bool  `json:"met,omitempty" doc:"The integration is added and has a secret its calls can use. Absent for a caller who may not know which secrets are set, such as a Copy or Sandbox turn."`
+	How   string `json:"how" doc:"How a person gets the secret, in the package's own words."`
+	Short string `json:"short,omitempty" doc:"What the person does, in a few words, such as Create a fine-grained token: a screen shows it in place of how. Plain text, at most 80 characters. Absent: the package has none."`
+	URL   string `json:"url,omitempty" doc:"The page where the person does it, https, in plain ASCII, at most 512 bytes, with no name or password in it. Absent: the package names none."`
+	Met   *bool  `json:"met,omitempty" doc:"The integration is added and has a secret its calls can use. Absent for a caller who may not know which secrets are set, such as a Copy or Sandbox turn."`
 }
 
 // RunnerNeedNow is one runner need of a package as it stands.
 type RunnerNeedNow struct {
-	Name string `json:"name" doc:"What it is: a harness, such as codex, or another name, such as browseros."`
-	How  string `json:"how" doc:"How a person installs it, in the package's own words."`
-	Met  bool   `json:"met" doc:"A runner seen in the last minute reports it. Runners report harnesses only, so any other name is not met."`
+	Name  string `json:"name" doc:"What it is: a harness, such as codex, or another name, such as browseros."`
+	How   string `json:"how" doc:"How a person installs it, in the package's own words."`
+	Short string `json:"short,omitempty" doc:"What the person does, in a few words, such as Install Codex: a screen shows it in place of how. Plain text, at most 80 characters. Absent: the package has none."`
+	URL   string `json:"url,omitempty" doc:"The page where the person does it, https, in plain ASCII, at most 512 bytes, with no name or password in it. Absent: the package names none."`
+	Met   bool   `json:"met" doc:"A runner seen in the last minute reports it. Runners report harnesses only, so any other name is not met."`
 }
 
 // needsNow is what p needs, as c may see it, and why it is not ready: the first
@@ -55,14 +59,14 @@ func (a *API) needsNow(c *caller, p packages.Package, rec *integration.Record, f
 		}
 	}
 	if n.Secret != nil {
-		now.Secret = &SecretNeedNow{How: n.Secret.How}
+		now.Secret = &SecretNeedNow{How: n.Secret.How, Short: n.Secret.Short, URL: n.Secret.URL}
 		if seesSecrets(c) {
 			now.Secret.Met = shown(rec != nil && why == "")
 		}
 	}
 	for _, r := range n.Runner {
 		have, err := found()
-		now.Runner = append(now.Runner, RunnerNeedNow{Name: r.Name, How: r.How, Met: have[r.Name]})
+		now.Runner = append(now.Runner, RunnerNeedNow{Name: r.Name, How: r.How, Short: r.Short, URL: r.URL, Met: have[r.Name]})
 		switch {
 		case why != "" || have[r.Name]:
 		case err != nil:

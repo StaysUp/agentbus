@@ -65,7 +65,7 @@ func TestASecretNeedIsOneStatus(t *testing.T) {
 		t.Helper()
 		l, _ := packagesAs(t, e, tok)
 		n := needsIn(t, l, "gh")
-		if n == nil || n.Secret == nil || n.Secret.How != ghHow {
+		if n == nil || n.Secret == nil || n.Secret.How != ghHow || n.Secret.Short != "Make a token" || n.Secret.URL != "https://gh.example.invalid/new" {
 			t.Fatalf("the list's need: %+v", n)
 		}
 		return n.Secret.Met
@@ -128,7 +128,7 @@ func TestARunnerNeedHoldsAnIntegrationsCalls(t *testing.T) {
 	e, f := integrationEnv(t)
 	q := withIntegrations(t, e)
 	e.api.cfg.Queue = q
-	doc := strings.Replace(ghPackage(f.srv.URL, ""), "needs: {", "needs: {runner: [{name: codex, how: "+how+"}], ", 1)
+	doc := strings.Replace(ghPackage(f.srv.URL, ""), "needs: {", "needs: {runner: [{name: codex, how: "+how+", short: Get codex, url: 'https://codex.example.invalid/'}], ", 1)
 	bundle(t, e, map[string]string{"gh": doc})
 	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", addGHBody); code != http.StatusCreated {
 		t.Fatalf("an unmet need stopped the add: %d %s", code, raw)
@@ -153,7 +153,7 @@ func TestARunnerNeedHoldsAnIntegrationsCalls(t *testing.T) {
 			t.Errorf("%s, a Copy turn's call: %v", when, v)
 		}
 		l, _ := packagesAs(t, e, mcpWriteTok)
-		if n := needsIn(t, l, "gh"); len(n.Runner) != 1 || n.Runner[0].Met || n.Runner[0].How != how {
+		if n := needsIn(t, l, "gh"); len(n.Runner) != 1 || n.Runner[0].Met || n.Runner[0].How != how || n.Runner[0].Short != "Get codex" || n.Runner[0].URL != "https://codex.example.invalid/" {
 			t.Errorf("%s, the list: %+v", when, n.Runner)
 		}
 		if s := listInts(t, e, mcpWriteTok).Integrations[0]; s.Ready || s.Why != notReady {
