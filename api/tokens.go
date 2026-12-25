@@ -16,7 +16,7 @@ package api
 // permissions, which its mode takes away (policy.Under). A Direct turn does
 // all of these as far as its key may. No turn's
 // token archives a session, a Direct one's included: an archive removes files,
-// and only the person or retention makes one (rename.go).
+// and only the person makes one (rename.go).
 //
 // One rule decides where a turn token works (inAuthority, readsWorkspace):
 // the sessions of the workspaces in its authority, by the turn's policy,
@@ -27,8 +27,7 @@ package api
 // workspace's discard, update, close and apply all ask it.
 //
 // A request tree is the person's session (its root) and every session work
-// asked for from it, at any depth (queue.Chain). It bounds the caps on asked
-// work only (the cost cap); it decides no read.
+// asked for from it, at any depth (queue.Chain). It decides no read.
 //
 // Every token resolves to a grant at one door (authority.go): the owner's
 // authority minus the limits the owner set for the agent it acts through. A
@@ -116,12 +115,6 @@ func (a *API) rulesOf(g run.Grant) (settings.Policy, error) {
 	return p.Resolve(a.cfg.Engine.UserHome())
 }
 
-// queueLimits are [limits] as the queue takes them. The queue checks them
-// where it makes a job (queue/budget.go), whichever path asks.
-func queueLimits(p settings.Policy) queue.Limits {
-	return queue.Limits{MaxCostUSD: *p.Limits.MaxCostUSDPerTree}
-}
-
 // mayReadTurn is the one check of whether g may read turn id: the turn's
 // session (session when sent, else the turn's newest) is in g's authority
 // (inAuthority). found is false when there is no such turn. Reading a turn
@@ -164,7 +157,7 @@ func (a *API) ownWorkspace(g run.Grant, id string) (int, error) {
 
 // askedLinks are the links of work g's turn asks for: the request tree it is
 // in, one level deeper, naming g's turn and session as who asked (Chain.By/
-// BySession). That is the job's recorded origin and the caps' provenance; its
+// BySession). That is the job's recorded origin; its
 // result is delivered by an on row the ask path registers (on.go), not from
 // these links.
 func askedLinks(g run.Grant) queue.Links {
@@ -224,9 +217,7 @@ func (a *API) machineOf(ws store.Workspace) string {
 // a session in the asker's branch (inBranch), a new one or one that already
 // ran, its own too. A message to a session whose turn is running steers into
 // it, as the person's do; to an idle one, it is that session's next turn, in
-// the same workspace with its earlier work. The cost cap (limit 2) is
-// the queue's, checked where it makes the job (queue/budget.go).
-// It says why not, and has then answered.
+// the same workspace with its earlier work. It says why not, and has then answered.
 func (a *API) askChecks(w http.ResponseWriter, g run.Grant, body *TurnRequest) (queue.Links, bool) {
 	refuse := func(msg string) (queue.Links, bool) {
 		writeError(w, http.StatusForbidden, msg)

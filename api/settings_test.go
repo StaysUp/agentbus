@@ -110,9 +110,11 @@ func TestSettingsPolicyReadWrite(t *testing.T) {
 	if resp.StatusCode != 200 || !strings.Contains(out, `"tool:*"`) {
 		t.Fatalf("GET with nothing changed: %d %s", resp.StatusCode, out)
 	}
-	// No session is archived by itself until the person sets the days.
-	if !strings.Contains(out, `"archive_idle_days":0`) {
-		t.Errorf("the default settings do not say archive_idle_days is off: %s", out)
+	// The framework's values that left in 0.7.4 are not among them.
+	for _, gone := range []string{"limits", "max_cost", "max_minutes", "archive_idle_days"} {
+		if strings.Contains(out, gone) {
+			t.Errorf("the policy still says %s: %s", gone, out)
+		}
 	}
 	v0 := resp.Header.Get("ETag")
 	if v0 == "" || resp.Header.Get("Access-Control-Expose-Headers") != "ETag, Settings-Version" {
@@ -132,7 +134,8 @@ func TestSettingsPolicyReadWrite(t *testing.T) {
 	}
 	// A value out of range names its key.
 	for _, tc := range []struct{ body, want string }{
-		{`{"limits":{"max_cost_usd_per_tree":-1}}`, "max_cost_usd_per_tree must be 0"},
+		{`{"limits":{"max_cost_usd_per_tree":1}}`, `unknown key "limits"`},
+		{`{"workspaces":{"archive_idle_days":7}}`, `unknown key "archive_idle_days"`},
 		{`{"context":{"history_budget":0}}`, "history_budget must be above 0"},
 		{`{"forbid":"git push"}`, "forbid has the wrong type"},
 		{`{"allow":["go test:*"]}`, `allow entry "go test:*" has a star`},
@@ -153,8 +156,8 @@ func TestSettingsPolicyReadWrite(t *testing.T) {
 	}
 
 	// A good write: the reply is the policy as stored, with a new version.
-	resp, out = send(t, e, "PUT", "/api/v0/settings/permissions", v0, `{"ask":["git pull"],"forbid":["git push"],"limits":{"max_cost_usd_per_tree":1}}`)
-	if resp.StatusCode != 200 || !strings.Contains(out, `"forbid":["git push"]`) || !strings.Contains(out, `"max_cost_usd_per_tree":1`) ||
+	resp, out = send(t, e, "PUT", "/api/v0/settings/permissions", v0, `{"ask":["git pull"],"forbid":["git push"],"context":{"history_budget":0.3}}`)
+	if resp.StatusCode != 200 || !strings.Contains(out, `"forbid":["git push"]`) || !strings.Contains(out, `"history_budget":0.3`) ||
 		!strings.Contains(out, `"ask":["git pull"]`) || strings.Contains(out, "max_depth") || strings.Contains(out, "max_delegated_at_once") {
 		t.Fatalf("PUT: %d %s", resp.StatusCode, out)
 	}
@@ -167,7 +170,7 @@ func TestSettingsPolicyReadWrite(t *testing.T) {
 	}
 	// The change is in the record when the reply comes: keys, not values.
 	evs := settingsEvents(t, e.store)
-	if len(evs) != 1 || evs[0].Setting != "permissions" || strings.Join(evs[0].Keys, ",") != "ask,forbid,limits.max_cost_usd_per_tree" ||
+	if len(evs) != 1 || evs[0].Setting != "permissions" || strings.Join(evs[0].Keys, ",") != "ask,context.history_budget,forbid" ||
 		evs[0].SettingsVersion != 1 || evs[0].Session != "" {
 		t.Fatalf("events %+v", evs)
 	}
@@ -183,7 +186,7 @@ func TestSettingsPolicyReadWrite(t *testing.T) {
 		t.Fatalf("PUT with a stale version: %d %s", resp.StatusCode, out)
 	}
 	// The same policy again changes nothing: no event, no new version.
-	if resp, _ := send(t, e, "PUT", "/api/v0/settings/permissions", v1, `{"ask":["git pull"],"forbid":["git push"],"limits":{"max_cost_usd_per_tree":1}}`); resp.StatusCode != 200 || resp.Header.Get("ETag") != v1 {
+	if resp, _ := send(t, e, "PUT", "/api/v0/settings/permissions", v1, `{"ask":["git pull"],"forbid":["git push"],"context":{"history_budget":0.3}}`); resp.StatusCode != 200 || resp.Header.Get("ETag") != v1 {
 		t.Fatalf("the same PUT: %d %s", resp.StatusCode, resp.Header.Get("ETag"))
 	}
 	if evs := settingsEvents(t, e.store); len(evs) != 1 {
@@ -209,41 +212,6 @@ func TestSettingsPolicyReadWrite(t *testing.T) {
 	}
 }
 
-// The instructions: the default text until changed; a write takes the
-// version; text a turn cannot carry is refused; the record names the change,
-// never the text.
-func TestSettingsInstructionsReadWrite(t *testing.T) {
-	t.Parallel()
-	e, _ := settingsEnv(t)
-	resp, out := send(t, e, "GET", "/api/v0/settings/instructions", "", "")
-	var got InstructionsBody
-	if resp.StatusCode != 200 || json.Unmarshal([]byte(out), &got) != nil || got.Text != settings.DefaultInstructions {
-		t.Fatalf("GET with nothing changed: %d %s", resp.StatusCode, out)
-	}
-	v0 := resp.Header.Get("ETag")
-	if resp, out := send(t, e, "PUT", "/api/v0/settings/instructions", v0, `{"text":"a\u0000b"}`); resp.StatusCode != 400 || !strings.Contains(out, "NUL") {
-		t.Errorf("PUT with a NUL: %d %s", resp.StatusCode, out)
-	}
-	if resp, out := send(t, e, "PUT", "/api/v0/settings/instructions", v0, `{"text":"`+strings.Repeat("a", settings.MaxInstructions+1)+`"}`); resp.StatusCode != 400 || !strings.Contains(out, "64 KiB") {
-		t.Errorf("PUT over 64 KiB: %d %.80s", resp.StatusCode, out)
-	}
-	resp, out = send(t, e, "PUT", "/api/v0/settings/instructions", v0, `{"text":"Be brief. Session {session}.\n"}`)
-	if resp.StatusCode != 200 || !strings.Contains(out, "Be brief") {
-		t.Fatalf("PUT: %d %s", resp.StatusCode, out)
-	}
-	if resp, out := send(t, e, "GET", "/api/v0/settings/instructions", "", ""); !strings.Contains(out, "Be brief") || resp.Header.Get("ETag") == v0 {
-		t.Errorf("GET after PUT: %s", out)
-	}
-	if resp, _ := send(t, e, "PUT", "/api/v0/settings/instructions", v0, `{"text":"x"}`); resp.StatusCode != 412 {
-		t.Errorf("PUT with a stale version: %d", resp.StatusCode)
-	}
-	recs, _ := e.store.After(0, store.Filter{}, 10)
-	if len(recs) != 1 || !strings.Contains(string(recs[0].Data), `"kind":"settings.changed"`) ||
-		!strings.Contains(string(recs[0].Data), `"setting":"instructions"`) || strings.Contains(string(recs[0].Data), "Be brief") {
-		t.Fatalf("%d events: %v", len(recs), recs)
-	}
-}
-
 // GET /api/v0/settings is the settings' state; its ETag is the settings
 // version, and changed is when the last change was made. There is no
 // defaults version, and no route to change one.
@@ -256,7 +224,7 @@ func TestSettingsState(t *testing.T) {
 		in.ImportedFiles == nil || resp.Header.Get("ETag") != `"0"` || strings.Contains(out, "defaults") {
 		t.Fatalf("GET: %d %s %s", resp.StatusCode, resp.Header.Get("ETag"), out)
 	}
-	if resp, _ := send(t, e, "PUT", "/api/v0/settings/instructions", "*", `{"text":"x"}`); resp.StatusCode != 200 {
+	if resp, _ := send(t, e, "PATCH", "/api/v0/settings/permissions", "*", `{"ask":["git pull"]}`); resp.StatusCode != 200 {
 		t.Fatal(resp.StatusCode)
 	}
 	resp, out = send(t, e, "GET", "/api/v0/settings", "", "")
@@ -310,7 +278,6 @@ func TestSettingsTurnsTokenRefused(t *testing.T) {
 	for _, r := range [][2]string{
 		{"GET", "/api/v0/settings"},
 		{"GET", "/api/v0/settings/permissions"}, {"PUT", "/api/v0/settings/permissions"}, {"PATCH", "/api/v0/settings/permissions"},
-		{"GET", "/api/v0/settings/instructions"}, {"PUT", "/api/v0/settings/instructions"},
 	} {
 		req := e.req(t, r[0], r[1], strings.NewReader(`{"text":"x","forbid":[],"version":1}`))
 		req.Header.Set("Authorization", "Bearer "+settingsTurnsToken)
@@ -359,8 +326,8 @@ func TestSettingsChangeAndApprovalNameTheirActor(t *testing.T) {
 	if resp, out := send(t, e, "PATCH", "/api/v0/settings/permissions", "*", `{"forbid":["rm -rf /"]}`); resp.StatusCode != 200 {
 		t.Fatalf("PATCH: %d %s", resp.StatusCode, out)
 	}
-	if resp, out := send(t, e, "PUT", "/api/v0/settings/instructions", "*", `{"text":"be brief"}`); resp.StatusCode != 200 {
-		t.Fatalf("PUT instructions: %d %s", resp.StatusCode, out)
+	if resp, out := send(t, e, "PATCH", "/api/v0/settings/permissions", "*", `{"context":{"history_budget":0.3}}`); resp.StatusCode != 200 {
+		t.Fatalf("PATCH again: %d %s", resp.StatusCode, out)
 	}
 	seedApproval(t, e, "ap1", "s1", "t_gone", []string{"git push"}, []string{"git push"})
 	if resp, out := send(t, e, "POST", "/api/v0/approvals/ap1", "", `{"decision":"always"}`); resp.StatusCode != 204 {
@@ -387,5 +354,20 @@ func TestSettingsChangeAndApprovalNameTheirActor(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("no approval.decided")
+	}
+}
+
+// The instructions setting left in 0.7.4, its routes with it: an API key gets
+// 404 on both, and nothing is stored.
+func TestInstructionsRoutesAreGone(t *testing.T) {
+	t.Parallel()
+	e, _ := settingsEnv(t)
+	for _, method := range []string{"GET", "PUT"} {
+		if resp, out := send(t, e, method, "/api/v0/settings/instructions", "*", `{"text":"x"}`); resp.StatusCode != 404 {
+			t.Errorf("%s: %d %s, want 404", method, resp.StatusCode, out)
+		}
+	}
+	if evs := settingsEvents(t, e.store); len(evs) != 0 {
+		t.Errorf("%d settings changes", len(evs))
 	}
 }

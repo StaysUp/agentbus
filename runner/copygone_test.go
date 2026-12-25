@@ -22,8 +22,7 @@ import (
 func TestTurnWhoseCopyIsGoneMakesNoCopy(t *testing.T) {
 	folder := t.TempDir()
 	write(t, filepath.Join(folder, "a.txt"), "one\n")
-	control := &settings.RunnerSettings{Permissions: settings.DefaultPolicy(), PermissionsVersion: "v1",
-		Instructions: settings.DefaultInstructions}
+	control := &settings.RunnerSettings{Permissions: settings.DefaultPolicy(), PermissionsVersion: "v1"}
 	const ws = "ws_0123456789abcdef"
 	// A worktree workspace is refused as retired before this
 	// (TestRetiredWorktreeWorkspace).
@@ -183,8 +182,7 @@ func TestCloseOfAnUnreadableCopyRemovesNothing(t *testing.T) {
 func TestTurnRefusalsAreLogged(t *testing.T) {
 	folder := t.TempDir()
 	const ws = "ws_0123456789abcdef"
-	control := &settings.RunnerSettings{Permissions: settings.DefaultPolicy(), PermissionsVersion: "v1",
-		Instructions: settings.DefaultInstructions}
+	control := &settings.RunnerSettings{Permissions: settings.DefaultPolicy(), PermissionsVersion: "v1"}
 	var logged []string
 	workdir := filepath.Join(t.TempDir(), "copies")
 	r := &Runner{cfg: Config{Workdir: workdir, Logf: func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }}}

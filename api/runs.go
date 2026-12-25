@@ -55,7 +55,7 @@ type TurnRequest struct {
 	Model   string      `json:"model,omitempty" doc:"Passed only as the value of --model, for this turn only. Absent: the session's agent's model, as it is when the turn is asked for; an agent with none runs on its harness's own default."`
 	// IdempotencyKey makes a retry safe: a client whose request timed out
 	// sends it again with the same key and gets the same turn.
-	TimeoutMinutes int    `json:"timeout_minutes,omitempty" doc:"The most minutes the turn may run, from 1 to 240. Past it the turn is stopped (SIGTERM, then SIGKILL after 5 seconds) and ends failed with reason timeout. Absent: for a turn a turn token sends, [limits] max_minutes_per_agent_turn of the settings (180 by default, 0 is off); 30 for an agent with no model (shell); no limit for a turn an API key sends (the person's)."`
+	TimeoutMinutes int    `json:"timeout_minutes,omitempty" doc:"The most minutes the turn may run, from 1 to 240. Past it the turn is stopped (SIGTERM, then SIGKILL after 5 seconds) and ends failed with reason timeout. Absent: for a turn a turn token sends, 180; 30 for an agent with no model (shell); no limit for a turn an API key sends (the person's)."`
 	IdempotencyKey string `json:"idempotency_key,omitempty" doc:"Optional, 1 to 128 characters of A-Z, a-z, 0-9 and . _ : -. A retry with the same key and the same fields starts nothing and answers for the turn the key first started, whichever of the person's API keys sends it: 202 with that turn, existing true, or, when that turn ended before it started, the answer that says why (the refusal it ended with, such as 400 for an agent whose program the runner lacks). The same key with other fields gets 409. A key is matched on every field exactly as sent (an agent or a folder named by name is another request than by id) and belongs to its caller, so a turn token's key is its own session's and the same key from another session's token is another key. A request refused before it was queued used no key."`
 
 	// Folder, FolderRef and On: a first turn that opens its own session.
@@ -155,7 +155,7 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A turn token asks: its checks (tokens.go) verify the session is in its
-	// reach and its tree is within its cost cap, and name the asking turn.
+	// reach, and name the asking turn.
 	links, ok := who.limits.ask(a, w, who.rules, &body)
 	if !ok {
 		return
@@ -286,19 +286,15 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 	}
 	// Never refused for a busy session: the job waits behind the session's turns
 	// that have not ended, as a delivered result does.
-	job, created, err := a.cfg.Queue.CreateAskedTurn(queue.DefaultTeam, k, spec, links, queueLimits(who.rules))
+	job, created, err := a.cfg.Queue.CreateAskedTurn(queue.DefaultTeam, k, spec, links)
 	a.answerQueued(w, r, job, created, err)
 }
 
 // answerQueued answers a turn's job write: its refusal, or the turn.
 func (a *API) answerQueued(w http.ResponseWriter, r *http.Request, job queue.Job, created bool, err error) {
-	var limit *queue.LimitError
 	var removed *queue.RunnerRemovedError
 	var refused *queue.ModeRefused
 	switch {
-	case errors.As(err, &limit):
-		writeError(w, http.StatusForbidden, limit.Msg)
-		return
 	case errors.As(err, &removed):
 		writeError(w, http.StatusConflict, removed.Error())
 		return

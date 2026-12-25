@@ -1,7 +1,7 @@
 package settings
 
 // A policy in the settings database is an overlay: only the keys the person
-// changed from the defaults, by dotted name (limits.max_cost_usd_per_tree). The policy
+// changed from the defaults, by dotted name (context.history_budget). The policy
 // a turn runs under is the defaults of the database's version with the
 // overlay on top.
 

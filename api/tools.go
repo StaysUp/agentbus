@@ -10,7 +10,7 @@ package api
 //
 // The list is discovery only. A call is sent back through ServeHTTP as the
 // HTTP request it names, with the caller's own token, so the token check,
-// [agent_api], [limits] and the handler decide it exactly as they decide an
+// [agent_api] and the handler decide it exactly as they decide an
 // HTTP call. A tool left out of a token's list is still refused by its
 // route when it is called.
 

@@ -7,10 +7,9 @@ package queue
 // asking session whose prompt is the result: a turn continuing a turn
 // ("mail"). The asking turn never waits.
 //
-// The caps, [limits] in permissions.toml, keep a chain of agents asking
-// agents from running away. They are checked in one place, where any job is
-// made (budget.go, checkBudget). Registering an on is free; each turn it
-// delivers counts as work its maker asked for (deliverResult).
+// No cap holds asked work: the counts retired in 0.6.11 and the cost cap in
+// 0.7.4 (cost is tracked instead, GET /api/v0/costs). Each such turn has a
+// time limit (timelimit.go).
 
 import (
 	"database/sql"
@@ -29,8 +28,7 @@ import (
 // person's own turn ran in. Depth is how many agents asked in a row: work the
 // person's turn asks for has depth 1, work that work asks for depth 2. A
 // delivered result has the depth of the turn whose on delivers it. By and BySession are
-// the turn and session that asked for the job: the provenance the per-turn cap
-// (countAsked) keys on and the record's "asked" origin (runner.go, turnview.go)
+// the turn and session that asked for the job: the provenance the record's "asked" origin (runner.go, turnview.go)
 // reads, both from the asking turn's token. They are empty on a delivered
 // result and on the person's own work. They moved here off the retired Asker
 // struct so a turn's origin survives once delivery moves to an on row (on.go).
@@ -58,20 +56,14 @@ type ResultOf struct {
 // it is one with no model. Fixed wording.
 const noAgentToHear = "the work ran on agent shell and no turn asked for it, so no agent is there to read its result: register the on from a turn, or read the result at GET /api/v0/turns/{id}"
 
-// CreateTurnLinked makes a turn job, with links and the caps held to lim,
-// checked in the same transaction. lim binds asked work only (links name the
-// asking turn, Chain.By): the person's own turn is held to no cap. A turn of a session whose turn runs waits
-// behind it in the queue. B15 (his call (a), 2026-11-19): if deliver is set, it
+// CreateTurnLinked makes a turn job with links. A turn of a session whose turn
+// runs waits behind it in the queue. B15 (his call (a), 2026-11-19): if deliver is set, it
 // records the delivery on in that same transaction, so starting the turn and
 // arranging its reply are one atomic write under one authorization. A nil
 // deliver registers no on. The API passes none since 0.6.8: a turn's reply is
 // delivered by an on over its session (watchon.go).
-func (q *Queue) CreateTurnLinked(team, key string, spec Spec, links Links, lim Limits, deliver *Delivery) (Job, bool, error) {
-	var budget *Limits
-	if links.Chain != nil && links.Chain.By != "" {
-		budget = &lim
-	}
-	return q.create(team, KindTurn, key, spec, links, budget, string(spec.Session), deliver)
+func (q *Queue) CreateTurnLinked(team, key string, spec Spec, links Links, deliver *Delivery) (Job, bool, error) {
+	return q.create(team, KindTurn, key, spec, links, string(spec.Session), deliver)
 }
 
 // Opening is what a turn that opens its own session (a one-call first turn,
@@ -101,15 +93,11 @@ type opening struct {
 // CreateAskedTurn is CreateTurnLinked for a turn a caller asked for in a
 // session that is there, by POST /api/v0/turns: its key is k's, in k's
 // scope, and matched on k's fingerprint, as TurnOfKey matches it.
-func (q *Queue) CreateAskedTurn(team string, k Asked, spec Spec, links Links, lim Limits) (Job, bool, error) {
+func (q *Queue) CreateAskedTurn(team string, k Asked, spec Spec, links Links) (Job, bool, error) {
 	if k.Key != "" && k.Sent == "" {
 		return Job{}, false, ErrBadState // a key with no request to match
 	}
-	var budget *Limits
-	if links.Chain != nil && links.Chain.By != "" {
-		budget = &lim
-	}
-	return q.createAt(team, KindTurn, k.Key, spec, links, budget, string(spec.Session), nil, nil, nil, &opening{asked: k})
+	return q.createAt(team, KindTurn, k.Key, spec, links, string(spec.Session), nil, nil, nil, &opening{asked: k})
 }
 
 // CreateOpeningTurn is CreateAskedTurn for a turn that opens its session.
@@ -121,13 +109,9 @@ func (q *Queue) CreateAskedTurn(team string, k Asked, spec Spec, links Links, li
 // retry whose key made a job gets that job and writes nothing again. What
 // can still be left is a fault: Record took its writes and the job's commit
 // failed, which leaves a session with no turn and no on.
-func (q *Queue) CreateOpeningTurn(team string, k Asked, spec Spec, links Links, lim Limits, open Opening) (Job, bool, error) {
+func (q *Queue) CreateOpeningTurn(team string, k Asked, spec Spec, links Links, open Opening) (Job, bool, error) {
 	if k.Sent == "" {
 		return Job{}, false, ErrBadState // a request named by nothing
-	}
-	var budget *Limits
-	if links.Chain != nil && links.Chain.By != "" {
-		budget = &lim
 	}
 	if len(open.Ons) > 0 {
 		// The order every on write takes (RegisterWatchOn, FireOns): watchMu,
@@ -147,19 +131,19 @@ func (q *Queue) CreateOpeningTurn(team string, k Asked, spec Spec, links Links, 
 		}
 		return nil
 	}
-	return q.createAt(team, KindTurn, k.Key, spec, links, budget, string(spec.Session), nil, nil, nil, &opening{asked: k, write: then})
+	return q.createAt(team, KindTurn, k.Key, spec, links, string(spec.Session), nil, nil, nil, &opening{asked: k, write: then})
 }
 
 // CreateCommand makes an exec job: a command an agent's turn handed to
 // AgentBus (POST /api/v0/commands), in the asking turn's workspace (spec),
-// asked by the turn links names, held to lim as work that turn asked for, with
+// asked by the turn links names, with
 // deliver's on (command.ended) recorded in the same write. Its session column
 // stays empty: it belongs to the workspace's lane, not to a session's turns.
-func (q *Queue) CreateCommand(team, key string, spec Spec, links Links, lim Limits, deliver *Delivery) (Job, bool, error) {
+func (q *Queue) CreateCommand(team, key string, spec Spec, links Links, deliver *Delivery) (Job, bool, error) {
 	if spec.Command == "" || spec.Workspace == "" || links.Chain == nil || links.Chain.By == "" {
 		return Job{}, false, ErrBadState
 	}
-	return q.create(team, KindExec, key, spec, links, &lim, "", deliver)
+	return q.create(team, KindExec, key, spec, links, "", deliver)
 }
 
 // SessionRoot is the root of the request tree a session was started in: the
@@ -231,11 +215,9 @@ func (q *Queue) SessionFolder(team, session string) (ref, machine string, repo b
 // the agent agent reads now: toSession's own, which the asking turn ran on
 // too; every turn names its agent, and control names this one. name gives a saved agent's name for the
 // prompt; nil names it by id. agent nil runs it on the asking turn's agent as
-// that turn was asked. budget is the caps the on recorded from the turn that
-// made it (nil for an API key's): the delivered turn is made under them,
-// so a tree over its cost cap gets no more turns this way either. guard is
+// that turn was asked. guard is
 // createAt's: a delivery it refuses is not made, and its error is returned.
-func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, to func(session string) (DeliverTo, bool, error), name func(id string) string, agent AgentOf, budget *Limits, guard func(*sql.Tx) error) (string, string, error) {
+func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, to func(session string) (DeliverTo, bool, error), name func(id string) string, agent AgentOf, guard func(*sql.Tx) error) (string, string, error) {
 	askingTurn := maker.Turn
 	c, err := q.changesOf(j)
 	if err != nil {
@@ -358,13 +340,8 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 	// turn makes is a turn of the tree of the turn that registered the on, as
 	// if that turn had asked for it: its chain is the maker's root, the
 	// maker's depth (depth counts asking, not hearing back; at least 1), and
-	// the maker as By. So it counts against the maker's per-turn cap and the
-	// tree's cap, and is held to the depth cap,
-	// in create (checkBudget), and every reader of chain.by sees it as asked
-	// work of that tree (the lanes, the caps). A chain of ons, each delivered
-	// turn registering the next, then stops at the same limits as a chain of
-	// asks, whatever the cost cap (Codex review t_58b5f94f2ace24d3, P1: six
-	// continuations with both limits at 1). The record still names it a
+	// the maker as By. So every reader of chain.by sees it as asked work of
+	// that tree (the lanes, the time limit). The record still names it a
 	// result: its origin reads ResultOf first (runner.go, turnview.go).
 	//
 	// One delivery stays free: the person's own turn (depth 0) delivering into
@@ -403,12 +380,9 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 			return "", why, nil
 		}
 	}
-	d, _, err := q.createAt(team, KindTurn, ResultKey(onID, j.ID, toSession), spec, links, budget, string(spec.Session), nil, nil, guard, nil)
+	d, _, err := q.createAt(team, KindTurn, ResultKey(onID, j.ID, toSession), spec, links, string(spec.Session), nil, nil, guard, nil)
 	var removed *RunnerRemovedError
-	var limit *LimitError
 	switch {
-	case errors.As(err, &limit):
-		return "", limit.Msg, nil
 	case errors.As(err, &removed):
 		return "", "the asking session's machine " + strconv.Quote(removed.Machine) + " was removed", nil
 	case err == nil:

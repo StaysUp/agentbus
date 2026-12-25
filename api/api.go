@@ -139,9 +139,8 @@ type Config struct {
 	// Nil: it lists none.
 	Models *ModelSources
 
-	// Settings hold the policy and the instructions. The policy's
-	// [agent_api] says what a turn token may call and its [limits] cap the
-	// work turns ask for, as the rules its turn took at its start say
+	// Settings hold the policy. Its [agent_api] says what a turn token may
+	// call, as the rules its turn took at its start say
 	// (rulesOf): a change applies from the next turn. The
 	// settings routes read and write them (settings.go). Nil: the defaults,
 	// and the settings routes answer 404.

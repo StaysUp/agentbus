@@ -444,10 +444,7 @@ make one of them worse is.
   is archived too.
 - **Removing a saved agent removes its own home,** with the files in it, from
   every machine it ran on.
-- **No session is archived by itself unless you ask for it.** Set
-  `archive_idle_days` in Settings to a number of days, and a session idle that
-  long is archived, with the same loss of work you did not apply. 0, the
-  default, is off.
+- **No session is archived by itself.** Only you archive one.
 - **A machine that is off removes the files when it is back.** Until then they
   stay on its disk.
 - **Sessions archived and agents removed before 0.7.2 keep their files.** To
@@ -465,7 +462,7 @@ make one of them worse is.
   signs you in again below a new root key, and you make your agents again.
 - **A running turn keeps the lines it started with.** A narrower key, or an
   ended one, reaches the agent's next turn. A turn with no person watching ends
-  at its time limit, 180 minutes unless Settings say otherwise.
+  at its time limit: 180 minutes, or the `timeout_minutes` its request named.
 - **A revoke cannot take back what already left.** A model call already sent
   still gets its reply. A message already handed to a working turn may still
   reach that turn's model.

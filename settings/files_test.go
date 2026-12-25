@@ -26,7 +26,7 @@ func TestFormatPolicyStarter(t *testing.T) {
 func TestFormatPolicyRoundTrip(t *testing.T) {
 	half := 0.5
 	p := Policy{Allow: []string{"go test", `say "hi"`}, Forbid: []string{"git push"},
-		Limits: Limits{MaxCostUSDPerTree: &half}, Context: Context{HistoryBudget: &half}}
+		Context: Context{HistoryBudget: &half}}
 	b := FormatPolicy(p)
 	q, err := ParsePolicy(b)
 	if err != nil {
@@ -36,11 +36,11 @@ func TestFormatPolicyRoundTrip(t *testing.T) {
 	if !reflect.DeepEqual(p, q) {
 		t.Fatalf("read back %+v, wrote %+v\n%s", q, p, b)
 	}
-	// Whole-number costs stay floats, so the file reads back.
+	// A whole-number budget stays a float, so the file reads back.
 	one := 1.0
-	p.Limits.MaxCostUSDPerTree = &one
-	if q, err := ParsePolicy(FormatPolicy(p)); err != nil || *q.Limits.MaxCostUSDPerTree != 1 {
-		t.Fatalf("cost 1: %v %v", q.Limits.MaxCostUSDPerTree, err)
+	p.Context.HistoryBudget = &one
+	if q, err := ParsePolicy(FormatPolicy(p)); err != nil || q.HistoryBudget() != 1 {
+		t.Fatalf("budget 1: %v %v", q.HistoryBudget(), err)
 	}
 }
 
@@ -134,43 +134,8 @@ func withWhere(p Policy) Policy {
 	return p
 }
 
-// The instructions: the default when missing, the file's text, a hand edit
-// read on the next call, and text that cannot be used refused.
-func TestFilesInstructions(t *testing.T) {
-	dir := t.TempDir()
-	f := NewFiles(dir)
-	path := filepath.Join(dir, InstructionsFile)
-	text, v0, err := f.Instructions()
-	if err != nil || text != DefaultInstructions || v0 != noFile {
-		t.Fatalf("missing: %q %q %v", text, v0, err)
-	}
-	v1, err := f.SetInstructions("Be brief.\n", v0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if text, v, err := f.Instructions(); err != nil || text != "Be brief.\n" || v != v1 {
-		t.Fatalf("read back: %q %q %v", text, v, err)
-	}
-	writeFile(t, path, "")
-	if text, v, err := f.Instructions(); err != nil || text != "" || v == v1 {
-		t.Fatalf("an empty file: %q %q %v", text, v, err)
-	}
-	if _, err := f.SetInstructions("x", v1); !errors.Is(err, ErrChanged) {
-		t.Fatalf("a write over a hand edit: %v", err)
-	}
-	var inv *Invalid
-	if _, err := f.SetInstructions("a\x00b", Any); !errors.As(err, &inv) {
-		t.Fatalf("a NUL: %v", err)
-	}
-	writeFile(t, path, "a\xffb")
-	var se *Error
-	if _, _, err := f.Instructions(); !errors.As(err, &se) || !strings.Contains(se.Why, "UTF-8") || se.Fix == "" {
-		t.Fatalf("not UTF-8: %v", err)
-	}
-}
-
-// Init writes each missing file once, mode 0600, with the starter text, and
-// never writes an existing one again. Protected names the data folder's own
+// Init writes a missing permissions.toml once, mode 0600, with the starter
+// text, and never writes an existing one again. Protected names the data folder's own
 // files.
 func TestFilesInit(t *testing.T) {
 	dir := t.TempDir()
@@ -178,7 +143,7 @@ func TestFilesInit(t *testing.T) {
 	if err := f.Init(); err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct{ file, text string }{{PolicyFile, string(FormatPolicy(DefaultPolicy()))}, {InstructionsFile, DefaultInstructions}} {
+	for _, tc := range []struct{ file, text string }{{PolicyFile, string(FormatPolicy(DefaultPolicy()))}} {
 		path := filepath.Join(dir, tc.file)
 		info, err := os.Stat(path)
 		if err != nil || info.Mode().Perm() != 0o600 {
@@ -192,12 +157,12 @@ func TestFilesInit(t *testing.T) {
 	if err := f.Init(); err != nil {
 		t.Fatal(err)
 	}
-	for _, file := range []string{PolicyFile, InstructionsFile} {
+	for _, file := range []string{PolicyFile} {
 		if b, _ := os.ReadFile(filepath.Join(dir, file)); string(b) != "mine" {
 			t.Errorf("%s: an existing file was written: %q", file, b)
 		}
 	}
-	want := []string{PolicyFile, InstructionsFile, AgentsFile, ToolsFile, "token", "turn_keys", "ab.sock", "turns_token", "enroll_token", "events.db", "jobs.db", DBFile, KeptRulesFile, "address"}
+	want := []string{PolicyFile, AgentsFile, ToolsFile, "token", "turn_keys", "ab.sock", "turns_token", "enroll_token", "events.db", "jobs.db", DBFile, KeptRulesFile, "address"}
 	for i := range want {
 		want[i] = filepath.Join(dir, want[i])
 	}
@@ -227,7 +192,7 @@ func TestRemote(t *testing.T) {
 		}
 		p := DefaultPolicy()
 		p.Forbid = []string{"git push"}
-		json.NewEncoder(w).Encode(RunnerSettings{Permissions: p, PermissionsVersion: "v1", Instructions: "Hi {session}", InstructionsVersion: "v2", SettingsVersion: 7})
+		json.NewEncoder(w).Encode(RunnerSettings{Permissions: p, PermissionsVersion: "v1", SettingsVersion: 7})
 	}))
 	defer srv.Close()
 	r := &Remote{Server: srv.URL, Local: "/data"}
@@ -241,18 +206,12 @@ func TestRemote(t *testing.T) {
 	if err != nil || v != "v1" || !slices.Equal(p.Forbid, []string{"git push"}) || sawToken != "Bearer rt_secret" {
 		t.Fatalf("Policy: %+v %q %v %q", p, v, err, sawToken)
 	}
-	if text, v, err := r.Instructions(); err != nil || text != "Hi {session}" || v != "v2" {
-		t.Fatalf("Instructions: %q %q %v", text, v, err)
-	}
 	// One read gives all of it, with the settings version a turn records.
-	if sn, err := Read(r); err != nil || sn.Revision != 7 || sn.PolicyVersion != "v1" || sn.Instructions != "Hi {session}" || sn.Policy.Forbid[0] != "git push" {
+	if sn, err := Read(r); err != nil || sn.Revision != 7 || sn.PolicyVersion != "v1" || sn.Policy.Forbid[0] != "git push" {
 		t.Fatalf("Snapshot: %+v %v", sn, err)
 	}
 	if _, _, err := r.SetPolicy(p, Any); !errors.Is(err, ErrReadOnly) {
 		t.Fatalf("SetPolicy: %v", err)
-	}
-	if _, err := r.SetInstructions("x", Any); !errors.Is(err, ErrReadOnly) {
-		t.Fatalf("SetInstructions: %v", err)
 	}
 	if got := r.Protected(); !slices.Equal(got, []string{"/data/runner.json", "/data/events.db", "/data/folders.json", "/data/build"}) {
 		t.Fatalf("Protected: %q", got)
@@ -262,7 +221,7 @@ func TestRemote(t *testing.T) {
 		t.Fatalf("broken on the server: %v", err)
 	}
 	gone = true
-	if _, _, err := r.Instructions(); !errors.As(err, &se) || !strings.Contains(se.Why, "404") {
+	if _, _, err := r.Policy(); !errors.As(err, &se) || !strings.Contains(se.Why, "404") {
 		t.Fatalf("no route: %v", err)
 	}
 	srv.Close()

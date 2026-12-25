@@ -149,7 +149,7 @@ and every review checks against it. The rules below say how they apply to this c
   diffed and closed by its backend, never by git calls or file copies elsewhere. Its changes go
   out as a changeset (`isolation.ChangesetOf`); applying them is the folder side's (`connector/`). A new
   backend (a VM) is one more entry in its registry; nothing above it changes.
-- **Settings go through `settings.Store`.** The policy and the instructions are
+- **Settings go through `settings.Store`.** The policy is
   read and written through the store, never by a path. Control's store is `settings.DB`
   (`settings.db` in the data folder, since 808b51a): every change is one transaction with its
   `settings.changed` event. A runner's store is `settings.Remote`, read from its server.

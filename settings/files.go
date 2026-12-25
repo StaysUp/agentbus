@@ -1,7 +1,6 @@
 package settings
 
-// Files is the store of one data folder: permissions.toml and instructions.md,
-// read fresh on every call, so an edit by hand applies to the next turn
+// Files is the store of one data folder: permissions.toml, read fresh on every call, so an edit by hand applies to the next turn
 // without a restart, and the person may keep editing them. A write through
 // the API replaces the file whole, by rename, so a reader never sees half of
 // one.
@@ -103,28 +102,17 @@ const noFile Version = "none"
 
 // What a turn's refusal says of each file.
 const (
-	policyWhere       = "the permissions file " + PolicyFile + " in the data folder"
-	policyFix         = "Fix the file, or remove it for the defaults"
-	instructionsWhere = "the instructions file " + InstructionsFile + " in the data folder"
-	instructionsFix   = "Fix the file, or remove it for the default text"
-	keptWhere         = "the file " + KeptRulesFile + " in the data folder, of the rules turns took"
-	keptFix           = "Stop the running turns and start them again; remove the file once none runs"
+	policyWhere = "the permissions file " + PolicyFile + " in the data folder"
+	policyFix   = "Fix the file, or remove it for the defaults"
+	keptWhere   = "the file " + KeptRulesFile + " in the data folder, of the rules turns took"
+	keptFix     = "Stop the running turns and start them again; remove the file once none runs"
 )
 
-// Init writes each file that is missing, with mode 0600: the starter
-// permissions.toml, with every default written out (DefaultPolicy, which
-// allows every command and tool), and instructions.md, with the default text.
-// An existing file is never written: it is the person's.
+// Init writes the starter permissions.toml when it is missing, with mode 0600
+// and every default written out (DefaultPolicy, which allows every command and
+// tool). An existing file is never written: it is the person's.
 func (f *Files) Init() error {
-	for _, s := range []struct{ file, text, name string }{
-		{PolicyFile, string(FormatPolicy(DefaultPolicy())), "permissions"},
-		{InstructionsFile, DefaultInstructions, "instructions"},
-	} {
-		if err := makeStarter(filepath.Join(f.dir, s.file), s.text, s.name); err != nil {
-			return err
-		}
-	}
-	return nil
+	return makeStarter(filepath.Join(f.dir, PolicyFile), string(FormatPolicy(DefaultPolicy())), "permissions")
 }
 
 func makeStarter(path, text, name string) error {
@@ -175,31 +163,6 @@ func (f *Files) SetPolicy(p Policy, match Version) (Policy, Version, error) {
 	}
 	p.where, p.fix = policyWhere, policyFix
 	return p, v, nil
-}
-
-// Instructions reads instructions.md. A missing file is the default text.
-func (f *Files) Instructions() (string, Version, error) {
-	b, v, err := readFile(filepath.Join(f.dir, InstructionsFile))
-	if err == nil {
-		if v == noFile {
-			return DefaultInstructions, v, nil
-		}
-		err = CheckInstructions(b)
-	}
-	if err != nil {
-		return "", v, &Error{Setting: "instructions", Where: instructionsWhere, Why: err.Error(), Fix: instructionsFix, Version: v}
-	}
-	// A past default an older release wrote reads as today's. The version
-	// stays the file's: a save checks it against the file's bytes.
-	return instructionsReadAs(string(b)), v, nil
-}
-
-// SetInstructions writes text as instructions.md.
-func (f *Files) SetInstructions(text string, match Version) (Version, error) {
-	if err := CheckInstructions([]byte(text)); err != nil {
-		return "", &Invalid{Why: "text: " + err.Error()}
-	}
-	return f.write(InstructionsFile, []byte(text), match)
 }
 
 // write replaces the file name with b when it is still at match. A file that

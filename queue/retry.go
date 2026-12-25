@@ -84,11 +84,6 @@ var DefaultRetry = RetryPolicy{First: time.Minute, Most: 8 * time.Minute, Tries:
 // Call it before use.
 func (q *Queue) SetRetry(p RetryPolicy) { q.retry = p }
 
-// ReadRetryLimitsWith sets how the queue reads the caps asked work is held
-// to (the policy's), when it continues such a turn. Without it, asked work
-// is not continued: a cap is never read as off.
-func (q *Queue) ReadRetryLimitsWith(r func() (Limits, error)) { q.retryLimits = r }
-
 // ReadRetryAgentWith sets how the queue reads the agent a continuing turn
 // runs on: its session's agent as it is then, as every turn of a session
 // runs on it. Without it, the continuing turn runs on the failed turn's
@@ -282,30 +277,11 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 	if open >= MaxQueued {
 		return ReasonUnreachable, nil
 	}
-	// Work an agent asked for is held to the cost cap as any turn it asks
-	// for is (CreateTurnLinked), read from the policy now: a tree that has
-	// spent its cap gets no more tries. A cap that cannot be read gives none.
-	if c := j.Links.Chain; c != nil && c.By != "" {
-		if q.retryLimits == nil {
-			return ReasonUnreachable, nil
-		}
-		lim, err := q.retryLimits()
-		if err != nil {
-			return ReasonUnreachable, nil
-		}
-		var le *LimitError
-		switch err := q.checkBudget(tx, j.Team, j.Tree, j.Links, &lim); {
-		case errors.As(err, &le), errors.Is(err, ErrBadState):
-			return ReasonUnreachable, nil
-		case err != nil:
-			return "", err
-		}
-	}
 	spec := j.Spec
 	// The session's agent as it is now: an agent edited since the failed
 	// turn was asked continues on its new harness, access and model, and
 	// one removed continues nothing. An agent that cannot be read gives no
-	// try, as a cap that cannot be read gives none.
+	// try.
 	if q.retryAgent != nil {
 		as, why, err := q.retryAgent(ids.SessionID(session), j.Spec)
 		if err != nil || why != "" {

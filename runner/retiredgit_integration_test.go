@@ -56,8 +56,7 @@ func TestRetiredWorktreeWorkspace(t *testing.T) {
 	write(t, filepath.Join(repo, "app.txt"), "v1\n")
 	mustGit(t, repo, "add", ".")
 	mustGit(t, repo, "commit", "-q", "-m", "one")
-	control := &settings.RunnerSettings{Permissions: settings.DefaultPolicy(), PermissionsVersion: "v1",
-		Instructions: settings.DefaultInstructions}
+	control := &settings.RunnerSettings{Permissions: settings.DefaultPolicy(), PermissionsVersion: "v1"}
 	const ws = "ws_0123456789abcdef"
 	workdir := filepath.Join(t.TempDir(), "copies")
 	root := oldWorktree(t, repo, workdir, ws)

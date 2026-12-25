@@ -85,7 +85,7 @@ func (a *API) namedAgentID(v ids.AgentID) (id ids.AgentID, msg string) {
 // first: the body, the agent, the folder, the session's plan (openSession
 // with a plan writes nothing), the turn token's tree rule, the shell checks.
 // Then one job write (queue.CreateOpeningTurn) checks the queue's refusals
-// (the key, the caps, a removed machine, a revoked key, a full queue) and
+// (the key, a removed machine, a revoked key, a full queue) and
 // only then, in its transaction, writes the opener's on and the plan
 // (recordPlan): the workspace, the session with its key turn/<scoped key>
 // (k.Scoped(), in a namespace no caller can send, as idempotencyKey excludes
@@ -184,7 +184,7 @@ func (a *API) firstTurn(w http.ResponseWriter, r *http.Request, body *TurnReques
 	if spec.Model == "" {
 		spec.AgentModel = named.Model
 	}
-	job, created, err := a.cfg.Queue.CreateOpeningTurn(queue.DefaultTeam, k, spec, links, queueLimits(who.rules),
+	job, created, err := a.cfg.Queue.CreateOpeningTurn(queue.DefaultTeam, k, spec, links,
 		queue.Opening{Ons: plan.ons, Record: func() error {
 			if err := a.recordPlan(plan); err != nil || a.afterRecord == nil {
 				return err

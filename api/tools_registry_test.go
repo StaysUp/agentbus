@@ -240,7 +240,7 @@ func TestToolsRoutesGuardrails(t *testing.T) {
 		`{"kind":"api","method":"GET","path":"/api/v0/nope"}`,
 		`{"kind":"api","method":"POST","path":"/api/v0/agents","body":true}`,
 		`{"kind":"api","method":"GET","path":"/api/v0/turns/{id}/calls/{call}","id_input":"turn"}`,
-		`{"kind":"api","method":"PUT","path":"/api/v0/settings/instructions","body":true}`,
+		`{"kind":"api","method":"PUT","path":"/api/v0/settings/permissions","body":true}`,
 	} {
 		body := `{"name":"my_tool","description":"x","inputs":{"type":"object","properties":{}},"run":` + run + `}`
 		if code, b := post(body); code != 400 || !bytes.Contains([]byte(b), []byte("a built-in tool already exposes")) {

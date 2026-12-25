@@ -116,8 +116,8 @@ func TestStoredRuleNotApplyingIsKeptAndListed(t *testing.T) {
 		t.Fatalf("PUT of what GET read: %d %s", resp.StatusCode, put)
 	}
 	// A PATCH of another key, or of the same list keeping the entry.
-	if code, out := patchRules(t, e, `{"limits":{"max_cost_usd_per_tree":2}}`); code != 200 {
-		t.Fatalf("PATCH of limits: %d %s", code, out)
+	if code, out := patchRules(t, e, `{"context":{"history_budget":0.3}}`); code != 200 {
+		t.Fatalf("PATCH of another key: %d %s", code, out)
 	}
 	if code, out := patchRules(t, e, `{"forbid":["tool:Write","git push","rm -rf"]}`); code != 200 {
 		t.Fatalf("PATCH keeping the stored entry: %d %s", code, out)

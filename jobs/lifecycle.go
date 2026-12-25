@@ -1,6 +1,6 @@
 package jobs
 
-// The life of a session's files. An archive, by the person or by retention,
+// The life of a session's files. An archive, by the person,
 // is a session.archived in control's record. The end of an agent's key, its own
 // or one above it, ends the agent's work: that is a key.revoked, and removing an
 // agent ends its key, so it is one too. Each is a decision: every machine that may hold the
@@ -21,7 +21,6 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
-	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -34,11 +33,9 @@ type LifecycleRecord interface {
 	AppendOnce(e event.Event) (bool, error)
 	SetArchived(e event.Event) (event.Event, bool, error)
 	ArchiveOf(session string) (store.ArchiveMark, error)
-	SessionUsedAfter(session string, seq int64) (bool, error)
 	OpenSessionsIn(ws ids.WorkspaceID, except string) (bool, error)
 	WorkspaceOf(session ids.SessionID) (ids.WorkspaceID, bool, error)
 	Workspace(id ids.WorkspaceID) (store.Workspace, bool, error)
-	Snapshot() (store.Snapshot, error)
 }
 
 var _ LifecycleRecord = (*store.Store)(nil)
@@ -48,10 +45,7 @@ var _ LifecycleRecord = (*store.Store)(nil)
 type Lifecycle struct {
 	Queue  *queue.Queue
 	Record LifecycleRecord
-	// Settings hold retention's days, off by default. Nil: nothing is archived
-	// by itself.
-	Settings settings.Store
-	Logf     func(format string, args ...any)
+	Logf   func(format string, args ...any)
 }
 
 // lifecycleKinds are the record's decisions, each read past a cursor of its
@@ -59,9 +53,6 @@ type Lifecycle struct {
 var lifecycleKinds = []event.Kind{event.SessionArchived, event.KeyRevoked}
 
 func lifecycleCursor(k event.Kind) string { return "lifecycle/" + string(k) }
-
-// retainEvery is how often retention looks for idle sessions.
-const retainEvery = 24 * time.Hour
 
 func (l *Lifecycle) logf(format string, args ...any) {
 	if l.Logf != nil {
@@ -268,84 +259,9 @@ func RemovedOf(j queue.Job, res queue.Result, at time.Time) (e event.Event, ok b
 	return removedEvent(removedID(j), *j.Spec.Remove, j.Spec.Machine, did, failed, at), true
 }
 
-// Tick is the control loop's step: it queues what is due and, once a day,
-// archives idle sessions, if the person turned that on.
+// Tick is the control loop's step: it queues what is due.
 func (l *Lifecycle) Tick() {
 	if err := l.CatchUp(); err != nil {
 		l.logf("lifecycle.queue_failed")
 	}
-	due, err := l.Queue.RetentionDue(retainEvery)
-	if err != nil {
-		l.logf("lifecycle.retention_failed")
-		return
-	}
-	if !due {
-		return
-	}
-	n, err := l.Retain()
-	if err != nil {
-		l.logf("lifecycle.retention_failed")
-	}
-	if n > 0 {
-		l.logf("lifecycle.sessions_archived n=%d why=retention", n)
-	}
-}
-
-// Retain archives every session with no activity for the setting's days, by
-// the queue's clock, and says how many. A session with a turn or a command
-// waiting or running is left alone, and so is one somebody brought back within
-// those days. The setting off, as it is by default, archives nothing, and so
-// does a policy that cannot be read.
-func (l *Lifecycle) Retain() (n int, err error) {
-	if l.Settings == nil {
-		return 0, nil
-	}
-	p, _, err := l.Settings.Policy()
-	if err != nil {
-		return 0, err
-	}
-	idle, on := p.ArchiveIdle()
-	if !on {
-		return 0, nil
-	}
-	snap, err := l.Record.Snapshot()
-	if err != nil {
-		return 0, err
-	}
-	now := l.Queue.Now().UTC()
-	for _, s := range snap.Sessions {
-		if s.Archived != nil || s.Open || now.Sub(s.Last) < idle {
-			continue
-		}
-		did, rerr := l.retire(s, now, idle)
-		if rerr != nil && err == nil {
-			err = rerr // the others are still looked at
-		}
-		if did {
-			n++
-		}
-	}
-	return n, err
-}
-
-// retire archives s if it is still idle now that no turn can be made.
-func (l *Lifecycle) retire(s store.Session, now time.Time, idle time.Duration) (did bool, err error) {
-	err = l.Queue.Lifecycled(func() error {
-		if busy, err := l.Queue.SessionBusy(queue.DefaultTeam, s.ID); err != nil || busy {
-			return err
-		}
-		if used, err := l.Record.SessionUsedAfter(s.ID, s.LastSeq); err != nil || used {
-			return err
-		}
-		if m, err := l.Record.ArchiveOf(s.ID); err != nil || m.Seq > 0 && now.Sub(m.Time) < idle {
-			return err
-		}
-		_, changed, err := l.Record.SetArchived(event.Event{ID: queue.NewID("evt_"), Time: now, Session: s.ID, Archived: true, ArchiveWhy: event.ArchiveRetention})
-		if err != nil {
-			return err
-		}
-		did = changed
-		return l.catchUp()
-	})
-	return did, err
 }

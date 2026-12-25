@@ -272,20 +272,34 @@ func TestXProcOfflineMachineRemovesFirstWhenBack(t *testing.T) {
 	}
 }
 
-// A session idle past the owner's days is archived by control, by its own
-// clock, and its machine removes what it holds.
-func TestXProcRetentionArchivesAnIdleSession(t *testing.T) {
+// Control archives no session by itself, by its own clock, though its store
+// still holds the idle days 0.7.3 kept: the session's home and copy stay.
+func TestXProcIdleSessionIsNotArchived(t *testing.T) {
 	t.Parallel()
 	x, clock := startLife(t)
+	x.whileStopped(func() { seed073(t, x.serverHome) })
 	r := addLifeRunner(t, x, "far")
 	r.start()
-	if code, raw := x.do("PUT", "/api/v0/settings/permissions", map[string]any{"workspaces": map[string]any{"archive_idle_days": 7}}); code != 200 {
-		t.Fatalf("set archive_idle_days: %d %s", code, raw)
-	}
-	session, home, mark := r.first(t, agyOnKey(t, x))
-	moveClockOn(t, clock, 6*24*time.Hour)
+	agent := agyOnKey(t, x)
+	session, home, mark := r.first(t, agent)
 	moveClockOn(t, clock, 8*24*time.Hour)
-	r.waitRemoved(t, session, event.ArchiveRetention, home, mark)
+	moveClockOn(t, clock, 30*24*time.Hour)
+	// A turn made since shows control's loop went on under that clock.
+	code, st := x.startTurnX(map[string]any{"session": session, "prompt": "again"})
+	if code/100 != 2 {
+		t.Fatalf("the turn since: %d %+v", code, st)
+	}
+	x.waitTurnEnd(st.Turn, "completed")
+	for _, e := range lifeEvents(t, x, session) {
+		if e.Kind == event.SessionArchived || e.Kind == event.FilesRemoved {
+			t.Errorf("an idle session: %s", e.Kind)
+		}
+	}
+	for _, p := range []string{home, mark} {
+		if _, err := os.Stat(r.reach(t, p)); err != nil {
+			t.Errorf("an idle session's file: %v", err)
+		}
+	}
 }
 
 // Removing a saved agent removes its own home on each machine it ran on, and

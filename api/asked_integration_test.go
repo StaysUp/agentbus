@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
@@ -1050,22 +1051,19 @@ func TestAskPolicyFromPermissions(t *testing.T) {
 		{"DELETE", "/api/v0/agents/a_x", ""},
 		// The settings: a turn token reads them but never writes them (O2.3).
 		{"PUT", "/api/v0/settings/permissions", `{"forbid":[]}`},
-		{"PUT", "/api/v0/settings/instructions", `{"text":"x"}`},
 	} {
 		if code, out := as(t, e, tok, r[0], r[1], r[2]); code != 403 || !strings.Contains(out, "takes an API key") && !strings.Contains(out, " forbid permissions") {
 			t.Errorf("%s %s: %d %s, want 403", r[0], r[1], code, out)
 		}
 	}
-	for _, path := range []string{"/api/v0/settings/permissions", "/api/v0/settings/instructions"} {
+	for _, path := range []string{"/api/v0/settings/permissions"} {
 		if code, out := as(t, e, tok, "GET", path, ""); code != 200 {
 			t.Errorf("GET %s: %d %s, want 200", path, code, out)
 		}
 	}
 
-	// Phase 2: the asked "child" runs once the asker's turn ends, under the
-	// file as it is then: a cost cap. Its own token reads and renames within
+	// Phase 2: the asked "child" runs once the asker's turn ends. Its own token reads and renames within
 	// its tree, and reaches nothing outside it.
-	write("[limits]\nmax_cost_usd_per_tree = 0.25\n")
 	release(dir, "root")
 	child := tokenOf(t, dir, "child")
 	// Another tree: a session the person started on their own, in its own
@@ -1103,29 +1101,20 @@ func TestAskPolicyFromPermissions(t *testing.T) {
 			t.Errorf("%s: %d %s, want 403 with %q", tc.name, code, out, tc.want)
 		}
 	}
-	// A cost cap: once the tree has spent it, asking stops; 0 is off. A
-	// retry of a request already made still gets its job.
+	// No cost stops asking (the cap went in 0.7.4), and a retry of a request
+	// already made gets its job.
 	const keyed = `{"agent":"claude","prompt":"quick","idempotency_key":"k-cost"}`
 	first := ask(t, e, child, keyed)
-	cost := 0.30
+	cost := 1000.0
 	if _, _, err := e.store.Append(event.Event{ID: "evt_cost", Kind: event.ModelResponded, Time: time.Now().UTC(),
 		Session: root.Session, Turn: root.Turn, Exchange: "x-cost", Status: 200, CostUSD: &cost}); err != nil {
 		t.Fatal(err)
 	}
-	// A session in its reach, so the refusal is the cost cap's: the cap is
-	// checked where the job is made, after the reach.
-	inReach := `{"session":"` + first.Session + `","agent":"claude","prompt":"quick"}`
-	code, out = as(t, e, child, "POST", "/api/v0/turns", inReach)
-	if code != 403 || !strings.Contains(out, "(Cost per request tree in Settings, Limits)") || !strings.Contains(out, "$0.30") {
-		t.Errorf("past the cost cap: %d %s", code, out)
+	if code, out := as(t, e, child, "POST", "/api/v0/turns", `{"session":"`+first.Session+`","agent":"claude","prompt":"quick"}`); code != 202 {
+		t.Errorf("asking in a tree that has cost a lot: %d %s", code, out)
 	}
 	if again := ask(t, e, child, keyed); !again.Existing || again.Turn != first.Turn {
-		t.Errorf("a retry past the cost cap: %+v, want turn %s again", again, first.Turn)
-	}
-	// The cap turned off while the child runs reaches the next turn only.
-	write("[limits]\nmax_cost_usd_per_tree = 0\n")
-	if code, out := as(t, e, child, "POST", "/api/v0/turns", inReach); code != 403 || !strings.Contains(out, "Cost per request tree") {
-		t.Errorf("a cap turned off mid-turn reached the running turn: %d %s", code, out)
+		t.Errorf("a retry: %+v, want turn %s again", again, first.Turn)
 	}
 	for _, p := range []string{"root", "child"} {
 		release(dir, p)
@@ -1300,19 +1289,14 @@ func TestAskedAgentReadsTheAskersChanges(t *testing.T) {
 	release(dir, "child")
 }
 
-// A delivery past a cap is refused, and the record says so (his rule,
-// 2026-11-28; Codex review t_58b5f94f2ace24d3, P1). A delivered turn is a turn
-// its on's maker asked for, so it is held to the maker's tree's cap: with the
-// tree past its cost cap, the parent's two ons over its own session, into two
-// sessions of its own, deliver nothing, and delivery.refused in each says why.
-// (The count caps that refused it before 0.6.11 are retired.)
-func TestDeliveryPastACapIsRefusedOnTheRecord(t *testing.T) {
+// A delivery that cannot be made is refused, and the record says so. A
+// delivered turn runs on the agent of the session it goes to: with that agent
+// removed, the parent's two ons over its own session, into two sessions of its
+// own, deliver nothing, and delivery.refused in each says why. Until 0.7.4 the
+// refusal here was the cost cap's; what the tree has cost is no reason now.
+func TestDeliveryRefusedIsOnTheRecord(t *testing.T) {
 	t.Parallel()
-	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
-	if err := os.WriteFile(perm, []byte("[limits]\nmax_cost_usd_per_tree = 0.25\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	e, dir := askEnvWith(t, perm)
+	e, dir := askEnv(t)
 	p := e.firstTurn(t, gitRepo(t), "claude", "parent", true)
 	ptok := tokenOf(t, dir, "parent")
 	var into []string
@@ -1342,7 +1326,9 @@ func TestDeliveryPastACapIsRefusedOnTheRecord(t *testing.T) {
 		}
 		into = append(into, sc.Session)
 	}
-	spent := 0.30
+	const removed = "agent Gone was removed"
+	gone := func(ids.SessionID, queue.Spec) (queue.Spec, string, error) { return queue.Spec{}, removed, nil }
+	spent := 1000.0
 	if _, _, err := e.store.Append(event.Event{ID: "evt_cost_parent", Kind: event.ModelResponded, Time: time.Now().UTC(),
 		Session: p.Session, Turn: p.Turn, Exchange: "x-cost", Status: 200, CostUSD: &spent}); err != nil {
 		t.Fatal(err)
@@ -1367,7 +1353,7 @@ func TestDeliveryPastACapIsRefusedOnTheRecord(t *testing.T) {
 		if _, _, err := jobs.RecordTurnEnds(e.q, e.store, nil, time.Now().Add(time.Hour), 200); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := e.q.FireWatchOns(queue.DefaultTeam, recordReader(e.store), nil, nil, nil); err != nil {
+		if _, err := e.q.FireWatchOns(queue.DefaultTeam, recordReader(e.store), nil, nil, gone); err != nil {
 			t.Fatal(err)
 		}
 		if code, out := as(t, e, token, "GET", "/api/v0/sessions/"+into[1]+"/events", ""); code == 200 && strings.Contains(out, `"kind":"delivery.refused"`) {
@@ -1377,11 +1363,11 @@ func TestDeliveryPastACapIsRefusedOnTheRecord(t *testing.T) {
 	})
 	for _, s := range into {
 		if d := delivered(s); len(d) != 0 {
-			t.Fatalf("into %s: %+v, want none past the cost cap", s, d)
+			t.Fatalf("into %s: %+v, want none, its agent removed", s, d)
 		}
 	}
-	if !strings.Contains(why, "(Cost per request tree in Settings, Limits)") || !strings.Contains(why, `"turn":"`+p.Turn+`"`) {
-		t.Fatalf("the refusal on the record: %q, want the cost cap and the parent's turn as the work", why)
+	if !strings.Contains(why, removed) || !strings.Contains(why, `"turn":"`+p.Turn+`"`) {
+		t.Fatalf("the refusal on the record: %q, want the removed agent and the parent's turn as the work", why)
 	}
 }
 

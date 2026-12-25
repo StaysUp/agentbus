@@ -448,7 +448,7 @@ func TestQueueWritesRefuseRevokedChain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	liveOn, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: "s_watched"}, "s_to", OnReportDone, "", Maker{Key: beside.ID}, nil, 0)
+	liveOn, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: "s_watched"}, "s_to", OnReportDone, "", Maker{Key: beside.ID}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -494,10 +494,10 @@ func TestQueueWritesRefuseRevokedChain(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: "s_new"}, "s_to", OnReportDone, "", Maker{Key: child.ID}, nil, 0); !errors.Is(err, ErrTreeRevoked) {
+	if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: "s_new"}, "s_to", OnReportDone, "", Maker{Key: child.ID}, 0); !errors.Is(err, ErrTreeRevoked) {
 		t.Errorf("RegisterWatchOn (new, revoked key): %v, want ErrTreeRevoked", err)
 	}
-	if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: "s_watched"}, "s_to", OnReportDone, "idem-revoked", Maker{Key: child.ID}, nil, 0); !errors.Is(err, ErrTreeRevoked) {
+	if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: "s_watched"}, "s_to", OnReportDone, "idem-revoked", Maker{Key: child.ID}, 0); !errors.Is(err, ErrTreeRevoked) {
 		t.Errorf("RegisterWatchOn (existing + idem key, revoked key): %v, want ErrTreeRevoked", err)
 	}
 	if err := q.RemoveOnBy(DefaultTeam, liveOn.ID, child.ID); !errors.Is(err, ErrTreeRevoked) {

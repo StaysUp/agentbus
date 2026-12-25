@@ -544,9 +544,10 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	// 107 with GET and PATCH /api/v0/keys/{id}, GET /api/v0/keys/me and GET
 	// /api/v0/keys/{id}/made (0.7.3): a key read, changed, and what it made,
 	// which start no turn. 108 with GET /api/v0/costs (0.7.3), a read of
-	// what work cost, which starts no turn.
-	if len(ops) != 108 {
-		t.Errorf("%d endpoints, want 108: %v", len(ops), ops)
+	// what work cost, which starts no turn. 106 without GET and PUT
+	// /api/v0/settings/instructions (0.7.4), whose setting is gone.
+	if len(ops) != 106 {
+		t.Errorf("%d endpoints, want 106: %v", len(ops), ops)
 	}
 	for _, want := range []string{"POST /api/v0/turns", "GET /api/v0/turns", "GET /api/v0/turns/{id}", "POST /api/v0/turns/{id}/stop",
 		"GET /api/v0/turns/{id}/diff", "GET /api/v0/workspaces/{id}/changes", "POST /api/v0/workspaces/{id}/apply",
@@ -938,7 +939,7 @@ func TestOpenAPIPolicyBodyRequiresNoKey(t *testing.T) {
 		if got, want := slices.Sorted(maps.Keys(body.Properties)), slices.Sorted(maps.Keys(reply.Properties)); !slices.Equal(got, want) {
 			t.Errorf("%s body has the keys %v, the reply has %v", method, got, want)
 		}
-		for _, in := range []string{`{}`, `{"ask":["git commit"],"forbid":["git push"]}`, `{"limits":{"max_cost_usd_per_tree":5}}`} {
+		for _, in := range []string{`{}`, `{"ask":["git commit"],"forbid":["git push"]}`, `{"context":{"history_budget":0.3}}`} {
 			var sent, got any
 			if err := json.Unmarshal([]byte(in), &sent); err != nil {
 				t.Fatal(err)

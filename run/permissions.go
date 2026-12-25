@@ -52,8 +52,7 @@ func (e *Engine) policy() (settings.Policy, error) {
 }
 
 // settingsNow is what a turn starts under, read at one moment: the policy,
-// its folders resolved as policy resolves them, the instructions before
-// {session} is filled in, and the settings version. No store gives every
+// its folders resolved as policy resolves them, and the settings version. No store gives every
 // default, at version 0.
 // settingsFor is the settings turn t runs under: the ones control took for it
 // when its attempt started, or, for a turn whose token this engine mints,
@@ -77,7 +76,7 @@ func (e *Engine) settingsFor(t turn) (settings.Snapshot, error) {
 
 func (e *Engine) settingsNow() (settings.Snapshot, error) {
 	if e.cfg.Settings == nil {
-		return settings.Snapshot{Policy: settings.DefaultPolicy(), Instructions: settings.DefaultInstructions,
+		return settings.Snapshot{Policy: settings.DefaultPolicy(),
 			HistoryBudget: settings.DefaultHistoryBudget}, nil
 	}
 	s, err := settings.Read(e.cfg.Settings)

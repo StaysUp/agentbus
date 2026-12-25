@@ -14,49 +14,27 @@ func TestDBReadOneTransaction(t *testing.T) {
 	dir := t.TempDir()
 	a := openTestDB(t, dir)
 	b := openTestDB(t, dir)
-	for _, tc := range []struct {
-		name string
-		read func() (string, int64, error)
-	}{
-		{"instructions", func() (string, int64, error) {
-			text, _, rev, err := a.InstructionsAt()
-			return text, rev, err
-		}},
-		{"policy", func() (string, int64, error) {
-			p, _, rev, err := a.PolicyAt()
-			return string(policyVersion(p)), rev, err
-		}},
-	} {
-		text0, _, rev0, _ := a.InstructionsAt()
-		p0, _, _, _ := a.PolicyAt()
-		want := text0
-		if tc.name == "policy" {
-			want = string(policyVersion(p0))
+	_, v0, rev0, err := a.PolicyAt()
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterVersionRead = func() {
+		afterVersionRead = nil // b's own write reads the state too
+		if _, _, err := b.SetPolicy(Policy{Forbid: []string{"written in between"}}, Any); err != nil {
+			t.Error(err)
 		}
-		afterVersionRead = func() {
-			afterVersionRead = nil // b's own write reads the state too
-			if _, err := b.SetInstructions(tc.name+" written in between", Any); err != nil {
-				t.Error(err)
-			}
-			cost := 9.0
-			p := Policy{}
-			p.Limits.MaxCostUSDPerTree = &cost
-			if _, _, err := b.SetPolicy(p, Any); err != nil {
-				t.Error(err)
-			}
-		}
-		got, rev, err := tc.read()
-		afterVersionRead = nil
-		if err != nil {
-			t.Fatal(err)
-		}
-		if rev != rev0 || got != want {
-			t.Fatalf("%s: read %q at settings version %d; that version held %q at %d", tc.name, got, rev, want, rev0)
-		}
-		// The write is there for the next read.
-		if _, _, rev, _ := a.InstructionsAt(); rev <= rev0 {
-			t.Fatalf("%s: the write in between is missing: version %d", tc.name, rev)
-		}
+	}
+	_, v, rev, err := a.PolicyAt()
+	afterVersionRead = nil
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rev != rev0 || v != v0 {
+		t.Fatalf("read %q at settings version %d; that version held %q at %d", v, rev, v0, rev0)
+	}
+	// The write is there for the next read.
+	if _, _, rev, _ := a.PolicyAt(); rev <= rev0 {
+		t.Fatalf("the write in between is missing: version %d", rev)
 	}
 }
 
@@ -74,16 +52,13 @@ func TestRemoteRevision(t *testing.T) {
 		body string
 		want int64
 	}{
-		{`{"permissions":{},"permissions_version":"p","instructions":"hi","instructions_version":"i","settings_version":7}`, 7},
-		{`{"permissions":{},"permissions_version":"p","instructions":"hi","instructions_version":"i","settings_version":0}`, 0},
-		{`{"permissions":{},"permissions_version":"p","instructions":"hi","instructions_version":"i"}`, NoRevision},
+		{`{"permissions":{},"permissions_version":"p","settings_version":7}`, 7},
+		{`{"permissions":{},"permissions_version":"p","settings_version":0}`, 0},
+		{`{"permissions":{},"permissions_version":"p"}`, NoRevision},
 	} {
 		body = tc.body
 		if _, _, rev, err := PolicyAt(r); err != nil || rev != tc.want {
 			t.Errorf("PolicyAt of %s: %d %v, want %d", tc.body, rev, err, tc.want)
-		}
-		if _, _, rev, err := InstructionsAt(r); err != nil || rev != tc.want {
-			t.Errorf("InstructionsAt of %s: %d %v, want %d", tc.body, rev, err, tc.want)
 		}
 	}
 }

@@ -116,8 +116,7 @@ func (s *Server) attemptJob(msg string) (queue.Job, run.Grant, bool) {
 	// Everything the grant says of the turn is read from its job and attempt,
 	// the one copy, by the one function that builds a turn's grant: its owner,
 	// its mode, its place in the request tree (the tree the job recorded when
-	// it was made, the same fact the caps count by), and the rules it took
-	// when it started.
+	// it was made), and the rules it took when it started.
 	return j, TurnGrant(j, a), true
 }
 

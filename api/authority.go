@@ -22,7 +22,7 @@ package api
 // Where a turn reaches is still its mode's until 0.7.4 (agentLimits): a
 // Direct turn reaches every workspace, a Copy or Sandbox turn its own
 // workspace and the workspaces its session made, and never applies. A turn
-// is also held to the owner's command and tool rules and the cost cap, by
+// is also held to the owner's command and tool rules, by
 // the rules it took when it started (rulesOf), the same rules its commands
 // and tools are held to at the gateway, so a change of the permissions
 // applies from the turn after (O2.4).
@@ -309,9 +309,8 @@ type limits interface {
 	// it makes. ok false has answered.
 	ask(a *API, w http.ResponseWriter, rules settings.Policy, body *TurnRequest) (links queue.Links, ok bool)
 	// watch checks a POST /api/v0/ons body, and gives the session the
-	// replies go to, who made the on, and whether its deliveries are held to
-	// the caller's caps. ok false has answered.
-	watch(a *API, w http.ResponseWriter, body *OnRequest) (to string, maker queue.Maker, held bool, ok bool)
+	// replies go to and who made the on. ok false has answered.
+	watch(a *API, w http.ResponseWriter, body *OnRequest) (to string, maker queue.Maker, ok bool)
 	// removeOn checks the grant may remove on id. ok false has answered.
 	removeOn(a *API, w http.ResponseWriter, id string) bool
 	// machines is the machine reach of the grant, for what is a machine's
@@ -335,12 +334,12 @@ func (noLimits) gated() bool                           { return false }
 func (noLimits) ask(*API, http.ResponseWriter, settings.Policy, *TurnRequest) (queue.Links, bool) {
 	return queue.Links{}, true
 }
-func (noLimits) watch(_ *API, w http.ResponseWriter, body *OnRequest) (string, queue.Maker, bool, bool) {
+func (noLimits) watch(_ *API, w http.ResponseWriter, body *OnRequest) (string, queue.Maker, bool) {
 	if body.Session == "" {
 		writeError(w, http.StatusBadRequest, "session is required: where to deliver the replies")
-		return "", queue.Maker{}, false, false
+		return "", queue.Maker{}, false
 	}
-	return body.Session, queue.Maker{}, false, true
+	return body.Session, queue.Maker{}, true
 }
 func (noLimits) removeOn(*API, http.ResponseWriter, string) bool { return true }
 func (noLimits) machines(*API) (machineReach, error)             { return machineReach{every: true}, nil }
@@ -445,17 +444,17 @@ func (l agentLimits) inReach(w http.ResponseWriter, s string) bool {
 
 // watch: an agent may watch a session in its reach (limit 1), its own too,
 // and have the replies delivered to a session in its reach, its own when the
-// body names none. Registering it is free; each turn it delivers is held to
-// its caps as work its turn asked for (queue/asked.go, deliverResult).
-func (l agentLimits) watch(a *API, w http.ResponseWriter, body *OnRequest) (string, queue.Maker, bool, bool) {
+// body names none. Registering it is free; each turn it delivers is work
+// its turn asked for (queue/asked.go, deliverResult).
+func (l agentLimits) watch(a *API, w http.ResponseWriter, body *OnRequest) (string, queue.Maker, bool) {
 	to := body.Session
 	if to == "" {
 		to = l.g.Session
 	}
 	if !l.inReach(w, body.Filter.Session) || !l.inReach(w, to) {
-		return "", queue.Maker{}, false, false
+		return "", queue.Maker{}, false
 	}
-	return to, queue.Maker{Session: l.g.Session, Turn: l.g.Turn}, true, true
+	return to, queue.Maker{Session: l.g.Session, Turn: l.g.Turn}, true
 }
 
 // removeOn: an agent removes an on its own turn made, or one that delivers to

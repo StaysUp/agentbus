@@ -689,7 +689,7 @@ func TestTurnsAhead(t *testing.T) {
 	first := job(t, q, "")
 	mk := func() Job {
 		c.add(time.Millisecond)
-		j, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Session: ids.SessionID(first.Session), Prompt: "next"}, Links{}, Limits{}, nil)
+		j, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Session: ids.SessionID(first.Session), Prompt: "next"}, Links{}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

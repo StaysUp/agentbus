@@ -2,8 +2,6 @@ package run
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -52,16 +50,11 @@ func TestIDScanner(t *testing.T) {
 // Every turn of a session gets the same instructions, naming that session,
 // through the agent's own instruction flag and never inside the prompt: own
 // replay and the vendor's prompt cache need the text the same on every turn.
-// The default names the session and the turn's mode, and points to the tools
+// It names the session and the turn's mode, and points to the tools
 // and the guide for the rest.
-func TestInstructionsDefault(t *testing.T) {
-	e := &Engine{}
-	got, err := e.instructions("abc")
-	if err != nil {
-		t.Fatal(err)
-	}
-	got = withTurn(got, settings.ModeCopy, true)
-	want := "You work through AgentBus, in session abc. " + settings.ModeText(settings.ModeCopy) + "\n" + settings.ToolsText()
+func TestTurnText(t *testing.T) {
+	got := turnText("abc", settings.ModeCopy, true)
+	want := "You work through AgentBus, in session abc. " + modeText(settings.ModeCopy) + "\n" + toolsText
 	if got != want {
 		t.Fatalf("instructions\n got %q\nwant %q", got, want)
 	}
@@ -88,11 +81,7 @@ func TestInstructionsDefault(t *testing.T) {
 // may apply ([agent_api] apply) is no input of the text: the guide and
 // call_api say it, so the text is the same with it on or off, and never
 // offers applying or says the turn cannot.
-func TestInstructionsFollowMode(t *testing.T) {
-	base, err := (&Engine{}).instructions("abc")
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestTurnTextFollowsMode(t *testing.T) {
 	for _, tc := range []struct {
 		mode      string
 		say, deny []string
@@ -105,7 +94,7 @@ func TestInstructionsFollowMode(t *testing.T) {
 			[]string{"Direct", "at once", "folder itself"}},
 	} {
 		for _, tools := range []bool{true, false} {
-			got := withTurn(base, tc.mode, tools)
+			got := turnText("abc", tc.mode, tools)
 			for _, s := range tc.say {
 				if !strings.Contains(got, s) {
 					t.Errorf("%s, tools %v: lacks %q:\n%s", tc.mode, tools, s, got)
@@ -125,66 +114,6 @@ func TestInstructionsFollowMode(t *testing.T) {
 				t.Errorf("%s, tools %v: %d lines:\n%s", tc.mode, tools, n+1, got)
 			}
 		}
-	}
-}
-
-// Two turns of one session get the same text, byte for byte, read from the
-// store each time: own replay and the vendor's prompt cache rely on it.
-func TestInstructionsSameAcrossTurns(t *testing.T) {
-	e := &Engine{cfg: Config{Settings: settings.NewFiles(t.TempDir())}}
-	turn := func() string {
-		got, err := e.instructions("s1")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return joinText(agentText("Reviewer", "Reviews Go changes."), withTurn(got, settings.ModeSandbox, true))
-	}
-	if first, second := turn(), turn(); first != second || !strings.Contains(first, "in session s1") {
-		t.Errorf("turns differ:\n%q\n%q", first, second)
-	}
-}
-
-// instructions.md is the text: {session} filled in, trailing space cut; an
-// empty file gives none; a missing one the default; one that cannot be used
-// is an error that names no path.
-func TestInstructionsFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), settings.InstructionsFile)
-	e := &Engine{cfg: Config{Settings: settings.NewFiles(filepath.Dir(path))}}
-	if got, err := e.instructions("s1"); err != nil || !strings.Contains(got, "in session s1") || !strings.Contains(withTurn(got, settings.ModeCopy, true), "Your mode is Copy") {
-		t.Fatalf("missing: %q %v", got, err)
-	}
-	for _, tc := range []struct{ file, want string }{
-		{"Be brief. Session {session}.\n\n", "Be brief. Session s1."},
-		{"", ""},
-		{"  \n", ""},
-	} {
-		if err := os.WriteFile(path, []byte(tc.file), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if got, err := e.instructions("s1"); err != nil || got != tc.want {
-			t.Errorf("%q: %q %v, want %q", tc.file, got, err, tc.want)
-		}
-	}
-	for _, tc := range []struct{ file, want string }{
-		{strings.Repeat("a", settings.MaxInstructions+1), "over 64 KiB"},
-		{"a\x00b", "NUL"},
-		{"a\xffb", "UTF-8"},
-	} {
-		if err := os.WriteFile(path, []byte(tc.file), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := e.instructions("s1"); err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), path) {
-			t.Errorf("%.20q: %v, want %q", tc.file, err, tc.want)
-		}
-	}
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(path+".gone", path); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.instructions("s1"); err == nil || !strings.Contains(err.Error(), "link") {
-		t.Errorf("a dangling link: %v", err)
 	}
 }
 

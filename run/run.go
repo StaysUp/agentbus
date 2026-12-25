@@ -183,11 +183,10 @@ type Config struct {
 	// OutputGrace is how long a run waits for its child's output after the
 	// child exits. Zero means OutputGrace.
 	OutputGrace time.Duration
-	// Settings hold the policy and the instructions every turn gets, read at
-	// the start of every turn. Nil gives every turn the defaults.
+	// Settings hold the policy, read at the start of every turn. Nil gives every turn the defaults.
 	Settings settings.Store
 	// Protect are files no turn may edit: the data folder's policy,
-	// instructions, saved agents and tokens.
+	// saved agents and tokens.
 	Protect []string
 	// Homes, when set, is the folder that holds a home of its own for each
 	// session: <Homes>/<session>, made empty at the session's first turn,
@@ -1165,18 +1164,12 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		}
 	}()
 	// The person's settings, read for every turn at one moment, before
-	// anything is stored: the policy, the instructions and the settings
-	// version the turn records. A policy that cannot be used stops the
-	// turn: it never runs without it. Instructions that cannot be used stop
-	// it too.
+	// anything is stored: the policy and the settings version the turn
+	// records. A policy that cannot be used stops the turn: it never runs
+	// without it.
 	snap, err := e.settingsFor(t)
 	if err != nil {
-		reason := "permissions_file"
-		var se *settings.Error
-		if errors.As(err, &se) && se.Setting == "instructions" {
-			reason = "instructions_file"
-		}
-		return nil, e.unusable(t.harness, reason, err)
+		return nil, e.unusable(t.harness, "permissions_file", err)
 	}
 	// Only a Sandbox turn runs under the person's allow and ask lists: they
 	// are what Sandbox adds. Every other turn (Copy, Direct) runs under
@@ -1189,9 +1182,6 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		snap.Policy, snap.PolicyVersion = settings.NoRules(snap.Policy)
 	}
 	perm := snap.Policy
-	// Its saved agent's name and description head the instructions, so
-	// they reach the agent wherever the instructions do.
-	hint := joinText(agentText(t.agentName, t.agentDescription), e.fillInstructions(snap.Instructions, t.session))
 	baseURL := e.cfg.BaseURL + "/s/" + t.session + "/t/" + t.id
 	if e.cfg.Wire == nil {
 		return nil, refuse(http.StatusNotFound, "this service starts no turns")
@@ -1465,7 +1455,8 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	case t.copy:
 		mode = settings.ModeCopy
 	}
-	hint = withTurn(hint, mode, tools)
+	// Its saved agent's name and role come first, then the turn's own facts.
+	hint := joinText(agentText(t.agentName, t.agentDescription), turnText(t.session, mode, tools))
 	// Every walled turn is told where its scratch files go: the shared /tmp
 	// is not writable in the wall, and its own temp folder is.
 	if t.walled {
@@ -1530,7 +1521,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	}
 	// The tool server gives its own instructions when the agent connects.
 	if tools {
-		text := settings.ToolServerInstructions()
+		text := ToolServerInstructions
 		added = append(added, event.Added{Kind: event.AddedMCPInstructions, Bytes: len(text), Text: text})
 	}
 	w, why := writesFor(h, t.folder, perm, e.cfg.Protect)

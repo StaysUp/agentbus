@@ -144,7 +144,7 @@ func (a *API) registerOn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := callerOf(r)
-	to, maker, held, ok := c.limits.watch(a, w, &body)
+	to, maker, ok := c.limits.watch(a, w, &body)
 	if !ok {
 		return
 	}
@@ -170,14 +170,7 @@ func (a *API) registerOn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// The delivered turns are held to the caps of the turn that made the on,
-	// its cost cap among them; an API key's are held to none.
-	var budget *queue.Limits
-	if held {
-		lim := queueLimits(c.rules)
-		budget = &lim
-	}
-	on, err := a.cfg.Queue.RegisterWatchOn(queue.DefaultTeam, body.Event, queue.OnFilter{Session: body.Filter.Session}, to, body.Report, body.IdempotencyKey, maker, budget, a.cfg.Store.Last())
+	on, err := a.cfg.Queue.RegisterWatchOn(queue.DefaultTeam, body.Event, queue.OnFilter{Session: body.Filter.Session}, to, body.Report, body.IdempotencyKey, maker, a.cfg.Store.Last())
 	switch {
 	case writeRevoked(w, err):
 		return
@@ -205,7 +198,7 @@ func (a *API) registerOn(w http.ResponseWriter, r *http.Request) {
 // each end, once, and nothing else registers it. A session an API key
 // opens reports nowhere new: the person watches it. The on is the opening
 // turn's, as POST /api/v0/ons would make it: its maker is that turn, its
-// delivered turns are held to that turn's caps, and that turn may remove it.
+// delivered turns are work that turn asked for, and that turn may remove it.
 // Its key is the session's, so a retried POST /api/v0/sessions makes no second
 // on, and does not make again one the opener removed.
 //
@@ -256,13 +249,13 @@ func (a *API) reportToAsker(session string, c *caller) error {
 }
 
 // reportBack registers the on over session that delivers its turns' ends to
-// asker's session, made by asker's turn and held to its caps, under key.
+// asker's session, made by asker's turn, under key.
 func (a *API) reportBack(session, report, key string, c *caller, asker *event.Origin) error {
 	if a.cfg.Queue == nil {
 		return nil
 	}
 	o := a.reportBackOn(session, report, key, c, asker)
-	_, err := a.cfg.Queue.RegisterWatchOn(queue.DefaultTeam, o.Event, o.Filter, o.To, o.Report, o.Key, o.Maker, o.Budget, o.From)
+	_, err := a.cfg.Queue.RegisterWatchOn(queue.DefaultTeam, o.Event, o.Filter, o.To, o.Report, o.Key, o.Maker, o.From)
 	if errors.Is(err, queue.ErrKeyConflict) {
 		// The session's on is already there with another report: one made
 		// before 0.6.11, which reports every turn. A retry keeps it.
@@ -280,9 +273,8 @@ func (a *API) reportBack(session, report, key string, c *caller, asker *event.Or
 // reportBackOn is reportBack's on, as the queue writes it: by
 // RegisterWatchOn, or in a first turn's job write (firstTurn).
 func (a *API) reportBackOn(session, report, key string, c *caller, asker *event.Origin) queue.WatchOnRequest {
-	lim := queueLimits(c.rules)
 	return queue.WatchOnRequest{Event: queue.OnTurnCompleted, Filter: queue.OnFilter{Session: session}, To: asker.Session, Report: report,
-		Key: key, Maker: queue.Maker{Session: asker.Session, Turn: asker.Turn}, Budget: &lim, From: a.cfg.Store.Last()}
+		Key: key, Maker: queue.Maker{Session: asker.Session, Turn: asker.Turn}, From: a.cfg.Store.Last()}
 }
 
 // GET /api/v0/ons: the ons still waiting to react, oldest first, the ones the

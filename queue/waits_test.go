@@ -40,7 +40,7 @@ func settledAsks(t *testing.T, q *Queue, into, turn string, n int) {
 			t.Fatal(err)
 		}
 		o, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: s}, into, OnReportDone, "",
-			Maker{Session: into, Turn: turn}, &testLimits, 0)
+			Maker{Session: into, Turn: turn}, 0)
 		if err != nil {
 			t.Fatal(err)
 		}

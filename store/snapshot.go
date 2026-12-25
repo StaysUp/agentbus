@@ -33,7 +33,7 @@ type Session struct {
 	Client  string    `json:"client" doc:"The harness, from its latest event that named one."`
 	Folder  string    `json:"folder" doc:"From the session's latest turn.started or run that names one, passing over a turn with no model. Empty for a session no such run started."`
 	Started time.Time `json:"started"`
-	Last    time.Time `json:"last" doc:"The time of the session's last activity: its latest event, such as a turn's or a model call's. A rename, an archive or bringing it back, a change of its agent, a stored preview and the removal of its files are no activity. [workspaces] archive_idle_days counts from this time; a session brought back from an archive also stays that many days from then."`
+	Last    time.Time `json:"last" doc:"The time of the session's last activity: its latest event, such as a turn's or a model call's. A rename, an archive or bringing it back, a change of its agent, a stored preview and the removal of its files are no activity."`
 	Open    bool      `json:"open" doc:"A run's child for this session is running: a run.started without its run.ended."`
 	Turns   int       `json:"turns"`
 	// FirstAgent and FirstAgentID are agent and agent_id, kept for clients
@@ -72,7 +72,7 @@ type Session struct {
 	// nil when it is not archived (never archived, or the latest un-archived
 	// it). An archive hides the session from the default list, and each
 	// machine removes its home and copy (jobs/lifecycle.go).
-	Archived *time.Time `json:"archived,omitempty" doc:"When the session was archived, by PATCH archived:true or by retention; absent when not archived. The list hides archived sessions unless archived=true. Its home and copy are removed; a message to it brings it back."`
+	Archived *time.Time `json:"archived,omitempty" doc:"When the session was archived, by PATCH archived:true; absent when not archived. The list hides archived sessions unless archived=true. Its home and copy are removed; a message to it brings it back."`
 	// Workspace is where the session's turns run, and Sandbox is that
 	// workspace's mode, folded in so a list need not read each workspace. The
 	// workspace is the one the session's turn.started events name, or the
@@ -274,17 +274,6 @@ func (s *Store) OpenSessionsIn(ws ids.WorkspaceID, except string) (bool, error) 
 	return open, nil
 }
 
-// SessionUsedAfter says whether session has an activity after seq: any event
-// of it the session list counts as one (activitySQL).
-func (s *Store) SessionUsedAfter(session string, seq int64) (bool, error) {
-	var used bool
-	err := s.r.QueryRow(`SELECT EXISTS (SELECT 1 FROM events WHERE session = ? AND seq > ? AND kind NOT IN `+notActivity+`)`, session, seq).Scan(&used)
-	if err != nil {
-		return false, fmt.Errorf("store: read activity: %w", err)
-	}
-	return used, nil
-}
-
 // titleOf is the title text gives: a rename's as it is, a first message's
 // (first true) on one line, each run of spaces, line breaks and other
 // control characters made one space, as a rename must be.
@@ -349,33 +338,4 @@ func decodeList(s string) []string {
 		return nil
 	}
 	return out
-}
-
-// CostOfTurns sums cost_usd over the model.responded events of the turns
-// named, each counted once: what a request tree has cost, by its turns
-// (queue.CostReader). A session's other turns are not in it.
-func (s *Store) CostOfTurns(turns []string) (float64, error) {
-	seen := map[string]bool{}
-	var args []any
-	for _, id := range turns {
-		if id == "" || seen[id] {
-			continue
-		}
-		seen[id] = true
-		args = append(args, id)
-	}
-	var cost float64
-	// SQLite takes at most 32766 variables, so a large tree is summed in parts.
-	for len(args) > 0 {
-		part := args[:min(len(args), 500)]
-		args = args[len(part):]
-		var c float64
-		err := s.r.QueryRow(`SELECT COALESCE(SUM(json_extract(data, '$.cost_usd')), 0) FROM events
-			WHERE kind = 'model.responded' AND turn IN (?`+strings.Repeat(",?", len(part)-1)+`)`, part...).Scan(&c)
-		if err != nil {
-			return 0, fmt.Errorf("store: sum cost: %w", err)
-		}
-		cost += c
-	}
-	return cost, nil
 }

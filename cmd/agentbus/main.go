@@ -769,7 +769,7 @@ func start(c config) (*service, error) {
 	// newKey is the first API key's value when this start made it: up shows
 	// it once (run), and keeps it nowhere else in memory after.
 	var newKey string
-	// The settings: the policy and the instructions every turn gets. up and
+	// The settings: the policy every turn runs under. up and
 	// server keep them in settings.db in the data folder, reached only through
 	// the API. A runner reads the server's, through the runner protocol, so
 	// every runner follows one policy.
@@ -1612,10 +1612,10 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 		}
 	}
 	// The life of sessions' and agents' files: archives and removed agents
-	// queue their removals, and idle sessions are archived (jobs/lifecycle.go).
+	// queue their removals (jobs/lifecycle.go).
 	var life *jobs.Lifecycle
 	if s.store != nil {
-		life = &jobs.Lifecycle{Queue: s.queue, Record: s.store, Settings: s.settings, Logf: svcLog.Printf}
+		life = &jobs.Lifecycle{Queue: s.queue, Record: s.store, Logf: svcLog.Printf}
 	}
 	go func() {
 		defer close(s.sweepDone)

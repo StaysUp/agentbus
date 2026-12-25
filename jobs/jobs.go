@@ -282,7 +282,7 @@ type Config struct {
 	// Packages are those of this release: the one an agent was made from says
 	// how to install what it needs. Nil has none.
 	Packages *packages.Set
-	// Settings are the policy and the instructions a runner reads for each
+	// Settings are the policy a runner reads for each
 	// turn (GET /api/v0/runner/settings). Nil sends the defaults.
 	Settings settings.Store
 	// Blobs is the control plane's blob store (blobs.go). Nil keeps none.
@@ -393,9 +393,6 @@ func New(cfg Config) (*Server, error) {
 		// What is applied and what is appliable is the record's: the queue
 		// reads it there, never from its own job rows.
 		cfg.Queue.ReadAppliedWith(rec.Applied)
-		// What a request tree has cost is the record's, by its turns: the
-		// queue's cost cap reads it there when it makes a job.
-		cfg.Queue.ReadCostWith(rec.CostOfTurns)
 		// Whether a workspace was used since the event that queued its
 		// put-away is the record's too (queue/putaway.go).
 		cfg.Queue.ReadActivityWith(rec.WorkspaceUsedAfter)
@@ -405,7 +402,7 @@ func New(cfg Config) (*Server, error) {
 		// A turn asked for in an archived session brings it back
 		// (lifecycle.go).
 		if lr, ok := rec.(LifecycleRecord); ok {
-			(&Lifecycle{Queue: cfg.Queue, Record: lr, Settings: cfg.Settings}).Install()
+			(&Lifecycle{Queue: cfg.Queue, Record: lr}).Install()
 		}
 	}
 	// Whether putting copies away is on is read when a put-away comes due,
@@ -414,34 +411,6 @@ func New(cfg Config) (*Server, error) {
 	// a due put-away without it. No settings, or a policy that cannot be
 	// read, is off: nothing is put away on a guess.
 	putAwaySettings := cfg.Settings
-	// A turn of asked work whose vendor could not be reached is continued
-	// under the policy's caps as they are then (queue/retry.go).
-	cfg.Queue.ReadRetryLimitsWith(func() (queue.Limits, error) {
-		if putAwaySettings == nil {
-			return queue.Limits{}, errors.New("jobs: no settings")
-		}
-		p, _, err := putAwaySettings.Policy()
-		if err != nil {
-			return queue.Limits{}, err
-		}
-		if p.Limits.MaxCostUSDPerTree == nil {
-			return queue.Limits{}, nil
-		}
-		return queue.Limits{MaxCostUSD: *p.Limits.MaxCostUSDPerTree}, nil
-	})
-	// A turn an agent or AgentBus starts is made with the policy's time
-	// limit as it is then (queue/timelimit.go). No settings is no limit; a
-	// policy that cannot be read makes no turn on a guess.
-	cfg.Queue.ReadTurnLimitWith(func() (int64, error) {
-		if putAwaySettings == nil {
-			return 0, nil
-		}
-		p, _, err := putAwaySettings.Policy()
-		if err != nil {
-			return 0, err
-		}
-		return p.AgentTurnLimit(), nil
-	})
 	cfg.Queue.ReadPutAwayWith(func() bool {
 		if putAwaySettings == nil {
 			return false
@@ -913,7 +882,7 @@ func (s *Server) runnerBeat(w http.ResponseWriter, r *http.Request, rn queue.Run
 		Report: got.Ask, ProbeMS: s.cfg.ProbeEvery.Milliseconds()})
 }
 
-// runnerSettings sends a runner the policy and the instructions, read fresh,
+// runnerSettings sends a runner the policy, read fresh,
 // for the turn it is about to start: every runner follows the server's.
 func (s *Server) runnerSettings(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
 	snap, err := s.settingsNow()
@@ -929,9 +898,9 @@ func (s *Server) runnerSettings(w http.ResponseWriter, r *http.Request, rn queue
 }
 
 // settingsNow is control's settings, from one read, so the version names the
-// policy and instructions sent. No store sends the defaults.
+// policy sent. No store sends the defaults.
 func (s *Server) settingsNow() (settings.RunnerSettings, error) {
-	snap := settings.RunnerSettings{Permissions: settings.DefaultPolicy(), Instructions: settings.DefaultInstructions}
+	snap := settings.RunnerSettings{Permissions: settings.DefaultPolicy()}
 	st := s.cfg.Settings
 	if st == nil {
 		return snap, nil
@@ -941,8 +910,7 @@ func (s *Server) settingsNow() (settings.RunnerSettings, error) {
 		return snap, err
 	}
 	return settings.RunnerSettings{Permissions: got.Policy, PermissionsVersion: got.PolicyVersion,
-		Instructions: got.Instructions, InstructionsVersion: got.InstructionsVersion, SettingsVersion: got.Revision,
-		Budget: got.HistoryBudget}, nil
+		SettingsVersion: got.Revision, Budget: got.HistoryBudget}, nil
 }
 
 // turnRules are the settings attempt a of runnerID's turn runs under, taken

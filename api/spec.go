@@ -53,7 +53,7 @@ const specIntro = "agentbus runs on your machine, between your coding agents and
 	"its harness's client of the tool server (`POST /api/v0/mcp`) sends it. An agent reaches AgentBus through tools only, the apps and `call_api`, which makes one call on this API with the turn's token. " +
 	"What any token may do is decided by one function, for keys and turns alike: by the lines of the key it acts with and of every key above it (made_by), from the root key down. A key's allow list keeps only what it names (absent, it keeps everything above it; empty, nothing), a forbid takes away and wins. A turn acts with its agent's own key, whoever asked for it, with the lines that key had when the turn started, so a change reaches the agent's next turn; a Copy or Sandbox turn has no permissions besides. A refusal is a 403 with the action, the object, the line that refused, whose act it was (side) and the keys that decided (chain), and one `action.refused` event says the same. " +
 	"A line on a session holds for everything in it: its turns, their record, diff, changes and stop, its events, its held calls, the ons it watches or is delivered, and the workspace that holds it. All of them are decided on the session, once. Starting a turn is decided on its agent, in a session that goes on too. A list or the event stream leaves out what it may not read; a named one is refused. " +
-	"Where a turn reaches is still its mode's: a Copy or Sandbox turn reaches its own workspace and the workspaces its session made, and never applies; the owner's command and tool rules and the cost cap hold every turn. " +
+	"Where a turn reaches is still its mode's: a Copy or Sandbox turn reaches its own workspace and the workspaces its session made, and never applies; the owner's command and tool rules hold every turn. " +
 	"Every operation names its level in `x-agentbus-level`: read, write, delete, send or permissions, and in `x-agentbus-session` how it finds the session it is decided on: path (its {id} is the session), turn (its {id} is a turn, in its session), query (the session query; without one, each item), body (the body or the record names it), items (each item of a list), workspace (its {id} is a workspace: every session in it), or none. " +
 	"An operation that carries calls of their own (the tool server, a machine action, an integration's paths) is at read and says `x-agentbus-level-per-call`: each call is decided by its own. " +
 	"Any turn sends work only to its own session and the sessions in its branch: those its session opened, and those below them. Each operation says what a turn token may do there. " +
@@ -82,7 +82,7 @@ var (
 	docSessionQuery = "A turn token may call this for a session it may read: without session, its own is used. " + turnReads
 	docTurn         = "A turn token may call this for a turn of a session it may read, by the turn id alone. " + turnReads
 	docAsk          = "A turn token may call this to start a turn in any session it may read: a new one it opened (POST /api/v0/sessions), one that already ran, its own too. " +
-		"The result comes back only when asked for: an on over the session (POST /api/v0/ons), registered before the turn. " + turnReads + " Caps: " + askCaps
+		"The result comes back only when asked for: an on over the session (POST /api/v0/ons), registered before the turn. " + turnReads + " " + askTimeLimit
 	docStop    = "A turn token may stop any turn in a session it may read. " + turnReads
 	docAnyRead = "A turn token may call this too."
 	docChanges = "A turn token may preview the changes of a workspace in its authority. " + turnWorkspaces
@@ -163,7 +163,6 @@ var turnTokenDoc = map[string]string{
 	"getVersion":         docAnyRead,
 	"getSettings":        docReadBrakes,
 	"getPermissions":     docReadBrakes,
-	"getInstructions":    docReadBrakes,
 	"applyWorkspace":     docApply,
 	"createSession":      docNewSession,
 	"updateSession":      docRename,
@@ -179,7 +178,7 @@ var turnTokenDoc = map[string]string{
 }
 
 // turnReads is the one rule for which sessions a turn token reads. The
-// request tree bounds the caps on asked work only; it decides no read.
+// request tree decides no read.
 const turnReads = "A turn token reads the sessions of the workspaces in its authority: " +
 	"a Direct turn's, which acts as its owner, is every workspace; " +
 	"a Copy or Sandbox turn's is its own workspace and each workspace its session made."
@@ -188,14 +187,10 @@ const turnReads = "A turn token reads the sessions of the workspaces in its auth
 const turnWorkspaces = "A turn token's authority, for a Direct turn, which acts as its owner, is every workspace; " +
 	"for a Copy or Sandbox turn, its own workspace and each workspace its session made."
 
-// askCaps names the caps on asked work. A request past one gets 403 saying which.
-const askCaps = "[limits] in the settings (PUT /api/v0/settings/permissions): the cost cap max_cost_usd_per_tree, off by default. " +
-	"Each turn is in one request tree, recorded when it is made, and the cap counts by turn: " +
-	"a turn that continues another session counts against the asker's tree, never that session's earlier turns. " +
-	"The cap holds every turn the tree gets: asked work, and the reply an on delivers. " +
-	"There is no cap on depth or on how many turns are asked for: those retired in 0.6.11. " +
-	"Each turn an agent or AgentBus starts also has a time limit, max_minutes_per_agent_turn (180 minutes by default, 0 is off), unless the request names timeout_minutes: " +
-	"past it the turn ends failed with reason timeout, and its asker hears so."
+// askTimeLimit says how long a turn no person started may run.
+var askTimeLimit = "Each turn an agent or AgentBus starts has a time limit, " + strconv.Itoa(queue.AgentTurnMinutes) + " minutes unless the request names timeout_minutes: " +
+	"past it the turn ends failed with reason timeout, and its asker hears so. " +
+	"There is no cap on depth, on how many turns are asked for or on what they cost: GET /api/v0/costs says what work cost."
 
 // spec is the description as served, built on first use. New builds it, so a
 // table or type it cannot describe stops the service from starting.

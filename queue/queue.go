@@ -300,9 +300,9 @@ CREATE TABLE IF NOT EXISTS deliveries (
 -- token registered, which then counted as asked work; ons no longer count and
 -- it is no longer read. filter, on an on over a session (watchon.go), is the
 -- session whose turns it watches, with subject empty and cursor the record seq
--- it has read to; it does not go off when it fires. limits are the
--- caps of the turn that made the on, as its rules said when it registered it:
--- the turn the on delivers is held to them (budget.go). chain held a copy of
+-- it has read to; it does not go off when it fires. limits held the
+-- caps of the turn that made the on before 0.7.4; it is no longer written or
+-- read. chain held a copy of
 -- the maker's tree before 0.6.x; it is no longer written or read. report,
 -- on an on over a session, is when it delivers: '' or done, once the session
 -- has nothing in flight; every, each turn. held is the turn whose result a done
@@ -779,8 +779,7 @@ type Job struct {
 	// Session: the framework session the job's turn ran in, once known.
 	Session string `json:"session,omitempty"`
 	// Tree, for a turn job: the request tree the turn belongs to, recorded
-	// once when the job is made (treeOf) and never changed. The caps count by
-	// it (budget.go).
+	// once when the job is made (treeOf) and never changed.
 	Tree string `json:"tree,omitempty"`
 	// Owner is the owner whose authority the job acts with, written once by
 	// the one door that makes jobs (createAt) from the queue's owner
@@ -1176,20 +1175,13 @@ type Queue struct {
 	// watchMu: one check of the ons over a session at a time, and no on
 	// made or removed during one (FireWatchOns, RegisterWatchOn, RemoveOn).
 	watchMu sync.Mutex
-	// cost reads what turns cost from the record (ReadCostWith), for the
-	// cost cap (budget.go).
-	cost CostReader
 	// made reads whether AgentBus made a session (ReadMadeWith), for a
 	// turn job's Spec.Made.
 	made MadeReader
 	// retry is how a turn whose vendor could not be reached is continued
 	// (retry.go).
-	retry       RetryPolicy
-	retryLimits func() (Limits, error)
-	retryAgent  AgentOf
-	// turnLimit reads the time limit of a turn no person started
-	// (ReadTurnLimitWith, timelimit.go).
-	turnLimit TurnLimitReader
+	retry      RetryPolicy
+	retryAgent AgentOf
 }
 
 // By says who asked for a job, by the kind of token it came with (the
@@ -1773,7 +1765,7 @@ func scanRunner(s scanner) (Runner, error) {
 // the same fields returns the first job and created false; other fields under
 // the same key get ErrKeyConflict.
 func (q *Queue) Create(team, kind, key string, spec Spec, links Links) (job Job, created bool, err error) {
-	return q.create(team, kind, key, spec, links, nil, string(spec.Session), nil)
+	return q.create(team, kind, key, spec, links, string(spec.Session), nil)
 }
 
 // HasKey reports whether a job was already made with this idempotency key.
@@ -1962,13 +1954,8 @@ func (q *Queue) TurnsAhead(team, id string) ([]string, error) {
 // turn, the reviewed job's session for a review. A turn job that opens a new
 // session gets its id here. A session whose turn runs is never refused: Take
 // starts its turn jobs one at a time, in the order they were made.
-//
-// Every job is made here, so the caps are checked here and nowhere else
-// (checkBudget): budget nil is work no cap binds (the person's own, and the
-// queue's own jobs), and a job of a request tree that a cap binds is checked
-// in this transaction, whichever path asked for it.
-func (q *Queue) create(team, kind, key string, spec Spec, links Links, budget *Limits, session string, deliver *Delivery) (job Job, created bool, err error) {
-	return q.createAt(team, kind, key, spec, links, budget, session, deliver, nil, nil, nil)
+func (q *Queue) create(team, kind, key string, spec Spec, links Links, session string, deliver *Delivery) (job Job, created bool, err error) {
+	return q.createAt(team, kind, key, spec, links, session, deliver, nil, nil, nil)
 }
 
 // createAt is create for a job no runner takes before notBefore (nil: at once).
@@ -1986,7 +1973,7 @@ func (q *Queue) create(team, kind, key string, spec Spec, links Links, budget *L
 // (remove.go): the transaction finds it archived, writes nothing, and runs
 // again once Lifecycle.Wake is done. No archive comes between, since both hold
 // the lifecycle lock.
-func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget *Limits, session string, deliver *Delivery, notBefore *time.Time, guard func(*sql.Tx) error, opens *opening) (job Job, created bool, err error) {
+func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, session string, deliver *Delivery, notBefore *time.Time, guard func(*sql.Tx) error, opens *opening) (job Job, created bool, err error) {
 	if kind == KindTurn {
 		q.lifeMu.Lock()
 		defer q.lifeMu.Unlock()
@@ -2020,13 +2007,10 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 	if err != nil {
 		return job, false, err
 	}
-	// The time limit of a turn no person started is the policy's, filled
-	// after the hash: it is control's, not what the caller asked, so a retry
-	// of the request matches whatever the policy says then (timelimit.go).
-	limit, err := q.timeLimitOf(kind, spec, links)
-	if err != nil {
-		return job, false, err
-	}
+	// The time limit of a turn no person started is filled in after the hash:
+	// it is control's, not what the caller asked, so a retry of the request
+	// matches whatever this build's limit is (timelimit.go).
+	limit := timeLimitOf(kind, spec, links)
 	write := func(tx *sql.Tx) error {
 		if key != "" {
 			id, err := keyedJob(tx, team, scope, key, kind, spec, links, deliverTo, sent)
@@ -2112,8 +2096,8 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 		if err := live(tx, team, []string{spec.AgentKey}); err != nil {
 			return err
 		}
-		if err := q.checkBudget(tx, team, tree, links, budget); err != nil {
-			return err
+		if c := links.Chain; c != nil && c.By != "" && c.Depth < 1 {
+			return ErrBadState // asked work is at least one level below the person's turn
 		}
 		// The key is carried down the tree (keyof.go): after the hash, so
 		// it never changes what a retry of the request matches.
@@ -2214,11 +2198,9 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 			if err != nil {
 				return fmt.Errorf("queue: delivery maker: %w", err)
 			}
-			// The reply is held to the caps the asking turn's work is held to
-			// (budget): its turn is made in the asker's tree when the on fires.
-			if _, err := tx.Exec(`INSERT INTO ons(id, team, event, subject, session, maker, idem_key, created, limits) VALUES(?,?,?,?,?,?,?,?,?)
+			if _, err := tx.Exec(`INSERT INTO ons(id, team, event, subject, session, maker, idem_key, created) VALUES(?,?,?,?,?,?,?,?)
 				ON CONFLICT(team, idem_key) WHERE idem_key != '' DO NOTHING`,
-				NewID("on_"), team, event, turn, deliver.Session, string(mk), deliveryKey(key), now, limitsColumn(budget)); err != nil {
+				NewID("on_"), team, event, turn, deliver.Session, string(mk), deliveryKey(key), now); err != nil {
 				return fmt.Errorf("queue: write delivery on: %w", err)
 			}
 		}
@@ -3244,8 +3226,8 @@ func (q *Queue) Start(runnerID, attemptID string, number int, lease time.Duratio
 }
 
 // PinRules records rules as the rules attempt's turn runs under, with
-// snapshot, the whole settings the turn takes with them (the policy, the
-// instructions and their versions, as control sends them to the runner), once:
+// snapshot, the whole settings the turn takes with them (the policy and
+// its version, as control sends them to the runner), once:
 // an attempt that has rules keeps them, so a start sent again gets what the
 // first one took. It returns the attempt's rules and snapshot; the snapshot is
 // empty for an attempt pinned before snapshots were kept.

@@ -22,12 +22,10 @@ import (
 // RunnerSettings is the reply of GET /api/v0/runner/settings: what a runner
 // needs to start a turn.
 type RunnerSettings struct {
-	Permissions         Policy  `json:"permissions" doc:"The policy, every value filled. Folders are as written: the runner reads ~ as its own home."`
-	PermissionsVersion  Version `json:"permissions_version" doc:"The policy's version, as GET /api/v0/settings/permissions sends it in ETag."`
-	Instructions        string  `json:"instructions" doc:"The text every turn gets, before {session} is filled in."`
-	InstructionsVersion Version `json:"instructions_version" doc:"The instructions' version."`
-	SettingsVersion     int64   `json:"settings_version" doc:"The settings version these were read at: it moves up by one with every change of the settings. A turn records it on its turn.started. 0 from a server before 0.5."`
-	Budget              float64 `json:"budget,omitempty" doc:"The history budget own replay keeps a turn's history within, a share of the model's window: the policy's context.history_budget, sent on its own too so a runner older than 0.6.11 reads it. Absent from a server before 0.6.7: the runner takes the default, 0.4."`
+	Permissions        Policy  `json:"permissions" doc:"The policy, every value filled. Folders are as written: the runner reads ~ as its own home."`
+	PermissionsVersion Version `json:"permissions_version" doc:"The policy's version, as GET /api/v0/settings/permissions sends it in ETag."`
+	SettingsVersion    int64   `json:"settings_version" doc:"The settings version these were read at: it moves up by one with every change of the settings. A turn records it on its turn.started. 0 from a server before 0.5."`
+	Budget             float64 `json:"budget,omitempty" doc:"The history budget own replay keeps a turn's history within, a share of the model's window: the policy's context.history_budget, sent on its own too so a runner older than 0.6.11 reads it. Absent from a server before 0.6.7: the runner takes the default, 0.4."`
 }
 
 // Remote reads the server's settings.
@@ -84,25 +82,6 @@ func (r *Remote) PolicyAt() (Policy, Version, int64, error) {
 	return p, s.PermissionsVersion, rev, nil
 }
 
-// Instructions are the server's instructions.
-func (r *Remote) Instructions() (string, Version, error) {
-	text, v, _, err := r.InstructionsAt()
-	return text, v, err
-}
-
-// InstructionsAt are the server's instructions and the settings version
-// they were read at, from one reply.
-func (r *Remote) InstructionsAt() (string, Version, int64, error) {
-	s, rev, err := r.fetchAt("instructions")
-	if err != nil {
-		return "", "", NoRevision, err
-	}
-	if err := CheckInstructions([]byte(s.Instructions)); err != nil {
-		return "", "", NoRevision, &Error{Setting: "instructions", Where: remoteWhere, Why: "the server sent instructions this runner refuses: " + err.Error(), Fix: remoteFix}
-	}
-	return s.Instructions, s.InstructionsVersion, rev, nil
-}
-
 // Snapshot is the server's settings, from one read.
 func (r *Remote) Snapshot() (Snapshot, error) {
 	s, err := r.fetch("settings")
@@ -139,9 +118,6 @@ func (r *Remote) SetPolicy(Policy, Version) (Policy, Version, error) {
 func (r *Remote) ChangePolicy(Policy, Version) (Policy, Version, error) {
 	return Policy{}, "", ErrReadOnly
 }
-
-// SetInstructions is refused: a runner's settings are the server's.
-func (r *Remote) SetInstructions(string, Version) (Version, error) { return "", ErrReadOnly }
 
 // fetch reads the snapshot. Its error is an *Error for setting.
 func (r *Remote) fetch(setting string) (RunnerSettings, error) {

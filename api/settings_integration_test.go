@@ -22,8 +22,8 @@ func TestTurnRecordsSettingsVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	for _, text := range []string{"one {session}", "two {session}"} {
-		if _, err := db.SetInstructions(text, settings.Any); err != nil {
+	for _, rule := range []string{"one", "two"} {
+		if _, _, err := db.SetPolicy(settings.Policy{Forbid: []string{rule}}, settings.Any); err != nil {
 			t.Fatal(err)
 		}
 	}

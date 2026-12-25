@@ -75,7 +75,7 @@ func (q *Queue) AskProcessesBy(team, machine, turn string, by *By) (Job, error) 
 	// ended since. A job another caller is about to read was never
 	// cancelled, and stays until that caller drops it.
 	links := Links{ApplyBy: by}
-	job, _, err := q.createAt(team, KindProcesses, "", Spec{Machine: machine, ProcessesOf: turn}, links, nil, "", nil, nil, func(tx *sql.Tx) error {
+	job, _, err := q.createAt(team, KindProcesses, "", Spec{Machine: machine, ProcessesOf: turn}, links, "", nil, nil, func(tx *sql.Tx) error {
 		if _, err := askLive(tx, team, links); err != nil {
 			return err
 		}

@@ -41,7 +41,7 @@ func TestTurnRunsUnderControlsRules(t *testing.T) {
 	}
 	control := settings.DefaultPolicy()
 	control.Forbid = append(control.Forbid, "git push")
-	ctl := &settings.RunnerSettings{Permissions: control, PermissionsVersion: "v-control", Instructions: settings.DefaultInstructions}
+	ctl := &settings.RunnerSettings{Permissions: control, PermissionsVersion: "v-control"}
 
 	// agy cannot keep a forbid list: under control's rules it is refused,
 	// though the engine's own would let it start.

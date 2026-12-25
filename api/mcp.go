@@ -8,7 +8,7 @@ package api
 //
 // tools/call is sent back through ServeHTTP as the HTTP request it names, with
 // the same Authorization header, Host and client address (tools.go): the
-// token check, [agent_api], [limits] and the handler decide it as they decide
+// token check, [agent_api] and the handler decide it as they decide
 // that HTTP call. Nothing here grants anything.
 
 import (
@@ -22,7 +22,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/harness"
-	"github.com/staysup/agentbus/settings"
+	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/toolreg"
 )
 
@@ -139,7 +139,7 @@ func (a *API) mcp(w http.ResponseWriter, r *http.Request) {
 			"protocolVersion": v,
 			"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
 			"serverInfo":      map[string]any{"name": "agentbus", "version": a.cfg.Build.Version},
-			"instructions":    settings.ToolServerInstructions(),
+			"instructions":    run.ToolServerInstructions,
 		}, nil)
 	case "ping":
 		reply(req.ID, map[string]any{}, nil)

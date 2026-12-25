@@ -77,7 +77,7 @@ func TestCallAPIIsTheTurnTokensRights(t *testing.T) {
 		{"GET", "/api/v0/tools", ""},                       // control's own: refused
 		{"POST", "/api/v0/agents", `{"name":"x"}`},         // never changes the saved agents
 		{"GET", "/api/v0/settings/permissions", ""},        // never reads its brakes' file
-		{"PUT", "/api/v0/settings/instructions", `{}`},     // never changes its brakes
+		{"PUT", "/api/v0/settings/permissions", `{}`},      // never changes its brakes
 		{"GET", "/api/v0/approvals", ""},                   // never answers an approval
 		{"GET", "/api/v0/sessions/other", ""},              // out of its tree
 		{"POST", "/api/v0/turns/t_none/stop", ""},          // no such turn

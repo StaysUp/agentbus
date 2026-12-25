@@ -64,7 +64,6 @@ func fakeLaunch(dir string) {
 type launchCase struct {
 	name        string
 	perm        string   // permissions.toml; "" for none
-	instr       *string  // instructions.md; nil for none
 	env         []string // more of the service's environment
 	missing     bool     // no binary on PATH
 	replay      bool     // own replay on (a stub ReplayBase)
@@ -76,8 +75,6 @@ type launchCase struct {
 	claudeMD    string   // and a CLAUDE.md: "link" to AGENTS.md, or "own" text
 	turns       []engine.Request
 }
-
-func strp(s string) *string { return &s }
 
 func TestLaunchGolden(t *testing.T) {
 	t.Parallel()
@@ -121,9 +118,8 @@ func TestLaunchGolden(t *testing.T) {
 		cases = append(cases,
 			launchCase{name: h + " subscription, then resume", turns: []engine.Request{first(h), next("t_2")}},
 			launchCase{name: h + " edit none", perm: editNone, turns: []engine.Request{first(h)}},
-			launchCase{name: h + " lists, model, own instructions", perm: lists, instr: strp("Be brief in {session}.\n"),
+			launchCase{name: h + " lists, model", perm: lists,
 				turns: []engine.Request{with(first(h), func(r *engine.Request) { r.Model = "opus" })}},
-			launchCase{name: h + " empty instructions", instr: strp(""), turns: []engine.Request{first(h)}},
 			launchCase{name: h + " openrouter", env: []string{"OPENROUTER_API_KEY=test-key"},
 				turns: []engine.Request{with(first(h), func(r *engine.Request) { or(r); r.Model = "deepseek/deepseek-v4.1-flash" })}},
 			launchCase{name: h + " openrouter without a model", env: []string{"OPENROUTER_API_KEY=test-key"},
@@ -189,7 +185,7 @@ func TestLaunchGolden(t *testing.T) {
 		launchCase{name: "agy sandbox, edits forbidden", perm: noEdits, turns: []engine.Request{with(first("agy"), sandboxed)}},
 		launchCase{name: "agy sandbox, forbid", perm: lists, turns: []engine.Request{with(first("agy"), sandboxed)}},
 		launchCase{name: "agy subscription, then resume", turns: []engine.Request{first("agy"), next("t_2")}},
-		launchCase{name: "agy lists, model, own instructions", perm: allowOnly, instr: strp("Be brief in {session}.\n"),
+		launchCase{name: "agy lists, model", perm: allowOnly,
 			turns: []engine.Request{with(first("agy"), func(r *engine.Request) { r.Model = "gemini-3.8-flash-medium" })}},
 		launchCase{name: "agy edit none", perm: editNone, turns: []engine.Request{first("agy")}},
 		launchCase{name: "agy forbid", perm: lists, turns: []engine.Request{first("agy")}},
@@ -238,7 +234,7 @@ func TestLaunchGolden(t *testing.T) {
 		launchCase{name: "opencode openrouter, key not set", turns: []engine.Request{with(first("opencode"), ocOR)}},
 		launchCase{name: "opencode openrouter, relayed, then resume", turns: []engine.Request{
 			with(first("opencode"), func(r *engine.Request) { relayed(r); ocOR(r) }), with(next("t_2"), relayed)}},
-		launchCase{name: "opencode allow list, own instructions", perm: allowOnly, instr: strp("Be brief in {session}.\n"),
+		launchCase{name: "opencode allow list", perm: allowOnly,
 			env: orKey, turns: []engine.Request{with(first("opencode"), ocOR)}},
 		launchCase{name: "opencode edit none", perm: editNone, env: orKey,
 			turns: []engine.Request{with(first("opencode"), ocOR)}},
@@ -426,14 +422,9 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 			t.Fatal(err)
 		}
 	}
-	permPath, instrPath := filepath.Join(data, "permissions.toml"), filepath.Join(data, "instructions.md")
+	permPath := filepath.Join(data, "permissions.toml")
 	if c.perm != "" {
 		if err := os.WriteFile(permPath, []byte(strings.ReplaceAll(c.perm, "<readfolder>", readFolder)), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if c.instr != nil {
-		if err := os.WriteFile(instrPath, []byte(*c.instr), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -496,7 +487,7 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 	lastTurn := map[string]string{}
 	cfg := engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787", Wire: runWire(getenv, func() []string { return environ }, lookPath, func(string) string { return "2.0.0" }),
 		Settings: settings.NewFiles(data), WallFiles: filepath.Join(data, "walls"), ToolsFiles: filepath.Join(data, "tools"), TurnTempRoot: turnTempRoot, TurnTempOwner: data,
-		Protect: []string{permPath, instrPath, filepath.Join(data, "agents.json")},
+		Protect: []string{permPath, filepath.Join(data, "agents.json")},
 		// The wall's stand-in runs the command line as it is, so the golden
 		// shows what the harness is started with inside the wall.
 		Wall: func(w engine.Wall, argv []string) ([]string, string, error) {

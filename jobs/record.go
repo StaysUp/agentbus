@@ -219,9 +219,6 @@ type Recorder interface {
 	// Applied is a workspace's applied state, folded from the record, its one
 	// owner: the queue reads it for apply, preview, discard and update.
 	Applied(ws ids.WorkspaceID) (applied.State, error)
-	// CostOfTurns is what the turns named have cost, for the queue's cost
-	// cap (queue.CostReader).
-	CostOfTurns(turns []string) (float64, error)
 	// Workspace is a workspace as control's record holds it: its folder, for
 	// a runner's turn.started and run.started (record).
 	Workspace(id ids.WorkspaceID) (store.Workspace, bool, error)

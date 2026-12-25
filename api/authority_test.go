@@ -396,7 +396,6 @@ var agentRefusals = map[string]string{
 	`API.askChecks: msg`:                        limPass,
 	`API.askChecks: turnNoSession`:              limWhere, // no session named: nowhere to run
 	`API.askChecks: turnBranchRefused`:          limWhere, // the tree rule: its own branch only
-	`API.answerQueued: limit.Msg`:               limBrake, // depth, job and cost caps (queue/budget.go)
 	`API.firstTurn: turnBranchRefused`:          limWhere, // the tree rule, on the session it opens
 	`agentLimits.inReach: turnSessionRefused`:   limWhere,
 	`agentLimits.removeOn: turnOnRemoveRefused`: limWhere,
@@ -409,7 +408,7 @@ var agentRefusals = map[string]string{
 	`API.turnAgent: why.Error()`: limBrake,
 	`API.writeKeyEnded: why + ", so nothing new is started or made with it or below it"`: limBrake,
 	// Sessions and workspaces.
-	// An archive removes files: the person's own hand, or retention, only
+	// An archive removes files: the person's own hand only
 	// (his call, 2026-12-22, DESIGN_session_lifecycle).
 	`API.updateSession: turnArchiveRefused`:                                    limWhere,
 	`API.openSession: turnWorkspaceRefused`:                                    limWhere,
@@ -531,7 +530,7 @@ func TestAgentMayWhatOwnerMay(t *testing.T) {
 	may("abr_copy", "PATCH", "/api/v0/sessions/s_mine", `{"title":"named by a turn","archived":false}`)
 	may("abr_copy", "POST", "/api/v0/events", `{"kind":"x.prog.note","session":"s_mine"}`)
 	for _, path := range []string{"/api/v0/tools", "/api/v0/runners", "/api/v0/version", "/api/v0/settings/permissions",
-		"/api/v0/settings/instructions", "/api/v0/approvals", "/api/v0/folders"} {
+		"/api/v0/settings", "/api/v0/approvals", "/api/v0/folders"} {
 		may("abr_copy", "GET", path, "")
 	}
 	recs, err := e.store.After(0, store.Filter{Session: "s_mine", Only: true}, 100)
@@ -601,7 +600,6 @@ func TestAgentMayWhatOwnerMay(t *testing.T) {
 		for _, c := range [][3]string{
 			{"PUT", "/api/v0/settings/permissions", "{}"},
 			{"PATCH", "/api/v0/settings/permissions", "{}"},
-			{"PUT", "/api/v0/settings/instructions", "{}"},
 			{"POST", "/api/v0/agents", "{}"},
 			// A package grants nothing: an agent made from one passes the
 			// same door as any create.

@@ -42,7 +42,7 @@ const (
 	titleTooLong = "title is at most 120 characters"
 	titleNotLine = "title is one line: no newline, line separator, tab or other control character"
 	// turnArchiveRefused: an archive removes the session's files, so only the
-	// person's own hand, or retention, makes one (DESIGN_session_lifecycle).
+	// person's own hand makes one (DESIGN_session_lifecycle).
 	turnArchiveRefused = "only a person's API key archives a session, since that removes its home and its copy; a turn may rename one, or bring one back with archived false. Nothing was changed"
 )
 

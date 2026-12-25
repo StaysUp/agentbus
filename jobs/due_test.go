@@ -77,7 +77,7 @@ func dueTurn(t *testing.T, q *queue.Queue, key, session string) queue.Job {
 
 func dueOn(t *testing.T, q *queue.Queue, key, over, to string) queue.On {
 	t.Helper()
-	o, err := q.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: over}, to, "", key, queue.Maker{}, nil, 0)
+	o, err := q.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: over}, to, "", key, queue.Maker{}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +294,7 @@ func TestOnRegisteredSaysWho(t *testing.T) {
 		t.Fatal(err)
 	}
 	for to, m := range map[string]queue.Maker{"s_agent": {Session: j.Session, Turn: j.Turn}, "s_person": {Key: k.ID}} {
-		if _, err := q.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: "s_w"}, to, "", "", m, nil, 0); err != nil {
+		if _, err := q.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: "s_w"}, to, "", "", m, 0); err != nil {
 			t.Fatal(err)
 		}
 	}

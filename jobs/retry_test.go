@@ -54,8 +54,6 @@ func newRetryEnvOn(t *testing.T, wall *queue.WallReport) *retryEnv {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { q.Close(); st.Close() })
-	q.ReadRetryLimitsWith(func() (queue.Limits, error) { return queue.Limits{}, nil })
-	q.ReadCostWith(func([]string) (float64, error) { return 0, nil })
 	// Its report names its default turns at once, as every runner's does
 	// (protocol 11): control makes up none for a machine that reports none.
 	// It names its machine, as every runner does: a session's copy is its
@@ -262,37 +260,6 @@ func TestUnreachedTriesEndAtTheLimit(t *testing.T) {
 				t.Fatalf("the result at the limit does not say so:\n%s", p)
 			}
 		}
-	}
-}
-
-// Asked work is continued only within its tree's cost cap, read from the
-// policy then (Codex review t_46bf58671145ab4b, P1: a tree that had spent $5
-// against a $1 cap got a retry).
-func TestUnreachedAskedWorkHeldToTheCostCap(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		cap   float64
-		spent float64
-		want  string
-	}{
-		{"under the cap", 1, 0.5, queue.ReasonContinued},
-		{"cap reached", 1, 5, queue.ReasonUnreachable},
-		{"cap off", 0, 5, queue.ReasonContinued},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			e := newRetryEnvOn(t, testWall)
-			e.q.ReadRetryLimitsWith(func() (queue.Limits, error) { return queue.Limits{MaxCostUSD: tc.cap}, nil })
-			e.q.ReadCostWith(func([]string) (float64, error) { return tc.spent, nil })
-			chain := &queue.Chain{Root: "s_root", Depth: 1, By: "t_asker", BySession: "s_root"}
-			if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: "x"},
-				queue.Links{Chain: chain}); err != nil {
-				t.Fatal(err)
-			}
-			got := e.run(t, agentFailed, func(j queue.Job) { e.call(t, j, 1, 502, gateway.Unreached) })
-			if got.Reason != tc.want {
-				t.Fatalf("ended %s, want %s", got.Reason, tc.want)
-			}
-		})
 	}
 }
 

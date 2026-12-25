@@ -1066,7 +1066,7 @@ func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
 		}
 
 		// Create a real on, then try to delete it with a key revoked at handler entry.
-		on, err := e.q.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: "s_from"}, "s_to", queue.OnReportDone, "", queue.Maker{}, nil, 0)
+		on, err := e.q.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: "s_from"}, "s_to", queue.OnReportDone, "", queue.Maker{}, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1085,7 +1085,7 @@ func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
 		}
 	})
 
-	t.Run("settings instructions and approval always leave state unchanged", func(t *testing.T) {
+	t.Run("settings and approval always leave state unchanged", func(t *testing.T) {
 		e := newJobsEnv(t)
 		db, err := settings.OpenDB(filepath.Join(t.TempDir(), settings.DBFile), nil)
 		if err != nil {
@@ -1093,24 +1093,24 @@ func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
 		}
 		t.Cleanup(func() { db.Close() })
 		e.api.cfg.Settings = db
-		origText, _, err := db.Instructions()
+		_, origV, err := db.Policy()
 		if err != nil {
 			t.Fatal(err)
 		}
 
 		gone1 := makeKeyAs(t, e, token, "settings-gone")
-		rec := serveHooked(t, e, gone1.Key, "PUT", "/api/v0/settings/instructions",
-			`{"text":"must not save"}`, map[string]string{"If-Match": "*"},
+		rec := serveHooked(t, e, gone1.Key, "PUT", "/api/v0/settings/permissions",
+			`{"forbid":["must not save"]}`, map[string]string{"If-Match": "*"},
 			func() {
 				if code, raw := with(t, e, token, "DELETE", "/api/v0/keys/"+gone1.ID, ""); code != http.StatusNoContent {
 					t.Fatalf("revoke: %d %s", code, raw)
 				}
 			})
 		if rec.Code != http.StatusUnauthorized {
-			t.Fatalf("PUT /api/v0/settings/instructions: %d %s, want 401", rec.Code, rec.Body.String())
+			t.Fatalf("PUT /api/v0/settings/permissions: %d %s, want 401", rec.Code, rec.Body.String())
 		}
-		if got, _, err := db.Instructions(); err != nil || got != origText {
-			t.Fatalf("instructions changed after revoke: got=%q want=%q err=%v", got, origText, err)
+		if _, got, err := db.Policy(); err != nil || got != origV {
+			t.Fatalf("the policy changed after revoke: got=%q want=%q err=%v", got, origV, err)
 		}
 
 		// Approval with decision=always: neither settings nor approval.decided is written,
@@ -1695,7 +1695,7 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 	}
 
 	// Existing on for DELETE /api/v0/ons/{id}.
-	onDel, err := e.q.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: sWatch}, sTarget, queue.OnReportDone, "", queue.Maker{}, nil, 0)
+	onDel, err := e.q.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: sWatch}, sTarget, queue.OnReportDone, "", queue.Maker{}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1886,7 +1886,6 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		"POST /api/v0/packages/check":          {path: "/api/v0/packages/check", body: `{"package":"test_route","kind":"agent","version":1,"title":"Route","description":"Route.","spec":{"name":"Route","harness":"claude","access":"subscription","mode":"copy"}}`},
 		"PUT /api/v0/settings/permissions":     {path: "/api/v0/settings/permissions", body: `{}`, hdrs: map[string]string{"If-Match": "*"}},
 		"PATCH /api/v0/settings/permissions":   {path: "/api/v0/settings/permissions", body: `{}`, hdrs: map[string]string{"If-Match": "*"}},
-		"PUT /api/v0/settings/instructions":    {path: "/api/v0/settings/instructions", body: `{"text":"new instructions"}`, hdrs: map[string]string{"If-Match": "*"}},
 		"POST /api/v0/keys":                    {path: "/api/v0/keys", body: `{"name":"created-live"}`},
 		"PUT /api/v0/secrets/{kind}/{name}":    {path: "/api/v0/secrets/model/anthropic", body: `{"value":"FAKE-secret-value-0123456789"}`, hdrs: map[string]string{"If-Match": "*"}},
 		"DELETE /api/v0/secrets/{kind}/{name}": {path: "/api/v0/secrets/model/openai", hdrs: map[string]string{"If-Match": "*"}},

@@ -31,7 +31,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/staysup/agentbus/ids"
@@ -45,8 +44,7 @@ const KindRemove = "remove"
 // Removal is what a remove job removes, and by which event of the record.
 type Removal struct {
 	// Event and Seq are the event that decided it, and Why its reason
-	// (event.ArchivePerson, ArchiveRetention, RemovedAgentRemoved or
-	// RemovedKeyRevoked).
+	// (event.ArchivePerson, RemovedAgentRemoved or RemovedKeyRevoked).
 	Event string `json:"event"`
 	Seq   int64  `json:"seq"`
 	Why   string `json:"why"`
@@ -102,17 +100,6 @@ func (q *Queue) Lifecycled(f func() error) error {
 
 // errArchived: the turn's session is archived and must be brought back first.
 var errArchived = errors.New("queue: the session is archived")
-
-// SessionBusy says whether session has a turn or a command that has not ended.
-func (q *Queue) SessionBusy(team, session string) (bool, error) {
-	var busy bool
-	err := q.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM jobs WHERE team = ? AND ended IS NULL AND kind IN ('turn','exec')
-		AND COALESCE(session, json_extract(spec, '$.session')) = ?)`, team, session).Scan(&busy)
-	if err != nil {
-		return false, fmt.Errorf("queue: read session work: %w", err)
-	}
-	return busy, nil
-}
 
 // removalKey names a removal's job on machine, so one decision queues one job
 // there however often it is read. The '/' keeps it apart from every key a
@@ -173,7 +160,7 @@ func (q *Queue) QueueRemoval(team string, r Removal, machine string) (n int, gon
 			}
 		}
 		spec.Remove = &here
-		_, made, err := q.create(team, KindRemove, key, spec, Links{}, nil, "", nil)
+		_, made, err := q.create(team, KindRemove, key, spec, Links{}, "", nil)
 		var removed *RunnerRemovedError
 		switch {
 		case errors.As(err, &removed):
@@ -323,36 +310,4 @@ func archivedSince(tx *sql.Tx, team, session string, seq int64) (bool, error) {
 		return false, fmt.Errorf("queue: read session archive: %w", err)
 	}
 	return yes, nil
-}
-
-// retentionKey is the meta row that holds when the next retention pass is due.
-const retentionKey = "retention_next"
-
-// RetentionDue says whether a pass that comes once every is due now by the
-// queue's clock, and if so books the next. The first one ever is due after
-// every, not at once. The passes are booked with the setting off too, so one
-// can come soon after the person turns it on.
-func (q *Queue) RetentionDue(every time.Duration) (due bool, err error) {
-	err = q.tx(func(tx *sql.Tx) error {
-		due = false
-		now := q.now()
-		var v string
-		err := tx.QueryRow(`SELECT value FROM meta WHERE key = ?`, retentionKey).Scan(&v)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("queue: read meta: %w", err)
-		}
-		if err == nil {
-			next, perr := strconv.ParseInt(v, 10, 64)
-			if perr == nil && nanos(now) < next {
-				return nil
-			}
-			due = perr == nil
-		}
-		if _, err := tx.Exec(`INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-			retentionKey, strconv.FormatInt(nanos(now.Add(every)), 10)); err != nil {
-			return fmt.Errorf("queue: write meta: %w", err)
-		}
-		return nil
-	})
-	return due && err == nil, err
 }

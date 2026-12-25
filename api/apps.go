@@ -29,6 +29,7 @@ import (
 	"strings"
 
 	"github.com/staysup/agentbus/gateway"
+	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/toolreg"
 )
@@ -861,5 +862,5 @@ func asText(v any) string {
 }
 
 // askedTimeLimit is what the apps that start a turn for an agent say of its
-// time limit ([limits] max_minutes_per_agent_turn, queue/timelimit.go).
-const askedTimeLimit = "Its turn has a time limit, the person's setting (180 minutes by default): past it the turn is stopped, and you hear that it ran past its time limit. "
+// time limit (queue/timelimit.go).
+var askedTimeLimit = "Its turn has a time limit, " + strconv.Itoa(queue.AgentTurnMinutes) + " minutes: past it the turn is stopped, and you hear that it ran past its time limit. "

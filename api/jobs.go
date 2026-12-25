@@ -114,7 +114,7 @@ var runnerRoutes = []route{
 	{method: "GET", path: "/api/v0/runner/settings", op: "runnerSettings",
 		tag:     "Runners",
 		summary: "Read a turn's settings",
-		doc: "The policy and the instructions, read fresh, as GET /api/v0/settings/permissions and /instructions send them. " +
+		doc: "The policy, read fresh, as GET /api/v0/settings/permissions sends it. " +
 			"A runner reads them before each turn it starts, so every runner follows the server's settings, never its own files. " +
 			"When they cannot be had (a server that cannot be reached, stored settings that cannot be used, or a server too old to serve this route), the turn does not start: the job fails with reason setup and its result says why. " +
 			"A runner never falls back to a policy it read before, since a forbid rule just added on the server must hold. The reply carries settings_version, which the turn records on its turn.started.",

@@ -177,9 +177,8 @@ func TestStartAgainAfterBrokenPermissions(t *testing.T) {
 	}
 }
 
-// A start sent again after the instructions and the policy changed gets the
-// whole snapshot the first start saved: the same policy, instructions and
-// settings version, never old permissions with newer instructions (review
+// A start sent again after the policy changed gets the whole snapshot the
+// first start saved: the same policy and the same settings version (review
 // t_12c10ac1e9371bd9).
 func TestStartAgainKeepsTheWholeSnapshot(t *testing.T) {
 	db, err := settings.OpenDB(filepath.Join(t.TempDir(), settings.DBFile), nil)
@@ -188,9 +187,6 @@ func TestStartAgainKeepsTheWholeSnapshot(t *testing.T) {
 	}
 	t.Cleanup(func() { db.Close() })
 	first, again := startTwice(t, db, func() {
-		if _, err := db.SetInstructions("newer instructions", settings.Any); err != nil {
-			t.Fatal(err)
-		}
 		p, _, _ := db.Policy()
 		yes := true
 		p.AgentAPI.Apply = &yes
@@ -202,10 +198,9 @@ func TestStartAgainKeepsTheWholeSnapshot(t *testing.T) {
 		t.Fatalf("a start sent again was refused: %+v", again.RulesRefused)
 	}
 	a, b := *first.Settings, *again.Settings
-	if b.Instructions != a.Instructions || b.InstructionsVersion != a.InstructionsVersion || b.SettingsVersion != a.SettingsVersion ||
+	if b.SettingsVersion != a.SettingsVersion ||
 		b.PermissionsVersion != a.PermissionsVersion {
-		t.Errorf("a start sent again took newer settings:\n first %s %s %d %s\n again %s %s %d %s",
-			a.PermissionsVersion, a.InstructionsVersion, a.SettingsVersion, a.Instructions,
-			b.PermissionsVersion, b.InstructionsVersion, b.SettingsVersion, b.Instructions)
+		t.Errorf("a start sent again took newer settings:\n first %s %d\n again %s %d",
+			a.PermissionsVersion, a.SettingsVersion, b.PermissionsVersion, b.SettingsVersion)
 	}
 }

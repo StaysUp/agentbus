@@ -316,7 +316,7 @@ func TestRunnerSettings(t *testing.T) {
 	a, b := enroll(t, srv, 1), enrollOther(t, srv, 1)
 	path := "/api/v0/runner/settings"
 	var got settings.RunnerSettings
-	if code := send(t, srv, a.Token, "GET", path, nil, &got); code != 200 || got.Instructions != settings.DefaultInstructions || !slices.Contains(got.Permissions.Allow, "tool:*") {
+	if code := send(t, srv, a.Token, "GET", path, nil, &got); code != 200 || !slices.Contains(got.Permissions.Allow, "tool:*") {
 		t.Fatalf("no files: %d %+v", code, got)
 	}
 	if err := os.WriteFile(filepath.Join(dir, settings.PolicyFile), []byte("forbid = [\"git push\"]\n"), 0o600); err != nil {
@@ -353,7 +353,7 @@ func TestRunnerSettingsVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.SetInstructions("mine", settings.Any); err != nil {
+	if _, _, err := db.SetPolicy(settings.Policy{Forbid: []string{"mine"}}, settings.Any); err != nil {
 		t.Fatal(err)
 	}
 	b := 0.25
@@ -368,7 +368,7 @@ func TestRunnerSettingsVersion(t *testing.T) {
 	t.Cleanup(func() { srv.Close(); q.Close(); db.Close() })
 	a := enroll(t, srv, 1)
 	var got settings.RunnerSettings
-	if code := send(t, srv, a.Token, "GET", "/api/v0/runner/settings", nil, &got); code != 200 || got.SettingsVersion != 2 || got.Instructions != "mine" || got.Budget != 0.25 {
+	if code := send(t, srv, a.Token, "GET", "/api/v0/runner/settings", nil, &got); code != 200 || got.SettingsVersion != 2 || !slices.Equal(got.Permissions.Forbid, []string{"mine"}) || got.Budget != 0.25 {
 		t.Fatalf("%d %+v", code, got)
 	}
 }

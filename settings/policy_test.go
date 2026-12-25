@@ -21,11 +21,10 @@ func load(path, home string) (Policy, error) {
 	return p.Resolve(home)
 }
 
-// samePolicy says p and q have the same limits and history budget.
+// samePolicy says p and q have the same history budget and put-away minutes.
 func samePolicy(p, q Policy) bool {
-	l, m := p.Limits, q.Limits
-	return *l.MaxCostUSDPerTree == *m.MaxCostUSDPerTree &&
-		p.HistoryBudget() == q.HistoryBudget()
+	return p.HistoryBudget() == q.HistoryBudget() &&
+		*p.Workspaces.PutAwayAfterMinutes == *q.Workspaces.PutAwayAfterMinutes
 }
 
 func writePerm(t *testing.T, path, s string) {
@@ -47,8 +46,8 @@ func TestReadPolicy(t *testing.T) {
 	if p, err := load(path, home); err != nil || !slices.Equal(p.Allow, def.Allow) || !slices.Equal(p.Forbid, def.Forbid) || !samePolicy(p, def) {
 		t.Fatalf("missing file: %+v %v", p, err)
 	}
-	if *def.Limits.MaxCostUSDPerTree != 0 || def.HistoryBudget() != 0.4 {
-		t.Fatalf("defaults: %+v", def.Limits)
+	if *def.Workspaces.PutAwayAfterMinutes != 30 || def.HistoryBudget() != 0.4 {
+		t.Fatalf("defaults: %+v", def)
 	}
 	if !slices.Equal(def.Allow, []string{"*", "tool:*"}) || def.Forbid == nil || len(def.Forbid) != 0 {
 		t.Fatalf("default rules: allow %v forbid %v", def.Allow, def.Forbid)
@@ -64,8 +63,8 @@ func TestReadPolicy(t *testing.T) {
 	if p, err := load(path, home); err != nil || !slices.Equal(p.Allow, []string{"go test"}) || !samePolicy(p, def) {
 		t.Fatalf("older file: %+v %v", p, err)
 	}
-	writePerm(t, path, "[limits]\nmax_cost_usd_per_tree = 0.25\n[agent_api]\napply = true\n")
-	if p, err := load(path, home); err != nil || *p.Limits.MaxCostUSDPerTree != 0.25 {
+	writePerm(t, path, "[context]\nhistory_budget = 0.25\n[agent_api]\napply = true\n")
+	if p, err := load(path, home); err != nil || p.HistoryBudget() != 0.25 {
 		t.Fatalf("set values: %+v %v", p, err)
 	}
 	// Commands and comments.
@@ -98,14 +97,9 @@ func TestReadPolicy(t *testing.T) {
 		{"rule syntax in a command", "allow = [\"go test:*\"]\n", "has a star"},
 		{"two spaces", "allow = [\"go  test\"]\n", "two spaces in a row"},
 		{"tab", "allow = [\"go\\ttest\"]\n", "control character"},
-		{"limit infinite", "[limits]\nmax_cost_usd_per_tree = inf\n", "max_cost_usd_per_tree must be 0"},
-		{"limit nan", "[limits]\nmax_cost_usd_per_tree = nan\n", "max_cost_usd_per_tree must be 0"},
-		{"limit positive infinity", "[limits]\nmax_cost_usd_per_tree = +inf\n", "max_cost_usd_per_tree must be 0"},
-		{"limit negative", "[limits]\nmax_cost_usd_per_tree = -1.0\n", "max_cost_usd_per_tree must be 0"},
-		{"limit not a number", "[limits]\nmax_cost_usd_per_tree = \"10\"\n", "wrong type"},
 		{"history budget out of range", "[context]\nhistory_budget = 2.0\n", "history_budget must be above 0"},
-		{"cost negative", "[limits]\nmax_cost_usd_per_tree = -0.5\n", "max_cost_usd_per_tree must be 0"},
-		{"unknown limit", "[limits]\nmax_rounds = 2\n", `unknown key "limits.max_rounds"`},
+		{"a cost cap", "[limits]\nmax_cost_usd_per_tree = 1.0\n", `unknown key "limits`},
+		{"idle days", "[workspaces]\narchive_idle_days = 7\n", `unknown key "workspaces.archive_idle_days"`},
 		{"unknown switch", "[agent_api]\nwrite_permissions = true\n", `unknown key "agent_api.write_permissions"`},
 	} {
 		writePerm(t, path, tc.file)
@@ -309,36 +303,5 @@ func TestA12PutAwaySaysCopy(t *testing.T) {
 	doc := f.Tag.Get("doc")
 	if strings.Contains(doc, "sandbox workspace") || !strings.Contains(doc, "copy") {
 		t.Errorf("put_away_after_minutes doc = %q", doc)
-	}
-}
-
-// [limits] max_minutes_per_agent_turn: 180 minutes when left out, written
-// out in the policy, the person's own value read, 0 off, and a value out of
-// range refused with words that name the key (#487).
-func TestAgentTurnLimitPolicy(t *testing.T) {
-	def := DefaultPolicy()
-	if def.Limits.MaxMinutesPerAgentTurn == nil || *def.Limits.MaxMinutesPerAgentTurn != 180 || def.AgentTurnLimit() != 180*60 {
-		t.Fatalf("default: %v, limit %d", def.Limits.MaxMinutesPerAgentTurn, def.AgentTurnLimit())
-	}
-	if !strings.Contains(string(FormatPolicy(def)), "\nmax_minutes_per_agent_turn = 180 ") {
-		t.Fatalf("the policy does not show the default:\n%s", FormatPolicy(def))
-	}
-	dir, home := t.TempDir(), t.TempDir()
-	path := filepath.Join(dir, PolicyFile)
-	for _, tc := range []struct {
-		value string
-		want  int64
-	}{{"45", 45 * 60}, {"0", 0}} {
-		writePerm(t, path, "[limits]\nmax_minutes_per_agent_turn = "+tc.value+"\n")
-		if p, err := load(path, home); err != nil || p.AgentTurnLimit() != tc.want {
-			t.Fatalf("max_minutes_per_agent_turn = %s: %d %v, want %d", tc.value, p.AgentTurnLimit(), err, tc.want)
-		}
-	}
-	for _, bad := range []int{-1, 7*24*60 + 1} {
-		p := DefaultPolicy()
-		p.Limits.MaxMinutesPerAgentTurn = &bad
-		if err := p.Check(); err == nil || !strings.Contains(err.Error(), "max_minutes_per_agent_turn") {
-			t.Fatalf("max_minutes_per_agent_turn = %d: %v, want refused", bad, err)
-		}
 	}
 }

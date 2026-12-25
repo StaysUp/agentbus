@@ -30,12 +30,6 @@ func (w Acting) ChangePolicy(change Policy, match Version) (Policy, Version, err
 	return out, v, err
 }
 
-// SetInstructions is DB.SetInstructions, its change made by w's actor.
-func (w Acting) SetInstructions(text string, match Version) (Version, error) {
-	v, _, err := w.SetInstructionsAt(text, match)
-	return v, err
-}
-
 // As is s written by by: the database's own Acting when s is one, else s
 // (a runner's remote store, which writes nothing).
 func As(s Store, by json.RawMessage) Store {

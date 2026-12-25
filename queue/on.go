@@ -373,7 +373,7 @@ func (q *Queue) FireOns(team string, ended func(turn string) (bool, error), to f
 	// and starve a newer on whose subject has ended (review P2, 2026-11-19). The
 	// set is small — a delivery on goes off as soon as it fires — and each ended
 	// check is an indexed lookup.
-	rows, err := q.db.Query(`SELECT o.id, o.subject, o.session, o.maker, o.limits FROM ons o
+	rows, err := q.db.Query(`SELECT o.id, o.subject, o.session, o.maker FROM ons o
 		WHERE o.team = ? AND o.event IN (?, ?) AND o.subject != '' AND o.off IS NULL
 		AND NOT EXISTS (SELECT 1 FROM on_fires f WHERE f.on_id = o.id AND f.key = o.subject)
 		ORDER BY o.created, o.id`, team, OnTurnCompleted, OnCommandEnded)
@@ -382,12 +382,11 @@ func (q *Queue) FireOns(team string, ended func(turn string) (bool, error), to f
 	}
 	type pending struct {
 		id, subject, session, maker string
-		limits                      sql.NullString
 	}
 	var ps []pending
 	for rows.Next() {
 		var p pending
-		if err := rows.Scan(&p.id, &p.subject, &p.session, &p.maker, &p.limits); err != nil {
+		if err := rows.Scan(&p.id, &p.subject, &p.session, &p.maker); err != nil {
 			rows.Close()
 			return 0, fmt.Errorf("queue: list ons: %w", err)
 		}
@@ -429,11 +428,7 @@ func (q *Queue) FireOns(team string, ended func(turn string) (bool, error), to f
 		if err != nil {
 			return n, err
 		}
-		budget, err := limitsOf(p.limits)
-		if err != nil {
-			return n, err
-		}
-		did, why, err := q.deliverResult(team, p.id, p.session, mk, j, to, name, agent, budget, nil)
+		did, why, err := q.deliverResult(team, p.id, p.session, mk, j, to, name, agent, nil)
 		if errors.Is(err, ErrFull) {
 			return n, nil // the queue is full: try again later, the on is still live
 		}

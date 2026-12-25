@@ -1,6 +1,6 @@
 package api
 
-// The settings routes: the settings database's state, the policy, and the instructions every turn gets, read and
+// The settings routes: the settings database's state and the policy, read and
 // written through the settings store (settings.Store), so a cockpit or a
 // script can show and change them. The saved agents are kept apart, at
 // /api/v0/agents (agents.go).
@@ -35,7 +35,7 @@ import (
 
 // SettingsInfo is the body of GET /api/v0/settings.
 type SettingsInfo struct {
-	Version       int64      `json:"version" doc:"The settings version: it moves up by one with every change of the policy or the instructions. Each turn records the version it started under (settings_version on turn.started). Also the ETag."`
+	Version       int64      `json:"version" doc:"The settings version: it moves up by one with every change of the policy. Each turn records the version it started under (settings_version on turn.started). Also the ETag."`
 	Created       time.Time  `json:"created" doc:"When the settings database was made."`
 	Changed       *time.Time `json:"changed,omitempty" doc:"When the settings last changed. Absent when they never did."`
 	Imported      *time.Time `json:"imported,omitempty" doc:"When a release before 0.7.1 imported the settings files of 0.4 and before into the database. Absent when no import ran: 0.7.1 and later import nothing."`
@@ -80,8 +80,7 @@ func RecordSettings(st *store.Store) func(settings.Change) error {
 	}
 }
 
-// MaxSettingsBody bounds a settings write: 64 KiB of instructions, escaped as
-// JSON.
+// MaxSettingsBody bounds a settings write.
 const MaxSettingsBody = 512 << 10
 
 // PolicyBody is the body PUT and PATCH /api/v0/settings/permissions take: the
@@ -90,11 +89,6 @@ const MaxSettingsBody = 512 << 10
 // in a PATCH; not_applying is ignored. The reply is PolicyAnswer, where every
 // value is filled.
 type PolicyBody PolicyAnswer
-
-// InstructionsBody is the body of GET and PUT /api/v0/settings/instructions.
-type InstructionsBody struct {
-	Text string `json:"text" doc:"The text every turn gets as an instruction of its agent's own, before {session} becomes the turn's session id. At most 64 KiB of UTF-8, with no NUL. Empty gives no instructions."`
-}
 
 var (
 	settingsBroken   = fail(http.StatusServiceUnavailable, "What is stored cannot be used: error says why. ETag is the version of what is there, so a PUT can replace it.")
@@ -131,7 +125,7 @@ var settingsRoutes = []route{
 		at:      atNothing,
 		tag:     "Settings",
 		summary: "Read the policy",
-		doc: "The policy: what a turn may do without a person to ask, the limits on work agents ask for, what a turn token may call, " +
+		doc: "The policy: what a turn may do without a person to ask, what a turn token may call, " +
 			"and the history budget own replay keeps each turn's history within (context.history_budget). " +
 			"Every value is filled: a key the person never changed reads as its default. Folders are as written, ~ and all: " +
 			"they name folders on the machine that runs the turn. " +
@@ -161,7 +155,7 @@ var settingsRoutes = []route{
 	{method: "PATCH", path: "/api/v0/settings/permissions", op: "patchPermissions", level: policy.Permissions, in: inNone,
 		tag:     "Settings",
 		summary: "Change some policy keys",
-		doc: "Change only the keys the body holds, as nested JSON such as {\"limits\":{\"max_cost_usd_per_tree\":5}}. A key left out keeps what it holds now. " +
+		doc: "Change only the keys the body holds, as nested JSON such as {\"context\":{\"history_budget\":0.3}}. A key left out keeps what it holds now. " +
 			"Each key sent is kept as the person's own, even when its value is the default, so a later build that changes that default keeps it. " +
 			"This is how the cockpit's Settings saves: only what the person changed, never a full copy with the defaults filled in. " +
 			"A key sent as null is no change: a key cannot be returned to the default here; PUT replaces the policy whole.\n\n" +
@@ -173,29 +167,6 @@ var settingsRoutes = []route{
 			fail(http.StatusInternalServerError, "The setting could not be written.")},
 		versioned: true,
 		serve:     plain((*API).patchPermissions)},
-	{method: "GET", path: "/api/v0/settings/instructions", op: "getInstructions", level: policy.Read, in: inNone,
-		at:      atNothing,
-		tag:     "Settings",
-		summary: "Read the instructions",
-		doc: "The text every turn gets as an instruction of its agent's own (Claude Code's --append-system-prompt, codex's developer_instructions). " +
-			"The default text until the person changes it.\n\nETag is its version, as for the policy. " +
-			"Settings-Version is the settings version this text belongs to: compare it to order two answers.",
-		replies:   []reply{ok(200, InstructionsBody{}, "The instructions."), settingsBroken, noSettings},
-		versioned: true,
-		serve:     plain((*API).getInstructions)},
-	{method: "PUT", path: "/api/v0/settings/instructions", op: "putInstructions", level: policy.Permissions, in: inNone,
-		tag:     "Settings",
-		summary: "Change the instructions",
-		doc: "Replace the instructions. The next turn gets them. Keep them the same across a session's turns where you can: " +
-			"own replay and the vendor's prompt cache rely on it.\n\n" + versionDoc +
-			"The change and its settings.changed event (keys: text, never the text itself) are saved together. " +
-			"A PUT that changes nothing makes no event and answers the current Settings-Version.",
-		body: InstructionsBody{},
-		replies: []reply{ok(200, InstructionsBody{}, "The instructions, as stored."),
-			fail(http.StatusBadRequest, "The text is refused; error says why."), settingsReadOnly, settingsChanged, settingsNoMatch, noSettings,
-			fail(http.StatusInternalServerError, "The setting could not be written.")},
-		versioned: true,
-		serve:     plain((*API).putInstructions)},
 }
 
 // SettingsVersionHeader carries the settings version an answer's value
@@ -209,7 +180,7 @@ const settingsExposed = "ETag, " + SettingsVersionHeader
 
 // settingsVersionDoc says what SettingsVersionHeader holds, in the spec.
 const settingsVersionDoc = "The settings version the value in this answer belongs to, read with it in one transaction: " +
-	"it moves up by one with every change of the policy or the instructions, so of two answers the one with the higher number is newer. " +
+	"it moves up by one with every change of the policy, so of two answers the one with the higher number is newer. " +
 	"ETag says only whether a value differs. A write that changes nothing answers the current settings version. " +
 	"Absent when the service keeps no settings version."
 
@@ -374,49 +345,6 @@ func (a *API) patchPermissions(w http.ResponseWriter, r *http.Request) {
 	setVersion(w, v)
 	setRevision(w, rev)
 	writeJSON(w, http.StatusOK, a.policyAnswer(p))
-}
-
-// GET /api/v0/settings/instructions
-func (a *API) getInstructions(w http.ResponseWriter, _ *http.Request) {
-	if a.cfg.Settings == nil {
-		writeError(w, http.StatusNotFound, "this service has no settings store")
-		return
-	}
-	text, v, rev, err := settings.InstructionsAt(a.cfg.Settings)
-	if err != nil {
-		a.settingsRead(w, err)
-		return
-	}
-	setVersion(w, v)
-	setRevision(w, rev)
-	writeJSON(w, http.StatusOK, InstructionsBody{Text: text})
-}
-
-// PUT /api/v0/settings/instructions
-func (a *API) putInstructions(w http.ResponseWriter, r *http.Request) {
-	match, ok := a.matched(w, r)
-	if !ok {
-		return
-	}
-	var body InstructionsBody
-	if !decodeObject(r, &body) {
-		writeError(w, http.StatusBadRequest, "the body must be one JSON object with text")
-		return
-	}
-	var v settings.Version
-	var rev int64
-	err := a.withLive(r, func() error {
-		var err error
-		v, rev, err = settings.SetInstructionsAt(settings.As(a.cfg.Settings, actorOf(r)), body.Text, match)
-		return err
-	})
-	if err != nil {
-		a.settingsWrite(w, err)
-		return
-	}
-	setVersion(w, v)
-	setRevision(w, rev)
-	writeJSON(w, http.StatusOK, body)
 }
 
 // settingsInfo is the body of GET /api/v0/settings.

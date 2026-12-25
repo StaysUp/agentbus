@@ -78,7 +78,7 @@ func TestAnEventOfNoSessionIsReadByWhatItHolds(t *testing.T) {
 		{ID: "refused", Kind: event.ActionRefused, Action: "startTurn", Resource: "Agent::Secret", Rule: k.ID + " forbid startTurn", PolicyChain: []string{"mode_copy", k.ID}, By: &event.By{Kind: event.ByAgent}},
 		{ID: "agent", Kind: event.SettingsChanged, Setting: "agents", Keys: []string{string(secret) + ".model"}},
 		{ID: "gone", Kind: event.SettingsChanged, Setting: "agents", Keys: []string{string(gone), string(gone) + ".removed"}},
-		{ID: "rules", Kind: event.SettingsChanged, Setting: "permissions", Keys: []string{"limits"}},
+		{ID: "rules", Kind: event.SettingsChanged, Setting: "permissions", Keys: []string{"forbid"}},
 		{ID: "secret", Kind: event.SecretSet, Secret: "model/openai"},
 		{ID: "integ", Kind: event.IntegrationAdded, Integration: "gh"},
 		{ID: "extra", Kind: event.IntegrationToolUnoffered, Integration: "gh", ToolName: "merge", ToolHints: &event.ToolHints{}},

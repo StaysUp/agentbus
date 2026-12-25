@@ -1,9 +1,8 @@
 package settings
 
 // DB is control's settings store: settings.db in the data folder, beside
-// events.db and jobs.db. It holds only what the person changed: the policy as
-// an overlay on the defaults (defaults.go), and the instructions
-// when they differ from the default text. The saved agents are not here: they
+// events.db and jobs.db. It holds only what the person changed: the policy, as
+// an overlay on the defaults (defaults.go). The saved agents are not here: they
 // are in jobs.db, beside their keys (queue/agents.go). The API is the only way
 // in; no settings file is read.
 //
@@ -39,17 +38,14 @@ const DBFile = "settings.db"
 // The settings a settings.changed event names. A change of agents is the
 // queue's (queue/agents.go), not one of this database.
 const (
-	SettingPermissions  = "permissions"
-	SettingInstructions = "instructions"
-	SettingAgents       = "agents"
+	SettingPermissions = "permissions"
+	SettingAgents      = "agents"
 )
 
 // What a turn's refusal says of a stored setting that cannot be used.
 const (
-	dbPolicyWhere       = "the permissions in the settings database"
-	dbPolicyFix         = "Change them with PUT /api/v0/settings/permissions"
-	dbInstructionsWhere = "the instructions in the settings database"
-	dbInstructionsFix   = "Change them with PUT /api/v0/settings/instructions"
+	dbPolicyWhere = "the permissions in the settings database"
+	dbPolicyFix   = "Change them with PUT /api/v0/settings/permissions"
 )
 
 // Change is one change of the settings, as the record keeps it
@@ -58,8 +54,8 @@ const (
 type Change struct {
 	ID      string
 	Time    time.Time
-	Setting string   // permissions or instructions
-	Keys    []string // such as limits.max_cost_usd_per_tree
+	Setting string   // permissions; instructions too before 0.7.4
+	Keys    []string // such as context.history_budget
 	File    string   // on an import: the file the setting came from
 	Version int64    // the settings version after the change
 	// By is who made the change, as the record's event.By in JSON (the
@@ -187,10 +183,9 @@ func (d *DB) Close() error {
 
 // state is what one read of the database holds.
 type state struct {
-	version      int64
-	overlay      flat
-	instructions *string // nil: the default text
-	created      time.Time
+	version int64
+	overlay flat
+	created time.Time
 }
 
 // querier is a *sql.DB or a *sql.Tx.
@@ -241,18 +236,6 @@ func readState(q querier) (state, error) {
 			s.overlay = nil // read as broken by policyOf
 		}
 	}
-	switch err := q.QueryRow(`SELECT value FROM settings WHERE name = ?`, SettingInstructions).Scan(&raw); {
-	case errors.Is(err, sql.ErrNoRows):
-	case err != nil:
-		return s, err
-	default:
-		var body struct {
-			Text *string `json:"text"`
-		}
-		if json.Unmarshal([]byte(raw), &body) == nil {
-			s.instructions = body.Text
-		}
-	}
 	return s, nil
 }
 
@@ -272,20 +255,6 @@ func (s state) policyOf() (Policy, Version, error) {
 	}
 	p.where, p.fix = dbPolicyWhere, dbPolicyFix
 	return p, policyVersion(p), nil
-}
-
-// instructionsOf is the text s holds, and its version.
-func (s state) instructionsOf() (string, Version, error) {
-	// A past default an older release stored reads as today's.
-	text := DefaultInstructions
-	if s.instructions != nil {
-		text = instructionsReadAs(*s.instructions)
-	}
-	v := versionOf([]byte(text))
-	if err := CheckInstructions([]byte(text)); err != nil {
-		return "", v, &Error{Setting: SettingInstructions, Where: dbInstructionsWhere, Why: err.Error(), Fix: dbInstructionsFix, Version: v}
-	}
-	return text, v, nil
 }
 
 // read is the database's state, from one transaction: the settings version
@@ -327,25 +296,7 @@ func (d *DB) PolicyAt() (Policy, Version, int64, error) {
 	return p, v, s.version, err
 }
 
-// Instructions are the instructions: the person's text, or the default.
-func (d *DB) Instructions() (string, Version, error) {
-	text, v, _, err := d.InstructionsAt()
-	return text, v, err
-}
-
-// InstructionsAt is Instructions with the settings version they belong to,
-// from the same read.
-func (d *DB) InstructionsAt() (string, Version, int64, error) {
-	s, err := d.read()
-	if err != nil {
-		return "", "", NoRevision, err
-	}
-	text, v, err := s.instructionsOf()
-	return text, v, s.version, err
-}
-
-// Snapshot is the policy, the instructions and the settings version, read
-// at one moment.
+// Snapshot is the policy and the settings version, read at one moment.
 func (d *DB) Snapshot() (Snapshot, error) {
 	s, err := d.read()
 	if err != nil {
@@ -354,9 +305,6 @@ func (d *DB) Snapshot() (Snapshot, error) {
 	var out Snapshot
 	out.Revision = s.version
 	if out.Policy, out.PolicyVersion, err = s.policyOf(); err != nil {
-		return Snapshot{}, err
-	}
-	if out.Instructions, out.InstructionsVersion, err = s.instructionsOf(); err != nil {
 		return Snapshot{}, err
 	}
 	out.HistoryBudget = out.Policy.HistoryBudget()
@@ -540,47 +488,6 @@ func (w Acting) ChangePolicyAt(change Policy, match Version) (Policy, Version, i
 	return out, v, rev, nil
 }
 
-// SetInstructions stores text as the instructions when they are still at
-// match.
-func (d *DB) SetInstructions(text string, match Version) (Version, error) {
-	v, _, err := d.SetInstructionsAt(text, match)
-	return v, err
-}
-
-// SetInstructionsAt is SetInstructions with the settings version the text
-// it stored belongs to, as SetPolicyAt.
-func (d *DB) SetInstructionsAt(text string, match Version) (Version, int64, error) {
-	return Acting{DB: d}.SetInstructionsAt(text, match)
-}
-
-// SetInstructionsAt is DB.SetInstructionsAt, its change made by w's actor.
-func (w Acting) SetInstructionsAt(text string, match Version) (Version, int64, error) {
-	d := w.DB
-	if err := CheckInstructions([]byte(text)); err != nil {
-		return "", NoRevision, &Invalid{Why: "text: " + err.Error()}
-	}
-	// The version of the text as a read will return it, so the next save
-	// that sends it back matches.
-	v := versionOf([]byte(instructionsReadAs(text)))
-	rev, err := w.change(func(tx *sql.Tx, s state) ([]Change, error) {
-		_, curV, _ := s.instructionsOf()
-		if match != Any && match != curV {
-			return nil, ErrChanged
-		}
-		if curV == v {
-			return nil, nil
-		}
-		if err := putInstructions(tx, text, d.now()); err != nil {
-			return nil, err
-		}
-		return []Change{{Setting: SettingInstructions, Keys: []string{"text"}}}, nil
-	})
-	if err != nil {
-		return "", NoRevision, err
-	}
-	return v, rev, nil
-}
-
 // RemovedKey ends the key that says an agent was removed: its change names the
 // agent's id and <id>.removed, so the event tells a removal from the agent's
 // making, which names the id alone.
@@ -594,16 +501,6 @@ func putSetting(tx *sql.Tx, name string, v any, now time.Time) error {
 	_, err = tx.Exec(`INSERT INTO settings(name, value, updated) VALUES (?, ?, ?)
 		ON CONFLICT(name) DO UPDATE SET value = excluded.value, updated = excluded.updated`, name, string(b), now.UTC().Format(time.RFC3339Nano))
 	return err
-}
-
-// putInstructions keeps text only when it is not the default text, today's
-// or a past one.
-func putInstructions(tx *sql.Tx, text string, now time.Time) error {
-	body := map[string]*string{}
-	if !IsDefaultInstructions(text) {
-		body["text"] = &text
-	}
-	return putSetting(tx, SettingInstructions, body, now)
 }
 
 // change runs f in one transaction with the database's state, and stores

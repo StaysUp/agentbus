@@ -73,20 +73,20 @@ func TestDBPolicyKeepsOnlyChanges(t *testing.T) {
 	if got := stored(t, d, SettingPermissions); got != "" {
 		t.Fatalf("a new database holds %s", got)
 	}
-	cost := 1.0
+	budget := 0.3
 	want := DefaultPolicy()
 	want.Forbid = []string{"git push"}
-	want.Limits.MaxCostUSDPerTree = &cost
+	want.Context.HistoryBudget = &budget
 	if _, _, err := d.SetPolicy(want, "stale"); !errors.Is(err, ErrChanged) {
 		t.Fatalf("stale: %v", err)
 	}
 	got, v1, err := d.SetPolicy(want, v0)
-	if err != nil || got.Forbid[0] != "git push" || *got.Limits.MaxCostUSDPerTree != 1 || v1 == v0 {
+	if err != nil || got.Forbid[0] != "git push" || got.HistoryBudget() != 0.3 || v1 == v0 {
 		t.Fatalf("set: %+v %q %v", got, v1, err)
 	}
 	var overlay map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(stored(t, d, SettingPermissions)), &overlay); err != nil || len(overlay) != 2 ||
-		string(overlay["forbid"]) != `["git push"]` || string(overlay["limits.max_cost_usd_per_tree"]) != "1" {
+		string(overlay["forbid"]) != `["git push"]` || string(overlay["context.history_budget"]) != "0.3" {
 		t.Fatalf("stored %s", stored(t, d, SettingPermissions))
 	}
 	// The same policy again: nothing changes.
@@ -94,7 +94,7 @@ func TestDBPolicyKeepsOnlyChanges(t *testing.T) {
 		t.Fatalf("again: %q %v", v, err)
 	}
 	cs, _, _ := d.Changes()
-	if len(cs) != 1 || cs[0].Setting != SettingPermissions || strings.Join(cs[0].Keys, ",") != "forbid,limits.max_cost_usd_per_tree" || cs[0].Version != 1 {
+	if len(cs) != 1 || cs[0].Setting != SettingPermissions || strings.Join(cs[0].Keys, ",") != "context.history_budget,forbid" || cs[0].Version != 1 {
 		t.Fatalf("changes %+v", cs)
 	}
 	if b, _ := json.Marshal(cs); strings.Contains(string(b), "git push") {
@@ -118,39 +118,6 @@ func TestDBPolicyKeepsOnlyChanges(t *testing.T) {
 	}
 }
 
-// The instructions: the default text until changed; the default text again
-// keeps nothing.
-func TestDBInstructions(t *testing.T) {
-	d := openTestDB(t, t.TempDir())
-	text, v0, err := d.Instructions()
-	if err != nil || text != DefaultInstructions {
-		t.Fatalf("new: %q %v", text, err)
-	}
-	if _, err := d.SetInstructions("a\x00b", v0); err == nil {
-		t.Fatal("a NUL was stored")
-	}
-	v1, err := d.SetInstructions("Be brief.", v0)
-	if err != nil || v1 == v0 {
-		t.Fatalf("set: %q %v", v1, err)
-	}
-	if _, err := d.SetInstructions("x", v0); !errors.Is(err, ErrChanged) {
-		t.Fatalf("stale: %v", err)
-	}
-	if text, v, _ := d.Instructions(); text != "Be brief." || v != v1 {
-		t.Fatalf("read: %q %q", text, v)
-	}
-	if _, err := d.SetInstructions(DefaultInstructions, v1); err != nil {
-		t.Fatal(err)
-	}
-	if got := stored(t, d, SettingInstructions); got != "{}" {
-		t.Fatalf("after the default text: %s", got)
-	}
-	s, err := d.Snapshot()
-	if err != nil || s.Revision != 2 || s.Instructions != DefaultInstructions || s.PolicyVersion == "" {
-		t.Fatalf("snapshot %+v %v", s, err)
-	}
-}
-
 // A change and its event are one: a change whose event row cannot be stored
 // is not kept, and a stored event the record refused waits in the database
 // and is handed over again, the same id, until the record takes it, across
@@ -166,11 +133,11 @@ func TestChangeAndEventSavedTogether(t *testing.T) {
 	if _, err := d.db.Exec(`CREATE TRIGGER refuse BEFORE INSERT ON changes BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.SetInstructions("kept?", Any); err == nil {
+	if _, _, err := d.SetPolicy(Policy{Forbid: []string{"kept?"}}, Any); err == nil {
 		t.Fatal("a change was stored without its event")
 	}
-	if text, _, _ := d.Instructions(); text != DefaultInstructions {
-		t.Fatalf("the setting changed without its event: %q", text)
+	if p, _, _ := d.Policy(); len(p.Forbid) != 0 {
+		t.Fatalf("the setting changed without its event: %q", p.Forbid)
 	}
 	if in, _ := d.Info(); in.Version != 0 {
 		t.Fatalf("version %d", in.Version)
@@ -193,7 +160,7 @@ func TestChangeAndEventSavedTogether(t *testing.T) {
 		return nil
 	}
 	d.SetSink(sink, nil)
-	if _, err := d.SetInstructions("one", Any); err != nil {
+	if _, _, err := d.SetPolicy(Policy{Forbid: []string{"one"}}, Any); err != nil {
 		t.Fatal(err)
 	}
 	if n := d.Publish(); n != 1 {
@@ -209,11 +176,11 @@ func TestChangeAndEventSavedTogether(t *testing.T) {
 	down = false
 	mu.Unlock()
 	d.SetSink(sink, nil)
-	if _, err := d.SetInstructions("two", Any); err != nil {
+	if _, _, err := d.SetPolicy(Policy{Forbid: []string{"two"}}, Any); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
-	if len(got) != 2 || got[0].Version != 1 || got[1].Version != 2 || got[0].Setting != SettingInstructions || got[0].ID == "" || got[0].ID == got[1].ID {
+	if len(got) != 2 || got[0].Version != 1 || got[1].Version != 2 || got[0].Setting != SettingPermissions || got[0].ID == "" || got[0].ID == got[1].ID {
 		t.Fatalf("handed over %+v", got)
 	}
 	mu.Unlock()
@@ -225,7 +192,7 @@ func TestChangeAndEventSavedTogether(t *testing.T) {
 	mu.Lock()
 	down = true
 	mu.Unlock()
-	if _, err := d.SetInstructions("three", Any); err != nil {
+	if _, _, err := d.SetPolicy(Policy{Forbid: []string{"three"}}, Any); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
@@ -309,7 +276,7 @@ func TestChangePolicyOnlyKeysSent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	change, err := DecodePolicyChange([]byte(`{"limits":{"max_cost_usd_per_tree":3}}`))
+	change, err := DecodePolicyChange([]byte(`{"context":{"history_budget":0.3}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +287,7 @@ func TestChangePolicyOnlyKeysSent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(got.Allow, []string{"go test"}) || *got.Limits.MaxCostUSDPerTree != 3 {
+	if !slices.Equal(got.Allow, []string{"go test"}) || got.HistoryBudget() != 0.3 {
 		t.Fatalf("after the change: %+v", got)
 	}
 	var o map[string]json.RawMessage
@@ -328,7 +295,7 @@ func TestChangePolicyOnlyKeysSent(t *testing.T) {
 		t.Fatal(err)
 	}
 	keys := slices.Sorted(maps.Keys(o))
-	if want := []string{"allow", "limits.max_cost_usd_per_tree"}; !slices.Equal(keys, want) {
+	if want := []string{"allow", "context.history_budget"}; !slices.Equal(keys, want) {
 		t.Errorf("stored keys %v, want %v", keys, want)
 	}
 	// Sending the same keys again changes nothing and makes no change row.
@@ -354,8 +321,7 @@ func TestChangePolicyOnlyKeysSent(t *testing.T) {
 // a PUT is, without reading the server.
 func TestChangePolicyOnRunnerRefused(t *testing.T) {
 	r := &Remote{Server: "http://127.0.0.1:1", Local: t.TempDir()}
-	cost := 3.0
-	if _, _, err := ChangePolicy(r, Policy{Limits: Limits{MaxCostUSDPerTree: &cost}}, Any); !errors.Is(err, ErrReadOnly) {
+	if _, _, err := ChangePolicy(r, Policy{Forbid: []string{"git push"}}, Any); !errors.Is(err, ErrReadOnly) {
 		t.Fatalf("PATCH on a runner: %v, want ErrReadOnly", err)
 	}
 }

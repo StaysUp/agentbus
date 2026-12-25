@@ -142,7 +142,7 @@ func wsTurn(t *testing.T, q *Queue, ws, session, root string, asker bool) Job {
 	var j Job
 	var err error
 	if asker {
-		j, _, err = q.CreateTurnLinked(DefaultTeam, "", sp, asked(root, NewID("t_"), root, 1), testLimits, nil)
+		j, _, err = q.CreateTurnLinked(DefaultTeam, "", sp, asked(root, NewID("t_"), root, 1), nil)
 	} else {
 		j, _, err = q.Create(DefaultTeam, KindTurn, "", sp, Links{})
 	}
@@ -250,7 +250,7 @@ func TestLaneOrderKeepsSessionsAndBarriers(t *testing.T) {
 	p := wsTurn(t, q2, "ws_c", "s_c", "", false)
 	_, pa, _, _, _ := q2.Take(r2.ID, lease, LaneInteractive)
 	b := wsTurn(t, q2, "ws_c", "", p.Session, true)
-	cl, _, err := q2.create(DefaultTeam, KindClose, "", Spec{Workspace: "ws_c"}, Links{}, nil, "", nil)
+	cl, _, err := q2.create(DefaultTeam, KindClose, "", Spec{Workspace: "ws_c"}, Links{}, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +281,7 @@ func TestWaitingPerRunner(t *testing.T) {
 	mk := func(machine string) {
 		t.Helper()
 		if _, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", FolderRef: refX, Machine: machine, Prompt: "hi"},
-			asked("p", NewID("t_"), "p", 1), testLimits, nil); err != nil {
+			asked("p", NewID("t_"), "p", 1), nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -316,7 +316,7 @@ func TestAgentTurnInItsRootSessionIsDelegated(t *testing.T) {
 		t.Fatal("the first delegated turn was not taken")
 	}
 	own, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Session: "p", Prompt: "again"},
-		asked("p", NewID("t_"), "p", 1), testLimits, nil)
+		asked("p", NewID("t_"), "p", 1), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -399,7 +399,7 @@ func TestHousekeepingIsNotCountedAndAStoppedTurnFreesItsLane(t *testing.T) {
 	// delegated place is busy and a delegated turn waits.
 	for _, kind := range []string{KindClose, KindDiscard} {
 		ws := ids.WorkspaceID("ws_" + kind)
-		j, _, err := q.create(DefaultTeam, kind, "", Spec{Workspace: ws}, Links{}, nil, "", nil)
+		j, _, err := q.create(DefaultTeam, kind, "", Spec{Workspace: ws}, Links{}, "", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -418,7 +418,7 @@ func TestHousekeepingIsNotCountedAndAStoppedTurnFreesItsLane(t *testing.T) {
 	if _, _, err := q.Start(r.ID, pa.ID, pa.Number, lease); err != nil {
 		t.Fatal(err)
 	}
-	cl, _, err := q.create(DefaultTeam, KindClose, "", Spec{Workspace: "ws_s"}, Links{}, nil, "", nil)
+	cl, _, err := q.create(DefaultTeam, KindClose, "", Spec{Workspace: "ws_s"}, Links{}, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -626,7 +626,7 @@ func TestFailedCloseFailsNoTurn(t *testing.T) {
 // A put-away that kept the copy fails no turn.
 func TestKeptPutAwayFailsNoTurn(t *testing.T) {
 	q, _, ws, _, held, _ := heldWorkspace(t)
-	pa, _, err := q.create(DefaultTeam, KindPutAway, "", Spec{Workspace: ws}, Links{}, nil, "", nil)
+	pa, _, err := q.create(DefaultTeam, KindPutAway, "", Spec{Workspace: ws}, Links{}, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -68,9 +68,8 @@ package queue
 // It repeats, so it must not deliver in a circle: an on whose delivery would
 // reach its own watched session again through live ons over sessions is
 // refused (ErrCycle). Registering an on costs nothing; each turn it delivers
-// is a turn its maker asked for, at the maker's depth, under the same turn
-// caps as an ask (deliverResult), so a chain of ons stops where a chain of asks
-// does.
+// is a turn its maker asked for, at the maker's depth
+// (deliverResult), and has the time limit an ask has.
 //
 // Prior art (_references/). Temporal pushes: a signal names the workflow it
 // goes to, and a caller hears a run end through completion callbacks set when
@@ -144,8 +143,7 @@ var ErrCycle = errors.New("queue: an on would deliver in a circle")
 
 // RegisterWatchOn stores an on over session filter.Session that delivers the
 // replies of its turns that end from now on to session to, as report says
-// (OnReportDone or OnReportEvery; "" is OnReportDone), run on maker's agent, the
-// delivered turn held to budget (nil for an API key's). from is the record
+// (OnReportDone or OnReportEvery; "" is OnReportDone), run on maker's agent. from is the record
 // seq it starts reading after: the record's end now.
 //
 // key makes it once, as POST /api/v0/turns: a key already used returns its on
@@ -154,10 +152,10 @@ var ErrCycle = errors.New("queue: an on would deliver in a circle")
 // a session's results are delivered once, and a key sent then is bound to it;
 // one that reports otherwise is ErrOtherReport. An on whose delivery would come back
 // round to the watched session, itself included, is ErrCycle.
-func (q *Queue) RegisterWatchOn(team, event string, filter OnFilter, to, report, key string, maker Maker, budget *Limits, from int64) (On, error) {
+func (q *Queue) RegisterWatchOn(team, event string, filter OnFilter, to, report, key string, maker Maker, from int64) (On, error) {
 	q.watchMu.Lock()
 	defer q.watchMu.Unlock()
-	w := WatchOnRequest{Event: event, Filter: filter, To: to, Report: report, Key: key, Maker: maker, Budget: budget, From: from}
+	w := WatchOnRequest{Event: event, Filter: filter, To: to, Report: report, Key: key, Maker: maker, From: from}
 	var o On
 	err := q.tx(func(tx *sql.Tx) error {
 		var err error
@@ -182,7 +180,6 @@ type WatchOnRequest struct {
 	Report string
 	Key    string
 	Maker  Maker
-	Budget *Limits
 	From   int64
 }
 
@@ -190,7 +187,7 @@ type WatchOnRequest struct {
 // watchMu. A live on it binds the key to answers committed{errFound}: the
 // write is kept, and the on is o.ID.
 func (q *Queue) registerWatchOnTx(tx *sql.Tx, team string, w WatchOnRequest) (On, error) {
-	event, filter, to, report, key, maker, budget, from := w.Event, w.Filter, w.To, w.Report, w.Key, w.Maker, w.Budget, w.From
+	event, filter, to, report, key, maker, from := w.Event, w.Filter, w.To, w.Report, w.Key, w.Maker, w.From
 	if recordKindOf(event) == "" {
 		return On{}, fmt.Errorf("%w: %q", ErrUnknownEvent, event)
 	}
@@ -253,8 +250,8 @@ func (q *Queue) registerWatchOnTx(tx *sql.Tx, team string, w WatchOnRequest) (On
 		} else if circle {
 			return ErrCycle
 		}
-		if _, err := tx.Exec(`INSERT INTO ons(id, team, event, subject, session, maker, idem_key, created, limits, cursor, filter, report) VALUES(?,?,?,'',?,?,?,?,?,?,?,?)`,
-			o.ID, team, event, to, string(mk), key, o.Created, limitsColumn(budget), from, string(fl), report); err != nil {
+		if _, err := tx.Exec(`INSERT INTO ons(id, team, event, subject, session, maker, idem_key, created, cursor, filter, report) VALUES(?,?,?,'',?,?,?,?,?,?,?)`,
+			o.ID, team, event, to, string(mk), key, o.Created, from, string(fl), report); err != nil {
 			return fmt.Errorf("queue: register on: %w", err)
 		}
 		// The watched session's turns that have already ended are not this
@@ -388,12 +385,8 @@ func (q *Queue) FireWatchOns(team string, read RecordReader, to func(session str
 		if o.report != OnReportDone {
 			continue
 		}
-		budget, err := limitsOf(o.limits)
-		if err != nil {
-			return n, err
-		}
 		q.seen(o.id)
-		did, full, err := q.releaseHeld(team, o, to, name, agent, budget)
+		did, full, err := q.releaseHeld(team, o, to, name, agent)
 		if err != nil {
 			return n, err
 		}
@@ -505,11 +498,8 @@ func (q *Queue) handWatched(team, event, session string, e RecordEvent, to func(
 		} else if o.report == OnReportDone {
 			held = j.Turn
 		} else {
-			budget, err := limitsOf(o.limits)
-			if err != nil {
-				return n, false, err
-			}
-			did, why, err = q.deliverResult(team, o.id, o.session, o.maker, j, to, name, agent, budget, nil)
+			var err error
+			did, why, err = q.deliverResult(team, o.id, o.session, o.maker, j, to, name, agent, nil)
 			if errors.Is(err, ErrFull) {
 				return n, true, nil // the queue is full: the position stays, try again later
 			}
@@ -551,7 +541,7 @@ const watchedSession = `json_extract(filter, '$.session')`
 // watchOns reads the ons over a session that pass live (which names the
 // conditions of the index it should use) and where, oldest first.
 func (q *Queue) watchOns(live, where string, args ...any) ([]watchOn, error) {
-	rows, err := q.db.Query(`SELECT id, event, session, maker, filter, limits, COALESCE(cursor, 0), COALESCE(report, '') FROM ons
+	rows, err := q.db.Query(`SELECT id, event, session, maker, filter, COALESCE(cursor, 0), COALESCE(report, '') FROM ons
 		WHERE `+where+` AND `+live+` ORDER BY created, id`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("queue: list ons: %w", err)
@@ -561,7 +551,7 @@ func (q *Queue) watchOns(live, where string, args ...any) ([]watchOn, error) {
 	for rows.Next() {
 		var l watchOn
 		var mk, fl string
-		if err := rows.Scan(&l.id, &l.event, &l.session, &mk, &fl, &l.limits, &l.cursor, &l.report); err != nil {
+		if err := rows.Scan(&l.id, &l.event, &l.session, &mk, &fl, &l.cursor, &l.report); err != nil {
 			return nil, fmt.Errorf("queue: list ons: %w", err)
 		}
 		l.report = storedReport(l.report)
@@ -591,7 +581,6 @@ type watchOn struct {
 	id, event, session, report string
 	maker                      Maker
 	filter                     OnFilter
-	limits                     sql.NullString
 	cursor                     int64
 }
 
@@ -637,7 +626,7 @@ func (q *Queue) onRead(onID, turn string) (bool, error) {
 // The delivery's key (ResultKey) is checked before the guard, so a restart
 // between the delivery and the release below finds the delivery made and
 // releases it: the asker hears once.
-func (q *Queue) releaseHeld(team string, o watchOn, to func(session string) (DeliverTo, bool, error), name func(id string) string, agent AgentOf, budget *Limits) (did, full bool, err error) {
+func (q *Queue) releaseHeld(team string, o watchOn, to func(session string) (DeliverTo, bool, error), name func(id string) string, agent AgentOf) (did, full bool, err error) {
 	var held sql.NullString
 	var off sql.NullInt64
 	if err := q.db.QueryRow(`SELECT held, off FROM ons WHERE id = ?`, o.id).Scan(&held, &off); err != nil {
@@ -682,7 +671,7 @@ func (q *Queue) releaseHeld(team string, o watchOn, to func(session string) (Del
 		}
 		return nil
 	}
-	id, why, err := q.deliverResult(team, o.id, o.session, o.maker, j, to, name, agent, budget, guard)
+	id, why, err := q.deliverResult(team, o.id, o.session, o.maker, j, to, name, agent, guard)
 	switch {
 	case errors.Is(err, errNotDue):
 		return false, false, nil

@@ -491,7 +491,7 @@ func TestAnOnAsksWithItsOwnKey(t *testing.T) {
 		agent := func(ids.SessionID, Spec) (Spec, string, error) {
 			return Spec{Harness: "claude", AgentID: "a_1", AgentBox: "none", AgentName: "Writer"}, "", nil
 		}
-		id, why, err := q.deliverResult(DefaultTeam, "on_1", to, maker, work, nil, nil, agent, nil, nil)
+		id, why, err := q.deliverResult(DefaultTeam, "on_1", to, maker, work, nil, nil, agent, nil)
 		if err != nil || (id != "") != c.made || !c.made && !strings.Contains(why, asks+" forbid startTurn on Agent::Writer") {
 			t.Errorf("%s: job %q why %q err %v, want made %v", c.name, id, why, err, c.made)
 		}
@@ -524,7 +524,7 @@ func TestMadeBelow(t *testing.T) {
 		m    Maker
 		ends bool
 	}{{Maker{Key: a.ID}, true}, {Maker{Session: below.Session, Turn: below.Turn}, true}, {Maker{Session: beside.Session, Turn: beside.Turn}, false}, {Maker{Key: other.ID}, false}} {
-		on, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: fmt.Sprintf("s_w%d", i)}, fmt.Sprintf("s_to%d", i), "", "", c.m, nil, 0)
+		on, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: fmt.Sprintf("s_w%d", i)}, fmt.Sprintf("s_to%d", i), "", "", c.m, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -585,7 +585,7 @@ func TestOpenWork(t *testing.T) {
 	}
 	on := func(turn Job, n int) string {
 		t.Helper()
-		o, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: fmt.Sprintf("s_w%d", n)}, turn.Session, "", "", Maker{Session: turn.Session, Turn: turn.Turn}, nil, 0)
+		o, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: fmt.Sprintf("s_w%d", n)}, turn.Session, "", "", Maker{Session: turn.Session, Turn: turn.Turn}, 0)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -12,7 +12,6 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
-	"github.com/staysup/agentbus/settings"
 )
 
 // left is what a one-call first turn may have written: sessions,
@@ -70,37 +69,6 @@ func turnTokens(t *testing.T) (e *env, held, copySess string) {
 // tokenKey is key as tok_copy sends it, in its session's scope (turnScope).
 func tokenKey(copySess, key string) queue.Asked {
 	return queue.Asked{Key: key, Scope: "session/" + copySess}
-}
-
-// A turn token's first turn past its tree's cost cap is refused (403) by the
-// job write, and leaves nothing: no workspace, session or on (the opener's),
-// and its key unused, so the same key with other fields makes its turn once
-// the cap allows.
-func TestOneCallFirstTurnCostCapLeavesNothing(t *testing.T) {
-	t.Parallel()
-	e, _, cs := turnTokens(t)
-	e.api.cfg.Settings = settings.NewFiles(t.TempDir())
-	if code, raw := patchRules(t, e, `{"limits":{"max_cost_usd_per_tree":1}}`); code != http.StatusOK {
-		t.Fatalf("set the cap: %d %s", code, raw)
-	}
-	var cost atomic.Int64
-	cost.Store(1_000_000)
-	e.q.ReadCostWith(func([]string) (float64, error) { return float64(cost.Load()), nil })
-	before := leftNow(t, e)
-	code, raw := callAs(t, e, "tok_copy", "POST", "/api/v0/turns", `{"agent":"Copier","folder":"held","prompt":"hi","idempotency_key":"k-cost"}`)
-	if code != http.StatusForbidden || !strings.Contains(raw, "Cost per request tree") {
-		t.Fatalf("past the cap: %d %s", code, raw)
-	}
-	leftNothingAs(t, e, "cost cap", before, tokenKey(cs, "k-cost"))
-	cost.Store(0)
-	code, raw = callAs(t, e, "tok_copy", "POST", "/api/v0/turns", `{"agent":"Other","folder":"held","prompt":"other","idempotency_key":"k-cost"}`)
-	var st Started
-	if code != http.StatusAccepted || decodeInto(raw, &st) != nil || st.Existing {
-		t.Fatalf("the key again, with other fields: %d %s, want a new turn", code, raw)
-	}
-	if now := leftNow(t, e); now.sessions != before.sessions+1 || now.ons != before.ons+1 {
-		t.Fatalf("the turn made: %+v from %+v, want one session and its opener's on", now, before)
-	}
 }
 
 // A turn token's shell line refused by its own checks (403) leaves nothing.

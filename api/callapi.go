@@ -8,7 +8,7 @@ package api
 //
 // Its rights are the caller's token's, exactly: the call goes through
 // ServeHTTP with the caller's own Authorization header, as any tool call does
-// (callTool), so the token check, the route's own door (allow) and [limits]
+// (callTool), so the token check, the route's own door (allow)
 // decide it. Nothing here grants anything.
 //
 // The gate is one rule from the method, not from the route: a GET reads, so

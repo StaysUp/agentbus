@@ -103,8 +103,6 @@ var eventGuards = map[event.Kind]eventGuard{
 		switch e.Setting {
 		case settings.SettingPermissions:
 			return r.may("getPermissions", "")
-		case settings.SettingInstructions:
-			return r.may("getInstructions", "")
 		case settings.SettingAgents:
 			for _, k := range e.Keys {
 				id, _, _ := strings.Cut(k, ".")

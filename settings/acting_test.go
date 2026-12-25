@@ -31,7 +31,7 @@ func TestActingNamesItsActor(t *testing.T) {
 	if _, _, err := As(d, by).SetPolicy(Policy{Forbid: []string{"rm -rf /x"}}, Any); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.SetInstructions("own", Any); err != nil {
+	if _, _, err := d.SetPolicy(Policy{Forbid: []string{"own"}}, Any); err != nil {
 		t.Fatal(err)
 	}
 	cs, _, err := d.Changes()
