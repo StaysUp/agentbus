@@ -1,6 +1,6 @@
 package: github
 kind: integration
-version: 8
+version: 9
 title: GitHub
 description: |
   Read repositories and their CI, push with git, and open pull requests.
@@ -35,6 +35,8 @@ description: |
   Its addresses are fixed here: GitHub at another address is another package.
 needs:
   secret:
+    short: Create a fine-grained token
+    url: https://github.com/settings/personal-access-tokens/new
     how: >-
       Make a fine-grained personal access token on GitHub: Settings, Developer
       settings, Personal access tokens, Fine-grained tokens, Generate new
