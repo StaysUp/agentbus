@@ -57,6 +57,18 @@ type CostQuery struct {
 	Agents bool
 }
 
+// times are q's From and To as the record keeps a time.
+func (q CostQuery) times() (from, to int64) {
+	from, to = math.MinInt64, math.MaxInt64
+	if !q.From.IsZero() {
+		from = q.From.UnixNano()
+	}
+	if !q.To.IsZero() {
+		to = q.To.UnixNano()
+	}
+	return from, to
+}
+
 // costsSQL sums the replies of a time range by turn, and by what is missing
 // from each. Its arguments are the range's first time, the time it ends
 // before, and the highest seq. Each field is spelled as events_costs spells
@@ -86,13 +98,7 @@ const turnAgentSQL = `SELECT COALESCE(json_extract(data, '$.agent_id'), '') FROM
 // Costs is what each turn's replies that q picks cost, in no order. The replies
 // of no turn come by session, keys and agent.
 func (s *Store) Costs(q CostQuery) ([]TurnCost, error) {
-	from, to := int64(math.MinInt64), int64(math.MaxInt64)
-	if !q.From.IsZero() {
-		from = q.From.UnixNano()
-	}
-	if !q.To.IsZero() {
-		to = q.To.UnixNano()
-	}
+	from, to := q.times()
 	dropAll, dropped, err := s.dropsSince(from, q.At)
 	if err != nil {
 		return nil, err
@@ -157,6 +163,33 @@ func (s *Store) Costs(q CostQuery) ([]TurnCost, error) {
 		}
 	}
 	return out, nil
+}
+
+// sessionBeganSQL is the time of a session's first event, null when it has
+// none. Its arguments: the session, and the highest seq.
+const sessionBeganSQL = `SELECT MIN(time) FROM events INDEXED BY events_activity WHERE session = ? AND seq <= ?`
+
+// CostsLost is the sessions that may have lost replies q picks, whether or not
+// another reply of theirs is left for Costs to mark: all of them, or those
+// named, in no order. A drop does not say when its events were lost, only that
+// it was before the report. So it may be of any range that began before the
+// report and ended after the session's first event, and of no earlier one.
+func (s *Store) CostsLost(q CostQuery) (all bool, sessions []string, err error) {
+	from, to := q.times()
+	all, named, err := s.dropsSince(from, q.At)
+	if err != nil || all {
+		return all, nil, err
+	}
+	for id := range named {
+		var began sql.NullInt64
+		if err := s.r.QueryRow(sessionBeganSQL, id, q.At).Scan(&began); err != nil {
+			return false, nil, fmt.Errorf("store: read a session's first event: %w", err)
+		}
+		if !began.Valid || began.Int64 < to {
+			sessions = append(sessions, id)
+		}
+	}
+	return false, sessions, nil
 }
 
 // dropsSince reads the events.dropped stored up to seq hi whose time is from

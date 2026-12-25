@@ -70,7 +70,7 @@ type CostList struct {
 	By    string     `json:"by" enum:"acting_key,starting_key,agent,session,turn" doc:"What each row is of, as asked."`
 	From  *time.Time `json:"from,omitempty" doc:"As asked. Absent for no start."`
 	To    *time.Time `json:"to,omitempty" doc:"As asked. Absent for no end."`
-	Total CostSum    `json:"total" doc:"The sum of every row the caller may read, on every page."`
+	Total CostSum    `json:"total" doc:"The sum of every row the caller may read, on every page. Its cost_complete is false too when a session the caller may read lost events and has no row to say so, as when none of its replies was recorded."`
 	Costs []CostRow  `json:"costs" doc:"The rows, the highest cost_usd first. A row whose cost is unknown comes after those with one."`
 	// NextBefore is the before for the next page.
 	NextBefore *int64 `json:"next_before" doc:"The before for the next page, of rows that cost less, or null when there are no more."`
@@ -157,7 +157,13 @@ func (a *API) costs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "after is beyond the store's latest seq")
 		return
 	}
-	turns, err := a.cfg.Store.Costs(store.CostQuery{At: at, From: from, To: to, Agents: by == costsByAgent})
+	q := store.CostQuery{At: at, From: from, To: to, Agents: by == costsByAgent}
+	turns, err := a.cfg.Store.Costs(q)
+	if err != nil {
+		a.internal(w)
+		return
+	}
+	lostAll, lost, err := a.cfg.Store.CostsLost(q)
 	if err != nil {
 		a.internal(w)
 		return
@@ -169,7 +175,16 @@ func (a *API) costs(w http.ResponseWriter, r *http.Request) {
 		a.internal(w)
 		return
 	}
-	total := &costAdder{}
+	// A session whose every reply was lost has no turn below to say so.
+	total := &costAdder{dropped: lostAll}
+	for _, session := range lost {
+		in, err := reads(session)
+		if err != nil {
+			a.internal(w)
+			return
+		}
+		total.dropped = total.dropped || in
+	}
 	rows := map[[2]string]*costGroup{}
 	for _, t := range turns {
 		if in, err := reads(t.Session); err != nil {
