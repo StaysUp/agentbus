@@ -2,7 +2,8 @@
   which token to make, with which rights, and where. A package can also name what
   a runner must have, such as `codex`, and how to install it. `GET
   /api/v0/packages` and `GET /api/v0/integrations` show each need, and whether it
-  is met now.
+  is met now. Beside its `how`, a need can have a `short` line of a few words
+  and the `url` of the page where a person meets it.
 - **Saved agents show `ready` and `why`,** as integrations do. `why` is the first
   need that is not met, in the package's own words. A turn on a machine without
   the agent's program ends with those words too, when its package has them.

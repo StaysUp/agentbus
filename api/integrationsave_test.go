@@ -34,7 +34,7 @@ const ghHow = "Make a token at the made-up service."
 func ghPackage(base, mcp string) string {
 	needs := ""
 	if !strings.Contains(mcp, "auth: none") {
-		needs = "needs: {secret: {how: " + ghHow + "}}\n"
+		needs = "needs: {secret: {how: " + ghHow + ", short: Make a token, url: 'https://gh.example.invalid/new'}}\n"
 	}
 	return `package: gh
 kind: integration
