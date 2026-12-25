@@ -43,7 +43,8 @@ func store073(t *testing.T, dir string) *DB {
 // and reads. The values that stayed hold, the retired ones are read past, a
 // turn that started under the old rules finds them, and its changes still
 // reach the record. The rows stay for the upgrade script, also once another
-// key is changed.
+// key is changed (a PATCH); a PUT of the whole policy writes the row without
+// them, so the script reads them first.
 func TestStoreOf073IsRead(t *testing.T) {
 	d := store073(t, t.TempDir())
 	s, err := Read(d)
