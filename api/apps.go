@@ -66,7 +66,7 @@ func startAgentApp() toolreg.Tool {
 			"Your folder is the person's folder your workspace works on: from a copy, the folder your copy came from, as it is now, without your unapplied changes. " +
 			"The workspace's mode is the agent's own, narrowed to yours when the agent's is wider: from a Copy turn a Direct agent works in a copy, and from a Sandbox turn in a Sandbox copy. " +
 			"mode asks for a narrower one; a mode wider than yours or the agent's is refused, saying why, and nothing is made. " +
-			"Its work stays in that workspace until someone applies it, and it never holds up your own session: your next message runs at once. " +
+			"In a copy its work stays there until someone applies it; in a Direct workspace its edits reach the person's folder as it makes them. Either way it never holds up your own session: your next message runs at once. " +
 			askedTimeLimit +
 			"The reply names the new turn, session, workspace and message (the id of your ask) at once. Its result comes back to your session as a later turn, once, when its work is done: end your turn, and do not wait or poll for it. " +
 			"report every sends you each of its turns instead; report none sends nothing, and you read its session through call_api. " +

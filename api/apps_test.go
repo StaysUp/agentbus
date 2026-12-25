@@ -308,3 +308,18 @@ func TestStepObjectValuesResolve(t *testing.T) {
 		t.Fatal("a reference to a later step inside an object was accepted")
 	}
 }
+
+// start_agent's description says what becomes of the started agent's work in
+// each mode: a Direct agent started from a Direct turn works in the person's
+// folder (TestStartAgentFromADirectTurnReportsOnce), so its edits land at once
+// and nothing waits to be applied (#531).
+func TestStartAgentDescriptionNamesDirect(t *testing.T) {
+	t.Parallel()
+	d := startAgentApp().Description
+	if !strings.Contains(d, "in a Direct workspace its edits reach the person's folder as it makes them") {
+		t.Fatalf("start_agent should say a Direct workspace's edits land at once: %q", d)
+	}
+	if strings.Contains(d, "Its work stays in that workspace until someone applies it") {
+		t.Fatalf("start_agent should not say every started agent's work waits to be applied: %q", d)
+	}
+}
