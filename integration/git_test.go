@@ -72,14 +72,18 @@ func TestGitRouteOf(t *testing.T) {
 // gitEdge is an edge with marked kept, and a git integration at svc.
 func gitEdge(t *testing.T, svc http.Handler) (*Edge, Record, *httptest.Server) {
 	t.Helper()
-	srv := httptest.NewTLSServer(svc)
+	return gitEdgeAt(t, httptest.NewTLSServer(svc))
+}
+
+// gitEdgeAt is gitEdge at srv, which may speak http too.
+func gitEdgeAt(t *testing.T, srv *httptest.Server) (*Edge, Record, *httptest.Server) {
+	t.Helper()
 	t.Cleanup(srv.Close)
-	in := goodInput()
-	in.Git.Endpoint = srv.URL + "/git"
-	rec, err := Check(in)
+	rec, err := Check(goodInput())
 	if err != nil {
 		t.Fatal(err)
 	}
+	rec.Git.Endpoint = srv.URL + "/git" // http too, which Check refuses
 	e := &Edge{Secrets: secrets(t), Version: "test"}
 	return e, bound(t, e, rec), srv
 }
@@ -356,10 +360,11 @@ func (d discard) Flush()                      {}
 
 // A request holds a small fixed buffer whatever its size: 256 MiB each way
 // allocates under 2 MiB in all, service and test included. A body held
-// whole, or unpacked, would be hundreds.
+// whole, or unpacked, would be hundreds. Over http: with -race, Go's TLS makes
+// its own buffers anew, 180 MiB of them, and the edge's would not show.
 func TestGitHoldsNoBody(t *testing.T) {
 	const size = 256 << 20
-	e, rec, _ := gitEdge(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	e, rec, _ := gitEdgeAt(t, httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n, _ := io.Copy(io.Discard, r.Body)
 		if r.ContentLength < 0 && n != size {
 			w.WriteHeader(http.StatusBadRequest)
@@ -367,7 +372,7 @@ func TestGitHoldsNoBody(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", pushRoute.answerType())
 		_, _ = io.CopyBuffer(struct{ io.Writer }{w}, zeros(size), make([]byte, 32<<10))
-	}))
+	})))
 	run := func(size int64) {
 		r := gitRequest(pushRoute, zeros(size))
 		r.ContentLength = -1

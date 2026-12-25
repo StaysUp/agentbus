@@ -38,12 +38,14 @@ exec '%s' "$@"
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	github := string(repoFile(t, "packages/testdata/registry/integrations/github.yaml"))
+	browser := string(repoFile(t, "packages/testdata/registry/integrations/browseros.yaml"))
 	agent := string(repoFile(t, "packages/testdata/registry/agents/test_plain.yaml"))
 	named := func(name string) string {
 		return strings.Replace(agent, `"package": "test_plain"`, `"package": "`+name+`"`, 1)
 	}
 	const (
 		gh       = "integrations/github.yaml"
+		bos      = "integrations/browseros.yaml"
 		reviewer = "agents/reviewer.yaml"
 	)
 
@@ -84,10 +86,11 @@ exec '%s' "$@"
 			write(t, filepath.Join(root, "tools", "release-packages.txt"), list)
 			write(t, filepath.Join(root, "packages", "dist", ".keep"), "")
 			write(t, filepath.Join(root, "packages", "testdata", "registry", gh), github)
+			write(t, filepath.Join(root, "packages", "testdata", "registry", bos), browser)
 			// A made-up package has no original to match.
 			write(t, filepath.Join(root, "packages", "testdata", "registry", "agents", "test_plain.yaml"), agent)
 
-			files := map[string]string{gh: github, reviewer: named("reviewer"),
+			files := map[string]string{gh: github, bos: browser, reviewer: named("reviewer"),
 				"agents/builder.yaml": named("builder"), "agents/designer.yaml": named("designer")}
 			for f, text := range c.change {
 				files[f] = text
