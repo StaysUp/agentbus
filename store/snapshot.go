@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"math/big"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -364,18 +367,42 @@ func (s *Store) CostOfTurns(turns []string) (float64, error) {
 		seen[id] = true
 		args = append(args, id)
 	}
-	var cost float64
+	var sum, add big.Rat
 	// SQLite takes at most 32766 variables, so a large tree is summed in parts.
+	// Sum decimal representations instead of SQLite SUM / float64 so equal
+	// totals (such as 0.70 + 0.10 and 0.40 + 0.40) give exact equal caps while
+	// keeping sub-cent precision.
 	for len(args) > 0 {
 		part := args[:min(len(args), 500)]
 		args = args[len(part):]
-		var c float64
-		err := s.r.QueryRow(`SELECT COALESCE(SUM(json_extract(data, '$.cost_usd')), 0) FROM events
-			WHERE kind = 'model.responded' AND turn IN (?`+strings.Repeat(",?", len(part)-1)+`)`, part...).Scan(&c)
+		rows, err := s.r.Query(`SELECT json_extract(data, '$.cost_usd') FROM events
+			WHERE kind = 'model.responded' AND turn IN (?`+strings.Repeat(",?", len(part)-1)+`)`, part...)
 		if err != nil {
 			return 0, fmt.Errorf("store: sum cost: %w", err)
 		}
-		cost += c
+		for rows.Next() {
+			var c sql.NullFloat64
+			if err := rows.Scan(&c); err != nil {
+				_ = rows.Close()
+				return 0, fmt.Errorf("store: sum cost: %w", err)
+			}
+			if !c.Valid || c.Float64 == 0 || math.IsNaN(c.Float64) || math.IsInf(c.Float64, 0) {
+				continue
+			}
+			if _, ok := add.SetString(strconv.FormatFloat(c.Float64, 'g', -1, 64)); !ok {
+				_ = rows.Close()
+				return 0, fmt.Errorf("store: sum cost: invalid cost %v", c.Float64)
+			}
+			sum.Add(&sum, &add)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return 0, fmt.Errorf("store: sum cost: %w", err)
+		}
+		if err := rows.Close(); err != nil {
+			return 0, fmt.Errorf("store: sum cost: %w", err)
+		}
 	}
+	cost, _ := sum.Float64()
 	return cost, nil
 }

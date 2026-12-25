@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/cost"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/testwait"
 )
@@ -898,4 +899,157 @@ func TestCloseFreesALockACopyStillHolds(t *testing.T) {
 		t.Fatalf("the lock was not freed: %v", err)
 	}
 	again.Close()
+}
+
+// CostOfTurns sums decimals without binary floating-point drift, so equal cent
+// totals produce the exact same cost-cap decision while preserving sub-cent
+// precision.
+func TestCostOfTurnsDecimalSum(t *testing.T) {
+	s := newStore(t)
+	addCost := func(turn string, usd *float64) {
+		e := ev(event.ModelResponded, "s1")
+		e.Turn = turn
+		e.CostUSD = usd
+		mustAppend(t, s, e)
+	}
+	fPtr := func(v float64) *float64 { return &v }
+
+	const limit = 0.80
+
+	// Regression for #666: 70¢ + 10¢ must match 40¢ + 40¢ at an 80¢ cap.
+	addCost("t70", fPtr(0.70))
+	addCost("t10", fPtr(0.10))
+	addCost("t40a", fPtr(0.40))
+	addCost("t40b", fPtr(0.40))
+
+	sum7010, err := s.CostOfTurns([]string{"t70", "t10"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum4040, err := s.CostOfTurns([]string{"t40a", "t40b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum7010 != limit || sum4040 != limit || sum7010 != sum4040 {
+		t.Fatalf("70¢+10¢ = %.17g, 40¢+40¢ = %.17g, want both equal %.17g", sum7010, sum4040, limit)
+	}
+
+	// Every two-turn cent split summing to 80¢ must match the 80¢ limit.
+	for cents := 1; cents <= 79; cents++ {
+		tA := fmt.Sprintf("pair-%d-a", cents)
+		tB := fmt.Sprintf("pair-%d-b", cents)
+		addCost(tA, fPtr(float64(cents)/100))
+		addCost(tB, fPtr(float64(80-cents)/100))
+		got, err := s.CostOfTurns([]string{tA, tB})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != limit {
+			t.Fatalf("%d¢+%d¢ = %.17g, want %.17g", cents, 80-cents, got, limit)
+		}
+	}
+
+	// Sub-cent totals strictly below the limit must stay below it (no tolerance hack).
+	addCost("sub-base", fPtr(0.7999))
+	addCost("sub-under", fPtr(0.00005))
+	addCost("sub-exact", fPtr(0.0001))
+	under, err := s.CostOfTurns([]string{"sub-base", "sub-under"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !(under < limit) {
+		t.Fatalf("sub-cent total %.17g >= limit %.17g", under, limit)
+	}
+	exact, err := s.CostOfTurns([]string{"sub-base", "sub-exact"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exact != limit {
+		t.Fatalf("sub-cent hit %.17g, want %.17g", exact, limit)
+	}
+
+	// Cross-chunk sums (>500 turns), duplicate/empty turn IDs, nil costs, and other
+	// event kinds must still accumulate without drift.
+	var bigTree []string
+	for i := range 505 {
+		tid := fmt.Sprintf("chunk-%d", i)
+		bigTree = append(bigTree, tid)
+		switch i {
+		case 0:
+			addCost(tid, fPtr(0.70))
+		case 504:
+			addCost(tid, fPtr(0.10))
+		default:
+			addCost(tid, nil)
+		}
+	}
+	otherEv := ev(event.TurnStarted, "s1")
+	otherEv.Turn = "chunk-0"
+	otherEv.CostUSD = fPtr(0.99)
+	mustAppend(t, s, otherEv)
+	addCost("unrelated", fPtr(0.99))
+
+	chunkSum, err := s.CostOfTurns(append(bigTree, "chunk-0", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if chunkSum != limit {
+		t.Fatalf("chunked CostOfTurns = %.17g, want %.17g", chunkSum, limit)
+	}
+
+	// Empty input costs nothing.
+	empty, err := s.CostOfTurns(nil)
+	if err != nil || empty != 0 {
+		t.Fatalf("empty CostOfTurns = %.17g, %v; want 0, nil", empty, err)
+	}
+}
+
+// End-to-end producer-to-store regression for #666: Sonnet calls stamped by
+// cost.Default().Stamp, stored via Append, and summed via CostOfTurns must hit
+// exact cent caps while keeping stamped sub-cent totals below the limit.
+func TestCostOfTurnsStampedCalls(t *testing.T) {
+	s := newStore(t)
+	table := cost.Default()
+	stampAndStore := func(turn string, u *event.Usage) {
+		e := ev(event.ModelResponded, "s1")
+		e.Vendor = string(cost.Anthropic)
+		e.Model = "claude-sonnet-5-5"
+		e.Turn = turn
+		e.Usage = u
+		table.Stamp(&e)
+		mustAppend(t, s, e)
+	}
+
+	// Reported two-call Sonnet pair: $0.30 + $0.50 = $0.80.
+	stampAndStore("sonnet-a", &event.Usage{
+		InputTokens:  50_000,
+		OutputTokens: 20_000,
+		ServiceTier:  "standard",
+	})
+	stampAndStore("sonnet-b", &event.Usage{
+		InputTokens:        50_000,
+		OutputTokens:       35_000,
+		CacheWriteTokens:   20_000,
+		CacheWrite5mTokens: 20_000,
+		ServiceTier:        "standard",
+	})
+	got, err := s.CostOfTurns([]string{"sonnet-a", "sonnet-b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != 0.80 {
+		t.Fatalf("stamped Sonnet pair = %.17g, want 0.8", got)
+	}
+
+	// Sub-cent stamped calls strictly below $0.80 stay below $0.80:
+	// 399,900 input ($0.7998) + 50 input ($0.0001) = $0.7999 < $0.80.
+	stampAndStore("sub-a", &event.Usage{InputTokens: 399_900, ServiceTier: "standard"})
+	stampAndStore("sub-b", &event.Usage{InputTokens: 50, ServiceTier: "standard"})
+	under, err := s.CostOfTurns([]string{"sub-a", "sub-b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !(under < 0.80) {
+		t.Fatalf("stamped sub-cent total = %.17g, want < 0.8", under)
+	}
 }
