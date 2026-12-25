@@ -1,6 +1,7 @@
 package run
 
 import (
+	"cmp"
 	"errors"
 	"math"
 	"os"
@@ -45,7 +46,9 @@ type procTree struct {
 	rootGone  bool  // the child was reaped: its pid may name another process
 	members   map[int]int64
 	ended     map[int]bool                         // of the child and the members, those that had ended at the last reading: zombies
+	parent    map[int]int                          // each member's parent, at the last reading
 	read      func(minStart int64) ([]proc, error) // procTable, when the tree began
+	sent      func(pid int, sig syscall.Signal)    // stands in for syscall.Kill in tests; nil: the system's
 	// joined, when set, hears of each member in a session of its own: one
 	// only the parent link finds, and only while the poll still sees it.
 	// It hears once per member, when a reading first finds it in a session
@@ -190,8 +193,9 @@ func (t *procTree) update(ps []proc) (added bool) {
 			}
 		}
 	}
-	t.ended = map[int]bool{}
+	t.ended, t.parent = map[int]bool{}, map[int]int{}
 	for pid := range t.members {
+		t.parent[pid] = by[pid].ppid
 		if by[pid].ended {
 			t.ended[pid] = true
 		}
@@ -236,8 +240,33 @@ func (t *procTree) exited() {
 	}
 }
 
+// parentsFirst lists the members, each after its parent. A script waits for the
+// command it runs: were the command signalled first, the script would see it
+// end and could start its next line before its own signal came (a Linux CI run
+// of TestShellTurnEndsWhatItStarted, 2026-12-25). Call with mu held.
+func (t *procTree) parentsFirst() []int {
+	depth := func(pid int) (n int) {
+		// The bound ends a loop a reused pid could make.
+		for p := t.parent[pid]; n <= len(t.members); p = t.parent[p] {
+			if _, in := t.members[p]; !in {
+				break
+			}
+			n++
+		}
+		return n
+	}
+	pids := make([]int, 0, len(t.members))
+	deep := make(map[int]int, len(t.members))
+	for pid := range t.members {
+		pids, deep[pid] = append(pids, pid), depth(pid)
+	}
+	slices.SortFunc(pids, func(a, b int) int { return cmp.Or(deep[a]-deep[b], a-b) })
+	return pids
+}
+
 // signal reads the tree again and sends sig to the child's own group, while
-// the child lives, and to every member and the group each member leads.
+// the child lives, and to every member and the group each member leads, a
+// parent before its children.
 func (t *procTree) signal(sig syscall.Signal) {
 	t.refresh()
 	t.mu.Lock()
@@ -246,14 +275,23 @@ func (t *procTree) signal(sig syscall.Signal) {
 		return
 	}
 	if !t.rootGone {
-		_ = syscall.Kill(-t.root, sig)
+		t.send(-t.root, sig)
 	}
-	for pid := range t.members {
-		_ = syscall.Kill(pid, sig)
+	for _, pid := range t.parentsFirst() {
+		t.send(pid, sig)
 		// A pid that names a group names the group its process leads; the
 		// kernel never gives a live group's id to another process.
-		_ = syscall.Kill(-pid, sig)
+		t.send(-pid, sig)
 	}
+}
+
+// send sends sig to pid, or to the group -pid names.
+func (t *procTree) send(pid int, sig syscall.Signal) {
+	if t.sent != nil {
+		t.sent(pid, sig)
+		return
+	}
+	_ = syscall.Kill(pid, sig)
 }
 
 // kill sends SIGKILL as signal does, because due, the end of a grace period,
@@ -339,6 +377,11 @@ func (t *procTree) end(grace time.Duration) { t.endBy(graceEnds(grace), nil) }
 // RunCommand returned, 66 times in 69 (macOS 13, 2026-12-23).
 func (t *procTree) endBy(killAt time.Time, tell func(due time.Time, pids []int)) {
 	t.signal(syscall.SIGTERM) // also to the group of a member that has ended
+	t.gone(killAt, tell)
+}
+
+// gone is endBy after its first signal.
+func (t *procTree) gone(killAt time.Time, tell func(due time.Time, pids []int)) {
 	var giveUp time.Time
 	for ; t.left() > 0; time.Sleep(50 * time.Millisecond) {
 		now := time.Now()

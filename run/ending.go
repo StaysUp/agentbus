@@ -50,6 +50,7 @@ type ending struct {
 	seen   proctag.Seen  // the processes the tag found that have not ended
 	over   bool          // the end is over: a listing that comes later signals nothing
 
+	listed   func() ([]proctag.Proc, error)       // proctag.List, or a stand-in in tests
 	unlisted chan struct{}                        // closed when the end's listings have had their time (listWait)
 	after    func(time.Duration) <-chan time.Time // time.After, or a stand-in in tests, for listWait
 }
@@ -59,7 +60,7 @@ func newEnding(tree *procTree, turn, who string, grace time.Duration, logf func(
 		logf = func(string, ...any) {}
 	}
 	return &ending{tree: tree, turn: turn, who: who, grace: grace, logf: logf, exited: exited, warned: map[int]int64{}, seen: proctag.Seen{},
-		unlisted: make(chan struct{}), after: time.After}
+		listed: proctag.List, unlisted: make(chan struct{}), after: time.After}
 }
 
 // deadline is the end's one deadline. The first call sets it, and is told so.
@@ -116,8 +117,12 @@ func (d *ending) finish() {
 		case <-finished:
 		}
 	}()
+	// The tree first: the tag can find a member's new child that the tree has
+	// not read yet, and its parent is to hear before it (parentsFirst). So what
+	// only the tag finds hears a moment later, once the tree has been read.
+	d.tree.signal(syscall.SIGTERM) // also to the group of a member that has ended
 	go d.warnTagged(killAt)
-	d.tree.endBy(killAt, d.logKill)
+	d.tree.gone(killAt, d.logKill)
 	d.stopTagged(killAt)
 	d.tree.forget()
 }
