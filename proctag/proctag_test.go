@@ -227,3 +227,15 @@ func TestStopWaitsForWhatNoLongerShowsItsTag(t *testing.T) {
 		t.Fatalf("a pid taken since reads %+v", got)
 	}
 }
+
+// Stop signals what started first before what started later, so a script comes
+// before the command it runs, on SIGTERM and on SIGKILL, whatever their pids.
+func TestStopSignalsAParentFirst(t *testing.T) {
+	ps := []Proc{{PID: 10, Start: 5, Turn: "t_a"}, {PID: 11, Start: 3, Turn: "t_a"}, {PID: 12, Start: 4, Turn: "t_a"}, {PID: 9, Start: 5, Turn: "t_a"}}
+	s := &stopScript{reads: [][]Proc{ps, ps, {}}, step: 600 * time.Millisecond}
+	s.use(t)
+	Stop(func(Proc) bool { return true }, time.Second)
+	if want := []string{"11 TERM", "12 TERM", "9 TERM", "10 TERM", "11 KILL", "12 KILL", "9 KILL", "10 KILL"}; !slices.Equal(s.sent, want) {
+		t.Fatalf("Stop sent %q, want %q", s.sent, want)
+	}
+}

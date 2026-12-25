@@ -116,8 +116,11 @@ func (d *ending) finish() {
 		case <-finished:
 		}
 	}()
+	// The tree first: the tag can find a member's new child that the tree has
+	// not read yet, and its parent is to hear before it (parentsFirst).
+	d.tree.signal(syscall.SIGTERM) // also to the group of a member that has ended
 	go d.warnTagged(killAt)
-	d.tree.endBy(killAt, d.logKill)
+	d.tree.gone(killAt, d.logKill)
 	d.stopTagged(killAt)
 	d.tree.forget()
 }

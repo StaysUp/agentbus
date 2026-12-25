@@ -79,6 +79,7 @@ func (d *ending) warnTagged(killAt time.Time) (running []proctag.Proc, err error
 		}
 	}
 	running = d.seen.With(running)
+	proctag.ParentsFirst(running)
 	var pids []int
 	var found []proctag.Proc
 	for _, p := range running {
