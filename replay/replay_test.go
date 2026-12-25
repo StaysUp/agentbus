@@ -703,6 +703,49 @@ func TestReferenceToAToolNotOfferedBecomesText(t *testing.T) {
 	}
 }
 
+// A tool_result that still loads a tool holds references only. The API refused
+// every request where a reference made text stood beside one that stayed:
+// "Tool definitions/code execution functions cannot be mixed with other
+// content" (Claude Code 2.1.355 and 2.1.358, 2026-12-24 and 12-25). The first
+// result here loaded two tools and one is gone; the second is as an earlier
+// turn left it, already mixed; the third lost all of its tools.
+func TestAResultThatLoadsAToolHoldsReferencesOnly(t *testing.T) {
+	ref := func(n string) string { return `{"type":"tool_reference","tool_name":"` + n + `"}` }
+	gone := func(n string) string {
+		return `{"type":"text","text":"Tool ` + n + ` was loaded in an earlier turn. This turn does not have it."}`
+	}
+	result := func(id, inner string) string {
+		return `{"type":"tool_result","tool_use_id":"` + id + `","content":[` + inner + `]}`
+	}
+	msg := func(blocks string) json.RawMessage {
+		return json.RawMessage(`{"role":"user","content":[` + blocks + `]}`)
+	}
+	other := `{"type":"text","text":"Tool loaded."}`
+	msgs := []json.RawMessage{
+		msg(result("toolu_1", ref("old__ask")+","+ref("browser__run")) + "," + other),
+		msg(result("toolu_2", gone("old__ask")+","+ref("browser__run"))),
+		msg(result("toolu_3", ref("old__ask")+","+ref("old__call"))),
+		msg(result("toolu_4", ref("browser__run"))),
+		msg(result("toolu_5", other)),
+	}
+	want := []json.RawMessage{
+		msg(result("toolu_1", ref("browser__run")) + "," + other),
+		msg(result("toolu_2", ref("browser__run"))),
+		msg(result("toolu_3", gone("old__ask")+","+gone("old__call"))),
+		msgs[3],
+		msgs[4],
+	}
+	got, err := unreferenced(msgs, map[string]bool{"browser__run": true, "ToolSearch": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range want {
+		if string(got[i]) != string(want[i]) {
+			t.Errorf("message %d\n got %s\nwant %s", i, got[i], want[i])
+		}
+	}
+}
+
 func mustFields(t *testing.T, raw []byte) []body.Field {
 	t.Helper()
 	f, err := body.Fields(raw)

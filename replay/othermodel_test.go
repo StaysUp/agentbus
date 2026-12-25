@@ -96,7 +96,9 @@ func TestSpliceDropsAnEarlierProcesssToolChanges(t *testing.T) {
 	msgs := mustElements(t, field(rw.Body, "messages"))
 	want := []string{
 		`{"role":"user","content":[` + reminder + `,{"type":"text","text":"remember the word kiwi"}]}`,
-		`{"role":"system","content":"` + sys1 + `","output_config":{"effort":"high"}}`,
+		// Without its output_config: "400 messages.60.output_config: Extra
+		// inputs are not permitted" (Claude Code 2.1.358, 2026-12-25).
+		`{"role":"system","content":"` + sys1 + `"}`,
 		going,
 		`{"role":"user","content":[{"type":"text","text":"go on"}]}`,
 		`{"role":"assistant","content":[{"type":"text","text":"Noted: kiwi."}]}`,

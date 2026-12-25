@@ -2133,6 +2133,13 @@ func searchable(tools json.RawMessage) map[string]bool {
 // unreferenced is msgs with each tool_reference block inside a tool_result
 // that names a tool outside offered made a text block saying the tool is not
 // in this turn. A message with none is kept byte for byte.
+//
+// A result that still loads a tool holds its references only: the API makes
+// tool definitions of them and refuses the whole request when text stands
+// beside them ("Tool definitions/code execution functions cannot be mixed with
+// other content", 400: all 30 recorded calls with such a result, and no other
+// of 19,088; Claude Code 2.1.355 and 2.1.358, 2026-12-24 and 12-25). So the
+// text goes there, and stands only in a result none of whose tools is left.
 func unreferenced(msgs []json.RawMessage, offered map[string]bool) ([]json.RawMessage, error) {
 	out := make([]json.RawMessage, len(msgs))
 	for i, m := range msgs {
@@ -2162,14 +2169,22 @@ func unreferenced(msgs []json.RawMessage, offered map[string]bool) ([]json.RawMe
 					continue
 				}
 				hit := false
+				var loads []json.RawMessage // the references that stay
 				for x, ib := range inner {
 					var n string
 					if body.Label(ib, "type") != "tool_reference" || json.Unmarshal(field(ib, "tool_name"), &n) != nil || offered[n] {
+						if body.Label(ib, "type") == "tool_reference" {
+							loads = append(loads, ib)
+						}
 						continue
 					}
 					inner[x] = body.Object([]body.Field{{Key: "type", Value: json.RawMessage(`"text"`)},
 						{Key: "text", Value: jsonString("Tool " + n + " was loaded in an earlier turn. This turn does not have it.")}})
 					hit = true
+				}
+				if len(loads) > 0 {
+					hit = len(loads) < len(inner)
+					inner = loads
 				}
 				if !hit {
 					continue
@@ -2259,17 +2274,24 @@ func (claude) otherModel(msgs []json.RawMessage) ([]json.RawMessage, error) {
 		if err != nil {
 			return nil, err
 		}
-		fields := all[:0:0]
-		for _, f := range all {
-			if f.Key == "role" || f.Key == "content" {
-				fields = append(fields, f)
-			}
-		}
+		fields := roleAndContent(all)
 		if dropBlocks(fields, toolChanges) {
 			out = append(out, body.Object(fields))
 		}
 	}
 	return out, nil
+}
+
+// roleAndContent is a message's fields without what else the process that sent
+// it set there.
+func roleAndContent(all []body.Field) []body.Field {
+	fields := all[:0:0]
+	for _, f := range all {
+		if f.Key == "role" || f.Key == "content" {
+			fields = append(fields, f)
+		}
+	}
+	return fields
 }
 
 // toolChanges are the system message blocks that announce a process's
@@ -2278,19 +2300,28 @@ func (claude) otherModel(msgs []json.RawMessage) ([]json.RawMessage, error) {
 var toolChanges = map[string]bool{"tool_addition": true, "tool_removal": true}
 
 // withoutEarlierTools: the system messages' tool_addition and tool_removal
-// blocks go. A message left with nothing goes; one left with text only becomes
-// a plain string, as in otherModel. A message with no such block stays byte
+// blocks go, and so does every field but role and content, such as the
+// output_config the earlier process set its effort with: a request without the
+// betas is refused for that too ("400 messages.60.output_config: Extra inputs
+// are not permitted", Claude Code 2.1.358 on its ninth request of a turn,
+// 2026-12-25). A message left with nothing goes; one left with text only
+// becomes a plain string, as in otherModel. A message with neither stays byte
 // for byte.
 func (claude) withoutEarlierTools(msgs []json.RawMessage) ([]json.RawMessage, error) {
 	out := make([]json.RawMessage, 0, len(msgs))
 	for _, m := range msgs {
-		if role(m) != "system" || !holdsToolChange(m) {
+		if role(m) != "system" {
 			out = append(out, m)
 			continue
 		}
-		fields, err := body.Fields(m)
+		all, err := body.Fields(m)
 		if err != nil {
 			return nil, err
+		}
+		fields := roleAndContent(all)
+		if len(fields) == len(all) && !holdsToolChange(m) {
+			out = append(out, m)
+			continue
 		}
 		if dropBlocks(fields, toolChanges) {
 			out = append(out, body.Object(fields))
