@@ -1,7 +1,7 @@
 # Security
 
 This page is for anyone who wants to know what AgentBus protects, what it does
-not, and how to report a problem. It describes AgentBus 0.7.2.
+not, and how to report a problem. It describes AgentBus 0.7.4.
 
 To report a vulnerability, email **security@staysup.io**. Please do not open a
 public issue for one. [What to send](#report-a-vulnerability).
@@ -484,7 +484,7 @@ make one of them worse is.
 - **No session is archived by itself.** Only you archive one.
 - **A machine that is off removes the files when it is back.** Until then they
   stay on its disk.
-- **Sessions archived and agents removed before 0.7.2 keep their files.** To
+- **Sessions archived and agents removed before 0.7.3 keep their files.** To
   clear such a session, bring it back and archive it again.
 
 ### Keys and revokes
