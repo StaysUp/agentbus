@@ -820,7 +820,11 @@ func (a *API) askOf(w http.ResponseWriter, r *http.Request, rt *route, id string
 	case rt.res == policy.Agent:
 		ask.On = a.agentResource(ids.AgentID(id))
 	case rt.res == policy.KeyType:
-		ask.On, ask.Also = a.keyNames(id)
+		var err error
+		if ask.On, ask.Also, err = a.keyNames(id); err != nil {
+			a.internal(w)
+			return ask, "", false
+		}
 	default:
 		ask.On = policy.Named(rt.res, id)
 	}
@@ -828,15 +832,21 @@ func (a *API) askOf(w http.ResponseWriter, r *http.Request, rt *route, id string
 }
 
 // keyNames are key id as a line names it: by its id, and by its name when it
-// is kept.
-func (a *API) keyNames(id string) (on, also string) {
+// is kept, a revoked one's too (GET /keys/{id}/made answers for one).
+func (a *API) keyNames(id string) (on, also string, err error) {
 	on = policy.Named(policy.KeyType, id)
-	if a.cfg.Keys != nil {
-		if k, err := a.cfg.Keys.Key(queue.DefaultTeam, id); err == nil {
-			also = policy.Named(policy.KeyType, k.Name)
-		}
+	if a.cfg.Keys == nil {
+		return on, "", nil
 	}
-	return on, also
+	name, err := a.cfg.Keys.KeyName(queue.DefaultTeam, id)
+	if errors.Is(err, queue.ErrNotFound) {
+		return on, "", nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	also = policy.Named(policy.KeyType, name)
+	return on, also, nil
 }
 
 // decideWorkspace asks policy.Decide whether c may do action on workspace ws:
