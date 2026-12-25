@@ -122,6 +122,10 @@ A release is made by GitHub Actions when a maintainer pushes a `v*` tag.
   [THIRD_PARTY.md](THIRD_PARTY.md).
 - Read the code rules in [AGENTS.md](AGENTS.md) before a change that touches the gateway, a runner,
   or an adapter.
+- For model IDs, provider catalogs and lifecycle filtering, read
+  [docs/model-catalog.md](docs/model-catalog.md) and the dated source evidence under
+  [docs/evidence/](docs/evidence/). Lifecycle rules belong to their exact provider and access
+  path; do not transfer a publisher's retirement notice to a routed model by namespace alone.
 
 ## Adding a harness or an adapter
 

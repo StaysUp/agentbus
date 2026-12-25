@@ -228,6 +228,10 @@ The running service describes its own API, without the token or the internet:
 
 How the modes, the wall and each agent work in detail: [docs/MODES_AND_AGENTS.md](docs/MODES_AND_AGENTS.md).
 
+How model IDs are discovered and why each publisher has its own lifecycle rules:
+[docs/model-catalog.md](docs/model-catalog.md), with the dated source captures in
+[docs/evidence/](docs/evidence/).
+
 Running agents on more than one machine is described at `/api/v0/runner/openapi.json`. Third-party
 code in the binary is listed in [THIRD_PARTY.md](THIRD_PARTY.md).
 

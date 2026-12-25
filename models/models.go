@@ -1,12 +1,11 @@
 // Package models is the list of models an agent's access can use now, from
-// each source's own data: OpenRouter's official list-models call made by
-// control with the OpenRouter key, each vendor's official list-models call
-// made by control with that vendor's API key (Anthropic, OpenAI, Gemini),
-// the output of an unmodified harness's own listing on an API key with a
-// placeholder key and no call (agy models), what an unmodified harness left
-// in the home its turn ran in and a runner reported, or a fixed list
-// (claude's aliases). No plan's own endpoint is ever called from here, and
-// control runs no CLI on a login: a plan's list comes from the runners.
+// each source's own contract: OpenRouter's public/account route catalogs and
+// endpoint metadata; Anthropic's lifecycle-aware Models API; OpenAI's
+// shutdown-aware Models API; the Gemini Developer API plus its exact-ID
+// deprecation schedule; xAI's authenticated language-model catalog; and
+// subscription catalogs read by the runner on the machine where the CLI and
+// login live (Codex and Antigravity). Claude Code uses its documented moving
+// family aliases. Control never reads a subscription login or runs its CLI.
 //
 // Each list is kept with the time it was fetched and fetched again at most
 // once an hour, or when the person asks (Lister.List with refresh).
@@ -39,25 +38,40 @@ var ErrServer = errors.New("the harness could not list its models just now")
 
 // Model is one model an access offers.
 type Model struct {
-	ID    string `json:"id" doc:"The model's name, as the agent's model names it."`
-	Label string `json:"label,omitempty" doc:"Its name for a screen, when the source gives one."`
+	ID            string   `json:"id" doc:"The exact model ID passed unchanged to the harness or provider."`
+	Label         string   `json:"label,omitempty" doc:"A secondary display name supplied by the catalog source."`
+	Capabilities  []string `json:"capabilities,omitempty" doc:"Capabilities explicitly reported by the source, such as completion, tools, vision or embedding."`
+	Thinking      []string `json:"thinking,omitempty" doc:"Reasoning or thinking levels explicitly reported by the source."`
+	ContextLength int64    `json:"context_length,omitempty" doc:"Context length explicitly reported by the source."`
+	AvailableOn   []string `json:"available_on,omitempty" doc:"Runner names whose own subscription catalogs reported this ID."`
+}
+
+// ExcludedModel explains why one exact source ID is not offered for new
+// assignments. It is metadata, not a rewrite of the ID or a remote deletion.
+type ExcludedModel struct {
+	ID     string `json:"id" doc:"The exact model or route ID excluded from new selection."`
+	Label  string `json:"label,omitempty" doc:"The source-provided display label, when available."`
+	Reason string `json:"reason" doc:"The source-specific reason for excluding this exact ID."`
+	Date   string `json:"date,omitempty" doc:"The source's announced deprecation or shutdown date, when supplied."`
 }
 
 // List is the models of one harness on one access.
 type List struct {
-	Models []Model `json:"models" doc:"The models, in the source's order or sorted by id. Empty when the source has none yet or could not be read."`
+	Models   []Model         `json:"models" doc:"The models, in the source's order or sorted by id. Empty when the source has none yet or could not be read."`
+	Excluded []ExcludedModel `json:"excluded,omitempty" doc:"Exact IDs excluded from new selection, with the source-specific reason and date."`
 	// Source says where the list came from, for a screen.
-	Source    string     `json:"source" doc:"Where the list comes from: api (the official list-models call of OpenRouter or of the vendor, made by control with the key, the secret model/<name>), command (the unmodified harness on an API key, agy's: in a clean home of its own on control, with a placeholder key and no call; control runs no CLI on a login), runner (a plan's list: what the harness left in its models cache after a turn, reported by a runner), fixed (the list in the harness's registry entry, such as claude's aliases)."`
+	Source    string     `json:"source" doc:"Where the list comes from: api (OpenRouter or a vendor's official API, with a key sent by the credential store); provider (a configured provider's own catalog); command (a harness's own API-key listing, when required); runner (the subscription catalog read by the CLI on its runner); fixed (a documented moving family alias or other harness-owned constant)."`
 	FetchedAt *time.Time `json:"fetched_at,omitempty" doc:"When the list was fetched or reported. Absent for a fixed list and for one never fetched."`
-	Error     string     `json:"error,omitempty" doc:"Why the list is empty or old, in fixed words, such as no runner has reported Codex's models yet: leave the model empty to use Codex's own default. The models kept from before, if any, are still listed."`
+	Error     string     `json:"error,omitempty" doc:"Why the list is empty or could not be refreshed, in fixed words. A lifecycle-sensitive catalog is not served past its freshness limit when a refresh is not allowed or fails."`
 }
 
 // Source kinds.
 const (
-	FromAPI     = "api"
-	FromCommand = "command"
-	FromRunner  = "runner"
-	FromFixed   = "fixed"
+	FromAPI      = "api"
+	FromCommand  = "command"
+	FromRunner   = "runner"
+	FromProvider = "provider"
+	FromFixed    = "fixed"
 )
 
 // MaxAge is how long a fetched list is used before it is fetched again.
@@ -110,6 +124,7 @@ var (
 	ErrRefused     = errors.New("the vendor refused the key; set it again with PUT /api/v0/secrets/model/<name>")
 	ErrUnreachable = errors.New("the vendor's list of models could not be reached just now")
 	ErrUnreadable  = errors.New("the vendor's list of models could not be read")
+	ErrStale       = errors.New("the model catalog is older than its freshness limit and could not be refreshed")
 )
 
 // maxBody bounds one reply of a list-models call.
@@ -145,26 +160,16 @@ func get(ctx context.Context, do Do, u string, set func(http.Header), v any) err
 	return nil
 }
 
-// OpenRouter lists OpenRouter's models, base such as
-// https://openrouter.ai/api: GET /v1/models, with the key as the bearer when
-// do puts one on (openrouter.ai/docs/api-reference/models/get-models, read
-// 2026-11-13).
+// OpenRouter is the public-catalog convenience wrapper for callers that do
+// not need account-specific /models/user selection or the exclusion reasons.
+// It still goes through the full tool-filtered, lifecycle-aware catalog so a
+// caller cannot accidentally bypass route expiration or verified host checks.
 func OpenRouter(ctx context.Context, do Do, base string) ([]Model, error) {
-	var page struct {
-		Data []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		} `json:"data"`
-	}
-	err := get(ctx, do, strings.TrimSuffix(base, "/")+"/v1/models", func(http.Header) {}, &page)
+	catalog, err := OpenRouterCatalog(ctx, http.DefaultClient, do, base, false)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Model, 0, len(page.Data))
-	for _, d := range page.Data {
-		out = append(out, Model{ID: d.ID, Label: d.Name})
-	}
-	return keep(out), nil
+	return catalog.Models, nil
 }
 
 // maxPages bounds how many pages of one list-models call are read.
@@ -184,11 +189,15 @@ func Anthropic(ctx context.Context, do Do, base string) ([]Model, error) {
 			Data []struct {
 				ID          string `json:"id"`
 				DisplayName string `json:"display_name"`
+				Lifecycle   string `json:"lifecycle"`
 			} `json:"data"`
 			HasMore bool   `json:"has_more"`
 			LastID  string `json:"last_id"`
 		}
-		q := url.Values{"limit": {"1000"}}
+		// Anthropic's lifecycle filter is specific to Anthropic. The default
+		// list can include deprecated and retired records; new-agent choices
+		// should include only records Anthropic calls active.
+		q := url.Values{"limit": {"1000"}, "lifecycle[]": {"active"}}
 		if after != "" {
 			q.Set("after_id", after)
 		}
@@ -199,6 +208,9 @@ func Anthropic(ctx context.Context, do Do, base string) ([]Model, error) {
 			return nil, err
 		}
 		for _, d := range page.Data {
+			if d.Lifecycle != "active" {
+				continue
+			}
 			out = append(out, Model{ID: d.ID, Label: d.DisplayName})
 		}
 		if !page.HasMore || page.LastID == "" || page.LastID == after {
@@ -209,24 +221,40 @@ func Anthropic(ctx context.Context, do Do, base string) ([]Model, error) {
 	return keep(out), nil
 }
 
-// OpenAI lists the models of OpenAI's API, base such as
-// https://api.openai.com: GET /v1/models, with the key as the bearer (do
-// puts it on), one page
-// (developers.openai.com/api/reference/resources/models/methods/list, read
-// 2026-11-13). Sorted by id: the reply has no order of its own.
+// OpenAI lists the authenticated organization's models. OpenAI's own
+// shutdown_date is the lifecycle signal: a non-null date means Deprecated,
+// even when the announced shutdown is in the future and requests still work.
+// This new-agent catalog excludes every announced deprecation. This policy
+// belongs only to OpenAI and is not reused for other providers.
 func OpenAI(ctx context.Context, do Do, base string) ([]Model, error) {
-	var page struct {
-		Data []struct {
-			ID string `json:"id"`
-		} `json:"data"`
-	}
-	err := get(ctx, do, strings.TrimSuffix(base, "/")+"/v1/models", func(http.Header) {}, &page)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]Model, 0, len(page.Data))
-	for _, d := range page.Data {
-		out = append(out, Model{ID: d.ID})
+	var out []Model
+	after := ""
+	for range maxPages {
+		var page struct {
+			Data []struct {
+				ID           string  `json:"id"`
+				ShutdownDate *string `json:"shutdown_date"`
+			} `json:"data"`
+			HasMore bool   `json:"has_more"`
+			LastID  string `json:"last_id"`
+		}
+		q := url.Values{"limit": {"10000"}, "order": {"desc"}}
+		if after != "" {
+			q.Set("after", after)
+		}
+		if err := get(ctx, do, strings.TrimSuffix(base, "/")+"/v1/models?"+q.Encode(), func(http.Header) {}, &page); err != nil {
+			return nil, err
+		}
+		for _, d := range page.Data {
+			if d.ShutdownDate != nil {
+				continue
+			}
+			out = append(out, Model{ID: d.ID})
+		}
+		if !page.HasMore || page.LastID == "" || page.LastID == after {
+			break
+		}
+		after = page.LastID
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return keep(out), nil
@@ -260,9 +288,10 @@ func Gemini(ctx context.Context, do Do, base string) ([]Model, error) {
 		}
 		for _, m := range page.Models {
 			id, ok := strings.CutPrefix(m.Name, "models/")
-			if ok && slices.Contains(m.Methods, "generateContent") {
-				out = append(out, Model{ID: id, Label: m.DisplayName})
+			if !ok || !slices.Contains(m.Methods, "generateContent") || googleGeminiNotSelectable(id) || googleGeminiShutdownDate(id) != "" {
+				continue
 			}
+			out = append(out, Model{ID: id, Label: m.DisplayName})
 		}
 		if page.Next == "" || page.Next == token {
 			break
@@ -270,6 +299,52 @@ func Gemini(ctx context.Context, do Do, base string) ([]Model, error) {
 		token = page.Next
 	}
 	return keep(out), nil
+}
+
+// googleGeminiShutdownDate is deliberately restricted to the Gemini
+// Developer API. Google's deprecation schedule may list a model before its
+// shutdown date; AgentBus excludes it from new assignments as soon as Google
+// announces deprecation. Do not apply this table to Antigravity, Vertex AI,
+// or OpenRouter routes: those are different catalogs and lifecycle contracts.
+// Source: https://ai.google.dev/gemini-api/docs/deprecations (checked 2026-12-24).
+func googleGeminiShutdownDate(id string) string {
+	return map[string]string{
+		"gemini-4-argon":                          "2026-12-15",
+		"gemini-3-pro-preview":                    "2026-03-09",
+		"gemini-3.1-flash-lite-preview":           "2026-05-25",
+		"gemini-3.1-flash-lite":                   "2027-05-07",
+		"gemini-2.5-pro":                          "2026-12-01",
+		"gemini-2.5-computer-use-preview-10-2025": "2026-07-28",
+		"gemini-2.5-pro-preview-03-25":            "2025-12-02",
+		"gemini-2.5-pro-preview-05-06":            "2025-12-02",
+		"gemini-2.5-pro-preview-06-05":            "2025-12-02",
+		"gemini-2.5-flash":                        "2026-12-01",
+		"gemini-2.5-flash-preview-05-20":          "2025-11-18",
+		"gemini-2.5-flash-preview-09-2025":        "2026-02-17",
+		"gemini-2.5-flash-lite-preview-09-2025":   "2026-03-31",
+		"gemini-2.0-flash":                        "2026-06-01",
+		"gemini-2.0-flash-001":                    "2026-06-01",
+		"gemini-2.0-flash-lite":                   "2026-06-01",
+		"gemini-2.0-flash-lite-001":               "2026-06-01",
+		"gemini-2.0-flash-lite-preview":           "2025-12-09",
+		"gemini-2.0-flash-lite-preview-02-05":     "2025-12-09",
+		"gemini-2.5-flash-preview-tts":            "2027-01-30",
+		"gemini-2.5-pro-preview-tts":              "2027-01-30",
+		"gemini-3.1-flash-tts-preview":            "2027-01-30",
+	}[id]
+}
+
+// googleGeminiNotSelectable contains the exact deprecated aliases Google
+// says are no longer selectable in AI Studio even though their API endpoints
+// may still transparently route to a different model. It is not a version
+// heuristic and is not shared with Antigravity or other Google products.
+func googleGeminiNotSelectable(id string) bool {
+	switch id {
+	case "gemini-3.5-flash", "gemini-3.7-flash":
+		return true
+	default:
+		return false
+	}
 }
 
 // Lines reads a harness's own listing of its models, one per line as
@@ -306,10 +381,11 @@ type Cache struct {
 }
 
 type entry struct {
-	mu   sync.Mutex // one fetch of this list at a time
-	list []Model
-	at   time.Time
-	err  string
+	mu       sync.Mutex // one fetch of this list at a time
+	list     []Model
+	excluded []ExcludedModel
+	at       time.Time
+	err      string
 }
 
 func (c *Cache) now() time.Time {
@@ -338,23 +414,51 @@ func (c *Cache) entry(key string) *entry {
 // that fails keeps the models fetched before, with the error. A fetch for a
 // key that is not set (an error, no models at all) leaves nothing kept.
 func (c *Cache) Get(key, source string, refresh bool, fetch func() ([]Model, error)) List {
+	return c.get(key, source, refresh, false, func() (List, error) {
+		ms, err := fetch()
+		return List{Models: ms}, err
+	})
+}
+
+// GetFresh is Get for a selection catalog whose lifecycle must be current.
+// On a failed refresh it clears the previous selectable snapshot and makes
+// the next request retry immediately; an old list must not re-introduce an
+// ID that the provider has since deprecated.
+func (c *Cache) GetFresh(key, source string, refresh bool, fetch func() ([]Model, error)) List {
+	return c.get(key, source, refresh, true, func() (List, error) {
+		ms, err := fetch()
+		return List{Models: ms}, err
+	})
+}
+
+// GetFreshCatalog stores selectable IDs and their exact exclusion reasons
+// under the same freshness and fail-closed rules.
+func (c *Cache) GetFreshCatalog(key, source string, refresh bool, fetch func() (List, error)) List {
+	return c.get(key, source, refresh, true, fetch)
+}
+
+func (c *Cache) get(key, source string, refresh, failClosed bool, fetch func() (List, error)) List {
 	e := c.entry(key)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if refresh || e.at.IsZero() || c.now().Sub(e.at) >= MaxAge {
-		ms, err := fetch()
+		result, err := fetch()
 		if err != nil {
 			e.err = err.Error()
+			if failClosed {
+				e.list, e.excluded, e.at = nil, nil, time.Time{}
+				return List{Models: []Model{}, Source: source, Error: e.err}
+			}
 			if e.at.IsZero() {
 				// Not fetched yet: try again on the next call.
 				return List{Models: []Model{}, Source: source, Error: e.err}
 			}
 		} else {
-			e.list, e.at, e.err = ms, c.now().UTC(), ""
+			e.list, e.excluded, e.at, e.err = result.Models, result.Excluded, c.now().UTC(), ""
 		}
 	}
 	at := e.at
-	return List{Models: append([]Model{}, e.list...), Source: source, FetchedAt: &at, Error: e.err}
+	return List{Models: append([]Model{}, e.list...), Excluded: append([]ExcludedModel{}, e.excluded...), Source: source, FetchedAt: &at, Error: e.err}
 }
 
 // Kept is the list kept under key, as Get answers it, with no fetch: for a
@@ -368,7 +472,25 @@ func (c *Cache) Kept(key, source string) List {
 		return List{Models: []Model{}, Source: source}
 	}
 	at := e.at
-	return List{Models: append([]Model{}, e.list...), Source: source, FetchedAt: &at, Error: e.err}
+	return List{Models: append([]Model{}, e.list...), Excluded: append([]ExcludedModel{}, e.excluded...), Source: source, FetchedAt: &at, Error: e.err}
+}
+
+// KeptFresh is Kept for a catalog whose provider lifecycle may have changed.
+// A caller without refresh permission must not be shown an expired snapshot
+// that could include a model the publisher has since deprecated. It receives
+// an empty list and a fixed reason, and this read never contacts the provider.
+func (c *Cache) KeptFresh(key, source string) List {
+	e := c.entry(key)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.at.IsZero() {
+		return List{Models: []Model{}, Source: source}
+	}
+	if c.now().Sub(e.at) >= MaxAge {
+		return List{Models: []Model{}, Source: source, Error: ErrStale.Error()}
+	}
+	at := e.at
+	return List{Models: append([]Model{}, e.list...), Excluded: append([]ExcludedModel{}, e.excluded...), Source: source, FetchedAt: &at, Error: e.err}
 }
 
 // Forget drops every list kept under a key that starts with prefix, such as
@@ -395,4 +517,15 @@ func Reported(ids []string, at time.Time, err string) List {
 	}
 	at = at.UTC()
 	return List{Models: IDs(ids), Source: FromRunner, FetchedAt: &at}
+}
+
+// ReportedModels is a de-duplicated subscription catalog reported by runners.
+// AvailableOn identifies which runners reported each exact model ID; it does
+// not bind the saved Agent to those machines.
+func ReportedModels(ms []Model, at time.Time, err string) List {
+	if at.IsZero() {
+		return List{Models: []Model{}, Source: FromRunner, Error: err}
+	}
+	at = at.UTC()
+	return List{Models: keep(ms), Source: FromRunner, FetchedAt: &at}
 }

@@ -231,3 +231,21 @@ func TestAgyStatusEntry(t *testing.T) {
 		t.Fatalf("plan: %+v", info.Plan)
 	}
 }
+
+func TestAgySubscriptionModelsComeFromItsOwnCLI(t *testing.T) {
+	info := agy{}.Info()
+	if !slices.Equal(info.ModelsArgs, []string{"models"}) || info.ReadModels == nil {
+		t.Fatalf("Antigravity model probe is not its native `agy models` command: %+v", info)
+	}
+	out := "Available model identifiers\n" +
+		"gemini-4-neon-xhigh           Gemini Neon (XHigh)\n" +
+		"gemini-4-carbon-medium        Gemini Carbon (Medium)\n" +
+		"gemini-helium-low\tGemini Helium (Low)\n" +
+		"account: someone@example.com\n" +
+		"model label without an id\n" +
+		"gemini-4-neon-xhigh           duplicate\n"
+	got := info.ReadModels([]byte(out))
+	if !slices.Equal(got, []string{"gemini-4-neon-xhigh", "gemini-4-carbon-medium", "gemini-helium-low"}) {
+		t.Fatalf("agy models parser returned %v", got)
+	}
+}

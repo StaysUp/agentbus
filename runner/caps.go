@@ -39,13 +39,13 @@ import (
 // caps is what the runner can report now. harnesses is nil before a probe,
 // and walled before a wall probe.
 func (r *Runner) caps(harnesses []harness.Report, walled *wall.Result) *queue.Capabilities {
-	// What each harness's own models cache held at its latest read: after a
-	// turn, or in this machine's home on a probe (run.Engine.ReadOwnModels).
+	// A post-turn cache read may be newer than the probe's native catalog,
+	// but it must never overwrite a newer live probe with an older snapshot.
 	if seen := r.cfg.Engine.Models(); len(seen) > 0 {
 		harnesses = slices.Clone(harnesses)
 		for i, h := range harnesses {
 			// A cache left by a tool no longer installed offers nothing.
-			if m, ok := seen[h.Name]; ok && h.Installed {
+			if m, ok := seen[h.Name]; ok && h.Installed && (h.ModelsAt == nil || m.At.After(*h.ModelsAt)) {
 				at := m.At
 				harnesses[i].Models, harnesses[i].ModelsAt = m.Names, &at
 			}
