@@ -151,7 +151,7 @@ func startNoSecrets(t *testing.T) *noSecretsSetup {
 		apiKeys[h] = mustURL(v.URL)
 	}
 	look := func(string) (string, error) { return self, nil }
-	// Since 0.7.2 control reads no key from its environment: a test sets
+	// Since 0.7.1 control reads no key from its environment: a test sets
 	// each with PUT /api/v0/secrets (putSecret).
 	serverEnv := func(k string) string { return ownEnv(t).Getenv(k) }
 	ns.server, err = startT(t, config{mode: modeServer, listen: "127.0.0.1:0", home: ns.serverHome, upstream: mustURL(ns.anth.URL),
@@ -300,7 +300,7 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 	rep := reportOf(t, ns.report)
 	turnTok := rep.ToolsToken
 	if !strings.HasPrefix(placeholder, jobs.StandInPrefix) || env["AB_TEST_OR_KEY"] != placeholder ||
-		!strings.HasPrefix(turnTok, jobs.TokenPrefix) || rep.ToolsBase != "http://"+ns.server.addr || env["AGENTBUS_TOKEN"] != turnTok || env["AGENTBUS_URL"] != "" {
+		!strings.HasPrefix(turnTok, jobs.TokenPrefix) || rep.ToolsBase != "http://"+ns.server.addr || env["AGENTBUS_TOKEN"] != turnTok || env["AGENTBUS_URL"] != rep.ToolsBase {
 		t.Fatalf("the agent's credential and API: stand-in %v, tool server %q, its key is the turn's %v, AGENTBUS_URL %q",
 			strings.HasPrefix(placeholder, jobs.StandInPrefix) && env["AB_TEST_OR_KEY"] == placeholder, rep.ToolsBase, env["AGENTBUS_TOKEN"] == turnTok && turnTok != "", env["AGENTBUS_URL"])
 	}
@@ -323,6 +323,24 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 	if resp.StatusCode != http.StatusUnauthorized || len(ns.or.seen()) != 1 {
 		t.Fatalf("a running turn's token as a credential: %d, %d calls", resp.StatusCode, len(ns.or.seen()))
 	}
+	// The runner's own copy of the call, read while the turn waits: once the
+	// turn ends and control holds it all, the runner removes it (runner/trim.go).
+	runnerIDs := map[string]bool{}
+	waitFor(t, "the call in the runner's record", func() bool {
+		recs, err := ns.runner.store.After(0, store.Filter{Turn: turn}, 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := false
+		for _, r := range recs {
+			var e event.Event
+			if json.Unmarshal(r.Data, &e) == nil && e.Exchange == exchange {
+				runnerIDs[e.ID] = true
+				done = done || e.Kind == event.ModelResponded
+			}
+		}
+		return done
+	})
 	os.WriteFile(ns.release, nil, 0o600)
 	if jj := waitJob(t, ns.server, ns.tok, j.ID); jj.State != queue.Finished {
 		t.Fatalf("job %s %s %s", jj.State, jj.Reason, jj.Result)
@@ -330,19 +348,8 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 	// The call is in the server's record once, from the relay's own copy:
 	// the runner sent none of its call's events. Both name the call by the
 	// runner's exchange.
-	runnerIDs := map[string]bool{}
-	recs, _ := ns.runner.store.After(0, store.Filter{Turn: turn}, 1000)
-	for _, r := range recs {
-		var e event.Event
-		if json.Unmarshal(r.Data, &e) == nil && e.Exchange == exchange {
-			runnerIDs[e.ID] = true
-		}
-	}
-	if len(runnerIDs) == 0 {
-		t.Fatalf("the runner's record has no call %s", exchange)
-	}
 	counts := map[string]int{}
-	recs, _ = ns.server.store.After(0, store.Filter{Turn: turn}, 1000)
+	recs, _ := ns.server.store.After(0, store.Filter{Turn: turn}, 1000)
 	for _, r := range recs {
 		var e event.Event
 		if json.Unmarshal(r.Data, &e) != nil || e.Exchange == "" {
@@ -609,19 +616,34 @@ func TestRunnerAgentAsksAnother(t *testing.T) {
 	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`+"\n")
 	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": "claude", "folder_ref": ns.ref, "machine": ns.connector, "prompt": "ask someone"})
 	j = waitJob(t, ns.server, ns.tok, j.ID)
+	// Set before the first check: any failure below prints every job with its
+	// result, and what each fake agent wrote, its stderr included (askStep),
+	// as the runner's run logs keep it.
+	defer func() {
+		if !t.Failed() {
+			return
+		}
+		all, err := ns.server.queue.List(queue.DefaultTeam, queue.Filter{}, 100)
+		if err != nil {
+			t.Logf("the jobs could not be read: %v", err)
+		}
+		for _, x := range all {
+			t.Logf("job %s %s %s reason %q session %s links %+v result %s", x.ID, x.Kind, x.State, x.Reason, x.Session, x.Links, x.Result)
+		}
+		logs, _ := filepath.Glob(filepath.Join(stateOf(ns.runnerHome), "logs", "runs", "*.log"))
+		if len(logs) == 0 {
+			t.Log("the runner kept no run log")
+		}
+		for _, p := range logs {
+			b, err := os.ReadFile(p)
+			t.Logf("run log %s (%v):\n%s", filepath.Base(p), err, b)
+		}
+	}()
 	b, err := os.ReadFile(asked)
 	if err != nil || !strings.HasPrefix(string(b), "202 ") {
 		t.Fatalf("the ask: %v %s", err, b)
 	}
 	// The result comes back as the asking session's next turn.
-	defer func() {
-		if t.Failed() {
-			all, _ := ns.server.queue.List(queue.DefaultTeam, queue.Filter{}, 100)
-			for _, x := range all {
-				t.Logf("job %s %s %s session %s links %+v result %s", x.ID, x.Kind, x.State, x.Session, x.Links, x.Result)
-			}
-		}
-	}()
 	waitFor(t, "the result delivered to the asking session", func() bool {
 		jobs, _ := ns.server.queue.List(queue.DefaultTeam, queue.Filter{Session: j.Session}, 100)
 		for _, x := range jobs {

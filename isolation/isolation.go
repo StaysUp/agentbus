@@ -129,6 +129,36 @@ type Backend interface {
 	UpdateInTurn(s *Space, base string, folders FolderPaths) (UpdateResult, error)
 	// Close removes the copy and everything the space kept.
 	Close(s *Space) error
+	// Offers is what a new copy of a folder made by this backend offers
+	// besides checkpoints and diffs, for a caller that must know before it
+	// asks (a test that waits on one, say).
+	Offers() Offered
+}
+
+// Offered is what a backend's new copy of a folder offers (Backend.Offers).
+type Offered struct {
+	// Update: UpdateFrom and UpdateInTurn bring the folder in. False, they
+	// answer ErrNoUpdate.
+	Update bool
+	// Discard: RestoreTo resets the copy. False, it answers ErrNoRestore.
+	Discard bool
+	// FileByFile: the copy is made file by file, so a copy under way can be
+	// stopped, and held for a test (Request.HoldCopy), and its files are
+	// seen at its path from outside the runner's mount namespace.
+	FileByFile bool
+}
+
+// OffersOf is what a new copy made by method (a Plan's Method, as a runner
+// reports each folder's) offers, asked of the backend that makes it; false
+// for a method no backend makes.
+func OffersOf(method string) (Offered, bool) {
+	switch method {
+	case MethodOverlay:
+		return registry[Overlay].Offers(), true
+	case MethodClone, MethodReflink, MethodCopy:
+		return registry[Copy].Offers(), true
+	}
+	return Offered{}, false
 }
 
 // UpdateResult is what an UpdateFrom did. On a clean merge Clean is true,
@@ -464,6 +494,10 @@ func (f fallback) RollbackUpdate(s *Space, name string) error {
 func (f fallback) UpdateFrom(s *Space, base string, folders FolderPaths, merge bool) (UpdateResult, error) {
 	return f.own(s).UpdateFrom(s, base, folders, merge)
 }
+
+// Offers is first's: the backend a new copy gets where it can be used.
+func (f fallback) Offers() Offered { return f.first.Offers() }
+
 func (f fallback) UpdateInTurn(s *Space, base string, folders FolderPaths) (UpdateResult, error) {
 	return f.own(s).UpdateInTurn(s, base, folders)
 }
@@ -477,6 +511,14 @@ func (f fallback) Close(s *Space) error { return f.own(s).Close(s) }
 const stateFolder = ".isolation"
 
 func stateDir(workdir, id string) string { return filepath.Join(workdir, stateFolder, id) }
+
+// OverlayWorkFolder is the work folder overlayfs makes, mode 000, inside the
+// workdir of the overlay mount of space id under workdir. It is overlayfs's
+// own and holds no file of the copy; a scan of the runner's folder that
+// cannot open it has missed nothing of a turn's.
+func OverlayWorkFolder(workdir, id string) string {
+	return filepath.Join(stateDir(workdir, id), "w", "work")
+}
 
 // RecordPath is where the record of the space id under workdir is, for a
 // runner's own log: a person whose record cannot be read finds it there.

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/testwait"
 )
@@ -61,7 +62,7 @@ func TestTurnRouteDoesNotWaitForAWrite(t *testing.T) {
 	}
 
 	// The writer, held by a transaction of the queue's own.
-	holder, _, err := e.q.CreateKey(queue.DefaultTeam, "holder", false, "direct", "", HashOf("abp_route_holder"), at)
+	holder, _, err := e.q.CreateKey(queue.DefaultTeam, "holder", false, policy.Root(), "", HashOf("abp_route_holder"), at)
 	if err != nil {
 		t.Fatal(err)
 	}

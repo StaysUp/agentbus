@@ -9,9 +9,9 @@ package run
 // tool's login is the home's own when control says so (Request.HomeLogin),
 // from the runner's probe of the home (harness.ProbeHome); otherwise it comes from the
 // local login (inAgentHome): the person's login at its default place on this
-// machine, reached, never copied. The runner
-// never removes an agent's home
-// (his answer 6, 2026-12-17), and it never uses a folder there it did not
+// machine, reached, never copied. An agent's home goes only when the person
+// removes the agent (RemoveAgentHome, his 2026-12-22, which replaced answer 6
+// of 2026-12-17), and the runner never uses a folder there it did not
 // make (ownAgentHome).
 
 import (
@@ -169,6 +169,66 @@ func (a AgentHomes) HoldsOwnLogin(agent ids.AgentID, info harness.Info) bool {
 	return false
 }
 
+// keychainsLink is the login Keychain's folder, relative to a home: on
+// macOS a turn on the local login with HOME moved links it (machineHomeLinks).
+const keychainsLink = "Library/Keychains"
+
+// UnlinkPerson removes from agent's home every link to the person's login
+// that a turn on the local login once made for info's tool there: its
+// HomeLinks and the Keychains folder link, on every OS. The invariant, held
+// on every turn and every probe of a home of a tool that keeps a login
+// there (harness.HomeLogin): such a home holds no link to the person's
+// login, or the probe would read the person's login as the home's, and a
+// sign-in there would write through it (finding 1, 2026-12-22: agy homes
+// made before agy kept a login of its own hold them). Only a symbolic link
+// is removed, by its name in the home, through an os.Root at it: never a
+// regular file, a folder, or the link's target. It returns the names it
+// removed, relative to the home.
+func (a AgentHomes) UnlinkPerson(agent ids.AgentID, info harness.Info) ([]string, error) {
+	if info.HomeLogin == nil {
+		return nil, nil
+	}
+	dir, ok, _ := a.Own(agent)
+	if !ok {
+		return nil, nil
+	}
+	r, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	var removed []string
+	for _, l := range append(slices.Clone(info.HomeLinks), keychainsLink) {
+		fi, err := r.Lstat(l)
+		if err != nil || fi.Mode()&fs.ModeSymlink == 0 {
+			continue
+		}
+		if err := r.Remove(l); err != nil {
+			return removed, err
+		}
+		removed = append(removed, l)
+	}
+	return removed, nil
+}
+
+// UnlinkPerson is AgentHomes.UnlinkPerson on this engine's homes, each
+// removal in the log (run.home_link_removed); the runner's probe calls it
+// before it reads a home.
+func (e *Engine) UnlinkPerson(agent ids.AgentID, info harness.Info) error {
+	removed, err := e.homes().UnlinkPerson(agent, info)
+	for _, l := range removed {
+		e.logf("run.home_link_removed agent=%s harness=%s path=%q", agent, info.Name, l)
+	}
+	return err
+}
+
+// logf is cfg.Logf, when the engine has one.
+func (e *Engine) logf(format string, args ...any) {
+	if e.cfg.Logf != nil {
+		e.cfg.Logf(format, args...)
+	}
+}
+
 // HoldsOwnLogin is AgentHomes.HoldsOwnLogin on this engine's homes, for the
 // runner's probe of them (runner/homelogins.go).
 func (e *Engine) HoldsOwnLogin(agent ids.AgentID, info harness.Info) bool {
@@ -238,8 +298,12 @@ func (e *Engine) makeAgentHome(agent ids.AgentID) (dir, why string) { return e.h
 // (fixed wording), loginWhy for its login, grantsWhy for its home_files.
 type agentHomeSet struct {
 	dir, why, grantsWhy, loginWhy string
-	env                           []string
-	moved, homeLogin              bool
+	// signInWhy: the turn was sent on the home's login, of a tool whose
+	// home is the only login it can use (harness.LocalLoginInHome false),
+	// and the home holds none: the sentence names the line that signs it in.
+	signInWhy        string
+	env              []string
+	moved, homeLogin bool
 	// login, for a turn on the person's login whose tool reaches it by a
 	// file (borrowsLogin), is the turn's own folder that stands in for the
 	// tool's config folder (newLoginFolder). The turn removes it when it
@@ -330,9 +394,27 @@ func (e *Engine) setUpAgentHome(agent ids.AgentID, realHome string, h harness.Ha
 		return agentHomeSet{why: why}
 	}
 	i := h.Info()
+	// No link to the person's login in a home that keeps one of its own,
+	// on every turn (UnlinkPerson).
+	if err := e.UnlinkPerson(agent, i); err != nil {
+		return agentHomeSet{why: agentHomeLink}
+	}
 	homeLogin = homeLogin && ownLogin && i.HomeLogin != nil
 	if ownLogin && !homeLogin && e.homes().HoldsOwnLogin(agent, i) {
 		return agentHomeSet{loginWhy: homeLoginUnheard}
+	}
+	// Finding 4 (2026-12-22): a home that is the only login its tool can
+	// use, with no login of its own yet (a new home), never starts the
+	// tool: it would run signed out (agy prints a sign-in link and waits).
+	// The tool's config folder is made, so the runner's probe reports the
+	// home with its line (runner/homelogins.go), and control refuses the
+	// next turn from that row.
+	if homeLogin && !harness.LocalLoginInHome(i) && !e.homes().HoldsOwnLogin(agent, i) {
+		if r, err := os.OpenRoot(dir); err == nil {
+			r.MkdirAll(i.ConfigDir, 0o700)
+			r.Close()
+		}
+		return agentHomeSet{signInWhy: NotSignedInHome(i, harness.HomeLoginLine(i, dir))}
 	}
 	out, moved, err := inAgentHome(dir, realHome, h, env, ownLogin && !homeLogin)
 	if err != nil {
@@ -357,6 +439,14 @@ func (e *Engine) setUpAgentHome(agent ids.AgentID, realHome string, h harness.Ha
 		}
 	}
 	return agentHomeSet{dir: dir, env: out, moved: moved, homeLogin: homeLogin, login: login}
+}
+
+// NotSignedInHome is why a turn on its agent home's login did not start
+// when the home holds no login of its own and its tool can use no other
+// there: it ends with the line that signs it in.
+func NotSignedInHome(info harness.Info, line string) string {
+	return info.Label + " uses a login of this agent's own home on this machine, and it isn't signed in there, so the turn did not start." +
+		" Sign it in, give this agent a key, or, to use your own login, create another agent with home person and start a new session with it. To sign it in, run this on this machine as you: " + line
 }
 
 // inAgentHome returns env with a turn of h pointed at home, its agent's own:
@@ -395,12 +485,15 @@ func inAgentHome(home, realHome string, h harness.Harness, env []string, localLo
 		})
 	}
 	if localLogin {
-		// Only a harness whose HOME moves to the agent's home, which has no
-		// login of the home's own (harness.Info.HomeLogin is nil for it; a
-		// registry test holds it), gets links to the person's files in the
-		// home. LocalLoginLinks never go there (borrowsLogin).
+		// Only a harness whose HOME moves to the agent's home and that keeps
+		// no login of the home's own (harness.Info.HomeLogin nil) gets links
+		// to the person's files in the home: in a home that may keep its
+		// own, a link would let the probe read the person's login as the
+		// home's, and a sign-in there write through it (agy, 2026-12-22).
+		// Control sends no such turn (harness.LocalLoginInHome).
+		// LocalLoginLinks never go there (borrowsLogin).
 		var links []string
-		if movedHome {
+		if movedHome && i.HomeLogin == nil {
 			links = append(slices.Clone(i.HomeLinks), machineHomeLinks...)
 		}
 		if len(links) > 0 {

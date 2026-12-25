@@ -454,7 +454,7 @@ func TestRunCommandNeverGetsMoreThanItsTurn(t *testing.T) {
 	}
 	// Rules apply only in Sandbox, so a turn kept from editing is a Sandbox
 	// one. (Codex refuses such a turn at its start: in the wall it cannot
-	// keep edits off, harness.codexWalledNoEdit.)
+	// keep edits off, harness.Refusal.)
 	setEdit(false)
 	mode = "sandbox"
 	refused("claude read-only over HTTP", try("claude", false), "may not edit")
@@ -482,9 +482,10 @@ func TestRunCommandNeverGetsMoreThanItsTurn(t *testing.T) {
 		t.Fatalf("claude in a direct folder that may edit: %s, want 202", got)
 	}
 	// A Copy turn runs in the wall, with the vendor's own sandbox off and no
-	// command rules. Its run_command is a shell turn in a copy, walled too, so
-	// codex's is taken, and a forbid rule on its line does not refuse it. A
-	// Sandbox turn's line is still decided by the rule.
+	// allow or ask rules. Its run_command is a shell turn in a copy, walled
+	// too, so codex's is taken. A forbid rule on its line refuses it, in
+	// Copy as in Sandbox: a forbid applies in every mode (his decision,
+	// 2026-12-21).
 	p, _, err := e.server.sdb.Policy()
 	if err != nil {
 		t.Fatal(err)
@@ -495,6 +496,29 @@ func TestRunCommandNeverGetsMoreThanItsTurn(t *testing.T) {
 	}
 	mode = "sandbox"
 	refused("claude sandbox, a forbidden line", try("claude", true), "refused by the rule")
+	mode = "copy"
+	refused("codex copy, a forbidden line", try("codex", true), "refused by the rule")
+	p.Forbid = p.Forbid[:len(p.Forbid)-1]
+	if _, _, err := e.server.sdb.SetPolicy(p, settings.Any); err != nil {
+		t.Fatal(err)
+	}
+	// A command named only at run time is on no rule: a Direct and a Copy
+	// turn's is taken, as their own shells run it (it was refused for want of
+	// a person, 2026-12-24). A Sandbox turn's is refused, under the default
+	// rules too, whose lists are the same as those of a turn with no rules.
+	named := line
+	line = `$NOWHERE/tool version` // in quotes it is one word, read as tool
+	mode = "direct"
+	if got := try("claude", false); !strings.HasPrefix(got, "202 ") {
+		t.Errorf("claude in a direct folder, a run-time name: %s, want 202", got)
+	}
+	mode = "copy"
+	if got := try("claude", true); !strings.Contains(got, `\"state\":\"submitted\"`) {
+		t.Errorf("claude in a copy, a run-time name: %s, want its shell turn queued", got)
+	}
+	mode = "sandbox"
+	refused("claude sandbox, a run-time name", try("claude", true), "needs a person's answer")
+	line = named
 	// The shell turns so far (the Direct turn's, over HTTP) are not walled;
 	// only those the Copy turns make below are counted.
 	direct := map[string]bool{}

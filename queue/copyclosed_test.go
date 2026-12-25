@@ -33,7 +33,7 @@ func TestWorkspaceSaysWhenItsCopyWasClosed(t *testing.T) {
 
 	// The next turn makes a fresh copy and records its changes: from then on
 	// that copy must be found.
-	makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
+	makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(first.Session)})
 	runJob(t, q, rn, Result{Changeset: hexOf('2'), Checkpoint: "cp2"})
 	head(false, "cp2")
 

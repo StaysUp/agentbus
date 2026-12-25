@@ -16,10 +16,11 @@ import (
 	"testing"
 )
 
-// Every removal the runner makes on its own goes through reclaimDisk, and no
-// runner code removes a session home at all (a home can hold a conversation
-// the record cannot rebuild; it goes only when a person removes it). The
-// check reads the runner's code as the compiler does (go/types), so an
+// Every removal the runner makes on its own goes through reclaimDisk, and one
+// path alone removes a home (homePath): a remove job, which names the archive
+// or the agent's removal control recorded. A home can hold a conversation the
+// record cannot rebuild, so the runner never works out by itself that one may
+// go. The check reads the runner's code as the compiler does (go/types), so an
 // import alias, a method of *os.Root, a function value, a syscall or a helper
 // cannot hide a removal (Agy's review, 12-22, P2: the earlier check matched
 // "os" by name and os.Remove and os.RemoveAll only).
@@ -33,6 +34,9 @@ var removeAllowed = map[string]string{
 	"reclaimBlobs":     "the one function's blob cache",
 	"reclaimRetired":   "the one function's leftovers of closed copies",
 	"reclaimTurnTemps": "the one function's turns' temp folders",
+	"reclaimRecorded":  "the one function's removed agent's home, on a decision control recorded",
+	"reclaimCopy":      "the one function's archived workspace's copy, on a decision control recorded",
+	"reclaimHome":      "the one function's archived session's home, on a decision control recorded",
 	// Not a removal of the runner's own choosing:
 	//
 	// A close or put-away job removes its own copy through its backend,
@@ -52,27 +56,50 @@ var removeAllowed = map[string]string{
 	"keep":       "the runner's own record of a kept attempt, renamed into place",
 	"saveOutbox": "the runner's own outbox file, renamed into place",
 	"saveState":  "the runner's own state file, renamed into place",
+	"markRan":    "the runner's own record of a turn's place, renamed into place",
 }
+
+// homePath is the one path to a home's removal, each name with the only
+// functions that may use it, up to the job loop: a decision reaches
+// reclaimHome and RemoveAgentHome only from a remove job. The engine's two
+// removals are in homeRemovals.
+var homePath = map[string][]string{
+	"reclaimHome":     {"reclaimRecorded"},
+	"reclaimCopy":     {"reclaimRecorded"},
+	"reclaimRecorded": {"reclaimDisk"},
+	"kindRecorded":    {"reclaimDisk", "removeWork"},
+	"recorded":        {"removeWork"},
+	"removeWork":      {"work"},
+}
+
+// homeRemovals are the engine's removals of a home, each with the one
+// function that may call it.
+var homeRemovals = map[string]string{"RemoveHome": "reclaimHome", "RemoveAgentHome": "reclaimRecorded"}
 
 // engineAllowed are the run.Engine methods runner code may use. A new one
 // is added here with its reason, after checking it removes nothing the
-// runner must not; RemoveHome must never be on it.
+// runner must not.
 var engineAllowed = map[string]string{
-	"Start":          "a turn job starts its turn",
-	"Stop":           "a turn job stops its turn when control cancels it",
-	"Interrupt":      "a turn job interrupts its turn when control asks",
-	"WallNote":       "the words a turn's refused call is told",
-	"Models":         "the models the runner reports",
-	"ReadOwnModels":  "the models the runner reports",
-	"UserHome":       "a home job reads the machine user's home",
-	"HomeFolders":    "where the homes are, to measure and probe them",
-	"HomeMade":       "whether the runner made a home, to measure and probe it",
-	"MarkSignedIn":   "the probe notes an agent home's sign-in",
-	"HoldsOwnLogin":  "the probe reads whether an agent home holds its own login",
-	"SavedTrees":     "the sweep reads the saved process trees",
-	"TreeDir":        "the sweep reads where a turn's process tree is saved",
-	"TurnTempBytes":  "the walk measures the turns' temp folders",
-	"ClearIdleTemps": "reclaimTurnTemps, the one function's turns' temp folders; a removal, so the funnel alone calls it",
+	"Start":           "a turn job starts its turn",
+	"Stop":            "a turn job stops its turn when control cancels it",
+	"Interrupt":       "a turn job interrupts its turn when control asks",
+	"WallNote":        "the words a turn's refused call is told",
+	"Models":          "the models the runner reports",
+	"ReadOwnModels":   "the models the runner reports",
+	"UserHome":        "a home job reads the machine user's home",
+	"HomeFolders":     "where the homes are, to measure and probe them",
+	"HomeMade":        "whether the runner made a home, to measure and probe it",
+	"MarkSignedIn":    "the probe notes an agent home's sign-in",
+	"HoldsOwnLogin":   "the probe reads whether an agent home holds its own login",
+	"UnlinkPerson":    "the probe removes links to the person's login from an agent home: symbolic links only, by name through an os.Root at the home, never a file, a folder, a home or a link's target (run.AgentHomes.UnlinkPerson)",
+	"SavedTrees":      "the sweep reads the saved process trees",
+	"TreeDir":         "the sweep reads where a turn's process tree is saved",
+	"TurnTempBytes":   "the walk measures the turns' temp folders",
+	"SessionHome":     "where an archived session's home is, to measure it",
+	"AgentHome":       "where a removed agent's home is, to measure it",
+	"RemoveHome":      "reclaimHome alone (homeRemovals), on an archive control recorded",
+	"RemoveAgentHome": "reclaimRecorded alone (homeRemovals), on an agent's removal control recorded",
+	"ClearIdleTemps":  "reclaimTurnTemps, the one function's turns' temp folders; a removal, so the funnel alone calls it",
 }
 
 func TestOnlyReclaimRemoves(t *testing.T) {
@@ -93,10 +120,6 @@ func TestOnlyReclaimRemoves(t *testing.T) {
 	seen := map[string]bool{}
 	for _, m := range g.engine {
 		seen[m.method] = true
-		if m.method == "RemoveHome" {
-			t.Errorf("%s uses run.Engine.RemoveHome: the runner never removes a session home", m.at)
-			continue
-		}
 		if _, ok := engineAllowed[m.method]; !ok {
 			t.Errorf("%s uses run.Engine.%s, which is not on engineAllowed", m.at, m.method)
 		}
@@ -106,8 +129,58 @@ func TestOnlyReclaimRemoves(t *testing.T) {
 			t.Errorf("engineAllowed lists %s, which no runner code uses: remove it", m)
 		}
 	}
-	if _, ok := engineAllowed["RemoveHome"]; ok {
-		t.Error("engineAllowed lists RemoveHome: the runner never removes a session home")
+	for _, why := range offHomePath(g) {
+		t.Error(why)
+	}
+	for name := range homePath {
+		if len(g.users(name)) == 0 {
+			t.Errorf("homePath lists %s, which no runner code uses: remove it", name)
+		}
+	}
+}
+
+// offHomePath is every use of a home's removal, or of a step to it, outside
+// the one path a recorded decision takes.
+func offHomePath(g *graph) []string {
+	var out []string
+	for _, m := range g.engine {
+		if by, ok := homeRemovals[m.method]; ok && !strings.HasSuffix(m.at, " "+by) {
+			out = append(out, m.at+" uses run.Engine."+m.method+": only "+by+" removes a home, on a decision control recorded")
+		}
+	}
+	for name, may := range homePath {
+		for _, u := range g.users(name) {
+			if !slices.Contains(may, u) {
+				out = append(out, u+" uses "+name+": only "+strings.Join(may, " and ")+" may, on a remove job")
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// users are the package's functions and variables that use name.
+func (g *graph) users(name string) []string {
+	var out []string
+	for n, es := range g.edges {
+		if slices.Contains(es, name) {
+			out = append(out, n)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// The guard refuses every other way to a home's removal: a fixture removes
+// homes itself, builds a decision of its own, and hands one to the funnel.
+func TestHomePathRefusesAnyOther(t *testing.T) {
+	g := removeGraph(t, filepath.Join("testdata", "removeguard"), "example.com/removeguard")
+	got := strings.Join(offHomePath(g), "\n")
+	for _, want := range []string{"engineRemoveHome uses run.Engine.RemoveHome", "engineRemoveAgentHome uses run.Engine.RemoveAgentHome",
+		"idleHome uses kindRecorded", "idleHome uses recorded", "idleHome uses reclaimRecorded"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the guard let this through: %s\n%s", want, got)
+		}
 	}
 }
 
@@ -128,7 +201,7 @@ func TestOnlyReclaimRemovesSeesEveryShape(t *testing.T) {
 		"viaInterface",          // a Remove through an interface
 		"helper", "callsHelper", // a helper of the package, and its caller
 		"varHelper", "callsVarHelper", // a package-level func value
-		"engineRemoveHome", // run.Engine.RemoveHome
+		"engineRemoveHome", "engineRemoveAgentHome", // run.Engine's homes
 	} {
 		if !got[want] {
 			t.Errorf("the check missed %s", want)
@@ -402,7 +475,7 @@ func engineMethod(o types.Object) (string, bool) {
 // functions and *os.Root's methods that do, syscall's and x/sys/unix's
 // unlink, rmdir and rename calls, a method of an interface named so,
 // isolation's clears, sweeps, removes and close of a copy, run.Engine's
-// RemoveHome and ClearIdleTemps, and the storage's blob sweep (called or
+// RemoveHome, RemoveAgentHome and ClearIdleTemps, and the storage's blob sweep (called or
 // passed on; a check against nil is neither).
 func removal(o types.Object) (string, bool) {
 	name := o.Name()
@@ -439,7 +512,7 @@ func removal(o types.Object) (string, bool) {
 		if name == "Close" || strings.HasPrefix(name, "Clear") || strings.HasPrefix(name, "Sweep") || strings.HasPrefix(name, "Remove") {
 			return "isolation." + name, true
 		}
-	case name == "RemoveHome" || name == "ClearIdleTemps":
+	case name == "RemoveHome" || name == "RemoveAgentHome" || name == "ClearIdleTemps":
 		return name, true
 	}
 	if recv != nil && renames {

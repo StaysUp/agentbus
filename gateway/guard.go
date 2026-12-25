@@ -48,8 +48,8 @@ import (
 // held until a person answers, allow entries that run without asking, the
 // command lines allowed once for this turn (an "allow once" on an earlier
 // card), and the decision for a command on none of the lists (the unlisted
-// default: Ask for a live turn, so it is held for a person; Allow for a turn
-// that is not guarded).
+// default: Ask for a live Sandbox turn, so it is held for a person; Allow for a
+// Copy or Direct turn, where nothing waits, and one that is not guarded).
 type Guard interface {
 	Forbid(session, turn string) []string
 	Ask(session, turn string) []string

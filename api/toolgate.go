@@ -64,8 +64,9 @@ func (a *API) gateToolCall(r *http.Request, inner *http.Request, c *caller, st s
 	// all — the SAME check the route applies to a turn token (out of the token's
 	// tree, [agent_api] off), reusing the door (allow) so there is no second
 	// copy. Run before the decision, so a call the caller may not make is refused
-	// at once and never held. The route runs it again; it reads only, so twice is
-	// safe. The gate does NOT validate the tool's inputs — the tool validates its
+	// at once and never held. The route runs it again for a call it
+	// let through, which writes nothing; a refusal is recorded here, once, and the
+	// route is then not called. The gate does NOT validate the tool's inputs — the tool validates its
 	// own after the gate (his decision, 2026-11-18, DESIGN_0_6_tools.md #8), so a
 	// call the tool later rejects (an empty title) may be held first, by design,
 	// bounded by the admission cap.
@@ -93,8 +94,9 @@ func (a *API) gateToolCall(r *http.Request, inner *http.Request, c *caller, st s
 // decides it, reusing allow so there is no second copy of the authorization to
 // drift. authorized is false when the call is refused, and
 // result is the refusal the agent reads — the same text the route would return,
-// so a refusal looks the same whether caught here or by the route. allow reads
-// only, so the route running it again is safe.
+// so a refusal looks the same whether caught here or by the route. allow
+// writes only a refusal (action.refused), and a call refused here never reaches
+// the route, so one refusal is recorded once.
 func (a *API) authorizeToolCall(inner *http.Request, rt *route, g run.Grant) (result toolResult, authorized bool) {
 	id, vals, matched := rt.match(inner.URL.Path)
 	if !matched {
@@ -299,6 +301,7 @@ func renderToolCall(name string, args map[string]any) string {
 	if err != nil {
 		return name
 	}
+	b = event.WithoutSecret(b)
 	const max = 2000
 	s, cut := capRunes(string(b), max)
 	if cut {

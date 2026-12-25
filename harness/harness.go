@@ -94,6 +94,12 @@ type Info struct {
 	// so a command AgentBus runs for the turn would get more than the turn.
 	// Inside the wall (Turn.InWall) that sandbox is off.
 	OwnSandbox bool
+	// Unguarded: the gateway's guard does not read the shell commands of
+	// its API format (gateway/guard.go), so a forbid or an ask on a shell
+	// command could be only the harness's own rule, which a command in
+	// another shape passes, and it has no person to ask. A turn with one
+	// does not start, in any mode (Refusal).
+	Unguarded bool
 	// StatusArgs is its own sign-in status command: exit 0 signed in, 1
 	// not, unless ReadStatus reads its answer. Its output can name the
 	// account: only the fields Plan's Account lists are read, into a one-way
@@ -192,8 +198,12 @@ type Info struct {
 	// the line the runner reports (HomeLoginLine), and the tool renews it
 	// there itself. AgentBus never
 	// reads, copies, writes or renews it. Nil: the agent's home always uses
-	// the local login (LocalLoginEnv, LocalLoginLinks). Only a harness with a
-	// ConfigEnv has one: the switch is that variable.
+	// the local login (LocalLoginEnv, LocalLoginLinks). The switch is
+	// ConfigEnv at the home's config folder, or HOME at the home for a
+	// harness with no ConfigEnv (HomeSwitch). An agent home of a harness
+	// that has one never gets a link to the person's login (run's
+	// inAgentHome): on the person's login, a harness with no ConfigEnv
+	// cannot run there at all (LocalLoginInHome).
 	HomeLogin *HomeLogin
 	// ToolServer says the harness takes the tool server for one run
 	// (Turn.Tools), its key read from ToolsKeyEnv as every agent's CLI reads
@@ -300,6 +310,25 @@ type ToolRule struct {
 	// an ask would turn them off, as forbid does, so an ask rule on Name is
 	// refused when saved.
 	Hold bool
+	// Kept is where the harness's own flags keep the rule's tools off, so
+	// that a forbid of the rule holds. Where they do not, a turn the rule
+	// keeps off does not start (Refusal).
+	Kept Kept
+}
+
+// Kept is where a harness keeps a tool rule's tools off (ToolRule.Kept).
+// Everywhere else, with its checks on and outside the wall, every harness
+// does.
+type Kept struct {
+	// ChecksOff: also with its own permission checks off (Turn.NoChecks, a
+	// Copy turn).
+	ChecksOff bool
+	// InWall: also inside AgentBus's wall (Turn.InWall), where its own
+	// sandbox is off.
+	InWall bool
+	// Why is what a turn refused where they are not kept reads: which
+	// mode, and what to do instead.
+	Why string
 }
 
 // Off is one thing of a harness's own that AgentBus turns off on every turn
@@ -553,6 +582,10 @@ type Writes struct {
 	// Protect are the data folder's own files: the policy, the
 	// instructions, the saved agents and the tokens. No turn edits them.
 	Protect []string
+	// Withheld says Edit is empty because the turn's rules do not allow
+	// tool:edit, not because the harness left its folder out (Edit's why):
+	// a forbid of edits the harness must keep (Refusal).
+	Withheld bool
 }
 
 // Turn is what one turn's command line is built from.
@@ -600,7 +633,8 @@ type Turn struct {
 	InWall bool
 	// NoChecks says the harness's own permission checks are off: every tool
 	// call is approved, outside the folder too. Only a Copy turn has it, since
-	// Copy has no permission rules (his call, 2026-11-28) and its wall keeps
+	// Copy has no allow or ask rules (his call, 2026-11-28; its forbids are
+	// the gateway's and the tool gate's, 2026-12-21) and its wall keeps
 	// its one promise. A Sandbox turn is in the wall and keeps every check:
 	// the harness maps the turn's rules as it does outside any wall.
 	NoChecks bool
@@ -834,6 +868,14 @@ type ArgFiler interface {
 // the turn ends. A shell the agent starts inherits it; a way in with no key
 // a shell can read is a question for later (0.6.14).
 const ToolsKeyEnv = "AGENTBUS_TOKEN"
+
+// URLEnv is the variable that holds control's address in every agent's CLI
+// environment, beside its key (ToolsKeyEnv): the address the turn's runner
+// reaches control at, which its tool server is under too (his answer,
+// 2026-12-21). A path the API hands a turn, such as an integration's
+// remote, is joined to it. It is never plain http to a host off this
+// machine, since the key goes with every call there (run.TurnURL).
+const URLEnv = "AGENTBUS_URL"
 
 // ToolsFiler is a harness whose CLI reads the tool server from a config file
 // only, with no way to fill the key in from its environment (agy). The run
@@ -1245,10 +1287,12 @@ var errNotRegular = errors.New("harness: not a regular file")
 
 // HomeLogin is how a tool keeps a login of its own in an agent's home
 // (Info.HomeLogin): the vendor's own commands, run with the tool's switch
-// (Info.ConfigEnv) at the home's config folder.
+// at the home (HomeSwitch).
 type HomeLogin struct {
 	// Login and Logout are the arguments of the vendor's own sign-in and
-	// sign-out commands, such as auth login. The status command is
+	// sign-out commands, such as auth login. Login is empty for a tool
+	// whose sign-in is the program run with no arguments (agy); Logout is
+	// empty for a tool with no sign-out command. The status command is
 	// Info.StatusArgs.
 	Login, Logout []string
 	// Pin are arguments that go before every other argument of every
@@ -1267,6 +1311,11 @@ type HomeLogin struct {
 	// in each layer that could set it (HomeLoginEnv, Settings).
 	Clear  []string
 	Stores map[string]string
+	// Set are variables a command on a home's login gets at a fixed value,
+	// each NAME to its value, whatever the environment held: a switch the
+	// tool reads to choose where it keeps the login (agy's D-Bus session
+	// bus, off, so a Linux keyring never holds it). Pinned as Clear is.
+	Set map[string]string
 	// Settings, when the tool reads environment variables from settings
 	// files the agent or its folder can write (claude's env blocks), is the
 	// arguments that put pins in the highest of those layers AgentBus
@@ -1284,14 +1333,44 @@ type HomeLogin struct {
 	Files []string
 }
 
-// HomeEnv is the switch that points info's tool at its config folder in
-// an agent's home: ConfigEnv=<home>/<ConfigDir>. Nil for a harness with no
-// HomeLogin.
+// HomeSwitch is the variable that points info's tool at an agent's home,
+// and its value: ConfigEnv at <home>/<ConfigDir>, or, for a harness with no
+// ConfigEnv, HOME at home, which moves every folder the tool keeps under
+// it. ok is false for a harness with no HomeLogin.
+func HomeSwitch(info Info, home string) (name, value string, ok bool) {
+	switch {
+	case info.HomeLogin == nil:
+		return "", "", false
+	case info.ConfigEnv != "":
+		return info.ConfigEnv, filepath.Join(home, info.ConfigDir), true
+	}
+	return "HOME", home, true
+}
+
+// HomeVars are the variables that point a program at a folder of the
+// user's home. A command with HOME moved to another home goes without
+// them, so each falls back under its HOME (run's turns in a home of their
+// own, and HomeLoginPins for a HOME switch).
+var HomeVars = []string{"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"}
+
+// LocalLoginInHome says a turn of info in an agent's own home can run on
+// the person's login (the local login): always for a harness with no
+// HomeLogin, and for one with a ConfigEnv, whose local login is a folder of
+// the turn's own. False for a harness that keeps a login in an agent's home
+// with HOME as its switch: its home holds nothing of the person's login,
+// so a turn there runs on the home's own login or not at all.
+func LocalLoginInHome(info Info) bool {
+	return info.HomeLogin == nil || info.ConfigEnv != ""
+}
+
+// HomeEnv is the switch that points info's tool at an agent's home
+// (HomeSwitch), as NAME=value. Nil for a harness with no HomeLogin.
 func HomeEnv(info Info, home string) []string {
-	if info.HomeLogin == nil || info.ConfigEnv == "" {
+	name, value, ok := HomeSwitch(info, home)
+	if !ok {
 		return nil
 	}
-	return []string{info.ConfigEnv + "=" + filepath.Join(home, info.ConfigDir)}
+	return []string{name + "=" + value}
 }
 
 // HomeCommand is the argv after the program of a command of info on the
@@ -1312,24 +1391,65 @@ func HomeCommand(info Info, home string, args []string) []string {
 
 // HomeLoginLine is the one shell line the person runs on the runner's
 // machine to sign the agent home home in to info's tool: the tool's own,
-// unmodified sign-in, with its switch at the home's config folder and its
-// Pin, such as
+// unmodified sign-in, started as a turn and the probe on the home's login
+// start theirs. Its environment is homeLoginVars, the one source of
+// HomeLoginEnv: every pin at nothing removed with env -u (the Clear ones
+// first, in the entry's order), then the switch and every other pin set.
+// Its arguments are HomeCommand's with Login as the subcommand, so the
+// settings-layer pins (claude's --settings) are on it too. Such as
 //
-//	CLAUDE_CONFIG_DIR=/x/.claude claude auth login
-//	CODEX_HOME=/x/.codex codex -c 'cli_auth_credentials_store="file"' login
+//	env -u CODEX_ACCESS_TOKEN -u CODEX_API_KEY -u OPENAI_API_KEY CODEX_HOME=/x/.codex codex -c 'cli_auth_credentials_store="file"' login
+//	env -u SSH_CONNECTION ... HOME=/x DBUS_SESSION_BUS_ADDRESS=disabled: agy
 //
-// The runner reports it for each agent home (queue.HomeLogin.Line); AgentBus
-// runs no sign-in itself. Each word is quoted for a POSIX shell where it
-// needs to be. "" for a harness with no HomeLogin.
+// So a sign-in run where a variable of the person's shell would move the
+// login (agy over SSH) stores it where the turns look. The runner reports
+// it for each agent home (queue.HomeLogin.Line); AgentBus runs no sign-in
+// itself. Each word is quoted for a POSIX shell where it needs to be. ""
+// for a harness with no HomeLogin.
 func HomeLoginLine(info Info, home string) string {
-	if info.HomeLogin == nil || info.ConfigEnv == "" {
+	unset, set := homeLoginVars(info, home)
+	if set == nil {
 		return ""
 	}
-	words := []string{info.ConfigEnv + "=" + shellWord(filepath.Join(home, info.ConfigDir)), shellWord(info.Name)}
-	for _, a := range append(slices.Clone(info.HomeLogin.Pin), info.HomeLogin.Login...) {
+	words := []string{"env"}
+	for _, k := range unset {
+		words = append(words, "-u", k)
+	}
+	for _, kv := range set {
+		k, v, _ := strings.Cut(kv, "=")
+		words = append(words, k+"="+shellWord(v))
+	}
+	words = append(words, shellWord(info.Name))
+	for _, a := range HomeCommand(info, home, info.HomeLogin.Login) {
 		words = append(words, shellWord(a))
 	}
 	return strings.Join(words, " ")
+}
+
+// homeLoginVars is what a command of info on the login in the agent home
+// home does to its environment, from HomeLoginPins: unset, the variables
+// it removes (Clear in the entry's order, then the others sorted), and
+// set, NAME=value for each it sets (the switch first, then sorted). Nil set
+// for a harness with no HomeLogin.
+func homeLoginVars(info Info, home string) (unset, set []string) {
+	name, value, ok := HomeSwitch(info, home)
+	if !ok {
+		return nil, nil
+	}
+	pins := HomeLoginPins(info, home)
+	unset = slices.Clone(info.HomeLogin.Clear)
+	var rest, others []string
+	for k, v := range pins {
+		switch {
+		case v == "" && !slices.Contains(unset, k):
+			rest = append(rest, k)
+		case v != "" && k != name:
+			others = append(others, k+"="+v)
+		}
+	}
+	slices.Sort(rest)
+	slices.Sort(others)
+	return append(unset, rest...), append([]string{name + "=" + value}, others...)
 }
 
 // shellWord is w as one word of a POSIX shell: as it is when it holds only
@@ -1343,20 +1463,33 @@ func shellWord(w string) string {
 
 // HomeLoginPins is every credential source a command of info on the login
 // in the agent home home may see, each with the value AgentBus gives it:
-// the switch at the home's config folder, each Stores variable at its
-// folder in the home, and each Clear variable, and each LocalLoginEnv
-// variable not already pointed into the home, at nothing. The one list:
+// the switch at the home (HomeSwitch), each Stores variable at its folder
+// in the home, each Set variable at its value, and each Clear variable,
+// each LocalLoginEnv variable not
+// already pointed into the home, and, for a HOME switch, each other of
+// HomeVars, at nothing. The one list:
 // the turn and the probe take their environment
 // (HomeLoginEnv) and their settings layer (HomeCommand) from it, so what
 // the two layers hold cannot drift apart. Nil for a harness with no
 // HomeLogin.
 func HomeLoginPins(info Info, home string) map[string]string {
-	if info.HomeLogin == nil || info.ConfigEnv == "" {
+	name, value, ok := HomeSwitch(info, home)
+	if !ok {
 		return nil
 	}
-	pins := map[string]string{info.ConfigEnv: filepath.Join(home, info.ConfigDir)}
+	pins := map[string]string{name: value}
+	if name == "HOME" {
+		for _, k := range HomeVars {
+			if k != name {
+				pins[k] = ""
+			}
+		}
+	}
 	for k, rel := range info.HomeLogin.Stores {
 		pins[k] = filepath.Join(home, rel)
+	}
+	for k, v := range info.HomeLogin.Set {
+		pins[k] = v
 	}
 	for _, k := range info.HomeLogin.Clear {
 		pins[k] = ""
@@ -1374,17 +1507,73 @@ func HomeLoginPins(info Info, home string) map[string]string {
 // home, with every pin of HomeLoginPins in place of what env held: a pin
 // at nothing is removed, any other set.
 func HomeLoginEnv(info Info, home string, env []string) []string {
-	pins := HomeLoginPins(info, home)
-	var set []string
-	for k, v := range pins {
-		if v != "" {
-			set = append(set, k+"="+v)
-		}
-	}
-	slices.Sort(set)
+	unset, set := homeLoginVars(info, home)
 	return withEnv(slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
 		k, _, _ := strings.Cut(kv, "=")
-		v, ok := pins[k]
-		return ok && v == ""
+		return slices.Contains(unset, k)
 	}), set)
+}
+
+// Refusal is why a turn t cannot start on h, or "": the one check the
+// engine asks before a turn starts. The harness's own (Refuse) first, then
+// the rule for every harness alike, read from its declared abilities: a
+// harness that cannot keep a forbid where the turn runs refuses the turn,
+// in every mode (review 2 P2 4, as for the command forbids of 2026-12-21).
+// The edit rule is the one a turn's Writes carries: with no edit folder,
+// the harness's own flags must keep edits off (ToolRule.Kept), or the turn
+// does not start.
+func Refusal(h Harness, t Turn) string {
+	if why := h.Refuse(t); why != "" {
+		return why
+	}
+	info := h.Info()
+	if info.Unguarded {
+		// Tool and API rules are checked elsewhere (control and its tool
+		// gate); only a shell command's is the guard's.
+		for _, l := range []struct {
+			name string
+			list []string
+		}{{"forbid", t.Forbid}, {"ask", t.Ask}} {
+			if shellRules(l.list) {
+				return l.name + " in the Sandbox tab (Settings > Sandbox) is not enforced for " + info.Name + " yet; remove it, or use claude or codex"
+			}
+		}
+	}
+	if len(t.Writes.Edit) > 0 {
+		return ""
+	}
+	kept, ok := editKept(info)
+	switch {
+	case !ok:
+		return "" // no edit tools of its own to keep off
+	case t.InWall && !kept.InWall, t.NoChecks && t.Writes.Withheld && !kept.ChecksOff:
+		if kept.Why == "" {
+			return info.Name + " cannot keep edits forbidden in this mode; allow tool:edit, or use claude"
+		}
+		return kept.Why
+	}
+	return ""
+}
+
+// shellRules says list holds a rule on a shell command: one that is no
+// tool: or api: rule.
+func shellRules(list []string) bool {
+	for _, r := range list {
+		f := strings.Fields(r)
+		if len(f) > 0 && !strings.HasPrefix(f[0], "tool:") && !strings.HasPrefix(f[0], "api:") {
+			return true
+		}
+	}
+	return false
+}
+
+// editKept is where info's harness keeps its edit tools off, and whether it
+// has any (a tool rule named edit).
+func editKept(info Info) (Kept, bool) {
+	for _, r := range info.ToolRules {
+		if r.Name == "edit" {
+			return r.Kept, true
+		}
+	}
+	return Kept{}, false
 }

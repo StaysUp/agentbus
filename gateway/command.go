@@ -12,7 +12,8 @@ package gateway
 // It decides only what it reads exactly (cmdwords.go). A word known only at
 // run time, a wrapper's option it does not know, a script built at run time
 // or a line it cannot parse is never allowed: it is held, or refused when a
-// forbid entry could be it. A command run from a script written earlier is
+// forbid entry could be it. In a Copy or Direct turn nothing is held, so there
+// it is refused or it runs (NoHold). A command run from a script written earlier is
 // not seen.
 
 import (
@@ -37,11 +38,16 @@ const (
 )
 
 // Rules are a turn's three command lists and the decision for a command on
-// none of them (Unlisted, Ask or Refuse: never Allow — an unlisted command is
-// never let through silently).
+// none of them (Unlisted): Ask in a Sandbox turn, so an unlisted command is
+// never let through silently; Allow in a Copy or Direct turn (NoHold) and in
+// one that is not guarded.
 type Rules struct {
 	Allow, Ask, Forbid []string
 	Unlisted           Decision
+	// NoHold: nothing of the turn waits for a person (settings.NoRules, a
+	// Copy or Direct turn), so a command whose name is not read exactly runs
+	// unless a forbid or ask entry could be it.
+	NoHold bool
 }
 
 // guards says whether these rules can refuse or hold any command: an unlisted
@@ -80,7 +86,7 @@ func DecideCommand(r Rules, line string) (Decision, string) { return classify(r,
 // A probe, what an unknown program may run, is decided by forbid and named
 // ask entries only. A forbid or ask entry the command could be refuses or holds it. A
 // command whose name is not read exactly is never allowed: it takes the
-// unlisted default, and at least a hold. Only an allow entry the command
+// unlisted default, and at least a hold (but NoHold). Only an allow entry the command
 // matches exactly allows it. A command on no list takes the unlisted default,
 // unless soft — a wrapper (env, sudo, sh -c) whose inner command is decided
 // on its own and governs — in which case it is let through so an allowed
@@ -117,6 +123,9 @@ func decideCommand(r Rules, c command, soft bool) (Decision, string) {
 		return Ask, rule
 	}
 	if !c.nameExact() {
+		if r.NoHold {
+			return Allow, "" // no forbid or ask entry could be it (above)
+		}
 		return max(Ask, r.Unlisted), ""
 	}
 	if _, ok := firstMatch(r.Allow, c, exactMatch); ok {

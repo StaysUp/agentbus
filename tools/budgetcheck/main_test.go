@@ -192,7 +192,7 @@ func record(t *testing.T, path string, n int, share float64) float64 {
 			x := fmt.Sprintf("x-%s-%d", turn, j)
 			b := []byte(req)
 			if from != "" {
-				rw := r.Rewrite("s", turn, b)
+				rw := r.Rewrite("s", turn, b, true)
 				if rw.Body == nil {
 					t.Fatalf("%s: not spliced: %+v", turn, rw)
 				}

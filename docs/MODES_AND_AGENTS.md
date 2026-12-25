@@ -14,16 +14,25 @@ An agent can start from a package: a ready-made agent with a name, a role and a 
 `GET /api/v0/packages?kind=agent` lists them, and
 `POST /api/v0/agents {"from": {"package": "reviewer"}, "with": {"harness": "codex"}}` makes one.
 Fields you send win over the package's. The package grants nothing: only who may make an agent
-may make one from a package. An agent's description is its role, up to 16 KiB. A Claude Code or
+may make one from a package. A package can list the policy lines its role needs, under
+`needs.policy`. The list shows them before you make the agent, and the agent's key gets them. Your
+own key must hold each `allow` line. Send `policy` to use your own lines in place of the package's. A newer
+package changes no agent you already have. An agent's description is its role, up to 16 KiB. A Claude Code or
 Codex turn is told the whole role. OpenCode and Antigravity turns get no instructions (see Known
 limits below), so they do not get the role either.
 
-- **Direct.** The session works in your folder itself, like your terminal. No wall, no rules.
-  A Direct agent acts as you: it can manage AgentBus as you can, its settings, saved agents,
-  keys and approvals included.
+- **Direct.** The session works in your folder itself, like your terminal. No wall; of your
+  permission rules only Forbid applies.
+  A Direct agent reaches what you reach. It may do what its own key may do. Each agent has one, made
+  with it, and it takes nothing away unless you say so: a Direct agent can then manage AgentBus as
+  you can, its settings, saved agents, keys and approvals included. To let it do less, narrow its
+  key: send `policy` with `POST /api/v0/agents`, or change it later with
+  `PATCH /api/v0/keys/{id}`. `GET /api/v0/keys` lists each agent's key by `agent`. For example,
+  `{"forbid": [{"action": "permissions"}]}` keeps it from all of the above. The change holds from
+  its next turn.
 - **Copy.** The agent can only change its own copy; your code changes only through
   Apply. Several sessions can work on the same code at
-  once. Copy has no permission rules, so nothing waits for you. A Copy agent acts only on its own
+  once. Of your permission rules only Forbid applies in Copy, so nothing waits for you. A Copy agent acts only on its own
   work: it cannot change settings, saved agents, keys or approvals.
 - **Sandbox.** Copy, with your permission rules on. Allow, Ask and Forbid in
   Settings in the cockpit decide every command and tool, so a call can wait for you or be refused.
@@ -33,6 +42,9 @@ limits below), so they do not get the role either.
   AgentBus tool, such as `tool:ask_agent`. Claude Code's own names, such as `tool:Write`, are
   not rules. A rule no agent can apply is refused when you save it, saying why. One saved
   before is kept and listed as not applying.
+  A Forbid applies in every mode: Direct and Copy allow every command and tool but what you
+  forbid. OpenCode and Antigravity turns refuse to start with a forbidden command, as they do in
+  Sandbox.
 
 Copy keeps the agent's writes to its own copy. It does not hide your secrets: see
 [Known limits](../README.md#known-limits).
@@ -46,7 +58,7 @@ Copy keeps the agent's writes to its own copy. It does not hide your secrets: se
 | Docker, ssh-agent | open | open | open, as Copy |
 | Home | yours | yours, with your setup | as Copy |
 | Secrets | readable | readable | readable, as Copy |
-| Permission rules | none | none | all of them |
+| Permission rules | Forbid only | Forbid only | all of them |
 | The agent's writes reach your folder | at once | only through Review and Apply (Docker is a way past it) | as Copy |
 | On AgentBus | anything you can do | only its own work | as Copy |
 
@@ -62,7 +74,8 @@ turn on a tool's own login can read that tool's login, as the tool does in your 
 are off where the tool allows it (the table under What each agent gets); an agent asks another
 with `ask_agent`. A Codex Sandbox turn whose rules
 forbid edits is refused at its start: Codex's only edit check is its own sandbox, which cannot start
-inside the wall. In the API it is `"mode":"sandbox"` on the agent (`PUT /api/v0/agents/{id}`). Still to come:
+inside the wall. A Copy turn turns each agent's own checks off, so an OpenCode or Antigravity Copy
+turn whose rules forbid edits is refused at its start too, and so is a Codex one. In the API it is `"mode":"sandbox"` on the agent (`PUT /api/v0/agents/{id}`). Still to come:
 hidden secrets, a home of its own, a network allow-list, Docker and ssh-agent closed, and git push
 held until Apply.
 
@@ -111,23 +124,28 @@ lists each agent home on each machine under `logins`: its path, whether it is si
 `line`, the tool's own sign-in line for that home. Run that line on the machine, as you, such as:
 
 ```sh
-CLAUDE_CONFIG_DIR=/path/to/home/.claude claude auth login
-CODEX_HOME=/path/to/home/.codex codex -c 'cli_auth_credentials_store="file"' login
+env -u CODEX_ACCESS_TOKEN -u CODEX_API_KEY -u OPENAI_API_KEY CODEX_HOME=/path/to/home/.codex codex -c 'cli_auth_credentials_store="file"' login
+env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY -u GEMINI_API_KEY -u GOOGLE_API_KEY ... HOME=/path/to/home DBUS_SESSION_BUS_ADDRESS=disabled: agy
 ```
 
-It is the tool's own sign-in, unmodified, with its config folder set to the agent's home. The
-tool keeps the login there and renews it itself. AgentBus never reads, copies or renews it. The
+It is the tool's own sign-in, unmodified, with its config folder set to the agent's home (for
+Antigravity, `HOME`), started as the agent's turns there are: each `env -u` removes a variable
+they run without, and each `NAME=value` is one they get, so the sign-in keeps the login where the
+turns look: Antigravity stores its login another way when
+it sees an SSH session. The tool keeps the login there and renews it itself. AgentBus never reads, copies or renews it. The
 agent's turns on that machine then use it, and no key or token set in the runner's environment or
-in a settings file. Until then they use your own login there. A turn that starts while you sign
+in a settings file. Until then a Claude Code or Codex agent uses your own login there; an Antigravity agent does not run. A turn that starts while you sign
 in may fail; run it again. The agent's home never holds anything of your login, so signing it in
 never touches yours. A Codex turn on your login runs with a Codex folder of its own for that turn,
 removed when it ends: Codex's own files of that turn (its history, logs) are not kept, and the
-next turn continues from AgentBus's record.
+next turn continues from AgentBus's record. An Antigravity agent with `home: agent` has no way to
+your login: its turns run on its home's own login, so sign it in on each machine before its turns
+can run. A link to your login that an earlier turn left in its home is removed.
 
 Once its home has been read signed in, an agent never moves to your login on its own. If the tool
 later reads that login signed out, the agent's turn ends and names the line to sign it in again.
-To put the agent back on your login, save it with `home: person`. A login stays on the machine
-where it was signed in.
+`home` cannot be changed later: to use your own login again, create another agent and start a new
+session with it. A login stays on the machine where it was signed in.
 
 An agent can use an API key instead. Set it once as a secret: an OpenRouter key
 (`model/openrouter`) for any OpenRouter model, or the vendor's own key (`model/anthropic` for Claude
@@ -179,10 +197,39 @@ Keychain, an environment variable. Make one key per tool with `POST /api/v0/keys
 key, the last one too, with `DELETE /api/v0/keys/{id}`. Anyone with a key controls your agents, so
 keep keys to yourself. SECURITY.md says how to move the first key out of the data folder.
 
-Every key has a policy, and a key is made with its maker's policy or a narrower one. In this
-release every key is Direct, yours. Each key names who made it: another key, or a Direct agent's
-turn. Revoking a key revokes its tree: every key made below it, and the running turns those keys
-started, with the turns they asked. Copy and Sandbox agents make no keys.
+Your first key is the root key. It holds everything. Every other key is made from a key and starts
+with all that one may do. Its policy only takes away:
+
+```json
+{"name": "weekly report", "policy": {
+  "allow":  [{"action": "read"}, {"action": "startTurn", "on": "Agent::Writer"}],
+  "forbid": [{"action": "read", "on": "Session::s_private"}]}}
+```
+
+- **`allow` absent** keeps everything the key above holds. **`allow` with lines** keeps only those.
+  **`allow: []`** keeps nothing.
+- **`forbid`** takes away, and wins over `allow`.
+- **`action`** is a level (`read`, `write`, `delete`, `send`, `permissions`) or one action, such as
+  `startTurn`. **`on`** names what it is about, such as `Agent::Writer`. `*` in a name matches
+  anything but `/`, and `**` matches anything. Agent names can hold a `/`, so write `Agent::**` for
+  every agent.
+
+You cannot hand down more than a key holds. A line that names something that does not exist yet is
+kept, with a warning, and matches nothing until it does. Change a key's policy with
+`PATCH /api/v0/keys/{id}` and the `version` you read. The key's next request follows it, and an
+agent follows it from its next turn: a running turn keeps what it started with.
+
+A refused call answers 403 and says which key and which line refused it. The record keeps it too.
+
+**Every agent has a key of its own**, made with it. Its turns act with that key, whoever asked, and
+what they make is below it. It has no value. To make an agent that may do less, send `policy` with
+`POST /api/v0/agents`; to change it later, `PATCH` the key its `key_id` names. Copy and Sandbox
+agents make no keys.
+
+Revoking a key ends it and every key and agent made below it, from their next use.
+`GET /api/v0/keys/{id}/made` lists them first. Apart from them it lists the turns that key asked for,
+which go on, for you to stop. An agent whose key ended, or that you removed, takes no new turn: the
+refusal names the key.
 
 ## Following up with an agent
 

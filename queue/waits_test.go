@@ -100,7 +100,7 @@ func TestWaitsUsesItsIndexes(t *testing.T) {
 	}
 	all := strings.Join(plan, " | ")
 	if strings.Count(all, "SEARCH o USING INDEX ons_into (team=? AND session=? AND event=?)") != 3 ||
-		strings.Contains(all, "ons_live") || strings.Contains(all, "SCAN o") || strings.Contains(all, "SCAN jobs") {
+		strings.Contains(all, "ons_live") || len(scansOf(all, waitsSQL, "ons")) > 0 || len(scansOf(all, waitsSQL, "jobs")) > 0 {
 		t.Fatalf("plan %q: want each of the three reads of ons by ons_into, by session", all)
 	}
 }

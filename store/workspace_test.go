@@ -1,6 +1,7 @@
 package store
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -261,5 +262,38 @@ func TestAppliedCountsFilesFromAWholeList(t *testing.T) {
 				t.Fatalf("settled %v, empty %v, want not settled and empty %v", st.Settled(), st.NothingToApply(), c.empty)
 			}
 		})
+	}
+}
+
+// A workspace's sessions, one workspace at a time and all at once, agree:
+// those a session.created names it in, and a session from before workspaces
+// as its own. A policy's rule on a session holds for the workspace that holds
+// it (api, decideWorkspace).
+func TestSessionsIn(t *testing.T) {
+	s := newStore(t)
+	base := time.Date(2026, 11, 21, 20, 0, 0, 0, time.UTC)
+	for _, sc := range []struct{ session, ws string }{{"s_a", "ws_a"}, {"s_c", "ws_a"}, {"s_d", "ws_d"}} {
+		if _, err := s.AppendOnce(event.Event{ID: "sc_" + sc.session, Kind: event.SessionCreated, Session: sc.session, Workspace: sc.ws, Time: base}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wsStarted(t, s, "s_b", "t_b", "/src/app", "fld_8888888888888888", base.Add(time.Minute))
+	all, err := s.WorkspaceSessions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for ws, want := range map[ids.WorkspaceID][]string{"ws_a": {"s_a", "s_c"}, "ws_d": {"s_d"}, "s_b": {"s_b"}, "ws_none": nil} {
+		got, err := s.SessionsIn(ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("SessionsIn(%s) = %v, want %v", ws, got, want)
+		}
+		each := slices.Clone(all[ws])
+		slices.Sort(each)
+		if !slices.Equal(each, want) {
+			t.Errorf("WorkspaceSessions()[%s] = %v, want %v", ws, each, want)
+		}
 	}
 }

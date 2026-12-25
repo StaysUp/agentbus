@@ -10,9 +10,9 @@ package jobs
 //
 // A token is the runner, the attempt and its number, signed with control's
 // turn key (TurnKeys), so control keeps none of them: it works while
-// that attempt is current (taken, not ended, its lease not run out), the
-// turn's child runs and no key above the turn is revoked, across a restart of
-// control too.
+// that attempt is current (taken, not ended, its lease not run out) and the
+// turn's child runs, across a restart of control too. A key revoked meanwhile
+// ends neither: a turn that runs finishes, with its own calls (queue/live.go).
 //
 // The agent's model calls carry a stand-in instead (AttemptStarted.StandIn),
 // never the turn token: the stand-in is what sits in the agent's sign-in, its
@@ -113,27 +113,12 @@ func (s *Server) attemptJob(msg string) (queue.Job, run.Grant, bool) {
 			return queue.Job{}, run.Grant{}, false
 		}
 	}
-	// A turn below a revoked key holds neither from the moment the revoke
-	// commits: its token is refused on the API and its stand-in at the relay,
-	// whatever its runner has done with the cancel yet (queue.Live; private
-	// report, 2026-12-18: the stand-in kept drawing the stored vendor key until
-	// the runner acted, up to a lease). A read error refuses too: this gate
-	// gives out a credential, so it fails closed.
-	if !s.treeLive(j) {
-		return queue.Job{}, run.Grant{}, false
-	}
 	// Everything the grant says of the turn is read from its job and attempt,
 	// the one copy, by the one function that builds a turn's grant: its owner,
 	// its mode, its place in the request tree (the tree the job recorded when
 	// it was made, the same fact the caps count by), and the rules it took
 	// when it started.
 	return j, TurnGrant(j, a), true
-}
-
-// treeLive says every link of j's maker chain is live: no key above its
-// turn is revoked (queue.Live), and the chain could be read.
-func (s *Server) treeLive(j queue.Job) bool {
-	return s.cfg.Queue.Live(j.Team, j.Turn) == nil
 }
 
 // StandInPrefix marks a turn's stand-in credential. It is the gateway's,
@@ -223,8 +208,8 @@ func (s *Server) standInJob(tok string) (queue.Job, bool) {
 }
 
 // TurnTokenEnded says tok is a turn token control minted that no longer
-// works: its turn's child exited, its turn ended, another attempt replaced
-// it, or a key above its turn was revoked.
+// works: its turn's child exited, its turn ended, or another attempt replaced
+// it.
 func (s *Server) TurnTokenEnded(tok string) bool {
 	rest, ok := strings.CutPrefix(tok, TokenPrefix)
 	if !ok {

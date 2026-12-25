@@ -250,6 +250,7 @@ func TestSteerDeliveredAfterTheTurnEnded(t *testing.T) {
 func TestSteerSameAgentOnly(t *testing.T) {
 	q, _ := open(t)
 	a, at, r := running(t, q)
+	saveAgents(t, q, "a_other")
 	shell := message(t, q, a.Session, Spec{Harness: "shell", AgentID: "shell", Folder: "/x", Prompt: "ls"}, Links{})
 	if shell.Links.Steer != SteerNotSupported {
 		t.Fatalf("a shell line: steer %q", shell.Links.Steer)

@@ -264,6 +264,11 @@ func (overlayBackend) UpdateFrom(s *Space, base string, folders FolderPaths, mer
 	return UpdateResult{}, ErrNoUpdate
 }
 
+// Offers nothing more: Update and Discard are not built for an overlay
+// (ErrNoUpdate, ErrNoRestore), and the copy is a mount, made at once, that
+// only the runner's mount namespace sees.
+func (overlayBackend) Offers() Offered { return Offered{} }
+
 func (overlayBackend) Close(s *Space) error {
 	if s.Root != filepath.Join(s.Workdir, s.ID) {
 		return ErrOutside
@@ -569,7 +574,7 @@ func Unmount(workdir string) (int, error) {
 		// unmounted it is opened up, so the person's rm -rf of the data
 		// folder can go through it. The next mount uses it as it is.
 		if p != probe {
-			_ = os.Chmod(filepath.Join(stateDir(real, filepath.Base(p)), "w", "work"), 0o700)
+			_ = os.Chmod(OverlayWorkFolder(real, filepath.Base(p)), 0o700)
 		}
 		n++
 	}

@@ -3,9 +3,10 @@ package main
 // The person's first API key, and control's turn keys (0.6.15, his call
 // 2026-12-09).
 //
-// Every key has a policy, Direct for this one (api/keys.go): control keeps only its hash, in
-// the queue. The first one is made at setup, or on an upgrade is the token
-// the data folder kept before, so nothing breaks. Its value is written once,
+// Every key has a policy; this one is the root key, with every level
+// (policy.Root): control keeps only its hash, in the queue.
+// The first one is made at setup, or on an upgrade is the token the data
+// folder kept before, so nothing breaks. Its value is written once,
 // to the token file (0600), as before: the file holds it only until the
 // person has saved it where they keep secrets. Nothing of AgentBus reads the
 // file to decide anything; up says, at each start the file is still there,
@@ -24,6 +25,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -31,10 +33,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/staysup/agentbus/api"
-	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
@@ -53,10 +55,58 @@ const (
 // firstKeyName names the person's first key.
 const firstKeyName = "first key"
 
+// upgraded refuses a data folder from before 0.7.3: its agents have no keys.
+// upgrade073, which ships with this release, gives it the new shape once
+// (tools/upgrade073).
+func upgraded(home string) error {
+	path := filepath.Join(home, "jobs.db")
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	err := queue.CheckShape(path)
+	if errors.Is(err, queue.ErrNotUpgraded) {
+		return fmt.Errorf("the data folder %s is from before agentbus 0.7.3: run upgrade073, which comes with this release, with your data folder (%s %q), then start again", home, upgradeProgram(self()), home)
+	}
+	if err != nil {
+		return err
+	}
+	// A build of main before 0.7.3 kept the integrations in a file of its own.
+	// It is never passed over in silence: upgrade073 brings it in, and says in
+	// jobs.db which file it read.
+	b, err := os.ReadFile(filepath.Join(home, queue.IntegrationsFilePath))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("%s could not be read, and it may hold integrations: %w", filepath.Join(home, queue.IntegrationsFilePath), err)
+	}
+	read, err := queue.IntegrationsFile(path)
+	if err != nil {
+		return err
+	}
+	if sum := sha256.Sum256(b); read != hex.EncodeToString(sum[:]) {
+		return fmt.Errorf("the data folder %s keeps integrations in %s, as a test build of agentbus wrote them, and this one keeps them in jobs.db: run upgrade073, which comes with this release, with your data folder (%s %q), then start again", home, queue.IntegrationsFilePath, upgradeProgram(self()), home)
+	}
+	return nil
+}
+
+// upgradeProgram is upgrade073 as the person can run it: by its path when it is
+// beside the program bin, as every install puts it, since that folder is often
+// not on PATH.
+func upgradeProgram(bin string) string {
+	const name = "upgrade073"
+	path := filepath.Join(filepath.Dir(bin), name)
+	if info, err := os.Stat(path); bin == "" || err != nil || !info.Mode().IsRegular() {
+		return name
+	}
+	return strconv.Quote(path)
+}
+
 // firstKey makes the person's first API key when the queue has never had
-// one: the token file's value on an upgrade, else a new key written to the
-// token file. shown is the new key's value when this start made it, for up to
-// show once; on an upgrade the person has it already. say is what the
+// one: the token file's value on an upgrade from before 0.6.15, else a new
+// key written to the token file. A queue that holds keys gets no new one; keys
+// from before 0.7.3 get their policies from the upgrade program. shown is the new key's value
+// when this start made it, for up to show once; on an upgrade the person has it already. say is what the
 // service log should tell the person while the token file exists, or "". A
 // queue whose keys were all revoked gets no new one: agentbus open on this
 // machine is the way back in.
@@ -82,11 +132,12 @@ func firstKey(home string, q *queue.Queue, st *store.Store, now time.Time) (show
 		return "", "", err
 	}
 	redact.Known.Pin(tok)
-	k, _, err := q.CreateKey(queue.DefaultTeam, firstKeyName, false, policy.Direct, "", api.HashOf(tok), now)
-	if err != nil {
+	// The root key: every level (policy.Root).
+	if _, _, err := q.CreateKey(queue.DefaultTeam, firstKeyName, false, policy.Root(), "", api.HashOf(tok), now); err != nil {
 		return "", "", err
 	}
-	if _, _, err := st.Append(event.Event{ID: "evt_key_" + k.ID, Kind: event.KeyCreated, Time: now.UTC(), KeyID: k.ID, KeyName: k.Name}); err != nil {
+	// Its key.created, and those of the built-in agents' keys made with it.
+	if _, err := jobs.RecordDue(q, st, nil); err != nil {
 		return "", "", errors.New("the first key's record could not be stored")
 	}
 	if upgrade {

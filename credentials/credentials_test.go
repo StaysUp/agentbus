@@ -12,7 +12,7 @@ import (
 // No code of this package removes a token file a Connect left before 0.6.11:
 // AgentBus keeps it (decided 2026-12-03 with Connect's removal, and
 // 2026-12-14 with the removal of the person's Remove), and no key file kept
-// there before 0.7.2 either. The only removals are in secrets.go, the secret
+// there before 0.7.1 either. The only removals are in secrets.go, the secret
 // store, of a file of its own folder (Files.Dir), never the subscriptions'.
 func TestNoTokenFileRemoved(t *testing.T) {
 	fset := token.NewFileSet()
@@ -55,7 +55,7 @@ var secretsAllowed = map[string]bool{"secrets.go:Set": true, "secrets.go:Remove"
 var openers = map[string]bool{"ReadFile": true, "Open": true, "OpenFile": true, "OpenRoot": true, "OpenInRoot": true}
 
 // No code path of this package opens a file of the subscriptions folder: no
-// token file (0.6.11), and no key file kept there before 0.7.2 (step 2 of the
+// token file (0.6.11), and no key file kept there before 0.7.1 (step 2 of the
 // secret store; readKey read them). The only functions that read a file's
 // contents are the secret store's, of its own folder. Before 0.6.11, read,
 // ownSignin and runOwnArgs opened token files.

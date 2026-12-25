@@ -41,6 +41,12 @@ make test   # unit tests, a few seconds: use this while you work
 make gate   # gofmt, go vet, every test with -race, the build: run before every commit
 ```
 
+`make gate-fast` is the same gate with SQLite's own code (modernc.org/sqlite, modernc.org/libc) left
+out of the race detector, which is most of the slow tests' time: use it for the Mac landing gate and
+builders' runs. It misses a race with one or both sides inside SQLite's code, such as one handle used
+by two goroutines, and Go's pointer checks (checkptr) in those two packages. CI's Linux gate keeps the
+full check.
+
 Tests that start a child process or wait on real time (timeouts, sleeps, streams held open) carry
 `//go:build integration` and run only in `make gate`. Put a new test of that kind in a
 `*_integration_test.go` file. Helpers both kinds use stay in untagged files.
@@ -52,7 +58,10 @@ clock the test hands it (a `now` func, `AGENTBUS_TEST_CLOCK_SKEW_MS` across proc
 test is a bug, and a longer timeout is not its fix. `testwait.TestNoWallClockWaits` holds every
 test file to this; its list of exceptions only shrinks.
 
-CI runs `make gate` on Linux and macOS, and it must pass before a change merges to `main`.
+CI runs the gate on Linux (`.github/workflows/ci.yml`), and it must pass before a change merges to
+`main`. For macOS, a maintainer runs `make gate-fast` on a Mac before a landing, on the exact commit.
+GitHub's own macOS jobs (`.github/workflows/macos.yml`) are advisory: nothing waits for them. They are
+the only macOS run that checks SQLite's own code for races.
 
 The gate runs gofmt on `git ls-files`, not `gofmt -l .`. A local `_references/` folder (git-ignored)
 may hold other projects' Go code. Go's own tools skip folders that start with `_`; gofmt does not.
@@ -86,7 +95,9 @@ and every review checks against it. The rules below say how they apply to this c
   runner only as a one-way hash (`harness.AccountKey`). The gateways' own headers from a runner
   to control's relay are no sign-in: `X-Agentbus-Exchange` is read only as an exchange id's shape,
   `X-Agentbus-Edited` only as words of a fixed list (`gateway.EditedOf`), and `X-Agentbus-Line`
-  only as its one word (`gateway.OffLineOf`). A vendor gets none of them.
+  only as its one word (`gateway.OffLineOf`). A vendor gets none of them. The gateway also reads
+  whether a request's `anthropic-beta` header names the inline-tools beta (`gateway.inlineTools`),
+  and only that yes or no leaves the gateway, to own replay.
 - **Error text is fixed wording.** Never pass Go's own error message on: it can quote a header. A
   binary that embeds the gateway sends Go's global logger nowhere, since net/http writes to it.
 - **The sign-in never leaves the user's machine.** The service listens on loopback by default.
@@ -138,11 +149,15 @@ and every review checks against it. The rules below say how they apply to this c
   diffed and closed by its backend, never by git calls or file copies elsewhere. Its changes go
   out as a changeset (`isolation.ChangesetOf`); applying them is the folder side's (`connector/`). A new
   backend (a VM) is one more entry in its registry; nothing above it changes.
-- **Settings go through `settings.Store`.** The policy, the instructions and the saved agents are
+- **Settings go through `settings.Store`.** The policy and the instructions are
   read and written through the store, never by a path. Control's store is `settings.DB`
   (`settings.db` in the data folder, since 808b51a): every change is one transaction with its
   `settings.changed` event. A runner's store is `settings.Remote`, read from its server.
   `settings.Files` keeps settings as files for tests only; no service reads it.
+- **An agent and its key are one write.** The saved agents are in `jobs.db`, beside the keys
+  (`queue/agents.go`), and the schema refuses an agent with no key of its own. A turn acts with
+  one key, its agent's. The key that asked is checked once, when the ask is made, and is a name in
+  the record after that.
 - **A live run beats a fixture.** Vendors change their wire formats. Check a change against a real
   agent when it touches an adapter or the gateway.
 - **The principles apply as written** in `DESIGN_PRINCIPLES.md`: no custom rulings in core (#9),

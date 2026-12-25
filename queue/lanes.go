@@ -156,13 +156,13 @@ func (q *Queue) Delegated(team string) (DelegatedCount, error) {
 	}
 	now := nanos(q.now())
 	machine := `COALESCE(json_extract(%s, '$.machine'), '')`
-	wait, err := q.db.Query(`SELECT COALESCE(
+	wait, err := q.db.Query(boundNow(`SELECT COALESCE(
 			(SELECT (SELECT r.id FROM runners r WHERE r.team = s.team AND r.removed IS NULL AND `+copyHeldBy("s", "r")+` ORDER BY r.seen DESC, r.id LIMIT 1)
 				FROM copies s WHERE s.id = `+jobCopyKey("j")+` AND s.team = j.team),
 			(SELECT r.id FROM runners r WHERE r.team = j.team AND r.removed IS NULL AND `+fmt.Sprintf(machine, "j.spec")+` != ''
 				AND `+fmt.Sprintf(machine, "r.caps")+` = `+fmt.Sprintf(machine, "j.spec")+` ORDER BY r.seen DESC LIMIT 1), '')
-		FROM jobs j WHERE j.team = ? AND j.state = 'queued' AND `+delegatedJob("j")+` AND `+due("j", now)+`
-		AND NOT EXISTS (SELECT 1 FROM jobs o WHERE o.team = j.team AND o.id != j.id AND (`+laneTake(now)+`))`, team)
+		FROM jobs j WHERE j.team = ? AND j.state = 'queued' AND `+delegatedJob("j")+` AND `+due("j")+`
+		AND NOT EXISTS (SELECT 1 FROM jobs o WHERE o.team = j.team AND o.id != j.id AND (`+laneTake()+`))`), team, now)
 	if err != nil {
 		return c, fmt.Errorf("queue: count jobs: %w", err)
 	}
@@ -208,28 +208,42 @@ func heldForDisk(a string) string {
 // on a copy made again after the close the person asked for later.
 const ClosedBeforeStart = "its workspace was closed before this turn started; send the turn again to run it on a new copy"
 
-// endClosedSQL ends the queued turns of team made before the finished close
-// or put-away named by the last argument, in its workspace. Its arguments:
-// state, reason, result, updated, ended, team, the close's id. It names
-// jobs_queue and reads the team's queued jobs only: with no statistics the
-// planner took jobs_message, every turn of the team, and with no team term
+// endClosedSQL ends the queued turns of team made before the job named by the
+// last argument, which has ended:
+//
+//   - in its workspace, when it left no copy there (copyGone);
+//   - in its workspace, of the session whose archive it carried out: only a
+//     turn a full disk held can be left there, since the removal waits for every
+//     other, and it would make the session's home again;
+//   - of the agent whose home it removed, the same way (removeTake).
+//
+// Its arguments: state, reason, result, updated, ended, team, the job's id. It
+// names jobs_queue and reads the team's queued jobs only: with no statistics
+// the planner took jobs_message, every turn of the team, and with no team term
 // it scanned every job, in End's writer (Agy review of the disk step).
-const endClosedSQL = `UPDATE jobs INDEXED BY jobs_queue SET state = ?, reason = ?, result = ?, updated = ?, ended = ?
+var endClosedSQL = `UPDATE jobs INDEXED BY jobs_queue SET state = ?, reason = ?, result = ?, updated = ?, ended = ?
 	WHERE team = ? AND state = 'queued' AND kind = 'turn' AND EXISTS (SELECT 1 FROM jobs c WHERE c.id = ? AND c.team = jobs.team
-		AND c.kind IN ('close', 'put_away') AND c.state = 'finished' AND c.rowid > jobs.rowid
-		AND COALESCE(json_extract(c.result, '$.kept'), '') = ''
-		AND ` + `COALESCE(NULLIF(json_extract(c.spec, '$.workspace'), ''), c.session)` + ` = ` + `COALESCE(NULLIF(json_extract(jobs.spec, '$.workspace'), ''), jobs.session)` + `)`
+		AND c.ended IS NOT NULL AND c.rowid > jobs.rowid
+		AND (` + jobCopyKey("c") + ` = ` + jobCopyKey("jobs") + ` AND (` + copyGone("c") + `
+				OR json_extract(c.spec, '$.remove.session') = COALESCE(jobs.session, json_extract(jobs.spec, '$.session')))
+			OR json_extract(c.spec, '$.remove.agent') = json_extract(jobs.spec, '$.agent_id')))`
 
-// endClosedTx ends, failed with ClosedBeforeStart, the queued turns of team
-// in the workspace of closeID, a close or put-away job, that were made before
-// it, when it finished and removed the copy (a put-away that kept it changed
-// nothing). End runs it in the write that ends a close or put-away that
-// finished, so no turn of a closed workspace is still queued once the close
-// is recorded: a turn sent again then is a turn of its own, never a steer of
-// the old one.
-func endClosedTx(tx *sql.Tx, team, closeID string, now time.Time) error {
-	res, _ := json.Marshal(Result{Refused: ClosedBeforeStart, Status: 409}) // 409 Conflict, as the API answers it
-	if _, err := tx.Exec(endClosedSQL, Failed, ReasonSetup, string(res), nanos(now), nanos(now), team, closeID); err != nil {
+// endClosedTx ends, failed, the queued turns job c leaves nothing to run in
+// (endClosedSQL), with why: a close or put-away that removed the copy
+// (ClosedBeforeStart; a put-away that kept it changed nothing), or an archive's
+// or a removed agent's removal. End runs it in the write that ends c, so no such
+// turn is still queued once c is recorded: a turn sent again then is a turn of
+// its own, never a steer of the old one.
+func endClosedTx(tx *sql.Tx, c Job, now time.Time) error {
+	why := ClosedBeforeStart
+	if c.Kind == KindRemove && c.Spec.Remove != nil {
+		why = ArchivedBeforeStart
+		if c.Spec.Remove.Agent != "" {
+			why = AgentRemovedBeforeStart
+		}
+	}
+	res, _ := json.Marshal(Result{Refused: why, Status: 409}) // 409 Conflict, as the API answers it
+	if _, err := tx.Exec(endClosedSQL, Failed, ReasonSetup, string(res), nanos(now), nanos(now), c.Team, c.ID); err != nil {
 		return fmt.Errorf("queue: write job: %w", err)
 	}
 	return nil

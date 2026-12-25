@@ -254,13 +254,13 @@ func TestUpEveryTurnNamesItsAgent(t *testing.T) {
 			t.Fatalf("remove: %d", code)
 		}
 		code, _, raw := postMessage(t, svc, tok, session, map[string]any{"agent": id, "prompt": "two"})
-		if code != http.StatusBadRequest || !strings.Contains(raw, `agent \"`+id+`\" was removed; pick another`) {
+		if code != http.StatusForbidden || !strings.Contains(raw, `agent \"`+id+`\" was removed; pick another`) {
 			t.Fatalf("%s, removed: %d %s", fields["access"], code, raw)
 		}
 		// A next turn that names no agent runs on the session's, which was
 		// removed: it is refused too.
 		code, _, raw = postAPI(t, svc, tok, "/api/v0/turns", []byte(`{"session":"`+session+`","prompt":"three"}`))
-		if code != http.StatusBadRequest || !strings.Contains(raw, `agent \"`+id+`\" was removed; pick another`) {
+		if code != http.StatusForbidden || !strings.Contains(raw, `agent \"`+id+`\" was removed; pick another`) {
 			t.Fatalf("%s, no agent: %d %s", fields["access"], code, raw)
 		}
 	}
@@ -387,7 +387,7 @@ func TestUpRemovedDefaultAgentIsRefused(t *testing.T) {
 		t.Fatalf("remove: %d", code)
 	}
 	code, _, raw := postRun(t, svc, tok, map[string]any{"agent": "codex", "folder": t.TempDir(), "prompt": "hi"})
-	if code != http.StatusBadRequest || !strings.Contains(raw, `agent \"codex\" was removed; pick another`) {
+	if code != http.StatusForbidden || !strings.Contains(raw, `agent \"codex\" was removed; pick another`) {
 		t.Fatalf("a turn naming a removed default: %d %s", code, raw)
 	}
 }

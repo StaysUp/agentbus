@@ -341,7 +341,7 @@ func TestOpenRouterCodexArgs(t *testing.T) {
 // An OpenRouter agent with no key set (the secret model/openrouter) is
 // refused before anything is stored, saying which secret to set and where.
 // A key in the variable it names, where control runs, is not read: since
-// 0.7.2 the store is the one place a key comes from.
+// 0.7.1 the store is the one place a key comes from.
 func TestOpenRouterAgentWithoutKeyRefused(t *testing.T) {
 	t.Parallel()
 	ownEnv(t).Setenv("AB_TEST_OR_KEY", "sk-or-v1-ENVkeyNeverRead0000111122")
@@ -360,6 +360,10 @@ func TestOpenRouterAgentWithoutKeyRefused(t *testing.T) {
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)
 	}
+	// The making of the agent and its key is in the record first.
+	if _, err := jobs.RecordDue(svc.queue, svc.store, nil); err != nil {
+		t.Fatal(err)
+	}
 	before := svc.store.Last()
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": ag["id"], "folder": t.TempDir(), "prompt": "hi"})
 	if code != http.StatusBadRequest || !strings.Contains(out["error"].(string), "no OpenRouter key is set on control: set it as the secret model/openrouter (PUT /api/v0/secrets/model/openrouter") {
@@ -377,7 +381,7 @@ func TestOpenRouterAgentWithoutKeyRefused(t *testing.T) {
 	} else {
 		for _, k := range notRunners(evs) {
 			switch k {
-			case "turn.ended", "workspace.created", "session.created", "folder.registered", "session.agent":
+			case "turn.asked", "turn.taken", "turn.ended", "workspace.created", "session.created", "folder.registered", "session.agent":
 			default:
 				t.Fatalf("a refused turn stored %s", k)
 			}
@@ -586,7 +590,7 @@ func TestSavedAgentsKeptAndDefaultsSeeded(t *testing.T) {
 	// The default the person removed is removed: a turn naming it is
 	// refused, and names no way past the saved agents.
 	code, _, raw = postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hi"})
-	if code != http.StatusBadRequest || !strings.Contains(raw, "was removed; pick another") {
+	if code != http.StatusForbidden || !strings.Contains(raw, "was removed; pick another") {
 		t.Fatalf("removed default: %d %s", code, raw)
 	}
 }
@@ -699,7 +703,7 @@ func TestRetryAfterAgentEditGetsTheSameTurn(t *testing.T) {
 		t.Fatalf("retry after remove: %d %s", code, raw)
 	}
 	body["idempotency_key"] = "k-3"
-	if code, _, raw := postRun(t, svc, tok, body); code != http.StatusBadRequest {
+	if code, _, raw := postRun(t, svc, tok, body); code != http.StatusForbidden {
 		t.Fatalf("new key, removed agent: %d %s", code, raw)
 	}
 }

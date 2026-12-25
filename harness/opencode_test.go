@@ -194,13 +194,13 @@ func TestOpencodeResumeID(t *testing.T) {
 // Tool and API rules do not.
 func TestOpencodeRefuse(t *testing.T) {
 	h, _ := Get("opencode")
-	if h.Refuse(Turn{Forbid: []string{"tool:subagent"}, Ask: []string{"api:x"}}) != "" {
+	if Refusal(h, Turn{Forbid: []string{"tool:subagent"}, Ask: []string{"api:x"}}) != "" {
 		t.Error("a turn with tool and API rules only was refused")
 	}
-	if !strings.Contains(h.Refuse(Turn{Forbid: []string{"git push"}}), "forbid") {
+	if !strings.Contains(Refusal(h, Turn{Forbid: []string{"git push"}}), "forbid") {
 		t.Error("forbid on a command was not refused")
 	}
-	if !strings.Contains(h.Refuse(Turn{Ask: []string{"curl"}}), "ask") {
+	if !strings.Contains(Refusal(h, Turn{Ask: []string{"curl"}}), "ask") {
 		t.Error("ask on a command was not refused")
 	}
 }

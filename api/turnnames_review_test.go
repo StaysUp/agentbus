@@ -190,8 +190,8 @@ func TestTurnAgentIDBeatsAName(t *testing.T) {
 		t.Errorf("an id another agent is named: %d %s, want agent %s", code, raw, first.ID)
 	}
 	code, _, raw = postTurnBody(t, e, fmt.Sprintf(`{"agent":%q,"folder":"solo","prompt":"hi"}`, gone.ID))
-	if code != http.StatusBadRequest || !strings.Contains(raw, "was removed") {
-		t.Errorf("a removed id another agent is named: %d %s, want 400 removed", code, raw)
+	if code != http.StatusForbidden || !strings.Contains(raw, "was removed") {
+		t.Errorf("a removed id another agent is named: %d %s, want 403 removed", code, raw)
 	}
 	// POST /api/v0/sessions takes ids only, in its own words.
 	code, _, raw = folderSession(t, e, `{"agent":"Nobody Here","folder_ref":"fld_00000000000000aa"}`)

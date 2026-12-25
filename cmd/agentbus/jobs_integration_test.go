@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/api"
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/jobs"
@@ -129,7 +130,13 @@ func queueTurn(t *testing.T, svc *service, tok string, spec map[string]any) queu
 			sp.Folder, sp.FolderRef, sp.Machine = "", got.FolderRef, got.Machine
 		}
 	}
-	j, _, err := svc.queue.Create(queue.DefaultTeam, queue.KindTurn, "", sp, queue.Links{})
+	// Asked with tok's key, as POST /api/v0/turns asks: a turn of no key may
+	// do nothing on the API.
+	k, err := svc.queue.KeyByHash(api.HashOf(tok))
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, _, err := svc.queue.Create(queue.DefaultTeam, queue.KindTurn, "", sp, queue.Links{KeyID: k.ID, KeyName: k.Name})
 	if err != nil {
 		t.Fatal(err)
 	}

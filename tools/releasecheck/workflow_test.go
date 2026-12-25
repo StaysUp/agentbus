@@ -21,6 +21,8 @@ type workflow struct {
 }
 
 type job struct {
+	Name        string            `yaml:"name"`
+	RunsOn      string            `yaml:"runs-on"`
 	If          string            `yaml:"if"`
 	Permissions map[string]string `yaml:"permissions"`
 	Environment string            `yaml:"environment"`
@@ -178,6 +180,49 @@ func TestPublishRunsNoCode(t *testing.T) {
 	}
 }
 
+// ci.yml's result is what a landing and a release read, so no job of it runs
+// on a macOS machine, which GitHub may not have (2026-12-22: jobs cancelled
+// after 15 minutes with no test failing). macos.yml holds those. Both use
+// GitHub's own machines only: a pull request's code runs on them. The two
+// names are the ones a landing waits for.
+func TestCIAsksForNoMacMachine(t *testing.T) {
+	read := func(f string) workflow {
+		var w workflow
+		if err := yaml.Unmarshal(repoFile(t, f), &w); err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+	names := map[string]bool{}
+	for id, j := range read(".github/workflows/ci.yml").Jobs {
+		names[j.Name] = true
+		if !regexp.MustCompile(`^ubuntu-(latest|[0-9.]+)$`).MatchString(j.RunsOn) {
+			t.Errorf("ci.yml's job %s runs on %q, want GitHub's Ubuntu", id, j.RunsOn)
+		}
+	}
+	for _, n := range []string{"CI (ubuntu-latest)", "Network jail under AppArmor (ubuntu-24.04)"} {
+		if !names[n] {
+			t.Errorf("ci.yml has no job named %q, which a landing waits for", n)
+		}
+	}
+	mac := 0
+	for id, j := range read(".github/workflows/macos.yml").Jobs {
+		switch j.RunsOn {
+		case "macos-latest":
+			mac++
+		case "ubuntu-latest":
+		default:
+			t.Errorf("macos.yml's job %s runs on %q, want one of GitHub's machines", id, j.RunsOn)
+		}
+		if !strings.Contains(j.Name, "advisory") {
+			t.Errorf("macos.yml's job %s is named %q, which does not say it is advisory", id, j.Name)
+		}
+	}
+	if mac != 2 {
+		t.Errorf("macos.yml has %d jobs on macOS, want 2: gate-rest and gate-groups", mac)
+	}
+}
+
 // Every action outside this repository is pinned by a full commit, in every
 // workflow and in our own actions.
 func TestActionsArePinnedByCommit(t *testing.T) {
@@ -186,6 +231,7 @@ func TestActionsArePinnedByCommit(t *testing.T) {
 	for _, f := range []string{
 		".github/workflows/release.yml",
 		".github/workflows/ci.yml",
+		".github/workflows/macos.yml",
 		".github/actions/release-prep/action.yml",
 	} {
 		found := uses.FindAllStringSubmatch(string(repoFile(t, f)), -1)
@@ -271,5 +317,76 @@ func TestDryRunPublishesNothing(t *testing.T) {
 		if got := w.Jobs[name].If; got != "github.event_name == 'push'" {
 			t.Errorf("job %s runs if %q, want only on a tag push", name, got)
 		}
+	}
+}
+
+// The registry's packages are checked where they are packed
+// (tools/pack-registry.sh), so the build packs them in every run, a release
+// and a dry run alike, before goreleaser builds the binary that embeds them.
+// No condition and no continue-on-error may let a run go on without it. A dry
+// run packs the cockpit's main too: with the last tag's, no trial build held
+// the pages the release would ship (2026-12-24).
+func TestBuildPacksTheRegistryEveryRun(t *testing.T) {
+	type step = map[string]any
+	var w struct {
+		Jobs map[string]struct {
+			If    string `yaml:"if"`
+			Steps []step `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(repoFile(t, ".github/workflows/release.yml"), &w); err != nil {
+		t.Fatal(err)
+	}
+	var prep struct {
+		Runs struct {
+			Steps []step `yaml:"steps"`
+		} `yaml:"runs"`
+	}
+	if err := yaml.Unmarshal(repoFile(t, ".github/actions/release-prep/action.yml"), &prep); err != nil {
+		t.Fatal(err)
+	}
+	// find is where the one step whose key holds text is; it must always run.
+	find := func(steps []step, key, text string) int {
+		t.Helper()
+		at := -1
+		for i, s := range steps {
+			if v, _ := s[key].(string); strings.Contains(v, text) {
+				if at >= 0 {
+					t.Fatalf("two steps have %q", text)
+				}
+				at = i
+			}
+		}
+		if at < 0 {
+			t.Fatalf("no step has %q", text)
+		}
+		for _, k := range []string{"if", "continue-on-error"} {
+			if v, ok := steps[at][k]; ok {
+				t.Errorf("the step with %q has %s: %v; it must run, and stop the build when it fails", text, k, v)
+			}
+		}
+		return at
+	}
+	build := w.Jobs["build"]
+	if build.If != "" {
+		t.Errorf("the build job runs if %q, want always", build.If)
+	}
+	p := find(build.Steps, "uses", "./.github/actions/release-prep")
+	if g := find(build.Steps, "run", `goreleaser" release`); g < p {
+		t.Error("goreleaser runs before the packages are packed")
+	}
+	with, _ := build.Steps[p]["with"].(map[string]any)
+	for _, k := range []string{"registry", "cockpit"} {
+		if with[k] != "${{ needs.tag.outputs.snapshot == 'true' && 'main' || needs.tag.outputs.tag }}" {
+			t.Errorf("release-prep packs the %s at %v, want main for a dry run and the tag for a release", k, with[k])
+		}
+	}
+	c := prep.Runs.Steps[find(prep.Runs.Steps, "run", "pack-cockpit.sh")]
+	if env, _ := c["env"].(map[string]any); c["run"] != `sh tools/pack-cockpit.sh "$REF"` || env["REF"] != "${{ inputs.cockpit }}" {
+		t.Errorf("release-prep packs the cockpit with %v and %v, want the ref it was given and nothing else", c["run"], env)
+	}
+	s := prep.Runs.Steps[find(prep.Runs.Steps, "run", "pack-registry.sh")]
+	if env, _ := s["env"].(map[string]any); s["run"] != `sh tools/pack-registry.sh "$REF"` || env["REF"] != "${{ inputs.registry }}" {
+		t.Errorf("release-prep packs the registry with %v and %v, want the ref it was given and nothing else", s["run"], env)
 	}
 }

@@ -343,6 +343,7 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 		return "", noAgentToHear, nil
 	}
 	spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentModel, spec.AgentMode, spec.AgentHome = from.Harness, from.AgentID, from.Access, from.KeyEnv, from.AgentModel, from.AgentMode, from.AgentHome
+	spec.AgentName = from.AgentName
 	// The reply runs in the receiving session's workspace, held to its
 	// agent's mode as every turn is (ModeRefusal): one that would get more
 	// room is not delivered, and says why.
@@ -350,7 +351,7 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 		return "", why, nil
 	}
 	res := &ResultOf{Job: j.ID, Kind: j.Kind, Session: resultSession(j), Turn: j.Turn, Agent: agentName(j.Spec), ReplyTo: j.Answering()}
-	// Its maker is the on's: the delivery's link up in its chain (live.go).
+	// Its maker is the on's, whose key must be live (live.go).
 	links := Links{ResultOf: res, MadeBy: maker.Ref()}
 	// Who pays for a delivered turn is decided here, once, for every on (his
 	// rule, 2026-11-28, replacing "a delivery is free"). A delivery an on of a
@@ -389,6 +390,19 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 	} else if root != "" {
 		links.Chain = &Chain{Root: root, Depth: depth}
 	}
+	// A reply that comes back to the session that asked is no new ask: it was
+	// decided when the ask was made. An on that starts a turn anywhere else
+	// asks with its own key (DESIGN_policy.md, section 5): the key that
+	// registered it, or the one its turn acts with, as that key is now.
+	if maker.Key != "" || maker.Session != toSession {
+		why, err := q.onMayStart(team, maker, spec)
+		if err != nil {
+			return "", "", err
+		}
+		if why != "" {
+			return "", why, nil
+		}
+	}
 	d, _, err := q.createAt(team, KindTurn, ResultKey(onID, j.ID, toSession), spec, links, budget, string(spec.Session), nil, nil, guard, nil)
 	var removed *RunnerRemovedError
 	var limit *LimitError
@@ -400,7 +414,9 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 	case err == nil:
 		return d.ID, "", nil
 	case errors.Is(err, ErrTreeRevoked):
-		return "", "the key this work traces back to is revoked", nil
+		return "", endedWhy(err) + ", so the result was not delivered", nil
+	case errors.Is(err, ErrNoAgentKey):
+		return "", "the session's agent is not a saved agent, so the result was not delivered", nil
 	case errors.Is(err, ErrFull):
 		return "", "", ErrFull
 	case errors.Is(err, ErrSessionClosed):
@@ -502,9 +518,10 @@ func agentName(sp Spec) string {
 // MaxResultReply bounds the reply a delivered result quotes, in bytes.
 const MaxResultReply = 8 << 10
 
-// MaxResultFiles bounds the changed files and findings a delivered result
-// lists.
-const MaxResultFiles = 50
+// MaxResultFiles bounds the lines a delivered result lists the changed files
+// in. A list of more files is folded to fit (workspace.Fold): of the last 400
+// commits here on 2026-12-23, four in five changed no more than this.
+const MaxResultFiles = 20
 
 // MaxResultLine bounds one listed line of a delivered result (a finding's
 // summary, a path, an error), in bytes.
@@ -576,15 +593,25 @@ func ResultPrompt(j Job, c *workspace.Changes, reply string, ran time.Duration, 
 	}
 	b.WriteString(unreachedLine(j))
 	if c != nil {
-		fmt.Fprintf(&b, "Changed files: %d\n", c.Count)
-		for i, f := range c.Files {
-			if i == MaxResultFiles {
-				b.WriteString("- (more; the list stops here)\n")
-				break
+		lines, rest := workspace.Fold(c.Files, MaxResultFiles, !c.Truncated)
+		fmt.Fprintf(&b, "Changed files: %d", c.Count)
+		if len(c.Files) > MaxResultFiles {
+			// A list that was cut is cut in the record too, which the route
+			// reads.
+			listed := "each file"
+			if c.Truncated {
+				listed = fmt.Sprintf("the first %d files", len(c.Files))
 			}
-			fmt.Fprintf(&b, "- %s (%s)\n", short(f.Path), short(f.Change))
+			fmt.Fprintf(&b, " (folders with many are one line; GET /api/v0/turns/%s/changes lists %s)", j.Turn, listed)
 		}
-		if c.Truncated && len(c.Files) <= MaxResultFiles {
+		b.WriteString("\n")
+		for _, l := range lines {
+			fmt.Fprintf(&b, "- %s\n", l.Text(short))
+		}
+		if rest.Files > 0 {
+			fmt.Fprintf(&b, "- %s\n", rest.Text(short))
+		}
+		if c.Truncated {
 			b.WriteString("- (more; the list stops here)\n")
 		}
 	}

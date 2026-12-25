@@ -9,6 +9,11 @@ package runner
 // the only source of truth), and stops what still runs of those. It does so
 // at start, which covers a restart, and every SweepEvery after.
 //
+// On Linux the runner runs in a user namespace it makes again at each
+// start, from which no tag of another namespace can be read: its parent,
+// outside it, reads them (proctag.Through, cmd/agentbus/userns_procs_linux.go).
+// The saved trees need only /proc/<pid>/stat, which any namespace reads.
+//
 // The tag misses Apple's own programs on macOS, whose environment the kernel
 // does not give back. The turns' saved process trees (run.SavedTree) are the
 // second source into the same sweep: a saved tree still running is asked
@@ -59,7 +64,7 @@ func (r *Runner) sweepEnded(ctx context.Context) int {
 	for len(turns) > 0 {
 		n := min(len(turns), queue.MaxSweepTurns)
 		var rep jobs.EndedReply
-		status, err := call(ctx, r.cfg.HTTP, r.cfg.Queue+"/api/v0/runner/ended", r.token, jobs.EndedAsk{Turns: turns[:n]}, &rep)
+		status, err := call(ctx, r.client(), r.cfg.Queue+"/api/v0/runner/ended", r.token, jobs.EndedAsk{Turns: turns[:n]}, &rep)
 		if err != nil || status != http.StatusOK {
 			for _, s := range saved {
 				s.Keep() // what the load found is kept, whatever control says

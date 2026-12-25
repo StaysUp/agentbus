@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
@@ -53,18 +54,27 @@ func TestSandboxTurnKeepsTheRules(t *testing.T) {
 		level   string
 		guarded bool
 		copy    bool
-	}{{"sandbox", true, WallSandbox, true, true}, {"copy", false, WallCopy, false, true}, {"direct", false, "", false, false}} {
+	}{{"sandbox", true, WallSandbox, true, true}, {"copy", false, WallCopy, true, true}, {"direct", false, "", true, false}} {
 		folder := realDir(t)
 		turn, err := e.Start(Request{Harness: "claude", Folder: folder, Copy: c.copy, Temp: realDir(t), Sandbox: c.sandbox, Prompt: "hi"})
 		if err != nil {
 			t.Fatalf("%s: Start: %v", c.name, err)
 		}
 		forbid := e.Forbid(turn.Session, turn.ID)
-		live := e.Unlisted(turn.Session, turn.ID) != 0 // Ask: a live, guarded turn
+		holds := e.Unlisted(turn.Session, turn.ID) == gateway.Ask
+		ask := e.Ask(turn.Session, turn.ID)
 		os.WriteFile(filepath.Join(folder, "go"), nil, 0o600)
 		<-turn.Done()
-		if guarded := len(forbid) > 0 && live; guarded != c.guarded {
-			t.Errorf("%s: forbid %q, live %v, want guarded %v", c.name, forbid, live, c.guarded)
+		if guarded := len(forbid) > 0; guarded != c.guarded {
+			t.Errorf("%s: forbid %q, want guarded %v", c.name, forbid, c.guarded)
+		}
+		// Only a Sandbox turn holds a command on no list for a person.
+		if holds != c.sandbox {
+			t.Errorf("%s: holds the unlisted: %v, want %v", c.name, holds, c.sandbox)
+		}
+		// The ask list is Sandbox's only; a forbid holds in every mode.
+		if (len(ask) > 0) != c.sandbox {
+			t.Errorf("%s: ask %q, want the person's in Sandbox only", c.name, ask)
 		}
 		if c.guarded && strings.Join(forbid, ",") != "git push" {
 			t.Errorf("%s: forbid %q, want the person's", c.name, forbid)

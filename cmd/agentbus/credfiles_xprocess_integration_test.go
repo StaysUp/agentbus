@@ -5,7 +5,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -37,8 +36,7 @@ var credentialPlaces = []struct{ where, path string }{
 	{"the runner's own sign-in, in its state", `^state/runner\.json$`},
 }
 
-// tokenShape is any AgentBus token (gateway/own.go's prefixes).
-var tokenShape = regexp.MustCompile(`ab[a-z]_[A-Za-z0-9._-]{16,}`)
+// tokenShape lives in credscan_test.go (findCredTokens).
 
 // No credential is placed where a walled turn other than its owner can read
 // it (reported privately 2026-12-17), with control and a runner in separate
@@ -138,14 +136,14 @@ func TestXProcNoCredentialWhereAnotherWallReads(t *testing.T) {
 				if err == nil && d.Type().IsRegular() && !listed[p] {
 					listed[p] = true
 					var b []byte
-					if b, err = os.ReadFile(p); err == nil && tokenShape.Match(b) {
-						rel, _ := filepath.Rel(top.dir, p)
-						out = append(out, found{p, top.as + filepath.ToSlash(rel), tokenShape.FindAllString(string(b), -1)})
+					if b, err = os.ReadFile(p); err == nil {
+						if toks := findCredTokens(b); len(toks) > 0 {
+							rel, _ := filepath.Rel(top.dir, p)
+							out = append(out, found{p, top.as + filepath.ToSlash(rel), toks})
+						}
 					}
 				}
-				// A file gone while the walk ran is no credential; any other
-				// error leaves a file unread, which the check cannot pass.
-				if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				if scanMissed(p, err) {
 					t.Errorf("a file the scan could not read: %s: %v", p, err)
 				}
 				return nil

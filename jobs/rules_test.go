@@ -18,7 +18,7 @@ import (
 // turn's token grant names them, so its calls to the API are decided by them
 // too (O2.4).
 func TestTurnRulesPinnedAtStart(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestTurnRulesPinnedAtStart(t *testing.T) {
 // starts it with, not by the person's ask and forbid lists (found in review
 // 2026-11-28).
 func TestCopyTurnPinsCopyRules(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,14 +103,14 @@ func TestCopyTurnPinsCopyRules(t *testing.T) {
 	}
 	want, v := settings.NoRules(p)
 	got := st.Settings.Permissions
-	if st.Settings.PermissionsVersion != v || len(got.Ask) != 0 || len(got.Forbid) != 0 || strings.Join(got.Allow, ",") != strings.Join(want.Allow, ",") {
+	if st.Settings.PermissionsVersion != v || len(got.Ask) != 0 || strings.Join(got.Forbid, ",") != "tool:*" || strings.Join(got.Allow, ",") != strings.Join(want.Allow, ",") {
 		t.Fatalf("a Copy turn's pinned rules: %s %+v, want the Copy rules %s", st.Settings.PermissionsVersion, got, v)
 	}
 	if g, ok := s.TurnGrant(st.Token); !ok || g.Rules != v {
 		t.Fatalf("the Copy turn's grant names rules %s, want %s", g.Rules, v)
 	}
 	kept, found, err := settings.RulesOf(db, v)
-	if err != nil || !found || len(kept.Forbid) != 0 || len(kept.Ask) != 0 {
+	if err != nil || !found || strings.Join(kept.Forbid, ",") != "tool:*" || len(kept.Ask) != 0 {
 		t.Fatalf("the Copy rules are not kept under their version: %v %v %+v", err, found, kept)
 	}
 	// What the runner reads back and takes again is the same version.
@@ -128,7 +128,7 @@ func TestCopyTurnPinsCopyRules(t *testing.T) {
 // again, as a runner does when the first answer was lost.
 func startTwice(t *testing.T, st settings.Store, edit func()) (first, again AttemptStarted) {
 	t.Helper()
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
