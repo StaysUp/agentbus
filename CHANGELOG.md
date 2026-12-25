@@ -127,6 +127,11 @@ ships in 0.7.3.
 
 ### Fixed
 
+- **A stopped turn's script does not go on to its next line.** When a turn ended
+  or was stopped, a script's running command could be stopped a moment before
+  the script itself, which then started its next command. AgentBus now stops the
+  script first. A script that ignores the stop still runs until it is forced to
+  end, 5 seconds later.
 - **A secret an agent sets through `call_api` stays out of the record** when a
   rule holds or refuses the call. Before, that record held the value.
 - **A Claude Code turn no longer fails with the 400 that asks for the
