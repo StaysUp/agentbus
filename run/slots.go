@@ -77,6 +77,15 @@ func (rs *runs) start(cmd *exec.Cmd, startCmd func() error, session, turn string
 
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
+	if rs.stopping {
+		// Shutdown began while we were launching. The child is running but
+		// not yet tracked, so StopAll never saw it. Terminate it and balance
+		// the Add above: release() will never be called for this process.
+		rs.wg.Done()
+		_ = cmd.Process.Kill()
+		return http.StatusServiceUnavailable, "the service is stopping", nil
+	}
+
 	if rs.live == nil {
 		rs.live = map[*exec.Cmd]*liveTurn{}
 		rs.byTurn = map[string]*liveTurn{}
