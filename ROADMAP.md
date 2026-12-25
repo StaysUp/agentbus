@@ -18,12 +18,13 @@ The basic direction. Not a dated plan. Each issue sits in a milestone, so you ca
 
 - **0.7.4, one permission system:** the rules on keys replace modes, approvals and the Settings rules, and cover
   integrations too.
-- **0.7.5, simpler sessions:** start one without a folder, delete one completely, and a clearer API for assistants.
-- **0.7.6, work runs anywhere:** agents in containers, each turn sent to a machine that has what it needs, and sessions
+- **0.7.5, simpler sessions:** start one without a folder, archive one with all it started, and one guide for agents
+  and assistants.
+- **0.7.6, schedules and programs:** agents that start on a timer, and ready-made workflows you can install.
+- **0.7.7, agents work in your folders directly:** Copy and Apply are retired.
+- **0.7.8, work runs anywhere:** agents in containers, each turn sent to a machine that has what it needs, and sessions
   that move to another machine.
-- **0.7.7, folders by rule:** choose which folders each agent may read, write or not see at all.
-- **0.7.8, schedules and programs:** agents that start on a timer, and ready-made workflows you can install.
-- **0.7.9, agents work in your folders directly:** Copy and Apply are retired.
+- **0.7.9, folders by rule:** choose which folders each agent may read, write or not see at all.
 
 ## Then
 
