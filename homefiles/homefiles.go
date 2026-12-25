@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -45,6 +46,14 @@ var claudeJSONTo = []string{".claude.json", filepath.Join(".claude", ".claude.js
 
 // mcpServers is the one key of ClaudeJSON copied.
 const mcpServers = "mcpServers"
+
+// recordMark is the first line of a record CopyGrants writes. A name in
+// the record never starts with a slash, so no name reads as it. A record
+// without it was written before names with a line break were left out: a
+// line of it may be part of such a name, the session's own file in
+// appearance, so it is not read. Files it named are no longer the runner's:
+// one whose grant goes later stays in the home (#600).
+const recordMark = "/home_files 2"
 
 // partMark ends a record line that names a file the runner merged a part
 // into (ClaudeJSON), not one it wrote: taken back, the part is removed and
@@ -99,7 +108,13 @@ func CopyGrantsOutside(home, record, userHome string, grants []string, signIn fu
 		return &Error{Why: "the record of the session's earlier home_files could not be read"}
 	}
 	old, oldParts := map[string]bool{}, map[string]bool{}
-	for _, line := range strings.Split(string(b), "\n") {
+	lines := strings.Split(string(b), "\n")
+	if lines[0] == recordMark {
+		lines = lines[1:]
+	} else {
+		lines = nil
+	}
+	for _, line := range lines {
 		if line == "" {
 			continue
 		}
@@ -184,6 +199,16 @@ func CopyGrantsOutside(home, record, userHome string, grants []string, signIn fu
 				}
 				return nil
 			}
+			// The record holds one name a line, a part marked by partMark at its
+			// end: a name with a line break, or ending in partMark, would read back
+			// as another file, and the next call would remove the session's own.
+			// Named, the call is refused; in a folder, it is left out.
+			if strings.Contains(rel, "\n") || strings.HasSuffix(rel, partMark) {
+				if src == top {
+					return &Error{Why: "a home_files entry has a name the record of home_files cannot hold: " + strconv.Quote(g)}
+				}
+				return nil
+			}
 			if seen[rel] {
 				return nil
 			}
@@ -249,7 +274,7 @@ func CopyGrantsOutside(home, record, userHome string, grants []string, signIn fu
 	// The record is written whatever happens below: what is the runner's,
 	// so the next call removes it.
 	defer func() {
-		if err := writeRecord(record, []byte(strings.Join(wrote, "\n"))); err != nil && ret == nil {
+		if err := writeRecord(record, []byte(strings.Join(append([]string{recordMark}, wrote...), "\n"))); err != nil && ret == nil {
 			ret = &Error{Why: "the record of the session's home_files could not be written"}
 		}
 	}()
