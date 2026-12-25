@@ -30,8 +30,8 @@ func onEnv(t *testing.T) (*env, *queue.Queue) {
 }
 
 // POST /api/v0/ons registers an on over an event kind with a session filter
-// (0.6.8). A turn token may register one only when the session it watches and
-// the session it delivers to are both in its reach; its own session is the
+// (0.6.8). A turn token may register one only when the key lets it on the
+// session it watches and the one it delivers to, and work may be put in the latter; its own session is the
 // target when it names none. An on may not deliver in a circle, a session
 // must exist, and the body must name the event and the filter.
 func TestOnOverASession(t *testing.T) {
@@ -63,9 +63,10 @@ func TestOnOverASession(t *testing.T) {
 		t.Fatalf("the same on again: %s, want %s", again.ID, v.ID)
 	}
 	post("abr_copy", on("s_made", "s_mine"), http.StatusCreated, `"session":"s_mine"`)
-	// Outside its reach: the watched session, or the target.
-	post("abr_copy", on("s_other", ""), http.StatusForbidden, turnSessionRefused)
-	post("abr_copy", on("s_mine", "s_other"), http.StatusForbidden, turnSessionRefused)
+	// It watches any session its key may; a target takes a turn, so it is one
+	// where the turn's own edits may land.
+	post("abr_copy", on("s_other", ""), http.StatusCreated, `"filter":{"session":"s_other"}`)
+	post("abr_copy", on("s_mine", "s_other"), http.StatusForbidden, turnDeliverRefused)
 	// In a circle: into the session it watches, or back along s_mine -> s_asker.
 	post("abr_copy", on("s_asker", ""), http.StatusConflict, "circle")
 	post("abr_copy", on("s_asker", "s_mine"), http.StatusConflict, "circle")
@@ -76,8 +77,8 @@ func TestOnOverASession(t *testing.T) {
 	post(token, `{"filter":{"session":"s_other"},"session":"s_e"}`, http.StatusBadRequest, "event is required")
 	post(token, `{"event":"turn.completed","session":"s_e"}`, http.StatusBadRequest, "filter.session is required")
 	ons, err := q.ListOns(queue.DefaultTeam)
-	if err != nil || len(ons) != 3 {
-		t.Fatalf("ons registered: %d %v, want 3", len(ons), err)
+	if err != nil || len(ons) != 4 {
+		t.Fatalf("ons registered: %d %v, want 4", len(ons), err)
 	}
 }
 

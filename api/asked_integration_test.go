@@ -647,7 +647,7 @@ func TestOnAPIAuth(t *testing.T) {
 
 	// A target outside its reach is refused; without one, its own is used,
 	// and the on ask registered over the child's session is the one returned.
-	if code, out := as(t, e, ptok, "POST", "/api/v0/ons", on(child.Session, other.Session)); code != 403 || !strings.Contains(out, turnSessionRefused) {
+	if code, out := as(t, e, ptok, "POST", "/api/v0/ons", on(child.Session, other.Session)); code != 403 || !strings.Contains(out, turnDeliverRefused) {
 		t.Fatalf("deliver to a session outside its reach: %d %s, want 403", code, out)
 	}
 	code, out := as(t, e, ptok, "POST", "/api/v0/ons", on(child.Session, ""))
@@ -661,9 +661,9 @@ func TestOnAPIAuth(t *testing.T) {
 	if ov.Filter == nil || ov.Filter.Session != child.Session || ov.Session != p.Session || ov.Turn != "" {
 		t.Fatalf("on %+v, want filter.session %s session %s", ov, child.Session, p.Session)
 	}
-	// A watched session outside its reach: refused.
-	if code, out := as(t, e, ptok, "POST", "/api/v0/ons", on(other.Session, "")); code != 403 || !strings.Contains(out, turnSessionRefused) {
-		t.Fatalf("watch a session outside its reach: %d %s, want 403", code, out)
+	// A session outside its own copies: its key lets it watch one.
+	if code, out := as(t, e, ptok, "POST", "/api/v0/ons", on(other.Session, "")); code != 201 {
+		t.Fatalf("watch another session: %d %s, want 201", code, out)
 	}
 	// A session it opened, though its own turn started nothing there yet.
 	code, out = as(t, e, ptok, "POST", "/api/v0/sessions", `{}`)
@@ -700,14 +700,6 @@ func TestOnAPIAuth(t *testing.T) {
 	if resp, out := do(t, e.req(t, "POST", "/api/v0/ons", strings.NewReader(on(other.Session, p.Session)))); resp.StatusCode != 201 {
 		t.Fatalf("main any session: %d %s, want 201", resp.StatusCode, out)
 	}
-	// A different turn cannot remove the parent's on; the maker can. "other" runs
-	// in its own workspace beside the asker, so its token is a valid different
-	// turn -- the asked "child" cannot run while the asker's turn is parked (the
-	// workspace lane), so its token is not available here.
-	otok := tokenOf(t, dir, "other")
-	if code, out := as(t, e, otok, "DELETE", "/api/v0/ons/"+ov.ID, ""); code != 403 {
-		t.Fatalf("remove another's on: %d %s, want 403", code, out)
-	}
 	if code, out := as(t, e, ptok, "DELETE", "/api/v0/ons/"+ov.ID, ""); code != 204 {
 		t.Fatalf("maker remove: %d %s, want 204", code, out)
 	}
@@ -716,8 +708,8 @@ func TestOnAPIAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if code, out := as(t, e, ptok, "DELETE", "/api/v0/ons/"+builtin.ID, ""); code != 403 {
-		t.Fatalf("a turn token removes the built-in on: %d %s, want 403", code, out)
+	if code, out := as(t, e, ptok, "DELETE", "/api/v0/ons/"+builtin.ID, ""); code != 404 {
+		t.Fatalf("a turn token removes the built-in on: %d %s, want 404", code, out)
 	}
 	release(dir, "parent")
 	release(dir, "other")
@@ -995,8 +987,7 @@ func TestAskedWorkWithinItsAuthority(t *testing.T) {
 		t.Fatalf("past the old turn cap of 2: %d %s, want it to start", code, out)
 	}
 	// Phase 1 checks that need the asker's own live token: a broken file does
-	// not reach it either, and the routes that stay closed to a turn token
-	// (they take the main token), while rename in its own tree is allowed.
+	// not reach it either, and it renames a session.
 	write("home_files = all\n")
 	if code, out := as(t, e, tok, "GET", "/api/v0/harnesses", ""); code != 200 {
 		t.Errorf("a file broken mid-turn reached the running turn: %d %s", code, out)
@@ -1005,18 +996,8 @@ func TestAskedWorkWithinItsAuthority(t *testing.T) {
 	if code, out := as(t, e, tok, "PATCH", "/api/v0/sessions/"+root.Session, `{"title":"Named by a turn"}`); code != 200 || !strings.Contains(out, "Named by a turn") {
 		t.Errorf("rename in the tree: %d %s", code, out)
 	}
-	for _, r := range [][3]string{
-		{"POST", "/api/v0/agents", `{"name":"x","harness":"claude","access":"subscription","mode":"copy"}`},
-		{"PUT", "/api/v0/agents/a_x", `{"name":"x","harness":"claude","access":"subscription"}`},
-		{"DELETE", "/api/v0/agents/a_x", ""},
-	} {
-		if code, out := as(t, e, tok, r[0], r[1], r[2]); code != 403 || !strings.Contains(out, "takes an API key") && !strings.Contains(out, " forbid permissions") {
-			t.Errorf("%s %s: %d %s, want 403", r[0], r[1], code, out)
-		}
-	}
-
-	// Phase 2: the asked "child" runs once the asker's turn ends. Its own token reads and renames within
-	// its tree, and reaches nothing outside it.
+	// Phase 2: the asked "child" runs once the asker's turn ends. Its own token reads and renames what
+	// its key may.
 	release(dir, "root")
 	child := tokenOf(t, dir, "child")
 	// Another tree: a session the person started on their own, in its own
@@ -1041,17 +1022,18 @@ func TestAskedWorkWithinItsAuthority(t *testing.T) {
 	if code, out := as(t, e, child, "POST", "/api/v0/turns/"+started.Turn+"/stop", ""); code == 403 {
 		t.Errorf("stop a turn its tree asked for: %d %s", code, out)
 	}
-	// Outside its tree, nothing: not to read, rename or stop.
+	// Another tree the same: its key decides, not the tree.
 	for _, tc := range []struct {
-		name, method, path, body, want string
+		name, method, path, body string
+		want                     int
 	}{
-		{"read another tree", "GET", "/api/v0/sessions/" + other.Session + "/search?q=x", "", "in its authority"},
-		{"read another tree by query", "GET", "/api/v0/turns?session=" + other.Session, "", "in its authority"},
-		{"rename another tree's session", "PATCH", "/api/v0/sessions/" + other.Session, `{"title":"x"}`, "in its authority"},
-		{"stop another tree's turn", "POST", "/api/v0/turns/" + other.Turn + "/stop", "", "stops only turns in the sessions it may read"},
+		{"read another tree", "GET", "/api/v0/sessions/" + other.Session + "/search?q=x", "", 200},
+		{"read another tree by query", "GET", "/api/v0/turns?session=" + other.Session, "", 200},
+		{"rename another tree's session", "PATCH", "/api/v0/sessions/" + other.Session, `{"title":"x"}`, 200},
+		{"stop another tree's turn", "POST", "/api/v0/turns/" + other.Turn + "/stop", "", 202},
 	} {
-		if code, out := as(t, e, child, tc.method, tc.path, tc.body); code != 403 || !strings.Contains(out, tc.want) {
-			t.Errorf("%s: %d %s, want 403 with %q", tc.name, code, out, tc.want)
+		if code, out := as(t, e, child, tc.method, tc.path, tc.body); code != tc.want {
+			t.Errorf("%s: %d %s, want %d", tc.name, code, out, tc.want)
 		}
 	}
 	// No cost stops asking (the cap went in 0.7.4), and a retry of a request
@@ -1165,7 +1147,7 @@ func TestAskedAgentReadsTheAskersChanges(t *testing.T) {
 	root := e.firstTurn(t, folder, "claude", "root", true)
 	tok := tokenOf(t, dir, "root")
 	os.WriteFile(filepath.Join(pwdOf(t, dir, "root"), "a.txt"), []byte("two\n"), 0o644)
-	ask(t, e, tok, `{"agent":"claude","prompt":"child"}`)
+	child := ask(t, e, tok, `{"agent":"claude","prompt":"child"}`)
 	// The asked child runs in the asker's copy, after the asker's turn ends (the
 	// workspace lane). Release root; its edit and its diff outlive the turn, and
 	// the child reads both once it runs.
@@ -1193,7 +1175,7 @@ func TestAskedAgentReadsTheAskersChanges(t *testing.T) {
 	}
 	// The record says the same, from the asking turn's token: the child's
 	// own turn names who asked it.
-	code, out := as(t, e, childTok, "GET", "/api/v0/turns", "")
+	code, out := as(t, e, childTok, "GET", "/api/v0/turns?session="+child.Session, "")
 	var own struct {
 		Turns []struct {
 			Origin *event.Origin `json:"origin"`

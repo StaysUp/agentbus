@@ -143,7 +143,7 @@ func TestAddThenSetItsSecret(t *testing.T) {
 	// and the secret's version, never its value.
 	done := intEvents(t, e, event.IntegrationCompleted)
 	if c := done[len(done)-1]; c.ToolName != "gh_get_me" || c.Repository != "o/r" || c.Status != 200 || c.IntegrationBytes == 0 ||
-		c.SecretVersion != s.Version || c.By == nil || c.By.Turn != "t_1" {
+		c.SecretVersion != s.Version || c.By == nil || c.By.Turn != "t_copy" {
 		t.Fatalf("the call recorded: %+v by %+v", c, c.By)
 	}
 }

@@ -9,11 +9,10 @@ import (
 	"testing"
 )
 
-// One rule decides what a turn token reads (his call, 2026-11-25): the sessions
-// of the workspaces in its authority. A Direct session's authority is its
-// machine; a Copy session's is its own workspace and the workspaces its session
-// made. The request tree no longer decides a read.
-func TestTurnTokenReadsItsAuthority(t *testing.T) {
+// A turn token reads, renames, stops and watches what the key it acts with may,
+// wherever its edits land: neither the mode nor the request tree decides one
+// (DESIGN_one_permission_system.md, section 2).
+func TestTurnTokenReadsWhatItsKeyMay(t *testing.T) {
 	t.Parallel()
 	e, dir := askEnv(t)
 	defer func() {
@@ -53,7 +52,7 @@ func TestTurnTokenReadsItsAuthority(t *testing.T) {
 		reads("direct coordinator", coord, "GET", "/api/v0/turns?session="+s.Session)
 		reads("direct coordinator", coord, "GET", "/api/v0/turns/"+s.Turn)
 	}
-	// Watching follows reading (inAuthority): a session it may read.
+	// Watching follows its key, as reading does.
 	if code, out := as(t, e, coord, "POST", "/api/v0/ons", `{"event":"turn.completed","filter":{"session":"`+elsewhere.Session+`"}}`); code != 201 {
 		t.Errorf("direct coordinator watches another tree's session: %d %s", code, out)
 	}
@@ -93,21 +92,26 @@ func TestTurnTokenReadsItsAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Case 3: the builder, in a copy, reads no session outside its authority:
-	// not the coordinator's, not the person's others.
+	// Case 3: the builder, in a copy, reads what its key may, as a turn
+	// anywhere does: the coordinator's session and the person's others. It
+	// renames and stops there too, and watches; a reply it asks for goes only
+	// where its edits may land.
 	btok := tokenOf(t, dir, "builder")
 	for _, s := range []Started{elsewhere, walled} {
-		refused("builder in a copy", btok, "GET", "/api/v0/sessions/"+s.Session+"/events", "", turnSessionRefused)
-		refused("builder in a copy", btok, "GET", "/api/v0/turns/"+s.Turn, "", turnSessionRefused)
-		// The processes a turn started are read by the same rule as the turn.
-		refused("builder in a copy", btok, "GET", "/api/v0/turns/"+s.Turn+"/processes", "", turnSessionRefused)
-		refused("builder in a copy", btok, "PATCH", "/api/v0/sessions/"+s.Session, `{"title":"x"}`, turnSessionRefused)
-		// An on whose watched session, or whose target, is outside its reach.
-		refused("builder in a copy", btok, "POST", "/api/v0/ons", `{"event":"turn.completed","filter":{"session":"`+s.Session+`"}}`, turnSessionRefused)
-		refused("builder in a copy", btok, "POST", "/api/v0/ons", `{"event":"turn.completed","filter":{"session":"`+builder.Session+`"},"session":"`+s.Session+`"}`, turnSessionRefused)
+		reads("builder in a copy", btok, "GET", "/api/v0/sessions/"+s.Session+"/events")
+		reads("builder in a copy", btok, "GET", "/api/v0/turns/"+s.Turn)
+		reads("builder in a copy", btok, "GET", "/api/v0/turns?session="+s.Session)
+		if code, out := as(t, e, btok, "PATCH", "/api/v0/sessions/"+s.Session, `{"title":"x"}`); code != 200 {
+			t.Errorf("builder in a copy renames %s: %d %s, want 200", s.Session, code, out)
+		}
+		if code, out := as(t, e, btok, "POST", "/api/v0/ons", `{"event":"turn.completed","filter":{"session":"`+s.Session+`"}}`); code != 201 {
+			t.Errorf("builder in a copy watches %s: %d %s, want 201", s.Session, code, out)
+		}
+		refused("builder in a copy", btok, "POST", "/api/v0/ons", `{"event":"turn.completed","filter":{"session":"`+builder.Session+`"},"session":"`+s.Session+`"}`, turnDeliverRefused)
 	}
-	refused("builder in a copy", btok, "GET", "/api/v0/turns?session="+elsewhere.Session, "", turnSessionRefused)
-	refused("builder in a copy", btok, "POST", "/api/v0/turns/"+walled.Turn+"/stop", "", turnStopRefused)
+	if code, out := as(t, e, btok, "POST", "/api/v0/turns/"+walled.Turn+"/stop", ""); code != 202 && code != 200 && code != 409 {
+		t.Errorf("builder in a copy stops another session's turn: %d %s", code, out)
+	}
 	// Review P1, 2026-11-25: an empty place is a missing place, refused at
 	// the door for every token, never read as "no place" and allowed. The
 	// event stream with ?session= streamed the events of no session, the

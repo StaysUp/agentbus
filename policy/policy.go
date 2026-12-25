@@ -1,8 +1,8 @@
 // Package policy is what an actor may do. Two things live here:
 //
-//   - The mode (Direct, Copy): where a turn's edits land and where on
-//     the record it reaches (Within, LimitsOf). It says nothing of the box:
-//     that is the agent's ask and its key's line (BoxAsk).
+//   - The mode (Direct, Copy): where a turn's edits land, in place or in a
+//     copy (Within). It decides no action, and says nothing of the box: that
+//     is the agent's ask and its key's line (BoxAsk).
 //   - The lines (Spec, Rule) a key holds, and the one function that decides
 //     every action of a key or a turn by them (Decide), up the key's whole
 //     chain (DESIGN_policy.md, sections 3 to 6).
@@ -15,11 +15,9 @@ package policy
 // The modes, the same words as settings.ModeDirect and ModeCopy and
 // queue.ModeDirect and ModeCopy.
 const (
-	// Direct works in the person's folder as it is, every workspace in reach.
-	// What it may do is its key's lines' (Decide).
+	// Direct works in the person's folder as it is.
 	Direct = "direct"
-	// Copy works in its own copy behind a wall, and acts only on its own
-	// work.
+	// Copy works in its own copy, behind a wall.
 	Copy = "copy"
 )
 
@@ -34,8 +32,8 @@ type Policy struct {
 func Of(mode string) Policy { return Policy{Mode: StoredMode(mode)} }
 
 // StoredMode is a mode read from what an earlier release stored: sandbox, the
-// mode 0.7.4 removed, is Copy. It had Copy's wall and Copy's reach, and the
-// rules it added are gone. Any other word is itself. No request may name it.
+// mode 0.7.4 removed, is Copy. It had Copy's wall, and the rules it
+// added are gone. Any other word is itself. No request may name it.
 func StoredMode(mode string) string {
 	if mode == "sandbox" {
 		return Copy
@@ -52,10 +50,10 @@ func (p Policy) Known() bool {
 	return ok
 }
 
-// Within says p is the same as parent or narrower: the only narrowing check
-// in AgentBus. A key a key makes, a turn a key starts, a session an agent
-// opens in a named workspace, an ask: each is held to its maker by this
-// call. A policy AgentBus does not know is within nothing, and nothing is
+// Within says edits that land as p says land no wider than parent's: a copy is
+// within the folder as it is. The one check of two modes: a turn is held to its
+// agent's, a workspace a turn makes and a session it sends work to are held to
+// the turn's. A policy AgentBus does not know is within nothing, and nothing is
 // within it.
 func (p Policy) Within(parent Policy) bool {
 	r, ok := room[p.Mode]
@@ -71,32 +69,22 @@ const BoxNone = "none"
 // one. Holding the line drops no box by itself; the agent must ask too.
 func BoxAsk() Ask { return Ask{Action: "box", On: Named(Box, BoxNone)} }
 
-// Limits are what a mode gives its actor: where it reaches.
-// What it may do is no mode's but permissions (Under): its key's lines decide it (Decide).
-type Limits struct {
-	// OwnOnly: the actor reaches only its own copy and the copies its
-	// session made, and never applies. False: it reaches what the person
-	// reaches.
-	OwnOnly bool
+// CopyLines are what the key of an agent that works in a copy loses, unless
+// whoever makes the agent says its lines: it applies nothing, so its work lands
+// when someone else applies it, and it changes no power, its own key's too. They
+// are lines like any other, and nothing puts them back once taken off.
+func CopyLines() []Rule {
+	return []Rule{{Action: Permissions.String()}, {Action: "applyWorkspace"}}
 }
 
-// LimitsOf is where a turn of p reaches. Direct reaches everything. Copy and a
-// policy AgentBus does not know act only on their own work.
-func LimitsOf(p Policy) Limits { return Limits{OwnOnly: p.Mode != Direct} }
-
-// Under is chain with what mode p takes from a turn. A Copy turn has
-// no permissions, whatever its key holds: it could make a key that is under no
-// wall. (The box is decided on the key's chain alone, before the turn runs.) A job of no known mode, such as a command a turn handed over
-// (run_command), may do nothing on the API, as before 0.7.3. It is one more link
-// at the end of the chain, so Decide knows no modes. A Direct turn loses
-// nothing. It goes with the modes, in 0.7.4.
-func Under(chain []Link, p Policy) []Link {
-	if p.Mode == Direct || len(chain) == 0 {
-		return chain // with no key, Decide refuses it and says so
+// Losing is s with each of rules it does not forbid yet forbidden too, and
+// whether that adds any.
+func (s Spec) Losing(rules []Rule) (Spec, bool) {
+	out, added := s.Clone(), false
+	for _, r := range rules {
+		if !covered(out.Forbid, r) {
+			out.Forbid, added = append(out.Forbid, r), true
+		}
 	}
-	last := Link{Key: "mode_unknown", Spec: &Spec{Allow: []Rule{}}}
-	if p.Known() {
-		last = Link{Key: "mode_" + p.Mode, Spec: &Spec{Forbid: []Rule{{Action: Permissions.String()}}}}
-	}
-	return append(append(make([]Link, 0, len(chain)+1), chain...), last)
+	return out, added
 }

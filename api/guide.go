@@ -7,8 +7,8 @@ package api
 // built once, when the service starts. A row is one short line built from the
 // route's own fields: its summary, its query names, its body's JSON fields
 // and its 2xx answer. Removed routes (answering only 410) are left out, and
-// the admin routes, which only the person's keys and Direct turns hold, are
-// listed apart.
+// the routes at the permissions level, which many keys forbid, are listed
+// apart.
 
 import (
 	"net/http"
@@ -61,14 +61,13 @@ var guide = sync.OnceValue(func() []byte {
 })
 
 // permissionsHeading and permissionsNote open the guide's routes at the
-// permissions level: a policy decides them, as every route, and a Copy
-// turn's mode takes them away.
+// permissions level: a key's policy decides them, as every route.
 const (
 	permissionsHeading = "### At the permissions level"
 	permissionsNote    = "They change the saved agents, the tools, the runners, the keys or the sign-ins. " +
 		"A key's policy decides them, as every route: a key that forbids permissions may not call them. " +
-		"A Direct turn may call one when the key it acts with allows it. " +
-		"A Copy turn never calls them."
+		"A turn may call one when the key it acts with allows it. " +
+		"The key of an agent made to work in a copy forbids permissions, unless its maker gave it other lines."
 )
 
 // removedRoute reports a route that only answers 410.

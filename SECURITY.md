@@ -14,11 +14,11 @@ file or a web page it reads. AgentBus protects these things from that agent,
 from other users of the machine, and from callers with no key:
 
 - **Your code, in Copy.** The agent works in its own copy, inside a
-  wall. Your folder changes only when you, or the Direct agent whose session made
-  the copy, apply it.
+  wall. Your folder changes only when you, or an agent whose key lets it, apply
+  the copy.
 - **Control of AgentBus.** Nobody can read your work or act through the API
-  without a key, a turn's own token or the token of a machine you approved. A
-  Copy turn acts only on its own work.
+  without a key, a turn's own token or the token of a machine you approved. What
+  a turn may do is what the lines on its agent's key allow.
 - **The keys and tokens you store.** AgentBus adds them to a call itself. The
   agent gets a stand-in for a model key, and nothing for an integration's token.
   No route gives a stored value back.
@@ -74,27 +74,41 @@ A trigger asks with its own key each time it fires.
 when it started. Press Stop to end it now. While it finishes under a key that
 has ended, it makes no key and no agent, and starts no turn.
 
-The table shows what each may do when no policy takes anything away.
+The table shows what each may do by default: a key with no policy, a Direct
+agent as you make it, and a Copy agent as you make it, whose key has the lines
+`forbid permissions` and `forbid applyWorkspace`.
 
-| | An API key | A Direct turn | A Copy turn |
+| | An API key | A Direct agent's turn | A Copy agent's turn |
 |---|---|---|---|
 | Start turns and ask agents | yes | yes, in its own session and those below it | the same |
-| Read sessions and turns | all | all | those in its own copy and in copies its session made, and the turn or changes it was asked to review |
-| Stop turns, run commands, set triggers, open sessions and copies, discard or close a copy | yes | yes | within the same reach |
-| Apply changes to your folder | yes | only copies its session made | never |
+| Read sessions, turns, changes and costs | all | all | all |
+| Stop turns, rename sessions, watch a session, remove a trigger | yes | yes | yes, in any session |
+| Open sessions, make copies, have replies delivered, update, discard or close a copy | yes | yes | only in its own copy and the copies its session made |
+| See and check the folders of a machine | yes | yes | only its own copy's folders |
+| Apply changes to your folder | yes | yes, any copy | no |
 | Change agents, secrets and machines, and list the names of secrets | yes | yes | no |
 | Add or remove an integration | yes | yes | no |
 | Archive a session, which removes its files | yes | no (a guard: it acts as you) | no |
 | Make and revoke keys | yes | yes | no |
 
-A Copy turn can also read what is shared: the saved agents, the state of the
-settings, the tools, the integrations, the list of machines and plan usage. It
-does not read the names of your secrets, or their values.
+**The mode decides none of the "no" answers above: the lines on the key do.** Take
+the two lines off a Copy agent's key, or make one with a policy that lacks them,
+and it may do the same as a Direct agent. To keep an agent from other sessions,
+write lines, such as `forbid read on Session::**`. A line cannot say "all but its
+own" yet, so that one also takes away its own session.
 
-A turn never gets an API key from AgentBus. It gets a token of its own. A Copy
-turn has no permissions (keys, secrets, agents, machines), whatever its key
-holds: its mode takes them away. The line `forbid applyWorkspace` on an agent's
-key stops a Direct agent from applying.
+The mode decides one thing: where edits land. A turn that works in a copy puts
+work only in its own copy and the copies its session made, and has only its own
+folders. That holds whatever its key says.
+
+**An agent can ask a stronger agent.** A turn acts with the key of the agent that
+runs it, not of the one that asked. So a Copy agent that may start your Direct
+agent, or a tool by its own name such as `claude`, can have it do what the Copy
+agent may not: make a key, or apply. The asked turn works in a copy then, which
+does not narrow its key. Before 0.7.4 the copy's mode did. To stop it, forbid the
+start: `forbid startTurn on Agent::**`, except the agents it may ask.
+
+A turn never gets an API key from AgentBus. It gets a token of its own.
 
 **What a policy is not.** It decides what goes through AgentBus's API. It does
 not hold an agent's own processes: that is the wall, and a turn with
@@ -260,8 +274,8 @@ says how to get its token and what a runner must have. AgentBus shows you that
 text and installs nothing. It checks a need only in its own secret store and the
 runners' last reports. While one is not met, a call through the integration is
 refused and not sent. Setting the token still reads the service's tools, as
-above. A Copy agent reads whether an integration is ready, and never
-whether its token is set.
+above. An agent whose key forbids `permissions` reads whether an
+integration is ready, and never whether its token is set.
 
 Control adds the token to each call. No turn is given it. Removing the
 integration removes its token, if it takes one.
@@ -475,7 +489,7 @@ make one of them worse is.
 
 ### Keys and revokes
 
-- **A key that a Direct turn makes keeps working after the turn ends.** Revoke
+- **A key that a turn makes keeps working after the turn ends.** Revoke
   it, or a key above it, or remove the agent.
 - **A revoke does not cut off work the key asked for.** Its turns run, those that
   wait too, with their model calls and their calls to the API. An event stream
@@ -592,7 +606,7 @@ when a fix is out.
 
 **Not a vulnerability, and welcome as a public issue or pull request:**
 
-- What a Direct agent can do.
+- What a Direct agent can do, or an agent whose key you left open.
 - A token committed to a repository that reaches a turn through git.
 - A push the service took that you did not want: the service's own rules and the
   token's rights decide that.

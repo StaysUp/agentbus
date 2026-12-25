@@ -272,6 +272,17 @@ func TestTurnWaitChecksTheCallerTwice(t *testing.T) {
 		"tok_moves": {Session: "s1", Turn: "t_b", Root: "s1"},
 		"tok_other": {Session: "s2", Turn: "t_c", Root: "s2"},
 	}
+	// The key of t_c and, once it moves, of t_b: it may not read s1.
+	noS1 := policy.Link{Key: "key_no_s1", Spec: &policy.Spec{Forbid: []policy.Rule{{Action: "read", On: "Session::s1"}}}}
+	narrowed := map[string]bool{"t_c": true}
+	e.api.cfg.Keys = narrowedKeys{e.api.cfg.Keys, func(turn string) []policy.Link {
+		mu.Lock()
+		defer mu.Unlock()
+		if narrowed[turn] {
+			return []policy.Link{noS1}
+		}
+		return nil
+	}}
 	e.api.cfg.RunnerTokens = func(tok string) (run.Grant, bool) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -292,7 +303,7 @@ func TestTurnWaitChecksTheCallerTwice(t *testing.T) {
 	untilWaiting(t, e, 3)
 	mu.Lock()
 	delete(grants, "tok_ends")
-	grants["tok_moves"] = run.Grant{Session: "s2", Turn: "t_b", Root: "s2"}
+	narrowed["t_b"] = true
 	mu.Unlock()
 	appendAll(t, e.store, runEnd("s1", "t_1"))
 	// The revoke ends no request: the wait goes on, and its caller is
@@ -303,9 +314,20 @@ func TestTurnWaitChecksTheCallerTwice(t *testing.T) {
 	if a := testwait.Recv(t, "the ended token's wait", ends); a.code != http.StatusUnauthorized {
 		t.Errorf("a token that ended while it waited: %d %s, want 401", a.code, a.body)
 	}
-	if a := testwait.Recv(t, "the moved token's wait", moves); a.code != http.StatusForbidden {
-		t.Errorf("a token that lost its reach while it waited: %d %s, want 403", a.code, a.body)
+	if a := testwait.Recv(t, "the narrowed token's wait", moves); a.code != http.StatusForbidden {
+		t.Errorf("a token that lost its read while it waited: %d %s, want 403", a.code, a.body)
 	}
+}
+
+// narrowedKeys is a key store that adds more's links to a turn's chain.
+type narrowedKeys struct {
+	KeyStore
+	more func(turn string) []policy.Link
+}
+
+func (k narrowedKeys) Chain(team, ref string) ([]policy.Link, error) {
+	chain, err := k.KeyStore.Chain(team, ref)
+	return append(chain, k.more(ref)...), err
 }
 
 // A caller that goes away frees its wait.

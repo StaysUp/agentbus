@@ -71,8 +71,8 @@ func allTools() []toolRoute {
 }
 
 // forEveryTurn says a tool or an app step may be on rt: it is for every
-// agent, so it names no route at permissions, which a Copy turn may
-// not call.
+// agent, so it names no route at permissions, which most agents' keys
+// forbid.
 func forEveryTurn(rt *route) bool { return rt.level != policy.Permissions }
 
 // toolName is a tool's name: <verb>_<noun>, lower case.
@@ -89,7 +89,7 @@ func checkTools() error {
 			return fmt.Errorf("api: tool %s must be <verb>_<noun>, in lower case", t.name)
 		case seen[t.name]:
 			return fmt.Errorf("api: tool %s is named twice", t.name)
-		case rt.public || rt.self || rt.at == atControl || !forEveryTurn(rt):
+		case rt.public || rt.self || !forEveryTurn(rt):
 			return fmt.Errorf("api: tool %s is on %s %s, which a turn token cannot call", t.name, rt.method, rt.path)
 		case strings.Contains(rt.path, "{id}") != (t.id != ""):
 			return fmt.Errorf("api: tool %s must name its {id} input, and only on a path with one", t.name)

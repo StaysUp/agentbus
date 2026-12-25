@@ -254,9 +254,8 @@ func (a *API) startMachineAction(w http.ResponseWriter, r *http.Request) {
 		a.typedRefused(w, status, msg)
 		return
 	}
-	// A turn token asks a machine to act only where its reach is the whole
-	// machine: a Direct session's own (O2.3). A walled agent never probes the
-	// disk.
+	// A runner acts on its machine with no box, so a turn asks for it only when it
+	// works in the folder as it is: a walled agent never probes the disk.
 	if reach, err := c.limits.machines(a); err != nil {
 		a.internal(w)
 		return

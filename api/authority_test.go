@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/event"
-	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
@@ -91,41 +90,6 @@ func TestGrantsAndEventsNameTheOwner(t *testing.T) {
 	}
 }
 
-// O2.1: one place check. The grant's reach answers May; an empty grant
-// reaches nothing, the owner's every place, and a turn's grant reaches
-// nowhere until the door works out its reach. What a grant may do is
-// policy.Decide's (TestDecideAtTheDoor).
-func TestGrantMay(t *testing.T) {
-	t.Parallel()
-	owner := run.KeyGrant("own_x", "key_1", "first key", nil)
-	turn := run.ForTurn(run.Grant{Owner: "own_x", Session: "s1", Turn: "t_1", Policy: policy.Of(policy.Copy)})
-	for _, c := range []struct {
-		name string
-		g    run.Grant
-		act  string
-		w    run.Where
-		want bool
-	}{
-		{"empty, nowhere", run.Grant{}, "getSession", run.Where{}, false},
-		{"owner, everywhere", owner, "createKey", run.Everywhere, true},
-		{"owner, a session", owner, "startTurn", run.InSession("s9"), true},
-		{"turn, nowhere stated", turn, "createKey", run.Where{}, false},
-		{"turn before the door, a copy", turn, "updateWorkspace", run.InWorkspace("w"), false},
-		{"turn before the door, its own session", turn, "getSession", run.InSession("s1"), false},
-		// A place is stated: Nowhere needs no reach, and a missing place (a
-		// session or workspace given as "") is refused whoever asks (review
-		// P1, 2026-11-25).
-		{"owner, nowhere", owner, "getSession", run.Nowhere, true},
-		{"owner, an empty session", owner, "getSession", run.InSession(""), false},
-		{"owner, an empty workspace", owner, "getSession", run.InWorkspace(""), false},
-		{"owner, no place stated", owner, "getSession", run.Where{}, false},
-	} {
-		if got, err := c.g.May(c.act, c.w); err != nil || got != c.want {
-			t.Errorf("%s: %v %v, want %v", c.name, got, err, c.want)
-		}
-	}
-}
-
 // O2.1: no route branches on what kind of token it was sent. Only the door
 // (authority.go) and the token check (api.go) read which token it was: a
 // handler asks the caller's grant and limits.
@@ -164,7 +128,7 @@ func TestTurnTokenDocs(t *testing.T) {
 	for i := range routes {
 		rt := &routes[i]
 		ops[rt.op] = true
-		if rt.public || rt.self || rt.at == atControl || !forEveryTurn(rt) {
+		if rt.public || rt.self || !forEveryTurn(rt) {
 			continue
 		}
 		if turnTokenDoc[rt.op] == "" && !strings.Contains(rt.doc, "turn token") {
@@ -182,7 +146,7 @@ func TestTurnTokenDocs(t *testing.T) {
 }
 
 // A turn's token whose grant names no turn still carries an agent's limits:
-// which limits a grant gets follows from its reach, never from a field the
+// which limits a grant gets follows from its having no key's id, never from a field the
 // token's maker may leave empty.
 func TestTurnGrantWithoutTurnIsNoOwner(t *testing.T) {
 	t.Parallel()
@@ -274,7 +238,7 @@ func forbiddenSites(t *testing.T) map[string]string {
 // The three limits an agent's refusals may come from (O2.3), and what is no
 // agent's limit at all: a refusal every caller gets.
 const (
-	limWhere   = "1: its mode: where it works, and whether it applies"
+	limWhere   = "1: where its edits land, and its branch"
 	limBrake   = "2: the owner's brakes"
 	limOwn     = "3: never its own brakes"
 	limNoAgent = "not an agent's limit"
@@ -293,33 +257,21 @@ var agentRefusals = map[string]string{
 	`API.ServeHTTP: "this origin is not allowed"`:                                              limNoAgent,
 	`API.signIn: "a sign-in code is taken only from this service's own address"`:               limNoAgent,
 	`API.runnerLogin: "a machine asks to join only with agentbus join, not from a web page"`:   limNoAgent,
-	// The door: a route's own switch (limits.route: AgentBus tools), a class the
-	// grant lacks (admin), and where the route acts.
-	`API.within: msg`: limPass,
+	`API.askOf: turnSessionTwice`:                                                              limNoAgent, // a turn named in two sessions at once
+	// A copy that is not the turn's own: where its edits land.
+	`API.mayWorkIn: why`:                    limWhere,
+	`agentLimits.watch: turnDeliverRefused`: limWhere,
 	// A key's policy, changed by a key that may not, or to more than there is
 	// to give (DESIGN_policy.md, section 6), a turn's too: its key's.
 	`API.updateKey: "a key only narrows itself: " + widens.Why`:                   limOwn,
 	`API.updateKey: gap.Error()`:                                                  limOwn,
 	`API.updateKey: "only the key itself, or a key above it, changes its policy"`: limOwn,
 	`API.updateKey: "only the root key changes its own policy"`:                   limOwn,
-	`API.within: why.msg`:            limBrake,
-	`API.within: outside`:            limPass,
-	`API.within: turnSessionRefused`: limWhere,
-	`API.askOf: turnSessionRefused`:  limWhere, // a turn named in two sessions at once
-	`API.within: turnStopRefused`:    limWhere,
-	`API.within: turnWriteRefused`:   limOwn,
-	// mayApply: a Copy turn never applies (limit 1); a Direct turn
-	// outside a workspace its session made, while Agents may apply is off
-	// (limit 2).
-	`agentLimits.Holds: why`: limWhere,
 	// Asking and its results.
-	`API.askChecks: msg`:                        limPass,
-	`API.askChecks: turnNoSession`:              limWhere, // no session named: nowhere to run
-	`API.askChecks: turnBranchRefused`:          limWhere, // the tree rule: its own branch only
-	`API.firstTurn: turnBranchRefused`:          limWhere, // the tree rule, on the session it opens
-	`agentLimits.inReach: turnSessionRefused`:   limWhere,
-	`agentLimits.removeOn: turnOnRemoveRefused`: limWhere,
-	`API.writeEvent: turnSessionRefused`:        limWhere,
+	`API.askChecks: msg`:               limPass,
+	`API.askChecks: turnNoSession`:     limWhere, // no session named: nowhere to run
+	`API.askChecks: turnBranchRefused`: limWhere, // the tree rule: its own branch only
+	`API.firstTurn: turnBranchRefused`: limWhere, // the tree rule, on the session it opens
 	// A push through an integration that the edge refuses: a ref other than
 	// the branches its package names, a delete or a non-fast-forward. The
 	// owner's rules for that integration, set in its package.
@@ -331,8 +283,6 @@ var agentRefusals = map[string]string{
 	// An archive removes files: the person's own hand only
 	// (his call, 2026-12-22, DESIGN_session_lifecycle).
 	`API.updateSession: turnArchiveRefused`:                                    limWhere,
-	`API.openSession: turnWorkspaceRefused`:                                    limWhere,
-	`API.folderDirectWorkspace: turnWorkspaceRefused`:                          limWhere, // a direct workspace found, outside its reach
 	`API.folderPlace: agentPathRefused`:                                        limWhere, // a typed folder, as a folder.check
 	`agentLimits.home: "a turn token has no workspace to create a session in"`: limWhere,
 	`API.workspaceAuthority: msg`:                                              limPass,
@@ -345,11 +295,8 @@ var agentRefusals = map[string]string{
 	`API.workspaceAuthority: agentPathRefused`:    limWhere,
 	`API.homeFiles: homeRefused`:                  limWhere,
 	`API.startMachineAction: agentPathRefused`:    limWhere, // a machine acts only for a reach of the whole machine
-	`API.createForkWorkspace: fromOutsideReach`:   limWhere,
-	`API.foldersOf: foldersOfOutside`:             limWhere, // start_agent: the folders of a workspace it may not read
 	`API.foldersOf: agentNoWorkspace`:             limWhere,
 	`API.workspaceAuthority: fromOutsideReach`:    limWhere,   // an asked workspace made from a copy it may not read
-	`API.sessionReviews: reviewsUnread`:           limWhere,   // a review grants nothing its asker does not hold
 	`API.createForkWorkspace: fromNowTurns`:       limNoAgent, // the main token has no turn whose copy to record
 	// A shell turn (run_command): what POST /api/v0/commands held a command to.
 	`API.shellTurn: commandLimitUnknown`: limWhere,
@@ -374,18 +321,6 @@ func TestAgentRefusalsAreTheThree(t *testing.T) {
 	for site := range agentRefusals {
 		if _, ok := sites[site]; !ok {
 			t.Errorf("agentRefusals names %q, which is no refusal any more: remove it", site)
-		}
-	}
-	// What an agent on the default package's forbids lacks is the
-	// permissions level (limit 3).
-	for _, rt := range routes {
-		if rt.public || rt.self {
-			continue
-		}
-		// atControl is every workspace, which no Copy agent
-		// reaches: on a route below permissions it would refuse it outright.
-		if forEveryTurn(&rt) && rt.at == atControl {
-			t.Errorf("%s %s: an agent may call it but the route acts at control, so every agent is refused; say where it acts", rt.method, rt.path)
 		}
 	}
 }
@@ -429,9 +364,9 @@ func TestAgentMayWhatOwnerMay(t *testing.T) {
 		}
 	}
 
-	// What it may now do. Lists hold its reach.
-	lists(may("abr_copy", "GET", "/api/v0/sessions", ""), []string{"s_asker", "s_mine", "s_sib", "s_made"}, []string{"s_other", "s_d", "s_e", "s_f"})
-	lists(may("abr_copy", "GET", "/api/v0/workspaces", ""), []string{"ws_a", "ws_made"}, []string{"ws_other", "ws_d", "ws_e", "ws_f"})
+	// What it may now do. A list holds what its key may read, wherever it works.
+	lists(may("abr_copy", "GET", "/api/v0/sessions", ""), []string{"s_asker", "s_mine", "s_sib", "s_made", "s_other", "s_d", "s_e", "s_f"}, nil)
+	lists(may("abr_copy", "GET", "/api/v0/workspaces", ""), []string{"ws_a", "ws_made", "ws_other", "ws_d", "ws_e", "ws_f"}, nil)
 	// A Direct agent reaches what the person reaches: every machine.
 	lists(may("abr_direct", "GET", "/api/v0/sessions", ""), []string{"s_d", "s_e", "s_asker", "s_other", "s_f"}, nil)
 	lists(may("abr_direct", "GET", "/api/v0/workspaces", ""), []string{"ws_d", "ws_e", "ws_a", "ws_f"}, nil)
@@ -468,13 +403,19 @@ func TestAgentMayWhatOwnerMay(t *testing.T) {
 	// is. The body passes the door; what follows is the route's.
 	may("abr_direct", "POST", "/api/v0/workspaces", `{"folder":"/f/new","mode":"direct"}`)
 
-	// Limit 1, where it works: a Copy agent reaches nothing past its copies.
-	// A Direct agent holds the person's grant (his call, 2026-12-10).
-	refused("abr_copy", "POST", "/api/v0/workspaces/ws_other/discard", "", turnSessionRefused)
-	refused("abr_copy", "POST", "/api/v0/workspaces/ws_d/update", "", turnSessionRefused)
-	refused("abr_copy", "PATCH", "/api/v0/sessions/s_other", `{"archived":true}`, turnSessionRefused)
-	refused("abr_copy", "POST", "/api/v0/events", `{"kind":"x.prog.note","session":"s_other"}`, turnSessionRefused)
-	refused("abr_copy", "GET", "/api/v0/events?session=s_e", "", turnSessionRefused)
+	// It reads, renames and writes a note in another session: its key does not
+	// say no. An archive stays the person's.
+	may("abr_copy", "PATCH", "/api/v0/sessions/s_other", `{"title":"named by another"}`)
+	may("abr_copy", "POST", "/api/v0/events", `{"kind":"x.prog.note","session":"s_other"}`)
+	may("abr_copy", "GET", "/api/v0/sessions/s_e/events", "")
+	refused("abr_copy", "PATCH", "/api/v0/sessions/s_other", `{"archived":true}`, turnArchiveRefused)
+	// Limit 1, where its edits land: a turn that works in a copy changes no
+	// copy but its own and those its session made. A Direct agent works
+	// anywhere (his call, 2026-12-10).
+	for _, op := range []string{"discard", "update", "close"} {
+		refused("abr_copy", "POST", "/api/v0/workspaces/ws_other/"+op, "", turnEditsRefused)
+	}
+	refused("abr_copy", "POST", "/api/v0/workspaces/ws_d/update", "", turnEditsRefused)
 	refused("abr_copy", "POST", "/api/v0/sessions", `{"workspace":"ws_other"}`, turnWorkspaceRefused)
 	refused("abr_copy", "POST", "/api/v0/workspaces", `{"folder_ref":"fld_ws_a","mode":"direct"}`, agentDirectRefused)
 	refused("abr_copy", "POST", "/api/v0/workspaces", `{"folder":"/f/x"}`, agentPathRefused)
@@ -482,13 +423,11 @@ func TestAgentMayWhatOwnerMay(t *testing.T) {
 	may("abr_direct", "GET", "/api/v0/sessions/s_f", "")
 	may("abr_direct", "POST", "/api/v0/workspaces", `{"folder":"/f/x","machine":"`+reachM2+`"}`)
 
-	// Limit 1, its mode, for apply (0.6.15): a Copy agent never applies, not
-	// even a copy its own session made. A Direct agent applies a copy its
-	// session made.
-	refused("abr_copy", "POST", "/api/v0/workspaces/ws_made/apply", "{}", turnApplyWalled)
+	// An apply is its key's to say, for any workspace: the key of an agent that
+	// works in a copy forbids it, and a Direct agent's does not.
+	refused("abr_copy", "POST", "/api/v0/workspaces/ws_made/apply", "{}", "key_copy forbid applyWorkspace")
 	may("abr_direct", "POST", "/api/v0/workspaces/ws_dmade/apply", "{}")
-	// One its session did not make is the person's to apply.
-	refused("abr_direct", "POST", "/api/v0/workspaces/ws_e/apply", "{}", turnApplyOthers)
+	may("abr_direct", "POST", "/api/v0/workspaces/ws_e/apply", "{}")
 
 	// Limit 2, never its own brakes: no saved agents, tools, runners, keys or
 	// sign-ins, from a Copy agent. A Direct
@@ -512,9 +451,8 @@ func TestAgentMayWhatOwnerMay(t *testing.T) {
 				may(tok, c[0], c[1], c[2])
 				continue
 			}
-			// Each is at the permissions level, which its mode takes away
-			// (policy.Under), before the door looks where it acts.
-			refused(tok, c[0], c[1], c[2], "mode_copy forbid permissions")
+			// Each is at the permissions level, which its key forbids.
+			refused(tok, c[0], c[1], c[2], "key_copy forbid permissions")
 		}
 	}
 }

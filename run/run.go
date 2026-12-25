@@ -2314,8 +2314,8 @@ func askedBy(o *event.Origin) *event.Origin {
 // holds. In its asker's workspace, with tools, it says how to read that
 // session's changes through call_api. Apart (a workspace AgentBus made for
 // the ask, of the agent's own narrower mode), its folder holds the asker's
-// work as it was at the ask, and its token does not reach the asker's
-// session, so it names no read of it. "" for a turn nobody asked for.
+// work as it was at the ask, which is what it is to read, so it names no read
+// of the asker's session. "" for a turn nobody asked for.
 func askedLine(asked *event.Origin, tools, apart bool) string {
 	if asked == nil {
 		return ""
@@ -2324,7 +2324,7 @@ func askedLine(asked *event.Origin, tools, apart bool) string {
 	if apart {
 		return who + " You run in a workspace of your own, which AgentBus made for this ask because your mode gives you less room than that agent's: " +
 			"your folder holds that agent's work as it was when it asked, its unapplied changes included. " +
-			"Read its work there: your token does not reach its session, beyond a turn your prompt names for you to review."
+			"Read its work there."
 	}
 	if !tools {
 		return who

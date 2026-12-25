@@ -20,7 +20,6 @@ import (
 	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
-	"github.com/staysup/agentbus/run"
 )
 
 // AgentList is the answer to GET /api/v0/agents.
@@ -41,15 +40,16 @@ type SavedAgent struct {
 	Model       string            `json:"model,omitempty" doc:"The model, passed as --model. Absent: the harness's own default."`
 	KeyEnv      string            `json:"key_env,omitempty" doc:"For openrouter: the name of the variable the agent's CLI reads its key from. It holds only a placeholder: control's relay adds the key, the secret model/openrouter. Control reads no key from its environment. Never the key."`
 	KeyID       string            `json:"key_id" doc:"The id of the agent's own key, made with it: its turns act with it. It has no value, and GET /api/v0/keys lists it. Revoking it, or a key above it, ends the agent's work: it takes no new turn. Removing the agent ends it, and every key and agent made below it."`
+	Policy      *policy.Spec      `json:"policy,omitempty" doc:"On the reply to a create: the lines its key holds, sent, its package's, or, for a copy agent with neither, forbid permissions and forbid applyWorkspace. GET /api/v0/keys/{key_id} reads them later."`
 	From        *event.PackageRef `json:"from,omitempty" doc:"The package the agent was made from: its name and version, kept as made and read-only. Absent for an agent made without one. The agent's own fields say how its turns run; the package of that name in this release says what it needs (ready)."`
-	Mode        string            `json:"mode" doc:"What the agent may do, and every session of it: direct (acts as you: works where it is pointed, the folder as it is too) or copy (works in its own copy; you apply). A copy agent always works in a copy: a turn of it in a workspace that works in the folder as it is, is refused with 409. An agent saved as sandbox by a release before 0.7.4 reads as copy. Whoever opens a session never picks it."`
+	Mode        string            `json:"mode" doc:"Where the agent's edits land: direct (where it is pointed, the folder as it is too) or copy (always in its own copy). What it may do is its key's lines' to say (key_id). A copy agent always works in a copy: a turn of it in a workspace that works in the folder as it is, is refused with 409. An agent saved as sandbox by a release before 0.7.4 reads as copy. Whoever opens a session never picks it."`
 	Box         string            `json:"box,omitempty" doc:"none: the agent asks to run with no box where it works in the folder as it is. Its key must allow the action box on Box::none, or each such turn ends failed and names the line. In a copy it is in the box all the same. Absent: its turns run in the box."`
 	Home        string            `json:"home" doc:"Whose setup the agent's harness reads: person (the person's own config folder, as before) or agent (a config folder of the agent's own on each machine that runs it, kept across its sessions, with only the tool's login shared: the local login, at its default place on that machine only, so a CODEX_HOME of the person's own is not reached). Set when the agent is created, and fixed after."`
 	Ready       bool              `json:"ready" doc:"All its package needs is met now: a runner seen in the last minute reports each thing the package says a runner must have, but for a harness that is not the agent's own. True for an agent made from no package, or from one that needs nothing or is not in this release. It does not say whether the agent's own harness is installed or signed in: GET /api/v0/harnesses does."`
 	Why         string            `json:"why,omitempty" doc:"When not ready: the need that is not met, with how to meet it, in the package's own words."`
 	Created     time.Time         `json:"created"`
 	Updated     time.Time         `json:"updated"`
-	Warnings    []string          `json:"warnings,omitempty" doc:"On the reply to a create: what in its key's policy matches nothing now. On the reply to a rename: the policy lines that name the agent by its old name, and so match nothing now. On either, for an agent with box none: that its mode keeps it in a copy, where the box stays, or the line of its key that refuses it."`
+	Warnings    []string          `json:"warnings,omitempty" doc:"On the reply to a create: what in its key's policy matches nothing now. On the reply to a rename: the policy lines that name the agent by its old name, and so match nothing now. On an update that changes mode: what that did to the lines of its key. On either, for an agent with box none: that its mode keeps it in a copy, where the box stays, or the line of its key that refuses it."`
 }
 
 // AgentRequest is the body of PUT /api/v0/agents/{id}. Leaving mode out, or
@@ -62,7 +62,7 @@ type AgentRequest agents.Fields
 type NewAgent struct {
 	agents.Fields
 	From   *PackageFrom               `json:"from,omitempty" doc:"Start from this agent package (GET /api/v0/packages?kind=agent): control fills the agent's fields from the package's spec and with, then lays this body's own fields over them, and saves it as any create. name, harness, access and mode may then be left out where the package gives them. The reply keeps from."`
-	Policy *policy.Spec               `json:"policy,omitempty" doc:"What the agent's own key narrows of the key that makes the agent: allow and forbid, as POST /api/v0/keys takes them, and held to the same rule: a key above that does not cover an allow line refuses it. Its turns act with that key. Absent: the lines the package lists under needs.policy, when made from one that lists any; else nothing, so the agent may do what its maker may, less what its mode takes away. Sent with from, it takes the place of the package's lines, whole: {} keeps every line of the maker. PATCH /api/v0/keys/{key_id} changes it."`
+	Policy *policy.Spec               `json:"policy,omitempty" doc:"What the agent's own key narrows of the key that makes the agent: allow and forbid, as POST /api/v0/keys takes them, and held to the same rule: a key above that does not cover an allow line refuses it. Its turns act with that key. Absent: the lines the package lists under needs.policy, when made from one that lists any; else, for mode copy, forbid permissions and forbid applyWorkspace, and for mode direct nothing, so the agent may do what its maker may. Sent, it takes the place of all of these, whole: {} keeps every line of the maker. PATCH /api/v0/keys/{key_id} changes it."`
 	With   map[string]json.RawMessage `json:"with,omitempty" doc:"With from: the package's inputs by name, each a string. An input the package does not have, one not a string or not in its enum, and a required one missing are refused with 400 naming with.<name>."`
 }
 
@@ -117,7 +117,7 @@ func (a *API) listSaved(w http.ResponseWriter, r *http.Request) {
 	c := callerOf(r)
 	for _, ag := range list {
 		// One the caller's policy may not read is left out.
-		if in, err := c.keeps("listAgents", agentNamed(ag), run.Nowhere); err == nil && in {
+		if c.keeps("listAgents", agentNamed(ag)) {
 			out = append(out, a.saved(c, ag, found))
 		}
 	}
@@ -152,8 +152,9 @@ func (a *API) createSaved(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, badNewAgent)
 		return
 	}
-	var lines policy.Spec // with none sent, its key keeps every line of its maker
-	if f.Policy != nil {
+	var lines policy.Spec
+	said := f.Policy != nil // the lines are the maker's own word, or its package's
+	if said {
 		var msg string
 		if lines, msg = policyOf(f.Policy); msg != "" {
 			writeError(w, http.StatusBadRequest, msg)
@@ -175,7 +176,7 @@ func (a *API) createSaved(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "with: is read only with from")
 			return
 		}
-		a.createAgent(w, r, f.Fields, nil, lines)
+		a.createAgent(w, r, f.Fields, nil, lines, said)
 		return
 	}
 	p, ok := a.cfg.Packages.Get(packages.KindAgent, f.From.Package)
@@ -190,8 +191,8 @@ func (a *API) createSaved(w http.ResponseWriter, r *http.Request) {
 	}
 	fields := over(filled.Fields, f.Fields, sent)
 	// A policy the body sent wins over the package's, whole, as any field does.
-	if f.Policy == nil {
-		lines = p.Lines()
+	if !said && p.Needs != nil && p.Needs.Policy != nil {
+		lines, said = p.Lines(), true
 	}
 	// The refusal names the field where its value came from: the body, an
 	// input (with.<name>), or the package's own spec.
@@ -211,13 +212,18 @@ func (a *API) createSaved(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	a.createAgent(w, r, fields, p.Ref(), lines)
+	a.createAgent(w, r, fields, p.Ref(), lines, said)
 }
 
 // createAgent saves f as a new agent, made from the package from when it is
 // not nil, and writes the reply. The door decided createAgent on every
-// agent; the caller's policy decides it here on the agent's name.
-func (a *API) createAgent(w http.ResponseWriter, r *http.Request, f agents.Fields, from *event.PackageRef, lines policy.Spec) {
+// agent; the caller's policy decides it here on the agent's name. lines are its
+// key's, when said says someone named them. With none named, the key keeps every
+// line of its maker, and for an agent that works in a copy loses CopyLines.
+func (a *API) createAgent(w http.ResponseWriter, r *http.Request, f agents.Fields, from *event.PackageRef, lines policy.Spec, said bool) {
+	if !said && f.Mode == policy.Copy {
+		lines.Forbid = policy.CopyLines()
+	}
 	if !callerOf(r).decide(a, w, "createAgent", policy.Named(policy.Agent, strings.TrimSpace(f.Name))) {
 		return
 	}
@@ -231,6 +237,7 @@ func (a *API) createAgent(w http.ResponseWriter, r *http.Request, f agents.Field
 		return
 	}
 	out := a.saved(callerOf(r), ag, a.onRunners())
+	out.Policy = &lines
 	out.Warnings = append(lines.Warnings(a.existsFor(callerOf(r))), a.boxWarnings(ag)...)
 	writeJSON(w, http.StatusCreated, out)
 }
@@ -332,9 +339,37 @@ func (a *API) updateSaved(w http.ResponseWriter, r *http.Request, id string) {
 	if renamed {
 		out.Warnings = a.linesNaming(callerOf(r), old.Name)
 	}
+	if gerr == nil && old.Mode != ag.Mode {
+		if ag.Mode == policy.Copy {
+			out.Warnings = append(out.Warnings, nowCopy)
+		} else if a.losesCopyLines(ag) {
+			out.Warnings = append(out.Warnings, nowDirect)
+		}
+	}
 	out.Warnings = append(out.Warnings, a.boxWarnings(ag)...)
 	writeJSON(w, http.StatusOK, out)
 }
+
+// losesCopyLines says the key of ag forbids something a copy agent's does.
+func (a *API) losesCopyLines(ag agents.Agent) bool {
+	if a.cfg.Keys == nil {
+		return false
+	}
+	k, err := a.cfg.Keys.Key(queue.DefaultTeam, ag.KeyID)
+	if err != nil || k.Policy == nil {
+		return false
+	}
+	return slices.ContainsFunc(policy.CopyLines(), func(r policy.Rule) bool {
+		_, added := k.Policy.Losing([]policy.Rule{r})
+		return !added
+	})
+}
+
+// What an edit of the mode did to the lines of the agent's key, for its reply.
+const (
+	nowCopy   = "mode: the agent works in a copy now, so its key forbids permissions and applyWorkspace from its next turn; keys and agents made below it lose them too"
+	nowDirect = "mode: the agent works in the folder as it is now. Its key kept every line it had, such as forbid permissions and forbid applyWorkspace: PATCH /api/v0/keys/{key_id} takes them off"
+)
 
 // linesNaming says, for the reply to a rename, which lines name an agent by
 // the name it had: they match nothing now. Only of keys c may read.

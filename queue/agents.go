@@ -134,11 +134,40 @@ func (q *Queue) AddAgent(id string, data json.RawMessage, spec policy.Spec, c ag
 	return key, nil
 }
 
-// SetAgent replaces agent id's data. Its key stays.
-func (q *Queue) SetAgent(id string, data json.RawMessage, c agentrow.Change) error {
+// SetAgent replaces agent id's data. Its key stays, and forbids each of lose too
+// from then on, in the same transaction: both land, or neither.
+func (q *Queue) SetAgent(id string, data json.RawMessage, lose []policy.Rule, c agentrow.Change) error {
 	return q.changeAgent(c, func(tx *sql.Tx, now time.Time) error {
+		if err := agentLosesTx(tx, id, lose, c.By, now); err != nil {
+			return err
+		}
 		return oneRow(tx.Exec(`UPDATE agents SET data = ?, updated = ? WHERE id = ? AND state = ?`, string(data), nanos(now), id, agentrow.Saved))
 	})
+}
+
+// agentLosesTx makes the key of saved agent id forbid each of rules it does not
+// forbid yet. It only takes away, so whoever may edit the agent may do it. A key
+// that has ended, and one whose lines cannot be read, allow nothing already.
+func agentLosesTx(tx *sql.Tx, id string, rules []policy.Rule, by json.RawMessage, now time.Time) error {
+	if len(rules) == 0 {
+		return nil
+	}
+	k, err := scanKey(tx.QueryRow(`SELECT `+keyCols+` FROM api_keys WHERE team = ? AND revoked IS NULL AND id = (SELECT key FROM agents WHERE id = ? AND state = ?)`,
+		DefaultTeam, id, agentrow.Saved))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("queue: read key: %w", err)
+	}
+	if k.Policy == nil {
+		return nil
+	}
+	spec, added := k.Policy.Losing(rules)
+	if !added {
+		return nil
+	}
+	return setLinesTx(tx, DefaultTeam, k.ID, spec, by, now)
 }
 
 // RemoveAgent removes agent id and ends its key, and with it every key made

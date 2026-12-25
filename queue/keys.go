@@ -585,16 +585,8 @@ func (q *Queue) UpdateKey(team, id, by string, version int, spec policy.Spec, ac
 		if gap := policy.Covered(above, spec); gap != nil {
 			return gap
 		}
-		col, err := SpecColumn(spec)
-		if err != nil {
+		if err := setLinesTx(tx, team, id, spec, actor, now); err != nil {
 			return err
-		}
-		if _, err := tx.Exec(`INSERT INTO key_changes(id, key, time, version, policy, was, actor, due) SELECT ?, id, ?, version + 1, ?, policy, ?, `+nextDue+` FROM api_keys WHERE team = ? AND id = ?`,
-			NewID("evt_"), nanos(now), col, string(actor), team, id); err != nil {
-			return fmt.Errorf("queue: write key change: %w", err)
-		}
-		if _, err := tx.Exec(`UPDATE api_keys SET policy = ?, version = version + 1 WHERE team = ? AND id = ?`, col, team, id); err != nil {
-			return fmt.Errorf("queue: write key: %w", err)
 		}
 		out.Policy, out.Version = &spec, version+1
 		out.Chain = append(slices.Clone(above), policy.Link{Key: id, Spec: &spec})
@@ -605,6 +597,23 @@ func (q *Queue) UpdateKey(team, id, by string, version int, spec policy.Spec, ac
 	}
 	q.tell()
 	return out, nil
+}
+
+// setLinesTx gives key id the lines spec, under its next version, with its
+// key.updated due.
+func setLinesTx(tx *sql.Tx, team, id string, spec policy.Spec, actor json.RawMessage, now time.Time) error {
+	col, err := SpecColumn(spec)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO key_changes(id, key, time, version, policy, was, actor, due) SELECT ?, id, ?, version + 1, ?, policy, ?, `+nextDue+` FROM api_keys WHERE team = ? AND id = ?`,
+		NewID("evt_"), nanos(now), col, string(actor), team, id); err != nil {
+		return fmt.Errorf("queue: write key change: %w", err)
+	}
+	if _, err := tx.Exec(`UPDATE api_keys SET policy = ?, version = version + 1 WHERE team = ? AND id = ?`, col, team, id); err != nil {
+		return fmt.Errorf("queue: write key: %w", err)
+	}
+	return nil
 }
 
 // MadeBelow is what a revoke of team's key id would end: the live keys below

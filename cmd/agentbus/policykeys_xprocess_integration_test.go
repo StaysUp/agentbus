@@ -35,6 +35,7 @@ func TestXProcPolicyDecidesKeysAndTurns(t *testing.T) {
 	f := x.folders()[0]
 	session, _ := sessionIn(t, x, f, "copy")
 	agent := saveAgentOf(t, x, "Builder", "copy")
+	key := keyOfAgent(t, x, agent) // made with the lines of a copy agent
 
 	code, raw := x.post("/api/v0/keys", map[string]any{"name": "reader", "policy": map[string]any{"allow": []any{map[string]any{"action": "read"}}}})
 	var reader struct{ ID, Key string }
@@ -51,7 +52,7 @@ func TestXProcPolicyDecidesKeysAndTurns(t *testing.T) {
 
 	st := startAs(t, x, x.tok, session, agent, "make")
 	waitFor(t, "the turn ended", func() bool { return x.turnState(st.Turn) == queue.TurnCompleted })
-	if status, body := readOut(t, out); status != "403" || !strings.Contains(string(body), "mode_copy forbid permissions") {
+	if status, body := readOut(t, out); status != "403" || !strings.Contains(string(body), key+" forbid permissions") {
 		t.Errorf("the runner's turn makes a key: %s %s", status, body)
 	}
 	_, kb := x.get("/api/v0/keys")
@@ -60,7 +61,7 @@ func TestXProcPolicyDecidesKeysAndTurns(t *testing.T) {
 	}
 	recorded := false
 	for _, e := range x.refusedOnControl() {
-		if e.Action == "createKey" && e.By != nil && e.By.Turn == st.Turn && e.Rule == "mode_copy forbid permissions" {
+		if e.Action == "createKey" && e.By != nil && e.By.Turn == st.Turn && e.Rule == key+" forbid permissions" {
 			recorded = true
 		}
 		if e.Action == "startTurn" && e.By != nil && e.By.KeyID == reader.ID && !strings.Contains(e.Rule, reader.ID) {
@@ -158,4 +159,17 @@ func (x *xproc) onControl(kind event.Kind) []event.Event {
 		}
 	}
 	return out
+}
+
+// keyOfAgent is the id of saved agent id's own key.
+func keyOfAgent(t *testing.T, x *xproc, id string) string {
+	t.Helper()
+	code, raw := x.get("/api/v0/agents/" + id)
+	var a struct {
+		KeyID string `json:"key_id"`
+	}
+	if code != 200 || json.Unmarshal(raw, &a) != nil || a.KeyID == "" {
+		t.Fatalf("agent %s: %d %s", id, code, raw)
+	}
+	return a.KeyID
 }

@@ -42,7 +42,7 @@ func TestEveryKindSaysWhoReadsIt(t *testing.T) {
 func readsOf(t *testing.T, e *env, spec policy.Spec, evs []event.Event) string {
 	t.Helper()
 	root := policy.Root()
-	c := &caller{Grant: run.Grant{KeyID: "key_00000000000000aa", Chain: []policy.Link{{Key: "root", Spec: &root}, {Key: "k", Spec: &spec}}}, limits: noLimits{}}
+	c := &caller{Grant: run.KeyGrant("own_x", "key_00000000000000aa", "k", []policy.Link{{Key: "root", Spec: &root}, {Key: "k", Spec: &spec}}), limits: noLimits{}}
 	r := e.api.eventsFor(c, "streamEvents")
 	var out []string
 	for _, ev := range evs {

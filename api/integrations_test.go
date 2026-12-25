@@ -125,7 +125,7 @@ func integrationEnv(t *testing.T) (*env, *fakeService) {
 	t.Helper()
 	e := mcpEnv(t)
 	e.api.cfg.RunnerTokens = fakeTurns(e.store, map[string]run.Grant{
-		mcpWriteTok:  {Session: "s1", Turn: "t_1", Root: "s1"},
+		mcpWriteTok:  {Session: "s1", Turn: "t_copy", Root: "s1"},
 		intDirectTok: {Session: "s_d", Turn: "t_direct", Root: "s_d", Policy: policy.Of(policy.Direct)},
 	})
 	withIntegrations(t, e)

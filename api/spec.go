@@ -52,9 +52,9 @@ const specIntro = "agentbus runs on your machine, between your coding agents and
 	"- A turn started by `POST /api/v0/turns` gets its own token, in its agent CLI's environment as `AGENTBUS_TOKEN`, the same for every agent, so a shell the agent starts can read it too; " +
 	"beside it, `AGENTBUS_URL` is this service's address as the turn's runner reaches it (never plain http to a host off the runner's machine), to which a turn joins a path the API hands it, such as an integration's `remote`; " +
 	"its harness's client of the tool server (`POST /api/v0/mcp`) sends it. An agent reaches AgentBus through tools only, the apps and `call_api`, which makes one call on this API with the turn's token. " +
-	"What any token may do is decided by one function, for keys and turns alike: by the lines of the key it acts with and of every key above it (made_by), from the root key down. A key's allow list keeps only what it names (absent, it keeps everything above it; empty, nothing), a forbid takes away and wins. A turn acts with its agent's own key, whoever asked for it, with the lines that key had when the turn started, so a change reaches the agent's next turn; a Copy turn has no permissions besides. A refusal is a 403 with the action, the object, the line that refused, whose act it was (side) and the keys that decided (chain), and one `action.refused` event says the same. " +
+	"What any token may do is decided by one function, for keys and turns alike: by the lines of the key it acts with and of every key above it (made_by), from the root key down. A key's allow list keeps only what it names (absent, it keeps everything above it; empty, nothing), a forbid takes away and wins. A turn acts with its agent's own key, whoever asked for it, with the lines that key had when the turn started, so a change reaches the agent's next turn. Its mode allows and refuses no action. A refusal is a 403 with the action, the object, the line that refused, whose act it was (side) and the keys that decided (chain), and one `action.refused` event says the same. " +
 	"A line on a session holds for everything in it: its turns, their record, diff, changes and stop, its events, the ons it watches or is delivered, and the workspace that holds it. All of them are decided on the session, once. Starting a turn is decided on its agent, in a session that goes on too. A list or the event stream leaves out what it may not read; a named one is refused. " +
-	"Where a turn reaches is still its mode's: a Copy turn reaches its own workspace and the workspaces its session made, and never applies. No call waits for a person: it is allowed or refused at once. " +
+	"The mode says only where a turn's edits land: in the folder as it is (direct), or in a copy. A turn that works in a copy puts work only in its own workspace and the workspaces its session made, and has only its own workspace's folders. No call waits for a person: it is allowed or refused at once. " +
 	"Every operation names its level in `x-agentbus-level`: read, write, delete, send or permissions, and in `x-agentbus-session` how it finds the session it is decided on: path (its {id} is the session), turn (its {id} is a turn, in its session), query (the session query; without one, each item), body (the body or the record names it), items (each item of a list), workspace (its {id} is a workspace: every session in it), or none. " +
 	"An operation that carries calls of their own (the tool server, a machine action, an integration's paths) is at read and says `x-agentbus-level-per-call`: each call is decided by its own. " +
 	"Any turn sends work only to its own session and the sessions in its branch: those its session opened, and those below them. Each operation says what a turn token may do there. " +
@@ -80,38 +80,36 @@ const runnerTokenDoc = "Runner protocol: called by a runner, never by the cockpi
 // The sentences, one per kind of place, shared by the operations that act
 // there.
 var (
-	docSessionQuery = "A turn token may call this for a session it may read: without session, its own is used. " + turnReads
-	docTurn         = "A turn token may call this for a turn of a session it may read, by the turn id alone. " + turnReads
-	docAsk          = "A turn token may call this to start a turn in any session it may read: a new one it opened (POST /api/v0/sessions), one that already ran, its own too. " +
-		"The result comes back only when asked for: an on over the session (POST /api/v0/ons), registered before the turn. " + turnReads + " " + askTimeLimit
-	docStop    = "A turn token may stop any turn in a session it may read. " + turnReads
-	docAnyRead = "A turn token may call this too."
-	docChanges = "A turn token may preview the changes of a workspace in its authority. " + turnWorkspaces
-	docApply   = "A Copy turn's token never applies (403): its work reaches the folder when the person, or a Direct turn, applies it. " +
-		"A Direct turn's token applies a workspace its session made, and no other. Its key's lines may take that away (forbid applyWorkspace). " + turnWorkspaces
-	docNewSession   = "A turn token may open a session in a workspace in its authority (its own workspace when workspace is absent). " + turnWorkspaces
-	docRename       = "A turn token may rename a session it may read, and bring an archived one back with archived false. It never archives one: archived true, or closed true, answers 403 and changes nothing, a title sent with it included. " + turnReads
-	docWorkspace    = "A turn token may read a workspace in its authority. " + turnWorkspaces
-	docCopy         = "A turn token may call this for a workspace in its authority, such as a copy its session made. " + turnWorkspaces
-	docNewWorkspace = "A turn token may make a workspace whose mode is within its own policy (direct, then copy). " +
-		"A Direct turn, which acts as its owner, any workspace on any machine, as an API key may. " +
-		"A Copy turn, on its own workspace's machine, only a copy of folders its own workspace holds, named by folder_ref (GET /api/v0/workspaces/{id} of its own workspace lists them). " +
-		"Its session may then open sessions in the new workspace (POST /api/v0/sessions) and start their turns, read the new workspace's changes, " +
-		"and, for a Direct turn only, apply them."
-	docListSessions   = "A turn token may call this: it lists the sessions it may read. " + turnReads
-	docListCosts      = "A turn token may call this: it sums the sessions it may read. " + turnReads
-	docListWorkspaces = "A turn token may call this: it lists the workspaces in its authority. " + turnWorkspaces
-	docListFolders    = "A turn token may call this: a Direct agent's lists every folder, as an API key's does; a Copy agent's lists only its own workspace's folders."
-	docHomeFiles      = "A turn token may call this only when its own workspace works in the folder as it is, for a folder of that machine: a machine's home is outside every copy."
-	docStream         = "A turn token may stream a session it may read: without session, its own is used. " + turnReads
-	docWriteEvent     = "A turn token may write into a session it may read; the event's origin names its turn. " + turnReads
+	docSessionQuery = "A turn token may call this: without session, it is on every session, and holds what its key may read. " + turnReads
+	docTurn         = "A turn token may call this for a turn of a session its key may read, by the turn id alone. " + turnReads
+	docAsk          = "A turn token may call this to start a turn in its own session or one in its branch: a new one it opened (POST /api/v0/sessions), or one that already ran. " +
+		"The result comes back only when asked for: an on over the session (POST /api/v0/ons), registered before the turn. " + askTimeLimit
+	docStop         = "A turn token may stop a turn of any session, unless its key says no. " + turnReads
+	docAnyRead      = "A turn token may call this too."
+	docChanges      = "A turn token may preview the changes of a workspace its key may read. " + turnReads
+	docApply        = "A turn token may apply any workspace, unless its key says no. The key of an agent made to work in a copy forbids applyWorkspace unless its maker gave it other lines, so its work reaches the folder when the person, or an agent whose key allows it, applies it. "
+	docNewSession   = "A turn token may open a session (in its own workspace when workspace is absent). " + turnEdits
+	docRename       = "A turn token may rename any session, and bring an archived one back with archived false, unless its key says no. It never archives one: archived true, or closed true, answers 403 and changes nothing, a title sent with it included. " + turnReads
+	docWorkspace    = "A turn token may read a workspace whose sessions its key may read. " + turnReads
+	docCopy         = "A turn token may call this for a workspace its edits may land in, such as a copy its session made, unless its key says no. " + turnEdits
+	docNewWorkspace = "A turn token may make a workspace whose mode is no wider than its own (direct, then copy). " +
+		"A turn that works in the folder as it is, any workspace on any machine, as an API key may. " +
+		"A turn that works in a copy, on its own workspace's machine, only a copy of folders its own workspace holds, named by folder_ref (GET /api/v0/workspaces/{id} of its own workspace lists them). " +
+		"Its session may then open sessions in the new workspace (POST /api/v0/sessions) and start their turns."
+	docListSessions   = "A turn token may call this: it lists the sessions its key may read. " + turnReads
+	docListCosts      = "A turn token may call this: it sums the sessions its key may read. " + turnReads
+	docListWorkspaces = "A turn token may call this: it lists the workspaces whose sessions its key may read. " + turnReads
+	docListFolders    = "A turn token may call this: a turn that works in the folder as it is lists every folder, as an API key does; one that works in a copy lists only its own workspace's folders."
+	docHomeFiles      = "A turn token may call this only when its own workspace works in the folder as it is: a machine's home is outside every copy."
+	docStream         = "A turn token may stream any session, or without session every one, and gets what its key may read. " + turnReads
+	docWriteEvent     = "A turn token may write into any session, unless its key says no; the event's origin names its turn. "
 	docReadBrakes     = "A turn token may read this too. Only the owner changes it."
 	docTools          = "A turn token may call this: its list holds the tools its turn's key lets it call, " +
 		"and each call is checked by the operation it names."
 	// docIntegration: a call through an integration is its caller's key's to
 	// decide (integrations.go, useOf).
 	docIntegration = "A turn token may call this when its agent's key lets it use the integration at the call's level. An API key's call is decided the same way, by that key. "
-	docSession     = "A turn token may call this for a session it may read. " + turnReads
+	docSession     = "A turn token may call this for a session its key may read. " + turnReads
 )
 
 // turnTokenDoc is what an operation adds to its description for an agent
@@ -175,15 +173,13 @@ var turnTokenDoc = map[string]string{
 	"sessionContext":     docSession,
 }
 
-// turnReads is the one rule for which sessions a turn token reads. The
-// request tree decides no read.
-const turnReads = "A turn token reads the sessions of the workspaces in its authority: " +
-	"a Direct turn's, which acts as its owner, is every workspace; " +
-	"a Copy turn's is its own workspace and each workspace its session made."
+// turnReads is the one rule for what a turn token reads: its key's.
+const turnReads = "The key its agent acts with decides, on the session, wherever the turn works. "
 
-// turnWorkspaces is the one rule for which workspaces a turn token works in.
-const turnWorkspaces = "A turn token's authority, for a Direct turn, which acts as its owner, is every workspace; " +
-	"for a Copy turn, its own workspace and each workspace its session made."
+// turnEdits is the one rule for which workspaces a turn token puts work in
+// (worksIn).
+const turnEdits = "A turn that works in a copy opens sessions in, updates, discards and closes only its own workspace and the workspaces its session made: any other is 403. " +
+	"A turn that works in the folder as it is has no such limit. "
 
 // askTimeLimit says how long a turn no person started may run.
 var askTimeLimit = "Each turn an agent or AgentBus starts has a time limit, " + strconv.Itoa(queue.AgentTurnMinutes) + " minutes unless the request names timeout_minutes: " +
@@ -888,7 +884,7 @@ func accessReplies(rt route) []reply {
 	forbidden := fail(http.StatusForbidden, "The service is on loopback and the Host header does not name it on 127.0.0.1, localhost or [::1].")
 	forbidden.name = "ForbiddenHost"
 	if !rt.public && !rt.self {
-		forbidden.doc += " Or a turn token was sent outside its authority, past a brake its owner set, or to an operation only the owner calls; or a policy refused the call: then action, on, rule, side and chain say what refused it."
+		forbidden.doc += " Or a turn that works in a copy was sent to put work outside its own workspaces; or a policy refused the call: then action, on, rule, side and chain say what refused it."
 		forbidden.name = "ForbiddenToken"
 	}
 	if rt.public {

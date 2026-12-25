@@ -25,8 +25,8 @@ const (
 func mcpEnv(t *testing.T) *env {
 	t.Helper()
 	return mcpEnvGrants(t, map[string]run.Grant{
-		mcpWriteTok: {Session: "s1", Turn: "t_1", Root: "s1"},
-		mcpReadTok:  {Session: "s1", Turn: "t_1", Root: "s1"},
+		mcpWriteTok: {Session: "s1", Turn: "t_copy", Root: "s1"},
+		mcpReadTok:  {Session: "s1", Turn: "t_copy", Root: "s1"},
 	})
 }
 

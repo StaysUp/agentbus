@@ -170,8 +170,8 @@ func reviewTurnApp() toolreg.Tool {
 			"With no turn it reviews your workspace's whole unapplied set (every change applying would write to the person's folder, across turns) — this is what you want for \"review my changes\". " +
 			"With a turn (its id) it reviews that one turn's diff instead. " +
 			"The reviewer reads the changes through its call_api tool and replies with its findings, so pick an agent whose harness takes AgentBus's tools (GET /api/v0/harnesses says which). " +
-			"It may read that turn, or your unapplied set, and nothing else of yours beyond its own reach. A reviewer whose mode is narrower than your workspace's reviews from a workspace of its own mode, as ask_agent's asked agent does, and its writes stay there. " +
-			"A turn you may not read yourself is refused. " +
+			"It reads what its own key lets it, your session's work among it. A reviewer whose mode is narrower than your workspace's reviews from a workspace of its own mode, as ask_agent's asked agent does, and its writes stay there. " +
+			"A turn your key may not read is refused. " +
 			askedTimeLimit +
 			"The reply comes back to your session as a later turn: do not wait or poll for it. " +
 			"Review with a different vendor than wrote the work, so a reviewer does not share the author's blind spots.",
@@ -374,7 +374,7 @@ func (a *API) checkApp(def toolreg.Tool) string {
 		if rt == nil {
 			return "step " + strconv.Quote(s.StepID) + ": no API operation named " + s.OperationID
 		}
-		if rt.public || rt.self || rt.at == atControl || !forEveryTurn(rt) {
+		if rt.public || rt.self || !forEveryTurn(rt) {
 			return "step " + strconv.Quote(s.StepID) + ": operation " + s.OperationID + " cannot be called with a turn's own token"
 		}
 		// App steps capture a complete response and cannot consume a stream.

@@ -18,7 +18,6 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
-	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -47,7 +46,7 @@ const (
 	fromNotCopy      = "from names a workspace that works in its folder as it is, so it has no copy to make one from"
 	fromClosed       = "from names a workspace that is closed, so it has no copy to make one from"
 	fromMachine      = "machine must be the machine of the workspace named in from, or left out"
-	fromOutsideReach = "a turn token makes a workspace only from a workspace in its authority"
+	fromOutsideReach = "a turn that works in a copy makes a workspace only from its own workspace and those its session made"
 	fromConflict     = "idempotency_key already made a workspace with other fields; send a new key"
 	fromNowTurns     = "from with no checkpoint records your own turn's copy as it is now, so only an agent's turn token may send it"
 	fromNowOwn       = "from with no checkpoint records your own turn's copy: name no workspace, or your own"
@@ -103,15 +102,8 @@ func (a *API) createForkWorkspace(w http.ResponseWriter, r *http.Request, body W
 	if !a.decideWorkspace(w, c, "getWorkspace", src) {
 		return
 	}
-	// The new copy holds the source's files, so making it reads the source:
-	// a turn token may make one only from a workspace it may read.
-	may, err := c.May("getWorkspace", run.InWorkspace(src))
-	if err != nil {
-		a.internal(w)
-		return
-	}
-	if !may {
-		writeError(w, http.StatusForbidden, fromOutsideReach)
+	// A turn takes files into its own work, so from a copy it works in.
+	if !a.mayWorkIn(w, c, src, fromOutsideReach) {
 		return
 	}
 	maker := c.origin()

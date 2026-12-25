@@ -239,7 +239,7 @@ func TestCallAPIListed(t *testing.T) {
 func TestCallAPIRefusalIsAsDocumented(t *testing.T) {
 	t.Parallel()
 	e := mcpEnv(t)
-	v := callAPI(t, e, mcpWriteTok, "GET", "/api/v0/sessions/other", "") // out of its tree
+	v := callAPI(t, e, mcpWriteTok, "GET", "/api/v0/secrets", "") // its key forbids permissions
 	want := toolStatus(http.StatusForbidden) + `: {"error":`
 	if dig(v, "result", "isError") != true || !strings.HasPrefix(resultText(v), want) {
 		t.Errorf("refused call: %q, want an error starting %q", resultText(v), want)

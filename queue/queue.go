@@ -792,9 +792,9 @@ type Job struct {
 
 // TurnMode is the mode a job of kind with spec runs in, the one rule for it
 // on control: ModeDirect for a turn in the folder as it is, ModeCopy for a turn
-// in a copy (an isolated copy, or a worktree). "" for a job that is no turn. The
-// turn's reach on the API is read from it (jobs.TurnGrant); its box is not
-// (WallOf).
+// in a copy (an isolated copy, or a worktree). "" for a job that is no turn. Where
+// the turn's edits land is read from it (jobs.TurnGrant); what it may do and its
+// box are not (WallOf).
 func TurnMode(kind string, spec Spec) string {
 	switch {
 	case kind != KindTurn:
@@ -806,8 +806,8 @@ func TurnMode(kind string, spec Spec) string {
 }
 
 // ModeRefusal is why a turn job of kind with spec may not be made, or "":
-// the one rule that holds a turn to its agent's policy (spec.AgentMode, the
-// saved agent's stored policy). The policy its workspace gives it
+// the one rule that holds a turn to its agent's mode (spec.AgentMode, as the
+// saved agent stores it). The mode its workspace gives it
 // (TurnMode) must be within its agent's (policy.Policy.Within): a Copy
 // agent always works in a copy. A Direct agent works where it is pointed, in the workspace's mode. A
 // turn on no saved agent is held to nothing here. Fixed wording: the API

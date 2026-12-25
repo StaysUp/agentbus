@@ -47,7 +47,7 @@ const roleNeeds = `{"policy":{"allow":[{"action":"read"},{"action":"startTurn","
 
 // An agent made from a package gets the package's lines on its key, and its
 // turns are held to them; a body's policy takes their place whole; a package
-// that lists none leaves every line of the maker.
+// that lists none leaves a copy agent what a create with no package does.
 func TestAgentFromPackageGetsItsLines(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
@@ -88,7 +88,7 @@ func TestAgentFromPackageGetsItsLines(t *testing.T) {
 	}
 
 	servePackage(t, e, "2", "")
-	if got := linesOf(t, e, from("None", "")); got != `{} v1` {
+	if got := linesOf(t, e, from("None", "")); got != `{"forbid":[{"action":"permissions"},{"action":"applyWorkspace"}]} v1` {
 		t.Errorf("a package that lists none: %s", got)
 	}
 }
@@ -134,7 +134,7 @@ func TestANewPackageVersionChangesNoKey(t *testing.T) {
 	for _, c := range []struct {
 		ag   SavedAgent
 		want string
-	}{{first, `{} v1`}, {second, `{"allow":[{"action":"read"},{"action":"startTurn","on":"Agent::Nobody"}]} v1`}, {third, `{"allow":[]} v1`}} {
+	}{{first, `{"forbid":[{"action":"permissions"},{"action":"applyWorkspace"}]} v1`}, {second, `{"allow":[{"action":"read"},{"action":"startTurn","on":"Agent::Nobody"}]} v1`}, {third, `{"allow":[]} v1`}} {
 		if got := linesOf(t, e, c.ag); got != c.want {
 			t.Errorf("%s: %s, want %s", c.ag.Name, got, c.want)
 		}

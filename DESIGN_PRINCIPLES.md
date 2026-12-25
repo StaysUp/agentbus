@@ -32,9 +32,12 @@ leaves the box: model calls, tools, delivery.
    checks it and records it.** Model calls pass the gateway, tools the tools
    edge, results delivery (a pull request, a push, a post, or Apply to a
    folder). Each edge applies its rules. How strongly an edge binds depends on
-   the box the agent runs in (principle 4). A policy says what each delivery
-   needs first: a check by another vendor, the person's yes, or nothing. A
-   check is bound to the version of the work it read.
+   the box the agent runs in (principle 4). A call is allowed or refused at
+   once: nothing waits for a person. "Ask me first" is a step in the work: an
+   agent whose key cannot send ends its turn with the draft, and the person's
+   yes is a new turn, under their own key, to an agent that may send. For code
+   the draft is a pull request. A check is bound to the version of the work it
+   read.
 8. **Secrets never reach the record.** No credential, header value or token is
    written to an event, a log or a file.
 27. **We build the promises; everything else we adopt.** The promises are ours

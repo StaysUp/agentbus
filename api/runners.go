@@ -48,7 +48,7 @@ type RunnerInfo struct {
 	Arch        string          `json:"arch,omitempty" doc:"Its processor, as Go names it, such as amd64 or arm64. Absent before its first report."`
 	// Harnesses: the runner's last probe of each harness.
 	Harnesses []RunnerProbe        `json:"harnesses" doc:"Its last report of each CLI, in the order it reported them: one row per harness in the registry, and from 0.7.1 per custom agent. Empty for a connector, and before its first report."`
-	Folders   []queue.RunnerFolder `json:"folders" doc:"Its report's folders, each as GET /api/v0/folders lists it, which is a view of this section. For a turn token, only the folders its reach holds, as there. Empty before its first report, and when it holds none."`
+	Folders   []queue.RunnerFolder `json:"folders" doc:"Its report's folders, each as GET /api/v0/folders lists it, which is a view of this section. For a turn that works in a copy, only its own workspace's folders, as there. Empty before its first report, and when it holds none."`
 	Copies    *queue.CopiesReport  `json:"copies,omitempty" doc:"How it makes copies of folders, as its runner found: whether it can mount an overlay, and when not, why. Each folder's own method is in GET /api/v0/folders. Absent from a runner before 0.6.11."`
 	Logins    []RunnerHomeLogin    `json:"logins,omitempty" doc:"Each agent home on the machine that holds a tool's config folder: its path (home), whether the tool is signed in there on a login of the home's own (login, by the tool's status command run on the machine with its config folder at that home), whether it holds one at all (own), and line, the tool's own sign-in line for that home, which you run on the machine to sign the agent in. AgentBus runs no sign-in. Control decides, when a turn of the agent starts, which login it runs on, and pins it on the attempt: the home's when login reads yes, or when own is true and it reads unknown; none when own is true and it reads no (the turn ends failed, naming line); else your own login on the machine. The rows have their own age, reported_at, apart from the harness rows': once it is 3 probe intervals old every row reads unknown. Absent from a runner before protocol 18, and when the machine holds no such home."`
 	Storage   *queue.StorageReport `json:"storage,omitempty" doc:"What its runner's own folder holds, by kind, and the free space on that folder's disk, as its runner measured it: control only reads it, and no path is in it. state, taking and why say how its disk stands against the runner's marks and whether it asks for new turns; freed_bytes what it cleared to make room; outside_bytes what else uses its disk. unrecorded is what the runner found in its work folder that it has no record of, such as a folder made there by hand: it never uses it and never removes it. Absent from a runner before protocol 16, and until its first walk of its folder ends."`
@@ -213,8 +213,8 @@ func (a *API) getRunner(w http.ResponseWriter, r *http.Request, id string) {
 // caller may read it, newest seen first, and how delegated turns stand
 // across them. It is the one source of GET /api/v0/runners, its rows at
 // GET /api/v0/runners/{id}, and the views GET /api/v0/harnesses and GET
-// /api/v0/folders. A turn token reads the folders its reach holds (O2.3):
-// its machine's in a Direct session, its own workspace's in a Copy session.
+// /api/v0/folders. A turn that works in the folder as it is reads every folder; one that
+// works in a copy its own workspace's (agentLimits.machines).
 func (a *API) runnerReports(r *http.Request) ([]RunnerInfo, Delegated, error) {
 	list := []RunnerInfo{}
 	if a.cfg.Queue == nil {

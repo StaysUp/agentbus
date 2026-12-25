@@ -51,7 +51,7 @@ func TestToolServedRecordsEachCall(t *testing.T) {
 	}
 	for i, w := range want {
 		g := got[i]
-		if g.Turn != "t_1" || g.ToolName != CallAPITool || g.ToolError == nil || *g.ToolError != w.isErr || g.Status != w.status {
+		if g.Turn != "t_copy" || g.ToolName != CallAPITool || g.ToolError == nil || *g.ToolError != w.isErr || g.Status != w.status {
 			t.Errorf("call %d: %+v, want error %v status %d", i, g, w.isErr, w.status)
 		}
 		if len(g.ToolInput) != 0 || g.ToolOutput != "" || g.Text != "" {

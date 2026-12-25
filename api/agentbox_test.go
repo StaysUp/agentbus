@@ -30,7 +30,7 @@ func TestAnAgentsBox(t *testing.T) {
 	path := agents + "/" + string(send("POST", agents, `,"mode":"direct","box":"none"`, http.StatusCreated, "none", "").ID)
 	send("PUT", path, ``, http.StatusOK, "none", "")
 	send("PUT", path, `,"mode":"copy"`, http.StatusOK, "none", "works in a copy")
-	send("PUT", path, `,"mode":"direct","box":""`, http.StatusOK, "", "")
+	send("PUT", path, `,"mode":"direct","box":""`, http.StatusOK, "", "Its key kept")
 	if resp, _ := do(t, e.req(t, "DELETE", path, nil)); resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("remove: %d", resp.StatusCode)
 	}

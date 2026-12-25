@@ -80,7 +80,7 @@ func TestTableRefusesARouteWithoutItsLevel(t *testing.T) {
 		"no in":                 {method: "GET", path: "/x", op: "getVersion", level: policy.Read},
 		"a turn's, by no way":   {method: "GET", path: "/x/{id}", op: "getTurn", level: policy.Read, at: atTurn, in: inNone, res: "Session"},
 		"a turn's, by the body": {method: "GET", path: "/x/{id}", op: "getTurn", level: policy.Read, at: atTurn, in: inBody, res: "Session"},
-		"a session's, no place": {method: "GET", path: "/x", op: "getSession", level: policy.Read, at: atNothing, in: inPath, res: "Session"},
+		"a session's, no place": {method: "GET", path: "/x", op: "getSession", level: policy.Read, in: inPath, res: "Session"},
 		"a retired type":        {method: "GET", path: "/x", op: "getTurn", level: policy.Read, in: inNone, res: "Turn"},
 		"another action's":      {method: "GET", path: "/x", op: "getVersion", action: "createKey", level: policy.Read, in: inNone},
 	} {

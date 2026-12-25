@@ -24,6 +24,7 @@ import (
 
 	"github.com/staysup/agentbus/api"
 	"github.com/staysup/agentbus/folders"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 )
 
@@ -156,6 +157,15 @@ func TestXProcUpgradeFromV071(t *testing.T) {
 		}
 	}
 	completed("the turn that waited over the upgrade", fx.Waiting)
+	// 0.7.3's upgrade leaves a copy agent's limits to its mode, which decides
+	// nothing now: the 0.7.4 upgrade writes them on its key. Until that script is
+	// here, they are written by hand.
+	for _, name := range []string{"Builder", "Boxed"} {
+		key := keyOfAgent(t, x, fx.Agents[name])
+		if code, raw := x.do("PATCH", "/api/v0/keys/"+key, map[string]any{"version": 1, "policy": map[string]any{"forbid": policy.CopyLines()}}); code != 200 {
+			t.Fatalf("the lines of %s: %d %s", name, code, raw)
+		}
+	}
 	// Each session's next turn runs, asked with a script's key, on the agent
 	// it had: of each mode, and claude by its name.
 	for _, name := range []string{"Lead", "Builder", "Boxed", "claude"} {

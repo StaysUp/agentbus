@@ -23,7 +23,6 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
-	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -77,7 +76,6 @@ type CostList struct {
 }
 
 var costsRoute = route{method: "GET", path: "/api/v0/costs", op: "listCosts", level: policy.Read, in: inItems, res: policy.Session,
-	at:      atList,
 	tag:     "Turns",
 	summary: "Sum costs",
 	doc: "What model calls cost, summed by a key, an agent, a session or a turn, the most expensive first, over a time range or in all. Nothing is limited by it.\n\n" +
@@ -163,7 +161,7 @@ func (a *API) costs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := callerOf(r)
-	reads := a.costReads(c)
+	reads := costReads(c)
 	row, err := a.costRows(c, by)
 	if err != nil {
 		a.internal(w)
@@ -172,10 +170,7 @@ func (a *API) costs(w http.ResponseWriter, r *http.Request) {
 	total := &costAdder{}
 	rows := map[[2]string]*costGroup{}
 	for _, t := range turns {
-		if in, err := reads(t.Session); err != nil {
-			a.internal(w)
-			return
-		} else if !in {
+		if !reads(t.Session) {
 			continue
 		}
 		id := [2]string{costID(t, by)}
@@ -246,23 +241,16 @@ func costID(t store.TurnCost, by string) string {
 }
 
 // costReads says whether c may read the cost of a session's turns: its
-// policy, asked on the session, and its reach. Each session is asked once.
-func (a *API) costReads(c *caller) func(session string) (bool, error) {
+// policy, asked on the session, once each.
+func costReads(c *caller) func(session string) bool {
 	seen := map[string]bool{}
-	return func(session string) (bool, error) {
-		if in, ok := seen[session]; ok {
-			return in, nil
+	return func(session string) bool {
+		in, ok := seen[session]
+		if !ok {
+			in = c.keepsIn("listCosts", session)
+			seen[session] = in
 		}
-		where := run.InSession(session)
-		if session == "" {
-			where = run.Everywhere // of no session: for who reaches them all
-		}
-		in, err := c.keeps("listCosts", inSessionOn(session), where)
-		if err != nil {
-			return false, err
-		}
-		seen[session] = in
-		return in, nil
+		return in
 	}
 }
 

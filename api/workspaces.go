@@ -138,7 +138,7 @@ type WorkspaceRequest struct {
 	FoldersOf *WorkspaceFoldersOfRequest `json:"folders_of,omitempty" doc:"In place of folder, folder_ref, folders and from: make a new workspace of the same folders, on the same machine, as another workspace: the person's folders, never that workspace's copy, so the new copy starts from the folders as they are and holds none of that workspace's unapplied work. An empty object names your own turn's workspace; an API key must name one. A workspace you may not read is refused with 403."`
 	// Agent: the saved agent the workspace is for, whose mode is the
 	// default mode.
-	Agent ids.AgentID `json:"agent,omitempty" doc:"Optional: the saved agent the workspace is made for (its id, from GET /api/v0/agents). With no mode, the workspace takes that agent's mode; for an agent's turn token, narrowed to its own when the agent's is wider (a Copy turn starting a Direct agent gets a copy). With mode, the mode must give the agent no more room than its own: 409 otherwise, and nothing is made. start_agent sends it."`
+	Agent ids.AgentID `json:"agent,omitempty" doc:"Optional: the saved agent the workspace is made for (its id, from GET /api/v0/agents). With no mode, the workspace takes that agent's mode; for an agent's turn token, narrowed to its own when the agent's is wider (a turn in a copy that starts a direct agent gets a copy). With mode, the mode must give the agent no more room than its own: 409 otherwise, and nothing is made. start_agent sends it."`
 	Mode  string      `json:"mode,omitempty" doc:"The workspace's mode: direct or copy (the default). direct: turns run in the folder as it is, in the box unless their agent asks for none and its key allows it. copy: turns run in a copy of the folder behind a wall, and their changes are applied on request; it protects your code. Another word is refused with 400."`
 	// sentHash: the hash of a request that names an agent, over its fields
 	// as sent (agentKeyFirst). Its key is looked up before the agent's
@@ -173,7 +173,7 @@ type SessionRequest struct {
 	Title          string      `json:"title,omitempty" doc:"An optional name for the session, at most 120 characters. GET /api/v0/sessions shows it until a later rename or, without a title, the first message replaces it."`
 	IdempotencyKey string      `json:"idempotency_key,omitempty" doc:"Optional, 1 to 128 characters of A-Z, a-z, 0-9 and . _ : -. A retry with the same key returns the session the key first created and makes nothing new."`
 	Agent          ids.AgentID `json:"agent,omitempty" doc:"Optional: the session's agent, set as the session is made (event session.agent), so its row shows it from the start. A saved agent's id (GET /api/v0/agents), or shell for a command session, as run_command makes. Without it, the session's first agent's turn sets it. Every agent turn in the session then runs on it, and a turn naming another is refused with 409; a ! line (agent shell) runs in any session and changes nothing. In a session whose agent is shell, a turn must name shell. A removed or unknown agent is refused with 400. For a turn token that leaves workspace out, it also picks the workspace: When that agent's mode is narrower than your workspace's, AgentBus makes a new workspace of the agent's mode, recorded as made by your turn and marked asked, and opens the session there, so the agent never runs with more room than its mode. From a workspace that works in the folder as it is (a copy or sandbox agent), it is a copy of the same folders as they are, which hold your work. From a copy (a sandbox agent), it is made from your copy as it is now, your unapplied changes included; like any workspace made from another's copy, its own changes are kept in the record and never applied. Its copy is put away when a turn of it ends with nothing left to apply. An agent whose mode AgentBus does not know is refused with 409 before anything is made. Otherwise the session opens in your workspace, as without it. ask_agent and review_turn send it."`
-	Reviews        string      `json:"reviews,omitempty" doc:"Optional, for a review session: a turn id, or changes for your own workspace's unapplied set. The session's turns may then read that turn (GET /api/v0/turns/{id}, its diff, changes and record), or your workspace's changes (GET /api/v0/workspaces/{id}/changes), even from a workspace of their own, and nothing else of yours beyond their own reach. A turn you may not read yourself is refused with 403; changes is for a turn token only. review_turn sends it."`
+	Reviews        string      `json:"reviews,omitempty" doc:"Optional, for a review session: a turn id, or changes for your own workspace's unapplied set. It records what the session reviews, and gives its turns no read their key does not. A turn your key may not read is refused with 403; changes is for a turn token only. review_turn sends it."`
 	Report         string      `json:"report,omitempty" doc:"For a session a turn token opens: when the opening turn's session hears back. done (the default): once, when this session's work is done, with its latest turn's reply; a turn that ends while this session still has something of its own in flight (a turn queued or running, a result delivered into it and not yet read, an ask, review or command it started that has not come back) reports nothing, and a turn that fails or is stopped with nothing in flight reports too. every: each turn's reply as it ends. none: never; read the record (GET /api/v0/turns?session=) or register an on (POST /api/v0/ons). An API key's sessions report to no session whatever it says."`
 }
 
@@ -244,9 +244,9 @@ func (a *API) createWorkspace(w http.ResponseWriter, r *http.Request) {
 			body.Folder, body.FolderRef, body.Folders = body.Folders[0].Folder, body.Folders[0].FolderRef, nil
 		}
 	}
-	// An agent's turn token makes a workspace only within its own authority,
-	// checked here, once, for one folder or several; the workspace records the
-	// turn that made it, which is how its session later reaches it.
+	// Where a turn may make a workspace is checked here, once, for one folder or
+	// several (workspaceAuthority); the workspace records the turn that made it,
+	// which is how its session later works in it (worksIn).
 	c := callerOf(r)
 	if !c.limits.makes(a, w, &body) {
 		return
@@ -368,21 +368,21 @@ const (
 	agentMachineRefused = "an agent makes workspaces only on its own workspace's machine"
 	agentPathRefused    = "an agent working in a copy names folders by folder_ref, from GET /api/v0/workspaces/{id} of its own workspace, never by path"
 	agentFolderRefused  = "an agent working in a copy may make a workspace only of folders its own workspace holds"
-	// turnWorkspaceRefused: a session opened in a workspace outside the reach.
-	turnWorkspaceRefused = "a turn token opens sessions only in the workspaces in its authority: its machine's when its own workspace works in the folder as it is, else its own workspace and the workspaces its session made"
+	// turnWorkspaceRefused: a session opened in a workspace that is not the
+	// turn's own (worksIn).
+	turnWorkspaceRefused = "a turn that works in a copy opens sessions only in its own workspace and the workspaces its session made: a session's edits land in its workspace"
 )
 
-// workspaceAuthority checks that the workspace body asks for is within g's
-// reach (limit 1 of O2.3), and has written the 403 when it is not. The new
-// workspace is on the machine of g's own workspace (machine is set to it when
-// absent), and each folder is one g can already reach. A Direct workspace has
-// no wall and reaches its whole machine, so any workspace of that machine,
-// Direct too, adds no power (O2.3 replaced "copies only", his call
-// 2026-11-24). A copy reaches only its own folders: what it makes is a copy, it
-// names folders by folder_ref and each must be one of its own; a path is
-// refused before any runner reads it, so a walled agent cannot probe the
-// machine's disk. A workspace a copy makes is a copy whose folders are within
-// its maker's, so a chain of makes never reaches further than the first.
+// workspaceAuthority checks where g may make the workspace body asks for, and has
+// written the 403 when it may not: a fact of where g's edits land, not of what
+// its key allows, which the door asked. The new workspace is on the machine of
+// g's own workspace (machine is set to it when absent). A turn that works in the
+// folder as it is makes any workspace the person may. One that works in a copy
+// makes a copy, of its own folders only: it names them by folder_ref and each
+// must be one of its own; a path is refused before any runner reads it, so a
+// walled agent cannot probe the machine's disk. A workspace a copy makes is a
+// copy whose folders are within its maker's, so a chain of makes never goes
+// further than the first. It goes with the modes, in 0.7.9.
 func (a *API) workspaceAuthority(w http.ResponseWriter, g run.Grant, body *WorkspaceRequest) bool {
 	refuse := func(msg string) bool {
 		writeError(w, http.StatusForbidden, msg)
@@ -408,8 +408,7 @@ func (a *API) workspaceAuthority(w http.ResponseWriter, g run.Grant, body *Works
 	if body.Machine == "" {
 		body.Machine = machine
 	}
-	// A Direct turn holds the person's grant, with no exception: it makes
-	// any workspace the person may (his call, 2026-12-10).
+	// It makes any workspace the person may (his call, 2026-12-10).
 	if g.Direct() {
 		return true
 	}
@@ -737,8 +736,7 @@ const applyNotSandbox = "this workspace works in your folder as it is, not in an
 
 // applyWorkspace serves POST /api/v0/workspaces/{id}/apply: put the workspace's
 // unapplied changes into the person's folder, up to the body's turn or the
-// workspace's head turn. An API key, or a Direct turn's token as mayApply
-// says; a Copy turn's never.
+// workspace's head turn. Who may is the caller's key's to say, at the door.
 func (a *API) applyWorkspace(w http.ResponseWriter, r *http.Request, id string) {
 	if a.cfg.Queue == nil {
 		writeError(w, http.StatusNotFound, noTurns)
@@ -864,7 +862,7 @@ func decodeOptional[T any](w http.ResponseWriter, r *http.Request, refusal strin
 
 // WorkspacesPage is a page of workspaces.
 type WorkspacesPage struct {
-	Workspaces []store.Workspace `json:"workspaces" doc:"Every workspace, newest first: for a turn token, those in its authority."`
+	Workspaces []store.Workspace `json:"workspaces" doc:"The workspaces the caller's key may read, newest first."`
 }
 
 // listWorkspaces serves GET /api/v0/workspaces: the workspaces the caller's
@@ -876,7 +874,7 @@ func (a *API) listWorkspaces(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Each workspace is asked of the caller's policy, on every session of it
-	// (read for the whole list at once), and of a turn token's reach.
+	// (read for the whole list at once).
 	{
 		c := callerOf(r)
 		sessions, err := a.cfg.Store.WorkspaceSessions()
@@ -896,17 +894,7 @@ func (a *API) listWorkspaces(w http.ResponseWriter, r *http.Request) {
 			if len(in) == 0 && !c.keepsIn("listWorkspaces", "") {
 				continue
 			}
-			reached, err := c.everywhere(), error(nil)
-			if !reached {
-				reached, err = c.reaches(run.InWorkspace(ids.WorkspaceID(x.ID)))
-			}
-			if err != nil {
-				a.internal(w)
-				return
-			}
-			if reached {
-				kept = append(kept, x)
-			}
+			kept = append(kept, x)
 		}
 		ws = kept
 	}
@@ -1019,13 +1007,8 @@ func (a *API) openSession(w http.ResponseWriter, r *http.Request, body SessionRe
 		wsID = home
 	}
 	if wsID != "" {
-		may, err := c.May("createSession", run.InWorkspace(wsID))
-		if err != nil {
-			a.internal(w)
-			return
-		}
-		if !may {
-			writeError(w, http.StatusForbidden, turnWorkspaceRefused)
+		// The session's turns put their edits there.
+		if !a.mayWorkIn(w, c, wsID, turnWorkspaceRefused) {
 			return
 		}
 	}
@@ -1354,8 +1337,8 @@ func (a *API) agentWorkspace(w http.ResponseWriter, r *http.Request, c *caller, 
 // on its machine (one folder, not made from a copy), so every direct
 // session of a folder shares one. With none, one is made, under an id from
 // the machine and the folder, so two sessions made at once make one. A
-// turn token opens it only within its reach: one it makes is checked by
-// workspaceAuthority, one it finds as any named workspace is. false once it
+// turn token opens it only where its edits may land: one it makes is checked by
+// workspaceAuthority, one it finds as any named workspace is (worksIn). false once it
 // has answered why not.
 func (a *API) folderDirectWorkspace(w http.ResponseWriter, r *http.Request, c *caller, p sessionPlace) (string, bool) {
 	all, err := a.cfg.Store.Workspaces()
@@ -1371,13 +1354,7 @@ func (a *API) folderDirectWorkspace(w http.ResponseWriter, r *http.Request, c *c
 		}
 	}
 	if found != "" {
-		may, err := c.May("createSession", run.InWorkspace(ids.WorkspaceID(found)))
-		if err != nil {
-			a.internal(w)
-			return "", false
-		}
-		if !may {
-			writeError(w, http.StatusForbidden, turnWorkspaceRefused)
+		if !a.mayWorkIn(w, c, ids.WorkspaceID(found), turnWorkspaceRefused) {
 			return "", false
 		}
 		if p.plan != nil {
@@ -1420,8 +1397,8 @@ func (a *API) folderDirectWorkspace(w http.ResponseWriter, r *http.Request, c *c
 // and machine. A typed folder is checked on its machine first, as a
 // folder.check machine action checks one, under the request's key: until it
 // is registered this answers 202 with the check, and the same request sent
-// again finds it. A turn token types a folder only where its reach is the
-// whole machine. false once it has answered.
+// again finds it. Only a turn that works in the folder as it is types a folder
+// (agentLimits.machines). false once it has answered.
 func (a *API) folderPlace(w http.ResponseWriter, r *http.Request, c *caller, body SessionRequest) (sessionPlace, bool) {
 	if body.Folder == "" {
 		machine := body.Machine
@@ -1469,7 +1446,6 @@ func (a *API) folderPlace(w http.ResponseWriter, r *http.Request, c *caller, bod
 // Refusals of an asked or review session. Fixed wording.
 const (
 	reviewsBad       = "reviews must be a turn id, or changes for your own workspace's unapplied set"
-	reviewsUnread    = "review_turn reviews only a turn you may read yourself: its reviewer may read the same turn and nothing more"
 	reviewsChangesBy = "reviews changes names your own workspace's unapplied set, so only an agent's turn token may send it"
 )
 
@@ -1521,15 +1497,6 @@ func (a *API) sessionReviews(w http.ResponseWriter, c *caller, reviews string) (
 	// The review reads the turn: the caller's policy decides getTurn on its
 	// session.
 	if !c.decideIn(a, w, "getTurn", s) {
-		return "", "", false
-	}
-	may, err := c.May("getTurn", run.InSession(s))
-	if err != nil {
-		a.internal(w)
-		return "", "", false
-	}
-	if !may {
-		writeError(w, http.StatusForbidden, reviewsUnread)
 		return "", "", false
 	}
 	return reviews, "", true

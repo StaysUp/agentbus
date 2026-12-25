@@ -155,7 +155,7 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A turn token asks: its checks (tokens.go) verify the session is in its
-	// reach, and name the asking turn.
+	// branch, and name the asking turn.
 	links, ok := who.limits.ask(a, w, &body)
 	if !ok {
 		return

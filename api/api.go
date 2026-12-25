@@ -515,8 +515,8 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // of one job (jobs/tokens.go), to the grant built from that job
 // (jobs.TurnGrant): its owner, its mode and its place in its request tree,
 // with the chain of the key it acts with. Each chain is read by the one call
-// that says the token is live (queue.Chain), once per request, and every decision after reads it in memory. Its reach the door
-// works out (authority.go). ok is false for any other token. This is the one
+// that says the token is live (queue.Chain), once per request, and every
+// decision after reads it in memory. ok is false for any other token. This is the one
 // place a token becomes a grant; everything after reads the grant.
 func (a *API) authorized(r *http.Request) (g run.Grant, ok bool) {
 	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -535,14 +535,13 @@ func (a *API) authorized(r *http.Request) (g run.Grant, ok bool) {
 	if a.cfg.RunnerTokens != nil {
 		if g, ok = a.cfg.RunnerTokens(got); ok {
 			// A turn's chain is the one it started with (queue.Chain), so a
-			// narrowing of its agent's key reaches its next turn. What its
-			// mode takes away is the last link.
+			// narrowing of its agent's key reaches its next turn.
 			if a.cfg.Keys != nil {
 				chain, err := a.cfg.Keys.Chain(queue.DefaultTeam, g.Turn)
 				if err != nil {
 					return run.Grant{}, false
 				}
-				g.Chain = policy.Under(chain, g.Policy)
+				g.Chain = chain
 			}
 			return g, true
 		}
@@ -588,7 +587,7 @@ type Error struct {
 	On     string   `json:"on,omitempty" doc:"On a 403 a policy gave: the object it was asked on, Type::name. Absent for an action on no typed object."`
 	Rule   string   `json:"rule,omitempty" doc:"On a 403 a policy gave: the line that refused, with the key that holds it, such as key_ab12 forbid send."`
 	Side   string   `json:"side,omitempty" doc:"On a 403 a policy gave: asker, a key acting for itself or a turn asking for a turn; agent, a turn's own action."`
-	Chain  []string `json:"chain,omitempty" doc:"On a 403 a policy gave: the acting key, then each key above it. A Copy turn's starts with mode_copy, what its mode takes away."`
+	Chain  []string `json:"chain,omitempty" doc:"On a 403 a policy gave: the acting key, then each key above it."`
 }
 
 // StoreMismatch is the 409 for a cursor of another store.
@@ -764,24 +763,15 @@ func (a *API) sessions(w http.ResponseWriter, r *http.Request) {
 		a.internal(w)
 		return
 	}
-	// Each session is asked of the caller's policy (listSessions on it), and
-	// of a turn token's reach (O2.3). A page may hold fewer than limit;
-	// NextBefore still steps to the next.
-	{
-		c := callerOf(r)
-		kept := snap.Sessions[:0]
-		for _, s := range snap.Sessions {
-			in, err := c.keeps("listSessions", policy.Named("Session", s.ID), run.InSession(s.ID))
-			if err != nil {
-				a.internal(w)
-				return
-			}
-			if in {
-				kept = append(kept, s)
-			}
+	// Each session is asked of the caller's policy (listSessions on it). A page
+	// may hold fewer than limit; NextBefore still steps to the next.
+	c, kept := callerOf(r), snap.Sessions[:0]
+	for _, s := range snap.Sessions {
+		if c.keepsIn("listSessions", s.ID) {
+			kept = append(kept, s)
 		}
-		snap.Sessions = kept
 	}
+	snap.Sessions = kept
 	writeJSON(w, http.StatusOK, snap)
 }
 

@@ -684,6 +684,16 @@ func may(chain []policy.Link) string {
 	return strings.Join(out, "\n")
 }
 
+// in073 is chain as 0.7.3, the release this upgrades to, held a turn to it in a
+// room of mode: with permissions taken from a turn in a copy. 0.7.4 takes that
+// out, and its own upgrade writes it on the keys.
+func in073(chain []policy.Link, mode policy.Policy) []policy.Link {
+	if mode.Mode == policy.Direct {
+		return chain
+	}
+	return append(slices.Clone(chain), policy.Link{Key: "mode", Spec: &policy.Spec{Forbid: []policy.Rule{{Action: "permissions"}}}})
+}
+
 // had is what 0.7.2 let one with mode do: a key of the person's, and a turn of a
 // Direct agent, everything (run/grant.go then: ActKeys and ActAdmin were
 // Direct's); a Copy or Sandbox turn, all but what is at permissions.
@@ -738,7 +748,7 @@ func TestNobodyMayDoLessOrMoreThanBefore(t *testing.T) {
 					if k.Agent != "claude" && !policy.Of(room).Within(policy.Of(m)) {
 						continue
 					}
-					if got := may(policy.Under(chain, policy.Of(room))); got != had(room) {
+					if got := may(in073(chain, policy.Of(room))); got != had(room) {
 						t.Errorf("a %s turn of %s may do\n%s\nwant\n%s", room, k.Name, got, had(room))
 					}
 				}
@@ -746,7 +756,7 @@ func TestNobodyMayDoLessOrMoreThanBefore(t *testing.T) {
 					t.Errorf("the key of %s, %s, holds\n%s\nwant everything", k.Name, m, may(chain))
 				}
 				for action, level := range policy.Actions() {
-					if level == policy.Permissions && m != "" && m != policy.Direct && policy.Decide(policy.Under(chain, policy.Of(m)), policy.Ask{Action: action}).Allow {
+					if level == policy.Permissions && m != "" && m != policy.Direct && policy.Decide(in073(chain, policy.Of(m)), policy.Ask{Action: action}).Allow {
 						t.Errorf("a turn of %s, a %s agent, may %s", k.Name, m, action)
 					}
 				}

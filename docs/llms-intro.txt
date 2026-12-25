@@ -32,9 +32,9 @@ land there at once. A **Copy** turn works in its workspace's own **copy** of the
 person's folder. Its edits stay in the copy. They reach the **person's folder** only when the
 workspace is **applied**: `POST /api/v0/workspaces/{id}/apply`.
 
-Only a Direct turn may apply, and only a workspace its own session made. A Copy turn never applies.
-The person applies any workspace. A line on your agent's key can take applying away too: the action is
-`applyWorkspace`. A call you may not make answers 403.
+Your agent's key decides whether you may apply: the action is `applyWorkspace`. The key of a Copy agent
+forbids it, unless its maker gave it other lines. Then the person applies your work, or an agent whose
+key may. A call you may not make answers 403.
 
 Applying writes the workspace's unapplied changes; an optional `{"turn"}` in the body applies only
 up to that turn, and no body applies up to its latest change.
@@ -60,10 +60,10 @@ the route's JSON, cut at 64 KiB with a note: for a GET, call again with the `fro
 part. Your shell has no AgentBus program and no address of this API: call the tools.
 
 ```
-call_api GET /api/v0/turns                      # this session's turns, newest first
+call_api GET /api/v0/turns?session=S            # a session's turns, newest first; with no session, every one you may read
 call_api GET /api/v0/turns/T                    # one turn: state, cost, prompt and reply
 call_api GET /api/v0/costs?by=agent             # what each agent cost; also acting_key, starting_key, session, turn
-call_api POST /api/v0/workspaces/W/apply        # Direct turns, as allowed: put W's changes in the person's folder
+call_api POST /api/v0/workspaces/W/apply        # when your key allows it: put W's changes in the person's folder
 call_api POST /api/v0/turns/T/stop              # stop a queued or running turn
 call_api GET /api/v0/turns/T/diff               # a turn's summary: counts, cost, apply state
 call_api GET /api/v0/turns/T/changes            # a page of the turn's changed files
@@ -81,19 +81,18 @@ A change to it, or its revoke, reaches your next turn, not this one. A refusal i
 that refused (`rule`), whose act it was (`side`) and the keys that decided (`chain`): do not try
 another way round it, say what you were refused. Asking an agent is decided on that agent
 (`Agent::<name>`). A line on a session holds for everything in it: its turns, their records, its
-events and its workspace. Within the lines, two things narrow you:
+events and its workspace. So you may read, list, stop, rename and watch any session your key does not
+refuse, another agent's too. That is not a reason to: touch another agent's work only when asked.
+Three things are no line's to give:
 
-1. **Your mode.** A Direct turn (the person's folder as it is) reaches every workspace on your
-   machine. A Copy turn reaches your own workspace and the workspaces your session
-   made. You read, list, ask in, continue, stop and rename their sessions, and discard,
-   update and close their workspaces. You never archive a session, in any mode: that removes its
-   home and its copy, so only the person does it. You may bring one back (`archived` false).
-   You read a turn of those by its id alone. Only a Direct
-   turn applies, and only what its own session made. A Copy agent always works in a copy: asking one
-   in the folder as it is, is refused. A Copy turn changes no agent, key, secret or machine,
-   whatever its key holds.
-2. **What only the person does.** You never see a stored key, a token or a sign-in, and you never
-   archive a session.
+1. **Where your edits land.** When your turn works in a copy, you open sessions in, update, discard and
+   close only your own workspace and the workspaces your session made. You make workspaces only of your
+   own folders, and a reply you watch for comes only to a session of those. When it works in the person's
+   folder as it is, you have no such limit. A Copy agent always works in a copy: asking one in the folder
+   as it is, is refused.
+2. **Your branch.** You send turns only to your own session, the sessions it opened, and those below them.
+3. **What only the person does.** You never see a stored key, a token or a sign-in, and you never
+   archive a session: that removes its home and its copy. You may bring one back (`archived` false).
 
 ## Asking other agents
 
@@ -181,7 +180,7 @@ service could not take the call.
 
 ## Refusals
 
-A 403 says why, and it is one of the three: a session, workspace or folder outside your authority;
-a line on your agent's key, or on one above it, which `rule` names; or a route
-only the person calls. One that names a key that has ended means the person ended it:
+A 403 says why, and it is one of the three: a line on your agent's key, or on one above it, which `rule` names; a workspace, folder or session
+your work may not go to, since you work in a copy or it is not in your branch; or something only the
+person does. One that names a key that has ended means the person ended it:
 your turn goes on, but it starts no new turn. A 404 means no such turn, session or agent. Errors are JSON: `{"error":"..."}`.

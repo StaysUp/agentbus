@@ -300,9 +300,9 @@ func TestCostsOfNoTurnAreOfWhatTheCallerMayRead(t *testing.T) {
 	wantCosts(t, "no poster", costsAs(t, e, noPoster.Key, "by=agent"), w+"=3/2 total=3/2")
 }
 
-// A Copy turn's reach holds for costs as it does for the lists: its own
-// workspace's sessions, and no other's.
-func TestACopyTurnReadsItsOwnCosts(t *testing.T) {
+// A turn in a copy reads the costs its key may, as every read: another session's
+// too, and no other key's by name.
+func TestACopyTurnReadsCostsAsItsKeyMay(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
@@ -313,8 +313,8 @@ func TestACopyTurnReadsItsOwnCosts(t *testing.T) {
 	costTurn{turn, mine, "key_x", agentKeyID(t, e, drafter), drafter}.start(t, e).reply(t, e, 0, "m", 1)
 	costTurn{id: "t_other", session: other}.start(t, e).reply(t, e, 0, "m", 50)
 	costTurn{id: "t_none"}.start(t, e).reply(t, e, 0, "m", 50)
-	wantCosts(t, "the turn's", costsAs(t, e, "tok_"+turn, "by=session"), mine+"=1/1 total=1/1")
-	wantCosts(t, "its own key's", costsAs(t, e, "tok_"+turn, "by=acting_key"), agentKeyID(t, e, drafter)+"=1/1 total=1/1")
+	wantCosts(t, "the turn's", costsAs(t, e, "tok_"+turn, "by=session"), "=50/1 "+other+"=50/1 "+mine+"=1/1 total=101/3")
+	wantCosts(t, "its own key's", costsAs(t, e, "tok_"+turn, "by=acting_key"), "=100/2 "+agentKeyID(t, e, drafter)+"=1/1 total=101/3")
 	if l := costsAs(t, e, token, "by=session"); *l.Total.CostUSD != 101 {
 		t.Errorf("the person's total: %s", costLine(l))
 	}

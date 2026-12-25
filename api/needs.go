@@ -25,7 +25,7 @@ type PackageNeeds struct {
 // SecretNeedNow is a package's secret need as it stands.
 type SecretNeedNow struct {
 	How string `json:"how" doc:"How a person gets the secret, in the package's own words."`
-	Met *bool  `json:"met,omitempty" doc:"The integration is added and has a secret its calls can use. Absent for a caller who may not know which secrets are set, such as a Copy turn."`
+	Met *bool  `json:"met,omitempty" doc:"The integration is added and has a secret its calls can use. Absent for a caller who may not know which secrets are set, one whose key forbids permissions, as a copy agent's does by default."`
 }
 
 // RunnerNeedNow is one runner need of a package as it stands.

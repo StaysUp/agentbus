@@ -83,7 +83,6 @@ var updateRoutes = []route{
 			"While an apply of the workspace runs, the ask is refused with 409: ask again once it ends. From the first ask until the turn ends, the workspace is not applied or previewed (409), since the merges are recorded only at the turn's end. " +
 			"A note in that call says which files came in, which have conflict markers and which were not written over. An apply refuses a file that was not written over, or whose content was replaced and saved, until a turn changes it. An ask still open when the agent ends is done then. Your turn's own changes never include the folder's: they are your edits before and after the merge, and a conflict you resolve counts as your edit. " +
 			"Between turns, POST /api/v0/workspaces/{id}/update does the same for a workspace with no turn running.",
-		at: atBody,
 		replies: []reply{ok(202, UpdateAsked{}, "The ask is recorded."),
 			fail(403, "Not an agent's turn token."),
 			fail(404, "This service keeps no queue."),

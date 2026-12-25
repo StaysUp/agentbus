@@ -5,7 +5,8 @@ each agent gets, logins and keys. The code and [SECURITY.md](../SECURITY.md) are
 
 ## The two modes
 
-Each agent has a mode. You choose it when you make the agent, and you can change it later. The
+Each agent has a mode. It says where the agent's edits land, and nothing else. What the agent may do
+in AgentBus is up to the lines on its key. You choose the mode when you make the agent, and you can change it later. The
 New agent dialog starts on Direct. There is no default: `POST /api/v0/agents` without `mode` is
 refused with 400. A session works the way its agent does: a Copy agent in a copy, a Direct agent
 in your folder.
@@ -32,7 +33,7 @@ limits below), so they do not get the role either.
 
 - **Direct.** The session works in your folder itself. It runs in a wall too, round that folder,
   unless the agent asks for none: see [The box](#the-box).
-  A Direct agent reaches what you reach. It may do what its own key may do. Each agent has one, made
+  It may do what its own key may do. Each agent has one, made
   with it, and it takes nothing away unless you say so: a Direct agent can then manage AgentBus as
   you can, its saved agents, keys, secrets and machines included. To let it do less, narrow its
   key: send `policy` with `POST /api/v0/agents`, or change it later with
@@ -42,8 +43,15 @@ limits below), so they do not get the role either.
   it asks for none, its turns then end failed.
 - **Copy.** The agent can only change its own copy; your code changes only through
   Apply. Several sessions can work on the same code at
-  once. A Copy agent acts only on its own work: it cannot change saved agents, keys, secrets or
-  machines, and it never applies.
+  once. A new Copy agent's key gets two lines: `forbid permissions` and `forbid applyWorkspace`. So
+  it cannot change saved agents, keys, secrets or machines, and it cannot apply. The reply to
+  `POST /api/v0/agents` shows them in `policy`. Send your own `policy`, or use a package that has one,
+  and the key gets only that. A Copy agent can read, stop and rename other sessions, unless its key
+  says no. It opens sessions in, updates, discards and closes only its own copy and the copies its
+  session made.
+- **Changing the mode.** From Direct to Copy, the key gets the two lines if it does not have them.
+  Agents and keys made below that key lose the same. From Copy to Direct, the key keeps every line.
+  Take them off with `PATCH /api/v0/keys/{id}`. The reply says so.
 
 No tool call waits for you, in either mode, and AgentBus reads no command to allow or refuse it. The
 box limits what a turn's commands can write. The lines on an agent's key limit what it does in
@@ -62,7 +70,7 @@ Copy keeps the agent's writes to its own copy. It does not hide your secrets: se
 | Home | yours | yours, with your setup |
 | Secrets | readable | readable |
 | The agent's writes reach your folder | at once | only through Review and Apply (Docker is a way past it) |
-| On AgentBus | anything you can do, unless its key says less; it applies only what its own session made | only its own work |
+| On AgentBus | what its key allows: by default, anything you can do | what its key allows: by default, no change of agents, keys, secrets or machines, and no apply |
 
 ## The box
 
@@ -268,8 +276,8 @@ A refused call answers 403 and says which key and which line refused it. The rec
 
 **Every agent has a key of its own**, made with it. Its turns act with that key, whoever asked, and
 what they make is below it. It has no value. To make an agent that may do less, send `policy` with
-`POST /api/v0/agents`; to change it later, `PATCH` the key its `key_id` names. Copy
-agents make no keys.
+`POST /api/v0/agents`; to change it later, `PATCH` the key its `key_id` names. A Copy
+agent makes no keys, unless you take `forbid permissions` off its key.
 
 Revoking a key ends it and every key and agent made below it, from their next use.
 `GET /api/v0/keys/{id}/made` lists them first. Apart from them it lists the turns that key asked for,

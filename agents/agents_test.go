@@ -35,9 +35,9 @@ func (n *noted) AddAgent(id string, data json.RawMessage, lines policy.Spec, c a
 	return n.Queue.AddAgent(id, data, lines, c)
 }
 
-func (n *noted) SetAgent(id string, data json.RawMessage, c agentrow.Change) error {
+func (n *noted) SetAgent(id string, data json.RawMessage, lose []policy.Rule, c agentrow.Change) error {
 	n.changes = append(n.changes, c)
-	return n.Queue.SetAgent(id, data, c)
+	return n.Queue.SetAgent(id, data, lose, c)
 }
 
 func (n *noted) RemoveAgent(id string, c agentrow.Change) error {
@@ -282,7 +282,7 @@ func TestStoredSandboxAgentIsCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := n.Queue.SetAgent(string(a.ID), row, agentrow.Change{}); err != nil {
+	if err := n.Queue.SetAgent(string(a.ID), row, nil, agentrow.Change{}); err != nil {
 		t.Fatal(err)
 	}
 	n.Close()

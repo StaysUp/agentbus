@@ -62,8 +62,8 @@ type IntegrationList struct {
 // IntegrationState is whether an integration is ready.
 type IntegrationState struct {
 	Ready     bool   `json:"ready" doc:"Its calls can go: all its package needs is met, such as its secret, and the last answer that says so, in the record, shows the service took it. That is the read of its tools when its secret was set, or any call since. With an MCP server and no such answer yet, it is not ready, and why says it has not been checked. One with no MCP server has nothing to check it with, so it is ready until a call shows otherwise."`
-	Why       string `json:"why,omitempty" doc:"When not ready: why, in words for the person, such as that its secret is not set, with how to get one, that a runner lacks what its package needs, that the service refused the token (401), could not be reached or has not been checked yet. A Copy turn, which may not know which secrets are set, reads the same words whatever the reason; one whose key lets it use the integration still learns how each of its calls ended."`
-	SecretSet *bool  `json:"secret_set,omitempty" doc:"Its secret is saved. Absent when it takes none, and for a Copy turn, which may not know which secrets are set."`
+	Why       string `json:"why,omitempty" doc:"When not ready: why, in words for the person, such as that its secret is not set, with how to get one, that a runner lacks what its package needs, that the service refused the token (401), could not be reached or has not been checked yet. A caller that may not know which secrets are set (its key forbids permissions, as a copy agent's does by default) reads the same words whatever the reason; one whose key lets it use the integration still learns how each of its calls ended."`
+	SecretSet *bool  `json:"secret_set,omitempty" doc:"Its secret is saved. Absent when it takes none, and for a caller that may not know which secrets are set."`
 }
 
 // IntegrationPackage is one integration a person can add.
@@ -112,7 +112,7 @@ type IntegrationFrom struct {
 const (
 	noIntegrations    = "this service keeps no integrations: it is not control"
 	noIntegration     = "no such integration"
-	integrationAuthor = "Adding one is createIntegration and removing one removeIntegration, both at permissions, on Integration::<name>: an ordinary line of the caller's key decides, for a turn as for an API key. A Copy turn holds no permissions."
+	integrationAuthor = "Adding one is createIntegration and removing one removeIntegration, both at permissions, on Integration::<name>: an ordinary line of the caller's key decides, for a turn as for an API key."
 	integrationDoc    = "An integration is another service an agent reaches through AgentBus's tools edge on control: its MCP server's tools, served as <integration>_<tool> beside AgentBus's own, and optionally paths of an HTTP API, and its git repositories for git itself, passed through as they are. " +
 		"It takes two steps: add it from its package (POST /api/v0/integrations), then set its secret (PUT /api/v0/secrets/integration/<name>). Its package fixes where its calls go: no request names an address, and a service at another address is another package. What it may reach is the service's to say, by the token's own rights: AgentBus copies none of that. Control adds the secret to each call: AgentBus gives it to no turn, and writes it to no event, log or file but its secret store. The service holds it too, and one that handed it back in a changed form would not be caught. Git's answers are passed on unread: a service that wrote the token into its own git answer would hand it to the turn. So add only a service you trust with it. " +
 		"Who may use it is each key's to say, by the action use on Integration::<name>, or a level on it; the integration holds no list of agents. Each tool, path and git request has a kind, from the package: read, write, send or delete, and is decided at that level, so a key that forbids send lists no sending tool and calls none. A key that names no line on it keeps what the key above it holds. A call is let through or refused at once, never held for a person, and a refusal is recorded as action.refused with the line. The rules in Settings decide none of it. " +
@@ -124,14 +124,13 @@ var (
 	integrationMissing = fail(http.StatusNotFound, noIntegrations+", or no integration has that name.")
 	integrationRoutes  = []route{
 		{method: "GET", path: "/api/v0/integrations", op: "listIntegrations", level: policy.Read, in: inNone,
-			at:      atNothing,
 			tag:     "Settings",
 			summary: "List integrations",
 			doc:     "The integrations control keeps, each with its tools and their kinds, its http form's paths, the name of its secret (never its value), the package it was made from, and whether it is ready or why not. packages are the ones not added yet, each with what it needs and how to get it. " + integrationDoc + "No body is read.",
 			replies: []reply{ok(200, IntegrationList{}, "The integrations."), badRequest, fail(404, noIntegrations)},
 			serve:   plain((*API).listIntegrations)},
 		{method: "GET", path: "/api/v0/integrations/{id}", op: "getIntegration", level: policy.Read, in: inNone,
-			at: atNothing, idDoc: "An integration's name, such as github. Another shape gets 404.",
+			idDoc:   "An integration's name, such as github. Another shape gets 404.",
 			tag:     "Settings",
 			summary: "Read an integration",
 			doc:     "One integration, with remote, when it has a git form: the path its git repositories are served at, which a turn joins to $AGENTBUS_URL. No body is read.",
@@ -169,21 +168,21 @@ var (
 		fail(http.StatusBadGateway, "The integration is not ready, such as with no secret set, and nothing was sent; or the service could not be reached. error says which.")}
 	integrationHTTPRoutes = []route{
 		{method: "GET", path: "/api/v0/integrations/{id}/http/{path}", op: "integrationGet", level: policy.Read, in: inNone, perCall: true,
-			at: atBody, idDoc: "An integration's name, such as github. Another shape gets 404.",
-			tag: "Service", summary: "Pass GET through an integration", doc: integrationHTTPDoc,
+			idDoc: "An integration's name, such as github. Another shape gets 404.",
+			tag:   "Service", summary: "Pass GET through an integration", doc: integrationHTTPDoc,
 			replies: integrationHTTPReplies, serve: (*API).integrationHTTP},
 		{method: "POST", path: "/api/v0/integrations/{id}/http/{path}", op: "integrationPost", level: policy.Read, in: inNone, perCall: true,
-			at: atBody, idDoc: "An integration's name, such as github. Another shape gets 404.",
-			tag: "Service", summary: "Pass POST through an integration", doc: integrationHTTPDoc,
+			idDoc: "An integration's name, such as github. Another shape gets 404.",
+			tag:   "Service", summary: "Pass POST through an integration", doc: integrationHTTPDoc,
 			body: map[string]any{}, bodyOpt: true,
 			replies: integrationHTTPReplies, serve: (*API).integrationHTTP},
 		{method: "GET", path: "/api/v0/integrations/{id}/git/{path}", op: "integrationGitGet", level: policy.Read, in: inNone, perCall: true,
-			at: atBody, idDoc: "An integration's name, such as github. Another shape gets 404.",
-			tag: "Service", summary: "Read an integration's git repository", doc: integrationGitDoc,
+			idDoc: "An integration's name, such as github. Another shape gets 404.",
+			tag:   "Service", summary: "Read an integration's git repository", doc: integrationGitDoc,
 			replies: integrationGitReplies, serve: (*API).integrationGit},
 		{method: "POST", path: "/api/v0/integrations/{id}/git/{path}", op: "integrationGitPost", level: policy.Read, in: inNone, perCall: true,
-			at: atBody, idDoc: "An integration's name, such as github. Another shape gets 404.",
-			tag: "Service", summary: "Fetch or push a repository", doc: integrationGitDoc,
+			idDoc: "An integration's name, such as github. Another shape gets 404.",
+			tag:   "Service", summary: "Fetch or push a repository", doc: integrationGitDoc,
 			body: map[string]any{}, bodyOpt: true,
 			replies: integrationGitReplies, serve: (*API).integrationGit},
 	}
@@ -316,8 +315,8 @@ func (a *API) addable(c *caller) []IntegrationPackage {
 }
 
 // seesSecrets says c may know which secrets are set: one whose policy lets it
-// list them (GET /api/v0/secrets), so a Copy turn is not told here
-// either.
+// list them (GET /api/v0/secrets), so one that
+// may not is not told here either.
 func seesSecrets(c *caller) bool { return c.Decide(policy.Ask{Action: "listSecrets"}).Allow }
 
 func shown(b bool) *bool { return &b }

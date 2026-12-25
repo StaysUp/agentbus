@@ -122,8 +122,9 @@ folder, or **Discard** drops them.
 ## Agents can run AgentBus too
 
 Everything the cockpit does goes through one API, and every agent gets it as a tool. An agent can
-start sessions, ask other agents, review their work, stop turns and read the record. A Direct agent
-can manage AgentBus as you can; Copy agents act only on their own work. So a
+start sessions, ask other agents, review their work, stop turns and read the record. What
+an agent may do there is what the lines on its key allow. A new Direct agent can manage AgentBus as
+you can. A new Copy agent changes no keys, agents or secrets, and applies nothing. So a
 coordinator agent can run a team of agents, and the cockpit is where you watch, not where you have
 to be.
 

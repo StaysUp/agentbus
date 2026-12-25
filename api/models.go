@@ -64,7 +64,6 @@ var modelsRoute = route{method: "GET", path: "/api/v0/harnesses/{id}/models", op
 	query: []param{{name: "access", required: true, doc: "subscription, openrouter, api or a provider (xai). Required."},
 		{name: "refresh", doc: "true fetches the list again now, rather than the one kept within the hour. A plan's list comes from the runners' reports or a fixed list, which refresh does not change."}},
 	replies: []reply{ok(200, ModelList{}, "The models, or none with why."), fail(400, "No access was named."), fail(404, "No such harness, or it offers no such access.")},
-	at:      atNothing,
 	serve:   (*API).listModels}
 
 // outsideLimit bounds what control asks a service outside while a person

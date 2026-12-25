@@ -11,7 +11,7 @@ package api
 //     (workspaceAuthority): a Copy turn names only folders its own
 //     workspace holds, which these are.
 //   - agent: the saved agent the workspace is for. Its mode is the default,
-//     narrowed to the caller's policy (policy.Within); a mode sent with it
+//     narrowed to the caller's (policy.Within); a mode sent with it
 //     may only narrow the agent's.
 
 import (
@@ -24,7 +24,6 @@ import (
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
-	"github.com/staysup/agentbus/run"
 )
 
 // Refusals of folders_of and agent. Fixed wording.
@@ -33,7 +32,6 @@ const (
 	foldersOfWithOthers = "send folders_of, or folder, folder_ref, folders or from, not both"
 	foldersOfNoOwn      = "folders_of needs workspace: only an agent's turn token may leave it out, for its own workspace"
 	foldersOfBad        = "folders_of.workspace must be a workspace id (ws_ and 16 hex digits)"
-	foldersOfOutside    = "a turn token makes a workspace only of the folders of a workspace in its authority"
 	foldersOfMissing    = "folders_of names no workspace"
 	foldersOfEmpty      = "folders_of names a workspace with no folder"
 	foldersOfMachine    = "machine must be the machine of the workspace named in folders_of, or left out"
@@ -67,13 +65,8 @@ func (a *API) foldersOf(w http.ResponseWriter, r *http.Request, body *WorkspaceR
 		writeError(w, http.StatusBadRequest, foldersOfBad)
 		return false
 	}
-	may, err := c.May("getWorkspace", run.InWorkspace(src))
-	if err != nil {
-		a.internal(w)
-		return false
-	}
-	if !may {
-		writeError(w, http.StatusForbidden, foldersOfOutside)
+	// Its folders are read off it.
+	if !a.decideWorkspace(w, c, "getWorkspace", src) {
 		return false
 	}
 	ws, found, err := a.cfg.Store.Workspace(src)

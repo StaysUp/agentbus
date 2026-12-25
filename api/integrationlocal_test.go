@@ -56,11 +56,11 @@ func TestALocalServerNeedsATurn(t *testing.T) {
 		t.Fatalf("a key, before: %v, %d calls, %s", got, len(calls), says(token))
 	}
 	// A turn where the server is not running: listed without it, and on the record.
-	if got := listedUse(t, e, mcpWriteTok); len(got) != 0 || len(calls) != 1 || calls[0].Tool != "" || turns[0] != "t_1" || limits[0] != localToolsLimit {
+	if got := listedUse(t, e, mcpWriteTok); len(got) != 0 || len(calls) != 1 || calls[0].Tool != "" || turns[0] != "t_copy" || limits[0] != localToolsLimit {
 		t.Fatalf("no server: %v, %+v by %v, limits %v", got, calls, turns, limits)
 	}
 	evs := intEvents(t, e, event.IntegrationRequested, event.IntegrationCompleted)
-	if len(evs) != 2 || evs[1].Turn != "t_1" || !strings.Contains(evs[1].Error, "nothing answered at "+srv.URL+"/mcp on the runner far") {
+	if len(evs) != 2 || evs[1].Turn != "t_copy" || !strings.Contains(evs[1].Error, "nothing answered at "+srv.URL+"/mcp on the runner far") {
 		t.Fatalf("recorded %+v", evs)
 	}
 	down = false

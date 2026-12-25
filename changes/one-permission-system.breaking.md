@@ -15,9 +15,8 @@
   the same wall. A request with `"mode": "sandbox"` gets 400.
 - **In the box each tool's own permission checks are off.** The box is the
   limit. Before, a Sandbox turn kept them on.
-- **Agents may apply is gone.** A Direct agent applies only the copies its own
-  session made, as with that switch off. The line `forbid applyWorkspace` on its
-  key stops that too.
+- **Agents may apply is gone.** A line on an agent's key says it now:
+  `forbid applyWorkspace`.
 - **Three settings stay and have no route:** `home_files`, the history budget
   and the minutes before a copy is put away. They keep the values you set. To
   change one, do it before you upgrade.

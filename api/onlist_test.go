@@ -37,8 +37,8 @@ func TestListOns(t *testing.T) {
 		}
 		return on.ID
 	}
-	outside := register("t_x", "s_other", queue.Maker{})                               // the owner's, outside the agent's reach
-	inReach := register("t_y", "s_mine", queue.Maker{})                                // the owner's, in its reach
+	outside := register("t_x", "s_other", queue.Maker{})                               // the owner's, of another workspace
+	inReach := register("t_y", "s_mine", queue.Maker{})                                // the owner's, of the agent's workspace
 	own := register("t_z", "s_other", queue.Maker{Session: "s_asker", Turn: "t_copy"}) // the agent's own, delivering outside
 	gone := register("t_w", "s_mine", queue.Maker{})                                   // removed: not listed
 	if err := q.RemoveOn(queue.DefaultTeam, gone); err != nil {
@@ -64,14 +64,14 @@ func TestListOns(t *testing.T) {
 	}
 	list(token, "", outside, inReach, own)
 	list(token, "?session=s_mine", inReach)
-	list("abr_copy", "", inReach, own)
-	list("abr_copy", "?session=s_other", own)
+	list("abr_copy", "", outside, inReach, own)
+	list("abr_copy", "?session=s_other", outside, own)
 	list("abr_copy", "?session=s_e")
 	// Who registered it is shown; the owner's names no turn.
 	code, out := callAs(t, e, "abr_copy", "GET", "/api/v0/ons?session=s_other", "")
 	var l OnList
-	if code != http.StatusOK || json.Unmarshal([]byte(out), &l) != nil || len(l.Ons) != 1 || l.Ons[0].By == nil ||
-		l.Ons[0].By.Turn != "t_copy" || l.Ons[0].By.Session != "s_asker" || l.Ons[0].Turn != "t_z" {
+	if code != http.StatusOK || json.Unmarshal([]byte(out), &l) != nil || len(l.Ons) != 2 || l.Ons[0].By != nil || l.Ons[1].By == nil ||
+		l.Ons[1].By.Turn != "t_copy" || l.Ons[1].By.Session != "s_asker" || l.Ons[1].Turn != "t_z" {
 		t.Errorf("the agent's own on: %d %s", code, out)
 	}
 	for _, query := range []string{"?session=", "?session=s_mine&session=s_other"} {
@@ -79,13 +79,12 @@ func TestListOns(t *testing.T) {
 			t.Errorf("GET /api/v0/ons%s: %d %s, want 400", query, code, out)
 		}
 	}
-	// The list is what DELETE allows: an on delivering in reach goes, one
-	// outside it, another's, does not.
-	if code, out := callAs(t, e, "abr_copy", "DELETE", "/api/v0/ons/"+outside, ""); code != http.StatusForbidden {
-		t.Errorf("remove an on outside the reach: %d %s, want 403", code, out)
-	}
-	if code, out := callAs(t, e, "abr_copy", "DELETE", "/api/v0/ons/"+inReach, ""); code != http.StatusNoContent {
-		t.Errorf("remove an on delivering in reach: %d %s, want 204", code, out)
+	// The list is what DELETE allows: whatever the caller's key does, in its own
+	// workspace or not.
+	for _, id := range []string{outside, inReach} {
+		if code, out := callAs(t, e, "abr_copy", "DELETE", "/api/v0/ons/"+id, ""); code != http.StatusNoContent {
+			t.Errorf("remove an on: %d %s, want 204", code, out)
+		}
 	}
 	list("abr_copy", "", own)
 }

@@ -10,20 +10,18 @@ import (
 )
 
 // 0.6.15 step 2: one function builds a turn's grant from its job, and the
-// job's mode decides it. How far it may apply follows from that mode
-// (settings.MayApply).
+// job's mode is where its edits land.
 func TestTurnGrantModeIsTheJobs(t *testing.T) {
 	for _, c := range []struct {
-		name      string
-		spec      queue.Spec
-		mode      string
-		wall      string
-		madeApply bool // may apply a copy its session made; one it did not, no turn may
+		name string
+		spec queue.Spec
+		mode string
+		wall string
 	}{
-		{"direct", queue.Spec{Folder: "/x"}, settings.ModeDirect, queue.WallCopy, true},
-		{"direct, no box", queue.Spec{Folder: "/x", AgentBox: policy.BoxNone}, settings.ModeDirect, "", true},
-		{"copy", queue.Spec{Folder: "/x", Isolate: true}, settings.ModeCopy, queue.WallCopy, false},
-		{"worktree", queue.Spec{RepoRef: "fld_0123456789abcdef"}, settings.ModeCopy, queue.WallCopy, false},
+		{"direct", queue.Spec{Folder: "/x"}, settings.ModeDirect, queue.WallCopy},
+		{"direct, no box", queue.Spec{Folder: "/x", AgentBox: policy.BoxNone}, settings.ModeDirect, ""},
+		{"copy", queue.Spec{Folder: "/x", Isolate: true}, settings.ModeCopy, queue.WallCopy},
+		{"worktree", queue.Spec{RepoRef: "fld_0123456789abcdef"}, settings.ModeCopy, queue.WallCopy},
 	} {
 		j := queue.Job{Kind: queue.KindTurn, Session: "s1", Turn: "t_1", Tree: "s0", Owner: "own_0123456789abcdef", Spec: c.spec,
 			Links: queue.Links{Chain: &queue.Chain{Depth: 2}}}
@@ -34,14 +32,8 @@ func TestTurnGrantModeIsTheJobs(t *testing.T) {
 		if w := queue.WallOf(j.Kind, j.Spec); w != c.wall {
 			t.Errorf("%s: wall %q, want %q", c.name, w, c.wall)
 		}
-		if settings.MayApply(g.Policy.Mode, false) {
-			t.Errorf("%s: may apply a copy its session did not make", c.name)
-		}
-		if got := settings.MayApply(g.Policy.Mode, true); got != c.madeApply {
-			t.Errorf("%s: may apply its own copy: %v, want %v", c.name, got, c.madeApply)
-		}
 		if g.Owner != ids.OwnerID("own_0123456789abcdef") || g.Session != "s1" || g.Turn != "t_1" || g.Root != "s0" || g.Depth != 2 ||
-			g.Chain != nil || g.Reach != nil {
+			g.Chain != nil {
 			t.Errorf("%s: grant %+v", c.name, g)
 		}
 	}

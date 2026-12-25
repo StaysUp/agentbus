@@ -579,8 +579,8 @@ func TestKeyValuesStayOutOfListRecordAndFiles(t *testing.T) {
 
 // Every key names the key that made it: the one the request came with, or, for a
 // turn's, its agent's key, and then the turn too. With no policy asked it holds
-// no line of its own, so it keeps every line above it. A Copy turn makes no key:
-// createKey is at permissions, which its mode takes away.
+// no line of its own, so it keeps every line above it. A turn whose
+// agent works in a copy makes no key: its own forbids permissions.
 func TestKeysNameTheirMaker(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -609,7 +609,7 @@ func TestKeysNameTheirMaker(t *testing.T) {
 			t.Errorf("a key asked for with no policy holds %+v, want nothing of its own", k.Policy)
 		}
 	}
-	if code, raw := with(t, e, "tok_copy", "POST", "/api/v0/keys", `{"name":"by copy"}`); code != http.StatusForbidden || !strings.Contains(raw, "mode_copy forbid permissions") {
+	if code, raw := with(t, e, "tok_copy", "POST", "/api/v0/keys", `{"name":"by copy"}`); code != http.StatusForbidden || !strings.Contains(raw, "key_copy forbid permissions") {
 		t.Fatalf("a Copy turn makes a key: %d %s", code, raw)
 	}
 }
@@ -1273,6 +1273,11 @@ func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
 				e.api.cfg.RunnerTokens = fakeTurns(e.store, map[string]run.Grant{
 					"tok_mcp": {Session: sid, Turn: j.Turn, Root: sid, Policy: policy.Of(policy.Copy)},
 				})
+				// Its agent's key takes the lines of an agent in a copy.
+				agent := j.Spec.AgentKey
+				if code, raw := with(t, e, token, "PATCH", "/api/v0/keys/"+agent, `{"version":1,"policy":{"forbid":[{"action":"permissions"}]}}`); code != http.StatusOK {
+					t.Fatalf("narrow the agent's key: %d %s", code, raw)
+				}
 				before := e.store.Last()
 				rec := serveHooked(t, e, "tok_mcp", "POST", "/api/v0/mcp", tc.rpcBody, nil,
 					func() {

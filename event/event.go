@@ -639,7 +639,7 @@ type Event struct {
 	PolicySide string `json:"policy_side,omitempty" doc:"On action.refused: asker, a key acting for itself or a turn asking for a turn; agent, a turn's own action."`
 	// Repeats is, on action.refused, how many like it were not recorded.
 	Repeats     int      `json:"repeats,omitempty" doc:"On action.refused: how many refusals of the same caller, action, object and line were not recorded since the one before, each within a minute of a recorded one. Absent for none. A restart of the service, or more than 1,024 different refusals at a time, can lose a count."`
-	PolicyChain []string `json:"policy_chain,omitempty" doc:"On action.refused: the keys that decided, the acting key first, then each key above it. A Copy turn's starts with mode_copy: what its mode takes away."`
+	PolicyChain []string `json:"policy_chain,omitempty" doc:"On action.refused: the keys that decided, the acting key first, then each key above it. In a record from 0.7.3, a Copy turn's starts with mode_copy, what its mode took away then."`
 	// Approval, Commands and Rules, on approval.requested and approval.decided,
 	// which only releases before 0.7.4 wrote. Approval is the held reply's id,
 	// the same on both. Commands and Rules are on the request only.
@@ -813,10 +813,9 @@ type Event struct {
 	// unapplied.
 	Asked bool `json:"asked,omitempty" doc:"On workspace.created: true for a workspace AgentBus made for an asked agent whose mode was narrower than its asker's workspace (ask_agent, review_turn). Its copy is put away when a turn of it ends with nothing left to apply; with changes it stays until they are applied or discarded."`
 	// ReviewsTurn and ReviewsWorkspace, on session.created of a review
-	// session: the one turn, or the one workspace's unapplied set, its turns
-	// may read beyond their own reach.
-	ReviewsTurn      string `json:"reviews_turn,omitempty" doc:"On session.created of a review session: the turn it reviews. Its turns may read that turn (GET /api/v0/turns/{id}, its diff, changes and record), and nothing else of the asker's beyond their own reach."`
-	ReviewsWorkspace string `json:"reviews_workspace,omitempty" doc:"On session.created of a review session with no turn: the workspace whose unapplied set it reviews. Its turns may read that workspace's changes (GET /api/v0/workspaces/{id}/changes), and nothing else of it beyond their own reach."`
+	// session: the one turn, or the one workspace's unapplied set.
+	ReviewsTurn      string `json:"reviews_turn,omitempty" doc:"On session.created of a review session: the turn it reviews."`
+	ReviewsWorkspace string `json:"reviews_workspace,omitempty" doc:"On session.created of a review session with no turn: the workspace whose unapplied set it reviews."`
 	// AgentID, Access and KeyEnv, on a run's turn.started and run.started:
 	// the saved agent the run started, how it reaches its model, and for an
 	// OpenRouter agent the name of the variable that holds its key. Never

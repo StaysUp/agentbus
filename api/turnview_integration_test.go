@@ -14,9 +14,9 @@ import (
 	"github.com/staysup/agentbus/store"
 )
 
-// A turn token reads any turn of its request tree by the turn id alone, as
-// the person does: the baseline's 404 for another session's turn without
-// ?session= is gone. A turn outside the tree is refused, by id or by query.
+// A turn token reads any turn its key may by the turn id alone, as the person
+// does, in its request tree or not. One named with a session it is not of is
+// not found.
 func TestTurnTokenReadsTreeTurnsByID(t *testing.T) {
 	t.Parallel()
 	e, dir := askEnv(t)
@@ -30,8 +30,8 @@ func TestTurnTokenReadsTreeTurnsByID(t *testing.T) {
 	q := startTurn(t, e, `{"session":"`+qsess+`","agent":"claude","prompt":"outside"}`)
 	tokenOf(t, dir, "outside")
 	// The asked child runs after the asker's turn ends (the workspace lane). Its
-	// own token reads the turns of its tree (the parent's) by id, reaches nothing
-	// outside it, and gets 404 for an unknown id.
+	// own token reads the parent's turns by id, and those of another
+	// tree, and gets 404 for an unknown id.
 	release(dir, "parent")
 	ctok := tokenOf(t, dir, "child")
 	for _, tc := range []struct {
@@ -40,9 +40,9 @@ func TestTurnTokenReadsTreeTurnsByID(t *testing.T) {
 	}{
 		{"/api/v0/turns/" + p.Turn, 200},
 		{"/api/v0/turns/" + p.Turn + "/diff", 200},
-		{"/api/v0/turns/" + q.Turn, 403},
-		{"/api/v0/turns/" + q.Turn + "/diff", 403},
-		{"/api/v0/turns/" + p.Turn + "?session=" + q.Session, 403},
+		{"/api/v0/turns/" + q.Turn, 200},
+		{"/api/v0/turns/" + q.Turn + "/diff", 200},
+		{"/api/v0/turns/" + p.Turn + "?session=" + q.Session, 404},
 		{"/api/v0/turns/t_0000000000000000", 404},
 	} {
 		if code, out := as(t, e, ctok, "GET", tc.path, ""); code != tc.want {

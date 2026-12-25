@@ -338,9 +338,7 @@ func TestTurnDiffAndApply(t *testing.T) {
 		t.Fatalf("a refused apply wrote a.txt: %q", read("a.txt"))
 	}
 
-	// Resolved, and applied by the person. A Copy turn never applies, and a
-	// Direct turn applies only a copy its session made (0.6.15: how far its mode
-	// reaches), so neither lands this one.
+	// Resolved, and applied by the person.
 	os.WriteFile(filepath.Join(folder, "a.txt"), []byte("one\nTWO\n"), 0o644)
 	nextHold := func(session string) Started {
 		t.Helper()
@@ -348,14 +346,8 @@ func TestTurnDiffAndApply(t *testing.T) {
 		return startTurn(t, e, `{"agent":"claude","session":"`+session+`","prompt":"hold"}`)
 	}
 	ws := wsOfTurn(t, e, first.Turn)
-	nextHold(e.newSession(t, t.TempDir(), false))
-	if code, out := as(t, e, tokenOf(t, dir, "hold"), "POST", "/api/v0/workspaces/"+ws+"/apply", `{"turn":"`+second.Turn+`"}`); code != 403 || !strings.Contains(out, turnApplyOthers) {
-		t.Fatalf("a Direct turn's apply of a copy its session did not make: %d %s", code, out)
-	}
 	third := nextHold(first.Session)
-	if code, out := as(t, e, tokenOf(t, dir, "hold"), "POST", "/api/v0/workspaces/"+ws+"/apply", `{"turn":"`+second.Turn+`"}`); code != 403 || !strings.Contains(out, turnApplyWalled) {
-		t.Fatalf("a Copy turn's apply: %d %s", code, out)
-	}
+	tokenOf(t, dir, "hold") // it runs
 	// apply is not in the workspace lane (it reads finished checkpoints and the
 	// folder, never the live copy), so an earlier turn's changes are applied
 	// while a turn of the workspace runs, at once.

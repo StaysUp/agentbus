@@ -292,7 +292,7 @@ func (a *API) toolServed(r *http.Request, name string, res toolResult) {
 
 // annotations are MCP's hints for what a tool changes, from the route's HTTP
 // method: a GET only reads. readOnly says so. destructiveHint is false for
-// every tool: whether a turn may apply is its key's and its mode's to say,
+// every tool: whether a turn may apply is its key's to say,
 // and an apply refuses a file the person changed. codex asks for approval
 // before a tool marked destructive, and a turn has nobody to ask: it refused
 // apply_turn with "MCP tool call requires approval, but approval policy is
