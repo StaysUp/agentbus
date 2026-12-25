@@ -94,7 +94,7 @@ var runnerRoutes = []route{
 			"A folder job (spec.folder) names a path a person typed for that machine: the runner checks it is a directory it can read, registers it, and answers its reference in result.folder_ref, or refused. " +
 			"The server never stores the path: it hands it out with the job from memory, so a job taken after the server restarted has none and is refused. A folder job no runner took within 15 seconds ends. " +
 			"Control never reads or writes a folder; it knows one by its reference, and file data goes through the blob store by the hash of its content.\n\n" +
-			"Close no longer hands out a cleanup (B14): archiving a session keeps its copy, so nothing removes one today. The cleanup stays for release, which will mark a copy for removal under its own guard.",
+			"Close no longer hands out a cleanup (B14): a removed session's files go by a remove job.",
 		body:    jobs.TakeRequest{Protocol: jobs.ProtocolVersion},
 		replies: []reply{ok(200, jobs.TakenWork{}, "A job, or a cleanup."), {status: 204, doc: "Nothing to do.", empty: true}, badRequest, noAttempt, storeFailed},
 		self:    true, serve: jobsRoute},

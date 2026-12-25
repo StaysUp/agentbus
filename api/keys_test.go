@@ -1012,13 +1012,13 @@ func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
 		}
 	})
 
-	t.Run("PATCH session archive and title writes neither", func(t *testing.T) {
+	t.Run("PATCH session title writes nothing", func(t *testing.T) {
 		e := newJobsEnv(t)
 		sid := seenSession(t, e)
 		gone := makeKeyAs(t, e, token, "patch-gone")
 		before := e.store.Last()
 		rec := serveHooked(t, e, gone.Key, "PATCH", "/api/v0/sessions/"+sid,
-			`{"archived":true,"title":"must not rename"}`, nil,
+			`{"title":"must not rename"}`, nil,
 			func() {
 				if code, raw := with(t, e, token, "DELETE", "/api/v0/keys/"+gone.ID, ""); code != http.StatusNoContent {
 					t.Fatalf("revoke: %d %s", code, raw)
@@ -1032,9 +1032,27 @@ func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, r := range recs {
-			if r.Kind == event.SessionArchived || r.Kind == event.SessionRenamed {
+			if r.Kind == event.SessionRenamed {
 				t.Fatalf("session mutated after revoke: %+v", r)
 			}
+		}
+	})
+
+	t.Run("DELETE session removes nothing", func(t *testing.T) {
+		e := newJobsEnv(t)
+		sid := seenSession(t, e)
+		gone := makeKeyAs(t, e, token, "delete-gone")
+		rec := serveHooked(t, e, gone.Key, "DELETE", "/api/v0/sessions/"+sid, "", nil,
+			func() {
+				if code, raw := with(t, e, token, "DELETE", "/api/v0/keys/"+gone.ID, ""); code != http.StatusNoContent {
+					t.Fatalf("revoke: %d %s", code, raw)
+				}
+			})
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("DELETE /api/v0/sessions: %d %s, want 401", rec.Code, rec.Body.String())
+		}
+		if _, removed, err := e.store.RemovedAt(sid); err != nil || removed {
+			t.Fatalf("the session was removed with a revoked key: %v %v", removed, err)
 		}
 	})
 
@@ -1548,6 +1566,7 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		return name
 	}
 	sMain := mkSess("s_main")
+	sGone := mkSess("s_gone")
 	sWatch := mkSess("s_watch")
 	sTarget := mkSess("s_target")
 	sStop := mkSess("s_stop")
@@ -1716,6 +1735,7 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		"POST /api/v0/sessions":                           {path: "/api/v0/sessions", body: `{"workspace":"` + wsBase + `","agent":"` + string(agRun.ID) + `"}`},
 		"DELETE /api/v0/sessions/{id}/messages/{message}": {path: "/api/v0/sessions/" + sMsg + "/messages/" + string(msgPending.Links.Message)},
 		"PATCH /api/v0/sessions/{id}":                     {path: "/api/v0/sessions/" + sMain, body: `{"title":"renamed"}`},
+		"DELETE /api/v0/sessions/{id}":                    {path: "/api/v0/sessions/" + sGone},
 		"POST /api/v0/agents":                             {path: "/api/v0/agents", body: `{"name":"Created Agent","harness":"claude","access":"subscription","mode":"copy"}`},
 		"PUT /api/v0/agents/{id}":                         {path: "/api/v0/agents/" + string(agEdit.ID), body: `{"name":"Edited Agent","harness":"claude","access":"subscription","mode":"copy"}`},
 		"DELETE /api/v0/agents/{id}":                      {path: "/api/v0/agents/" + string(agDel.ID)},

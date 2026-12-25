@@ -98,13 +98,9 @@ func TestSearchLeavesOutTheSearchingTurn(t *testing.T) {
 // in asked_integration_test.go; a review turn shows as an ordinary turn with no
 // verdict or findings field on it.
 
-// PATCH /sessions/{id} closed true is the retired close: it now archives the
-// session (B14) by recording a session.archived event. This
-// fixture's record is read here before any machine removes the copy: the session
-// stays resumable
-// and can still take a turn, archiving is never refused for a running turn,
-// and the default list hides it while archived=true still shows it.
-func TestCloseSession(t *testing.T) {
+// Removing a session stops its running turn, and the turn is stopped before the
+// machine takes its files.
+func TestRemoveSessionStopsItsTurn(t *testing.T) {
 	t.Parallel()
 	e, dir := askEnv(t)
 	ref, machine := e.folderRef(t, t.TempDir())
@@ -112,56 +108,20 @@ func TestCloseSession(t *testing.T) {
 	sess := e.makeSession(t, ws)
 	s := startTurn(t, e, `{"session":"`+sess+`","agent":"claude","prompt":"hold"}`)
 	tokenOf(t, dir, "hold")
-	// Archive while the turn is still running: what it removes goes once
-	// the turn ends, so it is never refused for busy work. closed:true maps to archive; the response
-	// says archived, not closed, and adds the title.
-	if code, out := as(t, e, token, "PATCH", "/api/v0/sessions/"+s.Session, `{"closed":true,"title":"Done"}`); code != 200 ||
-		!strings.Contains(out, `"archived":true`) || strings.Contains(out, `"closed":true`) || !strings.Contains(out, `"title":"Done"`) {
-		t.Fatalf("archive while a turn runs: %d %s", code, out)
+	var made SessionMade
+	if code := getJSON(t, e, "/api/v0/sessions/"+sess+"/made", &made); code != 200 || len(made.Running) != 1 || made.Running[0].Turn != s.Turn ||
+		len(made.Runners) != 1 || made.Runners[0].ID != machine {
+		t.Fatalf("made while a turn runs: %d %+v", code, made)
 	}
-	if !strings.HasSuffix(pwdOf(t, dir, "hold"), filepath.Join("sessions", ws)) {
-		t.Errorf("the copy is at %s, want it named after the workspace %s", pwdOf(t, dir, "hold"), ws)
+	if code, out := as(t, e, token, "DELETE", "/api/v0/sessions/"+sess, ""); code != 200 || !strings.Contains(out, `"stopped":["`+s.Turn+`"]`) {
+		t.Fatalf("remove while a turn runs: %d %s", code, out)
 	}
-	// The turn runs on and finishes normally: archiving did not stop it.
-	release(dir, "hold")
 	waitEnded(t, e, s.Turn)
-	// It is archived, not closed: the copy is intact and it stays resumable.
-	var one OneSession
-	if code := getJSON(t, e, "/api/v0/sessions/"+s.Session, &one); code != 200 || one.Session.ID != s.Session || one.Session.Copy == nil ||
-		one.Session.Copy.Kind != queue.WorkspaceCopy || one.Session.Copy.Name != ws || one.Session.Copy.Removed != nil ||
-		one.Session.Archived == nil || one.Session.Closed != nil || !one.Session.Resumable {
-		t.Fatalf("GET the archived session: %d %+v %+v", code, one.Session, one.Session.Copy)
+	var one OneTurn
+	if code := getJSON(t, e, "/api/v0/turns/"+s.Turn, &one); code != 200 || one.Turn.State != queue.TurnCanceled {
+		t.Errorf("the turn after its session's removal: %d %+v", code, one.Turn)
 	}
-	// The default list hides it; archived=true shows it, still with its copy.
-	// Each list read uses a fresh Snapshot: a reused one keeps a field the next
-	// response omits (archived is omitempty), which would hide a real change.
-	var hidden Snapshot
-	if code := getJSON(t, e, "/api/v0/sessions", &hidden); code != 200 || len(hidden.Sessions) != 0 {
-		t.Fatalf("default list hides the archived session: %d %+v", code, hidden.Sessions)
-	}
-	var shown Snapshot
-	if code := getJSON(t, e, "/api/v0/sessions?archived=true", &shown); code != 200 || len(shown.Sessions) != 1 ||
-		shown.Sessions[0].ID != s.Session || shown.Sessions[0].Archived == nil || !shown.Sessions[0].Resumable {
-		t.Fatalf("archived=true shows it: %d %+v", code, shown.Sessions)
-	}
-	// Un-archive is reversible: it puts the session back in the default list.
-	if code, out := as(t, e, token, "PATCH", "/api/v0/sessions/"+s.Session, `{"archived":false}`); code != 200 || strings.Contains(out, `"archived":true`) {
-		t.Fatalf("un-archive: %d %s", code, out)
-	}
-	var back Snapshot
-	if code := getJSON(t, e, "/api/v0/sessions", &back); code != 200 || len(back.Sessions) != 1 ||
-		back.Sessions[0].ID != s.Session || back.Sessions[0].Archived != nil {
-		t.Fatalf("default list shows the un-archived session: %d %+v", code, back.Sessions)
-	}
-	// An archived session still takes a turn (it brings the session back). Done
-	// last, as a new turn leaves the session open.
-	if code, out := as(t, e, token, "PATCH", "/api/v0/sessions/"+s.Session, `{"archived":true}`); code != 200 {
-		t.Fatalf("re-archive: %d %s", code, out)
-	}
-	if code, out := as(t, e, token, "POST", "/api/v0/turns", `{"agent":"claude","session":"`+s.Session+`","prompt":"more"}`); code/100 != 2 {
-		t.Errorf("a turn of an archived session: %d %s", code, out)
-	}
-	if code, out := as(t, e, token, "PATCH", "/api/v0/sessions/nobody", `{"closed":true}`); code != 404 {
-		t.Errorf("archive of no session: %d %s", code, out)
+	if code, out := as(t, e, token, "POST", "/api/v0/turns", `{"agent":"claude","session":"`+sess+`","prompt":"more"}`); code != 409 || !strings.Contains(out, queue.SessionRemoved) {
+		t.Errorf("a turn of a removed session: %d %s", code, out)
 	}
 }

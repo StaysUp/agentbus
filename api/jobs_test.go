@@ -49,6 +49,8 @@ func newJobsEnvAt(t *testing.T, now func() time.Time) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// As jobs.New does when it is given the record.
+	(&jobs.Lifecycle{Queue: q, Record: st}).Install()
 	srv := httptest.NewUnstartedServer(nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
 	a, err := New(Config{Store: st, Keys: keysIn(q, token), Port: port, BaseURL: "http://127.0.0.1:" + port, Jobs: js,
@@ -85,53 +87,6 @@ func TestTurnAnswersQueuedAtOnce(t *testing.T) {
 	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &again) != nil ||
 		again.State != "submitted" || again.Turn != first.Turn || !again.Existing {
 		t.Fatalf("retry: %d %s, want the same queued turn, existing", resp.StatusCode, raw)
-	}
-}
-
-// Archiving a session whose first turn is still queued (no runner has started
-// it) SUCCEEDS and hides it: the session is found through the queue as
-// well as the store, and never refused for busy work (his call, 2026-11-19).
-// The turn runs on.
-func TestArchiveQueuedFirstTurnSucceeds(t *testing.T) {
-	t.Parallel()
-	e := newJobsEnv(t)
-	sess := e.newSession(t, "/tmp", true)
-	body := `{"session":"` + sess + `","agent":"claude","prompt":"hi"}`
-	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(body)))
-	var st Started
-	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &st) != nil || st.Session == "" {
-		t.Fatalf("POST /turns: %d %s", resp.StatusCode, raw)
-	}
-	// No runner is enrolled, so the turn stays queued: the session is known to
-	// the queue (it has work) but has no record row yet.
-	code, out := renameReq(t, e, st.Session, `{"archived":true}`)
-	if code != 200 || !strings.Contains(out, `"archived":true`) {
-		t.Fatalf("archive of a queued first turn: %d %s, want 200 archived", code, out)
-	}
-	// It is hidden by default and shown with archived=true; the queued turn is
-	// untouched and still waits.
-	var def, all Snapshot
-	if code := getJSON(t, e, "/api/v0/sessions", &def); code != 200 || len(def.Sessions) != 0 {
-		t.Fatalf("default list hides the archived session: %d %+v", code, def.Sessions)
-	}
-	if code := getJSON(t, e, "/api/v0/sessions?archived=true", &all); code != 200 ||
-		len(all.Sessions) != 1 || all.Sessions[0].ID != st.Session || all.Sessions[0].Archived == nil {
-		t.Fatalf("archived=true shows the session: %d %+v", code, all.Sessions)
-	}
-	var turns TurnList
-	if code := getJSON(t, e, "/api/v0/turns?session="+st.Session, &turns); code != 200 || len(turns.Turns) != 1 || turns.Turns[0].State != "submitted" {
-		t.Fatalf("the turn still waits: %d %+v", code, turns.Turns)
-	}
-	// Un-archive is the same event with archived:false; it returns to the list.
-	if code, out := renameReq(t, e, st.Session, `{"archived":false}`); code != 200 || strings.Contains(out, `"archived":true`) {
-		t.Fatalf("un-archive: %d %s", code, out)
-	}
-	if code := getJSON(t, e, "/api/v0/sessions", &def); code != 200 || len(def.Sessions) != 1 || def.Sessions[0].Archived != nil {
-		t.Fatalf("un-archived session back in the list: %d %+v", code, def.Sessions)
-	}
-	// A truly unknown session (not in the store, no queued work) is 404.
-	if code, out := renameReq(t, e, "nope", `{"archived":true}`); code != 404 {
-		t.Fatalf("archive of an unknown session: %d %s, want 404", code, out)
 	}
 }
 

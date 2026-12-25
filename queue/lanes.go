@@ -211,10 +211,9 @@ const ClosedBeforeStart = "its workspace was closed before this turn started; se
 // last argument, which has ended:
 //
 //   - in its workspace, when it left no copy there (copyGone);
-//   - in its workspace, of the session whose archive it carried out: only a
-//     turn a full disk held can be left there, since the removal waits for every
-//     other, and it would make the session's home again;
-//   - of the agent whose home it removed, the same way (removeTake).
+//   - of the agent whose home it removed: only a turn a full disk held can be
+//     left there, since the removal waits for every other, and it would make the
+//     home again (removeTake).
 //
 // Its arguments: state, reason, result, updated, ended, team, the job's id. It
 // names jobs_queue and reads the team's queued jobs only: with no statistics
@@ -223,20 +222,18 @@ const ClosedBeforeStart = "its workspace was closed before this turn started; se
 var endClosedSQL = `UPDATE jobs INDEXED BY jobs_queue SET state = ?, reason = ?, result = ?, updated = ?, ended = ?
 	WHERE team = ? AND state = 'queued' AND kind = 'turn' AND EXISTS (SELECT 1 FROM jobs c WHERE c.id = ? AND c.team = jobs.team
 		AND c.ended IS NOT NULL AND c.rowid > jobs.rowid
-		AND (` + jobCopyKey("c") + ` = ` + jobCopyKey("jobs") + ` AND (` + copyGone("c") + `
-				OR json_extract(c.spec, '$.remove.session') = COALESCE(jobs.session, json_extract(jobs.spec, '$.session')))
+		AND (` + jobCopyKey("c") + ` = ` + jobCopyKey("jobs") + ` AND ` + copyGone("c") + `
 			OR json_extract(c.spec, '$.remove.agent') = json_extract(jobs.spec, '$.agent_id')))`
 
 // endClosedTx ends, failed, the queued turns job c leaves nothing to run in
 // (endClosedSQL), with why: a close or put-away that removed the copy
-// (ClosedBeforeStart; a put-away that kept it changed nothing), or an archive's
-// or a removed agent's removal. End runs it in the write that ends c, so no such
+// (ClosedBeforeStart; a put-away that kept it changed nothing), a session's
+// removal that did, or a removed agent's removal. End runs it in the write that ends c, so no such
 // turn is still queued once c is recorded: a turn sent again then is a turn of
 // its own, never a steer of the old one.
 func endClosedTx(tx *sql.Tx, c Job, now time.Time) error {
 	why := ClosedBeforeStart
 	if c.Kind == KindRemove && c.Spec.Remove != nil {
-		why = ArchivedBeforeStart
 		if c.Spec.Remove.Agent != "" {
 			why = AgentRemovedBeforeStart
 		}

@@ -29,7 +29,7 @@ func removeJob(seq int64, d queue.Removal) queue.Job {
 	return j
 }
 
-func archiveJob(seq int64) queue.Job {
+func sessionJob(seq int64) queue.Job {
 	return removeJob(seq, queue.Removal{Session: rmSession, Workspace: rmWS, Copy: true})
 }
 
@@ -66,11 +66,11 @@ func resultOf(t *testing.T, f queue.Finish) queue.Result {
 
 func isThere(p string) bool { _, err := os.Lstat(p); return err == nil }
 
-// An archive removes the session's home and its workspace's copy, and says
+// A removal takes the session's home and its workspace's copy, and says
 // both with their bytes. Done again it finds nothing, and is no failure.
-func TestArchiveRemovesHomeAndCopy(t *testing.T) {
+func TestRemovalTakesHomeAndCopy(t *testing.T) {
 	r, home, copy := removalRig(t)
-	f, ok := r.removeWork(context.Background(), tried(r, archiveJob(9)))
+	f, ok := r.removeWork(context.Background(), tried(r, sessionJob(9)))
 	got := resultOf(t, f).Removed
 	if !ok || f.Status != queue.Finished || got == nil || !got.Home || !got.Copy || got.HomeBytes == 0 || got.CopyBytes == 0 || got.Kept != "" {
 		t.Fatalf("the removal ended %+v %+v", f, got)
@@ -78,16 +78,16 @@ func TestArchiveRemovesHomeAndCopy(t *testing.T) {
 	if isThere(home) || isThere(copy) || r.copyExists(keyOf(t, rmWS)) {
 		t.Error("the home or the copy is still there")
 	}
-	f, _ = r.removeWork(context.Background(), tried(r, archiveJob(9)))
+	f, _ = r.removeWork(context.Background(), tried(r, sessionJob(9)))
 	if got := resultOf(t, f).Removed; f.Status != queue.Finished || got.Home || got.Copy {
 		t.Errorf("the removal again: %+v %+v", f, got)
 	}
 }
 
-// An archive whose copy another open session uses takes the home only.
+// A removal whose copy another open session uses takes the home only.
 func TestSharedCopyStaysOnTheRunner(t *testing.T) {
 	r, home, copy := removalRig(t)
-	job := archiveJob(9)
+	job := sessionJob(9)
 	job.Spec.Remove.Copy, job.Spec.Remove.Shared = false, true
 	f, _ := r.removeWork(context.Background(), tried(r, job))
 	if got := resultOf(t, f).Removed; f.Status != queue.Finished || !got.Home || got.Copy {
@@ -110,7 +110,7 @@ func TestLateRemovalLeavesASessionThatRanAgain(t *testing.T) {
 	if err := r.markRan(turnAt(11)); err != nil {
 		t.Fatal(err)
 	}
-	f, _ := r.removeWork(context.Background(), tried(r, archiveJob(11)))
+	f, _ := r.removeWork(context.Background(), tried(r, sessionJob(11)))
 	res := resultOf(t, f)
 	if f.Status != queue.Finished || res.Removed.Home || res.Removed.Copy || res.Removed.Kept != copyUsedSince+"; "+homeUsedSince || res.CopyGone {
 		t.Errorf("the late removal ended %+v %+v", f, res.Removed)
@@ -118,9 +118,9 @@ func TestLateRemovalLeavesASessionThatRanAgain(t *testing.T) {
 	if !isThere(home) || !isThere(copy) {
 		t.Fatal("a late removal took the home or the copy of a session that ran again")
 	}
-	// The next archive, decided after that turn, takes both.
-	if f, _ := r.removeWork(context.Background(), tried(r, archiveJob(13))); f.Status != queue.Finished || isThere(home) || isThere(copy) {
-		t.Errorf("the next archive ended %+v, home there %v, copy there %v", f, isThere(home), isThere(copy))
+	// The next removal, decided after that turn, takes both.
+	if f, _ := r.removeWork(context.Background(), tried(r, sessionJob(13))); f.Status != queue.Finished || isThere(home) || isThere(copy) {
+		t.Errorf("the next removal ended %+v, home there %v, copy there %v", f, isThere(home), isThere(copy))
 	}
 }
 
@@ -130,7 +130,7 @@ func TestRemovalWithNoReadableOrderRemovesNothing(t *testing.T) {
 	for _, n := range []string{homeOrder(rmSession), copyOrder(keyOf(t, rmWS))} {
 		write(t, r.orderPath(n), "not a number")
 	}
-	f, _ := r.removeWork(context.Background(), tried(r, archiveJob(9)))
+	f, _ := r.removeWork(context.Background(), tried(r, sessionJob(9)))
 	if res := resultOf(t, f); f.Status != queue.Failed || res.Refused != copyOrderUnread+"; "+homeOrderUnread {
 		t.Errorf("the removal ended %+v", f)
 	}
@@ -148,12 +148,12 @@ func TestRemovalWaitsForTheRunningTurn(t *testing.T) {
 	if !ok {
 		t.Fatal("the turn could not hold its copy")
 	}
-	gone := tried(r, archiveJob(9))
+	gone := tried(r, sessionJob(9))
 	close(gone.stale)
 	if _, ok := r.removeWork(context.Background(), gone); ok {
 		t.Fatal("a removal control let go of went on")
 	}
-	waits := tried(r, archiveJob(9))
+	waits := tried(r, sessionJob(9))
 	done := make(chan queue.Finish, 1)
 	go func() { f, _ := r.removeWork(context.Background(), waits); done <- f }()
 	testwait.Until(t, "the removal to join the copy's line", func() bool {
@@ -227,7 +227,7 @@ func TestRemovalNeedsADecision(t *testing.T) {
 		"no place":         func(j *queue.Job) { j.Spec.Remove.Seq = 0 },
 		"session or agent": func(j *queue.Job) { j.Spec.Remove.Agent = rmAgent },
 	} {
-		job := archiveJob(9)
+		job := sessionJob(9)
 		change(&job)
 		if f, ok := r.removeWork(context.Background(), tried(r, job)); !ok || f.Status != queue.Failed {
 			t.Errorf("%s: %+v", name, f)
@@ -244,7 +244,7 @@ func TestRemovalNeedsADecision(t *testing.T) {
 func TestCopyGoneThoughTheHomeStays(t *testing.T) {
 	r, home, copy := removalRig(t)
 	write(t, r.orderPath(homeOrder(rmSession)), "not a number")
-	f, _ := r.removeWork(context.Background(), tried(r, archiveJob(9)))
+	f, _ := r.removeWork(context.Background(), tried(r, sessionJob(9)))
 	res := resultOf(t, f)
 	if f.Status != queue.Failed || !res.CopyGone || !res.Removed.Copy || res.Removed.Home || res.Removed.HomeGone || res.Refused != homeOrderUnread {
 		t.Errorf("the removal ended %+v %+v", f, res.Removed)
@@ -257,7 +257,7 @@ func TestCopyGoneThoughTheHomeStays(t *testing.T) {
 // A removal's copy line is the one its session's turns stand in, whatever its
 // own spec names (Agy review, P1): a machine the copy is not on gets none.
 func TestRemovalHoldsItsSessionsLine(t *testing.T) {
-	job := archiveJob(9)
+	job := sessionJob(9)
 	job.Spec.Workspace = ""
 	if got, want := copyKeyOf(job), copyKeyOf(turnAt(5)); got != want || touchOf(job).copy != want {
 		t.Errorf("the removal's line is %q, want the turn's %q", got, want)
@@ -285,7 +285,7 @@ func TestCopyBytesLeaveOutAMount(t *testing.T) {
 		return real(fi)
 	}
 	t.Cleanup(func() { devOf = real })
-	f, _ := r.removeWork(context.Background(), tried(r, archiveJob(9)))
+	f, _ := r.removeWork(context.Background(), tried(r, sessionJob(9)))
 	if got := resultOf(t, f).Removed; !got.Copy || got.CopyBytes == 0 || got.CopyBytes >= 1<<20 {
 		t.Errorf("the removal said %+v, want the record's bytes without what the mount shows", got)
 	}

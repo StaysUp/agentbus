@@ -1462,6 +1462,13 @@ func start(c config) (*service, error) {
 		// is control away too.
 		q.ExtendLeasesWhenAway(jobs.Lease)
 		clk.step("leases")
+		// A removal control recorded and did not carry out before it stopped,
+		// and the ones an upgrade recorded, end their sessions' work here, before
+		// any runner is served and can take it. The loop does it again (sweep).
+		if s.store != nil {
+			(&jobs.Lifecycle{Queue: q, Record: s.store, Logf: svcLog.Printf}).Tick()
+		}
+		clk.step("removals")
 	}
 	go func() { s.done <- s.srv.Serve(ln) }()
 	if q != nil {
@@ -1565,7 +1572,7 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 			}
 		}
 	}
-	// The life of sessions' and agents' files: archives and removed agents
+	// The life of sessions' and agents' files: removed sessions and agents
 	// queue their removals (jobs/lifecycle.go).
 	var life *jobs.Lifecycle
 	if s.store != nil {

@@ -1,6 +1,6 @@
 package runner
 
-// Remove jobs: what an archived session, or an agent the person removed, holds
+// Remove jobs: what a removed session, or an agent the person removed, holds
 // on this machine goes (queue/remove.go). Control decided it, by an event of
 // its record the job names; this runner never decides one. The removal itself
 // is reclaimDisk's, as every removal of the runner's is (reclaimRecorded).
@@ -9,7 +9,7 @@ package runner
 // at (queue.Spec.RecordSeq), and markRan keeps the latest that ran in each home
 // and copy here, before the turn starts. A removal decided at an earlier place
 // than that removes nothing, so an attempt that comes late, or twice, never
-// takes what a session brought back since is using. No clock is read.
+// takes what a turn made since is using. No clock is read.
 
 import (
 	"context"

@@ -27,7 +27,7 @@ package runner
 //   - the blob cache past its grace (blob_cache, tight): the disk still
 //     under its target; the sweep's own grace keeps a blob a job fetched;
 //   - a session's home, its workspace's copy and an agent's home (recorded):
-//     only what control recorded as archived or removed (a remove job,
+//     only what control recorded as removed (a remove job,
 //     removals.go). It waits for the copy's line to empty, or for the
 //     agent's last turn here, and then reads whether a turn made after the
 //     decision ran there: if one did, it stays;
@@ -76,7 +76,7 @@ const kindTurnTemps = "turn_temps"
 // start (isolation.SweepRemoved). It is no storage kind of the report.
 const kindRetired = "retired"
 
-// kindRecorded is what an archive or an agent's removal in control's record
+// kindRecorded is what a session's or an agent's removal in control's record
 // takes from this machine (removals.go). Only a remove job makes such a
 // candidate. The storage report shows it by its next walk.
 const kindRecorded = "recorded"

@@ -89,7 +89,9 @@ var (
 	docChanges      = "A turn token may preview the changes of a workspace its key may read. " + turnReads
 	docApply        = "A turn token may apply any workspace, unless its key says no. The key of an agent made to work in a copy forbids applyWorkspace unless its maker gave it other lines, so its work reaches the folder when the person, or an agent whose key allows it, applies it. "
 	docNewSession   = "A turn token may open a session (in its own workspace when workspace is absent). " + turnEdits
-	docRename       = "A turn token may rename any session, and bring an archived one back with archived false, unless its key says no. It never archives one: archived true, or closed true, answers 403 and changes nothing, a title sent with it included. " + turnReads
+	docRename       = "A turn token may rename any session, unless its key says no. " + turnReads
+	docRemove       = "A turn token may remove a session when its key lets it, but never the session it runs in, or one above it: that is 409. " + turnReads
+	docMade         = "A turn token may call this for a session its key may read. " + turnReads
 	docWorkspace    = "A turn token may read a workspace whose sessions its key may read. " + turnReads
 	docCopy         = "A turn token may call this for a workspace its edits may land in, such as a copy its session made, unless its key says no. " + turnEdits
 	docNewWorkspace = "A turn token may make a workspace whose mode is no wider than its own (direct, then copy). " +
@@ -161,6 +163,8 @@ var turnTokenDoc = map[string]string{
 	"getSettings":        docReadBrakes,
 	"applyWorkspace":     docApply,
 	"createSession":      docNewSession,
+	"removeSession":      docRemove,
+	"sessionMade":        docMade,
 	"updateSession":      docRename,
 	"getWorkspace":       docWorkspace,
 	"createWorkspace":    docNewWorkspace,

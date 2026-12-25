@@ -162,7 +162,7 @@ var nextDue = func() string {
 
 // HighestDue is the highest mark still due in db, 0 with none. It reads a file
 // from before too, one that has not every mark's column: the one-time upgrade
-// (tools/upgrade074) numbers its own marks after it.
+// (tools/upgrade075) numbers its own marks after it.
 func HighestDue(db *sql.Tx) (int, error) {
 	highest := 0
 	for _, k := range dueKinds {

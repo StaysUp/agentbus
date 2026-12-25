@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"database/sql"
 	"encoding/json"
 	"testing"
 
@@ -76,23 +77,101 @@ func TestRemovalClosesTheCopyWhateverBecameOfTheHome(t *testing.T) {
 	}
 }
 
-// A turn a full disk held is passed by its session's removal, even one that
-// takes the home only, and ends with it: it is older than the archive, so it
-// never makes the home again in an archived session (Agy review, P2). A turn
-// of another session of the workspace, which is open, stays.
-func TestHomeOnlyRemovalEndsTheHeldTurnOfItsSession(t *testing.T) {
+// A removed session's work ends at once: what no runner has is withdrawn, one a
+// full disk holds and a message a working turn has claimed too, and what runs is
+// asked to stop and says why once it has. A turn of another session of the
+// workspace stays, and so does an on elsewhere that watches the session.
+func TestEndSessionEndsItsWork(t *testing.T) {
 	q, a, ws, session, held, beat := heldWorkspace(t)
 	other := wsTurn(t, q, string(ws), "s_other", "", false)
-	rm := queueRemoval(t, q, Removal{Session: session, Workspace: ws, Shared: true})
-	endAs(t, q, a, rm.ID, Finished, Result{Removed: &RemovedFiles{Home: true}})
-	if st, why := jobState(t, q, held.ID); st != Failed || why != ArchivedBeforeStart {
-		t.Errorf("the held turn: %s %q, want failed with %q", st, why, ArchivedBeforeStart)
+	into, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: "s_third"}, session, "", "k-into", Maker{}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	watches, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: session}, "s_other", "", "k-watch", Maker{}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := q.EndSession(DefaultTeam, session); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if j, err := q.Get(DefaultTeam, held.ID); err != nil || j.State != Cancelled || j.Reason != ReasonSessionRemoved || j.Ended == nil {
+		t.Errorf("the held turn: %+v %v, want it withdrawn as %q", j, err, ReasonSessionRemoved)
 	}
 	if st, _ := jobState(t, q, other.ID); st != Queued {
-		t.Errorf("another session's held turn: %s, want still queued", st)
+		t.Errorf("another session's turn: %s, want still queued", st)
+	}
+	live, err := q.ListOns(DefaultTeam)
+	if err != nil || len(live) != 1 || live[0].ID != watches.ID {
+		t.Errorf("live ons %+v (%v), want %s alone, not %s", live, err, watches.ID, into.ID)
 	}
 	beat(true)
 	endAs(t, q, a, other.ID, Finished, Result{})
+
+	// A running turn, and a message it claimed.
+	run := wsTurn(t, q, string(ws), "s_other", "", false)
+	_, att, ok, _, err := q.Take(a.ID, lease, LaneInteractive)
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if _, _, err := q.Start(a.ID, att.ID, att.Number, lease); err != nil {
+		t.Fatal(err)
+	}
+	msg := wsTurn(t, q, string(ws), "s_other", "", false)
+	notes, err := q.AttemptNotes(a.ID, att.ID, att.Number, true)
+	if err != nil || len(notes) != 1 {
+		t.Fatalf("notes %+v %v", notes, err)
+	}
+	if got, err := q.ClaimNotes(a.ID, att.ID, att.Number, []int64{notes[0].ID}); err != nil || len(got) != 1 {
+		t.Fatalf("claimed %v %v", got, err)
+	}
+	if err := q.EndSession(DefaultTeam, "s_other"); err != nil {
+		t.Fatal(err)
+	}
+	if _, stop, err := q.Heartbeat(a.ID, att.ID, att.Number, lease); err != nil || !stop {
+		t.Errorf("the runner hears stop %v (%v)", stop, err)
+	}
+	if got, err := q.StoppedWith(DefaultTeam, "s_other"); err != nil || len(got) != 1 || got[0] != run.Turn {
+		t.Errorf("stopped %v (%v), want the running turn %s", got, err, run.Turn)
+	}
+	if _, err := q.End(a.ID, att.ID, att.Number, Finish{Status: Cancelled}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{run.ID, msg.ID} {
+		if j, err := q.Get(DefaultTeam, id); err != nil || j.State != Cancelled || j.Reason != ReasonSessionRemoved {
+			t.Errorf("%s after the stop: %s %q %v", id, j.State, j.Reason, err)
+		}
+	}
+	if j, _, ok, _, err := q.Take(a.ID, lease, LaneInteractive); err != nil || ok {
+		t.Errorf("a removed session's work was handed out: %s %v", j.ID, err)
+	}
+}
+
+// A running turn whose runner is lost after the removal says the same reason.
+func TestLostTurnOfARemovedSessionSaysSo(t *testing.T) {
+	q, a, _, session, held, beat := heldWorkspace(t)
+	beat(true)
+	_, att, ok, _, err := q.Take(a.ID, lease, LaneInteractive)
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if _, _, err := q.Start(a.ID, att.ID, att.Number, lease); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.EndSession(DefaultTeam, session); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.tx(func(tx *sql.Tx) error {
+		_, err := sweepTx(tx, q.txNow().Add(2*lease), 0)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if j, err := q.Get(DefaultTeam, held.ID); err != nil || j.State != Cancelled || j.Reason != ReasonSessionRemoved {
+		t.Errorf("the lost turn: %s %q %v", j.State, j.Reason, err)
+	}
 }
 
 // A removed agent's home goes though a full disk holds a turn of that agent,

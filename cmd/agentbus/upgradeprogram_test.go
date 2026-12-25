@@ -12,7 +12,7 @@ import (
 )
 
 // A start refuses a data folder of another release and says the one thing to do:
-// the program for 0.7.3's, 0.7.3 first for an older one, and neither for a later
+// the program for 0.7.4's, 0.7.4 first for an older one, and neither for a later
 // one's. A new folder, and one of this release, start.
 func TestAnotherReleasesFolderIsRefused(t *testing.T) {
 	home := t.TempDir()
@@ -28,7 +28,7 @@ func TestAnotherReleasesFolderIsRefused(t *testing.T) {
 	if err := upgraded(home); err != nil {
 		t.Fatalf("a folder of this release: %v", err)
 	}
-	for shape, want := range map[string]string{"0.7.3": "run upgrade074, which comes with this release", "": "install 0.7.3 and run its upgrade073", "0.9.0": "start the release that wrote it"} {
+	for shape, want := range map[string]string{"0.7.4": "run upgrade075, which comes with this release", "0.7.3": "install 0.7.4 and run its upgrade074", "": "install 0.7.4 and run its upgrade074", "0.9.0": "start the release that wrote it"} {
 		db, err := sql.Open("sqlite", path)
 		if err != nil {
 			t.Fatal(err)
@@ -47,13 +47,13 @@ func TestAnotherReleasesFolderIsRefused(t *testing.T) {
 	}
 }
 
-// The refusal names upgrade074 by a path the person can run, since the folder
+// The refusal names upgrade075 by a path the person can run, since the folder
 // an install puts it in is often not on PATH.
 func TestUpgradeProgramIsNamedByItsPath(t *testing.T) {
 	dir := t.TempDir()
-	bin, tool := filepath.Join(dir, "agentbus"), filepath.Join(dir, "upgrade074")
+	bin, tool := filepath.Join(dir, "agentbus"), filepath.Join(dir, "upgrade075")
 	for _, b := range []string{bin, ""} {
-		if got := upgradeProgram(b); got != "upgrade074" {
+		if got := upgradeProgram(b); got != "upgrade075" {
 			t.Errorf("none beside %q: %s, want the bare name", b, got)
 		}
 	}

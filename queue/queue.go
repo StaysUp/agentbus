@@ -1063,8 +1063,8 @@ type Queue struct {
 	// opened is when this process opened the queue, by its clock: a runner
 	// is found gone only once control has been up RunnerFresh (MarkGone).
 	opened time.Time
-	// lifeMu keeps a turn's making and an archive's decision apart, and life
-	// is how a turn reads its session's archive (remove.go).
+	// lifeMu keeps a turn's making and a session's removal apart, and life
+	// is how a turn reads its session's removal (remove.go).
 	lifeMu sync.Mutex
 	life   *Lifecycle
 	// db is the one write connection, first come first served (writer.go).
@@ -1820,7 +1820,7 @@ func due(a string) string {
 }
 
 // barrierKinds are the lane jobs that are not turns: a discard, update, close,
-// put-away or an archive's removal. They keep the order they were made in against every job of the
+// put-away or a session's removal. They keep the order they were made in against every job of the
 // lane, so a close made after a queued turn always runs after it, and a turn
 // made after a discard always runs after it.
 const barrierKinds = `('discard','update','close','put_away','remove')`
@@ -1874,7 +1874,7 @@ func turnsAheadSQL() string {
 
 // SessionHasWork says the SESSION has a turn job that has not ended. It is kept
 // session-scoped (not the workspace lane): its callers ask about this one
-// session -- archive, and the open-turn conflict check -- so a workspace id that
+// session -- its removal, and the open-turn conflict check -- so a workspace id that
 // names no turn's session answers false, never masquerading as a session, and a
 // job of another session in the same workspace does not count. A workspace-lane
 // predicate, if one is ever needed, is a distinct WorkspaceHasWork.
@@ -1935,10 +1935,8 @@ func (q *Queue) create(team, kind, key string, spec Spec, links Links, session s
 // and an error from it makes nothing and is returned. Such a session is
 // AgentBus's own (Spec.Made), as its write records it.
 //
-// A turn in an archived session brings the session back before it is made
-// (remove.go): the transaction finds it archived, writes nothing, and runs
-// again once Lifecycle.Wake is done. No archive comes between, since both hold
-// the lifecycle lock.
+// A turn in a removed session is refused (ErrSessionRemoved). No removal comes
+// between that check and the write, since both hold the lifecycle lock.
 func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, session string, deliver *Delivery, notBefore *time.Time, guard func(*sql.Tx) error, opens *opening) (job Job, created bool, err error) {
 	if kind == KindTurn {
 		q.lifeMu.Lock()
@@ -2079,12 +2077,12 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, session
 		}
 		if kind == KindTurn && q.life != nil {
 			if !opensSession {
-				archived, err := q.life.Archived(session)
+				removed, err := q.life.Removed(session)
 				if err != nil {
 					return err
 				}
-				if archived {
-					return errArchived
+				if removed {
+					return ErrSessionRemoved
 				}
 			}
 			spec.RecordSeq = q.life.At()
@@ -2178,12 +2176,7 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, session
 		created = true
 		return nil
 	}
-	if err = q.tx(write); errors.Is(err, errArchived) {
-		if err = q.life.Wake(session); err == nil {
-			err = q.tx(write)
-		}
-	}
-	if err != nil {
+	if err = q.tx(write); err != nil {
 		return Job{}, false, err
 	}
 	if created {
@@ -2869,8 +2862,12 @@ func expire(tx *sql.Tx, now time.Time, a Attempt, j Job) error {
 				Cancelled, nanos(now), nanos(now), j.ID)
 			break
 		}
+		why := ReasonRunnerLost
+		if j.Reason == ReasonSessionRemoved {
+			why = j.Reason
+		}
 		_, err = tx.Exec(`UPDATE jobs SET state = ?, attempt = NULL, reason = ?, result = NULL, updated = ?, ended = ? WHERE id = ?`,
-			Cancelled, ReasonRunnerLost, nanos(now), nanos(now), j.ID)
+			Cancelled, why, nanos(now), nanos(now), j.ID)
 	case a.State == Taken || j.Kind == KindRemove:
 		// Nothing was spent: the next take makes a new attempt. A removal
 		// started again finishes what the first left, so a machine that went
@@ -3614,6 +3611,9 @@ func (q *Queue) End(runnerID, attemptID string, number int, f Finish) (Job, erro
 		// A turn the person asked to stop is never continued, even when its
 		// agent ended by itself before the runner heard the stop.
 		reason := f.Reason
+		if f.Status == Cancelled && j.Reason == ReasonSessionRemoved {
+			reason = j.Reason // what stopped it (EndSession)
+		}
 		if f.Unreached && j.Kind == KindTurn && f.Status == Failed && !j.CancelRequested {
 			if reason, err = q.continueTurn(tx, j, now); err != nil {
 				return err

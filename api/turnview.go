@@ -460,7 +460,7 @@ func (a *API) getSession(w http.ResponseWriter, _ *http.Request, id string) {
 		return
 	}
 	out := OneSession{Store: snap.Store, Seq: snap.Seq}
-	// A known session the snapshot lists carries its archived view; one known
+	// A known session the snapshot lists is shown as it lists it; one known
 	// only through its turns (no session.created row) is shown by its id and its
 	// resolved workspace, so its closed state still reads.
 	rec := store.Session{ID: id, Workspace: string(ws)}
@@ -469,6 +469,11 @@ func (a *API) getSession(w http.ResponseWriter, _ *http.Request, id string) {
 			rec = s
 			break
 		}
+	}
+	one := []store.Session{rec}
+	if err := a.nameFolders(one); err != nil {
+		a.internal(w)
+		return
 	}
 	closed := map[ids.WorkspaceID]time.Time{}
 	var cp *SessionCopy
@@ -489,8 +494,7 @@ func (a *API) getSession(w http.ResponseWriter, _ *http.Request, id string) {
 			}
 		}
 	}
-	// Archived comes from rec (the store snapshot's session.archived); closed
-	// is annotated from the queue.
+	// Closed is annotated from the queue.
 	out.Session = a.withClosed(rec, closed)
 	out.Session.Copy = cp
 	states, err := a.sessionStates([]store.Session{rec})

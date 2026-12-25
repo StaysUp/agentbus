@@ -389,11 +389,11 @@ func TestChangesBeforeFirstTurnReadSandbox(t *testing.T) {
 	}
 }
 
-// The copy's life belongs to the workspace, not any one session: archiving an
+// The copy's life belongs to the workspace, not any one session: removing an
 // asked session never removes or closes the asker's shared copy or its unapplied
-// changes while the asker's session is open: it takes the asked session's own home
+// changes while the asker's session is there: it takes the asked session's own home
 // only (jobs/lifecycle.go).
-func TestArchivingAnAskedSessionKeepsTheAskersCopy(t *testing.T) {
+func TestRemovingAnAskedSessionKeepsTheAskersCopy(t *testing.T) {
 	t.Parallel()
 	e, dir := reviewEnv(t)
 	ref, machine := e.folderRef(t, t.TempDir())
@@ -407,21 +407,20 @@ func TestArchivingAnAskedSessionKeepsTheAskersCopy(t *testing.T) {
 	// workspace lane), so release "hold" and let the asked turn run to its end.
 	release(dir, "hold")
 	waitEnded(t, e, asked.Turn)
-	// Archive the asked session.
-	if resp, out := do(t, e.req(t, "PATCH", "/api/v0/sessions/"+asked.Session, strings.NewReader(`{"archived":true}`))); resp.StatusCode != 200 || !strings.Contains(out, `"archived":true`) {
-		t.Fatalf("archive the asked session: %d %s", resp.StatusCode, out)
+	// Remove the asked session.
+	if resp, out := do(t, e.req(t, "DELETE", "/api/v0/sessions/"+asked.Session, nil)); resp.StatusCode != 200 || !strings.Contains(out, `"removed":["`+asked.Session+`"]`) {
+		t.Fatalf("remove the asked session: %d %s", resp.StatusCode, out)
 	}
-	// The asker's copy, its marker and the asked turn's changes all stay: archive
-	// removed nothing.
+	// The asker's copy, its marker and the asked turn's changes all stay.
 	if b, err := os.ReadFile(filepath.Join(copyDir, "marker.txt")); err != nil || string(b) != "held" {
-		t.Errorf("the asker's copy marker is %q (%v) after the ask was archived, want it intact", b, err)
+		t.Errorf("the asker's copy marker is %q (%v) after the ask was removed, want it intact", b, err)
 	}
 	if b, err := os.ReadFile(filepath.Join(copyDir, "child.txt")); err != nil || len(b) == 0 {
-		t.Errorf("the asked turn's file is gone (%v) after archive, want the shared copy kept", err)
+		t.Errorf("the asked turn's file is gone (%v) after the removal, want the shared copy kept", err)
 	}
 	var wsp store.Workspace
 	if code := getJSON(t, e, "/api/v0/workspaces/"+ws, &wsp); code != 200 || wsp.HeadTurn != asked.Turn {
-		t.Errorf("GET /workspaces/%s after archive: head_turn %q, want the asked turn %q kept", ws, wsp.HeadTurn, asked.Turn)
+		t.Errorf("GET /workspaces/%s after the removal: head_turn %q, want the asked turn %q kept", ws, wsp.HeadTurn, asked.Turn)
 	}
 }
 

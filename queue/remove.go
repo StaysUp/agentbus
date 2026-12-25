@@ -1,42 +1,41 @@
 package queue
 
-// Removing what an archived session, or a removed agent, holds on a machine.
+// Removing a session, or what a removed agent holds on a machine.
 //
-// The decision is an event in control's record: a session.archived with its
-// why, or the key.revoked that ended the agent's key. Control queues one
-// remove job for each machine that may hold something, named by that event
-// (Removal), and the machine's runner removes it through its one removal
-// function (runner/reclaim.go). Control knows the machines from its own rows:
-// where the workspace's copy is, and where turns of the session or agent ran.
+// The decision is an event in control's record: a session.removed, or the
+// key.revoked that ended the agent's key. A removed session's work ends first
+// (EndSession): what has not started is withdrawn and what runs is stopped.
+// Then control queues one remove job for each machine that may hold something,
+// named by that event (Removal), and the machine's runner removes it through
+// its one removal function (runner/reclaim.go). Control knows the machines from
+// its own rows: where the workspace's copy is, and where turns of the session
+// or agent ran.
 //
 // For a session, the job stands in its workspace's lane as a barrier
-// (barrierKinds), as a close does. So the turns made before the archive run
-// first, and a turn made after it runs once the home and the copy are gone,
-// and makes them fresh. That is the order of the record, whatever order the
-// machine hears things in: a machine that was off does its removals when it
-// is back, before any turn made since.
+// (barrierKinds), as a close does: a turn that is being stopped ends before
+// its files go. A machine that is off does its removals when it is back.
 //
 // The order holds on the runner too. A turn carries the record's place it was
 // made at (Spec.RecordSeq), the runner keeps the latest one that ran in each
 // home and copy, and a removal whose event is older than that removes
-// nothing. So a late or repeated attempt never takes the home of a session
-// that was brought back and ran again.
+// nothing, so a late or repeated attempt never takes what a turn made since
+// uses: another session's in a shared copy, or another turn's of an agent.
 //
-// A turn asked for in an archived session brings the session back first
-// (createAt, Lifecycle.Wake): nothing runs in a session whose archive would
-// then take the turn's work with it.
+// Nothing runs in a removed session again: createAt refuses every turn in it
+// (ErrSessionRemoved), whoever asks.
 
 import (
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/staysup/agentbus/ids"
 )
 
-// KindRemove removes an archived session's home and its workspace's copy, or
+// KindRemove removes a removed session's scratch and home and its workspace's copy, or
 // a removed agent's home, from one machine (Spec.Remove). It starts no turn. A
 // runner of a build before it refuses it, as any kind it does not run.
 const KindRemove = "remove"
@@ -44,11 +43,11 @@ const KindRemove = "remove"
 // Removal is what a remove job removes, and by which event of the record.
 type Removal struct {
 	// Event and Seq are the event that decided it, and Why its reason
-	// (event.ArchivePerson, RemovedAgentRemoved or RemovedKeyRevoked).
+	// (event.RemovedSession, RemovedAgentRemoved or RemovedKeyRevoked).
 	Event string `json:"event"`
 	Seq   int64  `json:"seq"`
 	Why   string `json:"why"`
-	// Session is the archived session, whose home goes, and Workspace the
+	// Session is the removed session, whose scratch and home go, and Workspace the
 	// workspace it ran in, which names the copy's lock. Copy: the copy goes
 	// too; with it false, another open session still uses it, or the
 	// workspace has none.
@@ -68,6 +67,10 @@ type RemovedFiles struct {
 	Copy      bool   `json:"copy,omitempty"`
 	CopyBytes int64  `json:"copy_bytes,omitempty"`
 	Kept      string `json:"kept,omitempty"`
+	// Scratch and ScratchBytes: the folder a session with no working folder
+	// runs in.
+	Scratch      bool  `json:"scratch,omitempty"`
+	ScratchBytes int64 `json:"scratch_bytes,omitempty"`
 	// HomeGone: the session's own home is not on the machine any more, removed
 	// by this attempt or by one before it whose end never came.
 	HomeGone bool `json:"home_gone,omitempty"`
@@ -75,31 +78,139 @@ type RemovedFiles struct {
 
 // Lifecycle is what the queue asks of the record as it makes a turn.
 type Lifecycle struct {
-	// Archived says whether the session is archived.
-	Archived func(session string) (bool, error)
-	// Wake queues what the session's archive removes, if that is not queued
-	// yet, and then brings the session back. It is called with the lifecycle
-	// lock held (Lifecycled) and outside any transaction.
-	Wake func(session string) error
+	// Removed says whether the session was removed.
+	Removed func(session string) (bool, error)
 	// At is the record's place now: the seq of its last event.
 	At func() int64
 }
 
-// LifecycleWith sets how the queue reads and brings back archived sessions.
-// Set it before the queue is used.
+// LifecycleWith sets how the queue reads removed sessions. Set it before the
+// queue is used.
 func (q *Queue) LifecycleWith(l Lifecycle) { q.life = &l }
 
-// Lifecycled runs f while no turn is being made. An archive decides from what
-// is waiting and running and then writes its event, in another store; a turn
-// made between the two would be older than an archive that never saw it.
+// Lifecycled runs f while no turn is being made. A removal writes its event in
+// another store and then ends the session's work here; a turn made between the
+// two would be one the removal never saw.
 func (q *Queue) Lifecycled(f func() error) error {
 	q.lifeMu.Lock()
 	defer q.lifeMu.Unlock()
 	return f()
 }
 
-// errArchived: the turn's session is archived and must be brought back first.
-var errArchived = errors.New("queue: the session is archived")
+// ErrSessionRemoved: a turn for a removed session.
+var ErrSessionRemoved = errors.New("queue: the session was removed")
+
+// SessionRemoved is why a turn of a removed session is refused.
+const SessionRemoved = "this session was removed"
+
+// ReasonSessionRemoved: the turn's session was removed, so the turn was
+// withdrawn or stopped.
+const ReasonSessionRemoved = "session removed"
+
+// OnSessionRemoved: the session an on delivers to was removed.
+const OnSessionRemoved = "session_removed"
+
+// EndSession ends the work of session, which the record says is removed, in
+// one write: every turn and message no runner has taken is withdrawn, every
+// other turn is asked to stop, as Cancel does, and every on that delivers into
+// the session ends. An on elsewhere that watches it stays, so whoever waits for
+// one of its turns still hears that it was stopped. Done again it does nothing.
+func (q *Queue) EndSession(team, session string) error {
+	q.watchMu.Lock()
+	defer q.watchMu.Unlock()
+	defer q.tell()
+	res, _ := json.Marshal(Result{Refused: SessionRemoved, Status: 409})
+	err := q.tx(func(tx *sql.Tx) error {
+		now := nanos(q.now())
+		// A message a working turn has claimed goes too: that turn is being
+		// stopped, and its end releases or keeps the note, never the job.
+		if _, err := tx.Exec(`UPDATE jobs SET state = ?, cancel = 1, reason = ?, result = ?, updated = ?, ended = ?
+			WHERE session = ? AND team = ? AND kind = ? AND state = ?`,
+			Cancelled, ReasonSessionRemoved, string(res), now, now, session, team, KindTurn, Queued); err != nil {
+			return fmt.Errorf("queue: write job: %w", err)
+		}
+		// The reason stays on the job until it ends (End, expire).
+		if _, err := tx.Exec(`UPDATE jobs SET cancel = 1, reason = ?, updated = ? WHERE session = ? AND team = ? AND kind = ? AND state IN (?, ?)`,
+			ReasonSessionRemoved, now, session, team, KindTurn, Taken, Running); err != nil {
+			return fmt.Errorf("queue: write job: %w", err)
+		}
+		if _, err := tx.Exec(`UPDATE ons SET off = ?, off_why = ? WHERE session = ? AND team = ? AND off IS NULL`, now, OnSessionRemoved, session, team); err != nil {
+			return fmt.Errorf("queue: remove on: %w", err)
+		}
+		return nil
+	})
+	if err == nil {
+		q.wake()
+	}
+	return err
+}
+
+// SessionTurn is one turn, or message, of a session's work.
+type SessionTurn struct {
+	Turn, Session string
+	// Message is set for a message offered to a working turn, which is no turn
+	// yet (Job.Hidden).
+	Message ids.MessageID
+	Taken   bool // a runner has it
+}
+
+// SessionWork is what EndSession would withdraw and stop now, oldest first.
+func (q *Queue) SessionWork(team, session string) ([]SessionTurn, error) {
+	rows, err := q.rd.Query(`SELECT COALESCE(turn, ''), state != ?, COALESCE(json_extract(links, '$.message'), ''), `+hidden("j")+` FROM jobs j
+		WHERE session = ? AND team = ? AND kind = ? AND ended IS NULL ORDER BY rowid`, Queued, session, team, KindTurn)
+	if err != nil {
+		return nil, fmt.Errorf("queue: read session work: %w", err)
+	}
+	defer rows.Close()
+	var out []SessionTurn
+	for rows.Next() {
+		t := SessionTurn{Session: session}
+		var message string
+		var hides bool
+		if err := rows.Scan(&t.Turn, &t.Taken, &message, &hides); err != nil {
+			return nil, fmt.Errorf("queue: read session work: %w", err)
+		}
+		if hides {
+			t.Message = ids.MessageID(message)
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// StoppedWith are the turns of session its removal stopped, oldest first: those
+// a runner had. A turn that had ended by itself before its runner heard is none.
+func (q *Queue) StoppedWith(team, session string) ([]string, error) {
+	rows, err := q.rd.Query(`SELECT turn FROM jobs j WHERE session = ? AND team = ? AND kind = ? AND reason = ?
+		AND EXISTS (SELECT 1 FROM attempts a WHERE a.job = j.id) ORDER BY rowid`, session, team, KindTurn, ReasonSessionRemoved)
+	if err != nil {
+		return nil, fmt.Errorf("queue: read stopped turns: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("queue: read stopped turns: %w", err)
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// MachinesOf are the machines that may hold files of session: where its turns
+// ran, and where the copy of its workspace ws is.
+func (q *Queue) MachinesOf(team string, ws ids.WorkspaceID, session string) ([]string, error) {
+	out, err := q.ranOn(team, Removal{Session: session})
+	if err != nil || len(out) == 0 {
+		return out, err // no turn ran: it has made nothing
+	}
+	m, err := q.machineOfCopy(team, CopyKey(ws, session))
+	if err == nil && m != "" && !slices.Contains(out, m) {
+		out = append(out, m)
+	}
+	return out, err
+}
 
 // removalKey names a removal's job on machine, so one decision queues one job
 // there however often it is read. The '/' keeps it apart from every key a
@@ -176,27 +287,6 @@ func (q *Queue) QueueRemoval(team string, r Removal, machine string) (n int, gon
 	return n, gone, nil
 }
 
-// QueuedPlace is where session's newest turn that has not ended will run: its
-// workspace, its machine, and whether in a copy. The record does not hold the
-// workspace yet while its folder is being checked (awaits.go). ok is false when
-// the session has no such turn.
-func (q *Queue) QueuedPlace(team, session string) (ws ids.WorkspaceID, machine string, isolate, ok bool, err error) {
-	var raw string
-	err = q.db.QueryRow(`SELECT spec FROM jobs WHERE team = ? AND kind = 'turn' AND ended IS NULL
-		AND COALESCE(session, json_extract(spec, '$.session')) = ? ORDER BY rowid DESC LIMIT 1`, team, session).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", false, false, nil
-	}
-	if err != nil {
-		return "", "", false, false, fmt.Errorf("queue: read session work: %w", err)
-	}
-	var s Spec
-	if err := json.Unmarshal([]byte(raw), &s); err != nil {
-		return "", "", false, false, fmt.Errorf("queue: read session work: %w", err)
-	}
-	return s.Workspace, s.Machine, s.Isolate, true, nil
-}
-
 // machineOfCopy is the machine the copy ws is on, or "".
 func (q *Queue) machineOfCopy(team string, ws ids.WorkspaceID) (string, error) {
 	var m string
@@ -258,7 +348,6 @@ func copyGone(a string) string {
 // in went first (heldForDisk, endClosedTx): it is older than the decision, so
 // it never makes that again.
 const (
-	ArchivedBeforeStart     = "its session was archived before this turn started; send the turn again to bring the session back"
 	AgentRemovedBeforeStart = "its agent was removed before this turn started; send it to another agent"
 )
 
@@ -298,16 +387,3 @@ func endRemovalsTx(tx *sql.Tx, now time.Time) error {
 // MachineRemovedWhy is why nothing could be removed on a machine the person
 // took off control.
 const MachineRemovedWhy = "the machine was removed from AgentBus, so nothing on it could be removed; what is there stays until somebody removes it by hand"
-
-// archivedSince says whether an archive of session was decided after the
-// record's place seq: a turn made then is not continued by a go-on turn, which
-// would run after the removal in a session that is archived.
-func archivedSince(tx *sql.Tx, team, session string, seq int64) (bool, error) {
-	var yes bool
-	err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM jobs WHERE team = ? AND kind = '`+KindRemove+`'
-		AND json_extract(spec, '$.remove.session') = ? AND json_extract(spec, '$.remove.seq') > ?)`, team, session, seq).Scan(&yes)
-	if err != nil {
-		return false, fmt.Errorf("queue: read session archive: %w", err)
-	}
-	return yes, nil
-}

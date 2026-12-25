@@ -55,8 +55,8 @@ const (
 // firstKeyName names the person's first key.
 const firstKeyName = "first key"
 
-// upgraded refuses a data folder of another release. upgrade074, which ships
-// with this release, gives one of 0.7.3 the new shape once (tools/upgrade074).
+// upgraded refuses a data folder of another release. upgrade075, which ships
+// with this release, gives one of 0.7.4 the new shape once (tools/upgrade075).
 func upgraded(home string) error {
 	path := filepath.Join(home, "jobs.db")
 	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
@@ -65,20 +65,20 @@ func upgraded(home string) error {
 	err := queue.CheckShape(path)
 	switch {
 	case errors.Is(err, queue.ErrNotUpgraded):
-		return fmt.Errorf("the data folder %s is of agentbus 0.7.3: run upgrade074, which comes with this release, with your data folder (%s %q), then start again", home, upgradeProgram(self()), home)
+		return fmt.Errorf("the data folder %s is of agentbus 0.7.4: run upgrade075, which comes with this release, with your data folder (%s %q), then start again", home, upgradeProgram(self()), home)
 	case errors.Is(err, queue.ErrTooOld):
-		return fmt.Errorf("the data folder %s is from before agentbus 0.7.3: install 0.7.3 and run its upgrade073 on the folder first, then this release's upgrade074, then start again", home)
+		return fmt.Errorf("the data folder %s is from before agentbus 0.7.4: install 0.7.4 and run its upgrade074 on the folder first, then this release's upgrade075, then start again", home)
 	case errors.Is(err, queue.ErrOtherShape):
 		return fmt.Errorf("the data folder %s is of a release this one does not know, such as a later one: start the release that wrote it", home)
 	}
 	return err
 }
 
-// upgradeProgram is upgrade074 as the person can run it: by its path when it is
+// upgradeProgram is upgrade075 as the person can run it: by its path when it is
 // beside the program bin, as every install puts it, since that folder is often
 // not on PATH.
 func upgradeProgram(bin string) string {
-	const name = "upgrade074"
+	const name = "upgrade075"
 	path := filepath.Join(filepath.Dir(bin), name)
 	if info, err := os.Stat(path); bin == "" || err != nil || !info.Mode().IsRegular() {
 		return name

@@ -90,6 +90,10 @@ func (a *API) idempotentCreateWith(w http.ResponseWriter, r *http.Request, kind 
 	if writeRevoked(w, err) {
 		return
 	}
+	if errors.Is(err, store.ErrSessionRemoved) {
+		writeError(w, http.StatusConflict, openerRemoved)
+		return
+	}
 	if err != nil {
 		a.internal(w)
 		return
@@ -166,10 +170,10 @@ const MaxWorkspaceFolders = 8
 
 // SessionRequest is the body of POST /api/v0/sessions.
 type SessionRequest struct {
-	Workspace      *string     `json:"workspace,omitempty" doc:"The workspace the session's turns run in (ws_ and 16 hex digits), from POST /api/v0/workspaces. Leave it out and send agent with folder or folder_ref to have AgentBus pick it from the agent's mode. Without either, a turn token that leaves it out opens the session in its own workspace, and the main token is refused. Sent empty, it answers 400 for every token. A workspace named here that gives agent more room than its mode is refused with 409."`
+	Workspace      *string     `json:"workspace,omitempty" doc:"Deprecated: send agent with folder or folder_ref. It works until 0.7.9. The workspace the session's turns run in (ws_ and 16 hex digits), from POST /api/v0/workspaces. Leave it out and send agent with folder or folder_ref to have AgentBus pick it from the agent's mode. Without either, a turn token that leaves it out opens the session in its own workspace, and the main token is refused. Sent empty, it answers 400 for every token. A workspace named here that gives agent more room than its mode is refused with 409."`
 	Folder         string      `json:"folder,omitempty" doc:"In place of workspace, with agent: the folder the session works on, an absolute path or one starting with ~/ on the machine named by machine. Its machine's runner checks it first, so it needs idempotency_key: the answer is 202 with the folder check until the folder is registered, and the same request sent again then makes the session (201), or answers the check's refusal (400). AgentBus picks the workspace from the agent's mode, as for folder_ref."`
 	FolderRef      string      `json:"folder_ref,omitempty" doc:"In place of workspace, with agent: the folder's reference (fld_ and 16 hex digits), from GET /api/v0/folders. AgentBus picks the workspace from the agent's mode: a copy agent gets a new copy of the folder, and a direct agent the folder itself, in the folder's oldest direct workspace (made the first time). The workspace records which it is (mode), and the reply names it."`
-	Machine        string      `json:"machine,omitempty" doc:"With folder or folder_ref: the machine that holds the folder (con_ and 16 hex digits), as POST /api/v0/workspaces reads it."`
+	Machine        string      `json:"machine,omitempty" doc:"Deprecated, and it works until 0.7.9. With folder or folder_ref: the machine that holds the folder (con_ and 16 hex digits), as POST /api/v0/workspaces reads it."`
 	Title          string      `json:"title,omitempty" doc:"An optional name for the session, at most 120 characters. GET /api/v0/sessions shows it until a later rename or, without a title, the first message replaces it."`
 	IdempotencyKey string      `json:"idempotency_key,omitempty" doc:"Optional, 1 to 128 characters of A-Z, a-z, 0-9 and . _ : -. A retry with the same key returns the session the key first created and makes nothing new."`
 	Agent          ids.AgentID `json:"agent,omitempty" doc:"Optional: the session's agent, set as the session is made (event session.agent), so its row shows it from the start. A saved agent's id (GET /api/v0/agents), or shell for a command session, as run_command makes. Without it, the session's first agent's turn sets it. Every agent turn in the session then runs on it, and a turn naming another is refused with 409; a ! line (agent shell) runs in any session and changes nothing. In a session whose agent is shell, a turn must name shell. A removed or unknown agent is refused with 400. For a turn token that leaves workspace out, it also picks the workspace: When that agent's mode is narrower than your workspace's, AgentBus makes a new workspace of the agent's mode, recorded as made by your turn and marked asked, and opens the session there, so the agent never runs with more room than its mode. From a workspace that works in the folder as it is (a copy or sandbox agent), it is a copy of the same folders as they are, which hold your work. From a copy (a sandbox agent), it is made from your copy as it is now, your unapplied changes included; like any workspace made from another's copy, its own changes are kept in the record and never applied. Its copy is put away when a turn of it ends with nothing left to apply. An agent whose mode AgentBus does not know is refused with 409 before anything is made. Otherwise the session opens in your workspace, as without it. ask_agent and review_turn send it."`
@@ -183,7 +187,7 @@ const ReportNone = "none"
 // CreateSessionResponse is the answer to POST /api/v0/sessions.
 type CreateSessionResponse struct {
 	Session   string `json:"session" doc:"The new session's id. Name it as session on POST /api/v0/turns to run its turns."`
-	Workspace string `json:"workspace" doc:"The workspace the session's turns run in."`
+	Workspace string `json:"workspace" doc:"Deprecated: GET /api/v0/sessions/{id} says where the session works (working_folder, runner). The workspace the session's turns run in."`
 	Title     string `json:"title,omitempty" doc:"The session's name, when one was given."`
 	// ReviewsWorkspace names the workspace a review of changes reads, so the
 	// review prompt can name it when the session opened in another.

@@ -17,11 +17,10 @@ import (
 	"github.com/staysup/agentbus/testwait"
 )
 
-// Seen live 2026-12-23: a session made a file in its copy, was archived, and
-// a message brought it back in a new copy; the agent, not told, said the file
-// was still there. With control and a runner of its own: the first turn in the
+// Seen live 2026-12-23: a session made a file in its copy, went on in a new
+// copy, and the agent, not told, said the file was still there. With control and a runner of its own: the first turn in the
 // new copy is told, in its model call and in the record, and the turn after it
-// is not. A close of the workspace is told the same way.
+// is not.
 func TestXProcTurnInANewCopyIsTold(t *testing.T) {
 	t.Parallel()
 	const said = event.NotePrefix + "Your working folder is a new copy, made from the person's folder."
@@ -86,19 +85,20 @@ func TestXProcTurnInANewCopyIsTold(t *testing.T) {
 	}
 
 	want("same copy", 0, 0)
-	lifeArchive(t, x, one.Session, true)
-	waitFor(t, "the machine to say what it removed", func() bool {
-		return len(ofKind(lifeEvents(t, x, one.Session), event.FilesRemoved)) == 1
-	})
-	want("after the archive", 1, 1)
+	closeCopy := func() {
+		t.Helper()
+		if e := x.act(ws, "close", map[string]any{}); e.Kind != event.WorkspaceClosed {
+			t.Fatalf("close: %+v", e)
+		}
+	}
+	closeCopy()
+	want("after the close", 1, 1)
 	if _, err := os.Lstat(r.reach(t, note)); !os.IsNotExist(err) {
 		t.Errorf("turn one's file in the new copy: %v, want it gone", err)
 	}
 	want("the turn after", 1, 0)
-	if e := x.act(ws, "close", map[string]any{}); e.Kind != event.WorkspaceClosed {
-		t.Fatalf("close: %+v", e)
-	}
-	want("after the close", 2, 1)
+	closeCopy()
+	want("after another close", 2, 1)
 	want("the last turn", 2, 0)
 }
 

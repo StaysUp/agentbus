@@ -87,7 +87,7 @@ var costsRoute = route{method: "GET", path: "/api/v0/costs", op: "listCosts", le
 		"**Time.** A call belongs to the moment its reply was recorded (the time of its model.responded, by the clock of the machine that ran the turn), not to when its turn started. So a turn that runs over midnight is split between the two days. " +
 		"from is included and to is not, so ranges that follow each other count each call once. " +
 		"A turn still running counts with the replies it has so far. A call still waiting for its reply is not in calls yet.\n\n" +
-		"**What was removed still cost.** An archived session, a removed agent and a revoked key keep their rows; removed marks the agent and the key.\n\n" +
+		"**What was removed still cost.** A removed session, a removed agent and a revoked key keep their rows; removed marks the agent and the key.\n\n" +
 		"**What you see.** Only what you may read, in the rows and in total: each turn is asked on its session, and a row of an agent or a key also takes reading that agent (listAgents) or that key (getKey; the calling key always reads itself). " +
 		"What is left out is in no sum, and the reply does not say that something was. So total can differ between two values of by for a caller who may read the sessions and not every agent or key.\n\n" +
 		"For one turn, or a session's turns in order, GET /api/v0/turns already gives each turn's cost.",

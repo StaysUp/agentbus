@@ -219,14 +219,12 @@ func TestWorkspaceIDIsNotASession(t *testing.T) {
 			t.Fatalf("GET /sessions lists the workspace id as a phantom session: %s", out)
 		}
 	}
-	// Archiving a workspace id as a session is 404 too, and writes no
-	// session.archived -- SessionHasWork is session-scoped, so the workspace's
-	// open jobs do not make its id pass as a session.
-	if code, out := as(t, e, token, "PATCH", "/api/v0/sessions/"+string(ws), `{"archived":true}`); code != 404 {
-		t.Fatalf("PATCH /sessions/{workspace id} archived: %d %s, want 404", code, out)
+	// Removing a workspace id as a session is 404 too, and writes nothing.
+	if code, out := as(t, e, token, "DELETE", "/api/v0/sessions/"+string(ws), ""); code != 404 {
+		t.Fatalf("DELETE /sessions/{workspace id}: %d %s, want 404", code, out)
 	}
 	if known, err := e.store.Known(string(ws)); err != nil || known {
-		t.Fatalf("the workspace id became a known session after archive: known=%v err=%v", known, err)
+		t.Fatalf("the workspace id became a known session after the removal: known=%v err=%v", known, err)
 	}
 }
 

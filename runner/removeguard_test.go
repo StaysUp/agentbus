@@ -17,7 +17,7 @@ import (
 )
 
 // Every removal the runner makes on its own goes through reclaimDisk, and one
-// path alone removes a home (homePath): a remove job, which names the archive
+// path alone removes a home (homePath): a remove job, which names the removal
 // or the agent's removal control recorded. A home can hold a conversation the
 // record cannot rebuild, so the runner never works out by itself that one may
 // go. The check reads the runner's code as the compiler does (go/types), so an
@@ -35,8 +35,8 @@ var removeAllowed = map[string]string{
 	"reclaimRetired":   "the one function's leftovers of closed copies",
 	"reclaimTurnTemps": "the one function's turns' temp folders",
 	"reclaimRecorded":  "the one function's removed agent's home, on a decision control recorded",
-	"reclaimCopy":      "the one function's archived workspace's copy, on a decision control recorded",
-	"reclaimHome":      "the one function's archived session's home, on a decision control recorded",
+	"reclaimCopy":      "the one function's removed session's copy, on a decision control recorded",
+	"reclaimHome":      "the one function's removed session's home, on a decision control recorded",
 	// Not a removal of the runner's own choosing:
 	//
 	// A close or put-away job removes its own copy through its backend,
@@ -95,9 +95,9 @@ var engineAllowed = map[string]string{
 	"SavedTrees":      "the sweep reads the saved process trees",
 	"TreeDir":         "the sweep reads where a turn's process tree is saved",
 	"TurnTempBytes":   "the walk measures the turns' temp folders",
-	"SessionHome":     "where an archived session's home is, to measure it",
+	"SessionHome":     "where an removed session's home is, to measure it",
 	"AgentHome":       "where a removed agent's home is, to measure it",
-	"RemoveHome":      "reclaimHome alone (homeRemovals), on an archive control recorded",
+	"RemoveHome":      "reclaimHome alone (homeRemovals), on a removal control recorded",
 	"RemoveAgentHome": "reclaimRecorded alone (homeRemovals), on an agent's removal control recorded",
 	"ClearIdleTemps":  "reclaimTurnTemps, the one function's turns' temp folders; a removal, so the funnel alone calls it",
 }

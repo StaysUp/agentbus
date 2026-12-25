@@ -28,6 +28,7 @@ import (
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // A fake vendor: it keeps each request's path and Authorization, and answers
@@ -770,13 +771,11 @@ func TestRunnerHomePerSession(t *testing.T) {
 	if left, _ := os.ReadDir(realHome); len(left) != 0 {
 		t.Fatalf("the runner user's home holds %v", left)
 	}
-	if code := callAPI(t, ns.server, ns.tok, "PATCH", "/api/v0/sessions/"+a.Session, map[string]any{"closed": true}, nil); code != 200 {
-		t.Fatalf("archive A: %d", code)
+	if code := callAPI(t, ns.server, ns.tok, "DELETE", "/api/v0/sessions/"+a.Session, nil, nil); code != 200 {
+		t.Fatalf("remove A: %d", code)
 	}
-	// Close is retired (B14): archiving A removes nothing, so both homes stay.
-	if _, err := os.Stat(homeA); err != nil {
-		t.Fatalf("session A's home was removed by archive: %v", err)
-	}
+	// A's home goes, and B's stays.
+	testwait.Until(t, "session A's home to go", func() bool { _, err := os.Lstat(homeA); return os.IsNotExist(err) })
 	if _, err := os.Stat(homeOf(repB)); err != nil {
 		t.Fatalf("session B's home: %v", err)
 	}

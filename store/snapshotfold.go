@@ -122,7 +122,7 @@ type holdCount struct{ started, ended int }
 // sessionFold is what one range of events says about one session.
 type sessionFold struct {
 	// The activity bounds: activity is every event but a rename, a stored
-	// preview, an archive and the session's agent; all is every event. A session with no activity
+	// preview, a removal, the session's agent and its folder; all is every event. A session with no activity
 	// takes all's.
 	firstAct, firstAll, lastAct, lastAll sql.NullInt64 // times
 	lastActSeq, lastAllSeq               sql.NullInt64
@@ -138,13 +138,21 @@ type sessionFold struct {
 	turnOrigin                           atSeq[string]            // the first turn.started's
 	createdOrigin                        atSeq[*event.Origin]
 	firstText, createdTitle, rename      atSeq[string]
-	archived                             atSeq[[2]int64] // archived flag, time
+	removed                              atSeq[removal]
 	// continues: AgentBus made the session (a session.created that names
 	// a workspace), or a run.ended gave it a resume_id. Either way its
 	// next turn can run (Session.Resumable).
 	continues bool
 	workspace atSeq[string]
+	folder    atSeq[SessionPlace] // its session.folder
+	taken     atSeq[string]       // the machine its first turn was taken on
 	holds     map[holdKey]holdCount
+}
+
+// removal is a session's session.removed: when, and with which session.
+type removal struct {
+	at   int64
+	with string
 }
 
 func newFold(hi int64) *fold {
@@ -213,9 +221,11 @@ func (f *fold) merge(g *fold) *fold {
 		x.firstText.earlier(y.firstText)
 		x.createdTitle.later(y.createdTitle)
 		x.rename.later(y.rename)
-		x.archived.later(y.archived)
+		x.removed.earlier(y.removed)
 		x.continues = x.continues || y.continues
 		x.workspace.later(y.workspace)
+		x.folder.earlier(y.folder)
+		x.taken.earlier(y.taken)
 		for k, v := range y.holds {
 			c := x.holds[k]
 			x.holds[k] = holdCount{c.started + v.started, c.ended + v.ended}
@@ -368,16 +378,16 @@ func (f *fold) snapshot(store string) Snapshot {
 		case y.firstText.seq != 0:
 			x.Title = titleOf(true, y.firstText.v)
 		}
-		if y.archived.seq != 0 && y.archived.v[0] != 0 {
-			t := time.Unix(0, y.archived.v[1]).UTC()
-			x.Archived = &t
+		if y.removed.seq != 0 {
+			t := time.Unix(0, y.removed.v.at).UTC()
+			x.Removed, x.RemovedWith, x.Archived = &t, y.removed.v.with, &t
 		}
 		for _, c := range y.holds {
 			if c.started > 0 && c.ended == 0 {
 				x.Open = true
 			}
 		}
-		x.Resumable = y.continues && !x.Open
+		x.Resumable = y.continues && !x.Open && x.Removed == nil
 		x.EventsDropped = f.dropAll || f.dropped[id]
 		ws := y.workspace.v
 		if ws == "" {
@@ -389,6 +399,12 @@ func (f *fold) snapshot(store string) Snapshot {
 			x.Mode = ModeDirect
 		}
 		x.Sandbox = x.Mode != ModeDirect
+		if p := f.place(id); p != (SessionPlace{}) {
+			x.Runner = p.Runner
+			if p.FolderRef != "" {
+				x.WorkingFolder = &WorkingFolder{Ref: p.FolderRef}
+			}
+		}
 		// A call without a complete cost covers no usage, an incomplete
 		// output count and a model without a price: the cost step marks
 		// each of those incomplete.
@@ -410,6 +426,34 @@ func (f *fold) snapshot(store string) Snapshot {
 	return snap
 }
 
+// place is PlaceOf read from the fold, by the same rule, so a list need not
+// read each session (TestPlaceIsOneRule holds the two equal).
+func (f *fold) place(session string) SessionPlace {
+	seen := map[string]bool{}
+	for id := session; id != "" && !seen[id]; {
+		seen[id] = true
+		y := f.sessions[id]
+		if y == nil {
+			break
+		}
+		p := y.folder.v
+		if y.folder.seq == 0 {
+			p.Runner = y.taken.v
+		}
+		if id != session {
+			p.FolderRef = ""
+		}
+		if p != (SessionPlace{}) {
+			return p
+		}
+		if y.createdOrigin.v == nil {
+			break
+		}
+		id = y.createdOrigin.v.Session
+	}
+	return SessionPlace{}
+}
+
 // inRange bounds each of foldRange's reads to its range, (lo, hi]. A fold
 // from the start (lo 0) reads with wholeRange instead, the same two
 // arguments with no lower bound on the seq, so SQLite reads the whole list
@@ -420,7 +464,7 @@ const (
 )
 
 // notActivity are the kinds of a session's events that are no activity of it.
-const notActivity = `('session.renamed', 'changes.previewed', 'session.archived', 'session.agent', 'session.status_changed', 'files.removed')`
+const notActivity = `('session.renamed', 'changes.previewed', 'session.archived', 'session.removed', 'session.agent', 'session.folder', 'session.status_changed', 'files.removed')`
 
 // activitySQL is each session's activity in a range: its bounds, turns and
 // latest client's seq. Every column it reads is in events_activity.
@@ -504,8 +548,8 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 		}
 		return nil
 	}
-	// A rename, a stored preview, an archive, what it removed or the session's
-	// agent is not activity: each leaves started and last as they were.
+	// A rename, a stored preview, a removal and what it removed, the session's
+	// agent or its folder is not activity: each leaves started and last as they were.
 	err := each(activitySQL, func(rows *sql.Rows) error {
 		var id string
 		var y sessionFold
@@ -674,15 +718,15 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 			return nil, err
 		}
 	}
-	// The latest session.archived decides whether a session is archived, and
-	// when. archived 0 (the un-archive) leaves it not archived.
-	if err := each(latestArchived+` AND `+inRange+` GROUP BY session`, func(rows *sql.Rows) error {
+	// A session.removed is a session's last word: there is one.
+	if err := each(`SELECT session, time, COALESCE(json_extract(data, '$.removed_with'), ''), MIN(seq) FROM events
+		WHERE `+inRange+` AND kind = 'session.removed' GROUP BY session`, func(rows *sql.Rows) error {
 		var id string
-		var v atSeq[[2]int64]
-		if err := rows.Scan(&id, &v.v[0], &v.v[1], &v.seq); err != nil {
+		var v atSeq[removal]
+		if err := rows.Scan(&id, &v.v.at, &v.v.with, &v.seq); err != nil {
 			return err
 		}
-		f.session(id).archived = v
+		f.session(id).removed = v
 		return nil
 	}); err != nil {
 		return nil, err
@@ -735,6 +779,33 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 			return err
 		}
 		f.session(id).workspace = v
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	// Where each session works (PlaceOf): its session.folder, and the machine
+	// its first turn was taken on.
+	if err := each(`SELECT session, COALESCE(json_extract(data, '$.folder_ref'), ''), COALESCE(json_extract(data, '$.runner'), ''), MIN(seq) FROM events
+		WHERE `+inRange+` AND kind = 'session.folder' GROUP BY session`, func(rows *sql.Rows) error {
+		var id string
+		var v atSeq[SessionPlace]
+		if err := rows.Scan(&id, &v.v.FolderRef, &v.v.Runner, &v.seq); err != nil {
+			return err
+		}
+		f.session(id).folder = v
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if err := each(`SELECT json_extract(data, '$.job_session'), COALESCE(json_extract(data, '$.runner'), ''), MIN(seq) FROM events
+		WHERE `+inRange+` AND kind = 'turn.taken' AND COALESCE(json_extract(data, '$.job_session'), '') <> ''
+		GROUP BY json_extract(data, '$.job_session')`, func(rows *sql.Rows) error {
+		var id string
+		var v atSeq[string]
+		if err := rows.Scan(&id, &v.v, &v.seq); err != nil {
+			return err
+		}
+		f.session(id).taken = v
 		return nil
 	}); err != nil {
 		return nil, err

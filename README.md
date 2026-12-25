@@ -177,12 +177,13 @@ Install again the way you installed, then restart `agentbus up`:
 Your sessions and settings stay as they are. If you run runners on other machines,
 upgrade them too: control refuses a runner on an older protocol.
 
-From 0.7.3: stop agentbus when no turn runs, and run `upgrade074 ~/.local/share/agentbus` once, then
-start again. The program comes with the release and copies your jobs database first. Read what it
-prints: it says what stops applying and what an agent may do now that it could not. Until then the new
-version does not start on that folder, and it prints the command to run.
+From 0.7.4: stop agentbus when no turn runs, and run `upgrade075 ~/.local/share/agentbus` once, then
+start again. The program comes with the release and copies your jobs database first. Archived sessions
+are removed for good from 0.7.5 on, so it lists them and stops: bring back any you want to keep, then
+run it with `-archived-are-removed`. Until then the new version does not start on that folder, and it
+prints the command to run.
 
-From before 0.7.3: install 0.7.3 first and run its `upgrade073` on the folder, then upgrade from 0.7.3.
+From before 0.7.4: install 0.7.4 first and run its `upgrade074` on the folder, then upgrade from 0.7.4.
 
 From before 0.7.1: each runner keeps its own folder, `~/.local/share/agentbus-runner` (or
 `AGENTBUS_RUNNER_HOME`). `agentbus up` starts only once the machine's id and sign-in are moved there.

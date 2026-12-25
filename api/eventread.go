@@ -223,6 +223,8 @@ var eventGuards = map[event.Kind]eventGuard{
 	event.SessionStatusChanged: ofASession,
 	event.SessionAgent:         ofASession,
 	event.SessionArchived:      ofASession,
+	event.SessionFolder:        ofASession,
+	event.SessionRemoved:       ofASession,
 }
 
 func ofASession(*eventReader, *event.Event) bool { return false }

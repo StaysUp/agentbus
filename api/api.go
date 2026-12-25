@@ -647,10 +647,7 @@ type Snapshot struct {
 // single GET /api/v0/sessions/{id} -- where its turns run.
 type Session struct {
 	store.Session
-	Closed *time.Time `json:"closed,omitempty" doc:"When the session was closed, before close was retired. It took no more turns, and resumable is false. New sessions are never closed; closing now archives. The default list hides a closed session, like an archived one."`
-	// Archived (when the session was archived) comes from the embedded
-	// store.Session: it is a session.archived event in the record, so it is set
-	// here with no help from the queue.
+	Closed *time.Time `json:"closed,omitempty" doc:"When the session was closed, before close was retired. It took no more turns, and resumable is false. New sessions are never closed. The default list hides a closed session, like a removed one."`
 	// Copy is where the session's turns run, filled only by the single
 	// GET /api/v0/sessions/{id}; the list leaves it absent, as a turn's prompt
 	// and reply are absent on the turn list.
@@ -661,11 +658,11 @@ type Session struct {
 	State string `json:"state,omitempty" doc:"The state of the session's latest turn (the one asked for last), as GET /api/v0/turns/{id} gives it: submitted, working, completed, failed or canceled. Read from that turn when the session is read; a session stores no state of its own, and a list's store and after do not pin it. Absent for a session this service ran no turn of, such as one first seen from a terminal, and on a runner's service."`
 }
 
-// snapshot is a page of sessions, each with closed and archived set from the
-// queue. A closed session is never resumable. Archived sessions are left out
-// unless showArchived, which only changes what the page shows. A page may hold fewer than limit once archived sessions are left
-// out; NextBefore still steps to the next page.
-func (a *API) snapshot(at, before int64, limit int, showArchived bool) (Snapshot, error) {
+// snapshot is a page of sessions, each with closed set from the queue. A closed
+// session is never resumable. Removed sessions are left out unless showRemoved,
+// which only changes what the page shows. A page may hold fewer than limit once
+// removed sessions are left out; NextBefore still steps to the next page.
+func (a *API) snapshot(at, before int64, limit int, showRemoved bool) (Snapshot, error) {
 	snap, err := a.cfg.Store.Sessions(at, before, limit)
 	if err != nil {
 		return Snapshot{}, err
@@ -681,18 +678,43 @@ func (a *API) snapshot(at, before int64, limit int, showArchived bool) (Snapshot
 		return Snapshot{}, err
 	}
 	out := Snapshot{Store: snap.Store, Seq: snap.Seq, Sessions: make([]Session, 0, len(snap.Sessions)), NextBefore: snap.NextBefore}
+	if err := a.nameFolders(snap.Sessions); err != nil {
+		return Snapshot{}, err
+	}
 	for _, s := range snap.Sessions {
 		v := a.withClosed(s, closed)
 		v.State = states[v.ID]
-		// The default list hides a session set aside: archived (a
-		// session.archived event in the record) or closed (the retired close,
-		// kept for old rows). archived=true shows them.
-		if (v.Archived != nil || v.Closed != nil) && !showArchived {
+		// The default list hides a session that is removed, or closed (the
+		// retired close, kept for old rows). removed=true shows them.
+		if (v.Removed != nil || v.Closed != nil) && !showRemoved {
 			continue
 		}
 		out.Sessions = append(out.Sessions, v)
 	}
 	return out, nil
+}
+
+// nameFolders gives each session's working folder its name, as its machine
+// reports it now: the record keeps the reference only. One read of the
+// machines' reports serves the page.
+func (a *API) nameFolders(sessions []store.Session) error {
+	if a.cfg.Queue == nil || !slices.ContainsFunc(sessions, func(s store.Session) bool { return s.WorkingFolder != nil }) {
+		return nil
+	}
+	all, err := a.cfg.Queue.Folders(queue.DefaultTeam)
+	if err != nil {
+		return err
+	}
+	names := map[[2]string]string{}
+	for _, f := range all {
+		names[[2]string{f.Machine, f.Ref}] = f.Name
+	}
+	for i := range sessions {
+		if f := sessions[i].WorkingFolder; f != nil {
+			f.Name = names[[2]string{sessions[i].Runner, f.Ref}]
+		}
+	}
+	return nil
 }
 
 // sessionStates is the state of each of sessions' latest turn, read now
@@ -719,8 +741,7 @@ func (a *API) sessionStates(sessions []store.Session) (map[string]string, error)
 	return out, nil
 }
 
-// withClosed is s with when it was closed, from the closed map. Archived is
-// already on s, from the store's session.archived.
+// withClosed is s with when it was closed, from the closed map.
 func (a *API) withClosed(s store.Session, closed map[ids.WorkspaceID]time.Time) Session {
 	v := Session{Session: s}
 	// closed is keyed by workspace id (the copy's), and s.Workspace is the
@@ -757,8 +778,8 @@ func (a *API) sessions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "after is beyond the store's latest seq")
 		return
 	}
-	showArchived := r.URL.Query().Get("archived") == "true"
-	snap, err := a.snapshot(at, before, limit, showArchived)
+	showRemoved := r.URL.Query().Get("removed") == "true"
+	snap, err := a.snapshot(at, before, limit, showRemoved)
 	if err != nil {
 		a.internal(w)
 		return

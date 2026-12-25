@@ -280,9 +280,6 @@ var agentRefusals = map[string]string{
 	`API.turnAgent: why.Error()`: limBrake,
 	`API.writeKeyEnded: why + ", so nothing new is started or made with it or below it"`: limBrake,
 	// Sessions and workspaces.
-	// An archive removes files: the person's own hand only
-	// (his call, 2026-12-22, DESIGN_session_lifecycle).
-	`API.updateSession: turnArchiveRefused`:                                    limWhere,
 	`API.folderPlace: agentPathRefused`:                                        limWhere, // a typed folder, as a folder.check
 	`agentLimits.home: "a turn token has no workspace to create a session in"`: limWhere,
 	`API.workspaceAuthority: msg`:                                              limPass,
@@ -376,10 +373,10 @@ func TestAgentMayWhatOwnerMay(t *testing.T) {
 		may("abr_copy", "POST", "/api/v0/workspaces/ws_made/"+op, "")
 		may("abr_direct", "POST", "/api/v0/workspaces/ws_e/"+op, "")
 	}
-	// Rename a session or bring one back, start or continue a turn in one, write a program
+	// Rename a session, start or continue a turn in one, write a program
 	// event there (its origin names the agent), read the tools, runners,
 	// version, settings and approvals.
-	may("abr_copy", "PATCH", "/api/v0/sessions/s_mine", `{"title":"named by a turn","archived":false}`)
+	may("abr_copy", "PATCH", "/api/v0/sessions/s_mine", `{"title":"named by a turn"}`)
 	may("abr_copy", "POST", "/api/v0/events", `{"kind":"x.prog.note","session":"s_mine"}`)
 	for _, path := range []string{"/api/v0/tools", "/api/v0/runners", "/api/v0/version", "/api/v0/settings",
 		"/api/v0/settings", "/api/v0/approvals", "/api/v0/folders"} {
@@ -404,11 +401,10 @@ func TestAgentMayWhatOwnerMay(t *testing.T) {
 	may("abr_direct", "POST", "/api/v0/workspaces", `{"folder":"/f/new","mode":"direct"}`)
 
 	// It reads, renames and writes a note in another session: its key does not
-	// say no. An archive stays the person's.
+	// say no.
 	may("abr_copy", "PATCH", "/api/v0/sessions/s_other", `{"title":"named by another"}`)
 	may("abr_copy", "POST", "/api/v0/events", `{"kind":"x.prog.note","session":"s_other"}`)
 	may("abr_copy", "GET", "/api/v0/sessions/s_e/events", "")
-	refused("abr_copy", "PATCH", "/api/v0/sessions/s_other", `{"archived":true}`, turnArchiveRefused)
 	// Limit 1, where its edits land: a turn that works in a copy changes no
 	// copy but its own and those its session made. A Direct agent works
 	// anywhere (his call, 2026-12-10).

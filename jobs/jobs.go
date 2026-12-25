@@ -404,7 +404,7 @@ func New(cfg Config) (*Server, error) {
 		// Whether AgentBus made a session is in control's record alone: the
 		// queue reads it there for every turn job it makes in a session.
 		cfg.Queue.ReadMadeWith(rec.Made)
-		// A turn asked for in an archived session brings it back
+		// A turn asked for in a removed session is refused
 		// (lifecycle.go).
 		if lr, ok := rec.(LifecycleRecord); ok {
 			(&Lifecycle{Queue: cfg.Queue, Record: lr}).Install()

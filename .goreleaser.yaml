@@ -43,9 +43,9 @@ builds:
       - -s -w -X main.version={{ .Version }} -X main.commit={{ .FullCommit }}
   # The one-time upgrade of a data folder of 0.7.3, beside agentbus and
   # from the same commit. agentbus names it when it refuses such a folder.
-  - id: upgrade074
-    main: ./tools/upgrade074
-    binary: upgrade074
+  - id: upgrade075
+    main: ./tools/upgrade075
+    binary: upgrade075
     env:
       - CGO_ENABLED=0
     goos:
@@ -63,7 +63,7 @@ archives:
   - id: agentbus
     ids:
       - agentbus
-      - upgrade074
+      - upgrade075
     formats:
       - tar.gz
     # agentbus_0.1.0_darwin_arm64.tar.gz; install.sh builds the same name.
@@ -127,7 +127,7 @@ brews:
     # binary looks for it (../libexec/agentbus-tools/<bundle> from the
     # Cellar's bin).
     install: |
-      bin.install "agentbus", "upgrade074"
+      bin.install "agentbus", "upgrade075"
       libexec.install "libexec/agentbus-tools"
     test: |
       assert_match "usage: agentbus up", shell_output("#{bin}/agentbus 2>&1", 2)

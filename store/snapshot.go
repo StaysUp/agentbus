@@ -11,7 +11,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/staysup/agentbus/event"
-	"github.com/staysup/agentbus/ids"
 )
 
 // Snapshot is every session as the stored events up to Seq describe it, or a
@@ -33,7 +32,7 @@ type Session struct {
 	Client  string    `json:"client" doc:"The harness, from its latest event that named one."`
 	Folder  string    `json:"folder" doc:"From the session's latest turn.started or run that names one, passing over a turn with no model. Empty for a session no such run started."`
 	Started time.Time `json:"started"`
-	Last    time.Time `json:"last" doc:"The time of the session's last activity: its latest event, such as a turn's or a model call's. A rename, an archive or bringing it back, a change of its agent, a stored preview and the removal of its files are no activity."`
+	Last    time.Time `json:"last" doc:"The time of the session's last activity: its latest event, such as a turn's or a model call's. A rename, a removal, a change of its agent, a stored preview and the removal of its files are no activity."`
 	Open    bool      `json:"open" doc:"A run's child for this session is running: a run.started without its run.ended."`
 	Turns   int       `json:"turns"`
 	// FirstAgent and FirstAgentID are agent and agent_id, kept for clients
@@ -68,19 +67,25 @@ type Session struct {
 	// text of its first turn.started that has text, the person's own words,
 	// cut to TitleRunes. Absent with neither.
 	Title string `json:"title,omitempty" doc:"The name from the session's latest session.renamed; without one, the person's words from the first turn.started with text, cut to 120 characters."`
-	// Archived is when the session's latest session.archived set it archived,
-	// nil when it is not archived (never archived, or the latest un-archived
-	// it). An archive hides the session from the default list, and each
-	// machine removes its home and copy (jobs/lifecycle.go).
-	Archived *time.Time `json:"archived,omitempty" doc:"When the session was archived, by PATCH archived:true; absent when not archived. The list hides archived sessions unless archived=true. Its home and copy are removed; a message to it brings it back."`
+	// Removed is when the session was removed (session.removed), nil when it
+	// was not. RemovedWith is the session whose removal took it.
+	Removed     *time.Time `json:"removed,omitempty" doc:"When the session was removed, by DELETE /api/v0/sessions/{id}; absent when it was not. It takes no more turns, for good. The list leaves removed sessions out unless removed=true. The record of it stays."`
+	RemovedWith string     `json:"removed_with,omitempty" doc:"The session whose removal took this one, when it was below it. Absent for one removed by its own DELETE."`
+	// Archived is Removed, for clients from before 0.7.5.
+	Archived *time.Time `json:"archived,omitempty" doc:"Deprecated: the same as removed."`
+	// WorkingFolder and Runner are where the session works (PlaceOf). The name
+	// beside Folder is taken: folder was the path of its latest run long
+	// before, and clients read it as text.
+	WorkingFolder *WorkingFolder `json:"working_folder,omitempty" doc:"The session's working folder, where its turns start. Set as the session opens, and never changed: another folder is a new session. Absent for a session with none, and for one in several folders."`
+	Runner        string         `json:"runner,omitempty" doc:"The machine the session belongs to (con_ and 16 hex digits), as GET /api/v0/runners names it: the one that holds its working folder; with none, the one that ran its first turn, or its asker's. Absent until one of them is known."`
 	// Workspace is where the session's turns run, and Sandbox is that
 	// workspace's mode, folded in so a list need not read each workspace. The
 	// workspace is the one the session's turn.started events name, or the
 	// session's own id for a session migrated from before workspaces. The
 	// mode comes from the workspace's workspace.created.
-	Workspace string `json:"workspace,omitempty" doc:"The session's workspace, where its turns run (ws_ and 16 hex digits, or the session's own id for a migrated session)."`
-	Sandbox   bool   `json:"sandbox" doc:"True when the session's workspace is a copy behind a wall (mode copy), false for the person's real folder. Kept for clients from before mode."`
-	Mode      string `json:"mode" doc:"The session's workspace mode: direct (the person's folder as it is) or copy (a copy behind a wall)."`
+	Workspace string `json:"workspace,omitempty" doc:"Deprecated: read working_folder and runner. It goes with workspaces, in 0.7.9. The session's workspace, where its turns run (ws_ and 16 hex digits, or the session's own id for a migrated session)."`
+	Sandbox   bool   `json:"sandbox" doc:"Deprecated: it goes with workspaces, in 0.7.9. True when the session's workspace is a copy behind a wall (mode copy), false for the person's real folder. Kept for clients from before mode."`
+	Mode      string `json:"mode" doc:"Deprecated: it goes with workspaces, in 0.7.9. The session's workspace mode: direct (the person's folder as it is) or copy (a copy behind a wall)."`
 
 	// LastSeq is the seq of the session's latest activity (the same events that
 	// set last, so not a rename or a stored preview). Sessions are ordered by
@@ -93,6 +98,12 @@ type Session struct {
 	OutputIncomplete bool `json:"-"` // a call's output count was a lower bound
 	CostMissing      int  `json:"-"` // model.responded events without cost_complete true
 	EventsDropped    bool `json:"-"` // an events.dropped names this session or all
+}
+
+// WorkingFolder is a session's working folder, as its row shows it.
+type WorkingFolder struct {
+	Name string `json:"name,omitempty" doc:"The folder's name, the last part of its path, as its machine reports it now. Absent when no machine reports the folder."`
+	Ref  string `json:"ref" doc:"The folder's reference (fld_ and 16 hex digits)."`
 }
 
 // Snapshot computes every session from the stored events.
@@ -167,11 +178,6 @@ const (
 	// loses to a later rename.
 	createdTitle = `SELECT session, COALESCE(json_extract(data, '$.title'), ''), MAX(seq) FROM events
 		WHERE kind = 'session.created' AND COALESCE(json_extract(data, '$.title'), '') <> ''`
-	// The session's latest session.archived: its archived flag and time, from
-	// the row MAX(seq) picks. archived 1 means archived at that time, 0 (the
-	// un-archive, which omits the field) means not.
-	latestArchived = `SELECT session, COALESCE(json_extract(data, '$.archived'), 0), time, MAX(seq) FROM events
-		WHERE kind = 'session.archived'`
 )
 
 // Rename stores e, a session.renamed, with OldTitle set to the session's title
@@ -201,77 +207,6 @@ func (s *Store) Rename(e event.Event) (event.Event, error) {
 	e.OldTitle = old
 	out, _, err := s.appendLocked(e)
 	return out, err
-}
-
-// SetArchived records e, a session.archived with e.Archived set, unless the
-// session is already in that state: then it is a no-op (changed false) and the
-// first archive time is kept, as CloseSession keeps the first closed time. The
-// current state is read and e written under one lock, so the latest event
-// wins. It does not check the session exists; the caller does. Like Rename, it
-// works on a session that has no workspace row yet.
-func (s *Store) SetArchived(e event.Event) (out event.Event, changed bool, err error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return e, false, ErrClosed
-	}
-	var cur int
-	err = s.r.QueryRow(`SELECT COALESCE(json_extract(data, '$.archived'), 0) FROM events
-		WHERE kind = 'session.archived' AND session = ? ORDER BY seq DESC LIMIT 1`, e.Session).Scan(&cur)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return e, false, fmt.Errorf("store: read archived: %w", err)
-	}
-	if (cur != 0) == e.Archived {
-		return e, false, nil // already in that state: keep the first time
-	}
-	e.Kind = event.SessionArchived
-	out, _, err = s.appendLocked(e)
-	return out, err == nil, err
-}
-
-// ArchiveMark is a session's latest session.archived.
-type ArchiveMark struct {
-	ID       string
-	Seq      int64
-	Time     time.Time
-	Archived bool
-	Why      string // empty on one from before 0.7.2, which removed nothing
-}
-
-// ArchiveOf is session's latest session.archived, the zero mark for a session
-// never archived.
-func (s *Store) ArchiveOf(session string) (ArchiveMark, error) {
-	var m ArchiveMark
-	var when int64
-	err := s.r.QueryRow(`SELECT json_extract(data, '$.id'), seq, time, COALESCE(json_extract(data, '$.archived'), 0), COALESCE(json_extract(data, '$.archive_why'), '')
-		FROM events WHERE kind = 'session.archived' AND session = ? ORDER BY seq DESC LIMIT 1`, session).Scan(&m.ID, &m.Seq, &when, &m.Archived, &m.Why)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ArchiveMark{}, nil
-	}
-	if err != nil {
-		return m, fmt.Errorf("store: read archived: %w", err)
-	}
-	m.Time = time.Unix(0, when).UTC()
-	return m, nil
-}
-
-// OpenSessionsIn says whether a session of workspace ws other than except is
-// not archived: one that may still use its copy. A session is of the
-// workspace its session.created or a turn.started of it names, or of its own
-// id, for one from before workspaces.
-func (s *Store) OpenSessionsIn(ws ids.WorkspaceID, except string) (bool, error) {
-	var open bool
-	err := s.r.QueryRow(`SELECT EXISTS (SELECT 1 FROM (
-			SELECT session FROM events WHERE kind = 'session.created' AND json_extract(data, '$.workspace') = ?1
-			UNION SELECT session FROM events WHERE kind = 'turn.started' AND json_extract(data, '$.workspace') = ?1
-			UNION SELECT session FROM events WHERE session = ?1) o
-		WHERE o.session <> '' AND o.session <> ?2
-			AND COALESCE((SELECT json_extract(a.data, '$.archived') FROM events a WHERE a.kind = 'session.archived' AND a.session = o.session
-				ORDER BY a.seq DESC LIMIT 1), 0) = 0)`, string(ws), except).Scan(&open)
-	if err != nil {
-		return false, fmt.Errorf("store: read the workspace's sessions: %w", err)
-	}
-	return open, nil
 }
 
 // titleOf is the title text gives: a rename's as it is, a first message's

@@ -2,8 +2,8 @@ package jobs
 
 import (
 	"encoding/json"
+	"errors"
 	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -170,26 +170,23 @@ func (l *lifeRig) ran(r queue.Runner, ws ids.WorkspaceID, session string, more .
 	l.end(r, j, a, queue.Result{})
 }
 
-// archive archives session as the API does, or brings it back.
-func (l *lifeRig) archive(session string, on bool) event.Event {
+// remove removes session and what is below it, as the API does.
+func (l *lifeRig) remove(session string) event.Event {
 	l.t.Helper()
-	var out event.Event
-	if err := l.life.Change(func() (err error) {
-		out, _, err = l.st.SetArchived(event.Event{ID: queue.NewID("evt_"), Time: l.clock(), Session: session, Archived: on, ArchiveWhy: event.ArchivePerson})
-		return err
-	}); err != nil {
-		l.t.Fatal(err)
-	}
-	return out
-}
-
-func (l *lifeRig) isArchived(session string) bool {
-	l.t.Helper()
-	m, err := l.st.ArchiveOf(session)
+	tree, err := l.st.Tree(session)
 	if err != nil {
 		l.t.Fatal(err)
 	}
-	return m.Archived
+	if err := l.life.Change(func() error { return l.st.RemoveSession(session, tree, nil, l.clock()) }); err != nil {
+		l.t.Fatal(err)
+	}
+	for _, e := range l.events(event.SessionRemoved) {
+		if e.Session == session {
+			return e
+		}
+	}
+	l.t.Fatal("no session.removed")
+	return event.Event{}
 }
 
 // removals are the remove jobs queued so far, oldest first.
@@ -224,80 +221,110 @@ func (l *lifeRig) events(kind event.Kind) []event.Event {
 	return out
 }
 
-// An archive queues one removal, which its machine takes after every turn made
-// before the archive, the running one and the queued one. A turn sent after it
-// brings the session back and waits behind the removal, and its copy is made
-// afresh. The record names what went, by which archive.
-func TestArchiveRemovesBetweenTheTurnsAroundIt(t *testing.T) {
+// A removal withdraws the queued turn, stops the running one, and queues one
+// removal of files behind it. Nothing runs in the session again, and the record
+// names what went, by which decision.
+func TestRemovalStopsTheWorkThenTakesTheFiles(t *testing.T) {
 	l := newLifeRig(t)
 	r := l.machine()
 	ws := l.workspace(r)
 	s := l.session(ws)
 	l.ran(r, ws, s)
 	running, a := func() (queue.Job, queue.Attempt) { l.turn(r, ws, s); return l.take(r) }()
-	queued := l.turn(r, ws, s)
+	// agy takes no note, so this is a turn that waits, not a message.
+	queued := l.turn(r, ws, s, func(sp *queue.Spec) { sp.Harness = "agy" })
 
-	arch := l.archive(s, true)
+	rm := l.remove(s)
+	if j, err := l.q.Get(queue.DefaultTeam, queued.ID); err != nil || j.State != queue.Cancelled {
+		t.Errorf("the queued turn is %s (%v), want it withdrawn", j.State, err)
+	}
+	if _, stop, err := l.q.Heartbeat(r.ID, a.ID, a.Number, time.Minute); err != nil || !stop {
+		t.Errorf("the running turn's runner hears stop %v (%v)", stop, err)
+	}
 	if j, _ := l.take(r); j.ID != "" {
 		t.Fatalf("took %s while a turn runs in the copy", j.Kind)
 	}
-	after := l.turn(r, ws, s)
-	if l.isArchived(s) {
-		t.Error("a turn sent to an archived session did not bring it back")
+	if _, _, err := l.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", FolderRef: lifeRef, Machine: r.MachineID(), Isolate: true,
+		Workspace: ws, Session: ids.SessionID(s), Prompt: "hi"}, queue.Links{}); !errors.Is(err, queue.ErrSessionRemoved) {
+		t.Errorf("a turn sent to a removed session: %v", err)
 	}
-	if after.Spec.RecordSeq <= arch.Seq || queued.Spec.RecordSeq >= arch.Seq {
-		t.Errorf("places in the record: queued %d, archive %d, after %d", queued.Spec.RecordSeq, arch.Seq, after.Spec.RecordSeq)
+	l.append(event.Event{Kind: event.TurnStarted, Session: s, Turn: running.Turn, Workspace: string(ws)})
+	if _, err := EndAs(l.st, l.q, r.ID, a.ID, a.Number, running, queue.Finish{Status: queue.Cancelled}); err != nil {
+		t.Fatal(err)
 	}
-	l.end(r, running, a, queue.Result{})
+	if _, _, err := RecordTurnEnds(l.q, l.st, nil, l.clock().Add(time.Hour), 100); err != nil {
+		t.Fatal(err)
+	}
+	ended := map[string]string{}
+	for _, e := range l.events(event.TurnEnded) {
+		ended[e.Turn] = e.State + " " + e.Error
+	}
+	for _, turn := range []string{running.Turn, queued.Turn} {
+		if ended[turn] != "canceled session removed" {
+			t.Errorf("turn.ended of %s says %q", turn, ended[turn])
+		}
+	}
 	j, a := l.take(r)
-	if j.ID != queued.ID {
-		t.Fatalf("took %s, want the turn queued before the archive", j.Kind)
-	}
-	l.end(r, j, a, queue.Result{})
-
-	j, a = l.take(r)
 	d := j.Spec.Remove
-	if j.Kind != queue.KindRemove || d == nil || d.Event != arch.ID || d.Seq != arch.Seq || d.Session != s || !d.Copy || d.Why != event.ArchivePerson {
-		t.Fatalf("took %s %+v, want the removal of %s", j.Kind, d, arch.ID)
+	if j.Kind != queue.KindRemove || d == nil || d.Event != rm.ID || d.Seq != rm.Seq || d.Session != s || !d.Copy || d.Why != event.RemovedSession {
+		t.Fatalf("took %s %+v, want the removal of %s", j.Kind, d, rm.ID)
 	}
-	if k, _ := l.take(r); k.ID != "" {
-		t.Fatalf("took %s beside the removal", k.Kind)
-	}
-	l.end(r, j, a, queue.Result{CopyGone: true, Removed: &queue.RemovedFiles{Home: true, HomeBytes: 10, Copy: true, CopyBytes: 20}})
+	did := queue.RemovedFiles{Home: true, HomeBytes: 10, Copy: true, CopyBytes: 20, Scratch: true, ScratchBytes: 30}
+	l.end(r, j, a, queue.Result{CopyGone: true, Removed: &did})
 	got := l.events(event.FilesRemoved)
 	if len(got) != 1 {
 		t.Fatalf("%d files.removed, want 1", len(got))
 	}
 	e := got[0]
-	if m := e.Removed; e.Machine != r.MachineID() || e.Session != s || e.Workspace != string(ws) || m == nil || *m != (event.Removed{Why: event.ArchivePerson, Event: arch.ID, Home: true, HomeBytes: 10, Copy: true, CopyBytes: 20}) {
+	if m := e.Removed; e.Machine != r.MachineID() || e.Session != s || e.Workspace != string(ws) || m == nil ||
+		*m != (event.Removed{Why: event.RemovedSession, Event: rm.ID, Home: true, HomeBytes: 10, Copy: true, CopyBytes: 20, Scratch: true, ScratchBytes: 30}) {
 		t.Errorf("files.removed %+v %+v", e, e.Removed)
 	}
-	if c := l.events(event.WorkspaceClosed); len(c) != 1 || c[0].Workspace != string(ws) || c[0].Removed == nil || c[0].Removed.Event != arch.ID {
+	if c := l.events(event.WorkspaceClosed); len(c) != 1 || c[0].Workspace != string(ws) || c[0].Removed == nil || c[0].Removed.Event != rm.ID {
 		t.Errorf("workspace.closed: %+v", c)
 	}
-	j, _ = l.take(r)
-	if j.ID != after.ID || j.Workspace == nil || !j.Workspace.CopyClosed {
-		t.Fatalf("took %s %+v, want the later turn, with its copy closed", j.Kind, j.Workspace)
-	}
+	l.catchUp()
 	if n := len(l.removals()); n != 1 {
 		t.Errorf("%d removals, want 1", n)
 	}
 }
 
-// A copy two sessions share stays while one of them is open, and the record
-// says so; the archived session's own home still goes. It goes once both are
-// archived.
-func TestArchiveLeavesACopyAnotherOpenSessionUses(t *testing.T) {
+// A session below the removed one goes with it, and the copy they share goes
+// too: no session outside the removal uses it. Each machine is told once for
+// each session.
+func TestRemovalTakesTheSessionsBelow(t *testing.T) {
+	l := newLifeRig(t)
+	r := l.machine()
+	ws := l.workspace(r)
+	s := l.session(ws)
+	l.ran(r, ws, s)
+	kid := queue.NewID("s_")
+	l.append(event.Event{ID: "sc_" + kid, Kind: event.SessionCreated, Session: kid, Workspace: string(ws), Origin: &event.Origin{Kind: event.OriginAsked, Session: s, Turn: "t_x"}})
+	l.ran(r, ws, kid)
+	l.remove(s)
+	got := map[string]bool{}
+	for _, j := range l.removals() {
+		got[j.Spec.Remove.Session] = j.Spec.Remove.Copy
+	}
+	if len(got) != 2 || !got[s] || !got[kid] {
+		t.Errorf("removals by session, with the copy: %v, want both with it", got)
+	}
+}
+
+// A copy two sessions share stays while one of them is there, and the record
+// says so; the removed session's own home still goes. It goes once both are
+// removed.
+func TestRemovalLeavesACopyAnotherSessionUses(t *testing.T) {
 	l := newLifeRig(t)
 	r := l.machine()
 	ws := l.workspace(r)
 	one, two := l.session(ws), l.session(ws)
 	l.ran(r, ws, one)
 	l.ran(r, ws, two)
-	l.archive(one, true)
+	l.remove(one)
 	j, a := l.take(r)
 	if d := j.Spec.Remove; d == nil || d.Session != one || d.Copy || !d.Shared {
-		t.Fatalf("the first archive removes %+v, want its home only", d)
+		t.Fatalf("the first removal takes %+v, want its home only", d)
 	}
 	l.end(r, j, a, queue.Result{Removed: &queue.RemovedFiles{Home: true}})
 	if e := l.events(event.FilesRemoved)[0]; e.Removed.Copy || e.Removed.Kept != sharedWhy {
@@ -306,15 +333,14 @@ func TestArchiveLeavesACopyAnotherOpenSessionUses(t *testing.T) {
 	if c := l.events(event.WorkspaceClosed); len(c) != 0 {
 		t.Errorf("the shared workspace reads closed: %+v", c)
 	}
-	l.archive(two, true)
+	l.remove(two)
 	if j, _ := l.take(r); j.Spec.Remove == nil || j.Spec.Remove.Session != two || !j.Spec.Remove.Copy {
-		t.Errorf("the last archive removes %+v, want the copy too", j.Spec.Remove)
+		t.Errorf("the last removal takes %+v, want the copy too", j.Spec.Remove)
 	}
 }
 
-// No session is archived by itself, however long it is idle: only a person
-// archives one.
-func TestIdleSessionIsNeverArchived(t *testing.T) {
+// No session is removed by itself, however long it is idle.
+func TestIdleSessionIsNeverRemoved(t *testing.T) {
 	l := newLifeRig(t)
 	r := l.machine()
 	ws := l.workspace(r)
@@ -325,8 +351,8 @@ func TestIdleSessionIsNeverArchived(t *testing.T) {
 		l.pass(365 * 24 * time.Hour)
 	}
 	l.life.Tick()
-	if l.isArchived(s) || len(l.removals()) != 0 {
-		t.Fatalf("three years idle: archived %v, %d removals", l.isArchived(s), len(l.removals()))
+	if n := len(l.events(event.SessionRemoved)); n != 0 || len(l.removals()) != 0 {
+		t.Fatalf("three years idle: %d session.removed, %d removals", n, len(l.removals()))
 	}
 }
 
@@ -431,7 +457,7 @@ func TestRemovalWaitsForItsMachine(t *testing.T) {
 	ws := l.workspace(r)
 	s := l.session(ws)
 	l.ran(r, ws, s)
-	l.archive(s, true)
+	l.remove(s)
 	first, a := l.take(r)
 	l.pass(40 * 24 * time.Hour)
 	if _, err := l.q.Sweep(); err != nil {
@@ -451,19 +477,18 @@ func TestRemovalWaitsForItsMachine(t *testing.T) {
 	}
 }
 
-// Control stopped after it wrote an archive and before it queued the removal:
-// the next pass queues it, once; so does a turn that brings the session back
-// first. An archive from before archives removed anything removes nothing.
-func TestArchiveWithNoJobIsCaughtUp(t *testing.T) {
+// Control stopped after it wrote a removal and before it carried it out: the
+// next pass does, once. An old archive removes nothing.
+func TestRemovalWithNoJobIsCaughtUp(t *testing.T) {
 	l := newLifeRig(t)
 	r := l.machine()
-	one, two, three := l.workspace(r), l.workspace(r), l.workspace(r)
-	s1, s2, s3 := l.session(one), l.session(two), l.session(three)
-	for ws, s := range map[ids.WorkspaceID]string{one: s1, two: s2, three: s3} {
-		l.ran(r, ws, s)
-	}
-	l.append(event.Event{Kind: event.SessionArchived, Session: s3, Archived: true})
-	l.append(event.Event{Kind: event.SessionArchived, Session: s1, Archived: true, ArchiveWhy: event.ArchivePerson})
+	one, two := l.workspace(r), l.workspace(r)
+	s1, s2 := l.session(one), l.session(two)
+	l.ran(r, one, s1)
+	l.ran(r, two, s2)
+	waits := l.turn(r, one, s1)
+	l.append(event.Event{Kind: event.SessionArchived, Session: s2, Archived: true, ArchiveWhy: "person"})
+	l.append(event.Event{Kind: event.SessionRemoved, Session: s1})
 	for range 2 {
 		if err := l.life.CatchUp(); err != nil {
 			t.Fatal(err)
@@ -472,21 +497,8 @@ func TestArchiveWithNoJobIsCaughtUp(t *testing.T) {
 	if rm := l.removals(); len(rm) != 1 || rm[0].Spec.Remove.Session != s1 {
 		t.Fatalf("caught up %d removals, want the one of %s", len(rm), s1)
 	}
-	l.append(event.Event{Kind: event.SessionArchived, Session: s2, Archived: true, ArchiveWhy: event.ArchivePerson})
-	after := l.turn(r, two, s2)
-	var order []string
-	for {
-		j, a := l.take(r)
-		if j.ID == "" {
-			break
-		}
-		if j.Spec.Workspace == two {
-			order = append(order, j.Kind)
-		}
-		l.end(r, j, a, queue.Result{})
-	}
-	if strings.Join(order, " ") != "remove turn" {
-		t.Errorf("the archived session's work ran as %v, want its removal and then turn %s", order, after.ID)
+	if j, err := l.q.Get(queue.DefaultTeam, waits.ID); err != nil || j.State != queue.Cancelled {
+		t.Errorf("its queued turn is %s (%v), want it withdrawn", j.State, err)
 	}
 }
 
@@ -499,8 +511,8 @@ func TestRemovalOnARemovedMachine(t *testing.T) {
 	s1, s2 := l.session(before), l.session(after)
 	l.ran(r, before, s1)
 	l.ran(r, after, s2)
-	l.archive(s1, true) // queued, and then its machine goes
-	l.pass(time.Hour)   // off for long enough to be removed
+	l.remove(s1)      // queued, and then its machine goes
+	l.pass(time.Hour) // off for long enough to be removed
 	if err := l.q.RemoveRunner(queue.DefaultTeam, r.MachineID()); err != nil {
 		t.Fatal(err)
 	}
@@ -510,7 +522,7 @@ func TestRemovalOnARemovedMachine(t *testing.T) {
 	if _, err := CloseLostApplies(l.q, l.st); err != nil {
 		t.Fatal(err)
 	}
-	l.archive(s2, true)
+	l.remove(s2)
 	got := l.events(event.FilesRemoved)
 	if len(got) != 2 {
 		t.Fatalf("%d files.removed, want one for each session", len(got))
@@ -530,7 +542,7 @@ func TestPartRemovalClosesTheWorkspace(t *testing.T) {
 	ws := l.workspace(r)
 	s := l.session(ws)
 	l.ran(r, ws, s)
-	arch := l.archive(s, true)
+	rm := l.remove(s)
 	j, a := l.take(r)
 	b, _ := json.Marshal(queue.Result{Refused: "the home could not be removed whole", Status: 500, CopyGone: true, Removed: &queue.RemovedFiles{Copy: true, CopyBytes: 7}})
 	if _, err := EndAs(l.st, l.q, r.ID, a.ID, a.Number, j, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup, Result: b}); err != nil {
@@ -540,25 +552,21 @@ func TestPartRemovalClosesTheWorkspace(t *testing.T) {
 	if len(e) != 1 || !e[0].Removed.Copy || e[0].Removed.Home || e[0].Removed.Error == "" {
 		t.Fatalf("files.removed: %+v", e)
 	}
-	if c := l.events(event.WorkspaceClosed); len(c) != 1 || c[0].Removed == nil || c[0].Removed.Event != arch.ID {
-		t.Errorf("workspace.closed: %+v, want one by the archive", c)
-	}
-	next := l.turn(r, ws, s)
-	if j, _ := l.take(r); j.ID != next.ID || j.Workspace == nil || !j.Workspace.CopyClosed {
-		t.Errorf("the next turn: %s %+v, want it to make a new copy", j.ID, j.Workspace)
+	if c := l.events(event.WorkspaceClosed); len(c) != 1 || c[0].Removed == nil || c[0].Removed.Event != rm.ID {
+		t.Errorf("workspace.closed: %+v, want one by the removal", c)
 	}
 }
 
 // Only the end of an agent's key removes its home: an edit of the agent does
 // not, nor the end of a key that is above no agent's. An agent made and removed
-// before the record is read gives one removal, which cites the key's end. An
-// archive that is the record's very first event is not passed over.
+// before the record is read gives one removal, which cites the key's end. A
+// session's removal that is the record's very first event is not passed over.
 func TestOnlyTheKeysEndRemovesAnAgentsHome(t *testing.T) {
 	l := newLifeRig(t)
 	r := l.machine()
-	first := l.append(event.Event{Kind: event.SessionArchived, Session: "s_none", Archived: true, ArchiveWhy: event.ArchivePerson})
+	first := l.append(event.Event{Kind: event.SessionRemoved, Session: "s_none"})
 	if first.Seq != 1 {
-		t.Fatalf("the archive is event %d, want the record's first", first.Seq)
+		t.Fatalf("the removal is event %d, want the record's first", first.Seq)
 	}
 	mk := func(name string) agents.Agent {
 		ag, err := l.saved.Create(agents.Fields{Mode: settings.ModeCopy, Name: name, Harness: "claude", Access: agents.Subscription, Home: agents.HomeAgent})
@@ -597,27 +605,22 @@ func TestOnlyTheKeysEndRemovesAnAgentsHome(t *testing.T) {
 	if !cited {
 		t.Errorf("the removal cites %s, want the end of the agent's key", rm[0].Spec.Remove.Event)
 	}
-	if at, err := l.st.Cursor(lifecycleCursor(event.SessionArchived)); err != nil || at != 1 {
-		t.Errorf("the archives are read to %d (%v), want 1", at, err)
+	if at, err := l.st.Cursor(lifecycleCursor(event.SessionRemoved)); err != nil || at != 1 {
+		t.Errorf("the removals are read to %d (%v), want 1", at, err)
 	}
 }
 
-// A session archived while its first turn waits for its folder's check is
-// removed once that turn ran (Agy review, P3): the waiting turn says where.
-func TestArchiveWhileTheFolderIsChecked(t *testing.T) {
+// A session removed while its first turn waits for its folder's check runs
+// nothing, so no machine holds anything of it.
+func TestRemovalWhileTheFolderIsChecked(t *testing.T) {
 	l := newLifeRig(t)
 	r := l.machine()
 	ws := ids.WorkspaceID(queue.NewID("ws_"))
 	s := l.session(ws) // the record has the session, and no workspace.created yet
-	first := l.turn(r, ws, s)
-	l.archive(s, true)
-	j, a := l.take(r)
-	if j.ID != first.ID {
-		t.Fatalf("took %s %s, want the first turn", j.Kind, j.ID)
-	}
-	l.end(r, j, a, queue.Result{})
-	if j, _ = l.take(r); j.Kind != queue.KindRemove || j.Spec.Remove.Session != s || j.Spec.Remove.Workspace != ws || !j.Spec.Remove.Copy {
-		t.Fatalf("took %q %+v after it, want the removal of its home and copy", j.Kind, j.Spec.Remove)
+	l.turn(r, ws, s)
+	l.remove(s)
+	if j, _ := l.take(r); j.ID != "" || len(l.removals()) != 0 {
+		t.Fatalf("took %q, with %d removals; want nothing left", j.Kind, len(l.removals()))
 	}
 }
 
@@ -631,10 +634,10 @@ func TestHomeOnlyRemovalClosesNoWorkspace(t *testing.T) {
 	one, two := l.session(ws), l.session(ws)
 	l.ran(r, ws, one)
 	l.ran(r, ws, two)
-	l.archive(one, true)
+	l.remove(one)
 	j, a := l.take(r)
 	if d := j.Spec.Remove; d == nil || d.Copy || !d.Shared {
-		t.Fatalf("the archive removes %+v, want the home only", d)
+		t.Fatalf("the removal takes %+v, want the home only", d)
 	}
 	l.end(r, j, a, queue.Result{CopyGone: true, Removed: &queue.RemovedFiles{Home: true}})
 	if e := l.events(event.FilesRemoved); len(e) != 1 || !e[0].Removed.Home {

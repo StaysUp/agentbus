@@ -53,6 +53,7 @@ var actions = map[string]Level{
 	"searchSession":      Read,
 	"sessionContext":     Read,
 	"sessionEvents":      Read,
+	"sessionMade":        Read,
 	"startMachineAction": Read,
 	"streamEvents":       Read,
 	"turnCalls":          Read,
@@ -85,6 +86,7 @@ var actions = map[string]Level{
 	"closeWorkspace":   Delete,
 	"discardWorkspace": Delete,
 	"removeOn":         Delete,
+	"removeSession":    Delete,
 	"withdrawMessage":  Delete,
 
 	"addTool":             Permissions,

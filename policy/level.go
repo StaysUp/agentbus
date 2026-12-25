@@ -17,7 +17,7 @@ const (
 	// Write makes or changes work: turns, sessions, workspaces, an apply.
 	Write
 	// Delete drops what cannot be had back: a copy's unapplied changes, an
-	// on, a pending message.
+	// on, a pending message, a session with its files.
 	Delete
 	// Send reaches someone outside: a call of a tool that posts as the person.
 	// No route of ours is at it.

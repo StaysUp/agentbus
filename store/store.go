@@ -73,6 +73,9 @@ CREATE INDEX IF NOT EXISTS events_workspace ON events(json_extract(data, '$.work
 -- (resolvedWorkspace).
 CREATE INDEX IF NOT EXISTS events_turn_workspace ON events((COALESCE(NULLIF(json_extract(data, '$.workspace'), ''), session)), session, turn)
 	WHERE kind = 'turn.started';
+-- The machine a session's first turn was taken on (PlaceOf).
+CREATE INDEX IF NOT EXISTS events_taken ON events(json_extract(data, '$.job_session'), seq)
+	WHERE kind = 'turn.taken';
 -- An integration's calls, in order (LastIntegrationCall).
 CREATE INDEX IF NOT EXISTS events_integration ON events(json_extract(data, '$.integration'), seq)
 	WHERE kind = 'integration.completed';
@@ -532,16 +535,20 @@ func (s *Store) appendLocked(e event.Event) (out event.Event, stored bool, err e
 	if s.closed {
 		return e, false, ErrClosed
 	}
-	if !claims(e) {
+	if !claims(e) && !leads(e) {
 		out, stored, err = s.appendIn(s.w, e)
 	} else {
-		// A call's claim and its event are one transaction.
+		// A call's claim and its event are one transaction, and so are a
+		// session as it opens and where it works (followersOf).
 		tx, terr := s.w.Begin()
 		if terr != nil {
 			return e, false, fmt.Errorf("store: write %s: %w", e.Kind, terr)
 		}
 		last := s.last
 		out, stored, err = s.appendIn(tx, e)
+		if err == nil && stored {
+			err = s.appendFollowers(tx, e)
+		}
 		if err == nil {
 			err = tx.Commit()
 		}
@@ -555,6 +562,21 @@ func (s *Store) appendLocked(e event.Event) (out event.Event, stored bool, err e
 		s.notify()
 	}
 	return out, stored, err
+}
+
+// leads says other events are written with e (followersOf).
+func leads(e event.Event) bool {
+	return e.Kind == event.SessionCreated || e.Kind == event.WorkspaceCreated
+}
+
+func (s *Store) appendFollowers(x execer, e event.Event) error {
+	more, err := followersOf(x, e)
+	for _, f := range more {
+		if err == nil {
+			_, _, err = s.appendIn(x, f)
+		}
+	}
+	return err
 }
 
 // AppendOnceAll is AppendOnce of each of evs, in one transaction: each
@@ -590,6 +612,11 @@ func (s *Store) AppendOnceAll(evs []event.Event) (stored []bool, err error) {
 		}
 		if _, stored[i], err = s.appendIn(tx, e); err != nil {
 			return fail(err)
+		}
+		if stored[i] && leads(e) {
+			if err := s.appendFollowers(tx, e); err != nil {
+				return fail(err)
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {

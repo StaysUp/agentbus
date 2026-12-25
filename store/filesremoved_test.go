@@ -7,7 +7,7 @@ import (
 	"github.com/staysup/agentbus/event"
 )
 
-// Once a machine removed what an archived session held, the vendor's resume its
+// Once a machine removed what a removed session held, the vendor's resume its
 // home kept is gone: the next turn gets the earlier turns as text, as after a
 // turn that ran no model. A run since gives a resume that holds again. The
 // removal is no activity of the session.
@@ -34,7 +34,7 @@ func TestRemovedHomeEndsItsResume(t *testing.T) {
 	if text() {
 		t.Fatal("a session whose home is there does not resume")
 	}
-	add(event.Event{Kind: event.FilesRemoved, Machine: "con_a", Removed: &event.Removed{Why: event.ArchivePerson, Event: "x", Home: true}})
+	add(event.Event{Kind: event.FilesRemoved, Machine: "con_a", Removed: &event.Removed{Why: event.RemovedSession, Event: "x", Home: true}})
 	if !text() {
 		t.Error("a session whose home was removed still resumes")
 	}

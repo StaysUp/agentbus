@@ -14,6 +14,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/isolation"
+	"github.com/staysup/agentbus/store"
 )
 
 // The life of a session's files (jobs/lifecycle.go), with control and each
@@ -104,12 +105,15 @@ func (r *lifeRunner) first(t *testing.T, agent string) (session, home, mark stri
 	return st.Session, home, mark
 }
 
-// patch archives session, or brings it back.
-func lifeArchive(t *testing.T, x *xproc, session string, on bool) {
+// lifeRemove removes session, and answers the turns it stopped.
+func lifeRemove(t *testing.T, x *xproc, session string) []string {
 	t.Helper()
-	if code, raw := x.do("PATCH", "/api/v0/sessions/"+session, map[string]any{"archived": on}); code != 200 {
-		t.Fatalf("archived %v: %d %s", on, code, raw)
+	code, raw := x.do("DELETE", "/api/v0/sessions/"+session, nil)
+	var out struct{ Removed, Stopped []string }
+	if code != 200 || json.Unmarshal(raw, &out) != nil || len(out.Removed) == 0 {
+		t.Fatalf("remove: %d %s", code, raw)
 	}
+	return out.Stopped
 }
 
 // lifeEvents is the session's record.
@@ -133,9 +137,9 @@ func ofKind(evs []event.Event, kind event.Kind) []event.Event {
 	return out
 }
 
-// waitRemoved waits for the session's files.removed, checks it against its
-// latest archive, and that home and mark are gone.
-func (r *lifeRunner) waitRemoved(t *testing.T, session, why, home, mark string) {
+// waitRemoved waits for the session's files.removed, checks it against the
+// session.removed, and that home and mark are gone.
+func (r *lifeRunner) waitRemoved(t *testing.T, session, home, mark string) {
 	t.Helper()
 	x := r.x
 	var evs []event.Event
@@ -143,16 +147,16 @@ func (r *lifeRunner) waitRemoved(t *testing.T, session, why, home, mark string) 
 		evs = lifeEvents(t, x, session)
 		return len(ofKind(evs, event.FilesRemoved)) == 1
 	})
-	e, arch := ofKind(evs, event.FilesRemoved)[0], ofKind(evs, event.SessionArchived)[0]
-	if m := e.Removed; m == nil || !m.Home || m.HomeBytes == 0 || !m.Copy || m.CopyBytes == 0 || m.Why != why || m.Event != arch.ID || m.Kept != "" || m.Error != "" || e.Machine == "" {
-		t.Fatalf("files.removed %+v %+v, want the home and the copy, by %s", e, e.Removed, arch.ID)
+	e, by := ofKind(evs, event.FilesRemoved)[0], ofKind(evs, event.SessionRemoved)[0]
+	if m := e.Removed; m == nil || !m.Home || m.HomeBytes == 0 || !m.Copy || m.CopyBytes == 0 || m.Why != event.RemovedSession || m.Event != by.ID || m.Kept != "" || m.Error != "" || e.Machine == "" {
+		t.Fatalf("files.removed %+v %+v, want the home and the copy, by %s", e, e.Removed, by.ID)
 	}
-	if arch.ArchiveWhy != why || (why == event.ArchivePerson) != (arch.By != nil) {
-		t.Errorf("session.archived %q by %+v, want %s", arch.ArchiveWhy, arch.By, why)
+	if by.By == nil || by.By.Kind != event.ByPerson {
+		t.Errorf("session.removed by %+v, want the person", by.By)
 	}
 	for _, p := range []string{home, r.reach(t, filepath.Dir(mark))} {
 		if _, err := os.Lstat(p); !os.IsNotExist(err) {
-			t.Errorf("%s after the archive: %v, want it gone", p, err)
+			t.Errorf("%s after the removal: %v, want it gone", p, err)
 		}
 	}
 }
@@ -166,74 +170,49 @@ func lifeTurn(t *testing.T, x *xproc, session, agent, prompt string) turnStart {
 	return st
 }
 
-// wantFresh checks that turn ran in a new copy and a new home, and was given
-// the session's earlier turns as text.
-func (r *lifeRunner) wantFresh(t *testing.T, session, turn, home, mark string) {
+// refusesTurns checks that the removed session takes no turn.
+func refusesTurns(t *testing.T, x *xproc, session, agent string) {
 	t.Helper()
-	if _, err := os.Lstat(r.reach(t, mark)); !os.IsNotExist(err) {
-		t.Errorf("the old copy's file after the next turn: %v, want a fresh copy", err)
-	}
-	if b, err := os.ReadFile(r.reach(t, filepath.Join(filepath.Dir(mark), "made.txt"))); err != nil || string(b) != "made by the turn\n" {
-		t.Errorf("the next turn's own file: %q %v", b, err)
-	}
-	if _, err := os.Stat(home); err != nil {
-		t.Errorf("the session's home after its next turn: %v, want a new one", err)
-	}
-	if _, err := os.Lstat(filepath.Join(home, ".gemini", "conversation.json")); !os.IsNotExist(err) {
-		t.Errorf("the old home's conversation after the next turn: %v, want a new home", err)
-	}
-	for _, e := range ofKind(lifeEvents(t, r.x, session), event.TurnStarted) {
-		if e.Turn == turn && e.Continuity != "transcript" {
-			t.Errorf("the next turn continued by %q, want the earlier turns as text", e.Continuity)
-		}
+	if code, st := x.startTurnX(map[string]any{"session": session, "agent": agent, "prompt": "more"}); code != http.StatusConflict {
+		t.Errorf("a turn into the removed session: %d %+v, want 409", code, st)
 	}
 }
 
-// Archiving by hand removes the session's home and copy on its machine, and
-// the record names both. A turn that runs then keeps them until it ends. A
-// message brings the session back: its turn runs in a fresh copy.
-func TestXProcArchiveRemovesHomeAndCopy(t *testing.T) {
+// Removing a session stops its running turn on its machine, and then that
+// machine removes the session's home and copy, and the record names both. The
+// person's folder is as it was.
+func TestXProcRemovalStopsTheTurnThenRemovesHomeAndCopy(t *testing.T) {
 	t.Parallel()
 	x, _ := startLife(t)
-	hold := filepath.Join(t.TempDir(), "hold")
-	x.setAgentEnv("ABTEST_FAKE_WAIT="+hold, "ABTEST_FAKE_WAIT_PROMPT=wait here")
+	hold := filepath.Join(t.TempDir(), "hold") // there for the first turn only
+	if err := os.WriteFile(hold, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	x.setAgentEnv("ABTEST_FAKE_WAIT=" + hold)
 	r := addLifeRunner(t, x, "far")
 	r.start()
 	agy := agyOnKey(t, x)
 	session, home, mark := r.first(t, agy)
 
-	running := lifeTurn(t, x, session, agy, "wait here")
-	waitFor(t, "the turn to run", func() bool { return len(ofKind(lifeEvents(t, x, session), event.RunStarted)) == 2 })
-	lifeArchive(t, x, session, true)
-	if s := x.turnState(running.Turn); s != "working" {
-		t.Fatalf("the turn is %s after the archive, want it still working", s)
-	}
-	for _, p := range []string{home, r.reach(t, mark)} {
-		if _, err := os.Stat(p); err != nil {
-			t.Errorf("%s while a turn runs: %v, want it kept", p, err)
-		}
-	}
-	if err := os.WriteFile(hold, nil, 0o600); err != nil {
+	// Without it the agent waits for good: only the stop ends the turn.
+	if err := os.Remove(hold); err != nil {
 		t.Fatal(err)
 	}
-	x.waitTurnEnd(running.Turn, "completed")
-	r.waitRemoved(t, session, event.ArchivePerson, home, mark)
-
-	again := lifeTurn(t, x, session, agy, "again")
-	x.waitTurnEnd(again.Turn, "completed")
-	r.wantFresh(t, session, again.Turn, home, mark)
-	if a := ofKind(lifeEvents(t, x, session), event.SessionArchived); len(a) != 2 || a[1].Archived || a[1].ArchiveWhy != event.ArchiveMessage {
-		t.Errorf("the session's archives: %+v, want it brought back by the message", a)
+	running := lifeTurn(t, x, session, agy, "wait here")
+	waitFor(t, "the turn to run", func() bool { return len(ofKind(lifeEvents(t, x, session), event.RunStarted)) == 2 })
+	if stopped := lifeRemove(t, x, session); len(stopped) != 1 || stopped[0] != running.Turn {
+		t.Errorf("stopped %v, want %s", stopped, running.Turn)
 	}
+	x.waitTurnEnd(running.Turn, "canceled")
+	r.waitRemoved(t, session, home, mark)
+	refusesTurns(t, x, session, agy)
 	if b, err := os.ReadFile(filepath.Join(r.folder, "a.txt")); err != nil || string(b) != "one\n" {
 		t.Errorf("the person's folder: %q %v", b, err)
 	}
 }
 
-// A machine that is off when a session is archived does the removal when it is
-// back, before the turn sent meanwhile, so the session that was brought back
-// starts afresh and keeps what that turn makes.
-func TestXProcOfflineMachineRemovesFirstWhenBack(t *testing.T) {
+// A machine that is off when a session is removed does it when it is back.
+func TestXProcOfflineMachineRemovesWhenBack(t *testing.T) {
 	t.Parallel()
 	x, _ := startLife(t)
 	r := addLifeRunner(t, x, "far")
@@ -244,37 +223,53 @@ func TestXProcOfflineMachineRemovesFirstWhenBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitRunnerGoneAt(t, r.root)
-	lifeArchive(t, x, session, true)
-	lifeArchive(t, x, session, false)
-	next := lifeTurn(t, x, session, agy, "while it is off")
+	lifeRemove(t, x, session)
+	refusesTurns(t, x, session, agy)
 	// By its record: an overlay copy is mounted only while its runner runs.
 	copies, ws := filepath.Split(filepath.Dir(mark))
 	if _, err := os.Stat(isolation.RecordPath(copies, ws)); err != nil {
 		t.Fatalf("the copy while its machine is off: %v", err)
 	}
 	r.again()
-	x.waitTurnEnd(next.Turn, "completed")
-	r.wantFresh(t, session, next.Turn, home, mark)
-	removed := false
-	for _, e := range lifeEvents(t, x, session) {
-		switch {
-		case e.Kind == event.FilesRemoved:
-			removed = true
-			if !e.Removed.Home || !e.Removed.Copy {
-				t.Errorf("files.removed: %+v, want both", e.Removed)
-			}
-		case e.Kind == event.TurnStarted && e.Turn == next.Turn && !removed:
-			t.Error("the turn sent since started before the removal")
-		}
+	r.waitRemoved(t, session, home, mark)
+}
+
+// Control stopped after it recorded a removal and before it carried it out. As
+// it starts again, the session's waiting turn is withdrawn before the machine,
+// which is there first, can take it.
+func TestXProcRemovalRecordedBeforeAStopIsCarriedOut(t *testing.T) {
+	t.Parallel()
+	x, _ := startLife(t)
+	r := addLifeRunner(t, x, "far")
+	r.start()
+	agy := agyOnKey(t, x)
+	session, home, mark := r.first(t, agy)
+	if err := r.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
 	}
-	if !removed {
-		t.Error("the machine recorded no removal")
+	waitRunnerGoneAt(t, r.root)
+	waits := lifeTurn(t, x, session, agy, "must not run")
+	x.whileStopped(func() {
+		st, err := store.Open(filepath.Join(x.serverHome, "events.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		if err := st.RemoveSession(session, []string{session}, &event.By{Kind: event.ByPerson}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	})
+	r.again()
+	x.waitTurnEnd(waits.Turn, "canceled")
+	r.waitRemoved(t, session, home, mark)
+	if n := len(ofKind(lifeEvents(t, x, session), event.TurnStarted)); n != 1 {
+		t.Errorf("%d turns started in the session, want the one before its removal", n)
 	}
 }
 
-// Control archives no session by itself, by its own clock, though its store
+// Control removes no session by itself, by its own clock, though its store
 // still holds the idle days 0.7.3 kept: the session's home and copy stay.
-func TestXProcIdleSessionIsNotArchived(t *testing.T) {
+func TestXProcIdleSessionIsNotRemoved(t *testing.T) {
 	t.Parallel()
 	x, clock := startLife(t)
 	x.whileStopped(func() { seed073(t, x.serverHome) })
@@ -291,7 +286,7 @@ func TestXProcIdleSessionIsNotArchived(t *testing.T) {
 	}
 	x.waitTurnEnd(st.Turn, "completed")
 	for _, e := range lifeEvents(t, x, session) {
-		if e.Kind == event.SessionArchived || e.Kind == event.FilesRemoved {
+		if e.Kind == event.SessionRemoved || e.Kind == event.FilesRemoved {
 			t.Errorf("an idle session: %s", e.Kind)
 		}
 	}

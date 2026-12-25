@@ -293,9 +293,8 @@ func TestTurnToken(t *testing.T) {
 		{"GET", "/api/v0/version", "", 200},
 		// Limit 3: it never changes its own brakes.
 		{"POST", "/api/v0/agents", `{"harness":"claude","access":"subscription","name":"x","mode":"copy"}`, 403},
-		// It archives no session, its own included (turnArchiveRefused).
-		{"PATCH", "/api/v0/sessions/" + own, `{"archived":true}`, 403},
-		{"PATCH", "/api/v0/sessions/" + other, `{"archived":true}`, 403},
+		// It never removes the session it runs in.
+		{"DELETE", "/api/v0/sessions/" + own, "", 409},
 		// It lists the workspaces its key may read. It makes a workspace
 		// only of its own folders (workspace_grant_integration_test.go):
 		// this one runs in a copy, so a typed path is refused. It opens a session

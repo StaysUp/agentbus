@@ -1,19 +1,17 @@
 package jobs
 
-// The life of a session's files. An archive, by the person,
-// is a session.archived in control's record. The end of an agent's key, its own
-// or one above it, ends the agent's work: that is a key.revoked, and removing an
-// agent ends its key, so it is one too. Each is a decision: every machine that may hold the
-// session's home, its workspace's copy or the agent's home then removes it,
-// and the record says what went (files.removed). Control touches no folder: it
-// queues a job for each machine (queue/remove.go).
+// The life of a session's files. A session's removal is a session.removed in
+// control's record. The end of an agent's key, its own or one above it, ends
+// the agent's work: that is a key.revoked, and removing an agent ends its key,
+// so it is one too. Each is a decision: a removed session's work ends, and
+// every machine that may hold its scratch, its home or its workspace's copy,
+// or the agent's home, then removes it, and the record says what went
+// (files.removed). Control touches no folder: it queues a job for each machine
+// (queue/remove.go).
 //
 // The record comes first and the jobs are made from it. CatchUp reads the
-// decisions past a cursor the record keeps, and queues each one's jobs once,
-// so a control that stopped between the event and its jobs makes them when it
-// starts. The first read of an older record goes through all of it and finds
-// nothing to do: an archive from before 0.7.2 says no why, and no agent's key is
-// below a key revoked before agents had keys.
+// decisions past a cursor the record keeps, and carries each out once, so a
+// control that stopped between the event and its jobs does it when it starts.
 
 import (
 	"time"
@@ -31,8 +29,7 @@ type LifecycleRecord interface {
 	Ack(consumer string, seq int64) error
 	EventsOfKind(kind string, after int64, limit int) ([]store.KindEvent, error)
 	AppendOnce(e event.Event) (bool, error)
-	SetArchived(e event.Event) (event.Event, bool, error)
-	ArchiveOf(session string) (store.ArchiveMark, error)
+	RemovedAt(session string) (time.Time, bool, error)
 	OpenSessionsIn(ws ids.WorkspaceID, except string) (bool, error)
 	WorkspaceOf(session ids.SessionID) (ids.WorkspaceID, bool, error)
 	Workspace(id ids.WorkspaceID) (store.Workspace, bool, error)
@@ -50,7 +47,7 @@ type Lifecycle struct {
 
 // lifecycleKinds are the record's decisions, each read past a cursor of its
 // own (lifecycleCursor).
-var lifecycleKinds = []event.Kind{event.SessionArchived, event.KeyRevoked}
+var lifecycleKinds = []event.Kind{event.SessionRemoved, event.KeyRevoked}
 
 func lifecycleCursor(k event.Kind) string { return "lifecycle/" + string(k) }
 
@@ -60,43 +57,30 @@ func (l *Lifecycle) logf(format string, args ...any) {
 	}
 }
 
-// Install makes the queue bring an archived session back when a turn is asked
-// for in it, and place each turn in the record's order.
+// Install makes the queue refuse a turn in a removed session, and place each
+// turn in the record's order.
 func (l *Lifecycle) Install() {
 	l.Queue.LifecycleWith(queue.Lifecycle{
-		Archived: func(session string) (bool, error) {
-			m, err := l.Record.ArchiveOf(session)
-			return m.Archived, err
-		},
-		Wake: func(session string) error {
-			// What the archive removes stands in the lane before the turn.
-			if err := l.catchUp(); err != nil {
-				return err
-			}
-			_, _, err := l.Record.SetArchived(event.Event{ID: queue.NewID("evt_"), Time: l.Queue.Now().UTC(), Session: session, ArchiveWhy: event.ArchiveMessage})
-			return err
+		Removed: func(session string) (bool, error) {
+			_, gone, err := l.Record.RemovedAt(session)
+			return gone, err
 		},
 		At: l.Record.Last,
 	})
 }
 
-// Change runs write, which archives a session or brings one back, with no turn
-// made meanwhile, and queues what an archive removes. What earlier archives
-// remove is queued first, so a session brought back finds its removal in the
-// lane before its next turn.
+// Change runs write, which removes a session, with no turn made meanwhile, and
+// then ends its work and queues what goes.
 func (l *Lifecycle) Change(write func() error) error {
 	if l.Queue == nil {
 		return write()
 	}
 	return l.Queue.Lifecycled(func() error {
-		if err := l.catchUp(); err != nil {
-			return err
-		}
 		if err := write(); err != nil {
 			return err
 		}
-		// The archive is in the record: what could not be queued now is
-		// queued by the next CatchUp.
+		// The removal is in the record: what could not be done now is done by
+		// the next CatchUp.
 		if err := l.catchUp(); err != nil {
 			l.logf("lifecycle.queue_failed")
 		}
@@ -140,14 +124,13 @@ func (l *Lifecycle) catchUp() error {
 	return nil
 }
 
-// decided queues what decision e of kind k removes, if it removes anything.
+// decided carries out decision e of kind k. Every step may be done again.
 func (l *Lifecycle) decided(k event.Kind, e store.KindEvent) error {
-	if k == event.SessionArchived {
-		// An archive with no why is from before 0.7.2: only a view.
-		if !e.Archived || e.Why == "" {
-			return nil
+	if k == event.SessionRemoved {
+		if err := l.Queue.EndSession(queue.DefaultTeam, e.Session); err != nil {
+			return err
 		}
-		return l.archived(e)
+		return l.removed(e)
 	}
 	// The home of every agent whose key this ended goes, once no turn of it is
 	// left (queue/remove.go).
@@ -167,10 +150,10 @@ func (l *Lifecycle) decided(k event.Kind, e store.KindEvent) error {
 	return nil
 }
 
-// archived queues what archive e removes: the session's home, and its
-// workspace's copy unless another session of the workspace is open.
-func (l *Lifecycle) archived(e store.KindEvent) error {
-	r := queue.Removal{Event: e.ID, Seq: e.Seq, Why: e.Why, Session: e.Session}
+// removed queues what removal e takes: the session's scratch and home, and its
+// workspace's copy unless a session that is not removed may use it.
+func (l *Lifecycle) removed(e store.KindEvent) error {
+	r := queue.Removal{Event: e.ID, Seq: e.Seq, Why: event.RemovedSession, Session: e.Session}
 	machine := ""
 	ws, found, err := l.Record.WorkspaceOf(ids.SessionID(e.Session))
 	if err != nil {
@@ -185,16 +168,6 @@ func (l *Lifecycle) archived(e store.KindEvent) error {
 		sandbox := w.Sandbox
 		if ok {
 			machine = w.Machine
-		} else if qws, qm, isolate, queued, err := l.Queue.QueuedPlace(queue.DefaultTeam, e.Session); err != nil {
-			return err
-		} else if queued {
-			// Its folder is still being checked, so the record has no
-			// workspace yet. Its waiting turn names where it will run, and
-			// the removal waits behind that turn.
-			machine, sandbox = qm, isolate
-			if qws != "" {
-				r.Workspace = qws
-			}
 		}
 		if sandbox {
 			if r.Shared, err = l.Record.OpenSessionsIn(r.Workspace, e.Session); err != nil {
@@ -229,8 +202,8 @@ func (l *Lifecycle) queue(r queue.Removal, machine string) error {
 	return nil
 }
 
-// sharedWhy is why an archive left its workspace's copy.
-const sharedWhy = "the copy stays: another session of its workspace is open and may still use it"
+// sharedWhy is why a removal left its workspace's copy.
+const sharedWhy = "the copy stays: another session of its workspace may still use it"
 
 // removedEvent is the files.removed of what machine did for r.
 func removedEvent(id string, r queue.Removal, machine string, did queue.RemovedFiles, failed string, at time.Time) event.Event {
@@ -240,6 +213,7 @@ func removedEvent(id string, r queue.Removal, machine string, did queue.RemovedF
 	}
 	return event.Event{ID: id, Kind: event.FilesRemoved, Time: at, Machine: machine, Session: r.Session, Workspace: string(r.Workspace),
 		Removed: &event.Removed{Why: r.Why, Event: r.Event, Agent: r.Agent, Home: did.Home, HomeBytes: did.HomeBytes, HomeGone: did.HomeGone,
+			Scratch: did.Scratch, ScratchBytes: did.ScratchBytes,
 			Copy: did.Copy, CopyBytes: did.CopyBytes, Kept: kept, Error: failed}}
 }
 

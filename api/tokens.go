@@ -8,8 +8,8 @@ package api
 // Each result it asks for comes back to a session as a later turn, delivered by
 // an on row the ask path registers (queue/on.go, FireOns).
 //
-// No turn's token archives a session: an archive removes files, and only the
-// person makes one (rename.go).
+// A turn removes a session when its key lets it, but never the one it runs in
+// or one above it (sessionremove.go).
 //
 // Two things about a turn are no action a line could name. Where it sends work:
 // down its own branch of its request tree (inBranch). And where its edits land,

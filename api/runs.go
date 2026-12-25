@@ -307,6 +307,12 @@ func (a *API) answerQueued(w http.ResponseWriter, r *http.Request, job queue.Job
 	case errors.Is(err, queue.ErrSessionClosed):
 		writeError(w, http.StatusConflict, "this session is closed; it takes no more turns")
 		return
+	case errors.Is(err, queue.ErrSessionRemoved):
+		writeError(w, http.StatusConflict, queue.SessionRemoved)
+		return
+	case errors.Is(err, store.ErrSessionRemoved):
+		writeError(w, http.StatusConflict, openerRemoved)
+		return
 	case errors.Is(err, queue.ErrSessionEnded):
 		writeError(w, http.StatusConflict, queue.SessionEnded)
 		return

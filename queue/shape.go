@@ -2,12 +2,12 @@ package queue
 
 // The shape of control's data: one row of meta, written as the file is made. A
 // file of another shape is not read. A program the person runs once gives a
-// file of 0.7.3 this one (tools/upgrade074), and a file with no such row is
-// from before 0.7.3.
+// file of 0.7.4 this one (tools/upgrade075), and a file with no such row is
+// from before 0.7.3, the first to name one.
 //
-// What changed in 0.7.4 is what the rows mean, not the tables: an agent says
-// itself that it runs with no box, and a Copy agent's key holds the lines its
-// mode took away before.
+// What changed in 0.7.5 is not in this file's tables: the record says where
+// each session works and which are removed, and each agent's key there was
+// before holds forbid removeSession.
 
 import (
 	"database/sql"
@@ -20,8 +20,8 @@ import (
 // ShapeBefore is the one the upgrade program takes.
 const (
 	ShapeKey    = "shape"
-	Shape       = "0.7.4"
-	ShapeBefore = "0.7.3"
+	Shape       = "0.7.5"
+	ShapeBefore = "0.7.4"
 )
 
 var (
@@ -66,7 +66,7 @@ func shapeOf(db rowReader) (empty bool, err error) {
 		return false, nil
 	case ShapeBefore:
 		return false, ErrNotUpgraded
-	case "":
+	case "", "0.7.3":
 		return false, ErrTooOld
 	}
 	return false, ErrOtherShape

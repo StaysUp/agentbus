@@ -20,6 +20,7 @@ import (
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // openRouterService is runService with OpenRouter at upstream.
@@ -466,11 +467,10 @@ func TestNewSessionIsolated(t *testing.T) {
 }
 
 // A copied session keeps its copy, named after the session, across turns;
-// the job's result names the checkpoints each turn ran between; archiving the
-// session (closed:true, now retired to archive) removes nothing -- the copy
-// and its unapplied change survive -- and the person's folder is never
-// changed.
-func TestCopiedSessionKeptAcrossTurnsAndArchive(t *testing.T) {
+// the job's result names the checkpoints each turn ran between; removing the
+// session takes the copy and the change in it that was not applied, and the
+// person's folder is never changed.
+func TestCopiedSessionKeptAcrossTurnsUntilRemoved(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
@@ -511,38 +511,32 @@ func TestCopiedSessionKeptAcrossTurnsAndArchive(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(folder, "made.txt")); err == nil {
 		t.Fatal("the turn changed the person's folder")
 	}
-	if code := callAPI(t, svc, tok, "PATCH", "/api/v0/sessions/"+j.Session, map[string]any{"closed": true}, nil); code/100 != 2 {
-		t.Fatalf("archive: %d", code)
+	if code := callAPI(t, svc, tok, "DELETE", "/api/v0/sessions/"+j.Session, nil, nil); code != 200 {
+		t.Fatalf("remove: %d", code)
 	}
-	// Close is retired (B14): closed:true archives and removes nothing. The
-	// copy, its isolation record, and the second turn's unapplied change all
-	// survive.
-	if fi, err := os.Stat(want); err != nil || !fi.IsDir() {
-		t.Fatalf("the copy was removed by archive: %v", err)
+	testwait.Until(t, "the copy to go", func() bool { _, err := os.Lstat(want); return os.IsNotExist(err) })
+	if _, err := os.Stat(filepath.Join(folder, "made.txt")); err == nil {
+		t.Fatal("the removal changed the person's folder")
 	}
-	if _, err := os.Stat(filepath.Join(newCopies(upRunnerRoot(home)), ".isolation", ws)); err != nil {
-		t.Fatalf("the isolation record was removed by archive: %v", err)
+	if b, err := os.ReadFile(filepath.Join(folder, "a.txt")); err != nil || string(b) != "v1" {
+		t.Fatalf("the person's file after the removal: %q %v", b, err)
 	}
-	if _, err := os.Stat(filepath.Join(want, "made.txt")); err != nil {
-		t.Fatalf("the unapplied change was removed by archive: %v", err)
-	}
-	// It is archived: hidden from the default list, present with archived=true.
 	type sessRow struct {
-		ID       string  `json:"id"`
-		Archived *string `json:"archived"`
+		ID      string  `json:"id"`
+		Removed *string `json:"removed"`
 	}
 	var hidden struct {
 		Sessions []sessRow `json:"sessions"`
 	}
 	if code := callAPI(t, svc, tok, "GET", "/api/v0/sessions", nil, &hidden); code != 200 || len(hidden.Sessions) != 0 {
-		t.Fatalf("default list hides the archived session: %d %+v", code, hidden.Sessions)
+		t.Fatalf("default list hides the removed session: %d %+v", code, hidden.Sessions)
 	}
 	var shown struct {
 		Sessions []sessRow `json:"sessions"`
 	}
-	if code := callAPI(t, svc, tok, "GET", "/api/v0/sessions?archived=true", nil, &shown); code != 200 ||
-		len(shown.Sessions) != 1 || shown.Sessions[0].ID != j.Session || shown.Sessions[0].Archived == nil {
-		t.Fatalf("archived=true shows the session: %d %+v", code, shown.Sessions)
+	if code := callAPI(t, svc, tok, "GET", "/api/v0/sessions?removed=true", nil, &shown); code != 200 ||
+		len(shown.Sessions) != 1 || shown.Sessions[0].ID != j.Session || shown.Sessions[0].Removed == nil {
+		t.Fatalf("removed=true shows the session: %d %+v", code, shown.Sessions)
 	}
 }
 
@@ -596,8 +590,7 @@ func TestSavedAgentsKeptAndDefaultsSeeded(t *testing.T) {
 }
 
 // An isolated session in a repo's subfolder gets a copy of that subfolder:
-// its next turn runs there, its job's workspace names it, and archiving the
-// session removes nothing.
+// its next turn runs there, and its job's workspace names it.
 func TestIsolatedSubfolderKeptAcrossTurnsAndReview(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
@@ -652,14 +645,6 @@ func TestIsolatedSubfolderKeptAcrossTurnsAndReview(t *testing.T) {
 	// B15: the review-route step retired here; review is the review_turn app,
 	// a normal turn. The subfolder-across-turns behaviour is what this test
 	// covers.
-	if code := callAPI(t, svc, tok, "PATCH", "/api/v0/sessions/"+j.Session, map[string]any{"closed": true}, nil); code/100 != 2 {
-		t.Fatalf("archive: %d", code)
-	}
-	// Close is retired (B14): closed:true archives and removes nothing, so the
-	// copy survives.
-	if _, err := os.Stat(filepath.Join(newCopies(upRunnerRoot(home)), ws)); err != nil {
-		t.Fatalf("the copy was removed by archive: %v", err)
-	}
 }
 
 // A retry with the same idempotency key gets the first job even after the

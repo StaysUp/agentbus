@@ -399,7 +399,7 @@ func served(t *testing.T, e *env, method, path string) bool {
 
 // One endpoint starts every turn: POST /api/v0/turns, with session for a
 // session's next turn. /sessions takes POST to create a session in a workspace
-// and PATCH /sessions/{id} to rename or archive it, and DELETE on a message
+// and PATCH /sessions/{id} to rename it, DELETE /sessions/{id} to remove it, and DELETE on a message
 // withdraws a pending one (0.6.15); none starts a turn.
 // POST /sessions/{id}/commands, the person's "!" of 0.4, is gone (a "!" is a
 // message to the agent now). Every other action is on a turn.
@@ -424,8 +424,8 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 			ops = append(ops, m+" "+p)
 			if strings.HasPrefix(p, "/api/v0/sessions") && m != http.MethodGet &&
 				m+" "+p != "PATCH /api/v0/sessions/{id}" && m+" "+p != "POST /api/v0/sessions" &&
-				m+" "+p != "DELETE /api/v0/sessions/{id}/messages/{message}" {
-				t.Errorf("%s %s: /sessions takes GET, POST to create a session in a workspace, PATCH to rename or archive, and DELETE to withdraw a pending message", m, p)
+				m+" "+p != "DELETE /api/v0/sessions/{id}" && m+" "+p != "DELETE /api/v0/sessions/{id}/messages/{message}" {
+				t.Errorf("%s %s: /sessions takes GET, POST to create a session in a workspace, PATCH to rename, and DELETE to remove one or withdraw a pending message", m, p)
 			}
 		}
 	}
@@ -531,8 +531,10 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	// /api/v0/settings/instructions (0.7.4), whose setting is gone. 101
 	// without the two approvals routes and the three of
 	// /api/v0/settings/permissions (0.7.4).
-	if len(ops) != 101 {
-		t.Errorf("%d endpoints, want 101: %v", len(ops), ops)
+	// 103 with DELETE /api/v0/sessions/{id} and GET its made (0.7.5): a session
+	// removed, and what that would end.
+	if len(ops) != 103 {
+		t.Errorf("%d endpoints, want 103: %v", len(ops), ops)
 	}
 	for _, want := range []string{"POST /api/v0/turns", "GET /api/v0/turns", "GET /api/v0/turns/{id}", "POST /api/v0/turns/{id}/stop",
 		"GET /api/v0/turns/{id}/diff", "GET /api/v0/workspaces/{id}/changes", "POST /api/v0/workspaces/{id}/apply",

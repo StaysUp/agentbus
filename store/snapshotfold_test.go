@@ -40,10 +40,11 @@ func foldEvents() []event.Event {
 	add(event.Event{Kind: event.RunStarted, Session: "b", Turn: "t3", Hold: "h2", Harness: "codex", Folder: "/g"})
 	add(event.Event{Kind: event.ChangesPreviewed, Session: "a", Time: at(100)}) // not activity
 	add(event.Event{Kind: event.SessionRenamed, Session: "a", Title: "renamed"})
-	add(event.Event{Kind: event.SessionArchived, Session: "b", Archived: true})
+	add(event.Event{Kind: event.SessionRemoved, Session: "b", RemovedWith: "a"})
 	add(event.Event{Kind: event.ModelResponded, Session: "b", Turn: "t3", Usage: &event.Usage{InputTokens: 5, CacheWrite12hTokens: 4, OutputIncomplete: true}, CostUSD: cost(0.3), CostComplete: &yes})
 	add(event.Event{Kind: event.EventsDropped, Sessions: []string{"b"}})
-	add(event.Event{Kind: event.SessionArchived, Session: "b"})                                                  // un-archived
+	add(event.Event{Kind: event.SessionFolder, Session: "b", FolderRef: folderA, Runner: runnerA})
+	add(event.Event{Kind: event.TurnTaken, Turn: "t4", JobSession: "c", Runner: runnerB})
 	add(event.Event{Kind: event.TurnStarted, Session: "c", Turn: "t4", Text: "third", Time: t0.Add(-time.Hour)}) // an older moment, sent later
 	add(event.Event{Kind: event.WorkspaceCreated, Workspace: "c", Sandbox: &no})
 	add(event.Event{Kind: event.TurnStarted, Session: "a", Turn: "t5", Harness: "codex", Folder: "/h", Workspace: "ws_a"})
@@ -125,10 +126,10 @@ func TestSnapshotFoldMatchesAFoldFromTheStart(t *testing.T) {
 		t.Errorf("session a = %+v", a)
 	}
 	b := session(t, snap, "b")
-	if b.Archived != nil || !b.Open || b.Resumable || b.Title != "real words" || b.Usage == nil || !b.Usage.OutputIncomplete || b.Client != "codex/1" {
+	if b.Removed == nil || b.RemovedWith != "a" || b.WorkingFolder == nil || b.WorkingFolder.Ref != folderA || b.Runner != runnerA || !b.Open || b.Resumable || b.Title != "real words" || b.Usage == nil || !b.Usage.OutputIncomplete || b.Client != "codex/1" {
 		t.Errorf("session b = %+v", b)
 	}
-	if c := session(t, snap, "c"); c.Workspace != "c" || c.Sandbox || c.Started.After(t0) || c.Resumable {
+	if c := session(t, snap, "c"); c.Workspace != "c" || c.Runner != runnerB || c.Sandbox || c.Started.After(t0) || c.Resumable {
 		t.Errorf("session c = %+v", c)
 	}
 	// Made by AgentBus, its only turn a shell line: it takes the next turn.

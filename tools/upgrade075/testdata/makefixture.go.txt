@@ -1,0 +1,146 @@
+// How v074.tar.gz was made: a test of 0.7.4 itself, so the data is what that build
+// wrote. The build is 7ae93426405c494904eb5b44031c61e50fe46f43. Put this in
+// cmd/agentbus/makefixture_integration_test.go of a tree of that commit:
+//
+//	FIXTURE_OUT=dir go test -tags integration -run TestMakeUpgradeFixture ./cmd/agentbus
+//	tar -C dir -czf v074.tar.gz fixture.json jobs.db events.db
+//
+// The databases hold key hashes, never a value.
+
+//go:build integration
+
+package main
+
+import (
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/queue"
+)
+
+func TestMakeUpgradeFixture(t *testing.T) {
+	out := os.Getenv("FIXTURE_OUT")
+	if out == "" {
+		t.Skip("FIXTURE_OUT is not set")
+	}
+	work, second := realTemp(t), realTemp(t)
+	x := startServerEnv(t, nil, "claude")
+	ok := func(what string, code int, raw []byte, v any) {
+		t.Helper()
+		if code/100 != 2 || v != nil && json.Unmarshal(raw, v) != nil {
+			t.Fatalf("%s: %d %s", what, code, raw)
+		}
+	}
+	agents, keys, sessions := map[string]string{}, map[string]string{}, map[string]string{}
+	agent := func(name, mode string, policy any) {
+		body := map[string]any{"name": name, "harness": "claude", "access": "subscription", "mode": mode}
+		if policy != nil {
+			body["policy"] = policy
+		}
+		code, raw := x.post("/api/v0/agents", body)
+		var a struct {
+			ID    string
+			KeyID string `json:"key_id"`
+		}
+		ok("agent "+name, code, raw, &a)
+		agents[name], keys[name] = a.ID, a.KeyID
+	}
+	agent("Plain", "direct", nil)
+	agent("Builder", "copy", nil)
+	agent("Maker", "direct", nil)
+	agent("No delete", "direct", map[string]any{"forbid": []any{map[string]any{"action": "delete"}}})
+	agent("Gone", "direct", nil)
+	made := filepath.Join(t.TempDir(), "made")
+	steps, _ := json.Marshal(map[string]any{"make": []map[string]any{{"post": `/api/v0/keys {"name":"by Maker"}`, "out": made}}})
+	x.setAgentEnv("ABTEST_FAKE_STEPS="+string(steps), `ABTEST_FAKE_STDOUT={"type":"result","session_id":"old","result":"done"}`)
+	run := x.startRunner(x.base, "box", work, second)
+	x.waitFolders(2)
+	fs := x.folders()
+	f := fs[0]
+	turn := func(name, session, agent, prompt string) {
+		t.Helper()
+		st := startAs(t, x, x.tok, session, agent, prompt)
+		waitFor(t, name, func() bool { return x.turnState(st.Turn) == queue.TurnCompleted })
+	}
+	open := func(name, agent, mode string) {
+		t.Helper()
+		sessions[name], _ = sessionIn(t, x, f, mode)
+		turn(name, sessions[name], agent, "hi")
+	}
+	archive := func(name string, on bool) {
+		t.Helper()
+		code, raw := x.do("PATCH", "/api/v0/sessions/"+sessions[name], map[string]any{"archived": on})
+		ok("archive "+name, code, raw, nil)
+	}
+	open("plain", agents["Plain"], "direct")
+	open("copy", agents["Builder"], "copy")
+	open("maker", agents["Maker"], "direct")
+	turn("make", sessions["maker"], agents["Maker"], "make")
+	open("no delete", agents["No delete"], "direct")
+	open("viewed", agents["Plain"], "direct") // archived before 0.7.2, below
+	open("back", agents["Plain"], "direct")
+	archive("back", true)
+	archive("back", false)
+	open("archived", agents["Builder"], "copy")
+	archive("archived", true)
+	waitFor(t, "its files to go", func() bool {
+		_, b := x.get("/api/v0/sessions/" + sessions["archived"] + "/events")
+		return strings.Contains(string(b), `"files.removed"`)
+	})
+	// A session in two folders.
+	code, raw := x.post("/api/v0/workspaces", map[string]any{"mode": "copy", "machine": f.Machine, "folders": []any{map[string]any{"folder_ref": fs[0].Ref}, map[string]any{"folder_ref": fs[1].Ref}}})
+	var ws struct{ Workspace string }
+	ok("two folders", code, raw, &ws)
+	code, raw = x.post("/api/v0/sessions", map[string]any{"workspace": ws.Workspace})
+	var s struct{ Session string }
+	ok("its session", code, raw, &s)
+	sessions["several"] = s.Session
+	// Archived while a turn waits, with its machine off.
+	open("waiting", agents["Plain"], "direct")
+	_ = run.Process.Signal(syscall.SIGTERM)
+	_, _ = run.Process.Wait()
+	waits := startAs(t, x, x.tok, sessions["waiting"], agents["Plain"], "waits").Turn
+	archive("waiting", true)
+	status, raw := readOut(t, made)
+	var k struct{ ID string }
+	if status != "201" || json.Unmarshal(raw, &k) != nil {
+		t.Fatalf("the key Maker's turn makes: %s", status)
+	}
+	keys["by Maker"] = k.ID
+	if code, b := x.do("DELETE", "/api/v0/agents/"+agents["Gone"], nil); code != http.StatusNoContent {
+		t.Fatalf("remove Gone: %d %s", code, b)
+	}
+	x.whileStopped(func() {
+		for _, n := range []string{"jobs.db", "events.db"} {
+			db, err := sql.Open("sqlite", filepath.Join(x.serverHome, n))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n == "events.db" {
+				// As 0.7.1 wrote an archive: no archive_why, and nothing removed.
+				if _, err := db.Exec(`INSERT INTO events(seq, session, turn, kind, time, client, data)
+					SELECT MAX(seq) + 1, ?1, '', ?2, MAX(time), '', json_object('seq', MAX(seq) + 1, 'id', 'evt_0000000000000071', 'kind', ?2, 'session', ?1, 'archived', json('true')) FROM events`,
+					sessions["viewed"], string(event.SessionArchived)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dst := filepath.Join(out, n)
+			os.Remove(dst)
+			if _, err := db.Exec(`VACUUM INTO ?`, dst); err != nil {
+				t.Fatal(err)
+			}
+			db.Close()
+		}
+		m, _ := json.MarshalIndent(map[string]any{"folder_ref": f.Ref, "machine": f.Machine, "agents": agents, "keys": keys, "sessions": sessions, "waits": waits}, "", "  ")
+		if err := os.WriteFile(filepath.Join(out, "fixture.json"), append(m, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	})
+}

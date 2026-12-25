@@ -15,7 +15,7 @@ package runner
 // never touched: a home can hold a conversation the record cannot rebuild
 // (agy keeps its own in .gemini, and a vendor's resume state lives there),
 // and a close is reversible, so the runner never removes one on its own. A
-// home goes only on an archive or an agent's removal that control recorded
+// home goes only on a session's or an agent's removal that control recorded
 // (removals.go, TestOnlyReclaimRemoves).
 
 import (
