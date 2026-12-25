@@ -40,13 +40,13 @@ package cost
 // page on 2026-12-06. Its Flex table lists neither gpt-6.2 model, so a flex
 // call on one is reported incomplete. The gpt-6.3-astra row was read from
 // the same page on 2026-12-20; its Flex table does not list it either.
+// The gpt-5.6-luna row was read from all four tables on 2026-12-25.
 //
 // Codex models: the catalog codex-cli 0.177.3 fetched on 2026-12-20
 // (~/.codex/models_cache.json) lists gpt-6.3-astra at priority 1 (its
 // default), then gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-terra, gpt-6.1-sol,
-// gpt-6-astra, gpt-6-sol, gpt-6-luna and, last, gpt-5.6-luna, which is not
-// priced here (#217). Its hidden models, such as "codex-auto-review", are
-// left out.
+// gpt-6-astra, gpt-6-sol, gpt-6-luna and gpt-5.6-luna. Its hidden models,
+// such as "codex-auto-review", are left out.
 
 // serverToolPrices is USD per use of a tool the vendor runs itself, keyed by
 // the count's name in the vendor's usage.
@@ -365,6 +365,22 @@ var builtin = []Price{
 			Batch:    openaiRates(0.10, 0.375, 0.01, 0.125, 0.25),
 			Flex:     openaiRates(0.10, 0.375, 0.01, 0.125, 0.25),
 			Fast:     openaiRates(0.40, 1.50, 0.04, 0.50, 1),
+		},
+	},
+	{
+		Vendor: OpenAI, Model: "gpt-5.6-luna",
+		Tiers: map[Tier]Rates{
+			Standard: openaiRates(0.20, 1.20, 0.02, 0.25, 0.50),
+			Batch:    openaiRates(0.10, 0.60, 0.01, 0.125, 0.25),
+			Flex:     openaiRates(0.10, 0.60, 0.01, 0.125, 0.25),
+			Fast:     openaiRates(0.40, 2.40, 0.04, 0.50, 1.00),
+		},
+		LongAbove: 272_000,
+		LongTiers: map[Tier]Rates{
+			Standard: openaiRates(0.40, 1.80, 0.04, 0.50, 1.00),
+			Batch:    openaiRates(0.20, 0.90, 0.02, 0.25, 0.50),
+			Flex:     openaiRates(0.20, 0.90, 0.02, 0.25, 0.50),
+			Fast:     openaiRates(0.80, 3.60, 0.08, 1.00, 2.00),
 		},
 	},
 }

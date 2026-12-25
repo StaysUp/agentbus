@@ -1,0 +1,1 @@
+- **Codex turns on gpt-5.6-luna** now count toward the total cost.
