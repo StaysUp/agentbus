@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -27,7 +29,10 @@ func TestAgentbusIsTheWallsStarter(t *testing.T) {
 	}
 	run := func(handed bool, argv ...string) result {
 		cmd := exec.Command(bin, append([]string{"wall-start"}, argv...)...)
-		cmd.Env = append(ownEnv(t).Environ(), "AGENTBUS_WALL_ENV_NODE_OPTIONS=--kept")
+		env := slices.DeleteFunc(ownEnv(t).Environ(), func(kv string) bool {
+			return strings.HasPrefix(kv, "NODE_OPTIONS=") || strings.HasPrefix(kv, "AGENTBUS_WALL_ENV_NODE_OPTIONS=")
+		})
+		cmd.Env = append(env, "AGENTBUS_WALL_ENV_NODE_OPTIONS=--kept")
 		var own bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &own, &own
 		files := map[string]string{}

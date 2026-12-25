@@ -12,6 +12,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -259,9 +260,13 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 	}
 	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": ag["id"], "folder_ref": ns.ref, "machine": ns.connector, "prompt": "hello"})
 	// While the turn runs, the server's record holds it and its model call.
-	var turn, exchange string
+	var turn, exchange, failMsg string
 	waitFor(t, "the running turn in the server's record", func() bool {
 		jj := waitState(t, ns.server, ns.tok, j.ID)
+		if jj.State == queue.Failed || jj.State == queue.Cancelled {
+			failMsg = fmt.Sprintf("job %s %s %s", jj.State, jj.Reason, jj.Result)
+			return true
+		}
 		if len(jj.Attempts) == 0 {
 			return false
 		}
@@ -275,6 +280,9 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 		}
 		return exchange != ""
 	})
+	if failMsg != "" {
+		t.Fatal(failMsg)
+	}
 	waitFor(t, "the call's context on the server", func() bool {
 		code, raw := getAPI(t, ns.server, ns.tok, "/api/v0/turns/"+turn+"/calls/"+exchange)
 		return code == 200 && strings.Contains(raw, "fake turn") && strings.Contains(raw, "hello from the fake")
@@ -606,8 +614,8 @@ func TestRunnerAgyOwnLogin(t *testing.T) {
 // back to the asking session as its next turn, all in the server's record.
 func TestRunnerAgentAsksAnother(t *testing.T) {
 	t.Parallel()
-	ns := startNoSecrets(t)
 	loginFake(t)
+	ns := startNoSecrets(t)
 	ownEnv(t).Setenv("ABTEST_FAKE_CALL", "")
 	asked := filepath.Join(t.TempDir(), "asked")
 	ownEnv(t).Setenv("ABTEST_FAKE_ASK", `{"agent":"claude","prompt":"answer me"}`)
@@ -639,20 +647,33 @@ func TestRunnerAgentAsksAnother(t *testing.T) {
 			t.Logf("run log %s (%v):\n%s", filepath.Base(p), err, b)
 		}
 	}()
+	if j.State != queue.Finished {
+		t.Fatalf("job %s %s %s", j.State, j.Reason, j.Result)
+	}
 	b, err := os.ReadFile(asked)
 	if err != nil || !strings.HasPrefix(string(b), "202 ") {
 		t.Fatalf("the ask: %v %s", err, b)
 	}
 	// The result comes back as the asking session's next turn.
+	var failMsg string
 	waitFor(t, "the result delivered to the asking session", func() bool {
 		jobs, _ := ns.server.queue.List(queue.DefaultTeam, queue.Filter{Session: j.Session}, 100)
 		for _, x := range jobs {
-			if x.ID != j.ID && x.Links.ResultOf != nil && x.State == queue.Finished {
-				return true
+			if x.ID != j.ID && x.Links.ResultOf != nil {
+				if x.State == queue.Failed || x.State == queue.Cancelled {
+					failMsg = fmt.Sprintf("result job %s %s %s", x.State, x.Reason, x.Result)
+					return true
+				}
+				if x.State == queue.Finished {
+					return true
+				}
 			}
 		}
 		return false
 	})
+	if failMsg != "" {
+		t.Fatal(failMsg)
+	}
 	snap, err := ns.server.store.Snapshot()
 	if err != nil {
 		t.Fatal(err)
@@ -681,21 +702,35 @@ func TestRunnerAgentAsksAnother(t *testing.T) {
 // already: what its start wrote is sent at once.
 func TestRunnerTurnShownBeforeItsFirstCall(t *testing.T) {
 	t.Parallel()
-	ns := startNoSecrets(t)
 	loginFake(t)
+	ns := startNoSecrets(t)
 	ownEnv(t).Setenv("ABTEST_FAKE_CALL", "")
 	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", ns.release)
 	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": "claude", "folder_ref": ns.ref, "machine": ns.connector, "prompt": "hello"})
+	var failMsg string
 	waitFor(t, "the waiting turn in the server's record", func() bool {
 		jj := waitState(t, ns.server, ns.tok, j.ID)
+		if jj.State == queue.Failed || jj.State == queue.Cancelled {
+			failMsg = fmt.Sprintf("job %s %s %s", jj.State, jj.Reason, jj.Result)
+			return true
+		}
 		if len(jj.Attempts) == 0 {
 			return false
 		}
 		list, _ := ns.server.store.Turns(store.TurnQuery{Turn: jj.Turn, Limit: 1})
-		return len(list.Turns) == 1 && list.Turns[0].State == "working"
+		if len(list.Turns) == 1 && (list.Turns[0].State == queue.TurnFailed || list.Turns[0].State == queue.TurnCanceled) {
+			failMsg = fmt.Sprintf("turn %s %+v", list.Turns[0].State, list.Turns[0])
+			return true
+		}
+		return len(list.Turns) == 1 && list.Turns[0].State == queue.TurnWorking
 	})
+	if failMsg != "" {
+		t.Fatal(failMsg)
+	}
 	os.WriteFile(ns.release, nil, 0o600)
-	waitJob(t, ns.server, ns.tok, j.ID)
+	if jj := waitJob(t, ns.server, ns.tok, j.ID); jj.State != queue.Finished {
+		t.Fatalf("job %s %s %s", jj.State, jj.Reason, jj.Result)
+	}
 }
 
 // A runner that holds no secrets runs each session of an agent on a key in
