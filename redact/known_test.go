@@ -281,6 +281,19 @@ func TestHidesAnAgentBusKeyAfterAnEscapedSpace(t *testing.T) {
 	}
 }
 
+// An AgentBus key glued to a word by an underscore is hidden by a set with no
+// value too, and the underscore stays the text's (#570): a key, and a turn's
+// token, whose body starts with the runner's id, here one with no digit. Made up.
+func TestHidesAnAgentBusKeyAfterAnUnderscore(t *testing.T) {
+	var s Set
+	sum := strings.Repeat("0123456789abcdef", 4)
+	for _, key := range []string{"abp_" + sum, "abr_" + sum, "abr_run_abcdefabcdefabcd.t_0123456789abcdef.1." + sum} {
+		if got, want := s.Hide("refused_"+key+" here"), "refused_"+Marker+" here"; got != want {
+			t.Errorf("after an underscore, %q gives %q, want %q", key, got, want)
+		}
+	}
+}
+
 // A key known by its SHA-256 sum is a run of exactly 64 hex digits. The hex
 // digits of an escape right before it (\u000a, %20, the f of \f) made the
 // run longer, so the key stayed. It is hidden as in the same text unquoted;

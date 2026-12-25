@@ -290,7 +290,7 @@ func (m *matcher) find(s string, add func(i, j int)) {
 	texts, n := readings(s)
 	for _, text := range texts[:n] {
 		for _, loc := range ownShape.FindAllStringIndex(text, -1) {
-			add(loc[0], loc[1])
+			add(keyStart(text, loc[0]), loc[1])
 		}
 		m.findHashed(text, add)
 		// A short value or a pair right after an escaped line break or

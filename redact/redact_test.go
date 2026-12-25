@@ -42,6 +42,8 @@ func TestHidesEachShape(t *testing.T) {
 		{"AWS temporary", "key ASIAFAKEFAKEFAKE0123 expired", "ASIAFAKEFAKEFAKE0123", " expired"},
 		{"Slack app-level", "slack: invalid_auth for xapp-1-A0123456789-1234567890123-FAKEfake0123456789",
 			"FAKEfake0123456789", "slack: invalid_auth for "},
+		{"Slack app-level after an underscore", "slack: invalid_auth_xapp-1-A0123456789-1234567890123-FAKEfake0123456789 here",
+			"A0123456789", "slack: invalid_auth_" + Marker + " here"},
 		{"Bearer", "refused header Authorization: Bearer fakeToken0123456789.abc", "fakeToken0123456789", "refused header Authorization: "},
 		{"Bearer alone", "sent Bearer fake.token.0123456789 and was refused", "fake.token.0123456789", " and was refused"},
 		{"JWT", "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmYWtlIn0.FAKEsignature0123456789_-abc is expired",
@@ -122,6 +124,18 @@ func TestHidesEachShape(t *testing.T) {
 		{"SendGrid, a lookalike glued right before the real token eats its prefix",
 			"SG." + strings.Repeat("z", 21) + "SG." + strings.Repeat("c", 22) + "." + strings.Repeat("d", 43),
 			strings.Repeat("d", 43), ""},
+		// Found in review of #604: a JWT-shaped fragment right before a
+		// real JWT reads the real one's header as its payload, and the
+		// non-overlapping scan then never sees the real signature.
+		{"a JWT, a fragment before it reads its header as a payload",
+			"invalid_auth_eyJhbGciOiJub25lIn0.eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.FAKEsignature0123456789_-abc",
+			"FAKEsignature", "invalid_auth_"},
+		{"a JWT, the same with a space before the fragment",
+			"invalid_auth eyJhbGciOiJub25lIn0.eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.FAKEsignature0123456789_-abc",
+			"FAKEsignature", "invalid_auth "},
+		{"a JWT glued by an underscore to the signature of one before it",
+			"refused eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.sig_eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.FAKEsignature0123456789_-abc",
+			"FAKEsignature", "refused "},
 	} {
 		got := String(c.in)
 		if strings.Contains(got, c.key) || !strings.Contains(got, Marker) || !strings.Contains(got, c.keep) {
@@ -283,6 +297,17 @@ func TestOrdinaryTextPassesUnchanged(t *testing.T) {
 		"-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----END PUBLIC KEY-----",
 		"the key file must hold a PEM private key",
 		"upload failed for pypi-release-candidate-2026-build",
+		// A prefix inside a longer word is no prefix, underscore or not (#570).
+		"myxoxb-1234567890-abcdefghij and task_list_ghp_cache stay",
+		"set use_hf_hub_download and my_npm_config_cache_dir",
+		// AgentBus's own prefixes inside snake_case names (review of #604).
+		"mean_abs_percentage_error",
+		"get_abs_path_from_config(x)",
+		"user_abt_experiment_group_name",
+		"mean_abs_percentage_error_v2",
+		"test_abs_path_resolution_2024",
+		"max_abs_tolerance_1e-6_check",
+		"mean_abs_error_top10_results",
 		"",
 	} {
 		if got := String(s); got != s {
@@ -336,6 +361,12 @@ func TestEveryShapeIsTested(t *testing.T) {
 		}
 		if !sh.re.MatchString(s) || String("x "+s+" y") != "x "+Marker+" y" {
 			t.Errorf("shape %q: %q gives %q", sh.Name, s, String("x "+s+" y"))
+		}
+		// An error can glue a word to the key with an underscore, as in
+		// invalid_auth_xoxb-...: the key is hidden and the underscore
+		// stays the text's (#570).
+		if got := String("invalid_auth_" + s + " y"); got != "invalid_auth_"+Marker+" y" {
+			t.Errorf("shape %q after an underscore: %q gives %q", sh.Name, s, got)
 		}
 	}
 	for n := range samples {
