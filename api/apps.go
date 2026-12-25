@@ -120,8 +120,9 @@ func runCommandApp() toolreg.Tool {
 	return toolreg.Tool{
 		Name: "run_command",
 		Description: "Hand a long shell command (such as a 10 to 15 minute make gate) to AgentBus, so your turn can end while it runs. " +
-			"Nothing runs hidden in the background. A long-lived process, such as a server, belongs in your turn or in a run_command. " +
-			"It lives as long as that turn, shows in Waiting on with Stop, and is stopped when the turn ends. AgentBus stops the processes the turn started, detached ones too, as best it can: a process that clears its own environment can slip past. " +
+			"Nothing runs hidden in the background. A turn's processes end when the turn ends: AgentBus stops the processes the turn started, detached ones too, as best it can. A process that clears its own environment can slip past. " +
+			"Do not start a process in a turn for use after it, and do not restart it each turn. If a process must keep running, start it as one run_command that is meant to run until it is stopped. It is then one visible command, and it shows in Waiting on with Stop. " +
+			"That command is a turn of its own, so your turn ending does not stop it. It runs until the command ends, you stop it, or it reaches its time limit (30 minutes unless timeout_minutes says otherwise, at most 240). " +
 			"So do not use a background shell command or nohup: it is stopped when your turn ends. " +
 			"It runs on a copy of your workspace's files as they are when you call (in a direct workspace, in the folder itself), on the runner that holds it, under your command rules; what it writes stays in that copy. " +
 			"In a Copy session it runs in the same kind of wall as your turn. " +

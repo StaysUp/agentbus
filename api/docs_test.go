@@ -252,6 +252,31 @@ func routeShape(path string) string {
 	return strings.Join(segs, "/")
 }
 
+// The guide tells an agent that a turn's processes end with the turn (#767).
+// The Long commands part is where the guide talks about work inside a turn.
+func TestGuideSaysATurnsProcessesEndWithTheTurn(t *testing.T) {
+	t.Parallel()
+	intro := string(docs.LLMsIntro)
+	i := strings.Index(intro, "## Long commands")
+	j := strings.Index(intro, "## Integrations")
+	if i < 0 || j < 0 || j <= i {
+		t.Fatal("the guide has no Long commands part before Integrations")
+	}
+	part := intro[i:j]
+	for _, want := range []string{
+		"A turn's processes end when the turn ends",
+		"Do not start a process in a turn for use after it",
+		"do not restart it each turn",
+		"one `run_command`",
+		"meant to run until it is stopped",
+		"one visible command",
+	} {
+		if !strings.Contains(part, want) {
+			t.Errorf("the Long commands part of the guide lacks %q", want)
+		}
+	}
+}
+
 // Both docs pages link the brand's icons in their head (package brand,
 // served by the router).
 func TestDocsPagesLinkIcons(t *testing.T) {
