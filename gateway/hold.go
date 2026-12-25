@@ -224,7 +224,16 @@ func (b *guardBody) holdStep() {
 	now := b.g.now()
 	deadline := b.holdStart.Add(b.g.holdTimeoutDur())
 	if !now.Before(deadline) {
-		if b.hold.finish() {
+		// A person may have answered since the last poll, and an answer given
+		// in time counts: ask once more before saying no one did, as the tool
+		// gate does at its deadline (api/toolgate.go, endHeldCall).
+		allow, decided := b.pollDecision()
+		if !b.hold.finish() {
+			return
+		}
+		if decided {
+			b.endHold(allow)
+		} else {
 			b.timeoutHold()
 		}
 		return
@@ -256,7 +265,7 @@ func (b *guardBody) holdStep() {
 		b.err = context.Canceled
 	case <-timer.C:
 		now = b.g.now()
-		if !now.Before(b.holdPolled.Add(b.g.pollDur())) {
+		if now.Before(deadline) && !now.Before(b.holdPolled.Add(b.g.pollDur())) {
 			b.holdPolled = now
 			if allow, decided := b.pollDecision(); decided && b.hold.finish() {
 				b.endHold(allow)

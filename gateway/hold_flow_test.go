@@ -144,6 +144,50 @@ func TestHoldTimeoutRefusesAndRecords(t *testing.T) {
 	}
 }
 
+// At its deadline the hold asks once more, and only once, before it says no one
+// answered, so an answer given after its last poll counts. A last ask that
+// fails is no answer, whatever came with it.
+func TestHoldTimeoutAsksOnceMore(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		d    *fakeDecider
+		poll time.Duration // the hold lasts 120 ms, so an hour leaves only the last ask
+		told string        // what the agent is told, "" when its call passes
+	}{
+		{"a person allowed it", &fakeDecider{allow: true, decided: true}, time.Hour, ""},
+		{"a person refused it", &fakeDecider{decided: true}, time.Hour, holdRefusedText},
+		{"the ask fails", &fakeDecider{allow: true, decided: true, err: context.DeadlineExceeded}, time.Hour, holdTimeoutText},
+		{"no one answered, and a poll is due then too", &fakeDecider{}, 120 * time.Millisecond, holdTimeoutText},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b, g, mem := heldGuard(t, context.Background(), anthropicAskStream, []string{"git push"}, c.d)
+			g.SetHoldTiming(0, 0, c.poll) // before the first Read, so nothing reads it yet
+			raw, err := io.ReadAll(b)
+			b.Close()
+			g.Close()
+			if err != nil || c.d.calls != 1 {
+				t.Errorf("the reply ended with error %v after %d asks, want none after 1", err, c.d.calls)
+			}
+			told := ""
+			for _, e := range mem.Events() {
+				if e.Kind == event.ToolRefused {
+					told = e.Text
+				}
+			}
+			if passed := strings.Contains(string(raw), `"name":"Bash"`); passed != (c.told == "") || told != c.told {
+				t.Errorf("the call passed: %v, and the agent was told %q, want %q", passed, told, c.told)
+			}
+			wantDec, wantWhy := 0, "" // the API records a person's answer
+			if c.told == holdTimeoutText {
+				wantDec, wantWhy = 1, "no one answered in time"
+			}
+			if req, dec, why := decisions(mem); req != 1 || dec != wantDec || why != wantWhy {
+				t.Errorf("requested %d, decided %d with %q; want 1, %d with %q", req, dec, why, wantDec, wantWhy)
+			}
+		})
+	}
+}
+
 // The agent disconnecting mid-hold ends the hold and records approval.decided,
 // so nothing is left pending; the held call is never released.
 func TestHoldDisconnectEndsAndRecords(t *testing.T) {
