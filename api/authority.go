@@ -612,7 +612,7 @@ func (a *API) allow(w http.ResponseWriter, r *http.Request, rt *route, id string
 			return nil, false
 		}
 	}
-	ask, session, ok := a.askOf(w, r, rt, id)
+	ask, session, ok := a.askOf(w, r, rt, id, c)
 	switch {
 	case !ok:
 		return nil, false
@@ -761,7 +761,7 @@ func (rt *route) asks() string {
 // itself; no object for a route on none. A workspace is asked by its sessions
 // (decideWorkspace), not here. A turn the record and the queue do not hold is
 // answered 404 here; ok is false once it has answered.
-func (a *API) askOf(w http.ResponseWriter, r *http.Request, rt *route, id string) (ask policy.Ask, session string, ok bool) {
+func (a *API) askOf(w http.ResponseWriter, r *http.Request, rt *route, id string, c *caller) (ask policy.Ask, session string, ok bool) {
 	ask.Action = rt.asks()
 	failed := func(err error) (policy.Ask, string, bool) {
 		if err == nil || errors.Is(err, queue.ErrNotFound) {
@@ -820,10 +820,14 @@ func (a *API) askOf(w http.ResponseWriter, r *http.Request, rt *route, id string
 	case rt.res == policy.Agent:
 		ask.On = a.agentResource(ids.AgentID(id))
 	case rt.res == policy.KeyType:
-		var err error
-		if ask.On, ask.Also, err = a.keyNames(id); err != nil {
-			a.internal(w)
-			return ask, "", false
+		if policy.Everything(c.Chain) {
+			ask.On = policy.Named(policy.KeyType, id)
+		} else {
+			var err error
+			if ask.On, ask.Also, err = a.keyNames(id); err != nil {
+				a.internal(w)
+				return ask, "", false
+			}
 		}
 	default:
 		ask.On = policy.Named(rt.res, id)
