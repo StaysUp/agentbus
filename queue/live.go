@@ -256,15 +256,23 @@ func (q *Queue) onMayStart(team string, maker Maker, spec Spec) (string, error) 
 // by SpecColumn. Text that is no policy is nil: lines that cannot be read,
 // which allow nothing.
 func specOfColumn(col string) *policy.Spec {
-	var s policy.Spec
-	if err := json.Unmarshal([]byte(col), &s); err != nil {
+	s, err := ColumnSpec(col)
+	if err != nil {
 		return nil
 	}
 	return &s
 }
 
+// ColumnSpec reads what SpecColumn wrote; the one-time upgrade reads the keys'
+// lines with it.
+func ColumnSpec(col string) (policy.Spec, error) {
+	var s policy.Spec
+	err := json.Unmarshal([]byte(col), &s)
+	return s, err
+}
+
 // SpecColumn is spec as a key's policy column holds it, the one way a policy is
-// kept. The one-time upgrade writes the older keys' with it.
+// kept. The one-time upgrade writes a key's with it.
 func SpecColumn(spec policy.Spec) (string, error) {
 	b, err := json.Marshal(spec)
 	if err != nil {

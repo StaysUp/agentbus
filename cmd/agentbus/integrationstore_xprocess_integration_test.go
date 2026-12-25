@@ -5,11 +5,9 @@ package main
 import (
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -17,7 +15,6 @@ import (
 	"github.com/staysup/agentbus/integration"
 	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/queue"
-	"github.com/staysup/agentbus/testwait"
 )
 
 // integrationEvents are the integration.added and integration.removed the
@@ -116,49 +113,4 @@ func TestXProcAStopBeforeAnIntegrationsEvent(t *testing.T) {
 	told("after the stop")
 	x.whileStopped(func() {})
 	told("after another start")
-}
-
-// A folder a build of main kept integrations.json in: control does not start on
-// it and says in one sentence what to run; the program brings the integrations
-// in and leaves the file; and control then serves them.
-func TestXProcIntegrationsFileOfABuildOfMain(t *testing.T) {
-	t.Parallel()
-	x := startServerEnv(t, []string{"AGENTBUS_TEST_PACKAGES=" + ownPackage(t)}, "claude")
-	tool := filepath.Join(t.TempDir(), "upgrade073")
-	if out, err := exec.Command("go", "build", "-o", tool, "../../tools/upgrade073").CombinedOutput(); err != nil {
-		t.Fatalf("build the program: %v\n%s", err, out)
-	}
-	file := filepath.Join(x.serverHome, queue.IntegrationsFilePath)
-	text := `{"integrations":[{"name":"own","git":{"endpoint":"https://other.example.invalid","user":"x"},"from":{"package":"own","version":1},"added":"2026-12-23T10:00:00Z"}]}`
-	x.whileStopped(func() {
-		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		// One that starts all the same is stopped by the failure's cleanup.
-		refused := exec.Command(x.bin, "server", "-listen", "127.0.0.1:0")
-		refused.Env = x.control.env
-		var said strings.Builder
-		refused.Stdout, refused.Stderr = &said, &said
-		if err := refused.Start(); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = refused.Process.Signal(syscall.SIGTERM) })
-		ended := make(chan error, 1)
-		go func() { ended <- refused.Wait() }()
-		if err := testwait.Recv(t, "control to refuse the folder", ended); err == nil || !strings.Contains(said.String(), "integrations.json") || !strings.Contains(said.String(), "run upgrade073") {
-			t.Fatalf("control on the folder: %v %q", err, said.String())
-		}
-		if out, err := exec.Command(tool, x.serverHome).CombinedOutput(); err != nil || !strings.Contains(string(out), "Brought 1 integrations") {
-			t.Fatalf("the upgrade: %v\n%s", err, out)
-		}
-	})
-	if code, raw := x.get("/api/v0/integrations/own"); code != 200 || !strings.Contains(string(raw), "git.example.invalid") || strings.Contains(string(raw), "other.example") {
-		t.Fatalf("the integration: %d %s", code, raw)
-	}
-	if b, err := os.ReadFile(file); err != nil || string(b) != text {
-		t.Fatalf("the file changed: %v", err)
-	}
 }

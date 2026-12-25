@@ -1344,7 +1344,7 @@ func openOn(driver, path string, now func() time.Time, owner ids.OwnerID) (*Queu
 			return nil, fmt.Errorf("queue: migrate sessions to copies: %w", err)
 		}
 	}
-	if _, err := db.Exec(schema + loginsSchema + notesSchema + checkpointAsksSchema + updateAsksSchema + KeysSchema + AgentsSchema + IntegrationsSchema); err != nil {
+	if _, err := db.Exec(schema + loginsSchema + notesSchema + checkpointAsksSchema + updateAsksSchema + keysSchema + agentsSchema + integrationsSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("queue: create tables: %w", err)
 	}
@@ -2798,13 +2798,13 @@ func revokedJob(tx *sql.Tx, team, id string, now time.Time) (bool, error) {
 	if !errors.Is(err, ErrTreeRevoked) {
 		return false, err
 	}
-	return true, EndRefused(tx, id, err, now)
+	return true, endRefused(tx, id, err, now)
 }
 
-// EndRefused ends queued job id as cancelled, reason revoked: ended, an
+// endRefused ends queued job id as cancelled, reason revoked: ended, an
 // ErrTreeRevoked, says which key had ended, and its result names it. The
 // one-time upgrade ends what 0.7.2 had refused with it too.
-func EndRefused(tx *sql.Tx, id string, ended error, now time.Time) error {
+func endRefused(tx *sql.Tx, id string, ended error, now time.Time) error {
 	res, _ := json.Marshal(Result{Refused: endedWhy(ended), Status: 403})
 	if _, err := tx.Exec(`UPDATE jobs SET state = ?, cancel = 1, reason = ?, result = ?, updated = ?, ended = ? WHERE id = ?`,
 		Cancelled, ReasonRevoked, string(res), nanos(now), nanos(now), id); err != nil {

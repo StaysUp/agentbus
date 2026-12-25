@@ -5,8 +5,8 @@
   send it.
 - **The rules list is gone.** Allow, Ask and Forbid in Settings decide nothing
   now, and their routes, `/api/v0/settings/permissions`, answer 404. Rules you
-  stored stop applying, and nothing tells you so at the start. If you had any,
-  write the limit as a line on the agent's key:
+  stored stop applying. The upgrade prints them once. If you had any, write the
+  limit as a line on the agent's key:
   `{"forbid": [{"action": "startTurn", "on": "Agent::**"}]}`.
 - **AgentBus reads no shell command.** A Forbid on `git push`, say, has no
   successor for a push with your own credentials: the box limits what an agent

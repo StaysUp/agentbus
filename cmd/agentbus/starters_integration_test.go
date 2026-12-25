@@ -14,8 +14,8 @@ import (
 )
 
 // keepDefaults makes home a data folder whose agents claude, codex and agy are
-// the person's, as the upgrade leaves one from before new folders started blank
-// (tools/upgrade073): each a saved agent named by its harness.
+// the person's, as a folder from before new folders started blank still has them:
+// each a saved agent named by its harness.
 func keepDefaults(t *testing.T, home string) {
 	t.Helper()
 	svc := startService(t, home, "http://127.0.0.1:1")

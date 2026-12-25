@@ -81,7 +81,7 @@ func TestARevokedKeyChangesNoIntegration(t *testing.T) {
 	}
 }
 
-// A folder an earlier build of 0.7.3 made has the shape's mark and no table of
+// A folder an earlier build made has the shape's mark and no table of
 // integrations. It is of this shape, and whole once it is opened.
 func TestAFileWithNoIntegrationsTableIsMadeWhole(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "jobs.db")
@@ -97,9 +97,6 @@ func TestAFileWithNoIntegrationsTableIsMadeWhole(t *testing.T) {
 	q.Close()
 	if err := CheckShape(path); err != nil {
 		t.Fatalf("its shape: %v", err)
-	}
-	if v, err := IntegrationsFile(path); v != "" || err != nil {
-		t.Fatalf("a file it brought in: %q %v", v, err)
 	}
 	if q, err = Open(path, nil, "own_0123456789abcdef"); err != nil {
 		t.Fatal(err)

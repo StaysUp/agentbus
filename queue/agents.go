@@ -28,9 +28,8 @@ import (
 	"github.com/staysup/agentbus/policy"
 )
 
-// AgentsSchema makes the agents' tables. The one-time upgrade
-// (tools/upgrade073) makes them from it too.
-const AgentsSchema = `
+// agentsSchema makes the agents' tables.
+const agentsSchema = `
 CREATE TABLE IF NOT EXISTS agents (
 	id      TEXT PRIMARY KEY,
 	ord     INTEGER NOT NULL,
@@ -56,9 +55,9 @@ CREATE TABLE IF NOT EXISTS agent_changes (
 // ErrNoAgentKey: a turn names an agent that has no row, so no key.
 var ErrNoAgentKey = errors.New("queue: the turn's agent has no key")
 
-// BuiltIns are the harnesses a turn may name by themselves: each with a
+// builtIns are the harnesses a turn may name by themselves: each with a
 // subscription of its own, and each with no model (the shell).
-func BuiltIns() []string {
+func builtIns() []string {
 	var out []string
 	for _, h := range harness.All() {
 		if i := h.Info(); i.NoModel || harness.Offers(i, harness.Subscription) {
@@ -68,11 +67,11 @@ func BuiltIns() []string {
 	return out
 }
 
-// AgentKeyName is the name of agent id's key.
-func AgentKeyName(id string) string { return "agent " + id }
+// agentKeyName is the name of agent id's key.
+func agentKeyName(id string) string { return "agent " + id }
 
-// NewKeyID is a new key's id: key_ and 16 hex digits.
-func NewKeyID() (string, error) {
+// newKeyID is a new key's id: key_ and 16 hex digits.
+func newKeyID() (string, error) {
 	b := make([]byte, 8)
 	if _, err := rand.Read(b); err != nil {
 		return "", fmt.Errorf("queue: key id: %w", err)
@@ -254,13 +253,13 @@ func agentKeyTx(tx *sql.Tx, id, maker string, spec policy.Spec, by json.RawMessa
 	if err := live(tx, DefaultTeam, []string{maker}); err != nil {
 		return "", err
 	}
-	return valuelessKeyTx(tx, AgentKeyName(id), id, maker, spec, by, now)
+	return valuelessKeyTx(tx, agentKeyName(id), id, maker, spec, by, now)
 }
 
 // valuelessKeyTx inserts a key with no hash: an agent's, or a root nobody
 // holds (newRootTx). Its key.created is due with it.
 func valuelessKeyTx(tx *sql.Tx, name, agent, maker string, spec policy.Spec, by json.RawMessage, now time.Time) (string, error) {
-	key, err := NewKeyID()
+	key, err := newKeyID()
 	if err != nil {
 		return "", err
 	}
@@ -279,7 +278,7 @@ func valuelessKeyTx(tx *sql.Tx, name, agent, maker string, spec policy.Spec, by 
 // by root. again also gives a new key to one whose key has ended: only when a
 // new root was made, since the old root took them all with it.
 func builtInsTx(tx *sql.Tx, root string, again bool, now time.Time) error {
-	for _, name := range BuiltIns() {
+	for _, name := range builtIns() {
 		var state, key string
 		err := tx.QueryRow(`SELECT state, key FROM agents WHERE id = ?`, name).Scan(&state, &key)
 		found := err == nil

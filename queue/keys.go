@@ -31,9 +31,8 @@ import (
 	"github.com/staysup/agentbus/policy"
 )
 
-// KeysSchema makes the keys' table. The one-time upgrade (tools/upgrade073)
-// makes it from this too.
-const KeysSchema = `
+// keysSchema makes the keys' table.
+const keysSchema = `
 -- A key (keys.go). Only its value's hash is kept. key_hash is NULL for a key
 -- with no value: an agent's, or a root nobody holds. signin marks a key the
 -- cockpit's one-time sign-in made. policy is the key's own lines as JSON
@@ -200,7 +199,7 @@ func (q *Queue) CreateKeyBy(team, name string, signIn bool, spec policy.Spec, ma
 		}
 		return Key{}, nil, ErrKeyNameReserved
 	}
-	id, err := NewKeyID()
+	id, err := newKeyID()
 	if err != nil {
 		return Key{}, nil, err
 	}
