@@ -66,8 +66,9 @@ func recordTurnEnded(rec appender, j queue.Job, result []byte, state, reason str
 				reason = r.Error
 			}
 		}
-		// One refused because a key ended names the key.
-		if reason == queue.ReasonRevoked {
+		// One refused because a key ended names the key, and one whose key does
+		// not let it run with no box names the line (queue/box.go).
+		if reason == queue.ReasonRevoked || reason == queue.ReasonNoBox {
 			if r, _ := queue.ReadResult(result); r.Refused != "" {
 				reason += ": " + r.Refused
 			}

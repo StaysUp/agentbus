@@ -27,7 +27,8 @@ func TestTurnGrantModeIsTheJobs(t *testing.T) {
 		mayApply  bool // a copy its session did not make, with the switch on
 		madeApply bool // a copy its session made, with the switch off
 	}{
-		{"direct", queue.Spec{Folder: "/x"}, settings.ModeDirect, "", false, true, true},
+		{"direct", queue.Spec{Folder: "/x"}, settings.ModeDirect, queue.WallCopy, false, true, true},
+		{"direct, no box", queue.Spec{Folder: "/x", AgentBox: policy.BoxNone}, settings.ModeDirect, "", false, true, true},
 		{"copy", queue.Spec{Folder: "/x", Isolate: true}, settings.ModeCopy, queue.WallCopy, false, false, false},
 		{"sandbox", queue.Spec{Folder: "/x", Isolate: true, Mode: queue.ModeSandbox}, settings.ModeSandbox, queue.WallSandbox, true, false, false},
 		{"worktree", queue.Spec{RepoRef: "fld_0123456789abcdef"}, settings.ModeCopy, queue.WallCopy, false, false, false},
@@ -69,39 +70,5 @@ func TestModeNamesAgree(t *testing.T) {
 	}
 	if policy.Direct != settings.ModeDirect || policy.Copy != settings.ModeCopy || policy.Sandbox != settings.ModeSandbox {
 		t.Fatal("policy's and settings' mode names differ")
-	}
-	if policy.WallCopy != queue.WallCopy || policy.WallSandbox != queue.WallSandbox {
-		t.Fatal("policy's and queue's wall names differ")
-	}
-}
-
-// The wall and the grant come from the same mode, through the one function
-// (policy.LimitsOf): change the job's mode and both change with it, the wall
-// control stamps and routes by (queue.WallOf) and the grant's mode
-// (TurnGrant), which its reach reads.
-func TestWallAndGrantChangeTogether(t *testing.T) {
-	spec := queue.Spec{Folder: "/x"}
-	for _, step := range []struct {
-		change func(*queue.Spec)
-		mode   string
-	}{
-		{func(*queue.Spec) {}, policy.Direct},
-		{func(s *queue.Spec) { s.Isolate = true }, policy.Copy},
-		{func(s *queue.Spec) { s.Mode = queue.ModeSandbox }, policy.Sandbox},
-	} {
-		step.change(&spec)
-		j := queue.Job{Kind: queue.KindTurn, Spec: spec}
-		p := PolicyOf(j)
-		if p.Mode != step.mode {
-			t.Fatalf("policy %q, want %q", p.Mode, step.mode)
-		}
-		l := policy.LimitsOf(p)
-		g := TurnGrant(j, queue.Attempt{})
-		if g.Policy != p {
-			t.Errorf("%s: grant mode %q, limits %+v", step.mode, g.Policy.Mode, l)
-		}
-		if w := queue.WallOf(j.Kind, j.Spec); w != l.Wall {
-			t.Errorf("%s: wall %q, limits say %q", step.mode, w, l.Wall)
-		}
 	}
 }

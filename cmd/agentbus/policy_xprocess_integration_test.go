@@ -27,7 +27,11 @@ import (
 // saveAgentOf saves an agent of mode on control and answers its id.
 func saveAgentOf(t *testing.T, x *xproc, name, mode string) string {
 	t.Helper()
-	code, raw := x.post("/api/v0/agents", map[string]any{"mode": mode, "name": name, "harness": "claude", "access": "subscription"})
+	body := map[string]any{"mode": mode, "name": name, "harness": "claude", "access": "subscription"}
+	if mode == "direct" {
+		body["box"] = "none" // a Direct agent as the upgrade leaves it
+	}
+	code, raw := x.post("/api/v0/agents", body)
 	var a struct{ ID string }
 	if code != 201 || json.Unmarshal(raw, &a) != nil || a.ID == "" {
 		t.Fatalf("save agent %s: %d %s", name, code, raw)
@@ -149,12 +153,11 @@ func readOut(t *testing.T, path string) (string, []byte) {
 	return status, []byte(body)
 }
 
-// One policy decides both of a turn's limits (policy.LimitsOf): change the
-// agent's policy from Direct to Copy and both change together. The Direct
+// A Direct agent as the upgrade leaves it (box: none), and a Copy one. The Direct
 // turn acts with its agent's key, which narrows nothing: it saves an agent and
 // makes a key below its own, and runs with no wall. The Copy turn may do
-// neither, since its mode takes permissions away, and runs in the Copy wall the runner, a process of its own, built
-// from the same call.
+// neither, since its mode takes permissions away, and runs in the Copy wall the runner, a process of
+// its own, built.
 func TestXProcPolicyGivesTheWallAndTheGrant(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

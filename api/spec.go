@@ -30,6 +30,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/packages"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/settings"
 )
@@ -232,6 +233,7 @@ var constraints = map[string]func(*openapi3.Schema){
 	// AgentRequest (PUT) and NewAgent (POST) share the same field rules
 	// (registered once in init below); only mode differs.
 	"SavedAgent.mode":    modeEnum,
+	"SavedAgent.box":     func(s *openapi3.Schema) { s.Enum = []any{policy.BoxNone} },
 	"SavedAgent.harness": nameAgentHarnesses,
 	"AgentRequest":       closed,
 	"AgentRequest.mode": func(s *openapi3.Schema) {
@@ -284,6 +286,10 @@ func init() {
 		"harness": func(s *openapi3.Schema) { s.Enum = harnessEnum(); nameAgentHarnesses(s) },
 		"access":  func(s *openapi3.Schema) { s.Enum = accessEnum() },
 		"model":   pattern(runModel.String()),
+		"box": func(s *openapi3.Schema) {
+			s.Type = &openapi3.Types{"string", "null"}
+			s.Enum = []any{"", policy.BoxNone, nil}
+		},
 		"key_env": pattern(agents.KeyEnvShape()),
 	}
 	for _, typ := range []string{"AgentRequest", "NewAgent"} {

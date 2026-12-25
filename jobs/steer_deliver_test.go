@@ -27,7 +27,7 @@ func TestSteerDeliversToAnAskerOnlyAsATurn(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			spec := queue.Spec{Harness: "claude", AgentID: "a_builder", Folder: "/x", Prompt: "build it"}
+			spec := queue.Spec{Harness: "claude", AgentID: "a_builder", AgentBox: "none", Folder: "/x", Prompt: "build it"}
 			a, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", spec, queue.Links{})
 			if err != nil {
 				t.Fatal(err)

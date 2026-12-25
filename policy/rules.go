@@ -272,7 +272,11 @@ func (s Spec) Warnings(exists Exists) []string {
 		case typ == Integration && !onIntegration(action):
 			warn(field, action+" is decided on no Integration: use, a level, createIntegration and removeIntegration are; the line is kept and not applied")
 		case typ == Integration && (action == "createIntegration" || action == Permissions.String()): // for one not added yet too
-		case typ == Model || typ == Folder || typ == Box:
+		case typ == Box:
+			if !matches(x, Named(Box, BoxNone)) {
+				warn(field, "the only box a line names is "+Named(Box, BoxNone)+"; it matches nothing")
+			}
+		case typ == Model || typ == Folder:
 			warn(field, "this release decides nothing on "+typ+" yet; it is kept and not applied")
 		case hasStar(parts(name, true)) || exists == nil:
 		default:
@@ -284,11 +288,8 @@ func (s Spec) Warnings(exists Exists) []string {
 	for _, list := range s.lists() {
 		for i, r := range list.rules {
 			f := list.name + "[" + strconv.Itoa(i) + "]"
-			switch {
-			case !knownAction(r.Action):
+			if !knownAction(r.Action) {
 				warn(f+".action", strconv.Quote(r.Action)+" is no action AgentBus knows; the line matches nothing")
-			case r.Action == "box":
-				warn(f+".action", "this release does not decide box yet; the line is kept and not applied")
 			}
 			if r.On != "" {
 				object(r.Action, f+".on", r.On)

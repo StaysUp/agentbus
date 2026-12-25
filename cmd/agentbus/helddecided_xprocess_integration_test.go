@@ -185,7 +185,7 @@ func TestXProcHeldClearsOnAToolGateEnding(t *testing.T) {
 	t.Parallel()
 	folder := t.TempDir()
 	x := startServer(t, "claude")
-	code, raw := x.post("/api/v0/agents", map[string]any{"name": "Lead", "harness": "claude", "access": "subscription", "mode": "direct"})
+	code, raw := x.post("/api/v0/agents", map[string]any{"name": "Lead", "harness": "claude", "access": "subscription", "mode": "direct", "box": "none"})
 	var lead struct {
 		ID string `json:"id"`
 	}

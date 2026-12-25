@@ -589,7 +589,7 @@ func startedTurn(j queue.Job) string {
 func (a *API) notStarted(w http.ResponseWriter, j queue.Job) {
 	res, _ := queue.ReadResult(j.Result)
 	switch {
-	case j.State == queue.Failed && j.Reason == queue.ReasonSetup && res.Refused != "":
+	case j.State == queue.Failed && (j.Reason == queue.ReasonSetup || j.Reason == queue.ReasonNoBox) && res.Refused != "":
 		status := res.Status
 		if status < 400 || status > 599 {
 			status = http.StatusInternalServerError

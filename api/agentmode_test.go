@@ -23,7 +23,7 @@ func TestSessionTurnsAreHeldToTheAgentsMode(t *testing.T) {
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	worker := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Worker","harness":"claude","access":"subscription","mode":"copy"}`)
-	lead := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct"}`)
+	lead := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
 	careful := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Careful","harness":"claude","access":"subscription","mode":"sandbox"}`)
 	if worker.Mode != settings.ModeCopy || lead.Mode != settings.ModeDirect || careful.Mode != settings.ModeSandbox {
 		t.Fatalf("modes %q %q %q, want copy, direct, sandbox", worker.Mode, lead.Mode, careful.Mode)
@@ -116,7 +116,7 @@ func TestCreateAgentNeedsAMode(t *testing.T) {
 	if after := e.api.cfg.Agents.List(); len(after) != before {
 		t.Fatalf("a refused agent was saved: %+v", after)
 	}
-	lead := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct"}`)
+	lead := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
 	kept := saveAgent(t, e, "PUT", "/api/v0/agents/"+string(lead.ID), `{"name":"Lead two","harness":"claude","access":"subscription"}`)
 	if kept.Mode != settings.ModeDirect || kept.Name != "Lead two" {
 		t.Fatalf("PUT with no mode: %+v, want direct kept", kept)

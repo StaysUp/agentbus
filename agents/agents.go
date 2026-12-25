@@ -66,6 +66,10 @@ type Agent struct {
 	// Mode is what the agent may do, and its sessions take it: never whoever
 	// opens one.
 	Mode string `json:"mode" doc:"What the agent may do: direct (acts as you: works in your folder as it is when pointed there, and may apply), copy (works in its own copy; you apply) or sandbox (its own copy, under the permission rules, which decide what it may run and reach). Its sessions take it. A copy or sandbox agent always works in a copy, and a sandbox agent in a sandbox workspace: its turn in a workspace that gives more room than its mode (a direct one, or a copy one for a sandbox agent) is refused with 409. A direct agent works where it is pointed, in the workspace's mode."`
+	// Box is policy.BoxNone for an agent that asks to run with no box; empty,
+	// its turns run in the box. An ask, never a grant: its key decides it
+	// (queue/box.go).
+	Box string `json:"box,omitempty" doc:"none: the agent asks to run with no box where it works in the person's folder as it is. Absent: the box."`
 	// Home is whose config the agent's harness reads: HomePerson or
 	// HomeAgent. Set when the agent is created, never changed after (design
 	// 16.11).
@@ -105,7 +109,9 @@ type Fields struct {
 	Model       string  `json:"model,omitempty" doc:"Optional for subscription and api. Required for openrouter and a provider."`
 	KeyEnv      string  `json:"key_env,omitempty" doc:"For openrouter only: a variable name ending in _KEY, such as OPENROUTER_API_KEY, which is used when this is absent."`
 	Mode        string  `json:"mode,omitempty" doc:"direct, copy or sandbox. Required on a create: absent, or another word, is refused with 400 (mode must be direct, copy or sandbox) and nothing is saved. On an update, absent keeps the agent's mode."`
-	Home        string  `json:"home,omitempty" doc:"person or agent: whose setup the agent's harness reads. person, the default, is the person's own config folder (rules, MCP servers, plugins, skills). agent is a config folder of the agent's own on each machine that runs it, empty at first and kept across its sessions, which may hold the tool's own login for that agent: GET /api/v0/runners lists each home's sign-in line under logins: run it on that machine to sign the home in with the vendor's own command, and the tool renews it there. A turn runs on that login when the machine's runner reads it signed in (GET /api/v0/runners, logins), and otherwise on the local login, the person's login at its default place on that machine (claude's default Keychain login; codex's ~/.codex/auth.json, never a CODEX_HOME of the person's own). An agy agent never runs on the person's login. Set on a create only: an update that sends another value than the agent's is refused with 400, and absent keeps it."`
+	// Box is a pointer so an update that leaves it out keeps it.
+	Box  *string `json:"box,omitempty" doc:"none asks to run the agent's turns with no box, the wall AgentBus builds around a turn's processes. It holds only where the agent works in the folder as it is (mode direct, in a direct workspace): in a copy the box always stays. Asking grants nothing: the agent's key must allow the action box on Box::none, as the root key does and every key not narrowed. When it does not, each such turn ends failed and names the line. Absent on a create, or an empty string: the box. On an update, absent keeps what the agent has."`
+	Home string  `json:"home,omitempty" doc:"person or agent: whose setup the agent's harness reads. person, the default, is the person's own config folder (rules, MCP servers, plugins, skills). agent is a config folder of the agent's own on each machine that runs it, empty at first and kept across its sessions, which may hold the tool's own login for that agent: GET /api/v0/runners lists each home's sign-in line under logins: run it on that machine to sign the home in with the vendor's own command, and the tool renews it there. A turn runs on that login when the machine's runner reads it signed in (GET /api/v0/runners, logins), and otherwise on the local login, the person's login at its default place on that machine (claude's default Keychain login; codex's ~/.codex/auth.json, never a CODEX_HOME of the person's own). An agy agent never runs on the person's login. Set on a create only: an update that sends another value than the agent's is refused with 400, and absent keeps it."`
 }
 
 // DefaultMode is the mode of a turn's room when a harness is named by itself,
@@ -116,6 +122,9 @@ const DefaultMode = settings.ModeCopy
 // BadMode is why a mode is refused: absent on a create, or a word that names
 // no mode. The cockpit matches this text, so keep it fixed.
 const BadMode = "mode must be direct, copy or sandbox"
+
+// BadBox is why a box is refused: a word that names none.
+const BadBox = "box must be none, or left out for the box"
 
 // validMode says m names a mode.
 func validMode(m string) bool {
@@ -151,13 +160,15 @@ func Check(f *Fields) string {
 }
 
 // CheckField is Check, with the field the refusal is about: name,
-// description, harness, access, model, key_env or mode. Both "" when f is
+// description, harness, access, model, key_env, mode or box. Both "" when f is
 // fine.
 func CheckField(f *Fields) (field, why string) {
 	f.Name = strings.TrimSpace(f.Name)
 	switch {
 	case f.Mode != "" && !validMode(f.Mode):
 		return "mode", BadMode
+	case f.Box != nil && *f.Box != "" && *f.Box != policy.BoxNone:
+		return "box", BadBox
 	case f.Home != "" && f.Home != HomePerson && f.Home != HomeAgent:
 		return "home", BadHome
 	case NameWhy(f.Name) != "":
@@ -545,6 +556,9 @@ func (a *Agent) set(f Fields) {
 	if f.Mode != "" {
 		a.Mode = f.Mode
 	}
+	if f.Box != nil {
+		a.Box = *f.Box
+	}
 }
 
 // NoPattern is why a new agent's name is refused when it holds *: a policy's
@@ -579,7 +593,7 @@ func changedFields(old, now Agent) []string {
 		a, b string
 	}{{"name", old.Name, now.Name}, {"harness", old.Harness, now.Harness}, {"access", old.Access, now.Access},
 		{"model", old.Model, now.Model}, {"key_env", old.KeyEnv, now.KeyEnv}, {"description", old.Description, now.Description},
-		{"mode", old.Mode, now.Mode}} {
+		{"mode", old.Mode, now.Mode}, {"box", old.Box, now.Box}} {
 		if f.a != f.b {
 			out = append(out, string(now.ID)+"."+f.name)
 		}

@@ -132,7 +132,7 @@ func enrollOn(t *testing.T, srv *httptest.Server, capacity int, machine string) 
 	var e Enrolled
 	rearm(t, srv)
 	if code := send(t, srv, enrollTok, "POST", "/api/v0/runner/register", EnrollRequest{Name: "r", Capacity: capacity, Protocol: ProtocolVersion,
-		Capabilities: &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Machine: machine}}, &e); code != 201 {
+		Capabilities: &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}, InPlace: true}, Machine: machine}}, &e); code != 201 {
 		t.Fatalf("enroll: %d", code)
 	}
 	if !strings.HasPrefix(e.Token, runnerTokenPrefix) || len(e.Token) != len(runnerTokenPrefix)+64 {

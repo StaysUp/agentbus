@@ -244,8 +244,14 @@ const (
 // runner of 19 never works under a control of 18: control refuses a runner
 // protocol newer than its own at the take (speaks), and a runner refuses a
 // control older than itself (runner's refuseControl). So a runner sends them
-// to every control it works under, with no check of control's protocol.
-const ProtocolVersion = 19
+// to every control it works under, with no check of control's protocol. 20: a
+// turn in the folder as it is runs in the box too, unless its job says it asks
+// for none (queue.Spec.AgentBox); a runner of 19 runs every such turn with no
+// wall. So a runner's wall report says in_place (queue.WallReport.InPlace), and
+// control hands a turn in the box in the folder as it is to no runner that
+// does not say it (queue's wallTake). Control still takes runners of 13 to 19,
+// for every other job.
+const ProtocolVersion = 20
 
 // MinProtocol is the oldest runner protocol control takes. A runner of
 // MinProtocol to ProtocolVersion speaks the same routes and fields; only

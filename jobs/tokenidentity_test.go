@@ -36,7 +36,7 @@ func TestTurnTokenCarriesTheAgent(t *testing.T) {
 		{"a saved agent's turn", "ag_0123456789abcdef"},
 		{"a turn named by harness alone", ""},
 	} {
-		if _, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: c.agent, Folder: "/x", Prompt: "hi"}, queue.Links{}); err != nil {
+		if _, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: c.agent, AgentBox: "none", Folder: "/x", Prompt: "hi"}, queue.Links{}); err != nil {
 			t.Fatal(err)
 		}
 		_, a, ok, _, err := q.Take(rn.ID, 30*time.Second, queue.LaneInteractive)

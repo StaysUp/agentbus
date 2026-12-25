@@ -558,6 +558,11 @@ var errWay = errors.New("wall: a folder on the way to the turn's own folders cou
 // AgentBus's data folder, which the wall hides whole. Fixed wording.
 var ErrInData = errors.New("wall: a folder the turn uses is in AgentBus's data folder, which the wall hides whole")
 
+// ErrOverOwn is why a wall is not built: AgentBus's data folder or its work
+// folder is in the folder the turn works in, a home folder say. Hidden is not
+// refused: on macOS the turn could still write there. Fixed wording.
+var ErrOverOwn = errors.New("wall: the folder the turn works in holds AgentBus's own folders, which the wall cannot keep it from writing: use a folder that does not")
+
 // Writable is the allow-list: what the wall lets the turn write, each by its
 // real path. Dir, each of Keep, each of State as it is put in here
 // (rootedPaths), and the machine's own (machineWrites: on macOS the Keychain
@@ -757,8 +762,15 @@ func (s Spec) Opened() ([]string, error) {
 }
 
 // outsideData is ErrInData when Dir, a folder of Keep or of Read is a folder
-// of Data or in one, by the path given or its real one.
+// of Data or in one, and ErrOverOwn when a folder of Data or Own is in Dir (a
+// turn in the person's folder as it is; a copy never holds one), by the path
+// given or its real one.
 func (s Spec) outsideData() error {
+	for _, d := range append(append([]string{}, s.Data...), s.Own...) {
+		if within(abs(d), abs(s.Dir)) || within(resolved(d), resolved(s.Dir)) {
+			return ErrOverOwn
+		}
+	}
 	if len(s.Data) == 0 {
 		return nil
 	}

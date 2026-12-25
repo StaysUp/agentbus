@@ -39,7 +39,9 @@ func open(t *testing.T) (*Queue, *clock) {
 
 // testWall is the wall report of a current runner: it builds the Copy wall,
 // so it takes a Copy workspace's turns.
-func testWall() *WallReport { return &WallReport{Engine: "srt", Levels: []string{WallCopy}} }
+func testWall() *WallReport {
+	return &WallReport{Engine: "srt", Levels: []string{WallCopy}, InPlace: true}
+}
 
 // runner enrolls a runner, on a machine of its own, whose machine's turns
 // at once is capacity. A session's copy belongs to its machine (copyMachine),

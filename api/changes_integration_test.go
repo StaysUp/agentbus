@@ -374,7 +374,7 @@ func changesQueue(t *testing.T, waits ...time.Duration) (e *env, q *queue.Queue,
 	srv.Start()
 	t.Cleanup(srv.Close)
 	const con = "con_aaaaaaaaaaaaaaaa"
-	r, err = q.RegisterRunner(queue.DefaultTeam, "r", nil, queue.HashToken(queue.NewID("tok_")), &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Machine: con})
+	r, err = q.RegisterRunner(queue.DefaultTeam, "r", nil, queue.HashToken(queue.NewID("tok_")), &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}, InPlace: true}, Machine: con})
 	if err != nil {
 		t.Fatal(err)
 	}

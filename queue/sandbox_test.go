@@ -4,7 +4,8 @@ import "testing"
 
 // A turn of a Sandbox workspace runs in the Sandbox wall, and no other job
 // does: the level is the workspace's, by its mode, and only for a turn in a
-// copy. RulesApply is true for it alone.
+// copy. Every other turn runs in the Copy wall, one whose job says nothing of
+// the box too, but one in the folder as it is that asks for none. RulesApply is true for it alone.
 func TestWallOf(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -12,11 +13,15 @@ func TestWallOf(t *testing.T) {
 		spec Spec
 		want string
 	}{
-		{"direct", KindTurn, Spec{Folder: "/x"}, ""},
+		{"in the folder", KindTurn, Spec{Folder: "/x"}, WallCopy},
+		{"in the folder, no box", KindTurn, Spec{Folder: "/x", AgentBox: "none"}, ""},
+		{"another word is the box", KindTurn, Spec{Folder: "/x", AgentBox: "None"}, WallCopy},
+		{"a copy keeps its box", KindTurn, Spec{Folder: "/x", Isolate: true, AgentBox: "none"}, WallCopy},
+		{"a sandbox keeps its box", KindTurn, Spec{Folder: "/x", Isolate: true, Mode: ModeSandbox, AgentBox: "none"}, WallSandbox},
 		{"copy", KindTurn, Spec{Folder: "/x", Isolate: true}, WallCopy},
 		{"sandbox", KindTurn, Spec{Folder: "/x", Isolate: true, Mode: ModeSandbox}, WallSandbox},
 		{"sandbox worktree", KindTurn, Spec{RepoRef: "fld_0123456789abcdef", Mode: ModeSandbox}, WallSandbox},
-		{"a mode with no copy is no wall", KindTurn, Spec{Folder: "/x", Mode: ModeSandbox}, ""},
+		{"a sandbox mode with no copy is copy", KindTurn, Spec{Folder: "/x", Mode: ModeSandbox}, WallCopy},
 		{"an unknown mode is copy", KindTurn, Spec{Folder: "/x", Isolate: true, Mode: "other"}, WallCopy},
 		{"not a turn", KindPutAway, Spec{Isolate: true, Mode: ModeSandbox}, ""},
 	} {

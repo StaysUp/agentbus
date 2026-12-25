@@ -103,15 +103,16 @@ Each agent has a mode. You choose it when you make the agent, and you can change
 New agent dialog starts on Direct. The mode is how much you trust the agent with your folder. A
 session works the way its agent does.
 
-- **Direct** works in your folder itself, like your terminal. Use it for agents you trust fully,
+- **Direct** works in your folder itself, and its edits land there at once. An agent saved with
+  `box: none` also runs with no wall, like your terminal. Use that for agents you trust fully,
   such as a coordinator that manages the others.
 - **Copy** works in its own copy of your folder. Your code changes only when you
   **Apply**. Several agents can work on the same code at once without stepping on each other.
 - **Sandbox** is Copy with your permission rules on: Allow, Ask and Forbid decide every command
   and tool. The rules guard against mistakes. The wall and Apply are the boundary.
 
-How it works: in Copy and Sandbox, AgentBus runs the whole agent inside a wall (srt). The agent can
-write only its copy and its own temp and cache folders. Copy protects your code, not your secrets:
+How it works: AgentBus runs the whole agent inside a wall (srt), unless it has `box: none`. The agent
+can write only its copy, or your folder in Direct, and its own temp and cache folders. Copy protects your code, not your secrets:
 the agent reads what your terminal reads. Details, the full table and what each agent gets:
 [Modes and agents in detail](docs/MODES_AND_AGENTS.md).
 

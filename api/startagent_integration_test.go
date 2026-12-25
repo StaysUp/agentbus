@@ -28,7 +28,7 @@ func startAgentEnv(t *testing.T) (e *env, dir string, lead, worker, careful Save
 	}
 	e, dir = askEnvWith(t, perm)
 	withAgents(t, e)
-	lead = saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct"}`)
+	lead = saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
 	worker = saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Worker","harness":"claude","access":"subscription","mode":"copy"}`)
 	careful = saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Careful","harness":"claude","access":"subscription","mode":"sandbox"}`)
 	return e, dir, lead, worker, careful
@@ -145,7 +145,7 @@ func TestStartAgentFromACopyTurnStartsACopy(t *testing.T) {
 	// The same with a mode named: copy was within the agent's direct when
 	// first asked, and is not within its sandbox now. The retry still gets
 	// what the call made.
-	saveAgent(t, e, "PUT", "/api/v0/agents/"+string(lead.ID), `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct"}`)
+	saveAgent(t, e, "PUT", "/api/v0/agents/"+string(lead.ID), `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
 	named := map[string]any{"agent": string(lead.ID), "prompt": "named", "mode": "copy"}
 	turn3, s3, w3, failed := startAgent(t, e, tok, 2, named)
 	if failed != "" {

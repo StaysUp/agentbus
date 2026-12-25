@@ -12,7 +12,7 @@ import (
 
 // steerSpec is a turn of agent a_builder on claude, in session.
 func steerSpec(session, prompt string) Spec {
-	return Spec{Harness: "claude", AgentID: "a_builder", Folder: "/x", Prompt: prompt, Session: ids.SessionID(session)}
+	return Spec{Harness: "claude", AgentID: "a_builder", AgentBox: "none", Folder: "/x", Prompt: prompt, Session: ids.SessionID(session)}
 }
 
 // running is a turn of agent a_builder that a runner has started, and the
@@ -328,7 +328,7 @@ func TestSteerCancelBeforeDelivery(t *testing.T) {
 func TestSteerSender(t *testing.T) {
 	q, _ := open(t)
 	a, at, r := running(t, q)
-	coord := message(t, q, "", Spec{Harness: "claude", AgentID: "a_coord", Folder: "/y", Prompt: "lead"}, Links{})
+	coord := message(t, q, "", Spec{Harness: "claude", AgentID: "a_coord", AgentBox: "none", Folder: "/y", Prompt: "lead"}, Links{})
 	message(t, q, a.Session, steerSpec("", "from the coordinator"), Links{Chain: &Chain{Root: coord.Session, By: coord.Turn}})
 	message(t, q, a.Session, steerSpec("", "a result"), Links{ResultOf: &ResultOf{Job: coord.ID, Kind: KindTurn, Turn: coord.Turn}})
 	got, _ := q.AttemptNotes(r.ID, at.ID, at.Number, true)

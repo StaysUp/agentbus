@@ -34,8 +34,7 @@ func TestSandboxWallRefusal(t *testing.T) {
 	}
 }
 
-// A Copy turn's wall is read and built at its job's policy's level
-// (jobs.PolicyOf through policy.LimitsOf), never at the stamp control keeps
+// A turn's wall is read and built at its job's level (queue.WallOf), never at the stamp control keeps
 // for older runners: sandbox for a Sandbox job, copy for a Copy one, and copy
 // for a continuation an older build queued with no isolate.
 func TestWallLevel(t *testing.T) {

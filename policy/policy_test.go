@@ -19,18 +19,17 @@ func TestWithinOrdersThePresets(t *testing.T) {
 	}
 }
 
-// LimitsOf gives both limits of a policy: Direct manages AgentBus, reaches
-// everything and has no wall; Copy and Sandbox act on their own work in
-// their wall; an unknown policy gets the tightest wall.
+// LimitsOf is where a policy reaches: Direct everything; Copy, Sandbox and an
+// unknown policy their own work.
 func TestLimitsOfThePresets(t *testing.T) {
 	for _, c := range []struct {
 		mode string
 		want Limits
 	}{
 		{Direct, Limits{}},
-		{Copy, Limits{OwnOnly: true, Wall: WallCopy}},
-		{Sandbox, Limits{OwnOnly: true, Wall: WallSandbox}},
-		{"", Limits{OwnOnly: true, Wall: WallSandbox}},
+		{Copy, Limits{OwnOnly: true}},
+		{Sandbox, Limits{OwnOnly: true}},
+		{"", Limits{OwnOnly: true}},
 	} {
 		if got := LimitsOf(Of(c.mode)); got != c.want {
 			t.Errorf("%q: %+v, want %+v", c.mode, got, c.want)

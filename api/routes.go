@@ -773,6 +773,8 @@ var routes = slices.Concat([]route{
 			"It gets a key of its own too, made with it in one write: key_id names it. The key is made by the caller's: the API key that asks (for a cockpit sign-in, the key that made the sign-in), or, for a turn, the key of that turn's agent. So it ends when that key does, and may do no more than it. policy takes away from it, as POST /api/v0/keys takes one, and is held to the same rule. PATCH /api/v0/keys/{key_id} changes it later. No request names or attaches a key for an agent.\n\n" +
 			"mode is required: direct, copy or sandbox. It is the room the agent gets, so the caller says it; there is no default. " +
 			"A body without mode, or with another word, is refused with 400 and the error mode must be direct, copy or sandbox, and nothing is saved.\n\n" +
+			"box: none asks to run the agent's turns with no box. Absent, they run in the box, in the folder as it is too. The ask is granted by the agent's key: it must allow the action box on Box::none. The root key does, and so does every key that nobody narrowed. A line forbid permissions takes it away too, unless it has except: [box]. " +
+			"The key is read as each turn starts. When it says no, the turn ends failed and its error names the line: it never runs in the box instead. In a copy the box always stays, whatever the agent asks.\n\n" +
 			"access subscription uses the tool's own login on the machine that runs the turn (GET /api/v0/runners shows each login). access openrouter needs a model in OpenRouter's naming. Control's relay adds the OpenRouter key, the secret model/openrouter (PUT /api/v0/secrets/model/openrouter), to the agent's model calls. " +
 			"key_env names the variable the agent's CLI reads its key from: it holds only a placeholder, never the key, and control reads no key from its own environment. " +
 			"The key itself is never sent to a runner or an agent, and never shown or logged. " +
@@ -798,7 +800,7 @@ var routes = slices.Concat([]route{
 		idDoc:   "A saved agent's id. Another shape gets 404.",
 		tag:     "Agents",
 		summary: "Edit an agent",
-		doc: "Replace a saved agent's fields; its id stays. The same rules as saving one, but mode may be left out: then the agent keeps its mode. " +
+		doc: "Replace a saved agent's fields; its id stays. The same rules as saving one, but mode and box may be left out: then the agent keeps its own. box \"\" puts it back in the box. " +
 			"A session already started keeps the harness and access its turns recorded; its next turns use them, not the edit.",
 		body:    AgentRequest{},
 		replies: []reply{ok(200, SavedAgent{}, "Saved."), badRequest, fail(404, "No such agent."), storeFailed},

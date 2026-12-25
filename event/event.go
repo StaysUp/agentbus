@@ -944,7 +944,7 @@ type Event struct {
 	// in, as the runner built it. Nil for a turn with no wall (Direct).
 	// Refused, only on wall.refused: the write the turn's wall refused.
 	Refused *WallRefusal `json:"refused,omitempty" doc:"On wall.refused: the write the wall refused, its operation and the process."`
-	Wall    *Wall        `json:"wall,omitempty" doc:"On a run's turn.started: the wall every process of this turn ran in, as its runner built it: level copy or sandbox, or level direct (no engine, no settings) for a turn in a Direct folder, which has no wall. Absent on a turn.started stored before 0.6.14 by a Direct turn, and on one no run wrote."`
+	Wall    *Wall        `json:"wall,omitempty" doc:"On a run's turn.started: the wall every process of this turn ran in, as its runner built it: level copy or sandbox, or level direct (no engine, no settings) for a turn with no wall. Absent on a turn.started stored before 0.6.14 by a Direct turn, and on one no run wrote."`
 	// IdempotencyKey and RequestHash, only on the turn.started of a turn
 	// started by POST /api/v0/turns with idempotency_key: the client's key,
 	// and the SHA-256 of the request's fields, so a retry with the same key
@@ -1424,7 +1424,7 @@ type WallRefusal struct {
 // folder by its reference only. The paths are in the settings the runner
 // wrote, which Settings hashes.
 type Wall struct {
-	Level    string `json:"level" doc:"The wall's level: copy or sandbox, where the turn's processes write only its own copy, its private temp folder, the session's folders, the redirected caches and each agent CLI's state, with the network open (sandbox adds the person's permission rules); or direct, a turn with no wall."`
+	Level    string `json:"level" doc:"The wall's level: copy or sandbox, where the turn's processes write only its own copy (or the folder it works in, for a turn in the folder as it is), its private temp folder, the session's folders, the redirected caches and each agent CLI's state, with the network open (sandbox adds the person's permission rules); or direct, a turn with no wall."`
 	Engine   string `json:"engine,omitempty" doc:"What built it: srt (sandbox-runtime). Absent for direct."`
 	Settings string `json:"settings,omitempty" doc:"The SHA-256, in hex, of the settings the engine was given. Absent for direct."`
 }

@@ -10,7 +10,7 @@ package policy
 // actions a handler decides inside a route: a machine action's kind
 // (checkFolder, makeFolder, listFolder), the vendor call of a models list
 // (refreshModels) and the person's own shell line (runShell); and box, a turn
-// with no box, which 0.7.4 decides. use is not here: it is filed under the
+// with no box, which the queue decides as the turn starts (BoxAsk). use is not here: it is filed under the
 // level of the call (Use).
 var actions = map[string]Level{
 	"callContext":        Read,

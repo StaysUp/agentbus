@@ -8,7 +8,7 @@ This guide is for agents inside a turn. Writing a script? Start with the API des
 
 ## Three nouns
 
-- **Agent**: a saved setup: a harness (claude, codex, agy, opencode), its model, a name, and its mode (direct, copy or sandbox), which its sessions take. `GET /api/v0/agents`.
+- **Agent**: a saved setup: a harness (claude, codex, agy, opencode), its model, a name, its mode (direct, copy or sandbox), which its sessions take, and `box`: `none` asks to run with no wall. `GET /api/v0/agents`.
 - **Session**: one conversation: its turns, in order.
 - **Turn**: one message, its reply and its changes. Every action is on a turn.
 
@@ -18,6 +18,12 @@ Its `number` is its place in its session: turn 3 is the session's third. A sessi
 its own: it shows its latest turn's.
 
 When you need an answer before you can go on, ask it in your reply.
+
+## The box
+
+A turn runs in the box, a wall around its processes, unless its agent has `box: none` and works in
+the person's folder itself. The agent's key must allow `{"action": "box", "on": "Box::none"}`. When it
+does not, the turn ends failed and its error names the line. A copy always has the box.
 
 ## Your folder and applying
 
@@ -137,8 +143,8 @@ workspace, in the folder itself), on the runner that holds it, under your comman
 writes stays in that copy. Stop it with `POST /api/v0/turns/{id}/stop`, the id it answered. A command your rules would hold for a person is refused, since no one is there to
 answer. When it ends, **its result comes back to your session as a later turn**: the command, how
 it ended, its exit code and the end of its output. While it runs, the person can still talk to
-your session. It does not get your turn's token. In a Copy or Sandbox session it runs in the same
-kind of wall as your turn, and in a Sandbox session under the same permission rules. It never gets more than your turn may do, so it is refused, saying why, when
+your session. It does not get your turn's token. It runs in the same kind of wall as your turn, or in none when
+yours has none, and in a Sandbox session under the same permission rules. It never gets more than your turn may do, so it is refused, saying why, when
 your turn is limited in a way the command would escape (your turn may not edit, or your harness
 runs your commands in its own sandbox: codex in a Direct folder). Run it in your own shell there.
 

@@ -31,7 +31,7 @@ func askModeEnv(t *testing.T) (e *env, dir string, lead, worker, careful SavedAg
 	}
 	e, dir = askEnvWith(t, perm)
 	withAgents(t, e)
-	lead = saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct"}`)
+	lead = saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
 	worker = saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Worker","harness":"claude","access":"subscription","mode":"copy"}`)
 	careful = saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Careful","harness":"claude","access":"subscription","mode":"sandbox"}`)
 	return e, dir, lead, worker, careful
@@ -167,7 +167,7 @@ func TestAskOfAnAgentWithAnUnknownModeMakesNothing(t *testing.T) {
 	}
 	e, dir := askEnvWith(t, perm)
 	odd := `{"id":"a_0123456789abcdef","name":"Odd","harness":"claude","access":"subscription","mode":"wide"}`
-	lead := `{"id":"a_1123456789abcdef","name":"Lead","harness":"claude","access":"subscription","mode":"direct"}`
+	lead := `{"id":"a_1123456789abcdef","name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none"}`
 	for id, data := range map[string]string{"a_0123456789abcdef": odd, "a_1123456789abcdef": lead} {
 		if _, err := e.q.AddAgent(id, []byte(data), policy.Spec{}, agentrow.Change{Keys: []string{id}}); err != nil {
 			t.Fatal(err)

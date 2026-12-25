@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/policy"
 )
 
 // Capabilities is what one runner reports of itself. Runners hold no
@@ -78,6 +79,11 @@ type WallReport struct {
 	Levels    []string `json:"levels,omitempty"`
 	Problem   string   `json:"problem,omitempty"`
 	NoSockets bool     `json:"no_sockets,omitempty"`
+	// InPlace says the runner's build puts a wall around a turn in the folder
+	// as it is, too (protocol 20), whether or not it can build one now. A
+	// runner of an older build says nothing of it: it runs every such turn
+	// with no wall, so it is never handed one that has the box (wallTake).
+	InPlace bool `json:"in_place,omitempty"`
 }
 
 // Retired is a key a runner of an older build still sends: a strict decode
@@ -228,16 +234,25 @@ const FolderCapacity = 4
 // SpaceShape is a copy's id on its runner (isolation): a job id.
 var SpaceShape = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 
+// inCopy says a turn job runs in a copy (an isolated copy, or a worktree):
+// TurnMode's first question, in SQL.
+const inCopy = `(COALESCE(json_extract(j.spec, '$.isolate'), 0) != 0
+	OR COALESCE(json_extract(j.spec, '$.repo'), '') != '' OR COALESCE(json_extract(j.spec, '$.repo_ref'), '') != '')`
+
+// boxInPlace says a turn job runs in the box in the folder as it is: not in a
+// copy, and it does not ask for no box (NoBox). A job that says nothing of the
+// box is one.
+const boxInPlace = `(j.kind = 'turn' AND NOT ` + inCopy + ` AND COALESCE(json_extract(j.spec, '$.agent_box'), '') != '` + policy.BoxNone + `')`
+
 // wallOf is the wall a job's turn runs in, from the job itself: every turn
-// in a copy (an isolated copy, or a worktree) runs in the Sandbox wall when
-// its workspace is a Sandbox one (spec.mode), else in the Copy wall, the
-// same rule create stamps as spec.wall (WallOf). It is read from the
-// workspace fields, never the stamp, so a job queued before the stamp
+// in a copy runs in the Sandbox wall when its workspace is a Sandbox one
+// (spec.mode), else in the Copy wall, and so does a turn in the box in the
+// folder as it is: the rule create stamps as spec.wall (WallOf). It is read
+// from the job's own fields, never the stamp, so a job queued before the stamp
 // existed (by a build before 0.6.9, then taken again after a lapsed attempt,
 // or found again by an idempotent retry) needs the wall all the same (found
 // in review 2026-11-28).
-const wallOf = `(CASE WHEN j.kind = 'turn' AND (COALESCE(json_extract(j.spec, '$.isolate'), 0) != 0
-	OR COALESCE(json_extract(j.spec, '$.repo'), '') != '' OR COALESCE(json_extract(j.spec, '$.repo_ref'), '') != '')
+const wallOf = `(CASE WHEN ` + boxInPlace + ` THEN '` + WallCopy + `' WHEN j.kind = 'turn' AND ` + inCopy + `
 	THEN (CASE WHEN COALESCE(json_extract(j.spec, '$.mode'), '') = '` + ModeSandbox + `' THEN '` + WallSandbox + `' ELSE '` + WallCopy + `' END) ELSE '' END)`
 
 // wallTake: a job whose turn runs in a wall (wallOf) goes to a runner whose
@@ -247,14 +262,19 @@ const wallOf = `(CASE WHEN j.kind = 'turn' AND (COALESCE(json_extract(j.spec, '$
 // refuses it with the probe's reason, so the turn ends failed with it. A
 // runner that reported no probe (one of a build before 0.6.9, which does not
 // know the field, or one whose first probe has not ended) never takes a
-// walled job: it would run the turn without the wall. Its parameter is the
+// walled job: it would run the turn without the wall. A turn in the box in the
+// folder as it is (boxInPlace) goes, by both rules, only to a runner whose
+// build walls such a turn (WallReport.InPlace), so on a machine whose runner
+// is older it waits until the runner is updated. Its parameter is the
 // freshness cut, as harnessTake's.
 const wallTake = wallOf + ` = ''
-	OR EXISTS (SELECT 1 FROM json_each(r.caps, '$.wall.levels') l WHERE l.value = ` + wallOf + `)
+	OR (NOT ` + boxInPlace + ` OR COALESCE(json_extract(r.caps, '$.wall.in_place'), 0) != 0) AND (
+	EXISTS (SELECT 1 FROM json_each(r.caps, '$.wall.levels') l WHERE l.value = ` + wallOf + `)
 	OR (json_extract(r.caps, '$.wall') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM runners o, json_each(o.caps, '$.wall.levels') l
 		WHERE o.team = j.team AND o.seen >= ? AND o.removed IS NULL AND l.value = ` + wallOf + `
+		AND (NOT ` + boxInPlace + ` OR COALESCE(json_extract(o.caps, '$.wall.in_place'), 0) != 0)
 		AND (COALESCE(json_extract(j.spec, '$.machine'), '') = '' OR json_extract(j.spec, '$.machine') = json_extract(o.caps, '$.machine'))
-		AND NOT EXISTS (SELECT 1 FROM json_each(j.spec, '$.labels') x WHERE x.value NOT IN (SELECT value FROM json_each(o.labels)))))`
+		AND NOT EXISTS (SELECT 1 FROM json_each(j.spec, '$.labels') x WHERE x.value NOT IN (SELECT value FROM json_each(o.labels))))))`
 
 // labelsTake: a job with labels goes only to a runner with every one.
 const labelsTake = `NOT EXISTS (SELECT 1 FROM json_each(j.spec, '$.labels') l

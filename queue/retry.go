@@ -315,6 +315,11 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 		if as.Harness != spec.Harness || as.Access != spec.Access {
 			spec.Model = ""
 		}
+		// A turn on no saved agent keeps the box it asked with: no turn asks
+		// for a retry, so there is no asker to take it from (builtInBox).
+		if as.AgentID != "" {
+			spec.AgentBox = as.AgentBox
+		}
 		spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentModel, spec.AgentMode, spec.AgentHome = as.Harness, as.AgentID, as.Access, as.KeyEnv, as.AgentModel, as.AgentMode, as.AgentHome
 	}
 	// A session whose agent is shell (a command session) runs prompts as

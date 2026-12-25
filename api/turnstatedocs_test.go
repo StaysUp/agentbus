@@ -52,7 +52,7 @@ func TestDiffAndRecordSaySubmitted(t *testing.T) {
 	e := newJobsEnv(t)
 	e.q.ReadAppliedWith(e.store.Applied) // as the server wires it
 	ref, machine := e.folderRef(t, t.TempDir())
-	e.signIn(t, &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Machine: machine})
+	e.signIn(t, &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}, InPlace: true}, Machine: machine})
 	sess := e.makeSession(t, e.makeWorkspace(t, ref, machine, true))
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(
 		`{"session":"`+sess+`","agent":"claude","prompt":"first"}`)))

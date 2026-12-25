@@ -115,7 +115,7 @@ func TestTheRefusalsShape(t *testing.T) {
 	jobTurnTokens(e)
 	mid := keyWith(t, e, token, "mid", `"policy":{"forbid":[{"action":"startTurn","on":"Agent::Poster"}]}`)
 	low := keyWith(t, e, mid.Key, "low", "")
-	saveAgentBody(t, e, `{"name":"Poster","harness":"claude","access":"subscription","mode":"direct"}`)
+	saveAgentBody(t, e, `{"name":"Poster","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
 	drafter := saveAgentBody(t, e, `{"name":"Drafter","harness":"claude","access":"subscription","mode":"copy"}`)
 	sess := e.newSession(t, t.TempDir(), true)
 	root := low.Inherits[1]
@@ -370,8 +370,8 @@ func TestTheAgentsKeyDecides(t *testing.T) {
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	jobTurnTokens(e)
-	lead := saveAgentBody(t, e, `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct"}`)
-	reader := saveAgentBody(t, e, `{"name":"Reader","harness":"claude","access":"subscription","mode":"direct","policy":{"allow":[{"action":"read"}]}}`)
+	lead := saveAgentBody(t, e, `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
+	reader := saveAgentBody(t, e, `{"name":"Reader","harness":"claude","access":"subscription","mode":"direct","box":"none","policy":{"allow":[{"action":"read"}]}}`)
 	narrow := keyWith(t, e, token, "narrow", `"policy":{"allow":[{"action":"startTurn","on":"Agent::Lead"}]}`)
 	sess := func() string { return e.newSession(t, t.TempDir(), false) }
 
@@ -408,7 +408,7 @@ func TestACommandsTokenDoesNothing(t *testing.T) {
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	jobTurnTokens(e)
-	lead := saveAgentBody(t, e, `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct"}`)
+	lead := saveAgentBody(t, e, `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
 	sess := e.newSession(t, t.TempDir(), false)
 	turn := startTurnOf(t, e, sess, lead)
 	c, _, err := e.q.Create(queue.DefaultTeam, queue.KindExec, "", queue.Spec{Harness: "shell", Folder: "/x", Prompt: "true"},
@@ -480,7 +480,7 @@ func TestARunningTurnKeepsItsLines(t *testing.T) {
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	jobTurnTokens(e)
-	lead := saveAgentBody(t, e, `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct"}`)
+	lead := saveAgentBody(t, e, `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
 	own := agentKeyID(t, e, lead)
 	sess := e.newSession(t, t.TempDir(), false)
 	turn := startTurnOf(t, e, sess, lead)
@@ -780,7 +780,7 @@ func TestWhatAKeyMadeInTwoGroups(t *testing.T) {
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	jobTurnTokens(e)
-	lead := saveAgentBody(t, e, `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct"}`)
+	lead := saveAgentBody(t, e, `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
 	s1, s2, s3 := e.newSession(t, t.TempDir(), false), e.newSession(t, t.TempDir(), false), e.newSession(t, t.TempDir(), false)
 	k := keyWith(t, e, token, "leaked", "")
 	t1, t2 := startTurnAs(t, e, k.Key, s1, lead), startTurnAs(t, e, k.Key, s2, lead)

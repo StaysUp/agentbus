@@ -113,7 +113,7 @@ func TestRunnerIdentityBeforeStart(t *testing.T) {
 	t.Cleanup(func() { srv.Close(); q.Close(); st.Close() })
 	startFinisher(t, s)
 	runner := enroll(t, srv, 1)
-	makeJob(t, q, queue.Spec{Harness: "claude", AgentID: "a_target", Folder: "/x", Prompt: "hi"})
+	makeJob(t, q, queue.Spec{Harness: "claude", AgentID: "a_target", AgentBox: "none", Folder: "/x", Prompt: "hi"})
 	var taken TakenWork
 	if code := send(t, srv, runner.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken); code != 200 {
 		t.Fatalf("take: %d", code)

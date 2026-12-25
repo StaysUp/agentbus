@@ -62,7 +62,7 @@ func TestXProcOpenCodeVersionGateUsesRunnerProbe(t *testing.T) {
 			})
 
 			code, raw := x.post("/api/v0/agents", map[string]any{
-				"mode": "direct", "name": "GLM", "harness": "opencode",
+				"mode": "direct", "box": "none", "name": "GLM", "harness": "opencode",
 				"access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY",
 			})
 			var agent struct {

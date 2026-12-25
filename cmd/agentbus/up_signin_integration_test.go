@@ -103,7 +103,7 @@ func upKeyTurn(t *testing.T, vendor *fakeVendor) (svc *service, session, turn, s
 	if code, _ := putSecret(t, svc, tok, "model/anthropic", upKey); code != http.StatusOK {
 		t.Fatalf("set the key: %d", code)
 	}
-	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "claude on its key", "harness": "claude", "access": "api"})
+	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "claude on its key", "harness": "claude", "access": "api"})
 	if code != http.StatusCreated {
 		t.Fatalf("agent: %d %v", code, ag)
 	}
@@ -309,7 +309,7 @@ func TestUpTurnShowsTheVendorsRefusal(t *testing.T) {
 	ownEnv(t).Setenv("ABTEST_FAKE_CODEX_BODY", `{"model":"gpt-5.5","tools":[{"type":"function","name":"exec","parameters":{"type":"object"}}],"input":[]}`)
 	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "1")
 	ownEnv(t).Setenv("ABTEST_FAKE_STDERR", "ERROR codex_api::endpoint: something else went wrong")
-	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "Codex 5.5", "harness": "codex",
+	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "Codex 5.5", "harness": "codex",
 		"access": "subscription", "model": "gpt-5.5"})
 	if code != http.StatusCreated {
 		t.Fatalf("agent: %d %v", code, ag)

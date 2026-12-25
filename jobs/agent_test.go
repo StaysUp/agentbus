@@ -52,7 +52,7 @@ func TestTurnStartNamesItsAgent(t *testing.T) {
 		}
 		return st
 	}
-	first := start(queue.Spec{Harness: "claude", AgentID: ag.ID, Folder: "/x", Prompt: "one"})
+	first := start(queue.Spec{Harness: "claude", AgentID: ag.ID, AgentBox: "none", Folder: "/x", Prompt: "one"})
 	if first.Agent == nil || *first.Agent != (TurnAgent{Name: "Reviewer", Description: desc}) {
 		t.Fatalf("first turn's agent: %+v", first.Agent)
 	}
@@ -60,7 +60,7 @@ func TestTurnStartNamesItsAgent(t *testing.T) {
 	if _, err := saved.Update(ag.ID, agents.Fields{Name: "Reviewer", Description: &edited, Harness: "claude", Access: agents.Subscription}); err != nil {
 		t.Fatal(err)
 	}
-	next := start(queue.Spec{Harness: "claude", AgentID: ag.ID, Folder: "/x", Prompt: "two"})
+	next := start(queue.Spec{Harness: "claude", AgentID: ag.ID, AgentBox: "none", Folder: "/x", Prompt: "two"})
 	if next.Agent == nil || *next.Agent != (TurnAgent{Name: "Reviewer", Description: edited}) {
 		t.Fatalf("next turn's agent after the edit: %+v", next.Agent)
 	}

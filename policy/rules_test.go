@@ -141,7 +141,8 @@ func TestWarnings(t *testing.T) {
 	warns(`{"forbid":[{"action":"permissions","except":["startTurn","makeAgent"]}]}`, "forbid[0].except[0]", "forbid[0].except[1]")
 	warns(`{"forbid":[{"action":"startTurn","except":["stopTurn"]}]}`, "forbid[0].except[0]")
 	warns(`{"allow":[{"action":"use","on":"Integration::github"},{"action":"use"},{"action":"box","on":"Box::none"},{"action":"write","on":"Folder::mac:~/x"},{"action":"use","on":"Model::gpt"}]}`,
-		"allow[0].on", "allow[2].action", "allow[2].on", "allow[3].on", "allow[4].on")
+		"allow[0].on", "allow[3].on", "allow[4].on")
+	warns(`{"forbid":[{"action":"box","on":"Box::srt"}]}`, "forbid[0].on")
 	// Using, adding and removing an integration is decided; nothing else on one is.
 	warns(`{"forbid":[{"action":"createIntegration","on":"Integration::x"},{"action":"removeIntegration","on":"Integration::*"},{"action":"permissions","on":"Integration::x"},{"action":"permissions","except":["Integration::x"]}]}`)
 	warns(`{"forbid":[{"action":"write","on":"Integration::*"},{"action":"use","on":"Integration::*"},{"action":"getIntegration","on":"Integration::*"},{"action":"read","on":"Integration::x"},{"action":"send","except":["Integration::x"]}]}`,

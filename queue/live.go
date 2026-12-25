@@ -202,24 +202,25 @@ func pinned(db rowReader, team, turn string) ([]policy.Link, error) {
 const pinnedSQL = `SELECT a.lines FROM jobs j JOIN attempts a ON a.id = j.attempt WHERE j.team = ? AND j.turn = ? AND a.state = 'running'`
 
 // pinLines pins on attempt the lines the turn of job j starts with, in the
-// transaction that starts it. live is false when the key it acts with ended
-// since it was taken: nothing is pinned, and the turn must not run.
-func pinLines(tx *sql.Tx, j Job, attempt string) (live bool, err error) {
-	chain, err := chainOf(tx, j.Team, j.Spec.AgentKey)
+// transaction that starts it, and answers them. live is false when the key it
+// acts with ended since it was taken: nothing is pinned, and the turn must not
+// run.
+func pinLines(tx *sql.Tx, j Job, attempt string) (chain []policy.Link, live bool, err error) {
+	chain, err = chainOf(tx, j.Team, j.Spec.AgentKey)
 	if errors.Is(err, ErrTreeRevoked) {
-		return false, nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
 	b, err := json.Marshal(chain)
 	if err != nil {
-		return false, fmt.Errorf("queue: write attempt: %w", err)
+		return nil, false, fmt.Errorf("queue: write attempt: %w", err)
 	}
 	if _, err := tx.Exec(`UPDATE attempts SET lines = ? WHERE id = ?`, string(b), attempt); err != nil {
-		return false, fmt.Errorf("queue: write attempt: %w", err)
+		return nil, false, fmt.Errorf("queue: write attempt: %w", err)
 	}
-	return true, nil
+	return chain, true, nil
 }
 
 // onMayStart is why an on of maker may not start a turn on spec's agent, or
@@ -297,6 +298,15 @@ func askLive(db rowReader, team string, l Links) (asker string, err error) {
 // a folder job too, or made the on that delivers it; "" when no turn does. A
 // retry is asked by no turn.
 func askerKey(db rowReader, team string, l Links) (string, error) {
+	turn := askerTurn(l)
+	if turn == "" {
+		return "", nil
+	}
+	return keyOfTurn(db, team, turn)
+}
+
+// askerTurn is that turn; "" when no turn asks.
+func askerTurn(l Links) string {
 	turn := ""
 	switch {
 	case l.Retry != nil:
@@ -307,10 +317,10 @@ func askerKey(db rowReader, team string, l Links) (string, error) {
 	case l.Chain != nil:
 		turn = l.Chain.By
 	}
-	if turn == "" || isKey(turn) {
-		return "", nil
+	if isKey(turn) {
+		return ""
 	}
-	return keyOfTurn(db, team, turn)
+	return turn
 }
 
 // actsForAgent says a job of kind runs with an agent's key: a turn, and a

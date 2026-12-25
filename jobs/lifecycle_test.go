@@ -92,7 +92,7 @@ func (l *lifeRig) catchUp() {
 func (l *lifeRig) machine() queue.Runner {
 	l.t.Helper()
 	r, err := l.q.RegisterRunner(queue.DefaultTeam, "r", nil, queue.HashToken(queue.NewID("tok_")),
-		&queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Machine: queue.NewID("con_")})
+		&queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}, InPlace: true}, Machine: queue.NewID("con_")})
 	if err != nil {
 		l.t.Fatal(err)
 	}

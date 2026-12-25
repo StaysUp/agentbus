@@ -30,7 +30,11 @@ still hardening it. Its exceptions are under [Known limits](#known-limits).
 
 ## What AgentBus does not protect
 
-- **Anything, from a Direct agent.** It has no wall. It acts as you.
+- **Anything, from an agent with `box: none`.** It has no wall. It acts as you.
+- **Your folder and AgentBus, from any Direct agent.** In the box it still
+  writes your folder at once, and may do in AgentBus what its key may do. That
+  is all you can do, unless you narrow the key: it could save an agent with
+  `box: none` and ask it.
 - **Your secrets, from an agent that can read your disk.** Every mode can read
   what your terminal reads, such as `~/.ssh`, `~/.aws` and a `.env`, and the
   network is open. The wall limits writes. It does not stop an agent from
@@ -96,9 +100,11 @@ or Sandbox turn has no permissions (keys, secrets, agents, settings), whatever
 its key holds: its mode takes them away.
 
 **What a policy is not.** It decides what goes through AgentBus's API. It does
-not hold an agent's own processes: that is the wall, and a Direct turn has none.
-In this release a line on `Model::`, `Folder::` or `Box::` is kept, with a
-warning, and not applied.
+not hold an agent's own processes: that is the wall, and a turn with
+`box: none` has none. Whether an agent may ask for none is its key's:
+`{"action": "box", "on": "Box::none"}`, read as each turn starts.
+In this release a line on `Model::` or `Folder::` is kept, with a warning, and
+not applied.
 
 **Names are weak.** Policies name agents and keys by name. A renamed agent no
 longer matches the lines that named it, and the rename says which. Two keys may
@@ -341,17 +347,19 @@ takes no work until you approve it with the code it shows.
 | | Direct | Copy | Sandbox |
 |---|---|---|---|
 | Works in | your folder | its own copy | its own copy |
-| Wall | none | yes | the same wall |
+| Wall | yes; none with `box: none` | yes | the same wall |
 | Permission rules | Forbid only | Forbid only | Allow, Ask and Forbid |
-| Can write | anything you can | its own copy, temp folder, caches and home folders of its own, and a few state files of the agent tools | as Copy |
-| Can read | anything you can | the same, except AgentBus's own folders and other sessions' work | as Copy |
+| Can write | your folder, and the rest as Copy; anything you can with `box: none` | its own copy, temp folder, caches and home folders of its own, and a few state files of the agent tools | as Copy |
+| Can read | as Copy; anything you can with `box: none` | what you can, except AgentBus's own folders and other sessions' work | as Copy |
 | Network, Docker, ssh-agent | open | open | open |
 
-**Direct has no wall.** The agent runs as you. It can read and change AgentBus's
-data folder, with your stored keys and tokens and the record in it. Use Direct
-only for an agent you trust as you trust yourself.
+**An agent with `box: none` has no wall.** It runs as you. It can read and
+change AgentBus's data folder, with your stored keys and tokens and the record in
+it. Use it only for an agent you trust as you trust yourself. It holds in your
+folder itself: a copy always has the wall. Your own "!" line, and a harness you
+start by its name alone, have no wall in your folder either.
 
-**In Copy and Sandbox the whole agent runs inside one wall:** its commands,
+**In every other turn the whole agent runs inside one wall:** its commands,
 hooks, MCP servers and file tools. AgentBus builds it with
 [srt](https://github.com/anthropics/sandbox-runtime). It refuses every write
 that is not on the list above: your code wherever it is, your shell and tool

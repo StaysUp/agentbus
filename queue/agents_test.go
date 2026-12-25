@@ -142,7 +142,7 @@ func TestAWaitingTurnIsHeldToItsAgentsKeyAtTheTake(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			j, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "a_waits", Folder: "/x", Prompt: "hi"}, Links{KeyID: first.ID})
+			j, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "a_waits", AgentBox: "none", Folder: "/x", Prompt: "hi"}, Links{KeyID: first.ID})
 			if err != nil {
 				t.Fatal(err)
 			}

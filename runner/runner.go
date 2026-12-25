@@ -32,7 +32,6 @@ import (
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/isolation"
 	"github.com/staysup/agentbus/jobs"
-	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/redact"
 	"github.com/staysup/agentbus/run"
@@ -1960,14 +1959,14 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 		at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup, Result: mustJSON(refused)})
 		return
 	}
-	// One owner for "this turn is Copy": the workspace answer the request is
-	// built from (copyTurn), never the job's stamp alone. A continuation
+	// One owner for "this turn runs in the box" (boxed), which the request is
+	// built from too: the job, and the workspace's own answer (copyTurn). A continuation
 	// queued by an older build can name a Copy workspace with no isolate in
 	// its spec, so control never stamped it, and its wall was built in the
 	// open shape on a runner that needs Unix sockets closed (found in review
 	// 2026-11-29, t_d30bb016c76d34ec). The one reading of the probe allows
 	// the turn and names its wall's shape.
-	if r.copyTurn(at) {
+	if r.boxed(at) {
 		msg, noSockets := r.wallReading(wallLevel(at))
 		if msg != "" {
 			at.space, at.ws = nil, nil
@@ -2111,16 +2110,19 @@ func (r *Runner) copyTurn(at *attempt) bool {
 	return w != nil && (w.Kind == queue.WorkspaceCopy || w.Kind == queue.WorkspaceWorktree)
 }
 
-// wallOf is the wall job's policy gives it (jobs.PolicyOf), read from
-// policy.LimitsOf, the one function the turn's grant comes from too: "" for
-// none, queue.WallCopy or queue.WallSandbox. The runner never reads it from a
-// mode string or the job's stamp (Spec.Wall, which control keeps for older
-// runners).
-func wallOf(job queue.Job) string {
-	return policy.LimitsOf(jobs.PolicyOf(job)).Wall
-}
+// wallOf is the wall control's job says its turn runs in (queue.WallOf):
+// queue.WallCopy, queue.WallSandbox, or "" for none, which only a job that
+// asks for no box says. The runner decides nothing of it: whether the turn may
+// have none is control's, settled as the attempt started (queue/box.go). It
+// is never read from the job's stamp (Spec.Wall), which an older control may
+// leave out.
+func wallOf(job queue.Job) string { return queue.WallOf(job.Kind, job.Spec) }
 
-// wallLevel is the level of a Copy turn's wall (copyTurn): its policy's
+// boxed says the attempt's turn runs in the box: its job says a wall, or it
+// runs in a copy, whatever its job says (copyTurn).
+func (r *Runner) boxed(at *attempt) bool { return wallOf(at.job) != "" || r.copyTurn(at) }
+
+// wallLevel is the level of a turn's wall (boxed): its job's
 // (wallOf), and at least the Copy wall, since a continuation an older build
 // queued can name a Copy workspace with no isolate in its spec (the turn's copyTurn). The
 // probe is read for this level and the engine builds this level, so a
@@ -2143,9 +2145,12 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 		// Who asked goes to the turn as a note of the runner's own, after
 		// the history (run.Request.Note).
 		Note: at.localNote}
-	if r.copyTurn(at) {
+	req.WallNoSockets = at.wallNoSockets
+	if !r.copyTurn(at) {
+		// In the folder as it is: in the box too, unless control's job says none.
+		req.Boxed = r.boxed(at)
+	} else {
 		req.Copy = true
-		req.WallNoSockets = at.wallNoSockets
 		// A Sandbox workspace's turn keeps the person's permission rules.
 		req.Sandbox = wallLevel(at) == queue.WallSandbox
 		// Its commands keep their caches in the workspace's own state, which

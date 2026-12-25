@@ -289,7 +289,7 @@ func TestOnRegisteredSaysWho(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	j, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "a_builder", Folder: "/x", Prompt: "x"}, queue.Links{})
+	j, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "a_builder", AgentBox: policy.BoxNone, Folder: "/x", Prompt: "x"}, queue.Links{})
 	if err != nil {
 		t.Fatal(err)
 	}

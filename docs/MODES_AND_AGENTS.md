@@ -30,15 +30,17 @@ An agent's description is its role, up to 16 KiB. A Claude Code or
 Codex turn is told the whole role. OpenCode and Antigravity turns get no instructions (see Known
 limits below), so they do not get the role either.
 
-- **Direct.** The session works in your folder itself, like your terminal. No wall; of your
-  permission rules only Forbid applies.
+- **Direct.** The session works in your folder itself. It runs in a wall too, round that folder,
+  unless the agent asks for none: see [The box](#the-box). Of your permission rules only Forbid
+  applies.
   A Direct agent reaches what you reach. It may do what its own key may do. Each agent has one, made
   with it, and it takes nothing away unless you say so: a Direct agent can then manage AgentBus as
   you can, its settings, saved agents, keys and approvals included. To let it do less, narrow its
   key: send `policy` with `POST /api/v0/agents`, or change it later with
   `PATCH /api/v0/keys/{id}`. `GET /api/v0/keys` lists each agent's key by `agent`. For example,
-  `{"forbid": [{"action": "permissions"}]}` keeps it from all of the above. The change holds from
-  its next turn.
+  `{"forbid": [{"action": "permissions", "except": ["box"]}]}` keeps it from all of the above. The
+  change holds from its next turn. Leave `except` out and it may not run without a wall either: if
+  it asks for none, its turns then end failed.
 - **Copy.** The agent can only change its own copy; your code changes only through
   Apply. Several sessions can work on the same code at
   once. Of your permission rules only Forbid applies in Copy, so nothing waits for you. A Copy agent acts only on its own
@@ -62,8 +64,8 @@ Copy keeps the agent's writes to its own copy. It does not hide your secrets: se
 | | Direct | Copy | Sandbox |
 |---|---|---|---|
 | Works in | your folder | its own copy | its own copy |
-| Wall around the agent | none | srt | srt |
-| Writes | anywhere | its copy, its own temp folder, its caches, each agent's own state | as Copy |
+| Wall around the agent | srt; none for an agent with `box: none` | srt | srt |
+| Writes | your folder, and the rest as Copy; anywhere with `box: none` | its copy, its own temp folder, its caches, each agent's own state | as Copy |
 | Network | open | open | open, as Copy |
 | Docker, ssh-agent | open | open | open, as Copy |
 | Home | yours | yours, with your setup | as Copy |
@@ -72,9 +74,34 @@ Copy keeps the agent's writes to its own copy. It does not hide your secrets: se
 | The agent's writes reach your folder | at once | only through Review and Apply (Docker is a way past it) | as Copy |
 | On AgentBus | anything you can do | only its own work | as Copy |
 
-**The wall.** In Copy and Sandbox the whole agent runs inside one wall that AgentBus builds with
+## The box
+
+Every turn runs in the box: a wall AgentBus builds around it. An agent may ask for none, with
+`"box": "none"` in `POST /api/v0/agents` or `PUT /api/v0/agents/{id}`. `"box": ""` takes the ask
+back.
+
+- **Its key decides.** The key must allow `{"action": "box", "on": "Box::none"}`. Your root key
+  does, and so does every key nobody narrowed. `forbid box`, `forbid permissions`, or an `allow` list
+  without it takes it away. AgentBus reads the key as each turn starts. A running turn keeps what it
+  started with.
+- **A no ends the turn.** It ends failed, and its error names the key and the line. It never runs in
+  the box instead.
+- **A copy always has the box.** `box: none` holds only in your folder itself. A Direct agent that
+  works in a copy, asked from a Copy session say, is in the box there. AgentBus says so when you save
+  a Copy or Sandbox agent with `box: none`.
+- **What an agent hands on.** A command (`run_command`), or a harness named by itself, such as
+  `claude`, runs in the box when the turn that asked is in it. A saved agent runs as it is saved,
+  whoever asks it. Your own "!" line in your folder runs with no wall, like your terminal.
+- **In your folder, caches last one turn.** Package and build caches go in the turn's temp folder, so
+  each turn starts with empty ones. In a copy they last as long as the copy.
+- **Not over AgentBus's own folders.** A turn in a folder that holds AgentBus's data, such as your
+  home, does not start in the box: the wall cannot keep it from writing there.
+- **The runner must be up to date.** A runner of 0.7.3 or older has no wall for your folder itself. A
+  turn that needs it there waits until you update the runner.
+
+**The wall.** In the box the whole agent runs inside one wall that AgentBus builds with
 srt: its commands, hooks, MCP servers and file tools, the same for every agent. The agent writes
-only its copy, its own temp folder (`$TMPDIR`; the shared `/tmp` is not writable), the session's
+only its copy (or, in Direct, your folder), its own temp folder (`$TMPDIR`; the shared `/tmp` is not writable), the session's
 package and build caches, and each agent's own state. Everything else is refused, and on a Mac each
 refused write is in the record. Closing the session removes the temp folder and the caches. The
 wall hides AgentBus's data folder (its keys and record). Your setup comes in read only. A
@@ -89,7 +116,7 @@ turn whose rules forbid edits is refused at its start too, and so is a Codex one
 hidden secrets, a home of its own, a network allow-list, Docker and ssh-agent closed, and git push
 held until Apply.
 
-**What Copy needs.** A runner needs srt for Copy and Sandbox. The release tarball and Homebrew ship
+**What the box needs.** A runner needs srt for every turn in the box. The release tarball and Homebrew ship
 AgentBus's own tools, pinned, in `libexec/agentbus-tools` beside `agentbus`: srt, the Node.js it
 runs on, the git a copy keeps its checkpoints with, and on Linux bwrap, socat and ripgrep. You
 install none of them. On Linux they need glibc, so on musl (Alpine) Copy is refused. The shipped git

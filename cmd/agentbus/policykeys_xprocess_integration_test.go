@@ -117,7 +117,7 @@ func TestXProcTheAgentsKeyDecidesFromItsNextTurn(t *testing.T) {
 		t.Errorf("the asker makes a key itself: %d %s, want 403", code, raw)
 	}
 	own := agentKeyOf(t, x, lead)
-	if code, raw := x.do("PATCH", "/api/v0/keys/"+own, map[string]any{"version": 1, "policy": map[string]any{"forbid": []any{map[string]any{"action": "permissions"}}}}); code != 200 {
+	if code, raw := x.do("PATCH", "/api/v0/keys/"+own, map[string]any{"version": 1, "policy": map[string]any{"forbid": []any{map[string]any{"action": "permissions", "except": []string{"box"}}}}}); code != 200 {
 		t.Fatalf("narrow Lead's key: %d %s", code, raw)
 	}
 	if err := os.WriteFile(out("gate"), []byte("go"), 0o600); err != nil {
@@ -134,9 +134,12 @@ func TestXProcTheAgentsKeyDecidesFromItsNextTurn(t *testing.T) {
 	}
 }
 
-// refusedOnControl are the action.refused events of control's record, read
-// from it opened read-only beside control, which holds it open.
-func (x *xproc) refusedOnControl() []event.Event {
+// refusedOnControl are the action.refused events of control's record.
+func (x *xproc) refusedOnControl() []event.Event { return x.onControl(event.ActionRefused) }
+
+// onControl are the events of kind in control's record, read from it opened
+// read-only beside control, which holds it open.
+func (x *xproc) onControl(kind event.Kind) []event.Event {
 	x.t.Helper()
 	st, err := store.OpenReadOnly(filepath.Join(x.serverHome, "events.db"))
 	if err != nil {
@@ -150,7 +153,7 @@ func (x *xproc) refusedOnControl() []event.Event {
 	var out []event.Event
 	for _, r := range rows {
 		var e event.Event
-		if json.Unmarshal(r.Data, &e) == nil && e.Kind == event.ActionRefused {
+		if json.Unmarshal(r.Data, &e) == nil && e.Kind == kind {
 			out = append(out, e)
 		}
 	}
