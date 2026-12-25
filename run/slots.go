@@ -51,18 +51,32 @@ func (rs *runs) take(session string) (int, string) {
 // process tree. joined hears of each process in a session of its own the tree
 // takes in, and file says where the tree is saved; either may be nil.
 func (rs *runs) start(cmd *exec.Cmd, startCmd func() error, session, turn string, joined func(pid int), file func(root int, start int64) *treeFile) (int, string, *liveTurn) {
+	// The session slot was already taken by take() before start runs, so no
+	// other turn can start in this session while the child launches. Only the
+	// stopping check and WaitGroup accounting need the lock here;
+	// startCmd() (fork/exec of the agent binary) runs outside rs.mu so one
+	// slow launch does not serialize every session's starts and stops.
 	rs.mu.Lock()
-	defer rs.mu.Unlock()
 	if rs.stopping {
+		rs.mu.Unlock()
 		return http.StatusServiceUnavailable, "the service is stopping", nil
 	}
+	rs.wg.Add(1) // account for this in-flight startup so StopAll cannot return before it lands
+	rs.mu.Unlock()
+
 	if err := startCmd(); err != nil {
+		rs.mu.Lock()
+		rs.wg.Done() // balance the Add above for a failed launch
+		rs.mu.Unlock()
 		var ne *netjail.Error
 		if errors.As(err, &ne) {
 			return http.StatusInternalServerError, event.Named(ne.Error(), "the agent's network could not be closed off on this machine", func(why string) string { return why }), nil
 		}
 		return http.StatusInternalServerError, "the agent could not be started", nil
 	}
+
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
 	if rs.live == nil {
 		rs.live = map[*exec.Cmd]*liveTurn{}
 		rs.byTurn = map[string]*liveTurn{}
@@ -71,7 +85,6 @@ func (rs *runs) start(cmd *exec.Cmd, startCmd func() error, session, turn string
 	lt.end = newEnding(newProcTree(cmd.Process.Pid, joined, file), turn, "session="+session+" turn="+turn, rs.grace, rs.logf, lt.done)
 	rs.live[cmd] = lt
 	rs.byTurn[turn] = lt
-	rs.wg.Add(1)
 	return 0, "", lt
 }
 
