@@ -486,10 +486,10 @@ type Request struct {
 	// are not here: they go in a folder of the turn's own at a short path
 	// (Config.TurnTemps, turntemp.go).
 	Temp string
-	// Scratch: the turn's session has no working folder, and Folder is its
-	// scratch on this runner. The turn is told no mode: it works in no copy and
-	// in no folder of the person's.
-	Scratch bool
+	// Scratch, for a session with no working folder, is the session whose
+	// scratch Folder is: its own, or its asker's. The turn is told no mode: it
+	// works in no copy and in no folder of the person's.
+	Scratch string
 	// AgentID, Access and KeyEnv: the saved agent and how it reaches its
 	// model (Access). Every turn needs Harness, a next one too (NoAgent):
 	// with Session, the turn runs on that agent in the session's folder.
@@ -1082,7 +1082,7 @@ type turn struct {
 	harness, folder, session string
 	workspace                string // the workspace the turn runs in; stored on turn.started
 	copy                     bool   // the folder is a copy (Copy mode)
-	scratch                  bool   // the folder is its session's scratch (Request.Scratch)
+	scratch                  string // the session whose scratch the folder is (Request.Scratch)
 	walled                   bool   // every process of it runs in a wall (Config.Wall): copy, or Request.Boxed
 	wallNoSockets            bool   // its wall closes Unix sockets (Request.WallNoSockets)
 	cache                    string // Copy mode: the session's own cache folder (Request.Cache)
@@ -1429,7 +1429,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// scratch has no folder of the person's, so none is named.
 	mode, place := settings.ModeDirect, t.folder
 	switch {
-	case t.scratch:
+	case t.scratch != "":
 		place = ""
 	case t.copy:
 		mode = settings.ModeCopy
@@ -1454,7 +1454,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		e.cfg.Logf("run.doc session=%s turn=%s left_out=%s", t.session, t.id, why)
 	}
 	doc = contextText(doc)
-	askText, copyText := contextText(askedLine(asked, tools, t.askedApart)), contextText(t.newCopy)
+	askText, copyText := contextText(askedLine(asked, tools, t.askedApart, t.scratch != "" && t.scratch != t.session)), contextText(t.newCopy)
 	// Both change from turn to turn, so they go after the history: notes
 	// the turn's first model call carries (notes), where own replay
 	// keeps it at its place for the rest of the turn and in the session's
@@ -2229,7 +2229,7 @@ const WallEngine = "srt"
 // macOS mktemp with no template, or with -t, writes the system's own temp
 // folder (/var/folders/.../T) whatever TMPDIR says (measured 2026-12-11,
 // macOS 13, in the wall and out), so the line says to give it one.
-const WallScratchLine = "Scratch files go in $TMPDIR, which is yours; /tmp and the system's temp folder are not writable. " +
+const WallScratchLine = "Temporary files go in $TMPDIR, which is this turn's own; /tmp and the system's temp folder are not writable. " +
 	"Give mktemp a template there: mktemp \"$TMPDIR/x.XXXXXX\"."
 
 // wallHome says the harness named runs with HOME at the session's own home
@@ -2337,8 +2337,10 @@ func askedBy(o *event.Origin) *event.Origin {
 // session's changes through read_api. Apart (a workspace AgentBus made for
 // the ask, of the agent's own narrower mode), its folder holds the asker's
 // work as it was at the ask, which is what it is to read, so it names no read
-// of the asker's session. "" for a turn nobody asked for.
-func askedLine(asked *event.Origin, tools, apart bool) string {
+// of the asker's session. In its asker's scratch the files are before it, and
+// no change of a scratch is recorded, so it names none either. "" for a turn
+// nobody asked for.
+func askedLine(asked *event.Origin, tools, apart, sameScratch bool) string {
 	if asked == nil {
 		return ""
 	}
@@ -2347,6 +2349,9 @@ func askedLine(asked *event.Origin, tools, apart bool) string {
 		return who + " You run in a workspace of your own, which AgentBus made for this ask because your mode gives you less room than that agent's: " +
 			"your folder holds that agent's work as it was when it asked, its unapplied changes included. " +
 			"Read its work there."
+	}
+	if sameScratch {
+		return who + " You work in the same scratch folder as that agent: its files are there."
 	}
 	if !tools {
 		return who

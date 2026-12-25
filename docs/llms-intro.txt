@@ -125,6 +125,8 @@ without your token. Its result comes back as a notice. Nothing runs hidden in th
 turn ends, AgentBus stops the processes it started, a server under `&` or `nohup` too. So do not start one
 for later, or again each turn. One that must outlive your turn, such as a preview, is a `run_command` of its
 own, with `timeout_minutes` up to 240: it runs until it ends, is stopped or reaches that limit.
+In a session with no folder, a command runs in the scratch once your turn has ended, and the session's next
+turn waits for it: keep it short there.
 `/api/v0/turns/T/processes` lists what still runs.
 
 Inside a turn: you run in the box, a wall around your processes, unless your agent has `box` `none` and its

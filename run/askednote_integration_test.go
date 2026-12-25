@@ -41,6 +41,28 @@ func TestAskedLineGoesAsANote(t *testing.T) {
 	}
 }
 
+// A turn in its asker's scratch is told that the files are before it. One in a
+// scratch of its own, asked from a folder, is told how to read the changes.
+func TestAskedLineInScratch(t *testing.T) {
+	const own, asker = "s0000002", "s0000001"
+	for scratch, want := range map[string]string{asker: "You work in the same scratch folder as that agent", own: "To read what that turn changed"} {
+		var walls []Wall
+		e, _ := toolsEngine(t, t.TempDir(), &walls)
+		e.cfg.ReplayBase = func(string, string) (ReplayPlan, error) { return ReplayPlan{}, nil }
+		var notes []string
+		turn, err := e.Start(Request{Harness: "claude", Folder: realDir(t), Scratch: scratch, NewSession: own, Prompt: "review it", Token: testTurnKey, APIURL: testAPIURL,
+			Origin: &event.Origin{Kind: event.OriginAsked, Session: asker, Turn: "t_asker"},
+			Note:   func(text string) { notes = append(notes, text) }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-turn.Done()
+		if len(notes) != 1 || !strings.Contains(notes[0], want) {
+			t.Errorf("in the scratch of %s: notes %q, want %q", scratch, notes, want)
+		}
+	}
+}
+
 // Without own replay nothing carries a note: who asked stays in the
 // instructions, as before.
 func TestAskedLineStaysWithoutReplay(t *testing.T) {

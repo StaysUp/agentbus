@@ -62,7 +62,7 @@ func placeText(mode, folder, runner string) string {
 	case mode == settings.ModeCopy:
 		return "Your mode is Copy: you work in your own copy of the person's folder, and your edits reach it only when applied."
 	case folder == "":
-		return "You have no working folder. You run in scratch" + on + ", which goes with the session."
+		return "You have no working folder of the person's. You work in the session's scratch folder" + on + ", your current folder: files there last until the session is archived."
 	}
 	return "Your working folder is " + folder + on + ". It is the person's own: your edits land there at once."
 }

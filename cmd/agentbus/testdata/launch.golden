@@ -1899,7 +1899,7 @@ arg "--disallowedTools"
 arg "Edit(/<data>/permissions.toml),Edit(/<data>/agents.json),Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
 stdin "one"
 file <turntemps>/<turn>/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_1\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"},\"sandbox\":{\"enabled\":false}}"
-file <turntemps>/<turn>/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your mode is Copy: you work in your own copy of the person's folder, and your edits reach it only when applied.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\nScratch files go in $TMPDIR, which is yours; /tmp and the system's temp folder are not writable. Give mktemp a template there: mktemp \"$TMPDIR/x.XXXXXX\"."
+file <turntemps>/<turn>/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your mode is Copy: you work in your own copy of the person's folder, and your edits reach it only when applied.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\nTemporary files go in $TMPDIR, which is this turn's own; /tmp and the system's temp folder are not writable. Give mktemp a template there: mktemp \"$TMPDIR/x.XXXXXX\"."
 file <turntemps>/<turn>/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus_<name>\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -1936,7 +1936,7 @@ env "npm_config_cache=<data>/.isolation/ws_1/cache/npm"
 env "xcrun_db=<data>/.isolation/ws_1/cache/xcrun_db"
 cwd <folder>
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
-context.added instructions=585 mcp_instructions=101
+context.added instructions=597 mcp_instructions=101
 run.ended resume_id="sid-0"
 === codex copy
 --- turn t_1 harness="codex" access="" model=""
@@ -1950,7 +1950,7 @@ arg "--json"
 arg "--sandbox"
 arg "danger-full-access"
 arg "-c"
-arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou run in AgentBus, in session s1. Your mode is Copy: you work in your own copy of the person's folder, and your edits reach it only when applied.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\\n\\nScratch files go in $TMPDIR, which is yours; /tmp and the system's temp folder are not writable. Give mktemp a template there: mktemp \\\"$TMPDIR/x.XXXXXX\\\".\""
+arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou run in AgentBus, in session s1. Your mode is Copy: you work in your own copy of the person's folder, and your edits reach it only when applied.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\\n\\nTemporary files go in $TMPDIR, which is this turn's own; /tmp and the system's temp folder are not writable. Give mktemp a template there: mktemp \\\"$TMPDIR/x.XXXXXX\\\".\""
 arg "-c"
 arg "mcp_servers.agentbus_<name>.url=\"http://127.0.0.1:8787/api/v0/mcp\""
 arg "-c"
@@ -2001,7 +2001,7 @@ env "npm_config_cache=<data>/.isolation/ws_1/cache/npm"
 env "xcrun_db=<data>/.isolation/ws_1/cache/xcrun_db"
 cwd <folder>
 turn.started agent="codex" continuity="" replay_from="" model="" context=""
-context.added instructions=585 mcp_instructions=101
+context.added instructions=597 mcp_instructions=101
 run.ended resume_id="tid-0"
 === agy copy
 --- turn t_1 harness="agy" access="" model=""
@@ -2071,7 +2071,7 @@ arg "--disallowedTools"
 arg "Edit(/<data>/permissions.toml),Edit(/<data>/agents.json),Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
 stdin "one"
 file <turntemps>/<turn>/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_1\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"},\"sandbox\":{\"enabled\":false}}"
-file <turntemps>/<turn>/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\nScratch files go in $TMPDIR, which is yours; /tmp and the system's temp folder are not writable. Give mktemp a template there: mktemp \"$TMPDIR/x.XXXXXX\"."
+file <turntemps>/<turn>/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\nTemporary files go in $TMPDIR, which is this turn's own; /tmp and the system's temp folder are not writable. Give mktemp a template there: mktemp \"$TMPDIR/x.XXXXXX\"."
 file <turntemps>/<turn>/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus_<name>\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -2108,7 +2108,7 @@ env "npm_config_cache=<turntemps>/<turn>/cache/npm"
 env "xcrun_db=<turntemps>/<turn>/cache/xcrun_db"
 cwd <folder>
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
-context.added instructions=561 mcp_instructions=101
+context.added instructions=573 mcp_instructions=101
 run.ended resume_id="sid-0"
 === codex in the box, folder holds the data folder
 --- turn t_1 harness="codex" access="" model=""

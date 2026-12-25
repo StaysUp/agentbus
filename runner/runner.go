@@ -2145,7 +2145,7 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 		// Who asked goes to the turn as a note of the runner's own, after
 		// the history (run.Request.Note).
 		Note: at.localNote}
-	req.WallNoSockets, req.Scratch = at.wallNoSockets, sp.Scratch != ""
+	req.WallNoSockets, req.Scratch = at.wallNoSockets, string(sp.Scratch)
 	if !r.copyTurn(at) {
 		// In the folder as it is: in the box too, unless control's job says none.
 		req.Boxed = r.boxed(at)

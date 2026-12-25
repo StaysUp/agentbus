@@ -82,7 +82,7 @@ func TestXProcAFirstTurnWithNoFolder(t *testing.T) {
 			if strings.Contains(string(raw), dir) || strings.Contains(string(raw), workOf(x.runnerHomes[on])) {
 				t.Error("the record names the scratch's path on its machine")
 			}
-			if !strings.Contains(string(raw), "You have no working folder. You run in scratch") {
+			if !strings.Contains(string(raw), "You have no working folder of the person's. You work in the session's scratch folder") {
 				t.Error("the turn is not told that it has no folder")
 			}
 			for _, e := range x.sessionEvents(st.Session) {
