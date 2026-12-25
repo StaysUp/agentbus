@@ -5,7 +5,8 @@ package queue
 // Every turn runs in the box, a wall its runner builds around its processes.
 // A turn runs with none only when three things hold:
 //
-//   - it works in the folder as it is. A copy is always walled: its promise is
+//   - it works in the folder as it is, or in scratch, which holds nothing of
+//     the person's. A copy is always walled: its promise is
 //     that the person's folder changes only by an apply, and a turn that gets
 //     past the wall can write the folder. So a Direct agent asked in a Copy
 //     workspace is in the box there, whatever it asks;
@@ -33,7 +34,7 @@ import (
 // NoBox says a job of kind with spec is a turn that asks for no box where one
 // may go without. Anything else, a job that says nothing included, is not.
 func NoBox(kind string, spec Spec) bool {
-	return kind == KindTurn && spec.AgentBox == policy.BoxNone && TurnMode(kind, spec) == ModeDirect
+	return kind == KindTurn && spec.AgentBox == policy.BoxNone && (spec.Scratch != "" || TurnMode(kind, spec) == ModeDirect)
 }
 
 // builtInBox is the box a turn on no saved agent asks for (a harness named by

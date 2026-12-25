@@ -183,7 +183,7 @@ const ReportNone = "none"
 // CreateSessionResponse is the answer to POST /api/v0/sessions.
 type CreateSessionResponse struct {
 	Session   string `json:"session" doc:"The new session's id. Name it as session on POST /api/v0/turns to run its turns."`
-	Workspace string `json:"workspace" doc:"The workspace the session's turns run in."`
+	Workspace string `json:"workspace,omitempty" doc:"The workspace the session's turns run in. Absent for a session with no folder, opened by a turn of one: it shares that session's scratch."`
 	Title     string `json:"title,omitempty" doc:"The session's name, when one was given."`
 	// ReviewsWorkspace names the workspace a review of changes reads, so the
 	// review prompt can name it when the session opened in another.
@@ -1103,7 +1103,11 @@ func (a *API) openSession(w http.ResponseWriter, r *http.Request, body SessionRe
 		// A workspace still being made (its folder is being checked)
 		// takes the session: its turns wait for the workspace
 		// (pendingWorkspace). One whose check was refused does not.
-		ws, _, refused, ok, err := a.workspaceOrPending(wsID)
+		// A turn whose session has no folder opens one that shares its scratch.
+		ws, scratch, _, refused, ok, err := a.place(wsID)
+		if scratch != "" && body.Workspace != nil {
+			ok = false // a scratch is no workspace to name
+		}
 		if plan != nil {
 			ws, ok, err = plan.workspace, true, nil // as planned, written or not
 		}
@@ -1117,6 +1121,9 @@ func (a *API) openSession(w http.ResponseWriter, r *http.Request, body SessionRe
 		}
 		if refused != "" {
 			writeError(w, http.StatusBadRequest, refused)
+			return event.Event{}, false
+		}
+		if body.Agent != "" && !a.mayAskUnboxed(w, c, scratch, own) {
 			return event.Event{}, false
 		}
 		switch {
@@ -1189,6 +1196,12 @@ func (a *API) openSession(w http.ResponseWriter, r *http.Request, body SessionRe
 			if err != nil {
 				a.internal(w)
 				return
+			}
+			if _, scratch, err := a.cfg.Store.ScratchAt(ids.WorkspaceID(sWS)); err != nil {
+				a.internal(w)
+				return
+			} else if scratch {
+				sWS = "" // it has a scratch, and no workspace
 			}
 			done(CreateSessionResponse{Session: sID, Workspace: sWS, Title: sTitle, ReviewsWorkspace: rWS})
 		})
@@ -1447,6 +1460,7 @@ func (a *API) folderPlace(w http.ResponseWriter, r *http.Request, c *caller, bod
 const (
 	reviewsBad       = "reviews must be a turn id, or changes for your own workspace's unapplied set"
 	reviewsChangesBy = "reviews changes names your own workspace's unapplied set, so only an agent's turn token may send it"
+	reviewsNoFolder  = "your session has no folder, so it has no changes to review: name a turn to review, or ask an agent to look at the files in your scratch"
 )
 
 // ReviewsChanges is SessionRequest.Reviews's word for the asking turn's own
@@ -1473,6 +1487,13 @@ func (a *API) sessionReviews(w http.ResponseWriter, c *caller, reviews string) (
 		}
 		if !found {
 			writeError(w, http.StatusConflict, commandNoWorkspace)
+			return "", "", false
+		}
+		if _, scratch, err := a.cfg.Store.ScratchAt(own); err != nil {
+			a.internal(w)
+			return "", "", false
+		} else if scratch {
+			writeError(w, http.StatusConflict, reviewsNoFolder)
 			return "", "", false
 		}
 		// The review reads the workspace's unapplied changes: every

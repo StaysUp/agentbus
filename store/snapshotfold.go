@@ -11,6 +11,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/ids"
 )
 
 // The session list is a fold of the record, kept as it goes. Every fact a
@@ -143,6 +144,9 @@ type sessionFold struct {
 	// a workspace), or a run.ended gave it a resume_id. Either way its
 	// next turn can run (Session.Resumable).
 	continues bool
+	// ownPlace: its session.created names itself as its place. With no
+	// workspace.created of that id, that is a scratch (Store.ScratchAt).
+	ownPlace  bool
 	workspace atSeq[string]
 	holds     map[holdKey]holdCount
 }
@@ -215,6 +219,7 @@ func (f *fold) merge(g *fold) *fold {
 		x.rename.later(y.rename)
 		x.archived.later(y.archived)
 		x.continues = x.continues || y.continues
+		x.ownPlace = x.ownPlace || y.ownPlace
 		x.workspace.later(y.workspace)
 		for k, v := range y.holds {
 			c := x.holds[k]
@@ -383,12 +388,16 @@ func (f *fold) snapshot(store string) Snapshot {
 		if ws == "" {
 			ws = id // a migrated session's workspace is its own id
 		}
-		// A session whose workspace has no workspace.created here is direct.
-		x.Workspace, x.Mode = ws, f.sandbox[ws].v
-		if x.Mode == "" {
-			x.Mode = ModeDirect
+		if at := f.sessions[ws]; at != nil && at.ownPlace && f.sandbox[ws].seq == 0 {
+			x.Scratch = ids.SessionID(ws)
+		} else {
+			// A session whose workspace has no workspace.created here is direct.
+			x.Workspace, x.Mode = ws, f.sandbox[ws].v
+			if x.Mode == "" {
+				x.Mode = ModeDirect
+			}
+			x.Sandbox = x.Mode != ModeDirect
 		}
-		x.Sandbox = x.Mode != ModeDirect
 		// A call without a complete cost covers no usage, an incomplete
 		// output count and a model without a price: the cost step marks
 		// each of those incomplete.
@@ -693,14 +702,16 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 	// and a session whose turns so far ran no model (a shell turn)
 	// continues too. A session AgentBus did not make, one first seen from
 	// a terminal, can when a run.ended gave it a resume_id.
-	if err := each(`SELECT DISTINCT session FROM events
+	if err := each(`SELECT session, MAX(kind = 'session.created' AND json_extract(data, '$.workspace') = session) FROM events
 		WHERE `+inRange+` AND ((`+madeHere+`)
-			OR (kind = 'run.ended' AND json_extract(data, '$.resume_id') IS NOT NULL))`, func(rows *sql.Rows) error {
+			OR (kind = 'run.ended' AND json_extract(data, '$.resume_id') IS NOT NULL)) GROUP BY session`, func(rows *sql.Rows) error {
 		var id string
-		if err := rows.Scan(&id); err != nil {
+		var own bool
+		if err := rows.Scan(&id, &own); err != nil {
 			return err
 		}
-		f.session(id).continues = true
+		y := f.session(id)
+		y.continues, y.ownPlace = true, own
 		return nil
 	}); err != nil {
 		return nil, err

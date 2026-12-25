@@ -58,6 +58,10 @@ type Capabilities struct {
 	// runner-wire decode is strict, so control accepts the key and keeps
 	// nothing of it (Retired).
 	Sandbox Retired `json:"sandbox,omitzero" doc:"Retired in 0.6.5. A runner of an older build sends its report of the whole-agent wall here; control ignores it."`
+	// Scratch says the runner makes the scratch folder of a session with no
+	// working folder (protocol 21). A runner of an older build says nothing of
+	// it and refuses such a turn, so it is never handed one (scratchTake).
+	Scratch bool `json:"scratch,omitempty"`
 	// Wall is the runner's last probe of the wall it can put around a turn's
 	// processes (package wall, plans/DESIGN_one_wall.md). Nil until its
 	// first wall probe ends, and from a runner of a build before 0.6.9, which

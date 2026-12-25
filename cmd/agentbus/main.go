@@ -73,6 +73,7 @@ import (
 	"github.com/staysup/agentbus/logfile"
 	"github.com/staysup/agentbus/models"
 	"github.com/staysup/agentbus/packages"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/redact"
 	"github.com/staysup/agentbus/replay"
@@ -1654,6 +1655,14 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 						return queue.DeliverTo{}, false, err
 					}
 					w, ok, err := s.store.Workspace(ws)
+					if err == nil && !ok {
+						// A session with no folder has no workspace: it runs in
+						// scratch, its own or its asker's.
+						var owner ids.SessionID
+						if owner, ok, err = s.store.ScratchAt(ws); err == nil && ok {
+							return queue.DeliverTo{Workspace: string(ws), Scratch: owner}, true, nil
+						}
+					}
 					if err != nil || !ok {
 						return queue.DeliverTo{}, false, err
 					}
@@ -1725,7 +1734,7 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 			}
 			return w
 		},
-		Workdir: copiesIn(c.work), StateFile: filepath.Join(c.home, runnerState), Settings: s.settings,
+		Workdir: copiesIn(c.work), Scratch: scratchIn(c.work), StateFile: filepath.Join(c.home, runnerState), Settings: s.settings,
 		Forward: true, NoSecrets: c.noSecrets(), StartHold: c.startHold, SetupHold: c.setupHold, ProbeHold: c.probeHold, HoldCopy: c.holdCopy, LimitAfter: c.limitAfter(),
 		Finishes: filepath.Join(c.home, finishesDir), Outbox: filepath.Join(c.home, outboxDir),
 		Settled: func(session, turn string) bool {
@@ -1851,6 +1860,9 @@ func (s *service) deliveredAgent(session ids.SessionID, asking queue.Spec) (queu
 	return sessionAgentOf(s.store, s.saved)(session, asking)
 }
 
+// unboxedUnderCopy is why a turn AgentBus would queue itself does not run.
+const unboxedUnderCopy = "the session's agent runs with no box (box: none), and a turn that works in a copy asked for this session, so the result was not delivered"
+
 // sessionAgentOf reads the agent a turn control makes in a session runs on
 // (a delivered result, a turn that continues one whose vendor could not be
 // reached): the session's agent, as it is now, as every turn of a session
@@ -1889,6 +1901,15 @@ func sessionAgentOf(st *store.Store, saved *agents.Store) queue.AgentOf {
 		where.AgentID, where.AgentMode = ag.ID, ag.Mode
 		if why := queue.ModeRefusal(queue.KindTurn, where); !found && why != "" {
 			return queue.Spec{}, why, nil
+		}
+		// Nor does a turn below a copy run with no box in scratch, as when it is
+		// asked for (api, mayAskUnboxed): the agent may have changed since.
+		if asking.Scratch != "" && ag.Box == policy.BoxNone {
+			if under, err := st.UnderCopy(string(session)); err != nil {
+				return queue.Spec{}, "", err
+			} else if under {
+				return queue.Spec{}, unboxedUnderCopy, nil
+			}
 		}
 		// A command line is no agent's and gives the session none; deliver
 		// refuses it (noAgentToHear).

@@ -29,6 +29,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/workspace"
 )
 
@@ -360,6 +361,9 @@ type DeliverTo struct {
 	Fork *Fork
 	// Asked: AgentBus made the workspace for an asked session.
 	Asked bool
+	// Scratch, for a session with no working folder: the session whose scratch
+	// it runs in (Spec.Scratch). Workspace is then that session's id.
+	Scratch ids.SessionID
 }
 
 func (q *Queue) FireOns(team string, ended func(turn string) (bool, error), to func(session string) (DeliverTo, bool, error), name func(id string) string, agent AgentOf) (int, error) {

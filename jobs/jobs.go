@@ -254,8 +254,14 @@ const (
 // of a server on its own machine (localcall.go): an attempt's heartbeat answer
 // names them (local_calls), and the runner reads each and posts its answer; an
 // older one's next heartbeat ends such a call, with why. Control still takes
-// runners of 13 to 19, for every other job.
-const ProtocolVersion = 20
+// runners of 13 to 19, for every other job. 21: a turn's job may name no folder
+// at all (queue.Spec.Scratch): the runner makes its session's scratch folder and
+// runs it there. A runner's report says scratch (queue.Capabilities.Scratch), and
+// control hands such a turn to no runner that does not say it; one of 20 would
+// refuse it as no such session. A remove job's answer says whether a scratch went
+// (queue.RemovedFiles.Scratch), and a storage report has a scratch kind. Control
+// still takes runners of 13 to 20, for every other job.
+const ProtocolVersion = 21
 
 // MinProtocol is the oldest runner protocol control takes. A runner of
 // MinProtocol to ProtocolVersion speaks the same routes and fields; only

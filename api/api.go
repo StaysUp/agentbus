@@ -655,6 +655,9 @@ type Session struct {
 	// GET /api/v0/sessions/{id}; the list leaves it absent, as a turn's prompt
 	// and reply are absent on the turn list.
 	Copy *SessionCopy `json:"copy,omitempty" doc:"Only on GET /api/v0/sessions/{id}: where the session's turns run, on its runner. Absent on the sessions list, and absent until the session's first turn on this service has ended."`
+	// Runner is the machine a session with no folder belongs to, from the
+	// queue (scratchRunners). A workspace names its own.
+	Runner string `json:"runner,omitempty" doc:"For a session with no folder: the machine it runs on, by its id (con_ and 16 hex digits), as GET /api/v0/runners names it. The runner that started its first turn; absent until then. Absent for a session on a folder, whose workspace names its machine."`
 	// State is the session's latest turn's state, read when the session is
 	// read (sessionStates). A session stores no state of its own (his rule,
 	// 0.6.14): one owner, the turn, so the view cannot drift from it.
@@ -680,10 +683,14 @@ func (a *API) snapshot(at, before int64, limit int, showArchived bool) (Snapshot
 	if err != nil {
 		return Snapshot{}, err
 	}
+	runners, err := a.scratchRunners(snap.Sessions)
+	if err != nil {
+		return Snapshot{}, err
+	}
 	out := Snapshot{Store: snap.Store, Seq: snap.Seq, Sessions: make([]Session, 0, len(snap.Sessions)), NextBefore: snap.NextBefore}
 	for _, s := range snap.Sessions {
 		v := a.withClosed(s, closed)
-		v.State = states[v.ID]
+		v.State, v.Runner = states[v.ID], runners[v.Scratch]
 		// The default list hides a session set aside: archived (a
 		// session.archived event in the record) or closed (the retired close,
 		// kept for old rows). archived=true shows them.
@@ -717,6 +724,15 @@ func (a *API) sessionStates(sessions []store.Session) (map[string]string, error)
 		out[id] = queue.TurnState(j.State)
 	}
 	return out, nil
+}
+
+// scratchRunners is the machine of each scratch, by the session whose scratch it
+// is, in one read, when one of sessions has no folder; else nil.
+func (a *API) scratchRunners(sessions []store.Session) (map[ids.SessionID]string, error) {
+	if a.cfg.Queue == nil || !slices.ContainsFunc(sessions, func(s store.Session) bool { return s.Scratch != "" }) {
+		return nil, nil
+	}
+	return a.cfg.Queue.ScratchMachines(queue.DefaultTeam)
 }
 
 // withClosed is s with when it was closed, from the closed map. Archived is

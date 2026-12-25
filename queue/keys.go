@@ -661,7 +661,7 @@ func (q *Queue) MadeBelow(team, id string) (keys []Key, ons []On, err error) {
 
 // openOfKeySQL reads a key's turns not over yet by the index on the key their
 // job names (addColumns), which it must use: never a scan of the jobs.
-const openOfKeySQL = `SELECT ` + jobCols + ` FROM jobs INDEXED BY jobs_maker_key
+var openOfKeySQL = `SELECT ` + jobCols + ` FROM jobs INDEXED BY jobs_maker_key
 	WHERE json_extract(links, '$.key_id') = ? AND turn IS NOT NULL AND team = ? AND kind = '` + KindTurn + `' AND ended IS NULL
 	ORDER BY created, rowid`
 

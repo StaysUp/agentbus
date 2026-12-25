@@ -73,14 +73,17 @@ type Session struct {
 	// it). An archive hides the session from the default list, and each
 	// machine removes its home and copy (jobs/lifecycle.go).
 	Archived *time.Time `json:"archived,omitempty" doc:"When the session was archived, by PATCH archived:true; absent when not archived. The list hides archived sessions unless archived=true. Its home and copy are removed; a message to it brings it back."`
+	// Scratch, for a session with no working folder, is the session whose
+	// scratch it runs in (ScratchOf). It has no workspace then, and no mode.
+	Scratch ids.SessionID `json:"-"`
 	// Workspace is where the session's turns run, and Sandbox is that
 	// workspace's mode, folded in so a list need not read each workspace. The
 	// workspace is the one the session's turn.started events name, or the
 	// session's own id for a session migrated from before workspaces. The
 	// mode comes from the workspace's workspace.created.
-	Workspace string `json:"workspace,omitempty" doc:"The session's workspace, where its turns run (ws_ and 16 hex digits, or the session's own id for a migrated session)."`
+	Workspace string `json:"workspace,omitempty" doc:"The session's workspace, where its turns run (ws_ and 16 hex digits, or the session's own id for a migrated session). Absent for a session with no folder."`
 	Sandbox   bool   `json:"sandbox" doc:"True when the session's workspace is a copy behind a wall (mode copy), false for the person's real folder. Kept for clients from before mode."`
-	Mode      string `json:"mode" doc:"The session's workspace mode: direct (the person's folder as it is) or copy (a copy behind a wall)."`
+	Mode      string `json:"mode,omitempty" doc:"The session's workspace mode: direct (the person's folder as it is) or copy (a copy behind a wall). Absent for a session with no folder."`
 
 	// LastSeq is the seq of the session's latest activity (the same events that
 	// set last, so not a rename or a stored preview). Sessions are ordered by

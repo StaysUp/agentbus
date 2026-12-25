@@ -792,7 +792,7 @@ type Event struct {
 	// is the workspace's mode, only on workspace.created: a pointer so its
 	// false (the person's real folder) is always present, told apart from a
 	// kind that carries no mode at all.
-	Workspace string `json:"workspace,omitempty" doc:"On workspace.created, workspace.applied, workspace.discarded, workspace.updated, workspace.closed, workspace.failed and turn.started: the workspace the turn ran in (ws_ and 16 hex digits)."`
+	Workspace string `json:"workspace,omitempty" doc:"On workspace.created, workspace.applied, workspace.discarded, workspace.updated, workspace.closed, workspace.failed and turn.started: the workspace the turn ran in (ws_ and 16 hex digits). On session.created and turn.started of a session with no folder, which has no workspace: the id of the session whose scratch it works in."`
 	Machine   string `json:"machine,omitempty" doc:"On files.removed: the machine that removed the files (con_ and 16 hex digits). On workspace.created and folder.registered: the connector that owns the folder (con_ and 16 hex digits). Absent when no connector owns the folder, as for hook or gateway traffic."`
 	Sandbox   *bool  `json:"sandbox,omitempty" doc:"On workspace.created: true for a workspace that works in a copy behind a wall (Copy) and false for the person's real folder (Direct). Always present on workspace.created; absent on every other kind."`
 	// Mode, only on workspace.created: direct or copy. Sandbox (true, false)
@@ -1095,8 +1095,11 @@ type Removed struct {
 	HomeGone  bool        `json:"home_gone,omitempty" doc:"The home is not on the machine any more: removed now, by an attempt before whose end was lost, or never there."`
 	Copy      bool        `json:"copy" doc:"The workspace's copy was on the machine and was removed."`
 	CopyBytes int64       `json:"copy_bytes,omitempty" doc:"The disk the copy took, with its record, caches and temp files."`
-	Kept      string      `json:"kept,omitempty" doc:"Why something stayed on purpose, such as a copy another open session of the workspace still uses."`
-	Error     string      `json:"error,omitempty" doc:"Why something could not be removed. It is still on the machine."`
+	// Scratch: a session with no folder has one in place of a copy.
+	Scratch      bool   `json:"scratch,omitempty" doc:"The scratch folder of a session with no folder was on the machine and was removed. It goes with the last open session that works in it."`
+	ScratchBytes int64  `json:"scratch_bytes,omitempty" doc:"The disk the scratch folder took."`
+	Kept         string `json:"kept,omitempty" doc:"Why something stayed on purpose, such as a copy or a scratch folder another open session still uses."`
+	Error        string `json:"error,omitempty" doc:"Why something could not be removed. It is still on the machine."`
 }
 
 // Failed is a workspace action that could not finish

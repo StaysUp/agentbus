@@ -460,7 +460,7 @@ func TestNewSessionIsolated(t *testing.T) {
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	code, out, _ := postRun(t, svc, readToken(t, home), map[string]any{"session": "abc", "agent": "claude", "prompt": "hi", "isolate": true})
-	if code != http.StatusBadRequest || !strings.Contains(out["error"].(string), "the body must be one JSON object with session") {
+	if code != http.StatusBadRequest || !strings.Contains(out["error"].(string), "the body must be one JSON object with prompt") {
 		t.Errorf("isolate with session: %d %v", code, out)
 	}
 }

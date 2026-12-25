@@ -452,8 +452,14 @@ type Spec struct {
 	// for the idempotency hash (asked). An asked turn runs in the asker's
 	// workspace, so its workspace is not its own session's id.
 	Workspace ids.WorkspaceID `json:"workspace,omitempty"`
-	Prompt    string          `json:"prompt"`
-	Model     string          `json:"model,omitempty"`
+	// Scratch, on a turn of a session with no working folder, is the session
+	// whose scratch folder it runs in: its own, or the one whose line it was
+	// opened in by asking (store.ScratchOf). Control fills it, never a caller.
+	// Workspace is then that session's id, so the turns that share a scratch
+	// share a line and a machine as a workspace's turns do (scratch.go).
+	Scratch ids.SessionID `json:"scratch,omitempty"`
+	Prompt  string        `json:"prompt"`
+	Model   string        `json:"model,omitempty"`
 	// ModelFromAgent: Model came from the saved agent, not the request. It
 	// is never stored; it only keeps the request's hash what was asked.
 	ModelFromAgent bool `json:"-"`
@@ -661,7 +667,7 @@ func (spec Spec) asked() Spec {
 	a.Made, a.RecordSeq = false, 0
 	// Workspace is derived from the session by the control plane, so it is not
 	// part of what the caller asked: a retry matches whatever the workspace is.
-	a.Workspace = ""
+	a.Workspace, a.Scratch = "", ""
 	// A turn that waited for its workspace was asked with no folders: its
 	// folders are the workspace's, filled in once it is made (awaits.go).
 	if a.Awaits != "" {
@@ -792,14 +798,16 @@ type Job struct {
 
 // TurnMode is the mode a job of kind with spec runs in, the one rule for it
 // on control: ModeDirect for a turn in the folder as it is, ModeCopy for a turn
-// in a copy (an isolated copy, or a worktree). "" for a job that is no turn. Where
+// in a copy (an isolated copy, or a worktree), and for one in scratch: it has no
+// folder of the person's to work in as it is, so it puts work only in its own
+// line, as a turn in a copy does. "" for a job that is no turn. Where
 // the turn's edits land is read from it (jobs.TurnGrant); what it may do and its
 // box are not (WallOf).
 func TurnMode(kind string, spec Spec) string {
 	switch {
 	case kind != KindTurn:
 		return ""
-	case !(spec.Isolate || spec.Repo != "" || spec.RepoRef != ""):
+	case !(spec.Isolate || spec.Repo != "" || spec.RepoRef != "" || spec.Scratch != ""):
 		return ModeDirect
 	}
 	return ModeCopy
@@ -865,6 +873,7 @@ const (
 	WorkspaceWorktree = "worktree" // a git worktree the runner made, and removes on close
 	WorkspaceCopy     = "copy"     // a copy of the job's folder the runner made, and removes on close
 	WorkspaceFolder   = "folder"   // a folder the job named, never removed
+	WorkspaceScratch  = "scratch"  // a session's scratch folder, which goes with the session (scratch.go)
 )
 
 // Workspace is where a session's turns run, on its runner.
@@ -2326,9 +2335,9 @@ func (q *Queue) TurnOfKey(team string, k Asked) (job Job, found bool, err error)
 
 // B15: the verdict and findings columns are no longer read (review is a normal
 // turn, with no verdict in core). They stay in an older DB, unreferenced.
-const jobCols = `id, team, kind, state, COALESCE(idem_key, ''), spec, links, COALESCE(attempt, ''), COALESCE(turn, ''), cancel, reason, result, COALESCE(session, ''), created, updated, ended, COALESCE(tree, ''),
+var jobCols = `id, team, kind, state, COALESCE(idem_key, ''), spec, links, COALESCE(attempt, ''), COALESCE(turn, ''), cancel, reason, result, COALESCE(session, ''), created, updated, ended, COALESCE(tree, ''),
 	COALESCE((SELECT b.session FROM jobs b WHERE b.team = jobs.team AND b.turn = json_extract(jobs.links, '$.chain.by') LIMIT 1), ''), not_before, COALESCE(end_seq, 0), COALESCE(owner, ''),
-	EXISTS(SELECT 1 FROM attempts ta WHERE ta.job = jobs.id)`
+	EXISTS(SELECT 1 FROM attempts ta WHERE ta.job = jobs.id), ` + scratchMachine
 
 // stored is l as a job keeps it. Who asked is kept once, as the asking turn
 // (Chain.By); the session that turn ran in is its own job's, read back with
@@ -2350,12 +2359,15 @@ func scanJob(s scanner) (Job, error) {
 	var result sql.NullString
 	var created, updated int64
 	var ended, notBefore sql.NullInt64
-	var bySession string
+	var bySession, scratchOn string
 	if err := s.Scan(&j.ID, &j.Team, &j.Kind, &j.State, &j.IdempotencyKey, &spec, &links, &j.Attempt, &j.Turn, &j.CancelRequested,
-		&j.Reason, &result, &j.Session, &created, &updated, &ended, &j.Tree, &bySession, &notBefore, &j.EndSeq, &j.Owner, &j.Taken); err != nil {
+		&j.Reason, &result, &j.Session, &created, &updated, &ended, &j.Tree, &bySession, &notBefore, &j.EndSeq, &j.Owner, &j.Taken, &scratchOn); err != nil {
 		return j, err
 	}
 	_ = json.Unmarshal([]byte(spec), &j.Spec)
+	if scratchOn != "" {
+		j.Spec.Machine = scratchOn
+	}
 	// The wall is worked out on every job read (WallOf), never the stored
 	// stamp, so every runner is handed it: one queued before control stamped
 	// it (a build before 0.6.9) too, and an older runner then refuses it rather
@@ -2703,6 +2715,9 @@ func (q *Queue) Take(runnerID string, lease time.Duration, lane Lane) (job Job, 
 				break
 			}
 		}
+		if err := q.decideScratch(tx, id); err != nil {
+			return err
+		}
 		var n int
 		if err := tx.QueryRow(`SELECT COALESCE(MAX(number), 0) + 1 FROM attempts WHERE job = ?`, id).Scan(&n); err != nil {
 			return fmt.Errorf("queue: number attempt: %w", err)
@@ -2762,7 +2777,7 @@ func takeSQL(kinds string) string {
 				AND (j.kind IN ` + folderKinds + ` OR ` + jobCopyKey("j") + ` IS NULL OR NOT EXISTS (SELECT 1 FROM copies s WHERE s.id = ` + jobCopyKey("j") + ` AND s.team = j.team)
 					OR EXISTS (SELECT 1 FROM copies s WHERE s.id = ` + jobCopyKey("j") + ` AND s.team = j.team AND ` + copyHeldBy("s", "r") + ` AND s.closed IS NULL))
 				AND ((j.kind NOT IN ` + laneKinds + ` AND j.kind != '` + KindExec + `') OR NOT EXISTS (SELECT 1 FROM jobs o WHERE o.team = j.team AND o.id != j.id AND (` + laneTake() + `)))
-				AND (` + machineTake + `) AND (` + labelsTake + `) AND (` + harnessTake + `) AND (` + wallTake + `) AND (` + forkTake + `) AND (` + removeTake + `)
+				AND (` + machineTake + `) AND (` + labelsTake + `) AND (` + harnessTake + `) AND (` + wallTake + `) AND (` + forkTake + `) AND (` + removeTake + `) AND (` + scratchTake + `)
 				ORDER BY j.created, j.id LIMIT 1`
 }
 
@@ -3168,6 +3183,9 @@ func (q *Queue) Start(runnerID, attemptID string, number int, lease time.Duratio
 			if _, err := tx.Exec(`UPDATE attempts SET state = ?, started = ?, lease_until = ? WHERE id = ?`,
 				Running, nanos(now), nanos(now.Add(lease)), a.ID); err != nil {
 				return fmt.Errorf("queue: write attempt: %w", err)
+			}
+			if err := pinScratch(tx, j, runnerID, now); err != nil {
+				return err
 			}
 			if _, err := tx.Exec(`UPDATE jobs SET state = ?, updated = ? WHERE id = ?`, Running, nanos(now), j.ID); err != nil {
 				return fmt.Errorf("queue: write job: %w", err)
@@ -3626,6 +3644,11 @@ func (q *Queue) End(runnerID, attemptID string, number int, f Finish) (Job, erro
 		if _, err := tx.Exec(`UPDATE jobs SET state = ?, reason = ?, result = ?, updated = ?, ended = ? WHERE id = ?`,
 			f.Status, reason, result, nanos(now), nanos(now), j.ID); err != nil {
 			return fmt.Errorf("queue: write job: %w", err)
+		}
+		if f.Status == Failed && f.Reason == ReasonSetup {
+			if err := unpinScratch(tx, j); err != nil {
+				return err
+			}
 		}
 		// The turns waiting for the workspace this check made, in the
 		// same write that ends it (awaits.go).

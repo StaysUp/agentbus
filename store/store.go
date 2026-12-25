@@ -1057,7 +1057,8 @@ func (s *Store) Continuation(id string) (Continuation, error) {
 	return c, nil
 }
 
-// madeHere is a session.created that names a workspace: AgentBus made the
+// madeHere is a session.created that names a workspace, or for a session with no
+// folder the session whose scratch it works in (ScratchOf): AgentBus made the
 // session (POST /api/v0/sessions), so it builds every turn's context from its
 // own record and the session takes its next turn whatever its turns ran. A
 // session first seen from a terminal has none. The session list's resumable
