@@ -128,6 +128,13 @@ type Config struct {
 	// Models are where GET /api/v0/harnesses/{id}/models reads each list.
 	// Nil: it lists none.
 	Models *ModelSources
+	// ProvidersChanged, when set, is called after a provider is added,
+	// changed or removed, with the provider list control now keeps: control
+	// rebuilds what it serves from them (the relay's upstreams and the /p/
+	// gateways, cmd) and forgets the lists cached for the provider. A runner
+	// needs no call: it learns the list with its settings per turn. Nil: the
+	// change still records and serves the list, but nothing is rebuilt.
+	ProvidersChanged func(eps []settings.Provider)
 
 	// Settings keep home_files, the history budget and the put-away minutes.
 	// Nil: the defaults, and GET /api/v0/settings answers 404.

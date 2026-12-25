@@ -62,6 +62,12 @@ type Upstream struct {
 	// Key is the model key its calls get, or nil: none (a plan's vendor,
 	// whose calls the relay refuses since 0.6.11).
 	Key *ModelKey
+	// Optional says the upstream's key may be unset: the call then goes to the
+	// vendor with no credential at all, and none of the caller's own is sent
+	// (a custom provider with no key, such as a local Ollama). An optional
+	// upstream with its key unset is not a refusal. A key that is set is sent
+	// as any other upstream's.
+	Optional bool
 	// Via sends its calls with their key (credentials.Call). Nil: a sender
 	// with the settings a gateway's own transport has (vendorTransport).
 	Via *credentials.Sender
@@ -83,6 +89,11 @@ type ModelKey struct {
 	Header string
 	// Label is its name for the person, such as Anthropic API key.
 	Label string
+	// Optional says the key may be unset and the call then goes with no
+	// credential (a provider that takes none). Set by keyOf when the
+	// secret is unset and the upstream is optional; it is not a key of its
+	// own and never reaches a request.
+	Optional bool
 }
 
 // via is the sender of up's keyed calls.
@@ -126,7 +137,7 @@ func (s *Server) Settle(session, turn string) bool { return s.settle(session, tu
 // recorded, at most SettleWait; false when it could not confirm that.
 func (s *Server) settle(session, turn string) bool {
 	ok := true
-	for _, up := range s.cfg.Relay {
+	for _, up := range s.relayMap() {
 		for _, g := range up.Gateways {
 			ok = g.Settle(session, turn, SettleWait) && ok
 		}
@@ -147,7 +158,7 @@ func (s *Server) exchangeOf(r *http.Request, session, turn string) string {
 	if !exchangeID.MatchString(x) {
 		return ""
 	}
-	for _, up := range s.cfg.Relay {
+	for _, up := range s.relayMap() {
 		for _, g := range up.Gateways {
 			if g.Names(x) {
 				return ""
@@ -167,15 +178,37 @@ func (s *Server) exchangeOf(r *http.Request, session, turn string) string {
 
 // Relay answers RelayPrefix. It is nil without Config.Relay.
 func (s *Server) Relay() http.Handler {
-	if len(s.cfg.Relay) == 0 {
+	if len(s.relayMap()) == 0 {
 		return nil
 	}
 	return http.HandlerFunc(s.relay)
 }
 
+// relayMap is the upstreams control relays by name at this moment: the static
+// ones and, when the control has providers, the upstreams of its providers
+// (Config.RelayAll), so a provider added or removed takes effect for the next
+// call without a restart. A test hands Relay and no RelayAll.
+func (s *Server) relayMap() map[string]Upstream {
+	if s.cfg.RelayAll != nil {
+		return s.cfg.RelayAll()
+	}
+	return s.cfg.Relay
+}
+
+// relayOf is the upstream the call on path name goes to, from relayMap. A
+// provider's name is its own (p-<name>), so a call for it finds it as soon as
+// the settings changed.
+func (s *Server) relayOf(name string) (Upstream, bool) {
+	if s.cfg.RelayOf != nil {
+		return s.cfg.RelayOf(name)
+	}
+	up, ok := s.cfg.Relay[name]
+	return up, ok
+}
+
 func (s *Server) relay(w http.ResponseWriter, r *http.Request) {
 	name, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, RelayPrefix), "/")
-	up, ok := s.cfg.Relay[name]
+	up, ok := s.relayOf(name)
 	if !ok || !strings.HasPrefix(rest, up.Under) {
 		fail(w, http.StatusNotFound, noRelay)
 		return
@@ -198,6 +231,11 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request) {
 			rl.Send, secret, rl.Refuse = s.turnCredential(j, up)
 			if rl.Send != nil {
 				rl.Secret = secret.String()
+			} else if up.Optional {
+				// No key on control: the call goes with none, and the
+				// caller's stand-in must not go with it.
+				rl.Header = stripCredentialHeaders
+				rl.NoCredential = true
 			}
 		}
 	}
@@ -234,6 +272,12 @@ func (s *Server) turnCredential(j queue.Job, up Upstream) (gateway.Send, credent
 	if why != "" {
 		return nil, credentials.Name{}, refusal(status, why)
 	}
+	if key.Optional {
+		// The provider has no key on control: its call goes to the vendor
+		// with no credential at all, and the gateway takes the caller's
+		// stand-in off (its Header), so the vendor sees no credential.
+		return nil, credentials.Name{}, nil
+	}
 	return s.sendWith(j, key, up.URL.Host, up.via()), key.Secret, nil
 }
 
@@ -262,6 +306,16 @@ func (s *Server) sendWith(j queue.Job, key ModelKey, host string, via *credentia
 func keyMissing(key ModelKey) string {
 	return "no " + key.Label + " is set on control: set it as the secret " + key.Secret.String() +
 		" (PUT /api/v0/secrets/" + key.Secret.String() + ` with {"value": "..."}, or the cockpit's secrets page)`
+}
+
+// stripCredentialHeaders takes the caller's credential off a call that
+// goes to an optional provider with no key: the stand-in must not reach the
+// vendor, and the provider expects none. The names are the gateway's own
+// (gateway/credentialHeaders), which a key never travels without.
+func stripCredentialHeaders(h http.Header) {
+	for _, name := range []string{"Authorization", "X-Api-Key", "X-Goog-Api-Key"} {
+		h.Del(name)
+	}
 }
 
 func refusal(status int, why string) *gateway.Refusal {
@@ -339,7 +393,7 @@ func (s *Server) credential(j queue.Job, up Upstream) (ModelKey, int, string) {
 // upstreamOf is the upstream a call of access and harness goes to: for api,
 // its harness's vendor; for any other, the one of that access. Nil: none.
 func (s *Server) upstreamOf(access, harness string) *Upstream {
-	for _, up := range s.cfg.Relay {
+	for _, up := range s.relayMap() {
 		if up.Access == access && (access != credentials.AccessAPI || up.Harness == harness) {
 			return &up
 		}
@@ -369,6 +423,12 @@ func (s *Server) keyOf(sp queue.Spec, up *Upstream) (ModelKey, int, string) {
 		return ModelKey{}, http.StatusForbidden, "the " + key.Label + " kept on control (the secret " + key.Secret.String() +
 			") cannot be used: set it again with PUT /api/v0/secrets/" + key.Secret.String()
 	case !st.Set:
+		if up.Optional {
+			// The provider takes no key: its calls go with no credential,
+			// and none of the caller's own goes with them.
+			key.Optional = true
+			return key, 0, ""
+		}
 		return ModelKey{}, http.StatusForbidden, keyMissing(key)
 	}
 	return key, 0, ""

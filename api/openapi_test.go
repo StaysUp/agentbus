@@ -534,6 +534,11 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	if len(ops) != 101 {
 		t.Errorf("%d endpoints, want 101: %v", len(ops), ops)
 	}
+	// no turn. 98 with GET, PUT and DELETE /api/v0/providers: the person's
+	// custom providers, which start no turn (this change, unreleased).
+	if len(ops) != 98 {
+		t.Errorf("%d routes, want 98: %v", len(ops), ops)
+	}
 	for _, want := range []string{"POST /api/v0/turns", "GET /api/v0/turns", "GET /api/v0/turns/{id}", "POST /api/v0/turns/{id}/stop",
 		"GET /api/v0/turns/{id}/diff", "GET /api/v0/workspaces/{id}/changes", "POST /api/v0/workspaces/{id}/apply",
 		"GET /api/v0/turns/{id}/calls/{call}", "GET /api/v0/turns/{id}/calls/{call}/pieces/{n}", "GET /api/v0/sessions/{id}/events"} {

@@ -35,6 +35,11 @@ type Store interface {
 type Snapshot struct {
 	Policy        Policy
 	PolicyVersion Version
+	// Providers are the person's custom OpenAI-compatible providers, by name,
+	// the access kinds a turn can use besides the built-in ones. A runner
+	// learns them here and injects them as its own providers, so a turn on
+	// one reaches the provider through the service's relay. Empty: none.
+	Providers []Provider
 	// Revision is the settings version: it moves up by one with every
 	// change of the settings. 0 for a store that keeps none, such as files.
 	Revision int64
@@ -80,7 +85,7 @@ func FromRunner(rs RunnerSettings) (Snapshot, error) {
 	if budget <= 0 || budget > 1 {
 		budget = p.HistoryBudget()
 	}
-	return Snapshot{Policy: p, PolicyVersion: rs.PermissionsVersion, Revision: rs.SettingsVersion, HistoryBudget: budget}, nil
+	return Snapshot{Policy: p, PolicyVersion: rs.PermissionsVersion, Revision: rs.SettingsVersion, HistoryBudget: budget, Providers: rs.Providers}, nil
 }
 
 // Version names one state of a setting: it changes whenever the setting does.

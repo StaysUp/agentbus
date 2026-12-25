@@ -308,6 +308,18 @@ type Config struct {
 	// their path (relay.go), each with its key (Upstream.Key) from Secrets.
 	// Nil: no relay.
 	Relay map[string]Upstream
+	// RelayAll is every relay upstream at the moment it is asked for, by
+	// name: the static ones and, when the control adds a provider while it
+	// runs, that provider's too (a named provider is an access kind and its
+	// own upstream, p-<name>, on to <url>/v1/...). Nil: Relay as it is, and
+	// RelayOf the entry of that name in it. Control builds RelayAll from its
+	// settings, so a provider added or removed takes effect for the next
+	// call. A test hands Relay and no RelayAll.
+	RelayAll func() map[string]Upstream
+	// RelayOf is one upstream by name, from RelayAll. Nil: the entry of that
+	// name in Relay. It is the lookup a call makes, so a call finds a
+	// provider as soon as the control added it.
+	RelayOf func(name string) (Upstream, bool)
 	// Secrets is control's secret store, which sends each relayed call with
 	// its key on it (credentials.Call). Nil: no call gets a key.
 	Secrets credentials.Store
@@ -352,7 +364,11 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Queue == nil || cfg.TurnKeys.zero() || cfg.EnrollToken == "" {
 		return nil, errors.New("server: a queue, the turn keys and the enrollment token are required")
 	}
-	for name, up := range cfg.Relay {
+	relays := cfg.Relay
+	if cfg.RelayAll != nil {
+		relays = cfg.RelayAll()
+	}
+	for name, up := range relays {
 		if len(up.Gateways) == 0 {
 			return nil, errors.New("server: the relay " + name + " has no gateway to record its calls")
 		}
@@ -919,7 +935,7 @@ func (s *Server) settingsNow() (settings.RunnerSettings, error) {
 		return snap, err
 	}
 	return settings.RunnerSettings{Permissions: got.Policy, PermissionsVersion: got.PolicyVersion,
-		SettingsVersion: got.Revision, Budget: got.HistoryBudget}, nil
+		SettingsVersion: got.Revision, Budget: got.HistoryBudget, Providers: got.Providers}, nil
 }
 
 // turnRules are the settings attempt a of runnerID's turn runs under, taken
