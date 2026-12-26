@@ -14,6 +14,7 @@ package jobs
 //     window: it walks ended turn jobs and appends any turn.ended still missing.
 
 import (
+	"math"
 	"time"
 
 	"github.com/staysup/agentbus/event"
@@ -125,7 +126,14 @@ const TurnEndedGrace = 5 * time.Second
 // safe as the backstop for the finisher's window and for ends that never reach
 // the finisher. atOrBefore is the finisher's head start (TurnEndedGrace).
 func RecordTurnEnds(q *queue.Queue, rec appender, after *queue.Job, atOrBefore time.Time, limit int) (int, *queue.Job, error) {
-	list, err := q.EndedTurns(after, atOrBefore, limit)
+	return recordTurnEnds(q, rec, after, atOrBefore, 0, math.MaxInt64, limit)
+}
+
+// recordTurnEnds is RecordTurnEnds with the ends numbered up to cleared past
+// their grace period whatever their times say, and none numbered above upTo
+// (TurnEnds).
+func recordTurnEnds(q *queue.Queue, rec appender, after *queue.Job, atOrBefore time.Time, cleared, upTo int64, limit int) (int, *queue.Job, error) {
+	list, err := q.EndedTurnsCleared(after, atOrBefore, cleared, limit)
 	if err != nil {
 		return 0, after, err
 	}
@@ -133,6 +141,9 @@ func RecordTurnEnds(q *queue.Queue, rec appender, after *queue.Job, atOrBefore t
 	last := after
 	for i := range list {
 		j := list[i]
+		if j.EndSeq > upTo {
+			break
+		}
 		stored, err := recordTurnEnded(rec, j, j.Result, queue.TurnState(j.State), j.Reason, endedAt(j))
 		if err != nil {
 			return n, last, err
@@ -143,4 +154,72 @@ func RecordTurnEnds(q *queue.Queue, rec appender, after *queue.Job, atOrBefore t
 		last = &list[i]
 	}
 	return n, last, nil
+}
+
+// TurnEnds is the sweep's walk over ended turn jobs (RecordTurnEnds), kept
+// from tick to tick. An end is past its grace period when its time says so,
+// or when this walk has known of its end number for TurnEndedGrace. The second
+// is measured in elapsed time, so a wall clock set back an hour holds the ends
+// before it, and every end after them, for the grace period and not the hour.
+//
+// It is in memory only: after a restart an end whose time is still to come
+// waits one more grace period. The zero value, with Now set, is ready to use.
+type TurnEnds struct {
+	// Now is the clock. Its times carry a monotonic reading, as time.Now's do
+	// and clock.Now's do not: elapsed time is read from it.
+	Now func() time.Time
+
+	start   time.Time  // the first tick, which elapsed time counts from
+	last    *queue.Job // the last end recorded
+	cleared int64      // ends numbered up to here are past their grace period
+	marks   []endMark  // ends still in it, oldest first
+}
+
+// endMark says every end numbered up to seq had happened by at, in elapsed time.
+type endMark struct {
+	seq int64
+	at  time.Duration
+}
+
+// Record is a tick: it records the next ends past their grace period, up to
+// limit, and returns how many it stored.
+func (e *TurnEnds) Record(q *queue.Queue, rec appender, limit int) (int, error) {
+	seq, now, at, err := e.look(q)
+	if err != nil {
+		return 0, err
+	}
+	return e.record(q, rec, seq, now, at, limit)
+}
+
+// look is what a tick goes by: the last end's number, then the wall time and
+// the elapsed time. The number is read before the clock: read after it, a job
+// that ended in between would be marked as ended earlier than it did, and
+// lose some grace.
+func (e *TurnEnds) look(q *queue.Queue) (seq int64, now time.Time, at time.Duration, err error) {
+	if seq, err = q.LastEnd(); err != nil {
+		return 0, time.Time{}, 0, err
+	}
+	now = e.Now()
+	if e.start.IsZero() {
+		e.start = now
+	}
+	return seq, now, now.Sub(e.start), nil
+}
+
+// record is Record at wall time now and elapsed time at, when the last end
+// was numbered seq. A later end waits for the next tick, whatever its time
+// says: the wall clock may have been set back since now.
+func (e *TurnEnds) record(q *queue.Queue, rec appender, seq int64, now time.Time, at time.Duration, limit int) (int, error) {
+	if seq > e.cleared && (len(e.marks) == 0 || seq > e.marks[len(e.marks)-1].seq) {
+		e.marks = append(e.marks, endMark{seq, at})
+	}
+	for len(e.marks) > 0 && at-e.marks[0].at >= TurnEndedGrace {
+		e.cleared, e.marks = e.marks[0].seq, e.marks[1:]
+	}
+	n, last, err := recordTurnEnds(q, rec, e.last, now.Add(-TurnEndedGrace), e.cleared, seq, limit)
+	if err != nil {
+		return n, err
+	}
+	e.last = last
+	return n, nil
 }

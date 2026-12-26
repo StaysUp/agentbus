@@ -74,6 +74,33 @@ func TestEndNumbersUseTheirIndex(t *testing.T) {
 	}
 }
 
+// The sweep reads the last turn's end number at every tick (LastEnd): from the
+// top of jobs_end_seq, in order, never every job.
+func TestLastEndUsesItsIndex(t *testing.T) {
+	q, _ := open(t)
+	rows, err := q.db.Query("EXPLAIN QUERY PLAN " + lastEndSQL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(plan, " | ")
+	if !strings.Contains(all, "SEARCH jobs USING INDEX jobs_end_seq ") || strings.Contains(all, "SCAN jobs") || strings.Contains(all, "TEMP B-TREE") {
+		t.Errorf("plan %q, want a search of jobs_end_seq, in order", all)
+	}
+}
+
 // The turn list's page reads the turns that ended before they started from
 // its own time on, by jobs_ended_created, never every job the queue ever
 // held, and needs no sort (2026-12-08: page 1 read all 3000 jobs of a test

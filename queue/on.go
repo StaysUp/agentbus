@@ -168,23 +168,31 @@ func (q *Queue) RegisterOn(team, event, subject, session, key string, maker Make
 	return o, nil
 }
 
-// EndedTurns lists turn and exec jobs that ended at or before atOrBefore, oldest end
-// first, from after (nil to start at the first), up to limit. The sweep's
+// EndedTurns lists turn and exec jobs in end-number order, from after (nil
+// to start at the first), up to limit. It stops before the first end later
+// than atOrBefore. The sweep's
 // reconciler (jobs.RecordTurnEnds) walks them to record each turn's end in the
 // record. atOrBefore is how the reconciler gives the finisher a head start: a
 // turn just ended is left to the finisher's own prompt turn.ended, and the
 // reconciler only backfills ends older than that window (and the ones the
-// finisher never writes: a lost runner, a cancel). The (ended, id) cursor is
-// stable because ended is set once, to a monotonic time, when a job ends.
+// finisher never writes: a lost runner, a cancel). EndSeq is the queue's
+// durable order: wall times can tie or move backward. An end still in its
+// grace period stops the page, so the cursor never passes one to revisit.
 func (q *Queue) EndedTurns(after *Job, atOrBefore time.Time, limit int) ([]Job, error) {
-	var ended int64
-	var id string
-	if after != nil && after.Ended != nil {
-		ended, id = nanos(*after.Ended), after.ID
+	return q.EndedTurnsCleared(after, atOrBefore, 0, limit)
+}
+
+// EndedTurnsCleared is EndedTurns where the ends numbered up to cleared are
+// past their grace period whatever their times say: a clock set back leaves
+// the ends before it with times still to come (jobs.TurnEnds).
+func (q *Queue) EndedTurnsCleared(after *Job, atOrBefore time.Time, cleared int64, limit int) ([]Job, error) {
+	var seq int64
+	if after != nil {
+		seq = after.EndSeq
 	}
 	rows, err := q.db.Query(`SELECT `+jobCols+` FROM jobs
-		WHERE kind IN (?, ?) AND ended IS NOT NULL AND ended <= ? AND (ended > ? OR (ended = ? AND id > ?)) AND NOT `+hiddenSQL+`
-		ORDER BY ended, id LIMIT ?`, KindTurn, KindExec, nanos(atOrBefore), ended, ended, id, limit)
+		WHERE kind IN (?, ?) AND ended IS NOT NULL AND end_seq > ? AND NOT `+hiddenSQL+`
+		ORDER BY end_seq LIMIT ?`, KindTurn, KindExec, seq, limit)
 	if err != nil {
 		return nil, fmt.Errorf("queue: list ended turns: %w", err)
 	}
@@ -195,9 +203,29 @@ func (q *Queue) EndedTurns(after *Job, atOrBefore time.Time, limit int) ([]Job, 
 		if err != nil {
 			return nil, fmt.Errorf("queue: list ended turns: %w", err)
 		}
+		if j.EndSeq > cleared && j.Ended.After(atOrBefore) {
+			break
+		}
 		out = append(out, j)
 	}
 	return out, rows.Err()
+}
+
+// lastEndSQL reads jobs_end_seq from its top down to the first job of the two
+// kinds (TestEndNumbersUseTheirIndex).
+const lastEndSQL = `SELECT COALESCE((SELECT end_seq FROM jobs INDEXED BY jobs_end_seq
+	WHERE end_seq IS NOT NULL AND kind IN ('` + KindTurn + `', '` + KindExec + `') ORDER BY end_seq DESC LIMIT 1), 0)`
+
+// LastEnd is the highest end number of the turn and exec jobs, 0 before the
+// first. Each of them that ends after it returns has a higher one: these jobs
+// are never removed. One of another kind may be (dropJobs), and its number is
+// then given again (endNumbers), so none of those counts.
+func (q *Queue) LastEnd() (int64, error) {
+	var seq int64
+	if err := q.rd.QueryRow(lastEndSQL).Scan(&seq); err != nil {
+		return 0, fmt.Errorf("queue: last end: %w", err)
+	}
+	return seq, nil
 }
 
 // onByKey reads the on idempotency key names, or ErrNotFound: the on it made,
