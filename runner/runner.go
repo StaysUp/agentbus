@@ -65,6 +65,13 @@ type Config struct {
 	Workdir string
 	// Settings are the policy a turn runs under. Nil: the defaults.
 	Settings settings.Store
+	// Providers, when set, is called at each turn's start with the providers
+	// of the settings the turn started under (settings.RunnerSettings.
+	// Providers): a runner injects them as its own providers and serves their
+	// /p/<name> gateways before the child is launched, so a turn on one reaches
+	// the provider through control's relay. Nil: the runner serves none (a
+	// build without provider support, or a test that does not set it).
+	Providers func([]settings.Provider)
 	// StateFile keeps the runner's id and token across restarts, so a
 	// session's later jobs still find the runner that holds its worktree.
 	// Empty enrolls a new runner on every start.
@@ -1816,6 +1823,12 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	// the runner applies it, never decides it (request).
 	at.a.HomeLogin = st.Attempt.HomeLogin
 	at.settings = st.Settings
+	if r.cfg.Providers != nil && st.Settings != nil {
+		// The turn's providers: the child may name them, and the runner
+		// serves their /p/<name> gateways to control's relay before it
+		// launches the agent (a runner learns the list every turn).
+		r.cfg.Providers(st.Settings.Providers)
+	}
 	at.agent = st.Agent
 	if st.AgentNames != nil {
 		r.namesMu.Lock()

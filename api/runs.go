@@ -248,6 +248,19 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 	}
 	a.withAgent(&spec, ag)
 	spec.TimeLimit = timeLimit
+	// An access that is not a built-in (subscription, openrouter, api) must be
+	// a custom provider control keeps: one that was deleted is refused here,
+	// before the key is used, with the same words DELETE /api/v0/providers
+	// answers. Control's list has the providers it was given (cmd injects them
+	// from the settings), so this reads what a turn can really use.
+	switch spec.Access {
+	case "", harness.Subscription, harness.OpenRouter, harness.API, harness.None:
+	default:
+		if _, ok := harness.ProviderOf(spec.Access); !ok {
+			writeError(w, http.StatusBadRequest, "no such provider: "+spec.Access)
+			return
+		}
+	}
 	if spec.Model == "" {
 		spec.AgentModel = ag.Model
 	}

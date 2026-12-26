@@ -1045,7 +1045,7 @@ var routes = slices.Concat([]route{
 			"The key it trades for acts with the key that makes the code. It is at permissions, for an API key and a turn alike. agentbus open does not call this: it asks the service through its socket in the data folder, which only the person's OS user can open, with a proof read from the data folder that no turn in the box can read, and which needs no key, so the person gets back in with every key revoked. A Copy turn's token gets 403, since the code trades for an API key; a Direct turn may make one, as it may make a key. Each code made is recorded as a signin.code_made event, never the code. No body is read.",
 		replies: []reply{ok(200, SignInCode{}, "The new code."), badRequest},
 		serve:   plain((*API).newSignInCode)},
-}, packageRoutes, commandRoutes, updateRoutes, runnerRoutes, settingsRoutes, subscriptionRoutes, keyRoutes(), secretRoutes, integrationRoutes, integrationHTTPRoutes, apiKeyRoutes, []route{modelsRoute})
+}, packageRoutes, commandRoutes, updateRoutes, runnerRoutes, settingsRoutes, subscriptionRoutes, keyRoutes(), secretRoutes, integrationRoutes, integrationHTTPRoutes, providerRoutes, apiKeyRoutes, []route{modelsRoute})
 
 // wholePaths are the routes' paths that hold no parameter.
 var wholePaths = map[string]bool{}

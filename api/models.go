@@ -21,7 +21,7 @@ import (
 // ModelList is the answer to GET /api/v0/harnesses/{id}/models.
 type ModelList struct {
 	Harness string `json:"harness" doc:"The harness."`
-	Access  string `json:"access" doc:"The access: subscription, openrouter, api or a provider (xai)."`
+	Access  string `json:"access" doc:"The access: subscription, openrouter, api, a provider (xai) or a custom provider's name."`
 	models.List
 }
 
@@ -58,10 +58,11 @@ var modelsRoute = route{method: "GET", path: "/api/v0/harnesses/{id}/models", op
 		"access api: the vendor's list-models call, made by control with the key, the secret model/<name> (sent by the secret store, which control never reads it from); for agy, whose --model takes only the models agy knows, not the Gemini API's whole list, " +
 		"agy's own agy models instead, run unmodified on control in a clean home of its own with the Gemini provider and a placeholder key, which makes no call. " +
 		"access xai (a provider): the models AgentBus offers first for it (source fixed), with no call; any other xAI model id is accepted. " +
+		"access <provider> (a custom provider, PUT /api/v0/providers/{name}): the models its base URL's /v1/models answers, read by control with the provider's key (the secret model/<name>, optional: none is sent when it is not set) and cached under provider/<name>, or the models the person listed for the provider when that cannot be read; any other id is accepted. " +
 		"No subscription's own endpoint is called by AgentBus. A fetched list is kept with the time it was fetched and fetched again at most once an hour, or now with refresh=true; refresh changes nothing for a runner's report or a fixed list. " +
 		"The route is a read; the vendor call it makes is the action refreshModels, at level write, so a token that may not start turns gets the list kept, or none, and no call. " +
 		"An agent may still name a model the list lacks, and one that names none uses the tool's own default.",
-	query: []param{{name: "access", required: true, doc: "subscription, openrouter, api or a provider (xai). Required."},
+	query: []param{{name: "access", required: true, doc: "subscription, openrouter, api, a provider (xai) or a custom provider's name. Required."},
 		{name: "refresh", doc: "true fetches the list again now, rather than the one kept within the hour. A plan's list comes from the runners' reports or a fixed list, which refresh does not change."}},
 	replies: []reply{ok(200, ModelList{}, "The models, or none with why."), fail(400, "No access was named."), fail(404, "No such harness, or it offers no such access.")},
 	serve:   (*API).listModels}
@@ -154,8 +155,8 @@ func (a *API) modelList(ctx context.Context, h harness.Harness, access string, f
 		}
 		// OpenRouter's list needs no key: with none set it is read
 		// without one.
-		do, ok := src.withKey(client, credentials.AccessOpenRouter, "", src.OpenRouterBase)
-		if !ok {
+		do, ok, err := src.withKey(client, credentials.AccessOpenRouter, "", src.OpenRouterBase)
+		if err != nil || !ok {
 			do = client.Do
 		}
 		return f.get(src.Cache, "openrouter", models.FromAPI, func() ([]models.Model, error) {
@@ -163,6 +164,20 @@ func (a *API) modelList(ctx context.Context, h harness.Harness, access string, f
 		})
 	case agents.API:
 		return a.apiKeyModels(ctx, client, h, f)
+	}
+	// A custom provider (an injected provider, harness.ExtraProviderOf): the
+	// models control reads from its base URL's /v1/models with the provider's
+	// key (the secret model/<name>, optional: none is sent when it is not
+	// set), cached under provider/<name> and fetched again at most once an hour
+	// or with refresh. A list that cannot be read keeps the models the person
+	// listed for the provider, and any other id is still accepted. A key that
+	// is not set sends no credential at all.
+	if p, ok := harness.ExtraProviderOf(access); ok {
+		list := providerModels(ctx, src, client, p, f)
+		if len(list.Models) == 0 && list.Error != "" && len(p.Models) > 0 {
+			return models.Fixed(p.Models)
+		}
+		return list
 	}
 	// A provider: the models it offers first (harness.Providers); any other
 	// id is accepted.
@@ -222,8 +237,8 @@ func (a *API) apiKeyModels(ctx context.Context, client *http.Client, h harness.H
 	if k == nil || src.APIBase[k.Name] == "" || src.Secrets == nil {
 		return none("this service lists no models for " + info.Label + " on an API key")
 	}
-	do, ok := src.withKey(client, k.Name, k.Header, src.APIBase[k.Name])
-	if !ok {
+	do, ok, err := src.withKey(client, k.Name, k.Header, src.APIBase[k.Name])
+	if err != nil || !ok {
 		return none("set your " + k.Label + " as the secret model/" + k.Name + " (PUT /api/v0/secrets/model/" + k.Name + ")")
 	}
 	if _, own := h.(harness.KeyModelLister); own {
@@ -255,14 +270,24 @@ func (a *API) apiKeyModels(ctx context.Context, client *http.Client, h harness.H
 // header ("" for a bearer), through the store: the call goes once, to base's
 // host only, and follows no redirect, so the key goes nowhere else. Not ok:
 // no key is set, or it cannot be read.
-func (src *ModelSources) withKey(client *http.Client, name, header, base string) (models.Do, bool) {
+func (src *ModelSources) withKey(client *http.Client, name, header, base string) (models.Do, bool, error) {
 	n, err := credentials.ModelKey(name)
-	u, uerr := url.Parse(base)
-	if err != nil || uerr != nil || u.Host == "" || src.Secrets == nil {
-		return nil, false
+	if err != nil {
+		return nil, false, err
 	}
-	if st, err := src.Secrets.Status(n); err != nil || !st.Set {
-		return nil, false
+	u, uerr := url.Parse(base)
+	if uerr != nil || u.Host == "" {
+		return nil, false, uerr
+	}
+	if src.Secrets == nil {
+		return nil, false, nil
+	}
+	st, err := src.Secrets.Status(n)
+	if err != nil {
+		return nil, false, err
+	}
+	if !st.Set {
+		return nil, false, nil
 	}
 	// The store sends through a Sender of its own, never the client's
 	// transport. The request's context bounds the call: the list route's
@@ -281,10 +306,29 @@ func (src *ModelSources) withKey(client *http.Client, name, header, base string)
 			return nil, models.ErrUnreachable
 		}
 		return resp, nil
-	}, true
+	}, true, nil
 }
 
-// keyModels is the cache key of the list fetched with the key named name.
+// providerModels is the list a custom provider offers: the models control
+// reads from <url>/v1/models with the provider's key (the secret model/<name>,
+// optional: none when it is not set), cached under provider/<name> and fetched
+// again at most once an hour or with refresh. The caller falls back to the
+// provider's stored models when this comes back with none and an error.
+func providerModels(ctx context.Context, src *ModelSources, client *http.Client, p harness.Provider, f fetchAs) models.List {
+	do, ok, err := src.withKey(client, p.Key, "", p.URL)
+	if err != nil {
+		// Unreadable or unusable credential: return a model-list error
+		// instead of falling back to an anonymous request.
+		return models.List{Models: []models.Model{}, Source: models.FromAPI, Error: "the provider's key could not be read"}
+	}
+	if !ok {
+		// Secret confirmed absent: read without a credential.
+		do = client.Do
+	}
+	return f.get(src.Cache, "provider/"+p.Name, models.FromAPI, func() ([]models.Model, error) {
+		return models.OpenAI(ctx, do, p.URL)
+	})
+}
 func keyModels(name string) string {
 	if name == credentials.AccessOpenRouter {
 		return "openrouter"
@@ -292,10 +336,13 @@ func keyModels(name string) string {
 	return "key/" + name
 }
 
-// forgetModels drops the list fetched with the key named name: it was
-// replaced or removed.
+// forgetModels drops the lists fetched with the key named name: it was
+// replaced or removed. name keys an api-key list under key/<name>, and, when
+// a provider holds that key, its model list under provider/<name>. Clear
+// both so a provider whose key changed reads its list again.
 func (a *API) forgetModels(name string) {
 	if a.cfg.Models != nil && a.cfg.Models.Cache != nil {
 		a.cfg.Models.Cache.Forget(keyModels(name))
+		a.cfg.Models.Cache.Forget("provider/" + name)
 	}
 }

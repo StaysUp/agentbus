@@ -1,0 +1,1 @@
+- **Custom OpenAI-compatible providers**: add named providers (such as `ollama` or `lmstudio`) under Settings, each an access kind an OpenCode agent can name like `xai`, with its base URL, optional key and optional model list; PUT also sets the key as the secret `model/<name>`. Control's relay adds the key and records the call, and the agent never holds it.

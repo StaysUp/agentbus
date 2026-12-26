@@ -249,8 +249,9 @@ func New(upstream *url.URL, a adapter.Adapter, sink event.Sink) *Gateway {
 				}
 				// Send puts the credential on the copy it sends: the
 				// agent's stand-in goes here, so nothing on its way carries
-				// it.
-				if rl != nil && rl.Send != nil {
+				// it. A relayed call that goes with no credential at all
+				// takes the stand-in off too.
+				if rl != nil && (rl.Send != nil || rl.NoCredential) {
 					for _, h := range credentialHeaders {
 						r.Out.Header.Del(h)
 					}
