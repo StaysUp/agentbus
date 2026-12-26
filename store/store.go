@@ -169,6 +169,11 @@ type Store struct {
 	idx *indexer
 	// idxStopped: Close has stopped the feeder; none starts after.
 	idxStopped bool
+	// placeBounds bound the feeder's batches and a search's walk of the
+	// places (searchplaces.go); a test makes them small.
+	placeBounds placeBounds
+	// placesTo, under mu, is the seq the places were last seen filled to.
+	placesTo int64
 	// pieceRead, when set, is told of each piece Search reads: a test's
 	// hook, to see which pieces the search index let it skip.
 	pieceRead func(hash string)
@@ -261,7 +266,7 @@ func OpenReadOnly(path string) (*Store, error) {
 		return nil, fmt.Errorf("store: open %s read-only: %w", path, err)
 	}
 	r.SetMaxOpenConns(4)
-	return &Store{r: r, w: r, subs: map[chan struct{}]struct{}{}}, nil
+	return &Store{r: r, w: r, subs: map[chan struct{}]struct{}{}, placeBounds: searchPlaceBounds}, nil
 }
 
 func openLocked(path string) (*Store, error) {
@@ -276,7 +281,7 @@ func openLocked(path string) (*Store, error) {
 		return nil, fmt.Errorf("store: open: %w", err)
 	}
 	w.SetMaxOpenConns(1)
-	s := &Store{w: w, subs: map[chan struct{}]struct{}{}}
+	s := &Store{w: w, subs: map[chan struct{}]struct{}{}, placeBounds: searchPlaceBounds}
 	if err := s.init(); err != nil {
 		_ = w.Close()
 		return nil, err
@@ -694,6 +699,9 @@ func (s *Store) appendIn(x execer, e event.Event) (out event.Event, stored bool,
 // notify signals each reader after a write.
 func (s *Store) notify() {
 	s.committed.Store(s.last)
+	if s.last-s.placesTo >= placeWakeEvents {
+		s.wakeIndex()
+	}
 	for ch := range s.subs {
 		select {
 		case ch <- struct{}{}:
