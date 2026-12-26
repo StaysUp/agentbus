@@ -40,7 +40,8 @@ type LocalCall struct {
 type LocalAnswer struct {
 	Text    string          `json:"text,omitempty" doc:"The tool's answer, as text."`
 	IsError bool            `json:"is_error,omitempty" doc:"The tool answered with an error."`
-	Tools   json.RawMessage `json:"tools,omitempty" doc:"For a read of its tools: the tools the server listed, as MCP writes them."`
+	Tools   json.RawMessage `json:"tools,omitempty" doc:"For a read of its tools: the tools the server listed, as MCP writes them, each with its name, description, input schema and hints."`
+	Refused []string        `json:"refused,omitempty" doc:"The names of the tools whose description or input schema holds a credential the runner knows. Its entry in tools has neither."`
 	Status  int             `json:"status,omitempty" doc:"The HTTP status of the server's last answer."`
 	Bytes   int64           `json:"bytes,omitempty" doc:"The bytes the server sent."`
 	Failed  string          `json:"failed,omitempty" doc:"Why there is no answer: no_answer, refused, too_large, unreadable, ended, not_local or not_delivered. Control words it."`
@@ -102,7 +103,11 @@ func (e *Edge) callLocal(ctx context.Context, rec Record, tool string, args map[
 		return LocalAnswer{}, err
 	}
 	// The limit is control's own too, whatever the runner sent.
-	if ans.Failed == "" && len(ans.Text) > MaxMCPAnswer {
+	size := len(ans.Text) + len(ans.Tools)
+	for _, name := range ans.Refused {
+		size += len(name) + len(`"",`) // as JSON holds it, so an empty one counts
+	}
+	if ans.Failed == "" && size > MaxMCPAnswer {
 		ans.Failed = LocalTooLarge
 	}
 	if ans.Failed != "" {
@@ -128,11 +133,38 @@ func (e *Edge) localTools(ctx context.Context, rec Record) (Listed, error) {
 			listed[t.Name] = t
 		}
 	}
-	return fill(rec, listed, l), nil
+	return fill(rec, listed, ans.Refused, l), nil
+}
+
+// localList is what a runner sends control of the tools its local server
+// listed: of each, only what control reads (fill). Control does not know this
+// machine's credentials, so the check a remote server's tools get on control
+// (heldIn) is made here: a tool that holds one goes with its name and hints
+// alone, and refused names it. One whose name holds one, or looks like one, is
+// left out, as control leaves it out of the record (unoffered).
+func localList(listed []*mcp.Tool) (tools []*mcp.Tool, refused []string) {
+	tools = []*mcp.Tool{}
+	for _, t := range listed {
+		if redact.String(t.Name) != t.Name { // Known too
+			continue
+		}
+		out := &mcp.Tool{Name: t.Name}
+		if a := t.Annotations; a != nil {
+			out.Annotations = &mcp.ToolAnnotations{ReadOnlyHint: a.ReadOnlyHint, DestructiveHint: a.DestructiveHint, IdempotentHint: a.IdempotentHint, OpenWorldHint: a.OpenWorldHint}
+		}
+		if schema, held := heldIn(t); held {
+			refused = append(refused, t.Name)
+		} else {
+			out.Description, out.InputSchema = redact.String(t.Description), json.RawMessage(schema)
+		}
+		tools = append(tools, out)
+	}
+	return tools, refused
 }
 
 // RunLocal makes call on this machine's loopback: a runner's part. version names
-// AgentBus in the User-Agent.
+// AgentBus in the User-Agent. ctx's end is the end of all of the call, its
+// session's end with it (carrier.ends): nothing is sent after it.
 func RunLocal(ctx context.Context, version string, call LocalCall) LocalAnswer {
 	u, err := url.Parse(call.Endpoint)
 	if err != nil || !localAddress(call.Endpoint) {
@@ -140,7 +172,7 @@ func RunLocal(ctx context.Context, version string, call LocalCall) LocalAnswer {
 	}
 	via := &localVia{url: *u, t: &http.Transport{DialContext: dialLoopback}}
 	defer via.t.CloseIdleConnections()
-	c := &carrier{edge: &Edge{Version: version}, open: true, local: via, host: u.Host, headers: call.Headers, limit: MaxMCPAnswer}
+	c := &carrier{edge: &Edge{Version: version}, open: true, local: via, host: u.Host, headers: call.Headers, limit: MaxMCPAnswer, ends: ctx}
 	ended := func(a LocalAnswer, err error) LocalAnswer {
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -156,18 +188,19 @@ func RunLocal(ctx context.Context, version string, call LocalCall) LocalAnswer {
 	}
 	defer s.Close()
 	if call.Tool == "" {
-		tools := []*mcp.Tool{}
+		var listed []*mcp.Tool
 		for t, err := range s.Tools(ctx, nil) {
 			if err != nil {
 				return ended(LocalAnswer{}, err)
 			}
-			tools = append(tools, t)
+			listed = append(listed, t)
 		}
+		tools, refused := localList(listed)
 		b, err := json.Marshal(tools)
 		if err != nil {
 			return ended(LocalAnswer{Failed: LocalUnreadable}, nil)
 		}
-		return ended(LocalAnswer{Tools: b}, nil)
+		return ended(LocalAnswer{Tools: b, Refused: refused}, nil)
 	}
 	args := call.Args
 	if args == nil {

@@ -482,6 +482,102 @@ func TestWhatIsLeftIsTold(t *testing.T) {
 	}
 }
 
+// Where one key of a chain does not let an agent run with no box, no key of that
+// chain is changed for it: a key made wider would give more to all below it, for an
+// agent that gets nothing by it. Every key in the way is named.
+func TestAChainIsWidenedWholeOrNotAtAll(t *testing.T) {
+	t.Parallel()
+	const above, below, own = `{"forbid":[{"action":"permissions"}]}`, `{"allow":[{"action":"read"},{"action":"write"}]}`, `{"forbid":[{"action":"permissions"},{"action":"send"}]}`
+	for name, c := range map[string]struct {
+		strict, ops, own string
+		blocks           []string // the keys that name the box or cannot be read
+	}{
+		"every key can":                       {above, below, own, nil},
+		"a forbid of box in the middle":       {above, `{"forbid":[{"action":"box"}]}`, own, []string{"ops"}},
+		"a forbid of box at the top":          {`{"forbid":[{"action":"box"}]}`, below, own, []string{"strict"}},
+		"a forbid of box on the agent's own":  {above, below, `{"forbid":[{"action":"box"}]}`, []string{"own"}},
+		"an allow that leaves box out":        {above, `{"allow":[{"action":"permissions","except":["box"]}]}`, own, []string{"ops"}},
+		"one key with both":                   {above, `{"forbid":[{"action":"permissions"},{"action":"box"}]}`, own, []string{"ops"}},
+		"one key with an allow and a forbid":  {above, `{"allow":[{"action":"read"}],"forbid":[{"action":"box"}]}`, own, []string{"ops"}},
+		"a key that cannot be read":           {above, `not lines`, own, []string{"ops"}},
+		"the agent's own that cannot be read": {above, below, `not lines`, []string{"own"}},
+		"two keys":                            {`{"forbid":[{"action":"box"}]}`, `not lines`, own, []string{"strict", "ops"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			home, fx := folder073(t)
+			ids := map[string]string{"strict": fx.Keys["strict"], "ops": fx.Keys["ops"], "own": keyOf(t, home, fx, "Chained")}
+			was := map[string]string{"strict": c.strict, "ops": c.ops, "own": c.own}
+			versions := map[string]string{}
+			for k, id := range ids {
+				change(t, home, "jobs.db", `UPDATE api_keys SET policy = ? WHERE id = ?`, was[k], id)
+				versions[k] = one(t, home, `SELECT version FROM api_keys WHERE id = ?`, id)
+			}
+			said := upgraded(t, home)
+			if d := noBoxOf(chains(t, home)[ids["own"]]); d.Allow != (c.blocks == nil) {
+				t.Errorf("with no box: %v (%s)", d.Allow, d.Rule)
+			}
+			for k, id := range ids {
+				got, v := one(t, home, `SELECT policy FROM api_keys WHERE id = ?`, id), one(t, home, `SELECT version FROM api_keys WHERE id = ?`, id)
+				if same := got == was[k] && v == versions[k]; same != (c.blocks != nil) {
+					t.Errorf("%s was %s and is %s, version %s then %s", k, was[k], got, versions[k], v)
+				}
+				if told := strings.Contains(said, "Key "+id+" ("); c.blocks == nil && !told {
+					t.Errorf("not told that %s changed:\n%s", k, said)
+				}
+			}
+			// The first of them is the one the refusal names, with how to change it.
+			if c.blocks != nil && !strings.Contains(said, "PATCH /api/v0/keys/"+ids[c.blocks[0]]+" ") {
+				t.Errorf("not told to change %s:\n%s", c.blocks[0], said)
+			}
+			for _, line := range strings.Split(said, "\n") {
+				if !strings.Contains(line, "(Chained) asks for no box") {
+					continue
+				}
+				// Each key without the line has to be changed for the agent to run.
+				for k, id := range ids {
+					if !strings.Contains(line, id) {
+						t.Errorf("%s is in the way and not named: %s", k, line)
+					}
+				}
+				return
+			}
+			if c.blocks != nil {
+				t.Errorf("not told:\n%s", said)
+			}
+		})
+	}
+}
+
+// Two agents below one key, one of them held back by a key of its own: the shared key
+// is changed for the other, whichever comes first, and the text names only what is
+// still in the way.
+func TestAKeyTwoAgentsShare(t *testing.T) {
+	t.Parallel()
+	for _, order := range []string{"0", "1000"} { // Chained first, then last
+		home, fx := folder073(t)
+		strict, ops, lead := fx.Keys["strict"], fx.Keys["ops"], keyOf(t, home, fx, "Lead")
+		change(t, home, "jobs.db", `UPDATE api_keys SET made_by = ? WHERE id = ?`, strict, lead)
+		change(t, home, "jobs.db", `UPDATE api_keys SET policy = '{"forbid":[{"action":"box"}]}' WHERE id = ?`, ops)
+		change(t, home, "jobs.db", `UPDATE agents SET ord = ? WHERE id = ?`, order, fx.Agents["Chained"])
+		said := upgraded(t, home)
+		after := chains(t, home)
+		if !noBoxOf(after[lead]).Allow || noBoxOf(after[keyOf(t, home, fx, "Chained")]).Allow {
+			t.Errorf("order %s: Lead may not run with no box, or Chained may", order)
+		}
+		if got := one(t, home, `SELECT policy FROM api_keys WHERE id = ?`, strict); got != `{"forbid":[{"action":"permissions","except":["box"]}]}` {
+			t.Errorf("order %s: the shared key holds %s", order, got)
+		}
+		i := strings.Index(said, "(Chained) asks for no box")
+		if i < 0 {
+			t.Fatalf("order %s: not told:\n%s", order, said)
+		}
+		if line, _, _ := strings.Cut(said[i:], "\n"); !strings.Contains(line, ops) || strings.Contains(line, strict) {
+			t.Errorf("order %s: it says %s", order, line)
+		}
+	}
+}
+
 // A turn that waits, or whose on still delivers, goes on with no box when 0.7.3
 // ran it with none. One in a copy does not, and one that is over is left.
 func TestTurnsOf073GoOnWithNoBox(t *testing.T) {

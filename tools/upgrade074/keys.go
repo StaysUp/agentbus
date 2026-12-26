@@ -150,10 +150,12 @@ func (u *upgrade) copyAgents(said *strings.Builder) {
 
 // noBox lets each agent that ran with no box go on so: the Direct ones, and
 // each harness a turn names by itself. Every key above one, from the root down,
-// must let it. What still does not is a line that names the box, the person's
-// own.
+// must let it, so they change together or not at all: where one still does not,
+// by a line of the person's own that names the box or because its lines cannot
+// be read, none of them is changed for that agent.
 func (u *upgrade) noBox(said *strings.Builder) {
-	n, changed := 0, map[*key]bool{}
+	n := 0
+	var left []func() // told last, once every key is as it is to be
 	for _, a := range u.agents {
 		if a.state != agentrow.BuiltIn && (a.state != agentrow.Saved || a.mode != policy.Direct) {
 			continue
@@ -167,19 +169,40 @@ func (u *upgrade) noBox(said *strings.Builder) {
 			fmt.Fprintf(said, "%s has a key that ended, so it runs no turn. Its key was left as it is.\n", what)
 			continue
 		}
-		for _, k := range chain {
-			if k.lines != nil && letBox(k.lines) && !changed[k] {
-				changed[k] = true
-				fmt.Fprintf(said, "Key %s lets an agent run with no box now, since %s ran so.\n", k, strings.ToLower(what[:1])+what[1:])
+		// Tried on copies of the lines first.
+		tried, wider := links(chain), map[*key]*policy.Spec{}
+		for i, k := range chain {
+			if k.lines == nil {
+				continue
+			}
+			if lines := k.lines.Clone(); letBox(&lines) {
+				tried[i].Spec, wider[k] = &lines, &lines
 			}
 		}
-		if d := policy.Decide(links(chain), policy.BoxAsk()); !d.Allow {
-			fmt.Fprintf(said, "%s asks for no box, as it ran before, and a key does not let it: %s. This was left as it is. Its turns in your folder itself end failed until you change that key (%s) or take box: none off the agent.\n", what, d.Rule, patch(d.Key))
+		if d := policy.Decide(tried, policy.BoxAsk()); !d.Allow {
+			left = append(left, func() {
+				fmt.Fprintf(said, "%s asks for no box, as it ran before, and a key does not let it: %s. This was left as it is. Its turns in your folder itself end failed until you change that key (%s) or take box: none off the agent.", what, d.Rule, patch(d.Key))
+				for _, l := range links(chain) {
+					if l.Key != d.Key && !policy.Decide([]policy.Link{l}, policy.BoxAsk()).Allow {
+						fmt.Fprintf(said, " Key %s does not let it either: change it too.", u.byID[l.Key])
+					}
+				}
+				said.WriteByte('\n')
+			})
 			continue
+		}
+		for _, k := range chain {
+			if lines := wider[k]; lines != nil {
+				k.lines = lines
+				fmt.Fprintf(said, "Key %s lets an agent run with no box now, since %s ran so.\n", k, strings.ToLower(what[:1])+what[1:])
+			}
 		}
 		if a.state == agentrow.Saved {
 			n++
 		}
+	}
+	for _, tell := range left {
+		tell()
 	}
 	if n > 0 {
 		fmt.Fprintf(said, "%d Direct agents ask for no box, and run as before.\n", n)

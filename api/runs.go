@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"time"
 
@@ -251,16 +252,17 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		spec.AgentModel = ag.Model
 	}
 	// A session whose turn runs takes the next one too: its job waits in the
-	// queue behind the turns before it. A session the record shows open with no
-	// job of this queue behind it (a turn this service did not start) cannot be
-	// waited for, so it is refused, before the key is used; a retry of a known
-	// key goes on to the queue, which returns its job.
-	c, err := a.cfg.Store.Continuation(body.Session)
+	// queue behind the turns before it. A turn the record shows open that is no
+	// job of this queue (a turn this service did not start) cannot be waited for,
+	// so the next is refused, before the key is used, unless a turn of this queue
+	// waits or runs in the session: then it waits behind that one. A retry of a
+	// known key goes on to the queue, which returns its job.
+	foreign, err := a.foreignTurnOpen(body.Session)
 	if err != nil {
 		a.internal(w)
 		return
 	}
-	if c.Open {
+	if foreign {
 		busy, err := a.cfg.Queue.SessionHasWork(queue.DefaultTeam, body.Session)
 		if err != nil {
 			a.internal(w)
@@ -288,6 +290,29 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 	// that have not ended, as a delivered result does.
 	job, created, err := a.cfg.Queue.CreateAskedTurn(queue.DefaultTeam, k, spec, links)
 	a.answerQueued(w, r, job, created, err)
+}
+
+// foreignTurnOpen says whether the record shows a run of session open whose turn
+// is no turn job of this queue in that session. Whose turn it is never changes, so the answer does not
+// hang on when the two are read. Whether the turn's job has ended does: a job ends
+// in the queue and its runs end in the record at two moments, and a turn that was
+// ending then read as one nobody could wait for (2026-12-25). A turn of this queue
+// needs no check here: its open runs are closed in the record before its job ends
+// (jobs.closeOpenRuns), or, its runner lost, before the next turn is handed out
+// (jobs.closedLost).
+func (a *API) foreignTurnOpen(session string) (bool, error) {
+	turns, err := a.cfg.Store.OpenTurns(session)
+	if err != nil || len(turns) == 0 {
+		return false, err
+	}
+	ours, err := a.cfg.Queue.JobsByTurns(queue.DefaultTeam, turns)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(turns, func(t string) bool {
+		j, ok := ours[t]
+		return !ok || j.Kind != queue.KindTurn || j.Session != session
+	}), nil
 }
 
 // answerQueued answers a turn's job write: its refusal, or the turn.

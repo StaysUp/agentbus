@@ -1250,6 +1250,29 @@ func (s *Store) OpenHoldsOfTurn(turn string) ([]OpenHold, error) {
 	return out, rows.Err()
 }
 
+// OpenTurns lists the turns of session's holds opened and not closed, one for
+// each hold: "" for a run.started that named no turn.
+func (s *Store) OpenTurns(session string) ([]string, error) {
+	rows, err := s.r.Query(`SELECT MAX(turn) FROM events
+		WHERE session = ? AND kind IN ('run.started', 'run.ended')
+		GROUP BY json_extract(data, '$.hold')
+		HAVING SUM(kind = 'run.started') > 0 AND SUM(kind = 'run.ended') = 0
+		ORDER BY MIN(seq)`, session)
+	if err != nil {
+		return nil, fmt.Errorf("store: read holds: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var turn sql.NullString
+		if err := rows.Scan(&turn); err != nil {
+			return nil, fmt.Errorf("store: read holds: %w", err)
+		}
+		out = append(out, turn.String)
+	}
+	return out, rows.Err()
+}
+
 // runsStartedSQL lists the turns of the run.started events stored after one
 // seq and up to another: a search of events_kind, only the runs started
 // between the two (TestRunsStartedBetweenUsesItsIndex).
