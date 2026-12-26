@@ -80,8 +80,8 @@ ships in 0.7.3.
 - **Three settings stay and have no route:** `home_files`, the history budget
   and the minutes before a copy is put away. They keep the values you set. To
   change one, do it before you upgrade.
-- **Upgrade when no turn runs.** A call that waits for you at that moment is
-  refused. Old approvals in the record can still be read.
+- **Upgrade when no turn runs.** The upgrade refuses while a turn or a command
+  runs. Old approvals in the record can still be read.
 - **The cost cap, the idle days and the instructions text left Settings.** No
   cost stops work now: `GET /api/v0/costs` says what it cost. No session is
   archived by itself: you archive one. What you want an agent to be told is its
@@ -140,7 +140,7 @@ ships in 0.7.3.
 - **The way back.** The upgrade first copies `jobs.db` beside itself and prints
   the copy's name. Stop agentbus. Move `jobs.db` out of the folder, and
   `jobs.db-wal` and `jobs.db-shm` if they are there. Copy the copy to `jobs.db`,
-  and start 0.7.3. What you did since the upgrade is not in it.
+  and start 0.7.3 here and on every runner. What you did since the upgrade is not in it.
 
 ### Added
 
@@ -172,7 +172,9 @@ ships in 0.7.3.
 
 ### Fixed
 
-- The total of `GET /api/v0/costs` says it is incomplete (`cost_complete` is
+- **Antigravity's own reports on background tasks** no longer read as a message
+  from you.
+- **The total of `GET /api/v0/costs` says it is incomplete** (`cost_complete` is
   false) when a session lost every reply it had in the range. It read as a
   complete total before, `$0` when no other session had a call.
 - **A push that breaks half way is recorded as broken.** When a turn's git went
