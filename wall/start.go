@@ -52,7 +52,8 @@ var self, selfErr = os.Executable()
 // and nothing runs.
 //
 // The variables held while the wall's own Node.js started (Environ) are
-// given back to the command as they were set (CommandEnv).
+// given back to the command as they were set (CommandEnv). On Linux git is
+// told to ignore the names the wall itself put in the folder (ignoreInGit).
 func Start(args []string) {
 	os.Exit(start(args, os.Environ(), takeOutput, syscall.Exec))
 }
@@ -122,7 +123,11 @@ func start(args, env []string, take func() error, execve func(string, []string, 
 		}
 		path = found
 	}
-	err := execve(path, args, CommandEnv(env))
+	env = CommandEnv(env)
+	if dir, err := os.Getwd(); err == nil {
+		env = ignoreInGit(env, dir, placeholders(dir))
+	}
+	err := execve(path, args, env)
 	os.Stderr.WriteString(notStarted)
 	if errors.Is(err, syscall.ENOENT) {
 		return 127
