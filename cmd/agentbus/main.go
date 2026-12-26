@@ -1659,16 +1659,20 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 					}
 					return queue.DeliverTo{Workspace: w.ID, FolderRef: w.FolderRef, Folders: api.Places(w), Machine: w.Machine, Isolate: w.Sandbox, Fork: api.ForkOf(w), Asked: w.Asked}, true, nil
 				}
-				if n, err := s.queue.FireOns(queue.DefaultTeam, s.store.Ended, deliverTo, name, s.deliveredAgent); err != nil {
+				n, err := s.queue.FireOns(queue.DefaultTeam, s.store.Ended, deliverTo, name, s.deliveredAgent)
+				if err != nil {
 					svcLog.Printf("queue.fire_ons_failed")
-				} else if n > 0 {
+				}
+				if n > 0 {
 					svcLog.Printf("queue.results_delivered n=%d", n)
 				}
 				// An on over a session: each of its turns that ended since
 				// the on's cursor delivers its reply (queue/watchon.go).
-				if n, err := s.queue.FireWatchOns(queue.DefaultTeam, s.recordEvents, deliverTo, name, s.deliveredAgent); err != nil {
+				n, err = s.queue.FireWatchOns(queue.DefaultTeam, s.recordEvents, deliverTo, name, s.deliveredAgent)
+				if err != nil {
 					svcLog.Printf("queue.fire_watch_ons_failed")
-				} else if n > 0 {
+				}
+				if n > 0 {
 					svcLog.Printf("queue.results_delivered n=%d", n)
 				}
 				// An on over the record: an event of its kind recorded since
