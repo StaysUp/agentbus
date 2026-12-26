@@ -139,10 +139,13 @@ func TestIgnoreInGitLeavesTheRest(t *testing.T) {
 	repo, home, env := gitWorld(t)
 	quote := filepath.Join(home, "it's")
 	put(t, quote, "x")
+	lines := filepath.Join(repo, "x\na.txt\ny")
+	put(t, lines, "x")
 	for name, got := range map[string][]string{
 		"no names":       ignoreInGit(env, repo, nil),
 		"no repo":        ignoreInGit(env, filepath.Dir(repo), []string{".vscode"}),
 		"a quote":        ignoreInGit(append(without(env, "TMPDIR"), "TMPDIR="+quote), repo, []string{".vscode"}),
+		"a line break":   ignoreInGit(env, lines, []string{".vscode"}),
 		"no temp folder": ignoreInGit(without(env, "TMPDIR"), repo, []string{".vscode"}),
 	} {
 		if slices.ContainsFunc(got, func(kv string) bool { return strings.Contains(kv, "includeIf") }) {

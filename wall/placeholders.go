@@ -78,7 +78,8 @@ func ignoreInGit(env []string, dir string, names []string) []string {
 		return env
 	}
 	under, err := filepath.Rel(top, real)
-	if err != nil || under == ".." || strings.HasPrefix(under, "../") {
+	// A line break in the folder's name would make one rule two.
+	if err != nil || under == ".." || strings.HasPrefix(under, "../") || strings.Contains(under, "\n") {
 		return env
 	}
 	rules, ok := ownExcludes(env, dir, top)
