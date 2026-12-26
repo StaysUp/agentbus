@@ -1,6 +1,7 @@
 package chatcompletions
 
 import (
+	"encoding/json"
 	"maps"
 	"slices"
 )
@@ -22,7 +23,8 @@ type callDelta struct {
 // OpenAI gives each call its own index and repeats it on every delta. Some
 // servers do not, and their parallel calls must not run into one:
 //   - Ollama 0.20.4 sends every call at index 0, each with its own id
-//     (github.com/ollama/ollama/issues/15457, 2026-04-09).
+//     (github.com/ollama/ollama/issues/15457, 2026-04-09; seen live with
+//     functiongemma:270m, 2026-12-26).
 //   - Gemini's OpenAI endpoint sends no index (discuss.ai.google.dev/t/59886,
 //     2025-01-10).
 //
@@ -68,8 +70,9 @@ func (s *streamedCalls) add(d callDelta) {
 // place is where d's call stands. A delta goes on with the call at its index,
 // or with the last call when it has no index. It begins another call when it
 // has a name and a new id; without an index, a name is enough, unless the
-// delta brings the last call's missing id. An index seen for the first time
-// begins a call too, also when a call of another index already has its place.
+// delta brings the missing id of a last call that is not complete yet. An
+// index seen for the first time begins a call too, also when a call of another
+// index has its place, unless the delta's id is that of a call with no index.
 func (s *streamedCalls) place(d callDelta) int {
 	p, taken := s.last, false
 	if d.Index != nil {
@@ -80,19 +83,27 @@ func (s *streamedCalls) place(d callDelta) int {
 		taken = !seen && s.indexed[p]
 	}
 	c := s.calls[p]
-	if c == nil || d.ID != "" && d.ID == c.ID {
+	if c == nil {
 		return p
 	}
+	q, known := s.ids[d.ID]
 	if taken {
+		if known && !s.indexed[q] {
+			return q
+		}
 		return s.next
+	}
+	if d.ID != "" && d.ID == c.ID {
+		return p
 	}
 	if d.Index != nil && (d.ID == "" || c.ID == "") {
 		return p // no second id: the index holds
 	}
-	if q, ok := s.ids[d.ID]; ok {
+	if known {
 		return q
 	}
-	late := d.ID != "" && c.ID == "" && d.Function.Name == c.Function.Name
+	late := d.ID != "" && c.ID == "" && d.Function.Name == c.Function.Name &&
+		!json.Valid([]byte(c.Function.Arguments))
 	if d.Function.Name != "" && !late {
 		return s.next
 	}

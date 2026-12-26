@@ -82,6 +82,17 @@ func TestStreamedCallsStayApart(t *testing.T) {
 			`{"index":1,"type":"function",`+rome+`}`,
 			`{"index":1,"id":"c"}`,
 		), three},
+		"one index for two calls, then a new index with an id used before": {toolStream(
+			`{"index":0,"id":"a","type":"function",`+paris+`}`,
+			`{"index":0,"id":"b","type":"function",`+london+`}`,
+			`{"index":1,"id":"b","type":"function",`+rome+`}`,
+		), append(both[:2:2], [3]string{"b", "weather", `{"city":"Rome"}`})},
+		"one index for two calls, then a call that gets its index later": {toolStream(
+			`{"index":0,"id":"a","type":"function",`+paris+`}`,
+			`{"index":0,"id":"b","type":"function",`+london+`}`,
+			`{"id":"c","type":"function","function":{"name":"weather","arguments":"{\"city\":"}}`,
+			`{"index":1,"id":"c","function":{"arguments":"\"Rome\"}"}}`,
+		), three},
 		// Gemini's OpenAI endpoint: no index.
 		"no index": {toolStream(
 			`{"id":"a","type":"function",`+paris+`}`,
@@ -108,6 +119,10 @@ func TestStreamedCallsStayApart(t *testing.T) {
 			`{"type":"function","function":{"name":"weather","arguments":"{\"city\":"}}`,
 			`{"id":"b","function":{"name":"weather","arguments":"\"London\"}"}}`,
 		), both},
+		"no index, an id on the second call only": {toolStream(
+			`{"type":"function",`+paris+`}`,
+			`{"id":"b","type":"function",`+london+`}`,
+		), [][3]string{{"", "weather", `{"city":"Paris"}`}, both[1]}},
 		"no index at first": {toolStream(
 			`{"id":"a","type":"function","function":{"name":"weather","arguments":""}}`,
 			`{"index":0,"function":{"arguments":"{\"city\":\"Paris\"}"}}`,
