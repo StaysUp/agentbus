@@ -1,7 +1,7 @@
 # Security
 
 This page is for anyone who wants to know what AgentBus protects, what it does
-not, and how to report a problem. It describes AgentBus 0.7.4.
+not, and how to report a problem. It describes AgentBus 0.7.5.
 
 To report a vulnerability, email **security@staysup.io**. Please do not open a
 public issue for one. [What to send](#report-a-vulnerability).

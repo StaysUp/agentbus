@@ -9,6 +9,65 @@ Versions 0.2.0, 0.5.3, 0.6.8, 0.6.9 and 0.6.13 were never released. 0.2.0 was
 tagged but shipped as 0.3.0. 0.7.2 was tagged but never published: its work
 ships in 0.7.3.
 
+## 0.7.5 (2026-12-26)
+
+[Release notes](https://github.com/StaysUp/agentbus/releases/tag/v0.7.5)
+
+### Security
+
+- **A secret AgentBus knows is hidden in JSON too, however JSON writes it.** A
+  tool's structured answer and the logs now show `[hidden]` in its place.
+  Text that holds no secret is unchanged.
+
+### Added
+
+- **`read_api`**, a tool that makes one GET and is marked read-only, stands
+  beside `call_api`. Both are now listed for a key as well as for a turn, so an
+  assistant outside reaches all of AgentBus with a key and its tool server,
+  `POST /api/v0/mcp`.
+- **One guide for agents inside a turn and assistants outside**, at
+  `/docs/llms.txt`. It is written anew around starting work, following it and
+  asking another agent, and its first line names the version.
+- **An agent and a prompt start work.** `POST /api/v0/turns` needs no folder:
+  the turn opens a session that runs in scratch, a folder its runner makes, on
+  the first free runner that has the agent's harness. The session stays on that
+  runner, and its row names it as `runner`, with no workspace and no mode. A
+  session it opens by asking shares the scratch, which goes when the last open
+  session that works in it is archived. Every runner must be on this release to
+  take such a turn; an older one keeps taking the others.
+
+### Changed
+
+- **Archiving a session archives the sessions it opened,** at any depth, and
+  the commands it handed over. The rules are the same for each: turns already
+  sent run first, its own files go, its history stays, and you can bring each
+  back on its own. A copy or scratch that an open session outside them uses
+  stays. The upgrade archives nothing. A session's row names the one that opened
+  it: `opened_by`.
+- **A result no longer brings an archived session back.** When work it asked for
+  ends later, the result stays in the record and starts no turn. A message still
+  brings the session back.
+- **Everything AgentBus adds to a turn has one first line**, such as
+  `[AgentBus notice: result, from agent Reviewer]`. It says what it is (a
+  result, a command result, a retry, a note or context) and who it is from. A
+  program that looked for `[AgentBus] This message is from AgentBus` or
+  `[AgentBus] A note` looks for `[AgentBus notice:` instead. Notices already in
+  the record stay as they were.
+- **A turn is told its working folder and its runner**, in place of its mode. A
+  turn in a copy is still told that it works in one.
+
+### Fixed
+
+- **Searching a long session is fast.** A page of
+  `GET /api/v0/sessions/{id}/search` no longer reads every call of the
+  session, on the first page or a later one. The hits and their order
+  are the same, and a cursor from before still works. After the upgrade, AgentBus prepares older sessions in
+  the background; until it reaches one, searching it takes as long as before.
+- **A web page cannot sign in, or ask for a machine to join, through the tool
+  server.** Those two routes refuse a page of another origin, and the join
+  route any page. A call made with `call_api` did not say a page had made it,
+  so they took it. It now does.
+
 ## 0.7.4 (2026-12-26)
 
 [Release notes](https://github.com/StaysUp/agentbus/releases/tag/v0.7.4)
