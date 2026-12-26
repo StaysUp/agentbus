@@ -47,7 +47,8 @@ const (
 	badAgentName         = "agent must be a saved agent's id or name, at most 100 bytes; GET /api/v0/agents lists them"
 )
 
-// namedAgentID is the id of the saved agent v names on POST /api/v0/turns.
+// namedAgentID is the id of the saved agent v names on POST /api/v0/turns
+// and POST /api/v0/sessions.
 // An id is used as it is, so ids keep working: an id always wins over another
 // agent's name, and a removed agent's id stays that id (resolveAgent then
 // says it was removed), never another agent's name. Else v is a saved
@@ -79,7 +80,7 @@ func (a *API) namedAgentID(v ids.AgentID) (id ids.AgentID, msg string) {
 // in one write. With a folder (folder by name, or folder_ref) the agent's mode
 // picks the workspace. With none, a turn token's session opens where the asking
 // turn works, or, for an agent that may do less, in a workspace of its own
-// (askedWorkspace); an API key's runs in a scratch of its own (planScratch).
+// (askedWorkspace); an API key's runs in a scratch of its own (openSession).
 //
 // A key that already made a turn got that turn before this (run: the
 // queue's own key lookup, queue.TurnOfKey, on what the request sent), so
@@ -166,8 +167,7 @@ func (a *API) firstTurn(w http.ResponseWriter, r *http.Request, body *TurnReques
 	}
 	plan := &sessionPlan{}
 	opened := func(s CreateSessionResponse) { body.Session = s.Session }
-	switch {
-	case named:
+	if named {
 		ref, machine, status, msg, err := a.namedFolder(r, body.Folder, body.FolderRef, body.On)
 		if err != nil {
 			a.internal(w)
@@ -178,12 +178,8 @@ func (a *API) firstTurn(w http.ResponseWriter, r *http.Request, body *TurnReques
 			return
 		}
 		req.FolderRef, req.Machine = ref, machine
-		a.openSession(w, r, req, plan, opened)
-	case asked:
-		a.openSession(w, r, req, plan, opened)
-	default:
-		a.planScratch(w, who, req, ag, plan, opened)
 	}
+	a.openSession(w, r, req, plan, opened)
 	if body.Session == "" {
 		return
 	}

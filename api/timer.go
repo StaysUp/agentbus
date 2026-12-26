@@ -309,6 +309,10 @@ type timerLimits struct {
 	fired queue.Fired // the firing, once it is due
 }
 
+// home is none: a due turn is no ask of the turn that made its timer, so what it
+// opens with no folder has a scratch of its own.
+func (timerLimits) home(*API, http.ResponseWriter) (ids.WorkspaceID, bool) { return "", true }
+
 // origin is what the session.created of a session a due turn opens says of it:
 // the timer, and the session whose turn made it, which store.UnderCopy follows,
 // so nothing below a timer made in a copy runs with no box.

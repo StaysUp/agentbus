@@ -192,10 +192,14 @@ func TestTurnAgentIDBeatsAName(t *testing.T) {
 	if code != http.StatusForbidden || !strings.Contains(raw, "was removed") {
 		t.Errorf("a removed id another agent is named: %d %s, want 403 removed", code, raw)
 	}
-	// POST /api/v0/sessions takes ids only, in its own words.
+	// POST /api/v0/sessions reads it the same way, in the same words.
+	code, _, raw = folderSession(t, e, fmt.Sprintf(`{"agent":%q,"folder_ref":"fld_00000000000000aa"}`, gone.ID))
+	if code < 400 || !strings.Contains(raw, "was removed") {
+		t.Errorf("POST /api/v0/sessions with a removed id another agent is named: %d %s", code, raw)
+	}
 	code, _, raw = folderSession(t, e, `{"agent":"Nobody Here","folder_ref":"fld_00000000000000aa"}`)
-	if code != http.StatusBadRequest || !strings.Contains(raw, "agent must be a saved agent's id; GET /api/v0/agents lists them") {
-		t.Errorf("POST /api/v0/sessions with a name: %d %s, want its id-only wording", code, raw)
+	if code != http.StatusBadRequest || !strings.Contains(raw, "is not a saved agent's id or name; GET /api/v0/agents lists them") {
+		t.Errorf("POST /api/v0/sessions with a name nobody has: %d %s", code, raw)
 	}
 }
 

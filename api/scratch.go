@@ -8,7 +8,6 @@ import (
 	"net/http"
 
 	"github.com/staysup/agentbus/agents"
-	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
@@ -58,31 +57,6 @@ func placeOn(spec *queue.Spec, w store.Workspace, owner ids.SessionID) {
 	}
 	spec.FolderRef, spec.Folders, spec.Machine = w.FolderRef, Places(w), w.Machine
 	spec.Isolate, spec.Fork, spec.Asked = w.Sandbox, ForkOf(w), w.Asked
-}
-
-// planScratch plans the session a first turn an API key sends with no folder
-// opens: it has a scratch of its own. One a turn sends opens where the turn
-// works (openSession).
-func (a *API) planScratch(w http.ResponseWriter, c *caller, body SessionRequest, own agents.Agent, plan *sessionPlan, done func(CreateSessionResponse)) {
-	// The empty part was the asker's session: it stays, so a request sent
-	// before an upgrade matches its retry after it.
-	hash := requestHash("scratch", "", "agent="+string(body.Agent))
-	id := queue.NewID("")
-	if body.IdempotencyKey != "" {
-		// From the key, as openSession's plan: two sends plan one session.
-		id = requestHash("turn session", body.IdempotencyKey, hash)[:16]
-	}
-	a.planSession(w, c, body, &own, nil, hash, id, plan, func() (event.Event, bool) {
-		owner := ids.SessionID(id)
-		plan.workspace, plan.scratch = scratchPlace(owner), owner
-		// A timer made in a turn says so here, or a session its due turn opens
-		// would leave the copy that turn was held to (store.UnderCopy).
-		var from *event.Origin
-		if l, ok := c.limits.(timerLimits); ok {
-			from = l.origin()
-		}
-		return event.Event{ID: "sc_" + id, Kind: event.SessionCreated, Time: a.cfg.Now().UTC(), Session: id, Workspace: id, Origin: from}, true
-	}, done)
 }
 
 // mayAskUnboxed holds a turn token's turn into scratch to the promise of the
