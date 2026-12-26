@@ -13,8 +13,9 @@ package queue
 // a review, reads it, runs a command, reads that, and finishes wakes its asker
 // once, with its last turn's result, and a turn that fails or is stopped with
 // nothing in flight still reports. OnReportEvery delivers each turn as it ends,
-// as every on did before 0.6.11. An asker that wants neither opens the session
-// with report none (no on) and reads the record, or registers its own.
+// as every on did before 0.6.11; one it cannot deliver yet it holds, with those
+// after it, until it can (sendHeld). An asker that wants neither opens the
+// session with report none (no on) and reads the record, or registers its own.
 //
 // The check is level-triggered: each tick re-reads, for every done on holding
 // a turn, whether its session waits on anything, from control's tables only.
@@ -337,13 +338,15 @@ func reaches(tx *sql.Tx, team, from, target string) (bool, error) {
 // (watch_cursors), and hands each to the live ons that watch its turn's
 // session, found by index (ons_watched); then it moves the position. An every
 // on delivers each turn of its watched session it reads, as FireOns does for
-// an on over one turn. A done on holds the turn instead. Then each done on
-// that holds a turn (ons_held), and only those, delivers it once its session
-// has nothing in flight (waits). It says how many turns it queued. to, name
-// and agent are FireOns'. A full queue stops the read of the record with no
-// error and leaves its position, and the release of each held turn it meets
-// leaves that turn held, to try again later; the check still goes on to the
-// held turns, so a backlog of one on never holds back another's release.
+// an on over one turn, and holds one it cannot deliver. A done on holds each
+// turn instead. Then the ons that hold a turn (ons_held), and only those, try
+// it: a done on once its session has nothing in flight (waits), an every on at
+// once. It says how many turns it queued. to, name and agent are FireOns'. A
+// full queue stops the read of the record with no error and leaves its
+// position, and the release of each held turn it meets leaves that turn held,
+// to try again later; the check still goes on to the held turns, so a backlog
+// of one on never holds back another's release. Nor does a delivery that
+// fails: its turn stays held, the rest is done, and then the error is returned.
 // With no live on, the tick reads no record at all.
 //
 // So a tick costs one record read, plus work per event read and per on that
@@ -365,6 +368,7 @@ func (q *Queue) FireWatchOns(team string, read RecordReader, to func(session str
 		return 0, nil
 	}
 	n := 0
+	var failed error
 	for _, event := range WatchEvents {
 		kind := recordKindOf(event)
 		// A full queue stops this event's read where it is (its position
@@ -373,22 +377,24 @@ func (q *Queue) FireWatchOns(team string, read RecordReader, to func(session str
 		// on df0c86e: one event's backlog held back every release).
 		m, _, err := q.readWatched(team, event, kind, read, to, name, agent)
 		n += m
-		if err != nil {
-			return n, err
-		}
+		failed = errors.Join(failed, err)
 	}
 	held, err := q.watchOns(`held IS NOT NULL AND off IS NULL AND subject = '' AND filter IS NOT NULL`, `team = ?`, team)
 	if err != nil {
-		return n, err
+		return n, errors.Join(failed, err)
 	}
 	for _, o := range held {
+		q.seen(o.id)
 		if o.report != OnReportDone {
+			m, err := q.sendHeld(team, o, to, name, agent)
+			n += m
+			failed = errors.Join(failed, err)
 			continue
 		}
-		q.seen(o.id)
 		did, full, err := q.releaseHeld(team, o, to, name, agent)
 		if err != nil {
-			return n, err
+			failed = errors.Join(failed, err)
+			continue // the turn stays held, try again later
 		}
 		if full {
 			continue // the queue is full: the turn stays held, try again later
@@ -397,7 +403,7 @@ func (q *Queue) FireWatchOns(team string, read RecordReader, to func(session str
 			n++
 		}
 	}
-	return n, nil
+	return n, failed
 }
 
 // readWatched reads one page of the record's events of kind past team's
@@ -495,7 +501,9 @@ func (q *Queue) handWatched(team, event, session string, e RecordEvent, to func(
 		did, why, held := "", "", ""
 		if dropped {
 			why = noResult
-		} else if o.report == OnReportDone {
+		} else if o.report == OnReportDone || o.held != "" {
+			// An every on that holds a turn holds those after it too, so its
+			// session hears them in the order they were read.
 			held = j.Turn
 		} else {
 			var err error
@@ -504,10 +512,11 @@ func (q *Queue) handWatched(team, event, session string, e RecordEvent, to func(
 				return n, true, nil // the queue is full: the position stays, try again later
 			}
 			if err != nil {
-				return n, false, err
-			}
-			if why == "" {
-				n++
+				// The position is shared, so a turn this on cannot deliver
+				// must not keep it here for every other on. The on holds the
+				// turn; this tick tries it again (sendHeld), and an error
+				// that lasts is returned from there.
+				held = j.Turn
 			}
 			q.reportRefused(o.id, o.session, j, why)
 		}
@@ -529,6 +538,11 @@ func (q *Queue) handWatched(team, event, session string, e RecordEvent, to func(
 		}); err != nil {
 			return n, false, err
 		}
+		// Counted once its row is written: until then a tick finds the
+		// delivery by its key and would count it again.
+		if did != "" {
+			n++
+		}
 	}
 	return n, false, nil
 }
@@ -541,7 +555,7 @@ const watchedSession = `json_extract(filter, '$.session')`
 // watchOns reads the ons over a session that pass live (which names the
 // conditions of the index it should use) and where, oldest first.
 func (q *Queue) watchOns(live, where string, args ...any) ([]watchOn, error) {
-	rows, err := q.db.Query(`SELECT id, event, session, maker, filter, COALESCE(cursor, 0), COALESCE(report, '') FROM ons
+	rows, err := q.db.Query(`SELECT id, event, session, maker, filter, COALESCE(cursor, 0), COALESCE(report, ''), COALESCE(held, '') FROM ons
 		WHERE `+where+` AND `+live+` ORDER BY created, id`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("queue: list ons: %w", err)
@@ -551,7 +565,7 @@ func (q *Queue) watchOns(live, where string, args ...any) ([]watchOn, error) {
 	for rows.Next() {
 		var l watchOn
 		var mk, fl string
-		if err := rows.Scan(&l.id, &l.event, &l.session, &mk, &fl, &l.cursor, &l.report); err != nil {
+		if err := rows.Scan(&l.id, &l.event, &l.session, &mk, &fl, &l.cursor, &l.report, &l.held); err != nil {
 			return nil, fmt.Errorf("queue: list ons: %w", err)
 		}
 		l.report = storedReport(l.report)
@@ -578,10 +592,10 @@ func (q *Queue) seen(id string) {
 
 // watchOn is a live on over a session, as FireWatchOns reads it.
 type watchOn struct {
-	id, event, session, report string
-	maker                      Maker
-	filter                     OnFilter
-	cursor                     int64
+	id, event, session, report, held string
+	maker                            Maker
+	filter                           OnFilter
+	cursor                           int64
 }
 
 // onOff says whether on id has been removed.
@@ -604,6 +618,59 @@ func (q *Queue) onRead(onID, turn string) (bool, error) {
 		return false, fmt.Errorf("queue: read on fires: %w", err)
 	}
 	return true, nil
+}
+
+// nextHeld is the first turn on ?1 holds after row ?2 of on_fires, in the order
+// they were read: a held turn's row has no job and no error yet. It reads the
+// index on_fires_held only, so an on that has read a thousand turns and holds
+// one costs a tick no more than one that has read one.
+const nextHeld = `SELECT rowid, key FROM on_fires WHERE on_id = ?1 AND job = '' AND error = '' AND rowid > ?2 ORDER BY rowid LIMIT 1`
+
+// sendHeld delivers the turns an every on o holds: one handWatched could not
+// deliver, and those read after it, in that order. It stops at the first that
+// still cannot be delivered, at a full queue, or after recordPage turns, and
+// the rest stays held for a later tick. It says how many turns it queued. A
+// delivery is keyed (ResultKey), so a restart before its row is written sends
+// nothing twice.
+func (q *Queue) sendHeld(team string, o watchOn, to func(session string) (DeliverTo, bool, error), name func(id string) string, agent AgentOf) (n int, err error) {
+	var row int64
+	for tried := 0; ; tried++ {
+		var turn string
+		switch err := q.db.QueryRow(nextHeld, o.id, row).Scan(&row, &turn); {
+		case errors.Is(err, sql.ErrNoRows):
+			if _, err := q.db.Exec(`UPDATE ons SET held = NULL WHERE id = ?`, o.id); err != nil {
+				return n, fmt.Errorf("queue: release a result: %w", err)
+			}
+			return n, nil
+		case err != nil:
+			return n, fmt.Errorf("queue: read on fires: %w", err)
+		case tried == recordPage:
+			return n, nil // enough for one tick, and more is held
+		}
+		// A removal since the ons were read wins, as in FireOns.
+		if off, err := q.onOff(o.id); err != nil || off {
+			return n, err
+		}
+		j, err := q.JobByTurn(team, turn)
+		if errors.Is(err, ErrNotFound) {
+			continue // nothing to deliver, as in releaseHeld
+		} else if err != nil {
+			return n, err
+		}
+		did, why, err := q.deliverResult(team, o.id, o.session, o.maker, j, to, name, agent, nil)
+		if errors.Is(err, ErrFull) {
+			return n, nil // the queue is full: try again later
+		} else if err != nil {
+			return n, err
+		}
+		q.reportRefused(o.id, o.session, j, why)
+		if _, err := q.db.Exec(`UPDATE on_fires SET job = ?, error = ? WHERE on_id = ? AND key = ?`, did, why, o.id, turn); err != nil {
+			return n, fmt.Errorf("queue: write on fire: %w", err)
+		}
+		if why == "" {
+			n++ // after its row, as in handWatched
+		}
+	}
 }
 
 // releaseHeld delivers the result a done on o holds once its watched session

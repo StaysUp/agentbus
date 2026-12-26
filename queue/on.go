@@ -336,7 +336,8 @@ func (q *Queue) ListOns(team string) ([]On, error) {
 // and sets the one-shot off. It says how many delivery turns it queued. name
 // and agent are as Deliver's: name gives a saved agent's name for the prompt,
 // agent the agent a delivered result runs on. A full queue stops the sweep
-// with no error, to try again later.
+// with no error, to try again later. A result that cannot be read or sent is
+// tried again next tick and holds back none after it; the error says why.
 //
 // Whether the subject ended is read from the RECORD, through ended, not from
 // the scheduler's jobs table (C0, DESIGN_C0 §1: the one real boundary break).
@@ -373,8 +374,9 @@ func (q *Queue) FireOns(team string, ended func(turn string) (bool, error), to f
 	// All live unfired ons, not a capped page: the ended test is per on, in the
 	// record, so a LIMIT here could fill with ons whose subject is still running
 	// and starve a newer on whose subject has ended (review P2, 2026-11-19). The
-	// set is small — a delivery on goes off as soon as it fires — and each ended
-	// check is an indexed lookup.
+	// set is small — a delivery on goes off as soon as it fires; one whose
+	// delivery fails stays, and is tried each tick — and each ended check is an
+	// indexed lookup.
 	rows, err := q.db.Query(`SELECT o.id, o.subject, o.session, o.maker FROM ons o
 		WHERE o.team = ? AND o.event IN (?, ?) AND o.subject != '' AND o.off IS NULL
 		AND NOT EXISTS (SELECT 1 FROM on_fires f WHERE f.on_id = o.id AND f.key = o.subject)
@@ -398,11 +400,12 @@ func (q *Queue) FireOns(team string, ended func(turn string) (bool, error), to f
 	if err := rows.Err(); err != nil {
 		return 0, err
 	}
-	n := 0
-	for _, p := range ps {
+	// fire delivers p's result if its subject has ended. did says it queued a
+	// turn.
+	fire := func(p pending) (did bool, err error) {
 		var mk Maker
 		if err := json.Unmarshal([]byte(p.maker), &mk); err != nil {
-			return n, fmt.Errorf("queue: read on maker: %w", err)
+			return false, fmt.Errorf("queue: read on maker: %w", err)
 		}
 		// Re-read the on: a removal since the sweep listed it should win, so a
 		// removed on does not deliver. A removal in the small window between
@@ -411,47 +414,55 @@ func (q *Queue) FireOns(team string, ended func(turn string) (bool, error), to f
 		// removed at that instant, never more.
 		var off sql.NullInt64
 		if err := q.db.QueryRow(`SELECT off FROM ons WHERE id = ? AND team = ?`, p.id, team).Scan(&off); err != nil {
-			return n, fmt.Errorf("queue: read on: %w", err)
+			return false, fmt.Errorf("queue: read on: %w", err)
 		}
 		if off.Valid {
-			continue
+			return false, nil
 		}
 		// The subject must have ended, read from the record (not jobs.db). An
 		// on whose subject has not ended yet is left for a later tick.
 		switch done, err := ended(p.subject); {
 		case err != nil:
-			return n, err
+			return false, err
 		case !done:
-			continue
+			return false, nil
 		}
 		// The subject is a turn's or a command's job; ended has read its end
 		// from the record either way.
 		j, err := q.jobBySubject(team, p.subject, "1")
 		if err != nil {
-			return n, err
+			return false, err
 		}
-		did, why, err := q.deliverResult(team, p.id, p.session, mk, j, to, name, agent, nil)
-		if errors.Is(err, ErrFull) {
-			return n, nil // the queue is full: try again later, the on is still live
-		}
+		id, why, err := q.deliverResult(team, p.id, p.session, mk, j, to, name, agent, nil)
 		if err != nil {
-			return n, err
-		}
-		if why == "" {
-			n++
+			return false, err
 		}
 		q.reportRefused(p.id, p.session, j, why)
 		if _, err := q.db.Exec(`INSERT INTO on_fires(on_id, key, job, error, created) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING`,
-			p.id, p.subject, did, why, nanos(q.now())); err != nil {
-			return n, fmt.Errorf("queue: write on fire: %w", err)
+			p.id, p.subject, id, why, nanos(q.now())); err != nil {
+			// Not counted yet: the next tick finds the delivery by its key.
+			return false, fmt.Errorf("queue: write on fire: %w", err)
 		}
 		if _, err := q.db.Exec(`UPDATE ons SET off = ?, off_why = ? WHERE id = ? AND team = ? AND off IS NULL`,
 			nanos(q.now()), OnFired, p.id, team); err != nil {
-			return n, fmt.Errorf("queue: set on off: %w", err)
+			return why == "", fmt.Errorf("queue: set on off: %w", err)
 		}
 		q.tell()
+		return why == "", nil
 	}
-	return n, nil
+	n := 0
+	var failed error
+	for _, p := range ps {
+		did, err := fire(p)
+		if errors.Is(err, ErrFull) {
+			break // try again later, the on is still live
+		}
+		if did {
+			n++
+		}
+		failed = errors.Join(failed, err)
+	}
+	return n, failed
 }
 
 // An asked session is not closed here. Closing it (which retires its workspace
