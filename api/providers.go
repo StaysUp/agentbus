@@ -59,22 +59,25 @@ func (a *API) providerStore(r *http.Request) (providerStore, bool) {
 	return s, ok
 }
 
-// providerList reads control's providers, false when this service keeps none.
-func (a *API) providerList() ([]settings.Provider, bool) {
+// providerList reads control's providers. It returns false when this service
+// keeps no providers (nil error), and a non-nil error when the read itself
+// failed, so callers can tell an unsupported store apart from a database
+// failure instead of treating both as "no providers".
+func (a *API) providerList() ([]settings.Provider, bool, error) {
 	if a.cfg.Settings == nil {
-		return nil, false
+		return nil, false, nil
 	}
 	s, ok := a.cfg.Settings.(interface {
 		Providers() ([]settings.Provider, error)
 	})
 	if !ok {
-		return nil, false
+		return nil, false, nil
 	}
 	eps, err := s.Providers()
 	if err != nil {
-		return nil, false
+		return nil, false, err
 	}
-	return eps, true
+	return eps, true, nil
 }
 
 // providerChanged forgets the model lists cached for one provider and tells
@@ -121,7 +124,11 @@ var providerRoutes = []route{
 
 // GET /api/v0/providers
 func (a *API) listProviders(w http.ResponseWriter, _ *http.Request) {
-	eps, ok := a.providerList()
+	eps, ok, err := a.providerList()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "the providers could not be read")
+		return
+	}
 	if !ok {
 		writeError(w, http.StatusNotFound, "this service keeps no providers: a runner's settings are the server's")
 		return
@@ -233,11 +240,19 @@ func (a *API) setProvider(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "the provider could not be saved")
 		return
 	}
-	if eps, ok := a.providerList(); ok {
+	// Serialise the provider-list read and the ProvidersChanged publication
+	// with the provider mutation, so concurrent provider changes cannot
+	// publish a list older than the latest stored providers.
+	a.providerMu.Lock()
+	if eps, ok, err := a.providerList(); err != nil {
+		// A read failure must not replace the live registry with nil: leave
+		// the registry as it is; the provider was still saved.
+	} else if ok {
 		a.providerChanged(eps, name)
 	} else {
 		a.providerChanged(nil, name)
 	}
+	a.providerMu.Unlock()
 	writeJSON(w, http.StatusOK, e)
 }
 
@@ -281,10 +296,18 @@ func (a *API) removeProvider(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if eps, ok := a.providerList(); ok {
+	// Serialise the provider-list read and the ProvidersChanged publication
+	// with the provider mutation, so concurrent provider changes cannot
+	// publish a list older than the latest stored providers.
+	a.providerMu.Lock()
+	if eps, ok, err := a.providerList(); err != nil {
+		// A read failure must not replace the live registry with nil: leave
+		// the registry as it is; the provider was still removed.
+	} else if ok {
 		a.providerChanged(eps, name)
 	} else {
 		a.providerChanged(nil, name)
 	}
+	a.providerMu.Unlock()
 	w.WriteHeader(http.StatusNoContent)
 }

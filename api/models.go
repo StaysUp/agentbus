@@ -155,8 +155,8 @@ func (a *API) modelList(ctx context.Context, h harness.Harness, access string, f
 		}
 		// OpenRouter's list needs no key: with none set it is read
 		// without one.
-		do, ok := src.withKey(client, credentials.AccessOpenRouter, "", src.OpenRouterBase)
-		if !ok {
+		do, ok, err := src.withKey(client, credentials.AccessOpenRouter, "", src.OpenRouterBase)
+		if err != nil || !ok {
 			do = client.Do
 		}
 		return f.get(src.Cache, "openrouter", models.FromAPI, func() ([]models.Model, error) {
@@ -173,8 +173,8 @@ func (a *API) modelList(ctx context.Context, h harness.Harness, access string, f
 	// listed for the provider, and any other id is still accepted. A key that
 	// is not set sends no credential at all.
 	if p, ok := harness.ExtraProviderOf(access); ok {
-		list := providerModels(ctx, src, client, p, f.refresh)
-		if len(list.Models) == 0 && len(p.Models) > 0 {
+		list := providerModels(ctx, src, client, p, f)
+		if len(list.Models) == 0 && list.Error != "" && len(p.Models) > 0 {
 			return models.Fixed(p.Models)
 		}
 		return list
@@ -237,8 +237,8 @@ func (a *API) apiKeyModels(ctx context.Context, client *http.Client, h harness.H
 	if k == nil || src.APIBase[k.Name] == "" || src.Secrets == nil {
 		return none("this service lists no models for " + info.Label + " on an API key")
 	}
-	do, ok := src.withKey(client, k.Name, k.Header, src.APIBase[k.Name])
-	if !ok {
+	do, ok, err := src.withKey(client, k.Name, k.Header, src.APIBase[k.Name])
+	if err != nil || !ok {
 		return none("set your " + k.Label + " as the secret model/" + k.Name + " (PUT /api/v0/secrets/model/" + k.Name + ")")
 	}
 	if _, own := h.(harness.KeyModelLister); own {
@@ -270,14 +270,24 @@ func (a *API) apiKeyModels(ctx context.Context, client *http.Client, h harness.H
 // header ("" for a bearer), through the store: the call goes once, to base's
 // host only, and follows no redirect, so the key goes nowhere else. Not ok:
 // no key is set, or it cannot be read.
-func (src *ModelSources) withKey(client *http.Client, name, header, base string) (models.Do, bool) {
+func (src *ModelSources) withKey(client *http.Client, name, header, base string) (models.Do, bool, error) {
 	n, err := credentials.ModelKey(name)
-	u, uerr := url.Parse(base)
-	if err != nil || uerr != nil || u.Host == "" || src.Secrets == nil {
-		return nil, false
+	if err != nil {
+		return nil, false, err
 	}
-	if st, err := src.Secrets.Status(n); err != nil || !st.Set {
-		return nil, false
+	u, uerr := url.Parse(base)
+	if uerr != nil || u.Host == "" {
+		return nil, false, uerr
+	}
+	if src.Secrets == nil {
+		return nil, false, nil
+	}
+	st, err := src.Secrets.Status(n)
+	if err != nil {
+		return nil, false, err
+	}
+	if !st.Set {
+		return nil, false, nil
 	}
 	// The store sends through a Sender of its own, never the client's
 	// transport. The request's context bounds the call: the list route's
@@ -296,7 +306,7 @@ func (src *ModelSources) withKey(client *http.Client, name, header, base string)
 			return nil, models.ErrUnreachable
 		}
 		return resp, nil
-	}, true
+	}, true, nil
 }
 
 // providerModels is the list a custom provider offers: the models control
@@ -304,14 +314,18 @@ func (src *ModelSources) withKey(client *http.Client, name, header, base string)
 // optional: none when it is not set), cached under provider/<name> and fetched
 // again at most once an hour or with refresh. The caller falls back to the
 // provider's stored models when this comes back with none and an error.
-func providerModels(ctx context.Context, src *ModelSources, client *http.Client, p harness.Provider, refresh bool) models.List {
-	do, ok := src.withKey(client, p.Key, "", p.URL)
+func providerModels(ctx context.Context, src *ModelSources, client *http.Client, p harness.Provider, f fetchAs) models.List {
+	do, ok, err := src.withKey(client, p.Key, "", p.URL)
+	if err != nil {
+		// Unreadable or unusable credential: return a model-list error
+		// instead of falling back to an anonymous request.
+		return models.List{Models: []models.Model{}, Source: models.FromAPI, Error: "the provider's key could not be read"}
+	}
 	if !ok {
-		// No key is set (or the service keeps none to send one): the list is
-		// read without a credential, as a provider that needs none expects.
+		// Secret confirmed absent: read without a credential.
 		do = client.Do
 	}
-	return src.Cache.Get("provider/"+p.Name, models.FromAPI, refresh, func() ([]models.Model, error) {
+	return f.get(src.Cache, "provider/"+p.Name, models.FromAPI, func() ([]models.Model, error) {
 		return models.OpenAI(ctx, do, p.URL)
 	})
 }
@@ -322,10 +336,13 @@ func keyModels(name string) string {
 	return "key/" + name
 }
 
-// forgetModels drops the list fetched with the key named name: it was
-// replaced or removed.
+// forgetModels drops the lists fetched with the key named name: it was
+// replaced or removed. name keys an api-key list under key/<name>, and, when
+// a provider holds that key, its model list under provider/<name>. Clear
+// both so a provider whose key changed reads its list again.
 func (a *API) forgetModels(name string) {
 	if a.cfg.Models != nil && a.cfg.Models.Cache != nil {
 		a.cfg.Models.Cache.Forget(keyModels(name))
+		a.cfg.Models.Cache.Forget("provider/" + name)
 	}
 }

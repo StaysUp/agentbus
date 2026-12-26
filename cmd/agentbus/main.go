@@ -1439,6 +1439,14 @@ func start(c config) (*service, error) {
 	// the call. It runs on every change and once at startup; a runner gets the
 	// same list with its settings and injects it before each turn.
 	applyProviders = func(eps []settings.Provider) {
+		// Hold providerMu across the key-name registration and the modelKey
+		// construction below: modelKey panics when its name is not a
+		// registered key name, and a concurrent applyProviders that replaces
+		// extraKeys in between would take one down with it. Serializing the
+		// whole rebuild also keeps an older settings snapshot from removing
+		// providers a newer one installed.
+		providerMu.Lock()
+		defer providerMu.Unlock()
 		harness.SetExtraProviders(providerProviders(eps))
 		credentials.SetExtraModelKeys(providerKeyNames(eps))
 		ups := make(map[string]jobs.Upstream, len(eps))
@@ -1450,9 +1458,7 @@ func start(c config) (*service, error) {
 			up.Gateways = []*gateway.Gateway{g}
 			ups[relayProvider(e.Name)] = up
 		}
-		providerMu.Lock()
 		providerUps = ups
-		providerMu.Unlock()
 	}
 	if sdb != nil {
 		// The providers control keeps at startup, before any turn: a turn on
@@ -1551,7 +1557,13 @@ func start(c config) (*service, error) {
 				if eng != nil {
 					g.SetGuard(eng)
 				}
-				egs.add(harness.ProviderPrefix(e.Name), g)
+				added, existing := egs.add(harness.ProviderPrefix(e.Name), g)
+				if !added {
+					// Another caller installed a gateway for this provider
+					// first: reuse it and close the candidate we built.
+					g.Close()
+					g = existing
+				}
 			}
 		}
 	}

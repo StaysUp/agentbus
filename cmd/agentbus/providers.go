@@ -67,11 +67,17 @@ func (e *providerGateways) get(path string) http.Handler {
 	return nil
 }
 
-// add keeps g under prefix, replacing any gateway for that provider.
-func (e *providerGateways) add(pref string, g *gateway.Gateway) {
+// add keeps g under prefix, returning true when it was installed and false
+// when a gateway already stood there: the caller reuses the existing one and
+// closes g, so a gateway serving calls is never replaced.
+func (e *providerGateways) add(pref string, g *gateway.Gateway) (bool, *gateway.Gateway) {
 	e.mu.Lock()
+	defer e.mu.Unlock()
+	if existing, ok := e.m[pref]; ok {
+		return false, existing
+	}
 	e.m[pref] = g
-	e.mu.Unlock()
+	return true, nil
 }
 
 // all is every gateway, for a turn's end (settle): the writes of a call on a

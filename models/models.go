@@ -220,7 +220,12 @@ func OpenAI(ctx context.Context, do Do, base string) ([]Model, error) {
 			ID string `json:"id"`
 		} `json:"data"`
 	}
-	err := get(ctx, do, strings.TrimSuffix(base, "/")+"/v1/models", func(http.Header) {}, &page)
+	u, err := url.Parse(base)
+	if err != nil {
+		return nil, ErrUnreachable
+	}
+	u.Path = strings.TrimSuffix(u.Path, "/") + "/v1/models"
+	err = get(ctx, do, u.String(), func(http.Header) {}, &page)
 	if err != nil {
 		return nil, err
 	}

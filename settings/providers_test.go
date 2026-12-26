@@ -178,3 +178,37 @@ func TestProviderValidIsAccepted(t *testing.T) {
 		t.Errorf("%q is accepted as a provider name, want a refusal", long)
 	}
 }
+
+// TestRemoveProviderRemovesCorruptRow: a provider row whose value no longer
+// reads as JSON still exists and RemoveProvider deletes it; only a name with
+// no row at all is ErrProviderMissing.
+func TestRemoveProviderRemovesCorruptRow(t *testing.T) {
+	d := openTestDB(t, t.TempDir())
+	ollama := Provider{Name: "ollama", Label: "Ollama", URL: "http://localhost:11434"}
+	if err := d.SetProvider(ollama); err != nil {
+		t.Fatalf("set ollama: %v", err)
+	}
+	// Corrupt the stored value directly.
+	if _, err := d.db.Exec(`UPDATE settings SET value = 'not-json' WHERE name = ?`, providerPrefix+"ollama"); err != nil {
+		t.Fatalf("corrupt ollama row: %v", err)
+	}
+	// A corrupt row is still there: it can be removed.
+	if err := d.RemoveProvider("ollama"); err != nil {
+		t.Fatalf("remove corrupt ollama: %v, want nil", err)
+	}
+	// Gone now: removing again is ErrProviderMissing.
+	if err := d.RemoveProvider("ollama"); !errors.Is(err, ErrProviderMissing) {
+		t.Fatalf("remove a name that is not there: %v, want ErrProviderMissing", err)
+	}
+	// A name that was never set is ErrProviderMissing too.
+	if err := d.RemoveProvider("never-existed"); !errors.Is(err, ErrProviderMissing) {
+		t.Fatalf("remove never-existed: %v, want ErrProviderMissing", err)
+	}
+	got, err := d.Providers()
+	if err != nil {
+		t.Fatalf("providers: %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("providers = %+v, want none", got)
+	}
+}

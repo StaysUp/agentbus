@@ -196,6 +196,11 @@ type API struct {
 	// changes at once cannot publish a snapshot that misses one of them
 	// (tools_registry.go).
 	toolsMu sync.Mutex
+	// providerMu serialises a provider mutation with the provider-list read
+	// and ProvidersChanged publication that follows it, so two concurrent
+	// provider changes cannot publish a list older than the latest stored
+	// providers (providers.go).
+	providerMu sync.Mutex
 	// routes is the route table by "METHOD path", so a tool's run resolves to
 	// the route it makes without the route table's initializer referring to
 	// itself (tools_registry.go).

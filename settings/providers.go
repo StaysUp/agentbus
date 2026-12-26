@@ -152,7 +152,10 @@ func getProvider(q querier, name string) (Provider, bool, error) {
 	}
 	var r providerRow
 	if err := json.Unmarshal([]byte(raw), &r); err != nil {
-		return Provider{}, false, nil // a corrupt row reads as absent, and so can be removed
+		// The row exists but its value does not read as a provider: it is
+		// still present, so RemoveProvider can delete it. Only a name with
+		// no row at all is ErrProviderMissing.
+		return Provider{}, true, nil
 	}
 	return Provider{Name: name, Label: r.Label, URL: r.URL, Models: r.Models}, true, nil
 }
@@ -189,11 +192,12 @@ func IsValidProviderName(name string) bool { return validProviderName(name) }
 // which a provider may not take: one name is one thing, and a key keeps its
 // own. Copied from credentials.KeyNames for the same reason as the shape.
 var reservedProviderNames = map[string]bool{
-	"openrouter": true,
-	"anthropic":  true,
-	"openai":     true,
-	"gemini":     true,
-	"xai":        true,
+	"openrouter":    true,
+	"anthropic":     true,
+	"openai":        true,
+	"gemini":        true,
+	"xai":           true,
+	"subscription":  true,
 }
 
 // validProviderName says name is a provider name: the access kind an agent
@@ -208,12 +212,19 @@ func checkProvider(e Provider) error {
 	if !validProviderName(e.Name) {
 		return &Invalid{Why: "provider name must match " + providerNamePattern + " and not be a model key's name"}
 	}
-	if strings.TrimSpace(e.Label) == "" {
+	label := strings.TrimSpace(e.Label)
+	if label == "" {
 		return &Invalid{Why: "provider label must not be empty"}
+	}
+	if strings.ContainsAny(label, "\r\n") {
+		return &Invalid{Why: "provider label must not contain a line break"}
 	}
 	u, err := url.Parse(strings.TrimSpace(e.URL))
 	if err != nil {
 		return &Invalid{Why: "provider url is not a URL"}
+	}
+	if u.User != nil {
+		return &Invalid{Why: "provider url must not contain userinfo"}
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return &Invalid{Why: "provider url scheme must be http or https"}
