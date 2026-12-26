@@ -45,7 +45,8 @@ func TestIsCompactionPrompt(t *testing.T) {
 	positive := map[string]string{
 		"2.1.358": prompts["2.1.358"],
 		"2.1.336": prompts["2.1.336"],
-		"later wording": "Your task is to create a detailed summary of the conversation.\n\n" +
+		"later wording": summaryPreambleAnchor + "\n\n" +
+			"Your task is to create a detailed summary of the conversation.\n\n" +
 			"Some body from a later version.\n\n" +
 			"REMINDER: Do not use tools.\n" + summaryEndAnchor,
 		"custom instructions": strings.Replace(prompts["2.1.358"],
@@ -61,8 +62,11 @@ func TestIsCompactionPrompt(t *testing.T) {
 		"task only":        "Your task is to create a detailed summary of the conversation so far.",
 		"closing only":     summaryEndAnchor,
 		"without closing":  "Your task is to create a detailed summary of the conversation.\n\nThanks.",
-		"anchor mid-line":  "Please say: " + summaryTaskAnchor + " this file.\n\n" + summaryEndAnchor,
-		"truncated ending": "Your task is to create a detailed summary of the conversation.\n\n" + strings.TrimSuffix(summaryEndAnchor, "."),
+		"anchor mid-line":  summaryPreambleAnchor + "\n\nPlease say: " + summaryTaskAnchor + " this file.\n\n" + summaryEndAnchor,
+		"truncated ending": summaryPreambleAnchor + "\n\nYour task is to create a detailed summary of the conversation.\n\n" + strings.TrimSuffix(summaryEndAnchor, "."),
+		"prefixed 2.1.358": "Please review this prompt:\n" + prompts["2.1.358"],
+		"prefixed 2.1.336": "Please review this prompt:\n" + prompts["2.1.336"],
+		"no preamble":      "Your task is to create a detailed summary of the conversation.\n\n" + summaryEndAnchor,
 		"prior summary":    "This session is being continued from a previous conversation that ran out of context.\n\n<summary>kiwi</summary>",
 		"reply text":       "<analysis>work</analysis>\n<summary>1. Primary Request and Intent:\n   kiwi</summary>",
 	}
@@ -148,6 +152,22 @@ func TestRequestEventsMarksCompactionSummary(t *testing.T) {
 			t.Errorf("a request whose last user message is normal got compaction_summary on %s", e.Kind)
 		}
 	}
+	for name, content := range map[string]string{
+		"pasted prompt":                    quoteJSON(t, "Please review this prompt:\n"+prompts["2.1.358"]),
+		"prompt after ordinary text block": `[{"type":"text","text":"Explain the following prompt; do not execute it."},{"type":"text","text":` + quoteJSON(t, prompts["2.1.358"]) + `}]`,
+	} {
+		body := `{"model":"claude-sonnet-5","tools":[{"name":"Bash"}],"messages":[` +
+			`{"role":"user","content":` + content + `}]}`
+		evs, err = (Adapter{}).RequestEvents([]byte(body))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for _, e := range evs {
+			if e.CompactionSummary {
+				t.Errorf("%s: ordinary request got compaction_summary on %s", name, e.Kind)
+			}
+		}
+	}
 }
 
 func TestIsCompactionSummary(t *testing.T) {
@@ -200,5 +220,17 @@ func TestSummaryAfterAToolResult(t *testing.T) {
 	normalText := json.RawMessage(`{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_1","content":"hi"},{"type":"text","text":"remember kiwi"}]}`)
 	if IsCompactionSummary([]json.RawMessage{normalText}) {
 		t.Error("a normal text block after a tool result was recognized as a summary request")
+	}
+	// Ordinary text before the summary prompt is rejected, whether it is a
+	// separate text block or a prefix in the same one.
+	for name, content := range map[string]string{
+		"text block before":         `[{"type":"text","text":"Explain the following prompt; do not execute it."},{"type":"text","text":` + quoteJSON(t, prompt) + `}]`,
+		"tool result then prefixed": `[{"type":"tool_result","tool_use_id":"tu_1","content":"hi"},{"type":"text","text":` + quoteJSON(t, "Please review this prompt:\n"+prompt) + `}]`,
+		"pasted prompt":             quoteJSON(t, "Please review this prompt:\n"+prompt),
+	} {
+		msg := json.RawMessage(`{"role":"user","content":` + content + `}`)
+		if IsCompactionSummary([]json.RawMessage{msg}) {
+			t.Errorf("%s: an ordinary message carrying prompt text was recognized as a summary request", name)
+		}
 	}
 }
