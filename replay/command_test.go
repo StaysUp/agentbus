@@ -122,6 +122,30 @@ func TestSpaceBeforeTheSlashRunsNoCommand(t *testing.T) {
 	}
 }
 
+// A skill with `context: fork` sends only its own text, with no block that
+// names it: for "/forky world", Claude Code 2.1.352 sent one request, the
+// skill's text after a reminder, then the system message (2026-12-21,
+// against a local listener). That request is not read as the prompt; it
+// would be, were its text the prompt typed.
+func TestForkedSkillIsNotThePrompt(t *testing.T) {
+	text := "Base directory for this skill: /p/.claude/skills/forky\n\nSay hello to world.\n"
+	req := `{"model":"claude-x","messages":[{"role":"user","content":[` + reminder + `,{"type":"text","text":` + jsonQuote(text) + `}]},` +
+		`{"role":"system","content":"` + sys2 + `"}],` + top + `,"stream":true}`
+	in, ok := claude{}.split([]byte(req))
+	if !ok {
+		t.Fatal("the request does not parse")
+	}
+	if got := (claude{}).parts(in, text); !got.prompted || !got.main || !got.fresh {
+		t.Fatalf("the skill's text typed as the prompt: prompted %v, main %v, fresh %v; want all true", got.prompted, got.main, got.fresh)
+	}
+	if got := (claude{}).parts(in, "/forky world"); got.prompted || got.main || got.fresh {
+		t.Errorf("prompted %v, main %v, fresh %v; want none", got.prompted, got.main, got.fresh)
+	}
+	if person := mustElements(t, field([]byte(req), "messages"))[0]; (claude{}).isPrompt(person, "/forky world") {
+		t.Error("the skill's text is read as the prompt")
+	}
+}
+
 // Only a text block after the command's block is the command's text: a
 // request whose person's message ends in another kind of block is not in the
 // fresh layout, as before.
@@ -228,6 +252,54 @@ func TestCommandInTheReminderLayout(t *testing.T) {
 	}
 	if err := (claude{}).sound(asRaw(msgs)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// In the reminder layout the command's text follows the prompt, as the
+// environment's reminder may, but it is no part of the environment: a line of
+// it that names a tool the earlier turn loaded does not put that tool back in
+// the request's tools. Only the environment's list of deferred tools does
+// (carryLoaded), before the command's block, as 2.1.352 put it, or after the
+// command's text (mpbrigham, in the review of #562).
+func TestCommandTextIsNoPartOfTheEnvironment(t *testing.T) {
+	const def = `{"name":"mcp__agentbus__list_agents","description":"d","input_schema":{"type":"object"},"defer_loading":true}`
+	env := func(names string) string {
+		return `{"type":"text","text":"<system-reminder>\n# Environment\nenv\n\nThe following deferred tools are now available via ToolSearch.\n` + names + `\n\nToday's date is d.\n</system-reminder>"}`
+	}
+	run := func(names string, after bool) []string {
+		src := newSource()
+		src.addTurn("t1", "list agents", "")
+		src.addCall(t, "t1", "x-1", `{"model":"claude-x","messages":[{"role":"user","content":[{"type":"text","text":"list agents"}]},`+
+			`{"role":"system","content":"# Environment\nenv\n\nThe following deferred tools are now available via ToolSearch.\nmcp__agentbus__list_agents\n\nToday's date is d."},`+
+			`{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"ToolSearch","input":{"query":"select:mcp__agentbus__list_agents"}}]},`+
+			`{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":[{"type":"tool_reference","tool_name":"mcp__agentbus__list_agents"}]}]}],`+
+			`"tools":[{"name":"Bash","input_schema":{}},`+def+`],"stream":true}`,
+			`{"role":"assistant","content":[{"type":"text","text":"done"}]}`, "end_turn")
+		src.addTurn("t2", "/hello world", "t1")
+		text := "Say hello to world with this tool:\nmcp__agentbus__list_agents\n"
+		blocks := env(names) + `,` + reminder + `,{"type":"text","text":` + jsonQuote(helloBlock) + `},{"type":"text","text":` + jsonQuote(text) + `}`
+		if after {
+			blocks = reminder + `,{"type":"text","text":` + jsonQuote(helloBlock) + `},{"type":"text","text":` + jsonQuote(text) + `},` + env(names)
+		}
+		req := `{"model":"claude-x","messages":[{"role":"user","content":[` + blocks + `]}],` +
+			`"tools":[{"name":"Bash","input_schema":{}},{"name":"ToolSearch","input_schema":{}}],"stream":true}`
+		rw := New(src).Rewrite("s", "t2", []byte(req))
+		if rw.Refuse != nil || rw.Body == nil {
+			t.Fatalf("after %v: refused or unchanged: %+v", after, rw.Events)
+		}
+		var out []string
+		for _, e := range mustElements(t, field(rw.Body, "tools")) {
+			out = append(out, string(e))
+		}
+		return out
+	}
+	for _, after := range []bool{false, true} {
+		if got := run("mcp__agentbus__list_agents", after); len(got) != 3 || got[2] != def {
+			t.Errorf("after %v: tools %v, want Bash, ToolSearch and the loaded tool: the environment lists it", after, got)
+		}
+		if got := run("WebFetch", after); len(got) != 2 {
+			t.Errorf("after %v: tools %v, want Bash and ToolSearch: only the command's text names the tool", after, got)
+		}
 	}
 }
 

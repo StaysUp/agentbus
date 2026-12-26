@@ -210,7 +210,8 @@ func claudePrompt(text, prompt string) bool {
 // (/team:review), one of the user's, one of a plugin (/plugin:name) and a
 // skill. Before, own replay refused every request of such a turn after a
 // session's first. A built-in command such as /review sends only its own
-// text, with no block that names it, so it is not read as the prompt.
+// text, with no block that names it, and so does a skill with `context: fork`
+// in its front matter (2.1.352, 2026-12-21), so neither is read as the prompt.
 func commandBlock(prompt string) string {
 	name, ok := strings.CutPrefix(prompt, "/")
 	if !ok {
