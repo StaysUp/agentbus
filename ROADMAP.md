@@ -2,7 +2,7 @@
 
 The basic direction. Not a dated plan. Each issue sits in a milestone, so you can see what comes first.
 
-## Done: one developer, many agents (up to 0.7.4)
+## Done: one developer, many agents (up to 0.7.5)
 
 - **Any agent, any model.** Claude Code, Codex, Antigravity and OpenCode, and any model through OpenRouter.
 - **Agents work together.** One agent asks another, from any vendor, to answer, build or check its work.

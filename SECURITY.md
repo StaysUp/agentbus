@@ -394,8 +394,14 @@ takes no work until you approve it with the code it shows.
 **An agent with `box: none` has no wall.** It runs as you. It can read and
 change AgentBus's data folder, with your stored keys and tokens and the record in
 it. Use it only for an agent you trust as you trust yourself. It holds in your
-folder itself: a copy always has the wall. Your own "!" line, and a harness you
+folder itself and in a session with no folder: a copy always has the wall. Your own "!" line, and a harness you
 start by its name alone, have no wall in your folder either.
+
+**A session with no folder works in scratch,** a folder its runner makes. Its
+agent has the wall as in a copy, and writes in the scratch. With `box: none`,
+and a key that allows it, the turn has no wall and runs as you: that you named
+no folder does not limit what it reaches. A turn in a copy cannot start such a
+turn, also not through a session in scratch that it opened.
 
 **In every other turn the whole agent runs inside one wall:** its commands,
 hooks, MCP servers and file tools. AgentBus builds it with
@@ -475,10 +481,12 @@ make one of them worse is.
 
 ### Files that go and files that stay
 
-- **Archiving a session removes its home and its copy, with any work you did not
+- **Archiving a session archives every session it opened too, at any depth, and
+  removes their homes, copies and scratch folders, with any work you did not
   apply.** Nothing checks for such work first. The record stays, and your folder
-  is not touched. A copy that another open session shares stays until that one
-  is archived too.
+  is not touched. A copy or scratch that another open session uses stays until
+  that one is archived too. Bringing a session back does not bring its files
+  back.
 - **Removing a saved agent removes its own home,** with the files in it, from
   every machine it ran on.
 - **No session is archived by itself.** Only you archive one.
@@ -558,8 +566,10 @@ What this does not cover:
   15 only where it stands as a whole word. Shorter than 8, it is hidden only
   right after its name.
 - **Values over 8 KiB, or with a space in them.**
-- **Other encodings.** A key in base64, in URL escapes, or in JSON inside a JSON
-  string is not found in text.
+- **Other encodings.** A key in base64 or in URL escapes is not found in text.
+  JSON escapes are read, also for JSON inside a JSON string, up to eight levels
+  deep. A key AgentBus knows only by its look may not be found when it is
+  written with escapes.
 - **Forgotten values.** Each process remembers up to 1 MB of values and drops
   the oldest. It keeps AgentBus's own keys, stored keys, and the secrets of
   turns that are running. The token of a machine you have not approved yet can

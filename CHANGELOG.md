@@ -39,10 +39,12 @@ ships in 0.7.3.
 ### Changed
 
 - **Archiving a session archives the sessions it opened,** at any depth, and
-  the commands it handed over. The rules are the same for each: turns already
-  sent run first, its own files go, its history stays, and you can bring each
-  back on its own. A copy or scratch that an open session outside them uses
-  stays. The upgrade archives nothing. A session's row names the one that opened
+  the commands it handed over. The rules are the same for each: running turns
+  finish first, its own files go with any work you did not apply, its history
+  stays, and you can bring each back on its own, without those files. Turns
+  already queued normally run first too. One that waits for a full disk or for
+  a later start time can be passed, and then ends failed. A copy or scratch that
+  an open session outside them uses stays. The upgrade archives nothing. A session's row names the one that opened
   it: `opened_by`.
 - **A result no longer brings an archived session back.** When work it asked for
   ends later, the result stays in the record and starts no turn. A message still
@@ -53,8 +55,9 @@ ships in 0.7.3.
   program that looked for `[AgentBus] This message is from AgentBus` or
   `[AgentBus] A note` looks for `[AgentBus notice:` instead. Notices already in
   the record stay as they were.
-- **A turn is told its working folder and its runner**, in place of its mode. A
-  turn in a copy is still told that it works in one.
+- **A turn in your folder or in scratch is told where it works and on which
+  runner**, in place of its mode. A turn in a copy is still told that it works in
+  one.
 
 ### Fixed
 
