@@ -138,7 +138,8 @@ func (a *API) updateSession(w http.ResponseWriter, r *http.Request, id string) {
 			return nil
 		}
 		// known is true here: checked above when a title was sent.
-		ev, err := a.cfg.Store.Rename(event.Event{ID: newEventID(), Time: a.cfg.Now().UTC(), Session: id, Title: t})
+		ev, err := a.cfg.Store.Rename(event.Event{ID: newEventID(), Time: a.cfg.Now().UTC(), Session: id, Title: t,
+			By: jobs.EventBy(askedBy(r))})
 		if err != nil {
 			return err
 		}

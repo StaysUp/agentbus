@@ -156,6 +156,36 @@ func TestRenameSessionRefused(t *testing.T) {
 	}
 }
 
+// A rename names who did it (by), as an archive does: an agent's its turn, so
+// the record never gives it as the person's, and the person's the person.
+func TestRenameNamesWhoDidIt(t *testing.T) {
+	t.Parallel()
+	e, _ := rulesEnv(t, map[string]run.Grant{"abr_copy": {Session: "s_asker", Turn: "t_copy", Root: "s_asker"}})
+	seedReach(t, e.store)
+	rename := func(tok string) *event.By {
+		t.Helper()
+		before := e.store.Last()
+		if code, out := callAs(t, e, tok, "PATCH", "/api/v0/sessions/s_mine", `{"title":"A name"}`); code != 200 {
+			t.Fatalf("rename: %d %s", code, out)
+		}
+		recs, err := e.store.After(before, store.Filter{Session: "s_mine", Only: true}, 10)
+		if err != nil || len(recs) != 1 {
+			t.Fatalf("a rename stored %d events, want 1 (%v)", len(recs), err)
+		}
+		var ev event.Event
+		if err := json.Unmarshal(recs[0].Data, &ev); err != nil {
+			t.Fatal(err)
+		}
+		return ev.By
+	}
+	if b := rename("abr_copy"); b == nil || b.Kind != event.ByAgent || b.Session != "s_asker" || b.Turn != "t_copy" {
+		t.Errorf("an agent's rename has by %+v, want its turn t_copy: it reads as the person's", b)
+	}
+	if b := rename(token); b == nil || b.Kind != event.ByPerson {
+		t.Errorf("the person's rename has by %+v, want the person", b)
+	}
+}
+
 // Only a person's API key archives a session (DESIGN_session_lifecycle: by
 // hand, or retention). A turn of any mode, on its own session, gets 403 for
 // archived true and for the retired closed true, and nothing of its request is
