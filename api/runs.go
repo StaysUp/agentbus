@@ -40,17 +40,18 @@ const DefaultTurnWait = 30 * time.Second
 
 var runModel = run.ModelShape
 
-const badRun = "the body must be one JSON object with prompt, and with agent or session, and optionally folder or folder_ref (and on), model and idempotency_key, at most 2 MiB"
+const badRun = "the body must be one JSON object with prompt, and with agent or session, and optionally folder or folder_ref (and on), report, model and idempotency_key, at most 2 MiB"
 
 // TurnRequest is the body of POST /api/v0/turns. A turn names the session it
 // runs in and its agent, and nothing about where it runs: the folder and the
 // mode are the session's workspace's, set when the workspace was created. The
 // three calls are POST /api/v0/workspaces, POST /api/v0/sessions, then this.
 // A first turn needs only an agent and a prompt: it opens its session, which
-// runs in scratch. It may name a folder (folder or folder_ref, and on): the
-// session is then opened on it, as POST /api/v0/sessions opens one.
+// runs in scratch, or, sent by a turn, where that turn works. It may name a
+// folder (folder or folder_ref, and on): the session is then opened on it, as
+// POST /api/v0/sessions opens one.
 type TurnRequest struct {
-	Session string      `json:"session,omitempty" doc:"The session the turn runs in, from POST /api/v0/sessions. Its workspace is where the turn runs (the folder and the mode), and its earlier turns are the conversation this turn continues. Absent: a new session, opened by this turn on the folder it names, or with none, in scratch. Sending session with a folder is 400."`
+	Session string      `json:"session,omitempty" doc:"The session the turn runs in, from POST /api/v0/sessions. Its workspace is where the turn runs (the folder and the mode), and its earlier turns are the conversation this turn continues. Absent: a new session, opened by this turn on the folder it names. With none, a turn token's opens where the asking turn works, as POST /api/v0/sessions from that turn would, and an API key's in scratch. Sending session with a folder is 400."`
 	Agent   ids.AgentID `json:"agent,omitempty" doc:"A saved agent's id, from GET /api/v0/agents, or its name, ignoring case, as GET /api/v0/agents lists it: an id is used first, so an agent named like another agent's id is reached by its own id. Neither is 400, naming the agent asked for. The turn and the session record the agent's id. A session has one agent, which answers every turn in it: the session's first turn on an agent names it (400 without it), and that agent becomes the session's (event session.agent). A later turn may leave agent out, or name the session's agent; naming another is refused with 409, which names the session's agent. Each turn runs on the session's agent as it is when the turn is asked for: its harness, access and model, so editing the agent changes every one of its sessions from the next turn. A command session (made with agent shell, as run_command makes it, or from before 0.6.15) has agent shell: a turn in it must name shell (400 without agent), and naming another agent is refused with 409. A removed agent, or a default one the person removed (claude, codex, agy), is refused with 400. A turn is held to its agent's mode: a copy agent in a workspace that works in the folder as it is, is refused with 409, and a direct agent runs in any workspace, in that workspace's mode. shell, which is no saved agent, runs the prompt as a shell command line in the session's workspace (below) in any session, and gives the session no agent: a line the person typed after ! in a chat, with an API key, or run_command's with an agent's turn token. On the same harness as the latest turn the conversation continues by own replay, on a new model too; on another harness the turn gets the earlier turns as plain text (continuity transcript)."`
 	Prompt  string      `json:"prompt" doc:"From 1 byte to 256 KiB, no NUL byte. Always passed after --."`
 	Model   string      `json:"model,omitempty" doc:"Passed only as the value of --model, for this turn only. Absent: the session's agent's model, as it is when the turn is asked for; an agent with none runs on its harness's own default."`
@@ -63,6 +64,7 @@ type TurnRequest struct {
 	Folder    string `json:"folder,omitempty" doc:"In place of session, with agent: the folder's name, exactly as GET /api/v0/folders lists it (the last part of its path), to open a new session on it, as POST /api/v0/sessions with agent and that folder's folder_ref and machine would: the agent's mode picks the workspace, and the reply names the new session. The name is read from the machines' reports, never from a disk, and a folder that is missing on its machine is not matched. No folder of that name is 400, naming it. Two or more folders of that name (on different machines, or in two places on one) are 409, naming each folder_ref and its machine; send on to pick the machine, or folder_ref. A path is no name: type it into POST /api/v0/sessions. With idempotency_key a retry opens no second session."`
 	FolderRef string `json:"folder_ref,omitempty" doc:"In place of session and folder, with agent: the folder's reference (fld_ and 16 hex digits), from GET /api/v0/folders, to open a new session on it, as POST /api/v0/sessions with agent and folder_ref would."`
 	On        string `json:"on,omitempty" doc:"With folder or folder_ref: the machine that holds the folder, by its name or its id (con_ and 16 hex digits), as GET /api/v0/runners lists it. Only that machine's folders match. No machine of that name or id is 400, naming it; with folder_ref, a name two machines share is 409, naming both."`
+	Report    string `json:"report,omitempty" doc:"For a first turn a turn token sends: when the asking turn's session hears back, as report on POST /api/v0/sessions: done (the default), once when the new session's work is done; every, each of its turns; none, never. With session it is 400: a session reports as it was opened to. An API key's sessions report to no session whatever it says."`
 	// delivery was a field here until 0.6.8; a body that sends it is 410
 	// (deliveryGone): an on over the session (POST /api/v0/ons) replaces it.
 }
@@ -140,11 +142,14 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		a.answerQueued(w, r, job, false, err)
 		return
 	}
-	// A first turn names no session and opens one (firstTurn): on the folder it
-	// names, or with none, in scratch. A session sent empty names no session: it
-	// is refused below, never read as left out.
+	// A first turn names no session and opens one (firstTurn). A session sent
+	// empty names no session: it is refused below, never read as left out.
 	if body.Folder != "" || body.FolderRef != "" || (body.On == "" && !sentField(data, "session")) {
 		a.firstTurn(w, r, &body, k)
+		return
+	}
+	if body.Report != "" {
+		writeError(w, http.StatusBadRequest, turnReportAlone)
 		return
 	}
 	// A name is read as the id it names, once, here (turnnames.go).

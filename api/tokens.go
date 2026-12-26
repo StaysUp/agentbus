@@ -187,5 +187,12 @@ func (a *API) inBranch(g run.Grant, session string) (bool, error) {
 	if err != nil || !found {
 		return false, err
 	}
-	return policy.Of(w.Mode).Within(g.Policy), nil
+	return withinMode(g, w), nil
+}
+
+// withinMode says work g sends may run in place w by the tree rule: w gives it
+// no more room than g has. It is asked of a session that is there (inBranch) and
+// of one a first turn opens (firstTurn).
+func withinMode(g run.Grant, w store.Workspace) bool {
+	return policy.Of(w.Mode).Within(g.Policy)
 }

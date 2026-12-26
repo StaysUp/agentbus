@@ -40,6 +40,7 @@ const (
 	turnFolderBoth       = "send folder or folder_ref, not both"
 	turnFolderNoAgent    = "a turn that names its folder needs agent: its mode picks the workspace"
 	turnNoAgent          = "a first turn needs agent: send agent and prompt to start a session, or session to continue one"
+	turnReportAlone      = "report is for a first turn, which opens its session: a session reports as it was opened to, and POST /api/v0/ons adds another report"
 	turnOnAlone          = "on goes with folder or folder_ref"
 	badTurnFolder        = "folder must be a folder's name as GET /api/v0/folders lists it, 1 to 255 bytes with no / in it; a path goes to POST /api/v0/sessions"
 	badTurnOn            = "on must be a machine's name or id as GET /api/v0/runners lists it, 1 to 255 bytes"
@@ -73,10 +74,12 @@ func (a *API) namedAgentID(v ids.AgentID) (id ids.AgentID, msg string) {
 	return v, ""
 }
 
-// firstTurn serves POST /api/v0/turns for a turn that names its folder
-// (folder by name, or folder_ref) in place of a session: it opens the session
-// as POST /api/v0/sessions with agent and folder_ref would (the agent's mode
-// picks the workspace) and queues its first turn, in one write.
+// firstTurn serves POST /api/v0/turns for a turn that names no session: it
+// opens the session as POST /api/v0/sessions would, and queues its first turn,
+// in one write. With a folder (folder by name, or folder_ref) the agent's mode
+// picks the workspace. With none, a turn token's session opens where the asking
+// turn works, or, for an agent that may do less, in a workspace of its own
+// (askedWorkspace); an API key's runs in a scratch of its own (planScratch).
 //
 // A key that already made a turn got that turn before this (run: the
 // queue's own key lookup, queue.TurnOfKey, on what the request sent), so
@@ -93,9 +96,6 @@ func (a *API) namedAgentID(v ids.AgentID) (id ids.AgentID, msg string) {
 // '/'), and its
 // agent. A retry with the same key plans the same session and the queue
 // answers with the job the key made.
-//
-// With no folder there is no workspace to plan: the session runs in scratch
-// (planScratch).
 func (a *API) firstTurn(w http.ResponseWriter, r *http.Request, body *TurnRequest, k queue.Asked) {
 	named := body.Folder != "" || body.FolderRef != ""
 	switch {
@@ -125,6 +125,10 @@ func (a *API) firstTurn(w http.ResponseWriter, r *http.Request, body *TurnReques
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
+	if msg := checkReport(body.Report); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
 	if m := body.TimeoutMinutes; m != 0 && (m < 1 || m > MaxCommandMinutes) {
 		writeError(w, http.StatusBadRequest, commandBadTimeout)
 		return
@@ -137,8 +141,9 @@ func (a *API) firstTurn(w http.ResponseWriter, r *http.Request, body *TurnReques
 	// Who asks: a turn token's turn asks for work in its tree (askedLinks).
 	who := callerOf(r)
 	var links queue.Links
-	if l, ok := who.limits.(agentLimits); ok {
-		links = askedLinks(l.g)
+	asker, asked := who.limits.(agentLimits)
+	if asked {
+		links = askedLinks(asker.g)
 	}
 	links.KeyID, links.KeyName = who.KeyID, who.KeyName
 	ag, ok := a.turnAgent(w, body.Agent, k)
@@ -149,13 +154,20 @@ func (a *API) firstTurn(w http.ResponseWriter, r *http.Request, body *TurnReques
 	if !who.decideTurn(a, w, "", ag) {
 		return
 	}
-	req := SessionRequest{Agent: body.Agent}
+	// A turn that opens a session where it works needs what POST
+	// /api/v0/sessions asks of its key. One that names a folder has needed
+	// startTurn alone since 0.7.1, and goes on so.
+	if asked && !named && !who.decide(a, w, "createSession", policy.New(policy.Session)) {
+		return
+	}
+	req := SessionRequest{Agent: body.Agent, Report: body.Report}
 	if k.Key != "" {
 		req.IdempotencyKey = "turn/" + k.Scoped()
 	}
 	plan := &sessionPlan{}
 	opened := func(s CreateSessionResponse) { body.Session = s.Session }
-	if named {
+	switch {
+	case named:
 		ref, machine, status, msg, err := a.namedFolder(r, body.Folder, body.FolderRef, body.On)
 		if err != nil {
 			a.internal(w)
@@ -167,7 +179,9 @@ func (a *API) firstTurn(w http.ResponseWriter, r *http.Request, body *TurnReques
 		}
 		req.FolderRef, req.Machine = ref, machine
 		a.openSession(w, r, req, plan, opened)
-	} else {
+	case asked:
+		a.openSession(w, r, req, plan, opened)
+	default:
 		a.planScratch(w, who, req, ag, plan, opened)
 	}
 	if body.Session == "" {
@@ -176,7 +190,7 @@ func (a *API) firstTurn(w http.ResponseWriter, r *http.Request, body *TurnReques
 	wsp := plan.workspace
 	// A turn token's tree rule (askChecks), read on the plan: its own
 	// session opens this one, so only the mode is left to hold it to.
-	if l, ok := who.limits.(agentLimits); ok && !policy.Of(wsp.Mode).Within(l.g.Policy) {
+	if asked && !withinMode(asker.g, wsp) {
 		writeError(w, http.StatusForbidden, turnBranchRefused)
 		return
 	}
@@ -234,8 +248,8 @@ type sessionPlan struct {
 	ons []queue.WatchOnRequest
 }
 
-// planWorkspace takes e, a workspace.created of one folder by its
-// reference, as the plan's new workspace.
+// planWorkspace takes e, a workspace.created, as the plan's new workspace, as
+// store.Workspace will read it.
 func (p *sessionPlan) planWorkspace(e event.Event) {
 	p.wsEvent = &e
 	sb := e.Sandbox != nil && *e.Sandbox
@@ -243,8 +257,13 @@ func (p *sessionPlan) planWorkspace(e event.Event) {
 	if mode == "" && !sb {
 		mode = store.ModeDirect
 	}
-	p.workspace = store.Workspace{ID: e.Workspace, FolderRef: e.FolderRef, Machine: e.Machine, Sandbox: sb, Mode: mode, Created: e.Time,
-		Folders: []store.WorkspaceFolder{{FolderRef: e.FolderRef}}}
+	p.workspace = store.Workspace{ID: e.Workspace, Folder: e.Folder, FolderRef: e.FolderRef, Machine: e.Machine, Sandbox: sb, Mode: mode, Created: e.Time, Asked: e.Asked}
+	for _, f := range e.Folders {
+		p.workspace.Folders = append(p.workspace.Folders, store.WorkspaceFolder{Name: ids.FolderName(f.Name), Folder: f.Folder, FolderRef: f.FolderRef})
+	}
+	if len(e.Folders) == 0 {
+		p.workspace.Folders = []store.WorkspaceFolder{{Folder: e.Folder, FolderRef: e.FolderRef}}
+	}
 }
 
 // planSession is openSession's last step with a plan: the session its key
@@ -331,16 +350,23 @@ func (a *API) recordPlan(p *sessionPlan) error {
 // fingerprint is kept under. Built field by field, never by a struct's
 // encoding, so no tag can drop a field from it; a test walks TurnRequest's
 // fields so a new one cannot be forgotten (TestTurnFingerprintTakesEveryField).
+//
+// A field newer than 0.7.5 is a part only when it was sent, so a retry of a
+// request from before an upgrade still matches.
 func turnFingerprint(b TurnRequest) string {
-	return requestHash("turn request",
-		"session="+strconv.Quote(b.Session),
-		"agent="+strconv.Quote(string(b.Agent)),
-		"prompt="+strconv.Quote(b.Prompt),
-		"model="+strconv.Quote(b.Model),
-		"timeout_minutes="+strconv.Itoa(b.TimeoutMinutes),
-		"folder="+strconv.Quote(b.Folder),
-		"folder_ref="+strconv.Quote(b.FolderRef),
-		"on="+strconv.Quote(b.On))
+	parts := []string{"turn request",
+		"session=" + strconv.Quote(b.Session),
+		"agent=" + strconv.Quote(string(b.Agent)),
+		"prompt=" + strconv.Quote(b.Prompt),
+		"model=" + strconv.Quote(b.Model),
+		"timeout_minutes=" + strconv.Itoa(b.TimeoutMinutes),
+		"folder=" + strconv.Quote(b.Folder),
+		"folder_ref=" + strconv.Quote(b.FolderRef),
+		"on=" + strconv.Quote(b.On)}
+	if b.Report != "" {
+		parts = append(parts, "report="+strconv.Quote(b.Report))
+	}
+	return requestHash(parts...)
 }
 
 // turnScope is the scope of a turn request's idempotency key: a key belongs

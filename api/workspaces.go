@@ -912,24 +912,33 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
+	if msg := checkReport(body.Report); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
 	a.openSession(w, r, body, nil, func(s CreateSessionResponse) { writeJSON(w, http.StatusCreated, s) })
+}
+
+// checkReport is the one check of a report a request sends, on POST
+// /api/v0/sessions and on a first turn: why it is refused, or "".
+func checkReport(report string) string {
+	switch report {
+	case "", queue.OnReportDone, queue.OnReportEvery, ReportNone:
+		return ""
+	}
+	return "report must be done, every or none"
 }
 
 // openSession makes the session body asks for, or finds the one its
 // idempotency key made, and hands it to done. Any other outcome (a refusal,
 // a typed folder's 202) is answered on w, and done is not called. POST
-// /api/v0/sessions and a first turn that names its folder (POST
-// /api/v0/turns, firstTurn) both open sessions here. With plan, nothing is
-// written: what opening it writes (the workspace, the session with its key,
-// its agent, the opener's on) is put in plan for the turn's job to write
-// (recordPlan), and done gets the session it will be.
+// /api/v0/sessions and a first turn (POST /api/v0/turns, firstTurn) that names
+// its folder or that a turn sends both open sessions here, so where a turn's
+// session opens is decided once. body.Report is checked (checkReport). With
+// plan, nothing is written: what opening it writes (the workspace, the session
+// with its key, its agent, the opener's on) is put in plan for the turn's job
+// to write (recordPlan), and done gets the session it will be.
 func (a *API) openSession(w http.ResponseWriter, r *http.Request, body SessionRequest, plan *sessionPlan, done func(CreateSessionResponse)) {
-	switch body.Report {
-	case "", queue.OnReportDone, queue.OnReportEvery, ReportNone:
-	default:
-		writeError(w, http.StatusBadRequest, "report must be done, every or none")
-		return
-	}
 	// A workspace sent empty names no workspace: it is refused, never read
 	// as left out (gap 12-07: "workspace":"" made a session a turn was then
 	// queued in).
@@ -1108,8 +1117,14 @@ func (a *API) openSession(w http.ResponseWriter, r *http.Request, body SessionRe
 		if scratch != "" && body.Workspace != nil {
 			ok = false // a scratch is no workspace to name
 		}
-		if plan != nil {
+		switch {
+		case plan == nil:
+		case fromFolder:
 			ws, ok, err = plan.workspace, true, nil // as planned, written or not
+		default:
+			// The asker's own place; askedWorkspace, below, plans another for a
+			// narrower agent.
+			plan.workspace, plan.scratch = ws, scratch
 		}
 		if err != nil {
 			a.internal(w)
@@ -1123,14 +1138,16 @@ func (a *API) openSession(w http.ResponseWriter, r *http.Request, body SessionRe
 			writeError(w, http.StatusBadRequest, refused)
 			return event.Event{}, false
 		}
-		if body.Agent != "" && !a.mayAskUnboxed(w, c, scratch, own) {
+		// A first turn is held to this once, on its plan (firstTurn), a retry
+		// that finds its session too.
+		if plan == nil && body.Agent != "" && !a.mayAskUnboxed(w, c, scratch, own) {
 			return event.Event{}, false
 		}
 		switch {
 		case fromFolder:
 			// Picked from the agent's mode (agentWorkspace).
 		case narrowFor != "":
-			if ws.ID, ok = a.askedWorkspace(w, r, c, ws, narrowFor, askedWorkspaceID(id, body.IdempotencyKey, hash)); !ok {
+			if ws.ID, ok = a.askedWorkspace(w, r, c, ws, narrowFor, askedWorkspaceID(id, body.IdempotencyKey, hash), plan); !ok {
 				return event.Event{}, false
 			}
 		case body.Agent != "":
@@ -1224,7 +1241,7 @@ func askedWorkspaceID(session, key, hash string) string {
 // agentWorkspace makes one of the agent's mode. An agent that is not saved,
 // or no saved agents, leaves ws: its turn names it and is refused there as
 // before. false once it has answered why not.
-func (a *API) askedWorkspace(w http.ResponseWriter, r *http.Request, c *caller, ws store.Workspace, agent, id string) (string, bool) {
+func (a *API) askedWorkspace(w http.ResponseWriter, r *http.Request, c *caller, ws store.Workspace, agent, id string, plan *sessionPlan) (string, bool) {
 	if a.cfg.Agents == nil {
 		return ws.ID, true
 	}
@@ -1232,7 +1249,7 @@ func (a *API) askedWorkspace(w http.ResponseWriter, r *http.Request, c *caller, 
 	if err != nil {
 		return ws.ID, true
 	}
-	return a.agentWorkspace(w, r, c, ag, sessionPlace{asker: &ws}, id)
+	return a.agentWorkspace(w, r, c, ag, sessionPlace{asker: &ws, plan: plan}, id)
 }
 
 // sessionPlace is what a session that names no workspace starts from: the

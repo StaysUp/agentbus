@@ -486,7 +486,13 @@ func fakeAgent() {
 	// /api/v0/ons), then start the asked turn in it (POST /api/v0/turns).
 	// With ABTEST_FAKE_ASK_BARE=1 it registers no on: only the session and
 	// the turn, as an agent asks by hand through call_api.
-	if b := os.Getenv("ABTEST_FAKE_ASK"); b != "" && len(os.Args) > 1 && os.Args[len(os.Args)-1] == "ask someone" {
+	// With ABTEST_FAKE_ASK_ONE=1 it asks with one call: POST /api/v0/turns
+	// with ABTEST_FAKE_ASK as its body, naming no session.
+	if b := os.Getenv("ABTEST_FAKE_ASK"); b != "" && os.Getenv("ABTEST_FAKE_ASK_ONE") == "1" {
+		if os.Args[len(os.Args)-1] == "ask someone" {
+			fakePost("/api/v0/turns", b, os.Getenv("ABTEST_FAKE_ASKED"))
+		}
+	} else if b != "" && len(os.Args) > 1 && os.Args[len(os.Args)-1] == "ask someone" {
 		url, tok := fakeAPI()
 		sreq, _ := http.NewRequest("POST", url+"/api/v0/sessions", strings.NewReader("{}"))
 		sreq.Header.Set("Content-Type", "application/json")

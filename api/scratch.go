@@ -60,33 +60,22 @@ func placeOn(spec *queue.Spec, w store.Workspace, owner ids.SessionID) {
 	spec.Isolate, spec.Fork, spec.Asked = w.Sandbox, ForkOf(w), w.Asked
 }
 
-// planScratch plans the session a first turn with no folder opens. Asked by a
-// turn whose own session has no folder, it shares that session's scratch, and
-// so its line and its runner; any other has a scratch of its own.
+// planScratch plans the session a first turn an API key sends with no folder
+// opens: it has a scratch of its own. One a turn sends opens where the turn
+// works (openSession).
 func (a *API) planScratch(w http.ResponseWriter, c *caller, body SessionRequest, own agents.Agent, plan *sessionPlan, done func(CreateSessionResponse)) {
-	asker := c.origin()
-	askerSession := ""
-	var owner ids.SessionID
-	if asker != nil {
-		askerSession = asker.Session
-		var err error
-		if owner, _, err = a.cfg.Store.ScratchOf(ids.SessionID(askerSession)); err != nil {
-			a.internal(w)
-			return
-		}
-	}
-	hash := requestHash("scratch", askerSession, "agent="+string(body.Agent))
+	// The empty part was the asker's session: it stays, so a request sent
+	// before an upgrade matches its retry after it.
+	hash := requestHash("scratch", "", "agent="+string(body.Agent))
 	id := queue.NewID("")
 	if body.IdempotencyKey != "" {
 		// From the key, as openSession's plan: two sends plan one session.
 		id = requestHash("turn session", body.IdempotencyKey, hash)[:16]
 	}
-	a.planSession(w, c, body, &own, asker, hash, id, plan, func() (event.Event, bool) {
-		if owner == "" {
-			owner = ids.SessionID(id)
-		}
+	a.planSession(w, c, body, &own, nil, hash, id, plan, func() (event.Event, bool) {
+		owner := ids.SessionID(id)
 		plan.workspace, plan.scratch = scratchPlace(owner), owner
-		return event.Event{ID: "sc_" + id, Kind: event.SessionCreated, Time: a.cfg.Now().UTC(), Session: id, Workspace: string(owner), Origin: asker}, true
+		return event.Event{ID: "sc_" + id, Kind: event.SessionCreated, Time: a.cfg.Now().UTC(), Session: id, Workspace: id}, true
 	}, done)
 }
 
