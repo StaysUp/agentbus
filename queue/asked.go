@@ -396,6 +396,8 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 		return "", "", ErrFull
 	case errors.Is(err, ErrSessionClosed):
 		return "", "the asking session is closed", nil
+	case errors.Is(err, ErrSessionArchived):
+		return "", "the asking session is archived, so the result was not delivered and is in the record only", nil
 	case errors.Is(err, ErrSessionEnded):
 		return "", "the asking session ended with its first turn", nil
 	case errors.Is(err, ErrKeyConflict):

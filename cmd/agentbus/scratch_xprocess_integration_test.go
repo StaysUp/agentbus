@@ -153,9 +153,9 @@ func TestXProcAskedFromScratch(t *testing.T) {
 	}
 }
 
-// Two sessions in one scratch: archiving the one it is named after leaves it to
-// the other, archiving both takes it and no other session's, and the first,
-// brought back by a message, runs again on its runner.
+// Two sessions in one scratch: archiving the one that was asked leaves it to its
+// asker, archiving the asker takes both and the scratch, and no other session's,
+// and the asker, brought back by a message, runs again on its runner.
 func TestXProcScratchGoesWithItsLastSession(t *testing.T) {
 	t.Parallel()
 	x := startServerEnv(t, nil, "claude")
@@ -202,17 +202,22 @@ func TestXProcScratchGoesWithItsLastSession(t *testing.T) {
 		waitFor(t, "files.removed of "+session, func() bool { got = ofKind(lifeEvents(t, x, session), event.FilesRemoved); return len(got) > 0 })
 		return got[len(got)-1].Removed
 	}
-	lifeArchive(t, x, parent.Session, true)
-	if m := removed(parent.Session); m.Scratch || m.Kept == "" {
-		t.Errorf("the parent's archive: %+v", m)
-	}
-	ran(startAs(t, x, x.tok, child.Session, helper, "more").Turn)
-	if _, err := os.Stat(mark); err != nil {
-		t.Fatalf("the open child lost its scratch: %v", err)
-	}
 	lifeArchive(t, x, child.Session, true)
-	if m := removed(child.Session); !m.Scratch || m.ScratchBytes == 0 {
+	if m := removed(child.Session); m.Scratch || m.Kept == "" {
 		t.Errorf("the child's archive: %+v", m)
+	}
+	ran(startAs(t, x, x.tok, parent.Session, lead, "more").Turn)
+	if _, err := os.Stat(mark); err != nil {
+		t.Fatalf("the open parent lost its scratch: %v", err)
+	}
+	// With the child brought back, the parent's archive takes both, and so the
+	// scratch, by whichever removal comes first.
+	lifeArchive(t, x, child.Session, false)
+	lifeArchive(t, x, parent.Session, true)
+	removed(parent.Session)
+	waitFor(t, "the scratch to go", func() bool { _, there := scratchOn(x, on, parent.Session); return !there })
+	if a := ofKind(lifeEvents(t, x, child.Session), event.SessionArchived); len(a) != 3 || !a[2].Archived || a[2].ArchivedWith != parent.Session {
+		t.Errorf("the child's archives: %+v, want the last one with its parent", a)
 	}
 	if _, there := scratchOn(x, on, parent.Session); there {
 		t.Error("the scratch stays with no open session")

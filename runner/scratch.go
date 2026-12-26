@@ -53,7 +53,7 @@ func (r *Runner) dropEmptyScratch(at *attempt) {
 
 // reclaimScratch removes the scratch recorded removal d names, when no turn made
 // after d ran in it. Control names it with the archive of any session that works
-// in it, and says Shared while one is open (queue, decideScratch). The caller,
+// in it, and says Shared while one is open (queue, decideShared). The caller,
 // reclaimRecorded, holds the line its turns run in, so none is running.
 func (r *Runner) reclaimScratch(d *recorded) {
 	owner := string(d.removal.Scratch)

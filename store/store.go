@@ -563,20 +563,26 @@ func (s *Store) appendLocked(e event.Event) (out event.Event, stored bool, err e
 func (s *Store) AppendOnceAll(evs []event.Event) (stored []bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	_, stored, err = s.appendOnceAllLocked(evs)
+	return stored, err
+}
+
+// appendOnceAllLocked is AppendOnceAll with s.mu held. out is evs as stored.
+func (s *Store) appendOnceAllLocked(evs []event.Event) (out []event.Event, stored []bool, err error) {
 	if s.closed {
-		return nil, ErrClosed
+		return nil, nil, ErrClosed
 	}
 	tx, err := s.w.Begin()
 	if err != nil {
-		return nil, fmt.Errorf("store: write events: %w", err)
+		return nil, nil, fmt.Errorf("store: write events: %w", err)
 	}
 	last := s.last
-	fail := func(err error) ([]bool, error) {
+	fail := func(err error) ([]event.Event, []bool, error) {
 		_ = tx.Rollback()
 		s.last = last
-		return nil, err
+		return nil, nil, err
 	}
-	stored = make([]bool, len(evs))
+	out, stored = slices.Clone(evs), make([]bool, len(evs))
 	for i, e := range evs {
 		if e.ID == "" {
 			return fail(errors.New("store: an event sent on needs its id"))
@@ -588,7 +594,7 @@ func (s *Store) AppendOnceAll(evs []event.Event) (stored []bool, err error) {
 		if n > 0 {
 			continue
 		}
-		if _, stored[i], err = s.appendIn(tx, e); err != nil {
+		if out[i], stored[i], err = s.appendIn(tx, e); err != nil {
 			return fail(err)
 		}
 	}
@@ -598,7 +604,7 @@ func (s *Store) AppendOnceAll(evs []event.Event) (stored []bool, err error) {
 	if slices.Contains(stored, true) {
 		s.notify()
 	}
-	return stored, nil
+	return out, stored, nil
 }
 
 // ErrCallOfAnotherTurn: an event names a model call another turn's events

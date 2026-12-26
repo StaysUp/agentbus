@@ -1947,7 +1947,8 @@ func (q *Queue) create(team, kind, key string, spec Spec, links Links, session s
 // A turn in an archived session brings the session back before it is made
 // (remove.go): the transaction finds it archived, writes nothing, and runs
 // again once Lifecycle.Wake is done. No archive comes between, since both hold
-// the lifecycle lock.
+// the lifecycle lock. A result AgentBus delivers is no message: it brings
+// nothing back, and is refused (ErrSessionArchived).
 func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, session string, deliver *Delivery, notBefore *time.Time, guard func(*sql.Tx) error, opens *opening) (job Job, created bool, err error) {
 	if kind == KindTurn {
 		q.lifeMu.Lock()
@@ -2091,6 +2092,9 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, session
 				archived, err := q.life.Archived(session)
 				if err != nil {
 					return err
+				}
+				if archived && links.ResultOf != nil {
+					return ErrSessionArchived
 				}
 				if archived {
 					return errArchived
@@ -2715,7 +2719,7 @@ func (q *Queue) Take(runnerID string, lease time.Duration, lane Lane) (job Job, 
 				break
 			}
 		}
-		if err := q.decideScratch(tx, id); err != nil {
+		if err := q.decideShared(tx, id); err != nil {
 			return err
 		}
 		var n int

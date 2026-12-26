@@ -1,7 +1,8 @@
 package jobs
 
 // The life of a session's files. An archive, by the person,
-// is a session.archived in control's record. The end of an agent's key, its own
+// is a session.archived in control's record, one for the session and one for
+// each session below it, all in one write (store.SetArchived). The end of an agent's key, its own
 // or one above it, ends the agent's work: that is a key.revoked, and removing an
 // agent ends its key, so it is one too. Each is a decision: every machine that may hold the
 // session's home, its workspace's copy or the agent's home then removes it,
@@ -33,7 +34,7 @@ type LifecycleRecord interface {
 	AppendOnce(e event.Event) (bool, error)
 	SetArchived(e event.Event) (event.Event, bool, error)
 	ArchiveOf(session string) (store.ArchiveMark, error)
-	OpenSessionsIn(ws ids.WorkspaceID, except string) (bool, error)
+	OpenSessionsIn(ws ids.WorkspaceID, except string, after int64) (bool, error)
 	WorkspaceOf(session ids.SessionID) (ids.WorkspaceID, bool, error)
 	ScratchAt(place ids.WorkspaceID) (ids.SessionID, bool, error)
 	Workspace(id ids.WorkspaceID) (store.Workspace, bool, error)
@@ -77,8 +78,10 @@ func (l *Lifecycle) Install() {
 			_, _, err := l.Record.SetArchived(event.Event{ID: queue.NewID("evt_"), Time: l.Queue.Now().UTC(), Session: session, ArchiveWhy: event.ArchiveMessage})
 			return err
 		},
-		At:    l.Record.Last,
-		InUse: func(place ids.WorkspaceID) (bool, error) { return l.Record.OpenSessionsIn(place, "") },
+		At: l.Record.Last,
+		InUse: func(place ids.WorkspaceID, after int64) (bool, error) {
+			return l.Record.OpenSessionsIn(place, "", after)
+		},
 	})
 }
 
@@ -171,7 +174,9 @@ func (l *Lifecycle) decided(k event.Kind, e store.KindEvent) error {
 
 // archived queues what archive e removes: the session's home, and its
 // workspace's copy unless another session of the workspace is open, or its
-// scratch, which is decided as the removal is handed out (queue/scratch.go).
+// scratch. Sessions archived together are all archived by now, so what only they
+// share goes. What was opened since is read as the removal is handed out
+// (queue/scratch.go, decideShared).
 func (l *Lifecycle) archived(e store.KindEvent) error {
 	r := queue.Removal{Event: e.ID, Seq: e.Seq, Why: e.Why, Session: e.Session}
 	machine := ""
@@ -208,7 +213,7 @@ func (l *Lifecycle) archived(e store.KindEvent) error {
 			}
 		}
 		if sandbox {
-			if r.Shared, err = l.Record.OpenSessionsIn(r.Workspace, e.Session); err != nil {
+			if r.Shared, err = l.Record.OpenSessionsIn(r.Workspace, e.Session, 0); err != nil {
 				return err
 			}
 			r.Copy = !r.Shared

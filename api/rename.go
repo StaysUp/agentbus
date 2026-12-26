@@ -4,7 +4,9 @@ package api
 // session.renamed event, so the earlier names stay in the record; the latest
 // names the session in the snapshot (store.Rename). An archive is a
 // session.archived event (store.SetArchived), and the decision by which each
-// machine removes the session's home and copy (jobs/lifecycle.go). Close is
+// machine removes the session's home and copy (jobs/lifecycle.go). It takes the
+// sessions below it too, those it opened by asking, at any depth: who may
+// archive is asked of the session named only. Close is
 // retired (B14): closed:true maps to archive.
 
 import (
@@ -23,7 +25,7 @@ import (
 // closed, or a mix. closed is the retired name for archived.
 type SessionUpdate struct {
 	Title    *string `json:"title,omitempty" doc:"The session's new name: 1 to 120 characters on one line. Spaces at either end are dropped."`
-	Archived *bool   `json:"archived,omitempty" doc:"true archives the session: it leaves the default list, and its home and its workspace's copy are removed from every machine, with any work in the copy that was not applied. Its history and name stay. Only an API key may send true: a turn token gets 403. false brings it back, without its old home or copy."`
+	Archived *bool   `json:"archived,omitempty" doc:"true archives the session and every session below it, those it opened by asking, at any depth: each leaves the default list, and its home and its workspace's copy are removed from every machine, with any work in the copy that was not applied. Their history and names stay. Only an API key may send true: a turn token gets 403. false brings this one back, not those below it, without its old home or copy."`
 	Closed   *bool   `json:"closed,omitempty" doc:"Retired: close is gone. true archives the session, as archived true does; false is refused. Send archived instead."`
 }
 

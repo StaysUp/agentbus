@@ -265,7 +265,15 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 		return ReasonContinued, nil
 	}
 	// A session archived since the turn was asked is not gone on with: what
-	// it holds goes once this turn ends (remove.go).
+	// it holds goes once this turn ends (remove.go). The record is asked too: it
+	// holds an archive before the archive's removals are queued.
+	if q.life != nil {
+		if archived, err := q.life.Archived(session); err != nil {
+			return "", err
+		} else if archived {
+			return ReasonUnreachable, nil
+		}
+	}
 	if archived, err := archivedSince(tx, j.Team, session, j.Spec.RecordSeq); err != nil {
 		return "", err
 	} else if archived {

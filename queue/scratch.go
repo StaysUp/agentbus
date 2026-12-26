@@ -70,34 +70,95 @@ func unpinScratch(tx *sql.Tx, j Job) error {
 	return nil
 }
 
-// decideScratch decides, as remove job j is handed to runnerID, whether the
-// scratch it names goes: only when no session that works in it is open now
-// (Lifecycle.InUse). The archive was decided earlier, and since then a session
-// may have been brought back, or opened by a turn that still ran. The job says
-// what was decided.
-func (q *Queue) decideScratch(tx *sql.Tx, id string) error {
-	var place string
-	err := tx.QueryRow(`SELECT COALESCE(json_extract(spec, '$.remove.scratch'), '') FROM jobs WHERE id = ? AND kind = '`+KindRemove+`'`, id).Scan(&place)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && place == "" {
+// decideShared decides, as remove job id is handed out, whether the scratch or
+// the copy it names goes. The archive was decided earlier, and since then a
+// session may have been brought back, or opened by a turn that still ran. The
+// job says what was decided.
+//
+//   - A scratch goes only when no session that works in it is open now.
+//   - A copy the archive was to take stays when a session was opened in it after
+//     the archive and is open now: its asker's work is there. So does one opened
+//     just before the archive whose first turn was asked for after it (an ask
+//     opens the session, then sends the turn). A session brought back does not
+//     keep it: its next turn gets a fresh copy, as the archive said. An attempt that started may have removed the copy already, so only
+//     the first one decides.
+func (q *Queue) decideShared(tx *sql.Tx, id string) error {
+	var team, scratch, copied string
+	var seq int64
+	err := tx.QueryRow(`SELECT team, COALESCE(json_extract(spec, '$.remove.scratch'), ''),
+			CASE WHEN json_extract(spec, '$.remove.copy') = 1 AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.job = jobs.id AND a.started IS NOT NULL)
+				THEN COALESCE(json_extract(spec, '$.remove.workspace'), '') ELSE '' END,
+			COALESCE(json_extract(spec, '$.remove.seq'), 0)
+		FROM jobs WHERE id = ? AND kind = '`+KindRemove+`'`, id).Scan(&team, &scratch, &copied, &seq)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && scratch == "" && copied == "" {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("queue: read scratch: %w", err)
+		return fmt.Errorf("queue: read removal: %w", err)
 	}
-	used := true // with no record to ask, it stays
-	if q.life != nil {
-		if used, err = q.life.InUse(ids.WorkspaceID(place)); err != nil {
+	set := ""
+	if scratch != "" {
+		used := true // with no record to ask, it stays
+		if q.life != nil {
+			if used, err = q.life.InUse(ids.WorkspaceID(scratch), 0); err != nil {
+				return err
+			}
+		}
+		set = `'$.remove.shared', json('false')`
+		if used {
+			set = `'$.remove.shared', json('true')`
+		}
+	} else if q.life != nil {
+		used, err := q.life.InUse(ids.WorkspaceID(copied), seq)
+		if err != nil {
 			return err
 		}
+		if !used {
+			if used, err = q.firstAskedSince(tx, team, copied, seq); err != nil {
+				return err
+			}
+		}
+		if used {
+			set = `'$.remove.shared', json('true'), '$.remove.copy', json('false')`
+		}
 	}
-	shared := "false"
-	if used {
-		shared = "true"
+	if set == "" {
+		return nil
 	}
-	if _, err := tx.Exec(`UPDATE jobs SET spec = json_set(spec, '$.remove.shared', json(?)) WHERE id = ?`, shared, id); err != nil {
-		return fmt.Errorf("queue: write scratch: %w", err)
+	if _, err := tx.Exec(`UPDATE jobs SET spec = json_set(spec, `+set+`) WHERE id = ?`, id); err != nil {
+		return fmt.Errorf("queue: write removal: %w", err)
 	}
 	return nil
+}
+
+// firstAskedSQL is every session of team ?1 that waits in workspace ?2 for its
+// first turn, asked for after the record's place ?3. It reads the jobs of
+// that workspace (jobs_workspace), never every job there was.
+const firstAskedSQL = `SELECT j.session FROM jobs j WHERE j.team = ?1 AND j.state = '` + Queued + `' AND j.kind = '` + KindTurn + `'
+	AND ` + jobWorkspace + ` = ?2 AND json_extract(j.spec, '$.record_seq') > ?3
+	AND NOT EXISTS (SELECT 1 FROM jobs b WHERE b.session = j.session AND b.team = ?1 AND b.kind = '` + KindTurn + `'
+		AND COALESCE(json_extract(b.spec, '$.record_seq'), 0) <= ?3)`
+
+// firstAskedSince says whether one of those sessions is open.
+func (q *Queue) firstAskedSince(tx *sql.Tx, team, ws string, seq int64) (bool, error) {
+	rows, err := tx.Query(firstAskedSQL, team, ws, seq)
+	if err != nil {
+		return false, fmt.Errorf("queue: read first turns: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var session string
+		if err := rows.Scan(&session); err != nil {
+			return false, fmt.Errorf("queue: read first turns: %w", err)
+		}
+		if archived, err := q.life.Archived(session); err != nil || !archived {
+			return err == nil, err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("queue: read first turns: %w", err)
+	}
+	return false, nil
 }
 
 // ScratchMachines is the machine of each scratch of team whose first turn

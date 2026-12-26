@@ -24,7 +24,8 @@ package queue
 //
 // A turn asked for in an archived session brings the session back first
 // (createAt, Lifecycle.Wake): nothing runs in a session whose archive would
-// then take the turn's work with it.
+// then take the turn's work with it. Only a message does that. A result
+// AgentBus would deliver there starts no turn (ErrSessionArchived).
 
 import (
 	"database/sql"
@@ -57,7 +58,7 @@ type Removal struct {
 	Copy      bool            `json:"copy,omitempty"`
 	// Scratch, for a session with no working folder, is the session whose
 	// scratch it ran in: its own or its asker's. The scratch goes too, unless
-	// Shared, which is decided as the job is handed out (decideScratch). Only
+	// Shared, which is decided as the job is handed out (decideShared). Only
 	// the job in the scratch's line names it.
 	Scratch ids.SessionID `json:"scratch,omitempty"`
 	// Shared: the copy stays because another session of the workspace is open,
@@ -92,8 +93,9 @@ type Lifecycle struct {
 	Wake func(session string) error
 	// At is the record's place now: the seq of its last event.
 	At func() int64
-	// InUse says whether a session that works in place is open.
-	InUse func(place ids.WorkspaceID) (bool, error)
+	// InUse says whether a session that works in place is open: any, or, with
+	// after set, one created after that place in the record.
+	InUse func(place ids.WorkspaceID, after int64) (bool, error)
 }
 
 // LifecycleWith sets how the queue reads and brings back archived sessions.
@@ -111,6 +113,10 @@ func (q *Queue) Lifecycled(f func() error) error {
 
 // errArchived: the turn's session is archived and must be brought back first.
 var errArchived = errors.New("queue: the session is archived")
+
+// ErrSessionArchived: a result is not delivered into an archived session, so
+// it does not bring back what a person put away.
+var ErrSessionArchived = errors.New("queue: the session is archived, so it takes no result")
 
 // removalKey names a removal's job on machine, so one decision queues one job
 // there however often it is read. The '/' keeps it apart from every key a

@@ -171,16 +171,17 @@ A push your key may not make shows the line that refused it. A bare `HTTP 403` i
 
 ## Archive a session
 
-From outside, with a key. First tell the person which session, and that its own files go: they are removed
-from its runner once the turns already sent to it have run. A person's folder is not touched, and the
-history and the title stay.
+From outside, with a key. The sessions it opened by asking, at any depth, are archived with it, commands too.
+First tell the person which sessions, and that their own files go: they are removed from the runner once the
+turns already sent have run. A person's folder is not touched, and the history and the titles stay.
 
 ```
 call_api PATCH /api/v0/sessions/S
 {"archived":true}
 ```
 
-`{"archived":false}`, or a turn sent to it, brings it back, without those files.
+`{"archived":false}`, or a turn sent to it, brings back that one session, without those files. A result does
+not: what ends after the archive is in the record only.
 
 Inside a turn: you cannot archive a session, whatever your key allows. Ask the person to.
 
