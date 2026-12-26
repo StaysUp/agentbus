@@ -166,8 +166,16 @@ func FillPolicy(p Package, with map[string]json.RawMessage) (policy.Spec, *Refus
 	return policySpec(tree, filled)
 }
 
-// noDecimals refuses a decimal anywhere in v: no field of a package takes one.
+// inCallInputs is a field in the inputs of a program's call trigger: a tool's
+// JSON Schema, the one field of a package that takes any number a tool's does.
+var inCallInputs = regexp.MustCompile(`^spec\.triggers\.[^.]+\.call\.inputs\.`)
+
+// noDecimals refuses a decimal anywhere in v but in a call's inputs: no other
+// field of a package takes one.
 func noDecimals(v any, field string) *Refusal {
+	if inCallInputs.MatchString(field) {
+		return nil
+	}
 	switch v := v.(type) {
 	case map[string]any:
 		for _, k := range sortedKeys(v) {

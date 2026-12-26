@@ -108,15 +108,8 @@ func TestEveryRefusalNamesItsField(t *testing.T) {
 	}
 }
 
-// The kinds this release does not add are refused by name.
+// Another kind is refused, naming the four.
 func TestOtherKindsRefusedByName(t *testing.T) {
-	for _, k := range []string{KindProgram} {
-		_, err := Parse([]byte(strings.Replace(good, "kind: agent", "kind: "+k, 1)))
-		r := refusal(t, err)
-		if r.Field != "kind" || !strings.Contains(r.Why, "kind "+k+" is not supported yet") {
-			t.Errorf("%s: %v", k, r)
-		}
-	}
 	// harness is no kind (his decision, 2026-12-17): installing software is
 	// no package's job.
 	_, err := Parse([]byte(strings.Replace(good, "kind: agent", "kind: harness", 1)))
@@ -224,7 +217,7 @@ func TestLoadRefusesABadFile(t *testing.T) {
 		files fstest.MapFS
 		want  string
 	}{
-		{fstest.MapFS{"agents/test_one.yaml": {Data: []byte(strings.Replace(good, "kind: agent", "kind: program", 1))}}, "agents/test_one.yaml: kind: kind program is not supported yet"},
+		{fstest.MapFS{"agents/test_one.yaml": {Data: []byte(strings.Replace(good, "kind: agent", "kind: program", 1))}}, "agents/test_one.yaml: spec.access: is not a field of a program"},
 		{fstest.MapFS{"programs/test_one.yaml": {Data: []byte(good)}}, "programs/test_one.yaml: kind: is agent"},
 		{fstest.MapFS{"agents/notes.txt": {Data: []byte("x")}}, "ends in .yaml"},
 		{fstest.MapFS{"agents/sub/test_one.yaml": {Data: []byte(good)}}, "package files only"},

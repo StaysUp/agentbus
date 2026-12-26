@@ -16,6 +16,7 @@ var actions = map[string]Level{
 	"callContext":        Read,
 	"callPiece":          Read,
 	"checkPackage":       Read,
+	"checkProgram":       Read,
 	"folderHomeFiles":    Read,
 	"getAgent":           Read,
 	"getCommand":         Read,

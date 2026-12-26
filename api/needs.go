@@ -19,6 +19,7 @@ import (
 type PackageNeeds struct {
 	Secret *SecretNeedNow  `json:"secret,omitempty" doc:"For an integration whose service takes a secret: how to get it. The secret is integration/<package>. Absent: the service takes none."`
 	Runner []RunnerNeedNow `json:"runner,omitempty" doc:"What a runner's machine must have. AgentBus never installs it."`
+	Agents []string        `json:"agents,omitempty" doc:"For a program: the agents it names, which must exist already. Whether each does is in the plan of POST /api/v0/programs with dry_run, as far as the caller may read it."`
 	Policy *policy.Spec    `json:"policy,omitempty" doc:"For an agent: the policy lines its role needs, whole, so you see what an agent made from it may do before you make one. Absent: the agent keeps every line of the key that makes it."`
 }
 
@@ -48,7 +49,7 @@ func (a *API) needsNow(c *caller, p packages.Package, rec *integration.Record, f
 	if n == nil {
 		n = &packages.Needs{}
 	}
-	now = &PackageNeeds{Policy: n.Policy}
+	now = &PackageNeeds{Agents: n.Agents, Policy: n.Policy}
 	if rec != nil {
 		if err := a.edge(c).Usable(*rec); err != nil {
 			why = err.Error() // a *integration.Refused: fixed words

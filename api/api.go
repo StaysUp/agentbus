@@ -335,6 +335,9 @@ func bodyLimit(r *http.Request) int64 {
 	case p == "/api/v0/turns" || p == "/api/v0/mcp" || p == "/api/v0/ons":
 		// A tool call can carry a turn's prompt, and so can a timer.
 		return MaxRunBody
+	case p == "/api/v0/programs":
+		// A package's file as a JSON string, and its inputs' values.
+		return MaxRunBody
 	case p == "/api/v0/events":
 		return MaxEventBody
 	case r.Method == http.MethodPut && strings.HasPrefix(p, jobs.BlobPath):

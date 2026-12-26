@@ -1,0 +1,30 @@
+package: ask_agent
+kind: program
+version: 1
+title: Ask an agent
+description: Ask a saved agent to do work. Its result comes back later.
+spec:
+  triggers:
+    ask_agent:
+      call:
+        description: |
+          Ask a saved AgentBus agent (any vendor) to do work. The reply
+          names the new turn and session at once. Its result comes back
+          to your session as a later turn: do not wait or poll for it.
+          To follow up, name the session the reply gave you.
+        inputs:
+          type: object
+          properties:
+            agent:   {type: string, description: "Its id, from GET /api/v0/agents."}
+            prompt:  {type: string}
+            session: {type: string, description: "A session to continue."}
+            report:  {type: string, enum: [done, every, none]}
+            timeout_minutes: {type: integer, minimum: 1, maximum: 240}
+          required: [agent, prompt]
+          additionalProperties: false
+      turn:
+        agent: $call.agent
+        prompt: $call.prompt
+        session: $call.session
+        report: $call.report
+        timeout_minutes: $call.timeout_minutes

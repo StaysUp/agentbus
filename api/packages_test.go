@@ -147,7 +147,7 @@ func TestPackagesCheck(t *testing.T) {
 	if c := check(strings.Replace(jsonDoc, `"access":"subscription"`, `"access":"subscription","api_key":"x"`, 1)); c.Valid || c.Field != "spec.api_key" || !strings.HasPrefix(c.Error, "spec.api_key: ") {
 		t.Fatalf("a secret field: %+v", c)
 	}
-	if c := check(strings.Replace(jsonDoc, `"kind":"agent"`, `"kind":"program"`, 1)); c.Valid || c.Field != "kind" || !strings.Contains(c.Error, "kind program is not supported yet") {
+	if c := check(strings.Replace(jsonDoc, `"kind":"agent"`, `"kind":"program"`, 1)); c.Valid || c.Field != "spec.access" || !strings.Contains(c.Error, "is not a field of a program") {
 		t.Fatalf("a program: %+v", c)
 	}
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/packages/check", strings.NewReader(strings.Repeat("#", MaxBody+1))))
