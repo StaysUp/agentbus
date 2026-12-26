@@ -1,0 +1,132 @@
+package chatcompletions
+
+import (
+	"encoding/json"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/staysup/agentbus/event"
+)
+
+// toolStream is a streamed reply with one chunk for each deltas: the
+// tool_calls array the chunk carries.
+func toolStream(deltas ...string) []byte {
+	var b strings.Builder
+	for _, d := range deltas {
+		b.WriteString(`data: {"model":"m","choices":[{"index":0,"delta":{"tool_calls":[` + d + `]},"finish_reason":null}]}` + "\n\n")
+	}
+	b.WriteString(`data: {"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}` + "\n\ndata: [DONE]\n\n")
+	return []byte(b.String())
+}
+
+// Every way a stream says which call a delta belongs to, read by both
+// readers: the events and the reply kept for replay. The streams are made by
+// hand, in the shapes the comments name.
+func TestStreamedCallsStayApart(t *testing.T) {
+	const (
+		paris  = `"function":{"name":"weather","arguments":"{\"city\":\"Paris\"}"}`
+		london = `"function":{"name":"weather","arguments":"{\"city\":\"London\"}"}`
+	)
+	both := [][3]string{{"a", "weather", `{"city":"Paris"}`}, {"b", "weather", `{"city":"London"}`}}
+	for name, tc := range map[string]struct {
+		stream []byte
+		want   [][3]string // id, name, arguments
+	}{
+		// As OpenAI sends them: the id and name once, then the arguments.
+		"an index for each call": {toolStream(
+			`{"index":0,"id":"a","type":"function","function":{"name":"weather","arguments":""}}`,
+			`{"index":1,"id":"b","type":"function","function":{"name":"weather","arguments":""}}`,
+			`{"index":0,"function":{"arguments":"{\"city\":"}}`,
+			`{"index":1,"function":{"arguments":"{\"city\":\"London\"}"}}`,
+			`{"index":0,"function":{"arguments":"\"Paris\"}"}}`,
+		), both},
+		"the second call first": {toolStream(
+			`{"index":1,"id":"b","type":"function",`+london+`}`,
+			`{"index":0,"id":"a","type":"function",`+paris+`}`,
+		), both},
+		"the id and name on every delta": {toolStream(
+			`{"index":0,"id":"a","type":"function","function":{"name":"weather","arguments":"{\"city\":"}}`,
+			`{"index":0,"id":"a","type":"function","function":{"name":"weather","arguments":"\"Paris\"}"}}`,
+			`{"index":1,"id":"b","type":"function",`+london+`}`,
+		), both},
+		// The index holds, whatever the ids say.
+		"an index for each call, one id for both": {toolStream(
+			`{"index":0,"type":"function",`+paris+`}`,
+			`{"index":1,"type":"function",`+london+`}`,
+			`{"index":0,"id":"a"}`,
+			`{"index":1,"id":"a"}`,
+		), [][3]string{{"a", "weather", `{"city":"Paris"}`}, {"a", "weather", `{"city":"London"}`}}},
+		// Ollama: every call at index 0, each with its own id.
+		"one index for two calls": {toolStream(
+			`{"index":0,"id":"a","type":"function",`+paris+`}`,
+			`{"index":0,"id":"b","type":"function",`+london+`}`,
+		), both},
+		"one index for two calls, the second in pieces": {toolStream(
+			`{"index":0,"id":"a","type":"function",`+paris+`}`,
+			`{"index":0,"id":"b","type":"function","function":{"name":"weather","arguments":"{\"city\":"}}`,
+			`{"index":0,"function":{"arguments":"\"London\"}"}}`,
+		), both},
+		// Gemini's OpenAI endpoint: no index.
+		"no index": {toolStream(
+			`{"id":"a","type":"function",`+paris+`}`,
+			`{"id":"b","type":"function",`+london+`}`,
+		), both},
+		"no index, both in one chunk": {toolStream(
+			`{"id":"a","type":"function",` + paris + `},{"id":"b","type":"function",` + london + `}`,
+		), both},
+		"no index, in pieces": {toolStream(
+			`{"id":"a","type":"function","function":{"name":"weather","arguments":"{\"city\":"}}`,
+			`{"function":{"arguments":"\"Paris\"}"}}`,
+			`{"id":"b","type":"function","function":{"name":"weather","arguments":"{\"city\":"}}`,
+			`{"id":"b","function":{"arguments":"\"London\"}"}}`,
+		), both},
+		"no index, the ids taking turns": {toolStream(
+			`{"id":"a","type":"function","function":{"name":"weather","arguments":"{\"city\":"}}`,
+			`{"id":"b","type":"function","function":{"name":"weather","arguments":"{\"city\":"}}`,
+			`{"id":"a","function":{"arguments":"\"Paris\"}"}}`,
+			`{"id":"b","function":{"arguments":"\"London\"}"}}`,
+		), both},
+		"no index and no id": {toolStream(
+			`{"type":"function",`+paris+`}`,
+			`{"type":"function",`+london+`}`,
+		), [][3]string{{"", "weather", `{"city":"Paris"}`}, {"", "weather", `{"city":"London"}`}}},
+		// A new id with no name goes on with the call at its index.
+		"another id on a later delta": {toolStream(
+			`{"index":0,"id":"x","type":"function","function":{"name":"weather","arguments":"{\"city\":"}}`,
+			`{"index":0,"id":"a","type":"function","function":{"arguments":"\"Paris\"}"}}`,
+		), both[:1]},
+	} {
+		t.Run(name, func(t *testing.T) {
+			evs := reply(t, 200, "text/event-stream", tc.stream)
+			var got [][3]string
+			for _, e := range evs[1:] {
+				if e.Kind != event.ToolRequested || e.Error != "" {
+					t.Errorf("event %s: %q", e.Kind, e.Error)
+				}
+				got = append(got, [3]string{e.ToolID, e.ToolName, string(e.ToolInput)})
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("events: %q, want %q", got, tc.want)
+			}
+
+			raw, _, err := Adapter{}.Build(200, "text/event-stream", tc.stream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var msg struct {
+				ToolCalls []toolCall `json:"tool_calls"`
+			}
+			if err := json.Unmarshal(raw, &msg); err != nil {
+				t.Fatal(err)
+			}
+			got = nil
+			for _, c := range msg.ToolCalls {
+				got = append(got, [3]string{c.ID, c.Function.Name, c.Function.Arguments})
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("kept reply: %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

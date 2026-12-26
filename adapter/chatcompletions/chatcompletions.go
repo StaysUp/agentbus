@@ -23,7 +23,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"sort"
 	"strings"
 
 	"github.com/staysup/agentbus/adapter"
@@ -619,7 +618,7 @@ func readStream(body []byte) ([]event.Event, error) {
 	var r parsed
 	var u adapter.Unknowns
 	var b, refusal strings.Builder
-	calls := map[int]*toolCall{}
+	var calls streamedCalls
 	streamErr := ""
 
 	sc := bufio.NewScanner(bytes.NewReader(body))
@@ -641,17 +640,9 @@ func readStream(body []byte) ([]event.Event, error) {
 			Choices []struct {
 				Index int `json:"index"`
 				Delta struct {
-					Content   *string `json:"content"`
-					Refusal   *string `json:"refusal"`
-					ToolCalls []struct {
-						Index    int    `json:"index"`
-						ID       string `json:"id"`
-						Type     string `json:"type"`
-						Function struct {
-							Name      string `json:"name"`
-							Arguments string `json:"arguments"`
-						} `json:"function"`
-					} `json:"tool_calls"`
+					Content   *string     `json:"content"`
+					Refusal   *string     `json:"refusal"`
+					ToolCalls []callDelta `json:"tool_calls"`
 				} `json:"delta"`
 				FinishReason *string `json:"finish_reason"`
 			} `json:"choices"`
@@ -690,21 +681,7 @@ func readStream(body []byte) ([]event.Event, error) {
 				refusal.WriteString(*c.Delta.Refusal)
 			}
 			for _, d := range c.Delta.ToolCalls {
-				tc, ok := calls[d.Index]
-				if !ok {
-					tc = &toolCall{}
-					calls[d.Index] = tc
-				}
-				if d.ID != "" {
-					tc.ID = d.ID
-				}
-				if d.Type != "" {
-					tc.Type = d.Type
-				}
-				if d.Function.Name != "" {
-					tc.Function.Name = d.Function.Name
-				}
-				tc.Function.Arguments += d.Function.Arguments
+				calls.add(d)
 			}
 			if c.FinishReason != nil && *c.FinishReason != "" {
 				r.finish = *c.FinishReason
@@ -715,14 +692,7 @@ func readStream(body []byte) ([]event.Event, error) {
 		return u.Events(), fmt.Errorf("chat completions stream: %w", err)
 	}
 	r.text, r.refusal = b.String(), refusal.String()
-	idx := make([]int, 0, len(calls))
-	for i := range calls {
-		idx = append(idx, i)
-	}
-	sort.Ints(idx)
-	for _, i := range idx {
-		r.calls = append(r.calls, *calls[i])
-	}
+	r.calls = calls.whole()
 	problem := streamErr
 	if problem == "" && r.finish == "" {
 		problem = "the stream ended before the reply finished"
