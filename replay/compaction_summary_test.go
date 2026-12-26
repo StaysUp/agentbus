@@ -9,9 +9,9 @@ import (
 )
 
 // claudeCompactionPrompt is Claude Code's compaction summary prompt, as its
-// prompt.ts builds it for a full conversation. The test fixture is a snapshot
-// of that prompt; TestCompactionSummaryFixtureMatchesClassifier keeps it in
-// step with the adapter's constants.
+// summary request carried it as its last user message. The test fixture is the
+// prompt Claude Code 2.1.358 sent to a local fake API on 2026-12-26; 2.1.341
+// sent the same text.
 func claudeCompactionPrompt(t *testing.T) string {
 	t.Helper()
 	b, err := os.ReadFile("../testdata/compaction-summary-prompt.txt")

@@ -13,7 +13,9 @@ import (
 	"testing"
 )
 
-// xCompactionPrompt reads the shared Claude Code compaction summary prompt.
+// xCompactionPrompt reads the shared Claude Code compaction summary prompt:
+// the prompt Claude Code 2.1.358 sent to a local fake API on 2026-12-26
+// (2.1.341 sent the same text).
 func xCompactionPrompt(t *testing.T) string {
 	t.Helper()
 	b, err := os.ReadFile("../../testdata/compaction-summary-prompt.txt")
