@@ -864,13 +864,21 @@ func (s Spec) Settings() (map[string]any, error) {
 		// what leaves the network open.
 		"deniedDomains":     []string{},
 		"allowLocalBinding": true,
-		// macOS: the one Mach service srt's profile leaves out that
-		// a TLS check through Security.framework needs. Codex 0.164.0
-		// (Rust) checks chatgpt.com's certificate that way and stopped
-		// at "workspace routing discovery failed" without it (seen
-		// 2026-11-28); Go programs (gh, go) need it too. Claude Code
-		// and curl carry their own CA lists. Linux ignores it.
-		"allowMachLookup": []string{"com.apple.trustd.agent"},
+		// macOS: the Mach services srt's profile leaves out that a turn
+		// needs. Linux ignores them.
+		//
+		// trustd.agent: a TLS check through Security.framework. Codex
+		// 0.164.0 (Rust) checks chatgpt.com's certificate that way and
+		// stopped at "workspace routing discovery failed" without it
+		// (seen 2026-11-28); Go programs (gh, go) need it too. Claude
+		// Code and curl carry their own CA lists.
+		//
+		// FSEvents: file watching. Without it Node fails with EMFILE,
+		// and Metro (Expo) stopped as it started (seen 2026-12-24).
+		// Tested in a Copy turn with Node's fs.watch on a folder above
+		// them: no name came from the data folder or from another
+		// session's copy (TestRealSrtWatchesFiles).
+		"allowMachLookup": []string{"com.apple.trustd.agent", "com.apple.FSEvents"},
 	}
 	if !s.NoSockets {
 		network["allowAllUnixSockets"] = true

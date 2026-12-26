@@ -47,7 +47,7 @@ func TestCopySettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := `{"allowPty":true,"filesystem":{"allowRead":[],"allowWrite":["` + copy + `","` + tmp + `"],"denyRead":["` + dir + `/login.json"],"denyWrite":["/tmp/claude","/private/tmp/claude"]},` +
-		`"network":{"allowAllUnixSockets":true,"allowLocalBinding":true,"allowMachLookup":["com.apple.trustd.agent"],"deniedDomains":[]}}`
+		`"network":{"allowAllUnixSockets":true,"allowLocalBinding":true,"allowMachLookup":["com.apple.trustd.agent","com.apple.FSEvents"],"deniedDomains":[]}}`
 	if string(b) != want {
 		t.Fatalf("settings:\n%s\nwant\n%s", b, want)
 	}
