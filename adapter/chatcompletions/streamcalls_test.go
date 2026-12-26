@@ -27,8 +27,10 @@ func TestStreamedCallsStayApart(t *testing.T) {
 	const (
 		paris  = `"function":{"name":"weather","arguments":"{\"city\":\"Paris\"}"}`
 		london = `"function":{"name":"weather","arguments":"{\"city\":\"London\"}"}`
+		rome   = `"function":{"name":"weather","arguments":"{\"city\":\"Rome\"}"}`
 	)
 	both := [][3]string{{"a", "weather", `{"city":"Paris"}`}, {"b", "weather", `{"city":"London"}`}}
+	three := append(both[:2:2], [3]string{"c", "weather", `{"city":"Rome"}`})
 	for name, tc := range map[string]struct {
 		stream []byte
 		want   [][3]string // id, name, arguments
@@ -67,6 +69,19 @@ func TestStreamedCallsStayApart(t *testing.T) {
 			`{"index":0,"id":"b","type":"function","function":{"name":"weather","arguments":"{\"city\":"}}`,
 			`{"index":0,"function":{"arguments":"\"London\"}"}}`,
 		), both},
+		// Index 1 comes after the call b that took the place after index 0.
+		"one index for two calls, then a new index": {toolStream(
+			`{"index":0,"id":"a","type":"function",`+paris+`}`,
+			`{"index":0,"id":"b","type":"function",`+london+`}`,
+			`{"index":1,"id":"c","type":"function"}`,
+			`{"index":1,`+rome+`}`,
+		), three},
+		"one index for two calls, then a new index with a late id": {toolStream(
+			`{"index":0,"id":"a","type":"function",`+paris+`}`,
+			`{"index":0,"id":"b","type":"function",`+london+`}`,
+			`{"index":1,"type":"function",`+rome+`}`,
+			`{"index":1,"id":"c"}`,
+		), three},
 		// Gemini's OpenAI endpoint: no index.
 		"no index": {toolStream(
 			`{"id":"a","type":"function",`+paris+`}`,
@@ -87,6 +102,16 @@ func TestStreamedCallsStayApart(t *testing.T) {
 			`{"id":"a","function":{"arguments":"\"Paris\"}"}}`,
 			`{"id":"b","function":{"arguments":"\"London\"}"}}`,
 		), both},
+		"no index, the name again with a late id": {toolStream(
+			`{"type":"function","function":{"name":"weather","arguments":"{\"city\":"}}`,
+			`{"id":"a","function":{"name":"weather","arguments":"\"Paris\"}"}}`,
+			`{"type":"function","function":{"name":"weather","arguments":"{\"city\":"}}`,
+			`{"id":"b","function":{"name":"weather","arguments":"\"London\"}"}}`,
+		), both},
+		"no index at first": {toolStream(
+			`{"id":"a","type":"function","function":{"name":"weather","arguments":""}}`,
+			`{"index":0,"function":{"arguments":"{\"city\":\"Paris\"}"}}`,
+		), both[:1]},
 		"no index and no id": {toolStream(
 			`{"type":"function",`+paris+`}`,
 			`{"type":"function",`+london+`}`,
