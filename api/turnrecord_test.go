@@ -10,6 +10,8 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -365,5 +367,97 @@ func TestTurnRecordQueuedDirectKeepsFilesEmpty(t *testing.T) {
 	}
 	if len(rec.Files) != 0 || rec.Files == nil {
 		t.Fatalf("files %+v, want an empty list", rec.Files)
+	}
+}
+
+// toolErrors reads the turn's tool calls and its record's commands, and gives
+// each one's error as "true", "false" or "none" (the vendor did not say), so a
+// test can hold both routes to the same answer.
+func toolErrors(t *testing.T, e *env) (tools, commands []string) {
+	t.Helper()
+	word := func(b *bool) string {
+		if b == nil {
+			return "none"
+		}
+		return strconv.FormatBool(*b)
+	}
+	var page TurnToolsPage
+	if getJSON(t, e, "/api/v0/turns/t_1/tools", &page) != http.StatusOK {
+		t.Fatal("tools not 200")
+	}
+	for _, c := range page.Calls {
+		tools = append(tools, word(c.Error))
+	}
+	var rec TurnRecord
+	if getJSON(t, e, "/api/v0/turns/t_1/record", &rec) != http.StatusOK {
+		t.Fatal("record not 200")
+	}
+	for _, c := range rec.Commands {
+		commands = append(commands, word(c.Error))
+	}
+	return tools, commands
+}
+
+// A result stored before its tool.requested keeps its error on the tool call
+// too, not only on the record's command (#647): a failed Bash call, a failed
+// call that runs no command, and a result whose vendor gave no error flag,
+// which stays unknown.
+func TestTurnToolsErrorResultBeforeRequest(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	now := time.Now().UTC()
+	read := event.Event{Kind: event.ToolRequested, Session: "s1", Turn: "t_1", Vendor: "anthropic",
+		ToolID: "toolu_b", ToolName: "Read", ToolInput: json.RawMessage(`{"file_path":"/nope"}`)}
+	unsaid := event.Event{Kind: event.ToolCompleted, Session: "s1", Turn: "t_1", ToolID: "toolu_c", ToolOutput: "ok\n"}
+	appendAll(t, e.store,
+		event.Event{ID: "evt_s", Kind: event.TurnStarted, Time: now, Session: "s1", Turn: "t_1", Harness: "claude"},
+		withID("evt_ca", withTime(now.Add(1*time.Second), toolCompleted("toolu_a", "boom\n", true))),
+		withID("evt_ta", withTime(now.Add(2*time.Second), bashRequested("toolu_a", "false"))),
+		withID("evt_cb", withTime(now.Add(3*time.Second), toolCompleted("toolu_b", "no such file", true))),
+		withID("evt_tb", withTime(now.Add(4*time.Second), read)),
+		withID("evt_cc", withTime(now.Add(5*time.Second), unsaid)),
+		withID("evt_tc", withTime(now.Add(6*time.Second), bashRequested("toolu_c", "echo ok"))),
+	)
+	tools, commands := toolErrors(t, e)
+	if want := []string{"true", "true", "none"}; !slices.Equal(tools, want) {
+		t.Errorf("tool calls' error %v, want %v", tools, want)
+	}
+	if want := []string{"true", "none"}; !slices.Equal(commands, want) {
+		t.Errorf("record commands' error %v, want %v", commands, want)
+	}
+}
+
+// Calls that share an id (plain Gemini's parallel run_command) each keep their
+// own result's error on the tool list, paired oldest to oldest as the record's
+// commands are (#647), in either order of request and result.
+func TestTurnToolsErrorSameID(t *testing.T) {
+	t.Parallel()
+	run := func(cmd string) event.Event {
+		return event.Event{Kind: event.ToolRequested, Session: "s1", Turn: "t_1", Vendor: "gemini",
+			ToolID: "run_command", ToolName: "run_command", ToolInput: json.RawMessage(`{"CommandLine":` + jsonStr(cmd) + `}`)}
+	}
+	done := func(isErr bool) event.Event {
+		return event.Event{Kind: event.ToolCompleted, Session: "s1", Turn: "t_1", ToolID: "run_command", ToolError: boolp(isErr)}
+	}
+	for name, order := range map[string][]event.Event{
+		"requests first": {run("false"), run("true"), done(true), done(false)},
+		"results first":  {done(true), done(false), run("false"), run("true")},
+		"interleaved":    {run("false"), done(true), done(false), run("true")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			now := time.Now().UTC()
+			evs := []event.Event{{ID: "evt_s", Kind: event.TurnStarted, Time: now, Session: "s1", Turn: "t_1", Harness: "agy"}}
+			for i, ev := range order {
+				evs = append(evs, withID("evt_"+strconv.Itoa(i), withTime(now.Add(time.Duration(i+1)*time.Second), ev)))
+			}
+			appendAll(t, e.store, evs...)
+			tools, commands := toolErrors(t, e)
+			want := []string{"true", "false"}
+			if !slices.Equal(tools, want) || !slices.Equal(commands, want) {
+				t.Errorf("tool calls' error %v, record commands' %v; want %v on both", tools, commands, want)
+			}
+		})
 	}
 }
