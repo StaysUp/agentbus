@@ -484,7 +484,8 @@ func (a *API) getSession(w http.ResponseWriter, _ *http.Request, id string) {
 	}
 	closed := map[ids.WorkspaceID]time.Time{}
 	var cp *SessionCopy
-	if a.cfg.Queue != nil {
+	// A session with no folder has no copy: its runner is said on it below.
+	if a.cfg.Queue != nil && rec.Scratch == "" {
 		// The copy is the workspace's, so a session with no turn of its own still
 		// shows its workspace's copy.
 		wsp, ok, err := a.cfg.Queue.Workspace(queue.DefaultTeam, ws)
@@ -510,6 +511,11 @@ func (a *API) getSession(w http.ResponseWriter, _ *http.Request, id string) {
 		a.internal(w)
 		return
 	}
-	out.Session.State = states[id]
+	runners, err := a.scratchRunners([]store.Session{rec})
+	if err != nil {
+		a.internal(w)
+		return
+	}
+	out.Session.State, out.Session.Runner = states[id], runners[rec.Scratch]
 	writeJSON(w, http.StatusOK, out)
 }

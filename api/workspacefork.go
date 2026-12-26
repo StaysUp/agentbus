@@ -94,6 +94,18 @@ func (a *API) createForkWorkspace(w http.ResponseWriter, r *http.Request, body W
 			return
 		}
 		f.Workspace = string(own)
+		// A session with no folder has no copy to take and no workspace to make.
+		// The answer names none, so run_command's next step opens its session as
+		// ask_agent does: in the same scratch, after this turn.
+		_, ok, err := a.cfg.Store.ScratchAt(own)
+		if err != nil {
+			a.internal(w)
+			return
+		}
+		if ok {
+			writeJSON(w, http.StatusOK, NoWorkspace{})
+			return
+		}
 	}
 	src := ids.WorkspaceID(f.Workspace)
 	// The new copy holds the source's files, so making it reads the source,

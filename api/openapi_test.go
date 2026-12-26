@@ -730,7 +730,8 @@ func TestOpenAPICreateSessionResponse(t *testing.T) {
 	if got, want := slices.Sorted(maps.Keys(schema.Properties)), []string{"reviews_workspace", "session", "title", "workspace"}; !slices.Equal(got, want) {
 		t.Errorf("session response fields = %v, want %v", got, want)
 	}
-	if got, want := slices.Sorted(slices.Values(schema.Required)), []string{"session", "workspace"}; !slices.Equal(got, want) {
+	// workspace is absent for a session with no folder.
+	if got, want := slices.Sorted(slices.Values(schema.Required)), []string{"session"}; !slices.Equal(got, want) {
 		t.Errorf("session response required fields = %v, want %v", got, want)
 	}
 }

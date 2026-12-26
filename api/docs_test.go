@@ -2,14 +2,18 @@ package api
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/staysup/agentbus/brand"
 	"github.com/staysup/agentbus/docs"
+	"github.com/staysup/agentbus/notice"
 )
 
 func getNoToken(t *testing.T, e *env, path, host string) (*http.Response, string) {
@@ -36,7 +40,7 @@ func TestDocsServedWithoutToken(t *testing.T) {
 	}{
 		{"/api/v0/openapi.json", "application/json", desc},
 		{"/docs", "text/html; charset=utf-8", nil},
-		{"/docs/llms.txt", "text/markdown; charset=utf-8", guide()},
+		{"/docs/llms.txt", "text/markdown; charset=utf-8", guide(e.api.cfg.Build.Version)},
 		{"/docs/redoc.standalone.js", "text/javascript; charset=utf-8", viewer},
 	} {
 		resp, body := getNoToken(t, e, tc.path, "")
@@ -222,12 +226,14 @@ func TestServedGuideListsExactlyTheRoutes(t *testing.T) {
 	if strings.Contains(body, "/api/v0/commands") {
 		t.Error("a removed route is in the guide")
 	}
-	if !strings.HasPrefix(body, string(docs.LLMsIntro)) {
-		t.Error("the served guide does not open with the hand-written intro")
+	if first, rest, _ := strings.Cut(body, "\n\n"); !strings.HasPrefix(first, "# AgentBus ") || !strings.HasPrefix(rest, string(docs.LLMsIntro)) {
+		t.Error("the served guide does not open with its version, then the hand-written intro")
 	}
 	served := map[string]bool{}
 	for _, rt := range routes {
-		served[rt.method+" "+routeShape(rt.path)] = true
+		if !removedRoute(rt) {
+			served[rt.method+" "+routeShape(rt.path)] = true
+		}
 	}
 	named := regexp.MustCompile(`\b(GET|POST|PUT|PATCH|DELETE) "?(/api/v0/[^\s`+"`"+`|"?]*)`).FindAllStringSubmatch(body, -1)
 	if len(named) < 20 {
@@ -236,6 +242,137 @@ func TestServedGuideListsExactlyTheRoutes(t *testing.T) {
 	for _, m := range named {
 		if !served[m[1]+" "+routeShape(strings.TrimRight(m[2], ",.;:)"))] {
 			t.Errorf("the guide names %s %s, which the service does not serve", m[1], m[2])
+		}
+	}
+}
+
+// maxGuideOpening is the most the guide's hand-written opening may hold, in
+// bytes: its size before 0.7.5. An agent reads it whole, so what is added
+// takes the place of something.
+const maxGuideOpening = 13219
+
+func TestGuideNamesItsVersion(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.api.cfg.Build.Version = "0.7.5"
+	_, body := getNoToken(t, e, "/docs/llms.txt", "")
+	if first, _, _ := strings.Cut(body, "\n"); first != "# AgentBus 0.7.5: the guide" {
+		t.Errorf("the first line is %q", first)
+	}
+}
+
+func TestGuideOpeningStaysShort(t *testing.T) {
+	t.Parallel()
+	if n := len(docs.LLMsIntro); n > maxGuideOpening {
+		t.Errorf("docs/llms-intro.txt is %d bytes, over %d: take something out", n, maxGuideOpening)
+	}
+}
+
+// Every call the opening shows is a call the service takes: a read_api line and
+// a path named alone are a GET's, a query is one of the route's, and each field
+// of an example's body is one of the route's body.
+func TestGuideShowsOnlyRealCalls(t *testing.T) {
+	t.Parallel()
+	find := func(method, path string) *route {
+		for i, rt := range routes {
+			if rt.method == method && !removedRoute(rt) && routeShape(rt.path) == routeShape(path) {
+				return &routes[i]
+			}
+		}
+		return nil
+	}
+	text := string(docs.LLMsIntro)
+	calls := 0
+	check := func(method, target, body string) {
+		calls++
+		path, query, _ := strings.Cut(target, "?")
+		rt := find(method, path)
+		if rt == nil {
+			t.Errorf("the guide shows %s %s, which is no route", method, target)
+			return
+		}
+		q, err := url.ParseQuery(query)
+		if err != nil {
+			t.Errorf("%s: %v", target, err)
+		}
+		for name := range q {
+			if !slices.ContainsFunc(rt.query, func(p param) bool { return p.name == name }) {
+				t.Errorf("the guide sends %s %s the query %s, which it does not take", method, path, name)
+			}
+		}
+		if body == "" {
+			return
+		}
+		var sent map[string]any
+		if err := json.Unmarshal([]byte(body), &sent); err != nil {
+			t.Errorf("the example body of %s %s is no JSON object: %v", method, path, err)
+		}
+		// A session takes its agent by id only (resolveAgent); a turn takes a
+		// name too.
+		if ag, _ := sent["agent"].(string); rt.op == "createSession" && !strings.HasSuffix(ag, "id>") {
+			t.Errorf("the guide sends %s %s the agent %q, which is no id", method, path, ag)
+		}
+		takes := guideFields(rt.body)
+		for name := range sent {
+			if !slices.Contains(takes, name) && !slices.Contains(takes, name+"?") {
+				t.Errorf("the guide sends %s %s the field %s, which it does not take", method, path, name)
+			}
+		}
+	}
+	for _, m := range regexp.MustCompile(`(?m)^call_api ([A-Z]+) (/api/v0/\S+).*(?:\n(\{.*\})$)?`).FindAllStringSubmatch(text, -1) {
+		check(m[1], m[2], m[3])
+	}
+	for _, m := range regexp.MustCompile("`(POST|PUT|PATCH|DELETE)\\s+(/api/v0/[^\\s`]+)`").FindAllStringSubmatch(text, -1) {
+		check(m[1], m[2], "")
+	}
+	for _, m := range regexp.MustCompile("(?:read_api |`)(/api/v0/[^\\s`]+)").FindAllStringSubmatch(text, -1) {
+		check("GET", m[1], "")
+	}
+	if calls < 20 {
+		t.Fatalf("read %d calls; the patterns no longer read the guide", calls)
+	}
+}
+
+// The guide teaches the model's nouns. What leaves with copies (0.7.9) is named
+// only in the section about them, so taking that section out is the whole
+// change.
+func TestGuideNamesCopiesInOneSection(t *testing.T) {
+	t.Parallel()
+	const section = "\n## If your session works in a copy\n"
+	before, _, ok := strings.Cut(string(docs.LLMsIntro), section)
+	if !ok {
+		t.Fatalf("the guide has no section %q", strings.TrimSpace(section))
+	}
+	if got := regexp.MustCompile(`(?i)\b(workspaces?|cop(y|ies)|modes?)\b`).FindAllString(before, -1); len(got) > 0 {
+		t.Errorf("the guide names %q outside the section about copies", got)
+	}
+}
+
+// The guide says how a session is archived, and, where it explains copies,
+// that work not applied goes with the copy.
+func TestGuideSaysWhatAnArchiveTakes(t *testing.T) {
+	t.Parallel()
+	text := string(docs.LLMsIntro)
+	if !strings.Contains(text, "\ncall_api PATCH /api/v0/sessions/S\n{\"archived\":true}\n") {
+		t.Error("the guide does not show how a session is archived")
+	}
+	if _, copies, _ := strings.Cut(text, "\n## If your session works in a copy\n"); !strings.Contains(copies, "Archiving the session removes the copy, with all work in it that was not applied.") {
+		t.Error("the guide does not say that work not applied goes with an archived session's copy")
+	}
+}
+
+// The guide explains the first line of a notice and every kind, as the one
+// writer writes them (package notice).
+func TestGuideExplainsNotices(t *testing.T) {
+	t.Parallel()
+	text := string(docs.LLMsIntro)
+	first, _, _ := strings.Cut(notice.Notice{From: notice.Agent("Reviewer"), Kind: notice.Result}.Text(), "\n")
+	if !strings.Contains(text, "\n"+first+"\n") {
+		t.Errorf("the guide does not show %q", first)
+	}
+	for _, kind := range notice.Kinds() {
+		if !strings.Contains(text, "- **"+kind+"**: ") {
+			t.Errorf("the guide does not explain the kind %s", kind)
 		}
 	}
 }

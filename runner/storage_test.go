@@ -89,6 +89,8 @@ func TestStorageKinds(t *testing.T) {
 	planted := filepath.Join(work, "homes", "agents", "made-by-hand", "f")
 	writeN(t, planted, 2000)
 	writeN(t, filepath.Join(work, "stray", "g"), 2000)
+	r.cfg.Scratch = filepath.Join(work, "scratch")
+	writeN(t, filepath.Join(r.cfg.Scratch, "0123456789abcdef", "clone", "h"), 3000)
 	writeN(t, filepath.Join(state, "logs", "runner.log"), 4000)
 	// A link in place of a folder of the copies' own is one unrecorded
 	// name, and nothing it points at is listed or measured.
@@ -113,6 +115,9 @@ func TestStorageKinds(t *testing.T) {
 	}
 	if c := kindOf(t, rep, queue.StorageSessionHomes); count(c) != 1 || c.Bytes <= 0 {
 		t.Errorf("session homes %+v, want count 1", c)
+	}
+	if c := kindOf(t, rep, queue.StorageScratch); count(c) != 1 || c.Bytes <= 0 {
+		t.Errorf("scratch %+v, want count 1 and bytes", c)
 	}
 	// The copy with no record, the planted home, the stray folder and the
 	// link, which counts as itself only.

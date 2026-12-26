@@ -1,7 +1,8 @@
 package jobs
 
 // The life of a session's files. An archive, by the person,
-// is a session.archived in control's record. The end of an agent's key, its own
+// is a session.archived in control's record, one for the session and one for
+// each session below it, all in one write (store.SetArchived). The end of an agent's key, its own
 // or one above it, ends the agent's work: that is a key.revoked, and removing an
 // agent ends its key, so it is one too. Each is a decision: every machine that may hold the
 // session's home, its workspace's copy or the agent's home then removes it,
@@ -33,8 +34,9 @@ type LifecycleRecord interface {
 	AppendOnce(e event.Event) (bool, error)
 	SetArchived(e event.Event) (event.Event, bool, error)
 	ArchiveOf(session string) (store.ArchiveMark, error)
-	OpenSessionsIn(ws ids.WorkspaceID, except string) (bool, error)
+	OpenSessionsIn(ws ids.WorkspaceID, except string, after int64) (bool, error)
 	WorkspaceOf(session ids.SessionID) (ids.WorkspaceID, bool, error)
+	ScratchAt(place ids.WorkspaceID) (ids.SessionID, bool, error)
 	Workspace(id ids.WorkspaceID) (store.Workspace, bool, error)
 }
 
@@ -77,6 +79,9 @@ func (l *Lifecycle) Install() {
 			return err
 		},
 		At: l.Record.Last,
+		InUse: func(place ids.WorkspaceID, after int64) (bool, error) {
+			return l.Record.OpenSessionsIn(place, "", after)
+		},
 	})
 }
 
@@ -168,7 +173,10 @@ func (l *Lifecycle) decided(k event.Kind, e store.KindEvent) error {
 }
 
 // archived queues what archive e removes: the session's home, and its
-// workspace's copy unless another session of the workspace is open.
+// workspace's copy unless another session of the workspace is open, or its
+// scratch. Sessions archived together are all archived by now, so what only they
+// share goes. What was opened since is read as the removal is handed out
+// (queue/scratch.go, decideShared).
 func (l *Lifecycle) archived(e store.KindEvent) error {
 	r := queue.Removal{Event: e.ID, Seq: e.Seq, Why: e.Why, Session: e.Session}
 	machine := ""
@@ -177,6 +185,14 @@ func (l *Lifecycle) archived(e store.KindEvent) error {
 		return err
 	}
 	if found {
+		if r.Scratch, _, err = l.Record.ScratchAt(ws); err != nil {
+			return err
+		}
+	}
+	switch {
+	case r.Scratch != "":
+		r.Workspace = ws
+	case found:
 		w, ok, err := l.Record.Workspace(ws)
 		if err != nil {
 			return err
@@ -197,7 +213,7 @@ func (l *Lifecycle) archived(e store.KindEvent) error {
 			}
 		}
 		if sandbox {
-			if r.Shared, err = l.Record.OpenSessionsIn(r.Workspace, e.Session); err != nil {
+			if r.Shared, err = l.Record.OpenSessionsIn(r.Workspace, e.Session, 0); err != nil {
 				return err
 			}
 			r.Copy = !r.Shared
@@ -232,15 +248,24 @@ func (l *Lifecycle) queue(r queue.Removal, machine string) error {
 // sharedWhy is why an archive left its workspace's copy.
 const sharedWhy = "the copy stays: another session of its workspace is open and may still use it"
 
+// sharedScratchWhy is why an archive left the scratch its session ran in.
+const sharedScratchWhy = "the scratch folder stays: a session that works in it is open"
+
 // removedEvent is the files.removed of what machine did for r.
 func removedEvent(id string, r queue.Removal, machine string, did queue.RemovedFiles, failed string, at time.Time) event.Event {
-	kept := did.Kept
+	kept, ws := did.Kept, string(r.Workspace)
 	if kept == "" && r.Shared {
 		kept = sharedWhy
+		if r.Scratch != "" {
+			kept = sharedScratchWhy
+		}
 	}
-	return event.Event{ID: id, Kind: event.FilesRemoved, Time: at, Machine: machine, Session: r.Session, Workspace: string(r.Workspace),
+	if r.Scratch != "" {
+		ws = "" // a session with no folder has no workspace
+	}
+	return event.Event{ID: id, Kind: event.FilesRemoved, Time: at, Machine: machine, Session: r.Session, Workspace: ws,
 		Removed: &event.Removed{Why: r.Why, Event: r.Event, Agent: r.Agent, Home: did.Home, HomeBytes: did.HomeBytes, HomeGone: did.HomeGone,
-			Copy: did.Copy, CopyBytes: did.CopyBytes, Kept: kept, Error: failed}}
+			Copy: did.Copy, CopyBytes: did.CopyBytes, Scratch: did.Scratch, ScratchBytes: did.ScratchBytes, Kept: kept, Error: failed}}
 }
 
 // RemovedOf is the files.removed of remove job j, which ended with res.

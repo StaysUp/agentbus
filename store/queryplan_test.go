@@ -84,6 +84,8 @@ func TestHotReadsUseTheirIndexes(t *testing.T) {
 		// A time range's costs read that range's index entries, and no reply's
 		// row.
 		{"Costs", costsSQL, []any{1, 2, 9}, []string{"COVERING INDEX events_costs (kind=? AND time>? AND time<?)"}, ""},
+		// An archive reads the sessions' creations once, never each event.
+		{"the open sessions below", openBelowSQL, []any{"s"}, []string{"INDEX events_kind (kind=?)", "INDEX events_session_kind (session=? AND kind=?)"}, ""},
 		// A turn read shows why its calls failed: its own replies only (#764).
 		{"FailedCalls", failedCallsSQL, []any{"s", "t"}, []string{"INDEX events_turn_kind (session=? AND turn=? AND kind=?)"}, ""},
 		{"when a session began", sessionBeganSQL, []any{"s", 9}, []string{"COVERING INDEX events_activity (session=?)"}, ""},

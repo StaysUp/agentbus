@@ -198,6 +198,9 @@ type Config struct {
 	// elsewhere, as on a runner that holds no secrets. Empty runs every turn
 	// in the service's own HOME, with the harness's own sign-in.
 	Homes string
+	// RunnerName answers this runner's name on control, as a turn is told
+	// where its working folder is (placeText). Nil, or "", names none.
+	RunnerName func() string
 	// HomesMade is where the runner records each home it makes in Homes,
 	// one file per session, in a folder no Copy turn can read or write (the
 	// data folder). A home in Homes without its record is never used
@@ -476,6 +479,10 @@ type Request struct {
 	// are not here: they go in a folder of the turn's own at a short path
 	// (Config.TurnTemps, turntemp.go).
 	Temp string
+	// Scratch, for a session with no working folder, is the session whose
+	// scratch Folder is: its own, or its asker's. The turn is told no mode: it
+	// works in no copy and in no folder of the person's.
+	Scratch string
 	// AgentID, Access and KeyEnv: the saved agent and how it reaches its
 	// model (Access). Every turn needs Harness, a next one too (NoAgent):
 	// with Session, the turn runs on that agent in the session's folder.
@@ -705,7 +712,7 @@ func (e *Engine) Start(req Request) (*Turn, error) {
 			newCopy = "" // the text says it
 		}
 	}
-	return e.start(turn{harness: req.Harness, folder: req.Folder, continuity: continuity, context: context, newCopy: newCopy, folderRef: req.FolderRef, workspace: req.Workspace, copy: req.Copy, walled: req.Copy || req.Boxed, wallNoSockets: req.WallNoSockets, cache: req.Cache, temp: req.Temp, session: id, id: req.Turn,
+	return e.start(turn{harness: req.Harness, folder: req.Folder, continuity: continuity, context: context, newCopy: newCopy, folderRef: req.FolderRef, workspace: req.Workspace, copy: req.Copy, walled: req.Copy || req.Boxed, scratch: req.Scratch, wallNoSockets: req.WallNoSockets, cache: req.Cache, temp: req.Temp, session: id, id: req.Turn,
 		model: model, prompt: req.Prompt, key: req.IdempotencyKey,
 		agentID: req.AgentID, agentName: req.AgentName, agentDescription: req.AgentDescription, install: req.Install, agentHome: req.AgentHome, access: req.Access, keyEnv: req.KeyEnv, origin: req.Origin, askedApart: req.AskedApart, note: req.Note, root: req.Root, depth: req.Depth,
 		token: req.Token, apiURL: req.APIURL, standIn: req.StandIn, ownLogin: req.OwnLogin, homeLogin: req.HomeLogin, signin: req.Signin, recorded: req.Recorded, toolNames: req.ToolNames,
@@ -952,7 +959,7 @@ func (e *Engine) next(req Request) (*Turn, error) {
 		return fail(refuse(http.StatusBadRequest, "folder is not this session's folder "+strconv.Quote(c.Folder)+
 			"; leave folder out to use the session's"))
 	}
-	t := turn{next: true, harness: agent, folder: c.Folder, folderRef: c.FolderRef, workspace: req.Workspace, copy: req.Copy, walled: req.Copy || req.Boxed, wallNoSockets: req.WallNoSockets, cache: req.Cache, temp: req.Temp, session: session, id: req.Turn, resumeID: c.ResumeID, replayFrom: from,
+	t := turn{next: true, harness: agent, folder: c.Folder, folderRef: c.FolderRef, workspace: req.Workspace, copy: req.Copy, walled: req.Copy || req.Boxed, scratch: req.Scratch, wallNoSockets: req.WallNoSockets, cache: req.Cache, temp: req.Temp, session: session, id: req.Turn, resumeID: c.ResumeID, replayFrom: from,
 		recoveredFrom: recovered, recoveredWhy: recoveredWhy, continuity: continuity, model: model,
 		prompt: req.Prompt, context: context, key: req.IdempotencyKey,
 		agentID: agentID, agentName: req.AgentName, agentDescription: req.AgentDescription, install: req.Install, agentHome: req.AgentHome, access: access, keyEnv: keyEnv, origin: req.Origin, askedApart: req.AskedApart, note: req.Note, root: req.Root, depth: req.Depth,
@@ -1075,6 +1082,7 @@ type turn struct {
 	harness, folder, session string
 	workspace                string // the workspace the turn runs in; stored on turn.started
 	copy                     bool   // the folder is a copy (Copy mode)
+	scratch                  string // the session whose scratch the folder is (Request.Scratch)
 	walled                   bool   // every process of it runs in a wall (Config.Wall): copy, or Request.Boxed
 	wallNoSockets            bool   // its wall closes Unix sockets (Request.WallNoSockets)
 	cache                    string // Copy mode: the session's own cache folder (Request.Cache)
@@ -1411,25 +1419,36 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// The turn is told the mode of the workspace it runs in, from its wall,
 	// not its agent's saved mode: a Direct agent asked from a Copy session
 	// runs in the asker's copy. A session's workspace never changes, so
-	// neither does the text. Whether it may apply, the guide and call_api say.
-	mode := settings.ModeDirect
-	if t.copy {
+	// neither does the text. Whether it may apply, the guide says. A turn in
+	// scratch has no folder of the person's, so none is named.
+	mode, place := settings.ModeDirect, t.folder
+	switch {
+	case t.scratch != "":
+		place = ""
+	case t.copy:
 		mode = settings.ModeCopy
 	}
+	runnerName := ""
+	if e.cfg.RunnerName != nil {
+		runnerName = e.cfg.RunnerName()
+	}
 	// Its saved agent's name and role come first, then the turn's own facts.
-	hint := joinText(agentText(t.agentName, t.agentDescription), turnText(t.session, mode, tools))
+	hint := joinText(agentText(t.agentName, t.agentDescription), turnText(t.session, placeText(mode, place, runnerName), tools))
 	// Every walled turn is told where its scratch files go: the shared /tmp
 	// is not writable in the wall, and its own temp folder is.
 	if t.walled {
 		hint = joinText(hint, WallScratchLine)
 	}
+	hint = contextText(hint)
 	// The folder's AGENTS.md, then the instructions, then who asked and that
-	// the copy is a new one: the same for every harness, each once.
+	// the copy is a new one: the same for every harness, each once, and each a
+	// notice of its own.
 	doc, why := folderDoc(h, t.folder)
 	if why != "" {
 		e.cfg.Logf("run.doc session=%s turn=%s left_out=%s", t.session, t.id, why)
 	}
-	askText, copyText := askedLine(asked, tools, t.askedApart), t.newCopy
+	doc = contextText(doc)
+	askText, copyText := contextText(askedLine(asked, tools, t.askedApart, t.scratch != "" && t.scratch != t.session)), contextText(t.newCopy)
 	// Both change from turn to turn, so they go after the history: notes
 	// the turn's first model call carries (notes), where own replay
 	// keeps it at its place for the rest of the turn and in the session's
@@ -1462,9 +1481,12 @@ func (e *Engine) start(t turn) (*Turn, error) {
 			hint, added = "", nil
 			// A harness with no place for instructions is told of its new
 			// copy before its prompt, as it is given the earlier turns, and
-			// its turn.started keeps the words in context.
+			// its turn.started keeps the words in context. It is in the
+			// brackets of the earlier turns' heads (transcript.go), not a
+			// notice: a notice runs to its text's end, and here the
+			// person's own message follows in the same text.
 			if copyText != "" {
-				t.context = "[AgentBus: " + copyText + "]\n\n" + t.context
+				t.context = "[AgentBus: " + t.newCopy + "]\n\n" + t.context
 			}
 			e.cfg.Logf("run.hint session=%s turn=%s left_out=%s", t.session, t.id, why)
 		}
@@ -2218,7 +2240,7 @@ const WallEngine = "srt"
 // macOS mktemp with no template, or with -t, writes the system's own temp
 // folder (/var/folders/.../T) whatever TMPDIR says (measured 2026-12-11,
 // macOS 13, in the wall and out), so the line says to give it one.
-const WallScratchLine = "Scratch files go in $TMPDIR, which is yours; /tmp and the system's temp folder are not writable. " +
+const WallScratchLine = "Temporary files go in $TMPDIR, which is this turn's own; /tmp and the system's temp folder are not writable. " +
 	"Give mktemp a template there: mktemp \"$TMPDIR/x.XXXXXX\"."
 
 // wallHome says the harness named runs with HOME at the session's own home
@@ -2323,11 +2345,13 @@ func askedBy(o *event.Origin) *event.Origin {
 
 // askedLine tells an asked agent where it was asked from and what its folder
 // holds. In its asker's workspace, with tools, it says how to read that
-// session's changes through call_api. Apart (a workspace AgentBus made for
+// session's changes through read_api. Apart (a workspace AgentBus made for
 // the ask, of the agent's own narrower mode), its folder holds the asker's
 // work as it was at the ask, which is what it is to read, so it names no read
-// of the asker's session. "" for a turn nobody asked for.
-func askedLine(asked *event.Origin, tools, apart bool) string {
+// of the asker's session. In its asker's scratch the files are before it, and
+// no change of a scratch is recorded, so it names none either. "" for a turn
+// nobody asked for.
+func askedLine(asked *event.Origin, tools, apart, sameScratch bool) string {
 	if asked == nil {
 		return ""
 	}
@@ -2337,10 +2361,13 @@ func askedLine(asked *event.Origin, tools, apart bool) string {
 			"your folder holds that agent's work as it was when it asked, its unapplied changes included. " +
 			"Read its work there."
 	}
+	if sameScratch {
+		return who + " You work in the same scratch folder as that agent: its files are there."
+	}
 	if !tools {
 		return who
 	}
-	get := `call_api GET "%s"`
+	get := `read_api "%s"`
 	changes := fmt.Sprintf(get, "/api/v0/turns/"+asked.Turn+"/changes?session="+asked.Session)
 	list := fmt.Sprintf(get, "/api/v0/turns?session="+asked.Session)
 	return who + " Your own turn's origin says so too (" + fmt.Sprintf(get, "/api/v0/turns") + "). Your folder may not hold its changes. " +
@@ -2967,13 +2994,13 @@ const incompleteText = "The wall could not read all of this turn's refused write
 // turn's scratch files go instead.
 func refusedText(p string) string {
 	if inSharedTmp(p) {
-		return "The wall refused a write to the shared /tmp, which is not writable: scratch files go in $TMPDIR, which is the turn's own."
+		return "The wall refused a write to the shared /tmp, which is not writable: temporary files go in $TMPDIR, which is the turn's own."
 	}
 	if darwinUserTemp.MatchString(p) {
-		return "The wall refused a write to the system's temp folder, which is not writable: scratch files go in $TMPDIR, which is the turn's own. " +
+		return "The wall refused a write to the system's temp folder, which is not writable: temporary files go in $TMPDIR, which is the turn's own. " +
 			"Give mktemp a template there: mktemp \"$TMPDIR/x.XXXXXX\"."
 	}
-	return "The wall refused a write outside the turn's own folders: it writes its copy, $TMPDIR, the session's cache and each agent's own state, nothing else."
+	return "The wall refused a write outside the turn's own folders: it writes its working folder, $TMPDIR, its cache and each agent's own state, nothing else."
 }
 
 // inSharedTmp says p is the shared /tmp or below it, as given or as the

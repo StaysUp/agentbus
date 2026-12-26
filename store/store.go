@@ -169,6 +169,11 @@ type Store struct {
 	idx *indexer
 	// idxStopped: Close has stopped the feeder; none starts after.
 	idxStopped bool
+	// placeBounds bound the feeder's batches and a search's walk of the
+	// places (searchplaces.go); a test makes them small.
+	placeBounds placeBounds
+	// placesTo, under mu, is the seq the places were last seen filled to.
+	placesTo int64
 	// pieceRead, when set, is told of each piece Search reads: a test's
 	// hook, to see which pieces the search index let it skip.
 	pieceRead func(hash string)
@@ -261,7 +266,7 @@ func OpenReadOnly(path string) (*Store, error) {
 		return nil, fmt.Errorf("store: open %s read-only: %w", path, err)
 	}
 	r.SetMaxOpenConns(4)
-	return &Store{r: r, w: r, subs: map[chan struct{}]struct{}{}}, nil
+	return &Store{r: r, w: r, subs: map[chan struct{}]struct{}{}, placeBounds: searchPlaceBounds}, nil
 }
 
 func openLocked(path string) (*Store, error) {
@@ -276,7 +281,7 @@ func openLocked(path string) (*Store, error) {
 		return nil, fmt.Errorf("store: open: %w", err)
 	}
 	w.SetMaxOpenConns(1)
-	s := &Store{w: w, subs: map[chan struct{}]struct{}{}}
+	s := &Store{w: w, subs: map[chan struct{}]struct{}{}, placeBounds: searchPlaceBounds}
 	if err := s.init(); err != nil {
 		_ = w.Close()
 		return nil, err
@@ -563,20 +568,26 @@ func (s *Store) appendLocked(e event.Event) (out event.Event, stored bool, err e
 func (s *Store) AppendOnceAll(evs []event.Event) (stored []bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	_, stored, err = s.appendOnceAllLocked(evs)
+	return stored, err
+}
+
+// appendOnceAllLocked is AppendOnceAll with s.mu held. out is evs as stored.
+func (s *Store) appendOnceAllLocked(evs []event.Event) (out []event.Event, stored []bool, err error) {
 	if s.closed {
-		return nil, ErrClosed
+		return nil, nil, ErrClosed
 	}
 	tx, err := s.w.Begin()
 	if err != nil {
-		return nil, fmt.Errorf("store: write events: %w", err)
+		return nil, nil, fmt.Errorf("store: write events: %w", err)
 	}
 	last := s.last
-	fail := func(err error) ([]bool, error) {
+	fail := func(err error) ([]event.Event, []bool, error) {
 		_ = tx.Rollback()
 		s.last = last
-		return nil, err
+		return nil, nil, err
 	}
-	stored = make([]bool, len(evs))
+	out, stored = slices.Clone(evs), make([]bool, len(evs))
 	for i, e := range evs {
 		if e.ID == "" {
 			return fail(errors.New("store: an event sent on needs its id"))
@@ -588,7 +599,7 @@ func (s *Store) AppendOnceAll(evs []event.Event) (stored []bool, err error) {
 		if n > 0 {
 			continue
 		}
-		if _, stored[i], err = s.appendIn(tx, e); err != nil {
+		if out[i], stored[i], err = s.appendIn(tx, e); err != nil {
 			return fail(err)
 		}
 	}
@@ -598,7 +609,7 @@ func (s *Store) AppendOnceAll(evs []event.Event) (stored []bool, err error) {
 	if slices.Contains(stored, true) {
 		s.notify()
 	}
-	return stored, nil
+	return out, stored, nil
 }
 
 // ErrCallOfAnotherTurn: an event names a model call another turn's events
@@ -688,6 +699,9 @@ func (s *Store) appendIn(x execer, e event.Event) (out event.Event, stored bool,
 // notify signals each reader after a write.
 func (s *Store) notify() {
 	s.committed.Store(s.last)
+	if s.last-s.placesTo >= placeWakeEvents {
+		s.wakeIndex()
+	}
 	for ch := range s.subs {
 		select {
 		case ch <- struct{}{}:
@@ -1057,7 +1071,8 @@ func (s *Store) Continuation(id string) (Continuation, error) {
 	return c, nil
 }
 
-// madeHere is a session.created that names a workspace: AgentBus made the
+// madeHere is a session.created that names a workspace, or for a session with no
+// folder the session whose scratch it works in (ScratchOf): AgentBus made the
 // session (POST /api/v0/sessions), so it builds every turn's context from its
 // own record and the session takes its next turn whatever its turns ran. A
 // session first seen from a terminal has none. The session list's resumable

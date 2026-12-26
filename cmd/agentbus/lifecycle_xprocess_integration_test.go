@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -345,4 +346,39 @@ func TestXProcRemovedAgentsHomeGoesOnEachMachine(t *testing.T) {
 			t.Errorf("another agent's home on %s: %v, want it kept", r.name, err)
 		}
 	}
+}
+
+// A turn is told its runner by the name control has for it, so the name works
+// as on. A machine that joined under a name is started without it later, and
+// goes by the same name still.
+func TestXProcTurnIsToldItsRunnersNameOnControl(t *testing.T) {
+	t.Parallel()
+	x, _ := startLife(t)
+	r := addLifeRunner(t, x, "far")
+	r.start()
+	told := func(prompt string) {
+		t.Helper()
+		code, st := x.startTurnX(map[string]any{"folder": r.folder, "agent": "claude", "prompt": prompt, "mode": "direct"})
+		if code/100 != 2 {
+			t.Fatalf("the turn: %d %+v", code, st)
+		}
+		x.waitTurnEnd(st.Turn, "completed")
+		text := ""
+		for _, e := range ofKind(lifeEvents(t, x, st.Session), event.ContextAdded) {
+			for _, a := range e.Added {
+				text += a.Text + "\n"
+			}
+		}
+		if !strings.Contains(text, " on the runner far. ") {
+			t.Errorf("%s: the turn is told:\n%s\nwant the runner far", prompt, text)
+		}
+	}
+	told("one")
+	if err := r.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	waitRunnerGoneAt(t, r.root)
+	r.name = "another"
+	r.again()
+	told("two")
 }

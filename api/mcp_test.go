@@ -293,11 +293,11 @@ func TestMCPRefusesABadID(t *testing.T) {
 func TestMCPAnnotations(t *testing.T) {
 	t.Parallel()
 	e := mcpEnv(t)
-	_, v := rpc(t, e, token, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+	_, v := rpc(t, e, mcpWriteTok, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
 	for _, x := range dig(v, "result", "tools").([]any) {
 		m := x.(map[string]any)
 		a := m["annotations"].(map[string]any)
-		read := strings.Contains("list_agents list_turns get_turn turn_diff turn_changes turn_calls turn_tools turn_context search_history session_context", m["name"].(string))
+		read := m["name"] == ReadAPITool
 		if a["destructiveHint"] != false || a["readOnlyHint"] != read {
 			t.Errorf("%s: %v", m["name"], a)
 		}

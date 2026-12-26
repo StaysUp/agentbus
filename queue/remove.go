@@ -24,7 +24,8 @@ package queue
 //
 // A turn asked for in an archived session brings the session back first
 // (createAt, Lifecycle.Wake): nothing runs in a session whose archive would
-// then take the turn's work with it.
+// then take the turn's work with it. Only a message does that. A result
+// AgentBus would deliver there starts no turn (ErrSessionArchived).
 
 import (
 	"database/sql"
@@ -55,7 +56,13 @@ type Removal struct {
 	Session   string          `json:"session,omitempty"`
 	Workspace ids.WorkspaceID `json:"workspace,omitempty"`
 	Copy      bool            `json:"copy,omitempty"`
-	// Shared: the copy stays because another session of the workspace is open.
+	// Scratch, for a session with no working folder, is the session whose
+	// scratch it ran in: its own or its asker's. The scratch goes too, unless
+	// Shared, which is decided as the job is handed out (decideShared). Only
+	// the job in the scratch's line names it.
+	Scratch ids.SessionID `json:"scratch,omitempty"`
+	// Shared: the copy stays because another session of the workspace is open,
+	// or the scratch because one that works in it is.
 	Shared bool `json:"shared,omitempty"`
 	// Agent, in place of Session, is the removed agent, whose home goes.
 	Agent ids.AgentID `json:"agent,omitempty"`
@@ -63,11 +70,14 @@ type Removal struct {
 
 // RemovedFiles is what a remove job's runner removed (Result.Removed).
 type RemovedFiles struct {
-	Home      bool   `json:"home,omitempty"`
-	HomeBytes int64  `json:"home_bytes,omitempty"`
-	Copy      bool   `json:"copy,omitempty"`
-	CopyBytes int64  `json:"copy_bytes,omitempty"`
-	Kept      string `json:"kept,omitempty"`
+	Home      bool  `json:"home,omitempty"`
+	HomeBytes int64 `json:"home_bytes,omitempty"`
+	Copy      bool  `json:"copy,omitempty"`
+	CopyBytes int64 `json:"copy_bytes,omitempty"`
+	// Scratch: the scratch folder Removal.Scratch names went.
+	Scratch      bool   `json:"scratch,omitempty"`
+	ScratchBytes int64  `json:"scratch_bytes,omitempty"`
+	Kept         string `json:"kept,omitempty"`
 	// HomeGone: the session's own home is not on the machine any more, removed
 	// by this attempt or by one before it whose end never came.
 	HomeGone bool `json:"home_gone,omitempty"`
@@ -83,6 +93,9 @@ type Lifecycle struct {
 	Wake func(session string) error
 	// At is the record's place now: the seq of its last event.
 	At func() int64
+	// InUse says whether a session that works in place is open: any, or, with
+	// after set, one created after that place in the record.
+	InUse func(place ids.WorkspaceID, after int64) (bool, error)
 }
 
 // LifecycleWith sets how the queue reads and brings back archived sessions.
@@ -100,6 +113,10 @@ func (q *Queue) Lifecycled(f func() error) error {
 
 // errArchived: the turn's session is archived and must be brought back first.
 var errArchived = errors.New("queue: the session is archived")
+
+// ErrSessionArchived: a result is not delivered into an archived session, so
+// it does not bring back what a person put away.
+var ErrSessionArchived = errors.New("queue: the session is archived, so it takes no result")
 
 // removalKey names a removal's job on machine, so one decision queues one job
 // there however often it is read. The '/' keeps it apart from every key a
@@ -128,13 +145,27 @@ func (q *Queue) QueueRemoval(team string, r Removal, machine string) (n int, gon
 	if err != nil {
 		return 0, nil, err
 	}
-	seen := map[string]bool{"": true}
+	// A session with no folder is on no machine until its first turn starts.
+	// Its removal waits in the line behind that turn, and goes where it goes
+	// (scratchMachine).
+	placing := false
+	if r.Scratch != "" && copyOn == "" {
+		if _, _, _, placing, err = q.QueuedPlace(team, r.Session); err != nil {
+			return 0, nil, err
+		}
+	}
+	seen := map[string]bool{"": !placing}
 	for _, m := range append([]string{copyOn, machine}, machines...) {
 		if seen[m] {
 			continue
 		}
 		seen[m] = true
-		key := removalKey(r, m)
+		// The job in a scratch's line names no machine, wherever the scratch is.
+		on := m
+		if r.Scratch != "" && m == copyOn {
+			on = ""
+		}
+		key := removalKey(r, on)
 		if done, err := q.HasKey(team, key); err != nil {
 			return n, gone, err
 		} else if done {
@@ -142,13 +173,21 @@ func (q *Queue) QueueRemoval(team string, r Removal, machine string) (n int, gon
 		}
 		if live, err := q.machineLive(team, m); err != nil {
 			return n, gone, err
-		} else if !live {
+		} else if !live && m != "" {
 			gone = append(gone, m)
 			continue
 		}
 		here := r
-		spec := Spec{Machine: m}
-		if r.Session != "" {
+		spec := Spec{Machine: on}
+		if r.Scratch != "" {
+			// Any other machine only refused a turn of it: at most a home is
+			// there, and no line to stand in.
+			if m == copyOn {
+				spec.Workspace = r.Workspace
+			} else {
+				here.Scratch, here.Workspace = "", ""
+			}
+		} else if r.Session != "" {
 			// The copy is on one machine, and its jobs go only there: the
 			// job stands in the workspace's lane only on that one. With no
 			// copy recorded yet, that is the machine the workspace names,
@@ -287,8 +326,10 @@ var removeTake = `(j.kind = 'turn' AND NOT EXISTS (SELECT 1 FROM jobs rr WHERE r
 func endRemovalsTx(tx *sql.Tx, now time.Time) error {
 	res, _ := json.Marshal(Result{Refused: MachineRemovedWhy, Status: 409, OutcomeDue: true})
 	if _, err := tx.Exec(`UPDATE jobs SET state = ?, reason = ?, result = ?, updated = ?, ended = ?
-		WHERE state = 'queued' AND kind = '`+KindRemove+`' AND NOT EXISTS (SELECT 1 FROM runners r WHERE r.team = jobs.team
-			AND r.removed IS NULL AND `+roleColOf("r")+` = '' AND `+machineColOf("r")+` = json_extract(jobs.spec, '$.machine'))`,
+		WHERE state = 'queued' AND kind = '`+KindRemove+`' AND (CASE WHEN json_extract(spec, '$.remove.scratch') IS NOT NULL
+			THEN EXISTS (SELECT 1 FROM copies s WHERE s.id = `+jobCopyKey("jobs")+` AND s.team = jobs.team AND `+copyMachineGone("s")+`)
+			ELSE NOT EXISTS (SELECT 1 FROM runners r WHERE r.team = jobs.team
+				AND r.removed IS NULL AND `+roleColOf("r")+` = '' AND `+machineColOf("r")+` = json_extract(jobs.spec, '$.machine')) END)`,
 		Failed, ReasonSetup, string(res), nanos(now), nanos(now)); err != nil {
 		return fmt.Errorf("queue: write job: %w", err)
 	}

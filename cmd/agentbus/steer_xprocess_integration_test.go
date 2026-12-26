@@ -180,7 +180,7 @@ func TestXProcSteer(t *testing.T) {
 
 			// The running turn got it as a note naming the person, at the end
 			// of a call; no turn ran the message as its own prompt.
-			wantStart := event.NoteMark + " with a message from the person, sent to this session while you work (message " + msg.Message + ")."
+			wantStart := "[AgentBus notice: note, from AgentBus]\n\nA message from the person, sent to this session while you work (message " + msg.Message + ")."
 			carried, own := 0, strings.Replace(c.first, "@PROMPT@", steerX, 1)
 			for _, b := range seen() {
 				if b == own {

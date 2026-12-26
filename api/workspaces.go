@@ -129,7 +129,7 @@ type WorkspaceRequest struct {
 	// Folders, in place of folder and folder_ref: a workspace with several
 	// folders, all on one machine. Its copy holds each folder side by side
 	// under one top, named by the folder's last path part.
-	Folders []WorkspaceFolderRequest `json:"folders,omitempty" doc:"In place of folder and folder_ref: the folders of a workspace with several, 1 to 8, all on the machine named by machine. The workspace keeps each folder in order with a name: the last part of its path, in letters, digits, . _ and - (any other character becomes -), at most 64 bytes, and -2, -3 for a second of the same name. Its turns run at the top of one copy that holds each folder side by side under its name, and their changes name each file by its folder's name and its path inside the folder. Needs mode copy or sandbox."`
+	Folders []WorkspaceFolderRequest `json:"folders,omitempty" doc:"In place of folder and folder_ref: the folders of a workspace with several, 1 to 8, all on the machine named by machine. The workspace keeps each folder in order with a name: the last part of its path, in letters, digits, . _ and - (any other character becomes -), at most 64 bytes, and -2, -3 for a second of the same name. Its turns run at the top of one copy that holds each folder side by side under its name, and their changes name each file by its folder's name and its path inside the folder. Needs mode copy, the default."`
 	// From, in place of folder, folder_ref and folders: the workspace is made
 	// from another workspace's copy at one of its checkpoints.
 	From *WorkspaceFromRequest `json:"from,omitempty" doc:"In place of folder, folder_ref and folders: make the workspace from another workspace's copy, as it was at one of its checkpoints. The new workspace has that workspace's folders, machine and mode (copy). Its first turn makes its copy on the runner that holds the other workspace's copy: the files the checkpoint recorded, and the ignored folders (node_modules, build caches) as the other copy holds them then. That turn ends failed when the other copy no longer holds the checkpoint, or is gone. Its turns' changes are recorded like any, but never applied or updated: apply and update refuse it. Once a turn of it ends, AgentBus puts its copy away, as [workspaces] put_away_after_minutes allows, without the quiet time."`
@@ -166,13 +166,13 @@ const MaxWorkspaceFolders = 8
 
 // SessionRequest is the body of POST /api/v0/sessions.
 type SessionRequest struct {
-	Workspace      *string     `json:"workspace,omitempty" doc:"The workspace the session's turns run in (ws_ and 16 hex digits), from POST /api/v0/workspaces. Leave it out and send agent with folder or folder_ref to have AgentBus pick it from the agent's mode. Without either, a turn token that leaves it out opens the session in its own workspace, and the main token is refused. Sent empty, it answers 400 for every token. A workspace named here that gives agent more room than its mode is refused with 409."`
+	Workspace      *string     `json:"workspace,omitempty" doc:"The workspace the session's turns run in (ws_ and 16 hex digits), from POST /api/v0/workspaces. Leave it out and send agent with folder or folder_ref to have AgentBus pick it from the agent's mode. Without either, a turn token opens the session where its own session works, its workspace or its scratch, and an API key is refused. Sent empty, it answers 400 for every token. A workspace named here that gives agent more room than its mode is refused with 409."`
 	Folder         string      `json:"folder,omitempty" doc:"In place of workspace, with agent: the folder the session works on, an absolute path or one starting with ~/ on the machine named by machine. Its machine's runner checks it first, so it needs idempotency_key: the answer is 202 with the folder check until the folder is registered, and the same request sent again then makes the session (201), or answers the check's refusal (400). AgentBus picks the workspace from the agent's mode, as for folder_ref."`
 	FolderRef      string      `json:"folder_ref,omitempty" doc:"In place of workspace, with agent: the folder's reference (fld_ and 16 hex digits), from GET /api/v0/folders. AgentBus picks the workspace from the agent's mode: a copy agent gets a new copy of the folder, and a direct agent the folder itself, in the folder's oldest direct workspace (made the first time). The workspace records which it is (mode), and the reply names it."`
 	Machine        string      `json:"machine,omitempty" doc:"With folder or folder_ref: the machine that holds the folder (con_ and 16 hex digits), as POST /api/v0/workspaces reads it."`
 	Title          string      `json:"title,omitempty" doc:"An optional name for the session, at most 120 characters. GET /api/v0/sessions shows it until a later rename or, without a title, the first message replaces it."`
 	IdempotencyKey string      `json:"idempotency_key,omitempty" doc:"Optional, 1 to 128 characters of A-Z, a-z, 0-9 and . _ : -. A retry with the same key returns the session the key first created and makes nothing new."`
-	Agent          ids.AgentID `json:"agent,omitempty" doc:"Optional: the session's agent, set as the session is made (event session.agent), so its row shows it from the start. A saved agent's id (GET /api/v0/agents), or shell for a command session, as run_command makes. Without it, the session's first agent's turn sets it. Every agent turn in the session then runs on it, and a turn naming another is refused with 409; a ! line (agent shell) runs in any session and changes nothing. In a session whose agent is shell, a turn must name shell. A removed or unknown agent is refused with 400. For a turn token that leaves workspace out, it also picks the workspace: When that agent's mode is narrower than your workspace's, AgentBus makes a new workspace of the agent's mode, recorded as made by your turn and marked asked, and opens the session there, so the agent never runs with more room than its mode. From a workspace that works in the folder as it is (a copy or sandbox agent), it is a copy of the same folders as they are, which hold your work. From a copy (a sandbox agent), it is made from your copy as it is now, your unapplied changes included; like any workspace made from another's copy, its own changes are kept in the record and never applied. Its copy is put away when a turn of it ends with nothing left to apply. An agent whose mode AgentBus does not know is refused with 409 before anything is made. Otherwise the session opens in your workspace, as without it. ask_agent and review_turn send it."`
+	Agent          ids.AgentID `json:"agent,omitempty" doc:"Optional: the session's agent, set as the session is made (event session.agent), so its row shows it from the start. A saved agent's id (GET /api/v0/agents), or shell for a command session, as run_command makes. Without it, the session's first agent's turn sets it. Every agent turn in the session then runs on it, and a turn naming another is refused with 409; a ! line (agent shell) runs in any session and changes nothing. In a session whose agent is shell, a turn must name shell. A removed or unknown agent is refused with 400. For a turn token that leaves workspace out, it also picks the workspace: When that agent's mode is narrower than your workspace's, AgentBus makes a new workspace of the agent's mode, recorded as made by your turn and marked asked, and opens the session there, so the agent never runs with more room than its mode. That is a copy agent asked from a workspace that works in the folder as it is: it gets a copy of the same folders as they are, which hold your work. Its copy is put away when a turn of it ends with nothing left to apply. An agent whose mode AgentBus does not know is refused with 409 before anything is made. Otherwise the session opens in your workspace, as without it. ask_agent and review_turn send it."`
 	Reviews        string      `json:"reviews,omitempty" doc:"Optional, for a review session: a turn id, or changes for your own workspace's unapplied set. It records what the session reviews, and gives its turns no read their key does not. A turn your key may not read is refused with 403; changes is for a turn token only. review_turn sends it."`
 	Report         string      `json:"report,omitempty" doc:"For a session a turn token opens: when the opening turn's session hears back. done (the default): once, when this session's work is done, with its latest turn's reply; a turn that ends while this session still has something of its own in flight (a turn queued or running, a result delivered into it and not yet read, an ask, review or command it started that has not come back) reports nothing, and a turn that fails or is stopped with nothing in flight reports too. every: each turn's reply as it ends. none: never; read the record (GET /api/v0/turns?session=) or register an on (POST /api/v0/ons). An API key's sessions report to no session whatever it says."`
 }
@@ -183,7 +183,7 @@ const ReportNone = "none"
 // CreateSessionResponse is the answer to POST /api/v0/sessions.
 type CreateSessionResponse struct {
 	Session   string `json:"session" doc:"The new session's id. Name it as session on POST /api/v0/turns to run its turns."`
-	Workspace string `json:"workspace" doc:"The workspace the session's turns run in."`
+	Workspace string `json:"workspace,omitempty" doc:"The workspace the session's turns run in. Absent for a session with no folder, opened by a turn of one: it shares that session's scratch."`
 	Title     string `json:"title,omitempty" doc:"The session's name, when one was given."`
 	// ReviewsWorkspace names the workspace a review of changes reads, so the
 	// review prompt can name it when the session opened in another.
@@ -1103,7 +1103,11 @@ func (a *API) openSession(w http.ResponseWriter, r *http.Request, body SessionRe
 		// A workspace still being made (its folder is being checked)
 		// takes the session: its turns wait for the workspace
 		// (pendingWorkspace). One whose check was refused does not.
-		ws, _, refused, ok, err := a.workspaceOrPending(wsID)
+		// A turn whose session has no folder opens one that shares its scratch.
+		ws, scratch, _, refused, ok, err := a.place(wsID)
+		if scratch != "" && body.Workspace != nil {
+			ok = false // a scratch is no workspace to name
+		}
 		if plan != nil {
 			ws, ok, err = plan.workspace, true, nil // as planned, written or not
 		}
@@ -1117,6 +1121,9 @@ func (a *API) openSession(w http.ResponseWriter, r *http.Request, body SessionRe
 		}
 		if refused != "" {
 			writeError(w, http.StatusBadRequest, refused)
+			return event.Event{}, false
+		}
+		if body.Agent != "" && !a.mayAskUnboxed(w, c, scratch, own) {
 			return event.Event{}, false
 		}
 		switch {
@@ -1189,6 +1196,12 @@ func (a *API) openSession(w http.ResponseWriter, r *http.Request, body SessionRe
 			if err != nil {
 				a.internal(w)
 				return
+			}
+			if _, scratch, err := a.cfg.Store.ScratchAt(ids.WorkspaceID(sWS)); err != nil {
+				a.internal(w)
+				return
+			} else if scratch {
+				sWS = "" // it has a scratch, and no workspace
 			}
 			done(CreateSessionResponse{Session: sID, Workspace: sWS, Title: sTitle, ReviewsWorkspace: rWS})
 		})
@@ -1447,6 +1460,7 @@ func (a *API) folderPlace(w http.ResponseWriter, r *http.Request, c *caller, bod
 const (
 	reviewsBad       = "reviews must be a turn id, or changes for your own workspace's unapplied set"
 	reviewsChangesBy = "reviews changes names your own workspace's unapplied set, so only an agent's turn token may send it"
+	reviewsNoFolder  = "your session has no folder, so it has no changes to review: name a turn to review, or ask an agent to look at the files in your scratch"
 )
 
 // ReviewsChanges is SessionRequest.Reviews's word for the asking turn's own
@@ -1473,6 +1487,13 @@ func (a *API) sessionReviews(w http.ResponseWriter, c *caller, reviews string) (
 		}
 		if !found {
 			writeError(w, http.StatusConflict, commandNoWorkspace)
+			return "", "", false
+		}
+		if _, scratch, err := a.cfg.Store.ScratchAt(own); err != nil {
+			a.internal(w)
+			return "", "", false
+		} else if scratch {
+			writeError(w, http.StatusConflict, reviewsNoFolder)
 			return "", "", false
 		}
 		// The review reads the workspace's unapplied changes: every

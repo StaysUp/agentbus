@@ -181,7 +181,7 @@ var RecordJSON = &redact.JSONRule{Own: OwnKeys, Free: map[string]bool{"data": tr
 // itself: ids, references, hashes, checkpoints and its own fixed words.
 var OwnKeys = map[string]bool{
 	"access": true, "account": true, "action": true, "agent_home": true, "agent_id": true, "applied_to": true, "applied_turn": true,
-	"approval": true, "archive_why": true, "change": true, "changed": true, "changeset": true, "checkpoint": true,
+	"approval": true, "archive_why": true, "archived_with": true, "change": true, "changed": true, "changeset": true, "checkpoint": true,
 	"command_limit": true, "continuity": true, "diffs_why": true, "dropped_turns": true, "edited": true, "engine": true, "event": true,
 	"exchange": true, "folded_turns": true, "folder_ref": true, "from": true, "head_turn": true,
 	"agent_key_id": true, "hold": true, "id": true, "job_session": true, "job_workspace": true, "kept": true, "key_id": true, "kind": true, "level": true,

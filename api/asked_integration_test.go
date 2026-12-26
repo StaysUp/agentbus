@@ -28,7 +28,7 @@ import (
 // askEnv starts an API whose turns run a shell. Each turn writes its
 // environment to <dir>/env-<prompt> and its working folder to
 // <dir>/pwd-<prompt>, then waits for <dir>/release-<prompt>. A prompt
-// "quick", and a review, end at once; a delivered result ("[AgentBus] ...") is written to
+// "quick", and a review, end at once; a delivered result ("[AgentBus notice: ...") is written to
 // <dir>/delivered-<pid> and ends at once. Every turn prints a resume id.
 func askEnv(t *testing.T) (*env, string) {
 	t.Helper()
@@ -41,7 +41,7 @@ func askEnvWith(t *testing.T, perm string) (*env, string) {
 	dir := t.TempDir()
 	// The fake waits for its release, or for the test's end.
 	script := `p=$(cat); echo '{"type":"result","session_id":"sid-'$$'"}'; ` +
-		`case "$p" in "[AgentBus]"*) printf '%s' "$p" > "$D/delivered-$$"; exit 0;; quick|"Review a change"*|"Review the changes"*) exit 0;; esac; ` +
+		`case "$p" in "[AgentBus notice: "*) printf '%s' "$p" > "$D/delivered-$$"; exit 0;; quick|"Review a change"*|"Review the changes"*) exit 0;; esac; ` +
 		argsDump(`"$D/args-$p"`) + copyTools("tools-$p") + `env > "$D/env-$p.tmp"; pwd > "$D/pwd-$p.tmp"; mv "$D/pwd-$p.tmp" "$D/pwd-$p"; mv "$D/env-$p.tmp" "$D/env-$p"; ` +
 		holdUntil(`$D/release-$p`)
 	wire := func(agent, baseURL string, _ run.Access) (run.Launch, error) {
@@ -894,7 +894,7 @@ func TestAskFanOutAndDeliver(t *testing.T) {
 		// The asked turn ran in the asker's copy (w == w0, checked above), and
 		// the delivered result names the asked turn, not any copy path.
 		if tn.Origin.Session != c.Session || tn.Origin.TurnKind != "turn" ||
-			!strings.HasPrefix(prompt, "[AgentBus]") || !strings.Contains(prompt, "Turn: "+c.Turn+", completed") ||
+			!strings.HasPrefix(prompt, "[AgentBus notice: result, from agent ") || !strings.Contains(prompt, "Turn: "+c.Turn+", completed") ||
 			strings.Contains(prompt, "sessions/") || w != w0 {
 			t.Errorf("result of %s in %s: %+v\n%s", c.Turn, w, tn.Origin, prompt)
 		}
@@ -1160,7 +1160,7 @@ func TestAskedAgentReadsTheAskersChanges(t *testing.T) {
 	// The line names who asked and points the agent at the changes route
 	// through call_api.
 	for _, want := range []string{"from session " + root.Session + ", turn " + root.Turn,
-		`call_api GET "/api/v0/turns/` + root.Turn + "/changes?session=" + root.Session} {
+		`read_api "/api/v0/turns/` + root.Turn + "/changes?session=" + root.Session} {
 		if !strings.Contains(string(args), want) {
 			t.Errorf("the child's instructions do not name %s: %s", want, args)
 		}

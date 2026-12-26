@@ -63,6 +63,10 @@ type Config struct {
 	// Workdir holds the isolated copies this runner makes, one per session,
 	// each named after its session (package isolation).
 	Workdir string
+	// Scratch holds the scratch folder of each session with no working folder,
+	// named after the session (scratch.go), beside Workdir in the runner's
+	// work folder. Empty: the runner takes no such session's turn.
+	Scratch string
 	// Settings are the policy a turn runs under. Nil: the defaults.
 	Settings settings.Store
 	// StateFile keeps the runner's id and token across restarts, so a
@@ -184,6 +188,7 @@ type Runner struct {
 	// after a newer removal leaves that removal's sweep due.
 	removals, swept atomic.Int64
 	id, token       string
+	name            string // its name on control
 	heartbeat       time.Duration
 	lease           time.Duration
 	cleanMu         sync.Mutex      // one workspace removal at a time
@@ -358,7 +363,7 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 			if refuseControl(rn.ControlVersion, cfg.Version) {
 				return nil, oldControlErr(rn.ControlVersion, cfg.Version)
 			}
-			r.id, r.token = st.Runner, st.Token
+			r.id, r.token, r.name = st.Runner, st.Token, rn.Name
 			r.ctlProto.Store(int32(rn.Protocol))
 			r.heartbeat, r.lease = time.Duration(st.HeartbeatMS)*time.Millisecond, time.Duration(st.LeaseMS)*time.Millisecond
 			r.gen = rn.Generation
@@ -421,7 +426,7 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 	if refuseControl(e.ControlVersion, cfg.Version) {
 		return nil, oldControlErr(e.ControlVersion, cfg.Version)
 	}
-	r.id, r.token = e.Runner.ID, e.Token
+	r.id, r.token, r.name = e.Runner.ID, e.Token, e.Runner.Name
 	r.ctlProto.Store(int32(e.Protocol))
 	r.heartbeat, r.lease = time.Duration(e.Heartbeat)*time.Millisecond, time.Duration(e.Lease)*time.Millisecond
 	r.setInterval(e.ProbeMS)
@@ -578,6 +583,9 @@ func saveState(path string, st state) error {
 
 // ID is the runner's id.
 func (r *Runner) ID() string { return r.id }
+
+// Name is the runner's name on control, as it was enrolled or joined.
+func (r *Runner) Name() string { return r.name }
 
 // Token is the runner's own token, for the settings it reads from the server
 // (settings.Remote). It is never logged.
@@ -1346,6 +1354,9 @@ func (at *attempt) finish(ctx context.Context, f queue.Finish) {
 	// sent, which waits for control and is kept on disk meanwhile.
 	at.agentEnded()
 	at.localChanges()
+	if at.job.Kind == queue.KindTurn && f.Reason == queue.ReasonSetup {
+		at.r.dropEmptyScratch(at)
+	}
 	// The notes the turn was given go with its end, so control ends their
 	// messages' queued jobs before the lane frees (queue/notes.go). Its
 	// calls have settled by now: each was answered, or handed its notes
@@ -2134,7 +2145,7 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 		// Who asked goes to the turn as a note of the runner's own, after
 		// the history (run.Request.Note).
 		Note: at.localNote}
-	req.WallNoSockets = at.wallNoSockets
+	req.WallNoSockets, req.Scratch = at.wallNoSockets, string(sp.Scratch)
 	if !r.copyTurn(at) {
 		// In the folder as it is: in the box too, unless control's job says none.
 		req.Boxed = r.boxed(at)
@@ -2304,6 +2315,10 @@ func (r *Runner) logGone(id, job string) {
 // workspace. It answers why the job cannot run, or nil.
 func (r *Runner) prepare(ctx context.Context, at *attempt) *queue.Result {
 	sp := at.job.Spec
+	// A session with no folder has no workspace, and nothing below is about it.
+	if sp.Scratch != "" {
+		return r.useScratch(at)
+	}
 	// A workspace whose record names a copy runs in that copy when it is on
 	// this runner, before anything else is read. The copy is self-contained: it
 	// needs no source folder, so a continuation whose folder was removed or

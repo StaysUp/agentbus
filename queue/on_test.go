@@ -99,7 +99,7 @@ func TestOnDelivers(t *testing.T) {
 		d.Links.Chain != nil {
 		t.Fatalf("delivery: %+v %+v", d.Spec, d.Links)
 	}
-	for _, want := range []string{"[AgentBus]", "Agent: claude", "Folder: /w/1", "Changed files: 1", "- a.go (modified)", "the whole answer"} {
+	for _, want := range []string{"[AgentBus notice: result, from agent claude]", "Agent: claude", "Folder: /w/1", "Changed files: 1", "- a.go (modified)", "the whole answer"} {
 		if !strings.Contains(d.Spec.Prompt, want) {
 			t.Errorf("prompt lacks %q:\n%s", want, d.Spec.Prompt)
 		}

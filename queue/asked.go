@@ -21,6 +21,7 @@ import (
 
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/notice"
 	"github.com/staysup/agentbus/workspace"
 )
 
@@ -255,7 +256,7 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 		if ferr != nil {
 			return "", "", ferr
 		}
-		dt = DeliverTo{Workspace: string(first.Workspace), FolderRef: first.FolderRef, Folders: first.Folders, Machine: first.Machine, Isolate: first.Isolate, Fork: first.Fork}
+		dt = DeliverTo{Workspace: string(first.Workspace), FolderRef: first.FolderRef, Folders: first.Folders, Machine: first.Machine, Isolate: first.Isolate, Fork: first.Fork, Scratch: first.Scratch}
 		if dt.Workspace == "" {
 			// The delivery session's first turn named no workspace, so the session
 			// is its own workspace: take that from the resolver (workspaceID), never
@@ -264,7 +265,7 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 		}
 	}
 	spec := Spec{Session: ids.SessionID(toSession), Workspace: ids.WorkspaceID(dt.Workspace), FolderRef: dt.FolderRef, Folders: dt.Folders, Machine: dt.Machine,
-		Isolate: dt.Isolate, Fork: dt.Fork, Prompt: ResultPrompt(j, c, reply, ran, name)}
+		Isolate: dt.Isolate, Fork: dt.Fork, Scratch: dt.Scratch, Prompt: ResultPrompt(j, c, reply, ran, name)}
 	// The reply runs on the asking turn's agent. An on registered by the main
 	// token names no asking turn (askingTurn ""); then it runs on the agent
 	// that did the work (the subject's own), so the delivery still has one.
@@ -305,8 +306,8 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 		// session's workspace), so it can refuse an agent that workspace gives
 		// more room than its mode before it becomes the session's.
 		where := from
-		where.Workspace, where.FolderRef, where.Folders, where.Machine, where.Isolate, where.Fork =
-			spec.Workspace, spec.FolderRef, spec.Folders, spec.Machine, spec.Isolate, spec.Fork
+		where.Workspace, where.FolderRef, where.Folders, where.Machine, where.Isolate, where.Fork, where.Scratch =
+			spec.Workspace, spec.FolderRef, spec.Folders, spec.Machine, spec.Isolate, spec.Fork, spec.Scratch
 		where.Folder, where.Repo, where.RepoRef = spec.Folder, spec.Repo, spec.RepoRef
 		as, why, err := agent(ids.SessionID(toSession), where)
 		if err != nil {
@@ -395,6 +396,8 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 		return "", "", ErrFull
 	case errors.Is(err, ErrSessionClosed):
 		return "", "the asking session is closed", nil
+	case errors.Is(err, ErrSessionArchived):
+		return "", "the asking session is archived, so the result was not delivered and is in the record only", nil
 	case errors.Is(err, ErrSessionEnded):
 		return "", "the asking session ended with its first turn", nil
 	case errors.Is(err, ErrKeyConflict):
@@ -507,8 +510,8 @@ const MaxResultPrompt = 32 << 10
 
 // ResultPrompt is the prompt of the turn that delivers job j's result: who
 // did the work, how it ended, where, what it changed (c), and its final reply,
-// or a review's verdict and findings. It says that AgentBus wrote it, not the
-// person. ran is how long the turn ran by the record (Queue.ranOf), 0 when
+// or a review's verdict and findings. It is a notice from that agent
+// (notice.Result). ran is how long the turn ran by the record (Queue.ranOf), 0 when
 // unknown. name gives a saved agent's name; nil names it by id.
 func ResultPrompt(j Job, c *workspace.Changes, reply string, ran time.Duration, name func(id string) string) string {
 	if j.Kind == KindExec {
@@ -524,10 +527,8 @@ func ResultPrompt(j Job, c *workspace.Changes, reply string, ran time.Duration, 
 	}
 	r, _ := ReadResult(j.Result)
 	var b strings.Builder
-	// B15: a review is a normal turn (the review_turn app), so a delivered
-	// result is always "the turn you asked for"; its verdict, if any, is the
-	// reviewer's reply, not a field core parses.
-	fmt.Fprintf(&b, "[AgentBus] This message is from AgentBus, not from the person: the turn you asked for has ended, and this is its result.\n\n")
+	// B15: a review is a normal turn (the review_turn app); its verdict, if
+	// any, is the reviewer's reply, not a field core parses.
 	id := agentName(j.Spec)
 	var about []string
 	agent := id
@@ -537,6 +538,7 @@ func ResultPrompt(j Job, c *workspace.Changes, reply string, ran time.Duration, 
 			about = append(about, "id "+id)
 		}
 	}
+	from := notice.Agent(short(agent))
 	if agent == "" {
 		agent = "the session's own agent"
 	}
@@ -597,7 +599,7 @@ func ResultPrompt(j Job, c *workspace.Changes, reply string, ran time.Duration, 
 		b.WriteString(quoteBlock(reply))
 	}
 	// Every part is bounded, and a turn's prompt holds no NUL byte.
-	out := strings.ReplaceAll(b.String(), "\x00", "")
+	out := strings.ReplaceAll(notice.Notice{From: from, Kind: notice.Result, Body: b.String()}.Text(), "\x00", "")
 	if len(out) > MaxResultPrompt {
 		out = strings.ToValidUTF8(out[:MaxResultPrompt], "") + "\n(cut here; the whole result is in its turn)\n"
 	}
@@ -637,8 +639,8 @@ func oneLine(s string) string {
 }
 
 // CommandPrompt is the prompt of the turn that delivers exec job j's result:
-// the command, how it ended, its exit code and the end of its output. It says
-// that AgentBus wrote it, not the person. How long it ran is its result's,
+// the command, how it ended, its exit code and the end of its output. It is a
+// notice of AgentBus's (notice.CommandResult). How long it ran is its result's,
 // which its command.ended in the record holds too: an exec job has no
 // turn.started.
 func CommandPrompt(j Job) string {
@@ -651,7 +653,6 @@ func CommandPrompt(j Job) string {
 func commandPrompt(j Job, line, path string, ran time.Duration) string {
 	r, _ := ReadResult(j.Result)
 	var b strings.Builder
-	b.WriteString("[AgentBus] This message is from AgentBus, not from the person: the command you asked AgentBus to run has ended, and this is its result.\n\n")
 	fmt.Fprintf(&b, "Command: %s\n", short(line))
 	fmt.Fprintf(&b, "Id: %s (GET %s%s)\n", j.Turn, path, j.Turn)
 	state := TurnState(j.State)
@@ -681,5 +682,5 @@ func commandPrompt(j Job, line, path string, ran time.Duration) string {
 	} else if r.ExitCode != nil {
 		b.WriteString("\nIt wrote no output.\n")
 	}
-	return strings.ReplaceAll(b.String(), "\x00", "")
+	return strings.ReplaceAll(notice.Of(notice.CommandResult, b.String()), "\x00", "")
 }

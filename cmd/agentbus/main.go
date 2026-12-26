@@ -73,6 +73,7 @@ import (
 	"github.com/staysup/agentbus/logfile"
 	"github.com/staysup/agentbus/models"
 	"github.com/staysup/agentbus/packages"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/redact"
 	"github.com/staysup/agentbus/replay"
@@ -1126,6 +1127,16 @@ func start(c config) (*service, error) {
 			}
 			return rn.AgentName(id)
 		}
+		// The name control has for the runner, once it enrolled: not this
+		// process's -name, which a runner that joined under another leaves out.
+		runnerName := func() string {
+			gate.mu.RLock()
+			defer gate.mu.RUnlock()
+			if gate.rn == nil {
+				return ""
+			}
+			return gate.rn.Name()
+		}
 		if saved != nil {
 			agentName = func(id string) string {
 				a, err := saved.Get(ids.AgentID(id))
@@ -1172,7 +1183,7 @@ func start(c config) (*service, error) {
 			}
 			return own, append([]string{c.home}, c.hide...)
 		}
-		eng, err = engine.New(engine.Config{Store: st, History: engineHistory, BaseURL: baseURL, UserHome: c.userHome, ReplayBase: replayBase, AgentName: agentName, Homes: homes, HomesMade: filepath.Join(c.home, homesMadeDir), AgentHomes: agentHomesIn(c.work), Personal: c.builtin != nil,
+		eng, err = engine.New(engine.Config{Store: st, History: engineHistory, RunnerName: runnerName, BaseURL: baseURL, UserHome: c.userHome, ReplayBase: replayBase, AgentName: agentName, Homes: homes, HomesMade: filepath.Join(c.home, homesMadeDir), AgentHomes: agentHomesIn(c.work), Personal: c.builtin != nil,
 			Wall: copyWall(c.lookPath), WallEnv: wall.Environ, WallPath: wall.MachinePath(), WallFolders: wallFolders, WallWritable: wallWritable, WallRefused: wallRefused, WallFiles: filepath.Join(c.home, wallFilesDir), TreeDir: filepath.Join(c.home, treesDir), ToolsFiles: filepath.Join(c.home, toolsFilesDir),
 			TurnTempRoot: tempRoot, TurnTempOwner: c.home, KeychainHas: engine.KeychainHas, Settings: cfgStore, Protect: protect, Wire: runWire(c.getenv, c.environ, c.lookPath, versions.read), RunGrace: c.runGrace, DoneGrace: c.doneGrace, Logf: svcLog.Printf,
 			RunLog: func(session string, data []byte) {
@@ -1654,6 +1665,14 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 						return queue.DeliverTo{}, false, err
 					}
 					w, ok, err := s.store.Workspace(ws)
+					if err == nil && !ok {
+						// A session with no folder has no workspace: it runs in
+						// scratch, its own or its asker's.
+						var owner ids.SessionID
+						if owner, ok, err = s.store.ScratchAt(ws); err == nil && ok {
+							return queue.DeliverTo{Workspace: string(ws), Scratch: owner}, true, nil
+						}
+					}
 					if err != nil || !ok {
 						return queue.DeliverTo{}, false, err
 					}
@@ -1725,7 +1744,7 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 			}
 			return w
 		},
-		Workdir: copiesIn(c.work), StateFile: filepath.Join(c.home, runnerState), Settings: s.settings,
+		Workdir: copiesIn(c.work), Scratch: scratchIn(c.work), StateFile: filepath.Join(c.home, runnerState), Settings: s.settings,
 		Forward: true, NoSecrets: c.noSecrets(), StartHold: c.startHold, SetupHold: c.setupHold, ProbeHold: c.probeHold, HoldCopy: c.holdCopy, LimitAfter: c.limitAfter(),
 		Finishes: filepath.Join(c.home, finishesDir), Outbox: filepath.Join(c.home, outboxDir),
 		Settled: func(session, turn string) bool {
@@ -1851,6 +1870,9 @@ func (s *service) deliveredAgent(session ids.SessionID, asking queue.Spec) (queu
 	return sessionAgentOf(s.store, s.saved)(session, asking)
 }
 
+// unboxedUnderCopy is why a turn AgentBus would queue itself does not run.
+const unboxedUnderCopy = "the session's agent runs with no box (box: none), and a turn that works in a copy asked for this session, so the result was not delivered"
+
 // sessionAgentOf reads the agent a turn control makes in a session runs on
 // (a delivered result, a turn that continues one whose vendor could not be
 // reached): the session's agent, as it is now, as every turn of a session
@@ -1889,6 +1911,15 @@ func sessionAgentOf(st *store.Store, saved *agents.Store) queue.AgentOf {
 		where.AgentID, where.AgentMode = ag.ID, ag.Mode
 		if why := queue.ModeRefusal(queue.KindTurn, where); !found && why != "" {
 			return queue.Spec{}, why, nil
+		}
+		// Nor does a turn below a copy run with no box in scratch, as when it is
+		// asked for (api, mayAskUnboxed): the agent may have changed since.
+		if asking.Scratch != "" && ag.Box == policy.BoxNone {
+			if under, err := st.UnderCopy(string(session)); err != nil {
+				return queue.Spec{}, "", err
+			} else if under {
+				return queue.Spec{}, unboxedUnderCopy, nil
+			}
 		}
 		// A command line is no agent's and gives the session none; deliver
 		// refuses it (noAgentToHear).

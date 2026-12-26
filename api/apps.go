@@ -69,9 +69,9 @@ func startAgentApp() toolreg.Tool {
 			"Its work stays in that workspace until someone applies it, and it never holds up your own session: your next message runs at once. " +
 			askedTimeLimit + "timeout_minutes sets another. " +
 			"The reply names the new turn, session, workspace and message (the id of your ask) at once. Its result comes back to your session as a later turn, once, when its work is done: end your turn, and do not wait or poll for it. " +
-			"report every sends you each of its turns instead; report none sends nothing, and you read its session through call_api. " +
+			"report every sends you each of its turns instead; report none sends nothing, and you read its session through read_api. " +
 			"To follow up, use ask_agent with the session the reply gave you. " +
-			"Use ask_agent instead for an agent that should see your unapplied work or answer a question about it.",
+			"Use ask_agent instead for an agent that should see your unapplied work or answer a question about it, and always in a session with no folder: this tool needs one.",
 		Inputs: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -126,8 +126,9 @@ func runCommandApp() toolreg.Tool {
 			"It lives as long as that turn, shows in Waiting on with Stop, and is stopped when the turn ends. AgentBus stops the processes the turn started, detached ones too, as best it can: a process that clears its own environment can slip past. " +
 			"So do not use a background shell command or nohup: it is stopped when your turn ends. " +
 			"It runs on a copy of your workspace's files as they are when you call (in a direct workspace, in the folder itself), on the runner that holds it; what it writes stays in that copy. " +
-			"In a Copy session it runs in the same kind of wall as your turn. " +
-			"It never gets more than your turn may do, so it is refused, saying why, when your turn runs read-only or your harness runs your commands in its own sandbox (codex in a Direct folder). " +
+			"In a session with no folder it runs in the session's scratch once your turn has ended, on the files as they are then, and the session's next turn waits for it. " +
+			"When your turn runs in the box, so does the command. " +
+			"It never gets more than your turn may do, so it is refused, saying why, when your turn runs read-only or your harness runs your commands in its own sandbox (codex with no box). " +
 			"The reply names the command at once; when it ends, its exit code and the end of its output come back to your session as a later turn: end your turn, and do not wait or poll for it. " +
 			"Stop it with call_api POST /api/v0/turns/{id}/stop. It does not give the command your turn's token.",
 		Inputs: map[string]any{
@@ -170,7 +171,7 @@ func reviewTurnApp() toolreg.Tool {
 		Name: "review_turn",
 		Description: "Ask a saved AgentBus agent (any vendor) to review your changes. " +
 			"With no turn it reviews your workspace's whole unapplied set (every change applying would write to the person's folder, across turns) — this is what you want for \"review my changes\". " +
-			"With a turn (its id) it reviews that one turn's diff instead. " +
+			"With a turn (its id) it reviews that one turn's diff instead. In a session with no folder, name a turn: there is no unapplied set. " +
 			"The reviewer reads the changes through its call_api tool and replies with its findings, so pick an agent whose harness takes AgentBus's tools (GET /api/v0/harnesses says which). " +
 			"It reads what its own key lets it, your session's work among it. A reviewer whose mode is narrower than your workspace's reviews from a workspace of its own mode, as ask_agent's asked agent does, and its writes stay there. " +
 			"A turn your key may not read is refused. " +
@@ -257,14 +258,14 @@ func askAgentApp() toolreg.Tool {
 	return toolreg.Tool{
 		Name: "ask_agent",
 		Description: "Ask a saved AgentBus agent (from GET /api/v0/agents, any vendor) to do work. " +
-			"It starts a new session on that agent, in your workspace (the same folder or copy your turn runs in). " +
+			"It starts a new session on that agent, in the place your turn runs in: the same folder, copy or, with no folder, scratch. " +
 			"When the agent's mode is narrower than your workspace's, it runs instead in a new workspace of its own mode, made for you: " +
 			"a copy agent asked from a direct workspace gets a copy of the same folder, which holds your work. " +
 			"Either way the agent sees your work as it was when you asked, and its writes stay in its own workspace. " +
 			"The reply names that workspace; its copy is put away once a turn of it ends with nothing left to apply. " +
 			askedTimeLimit + "timeout_minutes sets another. " +
 			"The reply names the new turn, session, workspace and message (the id of your ask) at once. Its result comes back to your session as a later turn, once, when the asked work is done: if the agent asks for a review or runs a command, you hear its last turn after it has read those, not each step. Do not wait or poll for it. " +
-			"report every sends you each of its turns instead; report none sends nothing, and you read its session through call_api. " +
+			"report every sends you each of its turns instead; report none sends nothing, and you read its session through read_api. " +
 			"This is not your harness's own subagent: it is recorded, and can be another vendor. " +
 			"Its result names your ask's message id in origin.reply_to, so you can tell which ask it answers. " +
 			"To follow up, name the session the reply gave you (session): your message goes to that session, on the same agent, in the same workspace with its earlier work. " +

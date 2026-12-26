@@ -8,8 +8,8 @@ package run
 // wants an agent to be told is the agent's role, or the folder's AGENTS.md.
 //
 // Keep the text the same across a session's turns: own replay and the
-// vendor's prompt cache rely on it. A session's workspace, so its mode, never
-// changes.
+// vendor's prompt cache rely on it. A session's working folder and runner never
+// change.
 
 import (
 	"strings"
@@ -33,38 +33,45 @@ func agentText(name, description string) string {
 	return text
 }
 
-// turnText is what a turn cannot learn elsewhere: the session it is in, its
-// workspace's mode, so where its edits go (modeText), and how it reaches
-// AgentBus. tools says the turn has the agentbus MCP tools. It names few
-// facts and points to the tools' own descriptions and the guide
-// (/docs/llms.txt) for the rest, so each fact has one owner.
-func turnText(session, mode string, tools bool) string {
+// turnText is what a turn cannot learn elsewhere: the session it is in, where
+// it works (placeText), and how it reaches AgentBus. tools says the turn has
+// the agentbus MCP tools. It names few facts and points to the tools' own
+// descriptions and the guide (/docs/llms.txt) for the rest, so each fact has
+// one owner.
+func turnText(session, place string, tools bool) string {
 	how := noToolsText
 	if tools {
 		how = toolsText
 	}
-	return "You work through AgentBus, in session " + session + ". " + modeText(mode) + "\n" + how
+	return "You run in AgentBus, in session " + session + ". " + place + "\n" + how
 }
 
-// modeText is the mode of the workspace the turn runs in, and what it means
-// for the turn's edits. It is the workspace's mode, not the agent's: a Direct
-// agent asked from a Copy session runs in the asker's copy, and is told Copy.
-// Whether the turn may apply is not said here; the guide and call_api say it.
-func modeText(mode string) string {
-	switch mode {
-	case settings.ModeDirect:
-		return "Your mode is Direct: you work in the person's folder itself, and your edits land there at once."
-	case settings.ModeCopy:
-		return "Your mode is Copy: you work in your own copy of the person's folder, and your edits reach it only when applied."
+// placeText is where the turn works: folder, its working folder, and runner,
+// the name of the runner that holds it ("" when the service has none). A turn
+// with no working folder has "" for folder: it runs in its session's scratch.
+// A turn in a copy is told so, until copies leave (0.7.9): it is the
+// workspace's mode, not the agent's, as a Direct agent asked from a Copy
+// session runs in the asker's copy. Whether the turn may apply is not said
+// here; the guide says it.
+func placeText(mode, folder, runner string) string {
+	on := ""
+	if runner != "" {
+		on = " on the runner " + runner
 	}
-	return ""
+	switch {
+	case mode == settings.ModeCopy:
+		return "Your mode is Copy: you work in your own copy of the person's folder, and your edits reach it only when applied."
+	case folder == "":
+		return "You have no working folder of the person's. You work in the session's scratch folder" + on + ", your current folder: files there last until the session is archived."
+	}
+	return "Your working folder is " + folder + on + ". It is the person's own: your edits land there at once."
 }
 
-// toolsText is told to a turn with the agentbus MCP tools. It names no tool,
-// route or rule: each tool describes itself, and the guide holds the rest
+// toolsText is told to a turn with the agentbus MCP tools. It names no route
+// or rule: each tool describes itself, and the guide holds the rest
 // (run_command for long commands, stopping a turn, reading a diff, who may
 // apply).
-const toolsText = `AgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).
+const toolsText = `AgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).
 Work you hand to others comes back as a later turn: don't wait for it.`
 
 // noToolsText is told to a turn without them: the harness takes no tool
@@ -74,6 +81,6 @@ const noToolsText = `This turn has no AgentBus tools, so it cannot reach AgentBu
 
 // ToolServerInstructions is the tool server's own instructions (POST
 // /api/v0/mcp, initialize), which a harness may show its model. It describes
-// the tools only: the turn's mode, folder and apply are its context's to say
-// (modeText), once.
-const ToolServerInstructions = "AgentBus tools. Each tool says what it does; the guide to everything else is call_api GET /docs/llms.txt."
+// the tools only, to a turn and to an assistant with a key alike: where a turn
+// works is its context's to say (placeText), once.
+const ToolServerInstructions = "AgentBus tools. Each tool says what it does; the guide to everything else is read_api /docs/llms.txt."

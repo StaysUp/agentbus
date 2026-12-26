@@ -39,6 +39,7 @@ const (
 	turnFolderAndSession = "send session, or folder or folder_ref with agent, not both"
 	turnFolderBoth       = "send folder or folder_ref, not both"
 	turnFolderNoAgent    = "a turn that names its folder needs agent: its mode picks the workspace"
+	turnNoAgent          = "a first turn needs agent: send agent and prompt to start a session, or session to continue one"
 	turnOnAlone          = "on goes with folder or folder_ref"
 	badTurnFolder        = "folder must be a folder's name as GET /api/v0/folders lists it, 1 to 255 bytes with no / in it; a path goes to POST /api/v0/sessions"
 	badTurnOn            = "on must be a machine's name or id as GET /api/v0/runners lists it, 1 to 255 bytes"
@@ -92,13 +93,20 @@ func (a *API) namedAgentID(v ids.AgentID) (id ids.AgentID, msg string) {
 // '/'), and its
 // agent. A retry with the same key plans the same session and the queue
 // answers with the job the key made.
+//
+// With no folder there is no workspace to plan: the session runs in scratch
+// (planScratch).
 func (a *API) firstTurn(w http.ResponseWriter, r *http.Request, body *TurnRequest, k queue.Asked) {
+	named := body.Folder != "" || body.FolderRef != ""
 	switch {
 	case body.Session != "":
 		writeError(w, http.StatusBadRequest, turnFolderAndSession)
 		return
 	case body.Folder != "" && body.FolderRef != "":
 		writeError(w, http.StatusBadRequest, turnFolderBoth)
+		return
+	case body.Agent == "" && !named:
+		writeError(w, http.StatusBadRequest, turnNoAgent)
 		return
 	case body.Agent == "":
 		writeError(w, http.StatusBadRequest, turnFolderNoAgent)
@@ -133,29 +141,35 @@ func (a *API) firstTurn(w http.ResponseWriter, r *http.Request, body *TurnReques
 		links = askedLinks(l.g)
 	}
 	links.KeyID, links.KeyName = who.KeyID, who.KeyName
-	named, ok := a.turnAgent(w, body.Agent, k)
+	ag, ok := a.turnAgent(w, body.Agent, k)
 	if !ok {
 		return
 	}
 	// The agent is decided here, before the session is made.
-	if !who.decideTurn(a, w, "", named) {
+	if !who.decideTurn(a, w, "", ag) {
 		return
 	}
-	ref, machine, status, msg, err := a.namedFolder(r, body.Folder, body.FolderRef, body.On)
-	if err != nil {
-		a.internal(w)
-		return
-	}
-	if msg != "" {
-		writeError(w, status, msg)
-		return
-	}
-	req := SessionRequest{Agent: body.Agent, FolderRef: ref, Machine: machine}
+	req := SessionRequest{Agent: body.Agent}
 	if k.Key != "" {
 		req.IdempotencyKey = "turn/" + k.Scoped()
 	}
 	plan := &sessionPlan{}
-	a.openSession(w, r, req, plan, func(s CreateSessionResponse) { body.Session = s.Session })
+	opened := func(s CreateSessionResponse) { body.Session = s.Session }
+	if named {
+		ref, machine, status, msg, err := a.namedFolder(r, body.Folder, body.FolderRef, body.On)
+		if err != nil {
+			a.internal(w)
+			return
+		}
+		if msg != "" {
+			writeError(w, status, msg)
+			return
+		}
+		req.FolderRef, req.Machine = ref, machine
+		a.openSession(w, r, req, plan, opened)
+	} else {
+		a.planScratch(w, who, req, ag, plan, opened)
+	}
 	if body.Session == "" {
 		return
 	}
@@ -167,22 +181,25 @@ func (a *API) firstTurn(w http.ResponseWriter, r *http.Request, body *TurnReques
 		return
 	}
 	timeLimit := int64(body.TimeoutMinutes) * 60
-	h, isH := harness.Get(named.Harness)
+	h, isH := harness.Get(ag.Harness)
 	shell := isH && h.Info().NoModel
 	if shell {
 		if timeLimit, ok = a.shellTurn(w, who, body, k); !ok {
 			return
 		}
 	}
-	spec := queue.Spec{Prompt: body.Prompt, Model: body.Model, Session: ids.SessionID(body.Session),
-		Workspace: ids.WorkspaceID(wsp.ID), FolderRef: wsp.FolderRef, Folders: Places(wsp), Machine: wsp.Machine, Isolate: wsp.Sandbox, Fork: ForkOf(wsp), Asked: wsp.Asked}
+	if !a.mayAskUnboxed(w, who, plan.scratch, ag) {
+		return
+	}
+	spec := queue.Spec{Prompt: body.Prompt, Model: body.Model, Session: ids.SessionID(body.Session)}
+	placeOn(&spec, wsp, plan.scratch)
 	// The agent's mode is checked by the job write (queue.ModeRefusal), after
 	// its key lookup: a retry of a key that made a turn gets that turn, even
 	// once the agent's mode has changed, and a new turn is held to it there.
-	a.withAgent(&spec, named)
+	a.withAgent(&spec, ag)
 	spec.TimeLimit = timeLimit
 	if spec.Model == "" {
-		spec.AgentModel = named.Model
+		spec.AgentModel = ag.Model
 	}
 	job, created, err := a.cfg.Queue.CreateOpeningTurn(queue.DefaultTeam, k, spec, links,
 		queue.Opening{Ons: plan.ons, Record: func() error {
@@ -201,6 +218,9 @@ type sessionPlan struct {
 	// workspace is the workspace the turn runs in, as planned: read from the
 	// record when it is there, else as wsEvent will make it.
 	workspace store.Workspace
+	// scratch, for a session with no folder, is the session whose scratch it
+	// runs in, and workspace is then no workspace but that place (scratchPlace).
+	scratch ids.SessionID
 	// wsEvent is the workspace.created to write, when the workspace is new.
 	wsEvent *event.Event
 	// created is the session.created to write, with its key and hash; nil
@@ -248,7 +268,7 @@ func (a *API) planSession(w http.ResponseWriter, c *caller, body SessionRequest,
 			sID = made
 			wsID, found, err := a.cfg.Store.WorkspaceOf(ids.SessionID(made))
 			if err == nil && found {
-				plan.workspace, found, err = a.cfg.Store.Workspace(wsID)
+				plan.workspace, plan.scratch, _, _, found, err = a.place(wsID)
 			}
 			if err != nil || !found {
 				a.internal(w)

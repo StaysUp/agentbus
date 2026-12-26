@@ -16,7 +16,7 @@ arg "--disallowedTools"
 arg "Edit(/<data>/permissions.toml),Edit(/<data>/agents.json),Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
 stdin "one"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_1\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -29,7 +29,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="sid-0"
 --- turn t_2 harness="" access="" model=""
 arg "--settings"
@@ -50,7 +50,7 @@ arg "--disallowedTools"
 arg "Edit(/<data>/permissions.toml),Edit(/<data>/agents.json),Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
 stdin "next t_2"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_2\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -63,7 +63,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="claude" continuity="resume" replay_from="" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="sid-1"
 === claude model
 --- turn t_1 harness="claude" access="" model="opus"
@@ -85,7 +85,7 @@ arg "--model"
 arg "opus"
 stdin "one"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_1\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -98,7 +98,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="claude" continuity="" replay_from="" model="opus" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="sid-0"
 === claude openrouter
 --- turn t_1 harness="claude" access="openrouter" model="deepseek/deepseek-v4.1-flash"
@@ -120,7 +120,7 @@ arg "--model"
 arg "deepseek/deepseek-v4.1-flash"
 stdin "one"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_1/openrouter\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_DEFAULT_FABLE_MODEL\":\"deepseek/deepseek-v4.1-flash\",\"ANTHROPIC_DEFAULT_HAIKU_MODEL\":\"deepseek/deepseek-v4.1-flash\",\"ANTHROPIC_DEFAULT_OPUS_MODEL\":\"deepseek/deepseek-v4.1-flash\",\"ANTHROPIC_DEFAULT_SONNET_MODEL\":\"deepseek/deepseek-v4.1-flash\",\"ANTHROPIC_MODEL\":\"deepseek/deepseek-v4.1-flash\",\"ANTHROPIC_SMALL_FAST_MODEL\":\"deepseek/deepseek-v4.1-flash\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS\":\"1\",\"CLAUDE_CODE_SUBAGENT_MODEL\":\"deepseek/deepseek-v4.1-flash\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -134,7 +134,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="claude" continuity="" replay_from="" model="deepseek/deepseek-v4.1-flash" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="sid-0"
 === claude openrouter without a model
 --- turn t_1 harness="claude" access="openrouter" model=""
@@ -154,7 +154,7 @@ arg "--disallowedTools"
 arg "Edit(/<data>/permissions.toml),Edit(/<data>/agents.json),Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
 stdin "one"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_1/openrouter\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS\":\"1\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -168,7 +168,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="sid-0"
 === claude openrouter, key not set
 --- turn t_1 harness="claude" access="openrouter" model=""
@@ -192,7 +192,7 @@ arg "--disallowedTools"
 arg "Edit(/<data>/permissions.toml),Edit(/<data>/agents.json),Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
 stdin "one"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_1\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -206,7 +206,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="sid-0"
 === claude missing
 --- turn t_1 harness="claude" access="" model=""
@@ -230,7 +230,7 @@ arg "--disallowedTools"
 arg "Edit(/<data>/permissions.toml),Edit(/<data>/agents.json),Edit,Write,NotebookEdit,Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
 stdin "one"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_1\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -243,7 +243,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="sid-0"
 log run.edit session=s1 turn=t_1 left_out=folder_shape
 === claude folder holds the data folder
@@ -264,7 +264,7 @@ arg "--disallowedTools"
 arg "Edit(/<data>/permissions.toml),Edit(/<data>/agents.json),Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
 stdin "one"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_1\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -277,7 +277,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="sid-0"
 === claude codex config sets developer_instructions
 --- turn t_1 harness="claude" access="" model=""
@@ -297,7 +297,7 @@ arg "--disallowedTools"
 arg "Edit(/<data>/permissions.toml),Edit(/<data>/agents.json),Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
 stdin "one"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_1\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -310,7 +310,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="sid-0"
 === claude replay
 --- turn t_1 harness="claude" access="" model=""
@@ -330,7 +330,7 @@ arg "--disallowedTools"
 arg "Edit(/<data>/permissions.toml),Edit(/<data>/agents.json),Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
 stdin "one"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_1\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -343,7 +343,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="sid-0"
 --- turn t_2 harness="" access="" model=""
 arg "--settings"
@@ -362,7 +362,7 @@ arg "--disallowedTools"
 arg "Edit(/<data>/permissions.toml),Edit(/<data>/agents.json),Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
 stdin "next t_2"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_2\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -375,7 +375,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="claude" continuity="replay" replay_from="t_1" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="sid-1"
 replay_base claude
 === claude openrouter replay
@@ -398,7 +398,7 @@ arg "--model"
 arg "m/x"
 stdin "one"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_1/openrouter\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_DEFAULT_FABLE_MODEL\":\"m/x\",\"ANTHROPIC_DEFAULT_HAIKU_MODEL\":\"m/x\",\"ANTHROPIC_DEFAULT_OPUS_MODEL\":\"m/x\",\"ANTHROPIC_DEFAULT_SONNET_MODEL\":\"m/x\",\"ANTHROPIC_MODEL\":\"m/x\",\"ANTHROPIC_SMALL_FAST_MODEL\":\"m/x\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS\":\"1\",\"CLAUDE_CODE_SUBAGENT_MODEL\":\"m/x\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -412,7 +412,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="claude" continuity="" replay_from="" model="m/x" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="sid-0"
 --- turn t_2 harness="" access="" model=""
 arg "--settings"
@@ -433,7 +433,7 @@ arg "--model"
 arg "m/x"
 stdin "next t_2"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_2/openrouter\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_DEFAULT_FABLE_MODEL\":\"m/x\",\"ANTHROPIC_DEFAULT_HAIKU_MODEL\":\"m/x\",\"ANTHROPIC_DEFAULT_OPUS_MODEL\":\"m/x\",\"ANTHROPIC_DEFAULT_SONNET_MODEL\":\"m/x\",\"ANTHROPIC_MODEL\":\"m/x\",\"ANTHROPIC_SMALL_FAST_MODEL\":\"m/x\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS\":\"1\",\"CLAUDE_CODE_SUBAGENT_MODEL\":\"m/x\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -447,7 +447,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="claude" continuity="replay" replay_from="t_1" model="m/x" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="sid-1"
 replay_base claude
 === claude access unknown
@@ -475,7 +475,7 @@ arg "--disallowedTools"
 arg "Edit(/<data>/permissions.toml),Edit(/<data>/agents.json),Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
 stdin "one"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"abs_test-standin\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_1/key/claude\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -488,7 +488,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="sid-0"
 --- turn t_2 harness="" access="api" model=""
 arg "--settings"
@@ -509,7 +509,7 @@ arg "--disallowedTools"
 arg "Edit(/<data>/permissions.toml),Edit(/<data>/agents.json),Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
 stdin "next t_2"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"abs_test-standin\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_2/key/claude\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -522,7 +522,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="claude" continuity="resume" replay_from="" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="sid-1"
 === claude subscription, own login on a runner, then resume
 --- turn t_1 harness="claude" access="" model=""
@@ -542,7 +542,7 @@ arg "--disallowedTools"
 arg "Edit(/<data>/permissions.toml),Edit(/<data>/agents.json),Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
 stdin "one"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_1\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -555,7 +555,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="sid-0"
 --- turn t_2 harness="" access="" model=""
 arg "--settings"
@@ -576,7 +576,7 @@ arg "--disallowedTools"
 arg "Edit(/<data>/permissions.toml),Edit(/<data>/agents.json),Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
 stdin "next t_2"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_2\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -589,7 +589,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="claude" continuity="resume" replay_from="" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="sid-1"
 === claude api key, relayed, with a model
 --- turn t_1 harness="claude" access="api" model="opus"
@@ -611,7 +611,7 @@ arg "--model"
 arg "opus"
 stdin "one"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"abs_test-standin\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_1/key/claude\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -624,7 +624,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="claude" continuity="" replay_from="" model="opus" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="sid-0"
 === claude in a home of its own, then resume
 --- turn t_1 harness="claude" access="" model=""
@@ -644,7 +644,7 @@ arg "--disallowedTools"
 arg "Edit(/<data>/permissions.toml),Edit(/<data>/agents.json),Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
 stdin "one"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_1\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -659,7 +659,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="sid-0"
 --- turn t_2 harness="" access="" model=""
 arg "--settings"
@@ -680,7 +680,7 @@ arg "--disallowedTools"
 arg "Edit(/<data>/permissions.toml),Edit(/<data>/agents.json),Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
 stdin "next t_2"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_2\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -695,7 +695,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="claude" continuity="resume" replay_from="" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="sid-1"
 === claude folder with AGENTS.md only, asked by another agent
 --- turn t_1 harness="claude" access="" model=""
@@ -715,7 +715,7 @@ arg "--disallowedTools"
 arg "Edit(/<data>/permissions.toml),Edit(/<data>/agents.json),Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
 stdin "one"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_1\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\nAnother agent asked for this work, from session s0, turn t_0. Your own turn's origin says so too (call_api GET \"/api/v0/turns\"). Your folder may not hold its changes. To read what that turn changed, with each file's diff, use:\ncall_api GET \"/api/v0/turns/t_0/changes?session=s0\"\nIts changes are empty while that turn still runs; read it again once its state is no longer running. That session's earlier turns: call_api GET \"/api/v0/turns?session=s0\""
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\n[AgentBus notice: context, from AgentBus]\n\nAnother agent asked for this work, from session s0, turn t_0. Your own turn's origin says so too (read_api \"/api/v0/turns\"). Your folder may not hold its changes. To read what that turn changed, with each file's diff, use:\nread_api \"/api/v0/turns/t_0/changes?session=s0\"\nIts changes are empty while that turn still runs; read it again once its state is no longer running. That session's earlier turns: read_api \"/api/v0/turns?session=s0\""
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -728,7 +728,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
-context.added instructions=381 asked_by=449 mcp_instructions=105
+context.added instructions=406 asked_by=480 mcp_instructions=101
 run.ended resume_id="sid-0"
 === claude folder with AGENTS.md and a CLAUDE.md of its own, asked
 --- turn t_1 harness="claude" access="" model=""
@@ -748,7 +748,7 @@ arg "--disallowedTools"
 arg "Edit(/<data>/permissions.toml),Edit(/<data>/agents.json),Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
 stdin "one"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_1\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "The AGENTS.md of your working folder:\n\nRun make test before you finish.\n\nYou work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\nAnother agent asked for this work, from session s0, turn t_0. Your own turn's origin says so too (call_api GET \"/api/v0/turns\"). Your folder may not hold its changes. To read what that turn changed, with each file's diff, use:\ncall_api GET \"/api/v0/turns/t_0/changes?session=s0\"\nIts changes are empty while that turn still runs; read it again once its state is no longer running. That session's earlier turns: call_api GET \"/api/v0/turns?session=s0\""
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nThe AGENTS.md of your working folder:\n\nRun make test before you finish.\n\n[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\n[AgentBus notice: context, from AgentBus]\n\nAnother agent asked for this work, from session s0, turn t_0. Your own turn's origin says so too (read_api \"/api/v0/turns\"). Your folder may not hold its changes. To read what that turn changed, with each file's diff, use:\nread_api \"/api/v0/turns/t_0/changes?session=s0\"\nIts changes are empty while that turn still runs; read it again once its state is no longer running. That session's earlier turns: read_api \"/api/v0/turns?session=s0\""
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -761,7 +761,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
-context.added agents_md=71 instructions=381 asked_by=449 mcp_instructions=105
+context.added agents_md=114 instructions=406 asked_by=480 mcp_instructions=101
 run.ended resume_id="sid-0"
 === claude folder with AGENTS.md and CLAUDE.md linked to it
 --- turn t_1 harness="claude" access="" model=""
@@ -781,7 +781,7 @@ arg "--disallowedTools"
 arg "Edit(/<data>/permissions.toml),Edit(/<data>/agents.json),Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
 stdin "one"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_1\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -794,7 +794,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="sid-0"
 === codex subscription, then resume
 --- turn t_1 harness="codex" access="" model=""
@@ -808,7 +808,7 @@ arg "--json"
 arg "--sandbox"
 arg "workspace-write"
 arg "-c"
-arg "developer_instructions=\"You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
+arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
 arg "-c"
 arg "mcp_servers.agentbus.url=\"http://127.0.0.1:8787/api/v0/mcp\""
 arg "-c"
@@ -839,7 +839,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="codex" continuity="" replay_from="" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="tid-0"
 --- turn t_2 harness="" access="" model=""
 arg "-c"
@@ -851,7 +851,7 @@ arg "--skip-git-repo-check"
 arg "--sandbox"
 arg "workspace-write"
 arg "-c"
-arg "developer_instructions=\"You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
+arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
 arg "-c"
 arg "mcp_servers.agentbus.url=\"http://127.0.0.1:8787/api/v0/mcp\""
 arg "-c"
@@ -885,7 +885,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="codex" continuity="resume" replay_from="" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="tid-1"
 === codex model
 --- turn t_1 harness="codex" access="" model="opus"
@@ -899,7 +899,7 @@ arg "--json"
 arg "--sandbox"
 arg "workspace-write"
 arg "-c"
-arg "developer_instructions=\"You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
+arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
 arg "-c"
 arg "mcp_servers.agentbus.url=\"http://127.0.0.1:8787/api/v0/mcp\""
 arg "-c"
@@ -932,7 +932,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="codex" continuity="" replay_from="" model="opus" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="tid-0"
 === codex openrouter
 --- turn t_1 harness="codex" access="openrouter" model="deepseek/deepseek-v4.1-flash"
@@ -954,7 +954,7 @@ arg "--json"
 arg "--sandbox"
 arg "workspace-write"
 arg "-c"
-arg "developer_instructions=\"You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
+arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
 arg "-c"
 arg "mcp_servers.agentbus.url=\"http://127.0.0.1:8787/api/v0/mcp\""
 arg "-c"
@@ -988,7 +988,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="codex" continuity="" replay_from="" model="deepseek/deepseek-v4.1-flash" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="tid-0"
 === codex openrouter without a model
 --- turn t_1 harness="codex" access="openrouter" model=""
@@ -1010,7 +1010,7 @@ arg "--json"
 arg "--sandbox"
 arg "workspace-write"
 arg "-c"
-arg "developer_instructions=\"You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
+arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
 arg "-c"
 arg "mcp_servers.agentbus.url=\"http://127.0.0.1:8787/api/v0/mcp\""
 arg "-c"
@@ -1042,7 +1042,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="codex" continuity="" replay_from="" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="tid-0"
 === codex openrouter, key not set
 --- turn t_1 harness="codex" access="openrouter" model=""
@@ -1060,7 +1060,7 @@ arg "--json"
 arg "--sandbox"
 arg "workspace-write"
 arg "-c"
-arg "developer_instructions=\"You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
+arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
 arg "-c"
 arg "mcp_servers.agentbus.url=\"http://127.0.0.1:8787/api/v0/mcp\""
 arg "-c"
@@ -1092,7 +1092,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="codex" continuity="" replay_from="" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="tid-0"
 === codex missing
 --- turn t_1 harness="codex" access="" model=""
@@ -1110,7 +1110,7 @@ arg "--json"
 arg "--sandbox"
 arg "workspace-write"
 arg "-c"
-arg "developer_instructions=\"You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
+arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
 arg "-c"
 arg "mcp_servers.agentbus.url=\"http://127.0.0.1:8787/api/v0/mcp\""
 arg "-c"
@@ -1141,7 +1141,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="codex" continuity="" replay_from="" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="tid-0"
 === codex folder holds the data folder
 --- turn t_1 harness="codex" access="" model=""
@@ -1155,7 +1155,7 @@ arg "--json"
 arg "--sandbox"
 arg "read-only"
 arg "-c"
-arg "developer_instructions=\"You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
+arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
 arg "-c"
 arg "mcp_servers.agentbus.url=\"http://127.0.0.1:8787/api/v0/mcp\""
 arg "-c"
@@ -1184,7 +1184,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="codex" continuity="" replay_from="" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="tid-0"
 log run.edit session=s1 turn=t_1 left_out=data_folder_inside
 === codex codex config sets developer_instructions
@@ -1228,7 +1228,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="codex" continuity="" replay_from="" model="" context=""
-context.added mcp_instructions=105
+context.added mcp_instructions=101
 run.ended resume_id="tid-0"
 log run.hint session=s1 turn=t_1 left_out=codex_developer_instructions_set
 === codex replay
@@ -1243,7 +1243,7 @@ arg "--json"
 arg "--sandbox"
 arg "workspace-write"
 arg "-c"
-arg "developer_instructions=\"You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
+arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
 arg "-c"
 arg "mcp_servers.agentbus.url=\"http://127.0.0.1:8787/api/v0/mcp\""
 arg "-c"
@@ -1274,7 +1274,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="codex" continuity="" replay_from="" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="tid-0"
 --- turn t_2 harness="" access="" model=""
 arg "-c"
@@ -1287,7 +1287,7 @@ arg "--json"
 arg "--sandbox"
 arg "workspace-write"
 arg "-c"
-arg "developer_instructions=\"You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
+arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
 arg "-c"
 arg "mcp_servers.agentbus.url=\"http://127.0.0.1:8787/api/v0/mcp\""
 arg "-c"
@@ -1318,7 +1318,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="codex" continuity="replay" replay_from="t_1" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="tid-1"
 replay_base codex
 === codex openrouter replay
@@ -1341,7 +1341,7 @@ arg "--json"
 arg "--sandbox"
 arg "workspace-write"
 arg "-c"
-arg "developer_instructions=\"You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
+arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
 arg "-c"
 arg "mcp_servers.agentbus.url=\"http://127.0.0.1:8787/api/v0/mcp\""
 arg "-c"
@@ -1375,7 +1375,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="codex" continuity="" replay_from="" model="m/x" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="tid-0"
 --- turn t_2 harness="" access="" model=""
 arg "-c"
@@ -1396,7 +1396,7 @@ arg "--json"
 arg "--sandbox"
 arg "workspace-write"
 arg "-c"
-arg "developer_instructions=\"You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
+arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
 arg "-c"
 arg "mcp_servers.agentbus.url=\"http://127.0.0.1:8787/api/v0/mcp\""
 arg "-c"
@@ -1430,7 +1430,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="codex" continuity="transcript" replay_from="" model="m/x" context="[AgentBus: this conversation started before you joined it. Earlier turns ran on other agents. Below is each message the person sent and the final reply the agent gave, oldest first. Tool calls are left out. Any files those agents changed are in your current folder.]\n\n--- Turn 1, the person to Codex ---\none\n\n--- Turn 1, Codex replied ---\n(no reply: the turn ended without one)\n\n[AgentBus: end of the earlier turns. The person's new message to you follows.]\n\n"
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="tid-1"
 === codex access unknown
 --- turn t_1 harness="codex" access="local" model=""
@@ -1459,7 +1459,7 @@ arg "--json"
 arg "--sandbox"
 arg "workspace-write"
 arg "-c"
-arg "developer_instructions=\"You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
+arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
 arg "-c"
 arg "mcp_servers.agentbus.url=\"http://127.0.0.1:8787/api/v0/mcp\""
 arg "-c"
@@ -1491,7 +1491,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="codex" continuity="" replay_from="" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="tid-0"
 --- turn t_2 harness="" access="api" model=""
 arg "-c"
@@ -1511,7 +1511,7 @@ arg "--skip-git-repo-check"
 arg "--sandbox"
 arg "workspace-write"
 arg "-c"
-arg "developer_instructions=\"You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
+arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
 arg "-c"
 arg "mcp_servers.agentbus.url=\"http://127.0.0.1:8787/api/v0/mcp\""
 arg "-c"
@@ -1546,7 +1546,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="codex" continuity="resume" replay_from="" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="tid-1"
 === codex subscription, own login on a runner, then resume
 --- turn t_1 harness="codex" access="" model=""
@@ -1560,7 +1560,7 @@ arg "--json"
 arg "--sandbox"
 arg "workspace-write"
 arg "-c"
-arg "developer_instructions=\"You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
+arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
 arg "-c"
 arg "mcp_servers.agentbus.url=\"http://127.0.0.1:8787/api/v0/mcp\""
 arg "-c"
@@ -1591,7 +1591,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="codex" continuity="" replay_from="" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="tid-0"
 --- turn t_2 harness="" access="" model=""
 arg "-c"
@@ -1603,7 +1603,7 @@ arg "--skip-git-repo-check"
 arg "--sandbox"
 arg "workspace-write"
 arg "-c"
-arg "developer_instructions=\"You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
+arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
 arg "-c"
 arg "mcp_servers.agentbus.url=\"http://127.0.0.1:8787/api/v0/mcp\""
 arg "-c"
@@ -1637,7 +1637,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="codex" continuity="resume" replay_from="" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="tid-1"
 === codex api key, relayed, with a model
 --- turn t_1 harness="codex" access="api" model="opus"
@@ -1659,7 +1659,7 @@ arg "--json"
 arg "--sandbox"
 arg "workspace-write"
 arg "-c"
-arg "developer_instructions=\"You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
+arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
 arg "-c"
 arg "mcp_servers.agentbus.url=\"http://127.0.0.1:8787/api/v0/mcp\""
 arg "-c"
@@ -1693,7 +1693,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="codex" continuity="" replay_from="" model="opus" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="tid-0"
 === codex in a home of its own, then resume
 --- turn t_1 harness="codex" access="" model=""
@@ -1707,7 +1707,7 @@ arg "--json"
 arg "--sandbox"
 arg "workspace-write"
 arg "-c"
-arg "developer_instructions=\"You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
+arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
 arg "-c"
 arg "mcp_servers.agentbus.url=\"http://127.0.0.1:8787/api/v0/mcp\""
 arg "-c"
@@ -1740,7 +1740,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="codex" continuity="" replay_from="" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="tid-0"
 --- turn t_2 harness="" access="" model=""
 arg "-c"
@@ -1752,7 +1752,7 @@ arg "--skip-git-repo-check"
 arg "--sandbox"
 arg "workspace-write"
 arg "-c"
-arg "developer_instructions=\"You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
+arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
 arg "-c"
 arg "mcp_servers.agentbus.url=\"http://127.0.0.1:8787/api/v0/mcp\""
 arg "-c"
@@ -1788,7 +1788,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="codex" continuity="resume" replay_from="" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="tid-1"
 === codex folder with AGENTS.md only, asked by another agent
 --- turn t_1 harness="codex" access="" model=""
@@ -1802,7 +1802,7 @@ arg "--json"
 arg "--sandbox"
 arg "workspace-write"
 arg "-c"
-arg "developer_instructions=\"You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\\n\\nAnother agent asked for this work, from session s0, turn t_0. Your own turn's origin says so too (call_api GET \\\"/api/v0/turns\\\"). Your folder may not hold its changes. To read what that turn changed, with each file's diff, use:\\ncall_api GET \\\"/api/v0/turns/t_0/changes?session=s0\\\"\\nIts changes are empty while that turn still runs; read it again once its state is no longer running. That session's earlier turns: call_api GET \\\"/api/v0/turns?session=s0\\\"\""
+arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\\n\\n[AgentBus notice: context, from AgentBus]\\n\\nAnother agent asked for this work, from session s0, turn t_0. Your own turn's origin says so too (read_api \\\"/api/v0/turns\\\"). Your folder may not hold its changes. To read what that turn changed, with each file's diff, use:\\nread_api \\\"/api/v0/turns/t_0/changes?session=s0\\\"\\nIts changes are empty while that turn still runs; read it again once its state is no longer running. That session's earlier turns: read_api \\\"/api/v0/turns?session=s0\\\"\""
 arg "-c"
 arg "mcp_servers.agentbus.url=\"http://127.0.0.1:8787/api/v0/mcp\""
 arg "-c"
@@ -1833,7 +1833,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="codex" continuity="" replay_from="" model="" context=""
-context.added instructions=381 asked_by=449 mcp_instructions=105
+context.added instructions=406 asked_by=480 mcp_instructions=101
 run.ended resume_id="tid-0"
 === codex folder with AGENTS.md and a CLAUDE.md of its own, asked
 --- turn t_1 harness="codex" access="" model=""
@@ -1847,7 +1847,7 @@ arg "--json"
 arg "--sandbox"
 arg "workspace-write"
 arg "-c"
-arg "developer_instructions=\"You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\\n\\nAnother agent asked for this work, from session s0, turn t_0. Your own turn's origin says so too (call_api GET \\\"/api/v0/turns\\\"). Your folder may not hold its changes. To read what that turn changed, with each file's diff, use:\\ncall_api GET \\\"/api/v0/turns/t_0/changes?session=s0\\\"\\nIts changes are empty while that turn still runs; read it again once its state is no longer running. That session's earlier turns: call_api GET \\\"/api/v0/turns?session=s0\\\"\""
+arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\\n\\n[AgentBus notice: context, from AgentBus]\\n\\nAnother agent asked for this work, from session s0, turn t_0. Your own turn's origin says so too (read_api \\\"/api/v0/turns\\\"). Your folder may not hold its changes. To read what that turn changed, with each file's diff, use:\\nread_api \\\"/api/v0/turns/t_0/changes?session=s0\\\"\\nIts changes are empty while that turn still runs; read it again once its state is no longer running. That session's earlier turns: read_api \\\"/api/v0/turns?session=s0\\\"\""
 arg "-c"
 arg "mcp_servers.agentbus.url=\"http://127.0.0.1:8787/api/v0/mcp\""
 arg "-c"
@@ -1878,7 +1878,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="codex" continuity="" replay_from="" model="" context=""
-context.added instructions=381 asked_by=449 mcp_instructions=105
+context.added instructions=406 asked_by=480 mcp_instructions=101
 run.ended resume_id="tid-0"
 === codex folder with AGENTS.md and CLAUDE.md linked to it
 --- turn t_1 harness="codex" access="" model=""
@@ -1892,7 +1892,7 @@ arg "--json"
 arg "--sandbox"
 arg "workspace-write"
 arg "-c"
-arg "developer_instructions=\"You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
+arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
 arg "-c"
 arg "mcp_servers.agentbus.url=\"http://127.0.0.1:8787/api/v0/mcp\""
 arg "-c"
@@ -1923,7 +1923,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="codex" continuity="" replay_from="" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="tid-0"
 === claude copy
 --- turn t_1 harness="claude" access="" model=""
@@ -1945,7 +1945,7 @@ arg "--disallowedTools"
 arg "Edit(/<data>/permissions.toml),Edit(/<data>/agents.json),Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
 stdin "one"
 file <turntemps>/<turn>/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_1\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"},\"sandbox\":{\"enabled\":false}}"
-file <turntemps>/<turn>/agentbus-tools-<n>/instructions.md "You work through AgentBus, in session s1. Your mode is Copy: you work in your own copy of the person's folder, and your edits reach it only when applied.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\nScratch files go in $TMPDIR, which is yours; /tmp and the system's temp folder are not writable. Give mktemp a template there: mktemp \"$TMPDIR/x.XXXXXX\"."
+file <turntemps>/<turn>/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your mode is Copy: you work in your own copy of the person's folder, and your edits reach it only when applied.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\nTemporary files go in $TMPDIR, which is this turn's own; /tmp and the system's temp folder are not writable. Give mktemp a template there: mktemp \"$TMPDIR/x.XXXXXX\"."
 file <turntemps>/<turn>/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -1982,7 +1982,7 @@ env "npm_config_cache=<data>/.isolation/ws_1/cache/npm"
 env "xcrun_db=<data>/.isolation/ws_1/cache/xcrun_db"
 cwd <folder>
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
-context.added instructions=552 mcp_instructions=105
+context.added instructions=597 mcp_instructions=101
 run.ended resume_id="sid-0"
 === codex copy
 --- turn t_1 harness="codex" access="" model=""
@@ -1996,7 +1996,7 @@ arg "--json"
 arg "--sandbox"
 arg "danger-full-access"
 arg "-c"
-arg "developer_instructions=\"You work through AgentBus, in session s1. Your mode is Copy: you work in your own copy of the person's folder, and your edits reach it only when applied.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\\n\\nScratch files go in $TMPDIR, which is yours; /tmp and the system's temp folder are not writable. Give mktemp a template there: mktemp \\\"$TMPDIR/x.XXXXXX\\\".\""
+arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou run in AgentBus, in session s1. Your mode is Copy: you work in your own copy of the person's folder, and your edits reach it only when applied.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\\n\\nTemporary files go in $TMPDIR, which is this turn's own; /tmp and the system's temp folder are not writable. Give mktemp a template there: mktemp \\\"$TMPDIR/x.XXXXXX\\\".\""
 arg "-c"
 arg "mcp_servers.agentbus.url=\"http://127.0.0.1:8787/api/v0/mcp\""
 arg "-c"
@@ -2049,7 +2049,7 @@ env "npm_config_cache=<data>/.isolation/ws_1/cache/npm"
 env "xcrun_db=<data>/.isolation/ws_1/cache/xcrun_db"
 cwd <folder>
 turn.started agent="codex" continuity="" replay_from="" model="" context=""
-context.added instructions=552 mcp_instructions=105
+context.added instructions=597 mcp_instructions=101
 run.ended resume_id="tid-0"
 === agy copy
 --- turn t_1 harness="agy" access="" model=""
@@ -2096,7 +2096,7 @@ env "xcrun_db=<data>/.isolation/ws_1/cache/xcrun_db"
 cwd <folder>
 turn.started agent="agy" continuity="" replay_from="" model="" context=""
 turn.started unkept "Antigravity cannot turn its own subagents off, so they stay on."
-context.added mcp_instructions=105
+context.added mcp_instructions=101
 run.ended resume_id="cid-0"
 log run.hint session=s1 turn=t_1 left_out=agy_no_instruction_flag
 === claude in the box, in the folder
@@ -2119,7 +2119,7 @@ arg "--disallowedTools"
 arg "Edit(/<data>/permissions.toml),Edit(/<data>/agents.json),Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
 stdin "one"
 file <turntemps>/<turn>/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_1\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"},\"sandbox\":{\"enabled\":false}}"
-file <turntemps>/<turn>/agentbus-tools-<n>/instructions.md "You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\nScratch files go in $TMPDIR, which is yours; /tmp and the system's temp folder are not writable. Give mktemp a template there: mktemp \"$TMPDIR/x.XXXXXX\"."
+file <turntemps>/<turn>/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\nTemporary files go in $TMPDIR, which is this turn's own; /tmp and the system's temp folder are not writable. Give mktemp a template there: mktemp \"$TMPDIR/x.XXXXXX\"."
 file <turntemps>/<turn>/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -2156,7 +2156,7 @@ env "npm_config_cache=<turntemps>/<turn>/cache/npm"
 env "xcrun_db=<turntemps>/<turn>/cache/xcrun_db"
 cwd <folder>
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
-context.added instructions=536 mcp_instructions=105
+context.added instructions=573 mcp_instructions=101
 run.ended resume_id="sid-0"
 === codex in the box, folder holds the data folder
 --- turn t_1 harness="codex" access="" model=""
@@ -2183,7 +2183,7 @@ env "PWD=<folder>"
 cwd <folder>
 turn.started agent="agy" continuity="" replay_from="" model="" context=""
 turn.started unkept "Antigravity cannot turn its own subagents off, so they stay on."
-context.added mcp_instructions=105
+context.added mcp_instructions=101
 run.ended resume_id="cid-0"
 log run.hint session=s1 turn=t_1 left_out=agy_no_instruction_flag
 --- turn t_2 harness="" access="" model=""
@@ -2207,7 +2207,7 @@ env "PWD=<folder>"
 cwd <folder>
 turn.started agent="agy" continuity="resume" replay_from="" model="" context=""
 turn.started unkept "Antigravity cannot turn its own subagents off, so they stay on."
-context.added mcp_instructions=105
+context.added mcp_instructions=101
 run.ended resume_id="cid-1"
 log run.hint session=s1 turn=t_2 left_out=agy_no_instruction_flag
 === agy model
@@ -2232,7 +2232,7 @@ env "PWD=<folder>"
 cwd <folder>
 turn.started agent="agy" continuity="" replay_from="" model="gemini-3.8-flash-medium" context=""
 turn.started unkept "Antigravity cannot turn its own subagents off, so they stay on."
-context.added mcp_instructions=105
+context.added mcp_instructions=101
 run.ended resume_id="cid-0"
 log run.hint session=s1 turn=t_1 left_out=agy_no_instruction_flag
 === agy openrouter
@@ -2259,7 +2259,7 @@ env "PWD=<folder>"
 cwd <folder>
 turn.started agent="agy" continuity="" replay_from="" model="" context=""
 turn.started unkept "Antigravity cannot turn its own subagents off, so they stay on."
-context.added mcp_instructions=105
+context.added mcp_instructions=101
 run.ended resume_id="cid-0"
 log run.hint session=s1 turn=t_1 left_out=agy_no_instruction_flag
 === agy missing
@@ -2286,7 +2286,7 @@ env "PWD=<folder>"
 cwd <folder>
 turn.started agent="agy" continuity="" replay_from="" model="" context=""
 turn.started unkept "Antigravity cannot turn its own subagents off, so they stay on."
-context.added mcp_instructions=105
+context.added mcp_instructions=101
 run.ended resume_id="cid-0"
 log run.hint session=s1 turn=t_1 left_out=agy_no_instruction_flag
 log run.edit session=s1 turn=t_1 left_out=folder_shape
@@ -2310,7 +2310,7 @@ env "PWD=<folder>"
 cwd <folder>
 turn.started agent="agy" continuity="" replay_from="" model="" context=""
 turn.started unkept "Antigravity cannot turn its own subagents off, so they stay on."
-context.added mcp_instructions=105
+context.added mcp_instructions=101
 run.ended resume_id="cid-0"
 log run.hint session=s1 turn=t_1 left_out=agy_no_instruction_flag
 === agy in a home of its own, then resume
@@ -2333,7 +2333,7 @@ env "PWD=<folder>"
 cwd <folder>
 turn.started agent="agy" continuity="" replay_from="" model="" context=""
 turn.started unkept "Antigravity cannot turn its own subagents off, so they stay on."
-context.added mcp_instructions=105
+context.added mcp_instructions=101
 run.ended resume_id="cid-0"
 log run.hint session=s1 turn=t_1 left_out=agy_no_instruction_flag
 --- turn t_2 harness="" access="" model=""
@@ -2357,7 +2357,7 @@ env "PWD=<folder>"
 cwd <folder>
 turn.started agent="agy" continuity="resume" replay_from="" model="" context=""
 turn.started unkept "Antigravity cannot turn its own subagents off, so they stay on."
-context.added mcp_instructions=105
+context.added mcp_instructions=101
 run.ended resume_id="cid-1"
 log run.hint session=s1 turn=t_2 left_out=agy_no_instruction_flag
 === agy folder with AGENTS.md, asked by another agent
@@ -2380,7 +2380,7 @@ env "PWD=<folder>"
 cwd <folder>
 turn.started agent="agy" continuity="" replay_from="" model="" context=""
 turn.started unkept "Antigravity cannot turn its own subagents off, so they stay on."
-context.added mcp_instructions=105
+context.added mcp_instructions=101
 run.ended resume_id="cid-0"
 log run.hint session=s1 turn=t_1 left_out=agy_no_instruction_flag
 === agy subscription, own login on a runner with homes
@@ -2403,7 +2403,7 @@ env "PWD=<folder>"
 cwd <folder>
 turn.started agent="agy" continuity="" replay_from="" model="" context=""
 turn.started unkept "Antigravity cannot turn its own subagents off, so they stay on."
-context.added mcp_instructions=105
+context.added mcp_instructions=101
 run.ended resume_id="cid-0"
 log run.hint session=s1 turn=t_1 left_out=agy_no_instruction_flag
 === agy api key, not relayed
@@ -2433,7 +2433,7 @@ env "PWD=<folder>"
 cwd <folder>
 turn.started agent="agy" continuity="" replay_from="" model="gemini-3.1-pro-preview" context=""
 turn.started unkept "Antigravity cannot turn its own subagents off, so they stay on."
-context.added mcp_instructions=105
+context.added mcp_instructions=101
 run.ended resume_id="cid-0"
 log run.hint session=s1 turn=t_1 left_out=agy_no_instruction_flag
 === switch claude to agy, transcript
@@ -2454,7 +2454,7 @@ arg "--disallowedTools"
 arg "Edit(/<data>/permissions.toml),Edit(/<data>/agents.json),Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
 stdin "one"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_1\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -2467,7 +2467,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="sid-0"
 --- turn t_2 harness="agy" access="" model=""
 arg "--output-format"
@@ -2488,7 +2488,7 @@ env "PWD=<folder>"
 cwd <folder>
 turn.started agent="agy" continuity="transcript" replay_from="" model="" context="[AgentBus: this conversation started before you joined it. Earlier turns ran on other agents. Below is each message the person sent and the final reply the agent gave, oldest first. Tool calls are left out. Any files those agents changed are in your current folder.]\n\n--- Turn 1, the person to Claude Code ---\none\n\n--- Turn 1, Claude Code replied ---\n(no reply: the turn ended without one)\n\n[AgentBus: end of the earlier turns. The person's new message to you follows.]\n\n"
 turn.started unkept "Antigravity cannot turn its own subagents off, so they stay on."
-context.added mcp_instructions=105
+context.added mcp_instructions=101
 run.ended resume_id="cid-1"
 log run.hint session=s1 turn=t_2 left_out=agy_no_instruction_flag
 === switch claude to codex, replay
@@ -2509,7 +2509,7 @@ arg "--disallowedTools"
 arg "Edit(/<data>/permissions.toml),Edit(/<data>/agents.json),Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
 stdin "one"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_1\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -2522,7 +2522,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="sid-0"
 --- turn t_2 harness="codex" access="" model=""
 arg "-c"
@@ -2535,7 +2535,7 @@ arg "--json"
 arg "--sandbox"
 arg "workspace-write"
 arg "-c"
-arg "developer_instructions=\"You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
+arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
 arg "-c"
 arg "mcp_servers.agentbus.url=\"http://127.0.0.1:8787/api/v0/mcp\""
 arg "-c"
@@ -2566,7 +2566,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="codex" continuity="transcript" replay_from="" model="" context="[AgentBus: this conversation started before you joined it. Earlier turns ran on other agents. Below is each message the person sent and the final reply the agent gave, oldest first. Tool calls are left out. Any files those agents changed are in your current folder.]\n\n--- Turn 1, the person to Claude Code ---\none\n\n--- Turn 1, Claude Code replied ---\n(no reply: the turn ended without one)\n\n[AgentBus: end of the earlier turns. The person's new message to you follows.]\n\n"
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="tid-1"
 === switch codex to claude, resume
 --- turn t_1 harness="codex" access="" model=""
@@ -2580,7 +2580,7 @@ arg "--json"
 arg "--sandbox"
 arg "workspace-write"
 arg "-c"
-arg "developer_instructions=\"You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
+arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
 arg "-c"
 arg "mcp_servers.agentbus.url=\"http://127.0.0.1:8787/api/v0/mcp\""
 arg "-c"
@@ -2611,7 +2611,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="codex" continuity="" replay_from="" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="tid-0"
 --- turn t_2 harness="claude" access="" model=""
 arg "--settings"
@@ -2632,7 +2632,7 @@ arg "--model"
 arg "sonnet"
 stdin "[AgentBus: this conversation started before you joined it. Earlier turns ran on other agents. Below is each message the person sent and the final reply the agent gave, oldest first. Tool calls are left out. Any files those agents changed are in your current folder.]\n\n--- Turn 1, the person to Codex ---\none\n\n--- Turn 1, Codex replied ---\n(no reply: the turn ended without one)\n\n[AgentBus: end of the earlier turns. The person's new message to you follows.]\n\nnext t_2"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_2\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -2645,7 +2645,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="claude" continuity="transcript" replay_from="" model="sonnet" context="[AgentBus: this conversation started before you joined it. Earlier turns ran on other agents. Below is each message the person sent and the final reply the agent gave, oldest first. Tool calls are left out. Any files those agents changed are in your current folder.]\n\n--- Turn 1, the person to Codex ---\none\n\n--- Turn 1, Codex replied ---\n(no reply: the turn ended without one)\n\n[AgentBus: end of the earlier turns. The person's new message to you follows.]\n\n"
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="sid-1"
 === unknown harness
 --- turn t_1 harness="gemini" access="" model=""
@@ -2668,7 +2668,7 @@ arg "--disallowedTools"
 arg "Edit(/<data>/permissions.toml),Edit(/<data>/agents.json),Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
 stdin "one"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_1\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -2681,7 +2681,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="sid-0"
 --- turn t_2 harness="gemini" access="" model=""
 refused 400 agent must be claude, codex, agy, opencode or shell
@@ -2713,7 +2713,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="opencode" continuity="" replay_from="" model="z-ai/glm-5.3-flash" context=""
-context.added mcp_instructions=105
+context.added mcp_instructions=101
 run.ended resume_id="ses_000000000000LaunchFake0000"
 log run.hint session=s1 turn=t_1 left_out=opencode_no_instruction_flag
 --- turn t_2 harness="" access="" model=""
@@ -2737,7 +2737,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="opencode" continuity="resume" replay_from="" model="z-ai/glm-5.3-flash" context=""
-context.added mcp_instructions=105
+context.added mcp_instructions=101
 run.ended resume_id="ses_000000000001LaunchFake0001"
 log run.hint session=s1 turn=t_2 left_out=opencode_no_instruction_flag
 === opencode copy
@@ -2786,7 +2786,7 @@ env "npm_config_cache=<data>/.isolation/ws_1/cache/npm"
 env "xcrun_db=<data>/.isolation/ws_1/cache/xcrun_db"
 cwd <folder>
 turn.started agent="opencode" continuity="" replay_from="" model="z-ai/glm-5.3-flash" context=""
-context.added mcp_instructions=105
+context.added mcp_instructions=101
 run.ended resume_id="ses_000000000000LaunchFake0000"
 log run.hint session=s1 turn=t_1 left_out=opencode_no_instruction_flag
 === opencode openrouter replay
@@ -2809,7 +2809,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="opencode" continuity="" replay_from="" model="z-ai/glm-5.3-flash" context=""
-context.added mcp_instructions=105
+context.added mcp_instructions=101
 run.ended resume_id="ses_000000000000LaunchFake0000"
 log run.hint session=s1 turn=t_1 left_out=opencode_no_instruction_flag
 --- turn t_2 harness="" access="" model=""
@@ -2831,7 +2831,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="opencode" continuity="replay" replay_from="t_1" model="z-ai/glm-5.3-flash" context=""
-context.added mcp_instructions=105
+context.added mcp_instructions=101
 run.ended resume_id="ses_000000000001LaunchFake0001"
 replay_base opencode
 log run.hint session=s1 turn=t_2 left_out=opencode_no_instruction_flag
@@ -2859,7 +2859,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="opencode" continuity="" replay_from="" model="z-ai/glm-5.3-flash" context=""
-context.added mcp_instructions=105
+context.added mcp_instructions=101
 run.ended resume_id="ses_000000000000LaunchFake0000"
 log run.hint session=s1 turn=t_1 left_out=opencode_no_instruction_flag
 --- turn t_2 harness="" access="" model=""
@@ -2883,7 +2883,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="opencode" continuity="resume" replay_from="" model="z-ai/glm-5.3-flash" context=""
-context.added mcp_instructions=105
+context.added mcp_instructions=101
 run.ended resume_id="ses_000000000001LaunchFake0001"
 log run.hint session=s1 turn=t_2 left_out=opencode_no_instruction_flag
 === opencode own endpoint
@@ -2906,7 +2906,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="opencode" continuity="" replay_from="" model="z-ai/glm-5.3-flash" context=""
-context.added mcp_instructions=105
+context.added mcp_instructions=101
 run.ended resume_id="ses_000000000000LaunchFake0000"
 log run.hint session=s1 turn=t_1 left_out=opencode_no_instruction_flag
 === opencode missing
@@ -2933,7 +2933,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="opencode" continuity="" replay_from="" model="z-ai/glm-5.3-flash" context=""
-context.added mcp_instructions=105
+context.added mcp_instructions=101
 run.ended resume_id="ses_000000000000LaunchFake0000"
 log run.hint session=s1 turn=t_1 left_out=opencode_no_instruction_flag
 log run.edit session=s1 turn=t_1 left_out=data_folder_inside
@@ -2957,7 +2957,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="opencode" continuity="" replay_from="" model="z-ai/glm-5.3-flash" context=""
-context.added mcp_instructions=105
+context.added mcp_instructions=101
 run.ended resume_id="ses_000000000000LaunchFake0000"
 log run.hint session=s1 turn=t_1 left_out=opencode_no_instruction_flag
 --- turn t_2 harness="" access="" model=""
@@ -2981,7 +2981,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="opencode" continuity="resume" replay_from="" model="z-ai/glm-5.3-flash" context=""
-context.added mcp_instructions=105
+context.added mcp_instructions=101
 run.ended resume_id="ses_000000000001LaunchFake0001"
 log run.hint session=s1 turn=t_2 left_out=opencode_no_instruction_flag
 === opencode folder with AGENTS.md
@@ -3004,7 +3004,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="opencode" continuity="" replay_from="" model="z-ai/glm-5.3-flash" context=""
-context.added mcp_instructions=105
+context.added mcp_instructions=101
 run.ended resume_id="ses_000000000000LaunchFake0000"
 log run.hint session=s1 turn=t_1 left_out=opencode_no_instruction_flag
 === switch claude to opencode, resume
@@ -3025,7 +3025,7 @@ arg "--disallowedTools"
 arg "Edit(/<data>/permissions.toml),Edit(/<data>/agents.json),Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
 stdin "one"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_1/openrouter\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS\":\"1\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "You work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -3039,7 +3039,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
-context.added instructions=381 mcp_instructions=105
+context.added instructions=406 mcp_instructions=101
 run.ended resume_id="sid-0"
 --- turn t_2 harness="opencode" access="openrouter" model="z-ai/glm-5.3-flash"
 arg "run"
@@ -3060,7 +3060,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="opencode" continuity="transcript" replay_from="" model="z-ai/glm-5.3-flash" context="[AgentBus: this conversation started before you joined it. Earlier turns ran on other agents. Below is each message the person sent and the final reply the agent gave, oldest first. Tool calls are left out. Any files those agents changed are in your current folder.]\n\n--- Turn 1, the person to Claude Code ---\none\n\n--- Turn 1, Claude Code replied ---\n(no reply: the turn ended without one)\n\n[AgentBus: end of the earlier turns. The person's new message to you follows.]\n\n"
-context.added mcp_instructions=105
+context.added mcp_instructions=101
 run.ended resume_id="ses_000000000001LaunchFake0001"
 log run.hint session=s1 turn=t_2 left_out=opencode_no_instruction_flag
 === claude saved agent, then its description edited
@@ -3081,7 +3081,7 @@ arg "--disallowedTools"
 arg "Edit(/<data>/permissions.toml),Edit(/<data>/agents.json),Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
 stdin "one"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_1\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "You are the AgentBus agent \"Reviewer\". What you are for: Reviews Go changes.\n\nYou work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou are the AgentBus agent \"Reviewer\". What you are for: Reviews Go changes.\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -3094,7 +3094,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
-context.added instructions=459 mcp_instructions=105
+context.added instructions=484 mcp_instructions=101
 run.ended resume_id="sid-0"
 --- turn t_2 harness="" access="" model=""
 arg "--settings"
@@ -3115,7 +3115,7 @@ arg "--disallowedTools"
 arg "Edit(/<data>/permissions.toml),Edit(/<data>/agents.json),Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
 stdin "next t_2"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_2\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "You are the AgentBus agent \"Reviewer\". What you are for: Reviews Go and SQL changes.\n\nYou work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou are the AgentBus agent \"Reviewer\". What you are for: Reviews Go and SQL changes.\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -3128,7 +3128,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="claude" continuity="resume" replay_from="" model="" context=""
-context.added instructions=467 mcp_instructions=105
+context.added instructions=492 mcp_instructions=101
 run.ended resume_id="sid-1"
 === claude saved agent, no description
 --- turn t_1 harness="claude" access="" model=""
@@ -3148,7 +3148,7 @@ arg "--disallowedTools"
 arg "Edit(/<data>/permissions.toml),Edit(/<data>/agents.json),Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
 stdin "one"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_1\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "You are the AgentBus agent \"Reviewer\".\n\nYou work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou are the AgentBus agent \"Reviewer\".\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -3161,7 +3161,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
-context.added instructions=421 mcp_instructions=105
+context.added instructions=446 mcp_instructions=101
 run.ended resume_id="sid-0"
 === codex saved agent
 --- turn t_1 harness="codex" access="" model=""
@@ -3175,7 +3175,7 @@ arg "--json"
 arg "--sandbox"
 arg "workspace-write"
 arg "-c"
-arg "developer_instructions=\"You are the AgentBus agent \\\"Reviewer\\\". What you are for: Reviews Go changes.\\n\\nYou work through AgentBus, in session s1. Your mode is Direct: you work in the person's folder itself, and your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
+arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou are the AgentBus agent \\\"Reviewer\\\". What you are for: Reviews Go changes.\\n\\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
 arg "-c"
 arg "mcp_servers.agentbus.url=\"http://127.0.0.1:8787/api/v0/mcp\""
 arg "-c"
@@ -3206,7 +3206,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="codex" continuity="" replay_from="" model="" context=""
-context.added instructions=459 mcp_instructions=105
+context.added instructions=484 mcp_instructions=101
 run.ended resume_id="tid-0"
 === codex saved agent, codex config sets developer_instructions
 --- turn t_1 harness="codex" access="" model=""
@@ -3249,7 +3249,7 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="codex" continuity="" replay_from="" model="" context=""
-context.added mcp_instructions=105
+context.added mcp_instructions=101
 run.ended resume_id="tid-0"
 log run.hint session=s1 turn=t_1 left_out=codex_developer_instructions_set
 === agy saved agent
@@ -3272,7 +3272,7 @@ env "PWD=<folder>"
 cwd <folder>
 turn.started agent="agy" continuity="" replay_from="" model="" context=""
 turn.started unkept "Antigravity cannot turn its own subagents off, so they stay on."
-context.added mcp_instructions=105
+context.added mcp_instructions=101
 run.ended resume_id="cid-0"
 log run.hint session=s1 turn=t_1 left_out=agy_no_instruction_flag
 === opencode saved agent
@@ -3295,6 +3295,6 @@ env "PATH=/usr/bin:/bin"
 env "PWD=<folder>"
 cwd <folder>
 turn.started agent="opencode" continuity="" replay_from="" model="z-ai/glm-5.3-flash" context=""
-context.added mcp_instructions=105
+context.added mcp_instructions=101
 run.ended resume_id="ses_000000000000LaunchFake0000"
 log run.hint session=s1 turn=t_1 left_out=opencode_no_instruction_flag

@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"io"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -110,7 +109,8 @@ const (
 	// runner that holds the session's home or its workspace's copy removes
 	// them (jobs/lifecycle.go); each says so in a files.removed. One with no
 	// Why was stored before 0.7.2, when an archive was only a view, and
-	// removes nothing. Stored like a rename, so it works on a session that
+	// removes nothing. The sessions below go with it, each by an event of its
+	// own (ArchivedWith). Stored like a rename, so it works on a session that
 	// has no workspace row yet (its first turn still queued).
 	SessionArchived Kind = "session.archived"
 	// FilesRemoved: one machine dealt with an archive or an agent's removal:
@@ -402,7 +402,7 @@ var Kinds = []KindInfo{
 	{ApprovalDecided, "A recorded ask command was answered, written by control when a person answers: approval ties it to its approval.requested, rule is the first ask entry, and text says how it ended (allowed or refused) and who answered. Show it beside the request.", []string{"approval"}},
 	{ToolsListed, "Control served the turn's tool list: its agent's tool server (POST /api/v0/mcp) answered tools/list for the turn's token. Stored once per turn, at the first tools/list, however often it is asked. For an OpenCode turn outside the box the first is its runner's, just before the agent starts. server is the tool server's name, as tool names carry it (claude calls a tool mcp__agentbus__<name>); tools are the names it served, which the turn's token may call; tools_hidden are the harness's own tools the turn does not get, each with why. A turn with no tools.listed got no tool server, or nothing asked for its list. Names only: never an input, a value or a token.", []string{"server"}},
 	{ToolServed, "Control's tool server answered one tool call of the turn's token: tool_name, tool_error (true when it answered with an error: refused, held and not allowed, failed, or a call_api call whose route answered 400 or more), and status (the HTTP status a call_api call got: its route's, or 403 when the turn's token may not call that route; absent when the call was refused before that, such as a malformed path). Written by the tool server itself, so it says how a call ended whichever harness made it; the harness's own tool.completed may carry no error flag. Never the input or the output. Show it as a quiet line.", []string{"tool_name"}},
-	{ContextAdded, "What AgentBus gave the turn besides the person's words, the same for every harness: added, each piece with its kind, bytes and text. Kinds: agents_md (the folder's AGENTS.md, when the harness does not read it by itself), instructions (the saved agent's name and role, and the turn's own facts: its session, its mode and how it reaches AgentBus; before 0.7.4, the instructions text of the settings in place of those facts), asked_by (who asked an asked agent for the work), new_copy (that the session's copy was removed since its last turn and this turn runs in a new one, or that a discard reset it), mcp_instructions (the tool server's own instructions, when the turn has it), and, in records from before 0.5, commands (the shell commands the person ran in the session since its previous turn, with their output). Stored once per turn, after its turn.started, just before its agent starts. Absent when nothing was added. One more kind, note (a short note AgentBus attached to the session's running turn, with its id as note; or a message sent to the session while the turn ran, on the same agent, with the message's id as message and its sender as from), has a context.added of its own, stored once the vendor accepted (2xx) the first model call that carried it, with that call's exchange and the note's place in the conversation (at). Every later model call of the turn carries it again: at that place, or right after the summary in a call whose harness had compacted its context (the call's history.compacted). A note no call the next turn's history is rebuilt from carried, as one given after a compaction, is carried at the next turn's start. A turn of a harness that takes notes is told who asked, and of a new or reset copy, in a note, not in an asked_by or new_copy piece. Each text is as the agent got it: AGENTS.md is bounded at 32 KiB.", []string{"added"}},
+	{ContextAdded, "What AgentBus gave the turn besides the person's words, the same for every harness: added, each piece with its kind, bytes and text. Kinds: agents_md (the folder's AGENTS.md, when the harness does not read it by itself), instructions (the saved agent's name and role, and the turn's own facts: its session, where it works and how it reaches AgentBus; before 0.7.4, the instructions text of the settings in place of those facts), asked_by (who asked an asked agent for the work), new_copy (that the session's copy was removed since its last turn and this turn runs in a new one, or that a discard reset it), mcp_instructions (the tool server's own instructions, when the turn has it), and, in records from before 0.5, commands (the shell commands the person ran in the session since its previous turn, with their output). Stored once per turn, after its turn.started, just before its agent starts. Absent when nothing was added. One more kind, note (a short note AgentBus attached to the session's running turn, with its id as note; or a message sent to the session while the turn ran, on the same agent, with the message's id as message and its sender as from), has a context.added of its own, stored once the vendor accepted (2xx) the first model call that carried it, with that call's exchange and the note's place in the conversation (at). Every later model call of the turn carries it again: at that place, or right after the summary in a call whose harness had compacted its context (the call's history.compacted). A note no call the next turn's history is rebuilt from carried, as one given after a compaction, is carried at the next turn's start. A turn of a harness that takes notes is told who asked, and of a new or reset copy, in a note, not in an asked_by or new_copy piece. Each text is as the agent got it: AGENTS.md is bounded at 32 KiB.", []string{"added"}},
 	{NetworkRefused, "A turn's agent runs closed off from the network ([network] of permissions.toml), and asked its runner's proxy for a host the policy does not allow: host (host:port as asked) and error (why). The connection was refused. Each refusal is its own event. Show it as a warning.", []string{"host"}},
 	{CallRefused, "A turn's agent sent its vendor a call that control adds no credential to, because it is not a call the vendor's adapter records: call (method and vendor path), status and error (why). " +
 		"Refused before sending (a path, method or query the adapter does not read): status 403, the vendor got nothing and the credential went nowhere. " +
@@ -459,7 +459,7 @@ var Kinds = []KindInfo{
 	{SessionRenamed, "The session was given a name with PATCH /api/v0/sessions/{id}: title is the new name, old_title the one it had before (absent when it had none). The latest names the session in GET /api/v0/sessions; earlier names stay in the record.", []string{"session", "title"}},
 	{SessionStatusChanged, "Retired in 0.6.14, before it was published; only in records of its development builds. It held a session status, which is gone: a session shows its latest turn's state (GET /api/v0/sessions, state). Every read ignores it. Nothing writes it now.", []string{"session"}},
 	{SessionAgent, "The session got its agent: agent_id is the saved agent that answers every turn in it. Each turn runs on that agent as it is when the turn is asked for (its harness, access and model), so editing the agent changes the session's next turn. Stored once per session, keyed on the event id sa_<session>: when the session is made with agent (POST /api/v0/sessions; shell for a command session, as run_command makes it), else by the first turn asked for in the session on an agent (a shell command line binds none). For a session from before 0.6.14, once by the upgrade, from its latest turn on an agent; for a command session from before 0.6.15 (one an agent's turn asked for, whose first turn ran a command), once by the 0.6.15 upgrade, as shell. agent is the agent's harness, from 0.6.15 on. A turn that names another agent is refused. Not activity: it does not move the session in GET /api/v0/sessions.", []string{"session", "agent_id"}},
-	{SessionArchived, "The session was archived or brought back: archived true archived it, false (absent) brought it back. The latest decides. archive_why on an archive says what archived it: person (asked for with PATCH /api/v0/sessions/{id}, by names the API key; a turn cannot) or, before 0.7.4, retention (idle past a number of days the person had set). Each machine that holds the session's home or its workspace's copy then removes them, and records files.removed. An archive with no archive_why is from before 0.7.2 and removed nothing. A message to an archived session brings it back (archived false, archive_why message).", []string{"session", "archived"}},
+	{SessionArchived, "The session was archived or brought back: archived true archived it, false (absent) brought it back. The latest decides. An archive also archives the open sessions below it, those it opened by asking, at any depth: each has its own event, whose archived_with names the session the request named, all in one write. archive_why on an archive says what archived it: person (asked for with PATCH /api/v0/sessions/{id}, by names the API key; a turn cannot) or, before 0.7.4, retention (idle past a number of days the person had set). Each machine that holds the session's home or its workspace's copy then removes them, and records files.removed. An archive with no archive_why is from before 0.7.2 and removed nothing. A message to an archived session brings it back (archived false, archive_why message).", []string{"session", "archived"}},
 	{FilesRemoved, "One machine dealt with an archived session or a removed agent: machine names it, and removed gives the reason (person, agent_removed or key_revoked; before 0.7.4 retention too), the event that decided it, whether the home and the workspace's copy were removed, with the bytes each held, and why something stayed or could not be removed. session and workspace name an archived session's; removed.agent names an agent's. What happened in the session stays in the record. Stored once per decision and machine.", []string{"machine", "removed"}},
 }
 
@@ -746,6 +746,9 @@ type Event struct {
 	// ArchiveWhy, only on session.archived: what archived the session or
 	// brought it back (the Archive* words). Absent before 0.7.2.
 	ArchiveWhy string `json:"archive_why,omitempty" doc:"On session.archived: person (somebody asked, by says who), retention (before 0.7.4: idle past a number of days the person had set), or, on one that brought the session back, person or message (a turn was asked for in it). Absent before 0.7.2, when an archive removed nothing."`
+	// ArchivedWith, only on the session.archived of a session below the one
+	// that was archived: that one.
+	ArchivedWith string `json:"archived_with,omitempty" doc:"On session.archived: the session this one was archived with, since it is below it: opened by it by asking, at any depth. Absent on the session the request named, and before 0.7.5."`
 	// Removed, on files.removed, and on the workspace.closed of a copy an
 	// archive removed.
 	Removed *Removed `json:"removed,omitempty" doc:"On files.removed: what the machine removed, and by which decision. On workspace.closed: the archive that removed the copy; absent on any other close."`
@@ -795,7 +798,7 @@ type Event struct {
 	// is the workspace's mode, only on workspace.created: a pointer so its
 	// false (the person's real folder) is always present, told apart from a
 	// kind that carries no mode at all.
-	Workspace string `json:"workspace,omitempty" doc:"On workspace.created, workspace.applied, workspace.discarded, workspace.updated, workspace.closed, workspace.failed and turn.started: the workspace the turn ran in (ws_ and 16 hex digits)."`
+	Workspace string `json:"workspace,omitempty" doc:"On workspace.created, workspace.applied, workspace.discarded, workspace.updated, workspace.closed, workspace.failed and turn.started: the workspace the turn ran in (ws_ and 16 hex digits). On session.created and turn.started of a session with no folder, which has no workspace: the id of the session whose scratch it works in."`
 	Machine   string `json:"machine,omitempty" doc:"On files.removed: the machine that removed the files (con_ and 16 hex digits). On workspace.created and folder.registered: the connector that owns the folder (con_ and 16 hex digits). Absent when no connector owns the folder, as for hook or gateway traffic."`
 	Sandbox   *bool  `json:"sandbox,omitempty" doc:"On workspace.created: true for a workspace that works in a copy behind a wall (Copy) and false for the person's real folder (Direct). Always present on workspace.created; absent on every other kind."`
 	// Mode, only on workspace.created: direct or copy. Sandbox (true, false)
@@ -1101,8 +1104,11 @@ type Removed struct {
 	HomeGone  bool        `json:"home_gone,omitempty" doc:"The home is not on the machine any more: removed now, by an attempt before whose end was lost, or never there."`
 	Copy      bool        `json:"copy" doc:"The workspace's copy was on the machine and was removed."`
 	CopyBytes int64       `json:"copy_bytes,omitempty" doc:"The disk the copy took, with its record, caches and temp files."`
-	Kept      string      `json:"kept,omitempty" doc:"Why something stayed on purpose, such as a copy another open session of the workspace still uses."`
-	Error     string      `json:"error,omitempty" doc:"Why something could not be removed. It is still on the machine."`
+	// Scratch: a session with no folder has one in place of a copy.
+	Scratch      bool   `json:"scratch,omitempty" doc:"The scratch folder of a session with no folder was on the machine and was removed. It goes with the last open session that works in it."`
+	ScratchBytes int64  `json:"scratch_bytes,omitempty" doc:"The disk the scratch folder took."`
+	Kept         string `json:"kept,omitempty" doc:"Why something stayed on purpose, such as a copy or a scratch folder another open session still uses."`
+	Error        string `json:"error,omitempty" doc:"Why something could not be removed. It is still on the machine."`
 }
 
 // Failed is a workspace action that could not finish
@@ -1306,41 +1312,6 @@ const (
 	AddedCommands = "commands"
 )
 
-// NoteMark starts every note as the agent gets it, so own replay knows the
-// message the gateway added (replay/notes.go, replay/chatcompletions.go).
-const NoteMark = "[AgentBus] A note"
-
-// NotePrefix starts a note of AgentBus's own, so the agent never takes it
-// for the person's words.
-const NotePrefix = NoteMark + " from AgentBus, not from the person: "
-
-// NoteMessage starts a note that carries a message sent to a session while
-// its turn worked. Who sent it follows, in words ("from the person"), then
-// NoteMessageSent and the rest of the note's first paragraph; the message's
-// text comes after a blank line (runner/notes.go, noteText).
-const (
-	NoteMessage     = NoteMark + " with a message "
-	NoteMessageSent = ", sent to this session while you work"
-)
-
-// MessageOfNote reads a note that carries a message back: who sent it, in
-// the note's own words, and the message's text. ok is false for any other
-// text, a note of AgentBus's own (NotePrefix) too. What reads a turn's notes
-// back as the conversation knows them reads them through it, so the note's
-// layout has one owner.
-func MessageOfNote(note string) (who, text string, ok bool) {
-	rest, ok := strings.CutPrefix(note, NoteMessage)
-	if !ok {
-		return "", "", false
-	}
-	head, text, _ := strings.Cut(rest, "\n\n")
-	who, _, ok = strings.Cut(head, NoteMessageSent)
-	if !ok {
-		return "", "", false
-	}
-	return who, text, true
-}
-
 // NotesGiven are the ids of the notes e gave its turn: e's note pieces, when
 // e is a context.added.
 func NotesGiven(e Event) []int64 {
@@ -1358,7 +1329,7 @@ func NotesGiven(e Event) []int64 {
 
 // Origin says who started a turn when the person did not.
 type Origin struct {
-	Kind string `json:"kind" doc:"asked: another agent's turn started this turn through the API with its turn token. result: AgentBus started this turn to deliver the result of work this session asked for; text is that result. Its prompt starts [AgentBus] This message is from AgentBus, not from the person, and names the agent, the turn, its state and session, the changed files (in at most 20 lines, and one for the rest: in a longer list a folder with many is one line, with how many were added, modified and deleted), and the reply (at most 8 KiB). A review's findings are in its reply. retry: AgentBus started this turn to go on with its session's turn that failed because the model's vendor could not be reached (no connection could be made); turn is that failed turn. It waits before it starts, longer each try, and a turn that fails the same way gets the next try, up to a limit; until the last of them ends, an asker of the session is not told. A turn made later in the session, or a stop of the failed turn, ends a retry that has not started: it reads canceled, and its error says it was not needed and why."`
+	Kind string `json:"kind" doc:"asked: another agent's turn started this turn through the API with its turn token. result: AgentBus started this turn to deliver the result of work this session asked for; text is that result. Its prompt starts [AgentBus notice: result, from agent <name>] ([AgentBus notice: command result, from AgentBus] for a command) and names the agent, the turn, its state and session, the changed files (in at most 20 lines, and one for the rest: in a longer list a folder with many is one line, with how many were added, modified and deleted), and the reply (at most 8 KiB). A review's findings are in its reply. retry: AgentBus started this turn to go on with its session's turn that failed because the model's vendor could not be reached (no connection could be made); turn is that failed turn. It waits before it starts, longer each try, and a turn that fails the same way gets the next try, up to a limit; until the last of them ends, an asker of the session is not told. A turn made later in the session, or a stop of the failed turn, ends a retry that has not started: it reads canceled, and its error says it was not needed and why."`
 	// For asked: the session and turn that asked. For result: the session
 	// and turn of the work whose result this is.
 	Session string `json:"session,omitempty" doc:"asked: the session of the turn that asked. result: the session the work ran in. retry: the turn's own session."`

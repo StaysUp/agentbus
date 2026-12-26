@@ -113,7 +113,7 @@ leaves the box: model calls, tools, delivery.
     usually mixing two things that should be designed apart.
 25. **Each document has one reader.** The README is for the person: what
     AgentBus does for them and how to start, in the fewest true words.
-    `llms.txt` is for an agent inside a turn. The API description
+    `llms.txt` is for an agent, inside a turn or outside with a key. The API description
     (`/api/v0/openapi.json`) is for scripts and clients. `AGENTS.md` and
     `CONTRIBUTING.md` are for those who change the code. Each says who it is
     for in its first line and points the others to theirs; none repeats

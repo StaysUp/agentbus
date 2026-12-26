@@ -98,7 +98,7 @@ func TestNewCopyIsToldOnce(t *testing.T) {
 			next.Session = one.Session
 			run(next)
 
-			if got := len(notes) == 1 && strings.HasPrefix(notes[0], said); got != c.noted || !c.noted && len(notes) != 0 {
+			if got := len(notes) == 1 && strings.HasPrefix(notes[0], contextText(said)); got != c.noted || !c.noted && len(notes) != 0 {
 				t.Errorf("notes %q, want it told: %v", notes, c.noted)
 			}
 			if c.noted && len(notes) == 1 && strings.Contains(notes[0], "the work this session first started from") != c.ofWork {
@@ -117,6 +117,11 @@ func TestNewCopyIsToldOnce(t *testing.T) {
 			}
 			if got := strings.Count(string(args), said); got != n {
 				t.Errorf("in the agent's arguments %d times, want %d:\n%s", got, n, args)
+			}
+			// Ahead of the person's message it is no notice: that would hold
+			// the person's words too.
+			if c.before && strings.Contains(string(args), contextText(said)) {
+				t.Errorf("told before the prompt as a notice:\n%s", args)
 			}
 			if c.before && strings.Contains(string(args), "in your current folder") {
 				t.Errorf("the agent is told its files are still there:\n%s", args)
