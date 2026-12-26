@@ -195,6 +195,11 @@ func (a *API) getRunner(w http.ResponseWriter, r *http.Request, id string) {
 	if !noBody(w, r) {
 		return
 	}
+	a.writeRunner(w, r, id)
+}
+
+// writeRunner answers with one runner, its row of GET /api/v0/runners.
+func (a *API) writeRunner(w http.ResponseWriter, r *http.Request, id string) {
 	list, _, err := a.runnerReports(r)
 	if err != nil {
 		a.internal(w)
@@ -431,7 +436,7 @@ func (a *API) setTurnsAtOnce(w http.ResponseWriter, r *http.Request, id string) 
 		writeError(w, http.StatusNotFound, "this service keeps no job queue")
 		return
 	}
-	rn, err := a.cfg.Queue.SetTurnsAtOnceBy(queue.DefaultTeam, id, n, callerRef(r))
+	_, err := a.cfg.Queue.SetTurnsAtOnceBy(queue.DefaultTeam, id, n, callerRef(r))
 	switch {
 	case writeRevoked(w, err):
 	case errors.Is(err, queue.ErrNotFound):
@@ -439,7 +444,7 @@ func (a *API) setTurnsAtOnce(w http.ResponseWriter, r *http.Request, id string) 
 	case err != nil:
 		a.internal(w)
 	default:
-		writeJSON(w, http.StatusOK, runnerInfo(rn, a.cfg.Now()))
+		a.writeRunner(w, r, id)
 	}
 }
 

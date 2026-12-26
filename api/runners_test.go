@@ -241,7 +241,8 @@ func TestPendingMachines(t *testing.T) {
 
 // A machine's turns at once is set on its row by the main token, 1 to 64, or
 // returned to its default with null; the list shows it at once, and a beat
-// does not change it. A turn token, or a body out of range, is refused.
+// does not change it. The answer counts its delegated turns as the list does.
+// A turn token, or a body out of range, is refused.
 func TestSetTurnsAtOnce(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
@@ -272,10 +273,23 @@ func TestSetTurnsAtOnce(t *testing.T) {
 	if r := listed(); r.Capacity != 3 || r.CapacitySet || r.Delegated.AtOnce != 3 || r.Inventory.Turns.Total != 3 {
 		t.Fatalf("before: %+v, want the reported default 3", r)
 	}
+	// Two turns an agent asked for on this machine: one taken, one waiting.
+	for range 2 {
+		if _, _, err := e.q.CreateTurnLinked(queue.DefaultTeam, "", queue.Spec{Harness: "claude", FolderRef: "fld_0123456789abcdef", Machine: machine, Prompt: "hi"},
+			queue.Links{Chain: &queue.Chain{Root: "p", Depth: 1, By: queue.NewID("t_"), BySession: "p"}}, queue.Limits{}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, ok, _, err := e.q.Take(rn.ID, time.Minute, queue.LaneDelegated); err != nil || !ok {
+		t.Fatalf("take: %v %v", ok, err)
+	}
 	code, raw := put(`{"turns_at_once":5}`, "")
 	var got RunnerInfo
 	if code != 200 || json.Unmarshal([]byte(raw), &got) != nil || got.Capacity != 5 || !got.CapacitySet {
 		t.Fatalf("set 5: %d %s", code, raw)
+	}
+	if want := (RunnerDelegated{AtOnce: 5, Busy: 1, Waiting: 1}); got.Delegated != want || listed().Delegated != want {
+		t.Errorf("delegated: set answers %+v, the list %+v, want %+v", got.Delegated, listed().Delegated, want)
 	}
 	// The inventory stays the runner's report: its default, beside the value set.
 	if r := listed(); r.Capacity != 5 || !r.CapacitySet || r.Delegated.AtOnce != 5 || r.Inventory.Turns.Total != 3 {
