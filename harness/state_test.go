@@ -87,6 +87,25 @@ func TestStateFollowsItsVariable(t *testing.T) {
 	}
 }
 
+// Claude Code renews its expired access token only after it makes two lock
+// files in its config folder, so a walled turn may write both, wherever
+// CLAUDE_CONFIG_DIR puts that folder. Refused, the renewal failed and every
+// call got a 401 "OAuth access token has expired" while its login was good
+// (Claude Code 2.1.331, macOS, srt 0.0.83, 2026-12-17, #545).
+func TestClaudeStateHoldsItsRefreshLocks(t *testing.T) {
+	locks := []string{".oauth_refresh.lock", ".storage-write.lock"}
+	home := State([]string{"HOME=/h"})
+	moved := State([]string{"HOME=/h", "CLAUDE_CONFIG_DIR=/cc"})
+	for _, lock := range locks {
+		if want := (StatePath{"/h", filepath.Join(".claude", lock)}); !slices.Contains(home, want) {
+			t.Errorf("State lacks %v: %v", want, home)
+		}
+		if want := (StatePath{"/cc", lock}); !slices.Contains(moved, want) {
+			t.Errorf("with CLAUDE_CONFIG_DIR, State lacks %v: %v", want, moved)
+		}
+	}
+}
+
 // Every state folder inside a harness's config folder names the variable
 // that moves that folder (ConfigEnv): a folder that did not was left in the
 // home when the person moved it (CODEX_HOME, found in review 2026-12-07).

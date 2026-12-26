@@ -119,10 +119,18 @@ func (claude) Info() Info {
 		// org-memory-discovery.json helps choose which memory loads (found
 		// in review 2026-12-07, t_f660b85a280efe97; it finished turns in
 		// Direct, Copy and Sandbox without it, t_b77523122808e27c).
+		// That turn's access token was fresh. One that has expired is renewed
+		// only after claude makes .oauth_refresh.lock and .storage-write.lock
+		// in this folder: refused, every call got a 401 "OAuth access token
+		// has expired" while `claude auth status` said logged in (claude
+		// 2.1.331, srt 0.0.83, macOS, 2026-12-17, #545). Lock files only: no
+		// config, login, code or transcript. On Linux srt binds only a write
+		// path already on disk (#325), so a lock made in the turn stays refused
+		// there.
 		// CLAUDE_CONFIG_DIR moves the first folder; no variable was seen to
 		// move the other two.
 		State: []StateDir{
-			{Env: "CLAUDE_CONFIG_DIR", Default: ".claude", Paths: []string{"sessions", "todos"}},
+			{Env: "CLAUDE_CONFIG_DIR", Default: ".claude", Paths: []string{"sessions", "todos", ".oauth_refresh.lock", ".storage-write.lock"}},
 			{Default: ".local/state", Paths: []string{"claude"}},
 			{Default: "Library/Caches", Paths: []string{"claude-cli-nodejs"}},
 		},
