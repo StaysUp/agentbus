@@ -3,6 +3,8 @@ package queue
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -203,6 +205,59 @@ func TestEveryReportsEachTurn(t *testing.T) {
 	got := x.heard()
 	if len(got) != 2 || got[0].Links.ResultOf.Turn == got[1].Links.ResultOf.Turn {
 		t.Fatalf("the coordinator heard %d, want 2, one per builder turn: %+v", len(got), got)
+	}
+}
+
+// An every on that cannot deliver a turn holds it, and the session's turns
+// after it, across a restart of control too. Once it can, it sends them in the
+// order they were read, each once.
+func TestEverySendsWhatItHeldInOrder(t *testing.T) {
+	x := newReportRig(t, OnReportEvery)
+	lost := errors.New("the job's outcome is not in the record")
+	readable := false
+	var sent []string
+	x.q.ReadReplyWith(func(_, turn string) (string, error) {
+		if turn == x.builder.Turn && !readable {
+			return "", lost
+		}
+		sent = append(sent, turn)
+		return "reply of " + turn, nil
+	})
+	tick := func(want int, why error) {
+		t.Helper()
+		if n, err := x.q.FireWatchOns(DefaultTeam, x.read, nil, nil, nil); n != want || !errors.Is(err, why) {
+			t.Fatalf("a tick queued %d, %v, want %d, %v", n, err, want, why)
+		}
+	}
+	x.end(x.start(x.builder), x.builder, Finished)
+	tick(0, lost)
+	want := []string{x.builder.Turn}
+	for range 5 {
+		next, _, err := x.q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Session: ids.SessionID(x.builder.Session), Prompt: "again"},
+			asked(x.coord.Session, x.coord.Turn, x.coord.Session, 1), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		x.end(x.start(next), next, Finished)
+		tick(0, lost)
+		want = append(want, next.Turn)
+	}
+	x.reopen()
+	tick(0, lost)
+	// While it holds them, its session still waits for work in flight.
+	inFlight := func(want bool) {
+		t.Helper()
+		if busy, err := waits(x.q.db, DefaultTeam, x.coord.Session); err != nil || busy != want {
+			t.Fatalf("the coordinator has work in flight: %v, %v, want %v", busy, err, want)
+		}
+	}
+	inFlight(true)
+	readable = true
+	tick(len(want), nil)
+	tick(0, nil)
+	inFlight(false)
+	if !slices.Equal(sent, want) || len(x.heard()) != len(want) {
+		t.Fatalf("sent %v (%d heard), want each once, in order: %v", sent, len(x.heard()), want)
 	}
 }
 
@@ -689,9 +744,15 @@ func TestDoneWaitsForWorkQueuedBelowAsItReleases(t *testing.T) {
 // Codex review t_2ab2d1ef5ee47004, P2: a stop after the delivery was written
 // and before its release leaves the hold set and the fire's row without the
 // delivery. After a restart the delivery is found by its key, released, and
-// recorded: the asker hears once.
+// recorded: the asker hears once. An every on that held a turn does the same.
 func TestDoneRestartBetweenDeliveryAndRelease(t *testing.T) {
-	x := newReportRig(t, "")
+	for _, report := range []string{OnReportDone, OnReportEvery} {
+		t.Run(report, func(t *testing.T) { restartBetweenDeliveryAndRelease(t, report) })
+	}
+}
+
+func restartBetweenDeliveryAndRelease(t *testing.T, report string) {
+	x := newReportRig(t, report)
 	a := x.start(x.builder)
 	x.end(a, x.builder, Finished)
 	x.fire()

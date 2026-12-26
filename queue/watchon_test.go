@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 )
@@ -385,5 +386,77 @@ func TestWatchOnBindsAKeySentWithADuplicate(t *testing.T) {
 	}
 	if live, _ := q.ListOns(DefaultTeam); len(live) != 0 {
 		t.Fatalf("a retry after the removal made a new on: %+v", live)
+	}
+}
+
+// A session's result that cannot be delivered holds back no other session's,
+// as a full queue does not (FireWatchOns). Whether a done on holds it or an
+// every on reads it, the results behind it reach the coordinator in the same
+// tick, by either kind of on. It is tried again each tick, and delivered once.
+func TestAFailedDeliveryHoldsBackNoOtherSessions(t *testing.T) {
+	for _, report := range []string{OnReportDone, OnReportEvery} {
+		t.Run(report, func(t *testing.T) {
+			q, c := open(t)
+			r := runner(t, q, 5)
+			read, last := endedRecord(t, q)
+			coord := job(t, q, "")
+			_, ca := take(t, q, r)
+			if _, _, err := q.Start(r.ID, ca.ID, ca.Number, lease); err != nil {
+				t.Fatal(err)
+			}
+			// ended is a turn the coordinator asked for that ended, watched by
+			// an on that reports as report says. Each is after the one before
+			// it, in the record and by its on's age.
+			ended := func(report string) string {
+				t.Helper()
+				c.add(time.Second)
+				j, err := askTurn(q, asked(coord.Session, coord.Turn, coord.Session, 1), "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: string(j.Session)}, coord.Session, report, "",
+					Maker{Session: coord.Session, Turn: coord.Turn}, last()); err != nil {
+					t.Fatal(err)
+				}
+				runEnd(t, q, r, j)
+				return j.Turn
+			}
+			bad := ended(report)
+			good := []string{ended(OnReportDone), ended(OnReportEvery)}
+			lost := errors.New("the job's outcome is not in the record")
+			readable := false
+			q.ReadReplyWith(func(_, turn string) (string, error) {
+				if turn == bad && !readable {
+					return "", lost
+				}
+				return "reply of " + turn, nil
+			})
+			// heard checks that the coordinator got each turn's result once.
+			heard := func(turns ...string) {
+				t.Helper()
+				var got []string
+				for _, d := range deliveriesOf(t, q, coord.Session) {
+					got = append(got, d.Links.ResultOf.Turn)
+				}
+				slices.Sort(got)
+				slices.Sort(turns)
+				if !slices.Equal(got, turns) {
+					t.Fatalf("the coordinator heard %v, want each once: %v", got, turns)
+				}
+			}
+			for tick, want := range []int{2, 0} {
+				if n, err := q.FireWatchOns(DefaultTeam, read, nil, nil, nil); n != want || !errors.Is(err, lost) {
+					t.Fatalf("tick %d with one result unreadable: %d %v, want %d and why", tick, n, err, want)
+				}
+			}
+			heard(good...)
+			readable = true
+			for tick, want := range []int{1, 0} {
+				if n, err := q.FireWatchOns(DefaultTeam, read, nil, nil, nil); n != want || err != nil {
+					t.Fatalf("tick %d with every result readable: %d %v, want %d", tick, n, err, want)
+				}
+			}
+			heard(append(good, bad)...)
+		})
 	}
 }
