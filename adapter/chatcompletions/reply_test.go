@@ -75,3 +75,27 @@ func TestBuildRefusesWhatItCannotRebuild(t *testing.T) {
 		t.Error("a 429 was rebuilt")
 	}
 }
+
+// A 200 reply that reported an error is never kept as history, streamed or
+// whole.
+func TestBuildRefusesAReplyWithAnError(t *testing.T) {
+	for _, c := range []struct {
+		name, contentType, body string
+	}{
+		{"no choices", "application/json", `{"error":{"code":502,"message":"the provider is down"}}`},
+		{"beside a choice", "application/json", `{"error":{"message":"the provider is down"},"choices":[{"index":0,` +
+			`"message":{"role":"assistant","content":"Hel"},"finish_reason":"stop"}]}`},
+		{"in the choice", "application/json", `{"choices":[{"index":0,"message":{"role":"assistant","content":"Hel"},` +
+			`"finish_reason":"stop","error":{"message":"the provider stopped"}}]}`},
+		{"finish_reason alone", "application/json", `{"choices":[{"index":0,` +
+			`"message":{"role":"assistant","content":"Hel"},"finish_reason":"error"}]}`},
+		{"streamed finish_reason", "text/event-stream", `data: {"choices":[{"index":0,"delta":{"content":"Hel"},` +
+			`"finish_reason":"error"}]}` + "\n\n"},
+		{"streamed in the choice", "text/event-stream", `data: {"choices":[{"index":0,"delta":{"content":"Hel"},` +
+			`"finish_reason":"stop","error":{"message":"the provider stopped"}}]}` + "\n\n"},
+	} {
+		if msg, _, err := (Adapter{}).Build(200, c.contentType, []byte(c.body)); err == nil {
+			t.Errorf("%s: kept %s, want an error", c.name, msg)
+		}
+	}
+}
