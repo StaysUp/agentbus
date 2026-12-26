@@ -42,14 +42,14 @@ type SavedAgent struct {
 	KeyID       string            `json:"key_id" doc:"The id of the agent's own key, made with it: its turns act with it. It has no value, and GET /api/v0/keys lists it. Revoking it, or a key above it, ends the agent's work: it takes no new turn. Removing the agent ends it, and every key and agent made below it."`
 	Policy      *policy.Spec      `json:"policy,omitempty" doc:"On the reply to a create: the lines its key holds, sent, its package's, or, for a copy agent with neither, forbid permissions and forbid applyWorkspace. GET /api/v0/keys/{key_id} reads them later."`
 	From        *event.PackageRef `json:"from,omitempty" doc:"The package the agent was made from: its name and version, kept as made and read-only. Absent for an agent made without one. The agent's own fields say how its turns run; the package of that name in this release says what it needs (ready)."`
-	Mode        string            `json:"mode" doc:"Where the agent's edits land: direct (where it is pointed, the folder as it is too) or copy (always in its own copy). What it may do is its key's lines' to say (key_id). A copy agent always works in a copy: a turn of it in a workspace that works in the folder as it is, is refused with 409. An agent saved as sandbox by a release before 0.7.4 reads as copy. Whoever opens a session never picks it."`
-	Box         string            `json:"box,omitempty" doc:"none: the agent asks to run with no box where it works in the folder as it is. Its key must allow the action box on Box::none, or each such turn ends failed and names the line. In a copy it is in the box all the same. Absent: its turns run in the box."`
+	Mode        string            `json:"mode" doc:"Where the agent's edits land: direct (where it is pointed, the folder as it is too) or copy (always in its own copy). In a session with no folder it changes nothing. What it may do is its key's lines' to say (key_id). On a folder, a copy agent always works in a copy: a turn of it in a workspace that works in the folder as it is, is refused with 409. An agent saved as sandbox by a release before 0.7.4 reads as copy. Whoever opens a session never picks it."`
+	Box         string            `json:"box,omitempty" doc:"none: the agent asks to run with no box where it works in the folder as it is, or in a session with no folder. Its key must allow the action box on Box::none, or each such turn ends failed and names the line. In a copy it is in the box all the same. Absent: its turns run in the box."`
 	Home        string            `json:"home" doc:"Whose setup the agent's harness reads: person (the person's own config folder, as before) or agent (a config folder of the agent's own on each machine that runs it, kept across its sessions, with only the tool's login shared: the local login, at its default place on that machine only, so a CODEX_HOME of the person's own is not reached). Set when the agent is created, and fixed after."`
 	Ready       bool              `json:"ready" doc:"All its package needs is met now: a runner seen in the last minute reports each thing the package says a runner must have, but for a harness that is not the agent's own. True for an agent made from no package, or from one that needs nothing or is not in this release. It does not say whether the agent's own harness is installed or signed in: GET /api/v0/harnesses does."`
 	Why         string            `json:"why,omitempty" doc:"When not ready: the need that is not met, with how to meet it, in the package's own words."`
 	Created     time.Time         `json:"created"`
 	Updated     time.Time         `json:"updated"`
-	Warnings    []string          `json:"warnings,omitempty" doc:"On the reply to a create: what in its key's policy matches nothing now. On the reply to a rename: the policy lines that name the agent by its old name, and so match nothing now. On an update that changes mode: what that did to the lines of its key. On either, for an agent with box none: that its mode keeps it in a copy, where the box stays, or the line of its key that refuses it."`
+	Warnings    []string          `json:"warnings,omitempty" doc:"On the reply to a create: what in its key's policy matches nothing now. On the reply to a rename: the policy lines that name the agent by its old name, and so match nothing now. On an update that changes mode: what that did to the lines of its key. On either, for an agent with box none: for mode copy, that on a folder it works in a copy, where the box stays; for mode direct, the line of its key that refuses it."`
 }
 
 // AgentRequest is the body of PUT /api/v0/agents/{id}. Leaving mode out, or
@@ -250,7 +250,7 @@ func (a *API) boxWarnings(ag agents.Agent) []string {
 	case ag.Box != policy.BoxNone:
 		return nil
 	case ag.Mode != policy.Direct:
-		return []string{"box: the agent works in a copy, where the box always stays; none holds only for mode direct"}
+		return []string{"box: on a folder the agent works in a copy, where the box always stays; none holds only in a session with no folder, and only when its key allows it"}
 	case a.cfg.Keys == nil:
 		return nil
 	}
@@ -259,7 +259,7 @@ func (a *API) boxWarnings(ag agents.Agent) []string {
 		return nil // its key ended: every turn is refused, and says so
 	}
 	if d := policy.Decide(chain, policy.BoxAsk()); !d.Allow {
-		return []string{"box: its key does not allow none, so its turns in the folder as it is will end failed: " + d.Rule}
+		return []string{"box: its key does not allow none, so its turns in the folder as it is, or with no folder, will end failed: " + d.Rule}
 	}
 	return nil
 }

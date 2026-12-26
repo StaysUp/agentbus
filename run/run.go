@@ -2983,13 +2983,13 @@ const incompleteText = "The wall could not read all of this turn's refused write
 // turn's scratch files go instead.
 func refusedText(p string) string {
 	if inSharedTmp(p) {
-		return "The wall refused a write to the shared /tmp, which is not writable: scratch files go in $TMPDIR, which is the turn's own."
+		return "The wall refused a write to the shared /tmp, which is not writable: temporary files go in $TMPDIR, which is the turn's own."
 	}
 	if darwinUserTemp.MatchString(p) {
-		return "The wall refused a write to the system's temp folder, which is not writable: scratch files go in $TMPDIR, which is the turn's own. " +
+		return "The wall refused a write to the system's temp folder, which is not writable: temporary files go in $TMPDIR, which is the turn's own. " +
 			"Give mktemp a template there: mktemp \"$TMPDIR/x.XXXXXX\"."
 	}
-	return "The wall refused a write outside the turn's own folders: it writes its copy, $TMPDIR, the session's cache and each agent's own state, nothing else."
+	return "The wall refused a write outside the turn's own folders: it writes its working folder, $TMPDIR, its cache and each agent's own state, nothing else."
 }
 
 // inSharedTmp says p is the shared /tmp or below it, as given or as the
