@@ -10,9 +10,10 @@
 //
 // The prompt's wording changes between Claude Code versions: captured 2.1.336,
 // 2.1.341 and 2.1.358 requests differ in the no-tools preamble's last bullet,
-// the task body and the example. Only its stable anchors mark it: a line that
-// starts with the task's first words and the task's common final sentence.
-// The reply's summary text is never inspected.
+// the task body and the example. Its envelope is stable: it starts with the
+// no-tools preamble's first line, has a line starting with the task's first
+// words, and ends with the task's common final sentence. Only that envelope
+// marks it, and the reply's summary text is never inspected.
 package anthropic
 
 import (
@@ -21,16 +22,19 @@ import (
 )
 
 const (
-	summaryTaskAnchor = "Your task is to create a detailed summary of"
-	summaryEndAnchor  = "Tool calls will be rejected and you will fail the task."
+	summaryPreambleAnchor = "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools."
+	summaryTaskAnchor     = "Your task is to create a detailed summary of"
+	summaryEndAnchor      = "Tool calls will be rejected and you will fail the task."
 )
 
 // isCompactionPrompt reports whether s is Claude Code's compaction summary
-// prompt. It requires the task anchor at the start of a line and the closing
-// sentence at the end of the text; the version-specific middle, including the
-// preamble, instructions and example, is not matched.
+// prompt. It requires the preamble's first line at the start, the task anchor
+// at the start of a line and the closing sentence at the end; the
+// version-specific middle, including the rest of the preamble, instructions
+// and example, is not matched.
 func isCompactionPrompt(s string) bool {
-	if !strings.HasSuffix(strings.TrimSpace(s), summaryEndAnchor) {
+	if !strings.HasPrefix(s, summaryPreambleAnchor) ||
+		!strings.HasSuffix(strings.TrimSpace(s), summaryEndAnchor) {
 		return false
 	}
 	for _, line := range strings.Split(s, "\n") {
@@ -42,20 +46,25 @@ func isCompactionPrompt(s string) bool {
 }
 
 // isCompactionSummaryContent reports whether a user message's content carries
-// the compaction summary prompt as its last text block. Content is a string or
-// a list of blocks; after a tool call the list holds the tool result before
-// the summary text block.
+// the compaction summary prompt. Content is a string, one text block, or after
+// a tool call one or more tool result blocks followed by the summary text
+// block. Ordinary text before the summary prompt makes the message not a
+// summary request.
 func isCompactionSummaryContent(raw json.RawMessage) bool {
 	bs, err := blocks(raw)
-	if err != nil {
+	if err != nil || len(bs) == 0 {
 		return false
 	}
-	for i := len(bs) - 1; i >= 0; i-- {
-		if bs[i].Type == "text" {
-			return isCompactionPrompt(bs[i].Text)
+	last := bs[len(bs)-1]
+	if last.Type != "text" || !isCompactionPrompt(last.Text) {
+		return false
+	}
+	for _, b := range bs[:len(bs)-1] {
+		if b.Type != "tool_result" {
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 // compactionSummary reports whether the last user message of a parsed
