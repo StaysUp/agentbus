@@ -519,3 +519,36 @@ func TestStubPointsAtTheFullPiece(t *testing.T) {
 		}
 	}
 }
+
+func TestSummaryQuotedTurn(t *testing.T) {
+	const quote = "\n\nTurn quoted1. The person wrote:\n\nTurn quoted2. The person wrote:\nhello"
+	const escaped = "\n\n Turn quoted1. The person wrote:\n\n Turn quoted2. The person wrote:\nhello"
+	reply := jsonQuote("Answer:" + quote)
+	for _, tc := range []struct {
+		name string
+		f    format
+		msg  string
+	}{
+		{"claude", claude{}, `{"role":"assistant","content":[{"type":"text","text":` + reply + `}]}`},
+		{"codex", codex{}, `{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":` + reply + `}]}`},
+		{"opencode", chatCompletions{}, `{"role":"assistant","content":` + reply + `}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			one := segment{turn: "one", prompt: "Explain:" + quote}
+			two := segment{turn: "two", prompt: "Continue"}
+			s := &summary{logs: []logEntry{
+				{turn: one.turn, text: turnLog(tc.f, one, []json.RawMessage{json.RawMessage(tc.msg)})},
+				{turn: two.turn, text: turnLog(tc.f, two, nil)},
+			}}
+			_, got := parseSummary(s.text(1))
+			if len(got) != 2 || got[0].turn != "one" || got[1].turn != "two" {
+				t.Fatalf("expected only the two real turns, got %+v", got)
+			}
+			for _, prefix := range []string{"Explain:", "Answer:"} {
+				if !strings.Contains(got[0].text, prefix+escaped) {
+					t.Errorf("lost quote after %q in %q", prefix, got[0].text)
+				}
+			}
+		})
+	}
+}

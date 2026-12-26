@@ -453,8 +453,13 @@ var summaryHead = summaryMark + " AgentBus shortened them to keep the conversati
 	"their results and the model's other words are left out, and a long text is cut. Files may have changed since: read them again before relying on them. " +
 	"A turn's full record: " + apiGet("/api/v0/turns/<turn>/record") + ", and its tool calls with their inputs at /api/v0/turns/<turn>/tools."
 
-// logStart finds each turn's log in a summary's text.
-var logStart = regexp.MustCompile(`\n\nTurn (\S+)\. The person wrote:\n`)
+// logHeading finds each turn's log in a summary's text.
+const logHeading = `\n\nTurn (\S+)\. The person wrote:`
+
+var logStart = regexp.MustCompile(logHeading + `\n`)
+
+// Leave the newline for the next match when two quoted headings follow one another.
+var quotedHeading = regexp.MustCompile(`(?m)` + logHeading + `$`)
 
 // leftLine reads a summary's left-out line.
 var leftLine = regexp.MustCompile(`^\n\nLeft out here: (\d+) earlier turns?, from turn (\S*) to turn (\S*)\. Their records are at the route above\.`)
@@ -739,13 +744,12 @@ func turnLog(f format, s segment, msgs []json.RawMessage) string {
 		b.WriteString("\nThe model's last words:\n" + clipLong(strings.TrimSpace(texts[len(texts)-1])))
 	}
 	writeNewest(&b, ran)
-	return b.String()
+	// A prompt, reply, note or command output can quote another summary.
+	// Indent its headings so parseSummary sees only the real turn when it
+	// reads this back, and no other agent's words pass for the person's.
+	// The real heading starts at byte zero, without the two newlines.
+	return quotedHeading.ReplaceAllString(b.String(), "\n\n Turn ${1}. The person wrote:")
 }
-
-// quotedTurn is a turn's heading quoted in a message. Indented, it does not
-// start a turn when the summary is read back (logStart), so no other agent's
-// words pass for the person's. The newline after it is left for the next one.
-var quotedTurn = regexp.MustCompile(`(?m)\n\nTurn (\S+)\. The person wrote:$`)
 
 // noteLog is a note a working turn was given, as its turn's log keeps it. A
 // message sent to the session meanwhile keeps who sent it, in the note's own
@@ -753,8 +757,7 @@ var quotedTurn = regexp.MustCompile(`(?m)\n\nTurn (\S+)\. The person wrote:$`)
 // is left out. A note of AgentBus's own is kept as its other notes are.
 func noteLog(note string) logEntryLine {
 	if who, text, ok := event.MessageOfNote(note); ok {
-		text = quotedTurn.ReplaceAllString(strings.TrimSpace(text), "\n\n Turn ${1}. The person wrote:")
-		return logEntryLine{"\nA message " + who + " came while it worked:\n" + clipLong(text), toldEntry}
+		return logEntryLine{"\nA message " + who + " came while it worked:\n" + clipLong(strings.TrimSpace(text)), toldEntry}
 	}
 	own, ok := strings.CutPrefix(note, event.NotePrefix)
 	if !ok {
