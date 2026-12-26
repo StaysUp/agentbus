@@ -215,6 +215,53 @@ func TestAScratchStaysForATurnThatWaits(t *testing.T) {
 	}
 }
 
+// A full disk holds the turns, and an archive's removal passes them to free the
+// space. It ends the turn it passed, so that turn keeps no scratch: with
+// nothing left to run there, the last removal takes it.
+func TestAScratchIsNotKeptForATurnItsRemovalEnds(t *testing.T) {
+	for _, held := range []string{"alone", "parent", "child"} {
+		l := newLifeRig(t)
+		r, parent, other, in := scratchPair(l)
+		l.archive(other, true)
+		j, a := l.take(r)
+		l.end(r, j, a, queue.Result{Removed: &queue.RemovedFiles{Home: true}})
+		scratch := ids.WorkspaceID(parent)
+		on, removals := parent, 1
+		if held != "alone" {
+			child := l.below(scratch, parent)
+			l.ran(r, scratch, child, in)
+			if removals = 2; held == "child" {
+				on = child
+			}
+		}
+		waits := l.turn(r, scratch, on, in)
+		full, caps := false, *r.Caps
+		caps.Storage = &queue.StorageReport{State: queue.DiskFull, Taking: &full}
+		if _, err := l.q.RunnerBeat(r.ID, queue.Beat{Generation: 1, Report: &caps}); err != nil {
+			t.Fatal(err)
+		}
+		l.archive(parent, true)
+		went := 0
+		for range removals {
+			j, a := l.take(r)
+			d := j.Spec.Remove
+			if d == nil {
+				t.Fatalf("%s: took %s %s, want a removal", held, j.Kind, j.ID)
+			}
+			if !d.Shared {
+				went++
+			}
+			l.end(r, j, a, queue.Result{Removed: &queue.RemovedFiles{Scratch: !d.Shared}})
+		}
+		if j, err := l.q.Get(queue.DefaultTeam, waits.ID); err != nil || j.State != queue.Failed {
+			t.Errorf("%s: the turn that waited reads %q, %v", held, j.State, err)
+		}
+		if went == 0 {
+			t.Errorf("%s: the scratch stays, with nothing left to use it", held)
+		}
+	}
+}
+
 // An ask opens its session and then sends its turn. An archive that falls
 // between the two archives the new session, and the turn brings it back: the
 // copy it shares with its asker stays for it. A session whose first turn was

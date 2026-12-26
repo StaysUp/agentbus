@@ -224,7 +224,7 @@ func (sp spans) placed(s string, read func(emit emit)) spans {
 	read(func(p, n, m int, r rune) {
 		decoded = decoded || r != plain && n != m
 		// quoted: the bare quotes of this piece before upto. The ends come
-		// in order, so each byte is counted once.
+		// in order, so it only ever goes forward.
 		quoted, upto := 0, p
 		for len(ends) > 0 && ends[0].at < q+m {
 			e := ends[0]

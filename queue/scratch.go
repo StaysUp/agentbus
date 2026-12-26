@@ -75,24 +75,26 @@ func unpinScratch(tx *sql.Tx, j Job) error {
 // session may have been brought back, or opened by a turn that still ran. The
 // job says what was decided.
 //
-//   - Neither goes while a turn made after the archive waits to work in it,
-//     though that turn's session was archived since: the turn runs first, and
-//     that session's own removal, behind it in the line, takes the folder.
-//   - A scratch goes only when no session that works in it is open now.
+//   - A scratch goes only when no session that works in it is open now, and no
+//     turn waits to work in it (turnWaitsSQL).
 //   - A copy the archive was to take stays when a session was opened in it after
 //     the archive and is open now: its asker's work is there. So does one opened
 //     just before the archive whose first turn was asked for after it (an ask
-//     opens the session, then sends the turn). A session brought back does not
-//     keep it: its next turn gets a fresh copy, as the archive said. An attempt that started may have removed the copy already, so only
-//     the first one decides.
+//     opens the session, then sends the turn), though the session was archived
+//     since. A session brought back does not keep it: its next turn gets a fresh
+//     copy, as the archive said. An attempt that started may have removed the
+//     copy already, so only the first one decides.
+//
+// Where a waiting turn of an archived session keeps the folder, that session's
+// own removal stands behind the turn and takes it.
 func (q *Queue) decideShared(tx *sql.Tx, id string) error {
-	var team, scratch, copied string
-	var seq int64
+	var team, scratch, copied, session string
+	var seq, place int64
 	err := tx.QueryRow(`SELECT team, COALESCE(json_extract(spec, '$.remove.scratch'), ''),
 			CASE WHEN json_extract(spec, '$.remove.copy') = 1 AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.job = jobs.id AND a.started IS NOT NULL)
 				THEN COALESCE(json_extract(spec, '$.remove.workspace'), '') ELSE '' END,
-			COALESCE(json_extract(spec, '$.remove.seq'), 0)
-		FROM jobs WHERE id = ? AND kind = '`+KindRemove+`'`, id).Scan(&team, &scratch, &copied, &seq)
+			COALESCE(json_extract(spec, '$.remove.seq'), 0), COALESCE(json_extract(spec, '$.remove.session'), ''), rowid
+		FROM jobs WHERE id = ? AND kind = '`+KindRemove+`'`, id).Scan(&team, &scratch, &copied, &seq, &session, &place)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && scratch == "" && copied == "" {
 		return nil
 	}
@@ -107,7 +109,7 @@ func (q *Queue) decideShared(tx *sql.Tx, id string) error {
 				return err
 			}
 			if !used {
-				if used, err = anyWaits(tx, turnWaitsSQL, team, scratch); err != nil {
+				if used, err = anyWaits(tx, turnWaitsSQL, team, scratch, place, session); err != nil {
 					return err
 				}
 			}
@@ -140,10 +142,11 @@ func (q *Queue) decideShared(tx *sql.Tx, id string) error {
 }
 
 // turnWaitsSQL is every session of team ?1 with a turn that waits in workspace
-// ?2. A removal is a barrier in that line, so as it is handed out these are the
-// turns behind it.
+// ?2 and will still wait once the removal of session ?4, the job at rowid ?3,
+// has ended. A removal passes a turn made before it that is not due or that a
+// full disk holds, and ends it if it is its own session's (endClosedSQL).
 const turnWaitsSQL = `SELECT j.session FROM jobs j WHERE j.team = ?1 AND j.state = '` + Queued + `' AND j.kind = '` + KindTurn + `'
-	AND ` + jobWorkspace + ` = ?2`
+	AND ` + jobWorkspace + ` = ?2 AND (j.rowid > ?3 OR COALESCE(j.session, json_extract(j.spec, '$.session')) != ?4)`
 
 // firstAskedSQL is every session of team ?1 that waits in workspace ?2 for its
 // first turn, asked for after the record's place ?3. It reads the jobs of
