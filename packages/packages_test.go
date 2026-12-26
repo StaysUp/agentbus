@@ -3,6 +3,7 @@ package packages
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"strings"
 	"testing"
@@ -197,11 +198,11 @@ func TestLoadFixtureRegistry(t *testing.T) {
 	for _, p := range s.List("") {
 		names = append(names, p.Package+":"+p.Source)
 	}
-	if got := strings.Join(names, " "); got != "test_lead:builtin test_plain:builtin browseros:builtin github:builtin "+
+	if got := strings.Join(names, " "); got != "test_lead:builtin test_plain:builtin github:builtin "+
 		"builder:framework organiser:framework poster:framework read_only:framework" {
 		t.Fatalf("loaded %s", got)
 	}
-	if len(s.List(KindProgram)) != 0 || len(s.List(KindAgent)) != 2 || len(s.List(KindIntegration)) != 2 || len(s.List(KindPolicy)) != len(Presets()) {
+	if len(s.List(KindProgram)) != 0 || len(s.List(KindAgent)) != 2 || len(s.List(KindIntegration)) != 1 || len(s.List(KindPolicy)) != len(Presets()) {
 		t.Fatal("by kind")
 	}
 	p, ok := s.Get(KindAgent, "test_lead")
@@ -394,32 +395,37 @@ func TestIntegrationPackage(t *testing.T) {
 	}
 }
 
-// The browser's package offers nothing that reaches the saved passwords or cards
-// or the machine's files, and labels all that can act as the person send.
-func TestTheBrowserPackage(t *testing.T) {
-	s, err := Load(os.DirFS("testdata/registry"), SourceBuiltin)
+// A package whose server is on the runner's machine takes no secret, and offers
+// only the tools it names, each with its level.
+func TestAPackageWithALocalServer(t *testing.T) {
+	s, err := Load(fstest.MapFS{"integrations/browser.yaml": {Data: []byte(`package: browser
+kind: integration
+version: 1
+title: Browser
+description: A browser on the machine where the agent runs.
+spec:
+  name: browser
+  title: Browser
+  mcp:
+    endpoint: http://127.0.0.1:9010/mcp
+    auth: none
+    tools:
+      snapshot: tool:read
+      pdf: tool:write
+      act: tool:send
+`)}}, SourceBuiltin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec, ok := s.Integration("browseros")
+	rec, ok := s.Integration("browser")
 	if !ok || !rec.Local() || rec.Secret != "" {
 		t.Fatalf("%+v %v", rec, ok)
-	}
-	if p, _ := s.Get(KindIntegration, "browseros"); p.Needs != nil {
-		t.Errorf("it needs %+v, which no runner can report yet", p.Needs)
 	}
 	kinds := map[string]string{}
 	for _, tool := range rec.MCP.Tools {
 		kinds[tool.Name] = tool.Kind
 	}
-	for _, n := range []string{"credentials", "payment_cards", "run", "upload", "save_skill"} {
-		if kinds[n] != "" {
-			t.Errorf("%s is offered", n)
-		}
-	}
-	for _, n := range []string{"tabs", "navigate", "act", "download", "evaluate_in_page"} {
-		if kinds[n] != "tool:send" {
-			t.Errorf("%s is %s", n, kinds[n])
-		}
+	if want := map[string]string{"snapshot": "tool:read", "pdf": "tool:write", "act": "tool:send"}; !maps.Equal(kinds, want) {
+		t.Errorf("offers %v, want %v", kinds, want)
 	}
 }

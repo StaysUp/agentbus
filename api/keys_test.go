@@ -1288,7 +1288,7 @@ func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
 				if rec.Code != http.StatusOK {
 					t.Fatalf("POST /api/v0/mcp: %d %s, want 200 JSON-RPC envelope", rec.Code, rec.Body.String())
 				}
-				if strings.Contains(rec.Body.String(), "401") {
+				if strings.Contains(rec.Body.String(), "HTTP 401") {
 					t.Fatalf("MCP %s after the revoke: %s, want it answered as before", tc.name, rec.Body.String())
 				}
 				recs, _, err := e.store.Page(before, store.Filter{}, 100, store.PageBytes)

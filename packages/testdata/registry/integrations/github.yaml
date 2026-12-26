@@ -6,7 +6,7 @@ description: |
   Read repositories and their CI, push with git, and open pull requests.
 
   To set it up, a person adds it, then saves a GitHub token for it: in the
-  cockpit, on the Integrations page, or through the API as the secret
+  cockpit, under Keys, Tokens, or through the API as the secret
   integration/github. Until then it is not ready and its calls are refused.
   An agent never needs the token. If it is not set, ask the person for it.
 
