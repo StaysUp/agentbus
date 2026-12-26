@@ -359,6 +359,9 @@ func (f *fold) snapshot(store string) Snapshot {
 				x.Origin = &o
 			}
 		}
+		if y.createdOrigin.v != nil {
+			x.OpenedBy = y.createdOrigin.v.Session
+		}
 		if x.Origin == nil && y.createdOrigin.v != nil {
 			o := *y.createdOrigin.v
 			x.Origin = &o

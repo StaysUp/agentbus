@@ -163,6 +163,33 @@ func TestArchiveTakesTheSessionsBelow(t *testing.T) {
 	}
 }
 
+// A session's row names the one that opened it, which an archive follows, also
+// when another session asked for its first turn.
+func TestRowNamesWhoOpenedTheSession(t *testing.T) {
+	s := newStore(t)
+	born(t, s, "top", "")
+	born(t, s, "mid", "top")
+	born(t, s, "low", "mid")
+	if _, _, err := s.Append(event.Event{ID: "evt_first", Time: time.Unix(9, 0), Kind: event.TurnStarted, Session: "low", Turn: "t1", Harness: "claude",
+		Origin: &event.Origin{Kind: "asked", Session: "top", Turn: "t0"}}); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := s.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, x := range snap.Sessions {
+		got[x.ID] = x.OpenedBy
+		if x.ID == "low" && (x.Origin == nil || x.Origin.Session != "top") {
+			t.Errorf("low's origin is %+v, want its first turn's asker", x.Origin)
+		}
+	}
+	if len(got) != 3 || got["top"] != "" || got["mid"] != "top" || got["low"] != "mid" {
+		t.Errorf("opened by: %v", got)
+	}
+}
+
 // A circle in the record, which none should hold, ends the walk.
 func TestArchiveOfACircleEnds(t *testing.T) {
 	s := newStore(t)

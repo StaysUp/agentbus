@@ -46,6 +46,10 @@ type Session struct {
 	// can show only the person's sessions by hiding those with an asked origin,
 	// nothing dropped from the record.
 	Origin *event.Origin `json:"origin,omitempty" doc:"The origin of the session's first turn: kind asked when another agent's turn asked for this session (ask_agent), naming that turn. Absent for a session the person started."`
+	// OpenedBy is the session that opened this one, as its session.created says:
+	// what an archive follows (openBelowSQL). Origin is the first turn's, which
+	// another session may have asked for.
+	OpenedBy string `json:"opened_by,omitempty" doc:"The session that opened this one by asking for work or handing over a command. Archiving that session archives this one too. Absent when no session opened it. It can differ from origin, which is of the first turn."`
 	// Usage sums the model.responded events that carried usage. It is nil when
 	// none did: absent usage is unknown, never zero.
 	Usage *event.Usage `json:"usage" doc:"Sums the replies that carried usage. Null when none did: unknown, never zero."`
