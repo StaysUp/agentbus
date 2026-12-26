@@ -39,6 +39,8 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/testchild"
 	"github.com/staysup/agentbus/testwait"
+
+	"github.com/staysup/agentbus/isolation"
 )
 
 // agentbusBinary builds the real agentbus binary once per test run and returns
@@ -158,6 +160,17 @@ type xproc struct {
 	// control is the server process startServerEnv started, for
 	// whileStopped; nil for a server started some other way.
 	control *xControl
+	// logMu guards logs: every stderr line of every process spawned, its
+	// log, for a test that sweeps it.
+	logMu sync.Mutex
+	logs  []string
+}
+
+// logText is every stderr line the processes spawned wrote so far.
+func (x *xproc) logText() string {
+	x.logMu.Lock()
+	defer x.logMu.Unlock()
+	return strings.Join(x.logs, "\n")
 }
 
 // xControl is control's process, and how it was started.
@@ -389,6 +402,9 @@ func (x *xproc) spawnProc(t *testing.T, tag string, args, env []string, ready *r
 		for sc.Scan() {
 			line := sc.Text()
 			testchild.Log(t.Logf, tag, line)
+			x.logMu.Lock()
+			x.logs = append(x.logs, line)
+			x.logMu.Unlock()
 			if m := ready.FindStringSubmatch(line); m != nil {
 				select {
 				case got <- m[1]:
@@ -486,6 +502,25 @@ type xFolder struct {
 	Ref     string `json:"ref"`
 	Machine string `json:"machine"`
 	Name    string `json:"name"`
+	// Method is how a new copy of the folder is made on its machine, as its
+	// runner reports it (isolation.PlanFor), in the same report as the folder.
+	Method string `json:"method"`
+}
+
+// needsCopy skips t at once when a new copy of f, made as its runner reports
+// (Method), does not offer what t needs: asked of the backend that makes it
+// (isolation.OffersOf), never found by a wait that does not end. On Linux, a
+// runner in its own namespace makes overlay copies, which offer no Update
+// and are not made file by file.
+func needsCopy(t *testing.T, f xFolder, what string, offered func(isolation.Offered) bool) {
+	t.Helper()
+	o, ok := isolation.OffersOf(f.Method)
+	if !ok {
+		t.Fatalf("the runner reports copy method %q for its folder, which no backend makes", f.Method)
+	}
+	if !offered(o) {
+		t.Skipf("a new copy here is made by %s, which does not offer %s", f.Method, what)
+	}
 }
 
 func (x *xproc) folders() []xFolder {
@@ -705,245 +740,6 @@ func TestXProcRunnerAgentAsksAnother(t *testing.T) {
 	// Control's record holds the asking session and the asked one.
 	waitFor(t, "both sessions in control's record", func() bool {
 		return len(x.sessionIDs()) >= 2
-	})
-}
-
-// An ask rule refused on a separate runner process reaches control's record,
-// lists from GET /api/v0/approvals, and answers from POST — control holding no
-// in-memory state for it. This is the 2026-11-16 bug class, across real
-// processes: the guard on the runner's gateway holds the command, records
-// approval.requested, and the runner forwards it to control, which lists and
-// decides it from the record alone. The fake upstream (AGENTBUS_TEST_UPSTREAM)
-// returns a reply whose tool call the policy holds for a person.
-func TestXProcApprovalFromRunnerReachesControl(t *testing.T) {
-	t.Parallel()
-	folder := t.TempDir()
-	// A reply that asks to run a Bash command the policy holds (ask).
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.ReadAll(r.Body)
-		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"id":"msg_1","type":"message","role":"assistant","model":"claude-x",`+
-			`"content":[{"type":"text","text":"ok"},{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"git push"}}],`+
-			`"stop_reason":"tool_use","usage":{"input_tokens":5,"output_tokens":1}}`)
-	}))
-	defer upstream.Close()
-
-	x := startServerUpstream(t, upstream.URL, "claude")
-	// The policy holds "git push" for a person: the runner's gateway guard
-	// holds the call and records approval.requested.
-	{
-		body, _ := json.Marshal(map[string]any{"ask": []string{"git push"}})
-		req, _ := http.NewRequest("PUT", x.base+"/api/v0/settings/permissions", bytes.NewReader(body))
-		req.Header.Set("Authorization", "Bearer "+x.tok)
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("If-Match", "*") // replace whatever is there
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp.Body.Close()
-		if resp.StatusCode != 200 {
-			t.Fatalf("set the ask rule: %d", resp.StatusCode)
-		}
-	}
-	x.setAgentEnv("ABTEST_FAKE_CALL=1") // the agent makes one model call
-	x.addRunner("far", folder)
-	fs := x.folders()
-
-	// Rules apply only in Sandbox, so the turn is a Sandbox one.
-	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref,
-		"machine": fs[0].Machine, "prompt": "do a thing", "mode": "sandbox"})
-	if code/100 != 2 || st.Session == "" {
-		t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
-	}
-
-	// The approval the runner's guard raised reaches control's record and lists
-	// there, with the command — control held no state for it.
-	var id string
-	waitFor(t, "the runner's approval listed on control", func() bool {
-		code, b := x.get("/api/v0/approvals")
-		if code != 200 {
-			return false
-		}
-		var page struct {
-			Approvals []struct {
-				ID       string   `json:"id"`
-				Commands []string `json:"commands"`
-			} `json:"approvals"`
-		}
-		if json.Unmarshal(b, &page) != nil {
-			return false
-		}
-		for _, a := range page.Approvals {
-			for _, c := range a.Commands {
-				if c == "git push" {
-					id = a.ID
-					return true
-				}
-			}
-		}
-		return false
-	})
-
-	// Answered from control's record; allow moves the command to the allow list.
-	if code, b := x.post("/api/v0/approvals/"+id, map[string]any{"decision": "allow"}); code != 204 {
-		t.Fatalf("decide allow: %d %s", code, b)
-	}
-	if code, b := x.get("/api/v0/settings/permissions"); code != 200 || !strings.Contains(string(b), `"git push"`) {
-		t.Fatalf("after allow, permissions: %d %s", code, b)
-	}
-	// The answered approval no longer lists.
-	if _, b := x.get("/api/v0/approvals"); strings.Contains(string(b), id) {
-		t.Fatalf("the answered approval still lists:\n%s", b)
-	}
-}
-
-// A codex exec script whose cmd is known only at run time is held on a
-// separate runner and lists on control, as a shell line's $cmd would: the
-// guard on the runner's gateway decides it from the reply, and control lists
-// it from the record. The script is the shape codex-cli 0.171.0 wrote in a
-// live turn (2026-11-23): commands from an array, passed as {cmd}. Before, the
-// guard read no command from it, and the call ran under no command rule.
-func TestXProcCodexRunTimeCmdIsHeld(t *testing.T) {
-	t.Parallel()
-	script := "for (const cmd of [\"uname -a\",\"date\"]) {\n  const result = await tools.exec_command({cmd});\n  text(result.output);\n}\n"
-	item, _ := json.Marshal(map[string]any{"type": "custom_tool_call", "id": "ctc_1", "call_id": "call_1",
-		"name": "exec", "input": script, "status": "completed"})
-	reply := `{"model":"gpt-x","status":"completed","output":[` + string(item) + `],"usage":{"input_tokens":5,"output_tokens":1}}`
-	anth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.ReadAll(r.Body)
-		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, claudeReply)
-	}))
-	defer anth.Close()
-	cg := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.ReadAll(r.Body)
-		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, reply)
-	}))
-	defer cg.Close()
-
-	folder := t.TempDir()
-	x := startServerTwoUpstreams(t, anth.URL, cg.URL, "codex")
-	// Lists narrowed to named commands: no "*", so a command on no list is
-	// held. Rules apply only in Sandbox, so the turn is a Sandbox one, and a
-	// codex Sandbox turn needs tool:edit allowed (harness codexWalledNoEdit).
-	{
-		body, _ := json.Marshal(map[string]any{"allow": []string{"ls", "tool:edit"}, "ask": []string{}, "forbid": []string{}})
-		req, _ := http.NewRequest("PUT", x.base+"/api/v0/settings/permissions", bytes.NewReader(body))
-		req.Header.Set("Authorization", "Bearer "+x.tok)
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("If-Match", "*")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp.Body.Close()
-		if resp.StatusCode != 200 {
-			t.Fatalf("set the lists: %d", resp.StatusCode)
-		}
-	}
-	x.setAgentEnv(`ABTEST_FAKE_CODEX_BODY={"model":"gpt-x","tools":[{"type":"function","name":"exec","parameters":{"type":"object"}}],"input":[{"type":"message","role":"user","content":"hi"}]}`)
-	x.addRunner("far", folder)
-	fs := x.folders()
-	code, st := x.startTurnX(map[string]any{"agent": "codex", "folder_ref": fs[0].Ref,
-		"machine": fs[0].Machine, "prompt": "run them", "mode": "sandbox"})
-	if code/100 != 2 || st.Session == "" {
-		t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
-	}
-	waitFor(t, "the run-time command held on the runner and listed on control", func() bool {
-		code, b := x.get("/api/v0/approvals")
-		if code != 200 {
-			return false
-		}
-		var page struct {
-			Approvals []struct {
-				Commands []string `json:"commands"`
-				Rule     string   `json:"rule"`
-			} `json:"approvals"`
-		}
-		if json.Unmarshal(b, &page) != nil {
-			return false
-		}
-		for _, a := range page.Approvals {
-			if len(a.Commands) > 0 && a.Commands[0] == `$cmd` {
-				if a.Rule != "" {
-					t.Fatalf("a command known only at run time suggested the rule %q", a.Rule)
-				}
-				return true
-			}
-		}
-		return false
-	})
-}
-
-// A line whose reading runs past the guard's work is held on a separate runner
-// and lists on control: what the walk did not read could be any command, so
-// the line is never allowed, and no rule is suggested for it. The line is 22
-// chained xargs under lists that allow only "a"; before the work had a bound,
-// the guard read it for seconds and allowed it.
-func TestXProcSpentWorkIsHeld(t *testing.T) {
-	line := "a" + strings.Repeat(" xargs b", 22)
-	input, _ := json.Marshal(map[string]string{"command": line})
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.ReadAll(r.Body)
-		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"id":"msg_1","type":"message","role":"assistant","model":"claude-x",`+
-			`"content":[{"type":"text","text":"ok"},{"type":"tool_use","id":"toolu_1","name":"Bash","input":`+string(input)+`}],`+
-			`"stop_reason":"tool_use","usage":{"input_tokens":5,"output_tokens":1}}`)
-	}))
-	defer upstream.Close()
-
-	folder := t.TempDir()
-	x := startServerUpstream(t, upstream.URL, "claude")
-	// Lists narrowed to one named command: no "*", so a command on no list is
-	// held. Rules apply only in Sandbox, so the turn is a Sandbox one.
-	{
-		body, _ := json.Marshal(map[string]any{"allow": []string{"a"}, "ask": []string{}, "forbid": []string{}})
-		req, _ := http.NewRequest("PUT", x.base+"/api/v0/settings/permissions", bytes.NewReader(body))
-		req.Header.Set("Authorization", "Bearer "+x.tok)
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("If-Match", "*")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp.Body.Close()
-		if resp.StatusCode != 200 {
-			t.Fatalf("set the lists: %d", resp.StatusCode)
-		}
-	}
-	x.setAgentEnv("ABTEST_FAKE_CALL=1") // the agent makes one model call
-	x.addRunner("far", folder)
-	fs := x.folders()
-	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref,
-		"machine": fs[0].Machine, "prompt": "run it", "mode": "sandbox"})
-	if code/100 != 2 || st.Session == "" {
-		t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
-	}
-	waitFor(t, "the line held on the runner and listed on control", func() bool {
-		code, b := x.get("/api/v0/approvals")
-		if code != 200 {
-			return false
-		}
-		var page struct {
-			Approvals []struct {
-				Commands []string `json:"commands"`
-				Rule     string   `json:"rule"`
-			} `json:"approvals"`
-		}
-		if json.Unmarshal(b, &page) != nil {
-			return false
-		}
-		for _, a := range page.Approvals {
-			if len(a.Commands) > 0 && a.Commands[0] == line {
-				if a.Rule != "" {
-					t.Fatalf("a line not read to its end suggested the rule %q", a.Rule)
-				}
-				return true
-			}
-		}
-		return false
 	})
 }
 

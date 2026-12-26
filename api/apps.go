@@ -28,7 +28,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/staysup/agentbus/gateway"
+	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/toolreg"
 )
@@ -64,10 +64,10 @@ func startAgentApp() toolreg.Tool {
 		Name: "start_agent",
 		Description: "Start a saved AgentBus agent (from GET /api/v0/agents, any vendor) on work of its own, in a new workspace of your folder. " +
 			"Your folder is the person's folder your workspace works on: from a copy, the folder your copy came from, as it is now, without your unapplied changes. " +
-			"The workspace's mode is the agent's own, narrowed to yours when the agent's is wider: from a Copy turn a Direct agent works in a copy, and from a Sandbox turn in a Sandbox copy. " +
+			"The workspace's mode is the agent's own, narrowed to yours when the agent's is wider: from a Copy turn a Direct agent works in a copy. " +
 			"mode asks for a narrower one; a mode wider than yours or the agent's is refused, saying why, and nothing is made. " +
 			"Its work stays in that workspace until someone applies it, and it never holds up your own session: your next message runs at once. " +
-			askedTimeLimit +
+			askedTimeLimit + "timeout_minutes sets another. " +
 			"The reply names the new turn, session, workspace and message (the id of your ask) at once. Its result comes back to your session as a later turn, once, when its work is done: end your turn, and do not wait or poll for it. " +
 			"report every sends you each of its turns instead; report none sends nothing, and you read its session through call_api. " +
 			"To follow up, use ask_agent with the session the reply gave you. " +
@@ -79,8 +79,9 @@ func startAgentApp() toolreg.Tool {
 				"prompt": map[string]any{"type": "string", "description": "What to ask it to do."},
 				"report": map[string]any{"type": "string", "enum": []any{"done", "every", "none"},
 					"description": "Optional. When you hear back: done (the default), once when its work is done; every, after each of its turns; none, never."},
-				"mode": map[string]any{"type": "string", "enum": []any{"direct", "copy", "sandbox"},
+				"mode": map[string]any{"type": "string", "enum": []any{"direct", "copy"},
 					"description": "Optional. The new workspace's mode, only to narrow it: no wider than your own or the agent's. Absent: the agent's own mode, narrowed to yours."},
+				"timeout_minutes": turnMinutesInput("Optional. The most minutes its turn may run, 1 to 240; past it the turn is stopped. Absent: " + strconv.Itoa(queue.AgentTurnMinutes) + "."),
 			},
 			"required":             []any{"agent", "prompt"},
 			"additionalProperties": false,
@@ -95,7 +96,8 @@ func startAgentApp() toolreg.Tool {
 					RequestBody: map[string]any{"workspace": "$steps.workspace.outputs.workspace", "agent": "$inputs.agent", "report": "$inputs.report"},
 					Outputs:     map[string]string{"session": "$response.body#/session", "workspace": "$response.body#/workspace"}},
 				{StepID: "start", OperationID: "startTurn",
-					RequestBody: map[string]any{"session": "$steps.session.outputs.session", "agent": "$inputs.agent", "prompt": "$inputs.prompt"},
+					RequestBody: map[string]any{"session": "$steps.session.outputs.session", "agent": "$inputs.agent", "prompt": "$inputs.prompt",
+						"timeout_minutes": "$inputs.timeout_minutes"},
 					Outputs: map[string]string{"turn": "$response.body#/turn", "session": "$response.body#/session", "message": "$response.body#/message",
 						"state": "$response.body#/state"}},
 			},
@@ -123,16 +125,16 @@ func runCommandApp() toolreg.Tool {
 			"Nothing runs hidden in the background. A long-lived process, such as a server, belongs in your turn or in a run_command. " +
 			"It lives as long as that turn, shows in Waiting on with Stop, and is stopped when the turn ends. AgentBus stops the processes the turn started, detached ones too, as best it can: a process that clears its own environment can slip past. " +
 			"So do not use a background shell command or nohup: it is stopped when your turn ends. " +
-			"It runs on a copy of your workspace's files as they are when you call (in a direct workspace, in the folder itself), on the runner that holds it, under your command rules; what it writes stays in that copy. " +
+			"It runs on a copy of your workspace's files as they are when you call (in a direct workspace, in the folder itself), on the runner that holds it; what it writes stays in that copy. " +
 			"In a Copy session it runs in the same kind of wall as your turn. " +
-			"It never gets more than your turn may do, so it is refused, saying why, when your turn may not edit or your harness runs your commands in its own sandbox (codex in a Direct folder). " +
+			"It never gets more than your turn may do, so it is refused, saying why, when your turn runs read-only or your harness runs your commands in its own sandbox (codex in a Direct folder). " +
 			"The reply names the command at once; when it ends, its exit code and the end of its output come back to your session as a later turn: end your turn, and do not wait or poll for it. " +
 			"Stop it with call_api POST /api/v0/turns/{id}/stop. It does not give the command your turn's token.",
 		Inputs: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"command":         map[string]any{"type": "string", "description": "The shell command line, run by /bin/sh -c in your workspace's folder, such as make gate."},
-				"timeout_minutes": map[string]any{"type": "integer", "description": "Optional. The most minutes it may run, 1 to 240; past it the command is stopped. Absent: 30.", "minimum": 1, "maximum": MaxCommandMinutes},
+				"timeout_minutes": turnMinutesInput("Optional. The most minutes it may run, 1 to 240; past it the command is stopped. Absent: 30."),
 			},
 			"required":             []any{"command"},
 			"additionalProperties": false,
@@ -170,8 +172,8 @@ func reviewTurnApp() toolreg.Tool {
 			"With no turn it reviews your workspace's whole unapplied set (every change applying would write to the person's folder, across turns) — this is what you want for \"review my changes\". " +
 			"With a turn (its id) it reviews that one turn's diff instead. " +
 			"The reviewer reads the changes through its call_api tool and replies with its findings, so pick an agent whose harness takes AgentBus's tools (GET /api/v0/harnesses says which). " +
-			"It may read that turn, or your unapplied set, and nothing else of yours beyond its own reach. A reviewer whose mode is narrower than your workspace's reviews from a workspace of its own mode, as ask_agent's asked agent does, and its writes stay there. " +
-			"A turn you may not read yourself is refused. " +
+			"It reads what its own key lets it, your session's work among it. A reviewer whose mode is narrower than your workspace's reviews from a workspace of its own mode, as ask_agent's asked agent does, and its writes stay there. " +
+			"A turn your key may not read is refused. " +
 			askedTimeLimit +
 			"The reply comes back to your session as a later turn: do not wait or poll for it. " +
 			"Review with a different vendor than wrote the work, so a reviewer does not share the author's blind spots.",
@@ -257,11 +259,10 @@ func askAgentApp() toolreg.Tool {
 		Description: "Ask a saved AgentBus agent (from GET /api/v0/agents, any vendor) to do work. " +
 			"It starts a new session on that agent, in your workspace (the same folder or copy your turn runs in). " +
 			"When the agent's mode is narrower than your workspace's, it runs instead in a new workspace of its own mode, made for you: " +
-			"a copy agent asked from a direct workspace gets a copy of the same folder, which holds your work; " +
-			"a sandbox agent asked from a copy gets a copy made from yours as it is now, your unapplied changes included, and its own changes there are kept in the record and never applied. " +
+			"a copy agent asked from a direct workspace gets a copy of the same folder, which holds your work. " +
 			"Either way the agent sees your work as it was when you asked, and its writes stay in its own workspace. " +
 			"The reply names that workspace; its copy is put away once a turn of it ends with nothing left to apply. " +
-			askedTimeLimit +
+			askedTimeLimit + "timeout_minutes sets another. " +
 			"The reply names the new turn, session, workspace and message (the id of your ask) at once. Its result comes back to your session as a later turn, once, when the asked work is done: if the agent asks for a review or runs a command, you hear its last turn after it has read those, not each step. Do not wait or poll for it. " +
 			"report every sends you each of its turns instead; report none sends nothing, and you read its session through call_api. " +
 			"This is not your harness's own subagent: it is recorded, and can be another vendor. " +
@@ -277,7 +278,8 @@ func askAgentApp() toolreg.Tool {
 				"prompt": map[string]any{"type": "string", "description": "What to ask it to do."},
 				"report": map[string]any{"type": "string", "enum": []any{"done", "every", "none"},
 					"description": "Optional. When you hear back: done (the default), once when its work is done; every, after each of its turns; none, never. Only for a new session: a session you continue reports as it was opened to."},
-				"session": map[string]any{"type": "string", "description": "Optional. A session to continue, from an earlier ask's reply: one your session opened, or one below it. Its agent must be the one named in agent. Omit for a new session."},
+				"session":         map[string]any{"type": "string", "description": "Optional. A session to continue, from an earlier ask's reply: one your session opened, or one below it. Its agent must be the one named in agent. Omit for a new session."},
+				"timeout_minutes": turnMinutesInput("Optional. The most minutes the turn this ask starts may run, 1 to 240; past it the turn is stopped. Absent: " + strconv.Itoa(queue.AgentTurnMinutes) + ". A turn already running keeps its own limit."),
 			},
 			"required":             []any{"agent", "prompt"},
 			"additionalProperties": false,
@@ -306,7 +308,7 @@ func askAgentApp() toolreg.Tool {
 				{StepID: "start", OperationID: "startTurn",
 					RequestBody: map[string]any{
 						"session": map[string]any{"if_present": "$inputs.session", "then": "$inputs.session", "else": "$steps.session.outputs.session"},
-						"agent":   "$inputs.agent", "prompt": "$inputs.prompt"},
+						"agent":   "$inputs.agent", "prompt": "$inputs.prompt", "timeout_minutes": "$inputs.timeout_minutes"},
 					Outputs: map[string]string{"turn": "$response.body#/turn", "session": "$response.body#/session", "message": "$response.body#/message",
 						"state": "$response.body#/state", "steer": "$response.body#/steer"}},
 			},
@@ -375,7 +377,7 @@ func (a *API) checkApp(def toolreg.Tool) string {
 		if rt == nil {
 			return "step " + strconv.Quote(s.StepID) + ": no API operation named " + s.OperationID
 		}
-		if rt.public || rt.self || rt.at == atControl || !everyTurn.Has(rt.action) {
+		if rt.public || rt.self || !forEveryTurn(rt) {
 			return "step " + strconv.Quote(s.StepID) + ": operation " + s.OperationID + " cannot be called with a turn's own token"
 		}
 		// App steps capture a complete response and cannot consume a stream.
@@ -425,15 +427,13 @@ func (a *API) checkApp(def toolreg.Tool) string {
 	return ""
 }
 
-// runApp runs an app's workflow: gate by name, then each step with the caller's
+// runApp runs an app's workflow: each step with the caller's
 // own token, outputs passed forward. It returns the app's outputs as the tool
 // result, or a failure naming the step that stopped it.
 func (a *API) runApp(r *http.Request, st servedTool, args map[string]any, callID string) toolResult {
 	// Validate the call against the app's input schema before anything runs, as
 	// the single-operation tool path does (tools_registry.go): an unknown input
-	// or a missing required one is refused here, not carried into a step. This
-	// runs before the gate, like the route tool's own check, so a malformed call
-	// is never held.
+	// or a missing required one is refused here, not carried into a step.
 	if why := validateArgs(st.def.Inputs, args); why != "" {
 		return toolFail(why)
 	}
@@ -446,26 +446,17 @@ func (a *API) runApp(r *http.Request, st servedTool, args map[string]any, callID
 	if g.Turn == "" {
 		return toolFail("this app runs only for an agent's turn; use the AgentBus API directly instead")
 	}
-	if ok, result := a.gateAppCall(r, c, st, args); !ok {
-		return result
-	}
 	caller := g.Session
 	stepOut := map[string]map[string]any{}
-	ran := false
-	failApp := func(msg string) toolResult {
-		res := toolFail(msg)
-		res.ran = ran
-		return res
-	}
 	for _, s := range st.def.Run.App.Steps {
 		rt := a.byOp[s.OperationID]
 		if rt == nil {
-			return failApp("app " + st.def.Name + ": step " + strconv.Quote(s.StepID) + " names no operation")
+			return toolFail("app " + st.def.Name + ": step " + strconv.Quote(s.StepID) + " names no operation")
 		}
 		if s.Unless != nil {
 			skip, why := resolveValue(s.Unless, args, caller, stepOut)
 			if why != "" {
-				return failApp("app " + st.def.Name + " step " + strconv.Quote(s.StepID) + ": unless: " + why)
+				return toolFail("app " + st.def.Name + " step " + strconv.Quote(s.StepID) + ": unless: " + why)
 			}
 			if v, ok := skip.(string); ok && v != "" {
 				stepOut[s.StepID] = map[string]any{}
@@ -474,7 +465,7 @@ func (a *API) runApp(r *http.Request, st servedTool, args map[string]any, callID
 		}
 		body, params, why := a.resolveStep(s, args, caller, stepOut)
 		if why != "" {
-			return failApp("app " + st.def.Name + " step " + strconv.Quote(s.StepID) + ": " + why)
+			return toolFail("app " + st.def.Name + " step " + strconv.Quote(s.StepID) + ": " + why)
 		}
 		// Derive this write step's idempotency key from the tool call, so a
 		// retried app call returns the same turn and the same on (his call,
@@ -486,18 +477,15 @@ func (a *API) runApp(r *http.Request, st servedTool, args map[string]any, callID
 		}
 		code, text, why := a.runStep(r, rt, body, params)
 		if why != "" {
-			return failApp("app " + st.def.Name + " step " + strconv.Quote(s.StepID) + ": " + why)
-		}
-		if code != http.StatusUnauthorized {
-			ran = true
+			return toolFail("app " + st.def.Name + " step " + strconv.Quote(s.StepID) + ": " + why)
 		}
 		if code >= 400 {
-			return failApp("app " + st.def.Name + " failed at step " + strconv.Quote(s.StepID) +
+			return toolFail("app " + st.def.Name + " failed at step " + strconv.Quote(s.StepID) +
 				" (" + s.OperationID + "): " + toolStatus(code) + ": " + strings.TrimSpace(text))
 		}
 		outs, why := stepOutputs(s, text)
 		if why != "" {
-			return failApp("app " + st.def.Name + " step " + strconv.Quote(s.StepID) + ": " + why)
+			return toolFail("app " + st.def.Name + " step " + strconv.Quote(s.StepID) + ": " + why)
 		}
 		stepOut[s.StepID] = outs
 	}
@@ -509,9 +497,9 @@ func (a *API) runApp(r *http.Request, st servedTool, args map[string]any, callID
 	}
 	out, err := json.Marshal(result)
 	if err != nil {
-		return failApp("the app's result could not be built")
+		return toolFail("the app's result could not be built")
 	}
-	return toolResult{Content: []textContent{{"text", string(out)}}, ran: ran}
+	return toolResult{Content: []textContent{{"text", string(out)}}}
 }
 
 // validateArgs checks a tool call against the app's input schema: every
@@ -531,6 +519,9 @@ func validateArgs(inputs, args map[string]any) string {
 		if want, _ := prop.(map[string]any)["type"].(string); v != nil && !jsonTypeIs(v, want) {
 			return name + " must be a " + want
 		}
+		if why := outOfRange(name, prop, v); why != "" {
+			return why
+		}
 	}
 	for _, r := range schemaRequired(inputs) {
 		if v, ok := args[r]; !ok || v == nil {
@@ -538,6 +529,39 @@ func validateArgs(inputs, args map[string]any) string {
 		}
 	}
 	return ""
+}
+
+// turnMinutesInput is an app's timeout_minutes: the bounds its route holds the
+// field to (commandBadTimeout), so a bad one is refused before the first step
+// has made a workspace or a session.
+func turnMinutesInput(description string) map[string]any {
+	return map[string]any{"type": "integer", "description": description, "minimum": 1, "maximum": MaxCommandMinutes}
+}
+
+// outOfRange refuses a number outside the minimum and maximum its input
+// declares, when it declares both. 0 passes: the API's bodies read it as
+// absent, and so does the step it goes to.
+func outOfRange(name string, prop, v any) string {
+	p, _ := prop.(map[string]any)
+	n, isNum := v.(float64)
+	low, hasLow := number(p["minimum"])
+	high, hasHigh := number(p["maximum"])
+	if !isNum || n == 0 || !hasLow || !hasHigh || (n >= low && n <= high) {
+		return ""
+	}
+	return name + " must be from " + strconv.FormatFloat(low, 'f', -1, 64) + " to " + strconv.FormatFloat(high, 'f', -1, 64)
+}
+
+// number reads a schema's number: an int in an app written in code, a float64
+// in one read from JSON.
+func number(v any) (float64, bool) {
+	switch v := v.(type) {
+	case int:
+		return float64(v), true
+	case float64:
+		return v, true
+	}
+	return 0, false
 }
 
 // jsonTypeIs says whether v, as encoding/json decodes it, is of the JSON
@@ -564,30 +588,6 @@ func jsonTypeIs(v any, want string) bool {
 		return ok
 	}
 	return true
-}
-
-// gateAppCall decides an app call by its name, as the tool gate decides any
-// tool call (toolgate.go), and holds it if the rules say Ask. It does NOT run
-// the per-route authorize the single-operation gate does: an app has no one
-// route, and each step authorizes itself through its own route when it runs. A
-// call that is not an agent's own (no turn token) is not gated here.
-func (a *API) gateAppCall(r *http.Request, c *caller, st servedTool, args map[string]any) (bool, toolResult) {
-	if !c.limits.gated() {
-		return true, toolResult{}
-	}
-	g := &c.Grant
-	rules := c.toolRules()
-	switch dec, rule := gateway.DecideTool(rules, st.def.Name); dec {
-	case gateway.Refuse:
-		if res, ok := a.recordToolRefused(r, g, st.def.Name, args, rule); !ok {
-			return false, res
-		}
-		return false, toolFail(refusedToolText(rule))
-	case gateway.Ask:
-		return a.holdToolCall(r, g, st.def.Name, args)
-	default:
-		return true, toolResult{}
-	}
 }
 
 // resolveStep resolves a step's request body and parameters: each value is a
@@ -745,7 +745,7 @@ func stepTool(rt *route) toolreg.Tool {
 
 // serveStep sends one request back through the handler, as callTool does for a
 // single-operation tool: the caller's Authorization, Host and address, so the
-// token check, [agent_api] and the handler decide it as any HTTP call.
+// token check, the route's door and the handler decide it as any HTTP call.
 func (a *API) serveStep(r *http.Request, method, target string, body []byte) (int, string) {
 	var rd io.Reader = http.NoBody
 	if body != nil {
@@ -870,5 +870,5 @@ func asText(v any) string {
 }
 
 // askedTimeLimit is what the apps that start a turn for an agent say of its
-// time limit ([limits] max_minutes_per_agent_turn, queue/timelimit.go).
-const askedTimeLimit = "Its turn has a time limit, the person's setting (180 minutes by default): past it the turn is stopped, and you hear that it ran past its time limit. "
+// time limit (queue/timelimit.go).
+var askedTimeLimit = "Its turn has a time limit, " + strconv.Itoa(queue.AgentTurnMinutes) + " minutes: past it the turn is stopped, and you hear that it ran past its time limit. "

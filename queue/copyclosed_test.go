@@ -33,12 +33,12 @@ func TestWorkspaceSaysWhenItsCopyWasClosed(t *testing.T) {
 
 	// The next turn makes a fresh copy and records its changes: from then on
 	// that copy must be found.
-	makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
+	makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(first.Session)})
 	runJob(t, q, rn, Result{Changeset: hexOf('2'), Checkpoint: "cp2"})
 	head(false, "cp2")
 
 	// A put-away that kept the copy did not remove it.
-	pa, _, err := q.create(DefaultTeam, KindPutAway, "", Spec{Workspace: ws}, Links{}, nil, "", nil)
+	pa, _, err := q.create(DefaultTeam, KindPutAway, "", Spec{Workspace: ws}, Links{}, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func TestWorkspaceSaysWhenItsCopyWasClosed(t *testing.T) {
 	head(false, "cp2")
 
 	// A put-away that went removed the copy, as a close does.
-	gone, _, err := q.create(DefaultTeam, KindPutAway, "", Spec{Workspace: ws}, Links{}, nil, "", nil)
+	gone, _, err := q.create(DefaultTeam, KindPutAway, "", Spec{Workspace: ws}, Links{}, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

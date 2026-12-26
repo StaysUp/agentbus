@@ -16,7 +16,7 @@ import (
 // of a session that works in its folder stays Direct.
 func TestOlderCopyContinuationOpensAsCopy(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "jobs.db")
-	q, err := Open(path, nil, "own_0123456789abcdef")
+	q, err := openRooted(path, nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +37,7 @@ func TestOlderCopyContinuationOpensAsCopy(t *testing.T) {
 	}
 	q.Close()
 
-	q, err = Open(path, nil, "own_0123456789abcdef")
+	q, err = openRooted(path, nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,8 +46,8 @@ func TestOlderCopyContinuationOpensAsCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m := TurnMode(j.Kind, j.Spec); m != ModeCopy || WallOf(j.Kind, j.Spec) != WallCopy || j.Spec.Wall != WallCopy || RulesApply(j.Kind, j.Spec) {
-		t.Errorf("the older copy continuation: mode %q, wall %q, want Copy in the Copy wall under no rules", m, j.Spec.Wall)
+	if m := TurnMode(j.Kind, j.Spec); m != ModeCopy || WallOf(j.Kind, j.Spec) != WallCopy || j.Spec.Wall != WallCopy {
+		t.Errorf("the older copy continuation: mode %q, wall %q, want Copy in the Copy wall", m, j.Spec.Wall)
 	}
 	if j, err := q.Get(DefaultTeam, direct.ID); err != nil || TurnMode(j.Kind, j.Spec) != ModeDirect {
 		t.Errorf("a continuation in its folder: mode %q (%v), want Direct", TurnMode(j.Kind, j.Spec), err)

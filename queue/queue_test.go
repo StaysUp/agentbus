@@ -3,12 +3,13 @@ package queue
 import (
 	"encoding/json"
 	"errors"
-	"github.com/staysup/agentbus/ids"
 	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/ids"
 )
 
 const lease = 30 * time.Second
@@ -28,7 +29,7 @@ func (c *clock) add(d time.Duration) {
 func open(t *testing.T) (*Queue, *clock) {
 	t.Helper()
 	c := &clock{t: time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)}
-	q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), c.now, "own_0123456789abcdef")
+	q, err := openRooted(filepath.Join(t.TempDir(), "jobs.db"), c.now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +40,9 @@ func open(t *testing.T) (*Queue, *clock) {
 
 // testWall is the wall report of a current runner: it builds the Copy wall,
 // so it takes a Copy workspace's turns.
-func testWall() *WallReport { return &WallReport{Engine: "srt", Levels: []string{WallCopy}} }
+func testWall() *WallReport {
+	return &WallReport{Engine: "srt", Levels: []string{WallCopy}, InPlace: true}
+}
 
 // runner enrolls a runner, on a machine of its own, whose machine's turns
 // at once is capacity. A session's copy belongs to its machine (copyMachine),
@@ -559,7 +562,7 @@ func TestSessionAffinityAndClose(t *testing.T) {
 	if err != nil || done.Workspace == nil || done.Workspace.Machine != a.MachineID() || done.Workspace.Folder != "/w/job_1" {
 		t.Fatalf("first: %+v %v", done.Workspace, err)
 	}
-	next, _, _ := q.Create(DefaultTeam, KindTurn, "", Spec{Session: ids.SessionID(s1), Prompt: "two"}, Links{})
+	next, _, _ := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Session: ids.SessionID(s1), Prompt: "two"}, Links{})
 	if _, _, ok, _, _ := q.Take(b.ID, lease, LaneInteractive); ok {
 		t.Fatal("another runner took the session's job")
 	}
@@ -582,7 +585,7 @@ func TestSessionAffinityAndClose(t *testing.T) {
 	if err != nil || w.Closed == nil || w.Folder != "/w/job_1" {
 		t.Fatalf("close: %+v %v", w, err)
 	}
-	if _, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Session: ids.SessionID(s1), Prompt: "three"}, Links{}); !errors.Is(err, ErrSessionClosed) {
+	if _, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Session: ids.SessionID(s1), Prompt: "three"}, Links{}); !errors.Is(err, ErrSessionClosed) {
 		t.Fatalf("a job for a closed session: %v", err)
 	}
 	// Delete-on-close is retired: Take hands no cleanup, to this runner or any
@@ -607,7 +610,7 @@ func TestSessionAffinityAndClose(t *testing.T) {
 func TestUnknownSessionAnyRunner(t *testing.T) {
 	q, _ := open(t)
 	r := runner(t, q, 1)
-	j, _, _ := q.Create(DefaultTeam, KindTurn, "", Spec{Session: "outside", Prompt: "x"}, Links{})
+	j, _, _ := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Session: "outside", Prompt: "x"}, Links{})
 	got, _, ok, _, err := q.Take(r.ID, lease, LaneInteractive)
 	if err != nil || !ok || got.ID != j.ID || got.Workspace != nil {
 		t.Fatalf("%+v %v %v", got, ok, err)
@@ -622,7 +625,7 @@ func TestSessionTurnsOneAtATime(t *testing.T) {
 	r1, r2 := runner(t, q, 2), runner(t, q, 2)
 	mk := func() Job {
 		c.add(time.Millisecond) // the queue's order is the order they were made
-		j, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Session: "s1", Prompt: "next"}, Links{})
+		j, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Session: "s1", Prompt: "next"}, Links{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -687,7 +690,7 @@ func TestTurnsAhead(t *testing.T) {
 	first := job(t, q, "")
 	mk := func() Job {
 		c.add(time.Millisecond)
-		j, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Session: ids.SessionID(first.Session), Prompt: "next"}, Links{}, Limits{}, nil)
+		j, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Session: ids.SessionID(first.Session), Prompt: "next"}, Links{}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

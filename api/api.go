@@ -20,13 +20,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/staysup/agentbus/agents"
-	"github.com/staysup/agentbus/blobs"
-	"github.com/staysup/agentbus/credentials"
-	"github.com/staysup/agentbus/event"
-	"github.com/staysup/agentbus/ids"
 	"io"
+	"math"
 	"net/http"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -35,6 +32,14 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/staysup/agentbus/agents"
+	"github.com/staysup/agentbus/blobs"
+	"github.com/staysup/agentbus/clock"
+	"github.com/staysup/agentbus/credentials"
+	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
+
+	"github.com/staysup/agentbus/integration"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/policy"
@@ -76,17 +81,6 @@ type Config struct {
 	// BodyTimeout bounds how long a request that is not a stream may take to
 	// send its body. Zero means 10 seconds.
 	BodyTimeout time.Duration
-	// ToolHoldTimeout and ToolHoldPoll are how long the tool gate holds an Ask
-	// tool call before it refuses it for want of an answer, and how often it
-	// reads control's record for the decision meanwhile (B6, toolgate.go). Zero
-	// means H1's own gateway.HoldTimeout and gateway.PollInterval, so a tool
-	// call and a shell command wait the same; tests shorten them.
-	ToolHoldTimeout time.Duration
-	ToolHoldPoll    time.Duration
-	// ToolHoldMax bounds how many Ask tool calls the gate holds at once across
-	// all turns; past it a call is refused rather than held. Zero means
-	// maxToolHolds.
-	ToolHoldMax int
 	// Now is the clock. Nil means time.Now.
 	Now func() time.Time
 
@@ -135,12 +129,8 @@ type Config struct {
 	// Nil: it lists none.
 	Models *ModelSources
 
-	// Settings hold the policy and the instructions. The policy's
-	// [agent_api] says what a turn token may call and its [limits] cap the
-	// work turns ask for, as the rules its turn took at its start say
-	// (rulesOf): a change applies from the next turn. The
-	// settings routes read and write them (settings.go). Nil: the defaults,
-	// and the settings routes answer 404.
+	// Settings keep home_files, the history budget and the put-away minutes.
+	// Nil: the defaults, and GET /api/v0/settings answers 404.
 	Settings settings.Store
 
 	// Tools is the tool registry's overlay store, where the person's added
@@ -153,6 +143,18 @@ type Config struct {
 	// from which POST /api/v0/agents makes an agent with from: the
 	// built-ins this binary carries (packages.Builtin). Nil serves none.
 	Packages *packages.Set
+
+	// Integrations are the integrations control keeps (integrations.go).
+	// Nil: the integrations routes answer 404 and none is served.
+	Integrations *integration.Store
+	// IntegrationVia, when set, is the Sender that carries the
+	// integrations' keyed calls in place of the default one. Only a test
+	// sets it.
+	IntegrationVia *credentials.Sender
+	// LocalCall hands a call of an integration's local server to the runner of
+	// turn, and answers with that runner's name (jobs.Server.LocalCall). Nil:
+	// no such call is made.
+	LocalCall func(ctx context.Context, turn string, call integration.LocalCall) (ans integration.LocalAnswer, runner string, err error)
 
 	// Logf writes one line to the service log for each change the API
 	// makes to control's own state, such as a settings file written.
@@ -168,16 +170,12 @@ type API struct {
 	// activityPage, when set, is the events a page of buildActivity reads
 	// in place of activityPageLimit. Only a test sets it.
 	activityPage int
+	// limit, when set, makes outside's limit in place of the machine's
+	// clock. Only a test sets it.
+	limit func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 
 	// streams admits at most MaxStreams at once.
 	streams chan struct{}
-	// toolHolds admits at most maxToolHolds held Ask tool calls at once, across
-	// all turns (toolgate.go). Each hold keeps a request goroutine and polls the
-	// record for up to the hold window, so an agent firing many parallel tool
-	// calls cannot hold them all open: past the cap a call is refused at once
-	// rather than held.
-	toolHolds chan struct{}
-
 	// spec is the OpenAPI description, built from the route table, and
 	// runnerSpec the runner protocol's.
 	spec, runnerSpec []byte
@@ -203,15 +201,12 @@ type API struct {
 	signin signIns
 	// keyUse throttles keys' last_used writes (keys.go).
 	keyUse keyUses
-	// keyReqs are each key's requests in flight, ended by its revoke.
-	keyReqs keyRequests
-
-	// deciding holds the ids of approvals an answer is in flight for, so two
-	// at once (two tabs, a retry) do not both move the settings or start two
-	// continuations. approval.decided in the record is the durable "answered"
-	// mark; this serialises only within this process (approvals.go).
-	decidingMu sync.Mutex
-	deciding   map[string]bool
+	// refused counts the refusals not recorded one by one (refusals.go).
+	refused refusalCounts
+	// gitPlaces are the git requests under way (integrationgit.go).
+	gitPlaces gitPlaces
+	// turnWaits are the reads waiting for a turn to end (turnwait.go).
+	turnWaits turnWaits
 
 	// previews serialises running and storing a session's preview, so two GETs
 	// of its changes do not run two previews and race to store them: the second
@@ -246,15 +241,12 @@ func New(cfg Config) (*API, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	if cfg.ToolHoldMax <= 0 {
-		cfg.ToolHoldMax = maxToolHolds
-	}
 	for _, h := range cfg.Hosts {
 		if h == "" || strings.ContainsAny(h, ":/ ") {
 			return nil, errors.New("api: a host is a name, without a port")
 		}
 	}
-	if err := checkActions(); err != nil {
+	if err := checkActions(routes, machineKinds); err != nil {
 		return nil, err
 	}
 	if err := checkTools(); err != nil {
@@ -287,10 +279,9 @@ func New(cfg Config) (*API, error) {
 	reg.SetDefaults(append(append(defaultTools(tools, schemas), apps...), call))
 	a := &API{cfg: cfg, spec: desc, runnerSpec: runnerDesc,
 		registry: reg, routes: routeIndex(), byOp: opIndex(),
-		hosts:     []string{"127.0.0.1:" + cfg.Port, "localhost:" + cfg.Port, "[::1]:" + cfg.Port},
-		streams:   make(chan struct{}, MaxStreams),
-		toolHolds: make(chan struct{}, cfg.ToolHoldMax),
-		previews:  newSessionGate()}
+		hosts:    []string{"127.0.0.1:" + cfg.Port, "localhost:" + cfg.Port, "[::1]:" + cfg.Port},
+		streams:  make(chan struct{}, MaxStreams),
+		previews: newSessionGate()}
 	// Validate the default apps against the route table, as createTool does a
 	// custom one: a default app that steps through a route since changed (a
 	// renamed op, a route a turn token may no longer call) stops the service,
@@ -304,7 +295,7 @@ func New(cfg Config) (*API, error) {
 			return nil, fmt.Errorf("api: default app %s: %s", app.Name, why)
 		}
 	}
-	a.rebuildTools()
+	a.syncIntegrations(cfg.Integrations.List())
 	for _, h := range cfg.Hosts {
 		a.hosts = append(a.hosts, h+":"+cfg.Port)
 	}
@@ -336,7 +327,7 @@ const MaxBody = 64 << 10
 const BlobTimeout = 30 * time.Minute
 
 // bodyLimit is MaxBody, except for a turn, which carries a prompt, a
-// program's own event, the settings and the runner protocol.
+// program's own event and the runner protocol.
 func bodyLimit(r *http.Request) int64 {
 	switch p := r.URL.Path; {
 	case p == "/api/v0/turns" || p == "/api/v0/mcp":
@@ -344,20 +335,51 @@ func bodyLimit(r *http.Request) int64 {
 		return MaxRunBody
 	case p == "/api/v0/events":
 		return MaxEventBody
-	case strings.HasPrefix(p, "/api/v0/settings/"):
-		return MaxSettingsBody
 	case r.Method == http.MethodPut && strings.HasPrefix(p, jobs.BlobPath):
 		// A blob is a whole file, streamed to disk (package jobs).
 		return blobs.MaxBlob
 	case p == jobs.PackPath:
 		// Many small blobs, streamed to disk (package jobs).
 		return blobs.MaxPackBody
+	case isIntegrationGit(p):
+		// git's own body, streamed to the integration's service and never
+		// held (integration.Edge.Git): the service bounds it.
+		return math.MaxInt64
+	case isIntegrationHTTP(p):
+		// A pass-through's body, held whole (integration.Body).
+		return integration.MaxHTTPBody
+	case jobs.IsLocalAnswer(r):
+		// The answer of an integration's local server.
+		return jobs.MaxLocalAnswer
 	case strings.HasPrefix(p, "/api/v0/runner/"):
 		// The runner protocol: a finish carries a result with the reply,
 		// and a record batch a turn's events.
 		return jobs.MaxBody
 	}
 	return MaxBody
+}
+
+// Two waits of setReadDeadline: none at all, and one already over.
+const (
+	noDeadline time.Duration = 0
+	passed     time.Duration = -time.Second
+)
+
+// setReadDeadline gives the request's body wait from now to arrive:
+// noDeadline for no limit, passed to end a read under way.
+func setReadDeadline(w http.ResponseWriter, wait time.Duration) {
+	var at time.Time
+	if wait != noDeadline {
+		at = clock.Now().Add(wait)
+	}
+	_ = http.NewResponseController(w).SetReadDeadline(at)
+}
+
+// unblock ends every read and write of the request's connection that waits,
+// for good: the connection is not used again.
+func unblock(w http.ResponseWriter) {
+	setReadDeadline(w, passed)
+	_ = http.NewResponseController(w).SetWriteDeadline(clock.Now().Add(passed))
 }
 
 // MaxFolder bounds a turn's folder, in bytes.
@@ -394,10 +416,10 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, bodyLimit(r))
 	if r.ContentLength != 0 {
 		wait := a.cfg.BodyTimeout
-		if (r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, jobs.BlobPath)) || r.URL.Path == jobs.PackPath {
+		if (r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, jobs.BlobPath)) || r.URL.Path == jobs.PackPath || isIntegrationHTTP(r.URL.Path) {
 			wait = BlobTimeout
 		}
-		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(wait))
+		setReadDeadline(w, wait)
 	}
 	// The Host check stops DNS rebinding: a web page whose name the attacker
 	// points at 127.0.0.1 reaches a loopback service from the person's own
@@ -408,6 +430,12 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// There the token on every API request is the guard, and a rebound page
 	// does not have it. The docs and the description need no token either
 	// way; they hold nothing of the person's.
+	if strings.HasPrefix(r.URL.Path, "/api/v0/runner/") || r.URL.Path == run.ToolPath {
+		// A runner reads a refusal as control's only with the mark, and the
+		// ones made here (the Host check) never reach jobs.ServeHTTP. It asks
+		// the tool server too, for a turn's tool list (runner/toolnames.go).
+		w.Header().Set(jobs.ReplyHeader, jobs.ReplyControl)
+	}
 	if !a.cfg.AnyHost && !slices.Contains(a.hosts, r.Host) {
 		// Before anything else, and without Allow-Origin: a page reaching
 		// us through DNS rebinding learns nothing.
@@ -475,64 +503,22 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if g.KeyID != "" {
-		// Ended by a revoke of its key (keyRequests).
-		ctx, cancel := context.WithCancel(r.Context())
-		defer cancel()
-		defer a.keyReqs.add(g.KeyID, cancel)()
-		// Read again now that a revoke finds this request: one that landed
-		// between authorized above and add found none to end.
-		if !a.keyActive(r, g.KeyID) {
-			writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
-			return
-		}
-		if ctx.Err() == nil {
-			a.noteKeyUse(g.KeyID)
-		}
-		// A revoke that landed after keyActive (for example while noteKeyUse
-		// wrote last_used) canceled ctx through keyReqs; refuse before routing.
-		// Always write 401: internal call_api, MCP and app requests share the
-		// outer key request's context and treat an unwritten status 0 as OK.
-		if ctx.Err() != nil {
-			if r.Context().Err() == nil || a.revoked(r) {
-				a.keyUse.forget(g.KeyID)
-			}
-			writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
-			return
-		}
-		r = r.WithContext(ctx)
-	} else if g.Turn != "" {
-		// Ended by a revoke of an ancestor key (keyRequests).
-		ctx, cancel := context.WithCancel(r.Context())
-		defer cancel()
-		defer a.keyReqs.addTurn(g.Turn, cancel)()
-		// Read again now that a revoke finds this request: one that landed
-		// between authorized above and addTurn found none to end.
-		if a.cfg.Keys != nil && a.cfg.Keys.Live(queue.DefaultTeam, g.Turn) != nil {
-			writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
-			return
-		}
-		// A revoke that landed right after Live canceled ctx through keyReqs;
-		// refuse before routing, while leaving a pre-canceled client context
-		// alone so server-side app steps still complete on disconnect.
-		if r.Context().Err() == nil && ctx.Err() != nil {
-			writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
-			return
-		}
-		r = r.WithContext(ctx)
+		a.noteKeyUse(g.KeyID)
 	}
 	noteCaller(r, g)
 	a.route(w, r, g)
 }
 
 // authorized resolves the bearer token to the grant it carries. Two kinds of
-// token are taken: an API key of the person's (keys.go), every one the same
-// kind, to every action in every workspace for the record's owner, through
-// that key's name (run.KeyGrant); and a turn's token, which control made
-// for one attempt of one job (jobs/tokens.go), to the grant built from that
-// job (jobs.TurnGrant): its owner, its mode, its place in its request tree.
-// Its reach the door works out (authority.go). ok is false for any other
-// token. This is the one place a token becomes a grant; everything after
-// reads the grant.
+// token are taken: an API key (keys.go), to the key's chain, its rules and
+// those of every key above it, for the record's owner, through that key's
+// name (run.KeyGrant); and a turn's token, which control made for one attempt
+// of one job (jobs/tokens.go), to the grant built from that job
+// (jobs.TurnGrant): its owner, its mode and its place in its request tree,
+// with the chain of the key it acts with. Each chain is read by the one call
+// that says the token is live (queue.Chain), once per request, and every
+// decision after reads it in memory. ok is false for any other token. This is the one
+// place a token becomes a grant; everything after reads the grant.
 func (a *API) authorized(r *http.Request) (g run.Grant, ok bool) {
 	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok {
@@ -541,14 +527,22 @@ func (a *API) authorized(r *http.Request) (g run.Grant, ok bool) {
 	// Hashed first, so the compare takes the same time whatever the length.
 	sum := sha256.Sum256([]byte(got))
 	if k, ok := a.keyOf(sum); ok {
-		return run.KeyGrant(a.grantOwner(), k.ID, k.Name, policy.Of(k.Policy)), true
+		g := run.KeyGrant(a.grantOwner(), k.ID, k.Name, k.Chain)
+		if k.Acts != "" {
+			g.Acts = k.Acts
+		}
+		return g, true
 	}
 	if a.cfg.RunnerTokens != nil {
 		if g, ok = a.cfg.RunnerTokens(got); ok {
-			// A turn's token holds only while its maker chain is live
-			// (queue.Live): a turn below a revoked key is refused.
-			if a.cfg.Keys != nil && a.cfg.Keys.Live(queue.DefaultTeam, g.Turn) != nil {
-				return run.Grant{}, false
+			// A turn's chain is the one it started with (queue.Chain), so a
+			// narrowing of its agent's key reaches its next turn.
+			if a.cfg.Keys != nil {
+				chain, err := a.cfg.Keys.Chain(queue.DefaultTeam, g.Turn)
+				if err != nil {
+					return run.Grant{}, false
+				}
+				g.Chain = chain
 			}
 			return g, true
 		}
@@ -583,12 +577,18 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 // writeError answers with fixed wording. The text never quotes the request.
 func writeError(w http.ResponseWriter, status int, msg string) {
-	writeJSON(w, status, Error{msg})
+	writeJSON(w, status, Error{Error: msg})
 }
 
 // Error is every error the API answers with.
 type Error struct {
 	Error string `json:"error" doc:"Fixed wording. It never quotes the request."`
+	// The rest is a policy's refusal alone (refuse).
+	Action string   `json:"action,omitempty" doc:"On a 403 a policy gave: the action refused, such as startTurn."`
+	On     string   `json:"on,omitempty" doc:"On a 403 a policy gave: the object it was asked on, Type::name. Absent for an action on no typed object."`
+	Rule   string   `json:"rule,omitempty" doc:"On a 403 a policy gave: the line that refused, with the key that holds it, such as key_ab12 forbid send."`
+	Side   string   `json:"side,omitempty" doc:"On a 403 a policy gave: asker, a key acting for itself or a turn asking for a turn; agent, a turn's own action."`
+	Chain  []string `json:"chain,omitempty" doc:"On a 403 a policy gave: the acting key, then each key above it."`
 }
 
 // StoreMismatch is the 409 for a cursor of another store.
@@ -659,13 +659,12 @@ type Session struct {
 	// State is the session's latest turn's state, read when the session is
 	// read (sessionStates). A session stores no state of its own (his rule,
 	// 0.6.14): one owner, the turn, so the view cannot drift from it.
-	State string `json:"state,omitempty" doc:"The state of the session's latest turn (the one asked for last), as GET /api/v0/turns/{id} gives it: submitted, working, waiting-for-approval, completed, failed or canceled. Read from that turn when the session is read; a session stores no state of its own, and a list's store and after do not pin it. Absent for a session this service ran no turn of, such as one first seen from a terminal, and on a runner's service."`
+	State string `json:"state,omitempty" doc:"The state of the session's latest turn (the one asked for last), as GET /api/v0/turns/{id} gives it: submitted, working, completed, failed or canceled. Read from that turn when the session is read; a session stores no state of its own, and a list's store and after do not pin it. Absent for a session this service ran no turn of, such as one first seen from a terminal, and on a runner's service."`
 }
 
 // snapshot is a page of sessions, each with closed and archived set from the
 // queue. A closed session is never resumable. Archived sessions are left out
-// unless showArchived, which only changes what the page shows: nothing is
-// removed. A page may hold fewer than limit once archived sessions are left
+// unless showArchived, which only changes what the page shows. A page may hold fewer than limit once archived sessions are left
 // out; NextBefore still steps to the next page.
 func (a *API) snapshot(at, before int64, limit int, showArchived bool) (Snapshot, error) {
 	snap, err := a.cfg.Store.Sessions(at, before, limit)
@@ -699,9 +698,8 @@ func (a *API) snapshot(at, before int64, limit int, showArchived bool) (Snapshot
 
 // sessionStates is the state of each of sessions' latest turn, read now
 // for the whole page: one read of the queue for every session's latest turn
-// job (queue.LatestTurns, by the jobs_session_latest index) and one of those
-// turns' held calls (store.HeldTurns), never a read per row nor of every
-// approval in the record. Nothing is kept: the turn owns its state, and a
+// job (queue.LatestTurns, by the jobs_session_latest index), never a read per
+// row. Nothing is kept: the turn owns its state, and a
 // session shows it. Nil on a runner's service, which has no queue.
 func (a *API) sessionStates(sessions []store.Session) (map[string]string, error) {
 	if a.cfg.Queue == nil || len(sessions) == 0 {
@@ -715,17 +713,9 @@ func (a *API) sessionStates(sessions []store.Session) (map[string]string, error)
 	if err != nil {
 		return nil, err
 	}
-	turns := make([]store.TurnRef, 0, len(latest))
-	for _, j := range latest {
-		turns = append(turns, store.TurnRef{Session: turnSession(j), Turn: j.Turn})
-	}
-	held, err := a.cfg.Store.HeldTurns(turns)
-	if err != nil {
-		return nil, err
-	}
 	out := make(map[string]string, len(latest))
 	for id, j := range latest {
-		out[id] = jobState(j, held)
+		out[id] = queue.TurnState(j.State)
 	}
 	return out, nil
 }
@@ -774,22 +764,15 @@ func (a *API) sessions(w http.ResponseWriter, r *http.Request) {
 		a.internal(w)
 		return
 	}
-	// A turn token lists the sessions its reach holds (O2.3). A page may hold
-	// fewer than limit; NextBefore still steps to the next.
-	if c := callerOf(r); !c.everywhere(run.ActRead) {
-		kept := snap.Sessions[:0]
-		for _, s := range snap.Sessions {
-			in, err := c.reaches(run.InSession(s.ID))
-			if err != nil {
-				a.internal(w)
-				return
-			}
-			if in {
-				kept = append(kept, s)
-			}
+	// Each session is asked of the caller's policy (listSessions on it). A page
+	// may hold fewer than limit; NextBefore still steps to the next.
+	c, kept := callerOf(r), snap.Sessions[:0]
+	for _, s := range snap.Sessions {
+		if c.keepsIn("listSessions", s.ID) {
+			kept = append(kept, s)
 		}
-		snap.Sessions = kept
 	}
+	snap.Sessions = kept
 	writeJSON(w, http.StatusOK, snap)
 }
 
@@ -856,9 +839,6 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Context().Err() != nil {
-		if a.revoked(r) {
-			writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
-		}
 		return
 	}
 	h := w.Header()
@@ -871,6 +851,21 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 	ping := time.NewTicker(a.cfg.Ping)
 	defer ping.Stop()
 	id := a.cfg.Store.ID()
+	// Each event is asked of the caller's policy as the stream sends it
+	// (eventReader): one it may not read is left out, so a line that forbids a
+	// session holds for the stream's whole life, a session made after it opened
+	// too. The key is read again for each page it sends and at each ping, never
+	// for each event: a stream is one request that never ends, so a key's end or
+	// change has to reach it here.
+	c := callerOf(r)
+	events := a.eventsFor(c, "streamEvents")
+	live := func() bool {
+		now, ok := a.keyAgain(r, c)
+		if ok && now != c {
+			c, events = now, a.eventsFor(now, "streamEvents")
+		}
+		return ok
+	}
 	for {
 		for {
 			if r.Context().Err() != nil {
@@ -880,14 +875,20 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return // the stream ends; the cockpit reconnects with its cursor
 			}
+			if len(recs) > 0 && !live() {
+				return
+			}
 			for _, rec := range recs {
 				if r.Context().Err() != nil {
 					return
 				}
+				after = rec.Seq
+				if !events.reads(rec.Data) {
+					continue
+				}
 				if _, err := fmt.Fprintf(w, "id: %s/%d\nevent: %s\ndata: %s\n\n", id, rec.Seq, oneLine(string(rec.Kind)), rec.Data); err != nil {
 					return
 				}
-				after = rec.Seq
 			}
 			if len(recs) > 0 {
 				flusher.Flush()
@@ -901,12 +902,39 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-notify:
 		case <-ping.C:
+			if !live() {
+				return
+			}
 			if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
 				return
 			}
 			flusher.Flush()
 		}
 	}
+}
+
+// keyAgain is c, a stream's caller, as its key is now: c itself when nothing
+// changed, one with the new lines when they did, and false when the key, or one
+// above it, has ended, or its lines let it open this stream no more. A turn is
+// not asked: it keeps the lines it started with, and its token ends with it.
+func (a *API) keyAgain(r *http.Request, c *caller) (*caller, bool) {
+	if c.Turn != "" || c.KeyID == "" {
+		return c, true
+	}
+	g, ok := a.authorized(r)
+	if !ok {
+		return nil, false
+	}
+	if reflect.DeepEqual(g.Chain, c.Chain) {
+		return c, true
+	}
+	now := *c
+	now.Chain = g.Chain
+	on := policy.Every(policy.Session)
+	if q := r.URL.Query(); q.Has("session") {
+		on = inSessionOn(q.Get("session"))
+	}
+	return &now, now.Decide(policy.Ask{Action: "streamEvents", On: on}).Allow
 }
 
 // oneLine keeps a kind from breaking the stream's framing.
@@ -975,8 +1003,12 @@ func (a *API) eventPage(w http.ResponseWriter, r *http.Request, f store.Filter) 
 		next = &last
 	}
 	evs := make([]json.RawMessage, 0, len(recs))
+	// A drop that names the session is of none itself, so each is asked.
+	events := a.eventsFor(callerOf(r), "sessionEvents")
 	for _, rec := range recs {
-		evs = append(evs, rec.Data)
+		if events.reads(rec.Data) {
+			evs = append(evs, rec.Data)
+		}
 	}
 	writeJSON(w, http.StatusOK, Page{a.cfg.Store.ID(), evs, next})
 }
@@ -998,15 +1030,64 @@ func noBody(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// checkActions says every route that takes a token names the one action class
-// it needs, so no route is open or closed by an omission.
-func checkActions() error {
-	for _, rt := range routes {
-		if rt.public || rt.self {
+// inOfAt is the one way a route acting at its place takes to its session:
+// the door finds the session from the path.
+var inOfAt = map[int]inSession{atSession: inPath, atTurn: inTurn, atJob: inTurn, atSessionQuery: inQuery, atWorkspace: inWorkspace}
+
+// checkIn says why rt's in is refused, or "": every route names it; a route
+// whose place is a session, a turn, the session query or a workspace takes
+// the door's way to its session, and only such a route does; and a route on
+// a session, a turn or a workspace never says it touches no session.
+func checkIn(rt route) string {
+	want, byPlace := inOfAt[rt.at]
+	switch {
+	case rt.in == inUnset:
+		return "must name in: where its resource sits among sessions"
+	case byPlace && rt.in != want:
+		return "acts at a session's place, so its in is the door's way to it"
+	case !byPlace && (rt.in == inPath || rt.in == inTurn || rt.in == inQuery || rt.in == inWorkspace):
+		return "names a way to its session that its place does not give the door"
+	case rt.in == inNone && rt.res == policy.Session:
+		return "acts on a session and says it touches none"
+	}
+	return ""
+}
+
+// checkActions says every route of the client API, a public one too, names
+// its level (policy.Level), the level the vocabulary files its op under
+// (policy.ActionLevel), so no route is open or closed by an omission and
+// Decide reads the route as the table shows it; and that the resource type it
+// names is one of policy.ResourceTypes. A transport (perCall) is at read, and
+// each machine action's kind names its own action and level under the same
+// rule. The runner protocol's routes take a runner's own token, never a key,
+// and name neither.
+func checkActions(table []route, kinds []machineKind) error {
+	for _, rt := range table {
+		if rt.self {
+			if rt.level != 0 || rt.res != "" || rt.in != inUnset {
+				return fmt.Errorf("api: %s %s is the runner protocol's and names no level", rt.method, rt.path)
+			}
 			continue
 		}
-		if c := rt.action; c == 0 || c&(c-1) != 0 || !run.AllActions.Has(c) {
-			return fmt.Errorf("api: %s %s must name one action class", rt.method, rt.path)
+		if msg := checkIn(rt); msg != "" {
+			return fmt.Errorf("api: %s %s %s", rt.method, rt.path, msg)
+		}
+		if !rt.level.Known() {
+			return fmt.Errorf("api: %s %s must name its level", rt.method, rt.path)
+		}
+		if l, ok := policy.ActionLevel(rt.asks()); !ok || l != rt.level {
+			return fmt.Errorf("api: %s %s is at level %s, and the vocabulary files %s at %s", rt.method, rt.path, rt.level, rt.asks(), l)
+		}
+		if rt.perCall && rt.level != policy.Read {
+			return fmt.Errorf("api: %s %s carries calls of their own, so its level is read", rt.method, rt.path)
+		}
+		if rt.res != "" && !slices.Contains(policy.ResourceTypes, rt.res) {
+			return fmt.Errorf("api: %s %s names %s, no type of resource", rt.method, rt.path, rt.res)
+		}
+	}
+	for _, k := range kinds {
+		if l, ok := policy.ActionLevel(k.action); !ok || !k.level.Known() || l != k.level {
+			return fmt.Errorf("api: machine action %s must name its action and the level the vocabulary files it at", k.name)
 		}
 	}
 	return nil

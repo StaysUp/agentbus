@@ -39,7 +39,7 @@ func newMigEnv(t *testing.T) *migEnv {
 func newMigEnvClock(t *testing.T, now func() time.Time) *migEnv {
 	t.Helper()
 	dir := t.TempDir()
-	q, err := queue.Open(filepath.Join(dir, "jobs.db"), now, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(dir, "jobs.db"), now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +50,7 @@ func newMigEnvClock(t *testing.T, now func() time.Time) *migEnv {
 	}
 	t.Cleanup(func() { st.Close() })
 	q.ReadAppliedWith(st.Applied)
-	r, err := q.RegisterRunner(queue.DefaultTeam, "r", []string{"agent:claude"}, queue.HashToken(queue.NewID("tok_")), &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Machine: migCon})
+	r, err := q.RegisterRunner(queue.DefaultTeam, "r", []string{"agent:claude"}, queue.HashToken(queue.NewID("tok_")), &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}, InPlace: true}, Machine: migCon})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,11 +99,11 @@ func (e *migEnv) append(ev event.Event) {
 // pre05, the turn.changed an older finisher wrote: no changeset in it.
 func (e *migEnv) oldTurn(session ids.SessionID, c, cp string, pre05 bool) queue.Job {
 	e.t.Helper()
-	spec := queue.Spec{Session: session, Prompt: "next"}
+	spec := queue.Spec{Harness: "claude", Session: session, Prompt: "next"}
 	if session == "" {
 		spec = queue.Spec{Harness: "claude", FolderRef: migRef, Machine: migCon, Isolate: true, Prompt: "hi"}
 	}
-	if _, _, err := e.q.CreateTurnLinked(queue.DefaultTeam, "", spec, queue.Links{}, queue.Limits{}, nil); err != nil {
+	if _, _, err := e.q.CreateTurnLinked(queue.DefaultTeam, "", spec, queue.Links{}, nil); err != nil {
 		e.t.Fatal(err)
 	}
 	res := queue.Result{Changeset: c, Checkpoint: cp}
@@ -123,7 +123,7 @@ func (e *migEnv) oldTurn(session ids.SessionID, c, cp string, pre05 bool) queue.
 // Without a record the queue cannot say what is applied, and says so rather
 // than answering from its job rows.
 func TestQueueWithoutRecordRefuses(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestQueueWithoutRecordRefuses(t *testing.T) {
 func TestChangesetOnlyTurnAndCancelledApply(t *testing.T) {
 	e := newMigEnv(t)
 	if _, _, err := e.q.CreateTurnLinked(queue.DefaultTeam, "", queue.Spec{Harness: "claude", FolderRef: migRef, Machine: migCon,
-		Isolate: true, Prompt: "hi"}, queue.Links{}, queue.Limits{}, nil); err != nil {
+		Isolate: true, Prompt: "hi"}, queue.Links{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	j, a := e.take(false)

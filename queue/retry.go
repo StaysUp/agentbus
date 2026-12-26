@@ -84,11 +84,6 @@ var DefaultRetry = RetryPolicy{First: time.Minute, Most: 8 * time.Minute, Tries:
 // Call it before use.
 func (q *Queue) SetRetry(p RetryPolicy) { q.retry = p }
 
-// ReadRetryLimitsWith sets how the queue reads the caps asked work is held
-// to (the policy's), when it continues such a turn. Without it, asked work
-// is not continued: a cap is never read as off.
-func (q *Queue) ReadRetryLimitsWith(r func() (Limits, error)) { q.retryLimits = r }
-
 // ReadRetryAgentWith sets how the queue reads the agent a continuing turn
 // runs on: its session's agent as it is then, as every turn of a session
 // runs on it. Without it, the continuing turn runs on the failed turn's
@@ -268,37 +263,25 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 	if later > 0 {
 		return ReasonContinued, nil
 	}
+	// A session archived since the turn was asked is not gone on with: what
+	// it holds goes once this turn ends (remove.go).
+	if archived, err := archivedSince(tx, j.Team, session, j.Spec.RecordSeq); err != nil {
+		return "", err
+	} else if archived {
+		return ReasonUnreachable, nil
+	}
 	var open int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM jobs WHERE team = ? AND state IN ('queued','taken','running')`, j.Team).Scan(&open); err != nil {
+	if err := tx.QueryRow(openJobsSQL, j.Team).Scan(&open); err != nil {
 		return "", fmt.Errorf("queue: count jobs: %w", err)
 	}
 	if open >= MaxQueued {
 		return ReasonUnreachable, nil
 	}
-	// Work an agent asked for is held to the cost cap as any turn it asks
-	// for is (CreateTurnLinked), read from the policy now: a tree that has
-	// spent its cap gets no more tries. A cap that cannot be read gives none.
-	if c := j.Links.Chain; c != nil && c.By != "" {
-		if q.retryLimits == nil {
-			return ReasonUnreachable, nil
-		}
-		lim, err := q.retryLimits()
-		if err != nil {
-			return ReasonUnreachable, nil
-		}
-		var le *LimitError
-		switch err := q.checkBudget(tx, j.Team, j.Tree, j.Links, &lim); {
-		case errors.As(err, &le), errors.Is(err, ErrBadState):
-			return ReasonUnreachable, nil
-		case err != nil:
-			return "", err
-		}
-	}
 	spec := j.Spec
 	// The session's agent as it is now: an agent edited since the failed
 	// turn was asked continues on its new harness, access and model, and
 	// one removed continues nothing. An agent that cannot be read gives no
-	// try, as a cap that cannot be read gives none.
+	// try.
 	if q.retryAgent != nil {
 		as, why, err := q.retryAgent(ids.SessionID(session), j.Spec)
 		if err != nil || why != "" {
@@ -307,6 +290,11 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 		// A model named for that turn is a name of its harness and access.
 		if as.Harness != spec.Harness || as.Access != spec.Access {
 			spec.Model = ""
+		}
+		// A turn on no saved agent keeps the box it asked with: no turn asks
+		// for a retry, so there is no asker to take it from (builtInBox).
+		if as.AgentID != "" {
+			spec.AgentBox = as.AgentBox
 		}
 		spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentModel, spec.AgentMode, spec.AgentHome = as.Harness, as.AgentID, as.Access, as.KeyEnv, as.AgentModel, as.AgentMode, as.AgentHome
 	}
@@ -322,15 +310,12 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 		return ReasonUnreachable, nil
 	}
 	spec.Session, spec.Prompt = ids.SessionID(session), ContinuePrompt
-	spec.AllowOnce = nil // allowed for that turn only
 	// The same tree and the same asker as the turn it continues, so lanes and
 	// caps read it as they read that turn; not the result it delivered, so it
 	// is never counted as a second delivery of it.
 	// It repeats the failed turn's message, so it keeps that message's id,
 	// and answers what that turn answered.
 	links := Links{Chain: j.Links.Chain, Retry: &Retry{Of: j.Turn, First: first, Try: try}, Message: j.Links.Message, Answers: j.Links.Answers}
-	sb, _ := json.Marshal(spec)
-	lb, _ := json.Marshal(stored(links))
 	specBytes, err := spec.asked().hashBytes()
 	if err != nil {
 		return "", err
@@ -344,18 +329,24 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 	if j.Tree != "" {
 		tree = j.Tree
 	}
-	// A turn of a revoked key's tree is not continued: it ends as it would
-	// with no tries left.
-	if err := live(tx, j.Team, linkParents(links)); errors.Is(err, ErrTreeRevoked) {
+	// It carries the key of the turn it continues (keyof.go), a name for the
+	// record, and its agent's, after the hash. With its agent's ended the turn
+	// is not continued: it ends as it would with no tries left (live.go).
+	if links.KeyID, links.KeyName, err = keyOf(tx, j.Team, links); err != nil {
+		return "", err
+	}
+	if spec.AgentKey, err = keyOfAgent(tx, spec); errors.Is(err, ErrNoAgentKey) {
 		return ReasonUnreachable, nil
 	} else if err != nil {
 		return "", err
 	}
-	// It carries the key of the turn it continues (keyof.go), after the hash.
-	if links.KeyID, links.KeyName, err = keyOf(tx, j.Team, links); err != nil {
+	if err := live(tx, j.Team, []string{spec.AgentKey}); errors.Is(err, ErrTreeRevoked) {
+		return ReasonUnreachable, nil
+	} else if err != nil {
 		return "", err
 	}
-	lb, _ = json.Marshal(stored(links))
+	sb, _ := json.Marshal(spec)
+	lb, _ := json.Marshal(stored(links))
 	at := nanos(now)
 	// The go-on turn acts for the owner the ended one did.
 	if _, err := tx.Exec(`INSERT INTO jobs(id, team, kind, state, request_hash, spec, links, turn, session, created, updated, tree, not_before, owner)

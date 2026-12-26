@@ -12,6 +12,7 @@ import (
 	"github.com/staysup/agentbus/adapter/openai"
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -427,6 +428,11 @@ func (codex) context(m json.RawMessage) ([]json.RawMessage, json.RawMessage) { r
 // withStanding: codex's context items come with each fresh request (build).
 func (codex) withStanding(h *history, _ request) *history { return h }
 
+// withoutRefused: codex's tools come with each request; its history announces none.
+func (codex) withoutRefused(msgs []json.RawMessage, _ gateway.Betas) ([]json.RawMessage, error) {
+	return msgs, nil
+}
+
 // withoutThinking: reasoning items stay as the vendor sent them. OpenAI
 // documents that the API drops a reasoning item that follows a changed
 // prefix, not that the request fails (the reasoning guide, read 2026-11-29),
@@ -510,6 +516,11 @@ func (chatCompletions) summaryIn(m json.RawMessage) (string, json.RawMessage, bo
 
 // withStanding: OpenCode's system message comes with a fresh request (build).
 func (chatCompletions) withStanding(h *history, _ request) *history { return h }
+
+// withoutRefused: OpenCode's tools come with each request; its history announces none.
+func (chatCompletions) withoutRefused(msgs []json.RawMessage, _ gateway.Betas) ([]json.RawMessage, error) {
+	return msgs, nil
+}
 
 // withoutThinking: reasoning fields stay as the vendor sent them. The Chat
 // Completions format has no documented rule that a changed prefix fails a

@@ -338,51 +338,25 @@ func TestTurnDiffAndApply(t *testing.T) {
 		t.Fatalf("a refused apply wrote a.txt: %q", read("a.txt"))
 	}
 
-	// Resolved, and applied by an agent's turn with its own token. Its mode
-	// decides (0.6.15): a Direct turn applies, here a copy its session did not
-	// make, so the Agents may apply switch must be on when it starts; a Copy
-	// turn never applies, whatever the switch says.
+	// Resolved, and applied by the person.
 	os.WriteFile(filepath.Join(folder, "a.txt"), []byte("one\nTWO\n"), 0o644)
-	os.WriteFile(perm, []byte("[agent_api]\napply = false\n"), 0o600)
-	dsess := e.newSession(t, t.TempDir(), false)
 	nextHold := func(session string) Started {
 		t.Helper()
 		os.Remove(filepath.Join(dir, "env-hold"))
 		return startTurn(t, e, `{"agent":"claude","session":"`+session+`","prompt":"hold"}`)
 	}
-	held := nextHold(dsess)
-	tok := tokenOf(t, dir, "hold")
 	ws := wsOfTurn(t, e, first.Turn)
-	if code, out := as(t, e, tok, "POST", "/api/v0/workspaces/"+ws+"/apply", `{"turn":"`+second.Turn+`"}`); code != 403 || !strings.Contains(out, "Agents may apply is off in Settings") {
-		t.Fatalf("apply switched off: %d %s", code, out)
-	}
-	// The person turns it on while the turn runs: that reaches the next turn,
-	// never the running one (O2.4).
-	os.WriteFile(perm, []byte("[agent_api]\napply = true\n"), 0o600)
-	if code, out := as(t, e, tok, "POST", "/api/v0/workspaces/"+ws+"/apply", `{"turn":"`+second.Turn+`"}`); code != 403 || !strings.Contains(out, "Agents may apply is off in Settings") {
-		t.Fatalf("apply switched on mid-turn reached the running turn: %d %s", code, out)
-	}
-	release(dir, "hold")
-	waitEnded(t, e, held.Turn)
-	os.Remove(filepath.Join(dir, "release-hold"))
-	// A turn of the copy's own session is a Copy turn: refused with the switch
-	// on. It keeps running, for the running-turn check below.
 	third := nextHold(first.Session)
-	if code, out := as(t, e, tokenOf(t, dir, "hold"), "POST", "/api/v0/workspaces/"+ws+"/apply", `{"turn":"`+second.Turn+`"}`); code != 403 || !strings.Contains(out, turnApplyWalled) {
-		t.Fatalf("a Copy turn's apply with the switch on: %d %s", code, out)
-	}
-	direct := nextHold(dsess)
-	tok = tokenOf(t, dir, "hold")
+	tokenOf(t, dir, "hold") // it runs
 	// apply is not in the workspace lane (it reads finished checkpoints and the
-	// folder, never the live copy), so a turn token applies an earlier turn's
-	// changes while a turn of the workspace runs, at once.
-	code, st = applyAs(t, e, tok, second.Turn)
+	// folder, never the live copy), so an earlier turn's changes are applied
+	// while a turn of the workspace runs, at once.
+	code, st = applyAs(t, e, token, second.Turn)
 	if code != 202 || st.State != "applied" || !slices.Equal(st.Files, []string{"a.txt"}) || read("a.txt") != "one\nthree\n" {
-		t.Fatalf("apply by a turn token: %d %+v, a.txt %q", code, st, read("a.txt"))
+		t.Fatalf("apply while a turn runs: %d %+v, a.txt %q", code, st, read("a.txt"))
 	}
-	if st.By == nil || st.By.Kind != "agent" || st.By.Session != dsess || st.By.Turn != direct.Turn ||
-		!slices.Equal(st.Turns, []string{second.Turn}) {
-		t.Fatalf("apply by a turn token: by %+v, turns %v", st.By, st.Turns)
+	if st.By == nil || st.By.Kind != "person" || !slices.Equal(st.Turns, []string{second.Turn}) {
+		t.Fatalf("apply while a turn runs: by %+v, turns %v", st.By, st.Turns)
 	}
 	// Each apply is in the record once, as turn.applied, and the diff
 	// reads it from there.
@@ -402,11 +376,11 @@ func TestTurnDiffAndApply(t *testing.T) {
 		return len(applied) >= 3
 	})
 	if len(applied) != 3 || applied[0].Result != "applied" || applied[1].Result != "refused" || len(applied[1].Conflicts) != 1 ||
-		applied[2].Result != "applied" || applied[2].By.Kind != "agent" {
+		applied[2].Result != "applied" || applied[2].By.Kind != "person" {
 		t.Fatalf("turn.applied events: %+v", applied)
 	}
-	if d := diffOf(t, e, second.Turn); d.Apply.State != "applied" || d.Apply.By == nil || d.Apply.By.Kind != "agent" {
-		t.Errorf("diff after the agent's apply: %+v", d.Apply)
+	if d := diffOf(t, e, second.Turn); d.Apply.State != "applied" || d.Apply.By == nil || d.Apply.By.Kind != "person" {
+		t.Errorf("diff after the apply: %+v", d.Apply)
 	}
 	// A running turn cannot be applied.
 	if code, out := as(t, e, token, "POST", "/api/v0/workspaces/"+ws+"/apply", `{"turn":"`+third.Turn+`"}`); code != 400 || !strings.Contains(out, applyNotEnded) {

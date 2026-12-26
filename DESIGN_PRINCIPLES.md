@@ -32,9 +32,12 @@ leaves the box: model calls, tools, delivery.
    checks it and records it.** Model calls pass the gateway, tools the tools
    edge, results delivery (a pull request, a push, a post, or Apply to a
    folder). Each edge applies its rules. How strongly an edge binds depends on
-   the box the agent runs in (principle 4). A policy says what each delivery
-   needs first: a check by another vendor, the person's yes, or nothing. A
-   check is bound to the version of the work it read.
+   the box the agent runs in (principle 4). A call is allowed or refused at
+   once: nothing waits for a person. "Ask me first" is a step in the work: an
+   agent whose key cannot send ends its turn with the draft, and the person's
+   yes is a new turn, under their own key, to an agent that may send. For code
+   the draft is a pull request. A check is bound to the version of the work it
+   read.
 8. **Secrets never reach the record.** No credential, header value or token is
    written to an event, a log or a file.
 27. **We build the promises; everything else we adopt.** The promises are ours
@@ -79,13 +82,20 @@ leaves the box: model calls, tools, delivery.
 26. **Record first, act later.** The first step for anything new that AgentBus
     sees (a vendor's side call, a changed tool, a machine fact) is to record it
     and show it. Acting on it, by refusing, asking or deciding, comes in a later
-    step, built on what the record shows.
+    step, built on what the record shows, and never blocks work that runs today
+    (principle 28).
+28. **A new limit never blocks work that runs today.** A new rule or permission
+    starts open wherever today is open. Narrowing is a separate, deliberate
+    step, decided from the record.
 
 ## How we decide and change things
 
 17. **References first.** Before designing a core piece, read how existing
     systems solved the same problem, and say in one line what we take and why
-    ours differs.
+    ours differs. References are also the drift check: a feature that goes
+    against how they solve the same problem is changed, or the difference is
+    justified in writing. They do not design the product; they show when we
+    drift.
 18. **Fix the root cause.** No defensive backstop on top of a root fix.
 19. **When one area keeps failing review, replace the mechanism.** If two review
     rounds in a row find new problems of the same shape, stop patching: find the

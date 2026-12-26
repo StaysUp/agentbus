@@ -1,7 +1,6 @@
 package queue
 
 import (
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,19 +24,15 @@ func onFor(t *testing.T, q *Queue, child Job, l Links) {
 	}
 }
 
-// testLimits are the caps as a person who changed nothing has them: no
-// cost cap, and since 0.6.11 no count caps.
-var testLimits = Limits{}
-
 func askTurn(q *Queue, l Links, key string) (Job, error) {
-	j, _, err := q.CreateTurnLinked(DefaultTeam, key, Spec{Harness: "claude", Folder: "/x", Isolate: true, Prompt: "hi"}, l, testLimits, nil)
+	j, _, err := q.CreateTurnLinked(DefaultTeam, key, Spec{Harness: "claude", Folder: "/x", Isolate: true, Prompt: "hi"}, l, nil)
 	return j, err
 }
 
 // The three count caps retired in 0.6.11 (his call, 2026-12-03): work deeper
 // than the old depth of 8, a turn past the old per-turn count, and a tree past
-// 1000 turns each run. Only the cost cap refuses (budget_test.go). An on's
-// limits as an older build stored them, with the counts, bind nothing either.
+// 1000 turns each run. The cost cap went in
+// 0.7.4, so no count and no cost refuses asked work.
 func TestRetiredCountLimitsRun(t *testing.T) {
 	q, _ := open(t)
 	if _, err := askTurn(q, asked("p", "t_1", "p", 9), ""); err != nil {
@@ -77,24 +72,6 @@ func TestRetiredCountLimitsRun(t *testing.T) {
 	if err := q.db.QueryRow(`SELECT COUNT(*) FROM jobs WHERE tree = 'p'`).Scan(&n); err != nil || n < 1001 {
 		t.Fatalf("the tree holds %d turns %v, want past 1000", n, err)
 	}
-	// An on's limits column written before 0.6.11, with the old counts at
-	// their tightest, is read with them left out.
-	old, err := limitsOf(sql.NullString{String: `{"max_depth":0,"max_per_turn":0,"max_per_tree":0}`, Valid: true})
-	if err != nil || old == nil || *old != (Limits{}) {
-		t.Fatalf("an older on's limits: %+v %v", old, err)
-	}
-	if _, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Isolate: true, Prompt: "hi"},
-		asked("p", "t_1", "p", 3), *old, nil); err != nil {
-		t.Fatalf("an ask under an older on's limits: %v", err)
-	}
-}
-
-func isLimit(err error, word string) bool {
-	var l *LimitError
-	// A limit names its line in the cockpit's Settings, never the
-	// permissions.toml settings.db replaced.
-	return errors.As(err, &l) && strings.Contains(l.Msg, word) && strings.Contains(l.Msg, "in Settings, Limits)") &&
-		!strings.Contains(l.Msg, "permissions.toml")
 }
 
 // SessionRoot names the tree a session was asked for in; a session the
@@ -129,7 +106,7 @@ func TestSessionChainIsTheFirstTurns(t *testing.T) {
 		t.Helper()
 		// A delivered result: another tree's chain, no asking turn (By empty).
 		if _, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Session: ids.SessionID(session), Harness: "claude", Folder: "/x", Prompt: "result"},
-			Links{Chain: &Chain{Root: root, Depth: depth}}, testLimits, nil); err != nil {
+			Links{Chain: &Chain{Root: root, Depth: depth}}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -5,34 +5,29 @@ package api
 import (
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/staysup/agentbus/agentrow"
 	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/event"
 
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
 
-// askModeEnv is an ask env with saved agents, ask_agent allowed, and three
-// agents: lead (direct), worker (copy) and careful (sandbox).
-func askModeEnv(t *testing.T) (e *env, dir string, lead, worker, careful SavedAgent) {
+// askModeEnv is an ask env with two saved agents: lead (direct) and worker
+// (copy).
+func askModeEnv(t *testing.T) (e *env, dir string, lead, worker SavedAgent) {
 	t.Helper()
-	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
-	if err := os.WriteFile(perm, []byte("allow = [\"ask_agent\"]\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	e, dir = askEnvWith(t, perm)
+	e, dir = askEnv(t)
 	withAgents(t, e)
-	lead = saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct"}`)
+	lead = saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
 	worker = saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Worker","harness":"claude","access":"subscription","mode":"copy"}`)
-	careful = saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Careful","harness":"claude","access":"subscription","mode":"sandbox"}`)
-	return e, dir, lead, worker, careful
+	return e, dir, lead, worker
 }
 
 func askModeCall(id int, agent ids.AgentID) string {
@@ -68,7 +63,7 @@ func jobMode(t *testing.T, e *env, turn string) (agent, turnMode string) {
 // follow-up turn in that session runs where it is, as before.
 func TestDirectAskOfACopyAgentGetsACopyWorkspace(t *testing.T) {
 	t.Parallel()
-	e, dir, lead, worker, _ := askModeEnv(t)
+	e, dir, lead, worker := askModeEnv(t)
 	root := e.firstTurn(t, t.TempDir(), string(lead.ID), "root", false)
 	tok := tokenOf(t, dir, "root")
 	home := workspaceOf(t, e, root.Session)
@@ -116,11 +111,10 @@ func TestDirectAskOfACopyAgentGetsACopyWorkspace(t *testing.T) {
 // An ask whose agent's mode is not narrower than the asker's workspace opens
 // in the asker's workspace, as before 0.6.15: a Copy turn asking a Copy
 // agent shares its copy, and a Copy turn asking a Direct agent too, where
-// the Direct agent runs in Copy mode, never wider. A Copy turn asking a
-// Sandbox agent gets a new Sandbox workspace.
+// the Direct agent runs in Copy mode, never wider.
 func TestAskOpensInTheAskersWorkspaceUnlessTheAgentIsNarrower(t *testing.T) {
 	t.Parallel()
-	e, dir, lead, worker, careful := askModeEnv(t)
+	e, dir, lead, worker := askModeEnv(t)
 	root := e.firstTurn(t, gitRepo(t), string(worker.ID), "root", true)
 	tok := tokenOf(t, dir, "root")
 	home := workspaceOf(t, e, root.Session)
@@ -144,39 +138,22 @@ func TestAskOpensInTheAskersWorkspaceUnlessTheAgentIsNarrower(t *testing.T) {
 	if w := workspaceOf(t, e, session); w.Asked {
 		t.Fatal("copy asks direct: a workspace was made")
 	}
-	turn, session = callAskAgent(t, e, tok, askModeCall(3, careful.ID))
-	// Made from the asker's copy as it is now, so the agent sees its work.
-	if w := workspaceOf(t, e, session); w.ID == home.ID || w.Mode != store.ModeSandbox || !w.Asked || w.FolderRef != home.FolderRef ||
-		w.From == nil || w.From.Workspace != home.ID || w.From.Checkpoint == "" {
-		t.Fatalf("copy asks sandbox: workspace %+v, want an asked sandbox made from %s", w, home.ID)
-	}
-	if agent, mode := jobMode(t, e, turn); agent != settings.ModeSandbox || mode != queue.ModeSandbox {
-		t.Fatalf("copy asks sandbox: %q in %q", agent, mode)
-	}
 }
 
 // An agent whose mode AgentBus does not know (a row edited by hand) is refused
 // before anything is made: no workspace, no session, no turn.
 func TestAskOfAnAgentWithAnUnknownModeMakesNothing(t *testing.T) {
 	t.Parallel()
-	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
-	if err := os.WriteFile(perm, []byte("allow = [\"ask_agent\"]\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	e, dir := askEnvWith(t, perm)
-	db, err := settings.OpenDB(filepath.Join(t.TempDir(), settings.DBFile), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
+	e, dir := askEnv(t)
 	odd := `{"id":"a_0123456789abcdef","name":"Odd","harness":"claude","access":"subscription","mode":"wide"}`
-	lead := `{"id":"a_1123456789abcdef","name":"Lead","harness":"claude","access":"subscription","mode":"direct"}`
-	for _, r := range []settings.AgentRow{{ID: "a_0123456789abcdef", Data: []byte(odd)}, {ID: "a_1123456789abcdef", Data: []byte(lead)}} {
-		if err := db.SetAgent(r, []string{r.ID}); err != nil {
+	lead := `{"id":"a_1123456789abcdef","name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none"}`
+	for id, data := range map[string]string{"a_0123456789abcdef": odd, "a_1123456789abcdef": lead} {
+		if _, err := e.q.AddAgent(id, []byte(data), policy.Spec{}, agentrow.Change{Keys: []string{id}}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if e.api.cfg.Agents, err = agents.Open(db, event.Owner{Kind: event.OwnerPerson, ID: ids.OwnerID(e.store.Owner())}, nil); err != nil {
+	var err error
+	if e.api.cfg.Agents, err = agents.Open(e.q, event.Owner{Kind: event.OwnerPerson, ID: ids.OwnerID(e.store.Owner())}, nil); err != nil {
 		t.Fatal(err)
 	}
 	e.firstTurn(t, t.TempDir(), "a_1123456789abcdef", "root", false)
@@ -201,7 +178,7 @@ func TestAskOfAnAgentWithAnUnknownModeMakesNothing(t *testing.T) {
 // wider one is refused, TestSessionMadeWithAgentHeldToItsMode).
 func TestANamedWorkspaceAndANarrowedOneAreTwoRequests(t *testing.T) {
 	t.Parallel()
-	e, dir, lead, worker, _ := askModeEnv(t)
+	e, dir, lead, worker := askModeEnv(t)
 	root := e.firstTurn(t, t.TempDir(), string(lead.ID), "root", true)
 	tok := tokenOf(t, dir, "root")
 	home := workspaceOf(t, e, root.Session)

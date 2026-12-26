@@ -85,7 +85,7 @@ func (a *API) namedAgentID(v ids.AgentID) (id ids.AgentID, msg string) {
 // first: the body, the agent, the folder, the session's plan (openSession
 // with a plan writes nothing), the turn token's tree rule, the shell checks.
 // Then one job write (queue.CreateOpeningTurn) checks the queue's refusals
-// (the key, the caps, a removed machine, a revoked key, a full queue) and
+// (the key, a removed machine, a revoked key, a full queue) and
 // only then, in its transaction, writes the opener's on and the plan
 // (recordPlan): the workspace, the session with its key turn/<scoped key>
 // (k.Scoped(), in a namespace no caller can send, as idempotencyKey excludes
@@ -137,6 +137,10 @@ func (a *API) firstTurn(w http.ResponseWriter, r *http.Request, body *TurnReques
 	if !ok {
 		return
 	}
+	// The agent is decided here, before the session is made.
+	if !who.decideTurn(a, w, "", named) {
+		return
+	}
 	ref, machine, status, msg, err := a.namedFolder(r, body.Folder, body.FolderRef, body.On)
 	if err != nil {
 		a.internal(w)
@@ -171,23 +175,23 @@ func (a *API) firstTurn(w http.ResponseWriter, r *http.Request, body *TurnReques
 		}
 	}
 	spec := queue.Spec{Prompt: body.Prompt, Model: body.Model, Session: ids.SessionID(body.Session),
-		Workspace: ids.WorkspaceID(wsp.ID), FolderRef: wsp.FolderRef, Folders: Places(wsp), Machine: wsp.Machine, Isolate: wsp.Sandbox, Mode: ModeOf(wsp), Fork: ForkOf(wsp), Asked: wsp.Asked}
+		Workspace: ids.WorkspaceID(wsp.ID), FolderRef: wsp.FolderRef, Folders: Places(wsp), Machine: wsp.Machine, Isolate: wsp.Sandbox, Fork: ForkOf(wsp), Asked: wsp.Asked}
 	// The agent's mode is checked by the job write (queue.ModeRefusal), after
 	// its key lookup: a retry of a key that made a turn gets that turn, even
 	// once the agent's mode has changed, and a new turn is held to it there.
-	spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentMode, spec.AgentHome = named.Harness, named.ID, named.Access, named.KeyEnv, named.Mode, named.Home
+	a.withAgent(&spec, named)
 	spec.TimeLimit = timeLimit
 	if spec.Model == "" {
 		spec.AgentModel = named.Model
 	}
-	job, created, err := a.cfg.Queue.CreateOpeningTurn(queue.DefaultTeam, k, spec, links, queueLimits(who.rules),
+	job, created, err := a.cfg.Queue.CreateOpeningTurn(queue.DefaultTeam, k, spec, links,
 		queue.Opening{Ons: plan.ons, Record: func() error {
 			if err := a.recordPlan(plan); err != nil || a.afterRecord == nil {
 				return err
 			}
 			return a.afterRecord()
 		}})
-	a.answerQueued(w, job, created, err)
+	a.answerQueued(w, r, job, created, err)
 }
 
 // sessionPlan is the session a one-call first turn opens, planned and not

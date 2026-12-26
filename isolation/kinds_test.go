@@ -43,7 +43,7 @@ func gitCmd(args ...string) *exec.Cmd {
 }
 
 // gitDo runs git in dir, failing the test on an error.
-func gitDo(t *testing.T, dir string, args ...string) {
+func gitDo(t testing.TB, dir string, args ...string) {
 	t.Helper()
 	base := []string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", "-c", "protocol.file.allow=always"}
 	if out, err := gitCmd(append(base, args...)...).CombinedOutput(); err != nil {

@@ -10,18 +10,11 @@ package settings
 // defaultPolicy is the policy of a person who changed nothing, written out
 // in full, so a change of fill() cannot change it.
 func defaultPolicy() Policy {
-	num := func(n int) *int { return &n }
-	cost := 0.0
-	off := false
+	putAway := DefaultPutAwayAfterMinutes
 	budget := DefaultHistoryBudget
 	return Policy{
-		Allow:      append([]string(nil), defaultAllow...),
-		Ask:        []string{},
-		Forbid:     append([]string{}, defaultForbid...),
 		HomeFiles:  []string{},
-		AgentAPI:   AgentAPI{Apply: &off},
-		Limits:     Limits{MaxCostUSDPerTree: &cost, MaxMinutesPerAgentTurn: num(DefaultAgentTurnMinutes)},
 		Context:    Context{HistoryBudget: &budget},
-		Workspaces: Workspaces{PutAwayAfterMinutes: num(30)},
+		Workspaces: Workspaces{PutAwayAfterMinutes: &putAway},
 	}
 }

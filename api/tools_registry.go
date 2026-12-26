@@ -8,7 +8,7 @@ package api
 //
 // toolSnap holds the served set, rebuilt whenever the registry changes and
 // read without a lock. The management routes (GET/POST/DELETE /api/v0/tools)
-// are control's own: a turn token cannot reach them.
+// are routes like any other; adding and removing one is at permissions.
 
 import (
 	"encoding/json"
@@ -113,6 +113,11 @@ func (a *API) rebuildTools() {
 // method — a GET only reads — not from any claim the tool makes about itself,
 // since nothing about a tool is trusted (his decision, DESIGN_0_6_tools.md #9).
 func (a *API) resolveServed(def toolreg.Tool) (servedTool, bool) {
+	if def.Run.Kind == toolreg.RunIntegration {
+		// An integration's tool: control calls its server (integrations.go).
+		// Its hints come from its kind in the package.
+		return servedTool{def: def, annot: integrationAnnotations(def.Run.IntegrationKind)}, true
+	}
 	if def.Run.Kind == toolreg.RunApp || def.Run.Kind == toolreg.RunCall {
 		// An app has no single route; it runs several (apps.go). A call tool
 		// names its route in each call (callapi.go). Neither is read-only: each
@@ -215,7 +220,7 @@ func toolRequestFrom(def toolreg.Tool, args map[string]any, own string) (method,
 	return run.Method, target, body, ""
 }
 
-// The management routes: control's own. A turn token cannot reach them.
+// The management routes. Adding and removing a tool is at permissions.
 
 // ToolSummary is one tool as the list carries it: facts only. The 0.6 rule is
 // that a list carries facts, not content, so the inputs schema and the run are
@@ -293,6 +298,10 @@ func (a *API) createTool(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if t.Run.Kind == toolreg.RunIntegration {
+		writeError(w, http.StatusBadRequest, "an integration's tools come from the integration: add it with POST /api/v0/integrations")
+		return
+	}
 	// An app's workflow is validated against the route table: the spec-aware
 	// half toolreg.Check cannot do (apps.go). A step's operation must exist, be
 	// callable by a turn token, and its fields and outputs must be real.
@@ -347,9 +356,12 @@ func (a *API) toolFailed(w http.ResponseWriter, err error) bool {
 		return true
 	}
 	var bad *toolreg.Invalid
+	var owned *toolreg.Owned
 	switch {
 	case err == nil:
 		return false
+	case errors.As(err, &owned):
+		writeError(w, http.StatusConflict, owned.Error())
 	case errors.As(err, &bad):
 		writeError(w, http.StatusBadRequest, bad.Why)
 	case errors.Is(err, toolreg.ErrExists):
@@ -358,6 +370,8 @@ func (a *API) toolFailed(w http.ResponseWriter, err error) bool {
 		writeError(w, http.StatusConflict, "too many tools; remove some first")
 	case errors.Is(err, toolreg.ErrNotFound):
 		writeError(w, http.StatusNotFound, noSuchTool)
+	case errors.Is(err, toolreg.ErrIntegration):
+		writeError(w, http.StatusConflict, "an integration's tool goes with its integration: DELETE /api/v0/integrations/{id}")
 	default:
 		a.internal(w)
 	}

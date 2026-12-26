@@ -181,7 +181,7 @@ func TestCreateTurnLinkedRecordsOnAtomically(t *testing.T) {
 	deliver := &Delivery{Session: parent.Session, Maker: Maker{Session: parent.Session, Turn: parent.Turn}}
 	link := asked(parent.Session, parent.Turn, parent.Session, 1)
 	spec := Spec{Harness: "claude", Folder: "/x", Isolate: true, Prompt: "hi"}
-	child, created, err := q.CreateTurnLinked(DefaultTeam, "k-atomic", spec, link, testLimits, deliver)
+	child, created, err := q.CreateTurnLinked(DefaultTeam, "k-atomic", spec, link, deliver)
 	if err != nil || !created {
 		t.Fatalf("create with delivery: created=%v %v", created, err)
 	}
@@ -193,7 +193,7 @@ func TestCreateTurnLinkedRecordsOnAtomically(t *testing.T) {
 		t.Fatalf("want one on watching %s for %s, got %+v", child.Turn, parent.Session, ons)
 	}
 	// A retry on the same key is the same turn and adds no second on.
-	if _, created2, err := q.CreateTurnLinked(DefaultTeam, "k-atomic", spec, link, testLimits, deliver); err != nil || created2 {
+	if _, created2, err := q.CreateTurnLinked(DefaultTeam, "k-atomic", spec, link, deliver); err != nil || created2 {
 		t.Fatalf("retry: created=%v %v, want the existing turn", created2, err)
 	}
 	if again, _ := q.ListOns(DefaultTeam); len(again) != 1 {
@@ -244,7 +244,7 @@ func TestDeliveryKeyAvoidsStandaloneOnCollision(t *testing.T) {
 	}
 	// A turn created with the SAME key and a delivery still records its own on.
 	link := asked(parent.Session, parent.Turn, parent.Session, 1)
-	child, created, err := q.CreateTurnLinked(DefaultTeam, "k", Spec{Harness: "claude", Folder: "/x", Isolate: true, Prompt: "hi"}, link, testLimits, &Delivery{Session: parent.Session, Maker: mk})
+	child, created, err := q.CreateTurnLinked(DefaultTeam, "k", Spec{Harness: "claude", Folder: "/x", Isolate: true, Prompt: "hi"}, link, &Delivery{Session: parent.Session, Maker: mk})
 	if err != nil || !created {
 		t.Fatalf("create with the same key: created=%v %v", created, err)
 	}
@@ -277,15 +277,15 @@ func TestDeliveryInRequestHash(t *testing.T) {
 	mk := Maker{Session: parent.Session, Turn: parent.Turn}
 	link := asked(parent.Session, parent.Turn, parent.Session, 1)
 	spec := Spec{Harness: "claude", Folder: "/x", Isolate: true, Prompt: "hi"}
-	if _, _, err := q.CreateTurnLinked(DefaultTeam, "k", spec, link, testLimits, &Delivery{Session: parent.Session, Maker: mk}); err != nil {
+	if _, _, err := q.CreateTurnLinked(DefaultTeam, "k", spec, link, &Delivery{Session: parent.Session, Maker: mk}); err != nil {
 		t.Fatal(err)
 	}
 	// Same key, a DIFFERENT destination: a changed field is a conflict.
-	if _, _, err := q.CreateTurnLinked(DefaultTeam, "k", spec, link, testLimits, &Delivery{Session: "s_other", Maker: mk}); !errors.Is(err, ErrKeyConflict) {
+	if _, _, err := q.CreateTurnLinked(DefaultTeam, "k", spec, link, &Delivery{Session: "s_other", Maker: mk}); !errors.Is(err, ErrKeyConflict) {
 		t.Fatalf("changed delivery: %v, want ErrKeyConflict", err)
 	}
 	// Same key, same destination: the existing turn, no conflict.
-	if _, created, err := q.CreateTurnLinked(DefaultTeam, "k", spec, link, testLimits, &Delivery{Session: parent.Session, Maker: mk}); err != nil || created {
+	if _, created, err := q.CreateTurnLinked(DefaultTeam, "k", spec, link, &Delivery{Session: parent.Session, Maker: mk}); err != nil || created {
 		t.Fatalf("same delivery retry: created=%v %v, want the existing turn", created, err)
 	}
 }
@@ -428,7 +428,7 @@ func TestOnMainTokenOverShellDeliversNothing(t *testing.T) {
 func TestOnSurvivesRestart(t *testing.T) {
 	c := &clock{t: time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)}
 	path := filepath.Join(t.TempDir(), "jobs.db")
-	q, err := Open(path, c.now, "own_0123456789abcdef")
+	q, err := openRooted(path, c.now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -455,7 +455,7 @@ func TestOnSurvivesRestart(t *testing.T) {
 	if err := q.Close(); err != nil { // control stops, before the on fired
 		t.Fatal(err)
 	}
-	q2, err := Open(path, c.now, "own_0123456789abcdef") // control starts again on the same store
+	q2, err := openRooted(path, c.now, "own_0123456789abcdef") // control starts again on the same store
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -766,7 +766,7 @@ func TestDeliveryStaysInTheAskersTree(t *testing.T) {
 	// The child asks for a grandchild and has its reply delivered to an empty
 	// session, in the same write.
 	grand, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Isolate: true, Prompt: "hi"},
-		asked(string(child.Session), child.Turn, parent.Session, 2), testLimits, &Delivery{Session: "s_empty_a", Maker: mk})
+		asked(string(child.Session), child.Turn, parent.Session, 2), &Delivery{Session: "s_empty_a", Maker: mk})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -779,7 +779,7 @@ func TestDeliveryStaysInTheAskersTree(t *testing.T) {
 	}
 	// And it watches its own session, delivering into another empty session.
 	read, last := endedRecord(t, q)
-	if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: string(child.Session)}, "s_empty_b", "", "", mk, &testLimits, last()); err != nil {
+	if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: string(child.Session)}, "s_empty_b", "", "", mk, last()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := q.End(r.ID, ca.ID, ca.Number, Finish{Status: Finished, Result: json.RawMessage(`{"session":"` + child.Session + `","state":"finished"}`)}); err != nil {
@@ -819,7 +819,7 @@ func TestDeliveryStaysInTheAskersTree(t *testing.T) {
 	// (jobs/tokens.go): its chain's.
 	for _, d := range delivered {
 		j, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Isolate: true, Prompt: "hi"},
-			asked(string(d.Session), d.Turn, d.Links.Chain.Root, d.Links.Chain.Depth+1), testLimits, nil)
+			asked(string(d.Session), d.Turn, d.Links.Chain.Root, d.Links.Chain.Depth+1), nil)
 		if err != nil || j.Tree != parent.Session {
 			t.Fatalf("an ask by a delivered turn: tree %q %v, want %s", j.Tree, err, parent.Session)
 		}

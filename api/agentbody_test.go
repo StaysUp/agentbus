@@ -12,7 +12,7 @@ import (
 )
 
 // The description takes the body of a new agent, and of an edit, exactly when
-// the service does: a create needs mode (one of direct, copy or sandbox), and
+// the service does: a create needs mode (direct or copy), and
 // an edit takes those three or keeps the agent's mode when mode is omitted,
 // empty or null.
 func TestOpenAPIAgentBodiesMatchTheService(t *testing.T) {
@@ -35,12 +35,17 @@ func TestOpenAPIAgentBodiesMatchTheService(t *testing.T) {
 		{"POST", `null`, http.StatusBadRequest, ""},
 		{"POST", `{"name":"Four","harness":"claude","access":"subscription","mode":"direct"}`, http.StatusCreated, "direct"},
 		{"POST", `{"name":"Five","harness":"claude","access":"subscription","mode":"copy"}`, http.StatusCreated, "copy"},
-		{"POST", `{"name":"Six","harness":"claude","access":"subscription","mode":"sandbox"}`, http.StatusCreated, "sandbox"},
+		{"POST", `{"name":"Six","harness":"claude","access":"subscription","mode":"sandbox"}`, http.StatusBadRequest, ""},
 		{"PUT", `{"name":"Lead","harness":"claude","access":"subscription"}`, http.StatusOK, "direct"},
 		{"PUT", `{"name":"Lead","harness":"claude","access":"subscription","mode":""}`, http.StatusOK, "direct"},
 		{"PUT", `{"name":"Lead","harness":"claude","access":"subscription","mode":null}`, http.StatusOK, "direct"},
 		{"PUT", `{"name":"Lead","harness":"claude","access":"subscription","mode":"admin"}`, http.StatusBadRequest, ""},
 		{"PUT", `{"name":"Lead","harness":"claude","access":"subscription","mode":"copy","extra":1}`, http.StatusBadRequest, ""},
+		{"POST", `{"name":"Seven","harness":"claude","access":"subscription","mode":"direct","box":"none"}`, http.StatusCreated, "direct"},
+		{"POST", `{"name":"Eight","harness":"claude","access":"subscription","mode":"direct","box":"open"}`, http.StatusBadRequest, ""},
+		{"PUT", `{"name":"Lead","harness":"claude","access":"subscription","box":"none"}`, http.StatusOK, "direct"},
+		{"PUT", `{"name":"Lead","harness":"claude","access":"subscription","box":null}`, http.StatusOK, "direct"},
+		{"PUT", `{"name":"Lead","harness":"claude","access":"subscription","box":""}`, http.StatusOK, "direct"},
 		{"PUT", `null`, http.StatusBadRequest, ""},
 		{"PUT", `{"name":"Lead","harness":"claude","access":"subscription","mode":"copy"}`, http.StatusOK, "copy"},
 	} {
@@ -87,7 +92,7 @@ func TestOpenAPIAgentBodiesMatchTheService(t *testing.T) {
 		t.Errorf("malformed POST: %d %s, want 400 naming mode as required", resp.StatusCode, raw)
 	}
 	resp, raw = do(t, e.req(t, "PUT", agent+"/"+string(saved.ID), strings.NewReader(`not json`)))
-	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(raw, "description and mode") {
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(raw, "description, mode and box") {
 		t.Errorf("malformed PUT: %d %s, want 400 keeping mode optional", resp.StatusCode, raw)
 	}
 }

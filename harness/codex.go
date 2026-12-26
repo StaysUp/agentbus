@@ -37,9 +37,6 @@ func (codex) Info() Info {
 			{Name: "subagents", Kept: true, Note: "Codex's own subagents are off, in every mode."},
 			{Name: "ChatGPT apps and plugins", Kept: true, Note: "Codex's ChatGPT apps and plugins are off, in every mode."},
 		},
-		// tool:edit picks its sandbox, workspace-write or read-only (Args):
-		// no tool to hold, so an ask runs it read-only, as forbid does.
-		ToolRules: []ToolRule{{Name: "edit"}},
 		// codex-cli 0.164.0 reads no OPENAI_BASE_URL: with only it set at a
 		// local listener, codex called api.openai.com, and with -c
 		// openai_base_url too every call went to the -c one (2026-12-01).
@@ -290,15 +287,10 @@ func (codex) WireAPI(w APIWire) (env, args []string) {
 	}
 }
 
-// Refuse: every setting of permissions.toml has a flag on codex, or the
-// gateway's guard, so nothing here refuses a turn before it starts. Read-only
-// turns retired in 0.6 (B12); a review runs like any turn, with the person's
-// own MCP servers loaded, not turned off.
+// Refuse: a walled turn whose folder codex may not edit (Edit: it holds a file of
+// AgentBus's own) does not start. Codex keeps edits off only with its own
+// read-only sandbox, which cannot start inside AgentBus's wall.
 func (codex) Refuse(t Turn) string {
-	// Codex keeps edits forbidden only with its own read-only sandbox, which
-	// cannot start inside AgentBus's wall (Args). A walled turn that may not
-	// edit (a Sandbox turn whose rules forbid tool:edit) is refused rather
-	// than run with edits it may not make.
 	if t.InWall && len(t.Writes.Edit) == 0 {
 		return codexWalledNoEdit
 	}
@@ -306,7 +298,7 @@ func (codex) Refuse(t Turn) string {
 }
 
 // codexWalledNoEdit is why a walled codex turn that may not edit is refused.
-const codexWalledNoEdit = "codex cannot keep edits forbidden inside AgentBus's wall: its own read-only sandbox cannot start there; allow tool:edit in Sandbox, or use claude, opencode or agy"
+const codexWalledNoEdit = "codex cannot run here: the folder holds AgentBus's own data folder, and codex cannot keep those files unedited inside AgentBus's wall; work in another folder, or use claude, opencode or agy"
 
 // OwnServers are the names of the mcp_servers of codex's own config.toml in
 // the home the turn runs in: $CODEX_HOME/config.toml, which a session's home
@@ -379,21 +371,20 @@ func (codex) Args(t Turn) []string {
 		// with the thread_id (codex-cli 0.164.0, 2026-11-05).
 		a = append(a, "--json")
 	}
-	// The sandbox is always named, so a turn gets the policy's edit rule
+	// The sandbox is always named, so a turn gets what it may edit
 	// and not codex's own default, which for `codex exec` is read-only
 	// (acceptance soak, 2026-11-06: every turn that could write but was
 	// named read-only could not). `codex exec resume` takes no --sandbox of
 	// its own. Given to exec before resume it reaches the resumed turn: the
 	// turn's recorded sandbox policy follows it (codex-cli 0.164.0,
 	// 2026-11-05).
-	// Temporary glue: mapping tool:edit to codex sandbox modes (danger-full-access vs read-only).
-	// workspace-write only with an edit rule: edit = "none", or a
+	// workspace-write only with an edit folder: a
 	// folder codex could not be kept out of the data folder's files
 	// in, runs read-only (Edit).
 	write := len(t.Writes.Edit) > 0
 	switch {
 	case t.InWall:
-		// Inside AgentBus's wall (a Copy or Sandbox turn) codex's own sandbox
+		// Inside AgentBus's wall codex's own sandbox
 		// cannot be built: every command would exit 71 (codex-cli 0.164.0,
 		// 2026-11-11). The wall is the boundary (codex-cli 0.167.0,
 		// 2026-11-28: re-check live). Codex's only edit check is that
@@ -411,10 +402,11 @@ func (codex) Args(t Turn) []string {
 	// The tool server, for this run only: a Streamable HTTP server whose
 	// bearer codex reads from its own environment (ToolsKeyEnv), so the key
 	// is in no argument (bearer_token_env_var, codex-cli 0.164.0,
-	// 2026-11-11, checked live).
+	// 2026-11-11, checked live). enabled: -c joins the person's own entry of the
+	// name, and one they switched off would switch ours off (2026-12-25).
 	if t.Tools != "" {
-		p := "mcp_servers." + t.ToolsName + "."
-		a = append(a, "-c", p+"url="+tomlString(t.Tools), "-c", p+"bearer_token_env_var="+tomlString(ToolsKeyEnv))
+		p := "mcp_servers." + ToolServer + "."
+		a = append(a, "-c", p+"url="+tomlString(t.Tools), "-c", p+"bearer_token_env_var="+tomlString(ToolsKeyEnv), "-c", p+"enabled=true")
 	}
 	// A turn that may write may also reach the network, as Claude Code
 	// can under typical settings: the person's decision, 2026-11-06. Per
@@ -422,12 +414,6 @@ func (codex) Args(t Turn) []string {
 	if write && !t.InWall {
 		a = append(a, codexNetwork()...)
 	}
-	// permissions.toml gives codex no flags. read_folders: codex's
-	// sandbox reads every folder already, in read-only and in
-	// workspace-write, and its --add-dir makes a folder writable, which
-	// read_folders never means (codex-cli 0.164.0, 2026-11-07, checked
-	// with codex sandbox). allow: codex has no per-command flag. forbid
-	// reaches codex through the gateway's guard (gateway/guard.go).
 	// Its own subagents are off on every turn, in every mode
 	// (Info.AlwaysOff): both of codex's multi-agent features off for this
 	// run. multi_agent is on by default, multi_agent_v2 off, and either

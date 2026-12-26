@@ -73,6 +73,9 @@ CREATE INDEX IF NOT EXISTS events_workspace ON events(json_extract(data, '$.work
 -- (resolvedWorkspace).
 CREATE INDEX IF NOT EXISTS events_turn_workspace ON events((COALESCE(NULLIF(json_extract(data, '$.workspace'), ''), session)), session, turn)
 	WHERE kind = 'turn.started';
+-- An integration's calls, in order (LastIntegrationCall).
+CREATE INDEX IF NOT EXISTS events_integration ON events(json_extract(data, '$.integration'), seq)
+	WHERE kind = 'integration.completed';
 -- A session's events of one kind, and a turn's: the turn list counts a turn's
 -- calls and numbers its turns through them without reading an event's row.
 -- Each ends in its equality columns, so the seq (the rowid) that follows
@@ -98,6 +101,13 @@ CREATE INDEX IF NOT EXISTS events_replies ON events(kind, session, turn, COALESC
 	json_extract(data, '$.usage.cache_write_5m_tokens'), json_extract(data, '$.usage.cache_write_1h_tokens'),
 	json_extract(data, '$.usage.cache_write_30m_tokens'), json_extract(data, '$.usage.cache_write_12h_tokens'),
 	json_extract(data, '$.usage.output_incomplete'), json_extract(data, '$.cost_usd'), json_extract(data, '$.cost_complete'))
+	WHERE kind = 'model.responded';
+-- Every field of a reply a cost is summed by (costsSQL), by the reply's time,
+-- so a week's cost reads that week's entries and no reply's row.
+CREATE INDEX IF NOT EXISTS events_costs ON events(kind, time, session, turn,
+	json_extract(data, '$.key_id'), json_extract(data, '$.agent_key_id'), json_extract(data, '$.to'),
+	json_extract(data, '$.model'), json_type(data, '$.usage'),
+	json_extract(data, '$.cost_usd'), json_extract(data, '$.cost_complete'))
 	WHERE kind = 'model.responded';
 -- A model call is one turn's: its first event claims its exchange here, in
 -- the same step as the event's write (appendIn), and an event of another
@@ -595,6 +605,11 @@ func (s *Store) AppendOnceAll(evs []event.Event) (stored []bool, err error) {
 // name. It is not stored.
 var ErrCallOfAnotherTurn = errors.New("store: the event names a model call of another turn")
 
+// ErrNeverStored: this event can never be stored, whatever the store's own
+// state: it cannot be written as JSON, or what the record holds of its turn's
+// origin cannot be read. Any other error of a write is the store's.
+var ErrNeverStored = errors.New("store: the event can never be stored")
+
 // claims says e claims its model call for its turn (call_turns).
 func claims(e event.Event) bool {
 	return e.Exchange != "" && (e.Kind == event.ModelRequested || e.Kind == event.ModelResponded)
@@ -649,13 +664,9 @@ func (s *Store) appendIn(x execer, e event.Event) (out event.Event, stored bool,
 	}
 	// Every event reaches the record through here, so no credential does
 	// (event.Event.Clean). The event handed back is the one stored.
-	e, err = e.Clean()
+	e, data, err := e.CleanJSON()
 	if err != nil {
-		return e, false, fmt.Errorf("store: encode %s: %w", e.Kind, err)
-	}
-	data, err := json.Marshal(e)
-	if err != nil {
-		return e, false, fmt.Errorf("store: encode %s: %w", e.Kind, err)
+		return e, false, fmt.Errorf("%w: encode %s: %w", ErrNeverStored, e.Kind, err)
 	}
 	res, err := x.Exec(`INSERT INTO events(seq, session, turn, kind, time, client, data)
 		VALUES(?, ?, ?, ?, ?, ?, ?)
@@ -779,33 +790,6 @@ func (s *Store) After(after int64, f Filter, limit int) ([]Record, error) {
 	return recs, err
 }
 
-// ApprovalEvents returns every approval.requested and approval.decided event in
-// the store, oldest first, decoded. Control derives the pending approvals from
-// them (a requested with no decided for the same approval id), from whichever
-// runner's gateway refused the command. Approvals are low-volume, like
-// plan.usage, so a scan by kind is enough.
-func (s *Store) ApprovalEvents() ([]event.Event, error) {
-	rows, err := s.r.Query(`SELECT data FROM events WHERE kind IN (?, ?) ORDER BY seq`,
-		string(event.ApprovalRequested), string(event.ApprovalDecided))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []event.Event
-	for rows.Next() {
-		var data []byte
-		if err := rows.Scan(&data); err != nil {
-			return nil, err
-		}
-		var e event.Event
-		if err := json.Unmarshal(data, &e); err != nil {
-			return nil, err
-		}
-		out = append(out, e)
-	}
-	return out, rows.Err()
-}
-
 // Page returns events with seq greater than after, oldest first: at most
 // limit of them, and no more event JSON than maxBytes unless the first event
 // alone is larger. more says whether further events match, so the next page
@@ -926,6 +910,59 @@ type Continuation struct {
 	// does not hold it, so a turn that would resume gets the earlier turns
 	// as text instead, where it is shown.
 	RanSinceResume bool
+	// CopyReplaced: a turn of the session, one that ran only a command
+	// included, ran in a copy of its workspace that was removed since
+	// (workspace.closed), and no turn that reached its model (reachedModel)
+	// has started after that, so no agent of the session was told. False for
+	// a session with no turn before the removal: it has no earlier work to be
+	// wrong about. Only control's record holds workspace.closed; a runner's
+	// never does.
+	CopyReplaced bool
+	// CopyReset: by the same rule, the copy the next turn runs in was reset by
+	// a discard (workspace.discarded). With CopyReplaced, the new copy was
+	// reset too; a discard before the close is not told, since the copy it
+	// reset is gone.
+	CopyReset bool
+}
+
+// reachedModel is, in SQL, that the turn of turn.started t ran a model that
+// read what the turn was given: the vendor accepted (2xx) a call of the
+// agent's own line, which carries the turn's notes. For a turn whose calls no
+// gateway saw, that its agent exited with no error. A turn that never got
+// that far told its agent nothing, so what it was to be told waits for the
+// next one.
+const reachedModel = `COALESCE(json_extract(t.data, '$.continuity'), '') <> 'none'
+	AND (EXISTS(SELECT 1 FROM events r WHERE r.session = t.session AND r.turn = t.turn AND r.kind = 'model.responded'
+			AND json_extract(r.data, '$.status') BETWEEN 200 AND 299 AND COALESCE(json_extract(r.data, '$.side'), 0) = 0)
+		OR (NOT EXISTS(SELECT 1 FROM events q WHERE q.session = t.session AND q.turn = t.turn AND q.kind = 'model.requested')
+			AND EXISTS(SELECT 1 FROM events d WHERE d.session = t.session AND d.turn = t.turn AND d.kind = 'run.ended'
+				AND json_extract(d.data, '$.exit_code') = 0)))`
+
+// copyEndsSQL reads, for session ?1, the latest close and the latest discard of
+// its workspace after its first turn, 0 for none. Each ended what the turns
+// before it did in the copy and nobody applied: a close removed the copy, a
+// discard reset it. A session's workspace never changes, so the first turn
+// names it. Both wait in the workspace's lane for the turns before them, and
+// their event is stored before a later turn can start, so the record's order
+// is the order they ran in. A discard's dropped_turns are not read: they leave
+// out a turn an update folded into its merge, whose work goes too.
+const copyEndsSQL = `SELECT COALESCE(MAX(CASE c.kind WHEN 'workspace.closed' THEN c.seq END), 0),
+		COALESCE(MAX(CASE c.kind WHEN 'workspace.discarded' THEN c.seq END), 0)
+	FROM events c, (SELECT t.seq AS seq, COALESCE(NULLIF(json_extract(t.data, '$.workspace'), ''), t.session) AS ws
+		FROM events t WHERE t.session = ?1 AND t.kind = 'turn.started' ORDER BY t.seq LIMIT 1) first
+	WHERE json_extract(c.data, '$.workspace') = first.ws AND c.kind IN ('workspace.closed', 'workspace.discarded') AND c.seq > first.seq`
+
+// lastToldSQL is the start of session ?1's latest turn that reached its model,
+// 0 for none: the latest turn that was told what there was to tell.
+const lastToldSQL = `SELECT COALESCE((SELECT t.seq FROM events t WHERE t.session = ?1 AND t.kind = 'turn.started' AND ` + reachedModel + `
+	ORDER BY t.seq DESC LIMIT 1), 0)`
+
+// copyEnds reads copyEndsSQL.
+func (s *Store) copyEnds(session string) (closed, discarded int64, err error) {
+	if err = s.r.QueryRow(copyEndsSQL, session).Scan(&closed, &discarded); err != nil {
+		err = fmt.Errorf("store: read session: %w", err)
+	}
+	return closed, discarded, err
 }
 
 // withModel passes over the events of a turn that ran no model (continuity
@@ -969,6 +1006,14 @@ func (s *Store) Continuation(id string) (Continuation, error) {
 			EXISTS(SELECT 1 FROM events t WHERE t.session = ?1 AND t.kind = 'turn.started'
 				AND json_extract(t.data, '$.continuity') = 'none'
 				AND t.seq > (SELECT seq FROM events WHERE session = ?1 AND kind = 'run.ended'
+					AND json_extract(data, '$.resume_id') IS NOT NULL ORDER BY seq DESC LIMIT 1))
+			OR EXISTS(SELECT 1 FROM events t WHERE t.session = ?1 AND t.kind = 'files.removed'
+				AND (json_extract(t.data, '$.removed.home') = 1 OR json_extract(t.data, '$.removed.home_gone') = 1)
+				AND COALESCE((SELECT json_extract(r.data, '$.session_home') FROM events r WHERE r.session = ?1 AND r.kind = 'run.started'
+					AND json_extract(r.data, '$.hold') = (SELECT json_extract(data, '$.hold') FROM events WHERE session = ?1 AND kind = 'run.ended'
+						AND json_extract(data, '$.resume_id') IS NOT NULL ORDER BY seq DESC LIMIT 1)
+					ORDER BY r.seq LIMIT 1), 0)
+				AND t.seq > (SELECT seq FROM events WHERE session = ?1 AND kind = 'run.ended'
 					AND json_extract(data, '$.resume_id') IS NOT NULL ORDER BY seq DESC LIMIT 1)),
 			COALESCE((SELECT json_extract(r.data, '$.own_login') FROM events r WHERE r.session = ?1 AND r.kind = 'run.started'
 				AND json_extract(r.data, '$.hold') = (SELECT json_extract(data, '$.hold') FROM events WHERE session = ?1 AND kind = 'run.ended'
@@ -989,6 +1034,17 @@ func (s *Store) Continuation(id string) (Continuation, error) {
 	c.Harness, c.Folder, c.FolderRef, c.ResumeID = agent.String, folder.String, folderRef.String, resume.String
 	c.AgentID, c.Access, c.KeyEnv, c.Model = ids.AgentID(agentID.String), access.String, keyEnv.String, model.String
 	c.ResumeAgentHome = ids.AgentID(resumeAgentHome)
+	closed, discarded, err := s.copyEnds(id)
+	if err != nil {
+		return c, err
+	}
+	if closed > 0 || discarded > 0 {
+		var told int64
+		if err := s.r.QueryRow(lastToldSQL, id).Scan(&told); err != nil {
+			return c, fmt.Errorf("store: read session: %w", err)
+		}
+		c.CopyReplaced, c.CopyReset = closed > told, discarded > max(told, closed)
+	}
 	holds, err := s.OpenHolds(s.Last())
 	if err != nil {
 		return c, err
@@ -1022,8 +1078,6 @@ func (s *Store) Made(session string) (bool, error) {
 // SessionHarness returns the harness of the session's own agent
 // (session.agent), such as claude, or shell for a command session: the
 // session row's agent (ownHarness). It is "" for a session with no agent.
-// Control shows it as the agent that asked for an approval, in place of the
-// shell tool the command came from.
 func (s *Store) SessionHarness(session string) (string, error) {
 	var id, h string
 	err := s.r.QueryRow(`SELECT COALESCE(json_extract(data, '$.agent_id'), ''), COALESCE(json_extract(data, '$.agent'), '')
@@ -1192,6 +1246,29 @@ func (s *Store) OpenHoldsOfTurn(turn string) ([]OpenHold, error) {
 		}
 		h.Hold = hold.String
 		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+// OpenTurns lists the turns of session's holds opened and not closed, one for
+// each hold: "" for a run.started that named no turn.
+func (s *Store) OpenTurns(session string) ([]string, error) {
+	rows, err := s.r.Query(`SELECT MAX(turn) FROM events
+		WHERE session = ? AND kind IN ('run.started', 'run.ended')
+		GROUP BY json_extract(data, '$.hold')
+		HAVING SUM(kind = 'run.started') > 0 AND SUM(kind = 'run.ended') = 0
+		ORDER BY MIN(seq)`, session)
+	if err != nil {
+		return nil, fmt.Errorf("store: read holds: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var turn sql.NullString
+		if err := rows.Scan(&turn); err != nil {
+			return nil, fmt.Errorf("store: read holds: %w", err)
+		}
+		out = append(out, turn.String)
 	}
 	return out, rows.Err()
 }

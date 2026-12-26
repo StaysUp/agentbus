@@ -14,12 +14,12 @@ import (
 	"testing"
 )
 
-// This build builds the Copy and Sandbox walls and no other.
+// This build builds the Copy wall and no other.
 func TestBuildsCopyOnly(t *testing.T) {
-	if !Builds(Copy) || !Builds(Sandbox) {
-		t.Fatal("Builds(copy) or Builds(sandbox) is false")
+	if !Builds(Copy) {
+		t.Fatal("Builds(copy) is false")
 	}
-	for _, l := range []string{"read_only", ""} {
+	for _, l := range []string{"read_only", "sandbox", ""} {
 		if Builds(l) {
 			t.Fatalf("Builds(%q)", l)
 		}
@@ -562,6 +562,33 @@ func TestEnvironKeepsTheRunnersTempForSrt(t *testing.T) {
 		}
 		if n != 1 {
 			t.Errorf("%s: the command has %d TMPDIRs: %q", srt.name, n, got)
+		}
+	}
+}
+
+// A turn in the person's folder as it is gets no wall when AgentBus's own
+// folders are inside that folder: the wall hides them, but the turn could
+// still write there.
+func TestNoWallOverAgentBussOwnFolders(t *testing.T) {
+	home := t.TempDir()
+	data, work := filepath.Join(home, "share", "agentbus"), filepath.Join(home, "work")
+	for _, d := range []string{data, work, filepath.Join(work, "copy"), filepath.Join(home, "code")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		dir       string
+		data, own []string
+		want      error
+	}{
+		{home, []string{data}, nil, ErrOverOwn},
+		{home, nil, []string{work}, ErrOverOwn},
+		{filepath.Join(home, "code"), []string{data}, []string{work}, nil},
+		{filepath.Join(work, "copy"), []string{data}, []string{work}, nil},
+	} {
+		if _, err := (Spec{Level: Copy, Dir: c.dir, Data: c.data, Own: c.own}).Settings(); !errors.Is(err, c.want) {
+			t.Errorf("a turn in %s with data %q, own %q: %v, want %v", c.dir, c.data, c.own, err, c.want)
 		}
 	}
 }

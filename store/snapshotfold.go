@@ -419,12 +419,15 @@ const (
 	wholeRange = `? = 0 AND seq <= ?`
 )
 
+// notActivity are the kinds of a session's events that are no activity of it.
+const notActivity = `('session.renamed', 'changes.previewed', 'session.archived', 'session.agent', 'session.status_changed', 'files.removed')`
+
 // activitySQL is each session's activity in a range: its bounds, turns and
 // latest client's seq. Every column it reads is in events_activity.
 const activitySQL = `SELECT session,
-			MIN(CASE WHEN kind NOT IN ('session.renamed', 'changes.previewed', 'session.archived', 'session.agent', 'session.status_changed') THEN time END), MIN(time),
-			MAX(CASE WHEN kind NOT IN ('session.renamed', 'changes.previewed', 'session.archived', 'session.agent', 'session.status_changed') THEN time END), MAX(time),
-			MAX(CASE WHEN kind NOT IN ('session.renamed', 'changes.previewed', 'session.archived', 'session.agent', 'session.status_changed') THEN seq END), MAX(seq),
+			MIN(CASE WHEN kind NOT IN ` + notActivity + ` THEN time END), MIN(time),
+			MAX(CASE WHEN kind NOT IN ` + notActivity + ` THEN time END), MAX(time),
+			MAX(CASE WHEN kind NOT IN ` + notActivity + ` THEN seq END), MAX(seq),
 			SUM(kind = 'turn.started'),
 			MAX(CASE WHEN client <> '' THEN seq END)
 		FROM events
@@ -501,8 +504,8 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 		}
 		return nil
 	}
-	// A rename, a stored preview, an archive or the session's agent is not
-	// activity: each leaves started and last as they were.
+	// A rename, a stored preview, an archive, what it removed or the session's
+	// agent is not activity: each leaves started and last as they were.
 	err := each(activitySQL, func(rows *sql.Rows) error {
 		var id string
 		var y sessionFold
@@ -736,16 +739,16 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 	}); err != nil {
 		return nil, err
 	}
-	// A workspace's mode: its latest workspace.created's sandbox and mode.
-	if err := each(`SELECT json_extract(data, '$.workspace'), COALESCE(json_extract(data, '$.sandbox'), 0), MAX(seq), COALESCE(json_extract(data, '$.mode'), '') FROM events
+	// A workspace's mode: its latest workspace.created's sandbox.
+	if err := each(`SELECT json_extract(data, '$.workspace'), COALESCE(json_extract(data, '$.sandbox'), 0), MAX(seq) FROM events
 		WHERE `+inRange+` AND kind = 'workspace.created' GROUP BY json_extract(data, '$.workspace')`, func(rows *sql.Rows) error {
-		var ws, mode string
+		var ws string
 		var sandbox int
 		var seq int64
-		if err := rows.Scan(&ws, &sandbox, &seq, &mode); err != nil {
+		if err := rows.Scan(&ws, &sandbox, &seq); err != nil {
 			return err
 		}
-		f.sandbox[ws] = atSeq[string]{seq, modeOf(sandbox != 0, mode)}
+		f.sandbox[ws] = atSeq[string]{seq, modeOf(sandbox != 0)}
 		return nil
 	}); err != nil {
 		return nil, err

@@ -13,11 +13,11 @@ import (
 	"time"
 )
 
-// askedEnv starts control and a runner of folder, saves a direct lead, a copy
-// worker and a sandbox checker, and has the fake agent's turn with prompt
-// "ask someone" call ask_agent for agent with prompt asked. Its reply goes to
+// askedEnv starts control and a runner of folder, saves a direct lead and a
+// copy worker, and has the fake agent's turn with prompt "ask someone" call
+// ask_agent for the worker with prompt asked. Its reply goes to
 // the file askedWork reads. more is set in the agent's environment first.
-func askedEnv(t *testing.T, folder, asked string, agent func(lead, worker, checker string) string, more ...string) (x *xproc, lead, worker, checker, out string) {
+func askedEnv(t *testing.T, folder, asked string, more ...string) (x *xproc, lead, worker, out string) {
 	t.Helper()
 	x = startServer(t, "claude")
 	save := func(name, mode string) string {
@@ -31,15 +31,15 @@ func askedEnv(t *testing.T, folder, asked string, agent func(lead, worker, check
 		}
 		return a.ID
 	}
-	lead, worker, checker = save("Lead", "direct"), save("Worker", "copy"), save("Checker", "sandbox")
+	lead, worker = save("Lead", "direct"), save("Worker", "copy")
 	out = filepath.Join(t.TempDir(), "mcp-out")
-	call, _ := json.Marshal(map[string]any{"name": "ask_agent", "arguments": map[string]any{"agent": agent(lead, worker, checker), "prompt": asked}})
+	call, _ := json.Marshal(map[string]any{"name": "ask_agent", "arguments": map[string]any{"agent": worker, "prompt": asked}})
 	x.setAgentEnv(more...)
 	x.setAgentEnv("ABTEST_FAKE_MCP_PROMPT=ask someone", "ABTEST_FAKE_MCP="+string(call), "ABTEST_FAKE_MCP_OUT="+out,
 		`ABTEST_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"asked-life"}`)
 	x.addRunner("far", folder)
 	waitWallReport(t, x, "far")
-	return x, lead, worker, checker, out
+	return x, lead, worker, out
 }
 
 // askedWork waits for the asker's ask_agent reply and answers the asked turn,
@@ -147,7 +147,7 @@ func (x *xproc) keptOrClosed(ws string) bool {
 func TestXProcAskedWorkspaceWithNoChangesIsPutAway(t *testing.T) {
 	t.Parallel()
 	folder := t.TempDir()
-	x, lead, worker, _, out := askedEnv(t, folder, "do the work", func(_, w, _ string) string { return w })
+	x, lead, worker, out := askedEnv(t, folder, "do the work")
 	fs := x.folders()
 	code, st := x.startTurnX(map[string]any{"agent": lead, "folder_ref": fs[0].Ref, "machine": fs[0].Machine, "prompt": "ask someone", "isolate": false})
 	if code/100 != 2 {
@@ -183,7 +183,7 @@ func TestXProcAskedWorkspaceWithNoChangesIsPutAway(t *testing.T) {
 func TestXProcAskedWorkspaceWithChangesStays(t *testing.T) {
 	t.Parallel()
 	folder := t.TempDir()
-	x, lead, _, _, out := askedEnv(t, folder, "do the work", func(_, w, _ string) string { return w },
+	x, lead, _, out := askedEnv(t, folder, "do the work",
 		"ABTEST_FAKE_WRITE=made.txt=worker", "ABTEST_FAKE_WRITE_PROMPT=do the work")
 	fs := x.folders()
 	if code, st := x.startTurnX(map[string]any{"agent": lead, "folder_ref": fs[0].Ref, "machine": fs[0].Machine, "prompt": "ask someone", "isolate": false}); code/100 != 2 {
@@ -210,7 +210,7 @@ func TestXProcStoppedAskIsPutAway(t *testing.T) {
 	t.Parallel()
 	folder := t.TempDir()
 	ran := filepath.Join(t.TempDir(), "ran")
-	x, lead, _, _, out := askedEnv(t, folder, "do the work", func(_, w, _ string) string { return w },
+	x, lead, _, out := askedEnv(t, folder, "do the work",
 		"ABTEST_FAKE_WAIT="+filepath.Join(t.TempDir(), "never"), "ABTEST_FAKE_WAIT_PROMPT=do the work",
 		"ABTEST_FAKE_FILES="+ran, "ABTEST_FAKE_FILES_PROMPT=do the work")
 	fs := x.folders()
@@ -229,129 +229,5 @@ func TestXProcStoppedAskIsPutAway(t *testing.T) {
 	}
 	if x.keptOrClosed(ws) {
 		t.Fatal("a stopped ask with nothing to apply was kept")
-	}
-}
-
-// A copy builder asks a sandbox checker. The checker runs in a sandbox
-// workspace made from the builder's copy as it was at the ask, so it sees the
-// builder's unapplied change, which the folder does not hold.
-func TestXProcSandboxAskSeesTheBuildersUnappliedWork(t *testing.T) {
-	t.Parallel()
-	folder := t.TempDir()
-	report := filepath.Join(t.TempDir(), "files.jsonl")
-	x, _, worker, _, out := askedEnv(t, folder, "look", func(_, _, c string) string { return c },
-		"ABTEST_FAKE_WRITE_FIRST=built.txt=builder", "ABTEST_FAKE_WRITE_PROMPT=ask someone",
-		"ABTEST_FAKE_FILES="+report, "ABTEST_FAKE_FILES_PROMPT=look")
-	fs := x.folders()
-	if code, st := x.startTurnX(map[string]any{"agent": worker, "folder_ref": fs[0].Ref, "machine": fs[0].Machine, "prompt": "ask someone", "mode": "copy"}); code/100 != 2 {
-		t.Fatalf("the builder's turn: %d %+v", code, st)
-	}
-	turn, _, ws := askedWork(t, out)
-	if w := x.askedWS(ws); w.Mode != "sandbox" || !w.Asked || w.From == nil {
-		t.Fatalf("the asked workspace: %+v, want an asked sandbox made from the builder's copy", w)
-	}
-	x.waitTurnEnd(turn, "completed")
-	if _, err := os.Stat(filepath.Join(folder, "built.txt")); err == nil {
-		t.Fatal("the builder's change reached the folder")
-	}
-	// Only the checker's turn reports what it found (ABTEST_FAKE_FILES_PROMPT).
-	b, err := os.ReadFile(report)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var s struct {
-		Files map[string]string `json:"files"`
-	}
-	if lines := strings.Split(strings.TrimSpace(string(b)), "\n"); len(lines) != 1 || json.Unmarshal([]byte(lines[0]), &s) != nil || s.Files["built.txt"] != "builder" {
-		t.Fatalf("the checker did not see the builder's change: %s", b)
-	}
-}
-
-// An asked sandbox workspace made from a copy (a fork) whose turn changed
-// files keeps its copy: unlike a fork a person makes, its work waits for a
-// discard, as any copy's does.
-func TestXProcAskedForkWithChangesStays(t *testing.T) {
-	t.Parallel()
-	folder := t.TempDir()
-	x, _, worker, _, out := askedEnv(t, folder, "look", func(_, _, c string) string { return c },
-		"ABTEST_FAKE_WRITE=checked.txt=checker", "ABTEST_FAKE_WRITE_PROMPT=look")
-	fs := x.folders()
-	if code, st := x.startTurnX(map[string]any{"agent": worker, "folder_ref": fs[0].Ref, "machine": fs[0].Machine, "prompt": "ask someone", "mode": "copy"}); code/100 != 2 {
-		t.Fatalf("the builder's turn: %d %+v", code, st)
-	}
-	turn, _, ws := askedWork(t, out)
-	if w := x.askedWS(ws); w.From == nil || !w.Asked {
-		t.Fatalf("the asked workspace: %+v, want an asked fork", w)
-	}
-	x.waitTurnEnd(turn, "completed")
-	if !x.keptOrClosed(ws) {
-		t.Fatal("an asked fork with changes was put away")
-	}
-}
-
-// A fork made for an ask does not need its source once it is made. A copy
-// builder asks a sandbox checker, whose turn changes nothing, so its copy is
-// put away. Then the builder's copy goes (applied and closed; a put-away
-// removes it the same way), or is discarded, which keeps the copy but not the
-// checkpoint the fork was made at. A later turn in the asked session still
-// runs, in a fresh copy of the folder: the applied work is there, the
-// discarded work is not.
-func TestXProcAskedForkRunsAfterItsSourceIsGone(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		name string
-		end  func(x *xproc, src string)
-		want string
-	}{
-		{"applied and closed", func(x *xproc, src string) {
-			if e := x.act(src, "apply", map[string]any{}); e.Applied == nil || e.Applied.Result != "applied" {
-				t.Fatalf("apply the builder's work: %+v", e)
-			}
-			x.closeWorkspace(src)
-		}, "builder"},
-		{"discarded", func(x *xproc, src string) {
-			if e := x.act(src, "discard", map[string]any{}); e.Kind == "" {
-				t.Fatalf("discard the builder's work: %+v", e)
-			}
-		}, ""},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			folder := t.TempDir()
-			report := filepath.Join(t.TempDir(), "files.jsonl")
-			x, _, worker, checker, out := askedEnv(t, folder, "look", func(_, _, c string) string { return c },
-				"ABTEST_FAKE_WRITE_FIRST=built.txt=builder", "ABTEST_FAKE_WRITE_PROMPT=ask someone",
-				"ABTEST_FAKE_FILES="+report, "ABTEST_FAKE_FILES_PROMPT=again")
-			fs := x.folders()
-			if code, st := x.startTurnX(map[string]any{"agent": worker, "folder_ref": fs[0].Ref, "machine": fs[0].Machine, "prompt": "ask someone", "mode": "copy"}); code/100 != 2 {
-				t.Fatalf("the builder's turn: %d %+v", code, st)
-			}
-			turn, session, ws := askedWork(t, out)
-			w := x.askedWS(ws)
-			if w.From == nil {
-				t.Fatalf("the asked workspace: %+v, want a fork", w)
-			}
-			src := w.From.Workspace
-			x.waitTurnEnd(turn, "completed")
-			if x.keptOrClosed(ws) {
-				t.Fatal("the checker's fork with nothing to apply was kept")
-			}
-			c.end(x, src)
-
-			code, again := x.startTurnX(map[string]any{"session": session, "agent": checker, "prompt": "again"})
-			if code/100 != 2 {
-				t.Fatalf("a later turn in the asked session: %d %+v", code, again)
-			}
-			x.waitTurnEnd(again.Turn, "completed")
-			b, err := os.ReadFile(report)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var seen struct {
-				Files map[string]string `json:"files"`
-			}
-			if json.Unmarshal([]byte(strings.TrimSpace(string(b))), &seen) != nil || seen.Files["built.txt"] != c.want {
-				t.Fatalf("the later turn saw built.txt = %q, want %q: %s", seen.Files["built.txt"], c.want, b)
-			}
-		})
 	}
 }

@@ -18,13 +18,12 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
-	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
 )
 
 // WorkspaceFromRequest is the from of POST /api/v0/workspaces.
 type WorkspaceFromRequest struct {
-	Workspace  string `json:"workspace,omitempty" doc:"The workspace whose copy the new one is made from (ws_ and 16 hex digits). It must work in a copy (mode copy or sandbox) and not be closed. Required with checkpoint; without checkpoint, absent or your own turn's workspace."`
+	Workspace  string `json:"workspace,omitempty" doc:"The workspace whose copy the new one is made from (ws_ and 16 hex digits). It must work in a copy (mode copy) and not be closed. Required with checkpoint; without checkpoint, absent or your own turn's workspace."`
 	Checkpoint string `json:"checkpoint,omitempty" doc:"The checkpoint of that copy the new copy starts from: base (the copy as it was first made), or a turn of that workspace that changed files. 1 to 128 characters of A-Z, a-z, 0-9 and . _ -. Absent, for an agent's turn token only: AgentBus records your own turn's copy as it is now, inside this call, and the new copy starts from that (the call waits for your turn's runner, up to 30 seconds). Your workspace working in its folder as it is (mode direct) has no copy to record: the new workspace then works in the same folders as they are."`
 }
 
@@ -41,13 +40,13 @@ func checkpointOK(name string) bool {
 const (
 	badFrom          = "from must be an object with workspace (ws_...) and checkpoint (base, or a turn of that workspace that changed files)"
 	fromWithFolders  = "send from, or folder, folder_ref or folders, not both: a workspace made from another's copy has that workspace's folders"
-	fromDirect       = "a workspace made from another's copy works in a copy: mode must be copy or sandbox, or left out"
+	fromDirect       = "a workspace made from another's copy works in a copy: mode must be copy, or left out"
 	fromMode         = "a workspace made from another's copy has that workspace's mode: leave mode out, or send that mode"
 	fromNoWorkspace  = "from names no workspace"
 	fromNotCopy      = "from names a workspace that works in its folder as it is, so it has no copy to make one from"
 	fromClosed       = "from names a workspace that is closed, so it has no copy to make one from"
 	fromMachine      = "machine must be the machine of the workspace named in from, or left out"
-	fromOutsideReach = "a turn token makes a workspace only from a workspace in its authority"
+	fromOutsideReach = "a turn that works in a copy makes a workspace only from its own workspace and those its session made"
 	fromConflict     = "idempotency_key already made a workspace with other fields; send a new key"
 	fromNowTurns     = "from with no checkpoint records your own turn's copy as it is now, so only an agent's turn token may send it"
 	fromNowOwn       = "from with no checkpoint records your own turn's copy: name no workspace, or your own"
@@ -97,15 +96,14 @@ func (a *API) createForkWorkspace(w http.ResponseWriter, r *http.Request, body W
 		f.Workspace = string(own)
 	}
 	src := ids.WorkspaceID(f.Workspace)
-	// The new copy holds the source's files, so making it reads the source:
-	// a turn token may make one only from a workspace it may read.
-	may, err := c.May(run.ActRead, run.InWorkspace(src))
-	if err != nil {
-		a.internal(w)
+	// The new copy holds the source's files, so making it reads the source,
+	// and every session's work in it: the caller's policy decides
+	// getWorkspace on each of its sessions.
+	if !a.decideWorkspace(w, c, "getWorkspace", src) {
 		return
 	}
-	if !may {
-		writeError(w, http.StatusForbidden, fromOutsideReach)
+	// A turn takes files into its own work, so from a copy it works in.
+	if !a.mayWorkIn(w, c, src, fromOutsideReach) {
 		return
 	}
 	maker := c.origin()
@@ -208,10 +206,6 @@ func (a *API) checkpointNow(w http.ResponseWriter, r *http.Request, turn string)
 			a.internal(w)
 			return "", false
 		case done && why != "":
-			if a.revoked(r) {
-				writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
-				return "", false
-			}
 			if why == queue.ErrTurnNotRunning.Error() {
 				why = fromNowStopped
 			}
@@ -222,19 +216,8 @@ func (a *API) checkpointNow(w http.ResponseWriter, r *http.Request, turn string)
 		}
 		select {
 		case <-r.Context().Done():
-			if a.revoked(r) {
-				writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
-			}
 			return "", false
 		case <-deadline.C:
-			if ref := callerRef(r); a.cfg.Keys != nil && ref != "" {
-				if err := a.cfg.Keys.Live(queue.DefaultTeam, ref); writeRevoked(w, err) {
-					return "", false
-				} else if err != nil {
-					a.internal(w)
-					return "", false
-				}
-			}
 			writeError(w, http.StatusGatewayTimeout, fromNowSlow)
 			return "", false
 		case <-tick.C:

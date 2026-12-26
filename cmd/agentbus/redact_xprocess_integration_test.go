@@ -5,7 +5,6 @@ package main
 import (
 	"bufio"
 	"encoding/json"
-	"github.com/staysup/agentbus/tokenshape"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/staysup/agentbus/tokenshape"
 )
 
 // A vendor that refuses a call and quotes the key it was sent, across

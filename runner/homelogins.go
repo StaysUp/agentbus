@@ -111,7 +111,9 @@ func (r *Runner) probeHomes(ctx context.Context) []queue.HomeLogin {
 // (probeNow), and beats after each probe.
 func (r *Runner) homesLoop(ctx context.Context) {
 	r.every(ctx, r.homeKick, func() {
+		r.homesMu.RLock() // no home is removed while a tool runs in it
 		ls := r.probeHomes(ctx)
+		r.homesMu.RUnlock()
 		if ctx.Err() != nil {
 			return
 		}

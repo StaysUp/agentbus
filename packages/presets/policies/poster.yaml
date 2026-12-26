@@ -1,0 +1,25 @@
+package: poster
+kind: policy
+version: 2
+title: Poster
+description: |-
+  Posts through the integration you name.
+
+  Reads and writes, and sends only through the integration named in
+  integration, such as Integration::browseros. Deletes nothing, sends nothing
+  anywhere else, and has no permissions. Nothing decides by this package yet.
+inputs:
+  type: object
+  properties:
+    integration:
+      type: string
+      description: The integration it may send through, such as Integration::browseros.
+  required: [integration]
+spec:
+  allow:
+    - action: read
+    - action: write
+    - action: send
+      on: $inputs.integration
+  forbid:
+    - action: permissions

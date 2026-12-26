@@ -2,6 +2,8 @@ package queue
 
 import (
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -29,7 +31,7 @@ func TestWorkspaceHeadUsesItsIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	all := strings.Join(plan, " | ")
-	if n := strings.Count(all, "USING INDEX jobs_workspace (team=? AND <expr>=? AND kind=?)"); n != 4 {
+	if n := strings.Count(all, "USING INDEX jobs_workspace (team=? AND <expr>=? AND kind=?)"); n != 4 || len(scansOf(all, workspaceHeadSQL, "jobs")) > 0 {
 		t.Errorf("%d of the four parts search jobs_workspace:\n%s", n, all)
 	}
 }
@@ -93,7 +95,8 @@ func TestNeverStartedUsesItsIndex(t *testing.T) {
 		plan = append(plan, detail)
 	}
 	all := strings.Join(plan, " | ")
-	if !strings.Contains(all, "SEARCH jobs USING INDEX jobs_ended_created (team=? AND created>?)") || strings.Contains(all, "TEMP B-TREE") {
+	if !strings.Contains(all, "SEARCH jobs USING INDEX jobs_ended_created (team=? AND created>?)") || strings.Contains(all, "TEMP B-TREE") ||
+		len(scansOf(all, neverStartedSQL(neverStartedWhere+` AND created >= ?`), "jobs")) > 0 {
 		t.Fatalf("plan %q: want a search of jobs_ended_created from the page's time, in order", all)
 	}
 }
@@ -164,7 +167,7 @@ func TestTurnListQueueReadsUseTheirIndexes(t *testing.T) {
 		}
 		all := strings.Join(plan, " | ")
 		t.Logf("%s: %s", c.name, all)
-		if !strings.HasPrefix(all, c.want) || strings.Contains(all, "jobs_message") || strings.Contains(all, "SCAN jobs") {
+		if !strings.HasPrefix(all, c.want) || strings.Contains(all, "jobs_message") || len(scansOf(all, c.query, "jobs")) > 0 {
 			t.Errorf("%s: plan %q, want it to start with %q and read no other index of jobs", c.name, all, c.want)
 		}
 	}
@@ -194,7 +197,86 @@ func TestEndClosedUsesItsIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	all := strings.Join(plan, " | ")
-	if !strings.Contains(all, "SEARCH jobs USING INDEX jobs_queue (team=? AND state=?)") || strings.Contains(all, "SCAN jobs") {
+	if !strings.Contains(all, "SEARCH jobs USING INDEX jobs_queue (team=? AND state=?)") || len(scansOf(all, endClosedSQL, "jobs")) > 0 {
 		t.Errorf("plan %q, want a search of jobs_queue and no scan of jobs", all)
+	}
+}
+
+// notAliases are words that may follow a table's name in a query and are no
+// alias of it.
+var notAliases = map[string]bool{"where": true, "from": true, "on": true, "join": true, "left": true, "inner": true, "cross": true,
+	"natural": true, "using": true, "set": true, "order": true, "group": true, "limit": true, "union": true,
+	"indexed": true, "not": true, "as": true, "values": true, "returning": true, "default": true}
+
+var tableAlias = regexp.MustCompile(`(?i)\b(?:from|join|update|into)\s+([a-z_][a-z0-9_]*)(?:\s+(?:as\s+)?([a-z_][a-z0-9_]*))?|,\s*([a-z_][a-z0-9_]*)\s+([a-z_][a-z0-9_]*)\b`)
+
+// aliasesOf are the names table goes by in query: its own and each alias.
+// SQLite prints a table by its alias in a plan (SCAN j, not SCAN jobs), so a
+// check for a scan of jobs must name every alias. shared are the aliases
+// another table of the query also goes by (runners o beside jobs o): a plan
+// does not say which table such a line reads, so a caller checks them its
+// own way.
+func aliasesOf(query, table string) (own, shared []string) {
+	names := map[string]map[string]bool{} // alias -> the tables it names
+	for _, m := range tableAlias.FindAllStringSubmatch(query, -1) {
+		t, a := strings.ToLower(m[1]), strings.ToLower(m[2])
+		if t == "" {
+			t, a = strings.ToLower(m[3]), strings.ToLower(m[4])
+		}
+		if notAliases[a] || a == "" {
+			a = t
+		}
+		if names[a] == nil {
+			names[a] = map[string]bool{}
+		}
+		names[a][t] = true
+	}
+	for a, ts := range names {
+		if !ts[table] {
+			continue
+		}
+		if len(ts) > 1 {
+			shared = append(shared, a)
+		} else {
+			own = append(own, a)
+		}
+	}
+	slices.Sort(own)
+	slices.Sort(shared)
+	if !slices.Contains(own, table) && !slices.Contains(shared, table) {
+		own = append(own, table)
+	}
+	return own, shared
+}
+
+// scansOf are the steps of plan (lines, or joined with " | ") that scan
+// table, by any of its own names in query (aliasesOf): a full scan, through
+// an index or not.
+func scansOf(plan, query, table string) []string {
+	own, _ := aliasesOf(query, table)
+	var out []string
+	for _, step := range strings.FieldsFunc(strings.ReplaceAll(plan, " | ", "\n"), func(r rune) bool { return r == '\n' }) {
+		step = strings.TrimSpace(step)
+		for _, a := range own {
+			if step == "SCAN "+a || strings.HasPrefix(step, "SCAN "+a+" ") {
+				out = append(out, step)
+			}
+		}
+	}
+	return out
+}
+
+// The alias check finds what a check for SCAN jobs missed, and leaves an
+// alias two tables share to its caller.
+func TestScansOfNamesEveryAlias(t *testing.T) {
+	q := `SELECT 1 FROM jobs j JOIN attempts a ON a.job = j.id WHERE EXISTS (SELECT 1 FROM jobs AS lb, runners o WHERE lb.x = 1)
+		AND NOT EXISTS (SELECT 1 FROM jobs o WHERE o.id = j.id) AND EXISTS (SELECT 1 FROM jobs WHERE id = 1)`
+	own, shared := aliasesOf(q, "jobs")
+	if !slices.Equal(own, []string{"j", "jobs", "lb"}) || !slices.Equal(shared, []string{"o"}) {
+		t.Fatalf("aliases of jobs: own %v shared %v", own, shared)
+	}
+	plan := "SCAN j | SEARCH a USING INDEX attempts_job (job=?) | SCAN lb USING COVERING INDEX jobs_queue | SCAN o | SCAN jobs | SCAN json_each VIRTUAL TABLE INDEX 1:"
+	if got := scansOf(plan, q, "jobs"); !slices.Equal(got, []string{"SCAN j", "SCAN lb USING COVERING INDEX jobs_queue", "SCAN jobs"}) {
+		t.Fatalf("scans of jobs: %q", got)
 	}
 }

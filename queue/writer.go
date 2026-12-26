@@ -55,6 +55,14 @@ func (w *writer) Begin() (*sql.Tx, error) {
 	return w.db.Begin()
 }
 
+// Prepare prepares a statement on the connection. Never call it inside a
+// transaction: it waits for the connection the transaction holds.
+func (w *writer) Prepare(query string) (*sql.Stmt, error) {
+	w.gate.lock()
+	defer w.gate.unlock()
+	return w.db.Prepare(query)
+}
+
 func (w *writer) Close() error { return w.db.Close() }
 
 // fifo is a lock granted in the order it was asked for. sync.Mutex is not:

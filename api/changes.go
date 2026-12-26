@@ -71,7 +71,7 @@ func (a *API) workspaceChanges(w http.ResponseWriter, r *http.Request, id string
 		return
 	}
 	// Validate the id is a real workspace, so a session id (or any other) cannot
-	// probe a workspace's copy; the sandbox mode comes from the same record.
+	// probe a workspace's copy; the mode comes from the same record.
 	ws := ids.WorkspaceID(id)
 	wsp, found, err := a.cfg.Store.Workspace(ws)
 	if err != nil {
@@ -132,13 +132,9 @@ func (a *API) workspaceChanges(w http.ResponseWriter, r *http.Request, id string
 	defer cancel()
 	leave, ok := a.previews.enter(ctx, id)
 	if !ok {
-		// Timed out waiting for the gate, revoked in flight, or the client
-		// went away.
-		switch {
-		case ctx.Err() == context.DeadlineExceeded:
+		// Timed out waiting for the gate, or the client went away.
+		if ctx.Err() == context.DeadlineExceeded {
 			writeError(w, http.StatusGatewayTimeout, changesSlow)
-		case a.revoked(r):
-			writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
 		}
 		return
 	}
@@ -241,7 +237,7 @@ func (a *API) runPreview(w http.ResponseWriter, r *http.Request, id string, ws i
 	job, turn, applies, err := a.cfg.Queue.PreviewBy(queue.DefaultTeam, ws, callerOf(r).actor())
 	out.Turn = turn
 	switch {
-	case writeRevoked(w, err):
+	case a.writeKeyEnded(w, r, err):
 		return
 	case errors.Is(err, queue.ErrNotFound):
 		a.changesWithoutQueue(w, id, sandbox)
@@ -263,7 +259,7 @@ func (a *API) runPreview(w http.ResponseWriter, r *http.Request, id string, ws i
 		return
 	case errors.Is(err, queue.ErrNoCopyYet):
 		// The first turn has not recorded its copy yet. The workspace's sandbox
-		// is the one switch: a sandbox workspace is isolated while its first turn
+		// is the one switch: a copy workspace is isolated while its first turn
 		// runs (the copy is coming), a direct one is not (his rule, 2026-11-21).
 		if !sandbox {
 			out.Isolated, out.Why = false, changesNotIsolated
@@ -311,10 +307,7 @@ func (a *API) runPreview(w http.ResponseWriter, r *http.Request, id string, ws i
 		_, _ = a.cfg.Queue.Cancel(queue.DefaultTeam, job.ID)
 		switch {
 		case errors.Is(r.Context().Err(), context.Canceled):
-			if a.revoked(r) {
-				writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
-			}
-			// Otherwise the client went away; there is nothing to answer.
+			// The client went away; there is nothing to answer.
 		case err != nil && !errors.Is(err, context.DeadlineExceeded):
 			a.internal(w)
 		default:
@@ -442,7 +435,7 @@ func (a *API) requireSession(w http.ResponseWriter, session string) (ids.Workspa
 // changesWithoutQueue answers for a workspace the queue holds no copy row for
 // yet: before its first turn ends, or one that works in the folder as it is (a
 // hook or gateway workspace). The workspace's sandbox is the one switch -- a
-// sandbox workspace is isolated with nothing unapplied yet, a direct one is not
+// Copy workspace is isolated with nothing unapplied yet, a direct one is not
 // -- so the route reads ws.Sandbox (his rule, 2026-11-21). The caller
 // validated the workspace exists.
 func (a *API) changesWithoutQueue(w http.ResponseWriter, ws string, sandbox bool) {

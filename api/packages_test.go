@@ -6,35 +6,43 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/event"
-	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/packages"
-	"github.com/staysup/agentbus/settings"
 )
 
-// withPackages gives e's API the fixture registry's packages, and a saved
-// agents store whose settings database the test can read.
-func withPackages(t *testing.T, e *env) *settings.DB {
+// withPackages gives e's API the fixture registry's packages, and the saved
+// agents of its queue.
+func withPackages(t *testing.T, e *env) {
 	t.Helper()
 	set, err := packages.Load(os.DirFS("../packages/testdata/registry"), packages.SourceBuiltin)
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.api.cfg.Packages = set
-	db, err := settings.OpenDB(filepath.Join(t.TempDir(), settings.DBFile), nil)
-	if err != nil {
+	withAgents(t, e)
+}
+
+// lastAgentChange is the record's newest settings.changed, with what the queue
+// owes the record written first, as control does.
+func lastAgentChange(t *testing.T, e *env) event.Event {
+	t.Helper()
+	if _, err := jobs.RecordDue(e.q, e.store, nil); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
-	if e.api.cfg.Agents, err = agents.Open(db, event.Owner{Kind: event.OwnerPerson, ID: ids.OwnerID(e.store.Owner())}, nil); err != nil {
-		t.Fatal(err)
+	evs := kindEvents(t, e, event.SettingsChanged)
+	if len(evs) == 0 {
+		t.Fatal("no settings.changed in the record")
 	}
-	return db
+	ev := evs[len(evs)-1]
+	if ev.Setting != "agents" || ev.By == nil {
+		t.Fatalf("the change's event: %+v, want one of agents that says who", ev)
+	}
+	return ev
 }
 
 func readJSON(t *testing.T, e *env, path string, v any) int {
@@ -55,7 +63,7 @@ func TestPackagesListAndRead(t *testing.T) {
 	e := newJobsEnv(t)
 	withPackages(t, e)
 	var list PackageList
-	if code := readJSON(t, e, "/api/v0/packages", &list); code != 200 || len(list.Packages) != 2 {
+	if code := readJSON(t, e, "/api/v0/packages", &list); code != 200 || len(list.Packages) != 7 || list.Packages[2].Kind != "integration" || list.Packages[3].Kind != "policy" {
 		t.Fatalf("list: %d %+v", code, list)
 	}
 	lead := list.Packages[0]
@@ -148,7 +156,7 @@ func TestPackagesCheck(t *testing.T) {
 	}
 	// Nothing was stored: the list is as it was.
 	var list PackageList
-	if readJSON(t, e, "/api/v0/packages", &list); len(list.Packages) != 2 {
+	if readJSON(t, e, "/api/v0/packages", &list); len(list.Packages) != 7 {
 		t.Fatalf("the check stored something: %+v", list)
 	}
 }
@@ -159,7 +167,7 @@ func TestPackagesCheck(t *testing.T) {
 // named.
 func TestAgentFromPackage(t *testing.T) {
 	e := newJobsEnv(t)
-	db := withPackages(t, e)
+	withPackages(t, e)
 	post := func(body string) (int, string) {
 		t.Helper()
 		resp, raw := do(t, e.req(t, "POST", "/api/v0/agents", strings.NewReader(body)))
@@ -180,11 +188,7 @@ func TestAgentFromPackage(t *testing.T) {
 	if resp.StatusCode != 200 || !strings.Contains(raw, `"from":{"package":"test_lead","version":3}`) {
 		t.Fatalf("from on the wire: %d %s", resp.StatusCode, raw)
 	}
-	cs, _, err := db.Changes()
-	if err != nil || len(cs) == 0 {
-		t.Fatal(cs, err)
-	}
-	ev := SettingsEvent(cs[len(cs)-1])
+	ev := lastAgentChange(t, e)
 	if ev.Package == nil || *ev.Package != *made.From || len(ev.Keys) != 1 || ev.Keys[0] != string(made.ID) {
 		t.Fatalf("the create's event: %+v", ev)
 	}
@@ -211,9 +215,8 @@ func TestAgentFromPackage(t *testing.T) {
 	}
 	// An edit keeps from, and its event names no package.
 	edited := saveAgent(t, e, "PUT", "/api/v0/agents/"+string(tuned.ID), `{"name":"Tuned","harness":"claude","access":"subscription","model":"opus"}`)
-	cs, _, _ = db.Changes()
-	if edited.From == nil || edited.From.Package != "test_lead" || SettingsEvent(cs[len(cs)-1]).Package != nil {
-		t.Fatalf("edit: %+v, event %+v", edited, SettingsEvent(cs[len(cs)-1]))
+	if ev := lastAgentChange(t, e); edited.From == nil || edited.From.Package != "test_lead" || ev.Package != nil || ev.Keys[0] != string(tuned.ID)+".model" {
+		t.Fatalf("edit: %+v, event %+v", edited, ev)
 	}
 
 	for _, c := range []struct{ name, body, want string }{
@@ -235,8 +238,8 @@ func TestAgentFromPackage(t *testing.T) {
 		}
 	}
 	// A package without mode: the body must give one.
-	plain := saveAgent(t, e, "POST", "/api/v0/agents", `{"from":{"package":"test_plain"},"mode":"sandbox"}`)
-	if plain.Mode != "sandbox" || plain.Harness != "codex" {
+	plain := saveAgent(t, e, "POST", "/api/v0/agents", `{"from":{"package":"test_plain"},"mode":"direct"}`)
+	if plain.Mode != "direct" || plain.Harness != "codex" {
 		t.Fatalf("plain %+v", plain)
 	}
 }
@@ -272,7 +275,7 @@ func TestAgentFromPackageWithHome(t *testing.T) {
 // agent or its event.
 func TestAgentWithoutFromUnchanged(t *testing.T) {
 	e := newJobsEnv(t)
-	db := withPackages(t, e)
+	withPackages(t, e)
 	a := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Plain","harness":"claude","access":"subscription","mode":"copy","description":"Does things."}`)
 	if a.From != nil || a.Description != "Does things." {
 		t.Fatalf("saved %+v", a)
@@ -281,8 +284,7 @@ func TestAgentWithoutFromUnchanged(t *testing.T) {
 	if resp.StatusCode != 200 || strings.Contains(raw, `"from"`) {
 		t.Fatalf("read: %d %s", resp.StatusCode, raw)
 	}
-	cs, _, _ := db.Changes()
-	if ev := SettingsEvent(cs[len(cs)-1]); ev.Package != nil {
+	if ev := lastAgentChange(t, e); ev.Package != nil {
 		t.Fatalf("event %+v", ev)
 	}
 	resp, raw = do(t, e.req(t, "POST", "/api/v0/agents", strings.NewReader(`{"name":"NoMode","harness":"claude","access":"subscription"}`)))
@@ -301,7 +303,7 @@ func TestAgentDescriptionLimit(t *testing.T) {
 		t.Fatalf("role is %d bytes", len(role))
 	}
 	body := func(name, d string) string {
-		return fmt.Sprintf(`{"name":%q,"harness":"claude","access":"subscription","mode":"sandbox","description":%q}`, name, d)
+		return fmt.Sprintf(`{"name":%q,"harness":"claude","access":"subscription","mode":"copy","description":%q}`, name, d)
 	}
 	a := saveAgent(t, e, "POST", "/api/v0/agents", body("Role", role))
 	if a.Description != role {
@@ -338,5 +340,53 @@ func TestOpenAPIAgentFromBody(t *testing.T) {
 		if err := schema.VisitJSON(v); (err == nil) != takes {
 			t.Errorf("%s: %v, want taken %v", body, err, takes)
 		}
+	}
+}
+
+// POST /api/v0/packages/check takes kind policy (refused before 0.7.3), and
+// the presets are listed in a build with none of the
+// registry's packages; a policy that names an unknown action is
+// taken with a warning.
+func TestPackagesPolicyKind(t *testing.T) {
+	e := newJobsEnv(t)
+	set, err := packages.Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.api.cfg.Packages = set
+	check := func(body string) PackageChecked {
+		t.Helper()
+		resp, raw := do(t, e.req(t, "POST", "/api/v0/packages/check", strings.NewReader(body)))
+		var c PackageChecked
+		if resp.StatusCode != 200 || json.Unmarshal([]byte(raw), &c) != nil {
+			t.Fatalf("check: %d %s", resp.StatusCode, raw)
+		}
+		return c
+	}
+	doc := `{"package":"ci_poster","kind":"policy","version":1,"title":"CI poster","description":"Posts from CI.",` +
+		`"spec":{"allow":[{"action":"read"},{"action":"use","on":"Integration::github"}],"forbid":[{"action":"permissions"}]}}`
+	if c := check(doc); !c.Valid || c.Package == nil || c.Package.Kind != "policy" {
+		t.Fatalf("a policy: %+v", c)
+	}
+	if c := check(strings.Replace(doc, `"action":"read"`, `"action":"admin"`, 1)); !c.Valid || len(c.Warnings) == 0 || !strings.HasPrefix(c.Warnings[0], `spec.allow[0].action: "admin" is no action`) {
+		t.Fatalf("an unknown level: %+v, want it kept, with a warning", c)
+	}
+	if c := check(strings.Replace(doc, `"action":"read"`, `"on":"Agent::x"`, 1)); c.Valid || c.Field != "spec.allow[0].action" {
+		t.Fatalf("a line with no action: %+v", c)
+	}
+	var list PackageList
+	if code := readJSON(t, e, "/api/v0/packages?kind=policy", &list); code != 200 {
+		t.Fatalf("kind=policy: %d", code)
+	}
+	var names []string
+	for _, p := range list.Packages {
+		names = append(names, p.Package+":"+p.Source)
+	}
+	if got := strings.Join(names, " "); got != "builder:framework organiser:framework poster:framework read_only:framework" {
+		t.Fatalf("the policies listed: %s", got)
+	}
+	var p packages.Package
+	if code := readJSON(t, e, "/api/v0/packages/policy/read_only", &p); code != 200 || p.Kind != "policy" || p.Spec["forbid"] == nil {
+		t.Fatalf("read_only: %d %+v", code, p)
 	}
 }

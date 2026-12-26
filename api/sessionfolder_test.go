@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
@@ -39,8 +41,7 @@ func TestSessionFromFolderTakesAgentsMode(t *testing.T) {
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	copier := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copier","harness":"claude","access":"subscription","mode":"copy"}`)
-	boxed := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Boxed","harness":"claude","access":"subscription","mode":"sandbox"}`)
-	direct := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Direct","harness":"claude","access":"subscription","mode":"direct"}`)
+	direct := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Direct","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
 	ref, machine := e.folderRef(t, t.TempDir())
 	of := func(agent ids.AgentID) string {
 		return fmt.Sprintf(`{"agent":%q,"folder_ref":%q,"machine":%q}`, agent, ref, machine)
@@ -54,17 +55,6 @@ func TestSessionFromFolderTakesAgentsMode(t *testing.T) {
 		ws := workspaceRecord(t, e, sc.Workspace)
 		if ws.Mode != store.ModeCopy || !ws.Sandbox || ws.FolderRef != ref || ws.Machine != machine || ws.Asked {
 			t.Fatalf("workspace %+v, want a new copy of %s on %s", ws, ref, machine)
-		}
-	})
-
-	t.Run("a sandbox agent gets a Sandbox copy", func(t *testing.T) {
-		code, sc, raw := folderSession(t, e, of(boxed.ID))
-		if code != http.StatusCreated {
-			t.Fatalf("%d %s", code, raw)
-		}
-		ws := workspaceRecord(t, e, sc.Workspace)
-		if ws.Mode != store.ModeSandbox || !ws.Sandbox || ws.FolderRef != ref {
-			t.Fatalf("workspace %+v, want a Sandbox copy of %s", ws, ref)
 		}
 	})
 
@@ -114,25 +104,25 @@ func TestSessionNamingWiderWorkspaceRefused(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
-	boxed := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Boxed","harness":"claude","access":"subscription","mode":"sandbox"}`)
+	copier := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copier","harness":"claude","access":"subscription","mode":"copy"}`)
 	ref, machine := e.folderRef(t, t.TempDir())
-	wider := e.makeWorkspace(t, ref, machine, true) // a Copy workspace
+	wider := e.makeWorkspace(t, ref, machine, false) // the folder as it is
 	sessions, workspaces := countKindAPI(t, e, event.SessionCreated), countKindAPI(t, e, event.WorkspaceCreated)
-	code, _, raw := folderSession(t, e, fmt.Sprintf(`{"workspace":%q,"agent":%q}`, wider, boxed.ID))
+	code, _, raw := folderSession(t, e, fmt.Sprintf(`{"workspace":%q,"agent":%q}`, wider, copier.ID))
 	if code != http.StatusConflict || !strings.Contains(raw, "more room") {
-		t.Fatalf("a sandbox agent's session in a copy workspace: %d %s, want 409", code, raw)
+		t.Fatalf("a copy agent's session in a direct workspace: %d %s, want 409", code, raw)
 	}
 	if s, w := countKindAPI(t, e, event.SessionCreated), countKindAPI(t, e, event.WorkspaceCreated); s != sessions || w != workspaces {
 		t.Fatalf("a refused session recorded %d sessions and %d workspaces, was %d and %d", s, w, sessions, workspaces)
 	}
 	// Both a workspace and a folder is no request AgentBus can read.
-	if code, _, raw := folderSession(t, e, fmt.Sprintf(`{"workspace":%q,"agent":%q,"folder_ref":%q}`, wider, boxed.ID, ref)); code != http.StatusBadRequest {
+	if code, _, raw := folderSession(t, e, fmt.Sprintf(`{"workspace":%q,"agent":%q,"folder_ref":%q}`, wider, copier.ID, ref)); code != http.StatusBadRequest {
 		t.Fatalf("workspace and folder_ref: %d %s, want 400", code, raw)
 	}
 	if code, _, raw := folderSession(t, e, fmt.Sprintf(`{"folder_ref":%q}`, ref)); code != http.StatusBadRequest {
 		t.Fatalf("a folder with no agent: %d %s, want 400", code, raw)
 	}
-	if code, _, raw := folderSession(t, e, fmt.Sprintf(`{"agent":%q,"folder":"/tmp/x"}`, boxed.ID)); code != http.StatusBadRequest || !strings.Contains(raw, "idempotency_key") {
+	if code, _, raw := folderSession(t, e, fmt.Sprintf(`{"agent":%q,"folder":"/tmp/x"}`, copier.ID)); code != http.StatusBadRequest || !strings.Contains(raw, "idempotency_key") {
 		t.Fatalf("a typed folder with no key: %d %s, want 400", code, raw)
 	}
 }
@@ -191,8 +181,35 @@ func TestSessionFromFolderIdempotent(t *testing.T) {
 		t.Fatalf("the same key twice recorded %d sessions and %d workspaces, want one each", s-sessions, w-workspaces)
 	}
 	// The same key with another agent is another request.
-	other := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Other","harness":"claude","access":"subscription","mode":"sandbox"}`)
+	other := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Other","harness":"claude","access":"subscription","mode":"copy"}`)
 	if code, _, raw := folderSession(t, e, fmt.Sprintf(`{"agent":%q,"folder_ref":%q,"machine":%q,"idempotency_key":"k-1"}`, other.ID, ref, machine)); code != http.StatusConflict {
 		t.Fatalf("the key with another agent: %d %s, want 409", code, raw)
+	}
+}
+
+// A session's body may leave workspace out: sent with agent and folder_ref,
+// AgentBus picks the workspace from the agent's mode, as the field's own
+// description says. The document required it, so a client generated from the
+// document could not start a session that way. The body here is one the
+// service answers 201.
+func TestOpenAPISessionBodyLeavesWorkspaceOut(t *testing.T) {
+	body := loadSpec(t).Components.Schemas["SessionRequest"].Value
+	if slices.Contains(body.Required, "workspace") {
+		t.Errorf("SessionRequest requires %v; the description of workspace says to leave it out and send agent with folder or folder_ref", body.Required)
+	}
+	e := newJobsEnv(t)
+	ref, machine := e.folderRef(t, t.TempDir())
+	sent := fmt.Sprintf(`{"agent":"claude","folder_ref":%q,"machine":%q}`, ref, machine)
+	if code, _, raw := folderSession(t, e, sent); code != http.StatusCreated {
+		t.Fatalf("the service: %d %s, want 201", code, raw)
+	}
+	for _, in := range []string{sent, `{"workspace":"ws_0123456789abcdef"}`} {
+		var v any
+		if err := json.Unmarshal([]byte(in), &v); err != nil {
+			t.Fatal(err)
+		}
+		if err := body.VisitJSON(v, openapi3.EnableJSONSchema2020()); err != nil {
+			t.Errorf("the document refuses %s: %v", in, err)
+		}
 	}
 }

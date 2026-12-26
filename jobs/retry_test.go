@@ -35,10 +35,17 @@ func (e *retryEnv) now() time.Time {
 	return e.start.Add(time.Duration(e.skew.Add(int64(time.Microsecond))))
 }
 
-func newRetryEnv(t *testing.T) *retryEnv {
+func newRetryEnv(t *testing.T) *retryEnv { return newRetryEnvOn(t, nil) }
+
+// testWall is the wall report of a current runner. A turn whose asker the
+// queue does not know runs in the box, so a test with one needs it.
+var testWall = &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}, InPlace: true}
+
+// newRetryEnvOn is newRetryEnv with a runner that reports wall.
+func newRetryEnvOn(t *testing.T, wall *queue.WallReport) *retryEnv {
 	t.Helper()
 	e := &retryEnv{start: time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)}
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), e.now, retryOwner)
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), e.now, retryOwner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,14 +54,12 @@ func newRetryEnv(t *testing.T) *retryEnv {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { q.Close(); st.Close() })
-	q.ReadRetryLimitsWith(func() (queue.Limits, error) { return queue.Limits{}, nil })
-	q.ReadCostWith(func([]string) (float64, error) { return 0, nil })
 	// Its report names its default turns at once, as every runner's does
 	// (protocol 11): control makes up none for a machine that reports none.
 	// It names its machine, as every runner does: a session's copy is its
 	// machine's (queue/machines.go).
 	r, err := q.RegisterRunner(queue.DefaultTeam, "r", nil, "hash",
-		&queue.Capabilities{Machine: "con_aaaaaaaaaaaaaaaa", Inventory: &queue.Inventory{Turns: queue.Class{Total: 2}, FolderJobs: queue.Class{Total: queue.FolderCapacity}}})
+		&queue.Capabilities{Wall: wall, Machine: "con_aaaaaaaaaaaaaaaa", Inventory: &queue.Inventory{Turns: queue.Class{Total: 2}, FolderJobs: queue.Class{Total: queue.FolderCapacity}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +136,7 @@ const retryOwner = "own_00000000000000aa"
 // its session in the same write, held back by the policy's first wait, with
 // the continue prompt and the same tree.
 func TestUnreachedTurnIsContinued(t *testing.T) {
-	e := newRetryEnv(t)
+	e := newRetryEnvOn(t, testWall)
 	chain := &queue.Chain{Root: "s_root", Depth: 1, By: "t_asker", BySession: "s_root"}
 	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: "build it"},
 		queue.Links{Chain: chain}); err != nil {
@@ -258,42 +263,11 @@ func TestUnreachedTriesEndAtTheLimit(t *testing.T) {
 	}
 }
 
-// Asked work is continued only within its tree's cost cap, read from the
-// policy then (Codex review t_46bf58671145ab4b, P1: a tree that had spent $5
-// against a $1 cap got a retry).
-func TestUnreachedAskedWorkHeldToTheCostCap(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		cap   float64
-		spent float64
-		want  string
-	}{
-		{"under the cap", 1, 0.5, queue.ReasonContinued},
-		{"cap reached", 1, 5, queue.ReasonUnreachable},
-		{"cap off", 0, 5, queue.ReasonContinued},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			e := newRetryEnv(t)
-			e.q.ReadRetryLimitsWith(func() (queue.Limits, error) { return queue.Limits{MaxCostUSD: tc.cap}, nil })
-			e.q.ReadCostWith(func([]string) (float64, error) { return tc.spent, nil })
-			chain := &queue.Chain{Root: "s_root", Depth: 1, By: "t_asker", BySession: "s_root"}
-			if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: "x"},
-				queue.Links{Chain: chain}); err != nil {
-				t.Fatal(err)
-			}
-			got := e.run(t, agentFailed, func(j queue.Job) { e.call(t, j, 1, 502, gateway.Unreached) })
-			if got.Reason != tc.want {
-				t.Fatalf("ended %s, want %s", got.Reason, tc.want)
-			}
-		})
-	}
-}
-
 // A retry of a delivered result keeps the result's lane: delegated work stays
 // delegated (Codex review t_46bf58671145ab4b, P2: it became interactive work,
 // which no concurrency cap binds).
 func TestUnreachedRetryOfDeliveredResultStaysDelegated(t *testing.T) {
-	e := newRetryEnv(t)
+	e := newRetryEnvOn(t, testWall)
 	// A session an agent started: its first turn is asked work, in another
 	// tree than the session.
 	chain := &queue.Chain{Root: "s_root", Depth: 1, By: "t_asker", BySession: "s_root"}
@@ -440,10 +414,10 @@ func TestContinuedTurnKeepsItsModelOnlyOnItsHarnessAndAccess(t *testing.T) {
 	} {
 		e := newRetryEnv(t)
 		e.q.ReadRetryAgentWith(func(ids.SessionID, queue.Spec) (queue.Spec, string, error) {
-			return queue.Spec{Harness: c.harness, AgentID: "a_builder", Access: c.access}, "", nil
+			return queue.Spec{Harness: c.harness, AgentID: "a_builder", AgentBox: "none", Access: c.access}, "", nil
 		})
 		if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "",
-			queue.Spec{Harness: "claude", AgentID: "a_builder", Access: "subscription", Model: "m-turn", Prompt: "build it"}, queue.Links{}); err != nil {
+			queue.Spec{Harness: "claude", AgentID: "a_builder", AgentBox: "none", Access: "subscription", Model: "m-turn", Prompt: "build it"}, queue.Links{}); err != nil {
 			t.Fatal(err)
 		}
 		first := e.run(t, agentFailed, func(j queue.Job) { e.call(t, j, 1, 502, gateway.Unreached) })
@@ -475,16 +449,16 @@ func TestUnreachedTurnContinuesOnTheSessionsAgentNow(t *testing.T) {
 				return queue.Spec{}, "the session's agent was removed", nil
 			}
 			if c.shell {
-				return queue.Spec{Harness: "shell", AgentID: "shell", Access: "none"}, "", nil
+				return queue.Spec{Harness: "shell", AgentID: "shell", AgentBox: "none", Access: "none"}, "", nil
 			}
 			mode := queue.ModeDirect
 			if narrowed {
 				mode = queue.ModeCopy
 			}
-			return queue.Spec{Harness: "codex", AgentID: "a_builder", Access: "subscription", AgentModel: "m-new", AgentMode: mode}, "", nil
+			return queue.Spec{Harness: "codex", AgentID: "a_builder", AgentBox: "none", Access: "subscription", AgentModel: "m-new", AgentMode: mode}, "", nil
 		})
 		if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "",
-			queue.Spec{Harness: "claude", AgentID: "a_builder", Access: "subscription", AgentModel: "m-old", AgentMode: queue.ModeDirect, Prompt: "build it"}, queue.Links{}); err != nil {
+			queue.Spec{Harness: "claude", AgentID: "a_builder", AgentBox: "none", Access: "subscription", AgentModel: "m-old", AgentMode: queue.ModeDirect, Prompt: "build it"}, queue.Links{}); err != nil {
 			t.Fatal(err)
 		}
 		first := e.run(t, agentFailed, func(j queue.Job) { e.call(t, j, 1, 502, gateway.Unreached) })
@@ -503,6 +477,29 @@ func TestUnreachedTurnContinuesOnTheSessionsAgentNow(t *testing.T) {
 		}
 		if sp := next[0].Spec; sp.Harness != "codex" || sp.AgentID != "a_builder" || sp.AgentModel != "m-new" || sp.Prompt != queue.ContinuePrompt {
 			t.Fatalf("the next turn's spec: %+v", sp)
+		}
+	}
+}
+
+// A continued turn asks for its box as its agent does now. One on no saved agent
+// has none to read, and keeps the ask of the turn it continues.
+func TestAContinuedTurnsBox(t *testing.T) {
+	for _, c := range []struct{ agent, was, now, want string }{
+		{"a_builder", "none", "none", "none"},
+		{"a_builder", "none", "", ""},
+		{"", "none", "", "none"},
+	} {
+		e := newRetryEnv(t)
+		e.q.ReadRetryAgentWith(func(ids.SessionID, queue.Spec) (queue.Spec, string, error) {
+			return queue.Spec{Harness: "claude", AgentID: ids.AgentID(c.agent), AgentBox: c.now, Access: "subscription"}, "", nil
+		})
+		if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: ids.AgentID(c.agent), AgentBox: c.was, Access: "subscription", Prompt: "x"}, queue.Links{}); err != nil {
+			t.Fatal(err)
+		}
+		first := e.run(t, agentFailed, func(j queue.Job) { e.call(t, j, 1, 502, gateway.Unreached) })
+		next := e.queued(t, first.Session)
+		if len(next) != 1 || next[0].Spec.AgentBox != c.want || (next[0].Spec.Wall == "") != (c.want == "none") {
+			t.Errorf("%+v: %d queued, %+v", c, len(next), next)
 		}
 	}
 }

@@ -38,7 +38,7 @@ var ErrTurnBusy = errors.New("queue: a turn of this workspace is running or wait
 func (q *Queue) Update(team string, ws ids.WorkspaceID, machine string, by *By, merge bool) (job Job, created bool, err error) {
 	q.applyMu.Lock()
 	defer q.applyMu.Unlock()
-	busy, err := q.jobsInFlight(team, ws, `'apply','discard','update','close'`)
+	busy, err := q.jobsInFlight(team, ws, `'apply','discard','update','close','remove'`)
 	if err != nil {
 		return Job{}, false, err
 	}
@@ -106,7 +106,7 @@ func (q *Queue) Update(team string, ws ids.WorkspaceID, machine string, by *By, 
 	// the copy's runner. The head turn and folded turns are filled at the finish,
 	// not here (a turn may run while it waits in the lane).
 	spec := Spec{Workspace: ws, Machine: first.Machine, FolderRef: first.FolderRef, Folders: first.Folders, Restore: base, Merge: merge}
-	return q.create(team, KindUpdate, "", spec, Links{ApplyBy: by}, nil, "", nil)
+	return q.create(team, KindUpdate, "", spec, Links{ApplyBy: by}, "", nil)
 }
 
 // updateBaseNow gives update job j, just taken, the merge base as the record

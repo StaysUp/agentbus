@@ -1,46 +1,48 @@
-// Package policy is what an actor may do: every actor has a key, and every
-// key has a policy (his call, 2026-12-10, plans/DESIGN_authority.md, "Keys
-// and policies, in four lines"). The person's keys and sign-in keys hold the
-// person's policy, Direct. Everything below them (a key made by a key or by
-// a turn, a turn, the turns it asks) gets the same policy or a narrower one,
-// never a wider one (Within). One policy is stored per saved agent and per
-// key, and both of its limits come from it in one function (LimitsOf): the
-// wall the runner sets up, and what the key may do on the API.
+// Package policy is what an actor may do. Two things live here:
 //
-// In this first slice a policy holds only its preset, Direct, Copy or
-// Sandbox. Finer limits later become more fields of the same struct, and
-// Within and LimitsOf read them too.
+//   - The mode (Direct, Copy): where a turn's edits land, in place or in a
+//     copy (Within). It decides no action, and says nothing of the box: that
+//     is the agent's ask and its key's line (BoxAsk).
+//   - The lines (Spec, Rule) a key holds, and the one function that decides
+//     every action of a key or a turn by them (Decide), up the key's whole
+//     chain (DESIGN_policy.md, sections 3 to 6).
 //
 // The package imports nothing of the module, so every package may use it:
-// the queue (which keeps the keys and holds a turn to its agent's mode), the
-// runner (which builds the wall) and the API (which builds the grant).
+// the queue (which keeps the keys, holds a turn to its agent's mode and
+// decides its box) and the API (which decides at its door).
 package policy
 
-// The presets, the same words as settings.ModeDirect, ModeCopy and
-// ModeSandbox and queue.ModeDirect, ModeCopy and ModeSandbox.
+// The modes, the same words as settings.ModeDirect and ModeCopy and
+// queue.ModeDirect and ModeCopy.
 const (
-	// Direct is the person: no wall, every action, managing AgentBus
-	// included.
+	// Direct works in the person's folder as it is.
 	Direct = "direct"
-	// Copy works in its own copy behind a wall, and acts only on its own
-	// work.
+	// Copy works in its own copy, behind a wall.
 	Copy = "copy"
-	// Sandbox is Copy under the person's permission rules: the same wall,
-	// the network open as in Copy.
-	Sandbox = "sandbox"
 )
 
-// Policy is what one actor may do: one stored per saved agent and per key.
+// Policy is a saved agent's or a turn's mode. A key's lines are a Spec, held
+// apart (Link), since a key is tied to no copy.
 type Policy struct {
-	// Mode is the preset: Direct, Copy or Sandbox.
+	// Mode is Direct or Copy.
 	Mode string
 }
 
-// Of is the policy of preset mode.
-func Of(mode string) Policy { return Policy{Mode: mode} }
+// Of is the policy of a mode, as an agent, a job or a caller names it.
+func Of(mode string) Policy { return Policy{Mode: StoredMode(mode)} }
 
-// room orders the presets: Direct ⊇ Copy ⊇ Sandbox.
-var room = map[string]int{Direct: 2, Copy: 1, Sandbox: 0}
+// StoredMode is a mode read from what an earlier release stored: sandbox, the
+// mode 0.7.4 removed, is Copy. It had Copy's wall, and the rules it
+// added are gone. Any other word is itself. No request may name it.
+func StoredMode(mode string) string {
+	if mode == "sandbox" {
+		return Copy
+	}
+	return mode
+}
+
+// room orders the modes: Direct ⊇ Copy.
+var room = map[string]int{Direct: 1, Copy: 0}
 
 // Known says p is a policy AgentBus knows.
 func (p Policy) Known() bool {
@@ -48,10 +50,10 @@ func (p Policy) Known() bool {
 	return ok
 }
 
-// Within says p is the same as parent or narrower: the only narrowing check
-// in AgentBus. A key a key makes, a turn a key starts, a session an agent
-// opens in a named workspace, an ask: each is held to its maker by this
-// call. A policy AgentBus does not know is within nothing, and nothing is
+// Within says edits that land as p says land no wider than parent's: a copy is
+// within the folder as it is. The one check of two modes: a turn is held to its
+// agent's, a workspace a turn makes and a session it sends work to are held to
+// the turn's. A policy AgentBus does not know is within nothing, and nothing is
 // within it.
 func (p Policy) Within(parent Policy) bool {
 	r, ok := room[p.Mode]
@@ -59,40 +61,30 @@ func (p Policy) Within(parent Policy) bool {
 	return ok && pok && r <= pr
 }
 
-// The walls LimitsOf names: run.WallCopy and run.WallSandbox, queue.WallCopy
-// and queue.WallSandbox are the same words.
-const (
-	WallCopy    = "copy"
-	WallSandbox = "sandbox"
-)
+// BoxNone is an agent's ask for no box (box: none), and the one object of type
+// Box: Box::none. Any other word, and none, is the box.
+const BoxNone = "none"
 
-// Limits are what a policy lets its actor do, on both sides: the machine's
-// (the wall) and AgentBus's (the key's actions and reach).
-type Limits struct {
-	// Manage: the actor may manage AgentBus as the person does: the
-	// settings, the saved agents, the tools, the runners, the keys, the
-	// approvals (run.ActAdmin and run.ActKeys).
-	Manage bool
-	// OwnOnly: the actor reaches only its own copy and the copies its
-	// session made, and never applies. False: it reaches what the person
-	// reaches.
-	OwnOnly bool
-	// Wall is the wall its processes run in: "" for none, WallCopy or
-	// WallSandbox.
-	Wall string
+// BoxAsk is the question of a turn that asks for no box: may it run without
+// one. Holding the line drops no box by itself; the agent must ask too.
+func BoxAsk() Ask { return Ask{Action: "box", On: Named(Box, BoxNone)} }
+
+// CopyLines are what the key of an agent that works in a copy loses, unless
+// whoever makes the agent says its lines: it applies nothing, so its work lands
+// when someone else applies it, and it changes no power, its own key's too. They
+// are lines like any other, and nothing puts them back once taken off.
+func CopyLines() []Rule {
+	return []Rule{{Action: Permissions.String()}, {Action: "applyWorkspace"}}
 }
 
-// LimitsOf is the one function both of p's limits come from (point 4 of the
-// design): the wall the runner sets up and what the key may do. Direct
-// manages AgentBus, reaches everything and runs with no wall. Copy and
-// Sandbox act only on their own work, in their wall. A policy AgentBus does
-// not know may do nothing and runs in the tightest wall.
-func LimitsOf(p Policy) Limits {
-	switch p.Mode {
-	case Direct:
-		return Limits{Manage: true}
-	case Copy:
-		return Limits{OwnOnly: true, Wall: WallCopy}
+// Losing is s with each of rules it does not forbid yet forbidden too, and
+// whether that adds any.
+func (s Spec) Losing(rules []Rule) (Spec, bool) {
+	out, added := s.Clone(), false
+	for _, r := range rules {
+		if !covered(out.Forbid, r) {
+			out.Forbid, added = append(out.Forbid, r), true
+		}
 	}
-	return Limits{OwnOnly: true, Wall: WallSandbox}
+	return out, added
 }

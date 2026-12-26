@@ -264,6 +264,11 @@ func (overlayBackend) UpdateFrom(s *Space, base string, folders FolderPaths, mer
 	return UpdateResult{}, ErrNoUpdate
 }
 
+// Offers nothing more: Update and Discard are not built for an overlay
+// (ErrNoUpdate, ErrNoRestore), and the copy is a mount, made at once, that
+// only the runner's mount namespace sees.
+func (overlayBackend) Offers() Offered { return Offered{} }
+
 func (overlayBackend) Close(s *Space) error {
 	if s.Root != filepath.Join(s.Workdir, s.ID) {
 		return ErrOutside

@@ -38,7 +38,6 @@ OpenRouter model. It sits between them and the model vendors, and it records eve
 - **You see every model call** and what it cost: exactly what each model was sent, piece by piece,
   and what it answered.
 - **Copy: the agent can only change its own copy; your code changes only through Apply.**
-  Sandbox is Copy with your permission rules on.
 - **Everything stays on your machine.** Your sessions, every model call and reply, and your keys
   are kept in AgentBus's data folder on your machine. Each tool's login stays where the tool keeps
   it.
@@ -97,35 +96,35 @@ and a Claude and a ChatGPT subscription.
 
 Every turn and every model call is now in the record, with its cost.
 
-## Modes: Direct, Copy, Sandbox
+## Modes: Direct and Copy
 
 Each agent has a mode. You choose it when you make the agent, and you can change it later. The
 New agent dialog starts on Direct. The mode is how much you trust the agent with your folder. A
 session works the way its agent does.
 
-- **Direct** works in your folder itself, like your terminal. Use it for agents you trust fully,
+- **Direct** works in your folder itself, and its edits land there at once. An agent saved with
+  `box: none` also runs with no wall, like your terminal. Use that for agents you trust fully,
   such as a coordinator that manages the others.
 - **Copy** works in its own copy of your folder. Your code changes only when you
   **Apply**. Several agents can work on the same code at once without stepping on each other.
-- **Sandbox** is Copy with your permission rules on: Allow, Ask and Forbid decide every command
-  and tool. The rules guard against mistakes. The wall and Apply are the boundary.
 
-How it works: in Copy and Sandbox, AgentBus runs the whole agent inside a wall (srt). The agent can
-write only its copy and its own temp and cache folders. Copy protects your code, not your secrets:
+How it works: AgentBus runs the whole agent inside a wall (srt), unless it has `box: none`. The agent
+can write only its copy, or your folder in Direct, and its own temp and cache folders. Copy protects your code, not your secrets:
 the agent reads what your terminal reads. Details, the full table and what each agent gets:
 [Modes and agents in detail](docs/MODES_AND_AGENTS.md).
 
 ## Review and Apply
 
-A Copy or Sandbox session holds its changes for you. Open the session, read what each turn changed,
+A Copy session holds its changes for you. Open the session, read what each turn changed,
 and press **Review** to have another model check it. Then **Apply** writes the changes into your
 folder, or **Discard** drops them.
 
 ## Agents can run AgentBus too
 
 Everything the cockpit does goes through one API, and every agent gets it as a tool. An agent can
-start sessions, ask other agents, review their work, stop turns and read the record. A Direct agent
-can manage AgentBus as you can; Copy and Sandbox agents act only on their own work. So a
+start sessions, ask other agents, review their work, stop turns and read the record. What
+an agent may do there is what the lines on its key allow. A new Direct agent can manage AgentBus as
+you can. A new Copy agent changes no keys, agents or secrets, and applies nothing. So a
 coordinator agent can run a team of agents, and the cockpit is where you watch, not where you have
 to be.
 
@@ -141,12 +140,32 @@ to be.
   model OpenRouter offers.
 - **AgentBus API keys,** for scripts and tools that call the API. The first `agentbus up` makes
   your first key and saves it in the data folder's `token` file. Make more with
-  `POST /api/v0/keys`, revoke any with `DELETE /api/v0/keys/{id}`. Revoking a key also revokes
-  the keys made below it and stops their running turns. Anyone with a key controls your agents.
+  `POST /api/v0/keys`, revoke any with `DELETE /api/v0/keys/{id}`. Revoking a key also ends
+  the keys and agents made below it. Turns it asked for still run. Anyone with a key controls your agents.
 - **The sign-in link.** `agentbus up` prints a one-time link to the cockpit. For a new one, run
   `agentbus open`. It also gets you back in if you revoke every key.
 
 Agents can also run on other machines (early): see `agentbus join --help`.
+
+To keep a Linux runner running, a systemd user unit, in
+`~/.config/systemd/user/agentbus-runner.service`. `ExecStart` is the command
+`agentbus join` printed, with the full path of `agentbus`, and `PATH` names the
+folders your agents' tools are in:
+
+```ini
+[Service]
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/agentbus runner -server https://your-control.example
+Restart=on-failure
+# The kernel may stop a turn's process for memory; keep the runner and the other turns.
+OOMPolicy=continue
+
+[Install]
+WantedBy=default.target
+```
+
+Then `systemctl --user enable --now agentbus-runner`, and `loginctl enable-linger` so it runs
+while you are logged out.
 
 ## Upgrading
 
@@ -155,8 +174,15 @@ Install again the way you installed, then restart `agentbus up`:
 - **Install script:** run the same `curl ... | sh` line. It replaces the binary.
 - **Homebrew:** `brew upgrade staysup/tap/agentbus`.
 
-Your data folder, sessions and settings stay as they are. If you run runners on other machines,
+Your sessions and settings stay as they are. If you run runners on other machines,
 upgrade them too: control refuses a runner on an older protocol.
+
+From 0.7.3: stop agentbus when no turn runs, and run `upgrade074 ~/.local/share/agentbus` once, then
+start again. The program comes with the release and copies your jobs database first. Read what it
+prints: it says what stops applying and what an agent may do now that it could not. Until then the new
+version does not start on that folder, and it prints the command to run.
+
+From before 0.7.3: install 0.7.3 first and run its `upgrade073` on the folder, then upgrade from 0.7.3.
 
 From before 0.7.1: each runner keeps its own folder, `~/.local/share/agentbus-runner` (or
 `AGENTBUS_RUNNER_HOME`). `agentbus up` starts only once the machine's id and sign-in are moved there.
@@ -168,8 +194,8 @@ From before [0.6.11](https://github.com/StaysUp/agentbus/releases/tag/v0.6.11): 
 ## Known limits
 
 - **Windows** is not supported yet.
-- **Ubuntu 24.04 and later:** Copy is slow until AgentBus's AppArmor profile is installed. This
-  install puts it in place:
+- **Ubuntu 24.04 and later:** Without AgentBus's AppArmor profile, Copy is slow and the wall may not
+  start, so turns in the box do not run. This install puts the profile in place:
   `curl -fsSL https://raw.githubusercontent.com/staysup/agentbus/main/install.sh | sudo AGENTBUS_INSTALL_DIR=/usr/local/bin sh`
 - **Copy protects your code, not your secrets.** Agents read what your terminal reads:
   `~/.aws`, `~/.ssh`, git credentials, a `.env`.
@@ -177,14 +203,13 @@ From before [0.6.11](https://github.com/StaysUp/agentbus/releases/tag/v0.6.11): 
   AgentBus does not know yet fails with a refused write. Install plugins and tools from your own
   terminal.
 - **On Linux, a copy made as an overlay has no Discard or Update yet.** Apply works.
-- **Docker can write your folder from Copy and Sandbox.** That change skips Review and Apply. Use
+- **Docker can write your folder from Copy.** That change skips Review and Apply. Use
   Direct for Docker work.
-- **Forbid and Ask guard against mistakes, not a determined agent.** They read the command the
-  agent writes. An interpreter with inline code, a shell reading a file, or an option that names a
-  command can run what a rule names.
+- **No command waits for you, and AgentBus refuses none by what it says.** The box limits what an
+  agent can write. Lines on its key limit what it does through AgentBus.
 - **OpenCode runs on an OpenRouter or xAI key, for now.** Its own login does not work through
   AgentBus yet.
-- **A long Claude turn on Claude's own login, in Copy or Sandbox, can stop with "OAuth access token
+- **A long Claude turn on Claude's own login, in the box, can stop with "OAuth access token
   has expired".** Claude may not be able to save a renewed sign-in from inside the wall. Run
   `claude auth login` in your own terminal, then ask again.
 - **After an upgrade, new turns wait for the running ones.** The runner on the old build finishes

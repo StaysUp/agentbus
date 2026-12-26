@@ -16,6 +16,7 @@ import (
 	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/settings"
+	"github.com/staysup/agentbus/settings/settingstest"
 )
 
 func postAPI(t *testing.T, svc *service, tok, path string, body []byte) (int, map[string]any, string) {
@@ -311,22 +312,15 @@ func modeWord(copied bool) string {
 	return "direct"
 }
 
-// seedPolicy stores the policy the permissions.toml text toml gives in the
-// settings database of home, a data folder no service has started on yet.
-// The database is made with no starting agent rows, so it has every default
-// agent.
-func seedPolicy(t *testing.T, home, toml string) {
+// seedPolicy stores values, the changed keys as a JSON object by dotted name,
+// in the settings database of home, a data folder no service has started on
+// yet.
+func seedPolicy(t *testing.T, home, values string) {
 	t.Helper()
-	p, err := settings.ParsePolicy([]byte(toml))
-	if err != nil {
-		t.Fatal(err)
-	}
-	db, err := settings.Open(home, nil, nil)
+	db, err := settings.Open(home, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, _, err := db.SetPolicy(p, settings.Any); err != nil {
-		t.Fatal(err)
-	}
+	settingstest.Set(t, filepath.Join(home, settings.DBFile), values)
 }

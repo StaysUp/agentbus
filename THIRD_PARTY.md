@@ -33,19 +33,12 @@ entry, and run the tests: `api/docs_test.go` checks that `/docs` serves the file
 
 ### BurntSushi/toml v1.5.0
 
-- What: reads `permissions.toml` in the data folder at the start of every turn
-  (`run/permissions.go`), with the line of a parse error for the reply.
+- What: reads a `permissions.toml` for the settings store that tests use (`settings/files.go`), with
+  the line of a parse error.
 - Source: https://github.com/BurntSushi/toml
 - License: MIT, Copyright (c) 2013 TOML authors.
 
-### mvdan.cc/sh v3.14.1
-
-- What: parses each shell command a model asks to run, so the gateway's guard can match every
-  simple command in it against `forbid` (`gateway/command.go`, its `syntax` package only).
-- Source: https://github.com/mvdan/sh
-- License: BSD 3-Clause, Copyright (c) 2016, Daniel Martí.
-
-### golang.org/x/sys v0.48.0
+### golang.org/x/sys v0.50.0
 
 - What: system calls the standard library does not offer: overlay mounts and file clones
   (`isolation/`, `connector/`), user namespaces (`cmd/agentbus`), the network jail (`netjail/`),
@@ -54,13 +47,14 @@ entry, and run the tests: `api/docs_test.go` checks that `/docs` serves the file
 - Source: https://go.googlesource.com/sys
 - License: BSD 3-Clause, Copyright 2009 The Go Authors.
 
-### golang.org/x/text v0.39.0
+### golang.org/x/text v0.44.0
 
 - What: Unicode normalization (`unicode/norm`), so two spellings of one file name, composed and
   decomposed, compare as the disk takes them (`workspace/samename.go`). It was already in the
   binary through kin-openapi; 0.6.8 uses it directly. Its full case folding (`cases`) is used
-  there too. 0.7.1 takes v0.39.0, which fixes an endless loop in `unicode/norm` on invalid UTF-8
-  (GO-2026-5970) and, built with Go 1.27, uses Unicode 17.0.0 tables in place of 15.0.0.
+  there too. 0.7.1 took v0.39.0, which fixes an endless loop in `unicode/norm` on invalid UTF-8
+  (GO-2026-5970) and, built with Go 1.27, uses Unicode 17.0.0 tables in place of 15.0.0. 0.7.2
+  takes v0.44.0.
 - Source: https://go.googlesource.com/text
 - License: BSD 3-Clause, Copyright 2009 The Go Authors.
 
@@ -83,6 +77,18 @@ entry, and run the tests: `api/docs_test.go` checks that `/docs` serves the file
 - Source: https://github.com/go-yaml/yaml
 - License: MIT (the parts ported from libyaml, Copyright (c) 2006-2011 Kirill Simonov) and Apache
   2.0 (the rest, Copyright 2011-2016 Canonical Ltd.).
+
+### modelcontextprotocol/go-sdk v1.9.1
+
+- What: the MCP client control uses to call an integration's MCP server, such as GitHub's, with the
+  integration's secret (`integration/edge.go`). The official Go SDK of the Model Context Protocol.
+- Source: https://github.com/modelcontextprotocol/go-sdk
+- License: MIT, moving to Apache 2.0 for new contributions (its `LICENSE` says which parts are under
+  which).
+- It brings, also in the binary: `github.com/google/jsonschema-go` (MIT), `github.com/segmentio/encoding`
+  and `github.com/segmentio/asm` (MIT), `github.com/yosida95/uritemplate/v3` (BSD 3-Clause),
+  `golang.org/x/oauth2`, `golang.org/x/sync` and `golang.org/x/time` (BSD 3-Clause). Together they add
+  about 1.8 MB to the stripped binary (21.7 MB to 23.5 MB, measured 2026-12-21, linux/arm64).
 
 ## Shipped beside the binary
 

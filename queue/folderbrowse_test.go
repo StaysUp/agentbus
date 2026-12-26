@@ -16,7 +16,7 @@ import (
 func TestFolderBrowseJob(t *testing.T) {
 	dir := t.TempDir()
 	clk := &clock{t: time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)}
-	q, err := Open(filepath.Join(dir, "jobs.db"), clk.now, "own_0123456789abcdef")
+	q, err := openRooted(filepath.Join(dir, "jobs.db"), clk.now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -34,7 +34,7 @@ func foldersEnv(t *testing.T) *env {
 }
 
 // twoFolders makes folders one and two (two holding a committed inner repo),
-// and a sandbox workspace of both, and answers the folders and a session in it.
+// and a Copy workspace of both, and answers the folders and a session in it.
 func twoFolders(t *testing.T, e *env) (one, two, session string) {
 	t.Helper()
 	root := t.TempDir()

@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"time"
 
@@ -55,7 +56,7 @@ type TurnRequest struct {
 	Model   string      `json:"model,omitempty" doc:"Passed only as the value of --model, for this turn only. Absent: the session's agent's model, as it is when the turn is asked for; an agent with none runs on its harness's own default."`
 	// IdempotencyKey makes a retry safe: a client whose request timed out
 	// sends it again with the same key and gets the same turn.
-	TimeoutMinutes int    `json:"timeout_minutes,omitempty" doc:"The most minutes the turn may run, from 1 to 240. Past it the turn is stopped (SIGTERM, then SIGKILL after 5 seconds) and ends failed with reason timeout. Absent: for a turn a turn token sends, [limits] max_minutes_per_agent_turn of the settings (180 by default, 0 is off); 30 for an agent with no model (shell); no limit for a turn an API key sends (the person's)."`
+	TimeoutMinutes int    `json:"timeout_minutes,omitempty" doc:"The most minutes the turn may run, from 1 to 240. Past it the turn is stopped (SIGTERM, then SIGKILL after 5 seconds) and ends failed with reason timeout. Absent: for a turn a turn token sends, 180; 30 for an agent with no model (shell); no limit for a turn an API key sends (the person's)."`
 	IdempotencyKey string `json:"idempotency_key,omitempty" doc:"Optional, 1 to 128 characters of A-Z, a-z, 0-9 and . _ : -. A retry with the same key and the same fields starts nothing and answers for the turn the key first started, whichever of the person's API keys sends it: 202 with that turn, existing true, or, when that turn ended before it started, the answer that says why (the refusal it ended with, such as 400 for an agent whose program the runner lacks). The same key with other fields gets 409. A key is matched on every field exactly as sent (an agent or a folder named by name is another request than by id) and belongs to its caller, so a turn token's key is its own session's and the same key from another session's token is another key. A request refused before it was queued used no key."`
 
 	// Folder, FolderRef and On: a first turn that opens its own session.
@@ -136,7 +137,7 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 	who := callerOf(r)
 	k := queue.Asked{Key: body.IdempotencyKey, Scope: turnScope(who), Sent: turnFingerprint(body)}
 	if job, found, err := a.cfg.Queue.TurnOfKey(queue.DefaultTeam, k); err != nil || found {
-		a.answerQueued(w, job, false, err)
+		a.answerQueued(w, r, job, false, err)
 		return
 	}
 	// A first turn that names its folder opens its session (firstTurn).
@@ -155,8 +156,8 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A turn token asks: its checks (tokens.go) verify the session is in its
-	// reach and its tree is within its cost cap, and name the asking turn.
-	links, ok := who.limits.ask(a, w, who.rules, &body)
+	// branch, and name the asking turn.
+	links, ok := who.limits.ask(a, w, &body)
 	if !ok {
 		return
 	}
@@ -193,7 +194,7 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// The turn runs in its session's workspace: the folder, the machine and the
-	// sandbox mode are the workspace's, the one source (his API rules,
+	// mode are the workspace's, the one source (his API rules,
 	// 2026-11-21). The session must already exist (POST /api/v0/sessions).
 	ws, found, err := a.cfg.Store.WorkspaceOf(ids.SessionID(body.Session))
 	if err != nil {
@@ -222,7 +223,7 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	spec := queue.Spec{Prompt: body.Prompt, Model: body.Model, Session: ids.SessionID(body.Session),
-		Workspace: ids.WorkspaceID(wsp.ID), FolderRef: wsp.FolderRef, Folders: Places(wsp), Machine: wsp.Machine, Isolate: wsp.Sandbox, Mode: ModeOf(wsp), Fork: ForkOf(wsp), Asked: wsp.Asked, Awaits: awaits}
+		Workspace: ids.WorkspaceID(wsp.ID), FolderRef: wsp.FolderRef, Folders: Places(wsp), Machine: wsp.Machine, Isolate: wsp.Sandbox, Fork: ForkOf(wsp), Asked: wsp.Asked, Awaits: awaits}
 	// A command line is no agent's: it runs in any session as named. Every
 	// other turn runs on the session's agent (DESIGN_roles, 2026-12-06), held
 	// to its mode in this session's workspace (spec).
@@ -240,22 +241,28 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentMode, spec.AgentHome = ag.Harness, ag.ID, ag.Access, ag.KeyEnv, ag.Mode, ag.Home
+	// startTurn is decided on the session's agent, now that it is known, so a
+	// follow-up turn that names no agent is decided too.
+	if !who.decideTurn(a, w, body.Session, ag) {
+		return
+	}
+	a.withAgent(&spec, ag)
 	spec.TimeLimit = timeLimit
 	if spec.Model == "" {
 		spec.AgentModel = ag.Model
 	}
 	// A session whose turn runs takes the next one too: its job waits in the
-	// queue behind the turns before it. A session the record shows open with no
-	// job of this queue behind it (a turn this service did not start) cannot be
-	// waited for, so it is refused, before the key is used; a retry of a known
-	// key goes on to the queue, which returns its job.
-	c, err := a.cfg.Store.Continuation(body.Session)
+	// queue behind the turns before it. A turn the record shows open that is no
+	// job of this queue (a turn this service did not start) cannot be waited for,
+	// so the next is refused, before the key is used, unless a turn of this queue
+	// waits or runs in the session: then it waits behind that one. A retry of a
+	// known key goes on to the queue, which returns its job.
+	foreign, err := a.foreignTurnOpen(body.Session)
 	if err != nil {
 		a.internal(w)
 		return
 	}
-	if c.Open {
+	if foreign {
 		busy, err := a.cfg.Queue.SessionHasWork(queue.DefaultTeam, body.Session)
 		if err != nil {
 			a.internal(w)
@@ -281,19 +288,38 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 	}
 	// Never refused for a busy session: the job waits behind the session's turns
 	// that have not ended, as a delivered result does.
-	job, created, err := a.cfg.Queue.CreateAskedTurn(queue.DefaultTeam, k, spec, links, queueLimits(who.rules))
-	a.answerQueued(w, job, created, err)
+	job, created, err := a.cfg.Queue.CreateAskedTurn(queue.DefaultTeam, k, spec, links)
+	a.answerQueued(w, r, job, created, err)
+}
+
+// foreignTurnOpen says whether the record shows a run of session open whose turn
+// is no turn job of this queue in that session. Whose turn it is never changes, so the answer does not
+// hang on when the two are read. Whether the turn's job has ended does: a job ends
+// in the queue and its runs end in the record at two moments, and a turn that was
+// ending then read as one nobody could wait for (2026-12-25). A turn of this queue
+// needs no check here: its open runs are closed in the record before its job ends
+// (jobs.closeOpenRuns), or, its runner lost, before the next turn is handed out
+// (jobs.closedLost).
+func (a *API) foreignTurnOpen(session string) (bool, error) {
+	turns, err := a.cfg.Store.OpenTurns(session)
+	if err != nil || len(turns) == 0 {
+		return false, err
+	}
+	ours, err := a.cfg.Queue.JobsByTurns(queue.DefaultTeam, turns)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(turns, func(t string) bool {
+		j, ok := ours[t]
+		return !ok || j.Kind != queue.KindTurn || j.Session != session
+	}), nil
 }
 
 // answerQueued answers a turn's job write: its refusal, or the turn.
-func (a *API) answerQueued(w http.ResponseWriter, job queue.Job, created bool, err error) {
-	var limit *queue.LimitError
+func (a *API) answerQueued(w http.ResponseWriter, r *http.Request, job queue.Job, created bool, err error) {
 	var removed *queue.RunnerRemovedError
 	var refused *queue.ModeRefused
 	switch {
-	case errors.As(err, &limit):
-		writeError(w, http.StatusForbidden, limit.Msg)
-		return
 	case errors.As(err, &removed):
 		writeError(w, http.StatusConflict, removed.Error())
 		return
@@ -309,7 +335,10 @@ func (a *API) answerQueued(w http.ResponseWriter, job queue.Job, created bool, e
 	case errors.Is(err, queue.ErrSessionEnded):
 		writeError(w, http.StatusConflict, queue.SessionEnded)
 		return
-	case writeRevoked(w, err):
+	case a.writeKeyEnded(w, r, err):
+		return
+	case errors.Is(err, queue.ErrNoAgentKey):
+		writeError(w, http.StatusBadRequest, "the turn's agent is not a saved agent; GET /api/v0/agents lists them")
 		return
 	case errors.Is(err, queue.ErrFull):
 		writeError(w, http.StatusTooManyRequests, "too many turns are waiting; wait for some to end and retry")
@@ -383,6 +412,10 @@ func (a *API) sessionTurnAgent(w http.ResponseWriter, r *http.Request, session i
 			writeError(w, http.StatusBadRequest, noSessionAgent)
 			return agents.Agent{}, false
 		}
+		// A turn the caller may not ask for binds nothing.
+		if !callerOf(r).decideTurn(a, w, string(session), named) {
+			return agents.Agent{}, false
+		}
 		where.AgentID, where.AgentMode = named.ID, named.Mode
 		if why := queue.ModeRefusal(queue.KindTurn, where); why != "" {
 			writeError(w, http.StatusConflict, why)
@@ -430,12 +463,29 @@ func (a *API) turnAgent(w http.ResponseWriter, id ids.AgentID, key queue.Asked) 
 	case err != nil:
 		a.internal(w)
 		return agents.Agent{}, false
+	case errors.Is(why, agents.ErrRemoved):
+		writeError(w, http.StatusForbidden, why.Error())
+		return agents.Agent{}, false
 	case why != nil:
 		writeError(w, http.StatusBadRequest, why.Error())
 		return agents.Agent{}, false
 	}
 	return ag, true
 }
+
+// agentRemoved is why a turn on a removed agent is refused: 403, as for any
+// agent whose key has ended.
+type agentRemoved struct {
+	id  ids.AgentID
+	key string
+}
+
+func (e *agentRemoved) Error() string {
+	return "agent " + strconv.Quote(string(e.id)) + " was removed; pick another (GET /api/v0/agents lists them). Its key " + e.key + " ended with it"
+}
+
+// Is says it is agents.ErrRemoved.
+func (e *agentRemoved) Is(target error) bool { return target == agents.ErrRemoved }
 
 // resolveAgent is the saved agent a turn names, or why it cannot start, in
 // fixed words fit for the caller. Without saved agents only claude and codex
@@ -451,8 +501,9 @@ func (a *API) resolveAgent(id ids.AgentID) (agents.Agent, error) {
 		return agents.Agent{}, errors.New("agent must be a saved agent's id; GET /api/v0/agents lists them")
 	}
 	ag, err := a.cfg.Agents.Resolve(id)
-	if errors.Is(err, agents.ErrRemoved) {
-		return agents.Agent{}, errors.New("agent " + strconv.Quote(string(id)) + " was removed; pick another (GET /api/v0/agents lists them)")
+	var removed *agents.RemovedError
+	if errors.As(err, &removed) {
+		return agents.Agent{}, &agentRemoved{id, removed.KeyID}
 	}
 	if err != nil {
 		return agents.Agent{}, errors.New("agent " + strconv.Quote(string(id)) + " is not a saved agent; GET /api/v0/agents lists them")
@@ -559,7 +610,7 @@ func startedTurn(j queue.Job) string {
 func (a *API) notStarted(w http.ResponseWriter, j queue.Job) {
 	res, _ := queue.ReadResult(j.Result)
 	switch {
-	case j.State == queue.Failed && j.Reason == queue.ReasonSetup && res.Refused != "":
+	case j.State == queue.Failed && (j.Reason == queue.ReasonSetup || j.Reason == queue.ReasonNoBox) && res.Refused != "":
 		status := res.Status
 		if status < 400 || status > 599 {
 			status = http.StatusInternalServerError

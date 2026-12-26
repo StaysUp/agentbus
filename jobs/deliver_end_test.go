@@ -10,15 +10,12 @@ import (
 	"github.com/staysup/agentbus/queue"
 )
 
-// The delivery path end to end, with the real record: a turn that ends while
-// a call of it waits for a person (failed: its runner was lost), or one
-// stopped before it started, reaches its asker once, at its end, carrying
-// the turn's state and its reply. A held call is never a notice of its own,
-// and a tick read again tells nothing twice (0.6.14 replaced a session status
-// whose approval P2, Codex review t_078486265064c3c3, lost held calls; the
-// held call is now only the turn's waiting-for-approval, read by its view).
-func TestDoneDeliversTheEndAfterAHeldCall(t *testing.T) {
-	for _, outcome := range []string{"stopped-before-start", "failed-during-approval"} {
+// The delivery path end to end, with the real record: a turn that failed as its
+// runner was lost, or one stopped before it started, reaches its asker once, at
+// its end, carrying the turn's state and its reply. A tick read again tells
+// nothing twice.
+func TestDoneDeliversTheEnd(t *testing.T) {
+	for _, outcome := range []string{"stopped-before-start", "failed"} {
 		t.Run(outcome, func(t *testing.T) {
 			q, st := openQS(t)
 			appendEvent := func(e event.Event) {
@@ -28,7 +25,7 @@ func TestDoneDeliversTheEndAfterAHeldCall(t *testing.T) {
 				}
 			}
 			want, count := queue.TurnCanceled, 1
-			if outcome == "failed-during-approval" {
+			if outcome == "failed" {
 				want = queue.TurnFailed
 			}
 			// The on is made before the turn ends: a turn that had ended
@@ -41,7 +38,7 @@ func TestDoneDeliversTheEndAfterAHeldCall(t *testing.T) {
 			if _, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Session: "s_target", Harness: "claude", Folder: "/target", Prompt: "ask"}, queue.Links{}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := q.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: session}, "s_target", queue.OnReportDone, "", queue.Maker{}, nil, 0); err != nil {
+			if _, err := q.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: session}, "s_target", queue.OnReportDone, "", queue.Maker{}, 0); err != nil {
 				t.Fatal(err)
 			}
 			appendEvent(event.Event{ID: "created", Kind: event.SessionCreated, Session: session})
@@ -55,7 +52,6 @@ func TestDoneDeliversTheEndAfterAHeldCall(t *testing.T) {
 					t.Fatal(err)
 				}
 				appendEvent(event.Event{ID: "started", Kind: event.TurnStarted, Session: session, Turn: turn})
-				appendEvent(event.Event{ID: "approval", Kind: event.ApprovalRequested, Session: session, Turn: turn, Approval: "approval_open"})
 				if _, err := q.End(r.ID, a.ID, a.Number, queue.Finish{Status: queue.Failed, Reason: queue.ReasonRunnerLost,
 					Result: json.RawMessage(`{"session":"` + session + `","state":"failed"}`)}); err != nil {
 					t.Fatal(err)

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/proctest"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 	"github.com/staysup/agentbus/testwait"
@@ -102,7 +103,7 @@ func TestLingeringChildEndsAsItsHarnessEndedIt(t *testing.T) {
 				t.Fatalf("pid file reads %q", b)
 			}
 			t.Cleanup(func() { _ = syscall.Kill(bg, syscall.SIGKILL) })
-			testwait.Until(t, "the background process to be stopped", func() bool { return syscall.Kill(bg, 0) != nil })
+			testwait.Until(t, "the background process to be stopped", func() bool { return !proctest.Alive(bg) })
 		})
 	}
 }

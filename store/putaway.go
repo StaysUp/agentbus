@@ -37,6 +37,10 @@ type KindEvent struct {
 	Workspace string
 	Turn      string
 	Session   string
+	// Archived and Why, of a session.archived; KeyID, of a key.revoked.
+	Archived bool
+	Why      string
+	KeyID    string
 }
 
 // EventsOfKind reads the events of kind with seq after after, oldest first, at
@@ -60,11 +64,15 @@ func (s *Store) EventsOfKind(kind string, after int64, limit int) ([]KindEvent, 
 			Workspace    string `json:"workspace"`
 			JobWorkspace string `json:"job_workspace"`
 			Turn         string `json:"turn"`
+			Archived     bool   `json:"archived"`
+			ArchiveWhy   string `json:"archive_why"`
+			KeyID        string `json:"key_id"`
 		}
 		if err := json.Unmarshal([]byte(data), &head); err != nil {
 			return nil, fmt.Errorf("store: read events: %w", err)
 		}
 		e.ID, e.Workspace, e.Turn, e.Time = head.ID, head.Workspace, head.Turn, time.Unix(0, when).UTC()
+		e.Archived, e.Why, e.KeyID = head.Archived, head.ArchiveWhy, head.KeyID
 		if e.Workspace == "" {
 			// turn.ended names the workspace control gave the turn's job,
 			// which a turn that never started has too.

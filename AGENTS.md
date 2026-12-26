@@ -41,6 +41,12 @@ make test   # unit tests, a few seconds: use this while you work
 make gate   # gofmt, go vet, every test with -race, the build: run before every commit
 ```
 
+`make gate-fast` is the same gate with SQLite's own code (modernc.org/sqlite, modernc.org/libc) left
+out of the race detector, which is most of the slow tests' time: use it for the Mac landing gate and
+builders' runs. It misses a race with one or both sides inside SQLite's code, such as one handle used
+by two goroutines, and Go's pointer checks (checkptr) in those two packages. CI's Linux gate keeps the
+full check.
+
 Tests that start a child process or wait on real time (timeouts, sleeps, streams held open) carry
 `//go:build integration` and run only in `make gate`. Put a new test of that kind in a
 `*_integration_test.go` file. Helpers both kinds use stay in untagged files.
@@ -53,8 +59,9 @@ test is a bug, and a longer timeout is not its fix. `testwait.TestNoWallClockWai
 test file to this; its list of exceptions only shrinks.
 
 CI runs the gate on Linux (`.github/workflows/ci.yml`), and it must pass before a change merges to
-`main`. For macOS, a maintainer runs the full gate on a Mac before a landing, on the exact commit.
-GitHub's own macOS jobs (`.github/workflows/macos.yml`) are advisory: nothing waits for them.
+`main`. For macOS, a maintainer runs `make gate-fast` on a Mac before a landing, on the exact commit.
+GitHub's own macOS jobs (`.github/workflows/macos.yml`) are advisory: nothing waits for them. They are
+the only macOS run that checks SQLite's own code for races.
 
 The gate runs gofmt on `git ls-files`, not `gofmt -l .`. A local `_references/` folder (git-ignored)
 may hold other projects' Go code. Go's own tools skip folders that start with `_`; gofmt does not.
@@ -65,10 +72,10 @@ The principles behind these rules, one line each, are in `DESIGN_PRINCIPLES.md`.
 and every review checks against it. The rules below say how they apply to this code.
 
 - **The record on control is the only source of truth.** Anything one part needs to know about
-  another (pending approvals, a turn's state, costs, who decided what) it reads from the events
+  another (machines that wait to join, a turn's state, costs, who decided what) it reads from the events
   recorded on control. A gateway or runner keeps in memory only its own work in progress, and no
   other part reads that memory. Teams depend on one control while their runners are many machines.
-  (2026-11-16: approvals listed from one gateway's memory never showed a remote runner's request.)
+  (2026-11-16: a list kept in one gateway's memory never showed a remote runner's request.)
 - **One gateway path everywhere.** A runner on control's machine and a runner on another machine take
   the same path, so what works locally works across machines. `agentbus up` runs its built-in
   runner as a process of its own, with its own gateway and record, as a remote runner does
@@ -87,8 +94,11 @@ and every review checks against it. The rules below say how they apply to this c
   a plan. A new name goes on that list, never a prefix. An account the tool names leaves the
   runner only as a one-way hash (`harness.AccountKey`). The gateways' own headers from a runner
   to control's relay are no sign-in: `X-Agentbus-Exchange` is read only as an exchange id's shape,
-  `X-Agentbus-Edited` only as words of a fixed list (`gateway.EditedOf`), and `X-Agentbus-Line`
-  only as its one word (`gateway.OffLineOf`). A vendor gets none of them.
+  `X-Agentbus-Edited` only as words of a fixed list and counts under such words
+  (`gateway.EditedOf`, `gateway.ChangedOf`), and `X-Agentbus-Line`
+  only as its one word (`gateway.OffLineOf`). A vendor gets none of them. The gateway also reads
+  whether a request's `anthropic-beta` header names the inline-tools beta and the per-turn-control
+  one (`gateway.Betas`), and only those two yes or no leave the gateway, to own replay.
 - **Error text is fixed wording.** Never pass Go's own error message on: it can quote a header. A
   binary that embeds the gateway sends Go's global logger nowhere, since net/http writes to it.
 - **The sign-in never leaves the user's machine.** The service listens on loopback by default.
@@ -140,11 +150,15 @@ and every review checks against it. The rules below say how they apply to this c
   diffed and closed by its backend, never by git calls or file copies elsewhere. Its changes go
   out as a changeset (`isolation.ChangesetOf`); applying them is the folder side's (`connector/`). A new
   backend (a VM) is one more entry in its registry; nothing above it changes.
-- **Settings go through `settings.Store`.** The policy, the instructions and the saved agents are
-  read and written through the store, never by a path. Control's store is `settings.DB`
-  (`settings.db` in the data folder, since 808b51a): every change is one transaction with its
-  `settings.changed` event. A runner's store is `settings.Remote`, read from its server.
+- **Settings go through `settings.Store`.** The three values left (home files, the history budget,
+  the put-away minutes) are read through the store, never by a path, and nothing in the service
+  changes one. Control's store is `settings.DB` (`settings.db` in the data folder). A test sets a
+  value with `settings/settingstest`. A runner's store is `settings.Remote`, read from its server.
   `settings.Files` keeps settings as files for tests only; no service reads it.
+- **An agent and its key are one write.** The saved agents are in `jobs.db`, beside the keys
+  (`queue/agents.go`), and the schema refuses an agent with no key of its own. A turn acts with
+  one key, its agent's. The key that asked is checked once, when the ask is made, and is a name in
+  the record after that.
 - **A live run beats a fixture.** Vendors change their wire formats. Check a change against a real
   agent when it touches an adapter or the gateway.
 - **The principles apply as written** in `DESIGN_PRINCIPLES.md`: no custom rulings in core (#9),
@@ -169,8 +183,9 @@ differs per harness lives in `harness/`, one file each, and the rest of the code
 3. Add its cases to `cmd/agentbus/launch_integration_test.go`, run it with `-update-launch`, and
    read the diff of `testdata/launch.golden` line by line. Existing lines must not change.
 4. Own replay needs a history format in `replay/`. Without one, leave `Info.Replay` empty: its
-   sessions continue by the vendor's resume. The gateway's `forbid` guard reads shell commands by
-   API format (`gateway/guard.go`), so check that it sees the new harness's shell tool.
+   sessions continue by the vendor's resume. The gateway refuses a harness's tool that an AgentBus
+   tool replaces (`Info.Replacements`, `gateway/guard.go`) by API format, so check that it sees the
+   new harness's calls.
 
 ## Changes and review
 

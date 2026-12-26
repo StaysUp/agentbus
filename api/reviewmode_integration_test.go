@@ -49,16 +49,14 @@ func waitFinished(t *testing.T, e *env, turn string) {
 
 // 0.6.15: a direct coordinator asks a copy reviewer to review one of its
 // turns. The review runs in a copy workspace of its own on the same folder,
-// which holds the direct work. Its token reads that one turn (the turn, its
-// diff, changes and record) and nothing else of the coordinator's: not the
-// coordinator's other turn, not its workspace. Its writes stay in its own
-// copy. A review of the whole unapplied set reads the coordinator's
-// workspace's changes only.
+// which holds the direct work. Its token reads that turn (the turn, its
+// diff, changes and record), and what else its key may, as any turn's does. Its
+// writes stay in its own copy, and it changes no other workspace.
 func TestDirectCoordinatorReviewsWithACopyReviewer(t *testing.T) {
 	t.Parallel()
 	e, dir := reviewModeEnv(t)
 	withAgents(t, e)
-	lead := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct"}`)
+	lead := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
 	rev := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Reviewer","harness":"claude","access":"subscription","mode":"copy"}`)
 	folder := t.TempDir()
 	first := e.firstTurn(t, folder, string(lead.ID), "first", false)
@@ -80,10 +78,12 @@ func TestDirectCoordinatorReviewsWithACopyReviewer(t *testing.T) {
 			t.Errorf("the reviewer reads %s: %d %s", path, code, out)
 		}
 	}
-	for _, path := range []string{"/api/v0/turns/" + root.Turn, "/api/v0/turns/" + root.Turn + "/diff",
-		"/api/v0/workspaces/" + home.ID + "/changes", "/api/v0/workspaces/" + home.ID} {
-		if code, out := as(t, e, rtok, "GET", path, ""); code != http.StatusForbidden {
-			t.Errorf("the reviewer reads %s: %d %s, want 403", path, code, out)
+	if code, out := as(t, e, rtok, "GET", "/api/v0/turns/"+root.Turn, ""); code != http.StatusOK {
+		t.Errorf("the reviewer reads the coordinator's other turn: %d %s, want 200, as its key lets it", code, out)
+	}
+	for op, why := range map[string]string{"apply": " forbid applyWorkspace", "close": turnEditsRefused} {
+		if code, out := as(t, e, rtok, "POST", "/api/v0/workspaces/"+home.ID+"/"+op, ""); code != http.StatusForbidden || !strings.Contains(out, why) {
+			t.Errorf("the reviewer's %s of the coordinator's workspace: %d %s, want 403 %q", op, code, out, why)
 		}
 	}
 	// Named with another session (its own, which it may read), the turn is not
@@ -102,7 +102,7 @@ func TestDirectCoordinatorReviewsWithACopyReviewer(t *testing.T) {
 		t.Errorf("the reviewer was not told it runs apart: %v\n%s", err, b)
 	}
 
-	// The whole unapplied set: the coordinator's workspace's changes, nothing else.
+	// The whole unapplied set: the coordinator's workspace's changes.
 	_, all := callAskAgent(t, e, tok, reviewCall(2, fmt.Sprintf(`{"agent":%q}`, rev.ID)))
 	if workspaceOf(t, e, all).ID == home.ID {
 		t.Fatal("the review of the set opened in the coordinator's workspace")
@@ -111,23 +111,21 @@ func TestDirectCoordinatorReviewsWithACopyReviewer(t *testing.T) {
 	if code, out := as(t, e, atok, "GET", "/api/v0/workspaces/"+home.ID+"/changes", ""); code != http.StatusOK {
 		t.Errorf("the set's reviewer reads the coordinator's changes: %d %s", code, out)
 	}
-	for _, path := range []string{"/api/v0/workspaces/" + home.ID, "/api/v0/turns/" + first.Turn} {
-		if code, out := as(t, e, atok, "GET", path, ""); code != http.StatusForbidden {
-			t.Errorf("the set's reviewer reads %s: %d %s, want 403", path, code, out)
-		}
-	}
 }
 
 // A review of a turn its asker may not read itself is refused, with a fixed
-// reason, before anything is made: a copy turn cannot have its reviewer read a
-// direct session's turn.
+// reason, before anything is made: a turn whose key forbids a read cannot have
+// its reviewer read it.
 func TestReviewOfATurnTheAskerMayNotReadIsRefused(t *testing.T) {
 	t.Parallel()
 	e, dir := reviewModeEnv(t)
 	withAgents(t, e)
-	lead := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct"}`)
+	lead := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
 	rev := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Reviewer","harness":"claude","access":"subscription","mode":"copy"}`)
 	direct := e.firstTurn(t, t.TempDir(), string(lead.ID), "first", false)
+	if code, raw := with(t, e, token, "PATCH", "/api/v0/keys/"+rev.KeyID, `{"version":1,"policy":{"forbid":[{"action":"permissions"},{"action":"applyWorkspace"},{"action":"read","on":"Session::`+direct.Session+`"}]}}`); code != http.StatusOK {
+		t.Fatalf("narrow the asker's key: %d %s", code, raw)
+	}
 	copied := e.firstTurn(t, gitRepo(t), string(rev.ID), "root", true)
 	tok := tokenOf(t, dir, "root")
 	// The two turns are two jobs, started in no set order: the record lists a
@@ -155,7 +153,7 @@ func TestReviewOfATurnTheAskerMayNotReadIsRefused(t *testing.T) {
 	}
 	before := jobs()
 	code, out := as(t, e, tok, "POST", "/api/v0/mcp", reviewCall(1, fmt.Sprintf(`{"turn":%q,"agent":%q}`, direct.Turn, rev.ID)))
-	if code != http.StatusOK || !strings.Contains(out, `"isError":true`) || !strings.Contains(out, "reviews only a turn you may read yourself") {
+	if code != http.StatusOK || !strings.Contains(out, `"isError":true`) || !strings.Contains(out, "forbid read on Session::"+direct.Session) {
 		t.Fatalf("a review of an unreadable turn: %d %s", code, out)
 	}
 	if ids := listed(); len(ids) != 2 {

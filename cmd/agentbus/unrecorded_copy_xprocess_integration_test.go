@@ -107,7 +107,7 @@ func newUnrecordedCopy(t *testing.T, putAway bool) *unrecordedCopy {
 	if putAway {
 		minutes = 1
 	}
-	seedPolicy(t, s.x.serverHome, fmt.Sprintf("[workspaces]\nput_away_after_minutes = %d\n", minutes))
+	seedPolicy(t, s.x.serverHome, fmt.Sprintf(`{"workspaces.put_away_after_minutes":%d}`, minutes))
 	steps := map[string][]map[string]any{
 		"t1":          {{"write": "a.txt=ours\n"}},
 		"t2":          {{"write": "b.txt=t2 work\n"}, {"sh": "chmod 0 data", "out": s.shellOut}},
@@ -125,22 +125,7 @@ func newUnrecordedCopy(t *testing.T, putAway bool) *unrecordedCopy {
 	}
 	s.x.setAgentEnv("AGENTBUS_TEST_UPSTREAM="+upstream.URL, "ABTEST_FAKE_STEPS="+string(raw))
 	s.startServer(0)
-	code, raw := s.x.do("PUT", "/api/v0/settings/permissions", map[string]any{
-		"workspaces": map[string]any{"put_away_after_minutes": minutes},
-	})
-	if code != http.StatusOK {
-		t.Fatalf("select full Copy: %d %s", code, raw)
-	}
-	code, raw = s.x.get("/api/v0/settings/permissions")
-	var policy struct {
-		Workspaces struct {
-			Minutes int `json:"put_away_after_minutes"`
-		} `json:"workspaces"`
-	}
-	if code != http.StatusOK || json.Unmarshal(raw, &policy) != nil || policy.Workspaces.Minutes != minutes {
-		t.Fatalf("Copy/put-away settings: %d %s", code, raw)
-	}
-	s.evidence("settings", policy)
+	s.evidence("settings", map[string]any{"put_away_after_minutes": minutes})
 	signInRunner(t, s.x.base, s.x.tok, s.runnerHome, "far")
 	s.startRunner()
 	s.ref = s.x.folders()[0]

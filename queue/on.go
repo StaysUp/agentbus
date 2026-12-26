@@ -62,7 +62,7 @@ type Maker struct {
 	Key string `json:"key,omitempty"`
 }
 
-// Ref is m as a link of a maker chain (live.go): its turn, else its key.
+// Ref is who made it, by id: its turn, else its key.
 func (m Maker) Ref() string {
 	if m.Turn != "" {
 		return m.Turn
@@ -164,6 +164,7 @@ func (q *Queue) RegisterOn(team, event, subject, session, key string, maker Make
 	if err != nil {
 		return On{}, err
 	}
+	q.tell()
 	return o, nil
 }
 
@@ -281,11 +282,12 @@ func (q *Queue) RemoveOnBy(team, id, by string) error {
 	q.watchMu.Lock()
 	defer q.watchMu.Unlock()
 
+	defer q.tell()
 	return q.tx(func(tx *sql.Tx) error {
 		if err := live(tx, team, []string{by}); err != nil {
 			return err
 		}
-		res, err := tx.Exec(`UPDATE ons SET off = ? WHERE id = ? AND team = ? AND off IS NULL`, nanos(q.now()), id, team)
+		res, err := tx.Exec(`UPDATE ons SET off = ?, off_why = ? WHERE id = ? AND team = ? AND off IS NULL`, nanos(q.now()), OnWithdrawn, id, team)
 		if err != nil {
 			return fmt.Errorf("queue: remove on: %w", err)
 		}
@@ -354,8 +356,6 @@ type DeliverTo struct {
 	// Folders, in place of FolderRef, for a workspace with several folders.
 	Folders []workspace.Place
 	Isolate bool
-	// Mode is the workspace's Spec.Mode: ModeSandbox for a Sandbox one.
-	Mode string
 	// Fork: the workspace is made from another workspace's copy (Spec.Fork).
 	Fork *Fork
 	// Asked: AgentBus made the workspace for an asked session.
@@ -371,7 +371,7 @@ func (q *Queue) FireOns(team string, ended func(turn string) (bool, error), to f
 	// and starve a newer on whose subject has ended (review P2, 2026-11-19). The
 	// set is small — a delivery on goes off as soon as it fires — and each ended
 	// check is an indexed lookup.
-	rows, err := q.db.Query(`SELECT o.id, o.subject, o.session, o.maker, o.limits FROM ons o
+	rows, err := q.db.Query(`SELECT o.id, o.subject, o.session, o.maker FROM ons o
 		WHERE o.team = ? AND o.event IN (?, ?) AND o.subject != '' AND o.off IS NULL
 		AND NOT EXISTS (SELECT 1 FROM on_fires f WHERE f.on_id = o.id AND f.key = o.subject)
 		ORDER BY o.created, o.id`, team, OnTurnCompleted, OnCommandEnded)
@@ -380,12 +380,11 @@ func (q *Queue) FireOns(team string, ended func(turn string) (bool, error), to f
 	}
 	type pending struct {
 		id, subject, session, maker string
-		limits                      sql.NullString
 	}
 	var ps []pending
 	for rows.Next() {
 		var p pending
-		if err := rows.Scan(&p.id, &p.subject, &p.session, &p.maker, &p.limits); err != nil {
+		if err := rows.Scan(&p.id, &p.subject, &p.session, &p.maker); err != nil {
 			rows.Close()
 			return 0, fmt.Errorf("queue: list ons: %w", err)
 		}
@@ -427,11 +426,7 @@ func (q *Queue) FireOns(team string, ended func(turn string) (bool, error), to f
 		if err != nil {
 			return n, err
 		}
-		budget, err := limitsOf(p.limits)
-		if err != nil {
-			return n, err
-		}
-		did, why, err := q.deliverResult(team, p.id, p.session, mk, j, to, name, agent, budget, nil)
+		did, why, err := q.deliverResult(team, p.id, p.session, mk, j, to, name, agent, nil)
 		if errors.Is(err, ErrFull) {
 			return n, nil // the queue is full: try again later, the on is still live
 		}
@@ -446,10 +441,11 @@ func (q *Queue) FireOns(team string, ended func(turn string) (bool, error), to f
 			p.id, p.subject, did, why, nanos(q.now())); err != nil {
 			return n, fmt.Errorf("queue: write on fire: %w", err)
 		}
-		if _, err := q.db.Exec(`UPDATE ons SET off = ? WHERE id = ? AND team = ? AND off IS NULL`,
-			nanos(q.now()), p.id, team); err != nil {
+		if _, err := q.db.Exec(`UPDATE ons SET off = ?, off_why = ? WHERE id = ? AND team = ? AND off IS NULL`,
+			nanos(q.now()), OnFired, p.id, team); err != nil {
 			return n, fmt.Errorf("queue: set on off: %w", err)
 		}
+		q.tell()
 	}
 	return n, nil
 }

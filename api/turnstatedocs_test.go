@@ -15,7 +15,7 @@ import (
 // submitted, which they give for a turn no runner has started.
 func TestOpenAPITurnStateFieldsNameEveryState(t *testing.T) {
 	t.Parallel()
-	states := []string{queue.TurnSubmitted, queue.TurnWorking, queue.TurnWaitingForApproval,
+	states := []string{queue.TurnSubmitted, queue.TurnWorking,
 		queue.TurnCompleted, queue.TurnFailed, queue.TurnCanceled}
 	doc := loadSpec(t)
 	names := make([]string, 0, len(doc.Components.Schemas))
@@ -52,7 +52,7 @@ func TestDiffAndRecordSaySubmitted(t *testing.T) {
 	e := newJobsEnv(t)
 	e.q.ReadAppliedWith(e.store.Applied) // as the server wires it
 	ref, machine := e.folderRef(t, t.TempDir())
-	e.signIn(t, &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Machine: machine})
+	e.signIn(t, &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}, InPlace: true}, Machine: machine})
 	sess := e.makeSession(t, e.makeWorkspace(t, ref, machine, true))
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(
 		`{"session":"`+sess+`","agent":"claude","prompt":"first"}`)))

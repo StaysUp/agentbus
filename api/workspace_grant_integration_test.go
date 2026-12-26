@@ -19,15 +19,12 @@ import (
 // call 2026-11-24): a copy, never direct; on its own machine; a Direct agent of
 // any folder there, a Copy agent only of the folders its own workspace holds,
 // named by folder_ref. Its session then opens sessions and runs turns there,
-// reads it, registers an on for its turn, and applies it when that adds no
-// power (its own workspace is Direct) or the person's switch says so.
+// reads it, registers an on for its turn, and, a Direct agent, applies it.
 func TestAgentMakesWorkspaceWithinAuthority(t *testing.T) {
 	t.Parallel()
-	perm := filepath.Join(t.TempDir(), "permissions.toml")
-	os.WriteFile(perm, nil, 0o600) // Agents may apply: off
-	e, dir := askEnvWith(t, perm)
+	e, dir := askEnv(t)
 	defer func() {
-		for _, p := range []string{"direct", "copy", "builder", "nested", "copybuilder", "sibling", "copy2", "copybuilder2"} {
+		for _, p := range []string{"direct", "copy", "builder", "nested", "copybuilder", "sibling"} {
 			release(dir, p)
 		}
 	}()
@@ -123,22 +120,20 @@ func TestAgentMakesWorkspaceWithinAuthority(t *testing.T) {
 	if code, out := as(t, e, dtok, "GET", "/api/v0/sessions/"+builder.Session+"/events", ""); code != 200 {
 		t.Fatalf("the maker reads its builder's session: %d %s", code, out)
 	}
-	// The builder, walled to its copy of f2, does not reach back into f1's
-	// sessions of the same request tree: not their history, not their turns
-	// (review 2026-11-24, P1).
+	// The builder, in its copy of f2, may read and rename another session, as its
+	// key does not say no; its edits land in no copy but its own.
 	sibling := ask(t, e, dtok, `{"agent":"claude","prompt":"sibling"}`)
 	btok := tokenOf(t, dir, "builder")
 	for _, c := range [][3]string{
 		{"GET", "/api/v0/sessions/" + parent.Session + "/events", ""},
-		{"GET", "/api/v0/sessions/" + parent.Session, ""},
-		{"GET", "/api/v0/turns?session=" + parent.Session, ""},
 		{"GET", "/api/v0/turns/" + parent.Turn, ""},
 		{"GET", "/api/v0/sessions/" + sibling.Session + "/events", ""},
 		{"PATCH", "/api/v0/sessions/" + parent.Session, `{"title":"x"}`},
 	} {
-		refused(btok, c[0], c[1], c[2], turnSessionRefused)
+		if code, out := as(t, e, btok, c[0], c[1], c[2]); code != 200 {
+			t.Fatalf("%s %s: %d %s, want 200", c[0], c[1], code, out)
+		}
 	}
-	refused(btok, "POST", "/api/v0/turns/"+sibling.Turn+"/stop", "", turnStopRefused)
 
 	// A Copy agent: only its own folders, by reference.
 	e.firstTurn(t, f1, "claude", "copy", true)
@@ -150,7 +145,12 @@ func TestAgentMakesWorkspaceWithinAuthority(t *testing.T) {
 	refused(ctok, "POST", "/api/v0/workspaces", `{"folder_ref":"`+ref1+`","mode":"direct"}`, agentDirectRefused)
 	// Another session's workspace is not its own.
 	refused(ctok, "POST", "/api/v0/sessions", `{"workspace":"`+w.ID+`"}`, turnWorkspaceRefused)
-	refused(ctok, "GET", "/api/v0/workspaces/"+w.ID, "", turnSessionRefused)
+	for _, op := range []string{"update", "discard", "close"} {
+		refused(ctok, "POST", "/api/v0/workspaces/"+w.ID+"/"+op, "", turnEditsRefused)
+	}
+	if code, out := as(t, e, ctok, "GET", "/api/v0/workspaces/"+w.ID, ""); code != 200 {
+		t.Fatalf("a Copy agent reads another's workspace: %d %s", code, out)
+	}
 	// The same idempotency_key and body from another maker is another
 	// request, never the first maker's workspace handed back; the first maker's
 	// retry gets its own.
@@ -162,18 +162,7 @@ func TestAgentMakesWorkspaceWithinAuthority(t *testing.T) {
 	if again := mustWS(dtok, keyed); again.ID != first.ID {
 		t.Fatalf("the maker's retry: %s, want %s", again.ID, first.ID)
 	}
-	// A Copy agent never applies, not even a workspace it made, and not with
-	// the switch on when its turn started (0.6.15: its mode decides). Its
-	// work lands when the person, or a Direct agent, applies it.
 	start(ctok, session(ctok, cw.ID), "copybuilder")
-	refused(ctok, "POST", "/api/v0/workspaces/"+cw.ID+"/apply", "{}", turnApplyWalled)
-	os.WriteFile(perm, []byte("[agent_api]\napply = true\n"), 0o600)
-	e.firstTurn(t, f1, "claude", "copy2", true)
-	c2tok := tokenOf(t, dir, "copy2")
-	cw2 := mustWS(c2tok, `{"folder_ref":"`+ref1+`"}`)
-	start(c2tok, session(c2tok, cw2.ID), "copybuilder2")
-	refused(c2tok, "POST", "/api/v0/workspaces/"+cw2.ID+"/apply", "{}", turnApplyWalled)
-	os.WriteFile(perm, nil, 0o600)
 
 	// Chaining reaches no further: the builder in the Direct agent's copy of f2
 	// is itself walled to f2.

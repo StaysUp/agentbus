@@ -118,7 +118,7 @@ func TestOpenRouterAgentTurnGoesThroughTheGateway(t *testing.T) {
 	svc := openRouterService(t, home, up.URL+"/api")
 	tok := readToken(t, home)
 
-	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "DeepSeek", "harness": "claude",
+	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "DeepSeek", "harness": "claude",
 		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)
@@ -232,7 +232,7 @@ func TestOpenRouterOpencodeTurnIsRecorded(t *testing.T) {
 	svc := openRouterService(t, home, up.URL+"/api")
 	tok := readToken(t, home)
 
-	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "GLM", "harness": "opencode",
+	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "GLM", "harness": "opencode",
 		"access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)
@@ -317,7 +317,7 @@ func TestOpenRouterCodexArgs(t *testing.T) {
 	home := t.TempDir()
 	svc := openRouterService(t, home, "http://127.0.0.1:1")
 	tok := readToken(t, home)
-	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "gpt-oss", "harness": "codex",
+	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "gpt-oss", "harness": "codex",
 		"access": "openrouter", "model": "openai/gpt-oss-120b", "key_env": "AB_TEST_OR_KEY"})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)
@@ -355,10 +355,14 @@ func TestOpenRouterAgentWithoutKeyRefused(t *testing.T) {
 		t.Fatalf("remove the key: %v %v", resp, err)
 	}
 	waitFirstReport(t, svc)
-	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "DeepSeek", "harness": "claude",
+	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "DeepSeek", "harness": "claude",
 		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)
+	}
+	// The making of the agent and its key is in the record first.
+	if _, err := jobs.RecordDue(svc.queue, svc.store, nil); err != nil {
+		t.Fatal(err)
 	}
 	before := svc.store.Last()
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": ag["id"], "folder": t.TempDir(), "prompt": "hi"})
@@ -377,7 +381,7 @@ func TestOpenRouterAgentWithoutKeyRefused(t *testing.T) {
 	} else {
 		for _, k := range notRunners(evs) {
 			switch k {
-			case "turn.ended", "workspace.created", "session.created", "folder.registered", "session.agent":
+			case "turn.asked", "turn.taken", "turn.ended", "workspace.created", "session.created", "folder.registered", "session.agent":
 			default:
 				t.Fatalf("a refused turn stored %s", k)
 			}
@@ -557,7 +561,7 @@ func TestSavedAgentsKeptAndDefaultsSeeded(t *testing.T) {
 		ags[2].(map[string]any)["id"] != "agy" {
 		t.Fatalf("seeded: %d %v", code, list)
 	}
-	code, made := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "Claude Code · haiku", "harness": "claude",
+	code, made := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "Claude Code · haiku", "harness": "claude",
 		"access": "subscription", "model": "haiku"})
 	if code != 201 {
 		t.Fatalf("create: %d %v", code, made)
@@ -586,7 +590,7 @@ func TestSavedAgentsKeptAndDefaultsSeeded(t *testing.T) {
 	// The default the person removed is removed: a turn naming it is
 	// refused, and names no way past the saved agents.
 	code, _, raw = postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hi"})
-	if code != http.StatusBadRequest || !strings.Contains(raw, "was removed; pick another") {
+	if code != http.StatusForbidden || !strings.Contains(raw, "was removed; pick another") {
 		t.Fatalf("removed default: %d %s", code, raw)
 	}
 }
@@ -666,7 +670,7 @@ func TestRetryAfterAgentEditGetsTheSameTurn(t *testing.T) {
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
-	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "fast", "harness": "claude",
+	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "fast", "harness": "claude",
 		"access": "subscription", "model": "haiku"})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)
@@ -699,7 +703,7 @@ func TestRetryAfterAgentEditGetsTheSameTurn(t *testing.T) {
 		t.Fatalf("retry after remove: %d %s", code, raw)
 	}
 	body["idempotency_key"] = "k-3"
-	if code, _, raw := postRun(t, svc, tok, body); code != http.StatusBadRequest {
+	if code, _, raw := postRun(t, svc, tok, body); code != http.StatusForbidden {
 		t.Fatalf("new key, removed agent: %d %s", code, raw)
 	}
 }

@@ -48,7 +48,7 @@ func newReportRig(t *testing.T, report string) *reportRig {
 	x.builder = b
 	x.keep(string(b.Session))
 	x.on, err = q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: string(b.Session)}, x.coord.Session, report, "",
-		Maker{Session: x.coord.Session, Turn: x.coord.Turn}, &testLimits, x.last())
+		Maker{Session: x.coord.Session, Turn: x.coord.Turn}, x.last())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func (x *reportRig) ask(by Job, depth int) Job {
 		x.t.Fatal(err)
 	}
 	if _, err := x.q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: string(j.Session)}, string(by.Session), "", "",
-		Maker{Session: string(by.Session), Turn: by.Turn}, &testLimits, x.last()); err != nil {
+		Maker{Session: string(by.Session), Turn: by.Turn}, x.last()); err != nil {
 		x.t.Fatal(err)
 	}
 	return j
@@ -214,8 +214,8 @@ func TestEveryReportsEachTurn(t *testing.T) {
 func TestDoneWaitsForACommand(t *testing.T) {
 	x := newReportRig(t, "")
 	b1 := x.start(x.builder)
-	cmd, _, err := x.q.CreateCommand(DefaultTeam, "", Spec{Session: ids.SessionID(x.builder.Session), Workspace: ids.WorkspaceID(x.builder.Session), Command: "make gate"},
-		asked(string(x.builder.Session), x.builder.Turn, x.coord.Session, 2), testLimits,
+	cmd, _, err := x.q.CreateCommand(DefaultTeam, "", Spec{Harness: "claude", Session: ids.SessionID(x.builder.Session), Workspace: ids.WorkspaceID(x.builder.Session), Command: "make gate"},
+		asked(string(x.builder.Session), x.builder.Turn, x.coord.Session, 2),
 		&Delivery{Session: string(x.builder.Session), Maker: Maker{Session: string(x.builder.Session), Turn: x.builder.Turn}})
 	if err != nil {
 		t.Fatal(err)
@@ -297,7 +297,7 @@ func TestDoneReportsWhenAResultIntoTheSessionIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := x.q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: string(review.Session)}, string(x.builder.Session), "", "",
-		Maker{Session: string(x.builder.Session), Turn: "t_not_in_the_queue"}, &testLimits, x.last()); err != nil {
+		Maker{Session: string(x.builder.Session), Turn: "t_not_in_the_queue"}, x.last()); err != nil {
 		t.Fatal(err)
 	}
 	x.end(b1, x.builder, Finished)
@@ -331,11 +331,11 @@ func TestDoneIgnoresTurnsEndedBeforeTheOn(t *testing.T) {
 	// session, whose turn runs.
 	watcher := job(t, q, "")
 	x.start(watcher)
-	if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: x.coord.Session}, watcher.Session, "", "", Maker{}, nil, last()); err != nil {
+	if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: x.coord.Session}, watcher.Session, "", "", Maker{}, last()); err != nil {
 		t.Fatal(err)
 	}
 	x.keep(x.coord.Session)
-	next, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Session: ids.SessionID(x.coord.Session), Prompt: "again"}, Links{}, testLimits, nil)
+	next, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Session: ids.SessionID(x.coord.Session), Prompt: "again"}, Links{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -350,13 +350,13 @@ func TestDoneIgnoresTurnsEndedBeforeTheOn(t *testing.T) {
 // rather than a second on delivering beside the first.
 func TestOtherReportIsAConflict(t *testing.T) {
 	q, _ := open(t)
-	if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: "s_w"}, "s_to", "", "", Maker{}, nil, 0); err != nil {
+	if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: "s_w"}, "s_to", "", "", Maker{}, 0); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: "s_w"}, "s_to", OnReportEvery, "", Maker{}, nil, 0); err != ErrOtherReport {
+	if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: "s_w"}, "s_to", OnReportEvery, "", Maker{}, 0); err != ErrOtherReport {
 		t.Fatalf("another report: %v, want ErrOtherReport", err)
 	}
-	if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: "s_w"}, "s_to", "sometimes", "", Maker{}, nil, 0); err != ErrBadState {
+	if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: "s_w"}, "s_to", "sometimes", "", Maker{}, 0); err != ErrBadState {
 		t.Fatalf("an unknown report: %v, want ErrBadState", err)
 	}
 }
@@ -399,7 +399,7 @@ func (x *reportRig) watch() {
 	x.t.Helper()
 	var err error
 	x.on, err = x.q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: string(x.builder.Session)}, x.coord.Session, "", "",
-		Maker{Session: x.coord.Session, Turn: x.coord.Turn}, &testLimits, x.last())
+		Maker{Session: x.coord.Session, Turn: x.coord.Turn}, x.last())
 	if err != nil {
 		x.t.Fatal(err)
 	}
@@ -423,7 +423,7 @@ func deliversTheLatestTurn(t *testing.T, tick bool) {
 	x, m := manualRig(t)
 	x.watch()
 	next, _, err := x.q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Session: ids.SessionID(x.builder.Session), Prompt: "again"},
-		asked(x.coord.Session, x.coord.Turn, x.coord.Session, 1), testLimits, nil)
+		asked(x.coord.Session, x.coord.Turn, x.coord.Session, 1), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -451,8 +451,8 @@ func TestDoneIgnoresAFiredOneShotOnLeftLive(t *testing.T) {
 	x, m := manualRig(t)
 	x.watch()
 	b := x.start(x.builder)
-	cmd, _, err := x.q.CreateCommand(DefaultTeam, "", Spec{Session: ids.SessionID(x.builder.Session), Workspace: ids.WorkspaceID(x.builder.Session), Command: "make gate"},
-		asked(string(x.builder.Session), x.builder.Turn, x.coord.Session, 2), testLimits,
+	cmd, _, err := x.q.CreateCommand(DefaultTeam, "", Spec{Harness: "claude", Session: ids.SessionID(x.builder.Session), Workspace: ids.WorkspaceID(x.builder.Session), Command: "make gate"},
+		asked(string(x.builder.Session), x.builder.Turn, x.coord.Session, 2),
 		&Delivery{Session: string(x.builder.Session), Maker: Maker{Session: string(x.builder.Session), Turn: x.builder.Turn}})
 	if err != nil {
 		t.Fatal(err)
@@ -496,7 +496,7 @@ func TestDoneWaitsForATurnQueuedAsItReleases(t *testing.T) {
 		}
 		var err error
 		next, _, err = x.q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Session: ids.SessionID(x.builder.Session), Prompt: "again"},
-			asked(x.coord.Session, x.coord.Turn, x.coord.Session, 1), testLimits, nil)
+			asked(x.coord.Session, x.coord.Turn, x.coord.Session, 1), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -545,7 +545,7 @@ func (x *reportRig) reopen(change ...string) {
 	if err := x.q.Close(); err != nil {
 		x.t.Fatal(err)
 	}
-	q, err := Open(path, x.q.now, "own_0123456789abcdef")
+	q, err := openRooted(path, x.q.now, "own_0123456789abcdef")
 	if err != nil {
 		x.t.Fatal(err)
 	}
@@ -624,7 +624,7 @@ func TestDoneNeverSendsATurnFromBeforeTheOn(t *testing.T) {
 	x, m := manualRig(t)
 	a := x.start(x.builder)
 	stopped, _, err := x.q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Session: ids.SessionID(x.builder.Session), Prompt: "again"},
-		asked(x.coord.Session, x.coord.Turn, x.coord.Session, 1), testLimits, nil)
+		asked(x.coord.Session, x.coord.Turn, x.coord.Session, 1), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -665,7 +665,7 @@ func TestDoneWaitsForWorkQueuedBelowAsItReleases(t *testing.T) {
 		}
 		var err error
 		follow, _, err = x.q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Session: ids.SessionID(review.Session), Prompt: "more"},
-			asked(string(x.builder.Session), x.builder.Turn, x.coord.Session, 2), testLimits, nil)
+			asked(string(x.builder.Session), x.builder.Turn, x.coord.Session, 2), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -761,7 +761,7 @@ func TestDoneIsNotHeldByAnOldOnBelow(t *testing.T) {
 	ba := x.start(below)
 	x.end(ba, below, Finished)
 	old, err := x.q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: below.Session}, string(x.builder.Session), "", "",
-		Maker{Session: string(x.builder.Session), Turn: x.builder.Turn}, &testLimits, x.last())
+		Maker{Session: string(x.builder.Session), Turn: x.builder.Turn}, x.last())
 	if err != nil {
 		t.Fatal(err)
 	}

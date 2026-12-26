@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/policy"
 )
 
 // Capabilities is what one runner reports of itself. Runners hold no
@@ -78,6 +79,11 @@ type WallReport struct {
 	Levels    []string `json:"levels,omitempty"`
 	Problem   string   `json:"problem,omitempty"`
 	NoSockets bool     `json:"no_sockets,omitempty"`
+	// InPlace says the runner's build puts a wall around a turn in the folder
+	// as it is, too (protocol 20), whether or not it can build one now. A
+	// runner of an older build says nothing of it: it runs every such turn
+	// with no wall, so it is never handed one that has the box (wallTake).
+	InPlace bool `json:"in_place,omitempty"`
 }
 
 // Retired is a key a runner of an older build still sends: a strict decode
@@ -228,17 +234,24 @@ const FolderCapacity = 4
 // SpaceShape is a copy's id on its runner (isolation): a job id.
 var SpaceShape = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 
-// wallOf is the wall a job's turn runs in, from the job itself: every turn
-// in a copy (an isolated copy, or a worktree) runs in the Sandbox wall when
-// its workspace is a Sandbox one (spec.mode), else in the Copy wall, the
-// same rule create stamps as spec.wall (WallOf). It is read from the
-// workspace fields, never the stamp, so a job queued before the stamp
+// inCopy says a turn job runs in a copy (an isolated copy, or a worktree):
+// TurnMode's first question, in SQL.
+const inCopy = `(COALESCE(json_extract(j.spec, '$.isolate'), 0) != 0
+	OR COALESCE(json_extract(j.spec, '$.repo'), '') != '' OR COALESCE(json_extract(j.spec, '$.repo_ref'), '') != '')`
+
+// boxInPlace says a turn job runs in the box in the folder as it is: not in a
+// copy, and it does not ask for no box (NoBox). A job that says nothing of the
+// box is one.
+const boxInPlace = `(j.kind = 'turn' AND NOT ` + inCopy + ` AND COALESCE(json_extract(j.spec, '$.agent_box'), '') != '` + policy.BoxNone + `')`
+
+// wallOf is the wall a job's turn runs in, from the job itself: the Copy wall
+// for every turn in a copy, and for a turn in the box in the folder as it is:
+// the rule create stamps as spec.wall (WallOf). It is read
+// from the job's own fields, never the stamp, so a job queued before the stamp
 // existed (by a build before 0.6.9, then taken again after a lapsed attempt,
 // or found again by an idempotent retry) needs the wall all the same (found
 // in review 2026-11-28).
-const wallOf = `(CASE WHEN j.kind = 'turn' AND (COALESCE(json_extract(j.spec, '$.isolate'), 0) != 0
-	OR COALESCE(json_extract(j.spec, '$.repo'), '') != '' OR COALESCE(json_extract(j.spec, '$.repo_ref'), '') != '')
-	THEN (CASE WHEN COALESCE(json_extract(j.spec, '$.mode'), '') = '` + ModeSandbox + `' THEN '` + WallSandbox + `' ELSE '` + WallCopy + `' END) ELSE '' END)`
+const wallOf = `(CASE WHEN ` + boxInPlace + ` OR j.kind = 'turn' AND ` + inCopy + ` THEN '` + WallCopy + `' ELSE '' END)`
 
 // wallTake: a job whose turn runs in a wall (wallOf) goes to a runner whose
 // last wall probe lists that level. When no runner that could take the job
@@ -247,14 +260,19 @@ const wallOf = `(CASE WHEN j.kind = 'turn' AND (COALESCE(json_extract(j.spec, '$
 // refuses it with the probe's reason, so the turn ends failed with it. A
 // runner that reported no probe (one of a build before 0.6.9, which does not
 // know the field, or one whose first probe has not ended) never takes a
-// walled job: it would run the turn without the wall. Its parameter is the
+// walled job: it would run the turn without the wall. A turn in the box in the
+// folder as it is (boxInPlace) goes, by both rules, only to a runner whose
+// build walls such a turn (WallReport.InPlace), so on a machine whose runner
+// is older it waits until the runner is updated. Its parameter is the
 // freshness cut, as harnessTake's.
 const wallTake = wallOf + ` = ''
-	OR EXISTS (SELECT 1 FROM json_each(r.caps, '$.wall.levels') l WHERE l.value = ` + wallOf + `)
+	OR (NOT ` + boxInPlace + ` OR COALESCE(json_extract(r.caps, '$.wall.in_place'), 0) != 0) AND (
+	EXISTS (SELECT 1 FROM json_each(r.caps, '$.wall.levels') l WHERE l.value = ` + wallOf + `)
 	OR (json_extract(r.caps, '$.wall') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM runners o, json_each(o.caps, '$.wall.levels') l
 		WHERE o.team = j.team AND o.seen >= ? AND o.removed IS NULL AND l.value = ` + wallOf + `
+		AND (NOT ` + boxInPlace + ` OR COALESCE(json_extract(o.caps, '$.wall.in_place'), 0) != 0)
 		AND (COALESCE(json_extract(j.spec, '$.machine'), '') = '' OR json_extract(j.spec, '$.machine') = json_extract(o.caps, '$.machine'))
-		AND NOT EXISTS (SELECT 1 FROM json_each(j.spec, '$.labels') x WHERE x.value NOT IN (SELECT value FROM json_each(o.labels)))))`
+		AND NOT EXISTS (SELECT 1 FROM json_each(j.spec, '$.labels') x WHERE x.value NOT IN (SELECT value FROM json_each(o.labels))))))`
 
 // labelsTake: a job with labels goes only to a runner with every one.
 const labelsTake = `NOT EXISTS (SELECT 1 FROM json_each(j.spec, '$.labels') l
@@ -433,11 +451,34 @@ func addColumns(db *sql.DB) error {
 		{"notes", "message", "TEXT"},
 		{"notes", "sender", "TEXT"},
 		{"notes", "claimed", "TEXT"},
-		// 0.6.16: a key's stored policy and who made it (keys.go). A key
-		// made before is the person's own: direct, made by no one, so an
-		// upgrade changes nothing it may do.
-		{"api_keys", "policy", "TEXT NOT NULL DEFAULT 'direct'"},
-		{"api_keys", "made_by", "TEXT"},
+		// 0.7.3: an attempt keeps the lines its turn started with (live.go).
+		{"attempts", "lines", "TEXT"},
+		// 0.7.2: what the record does not hold yet, and why an on ended
+		// (due.go).
+		{"jobs", "asked_due", "INTEGER"},
+		{"jobs", "taken_due", "INTEGER"},
+		{"ons", "made_due", "INTEGER"},
+		{"ons", "off_due", "INTEGER"},
+		{"ons", "off_why", "TEXT"},
+		// 0.7.2: the machines' facts the record does not hold yet (due.go,
+		// gone.go): a request to join and its end, and a runner gone, when
+		// control found it so (gone, cleared when it asks again; went keeps
+		// it), and back, when it asked again. A runner quiet at the upgrade
+		// is told gone once.
+		{"logins", "asked_due", "INTEGER"},
+		{"logins", "over_due", "INTEGER"},
+		// 1 once its runner.asked was marked: only such a request's end
+		// is told (due.go).
+		{"logins", "asked", "INTEGER"},
+		{"runners", "gone", "INTEGER"},
+		{"runners", "went", "INTEGER"},
+		{"runners", "back", "INTEGER"},
+		{"runners", "gone_due", "INTEGER"},
+		{"runners", "back_due", "INTEGER"},
+		// When a sign-in that named no machine first named one, and its
+		// mark (runner.enrolled).
+		{"runners", "named", "INTEGER"},
+		{"runners", "named_due", "INTEGER"},
 	} {
 		var n int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.column).Scan(&n); err != nil {
@@ -479,6 +520,9 @@ func addColumns(db *sql.DB) error {
 	if err := endNumbers(db); err != nil {
 		return err
 	}
+	if err := dueMarks(db); err != nil {
+		return err
+	}
 	if _, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS jobs_turn ON jobs(turn) WHERE turn IS NOT NULL`); err != nil {
 		return fmt.Errorf("queue: index jobs.turn: %w", err)
 	}
@@ -508,18 +552,13 @@ func addColumns(db *sql.DB) error {
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS attempts_job ON attempts(job)`); err != nil {
 		return fmt.Errorf("queue: index attempts by job: %w", err)
 	}
-	// A key's tree (treeCTE, keys.go) is read down its maker links: each
-	// step is a search of these indexes, never a scan of every job's JSON.
+	// A key's tree is read down its makers (AgentsBelow).
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS api_keys_made_by ON api_keys(team, made_by) WHERE made_by IS NOT NULL`); err != nil {
 		return fmt.Errorf("queue: index keys by maker: %w", err)
 	}
-	for _, m := range []struct{ name, path string }{
-		{"key", "$.key_id"}, {"made_by", "$.made_by"}, {"chain", "$.chain.by"},
-		{"result", "$.result_of.turn"}, {"retry", "$.retry.of"},
-	} {
-		if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS jobs_maker_` + m.name + ` ON jobs(json_extract(links, '` + m.path + `')) WHERE turn IS NOT NULL`); err != nil {
-			return fmt.Errorf("queue: index jobs by maker: %w", err)
-		}
+	// The turns a key is named on (OpenWork), never a scan of every job's JSON.
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS jobs_maker_key ON jobs(json_extract(links, '$.key_id')) WHERE turn IS NOT NULL`); err != nil {
+		return fmt.Errorf("queue: index jobs by key: %w", err)
 	}
 	// GET /api/v0/sessions/{id}/messages/{message} finds a message's job by its id (JobByMessage).
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS jobs_message ON jobs(team, kind, json_extract(links, '$.message'))`); err != nil {

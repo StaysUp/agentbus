@@ -56,16 +56,16 @@ const (
 // (a2a.proto, enum TaskState): our turn is A2A's task, and a session is the
 // context that groups them. A session has no state of its own; a view shows
 // its latest turn's (0.6.14, his rule: one owner). AgentBus alone sets each
-// one, from its queue and the record's held calls: no agent sets a state,
+// one, from its queue and the record: no agent sets a state,
 // and an agent with a question asks it in its reply (his call, 2026-12-08).
-// A2A's input-required is not one of them.
+// A2A's input-required and auth-required are not among them: no call waits for
+// a person.
 const (
-	TurnSubmitted          = "submitted"            // asked for; no runner has started it
-	TurnWorking            = "working"              // its agent runs
-	TurnWaitingForApproval = "waiting-for-approval" // A2A's auth-required: a call is held by Ask
-	TurnCompleted          = "completed"
-	TurnFailed             = "failed"
-	TurnCanceled           = "canceled" // someone stopped it
+	TurnSubmitted = "submitted" // asked for; no runner has started it
+	TurnWorking   = "working"   // its agent runs
+	TurnCompleted = "completed"
+	TurnFailed    = "failed"
+	TurnCanceled  = "canceled" // someone stopped it
 )
 
 // TurnState is the state of a turn whose job is in state: submitted until a
@@ -105,13 +105,13 @@ const (
 	// runner of the folder's machine runs the apply's own code and writes
 	// nothing (apply.go). It starts no turn and records no event.
 	KindPreview = "preview"
-	// KindDiscard drops a sandbox workspace's unapplied changes: the runner
+	// KindDiscard drops a Copy workspace's unapplied changes: the runner
 	// holding the copy resets it to the last applied checkpoint, or to base when
 	// nothing was applied, and control records workspace.discarded. It changes
 	// the copy, so it waits in the workspace lane behind a running turn
 	// (laneKinds). It starts no turn.
 	KindDiscard = "discard"
-	// KindClose removes a sandbox workspace's copy to reclaim its disk: the
+	// KindClose removes a Copy workspace's copy to reclaim its disk: the
 	// runner holding the copy removes it, and control records workspace.closed.
 	// The next turn rebuilds a fresh copy from the folder. Like a discard it is a
 	// lane job (laneKinds): it waits behind a running or queued turn, and changes
@@ -120,7 +120,7 @@ const (
 	// record's applied state. It starts no turn.
 	KindClose = "close"
 	// KindPutAway is a close that AgentBus asks for itself (putaway.go): the
-	// built-in on queues one when a sandbox workspace's work is applied or
+	// built-in on queues one when a Copy workspace's work is applied or
 	// discarded, to run once the workspace has been quiet for the setting's
 	// time (not_before). When it is due, control reads the record and the lane
 	// before any runner gets it: if anything happened in the workspace since
@@ -183,15 +183,21 @@ const (
 	ReasonTimeout    = "timeout"
 	ReasonConflict   = "conflict" // an apply refused: files changed in the person's folder
 	ReasonExit       = "exit"     // a command (an exec job) exited with a code other than 0
-	ReasonRevoked    = "revoked"  // a key above it was revoked before it was taken (live.go)
+	ReasonRevoked    = "revoked"  // the key it acts with ended before it was taken (live.go)
+	ReasonNoBox      = "box"      // its agent asks for no box, and the agent's key does not allow it (box.go)
 )
 
 // DefaultTeam is the one team every job and runner belongs to for now. The id
 // is on every row from the start, so teams do not need a migration later.
 const DefaultTeam = "team_default"
 
-// MaxQueued bounds a team's jobs that have not ended.
+// MaxQueued bounds a team's jobs that have not ended. A removal is not
+// counted: a machine that is off for long may have many waiting (remove.go),
+// and they must not keep the person's turns out.
 const MaxQueued = 1000
+
+// openJobsSQL counts the jobs MaxQueued bounds.
+const openJobsSQL = `SELECT COUNT(*) FROM jobs WHERE team = ? AND state IN ('queued','taken','running') AND kind != 'remove'`
 
 const schema = `
 CREATE TABLE IF NOT EXISTS teams (
@@ -273,6 +279,7 @@ CREATE TABLE IF NOT EXISTS attempts (
 	own_login   INTEGER,
 	home_login  INTEGER,
 	login_refused TEXT,
+	lines       TEXT,
 	UNIQUE(job, number)
 );
 CREATE INDEX IF NOT EXISTS attempts_runner ON attempts(runner, state);
@@ -293,9 +300,9 @@ CREATE TABLE IF NOT EXISTS deliveries (
 -- token registered, which then counted as asked work; ons no longer count and
 -- it is no longer read. filter, on an on over a session (watchon.go), is the
 -- session whose turns it watches, with subject empty and cursor the record seq
--- it has read to; it does not go off when it fires. limits are the
--- caps of the turn that made the on, as its rules said when it registered it:
--- the turn the on delivers is held to them (budget.go). chain held a copy of
+-- it has read to; it does not go off when it fires. limits held the
+-- caps of the turn that made the on before 0.7.4; it is no longer written or
+-- read. chain held a copy of
 -- the maker's tree before 0.6.x; it is no longer written or read. report,
 -- on an on over a session, is when it delivers: '' or done, once the session
 -- has nothing in flight; every, each turn. held is the turn whose result a done
@@ -431,14 +438,8 @@ type Spec struct {
 	// A workspace with one folder names it in FolderRef, as always.
 	Folders []workspace.Place `json:"folders,omitempty"`
 	Isolate bool              `json:"isolate,omitempty"`
-	// Mode is ModeSandbox for a turn of a Sandbox workspace, as its
-	// workspace record says (workspace.created's mode), else empty. Control
-	// fills it from that record wherever it makes a job. A Sandbox turn runs
-	// in the Sandbox wall under the person's permission rules; a Copy turn
-	// runs in the Copy wall with none (WallOf).
-	Mode    string `json:"mode,omitempty"`
-	Repo    string `json:"repo,omitempty"`
-	RepoRef string `json:"repo_ref,omitempty"`
+	Repo    string            `json:"repo,omitempty"`
+	RepoRef string            `json:"repo_ref,omitempty"`
 	// Machine is the id of the machine whose runner takes the job.
 	Machine string `json:"machine,omitempty"`
 	Base    string `json:"base,omitempty"`
@@ -466,11 +467,29 @@ type Spec struct {
 	// Empty for a turn on no saved agent (a harness named alone, a command
 	// line), which runs in its workspace's mode.
 	AgentMode string `json:"agent_mode,omitempty"`
+	// AgentBox is policy.BoxNone for a turn that asks for no box, else empty:
+	// the box. The control plane fills it with AgentMode from the saved agent
+	// (agents.Agent.Box), never the caller; for a turn on no saved agent the
+	// write that makes the job fills it (builtInBox). It is an ask: Start
+	// decides it by the agent's key (box.go), and only a turn it lets start
+	// runs. A runner that reads no such field, or another word, builds the box.
+	AgentBox string `json:"agent_box,omitempty"`
 	// AgentHome: the home of the saved agent the turn runs on (agents.Agent.Home),
 	// filled by the control plane with AgentMode, never by the caller. "agent"
 	// runs the turn's harness in the agent's own home on the runner
 	// (run.Request.AgentHome); empty or "person" runs it as before.
 	AgentHome string `json:"agent_home,omitempty"`
+	// AgentKey is the id of the key the turn acts with: its agent's
+	// (agents.go), the one key checked when it is taken, given a note or
+	// continued. Links.KeyID, the key that asked first in its tree, is only a
+	// name for the record. Filled by the one write that makes the job
+	// (createAt), never by a caller, and not part of the request's hash. Never
+	// a value: an agent's key has none.
+	AgentKey string `json:"agent_key,omitempty"`
+	// AgentName: the name of the saved agent the turn runs on, as a policy's
+	// line names it. Never stored: it is read where the turn of an on is
+	// decided (onMayStart).
+	AgentName string `json:"-"`
 	// ApplyFrom and ApplyTo, for an apply job: the changesets
 	// (workspace.Changeset) it goes from and to, by their blobs in the
 	// control plane's store. ApplyFrom empty is the session's base: no turn
@@ -552,17 +571,11 @@ type Spec struct {
 	// may run before the runner stops it.
 	Command        string `json:"command,omitempty"`
 	CommandTimeout int64  `json:"command_timeout,omitempty"`
-	// AllowOnce are command lines a person allowed once on an earlier card
-	// (api/approvals.go, decision "once"): the continuation turn's gateway
-	// lets exactly these run, this turn only, and nothing is written to the
-	// settings. Carried on the job so control's record is the only source.
-	AllowOnce []string `json:"allow_once,omitempty"`
-	// Wall is the level of the wall the turn's processes run under (package
-	// wall on the runner), filled by control, never by a caller: WallCopy for
-	// every turn job of a Copy workspace, WallSandbox for every one of a
-	// Sandbox workspace (WallOf). A job with one
-	// goes only to a runner that reports it can build that level (wallTake),
-	// and any other runner refuses it. It is not part of the request's hash.
+	// Wall is the wall the turn's processes run in (package wall on the
+	// runner), filled by control, never by a caller: WallCopy for every turn
+	// but one in the folder as it is that asks for no box (WallOf). A job with
+	// one goes only to a runner that reports it can build it (wallTake), and
+	// any other runner refuses it. It is not part of the request's hash.
 	Wall string `json:"wall,omitempty"`
 	// Fork, on a job of a workspace made from another workspace's copy: the
 	// source and the checkpoint its copy is made from. Filled by control from
@@ -588,6 +601,14 @@ type Spec struct {
 	// only by its vendor's resume id (run.Request.Made). Never a caller's,
 	// and not part of the request's hash.
 	Made bool `json:"made,omitempty"`
+	// Remove, on a remove job: what its machine removes, and by which event
+	// of the record (remove.go). Control's only.
+	Remove *Removal `json:"remove,omitempty"`
+	// RecordSeq, on a turn job: the record's last event when the job was made
+	// (Lifecycle.At). The runner keeps the latest one that ran in each home
+	// and copy, and a removal decided before it removes nothing (remove.go).
+	// Never a caller's, and not part of the request's hash.
+	RecordSeq int64 `json:"record_seq,omitempty"`
 }
 
 // Fork is where a workspace made from another workspace's copy comes from:
@@ -635,8 +656,9 @@ func (spec Spec) asked() Spec {
 	if a.AgentID != "" {
 		a.Harness = string(a.AgentID)
 	}
-	a.AgentID, a.Access, a.KeyEnv, a.AgentModel, a.AgentMode, a.AgentHome, a.Wall = "", "", "", "", "", "", ""
-	a.Made = false
+	a.AgentID, a.Access, a.KeyEnv, a.AgentModel, a.AgentMode, a.AgentBox, a.AgentHome, a.Wall, a.AgentKey = "", "", "", "", "", "", "", "", ""
+	a.AgentName = ""
+	a.Made, a.RecordSeq = false, 0
 	// Workspace is derived from the session by the control plane, so it is not
 	// part of what the caller asked: a retry matches whatever the workspace is.
 	a.Workspace = ""
@@ -697,10 +719,9 @@ type Links struct {
 	KeyID   string `json:"key_id,omitempty"`
 	KeyName string `json:"key_name,omitempty"`
 	// MadeBy: for a turn an on delivered, the on's maker: the turn that
-	// registered it, or the API key (Maker.Ref). It is that turn's link up
-	// in its maker chain (live.go), so a delivery from a revoked tree is
-	// refused like any other work of it. Not part of the request's identity
-	// (hashLinks).
+	// registered it, or the API key (Maker.Ref). That key, or the key of that
+	// turn's agent, must be live for the delivery to be made (live.go). Not
+	// part of the request's identity (hashLinks).
 	MadeBy string `json:"made_by,omitempty"`
 	// Message: the id of the message this turn job carries, made by control
 	// when the job is made (createAt), never by a caller: every turn job has
@@ -746,8 +767,7 @@ type Job struct {
 	// Session: the framework session the job's turn ran in, once known.
 	Session string `json:"session,omitempty"`
 	// Tree, for a turn job: the request tree the turn belongs to, recorded
-	// once when the job is made (treeOf) and never changed. The caps count by
-	// it (budget.go).
+	// once when the job is made (treeOf) and never changed.
 	Tree string `json:"tree,omitempty"`
 	// Owner is the owner whose authority the job acts with, written once by
 	// the one door that makes jobs (createAt) from the queue's owner
@@ -771,34 +791,29 @@ type Job struct {
 }
 
 // TurnMode is the mode a job of kind with spec runs in, the one rule for it
-// on control (wallOf is the same rule in SQL): ModeDirect for a turn in
-// the folder as it is; for a turn in a copy (an isolated copy, or a
-// worktree), ModeSandbox when its workspace is a Sandbox one (Spec.Mode),
-// else ModeCopy. "" for a job that is no turn. The turn's wall, its rules
-// and its grant on the API are all read from it (WallOf, RulesApply,
-// jobs.TurnGrant).
+// on control: ModeDirect for a turn in the folder as it is, ModeCopy for a turn
+// in a copy (an isolated copy, or a worktree). "" for a job that is no turn. Where
+// the turn's edits land is read from it (jobs.TurnGrant); what it may do and its
+// box are not (WallOf).
 func TurnMode(kind string, spec Spec) string {
 	switch {
 	case kind != KindTurn:
 		return ""
 	case !(spec.Isolate || spec.Repo != "" || spec.RepoRef != ""):
 		return ModeDirect
-	case spec.Mode == ModeSandbox:
-		return ModeSandbox
 	}
 	return ModeCopy
 }
 
 // ModeRefusal is why a turn job of kind with spec may not be made, or "":
-// the one rule that holds a turn to its agent's policy (spec.AgentMode, the
-// saved agent's stored policy). The policy its workspace gives it
-// (TurnMode) must be within its agent's (policy.Policy.Within): a Copy or
-// Sandbox agent always works in a copy, and a Sandbox agent in a Sandbox
-// one. A Direct agent works where it is pointed, in the workspace's mode. A
+// the one rule that holds a turn to its agent's mode (spec.AgentMode, as the
+// saved agent stores it). The mode its workspace gives it
+// (TurnMode) must be within its agent's (policy.Policy.Within): a Copy
+// agent always works in a copy. A Direct agent works where it is pointed, in the workspace's mode. A
 // turn on no saved agent is held to nothing here. Fixed wording: the API
 // answers it with 409, and a delivery or a retry that it stops names it.
 func ModeRefusal(kind string, spec Spec) string {
-	agent := spec.AgentMode
+	agent := policy.StoredMode(spec.AgentMode)
 	if kind != KindTurn || agent == "" {
 		return ""
 	}
@@ -821,42 +836,28 @@ type ModeRefused struct{ Why string }
 
 func (e *ModeRefused) Error() string { return e.Why }
 
-// WallOf is the wall a job of kind with spec runs in: none for a job that is
-// no turn, else the wall of its policy (TurnMode), read from
-// policy.LimitsOf, the one function the turn's grant comes from too. Control
-// stamps it on the job, for runners older than this build, and routes the
-// job by it to a runner that can build it (caps.go); this build's runner
-// reads its wall from the same call itself (jobs.PolicyOf).
+// WallOf is the wall a job of kind with spec runs in, the one rule for it:
+// "" for a job that is no turn, and for a turn that runs with no box
+// (NoBox); WallCopy for every other turn, in a copy or in the folder as it is.
+// Control stamps it on the job and routes the job by it to a runner that can
+// build it (caps.go, where wallOf is the same rule in SQL), and the runner
+// builds what it says.
 func WallOf(kind string, spec Spec) string {
-	if kind != KindTurn {
+	if kind != KindTurn || NoBox(kind, spec) {
 		return ""
 	}
-	return policy.LimitsOf(policy.Of(TurnMode(kind, spec))).Wall
+	return WallCopy
 }
 
-// RulesApply says a job of kind with spec runs under the person's
-// permission rules: only a Sandbox turn does (TurnMode). Every other turn,
-// Copy and Direct, runs under no rules (settings.NoRules).
-func RulesApply(kind string, spec Spec) bool {
-	return TurnMode(kind, spec) == ModeSandbox
-}
+// WallCopy is the one wall a turn runs in (Spec.Wall); the runner's package
+// wall names it the same.
+const WallCopy = "copy"
 
-// The walls a turn runs in (Spec.Wall); the runner's package wall names
-// them the same. WallCopy: every turn of a Copy workspace. WallSandbox:
-// every turn of a Sandbox workspace.
+// The modes TurnMode names, the same words as settings.ModeDirect and ModeCopy
+// (the queue may not import settings: the folder side uses its types).
 const (
-	WallCopy    = "copy"
-	WallSandbox = "sandbox"
-)
-
-// The modes TurnMode names, the same words as settings.ModeDirect, ModeCopy
-// and ModeSandbox (the queue may not import settings: the folder side uses
-// its types). ModeSandbox is also Spec.Mode, and a workspace.created's mode,
-// for a Sandbox workspace.
-const (
-	ModeDirect  = "direct"
-	ModeCopy    = "copy"
-	ModeSandbox = "sandbox"
+	ModeDirect = "direct"
+	ModeCopy   = "copy"
 )
 
 // Workspace kinds.
@@ -1059,20 +1060,33 @@ func CheckFinish(j Job, f Finish) error {
 
 // Queue is one jobs file. It is safe for concurrent use.
 type Queue struct {
+	// opened is when this process opened the queue, by its clock: a runner
+	// is found gone only once control has been up RunnerFresh (MarkGone).
+	opened time.Time
+	// lifeMu keeps a turn's making and an archive's decision apart, and life
+	// is how a turn reads its session's archive (remove.go).
+	lifeMu sync.Mutex
+	life   *Lifecycle
 	// db is the one write connection, first come first served (writer.go).
 	db *writer
 	// rd reads for the lists (Closed, LatestTurns, Waiting, NeverStarted,
 	// JobsByTurns): connections apart from db's one, which every write and
 	// every periodic job's transaction holds while it runs. 2026-12-08: the
 	// session list waited on db behind the tick's transactions.
-	rd  *sql.DB
-	now func() time.Time
+	rd *sql.DB
+	// wrStmts and rdStmts are the take's statements, prepared on db and on
+	// rd (boundnow.go).
+	wrStmts, rdStmts *stmtCache
+	now              func() time.Time
 	// owner is the owner every job is made for, named when it opens (Open):
 	// control's one owner today.
 	owner ids.OwnerID
 
 	mu   sync.Mutex
 	subs map[chan struct{}]struct{}
+	told chan struct{} // a fact may have come due (due.go)
+	// dueMu is held by the one pass that writes what is due (SettleDue).
+	dueMu sync.Mutex
 	// awayLease is the lease control asked the queue to cover its gaps for
 	// (ExtendLeasesWhenAway); zero: not asked. touched is the wall time, in
 	// nanoseconds, at which the last committed transaction began. Both are
@@ -1127,20 +1141,13 @@ type Queue struct {
 	// watchMu: one check of the ons over a session at a time, and no on
 	// made or removed during one (FireWatchOns, RegisterWatchOn, RemoveOn).
 	watchMu sync.Mutex
-	// cost reads what turns cost from the record (ReadCostWith), for the
-	// cost cap (budget.go).
-	cost CostReader
 	// made reads whether AgentBus made a session (ReadMadeWith), for a
 	// turn job's Spec.Made.
 	made MadeReader
 	// retry is how a turn whose vendor could not be reached is continued
 	// (retry.go).
-	retry       RetryPolicy
-	retryLimits func() (Limits, error)
-	retryAgent  AgentOf
-	// turnLimit reads the time limit of a turn no person started
-	// (ReadTurnLimitWith, timelimit.go).
-	turnLimit TurnLimitReader
+	retry      RetryPolicy
+	retryAgent AgentOf
 }
 
 // By says who asked for a job, by the kind of token it came with (the
@@ -1260,42 +1267,69 @@ func (q *Queue) changesOf(j Job) (*workspace.Changes, error) {
 	return q.changes(j)
 }
 
-// Open opens or creates the queue at path. now is the clock; nil is time.Now.
-// owner is whose authority every job acts with: control's one owner
-// (store.Owner). It is the queue's from the start, so no job is ever made
-// without one, and the jobs made before 0.6.15, which name none, are given
-// it here (giveOwner).
+// Open opens or creates the queue at path on SQLite (openOn).
 func Open(path string, now func() time.Time, owner ids.OwnerID) (*Queue, error) {
+	return openOn("sqlite", path, now, owner)
+}
+
+// OpenFile opens a database file as the queue opens its own: to write, or, with
+// readOnly, to read what it holds and change nothing.
+func OpenFile(path string, readOnly bool) (*sql.DB, error) {
+	return openFile("sqlite", path, readOnly)
+}
+
+func openFile(driver, path string, readOnly bool) (*sql.DB, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	q := url.Values{}
+	q.Add("_pragma", "busy_timeout(5000)")
+	if readOnly {
+		q.Add("_pragma", "query_only(1)")
+	} else {
+		q.Add("_pragma", "journal_mode(WAL)")
+		q.Add("_pragma", "synchronous(FULL)")
+		q.Add("_pragma", "foreign_keys(1)")
+		// A transaction takes the write lock as it begins, waiting for it as the
+		// busy timeout says. One that read first and wrote later met another
+		// process's commit in between and failed at once with "database is
+		// locked" (SQLITE_BUSY_SNAPSHOT), which no busy timeout waits out: a
+		// second process that writes to this file, as a cross-process test does
+		// (TestXProcNoteLife, 2026-11-28 to 2026-12-03).
+		q.Add("_txlock", "immediate")
+	}
+	db, err := sql.Open(driver, (&url.URL{Scheme: "file", Path: filepath.ToSlash(abs), RawQuery: q.Encode()}).String())
+	if err != nil {
+		return nil, fmt.Errorf("queue: open: %w", err)
+	}
+	return db, nil
+}
+
+// openOn opens or creates the queue at path through the database/sql driver
+// named driver: sqlite, or a test's that records the queries the queue runs.
+// now is the clock; nil is time.Now. owner is whose authority every job acts
+// with: control's one owner (store.Owner). It is the queue's from the start,
+// so no job is ever made without one, and the jobs made before 0.6.15, which
+// name none, are given it here (giveOwner).
+func openOn(driver, path string, now func() time.Time, owner ids.OwnerID) (*Queue, error) {
 	if owner == "" {
 		return nil, errNoOwner
 	}
 	if now == nil {
 		now = time.Now
 	}
-	q := url.Values{}
-	q.Add("_pragma", "busy_timeout(5000)")
-	q.Add("_pragma", "journal_mode(WAL)")
-	q.Add("_pragma", "synchronous(FULL)")
-	q.Add("_pragma", "foreign_keys(1)")
-	// A transaction takes the write lock as it begins, waiting for it as the
-	// busy timeout says. One that read first and wrote later met another
-	// process's commit in between and failed at once with "database is
-	// locked" (SQLITE_BUSY_SNAPSHOT), which no busy timeout waits out: a
-	// second process that writes to this file, as a cross-process test does
-	// (TestXProcNoteLife, 2026-11-28 to 2026-12-03).
-	q.Add("_txlock", "immediate")
-	abs, err := filepath.Abs(path)
+	db, err := openFile(driver, path, false)
 	if err != nil {
 		return nil, err
-	}
-	u := url.URL{Scheme: "file", Path: filepath.ToSlash(abs), RawQuery: q.Encode()}
-	db, err := sql.Open("sqlite", u.String())
-	if err != nil {
-		return nil, fmt.Errorf("queue: open: %w", err)
 	}
 	// One connection: every transaction is serialised, so a claim and its
 	// capacity check can never interleave with another.
 	db.SetMaxOpenConns(1)
+	if err := shape(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	// Migration (his call, 2026-11-21): the per-session copy table became a
 	// per-workspace copies table, keyed by workspace id. Rename an existing
 	// sessions table so its rows and their runner affinity survive; a fresh db
@@ -1310,7 +1344,7 @@ func Open(path string, now func() time.Time, owner ids.OwnerID) (*Queue, error) 
 			return nil, fmt.Errorf("queue: migrate sessions to copies: %w", err)
 		}
 	}
-	if _, err := db.Exec(schema + loginsSchema + notesSchema + checkpointAsksSchema + updateAsksSchema + keysSchema); err != nil {
+	if _, err := db.Exec(schema + loginsSchema + notesSchema + checkpointAsksSchema + updateAsksSchema + keysSchema + agentsSchema + integrationsSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("queue: create tables: %w", err)
 	}
@@ -1344,20 +1378,31 @@ func Open(path string, now func() time.Time, owner ids.OwnerID) (*Queue, error) 
 	// write (TestTurnReadsDoNotWaitForAWrite). A turn token's check at the
 	// door reads here too (CurrentAttempt), and takes the writer only to
 	// settle a lease that ran out (TestTurnRouteDoesNotWaitForAWrite).
-	rq := url.Values{}
-	rq.Add("_pragma", "busy_timeout(5000)")
-	rq.Add("_pragma", "query_only(1)")
-	rd, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: filepath.ToSlash(abs), RawQuery: rq.Encode()}).String())
+	rd, err := openFile(driver, path, true)
 	if err != nil {
 		db.Close()
-		return nil, fmt.Errorf("queue: open: %w", err)
+		return nil, err
+	}
+	// A built-in harness this build adds gets its agent and key, once there is
+	// a root to make them (agents.go).
+	if err := newBuiltIns(db, now()); err != nil {
+		db.Close()
+		rd.Close()
+		return nil, err
 	}
 	rd.SetMaxOpenConns(4)
-	return &Queue{db: &writer{db: db}, rd: rd, now: now, owner: owner, subs: map[chan struct{}]struct{}{}, retry: DefaultRetry}, nil
+	// Each reader stays open between reads, with the statements prepared on
+	// it (rdStmts): one closed past database/sql's two idle had every one
+	// prepared again on the next (2026-12-22, the take's).
+	rd.SetMaxIdleConns(4)
+	wr := &writer{db: db}
+	return &Queue{opened: now(), db: wr, rd: rd, wrStmts: newStmtCache(wr.Prepare), rdStmts: newStmtCache(rd.Prepare), now: now, owner: owner, subs: map[chan struct{}]struct{}{}, told: make(chan struct{}, 1), retry: DefaultRetry}, nil
 }
 
 // Close closes the file.
 func (q *Queue) Close() error {
+	q.rdStmts.close()
+	q.wrStmts.close()
 	rerr := q.rd.Close()
 	if err := q.db.Close(); err != nil {
 		return err
@@ -1388,6 +1433,7 @@ func (q *Queue) Listeners() int {
 }
 
 func (q *Queue) wake() {
+	q.tell()
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	for c := range q.subs {
@@ -1685,7 +1731,7 @@ func scanRunner(s scanner) (Runner, error) {
 // the same fields returns the first job and created false; other fields under
 // the same key get ErrKeyConflict.
 func (q *Queue) Create(team, kind, key string, spec Spec, links Links) (job Job, created bool, err error) {
-	return q.create(team, kind, key, spec, links, nil, string(spec.Session), nil)
+	return q.create(team, kind, key, spec, links, string(spec.Session), nil)
 }
 
 // HasKey reports whether a job was already made with this idempotency key.
@@ -1715,7 +1761,7 @@ func (q *Queue) HasAskedKey(team string, k Asked) (bool, error) {
 // person's folder, never the live copy, so they leave the lane and never wait
 // on a running turn (his call, 2026-11-22). folder and home touch no workspace
 // copy. (B15: a review is a turn in its own session, so no review clause.)
-const laneKinds = `('turn','discard','update','close','put_away')`
+const laneKinds = `('turn','discard','update','close','put_away','remove')`
 
 // jobCopyKey is a job's workspace copy key in SQL, qualified by alias a (e.g.
 // "j"): its workspace, or its session when it names none, exactly as CopyKey
@@ -1758,26 +1804,26 @@ func jobCopyKey(a string) string {
 // the copy under it. A turn does NOT wait for a command: the person can talk to
 // the session while its long command runs. A queued turn held by a full disk
 // holds no place (heldForDisk).
-func laneTake(now int64) string {
+func laneTake() string {
 	return jobCopyKey("o") + ` = ` + jobCopyKey("j") + `
-	AND (o.state IN ('taken','running') OR (o.state = 'queued' AND ` + due("o", now) + ` AND NOT ` + heldForDisk("o") + `
-		AND ` + laneOrder("o", now) + ` < ` + laneOrder("j", now) + `))
+	AND (o.state IN ('taken','running') OR (o.state = 'queued' AND ` + due("o") + ` AND NOT ` + heldForDisk("o") + `
+		AND ` + laneOrder("o") + ` < ` + laneOrder("j") + `))
 	AND ((j.kind IN ` + laneKinds + ` AND o.kind IN ` + laneKinds + `)
 		OR (j.kind = '` + KindExec + `' AND (o.kind IN ` + laneKinds + ` OR o.kind = '` + KindExec + `'))
 		OR (j.kind IN ` + barrierKinds + ` AND o.kind = '` + KindExec + `'))`
 }
 
-// due says the job of alias a may be taken now: it has no not_before, or it
-// has passed.
-func due(a string, now int64) string {
-	return `(` + a + `.not_before IS NULL OR ` + a + `.not_before <= ` + strconv.FormatInt(now, 10) + `)`
+// due says the job of alias a may be taken now (nowParam): it has no
+// not_before, or it has passed.
+func due(a string) string {
+	return `(` + a + `.not_before IS NULL OR ` + a + `.not_before <= ` + nowParam + `)`
 }
 
-// barrierKinds are the lane jobs that are not turns: a discard, update, close
-// or put-away. They keep the order they were made in against every job of the
+// barrierKinds are the lane jobs that are not turns: a discard, update, close,
+// put-away or an archive's removal. They keep the order they were made in against every job of the
 // lane, so a close made after a queued turn always runs after it, and a turn
 // made after a discard always runs after it.
-const barrierKinds = `('discard','update','close','put_away')`
+const barrierKinds = `('discard','update','close','put_away','remove')`
 
 // laneOrder is where the queued lane job of alias a stands in its workspace's
 // order, as a row value compared with <: (segment, class, rowid).
@@ -1799,8 +1845,8 @@ const barrierKinds = `('discard','update','close','put_away')`
 //
 // It is a total order, so two jobs of one workspace never both see the lane
 // free: of any two queued, exactly one comes first.
-func laneOrder(a string, now int64) string {
-	return `(` + barriersBefore(a, now) + `,
+func laneOrder(a string) string {
+	return `(` + barriersBefore(a) + `,
 	CASE WHEN ` + a + `.kind = '` + KindExec + `' THEN 1 WHEN ` + a + `.kind != 'turn' THEN 2 WHEN NOT ` + delegatedJob(a) + ` THEN 0
 		WHEN EXISTS (SELECT 1 FROM jobs lp WHERE lp.team = ` + a + `.team AND lp.kind = 'turn' AND lp.state = 'queued'
 			AND lp.session = ` + a + `.session AND lp.rowid > ` + a + `.rowid AND NOT ` + delegatedJob("lp") + `) THEN 0
@@ -1813,9 +1859,17 @@ func laneOrder(a string, now int64) string {
 // that were made before it. It is the job's segment in laneOrder, and the one
 // count of it: no job passes a barrier, in a runner's take or as a note to
 // the turn that works before the barrier (notes.go, givenSQL).
-func barriersBefore(a string, now int64) string {
+func barriersBefore(a string) string {
 	return `(SELECT COUNT(*) FROM jobs lb WHERE lb.team = ` + a + `.team AND lb.kind IN ` + barrierKinds + `
-		AND lb.state = 'queued' AND ` + due("lb", now) + ` AND ` + jobCopyKey("lb") + ` = ` + jobCopyKey(a) + ` AND lb.rowid < ` + a + `.rowid)`
+		AND lb.state = 'queued' AND ` + due("lb") + ` AND ` + jobCopyKey("lb") + ` = ` + jobCopyKey(a) + ` AND lb.rowid < ` + a + `.rowid)`
+}
+
+// turnsAheadSQL is TurnsAhead's read, through boundNow: the job's id and team,
+// then the time.
+func turnsAheadSQL() string {
+	return boundNow(`SELECT o.id FROM jobs o JOIN jobs j ON j.id = ? AND j.team = ?
+		WHERE o.team = j.team AND o.id != j.id AND (` + laneTake() + `)
+		ORDER BY o.rowid`)
 }
 
 // SessionHasWork says the SESSION has a turn job that has not ended. It is kept
@@ -1842,9 +1896,7 @@ func (q *Queue) SessionHasWork(team, session string) (bool, error) {
 // POST /api/v0/turns answers with how many, and reading each job too made
 // its answer cost three reads per job ahead.
 func (q *Queue) TurnsAhead(team, id string) ([]string, error) {
-	rows, err := q.rd.Query(`SELECT o.id FROM jobs o JOIN jobs j ON j.id = ? AND j.team = ?
-		WHERE o.team = j.team AND o.id != j.id AND (`+laneTake(nanos(q.now()))+`)
-		ORDER BY o.rowid`, id, team)
+	rows, err := q.rd.Query(turnsAheadSQL(), id, team, nanos(q.now()))
 	if err != nil {
 		return nil, fmt.Errorf("queue: list turns ahead: %w", err)
 	}
@@ -1868,13 +1920,8 @@ func (q *Queue) TurnsAhead(team, id string) ([]string, error) {
 // turn, the reviewed job's session for a review. A turn job that opens a new
 // session gets its id here. A session whose turn runs is never refused: Take
 // starts its turn jobs one at a time, in the order they were made.
-//
-// Every job is made here, so the caps are checked here and nowhere else
-// (checkBudget): budget nil is work no cap binds (the person's own, and the
-// queue's own jobs), and a job of a request tree that a cap binds is checked
-// in this transaction, whichever path asked for it.
-func (q *Queue) create(team, kind, key string, spec Spec, links Links, budget *Limits, session string, deliver *Delivery) (job Job, created bool, err error) {
-	return q.createAt(team, kind, key, spec, links, budget, session, deliver, nil, nil, nil)
+func (q *Queue) create(team, kind, key string, spec Spec, links Links, session string, deliver *Delivery) (job Job, created bool, err error) {
+	return q.createAt(team, kind, key, spec, links, session, deliver, nil, nil, nil)
 }
 
 // createAt is create for a job no runner takes before notBefore (nil: at once).
@@ -1887,11 +1934,16 @@ func (q *Queue) create(team, kind, key string, spec Spec, links Links, budget *L
 // transaction last, once every refusal was checked and the job is written,
 // and an error from it makes nothing and is returned. Such a session is
 // AgentBus's own (Spec.Made), as its write records it.
-func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget *Limits, session string, deliver *Delivery, notBefore *time.Time, guard func(*sql.Tx) error, opens *opening) (job Job, created bool, err error) {
-	// Every turn in a copy (an isolated copy, or a worktree) runs in its
-	// workspace's wall, Copy or Sandbox, on a runner that can build it;
-	// control decides it, never a caller.
-	spec.Wall = WallOf(kind, spec)
+//
+// A turn in an archived session brings the session back before it is made
+// (remove.go): the transaction finds it archived, writes nothing, and runs
+// again once Lifecycle.Wake is done. No archive comes between, since both hold
+// the lifecycle lock.
+func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, session string, deliver *Delivery, notBefore *time.Time, guard func(*sql.Tx) error, opens *opening) (job Job, created bool, err error) {
+	if kind == KindTurn {
+		q.lifeMu.Lock()
+		defer q.lifeMu.Unlock()
+	}
 	// Whether AgentBus made the session is control's record's, so it is read
 	// here, where every turn job in an existing session is made: the
 	// person's (POST /api/v0/turns) and a delivered result's alike.
@@ -1921,14 +1973,11 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 	if err != nil {
 		return job, false, err
 	}
-	// The time limit of a turn no person started is the policy's, filled
-	// after the hash: it is control's, not what the caller asked, so a retry
-	// of the request matches whatever the policy says then (timelimit.go).
-	limit, err := q.timeLimitOf(kind, spec, links)
-	if err != nil {
-		return job, false, err
-	}
-	err = q.tx(func(tx *sql.Tx) error {
+	// The time limit of a turn no person started is filled in after the hash:
+	// it is control's, not what the caller asked, so a retry of the request
+	// matches whatever this build's limit is (timelimit.go).
+	limit := timeLimitOf(kind, spec, links)
+	write := func(tx *sql.Tx) error {
 		if key != "" {
 			id, err := keyedJob(tx, team, scope, key, kind, spec, links, deliverTo, sent)
 			if err != nil || id != "" {
@@ -1983,14 +2032,38 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 		if kind == KindTurn && session == "" {
 			session = NewID("") // the new session its first turn opens
 		}
+		// A turn on no saved agent asks for its box as the turn that asked for
+		// it runs (box.go), and the wall follows from the ask: control decides
+		// both, never a caller.
+		if kind == KindTurn && spec.AgentID == "" {
+			var err error
+			if spec.AgentBox, err = builtInBox(tx, team, links); err != nil {
+				return err
+			}
+		}
+		spec.Wall = WallOf(kind, spec)
 		tree := treeOf(kind, links, session)
-		// New work is made only under a live chain (live.go): a result of
-		// a revoked tree, delivered back, starts nothing.
-		if err := live(tx, team, linkParents(links)); err != nil {
+		// New work is made only with live keys (live.go): the key that makes
+		// this ask, and the one its own agent acts with, which the job
+		// carries. The first key of the tree is not one of them. A command acts
+		// with the key of the turn that handed it over.
+		asker, err := askLive(tx, team, links)
+		if err != nil {
 			return err
 		}
-		if err := q.checkBudget(tx, team, tree, links, budget); err != nil {
+		switch kind {
+		case KindTurn:
+			if spec.AgentKey, err = keyOfAgent(tx, spec); err != nil {
+				return err
+			}
+		case KindExec:
+			spec.AgentKey = asker
+		}
+		if err := live(tx, team, []string{spec.AgentKey}); err != nil {
 			return err
+		}
+		if c := links.Chain; c != nil && c.By != "" && c.Depth < 1 {
+			return ErrBadState // asked work is at least one level below the person's turn
 		}
 		// The key is carried down the tree (keyof.go): after the hash, so
 		// it never changes what a retry of the request matches.
@@ -1998,11 +2071,23 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 			return err
 		}
 		var open int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM jobs WHERE team = ? AND state IN ('queued','taken','running')`, team).Scan(&open); err != nil {
+		if err := tx.QueryRow(openJobsSQL, team).Scan(&open); err != nil {
 			return fmt.Errorf("queue: count jobs: %w", err)
 		}
-		if open >= MaxQueued {
+		if open >= MaxQueued && kind != KindRemove {
 			return ErrFull
+		}
+		if kind == KindTurn && q.life != nil {
+			if !opensSession {
+				archived, err := q.life.Archived(session)
+				if err != nil {
+					return err
+				}
+				if archived {
+					return errArchived
+				}
+			}
+			spec.RecordSeq = q.life.At()
 		}
 		now := nanos(q.now())
 		job.ID = NewID("job_")
@@ -2079,11 +2164,9 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 			if err != nil {
 				return fmt.Errorf("queue: delivery maker: %w", err)
 			}
-			// The reply is held to the caps the asking turn's work is held to
-			// (budget): its turn is made in the asker's tree when the on fires.
-			if _, err := tx.Exec(`INSERT INTO ons(id, team, event, subject, session, maker, idem_key, created, limits) VALUES(?,?,?,?,?,?,?,?,?)
+			if _, err := tx.Exec(`INSERT INTO ons(id, team, event, subject, session, maker, idem_key, created) VALUES(?,?,?,?,?,?,?,?)
 				ON CONFLICT(team, idem_key) WHERE idem_key != '' DO NOTHING`,
-				NewID("on_"), team, event, turn, deliver.Session, string(mk), deliveryKey(key), now, limitsColumn(budget)); err != nil {
+				NewID("on_"), team, event, turn, deliver.Session, string(mk), deliveryKey(key), now); err != nil {
 				return fmt.Errorf("queue: write delivery on: %w", err)
 			}
 		}
@@ -2094,7 +2177,12 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 		}
 		created = true
 		return nil
-	})
+	}
+	if err = q.tx(write); errors.Is(err, errArchived) {
+		if err = q.life.Wake(session); err == nil {
+			err = q.tx(write)
+		}
+	}
 	if err != nil {
 		return Job{}, false, err
 	}
@@ -2268,13 +2356,11 @@ func scanJob(s scanner) (Job, error) {
 		return j, err
 	}
 	_ = json.Unmarshal([]byte(spec), &j.Spec)
-	// The wall is the job's, by its workspace (WallOf), on every job read,
-	// so every runner is handed it: one queued before control stamped it
-	// (a build before 0.6.9) too, and an older runner then refuses it rather
+	// The wall is worked out on every job read (WallOf), never the stored
+	// stamp, so every runner is handed it: one queued before control stamped
+	// it (a build before 0.6.9) too, and an older runner then refuses it rather
 	// than run the turn without the wall (found in review 2026-11-28).
-	if w := WallOf(j.Kind, j.Spec); w != "" {
-		j.Spec.Wall = w
-	}
+	j.Spec.Wall = WallOf(j.Kind, j.Spec)
 	_ = json.Unmarshal([]byte(links), &j.Links)
 	if c := j.Links.Chain; c != nil && c.By != "" {
 		c.BySession = bySession // the asking turn's own job's session
@@ -2325,18 +2411,24 @@ func (q *Queue) ByKey(team, key string) (Job, error) {
 }
 
 // Get reads one job of team, with its attempts, oldest first.
-func (q *Queue) Get(team, id string) (Job, error) {
-	j, err := scanJob(q.rd.QueryRow(`SELECT `+jobCols+` FROM jobs WHERE id = ? AND team = ?`, id, team))
+func (q *Queue) Get(team, id string) (Job, error) { return jobOf(q.rd, team, id) }
+
+// jobOf is Get through db. A write that answers its job reads it in its own
+// transaction: once that has committed, whoever waited for the job may drop
+// it (DropPreview and the like), and a read after it answers ErrNotFound for a
+// write that was taken (the Mac gate, 2026-12-23).
+func jobOf(db reader, team, id string) (Job, error) {
+	j, err := scanJob(db.QueryRow(`SELECT `+jobCols+` FROM jobs WHERE id = ? AND team = ?`, id, team))
 	if errors.Is(err, sql.ErrNoRows) {
 		return j, ErrNotFound
 	}
 	if err != nil {
 		return j, fmt.Errorf("queue: read job: %w", err)
 	}
-	if j.Workspace, err = workspaceOf(q.rd, j); err != nil {
+	if j.Workspace, err = workspaceOf(db, j); err != nil {
 		return j, err
 	}
-	rows, err := q.rd.Query(`SELECT `+attemptCols+` FROM attempts WHERE job = ? ORDER BY number`, id)
+	rows, err := db.Query(`SELECT `+attemptCols+` FROM attempts WHERE job = ? ORDER BY number`, id)
 	if err != nil {
 		return j, fmt.Errorf("queue: read attempts: %w", err)
 	}
@@ -2455,7 +2547,7 @@ func (w *Workspace) setWhere(v string) {
 // whether its copy was closed since (see workspaceOf), from its jobs: each
 // part one read of jobs_workspace. Its arguments are the team and the
 // workspace, four times.
-const workspaceHeadSQL = `SELECT checkpoint, closed FROM (
+var workspaceHeadSQL = `SELECT checkpoint, closed FROM (
 		SELECT ended, rowid, COALESCE(json_extract(result, '$.checkpoint'), json_extract(result, '$.changes.to'), '') AS checkpoint, 0 AS closed
 			FROM jobs WHERE team = ? AND kind = 'turn' AND ` + jobWorkspace + ` = ?
 			AND ended IS NOT NULL AND attempt IS NOT NULL AND COALESCE(json_extract(result, '$.changeset'), '') != ''
@@ -2469,8 +2561,8 @@ const workspaceHeadSQL = `SELECT checkpoint, closed FROM (
 			AND ended IS NOT NULL AND state = 'finished' AND COALESCE(json_extract(result, '$.update.merged_checkpoint'), '') != ''
 		UNION ALL
 		SELECT ended, rowid, '' AS checkpoint, 1 AS closed
-			FROM jobs WHERE team = ? AND kind IN ('close', 'put_away') AND ` + jobWorkspace + ` = ?
-			AND ended IS NOT NULL AND state = 'finished' AND COALESCE(json_extract(result, '$.kept'), '') = '')
+			FROM jobs WHERE team = ? AND kind IN ('close', 'put_away', 'remove') AND ` + jobWorkspace + ` = ?
+			AND ended IS NOT NULL AND ` + copyGone("jobs") + `)
 		ORDER BY ended DESC, rowid DESC LIMIT 1`
 
 // workspaceOf is the workspace of the job's session: the one it continues,
@@ -2530,6 +2622,7 @@ func (q *Queue) Take(runnerID string, lease time.Duration, lane Lane) (job Job, 
 		return job, att, false, nil, ErrBadState
 	}
 	folders := lane == LaneFolders
+	q.prepareTakes()
 	// A take that would find nothing holds no write connection (takeidle.go).
 	if q.takeIdle(runnerID, lane) {
 		return job, att, false, nil, nil
@@ -2589,14 +2682,13 @@ func (q *Queue) Take(runnerID string, lease time.Duration, lane Lane) (job Job, 
 		// machine, the session's runner, every label it asks for, and its
 		// harness. A runner stored as a connector of a build before 0.5
 		// takes nothing.
-		// A job is used when it is taken: one whose maker chain reaches a
-		// revoked key (live.go) ends here, cancelled with reason revoked,
-		// and the take picks the next. A queued apply, update, close or
-		// discard a revoked key asked for, and a message a revoke could not
-		// withdraw that is released later, never run.
+		// A job's key is used when it is taken: one whose agent's key has
+		// ended (live.go) ends here, cancelled with reason
+		// revoked, and the take picks the next. A queued apply, update, close
+		// or discard a revoked key asked for never runs either.
 		var id string
 		for {
-			err = tx.QueryRow(takeSQL(kinds, now), takeArgs(runnerID, team, now)...).Scan(&id)
+			err = q.takeRow(tx, kinds, takeArgs(runnerID, team, now)...).Scan(&id)
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
 			}
@@ -2662,15 +2754,15 @@ func (q *Queue) Take(runnerID string, lease time.Duration, lane Lane) (job Job, 
 // takeSQL is Take's choice of the next job for runner r (the first of
 // takeArgs) among the lane's kinds: the one query the take's transaction and
 // its check from the read connections (takeIdle) both run.
-func takeSQL(kinds string, now time.Time) string {
+func takeSQL(kinds string) string {
 	return `SELECT j.id FROM jobs j, runners r WHERE r.id = ? AND j.team = ? AND j.state = 'queued'
-				AND (j.not_before IS NULL OR j.not_before <= ` + strconv.FormatInt(nanos(now), 10) + `)
+				AND (j.not_before IS NULL OR j.not_before <= ` + nowParam + `)
 				AND json_extract(j.spec, '$.awaits') IS NULL
 				AND ` + kinds + ` AND COALESCE(json_extract(r.caps, '$.role'), '') = ''
 				AND (j.kind IN ` + folderKinds + ` OR ` + jobCopyKey("j") + ` IS NULL OR NOT EXISTS (SELECT 1 FROM copies s WHERE s.id = ` + jobCopyKey("j") + ` AND s.team = j.team)
 					OR EXISTS (SELECT 1 FROM copies s WHERE s.id = ` + jobCopyKey("j") + ` AND s.team = j.team AND ` + copyHeldBy("s", "r") + ` AND s.closed IS NULL))
-				AND ((j.kind NOT IN ` + laneKinds + ` AND j.kind != '` + KindExec + `') OR NOT EXISTS (SELECT 1 FROM jobs o WHERE o.team = j.team AND o.id != j.id AND (` + laneTake(nanos(now)) + `)))
-				AND (` + machineTake + `) AND (` + labelsTake + `) AND (` + harnessTake + `) AND (` + wallTake + `) AND (` + forkTake + `)
+				AND ((j.kind NOT IN ` + laneKinds + ` AND j.kind != '` + KindExec + `') OR NOT EXISTS (SELECT 1 FROM jobs o WHERE o.team = j.team AND o.id != j.id AND (` + laneTake() + `)))
+				AND (` + machineTake + `) AND (` + labelsTake + `) AND (` + harnessTake + `) AND (` + wallTake + `) AND (` + forkTake + `) AND (` + removeTake + `)
 				ORDER BY j.created, j.id LIMIT 1`
 }
 
@@ -2691,53 +2783,36 @@ func busySQL(kinds string) string {
 	return `SELECT COUNT(*) FROM attempts a JOIN jobs j ON j.id = a.job WHERE a.runner = ? AND a.state IN ('taken','running') AND ` + kinds
 }
 
+// takeArgs are takeSQL's arguments, through boundNow: the time comes last.
 func takeArgs(runnerID, team string, now time.Time) []any {
-	return []any{runnerID, team, nanos(now.Add(-RunnerFresh)), nanos(now.Add(-RunnerFresh))}
+	return []any{runnerID, team, nanos(now.Add(-RunnerFresh)), nanos(now.Add(-RunnerFresh)), nanos(now)}
 }
 
-// jobLive says whether job id of team is live: every link of its maker
-// chain (linkParents) is live (live.go). A job no row holds is not.
-func jobLive(tx *sql.Tx, team, id string) (bool, error) {
-	var raw sql.NullString
-	err := tx.QueryRow(`SELECT links FROM jobs WHERE id = ? AND team = ?`, id, team).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("queue: read job: %w", err)
-	}
-	var l Links
-	if raw.Valid && raw.String != "" {
-		if err := json.Unmarshal([]byte(raw.String), &l); err != nil {
-			return false, fmt.Errorf("queue: read job links: %w", err)
-		}
-	}
-	switch err := live(tx, team, linkParents(l)); {
-	case errors.Is(err, ErrTreeRevoked):
-		return false, nil
-	case err != nil:
-		return false, err
-	}
-	return true, nil
-}
-
-// revokedJob ends queued job id as cancelled, reason revoked, when its maker
-// chain reaches a revoked key (jobLive), and says so.
+// revokedJob ends queued job id as cancelled, reason revoked, when the key it
+// acts with has ended (jobLive), and says so.
 func revokedJob(tx *sql.Tx, team, id string, now time.Time) (bool, error) {
-	ok, err := jobLive(tx, team, id)
-	if err != nil || ok {
+	err := jobLive(tx, team, id)
+	if err == nil {
+		return false, nil
+	}
+	if !errors.Is(err, ErrTreeRevoked) {
 		return false, err
 	}
-	if _, err := tx.Exec(`UPDATE jobs SET state = ?, cancel = 1, reason = ?, updated = ?, ended = ? WHERE id = ?`,
-		Cancelled, ReasonRevoked, nanos(now), nanos(now), id); err != nil {
-		return false, fmt.Errorf("queue: write job: %w", err)
+	return true, endRefused(tx, id, err, now)
+}
+
+// endRefused ends queued job id as cancelled, reason revoked: ended, an
+// ErrTreeRevoked, says which key had ended, and its result names it. The
+// one-time upgrade ends what 0.7.2 had refused with it too.
+func endRefused(tx *sql.Tx, id string, ended error, now time.Time) error {
+	res, _ := json.Marshal(Result{Refused: endedWhy(ended), Status: 403})
+	if _, err := tx.Exec(`UPDATE jobs SET state = ?, cancel = 1, reason = ?, result = ?, updated = ?, ended = ? WHERE id = ?`,
+		Cancelled, ReasonRevoked, string(res), nanos(now), nanos(now), id); err != nil {
+		return fmt.Errorf("queue: write job: %w", err)
 	}
 	// It ended with no finish: an apply, discard, update or close has its
 	// outcome marked due (lost.go). markOutcomeDue passes over other kinds.
-	if err := markOutcomeDue(tx, id); err != nil {
-		return false, err
-	}
-	return true, nil
+	return markOutcomeDue(tx, id)
 }
 
 // current loads the attempt and its job for a runner's call, and checks the
@@ -2796,8 +2871,10 @@ func expire(tx *sql.Tx, now time.Time, a Attempt, j Job) error {
 		}
 		_, err = tx.Exec(`UPDATE jobs SET state = ?, attempt = NULL, reason = ?, result = NULL, updated = ?, ended = ? WHERE id = ?`,
 			Cancelled, ReasonRunnerLost, nanos(now), nanos(now), j.ID)
-	case a.State == Taken:
-		// Nothing was spent: the next take makes a new attempt.
+	case a.State == Taken || j.Kind == KindRemove:
+		// Nothing was spent: the next take makes a new attempt. A removal
+		// started again finishes what the first left, so a machine that went
+		// away in the middle of one does it when it is back.
 		_, err = tx.Exec(`UPDATE jobs SET state = ?, attempt = NULL, updated = ? WHERE id = ?`, Queued, nanos(now), j.ID)
 	default:
 		// The agent may have done work: never retried by itself.
@@ -2809,14 +2886,14 @@ func expire(tx *sql.Tx, now time.Time, a Attempt, j Job) error {
 	}
 	// A turn that ended with no finish cannot say which notes it gave: its
 	// claims count as delivered (notes.go).
-	if j.CancelRequested || a.State != Taken {
+	if j.CancelRequested || a.State != Taken && j.Kind != KindRemove {
 		if err := settleClaims(tx, j, false, nanos(now)); err != nil {
 			return err
 		}
 	}
 	// An apply, discard, update or close that ended here has no finish, so
 	// nothing wrote its outcome: mark it due (lost.go).
-	if lostOutcome(j.Kind) && (j.CancelRequested || a.State != Taken) {
+	if lostOutcome(j.Kind) && (j.CancelRequested || a.State != Taken && j.Kind != KindRemove) {
 		if err := markOutcomeDue(tx, j.ID); err != nil {
 			return err
 		}
@@ -2862,6 +2939,9 @@ func sweepTx(tx *sql.Tx, now time.Time, folderWait time.Duration) (int, error) {
 	}
 	// A session whose runner was removed takes no more work (removed.go).
 	if err := endRemovedTx(tx, now); err != nil {
+		return 0, err
+	}
+	if err := endRemovalsTx(tx, now); err != nil {
 		return 0, err
 	}
 	// A turn waiting for a folder check that ended without End (a stop, a
@@ -3059,6 +3139,9 @@ func (q *Queue) RenewLeases(lease time.Duration) (int, error) {
 // from the first start ran out under the retries, and a live runner's turn
 // ended runner_lost). cancel is true when the job was asked to stop: the
 // runner then finishes it as cancelled.
+//
+// A turn that asks for no box its key does not allow never starts: it ends
+// failed here, and the runner, of any version, hears ErrStale and drops it.
 func (q *Queue) Start(runnerID, attemptID string, number int, lease time.Duration) (att Attempt, cancel bool, err error) {
 	err = q.tx(func(tx *sql.Tx) error {
 		now := q.txNow()
@@ -3067,12 +3150,33 @@ func (q *Queue) Start(runnerID, attemptID string, number int, lease time.Duratio
 			return err
 		}
 		if a.State == Taken {
+			// The turn keeps the lines it starts with (live.go), and its box is
+			// decided by those same lines (box.go), before it is running. One
+			// whose key ended since it was taken does not run.
+			keyLive := true
+			if j.Kind == KindTurn {
+				var chain []policy.Link
+				if chain, keyLive, err = pinLines(tx, j, a.ID); err != nil {
+					return err
+				}
+				if keyLive {
+					if d := decideBox(j, chain); !d.Allow {
+						return refuseBox(tx, a, j, d, now)
+					}
+				}
+			}
 			if _, err := tx.Exec(`UPDATE attempts SET state = ?, started = ?, lease_until = ? WHERE id = ?`,
 				Running, nanos(now), nanos(now.Add(lease)), a.ID); err != nil {
 				return fmt.Errorf("queue: write attempt: %w", err)
 			}
 			if _, err := tx.Exec(`UPDATE jobs SET state = ?, updated = ? WHERE id = ?`, Running, nanos(now), j.ID); err != nil {
 				return fmt.Errorf("queue: write job: %w", err)
+			}
+			if !keyLive {
+				if _, err := tx.Exec(`UPDATE jobs SET cancel = 1 WHERE id = ?`, j.ID); err != nil {
+					return fmt.Errorf("queue: write job: %w", err)
+				}
+				j.CancelRequested = true
 			}
 		} else if _, err := tx.Exec(`UPDATE attempts SET lease_until = ? WHERE id = ?`, nanos(now.Add(lease)), a.ID); err != nil {
 			return fmt.Errorf("queue: write attempt: %w", err)
@@ -3081,12 +3185,15 @@ func (q *Queue) Start(runnerID, attemptID string, number int, lease time.Duratio
 		att, err = scanAttempt(tx.QueryRow(`SELECT `+attemptCols+` FROM attempts WHERE id = ?`, a.ID))
 		return err
 	})
+	if errors.Is(err, ErrStale) {
+		q.wake() // it may have ended the turn (refuseBox), and freed its lane
+	}
 	return att, cancel, err
 }
 
 // PinRules records rules as the rules attempt's turn runs under, with
-// snapshot, the whole settings the turn takes with them (the policy, the
-// instructions and their versions, as control sends them to the runner), once:
+// snapshot, the whole settings the turn takes with them (the policy and
+// its version, as control sends them to the runner), once:
 // an attempt that has rules keeps them, so a start sent again gets what the
 // first one took. It returns the attempt's rules and snapshot; the snapshot is
 // empty for an attempt pinned before snapshots were kept.
@@ -3445,13 +3552,19 @@ func (q *Queue) End(runnerID, attemptID string, number int, f Finish) (Job, erro
 	}
 	shown := splitShown(&f)
 	hash := hashOf(f)
-	var team, jobID string
-	err := q.tx(func(tx *sql.Tx) error {
+	var out Job
+	err := q.tx(func(tx *sql.Tx) (err error) {
+		var team, jobID string
+		defer func() {
+			if err == nil {
+				out, err = jobOf(tx, team, jobID)
+			}
+		}()
 		now := q.txNow()
 		var done sql.NullString
 		var number0 int
 		var ended bool
-		err := tx.QueryRow(`SELECT a.job, j.team, a.finish_hash, a.number, a.ended IS NOT NULL FROM attempts a JOIN jobs j ON j.id = a.job
+		err = tx.QueryRow(`SELECT a.job, j.team, a.finish_hash, a.number, a.ended IS NOT NULL FROM attempts a JOIN jobs j ON j.id = a.job
 			WHERE a.id = ? AND a.runner = ?`, attemptID, runnerID).Scan(&jobID, &team, &done, &number0, &ended)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
@@ -3521,10 +3634,10 @@ func (q *Queue) End(runnerID, attemptID string, number int, f Finish) (Job, erro
 				return err
 			}
 		}
-		// A close or put-away that finished and removed the copy ends, in the
-		// same write, the turns of its workspace queued before it (lanes.go).
-		if (j.Kind == KindClose || j.Kind == KindPutAway) && f.Status == Finished {
-			if err := endClosedTx(tx, j.Team, j.ID, now); err != nil {
+		// A close, put-away or removal ends, in the same write, the turns
+		// queued before it that it leaves nothing to run in (lanes.go).
+		if (j.Kind == KindClose || j.Kind == KindPutAway) && f.Status == Finished || j.Kind == KindRemove {
+			if err := endClosedTx(tx, j, now); err != nil {
 				return err
 			}
 		}
@@ -3551,7 +3664,7 @@ func (q *Queue) End(runnerID, attemptID string, number int, f Finish) (Job, erro
 		return Job{}, err
 	}
 	q.wake() // a slot is free
-	return q.Get(team, jobID)
+	return out, nil
 }
 
 // Waiting reads team's turn and review jobs that no runner has started yet,
@@ -3765,7 +3878,13 @@ func (q *Queue) Cancel(team, id string) (Job, error) {
 // the same transaction as the cancel, so a caller whose chain was revoked
 // first gets ErrTreeRevoked and cancels nothing.
 func (q *Queue) CancelBy(team, id, by string) (Job, error) {
-	err := q.tx(func(tx *sql.Tx) error {
+	var out Job
+	err := q.tx(func(tx *sql.Tx) (err error) {
+		defer func() {
+			if err == nil {
+				out, err = jobOf(tx, team, id)
+			}
+		}()
 		if err := live(tx, team, []string{by}); err != nil {
 			return err
 		}
@@ -3783,15 +3902,14 @@ func (q *Queue) CancelBy(team, id, by string) (Job, error) {
 	if err != nil {
 		return Job{}, err
 	}
-	return q.Get(team, id)
+	return out, nil
 }
 
 // cancelTx is Cancel inside tx, at now: a queued job ends cancelled, a taken
 // or running one is marked for its runner to stop, an ended one is left as
 // it is. A queued message whose note a working turn claimed is ErrClaimed:
 // it may be with that turn's model already, and that turn's end settles it
-// (notes.go). Revoking a key's tree stops its jobs with it, in the revoke's
-// own transaction (RevokeKeyTree).
+// (notes.go).
 func cancelTx(tx *sql.Tx, team, id string, now int64) error {
 	var state string
 	err := tx.QueryRow(`SELECT state FROM jobs WHERE id = ? AND team = ?`, id, team).Scan(&state)

@@ -36,7 +36,7 @@ type TurnDiff struct {
 	Agent      string        `json:"agent" doc:"The harness that ran the turn, from its turn.started."`
 	AgentID    ids.AgentID   `json:"agent_id,omitempty" doc:"The saved agent that ran the turn, from its turn.started."`
 	Model      string        `json:"model" doc:"The model the turn's last call asked for. Empty when it made no calls."`
-	State      string        `json:"state" doc:"The turn's state, as GET /api/v0/turns/{id} says: submitted, working, waiting-for-approval, completed, failed or canceled."`
+	State      string        `json:"state" doc:"The turn's state, as GET /api/v0/turns/{id} says: submitted, working, completed, failed or canceled."`
 	Started    time.Time     `json:"started"`
 	Ended      *time.Time    `json:"ended,omitempty" doc:"Absent while running."`
 	DurationMS *int64        `json:"duration_ms" doc:"From started to ended. Null while running."`
@@ -93,6 +93,65 @@ type ModelCall struct {
 	Usage     *event.Usage `json:"usage,omitempty"`
 	CostUSD   *float64     `json:"cost_usd,omitempty" doc:"The call's cost. Absent when it is unknown, as for a call recorded before #94 with cost_usd 0 and cost_complete false. Never 0 for an unknown cost."`
 	LatencyMS *int64       `json:"latency_ms,omitempty"`
+	Error     string       `json:"error,omitempty" doc:"Why the call failed, in the vendor's words, or AgentBus's when no vendor answered. Absent when it did not fail."`
+	ErrorType string       `json:"error_type,omitempty" doc:"The vendor's own word for the kind of error, such as invalid_request_error. Absent when its error body named none, and before 0.7.4."`
+	RequestID string       `json:"request_id,omitempty" doc:"The vendor's id of a failed call, to quote to the vendor. Absent when its error body held none, and before 0.7.4."`
+	Side      bool         `json:"side,omitempty" doc:"A side call, made beside the agent's own line, such as a title or a check of a command. changed never compares it."`
+	Changed   *CallChange  `json:"changed,omitempty" doc:"What differs from the turn's main call before this one: its model, its tools, or both. Main calls only: a side call has none and is passed over, and so is a call whose request could not be read. Absent when nothing differs, and on the turn's first main call."`
+	// ReplayChanged is its model.requested's.
+	ReplayChanged *event.ReplayChanged `json:"replay_changed,omitempty" doc:"What AgentBus left out of the request when it put the session's history in front, as counts. Absent when it left nothing out, and before 0.7.4."`
+}
+
+// CallChange is how a main call's request differs from the main call before
+// it. Names only.
+type CallChange struct {
+	Model *ModelChange `json:"model,omitempty" doc:"Absent when both calls asked for the same model."`
+	Tools *ToolsChange `json:"tools,omitempty" doc:"Absent when both calls offered the same tools. Their order is no change."`
+}
+
+// ModelChange is a change of model between two calls.
+type ModelChange struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+// ToolsChange is a change of the tools offered between two calls. A renamed
+// tool is in both lists.
+type ToolsChange struct {
+	Added   []string `json:"added,omitempty" doc:"The tools this call offers and the one before did not."`
+	Removed []string `json:"removed,omitempty" doc:"The tools the call before offered and this one does not."`
+}
+
+// changeOf is how the request now differs from prev, nil when it does not.
+func changeOf(prev, now event.Event) *CallChange {
+	var c CallChange
+	if prev.Model != now.Model {
+		c.Model = &ModelChange{From: prev.Model, To: now.Model}
+	}
+	added, removed := notIn(now.ToolsOffered, prev.ToolsOffered), notIn(prev.ToolsOffered, now.ToolsOffered)
+	if len(added)+len(removed) > 0 {
+		c.Tools = &ToolsChange{Added: added, Removed: removed}
+	}
+	if c == (CallChange{}) {
+		return nil
+	}
+	return &c
+}
+
+// notIn is the names of a that b lacks, each once, in a's order.
+func notIn(a, b []string) []string {
+	seen := make(map[string]bool, len(b))
+	for _, n := range b {
+		seen[n] = true
+	}
+	var out []string
+	for _, n := range a {
+		if !seen[n] {
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // ToolsSummary is a turn's tool calls in summary. The list, each tool call
@@ -109,7 +168,7 @@ type ToolCall struct {
 	InputCut    bool            `json:"input_left_out,omitempty" doc:"The input is over 4 KiB: GET /api/v0/sessions/{id}/events?turn={turn} has it whole."`
 	Commands    []string        `json:"commands,omitempty" doc:"The shell commands the call runs, when it runs any."`
 	Error       *bool           `json:"error,omitempty" doc:"From the call's tool.completed. Absent until it came, or when the vendor did not say."`
-	RefusedRule string          `json:"refused_rule,omitempty" doc:"The forbid entry the gateway refused the call by, or the harness's replacement, such as Bash run_in_background=true -> run_command."`
+	RefusedRule string          `json:"refused_rule,omitempty" doc:"The harness's replacement the gateway refused the call by, such as Bash run_in_background=true -> run_command. On a turn from before 0.7.4 it can be a forbid entry of the permission rules."`
 }
 
 // CommandRecord is one shell command a turn ran, as its agent's tool call
@@ -154,7 +213,7 @@ type TurnRecord struct {
 	Turn    string `json:"turn"`
 	Session string `json:"session"`
 	Agent   string `json:"agent" doc:"The harness that ran the turn."`
-	State   string `json:"state" doc:"The turn's state, as GET /api/v0/turns/{id} says: submitted, working, waiting-for-approval, completed, failed or canceled."`
+	State   string `json:"state" doc:"The turn's state, as GET /api/v0/turns/{id} says: submitted, working, completed, failed or canceled."`
 	// The machine half, files first.
 	Files          []FileChange     `json:"files" doc:"The files the turn changed, the changeset without per-file diffs. Empty for a turn with no checkpoint (a direct-mode turn, which records commands only), or while it runs."`
 	FilesTruncated bool             `json:"files_truncated,omitempty" doc:"The file list was cut; the whole list pages at GET /api/v0/turns/{id}/changes."`
@@ -219,7 +278,7 @@ func (a *API) turnDiff(w http.ResponseWriter, r *http.Request, id string) {
 					}
 					d.Files = filesSummary(c)
 				}
-				if j.Ended == nil && d.State != queue.TurnCanceled && d.State != queue.TurnSubmitted && d.State != queue.TurnWaitingForApproval {
+				if j.Ended == nil && d.State != queue.TurnCanceled && d.State != queue.TurnSubmitted {
 					// As GET /api/v0/turns/{id}: running until its job has
 					// ended, unless it was stopped or has not started.
 					d.State, d.Ended, d.DurationMS = queue.TurnWorking, nil, nil
@@ -281,14 +340,14 @@ func (a *API) turnRecord(w http.ResponseWriter, r *http.Request, id string) {
 			CostComplete: t.CostComplete, Models: []ModelCount{}}}
 	// Running until the job has ended, unless it was stopped, as
 	// GET /api/v0/turns/{id} and /diff say. Files are the turn's changeset, but
-	// only an isolated one: a sandbox checkpoint. A direct-mode turn records
+	// only an isolated one: a copy's checkpoint. A direct-mode turn records
 	// commands only, so its (non-isolated) changeset is not shown as files.
 	if haveJob {
 		res, _ := queue.ReadResult(j.Result)
 		if j.Session == t.Session || res.Session == t.Session {
 			if j.Ended == nil {
 				switch rec.State {
-				case queue.TurnCanceled, queue.TurnSubmitted, queue.TurnWaitingForApproval:
+				case queue.TurnCanceled, queue.TurnSubmitted:
 				default:
 					rec.State = queue.TurnWorking
 				}
@@ -381,6 +440,7 @@ func (a *API) buildActivity(turn, session string) (*activity, error) {
 	out := &activity{Models: []ModelCount{}, Calls: []ModelCall{}, Tools: []ToolCall{},
 		Commands: []CommandRecord{}, Network: []NetworkRefusal{}}
 	callIdx := map[string]int{} // exchange -> index in Calls
+	var main *event.Event       // the last main call's model.requested
 	models := map[string]int{}
 	toolIdx := map[string]int{} // tool id -> index in Tools
 	// A tool call's tool.requested (its line) and tool.completed (its result)
@@ -435,11 +495,24 @@ func (a *API) buildActivity(turn, session string) (*activity, error) {
 					out.Models = append(out.Models, ModelCount{Model: e.Model, Calls: 1})
 				}
 				callIdx[e.Exchange] = len(out.Calls)
-				out.Calls = append(out.Calls, ModelCall{Exchange: e.Exchange, Model: e.Model})
+				c := ModelCall{Exchange: e.Exchange, Model: e.Model, Side: e.Side, ReplayChanged: e.ReplayChanged}
+				if e.Error == "" {
+					// A request that offers no tools is a side call, also in a
+					// record from before side was marked.
+					c.Side = c.Side || len(e.ToolsOffered) == 0
+					if !c.Side {
+						if main != nil {
+							c.Changed = changeOf(*main, e)
+						}
+						main = &e
+					}
+				}
+				out.Calls = append(out.Calls, c)
 			case event.ModelResponded:
 				if i, ok := callIdx[e.Exchange]; ok {
 					c := &out.Calls[i]
 					c.Status, c.Usage, c.LatencyMS = e.Status, e.Usage, e.LatencyMS
+					c.Error, c.ErrorType, c.RequestID = e.Error, e.ErrorType, e.RequestID
 					// A call recorded before #94 may hold cost_usd 0 beside
 					// cost_complete false: it reads unknown, as the turn's sum does.
 					if e.CostUSD != nil {

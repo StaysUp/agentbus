@@ -58,6 +58,10 @@ func TestHotReadsUseTheirIndexes(t *testing.T) {
 		{"run.ended of a hold", runEndedOfHoldSQL, []any{"s", "h"}, []string{"INDEX events_session_kind (session=? AND kind=?)"}, ""},
 		{"EventByID", eventByIDSQL, []any{"", "", "x"}, []string{"INDEX events_id (session=? AND turn=? AND <expr>=?)"}, ""},
 		{"WorkspaceOutcome", workspaceOutcomeSQL, []any{"ws", "x"}, []string{"INDEX events_workspace"}, ""},
+		{"copyEnds", copyEndsSQL, []any{"s"},
+			[]string{"INDEX events_session_kind (session=? AND kind=?)", "INDEX events_workspace (<expr>=? AND kind=? AND rowid>?)"}, ""},
+		{"Continuation's told", lastToldSQL, []any{"s"},
+			[]string{"INDEX events_session_kind (session=? AND kind=?)", "INDEX events_turn_kind (session=? AND turn=? AND kind=?)"}, ""},
 		{"lastAction", lastActionSQL, []any{"ws"}, []string{"INDEX events_workspace"}, ""},
 		{"Applied", appliedSQL, []any{"ws"}, []string{"INDEX events_turn_workspace", "INDEX events_turn_kind", "INDEX events_workspace", "INDEX events_session_kind"}, ""},
 		// The page of a session's turns: its calls by events_turn_kind, its
@@ -75,7 +79,15 @@ func TestHotReadsUseTheirIndexes(t *testing.T) {
 		{"fold of a range", activitySQL, []any{5, 9}, []string{"INTEGER PRIMARY KEY (rowid>? AND rowid<?)"}, ""},
 		// Every stored event's identity, under the write lock: the turn's
 		// start and end rows only, never each event of the turn.
+		{"LastIntegrationCall", lastIntegrationCallSQL, []any{"gh", "v"}, []string{"INDEX events_integration (<expr>=?)"}, ""},
 		{"identitySeed", identitySeedSQL, []any{"s", "t", "s"}, []string{"INDEX events_turn_kind (session=? AND turn=? AND kind=?)"}, ""},
+		// A time range's costs read that range's index entries, and no reply's
+		// row.
+		{"Costs", costsSQL, []any{1, 2, 9}, []string{"COVERING INDEX events_costs (kind=? AND time>? AND time<?)"}, ""},
+		// A turn read shows why its calls failed: its own replies only (#764).
+		{"FailedCalls", failedCallsSQL, []any{"s", "t"}, []string{"INDEX events_turn_kind (session=? AND turn=? AND kind=?)"}, ""},
+		{"when a session began", sessionBeganSQL, []any{"s", 9}, []string{"COVERING INDEX events_activity (session=?)"}, ""},
+		{"a turn's agent", turnAgentSQL, []any{"s", "t"}, []string{"INDEX events_turn_started (session=? AND turn=?)"}, ""},
 		{"usage of a range", usageSQL, []any{5, 9}, []string{"INDEX events_kind (kind=? AND seq>? AND seq<?)"}, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
