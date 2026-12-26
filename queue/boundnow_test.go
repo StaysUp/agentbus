@@ -79,6 +79,7 @@ func TestTimeBoundQueriesPlanAsTheirLiteral(t *testing.T) {
 	}{
 		{"put-aways due", boundNow(`SELECT COUNT(*) ` + putAwaysDue()), []any{DefaultTeam, "run_x", now}},
 		{"turns ahead", turnsAheadSQL(), []any{"job_x", DefaultTeam, now}},
+		{"turns ahead, counted", countTurnsAheadSQL(), []any{"job_x", DefaultTeam, now}},
 		{"pending notes", readNotesSQL(`n.team = ? AND n.session = ? AND ` + pendingNote("n", givenSQL())), []any{DefaultTeam, "s", "agt_x", "claude", "t_x", now}},
 	}
 	var kinds []string

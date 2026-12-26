@@ -1873,12 +1873,35 @@ func barriersBefore(a string) string {
 		AND lb.state = 'queued' AND ` + due("lb") + ` AND ` + jobCopyKey("lb") + ` = ` + jobCopyKey(a) + ` AND lb.rowid < ` + a + `.rowid)`
 }
 
+// aheadFrom is Take's lane rule for the jobs ahead of one job, shared by the
+// list and the count so the two never disagree. Its arguments are the job's
+// id and team, then the time (boundNow).
+func aheadFrom() string {
+	return ` FROM jobs o JOIN jobs j ON j.id = ? AND j.team = ?
+		WHERE o.team = j.team AND o.id != j.id AND (` + laneTake() + `)`
+}
+
 // turnsAheadSQL is TurnsAhead's read, through boundNow: the job's id and team,
 // then the time.
 func turnsAheadSQL() string {
-	return boundNow(`SELECT o.id FROM jobs o JOIN jobs j ON j.id = ? AND j.team = ?
-		WHERE o.team = j.team AND o.id != j.id AND (` + laneTake() + `)
-		ORDER BY o.rowid`)
+	return boundNow(`SELECT o.id` + aheadFrom() + ` ORDER BY o.rowid`)
+}
+
+// countTurnsAheadSQL is CountTurnsAhead's read, with turnsAheadSQL's
+// arguments.
+func countTurnsAheadSQL() string {
+	return boundNow(`SELECT COUNT(*)` + aheadFrom())
+}
+
+// CountTurnsAhead is len(TurnsAhead) without building the list: POST
+// /api/v0/turns answers with how many, and SQLite counts the rows without
+// sorting them or handing each id back.
+func (q *Queue) CountTurnsAhead(team, id string) (int, error) {
+	var n int
+	if err := q.rd.QueryRow(countTurnsAheadSQL(), id, team, nanos(q.now())).Scan(&n); err != nil {
+		return 0, fmt.Errorf("queue: count turns ahead: %w", err)
+	}
+	return n, nil
 }
 
 // SessionHasWork says the SESSION has a turn job that has not ended. It is kept
