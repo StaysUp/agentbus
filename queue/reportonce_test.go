@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -258,6 +259,110 @@ func TestEverySendsWhatItHeldInOrder(t *testing.T) {
 	inFlight(false)
 	if !slices.Equal(sent, want) || len(x.heard()) != len(want) {
 		t.Fatalf("sent %v (%d heard), want each once, in order: %v", sent, len(x.heard()), want)
+	}
+}
+
+// An every on that holds exactly as many turns as one tick tries (recordPage)
+// lets go in the tick that tries the last of them: its session has nothing left
+// to wait for. All but the first are of turns the queue does not have, which
+// sendHeld passes over, so that the test need not run 200 turns.
+func TestEveryLetsGoInTheTickOfTheLastItHeld(t *testing.T) {
+	x := newReportRig(t, OnReportEvery)
+	lost := errors.New("the job's outcome is not in the record")
+	readable := false
+	x.q.ReadReplyWith(func(_, turn string) (string, error) {
+		if !readable {
+			return "", lost
+		}
+		return "reply of " + turn, nil
+	})
+	x.end(x.start(x.builder), x.builder, Finished)
+	if n, err := x.q.FireWatchOns(DefaultTeam, x.read, nil, nil, nil); n != 0 || !errors.Is(err, lost) {
+		t.Fatalf("a tick with the result unreadable queued %d, %v, want 0 and why", n, err)
+	}
+	for i := range recordPage - 1 {
+		if _, err := x.q.db.Exec(`INSERT INTO on_fires(on_id, key, job, error, created) VALUES(?,?,'','',0)`, x.on.ID, fmt.Sprintf("t_gone%d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readable = true
+	if n, err := x.q.FireWatchOns(DefaultTeam, x.read, nil, nil, nil); n != 1 || err != nil {
+		t.Fatalf("the tick after queued %d, %v, want 1", n, err)
+	}
+	if busy, err := waits(x.q.db, DefaultTeam, x.coord.Session); err != nil || busy {
+		t.Fatalf("with nothing left to send the coordinator still waits: %v, %v", busy, err)
+	}
+}
+
+// A full queue is not a failure: an every on that holds a turn keeps it, with
+// no error, and sends it once there is room.
+func TestEveryHoldsWhileTheQueueIsFull(t *testing.T) {
+	x := newReportRig(t, OnReportEvery)
+	lost := errors.New("the job's outcome is not in the record")
+	why := lost
+	x.q.ReadReplyWith(func(_, turn string) (string, error) { return "reply of " + turn, why })
+	x.end(x.start(x.builder), x.builder, Finished)
+	for _, c := range []struct {
+		reply, want error // reply is what the delivery fails with, ErrFull as when MaxQueued jobs wait
+		n           int
+	}{{lost, lost, 0}, {ErrFull, nil, 0}, {nil, nil, 1}, {nil, nil, 0}} {
+		why = c.reply
+		if n, err := x.q.FireWatchOns(DefaultTeam, x.read, nil, nil, nil); n != c.n || !errors.Is(err, c.want) {
+			t.Fatalf("a tick whose delivery fails with %v queued %d, %v, want %d, %v", c.reply, n, err, c.n, c.want)
+		}
+	}
+	if got := len(x.heard()); got != 1 {
+		t.Fatalf("the coordinator heard %d, want the held result once", got)
+	}
+}
+
+// A delivery whose row of on_fires cannot be written is found by its key on the
+// next tick (ResultKey), and counted then, once, not on both ticks.
+func TestADeliveryIsCountedOnce(t *testing.T) {
+	for _, by := range []string{"FireOns", "handWatched", "sendHeld"} {
+		t.Run(by, func(t *testing.T) {
+			x := newReportRig(t, OnReportEvery)
+			tick := func() (int, error) { return x.q.FireWatchOns(DefaultTeam, x.read, nil, nil, nil) }
+			if by == "FireOns" {
+				if _, err := x.q.db.Exec(`UPDATE ons SET off = 1 WHERE id = ?`, x.on.ID); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := x.q.RegisterOn(DefaultTeam, OnTurnCompleted, x.builder.Turn, x.coord.Session, "", Maker{Session: x.coord.Session, Turn: x.coord.Turn}); err != nil {
+					t.Fatal(err)
+				}
+				tick = func() (int, error) { return x.q.FireOns(DefaultTeam, jobEnded(x.q), nil, nil, nil) }
+			}
+			x.end(x.start(x.builder), x.builder, Finished)
+			if by == "sendHeld" {
+				lost := errors.New("the job's outcome is not in the record")
+				x.q.ReadReplyWith(func(string, string) (string, error) { return "", lost })
+				if n, err := tick(); n != 0 || !errors.Is(err, lost) {
+					t.Fatalf("a tick with the result unreadable queued %d, %v, want 0 and why", n, err)
+				}
+				x.q.ReadReplyWith(func(_, turn string) (string, error) { return "reply of " + turn, nil })
+			}
+			for _, s := range []string{
+				`CREATE TRIGGER no_insert BEFORE INSERT ON on_fires BEGIN SELECT RAISE(ABORT, 'no'); END`,
+				`CREATE TRIGGER no_update BEFORE UPDATE ON on_fires BEGIN SELECT RAISE(ABORT, 'no'); END`,
+			} {
+				if _, err := x.q.db.Exec(s); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if n, err := tick(); n != 0 || err == nil || len(x.heard()) != 1 {
+				t.Fatalf("a tick that cannot write the row: %d counted, %v, %d heard, want 0, an error, 1", n, err, len(x.heard()))
+			}
+			for _, s := range []string{`DROP TRIGGER no_insert`, `DROP TRIGGER no_update`} {
+				if _, err := x.q.db.Exec(s); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i, want := range []int{1, 0} {
+				if n, err := tick(); n != want || err != nil || len(x.heard()) != 1 {
+					t.Fatalf("tick %d after: %d counted, %v, %d heard, want %d, 1 heard", i, n, err, len(x.heard()), want)
+				}
+			}
+		})
 	}
 }
 

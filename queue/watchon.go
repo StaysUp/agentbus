@@ -508,17 +508,15 @@ func (q *Queue) handWatched(team, event, session string, e RecordEvent, to func(
 		} else {
 			var err error
 			did, why, err = q.deliverResult(team, o.id, o.session, o.maker, j, to, name, agent, nil)
-			switch {
-			case errors.Is(err, ErrFull):
+			if errors.Is(err, ErrFull) {
 				return n, true, nil // the queue is full: the position stays, try again later
-			case err != nil:
+			}
+			if err != nil {
 				// The position is shared, so a turn this on cannot deliver
 				// must not keep it here for every other on. The on holds the
 				// turn; this tick tries it again (sendHeld), and an error
 				// that lasts is returned from there.
 				held = j.Turn
-			case why == "":
-				n++
 			}
 			q.reportRefused(o.id, o.session, j, why)
 		}
@@ -539,6 +537,11 @@ func (q *Queue) handWatched(team, event, session string, e RecordEvent, to func(
 			return nil
 		}); err != nil {
 			return n, false, err
+		}
+		// Counted once its row is written: until then a tick finds the
+		// delivery by its key and would count it again.
+		if did != "" {
+			n++
 		}
 	}
 	return n, false, nil
@@ -631,7 +634,7 @@ const nextHeld = `SELECT rowid, key FROM on_fires WHERE on_id = ?1 AND job = '' 
 // nothing twice.
 func (q *Queue) sendHeld(team string, o watchOn, to func(session string) (DeliverTo, bool, error), name func(id string) string, agent AgentOf) (n int, err error) {
 	var row int64
-	for range recordPage {
+	for tried := 0; ; tried++ {
 		var turn string
 		switch err := q.db.QueryRow(nextHeld, o.id, row).Scan(&row, &turn); {
 		case errors.Is(err, sql.ErrNoRows):
@@ -641,6 +644,8 @@ func (q *Queue) sendHeld(team string, o watchOn, to func(session string) (Delive
 			return n, nil
 		case err != nil:
 			return n, fmt.Errorf("queue: read on fires: %w", err)
+		case tried == recordPage:
+			return n, nil // enough for one tick, and more is held
 		}
 		// A removal since the ons were read wins, as in FireOns.
 		if off, err := q.onOff(o.id); err != nil || off {
@@ -658,15 +663,14 @@ func (q *Queue) sendHeld(team string, o watchOn, to func(session string) (Delive
 		} else if err != nil {
 			return n, err
 		}
-		if why == "" {
-			n++
-		}
 		q.reportRefused(o.id, o.session, j, why)
 		if _, err := q.db.Exec(`UPDATE on_fires SET job = ?, error = ? WHERE on_id = ? AND key = ?`, did, why, o.id, turn); err != nil {
 			return n, fmt.Errorf("queue: write on fire: %w", err)
 		}
+		if why == "" {
+			n++ // after its row, as in handWatched
+		}
 	}
-	return n, nil
 }
 
 // releaseHeld delivers the result a done on o holds once its watched session

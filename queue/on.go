@@ -436,7 +436,8 @@ func (q *Queue) FireOns(team string, ended func(turn string) (bool, error), to f
 		q.reportRefused(p.id, p.session, j, why)
 		if _, err := q.db.Exec(`INSERT INTO on_fires(on_id, key, job, error, created) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING`,
 			p.id, p.subject, id, why, nanos(q.now())); err != nil {
-			return why == "", fmt.Errorf("queue: write on fire: %w", err)
+			// Not counted yet: the next tick finds the delivery by its key.
+			return false, fmt.Errorf("queue: write on fire: %w", err)
 		}
 		if _, err := q.db.Exec(`UPDATE ons SET off = ?, off_why = ? WHERE id = ? AND team = ? AND off IS NULL`,
 			nanos(q.now()), OnFired, p.id, team); err != nil {
