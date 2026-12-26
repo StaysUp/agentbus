@@ -289,4 +289,8 @@ func TestFirstAskedReadsOnlyItsWorkspace(t *testing.T) {
 	if !strings.Contains(plan, "SEARCH j USING INDEX jobs_workspace (team=? AND <expr>=? AND kind=?)") || !strings.Contains(plan, "(team=? AND session=? AND kind=?)") || strings.Contains(plan, "SCAN") {
 		t.Errorf("the plan:\n%s", plan)
 	}
+	plan = planOf(t, q, turnWaitsSQL, DefaultTeam, "ws")
+	if !strings.Contains(plan, "SEARCH j USING INDEX jobs_workspace (team=? AND <expr>=? AND kind=?)") || strings.Contains(plan, "SCAN") {
+		t.Errorf("the plan of the turns that wait:\n%s", plan)
+	}
 }

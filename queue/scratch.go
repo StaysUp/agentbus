@@ -75,6 +75,9 @@ func unpinScratch(tx *sql.Tx, j Job) error {
 // session may have been brought back, or opened by a turn that still ran. The
 // job says what was decided.
 //
+//   - Neither goes while a turn made after the archive waits to work in it,
+//     though that turn's session was archived since: the turn runs first, and
+//     that session's own removal, behind it in the line, takes the folder.
 //   - A scratch goes only when no session that works in it is open now.
 //   - A copy the archive was to take stays when a session was opened in it after
 //     the archive and is open now: its asker's work is there. So does one opened
@@ -103,6 +106,11 @@ func (q *Queue) decideShared(tx *sql.Tx, id string) error {
 			if used, err = q.life.InUse(ids.WorkspaceID(scratch), 0); err != nil {
 				return err
 			}
+			if !used {
+				if used, err = anyWaits(tx, turnWaitsSQL, team, scratch); err != nil {
+					return err
+				}
+			}
 		}
 		set = `'$.remove.shared', json('false')`
 		if used {
@@ -114,7 +122,7 @@ func (q *Queue) decideShared(tx *sql.Tx, id string) error {
 			return err
 		}
 		if !used {
-			if used, err = q.firstAskedSince(tx, team, copied, seq); err != nil {
+			if used, err = anyWaits(tx, firstAskedSQL, team, copied, seq); err != nil {
 				return err
 			}
 		}
@@ -131,6 +139,12 @@ func (q *Queue) decideShared(tx *sql.Tx, id string) error {
 	return nil
 }
 
+// turnWaitsSQL is every session of team ?1 with a turn that waits in workspace
+// ?2. A removal is a barrier in that line, so as it is handed out these are the
+// turns behind it.
+const turnWaitsSQL = `SELECT j.session FROM jobs j WHERE j.team = ?1 AND j.state = '` + Queued + `' AND j.kind = '` + KindTurn + `'
+	AND ` + jobWorkspace + ` = ?2`
+
 // firstAskedSQL is every session of team ?1 that waits in workspace ?2 for its
 // first turn, asked for after the record's place ?3. It reads the jobs of
 // that workspace (jobs_workspace), never every job there was.
@@ -139,26 +153,12 @@ const firstAskedSQL = `SELECT j.session FROM jobs j WHERE j.team = ?1 AND j.stat
 	AND NOT EXISTS (SELECT 1 FROM jobs b WHERE b.session = j.session AND b.team = ?1 AND b.kind = '` + KindTurn + `'
 		AND COALESCE(json_extract(b.spec, '$.record_seq'), 0) <= ?3)`
 
-// firstAskedSince says whether one of those sessions is open.
-func (q *Queue) firstAskedSince(tx *sql.Tx, team, ws string, seq int64) (bool, error) {
-	rows, err := tx.Query(firstAskedSQL, team, ws, seq)
-	if err != nil {
-		return false, fmt.Errorf("queue: read first turns: %w", err)
+// anyWaits says whether query, one of the two above, finds any session.
+func anyWaits(tx *sql.Tx, query string, args ...any) (found bool, err error) {
+	if err := tx.QueryRow(`SELECT EXISTS (`+query+`)`, args...).Scan(&found); err != nil {
+		return false, fmt.Errorf("queue: read waiting turns: %w", err)
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var session string
-		if err := rows.Scan(&session); err != nil {
-			return false, fmt.Errorf("queue: read first turns: %w", err)
-		}
-		if archived, err := q.life.Archived(session); err != nil || !archived {
-			return err == nil, err
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return false, fmt.Errorf("queue: read first turns: %w", err)
-	}
-	return false, nil
+	return found, nil
 }
 
 // ScratchMachines is the machine of each scratch of team whose first turn

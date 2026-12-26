@@ -126,7 +126,8 @@ func TestArchiveTakesAChildThatHasNotRun(t *testing.T) {
 
 // A session that a turn already sent opens after the archive is not part of it.
 // It stays open and keeps the copy it shares with its asker, and the copy goes
-// once it is archived too. A session brought back does not keep the old copy.
+// once it is archived too: after its turn, when that still waits. A session
+// brought back does not keep the old copy.
 func TestASessionOpenedAfterTheArchiveKeepsItsCopy(t *testing.T) {
 	for _, tc := range []string{"open", "archived since", "brought back"} {
 		t.Run(tc, func(t *testing.T) {
@@ -150,7 +151,7 @@ func TestASessionOpenedAfterTheArchiveKeepsItsCopy(t *testing.T) {
 				l.archive(late, true)
 			}
 			l.end(r, running, a, queue.Result{})
-			keeps := tc == "open"
+			keeps := tc != "brought back"
 			for range 2 {
 				j, a := l.take(r)
 				d := j.Spec.Remove
@@ -162,19 +163,55 @@ func TestASessionOpenedAfterTheArchiveKeepsItsCopy(t *testing.T) {
 			if !keeps {
 				return
 			}
-			if l.isArchived(late) {
-				t.Fatal("the session opened since is archived")
+			if l.isArchived(late) != (tc == "archived since") {
+				t.Fatalf("the session opened since reads archived: %v", l.isArchived(late))
 			}
 			j, a := l.take(r)
 			if j.Session != late || j.Workspace == nil || j.Workspace.CopyClosed {
 				t.Fatalf("took %s %+v, want the later session's turn in the copy as it was", j.Kind, j.Workspace)
 			}
 			l.end(r, j, a, queue.Result{})
-			l.archive(late, true)
+			if tc == "open" {
+				l.archive(late, true)
+			}
 			if j, _ := l.take(r); j.Spec.Remove == nil || !j.Spec.Remove.Copy {
 				t.Errorf("the last one's archive: %+v, want the copy to go", j.Spec.Remove)
 			}
 		})
+	}
+}
+
+// The same for a scratch: a turn that waits in it runs before it goes, though its
+// session was archived meanwhile.
+func TestAScratchStaysForATurnThatWaits(t *testing.T) {
+	l := newLifeRig(t)
+	r, parent, child, in := scratchPair(l)
+	scratch := ids.WorkspaceID(parent)
+	l.turn(r, scratch, child, in)
+	running, a := l.take(r)
+	l.archive(parent, true)
+	late := l.below(scratch, child)
+	waits := l.turn(r, scratch, late, in)
+	l.archive(late, true)
+	l.archive(child, true)
+	l.end(r, running, a, queue.Result{})
+	ran, went := false, 0
+	for {
+		j, a := l.take(r)
+		if j.ID == "" {
+			break
+		}
+		if d := j.Spec.Remove; d == nil {
+			ran = ran || j.ID == waits.ID
+		} else if d.Shared == ran {
+			t.Errorf("a removal with the waiting turn run %v: the scratch stays %v", ran, d.Shared)
+		} else if !d.Shared {
+			went++
+		}
+		l.end(r, j, a, queue.Result{Removed: &queue.RemovedFiles{Scratch: ran}})
+	}
+	if !ran || went == 0 {
+		t.Errorf("the waiting turn ran %v, removals that took the scratch %d", ran, went)
 	}
 }
 

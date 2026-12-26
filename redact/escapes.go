@@ -223,6 +223,9 @@ func (sp spans) placed(s string, read func(emit emit)) spans {
 	q, seen, decoded := 0, 0, false // seen: the bare quotes before this piece
 	read(func(p, n, m int, r rune) {
 		decoded = decoded || r != plain && n != m
+		// quoted: the bare quotes of this piece before upto. The ends come
+		// in order, so each byte is counted once.
+		quoted, upto := 0, p
 		for len(ends) > 0 && ends[0].at < q+m {
 			e := ends[0]
 			ends = ends[1:]
@@ -230,7 +233,9 @@ func (sp spans) placed(s string, read func(emit emit)) spans {
 			if r == plain {
 				i = p + e.at - q
 				j = i + 1
-				bare += strings.Count(s[p:i], `"`)
+				quoted += strings.Count(s[upto:i], `"`)
+				upto = i
+				bare += quoted
 				if e.last {
 					bare += strings.Count(s[i:j], `"`)
 				}
@@ -244,7 +249,7 @@ func (sp spans) placed(s string, read func(emit emit)) spans {
 			}
 		}
 		if q += m; r == plain {
-			seen += strings.Count(s[p:p+n], `"`)
+			seen += quoted + strings.Count(s[upto:p+n], `"`)
 		}
 	})
 	if !decoded {

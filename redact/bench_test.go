@@ -24,6 +24,15 @@ func BenchmarkHide(b *testing.B) {
 	fill := func(part string) string { return strings.Repeat(part, 256<<10/len(part)+1) }
 	prose := fill("The runner reads the folder about once a turn, then sends what changed.\n")
 	code := fill("\tif err != nil {\n\t\tfmt.Printf(\"%s: \\\"%v\\\" about <%d>\\n\", name, err, n)\n\t}\n")
+	b.Run("Hide/found-everywhere", func(b *testing.B) {
+		text := strings.Repeat("FAKE7value<&>0123456789abcdef ", 256<<10/30)
+		b.SetBytes(int64(len(text)))
+		for b.Loop() {
+			if strings.Contains(s.Hide(text), "FAKE7") {
+				b.Fatal("left a value")
+			}
+		}
+	})
 	for _, c := range []struct{ name, text string }{
 		{"prose", prose},
 		{"code", code},
