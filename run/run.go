@@ -2324,16 +2324,16 @@ func askedBy(o *event.Origin) *event.Origin {
 // askedLine tells an asked agent where it was asked from and what its folder
 // holds. In its asker's workspace, with tools, it says how to read that
 // session's changes through call_api. Apart (a workspace AgentBus made for
-// the ask, of the agent's own narrower mode), its folder holds the asker's
-// work as it was at the ask, which is what it is to read, so it names no read
-// of the asker's session. "" for a turn nobody asked for.
+// the ask or review), its folder holds the asker's work as it was at the ask,
+// which is what it is to read, so it names no read of the asker's session. ""
+// for a turn nobody asked for.
 func askedLine(asked *event.Origin, tools, apart bool) string {
 	if asked == nil {
 		return ""
 	}
 	who := "Another agent asked for this work, from session " + asked.Session + ", turn " + asked.Turn + "."
 	if apart {
-		return who + " You run in a workspace of your own, which AgentBus made for this ask because your mode gives you less room than that agent's: " +
+		return who + " You run in a workspace of your own, which AgentBus made for this ask: " +
 			"your folder holds that agent's work as it was when it asked, its unapplied changes included. " +
 			"Read its work there."
 	}

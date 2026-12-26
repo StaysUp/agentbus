@@ -811,10 +811,9 @@ type Event struct {
 	// workspace's copy: that workspace and the checkpoint of its copy.
 	MadeFrom *WorkspaceFrom `json:"made_from,omitempty" doc:"On workspace.created of a workspace made from another workspace's copy: that workspace and the checkpoint its copy starts from. Its folders, machine and mode are the other workspace's."`
 	// Asked, on workspace.created: AgentBus made the workspace for an asked
-	// session, because the asked agent's mode was narrower than its asker's
-	// workspace. Its copy is put away when a turn of it ends with nothing
-	// unapplied.
-	Asked bool `json:"asked,omitempty" doc:"On workspace.created: true for a workspace AgentBus made for an asked agent whose mode was narrower than its asker's workspace (ask_agent, review_turn). Its copy is put away when a turn of it ends with nothing left to apply; with changes it stays until they are applied or discarded."`
+	// or review session. Its copy is put away when a turn of it ends with
+	// nothing unapplied.
+	Asked bool `json:"asked,omitempty" doc:"On workspace.created: true for a workspace AgentBus made for an asked session (ask_agent with a narrower mode, or review_turn). Its copy is put away when a turn of it ends with nothing left to apply; with changes it stays until they are applied or discarded."`
 	// ReviewsTurn and ReviewsWorkspace, on session.created of a review
 	// session: the one turn, or the one workspace's unapplied set.
 	ReviewsTurn      string `json:"reviews_turn,omitempty" doc:"On session.created of a review session: the turn it reviews."`

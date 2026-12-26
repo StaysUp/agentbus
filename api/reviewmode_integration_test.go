@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
@@ -164,4 +165,181 @@ func TestReviewOfATurnTheAskerMayNotReadIsRefused(t *testing.T) {
 	if after := jobs(); after != before {
 		t.Fatalf("the refused review queued work: %d jobs, %d before", after, before)
 	}
+}
+
+// #729: a Copy author asks a Copy reviewer to review its work. The review runs
+// in its own copy forked from the author's copy as it is now, never in the
+// author's workspace: the reviewer sees the author's unapplied files, its own
+// writes and test caches stay in its fork, the review reply delivers back to
+// the author's session, a follow-up author turn does not see the reviewer's
+// files, and applying the author's workspace with no turn named applies only
+// the author's changes under the author's turn.
+func TestCopyAuthorReviewsWithCopyReviewerKeepsReviewerWritesOutOfApply(t *testing.T) {
+	t.Parallel()
+	e, dir := reviewModeEnv(t)
+	withAgents(t, e)
+	author := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Author","harness":"claude","access":"subscription","mode":"copy"}`)
+	rev := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Reviewer","harness":"claude","access":"subscription","mode":"copy"}`)
+	folder := t.TempDir()
+
+	// Turn 1: the author writes author.txt in its Copy workspace and ends.
+	first := e.firstTurn(t, folder, string(author.ID), "first", true)
+	authorPWD := pwdOf(t, dir, "first")
+	if err := os.WriteFile(filepath.Join(authorPWD, "author.txt"), []byte("author v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	release(dir, "first")
+	waitFinished(t, e, first.Turn)
+
+	// Turn 2: a live turn in the author's session drives the review.
+	root := startTurn(t, e, fmt.Sprintf(`{"session":%q,"agent":%q,"prompt":"root"}`, first.Session, author.ID))
+	tok := tokenOf(t, dir, "root")
+	home := workspaceOf(t, e, first.Session)
+
+	// Review of the author's first turn.
+	revTurn, revSession := callAskAgent(t, e, tok, reviewCall(1, fmt.Sprintf(`{"turn":%q,"agent":%q}`, first.Turn, rev.ID)))
+	w := workspaceOf(t, e, revSession)
+	if w.ID == home.ID || w.Mode != store.ModeCopy || !w.Asked || w.From == nil || w.From.Workspace != home.ID || w.From.Checkpoint == "" {
+		t.Fatalf("the review workspace %+v, want an asked copy forked from %s", w, home.ID)
+	}
+
+	// The reviewer runs in its own copy, sees author.txt, and writes its own
+	// file plus a cache file without touching the author's copy or folder.
+	revPWD := pwdOf(t, dir, "review")
+	if revPWD == authorPWD || revPWD == folder {
+		t.Fatalf("the reviewer ran in %s (author %s, folder %s), want its own copy", revPWD, authorPWD, folder)
+	}
+	if b, err := os.ReadFile(filepath.Join(revPWD, "author.txt")); err != nil || string(b) != "author v1\n" {
+		t.Fatalf("the reviewer copy did not hold author.txt: %q %v", b, err)
+	}
+	if err := os.WriteFile(filepath.Join(revPWD, "reviewer.txt"), []byte("from reviewer\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(revPWD, ".cache"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(revPWD, ".cache", "test.json"), []byte(`{"cached":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Authority: the reviewer reads the reviewed turn and cannot apply or close
+	// the author's workspace.
+	rtok := tokenOf(t, dir, "review")
+	for _, path := range []string{"/api/v0/turns/" + first.Turn, "/api/v0/turns/" + first.Turn + "/diff",
+		"/api/v0/turns/" + first.Turn + "/changes", "/api/v0/turns/" + first.Turn + "/record"} {
+		if code, out := as(t, e, rtok, "GET", path, ""); code != http.StatusOK {
+			t.Errorf("the reviewer reads %s: %d %s", path, code, out)
+		}
+	}
+	for op, why := range map[string]string{"apply": " forbid applyWorkspace", "close": turnEditsRefused} {
+		if code, out := as(t, e, rtok, "POST", "/api/v0/workspaces/"+home.ID+"/"+op, ""); code != http.StatusForbidden || !strings.Contains(out, why) {
+			t.Errorf("the reviewer's %s of the author's workspace: %d %s, want 403 %q", op, code, out, why)
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "args-review")); err != nil ||
+		!strings.Contains(string(b), "You run in a workspace of your own") ||
+		strings.Contains(string(b), "less room than that agent") {
+		t.Errorf("unexpected askedLine for Copy-on-Copy reviewer: %v\n%s", err, b)
+	}
+
+	// Review of the whole unapplied set (no turn named) also gets its own copy
+	// and reads the author workspace's changes without editing it.
+	allTurn, allSession := callAskAgent(t, e, tok, reviewCall(2, fmt.Sprintf(`{"agent":%q}`, rev.ID)))
+	wAll := workspaceOf(t, e, allSession)
+	if wAll.ID == home.ID || wAll.Mode != store.ModeCopy || !wAll.Asked || wAll.From == nil || wAll.From.Workspace != home.ID {
+		t.Fatalf("the set review workspace %+v, want an asked copy forked from %s", wAll, home.ID)
+	}
+	atok := tokenOf(t, dir, "reviewall")
+	if code, out := as(t, e, atok, "GET", "/api/v0/workspaces/"+home.ID+"/changes", ""); code != http.StatusOK {
+		t.Errorf("the set reviewer reads the author's changes: %d %s", code, out)
+	}
+	for op, why := range map[string]string{"apply": " forbid applyWorkspace", "close": turnEditsRefused} {
+		if code, out := as(t, e, atok, "POST", "/api/v0/workspaces/"+home.ID+"/"+op, ""); code != http.StatusForbidden || !strings.Contains(out, why) {
+			t.Errorf("the set reviewer's %s of the author's workspace: %d %s, want 403 %q", op, code, out, why)
+		}
+	}
+
+	// End both reviews and the driving turn; both replies deliver to the author.
+	release(dir, "review")
+	release(dir, "reviewall")
+	release(dir, "root")
+	waitFinished(t, e, revTurn)
+	waitFinished(t, e, allTurn)
+	waitFinished(t, e, root.Turn)
+
+	// A reviewer's fork workspace can never be applied to the folder.
+	if code, out := as(t, e, token, "POST", "/api/v0/workspaces/"+w.ID+"/apply", "{}"); code != http.StatusBadRequest || !strings.Contains(out, forkNotApplied) {
+		t.Fatalf("apply of reviewer fork: %d %s, want 400 %q", code, out, forkNotApplied)
+	}
+
+	// Review replies reach the author's session.
+	delivered := deliverUntil(t, e, first.Session, 2)
+	for _, tn := range delivered {
+		waitFinished(t, e, tn.ID)
+	}
+
+	// Multi-turn follow-up: the author's next turn runs in home without any of
+	// the reviewer's files and writes author2.txt.
+	second := startTurn(t, e, fmt.Sprintf(`{"session":%q,"agent":%q,"prompt":"second"}`, first.Session, author.ID))
+	secondPWD := pwdOf(t, dir, "second")
+	for _, leaked := range []string{"reviewer-wrote.txt", "reviewer.txt", filepath.Join(".cache", "test.json")} {
+		if _, err := os.Stat(filepath.Join(secondPWD, leaked)); err == nil {
+			t.Fatalf("reviewer file %s leaked into author workspace %s", leaked, secondPWD)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(secondPWD, "author2.txt"), []byte("author v2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	release(dir, "second")
+	waitFinished(t, e, second.Turn)
+
+	// Apply with no turn named: only the author's changes land in folder, and
+	// the apply is recorded under the author's turn and session.
+	code, st := applyWS(t, e, token, home.ID, "{}")
+	if code != http.StatusAccepted || st.State != "applied" {
+		t.Fatalf("apply author workspace: %d %+v", code, st)
+	}
+	for name, want := range map[string]string{"author.txt": "author v1\n", "author2.txt": "author v2\n"} {
+		if b, err := os.ReadFile(filepath.Join(folder, name)); err != nil || string(b) != want {
+			t.Errorf("folder/%s = %q (%v), want %q", name, b, err, want)
+		}
+	}
+	for _, unwanted := range []string{"reviewer-wrote.txt", "reviewer.txt", filepath.Join(".cache", "test.json")} {
+		if _, err := os.Stat(filepath.Join(folder, unwanted)); err == nil {
+			t.Errorf("reviewer file %s was applied to folder", unwanted)
+		}
+	}
+	if st.Turn != second.Turn || st.Session != first.Session {
+		t.Fatalf("apply recorded under turn=%s session=%s, want author turn=%s session=%s", st.Turn, st.Session, second.Turn, first.Session)
+	}
+	ev := awaitOutcome(t, e, home.ID, st.Event)
+	if ev.Kind != event.WorkspaceApplied || ev.Turn != second.Turn || ev.Session != first.Session || ev.To == rev.ID {
+		t.Fatalf("workspace.applied event = %+v, want author turn %s (not reviewer %s)", ev, second.Turn, rev.ID)
+	}
+}
+
+// A review of a Copy workspace never widens the workspace's mode and never
+// runs inside the author's copy: a Direct reviewer on a Copy workspace gets an
+// asked Copy fork.
+func TestDirectReviewerOnCopyWorkspaceGetsCopyFork(t *testing.T) {
+	t.Parallel()
+	e, dir := askEnv(t)
+	withAgents(t, e)
+	direct := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Direct","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
+	copyAg := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copy","harness":"claude","access":"subscription","mode":"copy"}`)
+
+	copyTurn := e.firstTurn(t, t.TempDir(), string(copyAg.ID), "copy-author", true)
+	ctok := tokenOf(t, dir, "copy-author")
+	copyHome := workspaceOf(t, e, copyTurn.Session)
+	revTurn, revSess := callAskAgent(t, e, ctok, reviewCall(1, fmt.Sprintf(`{"agent":%q}`, direct.ID)))
+	w := workspaceOf(t, e, revSess)
+	if w.ID == copyHome.ID || w.Mode != store.ModeCopy || !w.Asked || w.From == nil || w.From.Workspace != copyHome.ID || w.From.Checkpoint == "" {
+		t.Fatalf("Direct reviewer on Copy workspace got %+v, want asked copy fork of %s", w, copyHome.ID)
+	}
+	if _, mode := jobMode(t, e, revTurn); mode != queue.ModeCopy {
+		t.Fatalf("Direct reviewer on Copy workspace ran in mode %q, want copy", mode)
+	}
+
+	release(dir, "copy-author")
+	waitFinished(t, e, revTurn)
 }
