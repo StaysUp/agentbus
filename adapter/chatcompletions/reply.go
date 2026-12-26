@@ -104,7 +104,8 @@ func buildStream(data []byte) (json.RawMessage, string, error) {
 						} `json:"function"`
 					} `json:"tool_calls"`
 				} `json:"delta"`
-				FinishReason *string `json:"finish_reason"`
+				FinishReason *string         `json:"finish_reason"`
+				Error        json.RawMessage `json:"error"`
 			} `json:"choices"`
 			Error json.RawMessage `json:"error"`
 		}
@@ -117,6 +118,9 @@ func buildStream(data []byte) (json.RawMessage, string, error) {
 		for _, c := range ch.Choices {
 			if c.Index != 0 {
 				continue
+			}
+			if sentError(c.Error) != "" {
+				return nil, "", errReported
 			}
 			if c.Delta.Content != nil {
 				content.WriteString(*c.Delta.Content)

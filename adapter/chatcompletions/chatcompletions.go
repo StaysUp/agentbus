@@ -632,7 +632,8 @@ func readStream(body []byte) ([]event.Event, error) {
 						} `json:"function"`
 					} `json:"tool_calls"`
 				} `json:"delta"`
-				FinishReason *string `json:"finish_reason"`
+				FinishReason *string         `json:"finish_reason"`
+				Error        json.RawMessage `json:"error"`
 			} `json:"choices"`
 			Usage       *usage          `json:"usage"`
 			ServiceTier string          `json:"service_tier"`
@@ -657,6 +658,9 @@ func readStream(body []byte) ([]event.Event, error) {
 		for _, c := range ch.Choices {
 			if c.Index != 0 {
 				continue
+			}
+			if msg := sentError(c.Error); msg != "" {
+				streamErr = msg
 			}
 			if c.Delta.Content != nil {
 				b.WriteString(*c.Delta.Content)

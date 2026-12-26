@@ -297,6 +297,21 @@ func TestErrorInsideStream(t *testing.T) {
 	}
 }
 
+// OpenRouter's reference lists an error on a streamed choice too
+// (openrouter.ai/docs/api_reference/overview, StreamingChoice, copy of
+// 2026-11-04). It is a problem whatever the finish_reason beside it.
+func TestErrorInsideStreamedChoice(t *testing.T) {
+	for _, finish := range []string{"error", "stop"} {
+		body := `data: {"choices":[{"index":0,"delta":{"content":"Hel"},"finish_reason":"` + finish + `",` +
+			`"error":{"code":502,"message":"the provider stopped"}}],"model":"m"}` + "\n\ndata: [DONE]\n\n"
+		evs := reply(t, 200, "text/event-stream", []byte(body))
+		wantKinds(t, evs, event.ModelResponded)
+		if evs[0].Error != "the provider stopped" || evs[0].Text != "Hel" {
+			t.Fatalf("%s: model.responded = %+v", finish, evs[0])
+		}
+	}
+}
+
 // An error in a 200 reply that is not a stream is a problem too, in the two
 // shapes OpenRouter documents
 // (openrouter.ai/docs/api_reference/errors-and-debugging, read 2026-12-23)

@@ -91,6 +91,8 @@ func TestBuildRefusesAReplyWithAnError(t *testing.T) {
 			`"message":{"role":"assistant","content":"Hel"},"finish_reason":"error"}]}`},
 		{"streamed finish_reason", "text/event-stream", `data: {"choices":[{"index":0,"delta":{"content":"Hel"},` +
 			`"finish_reason":"error"}]}` + "\n\n"},
+		{"streamed in the choice", "text/event-stream", `data: {"choices":[{"index":0,"delta":{"content":"Hel"},` +
+			`"finish_reason":"stop","error":{"message":"the provider stopped"}}]}` + "\n\n"},
 	} {
 		if msg, _, err := (Adapter{}).Build(200, c.contentType, []byte(c.body)); err == nil {
 			t.Errorf("%s: kept %s, want an error", c.name, msg)
