@@ -405,6 +405,12 @@ func compactRecord(p recordPaths, out io.Writer, env recordEnv) error {
 	if halfSwapped(p) {
 		return errors.New(halfSwappedState(p))
 	}
+	// A swap refuses a record that is not the file itself (swapRecord), so
+	// compact refuses it first: otherwise it builds and checks a copy whose
+	// advertised next step, record swap, cannot run (CodeRabbit on #576).
+	if fi, err := os.Lstat(p.record); err == nil && !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a plain file (a symlink or other link): a swap keeps the record itself as its backup, so put the file at that name and run agentbus record compact%s again", p.record, runnerFlag(p))
+	}
 	// The files a run writes, the same list its cleanup removes: one that is
 	// there already is someone else's, and stays.
 	for _, f := range partialFiles(p) {
@@ -796,6 +802,11 @@ func swapRecord(p recordPaths, out io.Writer, env recordEnv) error {
 		return err
 	}
 	defer unlock()
+	// Link can link a symlink itself. The backup must be a second name
+	// for the old file so halfSwapped can recognize it after a stop.
+	if fi, err := os.Lstat(p.record); err != nil || !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a plain file: a swap needs the record itself to make a backup", p.record)
+	}
 	half := halfSwapped(p)
 	b, err := os.ReadFile(p.receipt)
 	if err != nil {
