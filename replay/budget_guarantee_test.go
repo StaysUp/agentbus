@@ -198,7 +198,7 @@ func TestOpenCodeSummaryBeforeThePromptIsACompaction(t *testing.T) {
 		}
 		src.setEnd(turn, store.TurnEnd{Closed: true, ExitCode: intp(0)})
 		src.addTurn("tn", chatP3, turn)
-		next := r.Rewrite("s", "tn", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP3))), true)
+		next := r.Rewrite("s", "tn", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP3))), allBetas)
 		if next.Body == nil {
 			t.Fatalf("replayed %v: not spliced: %+v", replayed, next.Events)
 		}

@@ -136,9 +136,9 @@ func toolsOf(t *testing.T, path string) (tok, url string) {
 	if err := json.Unmarshal(b, &cfg); err != nil {
 		t.Fatalf("the tool server config: %v", err)
 	}
-	// One server, under the turn's own name (harness.ToolsNameFor).
+	// One server, under its one name.
 	for name, s := range cfg.MCPServers {
-		if len(cfg.MCPServers) != 1 || !strings.HasPrefix(name, "agentbus_") || len(name) != len("agentbus_")+8 {
+		if len(cfg.MCPServers) != 1 || name != "agentbus" {
 			t.Fatalf("the tool server config names %v", cfg.MCPServers)
 		}
 		return strings.TrimPrefix(s.Headers["Authorization"], "Bearer "), s.URL

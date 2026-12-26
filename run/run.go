@@ -304,10 +304,7 @@ type Config struct {
 
 // Engine starts and stops turns. It is safe for concurrent use.
 type Engine struct {
-	cfg Config
-	// toolsKey makes each session's own name for the tool server
-	// (harness.ToolsNameFor): random, made at New, never shown.
-	toolsKey  []byte
+	cfg       Config
 	runs      runs
 	replaced  replacements // the running turns' replaced tools, for the gateway (slots.go)
 	wallHints wallHints    // the live walled turns' hints, for their runner (wallhint.go)
@@ -358,11 +355,7 @@ func New(cfg Config) (*Engine, error) {
 			return nil, err
 		}
 	}
-	key, err := harness.NewToolsKey()
-	if err != nil {
-		return nil, err
-	}
-	e := &Engine{cfg: cfg, toolsKey: key}
+	e := &Engine{cfg: cfg}
 	e.runs.grace, e.runs.logf = cfg.RunGrace, cfg.Logf
 	// What a crash of this runner left in its own folder of turns' temp
 	// folders. A root that cannot be used is logged here, and refuses each
@@ -574,10 +567,17 @@ type Request struct {
 	// whether a command of it may run (turn.started's commands_run), it reads
 	// from its own record before the child can ask. An error refuses the turn.
 	Recorded func(session string) error
+	// ToolNames asks control for the names of the tools it lists for the turn.
+	// Called after Recorded, and only for a harness that allows them by name
+	// (harness.ToolNamer), whose turn does not start without them.
+	ToolNames func() ([]string, error)
 }
 
 // startNotRecorded refuses a turn whose start control's record could not take.
 const startNotRecorded = "the turn's start could not be sent to control's record, so the turn did not start"
+
+// toolsNotListed refuses a turn whose tools control did not list (ToolNames).
+const toolsNotListed = "control did not list the turn's AgentBus tools, so the turn did not start"
 
 // Turn is a turn that started.
 type Turn struct {
@@ -715,7 +715,7 @@ func (e *Engine) Start(req Request) (*Turn, error) {
 	return e.start(turn{harness: req.Harness, folder: req.Folder, continuity: continuity, context: context, newCopy: newCopy, folderRef: req.FolderRef, workspace: req.Workspace, copy: req.Copy, walled: req.Copy || req.Boxed, scratch: req.Scratch, wallNoSockets: req.WallNoSockets, cache: req.Cache, temp: req.Temp, session: id, id: req.Turn,
 		model: model, prompt: req.Prompt, key: req.IdempotencyKey,
 		agentID: req.AgentID, agentName: req.AgentName, agentDescription: req.AgentDescription, install: req.Install, agentHome: req.AgentHome, access: req.Access, keyEnv: req.KeyEnv, origin: req.Origin, askedApart: req.AskedApart, note: req.Note, root: req.Root, depth: req.Depth,
-		token: req.Token, apiURL: req.APIURL, standIn: req.StandIn, ownLogin: req.OwnLogin, homeLogin: req.HomeLogin, signin: req.Signin, recorded: req.Recorded,
+		token: req.Token, apiURL: req.APIURL, standIn: req.StandIn, ownLogin: req.OwnLogin, homeLogin: req.HomeLogin, signin: req.Signin, recorded: req.Recorded, toolNames: req.ToolNames,
 		settings: req.Settings, rulesErr: req.RulesError})
 }
 
@@ -963,7 +963,7 @@ func (e *Engine) next(req Request) (*Turn, error) {
 		recoveredFrom: recovered, recoveredWhy: recoveredWhy, continuity: continuity, model: model,
 		prompt: req.Prompt, context: context, key: req.IdempotencyKey,
 		agentID: agentID, agentName: req.AgentName, agentDescription: req.AgentDescription, install: req.Install, agentHome: req.AgentHome, access: access, keyEnv: keyEnv, origin: req.Origin, askedApart: req.AskedApart, note: req.Note, root: req.Root, depth: req.Depth,
-		token: req.Token, apiURL: req.APIURL, standIn: req.StandIn, ownLogin: req.OwnLogin, homeLogin: req.HomeLogin, signin: req.Signin, recorded: req.Recorded,
+		token: req.Token, apiURL: req.APIURL, standIn: req.StandIn, ownLogin: req.OwnLogin, homeLogin: req.HomeLogin, signin: req.Signin, recorded: req.Recorded, toolNames: req.ToolNames,
 		settings: req.Settings, rulesErr: req.RulesError}
 	// The earlier turns as text say it themselves (headNow), and a turn
 	// with no model has no one to tell.
@@ -1118,6 +1118,7 @@ type turn struct {
 	homeLogin                bool                       // on the login in its agent's own home (Request.HomeLogin)
 	signin                   string                     // why control has no credential for the agent now
 	recorded                 func(session string) error // Request.Recorded
+	toolNames                func() ([]string, error)   // Request.ToolNames
 
 	// next: the turn continues a session that has run (Engine.next), as
 	// against a session's first turn. Its continuity does not say which: a
@@ -1406,21 +1407,14 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		e.cfg.Logf("run.refused agent=%s reason=home_files", t.harness)
 		return nil, refuse(http.StatusBadRequest, why+", so the turn did not start. Fix it on this runner, or change Home files in the cockpit's Settings.")
 	}
-	// The tool server, for a harness that takes it, under a
-	// name only this session uses (harness.ToolsNameFor), so no server of
-	// the person's is in its way, whatever their config holds, and the
-	// tools are the same bytes in every turn of the session.
+	// The tool server, for a harness that takes it, named harness.ToolServer.
 	// Control decides each call by the key the turn acts with. A turn control
 	// handed no token cannot call it, so it gets no tools.
 	tools := h.Info().ToolServer && childTok != ""
-	var toolsName string
 	var toolsDir toolsFolder
 	// Where the turn's tool server files go (newToolsFolder): a walled
 	// turn's own temp folder, else the runner's ToolsFiles.
 	toolsAt := toolsPlace{base: e.cfg.ToolsFiles}
-	if tools {
-		toolsName = e.toolsName(t.session)
-	}
 	toolsURL := strings.TrimSuffix(apiURL, "/") + ToolPath
 	// The turn is told the mode of the workspace it runs in, from its wall,
 	// not its agent's saved mode: a Direct agent asked from a Copy session
@@ -1627,7 +1621,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		e.cfg.Logf("run.own_servers session=%s turn=%s names=%q", t.session, t.id, strings.Join(spec.OwnServers, ","))
 	}
 	if tools {
-		spec.Tools, spec.ToolsName = toolsURL, toolsName
+		spec.Tools = toolsURL
 	}
 	// A harness that reads its tool server from a file only gets a folder of
 	// the turn's own for it (harness.ToolsFiler): in a wall, in the turn's
@@ -1853,6 +1847,23 @@ func (e *Engine) start(t turn) (*Turn, error) {
 			closeHoldWhy(startNotRecorded)
 			return nil, refuse(http.StatusServiceUnavailable, startNotRecorded)
 		}
+	}
+	// A harness that allows the tool server's tools by name gets the turn's
+	// list from control, as its own client will (harness.ToolNamer). Asked for
+	// after the turn's start is recorded, since control records the list
+	// (tools.listed). Without it every tool would be refused, so the turn does
+	// not start.
+	if harness.WantsToolNames(h, spec) {
+		err := errors.New("no way to ask control")
+		if t.toolNames != nil {
+			spec.ToolNames, err = t.toolNames()
+		}
+		if err != nil {
+			e.cfg.Logf("run.refused agent=%s reason=tool_names", t.harness)
+			closeHoldWhy(toolsNotListed)
+			return nil, refuse(http.StatusServiceUnavailable, toolsNotListed)
+		}
+		cmd.Env = setEnv(cmd.Env, harness.TurnEnv(h, spec, cmd.Env))
 	}
 	// Who asked, and that the copy is a new one, for the turn's first model
 	// call, before the child can make it.
@@ -3012,9 +3023,3 @@ func sharedTemp(p string) bool { return inSharedTmp(p) || darwinUserTemp.MatchSt
 // kernel names it: /private/var/folders/<x>/<id>/T or below. /var is a link
 // to /private/var, so /var/folders is matched too.
 var darwinUserTemp = regexp.MustCompile(`^(/private)?/var/folders/[^/]+/[^/]+/T(/|$)`)
-
-// toolsName is session's own name for the tool server: the same for each of
-// its turns this engine runs (harness.ToolsNameFor).
-func (e *Engine) toolsName(session string) string {
-	return harness.ToolsNameFor(e.toolsKey, session)
-}

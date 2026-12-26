@@ -402,10 +402,11 @@ func (codex) Args(t Turn) []string {
 	// The tool server, for this run only: a Streamable HTTP server whose
 	// bearer codex reads from its own environment (ToolsKeyEnv), so the key
 	// is in no argument (bearer_token_env_var, codex-cli 0.164.0,
-	// 2026-11-11, checked live).
+	// 2026-11-11, checked live). enabled: -c joins the person's own entry of the
+	// name, and one they switched off would switch ours off (2026-12-25).
 	if t.Tools != "" {
-		p := "mcp_servers." + t.ToolsName + "."
-		a = append(a, "-c", p+"url="+tomlString(t.Tools), "-c", p+"bearer_token_env_var="+tomlString(ToolsKeyEnv))
+		p := "mcp_servers." + ToolServer + "."
+		a = append(a, "-c", p+"url="+tomlString(t.Tools), "-c", p+"bearer_token_env_var="+tomlString(ToolsKeyEnv), "-c", p+"enabled=true")
 	}
 	// A turn that may write may also reach the network, as Claude Code
 	// can under typical settings: the person's decision, 2026-11-06. Per

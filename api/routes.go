@@ -295,7 +295,7 @@ var routes = slices.Concat([]route{
 		idDoc:   turnIDDoc,
 		tag:     "Turns",
 		summary: "Get a turn",
-		doc: "One turn, from the moment it is asked for: its state, its agent, prompt and reply, and its cost. A review is a normal turn (the review_turn app): what it found is its reply.\n\n" +
+		doc: "One turn, from the moment it is asked for: its state, its agent, prompt and reply, its cost, and why its model calls failed (failed_calls). A review is a normal turn (the review_turn app): what it found is its reply.\n\n" +
 			"A turn's state is A2A's task state (0.6.14 renamed them): submitted (asked for, no runner has started it; was queued), working (its agent runs; was running), completed (was finished), failed, or canceled (someone stopped it; was stopped). AgentBus sets every one itself, from its queue and the record; no agent sets a state, and an agent with a question asks it in its reply. A record from a 0.6.14 development build may hold an agent's input-required mark: it is not read, and the turn reads its job's state (completed once it ended well). A session has no state of its own: it shows its latest turn's.\n\n" +
 			"A turn can answer more than once (Claude Code resumes after its own background command ends): replies holds every answer, oldest first, with its text and time, and reply is the text of the last. " +
 			"To wait for a turn to end, send wait=25 and call again while its state is submitted or working, with no sleep between: each call answers as soon as the turn ends, or after that many seconds with the turn as it stands. " +
@@ -400,6 +400,9 @@ var routes = slices.Concat([]route{
 		tag:     "Turns",
 		summary: "List a turn's model calls",
 		doc: "A page of the turn's model calls, oldest first: the list the diff's model_calls summary counts. Each call has its exchange (GET /api/v0/turns/{id}/calls/{exchange} shows what it sent), model, status, usage, cost and latency.\n\n" +
+			"This one read says why calls failed and what changed between them. A failed call has error, in the vendor's words, with the vendor's error_type and request_id when it gave them. " +
+			"changed says how a call's model or tools differ from the main call before it, so a harness that went on another way after an error shows it on its next call. " +
+			"replay_changed counts what AgentBus left out of the request itself. The harness never says why it changed its model.\n\n" +
 			"Page older calls with before set to the next_before of the page before.",
 		query: []param{
 			{name: "session", doc: turnSessionDoc},

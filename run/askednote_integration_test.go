@@ -24,7 +24,7 @@ func TestAskedLineGoesAsANote(t *testing.T) {
 		e, _ := toolsEngine(t, d, &walls)
 		e.cfg.ReplayBase = func(string, string) (ReplayPlan, error) { return ReplayPlan{}, nil }
 		var notes []string
-		turn, err := e.Start(Request{Harness: h, Folder: realDir(t), Prompt: "review it", Token: testTurnKey, APIURL: testAPIURL,
+		turn, err := e.Start(Request{Harness: h, Folder: realDir(t), Prompt: "review it", Token: testTurnKey, APIURL: testAPIURL, ToolNames: testToolNames,
 			Origin: &event.Origin{Kind: event.OriginAsked, Session: "s0000001", Turn: "t_asker"},
 			Note:   func(text string) { notes = append(notes, text) }})
 		if err != nil {
@@ -80,25 +80,5 @@ func TestAskedLineStaysWithoutReplay(t *testing.T) {
 	args, _ := os.ReadFile(filepath.Join(d, "args"))
 	if !strings.Contains(string(args), "Another agent asked for this work") || len(notes) != 0 {
 		t.Errorf("notes %q, args:\n%s", notes, args)
-	}
-}
-
-// Every turn of one session names the tool server alike, so its tools are
-// the same bytes from one turn to the next; another session's name differs,
-// and neither is made from the session's id alone (harness.ToolsNameFor).
-func TestToolsNamePerSession(t *testing.T) {
-	d := t.TempDir()
-	var walls []Wall
-	e, _ := toolsEngine(t, d, &walls)
-	a, b := e.toolsName("s0000001"), e.toolsName("s0000001")
-	if a != b {
-		t.Fatalf("one session, two names: %s %s", a, b)
-	}
-	if c := e.toolsName("s0000002"); c == a {
-		t.Fatalf("two sessions share the name %s", a)
-	}
-	e2, _ := toolsEngine(t, t.TempDir(), &walls)
-	if e2.toolsName("s0000001") == a {
-		t.Fatal("another runner's key gives the same name")
 	}
 }

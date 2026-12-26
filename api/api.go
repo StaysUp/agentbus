@@ -432,9 +432,10 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// There the token on every API request is the guard, and a rebound page
 	// does not have it. The docs and the description need no token either
 	// way; they hold nothing of the person's.
-	if strings.HasPrefix(r.URL.Path, "/api/v0/runner/") {
+	if strings.HasPrefix(r.URL.Path, "/api/v0/runner/") || r.URL.Path == run.ToolPath {
 		// A runner reads a refusal as control's only with the mark, and the
-		// ones made here (the Host check) never reach jobs.ServeHTTP.
+		// ones made here (the Host check) never reach jobs.ServeHTTP. It asks
+		// the tool server too, for a turn's tool list (runner/toolnames.go).
 		w.Header().Set(jobs.ReplyHeader, jobs.ReplyControl)
 	}
 	if !a.cfg.AnyHost && !slices.Contains(a.hosts, r.Host) {

@@ -2166,6 +2166,7 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 	// token.
 	if at.token != "" {
 		req.Token, req.APIURL = at.token, r.cfg.Queue
+		req.ToolNames = func() ([]string, error) { return at.toolNames(ctx) }
 		// The settings control took for the turn when its attempt started.
 		req.Settings, req.RulesError = at.settings, at.rulesErr
 	}

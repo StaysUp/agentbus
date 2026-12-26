@@ -269,7 +269,7 @@ func noteLife(t *testing.T, c noteCase, text string, from *event.By) {
 	conv := func(data string) []string { return conversationOf(t, []byte(data), c.conversation) }
 	sent := func(req string) ([]string, func(int) []event.Event) {
 		t.Helper()
-		rw := r.Rewrite("s", "t1", []byte(req), true)
+		rw := r.Rewrite("s", "t1", []byte(req), allBetas)
 		if rw.Refuse != nil {
 			t.Fatalf("refused: %+v", rw.Events)
 		}
@@ -334,7 +334,7 @@ func noteLife(t *testing.T, c noteCase, text string, from *event.By) {
 
 	// The next turn is built from the turn's newest main call, which
 	// carried the note.
-	rw := r.Rewrite("s", "t1", []byte(c.third), true)
+	rw := r.Rewrite("s", "t1", []byte(c.third), allBetas)
 	c.store(src, t, "t1", "x1", string(rw.Body))
 
 	// After a compaction: right after the summary.
@@ -351,7 +351,7 @@ func noteLife(t *testing.T, c noteCase, text string, from *event.By) {
 
 	src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(0)})
 	src.addTurn("t2", "two", "t1")
-	next := c.replayer(src).Rewrite("s", "t2", []byte(c.next), true)
+	next := c.replayer(src).Rewrite("s", "t2", []byte(c.next), allBetas)
 	if next.Refuse != nil || next.Body == nil {
 		t.Fatalf("turn 2 not spliced: %+v %+v", next.Events, next.Refuse)
 	}
@@ -379,14 +379,14 @@ func TestNoteGivenAfterACompaction(t *testing.T) {
 			r := c.replayer(src)
 			notes := &fakeNotes{}
 			r.SetNotes(notes)
-			if rw := r.Rewrite("s", "t1", []byte(c.second), true); rw.Body != nil {
+			if rw := r.Rewrite("s", "t1", []byte(c.second), allBetas); rw.Body != nil {
 				t.Fatal("changed with no note")
 			}
 			c.store(src, t, "t1", "x1", c.second)
 
 			text := notice.Of(notice.Note, folderNote)
 			notes.waiting = []event.Added{{Kind: event.AddedNote, Bytes: len(text), Text: text, Note: 9}}
-			rw := r.Rewrite("s", "t1", []byte(c.compacted), true)
+			rw := r.Rewrite("s", "t1", []byte(c.compacted), allBetas)
 			if rw.Body == nil || rw.Replied == nil {
 				t.Fatal("the compacted call did not take the note")
 			}
@@ -398,14 +398,14 @@ func TestNoteGivenAfterACompaction(t *testing.T) {
 			src.notes = append(src.notes, store.GivenNote{Exchange: "x2", Added: evs[0].Added[0]})
 			c.store(src, t, "t1", "x2", string(rw.Body))
 
-			again := r.Rewrite("s", "t1", []byte(c.again), true)
+			again := r.Rewrite("s", "t1", []byte(c.again), allBetas)
 			conv := conversationOf(t, []byte(c.again), c.conversation)
 			eqConversation(t, "after a second compaction", conversationOf(t, again.Body, c.conversation), withNoteAt(conv, c.afterSummary, c.note))
 			c.store(src, t, "t1", "x3", string(again.Body))
 
 			src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(0)})
 			src.addTurn("t2", "two", "t1")
-			next := c.replayer(src).Rewrite("s", "t2", []byte(c.next), true)
+			next := c.replayer(src).Rewrite("s", "t2", []byte(c.next), allBetas)
 			if next.Refuse != nil || next.Body == nil {
 				t.Fatalf("turn 2 not spliced: %+v %+v", next.Events, next.Refuse)
 			}
@@ -437,7 +437,7 @@ func TestNoNoteLeavesTheRequest(t *testing.T) {
 			r := c.replayer(src)
 			r.SetNotes(&fakeNotes{})
 			for _, req := range []string{c.first, c.second, c.third, c.compacted} {
-				if rw := r.Rewrite("s", "t1", []byte(req), true); rw.Body != nil || rw.Replied != nil {
+				if rw := r.Rewrite("s", "t1", []byte(req), allBetas); rw.Body != nil || rw.Replied != nil {
 					t.Fatalf("changed with no note: %s", rw.Body)
 				}
 			}
@@ -744,7 +744,7 @@ func TestSummaryKeepsTheMessagesOfACompactedTurn(t *testing.T) {
 			r.SetNotes(notes)
 			// The message before: given at the second call.
 			notes.waiting = []event.Added{{Kind: event.AddedNote, Bytes: len(before), Text: before, Note: 7, Message: "m_0000000000000007", From: &event.By{Kind: event.ByPerson}}}
-			rw := r.Rewrite("s", "t1", []byte(c.second), true)
+			rw := r.Rewrite("s", "t1", []byte(c.second), allBetas)
 			if rw.Body == nil || rw.Replied == nil {
 				t.Fatal("the second call did not take the message")
 			}
@@ -753,7 +753,7 @@ func TestSummaryKeepsTheMessagesOfACompactedTurn(t *testing.T) {
 			c.store(src, t, "t1", "x1", string(rw.Body))
 			// The message after: given at the call after the compaction.
 			notes.waiting = []event.Added{{Kind: event.AddedNote, Bytes: len(after), Text: after, Note: 9, Message: "m_0000000000000009", From: &event.By{Kind: event.ByPerson}}}
-			rw = r.Rewrite("s", "t1", []byte(c.compacted), true)
+			rw = r.Rewrite("s", "t1", []byte(c.compacted), allBetas)
 			if rw.Body == nil || rw.Replied == nil {
 				t.Fatal("the compacted call did not take the message")
 			}
@@ -827,12 +827,12 @@ func TestNoteBeforeATrailingSystemMessage(t *testing.T) {
 	_, r := twoTurns(t)
 	notes := &fakeNotes{}
 	r.SetNotes(notes)
-	if rw := r.Rewrite("s", "t2", []byte(t2First("which word?")), true); rw.Body == nil {
+	if rw := r.Rewrite("s", "t2", []byte(t2First("which word?")), allBetas); rw.Body == nil {
 		t.Fatalf("the first request was not spliced: %+v", rw.Events)
 	}
 	notes.waiting = []event.Added{waitingNote(7, "the run_command result")}
 	req := withLast(t2Loop, envUpdate)
-	rw := r.Rewrite("s", "t2", []byte(req), true)
+	rw := r.Rewrite("s", "t2", []byte(req), allBetas)
 	if rw.Refuse != nil || rw.Body == nil {
 		t.Fatalf("refused or unchanged: %+v", rw.Events)
 	}
@@ -862,7 +862,7 @@ func TestNotesOnATurnsFirstRequest(t *testing.T) {
 	src, r := twoTurns(t)
 	notes := &fakeNotes{waiting: []event.Added{waitingNote(7, "one note"), waitingNote(8, "another note")}}
 	r.SetNotes(notes)
-	rw := r.Rewrite("s", "t2", []byte(t2First("which word?")), true)
+	rw := r.Rewrite("s", "t2", []byte(t2First("which word?")), allBetas)
 	if rw.Refuse != nil || rw.Body == nil || rw.Replayed == 0 {
 		t.Fatalf("not spliced: %+v", rw.Events)
 	}
@@ -888,7 +888,7 @@ func TestNotesOnATurnsFirstRequest(t *testing.T) {
 	for _, a := range evs[0].Added {
 		src.notes = append(src.notes, store.GivenNote{Exchange: "x-2a", Added: a})
 	}
-	next := r.Rewrite("s", "t2", []byte(t2Loop), true)
+	next := r.Rewrite("s", "t2", []byte(t2Loop), allBetas)
 	got := conversationOf(t, next.Body, "messages")
 	if err := (claude{}).sound(asRaw(got)); err != nil || strings.Count(strings.Join(got, "\n"), "[AgentBus notice: note") != 2 {
 		t.Fatalf("the next request: %v\n%s", err, strings.Join(got, "\n"))
@@ -922,12 +922,12 @@ func TestReminderLayoutCarriesTheHistory(t *testing.T) {
 		for _, carried := range []bool{false, true} {
 			_, r := twoTurns(t)
 			if carried {
-				if rw := r.Rewrite("s", "t2", []byte(t2First("which word?")), true); rw.Body == nil {
+				if rw := r.Rewrite("s", "t2", []byte(t2First("which word?")), allBetas); rw.Body == nil {
 					t.Fatal("the first request was not spliced")
 				}
 			}
 			for _, loop := range []bool{false, true} {
-				rw := r.Rewrite("s", "t2", []byte(reminderReq(after, loop)), true)
+				rw := r.Rewrite("s", "t2", []byte(reminderReq(after, loop)), allBetas)
 				if rw.Refuse != nil || rw.Body == nil {
 					t.Fatalf("after %v carried %v loop %v: refused or unchanged: %+v", after, carried, loop, rw.Events)
 				}
@@ -956,13 +956,13 @@ func TestReminderLayoutCarriesTheHistory(t *testing.T) {
 // history was carried, it is refused, never sent on without it.
 func TestNotFreshWithoutASummaryIsRefused(t *testing.T) {
 	_, r := twoTurns(t)
-	if rw := r.Rewrite("s", "t2", []byte(t2First("which word?")), true); rw.Body == nil {
+	if rw := r.Rewrite("s", "t2", []byte(t2First("which word?")), allBetas); rw.Body == nil {
 		t.Fatal("the first request was not spliced")
 	}
 	// The prompt as a plain string: neither of Claude Code's layouts, and
 	// no summary.
 	odd := `{"model":"claude-x","messages":[{"role":"user","content":"which word?"},{"role":"system","content":"` + sys2 + `"}],` + top + `}`
-	rw := r.Rewrite("s", "t2", []byte(odd), true)
+	rw := r.Rewrite("s", "t2", []byte(odd), allBetas)
 	if rw.Refuse == nil || judgedCompacted(rw) {
 		t.Fatalf("want a refusal and no compaction: %+v", rw)
 	}
@@ -1015,7 +1015,7 @@ func TestRefusedCallIsNoBase(t *testing.T) {
 	flag(src, "x-2")
 	src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(0)})
 	src.addTurn("t2", "which word?", "t1")
-	rw := New(src).Rewrite("s", "t2", []byte(t2First("which word?")), true)
+	rw := New(src).Rewrite("s", "t2", []byte(t2First("which word?")), allBetas)
 	if rw.Body == nil {
 		t.Fatalf("not spliced: %+v", rw.Events)
 	}
@@ -1039,7 +1039,7 @@ func TestStoredBadPairIsMended(t *testing.T) {
 	src.addCall(t, "t1", "x-0", badPair, t1Reply, "end_turn")
 	src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(0)})
 	src.addTurn("t2", "which word?", "t1")
-	rw := New(src).Rewrite("s", "t2", []byte(t2First("which word?")), true)
+	rw := New(src).Rewrite("s", "t2", []byte(t2First("which word?")), allBetas)
 	if rw.Refuse != nil || rw.Body == nil {
 		t.Fatalf("not spliced: %+v", rw.Events)
 	}
@@ -1067,7 +1067,7 @@ func TestRefusedOnlyCallIsNoBase(t *testing.T) {
 	src.refusedCall(t, "t1", "x-0", badPair)
 	src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(1)})
 	src.addTurn("t2", "which word?", "t1")
-	rw := New(src).Rewrite("s", "t2", []byte(t2First("which word?")), true)
+	rw := New(src).Rewrite("s", "t2", []byte(t2First("which word?")), allBetas)
 	if rw.Refuse != nil || rw.Body == nil {
 		t.Fatalf("not spliced: %+v", rw.Events)
 	}
@@ -1101,11 +1101,11 @@ func TestGivenNoteAcrossALayoutChange(t *testing.T) {
 	src, r := twoTurns(t)
 	notes := &fakeNotes{}
 	r.SetNotes(notes)
-	if rw := r.Rewrite("s", "t2", []byte(t2Loop), true); rw.Body == nil {
+	if rw := r.Rewrite("s", "t2", []byte(t2Loop), allBetas); rw.Body == nil {
 		t.Fatal("not spliced")
 	}
 	notes.waiting = []event.Added{waitingNote(7, "given before the change")}
-	rw := r.Rewrite("s", "t2", []byte(t2Loop), true)
+	rw := r.Rewrite("s", "t2", []byte(t2Loop), allBetas)
 	evs := rw.Replied(200)
 	if len(evs) != 1 || evs[0].Added[0].At != 4 {
 		t.Fatalf("recorded %+v, want the note at 4", evs)
@@ -1117,7 +1117,7 @@ func TestGivenNoteAcrossALayoutChange(t *testing.T) {
 	i := strings.Index(two, `],"system":`)
 	two = two[:i] + `,{"role":"assistant","content":[{"type":"tool_use","id":"toolu_3","name":"Bash","input":{},"caller":{"type":"direct"}}]}` +
 		`,{"role":"user","content":[{"tool_use_id":"toolu_3","type":"tool_result","content":"y","is_error":false}]}` + two[i:]
-	got := r.Rewrite("s", "t2", []byte(two), true)
+	got := r.Rewrite("s", "t2", []byte(two), allBetas)
 	if got.Body == nil {
 		t.Fatalf("not spliced: %+v", got.Events)
 	}
@@ -1143,7 +1143,7 @@ func TestReminderOnlySessionGoesOn(t *testing.T) {
 	src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(0)})
 	src.addTurn("t2", "which word?", "t1")
 	r := New(src)
-	rw := r.Rewrite("s", "t2", []byte(reminderReq(true, false)), true)
+	rw := r.Rewrite("s", "t2", []byte(reminderReq(true, false)), allBetas)
 	if rw.Body == nil {
 		t.Fatalf("turn 2 not spliced: %+v", rw.Events)
 	}
@@ -1154,7 +1154,7 @@ func TestReminderOnlySessionGoesOn(t *testing.T) {
 	}
 	src.addTurn("t3", "and again?", "t2")
 	three := strings.ReplaceAll(reminderReq(true, false), "which word?", "and again?")
-	rw3 := r.Rewrite("s", "t3", []byte(three), true)
+	rw3 := r.Rewrite("s", "t3", []byte(three), allBetas)
 	if rw3.Body == nil {
 		t.Fatalf("turn 3 not spliced: %+v", rw3.Events)
 	}
@@ -1186,7 +1186,7 @@ func TestFalseCompactionVerdictIsIgnored(t *testing.T) {
 		t.Fatalf("base %+v %v, want turn 1", p, err)
 	}
 	src.addTurn("t2", "which word?", "t1")
-	rw := r.Rewrite("s", "t2", []byte(t2First("which word?")), true)
+	rw := r.Rewrite("s", "t2", []byte(t2First("which word?")), allBetas)
 	if rw.Body == nil {
 		t.Fatalf("not spliced: %+v", rw.Events)
 	}

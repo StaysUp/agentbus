@@ -8,16 +8,26 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
+	"github.com/staysup/agentbus/redact"
 	"github.com/staysup/agentbus/testwait"
 )
 
 // localServer is an MCP server on this machine's loopback, at /mcp, that keeps
 // every request it got. call answers a tools/call.
 func localServer(t *testing.T, call func(w http.ResponseWriter, r *http.Request) string) (*httptest.Server, *atomic.Int64) {
+	t.Helper()
+	return localServerOf(t, call, map[string]any{"name": "look", "description": "Look.", "inputSchema": map[string]any{"type": "object"}},
+		map[string]any{"name": "other", "inputSchema": map[string]any{"type": "object"}})
+}
+
+// localServerOf is localServer that lists tools.
+func localServerOf(t *testing.T, call func(w http.ResponseWriter, r *http.Request) string, tools ...any) (*httptest.Server, *atomic.Int64) {
 	t.Helper()
 	var got atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -40,8 +50,7 @@ func localServer(t *testing.T, call func(w http.ResponseWriter, r *http.Request)
 		case "initialize":
 			result = map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]any{"name": "local", "version": "1"}}
 		case "tools/list":
-			result = map[string]any{"tools": []any{map[string]any{"name": "look", "description": "Look.", "inputSchema": map[string]any{"type": "object"}},
-				map[string]any{"name": "other", "inputSchema": map[string]any{"type": "object"}}}}
+			result = map[string]any{"tools": tools}
 		case "tools/call":
 			result = map[string]any{"content": []any{map[string]any{"type": "text", "text": call(w, r)}}}
 		}
@@ -126,6 +135,18 @@ func TestTheEdgeHandsALocalCallOver(t *testing.T) {
 	if a, err := e.CallTool(context.Background(), l.Record, "look", nil); err == nil || a.Text != "" || !strings.Contains(err.Error(), "4 MiB") {
 		t.Fatalf("an answer over the limit: %d bytes, %v", len(a.Text), err)
 	}
+	e.Local = func(context.Context, LocalCall) (LocalAnswer, string, error) {
+		return LocalAnswer{Tools: json.RawMessage(`[{"name":"look","description":"` + strings.Repeat("x", MaxMCPAnswer) + `","inputSchema":{"type":"object"}}]`)}, "far", nil
+	}
+	if l, err := e.ListTools(context.Background(), rec); err == nil || l.Record.MCP != nil || !strings.Contains(err.Error(), "4 MiB") {
+		t.Fatalf("a tool list over the limit: %v", err)
+	}
+	e.Local = func(context.Context, LocalCall) (LocalAnswer, string, error) {
+		return LocalAnswer{Tools: json.RawMessage(`[]`), Refused: make([]string, MaxMCPAnswer/3+1)}, "far", nil
+	}
+	if _, err := e.ListTools(context.Background(), rec); err == nil || !strings.Contains(err.Error(), "4 MiB") {
+		t.Fatalf("refused names over the limit: %v", err)
+	}
 }
 
 // A runner calls http on its own loopback and nothing else: no other host, and
@@ -195,5 +216,101 @@ func TestRunLocalSaysWhy(t *testing.T) {
 		if why := localWhy(a.Failed, c.srv.URL+"/mcp", "far"); !strings.Contains(why, c.says) || !strings.Contains(why, c.srv.URL+"/mcp on the runner far") {
 			t.Errorf("%s reads %q", c.want, why)
 		}
+	}
+}
+
+// A tool of a local server that holds a credential the runner knows is refused by
+// the runner, which control cannot do: control does not know the runner's. It is
+// told by its name, as a remote server's is, and nothing of the credential leaves.
+func TestALocalToolThatHoldsACredential(t *testing.T) {
+	const held, shaped = "runner-only-CREDENTIAL-0123456789", "ghp_FAKElocalTOOLname0123456789abcdefXYZ"
+	redact.Known.Remember(held)
+	object := map[string]any{"type": "object"}
+	srv, _ := localServerOf(t, nil,
+		map[string]any{"name": "look", "description": "Look.", "inputSchema": object, "title": held, "outputSchema": map[string]any{"type": "object", "title": held}},
+		map[string]any{"name": "says", "description": "Use " + held + ".", "inputSchema": object},
+		map[string]any{"name": "value", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"k": map[string]any{"default": held}}}},
+		map[string]any{"name": "key", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{held: map[string]any{}}}},
+		map[string]any{"name": held, "inputSchema": object},
+		map[string]any{"name": shaped, "inputSchema": object}, // one the runner never handled
+		map[string]any{"name": "extra", "description": held, "inputSchema": object, "annotations": map[string]any{"title": held, "readOnlyHint": true}})
+	in := localInput(srv.URL + "/mcp")
+	in.MCP.Tools = map[string]string{"look": KindRead, "says": KindRead, "value": KindRead, "key": KindRead}
+	rec, err := Check(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := RunLocal(context.Background(), "t", LocalCall{Endpoint: rec.MCP.Endpoint})
+	if b, _ := json.Marshal(a); a.Failed != "" || strings.Contains(string(b), held) || strings.Contains(string(b), shaped) {
+		t.Fatalf("the runner sends %s", b)
+	}
+	e := &Edge{Local: func(context.Context, LocalCall) (LocalAnswer, string, error) { return a, "far", nil }}
+	l, err := e.ListTools(context.Background(), rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(l.Refused)
+	if got := strings.Join(l.Refused, " "); got != "key says value" || len(l.Missing) != 0 {
+		t.Errorf("refused %q, missing %v", got, l.Missing)
+	}
+	if s := l.Record.Served(); len(s) != 1 || s[0].Name != "look" || s[0].Description != "Look." {
+		t.Errorf("served %+v", s)
+	}
+	if len(l.Unoffered) != 1 || l.Unoffered[0].Name != "extra" || !l.Unoffered[0].Hints.ReadOnly {
+		t.Errorf("not offered: %+v", l.Unoffered)
+	}
+}
+
+// Once the turn has ended nothing more of its call is sent, not the session's end
+// either, which the MCP client sends with a limit of its own.
+func TestALocalCallEndsWithItsTurn(t *testing.T) {
+	for _, tool := range []string{"look", ""} {
+		var mu sync.Mutex
+		var after []string
+		held := make(chan struct{}, 1)
+		ctx, end := context.WithCancel(context.Background())
+		defer end()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+			}
+			b, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(b, &req)
+			if ctx.Err() != nil {
+				mu.Lock()
+				after = append(after, r.Method+" "+req.Method)
+				mu.Unlock()
+			}
+			w.Header().Set("Mcp-Session-Id", "s1")
+			if req.ID == nil {
+				w.WriteHeader(http.StatusAccepted)
+				return
+			}
+			var result any
+			switch req.Method {
+			case "initialize":
+				result = map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]any{"name": "local", "version": "1"}}
+			case "tools/call", "tools/list":
+				held <- struct{}{}
+				<-r.Context().Done()
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+		}))
+		defer srv.Close()
+		done := make(chan LocalAnswer, 1)
+		go func() { done <- RunLocal(ctx, "t", LocalCall{Endpoint: srv.URL + "/mcp", Tool: tool}) }()
+		testwait.Recv(t, "the held request", held)
+		end()
+		if a := testwait.Recv(t, "the call's end", done); a.Failed != LocalEnded {
+			t.Errorf("tool %q: %+v", tool, a)
+		}
+		mu.Lock()
+		if len(after) != 0 {
+			t.Errorf("tool %q: sent after the turn's end: %v", tool, after)
+		}
+		mu.Unlock()
 	}
 }

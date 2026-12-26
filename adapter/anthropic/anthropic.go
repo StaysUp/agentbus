@@ -271,6 +271,9 @@ func (u *usage) contextTokens() *int {
 }
 
 type reply struct {
+	// fault is the stream event that carried the vendor's error, or nil
+	// (adapter.Fault).
+	fault      []byte
 	Model      string          `json:"model"`
 	Role       json.RawMessage `json:"role"` // read only to report an unknown role, so kept raw
 	Content    []block         `json:"content"`
@@ -696,7 +699,9 @@ func (Adapter) ResponseEvents(status int, contentType string, body []byte) ([]ev
 		} else if json.Unmarshal(body, &own) == nil && own.Error != "" {
 			msg = own.Error
 		}
-		return []event.Event{{Kind: event.ModelResponded, Status: status, Error: shortError(msg)}}, nil
+		ev := event.Event{Kind: event.ModelResponded, Status: status, Error: shortError(msg)}
+		adapter.Fault(&ev, body)
+		return []event.Event{ev}, nil
 	}
 	var r reply
 	var problem string
@@ -739,6 +744,9 @@ func fromReply(r reply, status int, problem string) []event.Event {
 		StopReason: r.StopReason,
 		Status:     status,
 		Error:      problem,
+	}
+	if r.fault != nil {
+		adapter.Fault(&resp, r.fault)
 	}
 	// A reply without usage keeps Usage nil: absent is not the same as zero,
 	// and a cost built on zeros would claim the call was free.
@@ -954,6 +962,7 @@ func readStream(body []byte, u *adapter.Unknowns) (reply, string, error) {
 			stopped = true
 		case "error":
 			streamErr = shortError(ev.Error.Message)
+			r.fault = []byte(data)
 			if streamErr == "" {
 				streamErr = "the stream reported an error"
 			}

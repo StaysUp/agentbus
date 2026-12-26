@@ -190,10 +190,11 @@ type carrier struct {
 	version string            // the only version of secret it takes
 	open    bool              // the server takes no credential: the store is not asked
 	local   http.RoundTripper // carries an open call of a local server; nil: openVia
-	// ends, when set, is the read of a service's tools: once it is over, no
-	// request of it is sent and none goes on. The MCP client sends its
-	// session's end, and the notice that it gave up, on contexts of its own,
-	// which outlive the read's. A turn's call sets none.
+	// ends, when set, is the read of a service's tools, or a runner's call of
+	// a local server (RunLocal): once it is over, no request of it is sent and
+	// none goes on. The MCP client sends its session's end, and the notice
+	// that it gave up, on contexts of its own, which outlive the call's. A
+	// turn's call that control makes sets none.
 	ends    context.Context
 	host    string
 	basic   string
@@ -486,12 +487,12 @@ func (e *Edge) ListTools(ctx context.Context, rec Record) (Listed, error) {
 		}
 		listed[t.Name] = t
 	}
-	return sent(fill(rec, listed, Listed{})), nil
+	return sent(fill(rec, listed, nil, Listed{})), nil
 }
 
 // fill is l with rec, each of its tools as listed describes it, and what was
-// left out.
-func fill(rec Record, listed map[string]*mcp.Tool, l Listed) Listed {
+// left out. refused are the tools a local server's runner refused already.
+func fill(rec Record, listed map[string]*mcp.Tool, refused []string, l Listed) Listed {
 	out := rec
 	m := *rec.MCP
 	m.Tools = nil
@@ -505,11 +506,8 @@ func fill(rec Record, listed map[string]*mcp.Tool, l Listed) Listed {
 			m.Tools = append(m.Tools, t)
 			continue
 		}
-		raw, err := json.Marshal(got.InputSchema)
-		if err != nil {
-			raw = []byte("{}")
-		}
-		if _, held := redact.Known.HideJSON(raw, nil); held || redact.Known.Hide(got.Description) != got.Description {
+		raw, held := heldIn(got)
+		if held || slices.Contains(refused, t.Name) {
 			l.Refused = append(l.Refused, t.Name)
 			m.Tools = append(m.Tools, t) // kept unlisted: no inputs, not served
 			continue
@@ -529,6 +527,17 @@ func fill(rec Record, listed map[string]*mcp.Tool, l Listed) Listed {
 	out.MCP = &m
 	l.Record, l.Unoffered = out, unoffered(rec, listed)
 	return l
+}
+
+// heldIn is t's input schema as JSON, and whether that or t's description
+// holds a credential this process knows (redact.Known).
+func heldIn(t *mcp.Tool) (schema []byte, held bool) {
+	schema, err := json.Marshal(t.InputSchema)
+	if err != nil {
+		schema = []byte("{}")
+	}
+	_, held = redact.Known.HideJSON(schema, nil)
+	return schema, held || redact.Known.Hide(t.Description) != t.Description
 }
 
 // notServed is a call of a tool rec does not serve (Record.Served).

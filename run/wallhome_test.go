@@ -22,6 +22,10 @@ func wallHomeEngine(t *testing.T, got *Wall, inspect func(Wall)) (e *Engine, hom
 	t.Helper()
 	home, data, copies := realTemp(t), realTemp(t), realTemp(t)
 	t.Setenv("HOME", home)
+	// A CLI's state is looked up here before HOME (harness.State): the
+	// person's own folders must never change a test (#408).
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("CODEX_HOME", "")
 	homes = filepath.Join(copies, ".homes")
 	path := filepath.Join(t.TempDir(), settings.PolicyFile)
 	writePerm(t, path, "")
