@@ -220,6 +220,7 @@ func (s *Store) indexBatch(calls, replies int64) (more bool, err error) {
 	}
 	type row struct {
 		id   int64
+		hash string
 		text string
 	}
 	var batch []row
@@ -243,7 +244,7 @@ func (s *Store) indexBatch(calls, replies int64) (more bool, err error) {
 			return err
 		}
 		size += len(b)
-		batch = append(batch, row{id, indexText(b)})
+		batch = append(batch, row{id, hash, indexText(b)})
 		return nil
 	}
 	upTo := func(hi int64) int64 {
@@ -376,6 +377,16 @@ func (s *Store) indexBatch(calls, replies int64) (more bool, err error) {
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("store: search index: %w", err)
 	}
+	// A piece can be shared across sessions. Only newly indexed pieces
+	// can change which candidates count against a page's scan budget.
+	if p := s.searchPage.Load(); p != nil {
+		for _, r := range batch {
+			if p.pieces[r.hash] {
+				s.searchPage.Store(nil)
+				break
+			}
+		}
+	}
 	return true, nil
 }
 
@@ -412,7 +423,11 @@ func (s *Store) ensureSearchIndex() error {
 	if err := writeMark(tx, indexMark{}); err != nil {
 		return fmt.Errorf("store: search index: %w", err)
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.searchPage.Store(nil)
+	return nil
 }
 
 // pieceFilter is what the index says of one query: the pieces, by hash,

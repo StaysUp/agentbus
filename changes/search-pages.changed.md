@@ -1,0 +1,1 @@
+- Later history search pages can load faster while other sessions write.
