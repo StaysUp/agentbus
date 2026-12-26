@@ -484,7 +484,8 @@ func (s *Server) CloseSession(session string) (queue.Workspace, error) {
 	return ws, err
 }
 
-// ReplyHeader, set to ReplyControl on every reply of the runner protocol, says
+// ReplyHeader, set to ReplyControl on every reply of the runner protocol, and
+// of the tool server a runner asks for a turn's tool list (package api), says
 // control itself sent it. A runner reads a status as control's only when its
 // reply carries it (FromControl): a proxy in front of control answers 404,
 // 502 or 503 while control restarts, and such a reply is no answer, waited

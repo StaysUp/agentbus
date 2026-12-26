@@ -83,11 +83,14 @@ func TestLaunchGolden(t *testing.T) {
 	}
 	// Every turn carries the token control made for its job (jobs/tokens.go);
 	// the engine makes none, and a turn with no token gets no AgentBus tools.
+	// No control answers here: the tools an opencode turn outside the wall
+	// allows by name (harness.ToolNamer).
+	listed := func() ([]string, error) { return []string{"ask_agent", "call_api"}, nil }
 	first := func(h string) engine.Request {
-		return engine.Request{Harness: h, NewSession: "s1", Turn: "t_1", Prompt: "one", Token: "abr_test-token", APIURL: "http://127.0.0.1:8787"}
+		return engine.Request{Harness: h, NewSession: "s1", Turn: "t_1", Prompt: "one", Token: "abr_test-token", APIURL: "http://127.0.0.1:8787", ToolNames: listed}
 	}
 	next := func(turn string) engine.Request {
-		return engine.Request{Session: "s1", Turn: turn, Prompt: "next " + turn, Token: "abr_test-token", APIURL: "http://127.0.0.1:8787"}
+		return engine.Request{Session: "s1", Turn: turn, Prompt: "next " + turn, Token: "abr_test-token", APIURL: "http://127.0.0.1:8787", ToolNames: listed}
 	}
 	with := func(r engine.Request, f func(*engine.Request)) engine.Request { f(&r); return r }
 	asked := &event.Origin{Kind: event.OriginAsked, Session: "s0", Turn: "t_0"}

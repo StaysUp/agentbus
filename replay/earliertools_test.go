@@ -347,3 +347,65 @@ func TestEachBetaTakesOutOnlyWhatItCovers(t *testing.T) {
 		})
 	}
 }
+
+// heldFormat holds the first removal for a request with the betas held until
+// release closes: that request has read the turn's history and stored nothing.
+type heldFormat struct {
+	format
+	held             gateway.Betas
+	once             sync.Once
+	reading, release chan struct{}
+}
+
+func (f *heldFormat) withoutRefused(msgs []json.RawMessage, betas gateway.Betas) ([]json.RawMessage, error) {
+	if betas == f.held {
+		f.once.Do(func() { close(f.reading); <-f.release })
+	}
+	return f.format.withoutRefused(msgs, betas)
+}
+
+// Two requests at once that lack different betas: both take something out of
+// the same history, and the later store does not bring back what the other
+// took out, whichever is later.
+func TestTwoRequestsLackingDifferentBetasBothTakeOut(t *testing.T) {
+	const (
+		user  = `{"role":"user","content":[` + reminder + `,{"type":"text","text":"remember the word kiwi"}]},`
+		set   = `{"role":"system","content":"` + sys1 + `","output_config":{"effort":"high"}},`
+		plain = `{"role":"system","content":"` + sys1 + `"},`
+		going = `{"role":"assistant","content":[{"type":"text","text":"Going."}]},{"role":"user","content":[{"type":"text","text":"go on"}]}`
+		tools = `,{"role":"system","content":[{"type":"tool_addition","tool":{"name":"mcp_x"}}]}`
+		reply = `,{"role":"assistant","content":[{"type":"text","text":"Noted: kiwi."}]}`
+	)
+	noInline, noControl := gateway.Betas{TurnControl: true}, gateway.Betas{InlineTools: true}
+	for name, tc := range map[string]struct{ later, sooner gateway.Betas }{
+		"no inline tools stores last":     {noInline, noControl},
+		"no per-turn control stores last": {noControl, noInline},
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := newSource()
+			src.addTurn("t1", "remember the word kiwi", "")
+			src.addCall(t, "t1", "x-1", `{"model":"claude-x","messages":[`+user+set+going+tools+`],`+top+`,"stream":true}`, t1Reply, "end_turn")
+			src.addTurn("t2", "which word?", "t1")
+			r := New(src)
+			f := &heldFormat{format: r.f, held: tc.later, reading: make(chan struct{}), release: make(chan struct{})}
+			r.f = f
+			send := func(b gateway.Betas) string {
+				rw := r.Rewrite("s", "t2", []byte(t2Loop), b)
+				if rw.Refuse != nil || rw.Body == nil {
+					t.Errorf("refused or unchanged: %+v", rw.Events)
+					return ""
+				}
+				hist, _, _ := strings.Cut(field2(t, rw.Body, "messages"), `,{"role":"user","content":"which word?"}`)
+				return strings.TrimPrefix(hist, "[")
+			}
+			later := make(chan string)
+			go func() { later <- send(tc.later) }()
+			<-f.reading
+			send(tc.sooner)
+			close(f.release)
+			want := user + plain + going + reply
+			wantHistory(t, "the one that stored last", <-later, want)
+			wantHistory(t, "a later one with both betas", send(allBetas), want)
+		})
+	}
+}

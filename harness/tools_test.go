@@ -108,10 +108,10 @@ func TestCodexToolServer(t *testing.T) {
 
 // An opencode turn with the tool server gets it as a remote server of the
 // run's own config, whose header OpenCode fills from ToolsKeyEnv in its own
-// environment ({env:NAME}). Its tools run without asking in a Sandbox turn;
-// control's gate decides each call.
+// environment ({env:NAME}). Its tools run without asking, each allowed by its
+// whole name; control decides each call.
 func TestOpencodeToolServer(t *testing.T) {
-	turn := Turn{Tools: toolsURL, Writes: Writes{Edit: []string{"/f"}}}
+	turn := Turn{Tools: toolsURL, ToolNames: []string{"call_api", "ask_agent", "*", "a?b", ""}, Writes: Writes{Edit: []string{"/f"}}}
 	cfg := runConfig(t, TurnEnv(opencode{}, turn, []string{opencodeConfigEnv + `={"model":"m"}`}))
 	server, _ := cfg["mcp"].(map[string]any)[ToolServer].(map[string]any)
 	headers, _ := server["headers"].(map[string]any)
@@ -120,24 +120,23 @@ func TestOpencodeToolServer(t *testing.T) {
 		t.Errorf("server %v", server)
 	}
 	perm := cfg["agent"].(map[string]any)[opencodeAgent].(map[string]any)["permission"].(map[string]any)
-	// OpenCode names a server's tool <server>_<tool>; the allow matches
-	// the tool server's tools, and no tool of a server whose name does not
-	// start agentbus_.
-	var allow []string
-	for k, v := range perm {
-		if v == "allow" && strings.Contains(k, "*") {
-			allow = append(allow, k)
-		}
-	}
-	if len(allow) != 1 || allow[0] != ToolServer+"_*" {
-		t.Fatalf("permission %v", perm)
-	}
-	for tool, want := range map[string]bool{
-		ToolServer + "_call_api": true, ToolServer + "_ask_agent": true,
-		"linear_search": false, "agentbus": false,
+	// The person's own rules come before these, and OpenCode takes the last
+	// that matches (core/src/permission.ts): any rule here that matches a tool
+	// of theirs would decide it. path.Match reads * and ? as OpenCode does for
+	// names with no slash.
+	for tool, want := range map[string]any{
+		"agentbus_call_api": "allow", "agentbus_ask_agent": "allow",
+		"agentbus_reports_read": nil, "agentbus_call_api_read": nil, "agentbus_other": nil,
+		"agentbus_a1b": nil, "agentbus_": nil, "agentbus": nil, "linear_search": nil,
 	} {
-		if got, _ := path.Match(allow[0], tool); got != want {
-			t.Errorf("%s allows %s: %v, want %v", allow[0], tool, got, want)
+		var got any
+		for rule, effect := range perm {
+			if ok, _ := path.Match(rule, tool); ok {
+				got = effect
+			}
+		}
+		if got != want {
+			t.Errorf("%s: %v, want %v; permission %v", tool, got, want, perm)
 		}
 	}
 	cfg = runConfig(t, TurnEnv(opencode{}, Turn{Writes: turn.Writes}, []string{opencodeConfigEnv + `={"model":"m"}`}))
@@ -171,7 +170,7 @@ func TestToolServerHarnesses(t *testing.T) {
 			t.Errorf("%s: its tool server does not read %s: %s", name, ToolsKeyEnv, wired)
 		}
 		// One name on every turn (#763).
-		if !regexp.MustCompile(`mcp__agentbus(,|$)|mcp_servers\.agentbus\.|"agentbus":\{|"agentbus_\*"`).MatchString(wired) {
+		if !regexp.MustCompile(`mcp__agentbus(,|$)|mcp_servers\.agentbus\.|"agentbus":\{`).MatchString(wired) {
 			t.Errorf("%s: the tool server is not named agentbus: %s", name, wired)
 		}
 	}

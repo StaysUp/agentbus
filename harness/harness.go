@@ -545,6 +545,10 @@ type Turn struct {
 	// its own environment (ToolsKeyEnv), so the key is in no argument.
 	// Never a settings file of the person's.
 	Tools string
+	// ToolNames are the names of the tools that server lists for the turn, as
+	// control says them just before the agent starts. Set with Tools for a
+	// ToolNamer that wants them only.
+	ToolNames []string
 	// ToolsDir is a folder of this turn's own, outside the person's folder
 	// and the copy, that holds the files a ToolsFiler harness reads its
 	// tool server from (ToolsFiles). Set with Tools for a ToolsFiler only.
@@ -623,8 +627,9 @@ func Hidden(rs []Replacement) []string {
 // from one turn to the next and across restarts, which the prompt cache and the
 // session's history need (#763: a name made from a key of the runner's changed
 // at each restart, and the model called tools under the old one). The name is
-// AgentBus's own, and so are names that start agentbus_. When the person's config
-// has a server under it too, Claude Code 2.1.358, codex-cli 0.164.0 and opencode
+// AgentBus's own; one that only starts with it is the person's, and their rules
+// for it stand (opencodePermission). When the person's config has a server under
+// it too, Claude Code 2.1.358, codex-cli 0.164.0 and opencode
 // 2.1.1 use ours (checked 2026-12-25 with a local listener; for claude and
 // opencode the folder's config too). codex does not start when theirs is a
 // command, and says so. agy is not checked: it asks for its sign-in first. What
@@ -730,6 +735,20 @@ func TurnEnv(h Harness, t Turn, env []string) []string {
 		return e.TurnEnv(t, env)
 	}
 	return nil
+}
+
+// ToolNamer is a harness that lets the tool server's tools run without asking
+// by each one's name, because its rules cannot name one server (opencode).
+// WantsToolNames says turn t needs them: the run then asks control for the
+// turn's list (Turn.ToolNames) and sets TurnEnv again with it.
+type ToolNamer interface {
+	WantsToolNames(t Turn) bool
+}
+
+// WantsToolNames says h needs Turn.ToolNames for t (ToolNamer).
+func WantsToolNames(h Harness, t Turn) bool {
+	n, ok := h.(ToolNamer)
+	return ok && n.WantsToolNames(t)
 }
 
 // StdinPrompter is a harness that reads a turn's prompt on its stdin, not on

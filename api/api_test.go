@@ -383,11 +383,12 @@ func TestHostChecked(t *testing.T) {
 
 // The Host check's refusal of a runner's call carries control's mark, so the
 // runner reads it as control's own and stops with it, never as a proxy's,
-// which it would wait out for good. No other route's reply is marked.
+// which it would wait out for good. So does the tool server's, which a runner
+// asks for a turn's tool list. No other route's reply is marked.
 func TestHostRefusalOfARunnerIsMarked(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
-	for path, want := range map[string]bool{"/api/v0/runner/heartbeat": true, "/api/v0/sessions": false} {
+	for path, want := range map[string]bool{"/api/v0/runner/heartbeat": true, run.ToolPath: true, "/api/v0/sessions": false} {
 		r := e.req(t, "GET", path, nil)
 		r.Host = "evil.example:" + e.port
 		resp, _ := do(t, r)

@@ -94,6 +94,10 @@ func toolsEnginePolicy(t *testing.T, d string, walls *[]Wall, policy string) (*E
 // no token of its own.
 const testTurnKey, testAPIURL = "abr_runner.attempt.1.sig", "http://127.0.0.1:2"
 
+// testToolNames stands in for control's list of the turn's tools
+// (Request.ToolNames).
+func testToolNames() ([]string, error) { return []string{"call_api"}, nil }
+
 // keyIn is the value of ToolsKeyEnv in env, and fails when URLEnv is not
 // the runner's address (testAPIURL), or any other AGENTBUS_ variable besides
 // the turn's key and its tag (proctag), or the main token, is there.
@@ -135,7 +139,7 @@ func TestTurnKeyEveryHarness(t *testing.T) {
 			d := t.TempDir()
 			var walls []Wall
 			e, _ := toolsEngine(t, d, &walls)
-			req := Request{Harness: h, Folder: realDir(t), Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL}
+			req := Request{Harness: h, Folder: realDir(t), Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL, ToolNames: testToolNames}
 			if copied {
 				req.Copy, req.Cache, req.Temp = true, filepath.Join(realDir(t), "cache"), realDir(t)
 			}
@@ -184,7 +188,7 @@ func TestLaunchExplicitSettings(t *testing.T) {
 			launch.SetEnv = []string{"MODE=required", harness.ToolsKeyEnv + "="}
 			return launch, err
 		}
-		turn, err := e.Start(Request{Harness: h, Folder: realDir(t), Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL})
+		turn, err := e.Start(Request{Harness: h, Folder: realDir(t), Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL, ToolNames: testToolNames})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -218,7 +222,7 @@ func TestToolServerHasOneName(t *testing.T) {
 			d := t.TempDir()
 			var walls []Wall
 			e, _ := toolsEngine(t, d, &walls) // another runner each time
-			turn, err := e.Start(Request{Harness: h, Folder: realDir(t), NewSession: session, Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL})
+			turn, err := e.Start(Request{Harness: h, Folder: realDir(t), NewSession: session, Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL, ToolNames: testToolNames})
 			if err != nil {
 				t.Fatalf("%s: %v", h, err)
 			}
@@ -240,7 +244,7 @@ func TestToolServerHasOneName(t *testing.T) {
 			}
 			first := turn.ID
 			e.cfg.ReplayBase = func(string, string) (ReplayPlan, error) { return ReplayPlan{Turn: first}, nil }
-			if turn, err = e.Start(Request{Harness: h, Session: session, Made: true, Prompt: "again", Token: testTurnKey, APIURL: testAPIURL}); err != nil {
+			if turn, err = e.Start(Request{Harness: h, Session: session, Made: true, Prompt: "again", Token: testTurnKey, APIURL: testAPIURL, ToolNames: testToolNames}); err != nil {
 				t.Fatalf("%s: next turn: %v", h, err)
 			}
 			<-turn.Done()
@@ -260,7 +264,7 @@ func TestAgyToolsFolder(t *testing.T) {
 		var walls []Wall
 		e, _ := toolsEngine(t, d, &walls)
 		folder := realDir(t)
-		req := Request{Harness: "agy", Folder: folder, Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL}
+		req := Request{Harness: "agy", Folder: folder, Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL, ToolNames: testToolNames}
 		if copied {
 			req.Copy, req.Cache, req.Temp = true, filepath.Join(realDir(t), "cache"), realDir(t)
 		}
@@ -374,5 +378,58 @@ func TestAgyToolsFolderNotThroughALinkedTemp(t *testing.T) {
 			t.Errorf("%s: the linked folder holds %v", c.name, left)
 		}
 		_ = os.Remove(at)
+	}
+}
+
+// Only an opencode turn outside the wall asks control for its tools' names
+// (harness.ToolNamer), once, and allows those. One whose
+// list control does not give does not start, and its hold is closed.
+func TestToolNamesAreAskedFor(t *testing.T) {
+	for _, h := range []string{"claude", "codex", "opencode", "agy"} {
+		for _, copied := range []bool{false, true} {
+			d := t.TempDir()
+			var walls []Wall
+			e, _ := toolsEngine(t, d, &walls)
+			asked := 0
+			req := Request{Harness: h, Folder: realDir(t), Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL, ToolNames: func() ([]string, error) {
+				asked++
+				return []string{"call_api"}, nil
+			}}
+			if copied {
+				req.Copy, req.Cache, req.Temp = true, filepath.Join(realDir(t), "cache"), realDir(t)
+			}
+			turn, err := e.Start(req)
+			if err != nil {
+				t.Fatalf("%s copy=%v: %v", h, copied, err)
+			}
+			<-turn.Done()
+			want := 0
+			if h == "opencode" && !copied {
+				want = 1
+				env, _ := os.ReadFile(filepath.Join(d, "env"))
+				if !strings.Contains(string(env), `"agentbus_call_api":"allow"`) {
+					t.Errorf("the tool is not allowed: %s", env)
+				}
+			}
+			if asked != want {
+				t.Errorf("%s copy=%v: asked %d times, want %d", h, copied, asked, want)
+			}
+		}
+	}
+
+	d := t.TempDir()
+	var walls []Wall
+	e, _ := toolsEngine(t, d, &walls)
+	noList := func() ([]string, error) { return nil, errors.New("no list") }
+	_, err := e.Start(Request{Harness: "opencode", NewSession: "s0000001", Turn: "t_nolist", Folder: realDir(t), Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL, ToolNames: noList})
+	var ref *Refusal
+	if !errors.As(err, &ref) || !strings.Contains(err.Error(), toolsNotListed) {
+		t.Errorf("no list: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(d, "env")); err == nil {
+		t.Error("the agent started without its tools' names")
+	}
+	if open, err := e.cfg.Store.OpenHoldsOfTurn("t_nolist"); err != nil || len(open) != 0 {
+		t.Errorf("the session is still open: %v %v", open, err)
 	}
 }

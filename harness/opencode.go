@@ -219,16 +219,31 @@ func opencodePermission(t Turn) orderedRules {
 	}
 	r := orderedRules{"bash": orderedRules{"*": "allow"}, "edit": edit, "task": "deny"}
 	// The tool server's tools run without asking: opencode run refuses what
-	// asks, and control decides each call by the turn's key.
-	// OpenCode names a server's tool <server>_<tool> and checks that name
-	// (tool/mcp.ts), so <name>_* allows the tool server's tools. It covers a server
-	// of the person's whose name starts agentbus_ too: such names are AgentBus's
-	// own (changes/tool-server-name.breaking.md).
+	// asks, and control decides each call by the turn's key. Each is allowed by
+	// its whole name (Turn.ToolNames), never by a pattern: OpenCode names a
+	// server's tool <server>_<tool> and matches rules on that name alone
+	// (core/src/tool/mcp.ts, permission.ts, at 54b4698, read 2026-12-25), so
+	// agentbus_* would also allow the tools of a server the person named
+	// agentbus_reports, over their own deny or ask: this agent's rules come
+	// last, and the last match wins. Two tools with the very same whole name are
+	// one tool to OpenCode, and no rule can tell them apart.
 	if t.Tools != "" {
-		r[ToolServer+"_*"] = "allow"
+		for _, n := range t.ToolNames {
+			if opencodeToolName.MatchString(n) {
+				r[ToolServer+"_"+n] = "allow"
+			}
+		}
 	}
 	return r
 }
+
+// opencodeToolName is a tool's name OpenCode keeps as it is (core/src/tool/
+// runtime.ts, normalizedName), with nothing its rules read as a wildcard.
+var opencodeToolName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+// WantsToolNames: outside the wall, where the tools are allowed one by one
+// (opencodePermission). In it every action is allowed.
+func (opencode) WantsToolNames(t Turn) bool { return t.Tools != "" && !t.InWall }
 
 // opencodeToolsTimeout is how long OpenCode waits for one tool call, in ms.
 const opencodeToolsTimeout = 120000

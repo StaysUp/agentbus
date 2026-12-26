@@ -24,7 +24,7 @@ func TestAskedLineGoesAsANote(t *testing.T) {
 		e, _ := toolsEngine(t, d, &walls)
 		e.cfg.ReplayBase = func(string, string) (ReplayPlan, error) { return ReplayPlan{}, nil }
 		var notes []string
-		turn, err := e.Start(Request{Harness: h, Folder: realDir(t), Prompt: "review it", Token: testTurnKey, APIURL: testAPIURL,
+		turn, err := e.Start(Request{Harness: h, Folder: realDir(t), Prompt: "review it", Token: testTurnKey, APIURL: testAPIURL, ToolNames: testToolNames,
 			Origin: &event.Origin{Kind: event.OriginAsked, Session: "s0000001", Turn: "t_asker"},
 			Note:   func(text string) { notes = append(notes, text) }})
 		if err != nil {

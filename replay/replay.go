@@ -77,7 +77,8 @@ type Replayer struct {
 	mains map[[2]string]string   // (session, turn): its main thread's system identity
 	// fits: (session, turn) of a replayed turn: the history its requests
 	// carry, fitted to the budget once, at its first main request (fit).
-	// It changes at most once after that (sameModel).
+	// After that it only loses what a request's betas do not cover
+	// (sameModel), and never gets it back.
 	fits map[[2]string]*history
 	// carried: (session, turn) of a replayed turn one of whose requests
 	// went on with the history in front.
@@ -1637,8 +1638,8 @@ func (r *Replayer) splice(session string, ti turnInfo, data []byte, betas gatewa
 // fitted is the history a replayed turn's requests carry: the earlier turn's,
 // within the budget (fit). It is fitted once, at the turn's first main
 // request, for model, and every later request of the turn carries the same
-// bytes, so the cache holds inside the turn, but for the one change sameModel
-// makes; the memo drops only closed turns. evs, on that first request only,
+// bytes, so the cache holds inside the turn, but for what sameModel takes
+// out; the memo drops only closed turns. evs, on that first request only,
 // record the step it took, if any.
 // The harness's standing context the history lacks is put in before the fit
 // (withStanding), so the budget counts it.
@@ -1725,32 +1726,39 @@ func (r *Replayer) fitted(session string, ti turnInfo, req request) (*history, [
 // one too, and the cache is written again once at most for each beta. The budget was fitted
 // with the announcements in, so it still holds.
 //
-// Two requests at once: each works on the history it read, and the layout is
-// the same bytes whichever stores it. A history with the announcements is
-// stored only by fitted, and only where the turn has none yet, so it never
-// comes back over the one without.
+// Two requests at once: a request stores its history only in place of the very
+// one it made it from. When another request took something out meanwhile, it
+// starts again from that one, so what either took out stays out, whatever the
+// order. Every store takes something out, so this ends. fitted stores only
+// where the turn has no history yet.
 func (r *Replayer) sameModel(session, turn string, h *history, betas gateway.Betas) (*history, error) {
 	if betas.InlineTools && betas.TurnControl {
 		return h, nil
 	}
-	msgs, err := r.f.withoutRefused(h.messages, betas)
-	if err != nil {
-		return nil, err
-	}
-	if len(msgs) == len(h.messages) && changedFrom(h.messages, msgs) == len(msgs) {
-		return h, nil
-	}
-	// The copy keeps h.sent, so build sees that the history changed inside
-	// the turn, and leaves out the thinking the turn made before it.
-	out := *h
-	out.messages = staleThinking(r.f, h.messages, msgs)
 	k := [2]string{session, turn}
-	r.mu.Lock()
-	if r.fits[k] != nil { // nil: the turn is over (Forget)
-		r.fits[k] = &out
+	for {
+		msgs, err := r.f.withoutRefused(h.messages, betas)
+		if err != nil {
+			return nil, err
+		}
+		if len(msgs) == len(h.messages) && changedFrom(h.messages, msgs) == len(msgs) {
+			return h, nil
+		}
+		// The copy keeps h.sent, so build sees that the history changed inside
+		// the turn, and leaves out the thinking the turn made before it.
+		out := *h
+		out.messages = staleThinking(r.f, h.messages, msgs)
+		r.mu.Lock()
+		now := r.fits[k]
+		if now == h {
+			r.fits[k] = &out
+		}
+		r.mu.Unlock()
+		if now == h || now == nil { // nil: the turn is over (Forget)
+			return &out, nil
+		}
+		h = now
 	}
-	r.mu.Unlock()
-	return &out, nil
 }
 
 // spliced is the history a request of the turn already went on with, in
