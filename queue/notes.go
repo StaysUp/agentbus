@@ -305,11 +305,11 @@ func addSteer(tx *sql.Tx, team, session, turn, id string, spec Spec, links Links
 }
 
 // senderOf is who sent a message with links, as its note names it: AgentBus
-// for a delivered result, the asking turn and its agent for an agent's
+// for a delivered result and for a timer's turn, the asking turn and its agent for an agent's
 // message, else the person. Read from what control set, never from a body.
 func senderOf(tx *sql.Tx, team string, links Links) (By, error) {
 	switch {
-	case links.ResultOf != nil:
+	case links.ResultOf != nil, links.Fired != nil:
 		return By{Kind: SenderAgentBus}, nil
 	case links.Chain != nil && links.Chain.By != "":
 		b := By{Kind: SenderAgent, Session: links.Chain.BySession, Turn: links.Chain.By}

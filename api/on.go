@@ -8,6 +8,8 @@ package api
 // that session's next turn. ask_agent and review_turn compose it themselves
 // (apps.go). The on over one turn, and POST /api/v0/turns' delivery, were
 // removed in 0.6.8 (ARCHITECTURE, "no shortcuts in the API"): both answer 410.
+// The other public on is a timer: every or cron, and the turn it starts
+// (timer.go).
 //
 // The caller's key decides what it may do, for an API key and a turn alike: on
 // the session watched and the one delivered to. A turn token's own session is the
@@ -22,6 +24,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/queue"
@@ -29,10 +32,16 @@ import (
 
 // OnRequest is the body of POST /api/v0/ons.
 type OnRequest struct {
-	Event   string    `json:"event" doc:"The event to react to. turn.completed: a turn ended, however it ended. Required."`
-	Filter  *OnFilter `json:"filter" doc:"Which events it reacts to. Required: filter.session."`
+	Event   string    `json:"event,omitempty" doc:"The event to react to. turn.completed: a turn ended, however it ended. Send exactly one of event, every and cron."`
+	Filter  *OnFilter `json:"filter,omitempty" doc:"With event, required: which events it reacts to, by filter.session."`
 	Report  string    `json:"report,omitempty" doc:"When it delivers. done (the default): once the watched session's work is done, the reply of its latest turn, held until that session has nothing of its own in flight (a turn queued or running, a result delivered into it and not yet read, an ask, review or command it started that has not come back); a turn that fails or is stopped with nothing in flight is delivered too. every: each turn's reply as the turn ends."`
 	Session string    `json:"session,omitempty" doc:"The session each reply is delivered to as its next turn. An API key must set it. A turn token's own is used when it leaves this out; one that works in a copy may name only a session of its own workspace or of one its session made. It may not be the watched session, nor one whose replies already reach the watched session through other ons (409): that would deliver in a circle."`
+	// Every, Cron, Timezone, Key and Turn make a timer (timer.go).
+	Every    string  `json:"every,omitempty" doc:"A timer that is due each time this passes, counted from when it was made: a whole number and m, h or d, such as 30m, 2h or 1d, from 1m to 366d."`
+	Cron     string  `json:"cron,omitempty" doc:"A timer that is due at the times of five cron fields, read in timezone: minute, hour, day of the month, month, day of the week (0 and 7 are Sunday), in numbers. Each is *, a number, a range (1-5), a step (*/15, 8-18/2) or a list with commas. With both days named, a day that matches either counts."`
+	Timezone string  `json:"timezone,omitempty" doc:"Required with cron: the IANA timezone it is read in, such as Europe/Belgrade, or UTC."`
+	Key      string  `json:"key,omitempty" doc:"Required for a timer: the key that asks for each turn, by its id or its name. It must be the caller's own key (a turn's is its agent's) or one that key made."`
+	Turn     *OnTurn `json:"turn,omitempty" doc:"Required for a timer: the turn it starts each time."`
 	// IdempotencyKey is the same mechanism POST /api/v0/turns takes: a key
 	// already used returns the on it made, so a retry does not add a second.
 	IdempotencyKey string `json:"idempotency_key,omitempty" doc:"An optional idempotency key, as POST /api/v0/turns takes: the same key with the same fields returns the same on; with other fields it is 409."`
@@ -46,12 +55,20 @@ type OnFilter struct {
 // OnView is a registered on, as the API shows it. The queue's job id stays out.
 type OnView struct {
 	ID     string    `json:"id" doc:"The on's id (on_...), to remove it with DELETE /api/v0/ons/{id}."`
-	Event  string    `json:"event" doc:"The event it reacts to: turn.completed, or command.ended for a command an agent handed to AgentBus through POST /api/v0/commands before that route was removed."`
+	Event  string    `json:"event" doc:"The event it reacts to: turn.completed, timer for a timer, or command.ended for a command an agent handed to AgentBus through POST /api/v0/commands before that route was removed."`
 	Filter *OnFilter `json:"filter,omitempty" doc:"For an on over a session: the session whose turns it watches. It stays until it is removed."`
 	Turn   string    `json:"turn,omitempty" doc:"For an on over one turn or command, which control registers itself (a command's delivery, or an on made before 0.6.8): the turn it watches, or for command.ended the command (c_...). It goes once it fires."`
 	// Session is where the on delivers, for both shapes.
-	Session string `json:"session" doc:"The session its action delivers to."`
+	Session string `json:"session" doc:"The session its action delivers to. For a timer: the session its turns run in, empty when each opens a new one."`
 	Report  string `json:"report,omitempty" doc:"For an on over a session, when it delivers: done (once the watched session's work is done, its latest turn's reply) or every (each turn's reply)."`
+	// A timer's.
+	Every    string     `json:"every,omitempty" doc:"For a timer: its interval."`
+	Cron     string     `json:"cron,omitempty" doc:"For a timer: its cron fields."`
+	Timezone string     `json:"timezone,omitempty" doc:"For a timer with cron: its timezone."`
+	Key      string     `json:"key,omitempty" doc:"For a timer: the id of the key that asks for each turn."`
+	Starts   *OnTurn    `json:"starts,omitempty" doc:"For a timer: the turn it starts, as turn was sent."`
+	Due      *time.Time `json:"due,omitempty" doc:"For a timer: when it is next due, in UTC."`
+	Skipped  *OnSkip    `json:"skipped,omitempty" doc:"For a timer: the last due time it skipped, and why. Absent once it has started a turn since."`
 	// By is who registered it, as the queue's Maker names it.
 	By *OnMaker `json:"by,omitempty" doc:"The turn whose token registered the on, and that turn's session. Absent for an on an API key registered."`
 }
@@ -73,6 +90,17 @@ func onView(on queue.On) OnView {
 	if on.Filter.Session != "" {
 		v.Filter = &OnFilter{Session: on.Filter.Session}
 	}
+	if t := on.Timer; t != nil {
+		due := time.Unix(0, on.Due).UTC()
+		v.Every, v.Cron, v.Timezone, v.Key, v.Due = t.Every, t.Cron, t.Timezone, t.Key, &due
+		var turn OnTurn
+		if json.Unmarshal(t.Turn, &turn) == nil {
+			v.Starts = &turn
+		}
+		if s := on.Skipped; s != nil {
+			v.Skipped = &OnSkip{Due: s.Due, Reason: s.Reason, Error: s.Error, Times: s.Times}
+		}
+	}
 	if on.Maker.Turn != "" {
 		v.By = &OnMaker{Session: on.Maker.Session, Turn: on.Maker.Turn}
 	}
@@ -84,6 +112,7 @@ const (
 	onTurnGone    = "an on over one turn was removed in 0.6.8: register an on over the turn's session instead, {\"event\":\"turn.completed\",\"filter\":{\"session\":\"<session>\"},\"report\":\"every\"}, which delivers the reply of each of its turns that ends from now on (leave report out to hear once, when the session's work is done)"
 	deliveryGone  = "delivery was removed in 0.6.8: first register an on over the session (POST /api/v0/ons {\"event\":\"turn.completed\",\"filter\":{\"session\":\"<session>\"}}), then start the turn without delivery"
 	onOtherReport = "an on over this session already delivers to that session with another report (GET /api/v0/ons); remove it first"
+	onKeyUsed     = "idempotency_key was already used to register an on with other fields; send a new key"
 	onCircle      = "this on would deliver in a circle: replies to the session it delivers to already reach the session it watches, through other ons (GET /api/v0/ons); remove one of them first"
 )
 
@@ -108,6 +137,10 @@ func (a *API) registerOn(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "the body must be a JSON object with an event and a filter")
 		return
 	}
+	if isTimer(data) {
+		a.registerTimer(w, r, data)
+		return
+	}
 	if sentField(data, "turn") {
 		writeError(w, http.StatusGone, onTurnGone)
 		return
@@ -119,7 +152,7 @@ func (a *API) registerOn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Event != queue.OnTurnCompleted {
-		writeError(w, http.StatusBadRequest, "event is required: turn.completed is the event an on may watch")
+		writeError(w, http.StatusBadRequest, "event is required: turn.completed is the event an on may watch. A timer sends every or cron in its place")
 		return
 	}
 	if body.Filter == nil || !sessionID.MatchString(body.Filter.Session) {
@@ -179,7 +212,7 @@ func (a *API) registerOn(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, onOtherReport)
 		return
 	case errors.Is(err, queue.ErrKeyConflict):
-		writeError(w, http.StatusConflict, "idempotency_key was already used to register an on with other fields; send a new key")
+		writeError(w, http.StatusConflict, onKeyUsed)
 		return
 	case err != nil:
 		a.internal(w)
@@ -298,7 +331,7 @@ func (a *API) listOns(w http.ResponseWriter, r *http.Request) {
 	}
 	c := callerOf(r)
 	for _, on := range ons {
-		if !queue.Delivers(on.Event) || sent && on.Session != session {
+		if !queue.Listed(on.Event) || sent && on.Session != session {
 			continue
 		}
 		// Each on is asked of the caller's policy, by the session it
@@ -330,7 +363,7 @@ func (a *API) removeOn(w http.ResponseWriter, r *http.Request, id string) {
 	// policy decides removeOn on the session it delivers to and the one it
 	// watches. One it cannot find is the queue's 404 below.
 	if on, err := a.cfg.Queue.GetOn(queue.DefaultTeam, id); err == nil {
-		if !queue.Delivers(on.Event) {
+		if !queue.Listed(on.Event) {
 			// Control's own, over the record: no caller's to remove (listOns).
 			writeError(w, http.StatusNotFound, noOn)
 			return

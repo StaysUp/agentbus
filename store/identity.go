@@ -109,7 +109,8 @@ const identitySeedAnySQL = `SELECT data FROM events WHERE turn = ?
 	AND kind IN ('turn.started', 'run.started', 'turn.ended')` + identitySeedOrder
 
 func (s *Store) messageCaller(x execer, origin *event.Origin, seen map[string]bool) (*event.Caller, error) {
-	if origin == nil {
+	// A timer's turn is asked for with the person's key, as a turn they send is.
+	if origin == nil || origin.Kind == event.OriginOn {
 		return &event.Caller{Kind: event.CallerPerson, ID: ids.CallerID(s.owner)}, nil
 	}
 	key := origin.Session + "/" + origin.Turn

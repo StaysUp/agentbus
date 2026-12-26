@@ -19,9 +19,10 @@ const AgentTurnMinutes = 180
 
 // startedByAgent says a new turn job of links was started by an agent or by
 // AgentBus, not by a person: an agent's token asked for it (Chain.By), it
-// carries a result an on delivers (ResultOf), or an on queued it (Because).
+// carries a result an on delivers (ResultOf), an on queued it (Because), or a
+// timer started it (Fired).
 func startedByAgent(links Links) bool {
-	return (links.Chain != nil && links.Chain.By != "") || links.ResultOf != nil || links.Because != nil
+	return (links.Chain != nil && links.Chain.By != "") || links.ResultOf != nil || links.Because != nil || links.Fired != nil
 }
 
 // timeLimitOf is the TimeLimit, in seconds, a new job of kind is made with:

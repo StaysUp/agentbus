@@ -128,6 +128,8 @@ func (a *API) waiting(j queue.Job) Turn {
 	case l.ResultOf != nil:
 		t.Origin = &event.Origin{Kind: event.OriginResult, Session: l.ResultOf.Session, Turn: l.ResultOf.Turn,
 			TurnKind: l.ResultOf.Kind, Agent: l.ResultOf.Agent, ReplyTo: l.ResultOf.ReplyTo}
+	case l.Fired != nil:
+		t.Origin = &event.Origin{Kind: event.OriginOn, On: l.Fired.On, Due: &l.Fired.Due}
 	case l.Chain != nil && l.Chain.By != "":
 		t.Origin = &event.Origin{Kind: event.OriginAsked, Session: l.Chain.BySession, Turn: l.Chain.By}
 	}

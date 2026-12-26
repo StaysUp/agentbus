@@ -34,7 +34,7 @@ func TestDueMarksUseTheirIndexes(t *testing.T) {
 			t.Fatal(err)
 		}
 		all := strings.Join(plan, " | ")
-		for _, index := range []string{"jobs_asked_due", "jobs_taken_due", "ons_made_due", "ons_off_due"} {
+		for _, index := range []string{"jobs_asked_due", "jobs_taken_due", "ons_made_due", "ons_off_due", "ons_skip_due"} {
 			if !strings.Contains(all, index) {
 				t.Errorf("%s is not used:\n%s", index, all)
 			}

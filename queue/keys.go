@@ -643,10 +643,14 @@ func (q *Queue) MadeBelow(team, id string) (keys []Key, ons []On, err error) {
 		return nil, nil, err
 	}
 	for _, on := range live {
-		if !Delivers(on.Event) || on.Maker.Ref() == "" {
+		by := on.Maker.Ref()
+		if on.Timer != nil {
+			by = on.Timer.Key // a timer ends with the key it asks with
+		}
+		if !Listed(on.Event) || by == "" {
 			continue
 		}
-		acts, err := actingKey(q.rd, team, on.Maker.Ref())
+		acts, err := actingKey(q.rd, team, by)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		} else if err != nil {
@@ -702,7 +706,7 @@ func (q *Queue) OpenWork(team, id string) (turns []Job, ons []On, found bool, er
 		return nil, nil, false, err
 	}
 	for _, on := range live {
-		if Delivers(on.Event) && of[on.Maker.Turn] {
+		if Listed(on.Event) && of[on.Maker.Turn] {
 			ons = append(ons, on)
 		}
 	}
@@ -721,8 +725,8 @@ func (q *Queue) RevokeKey(team, id string, now time.Time) (Key, error) {
 // still succeeds, because by is checked first. actor is who asks, as the
 // record's by.
 //
-// A revoke marks the one key and does nothing else. It and every key below it
-// are refused from their next use, because their chain reaches it (live.go).
+// A revoke marks the one key, and ends the timers that ask with it or with a key
+// below it (timer.go). It and every key below it are refused from their next use, because their chain reaches it (live.go).
 // Running turns finish.
 func (q *Queue) RevokeKeyBy(team, id, by string, actor json.RawMessage, now time.Time) (Key, error) {
 	var k Key
@@ -740,7 +744,7 @@ func (q *Queue) RevokeKeyBy(team, id, by string, actor json.RawMessage, now time
 	return k, err
 }
 
-// revokeTx marks key id revoked, and its key.revoked due.
+// revokeTx marks key id revoked, and its key.revoked due, and ends its timers.
 func revokeTx(tx *sql.Tx, team, id string, actor json.RawMessage, now time.Time) (Key, error) {
 	k, err := scanKey(tx.QueryRow(`SELECT `+keyCols+` FROM api_keys WHERE id = ? AND team = ? AND revoked IS NULL`, id, team))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -752,7 +756,7 @@ func revokeTx(tx *sql.Tx, team, id string, actor json.RawMessage, now time.Time)
 	if _, err := tx.Exec(`UPDATE api_keys SET revoked = ?, revoked_actor = ?, revoked_due = `+nextDue+` WHERE id = ?`, nanos(now), string(actor), id); err != nil {
 		return k, fmt.Errorf("queue: revoke key: %w", err)
 	}
-	return k, nil
+	return k, endTimersTx(tx, team, id, now)
 }
 
 // KeyUsed notes that key id was used at now, to the minute.

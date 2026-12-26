@@ -19,9 +19,10 @@ package api
 // it. Making and changing a key also refuse a line the keys above do not
 // cover (policy.Covered), so what a key shows is what it can do.
 //
-// Revoking a key only marks it. It and every key made below it are refused
-// from their next use (queue/live.go). Turns that run finish, with the lines
-// they started with, and requests in flight end by themselves.
+// Revoking a key marks it, and ends the timers that ask with it or with a key
+// below it. It and every key made below it are refused from their next use
+// (queue/live.go). Turns that run finish, with the lines they started with, and
+// requests in flight end by themselves.
 //
 // The record names the person through the key on what it does, from
 // control's table and never from the request: by on an apply, a discard, an
@@ -278,6 +279,7 @@ var apiKeyRoutes = []route{
 			"Turns that run finish, and their own calls keep working until they end; stop one with POST /api/v0/turns/{id}/stop. An event stream open with the key, or with one below it, closes before the next event it would send, or at its next ping. " +
 			"A turn acts with its agent's key alone. The key that asked for it was checked when it asked, so revoking that one stops no turn: those it asked for run, and those that wait start. " +
 			"A new turn is refused with 403, which names the ended key, when its agent's key has ended, or the key of the agent whose turn asks. So is a folder job that turn asks for, such as an apply, a discard or a preview. A turn that still waits when its agent's key ends is cancelled, with reason revoked, when a runner would take it. " +
+			"The timers (POST /api/v0/ons with every or cron) that ask with the key, or with one below it, end with it. " +
 			"A key may revoke itself. What was done stays in the record under each key's name, and one key.revoked event says who revoked this key. " +
 			"Any key may be revoked, the one sending this, the last one and the root key included, so a leaked key can always be shut off. The root key is the first one, and made_by leads every other key to it: revoking it ends them all, the agents' too. What stays: the machines it approved, and what its turns did. After a leak, look for what the key did: the record names it on the turns it started and the keys it made, and the service log names it on every call it made. GET /api/v0/keys/{id}/made lists the turns that go on. With every key revoked, run agentbus open on the machine: its sign-in link needs no key. No body is read. " +
 			"The caller's policy must allow revokeKey on the key, an action at permissions.",

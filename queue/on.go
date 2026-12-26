@@ -9,11 +9,12 @@ package queue
 //	   each ended turn's reply (watchon.go): the public on, POST /api/v0/ons.
 //	on turn.completed of one turn, or command.ended of one command -> the
 //	   same, once (this file): control's own since 0.6.8, a command's delivery.
+//	on a time that comes -> start a saved turn (timer.go): POST /api/v0/ons.
 //	on <a kind on the record> -> queue a job (recordon.go), such as the
 //	   built-in put-away of a workspace whose work was applied or discarded.
 //
 // This is what today's delivery already does (asked.go, Deliver); the on row
-// generalises it so later events (apply, a timer, before-apply) are the same
+// generalises it so later events (apply, before-apply) are the same
 // primitive with another event, not another mechanism.
 //
 // An on over one turn is one-shot: it fires once, when its subject turn ends,
@@ -114,6 +115,42 @@ type On struct {
 	// Report, on an on over a session, is when it delivers: OnReportDone or
 	// OnReportEvery (watchon.go). Empty on an on over one turn.
 	Report string `json:"report,omitempty"`
+	// Timer, on a timer (timer.go), is its schedule and its turn; Due its next
+	// due time, and Skipped the last due time it skipped, if it started no turn
+	// since. Session is then the session its turns go to, "" for a new one each.
+	Timer   *Timer `json:"timer,omitempty"`
+	Due     int64  `json:"due,omitempty"`
+	Skipped *Skip  `json:"skipped,omitempty"`
+}
+
+// onCols are the columns scanOn reads, in its order.
+const onCols = `id, team, event, subject, session, maker, created, COALESCE(action, ''), COALESCE(filter, ''), COALESCE(report, ''),
+	COALESCE(timer, ''), COALESCE(due, 0), COALESCE(skipped, '')`
+
+// scanOn reads an on from a row of onCols, and any columns after them into more.
+func scanOn(row interface{ Scan(...any) error }, more ...any) (On, error) {
+	var o On
+	var mk, act, filter, report, timer, skipped string
+	if err := row.Scan(append([]any{&o.ID, &o.Team, &o.Event, &o.Subject, &o.Session, &mk, &o.Created, &act, &filter, &report, &timer, &o.Due, &skipped}, more...)...); err != nil {
+		return On{}, err
+	}
+	for _, c := range []struct {
+		col string
+		to  any
+	}{{mk, &o.Maker}, {act, &o.Action}, {filter, &o.Filter}, {timer, &o.Timer}, {skipped, &o.Skipped}} {
+		if c.col == "" {
+			continue
+		}
+		if err := json.Unmarshal([]byte(c.col), c.to); err != nil {
+			return On{}, err
+		}
+	}
+	// An on over a session stored with no report (made before 0.6.11) reports
+	// every turn, as it did when it was made (storedReport).
+	if filter != "" {
+		o.Report = storedReport(report)
+	}
+	return o, nil
 }
 
 // RegisterOn stores a one-shot on over one turn (or one command) and returns
@@ -204,60 +241,25 @@ func (q *Queue) EndedTurns(after *Job, atOrBefore time.Time, limit int) ([]Job, 
 // onByKey reads the on idempotency key names, or ErrNotFound: the on it made,
 // or the on it was bound to when it returned one already live (on_keys).
 func onByKey(tx *sql.Tx, team, key string) (On, error) {
-	o := On{Team: team}
-	var mk string
-	var act string
-	var filter, report string
-	switch err := tx.QueryRow(`SELECT id, event, subject, session, maker, created, COALESCE(action, ''), COALESCE(filter, ''), COALESCE(report, '') FROM ons
-		WHERE team = ?1 AND (idem_key = ?2 OR id = (SELECT on_id FROM on_keys WHERE team = ?1 AND key = ?2)) ORDER BY idem_key = ?2 DESC LIMIT 1`,
-		team, key).Scan(&o.ID, &o.Event, &o.Subject, &o.Session, &mk, &o.Created, &act, &filter, &report); {
+	o, err := scanOn(tx.QueryRow(`SELECT `+onCols+` FROM ons
+		WHERE team = ?1 AND (idem_key = ?2 OR id = (SELECT on_id FROM on_keys WHERE team = ?1 AND key = ?2)) ORDER BY idem_key = ?2 DESC LIMIT 1`, team, key))
+	return onRow(o, err)
+}
+
+// onRow is an on as one row's read gives it: ErrNotFound with no row.
+func onRow(o On, err error) (On, error) {
+	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return On{}, ErrNotFound
 	case err != nil:
 		return On{}, fmt.Errorf("queue: read on: %w", err)
 	}
-	if err := readOn(&o, mk, act, filter, report); err != nil {
-		return On{}, err
-	}
 	return o, nil
-}
-
-// readOn fills o's maker, action, filter and report from their stored
-// columns. An on over a session stored with no report (made before 0.6.11)
-// reports every turn, as it did when it was made (storedReport).
-func readOn(o *On, maker, action, filter, report string) error {
-	if filter != "" {
-		if err := json.Unmarshal([]byte(filter), &o.Filter); err != nil {
-			return fmt.Errorf("queue: read on: %w", err)
-		}
-		o.Report = storedReport(report)
-	}
-	if err := json.Unmarshal([]byte(maker), &o.Maker); err != nil {
-		return fmt.Errorf("queue: read on: %w", err)
-	}
-	if action != "" {
-		if err := json.Unmarshal([]byte(action), &o.Action); err != nil {
-			return fmt.Errorf("queue: read on: %w", err)
-		}
-	}
-	return nil
 }
 
 // GetOn reads an on by id, off or not; ErrNotFound if none.
 func (q *Queue) GetOn(team, id string) (On, error) {
-	o := On{ID: id, Team: team}
-	var mk, act, filter, report string
-	switch err := q.db.QueryRow(`SELECT event, subject, session, maker, created, COALESCE(action, ''), COALESCE(filter, ''), COALESCE(report, '') FROM ons WHERE id = ? AND team = ?`,
-		id, team).Scan(&o.Event, &o.Subject, &o.Session, &mk, &o.Created, &act, &filter, &report); {
-	case errors.Is(err, sql.ErrNoRows):
-		return On{}, ErrNotFound
-	case err != nil:
-		return On{}, fmt.Errorf("queue: read on: %w", err)
-	}
-	if err := readOn(&o, mk, act, filter, report); err != nil {
-		return On{}, err
-	}
-	return o, nil
+	return onRow(scanOn(q.db.QueryRow(`SELECT `+onCols+` FROM ons WHERE id = ? AND team = ?`, id, team)))
 }
 
 // RemoveOn sets an on off: FireOns ignores it from then on. Removing one that
@@ -309,21 +311,16 @@ func (q *Queue) RemoveOnBy(team, id, by string) error {
 
 // ListOns returns the team's live (not off) ons, oldest first.
 func (q *Queue) ListOns(team string) ([]On, error) {
-	rows, err := q.db.Query(`SELECT id, event, subject, session, maker, created, COALESCE(action, ''), COALESCE(filter, ''), COALESCE(report, '') FROM ons
-		WHERE team = ? AND off IS NULL ORDER BY created, id`, team)
+	rows, err := q.db.Query(`SELECT `+onCols+` FROM ons WHERE team = ? AND off IS NULL ORDER BY created, id`, team)
 	if err != nil {
 		return nil, fmt.Errorf("queue: list ons: %w", err)
 	}
 	defer rows.Close()
 	var out []On
 	for rows.Next() {
-		o := On{Team: team}
-		var mk, act, filter, report string
-		if err := rows.Scan(&o.ID, &o.Event, &o.Subject, &o.Session, &mk, &o.Created, &act, &filter, &report); err != nil {
+		o, err := scanOn(rows)
+		if err != nil {
 			return nil, fmt.Errorf("queue: list ons: %w", err)
-		}
-		if err := readOn(&o, mk, act, filter, report); err != nil {
-			return nil, err
 		}
 		out = append(out, o)
 	}

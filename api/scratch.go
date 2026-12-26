@@ -75,7 +75,13 @@ func (a *API) planScratch(w http.ResponseWriter, c *caller, body SessionRequest,
 	a.planSession(w, c, body, &own, nil, hash, id, plan, func() (event.Event, bool) {
 		owner := ids.SessionID(id)
 		plan.workspace, plan.scratch = scratchPlace(owner), owner
-		return event.Event{ID: "sc_" + id, Kind: event.SessionCreated, Time: a.cfg.Now().UTC(), Session: id, Workspace: id}, true
+		// A timer made in a turn says so here, or a session its due turn opens
+		// would leave the copy that turn was held to (store.UnderCopy).
+		var from *event.Origin
+		if l, ok := c.limits.(timerLimits); ok {
+			from = l.origin()
+		}
+		return event.Event{ID: "sc_" + id, Kind: event.SessionCreated, Time: a.cfg.Now().UTC(), Session: id, Workspace: id, Origin: from}, true
 	}, done)
 }
 

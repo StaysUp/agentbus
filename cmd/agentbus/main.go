@@ -1698,6 +1698,13 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 				} else if n > 0 {
 					svcLog.Printf("queue.put_aways_queued n=%d", n)
 				}
+				// A timer that is due starts its turn, or is skipped
+				// (queue/timer.go).
+				if n, err := s.queue.FireTimers(queue.DefaultTeam, s.api.StartTimer); err != nil {
+					svcLog.Printf("queue.fire_timers_failed")
+				} else if n > 0 {
+					svcLog.Printf("queue.timers_fired n=%d", n)
+				}
 				if life != nil {
 					life.Tick()
 				}

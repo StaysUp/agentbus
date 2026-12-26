@@ -306,7 +306,9 @@ CREATE TABLE IF NOT EXISTS deliveries (
 -- the maker's tree before 0.6.x; it is no longer written or read. report,
 -- on an on over a session, is when it delivers: '' or done, once the session
 -- has nothing in flight; every, each turn. held is the turn whose result a done
--- on keeps until then (watchon.go).
+-- on keeps until then (watchon.go). timer, due and skipped are a timer's
+-- (timer.go): its schedule, key and turn; its next due time, in UTC; and the
+-- last due time it skipped, NULL once it starts a turn.
 CREATE TABLE IF NOT EXISTS ons (
 	id       TEXT PRIMARY KEY,
 	team     TEXT NOT NULL REFERENCES teams(id),
@@ -324,7 +326,10 @@ CREATE TABLE IF NOT EXISTS ons (
 	cursor   INTEGER,
 	filter   TEXT,
 	report   TEXT,
-	held     TEXT
+	held     TEXT,
+	timer    TEXT,
+	due      INTEGER,
+	skipped  TEXT
 );
 CREATE INDEX IF NOT EXISTS ons_live ON ons(team, event, off);
 -- B15 (his call, 2026-11-19): an on is deduped by its idempotency_key ONLY, the
@@ -335,7 +340,8 @@ CREATE INDEX IF NOT EXISTS ons_live ON ons(team, event, off);
 -- unique index are added there too, after the ALTER that gives the column.
 -- One row per time an on fired, keyed so a fire happens exactly once even
 -- across a control restart: the same role the deliveries table plays for the
--- old delivery. For a one-shot turn.completed on, key is the subject turn.
+-- old delivery. For a one-shot turn.completed on, key is the subject turn; for
+-- a timer, the due time.
 -- An idempotency key sent with an on that returned an on already live (an on
 -- over a session, watchon.go), bound to it so the key always names that on:
 -- a reuse with other fields is a conflict, and a retry after the on was
@@ -712,6 +718,9 @@ type Links struct {
 	// Because: for a job an on queued (a put-away), the on and the record
 	// event that fired it. The record's outcome of the job repeats it.
 	Because *Because `json:"because,omitempty"`
+	// Fired: a timer started this turn (timer.go). Control sets it as the job
+	// is made (createAt).
+	Fired *Fired `json:"fired,omitempty"`
 	// Retry: AgentBus made this turn job to continue its session after a
 	// turn whose vendor could not be reached (retry.go).
 	Retry *Retry `json:"retry,omitempty"`
@@ -1979,6 +1988,9 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, session
 		asked = opens.asked
 	}
 	sent, scope := asked.Sent, asked.Scope
+	if f := asked.Fire; f != nil {
+		links.Fired = &Fired{On: f.On, Due: f.Due}
+	}
 	hash, err := requestHashOf(kind, spec, hashLinks(links), deliverTo, sent)
 	if err != nil {
 		return job, false, err
@@ -2155,6 +2167,11 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, session
 			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, job.ID, team, kind, Queued, k, scope, hash, string(sb), string(lb), turn, sess, now, now, tr, nb, string(q.owner)); err != nil {
 			return fmt.Errorf("queue: write job: %w", err)
 		}
+		if asked.Fire != nil {
+			if err := q.fireTx(tx, *asked.Fire, job.ID); err != nil {
+				return err
+			}
+		}
 		// A turn made after the check it waits for ended is settled now
 		// (awaits.go).
 		if spec.Awaits != "" {
@@ -2304,6 +2321,8 @@ type Asked struct {
 	Key   string
 	Scope string
 	Sent  string
+	// Fire, for a turn a timer starts, is the firing the job's write records.
+	Fire *Firing
 }
 
 // Scoped is the key in its scope as one string, for an index that holds one

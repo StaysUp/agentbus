@@ -2,7 +2,8 @@ package queue
 
 // The facts the queue owes the record: a turn appeared in the turn views
 // (turn.asked), a runner started on it (turn.taken), an on was registered
-// (on.registered) or ended (on.removed). The queue and the record are two
+// (on.registered) or ended (on.removed), a timer skipped a due time
+// (on.skipped, timer.go). The queue and the record are two
 // files, so each fact is marked due on its own row in the transaction that
 // makes it true, as an outcome with no finish is (lost.go): control writes
 // the event under an id fixed by the row, and then clears the mark
@@ -62,6 +63,8 @@ import (
 const (
 	OnFired     = "fired"
 	OnWithdrawn = "withdrawn"
+	// OnKeyEnded: a timer's key was revoked, or a key above it.
+	OnKeyEnded = "key_ended"
 )
 
 // What a due fact says.
@@ -70,6 +73,7 @@ const (
 	DueTurnTaken    = "turn.taken"
 	DueOnRegistered = "on.registered"
 	DueOnRemoved    = "on.removed"
+	DueOnSkipped    = "on.skipped"
 
 	DueRunnerAsked = "runner.asked"
 	DueJoinEnded   = "join.ended"
@@ -134,6 +138,7 @@ var dueKinds = []struct{ what, table, column string }{
 	{DueTurnTaken, "jobs", "taken_due"},
 	{DueOnRegistered, "ons", "made_due"},
 	{DueOnRemoved, "ons", "off_due"},
+	{DueOnSkipped, "ons", "skip_due"},
 	{DueRunnerAsked, "logins", "asked_due"},
 	{DueJoinEnded, "logins", "over_due"},
 	{DueRunnerGone, "runners", "gone_due"},
@@ -199,7 +204,7 @@ func dueMarks(db *sql.DB) error {
 		return fmt.Errorf("queue: make the due marks: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	delivers := ` NEW.event IN ('` + OnTurnCompleted + `', '` + OnCommandEnded + `') `
+	listed := ` NEW.event IN ('` + OnTurnCompleted + `', '` + OnCommandEnded + `', '` + OnTimer + `') ` // Listed
 	var stmts []string
 	for _, k := range dueKinds {
 		stmts = append(stmts, `CREATE INDEX IF NOT EXISTS `+k.table+`_`+k.column+` ON `+k.table+`(`+k.column+`) WHERE `+isDue(k.column))
@@ -225,9 +230,9 @@ func dueMarks(db *sql.DB) error {
 			BEGIN UPDATE jobs SET asked_due = `+nextDue+` WHERE id = NEW.id; END`,
 		`CREATE TRIGGER jobs_running AFTER UPDATE OF state ON jobs WHEN NEW.kind = '`+KindTurn+`' AND NEW.state = '`+Running+`' AND OLD.state != '`+Running+`'
 			BEGIN UPDATE jobs SET taken_due = `+nextDue+` WHERE id = NEW.id; END`,
-		`CREATE TRIGGER ons_made AFTER INSERT ON ons WHEN`+delivers+`
+		`CREATE TRIGGER ons_made AFTER INSERT ON ons WHEN`+listed+`
 			BEGIN UPDATE ons SET made_due = `+nextDue+` WHERE id = NEW.id; END`,
-		`CREATE TRIGGER ons_ended AFTER UPDATE OF off ON ons WHEN OLD.off IS NULL AND NEW.off IS NOT NULL AND`+delivers+`
+		`CREATE TRIGGER ons_ended AFTER UPDATE OF off ON ons WHEN OLD.off IS NULL AND NEW.off IS NOT NULL AND`+listed+`
 			BEGIN UPDATE ons SET off_due = `+nextDue+` WHERE id = NEW.id; END`,
 		`CREATE TRIGGER logins_asked AFTER INSERT ON logins WHEN NEW.state = '`+LoginPending+`'
 			BEGIN UPDATE logins SET asked_due = `+nextDue+`, asked = 1 WHERE id = NEW.id; END`,
@@ -363,14 +368,8 @@ func (q *Queue) dueTurn(d *Due) error {
 
 // dueOn fills d's on, with who made it, when it ended and why.
 func (q *Queue) dueOn(d *Due) error {
-	d.On.ID = d.ID
-	var mk, act, filter, report string
-	if err := q.rd.QueryRow(`SELECT team, event, subject, session, maker, created, COALESCE(action, ''), COALESCE(filter, ''), COALESCE(report, ''),
-		COALESCE(off, 0), COALESCE(off_why, '') FROM ons WHERE id = ?`, d.ID).Scan(&d.On.Team, &d.On.Event, &d.On.Subject, &d.On.Session, &mk,
-		&d.On.Created, &act, &filter, &report, &d.Off, &d.Why); err != nil {
-		return err
-	}
-	if err := readOn(&d.On, mk, act, filter, report); err != nil {
+	var err error
+	if d.On, err = scanOn(q.rd.QueryRow(`SELECT `+onCols+`, COALESCE(off, 0), COALESCE(off_why, '') FROM ons WHERE id = ?`, d.ID), &d.Off, &d.Why); err != nil {
 		return err
 	}
 	return q.rd.QueryRow(`SELECT COALESCE((SELECT json_extract(spec, '$.agent_id') FROM jobs WHERE turn = ? AND team = ?), ''),

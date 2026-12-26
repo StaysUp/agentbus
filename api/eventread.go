@@ -149,6 +149,7 @@ var eventGuards = map[event.Kind]eventGuard{
 	event.TurnEnded:    byTurn,
 	event.OnRegistered: byOn,
 	event.OnRemoved:    byOn,
+	event.OnSkipped:    byOn,
 	event.CommandEnded: func(r *eventReader, e *event.Event) bool {
 		return e.Origin != nil && e.Origin.Session != "" && r.c.keepsIn("getCommand", e.Origin.Session)
 	},

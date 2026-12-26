@@ -1,6 +1,8 @@
 package store
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 
 	"github.com/staysup/agentbus/event"
@@ -40,7 +42,8 @@ func (s *Store) ScratchAt(place ids.WorkspaceID) (owner ids.SessionID, ok bool, 
 	return ids.SessionID(place), !recorded, nil
 }
 
-// UnderCopy says session, or one above it that asked for it, works in a copy. A
+// UnderCopy says session, or one above it that asked for it or whose turn made
+// the timer that opened it, works in a copy. A
 // copy's promise is that the person's folder changes only by an apply, so no
 // turn below it in scratch runs with no box (queue/box.go), whoever queues it.
 func (s *Store) UnderCopy(session string) (bool, error) {
@@ -56,9 +59,26 @@ func (s *Store) UnderCopy(session string) (bool, error) {
 				return err == nil, err
 			}
 		}
-		if at, _, err = s.SessionAsker(at); err != nil {
+		above, asked, err := s.SessionAsker(at)
+		if err == nil && !asked {
+			above, err = s.timerMaker(at)
+		}
+		if err != nil {
 			return false, err
 		}
+		at = above
 	}
 	return false, nil
+}
+
+// timerMaker is the session whose turn made the timer that opened session, ""
+// for any other session.
+func (s *Store) timerMaker(session string) (string, error) {
+	var m sql.NullString
+	err := s.r.QueryRow(`SELECT json_extract(data, '$.origin.made_in') FROM events
+		WHERE kind = ? AND session = ? ORDER BY seq LIMIT 1`, string(event.SessionCreated), session).Scan(&m)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("store: read a session's timer: %w", err)
+	}
+	return m.String, nil
 }

@@ -1,6 +1,6 @@
 package jobs
 
-// turn.asked, turn.taken, on.registered and on.removed: control's record of
+// turn.asked, turn.taken, on.registered, on.removed and on.skipped: control's record of
 // what changed in the queue with no other event, so a client that follows the
 // record need not poll GET /api/v0/turns and GET /api/v0/ons; and
 // runner.asked, runner.declined, runner.gone and runner.back, so it need not
@@ -128,8 +128,10 @@ func dueEvent(d queue.Due) event.Event {
 		return e
 	}
 	o := d.On
-	e := event.Event{ID: "evt_on_" + o.ID, Kind: event.OnRegistered, Time: time.Unix(0, o.Created).UTC(), JobSession: o.Session,
-		On: &event.On{ID: o.ID, Event: o.Event, Watches: o.Filter.Session, Subject: o.Subject, Report: o.Report}}
+	e := event.Event{ID: "evt_on_" + o.ID, Kind: event.OnRegistered, Time: time.Unix(0, o.Created).UTC(), JobSession: o.Session, On: onOf(o)}
+	if first := o.FirstDue(); !first.IsZero() {
+		e.On.Due = &first
+	}
 	if m := o.Maker; m.Turn != "" {
 		e.By = &event.By{Kind: event.ByAgent, Session: m.Session, Turn: m.Turn, Agent: ids.AgentID(d.Agent)}
 	} else if m.Key != "" {
@@ -137,9 +139,23 @@ func dueEvent(d queue.Due) event.Event {
 	}
 	if d.What == queue.DueOnRemoved {
 		e.ID, e.Kind, e.Time, e.By = "evt_of_"+o.ID, event.OnRemoved, time.Unix(0, d.Off).UTC(), nil
-		e.On.Reason = d.Why
+		e.On.Reason, e.On.Due = d.Why, nil
+	}
+	if k := o.Skipped; d.What == queue.DueOnSkipped && k != nil {
+		// Its id is fixed by the timer and the due time.
+		e.ID, e.Kind, e.Time, e.By = "evt_os_"+o.ID+"_"+strconv.FormatInt(k.Due.UnixNano(), 10), event.OnSkipped, k.At.UTC(), nil
+		e.On.Reason, e.On.Due, e.Error = k.Reason, &k.Due, k.Error
 	}
 	return e
+}
+
+// onOf is o as the record names it: never a timer's prompt.
+func onOf(o queue.On) *event.On {
+	on := &event.On{ID: o.ID, Event: o.Event, Watches: o.Filter.Session, Subject: o.Subject, Report: o.Report}
+	if t := o.Timer; t != nil {
+		on.Every, on.Cron, on.Timezone = t.Every, t.Cron, t.Timezone
+	}
+	return on
 }
 
 // agentChanged is the settings.changed of a change of a saved agent. It has no
