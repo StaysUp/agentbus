@@ -291,6 +291,187 @@ func TestOrdinaryTextPassesUnchanged(t *testing.T) {
 	}
 }
 
+// A credential after Bearer/Basic is hidden: no minimum length exempts
+// mixed-case or digit-bearing values (#252). Short pure-letter words are
+// ordinary text and are kept ("Bearer or Basic", "Bearer header missing").
+// Long pure-letter runs (8+ chars) are treated as credentials.
+func TestSchemeHidesShortCredentials(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"Bearer a", "Bearer a"},
+		{"Bearer abc", "Bearer abc"},
+		{"Bearer a1b2c3d", "Bearer " + Marker},
+		{"Basic  a1", "Basic  " + Marker},
+		{"Bearer abcdefghij", "Bearer " + Marker},
+		{"Bearer abcdefghijklmno", "Bearer " + Marker},
+		{"Bearer abcdefghijklmnop", "Bearer " + Marker},
+		{"refused Bearer MixedCase0123 and more", "refused Bearer " + Marker + " and more"},
+		{"Bearer abc123secret failed, please check", "Bearer " + Marker + " failed, please check"},
+	} {
+		got := String(c.in)
+		if got != c.want {
+			t.Errorf("%q: got %q, want %q", c.in, got, c.want)
+		}
+		if again := String(got); again != got {
+			t.Errorf("%q: a second pass changed %q to %q", c.in, got, again)
+		}
+	}
+}
+
+// The prose exception covers only the case forms diagnostics write: small
+// letters, or a capital first. Other casings were hidden before #252 and stay
+// hidden, so a credential spelled AUTHENTICATION does not pass through.
+func TestSchemeProseCaseForms(t *testing.T) {
+	for in, want := range map[string]string{
+		"Bearer AUTHENTICATION":         "Bearer " + Marker,
+		"Bearer aUTHENTICATION":         "Bearer " + Marker,
+		"Bearer TOKENS are disabled":    "Bearer " + Marker + " are disabled",
+		"Basic Authentication required": "Basic Authentication required",
+		"Bearer Credentials expired":    "Bearer Credentials expired",
+	} {
+		if got := String(in); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Ordinary diagnostics stay readable: the scheme's own nouns after a
+// capitalized scheme, and ordinary English after a lowercase basic/bearer.
+func TestSchemeKeepsProse(t *testing.T) {
+	for _, s := range []string{
+		"Basic authentication failed for this user",
+		"Basic authorization failed",
+		"Bearer authorization header is missing",
+		"Basic credentials are invalid",
+		"Bearer tokens are disabled",
+		"Bearer tokens and Basic authentication are both refused",
+		"Basic auth required",
+		"Bearer token expired",
+		"Bearer",
+		"Bearer ",
+		// Ordinary words after the scheme: kept when short.
+		"Bearer or Basic",
+		"Bearer header missing",
+		"Basic setup failed",
+		// A second scheme word is prose: the credential after it is hidden,
+		// but the prose word itself stays.
+		"Bearer Bearer abc",
+		"Basic Bearer x",
+		// URL paths and HTTP status codes after prose stay readable.
+		"Basic auth /v1/users failed",
+		"Basic authentication 401",
+		// Lowercase basic is ordinary English: the words after it stay.
+		"a basic requirement",
+		"basic validation failed",
+	} {
+		if got := String(s); got != s {
+			t.Errorf("changed %q to %q", s, got)
+		}
+	}
+}
+
+// A credential after a prose word is still hidden, and only that credential:
+// "Basic authentication <credential>" hides the credential, while the
+// English after a prose word (failed, are, required) stays whole.
+func TestSchemeHidesAfterProseWord(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"Basic authentication dXNlcjpwYXNzd29yZA==", "Basic authentication " + Marker},
+		{"Bearer credentials sk1234567890abcdef", "Bearer credentials " + Marker},
+		{"Basic authentication a1b2c3d", "Basic authentication " + Marker},
+		{"Bearer authorization FAKEtoken0123456789 was rejected", "Bearer authorization " + Marker + " was rejected"},
+	} {
+		got := String(c.in)
+		if got != c.want {
+			t.Errorf("%q: got %q, want %q", c.in, got, c.want)
+		}
+		if again := String(got); again != got {
+			t.Errorf("%q: a second pass changed %q to %q", c.in, got, again)
+		}
+	}
+	// The English after a prose word is not the credential.
+	for _, s := range []string{
+		"Basic authentication failed",
+		"Bearer credentials are invalid",
+		"Basic authentication required",
+		"Bearer authorization header is missing",
+	} {
+		if got := String(s); got != s {
+			t.Errorf("changed %q to %q", s, got)
+		}
+	}
+}
+
+// The scheme matches case-insensitively: bearer, BEARER, basic and BASIC all
+// count as schemes, and short credentials after them are hidden. Lowercase
+// "basic" is ordinary English as often as it is a scheme, so ordinary words
+// after it are kept ("a basic requirement", "basic validation failed").
+func TestSchemeCaseInsensitive(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		// Case-insensitive scheme matching hides short credentials.
+		{"bearer abcdefghij", "bearer " + Marker},
+		{"BEARER abcdefghij", "BEARER " + Marker},
+		{"BASIC abcdefghij", "BASIC " + Marker},
+		{"bearer Bearer sk1234567890abcdef", "bearer Bearer " + Marker},
+		{"Basic Bearer sk1234567890abcdef", "Basic Bearer " + Marker},
+		// Lowercase basic is prose: ordinary English after it stays.
+		{"a basic requirement", "a basic requirement"},
+		{"basic validation failed", "basic validation failed"},
+		// Slash credentials and long digit runs are still hidden after prose.
+		{"Basic authentication ab/cd123", "Basic authentication " + Marker},
+		{"Bearer credentials 12345678", "Bearer credentials " + Marker},
+		// URL paths and HTTP status codes after prose stay readable.
+		{"Basic auth /v1/users failed", "Basic auth /v1/users failed"},
+		{"Basic authentication 401", "Basic authentication 401"},
+	} {
+		got := String(c.in)
+		if got != c.want {
+			t.Errorf("%q: got %q, want %q", c.in, got, c.want)
+		}
+		if again := String(got); again != got {
+			t.Errorf("%q: a second pass changed %q to %q", c.in, got, again)
+		}
+	}
+}
+
+// A credential after Bearer/Basic is hidden when the separator is written
+// as an escape (\uXXXX or %XX), and short credentials are not exempt (#252).
+// Short pure-letter words are ordinary text and are kept; longer runs and
+// mixed-case/digit values are hidden. Escaped prose stays readable,
+// matching the raw case. Quoted (\uXXXX) and unquoted (%XX) escaped-space
+// forms behave the same, and an escaped line break separates like a raw one.
+func TestSchemeAfterEscapedSeparator(t *testing.T) {
+	for in, want := range map[string]string{
+		// Short pure-letter word is ordinary text, kept.
+		`Bearer\u0020abc`: `Bearer\u0020abc`,
+		`Bearer%20abc`:    `Bearer%20abc`,
+		`Basic\u0009x`:    `Basic\u0009x`,
+		`Basic%09x`:       `Basic%09x`,
+		// Longer runs and mixed-case/digit values are hidden.
+		`Bearer\u0020abcdefghij`: `Bearer\u0020` + Marker,
+		`Bearer%20Abcdefgh`:      `Bearer%20` + Marker,
+		`Basic\u0009a1b2c3d`:     `Basic\u0009` + Marker,
+		// Escaped prose stays readable.
+		`Bearer\u0020authentication failed`:  `Bearer\u0020authentication failed`,
+		`Bearer%20tokens are disabled`:       `Bearer%20tokens are disabled`,
+		`Basic\u0009credentials are invalid`: `Basic\u0009credentials are invalid`,
+		// A credential after an escaped prose word is still hidden.
+		`Bearer\u0020credentials\u0020sk1234567890ab`: `Bearer\u0020credentials\u0020` + Marker,
+	} {
+		if got := String(in); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+	}
+	// An escaped line break separates like a raw one: not a credential.
+	for _, in := range []string{
+		`Bearer\nfakeToken0123456789`,
+		`Bearer\u000afakeToken0123456789`,
+		`Bearer%0AfakeToken0123456789`,
+	} {
+		if got := String(in); got != in {
+			t.Errorf("%q: changed to %q", in, got)
+		}
+	}
+}
+
 // A value the caller knows is secret is hidden wherever it is, but not one
 // too short to tell from a word.
 func TestHidesKnownValues(t *testing.T) {

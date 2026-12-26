@@ -176,10 +176,14 @@ var (
 	// to the last @ before the host. A / ? or # ends the part before the
 	// host, so an @ in a path, query or fragment is not taken for it.
 	inURL = regexp.MustCompile(`(://[^\s/:?#]*:)[^\s/?#]+@`)
-	// The word after Bearer or Basic (with optional surrounding quotes):
-	// hidden unless it is an ordinary word (isWord) shorter than 16
-	// letters, as in "Basic authentication".
-	scheme = regexp.MustCompile(`(?i)\b(bearer|basic)[ \t]+\\?["']?([A-Za-z0-9._~+/=-]{8,})`)
+	// The word after Bearer or Basic, as a header writes them: hidden
+	// whatever its length, unless it is one of the scheme's own prose words
+	// (schemeProse). The scheme is matched case-insensitively: bearer, BEARER,
+	// basic and BASIC all count as schemes, and lowercase bearer/basic in
+	// ordinary English is left alone. A labelled lowercase scheme
+	// ("Authorization: bearer ...") is still hidden by the named and header
+	// rules to the end of its text.
+	scheme = regexp.MustCompile(`(?i)\b(bearer|basic)[ \t]+\\?["']?([A-Za-z0-9._~+/=-]+)`)
 )
 
 // escapeAt is the escape s starts with, one that may write a space, a tab or
@@ -269,6 +273,27 @@ func readings(s string) (texts [2]string, n int) {
 	return texts, n
 }
 
+// schemeWords are the scheme's own prose words: the nouns that extend a
+// scheme's name in a diagnostic ("Basic authentication failed", "Bearer
+// authorization header is missing", "Bearer tokens are disabled"). They are
+// the only values left after Bearer/Basic, and only in the forms the word
+// rule below leaves alone (schemeProse); every other value is a credential,
+// whatever its length or letters. "bearer" and "basic" themselves are prose
+// when repeated as the scheme word ("Bearer Bearer <secret>"), so the
+// credential after them is still hidden.
+var schemeWords = map[string]bool{
+	"auth":           true,
+	"authentication": true,
+	"authorization":  true,
+	"authorisation":  true,
+	"bearer":         true,
+	"basic":          true,
+	"credential":     true,
+	"credentials":    true,
+	"token":          true,
+	"tokens":         true,
+}
+
 // String is s with every credential this process handled (Known), each of
 // known, and anything that looks like a secret replaced by Marker. Every rule
 // is matched on s as it is and the parts are replaced in one pass, so no rule
@@ -314,8 +339,31 @@ func String(s string, known ...string) string {
 			if m == nil {
 				continue
 			}
-			if w := text[loc[0]+m[4] : loc[0]+m[5]]; isWord(w) && len(w) < 16 {
-				continue // "Basic authentication", "Bearer tokens"
+			schemeWord := text[loc[0]+m[2] : loc[0]+m[3]]
+			w := text[loc[0]+m[4] : loc[0]+m[5]]
+			if schemeProse(w) {
+				// The value itself is prose (authentication, tokens, etc.):
+				// left as it is, unless a credential follows it on the same
+				// line (afterProse). Applied in the readings loop so escaped
+				// separators (\u0020, %20, \n, ...) are normalized first and
+				// get the same protection as raw separators.
+				afterProse(text, loc[0]+m[5], sp.add)
+				continue
+			}
+			// A short ordinary word (letters only, under 8 chars) after the
+			// scheme is not a credential: "Bearer or Basic", "Bearer header
+			// missing". Anything else -- mixed case, digits, symbols, or a
+			// long pure-letter run -- is hidden.
+			if isWord(w) && len(w) < 8 {
+				continue
+			}
+			// Lowercase "basic" is ordinary English as often as it is an auth
+			// scheme ("a basic requirement", "basic validation failed"). Keep
+			// ordinary English words after it without restoring the short
+			// credential leak: long pure-letter runs and mixed-case/digit
+			// values are still hidden.
+			if schemeWord == "basic" && isWord(w) && len(w) < 16 {
+				continue
 			}
 			sp.add(loc[0]+m[4], loc[0]+m[5])
 		}
@@ -410,6 +458,71 @@ func isWord(w string) bool {
 		}
 	}
 	return true
+}
+
+// isAllDigits says w is a non-empty run of decimal digits, such as an HTTP
+// status code. It is not a credential.
+func isAllDigits(w string) bool {
+	if len(w) == 0 {
+		return false
+	}
+	for _, r := range w {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// schemeProse says w is one of the scheme's own prose words (schemeWords) in
+// a form the word rule already left alone: small letters, or a capital first
+// and the rest small. Any other casing is hidden as before, so the exception
+// does not widen to AUTHENTICATION or aUTHENTICATION, forms no diagnostic
+// writes.
+func schemeProse(w string) bool {
+	return isWord(w) && schemeWords[strings.ToLower(w)]
+}
+
+// afterProse calls add with the place of the token after a prose word ending
+// at i, when that token is no ordinary word: "Basic authentication
+// dXNlcjpwYXNzd29yZA==" hides only the credential, "Basic authentication
+// failed" stays whole. The word test is the old one (isWord under 16
+// letters): here it only spares the English that follows the prose word, so a
+// word-shaped second token stays ambiguous, as it was before #252. A token
+// on the next line is not a credential after the scheme, as in the scheme
+// rule itself.
+func afterProse(s string, i int, add func(a, b int)) {
+	j := i
+	for j < len(s) && (s[j] == ' ' || s[j] == '\t') {
+		j++
+	}
+	if j == i {
+		return // no separator on this line
+	}
+	k := j
+	for k < len(s) {
+		c := s[k]
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' ||
+			c == '.' || c == '_' || c == '~' || c == '+' || c == '/' || c == '=' || c == '-') {
+			break
+		}
+		k++
+	}
+	if k == j {
+		return
+	}
+	w := s[j:k]
+	if isWord(w) && len(w) < 16 {
+		return // the English that follows, as in "authentication failed"
+	}
+	// Don't hide URL paths or HTTP status codes after prose words:
+	// "Basic auth /v1/users failed" keeps the path, "Basic authentication
+	// 401" keeps the status. A slash anywhere else (ab/cd123) or a longer
+	// run of digits (12345678) is still a credential.
+	if strings.HasPrefix(w, "/") || (len(w) <= 3 && isAllDigits(w)) {
+		return
+	}
+	add(j, k)
 }
 
 // namedSpans calls add with the place of what follows each match of re, a
