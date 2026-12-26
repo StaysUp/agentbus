@@ -600,3 +600,41 @@ func TestTurnResourcesFromRunEnded(t *testing.T) {
 		t.Errorf("the lost turn's resources: %+v, want none", r)
 	}
 }
+
+// A turn carries the version of the settings it took when it started, from
+// its turn.started: the rules it ran under. A turn.started from before the
+// record kept one carries none, never an empty string that reads as a
+// version.
+func TestTurnCarriesItsRulesVersion(t *testing.T) {
+	s := newStore(t)
+	rules := started("s1", "t_rules", "go")
+	rules.RulesVersion = "v7"
+	mustAppend(t, s, rules)
+	mustAppend(t, s, started("s1", "t_old", "hello"))
+
+	l, err := s.Turns(TurnQuery{Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := byID(l)
+	if got["t_rules"].RulesVersion != "v7" {
+		t.Errorf("t_rules rules_version %q, want v7", got["t_rules"].RulesVersion)
+	}
+	if got["t_old"].RulesVersion != "" {
+		t.Errorf("t_old rules_version %q, want none", got["t_old"].RulesVersion)
+	}
+	// A turn with no rules_version leaves the field out of its JSON, as a
+	// turn no run started does.
+	if b, _ := json.Marshal(got["t_old"]); strings.Contains(string(b), "rules_version") {
+		t.Errorf("t_old JSON %s carries rules_version; it has none", b)
+	}
+
+	// The single turn, as GET /api/v0/turns/{id} reads it.
+	one, err := s.Turns(TurnQuery{Turn: "t_rules", Limit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(one.Turns) != 1 || one.Turns[0].RulesVersion != "v7" {
+		t.Fatalf("single turn: %+v", one.Turns)
+	}
+}

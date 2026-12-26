@@ -46,6 +46,12 @@ type Turn struct {
 	Harness string      `json:"agent" doc:"From the turn's turn.started. Empty for a turn no run started."`
 	AgentID ids.AgentID `json:"agent_id,omitempty" doc:"From the turn's turn.started: the saved agent that ran it, as GET /api/v0/agents names it. Since 0.6.14 every turn of a session on an agent names the session's agent; turns of an older session may name different agents. Absent for a turn started by harness name alone, or no run started."`
 	Folder  string      `json:"folder" doc:"From the turn's turn.started. Empty for a turn no run started."`
+	// RulesVersion, from the turn's turn.started: the version of the settings
+	// the turn took when it started. Everything the turn did was decided by
+	// them: its commands, its tools and its calls to the API. It is the same
+	// value the event carries, so one read of a turn says what it ran under
+	// without a read of the event log.
+	RulesVersion string `json:"rules_version,omitempty" doc:"From the turn's turn.started: the version of the settings the turn took when it started, which decided its commands, its tools and its calls to the API. Absent for a turn no run started, and for a record from before 0.6.x, which kept none."`
 	// Model and ModelCalls are facts a list carries about a turn's calls. The
 	// last call is the turn's model.requested with the highest seq that is
 	// not a side call (lastCall); its reply is the model.responded of the
@@ -188,7 +194,7 @@ func turnsSQL(where string) string {
 		)
 		SELECT s.seq, s.session, s.turn, s.time,
 			COALESCE(json_extract(s.data, '$.agent'), ''), COALESCE(json_extract(s.data, '$.agent_id'), ''),
-			COALESCE(json_extract(s.data, '$.folder'), ''), COALESCE(json_extract(s.data, '$.idempotency_key'), ''), COALESCE(json_extract(s.data, '$.message'), ''),
+			COALESCE(json_extract(s.data, '$.folder'), ''), COALESCE(json_extract(s.data, '$.rules_version'), ''), COALESCE(json_extract(s.data, '$.idempotency_key'), ''), COALESCE(json_extract(s.data, '$.message'), ''),
 			COALESCE(json_extract(s.data, '$.origin'), ''),
 			u.calls, COALESCE(json_extract(q.data, '$.model'), ''),
 			COALESCE(json_extract(r.data, '$.status'), 0), COALESCE(json_extract(r.data, '$.error'), ''),
@@ -334,7 +340,7 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 		var origin string
 		var replyStatus int64
 		var replyErr string
-		if err := rows.Scan(&t.StartedSeq, &t.Session, &t.ID, &tm, &t.Harness, &t.AgentID, &t.Folder, &t.IdempotencyKey, &t.Message, &origin,
+		if err := rows.Scan(&t.StartedSeq, &t.Session, &t.ID, &tm, &t.Harness, &t.AgentID, &t.Folder, &t.RulesVersion, &t.IdempotencyKey, &t.Message, &origin,
 			&t.ModelCalls, &t.Model, &replyStatus, &replyErr, &t.Number); err != nil {
 			rows.Close()
 			return list, fmt.Errorf("store: read turns: %w", err)
