@@ -13,7 +13,6 @@ import (
 	"encoding/json"
 	"errors"
 	"mime"
-	"sort"
 	"strings"
 
 	"github.com/staysup/agentbus/body"
@@ -64,7 +63,7 @@ func buildWhole(data []byte) (json.RawMessage, string, error) {
 
 func buildStream(data []byte) (json.RawMessage, string, error) {
 	var content, refusal strings.Builder
-	calls := map[int]*toolCall{}
+	var calls streamedCalls
 	var finish string
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	sc.Buffer(make([]byte, 64*1024), 64*1024*1024)
@@ -81,17 +80,9 @@ func buildStream(data []byte) (json.RawMessage, string, error) {
 			Choices []struct {
 				Index int `json:"index"`
 				Delta struct {
-					Content   *string `json:"content"`
-					Refusal   *string `json:"refusal"`
-					ToolCalls []struct {
-						Index    int    `json:"index"`
-						ID       string `json:"id"`
-						Type     string `json:"type"`
-						Function struct {
-							Name      string `json:"name"`
-							Arguments string `json:"arguments"`
-						} `json:"function"`
-					} `json:"tool_calls"`
+					Content   *string     `json:"content"`
+					Refusal   *string     `json:"refusal"`
+					ToolCalls []callDelta `json:"tool_calls"`
 				} `json:"delta"`
 				FinishReason *string `json:"finish_reason"`
 			} `json:"choices"`
@@ -114,21 +105,7 @@ func buildStream(data []byte) (json.RawMessage, string, error) {
 				refusal.WriteString(*c.Delta.Refusal)
 			}
 			for _, d := range c.Delta.ToolCalls {
-				tc, ok := calls[d.Index]
-				if !ok {
-					tc = &toolCall{}
-					calls[d.Index] = tc
-				}
-				if d.ID != "" {
-					tc.ID = d.ID
-				}
-				if d.Type != "" {
-					tc.Type = d.Type
-				}
-				if d.Function.Name != "" {
-					tc.Function.Name = d.Function.Name
-				}
-				tc.Function.Arguments += d.Function.Arguments
+				calls.add(d)
 			}
 			if c.FinishReason != nil && *c.FinishReason != "" {
 				finish = *c.FinishReason
@@ -141,24 +118,11 @@ func buildStream(data []byte) (json.RawMessage, string, error) {
 	if finish == "" {
 		return nil, "", errors.New("chat completions reply: the stream ended before finish_reason")
 	}
-	idx := make([]int, 0, len(calls))
-	for i := range calls {
-		idx = append(idx, i)
-	}
-	sort.Ints(idx)
-	var tcs []toolCall
-	for _, i := range idx {
-		tc := *calls[i]
-		if tc.Type == "" {
-			tc.Type = "function"
-		}
-		tcs = append(tcs, tc)
-	}
 	text := content.String()
 	if text == "" {
 		text = refusal.String()
 	}
-	return assistantMessage(text, tcs), finish, nil
+	return assistantMessage(text, calls.whole()), finish, nil
 }
 
 func assistantMessage(content string, calls []toolCall) json.RawMessage {
