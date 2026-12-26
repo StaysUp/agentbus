@@ -52,7 +52,7 @@ func gitWorld(t *testing.T) (repo, home string, env []string) {
 		}
 	}
 	env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + tmp, "GIT_CONFIG_NOSYSTEM=1",
-		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=user.name", "GIT_CONFIG_VALUE_0=srt"}
+		"GIT_CONFIG_PARAMETERS='user.name=srt'"}
 	gitIn(t, env, repo, "init", "-q")
 	return repo, home, env
 }
@@ -136,16 +136,32 @@ func writeRule(t *testing.T, file string) {
 
 // Where nothing can be done, the command's environment is left as it was.
 func TestIgnoreInGitLeavesTheRest(t *testing.T) {
-	repo, _, env := gitWorld(t)
+	repo, home, env := gitWorld(t)
+	quote := filepath.Join(home, "it's")
+	put(t, quote, "x")
 	for name, got := range map[string][]string{
-		"no names":           ignoreInGit(env, repo, nil),
-		"no repo":            ignoreInGit(env, filepath.Dir(repo), []string{".vscode"}),
-		"a count git cannot": ignoreInGit(append(without(env, "GIT_CONFIG_COUNT"), "GIT_CONFIG_COUNT=x"), repo, []string{".vscode"}),
-		"no temp folder":     ignoreInGit(without(env, "TMPDIR"), repo, []string{".vscode"}),
+		"no names":       ignoreInGit(env, repo, nil),
+		"no repo":        ignoreInGit(env, filepath.Dir(repo), []string{".vscode"}),
+		"a quote":        ignoreInGit(append(without(env, "TMPDIR"), "TMPDIR="+quote), repo, []string{".vscode"}),
+		"no temp folder": ignoreInGit(without(env, "TMPDIR"), repo, []string{".vscode"}),
 	} {
 		if slices.ContainsFunc(got, func(kv string) bool { return strings.Contains(kv, "includeIf") }) {
 			t.Errorf("%s: %q", name, got)
 		}
+	}
+}
+
+// An agent may keep every variable with KEY in its name from its commands, as
+// codex does with ignore_default_excludes = false. git still works there.
+func TestIgnoreInGitWithoutTheKeys(t *testing.T) {
+	repo, _, env := gitWorld(t)
+	put(t, repo, ".vscode", "a.txt")
+	got := slices.DeleteFunc(ignoreInGit(env, repo, []string{".vscode"}), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return strings.Contains(name, "KEY")
+	})
+	if s := gitIn(t, got, repo, "status", "--short", "-uall"); s != "?? a.txt" {
+		t.Errorf("git sees %q, want a.txt alone", s)
 	}
 }
 

@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"golang.org/x/sys/unix"
@@ -45,14 +44,19 @@ var escape = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
 
 // ignoreInGit is env with names, in the folder dir, ignored by git: git
 // cannot add a device, so "git add -A" failed in every turn on Linux and
-// staged nothing. It is one more setting in git's own variables
-// (GIT_CONFIG_COUNT, after srt's), so nothing in the person's folder or
-// config changes, and it counts for dir's repo alone (includeIf): another
-// repo the command works in may have a .vscode of its own.
+// staged nothing. It is one more setting in GIT_CONFIG_PARAMETERS, where srt
+// puts its own for the proxy, so nothing in the person's folder or config
+// changes, and it counts for dir's repo alone (includeIf): another repo the
+// command works in may have a .vscode of its own. It is not in
+// GIT_CONFIG_COUNT and its keys: an agent that keeps every *KEY* variable
+// from its commands (codex can) would leave the count alone, and with that
+// every git command fails.
 //
 // The setting is core.excludesFile, which holds one file, so that file
 // starts with the rules of the person's own. A .gitignore that takes one of
-// the names back (!.vscode) still wins, as it does over any excludesFile.
+// the names back (!.vscode) still wins, as it does over any excludesFile. A
+// name that git tracks as a file, and the person has deleted since, is not
+// ignored either: git ignores only what it does not track.
 //
 // Where anything is missing (no repo, no git, no temp folder of the turn's)
 // env stays as it is and the turn starts as before.
@@ -63,9 +67,10 @@ func ignoreInGit(env []string, dir string, names []string) []string {
 	}
 	out, err := askGit(env, dir, "rev-parse", "--absolute-git-dir", "--show-toplevel")
 	gitDir, top, ok := strings.Cut(out, "\n")
-	// A * or ? in the path would make the includeIf a pattern, and a line
-	// break is one git's answer cannot be split at.
-	if err != nil || !ok || top == "" || strings.ContainsAny(gitDir, `*?[\`) || strings.Contains(top, "\n") {
+	// A * or ? in the path would make the includeIf a pattern, a quote or a =
+	// would end its name early, and a line break is one git's answer cannot be
+	// split at.
+	if err != nil || !ok || top == "" || strings.ContainsAny(gitDir, `*?[\'=`) || strings.Contains(top, "\n") {
 		return env
 	}
 	real, err := filepath.EvalSymlinks(dir)
@@ -75,12 +80,6 @@ func ignoreInGit(env []string, dir string, names []string) []string {
 	under, err := filepath.Rel(top, real)
 	if err != nil || under == ".." || strings.HasPrefix(under, "../") {
 		return env
-	}
-	count := 0
-	if set := lookup(env, "GIT_CONFIG_COUNT"); set != "" {
-		if count, err = strconv.Atoi(set); err != nil {
-			return env
-		}
 	}
 	rules, ok := ownExcludes(env, dir, top)
 	if !ok {
@@ -93,7 +92,7 @@ func ignoreInGit(env []string, dir string, names []string) []string {
 		rules += "/" + escape.Replace(filepath.Join(under, name)) + "\n"
 	}
 	own, err := os.MkdirTemp(tmp, "agentbus-git-")
-	if err != nil || strings.ContainsAny(own, "\"\\\n") {
+	if err != nil || strings.ContainsAny(own, "'\"\\\n") {
 		return env
 	}
 	excludes, config := filepath.Join(own, "ignore"), filepath.Join(own, "config")
@@ -101,11 +100,11 @@ func ignoreInGit(env []string, dir string, names []string) []string {
 		os.WriteFile(config, []byte("[core]\n\texcludesFile = \""+excludes+"\"\n"), 0o600) != nil {
 		return env
 	}
-	n := strconv.Itoa(count)
-	return append(without(env, "GIT_CONFIG_COUNT"),
-		"GIT_CONFIG_COUNT="+strconv.Itoa(count+1),
-		"GIT_CONFIG_KEY_"+n+"=includeIf.gitdir:"+gitDir+".path",
-		"GIT_CONFIG_VALUE_"+n+"="+config)
+	set := "'includeIf.gitdir:" + gitDir + ".path=" + config + "'"
+	if before := lookup(env, "GIT_CONFIG_PARAMETERS"); before != "" {
+		set = before + " " + set
+	}
+	return append(without(env, "GIT_CONFIG_PARAMETERS"), "GIT_CONFIG_PARAMETERS="+set)
 }
 
 // ownExcludes are the rules git reads from the person's core.excludesFile in
