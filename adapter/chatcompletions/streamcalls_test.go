@@ -127,6 +127,10 @@ func TestStreamedCallsStayApart(t *testing.T) {
 			`{"id":"a","type":"function","function":{"name":"weather","arguments":""}}`,
 			`{"index":0,"function":{"arguments":"{\"city\":\"Paris\"}"}}`,
 		), both[:1]},
+		"no index at first, then a later one with the id": {toolStream(
+			`{"id":"a","type":"function","function":{"name":"weather","arguments":"{\"city\":"}}`,
+			`{"index":1,"id":"a","function":{"arguments":"\"Paris\"}"}}`,
+		), both[:1]},
 		"no index and no id": {toolStream(
 			`{"type":"function",`+paris+`}`,
 			`{"type":"function",`+london+`}`,
