@@ -86,6 +86,7 @@ func TestHotReadsUseTheirIndexes(t *testing.T) {
 		{"Costs", costsSQL, []any{1, 2, 9}, []string{"COVERING INDEX events_costs (kind=? AND time>? AND time<?)"}, ""},
 		// A turn read shows why its calls failed: its own replies only (#764).
 		{"FailedCalls", failedCallsSQL, []any{"s", "t"}, []string{"INDEX events_turn_kind (session=? AND turn=? AND kind=?)"}, ""},
+		{"when a session began", sessionBeganSQL, []any{"s", 9}, []string{"COVERING INDEX events_activity (session=?)"}, ""},
 		{"a turn's agent", turnAgentSQL, []any{"s", "t"}, []string{"INDEX events_turn_started (session=? AND turn=?)"}, ""},
 		{"usage of a range", usageSQL, []any{5, 9}, []string{"INDEX events_kind (kind=? AND seq>? AND seq<?)"}, ""},
 	} {
