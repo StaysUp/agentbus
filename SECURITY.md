@@ -306,7 +306,7 @@ service says of it. So a service that changes its tools opens nothing. AgentBus
 does not check that a tool does only what the package says it does.
 
 **An integration's server on the runner's machine.** Some services run on the
-machine itself, such as the BrowserOS browser. The package's address is then
+machine itself, such as a browser for agents. The package's address is then
 `http` on loopback. AgentBus never calls it from control:
 
 - **The decision is the same.** Control asks the key and records the call. Then
@@ -325,13 +325,13 @@ machine itself, such as the BrowserOS browser. The package's address is then
   that listens on the port first gets the calls. It also writes the tools'
   descriptions if it is the first to be read, and every agent on every machine
   then sees those until you remove the integration.
-- **BrowserOS acts as you,** in the accounts you signed it in to. Opening an
-  address, clicking and typing are `send`. AgentBus cannot tell what a click
-  does, so an agent that may send there can also delete.
+- **A browser there acts as you,** in the accounts you signed it in to. AgentBus
+  cannot tell what a click or a script does, so an agent that may send there can
+  also delete.
 - **A browser may open files of its machine.** BrowserOS shows a `file://`
   address in a new tab (checked 2026-12-25), also one the box hides from the
   agent, such as AgentBus's own folders. AgentBus does not look at the address.
-  Forbidding `send` on `Integration::browseros` stops this through AgentBus, and
+  A key that forbids `send` on the integration stops this through AgentBus, and
   not a direct call.
 
 **The service decides what the token reaches.** AgentBus copies none of its
