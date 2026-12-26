@@ -478,6 +478,8 @@ func TestSearchReadsUseTheirIndexes(t *testing.T) {
 		{"the session's new events", placeSessionSQL, []any{"s", 9}, "events_session_kind (session=? AND kind=? AND rowid>?)"},
 		{"calls kept since", placeCallsSQL, []any{9, -1}, "calls USING INTEGER PRIMARY KEY (rowid>?)"},
 		{"replies kept since", placeRepliesSQL, []any{9, -1}, "r USING INTEGER PRIMARY KEY (rowid>?)"},
+		{"the session's calls kept since", placeSessionCallsSQL, []any{"s", 9}, "calls USING INDEX calls_session (session=?)"},
+		{"the session's replies kept since", placeSessionRepliesSQL, []any{"s", 9}, "c USING INDEX calls_session (session=?)"},
 		{"a piece's place", placeByHashSQL, []any{"s", []byte{1}}, "search_index_places_hash (session=? AND hash=?)"},
 		{"the places of a match", placesByPieceSQL, []any{"s", 1}, "search_index_places_piece (session=? AND piece=?)"},
 		{"the places before", placesBeforeSQL, []any{"s", 9, 9, 5}, "PRIMARY KEY (session=? AND (seq,sub)<(?,?))"},
@@ -486,7 +488,7 @@ func TestSearchReadsUseTheirIndexes(t *testing.T) {
 	} {
 		plan := planOf(t, s, c.q, c.args...)
 		all := strings.Join(plan, " | ")
-		if !strings.Contains(all, c.want) || strings.Contains(all, "TEMP B-TREE") && c.name != "the session's new events" {
+		if !strings.Contains(all, c.want) || strings.Contains(all, "TEMP B-TREE") && !strings.HasPrefix(c.name, "the session's ") {
 			t.Errorf("%s: plan %q, want %q and no sort", c.name, all, c.want)
 		}
 		for _, step := range plan {

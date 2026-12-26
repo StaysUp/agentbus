@@ -298,15 +298,19 @@ const (
 	placeEventsSQL  = `SELECT seq, session, kind, turn, COALESCE(json_extract(data, '$.exchange'), '') FROM events WHERE seq > ? AND seq <= ? AND ` + placeKinds + ` ORDER BY seq`
 	placeSessionSQL = placeSessionCols + `kind IN ('model.requested', 'model.responded', 'turn.started') AND seq > ?2
 		UNION ALL ` + placeSessionCols + `kind >= 'x.' AND kind < 'x/' AND seq > ?2 ORDER BY seq`
-	placeSessionCols  = `SELECT seq, session, kind, turn, COALESCE(json_extract(data, '$.exchange'), '') FROM events INDEXED BY events_session_kind WHERE session = ?1 AND `
-	placeCallsSQL     = `SELECT rowid, session, exchange FROM calls NOT INDEXED WHERE rowid > ? ORDER BY rowid LIMIT ?`
-	placeRepliesSQL   = `SELECT r.rowid, c.session, r.exchange FROM replies r NOT INDEXED LEFT JOIN calls c ON c.exchange = r.exchange WHERE r.rowid > ? ORDER BY r.rowid LIMIT ?`
-	placeByHashSQL    = `SELECT seq, sub, made, pos FROM search_index_places WHERE session = ? AND hash = ?`
-	placeColumns      = `seq, sub, made, piece, item, reply, kind, label`
-	placesByPieceSQL  = `SELECT ` + placeColumns + ` FROM search_index_places INDEXED BY search_index_places_piece WHERE session = ? AND piece = ?`
-	placesBeforeSQL   = `SELECT ` + placeColumns + ` FROM search_index_places WHERE session = ? AND (seq, sub) < (?, ?) ORDER BY seq DESC, sub DESC LIMIT ?`
-	placesSpanSQL     = `SELECT (SELECT MIN(piece) FROM search_index_places WHERE session = ?1), (SELECT MAX(piece) FROM search_index_places WHERE session = ?1)`
-	placeEventsBefore = `SELECT seq, kind, turn, call, size FROM search_index_events WHERE session = ? AND seq < ? ORDER BY seq DESC LIMIT ?`
+	placeSessionCols = `SELECT seq, session, kind, turn, COALESCE(json_extract(data, '$.exchange'), '') FROM events INDEXED BY events_session_kind WHERE session = ?1 AND `
+	placeCallsSQL    = `SELECT rowid, session, exchange FROM calls NOT INDEXED WHERE rowid > ? ORDER BY rowid LIMIT ?`
+	placeRepliesSQL  = `SELECT r.rowid, c.session, r.exchange FROM replies r NOT INDEXED LEFT JOIN calls c ON c.exchange = r.exchange WHERE r.rowid > ? ORDER BY r.rowid LIMIT ?`
+	// A search's own reads of the same: its session's calls alone, by their
+	// index. The record's tail may hold every other session's.
+	placeSessionCallsSQL   = `SELECT rowid, session, exchange FROM calls INDEXED BY calls_session WHERE session = ? AND rowid > ? ORDER BY rowid`
+	placeSessionRepliesSQL = `SELECT r.rowid, c.session, r.exchange FROM calls c INDEXED BY calls_session CROSS JOIN replies r ON r.exchange = c.exchange WHERE c.session = ? AND r.rowid > ? ORDER BY r.rowid`
+	placeByHashSQL         = `SELECT seq, sub, made, pos FROM search_index_places WHERE session = ? AND hash = ?`
+	placeColumns           = `seq, sub, made, piece, item, reply, kind, label`
+	placesByPieceSQL       = `SELECT ` + placeColumns + ` FROM search_index_places INDEXED BY search_index_places_piece WHERE session = ? AND piece = ?`
+	placesBeforeSQL        = `SELECT ` + placeColumns + ` FROM search_index_places WHERE session = ? AND (seq, sub) < (?, ?) ORDER BY seq DESC, sub DESC LIMIT ?`
+	placesSpanSQL          = `SELECT (SELECT MIN(piece) FROM search_index_places WHERE session = ?1), (SELECT MAX(piece) FROM search_index_places WHERE session = ?1)`
+	placeEventsBefore      = `SELECT seq, kind, turn, call, size FROM search_index_events WHERE session = ? AND seq < ? ORDER BY seq DESC LIMIT ?`
 )
 
 // run folds what is past the mark, the feeder up to its bounds, and moves
@@ -314,10 +318,10 @@ const (
 func (f *placeFold) run() error {
 	err := f.foldEvents()
 	if err == nil {
-		err = f.foldKept(placeCallsSQL, &f.mark.call)
+		err = f.foldKept(placeCallsSQL, placeSessionCallsSQL, &f.mark.call)
 	}
 	if err == nil {
-		err = f.foldKept(placeRepliesSQL, &f.mark.reply)
+		err = f.foldKept(placeRepliesSQL, placeSessionRepliesSQL, &f.mark.reply)
 	}
 	if errors.Is(err, errNotIndexed) {
 		return nil // the mark is before it
@@ -404,13 +408,14 @@ func (f *placeFold) foldEvents() error {
 }
 
 // foldKept places the calls, or the replies, kept past the mark whose
-// model.requested was folded before them.
-func (f *placeFold) foldKept(query string, mark *int64) error {
-	limit := f.batch
+// model.requested was folded before them: the feeder every session's, a
+// search its own session's.
+func (f *placeFold) foldKept(feeder, search string, mark *int64) error {
+	query, args := feeder, []any{*mark, f.batch}
 	if !f.feeder {
-		limit = -1
+		query, args = search, []any{f.session, *mark}
 	}
-	rows, err := f.q.Query(query, *mark, limit)
+	rows, err := f.q.Query(query, args...)
 	if err != nil {
 		return err
 	}
@@ -427,9 +432,7 @@ func (f *placeFold) foldKept(query string, mark *int64) error {
 			return err
 		}
 		k.x.session = session.String
-		if f.feeder || k.x.session == f.session {
-			ks = append(ks, k)
-		}
+		ks = append(ks, k)
 	}
 	if err := rows.Err(); err != nil {
 		return err
