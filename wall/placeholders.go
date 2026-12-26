@@ -1,14 +1,12 @@
 package wall
 
 import (
-	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -44,9 +42,6 @@ func placeholders(dir string) []string {
 
 // escape makes a path a rule that matches it alone.
 var escape = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
-
-// gitTime is how long each question to git may take as a turn starts.
-const gitTime = 5 * time.Second
 
 // ignoreInGit is env with names, in the folder dir, ignored by git: git
 // cannot add a device, so "git add -A" failed in every turn on Linux and
@@ -140,11 +135,10 @@ func ownExcludes(env []string, dir, top string) (string, bool) {
 	return string(b), err == nil
 }
 
-// askGit is git's answer in dir, without its last line break.
+// askGit is git's answer in dir, without its last line break. It has no limit
+// of its own: it asks only about local files, and stopping the turn ends it.
 func askGit(env []string, dir string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), gitTime)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd := exec.Command("git", args...)
 	cmd.Dir, cmd.Env = dir, env
 	out, err := cmd.Output()
 	return strings.TrimSuffix(string(out), "\n"), err
