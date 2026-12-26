@@ -128,15 +128,19 @@ func ownExcludes(env []string, dir, top string) (string, bool) {
 	case err != nil:
 		return "", false
 	}
-	b, err := os.ReadFile(file)
-	if errors.Is(err, os.ErrNotExist) {
+	// Reading a pipe or another device could hold the turn's start up for good.
+	fi, err := os.Stat(file)
+	switch {
+	case errors.Is(err, os.ErrNotExist), file == os.DevNull:
 		return "", true
+	case err != nil || !fi.Mode().IsRegular():
+		return "", false
 	}
+	b, err := os.ReadFile(file)
 	return string(b), err == nil
 }
 
-// askGit is git's answer in dir, without its last line break. It has no limit
-// of its own: it asks only about local files, and stopping the turn ends it.
+// askGit is git's answer in dir, without its last line break.
 func askGit(env []string, dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir, cmd.Env = dir, env

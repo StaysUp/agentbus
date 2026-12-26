@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -144,6 +145,23 @@ func TestIgnoreInGitLeavesTheRest(t *testing.T) {
 	} {
 		if slices.ContainsFunc(got, func(kv string) bool { return strings.Contains(kv, "includeIf") }) {
 			t.Errorf("%s: %q", name, got)
+		}
+	}
+}
+
+// An excludes file that is a pipe would hold the turn's start up for good, so
+// it is not read. /dev/null is what a person sets for no rules at all.
+func TestIgnoreInGitReadsNoPipe(t *testing.T) {
+	repo, home, env := gitWorld(t)
+	pipe := filepath.Join(home, "pipe")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for file, want := range map[string]bool{pipe: false, os.DevNull: true} {
+		gitIn(t, env, repo, "config", "core.excludesFile", file)
+		got := slices.ContainsFunc(ignoreInGit(env, repo, []string{".vscode"}), func(kv string) bool { return strings.Contains(kv, "includeIf") })
+		if got != want {
+			t.Errorf("with %s: ignored %v, want %v", file, got, want)
 		}
 	}
 }
