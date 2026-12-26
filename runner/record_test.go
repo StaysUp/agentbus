@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -246,7 +247,7 @@ func TestProgramVersionIsTheProbesReading(t *testing.T) {
 // answers every other call, finish included.
 type recordAndFinish struct {
 	fakeControl
-	finished int
+	finish jobs.FinishCall
 }
 
 func (c *recordAndFinish) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -255,7 +256,11 @@ func (c *recordAndFinish) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		c.fakeControl.ServeHTTP(w, r)
 	case strings.HasSuffix(r.URL.Path, "/finish"):
 		c.mu.Lock()
-		c.finished++
+		if err := json.NewDecoder(r.Body).Decode(&c.finish); err != nil {
+			c.mu.Unlock()
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 		c.mu.Unlock()
 		json.NewEncoder(w).Encode(queue.Job{})
 	default:
@@ -303,7 +308,10 @@ func TestKeptOwnLoginEndSendsItsCalls(t *testing.T) {
 	// As control's start pinned it (queue.Attempt.OwnLogin): the kept end
 	// keeps the attempt, so the decision goes with it.
 	at.a.ID, at.a.Number, at.a.OwnLogin = "att_1", 1, true
-	first.keep(at, queue.Finish{Status: queue.Finished, Session: "s1", Result: []byte(`{"state":"finished"}`)})
+	// The finish alone names the notes the agent received when the
+	// context.added event has yet to reach control.
+	notes := []int64{4, 5}
+	first.keep(at, queue.Finish{Notes: notes, Status: queue.Finished, Session: "s1", Result: []byte(`{"state":"finished"}`)})
 
 	control := &recordAndFinish{fakeControl: fakeControl{events: map[string]bool{}}}
 	second := runnerAt(control)
@@ -312,8 +320,11 @@ func TestKeptOwnLoginEndSendsItsCalls(t *testing.T) {
 	wg.Wait()
 	control.mu.Lock()
 	defer control.mu.Unlock()
-	if control.finished == 0 {
+	if control.finish.Number != at.a.Number {
 		t.Fatal("the kept end was not sent")
+	}
+	if !slices.Equal(control.finish.Notes, notes) {
+		t.Errorf("kept finish named notes %v, want %v", control.finish.Notes, notes)
 	}
 	for _, e := range evs {
 		if !control.events[e.ID] {

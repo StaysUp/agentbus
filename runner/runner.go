@@ -1361,7 +1361,9 @@ func (at *attempt) finish(ctx context.Context, f queue.Finish) {
 	// messages' queued jobs before the lane frees (queue/notes.go). Its
 	// calls have settled by now: each was answered, or handed its notes
 	// back (gateway Rewrite.Replied, 0 when the agent closed the call).
-	if at.job.Kind == queue.KindTurn {
+	// A kept end already names its notes. The runner sending it after a
+	// restart has no calls of its own to read them from.
+	if at.job.Kind == queue.KindTurn && f.Notes == nil {
 		f.Notes = at.givenNotes()
 	}
 	at.r.keep(at, f)
