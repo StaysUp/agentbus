@@ -5,39 +5,78 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
-
-	"golang.org/x/sys/unix"
 )
 
-// protected are the names srt 0.0.83 lets no turn write in the folder it
-// starts in (sandbox-utils.js, DANGEROUS_FILES and getDangerousDirectories).
-// On Linux a name the folder does not have is there all the same inside the
-// wall: bwrap covers only a path that exists, so it makes one and mounts
-// /dev/null on it (anthropic-experimental/sandbox-runtime#740).
-var protected = []string{
-	".bash_profile", ".bashrc", ".claude/agents", ".claude/commands", ".gitconfig", ".gitmodules",
-	".idea", ".mcp.json", ".profile", ".ripgreprc", ".vscode", ".zprofile", ".zshrc",
+// placeholders are the names below dir that a turn's wall made, never a file
+// or folder with anything in it. srt lets no turn write names such as .vscode
+// and .bashrc in the folder it starts in. On Linux a name the folder does not
+// have is there all the same inside the wall: bwrap covers only a path that
+// exists, so it makes one and mounts /dev/null on it
+// (anthropic-experimental/sandbox-runtime#740).
+func placeholders(dir string) []string {
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil
+	}
+	mounts, err := os.ReadFile("/proc/self/mountinfo") // Linux alone has it
+	if err != nil {
+		return nil
+	}
+	return madeByAWall(real, string(mounts))
 }
 
-// placeholders are the names in dir that the wall put there, never a file or
-// folder of the project's own: the protected names that are devices, and
-// .claude where the project has none. That one is an empty folder mounted
-// read-only for the two names in it, which "git stash -u" tries to remove.
-// Nothing the turn makes is missed: it cannot write there.
-func placeholders(dir string) []string {
+// madeByAWall are the read-only mounts below dir with nothing in them:
+//
+//   - a device: this turn's wall made the name.
+//   - an empty file no one may write: another wall did, for a turn that runs
+//     in the folder too or was killed there. The name is then in the person's
+//     own folder, as bwrap made it (mode 0444), and this wall mounts it on
+//     itself.
+//   - an empty folder: .claude, which "git stash -u" tries to remove.
+//
+// The turn makes nothing under these names while they are mounted. An empty
+// file goes when the turn it was made for ends, and git goes on ignoring its
+// name until this turn ends too: a rule cannot tell it from a file made there
+// later. With no rule, every turn beside another would add them all.
+func madeByAWall(dir, mounts string) []string {
 	var found []string
-	for _, name := range protected {
-		if fi, err := os.Lstat(filepath.Join(dir, name)); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
-			found = append(found, name)
+	for line := range strings.Lines(mounts) {
+		// ID, parent, device, root, mount point, options (proc_pid_mountinfo(5))
+		f := strings.Fields(line)
+		if len(f) < 6 {
+			continue
 		}
-	}
-	claude := filepath.Join(dir, ".claude")
-	if inside, err := os.ReadDir(claude); err == nil && len(inside) == 0 && errors.Is(unix.Access(claude, unix.W_OK), unix.EROFS) {
-		found = append(found, ".claude")
+		path := unescape.Replace(f[4])
+		name, below := strings.CutPrefix(path, dir+"/")
+		// A line break in the name would make one rule two.
+		if !below || strings.Contains(name, "\n") {
+			continue
+		}
+		// Of two mounts on one name the last counts.
+		found = slices.DeleteFunc(found, func(before string) bool { return before == name })
+		if !slices.Contains(strings.Split(f[5], ","), "ro") {
+			continue
+		}
+		fi, err := os.Lstat(path)
+		if err != nil {
+			continue
+		}
+		switch mode := fi.Mode(); {
+		case mode&os.ModeCharDevice != 0, mode.IsRegular() && fi.Size() == 0 && mode.Perm()&0o222 == 0:
+			found = append(found, name)
+		case mode.IsDir():
+			if inside, err := os.ReadDir(path); err == nil && len(inside) == 0 {
+				found = append(found, name)
+			}
+		}
 	}
 	return found
 }
+
+// unescape turns a path in mountinfo back into the path.
+var unescape = strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
 
 // escape makes a path a rule that matches it alone.
 var escape = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
@@ -58,23 +97,32 @@ var escape = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
 // name that git tracks as a file, and the person has deleted since, is not
 // ignored either: git ignores only what it does not track.
 //
-// Where anything is missing (no repo, no git, no temp folder of the turn's)
-// env stays as it is and the turn starts as before.
+// It has a price: git may overwrite what it ignores. A switch, merge, pull or
+// rebase that brings one of the names in was refused before it began; now it
+// stops part way, at a mount no one can remove. git 2.56 has no setting that
+// keeps an ignored file, only --no-overwrite-ignore on the command.
+//
+// In a folder with no repo the setting is for the one the turn may make there
+// (git init). Where anything is missing (no git, no temp folder of the
+// turn's) env stays as it is and the turn starts as before.
 func ignoreInGit(env []string, dir string, names []string) []string {
 	tmp := lookup(env, "TMPDIR")
 	if len(names) == 0 || tmp == "" {
 		return env
 	}
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return env
+	}
 	out, err := askGit(env, dir, "rev-parse", "--absolute-git-dir", "--show-toplevel")
 	gitDir, top, ok := strings.Cut(out, "\n")
+	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) { // no repo
+		gitDir, top, ok, err = filepath.Join(real, ".git"), real, true, nil
+	}
 	// A * or ? in the path would make the includeIf a pattern, a quote or a =
 	// would end its name early, and a line break is one git's answer cannot be
 	// split at.
 	if err != nil || !ok || top == "" || strings.ContainsAny(gitDir, `*?[\'=`) || strings.Contains(top, "\n") {
-		return env
-	}
-	real, err := filepath.EvalSymlinks(dir)
-	if err != nil {
 		return env
 	}
 	under, err := filepath.Rel(top, real)

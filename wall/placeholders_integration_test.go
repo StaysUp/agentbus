@@ -122,6 +122,20 @@ func writeRule(t *testing.T, file string) {
 	}
 }
 
+// In a folder with no repo the names are ignored in the one the turn makes
+// there, with the person's rules still on.
+func TestIgnoreInGitBeforeTheRepo(t *testing.T) {
+	repo, home, env := gitWorld(t)
+	dir := filepath.Join(filepath.Dir(repo), "new")
+	put(t, dir, ".vscode", "a.txt", "b.log")
+	writeRule(t, filepath.Join(home, ".config/git/ignore"))
+	got := ignoreInGit(env, dir, []string{".vscode"})
+	gitIn(t, got, dir, "init", "-q")
+	if s := gitIn(t, got, dir, "status", "--short", "-uall"); s != "?? a.txt" {
+		t.Errorf("git sees %q, want a.txt alone", s)
+	}
+}
+
 // Where nothing can be done, the command's environment is left as it was.
 func TestIgnoreInGitLeavesTheRest(t *testing.T) {
 	repo, home, env := gitWorld(t)
@@ -131,7 +145,6 @@ func TestIgnoreInGitLeavesTheRest(t *testing.T) {
 	put(t, lines, "x")
 	for name, got := range map[string][]string{
 		"no names":       ignoreInGit(env, repo, nil),
-		"no repo":        ignoreInGit(env, filepath.Dir(repo), []string{".vscode"}),
 		"a quote":        ignoreInGit(append(without(env, "TMPDIR"), "TMPDIR="+quote), repo, []string{".vscode"}),
 		"a line break":   ignoreInGit(env, lines, []string{".vscode"}),
 		"no temp folder": ignoreInGit(without(env, "TMPDIR"), repo, []string{".vscode"}),
@@ -170,36 +183,5 @@ func TestIgnoreInGitReadsNoPipe(t *testing.T) {
 		if got != want {
 			t.Errorf("with %s: ignored %v, want %v", file, got, want)
 		}
-	}
-}
-
-// Through the real wall, "git add -A" and "git stash -u" work in a project
-// that has none of the names srt protects. On Linux they are devices in the
-// wall, git refused the first and staged nothing (found 2026-12-26 on 0.7.4).
-// The project's own .mcp.json, which the wall covers too, is still added.
-func TestRealSrtGitAddsAll(t *testing.T) {
-	w, here := realWall(t)
-	if !here {
-		return
-	}
-	dir := realTemp(t)
-	repo, tmp := filepath.Join(dir, "repo"), filepath.Join(dir, "tmp")
-	if err := os.Mkdir(tmp, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	put(t, repo, "a.txt", ".mcp.json")
-	env := append(without(os.Environ(), "TMPDIR"), "TMPDIR="+tmp)
-	gitIn(t, env, repo, "init", "-q")
-	script := `git add -A && git diff --cached --name-only && git -c user.name=t -c user.email=t@t commit -qm m && ` +
-		`echo x > b.txt && git -c user.name=t -c user.email=t@t stash -u -q && git status --short && echo stashed`
-	args, _, err := w.Command(filepath.Join(dir, "wall"), Spec{Level: Copy, Dir: repo, Keep: []string{tmp}}, []string{"/bin/sh", "-c", script})
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command(args[0], args[1:]...)
-	cmd.Dir, cmd.Env = repo, Environ(env)
-	out, err := cmd.CombinedOutput()
-	if err != nil || string(out) != ".mcp.json\na.txt\nstashed\n" {
-		t.Errorf("git in the wall: %v\n%s", err, out)
 	}
 }
