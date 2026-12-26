@@ -111,15 +111,20 @@ func TestNewCopyIsToldOnce(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			stdin, err := os.ReadFile(filepath.Join(d, "stdin"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			given := string(args) + string(stdin)
 			n := 0
 			if c.before {
 				n = 1
 			}
-			if got := strings.Count(string(args), said); got != n {
-				t.Errorf("in the agent's arguments %d times, want %d:\n%s", got, n, args)
+			if got := strings.Count(given, said); got != n {
+				t.Errorf("in the agent's arguments and stdin %d times, want %d:\n%s", got, n, given)
 			}
-			if c.before && strings.Contains(string(args), "in your current folder") {
-				t.Errorf("the agent is told its files are still there:\n%s", args)
+			if c.before && strings.Contains(given, "in your current folder") {
+				t.Errorf("the agent is told its files are still there:\n%s", given)
 			}
 			evs, err := e.cfg.Store.After(0, store.Filter{Kinds: []string{string(event.TurnStarted)}, Session: one.Session, Only: true}, 10)
 			if err != nil || len(evs) != 2 {

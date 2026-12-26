@@ -146,7 +146,7 @@ func TestRunnerUsesAPIKeysSetInSettings(t *testing.T) {
 
 	// agy: the key in x-goog-api-key, no Authorization, at the Gemini API,
 	// with the gemini provider named for the run only.
-	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", `{"conversation_id":"fake-conv-k","status":"SUCCESS","response":"pong"}`+"\n")
+	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", `{"event":"result","result":{"conversation_id":"fake-conv-k","status":"SUCCESS","response":"pong"}}`+"\n")
 	ownEnv(t).Setenv("ABTEST_FAKE_AGY_BODY", `{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}`)
 	ownEnv(t).Setenv("ABTEST_FAKE_OTHER", "POST /v1beta/cachedContents")
 	if jj := runOne("agy"); jj.State != queue.Finished {

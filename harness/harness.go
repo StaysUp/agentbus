@@ -1178,9 +1178,6 @@ type stdoutLine struct {
 	Type      string `json:"type"`
 	SessionID string `json:"session_id"`
 	ThreadID  string `json:"thread_id"`
-	// agy's: the conversation and the turn's status.
-	ConversationID string `json:"conversation_id"`
-	Status         string `json:"status"`
 }
 
 func decodeLine(line []byte) (stdoutLine, bool) {

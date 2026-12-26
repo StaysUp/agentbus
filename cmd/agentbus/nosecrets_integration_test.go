@@ -583,7 +583,7 @@ func TestRunnerAgyOwnLogin(t *testing.T) {
 	ns.cc.mu.Unlock()
 	ownEnv(t).Setenv("ABTEST_FAKE_CALL", "")
 	ownEnv(t).Setenv("ABTEST_FAKE_AGY_BODY", `{"model":"gemini-3.8-flash","project":"p","requestId":"q","request":{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}}`)
-	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", `{"conversation_id":"fake-conv-1","status":"SUCCESS","response":"pong"}`+"\n")
+	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", `{"event":"result","result":{"conversation_id":"fake-conv-1","status":"SUCCESS","response":"pong"}}`+"\n")
 	waitFor(t, "the runner's report of agy", func() bool {
 		return runnerLogin(t, ns.server, ns.tok, "far", "agy") == "unknown"
 	})

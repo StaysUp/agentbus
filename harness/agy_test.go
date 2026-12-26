@@ -48,32 +48,67 @@ func TestAgyArgs(t *testing.T) {
 		if off || !slices.Equal(allow, c.allow) || !slices.Equal(deny, c.deny) {
 			t.Errorf("%s: allowNonWorkspace %t allow %q deny %q", c.name, off, allow, deny)
 		}
-		if a[len(a)-1] != "--print=--model x" || slices.Contains(a, "--model") {
-			t.Errorf("%s: the prompt is not --print's own value: %q", c.name, a)
+		if slices.Contains(a, "--model") || strings.Contains(strings.Join(a, " "), c.t.Prompt) {
+			t.Errorf("%s: the prompt is in the arguments: %q", c.name, a)
 		}
 	}
 	a := h.Args(Turn{ResumeID: "4305987f-0c94-4f18-b670-820084213439", Model: "gemini-3.8-flash-medium", Prompt: "hi"})
-	want := []string{"--conversation", "4305987f-0c94-4f18-b670-820084213439", "--model", "gemini-3.8-flash-medium", "--print=hi"}
-	if !slices.Equal(a[len(a)-5:], want) || a[0] != "--output-format" || a[1] != "json" {
+	want := []string{"--conversation", "4305987f-0c94-4f18-b670-820084213439", "--model", "gemini-3.8-flash-medium"}
+	if !slices.Equal(a[len(a)-4:], want) || !slices.Equal(a[:4], []string{"--input-format", "stream-json", "--output-format", "stream-json"}) {
 		t.Errorf("resume: %q", a)
 	}
 }
 
-// The one object --output-format json prints (agy 1.5.5, 2026-11-11).
+// agy reads its prompt on stdin, as the text of one JSON line: one over
+// Linux's limit for one argument still starts the turn (#543).
+func TestAgyPromptOnStdin(t *testing.T) {
+	for _, prompt := range []string{strings.Repeat("a", 150_000), "--model x", "don't\r\n\"say\" \\n <b>&\u2028 é 日本 😀\n"} {
+		in, ok := StdinPrompt(agy{}, Turn{Prompt: prompt})
+		if !ok || strings.Count(in, "\n") != 1 || !strings.HasSuffix(in, "\n") {
+			t.Fatalf("stdin %t, not one line: %.200q", ok, in)
+		}
+		var v struct {
+			Event   string `json:"event"`
+			Message struct {
+				Role    string `json:"role"`
+				Content []struct{ Type, Text string }
+			} `json:"message"`
+		}
+		if err := json.Unmarshal([]byte(in), &v); err != nil || v.Event != "user" || v.Message.Role != "user" ||
+			len(v.Message.Content) != 1 || v.Message.Content[0].Type != "text" || v.Message.Content[0].Text != prompt {
+			t.Errorf("stdin %.200q, want the prompt %.50q (%v)", in, prompt, err)
+		}
+	}
+}
+
+// The result line --output-format stream-json ends with (agy 1.6.0,
+// 2026-12-17).
 func TestAgyResumeID(t *testing.T) {
 	h := agy{}
-	line := `{"conversation_id":"4305987f-0c94-4f18-b670-820084213439","status":"SUCCESS","response":"pong\n","duration_seconds":3.07,"num_turns":1}`
+	line := `{"event":"result","result":{"conversation_id":"4305987f-0c94-4f18-b670-820084213439","status":"SUCCESS","response":"pong\n","duration_seconds":3.07,"num_turns":1}}`
 	if got := h.ResumeID([]byte(line), ""); got != "4305987f-0c94-4f18-b670-820084213439" {
 		t.Errorf("id %q", got)
 	}
-	failed := `{"conversation_id":"","status":"ERROR","response":"","error":"authentication failed or timed out"}`
+	failed := `{"event":"result","result":{"conversation_id":"","status":"ERROR","response":"","error":"authentication failed or timed out"}}`
 	if got := h.ResumeID([]byte(failed), "keep"); got != "keep" {
 		t.Errorf("a failed turn changed the id: %q", got)
 	}
-	for _, l := range []string{`{"conversation_id":"-x","status":"SUCCESS"}`, `{"conversation_id":"abc"}`, `pong`} {
+	for _, l := range []string{`{"event":"result","result":{"conversation_id":"-x","status":"SUCCESS"}}`, `{"event":"init","conversation_id":"abc"}`, `pong`} {
 		if got := h.ResumeID([]byte(l), ""); got != "" {
 			t.Errorf("%s: id %q", l, got)
 		}
+	}
+}
+
+// A prompt over 190,000 bytes is refused, as agy would cut it and exit 0. The
+// size is the prompt's own, in bytes, not that of its JSON.
+func TestAgyRefuse(t *testing.T) {
+	h := agy{}
+	if why := h.Refuse(Turn{Prompt: strings.Repeat("'\n", 95_000)}); why != "" {
+		t.Errorf("190,000 bytes: %q", why)
+	}
+	if why := h.Refuse(Turn{Prompt: strings.Repeat("é", 95_000) + "a"}); !strings.Contains(why, "190001 bytes") {
+		t.Errorf("190,001 bytes: %q", why)
 	}
 }
 
@@ -125,7 +160,7 @@ func TestAgyAPIKey(t *testing.T) {
 	}
 	for access, want := range map[string]bool{API: true, Subscription: false, "": false} {
 		a := h.Args(Turn{Access: access, Prompt: "hi"})
-		if got := strings.Contains(a[3], `"modelProvider":"gemini"`); a[2] != "--settings" || got != want {
+		if got := strings.Contains(a[5], `"modelProvider":"gemini"`); a[4] != "--settings" || got != want {
 			t.Errorf("access %q: %q", access, a)
 		}
 	}

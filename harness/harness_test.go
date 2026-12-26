@@ -47,7 +47,7 @@ func TestRegistry(t *testing.T) {
 		a := h.Args(Turn{Prompt: prompt})
 		last := a[len(a)-1]
 		if in, ok := StdinPrompt(h, Turn{Prompt: prompt}); ok {
-			if in != prompt || slices.ContainsFunc(a, func(s string) bool { return strings.Contains(s, prompt) }) {
+			if (in != prompt && i.Name != "agy") || !strings.Contains(in, prompt) || slices.ContainsFunc(a, func(s string) bool { return strings.Contains(s, prompt) }) {
 				t.Errorf("%q: stdin %q and args %q: the prompt goes on stdin only", i.Name, in, a)
 			}
 		} else if !(len(a) >= 2 && last == prompt && a[len(a)-2] == "--") && !(strings.HasPrefix(last, "--") && strings.HasSuffix(last, "="+prompt)) {

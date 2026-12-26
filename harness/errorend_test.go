@@ -22,10 +22,10 @@ func TestErrorEnd(t *testing.T) {
 			"unexpected status 401 Unauthorized: Your authentication token has expired. Please sign in again., url: http://127.0.0.1:47409/v1/responses"},
 		{"codex", `{"type":"error","message":"Reconnecting... waiting for network (Connection failed: error sending request)"}`, ""},
 		{"codex", `{"type":"thread.started","thread_id":"01a25203-3dc5-7620-918f-e69d4bec0caa"}`, ""},
-		// agy 1.5.25, 2026-12-07, no login.
-		{"agy", `{"conversation_id":"","status":"ERROR","response":"","error":"authentication failed or timed out","duration_seconds":0,"num_turns":0,"usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0},"finished_reason":"error"}`,
+		// agy 1.6.0, 2026-12-17, no login.
+		{"agy", `{"event":"result","result":{"conversation_id":"","status":"ERROR","response":"","error":"authentication failed or timed out","duration_seconds":0,"num_turns":0,"usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0},"finished_reason":"error"}}`,
 			"authentication failed or timed out"},
-		{"agy", `{"conversation_id":"c1","status":"SUCCESS","response":"done","error":""}`, ""},
+		{"agy", `{"event":"result","result":{"conversation_id":"c1","status":"SUCCESS","response":"done","error":""}}`, ""},
 		// opencode 2.1.1, 2026-12-07, a 401 from its provider.
 		{"opencode", `{"type":"error","timestamp":1796672377114,"sessionID":"ses_dadfb2feeffevaq2rU1nWLYWB2","error":{"type":"provider.auth","message":"Your authentication token has expired. Please sign in again.","status":401,"response":{"body":"{}"}}}`,
 			"Your authentication token has expired. Please sign in again."},
@@ -33,7 +33,7 @@ func TestErrorEnd(t *testing.T) {
 		// Not JSON, or the field of another type: nothing.
 		{"claude", `Error: not json`, ""},
 		{"codex", `{"type":"turn.failed","error":{"message":42}}`, ""},
-		{"agy", `{"status":"ERROR","error":"   "}`, ""},
+		{"agy", `{"event":"result","result":{"status":"ERROR","error":"   "}}`, ""},
 	} {
 		h, _ := Get(c.harness)
 		end := h.Info().ErrorEnd

@@ -2,6 +2,7 @@ package harness
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"strings"
@@ -40,11 +41,10 @@ func (agy) Info() Info {
 		// Only its own Google login on the turn's machine, or a Gemini API
 		// key set in Settings (APIKey).
 		// It speaks the Gemini format only, so OpenRouter cannot serve it.
-		// --output-format json prints one object; an error end has status
-		// ERROR and why in error, while its stderr starts with a sign-in URL
-		// (agy 1.5.25, 2026-12-07, no login: "authentication failed or timed
-		// out").
-		ErrorEnd: &ErrorEnd{When: map[string]any{"status": "ERROR"}, Text: "error"},
+		// --output-format stream-json ends with a result line; an error end
+		// has status ERROR and why in error (agy 1.6.0, 2026-12-17, no login:
+		// "authentication failed or timed out").
+		ErrorEnd: &ErrorEnd{When: map[string]any{"result.status": "ERROR"}, Text: "result.error"},
 		Access: []Access{
 			// The names agy models listed on its own login (agy 1.6.1,
 			// 2026-12-20, macOS 13, the account then in the Keychain):
@@ -298,24 +298,40 @@ func (agy) OwnInstructions([]string, string) string { return "agy_no_instruction
 // with a marker in each, read back from the request).
 func (agy) Native(_ *os.Root, name string) bool { return name == "AGENTS.md" || name == "GEMINI.md" }
 
-// ResumeID is the conversation_id of the one JSON object --output-format json
-// prints when the turn ends, with its status.
+// ResumeID is the conversation_id of the result line --output-format
+// stream-json prints when the turn ends, with its status.
 func (agy) ResumeID(line []byte, current string) string {
-	if v, ok := decodeLine(line); ok && v.Status != "" && resumeIDShape.MatchString(v.ConversationID) {
-		return v.ConversationID
+	var v struct {
+		Result struct {
+			ConversationID string `json:"conversation_id"`
+			Status         string `json:"status"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(line, &v) == nil && v.Result.Status != "" && resumeIDShape.MatchString(v.Result.ConversationID) {
+		return v.Result.ConversationID
 	}
 	return current
 }
 
-// Refuse: nothing.
-func (agy) Refuse(Turn) string { return "" }
+// agyPromptMax bounds a turn's prompt, in bytes. agy cuts a user message at
+// 192,000 bytes, its own wrapper of about 420 included, and still exits 0
+// (agy 1.6.0, 2026-12-17), so a longer prompt would lose its end unseen.
+const agyPromptMax = 190_000
+
+// Refuse: a prompt agy would cut (agyPromptMax).
+func (agy) Refuse(t Turn) string {
+	if n := len(t.Prompt); n > agyPromptMax {
+		return fmt.Sprintf("the prompt is %d bytes, with any earlier turns AgentBus adds, and an agy turn takes at most %d; send a shorter prompt", n, agyPromptMax)
+	}
+	return ""
+}
 
 // AgySubagentsUnkept is what each agy turn records on its turn.started
 // (Info.AlwaysOff, Unkept).
 const AgySubagentsUnkept = "Antigravity cannot turn its own subagents off, so they stay on."
 
 func (agy) Args(t Turn) []string {
-	a := []string{"--output-format", "json", "--settings", agySettings(t)}
+	a := []string{"--input-format", "stream-json", "--output-format", "stream-json", "--settings", agySettings(t)}
 	// In AgentBus's wall its checks are off:
 	// every tool call is approved, outside the copy too (--dangerously-
 	// skip-permissions, listed in agy --help, 1.5.18, 2026-11-28: re-check
@@ -334,10 +350,18 @@ func (agy) Args(t Turn) []string {
 	if t.Tools != "" && t.ToolsDir != "" {
 		a = append(a, "--add-dir", t.ToolsDir)
 	}
-	// agy takes no argument after its flags (a stray one is an error), so
-	// the prompt is --print's value, joined with "=": it can never be read
-	// as a flag, and -p alone would take the next flag as its prompt.
-	return append(a, "--print="+t.Prompt)
+	return a
+}
+
+// StdinPrompt: the prompt as the one user message agy reads with
+// --input-format stream-json, a JSON object on one line. Not as --print's
+// value: other processes can read an argument, and Linux starts no process
+// with one of 128 KiB or more (#543).
+func (agy) StdinPrompt(t Turn) string {
+	b, _ := json.Marshal(map[string]any{"event": "user", "message": map[string]any{
+		"role": "user", "content": []map[string]string{{"type": "text", "text": t.Prompt}},
+	}})
+	return string(b) + "\n"
 }
 
 // agySettings is the --settings value of a turn: settings.json keys for this
