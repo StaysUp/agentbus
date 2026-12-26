@@ -238,6 +238,9 @@ type ApplyState struct {
 	Pruned    bool                  `json:"pruned,omitempty" doc:"The checkpoints before the turn's end were removed."`
 	Conflicts []queue.ApplyConflict `json:"conflicts,omitempty" doc:"On a refusal: each file in your folder that is neither as it was at the turn's start nor as the turn left it, with why. Nothing was written."`
 	Error     string                `json:"error,omitempty" doc:"Why it was refused or failed."`
+	Reason    string                `json:"reason,omitempty" doc:"On refused or failed: why, one of conflict, folder_missing, not_writable, other_filesystem (a file would cross a mount inside the folder), changes_unavailable, stopped, runner_lost or write_failed. Absent on an apply from a runner before 0.7.3, and on a refusal before the apply began, such as a folder its machine does not know."`
+	Wrote     string                `json:"wrote,omitempty" doc:"On refused or failed: whether the apply wrote any file before it stopped: none (a folder made for a new file may be left, empty), some (files lists them) or unknown (its runner stopped answering). Absent where reason is."`
+	StoppedAt string                `json:"stopped_at,omitempty" doc:"On refused or failed: the path the apply stopped at, when one did: the file that could not be written, or that changed in the folder just before its own write."`
 	Event     string                `json:"event,omitempty" doc:"The id the record gives the apply's outcome, workspace.applied, from the moment it is queued: an apply's route answers 202 naming it, and GET /api/v0/workspaces/{id}/outcome?event= reads it once the apply has run. There it holds the result, the files written, and on a refusal each file that refused it with why."`
 }
 
@@ -693,6 +696,7 @@ func (a *API) applyStateOf(j queue.Job) (ApplyState, error) {
 		st.Turns = nil // an apply from before 0.5 never named them
 	}
 	st.Files, st.Count, st.Truncated, st.Pruned = ap.Files, ap.Count, ap.Truncated, ap.Pruned
+	st.Reason, st.Wrote, st.StoppedAt = ap.Reason, ap.Wrote, ap.StoppedAt
 	for _, c := range ap.Conflicts {
 		st.Conflicts = append(st.Conflicts, queue.ApplyConflict{Path: c.Path, Why: c.Why, Markers: c.Markers})
 	}

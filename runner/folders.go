@@ -30,14 +30,16 @@ import (
 type FolderSide interface {
 	// ApplyJob makes each folder of places as its part of the changeset blob
 	// to holds it, from as the changeset from holds it ("": the copy's base).
-	// conflicts, when not empty, refused it in every folder: nothing was
-	// written. partial: not every file could be put in place, and files are
-	// those that were. Paths are the changesets' own. checkMarkers: a merge
+	// Conflicts, when not empty, refused it in every folder: nothing was
+	// written. Wrote some: not every file could be put in place, and Files are
+	// those that were. err: it failed and wrote no file. Reason says why it
+	// was refused or failed, and StoppedAt the path it stopped at, when one
+	// did. Paths are the changesets' own. checkMarkers: a merge
 	// left conflict markers in the copy (queue.Spec.CheckMarkers), so a file to
 	// write that still holds them is a conflict, never written. left: the
 	// paths an update left as they were (queue.Spec.CheckLeft); a file to
 	// write or remove that the copy still holds so is a conflict too.
-	ApplyJob(ctx context.Context, places []workspace.Place, from, to string, checkMarkers bool, left ...queue.LeftFile) (files []string, conflicts []queue.ApplyConflict, partial bool, err error)
+	ApplyJob(ctx context.Context, places []workspace.Place, from, to string, checkMarkers bool, left ...queue.LeftFile) (queue.ApplyResult, error)
 	// PreviewJob is ApplyJob's dry run, by the same code: what it would
 	// write, each file's diff against the folder now, and the conflicts
 	// that would refuse it. It writes nothing in the folder.
@@ -79,12 +81,8 @@ func (r *Runner) folderWork(ctx context.Context, at *attempt) queue.Finish {
 	ctx, stop := attemptContext(ctx, at)
 	defer stop()
 	sp := at.job.Spec
-	refuse := func(msg string, written []string) queue.Finish {
-		res := queue.Result{Refused: msg, Status: http.StatusConflict}
-		if len(written) > 0 {
-			res.Apply = &queue.ApplyResult{Files: written}
-		}
-		return applyFinish(queue.Failed, queue.ReasonSetup, res)
+	refuse := func(msg string, apply *queue.ApplyResult) queue.Finish {
+		return applyFinish(queue.Failed, queue.ReasonSetup, queue.Result{Refused: msg, Status: http.StatusConflict, Apply: apply})
 	}
 	if r.cfg.FolderSide == nil || sp.Machine != r.cfg.Folders.Machine() {
 		return refuse("this runner is not on the machine of the job's folder", nil)
@@ -143,7 +141,8 @@ func (r *Runner) folderWork(ctx context.Context, at *attempt) queue.Finish {
 		p.Fit(jobs.MaxBody - finishMargin - 1024)
 		return queue.Finish{Status: queue.Finished, Result: mustJSON(queue.Result{Preview: &p})}
 	}
-	files, conflicts, partial, err := r.cfg.FolderSide.ApplyJob(ctx, places, sp.ApplyFrom, sp.ApplyTo, sp.CheckMarkers, sp.CheckLeft...)
+	done, err := r.cfg.FolderSide.ApplyJob(ctx, places, sp.ApplyFrom, sp.ApplyTo, sp.CheckMarkers, sp.CheckLeft...)
+	conflicts := done.Conflicts
 	switch {
 	case len(conflicts) > 0:
 		msg := fmt.Sprintf("apply refused: %d file(s) in your folder changed since the checkpoint", len(conflicts))
@@ -152,17 +151,18 @@ func (r *Runner) folderWork(ctx context.Context, at *attempt) queue.Finish {
 		} else {
 			msg += "; conflicts lists them"
 		}
-		res := queue.Result{Refused: msg, Status: http.StatusConflict, Apply: &queue.ApplyResult{Files: []string{}, Conflicts: conflicts}}
+		res := queue.Result{Refused: msg, Status: http.StatusConflict, Apply: &queue.ApplyResult{Files: []string{}, Conflicts: conflicts,
+			Reason: queue.ApplyConflicted, Wrote: queue.WroteNone}}
 		at.event("workspace.apply_refused", map[string]any{"turn": at.job.Links.AppliesTurn, "conflicts": len(conflicts)})
 		return applyFinish(queue.Failed, queue.ReasonConflict, res)
-	case partial:
-		return refuse(errPartial, files)
+	case done.Wrote == queue.WroteSome:
+		return refuse(errPartial, &done)
 	case err != nil:
-		r.cfg.Logf("the apply of turn %s could not be done: %s", at.job.Links.AppliesTurn, err)
-		return refuse(err.Error()+"; nothing was written", nil)
+		r.cfg.Logf("the apply of turn %s could not be done (%s): %s", at.job.Links.AppliesTurn, done.Reason, err)
+		return refuse(err.Error()+"; no file was written", &done)
 	}
-	at.event("workspace.applied", map[string]any{"turn": at.job.Links.AppliesTurn, "files": len(files)})
-	return applyFinish(queue.Finished, "", queue.Result{Apply: &queue.ApplyResult{Files: files}})
+	at.event("workspace.applied", map[string]any{"turn": at.job.Links.AppliesTurn, "files": len(done.Files)})
+	return applyFinish(queue.Finished, "", queue.Result{Apply: &queue.ApplyResult{Files: done.Files}})
 }
 
 // browseWork does a folder list or make job of this machine: its folder (and

@@ -31,6 +31,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -84,6 +85,7 @@ type Taken struct {
 var (
 	ErrUnknown   = errors.New("this machine does not hold the folder")
 	ErrNotFolder = errors.New("the folder is not an existing directory")
+	ErrNoAccess  = errors.New("the folder cannot be opened: permission denied")
 	ErrTooMany   = errors.New("the folder has more files than a snapshot holds")
 	ErrChanged   = errors.New("the folder changed while its snapshot was taken; send the turn again")
 )
@@ -109,9 +111,18 @@ func (c *Connector) path(ref string) (string, error) {
 		}
 	}
 	if fi, err := os.Stat(p); err != nil || !fi.IsDir() {
-		return "", ErrNotFolder
+		return "", notOpened(err)
 	}
 	return p, nil
+}
+
+// notOpened is why a folder could not be opened, in fixed wording: err itself
+// names its path on this machine.
+func notOpened(err error) error {
+	if errors.Is(err, fs.ErrPermission) {
+		return ErrNoAccess
+	}
+	return ErrNotFolder
 }
 
 // Snapshot takes a snapshot of the folder ref: every file hashed (but one
@@ -381,6 +392,65 @@ type Applied struct {
 	// Refused, with ErrPartial: the file that stopped the apply part way,
 	// found changed just before its own write (Files were written before it).
 	Refused *ConflictFile `json:"refused,omitempty"`
+	// Reason and StoppedAt, with ErrPartial: why the apply stopped
+	// (queue.ApplyReason words) and the path it stopped at, when one did.
+	Reason    string `json:"reason,omitempty"`
+	StoppedAt string `json:"stopped_at,omitempty"`
+}
+
+// WriteError ends an apply that could not put its first file in place, or
+// could not stage its files: no file was written, though a folder made for
+// one may be left. Reason says why, from the
+// error's type (reasonOf); Path is the file it stopped at, when one did.
+type WriteError struct {
+	Reason string
+	Path   string
+}
+
+func (e *WriteError) Error() string { return "connector: the folder cannot be written" }
+
+// reasonOf is why err stopped an apply, as one queue.ApplyReason word, from
+// its type only. dir, when set, is the folder written: a file found missing
+// while the folder itself is gone is the folder missing.
+func reasonOf(dir string, err error) string {
+	var cf *Conflict
+	var we *WriteError
+	switch {
+	case err == nil:
+		return ""
+	case errors.As(err, &cf):
+		return queue.ApplyConflicted
+	case errors.As(err, &we):
+		return we.Reason
+	case errors.Is(err, ErrStopped), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return queue.ApplyStopped
+	case errors.Is(err, ErrChangeset), errors.Is(err, ErrTruncated):
+		return queue.ApplyChangesUnavailable
+	case errors.Is(err, ErrUnknown), errors.Is(err, ErrNotFolder):
+		return queue.ApplyFolderMissing
+	case errors.Is(err, syscall.EXDEV):
+		return queue.ApplyOtherFilesystem
+	case errors.Is(err, ErrNoAccess), errors.Is(err, fs.ErrPermission), errors.Is(err, syscall.EROFS):
+		return queue.ApplyNotWritable
+	}
+	if dir != "" && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)) {
+		if fi, serr := os.Stat(dir); serr != nil || !fi.IsDir() {
+			return queue.ApplyFolderMissing
+		}
+	}
+	return queue.ApplyWriteFailed
+}
+
+// stageError is why the file rel could not be staged for the folder dir: a
+// stop, or changes that cannot be read, as they are; any other failure is one
+// to write, a *WriteError naming rel.
+func stageError(dir, rel string, err error) error {
+	switch reason := reasonOf(dir, err); reason {
+	case queue.ApplyStopped, queue.ApplyChangesUnavailable:
+		return err
+	default:
+		return &WriteError{Reason: reason, Path: rel}
+	}
 }
 
 // Conflict refuses an apply: these files of the folder are neither as the
@@ -434,6 +504,9 @@ var (
 	ErrTruncated = errors.New("the copy had more files than a checkpoint holds, so its changes cannot be applied")
 	ErrChangeset = errors.New("the turn's changes could not be read from the control plane's store")
 	ErrPartial   = errors.New("the changes could not all be written to your folder; files lists those that were")
+	// ErrStopped: the apply was stopped as it began to put files in place,
+	// before the first was.
+	ErrStopped = errors.New("connector: the apply was stopped")
 )
 
 // MaxChangeset bounds a changeset blob.
@@ -520,17 +593,34 @@ func (c *Connector) ApplyPlaces(ctx context.Context, places []workspace.Place, f
 		if done.Refused != nil {
 			out.Refused = &ConflictFile{p.Prefix() + done.Refused.Path, done.Refused.Why}
 		}
+		out.Reason = done.Reason
+		if done.StoppedAt != "" {
+			out.StoppedAt = p.Prefix() + done.StoppedAt
+		}
 		if err != nil {
 			sort.Strings(out.Files)
-			if len(out.Files) > 0 && !errors.Is(err, ErrPartial) {
-				// An earlier folder was written: say so, as a partial apply.
-				return out, ErrPartial
-			}
 			var cf *Conflict
 			if errors.As(err, &cf) {
 				for i := range cf.Files {
 					cf.Files[i].Path = p.Prefix() + cf.Files[i].Path
 				}
+			}
+			var we *WriteError
+			if errors.As(err, &we) && we.Path != "" {
+				we.Path = p.Prefix() + we.Path
+			}
+			if len(out.Files) > 0 && !errors.Is(err, ErrPartial) {
+				// An earlier folder was written: say so, as a partial apply,
+				// with why this one stopped.
+				out.Reason = reasonOf("", err)
+				switch {
+				case cf != nil && len(cf.Files) > 0:
+					out.Refused = &cf.Files[0]
+					out.StoppedAt = cf.Files[0].Path
+				case we != nil:
+					out.StoppedAt = we.Path
+				}
+				return out, ErrPartial
 			}
 			return out, err
 		}
@@ -755,7 +845,7 @@ func (c *Connector) applyDir(ctx context.Context, dir string, csFrom, csTo *work
 	// it can take a write outside it.
 	rt, err := os.OpenRoot(dir)
 	if err != nil {
-		return Applied{}, none, ErrNotFolder
+		return Applied{}, none, notOpened(err)
 	}
 	defer rt.Close()
 	type op struct {
@@ -949,7 +1039,7 @@ func (c *Connector) applyDir(ctx context.Context, dir string, csFrom, csTo *work
 		}
 		if !staged {
 			if err := rt.Mkdir(stage, 0o700); err != nil {
-				return Applied{}, none, errors.New("connector: the folder cannot be written")
+				return Applied{}, none, &WriteError{Reason: reasonOf(dir, err)}
 			}
 			staged = true
 		}
@@ -960,7 +1050,7 @@ func (c *Connector) applyDir(ctx context.Context, dir string, csFrom, csTo *work
 			// the apply does not list, must not change (#215).
 			why, err := stageOwn(rt, name, o.staged, *o.to)
 			if err != nil {
-				return Applied{}, none, err
+				return Applied{}, none, stageError(dir, o.rel, err)
 			}
 			if why != "" {
 				conflict.Files = append(conflict.Files, ConflictFile{o.rel, why})
@@ -968,7 +1058,7 @@ func (c *Connector) applyDir(ctx context.Context, dir string, csFrom, csTo *work
 			continue
 		}
 		if err := c.stageFile(ctx, rt, src, o.staged, *o.to); err != nil {
-			return Applied{}, none, err
+			return Applied{}, none, stageError(dir, o.rel, err)
 		}
 	}
 	if len(conflict.Files) > 0 {
@@ -1012,10 +1102,21 @@ func (c *Connector) applyDir(ctx context.Context, dir string, csFrom, csTo *work
 	// is written.
 	again.files()
 	out := Applied{Files: []string{}}
-	// A stop once files are in place ends the apply part way: ErrPartial,
-	// with the files written, as any other failure then.
-	fail := func() (Applied, queue.PreviewResult, error) {
+	// A failure, or a stop, once files are in place ends the apply part way:
+	// ErrPartial, with the files written, why (cause's reasonOf) and the
+	// path it stopped at. One before the first file is in place wrote
+	// nothing: a stop answers ErrStopped, and a failure a *WriteError, never
+	// ErrPartial with no files.
+	fail := func(cause error, rel string) (Applied, queue.PreviewResult, error) {
+		reason := reasonOf(dir, cause)
+		if len(out.Files) == 0 {
+			if reason == queue.ApplyStopped {
+				return Applied{}, none, ErrStopped
+			}
+			return Applied{}, none, &WriteError{Reason: reason, Path: rel}
+		}
 		sort.Strings(out.Files)
+		out.Reason, out.StoppedAt = reason, rel
 		return out, none, ErrPartial
 	}
 	// The rule of this last look: once the removals are done, nothing at a
@@ -1038,15 +1139,17 @@ func (c *Connector) applyDir(ctx context.Context, dir string, csFrom, csTo *work
 			return Applied{}, none, &Conflict{Files: []ConflictFile{{o.rel, why}}}
 		}
 		out.Refused = &ConflictFile{o.rel, why}
-		return fail()
+		sort.Strings(out.Files)
+		out.Reason, out.StoppedAt = queue.ApplyConflicted, o.rel
+		return out, none, ErrPartial
 	}
 	for i := len(ops) - 1; i >= 0; i-- {
 		o := ops[i]
 		if o.to != nil {
 			continue
 		}
-		if ctx.Err() != nil {
-			return fail()
+		if err := ctx.Err(); err != nil {
+			return fail(err, "")
 		}
 		if beforeWrite != nil {
 			beforeWrite(o.rel)
@@ -1060,7 +1163,7 @@ func (c *Connector) applyDir(ctx context.Context, dir string, csFrom, csTo *work
 		}
 		name := filepath.FromSlash(o.rel)
 		if err := rt.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fail()
+			return fail(err, o.rel)
 		}
 		out.Files = append(out.Files, o.rel)
 	}
@@ -1077,8 +1180,8 @@ func (c *Connector) applyDir(ctx context.Context, dir string, csFrom, csTo *work
 		if o.to == nil {
 			continue
 		}
-		if ctx.Err() != nil {
-			return fail()
+		if err := ctx.Err(); err != nil {
+			return fail(err, "")
 		}
 		if beforeWrite != nil {
 			beforeWrite(o.rel)
@@ -1101,7 +1204,7 @@ func (c *Connector) applyDir(ctx context.Context, dir string, csFrom, csTo *work
 				return refuse(o, why)
 			}
 			if err != nil {
-				return fail()
+				return fail(err, o.rel)
 			}
 			out.Files = append(out.Files, o.rel)
 			if placed != nil {
@@ -1117,7 +1220,7 @@ func (c *Connector) applyDir(ctx context.Context, dir string, csFrom, csTo *work
 			err = placeStaged(rt, o.staged, name)
 		}
 		if err != nil {
-			return fail()
+			return fail(err, o.rel)
 		}
 		out.Files = append(out.Files, o.rel)
 		if placed != nil {
@@ -1270,6 +1373,9 @@ func (c *Connector) changeset(ctx context.Context, h string) (*workspace.Changes
 	}
 	b, err := blobs.ReadAll(ctx, src, h, MaxChangeset)
 	if err != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		return nil, ErrChangeset
 	}
 	var cs workspace.Changeset
@@ -1323,7 +1429,7 @@ func stageOwn(rt *os.Root, name, tmp string, f workspace.File) (string, error) {
 	}
 	out, err := rt.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return "", errors.New("connector: the folder cannot be written")
+		return "", err
 	}
 	if stagedHook != nil {
 		stagedHook(out.Name())
@@ -1337,7 +1443,7 @@ func stageOwn(rt *os.Root, name, tmp string, f workspace.File) (string, error) {
 		err = cerr
 	}
 	if err != nil {
-		return "", errors.New("connector: the folder cannot be written")
+		return "", err
 	}
 	if hex.EncodeToString(h.Sum(nil)) != f.Hash {
 		_ = rt.Remove(tmp)
@@ -1348,7 +1454,7 @@ func stageOwn(rt *os.Root, name, tmp string, f workspace.File) (string, error) {
 		return WhyLinked, nil
 	}
 	if err := rt.Chmod(tmp, f.Mode.Perm()); err != nil {
-		return "", errors.New("connector: the folder cannot be written")
+		return "", err
 	}
 	return "", nil
 }
@@ -1375,6 +1481,9 @@ func (c *Connector) stageFile(ctx context.Context, rt *os.Root, src blobs.Local,
 	if f.Mode&fs.ModeSymlink != 0 {
 		b, err := blobs.ReadAll(ctx, src, f.Hash, 64<<10)
 		if err != nil {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			return ErrChangeset
 		}
 		target, ok := workspace.LinkTarget(b)
@@ -1384,17 +1493,20 @@ func (c *Connector) stageFile(ctx context.Context, rt *os.Root, src blobs.Local,
 		return rt.Symlink(target, tmp)
 	}
 	if err := src.Fetch(ctx, []string{f.Hash}); err != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		return ErrChangeset
 	}
 	p := c.Store.Path(f.Hash)
 	// A clone of the blob where the disk has them: no bytes copied.
 	if !cloneInto(rt, tmp, p) {
 		if err := copyInto(rt, tmp, p, f.Mode.Perm()); err != nil {
-			return errors.New("connector: the folder cannot be written")
+			return err
 		}
 	}
 	if err := rt.Chmod(tmp, f.Mode.Perm()); err != nil { // the umask narrowed it
-		return errors.New("connector: the folder cannot be written")
+		return err
 	}
 	got, _, ok, err := hashIn(rt, tmp)
 	if err != nil || !ok || got != f.Hash {
@@ -1610,20 +1722,29 @@ func (j Jobs) PreviewJob(ctx context.Context, places []workspace.Place, from, to
 	return j.PreviewPlaces(ctx, places, from, to, checkMarkers, left...)
 }
 
-// ApplyJob is Apply, for an apply job: the files written, or the conflicts
-// that refused it; partial when not all files could be put in place.
-func (j Jobs) ApplyJob(ctx context.Context, places []workspace.Place, from, to string, checkMarkers bool, left ...queue.LeftFile) (files []string, conflicts []queue.ApplyConflict, partial bool, err error) {
+// ApplyJob is Apply, for an apply job (runner.FolderSide): the files
+// written; or the conflicts that refused it; or, partial, the files written
+// before it stopped with Wrote some; or err, nothing written. A refusal or a
+// failure says why in Reason, and the path it stopped at, when one did.
+func (j Jobs) ApplyJob(ctx context.Context, places []workspace.Place, from, to string, checkMarkers bool, left ...queue.LeftFile) (queue.ApplyResult, error) {
 	done, err := j.ApplyPlaces(ctx, places, from, to, checkMarkers, left...)
 	var cf *Conflict
+	var we *WriteError
 	switch {
+	case err == nil:
+		return queue.ApplyResult{Files: done.Files}, nil
 	case errors.As(err, &cf):
 		out := make([]queue.ApplyConflict, len(cf.Files))
 		for i, x := range cf.Files {
 			out[i] = queue.ApplyConflict{Path: x.Path, Why: x.Why, Markers: x.Why == WhyMarkers || x.Why == WhyLeft}
 		}
-		return nil, out, false, nil
+		return queue.ApplyResult{Files: []string{}, Conflicts: out, Reason: queue.ApplyConflicted, Wrote: queue.WroteNone}, nil
 	case errors.Is(err, ErrPartial):
-		return done.Files, nil, true, nil
+		return queue.ApplyResult{Files: done.Files, Reason: done.Reason, Wrote: queue.WroteSome, StoppedAt: done.StoppedAt}, nil
 	}
-	return done.Files, nil, false, err
+	res := queue.ApplyResult{Files: []string{}, Reason: reasonOf("", err), Wrote: queue.WroteNone}
+	if errors.As(err, &we) {
+		res.StoppedAt = we.Path
+	}
+	return res, err
 }

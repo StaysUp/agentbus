@@ -124,7 +124,9 @@ func TestRunnerIdentityBeforeStart(t *testing.T) {
 	}
 	raw, err := json.Marshal(event.Event{ID: "before-start", Kind: event.ModelRequested,
 		Session: taken.Job.Session, Turn: taken.Job.Turn, AgentID: "a_sender",
-		Origin: &event.Origin{Kind: event.OriginAsked, Session: "other-session", Turn: "other-turn"}})
+		Origin: &event.Origin{Kind: event.OriginAsked, Session: "other-session", Turn: "other-turn"},
+		// An apply's outcome is control's to record (AppliedOf), never a runner's.
+		Applied: &event.Applied{Result: "applied", Reason: "a runner's own text", Wrote: "more of it"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,6 +146,9 @@ func TestRunnerIdentityBeforeStart(t *testing.T) {
 	if e.From == nil || e.From.Kind != event.CallerPerson || string(e.From.ID) != st.Owner() ||
 		e.To != "a_target" || e.AgentID != "a_target" || e.Origin != nil || e.For == nil || string(e.For.ID) != st.Owner() {
 		t.Fatalf("identity before start: from=%+v to=%s for=%+v agent=%s origin=%+v", e.From, e.To, e.For, e.AgentID, e.Origin)
+	}
+	if e.Applied != nil {
+		t.Fatalf("a runner's event kept an apply's outcome: %+v", e.Applied)
 	}
 }
 

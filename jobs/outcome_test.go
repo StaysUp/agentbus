@@ -752,3 +752,51 @@ func TestMadeWorkspaceNeedsEveryReference(t *testing.T) {
 		t.Fatal("made with no folder")
 	}
 }
+
+// An apply's record says why it was refused and whether it wrote any file,
+// as its runner sent them; for an apply whose runner stopped answering,
+// control cannot tell what it wrote: runner_lost, wrote unknown (#438). A
+// finished apply carries neither.
+func TestAppliedOfSaysWhyAndWhatItWrote(t *testing.T) {
+	links := queue.Links{AppliesTurn: "t_0123456789abcdef"}
+	partial := mustJSON(queue.Result{Refused: "x", Apply: &queue.ApplyResult{Files: []string{"a.txt"},
+		Reason: queue.ApplyNotWritable, Wrote: queue.WroteSome, StoppedAt: "sub/b.txt"}})
+	a := AppliedOf(queue.Job{State: queue.Failed, Reason: queue.ReasonSetup, Links: links}, mustRead(t, partial))
+	if a.Result != "refused" || a.Reason != queue.ApplyNotWritable || a.Wrote != queue.WroteSome || a.StoppedAt != "sub/b.txt" {
+		t.Errorf("a partial apply: %+v", a)
+	}
+	a = AppliedOf(queue.Job{State: queue.Failed, Reason: queue.ReasonRunnerLost, Links: links}, queue.Result{})
+	if a.Result != "failed" || a.Reason != queue.ApplyRunnerLost || a.Wrote != queue.WroteUnknown {
+		t.Errorf("a lost runner's apply: %+v", a)
+	}
+	done := mustJSON(queue.Result{Apply: &queue.ApplyResult{Files: []string{"a.txt"}, Reason: "stale", Wrote: "stale"}})
+	a = AppliedOf(queue.Job{State: queue.Finished, Links: links}, mustRead(t, done))
+	if a.Result != "applied" || a.Reason != "" || a.Wrote != "" || a.StoppedAt != "" {
+		t.Errorf("a finished apply: %+v", a)
+	}
+}
+
+// reason and wrote are kept from redaction as AgentBus's own words
+// (event.OwnKeys), so control records only the words it knows: anything else
+// a runner sends there never reaches the record.
+func TestAppliedOfRecordsOnlyKnownWords(t *testing.T) {
+	const secret = "sk-ant-api03-not-a-word"
+	job := queue.Job{State: queue.Failed, Reason: queue.ReasonSetup, Links: queue.Links{AppliesTurn: "t_0123456789abcdef"}}
+	a := AppliedOf(job, queue.Result{Apply: &queue.ApplyResult{Reason: secret, Wrote: secret}})
+	if a.Reason != queue.ApplyWriteFailed || a.Wrote != queue.WroteUnknown {
+		t.Errorf("words control does not know: reason %q, wrote %q", a.Reason, a.Wrote)
+	}
+	// A runner from before these words sends neither, and the record has neither.
+	if a := AppliedOf(job, queue.Result{Apply: &queue.ApplyResult{}}); a.Reason != "" || a.Wrote != "" {
+		t.Errorf("a runner before 0.7.3: reason %q, wrote %q", a.Reason, a.Wrote)
+	}
+}
+
+func mustRead(t *testing.T, raw json.RawMessage) queue.Result {
+	t.Helper()
+	res, err := queue.ReadResult(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}

@@ -380,6 +380,9 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 		e.KeyID, e.KeyName = j.Links.KeyID, j.Links.KeyName
 		// And the key the turn acts with, its agent's.
 		e.AgentKeyID = j.Spec.AgentKey
+		// What an apply did is control's to record (AppliedOf), and redaction
+		// leaves its fixed words as they are: never what the runner sent.
+		e.Applied = nil
 		// The turn's policy, from its job (PolicyOf), never the runner's.
 		e.Policy = PolicyOf(j).Mode
 		// A call is priced by control at API prices, a call on the tool's

@@ -380,7 +380,8 @@ func TestApplyRefusesMergeMarkers(t *testing.T) {
 	if err != nil || len(p.Conflicts) != 1 || p.Conflicts[0].Path != "renamed.txt" || p.Conflicts[0].Why != WhyMarkers || !p.Conflicts[0].Markers {
 		t.Fatalf("preview with markers: conflicts %+v err %v, want renamed.txt %q", p.Conflicts, err, WhyMarkers)
 	}
-	_, conflicts, _, err := j.ApplyJob(context.Background(), []workspace.Place{{Ref: ref}}, "", marked, true)
+	res, err := j.ApplyJob(context.Background(), []workspace.Place{{Ref: ref}}, "", marked, true)
+	conflicts := res.Conflicts
 	if err != nil || len(conflicts) != 1 || conflicts[0].Path != "renamed.txt" || !conflicts[0].Markers {
 		t.Fatalf("apply with markers: conflicts %+v err %v, want renamed.txt refused", conflicts, err)
 	}
@@ -393,7 +394,8 @@ func TestApplyRefusesMergeMarkers(t *testing.T) {
 		{Path: "renamed.txt", Now: fileOf("OURS\nTHEIRS\n", 0o644)},
 		{Path: "doc.md", Base: base["doc.md"], Now: fileOf(gits, 0o644)},
 	}}, map[string]string{"r": "OURS\nTHEIRS\n", "g": gits})
-	files, conflicts, _, err := j.ApplyJob(context.Background(), []workspace.Place{{Ref: ref}}, "", resolved, true)
+	res, err = j.ApplyJob(context.Background(), []workspace.Place{{Ref: ref}}, "", resolved, true)
+	files, conflicts := res.Files, res.Conflicts
 	if err != nil || len(conflicts) != 0 || len(files) != 3 {
 		t.Fatalf("apply once resolved: files %v conflicts %+v err %v", files, conflicts, err)
 	}
@@ -411,7 +413,8 @@ func TestApplyLargeFileReadForMarkers(t *testing.T) {
 	cs := putChangeset(t, c, workspace.Changeset{Space: "job_1", Checkpoint: "b", Files: []workspace.FileChange{
 		{Path: "big.txt", Now: fileOf(big, 0o644)},
 	}}, map[string]string{"b": big})
-	files, conflicts, _, err := Jobs{Connector: c}.ApplyJob(context.Background(), []workspace.Place{{Ref: ref}}, "", cs, true)
+	res, err := Jobs{Connector: c}.ApplyJob(context.Background(), []workspace.Place{{Ref: ref}}, "", cs, true)
+	files, conflicts := res.Files, res.Conflicts
 	if err != nil || len(conflicts) != 0 || len(files) != 1 {
 		t.Fatalf("apply of a 65 MiB file: files %v conflicts %+v err %v", files, conflicts, err)
 	}
@@ -427,7 +430,8 @@ func TestApplyWithoutMergeIgnoresMarkers(t *testing.T) {
 	cs := putChangeset(t, c, workspace.Changeset{Space: "job_1", Checkpoint: "g", Files: []workspace.FileChange{
 		{Path: "guide.md", Now: fileOf(guide, 0o644)},
 	}}, map[string]string{"g": guide})
-	files, conflicts, _, err := Jobs{Connector: c}.ApplyJob(context.Background(), []workspace.Place{{Ref: ref}}, "", cs, false)
+	res, err := Jobs{Connector: c}.ApplyJob(context.Background(), []workspace.Place{{Ref: ref}}, "", cs, false)
+	files, conflicts := res.Files, res.Conflicts
 	if err != nil || len(conflicts) != 0 || len(files) != 1 {
 		t.Fatalf("apply of a guide with no merge pending: files %v conflicts %+v err %v", files, conflicts, err)
 	}
@@ -463,7 +467,8 @@ func TestApplyRefusesWhatAnUpdateLeft(t *testing.T) {
 		p.Conflicts[0].Why != WhyLeft || p.Conflicts[1].Why != WhyLeft || !p.Conflicts[0].Markers {
 		t.Fatalf("preview: conflicts %+v err %v, want a.txt and cache, %q", p.Conflicts, err, WhyLeft)
 	}
-	_, conflicts, _, err := j.ApplyJob(context.Background(), places, "", asLeft, true, left...)
+	res, err := j.ApplyJob(context.Background(), places, "", asLeft, true, left...)
+	conflicts := res.Conflicts
 	if err != nil || len(conflicts) != 2 || conflicts[0].Path != "a.txt" || conflicts[1].Path != "cache" || !conflicts[1].Markers || conflicts[1].Why != WhyLeft {
 		t.Fatalf("apply: conflicts %+v err %v, want a.txt and cache refused", conflicts, err)
 	}
@@ -478,8 +483,8 @@ func TestApplyRefusesWhatAnUpdateLeft(t *testing.T) {
 		{Path: "b.txt", Base: base["b.txt"], Now: fileOf("B\n", 0o644)},
 		{Path: "gone.txt", Base: base["gone.txt"]},
 	}}, map[string]string{"c": "one\ncombined\n", "a": "the agent's\n", "b": "B\n"})
-	if _, conflicts, _, err := j.ApplyJob(context.Background(), places, "", resolved, true, left...); err != nil || len(conflicts) != 0 {
-		t.Fatalf("apply once the agent changed them: conflicts %+v err %v", conflicts, err)
+	if res, err := j.ApplyJob(context.Background(), places, "", resolved, true, left...); err != nil || len(res.Conflicts) != 0 {
+		t.Fatalf("apply once the agent changed them: conflicts %+v err %v", res.Conflicts, err)
 	}
 	if text(t, filepath.Join(folder, "cache")) != "the agent's\n" || text(t, filepath.Join(folder, "a.txt")) != "one\ncombined\n" ||
 		text(t, filepath.Join(folder, "b.txt")) != "B\n" || text(t, filepath.Join(folder, "gone.txt")) != "<missing>" {
