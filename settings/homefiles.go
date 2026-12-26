@@ -45,6 +45,17 @@ var signInFiles = map[string]string{
 	".gemini/oauth_creds.json":                        "the Gemini CLI's sign-in",
 }
 
+// SignInFiles is every vendor sign-in path under the home, written x, and
+// what it is: a copy, for a runner that knows a sign-in by its file too
+// (homefiles.CopyGrants).
+func SignInFiles() map[string]string {
+	out := make(map[string]string, len(signInFiles))
+	for p, what := range signInFiles {
+		out[p] = what
+	}
+	return out
+}
+
 // SignInFile says what vendor sign-in path is, when it is one: a path under
 // the home written ~/x, or x alone. "" when it is not one. A folder that
 // holds one is not one: its sign-in is left out when it is copied.

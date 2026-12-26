@@ -2063,7 +2063,7 @@ func (e *Engine) copyHomeFiles(p settings.Policy, session string, inOwnHome bool
 		}
 		return ""
 	}
-	if err := homefiles.CopyGrantsOutside(home, e.grantsRecord(session), e.UserHome(), p.HomeFiles, settings.SignInFile, leaveOut); err != nil {
+	if err := homefiles.CopyGrantsOutside(home, e.grantsRecord(session), e.UserHome(), p.HomeFiles, settings.SignInFiles(), leaveOut); err != nil {
 		return err.Error()
 	}
 	return ""

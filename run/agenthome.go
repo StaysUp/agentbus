@@ -431,7 +431,7 @@ func (e *Engine) setUpAgentHome(agent ids.AgentID, realHome string, h harness.Ha
 		out = setEnv(out, []string{i.ConfigEnv + "=" + filepath.Join(login.path(), i.ConfigDir)})
 	}
 	if moved {
-		if err := homefiles.CopyGrantsOutside(dir, e.agentHomeRecord(agent), e.UserHome(), homeFiles, settings.SignInFile, harness.InConfig); err != nil {
+		if err := homefiles.CopyGrantsOutside(dir, e.agentHomeRecord(agent), e.UserHome(), homeFiles, settings.SignInFiles(), harness.InConfig); err != nil {
 			if login.name != "" {
 				login.remove()
 			}

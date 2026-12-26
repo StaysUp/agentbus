@@ -208,7 +208,7 @@ func TestAgentHomeGrantsLeaveOutConfigAtEveryDepth(t *testing.T) {
 		grants = append(grants, "~/.CONFIG/", "~/.CLAUDE/settings.json")
 	}
 	err := homefiles.CopyGrantsOutside(home, filepath.Join(t.TempDir(), "record"), user,
-		grants, func(string) string { return "" }, harness.InConfig)
+		grants, nil, harness.InConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +229,7 @@ func TestAgentHomeLeftOutGrantNeedNotExist(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := homefiles.CopyGrantsOutside(home, filepath.Join(t.TempDir(), "record"), user,
-		[]string{"~/.claude/settings.json", "~/.gitconfig"}, func(string) string { return "" }, harness.InConfig)
+		[]string{"~/.claude/settings.json", "~/.gitconfig"}, nil, harness.InConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
