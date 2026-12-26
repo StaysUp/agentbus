@@ -99,6 +99,10 @@ func TestPackageLayers(t *testing.T) {
 		// of the module: the queue, the runner side and replay write or read
 		// it, and the folder side must not reach the record through it.
 		{[]string{"notice"}, anything},
+		// schedule, the one reader of every and cron, uses nothing of the
+		// module: the queue's timers are due by it and packages checks a
+		// program's file with it, and packages may not use the queue.
+		{[]string{"schedule"}, anything},
 		// credentials, where control's gateway gets a credential, uses
 		// nothing of the module but redact, clock and tokenshape: the
 		// redactor learns each secret it keeps, so the secret is hidden in

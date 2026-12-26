@@ -11,7 +11,7 @@
 //
 // One check (Parse, and CheckFile for a file of the registry) serves the API's routes, the loader of the
 // built-ins and the registry's CI (agentbus packages check). It knows the
-// agent, integration and policy kinds: program is refused by name.
+// agent, integration, policy and program (program.go) kinds.
 //
 // The policy presets (read_only, builder, poster, organiser)
 // are the one exception to the registry: the framework carries them itself
@@ -48,7 +48,7 @@ const MaxTitle = 100
 // role is its spec's description, bounded by agents.MaxDescription.
 const MaxDescription = 16 << 10
 
-// The kinds a package may be. KindProgram is refused by the check.
+// The kinds a package may be.
 const (
 	KindAgent       = "agent"
 	KindIntegration = "integration"
@@ -86,14 +86,14 @@ const SourceFramework = "framework"
 // Package is one package. Source is set by control, never by its writer.
 type Package struct {
 	Package     string         `json:"package" doc:"The package's name: a lowercase letter, then up to 63 lowercase letters, digits and underscores. Unique within its kind. The file name in the registry repository, such as agents/founder.yaml."`
-	Kind        string         `json:"kind" doc:"What adding it creates: agent (POST /api/v0/agents) or integration (POST /api/v0/integrations); policy is a key's or an agent's rules, which nothing reads yet (a later release makes keys from it). program is a kind of a later release, refused by the check today."`
+	Kind        string         `json:"kind" doc:"What adding it creates: agent (POST /api/v0/agents) or integration (POST /api/v0/integrations); policy is a key's or an agent's rules, which nothing reads yet (a later release makes keys from it). program is triggers and the turns they start: this release checks one and plans it (POST /api/v0/programs with dry_run), and adds none yet."`
 	Version     int            `json:"version" doc:"A whole number from 1, one up per change of the package."`
 	Title       string         `json:"title" doc:"What a person calls it, such as Founder: 1 to 100 bytes on one line."`
 	Description string         `json:"description" doc:"What the package is for: a first line, then optionally a blank line and more. At most 16 KiB. Lists show the first line."`
 	Inputs      *Inputs        `json:"inputs,omitempty" doc:"What the caller may or must give when adding it, as with on the create call: a JSON Schema object of string properties. Absent: it takes none."`
 	Uses        []string       `json:"uses,omitempty" doc:"Other things it expects, each as kind/name, such as program/start_agent. Facts for the person: nothing is added or granted by them."`
-	Needs       *Needs         `json:"needs,omitempty" doc:"For an agent or an integration: what it needs to work. secret (an integration's) and runner each say how a person meets them, and policy (an agent's) is the lines an agent made from the package gets on its key. An unmet need stops no add. Another field is refused."`
-	Spec        map[string]any `json:"spec" doc:"The body of its kind's create request. For an agent: name, description (the agent's role), harness, access, model and mode, each a string or $inputs.<name>, which the input's value takes the place of. For an integration: name (the package's own), title, mcp (endpoint, headers, tools: each tool's name with its kind, tool:read, tool:send or tool:delete; repository; auth), http (endpoint, auth, user, paths) and git (endpoint, user), each value as it is: it takes no inputs, so its addresses are the package's. For a policy: allow, forbid and budget, each rule an action (a level, an operation's name or tool:<level>) with optionally on (a resource, Type::name) and except, where on and an except entry may be $inputs.<name>. No other expression, and no field that could hold a secret: key_env too is the caller's to send, and an integration's secret is set in control's store."`
+	Needs       *Needs         `json:"needs,omitempty" doc:"For an agent, an integration or a program: what it needs to work. secret (an integration's) and runner each say how a person meets them, policy (an agent's) is the lines an agent made from the package gets on its key, and agents (a program's) names the agents it starts. An unmet need stops no add. Another field is refused."`
+	Spec        map[string]any `json:"spec" doc:"The body of its kind's create request. For an agent: name, description (the agent's role), harness, access, model and mode, each a string or $inputs.<name>, which the input's value takes the place of. For an integration: name (the package's own), title, mcp (endpoint, headers, tools: each tool's name with its kind, tool:read, tool:send or tool:delete; repository; auth), http (endpoint, auth, user, paths) and git (endpoint, user), each value as it is: it takes no inputs, so its addresses are the package's. For a policy: allow, forbid and budget, each rule an action (a level, an operation's name or tool:<level>) with optionally on (a resource, Type::name) and except, where on and an except entry may be $inputs.<name>. For a program: triggers, each by name with exactly one of every, cron (with timezone), event (with filter) and call, and turn, the turn it starts: agent, prompt, and optionally model, timeout_minutes, session, report and folder; a value may be $inputs.<name>, or $call.<name> in the turn of a call trigger, and a prompt holds either in braces, {$inputs.<name>}. No other expression, and no field that could hold a secret: key_env too is the caller's to send, and an integration's secret is set in control's store."`
 	Source      string         `json:"source,omitempty" doc:"Where it comes from, set by control: builtin (from the registry repository, bundled into this release) or framework (a policy preset every build carries)."`
 }
 
@@ -264,12 +264,18 @@ func plain(n *yaml.Node, field string) (any, *Refusal) {
 			return n.Value, nil
 		case "!!int":
 			i, err := strconv.Atoi(n.Value)
+			if err != nil && inCallInputs.MatchString(field) {
+				// Larger than an int, which a tool's schema may hold.
+				if f, err := strconv.ParseFloat(n.Value, 64); err == nil && !math.IsInf(f, 0) {
+					return f, nil
+				}
+			}
 			if err != nil {
 				return nil, refuse(field, "must be a whole number")
 			}
 			return i, nil
 		case "!!float":
-			// A decimal: no field takes one, and fromTree says which
+			// A decimal: only a call's inputs take one, and fromTree says which
 			// held it (noDecimals).
 			f, err := strconv.ParseFloat(n.Value, 64)
 			if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
@@ -329,9 +335,7 @@ func fromTree(tree any) (Package, error) {
 		return Package{}, r
 	}
 	switch p.Kind {
-	case KindAgent, KindIntegration, KindPolicy:
-	case KindProgram:
-		return Package{}, refuse("kind", "kind %s is not supported yet; this release adds agent, integration and policy packages only", p.Kind)
+	case KindAgent, KindIntegration, KindPolicy, KindProgram:
 	default:
 		return Package{}, refuse("kind", "must be %s", strings.Join(kinds, ", "))
 	}
@@ -383,6 +387,8 @@ func fromTree(tree any) (Package, error) {
 		check = checkIntegration
 	case KindPolicy:
 		check = checkPolicy
+	case KindProgram:
+		check = checkProgram
 	}
 	if r := check(p); r != nil {
 		return Package{}, r

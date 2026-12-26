@@ -1,0 +1,33 @@
+package: reddit_drafts
+kind: program
+version: 1
+title: Reddit reply drafts
+description: |
+  Every 30 minutes the Drafter looks for new posts about running or
+  reviewing coding agents, drafts replies in your voice, has another
+  vendor's model check them, and sends you the drafts. It never posts.
+inputs:
+  type: object
+  properties:
+    session: {type: string, description: "The session the drafts go to."}
+    folder:  {type: string, description: "Until 0.7.8: a folder on the
+              machine that has BrowserOS."}
+  required: [session]
+needs:
+  agents: [Drafter, Reviewer]
+uses:
+  - integration/browseros
+spec:
+  triggers:
+    watch:
+      every: 30m
+      one_session: true
+      reply_to: $inputs.session
+      turn:
+        agent: Drafter
+        folder: $inputs.folder
+        prompt: |
+          Find new posts in r/ClaudeAI, r/ChatGPTCoding and r/devops that
+          ask about running or reviewing coding agents. Draft a reply to
+          each in his voice. Ask the Reviewer to check them with
+          ask_agent. Reply with the drafts. Never post.

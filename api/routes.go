@@ -1056,7 +1056,7 @@ var routes = slices.Concat([]route{
 			"The key it trades for acts with the key that makes the code. It is at permissions, for an API key and a turn alike. agentbus open does not call this: it asks the service through its socket in the data folder, which only the person's OS user can open, with a proof read from the data folder that no turn in the box can read, and which needs no key, so the person gets back in with every key revoked. A Copy turn's token gets 403, since the code trades for an API key; a Direct turn may make one, as it may make a key. Each code made is recorded as a signin.code_made event, never the code. No body is read.",
 		replies: []reply{ok(200, SignInCode{}, "The new code."), badRequest},
 		serve:   plain((*API).newSignInCode)},
-}, packageRoutes, commandRoutes, updateRoutes, runnerRoutes, settingsRoutes, subscriptionRoutes, keyRoutes(), secretRoutes, integrationRoutes, integrationHTTPRoutes, apiKeyRoutes, []route{modelsRoute})
+}, packageRoutes, programRoutes, commandRoutes, updateRoutes, runnerRoutes, settingsRoutes, subscriptionRoutes, keyRoutes(), secretRoutes, integrationRoutes, integrationHTTPRoutes, apiKeyRoutes, []route{modelsRoute})
 
 // wholePaths are the routes' paths that hold no parameter.
 var wholePaths = map[string]bool{}
@@ -1220,7 +1220,7 @@ var packageRoutes = []route{
 			"Every build lists the four policy presets the framework carries itself, kind policy, source framework: read_only, builder, poster and organiser. " +
 			"A policy the registry packs under a preset's name replaces it, whole, with source builtin. " +
 			"Nothing reads a policy package yet: a key takes its policy in the call that makes it. " +
-			"A package of kind program is refused by its check, so none is listed.",
+			"A program's needs names its agents; POST /api/v0/programs with dry_run says which exist.",
 		query:     []param{{name: "kind", doc: "Only packages of this kind: agent, integration, policy or program. Another word is 400."}},
 		replies:   []reply{ok(200, PackageList{}, "The packages."), badRequest},
 		wrappable: true,
@@ -1239,9 +1239,10 @@ var packageRoutes = []route{
 		doc: "Check a package, sent as the body in YAML or JSON, as a file of the registry repository holds it. Nothing is stored. " +
 			"It is the one check: the same code checks the built-ins this binary carries, the registry repository's pull requests (agentbus packages check), and every package read. " +
 			"The reply says whether it is valid and, when it is not, the field and why: one refusal, the first found. " +
-			"It refuses any field that could hold a secret (by its name, such as api_key or token, or a value shaped like a key), a value that holds $inputs other than as the whole value $inputs.<name>, an input no field uses, and the kind program, which this release does not add yet; harness is no kind. " +
+			"It refuses any field that could hold a secret (by its name, such as api_key or token, or a value shaped like a key), a value that holds $inputs other than as the whole value $inputs.<name> (a program's prompt may hold {$inputs.<name>} too), and an input no field uses; harness is no kind. " +
 			"An agent's spec is checked as POST /api/v0/agents checks its body, with each input's default, first enum value or a fitting sample in its place. " +
 			"An agent package may have needs, with policy only: the lines its role needs, checked as the policy of POST /api/v0/keys is, with no $inputs. Another field there, such as a harness or a server it depends on, is refused: this release matches no runner to them. " +
+			"A program's spec is its triggers, checked as POST /api/v0/programs with dry_run checks them, but with no value for an input that has no default. " +
 			"A policy's spec (allow, forbid) is checked by its shape: each line has an action, and optionally on and except; on, present, and each object of except must be written Type::name, never empty; " +
 			"an input stands only in on, each one required or with a default, and its default and every enum value an object; no field takes a decimal. A line that names an action, a type or an object AgentBus does not know is kept: warnings names it, and it matches nothing.",
 		body:    packages.Package{},

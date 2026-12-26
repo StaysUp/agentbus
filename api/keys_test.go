@@ -1744,6 +1744,7 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		"POST /api/v0/mcp":                     {path: "/api/v0/mcp", body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"call_api","arguments":{"method":"POST","path":"/api/v0/events","body":{"kind":"x.test.mcp","session":"` + sMain + `","text":"ok"}}}}`, mcp: true},
 		"POST /api/v0/signin/codes":            {path: "/api/v0/signin/codes"},
 		"POST /api/v0/packages/check":          {path: "/api/v0/packages/check", body: `{"package":"test_route","kind":"agent","version":1,"title":"Route","description":"Route.","spec":{"name":"Route","harness":"claude","access":"subscription","mode":"copy"}}`},
+		"POST /api/v0/programs":                {path: "/api/v0/programs", body: `{"dry_run":true,"file":"{\"package\":\"test_route\",\"kind\":\"program\",\"version\":1,\"title\":\"Route\",\"description\":\"Route.\",\"needs\":{\"agents\":[\"Writer\"]},\"spec\":{\"triggers\":{\"often\":{\"every\":\"1h\",\"turn\":{\"agent\":\"Writer\",\"prompt\":\"Go.\"}}}}}"}`},
 		"POST /api/v0/keys":                    {path: "/api/v0/keys", body: `{"name":"created-live"}`},
 		"PUT /api/v0/secrets/{kind}/{name}":    {path: "/api/v0/secrets/model/anthropic", body: `{"value":"FAKE-secret-value-0123456789"}`, hdrs: map[string]string{"If-Match": "*"}},
 		"DELETE /api/v0/secrets/{kind}/{name}": {path: "/api/v0/secrets/model/openai", hdrs: map[string]string{"If-Match": "*"}},

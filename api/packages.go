@@ -22,7 +22,7 @@ type PackageList struct {
 // PackageFacts is one package as the list sends it: facts only. The whole
 // package is read from GET /api/v0/packages/{kind}/{id}.
 type PackageFacts struct {
-	Kind    string        `json:"kind" doc:"Its kind: agent, integration or policy."`
+	Kind    string        `json:"kind" doc:"Its kind: agent, integration, policy or program."`
 	Package string        `json:"package" doc:"Its name, unique within its kind."`
 	Title   string        `json:"title" doc:"What a person calls it, such as Founder."`
 	Summary string        `json:"summary" doc:"The first line of its description."`

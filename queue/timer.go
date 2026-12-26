@@ -31,6 +31,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/staysup/agentbus/schedule"
 )
 
 // OnTimer is a timer's event: its due time came.
@@ -54,15 +56,11 @@ type Timer struct {
 }
 
 func (t Timer) next(from, after time.Time) (time.Time, error) {
-	s, err := scheduleOf(t.Every, t.Cron, t.Timezone)
+	s, err := schedule.Of(t.Every, t.Cron, t.Timezone)
 	if err != nil {
 		return time.Time{}, err
 	}
-	next, ok := s.next(from, after)
-	if !ok {
-		return next, &ScheduleError{errNever}
-	}
-	return next, nil
+	return s.Next(from, after), nil
 }
 
 // FirstDue is when timer o was first due, whatever it has done since; zero for
@@ -119,7 +117,7 @@ const timerLate = time.Minute
 
 // RegisterTimer stores a timer that asks for its turn with key t.Key, and into
 // session, "" for a new one each time. idem makes it once, as RegisterWatchOn's
-// key does. A schedule it cannot keep is a *ScheduleError.
+// key does. A schedule it cannot keep is a *schedule.Error.
 func (q *Queue) RegisterTimer(team string, t Timer, session, idem string, maker Maker) (On, error) {
 	now := q.now()
 	o := On{ID: NewID("on_"), Team: team, Event: OnTimer, Session: session, Maker: maker, Created: nanos(now), Timer: &t}

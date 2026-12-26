@@ -1,0 +1,39 @@
+package: competitors_weekly
+kind: program
+version: 1
+title: Weekly competitors PR
+description: |
+  Every Monday the Writer collects what competitors shipped and pushes a
+  summary as a branch. The Reviewer, on another vendor's model, checks it
+  and opens the PR in the notes repo.
+inputs:
+  type: object
+  properties:
+    repo:     {type: string, description: "The notes repo, as owner/name."}
+    time:     {type: string, default: "0 9 * * 1"}   # Monday 09:00
+    timezone: {type: string, default: "Europe/Belgrade"}
+  required: [repo]
+needs:
+  agents: [Writer, Reviewer]
+uses:
+  - integration/github
+  - integration/web
+spec:
+  triggers:
+    monday:
+      cron: $inputs.time
+      timezone: $inputs.timezone
+      turn:
+        agent: Writer
+        prompt: |
+          Collect what competitors shipped last week. Write a summary.
+          Push it as a branch of {$inputs.repo}. Do not open a PR.
+    check:
+      event: turn.completed
+      filter:
+        origin: {trigger: monday}
+      turn:
+        agent: Reviewer
+        prompt: |
+          The Writer's turn above has ended. Check its summary for facts.
+          If it holds, open the PR in {$inputs.repo}. If not, say why.

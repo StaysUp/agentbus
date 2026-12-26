@@ -30,6 +30,7 @@ const (
 type Needs struct {
 	Secret *SecretNeed  `json:"secret,omitempty" doc:"For an integration whose service takes a secret, always: how to get it. The secret is integration/<package>. Absent: the service takes none."`
 	Runner []RunnerNeed `json:"runner,omitempty" doc:"What a runner's machine must have. AgentBus never installs it."`
+	Agents []string     `json:"agents,omitempty" doc:"For a program: the agents its triggers start, by name. They must exist already: a program makes none."`
 	Policy *policy.Spec `json:"policy,omitempty" doc:"For an agent: the lines the role needs, in the shape a key's policy has: allow and forbid. An agent made from the package gets them on its own key, unless the create sends policy. They only take away: the key that makes the agent must hold each allow line. Absent: the agent keeps every line of the key that makes it."`
 }
 
@@ -77,17 +78,21 @@ func needsOf(m map[string]any, kind string) (*Needs, *Refusal) {
 	if !present {
 		return nil, nil
 	}
-	if kind != KindAgent && kind != KindIntegration {
-		return nil, refuse("needs", "only an agent or an integration package has needs")
+	if kind == KindPolicy {
+		return nil, refuse("needs", "a policy package has none")
 	}
 	fields, ok := v.(map[string]any)
 	if !ok {
-		return nil, refuse("needs", "must be an object with secret, runner or policy")
+		return nil, refuse("needs", "must be an object with secret, runner, policy or agents")
 	}
 	var n Needs
 	var r *Refusal
 	for _, k := range sortedKeys(fields) {
 		switch {
+		case k == "agents" && kind == KindProgram:
+			n.Agents, r = agentNeeds(fields[k])
+		case kind == KindProgram:
+			r = refuse("needs."+k, "is not supported; a program's needs has agents only")
 		case k == "policy" && kind == KindAgent:
 			n.Policy, r = policyNeed(fields[k])
 		case k == "policy":

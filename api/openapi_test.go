@@ -530,9 +530,10 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	// what work cost, which starts no turn. 106 without GET and PUT
 	// /api/v0/settings/instructions (0.7.4), whose setting is gone. 101
 	// without the two approvals routes and the three of
-	// /api/v0/settings/permissions (0.7.4).
-	if len(ops) != 101 {
-		t.Errorf("%d endpoints, want 101: %v", len(ops), ops)
+	// /api/v0/settings/permissions (0.7.4). 102 with POST /api/v0/programs
+	// (0.7.6): a program's dry run, which starts no turn.
+	if len(ops) != 102 {
+		t.Errorf("%d endpoints, want 102: %v", len(ops), ops)
 	}
 	for _, want := range []string{"POST /api/v0/turns", "GET /api/v0/turns", "GET /api/v0/turns/{id}", "POST /api/v0/turns/{id}/stop",
 		"GET /api/v0/turns/{id}/diff", "GET /api/v0/workspaces/{id}/changes", "POST /api/v0/workspaces/{id}/apply",

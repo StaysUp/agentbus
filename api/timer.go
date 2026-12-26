@@ -33,6 +33,7 @@ import (
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
+	"github.com/staysup/agentbus/schedule"
 )
 
 // OnTurn is the turn a timer starts: the fields of POST /api/v0/turns a saved
@@ -217,7 +218,7 @@ func (a *API) registerTimer(w http.ResponseWriter, r *http.Request, data []byte)
 	}
 	on, err := a.cfg.Queue.RegisterTimer(queue.DefaultTeam, queue.Timer{Every: body.Every, Cron: body.Cron, Timezone: body.Timezone, Key: key, Turn: turn},
 		body.Turn.Session, body.IdempotencyKey, maker)
-	var bad *queue.ScheduleError
+	var bad *schedule.Error
 	switch {
 	case errors.As(err, &bad):
 		invalid(bad.Error())

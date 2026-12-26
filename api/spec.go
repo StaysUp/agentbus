@@ -140,6 +140,7 @@ var turnTokenDoc = map[string]string{
 	"integrationGitPost": docIntegration,
 	"getPackage":         docAnyRead,
 	"checkPackage":       docAnyRead,
+	"checkProgram":       "A turn token may call this: it plans as its agent's key may read. ",
 	"listHarnesses":      docAnyRead,
 	"listModels":         docAnyRead,
 	"workspaceChanges":   docChanges,
@@ -246,6 +247,14 @@ var constraints = map[string]func(*openapi3.Schema){
 	"PackageFrom":         closed,
 	"PackageFrom.package": pattern(packages.NameShape.String()),
 	"NewAgent.mode":       modeEnum,
+
+	"ProgramRequest":      closed,
+	"ProgramRequest.name": pattern(packages.NameShape.String()),
+	"ProgramRequest.with": func(s *openapi3.Schema) {
+		s.Type = &openapi3.Types{"object"}
+		s.Format, s.Items = "", nil
+		s.AdditionalProperties = openapi3.AdditionalProperties{Schema: &openapi3.SchemaRef{Value: openapi3.NewStringSchema()}}
+	},
 
 	"EventRequest":         closed,
 	"EventRequest.kind":    pattern(customKind.String()),
