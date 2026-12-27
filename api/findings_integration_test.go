@@ -21,7 +21,7 @@ package api
 //      third after both end) and TestTurnRetryAfterStop (a turn stopped while queued, then its retry).
 //   #6 a new session reports sandbox: true while its first turn runs: TestNewSessionReportsSandboxWhileTurnRuns (here).
 //   #7 changes while the first turn runs report isolated by the workspace's sandbox: TestSessionChangesFirstTurnRunning
-//      (changes_integration) -- a sandbox workspace answers isolated: true while its first turn runs, a direct one false.
+//      (changes_integration) -- a Copy workspace answers isolated: true while its first turn runs, a direct one false.
 //   #8 a sandbox turn ignores isolation = none, and a turn carries no folder: TestSandboxTrueIgnoresIsolationNone (here),
 //      and a turn naming a folder is refused in TestAskInOwnCopy.
 
@@ -41,7 +41,7 @@ import (
 func findingsEnv(t *testing.T, perm string) (*env, string) {
 	t.Helper()
 	dir := t.TempDir()
-	script := `for a; do p="$a"; done; echo '{"type":"result","session_id":"sid-'$$'"}'; ` +
+	script := `p=$(cat); echo '{"type":"result","session_id":"sid-'$$'"}'; ` +
 		`pwd > "$D/pwd-$p.tmp"; mv "$D/pwd-$p.tmp" "$D/pwd-$p"; printf '%s\n' "$p" >> trace.txt; ` + copyTools("tools-$p") + `env > "$D/env-$p.tmp"; mv "$D/env-$p.tmp" "$D/env-$p"; ` +
 		`case "$p" in hold*) ` + holdUntil(`$D/release-$p`) + `;; esac`
 	wire := func(agent, baseURL string, _ run.Access) (run.Launch, error) {

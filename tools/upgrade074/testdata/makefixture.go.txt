@@ -1,0 +1,199 @@
+// How v073.tar.gz was made: a test of 0.7.3 itself, so the data is what that build
+// wrote. The build is main at 99ffe6e142181d85801abed9f13ea8e689327bbc, the last
+// commit before 0.7.4's work. Put this in
+// cmd/agentbus/makefixture_integration_test.go of a tree of that commit:
+//
+//	FIXTURE_OUT=dir go test -tags integration -run TestMakeUpgradeFixture ./cmd/agentbus
+//	tar -C dir -czf v073.tar.gz fixture.json jobs.db settings.db events.db
+//
+// The databases hold key hashes, never a value.
+
+//go:build integration
+
+package main
+
+import (
+	"database/sql"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/staysup/agentbus/folders"
+	"github.com/staysup/agentbus/queue"
+)
+
+func TestMakeUpgradeFixture(t *testing.T) {
+	out := os.Getenv("FIXTURE_OUT")
+	if out == "" {
+		t.Skip("FIXTURE_OUT is not set")
+	}
+	dir := t.TempDir()
+	work := realTemp(t)
+	x := startServerEnv(t, nil, "claude")
+	ok := func(what string, code int, raw []byte, v any) {
+		t.Helper()
+		if code/100 != 2 || v != nil && json.Unmarshal(raw, v) != nil {
+			t.Fatalf("%s: %d %s", what, code, raw)
+		}
+	}
+	keys, agents := map[string]string{}, map[string]string{}
+	mk := func(tok, name string) string {
+		code, raw := doAs(t, x, tok, "POST", "/api/v0/keys", map[string]any{"name": name})
+		var k struct{ ID, Key string }
+		ok("key "+name, code, unsaid(raw, code), &k)
+		keys[name] = k.ID
+		return k.Key
+	}
+	agent := func(tok, name, mode string, policy any) {
+		body := map[string]any{"name": name, "harness": "claude", "access": "subscription", "mode": mode}
+		if policy != nil {
+			body["policy"] = policy
+		}
+		code, raw := doAs(t, x, tok, "POST", "/api/v0/agents", body)
+		var a struct{ ID string }
+		ok("agent "+name, code, raw, &a)
+		agents[name] = a.ID
+	}
+	lines := func(key string, policy any) {
+		code, raw := x.do("PATCH", "/api/v0/keys/"+key, map[string]any{"version": 1, "policy": policy})
+		ok("the lines of "+key, code, raw, nil)
+	}
+	toCopy := func(name string) {
+		code, raw := x.do("PUT", "/api/v0/agents/"+agents[name], map[string]any{"name": name, "harness": "claude", "access": "subscription", "mode": "copy"})
+		ok(name+" to copy", code, raw, nil)
+	}
+
+	agent(x.tok, "Lead", "direct", nil)
+	agent(x.tok, "Builder", "copy", nil)
+	agent(x.tok, "Boxed", "sandbox", nil)
+	agent(x.tok, "Gone", "direct", nil)
+	// Flip and Narrow make an agent and a key while they are Direct, and are
+	// Copy agents after. Flip's key has no lines; Narrow's has one.
+	agent(x.tok, "Flip", "direct", nil)
+	agent(x.tok, "Narrow", "direct", map[string]any{"forbid": []any{map[string]any{"action": "removeOn"}}})
+	script := mk(x.tok, "script")
+	// Chained is below strict and ops, which are narrowed once it is made.
+	ops := mk(mk(x.tok, "strict"), "ops")
+	agent(ops, "Chained", "direct", nil)
+	lines(keys["ops"], map[string]any{"allow": []any{map[string]any{"action": "read"}, map[string]any{"action": "write"}}})
+	lines(keys["strict"], map[string]any{"forbid": []any{map[string]any{"action": "permissions"}}})
+	leaked := mk(x.tok, "leaked")
+	mk(leaked, "below leaked")
+	agent(leaked, "Lost", "direct", nil)
+	agent(leaked, "Lost copy", "copy", nil)
+
+	outF := func(n string) string { return filepath.Join(dir, n) }
+	makes := func(name string) []map[string]any {
+		return []map[string]any{
+			{"post": `/api/v0/agents {"name":"by ` + name + `","harness":"claude","access":"subscription","mode":"direct"}`, "out": outF(name + ".agent")},
+			{"post": `/api/v0/keys {"name":"key by ` + name + `"}`, "out": outF(name + ".key")}}
+	}
+	steps, _ := json.Marshal(map[string]any{"Lead one": makes("Lead"), "Flip one": makes("Flip"), "Narrow one": makes("Narrow")})
+	x.setAgentEnv("ABTEST_FAKE_STEPS="+string(steps), `ABTEST_FAKE_STDOUT={"type":"result","session_id":"old","result":"done"}`)
+	run := x.startRunner(x.base, "box", work)
+	x.waitFolders(1)
+	f := x.folders()[0]
+	sessions := map[string]string{}
+	turn := func(tok, name, agent, mode string) {
+		s, ws := sessionIn(t, x, f, mode)
+		sessions[name] = s
+		st := startAs(t, x, tok, s, agent, name+" one")
+		waitFor(t, "turn "+st.Turn, func() bool { return x.turnState(st.Turn) == queue.TurnCompleted })
+		if mode == "direct" {
+			return
+		}
+		// The copy goes, so the upgraded control's runner makes it afresh.
+		code, b := x.post("/api/v0/workspaces/"+ws+"/close", nil)
+		ok("close", code, b, nil)
+		waitFor(t, "close of "+ws, func() bool { _, b := x.get("/api/v0/workspaces/" + ws); return strings.Contains(string(b), `"closed"`) })
+	}
+	turn(script, "Lead", agents["Lead"], "direct")
+	turn(x.tok, "Flip", agents["Flip"], "direct")
+	turn(x.tok, "Narrow", agents["Narrow"], "direct")
+	turn(x.tok, "Chained", agents["Chained"], "direct")
+	turn(x.tok, "Builder", agents["Builder"], "copy")
+	turn(x.tok, "Boxed", agents["Boxed"], "sandbox")
+	turn(x.tok, "claude", "claude", "direct")
+	toCopy("Flip")
+	toCopy("Narrow")
+	for _, name := range []string{"Lead", "Flip", "Narrow"} {
+		var a struct{ ID string }
+		status, raw := readOut(t, outF(name+".agent"))
+		if status != "201" || json.Unmarshal(raw, &a) != nil {
+			t.Fatalf("the agent %s's turn makes: %s", name, status)
+		}
+		agents["by "+name] = a.ID
+		var k struct{ ID string }
+		status, raw = readOut(t, outF(name+".key"))
+		if status != "201" || json.Unmarshal(raw, &k) != nil {
+			t.Fatalf("the key %s's turn makes: %s", name, status)
+		}
+		keys["key by "+name] = k.ID
+	}
+	code, b := doAs(t, x, script, "POST", "/api/v0/ons", map[string]any{"event": "turn.completed", "filter": map[string]any{"session": sessions["Builder"]}, "session": sessions["Lead"], "report": "every"})
+	var on struct{ ID string }
+	ok("on", code, b, &on)
+
+	// Every setting changed, that left or that stayed.
+	settings := func(method, path, body string) {
+		req, _ := http.NewRequest(method, x.base+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+x.tok)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("If-Match", "*")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		ok(path, resp.StatusCode, raw, nil)
+	}
+	settings("PATCH", "/api/v0/settings/permissions", `{"allow":["go test"],"ask":["git push"],"forbid":["rm"],"home_files":["~/.aws/config"],
+		"limits":{"max_cost_usd_per_tree":2.5,"max_minutes_per_agent_turn":45},"context":{"history_budget":0.3},"workspaces":{"put_away_after_minutes":20,"archive_idle_days":7}}`)
+	settings("PUT", "/api/v0/settings/instructions", `{"text":"Be brief in {session}.\nSay what you did.\n"}`)
+
+	_ = run.Process.Signal(syscall.SIGTERM)
+	_, _ = run.Process.Wait()
+	waiting := map[string]string{
+		"Lead":   startAs(t, x, script, sessions["Lead"], agents["Lead"], "waits over the upgrade").Turn,
+		"claude": startAs(t, x, x.tok, sessions["claude"], "claude", "waits over the upgrade").Turn,
+	}
+	if code, b := x.do("DELETE", "/api/v0/agents/"+agents["Gone"], nil); code != http.StatusNoContent {
+		t.Fatalf("remove Gone: %d %s", code, b)
+	}
+	if code, b := x.do("DELETE", "/api/v0/keys/"+keys["leaked"], nil); code != http.StatusNoContent {
+		t.Fatalf("revoke leaked: %d %s", code, b)
+	}
+	x.whileStopped(func() {
+		for _, n := range []string{"jobs.db", "settings.db", "events.db"} {
+			db, err := sql.Open("sqlite", filepath.Join(x.serverHome, n))
+			if err != nil {
+				t.Fatal(err)
+			}
+			dst := filepath.Join(out, n)
+			os.Remove(dst)
+			if _, err := db.Exec(`VACUUM INTO ?`, dst); err != nil {
+				t.Fatal(err)
+			}
+			db.Close()
+		}
+		m, _ := json.MarshalIndent(map[string]any{"folder_ref": folders.Ref(work), "machine": f.Machine,
+			"agents": agents, "sessions": sessions, "keys": keys, "on": on.ID, "waiting": waiting}, "", "  ")
+		if err := os.WriteFile(filepath.Join(out, "fixture.json"), append(m, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// unsaid is raw, or nothing of a reply that is no success: it may hold a value.
+func unsaid(raw []byte, code int) []byte {
+	if code/100 != 2 {
+		return nil
+	}
+	return raw
+}

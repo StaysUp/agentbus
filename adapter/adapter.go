@@ -39,6 +39,13 @@ type Adapter interface {
 	// returns nil when the request carries none.
 	Line(body []byte) []byte
 
+	// Prompted says whether one of the request's user messages carries
+	// prompt as the person's words, wherever it stands in the conversation:
+	// the person's message that started a run turn, which every request of
+	// the agent's own line carries until it compacts. Another program's
+	// calls carry their own (HasPrompt compares).
+	Prompted(body []byte, prompt string) bool
+
 	// ResponseEvents reads a complete reply body, already decompressed. With
 	// an error it may still return the schema.unexpected events it collected
 	// before the error; the caller keeps those and nothing else.

@@ -18,7 +18,7 @@ func TestEveryTestInExactlyOneGroup(t *testing.T) {
 	for i := 0; i < 200; i++ {
 		names = append(names, fmt.Sprintf("TestGen%d", i))
 	}
-	for n := 1; n <= 5; n++ {
+	for n := 1; n <= 8; n++ {
 		if p := Check(names, n); len(p) > 0 {
 			t.Errorf("n=%d: %s", n, strings.Join(p, "\n"))
 		}
@@ -60,8 +60,21 @@ func TestNames(t *testing.T) {
 	}
 }
 
+// Names lists a name two packages share once, and Empty names a package
+// that lists no test of its own, so a mistake in GROUPED fails the check.
+func TestNamesOfManyPackages(t *testing.T) {
+	out := []byte("TestA\nTestB\nok  \tm/one\t0.1s\nTestA\nok  \tm/two\t0.1s\nok  \tm/none\t0.1s\n?   \tm/nofiles\t[no test files]\n")
+	if got := strings.Join(Names(out), ","); got != "TestA,TestB" {
+		t.Errorf("Names = %s", got)
+	}
+	if got := strings.Join(Empty(out), ","); got != "m/none,m/nofiles" {
+		t.Errorf("Empty = %s", got)
+	}
+}
+
 // CI runs every group the Makefile's TEST_GROUPS names, each once, on both
-// systems: a group CI does not run would leave its tests in no group.
+// systems (ci.yml on Linux, macos.yml on macOS): a group CI does not run
+// would leave its tests in no group.
 func TestCIRunsEveryGroup(t *testing.T) {
 	mk := read(t, "Makefile")
 	m := regexp.MustCompile(`(?m)^TEST_GROUPS := (\d+)$`).FindStringSubmatch(mk)
@@ -83,11 +96,17 @@ func TestCIRunsEveryGroup(t *testing.T) {
 	}
 	// macOS runs the groups one after another in one job: its loop reads
 	// TEST_GROUPS, so it cannot drift.
-	if !strings.Contains(ci, "run: make gate-groups") {
-		t.Error("ci.yml's macOS job does not run make gate-groups")
+	mac := read(t, ".github/workflows/macos.yml")
+	if strings.Count(mac, "run: make gate-groups\n") != 1 {
+		t.Error("macos.yml should run make gate-groups once")
 	}
-	if strings.Count(ci, "run: make gate-rest") != 2 {
-		t.Error("ci.yml should run make gate-rest once on each system")
+	if strings.Count(ci, "run: make gate-group G=${{ matrix.group }}\n") != 1 {
+		t.Error("ci.yml should run make gate-group once, for each group of its matrix")
+	}
+	for name, text := range map[string]string{"ci.yml": ci, "macos.yml": mac} {
+		if n := strings.Count(text, "run: make gate-rest\n"); n != 1 {
+			t.Errorf("%s runs make gate-rest %d times, want once", name, n)
+		}
 	}
 }
 

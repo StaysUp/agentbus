@@ -117,22 +117,49 @@ func (s *Space) stageDiscard(ctx context.Context, name string) error {
 // socket/device is not silently omitted from the replacement. strictCopy
 // also refuses an unreadable file instead of accepting an incomplete copy.
 func discardClone(ctx context.Context, from, to string) error {
-	if err := filepath.WalkDir(from, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		if !info.IsDir() && !info.Mode().IsRegular() && info.Mode()&fs.ModeSymlink == 0 {
-			return ErrDiscardEntry
-		}
-		return ctx.Err()
-	}); err != nil {
+	// Looked at through a root on from: a turn's process may still swap a
+	// folder of the copy for a link while it is read.
+	rt, err := os.OpenRoot(from)
+	if err != nil {
 		return err
 	}
-	_, _, err := cloneTree(context.WithValue(ctx, strictCopy{}, true), from, to)
+	defer rt.Close()
+	var check func(dir *os.Root) error
+	check = func(dir *os.Root) error {
+		names, err := folderNames(dir)
+		if err != nil {
+			return err
+		}
+		for _, n := range names {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			info, err := dir.Lstat(n)
+			if err != nil {
+				return err
+			}
+			if !info.IsDir() && !info.Mode().IsRegular() && info.Mode()&fs.ModeSymlink == 0 {
+				return ErrDiscardEntry
+			}
+			if !info.IsDir() {
+				continue
+			}
+			sub, err := openSub(dir, n, info)
+			if err != nil {
+				return err
+			}
+			err = check(sub)
+			sub.Close()
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := check(rt); err != nil {
+		return err
+	}
+	_, _, err = cloneTree(context.WithValue(ctx, strictCopy{}, true), from, to)
 	return err
 }
 

@@ -68,7 +68,7 @@ func TestUpProviderKeyOnRecordedCalls(t *testing.T) {
 		refused         string // the turn is refused with this, before it starts
 	}{
 		{provider: "xai", model: "grok-4.7", key: xaiKey, token: "Bearer " + xaiKey},
-		{provider: "xai", model: "grok-4.7", refused: "set your xAI API key in Settings"},
+		{provider: "xai", model: "grok-4.7", refused: "no xAI API key is set on control: set it as the secret model/xai (PUT /api/v0/secrets/model/xai"},
 	}
 	for _, tc := range cases {
 		name := tc.provider
@@ -94,11 +94,11 @@ func TestUpProviderKeyOnRecordedCalls(t *testing.T) {
 			t.Cleanup(svc.stop)
 			tok := readToken(t, home)
 			if tc.key != "" {
-				if code, _ := sendAPI(t, svc, tok, "PUT", "/api/v0/subscriptions/"+tc.provider+"/key", map[string]any{"key": tc.key}); code != http.StatusNoContent {
+				if code, _ := putSecret(t, svc, tok, "model/"+tc.provider, tc.key); code != http.StatusOK {
 					t.Fatalf("set the key: %d", code)
 				}
 			}
-			code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "OpenCode on " + tc.provider,
+			code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "OpenCode on " + tc.provider,
 				"harness": "opencode", "access": tc.provider, "model": tc.model})
 			if code != http.StatusCreated {
 				t.Fatalf("agent: %d %v", code, ag)
@@ -200,7 +200,7 @@ func TestUpProviderKeyOnRecordedCalls(t *testing.T) {
 			}
 			svc.stop() // the log's last lines are written once it has stopped
 			filepath.WalkDir(home, func(p string, d fs.DirEntry, err error) error {
-				if err != nil || d.IsDir() || strings.HasSuffix(p, tc.provider+".key.json") {
+				if err != nil || d.IsDir() || strings.HasSuffix(p, filepath.Join(secretsDir, "model."+tc.provider+".json")) {
 					return nil
 				}
 				if b, _ := os.ReadFile(p); strings.Contains(string(b), tc.key) {

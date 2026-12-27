@@ -38,7 +38,7 @@ func TestNoReplyNamesARunnersSignInID(t *testing.T) {
 		t.Fatalf("register: %d %s", resp.StatusCode, raw)
 	}
 	report := jobs.RunnerBeat{Protocol: jobs.ProtocolVersion, Generation: 1, Probed: true, Capabilities: &queue.Capabilities{
-		Machine: machine, Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}},
+		Machine: machine, Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}, InPlace: true},
 		Inventory: &queue.Inventory{Turns: queue.Class{Total: 2}, FolderJobs: queue.Class{Total: 2}, CPUs: 4},
 		CLIs:      []harness.Report{{Name: "claude", Installed: true, Version: "2.1.319", Login: harness.LoginYes}},
 		Folders:   []queue.FolderInfo{{Ref: "fld_0123456789abcdef", Name: "repo"}}}}
@@ -131,7 +131,7 @@ func TestMachineSignedInAgainKeepsItsRow(t *testing.T) {
 	beat := func(tok string, gen int64) {
 		t.Helper()
 		body, _ := json.Marshal(jobs.RunnerBeat{Protocol: jobs.ProtocolVersion, Generation: gen, Probed: true, Capabilities: &queue.Capabilities{
-			Machine: machine, Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}},
+			Machine: machine, Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}, InPlace: true},
 			Inventory: &queue.Inventory{Turns: queue.Class{Total: 2}, FolderJobs: queue.Class{Total: 2}, CPUs: 4},
 			Folders:   []queue.FolderInfo{{Ref: "fld_00000000000000dd", Name: "repo"}}}})
 		r := e.req(t, "POST", "/api/v0/runner/heartbeat", strings.NewReader(string(body)))
@@ -144,6 +144,7 @@ func TestMachineSignedInAgainKeepsItsRow(t *testing.T) {
 		t.Helper()
 		r := e.req(t, "POST", "/api/v0/runner/login", strings.NewReader(`{"name":"vm","protocol":13,"capabilities":{"os":"linux","machine":"`+machine+`"}}`))
 		r.Header.Del("Authorization")
+		r.Header.Set("Content-Type", "application/json") // as agentbus join sends it
 		resp, raw := do(t, r)
 		var l jobs.LoginStarted
 		if resp.StatusCode != http.StatusCreated || json.Unmarshal([]byte(raw), &l) != nil {

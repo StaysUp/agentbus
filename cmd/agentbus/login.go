@@ -32,6 +32,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/staysup/agentbus/clock"
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
@@ -174,7 +175,7 @@ func runLogin(args []string, root string, stdout, stderr io.Writer, d loginDeps)
 		return 1
 	}
 	fmt.Fprintf(stdout, "\nTo let this machine (%s) work for %s, open its cockpit's Runners page and approve it with this code:\n\n    %s\n\n", name, target, started.Code)
-	fmt.Fprintf(stdout, "Waiting for approval, up to %s. Ctrl-C stops waiting.\n", started.Expires.Sub(time.Now()).Round(time.Minute))
+	fmt.Fprintf(stdout, "Waiting for approval, up to %s. Ctrl-C stops waiting.\n", started.Expires.Sub(clock.Now()).Round(time.Minute))
 
 	poll := time.Duration(started.PollMS) * time.Millisecond
 	if poll <= 0 {
@@ -188,13 +189,21 @@ func runLogin(args []string, root string, stdout, stderr io.Writer, d loginDeps)
 		select {
 		case <-ctx.Done():
 			fmt.Fprintln(stderr, "agentbus join: stopped waiting; the machine has not joined. Run agentbus join again.")
+			// Control is told, so the Runners page lists the request no
+			// more. Best effort: a control that does not answer lets it
+			// expire. Ctrl-C is the system's again first, so a second one
+			// ends the command at once.
+			cancel()
+			wctx, wcancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_, _ = loginCall(wctx, d.http, "DELETE", target+"/api/v0/runner/login", started.Token, nil, nil)
+			wcancel()
 			return 1
 		case <-time.After(poll):
 		}
 		status, err := loginCall(ctx, d.http, "GET", target+"/api/v0/runner/login", started.Token, nil, &st)
 		if err != nil || status != http.StatusOK {
 			// Control may be restarting: keep asking until the sign-in expires.
-			if time.Now().After(started.Expires) {
+			if clock.Now().After(started.Expires) {
 				fmt.Fprintln(stderr, "agentbus join: control did not answer before the request to join expired. Run agentbus join again.")
 				return 1
 			}
@@ -223,7 +232,7 @@ func runLogin(args []string, root string, stdout, stderr io.Writer, d loginDeps)
 	statePath := filepath.Join(home, runnerState)
 	kept := ""
 	if _, err := os.Lstat(statePath); err == nil {
-		kept = statePath + ".replaced-" + time.Now().UTC().Format("20060102T150405.000000000Z")
+		kept = statePath + ".replaced-" + clock.Now().UTC().Format("20060102T150405.000000000Z")
 		if err := os.Rename(statePath, kept); err != nil {
 			fmt.Fprintf(stderr, "agentbus join: approved, but the identity already in %s could not be kept aside; nothing was changed. "+
 				"The sign-in just approved will take no work. Run agentbus join again\n", statePath)

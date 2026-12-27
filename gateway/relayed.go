@@ -21,6 +21,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -35,9 +36,23 @@ const ExchangeHeader = "X-Agentbus-Exchange"
 
 // EditedHeader carries to control's relay what the runner's gateway changed
 // in a call's request (Rewrite's Edited), so control's record of the call
-// says it. Its value is read only as words of a fixed list (EditedOf), never
-// as text, and a vendor never gets it.
+// says it. Its value is read only as words of a fixed list (EditedOf) and as
+// counts under words of a fixed list (ChangedOf), never as text, and a vendor
+// never gets it.
 const EditedHeader = "X-Agentbus-Edited"
+
+// LineHeader carries to control's relay the runner's gateway's word that a
+// call offers tools off its turn's line (offLine), so control's record marks
+// it side. The runner's gateway knows the line, since it reads the turn's
+// prompt; control's relay keeps none. Its value is read only as the one word
+// LineOff (OffLineOf), never as text, and a vendor never gets it.
+const LineHeader = "X-Agentbus-Line"
+
+// LineOff is LineHeader's one word.
+const LineOff = "off"
+
+// OffLineOf reads LineHeader's value: true only for the word LineOff.
+func OffLineOf(v string) bool { return strings.TrimSpace(v) == LineOff }
 
 // The words of Rewrite's Edited.
 const (
@@ -61,6 +76,46 @@ func EditedOf(v string) []string {
 	return out
 }
 
+// editedValue is EditedHeader's value: the words of edited, then each count
+// of changed that is not zero as word=n.
+func editedValue(edited []string, changed *event.ReplayChanged) string {
+	out := slices.Clone(edited)
+	if changed != nil {
+		for _, c := range changed.Counts() {
+			if *c.N > 0 {
+				out = append(out, c.Word+"="+strconv.Itoa(*c.N))
+			}
+		}
+	}
+	return strings.Join(out, ",")
+}
+
+// maxChanged bounds a count read from EditedHeader.
+const maxChanged = 1_000_000
+
+// ChangedOf reads the counts in EditedHeader's value: the words of
+// event.ReplayChanged, each with a number from 1 to maxChanged. Anything else
+// in it is dropped; nil when no count is left.
+func ChangedOf(v string) *event.ReplayChanged {
+	var out event.ReplayChanged
+	for _, p := range strings.Split(v, ",") {
+		word, num, _ := strings.Cut(strings.TrimSpace(p), "=")
+		n, err := strconv.Atoi(num)
+		if err != nil || n < 1 || n > maxChanged {
+			continue
+		}
+		for _, c := range out.Counts() {
+			if c.Word == word {
+				*c.N = n
+			}
+		}
+	}
+	if out == (event.ReplayChanged{}) {
+		return nil
+	}
+	return &out
+}
+
 // Relayed is a model call control's relay took from a runner's gateway: the
 // turn its token names, and what control adds to it.
 type Relayed struct {
@@ -73,21 +128,56 @@ type Relayed struct {
 	// Edited is what the runner's gateway changed in the request
 	// (EditedHeader, read by EditedOf).
 	Edited []string
+	// Changed is what its own replay left out of the request, as counts
+	// (EditedHeader, read by ChangedOf).
+	Changed *event.ReplayChanged
+	// OffLine is the runner's gateway's word that the call offers tools off
+	// its turn's line (LineHeader, read by OffLineOf): it is a side call.
+	OffLine bool
 	// Path is the vendor path, decoded, such as /v1/messages.
 	Path string
 	// Header edits the request that goes to the vendor: it adds the
 	// credential. It never reads a value into an event or a log.
 	Header func(http.Header)
+	// Send, when set, sends the call to the vendor in place of the
+	// gateway's own transport: it puts the credential on a request it sends
+	// itself (credentials.Call), so no request the gateway holds ever
+	// carries it. The agent's stand-in is taken off before, and vendorGuard
+	// reads the call first, without it. A call that goes with no credential
+	// (adapter.Call NoCredential) never reaches it.
+	Send Send
+	// Secret is the name of the secret Send puts on the call, such as
+	// model/anthropic: its model.requested names it (never its value).
+	Secret string
 	// Signin is the subscription Header adds, or zero for any other
 	// credential: the reply's plan usage is stored under it (plan.go).
 	Signin Signin
 	// Refuse, when set, is the answer in the vendor's place: nothing goes to
 	// the vendor, and the call is recorded with this as its reply.
 	Refuse *Refusal
-	// Prepare, when set, fills Exchange, Header or Refuse once the call
+	// Prepare, when set, fills Exchange, Header, Send or Refuse once the call
 	// holds its turn open (Settle waits for it): reading the record or a
 	// credential can take a while.
 	Prepare func(*Relayed)
+}
+
+// Send sends one relayed call with its credential: one hop, no redirect.
+type Send func(req *http.Request) (*http.Response, error)
+
+// relaySend is the sender under vendorGuard: a relayed call with a Send goes
+// through it, any other straight on to next. The guard reads the call
+// before, without its credential (vendorRefused).
+type relaySend struct{ next http.RoundTripper }
+
+func (t relaySend) RoundTrip(req *http.Request) (*http.Response, error) {
+	rl := relayedOf(req.Context())
+	if rl == nil || rl.Send == nil {
+		return t.next.RoundTrip(req)
+	}
+	if ex, ok := req.Context().Value(exchangeKey{}).(*exchange); ok && ex.call.NoCredential {
+		return t.next.RoundTrip(req)
+	}
+	return rl.Send(req)
 }
 
 // relayed is a Relayed call on its way, with the writer that answers the
@@ -188,6 +278,12 @@ func (t refuser) RoundTrip(req *http.Request) (*http.Response, error) {
 	if f == nil {
 		return t.next.RoundTrip(req)
 	}
+	return f.Reply(req), nil
+}
+
+// Reply is f as the vendor's reply to req: nothing is sent, and req's body
+// is closed.
+func (f *Refusal) Reply(req *http.Request) *http.Response {
 	if req.Body != nil {
 		_ = req.Body.Close()
 	}
@@ -198,7 +294,7 @@ func (t refuser) RoundTrip(req *http.Request) (*http.Response, error) {
 	h.Set("Content-Length", strconv.Itoa(len(f.Body)))
 	return &http.Response{Status: strconv.Itoa(f.Status) + " " + http.StatusText(f.Status), StatusCode: f.Status,
 		Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1, Header: h, Body: io.NopCloser(bytes.NewReader(f.Body)),
-		ContentLength: int64(len(f.Body)), Request: req}, nil
+		ContentLength: int64(len(f.Body)), Request: req}
 }
 
 // relayFailed answers a relayed call whose vendor could not be reached or

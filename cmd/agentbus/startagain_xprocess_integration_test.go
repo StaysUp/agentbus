@@ -4,8 +4,9 @@ package main
 
 // A runner that does not hear control's answers to its start keeps its turn,
 // across processes: control and a runner of their own, with a proxy between
-// them that hands each start to control and loses the answer, as a control too
-// slow for the runner's 10 s client does. The runner sends the start again a
+// them that hands each start to control and loses the answer, as a connection
+// lost mid-call does (a control too slow for the runner's 10 s client did,
+// before 2026-12-20). The runner sends the start again a
 // second later, and sends no heartbeat until one is answered (runner.work), so
 // its starts are the only calls control hears from it. Control's clock moves on
 // a step short of half a lease at each start, so no step counts as control

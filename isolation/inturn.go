@@ -261,7 +261,7 @@ func (s *Space) saveUpdate(ctx context.Context, u Update) (string, error) {
 // writeBlob puts content in the private git as a blob and answers its id.
 func (s *Space) writeBlob(ctx context.Context, content []byte) (string, error) {
 	cmd := privateGit(ctx, append(s.gitBaseArgs(), "hash-object", "-w", "--stdin")...)
-	cmd.Dir, cmd.Env, cmd.Stdin = s.Dir, sealedGitEnv(), bytes.NewReader(content)
+	cmd.Dir, cmd.Env, cmd.Stdin = s.noWork(), sealedGitEnv(), bytes.NewReader(content)
 	out, err := cmd.Output()
 	if err != nil {
 		return "", gitErr(ctx)
@@ -745,7 +745,7 @@ type blobReader struct {
 // openBlobs starts the private git's blob reader.
 func (s *Space) openBlobs(ctx context.Context) (*blobReader, error) {
 	cmd := privateGit(ctx, append(s.gitBaseArgs(), "cat-file", "--batch")...)
-	cmd.Dir, cmd.Env = s.Dir, sealedGitEnv()
+	cmd.Dir, cmd.Env = s.noWork(), sealedGitEnv()
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, errGit

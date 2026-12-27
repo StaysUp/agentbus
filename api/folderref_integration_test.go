@@ -89,7 +89,7 @@ func TestFolderRefWhileTheRunnerReports(t *testing.T) {
 	wire := func(string, string, run.Access) (run.Launch, error) {
 		return run.Launch{Path: "/bin/true"}, nil
 	}
-	e := stackEnv(t, stack{wire: wire, wrap: wrap})
+	e := stackEnv(t, stack{wire: wire, wrap: wrap, holdsReport: true})
 	one, two := t.TempDir(), t.TempDir()
 	r1, machine := e.folderRef(t, one)
 	r2, _ := e.folderRef(t, two)

@@ -18,6 +18,7 @@ package replay
 import (
 	"encoding/json"
 	"strings"
+	"unicode"
 
 	"github.com/staysup/agentbus/adapter/openai"
 	"github.com/staysup/agentbus/body"
@@ -161,10 +162,11 @@ func (claude) splitCall(c store.CallContext) input { return splitPieces(c, body.
 // stored request of a replayed turn has the earlier turns' history in front
 // of the prompt, so this looks at the whole request, not at where a fresh
 // one puts the prompt (Codex review, 2026-12-14: a reminder-only session
-// could not go past its second turn).
+// could not go past its second turn). A prompt that runs a command is
+// carried by the block that names it (claudePrompt).
 func (claude) parts(in input, prompt string) request {
 	req := request{fields: in.fields, system: in.system, msgs: in.msgs, tools: len(in.tools), id: identityOf(in.system)}
-	req.prompted = hasPrompt(in.msgs, prompt)
+	req.prompted = hasPromptBy(in.msgs, prompt, claudePrompt)
 	req.at, req.fresh = freshLayout(in.msgs, prompt)
 	req.person = personEnd(in.msgs)
 	if req.prompted {
@@ -182,6 +184,50 @@ func (claude) parts(in input, prompt string) request {
 	}
 	req.summarised = !req.fresh && claude{}.summarised(req, prompt)
 	return req
+}
+
+// claudePrompt says text carries the turn's prompt as Claude Code sends it:
+// the prompt itself, or the block that names the command a prompt runs
+// (commandBlock).
+func claudePrompt(text, prompt string) bool {
+	if samePrompt(text, prompt) {
+		return true
+	}
+	cmd := commandBlock(prompt)
+	return cmd != "" && samePrompt(text, cmd)
+}
+
+// commandBlock is the text block Claude Code sends in place of a prompt that
+// runs a slash command or a skill ("/name arguments"), or "" when the prompt
+// does not start with a slash. A space, tab or line break before the slash
+// runs no command: Claude Code sends that prompt as typed (2.1.352,
+// 2026-12-20). The name runs from the slash to the first space, tab or line
+// break, and the arguments are the rest, their outer spaces cut; with none,
+// their tag is left out. The command's own text, the
+// arguments filled in, follows in a block of its own. A prompt that names no
+// command it knows goes as it is. Read off Claude Code 2.1.352 on 2026-12-18
+// against a local listener, for a command of the project, one in a subfolder
+// (/team:review), one of the user's, one of a plugin (/plugin:name) and a
+// skill. Before, own replay refused every request of such a turn after a
+// session's first. A built-in command such as /review sends only its own
+// text, with no block that names it, so it is not read as the prompt.
+func commandBlock(prompt string) string {
+	name, ok := strings.CutPrefix(prompt, "/")
+	if !ok {
+		return ""
+	}
+	args := ""
+	if i := strings.IndexFunc(name, unicode.IsSpace); i >= 0 {
+		name, args = name[:i], strings.TrimSpace(name[i:])
+	}
+	if name == "" {
+		return ""
+	}
+	b := "<command-message>" + name + "</command-message>\n<command-name>/" + name + "</command-name>\n"
+	if args != "" {
+		b += "<command-args>" + args + "</command-args>\n"
+	}
+	return b
 }
 
 // codex (OpenAI Responses).
@@ -288,7 +334,8 @@ type freshAt struct {
 	// role-system message (end-1), or -1 in the reminder layout.
 	end, sys int
 	// after are the blocks of message at after the prompt's: in the
-	// reminder layout, the environment and Claude Code's other reminders.
+	// reminder layout, the environment and Claude Code's other reminders;
+	// for a prompt that runs a command, the command's text first.
 	// env are the reminders in front of the prompt that hold the
 	// environment, in the reminder layout: the rest in front of it is
 	// standing context the history already holds.
@@ -311,6 +358,10 @@ type freshAt struct {
 //     without system-role messages (2026-12-14, the 94 refused calls). The
 //     person's message holds the turn's prompt as a text block, Claude Code's
 //     reminders in front of it, and only reminders after it.
+//
+// In either layout, a prompt that runs a command has no block of its own
+// text: the block that names the command (commandBlock) stands where the
+// prompt's would, and the command's own text follows it.
 func freshLayout(msgs []json.RawMessage, prompt string) (freshAt, bool) {
 	end, sys := personsMessage(msgs), -1
 	if end >= 1 {
@@ -357,12 +408,18 @@ func freshLayout(msgs []json.RawMessage, prompt string) (freshAt, bool) {
 			return freshAt{}, false
 		}
 	}
+	// A command's text is the last text block: the block before it names
+	// the command, and stands for the prompt.
+	if cmd := commandBlock(prompt); cmd != "" && p > 0 && body.Label(blocks[p], "type") == "text" &&
+		body.Label(blocks[p-1], "type") == "text" && samePrompt(textOf(field(blocks[p-1], "text")), cmd) {
+		p--
+	}
 	if body.Label(blocks[p], "type") != "text" {
 		return freshAt{}, false
 	}
 	text := field(blocks[p], "text")
 	var s string
-	if json.Unmarshal(text, &s) != nil || !samePrompt(s, prompt) {
+	if json.Unmarshal(text, &s) != nil || !claudePrompt(s, prompt) {
 		return freshAt{}, false
 	}
 	var env []json.RawMessage

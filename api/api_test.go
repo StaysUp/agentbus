@@ -17,6 +17,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/folders"
+	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
@@ -91,6 +92,22 @@ func (e *env) checkFolder(t *testing.T, path string) string {
 		t.Fatalf("folder.check of %s: %+v", path, a)
 	}
 	return ref
+}
+
+// signIn is a runner of caps' machine that the person let in (agentbus
+// join): it takes the machine from the env's reporter row, which an enroll
+// may not while that row is live.
+func (e *env) signIn(t *testing.T, caps *queue.Capabilities) queue.Runner {
+	t.Helper()
+	l, err := e.q.StartLogin(queue.DefaultTeam, "studio mac", nil, queue.HashToken(queue.NewID("tok_")), "BCDFGHJK", caps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := e.q.ApproveLogin(queue.DefaultTeam, l.ID, "BCDFGHJK")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
 }
 
 // reportFolders sends a report of fr's folders from the env's reporter row.
@@ -169,7 +186,7 @@ func (e *env) newSession(t *testing.T, folder string, sandbox bool) string {
 	return e.makeSession(t, e.makeWorkspace(t, ref, machine, sandbox))
 }
 
-// startFlow creates a sandbox workspace in folder, a session in it, and starts
+// startFlow creates a Copy workspace in folder, a session in it, and starts
 // a turn, returning the POST /turns response and its body.
 func (e *env) startFlow(t *testing.T, folder, agent, prompt string) (*http.Response, string) {
 	t.Helper()
@@ -364,6 +381,23 @@ func TestHostChecked(t *testing.T) {
 	}
 }
 
+// The Host check's refusal of a runner's call carries control's mark, so the
+// runner reads it as control's own and stops with it, never as a proxy's,
+// which it would wait out for good. So does the tool server's, which a runner
+// asks for a turn's tool list. No other route's reply is marked.
+func TestHostRefusalOfARunnerIsMarked(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	for path, want := range map[string]bool{"/api/v0/runner/heartbeat": true, run.ToolPath: true, "/api/v0/sessions": false} {
+		r := e.req(t, "GET", path, nil)
+		r.Host = "evil.example:" + e.port
+		resp, _ := do(t, r)
+		if resp.StatusCode != 403 || jobs.FromControl(resp.Header) != want {
+			t.Errorf("%s: %d, marked %v; want 403, %v", path, resp.StatusCode, jobs.FromControl(resp.Header), want)
+		}
+	}
+}
+
 // With AnyHost, the service is beyond loopback: any Host is served, and the
 // token is still needed on every API call.
 func TestAnyHost(t *testing.T) {
@@ -455,7 +489,7 @@ func TestPreflightOnlyForAllowedOrigin(t *testing.T) {
 	if resp.StatusCode/100 != 2 ||
 		resp.Header.Get("Access-Control-Allow-Origin") != origin ||
 		resp.Header.Get("Access-Control-Allow-Methods") != "GET, POST, PUT, PATCH, DELETE" ||
-		resp.Header.Get("Access-Control-Allow-Headers") != "Authorization, Content-Type, If-Match" {
+		resp.Header.Get("Access-Control-Allow-Headers") != "Authorization, Content-Type, If-Match, If-None-Match" {
 		t.Fatalf("allowed preflight: %d %v", resp.StatusCode, resp.Header)
 	}
 	for _, o := range []string{"http://evil.example", "http://localhost:5174", "null"} {
@@ -480,7 +514,7 @@ func TestAnyOriginWithoutConfiguredOrigin(t *testing.T) {
 		resp, _ := do(t, r)
 		if resp.StatusCode != 204 || resp.Header.Get("Access-Control-Allow-Origin") != "*" ||
 			resp.Header.Get("Access-Control-Allow-Methods") != "GET, POST, PUT, PATCH, DELETE" ||
-			resp.Header.Get("Access-Control-Allow-Headers") != "Authorization, Content-Type, If-Match" ||
+			resp.Header.Get("Access-Control-Allow-Headers") != "Authorization, Content-Type, If-Match, If-None-Match" ||
 			resp.Header.Get("Access-Control-Allow-Credentials") != "" {
 			t.Errorf("preflight from %q: %d %v", o, resp.StatusCode, resp.Header)
 		}

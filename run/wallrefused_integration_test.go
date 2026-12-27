@@ -299,3 +299,45 @@ func TestRealSrtDeveloperToolsOnPath(t *testing.T) {
 	}
 	noRefusal(t, st, turn.ID, "xcrun_db")
 }
+
+// The xcrun shim run by its /usr/bin path, in a real wall: a shell profile
+// that puts /usr/bin back ahead of the developer tools runs it, and with
+// HOME changed it misses its cache. It keeps that cache in the session's
+// own (xcrun_db), so the wall refuses no xcrun_db in the system's temp
+// folder, while a write of the turn's own there is still refused and
+// recorded (the record's largest noise, 1,266 of 1,659, 2026-12-21).
+func TestRealSrtXcrunCacheInTheSessionCache(t *testing.T) {
+	needRealWall(t)
+	if _, err := os.Stat("/usr/bin/xcrun"); err != nil {
+		t.Skip("no xcrun on this machine")
+	}
+	t.Setenv("HOME", realDir(t))
+	script := `/usr/bin/git --version > git-out 2> git-err; ` +
+		`touch "$(getconf DARWIN_USER_TEMP_DIR)agentbus-wall-probe" 2> /dev/null; echo done > done`
+	e, st := realSrtFamily(t, script)
+	folder, cache := realDir(t), filepath.Join(realDir(t), "cache")
+	turn, err := e.Start(Request{Harness: "opencode", Folder: folder, Copy: true, Temp: realDir(t), Cache: cache, Prompt: "hi"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	<-turn.Done()
+	if readIn(folder, "done") != "done" {
+		t.Fatalf("the turn did not run to its end in the wall\n%s", turnRecord(t, st, turn.ID))
+	}
+	if !strings.HasPrefix(readIn(folder, "git-out"), "git version") {
+		t.Errorf("git --version: %q, stderr %q", readIn(folder, "git-out"), readIn(folder, "git-err"))
+	}
+	noRefusal(t, st, turn.ID, "xcrun_db")
+	if _, err := os.Stat(filepath.Join(cache, "xcrun_db")); err != nil {
+		t.Errorf("no xcrun cache in the session's cache, so xcrun_db did not reach the walled git: %v", err)
+	}
+	probe := false
+	for _, ev := range refusedOf(t, st, turn.ID) {
+		if strings.HasSuffix(ev.Refused.Path, "/agentbus-wall-probe") && !ev.Refused.Expected {
+			probe = true
+		}
+	}
+	if !probe {
+		t.Errorf("the probe write to the system's temp folder was not recorded as refused:\n%s", show(refusedOf(t, st, turn.ID)))
+	}
+}

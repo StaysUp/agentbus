@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 )
 
@@ -47,7 +48,10 @@ import (
 // from). tops are the folders, by slash path from dst, whose .git is a top's
 // and stays: dst itself always, and each folder of a copy of several. Before
 // each goes, save, when not nil, names where the repo's rules are kept for
-// that folder, by slash path from the top, and they are read from the same
+// that folder, by slash path from the top. With src "", dst was
+// cloned from a copy a turn writes: the rules are read from dst itself,
+// through an os.Root, and a pointer (a .git file's gitdir, a commondir) is
+// followed only inside it (gitRulesIn). Otherwise they are read from the same
 // folder of src, as git finds its git folder there. Links are never
 // followed, and nothing under a .git is entered. A folder of dst that cannot
 // be read fails it: a .git there would stay.
@@ -60,36 +64,68 @@ func leaveOutNestedGit(ctx context.Context, src, dst string, tops []string, save
 	// before any .git goes: a submodule's .git file can name a folder inside
 	// the .git of a repo above it (inner/.git/modules/sub), which src may be
 	// (a copy cleaned in place).
-	var found []string
-	err := filepath.WalkDir(dst, func(p string, d fs.DirEntry, err error) error {
-		if cerr := ctx.Err(); cerr != nil {
-			return cerr
-		}
+	// dst is a new copy: looked up through a root on it all the same.
+	dt, err := os.OpenRoot(dst)
+	if err != nil {
+		return errNotRead
+	}
+	defer dt.Close()
+	var found []string // each .git's path from dst, slash
+	var walk func(dir *os.Root, rel string) error
+	walk = func(dir *os.Root, rel string) error {
+		names, err := folderNames(dir)
 		if err != nil {
 			return errNotRead
 		}
-		if !isDotGit(d.Name()) || p == dst {
-			return nil
-		}
-		rel, err := filepath.Rel(dst, filepath.Dir(p))
-		if err != nil {
-			return err
-		}
-		if !keep[rel] {
-			// A top's .git is the copy's own repo (standalone.go).
-			found = append(found, p)
-		}
-		if d.IsDir() {
-			return fs.SkipDir // nothing under a .git is entered
+		for _, n := range names {
+			if cerr := ctx.Err(); cerr != nil {
+				return cerr
+			}
+			fi, err := dir.Lstat(n)
+			if err != nil {
+				return errNotRead
+			}
+			r := path.Join(rel, n)
+			if isDotGit(n) {
+				if !keep[filepath.Clean(filepath.FromSlash(dotOr(rel)))] {
+					// A top's .git is the copy's own repo (standalone.go).
+					found = append(found, r)
+				}
+				continue // nothing under a .git is entered
+			}
+			if !fi.IsDir() {
+				continue
+			}
+			sub, err := openSub(dir, n, fi)
+			if err != nil {
+				return errNotRead
+			}
+			err = walk(sub, r)
+			sub.Close()
+			if err != nil {
+				return err
+			}
 		}
 		return nil
-	})
-	if err != nil {
+	}
+	if err := walk(dt, ""); err != nil {
 		return err
 	}
-	if save != nil {
+	if save != nil && src == "" {
+		rt, err := os.OpenRoot(dst)
+		if err != nil {
+			return errNotRead
+		}
+		defer rt.Close()
 		for _, p := range found {
-			rel, _ := filepath.Rel(dst, filepath.Dir(p))
+			rel := dotOr(path.Dir(p))
+			if err := saveGitRulesIn(rt, rel, save(rel)); err != nil {
+				return err
+			}
+		}
+	} else if save != nil {
+		for _, p := range found {
+			rel := filepath.FromSlash(dotOr(path.Dir(p)))
 			// A .git file that cannot be read names a git folder not known:
 			// never taken as none.
 			if fi, err := os.Lstat(filepath.Join(src, rel, ".git")); err == nil && fi.Mode().IsRegular() {
@@ -111,11 +147,19 @@ func leaveOutNestedGit(ctx context.Context, src, dst string, tops []string, save
 		}
 	}
 	for _, p := range found {
-		if err := os.RemoveAll(p); err != nil {
+		if err := dt.RemoveAll(filepath.FromSlash(p)); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// dotOr is rel, or "." for the top ("").
+func dotOr(rel string) string {
+	if rel == "" {
+		return "."
+	}
+	return rel
 }
 
 // tops are the folders of s whose .git is a top's: s.Root, or each folder of
@@ -129,6 +173,15 @@ func (s *Space) tops() []string {
 		out = append(out, filepath.Join(s.Root, f.Name))
 	}
 	return out
+}
+
+// topNames are the tops of the copy as names in s.Root: "" for a copy of
+// one folder, each folder's name for a copy of several.
+func (s *Space) topNames() []string {
+	if len(s.Folders) == 0 {
+		return []string{""}
+	}
+	return s.placeNames()
 }
 
 // placeNames are the names of the folders of a copy of several, each a top

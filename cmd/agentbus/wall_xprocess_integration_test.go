@@ -113,7 +113,10 @@ type wallLine struct {
 		} `json:"filesystem"`
 	} `json:"settings"`
 	Argv []string `json:"argv"`
-	Dir  string   `json:"dir"`
+	// Files is the content of each argument file of the turn's own
+	// (harness.ArgFiler), by the argument that names it.
+	Files map[string]string `json:"files"`
+	Dir   string            `json:"dir"`
 }
 
 // wallLines are the walls in log, the probe's left out.
@@ -137,7 +140,8 @@ func wallLines(t *testing.T, log string) []wallLine {
 // before any copy or agent, with the reason recorded on the turn. A runner
 // that can runs each harness's turn inside it: the harness is the wall's
 // command, started in the session's copy, with its own sandbox off, the
-// person's folder and the runner's data folder denied (the copy carved out),
+// person's folder and the runner's data folder denied (the work folder
+// hidden whole, with only the turn's own folders opened),
 // and no network filter. A Direct turn runs with no wall, as before.
 func TestXProcWallReportAndRefusal(t *testing.T) {
 	t.Parallel()
@@ -164,7 +168,7 @@ func TestXProcWallReportAndRefusal(t *testing.T) {
 		t.Fatalf("the runner with no srt reports %v", w)
 	}
 	if w := wallOf(t, x, "walled"); w["engine"] != "srt" || w["version"] != wall.Version || w["problem"] != nil ||
-		fmt.Sprint(w["levels"]) != "[copy sandbox]" {
+		fmt.Sprint(w["levels"]) != "[copy]" {
 		t.Fatalf("the runner whose srt holds the wall reports %v", w)
 	}
 
@@ -204,7 +208,11 @@ func TestXProcWallReportAndRefusal(t *testing.T) {
 		if filepath.Base(w.Argv[0]) != h {
 			t.Fatalf("the wall's command is %q, want %s", w.Argv, h)
 		}
+		// With what each argument file holds, where claude reads its settings.
 		args := strings.Join(w.Argv, " ")
+		for _, v := range w.Files {
+			args += " " + v
+		}
 		if off := map[string]string{"claude": `"sandbox":{"enabled":false}`, "codex": "--sandbox danger-full-access"}[h]; !strings.Contains(args, off) {
 			t.Errorf("%s's own sandbox is not off: %s", h, args)
 		}
@@ -299,8 +307,8 @@ func TestXProcWallClosesSocketsWhereANamespaceCanBeMade(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "walls.jsonl")
 	machine, home := spawnWallRunner(t, x, "closed", folder, true, log, "ABTEST_FAKE_WALL_USERNS=open")
 	waitFor(t, "the wall report", func() bool { return wallOf(t, x, "closed") != nil })
-	if w := wallOf(t, x, "closed"); w["no_sockets"] != true || w["problem"] != nil || fmt.Sprint(w["levels"]) != "[copy sandbox]" {
-		t.Fatalf("the runner reports %v, want the Copy and Sandbox levels with no_sockets", w)
+	if w := wallOf(t, x, "closed"); w["no_sockets"] != true || w["problem"] != nil || fmt.Sprint(w["levels"]) != "[copy]" {
+		t.Fatalf("the runner reports %v, want the copy level with no_sockets", w)
 	}
 	if b, _ := os.ReadFile(filepath.Join(stateOf(home), "logs", "service.log")); !strings.Contains(string(b), "runner.wall sockets=closed") {
 		t.Errorf("the runner did not say its walls close Unix sockets:\n%s", b)

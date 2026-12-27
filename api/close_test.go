@@ -22,17 +22,18 @@ func TestCloseQueuesWhileTheRecordSaysClosed(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	e.q.ReadAppliedWith(e.store.Applied)
-	ref, machine := e.folderRef(t, "/tmp")
-	ws := e.makeWorkspace(t, ref, machine, true)
-	sess := e.makeSession(t, ws)
-
-	// A runner of the folder's machine is seen, so a close can be queued for it.
+	// A runner of the folder's machine is seen, so a close can be queued for
+	// it. It enrolls first, and the folder is reported on its row: an enroll
+	// does not take a machine whose runner is live.
 	r := e.req(t, "POST", "/api/v0/runner/register", strings.NewReader(
-		`{"name":"r","capacity":1,"protocol":13,"capabilities":{"machine":"`+machine+`"}}`))
+		`{"name":"r","capacity":1,"protocol":13,"capabilities":{"machine":"`+e.fr.Machine()+`"}}`))
 	r.Header.Set("Authorization", "Bearer "+enrollTok)
 	if resp, raw := do(t, r); resp.StatusCode != http.StatusCreated {
 		t.Fatalf("register: %d %s", resp.StatusCode, raw)
 	}
+	ref, machine := e.folderRef(t, "/tmp")
+	ws := e.makeWorkspace(t, ref, machine, true)
+	sess := e.makeSession(t, ws)
 
 	// The record says closed: a workspace.closed, and no turn started since.
 	if _, _, err := e.store.Append(event.Event{ID: "evt_wx_test", Kind: event.WorkspaceClosed,

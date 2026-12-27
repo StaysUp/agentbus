@@ -121,7 +121,8 @@ func TestCreateWorkspaceFoldersRefused(t *testing.T) {
 }
 
 // A folder's name is one safe path part: accents and other characters become
-// -, a long name is cut to fit with its suffix, and . or .git is no name.
+// -, a long name is cut to fit with its suffix, and . or any spelling of
+// .git is no name.
 func TestFolderName(t *testing.T) {
 	t.Parallel()
 	for in, want := range map[string]string{
@@ -132,6 +133,9 @@ func TestFolderName(t *testing.T) {
 		".":                      "folder",
 		"..":                     "folder",
 		".git":                   "folder",
+		".git.":                  "folder",
+		".GIT..":                 "folder",
+		"git~1":                  "git-1",
 		".dotfiles":              ".dotfiles",
 		strings.Repeat("a", 300): strings.Repeat("a", maxFolderName),
 	} {

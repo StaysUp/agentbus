@@ -22,7 +22,7 @@ import (
 // two folders, one and two, by prompt.
 func foldersEnv(t *testing.T) *env {
 	t.Helper()
-	script := `for a; do p="$a"; done; echo '{"type":"result","session_id":"sid-'$$'"}'; ` +
+	script := `p=$(cat); echo '{"type":"result","session_id":"sid-'$$'"}'; ` +
 		`case "$p" in ` +
 		`edit) printf 'A2\n' > one/a.txt; printf 'B2\n' > two/inner/b.txt; echo new > two/new.txt;; ` +
 		`esac`
@@ -34,7 +34,7 @@ func foldersEnv(t *testing.T) *env {
 }
 
 // twoFolders makes folders one and two (two holding a committed inner repo),
-// and a sandbox workspace of both, and answers the folders and a session in it.
+// and a Copy workspace of both, and answers the folders and a session in it.
 func twoFolders(t *testing.T, e *env) (one, two, session string) {
 	t.Helper()
 	root := t.TempDir()

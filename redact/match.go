@@ -5,7 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"math/bits"
-	"sort"
+	"slices"
+	"strings"
 )
 
 // A matcher finds exact values in a text in one pass, whatever their number
@@ -23,6 +24,13 @@ import (
 // number of lengths.
 type matcher struct {
 	byHead map[uint64][]cand // hash of a value's first MinKnown bytes
+	// short are the values under MinKnown bytes (RememberCredential), found
+	// only as whole words (findShort); shortLens their lengths.
+	short     map[string]bool
+	shortLens []int
+	// pairs are the values under MinCredential (RememberPair), by their
+	// name in small letters, found only right after it (findPairs).
+	pairs map[string][]pairVal
 	// hashes are pinned SHA-256 sums (Set.PinHash): each run of exactly 64
 	// hex digits whose sum is one is found too (findHashed).
 	hashes map[[32]byte]bool
@@ -109,13 +117,152 @@ func hashOf(s string) uint64 {
 func newMatcher(vals []string) *matcher {
 	m := &matcher{byHead: map[uint64][]cand{}}
 	for _, v := range vals {
+		if name, sep, pv, ok := splitPairKey(v); ok {
+			if m.pairs == nil {
+				m.pairs = map[string][]pairVal{}
+			}
+			m.pairs[name] = append(m.pairs[name], pairVal{sep, pv})
+			continue
+		}
+		if len(v) < MinKnown {
+			if m.short == nil {
+				m.short = map[string]bool{}
+			}
+			if !slices.Contains(m.shortLens, len(v)) {
+				m.shortLens = append(m.shortLens, len(v))
+			}
+			m.short[v] = true
+			continue
+		}
 		h := hashOf(v[:MinKnown])
 		m.byHead[h] = append(m.byHead[h], cand{v, hashOf(v)})
 	}
-	for _, cs := range m.byHead {
-		sort.Slice(cs, func(i, j int) bool { return len(cs[i].v) > len(cs[j].v) })
-	}
 	return m
+}
+
+// wordByte says c is an ASCII letter or digit: what a short value may not
+// touch on a side where it has one itself.
+func wordByte(c byte) bool {
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9'
+}
+
+// findShort calls add with the place of each short value in s that stands as
+// a whole word: at each end, the value's own byte or the text's next byte is
+// no letter or digit. So the cookie "48213977" is found in "sid=48213977;"
+// and not in "748213977", and a short value costs a text only the places it
+// fully spells. Only places a word can start at are tried, each with the few
+// lengths the set holds.
+func (m *matcher) findShort(s string, add func(i, j int)) {
+	if len(m.short) == 0 {
+		return
+	}
+	for i := 0; i < len(s); i++ {
+		if i > 0 && wordByte(s[i-1]) && wordByte(s[i]) {
+			continue
+		}
+		for _, n := range m.shortLens {
+			j := i + n
+			if j > len(s) || (j < len(s) && wordByte(s[j]) && wordByte(s[j-1])) {
+				continue
+			}
+			if m.short[s[i:j]] {
+				add(i, j)
+			}
+		}
+	}
+}
+
+// pairVal is a value under MinCredential and the separator it was sent
+// after its name with.
+type pairVal struct {
+	sep byte
+	v   string
+}
+
+// nameByte says c may be part of a header, cookie or parameter name: a name
+// that follows one is a longer name, not this one.
+func nameByte(c byte) bool { return wordByte(c) || c == '-' || c == '_' }
+
+// findPairs calls add with the place of each pair's value in s that stands
+// right after its name, in the shape it was sent in (RememberPair): the name,
+// in any case, not inside a longer name; an optional quote; blanks; the
+// pair's separator; blanks; an optional quote; for ':' an optional scheme
+// word and white space (schemeSkip, the rule the value was learned by);
+// then the value as a whole word. Only the value is hidden.
+// The cost is a search for each name the set holds.
+func (m *matcher) findPairs(s string, add func(i, j int)) {
+	if len(m.pairs) == 0 {
+		return
+	}
+	low := asciiLower(s)
+	for name, pvs := range m.pairs {
+		for off := 0; off < len(low); {
+			k := strings.Index(low[off:], name)
+			if k < 0 {
+				break
+			}
+			i := off + k
+			off = i + 1
+			if i > 0 && nameByte(s[i-1]) {
+				continue
+			}
+			for _, pv := range pvs {
+				if a, b, ok := pairValueAt(s, i+len(name), pv); ok {
+					add(a, b)
+				}
+			}
+		}
+	}
+}
+
+// pairValueAt is the place of pv's value in s after its name, which ends at
+// k, in the shape findPairs reads.
+func pairValueAt(s string, k int, pv pairVal) (int, int, bool) {
+	k = skipBlank(s, skipQuote(s, k))
+	if k >= len(s) || s[k] != pv.sep {
+		return 0, 0, false
+	}
+	k = skipQuote(s, skipBlank(s, k+1))
+	if j, ok := wordAt(s, k, pv.v); ok {
+		return k, j, true
+	}
+	if pv.sep != ':' {
+		return 0, 0, false
+	}
+	// The scheme word, by the rule the value was learned by (schemeSkip).
+	j := k + schemeSkip(s[k:])
+	if j == k {
+		return 0, 0, false
+	}
+	k = j
+	if e, ok := wordAt(s, k, pv.v); ok {
+		return k, e, true
+	}
+	return 0, 0, false
+}
+
+// wordAt says s holds v at i as a whole word at its end (findShort's rule),
+// and where it ends.
+func wordAt(s string, i int, v string) (int, bool) {
+	j := i + len(v)
+	if j > len(s) || s[i:j] != v || (j < len(s) && wordByte(s[j]) && wordByte(s[j-1])) {
+		return 0, false
+	}
+	return j, true
+}
+
+func skipBlank(s string, k int) int {
+	for k < len(s) && (s[k] == ' ' || s[k] == '\t') {
+		k++
+	}
+	return k
+}
+
+func skipQuote(s string, k int) int {
+	if k < len(s) && (s[k] == '"' || s[k] == '\'') {
+		k++
+	}
+	return k
 }
 
 // Replace is s with every value replaced by Marker.
@@ -125,10 +272,29 @@ func (m *matcher) Replace(s string) string {
 	return sp.apply(s)
 }
 
-// find calls add with the place of the longest value that starts at each
-// place of s, left to right. Every place is tried, so a value that starts
-// inside another is found too; the caller merges overlapping places.
+// find calls add with the place of each value in s, however JSON spells it
+// (nested). No value the matcher holds has white space in it, but a pair's is
+// known by the name some way before it.
 func (m *matcher) find(s string, add func(i, j int)) {
+	nested(s, false, m.look, add)
+	if len(m.pairs) > 0 {
+		nested(s, true, m.lookPairs, add)
+	}
+}
+
+// lookPairs is findPairs on every reading of s (look).
+func (m *matcher) lookPairs(s string, add func(i, j int)) {
+	texts, n := readings(s)
+	for _, text := range texts[:n] {
+		m.findPairs(text, add)
+	}
+}
+
+// look calls add with the place of each value but the pairs' that starts at each place of s,
+// left to right, and not only the longest: one that JSON's own quote cuts is
+// left out later (placed), and a shorter one in it still counts. Every place is tried, so a value that starts
+// inside another is found too; the caller merges overlapping places.
+func (m *matcher) look(s string, add func(i, j int)) {
 	// Every reading of s (readings): an AgentBus key right after a line
 	// break a tool's output wrote as an escape is found here too, so in a
 	// kept body and an event, not only in error text (String). A pinned
@@ -136,10 +302,16 @@ func (m *matcher) find(s string, add func(i, j int)) {
 	// make its run longer than 64.
 	texts, n := readings(s)
 	for _, text := range texts[:n] {
-		for _, loc := range ownShape.FindAllStringIndex(text, -1) {
-			add(loc[0], loc[1])
+		if mayHoldOwn(text) {
+			for _, loc := range ownShape.FindAllStringIndex(text, -1) {
+				add(loc[0], loc[1])
+			}
 		}
 		m.findHashed(text, add)
+		// A short value (and a pair: lookPairs) right after an escaped line
+		// break or tab is found too: the escape's letter would read as a word
+		// byte. A reading is as long as s, so a place in it is the same in s.
+		m.findShort(text, add)
 	}
 	if len(s) < MinKnown || len(m.byHead) == 0 {
 		return
@@ -155,11 +327,9 @@ func (m *matcher) find(s string, add func(i, j int)) {
 					prefix[k+1] = addmod(mulmod(prefix[k], hashBase), uint64(s[k]))
 				}
 			}
-			if n := longestAt(cs, s, i, prefix); n > 0 {
-				// Every place is still tried: another value may start
-				// inside this one (overlapping parts are merged by spans).
-				add(i, i+n)
-			}
+			// Every place is still tried: another value may start
+			// inside this one (overlapping parts are merged by spans).
+			allAt(cs, s, i, prefix, add)
 		}
 		if i+MinKnown >= len(s) {
 			return
@@ -170,8 +340,8 @@ func (m *matcher) find(s string, add func(i, j int)) {
 	}
 }
 
-// longestAt is the length of the longest of cs that s holds at i, or 0.
-func longestAt(cs []cand, s string, i int, prefix []uint64) int {
+// allAt calls add with the place of each of cs that s holds at i.
+func allAt(cs []cand, s string, i int, prefix []uint64, add func(i, j int)) {
 	for _, c := range cs {
 		j := i + len(c.v)
 		if j > len(s) {
@@ -180,8 +350,7 @@ func longestAt(cs []cand, s string, i int, prefix []uint64) int {
 		// The hash of s[i:j], from the prefix hashes.
 		sub := addmod(prefix[j], mersenne61-mulmod(prefix[i], basePow[len(c.v)]))
 		if sub == c.h && s[i:j] == c.v {
-			return len(c.v)
+			add(i, j)
 		}
 	}
-	return 0
 }

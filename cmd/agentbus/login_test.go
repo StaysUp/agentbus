@@ -17,6 +17,7 @@ import (
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/queue/queuetest"
 	"github.com/staysup/agentbus/runner"
 )
 
@@ -32,7 +33,7 @@ func (s *syncBuf) String() string              { s.mu.Lock(); defer s.mu.Unlock(
 // loginControl is a control's runner protocol, on a queue of its own.
 func loginControl(t *testing.T) (*httptest.Server, *jobs.Server, *queue.Queue) {
 	t.Helper()
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := queuetest.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,5 +198,46 @@ func TestJoinAndLoginAreOne(t *testing.T) {
 		if got[0] != got[1] {
 			t.Errorf("join and login answer differently:\n%s\n%s", got[0], got[1])
 		}
+	}
+}
+
+// onDelete is a transport that calls f before it carries a DELETE.
+type onDelete struct {
+	f    func()
+	next http.RoundTripper
+}
+
+func (o onDelete) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == "DELETE" {
+		o.f()
+	}
+	return o.next.RoundTrip(r)
+}
+
+// Ctrl-C while agentbus join waits: it says it stopped waiting at once,
+// before it tells control, and control lists the request no more.
+func TestJoinStoppedWithdrawsItsRequest(t *testing.T) {
+	t.Parallel()
+	srv, _, q := loginControl(t)
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	var out syncBuf
+	said := make(chan bool, 1)
+	d := testDeps(srv, ctx)
+	d.http = &http.Client{Transport: onDelete{f: func() {
+		said <- strings.Contains(out.String(), "stopped waiting")
+	}, next: srv.Client().Transport}}
+	done := make(chan int, 1)
+	go func() { done <- runLogin([]string{srv.URL, "-name", "box"}, t.TempDir(), &out, &out, d) }()
+	waitCode(t, &out)
+	stop()
+	if code := <-done; code == 0 {
+		t.Fatalf("exit 0 after Ctrl-C: %s", out.String())
+	}
+	if !<-said {
+		t.Fatalf("the request was withdrawn before the line was shown: %s", out.String())
+	}
+	if pend, err := q.PendingLogins(queue.DefaultTeam); err != nil || len(pend) != 0 {
+		t.Fatalf("still waiting: %v %v", pend, err)
 	}
 }

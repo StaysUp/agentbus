@@ -129,6 +129,36 @@ type Backend interface {
 	UpdateInTurn(s *Space, base string, folders FolderPaths) (UpdateResult, error)
 	// Close removes the copy and everything the space kept.
 	Close(s *Space) error
+	// Offers is what a new copy of a folder made by this backend offers
+	// besides checkpoints and diffs, for a caller that must know before it
+	// asks (a test that waits on one, say).
+	Offers() Offered
+}
+
+// Offered is what a backend's new copy of a folder offers (Backend.Offers).
+type Offered struct {
+	// Update: UpdateFrom and UpdateInTurn bring the folder in. False, they
+	// answer ErrNoUpdate.
+	Update bool
+	// Discard: RestoreTo resets the copy. False, it answers ErrNoRestore.
+	Discard bool
+	// FileByFile: the copy is made file by file, so a copy under way can be
+	// stopped, and held for a test (Request.HoldCopy), and its files are
+	// seen at its path from outside the runner's mount namespace.
+	FileByFile bool
+}
+
+// OffersOf is what a new copy made by method (a Plan's Method, as a runner
+// reports each folder's) offers, asked of the backend that makes it; false
+// for a method no backend makes.
+func OffersOf(method string) (Offered, bool) {
+	switch method {
+	case MethodOverlay:
+		return registry[Overlay].Offers(), true
+	case MethodClone, MethodReflink, MethodCopy:
+		return registry[Copy].Offers(), true
+	}
+	return Offered{}, false
 }
 
 // UpdateResult is what an UpdateFrom did. On a clean merge Clean is true,
@@ -194,6 +224,11 @@ var ErrNoUpdate = errors.New("Update from your folder is not available for this 
 type Request struct {
 	ID      string // the space's name under Workdir: the job that opens it
 	Workdir string // the runner's folder for copies
+	// Key is the copy's key (workspace.KeyOf of the job's workspace and
+	// session), kept in its record: every part of the copy is listed by it.
+	// The zero key keeps the space's id as its key, as every copy made
+	// before keys were kept is keyed.
+	Key workspace.CopyKey
 	// Folder is the person's folder, copied as it is now: the local fast
 	// path, where the folder is on this machine's disk. Snapshot, instead,
 	// is a snapshot of it, built from its blobs.
@@ -294,6 +329,15 @@ type Space struct {
 	// the person's folder on the local fast path. The runner sets both.
 	Blobs  BlobSource `json:"-"`
 	Lender Lender     `json:"-"`
+	// Key is the copy's key (workspace.CopyKey), as its record keeps it;
+	// Load fills it with the space's id for a record that keeps none, a copy
+	// made before keys were kept. Read it as CopyKey.
+	Key string `json:"key,omitempty"`
+	// TempRoots, for a close: the folders outside the workdir where the
+	// copy's turns keep their temps, under its key (<root>/<key>). A close
+	// removes them with the copy: everything of a copy is its backend's to
+	// remove (ClearKeyTemps). Never written to space.json.
+	TempRoots []string `json:"-"`
 	// start: when Open began making the copy (baseHasher).
 	start time.Time
 	// base, while a copy built from a snapshot takes its Base: its files.
@@ -450,6 +494,10 @@ func (f fallback) RollbackUpdate(s *Space, name string) error {
 func (f fallback) UpdateFrom(s *Space, base string, folders FolderPaths, merge bool) (UpdateResult, error) {
 	return f.own(s).UpdateFrom(s, base, folders, merge)
 }
+
+// Offers is first's: the backend a new copy gets where it can be used.
+func (f fallback) Offers() Offered { return f.first.Offers() }
+
 func (f fallback) UpdateInTurn(s *Space, base string, folders FolderPaths) (UpdateResult, error) {
 	return f.own(s).UpdateInTurn(s, base, folders)
 }
@@ -463,6 +511,14 @@ func (f fallback) Close(s *Space) error { return f.own(s).Close(s) }
 const stateFolder = ".isolation"
 
 func stateDir(workdir, id string) string { return filepath.Join(workdir, stateFolder, id) }
+
+// OverlayWorkFolder is the work folder overlayfs makes, mode 000, inside the
+// workdir of the overlay mount of space id under workdir. It is overlayfs's
+// own and holds no file of the copy; a scan of the runner's folder that
+// cannot open it has missed nothing of a turn's.
+func OverlayWorkFolder(workdir, id string) string {
+	return filepath.Join(stateDir(workdir, id), "w", "work")
+}
 
 // RecordPath is where the record of the space id under workdir is, for a
 // runner's own log: a person whose record cannot be read finds it there.
@@ -484,15 +540,16 @@ const cachesFolder = ".caches"
 // that way (found in review 2026-11-28).
 func CacheDir(s *Space) string { return filepath.Join(s.Workdir, cachesFolder, s.ID) }
 
-// tempsFolder holds each space's own folder of private temp folders, under
+// tempsFolder holds each space's own folder of session state folders, under
 // the workdir beside the caches, never in a space's state (CacheDir says
 // why). Its name starts with a dot, so it can never be a job id.
 const tempsFolder = ".temps"
 
-// TempDir is s's own folder of private temp folders: a walled turn's TMPDIR
-// is a folder of its session's in it (run's tempVars), the one temp folder
-// its wall lets it write. Close removes it with the cache. The turn that
-// uses it makes it.
+// TempDir is s's own folder of its sessions' state folders: a harness that
+// keeps its state per session in a wall keeps it in <session>.state here
+// (run's harness.StateDir.Session). A walled turn's TMPDIR is not here: it
+// is a folder of the turn's own at a short path (run's TurnTemps). Close
+// removes it with the cache. The turn that uses it makes it.
 func TempDir(s *Space) string { return filepath.Join(s.Workdir, tempsFolder, s.ID) }
 
 // Load finds the space whose copy holds dir, a folder at or inside a copy
@@ -577,11 +634,22 @@ func loadRecord(workdir, id string) (*Space, error) {
 		return nil, ErrSpaceUnread
 	}
 	s.Workdir = workdir
+	// The key is read once, here: a record that keeps none is keyed by its
+	// space's id.
+	if s.Key == "" {
+		s.Key = s.ID
+	}
 	if s.Ref == "" && s.Source != "" {
 		s.Ref = folderRef(s.Source)
 	}
 	s.Source = ""
 	return &s, nil
+}
+
+// CopyKey is the copy's key, as its record keeps it.
+func (s *Space) CopyKey() workspace.CopyKey {
+	k, _ := workspace.ParseKey(s.Key)
+	return k
 }
 
 // LoadID is Load by the space's id: a session's workspace names its space
@@ -614,6 +682,11 @@ func Remount(s *Space) error {
 
 // Close removes s with its own backend, or a worktree an older version made.
 func Close(s *Space) error {
+	// The copy's temps outside the workdir go first, while the job that
+	// closes it holds its lock and its record is still there.
+	if err := ClearKeyTemps(s.TempRoots, s.CopyKey()); err != nil {
+		return err
+	}
 	if Retired(s) {
 		return closeRetiredGit(s)
 	}

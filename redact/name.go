@@ -8,7 +8,7 @@ import "strings"
 // query parameter (Google's ?key=).
 var secretWords = map[string]bool{
 	"key": true, "apikey": true, "token": true, "secret": true, "password": true, "passwd": true,
-	"authorization": true, "credential": true, "cookie": true, "signature": true,
+	"passphrase": true, "authorization": true, "credential": true, "cookie": true, "signature": true,
 }
 
 // SecretName says a name carries a credential: its last word, split at - and

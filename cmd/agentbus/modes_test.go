@@ -94,7 +94,7 @@ func TestConnectRemoved(t *testing.T) {
 	for _, args := range [][]string{{"connect"}, {"connect", "claude"}, {"connect", "codex", "-x"}} {
 		var out, errb bytes.Buffer
 		if code := run(args, env, &out, &errb); code != 2 || out.Len() != 0 ||
-			errb.String() != "agentbus connect was removed in 0.5: log in to the tool on the machine that runs it (claude auth login, codex login, or run agy), or give the agent a key in Settings (Keys).\n" {
+			errb.String() != "agentbus connect was removed in 0.5: log in to the tool on the machine that runs it (claude auth login, codex login, or run agy), or give the agent an API key: set the secret model/<name> with PUT /api/v0/secrets/model/<name>.\n" {
 			t.Errorf("%v: exit %d, %q %q", args, code, out.String(), errb.String())
 		}
 	}

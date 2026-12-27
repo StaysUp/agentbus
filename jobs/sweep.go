@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/blobs"
+	"github.com/staysup/agentbus/clock"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/workspace"
 )
@@ -32,6 +33,15 @@ const SweepEvery = time.Hour
 // longer held reaches nothing; one held but not readable as its kind is an
 // error, and nothing is swept.
 func Live(ctx context.Context, src blobs.Source, roots queue.BlobRoots) (map[string]bool, error) {
+	live, _, err := walk(ctx, src, roots)
+	return live, err
+}
+
+// walk is Live, and says whether every changeset and tree it reached was
+// held (whole): a whole walk of the same roots reaches the same blobs
+// again, since a blob never changes.
+func walk(ctx context.Context, src blobs.Source, roots queue.BlobRoots) (map[string]bool, bool, error) {
+	whole := true
 	live := map[string]bool{}
 	var trees []string
 	for _, h := range roots.Blobs {
@@ -45,11 +55,12 @@ func Live(ctx context.Context, src blobs.Source, roots queue.BlobRoots) (map[str
 		read[h], live[h] = true, true
 		b, err := blobs.ReadAll(ctx, src, h, MaxChangeset)
 		if errors.Is(err, blobs.ErrNotFound) {
+			whole = false
 			continue
 		}
 		var cs workspace.Changeset
 		if err != nil || json.Unmarshal(b, &cs) != nil {
-			return nil, errors.New("jobs: a changeset could not be read")
+			return nil, false, errors.New("jobs: a changeset could not be read")
 		}
 		for _, f := range cs.Files {
 			for _, v := range []*workspace.File{f.Base, f.Now} {
@@ -77,18 +88,19 @@ func Live(ctx context.Context, src blobs.Source, roots queue.BlobRoots) (map[str
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		b, err := blobs.ReadAll(ctx, src, h, 64<<20)
 		if errors.Is(err, blobs.ErrNotFound) {
+			whole = false
 			continue
 		}
 		if err != nil {
-			return nil, errors.New("jobs: a content tree could not be read")
+			return nil, false, errors.New("jobs: a content tree could not be read")
 		}
 		es, err := workspace.DecodeTree(b)
 		if err != nil {
-			return nil, errors.New("jobs: a content tree could not be read")
+			return nil, false, errors.New("jobs: a content tree could not be read")
 		}
 		for _, e := range es {
 			if e.Dir {
@@ -98,7 +110,7 @@ func Live(ctx context.Context, src blobs.Source, roots queue.BlobRoots) (map[str
 			}
 		}
 	}
-	return live, nil
+	return live, whole, nil
 }
 
 // MaxChangeset bounds a changeset blob read for a sweep.
@@ -158,13 +170,13 @@ func (s *Sweeper) Run(ctx context.Context) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
-		start := time.Now()
+		start := clock.Now()
 		kept, removed, err := s.Once(ctx)
 		if s.Logf != nil {
 			if err != nil {
 				s.Logf("blobs.sweep.error")
 			} else if removed > 0 {
-				s.Logf("blobs.sweep kept=%d removed=%d took=%s", kept, removed, time.Since(start).Round(time.Millisecond))
+				s.Logf("blobs.sweep kept=%d removed=%d took=%s", kept, removed, clock.Since(start).Round(time.Millisecond))
 			}
 		}
 		select {

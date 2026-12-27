@@ -4,11 +4,14 @@ package proctag
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // list reads /proc: the owner of /proc/<pid> is the process's user, its
@@ -40,16 +43,22 @@ func list() ([]Proc, error) {
 		if !ok {
 			continue
 		}
-		b, err := os.ReadFile(dir + "/environ")
+		from := dir
+		b, err := os.ReadFile(from + "/environ")
 		if err != nil || len(b) == 0 {
-			continue // ended, a zombie, or not this user's to read
+			if from = liveThread(dir); from == "" {
+				continue // ended, or not this user's to read
+			}
+			if b, err = os.ReadFile(from + "/environ"); err != nil || len(b) == 0 {
+				continue
+			}
 		}
 		env := nulSplit(b)
 		turn, ws := tagOf(env)
 		if turn == "" && ws == "" {
 			continue
 		}
-		cmdline, _ := os.ReadFile(dir + "/cmdline")
+		cmdline, _ := os.ReadFile(from + "/cmdline")
 		if again, ok := startAt(dir); !ok || again != start {
 			continue
 		}
@@ -85,8 +94,41 @@ func bootTime() int64 {
 	return 0
 }
 
+// liveThread is the folder of a thread of the process at dir that still runs
+// where its main thread has exited, or "" where the main thread runs or none
+// does. The kernel shows a process's environment and command line through
+// its main thread, so once that one is gone only another thread's own files
+// hold them (seen on Linux 5.15, 2026-12-23: /proc/<pid>/environ answers EACCES).
+func liveThread(dir string) string {
+	if state(dir) != "Z" {
+		return ""
+	}
+	tasks, _ := os.ReadDir(dir + "/task")
+	for _, e := range tasks {
+		t := dir + "/task/" + e.Name()
+		if s := state(t); s != "" && !strings.Contains("ZXx", s) {
+			return t
+		}
+	}
+	return ""
+}
+
+// state is the state letter in dir's stat, or "" when it cannot be read.
+func state(dir string) string {
+	b, err := os.ReadFile(dir + "/stat")
+	if err != nil {
+		return ""
+	}
+	i := strings.LastIndexByte(string(b), ')')
+	f := strings.Fields(string(b[i+1:]))
+	if i < 0 || len(f) == 0 {
+		return ""
+	}
+	return f[0]
+}
+
 // startAt is the start time of the process at dir (/proc/<pid>), or false
-// when it ended or is a zombie.
+// when it ended (StatEnded).
 func startAt(dir string) (int64, bool) {
 	stat, err := os.ReadFile(dir + "/stat")
 	if err != nil {
@@ -106,7 +148,7 @@ func nulSplit(b []byte) []string {
 
 // startOf reads the start time, field 22, of a /proc/<pid>/stat line. The
 // command sits in parentheses and may hold spaces or ')', so fields are
-// counted after the last ')'. A zombie, or a process on its way out (X),
+// counted after the last ')'. One that has ended (StatEnded)
 // reads as not running.
 func startOf(line string) (int64, bool) {
 	i := strings.LastIndexByte(line, ')')
@@ -114,9 +156,34 @@ func startOf(line string) (int64, bool) {
 		return 0, false
 	}
 	f := strings.Fields(line[i+1:])
-	if len(f) < 20 || f[0] == "Z" || f[0] == "X" || f[0] == "x" {
+	if len(f) < 20 || StatEnded(f[0], f[17]) {
 		return 0, false
 	}
 	n, err := strconv.ParseInt(f[19], 10, 64)
 	return n, err == nil
+}
+
+// signalAt sends sig to pid only while it still has start, its start time
+// when it was read. A pidfd opened first holds the process: the start time
+// read after it is that process's, and the signal through it reaches that
+// process or none. Where pidfd_open is refused (before Linux 5.3, or by a
+// seccomp filter), the start time is read again right before kill, which
+// leaves only the moment between the two.
+func signalAt(pid int, start int64, sig syscall.Signal) error {
+	dir := "/proc/" + strconv.Itoa(pid)
+	fd, err := unix.PidfdOpen(pid, 0)
+	if err == nil {
+		defer unix.Close(fd)
+		if s, ok := startAt(dir); !ok || s != start {
+			return errGone
+		}
+		return unix.PidfdSendSignal(fd, sig, nil, 0)
+	}
+	if errors.Is(err, unix.ESRCH) {
+		return errGone
+	}
+	if s, ok := startAt(dir); !ok || s != start {
+		return errGone
+	}
+	return syscall.Kill(pid, sig)
 }

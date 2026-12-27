@@ -25,7 +25,7 @@ func TestTurnRecordsItsHistoryBudget(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { st.Close() })
-		cfg := Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(t.TempDir()),
+		cfg := Config{TurnTempRoot: testTurnTempRoot(t), TurnTempOwner: "test", Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(t.TempDir()),
 			Wire: func(agent, baseURL string, _ Access) (Launch, error) {
 				return Launch{Path: "/bin/sh", Args: []string{"-c", "exit 0"}}, nil
 			},
@@ -65,8 +65,7 @@ func TestTurnRecordsItsHistoryBudget(t *testing.T) {
 		t.Fatal("no turn.started")
 		return 0, false
 	}
-	ctl := &settings.RunnerSettings{Permissions: settings.DefaultPolicy(), PermissionsVersion: "v-control",
-		Instructions: settings.DefaultInstructions, Budget: 0.3}
+	ctl := &settings.RunnerSettings{Permissions: settings.DefaultPolicy(), PermissionsVersion: "v-control", Budget: 0.3}
 
 	for _, c := range []struct {
 		name    string

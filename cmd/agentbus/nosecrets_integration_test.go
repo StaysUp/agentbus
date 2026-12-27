@@ -98,6 +98,42 @@ func (v *fakeVendor) keysSeen() []string {
 	return append([]string(nil), v.keys...)
 }
 
+// nsORKey is the OpenRouter key TestRunnerHoldsNoKey sets: made up.
+const nsORKey = "sk-or-v1-FAKEnosecrets0000111122"
+
+// putSecret sets the secret name (kind/name) to value on svc, whatever is
+// kept, as the cockpit's secrets page does.
+func putSecret(t *testing.T, svc *service, tok, name, value string) (int, map[string]any) {
+	t.Helper()
+	return secretCall(t, svc, tok, "PUT", name, map[string]any{"value": value})
+}
+
+// deleteSecret removes the secret name (kind/name) on svc, whatever is kept.
+func deleteSecret(t *testing.T, svc *service, tok, name string) (int, map[string]any) {
+	t.Helper()
+	return secretCall(t, svc, tok, "DELETE", name, nil)
+}
+
+func secretCall(t *testing.T, svc *service, tok, method, name string, body any) (int, map[string]any) {
+	t.Helper()
+	var r io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		r = strings.NewReader(string(b))
+	}
+	req, _ := http.NewRequest(method, "http://"+svc.addr+"/api/v0/secrets/"+name, r)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("If-Match", "*")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	return resp.StatusCode, out
+}
+
 func startNoSecrets(t *testing.T) *noSecretsSetup {
 	t.Helper()
 	self, err := os.Executable()
@@ -108,7 +144,9 @@ func startNoSecrets(t *testing.T) *noSecretsSetup {
 	ownEnv(t).Setenv("CODEX_HOME", t.TempDir())
 	ownEnv(t).Setenv("ANTHROPIC_BASE_URL", "")
 	ownEnv(t).Setenv("OPENAI_BASE_URL", "")
-	ownEnv(t).Setenv("AB_TEST_OR_KEY", "") // in this process only the server's getenv has it
+	// The fake agent takes a set key as a turn on a Gemini API key: the
+	// person's own must never reach it (#293).
+	ownEnv(t).Setenv("GEMINI_API_KEY", "")
 	ns := &noSecretsSetup{anth: newFakeVendor(t), or: newFakeVendor(t), chat: newFakeVendor(t), cc: newFakeVendor(t), serverHome: t.TempDir(),
 		keyed: map[string]*fakeVendor{"claude": newFakeVendor(t), "codex": newFakeVendor(t), "agy": newFakeVendor(t)}}
 	apiKeys := map[string]*url.URL{}
@@ -116,13 +154,9 @@ func startNoSecrets(t *testing.T) *noSecretsSetup {
 		apiKeys[h] = mustURL(v.URL)
 	}
 	look := func(string) (string, error) { return self, nil }
-	// The server's own environment holds the API key.
-	serverEnv := func(k string) string {
-		if k == "AB_TEST_OR_KEY" {
-			return "fake-openrouter-key-for-tests"
-		}
-		return ownEnv(t).Getenv(k)
-	}
+	// Since 0.7.1 control reads no key from its environment: a test sets
+	// each with PUT /api/v0/secrets (putSecret).
+	serverEnv := func(k string) string { return ownEnv(t).Getenv(k) }
 	ns.server, err = startT(t, config{mode: modeServer, listen: "127.0.0.1:0", home: ns.serverHome, upstream: mustURL(ns.anth.URL),
 		chatgpt: mustURL(ns.chat.URL), openrouter: mustURL(ns.or.URL), cloudCode: mustURL(ns.cc.URL), apiKeys: apiKeys, getenv: serverEnv, logf: t.Logf,
 		heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
@@ -218,7 +252,10 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 	// Spaces and <, > and &, which JSON's own encoding would change on the
 	// way to control's record.
 	ownEnv(t).Setenv("ABTEST_FAKE_BODY", `{"model": "claude-x", "messages": [{"role": "user", "content": "fake turn <system-reminder> & more"}]}`)
-	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "DeepSeek", "harness": "claude",
+	if code, out := putSecret(t, ns.server, ns.tok, "model/openrouter", nsORKey); code != http.StatusOK {
+		t.Fatalf("set the key: %d %v", code, out)
+	}
+	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "DeepSeek", "harness": "claude",
 		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)
@@ -252,11 +289,11 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 	// (his call, 2026-12-10): it reads the Keys tab as the person does. That
 	// page says only whether each key is set: no key value reaches the turn.
 	agentTok := reportOf(t, ns.report).ToolsToken
-	if code, raw := getAPI(t, ns.server, agentTok, "/api/v0/subscriptions"); code != http.StatusOK || strings.Contains(raw, "fake-openrouter-key-for-tests") {
+	if code, raw := getAPI(t, ns.server, agentTok, "/api/v0/subscriptions"); code != http.StatusOK || strings.Contains(raw, nsORKey) {
 		t.Fatalf("a Direct turn token on /api/v0/subscriptions: %d %s, want 200 with no key", code, raw)
 	}
-	if code, _ := getAPI(t, ns.server, agentTok, "/api/v0/settings/permissions"); code != http.StatusOK {
-		t.Fatalf("a turn token reading the policy: %d", code)
+	if code, _ := getAPI(t, ns.server, agentTok, "/api/v0/settings"); code != http.StatusOK {
+		t.Fatalf("a turn token reading the settings' state: %d", code)
 	}
 	// The vendor got the server's key; the agent never had it. On this relayed
 	// OpenRouter turn ANTHROPIC_AUTH_TOKEN is pinned in --settings (a stand-in);
@@ -266,15 +303,15 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 	rep := reportOf(t, ns.report)
 	turnTok := rep.ToolsToken
 	if !strings.HasPrefix(placeholder, jobs.StandInPrefix) || env["AB_TEST_OR_KEY"] != placeholder ||
-		!strings.HasPrefix(turnTok, jobs.TokenPrefix) || rep.ToolsBase != "http://"+ns.server.addr || env["AGENTBUS_TOKEN"] != turnTok || env["AGENTBUS_URL"] != "" {
+		!strings.HasPrefix(turnTok, jobs.TokenPrefix) || rep.ToolsBase != "http://"+ns.server.addr || env["AGENTBUS_TOKEN"] != turnTok || env["AGENTBUS_URL"] != rep.ToolsBase {
 		t.Fatalf("the agent's credential and API: stand-in %v, tool server %q, its key is the turn's %v, AGENTBUS_URL %q",
 			strings.HasPrefix(placeholder, jobs.StandInPrefix) && env["AB_TEST_OR_KEY"] == placeholder, rep.ToolsBase, env["AGENTBUS_TOKEN"] == turnTok && turnTok != "", env["AGENTBUS_URL"])
 	}
 	b, _ := os.ReadFile(ns.report)
-	if strings.Contains(string(b), "fake-openrouter-key-for-tests") {
+	if strings.Contains(string(b), nsORKey) {
 		t.Fatal("the agent's environment holds the key")
 	}
-	if got := ns.or.seen(); len(got) != 1 || got[0] != "/v1/messages Bearer fake-openrouter-key-for-tests" {
+	if got := ns.or.seen(); len(got) != 1 || got[0] != "/v1/messages Bearer "+nsORKey {
 		t.Fatalf("OpenRouter saw %v", got)
 	}
 	// The running turn's own token, sent as a model call's credential, gets
@@ -289,6 +326,24 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 	if resp.StatusCode != http.StatusUnauthorized || len(ns.or.seen()) != 1 {
 		t.Fatalf("a running turn's token as a credential: %d, %d calls", resp.StatusCode, len(ns.or.seen()))
 	}
+	// The runner's own copy of the call, read while the turn waits: once the
+	// turn ends and control holds it all, the runner removes it (runner/trim.go).
+	runnerIDs := map[string]bool{}
+	waitFor(t, "the call in the runner's record", func() bool {
+		recs, err := ns.runner.store.After(0, store.Filter{Turn: turn}, 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := false
+		for _, r := range recs {
+			var e event.Event
+			if json.Unmarshal(r.Data, &e) == nil && e.Exchange == exchange {
+				runnerIDs[e.ID] = true
+				done = done || e.Kind == event.ModelResponded
+			}
+		}
+		return done
+	})
 	os.WriteFile(ns.release, nil, 0o600)
 	if jj := waitJob(t, ns.server, ns.tok, j.ID); jj.State != queue.Finished {
 		t.Fatalf("job %s %s %s", jj.State, jj.Reason, jj.Result)
@@ -296,19 +351,8 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 	// The call is in the server's record once, from the relay's own copy:
 	// the runner sent none of its call's events. Both name the call by the
 	// runner's exchange.
-	runnerIDs := map[string]bool{}
-	recs, _ := ns.runner.store.After(0, store.Filter{Turn: turn}, 1000)
-	for _, r := range recs {
-		var e event.Event
-		if json.Unmarshal(r.Data, &e) == nil && e.Exchange == exchange {
-			runnerIDs[e.ID] = true
-		}
-	}
-	if len(runnerIDs) == 0 {
-		t.Fatalf("the runner's record has no call %s", exchange)
-	}
 	counts := map[string]int{}
-	recs, _ = ns.server.store.After(0, store.Filter{Turn: turn}, 1000)
+	recs, _ := ns.server.store.After(0, store.Filter{Turn: turn}, 1000)
 	for _, r := range recs {
 		var e event.Event
 		if json.Unmarshal(r.Data, &e) != nil || e.Exchange == "" {
@@ -352,7 +396,7 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 	}
 	_ = out
 	waitFor(t, "the next turn's call", func() bool { return len(ns.or.seen()) == 2 })
-	if got := ns.or.seen(); got[1] != "/v1/messages Bearer fake-openrouter-key-for-tests" {
+	if got := ns.or.seen(); got[1] != "/v1/messages Bearer "+nsORKey {
 		t.Fatalf("OpenRouter saw %v", got)
 	}
 	// The whole turn is in the server's record, without the runner's path.
@@ -565,8 +609,8 @@ func TestRunnerAgyOwnLogin(t *testing.T) {
 // back to the asking session as its next turn, all in the server's record.
 func TestRunnerAgentAsksAnother(t *testing.T) {
 	t.Parallel()
+	loginFake(t) // before the runner's first look at who is signed in
 	ns := startNoSecrets(t)
-	loginFake(t)
 	ownEnv(t).Setenv("ABTEST_FAKE_CALL", "")
 	asked := filepath.Join(t.TempDir(), "asked")
 	ownEnv(t).Setenv("ABTEST_FAKE_ASK", `{"agent":"claude","prompt":"answer me"}`)
@@ -575,19 +619,34 @@ func TestRunnerAgentAsksAnother(t *testing.T) {
 	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`+"\n")
 	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": "claude", "folder_ref": ns.ref, "machine": ns.connector, "prompt": "ask someone"})
 	j = waitJob(t, ns.server, ns.tok, j.ID)
+	// Set before the first check: any failure below prints every job with its
+	// result, and what each fake agent wrote, its stderr included (askStep),
+	// as the runner's run logs keep it.
+	defer func() {
+		if !t.Failed() {
+			return
+		}
+		all, err := ns.server.queue.List(queue.DefaultTeam, queue.Filter{}, 100)
+		if err != nil {
+			t.Logf("the jobs could not be read: %v", err)
+		}
+		for _, x := range all {
+			t.Logf("job %s %s %s reason %q session %s links %+v result %s", x.ID, x.Kind, x.State, x.Reason, x.Session, x.Links, x.Result)
+		}
+		logs, _ := filepath.Glob(filepath.Join(stateOf(ns.runnerHome), "logs", "runs", "*.log"))
+		if len(logs) == 0 {
+			t.Log("the runner kept no run log")
+		}
+		for _, p := range logs {
+			b, err := os.ReadFile(p)
+			t.Logf("run log %s (%v):\n%s", filepath.Base(p), err, b)
+		}
+	}()
 	b, err := os.ReadFile(asked)
 	if err != nil || !strings.HasPrefix(string(b), "202 ") {
 		t.Fatalf("the ask: %v %s", err, b)
 	}
 	// The result comes back as the asking session's next turn.
-	defer func() {
-		if t.Failed() {
-			all, _ := ns.server.queue.List(queue.DefaultTeam, queue.Filter{}, 100)
-			for _, x := range all {
-				t.Logf("job %s %s %s session %s links %+v result %s", x.ID, x.Kind, x.State, x.Session, x.Links, x.Result)
-			}
-		}
-	}()
 	waitFor(t, "the result delivered to the asking session", func() bool {
 		jobs, _ := ns.server.queue.List(queue.DefaultTeam, queue.Filter{Session: j.Session}, 100)
 		for _, x := range jobs {
@@ -625,13 +684,16 @@ func TestRunnerAgentAsksAnother(t *testing.T) {
 // already: what its start wrote is sent at once.
 func TestRunnerTurnShownBeforeItsFirstCall(t *testing.T) {
 	t.Parallel()
+	loginFake(t) // before the runner's first look at who is signed in
 	ns := startNoSecrets(t)
-	loginFake(t)
 	ownEnv(t).Setenv("ABTEST_FAKE_CALL", "")
 	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", ns.release)
 	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": "claude", "folder_ref": ns.ref, "machine": ns.connector, "prompt": "hello"})
 	waitFor(t, "the waiting turn in the server's record", func() bool {
 		jj := waitState(t, ns.server, ns.tok, j.ID)
+		if jj.State == queue.Finished || jj.State == queue.Failed || jj.State == queue.Cancelled {
+			t.Fatalf("the turn ended before it was seen at work: %s %s %s", jj.State, jj.Reason, jj.Result)
+		}
 		if len(jj.Attempts) == 0 {
 			return false
 		}
@@ -657,7 +719,10 @@ func TestRunnerHomePerSession(t *testing.T) {
 	// A resume id, so a session can take a next turn: the runner continues
 	// by the vendor's resume, which reads the transcript in the home.
 	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`+"\n")
-	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "DeepSeek", "harness": "claude",
+	if code, out := putSecret(t, ns.server, ns.tok, "model/openrouter", nsORKey); code != http.StatusOK {
+		t.Fatalf("set the key: %d %v", code, out)
+	}
+	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "DeepSeek", "harness": "claude",
 		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)

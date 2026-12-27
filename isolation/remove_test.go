@@ -235,7 +235,12 @@ func TestBaseHasherStops(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	h := baseHasher(ctx, time.Now(), filepath.Join(dir, "objects"))
-	if _, err := h("a.txt", filepath.Join(dir, "a.txt"), info); !errors.Is(err, context.Canceled) {
+	rt, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	if _, err := h(rt, "a.txt", info); !errors.Is(err, context.Canceled) {
 		t.Fatalf("hash after a stop: %v", err)
 	}
 }

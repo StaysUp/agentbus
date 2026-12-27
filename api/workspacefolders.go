@@ -33,14 +33,14 @@ func (a *API) createMultiWorkspace(w http.ResponseWriter, r *http.Request, body 
 	// Direct works in the person's folders as they are, with no copy and no
 	// wall, so several folders add nothing there (his call, 2026-11-23).
 	if body.mode() == store.ModeDirect {
-		writeError(w, http.StatusBadRequest, "a workspace with several folders needs mode copy or sandbox; a direct workspace has one folder")
+		writeError(w, http.StatusBadRequest, "a workspace with several folders needs mode copy; a direct workspace has one folder")
 		return
 	}
 	if body.Machine != "" && !queue.ConnectorShape.MatchString(body.Machine) {
 		writeError(w, http.StatusBadRequest, "machine must be "+queue.ConnectorShape.String())
 		return
 	}
-	parts := withMode([]string{body.Machine, "true"}, body)
+	parts := []string{body.Machine, "true"}
 	for _, f := range body.Folders {
 		if (f.Folder == "") == (f.FolderRef == "") {
 			writeError(w, http.StatusBadRequest, "each of folders needs folder or folder_ref, not both and not neither")
@@ -186,17 +186,6 @@ func Places(w store.Workspace) []workspace.Place {
 	return out
 }
 
-// ModeOf is a workspace's mode as a job names it (queue.Spec.Mode):
-// queue.ModeSandbox for a Sandbox workspace, else empty. Every job made of a
-// workspace takes it from the record here, so its turn runs in the Sandbox
-// wall under the permission rules.
-func ModeOf(w store.Workspace) string {
-	if w.Mode == store.ModeSandbox {
-		return queue.ModeSandbox
-	}
-	return ""
-}
-
 // ForkOf is where a workspace made from another workspace's copy comes from,
 // as a job names it, or nil for a workspace made from its folders.
 func ForkOf(w store.Workspace) *queue.Fork {
@@ -218,7 +207,8 @@ func lastPart(p string) string {
 // folderName makes n a name a folder can sit under in a copy on any disk: one
 // path part of letters, digits, '.', '_' and '-' (each other character is a
 // '-', so two names that differ only in accents or case form never reach one
-// disk as one folder), at most maxFolderName bytes, and not . or .. or .git.
+// disk as one folder), at most maxFolderName bytes, and not . or .. or a
+// spelling of .git (workspace.IsDotGit: .git., say).
 func folderName(n string) string {
 	b := []byte{}
 	for _, r := range n {
@@ -233,7 +223,7 @@ func folderName(n string) string {
 		}
 	}
 	out := string(b)
-	if out == "" || strings.Trim(out, ".") == "" || strings.EqualFold(out, ".git") {
+	if out == "" || strings.Trim(out, ".") == "" || workspace.IsDotGit(out) {
 		return "folder"
 	}
 	return out

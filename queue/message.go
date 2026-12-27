@@ -15,11 +15,9 @@ package queue
 //     arrived: the target of the session's latest turn job. A thread that
 //     hears its reviewer and then answers still answers the ask it was given;
 //   - a turn that goes on after its vendor could not be reached (retry.go)
-//     answers what the failed turn answered. When it goes on with a later
-//     failed turn too, it takes that turn's target, the session's latest.
+//     answers what the failed turn answered, the session's latest.
 //
-// Only that last write changes a stored target, and only a queued go-on
-// turn's own: no other row's answer depends on it.
+// No later write changes a stored target.
 
 import (
 	"database/sql"

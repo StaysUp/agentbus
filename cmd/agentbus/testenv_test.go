@@ -11,6 +11,7 @@ import (
 
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/harness"
+	engine "github.com/staysup/agentbus/run"
 )
 
 // A test's own environment. Go refuses t.Parallel in a test that calls
@@ -40,8 +41,37 @@ func ownEnv(t testing.TB) *testEnv {
 	e, loaded := testEnvs.LoadOrStore(t, &testEnv{set: map[string]string{}})
 	if !loaded {
 		t.Cleanup(func() { testEnvs.Delete(t) })
+		e.(*testEnv).Setenv(engine.TurnTempRootVar, testTurnTempRoot(t))
+		e.(*testEnv).Setenv("AGENTBUS_TEST_DISK_FREE", testDiskFreeDefault)
 	}
 	return e.(*testEnv)
+}
+
+// testDiskFreeDefault is the free space every runner a test starts reports
+// (AGENTBUS_TEST_DISK_FREE), well above the marks (the tight mark is at
+// most 20 GB): no test depends on the free space of the machine it runs on.
+// A runner under the tight mark clears what it may, a session's run log
+// between its turns too (found 12-22: a Mac with 17 GB free failed the logs
+// test 3 of 3). A disk test that wants a tight or full disk sets its own,
+// which comes later in its runner's environment and so wins.
+const testDiskFreeDefault = "1000000000000"
+
+// testTurnTempRoot is a test's own root of walled turns' temp folders, which
+// every process and service it starts gets (ownEnv, engine.TurnTempRootVar):
+// a new folder in /tmp, short as the machine's real root is, or in the
+// temp folder where /tmp is not writable (a test run inside a turn). It is
+// removed when the test ends. No test writes the real root (review P3,
+// 2026-12-21), and the test build refuses it (agentbusBinary).
+func testTurnTempRoot(t testing.TB) string {
+	t.Helper()
+	d, err := os.MkdirTemp("/tmp", "ab")
+	if err != nil {
+		if d, err = os.MkdirTemp("", "ab"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(d) })
+	return d
 }
 
 // Setenv sets k to v in this test's environment, as t.Setenv would in the
@@ -163,6 +193,17 @@ func startT(t testing.TB, c config) (*service, error) {
 	if c.lookPath == nil {
 		c.lookPath = ownEnv(t).LookPath
 	}
+	// A service in this process takes the free space its runner reports
+	// from t's environment, as run does from the process's for a service
+	// started as a program (testDiskFreeDefault).
+	if c.diskFree == nil {
+		v := c.getenv("AGENTBUS_TEST_DISK_FREE")
+		free, ok := testDiskFree(v)
+		if v != "" && !ok {
+			t.Fatalf("AGENTBUS_TEST_DISK_FREE=%q is not a number of bytes or a file's path", v)
+		}
+		c.diskFree = free
+	}
 	// up's built-in runner keeps everything in a runner folder of its own:
 	// one beside the test's data folder, never the person's.
 	if c.mode == modeUp && c.runnerRoot == "" {
@@ -261,5 +302,29 @@ func TestWithoutHarnesses(t *testing.T) {
 	}
 	if dirs := filepath.SplitList(e.set["PATH"]); len(dirs) != 4 || dirs[0] != fakes || dirs[2] != other || dirs[1] != dirs[3] || dirs[1] == bin {
 		t.Errorf("the test's PATH: %q", dirs)
+	}
+}
+
+// Every process a test starts gets a root of turns' temp folders of the
+// test's own (ownEnv), never the machine's real one (review P3, 2026-12-21).
+func TestOwnEnvHasItsOwnTurnTempRoot(t *testing.T) {
+	got := ownEnv(t).Getenv(engine.TurnTempRootVar)
+	real := engine.TurnTempRoot(func(k string) string {
+		if k == engine.TurnTempRootVar {
+			return ""
+		}
+		return os.Getenv(k)
+	})
+	if !filepath.IsAbs(got) || got == real {
+		t.Fatalf("a test's processes get the root %q, want one of its own, not %q", got, real)
+	}
+	if !slices.Contains(ownEnv(t).Environ(), engine.TurnTempRootVar+"="+got) {
+		t.Error("the test's processes' environment has no root of its own")
+	}
+	// A test names its runners' root as their test build does, never by
+	// engine.TurnTempRoot, which a test process (no test build) answers
+	// with the real root (found 2026-12-21).
+	if r := engine.TurnTempRootOfTestBuild(ownEnv(t).Getenv); r != got {
+		t.Errorf("the test build's root from the test's environment is %q, want %q", r, got)
 	}
 }

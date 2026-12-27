@@ -23,6 +23,8 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/event"
+
+	"github.com/staysup/agentbus/isolation"
 )
 
 func claudeMain(prompt string, steps ...string) string {
@@ -93,6 +95,7 @@ func TestXProcUpdateDuringATurn(t *testing.T) {
 	}
 	x.addRunner("far", folder)
 	fs := x.folders()
+	needsCopy(t, fs[0], "Update", func(o isolation.Offered) bool { return o.Update })
 	start := func(prompt string) turnStart {
 		code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref,
 			"machine": fs[0].Machine, "prompt": prompt, "isolate": true})

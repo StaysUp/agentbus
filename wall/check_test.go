@@ -429,7 +429,7 @@ func TestCoveredReadsAPatternAsSrtDoes(t *testing.T) {
 func TestCheckRefusesAReadableSecret(t *testing.T) {
 	noMachine(t)
 	root := realTemp(t)
-	mkdirs(t, root, "data/subscriptions", "copies/.bin", "copies/.homes/s_a", "copies/ws_a")
+	mkdirs(t, root, "data/subscriptions", "copies/.bin", "copies/.homes/s_a", "copies/ws_a", "copies/ws_b")
 	data, copies := filepath.Join(root, "data"), filepath.Join(root, "copies")
 	for _, f := range []string{"token", "subscriptions/claude.json"} {
 		if err := os.WriteFile(filepath.Join(data, f), nil, 0o600); err != nil {
@@ -484,6 +484,12 @@ func TestCheckRefusesAReadableSecret(t *testing.T) {
 		"the API client's folder written":       {with("allowWrite", bin), s.Read},
 		"a readable folder not named":           {b, nil},
 		"a read folder through a link":          {b, []string{filepath.Join(root, "copies-link", ".bin")}},
+		"another session's copy opened":         {with("allowRead", filepath.Join(copies, "ws_b")), s.Read},
+		"the work folder opened whole":          {with("allowRead", copies), s.Read},
+		"the data folder opened":                {with("allowRead", data), s.Read},
+		"a folder outside work opened":          {with("allowRead", filepath.Join(root, "elsewhere")), s.Read},
+		"the work folder not hidden":            {without("denyRead", copies), s.Read},
+		"a hidden read that is an opened one":   {with("denyRead", home), s.Read},
 	} {
 		q := p
 		q.Read = c.read
@@ -540,7 +546,7 @@ func TestCheckAcceptsTheTwoShapesOnly(t *testing.T) {
 		if err := Check(b, protectedOf(s)); err != nil {
 			t.Errorf("NoSockets %v: the builder's own settings refused: %v", noSockets, err)
 		}
-		if _, _, _, sockets, _, err := exact(b); err != nil || sockets == noSockets {
+		if _, _, _, _, sockets, _, err := exact(b); err != nil || sockets == noSockets {
 			t.Errorf("NoSockets %v: read as sockets %v, %v", noSockets, sockets, err)
 		}
 		if _, _, err := (Wall{Node: "node", Lib: "index.js"}).Command(filepath.Join(root, fmt.Sprint("wall-", noSockets)), s, []string{"true"}); err != nil {

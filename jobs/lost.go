@@ -44,6 +44,10 @@ func CloseLostApplies(q *queue.Queue, rec Appender) (int, error) {
 				// before it took it: it did nothing.
 				e = f
 			}
+			if r, ok := RemovedOf(j, res, endedAt(j)); ok {
+				// A removal whose machine was taken off control.
+				e = r
+			}
 			if j.Kind == queue.KindPutAway {
 				// A put-away control kept when it came due (queue/putaway.go).
 				e = event.Event{ID: keptID(j), Kind: event.WorkspaceKept, Time: endedAt(j), Workspace: string(ws), PutAway: PutAwayOf(j, res.Kept)}

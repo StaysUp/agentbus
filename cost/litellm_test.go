@@ -90,3 +90,39 @@ func TestLoadLiteLLMAliasPerVendor(t *testing.T) {
 		t.Errorf("openai gpt-x = %+v, want 2 complete", r)
 	}
 }
+
+func TestLoadLiteLLMProviderSpecificEntry(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "prices.json")
+	body := `{
+		"claude-extra": {
+			"litellm_provider": "anthropic",
+			"input_cost_per_token": 0.000003,
+			"input_cost_per_token_above_200k_tokens": 0.000006,
+			"provider_specific_entry": {
+				"us": 1.1,
+				"fast": 2,
+				"native": {"note": "ignored"}
+			}
+		}
+	}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	table, err := LoadLiteLLM(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rRes := table.Price(Call{Vendor: Anthropic, Model: "claude-extra", InputTokens: 100_000, DataResidency: true})
+	if !rRes.Complete || rRes.USD < 0.329 || rRes.USD > 0.331 {
+		t.Errorf("residency with unknown sibling key = %+v, want ~0.33 complete", rRes)
+	}
+	rFast := table.Price(Call{Vendor: Anthropic, Model: "claude-extra", InputTokens: 100_000, Speed: "fast"})
+	if !rFast.Complete || rFast.USD < 0.59 || rFast.USD > 0.61 {
+		t.Errorf("short-context fast = %+v, want ~0.60 complete", rFast)
+	}
+	rLongFast := table.Price(Call{Vendor: Anthropic, Model: "claude-extra", InputTokens: 200_001, Speed: "fast"})
+	want := 200_001 * 12.0 / million
+	if !rLongFast.Complete || rLongFast.USD < want-1e-9 || rLongFast.USD > want+1e-9 {
+		t.Errorf("long-context fast = %+v, want %v complete", rLongFast, want)
+	}
+}

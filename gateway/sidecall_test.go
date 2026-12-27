@@ -311,6 +311,7 @@ type lineCase struct {
 	name    string
 	a       adapter.Adapter
 	path    string
+	prompt  string // the turn's prompt, which the agent's calls carry
 	main    string // the agent's first call
 	again   string // the agent's next call: more tools, cache markers moved
 	other   string // another program's call through the turn's gateway
@@ -356,7 +357,7 @@ const (
 var lineCases = []lineCase{
 	{
 		name: "claude", a: anthropic.Adapter{}, path: "/v1/messages?beta=true",
-		main: claudeMain, again: claudeAgain, other: claudeOther,
+		prompt: "measure the haiku latency", main: claudeMain, again: claudeAgain, other: claudeOther,
 		reply:   `{"id":"m","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn","usage":{"input_tokens":2,"output_tokens":3}}`,
 		replyCT: "application/json",
 	},
@@ -365,7 +366,7 @@ var lineCases = []lineCase{
 	// runs starts a thread of its own. The rule's shape in this format, not
 	// a call seen on the wire.
 	{
-		name: "codex", a: openai.Adapter{}, path: "/backend-api/codex/responses",
+		name: "codex", a: openai.Adapter{}, path: "/backend-api/codex/responses", prompt: "measure it",
 		main:    `{"model":"gpt-6.1-sol","instructions":"You are Codex.","prompt_cache_key":"019b2c1e-0000-7000-8000-00000000main","tools":[{"type":"function","name":"exec","parameters":{"type":"object"}}],"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"measure it"}]}]}`,
 		again:   `{"model":"gpt-6.1-sol","instructions":"You are Codex.","prompt_cache_key":"019b2c1e-0000-7000-8000-00000000main","tools":[{"type":"function","name":"exec","parameters":{"type":"object"}},{"type":"function","name":"apply_patch","parameters":{"type":"object"}}],"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"measure it"}]},{"type":"function_call","call_id":"c1","name":"exec","arguments":"{}"},{"type":"function_call_output","call_id":"c1","output":"OK"}]}`,
 		other:   `{"model":"gpt-6.1-sol","instructions":"You are Codex.","prompt_cache_key":"019b2c1e-0000-7000-8000-0000000other","tools":[{"type":"function","name":"exec","parameters":{"type":"object"}}],"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"Reply with the single word OK."}]}]}`,
@@ -376,7 +377,7 @@ var lineCases = []lineCase{
 	// messages; an opencode run the agent's shell starts has its own. The
 	// rule's shape in this format, not a call seen on the wire.
 	{
-		name: "opencode", a: chatcompletions.Adapter{}, path: "/v1/chat/completions",
+		name: "opencode", a: chatcompletions.Adapter{}, path: "/v1/chat/completions", prompt: "measure it",
 		main:    `{"model":"deepseek/deepseek-v4.1-flash","tools":[{"type":"function","function":{"name":"shell","parameters":{"type":"object"}}}],"messages":[{"role":"system","content":"You are opencode. Working directory: /work/folder"},{"role":"user","content":"measure it"}],"stream":false}`,
 		again:   `{"model":"deepseek/deepseek-v4.1-flash","tools":[{"type":"function","function":{"name":"shell","parameters":{"type":"object"}}},{"type":"function","function":{"name":"edit","parameters":{"type":"object"}}}],"messages":[{"role":"system","content":"You are opencode. Working directory: /work/folder"},{"role":"user","content":"measure it"},{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"shell","arguments":"{}"}}]},{"role":"tool","tool_call_id":"c1","content":"OK"}],"stream":false}`,
 		other:   `{"model":"deepseek/deepseek-v4.1-flash","tools":[{"type":"function","function":{"name":"shell","parameters":{"type":"object"}}}],"messages":[{"role":"system","content":"You are opencode. Working directory: /tmp/turn"},{"role":"user","content":"Reply with the single word OK."}],"stream":false}`,
@@ -384,7 +385,7 @@ var lineCases = []lineCase{
 		replyCT: "application/json",
 	},
 	{
-		name: "agy", a: gemini.Adapter{}, path: "/v1internal:generateContent",
+		name: "agy", a: gemini.Adapter{}, path: "/v1internal:generateContent", prompt: "measure it",
 		main:    `{"model":"gemini-4-hydrogen-high","project":"p","request":{"systemInstruction":{"role":"user","parts":[{"text":"You are Antigravity. /work/folder"}]},"tools":[{"functionDeclarations":[{"name":"run_command"}]}],"contents":[{"role":"user","parts":[{"text":"measure it"}]}]}}`,
 		again:   `{"model":"gemini-4-hydrogen-high","project":"p","request":{"systemInstruction":{"role":"user","parts":[{"text":"You are Antigravity. /work/folder"}]},"tools":[{"functionDeclarations":[{"name":"run_command"},{"name":"view_file"}]}],"contents":[{"role":"user","parts":[{"text":"measure it"}]},{"role":"model","parts":[{"functionCall":{"name":"run_command","args":{}}}]},{"role":"user","parts":[{"functionResponse":{"name":"run_command","response":{"output":"OK"}}}]}]}}`,
 		other:   `{"model":"gemini-4-hydrogen-high","project":"p","request":{"systemInstruction":{"role":"user","parts":[{"text":"You are Antigravity. /tmp/turn"}]},"tools":[{"functionDeclarations":[{"name":"run_command"}]}],"contents":[{"role":"user","parts":[{"text":"Reply with the single word OK."}]}]}}`,
@@ -416,6 +417,8 @@ func TestOtherProgramsCallIsMarkedAndEndsNoTurn(t *testing.T) {
 			u, _ := url.Parse(upstream.URL)
 			mem := &event.Memory{}
 			g := New(u, tc.a, mem)
+			const turn, next = "t_1111111111111111", "t_2222222222222222"
+			g.SetPrompts(promptsOf(map[string]string{turn: tc.prompt, next: otherPrompt}))
 			gw := httptest.NewServer(g)
 			defer gw.Close()
 			post := func(turn, body string) []event.Event {
@@ -430,7 +433,6 @@ func TestOtherProgramsCallIsMarkedAndEndsNoTurn(t *testing.T) {
 				settled(t, g, "s1", turn)
 				return mem.Events()[before:]
 			}
-			const turn, next = "t_1111111111111111", "t_2222222222222222"
 			own := func(name string, evs []event.Event) {
 				t.Helper()
 				ended := false
@@ -478,7 +480,8 @@ func TestOtherProgramsCallIsMarkedAndEndsNoTurn(t *testing.T) {
 // call open, as while its shell runs a claude -p: at the bound the oldest
 // lines go, never the newest, so the other program's call is still marked
 // side. EndTurn lets a turn's line go once its run has ended. CodeRabbit,
-// 2026-12-17.
+// 2026-12-17. (A line let go is fixed again by the agent's next call:
+// TestLineLetGoIsFixedAgainByThePrompt.)
 func TestTurnLineKeptAtTheBoundAndEndedWithTheRun(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.ReadAll(r.Body)
@@ -489,6 +492,7 @@ func TestTurnLineKeptAtTheBoundAndEndedWithTheRun(t *testing.T) {
 	u, _ := url.Parse(upstream.URL)
 	mem := &event.Memory{}
 	g := New(u, anthropic.Adapter{}, mem)
+	g.SetPrompts(func(string, string) (string, bool) { return lineCases[0].prompt, true })
 	gw := httptest.NewServer(g)
 	defer gw.Close()
 	post := func(turn, body string) []event.Event {
@@ -534,8 +538,11 @@ func TestTurnLineKeptAtTheBoundAndEndedWithTheRun(t *testing.T) {
 	}
 
 	g.EndTurn("s1", turn)
-	if sided(post(turn, claudeOther)) {
-		t.Error("after EndTurn the turn's old line still held")
+	g.openMu.Lock()
+	_, kept := g.lines[turnKey{"s1", turn}]
+	g.openMu.Unlock()
+	if kept {
+		t.Error("after EndTurn the turn's line is still kept")
 	}
 }
 
@@ -554,6 +561,7 @@ func TestBillingHeaderIsNotTheLine(t *testing.T) {
 	u, _ := url.Parse(upstream.URL)
 	mem := &event.Memory{}
 	g := New(u, anthropic.Adapter{}, mem)
+	g.SetPrompts(func(string, string) (string, bool) { return lineCases[0].prompt, true })
 	gw := httptest.NewServer(g)
 	defer gw.Close()
 	const turn = "t_5555555555555555"

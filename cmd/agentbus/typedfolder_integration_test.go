@@ -14,6 +14,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/queue/queuetest"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -25,9 +26,9 @@ import (
 func TestTypedFolderOnServer(t *testing.T) {
 	t.Parallel()
 	bin, bins := built(t), standInDir(t)
-	serverHome, addr := t.TempDir(), freeAddr(t)
-	sp := startProc(t, bin, serverHome, bins, "server", "-listen", addr, "-replay=false")
-	c := waitService(t, sp, addr, serverHome)
+	serverHome := t.TempDir()
+	sp := startProc(t, bin, serverHome, bins, "server", "-listen", anyPort, "-replay=false")
+	c := waitService(t, sp, serverHome)
 	folder := personFolder(t)
 	// The folder is checked when its workspace is created, before any turn:
 	// the request answers 202 with the check, and its retry under the same
@@ -141,7 +142,7 @@ func TestTypedFolderOnServer(t *testing.T) {
 	// reference, and no file of the queue holds it.
 	_ = sp.cmd.Process.Signal(syscall.SIGTERM)
 	<-sp.done
-	q, err := queue.Open(filepath.Join(serverHome, "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := queuetest.Open(filepath.Join(serverHome, "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

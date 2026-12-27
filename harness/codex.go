@@ -37,9 +37,6 @@ func (codex) Info() Info {
 			{Name: "subagents", Kept: true, Note: "Codex's own subagents are off, in every mode."},
 			{Name: "ChatGPT apps and plugins", Kept: true, Note: "Codex's ChatGPT apps and plugins are off, in every mode."},
 		},
-		// tool:edit picks its sandbox, workspace-write or read-only (Args):
-		// no tool to hold, so an ask runs it read-only, as forbid does.
-		ToolRules: []ToolRule{{Name: "edit"}},
 		// codex-cli 0.164.0 reads no OPENAI_BASE_URL: with only it set at a
 		// local listener, codex called api.openai.com, and with -c
 		// openai_base_url too every call went to the -c one (2026-12-01).
@@ -70,6 +67,50 @@ func (codex) Info() Info {
 		// codex keeps its config.toml, sign-in, sessions and memories
 		// under CODEX_HOME, which must exist.
 		ConfigEnv: "CODEX_HOME", ConfigDir: ".codex",
+		// The local login (Info.LocalLoginLinks): its login is
+		// $CODEX_HOME/auth.json, and a turn of an agent with its own home,
+		// on the person's login, reaches the person's at the default place,
+		// ~/.codex/auth.json, through a link in a CODEX_HOME of the turn's
+		// own, never in the agent's home (run's borrowsLogin). A CODEX_HOME of the person's own is theirs and is not
+		// reached (his rule, 2026-12-17, DESIGN_packages 16.11a). a fresh CODEX_HOME with
+		// auth.json linked ran a whole turn on the person's login, and the
+		// person's file kept its size, time and inode (codex-cli 0.164.0,
+		// 2026-12-17). codex renews it in place, through the link: its file
+		// store opens the path truncate|write|create, mode 0600, with no
+		// temp file and no rename (codex-rs/login/src/auth/storage.rs at
+		// rust-v0.164.0). Re-check on each pinned codex.
+		LocalLoginLinks: []string{".codex/auth.json"},
+		// A login of the agent's own (Info.HomeLogin): $CODEX_HOME/auth.json
+		// in the home's config folder, which codex renews in place. File
+		// storage is pinned on every command line of it,
+		// cli_auth_credentials_store="file" (learn.chatgpt.com/docs/auth/
+		// ci-cd-auth, read 2026-12-21), so a keyring setting in the
+		// agent's own config.toml never moves the login out of the home.
+		// -c is taken at codex's root, before the subcommand, by exec,
+		// login, logout and login status alike (codex --help and codex
+		// login --help, 2026-12-21). OpenAI says not to share one file
+		// across concurrent jobs; codex renews only when last_refresh is
+		// about 8 days old, so no queueing rule until a live test shows a
+		// race.
+		//
+		// Clear: the credentials codex reads from its environment in place
+		// of auth.json, read in codex-rs/login/src/auth/manager.rs on main
+		// (2026-12-21; codex-cli 0.164.0 installed here):
+		// CODEX_ACCESS_TOKEN (read on every load_auth, ahead of the stored
+		// login), CODEX_API_KEY (read when the caller enables it, and then
+		// ahead of all else), and OPENAI_API_KEY (its read_openai_api_key_
+		// from_env helper). learn.chatgpt.com/docs/auth (read the same day)
+		// names no other. No Settings: config.toml sets no environment
+		// variable of codex's own, -c wins over it, and the turn's provider
+		// is the built-in openai, which no config.toml can redefine
+		// (codex-cli 0.164.0, 2026-12-21: a config.toml naming
+		// [model_providers.openai] does not load, "Built-in providers
+		// cannot be overridden"; -c model_provider="openai" wins over a
+		// config.toml's own model_provider).
+		HomeLogin: &HomeLogin{Login: []string{"login"}, Logout: []string{"logout"},
+			Pin:   []string{"-c", `cli_auth_credentials_store="file"`},
+			Clear: []string{"CODEX_ACCESS_TOKEN", "CODEX_API_KEY", "OPENAI_API_KEY"},
+			Files: []string{".codex/auth.json"}},
 		// What codex writes in the real home on a turn, measured with every
 		// other home write refused (2026-12-07, codex-cli 0.164.0, srt
 		// 0.0.83, macOS 13): without its databases it does not start. Each
@@ -91,8 +132,23 @@ func (codex) Info() Info {
 		// instructions (t_09c6b42ad3d72648). codex 0.164.0 finished turns in
 		// Direct, Copy and Sandbox with all of these refused (live check
 		// t_3528ceba0e936fdf, 2026-12-07).
+		//
+		// Of these, codex cannot start without installation_id and
+		// thread-writer-locks, and makes them itself when they are missing:
+		// installation_id is opened read, write and create on every start
+		// (runtime-agent-instance/src/installation_id.rs, called by
+		// app-server/src/in_process.rs: "failed to initialize in-process
+		// app-server client"), and thread-writer-locks is made by its thread
+		// store ("failed to initialize thread persistence"). Read in codex-rs
+		// at rust-v0.179.0 (def35dcf1e9d26e96d542cbe87d9db15d088cb6b); both
+		// measured on codex-cli 0.164.0 and 0.179.0 alike, with every other
+		// write in CODEX_HOME refused (2026-12-20, Linux). On Linux the wall
+		// allows only what is there, so on a machine where codex never ran
+		// outside a wall every walled turn failed at start
+		// (t_456a96ac89f07f19); the runner makes both (Make). logs_*.sqlite*
+		// it starts without. Re-check on each pinned codex.
 		State: []StateDir{{Env: "CODEX_HOME", Default: ".codex", Paths: []string{"logs_*.sqlite*",
-			"thread-writer-locks", "installation_id"}}},
+			"thread-writer-locks", "installation_id"}, Make: []string{"installation_id", "thread-writer-locks/"}}},
 		// The writes above that the wall refuses on purpose, as the record
 		// labels them (Expected), with models_cache.json, which the record
 		// showed it rewrites (2026-12-08 to 12-11).
@@ -231,15 +287,10 @@ func (codex) WireAPI(w APIWire) (env, args []string) {
 	}
 }
 
-// Refuse: every setting of permissions.toml has a flag on codex, or the
-// gateway's guard, so nothing here refuses a turn before it starts. Read-only
-// turns retired in 0.6 (B12); a review runs like any turn, with the person's
-// own MCP servers loaded, not turned off.
+// Refuse: a walled turn whose folder codex may not edit (Edit: it holds a file of
+// AgentBus's own) does not start. Codex keeps edits off only with its own
+// read-only sandbox, which cannot start inside AgentBus's wall.
 func (codex) Refuse(t Turn) string {
-	// Codex keeps edits forbidden only with its own read-only sandbox, which
-	// cannot start inside AgentBus's wall (Args). A walled turn that may not
-	// edit (a Sandbox turn whose rules forbid tool:edit) is refused rather
-	// than run with edits it may not make.
 	if t.InWall && len(t.Writes.Edit) == 0 {
 		return codexWalledNoEdit
 	}
@@ -247,7 +298,7 @@ func (codex) Refuse(t Turn) string {
 }
 
 // codexWalledNoEdit is why a walled codex turn that may not edit is refused.
-const codexWalledNoEdit = "codex cannot keep edits forbidden inside AgentBus's wall: its own read-only sandbox cannot start there; allow tool:edit in Sandbox, or use claude, opencode or agy"
+const codexWalledNoEdit = "codex cannot run here: the folder holds AgentBus's own data folder, and codex cannot keep those files unedited inside AgentBus's wall; work in another folder, or use claude, opencode or agy"
 
 // OwnServers are the names of the mcp_servers of codex's own config.toml in
 // the home the turn runs in: $CODEX_HOME/config.toml, which a session's home
@@ -255,7 +306,7 @@ const codexWalledNoEdit = "codex cannot keep edits forbidden inside AgentBus's w
 // $HOME/.codex/config.toml. Names only: a server's settings are never kept.
 // A project's .codex/config.toml is not read here. A missing file, or one
 // that does not parse, names none: codex then cannot start on it either.
-func (codex) OwnServers(env []string) []string {
+func (codex) OwnServers(env []string, anchor string) []string {
 	dir := envValue(env, "CODEX_HOME")
 	if dir == "" {
 		if h := envValue(env, "HOME"); h != "" {
@@ -265,7 +316,7 @@ func (codex) OwnServers(env []string) []string {
 	if dir == "" || !filepath.IsAbs(dir) {
 		return nil
 	}
-	b, err := os.ReadFile(filepath.Join(dir, "config.toml"))
+	b, err := readConfig(filepath.Join(dir, "config.toml"), anchor)
 	if err != nil {
 		return nil
 	}
@@ -320,21 +371,20 @@ func (codex) Args(t Turn) []string {
 		// with the thread_id (codex-cli 0.164.0, 2026-11-05).
 		a = append(a, "--json")
 	}
-	// The sandbox is always named, so a turn gets the policy's edit rule
+	// The sandbox is always named, so a turn gets what it may edit
 	// and not codex's own default, which for `codex exec` is read-only
 	// (acceptance soak, 2026-11-06: every turn that could write but was
 	// named read-only could not). `codex exec resume` takes no --sandbox of
 	// its own. Given to exec before resume it reaches the resumed turn: the
 	// turn's recorded sandbox policy follows it (codex-cli 0.164.0,
 	// 2026-11-05).
-	// Temporary glue: mapping tool:edit to codex sandbox modes (danger-full-access vs read-only).
-	// workspace-write only with an edit rule: edit = "none", or a
+	// workspace-write only with an edit folder: a
 	// folder codex could not be kept out of the data folder's files
 	// in, runs read-only (Edit).
 	write := len(t.Writes.Edit) > 0
 	switch {
 	case t.InWall:
-		// Inside AgentBus's wall (a Copy or Sandbox turn) codex's own sandbox
+		// Inside AgentBus's wall codex's own sandbox
 		// cannot be built: every command would exit 71 (codex-cli 0.164.0,
 		// 2026-11-11). The wall is the boundary (codex-cli 0.167.0,
 		// 2026-11-28: re-check live). Codex's only edit check is that
@@ -352,10 +402,11 @@ func (codex) Args(t Turn) []string {
 	// The tool server, for this run only: a Streamable HTTP server whose
 	// bearer codex reads from its own environment (ToolsKeyEnv), so the key
 	// is in no argument (bearer_token_env_var, codex-cli 0.164.0,
-	// 2026-11-11, checked live).
+	// 2026-11-11, checked live). enabled: -c joins the person's own entry of the
+	// name, and one they switched off would switch ours off (2026-12-25).
 	if t.Tools != "" {
-		p := "mcp_servers." + t.ToolsName + "."
-		a = append(a, "-c", p+"url="+tomlString(t.Tools), "-c", p+"bearer_token_env_var="+tomlString(ToolsKeyEnv))
+		p := "mcp_servers." + ToolServer + "."
+		a = append(a, "-c", p+"url="+tomlString(t.Tools), "-c", p+"bearer_token_env_var="+tomlString(ToolsKeyEnv), "-c", p+"enabled=true")
 	}
 	// A turn that may write may also reach the network, as Claude Code
 	// can under typical settings: the person's decision, 2026-11-06. Per
@@ -363,12 +414,6 @@ func (codex) Args(t Turn) []string {
 	if write && !t.InWall {
 		a = append(a, codexNetwork()...)
 	}
-	// permissions.toml gives codex no flags. read_folders: codex's
-	// sandbox reads every folder already, in read-only and in
-	// workspace-write, and its --add-dir makes a folder writable, which
-	// read_folders never means (codex-cli 0.164.0, 2026-11-07, checked
-	// with codex sandbox). allow: codex has no per-command flag. forbid
-	// reaches codex through the gateway's guard (gateway/guard.go).
 	// Its own subagents are off on every turn, in every mode
 	// (Info.AlwaysOff): both of codex's multi-agent features off for this
 	// run. multi_agent is on by default, multi_agent_v2 off, and either
@@ -400,8 +445,17 @@ func (codex) Args(t Turn) []string {
 		// After "--" too, so an id can never be read as a flag.
 		a = append(a, t.ResumeID)
 	}
-	return append(a, t.Prompt)
+	// "-": the prompt is on stdin (StdinPrompt), never on the command line,
+	// which on macOS any process of the same user reads, and every user with
+	// ps. codex exec reads it there for "-" (codex-cli 0.164.0, 2026-12-18,
+	// checked live: a prompt piped in was answered), and so does exec resume
+	// (its --help, the same version and day; not yet seen live).
+	return append(a, "-")
 }
+
+// StdinPrompt: the prompt, which codex exec reads on stdin for the "-" that
+// Args ends with.
+func (codex) StdinPrompt(t Turn) string { return t.Prompt }
 
 // OwnInstructions says the person set codex's developer_instructions
 // themselves, in $CODEX_HOME/config.toml (~/.codex by default, read from env,

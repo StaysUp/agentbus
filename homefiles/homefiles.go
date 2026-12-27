@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -82,7 +83,17 @@ const partMark = "\t" + mcpServers
 // sign-in (settings.SignInFile), else "". A sign-in never goes, by its place
 // in the session's home or by the file it is in userHome through a link:
 // named, the call is refused; inside a folder, it is left out.
-func CopyGrants(home, record, userHome string, grants []string, signIn func(rel string) string) (ret error) {
+func CopyGrants(home, record, userHome string, grants []string, signIn func(rel string) string) error {
+	return CopyGrantsOutside(home, record, userHome, grants, signIn, nil)
+}
+
+// CopyGrantsOutside is CopyGrants with every file leaveOut says yes to left
+// out, at every depth of a grant: a file named, or one inside a granted
+// folder, by its place in the home or by the file it is in userHome through
+// a link. So is a place of the mcpServers part leaveOut says yes to. Nil
+// leaves out nothing. An agent's own home gets nothing in a harness's config
+// folder this way (DESIGN_packages 16.3).
+func CopyGrantsOutside(home, record, userHome string, grants []string, signIn func(rel string) string, leaveOut func(rel string) bool) (ret error) {
 	b, err := readRecord(record)
 	if err != nil {
 		return &Error{Why: "the record of the session's earlier home_files could not be read"}
@@ -136,6 +147,11 @@ func CopyGrants(home, record, userHome string, grants []string, signIn func(rel 
 		if !ok || !underHome(rel) {
 			return &Error{Why: "a home_files entry is not a path under ~: " + g}
 		}
+		// A grant left out by its name is never looked up, so one not on
+		// this runner stops no turn (found in review 2026-12-17).
+		if leaveOut != nil && leaveOut(rel) {
+			continue
+		}
 		src, err := filepath.EvalSymlinks(filepath.Join(userHome, rel))
 		if err != nil {
 			return &Error{Why: "a home_files entry is not on this runner: " + g}
@@ -156,6 +172,9 @@ func CopyGrants(home, record, userHome string, grants []string, signIn func(rel 
 			continue
 		}
 		add := func(src, rel string, info fs.FileInfo) error {
+			if leftOut(leaveOut, realUser, src, rel) {
+				return nil
+			}
 			// A vendor sign-in, by its place in the session's home or by
 			// the file it is in this user's home (through a link), never
 			// goes: named, the call is refused; in a folder, it is left out.
@@ -209,8 +228,9 @@ func CopyGrants(home, record, userHome string, grants []string, signIn func(rel 
 			return err
 		}
 	}
+	mcpTo := slices.DeleteFunc(slices.Clone(claudeJSONTo), func(to string) bool { return leaveOut != nil && leaveOut(to) })
 	if mcp {
-		for _, to := range claudeJSONTo {
+		for _, to := range mcpTo {
 			if have, err := root.Lstat(to); err == nil && !have.Mode().IsRegular() {
 				return &Error{Why: "a home_files entry would replace something in the session's home that is not a file: ~/" + to}
 			}
@@ -234,7 +254,7 @@ func CopyGrants(home, record, userHome string, grants []string, signIn func(rel 
 		}
 	}()
 	// The mcpServers part, merged in or, its grant taken away, taken out.
-	for _, to := range claudeJSONTo {
+	for _, to := range mcpTo {
 		switch {
 		case mcp:
 			wrote = append(wrote, to+partMark)
@@ -319,6 +339,19 @@ func writeRecord(p string, b []byte) error {
 // made or taken in: whatever was at p, a link too, is replaced, never
 // followed or kept.
 func StartRecord(p string) error { return writeRecord(p, nil) }
+
+// leftOut says leaveOut leaves out a grant's file: by rel, its place in the
+// home, or by src, the file it copies, under realUser.
+func leftOut(leaveOut func(string) bool, realUser, src, rel string) bool {
+	if leaveOut == nil {
+		return false
+	}
+	if leaveOut(rel) {
+		return true
+	}
+	r, err := filepath.Rel(realUser, src)
+	return err == nil && underHome(r) && leaveOut(r)
+}
 
 // signInOf says what vendor sign-in a grant's file is, by signIn: by rel,
 // its place in the session's home, or by src, the file it copies, under
