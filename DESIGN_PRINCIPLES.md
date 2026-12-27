@@ -32,9 +32,12 @@ leaves the box: model calls, tools, delivery.
    checks it and records it.** Model calls pass the gateway, tools the tools
    edge, results delivery (a pull request, a push, a post, or Apply to a
    folder). Each edge applies its rules. How strongly an edge binds depends on
-   the box the agent runs in (principle 4). A policy says what each delivery
-   needs first: a check by another vendor, the person's yes, or nothing. A
-   check is bound to the version of the work it read.
+   the box the agent runs in (principle 4). A call is allowed or refused at
+   once: nothing waits for a person. "Ask me first" is a step in the work: an
+   agent whose key cannot send ends its turn with the draft, and the person's
+   yes is a new turn, under their own key, to an agent that may send. For code
+   the draft is a pull request. A check is bound to the version of the work it
+   read.
 8. **Secrets never reach the record.** No credential, header value or token is
    written to an event, a log or a file.
 27. **We build the promises; everything else we adopt.** The promises are ours
@@ -110,7 +113,7 @@ leaves the box: model calls, tools, delivery.
     usually mixing two things that should be designed apart.
 25. **Each document has one reader.** The README is for the person: what
     AgentBus does for them and how to start, in the fewest true words.
-    `llms.txt` is for an agent inside a turn. The API description
+    `llms.txt` is for an agent, inside a turn or outside with a key. The API description
     (`/api/v0/openapi.json`) is for scripts and clients. `AGENTS.md` and
     `CONTRIBUTING.md` are for those who change the code. Each says who it is
     for in its first line and points the others to theirs; none repeats

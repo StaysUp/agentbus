@@ -203,6 +203,46 @@ func TestRestartWaitEndsWithTheRunner(t *testing.T) {
 	}
 }
 
+// up's built-in runner (Config.Retire) stops when control does not answer its
+// identity check or its first report: up may have stopped, and nothing else
+// makes a runner leave before Enroll returns. A control that answers 503 is
+// there, so that call is sent again.
+func TestRestartOfUpsRunnerStopsWithoutControl(t *testing.T) {
+	for _, check := range []bool{true, false} {
+		cfg, _, _ := restartWorld(t)
+		cfg.Retire = make(chan struct{})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		retried := false
+		cfg.Logf = func(format string, args ...any) {
+			if strings.Contains(fmt.Sprintf(format, args...), "retrying") {
+				retried = true
+				cancel() // ends the wait, which has no end of its own
+			}
+		}
+		tr := &failOnce{fail: func(b jobs.RunnerBeat) (*http.Response, error) {
+			if (b.Generation == 0) != check {
+				return nil, nil // the other call goes through
+			}
+			return nil, runOut{}
+		}}
+		cfg.HTTP = &http.Client{Transport: tr}
+		if _, err := Enroll(ctx, cfg); err == nil || !tr.done || retried {
+			t.Errorf("identity check %v, no answer (%v): error %v, waited to try again %v; want an error and no wait", check, tr.done, err, retried)
+		}
+	}
+	cfg, _, _ := restartWorld(t)
+	cfg.Retire = make(chan struct{})
+	tr := &failOnce{fail: func(jobs.RunnerBeat) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: controlsHeader(),
+			Body: io.NopCloser(strings.NewReader(`{"error":"busy"}`))}, nil
+	}}
+	cfg.HTTP = &http.Client{Transport: tr}
+	if _, err := Enroll(context.Background(), cfg); err != nil || len(tr.seen) < 2 || tr.seen[1] != 0 {
+		t.Errorf("an identity check answered 503: %v, heartbeats sent %v, want the check sent again", err, tr.seen)
+	}
+}
+
 // A first report control refuses with 401 or 404 (the sign-in replaced since
 // the identity check) falls back to enrolling, as the check's own 401 does;
 // any other refusal is the error. Neither is sent again. (Codex's review,

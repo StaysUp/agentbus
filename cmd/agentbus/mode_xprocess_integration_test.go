@@ -15,12 +15,10 @@ import (
 	"github.com/staysup/agentbus/testwait"
 )
 
-// A turn's mode reaches its grant on control from a separate runner process
-// (0.6.15): control builds the grant of the token it minted for the remote
-// attempt from the turn's job, so the job's mode decides what the token may
-// do. A Copy turn never applies; a Direct turn on the same folder applies as
-// the Agents may apply switch lets it, and reaches the Copy turn's session on
-// its machine.
+// What a remote turn may do is its agent's key's lines, and its mode only where
+// its edits land, with control and the runner two processes: a Copy agent's key
+// forbids an apply, a Direct agent's does not, each reads the other's session,
+// and the turn in a copy closes no workspace but its own.
 func TestXProcModeReachesTheRemoteTurn(t *testing.T) {
 	t.Parallel()
 	x := startServer(t, "claude")
@@ -45,11 +43,11 @@ func TestXProcModeReachesTheRemoteTurn(t *testing.T) {
 	}
 	// turn starts a held turn on the far runner and answers its session, its
 	// workspace and its token, once the agent has it.
-	turn := func(isolate bool) (session, workspace, tok string) {
+	turn := func(agent string, isolate bool) (session, workspace, tok string) {
 		t.Helper()
 		os.Remove(report)
 		os.Remove(release)
-		code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref, "machine": fs[0].Machine,
+		code, st := x.startTurnX(map[string]any{"agent": agent, "folder_ref": fs[0].Ref, "machine": fs[0].Machine,
 			"prompt": "hello", "isolate": isolate})
 		if code/100 != 2 || st.Turn == "" {
 			t.Fatalf("start turn: %d %+v", code, st)
@@ -92,19 +90,31 @@ func TestXProcModeReachesTheRemoteTurn(t *testing.T) {
 		})
 	}
 
-	copySession, copyWS, copyTok := turn(true)
-	if code, out := as(copyTok, "POST", "/api/v0/workspaces/"+copyWS+"/apply"); code != 403 || !strings.Contains(out, "never applies") {
-		t.Fatalf("the Copy turn's apply of its own copy: %d %s, want 403 for its mode", code, out)
+	copier, lead := saveAgentOf(t, x, "Copier", "copy"), saveAgentOf(t, x, "Lead", "direct")
+	copySession, copyWS, copyTok := turn(copier, true)
+	line := keyOfAgent(t, x, copier) + " forbid applyWorkspace"
+	if code, out := as(copyTok, "POST", "/api/v0/workspaces/"+copyWS+"/apply"); code != 403 || !strings.Contains(out, line) {
+		t.Fatalf("the Copy agent's apply of its own copy: %d %s, want 403 by %q", code, out, line)
 	}
 	end(copySession)
 
-	directSession, _, directTok := turn(false)
+	directSession, directWS, directTok := turn(lead, false)
 	if code, out := as(directTok, "GET", "/api/v0/sessions/"+copySession); code != 200 {
 		t.Fatalf("the Direct turn reads a session on its machine: %d %s", code, out)
 	}
-	// Refused by the switch, a brake the owner sets, never by the mode.
-	if code, out := as(directTok, "POST", "/api/v0/workspaces/"+copyWS+"/apply"); code != 403 || !strings.Contains(out, "Agents may apply is off") {
-		t.Fatalf("the Direct turn's apply with the switch off: %d %s", code, out)
+	// Its key allows an apply, of a workspace its session did not make too.
+	if code, out := as(directTok, "POST", "/api/v0/workspaces/"+copyWS+"/apply"); code == 403 {
+		t.Fatalf("the Direct turn's apply of a copy: %d %s", code, out)
 	}
 	end(directSession)
+
+	// A turn in a copy reads another session, and closes no workspace but its own.
+	again, _, tok := turn(copier, true)
+	if code, out := as(tok, "GET", "/api/v0/sessions/"+directSession); code != 200 {
+		t.Fatalf("the Copy turn reads the Direct one's session: %d %s", code, out)
+	}
+	if code, out := as(tok, "POST", "/api/v0/workspaces/"+directWS+"/close"); code != 403 || !strings.Contains(out, "changes only its own copy") {
+		t.Fatalf("the Copy turn closes the folder's workspace: %d %s, want 403", code, out)
+	}
+	end(again)
 }

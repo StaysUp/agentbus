@@ -114,6 +114,9 @@ func NewValue(b []byte) (Value, error) {
 	if err != nil || !redact.Rememberable(s) {
 		return Value{}, ErrBadValue
 	}
+	// Hidden from here on in all this process writes, whatever becomes of the
+	// request that carried it.
+	known(s)
 	return Value{s: s}, nil
 }
 
@@ -526,7 +529,6 @@ func (f *Files) Set(n Name, v Value, w Write) (Status, error) {
 	if f.Record == nil {
 		return Status{}, ErrNotRecorded
 	}
-	known(v.s)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	_ = f.tidy(false)
@@ -839,6 +841,20 @@ func (f *Files) List() ([]Status, error) {
 	return out, nil
 }
 
+// callOf is the call a sink is, the one sink control's stores put a secret in.
+func callOf(into Sink) (Call, error) {
+	switch s := into.(type) {
+	case Call:
+		if why := s.refused(); why != "" {
+			return Call{}, notSent(&Missing{Why: why})
+		}
+		return s, nil
+	case Home:
+		return Call{}, notSent(&Missing{Why: "control's store puts a secret on a call only, never into a home"})
+	}
+	return Call{}, notSent(&Missing{Why: "control's store puts a secret on a call only"})
+}
+
 // Use puts name's secret into the sink: a Call only. Its error is a
 // *Missing, in fixed words, or Via's own error, which quotes no header.
 // Every error returned before the round trip starts wraps ErrNotSent; an
@@ -847,17 +863,9 @@ func (f *Files) Use(n Name, into Sink) error {
 	if !n.ok() {
 		return notSent(ErrBadName)
 	}
-	var c Call
-	switch s := into.(type) {
-	case Call:
-		c = s
-	case Home:
-		return notSent(&Missing{Why: "control's store puts a secret on a call only, never into a home"})
-	default:
-		return notSent(&Missing{Why: "control's store puts a secret on a call only"})
-	}
-	if why := c.refused(); why != "" {
-		return notSent(&Missing{Why: why})
+	c, err := callOf(into)
+	if err != nil {
+		return err
 	}
 	f.mu.RLock()
 	k, _, has, err := f.read(n)

@@ -7,6 +7,7 @@ import (
 
 	"github.com/staysup/agentbus/agentrow"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/policy"
 )
 
 // openRooted is Open with a first key, the root, when the queue has had none,
@@ -19,7 +20,7 @@ func openRooted(path string, now func() time.Time, owner ids.OwnerID) (*Queue, e
 	}
 	has, err := q.HasKeys(DefaultTeam)
 	if err == nil && !has {
-		if _, _, err = q.CreateKey(DefaultTeam, "root", false, "direct", "", "hash-of-the-test-root", q.now()); err == nil {
+		if _, _, err = q.CreateKey(DefaultTeam, "root", false, policy.Spec{}, "", "hash-of-the-test-root", q.now()); err == nil {
 			err = testAgents(q)
 		}
 	}
@@ -34,7 +35,7 @@ func openRooted(path string, now func() time.Time, owner ids.OwnerID) (*Queue, e
 // due to the record.
 func testAgents(q *Queue) error {
 	for _, id := range []string{"a_1", "a_builder", "a_coord", "a_copy", "opencode"} {
-		if _, err := q.AddAgent(id, json.RawMessage(`{"id":"`+id+`"}`), agentrow.Change{Keys: []string{id}}); err != nil {
+		if _, err := q.AddAgent(id, json.RawMessage(`{"id":"`+id+`"}`), policy.Spec{}, agentrow.Change{Keys: []string{id}}); err != nil {
 			return err
 		}
 	}
@@ -46,7 +47,7 @@ func testAgents(q *Queue) error {
 func saveAgents(t testing.TB, q *Queue, ids ...string) {
 	t.Helper()
 	for _, id := range ids {
-		if _, err := q.AddAgent(id, json.RawMessage(`{"id":"`+id+`"}`), agentrow.Change{Keys: []string{id}}); err != nil {
+		if _, err := q.AddAgent(id, json.RawMessage(`{"id":"`+id+`"}`), policy.Spec{}, agentrow.Change{Keys: []string{id}}); err != nil {
 			t.Fatal(err)
 		}
 	}

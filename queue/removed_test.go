@@ -2,9 +2,10 @@ package queue
 
 import (
 	"errors"
-	"github.com/staysup/agentbus/ids"
 	"strings"
 	"testing"
+
+	"github.com/staysup/agentbus/ids"
 )
 
 // A session whose runner was removed takes no more work: its queued turn

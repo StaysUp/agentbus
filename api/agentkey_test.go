@@ -20,7 +20,7 @@ func TestWorkspaceRetryIsAnsweredByItsKey(t *testing.T) {
 	e := newJobsEnvAt(t, func() time.Time { return at })
 	ref, machine := e.folderRef(t, t.TempDir())
 	withAgents(t, e)
-	lead := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct"}`)
+	lead := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
 	worker := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Worker","harness":"claude","access":"subscription","mode":"copy"}`)
 	post := func(body string) (int, string) {
 		t.Helper()
@@ -41,7 +41,7 @@ func TestWorkspaceRetryIsAnsweredByItsKey(t *testing.T) {
 	// A typed folder, one or two, whose check is still running: the agent's
 	// mode changes, and the retry gets the same check.
 	for _, c := range []struct{ name, folders, mode string }{
-		{"one", `"folder":"~/one"`, "sandbox"},
+		{"one", `"folder":"~/one"`, "direct"},
 		{"two", `"folders":[{"folder":"~/two-a"},{"folder":"~/two-b"}]`, "direct"},
 	} {
 		saveAgent(t, e, "PUT", "/api/v0/agents/"+string(worker.ID), `{"name":"Worker","harness":"claude","access":"subscription","mode":"copy"}`)

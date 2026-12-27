@@ -65,8 +65,7 @@ func TestTurnRecordsItsHistoryBudget(t *testing.T) {
 		t.Fatal("no turn.started")
 		return 0, false
 	}
-	ctl := &settings.RunnerSettings{Permissions: settings.DefaultPolicy(), PermissionsVersion: "v-control",
-		Instructions: settings.DefaultInstructions, Budget: 0.3}
+	ctl := &settings.RunnerSettings{Permissions: settings.DefaultPolicy(), PermissionsVersion: "v-control", Budget: 0.3}
 
 	for _, c := range []struct {
 		name    string

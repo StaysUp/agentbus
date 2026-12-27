@@ -45,7 +45,7 @@ func TestReconcileAfterClockMovesBackDelivers(t *testing.T) {
 	}
 	target, child := makeTurn(), makeTurn()
 	if _, err := q.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: child.Session},
-		target.Session, queue.OnReportDone, "", queue.Maker{}, nil, st.Last()); err != nil {
+		target.Session, queue.OnReportDone, "", queue.Maker{}, st.Last()); err != nil {
 		t.Fatal(err)
 	}
 	now = now.Add(-time.Minute)

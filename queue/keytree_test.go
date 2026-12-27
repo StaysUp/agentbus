@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/agentrow"
+	"github.com/staysup/agentbus/policy"
 )
 
 // treeJob makes a turn job with links, as the API makes the person's and an
@@ -29,7 +30,7 @@ func TestRevokeOnlyMarksTheKey(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	mk := func(name, madeBy string) Key {
 		t.Helper()
-		k, _, err := q.CreateKey(DefaultTeam, name, false, "direct", madeBy, "h-"+name, now)
+		k, _, err := q.CreateKey(DefaultTeam, name, false, policy.Spec{}, madeBy, "h-"+name, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -80,7 +81,7 @@ func TestRevokeOnlyMarksTheKey(t *testing.T) {
 func TestOnlyTheKeyThatMakesTheAskIsChecked(t *testing.T) {
 	q := keysQueue(t)
 	now := time.Unix(1_800_000_000, 0)
-	k, _, err := q.CreateKey(DefaultTeam, "leaked", false, "direct", "", "h-leaked", now)
+	k, _, err := q.CreateKey(DefaultTeam, "leaked", false, policy.Spec{}, "", "h-leaked", now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +135,7 @@ func TestAContinueNeedsTheAgentsKeyOnly(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			q, _ := open(t)
 			r := runner(t, q, 1)
-			k, _, err := q.CreateKey(DefaultTeam, "asked", false, "direct", "", "h-asked", time.Now())
+			k, _, err := q.CreateKey(DefaultTeam, "asked", false, policy.Spec{}, "", "h-asked", time.Now())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -168,7 +169,7 @@ func TestSignInRotationEndsNothingItMade(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	var oldest Key
 	for i := 0; i < MaxSignInKeys; i++ {
-		k, _, err := q.CreateKey(DefaultTeam, "cockpit", true, "direct", "", fmt.Sprintf("h-sign-%d", i), now.Add(time.Duration(i)*time.Second))
+		k, _, err := q.CreateKey(DefaultTeam, "cockpit", true, policy.Spec{}, "", fmt.Sprintf("h-sign-%d", i), now.Add(time.Duration(i)*time.Second))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -176,15 +177,15 @@ func TestSignInRotationEndsNothingItMade(t *testing.T) {
 			oldest = k
 		}
 	}
-	made, _, err := q.CreateKey(DefaultTeam, "made by the sign-in", false, "direct", oldest.ID, "h-made", now)
+	made, _, err := q.CreateKey(DefaultTeam, "made by the sign-in", false, policy.Spec{}, oldest.ID, "h-made", now)
 	if err != nil || made.MadeBy != oldest.MadeBy {
 		t.Fatalf("a key a sign-in made: %+v %v, want made by the sign-in's maker %s", made, err, oldest.MadeBy)
 	}
-	agentKey, err := q.AddAgent("a_made", []byte(`{"id":"a_made"}`), agentrow.Change{Ref: oldest.ID, Keys: []string{"a_made"}})
+	agentKey, err := q.AddAgent("a_made", []byte(`{"id":"a_made"}`), policy.Spec{}, agentrow.Change{Ref: oldest.ID, Keys: []string{"a_made"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, evicted, err := q.CreateKey(DefaultTeam, "cockpit", true, "direct", "", "h-more", now.Add(time.Hour))
+	_, evicted, err := q.CreateKey(DefaultTeam, "cockpit", true, policy.Spec{}, "", "h-more", now.Add(time.Hour))
 	if err != nil || evicted == nil || evicted.ID != oldest.ID {
 		t.Fatalf("the eleventh sign-in evicted %+v, err %v; want the oldest", evicted, err)
 	}
@@ -214,7 +215,7 @@ func TestSignInAfterTheRootIsRevoked(t *testing.T) {
 	if _, _, err := q.Create(DefaultTeam, KindTurn, "", spec, Links{}); !errors.Is(err, ErrTreeRevoked) {
 		t.Fatalf("a turn with every key ended: %v, want ErrTreeRevoked", err)
 	}
-	k, _, err := q.CreateKey(DefaultTeam, "cockpit", true, "direct", "", "h-back", now)
+	k, _, err := q.CreateKey(DefaultTeam, "cockpit", true, policy.Spec{}, "", "h-back", now)
 	if err != nil {
 		t.Fatal(err)
 	}

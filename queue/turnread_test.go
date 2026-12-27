@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/testwait"
 )
 
@@ -21,7 +22,7 @@ import (
 func TestTurnReadsDoNotWaitForAWrite(t *testing.T) {
 	q, c := open(t)
 	const hash = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"
-	k, _, err := q.CreateKey(DefaultTeam, "test", false, "direct", "", hash, c.now())
+	k, _, err := q.CreateKey(DefaultTeam, "test", false, policy.Root(), "", hash, c.now())
 	if err != nil {
 		t.Fatal(err)
 	}

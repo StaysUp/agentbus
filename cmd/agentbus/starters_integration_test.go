@@ -14,8 +14,8 @@ import (
 )
 
 // keepDefaults makes home a data folder whose agents claude, codex and agy are
-// the person's, as the upgrade leaves one from before new folders started blank
-// (tools/upgrade073): each a saved agent named by its harness.
+// the person's, as a folder from before new folders started blank still has them:
+// each a saved agent named by its harness.
 func keepDefaults(t *testing.T, home string) {
 	t.Helper()
 	svc := startService(t, home, "http://127.0.0.1:1")
@@ -92,7 +92,7 @@ func TestUpStartsWithNoAgents(t *testing.T) {
 	if got := agentIDs(t, svc, tok); len(got) != 0 {
 		t.Fatalf("agents of a new up folder with every harness found: %v, want none", got)
 	}
-	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "Claude Code", "harness": "claude",
+	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "Claude Code", "harness": "claude",
 		"access": "subscription"})
 	if code != http.StatusCreated {
 		t.Fatalf("add an agent: %d %v", code, ag)

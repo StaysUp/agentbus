@@ -18,8 +18,8 @@
 # checkout's path works too) into a temporary folder. It needs git and Go.
 # Git ignores everything in packages/dist but .keep, so a packed tree is
 # still clean. This is the one way a registry package gets into the binary.
-# The framework keeps a copy of one kind only: the five policy presets
-# (packages/presets/policies), so every build has default. A policy packed
+# The framework keeps a copy of one kind only: the four policy presets
+# (packages/presets/policies), so every build has them. A policy packed
 # here under a preset's name replaces that preset, whole; it passes the same
 # check first, so a bad one stops the pack, never the start of agentbus up.
 set -eu
@@ -117,8 +117,9 @@ found=0
 for f in $folders; do
 	[ -d "$src/$f" ] || continue
 	found=1
-	# The one check, on every file of a kind's folder but the dot files.
-	(cd "$root" && find "$src/$f" -mindepth 1 -maxdepth 1 ! -name '.*' -exec go run ./cmd/agentbus packages check {} +)
+	# The one check, on every file of a kind's folder but the dot files. Strict:
+	# a line this release would show and never apply stops the pack.
+	(cd "$root" && find "$src/$f" -mindepth 1 -maxdepth 1 ! -name '.*' -exec go run ./cmd/agentbus packages check --strict {} +)
 done
 if [ "$found" = 0 ]; then
 	fail "$src has none of $folders; is it the registry?"

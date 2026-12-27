@@ -31,7 +31,6 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/queue"
-	"github.com/staysup/agentbus/store"
 )
 
 const (
@@ -58,13 +57,10 @@ const (
 
 // settlingKinds are the events that can settle a turn: its end, by its job
 // (turn.ended, command.ended) or by its agent (run.ended, or turn.completed for
-// a turn this service did not run), and a call of it held for the person.
-// turn.started is here since a held call shows only on a turn that started.
-var settlingKinds = []event.Kind{event.TurnEnded, event.CommandEnded, event.RunEnded, event.TurnCompleted,
-	event.ApprovalRequested, event.TurnStarted}
+// a turn this service did not run).
+var settlingKinds = []event.Kind{event.TurnEnded, event.CommandEnded, event.RunEnded, event.TurnCompleted}
 
-// turnSettled says a wait has nothing more to wait for: the turn ended, or it
-// is held for the person's approval, which the caller must tell them.
+// turnSettled says a wait has nothing more to wait for: the turn ended.
 //
 // A turn sent and not yet recorded is submitted, from its job, so it is waited
 // for like any turn. A message offered to a working turn as a note is no turn
@@ -298,14 +294,9 @@ func (a *API) stateOfTurn(w http.ResponseWriter, r *http.Request, id string) (st
 		return "", false
 	}
 	if rec == nil {
-		return queue.TurnState(j.State), true // not started, so no call of it is held
+		return queue.TurnState(j.State), true
 	}
-	held, err := a.cfg.Store.HeldTurns([]store.TurnRef{foundRef(rec, j)})
-	if err != nil {
-		a.internal(w)
-		return "", false
-	}
-	return a.view(*rec, j, held).State, true
+	return a.view(*rec, j).State, true
 }
 
 // mayStillRead checks the caller of a read of turn id again, as the door did

@@ -239,7 +239,7 @@ func TestRevokeInFlightWins(t *testing.T) {
 		t.Errorf("a code stored after its key's revoke: %d %s, want 401", resp.StatusCode, body)
 	}
 	by := &queue.By{Kind: event.ByPerson, KeyID: k.ID, KeyName: k.Name}
-	if _, err := e.api.makeKey("late", false, by, keyPolicy); !errors.Is(err, queue.ErrMakerRevoked) {
+	if _, err := e.api.makeKey("late", false, by, policy.Spec{}); !errors.Is(err, queue.ErrMakerRevoked) {
 		t.Errorf("POST /api/v0/keys after its key's revoke: %v, want ErrMakerRevoked", err)
 	}
 	l, raw := listKeysAs(t, e, token)
@@ -376,8 +376,8 @@ func TestKeyChangeNeedsItsRecord(t *testing.T) {
 }
 
 // A revoked key is refused from its next use: its next request, and a sign-in
-// code it made, at the trade. A request it has open is not touched, and ends by
-// itself (DESIGN_policy.md section 5). A code no key made is left alone.
+// code it made, at the trade. Its open event stream closes, and sends nothing
+// recorded since. A code no key made is left alone.
 func TestRevokedKeyIsRefusedFromItsNextUse(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -404,12 +404,9 @@ func TestRevokedKeyIsRefusedFromItsNextUse(t *testing.T) {
 	if _, _, err := e.store.Append(event.Event{ID: "evt_after", Kind: "x.after", Time: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
-	for sc := bufio.NewScanner(resp.Body); ; {
-		if !sc.Scan() {
-			t.Fatal("the open stream ended with the revoke")
-		}
-		if strings.Contains(sc.Text(), "x.after") {
-			break
+	for sc := bufio.NewScanner(resp.Body); sc.Scan(); {
+		if strings.Contains(sc.Text(), "x.after") || strings.Contains(sc.Text(), "key.revoked") {
+			t.Fatalf("the revoked key's open stream went on: %s", sc.Text())
 		}
 	}
 	// The code is refused where it is used: its maker is the
@@ -531,7 +528,7 @@ func TestKeyValuesStayOutOfListRecordAndFiles(t *testing.T) {
 		}
 	}
 	l, raw := listKeysAs(t, e, token)
-	l.Keys = slices.DeleteFunc(l.Keys, func(k queue.Key) bool { return k.Agent != "" }) // no value, so no use
+	l.Keys = slices.DeleteFunc(l.Keys, func(k KeyView) bool { return k.Agent != "" }) // no value, so no use
 	if len(l.Keys) != 3 {
 		t.Fatalf("list: %s", raw)
 	}
@@ -580,11 +577,11 @@ func TestKeyValuesStayOutOfListRecordAndFiles(t *testing.T) {
 	})
 }
 
-// Every key has a policy within its maker's, and names its maker (his call,
-// 2026-12-10). A key made by a key, or by a Direct agent's turn, is Direct,
-// made by it or by the turn's agent's key. A Copy turn makes no key: the door refuses it. And the check
-// itself: a maker whose policy does not hold the key's makes none.
-func TestKeysAreWithinTheirMaker(t *testing.T) {
+// Every key names the key that made it: the one the request came with, or, for a
+// turn's, its agent's key, and then the turn too. With no policy asked it holds
+// no line of its own, so it keeps every line above it. A turn whose
+// agent works in a copy makes no key: its own forbids permissions.
+func TestKeysNameTheirMaker(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	e.api.cfg.RunnerTokens = fakeTurns(e.store, map[string]run.Grant{
@@ -597,18 +594,23 @@ func TestKeysAreWithinTheirMaker(t *testing.T) {
 	byTurn := makeKeyAs(t, e, "tok_direct", "by turn")
 	l, _ = listKeysAs(t, e, token)
 	for _, k := range l.Keys {
-		want := map[string]string{first: "", byKey.ID: first, byTurn.ID: "key_of_t_direct", "key_of_t_direct": first}[k.ID]
-		if k.Policy != policy.Direct || k.MadeBy != want {
-			t.Errorf("key %s: policy %q made by %q, want direct, made by %q", k.Name, k.Policy, k.MadeBy, want)
+		want := map[string][]string{first: {}, byKey.ID: {first}, byTurn.ID: {"key_of_t_direct", first}, "key_of_t_direct": {first}}[k.ID]
+		by, turn := "", ""
+		if len(want) > 0 {
+			by = want[0]
+		}
+		if k.ID == byTurn.ID {
+			turn = "t_direct"
+		}
+		if k.MadeBy != by || k.ByTurn != turn || k.Version != 1 || !slices.Equal(k.Inherits, want) {
+			t.Errorf("key %s: %+v, want version 1, by turn %q, inheriting %v", k.Name, k, turn, want)
+		}
+		if k.ID == byKey.ID && (k.Policy == nil || k.Policy.Allow != nil || k.Policy.Forbid != nil) {
+			t.Errorf("a key asked for with no policy holds %+v, want nothing of its own", k.Policy)
 		}
 	}
-	if code, raw := with(t, e, "tok_copy", "POST", "/api/v0/keys", `{"name":"by copy"}`); code != http.StatusForbidden {
+	if code, raw := with(t, e, "tok_copy", "POST", "/api/v0/keys", `{"name":"by copy"}`); code != http.StatusForbidden || !strings.Contains(raw, "key_copy forbid permissions") {
 		t.Fatalf("a Copy turn makes a key: %d %s", code, raw)
-	}
-	for _, maker := range []string{policy.Copy, policy.Sandbox, ""} {
-		if _, err := e.api.makeKey("narrow", false, &queue.By{Kind: event.ByAgent, Turn: "t_copy"}, policy.Of(maker)); !errors.Is(err, errKeyWider) {
-			t.Errorf("a key made by a %q maker: %v, want refused as wider", maker, err)
-		}
 	}
 }
 
@@ -727,17 +729,18 @@ func TestARunningTurnOutlivesItsKeys(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
-	ag := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Worker","harness":"claude","access":"subscription","mode":"direct"}`)
-	k, _, err := e.q.CreateKey(queue.DefaultTeam, "asks", false, "direct", "", HashOf("abp_asks"), time.Now())
+	ag := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Worker","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
+	k := makeKeyAs(t, e, token, "asks")
+	sid := e.newSession(t, t.TempDir(), false)
+	j, err := e.q.JobByTurn(queue.DefaultTeam, startTurnAs(t, e, k.Key, sid, ag.ID))
 	if err != nil {
 		t.Fatal(err)
 	}
-	sid := sessionOf(t, e, ag)
-	j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Session: ids.SessionID(sid), Harness: "claude", AgentID: ag.ID, Folder: "/x", Prompt: "hi"},
-		queue.Links{KeyID: k.ID, KeyName: k.Name})
+	r, err := e.q.Machine(queue.DefaultTeam, j.Spec.Machine)
 	if err != nil {
 		t.Fatal(err)
 	}
+	pinTurn(t, e, r, j.Turn) // it runs, so it keeps the lines it started with
 	e.api.cfg.RunnerTokens = fakeTurns(e.store, map[string]run.Grant{
 		"tok_turn": {Session: sid, Turn: j.Turn, Root: sid, Agent: ag.ID, Policy: policy.Of(policy.Direct)},
 	})
@@ -808,12 +811,12 @@ func TestAnAgentHasAKeyOfItsOwn(t *testing.T) {
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	maker := makeKeyAs(t, e, token, "maker")
-	code, raw := with(t, e, maker.Key, "POST", "/api/v0/agents", `{"name":"Made","harness":"claude","access":"subscription","mode":"direct"}`)
+	code, raw := with(t, e, maker.Key, "POST", "/api/v0/agents", `{"name":"Made","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
 	var made SavedAgent
 	if code != http.StatusCreated || json.Unmarshal([]byte(raw), &made) != nil || made.KeyID == "" {
 		t.Fatalf("make an agent: %d %s, want 201 with key_id", code, raw)
 	}
-	own := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Own","harness":"claude","access":"subscription","mode":"direct"}`)
+	own := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Own","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
 	l, raw := listKeysAs(t, e, token)
 	found := false
 	for _, k := range l.Keys {
@@ -1063,7 +1066,7 @@ func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
 		}
 
 		// Create a real on, then try to delete it with a key revoked at handler entry.
-		on, err := e.q.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: "s_from"}, "s_to", queue.OnReportDone, "", queue.Maker{}, nil, 0)
+		on, err := e.q.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: "s_from"}, "s_to", queue.OnReportDone, "", queue.Maker{}, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1079,57 +1082,6 @@ func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
 		}
 		if ons, err := e.q.ListOns(queue.DefaultTeam); err != nil || len(ons) != 1 || ons[0].ID != on.ID {
 			t.Fatalf("ons after refused DELETE: %+v %v", ons, err)
-		}
-	})
-
-	t.Run("settings instructions and approval always leave state unchanged", func(t *testing.T) {
-		e := newJobsEnv(t)
-		db, err := settings.OpenDB(filepath.Join(t.TempDir(), settings.DBFile), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { db.Close() })
-		e.api.cfg.Settings = db
-		origText, _, err := db.Instructions()
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		gone1 := makeKeyAs(t, e, token, "settings-gone")
-		rec := serveHooked(t, e, gone1.Key, "PUT", "/api/v0/settings/instructions",
-			`{"text":"must not save"}`, map[string]string{"If-Match": "*"},
-			func() {
-				if code, raw := with(t, e, token, "DELETE", "/api/v0/keys/"+gone1.ID, ""); code != http.StatusNoContent {
-					t.Fatalf("revoke: %d %s", code, raw)
-				}
-			})
-		if rec.Code != http.StatusUnauthorized {
-			t.Fatalf("PUT /api/v0/settings/instructions: %d %s, want 401", rec.Code, rec.Body.String())
-		}
-		if got, _, err := db.Instructions(); err != nil || got != origText {
-			t.Fatalf("instructions changed after revoke: got=%q want=%q err=%v", got, origText, err)
-		}
-
-		// Approval with decision=always: neither settings nor approval.decided is written,
-		// and the in-process claim is released so a live key can still answer it.
-		sid := seenSession(t, e)
-		seedApproval(t, e, "ap-revoked-1", sid, "t_1", []string{"git push"}, []string{"git push"})
-		gone2 := makeKeyAs(t, e, token, "approval-gone")
-		rec = serveHooked(t, e, gone2.Key, "POST", "/api/v0/approvals/ap-revoked-1",
-			`{"decision":"always"}`, nil,
-			func() {
-				if code, raw := with(t, e, token, "DELETE", "/api/v0/keys/"+gone2.ID, ""); code != http.StatusNoContent {
-					t.Fatalf("revoke: %d %s", code, raw)
-				}
-			})
-		if rec.Code != http.StatusUnauthorized {
-			t.Fatalf("POST /api/v0/approvals: %d %s, want 401", rec.Code, rec.Body.String())
-		}
-		if p, _, err := db.Policy(); err != nil || contains(p.Allow, "git push") {
-			t.Fatalf("policy updated after revoke: allow=%v err=%v", p.Allow, err)
-		}
-		if code, raw := with(t, e, token, "POST", "/api/v0/approvals/ap-revoked-1", `{"decision":"once"}`); code != http.StatusNoContent {
-			t.Fatalf("live key answering approval after revoked attempt: %d %s, want 204", code, raw)
 		}
 	})
 
@@ -1242,7 +1194,7 @@ func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
 			if i == 0 {
 				hash = HashOf(oldest)
 			}
-			if _, _, err := e.q.CreateKey(queue.DefaultTeam, "cockpit", true, "direct", "", hash, base.Add(time.Duration(i)*time.Second)); err != nil {
+			if _, _, err := e.q.CreateKey(queue.DefaultTeam, "cockpit", true, policy.Spec{}, "", hash, base.Add(time.Duration(i)*time.Second)); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -1295,7 +1247,6 @@ func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
 	t.Run("a running turn's tool calls go on when a key above it is revoked", func(t *testing.T) {
 		for _, tc := range []struct {
 			name    string
-			shape   func(*settings.Policy)
 			rpcBody string
 			want    event.Kind
 		}{
@@ -1305,23 +1256,13 @@ func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
 				rpcBody: `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
 			},
 			{
-				name:    "forbidden tool call",
-				want:    event.ToolRefused,
-				shape:   func(p *settings.Policy) { p.Forbid = append(p.Forbid, "tool:call_api:POST") },
-				rpcBody: `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"call_api","arguments":{"method":"POST","path":"/api/v0/events","body":{"kind":"x.test.leak","session":"seen1","text":"secret-arg"}}}}`,
+				name:    "a refused tool call",
+				want:    event.ActionRefused,
+				rpcBody: `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"call_api","arguments":{"method":"POST","path":"/api/v0/keys","body":{"name":"mine"}}}}`,
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				e := newJobsEnv(t)
-				dir := t.TempDir()
-				p := settings.DefaultPolicy()
-				if tc.shape != nil {
-					tc.shape(&p)
-				}
-				if err := os.WriteFile(filepath.Join(dir, settings.PolicyFile), settings.FormatPolicy(p), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				e.api.cfg.Settings = settings.NewFiles(dir)
 				sid := seenSession(t, e)
 				k := makeKeyAs(t, e, token, "mcp-root")
 				j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"},
@@ -1329,10 +1270,14 @@ func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				// Use Sandbox policy so the tool gate runs for this turn token.
 				e.api.cfg.RunnerTokens = fakeTurns(e.store, map[string]run.Grant{
-					"tok_mcp": {Session: sid, Turn: j.Turn, Root: sid, Policy: policy.Of(policy.Sandbox)},
+					"tok_mcp": {Session: sid, Turn: j.Turn, Root: sid, Policy: policy.Of(policy.Copy)},
 				})
+				// Its agent's key takes the lines of an agent in a copy.
+				agent := j.Spec.AgentKey
+				if code, raw := with(t, e, token, "PATCH", "/api/v0/keys/"+agent, `{"version":1,"policy":{"forbid":[{"action":"permissions"}]}}`); code != http.StatusOK {
+					t.Fatalf("narrow the agent's key: %d %s", code, raw)
+				}
 				before := e.store.Last()
 				rec := serveHooked(t, e, "tok_mcp", "POST", "/api/v0/mcp", tc.rpcBody, nil,
 					func() {
@@ -1343,7 +1288,7 @@ func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
 				if rec.Code != http.StatusOK {
 					t.Fatalf("POST /api/v0/mcp: %d %s, want 200 JSON-RPC envelope", rec.Code, rec.Body.String())
 				}
-				if strings.Contains(rec.Body.String(), "401") {
+				if strings.Contains(rec.Body.String(), "HTTP 401") {
 					t.Fatalf("MCP %s after the revoke: %s, want it answered as before", tc.name, rec.Body.String())
 				}
 				recs, _, err := e.store.Page(before, store.Filter{}, 100, store.PageBytes)
@@ -1361,86 +1306,6 @@ func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
 		}
 	})
 
-	t.Run("MCP holdToolCall returns immediately on non-revoked WithLive error", func(t *testing.T) {
-		e := newJobsEnv(t)
-		dir := t.TempDir()
-		p := settings.DefaultPolicy()
-		p.Ask = append(p.Ask, "tool:call_api:POST")
-		if err := os.WriteFile(filepath.Join(dir, settings.PolicyFile), settings.FormatPolicy(p), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		e.api.cfg.Settings = settings.NewFiles(dir)
-		sid := seenSession(t, e)
-		e.api.cfg.ToolHoldTimeout = time.Hour // would hang if holdToolCall entered the poll loop
-		k := makeKeyAs(t, e, token, "mcp-err")
-		j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"},
-			queue.Links{KeyID: k.ID, KeyName: k.Name})
-		if err != nil {
-			t.Fatal(err)
-		}
-		e.api.cfg.RunnerTokens = fakeTurns(e.store, map[string]run.Grant{
-			"tok_err": {Session: sid, Turn: j.Turn, Root: sid, Policy: policy.Of(policy.Sandbox)},
-		})
-		e.api.cfg.Keys = &failingWithLive{KeyStore: e.api.cfg.Keys, err: errors.New("queue unavailable")}
-		before := e.store.Last()
-		req := httptest.NewRequest("POST", e.srv.URL+"/api/v0/mcp",
-			strings.NewReader(`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"call_api","arguments":{"method":"POST","path":"/api/v0/events","body":{"kind":"x.test.err","session":"`+sid+`"}}}}`))
-		req.Header.Set("Authorization", "Bearer tok_err")
-		req.Header.Set("Content-Type", "application/json")
-		rec := httptest.NewRecorder()
-		e.api.ServeHTTP(rec, req)
-		var v map[string]any
-		if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil {
-			t.Fatalf("decode reply: %v (%s)", err, rec.Body.String())
-		}
-		if dig(v, "result", "isError") != true || !strings.Contains(resultText(v), "HTTP 500 Internal Server Error") {
-			t.Fatalf("holdToolCall on WithLive error: %v, want isError=true with HTTP 500", v)
-		}
-		recs, _, err := e.store.Page(before, store.Filter{}, 100, store.PageBytes)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, r := range recs {
-			if r.Kind == event.ApprovalRequested || r.Kind == event.ApprovalDecided {
-				t.Fatalf("orphan approval event recorded on WithLive error: %+v", r)
-			}
-		}
-	})
-
-	t.Run("MCP holdToolCall returns immediately on Store.Append error", func(t *testing.T) {
-		e := newJobsEnv(t)
-		dir := t.TempDir()
-		p := settings.DefaultPolicy()
-		p.Ask = append(p.Ask, "tool:call_api:POST")
-		if err := os.WriteFile(filepath.Join(dir, settings.PolicyFile), settings.FormatPolicy(p), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		e.api.cfg.Settings = settings.NewFiles(dir)
-		sid := seenSession(t, e)
-		e.api.cfg.ToolHoldTimeout = time.Hour // would hang if holdToolCall entered the poll loop
-		k := makeKeyAs(t, e, token, "mcp-store-err")
-		j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"},
-			queue.Links{KeyID: k.ID, KeyName: k.Name})
-		if err != nil {
-			t.Fatal(err)
-		}
-		e.api.cfg.RunnerTokens = fakeTurns(e.store, map[string]run.Grant{
-			"tok_store_err": {Session: sid, Turn: j.Turn, Root: sid, Policy: policy.Of(policy.Sandbox)},
-		})
-		// Close the event store right at handler entry so recording
-		// approval.requested fails inside withLive.
-		rec := serveHooked(t, e, "tok_store_err", "POST", "/api/v0/mcp",
-			`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"call_api","arguments":{"method":"POST","path":"/api/v0/events","body":{"kind":"x.test.err","session":"`+sid+`"}}}}`,
-			nil,
-			func() { _ = e.store.Close() })
-		var v map[string]any
-		if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil {
-			t.Fatalf("decode reply: %v (%s)", err, rec.Body.String())
-		}
-		if dig(v, "result", "isError") != true || !strings.Contains(resultText(v), "HTTP 500 Internal Server Error") {
-			t.Fatalf("holdToolCall on Store.Append error: %v, want isError=true with HTTP 500", v)
-		}
-	})
 }
 
 type failingWithLive struct {
@@ -1537,11 +1402,11 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		for _, r := range runners {
 			fmt.Fprintf(&b, "%s=%d/%v,", r.ID, r.Capacity, r.CapacitySet)
 		}
-		changes, _, err := db.Changes()
+		in, err := db.Info()
 		if err != nil {
 			t.Fatal(err)
 		}
-		fmt.Fprintf(&b, "|settings=%d", len(changes))
+		fmt.Fprintf(&b, "|settings=%d", in.Version)
 		tools := e.api.registry.List()
 		fmt.Fprintf(&b, "|tools=%d:", len(tools))
 		for _, tl := range tools {
@@ -1580,7 +1445,7 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 	clockShift.Store(int64(2 * queue.RunnerFresh))
 	onlineRunner, err := e.q.RegisterRunner(queue.DefaultTeam, "online-box", nil, queue.HashToken("tok-online"),
 		&queue.Capabilities{
-			Wall:      &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy, queue.WallSandbox}},
+			Wall:      &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}, InPlace: true},
 			Machine:   machine,
 			Inventory: &queue.Inventory{Turns: queue.Class{Total: 8}, FolderJobs: queue.Class{Total: 4}, CPUs: 4},
 			Folders:   []queue.FolderInfo{{Ref: ref, Name: "repo"}},
@@ -1626,7 +1491,7 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 
 	// Integrations: one to remove, and one whose http form a live write
 	// passes to a stand-in service with a made-up secret.
-	ints, err := integration.Open(nil)
+	ints, err := integration.Open(e.q, func(name string) (integration.Record, bool) { return e.api.cfg.Packages.Integration(name) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1642,14 +1507,16 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 	t.Cleanup(service.Close)
 	e.api.cfg.IntegrationVia = credentials.NewSender(credentials.SenderOptions{
 		RootsPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: service.Certificate().Raw})})
+	docs := map[string]string{}
+	for _, n := range []string{"seeddel", "routes", "added"} {
+		docs[n] = "package: " + n + "\nkind: integration\nversion: 1\ntitle: T\ndescription: Made up.\nneeds: {secret: {how: Make one.}}\nspec:\n  name: " + n +
+			"\n  http:\n    endpoint: " + service.URL + "\n    auth: bearer\n    paths:\n      - {name: set_label, method: POST, match: \"repos/*/*/labels\", kind: tool:send}\n" +
+			"  git:\n    endpoint: " + service.URL + "\n    user: x-access-token\n"
+	}
+	bundle(t, e, docs)
 	for _, n := range []string{"seeddel", "routes"} {
-		rec, err := integration.Check(integration.Input{Name: n, HTTP: &integration.HTTPInput{Endpoint: service.URL, Auth: "bearer",
-			Paths: []integration.HTTPPath{{Name: "set_label", Method: "POST", Match: "repos/*/*/labels", Kind: integration.KindSend}}},
-			Git: &integration.GitInput{Endpoint: service.URL, User: "x-access-token"}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := ints.Add(rec, nil); err != nil {
+		rec, _ := e.api.cfg.Packages.Integration(n)
+		if err := ints.Add(integration.Caller{}, rec, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1662,11 +1529,7 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Bound to that secret, as an add binds it.
-	if err := ints.Bind("routes", routesSt.Version); err != nil {
-		t.Fatal(err)
-	}
-	// The live add's secret, set first, as an add needs.
-	if _, err := secrets.Set(mustSecretName(t, "integration/added"), routesSecret, credentials.Write{Expect: credentials.Expect{None: true}}); err != nil {
+	if err := ints.Bind(integration.Caller{}, "routes", func() (string, error) { return routesSt.Version, nil }); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1694,7 +1557,7 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 	}
 
 	// Existing on for DELETE /api/v0/ons/{id}.
-	onDel, err := e.q.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: sWatch}, sTarget, queue.OnReportDone, "", queue.Maker{}, nil, 0)
+	onDel, err := e.q.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: sWatch}, sTarget, queue.OnReportDone, "", queue.Maker{}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1724,7 +1587,7 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		t.Fatalf("msgPending state = %s (steer=%s), want pending", state, msgPending.Links.Steer)
 	}
 
-	// Seed four independent ready sandbox workspaces (each with one finished
+	// Seed four independent ready workspaces (each with one finished
 	// turn with changeset & checkpoint) for apply, discard, update, and close.
 	appliedByWS := map[ids.WorkspaceID]applied.State{}
 	e.q.ReadAppliedWith(func(ws ids.WorkspaceID) (applied.State, error) {
@@ -1826,9 +1689,9 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Seed approval and spare key to revoke.
-	seedApproval(t, e, "ap-all-routes", sMain, "t_ap", []string{"git push"}, []string{"git push"})
+	// Seed a spare key to revoke.
 	spareKey := makeKeyAs(t, e, token, "spare-target")
+	patchKey := makeKeyAs(t, e, token, "patch-target")
 
 	type routeCase struct {
 		path       string
@@ -1858,7 +1721,7 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		"DELETE /api/v0/agents/{id}":                      {path: "/api/v0/agents/" + string(agDel.ID)},
 		"POST /api/v0/tools":                              {path: "/api/v0/tools", body: `{"name":"all_routes_tool","description":"list turns","inputs":{"type":"object","properties":{}},"where":"control","run":{"kind":"api","method":"GET","path":"/api/v0/turns"}}`},
 		"DELETE /api/v0/tools/{id}":                       {path: "/api/v0/tools/seed_del_tool"},
-		"POST /api/v0/integrations":                       {path: "/api/v0/integrations", body: `{"name":"added","http":{"endpoint":"https://api.example","auth":"bearer","paths":[{"name":"get_repo","method":"GET","match":"repos/*/*","kind":"tool:read"}]}}`},
+		"POST /api/v0/integrations":                       {path: "/api/v0/integrations", body: `{"from":{"package":"added"}}`},
 		"DELETE /api/v0/integrations/{id}":                {path: "/api/v0/integrations/seeddel"},
 		"POST /api/v0/integrations/{id}/http/{path}":      {path: "/api/v0/integrations/routes/http/repos/o/r/labels", body: `{}`},
 		"POST /api/v0/integrations/{id}/git/{path}":       {path: "/api/v0/integrations/routes/git/o/r.git/git-upload-pack", body: `0000`, hdrs: map[string]string{"Content-Type": "application/x-git-upload-pack-request"}},
@@ -1877,18 +1740,15 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 			},
 		},
 		"POST /api/v0/machine-actions":         {path: "/api/v0/machine-actions", body: `{"kind":"folder.check","machine":"` + machine + `","input":{"folder":"/tmp"}}`},
-		"POST /api/v0/approvals/{id}":          {path: "/api/v0/approvals/ap-all-routes", body: `{"decision":"once"}`},
 		"POST /api/v0/events":                  {path: "/api/v0/events", body: `{"kind":"x.test.route","session":"` + sMain + `","text":"ok"}`},
 		"POST /api/v0/mcp":                     {path: "/api/v0/mcp", body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"call_api","arguments":{"method":"POST","path":"/api/v0/events","body":{"kind":"x.test.mcp","session":"` + sMain + `","text":"ok"}}}}`, mcp: true},
 		"POST /api/v0/signin/codes":            {path: "/api/v0/signin/codes"},
 		"POST /api/v0/packages/check":          {path: "/api/v0/packages/check", body: `{"package":"test_route","kind":"agent","version":1,"title":"Route","description":"Route.","spec":{"name":"Route","harness":"claude","access":"subscription","mode":"copy"}}`},
-		"PUT /api/v0/settings/permissions":     {path: "/api/v0/settings/permissions", body: `{}`, hdrs: map[string]string{"If-Match": "*"}},
-		"PATCH /api/v0/settings/permissions":   {path: "/api/v0/settings/permissions", body: `{}`, hdrs: map[string]string{"If-Match": "*"}},
-		"PUT /api/v0/settings/instructions":    {path: "/api/v0/settings/instructions", body: `{"text":"new instructions"}`, hdrs: map[string]string{"If-Match": "*"}},
 		"POST /api/v0/keys":                    {path: "/api/v0/keys", body: `{"name":"created-live"}`},
 		"PUT /api/v0/secrets/{kind}/{name}":    {path: "/api/v0/secrets/model/anthropic", body: `{"value":"FAKE-secret-value-0123456789"}`, hdrs: map[string]string{"If-Match": "*"}},
 		"DELETE /api/v0/secrets/{kind}/{name}": {path: "/api/v0/secrets/model/openai", hdrs: map[string]string{"If-Match": "*"}},
 		"DELETE /api/v0/keys/{id}":             {path: "/api/v0/keys/" + spareKey.ID},
+		"PATCH /api/v0/keys/{id}":              {path: "/api/v0/keys/" + patchKey.ID, body: `{"version":1,"policy":{"allow":[{"action":"read"}]}}`},
 		"POST /api/v0/updates":                 {path: "/api/v0/updates", turnToken: true},
 		"POST /api/v0/commands":                {path: "/api/v0/commands", body: `{}`, retired: true},
 		"POST /api/v0/commands/{id}/stop":      {path: "/api/v0/commands/c_0123456789abcdef/stop", retired: true},
@@ -1995,7 +1855,11 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 			if tc.body != "" {
 				rd = strings.NewReader(tc.body)
 			}
-			req := httptest.NewRequest(rt.method, e.srv.URL+tc.path, rd)
+			path := tc.path
+			if rt.op == "updateKey" { // a key changes itself, or one below it
+				path = "/api/v0/keys/" + live.ID
+			}
+			req := httptest.NewRequest(rt.method, e.srv.URL+path, rd)
 			req.Header.Set("Authorization", "Bearer "+live.Key)
 			if tc.body != "" {
 				req.Header.Set("Content-Type", "application/json")
@@ -2125,7 +1989,7 @@ func TestGETWorkRoutesRefuseRevokedKey(t *testing.T) {
 
 	r, err := e.q.RegisterRunner(queue.DefaultTeam, "work-runner", nil, queue.HashToken("tok-work"),
 		&queue.Capabilities{
-			Wall:      &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy, queue.WallSandbox}},
+			Wall:      &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}, InPlace: true},
 			Machine:   machine,
 			Inventory: &queue.Inventory{Turns: queue.Class{Total: 4}, FolderJobs: queue.Class{Total: 4}, CPUs: 4},
 			Folders:   []queue.FolderInfo{{Ref: ref, Name: "repo"}},

@@ -8,7 +8,7 @@ package api
 //
 // toolSnap holds the served set, rebuilt whenever the registry changes and
 // read without a lock. The management routes (GET/POST/DELETE /api/v0/tools)
-// are control's own: a turn token cannot reach them.
+// are routes like any other; adding and removing one is at permissions.
 
 import (
 	"encoding/json"
@@ -120,9 +120,9 @@ func (a *API) resolveServed(def toolreg.Tool) (servedTool, bool) {
 	}
 	if def.Run.Kind == toolreg.RunApp || def.Run.Kind == toolreg.RunCall {
 		// An app has no single route; it runs several (apps.go). A call tool
-		// names its route in each call (callapi.go). Neither is read-only: each
-		// may do something, so the MCP hint says so.
-		return servedTool{def: def, rt: nil, annot: annotations(false)}, true
+		// names its route in each call (callapi.go). Each may do something, so
+		// the MCP hint says so, but a call tool whose run fixes GET.
+		return servedTool{def: def, rt: nil, annot: annotations(def.Run.Kind == toolreg.RunCall && def.Run.Method == http.MethodGet)}, true
 	}
 	rt := a.routeFor(def.Run.Method, def.Run.Path)
 	if rt == nil || !routeServableAsTool(rt) {
@@ -220,7 +220,7 @@ func toolRequestFrom(def toolreg.Tool, args map[string]any, own string) (method,
 	return run.Method, target, body, ""
 }
 
-// The management routes: control's own. A turn token cannot reach them.
+// The management routes. Adding and removing a tool is at permissions.
 
 // ToolSummary is one tool as the list carries it: facts only. The 0.6 rule is
 // that a list carries facts, not content, so the inputs schema and the run are

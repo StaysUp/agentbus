@@ -71,7 +71,7 @@ func (a *API) turnProcesses(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	job, err := a.cfg.Queue.AskProcessesBy(queue.DefaultTeam, machine, id, callerOf(r).actor())
 	switch {
-	case writeJobKeyEnded(w, r, err):
+	case a.writeKeyEnded(w, r, err):
 		return
 	case errors.Is(err, queue.ErrFull):
 		writeError(w, http.StatusTooManyRequests, "too many jobs are waiting; wait for some to end and retry")

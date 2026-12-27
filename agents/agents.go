@@ -25,6 +25,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
 )
@@ -62,9 +63,13 @@ type Agent struct {
 	Access  string      `json:"access" doc:"How the harness reaches its model: subscription (the tool's own login on the machine that runs the turn), openrouter (the OpenRouter key, the secret model/openrouter), api (the vendor's API key, the secret model/<name>), or a provider: xai (the xAI API key, the secret model/xai). Each key is set with PUT /api/v0/secrets/model/<name>."`
 	Model   string      `json:"model,omitempty" doc:"The model, passed as --model. Absent: the harness's own default. Required for openrouter, in OpenRouter's naming, such as deepseek/deepseek-v4.1-flash."`
 	KeyEnv  string      `json:"key_env,omitempty" doc:"For openrouter: the name of the variable the agent's CLI reads its key from. It holds only a placeholder: control's relay adds the key, the secret model/openrouter. Control reads no key from its environment. Never the key."`
-	// Mode is what the agent may do, and its sessions take it: never whoever
-	// opens one.
-	Mode string `json:"mode" doc:"What the agent may do: direct (acts as you: works in your folder as it is when pointed there, and may apply), copy (works in its own copy; you apply) or sandbox (its own copy, under the permission rules, which decide what it may run and reach). Its sessions take it. A copy or sandbox agent always works in a copy, and a sandbox agent in a sandbox workspace: its turn in a workspace that gives more room than its mode (a direct one, or a copy one for a sandbox agent) is refused with 409. A direct agent works where it is pointed, in the workspace's mode."`
+	// Mode is where the agent's edits land, and its sessions take it: never
+	// whoever opens one. It decides no action.
+	Mode string `json:"mode" doc:"Where the agent's edits land: direct (in your folder as it is when pointed there) or copy (in its own copy). Its sessions take it. What the agent may do is its key's to say. In a session with no folder it changes nothing. On a folder, a copy agent always works in a copy: its turn in a direct workspace is refused with 409. A direct agent works where it is pointed, in the workspace's mode. An agent saved as sandbox by a release before 0.7.4 reads as copy."`
+	// Box is policy.BoxNone for an agent that asks to run with no box; empty,
+	// its turns run in the box. An ask, never a grant: its key decides it
+	// (queue/box.go).
+	Box string `json:"box,omitempty" doc:"none: the agent asks to run with no box where it works in the person's folder as it is, or in a session with no folder. Absent: the box."`
 	// Home is whose config the agent's harness reads: HomePerson or
 	// HomeAgent. Set when the agent is created, never changed after (design
 	// 16.11).
@@ -103,8 +108,10 @@ type Fields struct {
 	Access      string  `json:"access" doc:"subscription, openrouter or api. api uses the vendor's API key, the secret model/<name> (claude: anthropic, codex: openai, agy: gemini). opencode runs on openrouter, or on a provider: xai (the secret model/xai)."`
 	Model       string  `json:"model,omitempty" doc:"Optional for subscription and api. Required for openrouter and a provider."`
 	KeyEnv      string  `json:"key_env,omitempty" doc:"For openrouter only: a variable name ending in _KEY, such as OPENROUTER_API_KEY, which is used when this is absent."`
-	Mode        string  `json:"mode,omitempty" doc:"direct, copy or sandbox. Required on a create: absent, or another word, is refused with 400 (mode must be direct, copy or sandbox) and nothing is saved. On an update, absent keeps the agent's mode."`
-	Home        string  `json:"home,omitempty" doc:"person or agent: whose setup the agent's harness reads. person, the default, is the person's own config folder (rules, MCP servers, plugins, skills). agent is a config folder of the agent's own on each machine that runs it, empty at first and kept across its sessions, which may hold the tool's own login for that agent: GET /api/v0/runners lists each home's sign-in line under logins: run it on that machine to sign the home in with the vendor's own command, and the tool renews it there. A turn runs on that login when the machine's runner reads it signed in (GET /api/v0/runners, logins), and otherwise on the local login, the person's login at its default place on that machine (claude's default Keychain login; codex's ~/.codex/auth.json, never a CODEX_HOME of the person's own). An agy agent never runs on the person's login. Set on a create only: an update that sends another value than the agent's is refused with 400, and absent keeps it."`
+	Mode        string  `json:"mode,omitempty" doc:"direct or copy: where the agent's edits land on a folder. In a session with no folder it changes nothing. Required on a create: absent, or another word, is refused with 400 (mode must be direct or copy) and nothing is saved. On an update, absent keeps the agent's mode. An update from direct to copy adds forbid permissions and forbid applyWorkspace to the agent's key where they are not there yet; one from copy to direct takes no line off."`
+	// Box is a pointer so an update that leaves it out keeps it.
+	Box  *string `json:"box,omitempty" doc:"none asks to run the agent's turns with no box, the wall AgentBus builds around a turn's processes. It holds only where the agent works in the folder as it is (mode direct, in a direct workspace) or in a session with no folder: in a copy the box always stays. Asking grants nothing: the agent's key must allow the action box on Box::none, as the root key does and every key not narrowed. When it does not, each such turn ends failed and names the line. Absent on a create, or an empty string: the box. On an update, absent keeps what the agent has."`
+	Home string  `json:"home,omitempty" doc:"person or agent: whose setup the agent's harness reads. person, the default, is the person's own config folder (rules, MCP servers, plugins, skills). agent is a config folder of the agent's own on each machine that runs it, empty at first and kept across its sessions, which may hold the tool's own login for that agent: GET /api/v0/runners lists each home's sign-in line under logins: run it on that machine to sign the home in with the vendor's own command, and the tool renews it there. A turn runs on that login when the machine's runner reads it signed in (GET /api/v0/runners, logins), and otherwise on the local login, the person's login at its default place on that machine (claude's default Keychain login; codex's ~/.codex/auth.json, never a CODEX_HOME of the person's own). An agy agent never runs on the person's login. Set on a create only: an update that sends another value than the agent's is refused with 400, and absent keeps it."`
 }
 
 // DefaultMode is the mode of a turn's room when a harness is named by itself,
@@ -114,11 +121,14 @@ const DefaultMode = settings.ModeCopy
 
 // BadMode is why a mode is refused: absent on a create, or a word that names
 // no mode. The cockpit matches this text, so keep it fixed.
-const BadMode = "mode must be direct, copy or sandbox"
+const BadMode = "mode must be direct or copy"
+
+// BadBox is why a box is refused: a word that names none.
+const BadBox = "box must be none, or left out for the box"
 
 // validMode says m names a mode.
 func validMode(m string) bool {
-	return m == settings.ModeDirect || m == settings.ModeCopy || m == settings.ModeSandbox
+	return m == settings.ModeDirect || m == settings.ModeCopy
 }
 
 // keyEnvShape is a variable name an OpenRouter agent may read. It must end in
@@ -150,13 +160,15 @@ func Check(f *Fields) string {
 }
 
 // CheckField is Check, with the field the refusal is about: name,
-// description, harness, access, model, key_env or mode. Both "" when f is
+// description, harness, access, model, key_env, mode or box. Both "" when f is
 // fine.
 func CheckField(f *Fields) (field, why string) {
 	f.Name = strings.TrimSpace(f.Name)
 	switch {
 	case f.Mode != "" && !validMode(f.Mode):
 		return "mode", BadMode
+	case f.Box != nil && *f.Box != "" && *f.Box != policy.BoxNone:
+		return "box", BadBox
 	case f.Home != "" && f.Home != HomePerson && f.Home != HomeAgent:
 		return "home", BadHome
 	case NameWhy(f.Name) != "":
@@ -207,9 +219,12 @@ func NameWhy(name string) string {
 // Each write is one transaction, and refuses a caller whose key has ended.
 type Backend interface {
 	Agents() ([]agentrow.Row, error)
-	// AddAgent makes the agent and its key, and answers the key's id.
-	AddAgent(id string, data json.RawMessage, c agentrow.Change) (key string, err error)
-	SetAgent(id string, data json.RawMessage, c agentrow.Change) error
+	// AddAgent makes the agent and its key, with its own lines, and answers the
+	// key's id.
+	AddAgent(id string, data json.RawMessage, lines policy.Spec, c agentrow.Change) (key string, err error)
+	// SetAgent replaces the agent's data. Its key forbids each of lose too from
+	// then on, in the same write.
+	SetAgent(id string, data json.RawMessage, lose []policy.Rule, c agentrow.Change) error
 	// RemoveAgent removes the agent and ends its key.
 	RemoveAgent(id string, c agentrow.Change) error
 }
@@ -225,6 +240,8 @@ type Store struct {
 	// removed are the agents that were removed, each with the id of its key,
 	// so a turn that names one is told so (RemovedError).
 	removed map[ids.AgentID]string
+	// were are the names of the removed ones (Name).
+	were map[ids.AgentID]string
 	// builtIn are the harnesses a turn may name by themselves
 	// (agentrow.BuiltIn).
 	builtIn map[ids.AgentID]bool
@@ -290,19 +307,23 @@ func Open(b Backend, owner event.Owner, now func() time.Time) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{b: b, owner: owner, now: now, removed: map[ids.AgentID]string{}, builtIn: map[ids.AgentID]bool{}}
+	s := &Store{b: b, owner: owner, now: now, removed: map[ids.AgentID]string{}, were: map[ids.AgentID]string{}, builtIn: map[ids.AgentID]bool{}}
 	for _, r := range rows {
 		switch r.State {
 		case agentrow.BuiltIn:
 			s.builtIn[ids.AgentID(r.ID)] = true
 		case agentrow.Removed:
 			s.removed[ids.AgentID(r.ID)] = r.Key
+			var a Agent // a built-in one, removed, has no fields
+			if json.Unmarshal(r.Data, &a) == nil {
+				s.were[ids.AgentID(r.ID)] = a.Name
+			}
 		default:
 			var a Agent
 			if err := json.Unmarshal(r.Data, &a); err != nil || string(a.ID) != r.ID || !idShape.MatchString(r.ID) {
 				return nil, fmt.Errorf("agents: the stored agent %s cannot be read", strconv.Quote(r.ID))
 			}
-			a.KeyID = r.Key
+			a.KeyID, a.Mode = r.Key, policy.StoredMode(a.Mode)
 			s.list = append(s.list, a)
 		}
 	}
@@ -330,6 +351,20 @@ func (s *Store) Get(id ids.AgentID) (Agent, error) {
 	return Agent{}, ErrNotFound
 }
 
+// Name is agent id's name, a removed one's as it was: the record holds what was
+// done to it by its id, and a policy's line names it by its name. "" for one
+// that has none, or that is not known.
+func (s *Store) Name(id ids.AgentID) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, a := range s.list {
+		if a.ID == id {
+			return a.Name
+		}
+	}
+	return s.were[id]
+}
+
 // Named is the agent called name, ignoring case, as names are unique
 // (nameTaken). A removed agent is called nothing.
 func (s *Store) Named(name string) (Agent, bool) {
@@ -349,15 +384,20 @@ func (s *Store) Named(name string) (Agent, bool) {
 func (s *Store) Create(f Fields) (Agent, error) { return Editor{s: s}.Create(f) }
 
 // Create is Store.Create, its change made by e's caller.
-func (e Editor) Create(f Fields) (Agent, error) { return e.CreateFrom(f, nil) }
+func (e Editor) Create(f Fields) (Agent, error) { return e.CreateFrom(f, nil, policy.Spec{}) }
 
 // CreateFrom is Create of an agent made from the package from: the agent
 // keeps from, and the change's settings.changed event names it. f is the
-// whole agent, filled from the package by the caller; nil from is Create.
-func (e Editor) CreateFrom(f Fields, from *event.PackageRef) (Agent, error) {
+// whole agent, filled from the package by the caller; nil from is one made
+// without. lines are its key's own policy, held to the caller's key's
+// (*policy.Gap); an empty one narrows nothing.
+func (e Editor) CreateFrom(f Fields, from *event.PackageRef, lines policy.Spec) (Agent, error) {
 	s := e.s
 	if f.Mode == "" {
 		return Agent{}, &Invalid{BadMode}
+	}
+	if strings.Contains(strings.TrimSpace(f.Name), "*") {
+		return Agent{}, &Invalid{NoPattern}
 	}
 	if why := Check(&f); why != "" {
 		return Agent{}, &Invalid{why}
@@ -388,7 +428,7 @@ func (e Editor) CreateFrom(f Fields, from *event.PackageRef) (Agent, error) {
 			return Agent{}, err
 		}
 	}
-	if a.KeyID, err = s.b.AddAgent(string(a.ID), data, c); err != nil {
+	if a.KeyID, err = s.b.AddAgent(string(a.ID), data, lines, c); err != nil {
 		return Agent{}, fmt.Errorf("agents: the agent could not be saved: %w", err)
 	}
 	s.list = append(append([]Agent(nil), s.list...), a)
@@ -427,7 +467,14 @@ func (e Editor) Update(id ids.AgentID, f Fields) (Agent, error) {
 	if err != nil {
 		return Agent{}, err
 	}
-	if err := s.b.SetAgent(string(id), data, e.change(changedFields(s.list[i], list[i])...)); err != nil {
+	// An agent that worked in the folder as it is and works in a copy from now
+	// on gets the lines a new one of that mode gets. The other way takes none
+	// off: that widens a key, which is an edit of the key.
+	var lose []policy.Rule
+	if s.list[i].Mode != policy.Copy && list[i].Mode == policy.Copy {
+		lose = policy.CopyLines()
+	}
+	if err := s.b.SetAgent(string(id), data, lose, e.change(changedFields(s.list[i], list[i])...)); err != nil {
 		return Agent{}, fmt.Errorf("agents: the agent could not be saved: %w", err)
 	}
 	s.list = list
@@ -451,7 +498,7 @@ func (e Editor) Remove(id ids.AgentID) error {
 	if err := s.b.RemoveAgent(string(id), e.change(string(id), string(id)+settings.RemovedKey)); err != nil {
 		return fmt.Errorf("agents: the agent could not be removed: %w", err)
 	}
-	s.removed[id] = s.list[i].KeyID
+	s.removed[id], s.were[id] = s.list[i].KeyID, s.list[i].Name
 	s.list = append(append([]Agent(nil), s.list[:i]...), s.list[i+1:]...)
 	return nil
 }
@@ -518,7 +565,15 @@ func (a *Agent) set(f Fields) {
 	if f.Mode != "" {
 		a.Mode = f.Mode
 	}
+	if f.Box != nil {
+		a.Box = *f.Box
+	}
 }
+
+// NoPattern is why a new agent's name is refused when it holds *: a policy's
+// line names an agent as Agent::<name>, where * is a pattern, so a name with
+// one could never be named alone.
+const NoPattern = "name must not hold *: a policy's line reads * as a pattern"
 
 func (s *Store) index(id ids.AgentID) int {
 	for i, a := range s.list {
@@ -547,7 +602,7 @@ func changedFields(old, now Agent) []string {
 		a, b string
 	}{{"name", old.Name, now.Name}, {"harness", old.Harness, now.Harness}, {"access", old.Access, now.Access},
 		{"model", old.Model, now.Model}, {"key_env", old.KeyEnv, now.KeyEnv}, {"description", old.Description, now.Description},
-		{"mode", old.Mode, now.Mode}} {
+		{"mode", old.Mode, now.Mode}, {"box", old.Box, now.Box}} {
 		if f.a != f.b {
 			out = append(out, string(now.ID)+"."+f.name)
 		}

@@ -8,6 +8,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
 )
@@ -20,7 +21,7 @@ import (
 // turn named the key (0 of 1,451 calls on asked or delivered turns did).
 func TestKeyCarriedDownTheTreeEachWithItsPolicy(t *testing.T) {
 	e := newRetryEnv(t)
-	k, _, err := e.q.CreateKey(queue.DefaultTeam, "deploy", false, "direct", "", "h-deploy", e.now())
+	k, _, err := e.q.CreateKey(queue.DefaultTeam, "deploy", false, policy.Root(), "", "h-deploy", e.now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,9 +38,9 @@ func TestKeyCarriedDownTheTreeEachWithItsPolicy(t *testing.T) {
 	chain := func(by queue.Job, depth int) *queue.Chain {
 		return &queue.Chain{Root: person.Session, Depth: depth, By: by.Turn, BySession: by.Session}
 	}
-	// Asked work runs in a copy: a Copy agent, then a Sandbox one it asks.
+	// Asked work runs in a copy: a Copy agent, then another it asks.
 	builder := mk(queue.Spec{Harness: "claude", Prompt: "build it", Isolate: true}, queue.Links{Chain: chain(person, 1)})
-	checker := mk(queue.Spec{Harness: "claude", Prompt: "check it", Isolate: true, Mode: queue.ModeSandbox}, queue.Links{Chain: chain(builder, 2)})
+	checker := mk(queue.Spec{Harness: "claude", Prompt: "check it", Isolate: true}, queue.Links{Chain: chain(builder, 2)})
 	// The checker's result, delivered back to the person's session, as an on
 	// the person's turn registered delivers it.
 	result := mk(queue.Spec{Harness: "claude", Prompt: "the result", Session: ids.SessionID(person.Session)},
@@ -61,7 +62,7 @@ func TestKeyCarriedDownTheTreeEachWithItsPolicy(t *testing.T) {
 	}{
 		"the person's turn": {person, "direct"},
 		"the builder":       {builder, "copy"},
-		"the checker":       {checker, "sandbox"},
+		"the checker":       {checker, "copy"},
 		"the result":        {result, "direct"},
 		"the retry":         {retry, "direct"},
 	}
@@ -111,7 +112,7 @@ func TestKeyCarriedDownTheTreeEachWithItsPolicy(t *testing.T) {
 // key and on one asked with none.
 func TestRunnerCannotNameAKeyOrPolicy(t *testing.T) {
 	e := newOutcomeEnv(t)
-	k, _, err := e.q.CreateKey(queue.DefaultTeam, "deploy", false, "direct", "", "h-deploy", time.Now())
+	k, _, err := e.q.CreateKey(queue.DefaultTeam, "deploy", false, policy.Root(), "", "h-deploy", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +133,7 @@ func TestRunnerCannotNameAKeyOrPolicy(t *testing.T) {
 			{ID: "e-start-" + j.Turn, Kind: event.TurnStarted, Session: j.Session, Turn: j.Turn},
 			{ID: "e-call-" + j.Turn, Kind: event.ToolRequested, Session: j.Session, Turn: j.Turn},
 		} {
-			ev.KeyID, ev.KeyName, ev.AgentKeyID, ev.Policy = "key_00000000000000ff", "forged", "key_00000000000000fe", "sandbox"
+			ev.KeyID, ev.KeyName, ev.AgentKeyID, ev.Policy = "key_00000000000000ff", "forged", "key_00000000000000fe", "direct"
 			b, _ := json.Marshal(ev)
 			batch = append(batch, b)
 		}

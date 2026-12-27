@@ -9,13 +9,12 @@ package api
 // (apps.go). The on over one turn, and POST /api/v0/turns' delivery, were
 // removed in 0.6.8 (ARCHITECTURE, "no shortcuts in the API"): both answer 410.
 //
-// The caller's token decides what it may do. A turn token may register an on
-// whose watched session and target session are both in its reach
-// (inAuthority), its own session as the target when it names none; it may
-// remove an on its own turn made or one that delivers to a session it may
-// read, and it lists those same ons (agentOn). Registering an on is free;
-// each turn it delivers counts as work its maker asked for (queue/asked.go). An API key may register an on
-// over any session, naming the session to deliver to, and list and remove any.
+// The caller's key decides what it may do, for an API key and a turn alike: on
+// the session watched and the one delivered to. A turn token's own session is the
+// target when it names none, and a target must be one where its edits may land
+// (worksInSession), since each reply starts a turn there. Registering an on is
+// free; each turn it delivers counts as work its maker asked for (queue/asked.go).
+// An API key names the session to deliver to.
 
 import (
 	"bytes"
@@ -26,7 +25,6 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/queue"
-	"github.com/staysup/agentbus/run"
 )
 
 // OnRequest is the body of POST /api/v0/ons.
@@ -34,7 +32,7 @@ type OnRequest struct {
 	Event   string    `json:"event" doc:"The event to react to. turn.completed: a turn ended, however it ended. Required."`
 	Filter  *OnFilter `json:"filter" doc:"Which events it reacts to. Required: filter.session."`
 	Report  string    `json:"report,omitempty" doc:"When it delivers. done (the default): once the watched session's work is done, the reply of its latest turn, held until that session has nothing of its own in flight (a turn queued or running, a result delivered into it and not yet read, an ask, review or command it started that has not come back); a turn that fails or is stopped with nothing in flight is delivered too. every: each turn's reply as the turn ends."`
-	Session string    `json:"session,omitempty" doc:"The session each reply is delivered to as its next turn. An API key must set it. A turn token may name any session it may read, and its own is used when it leaves this out. It may not be the watched session, nor one whose replies already reach the watched session through other ons (409): that would deliver in a circle."`
+	Session string    `json:"session,omitempty" doc:"The session each reply is delivered to as its next turn. An API key must set it. A turn token's own is used when it leaves this out; one that works in a copy may name only a session of its own workspace or of one its session made. It may not be the watched session, nor one whose replies already reach the watched session through other ons (409): that would deliver in a circle."`
 	// IdempotencyKey is the same mechanism POST /api/v0/turns takes: a key
 	// already used returns the on it made, so a retry does not add a second.
 	IdempotencyKey string `json:"idempotency_key,omitempty" doc:"An optional idempotency key, as POST /api/v0/turns takes: the same key with the same fields returns the same on; with other fields it is 409."`
@@ -42,7 +40,7 @@ type OnRequest struct {
 
 // OnFilter narrows an on's event.
 type OnFilter struct {
-	Session string `json:"session" doc:"The session whose turns it watches. A turn token may name any session it may read, its own too."`
+	Session string `json:"session" doc:"The session whose turns it watches. A turn token may name any its key lets it, its own too."`
 }
 
 // OnView is a registered on, as the API shows it. The queue's job id stays out.
@@ -82,7 +80,6 @@ func onView(on queue.On) OnView {
 }
 
 const (
-	turnOnRemoveRefused = "a turn token may remove only an on its own turn registered or one that delivers to a session it may read"
 	// onTurnGone and deliveryGone answer the forms removed in 0.6.8.
 	onTurnGone    = "an on over one turn was removed in 0.6.8: register an on over the turn's session instead, {\"event\":\"turn.completed\",\"filter\":{\"session\":\"<session>\"},\"report\":\"every\"}, which delivers the reply of each of its turns that ends from now on (leave report out to hear once, when the session's work is done)"
 	deliveryGone  = "delivery was removed in 0.6.8: first register an on over the session (POST /api/v0/ons {\"event\":\"turn.completed\",\"filter\":{\"session\":\"<session>\"}}), then start the turn without delivery"
@@ -145,14 +142,19 @@ func (a *API) registerOn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := callerOf(r)
-	to, maker, held, ok := c.limits.watch(a, w, &body)
+	to, maker, ok := c.limits.watch(a, w, &body)
 	if !ok {
 		return
 	}
 	// An on a key registers is made by that key: what it delivers is made
 	// by it too, and goes with it when it is revoked (queue.Live).
 	if maker.Turn == "" {
-		maker.Key = c.KeyID
+		maker.Key = c.Acts
+	}
+	// The on reads the session it watches and writes into the one it
+	// delivers to: the caller's policy decides registerOn on both.
+	if !c.decideIn(a, w, "registerOn", body.Filter.Session) || !c.decideIn(a, w, "registerOn", to) {
+		return
 	}
 	// Both sessions must exist, whoever asks: a session the record does not
 	// hold would make an on that can never fire, or never deliver.
@@ -166,14 +168,7 @@ func (a *API) registerOn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// The delivered turns are held to the caps of the turn that made the on,
-	// its cost cap among them; an API key's are held to none.
-	var budget *queue.Limits
-	if held {
-		lim := queueLimits(c.rules)
-		budget = &lim
-	}
-	on, err := a.cfg.Queue.RegisterWatchOn(queue.DefaultTeam, body.Event, queue.OnFilter{Session: body.Filter.Session}, to, body.Report, body.IdempotencyKey, maker, budget, a.cfg.Store.Last())
+	on, err := a.cfg.Queue.RegisterWatchOn(queue.DefaultTeam, body.Event, queue.OnFilter{Session: body.Filter.Session}, to, body.Report, body.IdempotencyKey, maker, a.cfg.Store.Last())
 	switch {
 	case writeRevoked(w, err):
 		return
@@ -201,7 +196,7 @@ func (a *API) registerOn(w http.ResponseWriter, r *http.Request) {
 // each end, once, and nothing else registers it. A session an API key
 // opens reports nowhere new: the person watches it. The on is the opening
 // turn's, as POST /api/v0/ons would make it: its maker is that turn, its
-// delivered turns are held to that turn's caps, and that turn may remove it.
+// delivered turns are work that turn asked for, and that turn may remove it.
 // Its key is the session's, so a retried POST /api/v0/sessions makes no second
 // on, and does not make again one the opener removed.
 //
@@ -252,13 +247,13 @@ func (a *API) reportToAsker(session string, c *caller) error {
 }
 
 // reportBack registers the on over session that delivers its turns' ends to
-// asker's session, made by asker's turn and held to its caps, under key.
+// asker's session, made by asker's turn, under key.
 func (a *API) reportBack(session, report, key string, c *caller, asker *event.Origin) error {
 	if a.cfg.Queue == nil {
 		return nil
 	}
 	o := a.reportBackOn(session, report, key, c, asker)
-	_, err := a.cfg.Queue.RegisterWatchOn(queue.DefaultTeam, o.Event, o.Filter, o.To, o.Report, o.Key, o.Maker, o.Budget, o.From)
+	_, err := a.cfg.Queue.RegisterWatchOn(queue.DefaultTeam, o.Event, o.Filter, o.To, o.Report, o.Key, o.Maker, o.From)
 	if errors.Is(err, queue.ErrKeyConflict) {
 		// The session's on is already there with another report: one made
 		// before 0.6.11, which reports every turn. A retry keeps it.
@@ -276,14 +271,12 @@ func (a *API) reportBack(session, report, key string, c *caller, asker *event.Or
 // reportBackOn is reportBack's on, as the queue writes it: by
 // RegisterWatchOn, or in a first turn's job write (firstTurn).
 func (a *API) reportBackOn(session, report, key string, c *caller, asker *event.Origin) queue.WatchOnRequest {
-	lim := queueLimits(c.rules)
 	return queue.WatchOnRequest{Event: queue.OnTurnCompleted, Filter: queue.OnFilter{Session: session}, To: asker.Session, Report: report,
-		Key: key, Maker: queue.Maker{Session: asker.Session, Turn: asker.Turn}, Budget: &lim, From: a.cfg.Store.Last()}
+		Key: key, Maker: queue.Maker{Session: asker.Session, Turn: asker.Turn}, From: a.cfg.Store.Last()}
 }
 
-// GET /api/v0/ons: the ons still waiting to react, oldest first, the ones the
-// caller may remove: every one for an API key; for a turn token, agentOn's,
-// the rule of DELETE /api/v0/ons/{id}. Control's own ons over the record (the
+// GET /api/v0/ons: the ons still waiting to react, oldest first, those
+// whose sessions the caller's key may read them on. Control's own ons over the record (the
 // put-away) are not listed: no caller registers or removes them.
 func (a *API) listOns(w http.ResponseWriter, r *http.Request) {
 	if !noBody(w, r) {
@@ -304,20 +297,22 @@ func (a *API) listOns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := callerOf(r)
-	every := c.everywhere(run.ActRead)
 	for _, on := range ons {
 		if !queue.Delivers(on.Event) || sent && on.Session != session {
 			continue
 		}
-		if !every {
-			in, err := a.agentOn(c.Grant, on)
-			if err != nil {
-				a.internal(w)
-				return
-			}
-			if !in {
-				continue
-			}
+		// Each on is asked of the caller's policy, by the session it
+		// delivers to and the session it watches: both must be readable.
+		// An on over one turn (Turn, no Filter) is asked by the session it
+		// delivers to only, and that is enough: nothing makes one now
+		// (queue.RegisterOn and a create's Delivery have no caller but tests;
+		// one left in a database was recorded with the turn its asker
+		// started), and neither its view nor its removal holds the watched
+		// turn's result: the view names the turn's id, and the reply lands
+		// only in the session it delivers to, asked here.
+		if !c.keepsIn("listOns", on.Session) ||
+			on.Filter.Session != "" && !c.keepsIn("listOns", on.Filter.Session) {
+			continue
 		}
 		out.Ons = append(out.Ons, onView(on))
 	}
@@ -330,7 +325,22 @@ func (a *API) removeOn(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusNotFound, noOn)
 		return
 	}
-	if !callerOf(r).limits.removeOn(a, w, id) {
+	c := callerOf(r)
+	// Removing an on changes what is delivered to its session: the caller's
+	// policy decides removeOn on the session it delivers to and the one it
+	// watches. One it cannot find is the queue's 404 below.
+	if on, err := a.cfg.Queue.GetOn(queue.DefaultTeam, id); err == nil {
+		if !queue.Delivers(on.Event) {
+			// Control's own, over the record: no caller's to remove (listOns).
+			writeError(w, http.StatusNotFound, noOn)
+			return
+		}
+		if !c.decideIn(a, w, "removeOn", on.Session) ||
+			on.Filter.Session != "" && !c.decideIn(a, w, "removeOn", on.Filter.Session) {
+			return
+		}
+	} else if !errors.Is(err, queue.ErrNotFound) {
+		a.internal(w)
 		return
 	}
 	switch err := a.cfg.Queue.RemoveOnBy(queue.DefaultTeam, id, callerRef(r)); {

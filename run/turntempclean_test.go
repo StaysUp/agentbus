@@ -2,7 +2,6 @@ package run
 
 import (
 	"errors"
-	"github.com/staysup/agentbus/store"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -13,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/staysup/agentbus/store"
 )
 
 // ownTestFolder is a new folder of the test's, 0700.

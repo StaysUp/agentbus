@@ -50,7 +50,7 @@ func newMigEnvClock(t *testing.T, now func() time.Time) *migEnv {
 	}
 	t.Cleanup(func() { st.Close() })
 	q.ReadAppliedWith(st.Applied)
-	r, err := q.RegisterRunner(queue.DefaultTeam, "r", []string{"agent:claude"}, queue.HashToken(queue.NewID("tok_")), &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Machine: migCon})
+	r, err := q.RegisterRunner(queue.DefaultTeam, "r", []string{"agent:claude"}, queue.HashToken(queue.NewID("tok_")), &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}, InPlace: true}, Machine: migCon})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func (e *migEnv) oldTurn(session ids.SessionID, c, cp string, pre05 bool) queue.
 	if session == "" {
 		spec = queue.Spec{Harness: "claude", FolderRef: migRef, Machine: migCon, Isolate: true, Prompt: "hi"}
 	}
-	if _, _, err := e.q.CreateTurnLinked(queue.DefaultTeam, "", spec, queue.Links{}, queue.Limits{}, nil); err != nil {
+	if _, _, err := e.q.CreateTurnLinked(queue.DefaultTeam, "", spec, queue.Links{}, nil); err != nil {
 		e.t.Fatal(err)
 	}
 	res := queue.Result{Changeset: c, Checkpoint: cp}
@@ -139,7 +139,7 @@ func TestQueueWithoutRecordRefuses(t *testing.T) {
 func TestChangesetOnlyTurnAndCancelledApply(t *testing.T) {
 	e := newMigEnv(t)
 	if _, _, err := e.q.CreateTurnLinked(queue.DefaultTeam, "", queue.Spec{Harness: "claude", FolderRef: migRef, Machine: migCon,
-		Isolate: true, Prompt: "hi"}, queue.Links{}, queue.Limits{}, nil); err != nil {
+		Isolate: true, Prompt: "hi"}, queue.Links{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	j, a := e.take(false)

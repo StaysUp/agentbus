@@ -44,7 +44,7 @@ func TestXProcModelKeyFromTheSecretStore(t *testing.T) {
 	var replies [][]byte
 	keep := func(_ int, b []byte) { replies = append(replies, b) }
 
-	code, raw := x.post("/api/v0/agents", map[string]any{"mode": "direct", "name": "GLM", "harness": "opencode",
+	code, raw := x.post("/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "GLM", "harness": "opencode",
 		"access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"})
 	keep(code, raw)
 	var ag struct{ ID string }

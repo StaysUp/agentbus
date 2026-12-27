@@ -11,6 +11,7 @@ import (
 	"github.com/staysup/agentbus/agentrow"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/settings"
 )
@@ -29,14 +30,14 @@ type noted struct {
 	changes []agentrow.Change
 }
 
-func (n *noted) AddAgent(id string, data json.RawMessage, c agentrow.Change) (string, error) {
+func (n *noted) AddAgent(id string, data json.RawMessage, lines policy.Spec, c agentrow.Change) (string, error) {
 	n.changes = append(n.changes, c)
-	return n.Queue.AddAgent(id, data, c)
+	return n.Queue.AddAgent(id, data, lines, c)
 }
 
-func (n *noted) SetAgent(id string, data json.RawMessage, c agentrow.Change) error {
+func (n *noted) SetAgent(id string, data json.RawMessage, lose []policy.Rule, c agentrow.Change) error {
 	n.changes = append(n.changes, c)
-	return n.Queue.SetAgent(id, data, c)
+	return n.Queue.SetAgent(id, data, lose, c)
 }
 
 func (n *noted) RemoveAgent(id string, c agentrow.Change) error {
@@ -55,7 +56,7 @@ func openAt(t *testing.T, dir string) (*Store, *noted) {
 	if has, err := q.HasKeys(queue.DefaultTeam); err != nil {
 		t.Fatal(err)
 	} else if !has {
-		if _, _, err := q.CreateKey(queue.DefaultTeam, "root", false, "direct", "", "hash-of-the-test-root", fixed()); err != nil {
+		if _, _, err := q.CreateKey(queue.DefaultTeam, "root", false, policy.Spec{}, "", "hash-of-the-test-root", fixed()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -264,5 +265,29 @@ func TestOwnerAndDescription(t *testing.T) {
 		if ag.Owner != testOwner {
 			t.Errorf("%s owner %+v", ag.ID, ag.Owner)
 		}
+	}
+}
+
+// An agent a release before 0.7.4 saved as sandbox is a Copy agent when it is
+// read, by its id and in the list. Its stored row is left as it is.
+func TestStoredSandboxAgentIsCopy(t *testing.T) {
+	dir := t.TempDir()
+	s, n := openAt(t, dir)
+	a, err := s.Create(Fields{Name: "Boxed", Harness: Claude, Access: "subscription", Mode: policy.Copy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Mode = "sandbox"
+	row, err := json.Marshal(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := n.Queue.SetAgent(string(a.ID), row, nil, agentrow.Change{}); err != nil {
+		t.Fatal(err)
+	}
+	n.Close()
+	s, _ = openAt(t, dir)
+	if got, err := s.Get(a.ID); err != nil || got.Mode != policy.Copy || s.List()[len(s.List())-1].Mode != policy.Copy {
+		t.Fatalf("read back %+v %v, want mode copy", got, err)
 	}
 }

@@ -288,7 +288,7 @@ func TestXProcRealWallAgentHome(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, mode := range []string{"copy", "sandbox"} {
+	for _, mode := range []string{"copy"} {
 		t.Run(mode, func(t *testing.T) {
 			a := newAgent(t, x, "A "+mode, mode, "agent")
 			b := newAgent(t, x, "B "+mode, mode, "agent")

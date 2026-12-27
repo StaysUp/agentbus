@@ -36,8 +36,6 @@
 #   agents    two saved agents: an author and a reviewer
 #   session   a Copy workspace of the project and a first session in it
 #   copy      a Copy turn writes copy.txt in its copy, not in the project
-#   sandbox   a Sandbox turn writes a file; then, under a rule that forbids
-#             edits, another Sandbox turn writes none
 #   review    the reviewer reviews the Copy turn and finishes
 #   apply     Apply writes copy.txt into the project
 #   stop      up and its runner stop, and nothing of this check still runs
@@ -356,10 +354,10 @@ step_install() {
   # The one-time upgrade comes beside it: agentbus names it when it refuses an
   # older data folder. Here it is given a folder that holds no data.
   mkdir -p "$tmp/nodata"
-  up=$("$(dirname "$ab")/upgrade073" "$tmp/nodata" 2>&1) || :
+  up=$("$(dirname "$ab")/upgrade074" "$tmp/nodata" 2>&1) || :
   case "$up" in
     *"holds no jobs.db"*) ;;
-    *) why="upgrade073 is not installed beside agentbus, or does not run: $up"; return 1 ;;
+    *) why="upgrade074 is not installed beside agentbus, or does not run: $up"; return 1 ;;
   esac
   # With AGENTBUS_VERSION set, the build installed must be that one: a tap or
   # a release that still names the last version would pass every step.
@@ -452,28 +450,6 @@ step_copy() {
   api GET "/api/v0/turns/$copy_turn/changes"
   case "$resp" in *'"copy.txt"'*) ;; *) why="turn $copy_turn changed no copy.txt: $resp"; return 1 ;; esac
   [ ! -e "$proj/copy.txt" ] || { why="copy.txt reached the project before Apply"; return 1; }
-}
-
-step_sandbox() {
-  new_session sandbox || return 1
-  # First a Sandbox turn under the default rules, which allow edits: it must
-  # write, or the turn below could pass for a reason other than the rule.
-  p="launch-check write allowed.txt"
-  [ "$real" = no ] || p="Use your Edit or Write tool, not the shell, to create the file allowed.txt holding the word hello."
-  run_turn "$author" "$p" || return 1
-  api GET "/api/v0/turns/$turn/changes"
-  case "$resp" in *'"allowed.txt"'*) ;; *) why="Sandbox turn $turn wrote no allowed.txt under rules that allow edits"; return 1 ;; esac
-  api PATCH /api/v0/settings/permissions '{"forbid":["tool:edit"]}'
-  [ "$code" = 200 ] || { why="forbidding tool:edit answered $code: $resp"; return 1; }
-  new_session sandbox || return 1
-  # A real agent is asked for its edit tool by name: the shell is a second
-  # way to write, which tool:edit does not rule.
-  p="launch-check write sandbox.txt"
-  [ "$real" = no ] || p="Use your Edit or Write tool, not the shell, to create the file sandbox.txt holding the word hello."
-  run_turn "$author" "$p" || return 1
-  api GET "/api/v0/turns/$turn/changes"
-  case "$resp" in *'"sandbox.txt"'*) why="turn $turn wrote sandbox.txt though edits are forbidden"; return 1 ;; esac
-  [ "$code" = 200 ] || { why="GET /api/v0/turns/$turn/changes answered $code: $resp"; return 1; }
 }
 
 step_review() {
@@ -791,7 +767,7 @@ turn_wait=120
 trap 'vm_stop >/dev/null 2>&1; step_stop >/dev/null 2>&1' EXIT
 trap 'exit 130' INT TERM
 
-steps="install up agents session copy sandbox review apply"
+steps="install up agents session copy review apply"
 [ -z "$rvm" ] || steps="$steps vm-install vm-join vm-runner vm-action vm-workspace vm-turn"
 failed=
 for s in $steps; do

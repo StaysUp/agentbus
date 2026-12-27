@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/agentrow"
+	"github.com/staysup/agentbus/policy"
 )
 
 // agentState is every agent, key and owed change, as one string.
@@ -29,7 +30,7 @@ func agentState(t *testing.T, q *Queue) string {
 func TestAStopBetweenTheWritesOfAnAgent(t *testing.T) {
 	q := keysQueue(t)
 	add := func() error {
-		_, err := q.AddAgent("a_new", json.RawMessage(`{"id":"a_new"}`), agentrow.Change{Keys: []string{"a_new"}})
+		_, err := q.AddAgent("a_new", json.RawMessage(`{"id":"a_new"}`), policy.Spec{}, agentrow.Change{Keys: []string{"a_new"}})
 		return err
 	}
 	remove := func() error { return q.RemoveAgent("a_new", agentrow.Change{Keys: []string{"a_new"}}) }
@@ -129,19 +130,19 @@ func TestAWaitingTurnIsHeldToItsAgentsKeyAtTheTake(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			q, _ := open(t)
-			first, _, err := q.CreateKey(DefaultTeam, "first", false, "direct", "", "h-first", time.Now())
+			first, _, err := q.CreateKey(DefaultTeam, "first", false, policy.Spec{}, "", "h-first", time.Now())
 			if err != nil {
 				t.Fatal(err)
 			}
-			maker, _, err := q.CreateKey(DefaultTeam, "maker", false, "direct", "", "h-maker", time.Now())
+			maker, _, err := q.CreateKey(DefaultTeam, "maker", false, policy.Spec{}, "", "h-maker", time.Now())
 			if err != nil {
 				t.Fatal(err)
 			}
-			own, err := q.AddAgent("a_waits", json.RawMessage(`{"id":"a_waits"}`), agentrow.Change{Ref: maker.ID, Keys: []string{"a_waits"}})
+			own, err := q.AddAgent("a_waits", json.RawMessage(`{"id":"a_waits"}`), policy.Spec{}, agentrow.Change{Ref: maker.ID, Keys: []string{"a_waits"}})
 			if err != nil {
 				t.Fatal(err)
 			}
-			j, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "a_waits", Folder: "/x", Prompt: "hi"}, Links{KeyID: first.ID})
+			j, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "a_waits", AgentBox: "none", Folder: "/x", Prompt: "hi"}, Links{KeyID: first.ID})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -177,7 +178,7 @@ func TestEveryKeysMakingAndEndIsDue(t *testing.T) {
 	t.Cleanup(func() { q.Close() })
 	mk := func(name string, signIn bool, by string) Key {
 		t.Helper()
-		k, _, err := q.CreateKeyBy(DefaultTeam, name, signIn, "direct", by, "h-"+name, json.RawMessage(`{"kind":"person"}`), now)
+		k, _, err := q.CreateKeyBy(DefaultTeam, name, signIn, policy.Spec{}, by, "h-"+name, json.RawMessage(`{"kind":"person"}`), now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -185,7 +186,7 @@ func TestEveryKeysMakingAndEndIsDue(t *testing.T) {
 	}
 	root := mk("first", false, "")
 	mk("script", false, root.ID)
-	if _, err := q.AddAgent("a_gone", json.RawMessage(`{"id":"a_gone"}`), agentrow.Change{Keys: []string{"a_gone"}}); err != nil {
+	if _, err := q.AddAgent("a_gone", json.RawMessage(`{"id":"a_gone"}`), policy.Spec{}, agentrow.Change{Keys: []string{"a_gone"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := q.RemoveAgent("a_gone", agentrow.Change{Keys: []string{"a_gone"}}); err != nil {
@@ -229,31 +230,44 @@ func TestEveryKeysMakingAndEndIsDue(t *testing.T) {
 		}
 	}
 	// Two roots, script, the sign-in, the agent's, and the built-in ones twice.
-	if want := 5 + 2*len(BuiltIns()); n != want {
+	if want := 5 + 2*len(builtIns()); n != want {
 		t.Errorf("%d keys, want %d", n, want)
 	}
 }
 
-// A file from before agents had keys is refused, and left as it is. An empty
-// one is made with the shape's mark first, so a start cut short is not taken
-// for one from before.
-func TestAFileFromBeforeIsRefused(t *testing.T) {
+// A file of another release is refused, left as it is, and each kind by its own
+// error, since the person does something else for each. An empty one is made with
+// the shape's mark first, so a start cut short is not taken for an older one.
+func TestAFileOfAnotherShapeIsRefused(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "jobs.db")
 	q, err := Open(path, nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
+	q.Close()
 	if err := CheckShape(path); err != nil {
 		t.Fatalf("a file this build made: %v", err)
 	}
-	if _, err := q.db.Exec(`DELETE FROM meta WHERE key = ?`, ShapeKey); err != nil {
-		t.Fatal(err)
-	}
-	q.Close()
-	if err := CheckShape(path); !errors.Is(err, ErrNotUpgraded) {
-		t.Errorf("CheckShape of a file with no mark: %v, want ErrNotUpgraded", err)
-	}
-	if _, err := Open(path, nil, "own_0123456789abcdef"); !errors.Is(err, ErrNotUpgraded) {
-		t.Errorf("Open of a file with no mark: %v, want ErrNotUpgraded", err)
+	for _, c := range []struct {
+		mark string
+		want error
+	}{{"0.7.3", ErrNotUpgraded}, {"", ErrTooOld}, {"9.9.9", ErrOtherShape}} {
+		db, err := OpenFile(path, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = db.Exec(`DELETE FROM meta WHERE key = ?`, ShapeKey); err == nil && c.mark != "" {
+			_, err = db.Exec(`INSERT INTO meta(key, value) VALUES (?, ?)`, ShapeKey, c.mark)
+		}
+		db.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckShape(path); !errors.Is(err, c.want) {
+			t.Errorf("CheckShape of a file marked %q: %v, want %v", c.mark, err, c.want)
+		}
+		if _, err := Open(path, nil, "own_0123456789abcdef"); !errors.Is(err, c.want) {
+			t.Errorf("Open of a file marked %q: %v, want %v", c.mark, err, c.want)
+		}
 	}
 }
