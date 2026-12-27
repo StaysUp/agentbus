@@ -106,16 +106,21 @@ var Shapes = []Shape{
 	{"an AgentBus token", ownShape, false},
 	// Personal (glpat-), deploy (gldt-), runner (glrt-) and pipeline
 	// trigger (glptt-) tokens.
-	{"a GitLab token", regexp.MustCompile(`\bgl(?:pat|dt|rt|ptt)-[A-Za-z0-9_-]{20,}`), false},
+	{"a GitLab token", regexp.MustCompile(`gl(?:pat|dt|rt|ptt)-[A-Za-z0-9_-]{20,}`), false},
+	// No \b before the GitLab, Hugging Face, npm, Slack and Stripe rows: \b
+	// fails after an underscore, which is a word character, so an error that
+	// glues a token on with one (invalid_auth_xoxb-...) leaked it whole.
+	// Each prefix is distinctive on its own, and a run of 20 or 30 token
+	// characters after it keeps an ordinary word out.
 	// hf_hub_download and npm_config_cache have an _ inside the run.
-	{"a Hugging Face token", regexp.MustCompile(`\bhf_[A-Za-z0-9]{30,}`), false},
-	{"an npm token", regexp.MustCompile(`\bnpm_[A-Za-z0-9]{30,}`), false},
+	{"a Hugging Face token", regexp.MustCompile(`hf_[A-Za-z0-9]{30,}`), false},
+	{"an npm token", regexp.MustCompile(`npm_[A-Za-z0-9]{30,}`), false},
 	// Bot, user and other xox?- tokens, and app-level tokens in the form
 	// Slack issues them, with a version digit (xapp-1-...): xapp- alone is
 	// also Linux Mint's XApp (xapp-sn-watcher, xapp-gtk3-module).
-	{"a Slack token", regexp.MustCompile(`\b(?:xox[abeoprs]-|xapp-[0-9]-)[A-Za-z0-9-]{10,}`), false},
+	{"a Slack token", regexp.MustCompile(`(?:xox[abeoprs]-|xapp-[0-9]-)[A-Za-z0-9-]{10,}`), false},
 	// Secret (sk_) and restricted (rk_) keys, live and test.
-	{"a Stripe key", regexp.MustCompile(`\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}`), false},
+	{"a Stripe key", regexp.MustCompile(`(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}`), false},
 	// These four rows have no \b at either end (found in review, 2026-12-14):
 	// each one's own literal prefix (pypi-, dckr_pat_, do[opr]_v1_, SG.) is
 	// distinctive enough on its own, and \b failed between two word
