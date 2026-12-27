@@ -507,6 +507,26 @@ func TestReplyCut(t *testing.T) {
 	}
 }
 
+// A reply cut before its finish reason may carry the usage of an earlier chunk,
+// which is a lower bound on the output, not the final count.
+func TestCutReplyMarksOutputIncomplete(t *testing.T) {
+	cut := callReply[:strings.Index(callReply, "\r\n")]
+	evs, err := Adapter{}.ResponseEvents(200, "text/event-stream", []byte(cut))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 1 || evs[0].Error == "" || evs[0].Usage == nil {
+		t.Fatalf("a cut reply: %+v", evs)
+	}
+	if !evs[0].Usage.OutputIncomplete {
+		t.Errorf("a cut reply's usage %+v, want output_incomplete", evs[0].Usage)
+	}
+	whole, err := Adapter{}.ResponseEvents(200, "text/event-stream", []byte(callReply))
+	if err != nil || whole[0].Usage == nil || whole[0].Usage.OutputIncomplete {
+		t.Errorf("a whole reply is not incomplete: %v %+v", err, whole[0].Usage)
+	}
+}
+
 func TestReplyShapes(t *testing.T) {
 	one := `{"candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]},"finishReason":"MAX_TOKENS"}]}`
 	evs, err := Adapter{}.ResponseEvents(200, "application/json", []byte(one))
