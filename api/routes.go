@@ -1234,6 +1234,7 @@ var packageRoutes = []route{
 			"The reply says whether it is valid and, when it is not, the field and why: one refusal, the first found. " +
 			"It refuses any field that could hold a secret (by its name, such as api_key or token, or a value shaped like a key), a value that holds $inputs other than as the whole value $inputs.<name>, an input no field uses, and the kind program, which this release does not add yet; harness is no kind. " +
 			"An agent's spec is checked as POST /api/v0/agents checks its body, with each input's default, first enum value or a fitting sample in its place. " +
+			"Then every value of every enum is tried in the field its input fills, with every other input free to hold any value, not only those its own enum offers. A value that cannot fit even then is refused. " +
 			"An agent package may have needs, with policy only: the lines its role needs, checked as the policy of POST /api/v0/keys is, with no $inputs. Another field there, such as a harness or a server it depends on, is refused: this release matches no runner to them. " +
 			"A policy's spec (allow, forbid) is checked by its shape: each line has an action, and optionally on and except; on, present, and each object of except must be written Type::name, never empty; " +
 			"an input stands only in on, each one required or with a default, and its default and every enum value an object; no field takes a decimal. A line that names an action, a type or an object AgentBus does not know is kept: warnings names it, and it matches nothing.",
