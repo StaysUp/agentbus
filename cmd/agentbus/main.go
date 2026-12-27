@@ -357,7 +357,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	var recorded string
 	if c.mode != modeRunner {
 		if recorded, err = writeAddress(home, svc.addr); err != nil {
-			own.Printf("the address file in %s could not be written; agentbus open needs -listen", home)
+			own.Printf(addressFileFailed, home)
 		}
 	}
 	defer removeAddress(home, recorded)
