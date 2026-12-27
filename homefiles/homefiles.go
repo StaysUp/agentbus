@@ -63,6 +63,7 @@ const partMark = "\t" + mcpServers
 // (gh, aws) or changed settings arrive at the next turn. A session's file
 // as new as the original, or newer (the agent changed it), stays. A copy
 // keeps the original's time, so an unchanged original is not copied again.
+// It is its owner's only, and a program stays one (copyFile).
 //
 // One rule decides what it may remove: record lists the files it wrote, and
 // those, and only those, are the runner's. A grant taken away has its files
@@ -446,11 +447,17 @@ func underHome(rel string) bool {
 }
 
 // copyFile copies size bytes of src, a regular file when checked, to to in
-// root, readable by its owner only. A file that is no longer regular is
-// refused before it is read: never a wait on a pipe.
+// root, for its owner only: 0700 when src's owner may run it, such as a
+// skill's script, else 0600. A file that is no longer regular is refused
+// before it is read: never a wait on a pipe.
 func copyFile(root *os.Root, src, to string, size int64) error {
-	if info, err := os.Lstat(src); err != nil || !info.Mode().IsRegular() {
+	info, err := os.Lstat(src)
+	if err != nil || !info.Mode().IsRegular() {
 		return errors.New("not a file")
+	}
+	perm := fs.FileMode(0o600)
+	if info.Mode()&0o100 != 0 {
+		perm = 0o700
 	}
 	in, err := os.Open(src)
 	if err != nil {
@@ -462,6 +469,11 @@ func copyFile(root *os.Root, src, to string, size int64) error {
 		return err
 	}
 	if _, err := io.Copy(out, io.LimitReader(in, size)); err != nil {
+		out.Close()
+		return err
+	}
+	// An older copy keeps the mode it had when it is opened, so it is set.
+	if err := out.Chmod(perm); err != nil {
 		out.Close()
 		return err
 	}
