@@ -247,8 +247,9 @@ func TestWatchPositionStartsFromAnOlderQueue(t *testing.T) {
 	}
 }
 
-// The tick finds ons by the session they watch, and the ons holding a result,
-// through their indexes, never by reading every on.
+// The tick finds ons by the session they watch, the ons holding a result, and
+// the turns an every on holds, through their indexes, never by reading every
+// on or every turn an on has read.
 func TestWatchQueriesUseTheirIndexes(t *testing.T) {
 	q, _ := open(t)
 	for _, c := range []struct {
@@ -259,6 +260,7 @@ func TestWatchQueriesUseTheirIndexes(t *testing.T) {
 			"ons_watched", []any{DefaultTeam, "s", OnTurnCompleted}},
 		{`SELECT id FROM ons WHERE team = ? AND held IS NOT NULL AND off IS NULL AND subject = '' AND filter IS NOT NULL ORDER BY created, id`,
 			"ons_held", []any{DefaultTeam}},
+		{nextHeld, "on_fires_held", []any{"on_x", 0}},
 	} {
 		var plan string
 		rows, err := q.db.Query("EXPLAIN QUERY PLAN "+c.sql, c.args...)

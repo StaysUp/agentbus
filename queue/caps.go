@@ -593,6 +593,10 @@ func addColumns(db *sql.DB) error {
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS ons_held ON ons(team, created) WHERE held IS NOT NULL AND off IS NULL`); err != nil {
 		return fmt.Errorf("queue: index ons holding a result: %w", err)
 	}
+	// The turns an on holds, in the order it read them (nextHeld).
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS on_fires_held ON on_fires(on_id) WHERE job = '' AND error = ''`); err != nil {
+		return fmt.Errorf("queue: index the turns held: %w", err)
+	}
 	// The live ons that deliver into a session, by that session: a held
 	// result's check (waits) walks the session's asked work through them.
 	// Through ons_live it read every live on for each session it walked, so

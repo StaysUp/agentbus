@@ -306,7 +306,8 @@ CREATE TABLE IF NOT EXISTS deliveries (
 -- the maker's tree before 0.6.x; it is no longer written or read. report,
 -- on an on over a session, is when it delivers: '' or done, once the session
 -- has nothing in flight; every, each turn. held is the turn whose result a done
--- on keeps until then (watchon.go).
+-- on keeps until then; on an every on, the last turn read since one it could
+-- not deliver (watchon.go).
 CREATE TABLE IF NOT EXISTS ons (
 	id       TEXT PRIMARY KEY,
 	team     TEXT NOT NULL REFERENCES teams(id),

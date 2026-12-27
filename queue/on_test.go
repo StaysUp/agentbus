@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -823,5 +824,69 @@ func TestDeliveryStaysInTheAskersTree(t *testing.T) {
 		if err != nil || j.Tree != parent.Session {
 			t.Fatalf("an ask by a delivered turn: tree %q %v, want %s", j.Tree, err, parent.Session)
 		}
+	}
+}
+
+// A result that cannot be delivered, such as one whose changes the record no
+// longer holds (jobs.ErrOutcomeMissing), holds back no other: the check says
+// so, delivers the results after it, and tries it again on the next tick.
+// (Before, the check ended at the first one that failed. Its on stayed live
+// and stayed first, so no later result was ever delivered.)
+func TestAFailedDeliveryHoldsBackNoOther(t *testing.T) {
+	q, c := open(t)
+	r := runner(t, q, 5)
+	parent := job(t, q, "")
+	_, pa := take(t, q, r)
+	if _, _, err := q.Start(r.ID, pa.ID, pa.Number, lease); err != nil {
+		t.Fatal(err)
+	}
+	var asks []Job
+	for range 3 {
+		c.add(time.Second) // the ons are tried oldest first: the two that fail, then the third
+		child, err := askTurn(q, asked(parent.Session, parent.Turn, parent.Session, 1), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := q.RegisterOn(DefaultTeam, OnTurnCompleted, child.Turn, parent.Session, "", Maker{Session: parent.Session, Turn: parent.Turn}); err != nil {
+			t.Fatal(err)
+		}
+		runEnd(t, q, r, child)
+		asks = append(asks, child)
+	}
+	lost := errors.New("the job's outcome is not in the record")
+	bad := map[string]bool{asks[0].Turn: true, asks[1].Turn: true}
+	q.ReadReplyWith(func(_, turn string) (string, error) {
+		if bad[turn] {
+			return "", lost
+		}
+		return "reply of " + turn, nil
+	})
+	// heard is the turns whose results the parent's session got, sorted.
+	heard := func() []string {
+		var turns []string
+		for _, d := range deliveriesOf(t, q, parent.Session) {
+			turns = append(turns, d.Links.ResultOf.Turn)
+		}
+		slices.Sort(turns)
+		return turns
+	}
+	for tick, want := range []int{1, 0} {
+		if n, err := q.FireOns(DefaultTeam, jobEnded(q), nil, nil, nil); n != want || !errors.Is(err, lost) {
+			t.Fatalf("tick %d with two results unreadable: %d %v, want %d and why", tick, n, err, want)
+		}
+	}
+	if got := heard(); !slices.Equal(got, []string{asks[2].Turn}) {
+		t.Fatalf("heard %v, want the readable result %s once", got, asks[2].Turn)
+	}
+	clear(bad)
+	for tick, want := range []int{2, 0} {
+		if n, err := q.FireOns(DefaultTeam, jobEnded(q), nil, nil, nil); n != want || err != nil {
+			t.Fatalf("tick %d with every result readable: %d %v, want %d", tick, n, err, want)
+		}
+	}
+	all := []string{asks[0].Turn, asks[1].Turn, asks[2].Turn}
+	slices.Sort(all)
+	if got := heard(); !slices.Equal(got, all) {
+		t.Fatalf("heard %v, want each result once: %v", got, all)
 	}
 }
