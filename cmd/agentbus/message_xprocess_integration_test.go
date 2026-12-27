@@ -21,7 +21,8 @@ import (
 // answer AgentBus delivers back to the asking thread names that id
 // (origin.reply_to), on control's record, with the turns run by a separate
 // runner process. The ask goes through ask_agent with the asking turn's own
-// token, as a real agent calls it.
+// token, as a real agent calls it. Moved to another harness, each thread is
+// told who sent its earlier turns.
 func TestXProcAskAndAnswerByMessageID(t *testing.T) {
 	t.Parallel()
 	x := startServer(t, "claude")
@@ -74,6 +75,15 @@ func TestXProcAskAndAnswerByMessageID(t *testing.T) {
 	if err := json.Unmarshal([]byte(reply.Result.Content[0].Text), &ask); err != nil || ask.Turn == "" || !strings.HasPrefix(ask.Message, "m_") || ask.Message == root.Message {
 		t.Fatalf("ask_agent's reply names no message of its own: %s %v", reply.Result.Content[0].Text, err)
 	}
+	// The chief moves to another harness while it waits, so the answer comes
+	// with the thread's earlier turns as text (below).
+	move := func(id, name string) {
+		t.Helper()
+		if code, raw := x.do("PUT", "/api/v0/agents/"+id, map[string]any{"mode": "direct", "name": name, "harness": "codex", "access": "subscription"}); code != 200 {
+			t.Fatalf("move %s: %d %s", name, code, raw)
+		}
+	}
+	move(chief, "chief")
 	if err := os.WriteFile(release, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -150,6 +160,30 @@ func TestXProcAskAndAnswerByMessageID(t *testing.T) {
 		}
 		if !seen[event.RunStarted] || !seen[event.TurnStarted] || !seen[event.RunEnded] {
 			t.Fatalf("%s: missing turn lifecycle events: %v", c.turn, seen)
+		}
+	}
+
+	// The runner reads who sent each earlier turn from control's record: the
+	// ask is the chief's, not the person's, to the builder's next harness.
+	// The new message is the person's only when the person sent it.
+	move(builder, "builder")
+	code, next := x.startTurnX(map[string]any{"session": ask.Session, "prompt": "which parser?"})
+	if code/100 != 2 || next.Turn == "" {
+		t.Fatalf("the builder's next turn: %d %+v", code, next)
+	}
+	x.waitTurnEnd(next.Turn, "completed")
+	for _, c := range []struct{ session, turn, first, foot string }{
+		{root.Session, answer.ID, "--- Turn 1, the person to chief ---\nhello\n", "The new message to you follows.]\n\n"},
+		{ask.Session, next.Turn, "--- Turn 1, another agent (session " + root.Session + ", turn " + root.Turn + ") to builder ---\nbuild it\n", "The person's new message to you follows.]\n\n"},
+	} {
+		got := ""
+		for _, e := range ofKind(x.sessionEvents(c.session), event.TurnStarted) {
+			if e.Turn == c.turn {
+				got = e.Context
+			}
+		}
+		if !strings.Contains(got, c.first) || !strings.HasSuffix(got, c.foot) {
+			t.Errorf("%s got the earlier turns as %q, want %q in it and %q at its end", c.turn, got, c.first, c.foot)
 		}
 	}
 }

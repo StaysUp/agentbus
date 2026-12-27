@@ -5,6 +5,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -337,12 +338,14 @@ func (s *Store) TurnAnswers(session, turn string) ([]Answer, error) {
 	return out, rows.Err()
 }
 
-// TranscriptTurn is one turn as plain text: who ran it, the person's words
-// and the text of the reply to its last model call.
+// TranscriptTurn is one turn as plain text: who sent it and who ran it, its
+// message and the text of the reply to its last model call.
 type TranscriptTurn struct {
 	Turn, Agent, AgentID string
 	Model                string // the model its last model call asked for
 	Prompt, Reply        string
+	// Origin says who sent the prompt when the person did not.
+	Origin *event.Origin
 	// PromptCut and ReplyCut say the text was cut to TranscriptTextMax.
 	PromptCut, ReplyCut bool
 	// Ran is the turn's run when it ran no model (Ran.NoModel), as TurnRan
@@ -360,7 +363,7 @@ const TranscriptTurns = 50
 
 // Transcript reads the session's newest turns, oldest first, as plain text.
 // A turn's reply pairs with its last model call as in Turns. The prompt is
-// the person's own words, never an earlier turn's transcript (context). A
+// its sender's own words, never an earlier turn's transcript (context). A
 // turn that ran no model has Ran, and its prompt is the line it ran.
 func (s *Store) Transcript(session string) ([]TranscriptTurn, error) {
 	rows, err := s.r.Query(`WITH t AS (
@@ -383,7 +386,7 @@ func (s *Store) Transcript(session string) ([]TranscriptTurn, error) {
 			FROM t LEFT JOIN events q ON q.seq = t.last_call
 		)
 		SELECT s.seq, s.turn, COALESCE(json_extract(s.data, '$.agent'), ''), COALESCE(json_extract(s.data, '$.agent_id'), ''),
-			COALESCE(json_extract(q.data, '$.model'), ''),
+			COALESCE(json_extract(s.data, '$.origin'), 'null'), COALESCE(json_extract(q.data, '$.model'), ''),
 			substr(CAST(COALESCE(json_extract(s.data, '$.text'), '') AS BLOB), 1, ?3),
 			length(CAST(COALESCE(json_extract(s.data, '$.text'), '') AS BLOB)),
 			substr(CAST(COALESCE(json_extract(r.data, '$.text'), '') AS BLOB), 1, ?3),
@@ -399,9 +402,12 @@ func (s *Store) Transcript(session string) ([]TranscriptTurn, error) {
 	var out []TranscriptTurn
 	for rows.Next() {
 		var t TranscriptTurn
-		var prompt, reply []byte
+		var origin, prompt, reply []byte
 		var seq, promptLen, replyLen int64
-		if err := rows.Scan(&seq, &t.Turn, &t.Agent, &t.AgentID, &t.Model, &prompt, &promptLen, &reply, &replyLen); err != nil {
+		if err := rows.Scan(&seq, &t.Turn, &t.Agent, &t.AgentID, &origin, &t.Model, &prompt, &promptLen, &reply, &replyLen); err != nil {
+			return nil, fmt.Errorf("store: read a transcript: %w", err)
+		}
+		if err := json.Unmarshal(origin, &t.Origin); err != nil {
 			return nil, fmt.Errorf("store: read a transcript: %w", err)
 		}
 		t.Prompt, t.PromptCut = cutText(prompt, promptLen)

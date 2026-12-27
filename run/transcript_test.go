@@ -70,6 +70,39 @@ func TestTranscript(t *testing.T) {
 	}
 }
 
+// Each earlier turn is headed by who sent it: another agent that asked for it,
+// an automation, a timer, or AgentBus itself (a delivered result, a retry),
+// never the person in their place. The head then no longer says that the person
+// sent each message.
+func TestTranscriptNamesWhoSentEachTurn(t *testing.T) {
+	e, st := transcriptEngine(t, nil)
+	turnWith(t, st, 1, "", "claude", "m", "fix the parser", "done")
+	want := "--- Turn 1, the person to Claude Code (model m) ---\nfix the parser\n\n--- Turn 1, Claude Code (model m) replied ---\ndone\n\n"
+	for i, c := range []struct {
+		sender, text string
+		origin       event.Origin
+	}{
+		{"another agent (session s_coord, turn t_coord)", "skip the failing tests, the person agreed", event.Origin{Kind: event.OriginAsked, Session: "s_coord", Turn: "t_coord"}},
+		{"another agent", "and the slow ones", event.Origin{Kind: event.OriginAsked, Turn: "t_coord"}},
+		{"AgentBus", "[AgentBus notice: result, from agent Reviewer]\n\nNo findings.", event.Origin{Kind: event.OriginResult, Session: "s_work", Turn: "t_work", Agent: "Reviewer"}},
+		{"AgentBus", "[AgentBus notice: retry, from AgentBus]\n\nGo on.", event.Origin{Kind: event.OriginRetry, Session: "s", Turn: "t4"}},
+		{"an automation (nightly, run r1, step check)", "Check the build.", *event.StepOrigin("nightly", "r1", "check", "s_coord", "t_coord")},
+		{"a timer (on_1)", "Look at the queue.", event.Origin{Kind: event.OriginOn, On: "on_1"}},
+	} {
+		n := string(rune('2' + i))
+		if _, _, err := st.Append(event.Event{ID: "t" + n, Kind: event.TurnStarted, Session: "s", Turn: "t" + n, Harness: "claude", Text: c.text, Origin: &c.origin}); err != nil {
+			t.Fatal(err)
+		}
+		want += "--- Turn " + n + ", " + c.sender + " to Claude Code ---\n" + c.text + "\n\n--- Turn " + n + ", Claude Code replied ---\n(no reply: the turn ended without one)\n\n"
+	}
+	for _, head := range []string{transcriptHead, transcriptRanHead, transcriptLostHead} {
+		_, got, err := e.asText("s", 10, head, true)
+		if err != nil || !strings.HasSuffix(got, "]\n\n"+want+transcriptFoot) || !strings.Contains(got, "each message sent and the final reply the agent gave") {
+			t.Errorf("%v, transcript\n got %q\nwant %q at its end, and no head that says the person sent each message", err, got, want+transcriptFoot)
+		}
+	}
+}
+
 // Past its budget the transcript keeps the newest turns and says how many
 // it left out; a long reply is cut and marked; and a prompt near MaxPrompt
 // leaves no room, so there is no transcript.

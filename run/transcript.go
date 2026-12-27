@@ -5,6 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/store"
 )
@@ -13,8 +14,8 @@ import (
 // session's latest turn. That turn's history is in the other vendor's format,
 // with tool calls, thinking and encrypted reasoning this harness cannot read,
 // so the turn starts fresh and its prompt begins with the earlier turns as
-// plain text: each person's message and the agent's final reply, oldest
-// first, naming the agent. What the earlier agents did in files is in the
+// plain text: each message and the agent's final reply, oldest first, naming
+// the sender and the agent. What the earlier agents did in files is in the
 // folder, which a switched agent shares.
 //
 // It is not a translation: tool calls and their results are left out. Its
@@ -54,6 +55,9 @@ const (
 	// lostUnfinished is of the turns' files too.
 	lostUnfinished = "The newest of these turns may not have finished and may have changed files in part: check the folder before going on."
 	transcriptFoot = "[AgentBus: end of the earlier turns. The person's new message to you follows.]\n\n"
+	// transcriptFootOther is the foot before a message the person did not send
+	// (start). It is shorter than transcriptFoot, so the budget still holds.
+	transcriptFootOther = "[AgentBus: end of the earlier turns. The new message to you follows.]\n\n"
 	// transcriptNoneFit stands for the earlier turns when none fits beside
 	// the prompt, under a head that says the history is lost.
 	transcriptNoneFit = "[No earlier turn fits beside the new message, so none is shown.]\n\n"
@@ -81,7 +85,7 @@ func (e *Engine) transcript(turns []store.TranscriptTurn, promptLen int, head st
 			// A turn that ran no model: what it ran, as every history shows it.
 			part = "--- Turn " + strconv.Itoa(i+1) + ", a command line ran ---\n" + store.RanText(t.Turn, t.Ran) + "\n"
 		} else {
-			part = transcriptTurn(i+1, e.agentLabel(t.AgentID, t.Agent, t.Model), t.Prompt, t.PromptCut, t.Reply, t.ReplyCut)
+			part = transcriptTurn(i+1, senderLabel(t.Origin), e.agentLabel(t.AgentID, t.Agent, t.Model), t.Prompt, t.PromptCut, t.Reply, t.ReplyCut)
 		}
 		if used+len(part) > budget {
 			break
@@ -125,10 +129,10 @@ func hasWords(t store.TranscriptTurn) bool {
 }
 
 // transcriptTurn is one turn of a transcript.
-func transcriptTurn(n int, agent, prompt string, promptCut bool, reply string, replyCut bool) string {
+func transcriptTurn(n int, sender, agent, prompt string, promptCut bool, reply string, replyCut bool) string {
 	var b strings.Builder
 	num := strconv.Itoa(n)
-	b.WriteString("--- Turn " + num + ", the person to " + agent + " ---\n")
+	b.WriteString("--- Turn " + num + ", " + sender + " to " + agent + " ---\n")
 	b.WriteString(cutTo(strings.TrimSpace(prompt), transcriptPromptMax, promptCut))
 	b.WriteString("\n\n--- Turn " + num + ", " + agent + " replied ---\n")
 	if r := strings.TrimSpace(reply); r != "" {
@@ -154,6 +158,26 @@ func cutTo(s string, max int, cut bool) string {
 		s += " [… cut]"
 	}
 	return s
+}
+
+// senderLabel names who sent an earlier turn, as a note names a message's
+// sender (runner.noteText).
+func senderLabel(o *event.Origin) string {
+	if o == nil {
+		return "the person"
+	}
+	switch o.Kind {
+	case event.OriginAsked:
+		if a := askedBy(o); a != nil {
+			return "another agent (session " + a.Session + ", turn " + a.Turn + ")"
+		}
+		return "another agent"
+	case event.OriginAutomation:
+		return "an automation (" + o.Automation + ", run " + o.Run + ", step " + o.Step + ")"
+	case event.OriginOn:
+		return "a timer (" + o.On + ")"
+	}
+	return "AgentBus" // a delivered result, or a retry
 }
 
 // agentLabel names an earlier turn's agent: the saved agent's name, else its
