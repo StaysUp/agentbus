@@ -108,6 +108,7 @@ func RunCommand(ctx context.Context, c Command, stop <-chan struct{}) CommandEnd
 	if err != nil {
 		return CommandEnd{ExitCode: -1}
 	}
+	raiseOOM(cmd.Process.Pid) // the kernel's memory killer picks it before the runner (oom.go)
 	copied := make(chan struct{})
 	go func() { _, _ = io.Copy(out, outR); close(copied) }()
 	tree := newProcTree(cmd.Process.Pid, nil, func(root int, start int64) *treeFile { return newTreeFile(c.Trees, c.Turn, c.Workspace, root, start) })

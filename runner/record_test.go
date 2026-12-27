@@ -110,14 +110,6 @@ func TestForwardLeavesRelayedCallsToControl(t *testing.T) {
 	}
 }
 
-// approval.requested carries an exchange, so it is forwarded to control even in
-// no-secrets mode (else a remote runner's ask never reaches control).
-func TestRelayOnlyHasApprovalRequested(t *testing.T) {
-	if !relayOnly[event.ApprovalRequested] {
-		t.Fatal("approval.requested is not forwarded to control")
-	}
-}
-
 // call.refused carries an exchange, so a runner's gateway that refuses a call
 // on its own (no credential, sent nowhere) must forward it even in no-secrets
 // mode, else that refusal is missing from control's record.

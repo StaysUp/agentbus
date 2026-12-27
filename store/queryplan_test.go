@@ -79,7 +79,17 @@ func TestHotReadsUseTheirIndexes(t *testing.T) {
 		{"fold of a range", activitySQL, []any{5, 9}, []string{"INTEGER PRIMARY KEY (rowid>? AND rowid<?)"}, ""},
 		// Every stored event's identity, under the write lock: the turn's
 		// start and end rows only, never each event of the turn.
+		{"LastIntegrationCall", lastIntegrationCallSQL, []any{"gh", "v"}, []string{"INDEX events_integration (<expr>=?)"}, ""},
 		{"identitySeed", identitySeedSQL, []any{"s", "t", "s"}, []string{"INDEX events_turn_kind (session=? AND turn=? AND kind=?)"}, ""},
+		// A time range's costs read that range's index entries, and no reply's
+		// row.
+		{"Costs", costsSQL, []any{1, 2, 9}, []string{"COVERING INDEX events_costs (kind=? AND time>? AND time<?)"}, ""},
+		// An archive reads the sessions' creations once, never each event.
+		{"the open sessions below", openBelowSQL, []any{"s"}, []string{"INDEX events_kind (kind=?)", "INDEX events_session_kind (session=? AND kind=?)"}, ""},
+		// A turn read shows why its calls failed: its own replies only (#764).
+		{"FailedCalls", failedCallsSQL, []any{"s", "t"}, []string{"INDEX events_turn_kind (session=? AND turn=? AND kind=?)"}, ""},
+		{"when a session began", sessionBeganSQL, []any{"s", 9}, []string{"COVERING INDEX events_activity (session=?)"}, ""},
+		{"a turn's agent", turnAgentSQL, []any{"s", "t"}, []string{"INDEX events_turn_started (session=? AND turn=?)"}, ""},
 		{"usage of a range", usageSQL, []any{5, 9}, []string{"INDEX events_kind (kind=? AND seq>? AND seq<?)"}, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {

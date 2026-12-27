@@ -17,13 +17,16 @@ package jobs
 // written, for whatever a stop or a failed write left.
 
 import (
+	"encoding/json"
 	"errors"
 	"strconv"
 	"time"
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/integrationrow"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -39,11 +42,16 @@ func (l Logf) line(format string, args ...any) {
 	}
 }
 
+// Settler gives the facts the queue owes the record (queue.Queue).
+type Settler interface {
+	SettleDue(page int, write func(queue.Due) error, aside func(queue.Due)) (int, error)
+}
+
 // RecordDue writes the event of each fact due, in order, and says how many.
 // One call runs at a time (queue.SettleDue). A fault of the store stops it,
 // and the next call goes on from there; a fact that can never be recorded is
 // logged by its kind and id, and holds back no other.
-func RecordDue(q *queue.Queue, rec Appender, logf Logf) (int, error) {
+func RecordDue(q Settler, rec Appender, logf Logf) (int, error) {
 	return q.SettleDue(duePage, func(d queue.Due) error {
 		e := dueEvent(d)
 		if e.ID == "" {
@@ -95,12 +103,25 @@ func dueEvent(d queue.Due) event.Event {
 	switch d.What {
 	case queue.DueRunnerAsked, queue.DueJoinEnded, queue.DueRunnerGone, queue.DueRunnerBack, queue.DueRunnerNamed:
 		return machineEvent(d)
+	case queue.DueAgentChanged:
+		return agentChanged(d)
+	case queue.DueIntegrationChanged:
+		return integrationChanged(d)
+	case queue.DueKeyMade:
+		return keyEvent("evt_kc_", event.KeyCreated, d.APIKey, byOf(d.Actor), time.Unix(0, d.At))
+	case queue.DueKeyUpdated:
+		e := keyEvent("", event.KeyUpdated, d.APIKey, byOf(d.Actor), time.Unix(0, d.At))
+		e.ID = d.ID // the change's own: a key changes more than once
+		return e
+	case queue.DueKeyRevoked:
+		return keyEvent("evt_kr_", event.KeyRevoked, d.APIKey, byOf(d.Actor), time.Unix(0, d.At))
 	}
 	if d.What == queue.DueTurnAsked || d.What == queue.DueTurnTaken {
 		j := d.Job
+		ws, mode := placeOf(j)
 		e := event.Event{ID: "evt_tq_" + j.ID, Kind: event.TurnAsked, Time: time.Unix(0, d.At).UTC(), Turn: j.Turn, JobSession: j.Session,
-			JobWorkspace: string(j.Spec.Workspace), AgentID: j.Spec.AgentID, Origin: jobOrigin(j), Message: j.Links.Message,
-			KeyID: j.Links.KeyID, KeyName: j.Links.KeyName, Policy: PolicyOf(j).Mode}
+			JobWorkspace: ws, AgentID: j.Spec.AgentID, Origin: jobOrigin(j), Message: j.Links.Message,
+			KeyID: j.Links.KeyID, KeyName: j.Links.KeyName, AgentKeyID: j.Spec.AgentKey, Policy: mode}
 		if d.What == queue.DueTurnTaken {
 			e.ID, e.Kind, e.Runner = "evt_tk_"+j.ID, event.TurnTaken, d.By
 		}
@@ -117,6 +138,58 @@ func dueEvent(d queue.Due) event.Event {
 	if d.What == queue.DueOnRemoved {
 		e.ID, e.Kind, e.Time, e.By = "evt_of_"+o.ID, event.OnRemoved, time.Unix(0, d.Off).UTC(), nil
 		e.On.Reason = d.Why
+	}
+	return e
+}
+
+// agentChanged is the settings.changed of a change of a saved agent. It has no
+// settings version: the agents are not kept with the settings.
+func agentChanged(d queue.Due) event.Event {
+	return event.Event{ID: d.ID, Kind: event.SettingsChanged, Time: time.Unix(0, d.At).UTC(), Setting: settings.SettingAgents,
+		Keys: d.Change.Keys, By: byOf(d.Change.By), Package: packageOf(d.Change.Package)}
+}
+
+// integrationChanged is the integration.added or integration.removed of an add
+// or a removal. Its id is the change's own: a name is added more than once.
+func integrationChanged(d queue.Due) event.Event {
+	c := d.Integration
+	e := event.Event{ID: d.ID, Kind: event.IntegrationAdded, Time: time.Unix(0, d.At).UTC(), Integration: c.Name, By: byOf(c.By), Package: packageOf(c.Package)}
+	if c.Kind == integrationrow.Removed {
+		e.Kind = event.IntegrationRemoved
+	}
+	return e
+}
+
+// packageOf reads the package something was made from, as it was kept with it;
+// nil for none.
+func packageOf(raw json.RawMessage) *event.PackageRef {
+	var from event.PackageRef
+	if len(raw) == 0 || json.Unmarshal(raw, &from) != nil || from.Package == "" {
+		return nil
+	}
+	return &from
+}
+
+// byOf reads who made a change, as it was kept with it. One that names nobody
+// is AgentBus's own, or the person's with no key.
+func byOf(raw json.RawMessage) *event.By {
+	var by event.By
+	if len(raw) == 0 || json.Unmarshal(raw, &by) != nil || by.Kind == "" {
+		return nil
+	}
+	return &by
+}
+
+// keyEvent is the event of a key's making or end. Its id is fixed by the key,
+// which is made once and ends once. Made or changed, it holds the key's own
+// lines and their version.
+func keyEvent(prefix string, kind event.Kind, k queue.Key, by *event.By, at time.Time) event.Event {
+	e := event.Event{ID: prefix + k.ID, Kind: kind, Time: at.UTC(), KeyID: k.ID, KeyName: k.Name, AgentID: k.Agent, By: by}
+	if kind != event.KeyRevoked && k.Policy != nil {
+		if b, err := json.Marshal(k.Policy); err == nil {
+			e.KeyPolicy = string(b)
+		}
+		e.KeyVersion = k.Version
 	}
 	return e
 }

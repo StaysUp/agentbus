@@ -47,7 +47,7 @@ func Builtin() (*Set, error) {
 // The framework's policy presets (Presets) are in every set, read first
 // through the same check, with source framework. A policy in fsys named as
 // a preset replaces it, whole and never merged, with fsys's source: a
-// company may ship its own default (DESIGN_policy_on_keys.md, section 1).
+// company may ship its own presets.
 func Load(fsys fs.FS, source string) (*Set, error) {
 	s := &Set{}
 	if err := s.load(presets(), SourceFramework); err != nil {

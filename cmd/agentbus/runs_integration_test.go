@@ -9,8 +9,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"regexp"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -76,19 +74,6 @@ func runServiceVendors(t *testing.T, home string, getenv func(string) string, gr
 	}
 	t.Cleanup(svc.stop)
 	return svc
-}
-
-// oldToolDefaults sets, in home's permissions, the rules the two switches
-// whose defaults 0.5.2 changed were before (subagents on, tools off), for a
-// test that pins a child's arguments for something else: the launch golden
-// pins the defaults themselves. They are allow rules, so they reach a
-// Sandbox turn only: a Direct or Copy turn has no allow or ask rules of the
-// person's (settings.NoRules). Tools off was a forbid of tool:*; a forbid
-// reaches every mode since 2026-12-21, so these tests, which pin a Direct or
-// Copy child's arguments, keep their tools by leaving it out.
-func oldToolDefaults(t *testing.T, home string) {
-	t.Helper()
-	seedPolicy(t, home, "allow = [\"tool:edit\", \"tool:subagent\"]\n")
 }
 
 type runEvent struct {
@@ -191,7 +176,6 @@ func envValue(env []string, k string) (string, bool) {
 func TestRunSetsBaseURLInChildOnlyAndClosesWithExitCode(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
-	oldToolDefaults(t, home)
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
 	report := filepath.Join(t.TempDir(), "report")
@@ -247,7 +231,7 @@ func TestRunSetsBaseURLInChildOnlyAndClosesWithExitCode(t *testing.T) {
 		t.Fatalf("--settings %q, want it to carry the gateway %q", s, base)
 	}
 	// The prompt comes last, after --, so a prompt shaped like a flag stays a prompt.
-	want := "--settings SETTINGS -p --output-format json --append-system-prompt HINT --allowedTools EDIT,Bash,mcp__NAME --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop --model haiku -- --dangerously-skip-permissions hello"
+	want := "--settings SETTINGS -p --output-format json --append-system-prompt HINT --allowedTools EDIT,Bash,mcp__agentbus --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop --model haiku -- --dangerously-skip-permissions hello"
 	if got := argsOf(t, r.Args, id); got != want {
 		t.Fatalf("child args %q, want %q", got, want)
 	}
@@ -301,6 +285,18 @@ func TestPostRunningTakesATurnThatAlreadyEnded(t *testing.T) {
 	}
 }
 
+// endedTurn is session's last turn once it ended: control ends a turn after
+// its run.ended is in the record, so a test that waited for that alone could
+// still read the turn as working (GitHub, 2026-12-23).
+func endedTurn(t *testing.T, st *store.Store, session string) (list store.TurnList, err error) {
+	t.Helper()
+	waitFor(t, "the turn to end", func() bool {
+		list, err = st.Turns(store.TurnQuery{Session: session, Limit: 1})
+		return err != nil || (len(list.Turns) == 1 && list.Turns[0].Ended != nil)
+	})
+	return list, err
+}
+
 // An agent that exits with an error leaves its last stderr lines on its
 // run.ended, with state failed and its own error line as the error, and
 // the turn's error says that line: the record says why it failed, not only
@@ -329,7 +325,7 @@ func TestRunErrorTailOnRunEnded(t *testing.T) {
 		if c.ErrorTail != want || c.State != wantState || c.Error != wantErr {
 			t.Fatalf("exit %s: run.ended %+v, want error_tail %q, state %s, error %q", exit, c, want, wantState, wantErr)
 		}
-		list, err := svc.store.Turns(store.TurnQuery{Session: id, Limit: 1})
+		list, err := endedTurn(t, svc.store, id)
 		if err != nil || len(list.Turns) != 1 {
 			t.Fatalf("turns: %+v %v", list, err)
 		}
@@ -368,7 +364,7 @@ func TestRunErrorIsTheErrorLineNotTheList(t *testing.T) {
 	if c.State != store.TurnFailed || c.Error != errLine || strings.Contains(c.ErrorTail, "invalid model") {
 		t.Fatalf("run.ended %+v", c)
 	}
-	list, err := svc.store.Turns(store.TurnQuery{Session: id, Limit: 1})
+	list, err := endedTurn(t, svc.store, id)
 	if err != nil || len(list.Turns) != 1 || list.Turns[0].Error != errLine || list.Turns[0].ModelCalls != 0 {
 		t.Fatalf("turns: %+v %v", list, err)
 	}
@@ -411,7 +407,6 @@ func TestRunHoldsSessionOpenUntilChildExits(t *testing.T) {
 func TestRunReadOnlyRetired(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
-	oldToolDefaults(t, home)
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
 	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
@@ -419,8 +414,8 @@ func TestRunReadOnlyRetired(t *testing.T) {
 		agent string
 		want  string // with BASE for the session's base URL
 	}{
-		{"claude", "--settings SETTINGS -p --output-format json --append-system-prompt HINT --allowedTools EDIT,Bash,mcp__NAME --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop -- hi"},
-		{"codex", codexOwnArgs + ` exec --skip-git-repo-check --json --sandbox workspace-write -c developer_instructions=HINT -c mcp_servers.NAME.url=TOOLS -c mcp_servers.NAME.bearer_token_env_var="AGENTBUS_TOKEN" -c sandbox_workspace_write.network_access=true --disable apps --disable plugins -c agents.enabled=false --disable multi_agent --disable multi_agent_v2 -- hi`},
+		{"claude", "--settings SETTINGS -p --output-format json --append-system-prompt HINT --allowedTools EDIT,Bash,mcp__agentbus --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop -- hi"},
+		{"codex", codexOwnArgs + ` exec --skip-git-repo-check --json --sandbox workspace-write -c developer_instructions=HINT -c mcp_servers.agentbus.url=TOOLS -c mcp_servers.agentbus.bearer_token_env_var="AGENTBUS_TOKEN" -c mcp_servers.agentbus.enabled=true -c sandbox_workspace_write.network_access=true --disable apps --disable plugins -c agents.enabled=false --disable multi_agent --disable multi_agent_v2 -- hi`},
 	} {
 		for _, readOnly := range []any{nil, true, false} {
 			report := filepath.Join(t.TempDir(), "report")
@@ -534,7 +529,7 @@ func TestRunRefusals(t *testing.T) {
 		noAgent   = "agent is required on a session's first turn: name the saved agent that answers in this session (GET /api/v0/agents lists them)"
 		badPrompt = "prompt must be from 1 byte to 256 KiB, with no NUL byte"
 		badModel  = "model must match ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$"
-		badBody   = "the body must be one JSON object with session, or folder or folder_ref (and optionally on), with agent and prompt, and optionally model and idempotency_key, at most 2 MiB"
+		badBody   = "the body must be one JSON object with prompt, and with agent or session, and optionally folder or folder_ref (and on), model and idempotency_key, at most 2 MiB"
 	)
 	for _, tc := range []struct {
 		name string
@@ -769,7 +764,7 @@ func argsOf(t *testing.T, args []string, session string) string {
 	for i, a := range out {
 		switch {
 		case i > 0 && out[i-1] == "--mcp-config":
-			if !strings.Contains(a, `"Bearer ${AGENTBUS_TOKEN}"`) || !strings.Contains(a, "/api/v0/mcp") || !anyToolsName.MatchString(a) {
+			if !strings.Contains(a, `"Bearer ${AGENTBUS_TOKEN}"`) || !strings.Contains(a, "/api/v0/mcp") || !strings.Contains(a, `"agentbus":`) {
 				t.Errorf("claude's tool server: %q", a)
 			}
 			out[i] = "MCP"
@@ -777,7 +772,7 @@ func argsOf(t *testing.T, args []string, session string) string {
 			if !strings.HasSuffix(a, `/api/v0/mcp"`) {
 				t.Errorf("codex's tool server: %q", a)
 			}
-			out[i] = "mcp_servers.NAME.url=TOOLS"
+			out[i] = "mcp_servers.agentbus.url=TOOLS"
 		case i > 0 && out[i-1] == "--settings":
 			// The gateway URL and the per-turn stand-in travel here; both are
 			// dynamic. TestRunSetsBaseURLInChildOnlyAndClosesWithExitCode
@@ -797,18 +792,8 @@ func argsOf(t *testing.T, args []string, session string) string {
 			out[i] = editRulesShort(a)
 		}
 	}
-	// The session's own name for the tool server (harness.ToolsNameFor) is
-	// made from a key of the runner's: NAME, once it is checked to be one
-	// name throughout.
-	joined := strings.Join(out, " ")
-	if names := slices.Compact(slices.Sorted(slices.Values(anyToolsName.FindAllString(strings.Join(args, " "), -1)))); len(names) > 1 {
-		t.Errorf("the tool server goes by more than one name: %q", names)
-	}
-	return anyToolsName.ReplaceAllString(joined, "NAME")
+	return strings.Join(out, " ")
 }
-
-// anyToolsName is a turn's own name for the tool server, anywhere in a text.
-var anyToolsName = regexp.MustCompile(`agentbus_[0-9a-f]{8}`)
 
 // settingsArg returns the value of the child's --settings argument, or "".
 func settingsArg(args []string) string {
@@ -878,7 +863,6 @@ func TestCodexOwnInstructionsLeaveOutTheHint(t *testing.T) {
 func TestFirstCopyTurnIsWalled(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
-	oldToolDefaults(t, home)
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
 	report := filepath.Join(t.TempDir(), "report")

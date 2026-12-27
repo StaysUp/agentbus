@@ -48,9 +48,9 @@ package queue
 // twice (Codex review t_fce357b6dda49306, P1: a lost runner's lane freed while
 // the vendor had accepted the note).
 //
-// A message whose maker chain reaches a revoked key (queue.Live) is never
+// A message whose agent's key has ended (jobLive) is never
 // offered or claimed (noteLive), even by the turn that claimed it before the
-// revoke, which a revoke cannot withdraw (ErrClaimed). Its note stays in the
+// revoke. Its note stays in the
 // record, undelivered, and its job ends revoked when it would be taken.
 //
 // opencode does the same: a message to a busy session is a "steer" by
@@ -396,8 +396,8 @@ func pendingNotes(tx *sql.Tx, j Job, now int64) ([]Note, error) {
 }
 
 // noteLive says whether a note whose message is job (empty for a note of
-// AgentBus's own) may be offered or claimed: the job's maker chain is live
-// (live.go), the one rule every key, code and job is held to at its use.
+// AgentBus's own) may be offered or claimed: the job's agent's key is live
+// (jobLive), the one rule every turn is held to at its use.
 // Offering a note and claiming it are its uses (private report, 2026-12-14:
 // a message a revoke could not withdraw, as a working turn held its note,
 // was released at that turn's end and given to the session's next turn).
@@ -409,7 +409,13 @@ func noteLive(tx *sql.Tx, team, job string) (bool, error) {
 	if job == "" {
 		return true, nil
 	}
-	return jobLive(tx, team, job)
+	switch err := jobLive(tx, team, job); {
+	case errors.Is(err, ErrTreeRevoked):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return true, nil
 }
 
 // readNotesSQL is readNotes's query, through boundNow: a where that reads

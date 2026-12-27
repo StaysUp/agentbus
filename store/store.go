@@ -73,6 +73,9 @@ CREATE INDEX IF NOT EXISTS events_workspace ON events(json_extract(data, '$.work
 -- (resolvedWorkspace).
 CREATE INDEX IF NOT EXISTS events_turn_workspace ON events((COALESCE(NULLIF(json_extract(data, '$.workspace'), ''), session)), session, turn)
 	WHERE kind = 'turn.started';
+-- An integration's calls, in order (LastIntegrationCall).
+CREATE INDEX IF NOT EXISTS events_integration ON events(json_extract(data, '$.integration'), seq)
+	WHERE kind = 'integration.completed';
 -- A session's events of one kind, and a turn's: the turn list counts a turn's
 -- calls and numbers its turns through them without reading an event's row.
 -- Each ends in its equality columns, so the seq (the rowid) that follows
@@ -98,6 +101,13 @@ CREATE INDEX IF NOT EXISTS events_replies ON events(kind, session, turn, COALESC
 	json_extract(data, '$.usage.cache_write_5m_tokens'), json_extract(data, '$.usage.cache_write_1h_tokens'),
 	json_extract(data, '$.usage.cache_write_30m_tokens'), json_extract(data, '$.usage.cache_write_12h_tokens'),
 	json_extract(data, '$.usage.output_incomplete'), json_extract(data, '$.cost_usd'), json_extract(data, '$.cost_complete'))
+	WHERE kind = 'model.responded';
+-- Every field of a reply a cost is summed by (costsSQL), by the reply's time,
+-- so a week's cost reads that week's entries and no reply's row.
+CREATE INDEX IF NOT EXISTS events_costs ON events(kind, time, session, turn,
+	json_extract(data, '$.key_id'), json_extract(data, '$.agent_key_id'), json_extract(data, '$.to'),
+	json_extract(data, '$.model'), json_type(data, '$.usage'),
+	json_extract(data, '$.cost_usd'), json_extract(data, '$.cost_complete'))
 	WHERE kind = 'model.responded';
 -- A model call is one turn's: its first event claims its exchange here, in
 -- the same step as the event's write (appendIn), and an event of another
@@ -159,6 +169,11 @@ type Store struct {
 	idx *indexer
 	// idxStopped: Close has stopped the feeder; none starts after.
 	idxStopped bool
+	// placeBounds bound the feeder's batches and a search's walk of the
+	// places (searchplaces.go); a test makes them small.
+	placeBounds placeBounds
+	// placesTo, under mu, is the seq the places were last seen filled to.
+	placesTo int64
 	// pieceRead, when set, is told of each piece Search reads: a test's
 	// hook, to see which pieces the search index let it skip.
 	pieceRead func(hash string)
@@ -251,7 +266,7 @@ func OpenReadOnly(path string) (*Store, error) {
 		return nil, fmt.Errorf("store: open %s read-only: %w", path, err)
 	}
 	r.SetMaxOpenConns(4)
-	return &Store{r: r, w: r, subs: map[chan struct{}]struct{}{}}, nil
+	return &Store{r: r, w: r, subs: map[chan struct{}]struct{}{}, placeBounds: searchPlaceBounds}, nil
 }
 
 func openLocked(path string) (*Store, error) {
@@ -266,7 +281,7 @@ func openLocked(path string) (*Store, error) {
 		return nil, fmt.Errorf("store: open: %w", err)
 	}
 	w.SetMaxOpenConns(1)
-	s := &Store{w: w, subs: map[chan struct{}]struct{}{}}
+	s := &Store{w: w, subs: map[chan struct{}]struct{}{}, placeBounds: searchPlaceBounds}
 	if err := s.init(); err != nil {
 		_ = w.Close()
 		return nil, err
@@ -553,20 +568,26 @@ func (s *Store) appendLocked(e event.Event) (out event.Event, stored bool, err e
 func (s *Store) AppendOnceAll(evs []event.Event) (stored []bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	_, stored, err = s.appendOnceAllLocked(evs)
+	return stored, err
+}
+
+// appendOnceAllLocked is AppendOnceAll with s.mu held. out is evs as stored.
+func (s *Store) appendOnceAllLocked(evs []event.Event) (out []event.Event, stored []bool, err error) {
 	if s.closed {
-		return nil, ErrClosed
+		return nil, nil, ErrClosed
 	}
 	tx, err := s.w.Begin()
 	if err != nil {
-		return nil, fmt.Errorf("store: write events: %w", err)
+		return nil, nil, fmt.Errorf("store: write events: %w", err)
 	}
 	last := s.last
-	fail := func(err error) ([]bool, error) {
+	fail := func(err error) ([]event.Event, []bool, error) {
 		_ = tx.Rollback()
 		s.last = last
-		return nil, err
+		return nil, nil, err
 	}
-	stored = make([]bool, len(evs))
+	out, stored = slices.Clone(evs), make([]bool, len(evs))
 	for i, e := range evs {
 		if e.ID == "" {
 			return fail(errors.New("store: an event sent on needs its id"))
@@ -578,7 +599,7 @@ func (s *Store) AppendOnceAll(evs []event.Event) (stored []bool, err error) {
 		if n > 0 {
 			continue
 		}
-		if _, stored[i], err = s.appendIn(tx, e); err != nil {
+		if out[i], stored[i], err = s.appendIn(tx, e); err != nil {
 			return fail(err)
 		}
 	}
@@ -588,7 +609,7 @@ func (s *Store) AppendOnceAll(evs []event.Event) (stored []bool, err error) {
 	if slices.Contains(stored, true) {
 		s.notify()
 	}
-	return stored, nil
+	return out, stored, nil
 }
 
 // ErrCallOfAnotherTurn: an event names a model call another turn's events
@@ -654,11 +675,7 @@ func (s *Store) appendIn(x execer, e event.Event) (out event.Event, stored bool,
 	}
 	// Every event reaches the record through here, so no credential does
 	// (event.Event.Clean). The event handed back is the one stored.
-	e, err = e.Clean()
-	if err != nil {
-		return e, false, fmt.Errorf("%w: encode %s: %w", ErrNeverStored, e.Kind, err)
-	}
-	data, err := json.Marshal(e)
+	e, data, err := e.CleanJSON()
 	if err != nil {
 		return e, false, fmt.Errorf("%w: encode %s: %w", ErrNeverStored, e.Kind, err)
 	}
@@ -682,6 +699,9 @@ func (s *Store) appendIn(x execer, e event.Event) (out event.Event, stored bool,
 // notify signals each reader after a write.
 func (s *Store) notify() {
 	s.committed.Store(s.last)
+	if s.last-s.placesTo >= placeWakeEvents {
+		s.wakeIndex()
+	}
 	for ch := range s.subs {
 		select {
 		case ch <- struct{}{}:
@@ -782,33 +802,6 @@ const PageBytes = 8 << 20
 func (s *Store) After(after int64, f Filter, limit int) ([]Record, error) {
 	recs, _, err := s.Page(after, f, limit, PageBytes)
 	return recs, err
-}
-
-// ApprovalEvents returns every approval.requested and approval.decided event in
-// the store, oldest first, decoded. Control derives the pending approvals from
-// them (a requested with no decided for the same approval id), from whichever
-// runner's gateway refused the command. Approvals are low-volume, like
-// plan.usage, so a scan by kind is enough.
-func (s *Store) ApprovalEvents() ([]event.Event, error) {
-	rows, err := s.r.Query(`SELECT data FROM events WHERE kind IN (?, ?) ORDER BY seq`,
-		string(event.ApprovalRequested), string(event.ApprovalDecided))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []event.Event
-	for rows.Next() {
-		var data []byte
-		if err := rows.Scan(&data); err != nil {
-			return nil, err
-		}
-		var e event.Event
-		if err := json.Unmarshal(data, &e); err != nil {
-			return nil, err
-		}
-		out = append(out, e)
-	}
-	return out, rows.Err()
 }
 
 // Page returns events with seq greater than after, oldest first: at most
@@ -1078,7 +1071,8 @@ func (s *Store) Continuation(id string) (Continuation, error) {
 	return c, nil
 }
 
-// madeHere is a session.created that names a workspace: AgentBus made the
+// madeHere is a session.created that names a workspace, or for a session with no
+// folder the session whose scratch it works in (ScratchOf): AgentBus made the
 // session (POST /api/v0/sessions), so it builds every turn's context from its
 // own record and the session takes its next turn whatever its turns ran. A
 // session first seen from a terminal has none. The session list's resumable
@@ -1099,8 +1093,6 @@ func (s *Store) Made(session string) (bool, error) {
 // SessionHarness returns the harness of the session's own agent
 // (session.agent), such as claude, or shell for a command session: the
 // session row's agent (ownHarness). It is "" for a session with no agent.
-// Control shows it as the agent that asked for an approval, in place of the
-// shell tool the command came from.
 func (s *Store) SessionHarness(session string) (string, error) {
 	var id, h string
 	err := s.r.QueryRow(`SELECT COALESCE(json_extract(data, '$.agent_id'), ''), COALESCE(json_extract(data, '$.agent'), '')
@@ -1269,6 +1261,29 @@ func (s *Store) OpenHoldsOfTurn(turn string) ([]OpenHold, error) {
 		}
 		h.Hold = hold.String
 		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+// OpenTurns lists the turns of session's holds opened and not closed, one for
+// each hold: "" for a run.started that named no turn.
+func (s *Store) OpenTurns(session string) ([]string, error) {
+	rows, err := s.r.Query(`SELECT MAX(turn) FROM events
+		WHERE session = ? AND kind IN ('run.started', 'run.ended')
+		GROUP BY json_extract(data, '$.hold')
+		HAVING SUM(kind = 'run.started') > 0 AND SUM(kind = 'run.ended') = 0
+		ORDER BY MIN(seq)`, session)
+	if err != nil {
+		return nil, fmt.Errorf("store: read holds: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var turn sql.NullString
+		if err := rows.Scan(&turn); err != nil {
+			return nil, fmt.Errorf("store: read holds: %w", err)
+		}
+		out = append(out, turn.String)
 	}
 	return out, rows.Err()
 }

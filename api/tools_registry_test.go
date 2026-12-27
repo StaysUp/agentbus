@@ -117,8 +117,8 @@ func TestPersistedFolderToolNotServed(t *testing.T) {
 	if _, ok := e.api.servedByName("read_file"); ok {
 		t.Error("a persisted read_file tool is still served after rebuild")
 	}
-	if got := len(listToolSummaries(t, e)); got != 6 {
-		t.Errorf("%d served tools, want 6 (the persisted folder tool must not show)", got)
+	if got := len(listToolSummaries(t, e)); got != 7 {
+		t.Errorf("%d served tools, want 7 (the persisted folder tool must not show)", got)
 	}
 }
 
@@ -126,9 +126,9 @@ func TestDefaultRemovedAndReaddedBehavesTheSame(t *testing.T) {
 	t.Parallel()
 	e := mcpEnv(t)
 	// The built-in tools are the five apps, ask_agent, start_agent,
-	// review_turn, run_command and update_files, and call_api.
-	if got := len(listToolSummaries(t, e)); got != 6 {
-		t.Fatalf("%d built-in tools, want 6", got)
+	// review_turn, run_command and update_files, and read_api and call_api.
+	if got := len(listToolSummaries(t, e)); got != 7 {
+		t.Fatalf("%d built-in tools, want 7", got)
 	}
 	before := toolEntry(t, e, mcpWriteTok, "ask_agent")
 	if before == nil {
@@ -240,7 +240,7 @@ func TestToolsRoutesGuardrails(t *testing.T) {
 		`{"kind":"api","method":"GET","path":"/api/v0/nope"}`,
 		`{"kind":"api","method":"POST","path":"/api/v0/agents","body":true}`,
 		`{"kind":"api","method":"GET","path":"/api/v0/turns/{id}/calls/{call}","id_input":"turn"}`,
-		`{"kind":"api","method":"PUT","path":"/api/v0/settings/instructions","body":true}`,
+		`{"kind":"api","method":"PUT","path":"/api/v0/settings/permissions","body":true}`,
 	} {
 		body := `{"name":"my_tool","description":"x","inputs":{"type":"object","properties":{}},"run":` + run + `}`
 		if code, b := post(body); code != 400 || !bytes.Contains([]byte(b), []byte("a built-in tool already exposes")) {

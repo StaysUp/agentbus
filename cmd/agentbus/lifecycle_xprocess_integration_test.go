@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -272,17 +273,34 @@ func TestXProcOfflineMachineRemovesFirstWhenBack(t *testing.T) {
 	}
 }
 
-// A session idle past the owner's days is archived by control, by its own
-// clock, and its machine removes what it holds.
-func TestXProcRetentionArchivesAnIdleSession(t *testing.T) {
+// Control archives no session by itself, by its own clock, though its store
+// still holds the idle days 0.7.3 kept: the session's home and copy stay.
+func TestXProcIdleSessionIsNotArchived(t *testing.T) {
 	t.Parallel()
 	x, clock := startLife(t)
+	x.whileStopped(func() { seed073(t, x.serverHome) })
 	r := addLifeRunner(t, x, "far")
 	r.start()
-	session, home, mark := r.first(t, agyOnKey(t, x))
-	moveClockOn(t, clock, 6*24*time.Hour)
+	agent := agyOnKey(t, x)
+	session, home, mark := r.first(t, agent)
 	moveClockOn(t, clock, 8*24*time.Hour)
-	r.waitRemoved(t, session, event.ArchiveRetention, home, mark)
+	moveClockOn(t, clock, 30*24*time.Hour)
+	// A turn made since shows control's loop went on under that clock.
+	code, st := x.startTurnX(map[string]any{"session": session, "prompt": "again"})
+	if code/100 != 2 {
+		t.Fatalf("the turn since: %d %+v", code, st)
+	}
+	x.waitTurnEnd(st.Turn, "completed")
+	for _, e := range lifeEvents(t, x, session) {
+		if e.Kind == event.SessionArchived || e.Kind == event.FilesRemoved {
+			t.Errorf("an idle session: %s", e.Kind)
+		}
+	}
+	for _, p := range []string{home, mark} {
+		if _, err := os.Stat(r.reach(t, p)); err != nil {
+			t.Errorf("an idle session's file: %v", err)
+		}
+	}
 }
 
 // Removing a saved agent removes its own home on each machine it ran on, and
@@ -328,4 +346,39 @@ func TestXProcRemovedAgentsHomeGoesOnEachMachine(t *testing.T) {
 			t.Errorf("another agent's home on %s: %v, want it kept", r.name, err)
 		}
 	}
+}
+
+// A turn is told its runner by the name control has for it, so the name works
+// as on. A machine that joined under a name is started without it later, and
+// goes by the same name still.
+func TestXProcTurnIsToldItsRunnersNameOnControl(t *testing.T) {
+	t.Parallel()
+	x, _ := startLife(t)
+	r := addLifeRunner(t, x, "far")
+	r.start()
+	told := func(prompt string) {
+		t.Helper()
+		code, st := x.startTurnX(map[string]any{"folder": r.folder, "agent": "claude", "prompt": prompt, "mode": "direct"})
+		if code/100 != 2 {
+			t.Fatalf("the turn: %d %+v", code, st)
+		}
+		x.waitTurnEnd(st.Turn, "completed")
+		text := ""
+		for _, e := range ofKind(lifeEvents(t, x, st.Session), event.ContextAdded) {
+			for _, a := range e.Added {
+				text += a.Text + "\n"
+			}
+		}
+		if !strings.Contains(text, " on the runner far. ") {
+			t.Errorf("%s: the turn is told:\n%s\nwant the runner far", prompt, text)
+		}
+	}
+	told("one")
+	if err := r.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	waitRunnerGoneAt(t, r.root)
+	r.name = "another"
+	r.again()
+	told("two")
 }

@@ -32,7 +32,6 @@ import (
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/isolation"
 	"github.com/staysup/agentbus/jobs"
-	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/redact"
 	"github.com/staysup/agentbus/run"
@@ -64,6 +63,10 @@ type Config struct {
 	// Workdir holds the isolated copies this runner makes, one per session,
 	// each named after its session (package isolation).
 	Workdir string
+	// Scratch holds the scratch folder of each session with no working folder,
+	// named after the session (scratch.go), beside Workdir in the runner's
+	// work folder. Empty: the runner takes no such session's turn.
+	Scratch string
 	// Settings are the policy a turn runs under. Nil: the defaults.
 	Settings settings.Store
 	// StateFile keeps the runner's id and token across restarts, so a
@@ -116,6 +119,9 @@ type Config struct {
 	// once the jobs it runs have ended on their own and been finished. The
 	// built-in runner of agentbus up retires when up is started from another
 	// build, so the next runner is the new one (cmd/agentbus/builtin.go).
+	// When Retire is set, Enroll also stops when control does not answer its
+	// identity check or first report after a restart, since up may be gone
+	// (waitDown).
 	Retire <-chan struct{}
 
 	// Storage is the runner's own folder, which it walks and reports by
@@ -182,6 +188,7 @@ type Runner struct {
 	// after a newer removal leaves that removal's sweep due.
 	removals, swept atomic.Int64
 	id, token       string
+	name            string // its name on control
 	heartbeat       time.Duration
 	lease           time.Duration
 	cleanMu         sync.Mutex      // one workspace removal at a time
@@ -208,11 +215,10 @@ type Runner struct {
 	// (client, await.go): a wait for control reads from it whether control is
 	// here while one call does not get through.
 	answers atomic.Uint64
-	// batchMax is the most bytes a record batch holds (batchCap), 0 for
-	// MaxRecordBatch: halved each time a proxy refuses a batch as too large
-	// (shrinkBatch), and kept for the runner's life once a batch of that
-	// size went through.
-	batchMax   atomic.Int64
+	// batch is the most bytes a record batch holds (batchCap): learned from
+	// a proxy's 413s, halved on each and grown back after a run that went
+	// through (blobs.Limit, the same rule as the packs').
+	batch      blobs.Limit
 	clientOnce sync.Once
 	counted    *http.Client
 	// clock, for tests only: the waits between tries of a wait for control
@@ -271,9 +277,8 @@ type Runner struct {
 	names   map[string]string
 	// beatMu keeps one report in flight at a time (beat).
 	beatMu sync.Mutex
-	// attempts are the running attempts by their turn, under attemptsMu, so the
-	// gateway's hold can find the attempt a held reply's turn runs in and poll
-	// its decision (decide.go). A turn runs one attempt at a time.
+	// attempts are the running attempts by their turn, under attemptsMu
+	// (turnattempts.go). A turn runs one attempt at a time.
 	attemptsMu sync.Mutex
 	attempts   map[string]*attempt
 }
@@ -329,6 +334,7 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 	// did not answer, answered 5xx or answered 2xx with a reply that could
 	// not be read, is tried again until ctx ends, so a
 	// control that is slow or away when the runner starts stops nothing.
+	// up's built-in runner stops at status 0 instead (waitDown).
 	if st, ok := loadState(cfg.StateFile); ok {
 		var rn jobs.RunnerBeatReply
 		var status int
@@ -357,7 +363,7 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 			if refuseControl(rn.ControlVersion, cfg.Version) {
 				return nil, oldControlErr(rn.ControlVersion, cfg.Version)
 			}
-			r.id, r.token = st.Runner, st.Token
+			r.id, r.token, r.name = st.Runner, st.Token, rn.Name
 			r.ctlProto.Store(int32(rn.Protocol))
 			r.heartbeat, r.lease = time.Duration(st.HeartbeatMS)*time.Millisecond, time.Duration(st.LeaseMS)*time.Millisecond
 			r.gen = rn.Generation
@@ -420,7 +426,7 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 	if refuseControl(e.ControlVersion, cfg.Version) {
 		return nil, oldControlErr(e.ControlVersion, cfg.Version)
 	}
-	r.id, r.token = e.Runner.ID, e.Token
+	r.id, r.token, r.name = e.Runner.ID, e.Token, e.Runner.Name
 	r.ctlProto.Store(int32(e.Protocol))
 	r.heartbeat, r.lease = time.Duration(e.Heartbeat)*time.Millisecond, time.Duration(e.Lease)*time.Millisecond
 	r.setInterval(e.ProbeMS)
@@ -577,6 +583,9 @@ func saveState(path string, st state) error {
 
 // ID is the runner's id.
 func (r *Runner) ID() string { return r.id }
+
+// Name is the runner's name on control, as it was enrolled or joined.
+func (r *Runner) Name() string { return r.name }
 
 // Token is the runner's own token, for the settings it reads from the server
 // (settings.Remote). It is never logged.
@@ -1013,6 +1022,15 @@ type attempt struct {
 	// deliver lets the finish go on it, the record staying in the outbox.
 	heard     verdict
 	unreached bool
+	// tooLarge: a proxy before control refused one item of the record
+	// alone as larger than its body limit (send); flushTooLarge: a flush of
+	// the session's earlier turns failed on it (flushSession), so the turn
+	// fails with FlushTooLarge.
+	tooLarge, flushTooLarge bool
+	// noRoom: control had no room for an event of the record sent in parts
+	// (sendEvent); flushNoRoom: a flush failed on it, so the turn fails with
+	// FlushNoRoom.
+	noRoom, flushNoRoom bool
 	// changesUnsent: the turn's changes did not get through to control's
 	// store while control answered the runner's other calls (deliver).
 	changesUnsent bool
@@ -1336,6 +1354,9 @@ func (at *attempt) finish(ctx context.Context, f queue.Finish) {
 	// sent, which waits for control and is kept on disk meanwhile.
 	at.agentEnded()
 	at.localChanges()
+	if at.job.Kind == queue.KindTurn && f.Reason == queue.ReasonSetup {
+		at.r.dropEmptyScratch(at)
+	}
 	// The notes the turn was given go with its end, so control ends their
 	// messages' queued jobs before the lane frees (queue/notes.go). Its
 	// calls have settled by now: each was answered, or handed its notes
@@ -1523,30 +1544,20 @@ const MaxRecordBatch = jobs.MaxBody * 3 / 4
 // batchCap is the most bytes a record batch of this runner holds now:
 // MaxRecordBatch, or less once a proxy refused a batch as too large
 // (shrinkBatch).
-func (r *Runner) batchCap() int {
-	if n := r.batchMax.Load(); n > 0 {
-		return int(n)
-	}
-	return MaxRecordBatch
-}
+func (r *Runner) batchCap() int { return int(r.batch.Cap(MaxRecordBatch)) }
+
+// batchWent notes a record batch control took: after a run of them the
+// size learned grows back (blobs.Limit.Went).
+func (r *Runner) batchWent(size int) { r.batch.Went(MaxRecordBatch, int64(size)) }
 
 // shrinkBatch halves the batch size after a proxy refused a batch of size
 // bytes as too large (an unmarked 413): the same items go again in batches
-// of at most half of it, down to one item each (send, attach). The size is
-// kept for the runner's life, so the batches that go through after it are
-// sent at that size from then on; a runner that starts learns it again, one
-// refusal per halving.
+// of at most half of it, down to one item each (send, attach). The size
+// grows back after a run of batches that went through (blobs.Limit); a
+// runner that starts learns it again, one refusal per halving.
 func (r *Runner) shrinkBatch(size int) {
-	half := int64(max(size/2, 1))
-	for {
-		cur := r.batchMax.Load()
-		if cur > 0 && cur <= half {
-			return
-		}
-		if r.batchMax.CompareAndSwap(cur, half) {
-			r.cfg.Logf("runner.record_too_large bytes=%d: a proxy before control refused a record batch as too large; batches now hold at most %d bytes", size, half)
-			return
-		}
+	if half, smaller := r.batch.Refused(int64(size)); smaller {
+		r.cfg.Logf("runner.record_too_large bytes=%d: a proxy before control refused a record batch as too large; batches now hold at most %d bytes", size, half)
 	}
 }
 
@@ -1690,6 +1701,8 @@ func (at *attempt) heartbeats(ctx context.Context, done <-chan struct{}) {
 	taking := map[string]bool{}
 	results := make(chan queue.CheckpointTaken)
 	var answers []queue.CheckpointTaken
+	local := localRuns{}
+	defer local.end()
 	for {
 		select {
 		case <-done:
@@ -1720,6 +1733,7 @@ func (at *attempt) heartbeats(ctx context.Context, done <-chan struct{}) {
 			}
 			at.heardNotes(b.Notes)
 			at.heardUpdate(b.Update)
+			local.heard(ctx, at, b.LocalCalls)
 		case err == nil && (e.Stale || status == http.StatusNotFound):
 			at.staleOnce.Do(func() { close(at.stale) })
 			return
@@ -1958,15 +1972,15 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 		at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup, Result: mustJSON(refused)})
 		return
 	}
-	// One owner for "this turn is Copy": the workspace answer the request is
-	// built from (copyTurn), never the job's stamp alone. A continuation
+	// One owner for "this turn runs in the box" (boxed), which the request is
+	// built from too: the job, and the workspace's own answer (copyTurn). A continuation
 	// queued by an older build can name a Copy workspace with no isolate in
 	// its spec, so control never stamped it, and its wall was built in the
 	// open shape on a runner that needs Unix sockets closed (found in review
 	// 2026-11-29, t_d30bb016c76d34ec). The one reading of the probe allows
 	// the turn and names its wall's shape.
-	if r.copyTurn(at) {
-		msg, noSockets := r.wallReading(wallLevel(at))
+	if r.boxed(at) {
+		msg, noSockets := r.wallReading(queue.WallCopy)
 		if msg != "" {
 			at.space, at.ws = nil, nil
 			at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup,
@@ -1986,8 +2000,17 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 				return
 			}
 			at.space = nil
+			why := FlushFailed
+			at.mu.Lock()
+			switch {
+			case at.flushTooLarge:
+				why = FlushTooLarge
+			case at.flushNoRoom:
+				why = FlushNoRoom
+			}
+			at.mu.Unlock()
 			at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup,
-				Result: mustJSON(queue.Result{Refused: FlushFailed, Status: http.StatusServiceUnavailable})})
+				Result: mustJSON(queue.Result{Refused: why, Status: http.StatusServiceUnavailable})})
 			return
 		}
 		c, err := r.continuation(string(sp.Session))
@@ -2100,27 +2123,17 @@ func (r *Runner) copyTurn(at *attempt) bool {
 	return w != nil && (w.Kind == queue.WorkspaceCopy || w.Kind == queue.WorkspaceWorktree)
 }
 
-// wallOf is the wall job's policy gives it (jobs.PolicyOf), read from
-// policy.LimitsOf, the one function the turn's grant comes from too: "" for
-// none, queue.WallCopy or queue.WallSandbox. The runner never reads it from a
-// mode string or the job's stamp (Spec.Wall, which control keeps for older
-// runners).
-func wallOf(job queue.Job) string {
-	return policy.LimitsOf(jobs.PolicyOf(job)).Wall
-}
+// wallOf is the wall control's job says its turn runs in (queue.WallOf):
+// queue.WallCopy, or "" for none, which only a job that asks for no box says.
+// The runner decides nothing of it: whether the turn may
+// have none is control's, settled as the attempt started (queue/box.go). It
+// is never read from the job's stamp (Spec.Wall), which an older control may
+// leave out.
+func wallOf(job queue.Job) string { return queue.WallOf(job.Kind, job.Spec) }
 
-// wallLevel is the level of a Copy turn's wall (copyTurn): its policy's
-// (wallOf), and at least the Copy wall, since a continuation an older build
-// queued can name a Copy workspace with no isolate in its spec (the turn's copyTurn). The
-// probe is read for this level and the engine builds this level, so a
-// runner that cannot build the Sandbox wall never runs a Sandbox turn in the
-// Copy one.
-func wallLevel(at *attempt) string {
-	if wallOf(at.job) == queue.WallSandbox {
-		return queue.WallSandbox
-	}
-	return queue.WallCopy
-}
+// boxed says the attempt's turn runs in the box: its job says a wall, or it
+// runs in a copy, whatever its job says (copyTurn).
+func (r *Runner) boxed(at *attempt) bool { return wallOf(at.job) != "" || r.copyTurn(at) }
 
 // request is the turn the attempt runs. Its id is the job's turn. A turn
 // job's first turn opens the session the queue named for it; a review opens
@@ -2128,15 +2141,16 @@ func wallLevel(at *attempt) string {
 func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 	sp := at.job.Spec
 	req := run.Request{Turn: at.job.Turn, Prompt: sp.Prompt, Model: sp.Model, Workspace: string(sp.Workspace),
-		IdempotencyKey: at.job.IdempotencyKey, AllowOnce: sp.AllowOnce,
+		IdempotencyKey: at.job.IdempotencyKey,
 		// Who asked goes to the turn as a note of the runner's own, after
 		// the history (run.Request.Note).
 		Note: at.localNote}
-	if r.copyTurn(at) {
+	req.WallNoSockets, req.Scratch = at.wallNoSockets, string(sp.Scratch)
+	if !r.copyTurn(at) {
+		// In the folder as it is: in the box too, unless control's job says none.
+		req.Boxed = r.boxed(at)
+	} else {
 		req.Copy = true
-		req.WallNoSockets = at.wallNoSockets
-		// A Sandbox workspace's turn keeps the person's permission rules.
-		req.Sandbox = wallLevel(at) == queue.WallSandbox
 		// Its commands keep their caches in the workspace's own state, which
 		// Close removes, never in the person's cache folders.
 		// And its temp files in a folder of its own there, which Close
@@ -2152,13 +2166,12 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 	// token.
 	if at.token != "" {
 		req.Token, req.APIURL = at.token, r.cfg.Queue
-		// The rules control took for the turn with its token: the turn's
-		// commands and tools here are decided by the same rules as its calls
-		// to control's API.
+		req.ToolNames = func() ([]string, error) { return at.toolNames(ctx) }
+		// The settings control took for the turn when its attempt started.
 		req.Settings, req.RulesError = at.settings, at.rulesErr
 	}
 	if at.agent != nil {
-		req.AgentName, req.AgentDescription = at.agent.Name, at.agent.Description
+		req.AgentName, req.AgentDescription, req.Install = at.agent.Name, at.agent.Description, at.agent.Install
 	}
 	// The turn's start is in control's record before its child starts: the
 	// child may ask control at once for what control decides by that start (a
@@ -2302,6 +2315,10 @@ func (r *Runner) logGone(id, job string) {
 // workspace. It answers why the job cannot run, or nil.
 func (r *Runner) prepare(ctx context.Context, at *attempt) *queue.Result {
 	sp := at.job.Spec
+	// A session with no folder has no workspace, and nothing below is about it.
+	if sp.Scratch != "" {
+		return r.useScratch(at)
+	}
 	// A workspace whose record names a copy runs in that copy when it is on
 	// this runner, before anything else is read. The copy is self-contained: it
 	// needs no source folder, so a continuation whose folder was removed or
@@ -2663,7 +2680,7 @@ func (r *Runner) discardWork(at *attempt) queue.Finish {
 	if s == nil {
 		// No copy anywhere to reset. Refuse, so a discard that reset nothing does
 		// NOT record a workspace.discarded or answer "discarded".
-		return refuse("there is no sandbox copy to discard", http.StatusBadRequest)
+		return refuse("there is no copy to discard", http.StatusBadRequest)
 	}
 	if isolation.Retired(s) {
 		// A worktree an older version made: it was never reset, and is not now.
@@ -2725,7 +2742,7 @@ func (r *Runner) updateWork(ctx context.Context, at *attempt) queue.Finish {
 		}
 	}
 	if s == nil {
-		return refuse("there is no sandbox copy to update", http.StatusBadRequest)
+		return refuse("there is no copy to update", http.StatusBadRequest)
 	}
 	if isolation.Retired(s) {
 		// A worktree an older version made: it was never updated, and is not now.
@@ -3121,9 +3138,12 @@ func mustJSON(v any) json.RawMessage {
 // waitDown waits the take loops' retry (r.down) after a heartbeat of a
 // restart (the identity check or the first report) that control did not
 // answer (status 0) or answered with status, and says false once ctx ended.
-// A runner that is stopping logs no retry.
+// A runner that is stopping logs no retry. up's built-in runner (Config.Retire)
+// stops at status 0: up may be gone, nothing watches for that before Enroll
+// returns (watchRetire, cmd/agentbus/builtin.go), and an up that still runs
+// starts the next one.
 func (r *Runner) waitDown(ctx context.Context, status int) bool {
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || (r.cfg.Retire != nil && status == 0) {
 		return false
 	}
 	wait, grew := r.down.failed(clock.Now())

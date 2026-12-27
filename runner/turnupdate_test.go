@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/staysup/agentbus/workspace"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/workspace"
 
 	"github.com/staysup/agentbus/blobs"
 	"github.com/staysup/agentbus/connector"

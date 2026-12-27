@@ -290,3 +290,78 @@ func TestCopyBytesLeaveOutAMount(t *testing.T) {
 		t.Errorf("the removal said %+v, want the record's bytes without what the mount shows", got)
 	}
 }
+
+// The scratch a removal names goes, whichever session's archive took it, and
+// stays while control says another open session works in it, or once a turn made
+// after the decision ran there. A later turn finds a scratch again.
+func TestScratchRemoval(t *testing.T) {
+	const child = "s_fedcba9876543210"
+	rig := func(seq int64) (*Runner, string, queue.Job) {
+		r, root := storageRunner(t)
+		r.cfg.Scratch = filepath.Join(root, "work", "scratch")
+		turn := queue.Job{Kind: queue.KindTurn, Session: child, Spec: queue.Spec{Workspace: rmSession, Scratch: rmSession, RecordSeq: seq}}
+		if res := r.useScratch(tried(r, turn)); res != nil {
+			t.Fatalf("no scratch: %+v", res)
+		}
+		if err := r.markRan(turn); err != nil {
+			t.Fatal(err)
+		}
+		dir := filepath.Join(r.cfg.Scratch, rmSession)
+		writeN(t, filepath.Join(dir, "f"), 5000)
+		job := removeJob(9, queue.Removal{Session: child, Workspace: rmSession, Scratch: rmSession})
+		job.Workspace = nil
+		return r, dir, job
+	}
+	r, dir, job := rig(5)
+	f, _ := r.removeWork(context.Background(), tried(r, job))
+	if got := resultOf(t, f).Removed; f.Status != queue.Finished || !got.Scratch || got.ScratchBytes == 0 || isThere(dir) {
+		t.Errorf("the last session's archive: %+v %+v, there %v", f, got, isThere(dir))
+	}
+	if res := r.useScratch(tried(r, queue.Job{Kind: queue.KindTurn, Session: child, Spec: queue.Spec{Scratch: rmSession}})); res != nil || !isThere(dir) {
+		t.Errorf("a session brought back has no scratch to run in: %+v", res)
+	}
+	r, dir, job = rig(5)
+	job.Spec.Remove.Shared = true
+	f, _ = r.removeWork(context.Background(), tried(r, job))
+	if got := resultOf(t, f).Removed; f.Status != queue.Finished || got.Scratch || !isThere(filepath.Join(dir, "f")) {
+		t.Errorf("a shared scratch: %+v %+v", f, got)
+	}
+	r, dir, job = rig(12)
+	f, _ = r.removeWork(context.Background(), tried(r, job))
+	if got := resultOf(t, f).Removed; got.Scratch || got.Kept == "" || !isThere(filepath.Join(dir, "f")) {
+		t.Errorf("a scratch used since: %+v %+v", f, got)
+	}
+}
+
+// A turn refused at its setup leaves no empty scratch, since its session may go
+// to another machine. One that holds a file stays.
+func TestARefusedTurnLeavesNoEmptyScratch(t *testing.T) {
+	r, root := storageRunner(t)
+	r.cfg.Scratch = filepath.Join(root, "work", "scratch")
+	at := tried(r, queue.Job{Kind: queue.KindTurn, Session: rmSession, Spec: queue.Spec{Workspace: rmSession, Scratch: rmSession}})
+	dir := filepath.Join(r.cfg.Scratch, rmSession)
+	for _, holds := range []bool{false, true} {
+		if res := r.useScratch(at); res != nil {
+			t.Fatalf("no scratch: %+v", res)
+		}
+		if holds {
+			writeN(t, filepath.Join(dir, "f"), 10)
+		}
+		r.dropEmptyScratch(at)
+		if isThere(dir) != holds {
+			t.Errorf("holds a file %v: there %v", holds, isThere(dir))
+		}
+	}
+	// A file in its place is refused, and stays.
+	const other = "s_fedcba9876543210"
+	at = tried(r, queue.Job{Kind: queue.KindTurn, Session: other, Spec: queue.Spec{Workspace: other, Scratch: other}})
+	file := filepath.Join(r.cfg.Scratch, other)
+	writeN(t, file, 10)
+	if res := r.useScratch(at); res == nil || res.Refused != scratchNotOurs {
+		t.Fatalf("a file as scratch: %+v", res)
+	}
+	r.dropEmptyScratch(at)
+	if !isThere(file) {
+		t.Error("the refused turn removed the file")
+	}
+}

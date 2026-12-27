@@ -16,6 +16,7 @@ import (
 // as the instructions every turn gets. A wrong input is refused with its
 // field named.
 func TestXProcAgentFromPackageToldItsWholeRole(t *testing.T) {
+	t.Parallel() // its own control, runner, registry folder and data folders; its variables go to its children only
 	// The fixture registry, laid out as the registry repository is.
 	reg := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(reg, "agents"), 0o700); err != nil {

@@ -37,7 +37,7 @@ func TestReportCannotClaimAnotherMachine(t *testing.T) {
 	if m, err := q.Machine(DefaultTeam, conA); err != nil || m.ID != owner.ID {
 		t.Fatalf("the machine's row: %+v %v", m, err)
 	}
-	next := makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
+	next := makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(first.Session)})
 	if got := takes(t, q, other); got != "" {
 		t.Fatalf("the other runner took %s", got)
 	}
@@ -67,7 +67,7 @@ func TestRetiredSignInBeatsNothing(t *testing.T) {
 	if m, err := q.Machine(DefaultTeam, conA); err != nil || m.ID != again.ID {
 		t.Fatalf("the machine's row: %+v %v, want %s", m, err, again.ID)
 	}
-	next := makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
+	next := makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(first.Session)})
 	if got := takes(t, q, again); got != next.ID {
 		t.Fatalf("the new sign-in took %q, want the session's next turn %s", got, next.ID)
 	}
@@ -156,7 +156,7 @@ func TestEnrollDoesNotTakeALiveMachine(t *testing.T) {
 	if m, err := q.Machine(DefaultTeam, conA); err != nil || m.ID != owner.ID {
 		t.Fatalf("the machine's row: %+v %v", m, err)
 	}
-	next := makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
+	next := makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(first.Session)})
 	if got := takes(t, q, owner); got != next.ID {
 		t.Fatalf("the machine took %q, want its session's next turn %s", got, next.ID)
 	}
@@ -196,7 +196,7 @@ func TestV070SignInKeptServesItsSessions(t *testing.T) {
 	if m, err := q.Machine(DefaultTeam, conA); err != nil || m.ID != old.ID {
 		t.Fatalf("the machine's row: %+v %v", m, err)
 	}
-	next := makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
+	next := makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(first.Session)})
 	if got := takes(t, q, old); got != next.ID {
 		t.Fatalf("the kept sign-in took %q, want the session's next turn %s", got, next.ID)
 	}
