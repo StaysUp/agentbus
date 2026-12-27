@@ -1,1 +1,0 @@
-- Redact quoted credentials after `Bearer` or `Basic` in error text.

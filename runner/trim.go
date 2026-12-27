@@ -64,7 +64,7 @@ func (r *Runner) held(ctx context.Context, session, turn string, h store.TurnHol
 		// wants 0, which a reply with no count (an empty one, or a control
 		// from before checked) also reads as (CodeRabbit on this change).
 		var reply heldReply
-		status, err := callErr(ctx, r.cfg.HTTP, r.cfg.Queue+"/api/v0/runner/record/held", r.token, a, &reply, nil)
+		status, err := callErr(ctx, r.client(), r.cfg.Queue+"/api/v0/runner/record/held", r.token, a, &reply, nil)
 		if err == nil && status == http.StatusOK && (reply.Checked == nil || *reply.Checked != len(a.Events)+len(a.Calls)+len(a.Replies)) {
 			err = errReplyUnread
 		}

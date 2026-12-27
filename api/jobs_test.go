@@ -89,7 +89,7 @@ func TestTurnAnswersQueuedAtOnce(t *testing.T) {
 }
 
 // Archiving a session whose first turn is still queued (no runner has started
-// it) SUCCEEDS and hides it: archive is only a view, found through the queue as
+// it) SUCCEEDS and hides it: the session is found through the queue as
 // well as the store, and never refused for busy work (his call, 2026-11-19).
 // The turn runs on.
 func TestArchiveQueuedFirstTurnSucceeds(t *testing.T) {
@@ -253,7 +253,7 @@ func TestRemovedRunnerRefusesNextTurnAndReview(t *testing.T) {
 	var later atomic.Int64 // how far the queue's clock is ahead
 	e := newJobsEnvAt(t, func() time.Time { return time.Now().Add(time.Duration(later.Load())) })
 	const machine = "con_0123456789abcdef"
-	r, err := e.q.RegisterRunner(queue.DefaultTeam, "studio mac", nil, queue.HashToken(queue.NewID("tok_")), &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Machine: machine})
+	r, err := e.q.RegisterRunner(queue.DefaultTeam, "studio mac", nil, queue.HashToken(queue.NewID("tok_")), &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}, InPlace: true}, Machine: machine})
 	if err != nil {
 		t.Fatal(err)
 	}

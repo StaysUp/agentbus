@@ -17,15 +17,15 @@ import (
 )
 
 // lostOutcomeKinds are the kinds whose outcome control writes for a job that
-// ended with no finish: an apply (workspace.applied, failed), and a discard,
-// update or close (workspace.failed). A put-away's is workspace.kept, which
+// ended with no finish: an apply (workspace.applied, failed), a discard,
+// update or close (workspace.failed), and a removal (files.removed). A put-away's is workspace.kept, which
 // only control's own end of it marks (putaway.go).
-const lostOutcomeKinds = `('apply','discard','update','close')`
+const lostOutcomeKinds = `('apply','discard','update','close','remove')`
 
 // lostOutcome says a job of kind that ends with no finish has its outcome
 // written by control (lostOutcomeKinds).
 func lostOutcome(kind string) bool {
-	return kind == KindApply || kind == KindDiscard || kind == KindUpdate || kind == KindClose
+	return kind == KindApply || kind == KindDiscard || kind == KindUpdate || kind == KindClose || kind == KindRemove
 }
 
 // markOutcomeDue marks job id's outcome as due (Result.OutcomeDue). An apply
@@ -72,7 +72,7 @@ func (q *Queue) OutcomesDue(after *Job, limit int) ([]Job, error) {
 // workspace.failed. A job not marked due is left as it is.
 func (q *Queue) KeepOutcome(id, evt string) error {
 	if _, err := q.db.Exec(`UPDATE jobs SET result = json_set(json_remove(result, '$.outcome_due'),
-			CASE kind WHEN 'put_away' THEN '$.kept_event' WHEN 'apply' THEN '$.applied_event' ELSE '$.failed_event' END, ?)
+			CASE kind WHEN 'put_away' THEN '$.kept_event' WHEN 'apply' THEN '$.applied_event' WHEN 'remove' THEN '$.removed_event' ELSE '$.failed_event' END, ?)
 		WHERE id = ? AND ended IS NOT NULL AND json_extract(result, '$.outcome_due')`, evt, id); err != nil {
 		return fmt.Errorf("queue: write job: %w", err)
 	}

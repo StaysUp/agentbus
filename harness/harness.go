@@ -17,10 +17,6 @@
 package harness
 
 import (
-	"crypto/hmac"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -136,7 +132,7 @@ type Info struct {
 	// its config, and never a folder whose files run later outside a wall
 	// (hooks, plugins, a program it puts on PATH). Each is in a folder of
 	// the person's that a variable may move (StateDir), as the harness
-	// reads it. A Copy or Sandbox turn's wall lets every turn write each
+	// reads it. A turn's wall lets every turn write each
 	// harness's State, whatever its agent (a Claude turn may run codex
 	// exec), and nothing else of the person's (wall.Spec.State). A last
 	// part may hold "*" (Codex's logs_*.sqlite*); on Linux that part
@@ -205,18 +201,11 @@ type Info struct {
 	// through tools only (0.6.12); their replies still reach whoever asked.
 	ToolServer bool
 	// AlwaysOff is what of the harness's own AgentBus turns off on every
-	// turn, in every mode (Direct, Copy and Sandbox alike), as data: the
+	// turn, in every mode (Direct and Copy alike), as data: the
 	// harness's Args carries the deny of each one it keeps, and one it
 	// cannot keep (Kept false) is said on each of its turns' turn.started
 	// (Unkept). No setting changes it. GET /api/v0/harnesses lists it.
 	AlwaysOff []Off
-	// ToolRules are the tool rules (tool:<name>) the harness's own tools
-	// follow, as data: the one place that says which such rule a harness
-	// can apply, and how. A tool rule that no harness lists here and that
-	// names no AgentBus tool is refused when it is saved (control's rule
-	// check), and one stored before is listed as not applying. A harness
-	// with none follows no tool rule of its own.
-	ToolRules []ToolRule
 	// Replacements are the harness's own tools, or a mode of one, that a
 	// turn with the tool server does not get, because an AgentBus tool
 	// replaces them. A whole tool (no Field) is hidden: the harness's Args
@@ -286,24 +275,6 @@ type Info struct {
 	// Plan is how its vendor says plan usage, and how its status command
 	// names the account (plan.go). Nil: no plan usage is read.
 	Plan *Plan
-}
-
-// ToolRule is one tool rule a harness applies to its own tools
-// (Info.ToolRules).
-type ToolRule struct {
-	// Name is the rule's name after tool:, such as edit.
-	Name string
-	// Own are the harness's own tools the rule turns on or off, by the
-	// names the harness shows in its turns, such as Claude Code's Edit. A
-	// rule written with one of them (tool:Edit) never matches; the save
-	// check names Name in its place. Empty when the rule maps to a mode of
-	// the harness, not to tools (codex's sandbox).
-	Own []string
-	// Hold says the harness can hold one such call for a person, so an ask
-	// rule asks. False: the harness can only turn the tools on or off, and
-	// an ask would turn them off, as forbid does, so an ask rule on Name is
-	// refused when saved.
-	Hold bool
 }
 
 // Off is one thing of a harness's own that AgentBus turns off on every turn
@@ -568,23 +539,16 @@ type Turn struct {
 	ResumeID string
 	Model    string
 	Writes   Writes
-	// The lists of permissions.toml. Ask commands wait for a person: the
-	// gateway holds them (gateway/approvals.go), and claude lets them through
-	// its own rules as Allow does, so it does not refuse one after an allow.
-	Allow, Ask, Forbid []string
 	// Tools, when not empty, is the address of the turn's tool server:
-	// control's POST /api/v0/mcp, which serves the API as agentbus MCP tools
-	// ([agent_api] tools). The harness's client sends the turn's key from
+	// control's POST /api/v0/mcp, which serves the API as agentbus MCP tools.
+	// The harness's client sends the turn's key from
 	// its own environment (ToolsKeyEnv), so the key is in no argument.
 	// Never a settings file of the person's.
 	Tools string
-	// ToolsName is the name the harness gives the tool server on this turn
-	// (ToolsNameFor): ToolServer and a part only this session uses. Each
-	// harness names the server's tools after it (mcp__<name>__<tool> in
-	// claude, <name>_<tool> in OpenCode) and allows them by it, so no MCP
-	// server of the person's, whatever its name, is replaced by it or
-	// matched by its allow rule. Set with Tools.
-	ToolsName string
+	// ToolNames are the names of the tools that server lists for the turn, as
+	// control says them just before the agent starts. Set with Tools for a
+	// ToolNamer that wants them only.
+	ToolNames []string
 	// ToolsDir is a folder of this turn's own, outside the person's folder
 	// and the copy, that holds the files a ToolsFiler harness reads its
 	// tool server from (ToolsFiles). Set with Tools for a ToolsFiler only.
@@ -596,18 +560,14 @@ type Turn struct {
 	// B12). Names only: never a server's settings, which may hold a token.
 	OwnServers []string
 	// InWall says AgentBus's own wall (package wall) holds every process of
-	// the turn, at any level (Copy or Sandbox): the harness's own sandbox is
+	// the turn. The harness's own sandbox is
 	// off, since macOS cannot build one Seatbelt sandbox inside another
 	// ("sandbox_apply: Operation not permitted", measured 2026-11-11 on macOS
-	// 13.0.1) and a nested bwrap weakens the outer one on Linux. It says
-	// nothing of the harness's permission checks: NoChecks does.
+	// 13.0.1) and a nested bwrap weakens the outer one on Linux. Its own
+	// permission checks are off too, outside the folder as well: nobody is
+	// there to answer one, and the wall is the limit. Outside the wall the
+	// harness keeps both, with every command allowed.
 	InWall bool
-	// NoChecks says the harness's own permission checks are off: every tool
-	// call is approved, outside the folder too. Only a Copy turn has it, since
-	// Copy has no permission rules (his call, 2026-11-28) and its wall keeps
-	// its one promise. A Sandbox turn is in the wall and keeps every check:
-	// the harness maps the turn's rules as it does outside any wall.
-	NoChecks bool
 	// Access is how the turn's agent reaches its model: "" or
 	// Subscription, OpenRouter or API. A harness whose flags differ by
 	// access reads it (agy's provider).
@@ -661,41 +621,20 @@ func Hidden(rs []Replacement) []string {
 	return out
 }
 
-// ToolServer is the start of the name a harness gives the tool server on a
-// turn (Turn.ToolsName, ToolsNameFor), so its tools read mcp__agentbus_<part>__call_api in
-// claude, and the like elsewhere.
+// ToolServer is the tool server's name in every harness, on every turn, runner
+// and machine: its tools read mcp__agentbus__call_api in claude and
+// agentbus_call_api in OpenCode. One plain name keeps the tools the same bytes
+// from one turn to the next and across restarts, which the prompt cache and the
+// session's history need (#763: a name made from a key of the runner's changed
+// at each restart, and the model called tools under the old one). The name is
+// AgentBus's own; one that only starts with it is the person's, and their rules
+// for it stand (opencodePermission). When the person's config has a server under
+// it too, Claude Code 2.1.358, codex-cli 0.164.0 and opencode
+// 2.1.1 use ours (checked 2026-12-25 with a local listener; for claude and
+// opencode the folder's config too). codex does not start when theirs is a
+// command, and says so. agy is not checked: it asks for its sign-in first. What
+// a call may do is the turn's key to say, never the name.
 const ToolServer = "agentbus"
-
-// ToolsNameFor is a session's own name for the tool server
-// (Turn.ToolsName): ToolServer, an underscore and 8 lowercase hex digits of
-// an HMAC-SHA-256 of the session's id under key, a random key the runner
-// makes when it starts (NewToolsKey) and never shows. So every turn of a
-// session names the server alike and its tool names stay the same bytes from
-// one turn to the next, which the prompt cache needs: a new name each turn
-// changed the tools, the first thing in a request, so every turn wrote the
-// whole conversation to the cache again (usage report #457, 2026-12-14).
-// The name cannot be guessed from the session's or a turn's id, so no
-// server of the person's is named to match in advance; the turn's key, not
-// the name, is what changes per turn. A runner that starts again makes a new
-// key, and its sessions' next turns a new name. What changed with it: an
-// earlier turn of the same session has seen the name, so a server it wrote
-// into the folder's config under that name meets the next turn's (before,
-// each turn's name was new). Such a server runs where the agent's turns run,
-// with no more than the agent that wrote it.
-func ToolsNameFor(key []byte, session string) string {
-	m := hmac.New(sha256.New, key)
-	m.Write([]byte(session))
-	return ToolServer + "_" + hex.EncodeToString(m.Sum(nil)[:4])
-}
-
-// NewToolsKey is a runner's key for ToolsNameFor.
-func NewToolsKey() ([]byte, error) {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return nil, err
-	}
-	return b, nil
-}
 
 // Harness is one program that runs an agent's loop.
 type Harness interface {
@@ -727,9 +666,8 @@ type Harness interface {
 	// ResumeID reads one line of the child's stdout and returns the resume
 	// id so far: current, or the id that line names.
 	ResumeID(line []byte, current string) string
-	// Refuse says why a turn of t's settings cannot run on this harness,
-	// in words fit for the person, or "": a setting of permissions.toml it
-	// has no way to keep. Nothing is started or stored for a refused turn.
+	// Refuse says why turn t cannot run on this harness, in words fit for
+	// the person, or "". Nothing is started or stored for a refused turn.
 	Refuse(t Turn) string
 }
 
@@ -799,6 +737,20 @@ func TurnEnv(h Harness, t Turn, env []string) []string {
 	return nil
 }
 
+// ToolNamer is a harness that lets the tool server's tools run without asking
+// by each one's name, because its rules cannot name one server (opencode).
+// WantsToolNames says turn t needs them: the run then asks control for the
+// turn's list (Turn.ToolNames) and sets TurnEnv again with it.
+type ToolNamer interface {
+	WantsToolNames(t Turn) bool
+}
+
+// WantsToolNames says h needs Turn.ToolNames for t (ToolNamer).
+func WantsToolNames(h Harness, t Turn) bool {
+	n, ok := h.(ToolNamer)
+	return ok && n.WantsToolNames(t)
+}
+
 // StdinPrompter is a harness that reads a turn's prompt on its stdin, not on
 // its command line, where its own parsing would change it (opencode).
 // StdinPrompt is what the child reads there: all of it, then the end of the
@@ -838,6 +790,14 @@ type ArgFiler interface {
 // the turn ends. A shell the agent starts inherits it; a way in with no key
 // a shell can read is a question for later (0.6.14).
 const ToolsKeyEnv = "AGENTBUS_TOKEN"
+
+// URLEnv is the variable that holds control's address in every agent's CLI
+// environment, beside its key (ToolsKeyEnv): the address the turn's runner
+// reaches control at, which its tool server is under too (his answer,
+// 2026-12-21). A path the API hands a turn, such as an integration's
+// remote, is joined to it. It is never plain http to a host off this
+// machine, since the key goes with every call there (run.TurnURL).
+const URLEnv = "AGENTBUS_URL"
 
 // ToolsFiler is a harness whose CLI reads the tool server from a config file
 // only, with no way to fill the key in from its environment (agy). The run

@@ -323,6 +323,11 @@ func (copyBackend) UpdateInTurn(s *Space, base string, folders FolderPaths) (Upd
 	return UpdateResult{}, ErrNoUpdate
 }
 
+// Offers: a new copy of a folder keeps a private git (a shadow), so it can
+// be updated and discarded, and it is made file by file. A copy built from a
+// snapshot keeps none, and answers ErrNoUpdate and ErrNoRestore.
+func (copyBackend) Offers() Offered { return Offered{Update: true, Discard: true, FileByFile: true} }
+
 // Close takes the space's record away before any file of the copy goes
 // (retire). A close that cannot move the copy out of its place puts the
 // record back, so the copy stays whole and loads; once the copy is moved, no

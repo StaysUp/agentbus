@@ -16,7 +16,7 @@ import (
 // A runner's turn reaches the control plane's record once, without the
 // runner's path, and only for the runner's own current attempt.
 func TestRecordRoute(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,12 +58,12 @@ func TestRecordRoute(t *testing.T) {
 	if code := send(t, srv, a.Token, "POST", path, batch, &ack); code != 200 || ack.Stored != 0 {
 		t.Fatalf("the same batch again: %d %+v", code, ack)
 	}
-	// The two runners' runner.enrolled are in no session.
+	// The two runners' runner.enrolled and the turn's turn.asked are in no session.
 	recs, _ := st.After(0, store.Filter{Session: session, Only: true}, 100)
 	if len(recs) != 2 {
 		t.Fatalf("%d events stored, want 2", len(recs))
 	}
-	if all, _ := st.After(0, store.Filter{}, 100); len(all) != 4 || !strings.Contains(string(all[0].Data), `"kind":"runner.enrolled","time"`) || !strings.Contains(string(all[0].Data), `"runner":"`+testConnector+`"`) || strings.Contains(string(all[0].Data), a.Runner.ID) {
+	if all, _ := st.After(0, store.Filter{}, 100); len(all) != 5 || !strings.Contains(string(all[0].Data), `"kind":"runner.enrolled","time"`) || !strings.Contains(string(all[0].Data), `"runner":"`+testConnector+`"`) || strings.Contains(string(all[0].Data), a.Runner.ID) {
 		t.Fatalf("%d events, first %s", len(all), all[0].Data)
 	}
 	for _, r := range recs {
@@ -97,7 +97,7 @@ func TestRecordRoute(t *testing.T) {
 }
 
 func TestRunnerIdentityBeforeStart(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestRunnerIdentityBeforeStart(t *testing.T) {
 	t.Cleanup(func() { srv.Close(); q.Close(); st.Close() })
 	startFinisher(t, s)
 	runner := enroll(t, srv, 1)
-	makeJob(t, q, queue.Spec{Harness: "claude", AgentID: "a_target", Folder: "/x", Prompt: "hi"})
+	makeJob(t, q, queue.Spec{Harness: "claude", AgentID: "a_target", AgentBox: "none", Folder: "/x", Prompt: "hi"})
 	var taken TakenWork
 	if code := send(t, srv, runner.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken); code != 200 {
 		t.Fatalf("take: %d", code)
@@ -134,117 +134,16 @@ func TestRunnerIdentityBeforeStart(t *testing.T) {
 		t.Fatalf("record: %d %+v", code, ack)
 	}
 	records, err := st.After(0, store.Filter{Turn: taken.Job.Turn}, 10)
-	if err != nil || len(records) != 1 {
+	if err != nil || len(records) != 2 || records[0].Kind != event.TurnAsked { // control's own, then the runner's
 		t.Fatalf("recorded events: %d %v", len(records), err)
 	}
 	var e event.Event
-	if err := json.Unmarshal(records[0].Data, &e); err != nil {
+	if err := json.Unmarshal(records[1].Data, &e); err != nil {
 		t.Fatal(err)
 	}
 	if e.From == nil || e.From.Kind != event.CallerPerson || string(e.From.ID) != st.Owner() ||
 		e.To != "a_target" || e.AgentID != "a_target" || e.Origin != nil || e.For == nil || string(e.For.ID) != st.Owner() {
 		t.Fatalf("identity before start: from=%+v to=%s for=%+v agent=%s origin=%+v", e.From, e.To, e.For, e.AgentID, e.Origin)
-	}
-}
-
-// Control BINDS every runner-written approval id to the authenticated attempt
-// (scopeToAttempt), so a runner can only ever own its own attempt's approvals
-// and a runner never records an allow. A forged or foreign id is bound to the
-// SENDER's attempt, not the one it named, so the round 1-3 cases stay
-// impossible; a legacy raw id is bound rather than rejected, so an old runner's
-// batch still stores (the P2 fix). Each case maps to an earlier finding.
-func TestRunnerApprovalDecisionOwnership(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
-	if err != nil {
-		t.Fatal(err)
-	}
-	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, MaxWait: 200 * time.Millisecond, Record: st})
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := httptest.NewServer(s)
-	t.Cleanup(func() { srv.Close(); q.Close(); st.Close() })
-	startFinisher(t, s)
-	a := enroll(t, srv, 1)
-	makeJob(t, q, queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"})
-	var taken TakenWork
-	if code := send(t, srv, a.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken); code != 200 {
-		t.Fatalf("take: %d", code)
-	}
-	session, turn := taken.Job.Session, taken.Job.Turn
-	path := "/api/v0/runner/attempts/" + taken.Attempt.ID + "/record"
-	// own scopes an approval id to this runner's authenticated attempt (as the
-	// gateway does); other scopes it to a different attempt (a forgery).
-	own := taken.Attempt.ID + "-ap-own"
-	other := "t_victim-ap-victim"
-	ev := func(id string, kind event.Kind, sess, tn, approval, text string) json.RawMessage {
-		b, _ := json.Marshal(event.Event{ID: id, Kind: kind, Time: time.Now().UTC(),
-			Session: sess, Turn: tn, Approval: approval, Text: text})
-		return b
-	}
-	post := func(evs ...json.RawMessage) int {
-		return send(t, srv, a.Token, "POST", path, RecordBatch{Number: 1, Events: evs}, nil)
-	}
-
-	// A victim approval exists under another attempt, as another runner raised
-	// it. This runner must never be able to answer it.
-	if _, _, err := st.Append(event.Event{ID: "evt_victim_req", Kind: event.ApprovalRequested,
-		Time: time.Now().UTC(), Session: "s_victim", Turn: "t_victim", Approval: other, Text: "rm -rf /"}); err != nil {
-		t.Fatal(err)
-	}
-
-	for _, c := range []struct {
-		name string
-		e    json.RawMessage
-		want int
-	}{
-		{"legit: a request scoped to this attempt is accepted",
-			ev("evt_req", event.ApprovalRequested, session, turn, own, "git push"), 200},
-		{"legit: a refusal of its own hold is accepted",
-			ev("evt_ok", event.ApprovalDecided, session, turn, own, "no one answered in time"), 200},
-		{"R1 self-allow: an allow is refused, binding or not",
-			ev("evt_self_allow", event.ApprovalDecided, session, turn, own, "allowed once by a person"), 400},
-		{"R1 cross-turn allow: an allow is refused",
-			ev("evt_cross_allow", event.ApprovalDecided, session, turn, other, "allowed once by a person"), 400},
-		{"R2/R3 cross-turn refuse: a refusal naming another attempt is BOUND to this one, so it stores but cannot touch the victim",
-			ev("evt_cross_refuse", event.ApprovalDecided, session, turn, other, "no one answered in time"), 200},
-		{"R3 duplicate id: a request naming another attempt is bound to this one, so no id is shared across turns",
-			ev("evt_dup_req", event.ApprovalRequested, session, turn, other, "git status"), 200},
-		{"legacy raw id: a request with no attempt prefix is bound and stored, not rejected",
-			ev("evt_legacy", event.ApprovalRequested, session, turn, "ap-legacy", "git push"), 200},
-		{"forged body: a decided whose session and turn are not the runner's own is refused",
-			ev("evt_forged", event.ApprovalDecided, "s_victim", "t_victim", own, "no one answered in time"), 400},
-	} {
-		if code := post(c.e); code != c.want {
-			t.Fatalf("%s: %d, want %d", c.name, code, c.want)
-		}
-	}
-
-	// Despite the runner naming the victim's id above, the victim's approval was
-	// never touched: those writes were bound to the runner's OWN attempt. So the
-	// victim's approval stays pending.
-	if state, err := s.approvalState(other); err != nil || state != DecisionPending {
-		t.Fatalf("the victim approval state: %q %v, want pending", state, err)
-	}
-	// A legacy raw id landed owned by this attempt and unique to it: readable
-	// under the bound id, and not under its bare form.
-	if state, err := s.approvalState(taken.Attempt.ID + "-ap-legacy"); err != nil || state != DecisionPending {
-		t.Fatalf("the legacy approval bound state: %q %v, want pending (stored)", state, err)
-	}
-	// A whole legacy batch — a raw-id request AND the turn's run.ended —
-	// stores (both events new), so an old protocol-5 runner is not stuck after
-	// an Ask (the P2): binding scoped the raw id rather than rejecting the batch.
-	legacy := RecordBatch{Number: 1, Events: []json.RawMessage{
-		ev("evt_legacy2", event.ApprovalRequested, session, turn, "ap-legacy2", "git push"),
-		ev("evt_legacy_close", event.RunEnded, session, turn, "", ""),
-	}}
-	var ack RecordAck
-	if code := send(t, srv, a.Token, "POST", path, legacy, &ack); code != 200 || ack.Stored != 2 {
-		t.Fatalf("a legacy raw-id batch: %d stored %d, want 200 and 2", code, ack.Stored)
 	}
 }
 
@@ -257,7 +156,7 @@ func TestRunnerApprovalDecisionOwnership(t *testing.T) {
 // running keeps its hold.
 func TestCloseLost(t *testing.T) {
 	now := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), func() time.Time { return now }, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), func() time.Time { return now }, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -324,10 +223,9 @@ func TestRunnerKindsHasWallRefused(t *testing.T) {
 	}
 }
 
-// A runner emits approval.requested when an ask rule triggers, so control must
-// accept it in a record batch (else the batch is refused and forwarding wedges).
-func TestRunnerKindsHasApprovalRequested(t *testing.T) {
-	if !RunnerKinds[event.ApprovalRequested] {
-		t.Fatal("approval.requested is not an event a runner may send")
+// No runner sends an approval: no call waits for a person.
+func TestRunnerSendsNoApproval(t *testing.T) {
+	if RunnerKinds[event.ApprovalRequested] || RunnerKinds[event.ApprovalDecided] {
+		t.Fatal("a runner may still send an approval event")
 	}
 }

@@ -38,7 +38,8 @@ func folderKind(kind string) bool {
 	return kind == KindApply || kind == KindPreview || kind == KindFolder || kind == KindHome || kind == KindProcesses
 }
 
-// endRemovedTx ends every queued job, but folder jobs, of a session whose
+// endRemovedTx ends every queued job, but folder jobs and removals (which
+// endRemovalsTx ends, with their own reason), of a session whose
 // runner was removed, with why naming the machine: no other runner takes
 // them. It is the one place the rule is applied, at the removal and in
 // every sweep (sweepTx), so a job that becomes queued later (a taken
@@ -47,7 +48,7 @@ func folderKind(kind string) bool {
 func endRemovedTx(tx *sql.Tx, now time.Time) error {
 	rows, err := tx.Query(`SELECT DISTINCT s.team, ` + copyMachine("s") + `, ` + copyMachineName("s") + ` FROM jobs j
 		JOIN copies s ON s.id = COALESCE(NULLIF(json_extract(j.spec, '$.workspace'), ''), j.session) AND s.team = j.team
-		WHERE j.state = 'queued' AND j.kind NOT IN ` + folderKinds + ` AND ` + copyMachineGone("s"))
+		WHERE j.state = 'queued' AND j.kind NOT IN ` + folderKinds + ` AND j.kind != '` + KindRemove + `' AND ` + copyMachineGone("s"))
 	if err != nil {
 		return fmt.Errorf("queue: read jobs: %w", err)
 	}
@@ -68,7 +69,7 @@ func endRemovedTx(tx *sql.Tx, now time.Time) error {
 	for _, g := range list {
 		res, _ := json.Marshal(Result{Refused: RunnerRemovedWhy(g.name), Status: 409}) // 409 Conflict, as the API answers it
 		if _, err := tx.Exec(`UPDATE jobs SET state = ?, reason = ?, result = ?, updated = ?, ended = ?
-			WHERE state = 'queued' AND kind NOT IN `+folderKinds+`
+			WHERE state = 'queued' AND kind NOT IN `+folderKinds+` AND kind != '`+KindRemove+`'
 			AND team = ? AND EXISTS (SELECT 1 FROM copies s WHERE s.id = COALESCE(NULLIF(json_extract(jobs.spec, '$.workspace'), ''), jobs.session) AND s.team = jobs.team AND `+copyMachine("s")+` = ?)`,
 			Failed, ReasonSetup, string(res), nanos(now), nanos(now), g.team, g.machine); err != nil {
 			return fmt.Errorf("queue: write job: %w", err)

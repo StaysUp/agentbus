@@ -32,7 +32,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/staysup/agentbus/ids"
@@ -71,9 +70,9 @@ const (
 
 // putAwaysDue is the FROM and WHERE of the put-aways due now for team ? and
 // runner ?: the ones decidePutAways decides, and takeIdle looks for.
-func putAwaysDue(now time.Time) string {
+func putAwaysDue() string {
 	return `FROM jobs j WHERE j.team = ? AND j.kind = 'put_away' AND j.state = 'queued'
-		AND j.not_before <= ` + strconv.FormatInt(nanos(now), 10) + `
+		AND j.not_before <= ` + nowParam + `
 		AND (NOT EXISTS (SELECT 1 FROM copies s WHERE s.id = ` + jobCopyKey("j") + ` AND s.team = j.team)
 			OR EXISTS (SELECT 1 FROM copies s WHERE s.id = ` + jobCopyKey("j") + ` AND s.team = j.team AND ` + copyHeldByID("s") + `))`
 }
@@ -83,11 +82,11 @@ func putAwaysDue(now time.Time) string {
 // record; one that may go is left queued, for this take to choose. A put-away
 // whose workspace has no copy row ends kept too: there is nothing on disk.
 func (q *Queue) decidePutAways(tx *sql.Tx, runnerID, team string, now time.Time) error {
-	rows, err := tx.Query(`SELECT j.id, j.links, `+jobCopyKey("j")+`, json_extract(j.spec, '$.fork.workspace') IS NOT NULL AND COALESCE(json_extract(j.spec, '$.asked'), 0) = 0,
+	rows, err := tx.Query(boundNow(`SELECT j.id, j.links, `+jobCopyKey("j")+`, json_extract(j.spec, '$.fork.workspace') IS NOT NULL AND COALESCE(json_extract(j.spec, '$.asked'), 0) = 0,
 			COALESCE(json_extract(j.spec, '$.asked'), 0) != 0,
 			EXISTS (SELECT 1 FROM copies s WHERE s.id = `+jobCopyKey("j")+` AND s.team = j.team)
-		`+putAwaysDue(now)+`
-		ORDER BY j.rowid`, team, runnerID)
+		`+putAwaysDue()+`
+		ORDER BY j.rowid`), team, runnerID, nanos(now))
 	if err != nil {
 		return fmt.Errorf("queue: read put-aways: %w", err)
 	}
@@ -156,7 +155,7 @@ func (q *Queue) putAwayWhy(tx *sql.Tx, team, id string, ws ids.WorkspaceID, fork
 	// Other work, and a put-away a runner already holds (a removal under way).
 	var busy int
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM jobs WHERE team = ? AND `+jobWorkspace+` = ? AND id != ? AND ended IS NULL
-		AND (kind IN ('turn','exec','apply','discard','update','close') OR (kind = 'put_away' AND state IN ('taken','running')))`,
+		AND (kind IN ('turn','exec','apply','discard','update','close','remove') OR (kind = 'put_away' AND state IN ('taken','running')))`,
 		team, string(ws), id).Scan(&busy); err != nil {
 		return "", fmt.Errorf("queue: read put-away lane: %w", err)
 	}

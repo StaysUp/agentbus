@@ -14,7 +14,7 @@ import (
 
 // agentbus up on a machine with no srt, across real processes: up is the
 // built binary and its built-in runner the process up starts. up says, where
-// it was started, that Copy and Sandbox turns cannot start on the runner's
+// it was started, that turns in the box cannot start on the runner's
 // machine and why, in the words of the runner's wall report, before any
 // turn; control lists the same report (GET /api/v0/runners, wall.problem);
 // and a Copy turn ends failed
@@ -49,7 +49,7 @@ func TestXProcUpSaysTheWallProblem(t *testing.T) {
 	if w["problem"] != wall.NotInstalled {
 		t.Fatalf("control lists the runner's wall as %v", w)
 	}
-	said := "Copy and Sandbox turns cannot start on " + name + ": " + wall.NotInstalled + ". Direct turns still run"
+	said := "Turns in the box cannot start on " + name + ": " + wall.NotInstalled + ". Turns with no box still run"
 	waitFor(t, "up to say the wall problem", func() bool { return up.says(said) })
 	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder": folder, "prompt": "hi", "isolate": true})
 	if code/100 != 2 || st.Turn == "" {

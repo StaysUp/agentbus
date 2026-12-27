@@ -456,6 +456,7 @@ func newUpFixture(t *testing.T, extra ...string) *upFixture {
 		"AGENTBUS_TEST_UPSTREAM="+vendorURL,
 		"ABTEST_FAKE_WAIT="+f.release,
 		"ABTEST_FAKE_STDOUT=done"), extra...)
+	f.env = append(f.env, runnerFolderEnv(runnerHomeOf(t, f.home)))
 	t.Cleanup(func() { waitRunnerGone(t, f.home, f.addr) })
 	t.Cleanup(func() {
 		if t.Failed() {

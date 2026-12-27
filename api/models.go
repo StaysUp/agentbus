@@ -7,7 +7,6 @@ package api
 
 import (
 	"context"
-	"github.com/staysup/agentbus/run"
 	"net/http"
 	"net/url"
 	"time"
@@ -16,6 +15,7 @@ import (
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/models"
+	"github.com/staysup/agentbus/policy"
 )
 
 // ModelList is the answer to GET /api/v0/harnesses/{id}/models.
@@ -47,7 +47,7 @@ type ModelSources struct {
 	KeyListed func(ctx context.Context, harness string) ([]byte, error)
 }
 
-var modelsRoute = route{method: "GET", path: "/api/v0/harnesses/{id}/models", op: "listModels", action: run.ActRead,
+var modelsRoute = route{method: "GET", path: "/api/v0/harnesses/{id}/models", op: "listModels", level: policy.Read, in: inNone, res: policy.Model,
 	idDoc:   "A harness, such as claude. Another shape gets 404.",
 	tag:     "Agents",
 	summary: "List a harness's models",
@@ -59,12 +59,31 @@ var modelsRoute = route{method: "GET", path: "/api/v0/harnesses/{id}/models", op
 		"agy's own agy models instead, run unmodified on control in a clean home of its own with the Gemini provider and a placeholder key, which makes no call. " +
 		"access xai (a provider): the models AgentBus offers first for it (source fixed), with no call; any other xAI model id is accepted. " +
 		"No subscription's own endpoint is called by AgentBus. A fetched list is kept with the time it was fetched and fetched again at most once an hour, or now with refresh=true; refresh changes nothing for a runner's report or a fixed list. " +
+		"The route is a read; the vendor call it makes is the action refreshModels, at level write, so a token that may not start turns gets the list kept, or none, and no call. " +
 		"An agent may still name a model the list lacks, and one that names none uses the tool's own default.",
 	query: []param{{name: "access", required: true, doc: "subscription, openrouter, api or a provider (xai). Required."},
 		{name: "refresh", doc: "true fetches the list again now, rather than the one kept within the hour. A plan's list comes from the runners' reports or a fixed list, which refresh does not change."}},
 	replies: []reply{ok(200, ModelList{}, "The models, or none with why."), fail(400, "No access was named."), fail(404, "No such harness, or it offers no such access.")},
-	at:      atNothing,
 	serve:   (*API).listModels}
+
+// outsideLimit bounds what control asks a service outside while a person
+// waits for the reply: a vendor's models, and the tools of an integration
+// being added or given another secret. Never a turn's own call.
+const outsideLimit = 30 * time.Second
+
+// localToolsLimit bounds the read of a local server's tools, which a turn's own
+// list waits for (readLocalTools): short, since a harness gives its tool servers
+// little time to start (codex 10 seconds). It leaves room for the heartbeat that
+// carries the read to the runner (jobs.Heartbeat).
+const localToolsLimit = 5 * time.Second
+
+// outside is ctx, ended past d.
+func (a *API) outside(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if a.limit != nil {
+		return a.limit(ctx, d)
+	}
+	return context.WithTimeout(ctx, d)
+}
 
 func (a *API) listModels(w http.ResponseWriter, r *http.Request, id string) {
 	h, ok := harness.Get(id)
@@ -78,14 +97,44 @@ func (a *API) listModels(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusNotFound, "no such harness, or it offers no such access")
 		return
 	}
-	refresh := q.Get("refresh") == "true"
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	// The vendor call, on refresh=true or a list not fetched within the
+	// hour, is its own action, refreshModels, at level write
+	// (DESIGN_policy.md section 4), decided here: the route is a
+	// read, and a caller whose policy refuses refreshModels gets what is
+	// kept, with no call. A refresh it asked for and was refused is
+	// recorded as action.refused.
+	c := callerOf(r)
+	f := fetchAs{refresh: q.Get("refresh") == "true"}
+	ask := policy.Ask{Action: refreshModels, On: policy.Every(policy.Model)}
+	if d := c.Decide(ask); !d.Allow {
+		f.never = true
+		if f.refresh {
+			a.recordRefusal(c, ask, d, "")
+		}
+	}
+	ctx, cancel := a.outside(r.Context(), outsideLimit)
 	defer cancel()
-	writeJSON(w, http.StatusOK, ModelList{Harness: id, Access: access, List: a.modelList(ctx, h, access, refresh)})
+	writeJSON(w, http.StatusOK, ModelList{Harness: id, Access: access, List: a.modelList(ctx, h, access, f)})
+}
+
+// refreshModels is the action of the vendor call of a models list, at
+// level write (policy.ActionLevel).
+const refreshModels = "refreshModels"
+
+// fetchAs is how a models list may be fetched: again now (refresh), or
+// never, only what is kept (a caller without refreshModels).
+type fetchAs struct{ refresh, never bool }
+
+// get is the list kept under key in c, fetched by fetch as f allows.
+func (f fetchAs) get(c *models.Cache, key, source string, fetch func() ([]models.Model, error)) models.List {
+	if f.never {
+		return c.Kept(key, source)
+	}
+	return c.Get(key, source, f.refresh, fetch)
 }
 
 // modelList is h's list on access.
-func (a *API) modelList(ctx context.Context, h harness.Harness, access string, refresh bool) models.List {
+func (a *API) modelList(ctx context.Context, h harness.Harness, access string, f fetchAs) models.List {
 	info := h.Info()
 	src := a.cfg.Models
 	none := func(source, why string) models.List {
@@ -109,11 +158,11 @@ func (a *API) modelList(ctx context.Context, h harness.Harness, access string, r
 		if !ok {
 			do = client.Do
 		}
-		return src.Cache.Get("openrouter", models.FromAPI, refresh, func() ([]models.Model, error) {
+		return f.get(src.Cache, "openrouter", models.FromAPI, func() ([]models.Model, error) {
 			return models.OpenRouter(ctx, do, src.OpenRouterBase)
 		})
 	case agents.API:
-		return a.apiKeyModels(ctx, client, h, refresh)
+		return a.apiKeyModels(ctx, client, h, f)
 	}
 	// A provider: the models it offers first (harness.Providers); any other
 	// id is accepted.
@@ -163,7 +212,7 @@ func (a *API) reportedModels(ctx context.Context, name string) ([]string, time.T
 // call with its key, the secret model/<name>, or, for a harness that takes only the
 // models it knows (harness.KeyModelLister), its own listing. With no key set
 // there is no call and no list.
-func (a *API) apiKeyModels(ctx context.Context, client *http.Client, h harness.Harness, refresh bool) models.List {
+func (a *API) apiKeyModels(ctx context.Context, client *http.Client, h harness.Harness, f fetchAs) models.List {
 	info := h.Info()
 	k := info.APIKey
 	src := a.cfg.Models
@@ -181,7 +230,7 @@ func (a *API) apiKeyModels(ctx context.Context, client *http.Client, h harness.H
 		if src.KeyListed == nil {
 			return models.List{Models: []models.Model{}, Source: models.FromCommand, Error: "this service runs no harness to list its models"}
 		}
-		return src.Cache.Get("key-own/"+info.Name, models.FromCommand, refresh, func() ([]models.Model, error) {
+		return f.get(src.Cache, "key-own/"+info.Name, models.FromCommand, func() ([]models.Model, error) {
 			out, err := src.KeyListed(ctx, info.Name)
 			if err != nil {
 				return nil, err
@@ -197,7 +246,7 @@ func (a *API) apiKeyModels(ctx context.Context, client *http.Client, h harness.H
 		list = models.Gemini
 	}
 	base := src.APIBase[k.Name]
-	return src.Cache.Get(keyModels(k.Name), models.FromAPI, refresh, func() ([]models.Model, error) {
+	return f.get(src.Cache, keyModels(k.Name), models.FromAPI, func() ([]models.Model, error) {
 		return list(ctx, do, base)
 	})
 }

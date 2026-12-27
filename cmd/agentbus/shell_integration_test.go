@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -240,7 +239,7 @@ func TestShellTurnEndsWhatItStarted(t *testing.T) {
 	if err != nil || pid <= 0 {
 		t.Fatalf("pid %q", b)
 	}
-	waitFor(t, "the process the shell turn left to end", func() bool { return syscall.Kill(pid, 0) != nil })
+	waitFor(t, "the process the shell turn left to end", func() bool { return !alive(pid) })
 	if _, err := os.Stat(late); err == nil {
 		t.Fatal("a process the shell turn left running wrote after the turn ended")
 	}

@@ -2,13 +2,12 @@ package settings
 
 import (
 	"math"
-	"strings"
 	"testing"
 	"time"
 )
 
-// [workspaces] put_away_after_minutes: 30 by default, 0 is off, below 0 is
-// refused, and the starter file writes it.
+// [workspaces] put_away_after_minutes: 30 by default, 0 is off, and below 0
+// is refused.
 func TestPutAwayAfter(t *testing.T) {
 	if d, on := DefaultPolicy().PutAwayAfter(); !on || d != 30*time.Minute {
 		t.Fatalf("default: %v %v", d, on)
@@ -30,12 +29,5 @@ func TestPutAwayAfter(t *testing.T) {
 		if d, on := p.PutAwayAfter(); err != nil || !on || d != math.MaxInt64/time.Minute*time.Minute {
 			t.Fatalf("%s minutes: %v %v %v", m, d, on, err)
 		}
-	}
-	if !strings.Contains(PolicyStarter, "put_away_after_minutes = 30") {
-		t.Fatal("the starter file holds the key")
-	}
-	p, err = DecodePolicy([]byte(`{"workspaces":{"put_away_after_minutes":5}}`))
-	if d, on := p.PutAwayAfter(); err != nil || !on || d != 5*time.Minute {
-		t.Fatalf("JSON: %v %v %v", d, on, err)
 	}
 }

@@ -17,6 +17,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/folders"
+	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
@@ -185,7 +186,7 @@ func (e *env) newSession(t *testing.T, folder string, sandbox bool) string {
 	return e.makeSession(t, e.makeWorkspace(t, ref, machine, sandbox))
 }
 
-// startFlow creates a sandbox workspace in folder, a session in it, and starts
+// startFlow creates a Copy workspace in folder, a session in it, and starts
 // a turn, returning the POST /turns response and its body.
 func (e *env) startFlow(t *testing.T, folder, agent, prompt string) (*http.Response, string) {
 	t.Helper()
@@ -377,6 +378,23 @@ func TestHostChecked(t *testing.T) {
 			t.Errorf("Host %q: %d, want %d", host, resp.StatusCode, want)
 		}
 		noToken(t, resp, body)
+	}
+}
+
+// The Host check's refusal of a runner's call carries control's mark, so the
+// runner reads it as control's own and stops with it, never as a proxy's,
+// which it would wait out for good. So does the tool server's, which a runner
+// asks for a turn's tool list. No other route's reply is marked.
+func TestHostRefusalOfARunnerIsMarked(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	for path, want := range map[string]bool{"/api/v0/runner/heartbeat": true, run.ToolPath: true, "/api/v0/sessions": false} {
+		r := e.req(t, "GET", path, nil)
+		r.Host = "evil.example:" + e.port
+		resp, _ := do(t, r)
+		if resp.StatusCode != 403 || jobs.FromControl(resp.Header) != want {
+			t.Errorf("%s: %d, marked %v; want 403, %v", path, resp.StatusCode, jobs.FromControl(resp.Header), want)
+		}
 	}
 }
 

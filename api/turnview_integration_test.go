@@ -14,9 +14,9 @@ import (
 	"github.com/staysup/agentbus/store"
 )
 
-// A turn token reads any turn of its request tree by the turn id alone, as
-// the person does: the baseline's 404 for another session's turn without
-// ?session= is gone. A turn outside the tree is refused, by id or by query.
+// A turn token reads any turn its key may by the turn id alone, as the person
+// does, in its request tree or not. One named with a session it is not of is
+// not found.
 func TestTurnTokenReadsTreeTurnsByID(t *testing.T) {
 	t.Parallel()
 	e, dir := askEnv(t)
@@ -30,8 +30,8 @@ func TestTurnTokenReadsTreeTurnsByID(t *testing.T) {
 	q := startTurn(t, e, `{"session":"`+qsess+`","agent":"claude","prompt":"outside"}`)
 	tokenOf(t, dir, "outside")
 	// The asked child runs after the asker's turn ends (the workspace lane). Its
-	// own token reads the turns of its tree (the parent's) by id, reaches nothing
-	// outside it, and gets 404 for an unknown id.
+	// own token reads the parent's turns by id, and those of another
+	// tree, and gets 404 for an unknown id.
 	release(dir, "parent")
 	ctok := tokenOf(t, dir, "child")
 	for _, tc := range []struct {
@@ -40,9 +40,9 @@ func TestTurnTokenReadsTreeTurnsByID(t *testing.T) {
 	}{
 		{"/api/v0/turns/" + p.Turn, 200},
 		{"/api/v0/turns/" + p.Turn + "/diff", 200},
-		{"/api/v0/turns/" + q.Turn, 403},
-		{"/api/v0/turns/" + q.Turn + "/diff", 403},
-		{"/api/v0/turns/" + p.Turn + "?session=" + q.Session, 403},
+		{"/api/v0/turns/" + q.Turn, 200},
+		{"/api/v0/turns/" + q.Turn + "/diff", 200},
+		{"/api/v0/turns/" + p.Turn + "?session=" + q.Session, 404},
 		{"/api/v0/turns/t_0000000000000000", 404},
 	} {
 		if code, out := as(t, e, ctok, "GET", tc.path, ""); code != tc.want {
@@ -99,8 +99,9 @@ func TestSearchLeavesOutTheSearchingTurn(t *testing.T) {
 // verdict or findings field on it.
 
 // PATCH /sessions/{id} closed true is the retired close: it now archives the
-// session (B14) by recording a session.archived event. Nothing is removed --
-// the copy survives, named after the workspace -- the session stays resumable
+// session (B14) by recording a session.archived event. This
+// fixture's record is read here before any machine removes the copy: the session
+// stays resumable
 // and can still take a turn, archiving is never refused for a running turn,
 // and the default list hides it while archived=true still shows it.
 func TestCloseSession(t *testing.T) {
@@ -111,8 +112,8 @@ func TestCloseSession(t *testing.T) {
 	sess := e.makeSession(t, ws)
 	s := startTurn(t, e, `{"session":"`+sess+`","agent":"claude","prompt":"hold"}`)
 	tokenOf(t, dir, "hold")
-	// Archive while the turn is still running: it is only a view, so it is
-	// never refused for busy work. closed:true maps to archive; the response
+	// Archive while the turn is still running: what it removes goes once
+	// the turn ends, so it is never refused for busy work. closed:true maps to archive; the response
 	// says archived, not closed, and adds the title.
 	if code, out := as(t, e, token, "PATCH", "/api/v0/sessions/"+s.Session, `{"closed":true,"title":"Done"}`); code != 200 ||
 		!strings.Contains(out, `"archived":true`) || strings.Contains(out, `"closed":true`) || !strings.Contains(out, `"title":"Done"`) {
@@ -152,7 +153,7 @@ func TestCloseSession(t *testing.T) {
 		back.Sessions[0].ID != s.Session || back.Sessions[0].Archived != nil {
 		t.Fatalf("default list shows the un-archived session: %d %+v", code, back.Sessions)
 	}
-	// An archived session still takes a turn (archive is only a view). Done
+	// An archived session still takes a turn (it brings the session back). Done
 	// last, as a new turn leaves the session open.
 	if code, out := as(t, e, token, "PATCH", "/api/v0/sessions/"+s.Session, `{"archived":true}`); code != 200 {
 		t.Fatalf("re-archive: %d %s", code, out)

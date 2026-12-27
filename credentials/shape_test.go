@@ -16,6 +16,7 @@ import (
 // shape test fails.
 var shown = map[string]string{
 	"Missing.Error":         "fixed words that never quote a value",
+	"notSentError.Error":    "the wrapped error's own words: a Missing's fixed words, ErrBadName, or a read's fixed error",
 	"Subscriptions.KeyFile": "a file's path",
 	"CleanKey":              "the caller's own input, cleaned; nothing stored",
 	"NewValue":              "made from the caller's own input: the one way in",

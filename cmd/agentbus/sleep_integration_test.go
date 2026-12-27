@@ -19,6 +19,7 @@ import (
 // does with AGENTBUS_TEST_CLOCK_SKEW_FILE while the agent, held by a file,
 // goes on running.
 func TestTurnSurvivesControlBeingAway(t *testing.T) {
+	t.Parallel() // each case has its own up, runner, clock file and data folder
 	for _, tc := range []struct {
 		name string
 		away time.Duration

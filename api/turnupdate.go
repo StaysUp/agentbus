@@ -10,8 +10,8 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
-	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/toolreg"
 )
 
@@ -49,6 +49,10 @@ func (a *API) askUpdate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, updateOnlyTurns)
 		return
 	}
+	// The update is a note into the asking turn's own session.
+	if !c.decideIn(a, w, "askUpdate", c.Session) {
+		return
+	}
 	switch err := a.cfg.Queue.AskUpdate(queue.DefaultTeam, c.Turn); {
 	case writeRevoked(w, err):
 	case errors.Is(err, queue.ErrNotFound):
@@ -68,10 +72,10 @@ func (a *API) askUpdate(w http.ResponseWriter, r *http.Request) {
 
 // updateRoutes are the route of a running turn's own update.
 var updateRoutes = []route{
-	{method: "POST", path: "/api/v0/updates", op: "askUpdate", action: run.ActRun,
+	{method: "POST", path: "/api/v0/updates", op: "askUpdate", level: policy.Write, in: inBody, res: policy.Session,
 		tag:     "Workspaces",
 		summary: "Update a running turn's files",
-		doc: "Ask for the person's folder, as it is now, to be taken into your running turn's files (the update_files tool). Only an agent's turn token may call it, for its own turn, in a sandbox copy. No body is read. " +
+		doc: "Ask for the person's folder, as it is now, to be taken into your running turn's files (the update_files tool). Only an agent's turn token may call it, for its own turn, in a copy. No body is read. " +
 			"The reply comes at once. Control never writes into a copy: at your turn's next model call, while your agent waits for the model, the runner saves your files as they stand, merges the folder's changes in (a line both changed gets conflict markers), and writes the result file by file. It never writes over a file changed since that save, such as by a command your agent left running: that file keeps its change, joined with the folder's where both are text, and what a file held when it was replaced at the last moment is saved outside the files, and the note gives that text (the next update's answer gives what is too long or not text). No file is written over in place: each is put in place by an atomic swap, with its mode. " +
 			"New files are staged outside the copy, so nothing of AgentBus's own is ever a file of it. " +
 			"In a workspace with several folders, the note names the folder that changed, one note for each, and the update takes in every folder that moved. " +
@@ -79,7 +83,6 @@ var updateRoutes = []route{
 			"While an apply of the workspace runs, the ask is refused with 409: ask again once it ends. From the first ask until the turn ends, the workspace is not applied or previewed (409), since the merges are recorded only at the turn's end. " +
 			"A note in that call says which files came in, which have conflict markers and which were not written over. An apply refuses a file that was not written over, or whose content was replaced and saved, until a turn changes it. An ask still open when the agent ends is done then. Your turn's own changes never include the folder's: they are your edits before and after the merge, and a conflict you resolve counts as your edit. " +
 			"Between turns, POST /api/v0/workspaces/{id}/update does the same for a workspace with no turn running.",
-		at: atBody,
 		replies: []reply{ok(202, UpdateAsked{}, "The ask is recorded."),
 			fail(403, "Not an agent's turn token."),
 			fail(404, "This service keeps no queue."),
@@ -96,7 +99,7 @@ func updateFilesApp() toolreg.Tool {
 			"Your own edits are saved first and kept. At your next step a note says which files came in, and which have conflict markers (<<<<<<< and >>>>>>>) for you to resolve. " +
 			"If a note says a file's earlier content is too long or not text to show, call this again and the answer gives it. " +
 			updateLimits + " " +
-			"It takes no inputs. It works only in a sandbox copy, and never changes the person's folder.",
+			"It takes no inputs. It works only in a copy, and never changes the person's folder.",
 		Inputs: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false},
 		Where:  toolreg.WhereControl,
 		Run: toolreg.Run{Kind: toolreg.RunApp, App: &toolreg.App{

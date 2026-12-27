@@ -390,10 +390,9 @@ func TestChangesBeforeFirstTurnReadSandbox(t *testing.T) {
 }
 
 // The copy's life belongs to the workspace, not any one session: archiving an
-// asked session (a label) never removes or closes the asker's shared copy or its
-// unapplied changes. (His call, 2026-11-21: sessions are labels, not tied to the
-// workspace's life; archive is a view, recorded as session.archived, and touches
-// no copy.)
+// asked session never removes or closes the asker's shared copy or its unapplied
+// changes while the asker's session is open: it takes the asked session's own home
+// only (jobs/lifecycle.go).
 func TestArchivingAnAskedSessionKeepsTheAskersCopy(t *testing.T) {
 	t.Parallel()
 	e, dir := reviewEnv(t)

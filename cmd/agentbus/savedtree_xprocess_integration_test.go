@@ -72,8 +72,7 @@ func TestXProcSavedTreeStopsAShellAfterARestart(t *testing.T) {
 
 	// 2. The runner stops hard mid-turn; the agent, its runner gone, ends,
 	// and the shell runs on with parent 1.
-	_ = rn.cmd.Process.Kill()
-	<-rn.done
+	rn.kill()
 	if err := os.WriteFile(release, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}

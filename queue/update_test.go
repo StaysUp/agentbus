@@ -49,7 +49,7 @@ func TestUpdateMovesApplyBaseline(t *testing.T) {
 
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	t1 := runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
-	makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
+	makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(first.Session)})
 	t2 := runJob(t, q, rn, Result{Changeset: hexOf('2'), Checkpoint: "cp2"})
 	ws := ids.WorkspaceID(first.Session)
 
@@ -105,7 +105,7 @@ func TestUpdateThenNewTurnExtends(t *testing.T) {
 	finishUpdate(t, q, rn, ws, theirs, merged, "theirscp", "mergedcp")
 
 	// A new turn after the update, checkpointing from the merge.
-	makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
+	makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(first.Session)})
 	t3 := runJob(t, q, rn, Result{Changeset: hexOf('3'), Checkpoint: "cp3"})
 
 	aj, created, err := q.Apply(DefaultTeam, t3.Turn)
@@ -162,7 +162,7 @@ func TestUpdateWaitsBehindRunningTurn(t *testing.T) {
 	ws := ids.WorkspaceID(first.Session)
 
 	// A second turn is running (taken, not ended).
-	makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
+	makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(first.Session)})
 	tj, ta := take(t, q, rn)
 	if _, _, err := q.Start(rn.ID, ta.ID, ta.Number, lease); err != nil {
 		t.Fatal(err)
@@ -239,7 +239,7 @@ func TestDiscardAfterAppliedMergeResetsToMerge(t *testing.T) {
 
 	// A new turn, then a discard: it must reset to the merge checkpoint the folder
 	// holds, not t1's pre-merge checkpoint cp1.
-	makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
+	makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(first.Session)})
 	runJob(t, q, rn, Result{Changeset: hexOf('2'), Checkpoint: "cp2"})
 	d, created, err := q.Discard(DefaultTeam, ws, conA, nil)
 	if err != nil || !created {
@@ -267,7 +267,7 @@ func TestUpdateMovesNextTurnDiffFrom(t *testing.T) {
 	finishUpdate(t, q, rn, ws, hexOf('a'), hexOf('b'), "u.theirs", "u.merged")
 
 	// The next turn of the workspace must diff from the update's merge checkpoint.
-	next := makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
+	next := makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(first.Session)})
 	w, err := workspaceOf(q.db, next)
 	if err != nil || w == nil {
 		t.Fatalf("workspaceOf: %v", err)
@@ -353,7 +353,7 @@ func TestUpdateReadsItsBaseWhenItRuns(t *testing.T) {
 	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	ws := ids.WorkspaceID(first.Session)
 
-	makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
+	makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(first.Session)})
 	_, ta := take(t, q, rn)
 	if _, _, err := q.Start(rn.ID, ta.ID, ta.Number, lease); err != nil {
 		t.Fatal(err)

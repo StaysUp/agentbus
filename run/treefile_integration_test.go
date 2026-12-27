@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/proctest"
 	"github.com/staysup/agentbus/testwait"
 )
 
@@ -77,7 +78,7 @@ func TestSavedTreeEndsAShellThatLostItsTree(t *testing.T) {
 		t.Fatalf("members %v, want the inner shell %d", m, inner)
 	}
 	saved[0].End(time.Second)
-	testwait.Until(t, "the inner shell to end", func() bool { return syscall.Kill(inner, 0) == syscall.ESRCH })
+	testwait.Until(t, "the inner shell to end", func() bool { return !proctest.Alive(inner) })
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("the ended tree's file: %v", err)
 	}

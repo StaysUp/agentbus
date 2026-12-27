@@ -9,9 +9,9 @@ package run
 // tool's login is the home's own when control says so (Request.HomeLogin),
 // from the runner's probe of the home (harness.ProbeHome); otherwise it comes from the
 // local login (inAgentHome): the person's login at its default place on this
-// machine, reached, never copied. The runner
-// never removes an agent's home
-// (his answer 6, 2026-12-17), and it never uses a folder there it did not
+// machine, reached, never copied. An agent's home goes only when the person
+// removes the agent (RemoveAgentHome, his 2026-12-22, which replaced answer 6
+// of 2026-12-17), and the runner never uses a folder there it did not
 // make (ownAgentHome).
 
 import (
@@ -446,7 +446,7 @@ func (e *Engine) setUpAgentHome(agent ids.AgentID, realHome string, h harness.Ha
 // there: it ends with the line that signs it in.
 func NotSignedInHome(info harness.Info, line string) string {
 	return info.Label + " uses a login of this agent's own home on this machine, and it isn't signed in there, so the turn did not start." +
-		" Sign it in, give this agent a key, or create another agent with home person to use your own login. To sign it in, run this on this machine as you: " + line
+		" Sign it in, give this agent a key, or, to use your own login, create another agent with home person and start a new session with it. To sign it in, run this on this machine as you: " + line
 }
 
 // inAgentHome returns env with a turn of h pointed at home, its agent's own:

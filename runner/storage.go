@@ -115,7 +115,11 @@ type touch struct {
 // touchOf is what job may change.
 func touchOf(job queue.Job) touch {
 	t := touch{names: []string{stateName}, copy: copyKeyOf(job)}
-	for _, n := range []string{job.Session, string(job.Spec.AgentID)} {
+	own := []string{job.Session, string(job.Spec.AgentID), string(job.Spec.Scratch)}
+	if d := job.Spec.Remove; d != nil {
+		own = append(own, d.Session, string(d.Agent), string(d.Scratch))
+	}
+	for _, n := range own {
 		if n != "" {
 			t.names = append(t.names, n)
 		}
@@ -265,10 +269,7 @@ func (r *Runner) measureStorage(now time.Time) *queue.StorageReport {
 	if m.sizes == nil {
 		m.sizes = map[string]sized{}
 	}
-	var dev uint64
-	if fi, err := os.Lstat(s.Work); err == nil {
-		dev = devOf(fi)
-	}
+	_, dev := r.workDisk()
 	var walked, files int64
 	seen := map[string]bool{}
 	// size is the bytes of the part at path, which names touch: kept, or
@@ -304,6 +305,7 @@ func (r *Runner) measureStorage(now time.Time) *queue.StorageReport {
 	counted(queue.StorageCopies)
 	counted(queue.StorageAgentHomes)
 	counted(queue.StorageSessionHomes)
+	counted(queue.StorageScratch)
 	counted(queue.StorageUnrecorded)
 	add := func(k string, b int64, count bool) {
 		rows[k].Bytes += b
@@ -373,6 +375,13 @@ func (r *Runner) measureStorage(now time.Time) *queue.StorageReport {
 		switch {
 		case p == r.cfg.Workdir && e.IsDir():
 			total += r.measureCopies(rows, copySize, unrecorded)
+		case p == r.cfg.Scratch && e.IsDir():
+			subs, _ := os.ReadDir(p)
+			for _, sub := range subs {
+				b := size(filepath.Join(p, sub.Name()), sub.Name())
+				add(queue.StorageScratch, b, true)
+				total += b
+			}
 		case e.IsDir() && (p == filepath.Dir(sessions) || p == filepath.Dir(agents)):
 			subs, _ := os.ReadDir(p)
 			for _, sub := range subs {
@@ -444,6 +453,18 @@ func (r *Runner) measureCopies(rows map[string]*queue.StorageKind, size func(str
 	return total
 }
 
+// workDisk is the runner's work folder and the filesystem it is on, for
+// devFor: "" and 0 when the runner keeps none, or it cannot be read.
+func (r *Runner) workDisk() (work string, dev uint64) {
+	if r.cfg.Storage == nil {
+		return "", 0
+	}
+	if fi, err := os.Lstat(r.cfg.Storage.Work); err == nil {
+		dev = devOf(fi)
+	}
+	return r.cfg.Storage.Work, dev
+}
+
 // devFor is the filesystem a part at path is measured on: work's (dev) for
 // a part in the runner's folder, and its own for one outside it (a temp root
 // on another filesystem), so neither is counted as nothing nor leaves its
@@ -512,8 +533,11 @@ func blocksOf(fi fs.FileInfo) int64 {
 	return fi.Size()
 }
 
-// devOf is the filesystem fi is on.
-func devOf(fi fs.FileInfo) uint64 {
+// devOf is the filesystem fi is on. It is a variable for one kind of caller: a
+// serial test, one that never calls t.Parallel, may change it to put a folder on
+// another filesystem, and puts it back when it ends. Nothing guards it, so no
+// parallel test and no code of the runner may change it.
+var devOf = func(fi fs.FileInfo) uint64 {
 	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
 		return uint64(st.Dev)
 	}

@@ -65,7 +65,7 @@ func TestLatestTurnsUseTheirIndex(t *testing.T) {
 	// fields to step past a hidden job (latestTurnsSQL), newest first, so it
 	// still stops at the first turn it finds.
 	if !strings.Contains(all, "USING INDEX jobs_session_latest (team=? AND session=? AND kind=?)") ||
-		!strings.Contains(all, "USING INTEGER PRIMARY KEY (rowid=?)") || strings.Contains(all, "SCAN jobs") {
+		!strings.Contains(all, "USING INTEGER PRIMARY KEY (rowid=?)") || len(scansOf(all, latestTurnsSQL, "jobs")) > 0 {
 		t.Fatalf("plan %q: want one search of jobs_session_latest per session, and jobs read by rowid", all)
 	}
 }

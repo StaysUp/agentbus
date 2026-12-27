@@ -35,7 +35,7 @@ type Harness struct {
 	// Access lists every kind of access, in the order a form shows them.
 	Access []AccessOption `json:"access" doc:"Each way the harness can reach a model, in the order a form shows them."`
 	// AlwaysOff is the registry's Info.AlwaysOff, as data for the Agents tab.
-	AlwaysOff []AlwaysOff `json:"always_off" doc:"What of the harness's own AgentBus turns off on every turn, in Direct, Copy and Sandbox alike. No setting changes it. Empty when it turns nothing off."`
+	AlwaysOff []AlwaysOff `json:"always_off" doc:"What of the harness's own AgentBus turns off on every turn, in Direct and Copy alike. No setting changes it. Empty when it turns nothing off."`
 	// Tools is the registry's Info.ToolServer.
 	// UsesLogin is harness.UsesLogin of its registry entry.
 	UsesLogin bool `json:"uses_login" doc:"True when an agent on it can use the tool's own login on the machine that runs the turn (an access whose uses_login is true). False: it has no login to sign in to, as OpenCode, which runs on a key, and the shell, which reaches no model: a client shows no sign-in for it, and runners[].login reads unknown with reason no_login."`

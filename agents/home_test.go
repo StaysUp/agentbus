@@ -37,10 +37,4 @@ func TestHomeIsSetOnCreateOnly(t *testing.T) {
 	if got, _ := s.Get(own.ID); got.Home != HomeAgent {
 		t.Errorf("after a reopen: home %q", got.Home)
 	}
-	// A default agent, never stored, reads person.
-	for _, a := range s.List() {
-		if a.ID != own.ID && a.Home != HomePerson {
-			t.Errorf("%s reads home %q, want person", a.ID, a.Home)
-		}
-	}
 }

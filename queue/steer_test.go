@@ -12,7 +12,7 @@ import (
 
 // steerSpec is a turn of agent a_builder on claude, in session.
 func steerSpec(session, prompt string) Spec {
-	return Spec{Harness: "claude", AgentID: "a_builder", Folder: "/x", Prompt: prompt, Session: ids.SessionID(session)}
+	return Spec{Harness: "claude", AgentID: "a_builder", AgentBox: "none", Folder: "/x", Prompt: prompt, Session: ids.SessionID(session)}
 }
 
 // running is a turn of agent a_builder that a runner has started, and the
@@ -250,6 +250,7 @@ func TestSteerDeliveredAfterTheTurnEnded(t *testing.T) {
 func TestSteerSameAgentOnly(t *testing.T) {
 	q, _ := open(t)
 	a, at, r := running(t, q)
+	saveAgents(t, q, "a_other")
 	shell := message(t, q, a.Session, Spec{Harness: "shell", AgentID: "shell", Folder: "/x", Prompt: "ls"}, Links{})
 	if shell.Links.Steer != SteerNotSupported {
 		t.Fatalf("a shell line: steer %q", shell.Links.Steer)
@@ -327,8 +328,8 @@ func TestSteerCancelBeforeDelivery(t *testing.T) {
 func TestSteerSender(t *testing.T) {
 	q, _ := open(t)
 	a, at, r := running(t, q)
-	coord := message(t, q, "", Spec{Harness: "claude", AgentID: "a_coord", Folder: "/y", Prompt: "lead"}, Links{})
-	message(t, q, a.Session, steerSpec("", "from the coordinator"), Links{Chain: &Chain{Root: coord.Session, By: coord.Turn}})
+	coord := message(t, q, "", Spec{Harness: "claude", AgentID: "a_coord", AgentBox: "none", Folder: "/y", Prompt: "lead"}, Links{})
+	message(t, q, a.Session, steerSpec("", "from the coordinator"), Links{Chain: &Chain{Root: coord.Session, Depth: 1, By: coord.Turn}})
 	message(t, q, a.Session, steerSpec("", "a result"), Links{ResultOf: &ResultOf{Job: coord.ID, Kind: KindTurn, Turn: coord.Turn}})
 	got, _ := q.AttemptNotes(r.ID, at.ID, at.Number, true)
 	if len(got) != 2 {
@@ -658,7 +659,7 @@ func TestSteerNeverPassesABarrier(t *testing.T) {
 				now := c.now()
 				due, links = &now, Links{Because: &Because{On: "on_x", Event: "evt_x", Seq: 1}}
 			}
-			bar, _, err := q.createAt(DefaultTeam, kind, "", Spec{Workspace: "ws_c"}, links, nil, "", nil, due, nil, nil)
+			bar, _, err := q.createAt(DefaultTeam, kind, "", Spec{Workspace: "ws_c"}, links, "", nil, due, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -716,7 +717,7 @@ func TestSteerBeforeABarrierIsGiven(t *testing.T) {
 	q, _ := open(t)
 	r, at, _, send := barred(t, q)
 	msg := send("also fix the README")
-	if _, _, err := q.create(DefaultTeam, KindDiscard, "", Spec{Workspace: "ws_c"}, Links{}, nil, "", nil); err != nil {
+	if _, _, err := q.create(DefaultTeam, KindDiscard, "", Spec{Workspace: "ws_c"}, Links{}, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	notes, err := q.AttemptNotes(r.ID, at.ID, at.Number, true)
@@ -732,7 +733,7 @@ func TestSteerBeforeABarrierIsGiven(t *testing.T) {
 	r, at, _, send = barred(t, q)
 	heldCopy(t, q, r)
 	later := c.now().Add(lease / 3) // within the attempt's lease
-	p, _, err := q.createAt(DefaultTeam, KindPutAway, "", Spec{Workspace: "ws_c"}, Links{Because: &Because{On: "on_x", Event: "evt_x", Seq: 1}}, nil, "", nil, &later, nil, nil)
+	p, _, err := q.createAt(DefaultTeam, KindPutAway, "", Spec{Workspace: "ws_c"}, Links{Because: &Because{On: "on_x", Event: "evt_x", Seq: 1}}, "", nil, &later, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -770,7 +771,7 @@ func TestSteerClaimOutlivesAPutAwayComingDue(t *testing.T) {
 	q, c := open(t)
 	r, at, _, send := barred(t, q)
 	later := c.now().Add(lease / 3) // within the attempt's lease
-	if _, _, err := q.createAt(DefaultTeam, KindPutAway, "", Spec{Workspace: "ws_c"}, Links{}, nil, "", nil, &later, nil, nil); err != nil {
+	if _, _, err := q.createAt(DefaultTeam, KindPutAway, "", Spec{Workspace: "ws_c"}, Links{}, "", nil, &later, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	msg := send("also fix the README")

@@ -26,11 +26,12 @@ func readProcs(minStart int64) ([]proc, error) {
 		if err != nil {
 			continue // it exited since the listing
 		}
-		ppid, sid, start, ok := parseStat(string(b))
+		p, ok := parseStat(string(b))
 		if !ok {
 			continue
 		}
-		out = append(out, proc{pid: pid, ppid: ppid, sid: sid, start: start})
+		p.pid = pid
+		out = append(out, p)
 	}
 	return out, nil
 }

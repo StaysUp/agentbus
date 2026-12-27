@@ -23,6 +23,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/homefiles"
+	"github.com/staysup/agentbus/notice"
 )
 
 // FolderDoc is the file of a turn's folder every turn is given.
@@ -75,13 +76,18 @@ func folderDoc(h harness.Harness, folder string) (text, why string) {
 	return text, ""
 }
 
+// contextText is a piece of a turn's context as the agent gets it: a notice of
+// AgentBus's, or "" for a piece there is nothing of.
+func contextText(s string) string { return notice.Of(notice.Context, s) }
+
 // addedContext is the context.added pieces of a turn's hint: the folder's
-// AGENTS.md, the instructions and who asked, in the order joinText joins
-// them. A part that is empty is not given, so it is not listed.
-func addedContext(doc, instructions, asked string) []event.Added {
+// AGENTS.md, the instructions, who asked and that its copy is a new one, in
+// the order joinText joins them. A part that is empty is not given, so it is
+// not listed.
+func addedContext(doc, instructions, asked, newCopy string) []event.Added {
 	var out []event.Added
 	for _, p := range []event.Added{{Kind: event.AddedAgentsMD, Text: doc}, {Kind: event.AddedInstructions, Text: instructions},
-		{Kind: event.AddedAskedBy, Text: asked}} {
+		{Kind: event.AddedAskedBy, Text: asked}, {Kind: event.AddedNewCopy, Text: newCopy}} {
 		if p.Text != "" {
 			p.Bytes = len(p.Text)
 			out = append(out, p)
@@ -179,8 +185,8 @@ func (e *Engine) ownHome(session string) (string, bool) {
 
 // RemoveHome removes session's home, with everything its turns left in it.
 // The engine calls it for a home it just made for a turn that did not start,
-// and for a folder in Homes it did not make (ownHome); the runner never does
-// (runner.TestOnlyReclaimRemoves). A service without homes, or a session
+// and for a folder in Homes it did not make (ownHome); the runner calls it only
+// for a session control recorded as archived (runner.TestOnlyReclaimRemoves). A service without homes, or a session
 // that has none, has nothing to remove.
 func (e *Engine) RemoveHome(session string) error {
 	if e.cfg.Homes == "" || !SessionShape.MatchString(session) {

@@ -262,20 +262,33 @@ func strandedTx(tx *sql.Tx, team, machine string) (int, error) {
 
 // takeOverTx is adoptMachineTx's move: the older rows' attempts and turns at
 // once go to id, and the older rows are retired.
+//
+// So does the machine's absence (gone.go): the record names the machine, not
+// the row, so a machine told gone that signs in again is back when its new
+// row first asks for work (runners_back), never gone twice in a row. The
+// latest older row's absence goes to id, with went, so it marks nothing
+// again (runners_gone). Marks of the older rows not yet told stay on them
+// and are told from there, before id's, as their numbers are lower: the
+// machine's gone and back still take turns, its last one its state. The
+// only paths that take over a machine come here: an approved sign-in and an
+// enroll (adoptMachineTx). A report never takes one over (reportMachineTx).
 func takeOverTx(tx *sql.Tx, team, id, machine string, now int64) error {
-	rows, err := tx.Query(`SELECT id, at_once FROM runners WHERE team = ? AND id != ? AND removed IS NULL
+	rows, err := tx.Query(`SELECT id, at_once, gone FROM runners WHERE team = ? AND id != ? AND removed IS NULL
 		AND `+roleCol+` = '' AND `+machineCol+` = ? ORDER BY seen DESC, id`, team, id, machine)
 	if err != nil {
 		return fmt.Errorf("queue: read runners: %w", err)
 	}
 	var older []any
-	var carried sql.NullInt64
+	var carried, absent sql.NullInt64
 	for rows.Next() {
 		var o string
-		var n sql.NullInt64
-		if err := rows.Scan(&o, &n); err != nil {
+		var n, g sql.NullInt64
+		if err := rows.Scan(&o, &n, &g); err != nil {
 			rows.Close()
 			return fmt.Errorf("queue: read runners: %w", err)
+		}
+		if len(older) == 0 {
+			absent = g
 		}
 		older = append(older, o)
 		if !carried.Valid && n.Valid {
@@ -292,6 +305,11 @@ func takeOverTx(tx *sql.Tx, team, id, machine string, now int64) error {
 	in := "(" + strings.TrimSuffix(strings.Repeat("?,", len(older)), ",") + ")"
 	if carried.Valid {
 		if _, err := tx.Exec(`UPDATE runners SET at_once = ? WHERE id = ?`, carried.Int64, id); err != nil {
+			return fmt.Errorf("queue: write runner: %w", err)
+		}
+	}
+	if absent.Valid {
+		if _, err := tx.Exec(`UPDATE runners SET gone = ?, went = ? WHERE id = ?`, absent.Int64, absent.Int64, id); err != nil {
 			return fmt.Errorf("queue: write runner: %w", err)
 		}
 	}

@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS logins (
 	runner     TEXT,
 	decided    INTEGER
 );
+CREATE INDEX IF NOT EXISTS logins_pending ON logins(expires) WHERE state = 'pending';
 `
 
 // The states of a sign-in.
@@ -40,8 +41,12 @@ const (
 	LoginPending  = "pending"
 	LoginApproved = "approved"
 	LoginRefused  = "refused"
-	// LoginExpired is a pending sign-in past its expiry. It is never stored:
-	// a pending row reads as expired once its time is past.
+	// LoginWithdrawn: the machine stopped waiting (DELETE
+	// /api/v0/runner/login, as agentbus join does on Ctrl-C).
+	LoginWithdrawn = "withdrawn"
+	// LoginExpired is a pending sign-in past its expiry. A pending row reads
+	// as expired once its time is past, and control's sweep stores it so
+	// (ExpireLogins), which is when the record is told (due.go).
 	LoginExpired = "expired"
 )
 
@@ -93,9 +98,13 @@ func (q *Queue) StartLogin(team, name string, labels []string, tokenHash, code s
 		cb = string(b)
 	}
 	err := q.tx(func(tx *sql.Tx) error {
+		// A withdrawn sign-in counts until its expiry, as if it still
+		// waited: so a caller who may ask, anyone who reaches control, asks
+		// at most MaxPendingLogins times in LoginTTL, and puts no more than
+		// that in the record (runner.asked, runner.declined).
 		var n int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM logins WHERE team = ? AND state = ? AND expires > ?`,
-			team, LoginPending, nanos(now)).Scan(&n); err != nil {
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM logins WHERE team = ? AND state IN (?, ?) AND expires > ?`,
+			team, LoginPending, LoginWithdrawn, nanos(now)).Scan(&n); err != nil {
 			return fmt.Errorf("queue: read sign-ins: %w", err)
 		}
 		if n >= MaxPendingLogins {
@@ -108,7 +117,55 @@ func (q *Queue) StartLogin(team, name string, labels []string, tokenHash, code s
 		}
 		return nil
 	})
+	if err == nil {
+		q.tell()
+	}
 	return l, err
+}
+
+// WithdrawLogin ends the waiting sign-in of the token a machine was given:
+// the machine stopped waiting. It answers ErrNotFound for no such sign-in and
+// ErrBadState for one decided or expired.
+func (q *Queue) WithdrawLogin(tokenHash string) error {
+	err := q.tx(func(tx *sql.Tx) error {
+		var id, state string
+		var expires int64
+		err := tx.QueryRow(`SELECT id, state, expires FROM logins WHERE token_hash = ?`, tokenHash).Scan(&id, &state, &expires)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("queue: read sign-in: %w", err)
+		}
+		now := q.now()
+		if state != LoginPending || !now.Before(fromNanos(expires)) {
+			return ErrBadState
+		}
+		if _, err := tx.Exec(`UPDATE logins SET state = ?, decided = ? WHERE id = ?`, LoginWithdrawn, nanos(now), id); err != nil {
+			return fmt.Errorf("queue: write sign-in: %w", err)
+		}
+		return nil
+	})
+	if err == nil {
+		q.tell()
+	}
+	return err
+}
+
+// ExpireLogins stores each sign-in that waited past its expiry as expired,
+// decided at its expiry, and says how many. Control's sweep calls it, so
+// the record is told (runner.declined) without anyone asking.
+func (q *Queue) ExpireLogins() (int, error) {
+	res, err := q.db.Exec(`UPDATE logins SET state = ?, decided = expires WHERE state = ? AND expires <= ?`,
+		LoginExpired, LoginPending, nanos(q.now()))
+	if err != nil {
+		return 0, fmt.Errorf("queue: expire sign-ins: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	if n > 0 {
+		q.tell()
+	}
+	return int(n), nil
 }
 
 const loginCols = `id, team, name, labels, caps, created, expires, state, COALESCE(runner, '')`
@@ -220,6 +277,9 @@ func (q *Queue) ApproveLoginBy(team, id, code, by string) (Runner, error) {
 		rn.Stranded = stranded
 		return nil
 	})
+	if err == nil {
+		q.tell()
+	}
 	return rn, err
 }
 
@@ -232,7 +292,7 @@ func (q *Queue) RefuseLogin(team, id string) error {
 // checked in the same transaction as the refusal, so a caller whose chain was
 // revoked first gets ErrTreeRevoked and refuses nothing.
 func (q *Queue) RefuseLoginBy(team, id, by string) error {
-	return q.tx(func(tx *sql.Tx) error {
+	err := q.tx(func(tx *sql.Tx) error {
 		if err := live(tx, team, []string{by}); err != nil {
 			return err
 		}
@@ -244,6 +304,10 @@ func (q *Queue) RefuseLoginBy(team, id, by string) error {
 		}
 		return nil
 	})
+	if err == nil {
+		q.tell()
+	}
+	return err
 }
 
 // pendingLogin reads a sign-in of team that is still waiting, with its code
