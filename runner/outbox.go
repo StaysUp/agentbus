@@ -129,7 +129,16 @@ func (r *Runner) openOutbox(at *attempt) string {
 	at.outbox = true
 	at.outOpened = time.Now().UTC()
 	at.mu.Unlock()
-	if !r.saveOutbox(at, at.session, 0) {
+	// The attempt has no session of its own until its first forward: its
+	// entry is keyed by the session the job names, the one the turn runs in.
+	session := at.session
+	if session == "" {
+		session = string(at.job.Spec.Session)
+	}
+	if session == "" {
+		session = at.job.Session
+	}
+	if !r.saveOutbox(at, session, 0) {
 		return NoOutbox
 	}
 	return ""

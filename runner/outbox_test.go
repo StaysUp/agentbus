@@ -229,6 +229,42 @@ func TestOutboxOpenFailsWithoutDisk(t *testing.T) {
 	}
 }
 
+// workAttempt is t_1's attempt as work starts it: its own session is not yet
+// set, the job names the session in its spec.
+func workAttempt(r *Runner) *attempt {
+	at := ownAttempt(r)
+	at.session = ""
+	at.job.Session = ""
+	at.job.Spec.Session = "s1"
+	return at
+}
+
+// A turn's place in the outbox is on disk before its agent starts, though the
+// attempt has no session of its own until its first forward.
+func TestOutboxOpenWritesTheEntryBeforeTheSessionIsSet(t *testing.T) {
+	w := newOutboxWorld(t)
+	r := w.runner(t, http.NotFoundHandler(), nil)
+	if why := r.openOutbox(workAttempt(r)); why != "" {
+		t.Fatalf("openOutbox: %s", why)
+	}
+	if n := w.entries(t); n != 1 {
+		t.Fatalf("%d entries on disk after the turn opened, want 1", n)
+	}
+}
+
+// With no place to keep it, a turn built the way work builds it does not start.
+func TestOutboxOpenFailsWithoutDiskForAWorkAttempt(t *testing.T) {
+	w := newOutboxWorld(t)
+	r := w.runner(t, http.NotFoundHandler(), nil)
+	r.cfg.Outbox = filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(r.cfg.Outbox, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r.openOutbox(workAttempt(r)) != NoOutbox {
+		t.Fatal("the outbox said it holds the turn with no place on disk")
+	}
+}
+
 // awayRunner is a runner of w whose control does not answer at all.
 func (w *outboxWorld) awayRunner(t *testing.T) *Runner {
 	t.Helper()
