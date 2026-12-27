@@ -556,6 +556,10 @@ type chunk struct {
 		Content      content `json:"content"`
 		FinishReason string  `json:"finishReason"`
 	} `json:"candidates"`
+	// PromptFeedback is set when Google blocked the prompt: no candidate then.
+	PromptFeedback *struct {
+		BlockReason string `json:"blockReason"`
+	} `json:"promptFeedback"`
 	UsageMetadata *usage `json:"usageMetadata"`
 	ModelVersion  string `json:"modelVersion"`
 }
@@ -580,7 +584,10 @@ type reply struct {
 	model  string
 	parts  []part
 	finish string
-	usage  *usage
+	// blocked: the prompt was refused (promptFeedback.blockReason), and
+	// finish is that reason.
+	blocked bool
+	usage   *usage
 	// fault is the chunk that carried the vendor's error, or nil
 	// (adapter.Fault).
 	fault []byte
@@ -619,6 +626,9 @@ func (r *reply) add(c *chunk) {
 	}
 	if c.UsageMetadata != nil {
 		r.usage = c.UsageMetadata
+	}
+	if pf := c.PromptFeedback; pf != nil && pf.BlockReason != "" && r.finish == "" {
+		r.finish, r.blocked = pf.BlockReason, true
 	}
 	// Only the first candidate: agy asks for one.
 	if len(c.Candidates) > 0 {
@@ -777,7 +787,11 @@ func fromReply(r reply, status int, problem string) []event.Event {
 	// A reply that calls a tool also ends in STOP: the harness calls the
 	// model again with the results, so the turn goes on.
 	if calls == 0 {
-		evs = append(evs, event.Event{Kind: event.TurnCompleted, Outcome: turnEnd(r.finish), StopReason: r.finish})
+		out := turnEnd(r.finish)
+		if r.blocked {
+			out = event.Refused
+		}
+		evs = append(evs, event.Event{Kind: event.TurnCompleted, Outcome: out, StopReason: r.finish})
 	}
 	return evs
 }
