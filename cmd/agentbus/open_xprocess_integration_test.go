@@ -193,8 +193,8 @@ func runOpenBin(t *testing.T, bin, home string) (int, string, string) {
 }
 
 // openLink runs agentbus open in its own process, on control's data folder
-// and with no -listen, so it finds control by the address control recorded,
-// and answers the link it printed.
+// and with no -listen, so it finds control through the socket in control's
+// data folder, and answers the link it printed.
 func openLink(t *testing.T, x *xproc) string {
 	t.Helper()
 	code, out, errb := runOpenBin(t, x.bin, x.serverHome)

@@ -352,8 +352,8 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	// macOS CI, 2026-12-01 to 2026-12-05).
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
-	// Where agentbus open finds this service (signin.go, addressFile),
-	// recorded before the line that says it listens.
+	// The address a browser on this machine reaches this service by (signin.go,
+	// addressFile), recorded before the line that says it listens.
 	var recorded string
 	if c.mode != modeRunner {
 		if recorded, err = writeAddress(home, svc.addr); err != nil {
