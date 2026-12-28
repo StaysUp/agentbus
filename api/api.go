@@ -128,6 +128,13 @@ type Config struct {
 	// Models are where GET /api/v0/harnesses/{id}/models reads each list.
 	// Nil: it lists none.
 	Models *ModelSources
+	// ProvidersChanged, when set, is called after a provider is added,
+	// changed or removed, with the provider list control now keeps: control
+	// rebuilds what it serves from them (the relay's upstreams and the /p/
+	// gateways, cmd) and forgets the lists cached for the provider. A runner
+	// needs no call: it learns the list with its settings per turn. Nil: the
+	// change still records and serves the list, but nothing is rebuilt.
+	ProvidersChanged func(eps []settings.Provider)
 
 	// Settings keep home_files, the history budget and the put-away minutes.
 	// Nil: the defaults, and GET /api/v0/settings answers 404.
@@ -189,6 +196,11 @@ type API struct {
 	// changes at once cannot publish a snapshot that misses one of them
 	// (tools_registry.go).
 	toolsMu sync.Mutex
+	// providerMu serialises a provider mutation with the provider-list read
+	// and ProvidersChanged publication that follows it, so two concurrent
+	// provider changes cannot publish a list older than the latest stored
+	// providers (providers.go).
+	providerMu sync.Mutex
 	// routes is the route table by "METHOD path", so a tool's run resolves to
 	// the route it makes without the route table's initializer referring to
 	// itself (tools_registry.go).

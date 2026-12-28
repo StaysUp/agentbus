@@ -259,9 +259,9 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	// Env only, like the start hold: a cross-process test serves its own
 	// fixture packages, as a source build carries no built-ins.
 	c.testPackages = testPackages(getenv)
-	if c.testPackages != "" {
-		c.testRoots = getenv("AGENTBUS_TEST_INTEGRATION_ROOTS")
-	}
+	// Env only: a test's own certificate roots, for integration calls and for
+	// a fake TLS provider's keyed calls and model lists.
+	c.testRoots = getenv("AGENTBUS_TEST_INTEGRATION_ROOTS")
 	// Env only, like the start hold: a cross-process test shortens the probe
 	// interval control gives its runners, so a report goes stale in seconds,
 	// not 3 minutes.
@@ -448,9 +448,10 @@ type config struct {
 	// as the registry repository, whose packages control serves in place of
 	// the built-ins this binary carries.
 	testPackages string
-	// testRoots, test only (AGENTBUS_TEST_INTEGRATION_ROOTS), and only beside
-	// testPackages: a PEM file with the certificate of the services those
-	// packages name, the only one the integrations' keyed calls then trust.
+	// testRoots, test only (AGENTBUS_TEST_INTEGRATION_ROOTS): a PEM file with
+	// the certificate of the services a test points at, the only one
+	// integrations' keyed calls, provider relays' keyed calls and provider
+	// model-list calls then trust.
 	testRoots string
 	// startHold, test only (AGENTBUS_TEST_START_HOLD): a runner holds each
 	// taken turn before its start until something is at this path.
@@ -657,6 +658,13 @@ type service struct {
 	// or nil: a runner has none, nor a system with no peer check.
 	openSock *openSocket
 
+	// providerGws are the /p/<name> gateways this runner serves for the
+	// person's providers, learned per turn (nil in control, which serves none).
+	providerGws *providerGateways
+	// providerHook, when set, is called at each turn start with the settings'
+	// providers: the runner injects them and serves their gateways before the
+	// child runs. Nil in control (no engine) and in a process without one.
+	providerHook func([]settings.Provider)
 	// notes backs own replay's notes (lazyNotes); nil without own replay.
 	notes *lazyNotes
 	gate  *turnGate // the runner's gateways' turn check, set once it enrolled
@@ -881,6 +889,29 @@ func start(c config) (*service, error) {
 			}
 		}
 	}
+	// The person's custom providers as relay upstreams, rebuilt when the
+	// settings change (api.ProvidersChanged) and once at startup (below): one
+	// per provider, to its base URL, with its key (model/<name>, optional) and
+	// a gateway that records the call. The jobs server reads this map per call
+	// (RelayAll/RelayOf), so a call finds a provider as soon as it is added
+	// and gets 404 after it is removed, with no restart. Function-scoped, so
+	// the API hook and the startup read see the same map.
+	var (
+		providerMu     sync.RWMutex
+		providerUps    = map[string]jobs.Upstream{}
+		applyProviders func([]settings.Provider)
+	)
+	// A test's trusted roots: integrations' calls, providers' keyed relay
+	// calls and provider model-list calls use this sender.
+	var testVia *credentials.Sender
+	if c.testRoots != "" {
+		pem, err := os.ReadFile(c.testRoots)
+		if err != nil {
+			st.Close()
+			return nil, errors.New("the test's certificate file could not be read")
+		}
+		testVia = credentials.NewSender(credentials.SenderOptions{RootsPEM: pem, OwnConn: true, DisableCompression: true})
+	}
 	if c.hasQueue() {
 		var now func() time.Time
 		if skew, file := c.clockSkew, c.clockSkewFile; skew > 0 || file != "" {
@@ -981,11 +1012,36 @@ func start(c config) (*service, error) {
 		// Each provider's Chat Completions API (harness.Providers), with its
 		// key.
 		for _, p := range harness.Providers {
-			relay[relayProvider(p.Name)] = relayed(jobs.Upstream{URL: c.providerURL(p), Access: p.Name, Key: modelKey(p.Key, "", p.KeyLabel)}, chatcompletions.Adapter{})
+			relay[relayProvider(p.Name)] = relayed(jobs.Upstream{URL: c.providerURL(p), Access: p.Name, Key: modelKey(p.Key, "", p.KeyLabel), Via: testVia}, chatcompletions.Adapter{})
+		}
+		relayAll := func() map[string]jobs.Upstream {
+			providerMu.RLock()
+			ups := make(map[string]jobs.Upstream, len(providerUps))
+			for k, v := range providerUps {
+				ups[k] = v
+			}
+			providerMu.RUnlock()
+			out := make(map[string]jobs.Upstream, len(relay)+len(ups))
+			for k, v := range relay {
+				out[k] = v
+			}
+			for k, v := range ups {
+				out[k] = v
+			}
+			return out
+		}
+		relayOf := func(name string) (jobs.Upstream, bool) {
+			if up, ok := relay[name]; ok {
+				return up, true
+			}
+			providerMu.RLock()
+			up, ok := providerUps[name]
+			providerMu.RUnlock()
+			return up, ok
 		}
 		js, err := jobs.New(jobs.Config{Queue: q, TurnKeys: turnKeys, EnrollToken: enrollToken, Version: build(debug.ReadBuildInfo()).Version,
 			Heartbeat: c.heartbeat, ProbeEvery: c.probeEvery, Agents: saved, Packages: pkgs, Settings: cfgStore,
-			Blobs: bs, Sweeper: blobSweep, Record: st, History: st, Relay: relay, Secrets: secrets})
+			Blobs: bs, Sweeper: blobSweep, Record: st, History: st, Relay: relay, RelayAll: relayAll, RelayOf: relayOf, Secrets: secrets})
 		if err != nil {
 			closeQ()
 			st.Close()
@@ -1222,10 +1278,19 @@ func start(c config) (*service, error) {
 	acfg := api.Config{Store: st, Keys: keys, Port: port, AnyHost: !loopback,
 		BaseURL: baseURL, Origin: c.origin, Hosts: c.hosts, Getenv: c.getenvOr(), Build: build(debug.ReadBuildInfo()),
 		Queue: q, Jobs: runnerJobs, Engine: eng, TurnWait: c.turnWait, Agents: saved, Settings: cfgStore,
-		Tools: toolReg, Packages: pkgs, Logf: svcLog.Printf}
+		Tools: toolReg, Packages: pkgs, Logf: svcLog.Printf,
+		// A provider change rebuilds the relay upstreams (and, on a runner,
+		// nothing here: it learns the list per turn). Nil until applyProviders
+		// is built below; the API copies this config, so the closure reads the
+		// variable, which is set before anything serves.
+		ProvidersChanged: func(eps []settings.Provider) {
+			if applyProviders != nil {
+				applyProviders(eps)
+			}
+		}}
 	if q != nil {
 		acfg.Subscriptions = subs
-		acfg.Models = modelSources(c, secrets)
+		acfg.Models = modelSources(c, secrets, testVia)
 		// Control's secret store: each change recorded before it answers
 		// (api.RecordSecrets).
 		secrets.Record, secrets.Logf = api.RecordSecrets(st, svcLog.Printf), svcLog.Printf
@@ -1234,17 +1299,7 @@ func start(c config) (*service, error) {
 			svcLog.Printf("secrets.untidy")
 		}
 		acfg.Secrets = secrets
-		if c.testRoots != "" {
-			pem, err := os.ReadFile(c.testRoots)
-			if err != nil {
-				ln.Close()
-				svcLog.Close()
-				st.Close()
-				closeQ()
-				return nil, errors.New("the test's certificate file could not be read")
-			}
-			acfg.IntegrationVia = credentials.NewSender(credentials.SenderOptions{RootsPEM: pem, OwnConn: true, DisableCompression: true})
-		}
+		acfg.IntegrationVia = testVia
 		// The integrations control keeps, in the queue's jobs.db beside the
 		// agents and keys; their calls get the secrets above at the edge.
 		ints, err := integration.Open(q, pkgs.Integration)
@@ -1360,6 +1415,10 @@ func start(c config) (*service, error) {
 			g.SetRewriter(chatReplay)
 		}
 	}
+	// The provider gateways a runner serves (/p/<name>), learned per turn:
+	// settle waits for them and the turn end records their writes, as a
+	// static provider's. Control serves none (its runners reach the relay).
+	egs := newProviderGateways()
 	// A turn's run.ended waits for the gateway to write all of the
 	// turn's calls: their events and replies are written off the reply's
 	// path and can land after the child has exited.
@@ -1370,7 +1429,7 @@ func start(c config) (*service, error) {
 			// for every call that was let through (runner.CloseOwnLogin).
 			gate.closeOwnLogin(session, turn)
 			settled := true
-			for _, g := range gws {
+			for _, g := range append(append([]*gateway.Gateway(nil), gws...), egs.all()...) {
 				if !g.Settle(session, turn, settleTimeout) {
 					svcLog.Printf("settle.unconfirmed session=%s turn=%s", session, turn)
 					settled = false
@@ -1386,6 +1445,42 @@ func start(c config) (*service, error) {
 	for _, g := range relayGws {
 		g.KeepBodies(keep)
 		g.SetLog(svcLog.Printf)
+	}
+	// applyProviders is the settings hook: it makes harness and credentials
+	// know the providers (an agent may name one, a model list reads its models)
+	// and builds one relay upstream per provider, with its gateway recording
+	// the call. It runs on every change and once at startup; a runner gets the
+	// same list with its settings and injects it before each turn.
+	applyProviders = func(eps []settings.Provider) {
+		// Hold providerMu across the key-name registration and the modelKey
+		// construction below: modelKey panics when its name is not a
+		// registered key name, and a concurrent applyProviders that replaces
+		// extraKeys in between would take one down with it. Serializing the
+		// whole rebuild also keeps an older settings snapshot from removing
+		// providers a newer one installed.
+		providerMu.Lock()
+		defer providerMu.Unlock()
+		harness.SetExtraProviders(providerProviders(eps))
+		credentials.SetExtraModelKeys(providerKeyNames(eps))
+		ups := make(map[string]jobs.Upstream, len(eps))
+		for _, e := range eps {
+			up := jobs.Upstream{URL: mustParse(e.URL), Access: e.Name, Key: modelKey(e.Name, "", e.Label), Optional: true, Via: testVia}
+			g := gateway.New(up.URL, chatcompletions.Adapter{}, sink)
+			g.KeepBodies(keep)
+			g.SetLog(svcLog.Printf)
+			up.Gateways = []*gateway.Gateway{g}
+			ups[relayProvider(e.Name)] = up
+		}
+		providerUps = ups
+	}
+	if sdb != nil {
+		// The providers control keeps at startup, before any turn: a turn on
+		// one right after a restart finds it, and the model lists read it.
+		if snap, err := settings.Read(sdb); err != nil {
+			svcLog.Printf("providers.startup_failed err=%q", err.Error())
+		} else {
+			applyProviders(snap.Providers)
+		}
 	}
 	// Only the three gateways a plan turn's agent calls take a turn on its
 	// tool's own login; a key's gateways send every call to control's relay.
@@ -1433,10 +1528,58 @@ func start(c config) (*service, error) {
 	}
 	host, _, _ := net.SplitHostPort(c.listen)
 	s := &service{userHome: c.userHome, hist: hist, replays: []*replay.Replayer{claudeReplay, codexReplay, chatReplay}, addr: addr, shown: net.JoinHostPort(host, port), loopback: loopback, gws: append(gws, relayGws...), api: a, eng: eng, store: st, blobs: bs, blobSwp: blobSweep, jobsSrv: runnerJobs,
-		queue: q, saved: saved, remote: remote, settings: cfgStore, sdb: sdb, folders: fr, log: svcLog, notes: notes, gate: gate, versions: versions, done: make(chan error, 1),
+		queue: q, saved: saved, remote: remote, settings: cfgStore, sdb: sdb, folders: fr, log: svcLog, notes: notes, gate: gate, versions: versions, providerGws: egs, done: make(chan error, 1),
 		newKey: newKey}
 	sdbHanded = true
-	routed := vendors{anthropic: anth, openai: oai, openrouterAnth: orAnth, openrouterResps: orOAI, openrouterChat: orChat, gemini: handler(gem), keyed: keyed, relay: relayHandler}
+	routed := vendors{anthropic: anth, openai: oai, openrouterAnth: orAnth, openrouterResps: orOAI, openrouterChat: orChat, gemini: handler(gem), keyed: keyed, relay: relayHandler, providerKeyed: egs}
+	// providerHook is the runner's per-turn injection (runner.go work): the
+	// providers of the turn's settings become harness providers and /p/<name>
+	// gateways to control's relay, before the child is launched. A runner
+	// learns the list with its settings every turn, so a provider added while
+	// it runs is there for the next turn and one removed stops being served
+	// then; a turn that started on it keeps its gateway until control's relay
+	// refuses the call. Control (no engine) never calls it.
+	if c.hasEngine() {
+		s.providerHook = func(eps []settings.Provider) {
+			harness.SetExtraProviders(providerProviders(eps))
+			for _, e := range eps {
+				if egs.get(harness.ProviderPrefix(e.Name)) != nil {
+					continue
+				}
+				if relayBase == "" {
+					// A runner with no control has no relay to reach and no
+					// settings of its own: it cannot serve a provider.
+					svcLog.Printf("providers.no_relay name=%s", e.Name)
+					continue
+				}
+				g := gateway.New(mustParse(relayBase+jobs.RelayPrefix+relayProvider(e.Name)), chatcompletions.Adapter{}, gwSink)
+				g.SetPrefix(harness.ProviderPrefix(e.Name))
+				if chatReplay != nil {
+					g.SetRewriter(chatReplay)
+				}
+				// As a static provider's gateway on a runner: name the exchange
+				// to control's relay, check the turn, wait for control, keep the
+				// bodies for its context view and log, and guard the replies
+				// like any model gateway.
+				g.SendExchange()
+				g.SetCredential(gate.credential())
+				g.SetUpstreamWait(controlWait)
+				g.KeepBodies(keep)
+				g.SetLog(svcLog.Printf)
+				g.SetPrompts(turnPrompt)
+				if eng != nil {
+					g.SetGuard(eng)
+				}
+				added, existing := egs.add(harness.ProviderPrefix(e.Name), g)
+				if !added {
+					// Another caller installed a gateway for this provider
+					// first: reuse it and close the candidate we built.
+					g.Close()
+					g = existing
+				}
+			}
+		}
+	}
 	if c.hasQueue() {
 		// Control (up and server) serves no model path. Every agent calls
 		// the gateway of its runner (up's built-in one is a process of its
@@ -1753,8 +1896,14 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 					return false
 				}
 			}
+			for _, g := range s.providerGws.all() {
+				if !g.Settle(session, turn, 0) {
+					return false
+				}
+			}
 			return true
-		}}
+		},
+		Providers: s.providerHook}
 	if c.builtin != nil && c.builtin.process {
 		retire := make(chan struct{})
 		cfg.Retire, s.retire = retire, retire
@@ -1953,7 +2102,7 @@ const (
 // sends the call with (credentials.Call): control never reads it. A plan's
 // models come from the runners' reports, or the entry's fixed list: control
 // runs no CLI for them since 0.6.11.
-func modelSources(c config, secrets credentials.Store) *api.ModelSources {
+func modelSources(c config, secrets credentials.Store, sender *credentials.Sender) *api.ModelSources {
 	apiBase := map[string]string{}
 	for _, h := range harness.All() {
 		if k := h.Info().APIKey; k != nil {
@@ -1965,7 +2114,7 @@ func modelSources(c config, secrets credentials.Store) *api.ModelSources {
 		or = mustParse(openrouter)
 	}
 	return &api.ModelSources{Cache: &models.Cache{}, Client: &http.Client{Timeout: 20 * time.Second},
-		OpenRouterBase: or.String(), KeyListed: keyModelLister(c), APIBase: apiBase, Secrets: secrets}
+		OpenRouterBase: or.String(), KeyListed: keyModelLister(c), APIBase: apiBase, Secrets: secrets, Sender: sender}
 }
 
 // modelKey is the relay's entry for the model key named name: its secret
@@ -2246,6 +2395,11 @@ type vendors struct {
 	// gemini is agy's Code Assist gateway: to Google, or on a runner that
 	// holds no secret, to control's relay. Nil: none.
 	gemini http.Handler
+	// providerKeyed are the /p/<name> gateways of the providers this process
+	// serves (a runner, per turn), or nil (control serves none: its runners
+	// reach the relay). Guarded, so a runner learns a provider while calls
+	// are in flight.
+	providerKeyed *providerGateways
 	// cockpit serves the cockpit's files and pages, in up and server: the
 	// requests no vendor claims that it Serves (package cockpit). Nil, as
 	// in a runner: / sends the caller to the docs.
@@ -2291,6 +2445,10 @@ func route(a *api.API, v vendors, open bool) http.Handler {
 			gw = v.anthropic
 		case keyedGateway(v.keyed, rest) != nil:
 			gw = keyedGateway(v.keyed, rest)
+		case v.providerKeyed != nil && v.providerKeyed.get(rest) != nil:
+			// A custom provider's /p/<name>, on a runner: to control's relay,
+			// which adds the provider's key and records the call.
+			gw = v.providerKeyed.get(rest)
 		case under(rest, openRouterPrefix+"/v1/responses"):
 			gw = v.openrouterResps
 		case under(rest, openRouterPrefix+"/v1/chat/completions"):
@@ -2452,6 +2610,9 @@ func (s *service) shutdown() {
 	_ = s.srv.Shutdown(ctx) // streams never go idle, so this usually times out
 	_ = s.srv.Close()
 	for _, gw := range s.gws {
+		gw.Close()
+	}
+	for _, gw := range s.providerGws.all() {
 		gw.Close()
 	}
 	if s.queue != nil {

@@ -139,6 +139,11 @@ type Relayed struct {
 	// Header edits the request that goes to the vendor: it adds the
 	// credential. It never reads a value into an event or a log.
 	Header func(http.Header)
+	// NoCredential says the call goes to the vendor with no credential at
+	// all (an optional upstream, such as a custom provider with no key):
+	// any stand-in the caller sent is taken off, and the gateway does not
+	// require one before sending it.
+	NoCredential bool
 	// Send, when set, sends the call to the vendor in place of the
 	// gateway's own transport: it puts the credential on a request it sends
 	// itself (credentials.Call), so no request the gateway holds ever

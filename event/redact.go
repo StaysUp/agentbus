@@ -130,7 +130,7 @@ func bodyWithoutValue(body json.RawMessage) (json.RawMessage, bool) {
 	}
 	hid := false
 	for name := range fields {
-		if strings.EqualFold(name, "value") {
+		if strings.EqualFold(name, "value") || strings.EqualFold(name, "secret") {
 			fields[name], hid = marker, true
 		}
 	}
@@ -152,7 +152,9 @@ func takesSecret(to string) bool {
 		return strings.Contains(to, "/api/v0/")
 	}
 	p := path.Clean(u.Path)
-	return strings.HasPrefix(p, "/api/v0/secrets/") || p == "/api/v0/integrations"
+	return strings.HasPrefix(p, "/api/v0/secrets/") ||
+		p == "/api/v0/integrations" ||
+		strings.HasPrefix(p, "/api/v0/providers/")
 }
 
 // refusedRedacted is files with each why redacted, in a new slice: the

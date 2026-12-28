@@ -220,7 +220,15 @@ func OpenAI(ctx context.Context, do Do, base string) ([]Model, error) {
 			ID string `json:"id"`
 		} `json:"data"`
 	}
-	err := get(ctx, do, strings.TrimSuffix(base, "/")+"/v1/models", func(http.Header) {}, &page)
+	u, err := url.Parse(base)
+	if err != nil {
+		return nil, ErrUnreachable
+	}
+	u.Path = strings.TrimSuffix(u.Path, "/") + "/v1/models"
+	if u.RawPath != "" {
+		u.RawPath = strings.TrimSuffix(u.RawPath, "/") + "/v1/models"
+	}
+	err = get(ctx, do, u.String(), func(http.Header) {}, &page)
 	if err != nil {
 		return nil, err
 	}
@@ -372,14 +380,19 @@ func (c *Cache) Kept(key, source string) List {
 }
 
 // Forget drops every list kept under a key that starts with prefix, such as
-// a key's lists once the key is replaced.
+// a key's lists once the key is replaced. It waits for a fetch in flight on
+// each matching entry to finish before removing it, so the old fetch cannot
+// leave its result under the key after Forget returns.
 func (c *Cache) Forget(prefix string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for k := range c.m {
-		if strings.HasPrefix(k, prefix) {
-			delete(c.m, k)
+	for k, e := range c.m {
+		if !strings.HasPrefix(k, prefix) {
+			continue
 		}
+		e.mu.Lock()
+		delete(c.m, k)
+		e.mu.Unlock()
 	}
 }
 

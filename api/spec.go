@@ -702,9 +702,9 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 		}
 		for _, part := range []struct{ name, doc string }{
 			{"kind", "The first part of the secret's name, such as model in model/anthropic."},
-			{"name", "The second part of the secret's name, such as anthropic in model/anthropic."},
+			{"name", "A provider's name, or the second part of a secret's name (model/<name>): small letters, digits, - and _, 1 to 64, and not a model key's name for a provider."},
 		} {
-			if strings.HasPrefix(rt.path, "/api/v0/secrets") && strings.Contains(rt.path, "{"+part.name+"}") {
+			if (strings.HasPrefix(rt.path, "/api/v0/secrets") || strings.Contains(rt.path, "{name}")) && strings.Contains(rt.path, "{"+part.name+"}") {
 				op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewPathParameter(part.name).
 					WithDescription(part.doc + " Another shape gets 404.").
 					WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}, Pattern: credentials.NamePart})})

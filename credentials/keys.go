@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 )
 
 // The keys a vendor's API takes, by their names: each is a harness's
@@ -34,10 +35,37 @@ var KeyNames = []string{AccessOpenRouter, KeyAnthropic, KeyOpenAI, KeyGemini, Ke
 // ModelKind is the kind of a model key's secret: model/<name>.
 const ModelKind = "model"
 
-// ModelKey is the secret of the model key named name (KeyNames), such as
-// model/anthropic.
+// extraKeysMu and extraKeys are the model key names control added for its own
+// named providers (a provider's key is the secret model/<name>, and the name
+// is not one of KeyNames). They are injected by control (cmd, from its
+// settings) and read by ModelKey; the reserved names of KeyNames stay keys
+// and can never be provider names, so one name is one thing.
+var (
+	extraKeysMu sync.RWMutex
+	extraKeys   []string
+)
+
+// SetExtraModelKeys makes model/<name> a key name for each name in extra, in
+// place of the ones set before: the names control's providers have. Nil or
+// empty clears them, which is what a store with no provider does. It is safe
+// to call at once from many goroutines, and ModelKey reads it under a lock.
+func SetExtraModelKeys(extra []string) {
+	extraKeysMu.Lock()
+	extraKeys = append([]string(nil), extra...)
+	extraKeysMu.Unlock()
+}
+
+// extraKeyNames is a copy of the injected key names.
+func extraKeyNames() []string {
+	extraKeysMu.RLock()
+	defer extraKeysMu.RUnlock()
+	return append([]string(nil), extraKeys...)
+}
+
+// ModelKey is the secret of the model key named name (KeyNames and the names
+// control injected for its providers), such as model/anthropic.
 func ModelKey(name string) (Name, error) {
-	if !slices.Contains(KeyNames, name) {
+	if !slices.Contains(KeyNames, name) && !slices.Contains(extraKeyNames(), name) {
 		return Name{}, errors.New("credentials: no model key has this name")
 	}
 	return NameOf(ModelKind, name)

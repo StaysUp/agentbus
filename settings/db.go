@@ -210,6 +210,10 @@ type state struct {
 	version int64
 	overlay flat
 	created time.Time
+	// providers are the person's custom providers, read with the rest (the
+	// settings table, provider.<name> rows), so a snapshot holds them with
+	// the version it names.
+	providers []namedProvider
 }
 
 // querier is a *sql.DB or a *sql.Tx.
@@ -260,6 +264,13 @@ func readState(q querier) (state, error) {
 			s.overlay = nil // read as broken by policyOf
 		}
 	}
+	// The providers, one read with the rest: a snapshot holds them with the
+	// version it names, and a change to them moves that version.
+	eps, err := readProviders(q)
+	if err != nil {
+		return s, err
+	}
+	s.providers = eps
 	return s, nil
 }
 
@@ -319,6 +330,10 @@ func (d *DB) Snapshot() (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	out.HistoryBudget = out.Policy.HistoryBudget()
+	out.Providers = make([]Provider, 0, len(s.providers))
+	for _, e := range s.providers {
+		out.Providers = append(out.Providers, Provider{Name: e.name, Label: e.Label, URL: e.URL, Models: e.Models})
+	}
 	return out, nil
 }
 

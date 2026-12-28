@@ -163,6 +163,50 @@ func TestRelayedRefusalIsRecorded(t *testing.T) {
 	}
 }
 
+// A relayed call on an optional upstream with no key goes to the vendor with
+// no credential at all, even when the caller sent a stand-in (Custom provider).
+func TestRelayedCallWithoutCredential(t *testing.T) {
+	var seen http.Header
+	called := false
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		seen = r.Header.Clone()
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"id":"m","type":"message","role":"assistant","model":"m","content":[],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+	}))
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+	mem := &event.Memory{}
+	g := New(u, anthropic.Adapter{}, mem)
+	defer g.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g.ServeRelayed(w, r, Relayed{Session: "s1", Turn: "t_1", Path: "/v1/messages", NoCredential: true})
+	}))
+	defer srv.Close()
+	req, _ := http.NewRequest("POST", srv.URL+"/relay/anthropic/v1/messages", strings.NewReader(okRequest))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer abr_placeholder")
+	req.Header.Set("X-Api-Key", "abr_placeholder")
+	req.Header.Set("X-Goog-Api-Key", "abr_placeholder")
+	resp, err := rawClient().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !called {
+		t.Fatalf("answer %d, vendor called %t", resp.StatusCode, called)
+	}
+	for _, h := range []string{"Authorization", "X-Api-Key", "X-Goog-Api-Key"} {
+		if v := seen.Get(h); v != "" {
+			t.Fatalf("the vendor got %s %q", h, v)
+		}
+	}
+	if !g.Settle("s1", "t_1", 2*time.Second) {
+		t.Fatal("the turn did not settle")
+	}
+}
+
 // A vendor control cannot reach: the cause goes to the service log, with the
 // turn and no credential; the runner gets a 502 that says it plainly; the
 // call is recorded as failed.

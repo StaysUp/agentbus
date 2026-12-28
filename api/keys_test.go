@@ -1747,6 +1747,8 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		"POST /api/v0/keys":                    {path: "/api/v0/keys", body: `{"name":"created-live"}`},
 		"PUT /api/v0/secrets/{kind}/{name}":    {path: "/api/v0/secrets/model/anthropic", body: `{"value":"FAKE-secret-value-0123456789"}`, hdrs: map[string]string{"If-Match": "*"}},
 		"DELETE /api/v0/secrets/{kind}/{name}": {path: "/api/v0/secrets/model/openai", hdrs: map[string]string{"If-Match": "*"}},
+		"PUT /api/v0/providers/{name}":         {path: "/api/v0/providers/test_provider", body: `{"label":"Test provider","url":"http://127.0.0.1:1"}`},
+		"DELETE /api/v0/providers/{name}":      {path: "/api/v0/providers/test_provider"},
 		"DELETE /api/v0/keys/{id}":             {path: "/api/v0/keys/" + spareKey.ID},
 		"PATCH /api/v0/keys/{id}":              {path: "/api/v0/keys/" + patchKey.ID, body: `{"version":1,"policy":{"allow":[{"action":"read"}]}}`},
 		"POST /api/v0/updates":                 {path: "/api/v0/updates", turnToken: true},

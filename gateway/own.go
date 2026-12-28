@@ -97,7 +97,7 @@ func (t vendorGuard) RoundTrip(req *http.Request) (*http.Response, error) {
 	// without it, so it is not asked for here.
 	rl := relayedOf(ctx)
 	sends := rl != nil && rl.Send != nil
-	needs := ok && !ex.call.NoCredential && !sends && (own || rl != nil || credOf(ctx) != nil)
+	needs := ok && !ex.call.NoCredential && !(rl != nil && rl.NoCredential) && !sends && (own || rl != nil || credOf(ctx) != nil)
 	if why := vendorRefused(out, needs); why != "" {
 		if req.Body != nil {
 			_ = req.Body.Close()

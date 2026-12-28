@@ -26,6 +26,12 @@ type RunnerSettings struct {
 	PermissionsVersion Version `json:"permissions_version" doc:"The version of permissions: it changes whenever one of its values does."`
 	SettingsVersion    int64   `json:"settings_version" doc:"The settings version these were read at: it moves up by one with every change of the settings. A turn records it on its turn.started. 0 from a server before 0.5."`
 	Budget             float64 `json:"budget,omitempty" doc:"The history budget own replay keeps a turn's history within, a share of the model's window: the policy's context.history_budget, sent on its own too so a runner older than 0.6.11 reads it. Absent from a server before 0.6.7: the runner takes the default, 0.4."`
+	// Providers are the server's custom OpenAI-compatible providers, by name:
+	// the access kinds a runner's agents can use besides the built-in ones.
+	// A runner injects them as its own providers before the turn it runs, so
+	// the child reaches one through the service's relay. Absent from a
+	// server before this: none.
+	Providers []Provider `json:"providers,omitempty" doc:"The server's custom providers, each its name, label, base URL and the models it last offered. A runner reads them and uses them as access kinds; it holds no key."`
 }
 
 // Remote reads the server's settings.
