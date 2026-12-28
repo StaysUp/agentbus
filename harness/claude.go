@@ -142,9 +142,13 @@ func (claude) Info() Info {
 		// 2026-12-21): a background command held its turn open for 36
 		// minutes (2026-12-12) and again on 2026-12-21 (claudeReplacements).
 		Replacements: slices.Clone(claudeReplacements),
-		// Its own subagents are off on every turn, in every mode (his call,
-		// 2026-12-02): AgentBus is how agents ask agents (Args).
-		AlwaysOff: []Off{{Name: "subagents", Kept: true, Note: "Claude Code's own subagents are off, in every mode."}},
+		// Off on every turn, in every mode (Args): its own subagents (his
+		// call, 2026-12-02: AgentBus is how agents ask agents), and Claude in
+		// Chrome (--no-chrome).
+		AlwaysOff: []Off{
+			{Name: "subagents", Kept: true, Note: "Claude Code's own subagents are off, in every mode."},
+			{Name: "Claude in Chrome", Kept: true, Note: "Claude in Chrome is off, in every mode."},
+		},
 		// claude 2.1.333 (claude auth --help, 2026-12-03). On macOS it keeps
 		// its login in the Keychain item "Claude Code-credentials" (one item
 		// per CLAUDE_CONFIG_DIR besides, so an own-login turn sets none of

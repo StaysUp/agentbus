@@ -20,6 +20,9 @@ func offSwitches(t *testing.T, h Harness, turn Turn) []string {
 				out = append(out, n)
 			}
 		}
+		if slices.Contains(a, "--no-chrome") {
+			out = append(out, "--no-chrome")
+		}
 	case "codex":
 		for i, s := range a {
 			if (s == "--disable" || s == "-c" && strings.HasPrefix(a[min(i+1, len(a)-1)], "agents.")) && i+1 < len(a) {
@@ -43,7 +46,7 @@ func offSwitches(t *testing.T, h Harness, turn Turn) []string {
 // one it cannot keep is what its turns record (Unkept).
 func TestAlwaysOffEveryMode(t *testing.T) {
 	want := map[string][]string{
-		"claude":   {"Task", "Agent", "Workflow"},
+		"claude":   {"Task", "Agent", "Workflow", "--no-chrome"},
 		"codex":    {"apps", "plugins", "agents.enabled=false", "multi_agent", "multi_agent_v2"},
 		"opencode": {"task=deny"},
 	}

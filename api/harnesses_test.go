@@ -64,6 +64,13 @@ func TestHarnessesListAlwaysOff(t *testing.T) {
 	if !apps {
 		t.Errorf("codex: %+v, want its ChatGPT apps and plugins", got["codex"])
 	}
+	chrome := false
+	for _, o := range got["claude"] {
+		chrome = chrome || (o.What == "Claude in Chrome" && o.Can)
+	}
+	if !chrome {
+		t.Errorf("claude: %+v, want Claude in Chrome", got["claude"])
+	}
 	for _, n := range []string{"claude", "codex", "opencode"} {
 		if a := got[n]; len(a) == 0 || a[0].What != "subagents" || !a[0].Can {
 			t.Errorf("%s: %+v, want its own subagents off", n, a)

@@ -143,6 +143,34 @@ func TestAgentText(t *testing.T) {
 	}
 }
 
+func TestAlwaysOffText(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want string
+	}{
+		{
+			name: "claude",
+			want: "Claude Code's own subagents are off, in every mode. Claude in Chrome is off, in every mode.",
+		},
+		{
+			name: "codex",
+			want: "Codex's own subagents are off, in every mode. Codex's ChatGPT apps and plugins are off, in every mode.",
+		},
+		{
+			name: "agy",
+			want: "",
+		},
+		{
+			name: "shell",
+			want: "",
+		},
+	} {
+		if got := alwaysOffText(hn(tc.name).Info()); got != tc.want {
+			t.Errorf("%s: alwaysOffText = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestTurnEnv(t *testing.T) {
 	parent := []string{"A=1", "AGENTBUS_TOKEN=main", "AGENTBUS_URL=x", "AGENTBUS_ASKED_BY_SESSION=old",
 		"AGENTBUS_ASKED_BY_TURN=old", "AGENTBUS_HOME=/data", "AGENTBUS_VERSION=0.6.12",

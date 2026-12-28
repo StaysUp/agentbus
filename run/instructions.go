@@ -13,6 +13,8 @@ package run
 
 import (
 	"strings"
+
+	"github.com/staysup/agentbus/harness"
 )
 
 // agentText is what a turn is told of its saved agent: its name, and its
@@ -68,6 +70,20 @@ Work you hand to others comes back as a later turn: don't wait for it.`
 // server. Such a turn cannot
 // reach AgentBus at all: an agent reaches it through tools only.
 const noToolsText = `This turn has no AgentBus tools, so it cannot reach AgentBus: it cannot ask other agents or read the record.`
+
+// alwaysOffText is what a harness keeps off on every turn, in every mode:
+// the Note of each Info.AlwaysOff entry with Kept true, joined with a single
+// space, or "" when none. Fixed per harness and identical on every turn of a
+// session, so own replay and the prompt cache keep working.
+func alwaysOffText(info harness.Info) string {
+	var parts []string
+	for _, o := range info.AlwaysOff {
+		if o.Kept && o.Note != "" {
+			parts = append(parts, o.Note)
+		}
+	}
+	return strings.Join(parts, " ")
+}
 
 // ToolServerInstructions is the tool server's own instructions (POST
 // /api/v0/mcp, initialize), which a harness may show its model. It describes
