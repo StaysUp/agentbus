@@ -210,7 +210,7 @@ func textsOf(m map[string]any, field string) (how, short, link string, r *Refusa
 		// A screen opens it as it is, so it is a web page and nothing else.
 		u, err := url.Parse(link)
 		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || strings.ContainsFunc(link, notInLink) || len(link) > MaxURL {
-			return "", "", "", refuse(field+".url", "must be an https address in plain ASCII, with no name or password in it, at most %d bytes", MaxURL)
+			return "", "", "", refuse(field+".url", "must be an https address in plain ASCII, with no quote, angle bracket or backslash and no name or password in it, at most %d bytes", MaxURL)
 		}
 	}
 	return how, short, link, nil
@@ -219,7 +219,7 @@ func textsOf(m map[string]any, field string) (how, short, link string, r *Refusa
 // notInLink is any rune but the visible ASCII ones, which keeps out a host that
 // only looks like another, and the quotes and brackets that could end the
 // markup a link is written into.
-func notInLink(r rune) bool { return r <= ' ' || r > '~' || strings.ContainsRune("\"<>`\\", r) }
+func notInLink(r rune) bool { return r <= ' ' || r > '~' || strings.ContainsRune("\"'<>`\\", r) }
 
 // needText is m's text k, of the need at field: a person reads it as it is.
 func needText(m map[string]any, field, k string) (string, *Refusal) {

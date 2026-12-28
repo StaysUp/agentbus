@@ -4,25 +4,24 @@ package api
 // authorized): a key's chain (its lines and those of every key above it), or
 // a turn's (the chain of the key it acts with, as it was when the turn
 // started). Every route names its action (route.op), the type of object it
-// acts on (route.res) and where it acts (route.at). The door (allow) asks
-// policy.Decide whether the action may happen on the object the path names,
-// and the grant's reach whether it holds the place. No route branches on what
-// kind of token it was sent, and nothing but Decide says what a grant may do
-// (DESIGN_policy.md, section 5). A route whose body names the object asks
-// Decide again in its handler, about it (caller.decide); a list asks about
-// each item (caller.keeps). A thing inside a session (a turn, its events, an
-// on, a held call) is asked once, on its session.
+// acts on (route.res) and where the door finds its session (route.at). The
+// door (allow) asks policy.Decide whether the action may happen on the object
+// the path names. No route branches on what kind of token it was sent, and
+// nothing but Decide says what a grant may do (DESIGN_policy.md, section 5).
+// A route whose body names the object asks Decide again in its handler, about
+// it (caller.decide); a list asks about each item (caller.keeps). A thing
+// inside a session (a turn, its events, an on) is asked once, on its session.
 //
 // Every refusal by Decide is answered with one 403 shape and recorded once as
 // action.refused (refuse).
 //
-// Where a turn reaches is still its mode's until 0.7.4 (agentLimits): a
-// Direct turn reaches every workspace, a Copy or Sandbox turn its own
-// workspace and the workspaces its session made, and never applies. A turn
-// is also held to the owner's command and tool rules and the cost cap, by
-// the rules it took when it started (rulesOf), the same rules its commands
-// and tools are held to at the gateway, so a change of the permissions
-// applies from the turn after (O2.4).
+// A call through an integration is one action, use, on Integration::<name>, at
+// the level of the call's kind (integrations.go, useOf).
+//
+// A turn's mode says one thing: its edits land in a copy, or in place. A turn
+// whose edits land in a copy puts work only in the copies that are its own
+// (worksIn), and has the folders of its own workspace, no more of the machine
+// (agentLimits.machines). That goes with the modes, in 0.7.9.
 
 import (
 	"context"
@@ -31,29 +30,23 @@ import (
 	"strings"
 
 	"github.com/staysup/agentbus/event"
-	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
-	"github.com/staysup/agentbus/settings"
 )
 
-// Where a route acts (route.at), so the door can ask the grant about it.
+// Where the door finds the session a route acts in (route.at).
 const (
-	// atControl: control's state as a whole, every workspace, such as the
-	// list of all sessions, the event stream, the approvals or the settings.
-	// The zero value, so a new route is for a grant of every workspace until
-	// it says where it acts.
-	atControl = iota
-	// atNothing: no workspace's data, such as the saved agents.
-	atNothing
+	// atNone: nowhere in the path or the query. The route is of no session, or
+	// its handler finds each one in the body, the record or a list.
+	atNone = iota
 	// atSession: {id} is a session.
 	atSession
 	// atSessionQuery: the session query names the session. Absent, the
-	// request is on every session, and a grant that does not reach every
-	// workspace is narrowed to its own session: the query is set to it.
+	// request is on every session, and the handler leaves out each item of
+	// one the caller may not read.
 	atSessionQuery
 	// atTurn: {id} is a turn, of the session query's session when sent, else
 	// of the turn's newest.
@@ -62,27 +55,16 @@ const (
 	atJob
 	// atWorkspace: {id} is a workspace.
 	atWorkspace
-	// atBody: the body names the place, and the handler asks the grant's
-	// reach, and Decide about the resource the body names: start a turn,
-	// ons, the files, the tool list, a new session or workspace.
-	atBody
-	// atList: a list of many workspaces' items, such as the sessions. The
-	// handler keeps each item the grant's policy lets it read and its reach
-	// holds (caller.keeps).
-	atList
 )
 
 // callerKey carries a request's caller from the door to its handler.
 type callerKey struct{}
 
 // caller is a request's grant as the door resolved it, with the limits it
-// carries and the rules it is held to.
+// carries.
 type caller struct {
 	run.Grant
 	limits limits
-	// rules are the permissions the grant's turn took at its start; the
-	// defaults for a grant no rule holds (the owner's own token).
-	rules settings.Policy
 }
 
 // callerOf is r's caller. A request the door did not pass holds no grant: it
@@ -91,7 +73,7 @@ func callerOf(r *http.Request) *caller {
 	if c, ok := r.Context().Value(callerKey{}).(*caller); ok {
 		return c
 	}
-	return &caller{limits: noLimits{}, rules: settings.DefaultPolicy()}
+	return &caller{limits: noLimits{}}
 }
 
 // actor is who acts through c, as the record names it: the agent's turn, or
@@ -114,37 +96,11 @@ func (c *caller) origin() *event.Origin {
 	return &event.Origin{Kind: event.OriginAsked, Session: c.Session, Turn: c.Turn}
 }
 
-// everywhere says c's reach holds every workspace, so a list needs no
-// filter by place (its policy still decides each item: keeps).
-func (c *caller) everywhere() bool {
-	every, err := c.May("", run.Everywhere)
-	return err == nil && every
-}
-
-// reaches says c's reach holds w, for a list's filter: an item a reach does
-// not hold is left out. A reach that refuses with its own words (a switch
-// that is off) only leaves the item out.
-func (c *caller) reaches(w run.Where) (bool, error) {
-	ok, err := c.May("", w)
-	var why *refusal
-	if errors.As(err, &why) {
-		return false, nil
-	}
-	return ok, err
-}
-
 // keeps says a list keeps an item: c's policy lets it do action (the list's
-// op) on the object on, the item (policy.Named), and c's reach holds w
-// (Nowhere for an item of no place). An item left out is not recorded as a
-// refusal: the list was allowed, and shows what it may.
-func (c *caller) keeps(action, on string, w run.Where) (bool, error) {
-	if !c.Decide(policy.Ask{Action: action, On: on}).Allow {
-		return false, nil
-	}
-	if w.None() || c.everywhere() {
-		return true, nil
-	}
-	return c.reaches(w)
+// op) on the object on, the item (policy.Named). An item left out is not
+// recorded as a refusal: the list was allowed, and shows what it may.
+func (c *caller) keeps(action, on string) bool {
+	return c.Decide(policy.Ask{Action: action, On: on}).Allow
 }
 
 // decide asks policy.Decide whether c may do action on the object on ("" for
@@ -181,7 +137,7 @@ func (c *caller) decideIn(a *API, w http.ResponseWriter, action, session string)
 // keepsIn says a list or a stream keeps an item of session, or of none. An
 // item left out is not recorded as a refusal.
 func (c *caller) keepsIn(action, session string) bool {
-	return c.Decide(policy.Ask{Action: action, On: inSessionOn(session)}).Allow
+	return c.keeps(action, inSessionOn(session))
 }
 
 // The sides of a refusal: whose act was refused.
@@ -198,7 +154,7 @@ const (
 // but for one like it within a minute (refusalCounts). The line is the policy's own words and the object a name the route
 // checked: neither quotes a header, and no secret is in either.
 func (a *API) refuse(w http.ResponseWriter, c *caller, ask policy.Ask, d policy.Decision) {
-	a.recordRefusal(c, ask, d)
+	a.recordRefusal(c, ask, d, "")
 	writeJSON(w, http.StatusForbidden, a.refusalOf(c, ask, d))
 }
 
@@ -206,7 +162,8 @@ func (a *API) refuse(w http.ResponseWriter, c *caller, ask policy.Ask, d policy.
 func (a *API) refusalOf(c *caller, ask policy.Ask, d policy.Decision) Error {
 	what := ask.Action
 	if what == policy.Use {
-		what = ask.Level.String()
+		_, name, _ := strings.Cut(ask.On, "::")
+		what = "use " + name + " at level " + ask.Level.String()
 	}
 	why := d.Rule
 	switch {
@@ -244,68 +201,47 @@ func (a *API) calls(c *caller) string {
 
 // recordRefusal records a refusal by policy.Decide as action.refused, for
 // refuse, and for a route that answers without the refused part, such as a
-// models list asked to refresh that serves what is kept.
-func (a *API) recordRefusal(c *caller, ask policy.Ask, d policy.Decision) {
+// models list asked to refresh that serves what is kept. tool is the call of a use,
+// such as github_git_push, or "".
+func (a *API) recordRefusal(c *caller, ask policy.Ask, d policy.Decision, tool string) {
 	if a.cfg.Store == nil {
 		return
 	}
 	r := a.refusalOf(c, ask, d)
-	who := c.Turn
+	who, kind := c.Turn, ""
 	if who == "" {
 		who = c.KeyID
 	}
+	if ask.Action == policy.Use {
+		kind = "tool:" + ask.Level.String()
+	}
 	a.refused.note(a.cfg.Now(), func(left int) error {
-		return a.recordChanged(event.Event{Kind: event.ActionRefused, Action: r.Action, Resource: r.On, Rule: r.Rule, PolicySide: r.Side, PolicyChain: r.Chain, Repeats: left, By: jobs.EventBy(c.actor())},
+		return a.recordChanged(event.Event{Kind: event.ActionRefused, Action: r.Action, Resource: r.On, Rule: r.Rule, PolicySide: r.Side, PolicyChain: r.Chain, ToolName: tool, IntegrationKind: kind, Repeats: left, By: jobs.EventBy(c.actor())},
 			"action.refused action=%s", ask.Action)
-	}, who, r.Action, r.On, r.Rule)
-}
-
-// toolRules are c's allow, ask and forbid lists, as the tool gate reads them.
-func (c *caller) toolRules() gateway.Rules {
-	return gateway.Rules{Allow: c.rules.Allow, Ask: c.rules.Ask, Forbid: c.rules.Forbid}
+	}, who, r.Action, r.On, r.Rule, tool, kind)
 }
 
 // lists says a tool on rt is in the list c sees: a route c's policy may
 // call on some resource (askOf with no place known: every item of its
-// type) and whose place c's reach may hold. Only discovery: the route
-// decides each call.
+// type). Only discovery: the route decides each call.
 func (c *caller) lists(rt *route) bool {
-	if c.limits.route(rt, c.rules) != "" {
-		return false
-	}
 	res := ""
 	if rt.res != "" {
 		res = policy.Every(rt.res)
 	}
-	if !c.Decide(policy.Ask{Action: rt.asks(), On: res}).Allow {
-		return false
-	}
-	if rt.op == "applyWorkspace" && !c.appliesAnywhere() {
-		return false
-	}
-	if c.everywhere() {
-		return true
-	}
-	return rt.at != atControl
+	return c.keeps(rt.asks(), res)
 }
 
-// limits are the limits a mode sets on whoever acts with a grant, beyond what
-// its policy decides: its reach, and what a request's body may ask of it.
+// limits are what a turn's request is held to beyond its key's lines: its
+// place in its request tree, and where its edits land. None is an action a
+// line could name: what the caller may do is policy.Decide's.
 type limits interface {
-	run.Reach
-	// route says why the grant may not call rt at all under rules, or "".
-	route(rt *route, rules settings.Policy) string
-	// gated says the grant's tool calls are held to its rules (toolgate.go).
-	gated() bool
 	// ask checks a POST /api/v0/turns body, and gives the links of the job
 	// it makes. ok false has answered.
-	ask(a *API, w http.ResponseWriter, rules settings.Policy, body *TurnRequest) (links queue.Links, ok bool)
+	ask(a *API, w http.ResponseWriter, body *TurnRequest) (links queue.Links, ok bool)
 	// watch checks a POST /api/v0/ons body, and gives the session the
-	// replies go to, who made the on, and whether its deliveries are held to
-	// the caller's caps. ok false has answered.
-	watch(a *API, w http.ResponseWriter, body *OnRequest) (to string, maker queue.Maker, held bool, ok bool)
-	// removeOn checks the grant may remove on id. ok false has answered.
-	removeOn(a *API, w http.ResponseWriter, id string) bool
+	// replies go to and who made the on. ok false has answered.
+	watch(a *API, w http.ResponseWriter, body *OnRequest) (to string, maker queue.Maker, ok bool)
 	// machines is the machine reach of the grant, for what is a machine's
 	// rather than a workspace's (its folders, its home): every machine, one
 	// machine (a Direct session's), or only the folders of its own workspace
@@ -321,176 +257,56 @@ type limits interface {
 // noLimits are the owner's own: none.
 type noLimits struct{}
 
-func (noLimits) Holds(string, run.Where) (bool, error) { return true, nil }
-func (noLimits) route(*route, settings.Policy) string  { return "" }
-func (noLimits) gated() bool                           { return false }
-func (noLimits) ask(*API, http.ResponseWriter, settings.Policy, *TurnRequest) (queue.Links, bool) {
+func (noLimits) ask(*API, http.ResponseWriter, *TurnRequest) (queue.Links, bool) {
 	return queue.Links{}, true
 }
-func (noLimits) watch(_ *API, w http.ResponseWriter, body *OnRequest) (string, queue.Maker, bool, bool) {
+func (noLimits) watch(_ *API, w http.ResponseWriter, body *OnRequest) (string, queue.Maker, bool) {
 	if body.Session == "" {
 		writeError(w, http.StatusBadRequest, "session is required: where to deliver the replies")
-		return "", queue.Maker{}, false, false
+		return "", queue.Maker{}, false
 	}
-	return body.Session, queue.Maker{}, false, true
+	return body.Session, queue.Maker{}, true
 }
-func (noLimits) removeOn(*API, http.ResponseWriter, string) bool { return true }
-func (noLimits) machines(*API) (machineReach, error)             { return machineReach{every: true}, nil }
+func (noLimits) machines(*API) (machineReach, error) { return machineReach{every: true}, nil }
 func (noLimits) makes(*API, http.ResponseWriter, *WorkspaceRequest) bool {
 	return true
 }
 func (noLimits) home(*API, http.ResponseWriter) (ids.WorkspaceID, bool) { return "", true }
 
-// folder is the whole disk: the owner's file routes name any path, under no
-// rule.
-func (noLimits) folder(*API, http.ResponseWriter, *http.Request, string, string) (string, bool, *gateway.Rules, bool) {
-	return "/", false, nil, true
-}
-
-// agentLimits are an agent turn's: the limits of tokens.go, read under the
-// rules the turn took at its start.
+// agentLimits are an agent turn's: the limits of tokens.go.
 type agentLimits struct {
-	a     *API
-	g     run.Grant
-	rules settings.Policy
+	a *API
+	g run.Grant
 }
 
-// Holds is the agent's reach (limit 1), the same for every class. A session
-// is in it when it is the agent's own or its workspace is (inAuthority). A
-// workspace is in it when it is in the agent's authority (readsWorkspace): for
-// a Copy or Sandbox turn its own workspace and those its session made, for a
-// Direct turn every workspace, as for the person. Applying one also takes
-// mayApply.
-func (l agentLimits) Holds(op string, w run.Where) (bool, error) {
-	switch {
-	case w.Every():
-		// A Direct turn reaches every workspace, as the person does. An
-		// apply is decided per workspace, where the Agents may apply switch
-		// is read (mayApply).
-		return l.g.Direct() && op != "applyWorkspace", nil
-	case w.Workspace != "":
-		in, err := l.a.readsWorkspace(l.g, w.Workspace)
-		if err != nil || !in {
-			return false, err
-		}
-		if op == "applyWorkspace" {
-			own, err := l.a.ownWorkspace(l.g, string(w.Workspace))
-			if err != nil {
-				return false, err
-			}
-			if why := mayApply(l.g, l.rules, own); why != "" {
-				return false, refused(why)
-			}
-		}
-		return true, nil
-	}
-	return l.a.inAuthority(l.g, w.Session)
-}
-
-// turnApplyWalled is the refusal of an apply to a Copy or Sandbox turn.
-const turnApplyWalled = "a Copy or Sandbox turn never applies: its work reaches the folder when you, or a Direct agent, apply it"
-
-// mayApply says whether g may apply a workspace that stands to it as own
-// (ownWorkspace), under rules, the rules g's turn took: "" when it may, else
-// why not, in fixed wording. The rule is settings.MayApply: its mode decides. The
-// owner's own token always may.
-func mayApply(g run.Grant, rules settings.Policy, own int) string {
-	switch {
-	case g.Turn == "" || settings.MayApply(g.Policy.Mode, rules, own == madeBySession):
-		return ""
-	case !g.Direct():
-		return turnApplyWalled
-	}
-	return turnSwitchedOff("apply a workspace's changes", "Agents may apply")
-}
-
-// appliesAnywhere says c may apply some workspace's changes, for its tool
-// list: as mayApply says of a workspace its session made.
-func (c *caller) appliesAnywhere() bool { return mayApply(c.Grant, c.rules, madeBySession) == "" }
-
-func (agentLimits) route(rt *route, rules settings.Policy) string {
-	if rt.toolsSwitch {
-		if dec, _ := gateway.DecideTool(gateway.Rules{Allow: rules.Allow, Ask: rules.Ask, Forbid: rules.Forbid}, "tool:*"); dec == gateway.Refuse {
-			return turnSwitchedOff("use the agentbus MCP tools", "AgentBus tools")
-		}
-	}
-	return ""
-}
-func (agentLimits) gated() bool { return true }
-
-func (l agentLimits) ask(a *API, w http.ResponseWriter, rules settings.Policy, body *TurnRequest) (queue.Links, bool) {
+func (l agentLimits) ask(a *API, w http.ResponseWriter, body *TurnRequest) (queue.Links, bool) {
 	return a.askChecks(w, l.g, body)
 }
 
-// inReach says session s is in the agent's reach, and has answered when it is
-// not.
-func (l agentLimits) inReach(w http.ResponseWriter, s string) bool {
-	ok, err := l.a.inAuthority(l.g, s)
-	switch {
-	case err != nil:
-		l.a.internal(w)
-	case !ok:
-		writeError(w, http.StatusForbidden, turnSessionRefused)
-	}
-	return err == nil && ok
-}
-
-// watch: an agent may watch a session in its reach (limit 1), its own too,
-// and have the replies delivered to a session in its reach, its own when the
-// body names none. Registering it is free; each turn it delivers is held to
-// its caps as work its turn asked for (queue/asked.go, deliverResult).
-func (l agentLimits) watch(a *API, w http.ResponseWriter, body *OnRequest) (string, queue.Maker, bool, bool) {
+// watch: an agent may watch any session its key lets it, and have the replies
+// delivered to its own when the body names none. A delivered reply starts a
+// turn there, so the session it goes to is held as any work it sends is
+// (worksInSession). Registering it is free; each turn it delivers is work its
+// turn asked for (queue/asked.go, deliverResult).
+func (l agentLimits) watch(a *API, w http.ResponseWriter, body *OnRequest) (string, queue.Maker, bool) {
 	to := body.Session
 	if to == "" {
 		to = l.g.Session
 	}
-	if !l.inReach(w, body.Filter.Session) || !l.inReach(w, to) {
-		return "", queue.Maker{}, false, false
-	}
-	return to, queue.Maker{Session: l.g.Session, Turn: l.g.Turn}, true, true
-}
-
-// removeOn: an agent removes an on its own turn made, or one that delivers to
-// a session in its reach (agentOn).
-func (l agentLimits) removeOn(a *API, w http.ResponseWriter, id string) bool {
-	on, err := a.cfg.Queue.GetOn(queue.DefaultTeam, id)
-	switch {
-	case errors.Is(err, queue.ErrNotFound):
-		writeError(w, http.StatusNotFound, noOn)
-		return false
-	case err != nil:
-		a.internal(w)
-		return false
-	}
-	in, err := a.agentOn(l.g, on)
+	in, err := a.worksInSession(l.g, to)
 	switch {
 	case err != nil:
 		a.internal(w)
-		return false
 	case !in:
-		writeError(w, http.StatusForbidden, turnOnRemoveRefused)
-		return false
+		writeError(w, http.StatusForbidden, turnDeliverRefused)
 	}
-	return true
+	return to, queue.Maker{Session: l.g.Session, Turn: l.g.Turn}, err == nil && in
 }
 
-// agentOn says on is an agent's with grant g, to list and to remove: a turn's
-// on that g's own turn registered, or one that delivers to a session in g's
-// reach. An on over the record is control's own (the built-in put-away): no
-// agent's.
-func (a *API) agentOn(g run.Grant, on queue.On) (bool, error) {
-	if !queue.Delivers(on.Event) {
-		return false, nil
-	}
-	if on.Maker.Turn == g.Turn && on.Maker.Session == g.Session {
-		return true, nil
-	}
-	return a.inAuthority(g, on.Session)
-}
-
-// machines: a Direct turn reaches every machine, as the person does; a Copy
-// or Sandbox turn reaches the folders of its own workspace only, never the
-// machine's home.
+// machines: a turn that works in the folder as it is has every machine, as the
+// person does. One whose edits land in a copy has the folders of its own
+// workspace only, never the machine's home: a runner looks at a disk with no
+// box, so this is what keeps the box's folders the turn's own there too.
 func (l agentLimits) machines(a *API) (machineReach, error) {
 	if l.g.Direct() {
 		return machineReach{every: true}, nil
@@ -558,61 +374,30 @@ func (l agentLimits) home(a *API, w http.ResponseWriter) (ids.WorkspaceID, bool)
 	return ws, true
 }
 
-// refusal is a place a reach refuses with its own words, such as a switch
-// that is off.
-type refusal struct{ msg string }
-
-func (e *refusal) Error() string { return e.msg }
-
-func refused(msg string) error { return &refusal{msg} }
-
-// callerFor is the caller grant g makes: its limits, and the rules it is held
-// to. An agent turn's reach is its limits, worked out here, once per request,
-// from the record and the rules its turn took: ForTurn leaves it to the door,
-// so a grant with no reach gets an agent's limits. A key's grant, which
-// reaches every workspace, has none. err is why the rules cannot be used.
-func (a *API) callerFor(g run.Grant) (*caller, error) {
-	c := &caller{Grant: g, rules: settings.DefaultPolicy(), limits: noLimits{}}
-	switch {
-
-	case g.Reach == nil:
-		p, err := a.rulesOf(g)
-		if err != nil {
-			return nil, err
-		}
-		lim := agentLimits{a: a, g: g, rules: p}
-		c.rules, c.limits, c.Reach = p, lim, lim
+// callerFor is the caller grant g makes, with its limits: none for an API key's,
+// and an agent's for any other.
+func (a *API) callerFor(g run.Grant) *caller {
+	if g.KeyID != "" {
+		return &caller{Grant: g, limits: noLimits{}}
 	}
-	return c, nil
+	return &caller{Grant: g, limits: agentLimits{a: a, g: g}}
 }
 
 // allow is the one door: it asks policy.Decide whether r's grant may do rt's
-// action on the object r names (askOf), and the grant's reach whether
-// it holds the place rt acts in, and says why not. A grant that reaches every
-// workspace needs no place. The request it returns carries the caller, for
-// the handler. It may set the session query to the caller's own
-// (atSessionQuery).
+// action on the object r names (askOf), and says why not. For a route that
+// changes what a copy holds (route.edits) it then asks whether the caller's
+// edits may land there (worksIn). The request it returns carries the caller,
+// for the handler.
 func (a *API) allow(w http.ResponseWriter, r *http.Request, rt *route, id string, g run.Grant) (*http.Request, bool) {
-	c, err := a.callerFor(g)
-	if err != nil {
-		// A file that cannot be used refuses every turn token's request: a
-		// token never runs without the policy the person wrote.
-		writeError(w, http.StatusServiceUnavailable, turnPolicyBroken(err))
-		return nil, false
-	}
-	if msg := c.limits.route(rt, c.rules); msg != "" {
-		writeError(w, http.StatusForbidden, msg)
-		return nil, false
-	}
+	c := a.callerFor(g)
 	// The session query's shape is checked for every grant: the resource
-	// is read from it, and the place check below is skipped for a grant that
-	// reaches everywhere.
+	// is read from it.
 	if rt.at == atSessionQuery {
 		if _, _, ok := sessionQuery(w, r); !ok {
 			return nil, false
 		}
 	}
-	ask, session, ok := a.askOf(w, r, rt, id, c)
+	ask, ok := a.askOf(w, r, rt, id, c)
 	switch {
 	case !ok:
 		return nil, false
@@ -624,117 +409,10 @@ func (a *API) allow(w http.ResponseWriter, r *http.Request, rt *route, id string
 	case !c.decideAsk(a, w, ask):
 		return nil, false
 	}
-	every, err := c.May(rt.op, run.Everywhere)
-	if err != nil {
-		a.internal(w)
-		return nil, false
-	}
-	if !every && !a.within(w, r, rt, id, session, c) {
+	if rt.edits && !a.mayWorkIn(w, c, ids.WorkspaceID(id), turnEditsRefused) {
 		return nil, false
 	}
 	return r.WithContext(context.WithValue(r.Context(), callerKey{}, c)), true
-}
-
-// within finds where request r on rt acts, asks c's reach whether it holds
-// it, and says why not. session is the session of a turn route's turn, which
-// askOf found.
-func (a *API) within(w http.ResponseWriter, r *http.Request, rt *route, id, session string, c *caller) bool {
-	refuse := func(msg string) bool {
-		writeError(w, http.StatusForbidden, msg)
-		return false
-	}
-	failed := func(err error) bool {
-		if errors.Is(err, queue.ErrNotFound) {
-			writeError(w, http.StatusNotFound, noTurn)
-		} else {
-			a.internal(w)
-		}
-		return false
-	}
-	var where run.Where
-	outside := turnSessionRefused
-	switch rt.at {
-	case atControl:
-		where, outside = run.Everywhere, turnWriteRefused
-	case atNothing, atBody, atList:
-		// atBody: the handler finds the place in the body and asks c.
-		// atList: the handler leaves out what c's reach does not hold.
-		where = run.Nowhere
-	case atSession:
-		where = run.InSession(id)
-	case atSessionQuery:
-		// allow has checked the query's shape: sent, it is one session id.
-		q := r.URL.Query()
-		switch {
-		case q.Has("session"):
-			where = run.InSession(q.Get("session"))
-		case c.Session != "":
-			q.Set("session", c.Session)
-			r.URL.RawQuery = q.Encode()
-			where = run.InSession(c.Session)
-		default:
-			where = run.Everywhere
-		}
-	case atTurn:
-		where = run.InSession(session)
-	case atJob:
-		// The same reach as a read, so a child in a narrower copy cannot stop
-		// work in its parent's folders.
-		where, outside = run.InSession(session), turnStopRefused
-	case atWorkspace:
-		where = run.InWorkspace(ids.WorkspaceID(id))
-	default:
-		return refuse(turnWriteRefused)
-	}
-	ok, err := c.May(rt.op, where)
-	if err == nil && !ok {
-		ok, err = a.reviewReads(r, c, rt, id)
-	}
-	var why *refusal
-	switch {
-	case errors.As(err, &why):
-		return refuse(why.msg)
-	case err != nil:
-		return failed(err)
-	case !ok:
-		return refuse(outside)
-	}
-	return true
-}
-
-// reviewRoutes are the reads a review session's turns hold of what it
-// reviews beyond their own reach: the one turn, or the one workspace's
-// unapplied set (SessionRequest.Reviews).
-var reviewRoutes = map[string]bool{"getTurn": true, "turnDiff": true, "turnChanges": true, "turnRecord": true, "workspaceChanges": true}
-
-// reviewReads says c's turn may read id through rt because its session
-// reviews it: rt is one of reviewRoutes, and id is the turn its
-// session.created names (of that turn's own session, when the query names
-// one), or the workspace whose changes it reviews.
-func (a *API) reviewReads(r *http.Request, c *caller, rt *route, id string) (bool, error) {
-	if c.Session == "" || c.Turn == "" || rt.level != policy.Read || !reviewRoutes[rt.op] {
-		return false, nil
-	}
-	turn, ws, err := a.cfg.Store.SessionReviews(c.Session)
-	if err != nil {
-		return false, err
-	}
-	switch rt.at {
-	case atTurn:
-		if turn == "" || turn != id {
-			return false, nil
-		}
-		if q := r.URL.Query().Get("session"); q != "" {
-			s, err := a.sessionOfTurn(id, "")
-			if err != nil || s != q {
-				return false, err
-			}
-		}
-		return true, nil
-	case atWorkspace:
-		return ws != "" && ws == id, nil
-	}
-	return false, nil
 }
 
 // grantOwner is the owner id every grant names: the record's one owner.
@@ -753,27 +431,26 @@ func (rt *route) asks() string {
 	return rt.op
 }
 
-// askOf is what the door asks Decide for request r on rt, and the session rt
-// acts in: the object the path names (a session's {id}; a turn's session; a
+// askOf is what the door asks Decide for request r on rt: the object the path names (a session's {id}; a turn's session; a
 // key's {id}, with its name; an agent's {id}, by its name; the session
 // query), or every item of rt's type (policy.Every) for a list, a create or a
 // route whose body names the item, whose handler then asks about the item
 // itself; no object for a route on none. A workspace is asked by its sessions
 // (decideWorkspace), not here. A turn the record and the queue do not hold is
 // answered 404 here; ok is false once it has answered.
-func (a *API) askOf(w http.ResponseWriter, r *http.Request, rt *route, id string, c *caller) (ask policy.Ask, session string, ok bool) {
+func (a *API) askOf(w http.ResponseWriter, r *http.Request, rt *route, id string, c *caller) (ask policy.Ask, ok bool) {
 	ask.Action = rt.asks()
-	failed := func(err error) (policy.Ask, string, bool) {
+	failed := func(err error) (policy.Ask, bool) {
 		if err == nil || errors.Is(err, queue.ErrNotFound) {
 			writeError(w, http.StatusNotFound, noTurn)
 		} else {
 			a.internal(w)
 		}
-		return ask, "", false
+		return ask, false
 	}
-	in := func(session string) (policy.Ask, string, bool) {
+	in := func(session string) (policy.Ask, bool) {
 		ask.On = inSessionOn(session)
-		return ask, session, true
+		return ask, true
 	}
 	switch rt.at {
 	case atSession:
@@ -782,8 +459,8 @@ func (a *API) askOf(w http.ResponseWriter, r *http.Request, rt *route, id string
 		asked := ""
 		if q := r.URL.Query(); q.Has("session") {
 			if vs := q["session"]; len(vs) != 1 {
-				writeError(w, http.StatusForbidden, turnSessionRefused)
-				return ask, "", false
+				writeError(w, http.StatusForbidden, turnSessionTwice)
+				return ask, false
 			}
 			asked = q.Get("session")
 		}
@@ -795,7 +472,7 @@ func (a *API) askOf(w http.ResponseWriter, r *http.Request, rt *route, id string
 	case atJob:
 		if a.cfg.Queue == nil {
 			writeError(w, http.StatusNotFound, noTurns)
-			return ask, "", false
+			return ask, false
 		}
 		j, err := a.cfg.Queue.JobByTurn(queue.DefaultTeam, id)
 		if err != nil {
@@ -803,7 +480,7 @@ func (a *API) askOf(w http.ResponseWriter, r *http.Request, rt *route, id string
 		}
 		return in(string(j.Spec.Session))
 	case atWorkspace:
-		return ask, "", true
+		return ask, true
 	case atSessionQuery:
 		if q := r.URL.Query(); q.Has("session") {
 			return in(q.Get("session"))
@@ -814,8 +491,8 @@ func (a *API) askOf(w http.ResponseWriter, r *http.Request, rt *route, id string
 	case rt.fresh:
 		ask.On = policy.New(rt.res)
 	case rt.in == inBody || rt.in == inItems, id == "" || !strings.Contains(rt.path, "{id}"), rt.res == policy.Model:
-		// {id} of a route whose handler finds the session names an on or an
-		// approval, not a session.
+		// {id} of a route whose handler finds the session names an on, not a
+		// session.
 		ask.On = policy.Every(rt.res)
 	case rt.res == policy.Agent:
 		ask.On = a.agentResource(ids.AgentID(id))
@@ -826,13 +503,13 @@ func (a *API) askOf(w http.ResponseWriter, r *http.Request, rt *route, id string
 			var err error
 			if ask.On, ask.Also, err = a.keyNames(id); err != nil {
 				a.internal(w)
-				return ask, "", false
+				return ask, false
 			}
 		}
 	default:
 		ask.On = policy.Named(rt.res, id)
 	}
-	return ask, "", true
+	return ask, true
 }
 
 // keyNames are key id as a line names it: by its id, and by its name when it

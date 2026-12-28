@@ -35,9 +35,9 @@ func (n *noted) AddAgent(id string, data json.RawMessage, lines policy.Spec, c a
 	return n.Queue.AddAgent(id, data, lines, c)
 }
 
-func (n *noted) SetAgent(id string, data json.RawMessage, c agentrow.Change) error {
+func (n *noted) SetAgent(id string, data json.RawMessage, lose []policy.Rule, c agentrow.Change) error {
 	n.changes = append(n.changes, c)
-	return n.Queue.SetAgent(id, data, c)
+	return n.Queue.SetAgent(id, data, lose, c)
 }
 
 func (n *noted) RemoveAgent(id string, c agentrow.Change) error {
@@ -265,5 +265,29 @@ func TestOwnerAndDescription(t *testing.T) {
 		if ag.Owner != testOwner {
 			t.Errorf("%s owner %+v", ag.ID, ag.Owner)
 		}
+	}
+}
+
+// An agent a release before 0.7.4 saved as sandbox is a Copy agent when it is
+// read, by its id and in the list. Its stored row is left as it is.
+func TestStoredSandboxAgentIsCopy(t *testing.T) {
+	dir := t.TempDir()
+	s, n := openAt(t, dir)
+	a, err := s.Create(Fields{Name: "Boxed", Harness: Claude, Access: "subscription", Mode: policy.Copy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Mode = "sandbox"
+	row, err := json.Marshal(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := n.Queue.SetAgent(string(a.ID), row, nil, agentrow.Change{}); err != nil {
+		t.Fatal(err)
+	}
+	n.Close()
+	s, _ = openAt(t, dir)
+	if got, err := s.Get(a.ID); err != nil || got.Mode != policy.Copy || s.List()[len(s.List())-1].Mode != policy.Copy {
+		t.Fatalf("read back %+v %v, want mode copy", got, err)
 	}
 }

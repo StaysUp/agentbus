@@ -39,7 +39,7 @@ type SecretStatus struct {
 	Set      bool       `json:"set" doc:"A value is kept. Its value is never sent."`
 	Unusable bool       `json:"unusable,omitempty" doc:"A file is kept under the name but cannot be read as a secret. Set it again."`
 	SetAt    *time.Time `json:"set_at,omitempty" doc:"When it was set."`
-	SetBy    *event.By  `json:"set_by,omitempty" doc:"Who set it: the person (through a key, named) or a Direct agent's turn."`
+	SetBy    *event.By  `json:"set_by,omitempty" doc:"Who set it: the person (through a key, named) or an agent's turn."`
 	Source   string     `json:"source,omitempty" doc:"The store that keeps it: control, its own store, plain files in its data folder."`
 	Version  string     `json:"version,omitempty" doc:"The secret's version: it changes with every set. Send it quoted in If-Match to replace or remove this value."`
 }
@@ -59,7 +59,7 @@ const (
 	noSecrets = "this service keeps no secrets: it is not control"
 	// atRestDoc says plainly how control keeps a secret (his answer,
 	// 2026-12-17).
-	atRestDoc = "Control keeps each secret as a plain text file, readable by its OS user only (0600), in the secrets folder of its data folder (0700). It is not encrypted. Anyone who can read your files as you, or a backup of them, can read it. No Copy or Sandbox turn can read the data folder; a Direct turn runs as you and can. "
+	atRestDoc = "Control keeps each secret as a plain text file, readable by its OS user only (0600), in the secrets folder of its data folder (0700). It is not encrypted. Anyone who can read your files as you, or a backup of them, can read it. A turn in the box cannot read the data folder; one with no box runs as you and can. "
 	noReadDoc = "A secret can be set and removed, never read back: no route, reply, event or log line holds its value. "
 )
 
@@ -82,11 +82,10 @@ var (
 
 var secretRoutes = []route{
 	{method: "GET", path: "/api/v0/secrets", op: "listSecrets", level: policy.Permissions, in: inNone,
-		at:      atNothing,
 		tag:     "Settings",
 		summary: "List secrets",
 		doc: "The secrets control keeps, by name: whether each is set, when, by whom, the store that keeps it, and its version. Never a value. " +
-			noReadDoc + atRestDoc + "An API key or a Direct agent's turn only: which secrets are set is the owner's, at level permissions as their writes are, so a Copy or Sandbox turn gets 403 (0.7.3; before, any turn token read the names). No body is read.",
+			noReadDoc + atRestDoc + "Which secrets are set is at level permissions, as their writes are: a caller whose key forbids permissions, as a copy agent's does by default, gets 403. No body is read.",
 		replies: []reply{ok(200, SecretList{}, "The secrets."), badRequest, fail(404, noSecrets), storeFailed},
 		serve:   plain((*API).listSecrets)},
 	{method: "PUT", path: "/api/v0/secrets/{kind}/{name}", op: "setSecret", level: policy.Permissions, in: inNone,
@@ -103,7 +102,7 @@ var secretRoutes = []route{
 			"It goes to the addresses the integration's package names in this release, and to no other; hosts on the reply names them. " +
 			"The set binds the integration to the new version, so a call started before the set is refused and one after takes the new value, and the service's tools are read once with it, which says whether it takes it; the tools read are served from then on, and a read that fails keeps those there were. " +
 			"integration on the reply says whether it is ready. When the service refused the token or could not be reached, the reply is still 200: the secret is kept, and why says what happened. Set it again to try again. The reply waits for the service, 30 seconds at most. " +
-			"The reply is the secret's status, with its new version, which ETag also carries. An API key or a Direct agent's turn only.",
+			"The reply is the secret's status, with its new version, which ETag also carries. It is at permissions, for an API key and a turn alike.",
 		body:    SecretInput{},
 		headers: secretWriteHeaders,
 		replies: []reply{ok(200, SecretSaved{}, "Kept."), badRequest, secretsMissing, fail(http.StatusConflict, "For integration/<name>: no integration of that name is added, it takes no secret, or its package is not in this release; error says which. Nothing was kept or sent."), secretChanged, secretNoMatch, secretNotKept},
@@ -114,7 +113,7 @@ var secretRoutes = []route{
 		doc: "Forget a secret. " + secretNameDoc + " " +
 			"Name the version you read in If-Match, quoted, or * for whatever is kept. Nothing kept under the name is not an error and records nothing, unless If-Match names a version, which gets 412. " +
 			"The remove is recorded as secret.removed, with the name and who removed it, before the reply; a remove whose event cannot be stored is undone. " +
-			"Control removes the file; a backup of it is yours to remove. No body is read. An API key or a Direct agent's turn only.",
+			"Control removes the file; a backup of it is yours to remove. No body is read. It is at permissions, for an API key and a turn alike.",
 		headers: secretWriteHeaders[:1],
 		replies: []reply{{status: 204, doc: "Removed, or nothing was kept.", empty: true}, badRequest, secretsMissing, secretChanged, secretNoMatch, secretNotKept},
 		serve:   plain((*API).removeSecret)},

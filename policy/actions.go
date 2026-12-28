@@ -10,7 +10,7 @@ package policy
 // actions a handler decides inside a route: a machine action's kind
 // (checkFolder, makeFolder, listFolder), the vendor call of a models list
 // (refreshModels) and the person's own shell line (runShell); and box, a turn
-// with no box, which 0.7.4 decides. use is not here: it is filed under the
+// with no box, which the queue decides as the turn starts (BoxAsk). use is not here: it is filed under the
 // level of the call (Use).
 var actions = map[string]Level{
 	"callContext":        Read,
@@ -19,12 +19,10 @@ var actions = map[string]Level{
 	"folderHomeFiles":    Read,
 	"getAgent":           Read,
 	"getCommand":         Read,
-	"getInstructions":    Read,
 	"getIntegration":     Read,
 	"getMachineAction":   Read,
 	"getMessage":         Read,
 	"getPackage":         Read,
-	"getPermissions":     Read,
 	"getRunner":          Read,
 	"getSession":         Read,
 	"getSettings":        Read,
@@ -37,7 +35,6 @@ var actions = map[string]Level{
 	"integrationGitPost": Read,
 	"integrationPost":    Read,
 	"listAgents":         Read,
-	"listApprovals":      Read,
 	"listCosts":          Read,
 	"listFolders":        Read,
 	"listHarnesses":      Read,
@@ -96,15 +93,11 @@ var actions = map[string]Level{
 	"createAgent":         Permissions,
 	"createIntegration":   Permissions,
 	"createKey":           Permissions,
-	"decideApproval":      Permissions,
 	"getKey":              Permissions,
 	"listKeys":            Permissions,
 	"listSecrets":         Permissions,
 	"listSubscriptions":   Permissions,
 	"newSignInCode":       Permissions,
-	"patchPermissions":    Permissions,
-	"putInstructions":     Permissions,
-	"putPermissions":      Permissions,
 	"refuseMachine":       Permissions,
 	"removeAgent":         Permissions,
 	"removeAnthropicKey":  Permissions,
@@ -130,9 +123,11 @@ var actions = map[string]Level{
 	"updateKey":           Permissions,
 }
 
-// Use is the one action of an outside thing: a tool of an integration, a
-// model. It has no level of its own: each call is filed under the level its
-// package gives it, which the caller of Decide hands in (Ask.Level).
+// Use is the one action of an outside thing: an integration, by its tools, its
+// HTTP paths and its git; later a model. It has no level of its own: each call is
+// filed under the level its package gives it, which the caller of Decide hands in
+// (Ask.Level). The routes that carry such calls (integrationGet and the like) are
+// actions of their own, at read, as the tool server's is.
 const Use = "use"
 
 // useLevels are the levels a call of use can have.

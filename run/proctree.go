@@ -47,6 +47,7 @@ type procTree struct {
 	members   map[int]int64
 	ended     map[int]bool                         // of the child and the members, those that had ended at the last reading: zombies
 	parent    map[int]int                          // each member's parent, at the last reading
+	termed    map[int]int64                        // the members that got SIGTERM, with their start times; nil until the first SIGTERM
 	read      func(minStart int64) ([]proc, error) // procTable, when the tree began
 	sent      func(pid int, sig syscall.Signal)    // stands in for syscall.Kill in tests; nil: the system's
 	// joined, when set, hears of each member in a session of its own: one
@@ -63,7 +64,8 @@ type procTree struct {
 	// while the root runs.
 	file      *treeFile
 	loaded    bool
-	unchecked bool // loaded, and its last read of the table failed
+	unchecked bool          // loaded, and its last read of the table failed
+	polled    chan struct{} // holds one word when the poll has read the tree since it was last taken; nil: no poll
 	stop      chan struct{}
 	stopOnce  sync.Once
 }
@@ -91,7 +93,7 @@ var procTable = readProcs
 // not yet reaped (so it is in the table, as a zombie at worst). joined and
 // file may be nil; file is called with root and its start time.
 func newProcTree(root int, joined func(pid int), file func(root int, start int64) *treeFile) *procTree {
-	t := &procTree{root: root, rootStart: -1, members: map[int]int64{}, stop: make(chan struct{}), read: procTable, joined: joined}
+	t := &procTree{root: root, rootStart: -1, members: map[int]int64{}, polled: make(chan struct{}, 1), stop: make(chan struct{}), read: procTable, joined: joined}
 	// No session ids yet: only the child's start time is wanted.
 	if ps, err := t.read(math.MaxInt64); err == nil {
 		for _, p := range ps {
@@ -119,7 +121,11 @@ func newProcTree(root int, joined func(pid int), file func(root int, start int64
 			case <-t.stop:
 				return
 			case <-tick.C:
-				t.refresh()
+				t.termNew()
+				select {
+				case t.polled <- struct{}{}:
+				default: // the last one is not taken yet
+				}
 			}
 		}
 	}()
@@ -277,12 +283,43 @@ func (t *procTree) signal(sig syscall.Signal) {
 	if !t.rootGone {
 		t.send(-t.root, sig)
 	}
-	for _, pid := range t.parentsFirst() {
-		t.send(pid, sig)
-		// A pid that names a group names the group its process leads; the
-		// kernel never gives a live group's id to another process.
-		t.send(-pid, sig)
+	if sig == syscall.SIGTERM && t.termed == nil {
+		t.termed = map[int]int64{}
 	}
+	for _, pid := range t.parentsFirst() {
+		t.sendMember(pid, sig)
+	}
+}
+
+// termNew reads the tree again and, once the tree has had its first SIGTERM,
+// sends it to each member that joined since, a parent before its children. A
+// script that traps its SIGTERM can start another command, which would else
+// hear nothing before SIGKILL and could use up the grace period. A member that
+// got its SIGTERM gets no second one here.
+func (t *procTree) termNew() {
+	t.refresh()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.termed == nil || t.unchecked {
+		return
+	}
+	for _, pid := range t.parentsFirst() {
+		if start, ok := t.termed[pid]; !ok || start != t.members[pid] {
+			t.sendMember(pid, syscall.SIGTERM)
+		}
+	}
+}
+
+// sendMember sends sig to the member pid and to the group it leads, and notes
+// a SIGTERM. Call with mu held.
+func (t *procTree) sendMember(pid int, sig syscall.Signal) {
+	if sig == syscall.SIGTERM {
+		t.termed[pid] = t.members[pid]
+	}
+	t.send(pid, sig)
+	// A pid that names a group names the group its process leads; the
+	// kernel never gives a live group's id to another process.
+	t.send(-pid, sig)
 }
 
 // send sends sig to pid, or to the group -pid names.
@@ -380,13 +417,15 @@ func (t *procTree) endBy(killAt time.Time, tell func(due time.Time, pids []int))
 	t.gone(killAt, tell)
 }
 
-// gone is endBy after its first signal.
+// gone is endBy after its first signal. Until killAt, what joins the tree gets
+// its SIGTERM too (termNew).
 func (t *procTree) gone(killAt time.Time, tell func(due time.Time, pids []int)) {
 	var giveUp time.Time
 	for ; t.left() > 0; time.Sleep(50 * time.Millisecond) {
 		now := time.Now()
 		switch {
 		case now.Before(killAt):
+			t.termNew()
 		case giveUp.IsZero():
 			t.kill(killAt, tell)
 			giveUp = now.Add(proctag.KillWait)

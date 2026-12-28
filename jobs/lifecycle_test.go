@@ -55,7 +55,7 @@ func newLifeRig(t *testing.T) *lifeRig {
 	if _, err := New(Config{Queue: l.q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, Record: l.st, Settings: l.db, Agents: l.saved}); err != nil {
 		t.Fatal(err)
 	}
-	l.life = &Lifecycle{Queue: l.q, Record: l.st, Settings: l.db, Logf: t.Logf}
+	l.life = &Lifecycle{Queue: l.q, Record: l.st, Logf: t.Logf}
 	return l
 }
 
@@ -92,7 +92,7 @@ func (l *lifeRig) catchUp() {
 func (l *lifeRig) machine() queue.Runner {
 	l.t.Helper()
 	r, err := l.q.RegisterRunner(queue.DefaultTeam, "r", nil, queue.HashToken(queue.NewID("tok_")),
-		&queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Machine: queue.NewID("con_")})
+		&queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}, InPlace: true}, Machine: queue.NewID("con_")})
 	if err != nil {
 		l.t.Fatal(err)
 	}
@@ -312,123 +312,21 @@ func TestArchiveLeavesACopyAnotherOpenSessionUses(t *testing.T) {
 	}
 }
 
-func setIdleDays(t *testing.T, l *lifeRig, n int) {
-	t.Helper()
-	_, v, err := l.db.Policy()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := l.db.ChangePolicy(settings.Policy{Workspaces: settings.Workspaces{ArchiveIdleDays: &n}}, v); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// Retention archives a session idle for the setting's days by the queue's
-// clock, and none idle less, with work waiting, or brought back since. 0 is
-// off.
-func TestRetentionArchivesIdleSessions(t *testing.T) {
-	const day = 24 * time.Hour
-	l := newLifeRig(t)
-	r := l.machine()
-	mk := func() string { ws := l.workspace(r); s := l.session(ws); l.ran(r, ws, s); return s }
-	retain := func(want int) {
-		t.Helper()
-		if n, err := l.life.Retain(); err != nil || n != want {
-			t.Fatalf("retention archived %d (%v), want %d", n, err, want)
-		}
-	}
-	old := mk()
-	back := mk()
-	busyWS := l.workspace(r)
-	busy := l.session(busyWS)
-	l.ran(r, busyWS, busy)
-	l.archive(back, true)
-	l.pass(3 * day)
-	l.archive(back, false)
-	for { // the removal, so only a turn waits below
-		j, a := l.take(r)
-		if j.ID == "" {
-			break
-		}
-		l.end(r, j, a, queue.Result{})
-	}
-	young := mk()
-	l.turn(r, busyWS, busy)
-	l.pass(4*day - time.Second)
-	setIdleDays(t, l, 7)
-	retain(0) // a second short of 7 days
-	l.pass(time.Second)
-	setIdleDays(t, l, 0)
-	retain(0)
-	setIdleDays(t, l, 7)
-	retain(1)
-	for s, want := range map[string]bool{old: true, back: false, busy: false, young: false} {
-		if got := l.isArchived(s); got != want {
-			t.Errorf("session %s archived %v, want %v", s, got, want)
-		}
-	}
-	m, _ := l.st.ArchiveOf(old)
-	if m.Why != event.ArchiveRetention {
-		t.Errorf("archived by %q, want retention", m.Why)
-	}
-	if rm := l.removals(); rm[len(rm)-1].Spec.Remove.Event != m.ID || rm[len(rm)-1].Spec.Remove.Why != event.ArchiveRetention {
-		t.Errorf("retention's removal: %+v", rm[len(rm)-1].Spec.Remove)
-	}
-}
-
-// With the default policy no session is archived by itself, however long it is
-// idle, and none once another setting is changed. The person's 7 days archives
-// it.
-func TestRetentionIsOffByDefault(t *testing.T) {
+// No session is archived by itself, however long it is idle: only a person
+// archives one.
+func TestIdleSessionIsNeverArchived(t *testing.T) {
 	l := newLifeRig(t)
 	r := l.machine()
 	ws := l.workspace(r)
 	s := l.session(ws)
 	l.ran(r, ws, s)
-	day := func() {
-		l.life.Tick() // books the first pass, or is one
-		l.pass(24 * time.Hour)
+	for range 3 {
 		l.life.Tick()
+		l.pass(365 * 24 * time.Hour)
 	}
-	l.pass(365 * 24 * time.Hour)
-	day()
-	quiet := 45
-	if _, _, err := l.db.ChangePolicy(settings.Policy{Workspaces: settings.Workspaces{PutAwayAfterMinutes: &quiet}}, settings.Any); err != nil {
-		t.Fatal(err)
-	}
-	day()
+	l.life.Tick()
 	if l.isArchived(s) || len(l.removals()) != 0 {
-		t.Fatalf("a year idle with the default policy: archived %v, %d removals", l.isArchived(s), len(l.removals()))
-	}
-	setIdleDays(t, l, 7)
-	day()
-	if !l.isArchived(s) || len(l.removals()) != 1 {
-		t.Fatalf("a year idle at 7 days: archived %v, %d removals", l.isArchived(s), len(l.removals()))
-	}
-}
-
-// Retention comes once a day, and first a day after control first starts.
-func TestRetentionComesOnceADay(t *testing.T) {
-	l := newLifeRig(t)
-	r := l.machine()
-	ws := l.workspace(r)
-	s := l.session(ws)
-	l.ran(r, ws, s)
-	setIdleDays(t, l, 1)
-	l.pass(30 * 24 * time.Hour)
-	l.life.Tick()
-	if l.isArchived(s) {
-		t.Fatal("retention ran at the first start")
-	}
-	l.pass(24*time.Hour - time.Second)
-	l.life.Tick()
-	if l.isArchived(s) {
-		t.Fatal("retention ran before a day was over")
-	}
-	l.pass(time.Second)
-	l.life.Tick()
-	if !l.isArchived(s) {
-		t.Fatal("retention did not run after a day")
+		t.Fatalf("three years idle: archived %v, %d removals", l.isArchived(s), len(l.removals()))
 	}
 }
 

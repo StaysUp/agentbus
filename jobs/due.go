@@ -118,9 +118,10 @@ func dueEvent(d queue.Due) event.Event {
 	}
 	if d.What == queue.DueTurnAsked || d.What == queue.DueTurnTaken {
 		j := d.Job
+		ws, mode := placeOf(j)
 		e := event.Event{ID: "evt_tq_" + j.ID, Kind: event.TurnAsked, Time: time.Unix(0, d.At).UTC(), Turn: j.Turn, JobSession: j.Session,
-			JobWorkspace: string(j.Spec.Workspace), AgentID: j.Spec.AgentID, Origin: jobOrigin(j), Message: j.Links.Message,
-			KeyID: j.Links.KeyID, KeyName: j.Links.KeyName, AgentKeyID: j.Spec.AgentKey, Policy: PolicyOf(j).Mode}
+			JobWorkspace: ws, AgentID: j.Spec.AgentID, Origin: jobOrigin(j), Message: j.Links.Message,
+			KeyID: j.Links.KeyID, KeyName: j.Links.KeyName, AgentKeyID: j.Spec.AgentKey, Policy: mode}
 		if d.What == queue.DueTurnTaken {
 			e.ID, e.Kind, e.Runner = "evt_tk_"+j.ID, event.TurnTaken, d.By
 		}

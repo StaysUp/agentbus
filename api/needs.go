@@ -27,7 +27,7 @@ type SecretNeedNow struct {
 	How   string `json:"how" doc:"How a person gets the secret, in the package's own words."`
 	Short string `json:"short,omitempty" doc:"What the person does, in a few words, such as Create a fine-grained token: a screen shows it in place of how. Plain text, at most 80 characters. Absent: the package has none."`
 	URL   string `json:"url,omitempty" doc:"The page where the person does it, https, in plain ASCII, at most 512 bytes, with no name or password in it. Absent: the package names none."`
-	Met   *bool  `json:"met,omitempty" doc:"The integration is added and has a secret its calls can use. Absent for a caller who may not know which secrets are set, such as a Copy or Sandbox turn."`
+	Met   *bool  `json:"met,omitempty" doc:"The integration is added and has a secret its calls can use. Absent for a caller who may not know which secrets are set, one whose key forbids permissions, as a copy agent's does by default."`
 }
 
 // RunnerNeedNow is one runner need of a package as it stands.
@@ -50,7 +50,7 @@ func (a *API) needsNow(c *caller, p packages.Package, rec *integration.Record, f
 	}
 	now = &PackageNeeds{Policy: n.Policy}
 	if rec != nil {
-		if err := a.edge().Usable(*rec); err != nil {
+		if err := a.edge(c).Usable(*rec); err != nil {
 			why = err.Error() // a *integration.Refused: fixed words
 			var ref *integration.Refused
 			if errors.As(err, &ref) && ref.NoSecret && n.Secret != nil {

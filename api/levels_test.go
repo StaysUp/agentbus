@@ -80,7 +80,7 @@ func TestTableRefusesARouteWithoutItsLevel(t *testing.T) {
 		"no in":                 {method: "GET", path: "/x", op: "getVersion", level: policy.Read},
 		"a turn's, by no way":   {method: "GET", path: "/x/{id}", op: "getTurn", level: policy.Read, at: atTurn, in: inNone, res: "Session"},
 		"a turn's, by the body": {method: "GET", path: "/x/{id}", op: "getTurn", level: policy.Read, at: atTurn, in: inBody, res: "Session"},
-		"a session's, no place": {method: "GET", path: "/x", op: "getSession", level: policy.Read, at: atNothing, in: inPath, res: "Session"},
+		"a session's, no place": {method: "GET", path: "/x", op: "getSession", level: policy.Read, in: inPath, res: "Session"},
 		"a retired type":        {method: "GET", path: "/x", op: "getTurn", level: policy.Read, in: inNone, res: "Turn"},
 		"another action's":      {method: "GET", path: "/x", op: "getVersion", action: "createKey", level: policy.Read, in: inNone},
 	} {
@@ -93,20 +93,19 @@ func TestTableRefusesARouteWithoutItsLevel(t *testing.T) {
 	}
 }
 
-// The secrets' list is at permissions (0.7.3): a Copy or Sandbox turn gets
+// The secrets' list is at permissions (0.7.3): a Copy turn gets
 // 403, as for a secret's set and remove; before, its class was read and any
 // turn token read it (200). A Direct turn and an API key still read it.
 func TestSecretsListRefusesAWalledTurn(t *testing.T) {
 	t.Parallel()
 	grants := map[string]run.Grant{
-		"abr_copy":    {Session: "s_asker", Turn: "t_copy", Root: "s_asker", Policy: policy.Of(policy.Copy)},
-		"abr_sandbox": {Session: "s_asker", Turn: "t_sand", Root: "s_asker", Policy: policy.Of(policy.Sandbox)},
-		"abr_direct":  {Session: "s_d", Turn: "t_direct", Root: "s_d", Policy: policy.Of(policy.Direct)},
+		"abr_copy":   {Session: "s_asker", Turn: "t_copy", Root: "s_asker", Policy: policy.Of(policy.Copy)},
+		"abr_direct": {Session: "s_d", Turn: "t_direct", Root: "s_d", Policy: policy.Of(policy.Direct)},
 	}
 	e, _ := rulesEnv(t, grants)
 	seedReach(t, e.store)
 	e.api.cfg.Secrets = &credentials.Files{Dir: filepath.Join(t.TempDir(), "secrets")}
-	for _, tok := range []string{"abr_copy", "abr_sandbox"} {
+	for _, tok := range []string{"abr_copy"} {
 		if code, out := callAs(t, e, tok, "GET", "/api/v0/secrets", ""); code != http.StatusForbidden || !strings.Contains(out, "forbid permissions") || !strings.Contains(out, `"action":"listSecrets"`) {
 			t.Errorf("%s GET /api/v0/secrets: %d %s, want 403 naming its mode's forbid", tok, code, out)
 		}

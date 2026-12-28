@@ -23,8 +23,9 @@ const (
 // ending is how a turn or a command ends, whatever ends it. It has one
 // deadline, set once, when the end begins: by begin, or by finish when the
 // child exits by itself. Everything that belongs to it gets SIGTERM when the
-// end begins and SIGKILL at that instant, whether the process tree finds it
-// or only its tag does (tagsweep.go). Before, a stop, an interrupt, a
+// end begins, or soon after it joins if that is later, and SIGKILL at that
+// instant, whether the process tree finds it or only its tag does
+// (tagsweep.go). Before, a stop, an interrupt, a
 // shutdown and a lingering turn each signalled the tree themselves, and all
 // but the stop gave what outlived the child a second grace period.
 //
@@ -88,7 +89,7 @@ func (d *ending) begin(why string) {
 		return
 	}
 	d.tree.signal(syscall.SIGTERM)
-	go d.warnTagged(killAt)
+	go d.warnWhileRunning(killAt)
 	go func() {
 		select {
 		case <-d.exited:

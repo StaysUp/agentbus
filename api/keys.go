@@ -56,7 +56,6 @@ import (
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/redact"
 	"github.com/staysup/agentbus/run"
-	"github.com/staysup/agentbus/store"
 )
 
 // KeyStore keeps the person's API keys by hash. Control's is its queue
@@ -199,7 +198,7 @@ type OpenTurn struct {
 	ID      string      `json:"id" doc:"The turn's id."`
 	Session string      `json:"session" doc:"Its session."`
 	Agent   ids.AgentID `json:"agent,omitempty" doc:"The saved agent it runs on. Absent for a turn on none."`
-	State   string      `json:"state" doc:"Its state, as GET /api/v0/turns/{id} says it: submitted while it waits, working, or waiting-for-approval. Never completed, failed or canceled: those are over."`
+	State   string      `json:"state" doc:"Its state, as GET /api/v0/turns/{id} says it: submitted while it waits, or working. Never completed, failed or canceled: those are over."`
 	Asked   time.Time   `json:"asked" doc:"When it was asked for."`
 }
 
@@ -216,7 +215,6 @@ const keyReadDoc = "Its own policy, the version of it, the key above it (made_by
 
 var apiKeyRoutes = []route{
 	{method: "POST", path: "/api/v0/keys", op: "createKey", level: policy.Permissions, in: inNone, res: policy.KeyType,
-		at:      atNothing,
 		tag:     "API keys",
 		summary: "Create an API key",
 		doc: "Make an API key. It starts with everything the key that makes it may do, and policy only takes away: allow absent keeps every line of its maker, allow present keeps only those, allow [] keeps none, and forbid takes away. made_by is the key this was sent with; for a key an agent's turn makes, that agent's own key (by_turn then names the turn); and for one a cockpit sign-in makes, the key that made the sign-in. A key made by a turn keeps working after that turn ends. Every request with the new key must pass every key up that chain too, so narrowing a key above narrows it, and revoking one ends it. " +
@@ -229,7 +227,6 @@ var apiKeyRoutes = []route{
 			fail(409, "There are too many keys: 200 keys work. Revoke one first; a key below a revoked key counts for nothing."), noKeys, storeFailed},
 		serve: plain((*API).createKey)},
 	{method: "GET", path: "/api/v0/keys", op: "listKeys", level: policy.Permissions, in: inNone, res: policy.KeyType,
-		at:      atNothing,
 		tag:     "API keys",
 		summary: "List API keys",
 		doc: "The keys not revoked, those the caller's policy may read. " + keyReadDoc +
@@ -239,14 +236,12 @@ var apiKeyRoutes = []route{
 		replies: []reply{ok(200, KeyList{}, "The keys."), fail(403, "The caller's policy refuses listKeys: rule names the line."), noKeys, storeFailed},
 		serve:   plain((*API).listKeys)},
 	{method: "GET", path: "/api/v0/keys/me", op: "getOwnKey", action: "getKey", always: true, level: policy.Permissions, in: inNone, res: policy.KeyType,
-		at:      atNothing,
 		tag:     "API keys",
 		summary: "Get the calling key",
 		doc:     "The key this was sent with, or, for an agent's turn, the key it acts with, as it is now; the turn itself keeps the lines it started with. " + keyReadDoc + "Always allowed, whatever the caller's policy says.",
 		replies: []reply{ok(200, KeyView{}, "The key."), fail(404, "The turn acts with no key."), noKeys, storeFailed},
 		serve:   plain((*API).getOwnKey)},
 	{method: "GET", path: "/api/v0/keys/{id}", op: "getKey", level: policy.Permissions, in: inNone, res: policy.KeyType,
-		at:      atNothing,
 		idDoc:   "An API key's id (key_ and 16 hex digits), from GET /api/v0/keys.",
 		tag:     "API keys",
 		summary: "Get an API key",
@@ -254,7 +249,6 @@ var apiKeyRoutes = []route{
 		replies: []reply{ok(200, KeyView{}, "The key."), fail(404, "No such key, or it is revoked."), noKeys, storeFailed},
 		serve:   (*API).getKey},
 	{method: "GET", path: "/api/v0/keys/{id}/made", op: "getKeyMade", action: "getKey", level: policy.Permissions, in: inNone, res: policy.KeyType,
-		at:      atNothing,
 		idDoc:   "An API key's id (key_ and 16 hex digits), from GET /api/v0/keys.",
 		tag:     "API keys",
 		summary: "List what a key made",
@@ -263,7 +257,6 @@ var apiKeyRoutes = []route{
 		replies: []reply{ok(200, KeyMade{}, "What it made, in two groups."), fail(404, "No such key."), noKeys, storeFailed},
 		serve:   (*API).getKeyMade},
 	{method: "PATCH", path: "/api/v0/keys/{id}", op: "updateKey", level: policy.Permissions, in: inNone, res: policy.KeyType,
-		at:      atNothing,
 		idDoc:   "An API key's id (key_ and 16 hex digits), from GET /api/v0/keys.",
 		tag:     "API keys",
 		summary: "Change a key's policy",
@@ -277,7 +270,6 @@ var apiKeyRoutes = []route{
 			fail(404, "No such key, or it is revoked."), ok(409, KeyStale{}, "The key's policy changed since: version is the one in force."), noKeys, storeFailed},
 		serve: (*API).updateKey},
 	{method: "DELETE", path: "/api/v0/keys/{id}", op: "revokeKey", level: policy.Permissions, in: inNone, res: policy.KeyType,
-		at:      atNothing,
 		idDoc:   "An API key's id (key_ and 16 hex digits), from GET /api/v0/keys.",
 		tag:     "API keys",
 		summary: "Revoke an API key",
@@ -457,6 +449,12 @@ func (a *API) existsFor(c *caller) policy.Exists {
 			}
 			_, found, err := a.workspaceOf(name)
 			return found, err == nil
+		case policy.Integration:
+			if a.cfg.Integrations == nil || !reads("getIntegration", policy.Ask{}) {
+				return false, false
+			}
+			_, kept := a.cfg.Integrations.Get(name)
+			return kept, true
 		case policy.KeyType:
 			if a.cfg.Keys == nil || !reads("getKey", ask) {
 				return false, false
@@ -547,7 +545,7 @@ func (a *API) answerKey(w http.ResponseWriter, id string) {
 func (a *API) getKey(w http.ResponseWriter, r *http.Request, id string) { a.answerKey(w, id) }
 
 // getOwnKey answers the key the request came with, or the key a turn acts
-// with: the last key of its chain, before what its mode takes away.
+// with: the last key of its chain.
 func (a *API) getOwnKey(w http.ResponseWriter, r *http.Request) {
 	c := callerOf(r)
 	id := c.KeyID
@@ -620,18 +618,9 @@ func (a *API) getKeyMade(w http.ResponseWriter, r *http.Request, id string) {
 		a.internal(w)
 		return
 	}
-	refs := make([]store.TurnRef, 0, len(turns))
-	for _, j := range turns {
-		refs = append(refs, store.TurnRef{Session: turnSession(j), Turn: j.Turn})
-	}
-	held, err := a.cfg.Store.HeldTurns(refs)
-	if err != nil {
-		a.internal(w)
-		return
-	}
 	for _, j := range turns {
 		if c.keepsIn("listTurns", turnSession(j)) {
-			out.GoesOn.Turns = append(out.GoesOn.Turns, OpenTurn{ID: j.Turn, Session: turnSession(j), Agent: j.Spec.AgentID, State: jobState(j, held), Asked: j.Created})
+			out.GoesOn.Turns = append(out.GoesOn.Turns, OpenTurn{ID: j.Turn, Session: turnSession(j), Agent: j.Spec.AgentID, State: queue.TurnState(j.State), Asked: j.Created})
 		}
 	}
 	writeJSON(w, http.StatusOK, out)

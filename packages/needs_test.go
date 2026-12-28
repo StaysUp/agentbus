@@ -91,6 +91,7 @@ func TestNeedsRefusals(t *testing.T) {
 		{"needs: {runner: [{name: codex, how: x, url: 'https://example.invalid/" + strings.Repeat("x", MaxURL) + "'}]}\n", "needs.runner[0].url", "https address"},
 		{"needs: {runner: [{name: codex, how: x, url: 'https://g\u0456thub.example.invalid/'}]}\n", "needs.runner[0].url", "https address"},
 		{"needs: {runner: [{name: codex, how: x, url: 'https://example.invalid/\"><img/src=x>'}]}\n", "needs.runner[0].url", "https address"},
+		{"needs: {runner: [{name: codex, how: x, url: \"https://example.invalid/'onclick=x\"}]}\n", "needs.runner[0].url", "no quote"},
 		{"needs: {runner: [{name: codex, how: x, short: \"Get it\\u202Egro.elpmaxe\"}]}\n", "needs.runner[0].short", "invisible"},
 		{"needs: {runner: [{name: codex, how: \"Get\\u2028it\"}]}\n", "needs.runner[0].how", "invisible"},
 		{"needs: {runner: [{name: codex, how: x, version: 2}]}\n", "needs.runner[0].version", "is not supported"},

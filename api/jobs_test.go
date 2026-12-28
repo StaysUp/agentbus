@@ -253,7 +253,7 @@ func TestRemovedRunnerRefusesNextTurnAndReview(t *testing.T) {
 	var later atomic.Int64 // how far the queue's clock is ahead
 	e := newJobsEnvAt(t, func() time.Time { return time.Now().Add(time.Duration(later.Load())) })
 	const machine = "con_0123456789abcdef"
-	r, err := e.q.RegisterRunner(queue.DefaultTeam, "studio mac", nil, queue.HashToken(queue.NewID("tok_")), &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Machine: machine})
+	r, err := e.q.RegisterRunner(queue.DefaultTeam, "studio mac", nil, queue.HashToken(queue.NewID("tok_")), &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}, InPlace: true}, Machine: machine})
 	if err != nil {
 		t.Fatal(err)
 	}

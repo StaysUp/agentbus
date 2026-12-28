@@ -8,12 +8,20 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/store"
 )
 
 // An earlier process's tool_addition and tool_removal blocks in the replayed
 // history, and a turn whose requests do not all carry the inline-tools beta
 // (sameModel, #372).
+
+// What a request says of its betas: Claude Code's usual ones, and none, as its
+// last fallback call.
+var (
+	allBetas = gateway.Betas{InlineTools: true, TurnControl: true}
+	noBetas  = gateway.Betas{}
+)
 
 const (
 	// The earlier turn as it was sent: thinking before the first
@@ -60,7 +68,7 @@ func earlierToolsSource(t *testing.T) *fakeSource {
 // inline-tools beta.
 func historyOf(t *testing.T, r *Replayer, req string, beta bool) string {
 	t.Helper()
-	rw := r.Rewrite("s", "t2", []byte(req), beta)
+	rw := r.Rewrite("s", "t2", []byte(req), gateway.Betas{InlineTools: beta, TurnControl: true})
 	if rw.Refuse != nil || rw.Body == nil {
 		t.Errorf("refused or unchanged: %+v", rw.Events)
 		return ""
@@ -150,10 +158,10 @@ func TestAnEarlierToolRemovalAloneGoes(t *testing.T) {
 func TestATurnAfterOneWithoutTheEarlierTools(t *testing.T) {
 	const reply = `{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"VDJUSElOSw=="},{"type":"text","text":"kiwi"}]}`
 	src := earlierToolsSource(t)
-	sent := New(src).Rewrite("s", "t2", []byte(t2Loop), false)
+	sent := New(src).Rewrite("s", "t2", []byte(t2Loop), noBetas)
 	src.addCall(t, "t2", "x-2", string(sent.Body), reply, "end_turn")
 	src.addTurn("t3", "and again?", "t2")
-	third := New(src).Rewrite("s", "t3", []byte(strings.Replace(t2Loop, "which word?", "and again?", 1)), true)
+	third := New(src).Rewrite("s", "t3", []byte(strings.Replace(t2Loop, "which word?", "and again?", 1)), allBetas)
 	if third.Refuse != nil || third.Body == nil {
 		t.Fatalf("refused or unchanged: %+v", third.Events)
 	}
@@ -176,7 +184,7 @@ func TestTheTurnsOwnThinkingGoesWithTheEarlierTools(t *testing.T) {
 		req        string
 		beta, kept bool
 	}{{with(t2Announcing), true, true}, {with(t2Loop), false, false}, {with(t2Announcing), true, false}} {
-		rw := r.Rewrite("s", "t2", []byte(tc.req), tc.beta)
+		rw := r.Rewrite("s", "t2", []byte(tc.req), gateway.Betas{InlineTools: tc.beta, TurnControl: true})
 		if rw.Refuse != nil || strings.Contains(string(rw.Body), own) != tc.kept {
 			t.Errorf("request %d: the turn's own thinking kept is not %v: %s", i+1, tc.kept, rw.Body)
 		}
@@ -213,12 +221,12 @@ func TestEarlierToolsGoFromAFittedHistory(t *testing.T) {
 		}
 		return n
 	}
-	first := r.Rewrite("s", "t2", []byte(t2Announcing), true)
+	first := r.Rewrite("s", "t2", []byte(t2Announcing), allBetas)
 	if len(first.Events) == 0 || first.Events[0].Kind != event.HistoryShortened || !strings.Contains(string(first.Body), "mcp_x") {
 		t.Fatalf("the first request took no step, or lost the blocks: %+v", first.Events)
 	}
 	before := size()
-	second := r.Rewrite("s", "t2", []byte(t2Loop), false)
+	second := r.Rewrite("s", "t2", []byte(t2Loop), noBetas)
 	for _, e := range second.Events {
 		if e.Kind == event.HistoryShortened {
 			t.Error("the step was recorded again")
@@ -279,4 +287,125 @@ func TestEarlierToolsWithManyRequestsAtOnce(t *testing.T) {
 	}
 	wg.Wait()
 	wantHistory(t, "a later one with the beta", historyOf(t, r, t2Announcing, true), historyWithout)
+}
+
+// Each beta takes out only what it covers (#763): an output_config on a
+// message goes without per-turn control ("400 messages.60.output_config: Extra
+// inputs are not permitted"), tool changes without inline-tools. The thinking
+// after the first message that changed goes, and nothing before it. A message
+// left with no content goes whole, whichever way it was empty: the API refuses
+// an empty system message.
+func TestEachBetaTakesOutOnlyWhatItCovers(t *testing.T) {
+	const (
+		cfg    = `,"output_config":{"effort":"high"}`
+		user   = `{"role":"user","content":[` + reminder + `,{"type":"text","text":"remember the word kiwi"}]},`
+		goOn   = `{"role":"user","content":[{"type":"text","text":"go on"}]},`
+		think  = `{"type":"thinking","thinking":"","signature":"QkVGT1JF"},`
+		say    = `{"type":"text","text":"Going."}]},`
+		a      = `{"role":"assistant","content":[`
+		addX   = `{"type":"tool_addition","tool":{"name":"mcp_x"}}`
+		noted  = `{"role":"assistant","content":[{"type":"text","text":"Noted: kiwi."}]}`
+		setTxt = `{"role":"system","content":"` + sys1 + `"` + cfg + `},`
+		tools  = `{"role":"system","content":[` + addX + `]},`
+		plain  = `{"role":"system","content":"` + sys1 + `"},`
+	)
+	src := func(earlier string) *Replayer {
+		s := newSource()
+		s.addTurn("t1", "remember the word kiwi", "")
+		s.addCall(t, "t1", "x-1", `{"model":"claude-x","messages":[`+strings.TrimSuffix(earlier, ",")+`],`+top+`,"stream":true}`, t1Reply, "end_turn")
+		s.addTurn("t2", "which word?", "t1")
+		return New(s)
+	}
+	onlyControl, onlyInline := gateway.Betas{TurnControl: true}, gateway.Betas{InlineTools: true}
+	both := user + setTxt + a + think + say + goOn + tools + a + think + say + goOn
+	for name, tc := range map[string]struct {
+		earlier, want string
+		betas         gateway.Betas
+	}{
+		"both":                {both, both + t1Reply, allBetas},
+		"no inline tools":     {both, user + setTxt + a + think + say + goOn + a + say + goOn + noted, onlyControl},
+		"no per-turn control": {both, user + plain + a + say + goOn + tools + a + say + goOn + noted, onlyInline},
+		"neither":             {both, user + plain + a + say + goOn + a + say + goOn + noted, noBetas},
+		"a message of settings alone, empty list": {user + `{"role":"system","content":[]` + cfg + `},` + a + say + goOn,
+			user + a + say + goOn + noted, onlyInline},
+		"empty string": {user + `{"role":"system","content":""` + cfg + `},` + a + say + goOn,
+			user + a + say + goOn + noted, onlyInline},
+		"no content": {user + `{"role":"system"` + cfg + `},` + a + say + goOn,
+			user + a + say + goOn + noted, onlyInline},
+		"tool changes and settings alone": {user + `{"role":"system","content":[` + addX + `]` + cfg + `},` + a + say + goOn,
+			user + a + say + goOn + noted, onlyControl},
+		"an empty text beside a tool change": {user + `{"role":"system","content":[{"type":"text","text":""},` + addX + `]},` + a + say + goOn,
+			user + a + say + goOn + noted, onlyControl},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rw := src(tc.earlier).Rewrite("s", "t2", []byte(t2Loop), tc.betas)
+			if rw.Refuse != nil || rw.Body == nil {
+				t.Fatalf("refused or unchanged: %+v", rw.Events)
+			}
+			got, _, _ := strings.Cut(field2(t, rw.Body, "messages"), `,{"role":"user","content":"which word?"}`)
+			wantHistory(t, "history", strings.TrimPrefix(got, "["), tc.want)
+		})
+	}
+}
+
+// heldFormat holds the first removal for a request with the betas held until
+// release closes: that request has read the turn's history and stored nothing.
+type heldFormat struct {
+	format
+	held             gateway.Betas
+	once             sync.Once
+	reading, release chan struct{}
+}
+
+func (f *heldFormat) withoutRefused(msgs []json.RawMessage, betas gateway.Betas) ([]json.RawMessage, error) {
+	if betas == f.held {
+		f.once.Do(func() { close(f.reading); <-f.release })
+	}
+	return f.format.withoutRefused(msgs, betas)
+}
+
+// Two requests at once that lack different betas: both take something out of
+// the same history, and the later store does not bring back what the other
+// took out, whichever is later.
+func TestTwoRequestsLackingDifferentBetasBothTakeOut(t *testing.T) {
+	const (
+		user  = `{"role":"user","content":[` + reminder + `,{"type":"text","text":"remember the word kiwi"}]},`
+		set   = `{"role":"system","content":"` + sys1 + `","output_config":{"effort":"high"}},`
+		plain = `{"role":"system","content":"` + sys1 + `"},`
+		going = `{"role":"assistant","content":[{"type":"text","text":"Going."}]},{"role":"user","content":[{"type":"text","text":"go on"}]}`
+		tools = `,{"role":"system","content":[{"type":"tool_addition","tool":{"name":"mcp_x"}}]}`
+		reply = `,{"role":"assistant","content":[{"type":"text","text":"Noted: kiwi."}]}`
+	)
+	noInline, noControl := gateway.Betas{TurnControl: true}, gateway.Betas{InlineTools: true}
+	for name, tc := range map[string]struct{ later, sooner gateway.Betas }{
+		"no inline tools stores last":     {noInline, noControl},
+		"no per-turn control stores last": {noControl, noInline},
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := newSource()
+			src.addTurn("t1", "remember the word kiwi", "")
+			src.addCall(t, "t1", "x-1", `{"model":"claude-x","messages":[`+user+set+going+tools+`],`+top+`,"stream":true}`, t1Reply, "end_turn")
+			src.addTurn("t2", "which word?", "t1")
+			r := New(src)
+			f := &heldFormat{format: r.f, held: tc.later, reading: make(chan struct{}), release: make(chan struct{})}
+			r.f = f
+			send := func(b gateway.Betas) string {
+				rw := r.Rewrite("s", "t2", []byte(t2Loop), b)
+				if rw.Refuse != nil || rw.Body == nil {
+					t.Errorf("refused or unchanged: %+v", rw.Events)
+					return ""
+				}
+				hist, _, _ := strings.Cut(field2(t, rw.Body, "messages"), `,{"role":"user","content":"which word?"}`)
+				return strings.TrimPrefix(hist, "[")
+			}
+			later := make(chan string)
+			go func() { later <- send(tc.later) }()
+			<-f.reading
+			send(tc.sooner)
+			close(f.release)
+			want := user + plain + going + reply
+			wantHistory(t, "the one that stored last", <-later, want)
+			wantHistory(t, "a later one with both betas", send(allBetas), want)
+		})
+	}
 }

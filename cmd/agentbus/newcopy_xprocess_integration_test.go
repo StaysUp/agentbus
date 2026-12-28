@@ -17,6 +17,9 @@ import (
 	"github.com/staysup/agentbus/testwait"
 )
 
+// contextOpen is the first line of a piece of a turn's context (package notice).
+const contextOpen = "[AgentBus notice: context, from AgentBus]\n\n"
+
 // Seen live 2026-12-23: a session made a file in its copy, was archived, and
 // a message brought it back in a new copy; the agent, not told, said the file
 // was still there. With control and a runner of its own: the first turn in the
@@ -24,7 +27,7 @@ import (
 // is not. A close of the workspace is told the same way.
 func TestXProcTurnInANewCopyIsTold(t *testing.T) {
 	t.Parallel()
-	const said = event.NotePrefix + "Your working folder is a new copy, made from the person's folder."
+	const said = "Your working folder is a new copy, made from the person's folder."
 	var mu sync.Mutex
 	var bodies []string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -70,7 +73,7 @@ func TestXProcTurnInANewCopyIsTold(t *testing.T) {
 		}
 		for _, e := range ofKind(lifeEvents(t, x, one.Session), event.ContextAdded) {
 			for _, a := range e.Added {
-				if e.Turn == st.Turn && a.Kind == event.AddedNote && strings.HasPrefix(a.Text, said) {
+				if e.Turn == st.Turn && a.Kind == event.AddedNote && strings.HasPrefix(a.Text, contextOpen+said) {
 					given++
 				}
 			}
@@ -227,7 +230,7 @@ func TestXProcTurnAfterADiscardIsTold(t *testing.T) {
 		t.Error("the discard left turn one's file")
 	}
 	call, notes := c.turn("after the discard")
-	if len(notes) != 1 || !strings.HasPrefix(notes[0], event.NotePrefix+wasReset) || !strings.Contains(call, wasReset) || strings.Contains(notes[0], isNew) {
+	if len(notes) != 1 || !strings.HasPrefix(notes[0], contextOpen+wasReset) || !strings.Contains(call, wasReset) || strings.Contains(notes[0], isNew) {
 		t.Errorf("after the discard: notes %q, its call:\n%s", notes, call)
 	}
 	if _, notes = c.turn("the turn after"); len(notes) != 0 {
@@ -238,7 +241,7 @@ func TestXProcTurnAfterADiscardIsTold(t *testing.T) {
 	c.command("echo two > two.txt")
 	c.action("discard", event.WorkspaceDiscarded)
 	_, notes = c.turn("after both")
-	if len(notes) != 1 || !strings.HasPrefix(notes[0], event.NotePrefix+isNew) || !strings.Contains(notes[0], both) {
+	if len(notes) != 1 || !strings.HasPrefix(notes[0], contextOpen+isNew) || !strings.Contains(notes[0], both) {
 		t.Errorf("after a close and a discard: notes %q, want one that says both", notes)
 	}
 	if _, notes = c.turn("the last turn"); len(notes) != 0 {

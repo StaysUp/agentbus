@@ -145,6 +145,9 @@ func startNoSecrets(t *testing.T) *noSecretsSetup {
 	ownEnv(t).Setenv("CODEX_HOME", t.TempDir())
 	ownEnv(t).Setenv("ANTHROPIC_BASE_URL", "")
 	ownEnv(t).Setenv("OPENAI_BASE_URL", "")
+	// The fake agent takes a set key as a turn on a Gemini API key: the
+	// person's own must never reach it (#293).
+	ownEnv(t).Setenv("GEMINI_API_KEY", "")
 	ns := &noSecretsSetup{anth: newFakeVendor(t), or: newFakeVendor(t), chat: newFakeVendor(t), cc: newFakeVendor(t), serverHome: t.TempDir(),
 		keyed: map[string]*fakeVendor{"claude": newFakeVendor(t), "codex": newFakeVendor(t), "agy": newFakeVendor(t)}}
 	apiKeys := map[string]*url.URL{}
@@ -253,7 +256,7 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 	if code, out := putSecret(t, ns.server, ns.tok, "model/openrouter", nsORKey); code != http.StatusOK {
 		t.Fatalf("set the key: %d %v", code, out)
 	}
-	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "DeepSeek", "harness": "claude",
+	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "DeepSeek", "harness": "claude",
 		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)
@@ -297,8 +300,8 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 	if code, raw := getAPI(t, ns.server, agentTok, "/api/v0/subscriptions"); code != http.StatusOK || strings.Contains(raw, nsORKey) {
 		t.Fatalf("a Direct turn token on /api/v0/subscriptions: %d %s, want 200 with no key", code, raw)
 	}
-	if code, _ := getAPI(t, ns.server, agentTok, "/api/v0/settings/permissions"); code != http.StatusOK {
-		t.Fatalf("a turn token reading the policy: %d", code)
+	if code, _ := getAPI(t, ns.server, agentTok, "/api/v0/settings"); code != http.StatusOK {
+		t.Fatalf("a turn token reading the settings' state: %d", code)
 	}
 	// The vendor got the server's key; the agent never had it. On this relayed
 	// OpenRouter turn ANTHROPIC_AUTH_TOKEN is pinned in --settings (a stand-in);
@@ -614,7 +617,7 @@ func TestRunnerAgyOwnLogin(t *testing.T) {
 // back to the asking session as its next turn, all in the server's record.
 func TestRunnerAgentAsksAnother(t *testing.T) {
 	t.Parallel()
-	loginFake(t)
+	loginFake(t) // before the runner's first look at who is signed in
 	ns := startNoSecrets(t)
 	ownEnv(t).Setenv("ABTEST_FAKE_CALL", "")
 	asked := filepath.Join(t.TempDir(), "asked")
@@ -702,7 +705,7 @@ func TestRunnerAgentAsksAnother(t *testing.T) {
 // already: what its start wrote is sent at once.
 func TestRunnerTurnShownBeforeItsFirstCall(t *testing.T) {
 	t.Parallel()
-	loginFake(t)
+	loginFake(t) // before the runner's first look at who is signed in
 	ns := startNoSecrets(t)
 	ownEnv(t).Setenv("ABTEST_FAKE_CALL", "")
 	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", ns.release)
@@ -710,8 +713,8 @@ func TestRunnerTurnShownBeforeItsFirstCall(t *testing.T) {
 	var failMsg string
 	waitFor(t, "the waiting turn in the server's record", func() bool {
 		jj := waitState(t, ns.server, ns.tok, j.ID)
-		if jj.State == queue.Failed || jj.State == queue.Cancelled {
-			failMsg = fmt.Sprintf("job %s %s %s", jj.State, jj.Reason, jj.Result)
+		if jj.State == queue.Finished || jj.State == queue.Failed || jj.State == queue.Cancelled {
+			failMsg = fmt.Sprintf("the turn ended before it was seen at work: %s %s %s", jj.State, jj.Reason, jj.Result)
 			return true
 		}
 		if len(jj.Attempts) == 0 {
@@ -751,7 +754,7 @@ func TestRunnerHomePerSession(t *testing.T) {
 	if code, out := putSecret(t, ns.server, ns.tok, "model/openrouter", nsORKey); code != http.StatusOK {
 		t.Fatalf("set the key: %d %v", code, out)
 	}
-	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "DeepSeek", "harness": "claude",
+	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "DeepSeek", "harness": "claude",
 		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)

@@ -7,10 +7,12 @@
 // gateway sent or got, a token or key a turn was given -- is remembered, in
 // memory only, and hidden in the vendor and tool text it records: events and
 // kept request and reply bodies, and its run logs and what a runner sends
-// control. A file a turn writes is the person's own and is not changed. JSON is matched on its decoded strings. An
-// exact value never matches ordinary text, so this is safe in the
-// conversation too. In String, exact values and the guesses by look are
-// matched on the same text and replaced together.
+// control. A file a turn writes is the person's own and is not changed. JSON is
+// matched on its decoded strings, and any text also with its JSON escapes
+// decoded (escapes.go), as it may be JSON or hold some. An exact value never
+// matches ordinary text, so this is safe in the conversation too. In String,
+// exact values and the guesses by look are matched on the same text and
+// replaced together.
 //
 // By its look (String): a table of the prefixes vendors and AgentBus give
 // their keys and tokens (Shapes), and the places a secret sits -- after a name
@@ -57,6 +59,22 @@ type Shape struct {
 // the agent's tool output, and only control knew its value (found in
 // review, 2026-12-09).
 var ownShape = regexp.MustCompile(`\bab[eoqrstmp]_[A-Za-z0-9._-]{16,}`)
+
+// mayHoldOwn says s may hold an ownShape: the start of one's prefix is in it.
+// Every text passes here and few hold one, and this look costs far less than
+// the expression.
+func mayHoldOwn(s string) bool {
+	for {
+		i := strings.Index(s, "ab")
+		if i < 0 || i+4 > len(s) {
+			return false
+		}
+		if s[i+3] == '_' {
+			return true
+		}
+		s = s[i+1:]
+	}
+}
 
 // Shapes are the kinds of credential known by their look. Per-vendor facts
 // live here as data, one row each; nothing else in the module branches on a
@@ -262,19 +280,25 @@ func String(s string, known ...string) string {
 		return s
 	}
 	var sp spans
-	Known.find(s, sp.add)
-	for _, k := range known {
-		if len(k) < 6 {
-			continue
-		}
-		for off := 0; ; {
-			i := strings.Index(s[off:], k)
-			if i < 0 {
-				break
+	Known.replacer().find(s, sp.add)
+	if len(known) > 0 {
+		nested(s, true, func(text string, add func(i, j int)) {
+			for _, k := range known {
+				if len(k) < 6 {
+					continue
+				}
+				// Every place, those that overlap too: one JSON's own quote
+				// cuts is left out later (placed).
+				for off := 0; ; off++ {
+					i := strings.Index(text[off:], k)
+					if i < 0 {
+						break
+					}
+					off += i
+					add(off, off+len(k))
+				}
 			}
-			sp.add(off+i, off+i+len(k))
-			off += i + len(k)
-		}
+		}, sp.add)
 	}
 	for _, m := range inURL.FindAllStringSubmatchIndex(s, -1) {
 		sp.add(m[3], m[1]-1) // after "://user:", before the "@"

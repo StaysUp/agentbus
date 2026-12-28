@@ -116,7 +116,7 @@ func TestTheRefusalsShape(t *testing.T) {
 	jobTurnTokens(e)
 	mid := keyWith(t, e, token, "mid", `"policy":{"forbid":[{"action":"startTurn","on":"Agent::Poster"}]}`)
 	low := keyWith(t, e, mid.Key, "low", "")
-	saveAgentBody(t, e, `{"name":"Poster","harness":"claude","access":"subscription","mode":"direct"}`)
+	saveAgentBody(t, e, `{"name":"Poster","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
 	drafter := saveAgentBody(t, e, `{"name":"Drafter","harness":"claude","access":"subscription","mode":"copy"}`)
 	sess := e.newSession(t, t.TempDir(), true)
 	root := low.Inherits[1]
@@ -129,8 +129,8 @@ func TestTheRefusalsShape(t *testing.T) {
 			Error{Error: "The key low may not startTurn: " + mid.ID + " forbids it.", Action: "startTurn", On: "Agent::Poster",
 				Rule: mid.ID + " forbid startTurn on Agent::Poster", Side: "asker", Chain: []string{low.ID, mid.ID, root}}},
 		{"tok_" + turn, "POST", "/api/v0/keys", `{"name":"by a turn"}`,
-			Error{Error: "Drafter may not createKey: mode_copy forbids it.", Action: "createKey", On: "Key::*",
-				Rule: "mode_copy forbid permissions", Side: "agent", Chain: []string{"mode_copy", agentKeyID(t, e, drafter), root}}},
+			Error{Error: "Drafter may not createKey: " + agentKeyID(t, e, drafter) + " forbids it.", Action: "createKey", On: "Key::*",
+				Rule: agentKeyID(t, e, drafter) + " forbid permissions", Side: "agent", Chain: []string{agentKeyID(t, e, drafter), root}}},
 	} {
 		before := len(refusals(t, e))
 		code, raw := with(t, e, c.who, c.method, c.path, c.body)
@@ -371,8 +371,8 @@ func TestTheAgentsKeyDecides(t *testing.T) {
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	jobTurnTokens(e)
-	lead := saveAgentBody(t, e, `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct"}`)
-	reader := saveAgentBody(t, e, `{"name":"Reader","harness":"claude","access":"subscription","mode":"direct","policy":{"allow":[{"action":"read"}]}}`)
+	lead := saveAgentBody(t, e, `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
+	reader := saveAgentBody(t, e, `{"name":"Reader","harness":"claude","access":"subscription","mode":"direct","box":"none","policy":{"allow":[{"action":"read"}]}}`)
 	narrow := keyWith(t, e, token, "narrow", `"policy":{"allow":[{"action":"startTurn","on":"Agent::Lead"}]}`)
 	sess := func() string { return e.newSession(t, t.TempDir(), false) }
 
@@ -398,30 +398,6 @@ func TestTheAgentsKeyDecides(t *testing.T) {
 		j, err := e.q.JobByTurn(queue.DefaultTeam, turn)
 		if err != nil || j.Links.KeyID != want[0] || j.Spec.AgentKey != want[1] {
 			t.Errorf("the job of %s: asked by %s, acts with %s (%v), want %v", turn, j.Links.KeyID, j.Spec.AgentKey, err, want)
-		}
-	}
-}
-
-// The token of a command a turn handed over may do nothing on the API, whatever
-// its agent's key holds: it has no mode, as before 0.7.3.
-func TestACommandsTokenDoesNothing(t *testing.T) {
-	t.Parallel()
-	e := newJobsEnv(t)
-	withAgents(t, e)
-	jobTurnTokens(e)
-	lead := saveAgentBody(t, e, `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct"}`)
-	sess := e.newSession(t, t.TempDir(), false)
-	turn := startTurnOf(t, e, sess, lead)
-	c, _, err := e.q.Create(queue.DefaultTeam, queue.KindExec, "", queue.Spec{Harness: "shell", Folder: "/x", Prompt: "true"},
-		queue.Links{Chain: &queue.Chain{Root: sess, Depth: 1, By: turn, BySession: sess}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// As control's own does for any attempt's token (jobs.Server.TurnGrant).
-	e.api.cfg.RunnerTokens = func(tok string) (run.Grant, bool) { return jobs.TurnGrant(c, queue.Attempt{}), tok == "tok_command" }
-	for _, path := range []string{"/api/v0/version", "/api/v0/turns", "/api/v0/keys"} {
-		if code, raw := with(t, e, "tok_command", "GET", path, ""); code != http.StatusForbidden || !strings.Contains(raw, "mode_unknown: no allow matches") {
-			t.Errorf("a command's token on %s: %d %s, want 403", path, code, raw)
 		}
 	}
 }
@@ -481,7 +457,7 @@ func TestARunningTurnKeepsItsLines(t *testing.T) {
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	jobTurnTokens(e)
-	lead := saveAgentBody(t, e, `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct"}`)
+	lead := saveAgentBody(t, e, `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
 	own := agentKeyID(t, e, lead)
 	sess := e.newSession(t, t.TempDir(), false)
 	turn := startTurnOf(t, e, sess, lead)
@@ -652,7 +628,7 @@ func jobTurnTokens(e *env) {
 		if err != nil {
 			return run.Grant{}, false
 		}
-		return jobs.TurnGrant(j, queue.Attempt{}), true
+		return jobs.TurnGrant(j), true
 	}
 }
 
@@ -674,10 +650,10 @@ func startTurnAs(t *testing.T, e *env, who, session string, agent ids.AgentID) s
 	return st.Turn
 }
 
-// What a turn may do is its acting key's lines and what its mode takes away:
-// a Copy agent's turn makes no key though its agent's key may; a Direct
-// agent's makes one, as before 0.7.3 (principle 28).
-func TestAModesTurnMakesNoKey(t *testing.T) {
+// What a turn may do is its acting key's lines: a Copy agent's, made with none
+// sent, forbids permissions, so its turn makes no key; a Direct agent's makes one,
+// as before 0.7.3 (principle 28).
+func TestACopyAgentsTurnMakesNoKey(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
@@ -687,7 +663,7 @@ func TestAModesTurnMakesNoKey(t *testing.T) {
 		sess := e.newSession(t, t.TempDir(), mode != "direct")
 		turn := startTurnOf(t, e, sess, agent)
 		code, raw := with(t, e, "tok_"+turn, "POST", "/api/v0/keys", `{"name":"by `+mode+`"}`)
-		if code != want || want == http.StatusForbidden && !strings.Contains(raw, "mode_"+mode+" forbid permissions") {
+		if code != want || want == http.StatusForbidden && !strings.Contains(raw, agentKeyID(t, e, agent)+" forbid permissions") {
 			t.Errorf("a %s turn makes a key: %d %s, want %d", mode, code, raw, want)
 		}
 	}
@@ -781,7 +757,7 @@ func TestWhatAKeyMadeInTwoGroups(t *testing.T) {
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	jobTurnTokens(e)
-	lead := saveAgentBody(t, e, `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct"}`)
+	lead := saveAgentBody(t, e, `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
 	s1, s2, s3 := e.newSession(t, t.TempDir(), false), e.newSession(t, t.TempDir(), false), e.newSession(t, t.TempDir(), false)
 	k := keyWith(t, e, token, "leaked", "")
 	t1, t2 := startTurnAs(t, e, k.Key, s1, lead), startTurnAs(t, e, k.Key, s2, lead)

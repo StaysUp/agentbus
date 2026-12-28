@@ -10,6 +10,20 @@ import (
 	"github.com/staysup/agentbus/settings"
 )
 
+// Only a turn's token does anything on the API: a job that is no turn, such as a
+// command a turn handed over (KindExec), names no session to its token, so
+// attemptJob gives it no grant.
+func TestOnlyATurnsTokenHoldsAGrant(t *testing.T) {
+	for _, kind := range []string{queue.KindExec, queue.KindApply, queue.KindUpdate, queue.KindFolder} {
+		if s := assignedSession(queue.Job{Kind: kind, Session: "s1", Turn: "c_1"}); s != "" {
+			t.Errorf("a %s job's token is of session %q, want none", kind, s)
+		}
+	}
+	if s := assignedSession(queue.Job{Kind: queue.KindTurn, Session: "s1", Turn: "t_1"}); s != "s1" {
+		t.Errorf("a turn's token is of session %q, want s1", s)
+	}
+}
+
 // A turn's token carries the identity it acts with (0.6.14 step 6): the
 // saved agent its turn runs as, and for whom, the owner, both read from
 // control's job (jobs.TurnGrant, 0.6.15). A turn named by harness alone
@@ -36,7 +50,7 @@ func TestTurnTokenCarriesTheAgent(t *testing.T) {
 		{"a saved agent's turn", "ag_0123456789abcdef"},
 		{"a turn named by harness alone", ""},
 	} {
-		if _, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: c.agent, Folder: "/x", Prompt: "hi"}, queue.Links{}); err != nil {
+		if _, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: c.agent, AgentBox: "none", Folder: "/x", Prompt: "hi"}, queue.Links{}); err != nil {
 			t.Fatal(err)
 		}
 		_, a, ok, _, err := q.Take(rn.ID, 30*time.Second, queue.LaneInteractive)
@@ -47,7 +61,7 @@ func TestTurnTokenCarriesTheAgent(t *testing.T) {
 			t.Fatal(err)
 		}
 		g, live := s.TurnGrant(s.mint(rn.ID, a.ID, a.Number))
-		if !live || g.Agent != c.agent || g.Owner != owner || g.Chain != nil || g.Reach != nil {
+		if !live || g.Agent != c.agent || g.Owner != owner || g.Chain != nil {
 			t.Fatalf("%s: live %v, agent %q, want %q, owner %q, chain %v", c.name, live, g.Agent, c.agent, g.Owner, g.Chain)
 		}
 		// The job is in the folder as it is: a Direct turn.

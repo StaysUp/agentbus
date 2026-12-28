@@ -25,7 +25,7 @@ import (
 // event's id.
 func TestWorkspaceActionsAnswerQueuedAtOnce(t *testing.T) {
 	t.Parallel()
-	refusal := `{"refused":"there is no sandbox copy to discard","status":400}`
+	refusal := `{"refused":"there is no copy to discard","status":400}`
 	for _, tc := range []struct {
 		action, body string
 		folder       bool // the job is a folder job (an apply)
@@ -46,7 +46,7 @@ func TestWorkspaceActionsAnswerQueuedAtOnce(t *testing.T) {
 			finish: queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup, Result: []byte(refusal)},
 			check: func(t *testing.T, e event.Event) {
 				if e.Kind != event.WorkspaceFailed || e.Failed == nil || e.Failed.Action != "discard" ||
-					e.Failed.Error != "there is no sandbox copy to discard" || e.Failed.By == nil || e.Failed.By.Kind != "person" {
+					e.Failed.Error != "there is no copy to discard" || e.Failed.By == nil || e.Failed.By.Kind != "person" {
 					t.Fatalf("the failed discard's outcome: %+v %+v", e, e.Failed)
 				}
 			}},

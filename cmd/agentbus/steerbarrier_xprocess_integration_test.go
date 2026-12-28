@@ -143,7 +143,7 @@ func TestXProcMessageAfterADiscard(t *testing.T) {
 	}
 	waitFor(t, "turn 1 ended", func() bool { return x.turnState(one.Turn) == queue.TurnCompleted })
 	// Every call of turn 1 is made by now: none carries the second message.
-	afterNote := jsonQuoteX(event.NoteMark + " with a message from the person, sent to this session while you work (message " + after.Message + ")")
+	afterNote := jsonQuoteX("[AgentBus notice: note, from AgentBus]\n\nA message from the person, sent to this session while you work (message " + after.Message + ")")
 	for _, b := range seen() {
 		if strings.Contains(b, afterNote[1:len(afterNote)-1]) {
 			t.Fatalf("a call of turn 1 carries the message sent after the discard:\n%s", b)

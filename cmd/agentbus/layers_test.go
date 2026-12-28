@@ -95,6 +95,10 @@ func TestPackageLayers(t *testing.T) {
 		// the module: the record folds it, the queue holds it, and the folder
 		// side, which uses the queue's types, must not reach the record.
 		{[]string{"applied"}, anything},
+		// notice, the one shape of what AgentBus adds to a turn, uses nothing
+		// of the module: the queue, the runner side and replay write or read
+		// it, and the folder side must not reach the record through it.
+		{[]string{"notice"}, anything},
 		// credentials, where control's gateway gets a credential, uses
 		// nothing of the module but redact, clock and tokenshape: the
 		// redactor learns each secret it keeps, so the secret is hidden in
@@ -106,7 +110,8 @@ func TestPackageLayers(t *testing.T) {
 		// it and integration writes it, and neither may use the other.
 		{[]string{"integrationrow"}, anything},
 		// integration, the integrations block, uses credentials (the one
-		// place a secret goes on a call) and redact, and nothing of the
+		// place a secret goes on a call), redact and policy (a kind's level),
+		// and nothing of the
 		// turn, queue, record or folder side: it is control's edge to
 		// another service.
 		{[]string{"integration"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
@@ -221,13 +226,6 @@ var controlAllowed = []string{
 	"credentials/secrets.go Files.temp os.Chmod",
 	"credentials/secrets.go Files.temp os.CreateTemp",
 	"credentials/secrets.go Files.temp os.Remove",
-	"settings/files.go Files.write filepath.EvalSymlinks",
-	"settings/files.go Files.write os.CreateTemp",
-	"settings/files.go Files.write os.Remove",
-	"settings/files.go Files.write os.Rename",
-	"settings/files.go Files.write os.Stat",
-	"settings/files.go isDir os.Stat",
-	"settings/files.go makeStarter os.OpenFile",
 	"settings/files.go readFile os.Lstat",
 	"settings/files.go readFile os.ReadFile",
 	"store/store.go Open os.OpenFile",

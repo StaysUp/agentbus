@@ -32,9 +32,12 @@ leaves the box: model calls, tools, delivery.
    checks it and records it.** Model calls pass the gateway, tools the tools
    edge, results delivery (a pull request, a push, a post, or Apply to a
    folder). Each edge applies its rules. How strongly an edge binds depends on
-   the box the agent runs in (principle 4). A policy says what each delivery
-   needs first: a check by another vendor, the person's yes, or nothing. A
-   check is bound to the version of the work it read.
+   the box the agent runs in (principle 4). A call is allowed or refused at
+   once: nothing waits for a person. "Ask me first" is a step in the work: an
+   agent whose key cannot send ends its turn with the draft, and the person's
+   yes is a new turn, under their own key, to an agent that may send. For code
+   the draft is a pull request. A check is bound to the version of the work it
+   read.
 8. **Secrets never reach the record.** No credential, header value or token is
    written to an event, a log or a file.
 27. **We build the promises; everything else we adopt.** The promises are ours
@@ -50,14 +53,18 @@ leaves the box: model calls, tools, delivery.
 ## How the core is built
 
 9. **No custom rulings in core.** One rule for every vendor, route and flow. A
-   special case goes outside the core, as a program that is visible and
-   replaceable. Per-vendor facts live in the harness registry as data, never as
-   `if vendor == ...` in core code.
+   special case goes outside the core, as a package (a tool, an agent or an
+   automation) that is visible and replaceable. Per-vendor facts live in the
+   harness registry as data, never as `if vendor == ...` in core code.
 10. **Extend the primitive one step; never build a parallel system.**
 11. **One owner for each fact,** enforced by the compiler or the schema
     (distinct types, one record), not by people remembering.
 12. **Async by default.** A call returns as soon as its work is recorded.
     Results arrive later, as an event or by reading the record.
+29. **Safe to repeat.** Anything that starts work (a turn, a session, a tool
+    call, an automation step) carries an idempotency key, and a resend with the
+    same key returns the same result, never a second one. The turn is the
+    durable unit; a restart repeats nothing.
 13. **Parts talk only through the event log or the public API.** None reaches
     into another's internals.
 14. **The API describes itself.** The OpenAPI document at `/api/v0/openapi.json`
@@ -108,9 +115,18 @@ leaves the box: model calls, tools, delivery.
 24. **If a design can't be said in a few lines, it isn't understood yet.**
     Simplify it before building. A design that needs long explanations is
     usually mixing two things that should be designed apart.
+30. **Until 1.0, no migration code.** Write no code that moves, converts or
+    repairs data or settings from older releases, and keep no compatibility path
+    for old shapes. The release notes say what changed and how to upgrade;
+    issues and usage reports tell us if someone struggles. The wall, Apply, keys
+    and tokens, and the record stay protected. At 1.0 we decide which upgrades
+    AgentBus promises. An upgrade that changes stored data ships a one-time
+    script outside the core, like `upgrade073` and `upgrade074`; upgrades and
+    restarts need no special handling, because running turns survive a restart
+    of `up`.
 25. **Each document has one reader.** The README is for the person: what
     AgentBus does for them and how to start, in the fewest true words.
-    `llms.txt` is for an agent inside a turn. The API description
+    `llms.txt` is for an agent, inside a turn or outside with a key. The API description
     (`/api/v0/openapi.json`) is for scripts and clients. `AGENTS.md` and
     `CONTRIBUTING.md` are for those who change the code. Each says who it is
     for in its first line and points the others to theirs; none repeats

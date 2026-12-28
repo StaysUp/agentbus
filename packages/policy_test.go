@@ -41,9 +41,9 @@ func TestPresetsPassTheCheck(t *testing.T) {
 		with          map[string]string
 	}{
 		"read_only": {allow: []string{"read"}, forbid: perm},
-		"builder":   {allow: []string{"read", "write", "delete", "tool:send on Tool::github_*"}, forbid: perm},
-		"poster": {allow: []string{"read", "write", "tool:send on Tool::browseros_*"}, forbid: perm,
-			with: map[string]string{"tools": "Tool::browseros_*"}},
+		"builder":   {allow: []string{"read", "write", "delete", "use on Integration::github"}, forbid: perm},
+		"poster": {allow: []string{"read", "write", "send on Integration::browseros"}, forbid: perm,
+			with: map[string]string{"integration": "Integration::browseros"}},
 		"organiser": {allow: []string{"read", "write", "delete", "send", "createAgent", "updateAgent", "removeAgent"},
 			forbid: []string{"permissions except createAgent,updateAgent,removeAgent"}},
 	}
@@ -191,8 +191,8 @@ func TestPolicyEmptyOnInWith(t *testing.T) {
 		t.Fatal(err)
 	}
 	poster, _ := s.Get(KindPolicy, "poster")
-	if spec, r := FillPolicy(poster, raw(map[string]string{"tools": ""})); r == nil || r.Field != "with.tools" || !strings.Contains(r.Why, "is empty") {
-		t.Fatalf("poster with tools empty: %+v %v, want with.tools refused as empty", spec, r)
+	if spec, r := FillPolicy(poster, raw(map[string]string{"integration": ""})); r == nil || r.Field != "with.integration" || !strings.Contains(r.Why, "is empty") {
+		t.Fatalf("poster with integration empty: %+v %v, want with.integration refused as empty", spec, r)
 	}
 }
 
@@ -269,7 +269,7 @@ func TestNoFieldIsADecimal(t *testing.T) {
 	}
 	doc := strings.Replace(string(integ), "spec:\n", "spec:\n  timeout: 1.5\n", 1)
 	refusedAt(t, "an integration's decimal", doc, "spec.timeout", "no field takes a decimal")
-	refusedAt(t, "an agent's decimal", strings.Replace(good, "  mode: sandbox", "  mode: 1.5", 1), "spec.mode", "no field takes a decimal")
+	refusedAt(t, "an agent's decimal", strings.Replace(good, "  mode: copy", "  mode: 1.5", 1), "spec.mode", "no field takes a decimal")
 	refusedAt(t, "a policy's decimal elsewhere", swapIn(t, goodPolicy, "version: 1", "version: 1.5"), "version", "no field takes a decimal")
 }
 
@@ -282,15 +282,15 @@ func TestFillPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	poster, _ := s.Get(KindPolicy, "poster")
-	if spec, r := FillPolicy(poster, raw(map[string]string{"tools": "Integration::reddit"})); r != nil || spec.Allow[2].On != "Integration::reddit" {
+	if spec, r := FillPolicy(poster, raw(map[string]string{"integration": "Integration::reddit"})); r != nil || spec.Allow[2].On != "Integration::reddit" {
 		t.Fatalf("filled: %+v %v", spec, r)
 	}
 	for _, c := range []struct {
 		with  map[string]json.RawMessage
 		field string
 	}{
-		{nil, "with.tools"},
-		{raw(map[string]string{"tools": "reddit"}), "with.tools"},
+		{nil, "with.integration"},
+		{raw(map[string]string{"integration": "reddit"}), "with.integration"},
 		{raw(map[string]string{"other": "Integration::x"}), "with.other"},
 	} {
 		if _, r := FillPolicy(poster, c.with); r == nil || r.Field != c.field {
@@ -396,7 +396,7 @@ func TestPolicyNullIsNoAbsence(t *testing.T) {
 		t.Fatal(err)
 	}
 	poster, _ := s.Get(KindPolicy, "poster")
-	if spec, r := FillPolicy(poster, map[string]json.RawMessage{"tools": json.RawMessage("null")}); r == nil || r.Field != "with.tools" {
-		t.Errorf("poster with tools null: %+v %v, want with.tools refused", spec, r)
+	if spec, r := FillPolicy(poster, map[string]json.RawMessage{"integration": json.RawMessage("null")}); r == nil || r.Field != "with.integration" {
+		t.Errorf("poster with integration null: %+v %v, want with.integration refused", spec, r)
 	}
 }

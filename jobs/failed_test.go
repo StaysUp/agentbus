@@ -26,7 +26,7 @@ func TestRefusedActionRecordsWorkspaceFailed(t *testing.T) {
 				t.Fatal(err)
 			}
 			j, base := e.take(t, kind)
-			why := "there is no sandbox copy to " + action
+			why := "there is no copy to " + action
 			if code := e.finish(t, base, queue.Failed, queue.ReasonSetup, queue.Result{Refused: why, Status: 400}); code != 200 {
 				t.Fatalf("finish: %d", code)
 			}

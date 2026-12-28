@@ -4,6 +4,7 @@ package api
 
 import (
 	"bufio"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -20,15 +21,15 @@ import (
 
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
-	"github.com/staysup/agentbus/settings"
+	"github.com/staysup/agentbus/integration"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/testwait"
 )
 
-// gitEnv is an integration env with a git integration gh added, its rules
-// shaped by shape.
-func gitEnv(t *testing.T, shape func(*settings.Policy)) (*env, *fakeService) {
+// gitEnv is an integration env with a git integration gh added.
+func gitEnv(t *testing.T) (*env, *fakeService) {
 	t.Helper()
-	e, f := integrationEnvWith(t, time.Hour, shape)
+	e, f := integrationEnv(t)
 	addGH(t, e, f.srv.URL)
 	return e, f
 }
@@ -43,11 +44,6 @@ func gitCallEvents(t *testing.T, e *env, kind event.Kind, tool string) []event.E
 		}
 	}
 	return out
-}
-
-// decide answers the approval ev as a person does.
-func decide(e *env, ev event.Event, text string) {
-	e.api.changed(event.Event{Kind: event.ApprovalDecided, Session: "s1", Turn: "t_1", Approval: ev.Approval, Text: text}, "")
 }
 
 // askingGit runs git as intGitTry does, with an askpass that notes it was
@@ -73,11 +69,11 @@ func askingGit(t *testing.T, dir string, args ...string) (out string, ok, asked 
 // would ask for were it passed on. A failed push shows its status alone,
 // since git prints no body of one.
 func TestGitShowsWhyAndNeverAsks(t *testing.T) {
-	e, f := gitEnv(t, func(*settings.Policy) {})
+	e, f := gitEnv(t)
 	gitBackend(t, f)
 	clone, _ := boxClone(t, e, mcpWriteTok)
 	backend := f.git
-	away := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("a redirect was followed") }))
+	away := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("a redirect was followed") }))
 	defer away.Close()
 	remote := e.srv.URL + "/api/v0/integrations/gh/git/o/r.git"
 	auth := "http.extraHeader=Authorization: Bearer " + mcpWriteTok
@@ -130,56 +126,64 @@ func TestGitShowsWhyAndNeverAsks(t *testing.T) {
 	}
 }
 
-// The rules decide git by two names before anything leaves. A forbidden
-// push is refused at its refs list, where git shows why, and at the push
-// itself; a forbidden read stops both. Neither reaches the service.
-func TestGitRulesForbid(t *testing.T) {
+// A key's lines decide git before anything leaves: read for a fetch, read and
+// write for a push. A push that is refused is refused at its refs list, where git
+// shows the line, and at the push itself. Nothing refused reaches the service, and
+// each refusal is one event with its line. A line with except reads the same.
+func TestGitByTheKeysLines(t *testing.T) {
 	for _, c := range []struct {
-		forbid      string
-		fetch, push bool // which works
+		name, policy string
+		fetch, push  string // the line that refuses it; "" when it works
 	}{
-		{"", true, true},
-		{"tool:gh_git_push", true, false},
-		{"tool:gh_git_read", false, false},
+		{"nothing narrowed", ``, "", ""},
+		{"send, delete and permissions forbidden", `"policy":{"forbid":[{"action":"send"},{"action":"delete"},{"action":"permissions"}]}`, "", ""},
+		{"no write there", `"policy":{"forbid":[{"action":"write","on":"Integration::gh"}]}`, "", "forbid write on Integration::gh"},
+		{"no write but there", `"policy":{"forbid":[{"action":"write","except":["Integration::gh"]}]}`, "", ""},
+		{"no write but by use", `"policy":{"forbid":[{"action":"write","except":["use"]}]}`, "", ""},
+		{"use of none but another", `"policy":{"forbid":[{"action":"use","except":["Integration::other"]}]}`, "forbid use except Integration::other", "forbid use except Integration::other"},
+		{"read alone", `"policy":{"allow":[{"action":"read"}]}`, "", ": no allow matches"},
+		{"read, and use there", `"policy":{"allow":[{"action":"read"},{"action":"use","on":"Integration::gh"}]}`, "", ""},
 	} {
-		t.Run("forbid "+c.forbid, func(t *testing.T) {
-			e, f := gitEnv(t, func(p *settings.Policy) {
-				if c.forbid != "" {
-					p.Forbid = []string{c.forbid}
-				}
-			})
+		t.Run(c.name, func(t *testing.T) {
+			e, f := gitEnv(t)
 			gitBackend(t, f)
-			// The person's own key is not held to the rules: it clones.
+			key := keyWith(t, e, token, "narrow", c.policy)
 			clone, _ := boxClone(t, e, token)
-			intGit(t, clone, "config", "http.extraHeader", "Authorization: Bearer "+mcpWriteTok)
-			before := f.count()
-			out, ok := intGitTry(t, clone, "fetch", "origin")
-			if ok != c.fetch || (!ok && !strings.Contains(out, "remote: Refused by the AgentBus gateway")) {
-				t.Errorf("fetch: %v %s", ok, out)
-			}
-			if !c.fetch && f.count() != before {
-				t.Error("a forbidden fetch reached the service")
-			}
-			before = f.count()
-			out, ok = intGitTry(t, clone, "push", "origin", "agent/x")
-			if ok != c.push || (!ok && !strings.Contains(out, "remote: Refused by the AgentBus gateway")) {
-				t.Errorf("push: %v %s", ok, out)
-			}
-			if !c.push && f.count() != before {
-				t.Error("a forbidden push reached the service")
-			}
-			if c.push {
-				return
-			}
-			for _, path := range []string{"git-receive-pack", "git-upload-pack"} {
-				r := e.req(t, "POST", "/api/v0/integrations/gh/git/o/r.git/"+path, strings.NewReader("0000"))
-				r.Header.Set("Authorization", "Bearer "+mcpWriteTok)
-				r.Header.Set("Content-Type", "application/x-"+path+"-request")
-				resp, _ := do(t, r)
-				want := (path == "git-receive-pack" && c.forbid == "tool:gh_git_push") || (path == "git-upload-pack" && c.forbid == "tool:gh_git_read")
-				if want && resp.StatusCode != http.StatusForbidden {
-					t.Errorf("a forbidden %s: %d", path, resp.StatusCode)
+			intGit(t, clone, "config", "http.extraHeader", "Authorization: Bearer "+key.Key)
+			check := func(what, line, tool, kind string, args ...string) {
+				t.Helper()
+				sent, was := f.count(), len(refusals(t, e))
+				out, ok := intGitTry(t, clone, args...)
+				if ok != (line == "") {
+					t.Fatalf("%s: %v %s", what, ok, out)
 				}
+				got := refusals(t, e)[was:]
+				if line == "" {
+					if len(got) != 0 {
+						t.Errorf("%s: refused in the record: %+v", what, got)
+					}
+					return
+				}
+				if !strings.Contains(out, "remote: The key narrow may not use gh") || !strings.Contains(out, line) || f.count() != sent {
+					t.Errorf("%s: %s; %d requests left", what, out, f.count()-sent)
+				}
+				if len(got) != 1 || got[0].Action != policy.Use || got[0].Resource != "Integration::gh" || !strings.Contains(got[0].Rule, key.ID) || !strings.Contains(got[0].Rule, line) || got[0].ToolName != tool || got[0].IntegrationKind != kind {
+					t.Errorf("%s recorded: %+v", what, got)
+				}
+			}
+			check("fetch", c.fetch, "gh_git_read", "tool:read", "fetch", "origin")
+			check("push", c.push, "gh_git_push", "tool:write", "push", "origin", "agent/x")
+			if c.push != "" {
+				sent := f.count()
+				r := e.req(t, "POST", "/api/v0/integrations/gh/git/o/r.git/git-receive-pack", strings.NewReader("0000"))
+				r.Header.Set("Authorization", "Bearer "+key.Key)
+				r.Header.Set("Content-Type", "application/x-git-receive-pack-request")
+				if resp, raw := do(t, r); resp.StatusCode != http.StatusForbidden || !strings.Contains(raw, c.push) || f.count() != sent {
+					t.Errorf("the push itself: %d %s", resp.StatusCode, raw)
+				}
+			}
+			if n := len(intEvents(t, e, event.ApprovalRequested, event.ToolRefused)); n != 0 {
+				t.Errorf("%d events of a rule", n)
 			}
 		})
 	}
@@ -192,149 +196,31 @@ func (f *fakeService) count() int {
 	return f.requests
 }
 
-// A key a turn made is held to the rules a turn is: one that may not use the
-// integration's git gets nothing of it, and nothing leaves.
-func TestGitKeyThatMayNotUseIt(t *testing.T) {
-	e, f := gitEnv(t, func(p *settings.Policy) { p.Forbid = []string{"tool:gh_git_read", "tool:gh_git_push"} })
-	gitBackend(t, f)
-	made := makeKeyAs(t, e, intDirectTok, "made by a turn").Key
-	before := f.count()
-	out, ok := intGitTry(t, t.TempDir(), "-c", "http.extraHeader=Authorization: Bearer "+made, "clone", e.srv.URL+"/api/v0/integrations/gh/git/o/r.git")
-	if ok || !strings.Contains(out, "remote: Refused by the AgentBus gateway") || f.count() != before {
-		t.Fatalf("%v %s, %d requests", ok, out, f.count()-before)
-	}
-}
-
-// An ask holds a push for a person before its body is read, and shows the
-// repository; the refs list before it asks nothing. Refused, nothing of the
-// push leaves; allowed, it lands. A read that asks is held the same way.
-func TestGitAskHoldsAPush(t *testing.T) {
-	e, f := gitEnv(t, func(p *settings.Policy) { p.Ask = []string{"tool:gh_git_push"} })
+// A request started under one integration never sends the secret of another: one
+// that goes on with the record it started with, once the integration was removed
+// and added at another host with a secret of its own, sends nothing. A push after
+// takes the new secret to the new host.
+func TestGitStartedBeforeNeverTakesANewSecret(t *testing.T) {
+	e, f := gitEnv(t)
 	bare := gitBackend(t, f)
 	clone, id := boxClone(t, e, mcpWriteTok)
-	done := make(chan string, 1)
-	push := func() {
-		out, ok := intGitTry(t, clone, "push", "origin", "agent/x")
-		if ok {
-			out = "pushed " + out
-		}
-		done <- out
-	}
-	for i, c := range []struct{ answer, want string }{{"refused by a person", "HTTP 403"}, {"allowed once by a person", "pushed "}} {
-		go push()
-		var evs []event.Event
-		testwait.Until(t, "the push is held", func() bool {
-			evs = intEvents(t, e, event.ApprovalRequested)
-			return len(evs) == i+1
-		})
-		if evs[i].ToolName != "gh_git_push" || !strings.Contains(evs[i].Text, `"repository":"o/r"`) {
-			t.Fatalf("the approval: %+v", evs[i])
-		}
-		if len(f.sent()) != 0 {
-			t.Fatal("a held push reached the service")
-		}
-		decide(e, evs[i], c.answer)
-		if out := testwait.Recv(t, "the push ends", done); !strings.Contains(out, c.want) {
-			t.Fatalf("%s: %s", c.answer, out)
-		}
-	}
-	if at := intGit(t, bare, "rev-parse", "refs/heads/agent/x"); at != id || len(f.sent()) != 1 {
-		t.Fatalf("the service's agent/x %s, pushed %s in %d pushes", at, id, len(f.sent()))
-	}
-}
-
-// git sends a push over http.postBuffer as two requests, a flush alone and
-// then the push, so an ask holds each. What the docs say of it.
-func TestGitAsksTwiceForALargePush(t *testing.T) {
-	e, f := gitEnv(t, func(p *settings.Policy) { p.Ask = []string{"tool:gh_git_push"} })
-	gitBackend(t, f)
-	clone, _ := boxClone(t, e, mcpWriteTok)
-	for i, buffer := range []string{"65536", "10485760"} {
-		if err := os.WriteFile(filepath.Join(clone, "big"+buffer), incompressible(300<<10, byte(i)), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		intGit(t, clone, "add", ".")
-		intGit(t, clone, "commit", "-q", "-m", "big")
-		before := len(intEvents(t, e, event.ApprovalRequested))
-		done := make(chan string, 1)
-		go func() {
-			out, ok := intGitTry(t, clone, "-c", "http.postBuffer="+buffer, "push", "origin", "agent/x")
-			if ok {
-				out = "pushed " + out
-			}
-			done <- out
-		}()
-		want := []int{2, 1}[i]
-		for n := 1; n <= want; n++ {
-			testwait.Until(t, "the push is held", func() bool { return len(intEvents(t, e, event.ApprovalRequested)) == before+n })
-			decide(e, intEvents(t, e, event.ApprovalRequested)[before+n-1], "allowed once by a person")
-		}
-		if out := testwait.Recv(t, "the push ends", done); !strings.HasPrefix(out, "pushed") {
-			t.Fatalf("http.postBuffer %s: %s", buffer, out)
-		}
-		if got := len(intEvents(t, e, event.ApprovalRequested)) - before; got != want {
-			t.Errorf("http.postBuffer %s: asked %d times, want %d", buffer, got, want)
-		}
-	}
-}
-
-// incompressible is n bytes that do not pack small, the same each time.
-func incompressible(n int, seed byte) []byte {
-	out := make([]byte, n)
-	x := uint64(seed) + 88172645463325252
-	for i := range out {
-		x ^= x << 13
-		x ^= x >> 7
-		x ^= x << 17
-		out[i] = byte(x)
-	}
-	return out
-}
-
-// A request started under one integration never sends the secret of another:
-// a push held for a person while the integration is removed and added at another
-// host with a secret of its own, once allowed, sends nothing. A push started after takes the new secret to the new host.
-func TestGitHeldPushNeverTakesANewSecret(t *testing.T) {
-	e, f := gitEnv(t, func(p *settings.Policy) { p.Ask = []string{"tool:gh_git_push"} })
-	bare := gitBackend(t, f)
-	clone, id := boxClone(t, e, mcpWriteTok)
-	done := make(chan string, 1)
-	push := func() {
-		out, ok := intGitTry(t, clone, "push", "origin", "agent/x")
-		if ok {
-			out = "pushed " + out
-		}
-		done <- out
-	}
-	held := func(n int) event.Event {
-		t.Helper()
-		var evs []event.Event
-		testwait.Until(t, "the push is held", func() bool {
-			evs = intEvents(t, e, event.ApprovalRequested)
-			return len(evs) == n
-		})
-		return evs[n-1]
-	}
-	go push()
-	first := held(1)
+	was, _ := e.api.cfg.Integrations.Get("gh")
 	if code, raw := with(t, e, token, "DELETE", "/api/v0/integrations/gh", ""); code != http.StatusNoContent {
 		t.Fatalf("remove: %d %s", code, raw)
 	}
-	other := strings.Replace(f.srv.URL, "127.0.0.1", "localhost", 1)
-	addGHWith(t, e, other, intRotated)
-	decide(e, first, "allowed once by a person")
-	if got := testwait.Recv(t, "the held push ends", done); !strings.Contains(got, "HTTP 502") || len(f.sent()) != 0 {
-		t.Fatalf("the held push: %s; %d reached the service", got, len(f.sent()))
+	other := httptest.NewTLSServer(f.srv.Config.Handler) // the same service at another host
+	defer other.Close()
+	addGHWith(t, e, other.URL, intRotated)
+	before := f.count()
+	r := httptest.NewRequest("GET", "/", nil)
+	_, err := e.api.edge(&caller{}).Git(r.Context(), was, integration.GitRoute{Repo: "o/r", Refs: true}, r, integration.NewUpload(r.Body), httptest.NewRecorder())
+	var ref *integration.Refused
+	if !errors.As(err, &ref) || !ref.NotSent || !strings.Contains(ref.Why, credentials.NotBound) || f.count() != before {
+		t.Fatalf("the request started before: %v, %d requests", err, f.count()-before)
 	}
-	evs := gitCallEvents(t, e, event.IntegrationCompleted, "gh_git_push")
-	if len(evs) != 1 || evs[0].Status != 0 || !strings.Contains(evs[0].Error, credentials.NotBound) {
-		t.Fatalf("recorded %+v", evs)
-	}
-	go push()
-	decide(e, held(2), "allowed once by a person")
-	if got := testwait.Recv(t, "the second push ends", done); !strings.HasPrefix(got, "pushed") || len(f.sent()) != 1 ||
-		!strings.HasPrefix(f.sent()[0], "localhost:") || !strings.HasSuffix(f.sent()[0], intBasic(intRotated)) {
-		t.Fatalf("the new push: %s; %d reached the service", got, len(f.sent()))
+	intGit(t, clone, "push", "origin", "agent/x")
+	if len(f.sent()) != 1 || !strings.HasPrefix(f.sent()[0], other.Listener.Addr().String()+" ") || !strings.HasSuffix(f.sent()[0], intBasic(intRotated)) {
+		t.Fatalf("the new push: %d reached the service", len(f.sent()))
 	}
 	if at := intGit(t, bare, "rev-parse", "refs/heads/agent/x"); at != id {
 		t.Fatalf("the service's agent/x %s, pushed %s", at, id)
@@ -344,7 +230,7 @@ func TestGitHeldPushNeverTakesANewSecret(t *testing.T) {
 // A request under way when its integration is removed goes on to its end;
 // the next finds none.
 func TestGitUnderWayOutlivesTheIntegration(t *testing.T) {
-	e, f := gitEnv(t, func(*settings.Policy) {})
+	e, f := gitEnv(t)
 	begun, release := make(chan struct{}), make(chan struct{})
 	f.setGit(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/x-git-upload-pack-advertisement")
@@ -438,12 +324,12 @@ func (l *deadlined) pass(d time.Duration) (ended int) {
 }
 
 // A push that keeps moving is never cut by a read deadline, however slow:
-// not while it is held for a person, not half way through its body, not
+// not half way through its body, not
 // while the service takes its time to answer. The deadline a request's body
 // starts with (it cut a push at 30 minutes before) goes once it is
 // admitted, and one of another route still ends at its own.
 func TestGitSlowPushOutlivesTheReadDeadline(t *testing.T) {
-	e, f := gitEnv(t, func(p *settings.Policy) { p.Ask = []string{"tool:gh_git_push"} })
+	e, f := gitEnv(t)
 	e.api.cfg.AnyHost = true
 	l := &deadlined{}
 	srv := httptest.NewUnstartedServer(e.api)
@@ -485,12 +371,6 @@ func TestGitSlowPushOutlivesTheReadDeadline(t *testing.T) {
 		}
 		got <- string(b)
 	}()
-	var held []event.Event
-	testwait.Until(t, "the push is held", func() bool {
-		held = intEvents(t, e, event.ApprovalRequested)
-		return len(held) == 1
-	})
-	decide(e, held[0], "allowed once by a person")
 	io.WriteString(pw, "half")
 	testwait.Recv(t, "half the push arrives", half)
 	if n := l.pass(24 * time.Hour); n != 0 {
@@ -524,7 +404,7 @@ func TestGitSlowPushOutlivesTheReadDeadline(t *testing.T) {
 // A request cut half way, by the turn or by the service, is recorded as cut,
 // and neither side reads what it got as whole.
 func TestGitCutHalfWayIsRecorded(t *testing.T) {
-	e, f := gitEnv(t, func(*settings.Policy) {})
+	e, f := gitEnv(t)
 	last := func(tool string, n int) event.Event {
 		t.Helper()
 		var evs []event.Event
@@ -584,7 +464,7 @@ func TestGitCutHalfWayIsRecorded(t *testing.T) {
 // refused. It ends when its caller goes, though the caller read nothing, so a
 // write of the answer waited.
 func TestGitOutlivesItsKeyUntilTheCallerGoes(t *testing.T) {
-	e, f := gitEnv(t, func(*settings.Policy) {})
+	e, f := gitEnv(t)
 	begun := make(chan struct{})
 	f.setGit(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/x-git-upload-pack-advertisement")
@@ -622,7 +502,7 @@ func TestGitOutlivesItsKeyUntilTheCallerGoes(t *testing.T) {
 
 // git's path is for git: call_api, which holds an answer whole, gets none.
 func TestGitNotThroughCallAPI(t *testing.T) {
-	e, f := gitEnv(t, func(*settings.Policy) {})
+	e, f := gitEnv(t)
 	gitBackend(t, f)
 	before := f.count()
 	_, v := rpc(t, e, mcpWriteTok, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"call_api","arguments":{"method":"GET","path":"/api/v0/integrations/gh/git/o/r.git/info/refs?service=git-upload-pack"}}}`)
@@ -634,7 +514,7 @@ func TestGitNotThroughCallAPI(t *testing.T) {
 // Only git's own requests pass, whatever way a path is written: the rest are
 // 404, and nothing leaves.
 func TestGitOtherPathsAre404(t *testing.T) {
-	e, f := gitEnv(t, func(*settings.Policy) {})
+	e, f := gitEnv(t)
 	gitBackend(t, f)
 	before := f.count()
 	for _, p := range []string{"o/r.git/HEAD", "o/r.git/info/refs", "o/r.git/info/refs?service=git-upload-pack&a=b",
@@ -655,7 +535,7 @@ func TestGitOtherPathsAre404(t *testing.T) {
 // the next is refused with words git shows, and nothing leaves for it.
 // Another caller's still go, and a place is free again once a request ends.
 func TestGitPlacesAreBounded(t *testing.T) {
-	e, f := gitEnv(t, func(*settings.Policy) {})
+	e, f := gitEnv(t)
 	var silent atomic.Int64
 	quiet := make(chan struct{})
 	f.setGit(func(w http.ResponseWriter, r *http.Request) {
@@ -757,7 +637,7 @@ func TestGitAnswersATurnThatPausedItsPush(t *testing.T) {
 		{"no answer", func(http.ResponseWriter) { panic(http.ErrAbortHandler) }, 502, "could not be reached", "could not be reached"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			e, f := gitEnv(t, func(*settings.Policy) {})
+			e, f := gitEnv(t)
 			f.setGit(func(w http.ResponseWriter, r *http.Request) {
 				_ = http.NewResponseController(w).EnableFullDuplex()
 				if _, err := io.ReadFull(r.Body, make([]byte, 4)); err != nil {

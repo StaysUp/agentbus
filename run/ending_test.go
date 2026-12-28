@@ -19,7 +19,7 @@ import (
 // way one ends has the one deadline. The rest of the package calls its begin
 // and finish. A saved tree (treefile.go) belongs to a turn that ended.
 func TestOnlyEndingEndsATree(t *testing.T) {
-	calls := regexp.MustCompile(`\btree\.(signal|kill|end|endBy|gone)\(|\bproctag\.Stop\(`)
+	calls := regexp.MustCompile(`\btree\.(signal|termNew|kill|end|endBy|gone)\(|\bproctag\.Stop\(`)
 	may := []string{"ending.go", "tagsweep.go", "treefile.go"}
 	// A pid alone may name another process by now. The tree signals its own,
 	// read again right before; any other goes through proctag.Proc.Signal.
@@ -157,5 +157,32 @@ func TestAnEndTellsAParentFirstAndTheTagAfter(t *testing.T) {
 				t.Fatalf("the end went %q, want first %q", did, want)
 			}
 		})
+	}
+}
+
+// A process that carries the tag and that the tree can find, though its last
+// reading was before it started, is the tree's: it gets one SIGTERM, from the
+// tree, and no line says only the tag found it.
+func TestATaggedProcessTheTreeCanFindIsTheTrees(t *testing.T) {
+	const base = 1 << 30
+	var got []int
+	tr := &procTree{root: base, rootStart: 50, members: map[int]int64{}, termed: map[int]int64{},
+		read: func(int64) ([]proc, error) {
+			return []proc{{pid: base, ppid: 1, sid: base, start: 50}, {pid: base + 1, ppid: base, sid: base, start: 60}}, nil
+		},
+		sent: func(pid int, _ syscall.Signal) {
+			if pid > 0 {
+				got = append(got, pid-base)
+			}
+		}}
+	d := newEnding(tr, "t_1", "turn=t_1", time.Hour, func(f string, _ ...any) { t.Errorf("logged %q", f) }, nil)
+	d.listed = func() ([]proctag.Proc, error) {
+		return []proctag.Proc{{PID: base + 1, Start: 60, Turn: "t_1"}}, nil
+	}
+	if _, err := d.warnTagged(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, []int{1}) {
+		t.Fatalf("the tree sent SIGTERM to %v, want 1 once", got)
 	}
 }

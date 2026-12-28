@@ -13,14 +13,17 @@ package api
 // through at /api/v0/integrations/{id}/git/{path}, streamed and unread
 // (integrationgit.go). No integration gets an adapter of its own.
 //
-// Who may call them: policy only; the integration holds no list of agents.
-// STOPGAP until policy on keys lands: the turn's rules by tool name decide,
-// the same allow/ask/forbid every AgentBus tool is decided by
-// (gateway.DecideTool). A tool is listed to a turn whose rules allow it by
-// name; a call is decided by the gate as any tool call is: allow runs, ask is
-// held for a person, forbid is refused. The same names decide the HTTP
-// form's paths (<integration>_<path name>) and the git form's reads and
-// pushes (<integration>_git_read, <integration>_git_push).
+// Who may call them: policy.Decide only, over the caller's key and every key
+// above it. The action is use on Integration::<name>, at the level of the call's
+// kind, which is the package's word (integration.Level): useOf. The tool list asks
+// the same about each tool. A call is let through or refused at once: nothing is
+// held for a person, and no rule of Settings is read.
+//
+// An integration whose server is on a runner's machine (integration.Record.Local)
+// is called by the runner of the turn that asks (LocalCall, jobs/localcall.go),
+// after the same decision and the same record; a caller with no turn has no
+// runner, and is refused. Its tools are read as a turn that may use it first
+// lists its own (readLocalTools), so an add asks no machine.
 //
 // Each call that leaves is recorded integration.requested before it leaves
 // and integration.completed once answered: who called, names, kind, the
@@ -28,6 +31,10 @@ package api
 // size, never a header, an input or an answer.
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -37,14 +44,12 @@ import (
 
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
-	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/integration"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
-	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/toolreg"
 )
 
@@ -57,8 +62,8 @@ type IntegrationList struct {
 // IntegrationState is whether an integration is ready.
 type IntegrationState struct {
 	Ready     bool   `json:"ready" doc:"Its calls can go: all its package needs is met, such as its secret, and the last answer that says so, in the record, shows the service took it. That is the read of its tools when its secret was set, or any call since. With an MCP server and no such answer yet, it is not ready, and why says it has not been checked. One with no MCP server has nothing to check it with, so it is ready until a call shows otherwise."`
-	Why       string `json:"why,omitempty" doc:"When not ready: why, in words for the person, such as that its secret is not set, with how to get one, that a runner lacks what its package needs, that the service refused the token (401), could not be reached or has not been checked yet. A Copy or Sandbox turn, which may not know which secrets are set, reads the same words whatever the reason; one the rules let call it still learns how each of its calls ended, and one whose rules ask a person is told at once, with nobody asked, that a call cannot go."`
-	SecretSet *bool  `json:"secret_set,omitempty" doc:"Its secret is saved. Absent when it takes none, and for a Copy or Sandbox turn, which may not know which secrets are set."`
+	Why       string `json:"why,omitempty" doc:"When not ready: why, in words for the person, such as that its secret is not set, with how to get one, that a runner lacks what its package needs, that the service refused the token (401), could not be reached or has not been checked yet. A caller that may not know which secrets are set (its key forbids permissions, as a copy agent's does by default) reads the same words whatever the reason; one whose key lets it use the integration still learns how each of its calls ended."`
+	SecretSet *bool  `json:"secret_set,omitempty" doc:"Its secret is saved. Absent when it takes none, and for a caller that may not know which secrets are set."`
 }
 
 // IntegrationPackage is one integration a person can add.
@@ -107,10 +112,11 @@ type IntegrationFrom struct {
 const (
 	noIntegrations    = "this service keeps no integrations: it is not control"
 	noIntegration     = "no such integration"
-	integrationAuthor = "Adding one is createIntegration and removing one removeIntegration, both at permissions, on Integration::<name>: an ordinary line of the caller's key decides, for a turn as for an API key. A Copy or Sandbox turn holds no permissions."
+	integrationAuthor = "Adding one is createIntegration and removing one removeIntegration, both at permissions, on Integration::<name>: an ordinary line of the caller's key decides, for a turn as for an API key."
 	integrationDoc    = "An integration is another service an agent reaches through AgentBus's tools edge on control: its MCP server's tools, served as <integration>_<tool> beside AgentBus's own, and optionally paths of an HTTP API, and its git repositories for git itself, passed through as they are. " +
 		"It takes two steps: add it from its package (POST /api/v0/integrations), then set its secret (PUT /api/v0/secrets/integration/<name>). Its package fixes where its calls go: no request names an address, and a service at another address is another package. What it may reach is the service's to say, by the token's own rights: AgentBus copies none of that. Control adds the secret to each call: AgentBus gives it to no turn, and writes it to no event, log or file but its secret store. The service holds it too, and one that handed it back in a changed form would not be caught. Git's answers are passed on unread: a service that wrote the token into its own git answer would hand it to the turn. So add only a service you trust with it. " +
-		"Who may call each tool is the rules', by its name (allow, ask and forbid in the settings, such as tool:github_create_pull_request), never the integration's: it holds no list of agents. A turn lists only the tools its rules allow; a call is decided as any tool's: allow runs, ask is held for a person, forbid is refused. " +
+		"Who may use it is each key's to say, by the action use on Integration::<name>, or a level on it; the integration holds no list of agents. Each tool, path and git request has a kind, from the package: read, write, send or delete, and is decided at that level, so a key that forbids send lists no sending tool and calls none. A key that names no line on it keeps what the key above it holds. A call is let through or refused at once, never held for a person, and a refusal is recorded as action.refused with the line. The rules in Settings decide none of it. " +
+		"An integration whose mcp.endpoint is http on loopback has its server on the runner's machine: the runner of the turn that calls makes the call there, once it is decided and recorded here. A caller with no turn is refused. Its tools are read as a turn that may use it first lists its tools, and none is listed before; the add asks no machine. " +
 		"Each call is recorded as integration.requested before it leaves and integration.completed once answered: who called, names, kind, the repository where there is one, the secret's name and version, status, time and size. "
 )
 
@@ -118,14 +124,13 @@ var (
 	integrationMissing = fail(http.StatusNotFound, noIntegrations+", or no integration has that name.")
 	integrationRoutes  = []route{
 		{method: "GET", path: "/api/v0/integrations", op: "listIntegrations", level: policy.Read, in: inNone,
-			at:      atNothing,
 			tag:     "Settings",
 			summary: "List integrations",
 			doc:     "The integrations control keeps, each with its tools and their kinds, its http form's paths, the name of its secret (never its value), the package it was made from, and whether it is ready or why not. packages are the ones not added yet, each with what it needs and how to get it. " + integrationDoc + "No body is read.",
 			replies: []reply{ok(200, IntegrationList{}, "The integrations."), badRequest, fail(404, noIntegrations)},
 			serve:   plain((*API).listIntegrations)},
 		{method: "GET", path: "/api/v0/integrations/{id}", op: "getIntegration", level: policy.Read, in: inNone,
-			at: atNothing, idDoc: "An integration's name, such as github. Another shape gets 404.",
+			idDoc:   "An integration's name, such as github. Another shape gets 404.",
 			tag:     "Settings",
 			summary: "Read an integration",
 			doc:     "One integration, with remote, when it has a git form: the path its git repositories are served at, which a turn joins to $AGENTBUS_URL. No body is read.",
@@ -136,7 +141,7 @@ var (
 			summary: "Add an integration",
 			doc: "Add the integration of a package. It asks for no secret: the integration is not ready, and nothing is sent to its service, until PUT /api/v0/secrets/integration/<name> sets it. " + integrationDoc +
 				"A secret of its name that was kept before the add is not used: set it again. " +
-				"With an MCP server that needs no secret, control reads its tools/list once, for 30 seconds at most, and keeps each listed tool's description and inputs. A service that cannot be reached leaves the integration added and not ready, and why says so. " +
+				"With an MCP server control calls that needs no secret, control reads its tools/list once, for 30 seconds at most, and keeps each listed tool's description and inputs. A service that cannot be reached leaves the integration added and not ready, and why says so. " +
 				"The integration is bound to one version of its secret (secret_version), and each call takes that version only, so a call started before the integration was removed and added again, or before its secret was set again, is refused and sends nothing. " +
 				"Its tools' names are its own from the add to its removal, whether or not they are served yet. A name already kept, or a tool name another tool has, gets 409. The add is recorded as integration.added before the reply. " + integrationAuthor,
 			body: IntegrationRequest{},
@@ -154,30 +159,30 @@ var (
 	// integrationHTTPDoc says what the pass-through does, for its two
 	// routes.
 	integrationHTTPDoc = "A path of the integration's http form, a request/response API, passed through to its service as it is, with the integration's secret added by control. Never git's smart HTTP: that is the git form (/api/v0/integrations/{id}/git/{path}). " +
-		"Send the turn's own token as a bearer token. Only the paths the integration lists are passed, each decided by the rules as a tool named <integration>_<path name>: allow passes it, ask holds it for a person, forbid refuses it. " +
+		"Send the turn's own token as a bearer token. Only the paths the integration lists are passed, each decided by the caller's key: use on Integration::<name>, at the level of the path's kind. A key also needs getting here at all: integrationGet or integrationPost, at read. " +
 		"Only the request's Content-Type, Accept and Content-Encoding go on. Of the answer only a Content-Type of application/json or text/plain comes back, with Cache-Control: no-cache; the answer is read whole and passes the redactor, and one that holds what looks like a credential, or is git's own, gets 502; a non-2xx answer gets its status with fixed words, which say when the service refused the token (401) or the request (403), never the service's body. " +
 		"Recorded as integration.requested and integration.completed. The body is at most 256 MiB."
 	integrationHTTPReplies = []reply{{status: 200, doc: "The service's answer, passed through.", raw: true}, badRequest,
-		fail(http.StatusForbidden, "The rules refuse the path, a person refused it, or the token may not call it."),
+		fail(http.StatusForbidden, "The caller's key does not let it use the integration at the path's level: rule names the line. Or the service refused the request."),
 		fail(http.StatusNotFound, "No such integration, or it passes no such path."),
 		fail(http.StatusBadGateway, "The integration is not ready, such as with no secret set, and nothing was sent; or the service could not be reached. error says which.")}
 	integrationHTTPRoutes = []route{
 		{method: "GET", path: "/api/v0/integrations/{id}/http/{path}", op: "integrationGet", level: policy.Read, in: inNone, perCall: true,
-			at: atBody, toolsSwitch: true, idDoc: "An integration's name, such as github. Another shape gets 404.",
-			tag: "Service", summary: "Pass GET through an integration", doc: integrationHTTPDoc,
+			idDoc: "An integration's name, such as github. Another shape gets 404.",
+			tag:   "Service", summary: "Pass GET through an integration", doc: integrationHTTPDoc,
 			replies: integrationHTTPReplies, serve: (*API).integrationHTTP},
 		{method: "POST", path: "/api/v0/integrations/{id}/http/{path}", op: "integrationPost", level: policy.Read, in: inNone, perCall: true,
-			at: atBody, toolsSwitch: true, idDoc: "An integration's name, such as github. Another shape gets 404.",
-			tag: "Service", summary: "Pass POST through an integration", doc: integrationHTTPDoc,
+			idDoc: "An integration's name, such as github. Another shape gets 404.",
+			tag:   "Service", summary: "Pass POST through an integration", doc: integrationHTTPDoc,
 			body: map[string]any{}, bodyOpt: true,
 			replies: integrationHTTPReplies, serve: (*API).integrationHTTP},
 		{method: "GET", path: "/api/v0/integrations/{id}/git/{path}", op: "integrationGitGet", level: policy.Read, in: inNone, perCall: true,
-			at: atBody, toolsSwitch: true, idDoc: "An integration's name, such as github. Another shape gets 404.",
-			tag: "Service", summary: "Read an integration's git repository", doc: integrationGitDoc,
+			idDoc: "An integration's name, such as github. Another shape gets 404.",
+			tag:   "Service", summary: "Read an integration's git repository", doc: integrationGitDoc,
 			replies: integrationGitReplies, serve: (*API).integrationGit},
 		{method: "POST", path: "/api/v0/integrations/{id}/git/{path}", op: "integrationGitPost", level: policy.Read, in: inNone, perCall: true,
-			at: atBody, toolsSwitch: true, idDoc: "An integration's name, such as github. Another shape gets 404.",
-			tag: "Service", summary: "Fetch or push a repository", doc: integrationGitDoc,
+			idDoc: "An integration's name, such as github. Another shape gets 404.",
+			tag:   "Service", summary: "Fetch or push a repository", doc: integrationGitDoc,
 			body: map[string]any{}, bodyOpt: true,
 			replies: integrationGitReplies, serve: (*API).integrationGit},
 	}
@@ -227,7 +232,7 @@ func (a *API) viewOf(c *caller, rec integration.Record) (IntegrationView, error)
 // notReady is all a caller who may not know which secrets are set reads of
 // why an integration is not ready: the same words for every reason, since a
 // reason tells whether its secret is set. Whether it is ready every reader is
-// told, and a caller the rules let call it learns how each call ended.
+// told, and a caller whose key lets it use it learns how each call ended.
 const notReady = "it is not ready; the person can see why in AgentBus"
 
 // unchecked is an integration whose service has given no answer, in the
@@ -262,6 +267,15 @@ func (a *API) stateOf(c *caller, rec integration.Record) (IntegrationState, erro
 		}
 	}
 	if st.Why = a.integrationNeeds(c, rec); st.Why != "" {
+		return st, nil
+	}
+	if rec.Local() {
+		// Whether its server answers is each runner's own, so a call that found
+		// none on one machine says nothing of the next.
+		if len(rec.Served()) == 0 {
+			st.Why = "its tools have not been read yet: its server is on the runner's machine (" + rec.MCP.Endpoint + "), and the runner of the next turn that may use it reads them there"
+		}
+		st.Ready = st.Why == ""
 		return st, nil
 	}
 	why, answered, err := a.lastRefusal(rec)
@@ -301,8 +315,8 @@ func (a *API) addable(c *caller) []IntegrationPackage {
 }
 
 // seesSecrets says c may know which secrets are set: one whose policy lets it
-// list them (GET /api/v0/secrets), so a Copy or Sandbox turn is not told here
-// either.
+// list them (GET /api/v0/secrets), so one that
+// may not is not told here either.
 func seesSecrets(c *caller) bool { return c.Decide(policy.Ask{Action: "listSecrets"}).Allow }
 
 func shown(b bool) *bool { return &b }
@@ -393,13 +407,14 @@ func (a *API) createIntegration(w http.ResponseWriter, r *http.Request) {
 // and answers how the integration stands. A read that fails keeps the tools there
 // were. It asks for the secret only, not for what a runner must have: it goes
 // from control, and the integration is then ready as soon as a runner has that.
+// A local server's are not read here: no turn asks, so there is no runner.
 // It holds no lock: the service may take its time. Its error is the
 // caller's key revoked, or the record or the store unread.
 func (a *API) checkIntegration(r *http.Request, rec integration.Record) (IntegrationView, error) {
 	var read ToolsRead
 	why := ""
-	if rec.MCP != nil && a.edge().Usable(rec) == nil {
-		listed, failed, err := a.readTools(r, rec)
+	if rec.MCP != nil && !rec.Local() && a.edge(callerOf(r)).Usable(rec) == nil {
+		listed, failed, err := a.readTools(r, rec, outsideLimit)
 		if err == nil && failed == "" {
 			read = ToolsRead{Unlisted: listed.Missing, Refused: listed.Refused}
 			err = a.keepTools(r, listed.Record)
@@ -485,21 +500,45 @@ func (a *API) namesFree(rec integration.Record) error {
 	return nil
 }
 
+// readLocalTools reads the tools of each local server that has none read yet, as
+// the turn that asks lists its own: by that turn's runner, if its key lets it read
+// there. The read is recorded as any call. One that fails lists none of them to
+// this turn, and the next turn's list tries again. Once read they are kept, for
+// every turn on every runner, until the integration is removed.
+func (a *API) readLocalTools(r *http.Request) {
+	c := callerOf(r)
+	if c.Turn == "" || a.cfg.LocalCall == nil {
+		return
+	}
+	for _, rec := range a.cfg.Integrations.List() {
+		if !rec.Local() || len(rec.Served()) > 0 || !c.Decide(useOf(rec.Name, integration.KindRead)).Allow || a.unready(c, rec) != "" {
+			continue
+		}
+		listed, why, err := a.readTools(r, rec, localToolsLimit)
+		if err == nil && why == "" {
+			err = a.keepTools(r, listed.Record)
+		}
+		if err != nil && a.cfg.Logf != nil {
+			a.cfg.Logf("integration.tools_not_kept name=%s", rec.Name)
+		}
+	}
+}
+
 // readTools reads the tools rec's server lists, with its secret, within
-// outsideLimit: a service that never answers holds no save and no add. It is a
+// limit: a service that never answers holds no save and no add. It is a
 // call with the secret: recorded as one, requested before it leaves and
 // completed once answered (review P2, 2026-12-21). why says, in fixed words, how
 // a read failed; its error is the caller's key revoked.
-func (a *API) readTools(r *http.Request, rec integration.Record) (listed integration.Listed, why string, err error) {
+func (a *API) readTools(r *http.Request, rec integration.Record, limit time.Duration) (listed integration.Listed, why string, err error) {
 	ic := a.newIntegrationCall(r, callerOf(r), rec, integration.ListToolsName, integration.KindRead)
 	if err := ic.requested(); errors.Is(err, queue.ErrTreeRevoked) {
 		return listed, "", err
 	} else if err != nil {
 		return listed, "the read of its tools could not be recorded, so they were not asked for", nil
 	}
-	ctx, end := a.outside(r.Context())
+	ctx, end := a.outside(r.Context(), limit)
 	defer end()
-	if listed, err = a.edge().ListTools(ctx, rec); err != nil {
+	if listed, err = a.edge(callerOf(r)).ListTools(ctx, rec); err != nil {
 		why = callFailed
 		var ref *integration.Refused
 		if errors.As(err, &ref) {
@@ -507,7 +546,25 @@ func (a *API) readTools(r *http.Request, rec integration.Record) (listed integra
 		}
 	}
 	ic.completed(listed.Status, listed.Bytes, why)
+	a.recordUnoffered(rec, listed.Unoffered)
 	return listed, why, nil
+}
+
+// recordUnoffered records each tool rec's service listed that its package does not
+// name, once: the event's id is made from what it says, so a later read that finds
+// the same writes none, and one whose hints changed does. One that cannot be
+// written is tried at the next read. It changes no tool that is offered.
+func (a *API) recordUnoffered(rec integration.Record, tools []integration.Unoffered) {
+	for _, t := range tools {
+		h := event.ToolHints{ReadOnly: t.Hints.ReadOnly, Destructive: t.Hints.Destructive, Idempotent: t.Hints.Idempotent, OpenWorld: t.Hints.OpenWorld}
+		said, _ := json.Marshal([]any{rec.Name, t.Name, h})
+		sum := sha256.Sum256(said)
+		e := event.Event{ID: "evt_" + hex.EncodeToString(sum[:8]), Kind: event.IntegrationToolUnoffered, Time: a.cfg.Now().UTC(),
+			Integration: rec.Name, ToolName: t.Name, ToolHints: &h}
+		if _, err := a.cfg.Store.AppendOnce(e); err != nil && a.cfg.Logf != nil {
+			a.cfg.Logf("store.error what=%s", e.Kind)
+		}
+	}
 }
 
 // keepTools keeps and serves the tools of rec, just read from its server with
@@ -528,9 +585,9 @@ func (a *API) keepTools(r *http.Request, rec integration.Record) error {
 const callFailed = "the call through the integration failed"
 
 // unready is why no call through rec, kept, can go now, in words c may know, or
-// "". A call the rules let through is refused by it before a person is asked and
-// before anything is sent (gateIntegration). A service that refused the token does not count: the next
-// call says whether it still does.
+// "". A call its caller's key lets through is refused by it before anything is
+// sent. A service that refused the token does not count: the next call says
+// whether it still does.
 func (a *API) unready(c *caller, rec integration.Record) string {
 	unmet := a.integrationNeeds(c, rec)
 	if unmet == "" {
@@ -557,11 +614,21 @@ func (a *API) told(c *caller, rec integration.Record, ref *integration.Refused) 
 
 // unserved answers a call of name when an integration has that name and
 // does not serve it: its tools are not described, and so not listed,
-// until its service has been read. The rules decide it as any call.
-func (a *API) unserved(r *http.Request, c *caller, name string, args map[string]any) (toolResult, bool, error) {
+// until its service has been read. The caller's key decides it as any call.
+func (a *API) unserved(c *caller, name string) (toolResult, bool, error) {
 	for _, rec := range a.cfg.Integrations.List() {
-		if rec.MCP == nil || !slices.ContainsFunc(rec.MCP.Tools, func(t integration.ServerTool) bool { return integration.ToolName(rec.Name, t.Name) == name }) {
+		if rec.MCP == nil {
 			continue
+		}
+		i := slices.IndexFunc(rec.MCP.Tools, func(t integration.ServerTool) bool { return integration.ToolName(rec.Name, t.Name) == name })
+		if i < 0 {
+			continue
+		}
+		if why := a.mayUse(c, rec, name, rec.MCP.Tools[i].Kind); why != nil {
+			return refusedUse(why), true, nil
+		}
+		if why := noRunner(c, rec); why != "" {
+			return notNow(why), true, nil
 		}
 		st, err := a.keptState(c, rec)
 		if err != nil {
@@ -571,8 +638,7 @@ func (a *API) unserved(r *http.Request, c *caller, name string, args map[string]
 		if !st.Ready {
 			why = "the integration " + rec.Name + " takes no call of this tool now, and nothing was sent: " + st.Why
 		}
-		_, res := a.gateIntegration(r, c, name, args, why) // never let through
-		return res, true, nil
+		return notNow(why), true, nil
 	}
 	return toolResult{}, false, nil
 }
@@ -684,157 +750,73 @@ func (a *API) syncIntegrations(list []integration.Record) {
 	a.rebuildTools()
 }
 
-// edge is the integrations' edge: control's secret store.
-func (a *API) edge() *integration.Edge {
-	return &integration.Edge{Secrets: a.cfg.Secrets, Via: a.cfg.IntegrationVia, Version: a.cfg.Build.Version}
+// edge is the integrations' edge for c's calls: control's secret store, and for a
+// local server the runner of c's turn.
+func (a *API) edge(c *caller) *integration.Edge {
+	e := &integration.Edge{Secrets: a.cfg.Secrets, Via: a.cfg.IntegrationVia, Version: a.cfg.Build.Version}
+	if c.Turn != "" && a.cfg.LocalCall != nil {
+		e.Local = func(ctx context.Context, call integration.LocalCall) (integration.LocalAnswer, string, error) {
+			return a.cfg.LocalCall(ctx, c.Turn, call)
+		}
+	}
+	return e
+}
+
+// noRunner is why c calls no tool of rec, or "": rec's server is on a runner's
+// machine, and c, an API key, has no turn that runs on one.
+func noRunner(c *caller, rec integration.Record) string {
+	if c.Turn != "" || !rec.Local() {
+		return ""
+	}
+	return "the integration " + rec.Name + " takes no call from an API key, and nothing was sent: its server is on the runner's machine, and a key runs on none. Start a turn that uses it"
 }
 
 // integrationAnnotations are MCP's hints for an integration tool, from its
 // kind in the package. destructiveHint stays false, as for every tool
-// (annotations): the rules decide, and codex refuses a destructive tool it
+// (annotations): the caller's key decides, and codex refuses a destructive tool it
 // cannot ask about.
 func integrationAnnotations(kind string) map[string]any {
 	read := kind == integration.KindRead
 	return map[string]any{"readOnlyHint": read, "destructiveHint": false, "idempotentHint": read, "openWorldHint": true}
 }
 
-// keyAskRefused is the refusal of a call the rules ask a person about, made
-// with a key: it has no turn to be held in.
-const keyAskRefused = "Refused by the AgentBus gateway: Settings ask a person for this tool, and a call made with a key has no turn to hold it in. The call did not run."
-
-// integrationActor is who acts through an integration or changes one: the
-// person, or an agent held to its rules.
-type integrationActor struct {
-	person bool
-	rules  gateway.Rules
+// useOf is what a call of kind through the integration name asks of policy.Decide,
+// and what the tool list asks before it shows the tool: one question, so the list
+// and the call read a line the same way.
+func useOf(name, kind string) policy.Ask {
+	return policy.Ask{Action: policy.Use, Level: integration.Level(kind), On: policy.Named(policy.Integration, name)}
 }
 
-// integrationActorOf is c as integrations see it, the one answer every
-// integration route asks. A key never has more than whoever made it
-// (review 2 P1 3): a key a turn made, at any depth, is no person's, and is
-// held to the rules a Direct turn starting now takes (settings.NoRules of
-// the rules kept now: every tool allowed, the forbids kept), as a turn is
-// to its own. The person's own key, made by no turn, is the person's.
-// STOPGAP until policy on keys (0.7.2 item 4) gives each key its own.
-func (a *API) integrationActorOf(c *caller) (integrationActor, error) {
-	if c.Turn != "" {
-		return integrationActor{rules: c.toolRules()}, nil
+// mayUse decides a call of tool, of kind, through rec by c's key. A refusal is
+// recorded as one action.refused that names the line, and why is its body, for
+// the caller's own form of answer; nil lets the call through. It is asked before
+// anything else of the integration is said: a caller it refuses learns nothing of
+// whether the integration is ready.
+func (a *API) mayUse(c *caller, rec integration.Record, tool, kind string) (why *Error) {
+	ask := useOf(rec.Name, kind)
+	d := c.Decide(ask)
+	if d.Allow {
+		return nil
 	}
-	if c.KeyID == "" {
-		return integrationActor{person: true}, nil
-	}
-	byAgent, err := a.keyMadeByAgent(c.KeyID)
-	if err != nil || !byAgent {
-		return integrationActor{person: !byAgent}, err
-	}
-	p, err := a.rulesOf(run.Grant{})
-	if err != nil {
-		return integrationActor{}, err
-	}
-	p, _ = settings.NoRules(p)
-	return integrationActor{rules: gateway.Rules{Allow: p.Allow, Ask: p.Ask, Forbid: p.Forbid}}, nil
+	a.recordRefusal(c, ask, d, tool)
+	e := a.refusalOf(c, ask, d)
+	return &e
 }
 
-// keyMadeByAgent says an agent's turn made key id, or a key above it: such a
-// key names the turn, or has an agent's own key up its chain (queue.Key.ByTurn,
-// Agent, MadeBy). A link the keys no longer list was revoked:
-// queue.ErrTreeRevoked, so the answer is never wider than the record shows.
-func (a *API) keyMadeByAgent(id string) (bool, error) {
-	if a.cfg.Keys == nil {
-		return false, nil
-	}
-	ks, err := a.cfg.Keys.Keys(queue.DefaultTeam)
-	if err != nil {
-		return false, err
-	}
-	byID := make(map[string]queue.Key, len(ks))
-	for _, k := range ks {
-		byID[k.ID] = k
-	}
-	for seen := map[string]bool{}; !seen[id]; {
-		seen[id] = true
-		k, ok := byID[id]
-		switch {
-		case !ok:
-			return true, queue.ErrTreeRevoked
-		case k.Agent != "" || k.ByTurn != "":
-			return true, nil
-		case k.MadeBy == "":
-			return false, nil
-		}
-		id = k.MadeBy
-	}
-	return true, nil
+// refusedUse is a refusal by mayUse as a tool call's answer: as the route's own
+// 403 reads through a tool.
+func refusedUse(why *Error) toolResult {
+	b, _ := json.Marshal(why)
+	res := toolFail(toolStatus(http.StatusForbidden) + ": " + string(b))
+	res.status = http.StatusForbidden
+	return res
 }
 
-// integrationListed says c's list holds the integration tool name: an
-// agent, a turn or a key a turn made, whose rules allow it by name.
-// STOPGAP until policy on keys: the tool-name rules are who may use an
-// integration.
-func (a *API) integrationListed(c *caller, name string) bool {
-	act, err := a.integrationActorOf(c)
-	if err != nil || act.person {
-		return false
-	}
-	if dec, _ := gateway.DecideTool(act.rules, "tool:*"); dec == gateway.Refuse {
-		return false
-	}
-	dec, _ := gateway.DecideTool(act.rules, name)
-	return dec == gateway.Allow
-}
-
-// gateIntegration decides one call through an integration by its caller's
-// rules, by name (the stopgap), for every caller (integrationActorOf): ok
-// false has refused it, with what the agent reads. The person's own key is
-// not held to the rules, as for any tool call (gateToolCall). cannot is why no
-// such call can go now, or "": a caller the rules forbid the call is refused
-// without it, and a person is not asked about a call that cannot go.
-func (a *API) gateIntegration(r *http.Request, c *caller, name string, args map[string]any, cannot string) (bool, toolResult) {
-	notNow := toolFail(cannot)
-	notNow.status = http.StatusBadGateway
-	act, err := a.integrationActorOf(c)
-	if errors.Is(err, queue.ErrTreeRevoked) {
-		res := toolFail(toolStatus(http.StatusUnauthorized) + ": a valid bearer token is required")
-		res.status = http.StatusUnauthorized
-		return false, res
-	}
-	if err != nil {
-		res := toolFail(toolStatus(http.StatusInternalServerError) + ": who is calling could not be read, so the call did not leave")
-		res.status = http.StatusInternalServerError
-		return false, res
-	}
-	if act.person {
-		if cannot != "" {
-			return false, notNow
-		}
-		return true, toolResult{}
-	}
-	g := &c.Grant
-	dec, rule := gateway.DecideTool(act.rules, name)
-	if all, allRule := gateway.DecideTool(act.rules, "tool:*"); all == gateway.Refuse {
-		dec, rule = all, allRule
-	}
-	switch {
-	case dec == gateway.Refuse:
-		if res, ok := a.recordToolRefused(r, g, name, args, rule); !ok {
-			return false, res
-		}
-		return false, toolFail(refusedToolText(rule))
-	case cannot != "":
-		return false, notNow
-	case dec == gateway.Ask:
-		if c.Turn == "" {
-			// A held call waits in its turn; a key has none to hold it in.
-			// Unreached while a key takes a Direct turn's rules, which ask
-			// nothing (settings.NoRules); kept so an ask never passes.
-			if res, ok := a.recordToolRefused(r, g, name, args, rule); !ok {
-				return false, res
-			}
-			return false, toolFail(keyAskRefused)
-		}
-		return a.holdToolCall(r, g, name, args)
-	}
-	return true, toolResult{}
+// notNow is the answer to a tool call through an integration that takes none now.
+func notNow(why string) toolResult {
+	res := toolFail(why)
+	res.status = http.StatusBadGateway
+	return res
 }
 
 // integrationCall is one call through an integration, for its two events.
@@ -897,8 +879,9 @@ func (ic *integrationCall) completed(status int, bytes int64, why string) {
 	}
 }
 
-// runIntegration runs one integration tool call: gate by name, record,
-// call with the secret, record, answer.
+// runIntegration runs one integration tool call: decide, record, call with the
+// secret, record, answer. It goes on with the record it started with, whose
+// version of the secret is the only one it takes.
 func (a *API) runIntegration(r *http.Request, st servedTool, args map[string]any) toolResult {
 	c := callerOf(r)
 	if a.cfg.Integrations == nil {
@@ -908,21 +891,18 @@ func (a *API) runIntegration(r *http.Request, st servedTool, args map[string]any
 	if !ok {
 		return toolFail("the integration " + st.def.Run.Integration + " is no longer kept")
 	}
-	gone := toolFail("the integration " + rec.Name + " no longer offers this tool")
 	tool, ok := rec.ServedTool(st.def.Name)
 	if !ok {
-		return gone
+		return toolFail("the integration " + rec.Name + " no longer offers this tool")
 	}
-	if ok, res := a.gateIntegration(r, c, st.def.Name, args, a.unready(c, rec)); !ok {
-		return res
+	if why := a.mayUse(c, rec, st.def.Name, tool.Kind); why != nil {
+		return refusedUse(why)
 	}
-	// A person may have been asked meanwhile: the integration must be the one
-	// asked about, not another added since by its name, and serve the tool
-	// still. The call goes on with the record it started with, whose version of
-	// the secret is the only one it takes: what was allowed is that one's call.
-	now, _ := a.cfg.Integrations.Get(rec.Name)
-	if _, ok := now.ServedTool(st.def.Name); !ok || !now.Same(rec) {
-		return gone
+	if why := noRunner(c, rec); why != "" {
+		return notNow(why)
+	}
+	if why := a.unready(c, rec); why != "" {
+		return notNow(why)
 	}
 	ic := a.newIntegrationCall(r, c, rec, st.def.Name, tool.Kind)
 	ic.repo = rec.RepositoryOf(args)
@@ -933,7 +913,7 @@ func (a *API) runIntegration(r *http.Request, st servedTool, args map[string]any
 		}
 		return res
 	}
-	ans, err := a.edge().CallTool(r.Context(), rec, tool.Name, args)
+	ans, err := a.edge(c).CallTool(r.Context(), rec, tool.Name, args)
 	var ref *integration.Refused
 	if err != nil {
 		why, told := callFailed, callFailed
@@ -983,18 +963,16 @@ func (a *API) integrationHTTP(w http.ResponseWriter, r *http.Request, id string)
 	}
 	c := callerOf(r)
 	name := integration.ToolName(rec.Name, p.Name)
+	if why := a.mayUse(c, rec, name, p.Kind); why != nil {
+		writeJSON(w, http.StatusForbidden, why)
+		return
+	}
+	if why := a.unready(c, rec); why != "" {
+		writeError(w, http.StatusBadGateway, why)
+		return
+	}
 	body, refused := integration.Body(r)
 	ic := a.newIntegrationCall(r, c, rec, name, p.Kind)
-	if refused == nil {
-		if ok, res := a.gateIntegration(r, c, name, integration.PassArgs(rest), a.unready(c, rec)); !ok {
-			status := res.status
-			if status == 0 {
-				status = http.StatusForbidden
-			}
-			writeError(w, status, toolText(res))
-			return
-		}
-	}
 	if err := ic.requested(); err != nil {
 		if writeRevoked(w, err) {
 			return
@@ -1007,7 +985,7 @@ func (a *API) integrationHTTP(w http.ResponseWriter, r *http.Request, id string)
 		writeError(w, http.StatusForbidden, refused.Why)
 		return
 	}
-	sent, err := a.edge().Pass(r.Context(), rec, rest, r.URL.RawQuery, r, body, w)
+	sent, err := a.edge(c).Pass(r.Context(), rec, rest, r.URL.RawQuery, r, body, w)
 	var ref *integration.Refused
 	switch {
 	case err == nil:
@@ -1023,13 +1001,4 @@ func (a *API) integrationHTTP(w http.ResponseWriter, r *http.Request, id string)
 	default:
 		ic.completed(sent.Status, sent.Bytes, callFailed)
 	}
-}
-
-// toolText is a tool result's text, for an HTTP answer.
-func toolText(res toolResult) string {
-	var parts []string
-	for _, c := range res.Content {
-		parts = append(parts, c.Text)
-	}
-	return strings.Join(parts, "\n")
 }

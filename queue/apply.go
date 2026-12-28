@@ -254,7 +254,7 @@ func (q *Queue) applyLocked(team, turn string, by *By) (Job, bool, error) {
 	// The key counts the applies of turn that ended without applying, so
 	// requests at once make one job, and one after a refusal makes a new
 	// one. It holds a "/", which no key a caller sends may hold (ResultKey).
-	return q.create(team, KindApply, ApplyKey(turn, p.refused), p.spec, p.links, nil, string(p.spec.Session), nil)
+	return q.create(team, KindApply, ApplyKey(turn, p.refused), p.spec, p.links, string(p.spec.Session), nil)
 }
 
 // applyPlan is the apply job of a turn not applied yet: its spec (the
@@ -477,7 +477,7 @@ func (q *Queue) PreviewBy(team string, wsID ids.WorkspaceID, by *By) (job Job, t
 	// are keyed by the workspace (every session of it shares the one copy).
 	// Check caller liveness and clean up inside the same transaction as the
 	// insert so a revoked caller changes nothing.
-	job, _, err = q.createAt(team, KindPreview, "", p.spec, p.links, nil, string(wsID), nil, nil, func(tx *sql.Tx) error {
+	job, _, err = q.createAt(team, KindPreview, "", p.spec, p.links, string(wsID), nil, nil, func(tx *sql.Tx) error {
 		if _, err := askLive(tx, team, p.links); err != nil {
 			return err
 		}
@@ -596,7 +596,7 @@ func (q *Queue) Discard(team string, ws ids.WorkspaceID, machine string, by *By)
 	// so events it produces name only the workspace. Its copy affinity keys by
 	// the workspace (CopyKey), so create still routes it to the copy's runner.
 	// AppliesTurns (the dropped turns) is filled at the finish, not here.
-	return q.create(team, KindDiscard, "", spec, Links{ApplyBy: by}, nil, "", nil)
+	return q.create(team, KindDiscard, "", spec, Links{ApplyBy: by}, "", nil)
 }
 
 // DroppedTurns are the unapplied turns a discard running now drops: the

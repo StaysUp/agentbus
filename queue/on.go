@@ -29,6 +29,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/workspace"
 )
 
@@ -356,12 +357,13 @@ type DeliverTo struct {
 	// Folders, in place of FolderRef, for a workspace with several folders.
 	Folders []workspace.Place
 	Isolate bool
-	// Mode is the workspace's Spec.Mode: ModeSandbox for a Sandbox one.
-	Mode string
 	// Fork: the workspace is made from another workspace's copy (Spec.Fork).
 	Fork *Fork
 	// Asked: AgentBus made the workspace for an asked session.
 	Asked bool
+	// Scratch, for a session with no working folder: the session whose scratch
+	// it runs in (Spec.Scratch). Workspace is then that session's id.
+	Scratch ids.SessionID
 }
 
 func (q *Queue) FireOns(team string, ended func(turn string) (bool, error), to func(session string) (DeliverTo, bool, error), name func(id string) string, agent AgentOf) (int, error) {
@@ -373,7 +375,7 @@ func (q *Queue) FireOns(team string, ended func(turn string) (bool, error), to f
 	// and starve a newer on whose subject has ended (review P2, 2026-11-19). The
 	// set is small — a delivery on goes off as soon as it fires — and each ended
 	// check is an indexed lookup.
-	rows, err := q.db.Query(`SELECT o.id, o.subject, o.session, o.maker, o.limits FROM ons o
+	rows, err := q.db.Query(`SELECT o.id, o.subject, o.session, o.maker FROM ons o
 		WHERE o.team = ? AND o.event IN (?, ?) AND o.subject != '' AND o.off IS NULL
 		AND NOT EXISTS (SELECT 1 FROM on_fires f WHERE f.on_id = o.id AND f.key = o.subject)
 		ORDER BY o.created, o.id`, team, OnTurnCompleted, OnCommandEnded)
@@ -382,12 +384,11 @@ func (q *Queue) FireOns(team string, ended func(turn string) (bool, error), to f
 	}
 	type pending struct {
 		id, subject, session, maker string
-		limits                      sql.NullString
 	}
 	var ps []pending
 	for rows.Next() {
 		var p pending
-		if err := rows.Scan(&p.id, &p.subject, &p.session, &p.maker, &p.limits); err != nil {
+		if err := rows.Scan(&p.id, &p.subject, &p.session, &p.maker); err != nil {
 			rows.Close()
 			return 0, fmt.Errorf("queue: list ons: %w", err)
 		}
@@ -429,11 +430,7 @@ func (q *Queue) FireOns(team string, ended func(turn string) (bool, error), to f
 		if err != nil {
 			return n, err
 		}
-		budget, err := limitsOf(p.limits)
-		if err != nil {
-			return n, err
-		}
-		did, why, err := q.deliverResult(team, p.id, p.session, mk, j, to, name, agent, budget, nil)
+		did, why, err := q.deliverResult(team, p.id, p.session, mk, j, to, name, agent, nil)
 		if errors.Is(err, ErrFull) {
 			return n, nil // the queue is full: try again later, the on is still live
 		}

@@ -16,6 +16,7 @@ func TestDecide(t *testing.T) {
 	organiser := spec(nil, []Rule{{Action: "permissions", Except: []string{"createAgent", "updateAgent", "removeAgent"}}})
 	notS1 := []Link{{"key_f", spec([]Rule{{Action: "read"}}, []Rule{{Action: "read", On: "Session::s1"}})}}
 	allBut := []Link{{"key_h", spec([]Rule{{Action: "read"}}, []Rule{{Action: "read", On: "Session::*", Except: []string{"Session::s2"}}})}}
+	copyKey := []Link{top, {"key_c", spec(nil, CopyLines())}}
 	github := []Link{top, {"key_g", spec([]Rule{{Action: "use", On: "Integration::github"}}, []Rule{{Action: "send"}})}}
 	one := func(allow ...Rule) []Link { return []Link{top, {"key_a", spec(allow, nil)}} }
 	forbids := func(f ...Rule) []Link { return []Link{top, {"key_a", spec(nil, f)}} }
@@ -93,13 +94,12 @@ func TestDecide(t *testing.T) {
 		{"use at permissions is no level of a call", []Link{top}, Ask{Action: Use, Level: Permissions, On: "Integration::web"}, false, "~names no level"},
 		{"a level handed in for another action is not read", []Link{top, {"key_r", readOnly}}, Ask{Action: "createKey", Level: Read, On: "Key::x"}, false, "key_r forbid permissions"},
 
-		// What a mode takes away, as the last link.
-		{"a Copy turn has no permissions", Under([]Link{top}, Of(Copy)), Ask{Action: "createKey", On: "Key::x"}, false, "mode_copy forbid permissions"},
-		{"a job of an unknown mode does nothing", Under([]Link{top}, Of("odd")), Ask{Action: "createKey", On: "Key::x"}, false, "mode_unknown: no allow matches"},
-		{"a job of no mode reads nothing either", Under([]Link{top}, Of("")), Ask{Action: "getVersion"}, false, "mode_unknown: no allow matches"},
-		{"a Direct turn loses nothing", Under([]Link{top}, Of(Direct)), Ask{Action: "createKey", On: "Key::x"}, true, "key_root allow permissions"},
-		{"a Copy turn starts turns", Under([]Link{top}, Of(Copy)), Ask{Action: "startTurn", On: "Agent::X"}, true, "key_root allow write"},
-		{"a mode makes no chain of its own", Under(nil, Of(Copy)), Ask{Action: "startTurn", On: "Agent::X"}, false, "~no key"},
+		// What the key of an agent that works in a copy loses.
+		{"a copy agent's key has no permissions", copyKey, Ask{Action: "createKey", On: "Key::x"}, false, "key_c forbid permissions"},
+		{"it asks for no turn with no box", copyKey, BoxAsk(), false, "key_c forbid permissions"},
+		{"it applies nothing", copyKey, Ask{Action: "applyWorkspace", On: "Session::s"}, false, "key_c forbid applyWorkspace"},
+		{"it starts turns", copyKey, Ask{Action: "startTurn", On: "Agent::X"}, true, "key_root allow write"},
+		{"it stops another session's turn", copyKey, Ask{Action: "stopTurn", On: "Session::s"}, true, "key_root allow write"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			d := Decide(c.chain, c.ask)

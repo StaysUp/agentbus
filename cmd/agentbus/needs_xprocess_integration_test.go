@@ -34,7 +34,7 @@ func TestXProcAMissingNeedsHowEndsTheTurn(t *testing.T) {
 	x.addRunner("box", t.TempDir())
 	f := x.folders()[0]
 	for name, want := range map[string]string{"told": how, "plain": "Install the Codex CLI (npm install -g @openai/codex)"} {
-		code, raw := x.post("/api/v0/agents", map[string]any{"from": map[string]any{"package": name}})
+		code, raw := x.post("/api/v0/agents", map[string]any{"box": "none", "from": map[string]any{"package": name}})
 		var ag struct {
 			ID    string `json:"id"`
 			Ready bool   `json:"ready"`

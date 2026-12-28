@@ -25,6 +25,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -54,11 +56,14 @@ const (
 // Sender that carries each keyed request (a test's, trusting its own
 // roots), else defaultVia; Version names AgentBus in the User-Agent. A
 // request with the secret on it is sent only by the store's Call, through
-// a Sender: no round tripper of the edge's holds it.
+// a Sender: no round tripper of the edge's holds it. Local hands a call of a
+// local server to the runner of the turn that asks (local.go), and names that
+// runner; nil when no turn asks, and the call is refused.
 type Edge struct {
 	Secrets credentials.Store
 	Via     *credentials.Sender
 	Version string
+	Local   func(ctx context.Context, call LocalCall) (ans LocalAnswer, runner string, err error)
 }
 
 // defaultVia sends the integrations' calls: Go's default settings
@@ -182,12 +187,14 @@ type carrier struct {
 	edge    *Edge
 	own     *credentials.Sender // the form's own Sender; nil: defaultVia
 	secret  credentials.Name
-	version string // the only version of secret it takes
-	open    bool   // the server takes no credential: the store is not asked
-	// ends, when set, is the read of a service's tools: once it is over, no
-	// request of it is sent and none goes on. The MCP client sends its
-	// session's end, and the notice that it gave up, on contexts of its own,
-	// which outlive the read's. A turn's call sets none.
+	version string            // the only version of secret it takes
+	open    bool              // the server takes no credential: the store is not asked
+	local   http.RoundTripper // carries an open call of a local server; nil: openVia
+	// ends, when set, is the read of a service's tools, or a runner's call of
+	// a local server (RunLocal): once it is over, no request of it is sent and
+	// none goes on. The MCP client sends its session's end, and the notice
+	// that it gave up, on contexts of its own, which outlive the call's. A
+	// turn's call that control makes sets none.
 	ends    context.Context
 	host    string
 	basic   string
@@ -282,7 +289,11 @@ func (c *carrier) sendOpen(out *http.Request, counts bool) (*http.Response, erro
 	c.mu.Lock()
 	c.sent = true
 	c.mu.Unlock()
-	resp, err := openVia.RoundTrip(out)
+	via := openVia
+	if c.local != nil {
+		via = c.local
+	}
+	resp, err := via.RoundTrip(out)
 	if err != nil {
 		return nil, err
 	}
@@ -386,8 +397,53 @@ type Listed struct {
 	Record  Record
 	Missing []string // the package names them, the server did not list them
 	Refused []string // listed with a credential in their description or schema
-	Status  int
-	Bytes   int64
+	// Unoffered are the tools the server listed and the package does not
+	// name: for the record alone.
+	Unoffered []Unoffered
+	Status    int
+	Bytes     int64
+}
+
+// Unoffered is a tool a server lists that its package does not name, so no turn
+// is offered it: its name there, and MCP's hints as the server gave them. A hint
+// is the server's claim. Nothing is decided by one.
+type Unoffered struct {
+	Name  string
+	Hints Hints
+}
+
+// Hints are MCP's tool annotations that say what a tool does. Absent
+// destructive and open-world hints stay absent: the protocol gives them
+// defaults, which are not the server's word.
+type Hints struct {
+	ReadOnly    bool
+	Destructive *bool
+	Idempotent  bool
+	OpenWorld   *bool
+}
+
+// unofferedShape is a tool's name as MCP writes one. One of another shape is
+// left out of the record, as text of the service's that is no name.
+var unofferedShape = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
+
+// unoffered are the tools of listed that rec does not name, by name, at most
+// MaxTools. A name that holds a credential AgentBus knows, or looks like one, is
+// left out.
+func unoffered(rec Record, listed map[string]*mcp.Tool) []Unoffered {
+	var out []Unoffered
+	for name, t := range listed {
+		if slices.ContainsFunc(rec.MCP.Tools, func(s ServerTool) bool { return s.Name == name }) ||
+			!unofferedShape.MatchString(name) || redact.Known.Hide(name) != name || redact.String(name) != name {
+			continue
+		}
+		u := Unoffered{Name: name}
+		if a := t.Annotations; a != nil {
+			u.Hints = Hints{ReadOnly: a.ReadOnlyHint, Destructive: a.DestructiveHint, Idempotent: a.IdempotentHint, OpenWorld: a.OpenWorldHint}
+		}
+		out = append(out, u)
+	}
+	slices.SortFunc(out, func(a, b Unoffered) int { return strings.Compare(a.Name, b.Name) })
+	return out[:min(len(out), MaxTools)]
 }
 
 // ListTools reads the tools rec's server lists, with the secret: each tool
@@ -402,7 +458,12 @@ type Listed struct {
 //
 // ctx's deadline is the limit of the whole read, the session's end with it
 // (carrier.ends): past it nothing more is sent, and ListTools returns.
+//
+// A local server's are read by the turn's runner (localTools).
 func (e *Edge) ListTools(ctx context.Context, rec Record) (Listed, error) {
+	if rec.Local() {
+		return e.localTools(ctx, rec)
+	}
 	c, err := e.mcpCarrier(rec)
 	if err != nil {
 		return Listed{}, err
@@ -426,10 +487,15 @@ func (e *Edge) ListTools(ctx context.Context, rec Record) (Listed, error) {
 		}
 		listed[t.Name] = t
 	}
+	return sent(fill(rec, listed, nil, Listed{})), nil
+}
+
+// fill is l with rec, each of its tools as listed describes it, and what was
+// left out. refused are the tools a local server's runner refused already.
+func fill(rec Record, listed map[string]*mcp.Tool, refused []string, l Listed) Listed {
 	out := rec
 	m := *rec.MCP
 	m.Tools = nil
-	var l Listed
 	for _, t := range rec.MCP.Tools {
 		// Nothing of an earlier read stays: a tool listed no more, or
 		// refused now, is not served with the schema it had.
@@ -440,11 +506,8 @@ func (e *Edge) ListTools(ctx context.Context, rec Record) (Listed, error) {
 			m.Tools = append(m.Tools, t)
 			continue
 		}
-		raw, err := json.Marshal(got.InputSchema)
-		if err != nil {
-			raw = []byte("{}")
-		}
-		if _, held := redact.Known.HideJSON(raw, nil); held || redact.Known.Hide(got.Description) != got.Description {
+		raw, held := heldIn(got)
+		if held || slices.Contains(refused, t.Name) {
 			l.Refused = append(l.Refused, t.Name)
 			m.Tools = append(m.Tools, t) // kept unlisted: no inputs, not served
 			continue
@@ -462,8 +525,19 @@ func (e *Edge) ListTools(ctx context.Context, rec Record) (Listed, error) {
 		m.Tools = append(m.Tools, t)
 	}
 	out.MCP = &m
-	l.Record = out
-	return sent(l), nil
+	l.Record, l.Unoffered = out, unoffered(rec, listed)
+	return l
+}
+
+// heldIn is t's input schema as JSON, and whether that or t's description
+// holds a credential this process knows (redact.Known).
+func heldIn(t *mcp.Tool) (schema []byte, held bool) {
+	schema, err := json.Marshal(t.InputSchema)
+	if err != nil {
+		schema = []byte("{}")
+	}
+	_, held = redact.Known.HideJSON(schema, nil)
+	return schema, held || redact.Known.Hide(t.Description) != t.Description
 }
 
 // notServed is a call of a tool rec does not serve (Record.Served).
@@ -475,6 +549,10 @@ const notServed = "the integration does not offer this tool now"
 func (e *Edge) CallTool(ctx context.Context, rec Record, tool string, args map[string]any) (Answer, error) {
 	if _, ok := rec.ServedTool(ToolName(rec.Name, tool)); !ok {
 		return Answer{}, &Refused{Why: notServed, NotSent: true}
+	}
+	if rec.Local() {
+		ans, err := e.callLocal(ctx, rec, tool, args)
+		return Answer{Text: redact.String(ans.Text), IsError: ans.IsError, Status: ans.Status, Bytes: ans.Bytes}, err
 	}
 	c, err := e.mcpCarrier(rec)
 	if err != nil {

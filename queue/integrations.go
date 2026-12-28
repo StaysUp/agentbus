@@ -16,9 +16,8 @@ import (
 	"github.com/staysup/agentbus/integrationrow"
 )
 
-// IntegrationsSchema makes the integrations' tables. The one-time upgrade
-// (tools/upgrade073) makes them from it too.
-const IntegrationsSchema = `
+// integrationsSchema makes the integrations' tables.
+const integrationsSchema = `
 CREATE TABLE IF NOT EXISTS integrations (
 	name    TEXT PRIMARY KEY,
 	data    TEXT NOT NULL,

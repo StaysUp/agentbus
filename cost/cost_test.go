@@ -129,6 +129,24 @@ func TestPriceBuiltin(t *testing.T) {
 		{"gpt-6.3-astra long fast", Call{Vendor: OpenAI, Model: "gpt-6.3-astra", Speed: "fast", InputTokens: 300_000, OutputTokens: million}, 300_000*32.0/million + 120, true},
 		{"gpt-6.3-astra dated", Call{Vendor: OpenAI, Model: "gpt-6.3-astra-2026-12-01", OutputTokens: million}, 40, true},
 
+		// Cached input and both writes bring this call to exactly 272K.
+		{"gpt-5.6-luna all classes", Call{
+			Vendor: OpenAI, Model: "gpt-5.6-luna",
+			InputTokens: 200_000, OutputTokens: 1_000, CacheReadTokens: 30_000,
+			CacheWrite30mTokens: 12_000, CacheWrite12hTokens: 30_000,
+		}, (200_000*0.20 + 1_000*1.20 + 30_000*0.02 + 12_000*0.25 + 30_000*0.50) / million, true},
+		{"gpt-5.6-luna batch", Call{Vendor: OpenAI, Model: "gpt-5.6-luna", ServiceTier: "batch", OutputTokens: million}, 0.60, true},
+		{"gpt-5.6-luna flex", Call{Vendor: OpenAI, Model: "gpt-5.6-luna", ServiceTier: "flex", OutputTokens: million}, 0.60, true},
+		{"gpt-5.6-luna fast", Call{Vendor: OpenAI, Model: "gpt-5.6-luna", Speed: "fast", OutputTokens: million}, 2.40, true},
+		{"gpt-5.6-luna long", Call{
+			Vendor: OpenAI, Model: "gpt-5.6-luna",
+			InputTokens: 200_000, OutputTokens: 1_000, CacheReadTokens: 30_001,
+			CacheWrite30mTokens: 12_000, CacheWrite12hTokens: 30_000,
+		}, (200_000*0.40 + 1_000*1.80 + 30_001*0.04 + 12_000*0.50 + 30_000*1.00) / million, true},
+		{"gpt-5.6-luna long batch", Call{Vendor: OpenAI, Model: "gpt-5.6-luna", ServiceTier: "batch", InputTokens: 300_000, OutputTokens: million}, 300_000*0.20/million + 0.90, true},
+		{"gpt-5.6-luna long flex", Call{Vendor: OpenAI, Model: "gpt-5.6-luna", ServiceTier: "flex", InputTokens: 300_000, OutputTokens: million}, 300_000*0.20/million + 0.90, true},
+		{"gpt-5.6-luna long fast", Call{Vendor: OpenAI, Model: "gpt-5.6-luna", Speed: "fast", InputTokens: 300_000, OutputTokens: million}, 300_000*0.80/million + 3.60, true},
+
 		// speed=fast doubles Opus 5.5, cache multipliers on top.
 		{"fast input and output", opus(Call{InputTokens: million, OutputTokens: million, Speed: "fast"}), 48, true},
 		{"fast cache classes", opus(Call{CacheReadTokens: million, CacheWrite5mTokens: million, CacheWrite1hTokens: million, Speed: "fast"}), 0.40 + 10 + 16, true},
@@ -188,7 +206,7 @@ func TestBuiltinTableIsWellFormed(t *testing.T) {
 		"anthropic/claude-opus-4-5", "anthropic/claude-opus-4-6", "anthropic/claude-opus-4-7", "anthropic/claude-opus-4-8",
 		"anthropic/claude-opus-5", "anthropic/claude-opus-5-5", "anthropic/claude-opus-5-6",
 		"anthropic/claude-sonnet-4-6", "anthropic/claude-sonnet-5", "anthropic/claude-sonnet-5-5", "anthropic/claude-sonnet-5-6",
-		"openai/gpt-6-astra", "openai/gpt-6-luna",
+		"openai/gpt-5.6-luna", "openai/gpt-6-astra", "openai/gpt-6-luna",
 		"openai/gpt-6-sol", "openai/gpt-6.1-sol", "openai/gpt-6.1-terra", "openai/gpt-6.2-astra",
 		"openai/gpt-6.2-sol", "openai/gpt-6.3-astra",
 	}
@@ -236,6 +254,7 @@ func TestBuiltinStandardRatesPinned(t *testing.T) {
 		model         string
 		input, output float64
 	}{
+		{OpenAI, "gpt-5.6-luna", 0.20, 1.20},
 		{OpenAI, "gpt-6-astra", 10, 50},
 		{OpenAI, "gpt-6-luna", 0.10, 0.50},
 		{Anthropic, "claude-fable-5-2", 8, 40},

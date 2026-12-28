@@ -16,6 +16,7 @@ import (
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/settings"
+	"github.com/staysup/agentbus/settings/settingstest"
 	"github.com/staysup/agentbus/testwait"
 )
 
@@ -132,7 +133,7 @@ func enrollOn(t *testing.T, srv *httptest.Server, capacity int, machine string) 
 	var e Enrolled
 	rearm(t, srv)
 	if code := send(t, srv, enrollTok, "POST", "/api/v0/runner/register", EnrollRequest{Name: "r", Capacity: capacity, Protocol: ProtocolVersion,
-		Capabilities: &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Machine: machine}}, &e); code != 201 {
+		Capabilities: &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}, InPlace: true}, Machine: machine}}, &e); code != 201 {
 		t.Fatalf("enroll: %d", code)
 	}
 	if !strings.HasPrefix(e.Token, runnerTokenPrefix) || len(e.Token) != len(runnerTokenPrefix)+64 {
@@ -316,13 +317,13 @@ func TestRunnerSettings(t *testing.T) {
 	a, b := enroll(t, srv, 1), enrollOther(t, srv, 1)
 	path := "/api/v0/runner/settings"
 	var got settings.RunnerSettings
-	if code := send(t, srv, a.Token, "GET", path, nil, &got); code != 200 || got.Instructions != settings.DefaultInstructions || !slices.Contains(got.Permissions.Allow, "tool:*") {
+	if code := send(t, srv, a.Token, "GET", path, nil, &got); code != 200 || len(got.Permissions.HomeFiles) != 0 {
 		t.Fatalf("no files: %d %+v", code, got)
 	}
-	if err := os.WriteFile(filepath.Join(dir, settings.PolicyFile), []byte("forbid = [\"git push\"]\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, settings.PolicyFile), []byte("home_files = [\"~/.gitconfig\"]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if code := send(t, srv, a.Token, "GET", path, nil, &got); code != 200 || !slices.Equal(got.Permissions.Forbid, []string{"git push"}) {
+	if code := send(t, srv, a.Token, "GET", path, nil, &got); code != 200 || !slices.Equal(got.Permissions.HomeFiles, []string{"~/.gitconfig"}) {
 		t.Fatalf("after a hand edit: %d %+v", code, got)
 	}
 	if code := send(t, srv, b.Token, "GET", path, nil, nil); code != 200 {
@@ -333,7 +334,7 @@ func TestRunnerSettings(t *testing.T) {
 			t.Errorf("another token: %d", code)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(dir, settings.PolicyFile), []byte("forbid = git\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, settings.PolicyFile), []byte("home_files = git\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if code := send(t, srv, a.Token, "GET", path, nil, nil); code != 503 {
@@ -349,17 +350,13 @@ func TestRunnerSettingsVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, err := settings.OpenDB(filepath.Join(t.TempDir(), settings.DBFile), nil)
+	path := filepath.Join(t.TempDir(), settings.DBFile)
+	db, err := settings.OpenDB(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.SetInstructions("mine", settings.Any); err != nil {
-		t.Fatal(err)
-	}
-	b := 0.25
-	if _, _, err := db.ChangePolicy(settings.Policy{Context: settings.Context{HistoryBudget: &b}}, settings.Any); err != nil {
-		t.Fatal(err)
-	}
+	settingstest.Set(t, path, `{"home_files":["~/mine"]}`)
+	settingstest.Set(t, path, `{"context.history_budget":0.25}`)
 	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, Settings: db})
 	if err != nil {
 		t.Fatal(err)
@@ -368,7 +365,7 @@ func TestRunnerSettingsVersion(t *testing.T) {
 	t.Cleanup(func() { srv.Close(); q.Close(); db.Close() })
 	a := enroll(t, srv, 1)
 	var got settings.RunnerSettings
-	if code := send(t, srv, a.Token, "GET", "/api/v0/runner/settings", nil, &got); code != 200 || got.SettingsVersion != 2 || got.Instructions != "mine" || got.Budget != 0.25 {
+	if code := send(t, srv, a.Token, "GET", "/api/v0/runner/settings", nil, &got); code != 200 || got.SettingsVersion != 2 || !slices.Equal(got.Permissions.HomeFiles, []string{"~/mine"}) || got.Budget != 0.25 {
 		t.Fatalf("%d %+v", code, got)
 	}
 }

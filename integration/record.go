@@ -11,10 +11,11 @@
 // git's too, and a git host is configuration here: an endpoint and a user
 // name for its secret. What a push may do there is the host's to say.
 //
-// Who may use an integration's tools is the policy's to say, never the
-// integration's: it holds no list of agents. Until policy on keys lands, the
-// turn's rules by tool name decide (<integration>_<tool>), as for every
-// AgentBus tool: that is the stopgap (api/integrations.go).
+// Who may use an integration is the policy's to say, never the integration's:
+// it holds no list of agents. A line of a key names the integration, never a
+// tool: use on Integration::<name>, asked at the level of the call's kind
+// (Level). The kind is the package's word and final; the server's own hints
+// (Unoffered) are recorded and decide nothing (api/integrations.go).
 //
 // The secret is always integration/<name> in control's secret store
 // (credentials.Store). One place adds it to a call (edge.go): a request built
@@ -35,20 +36,30 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/credentials"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/redact"
 )
 
 // The kinds of a call, as a package labels each tool and path: what it does
-// with the person's authority at the service. A tool the package lists with
-// no kind takes KindDelete, the most a call could do.
+// with the person's authority at the service. Write makes or changes something
+// there, such as a push or a pull request; send posts as the person, in public.
+// A tool the package lists with no kind takes KindDelete.
 const (
 	KindRead   = "tool:read"
+	KindWrite  = "tool:write"
 	KindSend   = "tool:send"
 	KindDelete = "tool:delete"
 )
 
-// Kinds are the kinds, in order.
-var Kinds = []string{KindRead, KindSend, KindDelete}
+// levels are the kinds, each with the level a call of it is decided at.
+var levels = map[string]policy.Level{KindRead: policy.Read, KindWrite: policy.Write, KindSend: policy.Send, KindDelete: policy.Delete}
+
+// Level is the level a call of kind is decided at (policy.Ask.Level): none for
+// a word that is no kind, which policy.Decide refuses.
+func Level(kind string) policy.Level { return levels[kind] }
+
+// kindWords are the kinds, as a refusal and a doc name them.
+const kindWords = "tool:read, tool:write, tool:send or tool:delete"
 
 // The auth an HTTP form's endpoint takes.
 const (
@@ -91,10 +102,10 @@ type Record struct {
 
 // MCP is an integration's MCP server.
 type MCP struct {
-	Endpoint string            `json:"endpoint" doc:"The server's Streamable HTTP address: https, or http on loopback."`
+	Endpoint string            `json:"endpoint" doc:"The server's Streamable HTTP address: https, which control calls, or http on loopback, a server on the runner's own machine: the runner of the turn that asks calls it there."`
 	Headers  map[string]string `json:"headers,omitempty" doc:"Fixed headers sent on each call, such as a server's own switches. Never a credential: control adds the secret."`
 	Tools    []ServerTool      `json:"tools" doc:"The tools offered, each with its kind. A tool the server lists that is not here is not offered."`
-	Auth     string            `json:"auth,omitempty" doc:"none: the server takes no credential, and none is sent. Absent: the integration's secret, as Authorization: Bearer."`
+	Auth     string            `json:"auth,omitempty" doc:"none: the server takes no credential, and none is sent; always, for a server on the runner's own machine. Absent: the integration's secret, as Authorization: Bearer."`
 	// Repository names the repository a tool call acts on, for the record.
 	Repository string `json:"repository,omitempty" doc:"The arguments of a tool call that name its repository, such as {owner}/{repo}: the call's events carry it. It limits nothing."`
 }
@@ -102,14 +113,14 @@ type MCP struct {
 // ServerTool is one tool of an integration's server.
 type ServerTool struct {
 	Name        string         `json:"name" doc:"The tool's name at the server, such as create_pull_request. A turn calls it as <integration>_<name>."`
-	Kind        string         `json:"kind" doc:"What it does, from the package: tool:read, tool:send or tool:delete."`
-	Description string         `json:"description,omitempty" doc:"The server's description, from the last read of its tools that succeeded: at the add, or at a set of the secret since."`
-	Inputs      map[string]any `json:"inputs,omitempty" doc:"The server's input schema, from the last read of its tools that succeeded: at the add, or at a set of the secret since. Absent: the server did not list the tool then, or AgentBus refused its description or schema for holding a credential, and the tool is not served."`
+	Kind        string         `json:"kind" doc:"What it does, from the package: tool:read, tool:write, tool:send or tool:delete."`
+	Description string         `json:"description,omitempty" doc:"The server's description, from the last read of its tools that succeeded: at the add, at a set of the secret since, or, with its server on the runner's own machine, as a turn first listed its tools."`
+	Inputs      map[string]any `json:"inputs,omitempty" doc:"The server's input schema, from the last read of its tools that succeeded: at the add, at a set of the secret since, or, with its server on the runner's own machine, as a turn first listed its tools. Absent: the server did not list the tool then, or AgentBus refused its description or schema for holding a credential, and the tool is not served."`
 }
 
 // HTTP is an integration's pass-through form.
 type HTTP struct {
-	Endpoint string     `json:"endpoint" doc:"The service's base address: https, or http on loopback. A path is passed to <endpoint>/<path>."`
+	Endpoint string     `json:"endpoint" doc:"The service's base address: https. A path is passed to <endpoint>/<path>."`
 	Auth     string     `json:"auth" doc:"How the secret goes on a call: bearer (Authorization: Bearer) or basic (Authorization: Basic, with user)."`
 	User     string     `json:"user,omitempty" doc:"With basic: the user name, such as x-access-token."`
 	Paths    []HTTPPath `json:"paths" doc:"The paths passed through, each with its kind. Any other is refused."`
@@ -117,23 +128,23 @@ type HTTP struct {
 
 // HTTPPath is one path an HTTP form passes through.
 type HTTPPath struct {
-	Name   string `json:"name" doc:"The name the rules decide it by, as <integration>_<name>, such as git_push."`
+	Name   string `json:"name" doc:"The name the record calls it by, as <integration>_<name>, such as set_label."`
 	Method string `json:"method" doc:"GET or POST."`
 	Match  string `json:"match" doc:"The path under the endpoint, as a pattern: * stands for one part with no slash, such as */*/git-receive-pack."`
-	Kind   string `json:"kind" doc:"What it does: tool:read, tool:send or tool:delete."`
+	Kind   string `json:"kind" doc:"What it does: tool:read, tool:write, tool:send or tool:delete."`
 }
 
 // Git is an integration's git form: the service's repositories, reached with
 // git itself through the edge. A turn reads them as <name>_git_read and
 // pushes as <name>_git_push.
 type Git struct {
-	Endpoint string `json:"endpoint" doc:"Where the service serves git's smart HTTP: https, or http on loopback, such as https://github.com. A repository is <endpoint>/<owner>/<repo>.git."`
+	Endpoint string `json:"endpoint" doc:"Where the service serves git's smart HTTP: https, such as https://github.com. A repository is <endpoint>/<owner>/<repo>.git."`
 	User     string `json:"user" doc:"The user name the secret goes with, as Basic, such as x-access-token."`
 }
 
-// The names a git form's calls are decided by: <integration>_git_read for
+// The names a git form's calls are recorded by: <integration>_git_read for
 // a clone, a fetch and the refs list git reads before either and before a
-// push, <integration>_git_push for a push.
+// push, at KindRead; <integration>_git_push for a push, at KindWrite.
 const (
 	GitRead = "git_read"
 	GitPush = "git_push"
@@ -162,10 +173,10 @@ type Input struct {
 
 // MCPInput is an MCP form as a create sends it.
 type MCPInput struct {
-	Endpoint   string            `json:"endpoint" doc:"The server's Streamable HTTP address: https, or http on loopback."`
+	Endpoint   string            `json:"endpoint" doc:"The server's Streamable HTTP address: https, which control calls, or http on loopback, a server on the runner's own machine: the runner of the turn that asks calls it there."`
 	Headers    map[string]string `json:"headers,omitempty" doc:"Fixed headers sent on each call. Never a credential."`
-	Tools      map[string]string `json:"tools" doc:"The tools offered, by their name at the server, each with its kind: tool:read, tool:send or tool:delete. An empty kind is tool:delete."`
-	Auth       string            `json:"auth,omitempty" doc:"none, for a server that takes no credential: the integration then has no secret, and no http or git. Absent: the integration's secret, as Authorization: Bearer."`
+	Tools      map[string]string `json:"tools" doc:"The tools offered, by their name at the server, each with its kind: tool:read, tool:write, tool:send or tool:delete. An empty kind is tool:delete."`
+	Auth       string            `json:"auth,omitempty" doc:"none, for a server that takes no credential, as one on the runner's own machine must be: the integration then has no secret, and no http or git. Absent: the integration's secret, as Authorization: Bearer."`
 	Repository string            `json:"repository,omitempty" doc:"The arguments of a tool call that name its repository, each as {name}, such as {owner}/{repo}. Each call's events then carry the repository. It limits nothing."`
 }
 
@@ -236,7 +247,7 @@ func Check(in Input) (Record, error) {
 	rec := Record{Name: in.Name, Title: in.Title, Secret: sec.String()}
 	names := map[string]string{} // a tool's or path's name -> its field
 	if m := in.MCP; m != nil {
-		if why := checkEndpoint(m.Endpoint); why != "" {
+		if why := checkEndpoint(m.Endpoint, true); why != "" {
 			return Record{}, bad("mcp.endpoint", why)
 		}
 		if len(m.Headers) > MaxHeaders {
@@ -265,6 +276,9 @@ func Check(in Input) (Record, error) {
 			return Record{}, bad("mcp.tools", "at most "+strconv.Itoa(MaxTools)+" tools")
 		}
 		switch {
+		case m.Auth == "" && localAddress(m.Endpoint):
+			// No secret goes to a runner (local.go).
+			return Record{}, bad("mcp.auth", "must be none: a server on the runner's own machine (http on loopback) is called there, and AgentBus sends no secret to a runner")
 		case m.Auth == "":
 		case m.Auth != AuthNone:
 			return Record{}, bad("mcp.auth", "must be none, for a server that takes no credential, or left out")
@@ -284,7 +298,7 @@ func Check(in Input) (Record, error) {
 				kind = KindDelete
 			}
 			if !knownKind(kind) {
-				return Record{}, bad(field, "the kind is tool:read, tool:send or tool:delete")
+				return Record{}, bad(field, "the kind is "+kindWords)
 			}
 			names[t] = field
 			out.Tools = append(out.Tools, ServerTool{Name: t, Kind: kind})
@@ -298,7 +312,7 @@ func Check(in Input) (Record, error) {
 		rec.MCP = out
 	}
 	if h := in.HTTP; h != nil {
-		if why := checkEndpoint(h.Endpoint); why != "" {
+		if why := checkEndpoint(h.Endpoint, false); why != "" {
 			return Record{}, bad("http.endpoint", why)
 		}
 		switch h.Auth {
@@ -332,7 +346,7 @@ func Check(in Input) (Record, error) {
 				return Record{}, bad(field+".match", why)
 			}
 			if !knownKind(p.Kind) {
-				return Record{}, bad(field+".kind", "the kind is tool:read, tool:send or tool:delete")
+				return Record{}, bad(field+".kind", "the kind is "+kindWords)
 			}
 			if gitPath(p.Match) {
 				return Record{}, bad(field+".match", "is git's smart HTTP, which goes through the git form, never passed through")
@@ -341,7 +355,7 @@ func Check(in Input) (Record, error) {
 		rec.HTTP = &HTTP{Endpoint: strings.TrimSuffix(h.Endpoint, "/"), Auth: h.Auth, User: h.User, Paths: h.Paths}
 	}
 	if g := in.Git; g != nil {
-		if why := checkEndpoint(g.Endpoint); why != "" {
+		if why := checkEndpoint(g.Endpoint, false); why != "" {
 			return Record{}, bad("git.endpoint", why)
 		}
 		if !userShape.MatchString(g.User) {
@@ -425,9 +439,10 @@ func checkPart(integration, part string) string {
 // MaxToolName bounds a tool's whole name (toolreg.MaxName).
 const MaxToolName = 64
 
-// checkEndpoint says what is wrong with u as an endpoint: https, or http on
-// loopback; a host; no user, query or fragment.
-func checkEndpoint(u string) string {
+// checkEndpoint says what is wrong with u as an endpoint: https, or, where local
+// says a server on a runner's machine is taken, http on loopback; a host; no
+// user, query or fragment.
+func checkEndpoint(u string, local bool) string {
 	p, err := url.Parse(u)
 	if err != nil || p.Host == "" || p.User != nil || p.RawQuery != "" || p.Fragment != "" || p.Opaque != "" {
 		return "must be an address such as https://example.com/mcp/, with no user, query or fragment"
@@ -435,8 +450,11 @@ func checkEndpoint(u string) string {
 	switch p.Scheme {
 	case "https":
 	case "http":
+		if !local {
+			return "must be https"
+		}
 		if !loopback(p.Hostname()) {
-			return "must be https; http is taken on loopback only"
+			return "must be https; http is taken on loopback only, for a server on the runner's own machine"
 		}
 	default:
 		return "must be https"
@@ -463,14 +481,7 @@ func checkPattern(m string) string {
 	return ""
 }
 
-func knownKind(k string) bool {
-	for _, x := range Kinds {
-		if x == k {
-			return true
-		}
-	}
-	return false
-}
+func knownKind(k string) bool { return Level(k).Known() }
 
 func sortedKeys(m map[string]string) []string {
 	out := make([]string, 0, len(m))
@@ -572,9 +583,8 @@ func (r Record) Hosts() []string {
 	return out
 }
 
-// Names are every name a turn's rules decide r's calls by: its tools',
-// served or not, and its paths', each <integration>_<part>, deduplicated, in
-// order. They are r's from its add to its removal: no other tool takes one.
+// Names are every name r's calls have: its tools', served or not, its paths'
+// and its git form's, each <integration>_<part>, deduplicated, in order. They are r's from its add to its removal: no other tool takes one.
 func (r Record) Names() []string {
 	var out []string
 	seen := map[string]bool{}

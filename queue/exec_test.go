@@ -13,7 +13,7 @@ func commandIn(t *testing.T, q *Queue, ws ids.WorkspaceID, session, asking, line
 	t.Helper()
 	c, created, err := q.CreateCommand(DefaultTeam, "", Spec{Harness: "claude", Session: ids.SessionID(session), Workspace: ws, Machine: conA, Isolate: true,
 		Command: line, CommandTimeout: 60},
-		Links{Chain: &Chain{Root: session, Depth: 1, By: asking}}, Limits{},
+		Links{Chain: &Chain{Root: session, Depth: 1, By: asking}},
 		&Delivery{Session: session, Maker: Maker{Session: session, Turn: asking}})
 	if err != nil || !created {
 		t.Fatalf("CreateCommand: %v", err)
@@ -145,10 +145,9 @@ func TestCommandsPastTheOldPerTurnCountRun(t *testing.T) {
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	ws, sess := ids.WorkspaceID(first.Session), first.Session
-	lim := Limits{}
 	mk := func() error {
 		_, _, err := q.CreateCommand(DefaultTeam, "", Spec{Harness: "claude", Session: ids.SessionID(sess), Workspace: ws, Command: "true"},
-			Links{Chain: &Chain{Root: sess, Depth: 1, By: first.Turn}}, lim, &Delivery{Session: sess, Maker: Maker{Session: sess, Turn: first.Turn}})
+			Links{Chain: &Chain{Root: sess, Depth: 1, By: first.Turn}}, &Delivery{Session: sess, Maker: Maker{Session: sess, Turn: first.Turn}})
 		return err
 	}
 	for i := range 12 {

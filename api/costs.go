@@ -23,7 +23,6 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
-	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -70,14 +69,13 @@ type CostList struct {
 	By    string     `json:"by" enum:"acting_key,starting_key,agent,session,turn" doc:"What each row is of, as asked."`
 	From  *time.Time `json:"from,omitempty" doc:"As asked. Absent for no start."`
 	To    *time.Time `json:"to,omitempty" doc:"As asked. Absent for no end."`
-	Total CostSum    `json:"total" doc:"The sum of every row the caller may read, on every page."`
+	Total CostSum    `json:"total" doc:"The sum of every row the caller may read, on every page. Its cost_complete is false too when a session the caller may read lost events and has no row to say so, as when none of its replies was recorded."`
 	Costs []CostRow  `json:"costs" doc:"The rows, the highest cost_usd first. A row whose cost is unknown comes after those with one."`
 	// NextBefore is the before for the next page.
 	NextBefore *int64 `json:"next_before" doc:"The before for the next page, of rows that cost less, or null when there are no more."`
 }
 
 var costsRoute = route{method: "GET", path: "/api/v0/costs", op: "listCosts", level: policy.Read, in: inItems, res: policy.Session,
-	at:      atList,
 	tag:     "Turns",
 	summary: "Sum costs",
 	doc: "What model calls cost, summed by a key, an agent, a session or a turn, the most expensive first, over a time range or in all. Nothing is limited by it.\n\n" +
@@ -157,25 +155,32 @@ func (a *API) costs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "after is beyond the store's latest seq")
 		return
 	}
-	turns, err := a.cfg.Store.Costs(store.CostQuery{At: at, From: from, To: to, Agents: by == costsByAgent})
+	q := store.CostQuery{At: at, From: from, To: to, Agents: by == costsByAgent}
+	turns, err := a.cfg.Store.Costs(q)
+	if err != nil {
+		a.internal(w)
+		return
+	}
+	lostAll, lost, err := a.cfg.Store.CostsLost(q)
 	if err != nil {
 		a.internal(w)
 		return
 	}
 	c := callerOf(r)
-	reads := a.costReads(c)
+	reads := costReads(c)
 	row, err := a.costRows(c, by)
 	if err != nil {
 		a.internal(w)
 		return
 	}
-	total := &costAdder{}
+	// A session whose every reply was lost has no turn below to say so.
+	total := &costAdder{dropped: lostAll}
+	for _, session := range lost {
+		total.dropped = total.dropped || reads(session)
+	}
 	rows := map[[2]string]*costGroup{}
 	for _, t := range turns {
-		if in, err := reads(t.Session); err != nil {
-			a.internal(w)
-			return
-		} else if !in {
+		if !reads(t.Session) {
 			continue
 		}
 		id := [2]string{costID(t, by)}
@@ -246,23 +251,16 @@ func costID(t store.TurnCost, by string) string {
 }
 
 // costReads says whether c may read the cost of a session's turns: its
-// policy, asked on the session, and its reach. Each session is asked once.
-func (a *API) costReads(c *caller) func(session string) (bool, error) {
+// policy, asked on the session, once each.
+func costReads(c *caller) func(session string) bool {
 	seen := map[string]bool{}
-	return func(session string) (bool, error) {
-		if in, ok := seen[session]; ok {
-			return in, nil
+	return func(session string) bool {
+		in, ok := seen[session]
+		if !ok {
+			in = c.keepsIn("listCosts", session)
+			seen[session] = in
 		}
-		where := run.InSession(session)
-		if session == "" {
-			where = run.Everywhere // of no session: for who reaches them all
-		}
-		in, err := c.keeps("listCosts", inSessionOn(session), where)
-		if err != nil {
-			return false, err
-		}
-		seen[session] = in
-		return in, nil
+		return in
 	}
 }
 

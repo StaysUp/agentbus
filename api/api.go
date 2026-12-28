@@ -20,12 +20,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/staysup/agentbus/agents"
-	"github.com/staysup/agentbus/blobs"
-	"github.com/staysup/agentbus/clock"
-	"github.com/staysup/agentbus/credentials"
-	"github.com/staysup/agentbus/event"
-	"github.com/staysup/agentbus/ids"
 	"io"
 	"math"
 	"net/http"
@@ -37,6 +31,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/staysup/agentbus/agents"
+	"github.com/staysup/agentbus/blobs"
+	"github.com/staysup/agentbus/clock"
+	"github.com/staysup/agentbus/credentials"
+	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
 
 	"github.com/staysup/agentbus/integration"
 	"github.com/staysup/agentbus/jobs"
@@ -80,17 +81,6 @@ type Config struct {
 	// BodyTimeout bounds how long a request that is not a stream may take to
 	// send its body. Zero means 10 seconds.
 	BodyTimeout time.Duration
-	// ToolHoldTimeout and ToolHoldPoll are how long the tool gate holds an Ask
-	// tool call before it refuses it for want of an answer, and how often it
-	// reads control's record for the decision meanwhile (B6, toolgate.go). Zero
-	// means H1's own gateway.HoldTimeout and gateway.PollInterval, so a tool
-	// call and a shell command wait the same; tests shorten them.
-	ToolHoldTimeout time.Duration
-	ToolHoldPoll    time.Duration
-	// ToolHoldMax bounds how many Ask tool calls the gate holds at once across
-	// all turns; past it a call is refused rather than held. Zero means
-	// maxToolHolds.
-	ToolHoldMax int
 	// Now is the clock. Nil means time.Now.
 	Now func() time.Time
 
@@ -139,12 +129,8 @@ type Config struct {
 	// Nil: it lists none.
 	Models *ModelSources
 
-	// Settings hold the policy and the instructions. The policy's
-	// [agent_api] says what a turn token may call and its [limits] cap the
-	// work turns ask for, as the rules its turn took at its start say
-	// (rulesOf): a change applies from the next turn. The
-	// settings routes read and write them (settings.go). Nil: the defaults,
-	// and the settings routes answer 404.
+	// Settings keep home_files, the history budget and the put-away minutes.
+	// Nil: the defaults, and GET /api/v0/settings answers 404.
 	Settings settings.Store
 
 	// Tools is the tool registry's overlay store, where the person's added
@@ -165,6 +151,10 @@ type Config struct {
 	// integrations' keyed calls in place of the default one. Only a test
 	// sets it.
 	IntegrationVia *credentials.Sender
+	// LocalCall hands a call of an integration's local server to the runner of
+	// turn, and answers with that runner's name (jobs.Server.LocalCall). Nil:
+	// no such call is made.
+	LocalCall func(ctx context.Context, turn string, call integration.LocalCall) (ans integration.LocalAnswer, runner string, err error)
 
 	// Logf writes one line to the service log for each change the API
 	// makes to control's own state, such as a settings file written.
@@ -186,13 +176,6 @@ type API struct {
 
 	// streams admits at most MaxStreams at once.
 	streams chan struct{}
-	// toolHolds admits at most maxToolHolds held Ask tool calls at once, across
-	// all turns (toolgate.go). Each hold keeps a request goroutine and polls the
-	// record for up to the hold window, so an agent firing many parallel tool
-	// calls cannot hold them all open: past the cap a call is refused at once
-	// rather than held.
-	toolHolds chan struct{}
-
 	// spec is the OpenAPI description, built from the route table, and
 	// runnerSpec the runner protocol's.
 	spec, runnerSpec []byte
@@ -224,13 +207,6 @@ type API struct {
 	gitPlaces gitPlaces
 	// turnWaits are the reads waiting for a turn to end (turnwait.go).
 	turnWaits turnWaits
-
-	// deciding holds the ids of approvals an answer is in flight for, so two
-	// at once (two tabs, a retry) do not both move the settings or start two
-	// continuations. approval.decided in the record is the durable "answered"
-	// mark; this serialises only within this process (approvals.go).
-	decidingMu sync.Mutex
-	deciding   map[string]bool
 
 	// previews serialises running and storing a session's preview, so two GETs
 	// of its changes do not run two previews and race to store them: the second
@@ -265,9 +241,6 @@ func New(cfg Config) (*API, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	if cfg.ToolHoldMax <= 0 {
-		cfg.ToolHoldMax = maxToolHolds
-	}
 	for _, h := range cfg.Hosts {
 		if h == "" || strings.ContainsAny(h, ":/ ") {
 			return nil, errors.New("api: a host is a name, without a port")
@@ -299,17 +272,18 @@ func New(cfg Config) (*API, error) {
 		}
 	}
 	apps := defaultApps()
-	call := callAPITool()
-	if why := toolreg.Check(&call); why != "" {
-		return nil, fmt.Errorf("api: default tool %s: %s", call.Name, why)
+	calls := apiTools()
+	for i := range calls {
+		if why := toolreg.Check(&calls[i]); why != "" {
+			return nil, fmt.Errorf("api: default tool %s: %s", calls[i].Name, why)
+		}
 	}
-	reg.SetDefaults(append(append(defaultTools(tools, schemas), apps...), call))
+	reg.SetDefaults(append(append(defaultTools(tools, schemas), apps...), calls...))
 	a := &API{cfg: cfg, spec: desc, runnerSpec: runnerDesc,
 		registry: reg, routes: routeIndex(), byOp: opIndex(),
-		hosts:     []string{"127.0.0.1:" + cfg.Port, "localhost:" + cfg.Port, "[::1]:" + cfg.Port},
-		streams:   make(chan struct{}, MaxStreams),
-		toolHolds: make(chan struct{}, cfg.ToolHoldMax),
-		previews:  newSessionGate()}
+		hosts:    []string{"127.0.0.1:" + cfg.Port, "localhost:" + cfg.Port, "[::1]:" + cfg.Port},
+		streams:  make(chan struct{}, MaxStreams),
+		previews: newSessionGate()}
 	// Validate the default apps against the route table, as createTool does a
 	// custom one: a default app that steps through a route since changed (a
 	// renamed op, a route a turn token may no longer call) stops the service,
@@ -355,7 +329,7 @@ const MaxBody = 64 << 10
 const BlobTimeout = 30 * time.Minute
 
 // bodyLimit is MaxBody, except for a turn, which carries a prompt, a
-// program's own event, the settings and the runner protocol.
+// program's own event and the runner protocol.
 func bodyLimit(r *http.Request) int64 {
 	switch p := r.URL.Path; {
 	case p == "/api/v0/turns" || p == "/api/v0/mcp":
@@ -363,8 +337,6 @@ func bodyLimit(r *http.Request) int64 {
 		return MaxRunBody
 	case p == "/api/v0/events":
 		return MaxEventBody
-	case strings.HasPrefix(p, "/api/v0/settings/"):
-		return MaxSettingsBody
 	case r.Method == http.MethodPut && strings.HasPrefix(p, jobs.BlobPath):
 		// A blob is a whole file, streamed to disk (package jobs).
 		return blobs.MaxBlob
@@ -378,6 +350,9 @@ func bodyLimit(r *http.Request) int64 {
 	case isIntegrationHTTP(p):
 		// A pass-through's body, held whole (integration.Body).
 		return integration.MaxHTTPBody
+	case jobs.IsLocalAnswer(r):
+		// The answer of an integration's local server.
+		return jobs.MaxLocalAnswer
 	case strings.HasPrefix(p, "/api/v0/runner/"):
 		// The runner protocol: a finish carries a result with the reply,
 		// and a record batch a turn's events.
@@ -457,9 +432,10 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// There the token on every API request is the guard, and a rebound page
 	// does not have it. The docs and the description need no token either
 	// way; they hold nothing of the person's.
-	if strings.HasPrefix(r.URL.Path, "/api/v0/runner/") {
+	if strings.HasPrefix(r.URL.Path, "/api/v0/runner/") || r.URL.Path == run.ToolPath {
 		// A runner reads a refusal as control's only with the mark, and the
-		// ones made here (the Host check) never reach jobs.ServeHTTP.
+		// ones made here (the Host check) never reach jobs.ServeHTTP. It asks
+		// the tool server too, for a turn's tool list (runner/toolnames.go).
 		w.Header().Set(jobs.ReplyHeader, jobs.ReplyControl)
 	}
 	if !a.cfg.AnyHost && !slices.Contains(a.hosts, r.Host) {
@@ -542,8 +518,8 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // of one job (jobs/tokens.go), to the grant built from that job
 // (jobs.TurnGrant): its owner, its mode and its place in its request tree,
 // with the chain of the key it acts with. Each chain is read by the one call
-// that says the token is live (queue.Chain), once per request, and every decision after reads it in memory. Its reach the door
-// works out (authority.go). ok is false for any other token. This is the one
+// that says the token is live (queue.Chain), once per request, and every
+// decision after reads it in memory. ok is false for any other token. This is the one
 // place a token becomes a grant; everything after reads the grant.
 func (a *API) authorized(r *http.Request) (g run.Grant, ok bool) {
 	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -562,14 +538,13 @@ func (a *API) authorized(r *http.Request) (g run.Grant, ok bool) {
 	if a.cfg.RunnerTokens != nil {
 		if g, ok = a.cfg.RunnerTokens(got); ok {
 			// A turn's chain is the one it started with (queue.Chain), so a
-			// narrowing of its agent's key reaches its next turn. What its
-			// mode takes away is the last link.
+			// narrowing of its agent's key reaches its next turn.
 			if a.cfg.Keys != nil {
 				chain, err := a.cfg.Keys.Chain(queue.DefaultTeam, g.Turn)
 				if err != nil {
 					return run.Grant{}, false
 				}
-				g.Chain = policy.Under(chain, g.Policy)
+				g.Chain = chain
 			}
 			return g, true
 		}
@@ -615,7 +590,7 @@ type Error struct {
 	On     string   `json:"on,omitempty" doc:"On a 403 a policy gave: the object it was asked on, Type::name. Absent for an action on no typed object."`
 	Rule   string   `json:"rule,omitempty" doc:"On a 403 a policy gave: the line that refused, with the key that holds it, such as key_ab12 forbid send."`
 	Side   string   `json:"side,omitempty" doc:"On a 403 a policy gave: asker, a key acting for itself or a turn asking for a turn; agent, a turn's own action."`
-	Chain  []string `json:"chain,omitempty" doc:"On a 403 a policy gave: the acting key, then each key above it. A Copy or Sandbox turn's starts with mode_copy or mode_sandbox, what its mode takes away."`
+	Chain  []string `json:"chain,omitempty" doc:"On a 403 a policy gave: the acting key, then each key above it."`
 }
 
 // StoreMismatch is the 409 for a cursor of another store.
@@ -683,10 +658,13 @@ type Session struct {
 	// GET /api/v0/sessions/{id}; the list leaves it absent, as a turn's prompt
 	// and reply are absent on the turn list.
 	Copy *SessionCopy `json:"copy,omitempty" doc:"Only on GET /api/v0/sessions/{id}: where the session's turns run, on its runner. Absent on the sessions list, and absent until the session's first turn on this service has ended."`
+	// Runner is the machine a session with no folder belongs to, from the
+	// queue (scratchRunners). A workspace names its own.
+	Runner string `json:"runner,omitempty" doc:"For a session with no folder: the machine it runs on, by its id (con_ and 16 hex digits), as GET /api/v0/runners names it. The runner that started its first turn; absent until then. Absent for a session on a folder, whose workspace names its machine."`
 	// State is the session's latest turn's state, read when the session is
 	// read (sessionStates). A session stores no state of its own (his rule,
 	// 0.6.14): one owner, the turn, so the view cannot drift from it.
-	State string `json:"state,omitempty" doc:"The state of the session's latest turn (the one asked for last), as GET /api/v0/turns/{id} gives it: submitted, working, waiting-for-approval, completed, failed or canceled. Read from that turn when the session is read; a session stores no state of its own, and a list's store and after do not pin it. Absent for a session this service ran no turn of, such as one first seen from a terminal, and on a runner's service."`
+	State string `json:"state,omitempty" doc:"The state of the session's latest turn (the one asked for last), as GET /api/v0/turns/{id} gives it: submitted, working, completed, failed or canceled. Read from that turn when the session is read; a session stores no state of its own, and a list's store and after do not pin it. Absent for a session this service ran no turn of, such as one first seen from a terminal, and on a runner's service."`
 }
 
 // snapshot is a page of sessions, each with closed and archived set from the
@@ -708,10 +686,14 @@ func (a *API) snapshot(at, before int64, limit int, showArchived bool) (Snapshot
 	if err != nil {
 		return Snapshot{}, err
 	}
+	runners, err := a.scratchRunners(snap.Sessions)
+	if err != nil {
+		return Snapshot{}, err
+	}
 	out := Snapshot{Store: snap.Store, Seq: snap.Seq, Sessions: make([]Session, 0, len(snap.Sessions)), NextBefore: snap.NextBefore}
 	for _, s := range snap.Sessions {
 		v := a.withClosed(s, closed)
-		v.State = states[v.ID]
+		v.State, v.Runner = states[v.ID], runners[v.Scratch]
 		// The default list hides a session set aside: archived (a
 		// session.archived event in the record) or closed (the retired close,
 		// kept for old rows). archived=true shows them.
@@ -725,9 +707,8 @@ func (a *API) snapshot(at, before int64, limit int, showArchived bool) (Snapshot
 
 // sessionStates is the state of each of sessions' latest turn, read now
 // for the whole page: one read of the queue for every session's latest turn
-// job (queue.LatestTurns, by the jobs_session_latest index) and one of those
-// turns' held calls (store.HeldTurns), never a read per row nor of every
-// approval in the record. Nothing is kept: the turn owns its state, and a
+// job (queue.LatestTurns, by the jobs_session_latest index), never a read per
+// row. Nothing is kept: the turn owns its state, and a
 // session shows it. Nil on a runner's service, which has no queue.
 func (a *API) sessionStates(sessions []store.Session) (map[string]string, error) {
 	if a.cfg.Queue == nil || len(sessions) == 0 {
@@ -741,19 +722,20 @@ func (a *API) sessionStates(sessions []store.Session) (map[string]string, error)
 	if err != nil {
 		return nil, err
 	}
-	turns := make([]store.TurnRef, 0, len(latest))
-	for _, j := range latest {
-		turns = append(turns, store.TurnRef{Session: turnSession(j), Turn: j.Turn})
-	}
-	held, err := a.cfg.Store.HeldTurns(turns)
-	if err != nil {
-		return nil, err
-	}
 	out := make(map[string]string, len(latest))
 	for id, j := range latest {
-		out[id] = jobState(j, held)
+		out[id] = queue.TurnState(j.State)
 	}
 	return out, nil
+}
+
+// scratchRunners is the machine of each scratch, by the session whose scratch it
+// is, in one read, when one of sessions has no folder; else nil.
+func (a *API) scratchRunners(sessions []store.Session) (map[ids.SessionID]string, error) {
+	if a.cfg.Queue == nil || !slices.ContainsFunc(sessions, func(s store.Session) bool { return s.Scratch != "" }) {
+		return nil, nil
+	}
+	return a.cfg.Queue.ScratchMachines(queue.DefaultTeam)
 }
 
 // withClosed is s with when it was closed, from the closed map. Archived is
@@ -800,24 +782,15 @@ func (a *API) sessions(w http.ResponseWriter, r *http.Request) {
 		a.internal(w)
 		return
 	}
-	// Each session is asked of the caller's policy (listSessions on it), and
-	// of a turn token's reach (O2.3). A page may hold fewer than limit;
-	// NextBefore still steps to the next.
-	{
-		c := callerOf(r)
-		kept := snap.Sessions[:0]
-		for _, s := range snap.Sessions {
-			in, err := c.keeps("listSessions", policy.Named("Session", s.ID), run.InSession(s.ID))
-			if err != nil {
-				a.internal(w)
-				return
-			}
-			if in {
-				kept = append(kept, s)
-			}
+	// Each session is asked of the caller's policy (listSessions on it). A page
+	// may hold fewer than limit; NextBefore still steps to the next.
+	c, kept := callerOf(r), snap.Sessions[:0]
+	for _, s := range snap.Sessions {
+		if c.keepsIn("listSessions", s.ID) {
+			kept = append(kept, s)
 		}
-		snap.Sessions = kept
 	}
+	snap.Sessions = kept
 	writeJSON(w, http.StatusOK, snap)
 }
 
