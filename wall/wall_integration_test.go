@@ -15,8 +15,9 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/staysup/agentbus/wall/walltest"
 	"testing"
+
+	"github.com/staysup/agentbus/wall/walltest"
 )
 
 // fakeWall writes stand-ins for srt and node. srt answers --version with

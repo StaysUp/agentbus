@@ -201,14 +201,14 @@ func TestViewsReadTheRunnerReport(t *testing.T) {
 
 // The folders section of GET /api/v0/runners shows a turn token the folders
 // its reach holds, as GET /api/v0/folders does, in every mode: a Direct
-// turn's machine whole, a Copy or Sandbox turn's own workspace's folder.
+// turn's machine whole, a Copy turn's own workspace's folder.
 func TestRunnerFoldersHeldToReach(t *testing.T) {
 	t.Parallel()
 	e, _, held, other := reportEnv(t)
 	withAgents(t, e)
 	grants := map[string]run.Grant{}
 	e.api.cfg.RunnerTokens = fakeTurns(e.store, grants)
-	for _, mode := range []string{store.ModeDirect, store.ModeCopy, store.ModeSandbox} {
+	for _, mode := range []string{store.ModeDirect, store.ModeCopy} {
 		resp, raw := do(t, e.req(t, "POST", "/api/v0/workspaces", strings.NewReader(fmt.Sprintf(`{"folder_ref":%q,"machine":%q,"mode":%q}`, held, e.fr.Machine(), mode))))
 		var w store.Workspace
 		if resp.StatusCode != http.StatusCreated || json.Unmarshal([]byte(raw), &w) != nil {
@@ -218,10 +218,9 @@ func TestRunnerFoldersHeldToReach(t *testing.T) {
 		grants["tok_"+mode] = run.Grant{Session: s, Turn: "t_" + mode, Root: s}
 	}
 	for tok, want := range map[string][]string{
-		token:         {held, other, "fld_00000000000000aa"},
-		"tok_direct":  {held, other, "fld_00000000000000aa"},
-		"tok_copy":    {held},
-		"tok_sandbox": {held},
+		token:        {held, other, "fld_00000000000000aa"},
+		"tok_direct": {held, other, "fld_00000000000000aa"},
+		"tok_copy":   {held},
 	} {
 		var list RunnerList
 		if err := json.Unmarshal([]byte(getAs(t, e, tok, "/api/v0/runners")), &list); err != nil {

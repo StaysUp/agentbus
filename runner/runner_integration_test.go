@@ -200,7 +200,7 @@ func newWorld(t *testing.T, capacity int, record ...bool) *world {
 		t.Fatal(err)
 	}
 	w := &world{jobsDB: filepath.Join(dir, "jobs.db")}
-	q, err := queue.Open(w.jobsDB, func() time.Time { return time.Now().Add(time.Duration(w.skew.Load())) }, "own_0123456789abcdef")
+	q, err := openQueue(w.jobsDB, func() time.Time { return time.Now().Add(time.Duration(w.skew.Load())) }, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -351,7 +351,7 @@ func (w *world) createAsked(t *testing.T, spec queue.Spec) queue.Job {
 	}
 	j, _, err := w.q.CreateTurnLinked(queue.DefaultTeam, "", spec,
 		queue.Links{Chain: &queue.Chain{Root: "person", Depth: 1, By: queue.NewID("t_"), BySession: "person"}},
-		queue.Limits{}, nil)
+		nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -470,7 +470,7 @@ func TestUnknownKindIsRefused(t *testing.T) {
 	first := w.create(t, queue.Spec{Harness: "claude", Prompt: "hi"})
 	waitFor(t, "the first turn", func() bool { return w.job(t, first.ID).Ended != nil })
 	runs := len(w.runs())
-	j, _, err := w.q.Create(queue.DefaultTeam, "command", "", queue.Spec{Session: ids.SessionID(first.Session)}, queue.Links{})
+	j, _, err := w.q.Create(queue.DefaultTeam, "command", "", queue.Spec{Harness: "claude", Session: ids.SessionID(first.Session)}, queue.Links{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -670,7 +670,7 @@ func TestDiscardResetsTheCopyAndLeavesTheFolder(t *testing.T) {
 	waitFor(t, "the turn finished", func() bool { return w.job(t, first.ID).Ended != nil })
 
 	dj, _, err := w.q.Create(queue.DefaultTeam, queue.KindDiscard, "",
-		queue.Spec{Session: ids.SessionID(first.Session), Workspace: ids.WorkspaceID(first.Session)},
+		queue.Spec{Harness: "claude", Session: ids.SessionID(first.Session), Workspace: ids.WorkspaceID(first.Session)},
 		queue.Links{})
 	if err != nil {
 		t.Fatal(err)
@@ -812,7 +812,7 @@ func TestEnrollRefusesOlderControl(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q, err := queue.Open(filepath.Join(dir, "jobs.db"), time.Now, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(dir, "jobs.db"), time.Now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -859,7 +859,7 @@ func TestSavedIdentityRefusesOlderControl(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q, err := queue.Open(filepath.Join(dir, "jobs.db"), time.Now, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(dir, "jobs.db"), time.Now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -906,7 +906,7 @@ func TestCloseRemovesTheCopyAndRebuilds(t *testing.T) {
 	}
 
 	cj, _, err := w.q.Create(queue.DefaultTeam, queue.KindClose, "",
-		queue.Spec{Session: ids.SessionID(first.Session), Workspace: ids.WorkspaceID(first.Session)},
+		queue.Spec{Harness: "claude", Session: ids.SessionID(first.Session), Workspace: ids.WorkspaceID(first.Session)},
 		queue.Links{})
 	if err != nil {
 		t.Fatal(err)
@@ -1122,7 +1122,7 @@ func TestCommandWaitsForALostAttemptsAgent(t *testing.T) {
 	line := "RUNNER_FAKE_AGENT=1 RUNNER_FAKE_LOG='" + w.log + "' '" + self + "' alone"
 	cmd, _, err := w.q.CreateCommand(queue.DefaultTeam, "", queue.Spec{Workspace: ws, Command: line},
 		queue.Links{Chain: &queue.Chain{By: o.Turn, BySession: o.Session, Root: o.Session, Depth: 1}},
-		queue.Limits{}, nil)
+		nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1257,7 +1257,7 @@ func TestSavedIdentityReplacesTheOldReport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q, err := queue.Open(filepath.Join(dir, "jobs.db"), time.Now, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(dir, "jobs.db"), time.Now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

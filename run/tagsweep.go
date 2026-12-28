@@ -31,7 +31,7 @@ const listTries = 3
 // errUnlisted: the end's listings have had their time. Fixed wording.
 var errUnlisted = errors.New("run: the processes were not listed in time")
 
-// list is proctag.List, tried again when it fails, until d.unlisted closes.
+// list is d.listed, tried again when it fails, until d.unlisted closes.
 func (d *ending) list() ([]proctag.Proc, error) {
 	type listing struct {
 		ps  []proctag.Proc
@@ -40,7 +40,7 @@ func (d *ending) list() ([]proctag.Proc, error) {
 	for try := 1; ; try++ {
 		got := make(chan listing, 1)
 		go func() {
-			ps, err := proctag.List()
+			ps, err := d.listed()
 			got <- listing{ps, err}
 		}()
 		select {
@@ -52,6 +52,23 @@ func (d *ending) list() ([]proctag.Proc, error) {
 			return nil, errUnlisted
 		}
 		time.Sleep(tagPoll)
+	}
+}
+
+// warnWhileRunning is warnTagged, again after each poll of the tree while the
+// child runs: a process that starts once the end has begun and leaves the tree
+// gets its SIGTERM as well. Once the child has exited, finish looks. It gives
+// up when the processes cannot be listed.
+func (d *ending) warnWhileRunning(killAt time.Time) {
+	for {
+		if _, err := d.warnTagged(killAt); err != nil || d.turn == "" {
+			return
+		}
+		select {
+		case <-d.exited:
+			return
+		case <-d.tree.polled:
+		}
 	}
 }
 
@@ -79,6 +96,12 @@ func (d *ending) warnTagged(killAt time.Time) (running []proctag.Proc, err error
 		}
 	}
 	running = d.seen.With(running)
+	if len(running) > 0 {
+		// Read after the listing, so a process the tree can find is the tree's
+		// to signal, even one that started a moment ago.
+		d.tree.termNew()
+	}
+	proctag.ParentsFirst(running)
 	var pids []int
 	var found []proctag.Proc
 	for _, p := range running {

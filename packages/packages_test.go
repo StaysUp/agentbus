@@ -3,6 +3,7 @@ package packages
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"strings"
 	"testing"
@@ -25,7 +26,7 @@ spec:
   description: Reviews things.
   harness: $inputs.harness
   access: subscription
-  mode: sandbox
+  mode: copy
 `
 
 func refusal(t *testing.T, err error) *Refusal {
@@ -81,14 +82,14 @@ func TestEveryRefusalNamesItsField(t *testing.T) {
 		{"uses shape", swap("spec:", "uses: [start_agent]\nspec:"), "uses[0]"},
 		{"uses names no harness kind", swap("spec:", "uses: [harness/codex]\nspec:"), "uses[0]"},
 		{"no spec", good[:strings.Index(good, "spec:")], "spec"},
-		{"spec field unknown", swap("  mode: sandbox", "  mode: sandbox\n  tools: all"), "spec.tools"},
-		{"spec key_env", swap("  mode: sandbox", "  mode: sandbox\n  key_env: OPENROUTER_API_KEY"), "spec.key_env"},
-		{"spec not a string", swap("  mode: sandbox", "  mode: 3"), "spec.mode"},
+		{"spec field unknown", swap("  mode: copy", "  mode: copy\n  tools: all"), "spec.tools"},
+		{"spec key_env", swap("  mode: copy", "  mode: copy\n  key_env: OPENROUTER_API_KEY"), "spec.key_env"},
+		{"spec not a string", swap("  mode: copy", "  mode: 3"), "spec.mode"},
 		{"spec missing harness", swap("  harness: $inputs.harness\n", ""), "spec.harness"},
 		{"expression in text", swap("description: Reviews things.", "description: Reviews $inputs.harness things."), "spec.description"},
 		{"expression of another kind", swap("harness: $inputs.harness", "harness: ${{ inputs.harness }}"), "spec.harness"},
 		{"expression names no input", swap("harness: $inputs.harness", "harness: $inputs.other"), "spec.harness"},
-		{"agent check: mode", swap("mode: sandbox", "mode: admin"), "spec.mode"},
+		{"agent check: mode", swap("mode: copy", "mode: admin"), "spec.mode"},
 		{"agent check: access", swap("access: subscription", "access: telepathy"), "spec.access"},
 		{"agent check: name", swap("  name: Test one", `  name: "two\nlines"`), "spec.name"},
 		{"agent check: description", swap("description: Reviews things.", "description: "+strings.Repeat("x", 16<<10+1)), "spec.description"},
@@ -129,7 +130,7 @@ func TestOtherKindsRefusedByName(t *testing.T) {
 func TestSecretShapedFieldsRefused(t *testing.T) {
 	for _, c := range []struct{ name, doc, field string }{
 		{"api_key in the header", good + "api_key: x\n", "api_key"},
-		{"token in the spec", strings.Replace(good, "  mode: sandbox", "  mode: sandbox\n  token: abc", 1), "spec.token"},
+		{"token in the spec", strings.Replace(good, "  mode: copy", "  mode: copy\n  token: abc", 1), "spec.token"},
 		{"password as an input", strings.Replace(good, "    harness: {type: string}", "    harness: {type: string}\n    password: {type: string}", 1), "inputs.properties.password"},
 		{"a key as a value", strings.Replace(good, "description: Reviews things.", "description: sk-ant-api03-"+strings.Repeat("a", 90), 1), "spec.description"},
 		{"a key in a comment", "# sk-ant-api03-" + strings.Repeat("a", 90) + "\n" + good, ""},
@@ -198,10 +199,10 @@ func TestLoadFixtureRegistry(t *testing.T) {
 		names = append(names, p.Package+":"+p.Source)
 	}
 	if got := strings.Join(names, " "); got != "test_lead:builtin test_plain:builtin github:builtin "+
-		"builder:framework default:framework organiser:framework poster:framework read_only:framework" {
+		"builder:framework organiser:framework poster:framework read_only:framework" {
 		t.Fatalf("loaded %s", got)
 	}
-	if len(s.List(KindProgram)) != 0 || len(s.List(KindAgent)) != 2 || len(s.List(KindIntegration)) != 1 || len(s.List(KindPolicy)) != 5 {
+	if len(s.List(KindProgram)) != 0 || len(s.List(KindAgent)) != 2 || len(s.List(KindIntegration)) != 1 || len(s.List(KindPolicy)) != len(Presets()) {
 		t.Fatal("by kind")
 	}
 	p, ok := s.Get(KindAgent, "test_lead")
@@ -235,7 +236,7 @@ func TestLoadRefusesABadFile(t *testing.T) {
 }
 
 // A source build that was not packed carries none of the registry's
-// packages: only the framework's five policy presets.
+// packages: only the framework's four policy presets.
 func TestBuiltinUnpacked(t *testing.T) {
 	s, err := Builtin()
 	if err != nil {
@@ -330,52 +331,57 @@ func TestFirstLine(t *testing.T) {
 	}
 }
 
-// An integration package: its spec is the integration's create body, with
-// $inputs.<name> at any depth; the check reads it as integration.Check
-// does, and FillIntegration makes the create body from the caller's inputs.
+// An integration package fixes all its integration is: Integration makes it from
+// the package alone, and the check refuses inputs and any expression.
 func TestIntegrationPackage(t *testing.T) {
 	data, err := os.ReadFile("testdata/registry/integrations/github.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := CheckFile("integrations/github.yaml", data)
+	set, err := Load(os.DirFS("testdata/registry"), SourceBuiltin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, r := FillIntegration(p, raw(map[string]string{})); r == nil || r.Field != "with.repo" {
-		t.Fatalf("no repo: %v", r)
+	if _, ok := set.Integration("gitlab"); ok {
+		t.Fatal("an integration of no package")
 	}
-	in, r := FillIntegration(p, raw(map[string]string{"mcp_endpoint": "http://127.0.0.1:9/mcp", "repo": "o/r"}))
-	if r != nil {
-		t.Fatal(r)
+	rec, ok := set.Integration("github")
+	if !ok {
+		t.Fatal("no github")
 	}
-	// The pull request checks, from the inputs: the configured repository,
-	// an agent/* head, main as the base; no tool to change a pull request.
-	pr := in.MCP.Checks["create_pull_request"]
-	if len(pr) != 3 || pr[0].Args != "{owner}/{repo}" || strings.Join(pr[0].Match, ",") != "o/r" ||
-		strings.Join(pr[1].Match, ",") != "agent/*" || strings.Join(pr[2].Match, ",") != "main" || in.MCP.Tools["update_pull_request"] != "" {
-		t.Fatalf("checks %+v, tools %v", pr, in.MCP.Tools)
+	kinds := map[string]string{}
+	for _, tool := range rec.MCP.Tools {
+		kinds[tool.Name] = tool.Kind
 	}
-	// git is the git form, served from control's mirror; the package has
-	// no http form.
-	if in.Name != "github" || in.MCP.Endpoint != "http://127.0.0.1:9/mcp" || in.HTTP != nil || in.Git == nil || in.Git.Endpoint != "https://github.com" ||
-		in.MCP.Tools["create_pull_request"] != "tool:send" || in.MCP.Tools["get_job_logs"] != "tool:read" ||
-		in.MCP.Tools["merge_pull_request"] != "" || in.MCP.Tools["push_files"] != "" || in.MCP.Tools["create_branch"] != "" || in.Git.User != "x-access-token" || strings.Join(in.Git.Push, ",") != "refs/heads/agent/*" {
-		t.Fatalf("filled %+v %+v %+v", in, in.MCP, in.Git)
+	// git is the git form, which names no branch: what a push may do is
+	// GitHub's to say. The package has no http form.
+	if rec.Name != "github" || rec.Secret != "integration/github" || rec.From.Package != "github" || rec.From.Version != 10 ||
+		rec.MCP.Endpoint != "https://api.githubcopilot.com/mcp/" || rec.MCP.Repository != "{owner}/{repo}" || rec.HTTP != nil ||
+		rec.Git == nil || rec.Git.Endpoint != "https://github.com" || rec.Git.User != "x-access-token" ||
+		kinds["create_pull_request"] != "tool:write" || kinds["get_job_logs"] != "tool:read" || kinds["update_pull_request"] != "" ||
+		kinds["merge_pull_request"] != "" || kinds["push_files"] != "" || kinds["create_branch"] != "" {
+		t.Fatalf("made %+v %+v %+v", rec, rec.MCP, rec.Git)
 	}
-	if _, r := FillIntegration(p, raw(map[string]string{"mcp_endpoint": "http://evil.example/mcp", "repo": "o/r"})); r == nil || r.Field != "spec.mcp.endpoint" {
-		t.Fatalf("an http endpoint off loopback: %v", r)
+	// Each is a new one: what one caller writes into it is not in the next.
+	rec.MCP.Tools[0].Inputs = map[string]any{}
+	if again, _ := set.Integration("github"); again.MCP.Tools[0].Inputs != nil {
+		t.Error("two callers share one integration")
 	}
-	if _, r := FillIntegration(p, raw(map[string]string{"nope": "x"})); r == nil || r.Field != "with.nope" {
-		t.Fatalf("an unknown input: %v", r)
-	}
+	const inputs = "inputs:\n  type: object\n  properties:\n    at: {type: string, default: https://github.com}\nspec:\n"
 	for _, c := range []struct{ name, from, to, field string }{
 		{"a credential header", "X-MCP-Tools:", "Authorization:", "spec.mcp.headers.Authorization"},
 		{"a header named as a secret", "X-MCP-Tools:", "X-Api-Key:", "spec.mcp.headers.X-Api-Key"},
 		{"a kind it does not know", "get_me: tool:read", "get_me: tool:admin", "spec.mcp.tools.get_me"},
-		{"a tag pattern", "- refs/heads/agent/*", "- refs/tags/*", "spec.git.push[0]"},
+		{"a branch list, which no git form has", "    user: x-access-token\n", "    user: x-access-token\n    push: [refs/heads/agent/*]\n", "spec"},
 		{"a user it does not take", "user: x-access-token", "user: a:b", "spec.git.user"},
-		{"an unused input", "endpoint: $inputs.git_endpoint", "endpoint: https://github.com", "inputs.properties.git_endpoint"},
+		{"inputs", "spec:\n", inputs, "inputs"},
+		{"an input for an address", "endpoint: https://github.com", "endpoint: $inputs.at", "spec.git.endpoint"},
+		{"an input for a header", "X-MCP-Tools: get_me", "X-MCP-Tools: $inputs.tools", "spec.mcp.headers.X-MCP-Tools"},
+		{"an http address off loopback", "https://api.githubcopilot.com", "http://api.githubcopilot.com", "spec.mcp.endpoint"},
+		{"a field its mcp has not", "    repository:", "    checks: {}\n    repository:", "spec"},
+		{"a repository that names no argument", "\"{owner}/{repo}\"", "owner/repo", "spec.mcp.repository"},
+		{"a name of its own", "  name: github\n", "  name: hub\n", "spec.name"},
+		{"no credential, with git", "    repository:", "    auth: none\n    repository:", "spec.mcp.auth"},
 		{"a field no integration has", "  title: GitHub\n", "  title: GitHub\n  agents: [builder]\n", "spec"},
 	} {
 		_, err := Parse([]byte(strings.Replace(string(data), c.from, c.to, 1)))
@@ -386,5 +392,40 @@ func TestIntegrationPackage(t *testing.T) {
 		if r := refusal(t, err); r.Field != c.field {
 			t.Errorf("%s: field %q (%v), want %q", c.name, r.Field, r, c.field)
 		}
+	}
+}
+
+// A package whose server is on the runner's machine takes no secret, and offers
+// only the tools it names, each with its level.
+func TestAPackageWithALocalServer(t *testing.T) {
+	s, err := Load(fstest.MapFS{"integrations/browser.yaml": {Data: []byte(`package: browser
+kind: integration
+version: 1
+title: Browser
+description: A browser on the machine where the agent runs.
+spec:
+  name: browser
+  title: Browser
+  mcp:
+    endpoint: http://127.0.0.1:9010/mcp
+    auth: none
+    tools:
+      snapshot: tool:read
+      pdf: tool:write
+      act: tool:send
+`)}}, SourceBuiltin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, ok := s.Integration("browser")
+	if !ok || !rec.Local() || rec.Secret != "" {
+		t.Fatalf("%+v %v", rec, ok)
+	}
+	kinds := map[string]string{}
+	for _, tool := range rec.MCP.Tools {
+		kinds[tool.Name] = tool.Kind
+	}
+	if want := map[string]string{"snapshot": "tool:read", "pdf": "tool:write", "act": "tool:send"}; !maps.Equal(kinds, want) {
+		t.Errorf("offers %v, want %v", kinds, want)
 	}
 }

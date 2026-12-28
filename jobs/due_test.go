@@ -14,6 +14,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
 	"github.com/staysup/agentbus/testwait"
@@ -76,7 +77,7 @@ func dueTurn(t *testing.T, q *queue.Queue, key, session string) queue.Job {
 
 func dueOn(t *testing.T, q *queue.Queue, key, over, to string) queue.On {
 	t.Helper()
-	o, err := q.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: over}, to, "", key, queue.Maker{}, nil, 0)
+	o, err := q.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: over}, to, "", key, queue.Maker{}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +161,7 @@ func TestDueFactsAreRecordedOnceInOrder(t *testing.T) {
 func TestDueFactsSurviveAStop(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "jobs.db")
 	open := func() *queue.Queue {
-		q, err := queue.Open(path, nil, "own_0123456789abcdef")
+		q, err := openQueue(path, nil, "own_0123456789abcdef")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -284,16 +285,16 @@ func TestRunDueWritesAtOnce(t *testing.T) {
 // and saved agent, or the person, with the key.
 func TestOnRegisteredSaysWho(t *testing.T) {
 	q, st := openQS(t)
-	k, _, err := q.CreateKey(queue.DefaultTeam, "deploy", false, "direct", "", "h-deploy", time.Now())
+	k, _, err := q.CreateKey(queue.DefaultTeam, "deploy", false, policy.Root(), "", "h-deploy", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	j, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "a_builder", Folder: "/x", Prompt: "x"}, queue.Links{})
+	j, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "a_builder", AgentBox: policy.BoxNone, Folder: "/x", Prompt: "x"}, queue.Links{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for to, m := range map[string]queue.Maker{"s_agent": {Session: j.Session, Turn: j.Turn}, "s_person": {Key: k.ID}} {
-		if _, err := q.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: "s_w"}, to, "", "", m, nil, 0); err != nil {
+		if _, err := q.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: "s_w"}, to, "", "", m, 0); err != nil {
 			t.Fatal(err)
 		}
 	}

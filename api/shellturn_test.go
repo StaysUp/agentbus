@@ -14,7 +14,6 @@ import (
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
-	"github.com/staysup/agentbus/settings"
 )
 
 // An agent's shell turns sent at once to one new session, each with its own
@@ -87,11 +86,11 @@ func TestAgentShellTurnsAtOnceMakeOne(t *testing.T) {
 }
 
 // shellEnv is an API with a queue of its own, where the grant abr_direct is
-// an agent's turn in session s_d that may run "make gate".
+// an agent's turn in session s_d that may run commands.
 func shellEnv(t *testing.T) (*env, *queue.Queue) {
 	t.Helper()
 	grants := map[string]run.Grant{}
-	e, db := rulesEnv(t, grants)
+	e, _ := rulesEnv(t, grants)
 	seedReach(t, e.store)
 	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
@@ -110,11 +109,6 @@ func shellEnv(t *testing.T) (*env, *queue.Queue) {
 	grants["abr_direct"] = run.Grant{Session: "s_d", Turn: asking.Turn, Root: "s_d"}
 	if _, _, err := e.store.Append(event.Event{ID: "ev_x", Kind: event.TurnStarted, Time: time.Now().UTC(),
 		Session: "s_d", Turn: asking.Turn, Harness: "claude", CommandsRun: true}); err != nil {
-		t.Fatal(err)
-	}
-	p, _, _ := db.Policy()
-	p.Allow = append(p.Allow, "make gate")
-	if _, _, err := db.SetPolicy(p, settings.Any); err != nil {
 		t.Fatal(err)
 	}
 	return e, q

@@ -281,6 +281,20 @@ func TestScansOfNamesEveryAlias(t *testing.T) {
 	}
 }
 
+// A removal's look for first turns runs in the write transaction that hands the
+// removal out: it reads the workspace's jobs, never every job there was.
+func TestFirstAskedReadsOnlyItsWorkspace(t *testing.T) {
+	q, _ := open(t)
+	plan := planOf(t, q, firstAskedSQL, DefaultTeam, "ws", 5)
+	if !strings.Contains(plan, "SEARCH j USING INDEX jobs_workspace (team=? AND <expr>=? AND kind=?)") || !strings.Contains(plan, "(team=? AND session=? AND kind=?)") || strings.Contains(plan, "SCAN") {
+		t.Errorf("the plan:\n%s", plan)
+	}
+	plan = planOf(t, q, turnWaitsSQL, DefaultTeam, "ws", 5, "s")
+	if !strings.Contains(plan, "SEARCH j USING INDEX jobs_workspace (team=? AND <expr>=? AND kind=?)") || strings.Contains(plan, "SCAN") {
+		t.Errorf("the plan of the turns that wait:\n%s", plan)
+	}
+}
+
 // A first turn's check (CreateFirstTurn, sessionTurnSQL) runs inside the
 // write lock every queue writer waits on, and turn jobs are never removed, so
 // it searches jobs_session, never every job of the team.

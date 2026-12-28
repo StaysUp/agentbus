@@ -323,7 +323,9 @@ func TestDryRunPublishesNothing(t *testing.T) {
 // The registry's packages are checked where they are packed
 // (tools/pack-registry.sh), so the build packs them in every run, a release
 // and a dry run alike, before goreleaser builds the binary that embeds them.
-// No condition and no continue-on-error may let a run go on without it.
+// No condition and no continue-on-error may let a run go on without it. A dry
+// run packs the cockpit's main too: with the last tag's, no trial build held
+// the pages the release would ship (2026-12-24).
 func TestBuildPacksTheRegistryEveryRun(t *testing.T) {
 	type step = map[string]any
 	var w struct {
@@ -373,8 +375,15 @@ func TestBuildPacksTheRegistryEveryRun(t *testing.T) {
 	if g := find(build.Steps, "run", `goreleaser" release`); g < p {
 		t.Error("goreleaser runs before the packages are packed")
 	}
-	if with, _ := build.Steps[p]["with"].(map[string]any); with["registry"] != "${{ needs.tag.outputs.snapshot == 'true' && 'main' || needs.tag.outputs.tag }}" {
-		t.Errorf("release-prep packs the registry at %v, want main for a dry run and the tag for a release", with["registry"])
+	with, _ := build.Steps[p]["with"].(map[string]any)
+	for _, k := range []string{"registry", "cockpit"} {
+		if with[k] != "${{ needs.tag.outputs.snapshot == 'true' && 'main' || needs.tag.outputs.tag }}" {
+			t.Errorf("release-prep packs the %s at %v, want main for a dry run and the tag for a release", k, with[k])
+		}
+	}
+	c := prep.Runs.Steps[find(prep.Runs.Steps, "run", "pack-cockpit.sh")]
+	if env, _ := c["env"].(map[string]any); c["run"] != `sh tools/pack-cockpit.sh "$REF"` || env["REF"] != "${{ inputs.cockpit }}" {
+		t.Errorf("release-prep packs the cockpit with %v and %v, want the ref it was given and nothing else", c["run"], env)
 	}
 	s := prep.Runs.Steps[find(prep.Runs.Steps, "run", "pack-registry.sh")]
 	if env, _ := s["env"].(map[string]any); s["run"] != `sh tools/pack-registry.sh "$REF"` || env["REF"] != "${{ inputs.registry }}" {

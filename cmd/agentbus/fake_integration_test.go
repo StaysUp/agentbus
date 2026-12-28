@@ -138,7 +138,7 @@ func fakeAPI() (base, tok string) {
 			}
 			if json.Unmarshal([]byte(args[i+1]), &cfg) == nil {
 				for name, s := range cfg.MCPServers {
-					if toolsName.MatchString(name) {
+					if name == harness.ToolServer {
 						return strings.TrimSuffix(s.URL, server), os.Getenv(harness.ToolsKeyEnv)
 					}
 				}
@@ -159,7 +159,7 @@ func fakeAPI() (base, tok string) {
 	}
 	if json.Unmarshal([]byte(os.Getenv("OPENCODE_CONFIG_CONTENT")), &oc) == nil {
 		for name, s := range oc.MCP {
-			if toolsName.MatchString(name) {
+			if name == harness.ToolServer {
 				return strings.TrimSuffix(s.URL, server), os.Getenv(harness.ToolsKeyEnv)
 			}
 		}
@@ -167,12 +167,8 @@ func fakeAPI() (base, tok string) {
 	return "", ""
 }
 
-// toolsName is a session's own name for the tool server (harness.ToolsNameFor).
-var toolsName = regexp.MustCompile(`^agentbus_[0-9a-f]{8}$`)
-
-// codexToolsURL is codex's -c for the tool server's address, under a turn's
-// own name.
-var codexToolsURL = regexp.MustCompile(`^mcp_servers\.agentbus_[0-9a-f]{8}\.url=(.*)$`)
+// codexToolsURL is codex's -c for the tool server's address.
+var codexToolsURL = regexp.MustCompile(`^mcp_servers\.agentbus\.url=(.*)$`)
 
 // fakePost sends body to the service's path with the agent's own token
 // (fakeAPI) and writes "<status> <body>" to out, when out is set.
@@ -371,6 +367,11 @@ func fakeAgent() {
 		} else if tok := claudeGatewayEnv("CLAUDE_CODE_OAUTH_TOKEN"); tok != "" {
 			req.Header.Set("Authorization", "Bearer "+tok)
 			req.Header.Set("anthropic-beta", "oauth-2025-04-20")
+		}
+		// With ABTEST_FAKE_BETA, a call whose own body holds "with the beta"
+		// carries it as its anthropic-beta.
+		if b := os.Getenv("ABTEST_FAKE_BETA"); b != "" && strings.Contains(body, "with the beta") {
+			req.Header.Set("anthropic-beta", b)
 		}
 		resp, err := http.DefaultClient.Do(req)
 		if err == nil {

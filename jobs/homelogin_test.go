@@ -70,7 +70,7 @@ func TestPlanTurnOnTheHomesOwnLogin(t *testing.T) {
 			if strings.HasPrefix(c.name, "agy") {
 				tool = "agy"
 			}
-			makeJob(t, q, queue.Spec{Harness: tool, AgentID: agent, AgentHome: c.home, Folder: "/x", Prompt: "hi"})
+			makeJob(t, q, queue.Spec{Harness: tool, AgentID: agent, AgentBox: "none", AgentHome: c.home, Folder: "/x", Prompt: "hi"})
 			var taken TakenWork
 			if code := send(t, srv, e.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken); code != 200 {
 				t.Fatalf("take: %d", code)
@@ -123,7 +123,7 @@ func TestPlanTurnHomeLoginNeedsItsOwnProbe(t *testing.T) {
 	if code, b := raw(t, srv.URL, e.Token, "/api/v0/runner/heartbeat", string(body)); code != 200 {
 		t.Fatalf("report: %d %s", code, b)
 	}
-	makeJob(t, q, queue.Spec{Harness: "claude", AgentID: agent, AgentHome: queue.HomeAgent, Folder: "/x", Prompt: "hi"})
+	makeJob(t, q, queue.Spec{Harness: "claude", AgentID: agent, AgentBox: "none", AgentHome: queue.HomeAgent, Folder: "/x", Prompt: "hi"})
 	var taken TakenWork
 	if code := send(t, srv, e.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken); code != 200 {
 		t.Fatalf("take: %d", code)
@@ -148,7 +148,7 @@ func TestPlanTurnLoginDecidedOnceByControl(t *testing.T) {
 	const agent = ids.AgentID("a_0123456789abcdef")
 	var clock atomic.Int64
 	clock.Store(time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC).UnixNano())
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), func() time.Time { return time.Unix(0, clock.Load()).UTC() }, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), func() time.Time { return time.Unix(0, clock.Load()).UTC() }, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func TestPlanTurnLoginDecidedOnceByControl(t *testing.T) {
 	beat(1, harness.LoginNo)
 	// No beat for StaleAfter intervals and more: the row reads unknown.
 	clock.Add(int64((queue.StaleAfter + 1) * every))
-	makeJob(t, q, queue.Spec{Harness: "claude", AgentID: agent, AgentHome: queue.HomeAgent, Folder: "/x", Prompt: "hi"})
+	makeJob(t, q, queue.Spec{Harness: "claude", AgentID: agent, AgentBox: "none", AgentHome: queue.HomeAgent, Folder: "/x", Prompt: "hi"})
 	var taken TakenWork
 	if code := send(t, srv, e.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken); code != 200 {
 		t.Fatalf("take: %d", code)
@@ -216,7 +216,7 @@ func TestStartRetryKeepsTheWholeLoginChoice(t *testing.T) {
 		}
 	}
 	beat(1, harness.LoginNo)
-	makeJob(t, q, queue.Spec{Harness: "claude", AgentID: agent, AgentHome: queue.HomeAgent, Folder: "/x", Prompt: "hi"})
+	makeJob(t, q, queue.Spec{Harness: "claude", AgentID: agent, AgentBox: "none", AgentHome: queue.HomeAgent, Folder: "/x", Prompt: "hi"})
 	var taken TakenWork
 	if code := send(t, srv, e.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken); code != 200 {
 		t.Fatalf("take: %d", code)

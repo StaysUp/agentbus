@@ -538,7 +538,7 @@ func TestControlAwayInsideOneTransactionJudgesOneInstant(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &clock{t: time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)}
 			j := &jumping{c: c}
-			q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), j.now, "own_0123456789abcdef")
+			q, err := openRooted(filepath.Join(t.TempDir(), "jobs.db"), j.now, "own_0123456789abcdef")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -566,7 +566,7 @@ func TestControlAwayInsideOneTransactionJudgesOneInstant(t *testing.T) {
 func TestLeaseJudgedByTheClockWithoutWatching(t *testing.T) {
 	c := &clock{t: time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)}
 	j := &jumping{c: c}
-	q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), j.now, "own_0123456789abcdef")
+	q, err := openRooted(filepath.Join(t.TempDir(), "jobs.db"), j.now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -596,7 +596,7 @@ func TestLeaseJudgedByTheClockWithoutWatching(t *testing.T) {
 func TestControlStallAfterACallBeganIsAGapForTheNext(t *testing.T) {
 	c := &clock{t: time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)}
 	j := &jumping{c: c}
-	q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), j.now, "own_0123456789abcdef")
+	q, err := openRooted(filepath.Join(t.TempDir(), "jobs.db"), j.now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

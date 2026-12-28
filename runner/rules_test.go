@@ -23,8 +23,7 @@ func TestPrepareUsesTheAttemptsRules(t *testing.T) {
 	// No workdir: a preparation that gets past the rules stops at the copy.
 	r := &Runner{cfg: Config{Settings: settings.NewFiles(data), Logf: t.Logf}}
 	spec := queue.Spec{Harness: "claude", Folder: t.TempDir(), Isolate: true, Prompt: "hi"}
-	control := &settings.RunnerSettings{Permissions: settings.DefaultPolicy(), PermissionsVersion: "v-start",
-		Instructions: settings.DefaultInstructions}
+	control := &settings.RunnerSettings{Permissions: settings.DefaultPolicy(), PermissionsVersion: "v-start"}
 
 	at := &attempt{job: queue.Job{ID: "j1", Kind: queue.KindTurn, Spec: spec}, settings: control}
 	res := r.prepare(context.Background(), at)

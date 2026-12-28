@@ -1,7 +1,6 @@
 package queue
 
 import (
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +9,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/notice"
 )
 
 func asked(session, turn, root string, depth int) Links {
@@ -25,19 +25,15 @@ func onFor(t *testing.T, q *Queue, child Job, l Links) {
 	}
 }
 
-// testLimits are the caps as a person who changed nothing has them: no
-// cost cap, and since 0.6.11 no count caps.
-var testLimits = Limits{}
-
 func askTurn(q *Queue, l Links, key string) (Job, error) {
-	j, _, err := q.CreateTurnLinked(DefaultTeam, key, Spec{Harness: "claude", Folder: "/x", Isolate: true, Prompt: "hi"}, l, testLimits, nil)
+	j, _, err := q.CreateTurnLinked(DefaultTeam, key, Spec{Harness: "claude", Folder: "/x", Isolate: true, Prompt: "hi"}, l, nil)
 	return j, err
 }
 
 // The three count caps retired in 0.6.11 (his call, 2026-12-03): work deeper
 // than the old depth of 8, a turn past the old per-turn count, and a tree past
-// 1000 turns each run. Only the cost cap refuses (budget_test.go). An on's
-// limits as an older build stored them, with the counts, bind nothing either.
+// 1000 turns each run. The cost cap went in
+// 0.7.4, so no count and no cost refuses asked work.
 func TestRetiredCountLimitsRun(t *testing.T) {
 	q, _ := open(t)
 	if _, err := askTurn(q, asked("p", "t_1", "p", 9), ""); err != nil {
@@ -77,24 +73,6 @@ func TestRetiredCountLimitsRun(t *testing.T) {
 	if err := q.db.QueryRow(`SELECT COUNT(*) FROM jobs WHERE tree = 'p'`).Scan(&n); err != nil || n < 1001 {
 		t.Fatalf("the tree holds %d turns %v, want past 1000", n, err)
 	}
-	// An on's limits column written before 0.6.11, with the old counts at
-	// their tightest, is read with them left out.
-	old, err := limitsOf(sql.NullString{String: `{"max_depth":0,"max_per_turn":0,"max_per_tree":0}`, Valid: true})
-	if err != nil || old == nil || *old != (Limits{}) {
-		t.Fatalf("an older on's limits: %+v %v", old, err)
-	}
-	if _, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Isolate: true, Prompt: "hi"},
-		asked("p", "t_1", "p", 3), *old, nil); err != nil {
-		t.Fatalf("an ask under an older on's limits: %v", err)
-	}
-}
-
-func isLimit(err error, word string) bool {
-	var l *LimitError
-	// A limit names its line in the cockpit's Settings, never the
-	// permissions.toml settings.db replaced.
-	return errors.As(err, &l) && strings.Contains(l.Msg, word) && strings.Contains(l.Msg, "in Settings, Limits)") &&
-		!strings.Contains(l.Msg, "permissions.toml")
 }
 
 // SessionRoot names the tree a session was asked for in; a session the
@@ -129,7 +107,7 @@ func TestSessionChainIsTheFirstTurns(t *testing.T) {
 		t.Helper()
 		// A delivered result: another tree's chain, no asking turn (By empty).
 		if _, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Session: ids.SessionID(session), Harness: "claude", Folder: "/x", Prompt: "result"},
-			Links{Chain: &Chain{Root: root, Depth: depth}}, testLimits, nil); err != nil {
+			Links{Chain: &Chain{Root: root, Depth: depth}}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -223,7 +201,7 @@ func TestDeliver(t *testing.T) {
 	if !isDelegated(t, q, child) || isDelegated(t, q, *d) {
 		t.Fatalf("child delegated %v, delivery into the person's session delegated %v", isDelegated(t, q, child), isDelegated(t, q, *d))
 	}
-	for _, want := range []string{"[AgentBus]", "not from the person", "Agent: claude", "Folder: /w/1", "Changed files: 2",
+	for _, want := range []string{"[AgentBus notice: result, from agent claude]\n\nAgent: claude", "Folder: /w/1", "Changed files: 2",
 		"- a.go (modified)", "- b.go (added)", "the whole answer", "Session: " + child.Session} {
 		if !strings.Contains(d.Spec.Prompt, want) {
 			t.Errorf("prompt lacks %q:\n%s", want, d.Spec.Prompt)
@@ -252,7 +230,7 @@ func TestDeliver(t *testing.T) {
 func TestResultPrompt(t *testing.T) {
 	p := ResultPrompt(Job{ID: "job_1", Kind: KindTurn, State: Finished, Spec: Spec{AgentID: "codex", Model: "m-1"},
 		Result: json.RawMessage(`{"session":"rs"}`)}, nil, "", 0, func(id string) string { return map[string]string{"codex": "Codex"}[id] })
-	for _, want := range []string{"the turn you asked for", "Agent: Codex (id codex, model m-1)", "Session: rs"} {
+	for _, want := range []string{"[AgentBus notice: result, from agent Codex]\n\nAgent: Codex (id codex, model m-1)", "Session: rs"} {
 		if !strings.Contains(p, want) {
 			t.Errorf("result prompt lacks %q:\n%s", want, p)
 		}
@@ -433,5 +411,12 @@ func TestDeliverToALostSession(t *testing.T) {
 		if n, err := q.FireOns(DefaultTeam, jobEnded(q), nil, nil, nil); err != nil || n != 0 {
 			t.Fatalf("deliver: %d %v", n, err)
 		}
+	}
+}
+
+// The turn that goes on after its vendor was away is told so in a notice.
+func TestContinuePromptIsARetryNotice(t *testing.T) {
+	if n, ok := notice.Read(ContinuePrompt); !ok || n.Kind != notice.Retry || n.From != notice.AgentBus {
+		t.Errorf("%q reads as %+v, %v", ContinuePrompt, n, ok)
 	}
 }

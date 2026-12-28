@@ -72,7 +72,7 @@ and git drops tag-message lines that start with `#`, which Markdown headings nee
 ## Dry run
 
 Actions → Release → Run workflow, on any branch. `build` makes a snapshot named after the last
-tag, with that tag's cockpit and the registry's `main`, checks the registry's packages as a
+tag, published or not, with the cockpit's `main` and the registry's `main`, checks the registry's packages as a
 release does, and gathers what a release would publish. The files are kept as the
 run's `release` artifact for 7 days. Nothing is published and no secret is read.
 
@@ -124,7 +124,9 @@ stopped because `main`'s CI had not passed yet, wait for it and re-run the gate.
 cancelled by a newer push, re-run it on `main` first, wait for it to pass, then re-run the gate. A
 test that fails is a bug to fix on `main`, never something to re-run until it passes. If the tag
 itself is wrong, do not move or reuse it: Go's module proxy may already hold it. Fix `main` and
-release the next patch version.
+release the next patch version. If a fault is found before you approve `publish`, cancel the run
+and do the same. v0.7.2 is such a tag: tagged and built, never published, its work ships in
+0.7.3.
 
 **In `publish`:** it checks the build's files, creates the GitHub release, then writes the
 formula. Find the run's id with `gh run list -R staysup/agentbus --workflow release.yml`. A
