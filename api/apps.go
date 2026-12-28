@@ -43,8 +43,9 @@ func defaultApps() []toolreg.Tool {
 	return []toolreg.Tool{askAgentApp(), startAgentApp(), reviewTurnApp(), runCommandApp(), updateFilesApp()}
 }
 
-// startAgentApp is start_agent: start an agent in a fresh copy of the
-// asker's folder, and report its result back to the asker
+// startAgentApp is start_agent: start an agent in a new workspace of the
+// asker's folder (a copy, or the folder itself when the agent and the asker
+// are both Direct), and report its result back to the asker
 // (plans/DESIGN_0_6_11_programs.md section 8). Three steps over the public
 // API, as data, each the call the asker could make by hand:
 //
