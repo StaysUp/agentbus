@@ -573,7 +573,7 @@ func unknownHarness() string { return "agent must be " + harness.NameList() }
 // CheckPrompt says what is wrong with a prompt and a model, or "".
 func CheckPrompt(prompt, model string) string {
 	if !PromptOK(prompt) {
-		return "prompt must be from 1 byte to 256 KiB, with no NUL byte"
+		return "prompt must be from 1 byte to 256 KiB, not only white space, with no NUL byte"
 	}
 	if model != "" && !ModelShape.MatchString(model) {
 		return "model must match " + ModelShape.String()
@@ -581,9 +581,13 @@ func CheckPrompt(prompt, model string) string {
 	return ""
 }
 
-// PromptOK says a prompt is from 1 byte to MaxPrompt, with no NUL byte.
+// PromptOK says a prompt has text, is at most MaxPrompt, and has no NUL byte.
+// One of white space alone is refused: Claude Code 2.1.358 does not run it
+// ("Input contained only whitespace"), and Anthropic's API refuses a history
+// that holds it ("text content blocks must contain non-whitespace text"), so
+// own replay failed every later turn of its session (seen 2026-12-28).
 func PromptOK(prompt string) bool {
-	return prompt != "" && len(prompt) <= MaxPrompt && strings.IndexByte(prompt, 0) < 0
+	return strings.TrimSpace(prompt) != "" && len(prompt) <= MaxPrompt && strings.IndexByte(prompt, 0) < 0
 }
 
 // Start starts a turn: a new session's first, or req.Session's next. It

@@ -533,7 +533,7 @@ func TestRunRefusals(t *testing.T) {
 	const (
 		badAgent  = `agent "opencode" is not a saved agent; GET /api/v0/agents lists them. The package opencode makes one: POST /api/v0/agents with {"from":{"package":"opencode"}}`
 		noAgent   = "agent is required on a session's first turn: name the saved agent that answers in this session (GET /api/v0/agents lists them)"
-		badPrompt = "prompt must be from 1 byte to 256 KiB, with no NUL byte"
+		badPrompt = "prompt must be from 1 byte to 256 KiB, not only white space, with no NUL byte"
 		badModel  = "model must match ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$"
 		badBody   = "the body must be one JSON object with prompt, and with agent or session, or with command alone, and optionally folder or folder_ref (and on), report, model and idempotency_key, at most 2 MiB"
 	)
@@ -545,6 +545,7 @@ func TestRunRefusals(t *testing.T) {
 		{"unknown agent", turn(map[string]any{"agent": "opencode"}), badAgent},
 		{"no agent on the session's first turn", turn(map[string]any{"agent": nil}), noAgent},
 		{"empty prompt", turn(map[string]any{"prompt": ""}), badPrompt},
+		{"blank prompt", turn(map[string]any{"prompt": " \n\t\u00a0"}), badPrompt},
 		{"prompt over 256 KiB", turn(map[string]any{"prompt": strings.Repeat("a", 256<<10+1)}), badPrompt},
 		{"prompt with NUL", turn(map[string]any{"prompt": "a\x00b"}), badPrompt},
 		{"model as a flag", turn(map[string]any{"model": "--dangerously-skip-permissions"}), badModel},
