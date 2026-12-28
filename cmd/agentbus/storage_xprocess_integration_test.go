@@ -113,10 +113,20 @@ func storageSetup(t *testing.T, free string) (x *xproc, folder, real, planted st
 		t.Fatal(err)
 	}
 	planted = filepath.Join(real, "work", "homes", "agents", "made-by-hand", "notes.txt")
-	if err := os.MkdirAll(filepath.Dir(planted), 0o700); err != nil {
+	// It comes into place whole, by one rename: the runner is walking its
+	// folder, and a walk between a mkdir and the write measured an empty
+	// folder and kept its 0 bytes (storageMaxAge; the Mac gate, 2026-12-24).
+	made := filepath.Join(real, "made-by-hand")
+	if err := os.Mkdir(made, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(planted, []byte("kept by hand\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(made, filepath.Base(planted)), []byte("kept by hand\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(filepath.Dir(planted)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(made, filepath.Dir(planted)); err != nil {
 		t.Fatal(err)
 	}
 	return x, folder, real, planted
@@ -175,9 +185,18 @@ func TestXProcStorageReport(t *testing.T) {
 	}
 
 	x.closeWorkspace(ws)
-	closed := waitStorage(t, x, "far", "no copy", func(s *xStorage) bool {
+	// The whole closed state: a report made in the middle of the close counts
+	// no copy, as its record went first, yet still its bytes, and its folder
+	// as unrecorded.
+	closed := waitStorage(t, x, "far", "the copy gone whole", func(s *xStorage) bool {
 		_, n := s.kind("copies")
-		return n == 0
+		_, u := s.kind("unrecorded")
+		left := int64(0)
+		for _, k := range []string{"copies", "caches", "temps"} {
+			b, _ := s.kind(k)
+			left += b
+		}
+		return n == 0 && u == 1 && left == 0
 	})
 	for _, k := range []string{"copies", "caches", "temps"} {
 		if b, _ := closed.kind(k); b != 0 {

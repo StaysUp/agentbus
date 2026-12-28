@@ -18,7 +18,7 @@ import (
 // status of 0 drops the connection with no answer.
 func refusing(t *testing.T, at string, status int) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
@@ -100,6 +100,9 @@ func TestMCPSaysHowTheServiceRefused(t *testing.T) {
 				if op == list {
 					_, err = e.ListTools(context.Background(), rec)
 				} else {
+					for i := range rec.MCP.Tools { // as a read of them leaves it
+						rec.MCP.Tools[i].Inputs = map[string]any{"type": "object"}
+					}
 					_, err = e.CallTool(context.Background(), rec, "get_me", nil)
 				}
 				var ref *Refused

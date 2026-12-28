@@ -26,7 +26,7 @@ package runner
 //     ClearIdleTemps), after a sweep or under the tight mark;
 //   - the blob cache past its grace (blob_cache, tight): the disk still
 //     under its target; the sweep's own grace keeps a blob a job fetched;
-//   - a session's home, its workspace's copy and an agent's home (recorded):
+//   - a session's home, its scratch, its workspace's copy and an agent's home (recorded):
 //     only what control recorded as archived or removed (a remove job,
 //     removals.go). It waits for the copy's line to empty, or for the
 //     agent's last turn here, and then reads whether a turn made after the
@@ -367,18 +367,19 @@ func (r *Runner) reclaimRecorded(ctx context.Context, c candidate) (int64, bool)
 		}
 		defer release()
 		r.reclaimCopy(d, d.key)
+		r.reclaimScratch(d)
 		r.reclaimHome(d)
 	}
-	n := done.files.HomeBytes + done.files.CopyBytes
+	n := done.files.HomeBytes + done.files.CopyBytes + done.files.ScratchBytes
 	switch {
 	case done.failed != "":
 		r.cfg.Logf("runner.disk_clear kind=%s %s why=%s failed=%q", c.kind, name, c.why, done.failed)
 	case done.files.Kept != "":
 		r.diskKept(c, name, done.files.Kept)
 	}
-	if done.files.Home || done.files.Copy {
-		r.cfg.Logf("runner.disk_cleared kind=%s %s session=%s agent=%s home=%v copy=%v bytes=%d why=%s", c.kind, name,
-			rm.Session, rm.Agent, done.files.Home, done.files.Copy, n, c.why)
+	if done.files.Home || done.files.Copy || done.files.Scratch {
+		r.cfg.Logf("runner.disk_cleared kind=%s %s session=%s agent=%s home=%v copy=%v scratch=%v bytes=%d why=%s", c.kind, name,
+			rm.Session, rm.Agent, done.files.Home, done.files.Copy, done.files.Scratch, n, c.why)
 	}
 	return n, done.failed == ""
 }

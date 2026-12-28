@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// A walled turn's tools (Copy and Sandbox) keep their caches in the
+// A walled turn's tools keep their caches in the
 // session's own cache folder: it is in the workspace's state
 // (isolation.CacheDir), never in the copy, and goes when the workspace
 // closes. The wall writes nothing else of the person's home but each agent

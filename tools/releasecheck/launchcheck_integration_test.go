@@ -70,7 +70,7 @@ func TestLaunchCheckReviewFailsOnBadReplies(t *testing.T) {
 				_, _ = w.Write([]byte(c.body))
 			}))
 			defer srv.Close()
-			mcp := `{"mcpServers":{"agentbus_1a2b3c4d":{"type":"http","url":"` + srv.URL + `/api/v0/mcp","headers":{"Authorization":"Bearer k"}}}}`
+			mcp := `{"mcpServers":{"agentbus":{"type":"http","url":"` + srv.URL + `/api/v0/mcp","headers":{"Authorization":"Bearer k"}}}}`
 			// As a turn starts claude (harness/claude.go, 0.7.1): the config in
 			// a file, the prompt on stdin.
 			config := filepath.Join(t.TempDir(), "mcp.json")

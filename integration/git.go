@@ -59,6 +59,11 @@ func (rt GitRoute) service() string {
 // gitName is an owner's or a repository's name.
 var gitName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
 
+// repoPart says n is an owner's or a repository's name.
+func repoPart(n string) bool {
+	return gitName.MatchString(n) && n != "." && !strings.Contains(n, "..")
+}
+
 // GitRouteOf reads a request as git's smart HTTP: escapedPath is its path
 // under the git form's, as it was sent. false for anything else, which is
 // not passed on. No name is escaped, empty or holds "..", so the path that
@@ -72,10 +77,8 @@ func GitRouteOf(method, escapedPath, query string) (GitRoute, bool) {
 	if repo == parts[1] {
 		return GitRoute{}, false
 	}
-	for _, n := range []string{owner, repo} {
-		if !gitName.MatchString(n) || n == "." || strings.Contains(n, "..") {
-			return GitRoute{}, false
-		}
+	if !repoPart(owner) || !repoPart(repo) {
+		return GitRoute{}, false
 	}
 	rt := GitRoute{Repo: owner + "/" + repo}
 	switch rest := strings.Join(parts[2:], "/"); {
@@ -212,6 +215,21 @@ func (u *Upload) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// broken says why the turn's side ended before its request was whole, or "".
+// A service may answer the half it got, and that answer can come before the
+// call's own error does (seen 2026-12-25: a 200 with no body, as the
+// connection closed). It says nothing of the service, so a refusal of it is
+// not recorded as the service's: the end is the same whichever came first.
+func (u *Upload) broken(ctx context.Context) string {
+	switch {
+	case u.cut.Load():
+		return gitUploadCut
+	case ctx.Err() != nil:
+		return gitTurnGone
+	}
+	return ""
+}
+
 // Close ends the call's part: it takes no more.
 func (u *Upload) Close() error { return u.pr.Close() }
 
@@ -289,11 +307,15 @@ func (e *Edge) Git(ctx context.Context, rec Record, rt GitRoute, in *http.Reques
 		return sent, r
 	}
 	defer resp.Body.Close()
-	sent.Status = resp.StatusCode
 	enc := resp.Header.Get("Content-Encoding")
 	if resp.StatusCode < 200 || resp.StatusCode > 299 || resp.Header.Get("Content-Type") != rt.answerType() || (enc != "" && enc != "identity") {
+		if why := up.broken(ctx); why != "" {
+			return sent, &Refused{Why: why, Status: http.StatusBadGateway}
+		}
+		sent.Status = resp.StatusCode
 		return sent, gitRefusal(resp.StatusCode)
 	}
+	sent.Status = resp.StatusCode
 	w.Header().Set("Content-Type", rt.answerType())
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(resp.StatusCode)

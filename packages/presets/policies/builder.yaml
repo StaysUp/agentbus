@@ -1,19 +1,19 @@
 package: builder
 kind: policy
-version: 1
+version: 2
 title: Builder
 description: |-
   Builds and opens pull requests.
 
-  Reads, writes and deletes, and sends only through the GitHub tools
-  (tool:send on Tool::github_*), such as opening a pull request. Sends
-  nothing else, and has no permissions. Nothing decides by this package yet.
+  Reads, writes and deletes, and does all that the GitHub integration offers
+  (use on Integration::github), such as pushing and opening a pull request.
+  Sends nothing anywhere else, and has no permissions. Nothing decides by this package yet.
 spec:
   allow:
     - action: read
     - action: write
     - action: delete
-    - action: tool:send
-      on: Tool::github_*
+    - action: use
+      on: Integration::github
   forbid:
     - action: permissions

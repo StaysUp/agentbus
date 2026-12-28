@@ -21,7 +21,7 @@ package api
 //      third after both end) and TestTurnRetryAfterStop (a turn stopped while queued, then its retry).
 //   #6 a new session reports sandbox: true while its first turn runs: TestNewSessionReportsSandboxWhileTurnRuns (here).
 //   #7 changes while the first turn runs report isolated by the workspace's sandbox: TestSessionChangesFirstTurnRunning
-//      (changes_integration) -- a sandbox workspace answers isolated: true while its first turn runs, a direct one false.
+//      (changes_integration) -- a Copy workspace answers isolated: true while its first turn runs, a direct one false.
 //   #8 a sandbox turn ignores isolation = none, and a turn carries no folder: TestSandboxTrueIgnoresIsolationNone (here),
 //      and a turn naming a folder is refused in TestAskInOwnCopy.
 

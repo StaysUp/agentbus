@@ -65,7 +65,7 @@ func (r *flakyRecord) OpenHoldsOfTurn(turn string) ([]store.OpenHold, error) {
 // process of control does.
 func (e *lostEnv) open(t *testing.T) {
 	t.Helper()
-	q, err := queue.Open(filepath.Join(e.dir, "jobs.db"), func() time.Time { return time.Unix(0, e.clock.Load()).UTC() }, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(e.dir, "jobs.db"), func() time.Time { return time.Unix(0, e.clock.Load()).UTC() }, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +217,7 @@ func runEnds(t *testing.T, st *store.Store, s lostTurns) []string {
 			t.Fatal(err)
 		}
 		e["turn"] = letter[fmt.Sprint(e["turn"])]
-		for _, k := range []string{"id", "seq", "owner", "from", "for", "session", "message"} {
+		for _, k := range []string{"id", "seq", "owner", "from", "for", "session", "message", "agent_key_id"} {
 			delete(e, k)
 		}
 		b, _ := json.Marshal(e)

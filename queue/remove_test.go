@@ -101,11 +101,12 @@ func TestHomeOnlyRemovalEndsTheHeldTurnOfItsSession(t *testing.T) {
 func TestAgentRemovalPassesAHeldTurn(t *testing.T) {
 	q, a, ws, session, plain, beat := heldWorkspace(t)
 	const agent = ids.AgentID("a_0123456789abcdef")
+	saveAgents(t, q, string(agent))
 	beat(true)
 	endAs(t, q, a, plain.ID, Finished, Result{Changeset: hexOf('2'), Checkpoint: "cp2"})
 	mk := func() Job {
 		j, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true, Workspace: ws,
-			Session: ids.SessionID(session), Prompt: "hi", AgentID: agent, AgentHome: HomeAgent}, Links{})
+			Session: ids.SessionID(session), Prompt: "hi", AgentID: agent, AgentBox: "none", AgentHome: HomeAgent}, Links{})
 		if err != nil {
 			t.Fatal(err)
 		}

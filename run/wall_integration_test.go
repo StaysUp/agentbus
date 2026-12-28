@@ -165,6 +165,9 @@ func TestCopyTurnRunsInWall(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			home := realDir(t)
 			t.Setenv("HOME", home)
+			// Looked up before HOME, as in wallHomeEngine (#408).
+			t.Setenv("CLAUDE_CONFIG_DIR", "")
+			t.Setenv("CODEX_HOME", "")
 			t.Setenv("CLAUDE_CODE_TMPDIR", "")
 			folder, temps := realDir(t), realDir(t)
 			cache := filepath.Join(realDir(t), "state", "cache")
@@ -285,51 +288,6 @@ func TestCopyTurnRunsInWall(t *testing.T) {
 				t.Errorf("a Direct turn turned the vendor sandbox off:\n%s", b)
 			}
 		})
-	}
-}
-
-// A Copy turn has no allow or ask rules of the person's, and nor has a
-// Direct turn: those apply only in Sandbox (his call, 2026-11-30;
-// TestSandboxTurnKeepsTheRules has the Sandbox one). The person's forbid
-// list reaches both, and the gateway guards them by it: a forbid applies in
-// every mode (his decision, 2026-12-21).
-func TestCopyTurnHasNoRules(t *testing.T) {
-	t.Setenv("HOME", realDir(t))
-	path := filepath.Join(t.TempDir(), settings.PolicyFile)
-	writePerm(t, path, "forbid = [\"git push\"]\nask = [\"rm\"]\n")
-	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	e, err := New(Config{TurnTempRoot: testTurnTempRoot(t), TurnTempOwner: "test", Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
-		Wire: func(string, string, Access) (Launch, error) {
-			return Launch{Path: "/bin/sh", Args: []string{"-c", `while [ ! -f go ]; do sleep 0.05; done`}}, nil
-		},
-		Wall: func(w Wall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) }})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { e.StopAll(); st.Close() })
-	for _, c := range []struct {
-		copy    bool
-		guarded bool
-	}{{true, true}, {false, true}} {
-		folder := realDir(t)
-		turn, err := e.Start(Request{Harness: "claude", Folder: folder, Copy: c.copy, Temp: realDir(t), Prompt: "hi"})
-		if err != nil {
-			t.Fatalf("Start copy=%v: %v", c.copy, err)
-		}
-		forbid := e.Forbid(turn.Session, turn.ID)
-		live := e.Unlisted(turn.Session, turn.ID) != 0 // Ask: a live, guarded turn
-		ask := e.Ask(turn.Session, turn.ID)
-		os.WriteFile(filepath.Join(folder, "go"), nil, 0o600)
-		<-turn.Done()
-		if c.guarded != (len(forbid) > 0 && live) || strings.Join(forbid, ",") != "git push" {
-			t.Errorf("copy=%v: forbid %q, guarded %v, want guarded %v by the person's forbid", c.copy, forbid, live, c.guarded)
-		}
-		if len(ask) != 0 {
-			t.Errorf("copy=%v: ask %q, want none outside Sandbox", c.copy, ask)
-		}
 	}
 }
 

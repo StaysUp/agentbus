@@ -300,7 +300,7 @@ func TestAheadCountsAFinishingJob(t *testing.T) {
 	// wiring the server gives the queue.
 	e.q.ReadAppliedWith(e.store.Applied)
 	ref, machine := e.folderRef(t, t.TempDir())
-	r := e.signIn(t, &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Machine: machine})
+	r := e.signIn(t, &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}, InPlace: true}, Machine: machine})
 	ws := e.makeWorkspace(t, ref, machine, true)
 	sess := e.makeSession(t, ws)
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(

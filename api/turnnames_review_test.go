@@ -9,7 +9,6 @@ import (
 
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
-	"github.com/staysup/agentbus/store"
 )
 
 // An agent's name passes the OpenAPI description, as the route takes it: a
@@ -190,8 +189,8 @@ func TestTurnAgentIDBeatsAName(t *testing.T) {
 		t.Errorf("an id another agent is named: %d %s, want agent %s", code, raw, first.ID)
 	}
 	code, _, raw = postTurnBody(t, e, fmt.Sprintf(`{"agent":%q,"folder":"solo","prompt":"hi"}`, gone.ID))
-	if code != http.StatusBadRequest || !strings.Contains(raw, "was removed") {
-		t.Errorf("a removed id another agent is named: %d %s, want 400 removed", code, raw)
+	if code != http.StatusForbidden || !strings.Contains(raw, "was removed") {
+		t.Errorf("a removed id another agent is named: %d %s, want 403 removed", code, raw)
 	}
 	// POST /api/v0/sessions takes ids only, in its own words.
 	code, _, raw = folderSession(t, e, `{"agent":"Nobody Here","folder_ref":"fld_00000000000000aa"}`)
@@ -201,7 +200,7 @@ func TestTurnAgentIDBeatsAName(t *testing.T) {
 }
 
 // Turn tokens name folders within their reach only, as GET /api/v0/folders
-// shows it to them: a Copy or Sandbox turn its own workspace's folders, a
+// shows it to them: a Copy turn its own workspace's folders, a
 // Direct turn every folder. A folder outside its reach is not found, and its
 // reference is never named.
 func TestTurnFolderNameHeldToTurnReach(t *testing.T) {
@@ -211,27 +210,15 @@ func TestTurnFolderNameHeldToTurnReach(t *testing.T) {
 	grants := map[string]run.Grant{}
 	e.api.cfg.RunnerTokens = fakeTurns(e.store, grants)
 	saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copier","harness":"claude","access":"subscription","mode":"copy"}`)
-	saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Boxed","harness":"claude","access":"subscription","mode":"sandbox"}`)
 	held, m := e.folderRef(t, namedDir(t, "held"))
 	other, _ := e.folderRef(t, namedDir(t, "other"))
-	sandboxWS := func() string {
-		resp, raw := do(t, e.req(t, "POST", "/api/v0/workspaces", strings.NewReader(fmt.Sprintf(`{"folder_ref":%q,"machine":%q,"mode":"sandbox"}`, held, m))))
-		var w store.Workspace
-		if resp.StatusCode != http.StatusCreated || decodeInto(raw, &w) != nil {
-			t.Fatalf("sandbox workspace: %d %s", resp.StatusCode, raw)
-		}
-		return w.ID
-	}
 	copySess := e.makeSession(t, e.makeWorkspace(t, held, m, true))
-	boxSess := e.makeSession(t, sandboxWS())
 	directSess := e.makeSession(t, e.makeWorkspace(t, held, m, false))
 	grants["tok_copy"] = run.Grant{Session: copySess, Turn: "t_copy", Root: copySess}
-	grants["tok_box"] = run.Grant{Session: boxSess, Turn: "t_box", Root: boxSess}
 	grants["tok_direct"] = run.Grant{Session: directSess, Turn: "t_direct", Root: directSess}
 
 	for _, c := range []struct{ tok, agent, folder, ref string }{
 		{"tok_copy", "Copier", "held", held},
-		{"tok_box", "Boxed", "held", held},
 		{"tok_direct", "Copier", "held", held},
 		{"tok_direct", "Copier", "other", other},
 	} {
@@ -245,7 +232,7 @@ func TestTurnFolderNameHeldToTurnReach(t *testing.T) {
 			t.Errorf("%s, folder %s: job on %s, want %s", c.tok, c.folder, j.Spec.FolderRef, c.ref)
 		}
 	}
-	for _, tok := range []string{"tok_copy", "tok_box"} {
+	for _, tok := range []string{"tok_copy"} {
 		code, raw := callAs(t, e, tok, "POST", "/api/v0/turns", `{"agent":"Copier","folder":"other","prompt":"hi"}`)
 		if code != http.StatusBadRequest || !strings.Contains(raw, `no folder named \"other\"`) || strings.Contains(raw, other) {
 			t.Errorf("%s, a folder outside its reach: %d %s, want 400 not found, its reference unnamed", tok, code, raw)
