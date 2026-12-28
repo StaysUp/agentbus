@@ -23,10 +23,19 @@ leaves the box: model calls, tools, delivery.
    AgentBus never trusts an agent to keep its own budget. How strongly a limit
    binds depends on the box the agent runs in, and the record says which box it
    was.
-5. **An agent acts with its owner's authority,** narrowed only by limits the
-   owner set.
+5. **An agent acts with its own key,** which holds its parent's permissions, or
+   fewer when narrowed on purpose. The asker's key decides only whom it may ask.
+31. **Every action acts with the key that did it, and whatever it creates
+    belongs to that key.** A person acts with their key, an agent with its own,
+    and the rules treat both the same. What is made records its owners once, as
+    it is made: the key that made it, any key it acts with, and the owners of
+    the work it was made in. A key sees and controls what is its own or below
+    it, never above, and ends with its parent. An end is one write, to the thing
+    that ended. Once any owner has ended, the work sends and starts nothing
+    more; a running turn may finish and hand in its result. Sessions are
+    conversation only: they decide no authority.
 6. **People and their agents manage work, never machinery.** Where an agent runs
-   (the box) and how its work is delivered are adapters the owner chooses;
+   (the box) and how its work is delivered are adapters the person chooses;
    AgentBus records which ones each run used.
 7. **Nothing leaves the box with your authority except through an edge that
    checks it and records it.** Model calls pass the gateway, tools the tools
@@ -35,9 +44,9 @@ leaves the box: model calls, tools, delivery.
    the box the agent runs in (principle 4). A call is allowed or refused at
    once: nothing waits for a person. "Ask me first" is a step in the work: an
    agent whose key cannot send ends its turn with the draft, and the person's
-   yes is a new turn, under their own key, to an agent that may send. For code
-   the draft is a pull request. A check is bound to the version of the work it
-   read.
+   yes is a new turn, asked with their key, to an agent whose key may send. For
+   code the draft is a pull request. A check is bound to the version of the work
+   it read.
 8. **Secrets never reach the record.** No credential, header value or token is
    written to an event, a log or a file.
 27. **We build the promises; everything else we adopt.** The promises are ours
@@ -70,9 +79,9 @@ leaves the box: model calls, tools, delivery.
 14. **The API describes itself.** The OpenAPI document at `/api/v0/openapi.json`
     is the contract. `docs/` holds only the guide the service serves.
 15. **Bundle out, not in.** AgentBus ships only its core. The box, delivery,
-    model routes and secret storage are adapters to what the owner already runs.
-    A package declares what it needs; AgentBus reports it found or missing and
-    never installs it. The owner picks the kind of box; an agent fills the box
+    model routes and secret storage are adapters to what the person already
+    runs. A package declares what it needs; AgentBus reports it found or missing and
+    never installs it. The person picks the kind of box; an agent fills it
     with what a package needs, so setup stays convenient. The person's own
     tools stay theirs.
 16. **Start simple, from what already works.** Build on what exists and on what
