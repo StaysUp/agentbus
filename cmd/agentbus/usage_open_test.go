@@ -21,4 +21,9 @@ func TestAddressFileFailureAdvice(t *testing.T) {
 	if strings.Contains(addressFileFailed, "-listen") {
 		t.Errorf("the advice names a retired flag: %q", addressFileFailed)
 	}
+	// open asks the socket, not the address file, so a failed write must not
+	// tell people open cannot find the service.
+	if strings.Contains(addressFileFailed, "open") {
+		t.Errorf("the line says something about open, which does not read the file: %q", addressFileFailed)
+	}
 }
