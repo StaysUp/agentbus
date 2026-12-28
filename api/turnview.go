@@ -119,7 +119,12 @@ func (a *API) waiting(j queue.Job) Turn {
 	sp := j.Spec
 	// No started: it has not started. asked says when it was asked for.
 	t := store.Turn{ID: j.Turn, Session: turnSession(j), Harness: sp.Harness, AgentID: sp.AgentID, Model: sp.Model,
-		State: queue.TurnState(j.State), Message: j.Links.Message}
+		Runner: sp.Machine, State: queue.TurnState(j.State), Message: j.Links.Message}
+	if (j.Taken || j.State == queue.Running || j.Ended != nil) && a.cfg.Queue != nil {
+		if m, ok, err := a.cfg.Queue.TurnMachine(queue.DefaultTeam, j.Turn); err == nil && ok {
+			t.Runner = m
+		}
+	}
 	// Who asked for it, as its turn.started will say once it starts. The
 	// job id stays out: it is the queue's, not the API's.
 	switch l := j.Links; {

@@ -92,7 +92,7 @@ func TestTurnTotalsReadOnlyThePagesReplies(t *testing.T) {
 func TestTurnListFindsTheReplyByItsExchange(t *testing.T) {
 	s := newStore(t)
 	session := `e.kind = 'turn.started' AND e.turn <> '' AND e.seq <= ? AND e.session = ?`
-	all := strings.Join(planOf(t, s, turnsSQL(session), 9, 9, 9, 9, "s", 101, 9), " | ")
+	all := strings.Join(planOf(t, s, turnsSQL(session), 9, 9, 9, 9, "s", 101, 9, 9), " | ")
 	if !strings.Contains(all, "SEARCH p USING COVERING INDEX events_replies (kind=? AND session=? AND turn=? AND <expr>=?)") {
 		t.Fatalf("plan %q: want the reply searched by its exchange in events_replies", all)
 	}
@@ -104,7 +104,7 @@ func TestTurnListFindsTheReplyByItsExchange(t *testing.T) {
 func TestTurnNumbersCountOncePerSession(t *testing.T) {
 	s := newStore(t)
 	session := `e.kind = 'turn.started' AND e.turn <> '' AND e.seq <= ? AND e.session = ?`
-	plan := planTree(t, s, turnsSQL(session), 9, 9, 9, 9, "s", 101, 9)
+	plan := planTree(t, s, turnsSQL(session), 9, 9, 9, 9, "s", 101, 9, 9)
 	found := false
 	for _, p := range plan {
 		if !strings.Contains(p.detail, "events_turn_started") {

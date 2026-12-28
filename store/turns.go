@@ -78,6 +78,8 @@ type Turn struct {
 	// Resources, from its run.ended: what the turn's own processes used, as
 	// its runner read it (run.ResourcesOf). Nil when no run.ended carries it.
 	Resources *event.Resources `json:"resources,omitempty" doc:"A run's turn, once its agent exited: the CPU time and peak memory of its agent's own processes, from its run.ended (see that event's resources for exactly what is counted). It appears once the agent exits. Absent while it works, and when its runner never had the agent's process state, as for a turn whose runner was lost: unknown, never zero. Recorded only: nothing limits, schedules or places a turn by it."`
+	// Runner is the machine that took the turn, from its latest turn.taken.
+	Runner string `json:"runner,omitempty" doc:"The machine that took the turn, by its id (con_ and 16 hex digits), as GET /api/v0/runners names it: from its latest turn.taken, or, while it still waits, the machine it will run on when already decided. Absent when no runner has taken it and none is decided yet, or when the record has no turn.taken for it. An event stored before 0.7.1 holds the runner's sign-in id (run_...) as it was written. A machine removed later is still named by its id."`
 	// Origin, from the turn's turn.started: who started it when the person
 	// did not.
 	Origin *event.Origin `json:"origin,omitempty" doc:"From the turn's turn.started: who started this turn when the person did not. kind result marks a delivered result: AgentBus started the turn, and its prompt is the result of work this session asked for. kind asked marks a turn another agent's turn asked for. Absent for a turn the person started."`
@@ -192,7 +194,11 @@ func turnsSQL(where string) string {
 			COALESCE(json_extract(s.data, '$.origin'), ''),
 			u.calls, COALESCE(json_extract(q.data, '$.model'), ''),
 			COALESCE(json_extract(r.data, '$.status'), 0), COALESCE(json_extract(r.data, '$.error'), ''),
-			nb.base + ROW_NUMBER() OVER (PARTITION BY s.session ORDER BY s.seq)
+			nb.base + ROW_NUMBER() OVER (PARTITION BY s.session ORDER BY s.seq),
+			COALESCE((SELECT json_extract(tk.data, '$.runner') FROM events tk INDEXED BY events_by_turn
+				WHERE tk.turn = s.turn AND tk.kind = 'turn.taken' AND tk.seq <= ?
+				AND COALESCE(NULLIF(tk.session, ''), json_extract(tk.data, '$.job_session'), '') = s.session
+				ORDER BY tk.seq DESC LIMIT 1), '')
 		FROM u JOIN events s ON s.seq = u.seq
 			JOIN nb ON nb.session = s.session
 			LEFT JOIN events q ON q.seq = u.last_call
@@ -297,7 +303,7 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 		where += ` AND e.seq < ?`
 		args = append(args, q.Before)
 	}
-	args = append(args, q.Limit+1, hi)
+	args = append(args, q.Limit+1, hi, hi)
 	// The list carries no prompt or reply text; the single turn serves them
 	// (api.Turn, store.TurnText).
 	//
@@ -335,7 +341,7 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 		var replyStatus int64
 		var replyErr string
 		if err := rows.Scan(&t.StartedSeq, &t.Session, &t.ID, &tm, &t.Harness, &t.AgentID, &t.Folder, &t.IdempotencyKey, &t.Message, &origin,
-			&t.ModelCalls, &t.Model, &replyStatus, &replyErr, &t.Number); err != nil {
+			&t.ModelCalls, &t.Model, &replyStatus, &replyErr, &t.Number, &t.Runner); err != nil {
 			rows.Close()
 			return list, fmt.Errorf("store: read turns: %w", err)
 		}

@@ -600,3 +600,53 @@ func TestTurnResourcesFromRunEnded(t *testing.T) {
 		t.Errorf("the lost turn's resources: %+v, want none", r)
 	}
 }
+
+// A turn reads its runner from its latest turn.taken in the record, scoped to
+// its session so a reused turn id never leaks across sessions, and keeps
+// pre-0.7.1 run_... values as written.
+func TestTurnRunnerFromTurnTaken(t *testing.T) {
+	s := newStore(t)
+	taken := func(session, turn, runner string) event.Event {
+		e := inTurn(event.TurnTaken, "", turn)
+		e.JobSession, e.Runner = session, runner
+		return e
+	}
+	mustAppend(t, s, started("s1", "t_one", "one"))
+	mustAppend(t, s, taken("s1", "t_one", "con_aaaaaaaaaaaaaaaa"))
+
+	mustAppend(t, s, started("s1", "t_retaken", "retaken"))
+	mustAppend(t, s, taken("s1", "t_retaken", "con_aaaaaaaaaaaaaaaa"))
+	mustAppend(t, s, taken("s1", "t_retaken", "con_bbbbbbbbbbbbbbbb"))
+
+	mustAppend(t, s, started("s1", "t_none", "none"))
+
+	mustAppend(t, s, started("s1", "t_old", "old"))
+	mustAppend(t, s, taken("s1", "t_old", "run_legacy01"))
+
+	mustAppend(t, s, started("s1", "t_same", "same-1"))
+	mustAppend(t, s, taken("s1", "t_same", "con_1111111111111111"))
+	mustAppend(t, s, started("s2", "t_same", "same-2"))
+	mustAppend(t, s, taken("s2", "t_same", "con_2222222222222222"))
+
+	l, err := s.Turns(TurnQuery{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, tr := range l.Turns {
+		got[tr.Session+"/"+tr.ID] = tr.Runner
+	}
+	want := map[string]string{
+		"s1/t_one":     "con_aaaaaaaaaaaaaaaa",
+		"s1/t_retaken": "con_bbbbbbbbbbbbbbbb",
+		"s1/t_none":    "",
+		"s1/t_old":     "run_legacy01",
+		"s1/t_same":    "con_1111111111111111",
+		"s2/t_same":    "con_2222222222222222",
+	}
+	for k, w := range want {
+		if got[k] != w {
+			t.Errorf("%s: runner %q, want %q", k, got[k], w)
+		}
+	}
+}
