@@ -2,9 +2,12 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -116,6 +119,64 @@ func TestLateRemovalLeavesASessionThatRanAgain(t *testing.T) {
 	// The next archive, decided after that turn, takes it.
 	if f, _ := r.removeWork(context.Background(), tried(r, archiveJob(13))); f.Status != queue.Finished || isThere(home) {
 		t.Errorf("the next archive ended %+v, home there %v", f, isThere(home))
+	}
+}
+
+// Once markRan says a turn may start, its place is on the disk, whichever flush
+// failed before it and was tried again; and a place never has its name before
+// its bytes are on the disk. A power cut left it empty, or missing.
+func TestATurnThatMayStartHasItsPlaceOnTheDisk(t *testing.T) {
+	names := []string{homeOrder(rmSession), copyOrder(keyOf(t, rmWS))}
+	for fail := 0; fail <= 8; fail++ { // which flush fails; 0 is none
+		r, _ := storageRunner(t)
+		folder := r.orderPath("")
+		written := map[string]string{} // bytes flushed, by temp file
+		named := map[string]string{}   // names flushed, with their bytes
+		folderNamed, flushes := false, 0
+		r.syncFile = func(f *os.File) error {
+			for _, n := range names {
+				if b, err := os.ReadFile(r.orderPath(n)); err == nil && string(b) != written[n] {
+					t.Errorf("fail %d: %s is named with %q, and the disk has %q", fail, n, b, written[n])
+				}
+			}
+			if flushes++; flushes == fail {
+				return errors.New("the disk is away")
+			}
+			switch f.Name() {
+			case filepath.Dir(folder):
+				folderNamed = true
+			case folder:
+				for _, n := range names {
+					if isThere(r.orderPath(n)) {
+						named[n] = written[n]
+					}
+				}
+			default:
+				b, err := os.ReadFile(f.Name())
+				if err != nil {
+					t.Fatal(err)
+				}
+				written[strings.TrimSuffix(filepath.Base(f.Name()), ".new")] = string(b)
+			}
+			return nil
+		}
+		for _, seq := range []int64{5, 12} {
+			before := flushes
+			err := r.markRan(turnAt(seq))
+			if failed := before < fail && fail <= flushes; failed != (err != nil) {
+				t.Errorf("fail %d: turn %d may start with %v", fail, seq, err)
+			}
+			if err != nil {
+				if err := r.markRan(turnAt(seq)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, n := range names {
+				if want := strconv.FormatInt(seq, 10); !folderNamed || named[n] != want {
+					t.Errorf("fail %d: turn %d may start, and the disk has folder %v, %s %q", fail, seq, folderNamed, n, named[n])
+				}
+			}
+		}
 	}
 }
 

@@ -80,23 +80,68 @@ func (r *Runner) markRan(job queue.Job) error {
 	if key := copyKeyOf(job); key.Named() {
 		names = append(names, copyOrder(key))
 	}
+	if len(names) == 0 {
+		return nil
+	}
+	folder := r.orderPath("")
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		return err
+	}
 	for _, n := range names {
 		was, err := r.ranAt(n)
 		if err == nil && was >= job.Spec.RecordSeq {
 			continue // the lane runs the person's turns ahead of others
 		}
 		p := r.orderPath(n)
-		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-			return err
-		}
-		if err := os.WriteFile(p+".new", []byte(strconv.FormatInt(job.Spec.RecordSeq, 10)), 0o600); err != nil {
+		// On the disk before it takes its name: a power cut after the rename left
+		// an empty file, and every removal of what it names was refused.
+		if err := r.writeSynced(p+".new", []byte(strconv.FormatInt(job.Spec.RecordSeq, 10))); err != nil {
 			return err
 		}
 		if err := os.Rename(p+".new", p); err != nil {
 			return err
 		}
 	}
-	return nil
+	// The names too, before the turn starts: with none, ranAt says no turn ran,
+	// and a removal decided before this turn would take its work. Also when
+	// nothing was written above: the attempt that wrote it may have failed here.
+	if err := r.syncFolder(folder); err != nil {
+		return err
+	}
+	return r.syncFolder(filepath.Dir(folder))
+}
+
+// writeSynced writes b to p, 0600, and flushes it to the disk.
+func (r *Runner) writeSynced(p string, b []byte) error {
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	if err == nil {
+		err = r.sync(f)
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// syncFolder flushes a folder's entries (names made or renamed) to the disk.
+func (r *Runner) syncFolder(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return r.sync(d)
+}
+
+func (r *Runner) sync(f *os.File) error {
+	if r.syncFile != nil {
+		return r.syncFile(f)
+	}
+	return f.Sync()
 }
 
 // notMarked is why a turn did not start: its place could not be written, so a
