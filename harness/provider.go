@@ -1,6 +1,10 @@
 package harness
 
-import "sync"
+import (
+	"slices"
+	"sync"
+	"sync/atomic"
+)
 
 // A provider is a model API that speaks Chat Completions, reached by a
 // harness that can be pointed at any such API (OpenCode). It is data:
@@ -29,6 +33,22 @@ type Provider struct {
 	KeyLabel string
 	// Models are offered first; any model id is accepted.
 	Models []string
+	// rev identifies this injected provider instance. SetExtraProviders
+	// stamps a new one when a provider is added, removed or changed, so a
+	// cache keyed by it cannot be filled by an older request for the same
+	// name (api/models.go).
+	rev uint64
+}
+
+// Revision is the injected provider's instance revision, or zero for a
+// static provider.
+func (p Provider) Revision() uint64 { return p.rev }
+
+// sameProvider says a and b are the same provider instance in every value
+// that matters to a caller; rev is ignored.
+func sameProvider(a, b Provider) bool {
+	return a.Name == b.Name && a.Label == b.Label && a.URL == b.URL &&
+		a.Key == b.Key && a.KeyLabel == b.KeyLabel && slices.Equal(a.Models, b.Models)
 }
 
 // Providers are every provider an agent can name.
@@ -52,17 +72,32 @@ var Providers = []Provider{
 var (
 	extraMu        sync.RWMutex
 	extraProviders []Provider
+	extraRevision  atomic.Uint64
 )
 
 // SetExtraProviders makes each provider in extra one an agent can name, in
 // place of the ones set before: the names control's providers have, which no
 // reserved key name (xai and the rest) can take, so one name is one thing.
 // Nil or empty clears them. Safe to call at once from many goroutines;
-// ProviderOf reads it under a lock.
+// ProviderOf reads it under a lock. A provider whose fields are unchanged
+// keeps its revision; a new or changed one gets a new revision.
 func SetExtraProviders(extra []Provider) {
 	extraMu.Lock()
-	extraProviders = append([]Provider(nil), extra...)
-	extraMu.Unlock()
+	defer extraMu.Unlock()
+	prev := make(map[string]Provider, len(extraProviders))
+	for _, p := range extraProviders {
+		prev[p.Name] = p
+	}
+	out := make([]Provider, len(extra))
+	for i, p := range extra {
+		if old, ok := prev[p.Name]; ok && sameProvider(old, p) {
+			p.rev = old.rev
+		} else {
+			p.rev = extraRevision.Add(1)
+		}
+		out[i] = p
+	}
+	extraProviders = out
 }
 
 // extraProviderList is a copy of the injected providers.

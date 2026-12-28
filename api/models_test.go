@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/credentials"
+	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/models"
 	"github.com/staysup/agentbus/queue/queuetest"
 	"github.com/staysup/agentbus/store"
@@ -248,5 +249,202 @@ func TestAPIKeyModelLists(t *testing.T) {
 	n := calls.Load()
 	if code, l, raw := listOf(t, e, "/api/v0/harnesses/codex/models?access=api"); code != 200 || len(l.Models) != 0 || l.Error != "set your OpenAI API key as the secret model/openai (PUT /api/v0/secrets/model/openai)" || calls.Load() != n {
 		t.Fatalf("after remove: %d %s", code, raw)
+	}
+}
+
+// keyReadCounter wraps a secret store and counts status and use calls, and can
+// make both fail with raw text that must not reach a reply.
+type keyReadCounter struct {
+	credentials.Store
+	statuses atomic.Int32
+	uses     atomic.Int32
+	fail     atomic.Bool
+}
+
+func (c *keyReadCounter) Status(n credentials.Name) (credentials.Status, error) {
+	c.statuses.Add(1)
+	if c.fail.Load() {
+		return credentials.Status{}, errors.New("RAW-KEY-STORE-STATUS-DETAIL")
+	}
+	return c.Store.Status(n)
+}
+
+func (c *keyReadCounter) Use(n credentials.Name, into credentials.Sink) error {
+	c.uses.Add(1)
+	if c.fail.Load() {
+		return errors.New("RAW-KEY-STORE-USE-DETAIL")
+	}
+	return c.Store.Use(n, into)
+}
+
+// A custom provider's model list reads its key only when a fetch runs: a
+// fresh cached list and a Kept (never fetching) call do not read the secret
+// store. A missing key makes an anonymous call; a key set later drops the old
+// list and sends the key; a key read failure is fixed wording and keeps the
+// cached list.
+func TestCustomProviderModelListCachesAndReadsKeyLazily(t *testing.T) {
+	// Not parallel: custom providers and their key names are process-wide.
+	const (
+		pname = "customprov"
+		key   = "sk-custom-provider-key-00001111222233334444"
+	)
+	var calls atomic.Int32
+	var lastAuth atomic.Value
+	vendor := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Path != "/v1/models" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		auth := r.Header.Get("Authorization")
+		lastAuth.Store(auth)
+		if auth != "" && auth != "Bearer "+key {
+			w.WriteHeader(http.StatusUnauthorized)
+			w.Write([]byte(`{"error":{"message":"the key ` + key + ` is wrong"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"data":[{"id":"vendor-model-a"}]}`))
+	}))
+	t.Cleanup(vendor.Close)
+
+	e, _, _, secrets := modelsEnvKeys(t)
+	counts := &keyReadCounter{Store: secrets}
+	e.api.cfg.Models.Secrets = counts
+	e.api.cfg.Models.Client = vendor.Client()
+	e.api.cfg.Models.Sender = credentials.NewSender(credentials.SenderOptions{RootsPEM: testCert, OwnConn: true, DisableCompression: true})
+	harness.SetExtraProviders([]harness.Provider{{Name: pname, Label: "Custom", URL: vendor.URL, Key: pname, KeyLabel: "Custom"}})
+	credentials.SetExtraModelKeys([]string{pname})
+	t.Cleanup(func() {
+		harness.SetExtraProviders(nil)
+		credentials.SetExtraModelKeys(nil)
+	})
+	path := "/api/v0/harnesses/opencode/models?access=" + pname
+
+	// An unreadable key before any fetch is fixed wording, with no vendor call
+	// and no raw secret-store error.
+	counts.fail.Store(true)
+	code, l, raw := listOf(t, e, path)
+	if code != 200 || len(l.Models) != 0 || l.Error != "the provider's key could not be read" ||
+		strings.Contains(raw, "RAW-") || calls.Load() != 0 || counts.statuses.Load() != 1 || counts.uses.Load() != 0 {
+		t.Fatalf("unreadable key: %d %s calls=%d statuses=%d uses=%d", code, raw, calls.Load(), counts.statuses.Load(), counts.uses.Load())
+	}
+	counts.fail.Store(false)
+
+	// With no key set, the list is read anonymously.
+	code, l, raw = listOf(t, e, path)
+	if code != 200 || idsOf(l) != "vendor-model-a" || l.Source != models.FromAPI || l.FetchedAt == nil {
+		t.Fatalf("anonymous list: %d %s", code, raw)
+	}
+	if calls.Load() != 1 || lastAuth.Load() != "" || counts.statuses.Load() != 2 || counts.uses.Load() != 0 {
+		t.Fatalf("anonymous fetch: calls=%d auth=%v statuses=%d uses=%d", calls.Load(), lastAuth.Load(), counts.statuses.Load(), counts.uses.Load())
+	}
+
+	// A fresh cached list reads no credential.
+	code, l, raw = listOf(t, e, path)
+	if code != 200 || idsOf(l) != "vendor-model-a" || calls.Load() != 1 || counts.statuses.Load() != 2 || counts.uses.Load() != 0 {
+		t.Fatalf("fresh cache: %d %s calls=%d statuses=%d uses=%d", code, raw, calls.Load(), counts.statuses.Load(), counts.uses.Load())
+	}
+
+	// A caller who may not refresh gets Kept and reads no credential either.
+	reader := keyWith(t, e, token, "reader", `"policy":{"allow":[{"action":"read"}]}`).Key
+	status, raw := with(t, e, reader, "GET", path, "")
+	var kept ModelList
+	if status != 200 || json.Unmarshal([]byte(raw), &kept) != nil || idsOf(kept) != "vendor-model-a" ||
+		calls.Load() != 1 || counts.statuses.Load() != 2 || counts.uses.Load() != 0 {
+		t.Fatalf("kept list: %d %s calls=%d statuses=%d uses=%d", status, raw, calls.Load(), counts.statuses.Load(), counts.uses.Load())
+	}
+
+	// Setting the key forgets the old list; the next fetch sends it.
+	setModelKey(t, e, pname, key)
+	beforeStatuses := counts.statuses.Load()
+	code, l, raw = listOf(t, e, path)
+	if code != 200 || idsOf(l) != "vendor-model-a" || calls.Load() != 2 || lastAuth.Load() != "Bearer "+key ||
+		counts.statuses.Load() != beforeStatuses+1 || counts.uses.Load() != 1 || strings.Contains(raw, key) {
+		t.Fatalf("after key set: %d %s calls=%d auth=%v statuses=%d uses=%d", code, raw, calls.Load(), lastAuth.Load(), counts.statuses.Load(), counts.uses.Load())
+	}
+
+	// A fresh keyed list reads no credential.
+	beforeStatuses, beforeUses := counts.statuses.Load(), counts.uses.Load()
+	code, l, raw = listOf(t, e, path)
+	if code != 200 || idsOf(l) != "vendor-model-a" || calls.Load() != 2 ||
+		counts.statuses.Load() != beforeStatuses || counts.uses.Load() != beforeUses {
+		t.Fatalf("fresh keyed cache: %d %s calls=%d statuses=%d uses=%d", code, raw, calls.Load(), counts.statuses.Load(), counts.uses.Load())
+	}
+
+	// Failing to read the key on refresh keeps the cached list, in fixed
+	// wording, and makes no vendor call.
+	counts.fail.Store(true)
+	beforeStatuses, beforeUses = counts.statuses.Load(), counts.uses.Load()
+	code, l, raw = listOf(t, e, path+"&refresh=true")
+	if code != 200 || idsOf(l) != "vendor-model-a" || l.Error != "the provider's key could not be read" ||
+		strings.Contains(raw, "RAW-") || calls.Load() != 2 ||
+		counts.statuses.Load() != beforeStatuses+1 || counts.uses.Load() != beforeUses {
+		t.Fatalf("refresh with unreadable key: %d %s calls=%d statuses=%d uses=%d", code, raw, calls.Load(), counts.statuses.Load(), counts.uses.Load())
+	}
+}
+
+// A provider's cached list belongs to that provider instance: changing or
+// deleting and re-adding a provider under the same name reads its list again,
+// while an unchanged rebuild keeps the cached list.
+func TestCustomProviderModelListFollowsProviderRevision(t *testing.T) {
+	// Not parallel: custom providers and their key names are process-wide.
+	const pname = "revprov"
+	var calls1, calls2 atomic.Int32
+	vendor := func(calls *atomic.Int32, id string) *httptest.Server {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			if r.URL.Path != "/v1/models" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(`{"data":[{"id":"` + id + `"}]}`))
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	v1 := vendor(&calls1, "from-v1")
+	v2 := vendor(&calls2, "from-v2")
+	e, _, _, _ := modelsEnvKeys(t)
+	e.api.cfg.Models.Client = v1.Client()
+	credentials.SetExtraModelKeys([]string{pname})
+	t.Cleanup(func() {
+		harness.SetExtraProviders(nil)
+		credentials.SetExtraModelKeys(nil)
+	})
+	p1 := harness.Provider{Name: pname, Label: "Rev", URL: v1.URL, Key: pname, KeyLabel: "Rev"}
+	path := "/api/v0/harnesses/opencode/models?access=" + pname
+	harness.SetExtraProviders([]harness.Provider{p1})
+
+	code, l, raw := listOf(t, e, path)
+	if code != 200 || idsOf(l) != "from-v1" || calls1.Load() != 1 || calls2.Load() != 0 {
+		t.Fatalf("initial list: %d %s calls1=%d calls2=%d", code, raw, calls1.Load(), calls2.Load())
+	}
+
+	// Rebuilding the same provider keeps its revision and cached list.
+	harness.SetExtraProviders([]harness.Provider{p1})
+	code, l, raw = listOf(t, e, path)
+	if code != 200 || idsOf(l) != "from-v1" || calls1.Load() != 1 || calls2.Load() != 0 {
+		t.Fatalf("unchanged rebuild: %d %s calls1=%d calls2=%d", code, raw, calls1.Load(), calls2.Load())
+	}
+
+	// Changing the provider's URL changes its revision, so the old list is
+	// not used for the new destination.
+	p2 := p1
+	p2.URL = v2.URL
+	harness.SetExtraProviders([]harness.Provider{p2})
+	code, l, raw = listOf(t, e, path)
+	if code != 200 || idsOf(l) != "from-v2" || calls1.Load() != 1 || calls2.Load() != 1 {
+		t.Fatalf("changed provider: %d %s calls1=%d calls2=%d", code, raw, calls1.Load(), calls2.Load())
+	}
+
+	// Deleting and re-adding the same name gets a new revision too, so the
+	// old cached list cannot answer for the new provider.
+	harness.SetExtraProviders(nil)
+	harness.SetExtraProviders([]harness.Provider{p1})
+	code, l, raw = listOf(t, e, path)
+	if code != 200 || idsOf(l) != "from-v1" || calls1.Load() != 2 || calls2.Load() != 1 {
+		t.Fatalf("reused name: %d %s calls1=%d calls2=%d", code, raw, calls1.Load(), calls2.Load())
 	}
 }

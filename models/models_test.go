@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/testwait"
 )
 
 // A fake key: no one's credential.
@@ -184,5 +186,71 @@ func TestVendorListsFollowPages(t *testing.T) {
 	}
 	if len(seen) != 4 {
 		t.Errorf("calls %v", seen)
+	}
+}
+
+// OpenAI keeps an escaped base path escaped when it appends /v1/models.
+func TestOpenAIKeepsEscapedBasePath(t *testing.T) {
+	var got string
+	f := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.URL.EscapedPath()
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"data":[{"id":"m"}]}`))
+	}))
+	defer f.Close()
+	ms, err := OpenAI(context.Background(), withKey(f.Client(), "Authorization", fakeKey), f.URL+"/prefix%2Fpart/")
+	if err != nil || ids(ms) != "m" {
+		t.Fatalf("list: %v %v", ids(ms), err)
+	}
+	if got != "/prefix%2Fpart/v1/models" {
+		t.Fatalf("request path = %q, want %q", got, "/prefix%2Fpart/v1/models")
+	}
+}
+
+// Forget waits for a fetch in flight under a matching key to finish before
+// removing its entry, so it cannot be left behind or repopulate the cache.
+func TestCacheForgetWaitsForFetch(t *testing.T) {
+	c := &Cache{}
+	started, release := make(chan struct{}), make(chan struct{})
+	got := make(chan List, 1)
+	go func() {
+		got <- c.Get("provider/p/1", FromAPI, false, func() ([]Model, error) {
+			close(started)
+			<-release
+			return []Model{{ID: "old"}}, nil
+		})
+	}()
+	testwait.Recv(t, "the fetch to start", started)
+
+	forgotten := make(chan struct{})
+	go func() {
+		c.Forget("provider/p/")
+		close(forgotten)
+	}()
+	testwait.Until(t, "Forget to wait for the in-flight fetch", func() bool {
+		select {
+		case <-forgotten:
+			t.Fatal("Forget returned while a fetch for its key was in flight")
+		default:
+		}
+		if c.mu.TryLock() {
+			c.mu.Unlock()
+			return false
+		}
+		return true
+	})
+	close(release)
+	if l := testwait.Recv(t, "the fetch's result", got); ids(l.Models) != "old" {
+		t.Fatalf("in-flight fetch = %+v", l)
+	}
+	testwait.Recv(t, "Forget to finish", forgotten)
+
+	calls := 0
+	l := c.Get("provider/p/1", FromAPI, false, func() ([]Model, error) {
+		calls++
+		return []Model{{ID: "new"}}, nil
+	})
+	if calls != 1 || ids(l.Models) != "new" {
+		t.Fatalf("after Forget: calls=%d list=%+v", calls, l)
 	}
 }

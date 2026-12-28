@@ -17,6 +17,8 @@ package api
 import (
 	"errors"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/staysup/agentbus/credentials"
@@ -34,7 +36,7 @@ type ProviderList struct {
 // person's own model list.
 type ProviderInput struct {
 	Label  string   `json:"label" doc:"Its name for a screen, such as Ollama. One line, not empty."`
-	URL    string   `json:"url" doc:"Its API base, above /v1, such as http://localhost:11434. Calls go to <url>/v1/chat/completions and the list to <url>/v1/models; http or https with a host."`
+	URL    string   `json:"url" doc:"Its API base, above /v1, such as http://localhost:11434. Calls go to <url>/v1/chat/completions and the list to <url>/v1/models; http or https with a host. A provider with a key must use https; http is only for a local provider with no key."`
 	Models []string `json:"models,omitempty" doc:"The person's own model ids, used when the provider's own list cannot be read. Empty: control reads <url>/v1/models, and any model id is still accepted."`
 	Secret string   `json:"secret,omitempty" doc:"The key the provider's calls get, kept as the secret model/<name> (PUT /api/v0/secrets/model/<name>). Optional: unset sends no credential, and a local provider such as Ollama needs none. The value is never shown, logged or recorded."`
 }
@@ -80,6 +82,51 @@ func (a *API) providerList() ([]settings.Provider, bool, error) {
 	return eps, true, nil
 }
 
+// providerKeyNeedsHTTPS is the fixed wording when a provider that has or will
+// get a key is given a plain http URL.
+const providerKeyNeedsHTTPS = "provider url scheme must be https when a key is set"
+
+// providerOnHTTP says raw is an http URL.
+func providerOnHTTP(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && strings.EqualFold(u.Scheme, "http")
+}
+
+// providerNamed finds name in eps.
+func providerNamed(eps []settings.Provider, name string) (settings.Provider, bool) {
+	for _, e := range eps {
+		if e.Name == name {
+			return e, true
+		}
+	}
+	return settings.Provider{}, false
+}
+
+// withProvider is eps with e replacing the provider of its name, sorted by
+// name as the settings store lists them.
+func withProvider(eps []settings.Provider, e settings.Provider) []settings.Provider {
+	out := make([]settings.Provider, 0, len(eps)+1)
+	out = append(out, e)
+	for _, old := range eps {
+		if old.Name != e.Name {
+			out = append(out, old)
+		}
+	}
+	slices.SortFunc(out, func(a, b settings.Provider) int { return strings.Compare(a.Name, b.Name) })
+	return out
+}
+
+// withoutProvider is eps without the provider named name.
+func withoutProvider(eps []settings.Provider, name string) []settings.Provider {
+	out := make([]settings.Provider, 0, len(eps))
+	for _, e := range eps {
+		if e.Name != name {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 // providerChanged forgets the model lists cached for one provider and tells
 // control to rebuild what it serves from the provider list: the harness
 // registry, the relay upstreams and the /p/ gateways. Nil on a service with no
@@ -89,7 +136,7 @@ func (a *API) providerChanged(eps []settings.Provider, name string) {
 	if a.cfg.Models != nil && a.cfg.Models.Cache != nil {
 		// The list of this provider is stale whether it changed or not: its
 		// base URL or its key did, so read it again.
-		a.cfg.Models.Cache.Forget("provider/" + name)
+		a.cfg.Models.Cache.Forget(providerCachePrefix(name))
 	}
 	if a.cfg.ProvidersChanged != nil {
 		a.cfg.ProvidersChanged(eps)
@@ -108,7 +155,7 @@ var providerRoutes = []route{
 		tag:     "Settings",
 		summary: "Add or change a provider",
 		at:      atNone,
-		doc: "Keep one custom provider, adding it when its name is new and replacing it when it is not. The name is the access kind an agent names: small letters, digits, - and _, 1 to 64, and not a model key's name (openrouter, xai, anthropic, openai, gemini), which is reserved to that key. The body is the provider's label, its API base above /v1 (http or https with a host; calls go to <url>/v1/chat/completions and the list to <url>/v1/models) and optionally the person's own model ids, used when the provider's own list cannot be read, and optionally the key its calls get, kept as the secret model/<name>. " + noReadDoc +
+		doc: "Keep one custom provider, adding it when its name is new and replacing it when it is not. The name is the access kind an agent names: small letters, digits, - and _, 1 to 64, and not a model key's name (openrouter, xai, anthropic, openai, gemini), which is reserved to that key. The body is the provider's label, its API base above /v1 (http or https with a host; calls go to <url>/v1/chat/completions and the list to <url>/v1/models) and optionally the person's own model ids, used when the provider's own list cannot be read, and optionally the key its calls get, kept as the secret model/<name>. A provider that has a key (sent here or already kept as model/<name>) must use https; http is only for a provider with no key. Sending a key, or changing the URL of a provider that has one, also needs the setSecret action. " + noReadDoc +
 			"The change is recorded as a settings.changed event named providers with the name as its key, with who made it. An API key or a Direct agent's turn only.",
 		body:    ProviderInput{},
 		replies: []reply{ok(200, settings.Provider{}, "The provider as stored."), badRequest, fail(404, "This service keeps no providers: a runner's settings are the server's."), storeFailed},
@@ -169,8 +216,13 @@ func (a *API) setProvider(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	modelName, err := credentials.NameOf(credentials.ModelKind, name)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, credentials.ErrBadName.Error())
+		return
+	}
 	var (
-		secretName credentials.Name
+		secretName = modelName
 		secretVal  credentials.Value
 		keepSecret bool
 	)
@@ -190,18 +242,52 @@ func (a *API) setProvider(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, secretIsAgentBusToken)
 			return
 		}
-		n, err := credentials.NameOf(credentials.ModelKind, name)
+		secretVal = v
+	}
+	// Serialise the state read, authority check, provider and secret write,
+	// list update and ProvidersChanged publication with every other provider
+	// change. The post-write list is built from the pre-mutation snapshot, so
+	// a later read cannot fail after the row was saved.
+	a.providerMu.Lock()
+	defer a.providerMu.Unlock()
+	eps, supported, err := a.providerList()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "the providers could not be read")
+		return
+	}
+	if !supported {
+		writeError(w, http.StatusNotFound, "this service keeps no providers: a runner's settings are the server's")
+		return
+	}
+	old, existed := providerNamed(eps, name)
+	hasSecret := keepSecret
+	if !hasSecret && a.cfg.Secrets != nil {
+		st, err := a.cfg.Secrets.Status(modelName)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, credentials.ErrBadName.Error())
+			writeError(w, http.StatusInternalServerError, "the provider's secret could not be read")
 			return
 		}
-		secretName, secretVal = n, v
+		hasSecret = st.Set || st.Unusable
+	}
+	if hasSecret && providerOnHTTP(e.URL) {
+		writeError(w, http.StatusBadRequest, providerKeyNeedsHTTPS)
+		return
+	}
+	// A key can only be supplied, or its destination changed, with the
+	// authority to set secrets; relabelling or relisting a provider that
+	// keeps its URL and key needs only setProvider.
+	if keepSecret || (hasSecret && (!existed || old.URL != e.URL)) {
+		if !callerOf(r).decide(a, w, "setSecret", "") {
+			return
+		}
 	}
 	var secretErr error
-	err := a.withLive(r, func() error {
+	saved := false
+	err = a.withLive(r, func() error {
 		if err := s.SetProvider(e); err != nil {
 			return err
 		}
+		saved = true
 		if keepSecret {
 			// The key, when one is sent, is kept as the secret model/<name> so
 			// the relay adds it to the provider's calls. Nothing of its value
@@ -213,6 +299,9 @@ func (a *API) setProvider(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	})
+	if saved {
+		a.providerChanged(withProvider(eps, e), name)
+	}
 	if err != nil {
 		if writeRevoked(w, err) {
 			return
@@ -240,19 +329,6 @@ func (a *API) setProvider(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "the provider could not be saved")
 		return
 	}
-	// Serialise the provider-list read and the ProvidersChanged publication
-	// with the provider mutation, so concurrent provider changes cannot
-	// publish a list older than the latest stored providers.
-	a.providerMu.Lock()
-	if eps, ok, err := a.providerList(); err != nil {
-		// A read failure must not replace the live registry with nil: leave
-		// the registry as it is; the provider was still saved.
-	} else if ok {
-		a.providerChanged(eps, name)
-	} else {
-		a.providerChanged(nil, name)
-	}
-	a.providerMu.Unlock()
 	writeJSON(w, http.StatusOK, e)
 }
 
@@ -266,6 +342,19 @@ func (a *API) removeProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("name")
+	// Serialise the state read, provider and secret removal, list update and
+	// ProvidersChanged publication with every other provider change.
+	a.providerMu.Lock()
+	defer a.providerMu.Unlock()
+	eps, supported, err := a.providerList()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "the providers could not be read")
+		return
+	}
+	if !supported {
+		writeError(w, http.StatusNotFound, "this service keeps no providers: a runner's settings are the server's")
+		return
+	}
 	if err := a.withLive(r, func() error { return s.RemoveProvider(name) }); err != nil {
 		if writeRevoked(w, err) {
 			return
@@ -296,18 +385,6 @@ func (a *API) removeProvider(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	// Serialise the provider-list read and the ProvidersChanged publication
-	// with the provider mutation, so concurrent provider changes cannot
-	// publish a list older than the latest stored providers.
-	a.providerMu.Lock()
-	if eps, ok, err := a.providerList(); err != nil {
-		// A read failure must not replace the live registry with nil: leave
-		// the registry as it is; the provider was still removed.
-	} else if ok {
-		a.providerChanged(eps, name)
-	} else {
-		a.providerChanged(nil, name)
-	}
-	a.providerMu.Unlock()
+	a.providerChanged(withoutProvider(eps, name), name)
 	w.WriteHeader(http.StatusNoContent)
 }

@@ -60,11 +60,37 @@ func (c *countingSecrets) failRemove(err error) {
 type providersEnv struct {
 	*env
 	dir string
+	db  *settings.DB
 	sec *countingSecrets
 	mu  sync.Mutex
 	log []string
 	// changed is each ProvidersChanged call's provider list.
 	changed [][]settings.Provider
+}
+
+// failingProviderStore is a settings store whose Providers read can fail, so a
+// test can see what the provider routes answer and leave behind on a read
+// failure.
+type failingProviderStore struct {
+	*settings.DB
+	mu   sync.Mutex
+	fail bool
+}
+
+func (f *failingProviderStore) Providers() ([]settings.Provider, error) {
+	f.mu.Lock()
+	fail := f.fail
+	f.mu.Unlock()
+	if fail {
+		return nil, errors.New("RAW-PROVIDERS-READ-FAILURE-DETAIL")
+	}
+	return f.DB.Providers()
+}
+
+func (f *failingProviderStore) setFail(v bool) {
+	f.mu.Lock()
+	f.fail = v
+	f.mu.Unlock()
 }
 
 func (p *providersEnv) logf(format string, args ...any) {
@@ -130,6 +156,7 @@ func newProvidersEnv(t *testing.T) *providersEnv {
 		st.Close()
 	})
 	p.env = &env{srv: srv, api: a, store: st, port: port}
+	p.db = db
 	return p
 }
 
@@ -158,10 +185,10 @@ func TestProviderWriteValidatesBeforeStoring(t *testing.T) {
 		name, path, body, want string
 	}{
 		{"invalid secret", "/api/v0/providers/ollama",
-			`{"label":"Ollama","url":"http://127.0.0.1:11434","secret":"` + badSecret + `"}`,
+			`{"label":"Ollama","url":"https://127.0.0.1:11434","secret":"` + badSecret + `"}`,
 			credentials.ErrBadValue.Error()},
 		{"AgentBus token secret", "/api/v0/providers/ollama",
-			`{"label":"Ollama","url":"http://127.0.0.1:11434","secret":"` + badTok + `"}`,
+			`{"label":"Ollama","url":"https://127.0.0.1:11434","secret":"` + badTok + `"}`,
 			secretIsAgentBusToken},
 		{"reserved name", "/api/v0/providers/openrouter",
 			`{"label":"OpenRouter","url":"http://127.0.0.1:11434"}`,
@@ -206,7 +233,7 @@ func TestProviderWriteValidatesBeforeStoring(t *testing.T) {
 
 	const key = "sk-local-provider-00001111222233334444"
 	resp, raw := send(t, p.env, "PUT", "/api/v0/providers/local-ollama", "",
-		`{"label":"  Local Ollama  ","url":"  http://127.0.0.1:11434  ","secret":"`+key+`"}`)
+		`{"label":"  Local Ollama  ","url":"  https://127.0.0.1:11434  ","secret":"`+key+`"}`)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("PUT provider: %d %s", resp.StatusCode, raw)
 	}
@@ -217,7 +244,7 @@ func TestProviderWriteValidatesBeforeStoring(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &got); err != nil {
 		t.Fatal(err)
 	}
-	want := settings.Provider{Name: "local-ollama", Label: "Local Ollama", URL: "http://127.0.0.1:11434"}
+	want := settings.Provider{Name: "local-ollama", Label: "Local Ollama", URL: "https://127.0.0.1:11434"}
 	if got.Name != want.Name || got.Label != want.Label || got.URL != want.URL || len(got.Models) != 0 {
 		t.Fatalf("PUT provider replied %+v, want %+v", got, want)
 	}
@@ -246,7 +273,7 @@ func TestProviderWriteValidatesBeforeStoring(t *testing.T) {
 	// A refused update keeps the provider and its secret as they were, with
 	// no second change or ProvidersChanged call.
 	for _, body := range []string{
-		`{"label":"Other","url":"http://127.0.0.1:9999","secret":"short"}`,
+		`{"label":"Other","url":"https://127.0.0.1:9999","secret":"short"}`,
 		`{"label":"Other","url":"ftp://127.0.0.1:9999","secret":"sk-new-provider-key-00001111222233334444"}`,
 	} {
 		resp, raw = send(t, p.env, "PUT", "/api/v0/providers/local-ollama", "", body)
@@ -347,7 +374,7 @@ func TestProviderRemoveDropsItsSecretAndLogsFixedFailure(t *testing.T) {
 	// Keyed: deleted with its secret model/<name>.
 	const key = "sk-remove-provider-key-0000111122223333"
 	resp, raw = send(t, p.env, "PUT", "/api/v0/providers/keyed", "",
-		`{"label":"Keyed","url":"http://127.0.0.1:11434","secret":"`+key+`"}`)
+		`{"label":"Keyed","url":"https://127.0.0.1:11434","secret":"`+key+`"}`)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("PUT keyed provider: %d %s", resp.StatusCode, raw)
 	}
@@ -373,7 +400,7 @@ func TestProviderRemoveDropsItsSecretAndLogsFixedFailure(t *testing.T) {
 	// and the provider is still removed.
 	const key2 = "sk-fail-remove-provider-key-0000111122"
 	resp, raw = send(t, p.env, "PUT", "/api/v0/providers/failing", "",
-		`{"label":"Failing","url":"http://127.0.0.1:11434","secret":"`+key2+`"}`)
+		`{"label":"Failing","url":"https://127.0.0.1:11434","secret":"`+key2+`"}`)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("PUT failing provider: %d %s", resp.StatusCode, raw)
 	}
@@ -393,5 +420,209 @@ func TestProviderRemoveDropsItsSecretAndLogsFixedFailure(t *testing.T) {
 		if e.Name == "failing" {
 			t.Fatalf("a provider whose secret remove failed is still listed: %+v", e)
 		}
+	}
+}
+
+// A provider with a key must use https: http is refused when a key comes with
+// the provider, when a key is kept on a provider moved to http, and when a
+// key is set later for a provider already on http. A keyless provider may use
+// http.
+func TestProviderKeyRequiresHTTPS(t *testing.T) {
+	t.Parallel()
+	p := newProvidersEnv(t)
+
+	// Keyless http is allowed.
+	if resp, raw := send(t, p.env, "PUT", "/api/v0/providers/localkey", "",
+		`{"label":"Local","url":"http://127.0.0.1:11434"}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("keyless http: %d %s", resp.StatusCode, raw)
+	}
+	// Setting a key later for it is refused.
+	resp, raw := secretCall(t, p.env, "PUT", "/api/v0/secrets/model/localkey",
+		`{"value":"sk-http-provider-key-00001111222233334444"}`, "If-Match", "*")
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(raw, providerKeyNeedsHTTPS) {
+		t.Fatalf("set key for http provider: %d %s", resp.StatusCode, raw)
+	}
+	if l := secretList(t, p.env); len(l.Secrets) != 0 {
+		t.Fatalf("a refused key was stored: %+v", l.Secrets)
+	}
+	// Sending a key for a new http provider is refused.
+	resp, raw = send(t, p.env, "PUT", "/api/v0/providers/httpkey", "",
+		`{"label":"HTTP Keyed","url":"http://127.0.0.1:11434","secret":"sk-http-new-key-00001111222233334444"}`)
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(raw, providerKeyNeedsHTTPS) {
+		t.Fatalf("new keyed http provider: %d %s", resp.StatusCode, raw)
+	}
+	if eps := providerList(t, p); len(eps) != 1 || eps[0].Name != "localkey" {
+		t.Fatalf("providers after refused keyed http write: %+v", eps)
+	}
+	if l := secretList(t, p.env); len(l.Secrets) != 0 {
+		t.Fatalf("secrets after refused keyed http write: %+v", l.Secrets)
+	}
+
+	// A keyed https provider cannot move to http while keeping its key, even
+	// when the body sends no secret.
+	const key = "sk-https-provider-key-00001111222233334444"
+	if resp, raw := send(t, p.env, "PUT", "/api/v0/providers/keyed", "",
+		`{"label":"Keyed","url":"https://127.0.0.1:11434","secret":"`+key+`"}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("keyed https provider: %d %s", resp.StatusCode, raw)
+	}
+	changed := len(p.changedCalls())
+	settings := len(settingsEvents(t, p.store))
+	secrets := secretEvents(t, p.store)
+	if len(secrets) != 1 {
+		t.Fatalf("secret events after keyed https provider: %+v", secrets)
+	}
+	for _, body := range []string{
+		`{"label":"Moved","url":"http://127.0.0.1:9999"}`,
+		`{"label":"Moved","url":"http://127.0.0.1:9999","secret":"sk-http-moved-key-00001111222233334444"}`,
+	} {
+		resp, raw = send(t, p.env, "PUT", "/api/v0/providers/keyed", "", body)
+		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(raw, providerKeyNeedsHTTPS) {
+			t.Fatalf("move keyed provider to http %s: %d %s", body, resp.StatusCode, raw)
+		}
+	}
+	eps := providerList(t, p)
+	for _, e := range eps {
+		if e.Name == "keyed" && e.URL != "https://127.0.0.1:11434" {
+			t.Fatalf("keyed provider changed by a refused http write: %+v", e)
+		}
+	}
+	if got := secretEvents(t, p.store); len(got) != len(secrets) {
+		t.Fatalf("refused http writes changed secrets: %+v", got)
+	}
+	if got := len(settingsEvents(t, p.store)); got != settings {
+		t.Fatalf("refused http writes recorded %d settings changes, want %d", got, settings)
+	}
+	if got := len(p.changedCalls()); got != changed {
+		t.Fatalf("refused http writes called ProvidersChanged %d times, want %d", got, changed)
+	}
+}
+
+// Supplying a key, moving a provider that has a key to another URL, or
+// attaching an existing key to a new provider each needs setSecret as well as
+// setProvider. Relabelling or reletting a provider on the same URL with its
+// retained key needs setProvider alone.
+func TestProviderKeyChangesNeedSetSecret(t *testing.T) {
+	t.Parallel()
+	p := newProvidersEnv(t)
+	limited := keyWith(t, p.env, token, "providers", `"policy":{"allow":[{"action":"setProvider"}]}`).Key
+
+	if code, raw := with(t, p.env, token, "PUT", "/api/v0/providers/keyed", `{"label":"Keyed","url":"https://127.0.0.1:11434","secret":"sk-authority-provider-key-00001111222233"}`); code != http.StatusOK {
+		t.Fatalf("root adds keyed provider: %d %s", code, raw)
+	}
+	secretVersion := secretList(t, p.env).Secrets[0].Version
+	changed := len(p.changedCalls())
+	settings := len(settingsEvents(t, p.store))
+
+	// A restricted key cannot send a key for a new provider.
+	code, raw := with(t, p.env, limited, "PUT", "/api/v0/providers/newkeyed",
+		`{"label":"New Keyed","url":"https://127.0.0.1:11434","secret":"sk-authority-new-key-0000111122223333"}`)
+	if code != http.StatusForbidden || !strings.Contains(raw, `"action":"setSecret"`) {
+		t.Fatalf("setProvider-only key on new provider: %d %s", code, raw)
+	}
+	// Nor send a replacement key for an existing provider.
+	code, raw = with(t, p.env, limited, "PUT", "/api/v0/providers/keyed",
+		`{"label":"Keyed","url":"https://127.0.0.1:11434","secret":"sk-authority-replace-key-00001111222233"}`)
+	if code != http.StatusForbidden || !strings.Contains(raw, `"action":"setSecret"`) {
+		t.Fatalf("setProvider-only replacement key: %d %s", code, raw)
+	}
+	// Nor redirect the retained key to another URL.
+	code, raw = with(t, p.env, limited, "PUT", "/api/v0/providers/keyed",
+		`{"label":"Keyed","url":"https://127.0.0.1:9999"}`)
+	if code != http.StatusForbidden || !strings.Contains(raw, `"action":"setSecret"`) {
+		t.Fatalf("setProvider-only URL move with retained key: %d %s", code, raw)
+	}
+	for _, e := range providerList(t, p) {
+		if e.Name == "newkeyed" || e.Name == "keyed" && e.URL != "https://127.0.0.1:11434" {
+			t.Fatalf("a refused provider write changed providers: %+v", e)
+		}
+	}
+	if l := secretList(t, p.env); len(l.Secrets) != 1 || l.Secrets[0].Version != secretVersion {
+		t.Fatalf("refused provider writes changed secrets: %+v", l.Secrets)
+	}
+	if got := len(settingsEvents(t, p.store)); got != settings {
+		t.Fatalf("refused provider writes recorded %d settings changes, want %d", got, settings)
+	}
+	if got := len(p.changedCalls()); got != changed {
+		t.Fatalf("refused provider writes called ProvidersChanged %d times, want %d", got, changed)
+	}
+
+	// Relabelling and listing models on the same URL with the retained key is
+	// a setProvider-only change.
+	code, raw = with(t, p.env, limited, "PUT", "/api/v0/providers/keyed",
+		`{"label":"Renamed","url":"https://127.0.0.1:11434","models":["m1"]}`)
+	if code != http.StatusOK {
+		t.Fatalf("setProvider-only relabel: %d %s", code, raw)
+	}
+	eps := providerList(t, p)
+	if len(eps) != 1 || eps[0].Label != "Renamed" || len(eps[0].Models) != 1 || eps[0].Models[0] != "m1" {
+		t.Fatalf("after relabel providers = %+v", eps)
+	}
+	if l := secretList(t, p.env); len(l.Secrets) != 1 || l.Secrets[0].Version != secretVersion {
+		t.Fatalf("relabel changed secrets: %+v", l.Secrets)
+	}
+
+	// A keyless provider can be added and moved with setProvider alone.
+	if code, raw := with(t, p.env, limited, "PUT", "/api/v0/providers/keyless",
+		`{"label":"Keyless","url":"http://127.0.0.1:11434"}`); code != http.StatusOK {
+		t.Fatalf("setProvider-only keyless add: %d %s", code, raw)
+	}
+	if code, raw := with(t, p.env, limited, "PUT", "/api/v0/providers/keyless",
+		`{"label":"Keyless","url":"https://127.0.0.1:9999"}`); code != http.StatusOK {
+		t.Fatalf("setProvider-only keyless move: %d %s", code, raw)
+	}
+
+	// An existing secret attached to a new provider needs setSecret, so a
+	// provider-only key cannot make a fresh destination use someone's key.
+	const orphanKey = "sk-orphan-provider-key-00001111222233334444"
+	if resp, raw := secretCall(t, p.env, "PUT", "/api/v0/secrets/model/orphan",
+		`{"value":"`+orphanKey+`"}`, "If-Match", "*"); resp.StatusCode != http.StatusOK {
+		t.Fatalf("set orphan secret: %d %s", resp.StatusCode, raw)
+	}
+	code, raw = with(t, p.env, limited, "PUT", "/api/v0/providers/orphan",
+		`{"label":"Orphan","url":"https://127.0.0.1:11434"}`)
+	if code != http.StatusForbidden || !strings.Contains(raw, `"action":"setSecret"`) {
+		t.Fatalf("setProvider-only provider with existing secret: %d %s", code, raw)
+	}
+	for _, e := range providerList(t, p) {
+		if e.Name == "orphan" {
+			t.Fatalf("a provider with an existing key was stored without setSecret: %+v", e)
+		}
+	}
+}
+
+// A provider read failure answers 500 with fixed wording, stores nothing, does
+// not publish a changed provider list, and does not let a write claim success.
+func TestProviderReadFailureChangesNothing(t *testing.T) {
+	t.Parallel()
+	p := newProvidersEnv(t)
+	if resp, raw := send(t, p.env, "PUT", "/api/v0/providers/base", "",
+		`{"label":"Base","url":"http://127.0.0.1:11434"}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("base provider: %d %s", resp.StatusCode, raw)
+	}
+	fs := &failingProviderStore{DB: p.db}
+	p.env.api.cfg.Settings = fs
+	fs.setFail(true)
+	changed := len(p.changedCalls())
+	settings := len(settingsEvents(t, p.store))
+
+	resp, raw := send(t, p.env, "PUT", "/api/v0/providers/new", "",
+		`{"label":"New","url":"http://127.0.0.1:11434"}`)
+	if resp.StatusCode != http.StatusInternalServerError || !strings.Contains(raw, "the providers could not be read") || strings.Contains(raw, "RAW-") {
+		t.Fatalf("PUT on provider read failure: %d %s", resp.StatusCode, raw)
+	}
+	resp, raw = send(t, p.env, "DELETE", "/api/v0/providers/base", "", "")
+	if resp.StatusCode != http.StatusInternalServerError || !strings.Contains(raw, "the providers could not be read") || strings.Contains(raw, "RAW-") {
+		t.Fatalf("DELETE on provider read failure: %d %s", resp.StatusCode, raw)
+	}
+	if got := len(p.changedCalls()); got != changed {
+		t.Fatalf("provider read failure called ProvidersChanged %d times, want %d", got, changed)
+	}
+	if got := len(settingsEvents(t, p.store)); got != settings {
+		t.Fatalf("provider read failure recorded %d settings changes, want %d", got, settings)
+	}
+	fs.setFail(false)
+	eps := providerList(t, p)
+	if len(eps) != 1 || eps[0].Name != "base" {
+		t.Fatalf("providers after failed writes = %+v", eps)
 	}
 }

@@ -46,8 +46,19 @@ type chatVendor struct {
 }
 
 func newChatVendor(t *testing.T) *chatVendor {
+	return newChatVendorAt(t, false)
+}
+
+// newChatVendorTLS is newChatVendor over https, for a provider with a key:
+// its calls are sent by a credentials.Sender, which trusts only the test root
+// a test passes to control.
+func newChatVendorTLS(t *testing.T) *chatVendor {
+	return newChatVendorAt(t, true)
+}
+
+func newChatVendorAt(t *testing.T, useTLS bool) *chatVendor {
 	v := &chatVendor{}
-	v.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.Copy(io.Discard, r.Body)
 		v.mu.Lock()
 		v.calls = append(v.calls, chatCall{
@@ -61,7 +72,12 @@ func newChatVendor(t *testing.T) *chatVendor {
 		io.WriteString(w, `{"id":"c1","object":"chat.completion","model":"grok-4.7","choices":[{"index":0,`+
 			`"message":{"role":"assistant","content":"hello from the fake"},"finish_reason":"stop"}],`+
 			`"usage":{"prompt_tokens":100,"completion_tokens":200,"total_tokens":300,"cost_in_usd_ticks":37756000}}`)
-	}))
+	})
+	if useTLS {
+		v.Server = httptest.NewTLSServer(handler)
+	} else {
+		v.Server = httptest.NewServer(handler)
+	}
 	t.Cleanup(v.Close)
 	return v
 }
@@ -90,7 +106,7 @@ func TestUpProviderKeyOnRecordedCalls(t *testing.T) {
 			name += "/no-key"
 		}
 		t.Run(name, func(t *testing.T) {
-			vendor := newChatVendor(t)
+			vendor := newChatVendorTLS(t)
 			home := t.TempDir()
 			self, err := os.Executable()
 			if err != nil {
@@ -100,7 +116,8 @@ func TestUpProviderKeyOnRecordedCalls(t *testing.T) {
 			ownEnv(t).Setenv("OPENCODE_CONFIG_CONTENT", "")
 			svc, err := startT(t, config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
 				chatgpt: mustURL("http://127.0.0.1:1"), providers: map[string]*url.URL{tc.provider: mustURL(vendor.URL)}, logf: t.Logf,
-				lookPath: func(string) (string, error) { return self, nil }, noReplay: true,
+				testRoots: certFile(t, vendor.Server),
+				lookPath:  func(string) (string, error) { return self, nil }, noReplay: true,
 				heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
 			if err != nil {
 				t.Fatal(err)
@@ -235,7 +252,7 @@ func TestProviderAddedAndRemovedWhileRunning(t *testing.T) {
 	// Not parallel: control injects its providers into the process-wide
 	// harness and credentials registries, as a running service does.
 	const provKey = "sk-fake-provider-key-0000111122223333444455556666"
-	vendor := newChatVendor(t)
+	vendor := newChatVendorTLS(t)
 	home := t.TempDir()
 	self, err := os.Executable()
 	if err != nil {
@@ -245,7 +262,8 @@ func TestProviderAddedAndRemovedWhileRunning(t *testing.T) {
 	ownEnv(t).Setenv("OPENCODE_CONFIG_CONTENT", "")
 	svc, err := startT(t, config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), providers: map[string]*url.URL{}, logf: t.Logf,
-		lookPath: func(string) (string, error) { return self, nil }, noReplay: true,
+		testRoots: certFile(t, vendor.Server),
+		lookPath:  func(string) (string, error) { return self, nil }, noReplay: true,
 		heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
 	if err != nil {
 		t.Fatal(err)
@@ -485,16 +503,17 @@ func TestUpKeylessCustomProviderSendsNoCredential(t *testing.T) {
 func TestXProcProviderAddedWhileRunning(t *testing.T) {
 	t.Parallel()
 	const provKey = "sk-xproc-provider-key-00001111222233334444"
-	vendor := newChatVendor(t)
+	keyless := newChatVendor(t)
+	keyed := newChatVendorTLS(t)
 	folder := t.TempDir()
-	x := startServerEnv(t, nil)
+	x := startServerEnv(t, []string{"AGENTBUS_TEST_INTEGRATION_ROOTS=" + certFile(t, keyed.Server)})
 	x.setAgentEnv("ABTEST_FAKE_OPENCODE_BODY=" + freshOpencodeBody("@PROMPT@"))
 	x.addRunner("far", folder)
 	x.waitFolders(1)
 	f := x.folders()[0]
 
 	// Keyless provider added after the runner is running.
-	code, raw := x.do("PUT", "/api/v0/providers/localkey", map[string]any{"label": "Local", "url": vendor.URL})
+	code, raw := x.do("PUT", "/api/v0/providers/localkey", map[string]any{"label": "Local", "url": keyless.URL})
 	if code != http.StatusOK {
 		t.Fatalf("add keyless provider: %d %s", code, raw)
 	}
@@ -509,9 +528,9 @@ func TestXProcProviderAddedWhileRunning(t *testing.T) {
 	s1, _ := sessionIn(t, x, f, "direct")
 	one := startAs(t, x, x.tok, s1, ag1.ID, "one")
 	x.waitTurnEnd(one.Turn, "completed")
-	calls := vendor.seen()
+	calls := keyless.seen()
 	if len(calls) != 1 {
-		t.Fatalf("the vendor saw %d calls after the keyless turn, want 1: %+v", len(calls), calls)
+		t.Fatalf("the keyless vendor saw %d calls after the keyless turn, want 1: %+v", len(calls), calls)
 	}
 	c := calls[0]
 	if c.Method != "POST" || c.Path != "/v1/chat/completions" ||
@@ -529,7 +548,7 @@ func TestXProcProviderAddedWhileRunning(t *testing.T) {
 	// Keyed provider added after the runner is running: the same runner
 	// learns it on the next turn and control's relay sends its key.
 	code, raw = x.do("PUT", "/api/v0/providers/remotekey", map[string]any{
-		"label": "Remote", "url": vendor.URL, "secret": provKey,
+		"label": "Remote", "url": keyed.URL, "secret": provKey,
 	})
 	if code != http.StatusOK {
 		t.Fatalf("add keyed provider: %d %s", code, raw)
@@ -545,11 +564,11 @@ func TestXProcProviderAddedWhileRunning(t *testing.T) {
 	s2, _ := sessionIn(t, x, f, "direct")
 	two := startAs(t, x, x.tok, s2, ag2.ID, "two")
 	x.waitTurnEnd(two.Turn, "completed")
-	calls = vendor.seen()
-	if len(calls) != 2 {
-		t.Fatalf("the vendor saw %d calls after the keyed turn, want 2: %+v", len(calls), calls)
+	calls = keyed.seen()
+	if len(calls) != 1 {
+		t.Fatalf("the keyed vendor saw %d calls after the keyed turn, want 1: %+v", len(calls), calls)
 	}
-	c = calls[1]
+	c = calls[0]
 	if c.Method != "POST" || c.Path != "/v1/chat/completions" || c.Authorization != "Bearer "+provKey ||
 		c.APIKey != "" || c.GoogKey != "" {
 		t.Fatalf("the keyed provider's call = %+v, want Bearer with its key", c)

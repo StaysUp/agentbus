@@ -97,6 +97,7 @@ var secretRoutes = []route{
 			noReadDoc + atRestDoc +
 			"Model keys are secrets of kind model: model/anthropic (claude's access api), model/openai (codex's), model/gemini (agy's), model/openrouter (access openrouter) and model/xai (the xai provider). " +
 			"Control's relay sends each agent's model calls with its key, which the agent never holds (it gets a placeholder); a turn whose key is not set is refused before it starts with the name to set. A key is used only for its own vendor's host. " +
+			"A custom provider's key is model/<provider>; it is refused when the stored provider uses http, since a provider with a key must use https. " +
 			"The cockpit's Keys tab reads whether each is set from api_keys in GET /api/v0/subscriptions too. " +
 			"An integration's secret, integration/<name>, is the setting of an integration that is added (POST /api/v0/integrations). It adds none: with no integration of that name the set gets 409, and nothing is kept or sent. " +
 			"It goes to the addresses the integration's package names in this release, and to no other; hosts on the reply names them. " +
@@ -265,6 +266,29 @@ func (a *API) setSecret(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if providerName, isModel := strings.CutPrefix(n.String(), credentials.ModelKind+"/"); isModel {
+		// Hold providerMu across the check and the set, so a provider cannot
+		// move to http between them, and a key cannot be set for a provider
+		// that already uses it.
+		a.providerMu.Lock()
+		eps, supported, err := a.providerList()
+		if err != nil {
+			a.providerMu.Unlock()
+			writeError(w, http.StatusInternalServerError, "the providers could not be read")
+			return
+		}
+		if supported {
+			for _, e := range eps {
+				if e.Name == providerName && providerOnHTTP(e.URL) {
+					a.providerMu.Unlock()
+					writeError(w, http.StatusBadRequest, providerKeyNeedsHTTPS)
+					return
+				}
+			}
+		}
+		// Keep the lock across the set below, so a provider cannot move
+		// to http between the check and the key being kept.
+	}
 	// An integration's secret is its setting: with no integration to take it,
 	// none is kept. The set binds the integration to the new version
 	// (integration.Record.SecretVersion), in one step: no remove or add of it
@@ -286,6 +310,9 @@ func (a *API) setSecret(w http.ResponseWriter, r *http.Request) {
 		err = integration.ErrNotFound
 	default:
 		err = a.cfg.Integrations.Bind(integrationCaller(r), integ, set)
+	}
+	if strings.HasPrefix(n.String(), credentials.ModelKind+"/") {
+		a.providerMu.Unlock()
 	}
 	a.forgetKeyModels(n)
 	switch {

@@ -7,8 +7,10 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/staysup/agentbus/agents"
@@ -40,6 +42,9 @@ type ModelSources struct {
 	// (credentials.Call), so control never reads the key. Nil: no call
 	// with a key. OpenRouter's list is read without one when none is set.
 	Secrets credentials.Store
+	// Sender, when set, sends each list-models call with a key in place of
+	// the default sender. Only a test sets it.
+	Sender *credentials.Sender
 	// KeyListed runs the unmodified harness in a clean home of its own so it
 	// prints the models it takes on an API key, with a placeholder key and
 	// no call (harness.KeyModelLister), and returns what it printed, for
@@ -292,7 +297,10 @@ func (src *ModelSources) withKey(client *http.Client, name, header, base string)
 	// The store sends through a Sender of its own, never the client's
 	// transport. The request's context bounds the call: the list route's
 	// own limit (listModels).
-	via := credentials.NewSender(credentials.SenderOptions{})
+	via := src.Sender
+	if via == nil {
+		via = credentials.NewSender(credentials.SenderOptions{})
+	}
 	return func(req *http.Request) (*http.Response, error) {
 		var resp *http.Response
 		err := src.Secrets.Use(n, credentials.Call{Req: req, Host: u.Host, Header: header, Via: via, Reply: &resp})
@@ -309,23 +317,38 @@ func (src *ModelSources) withKey(client *http.Client, name, header, base string)
 	}, true, nil
 }
 
+// errProviderKey is the fixed wording when a provider's key cannot be read.
+var errProviderKey = errors.New("the provider's key could not be read")
+
+// providerCachePrefix is the cache key prefix of every list a provider may
+// have kept under name, one per provider revision.
+func providerCachePrefix(name string) string { return "provider/" + name + "/" }
+
+// providerCacheKey is the cache key of p's list. The revision binds the
+// entry to this provider instance, so an older request for a reused name
+// cannot fill the list the new provider reads.
+func providerCacheKey(p harness.Provider) string {
+	return providerCachePrefix(p.Name) + strconv.FormatUint(p.Revision(), 10)
+}
+
 // providerModels is the list a custom provider offers: the models control
 // reads from <url>/v1/models with the provider's key (the secret model/<name>,
-// optional: none when it is not set), cached under provider/<name> and fetched
-// again at most once an hour or with refresh. The caller falls back to the
-// provider's stored models when this comes back with none and an error.
+// optional: none when it is not set), cached under provider/<name>/<revision>
+// and fetched again at most once an hour or with refresh. The key is read
+// only when a fetch runs; a kept list never reads it. The caller falls back to
+// the provider's stored models when this comes back with none and an error.
 func providerModels(ctx context.Context, src *ModelSources, client *http.Client, p harness.Provider, f fetchAs) models.List {
-	do, ok, err := src.withKey(client, p.Key, "", p.URL)
-	if err != nil {
-		// Unreadable or unusable credential: return a model-list error
-		// instead of falling back to an anonymous request.
-		return models.List{Models: []models.Model{}, Source: models.FromAPI, Error: "the provider's key could not be read"}
-	}
-	if !ok {
-		// Secret confirmed absent: read without a credential.
-		do = client.Do
-	}
-	return f.get(src.Cache, "provider/"+p.Name, models.FromAPI, func() ([]models.Model, error) {
+	return f.get(src.Cache, providerCacheKey(p), models.FromAPI, func() ([]models.Model, error) {
+		do, ok, err := src.withKey(client, p.Key, "", p.URL)
+		if err != nil {
+			// Unreadable or unusable credential: return a model-list error
+			// instead of falling back to an anonymous request.
+			return nil, errProviderKey
+		}
+		if !ok {
+			// Secret confirmed absent: read without a credential.
+			do = client.Do
+		}
 		return models.OpenAI(ctx, do, p.URL)
 	})
 }
@@ -338,11 +361,11 @@ func keyModels(name string) string {
 
 // forgetModels drops the lists fetched with the key named name: it was
 // replaced or removed. name keys an api-key list under key/<name>, and, when
-// a provider holds that key, its model list under provider/<name>. Clear
+// a provider holds that key, its model lists under provider/<name>/. Clear
 // both so a provider whose key changed reads its list again.
 func (a *API) forgetModels(name string) {
 	if a.cfg.Models != nil && a.cfg.Models.Cache != nil {
 		a.cfg.Models.Cache.Forget(keyModels(name))
-		a.cfg.Models.Cache.Forget("provider/" + name)
+		a.cfg.Models.Cache.Forget(providerCachePrefix(name))
 	}
 }

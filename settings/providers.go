@@ -89,7 +89,7 @@ func As(s Store, by json.RawMessage) Store {
 type Provider struct {
 	Name   string   `json:"name" doc:"The provider's name, and the access kind an agent names: small letters, digits, - and _, 1 to 64 characters."`
 	Label  string   `json:"label" doc:"Its name for a screen, such as Ollama."`
-	URL    string   `json:"url" doc:"Its API base, above /v1, such as http://localhost:11434. Calls go to <url>/v1/chat/completions and the list to <url>/v1/models."`
+	URL    string   `json:"url" doc:"Its API base, above /v1, such as http://localhost:11434. Calls go to <url>/v1/chat/completions and the list to <url>/v1/models. A provider that has a key must use https; http is only for one with no key."`
 	Models []string `json:"models,omitempty" doc:"The models the person listed for it, or the ones control fetched last. Empty: control fetches them from <url>/v1/models, and the person may still name any model id."`
 }
 
@@ -181,7 +181,8 @@ func (d *DB) Providers() ([]Provider, error) {
 // host. It is the store's own check, so the API can answer before it writes
 // with the same words the store would refuse with. The URL is forwarded to,
 // never a secret, so it is not hidden; a name a key already has is refused,
-// so one provider cannot take another's key.
+// so one provider cannot take another's key. Whether a provider has a key is
+// the secret store's fact, so the API refuses http for a keyed provider.
 func CheckProvider(e Provider) error { return checkProvider(e) }
 
 // IsValidProviderName says name is a provider name: the access kind an agent
@@ -192,12 +193,12 @@ func IsValidProviderName(name string) bool { return validProviderName(name) }
 // which a provider may not take: one name is one thing, and a key keeps its
 // own. Copied from credentials.KeyNames for the same reason as the shape.
 var reservedProviderNames = map[string]bool{
-	"openrouter":    true,
-	"anthropic":     true,
-	"openai":        true,
-	"gemini":        true,
-	"xai":           true,
-	"subscription":  true,
+	"openrouter":   true,
+	"anthropic":    true,
+	"openai":       true,
+	"gemini":       true,
+	"xai":          true,
+	"subscription": true,
 }
 
 // validProviderName says name is a provider name: the access kind an agent

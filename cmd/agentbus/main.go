@@ -258,9 +258,9 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	// Env only, like the start hold: a cross-process test serves its own
 	// fixture packages, as a source build carries no built-ins.
 	c.testPackages = testPackages(getenv)
-	if c.testPackages != "" {
-		c.testRoots = getenv("AGENTBUS_TEST_INTEGRATION_ROOTS")
-	}
+	// Env only: a test's own certificate roots, for integration calls and for
+	// a fake TLS provider's keyed calls and model lists.
+	c.testRoots = getenv("AGENTBUS_TEST_INTEGRATION_ROOTS")
 	// Env only, like the start hold: a cross-process test shortens the probe
 	// interval control gives its runners, so a report goes stale in seconds,
 	// not 3 minutes.
@@ -447,9 +447,10 @@ type config struct {
 	// as the registry repository, whose packages control serves in place of
 	// the built-ins this binary carries.
 	testPackages string
-	// testRoots, test only (AGENTBUS_TEST_INTEGRATION_ROOTS), and only beside
-	// testPackages: a PEM file with the certificate of the services those
-	// packages name, the only one the integrations' keyed calls then trust.
+	// testRoots, test only (AGENTBUS_TEST_INTEGRATION_ROOTS): a PEM file with
+	// the certificate of the services a test points at, the only one
+	// integrations' keyed calls, provider relays' keyed calls and provider
+	// model-list calls then trust.
 	testRoots string
 	// startHold, test only (AGENTBUS_TEST_START_HOLD): a runner holds each
 	// taken turn before its start until something is at this path.
@@ -899,6 +900,17 @@ func start(c config) (*service, error) {
 		providerUps    = map[string]jobs.Upstream{}
 		applyProviders func([]settings.Provider)
 	)
+	// A test's trusted roots: integrations' calls, providers' keyed relay
+	// calls and provider model-list calls use this sender.
+	var testVia *credentials.Sender
+	if c.testRoots != "" {
+		pem, err := os.ReadFile(c.testRoots)
+		if err != nil {
+			st.Close()
+			return nil, errors.New("the test's certificate file could not be read")
+		}
+		testVia = credentials.NewSender(credentials.SenderOptions{RootsPEM: pem, OwnConn: true, DisableCompression: true})
+	}
 	if c.hasQueue() {
 		var now func() time.Time
 		if skew, file := c.clockSkew, c.clockSkewFile; skew > 0 || file != "" {
@@ -999,7 +1011,7 @@ func start(c config) (*service, error) {
 		// Each provider's Chat Completions API (harness.Providers), with its
 		// key.
 		for _, p := range harness.Providers {
-			relay[relayProvider(p.Name)] = relayed(jobs.Upstream{URL: c.providerURL(p), Access: p.Name, Key: modelKey(p.Key, "", p.KeyLabel)}, chatcompletions.Adapter{})
+			relay[relayProvider(p.Name)] = relayed(jobs.Upstream{URL: c.providerURL(p), Access: p.Name, Key: modelKey(p.Key, "", p.KeyLabel), Via: testVia}, chatcompletions.Adapter{})
 		}
 		relayAll := func() map[string]jobs.Upstream {
 			providerMu.RLock()
@@ -1267,7 +1279,7 @@ func start(c config) (*service, error) {
 		}}
 	if q != nil {
 		acfg.Subscriptions = subs
-		acfg.Models = modelSources(c, secrets)
+		acfg.Models = modelSources(c, secrets, testVia)
 		// Control's secret store: each change recorded before it answers
 		// (api.RecordSecrets).
 		secrets.Record, secrets.Logf = api.RecordSecrets(st, svcLog.Printf), svcLog.Printf
@@ -1276,17 +1288,7 @@ func start(c config) (*service, error) {
 			svcLog.Printf("secrets.untidy")
 		}
 		acfg.Secrets = secrets
-		if c.testRoots != "" {
-			pem, err := os.ReadFile(c.testRoots)
-			if err != nil {
-				ln.Close()
-				svcLog.Close()
-				st.Close()
-				closeQ()
-				return nil, errors.New("the test's certificate file could not be read")
-			}
-			acfg.IntegrationVia = credentials.NewSender(credentials.SenderOptions{RootsPEM: pem, OwnConn: true, DisableCompression: true})
-		}
+		acfg.IntegrationVia = testVia
 		// The integrations control keeps, in the queue's jobs.db beside the
 		// agents and keys; their calls get the secrets above at the edge.
 		ints, err := integration.Open(q, pkgs.Integration)
@@ -1451,7 +1453,7 @@ func start(c config) (*service, error) {
 		credentials.SetExtraModelKeys(providerKeyNames(eps))
 		ups := make(map[string]jobs.Upstream, len(eps))
 		for _, e := range eps {
-			up := jobs.Upstream{URL: mustParse(e.URL), Access: e.Name, Key: modelKey(e.Name, "", e.Label), Optional: true}
+			up := jobs.Upstream{URL: mustParse(e.URL), Access: e.Name, Key: modelKey(e.Name, "", e.Label), Optional: true, Via: testVia}
 			g := gateway.New(up.URL, chatcompletions.Adapter{}, sink)
 			g.KeepBodies(keep)
 			g.SetLog(svcLog.Printf)
@@ -2069,7 +2071,7 @@ const (
 // sends the call with (credentials.Call): control never reads it. A plan's
 // models come from the runners' reports, or the entry's fixed list: control
 // runs no CLI for them since 0.6.11.
-func modelSources(c config, secrets credentials.Store) *api.ModelSources {
+func modelSources(c config, secrets credentials.Store, sender *credentials.Sender) *api.ModelSources {
 	apiBase := map[string]string{}
 	for _, h := range harness.All() {
 		if k := h.Info().APIKey; k != nil {
@@ -2081,7 +2083,7 @@ func modelSources(c config, secrets credentials.Store) *api.ModelSources {
 		or = mustParse(openrouter)
 	}
 	return &api.ModelSources{Cache: &models.Cache{}, Client: &http.Client{Timeout: 20 * time.Second},
-		OpenRouterBase: or.String(), KeyListed: keyModelLister(c), APIBase: apiBase, Secrets: secrets}
+		OpenRouterBase: or.String(), KeyListed: keyModelLister(c), APIBase: apiBase, Secrets: secrets, Sender: sender}
 }
 
 // modelKey is the relay's entry for the model key named name: its secret
@@ -2577,6 +2579,9 @@ func (s *service) shutdown() {
 	_ = s.srv.Shutdown(ctx) // streams never go idle, so this usually times out
 	_ = s.srv.Close()
 	for _, gw := range s.gws {
+		gw.Close()
+	}
+	for _, gw := range s.providerGws.all() {
 		gw.Close()
 	}
 	if s.queue != nil {
