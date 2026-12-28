@@ -100,10 +100,10 @@ func upKeyTurn(t *testing.T, vendor *fakeVendor) (svc *service, session, turn, s
 	}
 	t.Cleanup(svc.stop)
 	tok := readToken(t, home)
-	if code, _ := sendAPI(t, svc, tok, "PUT", "/api/v0/subscriptions/anthropic/key", map[string]any{"key": upKey}); code != http.StatusNoContent {
+	if code, _ := putSecret(t, svc, tok, "model/anthropic", upKey); code != http.StatusOK {
 		t.Fatalf("set the key: %d", code)
 	}
-	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "claude on its key", "harness": "claude", "access": "api"})
+	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "claude on its key", "harness": "claude", "access": "api"})
 	if code != http.StatusCreated {
 		t.Fatalf("agent: %d %v", code, ag)
 	}
@@ -148,7 +148,7 @@ func TestUpRecordsEveryRunnersCallsOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	folder, runnerHome := t.TempDir(), t.TempDir()
-	fr, err := folders.Open(filepath.Join(runnerHome, "folders.json"))
+	fr, err := runnerFolders(runnerHome)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func TestUpRecordsEveryRunnersCallsOnce(t *testing.T) {
 	signInRunner(t, "http://"+up.addr, tok, runnerHome, "far")
 	// Its plan turn goes from its own gateway to the vendor, on its own
 	// login, so its machine is pointed at the fake vendor too.
-	far, err := startT(t, config{mode: modeRunner, listen: "127.0.0.1:0", home: runnerHome, upstream: mustURL(vendor.URL),
+	far, err := startT(t, config{mode: modeRunner, listen: "127.0.0.1:0", home: stateOf(runnerHome), work: workOf(runnerHome), upstream: mustURL(vendor.URL),
 		chatgpt: mustURL("http://127.0.0.1:1"), openrouter: mustURL("http://127.0.0.1:1"), logf: t.Logf, noReplay: true,
 		lookPath: func(string) (string, error) { return self, nil }, getenv: ownEnv(t).Getenv,
 		server: "http://" + up.addr, runnerName: "far", folders: []string{folder}})
@@ -176,7 +176,7 @@ func TestUpRecordsEveryRunnersCallsOnce(t *testing.T) {
 		return requested
 	}
 	// The other runner's turn.
-	j := waitJob(t, up, tok, queueTurn(t, up, tok, map[string]any{"agent": "claude", "folder_ref": ref, "connector": machine, "prompt": "hello"}).ID)
+	j := waitJob(t, up, tok, queueTurn(t, up, tok, map[string]any{"agent": "claude", "folder_ref": ref, "machine": machine, "prompt": "hello"}).ID)
 	if j.State != queue.Finished {
 		t.Fatalf("the far runner's job %s %s", j.State, j.Result)
 	}
@@ -228,16 +228,12 @@ func TestUpEveryTurnNamesItsAgent(t *testing.T) {
 	vendor := newFakeVendor(t)
 	chat := newFakeVendor(t)
 	home := t.TempDir()
-	// A fake OpenRouter key in control's environment; no turn here calls
-	// OpenRouter.
-	getenv := func(k string) string {
-		if k == "OPENROUTER_API_KEY" {
-			return "fake-openrouter-key-for-tests"
-		}
-		return ownEnv(t).Getenv(k)
-	}
-	svc := runServiceVendors(t, home, getenv, 0, vendor.URL, chat.URL, true)
+	svc := runServiceVendors(t, home, ownEnv(t).Getenv, 0, vendor.URL, chat.URL, true)
 	tok := readToken(t, home)
+	// A fake OpenRouter key; no turn here calls OpenRouter.
+	if code, _ := putSecret(t, svc, tok, "model/openrouter", "sk-or-v1-FAKEupsignin0000111122"); code != http.StatusOK {
+		t.Fatalf("set the key: %d", code)
+	}
 	ownEnv(t).Setenv("ABTEST_FAKE_OUT", filepath.Join(t.TempDir(), "report"))
 	save := func(fields map[string]any) string {
 		code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", fields)
@@ -258,13 +254,13 @@ func TestUpEveryTurnNamesItsAgent(t *testing.T) {
 			t.Fatalf("remove: %d", code)
 		}
 		code, _, raw := postMessage(t, svc, tok, session, map[string]any{"agent": id, "prompt": "two"})
-		if code != http.StatusBadRequest || !strings.Contains(raw, `agent \"`+id+`\" was removed; pick another`) {
+		if code != http.StatusForbidden || !strings.Contains(raw, `agent \"`+id+`\" was removed; pick another`) {
 			t.Fatalf("%s, removed: %d %s", fields["access"], code, raw)
 		}
 		// A next turn that names no agent runs on the session's, which was
 		// removed: it is refused too.
 		code, _, raw = postAPI(t, svc, tok, "/api/v0/turns", []byte(`{"session":"`+session+`","prompt":"three"}`))
-		if code != http.StatusBadRequest || !strings.Contains(raw, `agent \"`+id+`\" was removed; pick another`) {
+		if code != http.StatusForbidden || !strings.Contains(raw, `agent \"`+id+`\" was removed; pick another`) {
 			t.Fatalf("%s, no agent: %d %s", fields["access"], code, raw)
 		}
 	}
@@ -313,7 +309,7 @@ func TestUpTurnShowsTheVendorsRefusal(t *testing.T) {
 	ownEnv(t).Setenv("ABTEST_FAKE_CODEX_BODY", `{"model":"gpt-5.5","tools":[{"type":"function","name":"exec","parameters":{"type":"object"}}],"input":[]}`)
 	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "1")
 	ownEnv(t).Setenv("ABTEST_FAKE_STDERR", "ERROR codex_api::endpoint: something else went wrong")
-	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "Codex 5.5", "harness": "codex",
+	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "Codex 5.5", "harness": "codex",
 		"access": "subscription", "model": "gpt-5.5"})
 	if code != http.StatusCreated {
 		t.Fatalf("agent: %d %v", code, ag)
@@ -391,7 +387,7 @@ func TestUpRemovedDefaultAgentIsRefused(t *testing.T) {
 		t.Fatalf("remove: %d", code)
 	}
 	code, _, raw := postRun(t, svc, tok, map[string]any{"agent": "codex", "folder": t.TempDir(), "prompt": "hi"})
-	if code != http.StatusBadRequest || !strings.Contains(raw, `agent \"codex\" was removed; pick another`) {
+	if code != http.StatusForbidden || !strings.Contains(raw, `agent \"codex\" was removed; pick another`) {
 		t.Fatalf("a turn naming a removed default: %d %s", code, raw)
 	}
 }

@@ -310,3 +310,143 @@ func TestHidesAPinnedSumsKeyAfterAnEscapedSpace(t *testing.T) {
 		}
 	}
 }
+
+// A value read from a credential header is remembered from MinCredential
+// bytes, digits only or small letters included, and a value under MinKnown
+// is hidden only as a whole word: never inside a longer run of letters and
+// digits. Remember keeps its own rule: such values are ordinary text there.
+func TestCredentialValuesShortAreHiddenAsWords(t *testing.T) {
+	var s Set
+	s.RememberCredential("48213977", "qzmvlrkxwp", "a-b_c.d9", "1234567", "short ws")
+	s.RememberHeader("Bearer Fk3s9QzP2")
+	s.Remember("00000000", "plainword")
+	for in, want := range map[string]string{
+		"sid 48213977.":          "sid " + Marker + ".",
+		"sid=48213977;x":         "sid=" + Marker + ";x",
+		"948213977 482139770":    "948213977 482139770",
+		"tok qzmvlrkxwp":         "tok " + Marker,
+		"qzmvlrkxwpq":            "qzmvlrkxwpq",
+		"[a-b_c.d9]":             "[" + Marker + "]",
+		"xa-b_c.d9":              "xa-b_c.d9",
+		"auth Fk3s9QzP2":         "auth " + Marker,
+		"1234567 is too short":   "1234567 is too short",
+		"00000000 and plainword": "00000000 and plainword",
+		`{"t":"tok qzmvlrkxwp"}`: `{"t":"tok ` + Marker + `"}`,
+	} {
+		if got := s.Hide(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+	if s.Knows("1234567") || s.Knows("short ws") || s.Knows("00000000") || s.Knows("plainword") {
+		t.Fatal("a value under either rule was remembered")
+	}
+}
+
+// A credential under MinCredential bytes is hidden only right after its
+// name, in the shape it was sent in: name=value for a cookie or a query
+// parameter, Header-Name: value for a header, any case, with blanks, quotes
+// and a scheme word. Bare, in another shape or inside a longer name or word,
+// it stays.
+func TestShortCredentialHiddenOnlyBesideItsName(t *testing.T) {
+	var s Set
+	s.RememberPair("sid", '=', "7031")
+	s.RememberPair("X-Auth-Token", ':', "ab12")
+	s.RememberPair("Authorization", ':', "Bearer Zk9")
+	s.RememberPair("lang", '=', "this is long")
+	s.RememberPair("big", '=', "12345678")
+	for in, want := range map[string]string{
+		"Cookie: sid=7031; a=b":      "Cookie: sid=" + Marker + "; a=b",
+		`SID = "7031"`:               `SID = "` + Marker + `"`,
+		"?sid=7031&x=1":              "?sid=" + Marker + "&x=1",
+		"x-auth-token: ab12":         "x-auth-token: " + Marker,
+		"X-Auth-Token:'ab12'":        "X-Auth-Token:'" + Marker + "'",
+		"authorization: Bearer Zk9.": "authorization: Bearer " + Marker + ".",
+		"code 7031 ok":               "code 7031 ok",
+		"xsid=7031":                  "xsid=7031",
+		"my-sid=7031":                "my-sid=7031",
+		"sid=70312":                  "sid=70312",
+		"sid: 7031":                  "sid: 7031",
+		"X-Auth-Token=ab12":          "X-Auth-Token=ab12",
+		`{"sid":"7031"}`:             `{"sid":"7031"}`,
+		"ab12 Zk9":                   "ab12 Zk9",
+		"big=12345678":               "big=12345678",
+	} {
+		if got := s.Hide(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+	if s.Knows("7031") || s.Knows("ab12") {
+		t.Fatal("a short value was remembered on its own")
+	}
+}
+
+// A short value, alone or beside its name, is found after an escaped line
+// break or tab, as a tool's quoted output writes them: the escape's letter
+// must not read as part of the value's word.
+func TestShortValuesAfterEscapedWhiteSpace(t *testing.T) {
+	var s Set
+	s.RememberCredential("48213977")
+	s.RememberPair("sid", '=', "7031")
+	for in, want := range map[string]string{
+		`{"out":"a\n48213977"}`:     `{"out":"a\n` + Marker + `"}`,
+		`{"out":"a\t48213977"}`:     `{"out":"a\t` + Marker + `"}`,
+		`{"out":"a\u000a48213977"}`: `{"out":"a\u000a` + Marker + `"}`,
+		`cookie\nsid=7031`:          `cookie\nsid=` + Marker,
+		`a\x48213977`:               `a\x48213977`,
+	} {
+		if got := s.Hide(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A number in JSON that is a known value is hidden as the string Marker,
+// and the JSON stays valid, where any JSON goes (a nil rule, a Free key).
+// A number inside a longer one, and one in a field the rule keeps as
+// AgentBus's own or does not free, stays a number.
+func TestKnownNumberInJSONHidden(t *testing.T) {
+	var s Set
+	s.RememberCredential("48213977")
+	for _, c := range []struct {
+		rule    *JSONRule
+		in, out string
+	}{
+		{nil, `{"n":48213977,"m":748213977,"f":-1.5e3,"a":[48213977]}`,
+			`{"n":"[hidden]","m":748213977,"f":-1.5e3,"a":["[hidden]"]}`},
+		{nil, `48213977`, `"[hidden]"`},
+		{&JSONRule{Own: map[string]bool{"seq": true}, Free: map[string]bool{"tool_input": true}},
+			`{"seq":48213977,"latency_ms":48213977,"tool_input":{"sid":48213977},"data":48213977}`,
+			`{"seq":48213977,"latency_ms":48213977,"tool_input":{"sid":"[hidden]"},"data":48213977}`},
+		{&JSONRule{Free: map[string]bool{"data": true}}, `{"data":48213977}`, `{"data":"[hidden]"}`},
+	} {
+		got, changed := s.HideJSON([]byte(c.in), c.rule)
+		if string(got) != c.out || changed != (c.in != c.out) || !json.Valid(got) {
+			t.Errorf("HideJSON(%s) = %s, %v; want %s", c.in, got, changed, c.out)
+		}
+	}
+}
+
+// A short header credential after a scheme of any shape (digits,
+// punctuation) is learned and matched by the one scheme rule (schemeSkip),
+// so its echo beside its header name and scheme is hidden. Each case
+// failed while matching read a scheme as letters only and learning did not.
+func TestShortHeaderAfterAnySchemeIsHidden(t *testing.T) {
+	for _, c := range []struct{ name, header, echo, want string }{
+		{"X-Auth-Token", "Token2 abc123", "x-auth-token: Token2 abc123.", "x-auth-token: Token2 " + Marker + "."},
+		{"X-Key", "X-1 v", "X-Key: X-1 v", "X-Key: X-1 " + Marker},
+		{"Authorization", "Tok.en_v2 q9", `Authorization: "Tok.en_v2  q9"`, `Authorization: "Tok.en_v2  ` + Marker + `"`},
+		{"Authorization", "Bearer Zk9", "authorization:\tBearer\tZk9", "authorization:\tBearer\t" + Marker},
+		{"X-Auth-Token", "ab12", "X-Auth-Token: ab12", "X-Auth-Token: " + Marker},
+	} {
+		var s Set
+		s.RememberPair(c.name, ':', c.header)
+		if got := s.Hide(c.echo); got != c.want {
+			t.Errorf("%s: %q learned, %q echoed: %q, want %q", c.name, c.header, c.echo, got, c.want)
+		}
+		// The bare value, and the scheme alone, stay.
+		bare := afterScheme(c.header)
+		if got := s.Hide("bare " + bare); got != "bare "+bare {
+			t.Errorf("%s: bare %q hidden: %q", c.name, bare, got)
+		}
+	}
+}

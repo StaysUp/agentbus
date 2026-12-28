@@ -27,6 +27,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -261,7 +262,7 @@ type keeper interface {
 // keep: an apply that puts a link back as the Base had it reads it there.
 func baseHasher(ctx context.Context, start time.Time, objects string) workspace.Hasher {
 	since := start.Add(-workspace.Racy).UnixNano()
-	return func(rel, p string, info fs.FileInfo) (string, error) {
+	return func(rt *os.Root, rel string, info fs.FileInfo) (string, error) {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
@@ -269,14 +270,19 @@ func baseHasher(ctx context.Context, start time.Time, objects string) workspace.
 			if err := os.MkdirAll(objects, 0o700); err != nil {
 				return "", err
 			}
-			return saveObject(p, objects)
+			return saveObjectIn(ctx, rt, rel, info, objects)
 		}
 		if info.ModTime().UnixNano() < since {
 			return "", nil
 		}
-		return workspace.HashContext(ctx, rel, p, info)
+		return workspace.HashIn(ctx, rt, rel, info)
 	}
 }
+
+// beforeRead is called with each file's path, from the top of what is read,
+// after the folder was listed and before the file is read: a test makes a
+// turn's change there, at the one moment it is looked for.
+var beforeRead = func(rel string) {}
 
 // checkpoint is Backend.Checkpoint, with k reading the files.
 //
@@ -312,11 +318,12 @@ func checkpoint(s *Space, name string, k keeper) (Checkpoint, error) {
 	}
 	var saved []string
 	unread := false
-	save := func(_, p string, _ fs.FileInfo) (string, error) {
+	save := func(rt *os.Root, rel string, info fs.FileInfo) (string, error) {
 		if err := s.stopCtx().Err(); err != nil {
 			return "", err
 		}
-		h, err := saveObject(p, s.objectDir())
+		beforeRead(rel)
+		h, err := saveObjectIn(s.stopCtx(), rt, rel, info, s.objectDir())
 		if workspace.Stopped(err) {
 			return "", err
 		}
@@ -500,26 +507,33 @@ func readLearned(s *Space) map[string]workspace.File {
 	return out
 }
 
-// learnFrom is learn for a Base whose content is the file at p while its
-// size, modification time and mode are f's: hashed from a clone of it, so
-// what is hashed is what is saved, and checked again after.
-func learnFrom(p string, f workspace.File, objects string) (string, bool, bool) {
+// learnFrom is learn for a Base whose content is the file rel of the folder
+// base while its size, modification time and mode are f's: hashed from a
+// clone of it, so what is hashed is what is saved, and checked again after.
+// base is read through an os.Root, as every folder a checkpoint reads.
+func learnFrom(base, rel string, f workspace.File, objects string) (string, bool, bool) {
+	rt, err := os.OpenRoot(base)
+	if err != nil {
+		return "", false, false
+	}
+	defer rt.Close()
+	var fi fs.FileInfo
 	same := func() bool {
-		fi, err := os.Lstat(p)
+		var err error
+		fi, err = rt.Lstat(rel)
 		return err == nil && fi.Mode() == f.Mode && fi.Size() == f.Size && fi.ModTime().UnixNano() == f.ModTime
 	}
 	if !same() {
 		return "", false, false
 	}
 	var h string
-	var err error
 	kept := f.Size <= MaxFileDiff
 	if kept {
 		if err = os.MkdirAll(objects, 0o700); err == nil {
-			h, err = saveObject(p, objects)
+			h, err = saveObjectIn(context.Background(), rt, rel, fi, objects)
 		}
 	} else {
-		h, _, err = workspace.HashOf(p)
+		h, err = workspace.HashIn(context.Background(), rt, rel, fi)
 	}
 	if err != nil || !same() {
 		return "", false, false
@@ -565,17 +579,16 @@ func dedupe(in []string) []string {
 	return out
 }
 
-// saveObject saves the file at src under objects by its hash, and answers
-// the hash: a clone where the disk has them, hashed once. A symbolic link is
-// saved as a link to the same target.
-func saveObject(src, objects string) (string, error) {
-	info, err := os.Lstat(src)
-	if err != nil {
-		return "", err
-	}
+// saveObjectIn saves the file rel of rt, whose Lstat is info, under objects
+// by its hash, and answers the hash: a clone where the disk has them, hashed
+// once. A symbolic link is saved as a link to the same target, never
+// followed. rel is read through rt only, and only while it is still the file
+// info describes (workspace.OpenIn), so nothing outside rt's folder is ever
+// saved, whatever a turn swaps in while it is read.
+func saveObjectIn(ctx context.Context, rt *os.Root, rel string, info fs.FileInfo, objects string) (string, error) {
 	switch {
 	case info.Mode()&fs.ModeSymlink != 0:
-		target, err := os.Readlink(src)
+		target, err := rt.Readlink(rel)
 		if err != nil {
 			return "", err
 		}
@@ -594,13 +607,18 @@ func saveObject(src, objects string) (string, error) {
 		}
 		return h, nil
 	case info.Mode().IsRegular():
+		in, err := workspace.OpenIn(rt, rel, info)
+		if err != nil {
+			return "", err
+		}
+		defer in.Close()
 		tmp, err := os.CreateTemp(objects, ".tmp-")
 		if err != nil {
 			return "", err
 		}
 		tmp.Close()
 		os.Remove(tmp.Name()) // a clone needs a name that is free
-		if err := cloneFile(src, tmp.Name(), info.Mode().Perm()); err != nil {
+		if err := cloneFrom(ctx, in, tmp.Name(), info.Mode().Perm()); err != nil {
 			os.Remove(tmp.Name())
 			return "", err
 		}
@@ -753,22 +771,53 @@ func removeState(s *Space) error {
 // removeAll is os.RemoveAll that also removes what a read-only folder holds,
 // as a copied module cache has, and a file or folder locked on macOS (Finder's
 // Locked, which a clone keeps): p is always the runner's own, a copy or a
-// space's record, never the person's folder.
+// space's record, never the person's folder. A turn may still write in p
+// (a process it left), so what p holds is opened up through an os.Root on p,
+// never by path: a folder swapped for a link leads nowhere outside p.
+// os.RemoveAll itself removes by descriptor and never follows a link.
 func removeAll(p string) error {
 	if err := os.RemoveAll(p); err == nil {
 		return nil
 	}
-	_ = filepath.WalkDir(p, func(q string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		// A link is unlocked itself (a clone keeps Finder's Locked on a link
-		// too), never chmodded: chmod follows it.
-		unlock(q)
-		if d.IsDir() {
-			_ = os.Chmod(q, 0o700)
-		}
-		return nil
-	})
+	// p itself: its folder is the runner's, which no turn can swap.
+	unlock(p)
+	if fi, err := os.Lstat(p); err == nil && fi.IsDir() {
+		_ = os.Chmod(p, 0o700)
+	}
+	if rt, err := os.OpenRoot(p); err == nil {
+		openUp(rt, "")
+		rt.Close()
+	}
 	return os.RemoveAll(p)
+}
+
+// beforeChange is called with each path, from the top of a copy, that the
+// runner is about to change the mode or flags of: a test swaps a folder for
+// a link there.
+var beforeChange = func(rel string) {}
+
+// openUp unlocks what dir holds and makes each folder in it writable and
+// searchable by its owner, deepest last, looked up in dir only. A link is
+// unlocked itself (a clone keeps Finder's Locked on a link too), never
+// chmodded.
+func openUp(dir *os.Root, rel string) {
+	names, _ := folderNames(dir)
+	for _, n := range names {
+		r := path.Join(rel, n)
+		beforeChange(r)
+		unlockAt(dir, n)
+		fi, err := dir.Lstat(n)
+		if err != nil || !fi.IsDir() {
+			continue
+		}
+		// Root.Chmod follows a link only inside dir: a folder swapped for
+		// one since the Lstat changes one of dir's own, at most.
+		_ = dir.Chmod(n, 0o700)
+		sub, err := openSub(dir, n, fi)
+		if err != nil {
+			continue
+		}
+		openUp(sub, r)
+		sub.Close()
+	}
 }

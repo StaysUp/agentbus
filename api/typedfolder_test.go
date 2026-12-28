@@ -22,7 +22,7 @@ func TestDroppedFolderLeavesControl(t *testing.T) {
 	gone, _ := e.folderRef(t, t.TempDir())
 	// The machine's next report holds only keep.
 	e.gen++
-	c := &queue.Capabilities{Connector: machine, Folders: []queue.FolderInfo{{Ref: keep, Name: "keep"}}}
+	c := &queue.Capabilities{Machine: machine, Folders: []queue.FolderInfo{{Ref: keep, Name: "keep"}}}
 	if _, err := e.q.RunnerBeat(e.reporter, queue.Beat{Generation: e.gen, Report: c, Probed: true}); err != nil {
 		t.Fatal(err)
 	}

@@ -14,7 +14,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/staysup/agentbus/gateway"
+	"github.com/staysup/agentbus/tokenshape"
 )
 
 // A vendor that refuses a call and quotes the key it was sent, across
@@ -84,7 +84,7 @@ func TestXProcRefusalQuotingAKeyReachesNoRecord(t *testing.T) {
 	}
 	// No model call carried a token of AgentBus, the first or a later one.
 	for _, s := range sent {
-		if gateway.IsAgentBusToken(s) {
+		if tokenshape.Is(s) {
 			t.Fatalf("a model call carried a token of AgentBus: %q", sent)
 		}
 	}

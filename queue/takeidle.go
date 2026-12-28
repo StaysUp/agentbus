@@ -56,7 +56,7 @@ func (q *Queue) takeIdle(runnerID string, lane Lane) bool {
 	var atOnce, protocolAt sql.NullInt64
 	var caps sql.NullString
 	var seen, protocol int64
-	if err := q.rd.QueryRow(`SELECT team, at_once, caps, seen, protocol, protocol_at FROM runners WHERE id = ? AND removed IS NULL`,
+	if err := q.readRow(`SELECT team, at_once, caps, seen, protocol, protocol_at FROM runners WHERE id = ? AND removed IS NULL`,
 		runnerID).Scan(&team, &atOnce, &caps, &seen, &protocol, &protocolAt); err != nil {
 		return false // a removed runner is refused by the transaction
 	}
@@ -66,7 +66,7 @@ func (q *Queue) takeIdle(runnerID string, lane Lane) bool {
 	kinds, places := laneFilter(lane, turnsAtOnce(atOnce, capsOf(caps)), capsOf(caps))
 	if places >= 0 {
 		var busy int
-		if err := q.rd.QueryRow(busySQL(kinds), runnerID).Scan(&busy); err != nil {
+		if err := q.readRow(busySQL(kinds), runnerID).Scan(&busy); err != nil {
 			return false
 		}
 		if busy >= places {
@@ -75,11 +75,11 @@ func (q *Queue) takeIdle(runnerID string, lane Lane) bool {
 	}
 	if lane != LaneFolders {
 		var due int
-		if err := q.rd.QueryRow(`SELECT COUNT(*) `+putAwaysDue(now), team, runnerID).Scan(&due); err != nil || due > 0 {
+		if err := q.readRow(boundNow(`SELECT COUNT(*) `+putAwaysDue()), team, runnerID, nanos(now)).Scan(&due); err != nil || due > 0 {
 			return false
 		}
 	}
 	var id string
-	err := q.rd.QueryRow(takeSQL(kinds, now), takeArgs(runnerID, team, now)...).Scan(&id)
+	err := q.takeRow(nil, kinds, takeArgs(runnerID, team, now)...).Scan(&id)
 	return err == sql.ErrNoRows
 }

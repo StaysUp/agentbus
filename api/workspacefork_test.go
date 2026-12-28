@@ -26,7 +26,7 @@ func TestCreateWorkspaceFrom(t *testing.T) {
 	if code != http.StatusCreated || json.Unmarshal([]byte(raw), &src) != nil {
 		t.Fatalf("source: %d %s", code, raw)
 	}
-	code, raw = post(`{"folder_ref":"fld_1111111111111111","machine":"` + machine + `","sandbox":false}`)
+	code, raw = post(`{"folder_ref":"fld_1111111111111111","machine":"` + machine + `","mode":"direct"}`)
 	var direct store.Workspace
 	if code != http.StatusCreated || json.Unmarshal([]byte(raw), &direct) != nil {
 		t.Fatalf("direct: %d %s", code, raw)
@@ -63,7 +63,7 @@ func TestCreateWorkspaceFrom(t *testing.T) {
 		"bad checkpoint":      {`{"from":{"workspace":"` + src.ID + `","checkpoint":"../x"}}`, 400},
 		"lock checkpoint":     {`{"from":{"workspace":"` + src.ID + `","checkpoint":"t1.lock"}}`, 400},
 		"no checkpoint":       {`{"from":{"workspace":"` + src.ID + `"}}`, 403}, // only a turn's own copy, now
-		"direct":              {`{"from":{"workspace":"` + src.ID + `","checkpoint":"base"},"sandbox":false}`, 400},
+		"direct":              {`{"from":{"workspace":"` + src.ID + `","checkpoint":"base"},"mode":"direct"}`, 400},
 		"unknown workspace":   {`{"from":{"workspace":"ws_dead0000dead0000","checkpoint":"base"}}`, 404},
 		"direct source":       {`{"from":{"workspace":"` + direct.ID + `","checkpoint":"base"}}`, 400},
 		"another machine":     {`{"from":{"workspace":"` + src.ID + `","checkpoint":"base"},"machine":"con_ffffffffffffffff"}`, 400},

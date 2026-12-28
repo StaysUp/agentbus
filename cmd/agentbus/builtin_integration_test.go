@@ -23,10 +23,7 @@ import (
 func TestRetireNamesTheNewBuildWhileControlStillReadsAway(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(home, builtinDir), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(home, builtinDir, buildFile), []byte("new"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(home, buildFile), []byte("new"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	logPath := filepath.Join(home, "runner.log")

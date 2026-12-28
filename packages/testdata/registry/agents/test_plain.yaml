@@ -1,0 +1,3 @@
+{"package": "test_plain", "kind": "agent", "version": 1, "title": "Test plain",
+ "description": "A package written as JSON, with no inputs.",
+ "spec": {"name": "Test plain", "harness": "codex", "access": "subscription"}}

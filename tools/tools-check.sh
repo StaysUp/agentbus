@@ -1,6 +1,6 @@
 #!/bin/sh
-# tools-check: one real turn of each harness in each mode (Direct, Copy,
-# Sandbox) that reads its own shell and calls AgentBus. Since 0.6.12 an agent
+# tools-check: one real turn of each harness in each mode (Direct,
+# Copy) that reads its own shell and calls AgentBus. Since 0.6.12 an agent
 # reaches AgentBus through tools only: its shell holds no AgentBus address or
 # who-asked variable (AGENTBUS_URL, AGENTBUS_ASKED_BY_*, AGENTBUS_HOME) and no
 # agentbus-api, and its call_api tool reads the API. Its key (AGENTBUS_TOKEN)
@@ -25,9 +25,9 @@
 # from a folder of the turn's own that AgentBus adds to its workspace.
 #
 # Everything goes in one scratch folder: the data folder (its own
-# AGENTBUS_HOME, never yours), the project folder and the logs. The check
+# AGENTBUS_HOME and AGENTBUS_RUNNER_HOME, never yours), the project folder and the logs. The check
 # starts its own agentbus up on a free port, stops it at the end, and calls
-# only the public API. Twelve short turns at most.
+# only the public API. Eight short turns at most.
 set -u
 umask 077
 
@@ -202,7 +202,7 @@ while :; do
   [ "$tries" -lt 200 ] || { echo "tools-check: no free port from $((port - tries)) to $((port - 1))" >&2; exit 1; }
 done
 base="http://127.0.0.1:$port"
-uppid=$(env -u ANTHROPIC_BASE_URL AGENTBUS_HOME="$home" \
+uppid=$(env -u ANTHROPIC_BASE_URL AGENTBUS_HOME="$home" AGENTBUS_RUNNER_HOME="$tmp/data/agentbus-runner" \
   sh -c '"$0" up -listen "$1" > "$2" 2>&1 & echo $!' "$ab" "127.0.0.1:$port" "$tmp/up.log")
 n=0
 while :; do
@@ -341,7 +341,7 @@ for h in claude codex opencode agy; do
       agent "Tools check opencode" opencode openrouter "deepseek/deepseek-v4.1-flash-1017" OPENROUTER_API_KEY ;;
     agy) agent "Tools check agy" agy subscription gemini-4-hydrogen-low ;;
   esac || { say "FAIL $h: saving its agent answered $code: $resp"; failed=yes; continue; }
-  for mode in direct copy sandbox; do
+  for mode in direct copy; do
     check "$h" "$mode"
   done
 done

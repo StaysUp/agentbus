@@ -92,14 +92,14 @@ func TestAgyAPIKeyModelsFromItsOwnListing(t *testing.T) {
 	t.Cleanup(svc.stop)
 	tok := readToken(t, home)
 	path := "/api/v0/harnesses/agy/models?access=api"
-	// No key set in Settings: no run, and why.
-	if code, raw := getAPI(t, svc, tok, path); code != http.StatusOK || !strings.Contains(raw, "set your Gemini API key in Settings") {
+	// No key set: no run, and why.
+	if code, raw := getAPI(t, svc, tok, path); code != http.StatusOK || !strings.Contains(raw, "set your Gemini API key as the secret model/gemini") {
 		t.Fatalf("no key: %d %s", code, raw)
 	}
 	if _, err := os.Stat(out); err == nil {
 		t.Fatal("agy ran with no key set")
 	}
-	if code, _ := sendAPI(t, svc, tok, "PUT", "/api/v0/subscriptions/gemini/key", map[string]any{"key": "AIzaFakeSettingsKey000011112222333344"}); code != http.StatusNoContent {
+	if code, _ := putSecret(t, svc, tok, "model/gemini", "AIzaFakeSettingsKey000011112222333344"); code != http.StatusOK {
 		t.Fatalf("set the key: %d", code)
 	}
 	code, raw := getAPI(t, svc, tok, path)

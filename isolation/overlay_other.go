@@ -3,7 +3,6 @@
 package isolation
 
 import (
-	"context"
 	"errors"
 
 	"github.com/staysup/agentbus/workspace"
@@ -26,9 +25,6 @@ func overlayWhy(string) string { return "overlay is a Linux filesystem" }
 func OverlayWhy(workdir string) string { return overlayWhy(workdir) }
 
 func remount(*Space) error { return errOverlayLinux }
-
-// overlayCleanOld: no overlay is ever made here, so none is cleaned.
-func overlayCleanOld(context.Context, *Space) error { return errOverlayLinux }
 
 // Unmount has nothing to unmount here: no overlay is ever mounted.
 func Unmount(string) (int, error) { return 0, nil }
@@ -60,6 +56,9 @@ func (overlayBackend) UpdateFrom(*Space, string, FolderPaths, bool) (UpdateResul
 	return UpdateResult{}, errOverlayLinux
 }
 func (overlayBackend) Close(*Space) error { return errOverlayLinux }
+
+// Offers nothing: no overlay is made here.
+func (overlayBackend) Offers() Offered { return Offered{} }
 
 // unmountLeft has nothing to unmount where no overlay mounts.
 func unmountLeft(string) error { return nil }

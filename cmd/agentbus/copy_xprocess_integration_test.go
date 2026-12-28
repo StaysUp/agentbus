@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -19,6 +20,8 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/testwait"
+
+	"github.com/staysup/agentbus/isolation"
 )
 
 // copyRunner is a runner process of a test that needs its process: to stop
@@ -35,7 +38,7 @@ func (x *xproc) startCopyRunner(t *testing.T, name, folder string) *copyRunner {
 	t.Helper()
 	home := t.TempDir()
 	signInRunner(t, x.base, x.tok, home, name)
-	env := append(ownEnv(t).Environ(), "AGENTBUS_HOME="+home,
+	env := append(ownEnv(t).Environ(), runnerFolderEnv(home),
 		"PATH="+fakeAgentDir(t)+string(os.PathListSeparator)+ownEnv(t).Getenv("PATH"),
 		"ABTEST_FAKE_AGENT=1", "ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CODEX_HOME="+t.TempDir())
 	env = append(env, x.agentEnv...)
@@ -77,13 +80,16 @@ func (x *xproc) startCopyRunner(t *testing.T, name, folder string) *copyRunner {
 	return rn
 }
 
-// copies is where the runner makes its copies (copyDirs).
+// copies is where the runner makes its copies, in its own folder.
 func (rn *copyRunner) copies() string { return newCopies(rn.home) }
 
-// newCopies is where a runner with data folder home makes new copies.
-func newCopies(home string) string {
-	w, _ := copyDirs(home)
-	return w
+// newCopies is where a runner with its own folder at root makes copies, by
+// the real path the runner uses (realRunnerFolder).
+func newCopies(root string) string {
+	if real, err := filepath.EvalSymlinks(root); err == nil {
+		root = real
+	}
+	return copiesIn(workOf(root))
 }
 
 // turnState is a turn's state on control.
@@ -144,6 +150,8 @@ func TestXProcStopWhileTheCopyIsMade(t *testing.T) {
 				"AGENTBUS_TEST_HOLD_COPY=1")
 			rn := x.startCopyRunner(t, "far", folder)
 			f := x.folders()[0]
+			// A copy held under way, and seen from here: one made file by file.
+			needsCopy(t, f, "a copy made file by file, which a stop can cut short", func(o isolation.Offered) bool { return o.FileByFile })
 			code, turn := x.startTurnX(map[string]any{"folder_ref": f.Ref, "machine": f.Machine, "agent": "claude", "prompt": "edit"})
 			if code/100 != 2 {
 				t.Fatalf("turn: %d %+v", code, turn)
@@ -166,6 +174,24 @@ func TestXProcStopWhileTheCopyIsMade(t *testing.T) {
 			// did not stop a copy being made.
 			if n, all := entriesIn(copyDir), entriesIn(folder)-1; n >= all {
 				t.Fatalf("the copy was made whole (%d of %d entries) before the stop", n, all)
+			}
+			// While its copy is made the turn reads working and has no
+			// turn.started: turn.taken is what tells a client that follows
+			// the stream.
+			heard := x.follow()
+			waitFor(t, "the stream to say a runner took the turn", func() bool {
+				return slices.ContainsFunc(heard(), func(e event.Event) bool { return e.Kind == event.TurnTaken && e.Turn == turn.Turn })
+			})
+			if s := x.turnState(turn.Turn); s != "working" {
+				t.Fatalf("the turn whose copy is made reads %q, want working", s)
+			}
+			for _, e := range heard() {
+				if e.Turn == turn.Turn && e.Kind == event.TurnStarted {
+					t.Fatal("turn.started while the copy is made")
+				}
+				if e.Turn == turn.Turn && e.Kind == event.TurnTaken && (e.Runner != f.Machine || e.JobSession != turn.Session || e.Session != "") {
+					t.Fatalf("turn.taken: runner %q job_session %q session %q", e.Runner, e.JobSession, e.Session)
+				}
 			}
 			switch how {
 			case "stop":

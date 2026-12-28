@@ -53,7 +53,6 @@ func TestReplayedClaudeTurn(t *testing.T) {
 	}))
 	t.Cleanup(upstream.Close)
 	home := t.TempDir()
-	oldToolDefaults(t, home)
 	svc := runServiceWith(t, home, nil, 0, upstream.URL, false)
 	tok := readToken(t, home)
 
@@ -75,7 +74,7 @@ func TestReplayedClaudeTurn(t *testing.T) {
 	}
 	waitClosedN(t, svc, id, 2)
 	r := readReport(t, report)
-	if got := argsOf(t, r.Args, id); got != "--settings SETTINGS -p --output-format json --append-system-prompt HINT --allowedTools EDIT,Bash,mcp__NAME --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage -- which word?" {
+	if got := argsOf(t, r.Args, id); got != "--settings SETTINGS -p --output-format json --append-system-prompt HINT --allowedTools EDIT,Bash,mcp__agentbus --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop -- which word?" {
 		t.Errorf("args %q, want a fresh claude with no --resume", got)
 	}
 	recs, err := svc.store.After(0, store.Filter{Session: id, Only: true}, 1000)
@@ -164,8 +163,6 @@ const opencodeStreamedReply = "data: {\"id\":\"gen-1\",\"object\":\"chat.complet
 // the first reply rebuilt from the stream.
 func TestReplayedOpencodeTurn(t *testing.T) {
 	t.Parallel()
-	const keyValue = "test-key-value-replay-oc"
-	ownEnv(t).Setenv("AB_TEST_OR_KEY", keyValue)
 	var mu sync.Mutex
 	var bodies []string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -181,7 +178,7 @@ func TestReplayedOpencodeTurn(t *testing.T) {
 	svc := openRouterServiceReplay(t, home, upstream.URL+"/api")
 	tok := readToken(t, home)
 
-	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "GLM", "harness": "opencode",
+	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "GLM", "harness": "opencode",
 		"access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)
@@ -248,7 +245,6 @@ func TestReplayedOpencodeTurn(t *testing.T) {
 func TestReplayFallsBackToResumeForOldSessions(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
-	oldToolDefaults(t, home)
 	svc := runServiceWith(t, home, nil, 0, "http://127.0.0.1:1", false)
 	tok := readToken(t, home)
 	id, _ := startRunDirect(t, svc, tok, "claude", claudeResultA)
@@ -259,7 +255,7 @@ func TestReplayFallsBackToResumeForOldSessions(t *testing.T) {
 		t.Fatalf("%d %s, want 202 by resume", code, raw)
 	}
 	waitClosedN(t, svc, id, 2)
-	if got := argsOf(t, readReport(t, report).Args, id); got != "--settings SETTINGS -p --output-format json --append-system-prompt HINT --resume "+idA+" --allowedTools EDIT,Bash,mcp__NAME --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage -- next" {
+	if got := argsOf(t, readReport(t, report).Args, id); got != "--settings SETTINGS -p --output-format json --append-system-prompt HINT --resume "+idA+" --allowedTools EDIT,Bash,mcp__agentbus --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop -- next" {
 		t.Errorf("args %q, want --resume", got)
 	}
 	if c, from := continuityOf(t, svc, id, out["turn"].(string)); c != "resume" || from != "" {

@@ -59,7 +59,10 @@ func TestRunnerWallsWithSocketsClosed(t *testing.T) {
 			t.Errorf("closed %v: the turn's wall has network %v", closed, lines[0].Settings.Network)
 		}
 		var logged strings.Builder
+		// The runner says it in its own log, in its state folder.
 		names, _ := filepath.Glob(filepath.Join(home, "logs", "*.log"))
+		more, _ := filepath.Glob(filepath.Join(upRunnerState(home), "logs", "*.log"))
+		names = append(names, more...)
 		for _, n := range names {
 			b, _ := os.ReadFile(n)
 			logged.Write(b)

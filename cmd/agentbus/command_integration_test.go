@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -20,7 +19,6 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/queue"
-	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -74,7 +72,7 @@ func newCommandEnvOf(t *testing.T, slow time.Duration, program string, pass func
 	t.Cleanup(server.stop)
 	tok := readToken(t, serverHome)
 	folder := t.TempDir()
-	fr, err := folders.Open(filepath.Join(runnerHome, "folders.json"))
+	fr, err := runnerFolders(runnerHome)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +103,7 @@ func newCommandEnvOf(t *testing.T, slow time.Duration, program string, pass func
 		controlURL = px.URL
 	}
 	signInRunner(t, controlURL, tok, runnerHome, "far")
-	r, err := startT(t, config{mode: modeRunner, listen: "127.0.0.1:0", home: runnerHome, upstream: mustURL("http://127.0.0.1:1"),
+	r, err := startT(t, config{mode: modeRunner, listen: "127.0.0.1:0", home: stateOf(runnerHome), work: workOf(runnerHome), upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, lookPath: func(string) (string, error) { return program, nil }, noReplay: true,
 		server: controlURL, runnerName: "far", folders: []string{folder}})
 	if err != nil {
@@ -119,7 +117,7 @@ func newCommandEnvOf(t *testing.T, slow time.Duration, program string, pass func
 		if !t.Failed() {
 			return
 		}
-		for _, l := range []string{filepath.Join(runnerHome, "logs", "service.log"), filepath.Join(serverHome, "logs", "service.log")} {
+		for _, l := range []string{filepath.Join(stateOf(runnerHome), "logs", "service.log"), filepath.Join(serverHome, "logs", "service.log")} {
 			if b, err := os.ReadFile(l); err == nil {
 				t.Logf("%s:\n%s", l, b)
 			}
@@ -235,7 +233,7 @@ func TestRunCommandEndsTheTurnAndWakesTheSession(t *testing.T) {
 	t.Parallel()
 	e := newCommandEnv(t)
 	out := askCommand(t, `echo first-line; echo to-stderr >&2; echo made > made-by-command.txt; exit 3`)
-	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "sandbox": false})
+	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "mode": "direct"})
 	code, asking := startTurn(t, e.server, e.tok, map[string]any{"session": sess, "agent": "claude", "prompt": "run it"})
 	if code != 202 {
 		t.Fatalf("POST /api/v0/turns: %d", code)
@@ -264,7 +262,7 @@ func TestRunCommandEndsTheTurnAndWakesTheSession(t *testing.T) {
 	if d.Session != sess || d.State != queue.Finished {
 		t.Fatalf("the delivered turn: session %s, %s %s", d.Session, d.State, d.Result)
 	}
-	for _, want := range []string{"[AgentBus]", "Command: echo first-line", "Id: " + id, "State: failed (exit)", "Exit code: 3", "first-line", "to-stderr"} {
+	for _, want := range []string{"[AgentBus notice: command result, from AgentBus]\n\nCommand: echo first-line", "Id: " + id, "State: failed (exit)", "Exit code: 3", "first-line", "to-stderr"} {
 		if !strings.Contains(d.Spec.Prompt, want) {
 			t.Errorf("the delivered prompt lacks %q:\n%s", want, d.Spec.Prompt)
 		}
@@ -277,7 +275,7 @@ func TestRunCommandStopped(t *testing.T) {
 	t.Parallel()
 	e := newCommandEnv(t)
 	out := askCommand(t, `echo started; sleep 100000`) // only the stop ends it
-	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "sandbox": false})
+	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "mode": "direct"})
 	code, asking := startTurn(t, e.server, e.tok, map[string]any{"session": sess, "agent": "claude", "prompt": "run it"})
 	if code != 202 {
 		t.Fatalf("POST /api/v0/turns: %d", code)
@@ -320,7 +318,7 @@ func TestRunCommandRunsBesideItsTurn(t *testing.T) {
 	out := askCommand(t, `echo running > `+filepath.Join(dir, "ran")+`; while [ ! -f `+release+` ]; do sleep 0.05; done; echo released`)
 	// The asking turn calls run_command, then keeps running until hold exists.
 	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", hold)
-	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "sandbox": false})
+	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "mode": "direct"})
 	code, asking := startTurn(t, e.server, e.tok, map[string]any{"session": sess, "agent": "claude", "prompt": "run it"})
 	if code != 202 {
 		t.Fatalf("POST /api/v0/turns: %d", code)
@@ -364,8 +362,7 @@ func TestRunCommandRunsBesideItsTurn(t *testing.T) {
 
 // A command handed to AgentBus never gets more than the asking turn itself
 // may do, through the API and through the tool alike (review P1, 2026-11-27,
-// Codex's reproduction: with edits forbidden codex ran read-only, and the
-// command was accepted). The runner decides at the turn's launch, from the
+// Codex's reproduction). The runner decides at the turn's launch, from the
 // limits its harness started with, and control refuses by that record.
 //
 // The runner reaches control over a slow link, so its live record comes after
@@ -375,28 +372,11 @@ func TestRunCommandRunsBesideItsTurn(t *testing.T) {
 func TestRunCommandNeverGetsMoreThanItsTurn(t *testing.T) {
 	t.Parallel()
 	e := newCommandEnvVia(t, 700*time.Millisecond)
-	setEdit := func(allowed bool) {
-		t.Helper()
-		p, _, err := e.server.sdb.Policy()
-		if err != nil {
-			t.Fatal(err)
-		}
-		p.Allow = slices.DeleteFunc(p.Allow, func(r string) bool { return r == "tool:edit" })
-		p.Forbid = slices.DeleteFunc(p.Forbid, func(r string) bool { return r == "tool:edit" })
-		if allowed {
-			p.Allow = append(p.Allow, "tool:edit")
-		} else {
-			p.Forbid = append(p.Forbid, "tool:edit")
-		}
-		if _, _, err := e.server.sdb.SetPolicy(p, settings.Any); err != nil {
-			t.Fatal(err)
-		}
-	}
 	line := `echo x > written-by-command.txt`
 	// try runs a turn of agent that hands line to AgentBus, over HTTP (as
 	// call_api: a turn of the agent shell in a new session of its
 	// workspace) or over MCP (the run_command tool), and returns the answer.
-	// mode is its workspace's: direct, copy or sandbox.
+	// mode is its workspace's: direct or copy.
 	mode := "direct"
 	tries := 0
 	try := func(agent string, mcp bool) string {
@@ -452,17 +432,8 @@ func TestRunCommandNeverGetsMoreThanItsTurn(t *testing.T) {
 			t.Errorf("%s: %s, want a refusal saying %q", name, got, want)
 		}
 	}
-	// Rules apply only in Sandbox, so a turn kept from editing is a Sandbox
-	// one. (Codex refuses such a turn at its start: in the wall it cannot
-	// keep edits off, harness.codexWalledNoEdit.)
-	setEdit(false)
-	mode = "sandbox"
-	refused("claude read-only over HTTP", try("claude", false), "may not edit")
-	refused("claude read-only over MCP", try("claude", true), "may not edit")
-	mode = "direct"
-	// Edits allowed: codex in a Direct folder still runs its shell in its
-	// own sandbox, and the command would leave it.
-	setEdit(true)
+	// Codex in a Direct folder runs its shell in its own sandbox, and the
+	// command would leave it.
 	refused("codex over HTTP", try("codex", false), "own sandbox")
 	refused("codex over MCP", try("codex", true), "own sandbox")
 	list, err := e.server.queue.List(queue.DefaultTeam, queue.Filter{Kind: queue.KindTurn}, 200)
@@ -481,20 +452,21 @@ func TestRunCommandNeverGetsMoreThanItsTurn(t *testing.T) {
 	if got := try("claude", false); !strings.HasPrefix(got, "202 ") {
 		t.Fatalf("claude in a direct folder that may edit: %s, want 202", got)
 	}
-	// A Copy turn runs in the wall, with the vendor's own sandbox off and no
-	// command rules. Its run_command is a shell turn in a copy, walled too, so
-	// codex's is taken, and a forbid rule on its line does not refuse it. A
-	// Sandbox turn's line is still decided by the rule.
-	p, _, err := e.server.sdb.Policy()
-	if err != nil {
-		t.Fatal(err)
+	// No rule reads the line: one named only at run time, and one that would
+	// push, are taken from a Direct and a Copy turn alike.
+	named := line
+	mode = "direct"
+	for _, l := range []string{`$NOWHERE/tool version`, "git push --force"} {
+		line = l
+		if got := try("claude", false); !strings.HasPrefix(got, "202 ") {
+			t.Errorf("claude in a direct folder, %s: %s, want 202", l, got)
+		}
 	}
-	p.Forbid = append(p.Forbid, "echo")
-	if _, _, err := e.server.sdb.SetPolicy(p, settings.Any); err != nil {
-		t.Fatal(err)
+	mode = "copy"
+	if got := try("claude", true); !strings.Contains(got, `\"state\":\"submitted\"`) {
+		t.Errorf("claude in a copy, %s: %s, want its shell turn queued", line, got)
 	}
-	mode = "sandbox"
-	refused("claude sandbox, a forbidden line", try("claude", true), "refused by the rule")
+	line = named
 	// The shell turns so far (the Direct turn's, over HTTP) are not walled;
 	// only those the Copy turns make below are counted.
 	direct := map[string]bool{}
@@ -573,7 +545,7 @@ func TestARunControlSawStartEndsThere(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newCommandEnvOf(t, 0, c.program, c.pass)
-			sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "sandbox": false})
+			sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "mode": "direct"})
 			code, j := startTurn(t, e.server, e.tok, map[string]any{"session": sess, "agent": "claude", "prompt": "hi"})
 			if code != 202 {
 				t.Fatalf("POST /api/v0/turns: %d", code)
@@ -611,7 +583,7 @@ func TestARunControlSawStartEndsThere(t *testing.T) {
 func TestShellTurnNeedsANewSession(t *testing.T) {
 	t.Parallel()
 	e := newCommandEnv(t)
-	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "sandbox": false})
+	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "mode": "direct"})
 	out := filepath.Join(t.TempDir(), "post-out")
 	ownEnv(t).Setenv("ABTEST_FAKE_POST", `/api/v0/turns {"session":"`+sess+`","agent":"shell","prompt":"echo hi"}`)
 	ownEnv(t).Setenv("ABTEST_FAKE_POST_OUT", out)
@@ -639,7 +611,7 @@ func TestRunCommandRetriedAnswersTheSameCommand(t *testing.T) {
 	out := askCommand(t, `echo once >> ran.txt`)
 	again := filepath.Join(t.TempDir(), "mcp-again")
 	ownEnv(t).Setenv("ABTEST_FAKE_MCP_AGAIN_OUT", again)
-	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "sandbox": false})
+	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "mode": "direct"})
 	code, asking := startTurn(t, e.server, e.tok, map[string]any{"session": sess, "agent": "claude", "prompt": "run it"})
 	if code != 202 {
 		t.Fatalf("POST /api/v0/turns: %d", code)

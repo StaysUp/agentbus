@@ -71,7 +71,7 @@ func (a *API) turnProcesses(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	job, err := a.cfg.Queue.AskProcessesBy(queue.DefaultTeam, machine, id, callerOf(r).actor())
 	switch {
-	case writeRevoked(w, err):
+	case a.writeKeyEnded(w, r, err):
 		return
 	case errors.Is(err, queue.ErrFull):
 		writeError(w, http.StatusTooManyRequests, "too many jobs are waiting; wait for some to end and retry")
@@ -85,14 +85,12 @@ func (a *API) turnProcesses(w http.ResponseWriter, r *http.Request, id string) {
 		_, _ = a.cfg.Queue.Cancel(queue.DefaultTeam, job.ID)
 		_ = a.cfg.Queue.DropProcesses(queue.DefaultTeam, job.ID)
 	}()
-	// The home job's wait: up to queue.FolderWait, or until the caller goes.
+	// The home job's wait: up to the queue's folder limit, or until the caller goes.
 	done, err := a.awaitHome(r, job)
 	if err != nil || done.Ended == nil {
 		switch {
 		case r.Context().Err() != nil:
-			if a.revoked(r) {
-				writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
-			}
+			// The caller went away; there is nothing to answer.
 		case err != nil:
 			a.internal(w)
 		default:

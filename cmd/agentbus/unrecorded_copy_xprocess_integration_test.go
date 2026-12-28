@@ -13,6 +13,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -40,6 +41,7 @@ type unrecordedProcess struct {
 	cmd  *exec.Cmd
 	done chan struct{}
 	once sync.Once
+	said string // the ready line's last capture: control's address
 }
 
 func (p *unrecordedProcess) stop() {
@@ -92,7 +94,7 @@ func newUnrecordedCopy(t *testing.T, putAway bool) *unrecordedCopy {
 		fake = fakeAgentDir(t, "claude")
 	}
 	s := &unrecordedCopy{t: t, folder: t.TempDir(), runnerHome: t.TempDir(),
-		fake: fake, upstream: upstream.URL, addr: freeAddr(t), shellOut: filepath.Join(t.TempDir(), "shell"), external: external}
+		fake: fake, upstream: upstream.URL, shellOut: filepath.Join(t.TempDir(), "shell"), external: external}
 	s.folder, err = filepath.EvalSymlinks(s.folder)
 	if err != nil {
 		t.Fatal(err)
@@ -105,7 +107,7 @@ func newUnrecordedCopy(t *testing.T, putAway bool) *unrecordedCopy {
 	if putAway {
 		minutes = 1
 	}
-	unrecordedWrite(t, s.x.serverHome, "permissions.toml", fmt.Sprintf("[workspaces]\nput_away_after_minutes = %d\n", minutes))
+	seedPolicy(t, s.x.serverHome, fmt.Sprintf(`{"workspaces.put_away_after_minutes":%d}`, minutes))
 	steps := map[string][]map[string]any{
 		"t1":          {{"write": "a.txt=ours\n"}},
 		"t2":          {{"write": "b.txt=t2 work\n"}, {"sh": "chmod 0 data", "out": s.shellOut}},
@@ -123,22 +125,7 @@ func newUnrecordedCopy(t *testing.T, putAway bool) *unrecordedCopy {
 	}
 	s.x.setAgentEnv("AGENTBUS_TEST_UPSTREAM="+upstream.URL, "ABTEST_FAKE_STEPS="+string(raw))
 	s.startServer(0)
-	code, raw := s.x.do("PUT", "/api/v0/settings/permissions", map[string]any{
-		"workspaces": map[string]any{"put_away_after_minutes": minutes},
-	})
-	if code != http.StatusOK {
-		t.Fatalf("select full Copy: %d %s", code, raw)
-	}
-	code, raw = s.x.get("/api/v0/settings/permissions")
-	var policy struct {
-		Workspaces struct {
-			Minutes int `json:"put_away_after_minutes"`
-		} `json:"workspaces"`
-	}
-	if code != http.StatusOK || json.Unmarshal(raw, &policy) != nil || policy.Workspaces.Minutes != minutes {
-		t.Fatalf("Copy/put-away settings: %d %s", code, raw)
-	}
-	s.evidence("settings", policy)
+	s.evidence("settings", map[string]any{"put_away_after_minutes": minutes})
 	signInRunner(t, s.x.base, s.x.tok, s.runnerHome, "far")
 	s.startRunner()
 	s.ref = s.x.folders()[0]
@@ -166,15 +153,15 @@ func (s *unrecordedCopy) spawn(tag string, args, env []string, ready *regexp.Reg
 		s.t.Fatal(err)
 	}
 	p := &unrecordedProcess{cmd: cmd, done: make(chan struct{})}
-	got := make(chan struct{}, 1)
+	got := make(chan string, 1)
 	go func() {
 		sc := bufio.NewScanner(stderr)
 		sc.Buffer(make([]byte, 64<<10), 1<<20)
 		for sc.Scan() {
 			s.t.Logf("[%s] %s", tag, sc.Text())
-			if ready.MatchString(sc.Text()) {
+			if m := ready.FindStringSubmatch(sc.Text()); m != nil {
 				select {
-				case got <- struct{}{}:
+				case got <- m[len(m)-1]:
 				default:
 				}
 			}
@@ -184,7 +171,7 @@ func (s *unrecordedCopy) spawn(tag string, args, env []string, ready *regexp.Reg
 	}()
 	s.t.Cleanup(p.stop)
 	select {
-	case <-got:
+	case p.said = <-got:
 	case <-p.done:
 		s.t.Fatalf("%s exited before ready", tag)
 	}
@@ -196,18 +183,25 @@ func (s *unrecordedCopy) startServer(skewMS int) {
 	if skewMS > 0 {
 		env = append(env, fmt.Sprintf("AGENTBUS_TEST_CLOCK_SKEW_MS=%d", skewMS))
 	}
-	s.server = s.spawn("unrecorded-control", []string{"server", "-listen", s.addr}, env, reListening)
+	// The first start listens on a port the kernel picks; a restart listens
+	// where the first did, where its runner looks for control.
+	s.server = s.spawn("unrecorded-control", []string{"server", "-listen", cmp.Or(s.addr, anyPort)}, env, reListening)
+	addr := s.server.said // reListening's capture: where it listens
+	if s.addr != "" && addr != s.addr {
+		s.t.Fatalf("control listens on %s after its restart, want %s", addr, s.addr)
+	}
+	s.addr = addr
 	s.x.base, s.x.tok = "http://"+s.addr, readToken(s.t, s.x.serverHome)
 }
 
 func (s *unrecordedCopy) startRunner() {
-	logPath := filepath.Join(s.runnerHome, "logs", "service.log")
+	logPath := filepath.Join(stateOf(s.runnerHome), "logs", "service.log")
 	before, err := os.ReadFile(logPath)
 	if err != nil && !os.IsNotExist(err) {
 		s.t.Fatal(err)
 	}
-	env := append(os.Environ(), "AGENTBUS_HOME="+s.runnerHome,
-		"PATH="+s.fake+string(os.PathListSeparator)+os.Getenv("PATH"),
+	env := append(ownEnv(s.t).Environ(), runnerFolderEnv(s.runnerHome),
+		"PATH="+s.fake+string(os.PathListSeparator)+ownEnv(s.t).Getenv("PATH"),
 		"ABTEST_FAKE_AGENT=1", "ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CODEX_HOME="+s.t.TempDir(),
 		// Full Copy has the unreadable-directory failure and supports resetting
 		// the copy. An overlay runner can read the directory and cannot reset it.

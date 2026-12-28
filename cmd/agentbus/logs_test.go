@@ -29,8 +29,8 @@ func waitLog(t *testing.T, home string, want ...string) string {
 		if err != nil {
 			return false
 		}
-		// up's built-in runner, a process of its own, writes runner.log.
-		r, _ := os.ReadFile(filepath.Join(home, "logs", "runner.log"))
+		// up's built-in runner writes runner.log, in its own folder.
+		r, _ := os.ReadFile(filepath.Join(upRunnerState(home), "logs", "runner.log"))
 		s = string(b) + string(r)
 		for _, w := range want {
 			if !strings.Contains(s, w) {
@@ -57,9 +57,13 @@ func TestServiceLogRotatesBySize(t *testing.T) {
 	for i := 0; i < 100; i++ {
 		rawGet(t, svc.addr, "/nowhere", "")
 	}
+	// A rotation renames service.log, then opens a new one under the log's
+	// lock. A read that lands between the two finds no service.log, so wait
+	// for both files (seen on CI, ubuntu, 2026-12-18).
 	waitFor(t, "a rotated log", func() bool {
 		_, err := os.Stat(filepath.Join(home, "logs", "service.log.1"))
-		return err == nil
+		_, err2 := os.Stat(filepath.Join(home, "logs", "service.log"))
+		return err == nil && err2 == nil
 	})
 	for _, name := range []string{"service.log", "service.log.1"} {
 		p := filepath.Join(home, "logs", name)

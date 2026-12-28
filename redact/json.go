@@ -3,6 +3,7 @@ package redact
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 )
 
 // A JSONRule says which strings of a JSON document are matched. Nil matches
@@ -21,8 +22,14 @@ type JSONRule struct {
 
 // walkStrings is b, JSON, with each string the rule matches passed through
 // f as its decoded text. A string f changes is encoded again; every other
-// byte is kept as it was, so a number, a key, white space and escapes stay as
-// they were. b that is not valid JSON is matched as plain text, whole.
+// byte is kept as it was, so a key, white space and escapes stay as they
+// were. A number is passed through f as its text too, but only where any
+// JSON goes (a nil rule, or under a Free key), never in AgentBus's own
+// fields: an all-digit cookie a tool echoes as a number is a credential
+// too. A number f changes becomes a JSON string of what f made of it
+// ("[hidden]"), so the document stays valid; a reader that wants a number
+// there gets a string. b that is not valid JSON is matched as plain text,
+// whole.
 func walkStrings(b []byte, rule *JSONRule, f func(string) string) []byte {
 	if !json.Valid(b) {
 		return []byte(f(string(b)))
@@ -88,11 +95,42 @@ func walkStrings(b []byte, rule *JSONRule, f func(string) string) []byte {
 			stack = stack[:len(stack)-1]
 		case ',':
 			expectKey = len(stack) > 0 && stack[len(stack)-1].object
+		default:
+			if c == '-' || '0' <= c && c <= '9' {
+				j := i + 1
+				for j < len(b) && strings.IndexByte("+-.eE0123456789", b[j]) >= 0 {
+					j++
+				}
+				num := b[i:j]
+				anyJSON := free
+				if top := len(stack) - 1; top >= 0 {
+					l := stack[top]
+					anyJSON = !l.own && !(l.object && l.ownVal) &&
+						(l.free || (l.object && rule != nil && rule.Free[l.key]))
+				}
+				if anyJSON {
+					out = appendNumber(out, num, f)
+				} else {
+					out = append(out, num...)
+				}
+				i = j
+				continue
+			}
 		}
 		out = append(out, c)
 		i++
 	}
 	return out
+}
+
+// appendNumber appends num, a JSON number, or f of its text as a JSON string
+// when f changes it.
+func appendNumber(out, num []byte, f func(string) string) []byte {
+	s := string(num)
+	if r := f(s); r != s {
+		return appendString(out, nil, s, func(string) string { return r })
+	}
+	return append(out, num...)
 }
 
 // appendString appends tok, a JSON string whose text is s, or f(s) encoded

@@ -19,11 +19,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -33,15 +33,16 @@ import (
 	"github.com/staysup/agentbus/testchild"
 )
 
-// pinStandIn is claude for these tests. A turn appends its prompt to a.txt,
-// adds new.txt when it is missing and removes it when it is there, and
-// prints the result line claude prints.
+// pinStandIn is claude for these tests. A turn appends its prompt, which
+// claude reads on stdin (harness.StdinPrompter), to a.txt, adds new.txt when
+// it is missing and removes it when it is there, and prints the result line
+// claude prints.
 const pinStandIn = `#!/bin/sh
 case "$1" in
 --version) echo "0.0.0 (agentbus test stand-in)"; exit 0 ;;
 auth) exit 0 ;;
 esac
-for a; do last=$a; done
+last=$(cat)
 if [ "$last" = restore ]; then
 	printf 'one\n' > a.txt
 else
@@ -55,23 +56,25 @@ echo '{"type":"result","subtype":"success","result":"done","session_id":"pin-'$$
 func built(t *testing.T) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "agentbus")
-	cmd := exec.Command("go", "build", "-o", bin, ".")
+	// The test build: no runner it starts uses the machine's real root of
+	// turns' temp folders (engine.TurnTempRootVar, ownEnv).
+	cmd := exec.Command("go", "build", "-tags", "agentbustest", "-o", bin, ".")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
 	return bin
 }
 
-// freeAddr is a loopback address with a port no one listens on.
-func freeAddr(t *testing.T) string {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	return ln.Addr().String()
-}
+// anyPort is the address a test's service listens on: loopback, with a
+// port the kernel picks when the service binds. The service says which in
+// its listening line, which the test reads (waitService, startUp). A port a
+// test reserved and then released could be taken by another test before the
+// service bound it (testwait.TestNoPortReservation).
+const anyPort = "127.0.0.1:0"
+
+// reListened is a service's listening line in its log file. The comma after
+// the address is there only once the line is written whole.
+var reListened = regexp.MustCompile(`listening on http://([^,\s]+),`)
 
 // proc is one agentbus process of a test.
 type proc struct {
@@ -99,12 +102,21 @@ func startProc(t *testing.T, bin, home, standInDir string, args ...string) *proc
 	for _, kv := range ownEnv(t).Environ() {
 		k, _, _ := strings.Cut(kv, "=")
 		switch k {
-		case "PATH", "AGENTBUS_HOME", "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL":
+		case "PATH", "AGENTBUS_HOME", runnerHomeEnv, "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL":
 			continue
 		}
 		env = append(env, kv)
 	}
-	p.cmd.Env = append(env, "PATH="+standInDir+string(os.PathListSeparator)+ownEnv(t).Getenv("PATH"), "AGENTBUS_HOME="+home)
+	// home is control's data folder for up and server, the runner's own
+	// folder for a runner. up's runner gets one beside up's data folder.
+	folder := "AGENTBUS_HOME=" + home
+	switch args[0] {
+	case modeRunner:
+		folder = runnerFolderEnv(home)
+	case "up":
+		env = append(env, runnerFolderEnv(runnerHomeOf(t, home)))
+	}
+	p.cmd.Env = append(env, "PATH="+standInDir+string(os.PathListSeparator)+ownEnv(t).Getenv("PATH"), folder)
 	// A process group of its own, and its stacks in the log when the test
 	// fails or the run nears its -timeout (testchild).
 	testchild.Prepare(p.cmd)
@@ -143,16 +155,25 @@ type client struct {
 	ws map[string]string
 }
 
-// waitService waits for the service at addr with data folder home to answer.
-func waitService(t *testing.T, p *proc, addr, home string) *client {
+// waitService waits for the service p, with data folder home, to say where
+// it listens and to answer there.
+func waitService(t *testing.T, p *proc, home string) *client {
 	t.Helper()
-	c := &client{t: t, base: "http://" + addr}
+	c := &client{t: t}
 	waitFor(t, "the service to answer", func() bool {
 		select {
 		case <-p.done:
 			b, _ := os.ReadFile(p.log)
 			t.Fatalf("the service ended at start:\n%s", b)
 		default:
+		}
+		if c.base == "" {
+			b, _ := os.ReadFile(p.log)
+			m := reListened.FindSubmatch(b)
+			if m == nil {
+				return false
+			}
+			c.base = "http://" + string(m[1])
 		}
 		tok, err := mainTokenOf(home)
 		if err != nil {
@@ -193,15 +214,15 @@ type started struct {
 }
 
 // newWorkspaceSession creates a workspace from body's folder/folder_ref/machine
-// and sandbox mode (isolate), and a session in it, returning the session id:
+// and mode (isolate: copy or direct), and a session in it, returning the session id:
 // the first two of the three calls a turn now needs.
 func (c *client) newWorkspaceSession(body map[string]any) string {
 	c.t.Helper()
-	wsBody := map[string]any{"sandbox": true}
+	wsBody := map[string]any{"mode": "copy"}
 	if v, ok := body["isolate"].(bool); ok {
-		wsBody["sandbox"] = v
+		wsBody["mode"] = modeWord(v)
 	}
-	for from, to := range map[string]string{"folder": "folder", "folder_ref": "folder_ref", "machine": "machine", "connector": "machine"} {
+	for from, to := range map[string]string{"folder": "folder", "folder_ref": "folder_ref", "machine": "machine"} {
 		if v, ok := body[from]; ok {
 			wsBody[to] = v
 		}
@@ -503,9 +524,9 @@ func standInDir(t *testing.T) string {
 func TestOneMachineFilesPinned(t *testing.T) {
 	t.Parallel()
 	bin, bins := built(t), standInDir(t)
-	home, addr := t.TempDir(), freeAddr(t)
-	p := startProc(t, bin, home, bins, "up", "-listen", addr, "-replay=false")
-	c := waitService(t, p, addr, home)
+	home := t.TempDir()
+	p := startProc(t, bin, home, bins, "up", "-listen", anyPort, "-replay=false")
+	c := waitService(t, p, home)
 	folder := personFolder(t)
 	filesFlow(t, c, folder, map[string]any{"folder": folder})
 	other := personFolder(t)
@@ -521,9 +542,9 @@ func TestOneMachineFilesPinned(t *testing.T) {
 func TestSessionRunsOnItsFolderMachine(t *testing.T) {
 	t.Parallel()
 	bin, bins := built(t), standInDir(t)
-	serverHome, addr := t.TempDir(), freeAddr(t)
-	sp := startProc(t, bin, serverHome, bins, "server", "-listen", addr, "-replay=false")
-	c := waitService(t, sp, addr, serverHome)
+	serverHome := t.TempDir()
+	sp := startProc(t, bin, serverHome, bins, "server", "-listen", anyPort, "-replay=false")
+	c := waitService(t, sp, serverHome)
 	folder := personFolder(t)
 	homeA, homeB := t.TempDir(), t.TempDir()
 	signInRunner(t, c.base, c.token, homeA, "a")
@@ -557,18 +578,18 @@ func TestSessionRunsOnItsFolderMachine(t *testing.T) {
 			t.Fatalf("runners: %+v, want one row per machine, a on %s", rl.Runners, machineA)
 		}
 	}
-	filesFlow(t, c, folder, map[string]any{"folder_ref": ref, "connector": machineA, "isolate": true})
+	filesFlow(t, c, folder, map[string]any{"folder_ref": ref, "machine": machineA, "isolate": true})
 	// The same folder again, now as filesFlow left it.
 	if err := os.WriteFile(filepath.Join(folder, "a.txt"), []byte("one\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	restoreFlow(t, c, folder, map[string]any{"folder_ref": ref, "connector": machineA, "isolate": true})
+	restoreFlow(t, c, folder, map[string]any{"folder_ref": ref, "machine": machineA, "isolate": true})
 	// The copies were made on A, from the folder; B made none and holds no
 	// session's home.
 	if n := countFiles(t, newCopies(homeA)); n == 0 {
 		t.Errorf("no copy on machine A")
 	}
-	for _, dir := range []string{newCopies(homeB), homesOf(homeB), filepath.Join(homeB, cacheDir)} {
+	for _, dir := range []string{newCopies(homeB), sessionHomesIn(workOf(homeB)), filepath.Join(stateOf(homeB), cacheDir)} {
 		if n := countFiles(t, dir); n != 0 {
 			t.Errorf("machine B holds %d files in %s", n, dir)
 		}

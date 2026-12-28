@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/staysup/agentbus/clock"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/store"
 )
@@ -63,7 +64,7 @@ func (r *Runner) held(ctx context.Context, session, turn string, h store.TurnHol
 		// wants 0, which a reply with no count (an empty one, or a control
 		// from before checked) also reads as (CodeRabbit on this change).
 		var reply heldReply
-		status, err := callErr(ctx, r.short, r.cfg.Queue+"/api/v0/runner/record/held", r.token, a, &reply, nil)
+		status, err := callErr(ctx, r.client(), r.cfg.Queue+"/api/v0/runner/record/held", r.token, a, &reply, nil)
 		if err == nil && status == http.StatusOK && (reply.Checked == nil || *reply.Checked != len(a.Events)+len(a.Calls)+len(a.Replies)) {
 			err = errReplyUnread
 		}
@@ -159,7 +160,7 @@ func (r *Runner) trim(ctx context.Context) {
 	// What an older runner left is due a sweep whatever this trim removes:
 	// a trim or a sweep that fails leaves it due, and reclaim tries again.
 	r.removals.Add(1)
-	began := time.Now()
+	began := clock.Now()
 	before, err := st.Count()
 	if err != nil {
 		r.cfg.Logf("history.trim failed=%q", "the store could not be read")
@@ -203,7 +204,7 @@ func (r *Runner) trim(ctx context.Context) {
 	after, _ := st.Count()
 	r.cfg.Logf("history.trim turns=%d removed=%d kept=%d unchecked=%d kept_by=%q events_before=%d events_after=%d calls_before=%d calls_after=%d replies_before=%d replies_after=%d pieces_before=%d pieces_after=%d pieces_removed=%d took=%s",
 		len(turns), removed, kept, unchecked, keptByLine(keptBy), before.Events, after.Events, before.Calls, after.Calls, before.Replies, after.Replies,
-		before.Pieces, after.Pieces, pieces, time.Since(began).Round(time.Millisecond))
+		before.Pieces, after.Pieces, pieces, clock.Since(began).Round(time.Millisecond))
 }
 
 // runs says an attempt of turn t runs on this runner now: one that started

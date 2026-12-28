@@ -64,7 +64,8 @@ func TestServiceLogHasAPIErrorsAndNoTokenQueryOrBody(t *testing.T) {
 		}
 	}
 	wantMode(t, filepath.Join(home, "logs"), 0o700)
-	wantMode(t, filepath.Join(home, "logs", "runs"), 0o700)
+	// The run logs are the runner's, in its state folder (16.12 part 3).
+	wantMode(t, filepath.Join(upRunnerState(home), "logs", "runs"), 0o700)
 	wantMode(t, filepath.Join(home, "logs", "service.log"), 0o600)
 }
 
@@ -85,7 +86,7 @@ func TestRunKeepsChildOutputInItsOwnLogAndItsExitInServiceLog(t *testing.T) {
 	id := out["session"].(string)
 	waitClosed(t, svc.store, id)
 
-	runLog := filepath.Join(home, "logs", "runs", id+".log")
+	runLog := filepath.Join(upRunnerState(home), "logs", "runs", id+".log")
 	got := readFile(t, runLog)
 	if !strings.Contains(got, failure) {
 		t.Errorf("the run log lacks the child's stderr:\n%s", got)
@@ -149,7 +150,7 @@ func TestRunKeepsChildOutputInItsOwnLogAndItsExitInServiceLog(t *testing.T) {
 		t.Fatalf("message: %d %s", code, raw)
 	}
 	waitClosedN(t, svc, id2, 2)
-	got2 := readFile(t, filepath.Join(home, "logs", "runs", id2+".log"))
+	got2 := readFile(t, filepath.Join(upRunnerState(home), "logs", "runs", id2+".log"))
 	if n := strings.Count(got2, "=== "); n != 2 {
 		t.Errorf("two turns, %d headers:\n%s", n, got2)
 	}
@@ -176,7 +177,7 @@ func TestRunLogKeepsOnlyTheLastMiB(t *testing.T) {
 	}
 	id := out["session"].(string)
 	waitClosed(t, svc.store, id)
-	fi, err := os.Stat(filepath.Join(home, "logs", "runs", id+".log"))
+	fi, err := os.Stat(filepath.Join(upRunnerState(home), "logs", "runs", id+".log"))
 	if err != nil {
 		t.Fatal(err)
 	}

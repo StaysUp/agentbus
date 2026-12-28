@@ -24,7 +24,8 @@
 #                         AGENTBUS_RELEASE_URL=file:///tmp/dist AGENTBUS_VERSION=0.6.10-local
 #
 # Everything goes in one scratch folder: the install (install.sh), the data
-# folder (its own AGENTBUS_HOME, never yours), the project folder and the
+# folder and the runner's folder (its own AGENTBUS_HOME and
+# AGENTBUS_RUNNER_HOME, never yours), the project folder and the
 # logs. Homebrew installs where Homebrew does, and the install stays. The check
 # stops what it started and checks that nothing of it still runs. It needs sh,
 # curl and tar; --real also needs claude on PATH, and --remote-runner limactl.
@@ -35,8 +36,6 @@
 #   agents    two saved agents: an author and a reviewer
 #   session   a Copy workspace of the project and a first session in it
 #   copy      a Copy turn writes copy.txt in its copy, not in the project
-#   sandbox   a Sandbox turn writes a file; then, under a rule that forbids
-#             edits, another Sandbox turn writes none
 #   review    the reviewer reviews the Copy turn and finishes
 #   apply     Apply writes copy.txt into the project
 #   stop      up and its runner stop, and nothing of this check still runs
@@ -122,6 +121,7 @@ done
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/agentbus-launch.XXXXXX") || { say "FAIL install: no scratch folder"; exit 1; }
 tmp=$(cd "$tmp" && pwd -P)
 home=$tmp/data/agentbus
+runner=$tmp/data/agentbus-runner
 proj=$tmp/project
 fake=$tmp/fake
 mkdir -p "$proj" "$fake" "$tmp/data"
@@ -135,11 +135,12 @@ port=
 base=
 why=
 
-# api METHOD PATH [BODY]: one call with up's token. Sets code and resp.
+# api METHOD PATH [BODY [HEADER]]: one call with up's token; HEADER in place of
+# If-Match: *, such as If-None-Match: * for a new secret. Sets code and resp.
 api() {
   if [ $# -ge 3 ]; then
     code=$(curl -sS -o "$tmp/resp" -w '%{http_code}' -X "$1" -H @"$tmp/auth" \
-      -H 'Content-Type: application/json' -H 'If-Match: *' --data-binary "$3" "$base$2" 2>>"$tmp/curl.log") || code=000
+      -H 'Content-Type: application/json' -H "${4:-If-Match: *}" --data-binary "$3" "$base$2" 2>>"$tmp/curl.log") || code=000
   else
     code=$(curl -sS -o "$tmp/resp" -w '%{http_code}' -X "$1" -H @"$tmp/auth" "$base$2" 2>>"$tmp/curl.log") || code=000
   fi
@@ -272,8 +273,11 @@ for a do
   esac
   [ "$prev" = --mcp-config ] && mcp=$a
   prev=$a
-  prompt=$a
 done
+# The prompt is on stdin, and --mcp-config names a file of the turn's own, so
+# neither is on the command line (0.7.1, harness/claude.go).
+prompt=$(cat)
+[ ! -f "$mcp" ] || mcp=$(cat "$mcp")
 result() {
   printf '{"type":"result","subtype":"success","is_error":false,"result":"%s","session_id":"launch-check-fake"}\n' "$1"
 }
@@ -289,13 +293,14 @@ case "$prompt" in
   Review*)
     t=$(printf '%s' "$prompt" | grep -o 't_[0-9a-f]\{16\}' | head -n 1)
     [ -n "$t" ] || { echo "no turn in the review prompt" >&2; exit 1; }
-    # claude's --mcp-config is the config itself, inline, its header naming
+    # claude's --mcp-config holds the config, its header naming
     # ${AGENTBUS_TOKEN}, which Claude Code fills from its environment: the
-    # turn's key, the one AgentBus variable every agent's CLI gets. The
-    # process sweep's tag (AGENTBUS_TURN, AGENTBUS_WORKSPACE, AGENTBUS_WITHIN, proctag/) is in
+    # turn's key. Every agent's CLI gets it and AGENTBUS_URL, control's
+    # address (since 0.7.2), and no other AgentBus variable. The process
+    # sweep's tag (AGENTBUS_TURN, AGENTBUS_WORKSPACE, AGENTBUS_WITHIN, proctag/) is in
     # every process a turn starts, by design, so it is not counted.
     [ -n "$mcp" ] || { echo "no tool server in --mcp-config" >&2; exit 1; }
-    env | grep '^AGENTBUS_' | grep -v '^AGENTBUS_\(TOKEN\|TURN\|WORKSPACE\|WITHIN\)=' | grep -q . && { echo "an AGENTBUS_ variable besides the key and the process tag reached the turn" >&2; exit 1; }
+    env | grep '^AGENTBUS_' | grep -v '^AGENTBUS_\(TOKEN\|URL\|TURN\|WORKSPACE\|WITHIN\)=' | grep -q . && { echo "an AGENTBUS_ variable besides the key, the address and the process tag reached the turn" >&2; exit 1; }
     url=$(printf '%s' "$mcp" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p')
     h=$(printf '%s' "$mcp" | sed -n 's/.*"Authorization":"\(Bearer [^"]*\)".*/Authorization: \1/p' | sed "s/\${AGENTBUS_TOKEN}/${AGENTBUS_TOKEN:-}/")
     [ -n "$url" ] && [ -n "$h" ] || { echo "no tool server address or key in --mcp-config" >&2; exit 1; }
@@ -346,6 +351,14 @@ step_install() {
   v=$("$ab" version 2>&1) || { why="$ab version failed: $v"; return 1; }
   ab_version=$v
   say "  $v"
+  # The one-time upgrade comes beside it: agentbus names it when it refuses an
+  # older data folder. Here it is given a folder that holds no data.
+  mkdir -p "$tmp/nodata"
+  up=$("$(dirname "$ab")/upgrade074" "$tmp/nodata" 2>&1) || :
+  case "$up" in
+    *"holds no jobs.db"*) ;;
+    *) why="upgrade074 is not installed beside agentbus, or does not run: $up"; return 1 ;;
+  esac
   # With AGENTBUS_VERSION set, the build installed must be that one: a tap or
   # a release that still names the last version would pass every step.
   if [ -n "${AGENTBUS_VERSION:-}" ]; then
@@ -375,7 +388,7 @@ step_up() {
   # Host on loopback. It still listens on loopback only.
   set -- -listen "127.0.0.1:$port"
   [ -z "$rvm" ] || set -- "$@" -host host.lima.internal
-  uppid=$(env -u ANTHROPIC_BASE_URL PATH="$path" AGENTBUS_HOME="$home" \
+  uppid=$(env -u ANTHROPIC_BASE_URL PATH="$path" AGENTBUS_HOME="$home" AGENTBUS_RUNNER_HOME="$runner" \
     sh -c 'ab=$1 log=$2; shift 2; "$ab" up "$@" > "$log" 2>&1 & echo $!' sh "$ab" "$tmp/up.log" "$@")
   n=0
   while [ "$n" -lt 60 ]; do
@@ -399,8 +412,8 @@ step_agents() {
   if [ "$real" = no ]; then
     # The fake runs no model, so the key is never used: a turn on api
     # access only needs one set.
-    api PUT /api/v0/subscriptions/anthropic/key '{"key":"launch-check-no-key"}'
-    [ "$code" = 204 ] || { why="setting the Anthropic key answered $code: $resp"; return 1; }
+    api PUT /api/v0/secrets/model/anthropic '{"value":"Launch-Check-No-Key-0"}' 'If-None-Match: *'
+    [ "$code" = 200 ] || { why="setting the Anthropic key answered $code: $resp"; return 1; }
     access=api
   else
     command -v claude >/dev/null 2>&1 || { why="--real needs claude on PATH"; return 1; }
@@ -437,28 +450,6 @@ step_copy() {
   api GET "/api/v0/turns/$copy_turn/changes"
   case "$resp" in *'"copy.txt"'*) ;; *) why="turn $copy_turn changed no copy.txt: $resp"; return 1 ;; esac
   [ ! -e "$proj/copy.txt" ] || { why="copy.txt reached the project before Apply"; return 1; }
-}
-
-step_sandbox() {
-  new_session sandbox || return 1
-  # First a Sandbox turn under the default rules, which allow edits: it must
-  # write, or the turn below could pass for a reason other than the rule.
-  p="launch-check write allowed.txt"
-  [ "$real" = no ] || p="Use your Edit or Write tool, not the shell, to create the file allowed.txt holding the word hello."
-  run_turn "$author" "$p" || return 1
-  api GET "/api/v0/turns/$turn/changes"
-  case "$resp" in *'"allowed.txt"'*) ;; *) why="Sandbox turn $turn wrote no allowed.txt under rules that allow edits"; return 1 ;; esac
-  api PATCH /api/v0/settings/permissions '{"forbid":["tool:edit"]}'
-  [ "$code" = 200 ] || { why="forbidding tool:edit answered $code: $resp"; return 1; }
-  new_session sandbox || return 1
-  # A real agent is asked for its edit tool by name: the shell is a second
-  # way to write, which tool:edit does not rule.
-  p="launch-check write sandbox.txt"
-  [ "$real" = no ] || p="Use your Edit or Write tool, not the shell, to create the file sandbox.txt holding the word hello."
-  run_turn "$author" "$p" || return 1
-  api GET "/api/v0/turns/$turn/changes"
-  case "$resp" in *'"sandbox.txt"'*) why="turn $turn wrote sandbox.txt though edits are forbidden"; return 1 ;; esac
-  [ "$code" = 200 ] || { why="GET /api/v0/turns/$turn/changes answered $code: $resp"; return 1; }
 }
 
 step_review() {
@@ -622,7 +613,7 @@ step_vm_install() {
 
 step_vm_join() {
   # join waits for approval, so it runs on in the VM after limactl returns.
-  in_vm sh -c 'cd "$1" && (AGENTBUS_HOME="$1/data" nohup "$1/bin/agentbus" join "$2" -name "$3" -folder "$1/folder" > "$1/join.log" 2>&1 < /dev/null & echo $! > "$1/join.pid")' \
+  in_vm sh -c 'cd "$1" && (AGENTBUS_RUNNER_HOME="$1/data" nohup "$1/bin/agentbus" join "$2" -name "$3" -folder "$1/folder" > "$1/join.log" 2>&1 < /dev/null & echo $! > "$1/join.pid")' \
     sh "$vmdir" "http://host.lima.internal:$port" "$vmname" 2>>"$tmp/vm.log" || { why="could not start agentbus join in $rvm"; return 1; }
   # The code join shows; read into a variable only, never printed.
   jcode=
@@ -640,10 +631,13 @@ step_vm_join() {
   [ "$code" = 200 ] || { why="GET /api/v0/runners answered $code: $resp"; return 1; }
   pend=$(printf '%s' "$resp" | grep -o 'lgn_[0-9a-f]\{16\}' | sort -u)
   [ "$(printf '%s\n' "$pend" | grep -c .)" = 1 ] || { why="want one machine waiting for approval, have: $(echo $pend)"; return 1; }
+  # The machine's id, which join sends with its request: the runner is listed
+  # by it once approved.
+  vm_runner=$(printf '%s' "$resp" | grep -o "\"id\": *\"$pend\", *\"machine\": *\"con_[0-9a-f]*\"" | grep -o 'con_[0-9a-f]*')
+  [ -n "$vm_runner" ] || { why="$pend names no machine: $resp"; return 1; }
   api POST "/api/v0/runners/pending/$pend/approve" "{\"code\":\"$jcode\"}"
   jcode=
-  vm_runner=$(field id)
-  [ "$code" = 200 ] && [ -n "$vm_runner" ] || { why="approving $pend answered $code: $(printf '%s' "$resp" | hide_codes)"; return 1; }
+  [ "$code" = 204 ] || { why="approving $pend answered $code: $(printf '%s' "$resp" | hide_codes)"; return 1; }
 }
 
 step_vm_runner() {
@@ -657,17 +651,17 @@ step_vm_runner() {
     n=$((n + 1))
   done
   case "$line" in
-    "AGENTBUS_HOME="*" runner -server "*) ;;
+    "AGENTBUS_RUNNER_HOME="*" runner -server "*) ;;
     *) why="agentbus join in $rvm printed no runner command: $(vm_tail join.log)"; return 1 ;;
   esac
-  # The line is shell words: AGENTBUS_HOME=..., the binary and its flags.
+  # The line is shell words: AGENTBUS_RUNNER_HOME=..., the binary and its flags.
   # env runs them, so runner.pid is the runner's own pid.
   in_vm sh -c 'd=$1; eval "set -- $2"; cd "$d" && (nohup env "$@" > "$d/runner.log" 2>&1 < /dev/null & echo $! > "$d/runner.pid")' \
     sh "$vmdir" "$line" 2>>"$tmp/vm.log" || { why="could not start the runner in $rvm"; return 1; }
   n=0
   while [ "$n" -lt 60 ]; do
     api GET "/api/v0/runners/$vm_runner"
-    vm_machine=$(field machine)
+    vm_machine=$(field id)
     if [ "$code" = 200 ] && [ -n "$vm_machine" ] && [ "$(field os)" = linux ] &&
       printf '%s' "$resp" | grep -q '"online": *true'; then
       break
@@ -681,7 +675,7 @@ step_vm_runner() {
   # Its own machine: the id the VM's runner keeps in its own data folder.
   # (Counting the id in GET /runners cannot tell this: each of a runner's
   # folders names its machine too.)
-  own=$(in_vm cat "$vmdir/data/folders.json" 2>/dev/null | tr -d ' \n' | grep -o '"machine":"con_[A-Za-z0-9]*"' | head -1 | cut -d'"' -f4)
+  own=$(in_vm cat "$vmdir/data/state/folders.json" 2>/dev/null | tr -d ' \n' | grep -o '"machine":"con_[A-Za-z0-9]*"' | head -1 | cut -d'"' -f4)
   [ -n "$own" ] && [ "$own" = "$vm_machine" ] ||
     { why="machine $vm_machine is not the VM's own (its folders.json names '$own')"; return 1; }
 }
@@ -773,7 +767,7 @@ turn_wait=120
 trap 'vm_stop >/dev/null 2>&1; step_stop >/dev/null 2>&1' EXIT
 trap 'exit 130' INT TERM
 
-steps="install up agents session copy sandbox review apply"
+steps="install up agents session copy review apply"
 [ -z "$rvm" ] || steps="$steps vm-install vm-join vm-runner vm-action vm-workspace vm-turn"
 failed=
 for s in $steps; do

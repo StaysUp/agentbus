@@ -44,7 +44,6 @@ func newestStarted(t *testing.T, st *store.Store, session string) map[string]any
 // harness, and every turn names the session's agent.
 func TestSwitchAgentPerMessage(t *testing.T) {
 	t.Parallel()
-	ownEnv(t).Setenv("AB_TEST_OR_KEY", "test-key-switch")
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.ReadAll(r.Body)
 		w.Header().Set("Content-Type", "application/json")
@@ -54,7 +53,7 @@ func TestSwitchAgentPerMessage(t *testing.T) {
 	home := t.TempDir()
 	svc := openRouterService(t, home, up.URL+"/api")
 	tok := readToken(t, home)
-	routed := map[string]any{"mode": "direct", "name": "DeepSeek", "harness": "claude",
+	routed := map[string]any{"mode": "direct", "box": "none", "name": "DeepSeek", "harness": "claude",
 		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"}
 	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", routed)
 	if code != http.StatusCreated {

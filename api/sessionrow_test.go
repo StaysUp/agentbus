@@ -81,9 +81,8 @@ func TestSessionMadeWithItsAgent(t *testing.T) {
 		t.Errorf("an unknown agent: %d, want 400", code)
 	}
 
-	// A person's chat from before 0.6.15, opened with no agent, whose only
-	// turns so far are ! lines: the upgrade gives it none, and its first
-	// Claude turn is accepted and sets it.
+	// A person's chat opened with no agent, whose only turns so far are !
+	// lines, has none, and its first Claude turn is accepted and sets it.
 	code, bang := newSess("")
 	if code != http.StatusCreated {
 		t.Fatalf("a chat: %d", code)
@@ -94,14 +93,11 @@ func TestSessionMadeWithItsAgent(t *testing.T) {
 		Turn: "t_bang", Harness: "shell", AgentID: "shell", Continuity: "none", Text: "ls"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.store.MigrateCommandSessions(time.Now()); err != nil {
-		t.Fatal(err)
-	}
 	if x := row(bang); x.Harness != "" {
-		t.Errorf("a chat with only ! lines after the upgrade: agent %q, want none", x.Harness)
+		t.Errorf("a chat with only ! lines: agent %q, want none", x.Harness)
 	}
 	if code, raw := post(fmt.Sprintf(`{"session":%q,"agent":"claude","prompt":"hi"}`, bang)); code != http.StatusAccepted {
-		t.Errorf("its first Claude turn after the upgrade: %d %s, want 202", code, raw)
+		t.Errorf("its first Claude turn: %d %s, want 202", code, raw)
 	}
 	if x := row(bang); x.Harness != "claude" {
 		t.Errorf("the chat after its Claude turn: agent %q, want claude", x.Harness)

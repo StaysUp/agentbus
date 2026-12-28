@@ -22,6 +22,7 @@ import (
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/queue/queuetest"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 	"github.com/staysup/agentbus/testwait"
@@ -290,8 +291,7 @@ func TestSessionChangesNotIsolated(t *testing.T) {
 // sandbox says: a copy when sandbox is true, the folder as it is when false
 // (his rule, 2026-11-21). A copy's changes are not ready until that turn
 // ends: 409, never an empty preview, which read as nothing to apply (#457).
-// The folder as it is has nothing to apply. An older policy file that still
-// holds the retired isolation key, "none" too, changes nothing.
+// The folder as it is has nothing to apply.
 func TestSessionChangesFirstTurnRunning(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -300,7 +300,6 @@ func TestSessionChangesFirstTurnRunning(t *testing.T) {
 	}{
 		{"a copy", "", true, true},
 		{"the folder as it is", "", false, false},
-		{"sandbox ignores a retired isolation none", "isolation = \"none\"\n", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			perm := filepath.Join(t.TempDir(), settings.PolicyFile)
@@ -355,7 +354,7 @@ func changesQueue(t *testing.T, waits ...time.Duration) (e *env, q *queue.Queue,
 	}
 	dir := t.TempDir()
 	var skew atomic.Int64
-	q, err := queue.Open(filepath.Join(dir, "jobs.db"), func() time.Time { return time.Now().Add(time.Duration(skew.Load())) }, "own_0123456789abcdef")
+	q, err := queuetest.Open(filepath.Join(dir, "jobs.db"), func() time.Time { return time.Now().Add(time.Duration(skew.Load())) }, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,7 +374,7 @@ func changesQueue(t *testing.T, waits ...time.Duration) (e *env, q *queue.Queue,
 	srv.Start()
 	t.Cleanup(srv.Close)
 	const con = "con_aaaaaaaaaaaaaaaa"
-	r, err = q.RegisterRunner(queue.DefaultTeam, "r", nil, queue.HashToken(queue.NewID("tok_")), &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Connector: con})
+	r, err = q.RegisterRunner(queue.DefaultTeam, "r", nil, queue.HashToken(queue.NewID("tok_")), &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}, InPlace: true}, Machine: con})
 	if err != nil {
 		t.Fatal(err)
 	}

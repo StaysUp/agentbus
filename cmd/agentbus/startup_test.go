@@ -43,6 +43,28 @@ func TestStartClockLogsEachStep(t *testing.T) {
 	}
 }
 
+// A wall clock set back during the start logs a step, and the whole start,
+// as no time, never as negative milliseconds.
+func TestStartClockNeverLogsANegativeTime(t *testing.T) {
+	at := time.Unix(100, 0)
+	clk := newStartClock(func() time.Time { return at })
+	var lines []string
+	clk.to(func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) })
+	at = at.Add(-5 * time.Second)
+	clk.step("settings")
+	at = at.Add(2 * time.Millisecond)
+	clk.step("listen")
+	clk.done()
+	want := []string{
+		"startup.step step=settings ms=0",
+		"startup.step step=listen ms=2",
+		"startup.done ms=0",
+	}
+	if !reflect.DeepEqual(lines, want) {
+		t.Fatalf("lines:\n%q\nwant:\n%q", lines, want)
+	}
+}
+
 // A store opens with its own steps timed, named from a fixed list.
 func TestStoreOpenNamesItsSteps(t *testing.T) {
 	st, err := store.Open(t.TempDir() + "/events.db")

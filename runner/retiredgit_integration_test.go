@@ -56,8 +56,7 @@ func TestRetiredWorktreeWorkspace(t *testing.T) {
 	write(t, filepath.Join(repo, "app.txt"), "v1\n")
 	mustGit(t, repo, "add", ".")
 	mustGit(t, repo, "commit", "-q", "-m", "one")
-	control := &settings.RunnerSettings{Permissions: settings.DefaultPolicy(), PermissionsVersion: "v1",
-		Instructions: settings.DefaultInstructions}
+	control := &settings.RunnerSettings{Permissions: settings.DefaultPolicy(), PermissionsVersion: "v1"}
 	const ws = "ws_0123456789abcdef"
 	workdir := filepath.Join(t.TempDir(), "copies")
 	root := oldWorktree(t, repo, workdir, ws)
@@ -137,7 +136,7 @@ func TestRetiredWorktreeWorkspace(t *testing.T) {
 		t.Fatalf("the refused first job made a copy: %v", err)
 	}
 
-	if err := r.remove(queue.Workspace{Kind: queue.WorkspaceWorktree, Space: ws}); err != nil {
+	if err := r.remove(queue.Workspace{Kind: queue.WorkspaceWorktree, Space: ws}, keyOf(t, ws)); err != nil {
 		t.Fatalf("close: %v", err)
 	}
 	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {

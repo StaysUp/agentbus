@@ -16,6 +16,7 @@ import (
 	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/settings"
+	"github.com/staysup/agentbus/settings/settingstest"
 )
 
 func postAPI(t *testing.T, svc *service, tok, path string, body []byte) (int, map[string]any, string) {
@@ -111,7 +112,7 @@ func firstTurnBody(t *testing.T, svc *service, tok string, body map[string]any) 
 	if v, ok := body["isolate"].(bool); ok {
 		sandbox = v
 	}
-	ws := map[string]any{"folder": folder, "sandbox": sandbox}
+	ws := map[string]any{"folder": folder, "mode": modeWord(sandbox)}
 	if !sandbox {
 		directAgent(t, svc, body["agent"])
 	}
@@ -159,7 +160,7 @@ func directAgent(t *testing.T, svc *service, agent any) {
 // that runs several turns reuses the one session id for each.
 func newWorkspaceSession(t *testing.T, svc *service, tok, folder string, sandbox bool) string {
 	t.Helper()
-	return newSessionOf(t, svc, tok, map[string]any{"folder": folder, "sandbox": sandbox})
+	return newSessionOf(t, svc, tok, map[string]any{"folder": folder, "mode": modeWord(sandbox)})
 }
 
 // newWorkspaceOf creates a workspace from wsBody (folder, or folder_ref +
@@ -300,4 +301,26 @@ func TestRunThatCannotStartIsClosed(t *testing.T) {
 	if snap, err := svc.store.Snapshot(); err != nil || len(snap.Sessions) != 1 || snap.Sessions[0].Open {
 		t.Fatalf("snapshot %+v, %v; want one closed session", snap.Sessions, err)
 	}
+}
+
+// modeWord is a workspace's mode for a copy (copy) or the folder as it is
+// (direct).
+func modeWord(copied bool) string {
+	if copied {
+		return "copy"
+	}
+	return "direct"
+}
+
+// seedPolicy stores values, the changed keys as a JSON object by dotted name,
+// in the settings database of home, a data folder no service has started on
+// yet.
+func seedPolicy(t *testing.T, home, values string) {
+	t.Helper()
+	db, err := settings.Open(home, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	settingstest.Set(t, filepath.Join(home, settings.DBFile), values)
 }

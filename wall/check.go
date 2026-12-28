@@ -16,12 +16,13 @@ type Protected struct {
 	// Whole are folders nothing in the wall writes, whole: the wall's own
 	// files and the folder of tools bundles.
 	Whole []string
-	// Ours are AgentBus's own folders a turn works in (the copies folder):
+	// Ours are AgentBus's own folders a turn works in (the work folder):
 	// nothing in them is writable or readable but the turn's own folders,
 	// down the tree.
 	Ours []string
-	// Data is AgentBus's data folder: neither writable nor readable, whole.
-	Data string
+	// Data are AgentBus's folders no turn reaches (Spec.Data): neither
+	// writable nor readable, each whole.
+	Data []string
 	// Turn are the turn's copy, first, and the folders it keeps; Read the
 	// folders in Ours it reads but never writes (Spec.Read).
 	Turn, Read []string
@@ -47,27 +48,30 @@ type Protected struct {
 //   - srt's own writes (srtOwnWrites: /tmp/claude, ~/.npm/_logs,
 //     ~/.claude/debug) are refused.
 //   - Whole: no path in one is writable, and no allowed write is in one.
-//   - Data: neither writable nor readable, whole, and no allowed write is
-//     in it (found in review 2026-11-30).
+//   - Data: each neither writable nor readable, whole, and no allowed
+//     write is in one (found in review 2026-11-30).
 //   - Ours: an allowed write in one is the turn's own, spelled there,
 //     reached through folders, not links: a link would make a protected
 //     folder look like the turn's own. Nothing in it is readable but the
 //     turn's own and Read, walked down the tree without following links; a
 //     folder that cannot be listed refuses (found 2026-11-30: the owner's
 //     token was readable from a Copy turn).
+//   - Reads opened again (allowRead) are each the turn's own or Read, in
+//     Ours, spelled there. srt reads one back inside a hidden folder, never
+//     inside a hidden entry within it; a hidden entry that is an opened one
+//     refuses, since which wins is srt's to say. An opened read makes what
+//     is below it readable but for a hidden entry inside it (a login file
+//     in a session's home).
 //   - srt's own programs (Tools, Linux) are outside the copy and every
 //     folder of AgentBus's, by their real paths: srt runs them before the
 //     wall is there, so one the turn could have written would run with no
 //     wall (found in review 2026-11-29, t_d30bb016c76d34ec).
 func Check(settings []byte, p Protected) error {
-	allow, deny, hidden, _, tools, err := exact(settings)
+	allow, deny, hidden, opened, _, tools, err := exact(settings)
 	if err != nil {
 		return err
 	}
-	outside := append([]string{}, p.Ours...)
-	if p.Data != "" {
-		outside = append(outside, p.Data)
-	}
+	outside := append(append([]string{}, p.Ours...), p.Data...)
 	if len(p.Turn) > 0 {
 		outside = append(outside, p.Turn[0])
 	}
@@ -106,7 +110,10 @@ func Check(settings []byte, p Protected) error {
 	// writable is either, but for what denyWrite refuses.
 	granted := append(append([]string{}, allow...), srtOwnWrites(p.Home)...)
 	writable := func(x string) bool { return covered(x, granted) && !under(x, deny) }
-	readable := func(x string) bool { return !under(x, hidden) }
+	readable, err := readRule(hidden, opened)
+	if err != nil {
+		return err
+	}
 	// reaches says something in dir is writable: dir itself, or an allowed
 	// write inside it.
 	reaches := func(dir string) bool {
@@ -139,8 +146,8 @@ func Check(settings []byte, p Protected) error {
 			return ErrUnprotected
 		}
 	}
-	if p.Data != "" {
-		rd := resolved(p.Data)
+	for _, d := range p.Data {
+		rd := resolved(d)
 		if err := plain(rd); err != nil {
 			return err
 		}
@@ -161,10 +168,48 @@ func Check(settings []byte, p Protected) error {
 			return ErrUnprotected
 		}
 	}
+	for _, o := range opened {
+		if !inAny(o, p.Ours) || (!slicesHas(ownReal, o) && !slicesHas(readReal, o)) {
+			return ErrUnprotected
+		}
+	}
 	if err := closed(p.Ours, writable, ownReal); err != nil {
 		return err
 	}
 	return closed(p.Ours, readable, append(ownReal, readReal...))
+}
+
+// Reads says what a process in a wall with these settings may read, by real
+// path, by the rule Check holds them to. Settings not of the builder's
+// shape are an error.
+func Reads(settings []byte) (func(path string) bool, error) {
+	_, _, hidden, opened, _, _, err := exact(settings)
+	if err != nil {
+		return nil, err
+	}
+	return readRule(hidden, opened)
+}
+
+// readRule says what a wall with these hidden and opened reads lets be read:
+// a path under no hidden entry, or under an opened one and under no hidden
+// entry inside an opened one (srt lays such a deny after the read it is in,
+// on macOS and Linux both). A hidden entry that is itself an opened one is
+// ErrUnprotected: which wins is srt's to say.
+func readRule(hidden, opened []string) (func(string) bool, error) {
+	var nested []string
+	for _, h := range hidden {
+		for _, o := range opened {
+			if h == o {
+				return nil, ErrUnprotected
+			}
+			if within(h, o) {
+				nested = append(nested, h)
+			}
+		}
+	}
+	return func(x string) bool {
+		return !under(x, hidden) || (under(x, opened) && !under(x, nested))
+	}, nil
 }
 
 // covered says p is writable by one of allow: at or inside a plain entry,

@@ -139,3 +139,53 @@ func TestCostNullDocSaysAboveZero(t *testing.T) {
 		t.Errorf("ModelCall.cost_usd: %s", d)
 	}
 }
+
+// The diff summary says a turn was discarded exactly when GET
+// /api/v0/turns/{id} does (#424): for the turn a discard dropped, for a turn of
+// the same workspace it did not drop, and for a turn of another workspace that
+// has the dropped turn's id, which the discard must not mark.
+func TestTurnDiffSaysDiscardedAsTheTurnDoes(t *testing.T) {
+	e := newEnv(t)
+	now := time.Now().UTC()
+	for _, ev := range []event.Event{
+		{ID: "evt_1", Kind: event.TurnStarted, Time: now, Session: "s1", Workspace: "ws1", Turn: "t_a", Text: "one", Harness: "claude"},
+		{ID: "evt_2", Kind: event.TurnStarted, Time: now.Add(time.Second), Session: "s1", Workspace: "ws1", Turn: "t_b", Text: "two", Harness: "claude"},
+		{ID: "evt_3", Kind: event.TurnStarted, Time: now.Add(2 * time.Second), Session: "s2", Workspace: "ws2", Turn: "t_b", Text: "three", Harness: "claude"},
+		{ID: "evt_4", Kind: event.WorkspaceDiscarded, Time: now.Add(3 * time.Second), Session: "s1", Workspace: "ws1",
+			Discarded: &event.Discarded{ResetTo: "base", DroppedTurns: []string{"t_b"}}},
+	} {
+		if _, _, err := e.store.Append(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		turn, session string
+		want          bool
+	}{
+		{"t_b", "s1", true},  // the turn the discard dropped
+		{"t_a", "s1", false}, // the same workspace, not dropped
+		{"t_b", "s2", false}, // the same id in another workspace
+	} {
+		resp, body := do(t, e.req(t, "GET", "/api/v0/turns/"+c.turn+"?session="+c.session, nil))
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("turn %s in %s: %d %s", c.turn, c.session, resp.StatusCode, body)
+		}
+		var one OneTurn
+		if err := json.Unmarshal([]byte(body), &one); err != nil {
+			t.Fatal(err)
+		}
+		resp, body = do(t, e.req(t, "GET", "/api/v0/turns/"+c.turn+"/diff?session="+c.session, nil))
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("diff of %s in %s: %d %s", c.turn, c.session, resp.StatusCode, body)
+		}
+		var diff map[string]any
+		if err := json.Unmarshal([]byte(body), &diff); err != nil {
+			t.Fatal(err)
+		}
+		got, _ := diff["discarded"].(bool)
+		if one.Turn.Discarded != c.want || got != c.want {
+			t.Errorf("turn %s in %s: GET /turns says discarded %v, its diff %v; want %v on both",
+				c.turn, c.session, one.Turn.Discarded, got, c.want)
+		}
+	}
+}

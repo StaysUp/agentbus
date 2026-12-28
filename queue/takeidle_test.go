@@ -18,7 +18,7 @@ import (
 func TestIdleTakeHoldsNoWriteConnection(t *testing.T) {
 	var clock atomic.Int64
 	clock.Store(time.Unix(1_800_000_000, 0).UnixNano())
-	q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), func() time.Time { return time.Unix(0, clock.Load()) }, "own_0123456789abcdef")
+	q, err := openRooted(filepath.Join(t.TempDir(), "jobs.db"), func() time.Time { return time.Unix(0, clock.Load()) }, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

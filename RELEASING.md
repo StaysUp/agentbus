@@ -17,6 +17,16 @@ release, though it never sees a token.
 
 1. **Tag the cockpit first.** The release packs the cockpit at the tag of the same name
    (`tools/pack-cockpit.sh`), so `StaysUp/agentbus-cockpit` needs `vX.Y.Z` before this repo does.
+   **Tag the registry too.** The release packs the registry's packages at the tag of the same
+   name (`tools/pack-registry.sh`), so `StaysUp/agentbus-registry` needs `vX.Y.Z` as well. A dry
+   run packs the registry's `main`. In both, the build stops before anything is published when:
+   - the registry lacks a package that `tools/release-packages.txt` names;
+   - this version's `agentbus packages check` refuses a package;
+   - a package copied into `packages/testdata/registry` for the tests is not the registry's file.
+     Change a package in the registry first, then copy it here.
+
+   The build clones the public registry for this, so it needs the network. It needs no secret.
+   So run a dry run of `main` before you tag the registry (step 3 uses it too).
 2. **Write the notes.** Add `release-notes/vX.Y.Z.md` on `main`, reviewed like any change. It
    becomes the release body word for word. In the same change, run
    `sh tools/changelog-join.sh X.Y.Z`. It moves every file in `changes/` into `CHANGELOG.md`
@@ -62,7 +72,8 @@ and git drops tag-message lines that start with `#`, which Markdown headings nee
 ## Dry run
 
 Actions → Release → Run workflow, on any branch. `build` makes a snapshot named after the last
-tag, with that tag's cockpit, and gathers what a release would publish. The files are kept as the
+tag, published or not, with the cockpit's `main` and the registry's `main`, checks the registry's packages as a
+release does, and gathers what a release would publish. The files are kept as the
 run's `release` artifact for 7 days. Nothing is published and no secret is read.
 
 ## One-time setup: the Homebrew tap token
@@ -113,7 +124,9 @@ stopped because `main`'s CI had not passed yet, wait for it and re-run the gate.
 cancelled by a newer push, re-run it on `main` first, wait for it to pass, then re-run the gate. A
 test that fails is a bug to fix on `main`, never something to re-run until it passes. If the tag
 itself is wrong, do not move or reuse it: Go's module proxy may already hold it. Fix `main` and
-release the next patch version.
+release the next patch version. If a fault is found before you approve `publish`, cancel the run
+and do the same. v0.7.2 is such a tag: tagged and built, never published, its work ships in
+0.7.3.
 
 **In `publish`:** it checks the build's files, creates the GitHub release, then writes the
 formula. Find the run's id with `gh run list -R staysup/agentbus --workflow release.yml`. A

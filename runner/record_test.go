@@ -34,6 +34,7 @@ func (f *fakeControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var b jobs.RecordBatch
 		if json.NewDecoder(r.Body).Decode(&b) != nil || len(b.Events) > jobs.MaxBatch {
 			f.refused++
+			markControl(w)
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -88,7 +89,7 @@ func TestForwardLeavesRelayedCallsToControl(t *testing.T) {
 	}
 	fc := &fakeControl{events: map[string]bool{}}
 	srv := httptest.NewServer(fc)
-	r := &Runner{cfg: Config{Queue: srv.URL, Store: st, Forward: true, NoSecrets: true, Logf: t.Logf}, short: srv.Client(), token: "tok"}
+	r := &Runner{cfg: Config{Queue: srv.URL, Store: st, Forward: true, NoSecrets: true, Logf: t.Logf, HTTP: srv.Client()}, token: "tok"}
 	at := &attempt{r: r}
 	at.a.ID, at.a.Number = "t_1", 1
 	at.forward(context.Background(), "s1", true)
@@ -106,14 +107,6 @@ func TestForwardLeavesRelayedCallsToControl(t *testing.T) {
 		if !fc.events[id] {
 			t.Fatalf("%s was not sent: %v", id, sent)
 		}
-	}
-}
-
-// approval.requested carries an exchange, so it is forwarded to control even in
-// no-secrets mode (else a remote runner's ask never reaches control).
-func TestRelayOnlyHasApprovalRequested(t *testing.T) {
-	if !relayOnly[event.ApprovalRequested] {
-		t.Fatal("approval.requested is not forwarded to control")
 	}
 }
 
@@ -167,7 +160,7 @@ func TestForwardSendsOwnLoginCalls(t *testing.T) {
 	}
 	fc := &fakeControl{events: map[string]bool{}}
 	srv := httptest.NewServer(fc)
-	r := &Runner{cfg: Config{Queue: srv.URL, Store: st, Forward: true, NoSecrets: true, Logf: t.Logf}, short: srv.Client(), token: "tok"}
+	r := &Runner{cfg: Config{Queue: srv.URL, Store: st, Forward: true, NoSecrets: true, Logf: t.Logf, HTTP: srv.Client()}, token: "tok"}
 	at := &attempt{r: r}
 	at.a.ID, at.a.Number, at.a.OwnLogin = "t_1", 1, true
 	at.job.Turn = "t_1"
@@ -299,8 +292,8 @@ func TestKeptOwnLoginEndSendsItsCalls(t *testing.T) {
 	runnerAt := func(h http.Handler) *Runner {
 		srv := httptest.NewServer(h)
 		t.Cleanup(srv.Close)
-		return &Runner{cfg: Config{Queue: srv.URL, Store: st, Forward: true, NoSecrets: true, Finishes: finishes, Logf: t.Logf},
-			short: srv.Client(), token: "tok", heartbeat: time.Hour}
+		return &Runner{cfg: Config{Queue: srv.URL, Store: st, Forward: true, NoSecrets: true, Finishes: finishes, Logf: t.Logf, HTTP: srv.Client()},
+			token: "tok", heartbeat: time.Hour}
 	}
 	// The first runner keeps the turn's end and is gone: control never
 	// answered it.

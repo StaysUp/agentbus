@@ -120,6 +120,14 @@ type Result struct {
 	// FailedEvent: a discard's, update's or close's workspace.failed, by its
 	// id, when the job ended without doing its work (in place of Refused).
 	FailedEvent string `json:"failed_event,omitempty"`
+	// Removed, for a remove job: what its machine removed. RemovedEvent is
+	// its files.removed in the record, in place of Removed.
+	Removed      *RemovedFiles `json:"removed,omitempty"`
+	RemovedEvent string        `json:"removed_event,omitempty"`
+	// CopyGone, for a remove job: the workspace has no copy on the machine any
+	// more, so its next turn makes one. Set whatever became of the home.
+	// Control reads it only on a removal of the copy (Removal.Copy).
+	CopyGone bool `json:"copy_gone,omitempty"`
 	// Kept: a put-away that control ended without a runner, since the
 	// workspace was not quiet and settled when it came due: why it kept the
 	// copy. KeptEvent is its workspace.kept in the record, once written.

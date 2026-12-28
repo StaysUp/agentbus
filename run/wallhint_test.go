@@ -25,7 +25,7 @@ func testHint() *wallHint {
 func TestWallNoteNamesTheRefusal(t *testing.T) {
 	w := testHint()
 	got := w.note([]WallRefusal{{Path: "/private/tmp/gate.95226", Operation: "file-write-create", Process: "sh"}})
-	want := "Refused by this turn's wall: writing /private/tmp/gate.95226. To keep temporary files, use $TMPDIR (/temps/s).\n" + dontLine
+	want := "Refused by this turn's wall: writing /private/tmp/gate.95226. To keep temporary files, use $TMPDIR (/temps/s/).\n" + dontLine
 	if got != want {
 		t.Fatalf("a refused /tmp write:\n got %q\nwant %q", got, want)
 	}
@@ -56,7 +56,7 @@ func TestWallNoteTwoKinds(t *testing.T) {
 		{Path: "/tmp/x", Operation: "file-write-create", Process: "sh"},
 		{Path: "/tmp/y.*", Operation: "file-write-create", Process: "sh", Count: 3},
 	})
-	want := "Refused by this turn's wall: writing /tmp/x (and 3 more like it). To keep temporary files, use $TMPDIR (/temps/s).\n" +
+	want := "Refused by this turn's wall: writing /tmp/x (and 3 more like it). To keep temporary files, use $TMPDIR (/temps/s/).\n" +
 		"Refused by this turn's wall: writing /Users/me/project/a.txt. This turn may write only in: /copy, /temps/s.\n" + dontLine
 	if got != want {
 		t.Fatalf("\n got %q\nwant %q", got, want)
