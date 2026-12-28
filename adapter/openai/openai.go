@@ -544,7 +544,18 @@ type response struct {
 
 func hasError(raw json.RawMessage) bool {
 	b := bytes.TrimSpace(raw)
-	return len(b) > 0 && !bytes.Equal(b, []byte("null"))
+	if len(b) == 0 || bytes.Equal(b, []byte("null")) || bytes.Equal(b, []byte("false")) {
+		return false
+	}
+	var s string
+	if json.Unmarshal(b, &s) == nil {
+		return strings.TrimSpace(s) != ""
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(b, &obj) == nil {
+		return len(obj) > 0
+	}
+	return true
 }
 
 func errorMessage(raw json.RawMessage) string {

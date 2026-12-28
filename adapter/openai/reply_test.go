@@ -133,3 +133,22 @@ func TestBuildCarriesResponseEndTurnFalse(t *testing.T) {
 		t.Fatalf("end_turn true gave %q", stop)
 	}
 }
+
+// A completed response that also carries an error object is not kept for own
+// replay, matching ResponseEvents; empty/null error values are still accepted.
+func TestBuildRefusesCompletedWithError(t *testing.T) {
+	body := `{"status":"completed","output":[` + rMessage + `],"error":{"code":502,"message":"the provider stopped"}}`
+	if _, _, err := (Adapter{}).Build(200, "application/json", []byte(body)); err == nil {
+		t.Fatal("Build accepted a 200 JSON reply with an error object")
+	}
+	stream := replySSE(`{"type":"response.completed","response":` + body + `}`)
+	if _, _, err := (Adapter{}).Build(200, "text/event-stream", []byte(stream)); err == nil {
+		t.Fatal("Build accepted a response.completed stream with an error object")
+	}
+	for _, emptyErr := range []string{`null`, `{}`} {
+		okBody := `{"status":"completed","output":[` + rMessage + `],"error":` + emptyErr + `}`
+		if _, stop, err := (Adapter{}).Build(200, "application/json", []byte(okBody)); err != nil || stop != "completed" {
+			t.Fatalf("Build rejected error %s: %v %q", emptyErr, err, stop)
+		}
+	}
+}

@@ -294,11 +294,15 @@ func TestErrorStatuses(t *testing.T) {
 		t.Errorf("200 error without status: %+v", evs[0])
 	}
 
-	// Explicit "error": null on a completed 200 response is not an error.
-	evs = reply(t, 200, "application/json", []byte(`{"model":"m","status":"completed","error":null,"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}`))
-	wantKinds(t, evs, event.ModelResponded, event.TurnCompleted)
-	if evs[0].Error != "" || evs[0].Text != "ok" {
-		t.Errorf("200 completed with null error: %+v", evs[0])
+	// Explicit null, false, empty string, or empty object in "error" on a
+	// completed 200 response is not an error.
+	for _, emptyErr := range []string{`null`, `false`, `""`, `{}`} {
+		body := `{"model":"m","status":"completed","error":` + emptyErr + `,"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}`
+		evs = reply(t, 200, "application/json", []byte(body))
+		wantKinds(t, evs, event.ModelResponded, event.TurnCompleted)
+		if evs[0].Error != "" || evs[0].Text != "ok" {
+			t.Errorf("200 completed with error %s: %+v", emptyErr, evs[0])
+		}
 	}
 
 	// HTTP 200 JSON error body alongside status "completed".

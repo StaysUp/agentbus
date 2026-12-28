@@ -99,6 +99,7 @@ type terminal struct {
 	Status  string          `json:"status"`
 	Output  json.RawMessage `json:"output"`
 	EndTurn *bool           `json:"end_turn"`
+	Error   json.RawMessage `json:"error"`
 }
 
 // completed checks a terminal response and returns its output list.
@@ -106,6 +107,9 @@ func completed(r terminal, done map[int]json.RawMessage) (json.RawMessage, strin
 	output := r.Output
 	if r.Status != "completed" {
 		return nil, "", errors.New("openai reply: the response is not completed")
+	}
+	if hasError(r.Error) {
+		return nil, "", errors.New("openai reply: the response reported an error")
 	}
 	items, ok := body.Elements(output)
 	if !ok {
