@@ -149,12 +149,14 @@ func (g *Gateway) recordPlans(ex *exchange, plans []event.Plan) {
 			continue
 		}
 		e := event.Event{
-			ID:       "e-" + g.run + "-" + strconv.FormatUint(g.seq.Add(1), 10),
-			Kind:     event.PlanUsage,
-			Time:     now,
-			Exchange: ex.id,
-			Vendor:   g.adapter.Vendor(),
-			Plan:     &p,
+			ID:                "e-" + g.run + "-" + strconv.FormatUint(g.seq.Add(1), 10),
+			Kind:              event.PlanUsage,
+			Time:              now,
+			Exchange:          ex.id,
+			Vendor:            g.adapter.Vendor(),
+			Side:              ex.side,
+			CompactionSummary: ex.compactionSummary,
+			Plan:              &p,
 		}
 		if ex.own {
 			e.Session, e.Turn = ex.session, ex.runTurn

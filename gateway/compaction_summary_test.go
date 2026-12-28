@@ -166,6 +166,30 @@ func TestCompactionSummaryIsASideCallPassedThrough(t *testing.T) {
 	mu.Unlock()
 }
 
+// A summary call's plan usage is marked like its model events, and keeps the
+// call's exchange. recordPlans emits its event itself, not through emit.
+func TestCompactionSummaryPlanUsageKeepsSideMarkers(t *testing.T) {
+	v := newPlanVendor(t, "application/json", claudeSummaryReply)
+	do, mem, g := planGateway(t, "up", Signin{Subscription: "claude", Account: "c1"}, anthropic.Adapter{}, v.URL)
+	g.SetPrompts(promptsOf(map[string]string{"t_1": "measure the haiku latency"}))
+	v.set(claudePlanHeaders("0.69"))
+
+	do("/v1/messages", claudeSummaryBody(t, "You are a helpful AI assistant tasked with summarizing conversations.", "measure the haiku latency"))
+	evs := mem.Events()
+	plans := plansIn(evs)
+	if len(plans) != 1 {
+		t.Fatalf("got %d plan.usage events, want 1: %+v", len(plans), evs)
+	}
+	if plans[0].Exchange == "" {
+		t.Errorf("plan.usage lost its exchange: %+v", plans[0])
+	}
+	for _, e := range evs {
+		if !e.Side || !e.CompactionSummary {
+			t.Errorf("summary call's %s: side %v compaction_summary %v", e.Kind, e.Side, e.CompactionSummary)
+		}
+	}
+}
+
 // The summary marker reaches control's record through the runner's gateway
 // and control's relay: both gateways re-read the request, and both mark every
 // event side and compaction_summary, end no turn, and pass the request on as
