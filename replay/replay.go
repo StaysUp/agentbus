@@ -948,6 +948,12 @@ func (r *Replayer) keep(k [2]string, h *history, keep bool) (*history, error) {
 // its history is the previous turn's, then the person's message, then a note
 // saying it was not acted on. A session's first turn has no previous one.
 //
+// One that ended normally and whose harness said it called no model
+// (store.TurnEnd.NoModelCalls), such as Claude Code's /cost, was answered by
+// the harness: its history is the same, with a note that says that. It did not
+// fail, so a previous turn that did stays the failed one, as in ranHistory.
+// Without the harness's word, the turn's calls may be lost: no history.
+//
 // refused, when set, is the turn's newest main call: the turn's main thread
 // made calls, and the vendor accepted none of them (history), so the model
 // never read the turn either.
@@ -961,7 +967,8 @@ func (r *Replayer) notReached(session, turn string, ti turnInfo, keep bool, refu
 	}
 	// A turn whose calls the vendor refused (refused) made them: its end
 	// says nothing of whether they are stored.
-	if len(refused) == 0 && end.Error == "" && end.ExitCode != nil && *end.ExitCode == 0 && !end.ReplayFailed && !end.Stopped {
+	normal := len(refused) == 0 && end.Error == "" && end.ExitCode != nil && *end.ExitCode == 0 && !end.ReplayFailed && !end.Stopped
+	if normal && !end.NoModelCalls {
 		return nil, &missing{why: "turn " + turn + " ended normally but none of its model calls are stored", kind: unusableCall}
 	}
 	if len(refused) == 0 && end.ExitCode == nil && end.Error == "" && !end.ReplayFailed {
@@ -990,6 +997,14 @@ func (r *Replayer) notReached(session, turn string, ti turnInfo, keep bool, refu
 		h.messages = append(h.messages, ph.messages...)
 		h.src = append(h.src, ph.src...)
 		h.prior, h.thread, h.model, h.tools, h.header = ph.prior, ph.thread, ph.model, ph.tools, ph.header
+		if normal && ph.failed != "" {
+			h.failed, h.failedTurn = ph.failed, cmp.Or(ph.failedTurn, prev)
+		}
+	}
+	if normal {
+		h.messages = append(h.messages, r.f.prompt(ti.prompt),
+			r.f.note(notePrefix+"The message above was a command the agent's harness answered itself, without the model."))
+		return h, nil
 	}
 	why := "it ended before the model was called"
 	if len(refused) > 0 {

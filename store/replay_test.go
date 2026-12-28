@@ -144,6 +144,19 @@ func TestTurnIncomplete(t *testing.T) {
 	}
 }
 
+// TurnEnd reads no_model_calls from the turn's run.ended.
+func TestTurnEndNoModelCalls(t *testing.T) {
+	s := open(t, filepath.Join(t.TempDir(), "e.db"))
+	for turn, none := range map[string]bool{"t_a": true, "t_b": false} {
+		if _, _, err := s.Append(event.Event{ID: turn, Kind: event.RunEnded, Session: "s", Turn: turn, NoModelCalls: none}); err != nil {
+			t.Fatal(err)
+		}
+		if e, err := s.TurnEnd("s", turn); err != nil || e.NoModelCalls != none {
+			t.Errorf("%s: %+v, %v, want NoModelCalls %t", turn, e, err, none)
+		}
+	}
+}
+
 // TurnEnd reads stopped from the turn's newest run.ended.
 func TestTurnEndStopped(t *testing.T) {
 	s := open(t, filepath.Join(t.TempDir(), "events.db"))

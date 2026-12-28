@@ -89,6 +89,8 @@ type runEvent struct {
 	ErrorTail string `json:"error_tail"`
 	State     string `json:"state"`
 	Error     string `json:"error"`
+
+	NoModelCalls bool `json:"no_model_calls"`
 }
 
 func runEvents(t *testing.T, st *store.Store, session string) []runEvent {

@@ -2033,7 +2033,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		}
 		if _, _, err := e.cfg.Store.Append(event.Event{ID: newEventID(), Kind: event.RunEnded,
 			Time: ended.UTC(), Session: t.session, Turn: t.id, Hold: holdID, ExitCode: &code, ResumeID: resumeOf(ids.ID(), loginDir, stateGoes),
-			Unsettled: unsettled, Stopped: stopped, Lingered: lingered && !stopped, ErrorTail: tail, State: state, Error: why,
+			Unsettled: unsettled, NoModelCalls: ids.NoModelCalls(), Stopped: stopped, Lingered: lingered && !stopped, ErrorTail: tail, State: state, Error: why,
 			Output: output, OutputBytes: outputBytes, Resources: ResourcesOf(cmd.ProcessState)}); err != nil {
 			// The session reads open until the next start.
 			e.cfg.Logf("run.unclosed session=%s turn=%s hold=%s reason=store", t.session, t.id, holdID)
@@ -2552,6 +2552,9 @@ type idScanner struct {
 	over    bool // the current line passed MaxStdoutLine
 	id      string
 	failed  string
+	// ends counts the lines that end a turn (harness.Info.DoneEnd), and
+	// noCalls those of them that say no model was called (NoCallEnd).
+	ends, noCalls int
 	// done hears, once, that the harness wrote the line that ends its turn
 	// (harness.Info.DoneEnd). Nil: nobody listens.
 	done     func()
@@ -2590,8 +2593,14 @@ func (s *idScanner) endLine() {
 				s.failed = why
 			}
 		}
-		if s.done != nil && s.harness.Info().DoneEnd.Read(s.line) {
-			s.doneOnce.Do(s.done)
+		if s.harness.Info().DoneEnd.Read(s.line) {
+			s.ends++
+			if s.harness.Info().NoCallEnd.Read(s.line) {
+				s.noCalls++
+			}
+			if s.done != nil {
+				s.doneOnce.Do(s.done)
+			}
 		}
 	}
 	s.line, s.over = s.line[:0], false
@@ -2603,6 +2612,14 @@ func (s *idScanner) endLine() {
 func (s *idScanner) Failed() string {
 	s.endLine()
 	return s.failed
+}
+
+// NoModelCalls says the harness said it called no model: every line that ended
+// its turn says so, and there is one. Call it after the child's output has
+// ended; a last line without a newline counts.
+func (s *idScanner) NoModelCalls() bool {
+	s.endLine()
+	return s.ends > 0 && s.noCalls == s.ends
 }
 
 // ID is the session id the output named, or "". Call it after the child's

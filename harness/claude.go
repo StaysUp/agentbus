@@ -34,6 +34,10 @@ func (claude) Info() Info {
 		// minutes on a make gate it had started in the background, and held
 		// the turn open (Claude Code 2.1.x, 2026-12-12, t_b0d0c6bb5cc727d3).
 		DoneEnd: DoneEnd{{"type": "result"}},
+		// A built-in command it answers itself (/cost, /clear, /compact with
+		// too little to compact, /help) ends with both at 0; a turn that
+		// called the model counts from 1 (Claude Code, 2026-12-28).
+		NoCallEnd: DoneEnd{{"type": "result", "num_turns": 0.0, "duration_api_ms": 0.0}},
 		// --output-format json ends with one result object; an error end has
 		// is_error true and why in result, its stderr empty (an endpoint that
 		// refused it, Claude Code 2.1.333, 2026-12-07: "API Error: Connection

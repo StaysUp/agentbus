@@ -666,12 +666,13 @@ type TurnEnd struct {
 	Error        string // why it could not start, such as "the agent could not be started"; never an exited agent's own error line (0.5.7), whose stderr stays out of any history
 	ReplayFailed bool   // a replay.failed of the turn is stored
 	Stopped      bool   // the person stopped the turn (run.ended's stopped)
+	NoModelCalls bool   // its harness said it called no model (run.ended's no_model_calls)
 }
 
 // TurnEnd reads how the turn's run ended: its newest run.ended.
 func (s *Store) TurnEnd(session, turn string) (TurnEnd, error) {
 	var e TurnEnd
-	var closed, failed, stopped int
+	var closed, failed, stopped, noCalls int
 	var code sql.NullInt64
 	var msg sql.NullString
 	err := s.r.QueryRow(`SELECT
@@ -680,12 +681,14 @@ func (s *Store) TurnEnd(session, turn string) (TurnEnd, error) {
 		(SELECT CASE WHEN json_extract(data, '$.exit_code') IS NULL THEN json_extract(data, '$.error') END
 			FROM events WHERE session = ?1 AND turn = ?2 AND kind = 'run.ended' ORDER BY seq DESC LIMIT 1),
 		EXISTS(SELECT 1 FROM events WHERE session = ?1 AND turn = ?2 AND kind = 'replay.failed'),
-		COALESCE((SELECT json_extract(data, '$.stopped') FROM events WHERE session = ?1 AND turn = ?2 AND kind = 'run.ended' ORDER BY seq DESC LIMIT 1), 0)`,
-		session, turn).Scan(&closed, &code, &msg, &failed, &stopped)
+		COALESCE((SELECT json_extract(data, '$.stopped') FROM events WHERE session = ?1 AND turn = ?2 AND kind = 'run.ended' ORDER BY seq DESC LIMIT 1), 0),
+		COALESCE((SELECT json_extract(data, '$.no_model_calls') FROM events WHERE session = ?1 AND turn = ?2 AND kind = 'run.ended' ORDER BY seq DESC LIMIT 1), 0)`,
+		session, turn).Scan(&closed, &code, &msg, &failed, &stopped, &noCalls)
 	if err != nil {
 		return e, fmt.Errorf("store: read a turn: %w", err)
 	}
 	e.Closed, e.ReplayFailed, e.Error, e.Stopped = closed > 0, failed > 0, msg.String, stopped > 0
+	e.NoModelCalls = noCalls > 0
 	if code.Valid {
 		c := int(code.Int64)
 		e.ExitCode = &c

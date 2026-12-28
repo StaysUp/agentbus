@@ -269,6 +269,11 @@ type Info struct {
 	// not hold the turn open. Nil: it writes none, and only the child's exit
 	// ends the run.
 	DoneEnd DoneEnd
+	// NoCallEnd is the DoneEnd line of a turn the harness answered itself,
+	// with no model call, such as a built-in command. The turn's run.ended
+	// then says no_model_calls, so own replay can tell it from a turn whose
+	// calls were lost. Nil: the harness does not say.
+	NoCallEnd DoneEnd
 	// Failures are the failures of this harness whose cause is known and
 	// that its own error line does not explain (Plain).
 	Failures []Failure
@@ -328,8 +333,8 @@ func (e ErrorEnd) Read(line []byte) (text string, ok bool) {
 }
 
 // DoneEnd is how one harness's stdout says its turn is over: a JSON object on
-// one line whose fields hold the values one of its shapes gives (a string or
-// a bool), each field named by its path, as ErrorEnd's When is.
+// one line whose fields hold the values one of its shapes gives (a string, a
+// bool or a float64), each field named by its path, as ErrorEnd's When is.
 type DoneEnd []map[string]any
 
 // Read says whether line is one of d's lines.

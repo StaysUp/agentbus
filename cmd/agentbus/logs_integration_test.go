@@ -186,6 +186,22 @@ func TestRunLogKeepsOnlyTheLastMiB(t *testing.T) {
 	}
 }
 
+// A run whose harness says it called no model, as Claude Code does for a
+// built-in command, says so on its run.ended.
+func TestRunEndedSaysNoModelCalls(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	svc := runService(t, home, nil, 0)
+	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","is_error":false,"num_turns":0,"duration_api_ms":0,"result":"Current session: 9% used"}`)
+	code, out, raw := postRun(t, svc, readToken(t, home), map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "/cost"})
+	if code != http.StatusAccepted {
+		t.Fatalf("run: %d %s", code, raw)
+	}
+	if c := waitClosed(t, svc.store, out["session"].(string)); c.State != "finished" || !c.NoModelCalls {
+		t.Fatalf("run.ended %+v, want finished with no model calls", c)
+	}
+}
+
 // A run that ends with its harness's error end (claude's result with
 // is_error) fails with that result's text as its error, over what its
 // stderr held: the 0.6.12 first run showed "the agent exited with code 1
