@@ -286,11 +286,19 @@ func TestErrorStatuses(t *testing.T) {
 		t.Errorf("got %+v", evs[0])
 	}
 
-	// HTTP 200 JSON error body without status (e.g. proxy error).
-	evs = reply(t, 200, "application/json", []byte(`{"error":{"code":502,"message":"the provider is down"}}`))
+	// HTTP 200 JSON error body without status (e.g. proxy error) keeps both
+	// the message and any shaped error type.
+	evs = reply(t, 200, "application/json", []byte(`{"error":{"type":"server_error","code":502,"message":"the provider is down"}}`))
 	wantKinds(t, evs, event.ModelResponded)
-	if evs[0].Status != 200 || evs[0].Error != "the provider is down" {
+	if evs[0].Status != 200 || evs[0].Error != "the provider is down" || evs[0].ErrorType != "server_error" {
 		t.Errorf("200 error without status: %+v", evs[0])
+	}
+
+	// Explicit "error": null on a completed 200 response is not an error.
+	evs = reply(t, 200, "application/json", []byte(`{"model":"m","status":"completed","error":null,"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}`))
+	wantKinds(t, evs, event.ModelResponded, event.TurnCompleted)
+	if evs[0].Error != "" || evs[0].Text != "ok" {
+		t.Errorf("200 completed with null error: %+v", evs[0])
 	}
 
 	// HTTP 200 JSON error body alongside status "completed".
@@ -300,12 +308,12 @@ func TestErrorStatuses(t *testing.T) {
 		t.Errorf("200 error with completed status: %+v", evs[0])
 	}
 
-	// SSE error event with nested error.message.
+	// SSE error event with nested error.message keeps both message and type.
 	nestedStreamErr := "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"model\":\"m\",\"status\":\"in_progress\"}}\n\n" +
-		"event: error\ndata: {\"type\":\"error\",\"error\":{\"code\":502,\"message\":\"Rate limit reached\"}}\n\n"
+		"event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_exceeded\",\"code\":502,\"message\":\"Rate limit reached\"}}\n\n"
 	evs = reply(t, 200, "", []byte(nestedStreamErr))
 	wantKinds(t, evs, event.ModelResponded)
-	if evs[0].Error != "Rate limit reached" {
+	if evs[0].Error != "Rate limit reached" || evs[0].ErrorType != "rate_limit_exceeded" {
 		t.Errorf("nested stream error: %+v", evs[0])
 	}
 

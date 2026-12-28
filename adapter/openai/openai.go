@@ -539,9 +539,26 @@ type response struct {
 	IncompleteDetails *struct {
 		Reason string `json:"reason"`
 	} `json:"incomplete_details"`
-	Error *struct {
+	Error json.RawMessage `json:"error"`
+}
+
+func hasError(raw json.RawMessage) bool {
+	b := bytes.TrimSpace(raw)
+	return len(b) > 0 && !bytes.Equal(b, []byte("null"))
+}
+
+func errorMessage(raw json.RawMessage) string {
+	var nested struct {
 		Message string `json:"message"`
-	} `json:"error"`
+	}
+	var text string
+	if json.Unmarshal(raw, &nested) == nil && nested.Message != "" {
+		return nested.Message
+	}
+	if json.Unmarshal(raw, &text) == nil && text != "" {
+		return text
+	}
+	return ""
 }
 
 // maxError bounds a vendor error message kept in an event.
@@ -611,10 +628,10 @@ func fromResponse(r response, problem string) []event.Event {
 	}
 	if problem == "" {
 		switch {
-		case r.Error != nil:
+		case hasError(r.Error):
 			problem = "the response failed"
-			if r.Error.Message != "" {
-				problem = shortError(r.Error.Message)
+			if msg := errorMessage(r.Error); msg != "" {
+				problem = shortError(msg)
 			}
 		case r.Status == "failed":
 			problem = "the response failed"
@@ -660,8 +677,8 @@ func fromResponse(r response, problem string) []event.Event {
 			OutputAt: []string{"output_tokens"},
 		})
 	}
-	if r.Status == "failed" && r.Error != nil {
-		b, _ := json.Marshal(map[string]any{"error": r.Error})
+	if hasError(r.Error) {
+		b, _ := json.Marshal(map[string]json.RawMessage{"error": r.Error})
 		adapter.Fault(&resp, b)
 	}
 	evs := []event.Event{resp}
@@ -858,16 +875,8 @@ func readStream(body []byte) ([]event.Event, error) {
 			final = ev.Response
 		case "error":
 			msg := ev.Message
-			if msg == "" && len(ev.Error) > 0 {
-				var nested struct {
-					Message string `json:"message"`
-				}
-				var text string
-				if json.Unmarshal(ev.Error, &nested) == nil && nested.Message != "" {
-					msg = nested.Message
-				} else if json.Unmarshal(ev.Error, &text) == nil && text != "" {
-					msg = text
-				}
+			if msg == "" && hasError(ev.Error) {
+				msg = errorMessage(ev.Error)
 			}
 			streamErr = shortError(msg)
 			fault = []byte(data)
