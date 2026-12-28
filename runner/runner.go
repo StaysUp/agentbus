@@ -206,6 +206,9 @@ type Runner struct {
 	// is removed (removals.go).
 	agentUse agentUse
 	homesMu  sync.RWMutex
+	// syncFile flushes an open file or folder to the disk (removals.go): nil is
+	// File.Sync, and a test sees each one or makes it fail.
+	syncFile func(*os.File) error
 	down     retry // the take loops' wait while control does not answer
 	// entries are the outbox entries' locks and paces, by attempt
 	// (entryOf).
