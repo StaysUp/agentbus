@@ -64,6 +64,7 @@ import (
 
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/notice"
 )
 
 // RetryPolicy is how a turn whose vendor could not be reached is continued.
@@ -83,11 +84,6 @@ var DefaultRetry = RetryPolicy{First: time.Minute, Most: 8 * time.Minute, Tries:
 // SetRetry sets the queue's RetryPolicy, such as shorter waits for a test.
 // Call it before use.
 func (q *Queue) SetRetry(p RetryPolicy) { q.retry = p }
-
-// ReadRetryLimitsWith sets how the queue reads the caps asked work is held
-// to (the policy's), when it continues such a turn. Without it, asked work
-// is not continued: a cap is never read as off.
-func (q *Queue) ReadRetryLimitsWith(r func() (Limits, error)) { q.retryLimits = r }
 
 // ReadRetryAgentWith sets how the queue reads the agent a continuing turn
 // runs on: its session's agent as it is then, as every turn of a session
@@ -226,7 +222,7 @@ const goesOnSQL = `SELECT c.id FROM jobs f CROSS JOIN jobs c INDEXED BY jobs_ses
 // ContinuePrompt is the prompt of a turn that continues one whose vendor
 // could not be reached. Fixed wording: the history before it says what the
 // failed turn was asked and did.
-const ContinuePrompt = "[AgentBus] This message is from AgentBus, not from the person: your last turn stopped because the model's vendor could not be reached. AgentBus started this turn to go on with it. Go on with that work from where it stopped."
+var ContinuePrompt = notice.Of(notice.Retry, "Your last turn stopped because the model's vendor could not be reached. AgentBus started this turn to go on with it. Go on with that work from where it stopped.")
 
 // continueTurn, in End's transaction, makes the turn that continues j, a turn
 // job that failed because its vendor could not be reached, and says the
@@ -269,7 +265,15 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 		return ReasonContinued, nil
 	}
 	// A session archived since the turn was asked is not gone on with: what
-	// it holds goes once this turn ends (remove.go).
+	// it holds goes once this turn ends (remove.go). The record is asked too: it
+	// holds an archive before the archive's removals are queued.
+	if q.life != nil {
+		if archived, err := q.life.Archived(session); err != nil {
+			return "", err
+		} else if archived {
+			return ReasonUnreachable, nil
+		}
+	}
 	if archived, err := archivedSince(tx, j.Team, session, j.Spec.RecordSeq); err != nil {
 		return "", err
 	} else if archived {
@@ -282,30 +286,11 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 	if open >= MaxQueued {
 		return ReasonUnreachable, nil
 	}
-	// Work an agent asked for is held to the cost cap as any turn it asks
-	// for is (CreateTurnLinked), read from the policy now: a tree that has
-	// spent its cap gets no more tries. A cap that cannot be read gives none.
-	if c := j.Links.Chain; c != nil && c.By != "" {
-		if q.retryLimits == nil {
-			return ReasonUnreachable, nil
-		}
-		lim, err := q.retryLimits()
-		if err != nil {
-			return ReasonUnreachable, nil
-		}
-		var le *LimitError
-		switch err := q.checkBudget(tx, j.Team, j.Tree, j.Links, &lim); {
-		case errors.As(err, &le), errors.Is(err, ErrBadState):
-			return ReasonUnreachable, nil
-		case err != nil:
-			return "", err
-		}
-	}
 	spec := j.Spec
 	// The session's agent as it is now: an agent edited since the failed
 	// turn was asked continues on its new harness, access and model, and
 	// one removed continues nothing. An agent that cannot be read gives no
-	// try, as a cap that cannot be read gives none.
+	// try.
 	if q.retryAgent != nil {
 		as, why, err := q.retryAgent(ids.SessionID(session), j.Spec)
 		if err != nil || why != "" {
@@ -314,6 +299,11 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 		// A model named for that turn is a name of its harness and access.
 		if as.Harness != spec.Harness || as.Access != spec.Access {
 			spec.Model = ""
+		}
+		// A turn on no saved agent keeps the box it asked with: no turn asks
+		// for a retry, so there is no asker to take it from (builtInBox).
+		if as.AgentID != "" {
+			spec.AgentBox = as.AgentBox
 		}
 		spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentModel, spec.AgentMode, spec.AgentHome = as.Harness, as.AgentID, as.Access, as.KeyEnv, as.AgentModel, as.AgentMode, as.AgentHome
 	}
@@ -329,7 +319,6 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 		return ReasonUnreachable, nil
 	}
 	spec.Session, spec.Prompt = ids.SessionID(session), ContinuePrompt
-	spec.AllowOnce = nil // allowed for that turn only
 	// The same tree and the same asker as the turn it continues, so lanes and
 	// caps read it as they read that turn; not the result it delivered, so it
 	// is never counted as a second delivery of it.

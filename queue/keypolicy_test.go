@@ -286,7 +286,7 @@ func TestTheAgentsKeyDecidesWhateverTheAskersIs(t *testing.T) {
 	r := runner(t, q, 5)
 	root := testRoot(t, q)
 	narrow := madeKey(t, q, "narrow", root.ID, policy.Spec{Allow: []policy.Rule{{Action: "startTurn"}}})
-	setLines(t, q, agentKey(t, q, "a_1"), 1, policy.Spec{Allow: lines("read")})
+	setLines(t, q, agentKey(t, q, "a_1"), 1, policy.Spec{Allow: lines("read", "box")})
 	for _, c := range []struct {
 		name, agent string
 		asker       Key
@@ -295,7 +295,7 @@ func TestTheAgentsKeyDecidesWhateverTheAskersIs(t *testing.T) {
 		{"a narrow asker, an open agent", "a_builder", narrow, true},
 		{"the root asks, a reading agent", "a_1", root, false},
 	} {
-		j, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: ids.AgentID(c.agent), Folder: "/" + c.agent, Prompt: "p"}, Links{KeyID: c.asker.ID, KeyName: c.asker.Name})
+		j, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: ids.AgentID(c.agent), AgentBox: "none", Folder: "/" + c.agent, Prompt: "p"}, Links{KeyID: c.asker.ID, KeyName: c.asker.Name})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -334,7 +334,7 @@ func TestANarrowingReachesTheNextTurn(t *testing.T) {
 	if !writes(running.Turn) || !writes(own) {
 		t.Fatal("the turn and its key write before the change")
 	}
-	setLines(t, q, own, 1, policy.Spec{Allow: lines("read")})
+	setLines(t, q, own, 1, policy.Spec{Allow: lines("read", "box")})
 	if writes(own) {
 		t.Error("the key writes after it was narrowed")
 	}
@@ -472,11 +472,11 @@ func TestAnOnAsksWithItsOwnKey(t *testing.T) {
 		q, _ := open(t)
 		root := testRoot(t, q)
 		key := madeKey(t, q, "key", root.ID, policy.Spec{})
-		asking, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "a_1", Folder: "/x", Prompt: "p"}, Links{KeyID: root.ID})
+		asking, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "a_1", AgentBox: "none", Folder: "/x", Prompt: "p"}, Links{KeyID: root.ID})
 		if err != nil {
 			t.Fatal(err)
 		}
-		work, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "a_builder", Folder: "/y", Prompt: "p"}, Links{KeyID: root.ID})
+		work, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "a_builder", AgentBox: "none", Folder: "/y", Prompt: "p"}, Links{KeyID: root.ID})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -489,9 +489,9 @@ func TestAnOnAsksWithItsOwnKey(t *testing.T) {
 			to = asking.Session
 		}
 		agent := func(ids.SessionID, Spec) (Spec, string, error) {
-			return Spec{Harness: "claude", AgentID: "a_1", AgentName: "Writer"}, "", nil
+			return Spec{Harness: "claude", AgentID: "a_1", AgentBox: "none", AgentName: "Writer"}, "", nil
 		}
-		id, why, err := q.deliverResult(DefaultTeam, "on_1", to, maker, work, nil, nil, agent, nil, nil)
+		id, why, err := q.deliverResult(DefaultTeam, "on_1", to, maker, work, nil, nil, agent, nil)
 		if err != nil || (id != "") != c.made || !c.made && !strings.Contains(why, asks+" forbid startTurn on Agent::Writer") {
 			t.Errorf("%s: job %q why %q err %v, want made %v", c.name, id, why, err, c.made)
 		}
@@ -512,7 +512,7 @@ func TestMadeBelow(t *testing.T) {
 	}
 	turn := func(agent, folder string) Job {
 		t.Helper()
-		j, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: ids.AgentID(agent), Folder: folder, Prompt: "p"}, Links{KeyID: b.ID})
+		j, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: ids.AgentID(agent), AgentBox: "none", Folder: folder, Prompt: "p"}, Links{KeyID: b.ID})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -524,7 +524,7 @@ func TestMadeBelow(t *testing.T) {
 		m    Maker
 		ends bool
 	}{{Maker{Key: a.ID}, true}, {Maker{Session: below.Session, Turn: below.Turn}, true}, {Maker{Session: beside.Session, Turn: beside.Turn}, false}, {Maker{Key: other.ID}, false}} {
-		on, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: fmt.Sprintf("s_w%d", i)}, fmt.Sprintf("s_to%d", i), "", "", c.m, nil, 0)
+		on, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: fmt.Sprintf("s_w%d", i)}, fmt.Sprintf("s_to%d", i), "", "", c.m, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -585,7 +585,7 @@ func TestOpenWork(t *testing.T) {
 	}
 	on := func(turn Job, n int) string {
 		t.Helper()
-		o, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: fmt.Sprintf("s_w%d", n)}, turn.Session, "", "", Maker{Session: turn.Session, Turn: turn.Turn}, nil, 0)
+		o, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: fmt.Sprintf("s_w%d", n)}, turn.Session, "", "", Maker{Session: turn.Session, Turn: turn.Turn}, 0)
 		if err != nil {
 			t.Fatal(err)
 		}

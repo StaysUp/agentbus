@@ -163,12 +163,6 @@ var RunnerKinds = map[event.Kind]bool{
 	// (run/run.go): a kind left off here refused the turn's start.
 	event.HistoryMissing: true,
 	event.ToolRefused:    true, event.CallRefused: true, event.VendorCalled: true,
-	// A runner's gateway raises approval.requested when it holds an Ask, and
-	// records approval.decided itself when the hold times out or the agent
-	// disconnects (gateway/hold.go); both must reach control's record, so the
-	// approval lists and then stops listing. A person's answer is control's own
-	// approval.decided (api/approvals.go), written directly.
-	event.ApprovalRequested: true, event.ApprovalDecided: true,
 	// A runner reads the writes a turn's wall refused once its command ends
 	// and records each before run.ended (run/run.go); a kind left off here
 	// refused the whole batch, run.ended with it (found in review
@@ -212,16 +206,9 @@ type Recorder interface {
 	// Turns lists turns as the record holds them: a turn's start and end,
 	// for how long a command line's turn ran (queue.SpanReader).
 	Turns(q store.TurnQuery) (store.TurnList, error)
-	// ApprovalEvents are every approval.requested and approval.decided, oldest
-	// first: the decision read (decision.go) derives a held approval's state
-	// from them.
-	ApprovalEvents() ([]event.Event, error)
 	// Applied is a workspace's applied state, folded from the record, its one
 	// owner: the queue reads it for apply, preview, discard and update.
 	Applied(ws ids.WorkspaceID) (applied.State, error)
-	// CostOfTurns is what the turns named have cost, for the queue's cost
-	// cap (queue.CostReader).
-	CostOfTurns(turns []string) (float64, error)
 	// Workspace is a workspace as control's record holds it: its folder, for
 	// a runner's turn.started and run.started (record).
 	Workspace(id ids.WorkspaceID) (store.Workspace, bool, error)
@@ -442,29 +429,6 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 			fail(w, http.StatusBadRequest, "a model call's event names a call of another turn")
 			return
 		}
-	}
-	// One rule binds every runner-written approval to the attempt that raised it:
-	// control rewrites its id to <attempt>-<id> scoped to THIS authenticated
-	// attempt (the path value, not anything in the event), whatever the runner
-	// sent. So a forged or foreign id lands owned by the sender's own attempt,
-	// not the one it named, and two attempts never share an id — cross-turn
-	// allow or refuse, and duplicate-id reuse, are impossible by construction,
-	// with no ownership lookup and no uniqueness check. Binding (not rejecting)
-	// also keeps a legacy protocol-5 runner working: its raw ids are scoped
-	// rather than refused, so its batch — the approval AND its run.ended —
-	// is stored. A runner still never records an allow: a person's allow is
-	// control's own, through the client API.
-	attemptID := r.PathValue("id")
-	for i := range evs {
-		e := &evs[i]
-		if e.Kind != event.ApprovalRequested && e.Kind != event.ApprovalDecided {
-			continue
-		}
-		if e.Kind == event.ApprovalDecided && approvalAllowed(e.Text) {
-			fail(w, http.StatusBadRequest, "a runner may not record an allow decision; a person allows through the approvals API")
-			return
-		}
-		e.Approval = scopeToAttempt(attemptID, e.Approval)
 	}
 	for i := range evs {
 		// The turn's end is stored after the calls the relay carried for it

@@ -168,6 +168,38 @@ func TestAddRefuses(t *testing.T) {
 	}
 }
 
+// A call tool names its calls itself, or fixes GET and takes a path only.
+func TestCallToolRuns(t *testing.T) {
+	call := func(method string, inputs ...string) Tool {
+		props := map[string]any{}
+		for _, in := range inputs {
+			props[in] = map[string]any{"type": "string"}
+		}
+		x := tool("ok_tool")
+		x.Inputs = map[string]any{"type": "object", "properties": props}
+		x.Run = Run{Kind: RunCall, Method: method}
+		return x
+	}
+	for _, c := range []struct {
+		name string
+		tool Tool
+		ok   bool
+	}{
+		{"any call", call("", "method", "path", "body"), true},
+		{"a read", call("GET", "path"), true},
+		{"a read with more inputs of its own", call("GET", "path", "from"), true},
+		{"any call with no body", call("", "method", "path"), false},
+		{"a fixed POST", call("POST", "path"), false},
+		{"a read that takes a method", call("GET", "path", "method"), false},
+		{"a read that takes a body", call("GET", "path", "body"), false},
+		{"a read with no path", call("GET", "from"), false},
+	} {
+		if why := Check(&c.tool); (why == "") != c.ok {
+			t.Errorf("%s: %q, want taken %v", c.name, why, c.ok)
+		}
+	}
+}
+
 // Remove drops a custom tool, marks a default removed, and refuses a name that
 // is not served. A removed default can be re-added as a custom tool.
 func TestRemoveAndReadd(t *testing.T) {
@@ -235,5 +267,26 @@ func TestSaveFailureLeavesStateAlone(t *testing.T) {
 	}
 	if got := names(r.List()); !reflect.DeepEqual(got, []string{"list_turns", "get_turn", "apply_turn"}) {
 		t.Fatalf("remove left state changed: %v", got)
+	}
+}
+
+// A tool a person added stays the one served, and theirs to remove, when a later
+// release's package gives its name to an integration.
+func TestAPersonsToolKeepsItsNameFromAnIntegration(t *testing.T) {
+	r := withDefaults(t, nil)
+	if _, err := r.Add(tool("gh_get_me")); err != nil {
+		t.Fatal(err)
+	}
+	theirs := tool("gh_get_me")
+	theirs.Run = Run{Kind: RunIntegration, Integration: "gh", Tool: "get_me"}
+	r.SetIntegrations([]Tool{theirs}, map[string]string{"gh_get_me": "gh"})
+	if got, err := r.Get("gh_get_me"); err != nil || got.Run.Kind != RunAPI {
+		t.Fatalf("served %+v %v, want the person's", got, err)
+	}
+	if err := r.Remove("gh_get_me"); err != nil {
+		t.Fatalf("remove it: %v", err)
+	}
+	if got, err := r.Get("gh_get_me"); err != nil || got.Run.Kind != RunIntegration {
+		t.Fatalf("then served %+v %v, want the integration's", got, err)
 	}
 }

@@ -69,7 +69,7 @@ func TestIdempotencyHashLeavesOutTheAPIKey(t *testing.T) {
 			if c.firstKey != "" {
 				firstLinks = keyLinks(t, q, c.firstKey)
 			}
-			first, created, err := q.CreateTurnLinked(DefaultTeam, "k1", spec, firstLinks, testLimits, nil)
+			first, created, err := q.CreateTurnLinked(DefaultTeam, "k1", spec, firstLinks, nil)
 			if err != nil || !created {
 				t.Fatalf("first: created %v, %v", created, err)
 			}
@@ -94,7 +94,7 @@ func TestIdempotencyHashIsTheSameForEveryKey(t *testing.T) {
 		{"k-laptop", keyLinks(t, q, "laptop")},
 		{"k-script", keyLinks(t, q, "deploy script")},
 	} {
-		j, created, err := q.CreateTurnLinked(DefaultTeam, c.idem, spec, c.links, testLimits, nil)
+		j, created, err := q.CreateTurnLinked(DefaultTeam, c.idem, spec, c.links, nil)
 		if err != nil || !created {
 			t.Fatalf("%s: created %v, %v", c.idem, created, err)
 		}
@@ -121,7 +121,7 @@ func TestIdempotencyKeyFindsAKeyedTurn(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			q, _ := open(t)
 			laptop := keyLinks(t, q, "laptop")
-			first, created, err := q.CreateTurnLinked(DefaultTeam, "k1", spec, laptop, testLimits, nil)
+			first, created, err := q.CreateTurnLinked(DefaultTeam, "k1", spec, laptop, nil)
 			if err != nil || !created {
 				t.Fatalf("first: created %v, %v", created, err)
 			}
@@ -155,7 +155,7 @@ func TestIdempotencyKeyFindsAKeyedTurnThatAwaitedItsWorkspace(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			q, _ := open(t)
 			laptop := keyLinks(t, q, "laptop")
-			first, created, err := q.CreateTurnLinked(DefaultTeam, "k1", spec, laptop, testLimits, nil)
+			first, created, err := q.CreateTurnLinked(DefaultTeam, "k1", spec, laptop, nil)
 			if err != nil || !created {
 				t.Fatalf("first: created %v, %v", created, err)
 			}
@@ -188,7 +188,7 @@ func TestIdempotencyKeyFindsAKeyedTurnStillAwaitingItsWorkspace(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			q, _ := open(t)
 			laptop := keyLinks(t, q, "laptop")
-			first, created, err := q.CreateTurnLinked(DefaultTeam, "k1", Spec{Harness: "claude", FolderRef: "fld_0123456789abcdef", Prompt: "hi"}, laptop, testLimits, nil)
+			first, created, err := q.CreateTurnLinked(DefaultTeam, "k1", Spec{Harness: "claude", FolderRef: "fld_0123456789abcdef", Prompt: "hi"}, laptop, nil)
 			if err != nil || !created {
 				t.Fatalf("first: created %v, %v", created, err)
 			}
@@ -219,7 +219,7 @@ func TestIdempotencyKeyOfAPersonsTurnIsNoAgents(t *testing.T) {
 		t.Run(map[bool]string{false: "today's hash", true: "a keyed hash"}[keyed], func(t *testing.T) {
 			q, _ := open(t)
 			laptop := keyLinks(t, q, "laptop")
-			first, created, err := q.CreateTurnLinked(DefaultTeam, "k1", spec, laptop, testLimits, nil)
+			first, created, err := q.CreateTurnLinked(DefaultTeam, "k1", spec, laptop, nil)
 			if err != nil || !created {
 				t.Fatalf("first: created %v, %v", created, err)
 			}
@@ -231,7 +231,7 @@ func TestIdempotencyKeyOfAPersonsTurnIsNoAgents(t *testing.T) {
 				}
 			}
 			agent := Links{Chain: &Chain{Root: first.Session, Depth: 1, By: first.Turn, BySession: first.Session}}
-			if _, _, err := q.CreateTurnLinked(DefaultTeam, "k1", spec, agent, testLimits, nil); !errors.Is(err, ErrKeyConflict) {
+			if _, _, err := q.CreateTurnLinked(DefaultTeam, "k1", spec, agent, nil); !errors.Is(err, ErrKeyConflict) {
 				t.Fatalf("an agent's request under the person's idempotency key: %v, want ErrKeyConflict", err)
 			}
 		})
@@ -245,22 +245,22 @@ func TestIdempotencyKeyOfAPersonsTurnIsNoAgents(t *testing.T) {
 func TestIdempotencyKeyOfAskedWorkIsNoPersons(t *testing.T) {
 	q, _ := open(t)
 	laptop := keyLinks(t, q, "laptop")
-	lead, _, err := q.CreateTurnLinked(DefaultTeam, "p", Spec{Harness: "claude", Folder: "/x", Prompt: "lead"}, laptop, testLimits, nil)
+	lead, _, err := q.CreateTurnLinked(DefaultTeam, "p", Spec{Harness: "claude", Folder: "/x", Prompt: "lead"}, laptop, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	spec := Spec{Harness: "claude", Folder: "/x", Prompt: "build it"}
-	work, created, err := q.CreateTurnLinked(DefaultTeam, "a1", spec, Links{Chain: &Chain{Root: lead.Session, Depth: 1, By: lead.Turn, BySession: lead.Session}}, testLimits, nil)
+	work, created, err := q.CreateTurnLinked(DefaultTeam, "a1", spec, Links{Chain: &Chain{Root: lead.Session, Depth: 1, By: lead.Turn, BySession: lead.Session}}, nil)
 	if err != nil || !created || work.Links.KeyID != laptop.KeyID {
 		t.Fatalf("asked work: created %v, key %q, %v; want laptop's key carried", created, work.Links.KeyID, err)
 	}
 	for _, l := range []Links{laptop, keyLinks(t, q, "deploy script"), {}} {
-		if _, _, err := q.CreateTurnLinked(DefaultTeam, "a1", spec, l, testLimits, nil); !errors.Is(err, ErrKeyConflict) {
+		if _, _, err := q.CreateTurnLinked(DefaultTeam, "a1", spec, l, nil); !errors.Is(err, ErrKeyConflict) {
 			t.Fatalf("a person's request (key %q) under the asked work's idempotency key: %v, want ErrKeyConflict", l.KeyName, err)
 		}
 	}
 	later := Links{Chain: &Chain{Root: lead.Session, Depth: 1, By: "t_later", BySession: lead.Session}}
-	if again, created, err := q.CreateTurnLinked(DefaultTeam, "a1", spec, later, testLimits, nil); err != nil || created || again.ID != work.ID {
+	if again, created, err := q.CreateTurnLinked(DefaultTeam, "a1", spec, later, nil); err != nil || created || again.ID != work.ID {
 		t.Fatalf("a later turn of the tree: %q, created %v, %v; want %s", again.ID, created, err, work.ID)
 	}
 }
@@ -283,7 +283,7 @@ func TestIdempotencyKeyMakesOneJobThroughManyKeysAtOnce(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			j, c, err := q.CreateTurnLinked(DefaultTeam, "k1", spec, links[i], testLimits, nil)
+			j, c, err := q.CreateTurnLinked(DefaultTeam, "k1", spec, links[i], nil)
 			ids[i], made[i], errs[i] = j.ID, c, err
 		}()
 	}
@@ -321,7 +321,7 @@ func keyLinks(t *testing.T, q *Queue, name string) Links {
 // another prompt still refused.
 func retried(t *testing.T, q *Queue, first Job, spec Spec, links Links) {
 	t.Helper()
-	again, created, err := q.CreateTurnLinked(DefaultTeam, first.IdempotencyKey, spec, links, testLimits, nil)
+	again, created, err := q.CreateTurnLinked(DefaultTeam, first.IdempotencyKey, spec, links, nil)
 	if err != nil || created || again.ID != first.ID {
 		t.Fatalf("the retry: job %q created %v err %v; want the first job %s and nothing new", again.ID, created, err, first.ID)
 	}
@@ -331,7 +331,7 @@ func retried(t *testing.T, q *Queue, first Job, spec Spec, links Links) {
 	}
 	other := spec
 	other.Prompt = "something else"
-	if _, _, err := q.CreateTurnLinked(DefaultTeam, first.IdempotencyKey, other, links, testLimits, nil); !errors.Is(err, ErrKeyConflict) {
+	if _, _, err := q.CreateTurnLinked(DefaultTeam, first.IdempotencyKey, other, links, nil); !errors.Is(err, ErrKeyConflict) {
 		t.Fatalf("the same idempotency key with another prompt: %v, want ErrKeyConflict", err)
 	}
 }

@@ -1,14 +1,16 @@
 package api
 
-// The guide for coding agents, /docs/llms.txt: a short hand-written opening
-// (docs/llms-intro.txt) and a table of every route of the client API,
+// The guide, /docs/llms.txt: one page for an agent inside a turn and for an
+// assistant outside with a key. Its first line names the version it was built
+// into. Then comes a hand-written opening (docs/llms-intro.txt), which teaches
+// the nouns and the calls, and a table of every route of the client API,
 // generated from the same route list as the OpenAPI description (routes), so
 // the page cannot name a route that does not exist or leave one out. It is
-// built once, when the service starts. A row is one short line built from the
+// built once, when it is first read. A row is one short line built from the
 // route's own fields: its summary, its query names, its body's JSON fields
 // and its 2xx answer. Removed routes (answering only 410) are left out, and
-// the admin routes, which only the person's keys and Direct turns hold, are
-// listed apart.
+// the routes at the permissions level, which many keys forbid, are listed
+// apart.
 
 import (
 	"net/http"
@@ -21,8 +23,15 @@ import (
 	"github.com/staysup/agentbus/policy"
 )
 
-// guide is the page served at /docs/llms.txt.
-var guide = sync.OnceValue(func() []byte {
+// guide is the page served at /docs/llms.txt: its first line names the version
+// of AgentBus it was built into, so a reader knows which one it describes.
+func guide(version string) []byte {
+	return append([]byte("# AgentBus "+version+": the guide\n\n"), guideBody()...)
+}
+
+// guideBody is the guide after its first line, the same for the life of the
+// service.
+var guideBody = sync.OnceValue(func() []byte {
 	var b strings.Builder
 	b.Write(docs.LLMsIntro)
 	b.WriteString("\n## Every route\n\n")
@@ -61,14 +70,13 @@ var guide = sync.OnceValue(func() []byte {
 })
 
 // permissionsHeading and permissionsNote open the guide's routes at the
-// permissions level: a policy decides them, as every route, and a Copy or
-// Sandbox turn's mode takes them away.
+// permissions level: a key's policy decides them, as every route.
 const (
 	permissionsHeading = "### At the permissions level"
-	permissionsNote    = "They change the settings, the saved agents, the tools, the runners, the keys or the sign-ins, or answer an approval. " +
+	permissionsNote    = "They change the saved agents, the tools, the runners, the keys or the sign-ins. " +
 		"A key's policy decides them, as every route: a key that forbids permissions may not call them. " +
-		"A Direct turn may call one when the key it acts with allows it. " +
-		"A Copy or Sandbox turn never calls them."
+		"A turn may call one when the key it acts with allows it. " +
+		"The key of an agent made to work in a copy forbids permissions, unless its maker gave it other lines."
 )
 
 // removedRoute reports a route that only answers 410.

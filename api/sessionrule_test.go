@@ -14,9 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
@@ -323,8 +321,7 @@ func TestStreamHoldsTheLines(t *testing.T) {
 }
 
 // A key whose lines name one session alone passes the door of the routes whose
-// handler finds the session, and the handler decides on the one: removing an on,
-// and the approvals.
+// handler finds the session, and the handler decides on the one: removing an on.
 func TestLinesOnOneSessionReachTheHandlersThatFindIt(t *testing.T) {
 	t.Parallel()
 	x := newSessionRuleEnv(t)
@@ -337,32 +334,17 @@ func TestLinesOnOneSessionReachTheHandlersThatFindIt(t *testing.T) {
 		return v.ID
 	}
 	on1, on2 := on(x.t1, x.s1), on(x.t2, x.s2)
-	for _, h := range [][3]string{{"ap-1", x.s1, x.t1}, {"ap-2", x.s2, x.t2}} {
-		if _, _, err := x.store.Append(event.Event{ID: "evt-" + h[0], Kind: event.ApprovalRequested, Time: time.Now(), Session: h[1], Turn: h[2], Approval: h[0],
-			ToolID: "tu_" + h[0], ToolName: "Bash", Commands: []string{"make"}, Rules: []string{"make"}}); err != nil {
-			t.Fatal(err)
-		}
-	}
 	line := func(action string) string { return `{"action":"` + action + `","on":"Session::` + x.s1 + `"}` }
-	k := keyWith(t, x.env, token, "s1 alone", `"policy":{"allow":[`+line("removeOn")+`,`+line("listApprovals")+`,`+line("decideApproval")+`]}`)
-	if code, raw := with(t, x.env, k.Key, "GET", "/api/v0/approvals", ""); code != http.StatusOK || !strings.Contains(raw, `"ap-1"`) || strings.Contains(raw, `"ap-2"`) {
-		t.Errorf("the approvals: %d %s, want s1's alone", code, raw)
-	}
+	k := keyWith(t, x.env, token, "s1 alone", `"policy":{"allow":[`+line("removeOn")+`]}`)
 	for _, c := range []struct {
 		method, path, body string
 		want               int
 	}{
 		{"DELETE", "/api/v0/ons/" + on1, "", http.StatusNoContent},
 		{"DELETE", "/api/v0/ons/" + on2, "", http.StatusForbidden},
-		{"POST", "/api/v0/approvals/ap-1", `{"decision":"refuse"}`, http.StatusNoContent},
-		{"POST", "/api/v0/approvals/ap-2", `{"decision":"refuse"}`, http.StatusForbidden},
 	} {
 		if code, raw := with(t, x.env, k.Key, c.method, c.path, c.body); code != c.want {
 			t.Errorf("%s %s: %d %s, want %d", c.method, c.path, code, raw, c.want)
 		}
-	}
-	none := keyWith(t, x.env, token, "no such action", `"policy":{"allow":[`+line("getTurn")+`]}`)
-	if code, _ := with(t, x.env, none.Key, "GET", "/api/v0/approvals", ""); code != http.StatusForbidden {
-		t.Errorf("a key with no line for it lists the approvals: %d", code)
 	}
 }

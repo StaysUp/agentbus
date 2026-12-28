@@ -523,7 +523,7 @@ func TestFolderPlacesBesideTurns(t *testing.T) {
 	r = setAtOnce(t, q, r, 1)
 	for range 2 {
 		if _, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", FolderRef: refX, Machine: conA, Prompt: "hi"},
-			asked("p", NewID("t_"), "p", 1), testLimits, nil); err != nil {
+			asked("p", NewID("t_"), "p", 1), nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -767,7 +767,7 @@ func TestDropPreviews(t *testing.T) {
 	q, _ := open(t)
 	mk := func(session string) Job {
 		t.Helper()
-		j, _, err := q.create(DefaultTeam, KindPreview, "", Spec{Harness: "claude", Session: ids.SessionID(session)}, Links{}, nil, session, nil)
+		j, _, err := q.create(DefaultTeam, KindPreview, "", Spec{Harness: "claude", Session: ids.SessionID(session)}, Links{}, session, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

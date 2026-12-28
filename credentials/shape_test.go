@@ -28,9 +28,6 @@ var shown = map[string]string{
 	"Files.Set":             "a Status: name, time, who, source and version",
 	"Files.Status":          "a Status: name, time, who, source and version",
 	"Files.List":            "Statuses: name, time, who, source and version",
-	"Trial.Set":             "a Status, always empty: it takes no change",
-	"Trial.Status":          "a Status: name, time, source and version",
-	"Trial.List":            "Statuses: name, time, source and version",
 }
 
 // No exported function or method of this package hands out a stored

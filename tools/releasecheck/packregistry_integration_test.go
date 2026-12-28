@@ -63,6 +63,8 @@ exec '%s' "$@"
 			want: "agents/reviewer.yaml: not_a_field"},
 		{name: "unreadable and on no list", change: map[string]string{"agents/extra.yaml": "package: ["},
 			want: "agents/extra.yaml: "},
+		{name: "a line this release never applies", change: map[string]string{reviewer: strings.Replace(named("reviewer"), "{", `{"needs": {"policy": {"forbid": [{"action": "aplyWorkspace"}]}}, `, 1)},
+			want: `agents/reviewer.yaml: warning: needs.policy.forbid[0].action: "aplyWorkspace" is no action`},
 		{name: "the tests' copy is older", change: map[string]string{gh: github + "\n# newer\n"},
 			want: "packages/testdata/registry/integrations/github.yaml is not the file in the registry at v9.9.9"},
 		{name: "a list that names nothing", list: "# none\n", want: "tools/release-packages.txt names no package"},

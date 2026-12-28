@@ -168,7 +168,7 @@ func TestXProcWallReportAndRefusal(t *testing.T) {
 		t.Fatalf("the runner with no srt reports %v", w)
 	}
 	if w := wallOf(t, x, "walled"); w["engine"] != "srt" || w["version"] != wall.Version || w["problem"] != nil ||
-		fmt.Sprint(w["levels"]) != "[copy sandbox]" {
+		fmt.Sprint(w["levels"]) != "[copy]" {
 		t.Fatalf("the runner whose srt holds the wall reports %v", w)
 	}
 
@@ -307,8 +307,8 @@ func TestXProcWallClosesSocketsWhereANamespaceCanBeMade(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "walls.jsonl")
 	machine, home := spawnWallRunner(t, x, "closed", folder, true, log, "ABTEST_FAKE_WALL_USERNS=open")
 	waitFor(t, "the wall report", func() bool { return wallOf(t, x, "closed") != nil })
-	if w := wallOf(t, x, "closed"); w["no_sockets"] != true || w["problem"] != nil || fmt.Sprint(w["levels"]) != "[copy sandbox]" {
-		t.Fatalf("the runner reports %v, want the Copy and Sandbox levels with no_sockets", w)
+	if w := wallOf(t, x, "closed"); w["no_sockets"] != true || w["problem"] != nil || fmt.Sprint(w["levels"]) != "[copy]" {
+		t.Fatalf("the runner reports %v, want the copy level with no_sockets", w)
 	}
 	if b, _ := os.ReadFile(filepath.Join(stateOf(home), "logs", "service.log")); !strings.Contains(string(b), "runner.wall sockets=closed") {
 		t.Errorf("the runner did not say its walls close Unix sockets:\n%s", b)

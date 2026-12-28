@@ -26,6 +26,8 @@ import (
 // API sets one with (WithoutSecret).
 func (e Event) Redacted() Event {
 	e.Error = redact.String(e.Error)
+	e.ErrorType = redact.String(e.ErrorType)
+	e.RequestID = redact.String(e.RequestID)
 	e.ErrorTail = redact.String(e.ErrorTail)
 	e.StopReason = redact.String(e.StopReason)
 	e.ToolInput = WithoutSecret(e.ToolInput)
@@ -74,7 +76,8 @@ func (e Event) Redacted() Event {
 
 // WithoutSecret is input, a tool's, with the value of a secret it sends to
 // AgentBus's API hidden: value in the body of a call_api on
-// /api/v0/secrets/... or /api/v0/integrations, the two routes that take one.
+// /api/v0/secrets/..., the route that takes one, or /api/v0/integrations, which
+// refuses one: an agent may send it there by mistake.
 // The call is recorded as the model asks for it, before control has read the
 // value, and one that is held or refused never brings it there; so it is known
 // here by its place. The input is decoded and its names compared as the routes
@@ -178,7 +181,7 @@ var RecordJSON = &redact.JSONRule{Own: OwnKeys, Free: map[string]bool{"data": tr
 // itself: ids, references, hashes, checkpoints and its own fixed words.
 var OwnKeys = map[string]bool{
 	"access": true, "account": true, "action": true, "agent_home": true, "agent_id": true, "applied_to": true, "applied_turn": true,
-	"approval": true, "archive_why": true, "change": true, "changed": true, "changeset": true, "checkpoint": true,
+	"approval": true, "archive_why": true, "archived_with": true, "change": true, "changed": true, "changeset": true, "checkpoint": true,
 	"command_limit": true, "continuity": true, "diffs_why": true, "dropped_turns": true, "edited": true, "engine": true, "event": true,
 	"exchange": true, "folded_turns": true, "folder_ref": true, "from": true, "head_turn": true,
 	"agent_key_id": true, "hold": true, "id": true, "job_session": true, "job_workspace": true, "kept": true, "key_id": true, "kind": true, "level": true,

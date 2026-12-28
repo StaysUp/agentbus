@@ -30,7 +30,8 @@ type eventReader struct {
 	c *caller
 	// action is the route's own, asked of each event's session.
 	action string
-	// all: the caller holds everything, so nothing is asked per event.
+	// all: the caller holds everything, on every machine, so nothing is asked
+	// per event.
 	all bool
 	// sessions are the answers for each session, and keys the names of keys
 	// that lines may name: both are asked once per request. A change of the
@@ -41,7 +42,7 @@ type eventReader struct {
 
 // eventsFor is c's reads of the events a route serves; action is the route's.
 func (a *API) eventsFor(c *caller, action string) *eventReader {
-	return &eventReader{a: a, c: c, action: action, all: policy.Everything(c.Chain), sessions: map[string]bool{}, keys: map[string]string{}}
+	return &eventReader{a: a, c: c, action: action, all: policy.Everything(c.Chain) && c.Direct(), sessions: map[string]bool{}, keys: map[string]string{}}
 }
 
 // reads says the caller may read the event data holds. One that cannot be read
@@ -91,7 +92,7 @@ var eventGuards = map[event.Kind]eventGuard{
 		}
 		for _, id := range e.PolicyChain {
 			if strings.HasPrefix(id, "key_") && !r.key(id, "") {
-				return false // any other link is no key: a mode's (policy.Under)
+				return false // any other link is no key: a mode's, in a record from 0.7.3
 			}
 		}
 		return r.object(e.Resource)
@@ -102,9 +103,7 @@ var eventGuards = map[event.Kind]eventGuard{
 	event.SettingsChanged: func(r *eventReader, e *event.Event) bool {
 		switch e.Setting {
 		case settings.SettingPermissions:
-			return r.may("getPermissions", "")
-		case settings.SettingInstructions:
-			return r.may("getInstructions", "")
+			return r.may("getSettings", "")
 		case settings.SettingAgents:
 			for _, k := range e.Keys {
 				id, _, _ := strings.Cut(k, ".")
@@ -123,15 +122,22 @@ var eventGuards = map[event.Kind]eventGuard{
 	event.IntegrationRemoved:   byIntegration,
 	event.IntegrationRequested: byIntegration,
 	event.IntegrationCompleted: byIntegration,
+	// Its tools were read, so its secret was set then.
+	event.IntegrationToolUnoffered: func(r *eventReader, _ *event.Event) bool {
+		return r.may("getIntegration", "") && r.may("listSecrets", "")
+	},
 
-	event.RunnerEnrolled:        asks("listRunners", ""),
-	event.RunnerGone:            asks("listRunners", ""),
-	event.RunnerBack:            asks("listRunners", ""),
-	event.RunnerAsked:           asks("listRunners", ""),
-	event.RunnerDeclined:        asks("listRunners", ""),
-	event.RunnerReported:        asks("listRunners", ""),
-	event.RunnerRemoved:         asks("listRunners", ""),
-	event.FolderRegistered:      asks("listFolders", ""),
+	event.RunnerEnrolled: asks("listRunners", ""),
+	event.RunnerGone:     asks("listRunners", ""),
+	event.RunnerBack:     asks("listRunners", ""),
+	event.RunnerAsked:    asks("listRunners", ""),
+	event.RunnerDeclined: asks("listRunners", ""),
+	event.RunnerReported: asks("listRunners", ""),
+	event.RunnerRemoved:  asks("listRunners", ""),
+	event.FolderRegistered: func(r *eventReader, e *event.Event) bool {
+		reach, err := r.c.limits.machines(r.a)
+		return err == nil && r.may("listFolders", "") && reach.folder(e.Machine, e.FolderRef)
+	},
 	event.PlanUsage:             asks("listPlanUsage", ""),
 	event.SubscriptionConnected: asks("listSubscriptions", ""),
 	event.SubscriptionFailed:    asks("listSubscriptions", ""),

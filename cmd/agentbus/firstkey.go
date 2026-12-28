@@ -28,12 +28,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/staysup/agentbus/tokenshape"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
 	"time"
+
+	"github.com/staysup/agentbus/tokenshape"
 
 	"github.com/staysup/agentbus/api"
 	"github.com/staysup/agentbus/jobs"
@@ -54,26 +55,30 @@ const (
 // firstKeyName names the person's first key.
 const firstKeyName = "first key"
 
-// upgraded refuses a data folder from before 0.7.3: its agents have no keys.
-// upgrade073, which ships with this release, gives it the new shape once
-// (tools/upgrade073).
+// upgraded refuses a data folder of another release. upgrade074, which ships
+// with this release, gives one of 0.7.3 the new shape once (tools/upgrade074).
 func upgraded(home string) error {
 	path := filepath.Join(home, "jobs.db")
 	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	err := queue.CheckShape(path)
-	if errors.Is(err, queue.ErrNotUpgraded) {
-		return fmt.Errorf("the data folder %s is from before agentbus 0.7.3: run upgrade073, which comes with this release, with your data folder (%s %q), then start again", home, upgradeProgram(self()), home)
+	switch {
+	case errors.Is(err, queue.ErrNotUpgraded):
+		return fmt.Errorf("the data folder %s is of agentbus 0.7.3: run upgrade074, which comes with this release, with your data folder (%s %q), then start again", home, upgradeProgram(self()), home)
+	case errors.Is(err, queue.ErrTooOld):
+		return fmt.Errorf("the data folder %s is from before agentbus 0.7.3: install 0.7.3 and run its upgrade073 on the folder first, then this release's upgrade074, then start again", home)
+	case errors.Is(err, queue.ErrOtherShape):
+		return fmt.Errorf("the data folder %s is of a release this one does not know, such as a later one: start the release that wrote it", home)
 	}
 	return err
 }
 
-// upgradeProgram is upgrade073 as the person can run it: by its path when it is
+// upgradeProgram is upgrade074 as the person can run it: by its path when it is
 // beside the program bin, as every install puts it, since that folder is often
 // not on PATH.
 func upgradeProgram(bin string) string {
-	const name = "upgrade073"
+	const name = "upgrade074"
 	path := filepath.Join(filepath.Dir(bin), name)
 	if info, err := os.Stat(path); bin == "" || err != nil || !info.Mode().IsRegular() {
 		return name
@@ -83,9 +88,8 @@ func upgradeProgram(bin string) string {
 
 // firstKey makes the person's first API key when the queue has never had
 // one: the token file's value on an upgrade from before 0.6.15, else a new
-// key written to the token file. A queue that holds keys gets no new one; keys
-// from before 0.7.3 get their policies from the upgrade program. shown is the new key's value
-// when this start made it, for up to show once; on an upgrade the person has it already. say is what the
+// key written to the token file. A queue that holds keys gets no new one. shown
+// is the new key's value when this start made it, for up to show once; on an upgrade the person has it already. say is what the
 // service log should tell the person while the token file exists, or "". A
 // queue whose keys were all revoked gets no new one: agentbus open on this
 // machine is the way back in.

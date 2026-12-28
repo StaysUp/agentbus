@@ -33,7 +33,6 @@ func (c calls) Made(string) (bool, error)                               { return
 func (c calls) AppendOnce(event.Event) (bool, error)                    { return true, nil }
 func (c calls) ApprovalEvents() ([]event.Event, error)                  { return nil, nil }
 func (c calls) Applied(ids.WorkspaceID) (applied.State, error)          { return applied.Empty(), nil }
-func (c calls) CostOfTurns([]string) (float64, error)                   { return 0, nil }
 func (c calls) WorkspaceUsedAfter(ids.WorkspaceID, int64) (bool, error) { return false, nil }
 func (c calls) KeepReply(body.Reply) error                              { return nil }
 func (c calls) Continuation(string) (store.Continuation, error)         { return store.Continuation{}, nil }

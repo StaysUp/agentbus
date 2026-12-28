@@ -31,9 +31,8 @@ import (
 	"github.com/staysup/agentbus/policy"
 )
 
-// KeysSchema makes the keys' table. The one-time upgrade (tools/upgrade073)
-// makes it from this too.
-const KeysSchema = `
+// keysSchema makes the keys' table.
+const keysSchema = `
 -- A key (keys.go). Only its value's hash is kept. key_hash is NULL for a key
 -- with no value: an agent's, or a root nobody holds. signin marks a key the
 -- cockpit's one-time sign-in made. policy is the key's own lines as JSON
@@ -200,7 +199,7 @@ func (q *Queue) CreateKeyBy(team, name string, signIn bool, spec policy.Spec, ma
 		}
 		return Key{}, nil, ErrKeyNameReserved
 	}
-	id, err := NewKeyID()
+	id, err := newKeyID()
 	if err != nil {
 		return Key{}, nil, err
 	}
@@ -585,16 +584,8 @@ func (q *Queue) UpdateKey(team, id, by string, version int, spec policy.Spec, ac
 		if gap := policy.Covered(above, spec); gap != nil {
 			return gap
 		}
-		col, err := SpecColumn(spec)
-		if err != nil {
+		if err := setLinesTx(tx, team, id, spec, actor, now); err != nil {
 			return err
-		}
-		if _, err := tx.Exec(`INSERT INTO key_changes(id, key, time, version, policy, was, actor, due) SELECT ?, id, ?, version + 1, ?, policy, ?, `+nextDue+` FROM api_keys WHERE team = ? AND id = ?`,
-			NewID("evt_"), nanos(now), col, string(actor), team, id); err != nil {
-			return fmt.Errorf("queue: write key change: %w", err)
-		}
-		if _, err := tx.Exec(`UPDATE api_keys SET policy = ?, version = version + 1 WHERE team = ? AND id = ?`, col, team, id); err != nil {
-			return fmt.Errorf("queue: write key: %w", err)
 		}
 		out.Policy, out.Version = &spec, version+1
 		out.Chain = append(slices.Clone(above), policy.Link{Key: id, Spec: &spec})
@@ -605,6 +596,23 @@ func (q *Queue) UpdateKey(team, id, by string, version int, spec policy.Spec, ac
 	}
 	q.tell()
 	return out, nil
+}
+
+// setLinesTx gives key id the lines spec, under its next version, with its
+// key.updated due.
+func setLinesTx(tx *sql.Tx, team, id string, spec policy.Spec, actor json.RawMessage, now time.Time) error {
+	col, err := SpecColumn(spec)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO key_changes(id, key, time, version, policy, was, actor, due) SELECT ?, id, ?, version + 1, ?, policy, ?, `+nextDue+` FROM api_keys WHERE team = ? AND id = ?`,
+		NewID("evt_"), nanos(now), col, string(actor), team, id); err != nil {
+		return fmt.Errorf("queue: write key change: %w", err)
+	}
+	if _, err := tx.Exec(`UPDATE api_keys SET policy = ?, version = version + 1 WHERE team = ? AND id = ?`, col, team, id); err != nil {
+		return fmt.Errorf("queue: write key: %w", err)
+	}
+	return nil
 }
 
 // MadeBelow is what a revoke of team's key id would end: the live keys below
@@ -653,7 +661,7 @@ func (q *Queue) MadeBelow(team, id string) (keys []Key, ons []On, err error) {
 
 // openOfKeySQL reads a key's turns not over yet by the index on the key their
 // job names (addColumns), which it must use: never a scan of the jobs.
-const openOfKeySQL = `SELECT ` + jobCols + ` FROM jobs INDEXED BY jobs_maker_key
+var openOfKeySQL = `SELECT ` + jobCols + ` FROM jobs INDEXED BY jobs_maker_key
 	WHERE json_extract(links, '$.key_id') = ? AND turn IS NOT NULL AND team = ? AND kind = '` + KindTurn + `' AND ended IS NULL
 	ORDER BY created, rowid`
 

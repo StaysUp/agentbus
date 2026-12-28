@@ -57,8 +57,7 @@ used by two goroutines. CI's Linux gate runs the full check, which catches those
 ## Launch check
 
 `tools/launch-check.sh` installs AgentBus as a person would, starts `agentbus up`, and drives a
-first session through the public API: a Copy turn, a Sandbox turn under a rule that forbids
-edits, a review of the Copy turn by a second agent, and an Apply. It prints one PASS or FAIL line
+first session through the public API: a Copy turn, a review of the Copy turn by a second agent, and an Apply. It prints one PASS or FAIL line
 per step and exits 0 only when every step passed.
 
 ```sh
@@ -77,7 +76,7 @@ project and the logs. Your data folder is never read. It stops what it started a
 with `--keep`); after a FAIL it keeps it and prints where. Homebrew's install stays installed.
 
 Without `--real`, a fake `claude` stands in. It runs no model and needs no sign-in: it writes the
-file its prompt names only when the flags AgentBus gave it let Claude Code edit. So the Sandbox
+file its prompt names only when the flags AgentBus gave it let Claude Code edit. So the Copy
 step checks what AgentBus tells the agent, and `--real` checks what Claude Code then does. With
 `--real` the check uses Claude Code's own login on this machine: run `claude auth login` first.
 
@@ -100,8 +99,8 @@ AGENTBUS_INSTALL_SH=$PWD/install.sh AGENTBUS_RELEASE_URL=file:///tmp/dist \
   AGENTBUS_VERSION=0.6.10-local sh tools/launch-check.sh
 ```
 
-Copy and Sandbox need srt's wall, which cannot start inside another wall: run the check from your
-own terminal, not from an agent's Copy or Sandbox turn.
+Copy needs srt's wall, which cannot start inside another wall: run the check from your
+own terminal, not from an agent's turn in the box.
 
 ## Releases
 

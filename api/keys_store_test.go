@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -52,7 +53,8 @@ func (k queueKeys) Chain(team, ref string) ([]policy.Link, error) {
 	if err != nil || len(chain) > 0 || ref == "" {
 		return chain, err
 	}
-	return k.Queue.Chain(team, k.first)
+	chain, err = k.Queue.Chain(team, k.first)
+	return copyLines(ref, chain), err
 }
 
 // keysOf is a key store whose one key, named test, is key.
@@ -162,13 +164,24 @@ func (m *memKeys) Chain(_, ref string) ([]policy.Link, error) {
 	if ref == "" {
 		return nil, nil // no turn, no key
 	}
+	turn := ref
 	if !strings.HasPrefix(ref, "key_") {
 		ref = firstMem
 	}
 	if err := m.live(ref); err != nil {
 		return nil, err
 	}
-	return m.chain(ref), nil
+	return copyLines(turn, m.chain(ref)), nil
+}
+
+// copyLines is chain, and for turn t_copy the key of an agent that works in a
+// copy at its end, as a create makes one (policy.CopyLines). Every other turn a
+// test names acts with the test key itself.
+func copyLines(turn string, chain []policy.Link) []policy.Link {
+	if turn != "t_copy" {
+		return chain
+	}
+	return append(slices.Clone(chain), policy.Link{Key: "key_copy", Spec: &policy.Spec{Forbid: policy.CopyLines()}})
 }
 
 // full is k with its chain and the key it acts with; m.mu is held.

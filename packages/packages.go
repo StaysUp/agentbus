@@ -1,6 +1,7 @@
 // Package packages holds the package record and its one check. A package is
 // a named, versioned definition: a shortcut for the fields of one kind's
-// create request. It runs nothing, holds no credential and grants nothing.
+// create request. It runs nothing, holds no credential and grants nothing: the
+// lines an agent package needs (needs.go) only narrow what its maker holds.
 //
 // The built-in packages live only in the public registry repository
 // (StaysUp/agentbus-registry), one file per package in agents/,
@@ -91,7 +92,8 @@ type Package struct {
 	Description string         `json:"description" doc:"What the package is for: a first line, then optionally a blank line and more. At most 16 KiB. Lists show the first line."`
 	Inputs      *Inputs        `json:"inputs,omitempty" doc:"What the caller may or must give when adding it, as with on the create call: a JSON Schema object of string properties. Absent: it takes none."`
 	Uses        []string       `json:"uses,omitempty" doc:"Other things it expects, each as kind/name, such as program/start_agent. Facts for the person: nothing is added or granted by them."`
-	Spec        map[string]any `json:"spec" doc:"The body of its kind's create request. For an agent: name, description (the agent's role), harness, access, model and mode, each a string or $inputs.<name>, which the input's value takes the place of. For an integration: name (the package's own), title, mcp (endpoint, headers, tools: each tool's name with its kind, tool:read, tool:send or tool:delete; repository; auth), http (endpoint, auth, user, paths) and git (endpoint, user), where any string may be $inputs.<name>. For a policy: allow, forbid and budget, each rule an action (a level, an operation's name or tool:<level>) with optionally on (a resource, Type::name) and except, where on and an except entry may be $inputs.<name>. No other expression, and no field that could hold a secret: key_env too is the caller's to send, and an integration's secret is set in control's store."`
+	Needs       *Needs         `json:"needs,omitempty" doc:"For an agent or an integration: what it needs to work. secret (an integration's) and runner each say how a person meets them, and policy (an agent's) is the lines an agent made from the package gets on its key. An unmet need stops no add. Another field is refused."`
+	Spec        map[string]any `json:"spec" doc:"The body of its kind's create request. For an agent: name, description (the agent's role), harness, access, model and mode, each a string or $inputs.<name>, which the input's value takes the place of. For an integration: name (the package's own), title, mcp (endpoint, headers, tools: each tool's name with its kind, tool:read, tool:send or tool:delete; repository; auth), http (endpoint, auth, user, paths) and git (endpoint, user), each value as it is: it takes no inputs, so its addresses are the package's. For a policy: allow, forbid and budget, each rule an action (a level, an operation's name or tool:<level>) with optionally on (a resource, Type::name) and except, where on and an except entry may be $inputs.<name>. No other expression, and no field that could hold a secret: key_env too is the caller's to send, and an integration's secret is set in control's store."`
 	Source      string         `json:"source,omitempty" doc:"Where it comes from, set by control: builtin (from the registry repository, bundled into this release) or framework (a policy preset every build carries)."`
 }
 
@@ -147,7 +149,7 @@ func refuse(field, why string, args ...any) *Refusal {
 
 // header are the fields a package's writer sets, in the order a file has
 // them.
-var header = []string{"package", "kind", "version", "title", "description", "inputs", "uses", "spec"}
+var header = []string{"package", "kind", "version", "title", "description", "inputs", "uses", "needs", "spec"}
 
 // Parse reads one package from data, YAML or JSON, and checks it (Check).
 func Parse(data []byte) (Package, error) {
@@ -189,12 +191,19 @@ func Parse(data []byte) (Package, error) {
 // secret, from 1, or 0 for none.
 func secretLine(data []byte) int {
 	for i, line := range strings.Split(string(data), "\n") {
+		// needs.secret with a brace, as JSON has it, reads as a secret's name
+		// and its value. What its how says is checked as any text.
+		line = secretHow.ReplaceAllString(line, "need: {how")
 		if redact.String(line) != line {
 			return i + 1
 		}
 	}
 	return 0
 }
+
+// secretHow is the start of needs.secret written with a brace, its first text
+// on the same line or the next.
+var secretHow = regexp.MustCompile(`"?\bsecret"?\s*:\s*\{\s*(?:"?(?:how|short|url)\b|$)`)
 
 // notYAML is the refusal of a file YAML cannot read, with its line when the
 // parser named one. The parser's own words are never passed on.
@@ -356,6 +365,9 @@ func fromTree(tree any) (Package, error) {
 	if p.Uses, r = usesOf(m["uses"]); r != nil {
 		return Package{}, r
 	}
+	if p.Needs, r = needsOf(m, p.Kind); r != nil {
+		return Package{}, r
+	}
 	spec, present := m["spec"]
 	sm, ok := spec.(map[string]any)
 	switch {
@@ -385,7 +397,8 @@ func noSecrets(v any, field string) *Refusal {
 	case map[string]any:
 		for _, k := range sortedKeys(v) {
 			name := join(field, k)
-			if redact.SecretName(k) {
+			// needs.secret says how to get one; its value is checked as any.
+			if redact.SecretName(k) && name != "needs.secret" {
 				return refuse(name, "a package holds no secret, and no field that could hold one; a key or token is set in AgentBus, never in a package")
 			}
 			if r := noSecrets(v[k], name); r != nil {

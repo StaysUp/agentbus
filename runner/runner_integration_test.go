@@ -351,7 +351,7 @@ func (w *world) createAsked(t *testing.T, spec queue.Spec) queue.Job {
 	}
 	j, _, err := w.q.CreateTurnLinked(queue.DefaultTeam, "", spec,
 		queue.Links{Chain: &queue.Chain{Root: "person", Depth: 1, By: queue.NewID("t_"), BySession: "person"}},
-		queue.Limits{}, nil)
+		nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1122,7 +1122,7 @@ func TestCommandWaitsForALostAttemptsAgent(t *testing.T) {
 	line := "RUNNER_FAKE_AGENT=1 RUNNER_FAKE_LOG='" + w.log + "' '" + self + "' alone"
 	cmd, _, err := w.q.CreateCommand(queue.DefaultTeam, "", queue.Spec{Workspace: ws, Command: line},
 		queue.Links{Chain: &queue.Chain{By: o.Turn, BySession: o.Session, Root: o.Session, Depth: 1}},
-		queue.Limits{}, nil)
+		nil)
 	if err != nil {
 		t.Fatal(err)
 	}

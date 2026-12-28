@@ -3,12 +3,13 @@ package queue
 import (
 	"encoding/json"
 	"errors"
-	"github.com/staysup/agentbus/ids"
 	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/ids"
 )
 
 const lease = 30 * time.Second
@@ -39,7 +40,9 @@ func open(t *testing.T) (*Queue, *clock) {
 
 // testWall is the wall report of a current runner: it builds the Copy wall,
 // so it takes a Copy workspace's turns.
-func testWall() *WallReport { return &WallReport{Engine: "srt", Levels: []string{WallCopy}} }
+func testWall() *WallReport {
+	return &WallReport{Engine: "srt", Levels: []string{WallCopy}, InPlace: true}
+}
 
 // runner enrolls a runner, on a machine of its own, whose machine's turns
 // at once is capacity. A session's copy belongs to its machine (copyMachine),
@@ -687,7 +690,7 @@ func TestTurnsAhead(t *testing.T) {
 	first := job(t, q, "")
 	mk := func() Job {
 		c.add(time.Millisecond)
-		j, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Session: ids.SessionID(first.Session), Prompt: "next"}, Links{}, Limits{}, nil)
+		j, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Session: ids.SessionID(first.Session), Prompt: "next"}, Links{}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

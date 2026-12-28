@@ -1,10 +1,13 @@
 package queue
 
-// The shape of control's data. Since 0.7.3 jobs.db keeps the agents and gives
-// each its key. Data from before has neither, and this build reads none of it:
-// a program the person runs once makes it (tools/upgrade073). A file says it
-// has the shape by one row of meta, written as the file is made, so a file with
-// tables and no such row is from before.
+// The shape of control's data: one row of meta, written as the file is made. A
+// file of another shape is not read. A program the person runs once gives a
+// file of 0.7.3 this one (tools/upgrade074), and a file with no such row is
+// from before 0.7.3.
+//
+// What changed in 0.7.4 is what the rows mean, not the tables: an agent says
+// itself that it runs with no box, and a Copy agent's key holds the lines its
+// mode took away before.
 
 import (
 	"database/sql"
@@ -14,16 +17,25 @@ import (
 )
 
 // ShapeKey and Shape are the row of meta that says a jobs.db has this shape.
+// ShapeBefore is the one the upgrade program takes.
 const (
-	ShapeKey = "shape"
-	Shape    = "0.7.3"
+	ShapeKey    = "shape"
+	Shape       = "0.7.4"
+	ShapeBefore = "0.7.3"
 )
 
-// ErrNotUpgraded: the file is from before 0.7.3.
-var ErrNotUpgraded = errors.New("queue: the data is from before " + Shape)
+var (
+	// ErrNotUpgraded: the file is of ShapeBefore.
+	ErrNotUpgraded = errors.New("queue: the data is of " + ShapeBefore)
+	// ErrTooOld: the file is from before ShapeBefore.
+	ErrTooOld = errors.New("queue: the data is from before " + ShapeBefore)
+	// ErrOtherShape: the file names a shape this build does not know, such as
+	// a later release's.
+	ErrOtherShape = errors.New("queue: the data is of a release this one does not know")
+)
 
-// CheckShape says ErrNotUpgraded when the file at path, which is there, is
-// from before 0.7.3. It changes nothing.
+// CheckShape says which of these errors holds for the file at path, which is
+// there, or nil. It changes nothing.
 func CheckShape(path string) error {
 	db, err := OpenFile(path, true)
 	if err != nil {
@@ -34,7 +46,7 @@ func CheckShape(path string) error {
 	return err
 }
 
-// shapeOf says whether the file is empty, or ErrNotUpgraded.
+// shapeOf says whether the file is empty, or why it is not of this shape.
 func shapeOf(db rowReader) (empty bool, err error) {
 	var tables, hasMeta int
 	if err := db.QueryRow(`SELECT COUNT(*), COUNT(*) FILTER (WHERE name = 'meta') FROM sqlite_master WHERE type = 'table'`).Scan(&tables, &hasMeta); err != nil {
@@ -49,14 +61,19 @@ func shapeOf(db rowReader) (empty bool, err error) {
 			return false, fmt.Errorf("queue: read meta: %w", err)
 		}
 	}
-	if v != Shape {
+	switch v {
+	case Shape:
+		return false, nil
+	case ShapeBefore:
 		return false, ErrNotUpgraded
+	case "":
+		return false, ErrTooOld
 	}
-	return false, nil
+	return false, ErrOtherShape
 }
 
 // shape marks an empty file as one of this shape, before any other table is
-// made, and refuses one from before.
+// made, and refuses one of another shape.
 func shape(db *sql.DB) error {
 	tx, err := db.Begin()
 	if err != nil {

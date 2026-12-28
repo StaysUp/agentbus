@@ -38,7 +38,7 @@ func TestWorkspaceSaysWhenItsCopyWasClosed(t *testing.T) {
 	head(false, "cp2")
 
 	// A put-away that kept the copy did not remove it.
-	pa, _, err := q.create(DefaultTeam, KindPutAway, "", Spec{Workspace: ws}, Links{}, nil, "", nil)
+	pa, _, err := q.create(DefaultTeam, KindPutAway, "", Spec{Workspace: ws}, Links{}, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func TestWorkspaceSaysWhenItsCopyWasClosed(t *testing.T) {
 	head(false, "cp2")
 
 	// A put-away that went removed the copy, as a close does.
-	gone, _, err := q.create(DefaultTeam, KindPutAway, "", Spec{Workspace: ws}, Links{}, nil, "", nil)
+	gone, _, err := q.create(DefaultTeam, KindPutAway, "", Spec{Workspace: ws}, Links{}, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -35,13 +35,12 @@ func (f *edgeFixture) gitCompleted(session, tool string) []event.Event {
 func TestXProcGitOperations(t *testing.T) {
 	t.Parallel()
 	f := newEdgeFixture(t)
-	f.setRules(t, []string{"tool:github_git_read", "tool:github_git_push"}, nil)
 	// The service's own rule: main takes no push.
 	hook := "#!/bin/sh\nif [ \"$1\" = refs/heads/main ]; then echo 'GH013: main is protected at the service' >&2; exit 1; fi\n"
 	if err := os.WriteFile(filepath.Join(f.bare, "hooks", "update"), []byte(hook), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	st, rep := f.turn(t, "sandbox")
+	st, rep := f.turn(t, "copy")
 	remote := f.x.base + f.remote + "o/r.git"
 	for _, proto := range []string{"0", "2"} {
 		git := func(dir string, args ...string) (string, bool) {
@@ -147,8 +146,7 @@ func TestXProcGitOperations(t *testing.T) {
 func TestXProcGitSilentServiceHoldsOneTurn(t *testing.T) {
 	t.Parallel()
 	f := newEdgeFixture(t)
-	f.setRules(t, []string{"tool:github_git_read", "tool:github_git_push"}, nil)
-	st, rep := f.turn(t, "sandbox")
+	st, rep := f.turn(t, "copy")
 	url := f.x.base + f.remote + "o/r.git/"
 
 	arrived, release := make(chan struct{}, 2), make(chan struct{})
@@ -189,7 +187,7 @@ func TestXProcGitSilentServiceHoldsOneTurn(t *testing.T) {
 	f.gh.silent = nil
 	f.gh.mu.Unlock()
 	os.Remove(f.report)
-	st2, rep2 := f.turn(t, "sandbox")
+	st2, rep2 := f.turn(t, "copy")
 	if out, ok := edgeGit(t, t.TempDir(), "-c", "http.extraHeader=Authorization: Bearer "+rep2.ToolsToken, "ls-remote", url[:len(url)-1]); !ok {
 		t.Fatalf("another turn's git: %s", out)
 	}

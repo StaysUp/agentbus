@@ -42,7 +42,7 @@ func TestEveryKindSaysWhoReadsIt(t *testing.T) {
 func readsOf(t *testing.T, e *env, spec policy.Spec, evs []event.Event) string {
 	t.Helper()
 	root := policy.Root()
-	c := &caller{Grant: run.Grant{KeyID: "key_00000000000000aa", Chain: []policy.Link{{Key: "root", Spec: &root}, {Key: "k", Spec: &spec}}}, limits: noLimits{}}
+	c := &caller{Grant: run.KeyGrant("own_x", "key_00000000000000aa", "k", []policy.Link{{Key: "root", Spec: &root}, {Key: "k", Spec: &spec}}), limits: noLimits{}}
 	r := e.api.eventsFor(c, "streamEvents")
 	var out []string
 	for _, ev := range evs {
@@ -78,9 +78,10 @@ func TestAnEventOfNoSessionIsReadByWhatItHolds(t *testing.T) {
 		{ID: "refused", Kind: event.ActionRefused, Action: "startTurn", Resource: "Agent::Secret", Rule: k.ID + " forbid startTurn", PolicyChain: []string{"mode_copy", k.ID}, By: &event.By{Kind: event.ByAgent}},
 		{ID: "agent", Kind: event.SettingsChanged, Setting: "agents", Keys: []string{string(secret) + ".model"}},
 		{ID: "gone", Kind: event.SettingsChanged, Setting: "agents", Keys: []string{string(gone), string(gone) + ".removed"}},
-		{ID: "rules", Kind: event.SettingsChanged, Setting: "permissions", Keys: []string{"limits"}},
+		{ID: "rules", Kind: event.SettingsChanged, Setting: "permissions", Keys: []string{"forbid"}},
 		{ID: "secret", Kind: event.SecretSet, Secret: "model/openai"},
 		{ID: "integ", Kind: event.IntegrationAdded, Integration: "gh"},
+		{ID: "extra", Kind: event.IntegrationToolUnoffered, Integration: "gh", ToolName: "merge", ToolHints: &event.ToolHints{}},
 		{ID: "asked1", Kind: event.TurnAsked, Turn: x.t1, JobSession: x.s1},
 		{ID: "ended2", Kind: event.TurnEnded, Turn: x.t2, JobSession: x.s2},
 		{ID: "old1", Kind: event.TurnEnded, Turn: x.t1},
@@ -116,9 +117,11 @@ func TestAnEventOfNoSessionIsReadByWhatItHolds(t *testing.T) {
 		{"no getAgent on Secret", forbid("getAgent", "Agent::Secret"), without("agent", "refused", "lost", "new")},
 		{"no getAgent on one removed", forbid("getAgent", "Agent::Gone"), without("gone", "lost", "new")},
 		{"no read of the session s1", forbid("read", "Session::"+x.s1), without("asked1", "old1", "on1", "cmd1", "ws1", "prev1", "drop1", "drop12", "lost", "new")},
-		{"no getPermissions", forbid("getPermissions", ""), without("rules", "lost", "new")},
-		{"no getIntegration", forbid("getIntegration", ""), without("integ", "lost", "new")},
-		{"reads alone", policy.Spec{Allow: []policy.Rule{{Action: "read"}}}, without("made", "refused", "secret", "lost", "new")},
+		{"no getSettings", forbid("getSettings", ""), without("rules", "lost", "new")},
+		{"no getIntegration", forbid("getIntegration", ""), without("integ", "extra", "lost", "new")},
+		// It says the service took a secret, which only one that may list them knows.
+		{"no permissions, as a Copy turn", forbid("permissions", ""), without("made", "refused", "secret", "extra", "lost", "new")},
+		{"reads alone", policy.Spec{Allow: []policy.Rule{{Action: "read"}}}, without("made", "refused", "secret", "extra", "lost", "new")},
 		{"the stream alone", policy.Spec{Allow: []policy.Rule{{Action: "streamEvents"}}}, "drop1 drop12"},
 	} {
 		if got := readsOf(t, x.env, c.spec, evs); got != c.want {

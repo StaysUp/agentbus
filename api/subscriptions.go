@@ -12,8 +12,8 @@ package api
 // control's data folder as it is. Each machine's login of each tool is
 // in its runner's report (GET /api/v0/runners). Plan
 // usage is read from the replies of turns on the tools' own logins, keyed by
-// account, else by runner. An API key or a Direct turn only: a Copy or
-// Sandbox turn's token never sees or changes these. No reply ever holds a token or a key. The one exception is
+// account, else by runner. They are at permissions, which a copy
+// agent's key forbids by default. No reply ever holds a token or a key. The one exception is
 // plan usage (GET /api/v0/plan-usage), which a turn token reads so an agent
 // can plan around a limit: numbers, times and the vendor's word, nothing else.
 
@@ -107,7 +107,6 @@ var subscriptionRoutes = []route{
 			"A turn token reads it too, so an agent can see whether a plan is near its 5-hour or weekly limit before it asks that agent for work. " +
 			"No login, token, key or account is in it.",
 		replies: []reply{ok(200, PlanUsageList{}, "The usage."), fail(404, noSubscriptions)},
-		at:      atNothing,
 		serve:   plain((*API).listPlanUsage)},
 	{method: "GET", path: "/api/v0/subscriptions", op: "listSubscriptions", level: policy.Permissions, in: inNone,
 		tag:     "Settings",

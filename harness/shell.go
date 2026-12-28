@@ -48,6 +48,5 @@ func (shell) Args(t Turn) []string { return []string{"-c", "--", t.Prompt} }
 // ResumeID: a shell turn has no session of its own to continue.
 func (shell) ResumeID(_ []byte, current string) string { return current }
 
-// Refuse: a shell turn is decided before it is made (its command rules, at
-// the call that asks for it), never by the gateway, which sees no call of it.
+// Refuse: nothing. Who may ask for a command is its key's to say.
 func (shell) Refuse(Turn) string { return "" }

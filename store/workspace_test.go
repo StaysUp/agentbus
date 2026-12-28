@@ -16,7 +16,7 @@ func ptrBool(b bool) *bool { return &b }
 func wsCreated(t *testing.T, s *Store, session, folder, ref string, sandbox bool) {
 	t.Helper()
 	mustAppend(t, s, event.Event{ID: "wc_" + session, Kind: event.WorkspaceCreated, Workspace: session,
-		Folder: folder, FolderRef: ref, Sandbox: &sandbox, Mode: modeOf(sandbox, "")})
+		Folder: folder, FolderRef: ref, Sandbox: &sandbox, Mode: modeOf(sandbox)})
 }
 
 // wsStarted appends a turn.started with a real folder and reference, the way an
