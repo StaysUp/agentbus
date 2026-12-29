@@ -19,17 +19,14 @@ import (
 // runs on the home's login or not at all, whatever the machine's own login
 // says and whichever its tool. Its runner's report (logins) reads that home
 // signed out: the turn is refused with a sentence that names the machine and
-// the line that signs it in. Read signed in or unknown, or with no row of
+// where its login line is. Read signed in or unknown, or with no row of
 // its own yet, the turn goes to the runner on the home's login, which starts
 // the tool only in a home that holds one. An agent with home person is
 // judged by the machine's login alone.
 func TestPlanTurnOnTheHomesOwnLogin(t *testing.T) {
 	const agent = ids.AgentID("a_0123456789abcdef")
-	notSignedIn := func(label, line string) string {
-		return label + " uses a login of this agent's own home on r, and it isn't signed in there. Sign it in, give this agent a key," +
-			" or, to use your own login, create another agent with home person and start a new session with it." +
-			" If you have just signed it in, send again in a minute. To sign it in, run this on r as you: " + line
-	}
+	const how = " Copy the login line from the agent's page (GET /api/v0/runners has it too) and run it there, then send again in a minute. Or give the agent a key, or use an agent that has your own login."
+	notSignedIn := func(label string) string { return label + " isn't logged in for this agent on r." + how }
 	for _, c := range []struct {
 		name   string
 		home   string
@@ -40,7 +37,7 @@ func TestPlanTurnOnTheHomesOwnLogin(t *testing.T) {
 		{"home yes", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "claude", Login: harness.LoginYes}}, "", true},
 		{"home no", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "claude", Login: harness.LoginNo, Home: "/r/a",
 			Line: "CLAUDE_CONFIG_DIR=/r/a/.claude claude auth login"}},
-			notSignedIn("Claude Code", "CLAUDE_CONFIG_DIR=/r/a/.claude claude auth login"), true},
+			notSignedIn("Claude Code"), true},
 		{"home not looked at yet", queue.HomeAgent, nil, "", true},
 		{"home unknown", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "claude", Login: harness.LoginUnknown}}, "", true},
 		{"another agent's home", queue.HomeAgent, []queue.HomeLogin{{Agent: "a_fedcba9876543210", Harness: "claude", Login: harness.LoginNo}}, "", true},
@@ -50,20 +47,19 @@ func TestPlanTurnOnTheHomesOwnLogin(t *testing.T) {
 		// are not.
 		{"codex, not probed", queue.HomeAgent, nil, "", true},
 		{"codex, no", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "codex", Login: harness.LoginNo, Home: "/r/a", Line: "CODEX_HOME=/r/a/.codex codex login"}},
-			notSignedIn("Codex", "CODEX_HOME=/r/a/.codex codex login"), true},
+			notSignedIn("Codex"), true},
 		{"codex, home person", "", nil, "", false},
 		// Round 1, P2: a home with a login of its own read no ends the turn,
-		// naming its sign-in line; read unknown, it starts on the home's login.
+		// saying where its login line is; read unknown, it starts on the home's login.
 		{"own, no", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "claude", Login: harness.LoginNo, Own: true,
 			Home: "/r/a", Line: "CLAUDE_CONFIG_DIR=/r/a/.claude claude auth login"}},
-			"Claude Code is signed out in this agent's own home on r. Sign it in again, or, to use your own login there, create another agent with home person and start a new session with it." +
-				" If you have just signed it in, send again in a minute. To sign it in, run this on r as you: CLAUDE_CONFIG_DIR=/r/a/.claude claude auth login", true},
+			"Claude Code is logged out for this agent on r." + how, true},
 		{"own, unknown", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "claude", Login: harness.LoginUnknown, Own: true}}, "", true},
 		{"agy, not probed", queue.HomeAgent, nil, "", true},
 		{"agy, unknown", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "agy", Login: harness.LoginUnknown}}, "", true},
 		{"agy, yes", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "agy", Login: harness.LoginYes}}, "", true},
 		{"agy, no", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "agy", Login: harness.LoginNo, Home: "/r/a", Line: "env -u SSH_TTY HOME=/r/a agy"}},
-			notSignedIn("Antigravity", "env -u SSH_TTY HOME=/r/a agy"), true},
+			notSignedIn("Antigravity"), true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			srv, q := newServerQ(t)

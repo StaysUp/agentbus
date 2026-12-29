@@ -11,6 +11,7 @@ package queue
 import (
 	"strconv"
 
+	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
 )
 
@@ -60,8 +61,10 @@ func (q *Queue) TurnRefusal(team string, spec Spec, session ids.SessionID) (*Mod
 // It is never put in the folder as it is for it: nobody chose that. agent is what
 // it is called.
 func CopyAgentRetired(agent string) string {
-	return "Agent " + strconv.Quote(agent) + " was saved in Copy mode, and Copy is retired. " +
-		"Nothing was started and your folder is unchanged. Make a new agent from Packages."
+	return event.Named("Agent "+strconv.Quote(agent), "This agent", func(agent string) string {
+		return agent + " was saved in Copy mode, and Copy is retired. " +
+			"Nothing was started and your folder is unchanged. Make a new agent from Packages."
+	})
 }
 
 // CommandNoMode is why a command (shell) is refused on a folder with no

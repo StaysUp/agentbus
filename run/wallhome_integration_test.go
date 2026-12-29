@@ -242,8 +242,8 @@ func TestAgyResumesOnlyFromTheHomeItRanIn(t *testing.T) {
 }
 
 // #852: a session of an agent with its own home that ran on the person's
-// login before 0.7.7. Its next turn is refused with the line that signs the
-// home in, and no agent starts (no wall is built, so no command runs). Once
+// login before 0.7.7. Its next turn is refused, saying where the
+// login line is, and no agent starts (no wall is built, so no command runs). Once
 // the home is signed in the conversation goes on: codex's, which ran in a
 // folder of the turn's own and left no resume, from the earlier turns as
 // text, and codex's from a run in the home by the vendor's own resume there.
@@ -284,9 +284,9 @@ func TestSessionOfAnAgentHomeGoesOnOnceSignedIn(t *testing.T) {
 				return e.Start(Request{Harness: c.harness, Folder: folder, Session: session, Made: true, Prompt: "next", OwnLogin: true,
 					AgentHome: true, AgentID: agent, Boxed: true})
 			}
-			line := harness.HomeLoginLine(h.Info(), filepath.Join(e.cfg.AgentHomes, string(agent)))
-			if _, err := next(); err == nil || !strings.HasSuffix(err.Error(), line) || lastArgv != nil {
-				t.Fatalf("not signed in: %v, argv %q; want refused with %s", err, lastArgv, line)
+			want := NotSignedInHome(h.Info(), UnnamedMachine)
+			if _, err := next(); err == nil || err.Error() != want || lastArgv != nil {
+				t.Fatalf("not signed in: %v, argv %q; want refused with %s", err, lastArgv, want)
 			}
 			signIn(t, e, agent, h.Info())
 			turn, err := next()
@@ -305,11 +305,11 @@ func TestSessionOfAnAgentHomeGoesOnOnceSignedIn(t *testing.T) {
 }
 
 // Finding 4 (2026-12-22), for every harness since #852: the first turn of a
-// new agent home is refused with the line that signs it in, and the tool is
+// new agent home is refused, saying where its login line is, and the tool is
 // never started: no wall is built, so no command runs. The tool's folder is
 // made, so the runner's probe reports the home. A home that holds the tool's
 // login file starts.
-func TestNewAgentHomeFirstTurnRefusedWithTheLine(t *testing.T) {
+func TestNewAgentHomeFirstTurnRefusedWithTheWayOn(t *testing.T) {
 	const agent = ids.AgentID("a_0123456789abcdef")
 	for i, name := range []string{"agy", "claude", "codex"} {
 		for j, signedIn := range []bool{false, true} {
@@ -330,9 +330,9 @@ func TestNewAgentHomeFirstTurnRefusedWithTheLine(t *testing.T) {
 				}
 				continue
 			}
-			line := harness.HomeLoginLine(h.Info(), home)
-			if err == nil || !strings.HasSuffix(err.Error(), line) || got.Level != "" || lastArgv != nil {
-				t.Fatalf("a new %s home's first turn: %v, wall %q, argv %q; want refused with %s", name, err, got.Level, lastArgv, line)
+			want := NotSignedInHome(h.Info(), UnnamedMachine)
+			if err == nil || err.Error() != want || got.Level != "" || lastArgv != nil {
+				t.Fatalf("a new %s home's first turn: %v, wall %q, argv %q; want refused with %s", name, err, got.Level, lastArgv, want)
 			}
 			if fi, err := os.Stat(filepath.Join(home, h.Info().ConfigDir)); err != nil || !fi.IsDir() {
 				t.Errorf("%s's folder in the new home: %v", name, err)

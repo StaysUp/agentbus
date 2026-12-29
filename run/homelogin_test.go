@@ -32,8 +32,8 @@ func personLogin(t *testing.T) string {
 
 // #852: a turn of an agent whose home is its own, on its tool's own login,
 // runs on the home's login or does not start, for every harness: in a home
-// that holds none (a new one) it is refused with the line that signs it in,
-// naming the machine, and the tool's folder is there for the probe to report.
+// that holds none (a new one) it is refused, naming the
+// machine and where its login line is, and the tool's folder is there for the probe to report.
 // Signed in, by the tool's file there or by the runner's record that its
 // probe read it so, it runs with the switch and the login store at the home,
 // even when the runner's environment named the person's. A turn on a key
@@ -75,7 +75,7 @@ func TestAgentHomeRunsOnItsOwnLoginOrNotAtAll(t *testing.T) {
 					t.Errorf("the person's login: %q", b)
 				}
 				if !tc.runs {
-					if want := NotSignedInHome(i, "build-box", harness.HomeLoginLine(i, dir)); set.signInWhy != want || set.env != nil {
+					if want := NotSignedInHome(i, "build-box"); set.signInWhy != want || set.env != nil {
 						t.Errorf("refused with %q, env %q; want %q and none", set.signInWhy, set.env, want)
 					}
 					if fi, err := os.Stat(filepath.Join(dir, i.ConfigDir)); err != nil || !fi.IsDir() {
@@ -99,7 +99,7 @@ func TestAgentHomeRunsOnItsOwnLoginOrNotAtAll(t *testing.T) {
 
 // A link at the tool's login file in the home is no login of the home's own
 // (HoldsOwnLogin): the turn and the probe remove it (UnlinkPerson), so the
-// turn is refused with the line and nothing reads the person's login through
+// turn is refused and nothing reads the person's login through
 // it. The person's file stays.
 func TestALinkToThePersonsLoginIsNoLoginOfTheHome(t *testing.T) {
 	const agent = ids.AgentID("a_0123456789abcdef")

@@ -16,6 +16,8 @@ import (
 	"fmt"
 	"strconv"
 	"time"
+
+	"github.com/staysup/agentbus/event"
 )
 
 // RunnerRemovedError: a job for a session whose machine was removed.
@@ -28,8 +30,9 @@ func (e *RunnerRemovedError) Error() string { return RunnerRemovedWhy(e.Machine)
 // RunnerRemovedWhy is why a session whose runner was removed takes no more
 // work, naming the machine.
 func RunnerRemovedWhy(machine string) string {
-	return "this session ran on the machine " + strconv.Quote(machine) +
-		", which was removed, so the session takes no more turns; start a new session"
+	return event.Named("the machine "+strconv.Quote(machine), "a machine", func(machine string) string {
+		return "this session ran on " + machine + ", which was removed, so the session takes no more turns; start a new session"
+	})
 }
 
 // folderKind says a job of kind is a folder job (folderKinds).

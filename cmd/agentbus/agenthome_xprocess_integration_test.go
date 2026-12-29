@@ -75,8 +75,8 @@ func signInHome(t *testing.T, x *xproc, name, agent string, body map[string]any)
 		t.Fatalf("the first turn of %s: %d %+v", agent, code, st)
 	}
 	x.waitTurnEnd(st.Turn, "failed")
-	if _, why := x.turnOf(st.Turn); !strings.Contains(why, "isn't signed in there") {
-		t.Fatalf("the first turn of %s failed with %q, want its home not signed in", agent, why)
+	if _, why := x.turnOf(st.Turn); !strings.Contains(why, "isn't logged in for this agent on ") {
+		t.Fatalf("the first turn of %s failed with %q, want its home not logged in", agent, why)
 	}
 	g := &homeLoginRig{x: x, runner: name}
 	g.waitHomeLogin(t, agent, "claude", "yes")

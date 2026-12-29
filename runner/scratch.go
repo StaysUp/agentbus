@@ -30,10 +30,8 @@ const (
 		"Run it in the box, or work in a folder outside the runner's scratch folders"
 	// scratchGone names no path: the reason goes to control's record.
 	scratchGone = "the session's scratch folder and the files in it are gone from this machine, so the turn did not start. " +
-		"No empty one was made in its place, because the session's earlier turns count on those files. " +
-		"If the folder can be put back, put it back and send the turn again. " +
-		"To go on without the files, start a new session, or archive this one and every other session that works in its scratch, then send to it again: its next turn starts in an empty scratch. " +
-		"If the runner's whole work folder is gone, restart the runner first"
+		"Put the folder back and send the turn again. " +
+		"Or start a new session, or archive this one and every other session in its scratch, then send again: it starts in an empty scratch"
 	scratchUsedLate = "the scratch folder stays: a turn asked for after this was decided has used it"
 )
 
@@ -61,7 +59,7 @@ func (r *Runner) useScratch(at *attempt) *queue.Result {
 		if _, err := os.Lstat(dir); mark != "" && errors.Is(err, fs.ErrNotExist) {
 			switch _, err := os.Lstat(mark); {
 			case err == nil:
-				r.cfg.Logf("runner.scratch job=%s refused=%q", at.job.ID, "the scratch is gone from this machine")
+				r.cfg.Logf("runner.scratch job=%s refused=%q", at.job.ID, "the scratch is gone from this machine, and no empty one is made in its place, since the session's earlier turns count on its files; if the runner's whole work folder is gone, restart the runner first")
 				return &queue.Result{Refused: scratchGone, Status: http.StatusGone}
 			case !errors.Is(err, fs.ErrNotExist):
 				return &queue.Result{Refused: scratchUnread, Status: http.StatusInternalServerError}

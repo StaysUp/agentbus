@@ -252,7 +252,7 @@ runs in your real home: `CLAUDE.md`, hooks, plugins, skills, and logins such as 
 
 An agent made with `home: agent`, on a subscription, runs on a login of its own on each machine. It
 never uses yours. Until its home on a machine is signed in, its turns there end with a sentence that
-names the machine and the line that signs it in. The first turn there makes the home and ends so. `GET /api/v0/runners`
+names the machine and says where to copy its login line: the agent's page, or `GET /api/v0/runners`. The first turn there makes the home and ends so. `GET /api/v0/runners`
 lists each agent home on each machine under `logins`: its path, whether it is signed in, and
 `line`, the tool's own sign-in line for that home. Run that line on the machine, as you, such as:
 
@@ -267,15 +267,15 @@ they run without, and each `NAME=value` is one they get, so the sign-in keeps th
 turns look: Antigravity stores its login another way when
 it sees an SSH session. The tool keeps the login there and renews it itself, but for one case: on a Mac, Claude Code
 cannot save a renewed login from inside the box. After about 8 hours its turns fail, and you sign the
-home in again by hand, with the line the turn shows (until 0.7.8). AgentBus never reads, copies or renews it. The
+home in again by hand, with the line on the agent's page (until 0.7.8). AgentBus never reads, copies or renews it. The
 agent's turns on that machine then use it, and no key or token set in the runner's environment or
 in a settings file. A machine reports a new sign-in within about a minute: a turn sent before that
-may still end with the line, so send it again. The agent's home never holds anything of your login,
+may still end so, so send it again. The agent's home never holds anything of your login,
 so signing it in never touches yours. A link to a login in its home is removed.
 
-If the tool later reads that login signed out, the agent's turn ends and names the line to sign it
-in again. A login stays on the machine where it was signed in. A turn that names no machine can go
-to a machine where the home is not signed in, and then ends with that machine's line: sign the home
+If the tool later reads that login signed out, the agent's turn ends and says where to copy the
+login line. A login stays on the machine where it was signed in. A turn that names no machine can go
+to a machine where the home is not signed in, and then ends naming that machine: sign the home
 in there too, or name the machine. `home` cannot be changed later: to use your own login, create
 another agent with `home: person` and start a new session with it.
 
