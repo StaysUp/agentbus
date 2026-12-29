@@ -818,7 +818,7 @@ func TestRecordCompactNamesEachEarlierSwapFile(t *testing.T) {
 	home := t.TempDir()
 	recordWith(t, filepath.Join(home, "events.db"), "t1")
 	rec := filepath.Join(home, compactBackup+".verified.json")
-	if p := pathsOf(home, runnerStateIn(home), false); p.backupRec != rec {
+	if p := pathsOf(home, runnerStateIn(home), false, 0); p.backupRec != rec {
 		t.Fatalf("the backup's receipt: %s", p.backupRec)
 	}
 	if err := os.WriteFile(rec, []byte("{}"), 0o600); err != nil {
@@ -879,5 +879,61 @@ func TestRecordSwapRefusesASymlinkedNewFile(t *testing.T) {
 	}
 	if fi, err := os.Lstat(rec); err != nil || !fi.Mode().IsRegular() {
 		t.Fatalf("the record is no longer a plain file: %v", err)
+	}
+}
+
+// A record a runner process left in a slot of its own (runner/slot.go) is
+// compacted with -slot: its outbox entries keep their turns, the machine's
+// identity is the state folder's, and slot 0's record is not touched.
+func TestRecordCompactRunnerSlot(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	state := runnerStateIn(home)
+	slot := filepath.Join(state, "slots", "1")
+	recordWith(t, filepath.Join(home, "events.db"), "t-held", "t-outbox")
+	recordWith(t, filepath.Join(slot, "events.db"), "t-held", "t-outbox")
+	recordWith(t, filepath.Join(state, "events.db"), "t-held")
+	jobs := filepath.Join(home, "jobs.db")
+	q, err := queuetest.Open(jobs, nil, ids.OwnerID("own_test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.Close()
+	ranTurn(t, jobs, "r-mine", "s", "t-held", "succeeded")
+	ranTurn(t, jobs, "r-mine", "s", "t-outbox", "succeeded")
+	if err := os.WriteFile(filepath.Join(state, runnerState), []byte(`{"runner":"r-mine"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(slot, outboxDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(slot, outboxDir, "a-t-outbox.json"),
+		[]byte(`{"job":"j-t-outbox","turn":"t-outbox","session":"s","attempt":"a-t-outbox"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := record(home, "compact", "-runner", "-slot", "1")
+	if code != 0 {
+		t.Fatalf("compact -runner -slot 1: %d\n%s\n%s", code, out, errs)
+	}
+	for _, want := range []string{
+		"turns: 2, confirmed and left out: 1",
+		"kept 1 turns: an outbox entry or a kept end names it",
+		"Swap with: agentbus record swap -runner -slot 1\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("the report lacks %q:\n%s", want, out)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(slot, compactNew)); err != nil {
+		t.Fatalf("no %s in the slot: %v", compactNew, err)
+	}
+	if _, err := os.Stat(filepath.Join(state, compactNew)); err == nil {
+		t.Fatalf("compact of slot 1 wrote %s in slot 0", compactNew)
+	}
+	if code, out, errs := record(home, "swap", "-runner", "-slot", "1"); code != 0 {
+		t.Fatalf("swap -runner -slot 1: %d %s %s", code, out, errs)
+	}
+	if code, _, errs := record(home, "compact", "-slot", "1"); code != 2 || !strings.Contains(errs, "-slot") {
+		t.Fatalf("-slot without -runner: %d %s, want refused", code, errs)
 	}
 }
