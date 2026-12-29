@@ -115,6 +115,8 @@ func dueEvent(d queue.Due) event.Event {
 		return e
 	case queue.DueKeyRevoked:
 		return keyEvent("evt_kr_", event.KeyRevoked, d.APIKey, byOf(d.Actor), time.Unix(0, d.At))
+	case queue.DueKeySecretReplaced:
+		return event.Event{ID: "evt_sr_" + d.SignIn.ID, Kind: event.KeySecretReplaced, Time: time.Unix(0, d.At).UTC(), KeyID: d.SignIn.Key, KeyName: d.SignIn.KeyName, By: byOf(d.Actor)}
 	case queue.DueSignInMade, queue.DueSignInEnded:
 		return signInEvent(d)
 	}

@@ -84,12 +84,13 @@ const (
 	DueRunnerBack  = "runner.back"
 	DueRunnerNamed = "runner.named"
 
-	DueAgentChanged = "agent.changed"
-	DueKeyMade      = "key.made"
-	DueKeyUpdated   = "key.updated"
-	DueKeyRevoked   = "key.revoked"
-	DueSignInMade   = "signin.made"
-	DueSignInEnded  = "signin.ended"
+	DueAgentChanged      = "agent.changed"
+	DueKeyMade           = "key.made"
+	DueKeyUpdated        = "key.updated"
+	DueKeyRevoked        = "key.revoked"
+	DueKeySecretReplaced = "key.secret_replaced"
+	DueSignInMade        = "signin.made"
+	DueSignInEnded       = "signin.ended"
 
 	DueIntegrationChanged = "integration.changed"
 )

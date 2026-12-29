@@ -96,6 +96,8 @@ type KeyStore interface {
 	OpenWork(team, id string) (turns []queue.Job, ons []queue.On, found bool, err error)
 	RevokeKey(team, id string) (queue.Key, error)
 	RevokeKeyBy(team, id string, by *queue.By, actor json.RawMessage) (queue.Key, error)
+	// ReplaceKeySecret replaces a key's secret without ending the key or anything below it.
+	ReplaceKeySecret(team, id string, by *queue.By, secretHash string, actor json.RawMessage, now time.Time) (queue.Key, error)
 	KeyUsed(id string, now time.Time) error
 	// Live is the one answer to whether a key is live: every key above it is
 	// (queue.Live). KeyByHash and CreateKeyBy ask it inside.
@@ -133,6 +135,8 @@ const (
 	keyRevokedNotRecorded = "the key is revoked, but the record could not be written"
 	// keyChangedNotRecorded: the policy is changed, its record is missing.
 	keyChangedNotRecorded = "the key's policy is changed, but the record could not be written"
+	// keySecretNotRecorded: the secret is replaced, its record is missing.
+	keySecretNotRecorded = "the key's secret is replaced, but the record could not be written"
 	// badKeyBody: POST /api/v0/keys's body is not one of its shapes.
 	badKeyBody = "the body must be {\"name\": \"...\"}, with optionally a policy {\"allow\": [...], \"forbid\": [...]}"
 	// badKeyPatch: PATCH /api/v0/keys/{id}'s body is not its shape.
@@ -294,6 +298,19 @@ var apiKeyRoutes = []route{
 			fail(403, "The caller's policy refuses updateKey, the key asks for more than it holds, the caller is not above the key, or a key above does not cover a line: rule says which."),
 			fail(404, "No such key, or it is revoked."), ok(409, KeyStale{}, "The key's policy changed since: version is the one in force."), noKeys, storeFailed},
 		serve: (*API).updateKey},
+	{method: "POST", path: "/api/v0/keys/{id}/secret", op: "replaceKeySecret", action: "updateKey", level: policy.Permissions, in: inNone, res: policy.KeyType,
+		idDoc:   "An API key's id (key_ and 16 hex digits), from GET /api/v0/keys.",
+		tag:     "API keys",
+		summary: "Replace a key's secret",
+		doc: "Replace a key's secret without ending the key: the old secret is refused with 401 from its next use on every route, and an event stream open with it closes before its next event or ping. " +
+			"The key keeps its id, name, policy, version and parent; every key below it (including agents' own), its cockpit sign-ins, and all its sessions, automations and runs go on. The root key may replace its own secret too. An agent's own key has no secret and is refused with 400. " +
+			"A key replaces its own secret and those of keys below it; any other is refused with 403. The caller's policy must allow updateKey on the key. " +
+			"The reply holds the new secret this once (key); control keeps only its hash. A key.secret_replaced event records which key, when and who asked, never the secret. No body is read.",
+		replies: []reply{ok(200, MadeKey{}, "Replaced. key is the new secret, shown this once."),
+			fail(400, "The key is an agent's own key, which has no secret."),
+			fail(403, "The caller's policy refuses updateKey, or the key is neither the caller's own nor below it: rule says which."),
+			fail(404, "No such key, or it is revoked."), noKeys, storeFailed},
+		serve: (*API).replaceKeySecret},
 	{method: "DELETE", path: "/api/v0/keys/{id}", op: "revokeKey", level: policy.Permissions, in: inNone, res: policy.KeyType,
 		idDoc:   "An API key's id (key_ and 16 hex digits), from GET /api/v0/keys.",
 		tag:     "API keys",
@@ -839,6 +856,58 @@ func (a *API) updateKey(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	v.Warnings = spec.Warnings(a.existsFor(c))
 	writeJSON(w, http.StatusOK, v)
+}
+
+func (a *API) replaceKeySecret(w http.ResponseWriter, r *http.Request, id string) {
+	w.Header().Set("Cache-Control", "no-store")
+	if a.cfg.Keys == nil {
+		writeError(w, http.StatusServiceUnavailable, noKeysHere)
+		return
+	}
+	c := callerOf(r)
+	ask := policy.Ask{Action: "updateKey"}
+	var err error
+	if ask.On, ask.Also, err = a.keyNames(id); err != nil {
+		a.internal(w)
+		return
+	}
+	if !c.decideAsk(a, w, ask) {
+		return
+	}
+	secret, err := NewKey()
+	if err != nil {
+		a.internal(w)
+		return
+	}
+	actor, _ := json.Marshal(jobs.EventBy(c.actor()))
+	k, err := a.cfg.Keys.ReplaceKeySecret(queue.DefaultTeam, id, c.actor(), HashOf(secret), actor, a.cfg.Now())
+	switch {
+	case a.writeKeyEnded(w, r, err):
+		return
+	case errors.Is(err, queue.ErrNotFound):
+		writeError(w, http.StatusNotFound, noKey)
+		return
+	case errors.Is(err, queue.ErrAgentKey):
+		writeError(w, http.StatusBadRequest, "an agent's own key has no secret")
+		return
+	case a.notAbove(w, r, ask, err):
+		return
+	case err != nil:
+		a.internal(w)
+		return
+	}
+	redact.Known.Pin(secret)
+	a.logKey("key.secret_replaced id=%s", k.ID)
+	if a.recordKeys() != nil {
+		writeError(w, http.StatusInternalServerError, keySecretNotRecorded)
+		return
+	}
+	v, err := a.keyView(k)
+	if err != nil {
+		a.internal(w)
+		return
+	}
+	writeJSON(w, http.StatusOK, MadeKey{KeyView: v, Key: secret})
 }
 
 func (a *API) revokeKey(w http.ResponseWriter, r *http.Request, id string) {

@@ -1430,6 +1430,9 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 			if rt.op == "updateKey" { // a key changes itself, or one below it
 				path = "/api/v0/keys/" + live.ID
 			}
+			if rt.op == "replaceKeySecret" { // the same
+				path = "/api/v0/keys/" + live.ID + "/secret"
+			}
 			if rt.op == "revokeKey" { // the same
 				path = "/api/v0/keys/" + makeKeyAs(t, e, live.Key, "below-"+rt.op).ID
 			}
@@ -1829,6 +1832,7 @@ func newWriteRoutes(t *testing.T) writeRoutes {
 		"DELETE /api/v0/keys/{id}":                  {path: "/api/v0/keys/" + spareKey.ID},
 		"DELETE /api/v0/keys/{id}/signins/{signin}": {path: "/api/v0/keys/" + signIn.Key + "/signins/" + signIn.ID},
 		"PATCH /api/v0/keys/{id}":                   {path: "/api/v0/keys/" + patchKey.ID, body: `{"version":1,"policy":{"allow":[{"action":"read"}]}}`},
+		"POST /api/v0/keys/{id}/secret":             {path: "/api/v0/keys/" + patchKey.ID + "/secret"},
 		"POST /api/v0/commands":                     {path: "/api/v0/commands", body: `{}`, retired: true},
 		"POST /api/v0/commands/{id}/stop":           {path: "/api/v0/commands/c_0123456789abcdef/stop", retired: true},
 	}
