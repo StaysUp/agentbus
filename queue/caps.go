@@ -531,6 +531,8 @@ func addColumns(db *sql.DB) error {
 		// 0.7.7: a scratch's mark, written once as it is made (scratch.go,
 		// scratchBoxed). A scratch made before it is unmarked, as it was.
 		{"copies", "boxed", "INTEGER NOT NULL DEFAULT 0"},
+		// 0.7.8: distinguishes cockpit sign-ins ('signin') from API key secrets ('secret').
+		{"signins", "kind", "TEXT NOT NULL DEFAULT 'signin'"},
 	} {
 		var n int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.column).Scan(&n); err != nil {

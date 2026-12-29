@@ -163,11 +163,12 @@ type eventGuard func(r *eventReader, e *event.Event) bool
 // facts on the API.
 var eventGuards = map[event.Kind]eventGuard{
 	// A key's own policy, its name and its version.
-	event.KeyCreated:    byKey,
-	event.KeyUpdated:    byKey,
-	event.KeyRevoked:    byKey,
-	event.SignInCreated: byKey,
-	event.SignInEnded:   byKey,
+	event.KeyCreated:        byKey,
+	event.KeyUpdated:        byKey,
+	event.KeyRevoked:        byKey,
+	event.KeySecretReplaced: byKey,
+	event.SignInCreated:     byKey,
+	event.SignInEnded:       byKey,
 	// It quotes a line of a key's policy and names the keys above the one that
 	// asked, so it is read as those keys are; and it names an object, so that
 	// one's own read is asked too. No route lists refusals: GET /keys/{id} is
