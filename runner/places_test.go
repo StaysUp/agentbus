@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -166,5 +167,46 @@ func TestFlushSendsWhatAFreeSlotHoldsOfTheSession(t *testing.T) {
 	}
 	if n := w.got(); n != 2 {
 		t.Fatalf("control holds %d of the turn's 2 calls when the next turn reads its history", n)
+	}
+}
+
+// What a turn uses is counted in its runner process's memory only (cacheUse,
+// the meter): while another runner process of the machine holds a slot, it
+// may run a turn with any cache or session, so the runner removes no cache
+// and no log on its own. Once that slot is free, they go by their rules as
+// before (issue 880).
+func TestNoCacheOrLogGoesWhileAnotherSlotIsHeld(t *testing.T) {
+	r, root := storageRunner(t)
+	r.cfg.Caches = filepath.Join(root, "work", "caches")
+	old := time.Now().Add(-31 * 24 * time.Hour)
+	writeN(t, r.built(cacheKey), 5000)
+	ageAll(t, old, filepath.Join(r.cfg.Caches, cacheKey))
+	runLog := filepath.Join(root, "state", "logs", "runs", "s_quiet.log")
+	writeN(t, runLog, 4000)
+	ageAll(t, old, runLog)
+	state := t.TempDir()
+	r.cfg.Hold = &Hold{State: state, Slot: SlotOf(state, 0)}
+	other, err := storeAt(SlotOf(state, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := r.oldLogs(filepath.Join(root, "state", "logs"))
+	if len(logs) != 1 {
+		t.Fatalf("logs %v, want the run log", logs)
+	}
+	cache := candidate{kind: queue.StorageCaches, why: whyIdle, cache: cacheKey}
+	log := candidate{kind: queue.StorageLogs, why: whyAge, log: logs[0]}
+	if _, ok := r.reclaimDisk(context.Background(), cache); ok || !isThere(r.built(cacheKey)) {
+		t.Error("an idle cache went while another runner process holds a slot")
+	}
+	if _, ok := r.reclaimDisk(context.Background(), log); ok || !isThere(runLog) {
+		t.Error("an old run log went while another runner process holds a slot")
+	}
+	other.Close()
+	if _, ok := r.reclaimDisk(context.Background(), cache); !ok || isThere(r.built(cacheKey)) {
+		t.Error("the idle cache stayed once no other process holds a slot")
+	}
+	if _, ok := r.reclaimDisk(context.Background(), log); !ok || isThere(runLog) {
+		t.Error("the old run log stayed once no other process holds a slot")
 	}
 }

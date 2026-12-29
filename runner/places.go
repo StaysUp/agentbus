@@ -111,6 +111,17 @@ func (r *Runner) otherSlots() []Slot {
 	return out
 }
 
+// alone says no other runner process of the machine holds a slot: one this
+// runner adopted is its own. A runner with no Hold is alone.
+func (r *Runner) alone() bool {
+	for _, s := range r.otherSlots() {
+		if s.held() && !r.isAdopted(s) {
+			return false
+		}
+	}
+	return true
+}
+
 // adopt opens each slot no process holds that has something left in it,
 // and sends its kept ends (sendKept); its outbox goes with the drain's
 // passes and a session's flush (adopted). Only a runner that takes the
