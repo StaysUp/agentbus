@@ -173,3 +173,47 @@ func start(args, env []string, take func() error, into func(string) bool, execve
 	}
 	return 126
 }
+
+// heldEnv is put before the name of every other variable while the wall
+// starts: Node.js, srt and the wall's shell read none by such a name.
+const heldEnv = "AGENTBUS_WALL_ENV_"
+
+// CommandEnv is env as the turn's command gets it, inside the wall: every
+// variable Environ held, back under its own name, beside what the wall
+// itself set (srt's git settings, the shell's PWD), which stays.
+//
+// TMPDIR is the one the turn was given, held by Environ, whatever is set
+// inside: the TMPDIR there may be the wall's own Node.js's (ownTemp), which
+// no turn may write. srt 0.0.83 sets the command's TMPDIR (from
+// CLAUDE_CODE_TMPDIR) on Linux only with a network rule
+// (linux-sandbox-utils.js, its needsNetworkRestriction branch), and a Copy
+// wall has none, so a Linux turn's $TMPDIR was the runner's /tmp and every
+// write there was refused (found 2026-12-08 on the agentbus-dev VM,
+// TestRealSrtWritesOnlyTheTurnsOwn). On macOS srt sets it to the same
+// folder, so the held one changes nothing there.
+func CommandEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	set := map[string]bool{}
+	heldTemp := slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, heldEnv+"TMPDIR=") })
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, heldEnv) {
+			name, _, _ := strings.Cut(kv, "=")
+			if name == "TMPDIR" && heldTemp {
+				continue
+			}
+			set[name] = true
+			out = append(out, kv)
+		}
+	}
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, heldEnv) {
+			continue
+		}
+		kv = strings.TrimPrefix(kv, heldEnv)
+		if name, _, _ := strings.Cut(kv, "="); !set[name] {
+			set[name] = true
+			out = append(out, kv)
+		}
+	}
+	return out
+}

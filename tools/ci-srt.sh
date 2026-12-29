@@ -9,7 +9,7 @@
 #
 # srt is installed with npm ci from packaging/srt, so every package is the
 # one in its package-lock.json, by its sha512, and no install script runs
-# (as tools/pack-tools.sh does). The version is read from wall/wall.go, never
+# (as tools/pack-tools.sh does). The version is read from wall/srt.go, never
 # typed here or in the workflow: TestWallPinAgrees holds packaging/srt to
 # it, and the install fails when the srt it made says another version.
 # On Linux srt also needs bwrap, socat and ripgrep: install.sh's list
@@ -28,8 +28,8 @@ node)
 install)
 	[ -n "${2:-}" ] || fail "usage: tools/ci-srt.sh install DIR"
 	# gofmt holds the line's shape: a tab, Version = "x.y.z".
-	want=$(sed -n 's/^	Version = "\([0-9][0-9.]*\)"$/\1/p' "$root/wall/wall.go")
-	[ -n "$want" ] || fail "cannot read wall.Version in wall/wall.go"
+	want=$(sed -n 's/^	Version = "\([0-9][0-9.]*\)"$/\1/p' "$root/wall/srt.go")
+	[ -n "$want" ] || fail "cannot read wall.Version in wall/srt.go"
 	mkdir -p "$2"
 	dir=$(cd "$2" && pwd -P)
 	cp "$root/packaging/srt/package.json" "$root/packaging/srt/package-lock.json" "$dir/"
