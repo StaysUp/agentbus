@@ -176,6 +176,14 @@ type Info struct {
 	// config folder, or HOME at the home for a harness with no ConfigEnv
 	// (HomeSwitch).
 	HomeLogin *HomeLogin
+	// MachineLogin, when set, says the tool reads the machine's own login
+	// (the one the runner's user logged in) while its config folder is an
+	// agent's own home: the variables set to these values, an empty one
+	// too, beside the switch (MachineLoginEnv). Measured per version in the
+	// harness's file. Nil: the tool finds no login from another config
+	// folder, so an agent with a home of its own on access subscription
+	// keeps a login of its own there (HomeLogin, AgentLoginOf).
+	MachineLogin map[string]string
 	// NoSessionInWall says a turn in a wall saves no session of the harness's
 	// own: its Args tell it so. Its run then records no resume id, and the next
 	// turn gets the earlier turns as text where own replay does not carry them.
@@ -550,6 +558,11 @@ type Turn struct {
 	// turn loads them and may call them, reviews included (read-only retired,
 	// B12). Names only: never a server's settings, which may hold a token.
 	OwnServers []string
+	// OnlyTools says the turn loads no MCP server but the tool server
+	// (Tools): none of its config folder's, and none of the folder it works
+	// in (a project's .mcp.json). An agent with a home of its own made from
+	// 0.7.8 gets its servers as integrations, through the tool server.
+	OnlyTools bool
 	// InWall says AgentBus's own wall (package wall) holds every process of
 	// the turn. The harness's own sandbox is
 	// off, since macOS cannot build one Seatbelt sandbox inside another

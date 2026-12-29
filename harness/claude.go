@@ -88,6 +88,17 @@ func (claude) Info() Info {
 		// last two in a folder's), read logged in; with the pins in
 		// --settings each read none. Managed settings stay above: they are
 		// the organisation's, and AgentBus does not override them.
+		// The machine's login from a config folder of the agent's own
+		// (Info.MachineLogin): CLAUDE_CONFIG_DIR at the agent's home and
+		// CLAUDE_SECURESTORAGE_CONFIG_DIR set and empty. Measured on claude
+		// 2.1.358 (macOS) and 2.1.353 (Linux), 2026-12-29, with made-up
+		// homes and a stand-in model: the login was found, nothing of the
+		// person's config folder loaded, and no login file was written into
+		// the agent's home; on Linux it reads ~/.claude/.credentials.json,
+		// and a renewal locks ~/.claude.lock and ~/.claude/.oauth_refresh.lock
+		// there. Left unset, the store is the config folder's, which holds
+		// no login ("Not logged in").
+		MachineLogin: map[string]string{"CLAUDE_SECURESTORAGE_CONFIG_DIR": ""},
 		HomeLogin: &HomeLogin{Login: []string{"auth", "login"}, Logout: []string{"auth", "logout"},
 			Clear: append([]string{"ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN",
 				"CLAUDE_CODE_OAUTH_REFRESH_TOKEN", "CLAUDE_CODE_OAUTH_SCOPES",
@@ -437,6 +448,14 @@ func (claude) Args(t Turn) []string {
 	// The tool server comes in by --mcp-config on every turn that has it.
 	if t.Tools != "" {
 		a = append(a, "--mcp-config", claudeMCPConfig(t.Tools))
+	}
+	// --strict-mcp-config: only the servers of --mcp-config load, none of
+	// the config folder's or the project's .mcp.json (claude 2.1.353,
+	// 2026-12-29: a project server with enableAllProjectMcpServers ran
+	// without it and did not with it; the folder's CLAUDE.md, rules,
+	// skills and hooks loaded either way).
+	if t.OnlyTools {
+		a = append(a, "--strict-mcp-config")
 	}
 	// A review is a normal turn now (read-only retired, B12): it loads the
 	// person's own servers like any turn, in a session's home from Home
