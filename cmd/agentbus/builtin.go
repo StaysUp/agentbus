@@ -17,7 +17,9 @@ package main
 // (runner/runner.go). It leaves on its own (watchRetire): when it has no job and
 // control does not answer, so a stopped up leaves no process behind; and when up
 // is started from another build, once its running jobs end, so the next runner
-// is the new build. Jobs queued meanwhile wait for that next runner.
+// is the new build. It hands the machine over as soon as it takes no more jobs
+// (runner.Hold): up starts the next runner then, which takes new jobs while
+// the old one's run to their end (#880).
 //
 // A test of up in this process gets the same runner in this process
 // (config.spawn false): the same code, its own record and log, no child.
@@ -237,15 +239,16 @@ func (s *service) checkRunnerFolder(root string) error {
 	return fmt.Errorf("the runner folder %s belongs to another agentbus: this one never enrolled the runner in it. Set AGENTBUS_RUNNER_HOME to an absolute path to give this one a runner folder of its own", root)
 }
 
-// superviseRunner starts the built-in runner whenever none runs, until stop
-// closes. One runs while its record's lock is held. Stopping up does not stop
-// it.
+// superviseRunner starts the built-in runner whenever the machine is free for
+// one (runner.Taken), until stop closes: none takes jobs, and one that still
+// finishes its turns handed the machine over. A runner of a release before
+// 0.7.8 hands nothing over, so the next one starts once it has left.
+// Stopping up does not stop it.
 func (s *service) superviseRunner(rc config, stop <-chan struct{}) {
-	lock := rc.storePath() + ".lock"
 	said := false
 	for {
 		switch {
-		case !held(lock):
+		case !runner.Taken(rc.home):
 			if err := s.spawnRunner(rc); err != nil {
 				s.log.Printf("runner.spawn_failed error=%q", err.Error())
 			}
@@ -328,23 +331,6 @@ func runningOf(jobs []queue.Job) int {
 	return n
 }
 
-// held says another process holds the lock at path.
-func held(path string) bool {
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
-		return true
-	}
-	// Released before the close, not by it: a child another goroutine
-	// forks meanwhile holds a copy of the file until it execs, and would
-	// keep the lock taken here from the store (store.unlockClose).
-	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-	return false
-}
-
 // spawnRunner starts the built-in runner from this program, in a session of
 // its own, so the person's Ctrl-C to up and the terminal closing reach up
 // only. Its own lines go to logs/runner.out.
@@ -392,10 +378,10 @@ func (s *service) spawnRunner(rc config) error {
 	}
 	s.log.Printf("runner.spawned pid=%d", cmd.Process.Pid)
 	go func() { _ = cmd.Wait() }() // while up runs, it reaps its child
-	// The runner takes its record's lock as it starts: until then it is not
+	// The runner takes the take lock as it starts: until then it is not
 	// seen as running, so wait a moment rather than start a second one.
 	for range 50 {
-		if held(rc.storePath() + ".lock") {
+		if runner.TakeHeld(rc.home) {
 			break
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -456,13 +442,13 @@ func (s *service) leave(why string) {
 	})
 }
 
-// finishesDir holds, in a runner's data folder, the turns' ends waiting for
-// control (runner.Config.Finishes).
-const finishesDir = "finishes"
-
-// outboxDir is where a runner keeps each attempt's place in its record until
-// control holds it all (runner/outbox.go).
-const outboxDir = "outbox"
+// finishesDir holds, in a runner's slot, the turns' ends waiting for control
+// (runner.Config.Finishes), and outboxDir each attempt's place in its record
+// until control holds it all (runner/outbox.go).
+const (
+	finishesDir = runner.FinishesDir
+	outboxDir   = runner.OutboxDir
+)
 
 // turnGate is a runner's gateway entrance check, for every runner, up's
 // built-in one too: a call's path must name a turn the runner runs now, and

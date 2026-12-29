@@ -121,7 +121,8 @@ func (at *attempt) live(ctx context.Context, done <-chan struct{}) {
 // which recorded the call from its own copy; the runner sends only the events
 // the relay cannot (relayedCall), never the calls themselves.
 func (at *attempt) forward(ctx context.Context, session string, final bool) (took, answered bool) {
-	if !at.r.cfg.Forward || at.r.cfg.Store == nil || session == "" {
+	st := at.place().store
+	if !at.r.cfg.Forward || st == nil || session == "" {
 		return true, true
 	}
 	at.fwdMu.Lock()
@@ -139,7 +140,7 @@ func (at *attempt) forward(ctx context.Context, session string, final bool) (too
 			// t_0348f68d5c0c5b80).
 			return false, false
 		}
-		recs, more, err := at.r.cfg.Store.Page(s.after, filter, jobs.MaxBatch, MaxRecordBatch)
+		recs, more, err := st.Page(s.after, filter, jobs.MaxBatch, MaxRecordBatch)
 		if err != nil {
 			return false, true // the runner's own record: nothing to ask control
 		}

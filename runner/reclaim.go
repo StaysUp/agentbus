@@ -21,6 +21,9 @@ package runner
 //     engine reads again, under its pin's lock, which turns a process still
 //     runs for, and removes only the folders of none (run.Engine.
 //     ClearIdleTemps), after a sweep or under the tight mark;
+//   - a cache or a log only while no other runner process of the machine
+//     holds a slot (alone, places.go): what uses one is counted in each
+//     process's memory;
 //   - a session's home, its scratch, an agent's home and its cache (recorded):
 //     only what control recorded as archived or removed (a remove job,
 //     removals.go). It waits for the workspace's line to empty, or for the
@@ -45,6 +48,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	"github.com/staysup/agentbus/clock"
 	"github.com/staysup/agentbus/queue"
@@ -93,6 +97,12 @@ type candidate struct {
 func (r *Runner) reclaimDisk(ctx context.Context, c candidate) (int64, bool) {
 	var n int64
 	var ok bool
+	if (c.kind == queue.StorageCaches || c.kind == queue.StorageLogs) && !r.alone() {
+		// Their use is counted in each runner process's memory: another
+		// one may run a turn with this cache or in this session now.
+		r.diskKept(c, "slot="+strconv.Itoa(r.cfg.Hold.Slot.N), "another runner process of this machine runs turns")
+		return 0, false
+	}
 	switch c.kind {
 	case queue.StorageCaches:
 		n, ok = r.reclaimCache(c)
