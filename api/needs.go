@@ -90,7 +90,7 @@ func (a *API) needsNow(c *caller, p packages.Package, rec *integration.Record, f
 		case first < 0:
 			why = "no connected machine has all of " + needs.What(n.Runner) + "; one machine must"
 		default:
-			why = on.lacks(n.Runner[first])
+			why = on.lacks(n.Runner[first], seesMachines(c))
 		}
 	}
 	if p.Needs == nil {
@@ -180,10 +180,14 @@ func (m machinesNow) place(list []needs.RunnerNeed) queue.Placement {
 }
 
 // lacks says that no machine of m has n, and how to get it, in the package's own
-// words: those for the one system m's machines run, when they run one.
-func (m machinesNow) lacks(n needs.RunnerNeed) string {
+// words: those for the one system m's machines run, when they run one and named
+// says the reader may know it.
+func (m machinesNow) lacks(n needs.RunnerNeed, named bool) string {
 	goos := ""
 	for i, r := range m.rows {
+		if !named {
+			break
+		}
 		if r.Caps == nil || i > 0 && r.Caps.OS != goos {
 			goos = ""
 			break

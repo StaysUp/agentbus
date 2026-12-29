@@ -312,7 +312,8 @@ func (a *API) withMachines(c *caller, turns []Turn) error {
 		return nil
 	}
 	// A turn that waits for a machine whose runner is finishing says so
-	// (queue.Runner.FinishingNow): the runner reports it, this only reads it.
+	// (queue.Runner.FinishingNow): the runner reports it, this only reads it. Not
+	// one whose needs the machine lacks: the next runner there cannot start it.
 	rows, err := a.cfg.Queue.MachineRows(queue.DefaultTeam)
 	if err != nil {
 		return err
@@ -330,7 +331,7 @@ func (a *API) withMachines(c *caller, turns []Turn) error {
 	}
 	for i := range turns {
 		t := &turns[i]
-		if w, ok := why[t.Machine]; ok && waiting[t.ID] {
+		if w, ok := why[t.Machine]; ok && waiting[t.ID] && t.WaitReason == "" {
 			t.WaitReason, t.WaitWhy = waitRunnerFinishing, w
 		}
 	}

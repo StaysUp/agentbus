@@ -86,7 +86,8 @@ func isHarness(name string) bool {
 // NeedsOf is what a turn on the harness named on needs of list, its agent's
 // package's needs: all but another harness, since a person changed the agent's
 // or the package lists each it can take. The harness itself is one of them,
-// listed or not, so an agent with needs is placed by them alone (harnessTake).
+// listed or not, so an agent with needs is placed by them alone (harnessTake),
+// also once a person changed it from the only harness its package lists.
 // Nothing listed needs nothing.
 func NeedsOf(list []needs.RunnerNeed, on string) []needs.RunnerNeed {
 	var out []needs.RunnerNeed
@@ -97,7 +98,7 @@ func NeedsOf(list []needs.RunnerNeed, on string) []needs.RunnerNeed {
 			own = own || n.Name == on
 		}
 	}
-	if len(out) > 0 && !own && isHarness(on) {
+	if len(list) > 0 && !own && isHarness(on) {
 		out = append(out, needs.RunnerNeed{Name: on})
 	}
 	return out

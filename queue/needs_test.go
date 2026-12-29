@@ -112,7 +112,7 @@ func TestNeedsOfATurnsHarness(t *testing.T) {
 		want string
 	}{
 		{nil, "claude", ""},
-		{[]needs.RunnerNeed{codex}, "claude", ""},
+		{[]needs.RunnerNeed{codex}, "claude", "claude"}, // its agent was changed
 		{[]needs.RunnerNeed{codex, needClaude}, "claude", "claude >=2.1.358"},
 		{[]needs.RunnerNeed{needLinux}, "claude", "Linux and claude"},
 		{[]needs.RunnerNeed{needLinux, codex}, "codex", "Linux and codex"},

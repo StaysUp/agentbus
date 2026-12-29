@@ -147,6 +147,23 @@ func TestNeedsAlonePlaceATurnsHarness(t *testing.T) {
 	}
 }
 
+// An agent whose package needs one harness, changed to another, still runs only
+// where the other is.
+func TestAChangedHarnessIsStillNeeded(t *testing.T) {
+	t.Parallel()
+	q, _ := open(t)
+	needingAgent(t, q, "a_changed", needs.RunnerNeed{Name: "codex", How: "Install codex."})
+	job := turnOfAgent(t, q, "a_changed", "claude")
+	without := enrolled(t, q, machineOf("mac", macID, "darwin", "codex 1"))
+	with := enrolled(t, q, machineOf("box", boxID, "linux", "claude 2"))
+	if id := takes(t, q, without); id != "" {
+		t.Errorf("a machine with no claude took %s", id)
+	}
+	if id := takes(t, q, with); id != job.ID {
+		t.Errorf("the machine with claude took %q, want %s", id, job.ID)
+	}
+}
+
 // A take reads the report as it stands: one that is stale does not say what is
 // installed now, and a word this package did not write meets nothing.
 func TestHasNeedsReadsTheReportAsItStands(t *testing.T) {

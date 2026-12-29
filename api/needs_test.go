@@ -317,6 +317,11 @@ func TestAnUnmetNeedSaysHowOnItsSystem(t *testing.T) {
 	why("no connected machine has claude >=3. Run the script.")
 	machineWith(t, e.q, "mac", "con_00000000000000aa", "darwin", "claude 2")
 	why("no connected machine has claude >=3. Run brew.")
+	// The words for one system would tell what the machines run.
+	plain := keyWith(t, e, token, "plain", `"policy":{"forbid":[{"action":"listRunners"}]}`).Key
+	if _, raw := with(t, e, plain, "GET", "/api/v0/agents", ""); !strings.Contains(raw, "Run the script.\"") || strings.Contains(raw, "Run brew.\",\"created") {
+		t.Errorf("to a key that may not list machines: %s", raw)
+	}
 	machineWith(t, e.q, "box", "con_00000000000000bb", "linux", "claude 2")
 	why("no connected machine has claude >=3. Run the script.")
 }
@@ -573,6 +578,15 @@ func TestNeedsNameAMachineOnlyToWhoMayListIt(t *testing.T) {
 		if reason, why := waitsOf(t, e, tok, queued); reason != "needs_unmet" || why != want {
 			t.Errorf("waits: %q %q, want %q", reason, why, want)
 		}
+	}
+	// Its runner finishing too is not what holds it: the next one lacks the same.
+	onJobs(t, e, `UPDATE runners SET caps = json_set(caps, '$.finishing', json(?))`, `{"turns":1}`)
+	if reason, why := waitsOf(t, e, token, queued); reason != "needs_unmet" {
+		t.Errorf("waits while its runner finishes: %q %q", reason, why)
+	}
+	has("3.1")
+	if reason, why := waitsOf(t, e, token, queued); reason != "runner_finishing" {
+		t.Errorf("waits for the runner alone: %q %q", reason, why)
 	}
 }
 
