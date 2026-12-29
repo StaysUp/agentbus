@@ -76,9 +76,8 @@ func TestOpenPrintsALinkThatSignsInOnce(t *testing.T) {
 }
 
 // A service records its address when it starts and removes it when it
-// stops cleanly. The browser path uses this file; agentbus open does not read
-// it, it asks the service through its socket. A crash leaves the file
-// (signin.go, addressFile).
+// stops cleanly. agentbus open does not read it, it asks the service through
+// its socket. A crash leaves the file (signin.go, addressFile).
 func TestServiceRecordsItsAddress(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
