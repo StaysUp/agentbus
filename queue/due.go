@@ -47,7 +47,9 @@ package queue
 // (key.revoked) are marked by the write that makes them (agents.go, keys.go),
 // with who did it, and so are the making and the end of a sign-in
 // (signin.created, signin.ended; signins.go). The add and the removal of an integration (integration.added,
-// integration.removed) are marked the same way (integrations.go).
+// integration.removed) are marked the same way (integrations.go), and so
+// are a label set on a machine through the API and its removal
+// (runner.label_set, runner.label_removed; labels.go).
 
 import (
 	"database/sql"
@@ -92,6 +94,9 @@ const (
 	DueSignInEnded  = "signin.ended"
 
 	DueIntegrationChanged = "integration.changed"
+
+	DueLabelSet     = "label.set"
+	DueLabelRemoved = "label.removed"
 )
 
 // Due is one fact the record does not hold yet: Job for a turn.asked and a
@@ -131,7 +136,10 @@ type Due struct {
 	// Integration is an integration.changed's: an add or a removal, with
 	// when (At). It has no Data.
 	Integration integrationrow.Change
-	Unread      error
+	// Label is a label.set's or a label.removed's, set on Machine or removed
+	// from it, with when (At) and who (Actor).
+	Label  string
+	Unread error
 
 	mark int64
 }
@@ -159,6 +167,8 @@ var dueKinds = []struct{ what, table, column string }{
 	{DueSignInMade, "signins", "made_due"},
 	{DueSignInEnded, "signins", "ended_due"},
 	{DueIntegrationChanged, "integration_changes", "due"},
+	{DueLabelSet, "machine_labels", "set_due"},
+	{DueLabelRemoved, "machine_labels", "removed_due"},
 }
 
 // isDue is the one test of a mark that is due, as SQL: above 0. No mark is
@@ -308,6 +318,8 @@ func (q *Queue) DueFacts(limit int) ([]Due, error) {
 			err = q.dueSignIn(d)
 		case DueIntegrationChanged:
 			err = q.dueIntegration(d)
+		case DueLabelSet, DueLabelRemoved:
+			err = q.dueLabel(d)
 		default:
 			err = q.dueOn(d)
 		}

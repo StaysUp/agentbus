@@ -194,13 +194,15 @@ var eventGuards = map[event.Kind]eventGuard{
 		return r.may("getIntegration", "") && r.may("listSecrets", "")
 	},
 
-	event.RunnerEnrolled: asks("listRunners", ""),
-	event.RunnerGone:     asks("listRunners", ""),
-	event.RunnerBack:     asks("listRunners", ""),
-	event.RunnerAsked:    asks("listRunners", ""),
-	event.RunnerDeclined: asks("listRunners", ""),
-	event.RunnerReported: asks("listRunners", ""),
-	event.RunnerRemoved:  asks("listRunners", ""),
+	event.RunnerEnrolled:     asks("listRunners", ""),
+	event.RunnerGone:         asks("listRunners", ""),
+	event.RunnerBack:         asks("listRunners", ""),
+	event.RunnerAsked:        asks("listRunners", ""),
+	event.RunnerDeclined:     asks("listRunners", ""),
+	event.RunnerReported:     asks("listRunners", ""),
+	event.RunnerRemoved:      asks("listRunners", ""),
+	event.RunnerLabelSet:     asks("listRunners", ""),
+	event.RunnerLabelRemoved: asks("listRunners", ""),
 	event.FolderRegistered: func(r *eventReader, e *event.Event) bool {
 		reach, err := r.c.limits.machines(r.a)
 		return err == nil && r.may("listFolders", "") && reach.folder(e.Machine, e.FolderRef)

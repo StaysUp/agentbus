@@ -68,6 +68,9 @@ var keptFields = map[string][]string{
 		"Secret",
 		// An integration's name, a package's (packages.NameShape).
 		"Integration",
+		// A machine's label, a name or name@version of a fixed shape
+		// (queue.LabelOK).
+		"Label",
 		// A repository's name, from the turn's own request: matched.
 		"Repository",
 		// Made by the vendor (a tool call's id) or the caller (an idempotency

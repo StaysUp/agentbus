@@ -237,7 +237,7 @@ const RunnerFresh = time.Minute
 // reported yet, any runner may take it, and its engine refuses it with how
 // to install the program, as on one machine. A job of a known session goes
 // to its copy's machine whatever it reports.
-const harnessTake = `(j.session IS NOT NULL AND EXISTS (SELECT 1 FROM copies s WHERE s.id = COALESCE(NULLIF(json_extract(j.spec, '$.workspace'), ''), j.session) AND s.team = j.team))
+var harnessTake = `(j.session IS NOT NULL AND EXISTS (SELECT 1 FROM copies s WHERE s.id = COALESCE(NULLIF(json_extract(j.spec, '$.workspace'), ''), j.session) AND s.team = j.team))
 	OR COALESCE(json_extract(j.spec, '$.agent'), '') = ''
 	OR json_extract(r.caps, '$.clis') IS NULL
 	OR EXISTS (SELECT 1 FROM json_each(r.caps, '$.clis') h
@@ -245,7 +245,7 @@ const harnessTake = `(j.session IS NOT NULL AND EXISTS (SELECT 1 FROM copies s W
 	OR NOT EXISTS (SELECT 1 FROM runners o, json_each(o.caps, '$.clis') h WHERE o.team = j.team AND o.seen >= ? AND o.removed IS NULL
 		AND json_extract(h.value, '$.name') = json_extract(j.spec, '$.agent') AND json_extract(h.value, '$.installed')
 		AND (COALESCE(json_extract(j.spec, '$.machine'), '') = '' OR json_extract(j.spec, '$.machine') = json_extract(o.caps, '$.machine'))
-		AND NOT EXISTS (SELECT 1 FROM json_each(j.spec, '$.labels') l WHERE l.value NOT IN (SELECT value FROM json_each(o.labels))))`
+		AND NOT EXISTS (SELECT 1 FROM json_each(j.spec, '$.labels') l WHERE NOT ` + hasLabel("o", "l.value") + `))`
 
 // machineTake: a job that names a machine (spec.machine) goes to the runner
 // on that machine and no other. A session runs on the machine that holds its
@@ -311,11 +311,18 @@ var wallTake = wallOf + ` = ''
 		WHERE o.team = j.team AND o.seen >= ? AND o.removed IS NULL AND l.value = ` + wallOf + `
 		AND (NOT ` + boxInPlace + ` OR COALESCE(json_extract(o.caps, '$.wall.in_place'), 0) != 0)
 		AND (COALESCE(json_extract(j.spec, '$.machine'), '') = '' OR json_extract(j.spec, '$.machine') = json_extract(o.caps, '$.machine'))
-		AND NOT EXISTS (SELECT 1 FROM json_each(j.spec, '$.labels') x WHERE x.value NOT IN (SELECT value FROM json_each(o.labels))))))`
+		AND NOT EXISTS (SELECT 1 FROM json_each(j.spec, '$.labels') x WHERE NOT ` + hasLabel("o", "x.value") + `))))`
 
 // labelsTake: a job with labels goes only to a runner with every one.
-const labelsTake = `NOT EXISTS (SELECT 1 FROM json_each(j.spec, '$.labels') l
-	WHERE l.value NOT IN (SELECT value FROM json_each(r.labels)))`
+var labelsTake = `NOT EXISTS (SELECT 1 FROM json_each(j.spec, '$.labels') l WHERE NOT ` + hasLabel("r", "l.value") + `)`
+
+// hasLabel is, in SQL, that the runners row named r holds the label v: its
+// runner's -labels gave it, or it is set on the row's machine through the API
+// (labels.go). Exact strings: a version in a label is matched as written.
+func hasLabel(r, v string) string {
+	return `(` + v + ` IN (SELECT value FROM json_each(` + r + `.labels)) OR ` + v + ` IN (SELECT ml.label FROM machine_labels ml
+		WHERE ml.team = ` + r + `.team AND ml.removed IS NULL AND ml.machine = ` + machineColOf(r) + `))`
+}
 
 // Folders is every folder the team's runners report, by runner, newest
 // report first: control keeps no list of its own (DESIGN_0_6_11 3.1a). A

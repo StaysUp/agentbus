@@ -117,6 +117,10 @@ func dueEvent(d queue.Due) event.Event {
 		return keyEvent("evt_kr_", event.KeyRevoked, d.APIKey, byOf(d.Actor), time.Unix(0, d.At))
 	case queue.DueSignInMade, queue.DueSignInEnded:
 		return signInEvent(d)
+	case queue.DueLabelSet:
+		return event.Event{ID: "evt_ls_" + d.ID, Kind: event.RunnerLabelSet, Time: time.Unix(0, d.At).UTC(), Runner: d.Machine, Label: d.Label, By: byOf(d.Actor)}
+	case queue.DueLabelRemoved:
+		return event.Event{ID: "evt_lr_" + d.ID, Kind: event.RunnerLabelRemoved, Time: time.Unix(0, d.At).UTC(), Runner: d.Machine, Label: d.Label, By: byOf(d.Actor)}
 	}
 	if d.What == queue.DueTurnAsked || d.What == queue.DueTurnTaken {
 		j := d.Job

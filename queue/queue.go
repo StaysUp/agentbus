@@ -851,10 +851,14 @@ type Attempt struct {
 
 // Runner is one enrolled runner.
 type Runner struct {
-	ID     string   `json:"id"`
-	Team   string   `json:"team"`
-	Name   string   `json:"name"`
+	ID   string `json:"id"`
+	Team string `json:"team"`
+	Name string `json:"name"`
+	// Labels are its runner's -labels, which each beat replaces.
 	Labels []string `json:"labels"`
+	// SetLabels are the labels set on its machine through the API
+	// (labels.go), sorted: a beat never changes them. Control's own.
+	SetLabels []string `json:"-"`
 	// Capacity is the machine's turns at once (atonce.go): its row's value,
 	// or its default from the CPUs it reported.
 	Capacity int       `json:"capacity"`
@@ -1239,7 +1243,7 @@ func openOn(driver, path string, now func() time.Time, owner ids.OwnerID) (*Queu
 			return nil, fmt.Errorf("queue: migrate sessions to copies: %w", err)
 		}
 	}
-	if _, err := db.Exec(schema + loginsSchema + notesSchema + carriesSchema + keysSchema + signInsSchema + agentsSchema + integrationsSchema); err != nil {
+	if _, err := db.Exec(schema + loginsSchema + notesSchema + carriesSchema + keysSchema + signInsSchema + agentsSchema + integrationsSchema + labelsSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("queue: create tables: %w", err)
 	}
@@ -1579,16 +1583,16 @@ func (q *Queue) runner(where string, arg string) (Runner, error) {
 	return r, nil
 }
 
-const runnerCols = `id, team, name, labels, at_once, created, seen, caps, generation, reported, probe_ms, since, protocol, protocol_at, folder_since, homes_reported`
+var runnerCols = `id, team, name, labels, at_once, created, seen, caps, generation, reported, probe_ms, since, protocol, protocol_at, folder_since, homes_reported, ` + setLabelsCol
 
 func scanRunner(s scanner) (Runner, error) {
 	var r Runner
-	var labels string
+	var labels, setLabels string
 	var caps, since, folderSince sql.NullString
 	var created, seen, probeMS int64
 	var reported, protocolAt, atOnce, homesReported sql.NullInt64
 	if err := s.Scan(&r.ID, &r.Team, &r.Name, &labels, &atOnce, &created, &seen, &caps,
-		&r.Generation, &reported, &probeMS, &since, &r.Protocol, &protocolAt, &folderSince, &homesReported); err != nil {
+		&r.Generation, &reported, &probeMS, &since, &r.Protocol, &protocolAt, &folderSince, &homesReported, &setLabels); err != nil {
 		return r, err
 	}
 	if reported.Valid {
@@ -1604,6 +1608,7 @@ func scanRunner(s scanner) (Runner, error) {
 	r.Since = sinceOf(since)
 	r.FolderSince = sinceOf(folderSince)
 	_ = json.Unmarshal([]byte(labels), &r.Labels)
+	_ = json.Unmarshal([]byte(setLabels), &r.SetLabels)
 	if caps.Valid {
 		var c Capabilities
 		if json.Unmarshal([]byte(caps.String), &c) == nil {
