@@ -252,7 +252,7 @@ func (a *API) boxWarnings(ag agents.Agent) []string {
 
 // newAgentKeys are the JSON names of NewAgent's fields.
 var newAgentKeys = map[string]bool{"name": true, "description": true, "harness": true, "access": true, "model": true,
-	"key_env": true, "mode": true, "box": true, "home": true, "from": true, "with": true, "policy": true}
+	"key_env": true, "mode": true, "box": true, "home": true, "memory": true, "from": true, "with": true, "policy": true}
 
 // over is base with every field the body sent laid over it, by its JSON
 // name in sent: a body's field wins over the package's, an empty string
