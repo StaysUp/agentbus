@@ -61,12 +61,12 @@ var clockAllowed = map[string]int{
 	"cmd/agentbus/requestlog.go": 2,  // a refused body's read deadline (real: Go's server owns it)
 	"store/store.go":             7,  // the open's lock retry and its 1 s limit; busy_timeout (3, guess); row times
 	"jobs/finisher.go":           3,  // the finisher's pace; event times
-	"jobs/jobs.go":               4,  // event times; the take's long poll, 30 s (real) and its lease tick (a pace)
+	"jobs/jobs.go":               3,  // a large call's read deadline (real: Go's server owns it); the take's long poll, 30 s (real) and its lease tick (a pace)
 	"proctag/proctag.go":         2,  // its default clock and pause
 	"runner/caps.go":             6,  // plan read times; the report's pace; when a report was sent
 	"runner/outbox.go":           3,  // when an entry opened; the drain's pace; outbox age 7 d (real)
 	"runner/record.go":           1,  // the live report's pace
-	"runner/runner.go":           12, // the long-poll client, jobs.MaxWait + 15 s (a guess), the one client of every call; a lease renewal's limit, a third of the lease (real); retry times; heartbeat pace; turn time limit and stop graces (real)
+	"runner/runner.go":           10, // the long-poll client, jobs.MaxWait + 15 s (a guess), the one client of every call; a lease renewal's limit, a third of the lease (real); a stopping runner's last calls (real); heartbeat pace; turn time limit and stop graces (real)
 	"runner/notes.go":            1,  // the ask wait (real)
 	"run/command.go":             3,  // the command's time limit; the wait for its output until its end's deadline (real)
 	"run/proctree.go":            4,  // the process poll (a pace); every end's deadline and the wait for it (real)

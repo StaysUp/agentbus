@@ -34,7 +34,8 @@ func (a *oneStatus) RoundTrip(r *http.Request) (*http.Response, error) {
 // attemptOver is an attempt whose calls go over rt with limit for a small one.
 // No test waits a limit out: each reads it, or gives none.
 func attemptOver(rt http.RoundTripper, limit time.Duration) *attempt {
-	c := &http.Client{Transport: rt, Timeout: limit}
+	c := controlClient(limit)
+	c.Transport = rt
 	return &attempt{r: &Runner{cfg: Config{Queue: "http://control.invalid", HTTP: c}}, a: queue.Attempt{ID: "a", Number: 1}}
 }
 

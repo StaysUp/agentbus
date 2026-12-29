@@ -91,6 +91,7 @@ import (
 	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/tokenshape"
 
+	"github.com/staysup/agentbus/clock"
 	"github.com/staysup/agentbus/cost"
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
@@ -439,7 +440,7 @@ func New(cfg Config) (*Server, error) {
 		// A delivery an on refused, such as one past a cap, is the record's
 		// too, so the person sees why a result never came.
 		cfg.Queue.ReportRefusedWith(func(on, session string, work queue.Job, why string) {
-			e := event.Event{ID: "dr_" + on + "_" + work.Turn, Kind: event.DeliveryRefused, Time: time.Now().UTC(),
+			e := event.Event{ID: "dr_" + on + "_" + work.Turn, Kind: event.DeliveryRefused, Time: clock.Now().UTC(),
 				Session: session, Error: why, Origin: &event.Origin{Kind: event.OriginResult, Session: queue.ResultSession(work), Turn: work.Turn}}
 			if _, err := rec.AppendOnce(e); err != nil && s.Logf != nil {
 				s.Logf("store.error what=%s", event.DeliveryRefused)
@@ -538,7 +539,7 @@ func (s *Server) runner(h func(http.ResponseWriter, *http.Request, queue.Runner)
 // is decided, and the runner sends it again (runner, callLimit).
 func (s *Server) whole(h func(http.ResponseWriter, *http.Request, queue.Runner)) func(http.ResponseWriter, *http.Request, queue.Runner) {
 	return func(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
-		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(s.cfg.BodyWait))
+		_ = http.NewResponseController(w).SetReadDeadline(clock.Now().Add(s.cfg.BodyWait))
 		b, err := io.ReadAll(r.Body)
 		if errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, io.ErrUnexpectedEOF) {
 			fail(w, http.StatusRequestTimeout, "the call did not arrive whole: send it again")
@@ -1098,7 +1099,7 @@ func (s *Server) reported(rn queue.Runner) {
 	if s.cfg.Record == nil || rn.MachineID() == "" {
 		return
 	}
-	if _, err := s.cfg.Record.AppendOnce(event.Event{ID: queue.NewID("evt_"), Kind: event.RunnerReported, Time: time.Now().UTC(), Runner: rn.MachineID()}); err != nil && s.Logf != nil {
+	if _, err := s.cfg.Record.AppendOnce(event.Event{ID: queue.NewID("evt_"), Kind: event.RunnerReported, Time: clock.Now().UTC(), Runner: rn.MachineID()}); err != nil && s.Logf != nil {
 		s.Logf("store.error what=%s", event.RunnerReported)
 	}
 }

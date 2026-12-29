@@ -306,6 +306,10 @@ var ErrNotSignedIn = errors.New("this machine has not joined this control, or co
 // none: the long poll's, and a little more. A body adds to it (callLimit).
 const CallLimit = jobs.MaxWait + 15*time.Second
 
+// controlClient is the one client of a runner's calls to control: limit is a
+// small call's (callLimit).
+func controlClient(limit time.Duration) *http.Client { return &http.Client{Timeout: limit} }
+
 // Enroll adds the runner to the control plane: with the identity saved in
 // StateFile (by an earlier enroll, or by agentbus login) when control still
 // accepts it, else with the enrollment token. Without one it answers
@@ -319,7 +323,7 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 		return nil, errors.New("runner: an engine and its store are required")
 	}
 	if cfg.HTTP == nil {
-		cfg.HTTP = &http.Client{Timeout: CallLimit}
+		cfg.HTTP = controlClient(CallLimit)
 	}
 	if cfg.Logf == nil {
 		cfg.Logf = func(string, ...any) {}
@@ -719,7 +723,7 @@ func (r *Runner) Busy() int { return int(r.busy.Load()) }
 // Away is how long control has not answered the runner: zero while its takes,
 // or a job's calls (await), are answered. A runner that retires takes nothing,
 // so its jobs' calls alone say it.
-func (r *Runner) Away() time.Duration { return r.down.away(time.Now()) }
+func (r *Runner) Away() time.Duration { return r.down.away(clock.Now()) }
 
 // loop takes the jobs of lane, one take at a time, until ctx ends or the
 // runner retires (Config.Retire), and hands each to do: a folder loop runs it
@@ -756,7 +760,7 @@ func (r *Runner) loop(ctx context.Context, lane queue.Lane, do func(queue.Job, q
 			// given up is taken with no runner, and its lease runs out.
 			return
 		case err != nil || (status != http.StatusOK && status != http.StatusNoContent):
-			wait, grew := r.down.failed(time.Now())
+			wait, grew := r.down.failed(clock.Now())
 			if grew {
 				r.cfg.Logf("%s", retryLine(r.cfg.Queue, "a take", status, wait))
 			}
@@ -1094,7 +1098,7 @@ func (at *attempt) event(kind string, data any) {
 	b, _ := json.Marshal(data)
 	at.mu.Lock()
 	defer at.mu.Unlock()
-	at.pending = append(at.pending, queue.AttemptEvent{Seq: at.next, Time: time.Now().UTC(), Kind: kind, Data: b})
+	at.pending = append(at.pending, queue.AttemptEvent{Seq: at.next, Time: clock.Now().UTC(), Kind: kind, Data: b})
 	at.next++
 }
 
