@@ -72,6 +72,7 @@ type launchCase struct {
 	homes       bool     // each session in a home of its own (engine.Config.Homes)
 	agentsMD    bool     // the folder has an AGENTS.md
 	claudeMD    string   // and a CLAUDE.md: "link" to AGENTS.md, or "own" text
+	agentHomes  bool     // the runner keeps agents' homes (engine.Config.AgentHomes)
 	turns       []engine.Request
 }
 
@@ -105,6 +106,22 @@ func TestLaunchGolden(t *testing.T) {
 	ownLogin := func(r *engine.Request) { r.Token, r.OwnLogin = "abr_test-token", true }
 	// access api there: control's relay adds the key set in Settings.
 	apiKey := func(r *engine.Request) { relayed(r); r.Access = "api" }
+	// An agent whose home is its own (agents' home agent), made from 0.7.8
+	// on when login is set: its home is built from its own fields, with its
+	// memory files, and holds nothing of the person's.
+	agentHome := func(login string, memory map[string]string) func(*engine.Request) {
+		return func(r *engine.Request) {
+			r.AgentID, r.AgentName, r.AgentHome, r.AgentLogin, r.Memory = "a_0123456789abcdef", "Builder", true, login, memory
+		}
+	}
+	both := func(fs ...func(*engine.Request)) func(*engine.Request) {
+		return func(r *engine.Request) {
+			for _, f := range fs {
+				f(r)
+			}
+		}
+	}
+	memory := map[string]string{"CLAUDE.md": "Package rules.\n", "memory/MEMORY.md": "- notes\n"}
 	var cases []launchCase
 	for _, h := range []string{"claude", "codex"} {
 		cases = append(cases,
@@ -223,6 +240,17 @@ func TestLaunchGolden(t *testing.T) {
 		launchCase{name: "agy saved agent", turns: []engine.Request{with(first("agy"), saved("Reviews Go changes."))}},
 		launchCase{name: "opencode saved agent", env: orKey,
 			turns: []engine.Request{with(first("opencode"), func(r *engine.Request) { ocOR(r); saved("Reviews Go changes.")(r) })}},
+		launchCase{name: "claude agent made from 0.7.8, its home on the machine's login, then resume", agentHomes: true, claudeMD: "own",
+			env:   []string{"CLAUDE_SECURESTORAGE_CONFIG_DIR=/elsewhere", "CLAUDE_CODE_OAUTH_TOKEN=machine-token"},
+			turns: []engine.Request{with(first("claude"), both(ownLogin, agentHome("machine", memory))), with(next("t_2"), both(ownLogin, agentHome("machine", memory)))}},
+		launchCase{name: "claude agent made from 0.7.8, its home on a key", agentHomes: true,
+			env:   []string{"CLAUDE_SECURESTORAGE_CONFIG_DIR=", "CLAUDE_CODE_OAUTH_TOKEN=machine-token"},
+			turns: []engine.Request{with(first("claude"), both(apiKey, agentHome("none", nil)))}},
+		launchCase{name: "codex agent made from 0.7.8, its home on a key", agentHomes: true,
+			env:   []string{"CODEX_API_KEY=machine-key"},
+			turns: []engine.Request{with(first("codex"), both(apiKey, agentHome("none", map[string]string{"AGENTS.md": "Package rules.\n"})))}},
+		launchCase{name: "claude agent saved before 0.7.8, its own home on a key", agentHomes: true,
+			turns: []engine.Request{with(first("claude"), both(apiKey, agentHome("", nil)))}},
 	)
 
 	var out strings.Builder
@@ -443,6 +471,10 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 			}
 		}}
 	homes := filepath.Join(realTemp(t), "homes")
+	agentHomes := filepath.Join(realTemp(t), "agenthomes")
+	if c.agentHomes {
+		cfg.AgentHomes, cfg.HomesMade = filepath.Join(agentHomes, "agents"), filepath.Join(agentHomes, "made")
+	}
 	if c.homes {
 		cfg.Homes = homes
 	} else {
@@ -467,7 +499,7 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 		s = strings.ReplaceAll(s, uniq, "")
 		s = tokenValue.ReplaceAllString(s, "$1=<token>")
 		s = turnTempName.ReplaceAllString(strings.ReplaceAll(s, turnTemps+"/", "<turntemps>/"), "<turntemps>/<turn>")
-		for _, r := range [][2]string{{self, "<bin>"}, {data, "<data>"}, {folder, "<folder>"}, {homes, "<homes>"}, {home, "<home>"},
+		for _, r := range [][2]string{{self, "<bin>"}, {data, "<data>"}, {folder, "<folder>"}, {homes, "<homes>"}, {agentHomes, "<agenthomes>"}, {home, "<home>"},
 			{launch, "<launch>"}, {readFolder, "<readfolder>"},
 			// Paths under the temp folder only: on Linux it is /tmp itself, and a bare
 			// /tmp (CLAUDE_CODE_TMPDIR) is a value, the same on every machine.
@@ -578,6 +610,12 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 					for _, u := range ev.Unkept {
 						fmt.Fprintf(&b, "turn.started unkept %s\n", strconv.Quote(u))
 					}
+				case event.RunStarted:
+					// Only the cases of agents' homes print it: the lines of every
+					// other case stay as they were.
+					if c.agentHomes {
+						fmt.Fprintf(&b, "run.started agent_home=%q own_login=%v login=%q home_written=%q\n", ev.AgentHome, ev.OwnLogin, ev.Login, ev.HomeWritten)
+					}
 				case event.RunEnded:
 					fmt.Fprintf(&b, "run.ended resume_id=%q\n", ev.ResumeID)
 				case event.ContextAdded:
@@ -600,6 +638,26 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 			fmt.Fprintf(&b, "log %s\n", mask(l))
 		}
 		mu.Unlock()
+	}
+	// What the runner left in the agents' homes and its records of them: each
+	// file's path, and a memory file's or record's text.
+	if c.agentHomes {
+		var files []string
+		filepath.WalkDir(agentHomes, func(p string, d os.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				files = append(files, p)
+			}
+			return nil
+		})
+		sort.Strings(files)
+		for _, p := range files {
+			text := ""
+			if strings.HasSuffix(p, ".md") || strings.HasSuffix(p, ".memory") {
+				raw, _ := os.ReadFile(p)
+				text = " " + strconv.Quote(string(raw))
+			}
+			fmt.Fprintf(&b, "home %s%s\n", mask(p), text)
+		}
 	}
 	return b.String()
 }

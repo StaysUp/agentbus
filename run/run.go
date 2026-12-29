@@ -508,6 +508,19 @@ type Request struct {
 	// tool's own login (OwnLogin) it runs on the login in that home, or does
 	// not start (setUpAgentHome). False runs it in the person's config.
 	AgentHome bool
+	// AgentLogin is the login of an agent whose home is its own, made from
+	// 0.7.8 on (harness.AgentLoginMachine, AgentLoginHome or
+	// AgentLoginNone; queue.Spec.AgentLogin). Such a home holds nothing of
+	// the person's: no home_files go in, the turn loads no MCP server but
+	// the tool server (harness.Turn.OnlyTools), and its Memory is written
+	// there. On machine the tool uses the machine's login with its config in
+	// the home; on none every store it could find a login in points into the
+	// home. Empty: an agent saved before, run as before.
+	AgentLogin string
+	// Memory are the agent's memory files (jobs.TurnAgent.Memory), path to
+	// text, written into its home under the tool's config folder when
+	// AgentLogin is set (homefiles.WriteTexts).
+	Memory map[string]string
 	// Origin, when set, is stored on turn.started: who started the turn
 	// when the person did not.
 	Origin *event.Origin
@@ -704,7 +717,7 @@ func (e *Engine) Start(req Request) (*Turn, error) {
 	}
 	return e.start(turn{harness: req.Harness, folder: req.Folder, continuity: continuity, context: context, folderRef: req.FolderRef, workspace: req.Workspace, walled: req.Boxed, boxedScratch: req.BoxedScratch, scratch: req.Scratch, wallNoSockets: req.WallNoSockets, cache: req.Cache, session: id, id: req.Turn,
 		model: model, prompt: req.Prompt, key: req.IdempotencyKey,
-		agentID: req.AgentID, agentName: req.AgentName, agentDescription: req.AgentDescription, install: req.Install, agentHome: req.AgentHome, access: req.Access, keyEnv: req.KeyEnv, origin: req.Origin, note: req.Note, root: req.Root, depth: req.Depth,
+		agentID: req.AgentID, agentName: req.AgentName, agentDescription: req.AgentDescription, install: req.Install, agentHome: req.AgentHome, agentLogin: req.AgentLogin, memory: req.Memory, access: req.Access, keyEnv: req.KeyEnv, origin: req.Origin, note: req.Note, root: req.Root, depth: req.Depth,
 		token: req.Token, apiURL: req.APIURL, standIn: req.StandIn, ownLogin: req.OwnLogin, signin: req.Signin, recorded: req.Recorded, toolNames: req.ToolNames,
 		settings: req.Settings, rulesErr: req.RulesError})
 }
@@ -956,7 +969,7 @@ func (e *Engine) next(req Request) (*Turn, error) {
 	t := turn{next: true, harness: agent, folder: c.Folder, folderRef: c.FolderRef, workspace: req.Workspace, walled: req.Boxed, boxedScratch: req.BoxedScratch, scratch: req.Scratch, wallNoSockets: req.WallNoSockets, cache: req.Cache, session: session, id: req.Turn, resumeID: c.ResumeID, replayFrom: from,
 		recoveredFrom: recovered, recoveredWhy: recoveredWhy, continuity: continuity, model: model,
 		prompt: req.Prompt, context: context, key: req.IdempotencyKey,
-		agentID: agentID, agentName: req.AgentName, agentDescription: req.AgentDescription, install: req.Install, agentHome: req.AgentHome, access: access, keyEnv: keyEnv, origin: req.Origin, note: req.Note, root: req.Root, depth: req.Depth,
+		agentID: agentID, agentName: req.AgentName, agentDescription: req.AgentDescription, install: req.Install, agentHome: req.AgentHome, agentLogin: req.AgentLogin, memory: req.Memory, access: access, keyEnv: keyEnv, origin: req.Origin, note: req.Note, root: req.Root, depth: req.Depth,
 		token: req.Token, apiURL: req.APIURL, standIn: req.StandIn, ownLogin: req.OwnLogin, signin: req.Signin, recorded: req.Recorded, toolNames: req.ToolNames,
 		settings: req.Settings, rulesErr: req.RulesError}
 	if said && continuity == ByTranscript {
@@ -1087,15 +1100,17 @@ type turn struct {
 	continuity               string // a next turn: ByReplay or ByResume; empty for a first
 	model                    string
 	prompt                   string
-	context                  string      // put before prompt: the earlier turns as text (ByTranscript)
-	key                      string      // the caller's idempotency key, or ""
-	agentID                  ids.AgentID // the saved agent
-	agentName                string      // its name (Request.AgentName)
-	agentDescription         string      // its description (Request.AgentDescription)
-	install                  string      // how to install its harness (Request.Install)
-	agentHome                bool        // its harness runs in the agent's own home (Request.AgentHome)
-	access                   string      // how it reaches its model
-	keyEnv                   string      // for openrouter: the name of the key's variable
+	context                  string            // put before prompt: the earlier turns as text (ByTranscript)
+	key                      string            // the caller's idempotency key, or ""
+	agentID                  ids.AgentID       // the saved agent
+	agentName                string            // its name (Request.AgentName)
+	agentDescription         string            // its description (Request.AgentDescription)
+	install                  string            // how to install its harness (Request.Install)
+	agentHome                bool              // its harness runs in the agent's own home (Request.AgentHome)
+	agentLogin               string            // that home's login, for an agent made from 0.7.8 on (Request.AgentLogin)
+	memory                   map[string]string // its memory files (Request.Memory)
+	access                   string            // how it reaches its model
+	keyEnv                   string            // for openrouter: the name of the key's variable
 	origin                   *event.Origin
 	note                     func(text string) // Request.Note
 	missing, missingWhy      string            // the earlier turn whose history it lacks, and why (history.missing)
@@ -1318,12 +1333,16 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		turnTemp = tmp
 		turnTempMade()
 	}
+	var homeWritten []string
 	if t.agentHome && !noModel {
-		set := e.setUpAgentHome(t.agentID, h, cmd.Env, t.ownLogin, perm.HomeFiles)
+		set := e.setUpAgentHome(t.agentID, h, cmd.Env, homeTurn{ownLogin: t.ownLogin, login: t.agentLogin, memory: t.memory, wire: wireVars(l)}, perm.HomeFiles)
 		switch {
 		case set.why != "":
 			e.cfg.Logf("run.refused agent=%s reason=agent_home", t.harness)
 			return nil, refuse(http.StatusInternalServerError, set.why)
+		case set.memoryWhy != "":
+			e.cfg.Logf("run.refused agent=%s reason=agent_memory", t.harness)
+			return nil, refuse(http.StatusInternalServerError, set.memoryWhy)
 		case set.signInWhy != "":
 			e.cfg.Logf("run.refused agent=%s reason=home_not_signed_in", t.harness)
 			return nil, refuse(http.StatusBadRequest, set.signInWhy)
@@ -1332,7 +1351,15 @@ func (e *Engine) start(t turn) (*Turn, error) {
 			return nil, refuse(http.StatusBadRequest, homeFilesWhy(set.grantsWhy))
 		}
 		cmd.Env, agentHomeMoved, agentHome = set.env, set.moved, set.dir
+		homeWritten = set.written
+		for _, p := range set.written {
+			e.cfg.Logf("run.memory_written agent=%s path=%q", t.agentID, p)
+		}
 	}
+	// A home made from 0.7.8 on holds nothing of the person's: the folder's
+	// own files (CLAUDE.md, .claude/) still load, but no MCP server but the
+	// tool server, none of a project's .mcp.json (harness.Turn.OnlyTools).
+	builtHome := agentHome != "" && t.agentLogin != ""
 	// Where the tool keeps its models cache for this turn: the session's own
 	// home, the agent's, or the real home of a turn on its tool's own login.
 	// Empty reads none after the turn (readModels).
@@ -1539,7 +1566,10 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// The person's own MCP servers in the turn's home: every turn loads them
 	// now that read-only is retired (harness.Turn.OwnServers). Names only,
 	// in the service log.
-	spec.OwnServers = harness.OwnServers(h, cmd.Env, agentHome)
+	spec.OnlyTools = builtHome
+	if !builtHome {
+		spec.OwnServers = harness.OwnServers(h, cmd.Env, agentHome)
+	}
 	if len(spec.OwnServers) > 0 {
 		e.cfg.Logf("run.own_servers session=%s turn=%s names=%q", t.session, t.id, strings.Join(spec.OwnServers, ","))
 	}
@@ -1593,8 +1623,19 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// A turn on its agent home's own login carries the harness's Pin after
 	// the wire's arguments, before its own (harness.HomeLogin): codex's file
 	// storage, set where the agent's config cannot change it.
-	all := append([]string{}, l.Args...)
-	if t.ownLogin && agentHome != "" {
+	// A turn on a key in a home made from 0.7.8 on carries the key home's
+	// pins before the wire's arguments, so the wire's own values win where
+	// both set one (harness.KeyHomeCommand). On the machine's login the
+	// credential pins go after, as a home login's do.
+	var all []string
+	if builtHome && !t.ownLogin {
+		all = append(all, harness.KeyHomeCommand(h.Info(), agentHome, wireVars(l))...)
+	}
+	all = append(all, l.Args...)
+	switch {
+	case t.ownLogin && agentHome != "" && homeLoginOf(t.agentLogin) == machineLogin:
+		all = append(all, harness.MachineLoginCommand(h.Info(), agentHome, nil)...)
+	case t.ownLogin && agentHome != "":
 		all = append(all, harness.HomeCommand(h.Info(), agentHome, nil)...)
 	}
 	all = append(all, args...)
@@ -1706,7 +1747,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// folder, and a store that cannot write starts nothing.
 	if _, _, err := e.cfg.Store.Append(event.Event{ID: newEventID(), Kind: event.RunStarted,
 		Time: e.cfg.Now().UTC(), Session: t.session, Turn: t.id, Hold: holdID, Harness: t.harness, Folder: t.folder, FolderRef: t.folderRef,
-		AgentID: t.agentID, Access: t.access, KeyEnv: t.keyEnv, Model: t.model, Continuity: runContinuity, OwnLogin: t.ownLogin, SessionHome: inWallHome, AgentHome: agentHomeID(agentHome, t.agentID), Origin: t.origin}); err != nil {
+		AgentID: t.agentID, Access: t.access, KeyEnv: t.keyEnv, Model: t.model, Continuity: runContinuity, OwnLogin: t.ownLogin, SessionHome: inWallHome, AgentHome: agentHomeID(agentHome, t.agentID), Login: builtLogin(builtHome, t.agentLogin, t.ownLogin), HomeWritten: homeWritten, Origin: t.origin}); err != nil {
 		return nil, storeFailed
 	}
 	// run.started is stored, so on any failure below the hold must close,
@@ -1941,7 +1982,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 			// reason, but into the tail beside a login that ran out: that is why the
 			// turn failed, and the two are too long for one line.
 			note := memoryNote(killsBefore, killsAfter, killsKnown && killsKnownAfter)
-			if ranOut := signInRanOut(h.Info(), line, runnerName, t.walled, t.ownLogin, agentHome); ranOut != "" {
+			if ranOut := signInRanOut(h.Info(), line, runnerName, t.walled, t.ownLogin, agentHome != "" && homeLoginOf(t.agentLogin) == ownHomeLogin); ranOut != "" {
 				if why = ranOut; said {
 					tail = tailWith(tail, line)
 				}

@@ -454,6 +454,14 @@ type Spec struct {
 	// runs the turn's harness in the agent's own home on the runner
 	// (run.Request.AgentHome); empty or "person" runs it as before.
 	AgentHome string `json:"agent_home,omitempty"`
+	// AgentLogin: the login of the saved agent the turn runs on
+	// (agents.Agent.Login), filled by the control plane with AgentHome,
+	// never by the caller: machine, home or none (harness.AgentLoginOf), for
+	// an agent made from 0.7.8 on, whose home holds nothing of the person's
+	// and is built from its own fields (run.Request.AgentLogin). Empty: an
+	// agent saved before, run as before. A runner before protocol 27 reads
+	// no such field, so control gives it no such turn (jobs' OlderBuilds).
+	AgentLogin string `json:"agent_login,omitempty"`
 	// AgentKey is the id of the key the turn acts with: its agent's
 	// (agents.go), and one of those it belongs to (jobKeys). Filled by the one
 	// write that makes the job (createAt), never by a caller, and not part of the request's hash. Never

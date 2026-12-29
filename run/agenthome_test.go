@@ -190,7 +190,7 @@ func TestFirstTurnsAtOnceShareTheAgentHome(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				<-start
-				sets[i] = e.setUpAgentHome(agent, codex, []string{"HOME=" + real}, i%2 == 0, nil)
+				sets[i] = e.setUpAgentHome(agent, codex, []string{"HOME=" + real}, homeTurn{ownLogin: i%2 == 0}, nil)
 			}()
 		}
 		close(start)

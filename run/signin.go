@@ -55,15 +55,16 @@ func (e *Engine) runnerName() string {
 // (harness.Info.SignInExpired), or "" when the vendor's line stands. Only
 // the turn knows which login ran out and whether it could have saved a
 // renewed one, so the sentence is picked here, not in harness/:
-//   - in its agent's own home (agentHome): SignedOutHome;
-//   - walled, on the person's own login: the box let the tool read that
+//   - on a login kept in its agent's own home (homeLogin): SignedOutHome;
+//   - walled, on the machine's own login (the person's config, or an
+//     agent's home made from 0.7.8 on): the box let the tool read that
 //     login but never write it (on purpose), so it could not save a
 //     renewed one. Running the tool once outside the box often renews it;
 //   - any other turn (no wall, or on a key): the vendor's line.
 //
 // No sentence says the login is good: that is not known. machine is the
 // runner's name on control, "" when it does not know it.
-func signInRanOut(info harness.Info, line, machine string, walled, ownLogin bool, agentHome string) string {
+func signInRanOut(info harness.Info, line, machine string, walled, ownLogin, homeLogin bool) string {
 	if info.SignInExpired == "" || !strings.Contains(line, info.SignInExpired) || !ownLogin {
 		return ""
 	}
@@ -71,7 +72,7 @@ func signInRanOut(info harness.Info, line, machine string, walled, ownLogin bool
 		machine = UnnamedMachine
 	}
 	switch {
-	case agentHome != "":
+	case homeLogin:
 		return SignedOutHome(info, machine)
 	case walled:
 		return event.Named(machine, UnnamedMachine, func(machine string) string {
