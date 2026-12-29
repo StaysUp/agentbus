@@ -2594,7 +2594,7 @@ func takeSQL(kinds string) string {
 				AND (j.kind IN ` + folderKinds + ` OR ` + jobCopyKey("j") + ` IS NULL OR NOT EXISTS (SELECT 1 FROM copies s WHERE s.id = ` + jobCopyKey("j") + ` AND s.team = j.team)
 					OR EXISTS (SELECT 1 FROM copies s WHERE s.id = ` + jobCopyKey("j") + ` AND s.team = j.team AND ` + copyHeldBy("s", "r") + ` AND s.closed IS NULL))
 				AND ((j.kind NOT IN ` + laneKinds + ` AND j.kind != '` + KindExec + `') OR NOT EXISTS (SELECT 1 FROM jobs o WHERE o.team = j.team AND o.id != j.id AND (` + laneTake() + `)))
-				AND (` + machineTake + `) AND (` + labelsTake + `) AND (` + harnessTake + `) AND (` + wallTake + `) AND (` + removeTake + `) AND (` + scratchTake + `)
+				AND (` + machineTake + `) AND (` + labelsTake + `) AND (` + harnessTake + `) AND (` + needsTake + `) AND (` + wallTake + `) AND (` + removeTake + `) AND (` + scratchTake + `)
 				ORDER BY j.created, j.id LIMIT 1`
 }
 

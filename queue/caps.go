@@ -236,10 +236,13 @@ const RunnerFresh = time.Minute
 // machine, with every label it asks for) does, or this runner has not
 // reported yet, any runner may take it, and its engine refuses it with how
 // to install the program, as on one machine. A job of a known session goes
-// to its copy's machine whatever it reports.
+// to its copy's machine whatever it reports. A turn whose agent has needs is
+// placed by them alone, its harness among them (needsTake): two rules could
+// each want the machine the other refuses, and the turn would wait for good.
 var harnessTake = `(j.session IS NOT NULL AND EXISTS (SELECT 1 FROM copies s WHERE s.id = COALESCE(NULLIF(json_extract(j.spec, '$.workspace'), ''), j.session) AND s.team = j.team))
 	OR COALESCE(json_extract(j.spec, '$.agent'), '') = ''
 	OR json_extract(r.caps, '$.clis') IS NULL
+	OR EXISTS (SELECT 1 FROM ` + agentNeeds + `)
 	OR EXISTS (SELECT 1 FROM json_each(r.caps, '$.clis') h
 		WHERE json_extract(h.value, '$.name') = json_extract(j.spec, '$.agent') AND json_extract(h.value, '$.installed'))
 	OR NOT EXISTS (SELECT 1 FROM runners o, json_each(o.caps, '$.clis') h WHERE o.team = j.team AND o.seen >= ? AND o.removed IS NULL

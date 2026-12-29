@@ -38,6 +38,9 @@ CREATE TABLE IF NOT EXISTS agents (
 	updated INTEGER NOT NULL,
 	FOREIGN KEY (key, id) REFERENCES api_keys(id, agent)
 );
+-- The agents whose turns are placed by needs, and those needs (needs.go): a take
+-- asks it for each queued turn, and reads no agent's row, whose role is long.
+CREATE INDEX IF NOT EXISTS agents_with_needs ON agents(id, json_extract(data, '$.from.needs')) WHERE json_extract(data, '$.from.needs') IS NOT NULL;
 -- One row per change of an agent: the settings.changed event the record gets
 -- (due.go). due is its mark, cleared once the record holds it.
 CREATE TABLE IF NOT EXISTS agent_changes (

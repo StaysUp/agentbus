@@ -16,14 +16,64 @@ package queue
 // since here a person asked and can be told.
 
 import (
+	"database/sql/driver"
+	"encoding/json"
 	"slices"
 	"strings"
 	"time"
+
+	"modernc.org/sqlite"
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/needs"
 )
+
+// agentNeeds is, in SQL, the agent of job j when it has needs, as an, by the
+// index agents_with_needs. The index is named, since SQLite otherwise finds the
+// agent by its id and reads its whole row, role and all, for each queued turn
+// (2026-12-29: 50 us more a take, measured with a role of 15 KB).
+const agentNeeds = `agents an INDEXED BY agents_with_needs WHERE an.id = json_extract(j.spec, '$.agent_id') AND json_extract(an.data, '$.from.needs') IS NOT NULL`
+
+// needsTake: a turn whose agent has needs goes only to a runner whose machine
+// has them all, by the one rule (hasNeeds). A turn with none reads nothing but
+// that its agent is not in the index (BenchmarkTake200).
+var needsTake = `NOT EXISTS (SELECT 1 FROM ` + agentNeeds + ` AND NOT agentbus_needs(json_extract(an.data, '$.from.needs'), json_extract(j.spec, '$.agent'),
+	json_extract(r.caps, '$.os'), json_extract(r.caps, '$.clis'), r.labels,
+	(SELECT json_group_array(ml.label) FROM machine_labels ml WHERE ml.team = r.team AND ml.removed IS NULL AND ml.machine = ` + machineColOf("r") + `),
+	r.reported, r.probe_ms, r.protocol_at, ` + nowParam + `))`
+
+// SQL cannot compare versions, so the take calls the rule in Go. Every
+// connection to SQLite in this program has the function: it is registered
+// before any is opened.
+func init() {
+	sqlite.MustRegisterDeterministicScalarFunction("agentbus_needs", 10, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		return hasNeeds(args), nil
+	})
+}
+
+// hasNeeds says the runner of needsTake's arguments has what they need. The
+// runner asks for work as it is called, so it is connected. A value that is not
+// as this package wrote it meets nothing: the turn waits.
+func hasNeeds(args []driver.Value) bool {
+	text := func(i int) []byte { s, _ := args[i].(string); return []byte(s) }
+	number := func(i int) int64 { n, _ := args[i].(int64); return n }
+	var list []needs.RunnerNeed
+	now := fromNanos(number(9))
+	r := Runner{Seen: now, ProbeEvery: time.Duration(number(7)) * time.Millisecond, Caps: &Capabilities{OS: string(text(2))}}
+	if json.Unmarshal(text(0), &list) != nil || args[3] != nil && json.Unmarshal(text(3), &r.Caps.CLIs) != nil ||
+		json.Unmarshal(text(4), &r.Labels) != nil || json.Unmarshal(text(5), &r.SetLabels) != nil {
+		return false
+	}
+	if args[6] != nil {
+		r.Reported = fromNanos(number(6))
+	}
+	if args[8] != nil {
+		r.ProtocolAt = fromNanos(number(8))
+	}
+	missing, unknown := needs.Unmet(NeedsOf(list, string(text(1))), r.Has(now))
+	return len(missing)+len(unknown) == 0
+}
 
 func isHarness(name string) bool {
 	_, ok := harness.Get(name)
