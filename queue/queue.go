@@ -741,7 +741,7 @@ func ModeRefusal(kind string, spec Spec) *ModeRefused {
 	case kind != KindTurn || agent == "" || agent == policy.Direct:
 		return nil
 	case agent != policy.Copy:
-		return &ModeRefused{Why: "the agent's mode is not one AgentBus knows, so its turn was not started"}
+		return &ModeRefused{Why: "the agent's mode is not one AgentBus knows, so it takes no turns"}
 	case !InFolder(kind, spec):
 		return nil
 	}
@@ -1896,28 +1896,12 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, session
 		// the runner holding the asker's. Keyed by the copy key (CopyKey), so a
 		// job with a workspace but no session still finds it.
 		if copyID := CopyKey(spec.Workspace, session); copyID != "" {
-			var closed sql.NullInt64
-			var removed bool
-			var machine string
-			err := tx.QueryRow(`SELECT s.closed, `+copyMachineGone("s")+`, `+copyMachineName("s")+` FROM copies s
-				WHERE s.id = ? AND s.team = ?`, string(copyID), team).Scan(&closed, &removed, &machine)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return fmt.Errorf("queue: read session: %w", err)
+			states, err := placeStates(tx, team, map[ids.SessionID]ids.WorkspaceID{ids.SessionID(session): copyID})
+			if err != nil {
+				return err
 			}
-			if closed.Valid {
-				return ErrSessionClosed
-			}
-			if removed && !folderKind(kind) {
-				return &RunnerRemovedError{Machine: machine}
-			}
-			if errors.Is(err, sql.ErrNoRows) && kind == KindTurn {
-				var ended bool
-				if err := tx.QueryRow(`SELECT `+sessionEnded("?1"), session).Scan(&ended); err != nil {
-					return fmt.Errorf("queue: read session: %w", err)
-				}
-				if ended {
-					return ErrSessionEnded
-				}
+			if err := states[ids.SessionID(session)].refusal(kind); err != nil {
+				return err
 			}
 		}
 		if kind == KindTurn && session == "" {
@@ -2807,7 +2791,8 @@ func sweepTx(tx *sql.Tx, now time.Time, folderWait time.Duration) (int, error) {
 // at setup) leaves nothing to continue in. Every
 // queued and later turn of an ended session, and every result for it, gets
 // SessionEnded; nothing else waits on it. This is the one place the rule is
-// decided: sessionEnded below, read by create and by sweepTx.
+// decided: sessionEnded below, read by create and SessionsOver (placeStates) and
+// by sweepTx.
 
 // ErrSessionEnded: a turn for an ended session.
 var ErrSessionEnded = errors.New("queue: the session ended with its first turn")
@@ -2816,7 +2801,7 @@ var ErrSessionEnded = errors.New("queue: the session ended with its first turn")
 const SessionEnded = "this session's first turn ended before the session was set up (it was stopped, its runner stopped, or it did not start), so the session is ended; start a new session"
 
 // sessionEnded is the rule, as SQL over a session id named by sess (a column or
-// a bound "?1", used once). The session's first turn -- the one that opened it,
+// an expression, used once). The session's first turn -- the one that opened it,
 // so its spec names no session -- ended, and its WORKSPACE holds no copy: the
 // copy row is keyed by the workspace (CopyKey), so a session whose workspace id
 // is not its own id (an explicit ws_ workspace) still resolves, not only a

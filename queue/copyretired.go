@@ -29,9 +29,10 @@ func WorksInCopy(spec Spec, w *Workspace) bool {
 }
 
 // CopySessionRetired is why a turn or a command of a session that worked in a
-// copy did not start, and why no session opens in that copy.
-const CopySessionRetired = "This session worked in a copy of your folder, and Copy is retired. " +
-	"Nothing was started and your folder is unchanged. Start a new session."
+// copy does not start, and why no session opens in that copy. It is shown on the
+// session before anything is sent too.
+const CopySessionRetired = "This session worked in a copy of your folder, and Copy is retired, so the session takes no more turns. " +
+	"Your folder is unchanged. Start a new session."
 
 // turnRefusal is why a job of kind with spec, in session ("" for one it opens),
 // may not be made, or nil: its workspace is a copy, or gives its agent more room
@@ -39,16 +40,22 @@ const CopySessionRetired = "This session worked in a copy of your folder, and Co
 // timer's and a step's (createAt), a delivered result (deliverResult) and a retry
 // (retryTx).
 func turnRefusal(db querier, team, kind string, spec Spec, session ids.SessionID) (*ModeRefused, error) {
+	var w *Workspace
 	if kind == KindTurn || kind == KindExec {
-		w, err := workspaceOf(db, Job{Team: team, Session: string(session), Spec: spec})
-		if err != nil {
+		var err error
+		if w, err = workspaceOf(db, Job{Team: team, Session: string(session), Spec: spec}); err != nil {
 			return nil, err
 		}
-		if WorksInCopy(spec, w) {
-			return &ModeRefused{Why: CopySessionRetired, Gone: true}, nil
-		}
 	}
-	return ModeRefusal(kind, spec), nil
+	return turnRefusalIn(kind, spec, w), nil
+}
+
+// turnRefusalIn is turnRefusal with the workspace's row, w, read already.
+func turnRefusalIn(kind string, spec Spec, w *Workspace) *ModeRefused {
+	if (kind == KindTurn || kind == KindExec) && WorksInCopy(spec, w) {
+		return &ModeRefused{Why: CopySessionRetired, Gone: true}
+	}
+	return ModeRefusal(kind, spec)
 }
 
 // TurnRefusal is turnRefusal of a turn not asked for yet, for a caller that
@@ -62,8 +69,8 @@ func (q *Queue) TurnRefusal(team string, spec Spec, session ids.SessionID) (*Mod
 // it is called.
 func CopyAgentRetired(agent string) string {
 	return event.Named("Agent "+strconv.Quote(agent), "This agent", func(agent string) string {
-		return agent + " was saved in Copy mode, and Copy is retired. " +
-			"Nothing was started and your folder is unchanged. Make a new agent from Packages."
+		return agent + " was saved in Copy mode, and Copy is retired, so it does no work on a folder. " +
+			"Your folder is unchanged. Make a new agent from Packages."
 	})
 }
 

@@ -26,10 +26,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"github.com/staysup/agentbus/event"
 )
 
-// AwaitsGone is why a turn waiting for a folder check ends when the check
-// ended without a reason of its own.
+// AwaitsGone is why no workspace was made when its folder check ended without a
+// reason of its own.
 const AwaitsGone = "the workspace was not made: its folder check ended without registering the folder; make the workspace again"
 
 // settleAwaitsTx settles the turns of team waiting for folder check check,
@@ -43,7 +45,7 @@ func settleAwaitsTx(tx *sql.Tx, team, check string, now int64) error {
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		// No such check: nothing will make the workspace.
-		return failAwaitsTx(tx, team, check, AwaitsGone, now)
+		return failAwaitsTx(tx, team, check, "", now)
 	case err != nil:
 		return fmt.Errorf("queue: read folder check: %w", err)
 	case !ended.Valid:
@@ -70,18 +72,27 @@ func settleAwaitsTx(tx *sql.Tx, team, check string, now int64) error {
 		}
 		return nil
 	}
-	why := res.Refused
-	if why == "" {
-		why = AwaitsGone
+	return failAwaitsTx(tx, team, check, res.Refused, now)
+}
+
+// FolderRefused is why a session takes no turns when the check of its folder made
+// no workspace, and why each turn waiting for it ends. refused is the check's own
+// reason, "" for none.
+func FolderRefused(refused string) string {
+	const none = "its check ended with no answer"
+	if refused == "" {
+		refused = none
 	}
-	return failAwaitsTx(tx, team, check, why, now)
+	return event.Named(refused, none, func(refused string) string {
+		return "this session's folder cannot be used, so the session takes no turns: " + refused + ". Start a new session"
+	})
 }
 
 // failAwaitsTx ends every queued turn of team waiting for check, failed
-// with why: a turn that cannot start ends failed, with its reason, so the
-// record says what was tried (turn.ended, by the reconciler).
-func failAwaitsTx(tx *sql.Tx, team, check, why string, now int64) error {
-	res, _ := json.Marshal(Result{Refused: why, Status: 400}) // 400, as the check's own refusal answers
+// with FolderRefused: a turn that cannot start ends failed, with its reason, so
+// the record says what was tried (turn.ended, by the reconciler).
+func failAwaitsTx(tx *sql.Tx, team, check, refused string, now int64) error {
+	res, _ := json.Marshal(Result{Refused: FolderRefused(refused), Status: 400}) // 400, as the check's own refusal answers
 	if _, err := tx.Exec(`UPDATE jobs SET state = ?, reason = ?, result = ?, updated = ?, ended = ?
 		WHERE team = ? AND state = 'queued' AND json_extract(spec, '$.awaits') = ?`,
 		Failed, ReasonSetup, string(res), now, now, team, check); err != nil {

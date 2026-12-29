@@ -441,7 +441,7 @@ type Request struct {
 	// Made: AgentBus made Session (POST /api/v0/sessions), as control's
 	// record says (queue.Spec.Made). The engine builds such a session's
 	// context from its own record. One it did not make, first seen from a
-	// terminal, continues only by its vendor's resume id (notMade).
+	// terminal, continues only by its vendor's resume id (NotMade).
 	Made bool
 	// NewSession is the id of a new session; empty picks one.
 	NewSession string
@@ -786,7 +786,7 @@ func (e *Engine) next(req Request) (*Turn, error) {
 		// so. It ends failed with the reason instead, whoever sent it (the
 		// person, or a delivered result). This is the one place that
 		// decides it (store.Session.Resumable shows the same rule).
-		return fail(refuse(http.StatusConflict, notMade))
+		return fail(refuse(http.StatusConflict, NotMade))
 	} else if agent != c.Harness || (continuity == ByReplay && !(replayLayout(agent, access) && replayLayout(c.Harness, c.Access))) {
 		if continuity, context, err = e.asText(session, len(req.Prompt), transcriptHead, false); err != nil {
 			return fail(readFailed(err))
@@ -931,7 +931,7 @@ func (e *Engine) next(req Request) (*Turn, error) {
 	// turn's own fresh process. When it cannot carry on, the turn gets the
 	// earlier turns as text: AgentBus builds a turn's context from its own
 	// record. Only a session AgentBus made gets here with no resume_id
-	// (notMade, above); one seen only through the gateway names no agent
+	// (NotMade, above); one seen only through the gateway names no agent
 	// and is refused above too.
 	if continuity == ByResume {
 		used := false
@@ -1055,10 +1055,10 @@ func replayLayout(agent, access string) bool {
 // TurnRunning is the refusal of a turn sent to a session whose turn runs.
 const TurnRunning = "a turn is already running in this session"
 
-// notMade is the reason a turn of a session AgentBus did not make (first seen
+// NotMade is the reason a turn of a session AgentBus did not make (first seen
 // from a terminal) ends failed when its agent gave it no resume id: nothing
-// can carry its conversation on.
-const notMade = "this session cannot be continued from here: it was started from a terminal, not by AgentBus, " +
+// can carry its conversation on. The API shows it on such a session too.
+const NotMade = "this session cannot be continued from here: it was started from a terminal, not by AgentBus, " +
 	"and its agent gave it no resume id, so the turn would start with no history. Start a new session to go on"
 
 // notMadeInBox is the same for a turn in the box whose agent keeps no session

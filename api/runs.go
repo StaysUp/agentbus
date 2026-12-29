@@ -251,7 +251,7 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		// /api/v0/sessions, or the gateway/hook at the session's birth), so this
 		// is a session recorded without one. It cannot run a turn until it has a
 		// workspace, and nothing here guesses one (his rule: nothing implicit).
-		writeError(w, http.StatusInternalServerError, "this session has no workspace to run in")
+		writeError(w, http.StatusInternalServerError, sessionNoPlace)
 		return
 	}
 	spec := queue.Spec{Prompt: body.Prompt, Model: body.Model, Session: ids.SessionID(body.Session), Awaits: awaits}
@@ -367,11 +367,8 @@ func jobPlace(j queue.Job) ids.WorkspaceID {
 // 410 for a copy's, which never comes back, and 409 for one that gives its agent
 // more room than its mode.
 func writeTurnRefused(w http.ResponseWriter, no *queue.ModeRefused) {
-	code := http.StatusConflict
-	if no.Gone {
-		code = http.StatusGone
-	}
-	writeError(w, code, no.Why)
+	why, code := queue.Refused(no)
+	writeError(w, code, why)
 }
 
 // turnMayRun asks queue.TurnRefusal of a turn of spec in session, before
@@ -390,23 +387,13 @@ func (a *API) turnMayRun(w http.ResponseWriter, spec queue.Spec, session ids.Ses
 
 // answerQueued answers a turn's job write: its refusal, or the turn.
 func (a *API) answerQueued(w http.ResponseWriter, r *http.Request, job queue.Job, created bool, err error) {
-	var removed *queue.RunnerRemovedError
-	var refused *queue.ModeRefused
+	if why, code := queue.Refused(err); why != "" {
+		writeError(w, code, why)
+		return
+	}
 	switch {
-	case errors.As(err, &removed):
-		writeError(w, http.StatusConflict, removed.Error())
-		return
-	case errors.As(err, &refused):
-		writeTurnRefused(w, refused)
-		return
 	case errors.Is(err, queue.ErrKeyConflict):
 		writeError(w, http.StatusConflict, "idempotency_key already started a turn with other fields; send a new key for a new turn")
-		return
-	case errors.Is(err, queue.ErrSessionClosed):
-		writeError(w, http.StatusConflict, "this session is closed; it takes no more turns")
-		return
-	case errors.Is(err, queue.ErrSessionEnded):
-		writeError(w, http.StatusConflict, queue.SessionEnded)
 		return
 	case a.writeKeyEnded(w, r, err):
 		return
