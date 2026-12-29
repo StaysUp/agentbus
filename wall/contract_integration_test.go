@@ -267,7 +267,12 @@ func TestRealSrtTurnsVariablesReachOnlyItsCommand(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	env := append(os.Environ(), "BASH_ENV="+shell, "NODE_OPTIONS=--require "+js)
+	// A bash that ssh started reads no BASH_ENV (Ubuntu 22.04's, which looks for
+	// these names), so over ssh this test would find nothing (2026-12-29).
+	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		return strings.HasPrefix(kv, "SSH_CLIENT=") || strings.HasPrefix(kv, "SSH2_CLIENT=")
+	})
+	env = append(env, "BASH_ENV="+shell, "NODE_OPTIONS=--require "+js)
 	_, cmd := w.wrap(t, filepath.Join(root, "data"), Spec{Dir: dir, Data: []string{filepath.Join(root, "data")}}, env,
 		[]string{"/bin/sh", "-c", `printf '%s\n' "$BASH_ENV" "$NODE_OPTIONS" > got; echo done > done`})
 	ended(t, cmd, dir)
