@@ -49,8 +49,9 @@ Want AgentBus hosted for your team? [Ask for early access](https://staysup.io/te
 
 ## Install
 
-You need macOS or Linux, and a harness, the program that runs an agent: `claude`, `codex`, `agy`
-or `opencode`. Install AgentBus in **one** of these ways:
+You need macOS or Linux, and a harness, the program that runs an agent: `claude`, `codex`, `agy` or
+`opencode`. An agent made from the `agy` package (Antigravity) runs on Linux only. Install AgentBus
+in **one** of these ways:
 
 **Install script** (puts the binary in `~/.local/bin`):
 

@@ -607,3 +607,28 @@ func TestATimerWhoseNeedsAreUnmetIsSkipped(t *testing.T) {
 		t.Errorf("told %+v, want %q", s, want)
 	}
 }
+
+// The Antigravity package this release carries: its agents run on Linux, and a
+// Mac with the program is told so.
+func TestTheAntigravityPackageRunsOnLinux(t *testing.T) {
+	t.Parallel()
+	e := newJobsEnv(t)
+	withAgents(t, e)
+	set, err := packages.Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.api.cfg.Packages = set
+	ag := saveAgent(t, e, "POST", "/api/v0/agents", `{"from":{"package":"agy"},"name":"Gemini"}`)
+	turn := func() (int, string) {
+		return with(t, e, token, "POST", "/api/v0/turns", `{"agent":"`+string(ag.ID)+`","prompt":"hi"}`)
+	}
+	machineWith(t, e.q, "mac", "con_00000000000000aa", "darwin", "agy 1.6.5")
+	if code, raw := turn(); code != http.StatusConflict || !strings.Contains(raw, "No machine has Linux, which Gemini needs (package agy). Connect a Linux machine.") {
+		t.Errorf("on a Mac alone: %d %s", code, raw)
+	}
+	machineWith(t, e.q, "box", "con_00000000000000bb", "linux", "agy 1.6.5")
+	if code, raw := turn(); code != http.StatusAccepted {
+		t.Errorf("with a Linux machine: %d %s", code, raw)
+	}
+}
