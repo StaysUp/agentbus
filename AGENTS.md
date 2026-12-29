@@ -143,7 +143,8 @@ and every review checks against it. The rules below say how they apply to this c
     `folders/` below: `harness/`, `settings/`, `tokenshape/` (the shapes of AgentBus's tokens, which
     the gateway's guard and the secret store's Sender both check), `agentrow/`, `integrationrow/`,
     `folders/`, `runner/owndirs/` (the scratches and caches a runner makes for itself), `notice/`,
-    `models/`, `netjail/`, `homefiles/`, `proctag/`, `brand/`, `redact/`, `clock/`, and for tests
+    `models/`, `netjail/`, `homefiles/`, `proctag/`, `brand/`, `redact/`, `clock/`,
+    `needs/` (what a package needs of a machine, and the one rule that says whether it has it), and for tests
     `testwait/`, `proctest/`, `racetest/` and `testchild/`.
   - `gateway/`, `adapter/`, `event/`, `cost/`, `replay/`, `store/`, `body/` and `logfile/` import
     nothing from `run/`, `agents/`, `workspace/`, `api/`, `queue/`, `jobs/` or `runner/`.

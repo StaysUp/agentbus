@@ -138,6 +138,10 @@ func TestPackageLayers(t *testing.T) {
 		// clock, the one way product code reads the time, uses nothing of
 		// the module, so every package may use it.
 		{[]string{"clock"}, anything},
+		// needs, what a package needs of a machine and the rule that says
+		// whether one has it, uses nothing of the module: event's types, the
+		// packages and the queue all use it.
+		{[]string{"needs"}, anything},
 	} {
 		for _, top := range c.pkgs {
 			pkgs := packagesUnder(t, top)
