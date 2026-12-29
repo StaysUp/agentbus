@@ -112,15 +112,16 @@ type Config struct {
 	// Retire, when it closes, makes the runner take no more jobs, and
 	// nothing else: the runner reports that it is finishing
 	// (queue.Capabilities.Finishing), the take loops end once the take under
-	// way is answered (loop), the housekeeping that is no job's (the trim,
-	// the outbox's drain) ends at once, and every job already taken
-	// goes on exactly as on a runner that is not retiring, its start, its
-	// turn and its end, until it ends or ctx does. Run returns once they
-	// have. The built-in runner of agentbus up retires when up is started
-	// from another build, so the next runner is the new one
-	// (cmd/agentbus/builtin.go); a runner started with -finish-within retires
-	// on SIGTERM, so a restart of its service lets its turns finish, and its
-	// limit or a second signal ends ctx (#845).
+	// way is answered (loop), the trim ends at once, the outbox's drain once
+	// no job runs, and every job already taken goes on exactly as on a
+	// runner that is not retiring, its start, its turn and its end, until it
+	// ends or ctx does. Run returns once they have. With a Hold, it hands
+	// the machine over once its take loops ended (handOver), so the next
+	// runner starts beside its jobs. The built-in runner of agentbus up
+	// retires when up is started from another build, so the next runner is
+	// the new one (cmd/agentbus/builtin.go); a runner started with
+	// -finish-within retires on SIGTERM, so a restart of its service lets
+	// its turns finish, and its limit or a second signal ends ctx (#845).
 	Retire <-chan struct{}
 	// GiveUp is up's built-in runner's only, nil on every other runner: it
 	// closes when control is gone and none of the runner's agents runs, as
@@ -133,8 +134,11 @@ type Config struct {
 	GiveUp <-chan struct{}
 	// Hold is what this process holds of its machine (slot.go): its slot,
 	// and so the machine's other slots, whose leftovers it sends once no
-	// process holds them (places.go). Nil: the runner knows its own record,
-	// outbox and kept ends only.
+	// process holds them (places.go). A runner that retires hands the
+	// machine over once it takes no more jobs (Hold.Hand), so the next
+	// runner starts while its jobs go on, and sends the machine's report
+	// until that runner has started. Nil: the runner knows its own record,
+	// outbox and kept ends only, and holds the machine until it leaves.
 	Hold *Hold
 
 	// Storage is the runner's own folder, which it walks and reports by
@@ -285,6 +289,10 @@ type Runner struct {
 	names   map[string]string
 	// beatMu keeps one report in flight at a time (beat).
 	beatMu sync.Mutex
+	// succeeded: the next runner of the machine took it after this one
+	// handed it over, and reports it now; this one sends no beat again
+	// (handOver). Written under beatMu.
+	succeeded atomic.Bool
 	// attempts are the running attempts by their turn, under attemptsMu
 	// (turnattempts.go). A turn runs one attempt at a time.
 	attemptsMu sync.Mutex
@@ -654,7 +662,24 @@ func (r *Runner) Run(ctx context.Context) {
 			}
 		}()
 	}
-	var wg sync.WaitGroup
+	var wg, loops sync.WaitGroup
+	// Once a retiring runner's take loops have ended it takes no more jobs,
+	// and hands the machine over (handOver).
+	if r.cfg.Retire != nil && r.cfg.Hold != nil {
+		reports.Add(1)
+		go func() {
+			defer reports.Done()
+			select {
+			case <-r.cfg.Retire:
+			case <-reportCtx.Done():
+				return
+			}
+			loops.Wait()
+			if reportCtx.Err() == nil { // not a runner that stops
+				r.handOver(reportCtx, stopReports)
+			}
+		}()
+	}
 	// What a runner before protocol 15 left in this store that control
 	// holds goes, beside the jobs, never before them (trim.go).
 	wg.Add(1)
@@ -673,8 +698,10 @@ func (r *Runner) Run(ctx context.Context) {
 	defer r.sends.Wait()
 	for _, lane := range []queue.Lane{queue.LaneInteractive, queue.LaneDelegated} {
 		wg.Add(1)
+		loops.Add(1)
 		go func() {
 			defer wg.Done()
+			defer loops.Done()
 			r.loop(ctx, lane, func(j queue.Job, a queue.Attempt) {
 				wg.Add(1)
 				r.busy.Add(1)
@@ -701,8 +728,10 @@ func (r *Runner) Run(ctx context.Context) {
 	if r.cfg.Folders != nil {
 		for range queue.FolderCapacity {
 			wg.Add(1)
+			loops.Add(1)
 			go func() {
 				defer wg.Done()
+				defer loops.Done()
 				r.loop(ctx, queue.LaneFolders, func(j queue.Job, a queue.Attempt) {
 					r.busy.Add(1)
 					defer r.busy.Add(-1)
@@ -713,6 +742,50 @@ func (r *Runner) Run(ctx context.Context) {
 	}
 	wg.Wait()
 }
+
+// handOver hands the machine over (Hold.Hand) once this retiring runner
+// takes no more jobs: the next runner may start, in a slot of its own, while
+// this one's jobs go on to their ends. Until that runner has started, this
+// one still sends the machine's report, finishing with the turns it still
+// runs (Capabilities.Finishing), so a turn that waits says why. Once it has,
+// this one sends no report again, and lets the report lock go to it; its
+// reports' loops end, and its jobs' own calls go on.
+func (r *Runner) handOver(ctx context.Context, stopReports func()) {
+	// A slot it adopted is held by it too, and the next runner starts only
+	// beside slots their process handed over (TakeMachine). It adopts no
+	// more once it retired (adopt).
+	err := error(nil)
+	for _, p := range r.adoptedPlaces() {
+		if err == nil {
+			err = p.slot.markHanded()
+		}
+		p.leave()
+	}
+	if err == nil {
+		err = r.cfg.Hold.Hand()
+	}
+	if err != nil {
+		r.cfg.Logf("runner.hand_failed error=%q", "the slot could not say it was handed over")
+		return
+	}
+	r.cfg.Logf("runner.handed running=%d", r.busy.Load())
+	for !r.cfg.Hold.Succeeded() {
+		if !sleep(ctx, handEvery) {
+			return
+		}
+	}
+	r.beatMu.Lock()
+	r.succeeded.Store(true)
+	r.beatMu.Unlock()
+	r.cfg.Hold.Quit()
+	r.cfg.Logf("runner.succeeded running=%d", r.busy.Load())
+	stopReports()
+}
+
+// handEvery is how often a runner that handed its machine over looks
+// whether the next runner took it: that runner waits for it to start
+// (TakeMachine).
+const handEvery = 200 * time.Millisecond
 
 // AgentName is a saved agent's name by its id, as control named it with the
 // latest turn's start; "" when it named none.

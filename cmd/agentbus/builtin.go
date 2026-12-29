@@ -17,7 +17,9 @@ package main
 // (runner/runner.go). It leaves on its own (watchRetire): when it has no job and
 // control does not answer, so a stopped up leaves no process behind; and when up
 // is started from another build, once its running jobs end, so the next runner
-// is the new build. Jobs queued meanwhile wait for that next runner.
+// is the new build. It hands the machine over as soon as it takes no more jobs
+// (runner.Hold): up starts the next runner then, which takes new jobs while
+// the old one's run to their end (#880).
 //
 // A test of up in this process gets the same runner in this process
 // (config.spawn false): the same code, its own record and log, no child.

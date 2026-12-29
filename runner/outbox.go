@@ -66,6 +66,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/staysup/agentbus/clock"
 	"github.com/staysup/agentbus/queue"
 )
 
@@ -337,7 +338,7 @@ func (r *Runner) drainOne(ctx context.Context, at *attempt, session string, own,
 		// took all there was (Took), for a session's next turn elsewhere.
 		at.fwdMu.Lock()
 		at.mu.Lock()
-		at.outTook = time.Now().UTC()
+		at.outTook = clock.Now().UTC()
 		at.mu.Unlock()
 		r.saveOutbox(at, session, at.sent.after)
 		at.fwdMu.Unlock()
@@ -375,10 +376,12 @@ func (r *Runner) sendOutbox(ctx context.Context, wg *sync.WaitGroup) {
 	if r.cfg.Outbox == "" {
 		return
 	}
-	// No job's own work: a retiring runner stops sending with its take
-	// loops, in the middle of a pass too, a call under way cut (untilRetired):
-	// what it did not send stays on disk for the runner that starts next.
-	ctx, stop := r.untilRetired(ctx)
+	// No job's own work: a retiring runner stops sending once it runs no job,
+	// in the middle of a pass too, a call under way cut (untilLeaving): what
+	// it did not send stays on disk for the runner that starts next. While
+	// its jobs run it goes on: the next runner may be waiting to start a
+	// session's next turn on what it holds (awaitHeld).
+	ctx, stop := r.untilLeaving(ctx)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -421,7 +424,7 @@ func (r *Runner) drainPlace(ctx context.Context, pl *place) {
 		// have run yet when a held batch returns, so the pass sent one more
 		// (TestOutboxSenderStopsMidPassWhenTheRunnerRetires, 1 in 300 runs
 		// under -race, 2026-12-12).
-		if ctx.Err() != nil || r.retiring() {
+		if ctx.Err() != nil || r.leaving() {
 			return
 		}
 		id, ok := strings.CutSuffix(d.Name(), ".json")
@@ -509,7 +512,7 @@ func (r *Runner) flushSession(ctx context.Context, session string, self *attempt
 	if r.cfg.Outbox == "" || session == "" {
 		return true
 	}
-	since := time.Now()
+	since := clock.Now()
 	r.adopt()
 	for _, s := range r.otherSlots() {
 		if r.isAdopted(s) || !s.held() {
@@ -671,10 +674,39 @@ func (r *Runner) retiring() bool {
 	}
 }
 
+// leaving says the runner retired (Config.Retire) and runs no job.
+func (r *Runner) leaving() bool { return r.retiring() && r.busy.Load() == 0 }
+
+// untilLeaving is ctx, ended also once the runner retired and runs no job
+// (leaving): the context of the outbox's drain.
+func (r *Runner) untilLeaving(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	if r.cfg.Retire != nil {
+		go func() {
+			select {
+			case <-r.cfg.Retire:
+			case <-ctx.Done():
+				return
+			}
+			for r.busy.Load() > 0 {
+				if !sleep(ctx, leaveEvery) {
+					return
+				}
+			}
+			cancel()
+		}()
+	}
+	return ctx, cancel
+}
+
+// leaveEvery is how often a retiring runner's drain looks whether its last
+// job ended.
+const leaveEvery = 100 * time.Millisecond
+
 // untilRetired is ctx, ended also once the runner retires (Config.Retire):
-// the context of what is no job's, the housekeeping (the trim, the outbox's
-// drain), so a call of theirs under way is cut at once and an idle runner
-// that retires leaves at once, and the take loops' pause between takes. A
+// the context of the trim, which is no job's, so a call of its under way is
+// cut at once and an idle runner that retires leaves at once, and of the
+// take loops' pause between takes. A
 // take itself is never cut by it (loop). A job's own work never
 // runs in it: a job taken goes on as on a runner that is not retiring.
 func (r *Runner) untilRetired(ctx context.Context) (context.Context, context.CancelFunc) {

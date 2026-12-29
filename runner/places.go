@@ -197,8 +197,9 @@ func readEntryFile(path string) (outboxEntry, bool) {
 
 // awaitHeld waits until what slot s, which another runner process holds,
 // keeps in its outbox of session has gone to control, by the one rule of a
-// wait for control (await): that process sends it as its outbox's drain
-// does, and says on the entry when control last took all of it (Took). An
+// wait for control (await), each try one that made no call (pending): that
+// process sends it as its outbox's drain does, and says on the entry when
+// control last took all of it (Took). An
 // entry gone, or taken since the flush began (since), is control's. One
 // whose slot came free meanwhile is this runner's to send, from the slot it
 // then adopts (flushSession). It says how the last wait ended.
@@ -222,7 +223,7 @@ func (r *Runner) awaitHeld(ctx context.Context, s Slot, session string, since ti
 				said = true
 				r.cfg.Logf("outbox.flush_waits job=%s session=%s slot=%d", self.job.ID, session, s.N)
 			}
-			return noAnswer
+			return pending
 		})
 		if end != awaitHeard {
 			return end

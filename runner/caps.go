@@ -395,6 +395,9 @@ func (r *Runner) probeNow() {
 func (r *Runner) beat(ctx context.Context) (ok bool, status int) {
 	r.beatMu.Lock()
 	defer r.beatMu.Unlock()
+	if r.succeeded.Load() {
+		return true, 0 // the next runner of the machine reports it (handOver)
+	}
 	r.probeMu.Lock()
 	hs, walled, probes, homeProbes := r.probed, r.walled, r.probes, r.homeProbes
 	r.probeMu.Unlock()

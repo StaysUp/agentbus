@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/runner"
 	"github.com/staysup/agentbus/store"
 	"github.com/staysup/agentbus/testwait"
 )
@@ -45,6 +46,9 @@ func storedEvents(t *testing.T, st *store.Store) []storedEvent {
 }
 
 // waitFor waits until cond holds, with no limit (testwait).
+// held says another process holds the lock at path.
+func held(path string) bool { return runner.Locked(path) }
+
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
 	testwait.Until(t, what, cond)
