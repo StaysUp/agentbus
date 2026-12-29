@@ -234,12 +234,11 @@ func TestCopyGrantsFilesOnly(t *testing.T) {
 	}
 }
 
-// signIns stands for settings.SignInFile, which homefiles may not use: the
+// signIns stands for settings.SignInFiles, which homefiles may not use: the
 // same paths.
-func signIns(rel string) string {
-	return map[string]string{".claude/.credentials.json": "Claude Code's sign-in", ".claude/.claude.json": "Claude Code's account file",
-		".codex/auth.json": "codex's sign-in", ".gemini/antigravity-cli/antigravity-oauth-token": "agy's sign-in"}[filepath.Clean(rel)]
-}
+var signIns = map[string]string{".claude/.credentials.json": "Claude Code's sign-in", ".claude/.claude.json": "Claude Code's account file",
+	".codex/auth.json": "codex's sign-in", ".gemini/antigravity-cli/antigravity-oauth-token": "agy's sign-in",
+	".gemini/oauth_creds.json": "the Gemini CLI's sign-in"}
 
 // age sets p's time to d ago.
 func age(t *testing.T, p string, d time.Duration) {
@@ -320,6 +319,289 @@ func TestCopyGrantsSignInsNever(t *testing.T) {
 			t.Errorf("%s did not go", f)
 		}
 	}
+}
+
+// A vendor sign-in under another name for the same file never goes either:
+// a hard link to it (named, refused; in a folder, left out, the folder's
+// other files still go), and, on a case-insensitive disk such as macOS's
+// default, another case of its name. Names alone cannot see either.
+func TestCopyGrantsSignInsByFile(t *testing.T) {
+	user, dir := t.TempDir(), t.TempDir()
+	home, record := filepath.Join(dir, "S"), filepath.Join(dir, "S.grants")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(user, ".codex", "auth.json"), "secret-shaped")
+	write(t, filepath.Join(user, "dotfiles", "codex", "config.toml"), "")
+	if err := os.Link(filepath.Join(user, ".codex", "auth.json"), filepath.Join(user, "dotfiles", "codex", "auth.json")); err != nil {
+		t.Skipf("no hard links here: %v", err)
+	}
+	var e *Error
+	if err := CopyGrants(home, record, user, []string{"~/dotfiles/codex/auth.json"}, signIns); !errors.As(err, &e) || !strings.Contains(err.Error(), "codex's sign-in") {
+		t.Errorf("a hard link to codex's sign-in, named: %v, want a refusal naming it", err)
+	}
+	if err := CopyGrants(home, record, user, []string{"~/dotfiles"}, signIns); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(home, "dotfiles", "codex", "auth.json")); err == nil {
+		t.Error("a hard link to codex's sign-in went into the session's home inside a folder")
+	}
+	if _, err := os.Stat(filepath.Join(home, "dotfiles", "codex", "config.toml")); err != nil {
+		t.Errorf("the folder's other file did not go: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(user, ".CODEX", "auth.json")); err != nil {
+		t.Log("a case-sensitive disk: ~/.CODEX is another folder here, so that case is left to a case-insensitive one")
+		return
+	}
+	for _, g := range []string{"~/.CODEX/auth.json", "~/.Codex/AUTH.json"} {
+		if err := CopyGrants(home, record, user, []string{g}, signIns); !errors.As(err, &e) || !strings.Contains(err.Error(), "codex's sign-in") {
+			t.Errorf("%s on a case-insensitive disk: %v, want a refusal naming codex's sign-in", g, err)
+		}
+	}
+	if err := CopyGrants(home, record, user, []string{"~/.CODEX"}, signIns); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(home, ".CODEX", "auth.json")); err == nil {
+		t.Error("codex's sign-in went into the session's home as ~/.CODEX/auth.json")
+	}
+}
+
+// A file that becomes a vendor sign-in after it was checked, before it is
+// copied, never goes: a sign-in is saved by rename, and is then the file at
+// the grant's place. Named, the call is refused; in a folder, it is left out,
+// the rest goes, and the runner's earlier copy at its place goes away.
+func TestCopyGrantsSignInSavedDuringCopy(t *testing.T) {
+	for _, c := range []struct {
+		name, grant string
+		refused     bool
+	}{{"named", "~/notes/key", true}, {"in a folder", "~/notes", false}} {
+		t.Run(c.name, func(t *testing.T) {
+			user, dir := t.TempDir(), t.TempDir()
+			home, record := filepath.Join(dir, "S"), filepath.Join(dir, "S.grants")
+			if err := os.Mkdir(home, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			auth, key := filepath.Join(user, ".codex", "auth.json"), filepath.Join(user, "notes", "key")
+			write(t, auth, "old secret")
+			write(t, key, "plain")
+			write(t, filepath.Join(user, "notes", "other"), "other")
+			write(t, filepath.Join(user, ".gitconfig"), "[user]\n")
+			age(t, key, time.Hour)
+			// The last turn copied it, when it was an ordinary file.
+			if err := CopyGrants(home, record, user, []string{c.grant, "~/.gitconfig"}, signIns); err != nil {
+				t.Fatal(err)
+			}
+			write(t, key, "plain, newer")
+			// leaveOut is asked about .gitconfig once the first grant is
+			// checked, and before anything is copied: codex saves its
+			// sign-in then, by rename, and the grant's place is that file.
+			saved := false
+			err := CopyGrantsOutside(home, record, user, []string{c.grant, "~/.gitconfig"}, signIns, func(rel string) bool {
+				if rel != ".gitconfig" || saved {
+					return false
+				}
+				saved = true
+				write(t, auth+".new", "new secret")
+				if err := os.Rename(auth+".new", auth); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(key); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Link(auth, key); err != nil {
+					t.Skipf("no hard links here: %v", err)
+				}
+				return false
+			})
+			if !saved {
+				t.Fatal("the sign-in was never saved during the call")
+			}
+			var e *Error
+			if c.refused && (!errors.As(err, &e) || !strings.Contains(err.Error(), "codex's sign-in")) {
+				t.Errorf("%v, want a refusal naming codex's sign-in", err)
+			}
+			if !c.refused && err != nil {
+				t.Error(err)
+			}
+			if b, err := os.ReadFile(filepath.Join(home, "notes", "key")); err == nil {
+				t.Errorf("the session's home holds notes/key: %q", b)
+			}
+			rest := []string{".gitconfig"}
+			if !c.refused {
+				rest = append(rest, "notes/other")
+			}
+			for _, f := range rest {
+				if _, err := os.Stat(filepath.Join(home, f)); err != nil {
+					t.Errorf("%s did not go: %v", f, err)
+				}
+			}
+			// The rest is still the runner's: taken out, it goes.
+			if err := CopyGrants(home, record, user, nil, signIns); err != nil {
+				t.Fatal(err)
+			}
+			for _, f := range rest {
+				if _, err := os.Lstat(filepath.Join(home, f)); err == nil {
+					t.Errorf("%s stays once its grant is taken out", f)
+				}
+			}
+		})
+	}
+}
+
+// ~/.claude.json holds Claude Code's account and sign-in state, so the file
+// goes whole under no other name: a link or a hard link to it is refused
+// when named and left out in a folder, and so is another case of its name on
+// a case-insensitive disk. Its own name still gives its mcpServers.
+func TestCopyGrantsClaudeJSONByFile(t *testing.T) {
+	user, dir := t.TempDir(), t.TempDir()
+	home, record := filepath.Join(dir, "S"), filepath.Join(dir, "S.grants")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	own := filepath.Join(user, ".claude.json")
+	write(t, own, `{"primaryApiKey":"k","mcpServers":{"fs":{}}}`)
+	write(t, filepath.Join(user, "dotfiles", "other"), "")
+	if err := os.Symlink(own, filepath.Join(user, "link")); err != nil {
+		t.Fatal(err)
+	}
+	refused := []string{"~/link"}
+	if err := os.Link(own, filepath.Join(user, "dotfiles", "claude.json")); err != nil {
+		t.Logf("no hard links here, so that case is left out: %v", err)
+	} else {
+		refused = append(refused, "~/dotfiles/claude.json")
+	}
+	if _, err := os.Stat(filepath.Join(user, ".Claude.json")); err == nil {
+		refused = append(refused, "~/.Claude.json", "~/.CLAUDE.JSON")
+	} else {
+		t.Log("a case-sensitive disk: another case of the name is another file here")
+	}
+	var e *Error
+	for _, g := range refused {
+		if err := CopyGrants(home, record, user, []string{g}, signIns); !errors.As(err, &e) || !strings.Contains(err.Error(), "Claude Code's account file") {
+			t.Errorf("%s: %v, want a refusal naming Claude Code's account file", g, err)
+		}
+	}
+	if err := CopyGrants(home, record, user, []string{"~/.claude.json", "~/dotfiles"}, signIns); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(home, "dotfiles", "claude.json")); err == nil {
+		t.Error("a hard link to ~/.claude.json went into the session's home inside a folder")
+	}
+	if _, err := os.Stat(filepath.Join(home, "dotfiles", "other")); err != nil {
+		t.Errorf("the folder's other file did not go: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(home, ".claude.json")); err != nil || !strings.Contains(string(b), `"fs"`) || strings.Contains(string(b), "primaryApiKey") {
+		t.Errorf(".claude.json: %q %v, want its mcpServers alone", b, err)
+	}
+}
+
+// A sign-in that is there but cannot be looked up refuses the call: a hard
+// link to it could not be told from an ordinary file. The runner's earlier
+// files still go when nothing is granted, and a sign-in whose folder is a
+// file is not there.
+func TestCopyGrantsSignInNotChecked(t *testing.T) {
+	user, dir := t.TempDir(), t.TempDir()
+	home, record := filepath.Join(dir, "S"), filepath.Join(dir, "S.grants")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(user, ".gemini"), "a file")
+	write(t, filepath.Join(user, "notes", "other"), "other")
+	if err := CopyGrants(home, record, user, []string{"~/notes"}, signIns); err != nil {
+		t.Fatalf("a sign-in's folder that is a file: %v", err)
+	}
+	codex := filepath.Join(user, ".codex")
+	write(t, filepath.Join(codex, "auth.json"), "secret-shaped")
+	if err := os.Link(filepath.Join(codex, "auth.json"), filepath.Join(user, "notes", "key")); err != nil {
+		t.Skipf("no hard links here: %v", err)
+	}
+	if err := os.Chmod(codex, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(codex, 0o700) })
+	if _, err := os.Stat(filepath.Join(codex, "auth.json")); err == nil {
+		t.Skip("this user can search every folder")
+	}
+	var e *Error
+	if err := CopyGrants(home, record, user, []string{"~/notes"}, signIns); !errors.As(err, &e) || !strings.Contains(err.Error(), "codex's sign-in could not be checked") {
+		t.Errorf("%v, want a refusal naming codex's sign-in", err)
+	}
+	if _, err := os.Lstat(filepath.Join(home, "notes", "key")); err == nil {
+		t.Error("a hard link to a sign-in that cannot be checked went into the session's home")
+	}
+	if err := CopyGrants(home, record, user, nil, signIns); err != nil {
+		t.Errorf("nothing granted: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(home, "notes", "other")); err == nil {
+		t.Error("an earlier file stays once its grant is taken out")
+	}
+}
+
+// A call that ends early still records what it did not reach, so the next
+// call can take it back.
+func TestCopyGrantsEndedEarlyKeepsTheRecord(t *testing.T) {
+	setUp := func(t *testing.T) (user, home, record string) {
+		t.Helper()
+		user, home = t.TempDir(), filepath.Join(t.TempDir(), "S")
+		if err := os.Mkdir(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(user, "a"), "a")
+		write(t, filepath.Join(user, "b"), "b")
+		write(t, filepath.Join(user, ".claude.json"), `{"mcpServers":{"fs":{}}}`)
+		age(t, filepath.Join(user, "a"), time.Hour)
+		if err := CopyGrants(home, home+".grants", user, []string{"~/.claude.json", "~/a", "~/b"}, signIns); err != nil {
+			t.Fatal(err)
+		}
+		return user, home, home + ".grants"
+	}
+	takenBack := func(t *testing.T, user, home, record string) {
+		t.Helper()
+		if err := CopyGrants(home, record, user, nil, signIns); err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range []string{"a", "b"} {
+			if _, err := os.Lstat(filepath.Join(home, f)); err == nil {
+				t.Errorf("%s stays once its grant is taken out", f)
+			}
+		}
+		if b, err := os.ReadFile(filepath.Join(home, ".claude", ".claude.json")); err != nil || strings.Contains(string(b), mcpServers) {
+			t.Errorf(".claude/.claude.json: %q %v, want no mcpServers", b, err)
+		}
+	}
+	t.Run("a file that cannot be copied", func(t *testing.T) {
+		user, home, record := setUp(t)
+		write(t, filepath.Join(user, "a"), "a, newer")
+		// a goes once it is checked, before it is copied.
+		err := CopyGrantsOutside(home, record, user, []string{"~/.claude.json", "~/a", "~/b"}, signIns, func(rel string) bool {
+			if rel == "b" {
+				_ = os.Remove(filepath.Join(user, "a"))
+			}
+			return false
+		})
+		if err == nil {
+			t.Fatal("a file gone before it was copied was not refused")
+		}
+		takenBack(t, user, home, record)
+	})
+	t.Run("a part that cannot be taken out", func(t *testing.T) {
+		user, home, record := setUp(t)
+		own := filepath.Join(home, ".claude.json")
+		if err := os.Remove(own); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(own, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := CopyGrants(home, record, user, []string{"~/a", "~/b"}, signIns); err == nil {
+			t.Fatal("a folder at the part's place was not refused")
+		}
+		if err := os.Remove(own); err != nil {
+			t.Fatal(err)
+		}
+		takenBack(t, user, home, record)
+	})
 }
 
 // ~/.claude.json gives its mcpServers only: merged into the session's own

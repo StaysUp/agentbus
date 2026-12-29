@@ -4,9 +4,12 @@ package runner
 // (settings.UsualHomeFiles) this machine's home holds, for a home job
 // (queue.KindHome). The runner, not control, sees the home. It answers names,
 // kinds and sizes only: no file is opened, and a vendor sign-in file is never
-// counted or listed (settings.SignInFile).
+// counted or listed, by its name or by its file (settings.SignInFiles,
+// homefiles.SignIns): a hard link to one, or another case of its name on a
+// case-insensitive disk, is left out too, as home_files leaves it out.
 
 import (
+	"errors"
 	"io/fs"
 	"net/http"
 	"os"
@@ -31,19 +34,32 @@ func (r *Runner) homeWork(at *attempt) queue.Finish {
 	if home == "" {
 		return refuse("this runner's home folder is not known")
 	}
-	return queue.Finish{Status: queue.Finished, Result: mustJSON(queue.Result{Home: ListHome(home, settings.UsualHomeFiles)})}
+	files, err := ListHome(home, settings.UsualHomeFiles)
+	if err != nil {
+		why := "a sign-in could not be checked"
+		if e := (*homefiles.Error)(nil); errors.As(err, &e) {
+			why = e.Why
+		}
+		return refuse("this machine's config files could not be listed: " + why)
+	}
+	return queue.Finish{Status: queue.Finished, Result: mustJSON(queue.Result{Home: files})}
 }
 
 // ListHome is which of paths (each ~/x, a folder's ending in /) home
 // holds: a file of the kind its path says, or a folder, each with its size.
 // A path through a link is followed, as home_files copies it. Nothing is
 // opened: Lstat and a walk of names only. A folder's walk stops past what
-// home_files copies (Over).
-func ListHome(home string, paths []string) []queue.HomeFile {
+// home_files copies (Over). A sign-in that cannot be looked up is an error, as
+// it stops every copy too (homefiles.SignInsAt).
+func ListHome(home string, paths []string) ([]queue.HomeFile, error) {
 	out := []queue.HomeFile{}
 	realHome := home
 	if h, err := filepath.EvalSymlinks(home); err == nil {
 		realHome = h
+	}
+	there, err := homefiles.SignInsAt(realHome, settings.SignInFiles())
+	if err != nil {
+		return nil, err
 	}
 	for _, p := range paths {
 		rel := filepath.Clean(strings.TrimPrefix(p, "~/"))
@@ -59,6 +75,10 @@ func ListHome(home string, paths []string) []queue.HomeFile {
 		}
 		info, err := os.Stat(src)
 		if err != nil {
+			continue
+		}
+		// ClaudeJSON is offered under its own name, for its part.
+		if there.Of(info) != "" && p != homefiles.ClaudeJSON {
 			continue
 		}
 		wantDir := strings.HasSuffix(p, "/")
@@ -79,7 +99,7 @@ func ListHome(home string, paths []string) []queue.HomeFile {
 					return nil
 				}
 				i, err := d.Info()
-				if err != nil {
+				if err != nil || there.Of(i) != "" {
 					return nil
 				}
 				f.Files++
@@ -93,5 +113,5 @@ func ListHome(home string, paths []string) []queue.HomeFile {
 			out = append(out, f)
 		}
 	}
-	return out
+	return out, nil
 }
