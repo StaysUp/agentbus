@@ -33,6 +33,11 @@ it. Its exceptions are under [Known limits](#known-limits).
 ## What AgentBus does not protect
 
 - **Anything, from an agent with `box: none`.** It has no wall. It acts as you.
+- **Control, from an agent on control's own machine.** AgentBus is designed for
+  control on a machine where no agent runs. `agentbus up` puts both on one
+  machine, and that is your responsibility. The wall hides control's data folder
+  from an agent in the box. An agent with `box: none` can read the keys there,
+  act as you, and get past every key's lines.
 - **The folder you start an agent on.** In the box it still writes that folder
   at once.
 - **AgentBus, from an agent whose key is wide.** It may do in AgentBus what its

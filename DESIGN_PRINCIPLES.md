@@ -40,6 +40,11 @@ leaves the box: model calls, tools, delivery.
 6. **People and their agents manage work, never machinery.** Where an agent runs
    (the box) and how its work is delivered are adapters the person chooses;
    AgentBus records which ones each run used.
+33. **Control is a separate machine by design.** Running it with runners on one
+    machine is the user's responsibility. A design assumes that no agent runs
+    where control keeps the record, the keys and the policy, and adds nothing
+    to protect control from an agent on its own machine. One machine for both
+    stays an easy way to start, and the docs say what it means.
 32. **No silent fallbacks.** When something work needs is missing (a sign-in, a
     key, a tool, a machine), the work stops and says what is missing and how to
     fix it. It never quietly uses something else in its place. A fallback hides

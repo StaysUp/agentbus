@@ -79,6 +79,14 @@ Check the install with `agentbus version`. The script never edits your shell pro
 `~/.local/bin` is not on your PATH, it prints the line to add for zsh, bash or fish. Set
 `AGENTBUS_INSTALL_DIR` for another folder, or `AGENTBUS_VERSION` for another release.
 
+**Where to run it.** AgentBus has two parts. **Control** keeps the record, your
+keys and the policy. A **runner** runs the agents. AgentBus is designed for
+control on a machine of its own, with runners on other machines:
+`agentbus server` runs control alone, and `agentbus join` adds a machine.
+`agentbus up` runs both on one machine, the easy way to start. If you keep them
+together, that is your responsibility: an agent outside the box can read
+control's keys there and act as you.
+
 ## Quickstart
 
 From nothing to two vendors talking about the same work. You need `claude` and `codex` installed,
