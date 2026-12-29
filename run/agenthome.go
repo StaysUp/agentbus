@@ -435,7 +435,7 @@ func (e *Engine) setUpAgentHome(agent ids.AgentID, h harness.Harness, env []stri
 	if built {
 		if i.ConfigDir != "" {
 			var err error
-			if written, _, err = homefiles.WriteTexts(dir, i.ConfigDir, e.agentMemoryRecord(agent), ht.memory); err != nil {
+			if written, err = homefiles.WriteTexts(dir, i.ConfigDir, e.agentMemoryRecord(agent), ht.memory); err != nil {
 				return agentHomeSet{memoryWhy: memoryWhy(err)}
 			}
 		}

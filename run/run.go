@@ -511,8 +511,8 @@ type Request struct {
 	// AgentLogin is the login of an agent whose home is its own, made from
 	// 0.7.8 on (harness.AgentLoginMachine, AgentLoginHome or
 	// AgentLoginNone; queue.Spec.AgentLogin). Such a home holds nothing of
-	// the person's: no home_files go in, the turn loads no MCP server but
-	// the tool server (harness.Turn.OnlyTools), and its Memory is written
+	// the person's: no home_files go in, a claude turn loads no MCP server
+	// but the tool server (harness.Turn.OnlyTools), and its Memory is written
 	// there. On machine the tool uses the machine's login with its config in
 	// the home; on none every store it could find a login in points into the
 	// home. Empty: an agent saved before, run as before.

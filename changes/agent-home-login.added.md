@@ -6,12 +6,14 @@
   login of the home's own, as Codex and Antigravity agents keep) or `none`
   (a key). An agent on a key never uses the machine's login. Agents saved
   before keep their own home's login and get no `login` field.
-- **Such an agent loads no MCP servers from the folder's `.mcp.json`.** Its
-  turns get AgentBus's tools only. To give it a server, add an integration.
-  The folder's own `CLAUDE.md` and `.claude` files still load as before.
+- **A Claude Code agent in such a home loads no MCP servers from the folder's
+  `.mcp.json`.** Its turns get AgentBus's tools only. To give it a server, add
+  an integration. The folder's own `CLAUDE.md` and `.claude` files still load
+  as before. Codex and Antigravity agents still load what the folder names.
 - **An agent package can give its agent memory files**, with `memory` in its
   spec: up to 20 `.md` files, written into the agent's own home on each
-  machine and never over a file the agent has changed. `memory` can also be
-  set on an agent with `home: agent` made from now on.
+  machine. Each is given once: from then on it is the agent's, and AgentBus
+  never overwrites or removes it. `memory` can also be set on an agent with
+  `home: agent` made from now on.
 - **A runner older than control's no longer starts these agents' turns.** The
   turn ends saying to update AgentBus on that machine.

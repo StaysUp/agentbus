@@ -51,7 +51,7 @@ func TestAgentLoginOf(t *testing.T) {
 func TestMachineLoginEnv(t *testing.T) {
 	home := "/w/homes/agents/a_1"
 	host := []string{"PATH=/bin", "HOME=/u", "ANTHROPIC_API_KEY=sk-ant-x", "CLAUDE_CODE_OAUTH_TOKEN=t",
-		"CLAUDE_SECURESTORAGE_CONFIG_DIR=/elsewhere", "CLAUDE_CODE_USE_BEDROCK=1"}
+		"CLAUDE_SECURESTORAGE_CONFIG_DIR=/elsewhere", "CLAUDE_CODE_USE_BEDROCK=1", "ANTHROPIC_CONFIG_DIR=/other/profile"}
 	out, ok := MachineLoginEnv(mustInfo(t, "claude"), home, host)
 	if !ok {
 		t.Fatal("claude cannot run on the machine's login from a home of its own")
@@ -68,6 +68,9 @@ func TestMachineLoginEnv(t *testing.T) {
 			t.Errorf("%s still set", k)
 		}
 	}
+	if got := m["ANTHROPIC_CONFIG_DIR"]; got != filepath.Join(home, ".config/anthropic") {
+		t.Errorf("profile folder %q, want in the home", got)
+	}
 	if m["HOME"] != "/u" || m["PATH"] != "/bin" {
 		t.Errorf("HOME or PATH changed: %v", out)
 	}
@@ -79,8 +82,8 @@ func TestMachineLoginEnv(t *testing.T) {
 }
 
 // TestMachineLoginCommand: the settings layer clears every credential
-// variable, so a settings.json in the home cannot set one, and never holds
-// the store variable, which claude reads as unset there.
+// variable and holds every folder a login could be found in, the machine's
+// store at nothing, so no settings.json of the home or the folder moves one.
 func TestMachineLoginCommand(t *testing.T) {
 	args := MachineLoginCommand(mustInfo(t, "claude"), "/h", []string{"-p"})
 	if len(args) != 3 || args[0] != "--settings" || args[2] != "-p" {
@@ -96,8 +99,11 @@ func TestMachineLoginCommand(t *testing.T) {
 	if v, ok := s.Env["CLAUDE_CODE_OAUTH_TOKEN"]; !ok || v != "" {
 		t.Errorf("oauth token not cleared in settings: %v", s.Env)
 	}
-	if _, ok := s.Env["CLAUDE_SECURESTORAGE_CONFIG_DIR"]; ok {
-		t.Error("store variable in the settings layer")
+	if v, ok := s.Env["CLAUDE_SECURESTORAGE_CONFIG_DIR"]; !ok || v != "" {
+		t.Errorf("store variable %q (set %v) in the settings layer, want set and empty", v, ok)
+	}
+	if s.Env["CLAUDE_CONFIG_DIR"] != "/h/.claude" || s.Env["ANTHROPIC_CONFIG_DIR"] != "/h/.config/anthropic" {
+		t.Errorf("folders not pinned in settings: %v", s.Env)
 	}
 	if s.APIKeyHelper == nil || *s.APIKeyHelper != "" {
 		t.Error("apiKeyHelper not off")
