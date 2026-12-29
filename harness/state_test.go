@@ -87,6 +87,29 @@ func TestStateFollowsItsVariable(t *testing.T) {
 	}
 }
 
+// A wall test starts a turn with the developer's own environment and
+// expects the state of a bare home, so it must unset the variables that
+// move a state folder first (issue #408: CLAUDE_CONFIG_DIR, CODEX_HOME).
+// StateEnv does that and keeps everything else.
+func TestStateEnvPinsStateVariables(t *testing.T) {
+	env := []string{"HOME=/h", "PATH=/bin", "CODEX_HOME=/cx", "CLAUDE_CONFIG_DIR=/cc", "XDG_DATA_HOME=/xd", "XDG_STATE_HOME=/xs"}
+	got := StateEnv(env)
+	for _, kv := range got {
+		if k, _, _ := strings.Cut(kv, "="); slices.Contains(stateEnvVars, k) {
+			t.Errorf("StateEnv kept %s", kv)
+		}
+	}
+	if !slices.Contains(got, "HOME=/h") || !slices.Contains(got, "PATH=/bin") {
+		t.Errorf("StateEnv dropped an unrelated variable: %v", got)
+	}
+	if len(got) != 2 {
+		t.Errorf("StateEnv returned %v, want only HOME and PATH", got)
+	}
+	if clean := StateEnv([]string{"HOME=/h"}); !slices.Equal(clean, []string{"HOME=/h"}) {
+		t.Errorf("StateEnv changed an already clean environment: %v", clean)
+	}
+}
+
 // Every state folder inside a harness's config folder names the variable
 // that moves that folder (ConfigEnv): a folder that did not was left in the
 // home when the person moved it (CODEX_HOME, found in review 2026-12-07).
