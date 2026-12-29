@@ -145,7 +145,7 @@ func parse(args []string, home string, stderr io.Writer) (config, bool) {
 	if c.mode == modeRunner {
 		fl.Var(&hideList, "hide", "a folder on this machine no walled turn may read or write, whole, by its absolute path, such as control's data folder when agentbus server runs on this machine too; repeat it for each one. The runner's own state folder is always hidden; agentbus up hides its data folder from its runner on its own")
 		fl.Var(&folderList, "folder", "a folder on this machine that sessions may run in, by its absolute path; repeat it for each one. The server knows it only by its reference (GET /api/v0/folders). A folder a person types for this machine is added when its session starts, so none is required")
-		labels = fl.String("labels", "", "words a job can ask for in spec.labels, comma-separated, such as gpu,docker or claude@2.1.358; default agentbus")
+		labels = fl.String("labels", "", "words a job can ask for in spec.labels, comma-separated, such as gpu,docker or claude@2.1.358; default agentbus. Each beat replaces these on control; labels set through the API (PUT /api/v0/runners/{id}/labels/{label}) stay")
 		server = fl.String("server", "", "the server's URL, such as http://192.168.1.10:8787 (required)")
 		runnerName = fl.String("name", "", "the runner's name; default the host name")
 		finishWithin = fl.Duration("finish-within", 0, "on SIGTERM, take no more jobs and let the running ones finish for at most this long, such as 3h, then stop them; a runner with none stops at once, and a second SIGTERM or Ctrl-C stops them now. 0, the default, stops them at once on SIGTERM, as docker stop expects")
