@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
 )
@@ -304,5 +305,84 @@ func TestSetTurnsAtOnce(t *testing.T) {
 	r := e.req(t, "PUT", "/api/v0/runners/run_0000000000000000/turns-at-once", strings.NewReader(`{"turns_at_once":4}`))
 	if resp, raw := do(t, r); resp.StatusCode != 404 {
 		t.Errorf("no such runner: %d %s", resp.StatusCode, raw)
+	}
+}
+
+// A label set through the API is on the machine's row, beside its runner's
+// -labels, stays across a beat, and each set and removal is recorded with who
+// did it. Only a key that may set permissions sets one.
+func TestMachineLabels(t *testing.T) {
+	t.Parallel()
+	e := newJobsEnv(t)
+	const machine = "con_00000000000000cc"
+	rn, err := e.q.RegisterRunner(queue.DefaultTeam, "box", []string{"agentbus"}, queue.HashToken(queue.NewID("tok_")), &queue.Capabilities{Machine: machine})
+	if err != nil {
+		t.Fatal(err)
+	}
+	installer := makeKeyAs(t, e, token, "installer")
+	reader := func() string {
+		code, raw := with(t, e, token, "POST", "/api/v0/keys", `{"name":"reader","policy":{"allow":[{"action":"read"}]}}`)
+		var m MadeKey
+		if code != http.StatusCreated || json.Unmarshal([]byte(raw), &m) != nil {
+			t.Fatalf("make the reader: %d %s", code, raw)
+		}
+		return m.Key
+	}()
+	path := "/api/v0/runners/" + machine + "/labels/"
+	row := func(raw string) RunnerInfo {
+		t.Helper()
+		var v RunnerInfo
+		if err := json.Unmarshal([]byte(raw), &v); err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+		return v
+	}
+	code, raw := with(t, e, installer.Key, "PUT", path+"claude@2.1.358", "")
+	if v := row(raw); code != 200 || !slices.Equal(v.Labels, []string{"agentbus", "claude@2.1.358"}) || !slices.Equal(v.LabelsSet, []string{"claude@2.1.358"}) {
+		t.Fatalf("set: %d %s", code, raw)
+	}
+	if code, raw := with(t, e, installer.Key, "PUT", path+"claude@2.1.358", ""); code != 200 {
+		t.Fatalf("set again: %d %s", code, raw)
+	}
+	if _, err := e.q.RunnerBeat(rn.ID, queue.Beat{Labels: []string{"gpu"}}); err != nil {
+		t.Fatal(err)
+	}
+	_, raw = with(t, e, reader, "GET", "/api/v0/runners/"+machine, "")
+	if v := row(raw); !slices.Equal(v.Labels, []string{"claude@2.1.358", "gpu"}) || !slices.Equal(v.LabelsSet, []string{"claude@2.1.358"}) {
+		t.Fatalf("after a beat: %s", raw)
+	}
+	for _, c := range []struct {
+		method, label, key string
+		want               int
+		says               string
+	}{
+		{"PUT", "claude@", token, 400, "a label is a name"},
+		{"PUT", "gpu", reader, 403, ""},
+		{"DELETE", "claude@2.1.358", reader, 403, ""},
+		{"DELETE", "gpu", token, 404, "-labels"},
+		{"DELETE", "nothing", token, 404, "no label of that name"},
+	} {
+		if code, raw := with(t, e, c.key, c.method, path+c.label, ""); code != c.want || !strings.Contains(raw, c.says) {
+			t.Errorf("%s %s: %d %s, want %d saying %q", c.method, c.label, code, raw, c.want, c.says)
+		}
+	}
+	if code, raw := with(t, e, token, "PUT", "/api/v0/runners/con_00000000000000dd/labels/gpu", ""); code != 404 {
+		t.Errorf("no such machine: %d %s", code, raw)
+	}
+	code, raw = with(t, e, installer.Key, "DELETE", path+"claude@2.1.358", "")
+	if v := row(raw); code != 200 || !slices.Equal(v.Labels, []string{"gpu"}) || len(v.LabelsSet) != 0 {
+		t.Fatalf("remove: %d %s", code, raw)
+	}
+	if _, err := jobs.RecordDue(e.q, e.store, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []event.Kind{event.RunnerLabelSet, event.RunnerLabelRemoved} {
+		evs := recorded(t, e, kind)
+		if len(evs) != 1 {
+			t.Fatalf("%d %s, want 1", len(evs), kind)
+		}
+		if ev := evs[0]; ev.Runner != machine || ev.Label != "claude@2.1.358" || ev.By == nil || ev.By.Kind != event.ByPerson || ev.By.KeyID != installer.ID || ev.By.KeyName != "installer" {
+			t.Errorf("%s: %+v by %+v", kind, ev, ev.By)
+		}
 	}
 }

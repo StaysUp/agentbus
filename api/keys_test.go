@@ -1606,6 +1606,9 @@ func newWriteRoutes(t *testing.T) writeRoutes {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := e.q.SetLabelBy(queue.DefaultTeam, onlineRunner.MachineID(), "seeded", nil, nil); err != nil {
+		t.Fatal(err)
+	}
 
 	// Seed pending logins for approve & refuse.
 	loginApprove, err := e.q.StartLogin(queue.DefaultTeam, "new-a", nil, queue.HashToken("tok-lgn-a"), "BCDFGHJK", nil)
@@ -1818,19 +1821,21 @@ func newWriteRoutes(t *testing.T) writeRoutes {
 				}
 			},
 		},
-		"POST /api/v0/machine-actions":              {path: "/api/v0/machine-actions", body: `{"kind":"folder.check","machine":"` + machine + `","input":{"folder":"/tmp"}}`},
-		"POST /api/v0/events":                       {path: "/api/v0/events", body: `{"kind":"x.test.route","session":"` + sMain + `","text":"ok"}`},
-		"POST /api/v0/mcp":                          {path: "/api/v0/mcp", body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"call_api","arguments":{"method":"POST","path":"/api/v0/events","body":{"kind":"x.test.mcp","session":"` + sMain + `","text":"ok"}}}}`, mcp: true},
-		"POST /api/v0/signin/codes":                 {path: "/api/v0/signin/codes"},
-		"POST /api/v0/packages/check":               {path: "/api/v0/packages/check", body: `{"package":"test_route","kind":"agent","version":1,"title":"Route","description":"Route.","spec":{"name":"Route","harness":"claude","access":"subscription","mode":"direct"}}`},
-		"POST /api/v0/keys":                         {path: "/api/v0/keys", body: `{"name":"created-live"}`},
-		"PUT /api/v0/secrets/{kind}/{name}":         {path: "/api/v0/secrets/model/anthropic", body: `{"value":"FAKE-secret-value-0123456789"}`, hdrs: map[string]string{"If-Match": "*"}},
-		"DELETE /api/v0/secrets/{kind}/{name}":      {path: "/api/v0/secrets/model/openai", hdrs: map[string]string{"If-Match": "*"}},
-		"DELETE /api/v0/keys/{id}":                  {path: "/api/v0/keys/" + spareKey.ID},
-		"DELETE /api/v0/keys/{id}/signins/{signin}": {path: "/api/v0/keys/" + signIn.Key + "/signins/" + signIn.ID},
-		"PATCH /api/v0/keys/{id}":                   {path: "/api/v0/keys/" + patchKey.ID, body: `{"version":1,"policy":{"allow":[{"action":"read"}]}}`},
-		"POST /api/v0/commands":                     {path: "/api/v0/commands", body: `{}`, retired: true},
-		"POST /api/v0/commands/{id}/stop":           {path: "/api/v0/commands/c_0123456789abcdef/stop", retired: true},
+		"PUT /api/v0/runners/{id}/labels/{label}":    {path: "/api/v0/runners/" + onlineRunner.MachineID() + "/labels/claude@2.1.358"},
+		"DELETE /api/v0/runners/{id}/labels/{label}": {path: "/api/v0/runners/" + onlineRunner.MachineID() + "/labels/seeded"},
+		"POST /api/v0/machine-actions":               {path: "/api/v0/machine-actions", body: `{"kind":"folder.check","machine":"` + machine + `","input":{"folder":"/tmp"}}`},
+		"POST /api/v0/events":                        {path: "/api/v0/events", body: `{"kind":"x.test.route","session":"` + sMain + `","text":"ok"}`},
+		"POST /api/v0/mcp":                           {path: "/api/v0/mcp", body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"call_api","arguments":{"method":"POST","path":"/api/v0/events","body":{"kind":"x.test.mcp","session":"` + sMain + `","text":"ok"}}}}`, mcp: true},
+		"POST /api/v0/signin/codes":                  {path: "/api/v0/signin/codes"},
+		"POST /api/v0/packages/check":                {path: "/api/v0/packages/check", body: `{"package":"test_route","kind":"agent","version":1,"title":"Route","description":"Route.","spec":{"name":"Route","harness":"claude","access":"subscription","mode":"direct"}}`},
+		"POST /api/v0/keys":                          {path: "/api/v0/keys", body: `{"name":"created-live"}`},
+		"PUT /api/v0/secrets/{kind}/{name}":          {path: "/api/v0/secrets/model/anthropic", body: `{"value":"FAKE-secret-value-0123456789"}`, hdrs: map[string]string{"If-Match": "*"}},
+		"DELETE /api/v0/secrets/{kind}/{name}":       {path: "/api/v0/secrets/model/openai", hdrs: map[string]string{"If-Match": "*"}},
+		"DELETE /api/v0/keys/{id}":                   {path: "/api/v0/keys/" + spareKey.ID},
+		"DELETE /api/v0/keys/{id}/signins/{signin}":  {path: "/api/v0/keys/" + signIn.Key + "/signins/" + signIn.ID},
+		"PATCH /api/v0/keys/{id}":                    {path: "/api/v0/keys/" + patchKey.ID, body: `{"version":1,"policy":{"allow":[{"action":"read"}]}}`},
+		"POST /api/v0/commands":                      {path: "/api/v0/commands", body: `{}`, retired: true},
+		"POST /api/v0/commands/{id}/stop":            {path: "/api/v0/commands/c_0123456789abcdef/stop", retired: true},
 	}
 	for _, name := range credentials.KeyNames {
 		p := "/api/v0/subscriptions/" + name + "/key"

@@ -529,9 +529,11 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	// GET /api/v0/keys/{id}/signins and DELETE
 	// /api/v0/keys/{id}/signins/{signin}, a key's cockpit sign-ins listed and
 	// ended (0.7.7): none starts a turn. 103 since the nine routes of a copy's
-	// changes went (0.7.7).
-	if len(ops) != 103 {
-		t.Errorf("%d endpoints, want 103: %v", len(ops), ops)
+	// changes went (0.7.7). 105 with PUT and DELETE
+	// /api/v0/runners/{id}/labels/{label}, a machine's labels (0.7.8): neither
+	// starts a turn.
+	if len(ops) != 105 {
+		t.Errorf("%d endpoints, want 105: %v", len(ops), ops)
 	}
 	for _, want := range []string{"POST /api/v0/turns", "GET /api/v0/turns", "GET /api/v0/turns/{id}", "POST /api/v0/turns/{id}/stop",
 		"GET /api/v0/turns/{id}/calls/{call}", "GET /api/v0/turns/{id}/calls/{call}/pieces/{n}", "GET /api/v0/sessions/{id}/events"} {

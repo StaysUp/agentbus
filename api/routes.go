@@ -725,7 +725,7 @@ var routes = slices.Concat([]route{
 	{method: "GET", path: "/api/v0/runners", op: "listRunners", level: policy.Read, in: inNone,
 		tag:     "Machines",
 		summary: "List runners",
-		doc: "The runners control knows, one per machine, for a person: each one's name, id, role, labels, whether it is online, " +
+		doc: "The runners control knows, one per machine, for a person: each one's name, id, role, labels (its runner's -labels and those set through the API, PUT /api/v0/runners/{id}/labels/{label}; labels_set lists the latter), whether it is online, " +
 			"when it was last seen, and its report. A machine is named by one id, con_ and 16 hex digits, which the machine makes once and keeps in its data folder: id and machine both hold it, and every route, event and field that names a machine uses it. " +
 			"A machine is listed once control knows its id: from its approval, as agentbus join sends it, or else from its runner's first report. One that signs in again with the same data folder (agentbus join again) keeps its one row: its id, its turns at once and its sessions. " +
 			"Its report: each CLI installed or not, its version and its login (yes, no, ineligible or unknown, with since and, for unknown, reason), its inventory, its storage, its logins (each agent home's own sign-in, as its runner's probe read it), and its traits. Online means it asked for work in the last minute. " +
@@ -801,6 +801,27 @@ var routes = slices.Concat([]route{
 		body:    TurnsAtOnce{},
 		replies: []reply{ok(200, RunnerInfo{}, "The runner, with its new capacity."), badRequest, fail(404, "No machine by that id."), storeFailed},
 		serve:   (*API).setTurnsAtOnce},
+	{method: "PUT", path: "/api/v0/runners/{id}/labels/{label}", op: "setMachineLabel", level: policy.Permissions, in: inNone,
+		idDoc:   "A machine's id (con_ and 16 hex digits), as id in GET /api/v0/runners names it. Any other shape gets 404, a runner's sign-in id (run_...) of a build before 0.7.1 among them.",
+		tag:     "Machines",
+		summary: "Set a machine label",
+		doc: "Say that a machine has something, as whoever installed it there: label is a name, or a name@version such as claude@2.1.358 (a name is 1 to 64 of A-Z, a-z, 0-9 and . _ : -, starting with a letter or digit; a version 1 to 64 of A-Z, a-z, 0-9 and . + -, starting with a letter or digit). " +
+			"The label is kept on control, on the machine: a beat of its runner never removes it (a beat replaces only the labels its runner's -labels gives), and it stays when the runner restarts or the machine signs in again with the same data folder. " +
+			"A job that asks for labels goes to a machine that holds every one, from its runner's -labels or set here; a label is matched as written, so claude@2.1.358 matches only a job asking for exactly that. " +
+			"Each set is recorded as a runner.label_set event with the machine, the label and who set it. Setting a label the machine already holds through the API changes nothing and records nothing, so it is safe to repeat. At most 64 labels are set on one machine. " +
+			"It is at permissions, for an API key and a turn alike. No body is read.",
+		replies: []reply{ok(200, RunnerInfo{}, "The runner, with its labels."), badRequest, fail(404, "No machine by that id."),
+			fail(409, "The machine holds 64 labels set through the API."), storeFailed},
+		serve: (*API).setMachineLabel},
+	{method: "DELETE", path: "/api/v0/runners/{id}/labels/{label}", op: "removeMachineLabel", level: policy.Permissions, in: inNone,
+		idDoc:   "A machine's id (con_ and 16 hex digits), as id in GET /api/v0/runners names it. Any other shape gets 404, a runner's sign-in id (run_...) of a build before 0.7.1 among them.",
+		tag:     "Machines",
+		summary: "Remove a machine label",
+		doc: "Remove a label set on the machine through the API (PUT /api/v0/runners/{id}/labels/{label}), as when what it names was uninstalled. It is recorded as a runner.label_removed event with the machine, the label and who removed it. " +
+			"A label its runner's -labels gives is the runner's own: it cannot be removed here, and the 404 says so; change -labels on the machine. It is at permissions, for an API key and a turn alike. No body is read.",
+		replies: []reply{ok(200, RunnerInfo{}, "The runner, with its labels."), badRequest,
+			fail(404, "No machine by that id, or no such label set on it through the API."), storeFailed},
+		serve: (*API).removeMachineLabel},
 	{method: "GET", path: "/api/v0/folders", op: "listFolders", level: policy.Read, in: inNone,
 		tag:     "Machines",
 		summary: "List folders",
@@ -857,7 +878,7 @@ var routes = slices.Concat([]route{
 			"turn.asked, turn.taken, turn.ended, on.registered and on.removed belong to no session, so one session's stream leaves them out: job_session names theirs. " +
 			"With them a client follows GET /api/v0/turns and GET /api/v0/ons without polling either. " +
 			"An event of a session is sent to a caller whose policy lets it read that session. One of no session is sent to a caller that may read what it holds: a key's to one that may read the key, a turn's to one that may read its session, a setting's, a secret's or a machine's to one that may list them. The rest is left out, with no notice. " + byDoc + "A key's lines hold on its open streams from the next event; a stream whose key has ended closes. " +
-			"So it follows GET /api/v0/runners with runner.asked, runner.declined, runner.enrolled, runner.gone, runner.back, runner.reported and runner.removed, which belong to no session either.\n\n" + streamDoc,
+			"So it follows GET /api/v0/runners with runner.asked, runner.declined, runner.enrolled, runner.gone, runner.back, runner.reported, runner.removed, runner.label_set and runner.label_removed, which belong to no session either.\n\n" + streamDoc,
 		query: []param{qStore, qAfter,
 			{name: "session", doc: "Only this session's events, plus the drops that name it. Sent twice, empty or not a session id, it is refused (400), whoever asks."}},
 		replies: []reply{streamReply("The stream.", eventsExample), badRequest, mismatch, tooMany,
@@ -978,6 +999,16 @@ func (rt *route) match(p string) (id string, vals map[string]string, ok bool) {
 				vals = map[string]string{}
 			}
 			vals["path"] = got[i]
+		case w == "{label}":
+			// A machine's label: its handler checks the shape, and says what
+			// it must be (runners.go).
+			if got[i] == "" || len(got[i]) > 129 {
+				return "", nil, false
+			}
+			if vals == nil {
+				vals = map[string]string{}
+			}
+			vals["label"] = got[i]
 		case w == "{call}" || w == "{n}" || w == "{message}" || w == "{signin}":
 			if (w != "{n}" && !sessionID.MatchString(got[i])) || (w == "{n}" && !pieceNumber.MatchString(got[i])) {
 				return "", nil, false

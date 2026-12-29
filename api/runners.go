@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/staysup/agentbus/harness"
@@ -43,7 +44,8 @@ type RunnerInfo struct {
 	Capacity    int             `json:"capacity" doc:"Its machine's turns at once: the most delegated turns it runs at once. The value set on its row (PUT /api/v0/runners/{id}/turns-at-once), or when nobody set one, the default its runner reported (inventory.turns). Turns the person sends are not counted."`
 	CapacitySet bool            `json:"capacity_set" doc:"True when capacity is a value set on its row, by the person or carried over from a setting made before 0.6.11; false when it is the machine's default."`
 	Delegated   RunnerDelegated `json:"delegated" doc:"Its delegated turns (turns agents started): how many it may run at once, and how many it runs now."`
-	Labels      []string        `json:"labels" doc:"The labels it enrolled with. Empty when none."`
+	Labels      []string        `json:"labels" doc:"Every label a job's labels are matched against, sorted: those its runner gives (its -labels, which each of its beats replaces) and those set on the machine through the API (labels_set). A label is a name, or a name@version such as claude@2.1.358, matched as written. Empty when none."`
+	LabelsSet   []string        `json:"labels_set" doc:"The labels set on the machine through the API (PUT /api/v0/runners/{id}/labels/{label}), sorted: a beat of its runner never changes them, and they stay when the runner restarts or the machine signs in again. Who set each is on its runner.label_set event. Empty when none."`
 	OS          string          `json:"os,omitempty" doc:"Its operating system, as Go names it, such as linux or darwin. Absent before its first report."`
 	Arch        string          `json:"arch,omitempty" doc:"Its processor, as Go names it, such as amd64 or arm64. Absent before its first report."`
 	// Harnesses: the runner's last probe of each harness.
@@ -258,8 +260,10 @@ func (a *API) runnerReports(r *http.Request) ([]RunnerInfo, Delegated, error) {
 // queue.RunnerFresh of now.
 func runnerInfo(rn queue.Runner, now time.Time) RunnerInfo {
 	v := RunnerInfo{ID: rn.MachineID(), Machine: rn.MachineID(), Name: rn.Name, Role: "runner", Online: now.Sub(rn.Seen) <= queue.RunnerFresh,
-		LastSeen: rn.Seen.UTC(), Enrolled: rn.Created.UTC(), Capacity: rn.Capacity, CapacitySet: rn.CapacitySet, Labels: rn.Labels, Harnesses: []RunnerProbe{},
+		LastSeen: rn.Seen.UTC(), Enrolled: rn.Created.UTC(), Capacity: rn.Capacity, CapacitySet: rn.CapacitySet, Harnesses: []RunnerProbe{},
 		Folders: rn.FolderRows(now), Generation: rn.Generation, Traits: rn.Traits(now), OlderProtocol: rn.Protocol}
+	v.LabelsSet = append([]string{}, rn.SetLabels...)
+	v.Labels = slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(rn.Labels), rn.SetLabels...))))
 	if v.Labels == nil {
 		v.Labels = []string{}
 	}
@@ -448,3 +452,58 @@ func (a *API) setTurnsAtOnce(w http.ResponseWriter, r *http.Request, id string) 
 
 // turnsAtOnceBody is the refusal of a body PUT /api/v0/runners/{id}/turns-at-once cannot take.
 const turnsAtOnceBody = "the body must be one JSON object with turns_at_once, a whole number from 1 to 64, or null for the machine's default"
+
+// PUT /api/v0/runners/{id}/labels/{label}
+func (a *API) setMachineLabel(w http.ResponseWriter, r *http.Request, id string) {
+	a.changeMachineLabel(w, r, id, false)
+}
+
+// DELETE /api/v0/runners/{id}/labels/{label}
+func (a *API) removeMachineLabel(w http.ResponseWriter, r *http.Request, id string) {
+	a.changeMachineLabel(w, r, id, true)
+}
+
+// changeMachineLabel sets the path's label on machine id, or removes it.
+func (a *API) changeMachineLabel(w http.ResponseWriter, r *http.Request, id string, remove bool) {
+	if !noBody(w, r) {
+		return
+	}
+	label := r.PathValue("label")
+	if a.cfg.Queue == nil {
+		writeError(w, http.StatusNotFound, "this service keeps no job queue")
+		return
+	}
+	set := a.cfg.Queue.SetLabelBy
+	if remove {
+		set = a.cfg.Queue.RemoveLabelBy
+	}
+	rn, err := set(queue.DefaultTeam, id, label, askedBy(r), actorOf(r))
+	switch {
+	case a.writeKeyEnded(w, r, err):
+	case errors.Is(err, queue.ErrNotFound):
+		writeError(w, http.StatusNotFound, "no machine by that id")
+	case errors.Is(err, queue.ErrLabelNotSet):
+		a.labelNotSet(w, id, label)
+	case errors.Is(err, queue.ErrTooManyLabels):
+		writeError(w, http.StatusConflict, "the machine holds 64 labels set through the API: remove one first")
+	case errors.Is(err, queue.ErrBadState):
+		writeError(w, http.StatusBadRequest, labelShape)
+	case err != nil:
+		a.internal(w)
+	default:
+		writeJSON(w, http.StatusOK, runnerInfo(rn, a.cfg.Now()))
+	}
+}
+
+// labelNotSet refuses the removal of a label not set on machine id through
+// the API, and says so when its runner's -labels gives it.
+func (a *API) labelNotSet(w http.ResponseWriter, id, label string) {
+	if rn, err := a.cfg.Queue.Machine(queue.DefaultTeam, id); err == nil && slices.Contains(rn.Labels, label) {
+		writeError(w, http.StatusNotFound, "that label comes from the runner's -labels on the machine, not the API: change -labels there")
+		return
+	}
+	writeError(w, http.StatusNotFound, "no label of that name is set on the machine through the API")
+}
+
+// labelShape is the refusal of a label of another shape.
+const labelShape = "a label is a name, 1 to 64 of A-Z, a-z, 0-9 and . _ : -, starting with a letter or digit, optionally followed by @ and a version, 1 to 64 of A-Z, a-z, 0-9 and . + -, such as claude@2.1.358"
