@@ -8,14 +8,12 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/event"
-	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/policy"
@@ -84,19 +82,14 @@ const (
 )
 
 // saved is ag as c reads it. found is onRunners, one for a whole list.
-func (a *API) saved(c *caller, ag agents.Agent, found func() (map[string]bool, error)) SavedAgent {
+func (a *API) saved(c *caller, ag agents.Agent, found func() (machinesNow, error)) SavedAgent {
 	var p packages.Package
 	if ag.From != nil {
 		p, _ = a.cfg.Packages.Get(packages.KindAgent, ag.From.Package)
 	}
 	if p.Needs != nil {
-		// A harness its turns do not run on, since a person changed it or the
-		// package lists each it can take, is not a need of this agent.
 		n := *p.Needs
-		n.Runner = slices.DeleteFunc(slices.Clone(n.Runner), func(r packages.RunnerNeed) bool {
-			_, isHarness := harness.Get(r.Name)
-			return isHarness && r.Name != ag.Harness
-		})
+		n.Runner = queue.NeedsOf(n.Runner, ag.Harness)
 		p.Needs = &n
 	}
 	_, why := a.needsNow(c, p, nil, found)

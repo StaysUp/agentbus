@@ -241,3 +241,79 @@ func TestAnAgentShowsItsPackagesNeeds(t *testing.T) {
 		t.Errorf("from no package: %+v", a)
 	}
 }
+
+// machineWith registers a runner in q on a machine that runs goos, and reports
+// each of clis: "claude 2.1.353", or "claude" for one that gave no version.
+func machineWith(t *testing.T, q *queue.Queue, name, machine, goos string, clis ...string) queue.Runner {
+	t.Helper()
+	c := &queue.Capabilities{Machine: machine, OS: goos, Scratch: true}
+	for _, s := range clis {
+		n, v, _ := strings.Cut(s, " ")
+		c.CLIs = append(c.CLIs, harness.Report{Name: n, Installed: true, Version: v, Login: harness.LoginUnknown})
+	}
+	r, err := q.RegisterRunner(queue.DefaultTeam, name, nil, queue.HashToken("tok-"+name), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// A need is met by the system a machine runs and by any version known of a
+// name, the runner's or a label's. runner_why says what no one machine has,
+// also while each need is met on a machine of its own, and names none.
+func TestARunnerNeedIsMetByWhatAMachineIs(t *testing.T) {
+	t.Parallel()
+	const mac, box = "con_00000000000000aa", "con_00000000000000bb"
+	e := newJobsEnv(t)
+	withAgents(t, e)
+	servePackage(t, e, "1", `{"runner":[{"os":"linux","how":"Use a Linux machine."},{"name":"claude","version":">=2.1.358","how":"Update it.","short":"Update Claude Code",
+		"platforms":{"linux":{"short":"Run the install script"}}}]}`)
+	now := func(linux, claude bool, why string) {
+		t.Helper()
+		l, raw := packagesAs(t, e, token)
+		n := needsIn(t, l, "test_role")
+		if n.Runner[0].Met != linux || n.Runner[1].Met != claude || n.RunnerWhy != why {
+			t.Errorf("met %v %v, %q\nwant %v %v, %q", n.Runner[0].Met, n.Runner[1].Met, n.RunnerWhy, linux, claude, why)
+		}
+		if strings.Contains(raw, "tests-mac") || strings.Contains(raw, "tests-box") {
+			t.Errorf("the list names a machine: %s", raw)
+		}
+	}
+	const get = " Run the install script on a Linux machine."
+	now(false, false, "No connected machine has Linux and claude >=2.1.358."+get)
+	machineWith(t, e.q, "tests-mac", mac, "darwin", "claude 2.1.353")
+	now(false, false, "No connected machine has Linux and claude >=2.1.358."+get)
+	if _, err := e.q.SetLabelBy(queue.DefaultTeam, mac, "claude@2.1.400", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	now(false, true, "No connected machine has Linux. Connect a Linux machine.")
+	machineWith(t, e.q, "tests-box", box, "linux", "claude 2.1.353")
+	now(true, true, "No connected machine has Linux and claude >=2.1.358."+get)
+	ag := saveAgent(t, e, "POST", "/api/v0/agents", `{"from":{"package":"test_role"}}`)
+	if want := "no connected machine has all of Linux and claude >=2.1.358; one machine must"; ag.Ready || ag.Why != want {
+		t.Errorf("the agent: ready %v, %q, want %q", ag.Ready, ag.Why, want)
+	}
+	if _, err := e.q.SetLabelBy(queue.DefaultTeam, box, "claude@2.1.358", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	now(true, true, "")
+}
+
+// The how of a machine's own system is the one an agent reads.
+func TestAnUnmetNeedSaysHowOnItsSystem(t *testing.T) {
+	t.Parallel()
+	e := newJobsEnv(t)
+	withAgents(t, e)
+	servePackage(t, e, "1", `{"runner":[{"name":"claude","version":">=3","how":"Run the script.","platforms":{"darwin":{"how":"Run brew."}}}]}`)
+	why := func(want string) {
+		t.Helper()
+		if ag := saveAgent(t, e, "POST", "/api/v0/agents", `{"from":{"package":"test_role"},"name":"`+fmt.Sprintf("Role %d", len(e.api.cfg.Agents.List()))+`"}`); ag.Why != want {
+			t.Errorf("%q, want %q", ag.Why, want)
+		}
+	}
+	why("no connected machine has claude >=3. Run the script.")
+	machineWith(t, e.q, "mac", "con_00000000000000aa", "darwin", "claude 2")
+	why("no connected machine has claude >=3. Run brew.")
+	machineWith(t, e.q, "box", "con_00000000000000bb", "linux", "claude 2")
+	why("no connected machine has claude >=3. Run the script.")
+}

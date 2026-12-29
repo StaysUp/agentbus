@@ -7,9 +7,14 @@ package api
 
 import (
 	"errors"
+	"slices"
+	"strings"
 	"sync"
+	"time"
 
+	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/integration"
+	"github.com/staysup/agentbus/needs"
 	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
@@ -18,7 +23,9 @@ import (
 // PackageNeeds is what a package needs, each with whether it is met now.
 type PackageNeeds struct {
 	Secret *SecretNeedNow  `json:"secret,omitempty" doc:"For an integration whose service takes a secret: how to get it. The secret is integration/<package>. Absent: the service takes none."`
-	Runner []RunnerNeedNow `json:"runner,omitempty" doc:"What a runner's machine must have. AgentBus never installs it."`
+	Runner []RunnerNeedNow `json:"runner,omitempty" doc:"What a runner's machine must have, all of it on one machine. AgentBus never installs it."`
+	// RunnerWhy names no machine: whoever may read the packages reads it.
+	RunnerWhy string `json:"runner_why,omitempty" doc:"When no machine seen in the last minute has all of runner: what is missing and how to get it, in a sentence of at most 300 bytes for a person. It can say so while each need alone is met, each on another machine. Absent when one machine has it all, and for an agent package that lets you choose the harness."`
 	Policy *policy.Spec    `json:"policy,omitempty" doc:"For an agent: the policy lines its role needs, whole, so you see what an agent made from it may do before you make one. Absent: the agent keeps every line of the key that makes it."`
 }
 
@@ -32,18 +39,15 @@ type SecretNeedNow struct {
 
 // RunnerNeedNow is one runner need of a package as it stands.
 type RunnerNeedNow struct {
-	Name  string `json:"name" doc:"What it is: a harness, such as codex, or another name, such as browseros."`
-	How   string `json:"how" doc:"How a person installs it, in the package's own words."`
-	Short string `json:"short,omitempty" doc:"What the person does, in a few words, such as Install Codex: a screen shows it in place of how. Plain text, at most 80 characters. Absent: the package has none."`
-	URL   string `json:"url,omitempty" doc:"The page where the person does it, https, in plain ASCII, at most 512 bytes, with no name or password in it. Absent: the package names none."`
-	Met   bool   `json:"met" doc:"A runner seen in the last minute reports it. Runners report harnesses only, so any other name is not met."`
+	needs.RunnerNeed
+	Met bool `json:"met" doc:"A machine seen in the last minute has it: its runner found it or runs that system, or a label on the machine names it, with a version in the range when the need has one. Any version known counts, the runner's or a label's. Each need by itself: runner_why says when no one machine has them all."`
 }
 
 // needsNow is what p needs, as c may see it, and why it is not ready: the first
 // need that is not met, with the package's own how, or "" when all are. rec is
 // the integration kept of an integration package, or nil. why may tell whether
 // a secret is set, so who shows it checks seesSecrets. found is onRunners.
-func (a *API) needsNow(c *caller, p packages.Package, rec *integration.Record, found func() (map[string]bool, error)) (now *PackageNeeds, why string) {
+func (a *API) needsNow(c *caller, p packages.Package, rec *integration.Record, found func() (machinesNow, error)) (now *PackageNeeds, why string) {
 	n := p.Needs
 	if n == nil {
 		n = &packages.Needs{}
@@ -64,15 +68,24 @@ func (a *API) needsNow(c *caller, p packages.Package, rec *integration.Record, f
 			now.Secret.Met = shown(rec != nil && why == "")
 		}
 	}
-	for _, r := range n.Runner {
-		have, err := found()
-		now.Runner = append(now.Runner, RunnerNeedNow{Name: r.Name, How: r.How, Short: r.Short, URL: r.URL, Met: have[r.Name]})
-		switch {
-		case why != "" || have[r.Name]:
+	if len(n.Runner) > 0 {
+		on, err := found()
+		met := func(list ...needs.RunnerNeed) bool { return on.place(list).Run }
+		for _, r := range n.Runner {
+			now.Runner = append(now.Runner, RunnerNeedNow{RunnerNeed: r, Met: met(r)})
+		}
+		all := on.place(n.Runner)
+		if err == nil && !all.Run && !choosesHarness(p) {
+			now.RunnerWhy = all.NoneWhy("connected machine", "")
+		}
+		switch first := slices.IndexFunc(n.Runner, func(r needs.RunnerNeed) bool { return !met(r) }); {
+		case why != "" || all.Run:
 		case err != nil:
-			why = "the runners' reports could not be read, so whether one has " + r.Name + " is not known; try again"
+			why = "the runners' reports could not be read, so whether one has " + n.Runner[0].What() + " is not known; try again"
+		case first < 0:
+			why = "no connected machine has all of " + needs.What(n.Runner) + "; one machine must"
 		default:
-			why = "no connected runner reports " + r.Name + ". " + r.How
+			why = on.lacks(n.Runner[first])
 		}
 	}
 	if p.Needs == nil {
@@ -81,30 +94,62 @@ func (a *API) needsNow(c *caller, p packages.Package, rec *integration.Record, f
 	return now, why
 }
 
-// onRunners reads the harnesses that the runners seen within queue.RunnerFresh
-// reported as installed: once, when first asked for, and it waits for no
-// report.
-func (a *API) onRunners() func() (map[string]bool, error) {
-	return sync.OnceValues(func() (map[string]bool, error) {
+// choosesHarness says an agent made from p runs on the harness its maker picks,
+// so which of the harnesses p lists it needs is not known yet.
+func choosesHarness(p packages.Package) bool {
+	name, _ := p.Spec["harness"].(string)
+	return strings.Contains(name, "$inputs")
+}
+
+// machinesNow are the runners seen within queue.RunnerFresh of now.
+type machinesNow struct {
+	rows []queue.Runner
+	now  time.Time
+}
+
+func (m machinesNow) place(list []needs.RunnerNeed) queue.Placement {
+	return queue.PlaceTurn(list, "", m.rows, m.now)
+}
+
+// lacks says that no machine of m has n, and how to get it, in the package's own
+// words: those for the one system m's machines run, when they run one.
+func (m machinesNow) lacks(n needs.RunnerNeed) string {
+	goos := ""
+	for i, r := range m.rows {
+		if r.Caps == nil || i > 0 && r.Caps.OS != goos {
+			goos = ""
+			break
+		}
+		goos = r.Caps.OS
+	}
+	why := "no connected runner reports " + n.Name
+	switch {
+	case n.OS != "":
+		why = "no connected machine runs " + n.What()
+	case n.Version != "":
+		why = "no connected machine has " + n.What()
+	}
+	how := n.On(goos).How
+	if h, ok := harness.Get(n.Name); ok && how == "" {
+		how = "Install " + h.Info().InstallHint()
+	}
+	if how != "" {
+		why += ". " + how
+	}
+	return why
+}
+
+// onRunners reads the runners seen within queue.RunnerFresh: once, when first
+// asked for, and it waits for no report.
+func (a *API) onRunners() func() (machinesNow, error) {
+	return sync.OnceValues(func() (machinesNow, error) {
+		m := machinesNow{now: a.cfg.Now()}
 		if a.cfg.Queue == nil {
-			return nil, nil
+			return m, nil
 		}
 		all, err := a.cfg.Queue.Runners(queue.DefaultTeam)
-		if err != nil {
-			return nil, err
-		}
-		have := map[string]bool{}
-		for _, rn := range all {
-			if rn.Caps == nil || a.cfg.Now().Sub(rn.Seen) > queue.RunnerFresh {
-				continue
-			}
-			for _, row := range rn.Caps.CLIs {
-				if row.Installed {
-					have[row.Name] = true
-				}
-			}
-		}
-		return have, nil
+		m.rows = queue.Connected(all, m.now)
+		return m, err
 	})
 }
 
