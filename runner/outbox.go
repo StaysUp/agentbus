@@ -102,10 +102,11 @@ type outboxEntry struct {
 	// Owed are the calls of a turn on its tool's own login whose bodies
 	// control does not hold yet (bodies.go): exchanges, nothing of a body.
 	Owed []string `json:"owed,omitempty"`
-}
-
-func (r *Runner) outboxPath(attemptID string) string {
-	return filepath.Join(r.cfg.Outbox, attemptID+".json")
+	// Took is when control last took all of the attempt's record that was
+	// recorded then, while a call of it was still being recorded: a
+	// session's next turn on another runner process waits for no more than
+	// that (awaitHeld).
+	Took time.Time `json:"took,omitzero"`
 }
 
 // outboxOn says the attempt's record goes through the outbox.
@@ -152,20 +153,21 @@ func (r *Runner) saveOutbox(at *attempt, session string, after int64) bool {
 		at.outSession = session
 	}
 	e := outboxEntry{Job: at.job.ID, Turn: at.job.Turn, Session: at.outSession, Attempt: at.a.ID, Number: at.a.Number,
-		OwnLogin: at.a.OwnLogin, After: after, Opened: at.outOpened, Fives: at.fives}
+		OwnLogin: at.a.OwnLogin, After: after, Opened: at.outOpened, Fives: at.fives, Took: at.outTook}
 	at.mu.Unlock()
 	e.Owed = at.owedList()
 	if !on || e.Session == "" {
 		return true
 	}
 	b, err := json.Marshal(e)
+	pl := at.place()
 	if err == nil {
-		err = os.MkdirAll(r.cfg.Outbox, 0o700)
+		err = os.MkdirAll(pl.outbox, 0o700)
 	}
 	if err == nil {
-		tmp := r.outboxPath(e.Attempt) + ".tmp"
+		tmp := pl.outboxPath(e.Attempt) + ".tmp"
 		if err = os.WriteFile(tmp, b, 0o600); err == nil {
-			err = os.Rename(tmp, r.outboxPath(e.Attempt))
+			err = os.Rename(tmp, pl.outboxPath(e.Attempt))
 		}
 	}
 	if err != nil {
@@ -324,23 +326,32 @@ func (r *Runner) drainOne(ctx context.Context, at *attempt, session string, own,
 	switch {
 	case refused:
 		r.cfg.Logf("job %s: control refused the turn's record; it leaves the outbox", at.job.ID)
-		r.dropOutbox(at.a.ID)
+		r.dropOutbox(at)
 	case took && settled:
-		r.dropOutbox(at.a.ID)
+		r.dropOutbox(at)
 		// Control holds the turn: this store's copy of it goes, once
 		// control says it lacks nothing of it.
-		r.removeHeld(ctx, session, at.job.Turn)
+		r.removeHeldIn(ctx, at.place().store, session, at.job.Turn)
+	case took:
+		// A call still being recorded keeps the entry: it says control
+		// took all there was (Took), for a session's next turn elsewhere.
+		at.fwdMu.Lock()
+		at.mu.Lock()
+		at.outTook = time.Now().UTC()
+		at.mu.Unlock()
+		r.saveOutbox(at, session, at.sent.after)
+		at.fwdMu.Unlock()
 	case !own:
 		// Another turn's wait: the drain decides the rest at its pace.
 	case fives >= recordTries:
 		r.cfg.Logf("job %s: control failed the turn's record %d times; it leaves the outbox, and its events stay in this runner's store", at.job.ID, fives)
-		r.dropOutbox(at.a.ID)
+		r.dropOutbox(at)
 	case ctx.Err() != nil:
 		// A runner that leaves decides nothing about what it did not send.
 	case aged:
 		r.cfg.Logf("job %s: control still lacks the turn's record %s after it entered the outbox; it leaves the outbox, and its events stay in this runner's store",
 			at.job.ID, OutboxMaxAge)
-		r.dropOutbox(at.a.ID)
+		r.dropOutbox(at)
 	case fived:
 		// The count is kept, so a runner that starts next goes on from it.
 		at.fwdMu.Lock()
@@ -350,9 +361,9 @@ func (r *Runner) drainOne(ctx context.Context, at *attempt, session string, own,
 	return took, v
 }
 
-func (r *Runner) dropOutbox(attemptID string) {
-	if r.cfg.Outbox != "" {
-		_ = os.Remove(r.outboxPath(attemptID))
+func (r *Runner) dropOutbox(at *attempt) {
+	if pl := at.place(); pl.outbox != "" {
+		_ = os.Remove(pl.outboxPath(at.a.ID))
 	}
 }
 
@@ -373,7 +384,7 @@ func (r *Runner) sendOutbox(ctx context.Context, wg *sync.WaitGroup) {
 		defer wg.Done()
 		defer stop()
 		for {
-			r.drainOutbox(ctx)
+			r.drainAll(ctx)
 			select {
 			case <-ctx.Done():
 				return
@@ -383,12 +394,27 @@ func (r *Runner) sendOutbox(ctx context.Context, wg *sync.WaitGroup) {
 	}()
 }
 
-// drainOutbox is one pass of sendOutbox. An entry no work of this runner
+// drainAll is one pass of sendOutbox: the runner's own outbox, then what a
+// runner process left in a slot of its own (places.go).
+func (r *Runner) drainAll(ctx context.Context) {
+	r.drainOutbox(ctx)
+	r.adopt()
+	for _, p := range r.adoptedPlaces() {
+		r.drainPlace(ctx, p)
+		p.leave()
+		r.release(p)
+	}
+}
+
+// drainOutbox is one pass of sendOutbox over the runner's own outbox, and
+// drainPlace over the outbox of place pl. An entry no work of this runner
 // holds and no kept end covers is done here: a runner before this one
-// stopped (mid-turn, or before the turn's calls settled), or this one's
-// work ended while a call of it was still being recorded.
-func (r *Runner) drainOutbox(ctx context.Context) {
-	entries, _ := os.ReadDir(r.cfg.Outbox)
+// stopped (mid-turn, or before the turn's calls settled), or this one's work
+// ended while a call of it was still being recorded.
+func (r *Runner) drainOutbox(ctx context.Context) { r.drainPlace(ctx, r.own()) }
+
+func (r *Runner) drainPlace(ctx context.Context, pl *place) {
+	entries, _ := os.ReadDir(pl.outbox)
 	for _, d := range entries {
 		// Retire is read here, in the sender's own goroutine, not only
 		// through ctx: ctx is cancelled by a second goroutine, which may not
@@ -407,7 +433,7 @@ func (r *Runner) drainOutbox(ctx context.Context) {
 		if r.working(id) {
 			continue
 		}
-		if _, err := os.Stat(r.keptPath(id)); r.cfg.Finishes != "" && err == nil {
+		if _, err := os.Stat(pl.keptPath(id)); pl.finishes != "" && err == nil {
 			continue
 		}
 		// An entry a turn's flush works now is the flush's: the drain
@@ -416,8 +442,8 @@ func (r *Runner) drainOutbox(ctx context.Context) {
 		if !oe.mu.TryLock() {
 			continue
 		}
-		if e, ok := r.readEntry(d); ok && !oe.paced() {
-			at := r.entryAttempt(e)
+		if e, ok := r.readEntry(pl, d); ok && !oe.paced() {
+			at := r.entryAttempt(pl, e)
 			took, v := r.drainOne(ctx, at, e.Session, true, time.Since(e.Opened) > OutboxMaxAge)
 			at.mu.Lock()
 			noRoom := at.noRoom
@@ -429,12 +455,11 @@ func (r *Runner) drainOutbox(ctx context.Context) {
 	r.reclaim()
 }
 
-// readEntry reads the outbox entry of d, saying whether it could.
-func (r *Runner) readEntry(d os.DirEntry) (outboxEntry, bool) {
-	id, _ := strings.CutSuffix(d.Name(), ".json")
-	b, err := os.ReadFile(r.outboxPath(id))
-	var e outboxEntry
-	if err != nil || json.Unmarshal(b, &e) != nil || e.Attempt != id {
+// readEntry reads the outbox entry of d in place pl, saying whether it
+// could.
+func (r *Runner) readEntry(pl *place, d os.DirEntry) (outboxEntry, bool) {
+	e, ok := readEntryFile(filepath.Join(pl.outbox, d.Name()))
+	if !ok {
 		r.cfg.Logf("outbox.unreadable file=%s", d.Name())
 		return e, false
 	}
@@ -448,11 +473,11 @@ func (r *Runner) readEntry(d os.DirEntry) (outboxEntry, bool) {
 	return e, true
 }
 
-// entryAttempt is the attempt an entry names, as the drain sends it: no
-// work of this runner holds it.
-func (r *Runner) entryAttempt(e outboxEntry) *attempt {
-	at := &attempt{r: r, job: queue.Job{ID: e.Job, Kind: queue.KindTurn, Turn: e.Turn, Session: e.Session},
-		session: e.Session, outbox: true, outSession: e.Session, outOpened: e.Opened, fives: e.Fives,
+// entryAttempt is the attempt an entry of place pl names, as the drain sends
+// it: no work of this runner holds it.
+func (r *Runner) entryAttempt(pl *place, e outboxEntry) *attempt {
+	at := &attempt{r: r, pl: pl, job: queue.Job{ID: e.Job, Kind: queue.KindTurn, Turn: e.Turn, Session: e.Session},
+		session: e.Session, outbox: true, outSession: e.Session, outOpened: e.Opened, fives: e.Fives, outTook: e.Took,
 		cancel: make(chan struct{}), stale: make(chan struct{})}
 	at.a.ID, at.a.Number, at.a.OwnLogin = e.Attempt, e.Number, e.OwnLogin
 	at.sent.after = e.After
@@ -475,22 +500,69 @@ func (r *Runner) entryAttempt(e outboxEntry) *attempt {
 // meanwhile ends as its stop asks (the caller's setupStopped). Its passes
 // are not the outbox's own (drainOne): however its wait ends, an entry
 // control did not take stays for the drain, with the count it had.
+//
+// The session's earlier turn may have run in another runner process of this
+// machine, which keeps its entry in a slot of its own (places.go): an entry
+// in a slot that process still holds is waited for until it has sent it
+// (awaitHeld), and one in a slot no process holds is sent from here.
 func (r *Runner) flushSession(ctx context.Context, session string, self *attempt) bool {
 	if r.cfg.Outbox == "" || session == "" {
 		return true
 	}
-	entries, err := os.ReadDir(r.cfg.Outbox)
+	since := time.Now()
+	r.adopt()
+	for _, s := range r.otherSlots() {
+		if r.isAdopted(s) || !s.held() {
+			continue
+		}
+		switch r.awaitHeld(ctx, s, session, since, self) {
+		case awaitHeard:
+		case awaitUnreached, awaitUnusable:
+			r.cfg.Logf("outbox.flush_unreached job=%s session=%s slot=%d", self.job.ID, session, s.N)
+			return false
+		default:
+			return false // stopped: the caller ends the turn as the stop asks
+		}
+	}
+	r.adopt() // a slot that came free while it was waited for
+	all, ok := r.flushIn(ctx, r.own(), session, self)
+	for _, p := range r.adoptedPlaces() {
+		if ok {
+			var took bool
+			took, ok = r.flushIn(ctx, p, session, self)
+			all = all && took
+		}
+		p.leave()
+	}
+	return all && ok
+}
+
+// isAdopted says this runner adopted slot s.
+func (r *Runner) isAdopted(s Slot) bool {
+	r.placesMu.Lock()
+	defer r.placesMu.Unlock()
+	_, ok := r.adopted[s.Dir]
+	return ok
+}
+
+// flushIn is flushSession over the outbox of place pl: whether control took
+// every entry of session there, and false for ok once a stop ended the wait.
+func (r *Runner) flushIn(ctx context.Context, pl *place, session string, self *attempt) (all, ok bool) {
+	if pl.outbox == "" {
+		return true, true
+	}
+	entries, err := os.ReadDir(pl.outbox)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		// What it holds of the session cannot be known.
-		return false
+		return false, true
 	}
-	all := true
+	all = true
 	for _, d := range entries {
 		id, ok := strings.CutSuffix(d.Name(), ".json")
 		if !ok || id == self.a.ID {
 			continue
 		}
-		e, ok := r.readEntry(d)
+		e, ok := r.readEntry(pl, d)
 		if !ok || e.Session != session {
 			// An entry that cannot be read names no session: it holds
 			// nothing a turn could be read from.
@@ -505,17 +577,17 @@ func (r *Runner) flushSession(ctx context.Context, session string, self *attempt
 			defer l.Unlock()
 			at := r.liveAttempt(id)
 			if at == nil {
-				if _, err := os.Stat(r.outboxPath(id)); errors.Is(err, fs.ErrNotExist) {
+				if _, err := os.Stat(pl.outboxPath(id)); errors.Is(err, fs.ErrNotExist) {
 					// Gone: control holds it, or the drain gave it up on
 					// control's own answer. Nothing more of it to send.
 					took = true
 					return heard
 				}
-				e, ok := r.readEntry(d)
+				e, ok := r.readEntry(pl, d)
 				if !ok {
 					return unusable
 				}
-				at = r.entryAttempt(e)
+				at = r.entryAttempt(pl, e)
 			}
 			var v verdict
 			at.mu.Lock()
@@ -545,10 +617,10 @@ func (r *Runner) flushSession(ctx context.Context, session string, self *attempt
 			r.cfg.Logf("outbox.flush_unreached job=%s session=%s", self.job.ID, session)
 		case awaitHeard, awaitUnusable:
 		default:
-			return false // stopped: the caller ends the turn as the stop asks
+			return false, false // stopped: the caller ends the turn as the stop asks
 		}
 	}
-	return all
+	return all, true
 }
 
 // FlushFailed is why a turn did not start when control did not take what

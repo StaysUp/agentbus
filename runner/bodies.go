@@ -79,7 +79,7 @@ func (at *attempt) owe(recs []store.Record) {
 // manifest), so no entry grows with the body. A body naming a piece control
 // refused is given up: its events still go, and the runner logs it.
 func (at *attempt) attach(b *jobs.RecordBatch, size int) int {
-	st := at.r.cfg.Store
+	st := at.place().store
 	at.sent.init()
 	// sending is the next part of each piece after this batch's parts, so
 	// a piece two bodies share goes once.

@@ -131,6 +131,11 @@ type Config struct {
 	// control does not answer its identity check or first report after a
 	// restart (waitDown), since up may be gone.
 	GiveUp <-chan struct{}
+	// Hold is what this process holds of its machine (slot.go): its slot,
+	// and so the machine's other slots, whose leftovers it sends once no
+	// process holds them (places.go). Nil: the runner knows its own record,
+	// outbox and kept ends only.
+	Hold *Hold
 
 	// Storage is the runner's own folder, which it walks and reports by
 	// kind with its disk's free space (storage.go). Nil reports none.
@@ -284,6 +289,16 @@ type Runner struct {
 	// (turnattempts.go). A turn runs one attempt at a time.
 	attemptsMu sync.Mutex
 	attempts   map[string]*attempt
+	// The places this runner sends from (places.go), under placesMu: its
+	// own, and the slots it adopted, by folder. adoptMu keeps one adopt at
+	// a time; sends are the kept ends of adopted slots being sent, and
+	// runContext the context Run works under.
+	placesMu   sync.Mutex
+	ownPlace   *place
+	adopted    map[string]*place
+	adoptMu    sync.Mutex
+	sends      sync.WaitGroup
+	runContext context.Context
 }
 
 // state is what StateFile keeps.
@@ -649,8 +664,13 @@ func (r *Runner) Run(ctx context.Context) {
 	}()
 	// The ends a runner before this one could not send (pending.go), and
 	// what control lacks of every attempt's record (outbox.go).
+	r.placesMu.Lock()
+	r.runContext = ctx
+	r.placesMu.Unlock()
 	r.sendKept(ctx, &wg)
 	r.sendOutbox(ctx, &wg)
+	// The kept ends of the slots it adopts, as the jobs, before it returns.
+	defer r.sends.Wait()
 	for _, lane := range []queue.Lane{queue.LaneInteractive, queue.LaneDelegated} {
 		wg.Add(1)
 		go func() {
@@ -870,6 +890,12 @@ type attempt struct {
 	// FlushNoRoom.
 	noRoom, flushNoRoom bool
 	outOpened           time.Time
+	// outTook is when control last took all of the record there was while
+	// a call of it was still being recorded (outboxEntry.Took).
+	outTook time.Time
+	// pl is the place the attempt is recorded in when it is not its
+	// runner's own: an adopted slot's (places.go). Nil is the runner's own.
+	pl *place
 	// sent is what of the turn's record control holds (record.go).
 	fwdMu sync.Mutex
 	sent  sent

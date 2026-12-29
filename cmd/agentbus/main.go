@@ -1720,7 +1720,7 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 		},
 		Workdir: copiesIn(c.work), Scratch: scratchIn(c.work), Caches: cachesIn(c.work), StateFile: filepath.Join(c.home, runnerState), Settings: s.settings,
 		Forward: true, NoSecrets: c.noSecrets(), StartHold: c.startHold, SetupHold: c.setupHold, ProbeHold: c.probeHold, LimitAfter: c.limitAfter(),
-		Finishes: s.hold.Slot.Finishes(), Outbox: s.hold.Slot.Outbox(),
+		Finishes: s.hold.Slot.Finishes(), Outbox: s.hold.Slot.Outbox(), Hold: s.hold,
 		Settled: func(session, turn string) bool {
 			for _, g := range s.gws {
 				if !g.Settle(session, turn, 0) {

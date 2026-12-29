@@ -96,7 +96,12 @@ type heldReply struct {
 // removes nothing under a control that serves no history (outbox.go), nor
 // of a turn that grew while control was asked.
 func (r *Runner) removeHeld(ctx context.Context, session, turn string) (store.Removed, string) {
-	st := r.cfg.Store
+	return r.removeHeldIn(ctx, r.cfg.Store, session, turn)
+}
+
+// removeHeldIn is removeHeld from the record st: an adopted slot's
+// (places.go), or the runner's own.
+func (r *Runner) removeHeldIn(ctx context.Context, st *store.Store, session, turn string) (store.Removed, string) {
 	if st == nil || turn == "" || session == "" || !r.controlServesHistory() {
 		return store.Removed{}, r.kept(session, turn, keptNoHistory)
 	}
@@ -233,7 +238,7 @@ func (r *Runner) waitingTurns() map[store.TurnRef]string {
 			if !strings.HasSuffix(d.Name(), ".json") {
 				continue
 			}
-			if e, ok := r.readEntry(d); ok {
+			if e, ok := r.readEntry(r.own(), d); ok {
 				out[store.TurnRef{Session: e.Session, Turn: e.Turn}] = keptOutbox
 			}
 		}
