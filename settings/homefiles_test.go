@@ -13,3 +13,12 @@ func TestUsualHomeFilesLeaveOutAWSCredentialsAndGH(t *testing.T) {
 		}
 	}
 }
+
+func TestSignInFileNamesUnifiedAgyLogin(t *testing.T) {
+	const f = ".gemini/antigravity-cli/antigravity-oauth-token-unified"
+	for _, p := range []string{"~/" + f, f} {
+		if what := SignInFile(p); what != "agy's sign-in" {
+			t.Errorf("SignInFile(%q) = %q, want agy's sign-in", p, what)
+		}
+	}
+}

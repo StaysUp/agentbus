@@ -239,10 +239,19 @@ func CopyGrantsOutside(home, record, userHome string, grants []string, signIn fu
 
 	// The runner's earlier files that no grant names any more go.
 	for rel := range old {
-		if !seen[rel] {
-			if err := root.Remove(rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return &Error{Why: "an earlier home_files entry could not be removed from the session's home"}
+		if seen[rel] {
+			continue
+		}
+		// A vendor sign-in link the runner made (linkHome) is not an
+		// earlier copy: leave it in place even when an older grant recorded
+		// the path.
+		if signIn(rel) != "" {
+			if info, err := root.Lstat(rel); err == nil && info.Mode()&os.ModeSymlink != 0 {
+				continue
 			}
+		}
+		if err := root.Remove(rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return &Error{Why: "an earlier home_files entry could not be removed from the session's home"}
 		}
 	}
 	var wrote []string

@@ -238,7 +238,8 @@ func TestCopyGrantsFilesOnly(t *testing.T) {
 // same paths.
 func signIns(rel string) string {
 	return map[string]string{".claude/.credentials.json": "Claude Code's sign-in", ".claude/.claude.json": "Claude Code's account file",
-		".codex/auth.json": "codex's sign-in", ".gemini/antigravity-cli/antigravity-oauth-token": "agy's sign-in"}[filepath.Clean(rel)]
+		".codex/auth.json": "codex's sign-in", ".gemini/antigravity-cli/antigravity-oauth-token": "agy's sign-in",
+		".gemini/antigravity-cli/antigravity-oauth-token-unified": "agy's sign-in"}[filepath.Clean(rel)]
 }
 
 // age sets p's time to d ago.
@@ -319,6 +320,32 @@ func TestCopyGrantsSignInsNever(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(home, f)); err != nil {
 			t.Errorf("%s did not go", f)
 		}
+	}
+}
+
+// A session whose home got a sign-in copied by an earlier grant keeps the
+// link the runner made for it: the old grant record lists the path, but the
+// link is not the runner's copy to take back.
+func TestCopyGrantsKeepsSignInLinkFromEarlierGrant(t *testing.T) {
+	user, dir := t.TempDir(), t.TempDir()
+	home, record := filepath.Join(dir, "S"), filepath.Join(dir, "S.grants")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	token := ".gemini/antigravity-cli/antigravity-oauth-token-unified"
+	write(t, filepath.Join(user, token), "secret-shaped")
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(home, token)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(user, token), filepath.Join(home, token)); err != nil {
+		t.Fatal(err)
+	}
+	write(t, record, token+"\n")
+	if err := CopyGrants(home, record, user, []string{"~/.gemini"}, signIns); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.Readlink(filepath.Join(home, token)); err != nil || got != filepath.Join(user, token) {
+		t.Fatalf("the sign-in link is gone: %q %v", got, err)
 	}
 }
 

@@ -38,12 +38,12 @@ var UsualHomeFiles = []string{
 // in its token file (harness/agy.go, agyTokenFile); the Gemini CLI in
 // oauth_creds.json.
 var signInFiles = map[string]string{
-	".claude/.credentials.json":                       "Claude Code's sign-in",
-	".claude/.claude.json":                            "Claude Code's account file",
-	".codex/auth.json":                                "codex's sign-in",
-	".gemini/antigravity-cli/antigravity-oauth-token": "agy's sign-in",
+	".claude/.credentials.json":                               "Claude Code's sign-in",
+	".claude/.claude.json":                                    "Claude Code's account file",
+	".codex/auth.json":                                        "codex's sign-in",
+	".gemini/antigravity-cli/antigravity-oauth-token":         "agy's sign-in",
 	".gemini/antigravity-cli/antigravity-oauth-token-unified": "agy's sign-in",
-	".gemini/oauth_creds.json":                        "the Gemini CLI's sign-in",
+	".gemini/oauth_creds.json":                                "the Gemini CLI's sign-in",
 }
 
 // SignInFile says what vendor sign-in path is, when it is one: a path under
