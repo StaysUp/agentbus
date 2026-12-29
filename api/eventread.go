@@ -201,8 +201,8 @@ var eventGuards = map[event.Kind]eventGuard{
 	event.RunnerDeclined:     asks("listRunners", ""),
 	event.RunnerReported:     asks("listRunners", ""),
 	event.RunnerRemoved:      asks("listRunners", ""),
-	event.RunnerLabelSet:     asks("listRunners", ""),
-	event.RunnerLabelRemoved: asks("listRunners", ""),
+	event.RunnerLabelSet:     byLabel,
+	event.RunnerLabelRemoved: byLabel,
 	event.FolderRegistered: func(r *eventReader, e *event.Event) bool {
 		reach, err := r.c.limits.machines(r.a)
 		return err == nil && r.may("listFolders", "") && reach.folder(e.Machine, e.FolderRef)
@@ -328,6 +328,12 @@ func byTurn(r *eventReader, e *event.Event) bool {
 		}
 	}
 	return session != "" && r.c.keepsIn("getTurn", session)
+}
+
+// byLabel asks as the machine's row does. Who set or removed the label is left
+// out for who may not read them.
+func byLabel(r *eventReader, e *event.Event) bool {
+	return r.may("listRunners", "") && r.shows(e, "getTurn")
 }
 
 // byOn asks as GET /api/v0/ons does.

@@ -103,9 +103,13 @@ func (q *Queue) SetLabelBy(team, machine, label string, by *By, actor json.RawMe
 
 // RemoveLabelBy removes label, set through the API, from machine, asked by
 // by, whom actor names for the record. It answers the machine's row;
-// ErrNotFound for no such machine, ErrLabelNotSet when the label is not set
+// ErrBadState for a label of another shape, ErrNotFound for no such machine,
+// ErrLabelNotSet when the label is not set
 // there through the API (a runner's -labels is its runner's own).
 func (q *Queue) RemoveLabelBy(team, machine, label string, by *By, actor json.RawMessage) (Runner, error) {
+	if !LabelOK(label) {
+		return Runner{}, ErrBadState
+	}
 	now := q.now()
 	err := q.tx(func(tx *sql.Tx) error {
 		if err := q.askerLive(tx, team, by); err != nil {

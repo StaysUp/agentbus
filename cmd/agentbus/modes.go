@@ -220,7 +220,7 @@ func parse(args []string, home string, stderr io.Writer) (config, bool) {
 		if *labels != "" {
 			for _, l := range strings.Split(*labels, ",") {
 				if !queue.LabelOK(l) {
-					fmt.Fprintf(stderr, "%s: each of -labels is a name, 1 to 64 of A-Z, a-z, 0-9 and . _ : -, starting with a letter or digit, optionally followed by @ and a version, such as claude@2.1.358\n", name)
+					fmt.Fprintf(stderr, "%s: each of -labels is a name, 1 to 64 of A-Z, a-z, 0-9 and . _ : -, starting with a letter or digit, optionally followed by @ and a version, 1 to 64 of A-Z, a-z, 0-9 and . + -, starting with a letter or digit, such as claude@2.1.358\n", name)
 					return c, false
 				}
 				c.labels = append(c.labels, l)

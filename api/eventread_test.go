@@ -166,6 +166,46 @@ func TestASessionsOwnersAreToldAsKeysAre(t *testing.T) {
 	}
 }
 
+// Who set or removed a machine's label is left out for who may not read them,
+// and the label is told all the same.
+func TestWhoSetALabelIsToldAsTheyAreRead(t *testing.T) {
+	t.Parallel()
+	x := newSessionRuleEnv(t)
+	k := keyWith(t, x.env, token, "installer", "")
+	person := &event.By{Kind: event.ByPerson, KeyID: k.ID, KeyName: k.Name}
+	turn := &event.By{Kind: event.ByAgent, Session: x.s1, Turn: x.t1}
+	for name, c := range map[string]struct {
+		by     *event.By
+		forbid policy.Rule
+		read   bool
+		told   bool
+	}{
+		"a key it may read":         {person, policy.Rule{Action: "removeOn"}, true, true},
+		"a key it may not read":     {person, policy.Rule{Action: "getKey", On: "Key::installer"}, true, false},
+		"a turn it may read":        {turn, policy.Rule{Action: "removeOn"}, true, true},
+		"a turn it may not read":    {turn, policy.Rule{Action: "read", On: "Session::" + x.s1}, true, false},
+		"no machines, so no labels": {person, policy.Rule{Action: "listRunners"}, false, false},
+	} {
+		for _, kind := range []event.Kind{event.RunnerLabelSet, event.RunnerLabelRemoved} {
+			data, err := json.Marshal(event.Event{ID: "l", Kind: kind, Runner: "con_00000000000000cc", Label: "gpu", By: c.by})
+			if err != nil {
+				t.Fatal(err)
+			}
+			root := policy.Root()
+			reader := &caller{Grant: run.KeyGrant("own_x", "key_00000000000000aa", "k", []policy.Link{{Key: "root", Spec: &root}, {Key: "k", Spec: &policy.Spec{Forbid: []policy.Rule{c.forbid}}}}), limits: noLimits{}}
+			out, ok := x.api.eventsFor(reader, "streamEvents").serves(data)
+			var e event.Event
+			if ok != c.read || ok && json.Unmarshal(out, &e) != nil {
+				t.Errorf("%s, %s: read %v, %s", name, kind, ok, out)
+				continue
+			}
+			if ok && (e.Label != "gpu" || e.Runner == "" || (e.By != nil) != c.told) {
+				t.Errorf("%s, %s: %s, want who told %v", name, kind, out, c.told)
+			}
+		}
+	}
+}
+
 // Over the wire: a key that may read sessions and no key gets no key's policy on
 // the stream, while the person's own key gets every event. A session's page holds
 // the drops its reader may know of.

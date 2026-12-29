@@ -357,6 +357,9 @@ func TestMachineLabels(t *testing.T) {
 		says               string
 	}{
 		{"PUT", "claude@", token, 400, "a label is a name"},
+		{"PUT", strings.Repeat("a", 130), token, 400, "a label is a name"},
+		{"PUT", "claude@.1", token, 400, "a version, 1 to 64 of A-Z, a-z, 0-9 and . + -, starting with a letter or digit"},
+		{"DELETE", "claude@", token, 400, "a label is a name"},
 		{"PUT", "gpu", reader, 403, ""},
 		{"DELETE", "claude@2.1.358", reader, 403, ""},
 		{"DELETE", "gpu", token, 404, "-labels"},

@@ -1002,7 +1002,7 @@ func (rt *route) match(p string) (id string, vals map[string]string, ok bool) {
 		case w == "{label}":
 			// A machine's label: its handler checks the shape, and says what
 			// it must be (runners.go).
-			if got[i] == "" || len(got[i]) > 129 {
+			if got[i] == "" {
 				return "", nil, false
 			}
 			if vals == nil {

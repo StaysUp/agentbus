@@ -506,4 +506,4 @@ func (a *API) labelNotSet(w http.ResponseWriter, id, label string) {
 }
 
 // labelShape is the refusal of a label of another shape.
-const labelShape = "a label is a name, 1 to 64 of A-Z, a-z, 0-9 and . _ : -, starting with a letter or digit, optionally followed by @ and a version, 1 to 64 of A-Z, a-z, 0-9 and . + -, such as claude@2.1.358"
+const labelShape = "a label is a name, 1 to 64 of A-Z, a-z, 0-9 and . _ : -, starting with a letter or digit, optionally followed by @ and a version, 1 to 64 of A-Z, a-z, 0-9 and . + -, starting with a letter or digit, such as claude@2.1.358"
