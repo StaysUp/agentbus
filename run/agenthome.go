@@ -245,6 +245,23 @@ func (e *Engine) homes() AgentHomes { return AgentHomes{Dir: e.cfg.AgentHomes, M
 // agentHomeRecord is the record of agent's home in HomesMade.
 func (e *Engine) agentHomeRecord(agent ids.AgentID) string { return e.homes().Record(agent) }
 
+// agentMemoryRecord is the record of the memory files the runner wrote
+// into agent's home: <HomesMade>/agents/<agent id>.memory, outside the
+// home, beside its signed-in records. A "." is in no agent id.
+func (e *Engine) agentMemoryRecord(agent ids.AgentID) string {
+	return e.homes().Record(agent) + ".memory"
+}
+
+// memoryWhy is why a turn did not start when its memory files could not
+// be written: the TextsError's fixed words, else fixed words of its own.
+func memoryWhy(err error) string {
+	var te *homefiles.TextsError
+	if errors.As(err, &te) {
+		return te.Error()
+	}
+	return "the agent's memory files could not be written"
+}
+
 // ownAgentHome is AgentHomes.Own.
 func (e *Engine) ownAgentHome(agent ids.AgentID) (dir string, ok, planted bool) {
 	return e.homes().Own(agent)
@@ -282,13 +299,68 @@ func (l *agentHomeLocks) lock(agent ids.AgentID) func() {
 func (e *Engine) makeAgentHome(agent ids.AgentID) (dir, why string) { return e.homes().Make(agent) }
 
 // agentHomeSet is what setUpAgentHome made: the home, the turn's env,
-// and whether HOME moved there; or why the turn did not start: why for the
-// home (fixed wording), signInWhy for its login (NotSignedInHome), grantsWhy for its home_files.
+// whether HOME moved there, and the memory files it wrote; or why the turn
+// did not start: why for the home (fixed wording), signInWhy for its login
+// (NotSignedInHome), grantsWhy for its home_files, memoryWhy for its memory
+// files (homefiles.TextsError).
 type agentHomeSet struct {
-	dir, why, grantsWhy, signInWhy string
-	env                            []string
-	moved                          bool
+	dir, why, grantsWhy, signInWhy, memoryWhy string
+	env                                       []string
+	moved                                     bool
+	written                                   []string
 }
+
+// homeTurn is what setUpAgentHome needs of the turn: whether it runs on
+// its tool's own login, the agent's login (Request.AgentLogin, "" for an
+// agent saved before 0.7.8), its memory files, and the variables its wire
+// sets (wireVars), which a key home's pins leave as the wire has them.
+type homeTurn struct {
+	ownLogin bool
+	login    string
+	memory   map[string]string
+	wire     []string
+}
+
+// The login a turn in an agent's own home runs on (homeLoginOf).
+const (
+	ownHomeLogin = iota // the home's own login, or none on a key, as before 0.7.8
+	machineLogin        // the machine's login, its config in the home
+	keyLogin            // a key, every store pointed into the home
+)
+
+// homeLoginOf is how a turn of an agent of login runs in its own home: on
+// machine, the machine's login; on none, a key with the home pinned; else
+// (home, or an agent saved before 0.7.8) the home's own login on the tool's
+// own login, and as before on a key.
+func homeLoginOf(login string) int {
+	switch login {
+	case harness.AgentLoginMachine:
+		return machineLogin
+	case harness.AgentLoginNone:
+		return keyLogin
+	}
+	return ownHomeLogin
+}
+
+// builtLogin is run.started's login for a turn in a home made from 0.7.8
+// on (built): the login it ran on, by whether control pinned it on the
+// tool's own login. "" for every other turn.
+func builtLogin(built bool, login string, ownLogin bool) string {
+	switch {
+	case !built:
+		return ""
+	case !ownLogin:
+		return harness.AgentLoginNone
+	case login == harness.AgentLoginMachine:
+		return harness.AgentLoginMachine
+	}
+	return harness.AgentLoginHome
+}
+
+// wireVars are the variables l's wire sets, NAME=value, the ones it
+// clears (NAME=) among them: its SetEnv. Its Env is the runner's own
+// environment, whose credential variables a key home clears.
+func wireVars(l Launch) []string { return slices.Clone(l.SetEnv) }
 
 // setUpAgentHome makes agent's home when it has none, points a turn of h at
 // it (inAgentHome), and, where HOME moves there, copies the home_files in
@@ -303,7 +375,22 @@ type agentHomeSet struct {
 // it never reaches the person's login. The home is made all the same, with
 // the tool's config folder, so the runner's probe reports it with the line
 // that signs it in (runner/homelogins.go).
-func (e *Engine) setUpAgentHome(agent ids.AgentID, h harness.Harness, env []string, ownLogin bool, homeFiles []string) agentHomeSet {
+//
+// An agent made from 0.7.8 on (ht.login set) gets nothing of the person's:
+// no home_files, whatever HOME is. Its memory files are written under the
+// tool's config folder (homefiles.WriteTexts). On the machine's login
+// (harness.AgentLoginMachine) the tool reads the machine's login with its
+// config in the home (harness.MachineLoginEnv), so the home needs no login
+// of its own. On a key, or any turn control did not pin on the tool's own
+// login, every store the tool could find a login in points into the home
+// and every other credential variable is cleared (harness.KeyHomeEnv), so
+// it can never reach the machine's login, with or without the box.
+func (e *Engine) setUpAgentHome(agent ids.AgentID, h harness.Harness, env []string, ht homeTurn, homeFiles []string) agentHomeSet {
+	ownLogin, built := ht.ownLogin, ht.login != ""
+	how := homeLoginOf(ht.login)
+	if built && !ownLogin {
+		how = keyLogin
+	}
 	defer e.agentHomes.lock(agent)()
 	dir, why := e.makeAgentHome(agent)
 	if why != "" {
@@ -319,7 +406,15 @@ func (e *Engine) setUpAgentHome(agent ids.AgentID, h harness.Harness, env []stri
 	if err != nil {
 		return agentHomeSet{why: agentHomeLink}
 	}
-	if ownLogin {
+	switch {
+	case built && how == machineLogin && ownLogin:
+		var ok bool
+		if out, ok = harness.MachineLoginEnv(i, dir, out); !ok {
+			return agentHomeSet{why: agentHomeLink}
+		}
+	case built && how == keyLogin:
+		out = harness.KeyHomeEnv(i, dir, out, ht.wire)
+	case ownLogin:
 		// Finding 4 (2026-12-22): a home with no login of its own never
 		// starts the tool, which would run signed out (agy prints a sign-in
 		// link and waits).
@@ -335,6 +430,16 @@ func (e *Engine) setUpAgentHome(agent ids.AgentID, h harness.Harness, env []stri
 			return agentHomeSet{signInWhy: NotSignedInHome(i, machine)}
 		}
 		out = harness.HomeLoginEnv(i, dir, out)
+	}
+	var written []string
+	if built {
+		if i.ConfigDir != "" {
+			var err error
+			if written, _, err = homefiles.WriteTexts(dir, i.ConfigDir, e.agentMemoryRecord(agent), ht.memory); err != nil {
+				return agentHomeSet{memoryWhy: memoryWhy(err)}
+			}
+		}
+		return agentHomeSet{dir: dir, env: out, moved: moved, written: written}
 	}
 	if moved {
 		if err := homefiles.CopyGrantsOutside(dir, e.agentHomeRecord(agent), e.UserHome(), homeFiles, settings.SignInFile, harness.InConfig); err != nil {

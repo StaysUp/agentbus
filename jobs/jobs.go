@@ -273,7 +273,14 @@ const (
 // at a session's archive removes of a copy what it takes for finished, so control
 // takes no runner before 26 (MinProtocol). Control has no blob store since: a
 // runner sends no blob, and a turn's finish names no change. No release spoke 23 to 25.
-const ProtocolVersion = 26
+// 27: a turn's job may name its agent's login (queue.Spec.AgentLogin), for an
+// agent made from 0.7.8 on, and its attempt the agent's memory files
+// (TurnAgent.Memory): the runner builds the agent's home from them, with
+// nothing of the person's in it. A runner of 26 reads neither and would run
+// such a turn as an agent saved before, so control ends such a turn on it
+// failed, saying to update AgentBus there (OlderBuilds), and still gives it
+// every other job (MinProtocol stays 26).
+const ProtocolVersion = 27
 
 // MinProtocol is the oldest runner protocol control gives work. An older runner is
 // refused at its take and its sign-in, and its row says to update AgentBus there
@@ -1271,6 +1278,11 @@ type TurnAgent struct {
 	// refusal on a machine without the program says it (run.Request.Install).
 	// Empty: the package says none, and the runner has the harness's own hint.
 	Install string `json:"install,omitempty"`
+	// Memory are the agent's memory files (agents.Agent.Memory), path to
+	// text, which a runner writes into the home of an agent made from
+	// 0.7.8 on (run.Request.Memory). Read at every start, so an edit
+	// reaches the next turn.
+	Memory map[string]string `json:"memory,omitempty" doc:"The agent's memory files, path to text, for an agent made from 0.7.8 on: the runner writes them into the agent's home under the tool's config folder, and never over a file the agent has changed. Absent: none."`
 }
 
 // RulesRefusal is a setting control cannot use, so a turn cannot start: where
@@ -1333,6 +1345,9 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, rn queue.Runner) 
 			// older control made and this start sent again.
 			st.Signin = OlderLends(rn.Name)
 		}
+		if j.Kind == queue.KindTurn && j.Spec.AgentLogin != "" && b.Protocol < BuildsHomes {
+			st.Signin = OlderBuilds(rn.Name)
+		}
 		if j.Kind == queue.KindTurn {
 			rules, err := s.turnRules(rn.ID, a)
 			var se *settings.Error
@@ -1356,7 +1371,7 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, rn queue.Runner) 
 				}
 				if j.Spec.AgentID != "" {
 					if ag, err := s.cfg.Agents.Get(j.Spec.AgentID); err == nil {
-						st.Agent = &TurnAgent{Name: ag.Name, Description: ag.Description}
+						st.Agent = &TurnAgent{Name: ag.Name, Description: ag.Description, Memory: ag.Memory}
 						if ag.From != nil {
 							p, _ := s.cfg.Packages.Get(packages.KindAgent, ag.From.Package)
 							st.Agent.Install = p.HowOnRunner(j.Spec.Harness)

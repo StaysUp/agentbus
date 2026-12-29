@@ -90,7 +90,10 @@ func (s *Server) loginOf(rn queue.Runner, j queue.Job) (home bool, why string) {
 		return false, ""
 	}
 	now := s.cfg.Queue.Now()
-	if sp.AgentHome == queue.HomeAgent {
+	// An agent made from 0.7.8 on with login machine runs on the machine's
+	// login, its config in its own home: as for the person's config, the
+	// machine's row says whether the tool is logged in there.
+	if sp.AgentHome == queue.HomeAgent && sp.AgentLogin != harness.AgentLoginMachine {
 		row, _ := rn.HomeLogin(sp.AgentID, sp.Harness, now)
 		switch {
 		case row.Login != harness.LoginNo:
@@ -136,6 +139,20 @@ func (s *Server) inOwnHome(j queue.Job) bool {
 	sp, bad := s.agentOf(j)
 	return bad == "" && sp.AgentHome == queue.HomeAgent
 }
+
+// OlderBuilds is the sentence a turn of an agent made from 0.7.8 on
+// (queue.Spec.AgentLogin) ends with on a runner older than BuildsHomes,
+// which reads neither its login nor its memory files and would run it as
+// an agent saved before. Asked at every start, as OlderLends is.
+func OlderBuilds(machine string) string {
+	return event.Named(machine, run.UnnamedMachine, func(machine string) string {
+		return "The AgentBus on " + machine + " is older than control's and cannot set up this agent's own home. Update AgentBus there, then send again."
+	})
+}
+
+// BuildsHomes is the first runner protocol that builds the home of an
+// agent made from 0.7.8 on (ProtocolVersion, 27).
+const BuildsHomes = 27
 
 // OlderLends is the sentence a turn of an agent whose home is its own ends
 // with, on its tool's own login, on a runner that took it before control was

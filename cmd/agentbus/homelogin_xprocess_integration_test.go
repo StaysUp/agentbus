@@ -34,10 +34,10 @@ type homeLoginRig struct {
 	runnerEnv, loginEnvs []string
 }
 
-func newHomeLoginRig(t *testing.T, probeMS string) *homeLoginRig {
+func newHomeLoginRig(t *testing.T, probeMS string, serverEnv ...string) *homeLoginRig {
 	t.Helper()
 	g := &homeLoginRig{runner: "r", person: t.TempDir(), out: filepath.Join(t.TempDir(), "report.json"), argv: filepath.Join(t.TempDir(), "argv.json")}
-	g.x = startServerEnv(t, []string{"AGENTBUS_TEST_PROBE_MS=" + probeMS})
+	g.x = startServerEnv(t, append([]string{"AGENTBUS_TEST_PROBE_MS=" + probeMS}, serverEnv...))
 	// The person's own codex login on the runner's machine, at its default
 	// place, which no turn of an agent with its own home may reach.
 	if err := os.MkdirAll(filepath.Join(g.person, ".codex"), 0o700); err != nil {
@@ -252,7 +252,9 @@ func (g *homeLoginRig) waitHomeLogin(t *testing.T, agent, harnessName, want stri
 	return row
 }
 
-// #852: a home: agent Claude turn whose home is not signed in, or not made
+// #852: a home: agent Claude turn of an agent saved before 0.7.8 (one made
+// since runs on the machine's login, TestXProcPackageAgentOnTheMachinesLogin)
+// whose home is not signed in, or not made
 // yet, ends with the line, and no agent runs, though the person is signed in
 // on the machine. The runner reports the home with the tool's own line
 // that signs it in; the person runs that line, the report reads yes, and
@@ -265,6 +267,7 @@ func TestXProcAgentOwnLoginInItsHome(t *testing.T) {
 	t.Parallel()
 	g := newHomeLoginRig(t, "2000")
 	own := g.agent(t, "Builder", "claude", "agent")
+	savedBefore(g.x, own)
 	mine := g.agent(t, "Mine", "claude", "person")
 	home := filepath.Join(g.root, "work", "homes", "agents", own)
 	conf := filepath.Join(home, ".claude")

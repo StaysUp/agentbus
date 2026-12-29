@@ -63,7 +63,7 @@ func TestAgentHomeRunsOnItsOwnLoginOrNotAtAll(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				set := e.setUpAgentHome(agent, h, []string{"HOME=" + real, "CLAUDE_SECURESTORAGE_CONFIG_DIR=/person/store"}, tc.own, nil)
+				set := e.setUpAgentHome(agent, h, []string{"HOME=" + real, "CLAUDE_SECURESTORAGE_CONFIG_DIR=/person/store"}, homeTurn{ownLogin: tc.own}, nil)
 				if set.why != "" || set.grantsWhy != "" {
 					t.Fatalf("%s%s", set.why, set.grantsWhy)
 				}
@@ -117,7 +117,7 @@ func TestALinkToThePersonsLoginIsNoLoginOfTheHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	codex, _ := harness.Get("codex")
-	if set := e.setUpAgentHome(agent, codex, []string{"HOME=" + real}, true, nil); set.signInWhy == "" {
+	if set := e.setUpAgentHome(agent, codex, []string{"HOME=" + real}, homeTurn{ownLogin: true}, nil); set.signInWhy == "" {
 		t.Errorf("a home with only a link to the person's login started: %+v", set)
 	}
 	if _, err := os.Lstat(link); err == nil {
@@ -151,7 +151,7 @@ func TestHomeLoginTurnSeesOnlyThePins(t *testing.T) {
 		}
 		e := homeLoginEngine(t)
 		signIn(t, e, "a_0123456789abcdef", h.Info())
-		set := e.setUpAgentHome("a_0123456789abcdef", h, base, true, nil)
+		set := e.setUpAgentHome("a_0123456789abcdef", h, base, homeTurn{ownLogin: true}, nil)
 		if set.why != "" || set.signInWhy != "" {
 			t.Fatalf("%s: %q %q", name, set.why, set.signInWhy)
 		}
@@ -231,7 +231,7 @@ func TestAgyAgentHomeLinksNothing(t *testing.T) {
 			signIn(t, e, agent, agy.Info())
 		}
 		links := personAgyLinks(t, real, dir)
-		set := e.setUpAgentHome(agent, agy, []string{"HOME=" + real, "SSH_TTY=/dev/pts/0"}, true, nil)
+		set := e.setUpAgentHome(agent, agy, []string{"HOME=" + real, "SSH_TTY=/dev/pts/0"}, homeTurn{ownLogin: true}, nil)
 		if set.why != "" || (set.signInWhy == "") != signedIn || set.moved != signedIn {
 			t.Fatalf("signed in %v: %q %q, moved %v", signedIn, set.why, set.signInWhy, set.moved)
 		}

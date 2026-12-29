@@ -370,6 +370,7 @@ func (q *Queue) deliver(team, toSession string, maker Maker, d delivery, to func
 		return "", noAgentToHear, nil
 	}
 	spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentModel, spec.AgentMode, spec.AgentBox, spec.AgentHome = from.Harness, from.AgentID, from.Access, from.KeyEnv, from.AgentModel, from.AgentMode, from.AgentBox, from.AgentHome
+	spec.AgentLogin = from.AgentLogin
 	spec.AgentName = from.AgentName
 	// The reply runs in the receiving session's workspace, held to its
 	// agent's mode as every turn is (ModeRefusal): one that would get more

@@ -92,7 +92,7 @@ func TestUpStartsWithNoAgents(t *testing.T) {
 	if got := agentIDs(t, svc, tok); len(got) != 0 {
 		t.Fatalf("agents of a new up folder with every harness found: %v, want none", got)
 	}
-	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "Claude Code", "harness": "claude",
+	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "Claude Code", "harness": "claude",
 		"access": "subscription"})
 	if code != http.StatusCreated {
 		t.Fatalf("add an agent: %d %v", code, ag)
@@ -117,7 +117,7 @@ func TestUpStartsWithNoAgents(t *testing.T) {
 	if code != http.StatusBadRequest || !strings.Contains(raw, "The package codex makes one") {
 		t.Fatalf("a turn naming codex with no agent: %d %s, want 400 naming the package", code, raw)
 	}
-	if code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"from": map[string]any{"package": "codex"}}); code != http.StatusCreated {
+	if code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"home": "person", "from": map[string]any{"package": "codex"}}); code != http.StatusCreated {
 		t.Fatalf("add the package codex: %d %v", code, ag)
 	}
 	code, out, raw = postRun(t, svc, tok, map[string]any{"agent": "codex", "folder": t.TempDir(), "prompt": "hi"})

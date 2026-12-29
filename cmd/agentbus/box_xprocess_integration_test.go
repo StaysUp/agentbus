@@ -23,7 +23,7 @@ import (
 // boxAgent saves a Direct claude agent with box ("" leaves it out).
 func boxAgent(t *testing.T, x *xproc, name, box string) string {
 	t.Helper()
-	body := map[string]any{"mode": "direct", "name": name, "harness": "claude", "access": "subscription"}
+	body := map[string]any{"home": "person", "mode": "direct", "name": name, "harness": "claude", "access": "subscription"}
 	if box != "" {
 		body["box"] = box
 	}

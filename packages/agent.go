@@ -12,12 +12,44 @@ import (
 	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/homefiles"
 	"github.com/staysup/agentbus/settings"
 )
 
 // agentFields are what an agent package's spec may set. key_env is left to
 // the caller: it names where a key is, which is the person's to say.
-var agentFields = []string{"name", "description", "harness", "access", "model", "mode"}
+// memory is the one that is no string: its memory files, path to text, as
+// they are (memoryOf).
+var agentFields = []string{"name", "description", "harness", "access", "model", "mode", "memory"}
+
+// memoryOf is an agent spec's memory: a map of path to text, with no
+// expression, checked as agents' memory is (homefiles.CheckTexts). Absent:
+// nil.
+func memoryOf(p Package) (map[string]string, *Refusal) {
+	v, ok := p.Spec["memory"]
+	if !ok {
+		return nil, nil
+	}
+	m, ok := v.(map[string]any)
+	if !ok {
+		return nil, refuse("spec.memory", "must be a map of each memory file's path to its text")
+	}
+	out := make(map[string]string, len(m))
+	for k, t := range m {
+		text, ok := t.(string)
+		if !ok {
+			return nil, refuse("spec.memory."+k, "must be text")
+		}
+		if strings.Contains(text, "$inputs") {
+			return nil, refuse("spec.memory."+k, "takes no $inputs: a memory file's text is the package's")
+		}
+		out[k] = text
+	}
+	if why := homefiles.CheckTexts(out); why != "" {
+		return nil, refuse("spec.memory", "%s", why)
+	}
+	return out, nil
+}
 
 // agentRequired are the spec fields an agent package must set, as a string
 // or an input: an agent cannot be made without them.
@@ -59,6 +91,12 @@ func checkAgent(p Package) *Refusal {
 		if !contains(agentFields, k) {
 			return refuse(field, "is not a field of an agent (%s)", strings.Join(agentFields, ", "))
 		}
+		if k == "memory" {
+			if _, r := memoryOf(p); r != nil {
+				return r
+			}
+			continue
+		}
 		s, ok := p.Spec[k].(string)
 		if !ok {
 			return refuse(field, "must be a string, or $inputs.<name>")
@@ -84,6 +122,7 @@ func checkAgent(p Package) *Refusal {
 		}
 	}
 	f := sample(p, bound)
+	f.Memory, _ = memoryOf(p)
 	if field, why := agents.CheckField(&f); why != "" {
 		if in, ok := bound[field]; ok {
 			return refuse("spec."+field, "from $inputs.%s: %s", in, why)
@@ -223,6 +262,9 @@ func FillAgent(p Package, with map[string]json.RawMessage) (Filled, *Refusal) {
 	out := Filled{Inputs: map[string]string{}}
 	spec := map[string]string{}
 	for k, v := range p.Spec {
+		if k == "memory" {
+			continue
+		}
 		s, _ := v.(string)
 		m := exprShape.FindStringSubmatch(s)
 		if m == nil {
@@ -235,6 +277,7 @@ func FillAgent(p Package, with map[string]json.RawMessage) (Filled, *Refusal) {
 		}
 	}
 	out.Fields = fieldsOf(spec)
+	out.Fields.Memory, _ = memoryOf(p)
 	return out, nil
 }
 

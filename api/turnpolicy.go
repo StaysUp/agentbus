@@ -53,8 +53,9 @@ func (c *caller) decideTurn(a *API, w http.ResponseWriter, session string, ag ag
 }
 
 // withAgent fills spec's agent fields from ag, as the job is made: its
-// harness, access, mode, box and home.
+// harness, access, mode, box, home and login.
 func (a *API) withAgent(spec *queue.Spec, ag agents.Agent) {
 	spec.AgentName = ag.Name
 	spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentMode, spec.AgentBox, spec.AgentHome = ag.Harness, ag.ID, ag.Access, ag.KeyEnv, ag.Mode, ag.Box, ag.Home
+	spec.AgentLogin = ag.Login
 }

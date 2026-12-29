@@ -39,11 +39,11 @@ func TestXProcAgentFromPackageToldItsWholeRole(t *testing.T) {
 	if code != 200 || !strings.Contains(string(raw), `"package":"test_role"`) || strings.Contains(string(raw), "Check one more thing") {
 		t.Fatalf("the list: %d %s", code, raw)
 	}
-	code, raw = x.post("/api/v0/agents", map[string]any{"from": map[string]any{"package": "test_role"}, "with": map[string]any{"harness": "gemini"}})
+	code, raw = x.post("/api/v0/agents", map[string]any{"home": "person", "from": map[string]any{"package": "test_role"}, "with": map[string]any{"harness": "gemini"}})
 	if code != 400 || !strings.Contains(string(raw), "with.harness: must be one of claude, codex") {
 		t.Fatalf("a wrong input: %d %s", code, raw)
 	}
-	code, raw = x.post("/api/v0/agents", map[string]any{"from": map[string]any{"package": "test_role"}, "with": map[string]any{"harness": "claude"}})
+	code, raw = x.post("/api/v0/agents", map[string]any{"home": "person", "from": map[string]any{"package": "test_role"}, "with": map[string]any{"harness": "claude"}})
 	var made struct {
 		ID          string `json:"id"`
 		Description string `json:"description"`

@@ -143,7 +143,7 @@ func TestAgentModelChangeKeepsClaudeHistory(t *testing.T) {
 	home := t.TempDir()
 	svc := runServiceWith(t, home, nil, 0, upstream.URL, false)
 	tok := readToken(t, home)
-	fields := map[string]any{"mode": "direct", "box": "none", "name": "Chief", "harness": "claude", "access": "subscription", "model": "claude-x"}
+	fields := map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "Chief", "harness": "claude", "access": "subscription", "model": "claude-x"}
 	agent := saveAgentModel(t, svc, tok, fields)
 
 	ownEnv(t).Setenv("ABTEST_FAKE_BODY", freshClaudeBody("one"))
@@ -193,7 +193,7 @@ func TestAgentModelChangeKeepsCodexHistory(t *testing.T) {
 	home := t.TempDir()
 	svc := runServiceVendors(t, home, nil, 0, "http://127.0.0.1:1", chatgpt.URL, false)
 	tok := readToken(t, home)
-	fields := map[string]any{"mode": "direct", "box": "none", "name": "Builder", "harness": "codex", "access": "subscription", "model": "gpt-x"}
+	fields := map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "Builder", "harness": "codex", "access": "subscription", "model": "gpt-x"}
 	agent := saveAgentModel(t, svc, tok, fields)
 
 	ownEnv(t).Setenv("ABTEST_FAKE_CODEX_BODY", freshCodexBody(th1, "one"))
@@ -240,7 +240,7 @@ func TestAgentModelChangeKeepsOpencodeHistory(t *testing.T) {
 	home := t.TempDir()
 	svc := openRouterServiceReplay(t, home, upstream.URL+"/api")
 	tok := readToken(t, home)
-	fields := map[string]any{"mode": "direct", "box": "none", "name": "GLM", "harness": "opencode", "access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"}
+	fields := map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "GLM", "harness": "opencode", "access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"}
 	agent := saveAgentModel(t, svc, tok, fields)
 
 	ownEnv(t).Setenv("ABTEST_FAKE_OPENCODE_BODY", freshOpencodeBody("one"))

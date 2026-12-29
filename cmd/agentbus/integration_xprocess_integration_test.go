@@ -372,7 +372,7 @@ func newEdgeFixture(t *testing.T, agentEnv ...string) *edgeFixture {
 // its id.
 func (f *edgeFixture) agent(t *testing.T, name, mode string, spec map[string]any) string {
 	t.Helper()
-	agentBody := map[string]any{"name": name, "mode": mode, "harness": "claude", "access": "subscription", "policy": spec}
+	agentBody := map[string]any{"home": "person", "name": name, "mode": mode, "harness": "claude", "access": "subscription", "policy": spec}
 	code, raw := f.x.post("/api/v0/agents", agentBody)
 	var a struct{ ID string }
 	if code != 201 || json.Unmarshal(raw, &a) != nil || a.ID == "" {

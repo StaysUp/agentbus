@@ -3,6 +3,7 @@ package jobs
 import (
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/staysup/agentbus/agents"
@@ -53,7 +54,7 @@ func TestTurnStartNamesItsAgent(t *testing.T) {
 		return st
 	}
 	first := start(queue.Spec{Harness: "claude", AgentID: ag.ID, AgentBox: "none", Folder: "/x", Prompt: "one"})
-	if first.Agent == nil || *first.Agent != (TurnAgent{Name: "Reviewer", Description: desc}) {
+	if first.Agent == nil || !reflect.DeepEqual(*first.Agent, TurnAgent{Name: "Reviewer", Description: desc}) {
 		t.Fatalf("first turn's agent: %+v", first.Agent)
 	}
 	edited := "Reviews Go and SQL changes."
@@ -61,7 +62,7 @@ func TestTurnStartNamesItsAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	next := start(queue.Spec{Harness: "claude", AgentID: ag.ID, AgentBox: "none", Folder: "/x", Prompt: "two"})
-	if next.Agent == nil || *next.Agent != (TurnAgent{Name: "Reviewer", Description: edited}) {
+	if next.Agent == nil || !reflect.DeepEqual(*next.Agent, TurnAgent{Name: "Reviewer", Description: edited}) {
 		t.Fatalf("next turn's agent after the edit: %+v", next.Agent)
 	}
 	if none := start(queue.Spec{Harness: "shell", Folder: "/x", Prompt: "ls"}); none.Agent != nil {

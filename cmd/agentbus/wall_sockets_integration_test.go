@@ -44,7 +44,7 @@ func TestRunnerWallsWithSocketsClosed(t *testing.T) {
 		if got, _ := listed.Runners[0].Wall["no_sockets"].(bool); got != closed {
 			t.Errorf("closed %v: the runner lists wall %v", closed, listed.Runners[0].Wall)
 		}
-		made, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "Boxed", "harness": "claude", "access": "subscription"})
+		made, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"home": "person", "mode": "direct", "name": "Boxed", "harness": "claude", "access": "subscription"})
 		if made != 201 {
 			t.Fatalf("save the agent: %d %v", made, ag)
 		}

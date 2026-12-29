@@ -263,8 +263,12 @@ func TestAgentFromPackageWithHome(t *testing.T) {
 		t.Fatalf("read back: %d %+v", code, got)
 	}
 	plain := saveAgent(t, e, "POST", "/api/v0/agents", `{"from":{"package":"test_lead"},"with":{"harness":"claude"},"name":"Plain home"}`)
-	if plain.Home != agents.HomePerson {
-		t.Fatalf("no home sent: %+v", plain)
+	if plain.Home != agents.HomeAgent {
+		t.Fatalf("no home sent: %+v, want its own (from 0.7.8 on)", plain)
+	}
+	mine := saveAgent(t, e, "POST", "/api/v0/agents", `{"from":{"package":"test_lead"},"with":{"harness":"claude"},"name":"Mine","home":"person"}`)
+	if mine.Home != agents.HomePerson {
+		t.Fatalf("home person sent: %+v", mine)
 	}
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/agents", strings.NewReader(`{"from":{"package":"test_lead"},"with":{"harness":"claude"},"name":"Bad home","home":"robot"}`)))
 	if resp.StatusCode != 400 || !strings.Contains(raw, agents.BadHome) {

@@ -52,7 +52,7 @@ type RunnerInfo struct {
 	Harnesses []RunnerProbe        `json:"harnesses" doc:"Its last report of each CLI, in the order it reported them: one row per harness in the registry, and from 0.7.1 per custom agent. Empty for a connector, and before its first report."`
 	Folders   []queue.RunnerFolder `json:"folders" doc:"Its report's folders, each as GET /api/v0/folders lists it, which is a view of this section. None for a turn that works in no folder, as there. Empty before its first report, and when it holds none."`
 	Copies    *queue.CopiesReport  `json:"copies,omitempty" doc:"Retired in 0.7.7 with Copy: no runner reports it."`
-	Logins    []RunnerHomeLogin    `json:"logins,omitempty" doc:"Each agent home on the machine that holds a tool's config folder: its path (home), whether the tool is signed in there on a login of the home's own (login, by the tool's status command run on the machine with its config folder at that home), whether it holds one at all (own), and line, the tool's own sign-in line for that home, which you run on the machine to sign the agent in. AgentBus runs no sign-in. A turn of the agent on access subscription runs on the home's login or ends failed, naming line: it never uses your own login. The rows have their own age, reported_at, apart from the harness rows': once it is 3 probe intervals old every row reads unknown. Absent from a runner before protocol 18, and when the machine holds no such home."`
+	Logins    []RunnerHomeLogin    `json:"logins,omitempty" doc:"Each agent home on the machine that holds a tool's config folder: its path (home), whether the tool is signed in there on a login of the home's own (login, by the tool's status command run on the machine with its config folder at that home), whether it holds one at all (own), and line, the tool's own sign-in line for that home, which you run on the machine to sign the agent in. AgentBus runs no sign-in. A turn of the agent on access subscription runs on the home's login or ends failed, naming line: it never uses your own login. The rows have their own age, reported_at, apart from the harness rows': once it is 3 probe intervals old every row reads unknown. Absent from a runner before protocol 18, and when the machine holds no such home. The home of an agent whose login is machine or none (GET /api/v0/agents) has no row: it needs no login of its own."`
 	Storage   *queue.StorageReport `json:"storage,omitempty" doc:"What its runner's own folder holds, by kind, and the free space on that folder's disk, as its runner measured it: control only reads it, and no path is in it. state, taking and why say how its disk stands against the runner's marks and whether it asks for new turns; freed_bytes what it cleared to make room; outside_bytes what else uses its disk. unrecorded is what the runner found in its work folder that it has no record of, such as a folder made there by hand: it never uses it and never removes it. Absent from a runner before protocol 16, and until its first walk of its folder ends."`
 	Wall      *RunnerWall          `json:"wall,omitempty" doc:"Its last probe of the wall it can put around a turn's processes. Absent before its first wall probe ends, and from a runner of a build before 0.6.9: such a runner takes no turn that must run in a wall."`
 	// The report's own facts (queue/report.go).
@@ -242,7 +242,7 @@ func (a *API) runnerReports(r *http.Request) ([]RunnerInfo, Delegated, error) {
 	}
 	now := a.cfg.Now()
 	for _, rn := range all {
-		v := runnerInfo(rn, now)
+		v := a.withoutMachineHomes(runnerInfo(rn, now))
 		v.Delegated = RunnerDelegated{AtOnce: rn.Capacity, Busy: count.Busy[rn.ID], Waiting: count.WaitingFor[rn.ID]}
 		kept := make([]queue.RunnerFolder, 0, len(v.Folders))
 		for _, f := range v.Folders {
@@ -254,6 +254,28 @@ func (a *API) runnerReports(r *http.Request) ([]RunnerInfo, Delegated, error) {
 		list = append(list, v)
 	}
 	return list, del, nil
+}
+
+// withoutMachineHomes is v without the logins of the homes of agents made
+// from 0.7.8 on whose turns use no login of the home's own (login machine
+// or none): their homes hold none, and need none, so a row with a line
+// to log one in would ask for what nothing uses.
+func (a *API) withoutMachineHomes(v RunnerInfo) RunnerInfo {
+	if a.cfg.Agents == nil || len(v.Logins) == 0 {
+		return v
+	}
+	kept := make([]RunnerHomeLogin, 0, len(v.Logins))
+	for _, l := range v.Logins {
+		if ag, err := a.cfg.Agents.Get(l.Agent); err == nil && ag.Login != "" && ag.Login != harness.AgentLoginHome {
+			continue
+		}
+		kept = append(kept, l)
+	}
+	if len(kept) == 0 {
+		kept = nil
+	}
+	v.Logins = kept
+	return v
 }
 
 // runnerInfo is rn as a person reads it, online when seen within
@@ -446,7 +468,7 @@ func (a *API) setTurnsAtOnce(w http.ResponseWriter, r *http.Request, id string) 
 	case err != nil:
 		a.internal(w)
 	default:
-		writeJSON(w, http.StatusOK, runnerInfo(rn, a.cfg.Now()))
+		writeJSON(w, http.StatusOK, a.withoutMachineHomes(runnerInfo(rn, a.cfg.Now())))
 	}
 }
 

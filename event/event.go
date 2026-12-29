@@ -899,7 +899,15 @@ type Event struct {
 	// saved agent, its own (agents.HomeAgent), on the runner, so its
 	// vendor's resume is there (store.Continuation's ResumeAgentHome).
 	AgentHome ids.AgentID `json:"agent_home,omitempty" doc:"On run.started: the run's harness read the config of this saved agent's own home on its runner, not the person's (the agent's home is agent). Absent for a run in the person's config."`
-	Hold      string      `json:"hold,omitempty" doc:"On run.started and run.ended: names one run's child."`
+	// Login, on run.started of a run in the home of an agent made from
+	// 0.7.8 on: which login it ran on (harness.AgentLoginMachine,
+	// AgentLoginHome or AgentLoginNone).
+	Login string `json:"login,omitempty" doc:"On run.started of a run in the home of an agent made from 0.7.8 on (agent_home): the login it ran on. machine: the tool's own login on the runner's machine, as its user logged it in, with the tool's config in the agent's home. home: a login kept in the agent's home. none: a key, with no login of the tool's. Absent for any other run."`
+	// HomeWritten, on run.started: the agent's memory files the runner
+	// wrote into its home for this run (homefiles.WriteTexts), relative to
+	// the tool's config folder. Names only, never their text.
+	HomeWritten []string `json:"home_written,omitempty" doc:"On run.started of a run in the home of an agent made from 0.7.8 on: the agent's memory files written into its home for this run, as paths below the tool's config folder there, such as CLAUDE.md. A file the agent has changed or removed is never written again. Absent when none was written."`
+	Hold        string   `json:"hold,omitempty" doc:"On run.started and run.ended: names one run's child."`
 	// ExitCode, only on run.ended from a run: the child's exit code, or
 	// 128 plus the signal that ended it. Nil for a child closed by a service
 	// restart.

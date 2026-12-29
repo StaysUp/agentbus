@@ -5,8 +5,9 @@ import (
 	"testing"
 )
 
-// An agent's home is person unless its creator says agent, is fixed once it
-// is made, and survives a reopen (DESIGN_packages 16.4, 16.11).
+// An agent's home is its own unless its creator says person (from 0.7.8 on;
+// person before), is fixed once it is made, and survives a reopen
+// (DESIGN_packages 16.4, 16.11).
 func TestHomeIsSetOnCreateOnly(t *testing.T) {
 	dir := t.TempDir()
 	s, db := openAt(t, dir)
@@ -14,9 +15,13 @@ func TestHomeIsSetOnCreateOnly(t *testing.T) {
 	if err != nil || own.Home != HomeAgent {
 		t.Fatalf("create home agent: %+v %v", own, err)
 	}
-	mine, err := s.Create(Fields{Name: "Mine", Harness: "claude", Access: Subscription, Mode: "direct"})
+	plain, err := s.Create(Fields{Name: "Plain", Harness: "claude", Access: Subscription, Mode: "direct"})
+	if err != nil || plain.Home != HomeAgent {
+		t.Fatalf("create with no home: %+v %v", plain, err)
+	}
+	mine, err := s.Create(Fields{Name: "Mine", Harness: "claude", Access: Subscription, Mode: "direct", Home: HomePerson})
 	if err != nil || mine.Home != HomePerson {
-		t.Fatalf("create with no home: %+v %v", mine, err)
+		t.Fatalf("create home person: %+v %v", mine, err)
 	}
 	var inv *Invalid
 	if _, err := s.Create(Fields{Name: "Odd", Harness: "claude", Access: Subscription, Mode: "direct", Home: "shared"}); !errors.As(err, &inv) || inv.Why != BadHome {

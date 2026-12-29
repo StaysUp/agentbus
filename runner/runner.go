@@ -1695,7 +1695,7 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 		req.Settings, req.RulesError = at.settings, at.rulesErr
 	}
 	if at.agent != nil {
-		req.AgentName, req.AgentDescription, req.Install = at.agent.Name, at.agent.Description, at.agent.Install
+		req.AgentName, req.AgentDescription, req.Install, req.Memory = at.agent.Name, at.agent.Description, at.agent.Install, at.agent.Memory
 	}
 	// The turn's start is in control's record before its child starts: the
 	// child may ask control at once for what control decides by that start (a
@@ -1747,10 +1747,12 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 		req.Made = sp.Made
 		req.Harness, req.AgentID, req.Access, req.KeyEnv, req.AgentModel = sp.Harness, sp.AgentID, sp.Access, sp.KeyEnv, sp.AgentModel
 		req.AgentHome = sp.AgentHome == queue.HomeAgent
+		req.AgentLogin = sp.AgentLogin
 	default:
 		req.Harness, req.Folder, req.FolderRef = sp.Harness, at.folder, at.ref
 		req.AgentID, req.Access, req.KeyEnv, req.AgentModel = sp.AgentID, sp.Access, sp.KeyEnv, sp.AgentModel
 		req.AgentHome = sp.AgentHome == queue.HomeAgent
+		req.AgentLogin = sp.AgentLogin
 		// The first turn opens the session the caller created for it.
 		req.NewSession = string(sp.Session)
 		if req.NewSession == "" {

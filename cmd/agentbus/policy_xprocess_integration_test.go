@@ -29,7 +29,7 @@ import (
 // on a key that forbids permissions and applies.
 func saveAgentOf(t *testing.T, x *xproc, name, how string) string {
 	t.Helper()
-	body := map[string]any{"mode": "direct", "name": name, "harness": "claude", "access": "subscription"}
+	body := map[string]any{"home": "person", "mode": "direct", "name": name, "harness": "claude", "access": "subscription"}
 	if how == "boxed" {
 		body["policy"] = map[string]any{"forbid": []map[string]string{{"action": "permissions"}, {"action": "applyWorkspace"}}}
 	} else {
@@ -47,6 +47,9 @@ func saveAgentOf(t *testing.T, x *xproc, name, how string) string {
 func boxedAgent(t *testing.T, x *xproc, body map[string]any) string {
 	t.Helper()
 	body["mode"] = "direct"
+	if _, ok := body["home"]; !ok {
+		body["home"] = "person"
+	}
 	code, raw := x.post("/api/v0/agents", body)
 	var a struct{ ID string }
 	if code != 201 || json.Unmarshal(raw, &a) != nil || a.ID == "" {

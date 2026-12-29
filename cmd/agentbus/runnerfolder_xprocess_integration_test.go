@@ -371,7 +371,7 @@ func TestXProcRealWallKeepsTurnsOutOfTheRunnersState(t *testing.T) {
 	if err := os.WriteFile(others, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	a := probeTurnOf(t, x, real, "", newAgent(t, x, "One", "direct", ""))
+	a := probeTurnOf(t, x, real, "", newAgent(t, x, "One", "direct", "person"))
 	var aOwn []string
 	for _, l := range a {
 		if l.kind == "own" {
@@ -404,7 +404,7 @@ func TestXProcRealWallKeepsTurnsOutOfTheRunnersState(t *testing.T) {
 	if err := os.WriteFile(others, []byte(strings.Join(list, "\n")), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	other := newAgent(t, x, "Other", "direct", "")
+	other := newAgent(t, x, "Other", "direct", "person")
 	for _, l := range probeTurnOf(t, x, real, "", other) {
 		switch {
 		case l.kind == "own" && (!l.read || !l.write):
