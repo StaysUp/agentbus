@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"sort"
@@ -160,6 +161,74 @@ func TestPackageLayers(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// boxTools are the names of what the one box adapter there is runs.
+// In a Go name any part counts, but node alone, which is a common one.
+var (
+	boxTools    = regexp.MustCompile(`(?i:\b(srt|bwrap|socat)\b)|\bnode\b`)
+	boxToolName = regexp.MustCompile(`(?i:srt|bwrap|socat)`)
+)
+
+// boxAdapter are the files of the box adapter (package wall, wall.New). The
+// rest of package wall is the contract, which any adapter shares.
+var boxAdapter = []string{"wall/srt.go", "wall/check.go", "wall/shape.go", "wall/refused.go", "wall/tools.go"}
+
+// Only the box adapter names its tools: every other file asks the adapter
+// (wall.Result.Engine), so a second one plugs in beside it. It reads names and
+// strings, not comments, which keep what was seen with which version.
+func TestOnlyTheBoxAdapterNamesItsTools(t *testing.T) {
+	t.Parallel()
+	named := map[string]bool{}
+	fset := token.NewFileSet()
+	err := filepath.WalkDir(root(t), func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root(t), p)
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			// tools/ builds and checks releases, and wall/walltest runs
+			// tests: neither is part of the program.
+			if rel == "tools" || rel == "wall/walltest" || (rel != "." && strings.HasPrefix(d.Name(), ".")) || strings.HasPrefix(d.Name(), "_") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(rel, ".go") || strings.HasSuffix(rel, "_test.go") {
+			return nil
+		}
+		f, err := parser.ParseFile(fset, p, nil, 0)
+		if err != nil {
+			return err
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			word := ""
+			switch n := n.(type) {
+			case *ast.Ident:
+				word = boxToolName.FindString(n.Name)
+			case *ast.BasicLit:
+				if n.Kind == token.STRING {
+					word = boxTools.FindString(n.Value)
+				}
+			}
+			if word == "" {
+				return true
+			}
+			named[rel] = true
+			if !slices.Contains(boxAdapter, rel) {
+				t.Errorf("%s names %s: only the box adapter does", fset.Position(n.Pos()), word)
+			}
+			return true
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !named["wall/srt.go"] {
+		t.Error("the adapter itself names no tool: the rule checks nothing")
 	}
 }
 
