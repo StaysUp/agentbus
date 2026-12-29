@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/staysup/agentbus/api"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/testwait"
 )
@@ -204,5 +205,121 @@ func TestAgenttestUpRefusesABusyPort(t *testing.T) {
 	}
 	if _, err := os.Stat(u.data); !os.IsNotExist(err) {
 		t.Errorf("up made the data folder %s (%v), so it went on to start agentbus", u.data, err)
+	}
+}
+
+// fakeRunAPI is the part of the API agenttest.py run calls up to its test
+// turn. It reads each create's body as the API does: strictly, into the API's
+// own request types, so a field the API no longer takes is a 400 here too. A
+// session made from a folder answers 202 with the folder check the first
+// time, and 201 with the session when the same request comes again.
+type fakeRunAPI struct {
+	mu       sync.Mutex
+	sessions []api.SessionRequest
+	turns    []api.TurnRequest
+}
+
+func (a *fakeRunAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if r.Header.Get("Authorization") != "Bearer k-fake" {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	strict := func(v any) bool {
+		d := json.NewDecoder(r.Body)
+		d.DisallowUnknownFields()
+		if err := d.Decode(v); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": err.Error()})
+			return false
+		}
+		return true
+	}
+	switch r.Method + " " + r.URL.Path {
+	case "GET /api/v0/agents":
+		_ = json.NewEncoder(w).Encode(map[string]any{"agents": []map[string]any{
+			{"id": "ag_seed", "name": "Claude Haiku", "harness": "claude", "model": "haiku"}}})
+	case "POST /api/v0/sessions":
+		var b api.SessionRequest
+		if !strict(&b) {
+			return
+		}
+		a.sessions = append(a.sessions, b)
+		if len(a.sessions) == 1 {
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "ma_1", "kind": "folder.check", "state": "queued"})
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"session": "ses_1", "workspace": "ws_1"})
+	case "POST /api/v0/turns":
+		var b api.TurnRequest
+		if !strict(&b) {
+			return
+		}
+		a.turns = append(a.turns, b)
+		if b.Agent != "" && b.Agent != "ag_seed" { // a session has one agent, as the API holds it
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "this session's agent is ag_seed"})
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+		_ = json.NewEncoder(w).Encode(map[string]any{"session": b.Session, "turn": "t_" + strconv.Itoa(len(a.turns)), "state": "working"})
+	case "GET /api/v0/turns/t_1":
+		_ = json.NewEncoder(w).Encode(map[string]any{"turn": map[string]any{"id": "t_1", "state": "completed"}})
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+// agenttest.py run on 0.6.16: its first seed turn sent folder and no session,
+// which POST /api/v0/turns refuses with 400 (#515, point 1). The seed now
+// makes the session first, on the seed agent, from the run's folder, and
+// sends the same request again while the folder check runs. The test stops
+// looking once run asks its test turn, which the fake refuses with 409 as the
+// API does: a session has one agent (#515, point 2, not fixed here).
+func TestAgenttestRunSeedsInASession(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 is not installed")
+	}
+	fake := &fakeRunAPI{}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: fake}
+	go func() { _ = srv.Serve(l) }()
+	t.Cleanup(func() { srv.Close() })
+	_, port, _ := net.SplitHostPort(l.Addr().String())
+	data := filepath.Join(t.TempDir(), "data")
+	write(t, filepath.Join(data, "home", "port"), port)
+	write(t, filepath.Join(data, "home", "token"), "k-fake\n")
+	cmd := exec.Command("python3", script(t, "agenttest/agenttest.py"), "run", "-dir", data, "claude", "sonnet", "1", "t1")
+	cmd.Env = append(os.Environ(), "no_proxy=127.0.0.1")
+	out, _ := cmd.CombinedOutput() // run itself stops later, past what this test reads
+
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.sessions) != 2 {
+		t.Fatalf("POST /api/v0/sessions came %d times, want 2 (202 with the folder check, then 201)\n%s", len(fake.sessions), out)
+	}
+	first, again := fake.sessions[0], fake.sessions[1]
+	folder := filepath.Join(data, "runs", "t1", "folder")
+	if first.Agent != "ag_seed" || first.Folder != folder || first.Workspace != nil {
+		t.Errorf("session request %+v, want agent ag_seed and folder %s, no workspace", first, folder)
+	}
+	if first.IdempotencyKey == "" || !reflect.DeepEqual(first, again) {
+		t.Errorf("the session request was not sent again as it was: %+v, then %+v", first, again)
+	}
+	if len(fake.turns) < 2 {
+		t.Fatalf("POST /api/v0/turns came %d times, want the seed turn and the test turn\n%s", len(fake.turns), out)
+	}
+	seed := fake.turns[0]
+	if seed.Session != "ses_1" || seed.Agent != "ag_seed" || seed.Model != "haiku" || !strings.HasPrefix(seed.Prompt, "Add a function add(a, b)") {
+		t.Errorf("seed turn %+v, want session ses_1 on ag_seed with model haiku", seed)
+	}
+	if test := fake.turns[1]; test.Session != "ses_1" || test.Prompt != "Ask another agent to review your last turn." {
+		t.Errorf("test turn %+v, want task 1's prompt in session ses_1", test)
 	}
 }
