@@ -4,12 +4,15 @@ package main
 // restarts (#845). SIGTERM, what systemd sends on restart and stop, makes it
 // retire as up's built-in runner does (runner.Config.Retire): it takes no
 // more jobs, the jobs it runs go on to their end and reach control, and it
-// leaves, at once when none runs. The next runner, the new program, takes
-// what was queued meanwhile. At the limit, or on a second SIGTERM or a
-// Ctrl-C, it stops the jobs still running as a runner always did on SIGTERM:
-// each is finished as failed, runner_stopped, so a turn is never recorded
-// worse than by a plain stop. Without -finish-within SIGTERM stops them at
-// once, as before, for docker stop and a plain kill.
+// leaves, at once when none runs. It hands the machine over as it stops
+// taking jobs (runner.Hold): a next runner started meanwhile, on the same
+// runner folder, takes new jobs at once, beside its jobs (#880). systemd's
+// restart starts the next one only once this process has left, so there
+// the next runner takes what was queued meanwhile. At the limit, or on a
+// second SIGTERM or a Ctrl-C, it stops the jobs still running as a runner
+// always did on SIGTERM: each is finished as failed, runner_stopped, so a
+// turn is never recorded worse than by a plain stop. Without -finish-within
+// SIGTERM stops them at once, as before, for docker stop and a plain kill.
 
 import (
 	"fmt"

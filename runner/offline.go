@@ -60,7 +60,7 @@ func waitingTurnsIn(outbox, finishes string, readDir func(string) ([]os.DirEntry
 		if !strings.HasSuffix(d.Name(), ".json") {
 			continue
 		}
-		e, ok := r.readEntry(d)
+		e, ok := r.readEntry(r.own(), d)
 		if !ok {
 			unreadable++
 			continue

@@ -31,6 +31,12 @@ package runner
 //     route, is waited out. (2026-12-23: a proxy that answered every record
 //     batch 503 held a turn's end for ever, its heartbeats answered, so its
 //     lease never ran out.)
+//   - A try that made no call (pending): what it waits for is another
+//     runner process's to send, from the slot it holds (awaitHeld). It
+//     neither counts nor puts a count back: that process waits for control
+//     by this same rule, and gives up only on control's own answer, so the
+//     wait goes on until it has sent it, its slot comes free, or a stop ends
+//     the wait.
 //   - A reply that will not get better (unusable): a reply cut short, not read
 //     in time, or not the JSON asked for (one over the read's limit is cut),
 //     or control's own 5xx. It counts by the same limits, in a count of its
@@ -85,6 +91,8 @@ const (
 	noAnswer
 	// unusable: a reply that will not get better by asking again soon.
 	unusable
+	// pending: no call was made; another runner process has it to send.
+	pending
 )
 
 // verdictOf reads one call: its status, the error callLimit gave, and the
@@ -197,9 +205,11 @@ func (at *attempt) await(ctx context.Context, kind waitKind, try func(context.Co
 		if r.retiring() {
 			r.down.unheard(clock.Now())
 		}
-		if v == unusable {
+		switch v {
+		case unusable:
 			bad.n++
-		} else {
+		case pending:
+		default:
 			bad.reset()
 		}
 		lost.note(v)
@@ -279,7 +289,7 @@ func (c *lostCount) note(v verdict) {
 	switch {
 	case v == noAnswer && now != c.mark:
 		c.n++
-	case v != unusable:
+	case v != unusable && v != pending:
 		c.reset()
 	}
 	c.mark = now

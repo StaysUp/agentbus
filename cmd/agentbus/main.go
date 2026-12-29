@@ -643,6 +643,7 @@ type service struct {
 	saved    *agents.Store // the saved agents, with the queue; nil in a runner
 	eng      *engine.Engine
 	store    *store.Store
+	hold     *runner.Hold // what a runner process holds of its machine
 	queue    *queue.Queue
 	remote   *settings.Remote  // a runner's settings: the server's
 	settings settings.Store    // the settings the built-in runner reads
@@ -796,10 +797,25 @@ func start(c config) (*service, error) {
 		// Nothing is opened for a machine that never signed in.
 		return nil, runner.ErrNotSignedIn
 	}
-	st, err := store.Open(c.storePath())
+	// A runner opens the record of its own slot, once it takes the
+	// machine's jobs (runner.TakeMachine): one process at a time does, while
+	// a runner before it may still finish its turns in a slot of its own.
+	var hold *runner.Hold
+	var st *store.Store
+	if c.mode == modeRunner {
+		hold, st, err = runner.TakeMachine(c.home)
+	} else {
+		st, err = store.Open(c.storePath())
+	}
 	if err != nil {
 		return nil, err
 	}
+	started := false // a start that fails lets the machine go
+	defer func() {
+		if !started {
+			hold.Close()
+		}
+	}()
 	clk.step("store_open")
 	clk.store(st.OpenSteps())
 	if c.mode != modeRunner {
@@ -1174,7 +1190,7 @@ func start(c config) (*service, error) {
 		}
 		eng, err = engine.New(engine.Config{Store: st, History: engineHistory, RunnerName: runnerName, BaseURL: baseURL, UserHome: c.userHome, ReplayBase: replayBase, AgentName: agentName, Homes: homes, HomesMade: filepath.Join(c.home, homesMadeDir), AgentHomes: agentHomesIn(c.work), Personal: c.builtin != nil,
 			Wall: copyWall(c.lookPath), WallEnv: wall.Environ, WallPath: wall.MachinePath(), WallFolders: wallFolders, WallWritable: wallWritable, WallRefused: wallRefused, WallFiles: filepath.Join(c.home, wallFilesDir), TreeDir: filepath.Join(c.home, treesDir), ToolsFiles: filepath.Join(c.home, toolsFilesDir),
-			TurnTempRoot: tempRoot, TurnTempOwner: c.home, KeychainHas: engine.KeychainHas, Settings: cfgStore, Protect: protect, Wire: runWire(c.getenv, c.environ, c.lookPath, versions.read), RunGrace: c.runGrace, DoneGrace: c.doneGrace, Logf: svcLog.Printf,
+			TurnTempRoot: tempRoot, TurnTempOwner: hold.Slot.Dir, KeychainHas: engine.KeychainHas, Settings: cfgStore, Protect: protect, Wire: runWire(c.getenv, c.environ, c.lookPath, versions.read), RunGrace: c.runGrace, DoneGrace: c.doneGrace, Logf: svcLog.Printf,
 			RunLog: func(session string, data []byte) {
 				// The session id is the service's own hex, so it is a plain
 				// file name.
@@ -1421,9 +1437,10 @@ func start(c config) (*service, error) {
 		orChat.SetRewriter(chatReplay)
 	}
 	host, _, _ := net.SplitHostPort(c.listen)
-	s := &service{userHome: c.userHome, hist: hist, replays: []*replay.Replayer{claudeReplay, codexReplay, chatReplay}, addr: addr, shown: net.JoinHostPort(host, port), loopback: loopback, gws: append(gws, relayGws...), api: a, eng: eng, store: st, jobsSrv: runnerJobs,
+	s := &service{userHome: c.userHome, hist: hist, replays: []*replay.Replayer{claudeReplay, codexReplay, chatReplay}, addr: addr, shown: net.JoinHostPort(host, port), loopback: loopback, gws: append(gws, relayGws...), api: a, eng: eng, store: st, hold: hold, jobsSrv: runnerJobs,
 		queue: q, saved: saved, remote: remote, settings: cfgStore, sdb: sdb, folders: fr, log: svcLog, notes: notes, gate: gate, versions: versions, done: make(chan error, 1),
 		newKey: newKey}
+	started = true // the service's stop lets the machine go from here (shutdown)
 	sdbHanded = true
 	routed := vendors{anthropic: anth, openai: oai, openrouterAnth: orAnth, openrouterResps: orOAI, openrouterChat: orChat, gemini: handler(gem), keyed: keyed, relay: relayHandler}
 	if c.hasQueue() {
@@ -1703,7 +1720,7 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 		},
 		Workdir: copiesIn(c.work), Scratch: scratchIn(c.work), Caches: cachesIn(c.work), StateFile: filepath.Join(c.home, runnerState), Settings: s.settings,
 		Forward: true, NoSecrets: c.noSecrets(), StartHold: c.startHold, SetupHold: c.setupHold, ProbeHold: c.probeHold, LimitAfter: c.limitAfter(),
-		Finishes: filepath.Join(c.home, finishesDir), Outbox: filepath.Join(c.home, outboxDir),
+		Finishes: s.hold.Slot.Finishes(), Outbox: s.hold.Slot.Outbox(), Hold: s.hold,
 		Settled: func(session, turn string) bool {
 			for _, g := range s.gws {
 				if !g.Settle(session, turn, 0) {
@@ -1727,7 +1744,7 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 	}
 	if c.work != "" {
 		// The runner sizes its own folder and reports it (runner/storage.go).
-		cfg.Storage = &runner.Storage{State: c.home, Work: c.work, Store: c.storePath(),
+		cfg.Storage = &runner.Storage{State: c.home, Work: c.work, Store: s.hold.Slot.Record(),
 			Logs: filepath.Join(c.home, "logs")}
 		cfg.Storage.TestFree = c.diskFree
 	}
@@ -2405,6 +2422,7 @@ func (s *service) shutdown() {
 		_ = s.sdb.Close()
 	}
 	_ = s.store.Close()
+	s.hold.Close()
 	s.log.Printf("service.stop")
 	_ = s.log.Close()
 }

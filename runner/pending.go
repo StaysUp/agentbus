@@ -12,7 +12,6 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 
@@ -36,13 +35,11 @@ type kept struct {
 	Session   string           `json:"session,omitempty"`
 }
 
-func (r *Runner) keptPath(attemptID string) string {
-	return filepath.Join(r.cfg.Finishes, attemptID+".json")
-}
-
-// keep writes the attempt's end f to disk, whole or not at all.
+// keep writes the attempt's end f to disk, in the attempt's place, whole or
+// not at all.
 func (r *Runner) keep(at *attempt, f queue.Finish) {
-	if r.cfg.Finishes == "" {
+	pl := at.place()
+	if pl.finishes == "" {
 		return
 	}
 	at.mu.Lock()
@@ -56,12 +53,12 @@ func (r *Runner) keep(at *attempt, f queue.Finish) {
 		if hid, changed := redact.Known.HideJSON(b, wireJSON); changed {
 			b = hid
 		}
-		err = os.MkdirAll(r.cfg.Finishes, 0o700)
+		err = os.MkdirAll(pl.finishes, 0o700)
 	}
 	if err == nil {
-		tmp := r.keptPath(at.a.ID) + ".tmp"
+		tmp := pl.keptPath(at.a.ID) + ".tmp"
 		if err = os.WriteFile(tmp, b, 0o600); err == nil {
-			err = os.Rename(tmp, r.keptPath(at.a.ID))
+			err = os.Rename(tmp, pl.keptPath(at.a.ID))
 		}
 	}
 	if err != nil {
@@ -72,35 +69,47 @@ func (r *Runner) keep(at *attempt, f queue.Finish) {
 // unkeep removes the attempt's kept end: control has it, or the attempt is
 // gone.
 func (r *Runner) unkeep(at *attempt) {
-	if r.cfg.Finishes != "" {
-		_ = os.Remove(r.keptPath(at.a.ID))
+	if pl := at.place(); pl.finishes != "" {
+		_ = os.Remove(pl.keptPath(at.a.ID))
 	}
 }
 
+// keptPath is where the runner's own place keeps the attempt's end, and
+// outboxPath its outbox entry.
+func (r *Runner) keptPath(attemptID string) string   { return r.own().keptPath(attemptID) }
+func (r *Runner) outboxPath(attemptID string) string { return r.own().outboxPath(attemptID) }
+
 // sendKept sends, each on its own, the ends a runner before this one kept,
-// until ctx ends.
-func (r *Runner) sendKept(ctx context.Context, wg *sync.WaitGroup) {
-	if r.cfg.Finishes == "" {
+// until ctx ends; sendKeptIn those in place pl, which stays used until each
+// is sent.
+func (r *Runner) sendKept(ctx context.Context, wg *sync.WaitGroup) { r.sendKeptIn(ctx, wg, r.own()) }
+
+func (r *Runner) sendKeptIn(ctx context.Context, wg *sync.WaitGroup, pl *place) {
+	if pl.finishes == "" {
 		return
 	}
-	entries, _ := os.ReadDir(r.cfg.Finishes)
+	entries, _ := os.ReadDir(pl.finishes)
 	for _, e := range entries {
 		id, ok := strings.CutSuffix(e.Name(), ".json")
 		if !ok {
 			continue
 		}
-		b, err := os.ReadFile(r.keptPath(id))
+		b, err := os.ReadFile(pl.keptPath(id))
 		var k kept
 		if err != nil || json.Unmarshal(b, &k) != nil || k.Attempt.ID != id {
 			r.cfg.Logf("finishes.unreadable file=%s", e.Name())
 			continue
 		}
+		if !pl.use() {
+			return
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer pl.leave()
 			r.busy.Add(1)
 			defer r.busy.Add(-1)
-			r.sendOne(ctx, k)
+			r.sendOne(ctx, pl, k)
 		}()
 	}
 }
@@ -119,8 +128,8 @@ func keptOfCopy(f *queue.Finish, kind, space string) {
 }
 
 // sendOne sends one kept end, as the runner that kept it would have.
-func (r *Runner) sendOne(ctx context.Context, k kept) {
-	at := &attempt{r: r, job: k.Job, a: k.Attempt, next: k.Next, pending: k.Events, ws: k.Workspace, session: k.Session,
+func (r *Runner) sendOne(ctx context.Context, pl *place, k kept) {
+	at := &attempt{r: r, pl: pl, job: k.Job, a: k.Attempt, next: k.Next, pending: k.Events, ws: k.Workspace, session: k.Session,
 		cancel: make(chan struct{}), stale: make(chan struct{})}
 	keptOfCopy(&k.Finish, k.Job.Kind, k.Space)
 	r.cfg.Logf("job %s attempt %d: sending the end a runner before kept", k.Job.ID, k.Attempt.Number)
