@@ -49,6 +49,46 @@ func TestOpenAsksTheDataFoldersSocket(t *testing.T) {
 	}
 }
 
+// Without -print over SSH, open prints the forward hint under the link:
+// nothing opens, so it says why and gives the forward with the link's own
+// port.
+func TestOpenOverSSHPrintsTheForwardHint(t *testing.T) {
+	t.Parallel()
+	home, _ := fakeOpen(t)
+	var out, errb bytes.Buffer
+	ssh := func(k string) string {
+		if k == "SSH_CONNECTION" {
+			return "1 2 3 4"
+		}
+		return ""
+	}
+	if code := runOpen(nil, home, ssh, &out, &errb); code != 0 {
+		t.Fatalf("open: %d %q %q", code, out.String(), errb.String())
+	}
+	got := out.String()
+	if !strings.Contains(got, "http://127.0.0.1:1/?t=abc") ||
+		!strings.Contains(got, "No browser opened: this is an SSH session") ||
+		!strings.Contains(got, "ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:1:127.0.0.1:1 <host>") {
+		t.Errorf("open over ssh printed:\n%s", got)
+	}
+	if errb.String() != "" {
+		t.Errorf("open over ssh wrote to stderr: %q", errb.String())
+	}
+}
+
+// -print stays print-only over SSH: the link, no hint.
+func TestOpenPrintOverSSHPrintsNoHint(t *testing.T) {
+	t.Parallel()
+	home, _ := fakeOpen(t)
+	code, out, errb := runOpenTest(home, map[string]string{"SSH_CONNECTION": "1 2 3 4"})
+	if code != 0 || !strings.Contains(out, "http://127.0.0.1:1/?t=abc") {
+		t.Fatalf("open -print: %d %q %q", code, out, errb)
+	}
+	if strings.Contains(out, "No browser opened") {
+		t.Errorf("open -print over ssh printed a hint:\n%s", out)
+	}
+}
+
 // On a build with no cockpit, open prints no link to the page that says
 // so: it prints the code for the sign-in API, which still trades it for a
 // key, the way back in with every key revoked.

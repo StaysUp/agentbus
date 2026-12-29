@@ -10,12 +10,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"io"
 	"net"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/staysup/agentbus/api"
@@ -36,6 +38,18 @@ func signInLines(link string) string {
 		int(api.SignInTTL.Minutes()), link)
 }
 
+// printSignInLink prints the sign-in link, and when opening was asked and
+// no browser opens, why. up -open and open share it, so the message reads
+// the same from both.
+func printSignInLink(stdout io.Writer, home, link string, tryOpen bool, getenv func(string) string) {
+	fmt.Fprint(stdout, signInLines(link))
+	if tryOpen {
+		if why := openBrowser(home, link, getenv); why != "" {
+			fmt.Fprint(stdout, noBrowserLines(why, link))
+		}
+	}
+}
+
 // linkHost is the host and port a browser on this machine reaches a
 // service listening on listen by.
 func linkHost(listen string) string {
@@ -49,25 +63,36 @@ func linkHost(listen string) string {
 	return net.JoinHostPort(host, port)
 }
 
+// Why browserCommand opened no browser. Empty means a command was
+// returned.
+const (
+	noBrowserSSH         = "ssh"
+	noBrowserNoDisplay   = "no-display"
+	noBrowserNoXDGOpen   = "no-xdg-open"
+	noBrowserUnsupported = "unsupported"
+)
+
 // browserCommand is the command that opens a link on this desktop, or nil
 // when there is none to open it on: no display, or a shell over SSH, where
-// the browser would open on another person's screen or nowhere.
-func browserCommand(goos string, getenv func(string) string, lookPath func(string) (string, error)) []string {
+// the browser would open on another person's screen or nowhere. It also
+// answers why, so the caller can say it.
+func browserCommand(goos string, getenv func(string) string, lookPath func(string) (string, error)) (argv []string, why string) {
 	if getenv("SSH_CONNECTION") != "" || getenv("SSH_TTY") != "" {
-		return nil
+		return nil, noBrowserSSH
 	}
 	switch goos {
 	case "darwin":
-		return []string{"open"}
+		return []string{"open"}, ""
 	case "linux":
 		if getenv("DISPLAY") == "" && getenv("WAYLAND_DISPLAY") == "" {
-			return nil
+			return nil, noBrowserNoDisplay
 		}
 		if p, err := lookPath("xdg-open"); err == nil {
-			return []string{p}
+			return []string{p}, ""
 		}
+		return nil, noBrowserNoXDGOpen
 	}
-	return nil
+	return nil, noBrowserUnsupported
 }
 
 // openFile is the page, in the data folder, that the browser is opened on:
@@ -82,26 +107,108 @@ const openFile = "open.html"
 // SignInTTL.
 const openFileKept = 2 * time.Minute
 
-// openBrowser opens link on a desktop, through openFile in home. It reports
-// whether it tried; the browser's own answer is not waited on.
-func openBrowser(home, link string, getenv func(string) string) bool {
-	argv := browserCommand(runtime.GOOS, getenv, exec.LookPath)
+// openBrowser opens link on a desktop, through openFile in home. It answers
+// why no browser opened, or "" when one was started; the browser's own
+// answer is not waited on. A failure to write the page or start the browser
+// answers "" too and stays silent, as before.
+func openBrowser(home, link string, getenv func(string) string) string {
+	argv, why := browserCommand(runtime.GOOS, getenv, exec.LookPath)
 	if argv == nil {
-		return false
+		return why
 	}
 	page, err := writeOpenPage(home, link)
 	if err != nil {
-		return false
+		return ""
 	}
 	cmd := exec.Command(argv[0], append(argv[1:], page)...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, nil, nil
 	if err := cmd.Start(); err != nil {
 		_ = os.Remove(page)
-		return false
+		return ""
 	}
 	go func() { _ = cmd.Wait() }()
 	time.AfterFunc(openFileKept, func() { removeOpenPage(page, link) })
-	return true
+	return ""
+}
+
+// noBrowserLines says why -open opened no browser, and what to do: the SSH
+// lines give the forward that makes the printed link work, the others point
+// at the link above.
+func noBrowserLines(why, link string) string {
+	switch why {
+	case noBrowserSSH:
+		return sshForwardLines(link)
+	case noBrowserNoDisplay:
+		return "No browser opened: no display here (neither DISPLAY nor WAYLAND_DISPLAY is set). Open the link above in a browser on this machine.\n"
+	case noBrowserNoXDGOpen:
+		return "No browser opened: xdg-open is not installed. Open the link above in a browser on this machine.\n"
+	default:
+		return "No browser opened: opening one is not supported on this system. Open the link above in a browser on this machine.\n"
+	}
+}
+
+// sshForwardLines is the SSH case: the printed link names this machine's
+// loopback, unreachable from the laptop, so it gives the forward that makes
+// the same link work. The host and port come from the link, the one form
+// both callers share.
+func sshForwardLines(link string) string {
+	host, port := linkHostPort(link)
+	switch {
+	case host == "::1":
+		return "No browser opened: this is an SSH session, and the link above uses [::1], which has no simple tunnel form. Restart with -listen 127.0.0.1:" + port + " and use the new link.\n"
+	case isRoutableIPv6(host):
+		return "No browser opened: this is an SSH session, and the link above uses IPv6 (" + host + "), which has no simple tunnel form. If your browser reaches it directly over a trusted network, just open the link above; otherwise restart with -listen 127.0.0.1:" + port + " and use the new link.\n"
+	case host != "127.0.0.1":
+		return "No browser opened: this is an SSH session. If your browser reaches " + host + " directly over a trusted network or VPN, just open the link above: no tunnel needed. Otherwise, on your own machine (not in this shell), run (replace <host> with the ssh target you used to get here; leave it running):\n" +
+			"  ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:" + port + ":" + host + ":" + port + " <host>\n" +
+			"then open this link on your own machine (the same sign-in, through the tunnel):\n" +
+			"  " + forwardLocalURL(link, port) + "\n"
+	default:
+		return "No browser opened: this is an SSH session, and the link above is this machine's loopback. If it does not open on your machine, forward it first. On your own machine (not in this shell), run (replace <host> with the ssh target you used to get here; leave it running, then open the link above):\n" +
+			"  ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:" + port + ":127.0.0.1:" + port + " <host>\n" +
+			"The two " + port + "s must match. If ssh says the port is taken, stop what holds it on your machine, or restart with -listen 127.0.0.1:NEWPORT and use the new link.\n"
+	}
+}
+
+// isRoutableIPv6 reports whether host is an IPv6 literal: -listen takes
+// those, and ssh -L has no simple form for them (brackets need quoting
+// and old clients vary). The colon test, not To4, also catches
+// IPv4-mapped IPv6 (::ffff:192.168.1.10), which To4 reports as IPv4 but
+// ssh still needs bracketed. ::1 keeps its own case above.
+func isRoutableIPv6(host string) bool {
+	ip := net.ParseIP(host)
+	return ip != nil && strings.Contains(host, ":")
+}
+
+// forwardLocalURL rewrites a printed sign-in link to the forward's local
+// end, keeping the port and code: what to open once the forward runs. It
+// answers "" when the link does not parse, which never happens where it
+// is used: linkHostPort maps an unparseable link to loopback, and only
+// the LAN branch calls this.
+func forwardLocalURL(link, port string) string {
+	u, err := url.Parse(link)
+	if err != nil {
+		return ""
+	}
+	u.Host = net.JoinHostPort("127.0.0.1", port)
+	return u.String()
+}
+
+// linkHostPort reads the host and port back out of a printed sign-in link.
+// The link always has both (signInLink); on a link that does not parse it
+// answers loopback and the default port.
+func linkHostPort(link string) (host, port string) {
+	u, err := url.Parse(link)
+	if err != nil {
+		return "127.0.0.1", defaultPort
+	}
+	if host = u.Hostname(); host == "" {
+		host = "127.0.0.1"
+	}
+	if port = u.Port(); port == "" {
+		port = defaultPort
+	}
+	return host, port
 }
 
 // writeOpenPage writes the page that sends a browser on to link, readable

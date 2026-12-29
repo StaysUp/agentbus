@@ -82,7 +82,9 @@ and a Claude and a ChatGPT subscription.
 
 1. **Start AgentBus.** Run `agentbus up -open`. It opens the cockpit in your browser. The cockpit
    comes with `agentbus up`: nothing else to install. If the link has expired, run
-   `agentbus open`.
+   `agentbus open`. Over SSH, forward the port first:
+   `ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8787:127.0.0.1:8787 <host>`, then open the printed
+   link on your own machine.
 2. **Add your agents.** A new AgentBus has no agents. Press **+ New** at the top of the Agents
    column, pick Claude Code, and press **Create agent**. Do the same for Codex.
 3. **Log in to your tools.** If you have not yet, run `claude auth login` and `codex login` on
