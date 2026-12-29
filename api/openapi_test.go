@@ -30,6 +30,7 @@ import (
 	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
 )
@@ -180,6 +181,35 @@ func TestOpenAPIDescribesStoreFailures(t *testing.T) {
 		if resp == nil || resp.Value == nil {
 			t.Errorf("%s %s: no 500 for a store failure", c.method, c.path)
 		}
+	}
+}
+
+// The intro's line on a turn's states names the states the record holds, no
+// more and no fewer. It said queued, running, finished and stopped for a
+// release after 0.6.14 renamed them, so a script author read states the API
+// never gives (issue 482). The words come from the constants of the record
+// and the queue, so the next rename fails here.
+func TestOpenAPIIntroNamesTheRecordsTurnStates(t *testing.T) {
+	t.Parallel()
+	const lead = "- A turn exists from the moment it is asked for:"
+	var line string
+	for _, l := range strings.Split(loadSpec(t).Info.Description, "\n") {
+		if strings.HasPrefix(l, lead) {
+			line = l
+		}
+	}
+	if line == "" {
+		t.Fatalf("the intro has no line starting %q", lead)
+	}
+	var got []string
+	for _, m := range regexp.MustCompile("`([^`]+)`").FindAllStringSubmatch(line, -1) {
+		got = append(got, m[1])
+	}
+	want := []string{queue.TurnSubmitted, store.TurnWorking, queue.TurnWaitingForApproval, store.TurnCompleted, store.TurnFailed, store.TurnCanceled}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("the intro names the turn states %v, the record's are %v", got, want)
 	}
 }
 
