@@ -21,7 +21,7 @@ import (
 // refuses, as it does with HOME at the real home (the person's home is on no
 // list). A walled turn with the real HOME already reads the folder: the wall
 // keeps it readable.
-var machineHomeLinks = []string{"Library/Keychains"}
+var machineHomeLinks = []string{keychainsLink}
 
 // KeychainHas says whether a Keychain item named item (a generic password's
 // service) is in the keychains a program with HOME at home finds. It reads

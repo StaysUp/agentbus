@@ -55,7 +55,7 @@ func TestUpstreamWaitHoldsRefusedCall(t *testing.T) {
 	g.SetUpstreamWait(time.Hour)
 	// Each dial the hop refused is told on refused.
 	refused := make(chan struct{}, 64)
-	g.proxy.Transport = refuser{waitUp{g: g, next: dialTold{g.proxy.Transport.(refuser).next.(waitUp).next, refused}}}
+	g.proxy.Transport = rememberReply{refuser{waitUp{g: g, next: dialTold{g.proxy.Transport.(rememberReply).next.(refuser).next.(waitUp).next, refused}}}}
 	gw := httptest.NewServer(g)
 	defer gw.Close()
 	go func() {

@@ -12,6 +12,7 @@ import (
 // and to an agent's turn alike, whatever is sent, with one line that names
 // run_command and the shell agent's turn. Nothing is read or queued.
 func TestCommandRoutesAreGone(t *testing.T) {
+	t.Parallel()
 	grants := map[string]run.Grant{"abr_turn": {Session: "s_d", Turn: "t_0000000000000001", Root: "s_d"}}
 	e, _ := rulesEnv(t, grants)
 	seedReach(t, e.store)

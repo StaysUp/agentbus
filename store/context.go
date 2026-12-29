@@ -77,6 +77,7 @@ type TurnContextTokens struct {
 	Fresh     int    // input + cache_write, summed
 	Output    int    // summed
 	Exchange  string // the peak call's exchange
+	Model     string // the model the peak call's reply names, "" when none
 }
 
 // TurnContextTokens reads one turn's token figures from its model.responded
@@ -84,6 +85,7 @@ type TurnContextTokens struct {
 func (s *Store) TurnContextTokens(session, turn string) (TurnContextTokens, error) {
 	var out TurnContextTokens
 	rows, err := s.r.Query(`SELECT COALESCE(json_extract(data, '$.exchange'), ''),
+			COALESCE(json_extract(data, '$.model'), ''),
 			COALESCE(json_extract(data, '$.usage.input_tokens'), 0),
 			COALESCE(json_extract(data, '$.usage.output_tokens'), 0),
 			COALESCE(json_extract(data, '$.usage.cache_read_tokens'), 0),
@@ -100,9 +102,9 @@ func (s *Store) TurnContextTokens(session, turn string) (TurnContextTokens, erro
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var ex string
+		var ex, model string
 		var i, o, r, w, p int
-		if err := rows.Scan(&ex, &i, &o, &r, &w, &p); err != nil {
+		if err := rows.Scan(&ex, &model, &i, &o, &r, &w, &p); err != nil {
 			return out, fmt.Errorf("store: turn context: %w", err)
 		}
 		out.Calls++
@@ -110,7 +112,7 @@ func (s *Store) TurnContextTokens(session, turn string) (TurnContextTokens, erro
 		out.Fresh += i + w
 		out.Output += o
 		if out.Exchange == "" || p > out.Peak {
-			out.Peak, out.Exchange = p, ex
+			out.Peak, out.Exchange, out.Model = p, ex, model
 		}
 	}
 	if err := rows.Err(); err != nil {

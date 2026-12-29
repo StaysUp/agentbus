@@ -20,6 +20,7 @@ import (
 // address, as any web page can send one with a text/plain POST and a foreign
 // Host, goes to no vendor and adds nothing to the record: no turn, no event.
 func TestXProcServerServesNoModelPath(t *testing.T) {
+	t.Parallel()
 	var hits atomic.Int32
 	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)

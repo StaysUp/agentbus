@@ -34,6 +34,7 @@ const contextRequest = `{"model":"claude-sonnet-5-5","max_tokens":32000,` +
 // /api/v0/turns/{id}/calls/{call} in the request's order, each piece the bytes the
 // vendor received, and no header value is in the store's files.
 func TestCallContextThroughGateway(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	db := filepath.Join(dir, "events.db")
 	e := newEnvAt(t, db)
@@ -73,7 +74,7 @@ func TestCallContextThroughGateway(t *testing.T) {
 		t.Fatal("no model.requested")
 	}
 
-	inTurn(t, e, "sess-1", "t_1", exchange)
+	inTurnOf(t, e, "sess-1", "t_1", exchange)
 	r, body := do(t, e.req(t, "GET", "/api/v0/turns/t_1/calls/"+exchange, nil))
 	if r.StatusCode != 200 {
 		t.Fatalf("%d %s", r.StatusCode, body)
@@ -148,6 +149,7 @@ func TestCallContextThroughGateway(t *testing.T) {
 // is size, even with <, > and & and whitespace that encoding/json would
 // escape and compact.
 func TestCallContextBytesUnchanged(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	pieces := []string{
 		`{ "type" : "text",  "text" : "if a < b && c > d { return }" }`,
@@ -162,7 +164,7 @@ func TestCallContextBytesUnchanged(t *testing.T) {
 	if err := e.store.KeepCall(c); err != nil {
 		t.Fatal(err)
 	}
-	inTurn(t, e, "s1", "t_1", "x-raw-1")
+	inTurnOf(t, e, "s1", "t_1", "x-raw-1")
 	r, got := do(t, e.req(t, "GET", "/api/v0/turns/t_1/calls/x-raw-1", nil))
 	if r.StatusCode != 200 {
 		t.Fatalf("%d %s", r.StatusCode, got)

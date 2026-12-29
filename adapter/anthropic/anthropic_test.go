@@ -2,6 +2,7 @@ package anthropic
 
 import (
 	"bytes"
+	"fmt"
 	"reflect"
 	"runtime"
 	"strings"
@@ -590,5 +591,34 @@ func TestServerToolUseAndGeoRecorded(t *testing.T) {
 		if u == nil || u.InferenceGeo != c.geo || !reflect.DeepEqual(u.ServerToolUse, c.tools) {
 			t.Errorf("%s: usage = %+v, want geo %q tools %v", c.name, u, c.geo, c.tools)
 		}
+	}
+}
+
+// A request with no system and one with "system": null carry no line. A
+// list's first block, Claude Code's billing header, is no part of it: two
+// processes' headers on one system prompt are one line, as own replay reads
+// them, and a system prompt of its own is another line. Cache markers move
+// without changing it. CodeRabbit and Codex review, 2026-12-17.
+func TestLineOfNoSystem(t *testing.T) {
+	var a Adapter
+	if l := a.Line([]byte(`{"model":"m","messages":[]}`)); l != nil {
+		t.Errorf("no system: line %q, want nil", l)
+	}
+	if l := a.Line([]byte(`{"model":"m","system":null,"messages":[]}`)); l != nil {
+		t.Errorf("system null: line %q, want nil", l)
+	}
+	const head = `{"type":"text","text":"x-anthropic-billing-header: cc_version=2.1.341.%s; cc_entrypoint=sdk-cli;"}`
+	line := func(hdr, rest string) string {
+		return string(a.Line([]byte(`{"system":[` + fmt.Sprintf(head, hdr) + `,` + rest + `]}`)))
+	}
+	own := line("d89", `{"type":"text","text":"You are Claude Code.","cache_control":{"type":"ephemeral","ttl":"1h"}}`)
+	if own == "" {
+		t.Fatal("no line for a system prompt")
+	}
+	if got := line("5b6", `{"type":"text","text":"You are Claude Code."}`); got != own {
+		t.Errorf("another billing header and moved cache markers read as another line:\n%s\n%s", got, own)
+	}
+	if got := line("d89", `{"type":"text","text":"You are a Claude agent."}`); got == own {
+		t.Error("another system prompt read as the same line")
 	}
 }

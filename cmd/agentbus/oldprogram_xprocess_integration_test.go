@@ -17,6 +17,7 @@ import (
 // whose opencode is new enough starts its turn and asks the program nothing
 // more.
 func TestXProcOpenCodeVersionGateUsesRunnerProbe(t *testing.T) {
+	t.Parallel()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = w.Write([]byte(opencodeStreamedReply))
@@ -34,10 +35,10 @@ func TestXProcOpenCodeVersionGateUsesRunnerProbe(t *testing.T) {
 		t.Run(tc.version, func(t *testing.T) {
 			versionLog := filepath.Join(t.TempDir(), "versions")
 			x := startServerEnv(t, []string{
-				"AB_TEST_OR_KEY=test-key-value-version-xproc",
 				"AGENTBUS_TEST_OPENROUTER_UPSTREAM=" + upstream.URL,
 				"AGENTBUS_TEST_PROBE_MS=600000",
 			})
+			x.setModelKey("openrouter", testORKey)
 			x.setAgentEnv(
 				"ABTEST_FAKE_VERSION="+tc.version,
 				"ABTEST_FAKE_VERSION_LOG="+versionLog,
@@ -61,7 +62,7 @@ func TestXProcOpenCodeVersionGateUsesRunnerProbe(t *testing.T) {
 			})
 
 			code, raw := x.post("/api/v0/agents", map[string]any{
-				"mode": "direct", "name": "GLM", "harness": "opencode",
+				"mode": "direct", "box": "none", "name": "GLM", "harness": "opencode",
 				"access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY",
 			})
 			var agent struct {

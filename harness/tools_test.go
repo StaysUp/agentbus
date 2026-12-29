@@ -13,9 +13,6 @@ import (
 
 const toolsURL = "http://127.0.0.1:8787/api/v0/mcp"
 
-// toolsName is a turn's own name for the tool server, as NewToolsName makes.
-const toolsName = "agentbus_1a2b3c4d"
-
 // flagValue is the value after flag in args, or "".
 func flagValue(args []string, flag string) string {
 	if i := slices.Index(args, flag); i >= 0 && i+1 < len(args) {
@@ -29,7 +26,7 @@ func flagValue(args []string, flag string) string {
 // no argument. It may call the tools without asking, and has none of Claude
 // Code's own agent tools.
 func TestClaudeToolServer(t *testing.T) {
-	a := claude{}.Args(Turn{Tools: toolsURL, ToolsName: toolsName, Prompt: "hi"})
+	a := claude{}.Args(Turn{Tools: toolsURL, Prompt: "hi"})
 	var cfg struct {
 		MCPServers map[string]struct {
 			Type, URL string
@@ -39,7 +36,7 @@ func TestClaudeToolServer(t *testing.T) {
 	if err := json.Unmarshal([]byte(flagValue(a, "--mcp-config")), &cfg); err != nil {
 		t.Fatalf("--mcp-config %q: %v", flagValue(a, "--mcp-config"), err)
 	}
-	s := cfg.MCPServers[toolsName]
+	s := cfg.MCPServers[ToolServer]
 	if len(cfg.MCPServers) != 1 || s.Type != "http" || s.URL != toolsURL || s.Headers["Authorization"] != "Bearer ${"+ToolsKeyEnv+"}" {
 		t.Errorf("config %+v", cfg)
 	}
@@ -47,14 +44,14 @@ func TestClaudeToolServer(t *testing.T) {
 	if slices.Contains(a, "--strict-mcp-config") {
 		t.Errorf("--strict-mcp-config on a turn: %q", a)
 	}
-	// The allow names this turn's server only: mcp__<server> is one
-	// server's tools, and the person's agentbus is another server.
+	// The allow names our server: mcp__<server> is all of one server's tools.
 	allowed := strings.Split(flagValue(a, "--allowedTools"), ",")
-	if !slices.Contains(allowed, "mcp__"+toolsName) || slices.Contains(allowed, "mcp__agentbus") {
+	if !slices.Contains(allowed, "mcp__"+ToolServer) {
 		t.Errorf("tools allowed: %q", allowed)
 	}
-	if a[len(a)-1] != "hi" || a[len(a)-2] != "--" {
-		t.Errorf("prompt not last: %q", a)
+	// The prompt is on stdin, in no argument (StdinPrompt).
+	if slices.Contains(a, "hi") || slices.Contains(a, "--") {
+		t.Errorf("the prompt is on the command line: %q", a)
 	}
 	// Its own subagents are off too, on every turn: each name is denied once.
 	denied := strings.Split(flagValue(a, "--disallowedTools"), ",")
@@ -70,8 +67,8 @@ func TestClaudeToolServer(t *testing.T) {
 // turns retired (B12), so --strict-mcp-config is on no turn.
 func TestClaudeNoToolServer(t *testing.T) {
 	a := claude{}.Args(Turn{Prompt: "hi"})
-	if c := slices.Index(a, "--no-chrome"); c < 0 || c > slices.Index(a, "--") {
-		t.Errorf("no --no-chrome before the prompt: %q", a)
+	if !slices.Contains(a, "--no-chrome") {
+		t.Errorf("no --no-chrome: %q", a)
 	}
 	if slices.Contains(a, "--strict-mcp-config") {
 		t.Errorf("--strict-mcp-config: %q", a)
@@ -91,9 +88,9 @@ func TestClaudeNoToolServer(t *testing.T) {
 // codex's shell policy is set: the person's own stands as it is.
 func TestCodexToolServer(t *testing.T) {
 	for _, resume := range []string{"", "r-1"} {
-		a := codex{}.Args(Turn{Tools: toolsURL, ToolsName: toolsName, ResumeID: resume, Prompt: "hi"})
-		url := slices.Index(a, `mcp_servers.`+toolsName+`.url="`+toolsURL+`"`)
-		bearer := slices.Index(a, `mcp_servers.`+toolsName+`.bearer_token_env_var="`+ToolsKeyEnv+`"`)
+		a := codex{}.Args(Turn{Tools: toolsURL, ResumeID: resume, Prompt: "hi"})
+		url := slices.Index(a, `mcp_servers.`+ToolServer+`.url="`+toolsURL+`"`)
+		bearer := slices.Index(a, `mcp_servers.`+ToolServer+`.bearer_token_env_var="`+ToolsKeyEnv+`"`)
 		if url < 1 || bearer < 1 || a[url-1] != "-c" || a[bearer-1] != "-c" {
 			t.Fatalf("resume %q: %q", resume, a)
 		}
@@ -111,55 +108,40 @@ func TestCodexToolServer(t *testing.T) {
 
 // An opencode turn with the tool server gets it as a remote server of the
 // run's own config, whose header OpenCode fills from ToolsKeyEnv in its own
-// environment ({env:NAME}). Its tools run without asking in a Sandbox turn;
-// control's gate decides each call.
+// environment ({env:NAME}). Its tools run without asking, each allowed by its
+// whole name; control decides each call.
 func TestOpencodeToolServer(t *testing.T) {
-	turn := Turn{Tools: toolsURL, ToolsName: toolsName, Writes: Writes{Edit: []string{"/f"}}}
+	turn := Turn{Tools: toolsURL, ToolNames: []string{"call_api", "ask_agent", "*", "a?b", ""}, Writes: Writes{Edit: []string{"/f"}}}
 	cfg := runConfig(t, TurnEnv(opencode{}, turn, []string{opencodeConfigEnv + `={"model":"m"}`}))
-	server, _ := cfg["mcp"].(map[string]any)[toolsName].(map[string]any)
+	server, _ := cfg["mcp"].(map[string]any)[ToolServer].(map[string]any)
 	headers, _ := server["headers"].(map[string]any)
 	if server["type"] != "remote" || server["url"] != toolsURL || server["oauth"] != false ||
 		headers["Authorization"] != "Bearer {env:"+ToolsKeyEnv+"}" {
 		t.Errorf("server %v", server)
 	}
 	perm := cfg["agent"].(map[string]any)[opencodeAgent].(map[string]any)["permission"].(map[string]any)
-	// OpenCode names a server's tool <server>_<tool>; the allow matches
-	// this turn's server's tools and no tool of a server of the person's,
-	// whatever its name (review P1, 2026-12-05: agentbus_prod_deploy).
-	var allow []string
-	for k, v := range perm {
-		if v == "allow" && strings.Contains(k, "*") {
-			allow = append(allow, k)
-		}
-	}
-	if len(allow) != 1 || allow[0] != toolsName+"_*" {
-		t.Fatalf("permission %v", perm)
-	}
-	for tool, want := range map[string]bool{
-		toolsName + "_call_api": true, toolsName + "_ask_agent": true,
-		"agentbus_call_api": false, "agentbus_prod_deploy": false, "agentbus_1a2b3c4e_call_api": false, "linear_search": false,
+	// The person's own rules come before these, and OpenCode takes the last
+	// that matches (core/src/permission.ts): any rule here that matches a tool
+	// of theirs would decide it. path.Match reads * and ? as OpenCode does for
+	// names with no slash.
+	for tool, want := range map[string]any{
+		"agentbus_call_api": "allow", "agentbus_ask_agent": "allow",
+		"agentbus_reports_read": nil, "agentbus_call_api_read": nil, "agentbus_other": nil,
+		"agentbus_a1b": nil, "agentbus_": nil, "agentbus": nil, "linear_search": nil,
 	} {
-		if got, _ := path.Match(allow[0], tool); got != want {
-			t.Errorf("%s allows %s: %v, want %v", allow[0], tool, got, want)
+		var got any
+		for rule, effect := range perm {
+			if ok, _ := path.Match(rule, tool); ok {
+				got = effect
+			}
+		}
+		if got != want {
+			t.Errorf("%s: %v, want %v; permission %v", tool, got, want, perm)
 		}
 	}
 	cfg = runConfig(t, TurnEnv(opencode{}, Turn{Writes: turn.Writes}, []string{opencodeConfigEnv + `={"model":"m"}`}))
 	if _, ok := cfg["mcp"]; ok {
 		t.Errorf("a server without Tools: %v", cfg)
-	}
-}
-
-// A turn's name for the tool server is agentbus_ and 8 hex digits, a new one
-// each time.
-func TestNewToolsName(t *testing.T) {
-	shape := regexp.MustCompile(`^agentbus_[0-9a-f]{8}$`)
-	seen := map[string]bool{}
-	for range 50 {
-		n, err := NewToolsName()
-		if err != nil || !shape.MatchString(n) || seen[n] {
-			t.Fatalf("%q %v (seen %v)", n, err, seen[n])
-		}
-		seen[n] = true
 	}
 }
 
@@ -175,7 +157,7 @@ func TestToolServerHarnesses(t *testing.T) {
 			t.Errorf("%s: takes no tool server", name)
 			continue
 		}
-		turn := Turn{Tools: toolsURL, ToolsName: toolsName, ToolsDir: "/turn/tools", Prompt: "hi", Writes: Writes{Edit: []string{"/f"}}}
+		turn := Turn{Tools: toolsURL, ToolsDir: "/turn/tools", Prompt: "hi", Writes: Writes{Edit: []string{"/f"}}}
 		wired := strings.Join(append(h.Args(turn), TurnEnv(h, turn, []string{opencodeConfigEnv + `={"model":"m"}`})...), " ")
 		if tf, ok := h.(ToolsFiler); ok {
 			for _, b := range tf.ToolsFiles(turn, "abt_turnkey") {
@@ -187,11 +169,9 @@ func TestToolServerHarnesses(t *testing.T) {
 		} else if !strings.Contains(wired, ToolsKeyEnv) {
 			t.Errorf("%s: its tool server does not read %s: %s", name, ToolsKeyEnv, wired)
 		}
-		// The server goes by the turn's own name only, never by the bare
-		// one a server of the person's may have.
-		if !strings.Contains(wired, toolsName) || strings.Contains(wired, "mcp_servers.agentbus.") || strings.Contains(wired, `"agentbus":{"enabled"`) ||
-			strings.Contains(wired, `{"mcpServers":{"agentbus":`) || slices.Contains(strings.Split(flagValue(h.Args(turn), "--allowedTools"), ","), "mcp__agentbus") {
-			t.Errorf("%s: the tool server is not under the turn's own name: %s", name, wired)
+		// One name on every turn (#763).
+		if !regexp.MustCompile(`mcp__agentbus(,|$)|mcp_servers\.agentbus\.|"agentbus":\{`).MatchString(wired) {
+			t.Errorf("%s: the tool server is not named agentbus: %s", name, wired)
 		}
 	}
 }
@@ -200,7 +180,7 @@ func TestToolServerHarnesses(t *testing.T) {
 // at the place in a workspace root agy reads (ToolsFiles); a turn with no
 // tool server gets no file and no added folder.
 func TestAgyToolsFiles(t *testing.T) {
-	turn := Turn{Tools: toolsURL, ToolsName: toolsName, ToolsDir: "/turn/tools", Prompt: "hi"}
+	turn := Turn{Tools: toolsURL, ToolsDir: "/turn/tools", Prompt: "hi"}
 	files := agy{}.ToolsFiles(turn, "abt_k")
 	var cfg struct {
 		MCPServers map[string]struct {
@@ -211,7 +191,7 @@ func TestAgyToolsFiles(t *testing.T) {
 	if len(files) != 1 || json.Unmarshal(files[".agents/mcp_config.json"], &cfg) != nil {
 		t.Fatalf("files: %q", files)
 	}
-	s, ok := cfg.MCPServers[toolsName]
+	s, ok := cfg.MCPServers[ToolServer]
 	if len(cfg.MCPServers) != 1 || !ok || s.ServerURL != toolsURL || s.Headers["Authorization"] != "Bearer abt_k" {
 		t.Errorf("config: %+v", cfg)
 	}
@@ -232,20 +212,20 @@ func TestClaudeOwnServers(t *testing.T) {
 	_ = os.MkdirAll(conf, 0o700)
 	_ = os.WriteFile(filepath.Join(conf, ".claude.json"), []byte(`{"numStartups":3,"mcpServers":{"posthog":{"command":"x","env":{"K":"v"}},"dune":{"type":"http","url":"http://d"}}}`), 0o600)
 	_ = os.WriteFile(filepath.Join(home, ".claude.json"), []byte(`{"mcpServers":{"home":{"command":"y"}}}`), 0o600)
-	if got := (claude{}).OwnServers([]string{"HOME=" + home, "CLAUDE_CONFIG_DIR=" + conf}); !slices.Equal(got, []string{"dune", "posthog"}) {
+	if got := (claude{}).OwnServers([]string{"HOME=" + home, "CLAUDE_CONFIG_DIR=" + conf}, ""); !slices.Equal(got, []string{"dune", "posthog"}) {
 		t.Errorf("config dir: %v", got)
 	}
-	if got := (claude{}).OwnServers([]string{"HOME=" + home}); !slices.Equal(got, []string{"home"}) {
+	if got := (claude{}).OwnServers([]string{"HOME=" + home}, ""); !slices.Equal(got, []string{"home"}) {
 		t.Errorf("home: %v", got)
 	}
 	_ = os.WriteFile(filepath.Join(conf, ".claude.json"), []byte(`{"mcpServers":`), 0o600)
-	if got := (claude{}).OwnServers([]string{"CLAUDE_CONFIG_DIR=" + conf}); len(got) != 0 {
+	if got := (claude{}).OwnServers([]string{"CLAUDE_CONFIG_DIR=" + conf}, ""); len(got) != 0 {
 		t.Errorf("broken file: %v", got)
 	}
-	if got := (claude{}).OwnServers([]string{"CLAUDE_CONFIG_DIR=" + t.TempDir()}); len(got) != 0 {
+	if got := (claude{}).OwnServers([]string{"CLAUDE_CONFIG_DIR=" + t.TempDir()}, ""); len(got) != 0 {
 		t.Errorf("no file: %v", got)
 	}
-	if got := OwnServers(agy{}, []string{"HOME=" + home}); len(got) != 0 {
+	if got := OwnServers(agy{}, []string{"HOME=" + home}, ""); len(got) != 0 {
 		t.Errorf("agy: %v", got)
 	}
 }
@@ -285,11 +265,11 @@ func TestCodexOwnServers(t *testing.T) {
 	_ = os.MkdirAll(conf, 0o700)
 	_ = os.WriteFile(filepath.Join(conf, "config.toml"), []byte("model = \"x\"\n[mcp_servers.linear]\nurl = \"http://l\"\n[mcp_servers.dune]\ncommand = \"d\"\n[mcp_servers.dune.env]\nK = \"v\"\n"), 0o600)
 	for _, env := range [][]string{{"CODEX_HOME=" + conf}, {"HOME=" + home}} {
-		if got := (codex{}).OwnServers(env); !slices.Equal(got, []string{"dune", "linear"}) {
+		if got := (codex{}).OwnServers(env, ""); !slices.Equal(got, []string{"dune", "linear"}) {
 			t.Errorf("%v: %v", env, got)
 		}
 	}
-	if got := (codex{}).OwnServers([]string{"CODEX_HOME=" + t.TempDir()}); len(got) != 0 {
+	if got := (codex{}).OwnServers([]string{"CODEX_HOME=" + t.TempDir()}, ""); len(got) != 0 {
 		t.Errorf("no file: %v", got)
 	}
 }
@@ -328,36 +308,82 @@ func TestAgyMCPRule(t *testing.T) {
 	}
 }
 
-// Every harness denies, with the tool server, the tools its Info says it
-// hides (control names them in the turn's tools.listed), and keeps them
-// without it, but for those it turns off on every turn (Info.AlwaysOff).
+// Every harness denies, with the tool server, the whole tools its Info says
+// another tool replaces (control names them in the turn's tools.listed), and
+// keeps them without it, but for those it turns off on every turn
+// (Info.AlwaysOff). A tool replaced in one mode only is never denied: the
+// gateway refuses it in that mode.
 func TestToolsHiddenAreDenied(t *testing.T) {
 	for _, h := range All() {
 		info := h.Info()
-		if len(info.ToolsHidden) == 0 {
+		if len(info.Replacements) == 0 {
 			continue
 		}
 		if !info.ToolServer {
-			t.Errorf("%s hides tools but takes no tool server", info.Name)
+			t.Errorf("%s replaces tools but takes no tool server", info.Name)
 		}
-		with := strings.Join(h.Args(Turn{Tools: toolsURL, Prompt: "hi"}), " ")
-		without := strings.Join(h.Args(Turn{Prompt: "hi"}), " ")
+		with := deniedTools(h.Args(Turn{Tools: toolsURL, Prompt: "hi"}))
+		without := deniedTools(h.Args(Turn{Prompt: "hi"}))
 		alwaysOff := offSwitches(t, h, Turn{Prompt: "hi"})
-		for _, n := range info.ToolsHidden {
-			if !strings.Contains(with, n) {
-				t.Errorf("%s: %s hidden but not denied: %s", info.Name, n, with)
+		for _, r := range info.Replacements {
+			if r.Tool == "" || r.By == "" || r.Why == "" {
+				t.Errorf("%s: replacement %+v lacks a tool, its replacement or why", info.Name, r)
 			}
-			if strings.Contains(without, n) && !slices.Contains(alwaysOff, n) {
-				t.Errorf("%s: %s denied without the tool server: %s", info.Name, n, without)
+			if msg := replacementValueProblem(r); msg != "" {
+				t.Errorf("%s: replacement %+v: %s", info.Name, r, msg)
+			}
+			if !r.Whole() {
+				if slices.Contains(with, r.Tool) {
+					t.Errorf("%s: %s replaced in one mode but denied whole: %v", info.Name, r.Tool, with)
+				}
+				continue
+			}
+			if !slices.Contains(with, r.Tool) {
+				t.Errorf("%s: %s hidden but not denied: %v", info.Name, r.Tool, with)
+			}
+			if slices.Contains(without, r.Tool) && !slices.Contains(alwaysOff, r.Tool) {
+				t.Errorf("%s: %s denied without the tool server: %v", info.Name, r.Tool, without)
 			}
 		}
 	}
-	if got := (claude{}).Info().ToolsHidden; !slices.Equal(got, []string{"Task", "Agent", "ListAgents", "SendMessage"}) {
-		t.Errorf("claude hides %v", got)
+	want := []string{"Task", "Agent", "ListAgents", "SendMessage", "Monitor", "TaskOutput", "TaskStop"}
+	if got := Hidden((claude{}).Info().Replacements); !slices.Equal(got, want) {
+		t.Errorf("claude hides %v, want %v", got, want)
 	}
-	if got := (codex{}).Info().ToolsHidden; len(got) != 0 {
-		t.Errorf("codex hides %v", got)
+	if got := (codex{}).Info().Replacements; len(got) != 0 {
+		t.Errorf("codex replaces %v", got)
 	}
+}
+
+// Claude Code's Bash with run_in_background true is replaced by run_command,
+// and Bash itself stays: the gateway refuses it in that mode only.
+func TestClaudeBackgroundReplaced(t *testing.T) {
+	var bash []Replacement
+	for _, r := range (claude{}).Info().Replacements {
+		if r.Tool == "Bash" {
+			bash = append(bash, r)
+		}
+	}
+	if len(bash) != 1 || bash[0].Field != "run_in_background" || bash[0].Value != "true" || bash[0].By != "run_command" {
+		t.Fatalf("claude's Bash replacements = %+v", bash)
+	}
+	if got := bash[0].Rule(); got != "Bash run_in_background=true -> run_command" {
+		t.Errorf("Rule = %q", got)
+	}
+	if !strings.Contains(bash[0].Why, "run_command") {
+		t.Errorf("Why names no replacement: %q", bash[0].Why)
+	}
+}
+
+// deniedTools are the tools of an argv's --disallowedTools, by name.
+func deniedTools(args []string) []string {
+	var out []string
+	for i, a := range args {
+		if a == "--disallowedTools" && i+1 < len(args) {
+			out = append(out, strings.Split(args[i+1], ",")...)
+		}
+	}
+	return out
 }
 
 // Every codex turn, with or without the tool server and on resume, runs with
@@ -376,6 +402,40 @@ func TestCodexOwnToolsOff(t *testing.T) {
 			if d < 0 || d > end {
 				t.Errorf("tools %q resume %q: %q", tools, resume, a)
 			}
+		}
+	}
+}
+
+// replacementValueProblem says what is wrong with a replacement's mode: a
+// whole tool has no Value, and a mode's Value is JSON text, which the gateway
+// compares as a JSON value (a Value that is no JSON would take no call).
+func replacementValueProblem(r Replacement) string {
+	if r.Whole() {
+		if r.Value != "" {
+			return "a whole tool with a value"
+		}
+		return ""
+	}
+	if !json.Valid([]byte(r.Value)) {
+		return "its value is no JSON"
+	}
+	return ""
+}
+
+func TestReplacementValueProblem(t *testing.T) {
+	for _, tc := range []struct {
+		r   Replacement
+		bad bool
+	}{
+		{Replacement{Tool: "T"}, false},
+		{Replacement{Tool: "T", Value: "true"}, true},
+		{Replacement{Tool: "T", Field: "f", Value: "true"}, false},
+		{Replacement{Tool: "T", Field: "f", Value: `"x"`}, false},
+		{Replacement{Tool: "T", Field: "f", Value: "x"}, true},
+		{Replacement{Tool: "T", Field: "f", Value: ""}, true},
+	} {
+		if got := replacementValueProblem(tc.r) != ""; got != tc.bad {
+			t.Errorf("%+v: bad %v, want %v", tc.r, got, tc.bad)
 		}
 	}
 }

@@ -11,7 +11,7 @@ import (
 // and srt carry it, and so does the command inside. A turn's end stops every
 // process that carries it, the wall's own included.
 func TestTurnTagPassesTheWall(t *testing.T) {
-	tag := proctag.Env("t_0123456789abcdef", "ws_0123456789abcdef")
+	tag := append(proctag.Env("t_0123456789abcdef", "ws_0123456789abcdef"), proctag.Within+"=t_00000000000000aa")
 	walled := Environ(append([]string{"PATH=/usr/bin", "A=1"}, tag...))
 	for _, kv := range tag {
 		if !slices.Contains(walled, kv) {

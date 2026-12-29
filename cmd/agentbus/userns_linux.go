@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -30,11 +31,13 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 
 	"github.com/staysup/agentbus/isolation"
 	"github.com/staysup/agentbus/netjail"
+	"github.com/staysup/agentbus/proctag"
 )
 
 // usernsEnv: "off" keeps the service outside a namespace; the child is
@@ -75,11 +78,13 @@ func userns(args []string, getenv func(string) string, stderr io.Writer) (code i
 	logf := log.New(stderr, "agentbus: ", log.LstdFlags).Printf
 	if getenv(usernsEnv) == usernsChild {
 		os.Unsetenv(usernsEnv)
-		home, err := dataFolder(getenv)
+		// up's built-in runner and a runner alone both keep their copies
+		// in the runner's own folder (runnerFolder).
+		root, err := runnerFolder(getenv)
 		if err != nil {
-			home = ""
+			root = ""
 		}
-		return usernsInside(home, logf)
+		return usernsInside(root, logf)
 	}
 	if os.Geteuid() == 0 {
 		return 0, false
@@ -105,11 +110,20 @@ func usernsStart(logf func(string, ...any)) (int, bool) {
 	if err != nil {
 		return outside("a pipe to the child could not be made")
 	}
+	// fd 4: the child reads the machine's processes through this process
+	// (userns_procs_linux.go).
+	procs, procsChild, err := procsPair()
+	if err != nil {
+		r.Close()
+		w.Close()
+		return outside("a socket to the child could not be made")
+	}
+	defer procs.Close()
 	cmd := exec.Command("/proc/self/exe", os.Args[1:]...)
 	cmd.Args[0] = os.Args[0]
 	cmd.Env = append(os.Environ(), usernsEnv+"="+usernsChild)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	cmd.ExtraFiles = []*os.File{w} // fd 3: the child's report
+	cmd.ExtraFiles = []*os.File{w, procsChild} // fd 3: the child's report; fd 4: procsFD
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags:                 syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS,
 		UidMappings:                []syscall.SysProcIDMap{{ContainerID: os.Getuid(), HostID: os.Getuid(), Size: 1}},
@@ -126,6 +140,7 @@ func usernsStart(logf func(string, ...any)) (int, bool) {
 	defer signal.Stop(sig)
 	err = cmd.Start()
 	w.Close()
+	procsChild.Close()
 	if err != nil {
 		r.Close()
 		why := "the namespace could not be made"
@@ -159,6 +174,16 @@ func usernsStart(logf func(string, ...any)) (int, bool) {
 			cmd.Process.Signal(s)
 		}
 	}()
+	// The connection is a dup: the end as made closes here either way, so
+	// with no connection the child's first ask meets a closed socket and
+	// fails, never waits on an answer.
+	conn, err := net.FileConn(procs)
+	procs.Close()
+	if err == nil {
+		go serveProcs(conn, proctag.List)
+	} else {
+		logf("the processes outside the runner's namespace cannot be read for it: a restarted runner finds no process tag its earlier namespace left")
+	}
 	cmd.Wait()
 	return exitCode(cmd), true
 }
@@ -187,9 +212,14 @@ func exitCode(cmd *exec.Cmd) int {
 // usernsInside readies the namespace in the child and tells the parent on
 // fd 3: "ok", or why not, after which the child ends and the parent runs
 // the service outside.
-func usernsInside(home string, logf func(string, ...any)) (int, bool) {
+func usernsInside(root string, logf func(string, ...any)) (int, bool) {
 	report := os.NewFile(3, "userns-report")
+	// Taken first, so no program this process starts inherits it.
+	procs := takeProcsFD()
 	refuse := func(why string) (int, bool) {
+		if procs != nil {
+			procs.Close()
+		}
 		fmt.Fprintln(report, why)
 		report.Close()
 		return 0, true
@@ -208,10 +238,10 @@ func usernsInside(home string, logf func(string, ...any)) (int, bool) {
 	if err := clearAmbient(); err != nil {
 		return refuse("the capabilities could not be cleared before agents start: " + err.Error())
 	}
-	if home == "" {
-		return refuse("the data folder could not be found")
+	if root == "" {
+		return refuse("the runner's folder could not be found")
 	}
-	workdir, _ := copyDirs(home)
+	workdir := copiesIn(workOf(root))
 	if err := os.MkdirAll(workdir, 0o700); err != nil {
 		return refuse("the workdir could not be made")
 	}
@@ -220,6 +250,11 @@ func usernsInside(home string, logf func(string, ...any)) (int, bool) {
 	}
 	fmt.Fprintln(report, "ok")
 	report.Close()
+	if procs != nil {
+		proctag.Through(procsThrough(procs, time.After))
+	} else {
+		logf("the parent outside the namespace passed no socket: a restarted runner finds no process tag its earlier namespace left")
+	}
 	logf("running in its own user and mount namespace as uid %d, so a session's copy is an overlay mount; "+
 		"your own tools reach a copy at /proc/%d/root/<its path>", os.Getuid(), os.Getpid())
 	return 0, false

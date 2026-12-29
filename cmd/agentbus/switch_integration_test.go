@@ -43,7 +43,7 @@ func newestStarted(t *testing.T, st *store.Store, session string) map[string]any
 // used: that turn gets the transcript too. The record names each turn's
 // harness, and every turn names the session's agent.
 func TestSwitchAgentPerMessage(t *testing.T) {
-	t.Setenv("AB_TEST_OR_KEY", "test-key-switch")
+	t.Parallel()
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.ReadAll(r.Body)
 		w.Header().Set("Content-Type", "application/json")
@@ -53,7 +53,7 @@ func TestSwitchAgentPerMessage(t *testing.T) {
 	home := t.TempDir()
 	svc := openRouterService(t, home, up.URL+"/api")
 	tok := readToken(t, home)
-	routed := map[string]any{"mode": "direct", "name": "DeepSeek", "harness": "claude",
+	routed := map[string]any{"mode": "direct", "box": "none", "name": "DeepSeek", "harness": "claude",
 		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"}
 	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", routed)
 	if code != http.StatusCreated {
@@ -67,19 +67,19 @@ func TestSwitchAgentPerMessage(t *testing.T) {
 		}
 	}
 	report := filepath.Join(t.TempDir(), "report")
-	t.Setenv("ABTEST_FAKE_OUT", report)
-	t.Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","session_id":"sess-1"}`+"\n")
+	ownEnv(t).Setenv("ABTEST_FAKE_OUT", report)
+	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","session_id":"sess-1"}`+"\n")
 	folder := t.TempDir()
 
 	// Turn 1: Claude Code on OpenRouter, one model call.
-	t.Setenv("ABTEST_FAKE_CALL", "1")
+	ownEnv(t).Setenv("ABTEST_FAKE_CALL", "1")
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": ds, "folder": folder, "isolate": false, "prompt": "first question"})
 	if code != http.StatusAccepted {
 		t.Fatalf("turn 1: %d %s", code, raw)
 	}
 	session := out["session"].(string)
 	waitClosedN(t, svc, session, 1)
-	t.Setenv("ABTEST_FAKE_CALL", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_CALL", "")
 
 	// Each next turn names no agent: it runs on the session's.
 	next := func(n int, body map[string]any) (fakeReport, map[string]any) {

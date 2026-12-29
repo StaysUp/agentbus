@@ -22,13 +22,14 @@ import (
 // runner process. The ask goes through ask_agent with the asking turn's own
 // token, as a real agent calls it.
 func TestXProcAskAndAnswerByMessageID(t *testing.T) {
+	t.Parallel()
 	x := startServer(t, "claude")
 	report, release := filepath.Join(t.TempDir(), "report"), filepath.Join(t.TempDir(), "release")
 	x.setAgentEnv("ABTEST_FAKE_OUT="+report, "ABTEST_FAKE_WAIT="+release, "ABTEST_FAKE_STDOUT=done")
 	x.addRunner("far", t.TempDir())
 	save := func(name string) string {
 		t.Helper()
-		code, raw := x.post("/api/v0/agents", map[string]any{"mode": "direct", "name": name, "harness": "claude", "access": "subscription"})
+		code, raw := x.post("/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": name, "harness": "claude", "access": "subscription"})
 		var a struct{ ID string }
 		if code != 201 || json.Unmarshal(raw, &a) != nil || a.ID == "" {
 			t.Fatalf("save agent: %d %s", code, raw)

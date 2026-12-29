@@ -209,7 +209,7 @@ func (at *attempt) merge() string {
 		r.cfg.Logf("job %s: the update could not be made: %s", at.job.ID, err)
 		return earlier + again
 	case !res.Clean:
-		return earlier + "Nothing was taken in: " + strings.Join(res.Conflicts, ", ") + " changed both in your files and in the folder, in a way conflict markers cannot show (not text, a link, or removed on one side)." + kept
+		return earlier + unmergeableText(res) + kept
 	}
 	text := at.took(b, isolation.Update{Ours: res.Ours, Merged: res.Merged, Unresolved: res.Unresolved, Left: res.Left, Kept: res.Kept})
 	switch {
@@ -219,6 +219,32 @@ func (at *attempt) merge() string {
 		return earlier + "Your folder has no changes since then."
 	}
 	return "Your folder had no changes to take in. Your files are as they were."
+}
+
+// unmergeableText says why a merge took nothing in: the files conflict
+// markers cannot show, and the other conflicting files held back with them.
+// Only the first are named as ones markers cannot show (gap audit
+// 2026-12-09, N6: a merge named twelve files so, most of them text).
+func unmergeableText(res isolation.UpdateResult) string {
+	cannot := res.Unmergeable
+	if len(cannot) == 0 {
+		cannot = res.Conflicts
+	}
+	var rest []string
+	for _, c := range res.Conflicts {
+		if !slices.Contains(cannot, c) {
+			rest = append(rest, c)
+		}
+	}
+	text := "Nothing was taken in: " + strings.Join(cannot, ", ") + " changed both in your files and in the folder, in a way conflict markers cannot show (not text, a link, or removed on one side)."
+	if len(rest) > 0 {
+		with := "it"
+		if len(cannot) > 1 {
+			with = "them"
+		}
+		text += " Other files changed on both sides were held back with " + with + ": " + strings.Join(rest, ", ") + "."
+	}
+	return text
 }
 
 // took says, for the agent, all that update u did, from its record: the

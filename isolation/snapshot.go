@@ -93,6 +93,13 @@ func materialise(ctx context.Context, snap *Snapshot, dir string, mode fs.FileMo
 	if err := os.Mkdir(dir, mode.Perm()|0o700); err != nil {
 		return nil, err
 	}
+	// What is written in dir is looked up in it only: no entry a tree names
+	// leads a write out of it.
+	rt, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer rt.Close()
 	out := workspace.Empty()
 	fallback := time.Now().Add(-workspace.Racy - time.Second)
 	pather, _ := snap.Blobs.(blobPather)
@@ -114,8 +121,8 @@ func materialise(ctx context.Context, snap *Snapshot, dir string, mode fs.FileMo
 			return nil, ErrSnapshot
 		}
 	}
-	var write func(tree, rel string) error
-	write = func(tree, rel string) error {
+	var write func(tree, rel string, d *os.Root) error
+	write = func(tree, rel string, d *os.Root) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -144,17 +151,22 @@ func materialise(ctx context.Context, snap *Snapshot, dir string, mode fs.FileMo
 			if workspace.IsDotGit(e.Name) && !workspace.InDotGit(rel) {
 				return ErrSnapshot
 			}
-			p := filepath.Join(dir, filepath.FromSlash(r))
 			if e.Dir {
-				if err := os.Mkdir(p, 0o755); err != nil {
+				if err := d.Mkdir(e.Name, 0o755); err != nil {
 					return err
 				}
-				if err := write(e.Hash, r); err != nil {
+				sub, err := d.OpenRoot(e.Name)
+				if err != nil {
+					return err
+				}
+				err = write(e.Hash, r, sub)
+				sub.Close()
+				if err != nil {
 					return err
 				}
 				continue
 			}
-			if err := writeBlobFile(ctx, snap.Blobs, pather, e, p); err != nil {
+			if err := writeBlobFile(ctx, snap.Blobs, pather, e, d, e.Name); err != nil {
 				return err
 			}
 			mt := fallback
@@ -162,9 +174,9 @@ func materialise(ctx context.Context, snap *Snapshot, dir string, mode fs.FileMo
 				mt = time.Unix(0, t)
 			}
 			if e.Mode&fs.ModeSymlink == 0 {
-				_ = os.Chtimes(p, mt, mt)
+				_ = d.Chtimes(e.Name, mt, mt)
 			}
-			fi, err := os.Lstat(p)
+			fi, err := d.Lstat(e.Name)
 			if err != nil {
 				return err
 			}
@@ -172,7 +184,7 @@ func materialise(ctx context.Context, snap *Snapshot, dir string, mode fs.FileMo
 		}
 		return nil
 	}
-	if err := write(snap.ID, ""); err != nil {
+	if err := write(snap.ID, "", rt); err != nil {
 		removeAll(dir)
 		return nil, err
 	}
@@ -187,16 +199,21 @@ func materialise(ctx context.Context, snap *Snapshot, dir string, mode fs.FileMo
 		git := workspace.Empty()
 		files := out
 		out = git // what write records under .git is not the copy's
-		err := os.Mkdir(filepath.Join(dir, ".git"), 0o755)
+		err := rt.Mkdir(".git", 0o755)
+		var gd *os.Root
 		if err == nil {
-			err = write(snap.Git, ".git")
+			gd, err = rt.OpenRoot(".git")
+		}
+		if err == nil {
+			err = write(snap.Git, ".git", gd)
+			gd.Close()
 		}
 		out = files
 		// A tree holds no empty folder, and git needs some that are often
 		// empty (a new repo's objects, refs once packed).
 		for _, d := range []string{"objects/info", "objects/pack", "refs/heads", "refs/tags"} {
 			if err == nil {
-				err = os.MkdirAll(filepath.Join(dir, ".git", filepath.FromSlash(d)), 0o755)
+				err = rt.MkdirAll(filepath.Join(".git", filepath.FromSlash(d)), 0o755)
 			}
 		}
 		if err != nil {
@@ -255,8 +272,9 @@ func eachFile(ctx context.Context, src BlobSource, root string, fn func(workspac
 	return nil
 }
 
-// writeBlobFile writes the file e of a tree at p from its blob.
-func writeBlobFile(ctx context.Context, src BlobSource, pather blobPather, e workspace.TreeEntry, p string) error {
+// writeBlobFile writes the file e of a tree as the new entry name of d,
+// from its blob.
+func writeBlobFile(ctx context.Context, src BlobSource, pather blobPather, e workspace.TreeEntry, d *os.Root, name string) error {
 	if e.Mode&fs.ModeSymlink != 0 {
 		b, err := readBlob(ctx, src, e.Hash, 64<<10)
 		if err != nil {
@@ -266,26 +284,26 @@ func writeBlobFile(ctx context.Context, src BlobSource, pather blobPather, e wor
 		if !ok {
 			return ErrSnapshot
 		}
-		return os.Symlink(target, p)
+		return d.Symlink(target, name)
 	}
 	if !e.Mode.IsRegular() {
 		return ErrSnapshot
 	}
 	if pather != nil && pather.Has(e.Hash) {
-		if err := cloneFile(pather.Path(e.Hash), p, e.Mode.Perm()); err == nil {
-			if err := os.Chmod(p, e.Mode.Perm()); err != nil {
+		if err := cloneAt(pather.Path(e.Hash), d, name, e.Mode.Perm()); err == nil {
+			if err := d.Chmod(name, e.Mode.Perm()); err != nil {
 				return err
 			}
-			return checkSize(p, e)
+			return checkSize(d, name, e)
 		}
-		os.Remove(p)
+		d.Remove(name)
 	}
 	rc, err := src.Open(ctx, e.Hash)
 	if err != nil {
 		return ErrSnapshot
 	}
 	defer rc.Close()
-	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, e.Mode.Perm())
+	f, err := d.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, e.Mode.Perm())
 	if err != nil {
 		return err
 	}
@@ -300,14 +318,14 @@ func writeBlobFile(ctx context.Context, src BlobSource, pather blobPather, e wor
 	if hex.EncodeToString(h.Sum(nil)) != e.Hash {
 		return ErrSnapshot
 	}
-	if err := os.Chmod(p, e.Mode.Perm()); err != nil {
+	if err := d.Chmod(name, e.Mode.Perm()); err != nil {
 		return err
 	}
-	return checkSize(p, e)
+	return checkSize(d, name, e)
 }
 
-func checkSize(p string, e workspace.TreeEntry) error {
-	fi, err := os.Lstat(p)
+func checkSize(d *os.Root, name string, e workspace.TreeEntry) error {
+	fi, err := d.Lstat(name)
 	if err != nil || fi.Size() != e.Size {
 		return ErrSnapshot
 	}

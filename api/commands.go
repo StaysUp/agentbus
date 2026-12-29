@@ -14,7 +14,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/staysup/agentbus/run"
+	"github.com/staysup/agentbus/policy"
 )
 
 // commandsGone is the one answer of the retired command routes.
@@ -34,27 +34,24 @@ const commandsRetiredDoc = "Removed. It answers 410, whatever is sent, to an API
 
 // commandRoutes are the retired routes of commands, kept to answer 410.
 var commandRoutes = []route{
-	{method: "POST", path: "/api/v0/commands", op: "runCommand", action: run.ActRun,
+	{method: "POST", path: "/api/v0/commands", op: "runCommand", level: policy.Write, in: inNone,
 		tag:     "Commands",
 		summary: "Run a command (removed)",
 		doc:     commandsRetiredDoc,
-		at:      atBody,
 		replies: commandsRetiredReplies,
 		serve:   plain((*API).commandsRetired)},
-	{method: "GET", path: "/api/v0/commands/{id}", op: "getCommand", action: run.ActRead,
+	{method: "GET", path: "/api/v0/commands/{id}", op: "getCommand", level: policy.Read, in: inNone,
 		idDoc:   "A command's id (c_ and 16 hex digits).",
 		tag:     "Commands",
 		summary: "Get a command (removed)",
 		doc:     commandsRetiredDoc,
-		at:      atBody,
 		replies: commandsRetiredReplies,
 		serve:   plain((*API).commandsRetired)},
-	{method: "POST", path: "/api/v0/commands/{id}/stop", op: "stopCommand", action: run.ActRun,
+	{method: "POST", path: "/api/v0/commands/{id}/stop", op: "stopCommand", level: policy.Write, in: inNone,
 		idDoc:   "A command's id (c_ and 16 hex digits).",
 		tag:     "Commands",
 		summary: "Stop a command (removed)",
 		doc:     commandsRetiredDoc,
-		at:      atBody,
 		replies: commandsRetiredReplies,
 		serve:   plain((*API).commandsRetired)},
 }

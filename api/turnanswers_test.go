@@ -14,6 +14,7 @@ import (
 // for the person's decision, was out of sight. A call that ends on a tool
 // gives no answer.
 func TestTurnShowsEveryAnswer(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	t0 := time.Date(2026, 11, 26, 14, 56, 0, 0, time.UTC)
 	ev := func(id string, kind event.Kind, at time.Duration, exchange, text string) event.Event {

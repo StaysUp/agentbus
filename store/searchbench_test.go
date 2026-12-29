@@ -10,6 +10,9 @@ package store
 // session (6,721 calls, each request carrying the last 150 messages, a
 // reply and a tool result of up to 60 KB a call), never a person's own
 // record, and searches it for "old default", which only a few pieces hold.
+// Each call and reply also comes as a runner sends it: a manifest piece
+// naming the call's pieces, kept with KeepPiece before the call, as control
+// keeps what a runner sends. It reports the index's size beside its times.
 // Built only with the searchbench tag: it is a measure, not a test.
 
 import (
@@ -80,6 +83,21 @@ func buildBenchStore(b *testing.B, path string) {
 			window = window[len(window)-benchWindow:]
 		}
 		pieces := append([]body.Piece{sys}, window...)
+		// The call's manifest, as a runner sends it (jobs.CallManifest).
+		type ref struct {
+			Kind  string `json:"kind"`
+			Label string `json:"label,omitempty"`
+			Hash  string `json:"hash"`
+		}
+		refs := make([]ref, len(pieces))
+		for k, p := range pieces {
+			refs[k] = ref{p.Kind, p.Label, p.Hash()}
+		}
+		m, _ := json.Marshal(map[string]any{"vendor": "anthropic", "time": now, "size": 1,
+			"top_parts": []any{map[string]string{"text": `{"model":"claude-opus-5-5"}`}}, "pieces": refs})
+		if _, err := s.KeepPiece(body.Piece{JSON: m}.Hash(), m); err != nil {
+			b.Fatal(err)
+		}
 		if err := s.KeepCall(body.Call{Exchange: x, Session: "s_big", Vendor: "anthropic", Time: now,
 			Request: body.Request{Top: json.RawMessage(`{"model":"claude-opus-5-5"}`), Pieces: pieces}}); err != nil {
 			b.Fatal(err)
@@ -175,10 +193,15 @@ func BenchmarkSearchLargeSession(b *testing.B) {
 				b.Fatal(err)
 			}
 			s.mu.Unlock()
-			if err := s.fillSearchIndex(0); err != nil {
+			if err := s.fillSearchIndex(0, 0); err != nil {
 				b.Fatal(err)
 			}
 		}
+		var idx, all int64
+		_ = s.r.QueryRow(`SELECT COALESCE(SUM(pgsize), 0) FROM dbstat WHERE name LIKE 'search_index%'`).Scan(&idx)
+		_ = s.r.QueryRow(`SELECT COALESCE(SUM(pgsize), 0) FROM dbstat`).Scan(&all)
+		b.ReportMetric(float64(idx)/1e6, "index-MB")
+		b.ReportMetric(float64(all)/1e6, "file-MB")
 	})
 	b.Run("full index, first page", func(b *testing.B) {
 		for b.Loop() {

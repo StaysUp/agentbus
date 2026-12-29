@@ -11,11 +11,11 @@ import (
 
 // Refusals reads the launcher's file: writes only, each (process,
 // operation, path) once in the order first seen, every one of them. A line
-// it cannot read is passed over; no file is none.
+// it cannot read is passed over; no file is none, and not incomplete.
 func TestRefusalsReadsWritesOnceEach(t *testing.T) {
 	dir := t.TempDir()
-	if l := Refusals(dir); l != nil {
-		t.Fatalf("no file: %v", l)
+	if l, incomplete := Refusals(dir); l != nil || incomplete {
+		t.Fatalf("no file: %v, incomplete %v", l, incomplete)
 	}
 	lines := []string{
 		`{"line":"bash(12) deny(1) file-write-create /private/tmp/x"}`,
@@ -30,7 +30,7 @@ func TestRefusalsReadsWritesOnceEach(t *testing.T) {
 	for _, name := range []string{"alpha", "beta", "gamma"} {
 		lines = append(lines, fmt.Sprintf(`{"line":"sh(1) deny(1) file-write-create /private/tmp/%s"}`, name))
 	}
-	writeRefused(t, dir, lines)
+	writeRefused(t, dir, append(append([]string{`{"incomplete":true}`}, lines...), `{"complete":true}`))
 	want := []Refusal{
 		{Path: "/private/tmp/x", Operation: "file-write-create", Process: "bash", Count: 1},
 		{Path: "/Users/me/a b/c", Operation: "file-write-data", Process: "Google Chrome Helper", Count: 1},
@@ -39,8 +39,69 @@ func TestRefusalsReadsWritesOnceEach(t *testing.T) {
 		{Path: "/private/tmp/beta", Operation: "file-write-create", Process: "sh", Count: 1},
 		{Path: "/private/tmp/gamma", Operation: "file-write-create", Process: "sh", Count: 1},
 	}
-	if got := Refusals(dir); !slices.Equal(got, want) {
-		t.Fatalf("refusals %v, want %v", got, want)
+	if got, incomplete := Refusals(dir); !slices.Equal(got, want) || incomplete {
+		t.Fatalf("refusals %v, incomplete %v, want %v and complete", got, incomplete, want)
+	}
+}
+
+// The launcher marks its file incomplete first and complete last: with the
+// first and not the last (a launcher stopped on the way, even by SIGKILL)
+// it is incomplete, with both complete, and the marks are no refusals. A
+// file without the first mark first (empty, or its first write failed), and
+// one that cannot be opened or read whole, are incomplete (found in review
+// 2026-12-16, t_d7ff4e20cb251abf).
+func TestRefusalsReadTheMarks(t *testing.T) {
+	deny := `{"line":"bash(12) deny(1) file-write-create /private/tmp/x"}`
+	want := []Refusal{{Path: "/private/tmp/x", Operation: "file-write-create", Process: "bash", Count: 1}}
+	for _, c := range []struct {
+		name       string
+		lines      []string
+		refusals   []Refusal
+		incomplete bool
+	}{
+		{"stopped on the way", []string{`{"incomplete":true}`, deny}, want, true},
+		{"only the first mark", []string{`{"incomplete":true}`}, nil, true},
+		{"both marks", []string{`{"incomplete":true}`, deny, `{"complete":true}`}, want, false},
+		{"no first mark", []string{deny, `{"complete":true}`}, want, true},
+		{"the first mark not first", []string{deny, `{"incomplete":true}`, `{"complete":true}`}, want, true},
+	} {
+		dir := t.TempDir()
+		writeRefused(t, dir, c.lines)
+		got, incomplete := Refusals(dir)
+		if !slices.Equal(got, c.refusals) || incomplete != c.incomplete {
+			t.Errorf("%s: refusals %v, incomplete %v, want %v and %v", c.name, got, incomplete, c.refusals, c.incomplete)
+		}
+	}
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, refusedFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, incomplete := Refusals(dir); !incomplete {
+		t.Error("a file that cannot be read was read as complete")
+	}
+	// Empty, as a full disk leaves it when the launcher's first write
+	// creates it and writes nothing.
+	dir = t.TempDir()
+	writeEmpty(t, dir)
+	if _, incomplete := Refusals(dir); !incomplete {
+		t.Error("an empty file was read as complete")
+	}
+	// One that cannot be opened, for any user: a loop of symlinks.
+	dir = t.TempDir()
+	for from, to := range map[string]string{refusedFile: "loop", "loop": refusedFile} {
+		if err := os.Symlink(to, filepath.Join(dir, from)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, incomplete := Refusals(dir); !incomplete {
+		t.Error("a file that cannot be opened was read as complete")
+	}
+}
+
+func writeEmpty(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, refusedFile), nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -67,7 +128,7 @@ func TestRefusalsCountARandomNameOnce(t *testing.T) {
 		`{"line":"bsdtar(3) deny(1) file-write-create /Users/me/u/s1tar.md.7kP2QX"}`,
 	)
 	writeRefused(t, dir, lines)
-	got := Refusals(dir)
+	got, _ := Refusals(dir)
 	want := []Refusal{
 		{Path: temp + "xcrun_db-000000a", Operation: "file-write-create", Process: "git", Count: 500},
 		{Path: temp + "xcrun_db-Qz81Lm", Operation: "file-write-create", Process: "make", Count: 1},

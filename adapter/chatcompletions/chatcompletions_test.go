@@ -408,6 +408,75 @@ func TestOpenRouterCost(t *testing.T) {
 	wantKinds(t, evs, event.ModelResponded, event.TurnCompleted)
 }
 
+// OpenRouter's usage details. The names cache_write_tokens, video_tokens and
+// image_tokens are from a summary of the live record's schema.unexpected events
+// (477 in the week to 2026-12-10). The shape is OpenRouter's usage accounting
+// page and API reference, read 2026-12-23, not a captured reply, and the
+// numbers are made up. prompt_tokens include the cache reads and writes, so both come
+// out of the input. Video and image tokens are parts of the two totals and
+// change no count. A detail may be null.
+func TestOpenRouterUsageDetails(t *testing.T) {
+	cost := 0.95
+	for _, tc := range []struct {
+		name, usage string
+		want        event.Usage
+	}{
+		{"cache write, video and image tokens",
+			`{"prompt_tokens":194,"completion_tokens":20,"total_tokens":214,"cost":0.95,"is_byok":false,` +
+				`"prompt_tokens_details":{"cached_tokens":30,"cache_write_tokens":100,"audio_tokens":0,"video_tokens":7},` +
+				`"cost_details":{"upstream_inference_cost":null,"upstream_inference_prompt_cost":0.5,"upstream_inference_completions_cost":0.45},` +
+				`"completion_tokens_details":{"reasoning_tokens":5,"image_tokens":4,"audio_tokens":0}}`,
+			event.Usage{InputTokens: 64, OutputTokens: 20, CacheReadTokens: 30, CacheWriteTokens: 100, CostUSD: &cost}},
+		{"null details",
+			`{"prompt_tokens":194,"completion_tokens":20,"total_tokens":214,"cost":0.95,` +
+				`"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":null,"cache_write_tokens_details":null,"video_tokens":null},` +
+				`"completion_tokens_details":{"reasoning_tokens":null,"image_tokens":null}}`,
+			event.Usage{InputTokens: 194, OutputTokens: 20, CostUSD: &cost}},
+		// Documented (CacheWriteTokensDetails, read 2026-12-23), not seen.
+		{"cache writes split by lifetime",
+			`{"prompt_tokens":2000,"completion_tokens":20,"total_tokens":2020,"cost":0.95,` +
+				`"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":1500,"cache_write_tokens_details":{"ttl_12h_tokens":1024,"ttl_30m_tokens":476}}}`,
+			event.Usage{InputTokens: 500, OutputTokens: 20, CacheWriteTokens: 1500,
+				CacheWrite30mTokens: 476, CacheWrite12hTokens: 1024, CostUSD: &cost}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			whole := reply(t, 200, "application/json", []byte(`{"model":"m","choices":[{"index":0,"finish_reason":"stop",`+
+				`"message":{"role":"assistant","content":"x"}}],"usage":`+tc.usage+`}`))
+			stream := reply(t, 200, "text/event-stream", []byte(
+				`data: {"model":"m","choices":[{"index":0,"delta":{"content":"x"},"finish_reason":"stop"}]}`+"\n\n"+
+					`data: {"model":"m","choices":[],"usage":`+tc.usage+`}`+"\n\ndata: [DONE]\n\n"))
+			for _, evs := range [][]event.Event{whole, stream} {
+				// No schema.unexpected among them.
+				wantKinds(t, evs, event.ModelResponded, event.TurnCompleted)
+				wantUsage(t, evs[0].Usage, tc.want)
+			}
+		})
+	}
+}
+
+// A field OpenRouter's details do not name yet is still reported, a new cache
+// write lifetime too.
+func TestOpenRouterUnknownUsageDetails(t *testing.T) {
+	evs := reply(t, 200, "application/json", []byte(`{"model":"m","choices":[{"index":0,"finish_reason":"stop",`+
+		`"message":{"role":"assistant","content":"x"}}],"usage":{"prompt_tokens":9,"completion_tokens":2,`+
+		`"prompt_tokens_details":{"cache_write_tokens":3,"cache_write_tokens_details":{"ttl_1w_tokens":3},"new_in":1},`+
+		`"completion_tokens_details":{"image_tokens":0,"new_out":1}}}`))
+	var got []event.Unexpected
+	for _, e := range evs {
+		if e.Kind == event.SchemaUnexpected {
+			got = append(got, *e.Unexpected)
+		}
+	}
+	want := []event.Unexpected{
+		{Where: "usage.prompt_tokens_details", Field: "new_in"},
+		{Where: "usage.prompt_tokens_details.cache_write_tokens_details", Field: "ttl_1w_tokens"},
+		{Where: "usage.completion_tokens_details", Field: "new_out"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("unexpected = %+v, want %+v", got, want)
+	}
+}
+
 func TestBadBodies(t *testing.T) {
 	if _, err := (Adapter{}).RequestEvents([]byte(`{`)); err == nil {
 		t.Error("a request that is not JSON should fail")

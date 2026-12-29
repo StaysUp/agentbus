@@ -11,12 +11,12 @@ import (
 // attempt of it, and never one it did not run or one no job names.
 func TestEndedOn(t *testing.T) {
 	q, _ := open(t)
-	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
-	other := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: "con_other"})
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
+	other := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: "con_other"})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	ws, sess := ids.WorkspaceID(first.Session), first.Session
-	asking := makeJob(t, q, Spec{Session: ids.SessionID(sess)})
+	asking := makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(sess)})
 	_, aa := startTaken(t, q, rn)
 	c := commandIn(t, q, ws, sess, asking.Turn, "make gate")
 	ask := []string{first.Turn, asking.Turn, c.Turn, "t_0000000000000000"}

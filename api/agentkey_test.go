@@ -15,11 +15,12 @@ import (
 // stands still and nothing takes a folder check, so a check stays running
 // until the test says otherwise.
 func TestWorkspaceRetryIsAnsweredByItsKey(t *testing.T) {
+	t.Parallel()
 	at := time.Now()
 	e := newJobsEnvAt(t, func() time.Time { return at })
 	ref, machine := e.folderRef(t, t.TempDir())
 	withAgents(t, e)
-	lead := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct"}`)
+	lead := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
 	worker := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Worker","harness":"claude","access":"subscription","mode":"copy"}`)
 	post := func(body string) (int, string) {
 		t.Helper()
@@ -40,28 +41,28 @@ func TestWorkspaceRetryIsAnsweredByItsKey(t *testing.T) {
 	// A typed folder, one or two, whose check is still running: the agent's
 	// mode changes, and the retry gets the same check.
 	for _, c := range []struct{ name, folders, mode string }{
-		{"one", `"folder":"~/one"`, "sandbox"},
+		{"one", `"folder":"~/one"`, "direct"},
 		{"two", `"folders":[{"folder":"~/two-a"},{"folder":"~/two-b"}]`, "direct"},
 	} {
 		saveAgent(t, e, "PUT", "/api/v0/agents/"+string(worker.ID), `{"name":"Worker","harness":"claude","access":"subscription","mode":"copy"}`)
 		body := fmt.Sprintf(`{%s,"agent":%q,"idempotency_key":"k-typed-%s"}`, c.folders, worker.ID, c.name)
-		var first, again FolderCheck
+		var first, again MachineAction
 		code, raw = post(body)
-		if code != http.StatusAccepted || json.Unmarshal([]byte(raw), &first) != nil || first.Job == "" {
+		if code != http.StatusAccepted || json.Unmarshal([]byte(raw), &first) != nil || first.ID == "" {
 			t.Fatalf("%s typed: %d %s, want the check", c.name, code, raw)
 		}
 		saveAgent(t, e, "PUT", "/api/v0/agents/"+string(worker.ID), `{"name":"Worker","harness":"claude","access":"subscription","mode":"`+c.mode+`"}`)
 		code, raw = post(body)
-		if code != http.StatusAccepted || json.Unmarshal([]byte(raw), &again) != nil || again.Job != first.Job || again.State != CheckChecking {
-			t.Fatalf("%s typed, retried after the agent became %s: %d %s, want check %s", c.name, c.mode, code, raw, first.Job)
+		if code != http.StatusAccepted || json.Unmarshal([]byte(raw), &again) != nil || again.ID != first.ID || again.State != ActionQueued {
+			t.Fatalf("%s typed, retried after the agent became %s: %d %s, want check %s", c.name, c.mode, code, raw, first.ID)
 		}
 	}
 
-	// An agent's mode is named by mode alone: sandbox is refused, and so is
-	// from, whose fork keeps its source's mode.
-	for _, extra := range []string{`"sandbox":true`, `"sandbox":false`, `"from":{}`} {
+	// An agent's mode is named by mode alone: from is refused, whose fork
+	// keeps its source's mode.
+	for _, extra := range []string{`"from":{}`} {
 		code, raw = post(fmt.Sprintf(`{"agent":%q,%s}`, worker.ID, extra))
-		if code != http.StatusBadRequest || !strings.Contains(raw, agentWithSandboxOrFrom) {
+		if code != http.StatusBadRequest || !strings.Contains(raw, agentWithFrom) {
 			t.Fatalf("agent with %s: %d %s, want 400", extra, code, raw)
 		}
 	}

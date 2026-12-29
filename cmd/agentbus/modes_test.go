@@ -14,10 +14,14 @@ import (
 // Each mode takes its own flags, and a line it does not take exits 2 with
 // the reason.
 func TestModeFlags(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	env := func(k string) string {
-		if k == "AGENTBUS_HOME" {
+		switch k {
+		case "AGENTBUS_HOME":
 			return home
+		case runnerHomeEnv:
+			return home + "-runner"
 		}
 		return ""
 	}
@@ -63,6 +67,7 @@ func TestModeFlags(t *testing.T) {
 // The usage text lists the commands a person runs, and nothing for agents:
 // no agentbus api (retired in 0.6.12) and no agentbus connect.
 func TestUsageGroups(t *testing.T) {
+	t.Parallel()
 	var b bytes.Buffer
 	if code := run(nil, os.Getenv, &b, &b); code != 2 || b.String() != usage+"\n" {
 		t.Fatalf("exit %d, %q", code, b.String())
@@ -78,6 +83,7 @@ func TestUsageGroups(t *testing.T) {
 // agentbus connect is removed: one line pointing to the cockpit's Connect,
 // exit 2, and nothing made in the data folder.
 func TestConnectRemoved(t *testing.T) {
+	t.Parallel()
 	home := filepath.Join(t.TempDir(), "home")
 	env := func(k string) string {
 		if k == "AGENTBUS_HOME" {
@@ -88,7 +94,7 @@ func TestConnectRemoved(t *testing.T) {
 	for _, args := range [][]string{{"connect"}, {"connect", "claude"}, {"connect", "codex", "-x"}} {
 		var out, errb bytes.Buffer
 		if code := run(args, env, &out, &errb); code != 2 || out.Len() != 0 ||
-			errb.String() != "agentbus connect was removed in 0.5: log in to the tool on the machine that runs it (claude auth login, codex login, or run agy), or give the agent a key in Settings (Keys).\n" {
+			errb.String() != "agentbus connect was removed in 0.5: log in to the tool on the machine that runs it (claude auth login, codex login, or run agy), or give the agent an API key: set the secret model/<name> with PUT /api/v0/secrets/model/<name>.\n" {
 			t.Errorf("%v: exit %d, %q %q", args, code, out.String(), errb.String())
 		}
 	}
@@ -101,6 +107,7 @@ func TestConnectRemoved(t *testing.T) {
 // its login since 0.6.11, in the same words, and neither names the removed
 // Connect step or agentbus connect as a way to do it.
 func TestRemovedCommandsSayLogIn(t *testing.T) {
+	t.Parallel()
 	for name, msg := range map[string]string{"gatewayLocalRemoved": gatewayLocalRemoved, "connectRemoved": connectRemoved} {
 		if !strings.Contains(msg, logIn) || strings.Contains(msg, "Connect step") {
 			t.Errorf("%s: %q", name, msg)
@@ -115,6 +122,7 @@ func TestRemovedCommandsSayLogIn(t *testing.T) {
 // call_api tool. One line saying so, exit 2, and no call goes anywhere, with
 // or without the variables a turn had before.
 func TestAPICommandRetired(t *testing.T) {
+	t.Parallel()
 	called := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		called = true

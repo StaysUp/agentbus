@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -26,6 +25,7 @@ import (
 // session's next turn continues from it, and sees what it ran (store.RanText),
 // while the session's agent stays the turn before it's.
 func TestShellTurnRunsOnlyItsOwnPrompt(t *testing.T) {
+	t.Parallel()
 	u := turnSuffix(t)
 	self, err := os.Executable()
 	if err != nil {
@@ -39,7 +39,7 @@ func TestShellTurnRunsOnlyItsOwnPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	eng, err := engine.New(engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787",
+	eng, err := engine.New(engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787", ToolsFiles: t.TempDir(), TurnTempRoot: t.TempDir() + "/ab", TurnTempOwner: "test",
 		Wire:     runWire(getenv, func() []string { return environ }, func(string) (string, error) { return self, nil }, nil),
 		Settings: settings.NewFiles(data), Logf: t.Logf})
 	if err != nil {
@@ -157,6 +157,7 @@ func ranStarted(t *testing.T, st *store.Store, turn string) event.Event {
 // A session whose only turns had no model has not run: its next turn on an
 // agent is its first, and it gets those turns as text.
 func TestShellTurnsAloneLeaveASessionUnrun(t *testing.T) {
+	t.Parallel()
 	u := turnSuffix(t)
 	self, err := os.Executable()
 	if err != nil {
@@ -169,7 +170,7 @@ func TestShellTurnsAloneLeaveASessionUnrun(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	eng, err := engine.New(engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787",
+	eng, err := engine.New(engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787", ToolsFiles: t.TempDir(), TurnTempRoot: t.TempDir() + "/ab", TurnTempOwner: "test",
 		Wire:     runWire(func(string) string { return "" }, func() []string { return environ }, func(string) (string, error) { return self, nil }, nil),
 		Settings: settings.NewFiles(data), Logf: t.Logf})
 	if err != nil {
@@ -204,6 +205,7 @@ func TestShellTurnsAloneLeaveASessionUnrun(t *testing.T) {
 // running is ended with it, as a command AgentBus ran always was (review P2,
 // 2026-11-28: a descendant wrote a file after its shell turn had ended).
 func TestShellTurnEndsWhatItStarted(t *testing.T) {
+	t.Parallel()
 	u := turnSuffix(t)
 	launch, folder, data := realTemp(t), realTemp(t), realTemp(t)
 	environ := []string{"PATH=/usr/bin:/bin", "HOME=" + realTemp(t), launchDirEnv + "=" + launch}
@@ -212,7 +214,7 @@ func TestShellTurnEndsWhatItStarted(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	eng, err := engine.New(engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787", RunGrace: time.Second,
+	eng, err := engine.New(engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787", ToolsFiles: t.TempDir(), TurnTempRoot: t.TempDir() + "/ab", TurnTempOwner: "test", RunGrace: time.Second,
 		Wire:     runWire(func(string) string { return "" }, func() []string { return environ }, nil, nil),
 		Settings: settings.NewFiles(data), Logf: t.Logf})
 	if err != nil {
@@ -237,7 +239,7 @@ func TestShellTurnEndsWhatItStarted(t *testing.T) {
 	if err != nil || pid <= 0 {
 		t.Fatalf("pid %q", b)
 	}
-	waitFor(t, "the process the shell turn left to end", func() bool { return syscall.Kill(pid, 0) != nil })
+	waitFor(t, "the process the shell turn left to end", func() bool { return !alive(pid) })
 	if _, err := os.Stat(late); err == nil {
 		t.Fatal("a process the shell turn left running wrote after the turn ended")
 	}

@@ -12,7 +12,7 @@ import (
 )
 
 // Workspace is a workspace as its events describe it. A workspace is where
-// turns run: it owns the folder, the machine, the sandbox mode (a copy behind a
+// turns run: it owns the folder, the machine, the mode (a copy behind a
 // wall, or the person's real folder), its checkpoints, Apply and Discard. One
 // workspace backs the sessions that run in it: the person's and any it asks,
 // which share its one copy.
@@ -28,11 +28,10 @@ type Workspace struct {
 	Folder    string `json:"folder,omitempty" doc:"The person's folder the workspace runs in, for a workspace made before 0.6.11. Absent since: control keeps no path, and GET /api/v0/folders names the folder of folder_ref and machine."`
 	FolderRef string `json:"folder_ref,omitempty" doc:"The folder's reference (fld_ and 16 hex digits), as its connector issued it."`
 	Machine   string `json:"machine,omitempty" doc:"The machine that owns the folder (con_ and 16 hex digits). Absent only on a workspace recorded before machines were named."`
-	Sandbox   bool   `json:"sandbox" doc:"True for a copy behind a wall (mode copy or sandbox), false for the person's real folder (mode direct). Kept for clients from before mode."`
-	// Mode is the workspace's mode, one of ModeDirect, ModeCopy and
-	// ModeSandbox, from its workspace.created: Sandbox false is direct, and
-	// a copy is sandbox when the event's mode says so, else copy.
-	Mode string `json:"mode" doc:"The mode. direct: turns run in the person's folder as it is, with no wall and no permission rules. copy: turns run in a copy behind the Copy wall, with no permission rules; their changes reach the folder only by an apply. sandbox: as copy, and its turns run under the permission rules (allow, ask, forbid, the tool rules), in the Sandbox wall."`
+	Sandbox   bool   `json:"sandbox" doc:"True for a copy behind a wall (mode copy), false for the person's real folder (mode direct). Kept for clients from before mode."`
+	// Mode is ModeDirect or ModeCopy, from its workspace.created: Sandbox
+	// false is direct, true is copy.
+	Mode string `json:"mode" doc:"The mode. direct: turns run in the person's folder as it is. copy: turns run in a copy of it behind a wall, and what they change reaches the folder only when applied. A workspace made as sandbox by a release before 0.7.4 reads as copy."`
 	// Folders are the workspace's folders, in order: one for a workspace made
 	// with one folder (also in Folder and FolderRef, as before), several for
 	// one made with several (Folder and FolderRef then empty, so nothing reads
@@ -73,20 +72,18 @@ type WorkspaceFolder struct {
 
 // A workspace's modes (Workspace.Mode).
 const (
-	ModeDirect  = "direct"
-	ModeCopy    = "copy"
-	ModeSandbox = "sandbox"
+	ModeDirect = "direct"
+	ModeCopy   = "copy"
 )
 
-// modeOf is a workspace's mode from its workspace.created's sandbox and mode.
-func modeOf(sandbox bool, mode string) string {
-	switch {
-	case !sandbox:
-		return ModeDirect
-	case mode == ModeSandbox:
-		return ModeSandbox
+// modeOf is a workspace's mode from its workspace.created's sandbox. That
+// event's mode adds nothing: one that says sandbox, from a release before
+// 0.7.4, is a copy.
+func modeOf(sandbox bool) string {
+	if sandbox {
+		return ModeCopy
 	}
-	return ModeCopy
+	return ModeDirect
 }
 
 // ErrNoWorkspace means no workspace.created names the id.
@@ -102,15 +99,15 @@ const resolvedWorkspace = `COALESCE(NULLIF(json_extract(ts.data, '$.workspace'),
 // workspace.created names it.
 func (s *Store) Workspace(id ids.WorkspaceID) (w Workspace, found bool, err error) {
 	w.ID = string(id)
-	var folder, ref, machine, list, from, mode sql.NullString
+	var folder, ref, machine, list, from sql.NullString
 	var sandbox, asked int
 	var created int64
 	err = s.r.QueryRow(`SELECT json_extract(data, '$.folder'), json_extract(data, '$.folder_ref'),
 			json_extract(data, '$.machine'), COALESCE(json_extract(data, '$.sandbox'), 0), time,
-			json_extract(data, '$.folders'), json_extract(data, '$.made_from'), json_extract(data, '$.mode'),
+			json_extract(data, '$.folders'), json_extract(data, '$.made_from'),
 			COALESCE(json_extract(data, '$.asked'), 0)
 		FROM events WHERE kind = ? AND json_extract(data, '$.workspace') = ? ORDER BY seq LIMIT 1`,
-		string(event.WorkspaceCreated), string(id)).Scan(&folder, &ref, &machine, &sandbox, &created, &list, &from, &mode, &asked)
+		string(event.WorkspaceCreated), string(id)).Scan(&folder, &ref, &machine, &sandbox, &created, &list, &from, &asked)
 	if errors.Is(err, sql.ErrNoRows) {
 		return w, false, nil
 	}
@@ -140,7 +137,7 @@ func (s *Store) Workspace(id ids.WorkspaceID) (w Workspace, found bool, err erro
 	}
 	w.Sandbox = sandbox != 0
 	w.Asked = asked != 0
-	w.Mode = modeOf(w.Sandbox, mode.String)
+	w.Mode = modeOf(w.Sandbox)
 	w.Created = time.Unix(0, created).UTC()
 	if err := s.workspaceState(&w); err != nil {
 		return w, false, err
@@ -373,145 +370,9 @@ func (s *Store) WorkspaceMaker(id ids.WorkspaceID) (session string, err error) {
 	return m.String, nil
 }
 
-// WorkspaceSeed is one existing session's facts for the workspace migration,
-// read from the job queue's sessions table by the caller (so the store does not
-// import the queue). Folder and FolderRef are left for the migration to read
-// from the session's own events when they are empty here.
-type WorkspaceSeed struct {
-	Session   string
-	Sandbox   bool
-	Machine   string
-	Folder    string
-	FolderRef string
-}
-
-// MigrateWorkspaces writes a workspace.created for every session that has none,
-// using the session's own id as its workspace id so on-disk copies at
-// <workdir>/<session> and their checkpoints keep resolving without a rename.
-//
-// seeds carries the sandbox mode (and machine/folder, when known) of the
-// sessions with a job-queue row. A session with no seed -- hook or gateway
-// traffic, which the queue never recorded -- gets a direct (sandbox false)
-// workspace. folder and folder_ref come from the seed, or from the session's
-// own first agent event when the seed left them empty.
-//
-// It is idempotent: each workspace.created is written with AppendOnce under the
-// event id wc_<session>, so a session already migrated is skipped and a re-run
-// on every start changes nothing. Nothing is deleted or moved on disk.
-func (s *Store) MigrateWorkspaces(seeds []WorkspaceSeed) (int, error) {
-	bySession := make(map[string]WorkspaceSeed, len(seeds))
-	order := make([]string, 0, len(seeds))
-	for _, sd := range seeds {
-		if sd.Session == "" {
-			continue
-		}
-		if _, dup := bySession[sd.Session]; !dup {
-			order = append(order, sd.Session)
-		}
-		bySession[sd.Session] = sd
-	}
-
-	// Every session the record knows, so hook and gateway sessions (no queue
-	// row, no seed) are migrated too.
-	rows, err := s.r.Query(`SELECT DISTINCT session FROM events WHERE session <> ''`)
-	if err != nil {
-		return 0, fmt.Errorf("store: migrate workspaces: %w", err)
-	}
-	seen := make(map[string]bool, len(order))
-	for _, id := range order {
-		seen[id] = true
-	}
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return 0, fmt.Errorf("store: migrate workspaces: %w", err)
-		}
-		if !seen[id] {
-			seen[id] = true
-			order = append(order, id)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return 0, fmt.Errorf("store: migrate workspaces: %w", err)
-	}
-	rows.Close()
-
-	// Sessions that already name a workspace of their own (a session created
-	// explicitly, whose session.created or turn.started carries a non-empty
-	// workspace): the migration is only for pre-workspace sessions, so it
-	// leaves these alone.
-	// Without this guard, such a session -- whose workspace.created is keyed on
-	// its own ws_ id, not wc_<session> -- would get a second, phantom
-	// workspace.created (workspace = the session's id) on the next start, and
-	// the append-only log would keep it.
-	explicit := map[string]bool{}
-	rows, err = s.r.Query(`SELECT DISTINCT session FROM events
-		WHERE kind IN ('session.created', 'turn.started') AND COALESCE(json_extract(data, '$.workspace'), '') <> ''`)
-	if err != nil {
-		return 0, fmt.Errorf("store: migrate workspaces: %w", err)
-	}
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return 0, fmt.Errorf("store: migrate workspaces: %w", err)
-		}
-		explicit[id] = true
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return 0, fmt.Errorf("store: migrate workspaces: %w", err)
-	}
-	rows.Close()
-
-	n := 0
-	for _, id := range order {
-		if explicit[id] {
-			continue // already has a workspace of its own
-		}
-		sd := bySession[id] // zero value (sandbox false) when no seed
-		// The queue and the folder registry are the authoritative source of a
-		// queued session's folder, reference and machine: the caller resolves
-		// them and fills the seed. The session's own events are the fallback
-		// only when the queue knows nothing (a hook or gateway session, which
-		// runs directly, so its event folder is the real one) -- never on top
-		// of a queue reference, because an isolated session's event folder is
-		// the runner's scratch copy path, not the person's folder.
-		folder, ref, machine := sd.Folder, sd.FolderRef, sd.Machine
-		if folder == "" && ref == "" {
-			folder, ref, err = s.sessionFolder(id)
-			if err != nil {
-				return n, err
-			}
-		}
-		sandbox := sd.Sandbox
-		e := event.Event{
-			ID:        "wc_" + id,
-			Kind:      event.WorkspaceCreated,
-			Time:      time.Now().UTC(),
-			Workspace: id,
-			Folder:    folder,
-			FolderRef: ref,
-			Machine:   machine,
-			Sandbox:   &sandbox,
-			Mode:      modeOf(sandbox, ""),
-		}
-		stored, err := s.AppendOnce(e)
-		if err != nil {
-			return n, fmt.Errorf("store: migrate workspace %s: %w", id, err)
-		}
-		if stored {
-			n++
-		}
-	}
-	return n, nil
-}
-
 // EnsureDirectWorkspace creates a direct (sandbox false) workspace for a
-// session that has none, using the session's own id as its workspace id, the
-// way the startup migration does. It is how a gateway or hook session gets its
+// session that has none, using the session's own id as its workspace id. It
+// is how a gateway or hook session gets its
 // workspace at birth: whatever records such a session's first turn creates its
 // workspace explicitly, so the one workspace reader never has a missing case
 // (his rule, 2026-11-21). Idempotent (AppendOnce under wc_<session>), so a
@@ -532,17 +393,56 @@ func (s *Store) EnsureDirectWorkspace(session, folder, folderRef, machine string
 	return err
 }
 
-// sessionFolder reads a session's folder and folder reference from its latest
-// agent event (turn.started, run.started or session.registered).
-func (s *Store) sessionFolder(session string) (folder, ref string, err error) {
-	var f, r sql.NullString
-	err = s.r.QueryRow(`SELECT json_extract(data, '$.folder'), json_extract(data, '$.folder_ref') FROM events
-		WHERE session = ? AND `+agentFrom+` ORDER BY seq DESC LIMIT 1`, session).Scan(&f, &r)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", nil
-	}
+// workspaceSessionsSQL is every (workspace, session) pair the record binds:
+// a session.created or a turn.started that names its workspace. A session of
+// no workspace field (from before workspaces) is its own workspace.
+const workspaceSessionsSQL = `SELECT DISTINCT COALESCE(NULLIF(json_extract(data, '$.workspace'), ''), session), session FROM events
+	WHERE kind IN ('session.created', 'turn.started') AND session <> ''`
+
+// SessionsIn are the sessions of workspace ws, in one read: those whose
+// session.created or turn.started names it, and ws itself when the record
+// knows a session of that id from before workspaces. A policy's rule on a
+// session holds for the workspace that holds it (api, decideWorkspace).
+func (s *Store) SessionsIn(ws ids.WorkspaceID) ([]string, error) {
+	rows, err := s.r.Query(`SELECT session FROM events WHERE json_extract(data, '$.workspace') = ?1 AND kind IN ('session.created', 'turn.started') AND session <> ''
+		UNION SELECT session FROM events WHERE session = ?1 AND kind IN ('session.created', 'turn.started') AND COALESCE(json_extract(data, '$.workspace'), '') = ''
+		ORDER BY 1`, string(ws))
 	if err != nil {
-		return "", "", fmt.Errorf("store: read session folder: %w", err)
+		return nil, fmt.Errorf("store: read the workspace's sessions: %w", err)
 	}
-	return f.String, r.String, nil
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("store: read the workspace's sessions: %w", err)
+		}
+		out = append(out, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: read the workspace's sessions: %w", err)
+	}
+	return out, nil
+}
+
+// WorkspaceSessions are the sessions of every workspace, by workspace, in one
+// read: what a list of workspaces asks a policy about, once per request.
+func (s *Store) WorkspaceSessions() (map[ids.WorkspaceID][]string, error) {
+	rows, err := s.r.Query(workspaceSessionsSQL)
+	if err != nil {
+		return nil, fmt.Errorf("store: read the workspaces' sessions: %w", err)
+	}
+	defer rows.Close()
+	out := map[ids.WorkspaceID][]string{}
+	for rows.Next() {
+		var ws, session string
+		if err := rows.Scan(&ws, &session); err != nil {
+			return nil, fmt.Errorf("store: read the workspaces' sessions: %w", err)
+		}
+		out[ids.WorkspaceID(ws)] = append(out[ids.WorkspaceID(ws)], session)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: read the workspaces' sessions: %w", err)
+	}
+	return out, nil
 }

@@ -4,7 +4,7 @@ package settings
 // at which that harness compacts its context. The context view shows it as
 // "compacts at ~Y%". They are facts about each harness, not settings: from
 // 0.6.11 a person no longer sets them (they changed no behaviour), and the
-// compaction document that held them is gone (upgradeSteps). Nothing here
+// compaction document that held them is gone. Nothing here
 // runs a harness's compaction.
 //
 // AgentBus's own history budget is a policy key (context.history_budget,

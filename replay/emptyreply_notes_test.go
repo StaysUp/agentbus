@@ -59,7 +59,7 @@ func (e emptyTurn) next(t *testing.T) ([]string, string) {
 		t.Fatalf("base %+v %v", p, err)
 	}
 	e.src.addTurn("t2", "two", "t1")
-	rw := e.c.replayer(e.src).Rewrite("s", "t2", []byte(e.c.next))
+	rw := e.c.replayer(e.src).Rewrite("s", "t2", []byte(e.c.next), allBetas)
 	if rw.Refuse != nil || rw.Body == nil {
 		t.Fatalf("turn 2 not spliced: %+v", rw.Events)
 	}
@@ -107,7 +107,7 @@ func TestEmptyReplyIsNotTheLastWordsOfACompactedTurn(t *testing.T) {
 // are two different messages: the next turn's history holds each once, the
 // given one where the agent got it, before the empty reply's.
 func TestEmptyReplyInATurnGivenANote(t *testing.T) {
-	text := event.NotePrefix + folderNote
+	text := notePrefix + folderNote
 	waiting := []event.Added{{Kind: event.AddedNote, Bytes: len(text), Text: text, Note: 7}}
 	for _, start := range emptyTurns() {
 		f := start().f

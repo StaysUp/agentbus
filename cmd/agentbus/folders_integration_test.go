@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -18,19 +19,24 @@ import (
 // migration registered from a data folder since moved (his folders.json,
 // 2026-11-10: job_2f2e608012a9ca19). The entries stay in folders.json.
 func TestFoldersLeaveOutCopies(t *testing.T) {
+	t.Parallel()
 	home, mine := t.TempDir(), t.TempDir()
-	fr, err := folders.Open(filepath.Join(home, "folders.json"))
+	if err := os.MkdirAll(upRunnerState(home), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(upRunnerRoot(home)) })
+	fr, err := folders.Open(filepath.Join(upRunnerState(home), "folders.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	copies := []string{"/old/home/worktrees/job_2f2e608012a9ca19", filepath.Join(home, "sessions", "ses_0123456789abcdef")}
+	copies := []string{"/old/home/worktrees/job_2f2e608012a9ca19", filepath.Join(copiesIn(workOf(upRunnerRoot(home))), "ses_0123456789abcdef")}
 	for _, f := range copies {
 		if _, err := fr.Register(f); err != nil {
 			t.Fatal(err)
 		}
 	}
 	loginFake(t)
-	svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
+	svc, err := startT(t, config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, noReplay: true, folders: []string{mine},
 		heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
 	if err != nil {
@@ -55,7 +61,7 @@ func TestFoldersLeaveOutCopies(t *testing.T) {
 			t.Errorf("the copy %s is listed: %s", f, raw)
 		}
 		// Still in folders.json, which the runner owns: control never opens it.
-		again, err := folders.Open(filepath.Join(home, "folders.json"))
+		again, err := folders.Open(filepath.Join(upRunnerState(home), "folders.json"))
 		if err != nil {
 			t.Fatal(err)
 		}

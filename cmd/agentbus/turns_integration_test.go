@@ -55,13 +55,14 @@ func count(evs []turnEvent, kind string) int {
 // does when it compacts mid-turn: the gateway's hash would have started a
 // second turn, and with the run's id it stays one.
 func TestRunTurnIDOnEveryEvent(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
 	waitFirstReport(t, svc)
-	t.Setenv("ABTEST_FAKE_CALL", "2")
-	t.Setenv("ABTEST_FAKE_STDOUT", claudeResultA)
-	t.Setenv("ABTEST_FAKE_EXIT", "0")
+	ownEnv(t).Setenv("ABTEST_FAKE_CALL", "2")
+	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", claudeResultA)
+	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "first words"})
 	if code != http.StatusAccepted {
 		t.Fatalf("start %d %s", code, raw)
@@ -95,7 +96,7 @@ func TestRunTurnIDOnEveryEvent(t *testing.T) {
 	}
 
 	// The session's next turn gets a new id of its own.
-	t.Setenv("ABTEST_FAKE_CALL", "1")
+	ownEnv(t).Setenv("ABTEST_FAKE_CALL", "1")
 	b, _ := json.Marshal(map[string]any{"session": session, "agent": "claude", "prompt": "second words"})
 	code, out, raw = postAPI(t, svc, tok, turnsPath, b)
 	if code != http.StatusAccepted || out["session"] != session {

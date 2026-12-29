@@ -11,6 +11,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/ids"
 )
 
 // The session list is a fold of the record, kept as it goes. Every fact a
@@ -143,6 +144,9 @@ type sessionFold struct {
 	// a workspace), or a run.ended gave it a resume_id. Either way its
 	// next turn can run (Session.Resumable).
 	continues bool
+	// ownPlace: its session.created names itself as its place. With no
+	// workspace.created of that id, that is a scratch (Store.ScratchAt).
+	ownPlace  bool
 	workspace atSeq[string]
 	holds     map[holdKey]holdCount
 }
@@ -215,6 +219,7 @@ func (f *fold) merge(g *fold) *fold {
 		x.rename.later(y.rename)
 		x.archived.later(y.archived)
 		x.continues = x.continues || y.continues
+		x.ownPlace = x.ownPlace || y.ownPlace
 		x.workspace.later(y.workspace)
 		for k, v := range y.holds {
 			c := x.holds[k]
@@ -354,6 +359,9 @@ func (f *fold) snapshot(store string) Snapshot {
 				x.Origin = &o
 			}
 		}
+		if y.createdOrigin.v != nil {
+			x.OpenedBy = y.createdOrigin.v.Session
+		}
 		if x.Origin == nil && y.createdOrigin.v != nil {
 			o := *y.createdOrigin.v
 			x.Origin = &o
@@ -383,12 +391,16 @@ func (f *fold) snapshot(store string) Snapshot {
 		if ws == "" {
 			ws = id // a migrated session's workspace is its own id
 		}
-		// A session whose workspace has no workspace.created here is direct.
-		x.Workspace, x.Mode = ws, f.sandbox[ws].v
-		if x.Mode == "" {
-			x.Mode = ModeDirect
+		if at := f.sessions[ws]; at != nil && at.ownPlace && f.sandbox[ws].seq == 0 {
+			x.Scratch = ids.SessionID(ws)
+		} else {
+			// A session whose workspace has no workspace.created here is direct.
+			x.Workspace, x.Mode = ws, f.sandbox[ws].v
+			if x.Mode == "" {
+				x.Mode = ModeDirect
+			}
+			x.Sandbox = x.Mode != ModeDirect
 		}
-		x.Sandbox = x.Mode != ModeDirect
 		// A call without a complete cost covers no usage, an incomplete
 		// output count and a model without a price: the cost step marks
 		// each of those incomplete.
@@ -419,21 +431,25 @@ const (
 	wholeRange = `? = 0 AND seq <= ?`
 )
 
+// notActivity are the kinds of a session's events that are no activity of it.
+const notActivity = `('session.renamed', 'changes.previewed', 'session.archived', 'session.agent', 'session.status_changed', 'files.removed')`
+
 // activitySQL is each session's activity in a range: its bounds, turns and
 // latest client's seq. Every column it reads is in events_activity.
 const activitySQL = `SELECT session,
-			MIN(CASE WHEN kind NOT IN ('session.renamed', 'changes.previewed', 'session.archived', 'session.agent', 'session.status_changed') THEN time END), MIN(time),
-			MAX(CASE WHEN kind NOT IN ('session.renamed', 'changes.previewed', 'session.archived', 'session.agent', 'session.status_changed') THEN time END), MAX(time),
-			MAX(CASE WHEN kind NOT IN ('session.renamed', 'changes.previewed', 'session.archived', 'session.agent', 'session.status_changed') THEN seq END), MAX(seq),
+			MIN(CASE WHEN kind NOT IN ` + notActivity + ` THEN time END), MIN(time),
+			MAX(CASE WHEN kind NOT IN ` + notActivity + ` THEN time END), MAX(time),
+			MAX(CASE WHEN kind NOT IN ` + notActivity + ` THEN seq END), MAX(seq),
 			SUM(kind = 'turn.started'),
 			MAX(CASE WHEN client <> '' THEN seq END)
 		FROM events
 		WHERE ` + inRange + ` AND session <> ''
 		GROUP BY session`
 
-// usageSQL sums each session's replies in a range: the one read of the list
-// that needs an event's data, so only model.responded rows are read.
-const usageSQL = `SELECT session,
+// usageSums is what usageSQL and usageFromStartSQL add up of each session's
+// replies. Each field is spelled as events_replies spells it, so a read
+// through that index takes them from it.
+const usageSums = `SELECT session,
 			SUM(COALESCE(json_type(data, '$.usage'), 'null') = 'object'),
 			SUM(COALESCE(json_type(data, '$.usage'), 'null') <> 'object'),
 			COALESCE(SUM(json_extract(data, '$.usage.input_tokens')), 0),
@@ -446,10 +462,32 @@ const usageSQL = `SELECT session,
 			COALESCE(SUM(json_extract(data, '$.usage.cache_write_12h_tokens')), 0),
 			COALESCE(MAX(json_extract(data, '$.usage.output_incomplete') = 1), 0),
 			COALESCE(SUM(json_extract(data, '$.cost_usd')), 0),
-			SUM(COALESCE(json_extract(data, '$.cost_complete'), 0) <> 1)
+			SUM(COALESCE(json_extract(data, '$.cost_complete'), 0) <> 1)`
+
+// usageSQL sums each session's replies in a range: the one read of the list
+// that needs an event's data, so only model.responded rows are read. A
+// range is a few new events, found by their seq through events_kind.
+const usageSQL = usageSums + `
 		FROM events
 		WHERE ` + inRange + ` AND kind = 'model.responded' AND session <> ''
 		GROUP BY session`
+
+// usageFromStartSQL is usageSQL for a fold from the start: it reads
+// events_replies end to end, in session order, and never a reply's row
+// (0.7.0: through events_kind it read every reply's row, 9.6 s of a 16.8 s
+// first fold at 50,000 replies; TestFoldFromStartReadsNoReplyRow).
+const usageFromStartSQL = usageSums + `
+		FROM events INDEXED BY events_replies
+		WHERE ` + wholeRange + ` AND kind = 'model.responded' AND session <> ''
+		GROUP BY session`
+
+// usageOf is the read of the replies' usage for a fold from lo.
+func usageOf(lo int64) string {
+	if lo == 0 {
+		return usageFromStartSQL
+	}
+	return usageSQL
+}
 
 // foldRange folds the events with seq in (lo, hi]. Each query reads that
 // range only, through the seq (the rowid), so a small range costs little
@@ -478,8 +516,8 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 		}
 		return nil
 	}
-	// A rename, a stored preview, an archive or the session's agent is not
-	// activity: each leaves started and last as they were.
+	// A rename, a stored preview, an archive, what it removed or the session's
+	// agent is not activity: each leaves started and last as they were.
 	err := each(activitySQL, func(rows *sql.Rows) error {
 		var id string
 		var y sessionFold
@@ -500,7 +538,7 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 	}
 	// The usage and cost of the session's replies: the one part of the list
 	// that reads an event's data, so only the model.responded rows are read.
-	if err := each(usageSQL, func(rows *sql.Rows) error {
+	if err := each(usageOf(lo), func(rows *sql.Rows) error {
 		var id string
 		var u event.Usage
 		var withUsage, usageMissing, costMissing int
@@ -667,14 +705,16 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 	// and a session whose turns so far ran no model (a shell turn)
 	// continues too. A session AgentBus did not make, one first seen from
 	// a terminal, can when a run.ended gave it a resume_id.
-	if err := each(`SELECT DISTINCT session FROM events
+	if err := each(`SELECT session, MAX(kind = 'session.created' AND json_extract(data, '$.workspace') = session) FROM events
 		WHERE `+inRange+` AND ((`+madeHere+`)
-			OR (kind = 'run.ended' AND json_extract(data, '$.resume_id') IS NOT NULL))`, func(rows *sql.Rows) error {
+			OR (kind = 'run.ended' AND json_extract(data, '$.resume_id') IS NOT NULL)) GROUP BY session`, func(rows *sql.Rows) error {
 		var id string
-		if err := rows.Scan(&id); err != nil {
+		var own bool
+		if err := rows.Scan(&id, &own); err != nil {
 			return err
 		}
-		f.session(id).continues = true
+		y := f.session(id)
+		y.continues, y.ownPlace = true, own
 		return nil
 	}); err != nil {
 		return nil, err
@@ -713,16 +753,16 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 	}); err != nil {
 		return nil, err
 	}
-	// A workspace's mode: its latest workspace.created's sandbox and mode.
-	if err := each(`SELECT json_extract(data, '$.workspace'), COALESCE(json_extract(data, '$.sandbox'), 0), MAX(seq), COALESCE(json_extract(data, '$.mode'), '') FROM events
+	// A workspace's mode: its latest workspace.created's sandbox.
+	if err := each(`SELECT json_extract(data, '$.workspace'), COALESCE(json_extract(data, '$.sandbox'), 0), MAX(seq) FROM events
 		WHERE `+inRange+` AND kind = 'workspace.created' GROUP BY json_extract(data, '$.workspace')`, func(rows *sql.Rows) error {
-		var ws, mode string
+		var ws string
 		var sandbox int
 		var seq int64
-		if err := rows.Scan(&ws, &sandbox, &seq, &mode); err != nil {
+		if err := rows.Scan(&ws, &sandbox, &seq); err != nil {
 			return err
 		}
-		f.sandbox[ws] = atSeq[string]{seq, modeOf(sandbox != 0, mode)}
+		f.sandbox[ws] = atSeq[string]{seq, modeOf(sandbox != 0)}
 		return nil
 	}); err != nil {
 		return nil, err

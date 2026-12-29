@@ -1193,9 +1193,13 @@ func TestUpdateDiscardThatFailsKeepsItsCheckpoints(t *testing.T) {
 	if _, err := s.shadowGit(ctx, "update-ref", updateRefs+"0123456789abcdef", blob); err != nil {
 		t.Fatal(err)
 	}
+	fixture(t, s.Dir, map[string]string{"b.txt": "only in the copy\n\x00original bytes\n"})
+	beforeCopy, beforeState := stateUnder(t, s.Root), stateUnder(t, s.state())
 	if err := b.RestoreTo(s, "start"); err == nil {
 		t.Fatal("the discard answered no error")
 	}
+	sameTree(t, "failed Discard working files", s.Root, beforeCopy)
+	sameTree(t, "failed Discard checkpoint metadata", s.state(), beforeState)
 	if out, _ := s.shadowGit(ctx, "for-each-ref", "--format=%(refname)", "refs/checkpoints/later"); len(out) == 0 {
 		t.Fatal("the failed discard dropped the checkpoint of a later turn")
 	}
@@ -1205,6 +1209,9 @@ func TestUpdateDiscardThatFailsKeepsItsCheckpoints(t *testing.T) {
 	}
 	if err := b.RestoreTo(s, "start"); err != nil {
 		t.Fatal(err)
+	}
+	if read(t, filepath.Join(s.Dir, "b.txt")) != "<missing>" {
+		t.Fatal("successful retry did not discard b.txt")
 	}
 	if out, _ := s.shadowGit(ctx, "for-each-ref", "--format=%(refname)", "refs/checkpoints/later"); len(out) != 0 {
 		t.Fatalf("after the discard: %s", out)

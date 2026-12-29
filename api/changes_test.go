@@ -15,6 +15,7 @@ import (
 // number of files while files holds only a page, says truncated, and pages
 // the rest pinned to the same event.
 func TestSessionChangesReportsTruncatedAndPagesPinned(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	now := time.Now().UTC()
 	// A stored preview where more files exist than it kept (too many to send).

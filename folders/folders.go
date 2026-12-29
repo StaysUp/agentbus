@@ -48,6 +48,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 // MaxPath bounds a folder's path, in bytes.
@@ -165,11 +166,8 @@ type entry struct {
 }
 
 type file struct {
-	Machine string `json:"machine"`
-	// compat 0.6: drop connector. Read a file a 0.5 runner wrote under the
-	// old key; Open prefers Machine and save never writes this one.
-	Connector string           `json:"connector,omitempty"`
-	Folders   map[string]entry `json:"folders"`
+	Machine string           `json:"machine"`
+	Folders map[string]entry `json:"folders"`
 }
 
 // Open reads the registry at path, or makes one with a new machine id.
@@ -183,9 +181,6 @@ func Open(path string) (*Registry, error) {
 			return nil, errors.New("folders: " + filepath.Base(path) + " cannot be read")
 		}
 		id := f.Machine
-		if id == "" {
-			id = f.Connector // compat 0.6: drop connector (old key)
-		}
 		if !connectorShape(id) {
 			return nil, errors.New("folders: " + filepath.Base(path) + " cannot be read")
 		}
@@ -482,8 +477,14 @@ func (r *Registry) List(max int) []Folder {
 	out := make([]Folder, len(all))
 	for i, f := range all {
 		name := filepath.Base(f.e.Path)
-		if len(name) > 255 {
-			name = name[:255]
+		if len(name) > MaxName {
+			// JSON replaces a partial rune with U+FFFD, which can put
+			// the reported name over the byte limit again.
+			n := MaxName
+			for n > 0 && !utf8.RuneStart(name[n]) {
+				n--
+			}
+			name = name[:n]
 		}
 		out[i] = Folder{Ref: f.ref, Name: name, Used: f.e.Used, Missing: f.e.Missing != nil}
 	}
@@ -635,7 +636,9 @@ func lockFile(path string) func() {
 		f.Close()
 		return func() {}
 	}
-	return func() { f.Close() }
+	// Released before the close: a child forked meanwhile holds a copy of
+	// the file until it execs, and would keep the lock until then.
+	return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }
 }
 
 func connectorShape(s string) bool {

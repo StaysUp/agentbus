@@ -2,11 +2,14 @@ package isolation
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"time"
 	"unicode/utf8"
 
 	"github.com/staysup/agentbus/workspace"
@@ -21,9 +24,16 @@ const (
 	MaxFileDiffs = workspace.MaxFileDiffs
 )
 
-// unified is the unified diff of path from a to b (workspace.Unified).
-func unified(path string, a, b []byte, change string) string {
-	return workspace.Unified(path, a, b, change)
+// diffsTime bounds every diff of one checkpoint diff together. Past it the
+// files left are marked DiffLeftOut with DiffsCut, as past the byte budget:
+// a git that hangs, or a great many slow files, never holds the space for
+// long. A variable so a test can shorten it.
+var diffsTime = 2 * time.Minute
+
+// unified is git's unified diff of path from a to b (workspace.UnifiedCount).
+func unified(ctx context.Context, path string, a, b []byte, change string) (string, error) {
+	d, _, _, err := workspace.UnifiedCount(ctx, path, a, b, change)
+	return d, err
 }
 
 // addFileDiffs gives each changed text file of c its own unified diff, from
@@ -34,7 +44,8 @@ func unified(path string, a, b []byte, change string) string {
 // person's folder read through the Lender while the file there is still as
 // it was at a (a clone's base saves nothing). A file with no diff that has a
 // change of content is marked DiffLeftOut: binary, a link, too big, past the
-// budget, or its earlier content is not kept.
+// budget or diffsTime, or its earlier content is not kept. Each diff is
+// git's own; with no git to run, no file gets one and DiffsWhy says so.
 func addFileDiffs(s *Space, end func(rel string, f workspace.File, max int) ([]byte, bool), a, b *workspace.Snapshot, c *workspace.Changes) {
 	read := func(rel string, f workspace.File) ([]byte, bool) {
 		if f.Mode&fs.ModeSymlink != 0 || f.Size > MaxFileDiff {
@@ -43,6 +54,8 @@ func addFileDiffs(s *Space, end func(rel string, f workspace.File, max int) ([]b
 		return end(rel, f, MaxFileDiff)
 	}
 	budget := MaxFileDiffs
+	ctx, cancel := context.WithTimeout(context.Background(), diffsTime)
+	defer cancel()
 	for i := range c.Files {
 		ch := &c.Files[i]
 		var old, cur []byte
@@ -68,7 +81,21 @@ func addFileDiffs(s *Space, end func(rel string, f workspace.File, max int) ([]b
 		if bytes.Equal(old, cur) {
 			continue // only its mode changed
 		}
-		d := unified(ch.Path, old, cur, ch.Change)
+		if ctx.Err() != nil {
+			ch.DiffLeftOut, c.DiffsCut = true, true
+			continue
+		}
+		d, err := unified(ctx, ch.Path, old, cur, ch.Change)
+		if errors.Is(err, workspace.ErrNoGit) {
+			ch.DiffLeftOut, c.DiffsWhy = true, workspace.DiffsNoGit
+			continue
+		}
+		if err != nil {
+			// A git that failed, or the time ran out: the later files are
+			// cut too, by the check above.
+			ch.DiffLeftOut, c.DiffsCut = true, c.DiffsCut || ctx.Err() != nil
+			continue
+		}
 		if len(d) > budget {
 			ch.DiffLeftOut, c.DiffsCut = true, true
 			continue

@@ -38,6 +38,7 @@ func relayWith(t *testing.T, a adapter.Adapter, upstream string, refuse *Refusal
 	g.SetLog(logs.printf)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rl := Relayed{Session: "s1", Turn: "t_1", Exchange: r.Header.Get(ExchangeHeader), Path: strings.TrimPrefix(r.URL.Path, "/relay/anthropic"), Refuse: refuse,
+			Edited: EditedOf(r.Header.Get(EditedHeader)), Changed: ChangedOf(r.Header.Get(EditedHeader)),
 			Header: func(h http.Header) {
 				h.Del("X-Api-Key")
 				h.Set("Authorization", "Bearer "+secret)
@@ -379,5 +380,95 @@ func TestRelayedCutRequestIsRecorded(t *testing.T) {
 	if len(evs) != 2 || evs[0].Kind != event.ModelRequested || evs[1].Kind != event.ModelResponded || evs[1].Error != RequestCut ||
 		evs[1].Exchange != "x-0123abcd-9" || evs[1].Turn != "t_1" || evs[1].Status != 0 {
 		t.Fatalf("events %+v", evs)
+	}
+}
+
+// EditedOf reads only words of its fixed list, each once, in its order.
+func TestEditedOf(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                           "",
+		"notes":                      "notes",
+		"history,notes":              "notes,history",
+		" notes , history ,notes":    "notes,history",
+		"notes,Bearer abc,history=1": "notes",
+		"sk-ant-secret":              "",
+	} {
+		if got := strings.Join(EditedOf(in), ","); got != want {
+			t.Errorf("EditedOf(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// What own replay left out goes to control's relay as counts under fixed
+// words, beside EditedOf's: each reads its own and drops the rest, so no text
+// passes.
+func TestChangedOf(t *testing.T) {
+	c := &event.ReplayChanged{ReferencesDropped: 1, AnnouncementsDropped: 2, EffortsDropped: 3, ThinkingDropped: 4}
+	v := editedValue([]string{EditedNotes, EditedHistory}, c)
+	if v != "notes,history,references_dropped=1,announcements_dropped=2,efforts_dropped=3,thinking_dropped=4" {
+		t.Errorf("header %q", v)
+	}
+	if got := ChangedOf(v); got == nil || *got != *c {
+		t.Errorf("read back %+v", got)
+	}
+	if got := strings.Join(EditedOf(v), ","); got != "notes,history" {
+		t.Errorf("EditedOf reads %q", got)
+	}
+	for _, bad := range []string{"", "history", "thinking_dropped", "thinking_dropped=0", "thinking_dropped=-1", "thinking_dropped=x",
+		"thinking_dropped=1000001", "secret=4", "Bearer abc=1"} {
+		if got := ChangedOf(bad); got != nil {
+			t.Errorf("ChangedOf(%q) = %+v", bad, got)
+		}
+	}
+}
+
+// What the runner's gateway changed in a relayed call (EditedHeader) goes on
+// control's model.responded as fixed words only, and never to the vendor.
+func TestRelayedCallEditedMark(t *testing.T) {
+	var seen http.Header
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = r.Header.Clone()
+		io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, okReply)
+	}))
+	defer upstream.Close()
+	srv, g, mem, _ := relayFor(t, upstream.URL, nil)
+	req, _ := http.NewRequest("POST", srv.URL+"/relay/anthropic/v1/messages", strings.NewReader(okRequest))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(ExchangeHeader, "x-0123abcd-8")
+	req.Header.Set(EditedHeader, "history,not-a-word,notes,thinking_dropped=4,sk-ant-secret=2")
+	resp, err := rawClient().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if seen.Get(EditedHeader) != "" {
+		t.Fatal("the vendor got the edited header")
+	}
+	if !g.Settle("s1", "t_1", 2*time.Second) {
+		t.Fatal("the turn did not settle")
+	}
+	found := false
+	for _, e := range mem.Events() {
+		if e.Kind == event.ModelResponded {
+			found = true
+			if strings.Join(e.Edited, ",") != "notes,history" {
+				t.Errorf("model.responded edited %v, want [notes history]", e.Edited)
+			}
+		}
+		if e.Kind == event.ModelRequested && len(e.Edited) > 0 {
+			t.Errorf("model.requested carries edited %v", e.Edited)
+		}
+		if e.Kind == event.ModelRequested && (e.ReplayChanged == nil || *e.ReplayChanged != event.ReplayChanged{ThinkingDropped: 4}) {
+			t.Errorf("model.requested replay_changed %+v, want thinking_dropped 4", e.ReplayChanged)
+		}
+		if e.Kind == event.ModelResponded && e.ReplayChanged != nil {
+			t.Error("model.responded carries replay_changed")
+		}
+	}
+	if !found {
+		t.Fatal("no model.responded")
 	}
 }

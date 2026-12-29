@@ -15,6 +15,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+
+	"github.com/staysup/agentbus/brand"
 )
 
 //go:embed viewer/redoc.standalone.js
@@ -26,13 +28,15 @@ var redocJS []byte
 // The side menu and each heading show the same short summary ("Start a
 // turn"), and the method and path sit under the heading. hide-hostname
 // shows the path without the description's server address, which names the
-// default port, not this service's. Search is off: the menu is short.
-const docsPage = `<!doctype html>
+// default port, not this service's. Search is off: the menu is short. The
+// head links the brand's icons, which the router serves (package brand).
+var docsPage = `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>%s</title>
+` + brand.Head("") + `
 <style>body { margin: 0; padding: 0; }</style>
 </head>
 <body>
@@ -66,7 +70,7 @@ func (a *API) public(w http.ResponseWriter, r *http.Request) bool {
 		body, ctype = []byte(fmt.Sprintf(docsPage, "agentbus runner protocol", "/api/v0/runner/openapi.json")), "text/html; charset=utf-8"
 		w.Header().Set("Content-Security-Policy", docsPolicy)
 	case "/docs/llms.txt":
-		body, ctype = guide(), "text/markdown; charset=utf-8"
+		body, ctype = guide(a.cfg.Build.Version), "text/markdown; charset=utf-8"
 	case "/docs/redoc.standalone.js":
 		body, ctype = redocJS, "text/javascript; charset=utf-8"
 	default:

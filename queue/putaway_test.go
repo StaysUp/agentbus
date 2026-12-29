@@ -2,6 +2,7 @@ package queue
 
 import (
 	"errors"
+	"math"
 	"path/filepath"
 	"testing"
 	"time"
@@ -15,13 +16,14 @@ import (
 // (the applied state and the workspace's use), one runner holding one sandbox
 // workspace's copy, and the built-in on over workspace.discarded.
 type putAwayRig struct {
-	q   *Queue
-	c   *clock
-	st  *store.Store
-	rn  Runner
-	ws  ids.WorkspaceID
-	on  On
-	off bool // putting copies away is off
+	q    *Queue
+	c    *clock
+	st   *store.Store
+	rn   Runner
+	ws   ids.WorkspaceID
+	on   On
+	off  bool          // putting copies away is off
+	wait time.Duration // the quiet time, when not quiet
 }
 
 const quiet = 30 * time.Minute
@@ -30,7 +32,7 @@ const quiet = 30 * time.Minute
 func newPutAwayRig(t *testing.T, res Result) *putAwayRig {
 	t.Helper()
 	c := &clock{t: time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)}
-	q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), c.now, "own_0123456789abcdef")
+	q, err := openRooted(filepath.Join(t.TempDir(), "jobs.db"), c.now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +45,7 @@ func newPutAwayRig(t *testing.T, res Result) *putAwayRig {
 	q.ReadActivityWith(st.WorkspaceUsedAfter)
 	r := &putAwayRig{q: q, c: c, st: st}
 	q.ReadPutAwayWith(func() bool { return !r.off })
-	r.rn = capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	r.rn = capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	runJob(t, q, r.rn, res)
 	r.ws = ids.WorkspaceID(first.Session)
@@ -92,7 +94,11 @@ func (r *putAwayRig) fire() (int, error) {
 	where := func(ws string) (DeliverTo, bool, error) {
 		return DeliverTo{Workspace: ws, Machine: conA, Isolate: true}, ws == string(r.ws), nil
 	}
-	after := func(kind string) (time.Duration, bool) { return quiet, !r.off && kind == KindPutAway }
+	wait := quiet
+	if r.wait != 0 {
+		wait = r.wait
+	}
+	after := func(kind string) (time.Duration, bool) { return wait, !r.off && kind == KindPutAway }
 	return r.q.FireRecordOns(DefaultTeam, read, where, after)
 }
 
@@ -129,6 +135,17 @@ func TestNotBeforeHoldsAJobUntilItsTime(t *testing.T) {
 	if j, _ := take(t, r.q, r.rn); j.ID != p.ID {
 		t.Fatalf("took %s (%s), want the put-away %s", j.ID, j.Kind, p.ID)
 	}
+}
+
+// The longest wait a Duration holds puts the deadline past the year 2262, which
+// an int64 of nanoseconds cannot hold: it must stay in the future, not wrap
+// to a negative and come due at once.
+func TestTheLongestWaitIsNotDueNow(t *testing.T) {
+	r := newPutAwayRig(t, Result{})
+	r.wait = time.Duration(math.MaxInt64)
+	r.settle(t)
+	r.c.add(365 * 24 * time.Hour)
+	r.takeNone(t)
 }
 
 // A settled, quiet copy goes: when the put-away comes due the runner holding
@@ -175,7 +192,7 @@ func TestUseSinceKeepsTheCopy(t *testing.T) {
 	r := newPutAwayRig(t, Result{})
 	p := r.settle(t)
 	r.c.add(time.Minute)
-	turn := makeJob(t, r.q, Spec{Session: ids.SessionID(r.ws)})
+	turn := makeJob(t, r.q, Spec{Harness: "claude", Session: ids.SessionID(r.ws)})
 	if j := runJob(t, r.q, r.rn, Result{}); j.ID != turn.ID {
 		t.Fatalf("ran %s (%s), want the turn sent meanwhile", j.ID, j.Kind)
 	}
@@ -191,7 +208,7 @@ func TestWaitingWorkKeepsTheCopy(t *testing.T) {
 	r := newPutAwayRig(t, Result{})
 	p := r.settle(t)
 	r.c.add(quiet)
-	turn := makeJob(t, r.q, Spec{Session: ids.SessionID(r.ws)})
+	turn := makeJob(t, r.q, Spec{Harness: "claude", Session: ids.SessionID(r.ws)})
 	if j, _ := take(t, r.q, r.rn); j.ID != turn.ID {
 		t.Fatalf("took %s (%s), want the waiting turn", j.ID, j.Kind)
 	}

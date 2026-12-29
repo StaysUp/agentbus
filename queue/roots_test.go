@@ -2,10 +2,11 @@ package queue
 
 import (
 	"encoding/json"
-	"github.com/staysup/agentbus/ids"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/ids"
 )
 
 // A session's snapshot and changesets are roots until it closes; a snapshot
@@ -13,7 +14,7 @@ import (
 func TestBlobRoots(t *testing.T) {
 	q, _ := open(t)
 	const con, ref = "con_0123456789abcdef", "fld_0123456789abcdef"
-	conn, err := q.RegisterRunner(DefaultTeam, "c", nil, HashToken(NewID("tok_")), &Capabilities{Wall: testWall(), Connector: con,
+	conn, err := q.RegisterRunner(DefaultTeam, "c", nil, HashToken(NewID("tok_")), &Capabilities{Wall: testWall(), Machine: con,
 		Folders: []FolderInfo{{Ref: ref, Name: "p"}}})
 	if err != nil {
 		t.Fatal(err)
@@ -75,7 +76,7 @@ func TestBlobRoots(t *testing.T) {
 // makes one now.
 func storedSnapshot(t *testing.T, q *Queue, attempt string, taken SnapshotTaken) {
 	t.Helper()
-	j, _, err := q.create(DefaultTeam, "snapshot", "snapshot/"+attempt, Spec{}, Links{}, nil, "", nil)
+	j, _, err := q.create(DefaultTeam, "snapshot", "snapshot/"+attempt, Spec{}, Links{}, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

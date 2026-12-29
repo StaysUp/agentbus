@@ -11,7 +11,8 @@ package jobs
 // A token is the runner, the attempt and its number, signed with control's
 // turn key (TurnKeys), so control keeps none of them: it works while
 // that attempt is current (taken, not ended, its lease not run out) and the
-// turn's child runs, across a restart of control too.
+// turn's child runs, across a restart of control too. A key revoked meanwhile
+// ends neither: a turn that runs finishes, with its own calls (queue/live.go).
 //
 // The agent's model calls carry a stand-in instead (AttemptStarted.StandIn),
 // never the turn token: the stand-in is what sits in the agent's sign-in, its
@@ -39,14 +40,15 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/staysup/agentbus/gateway"
+	"github.com/staysup/agentbus/tokenshape"
+
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 )
 
 // TokenPrefix marks a turn token control minted. It is the gateway's, which
 // never sends a token with it to a vendor (gateway/own.go).
-const TokenPrefix = gateway.TokenPrefix
+const TokenPrefix = tokenshape.TokenPrefix
 
 func (s *Server) sign(msg string) string {
 	m := hmac.New(sha256.New, s.tokenKey[:])
@@ -91,7 +93,7 @@ func (s *Server) attemptJob(msg string) (queue.Job, run.Grant, bool) {
 	if err != nil {
 		return queue.Job{}, run.Grant{}, false
 	}
-	j, a, err := s.cfg.Queue.CurrentAttempt(parts[0], parts[1], number)
+	j, _, err := s.cfg.Queue.CurrentAttempt(parts[0], parts[1], number)
 	if err != nil {
 		return queue.Job{}, run.Grant{}, false
 	}
@@ -112,17 +114,16 @@ func (s *Server) attemptJob(msg string) (queue.Job, run.Grant, bool) {
 			return queue.Job{}, run.Grant{}, false
 		}
 	}
-	// Everything the grant says of the turn is read from its job and attempt,
+	// Everything the grant says of the turn is read from its job,
 	// the one copy, by the one function that builds a turn's grant: its owner,
 	// its mode, its place in the request tree (the tree the job recorded when
-	// it was made, the same fact the caps count by), and the rules it took
-	// when it started.
-	return j, TurnGrant(j, a), true
+	// it was made).
+	return j, TurnGrant(j), true
 }
 
 // StandInPrefix marks a turn's stand-in credential. It is the gateway's,
 // which never sends a token with it to a vendor (gateway/own.go).
-const StandInPrefix = gateway.StandInPrefix
+const StandInPrefix = tokenshape.StandInPrefix
 
 // TurnKeys are control's two secrets for turns: Turn signs turn tokens, StandIn
 // seals stand-ins. The data folder keeps them (cmd/agentbus, turnKeysFile),

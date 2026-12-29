@@ -11,6 +11,7 @@ import (
 )
 
 func TestVersionCommand(t *testing.T) {
+	t.Parallel()
 	for _, arg := range []string{"version", "--version", "-version"} {
 		var out, errs bytes.Buffer
 		if code := run([]string{arg}, os.Getenv, &out, &errs); code != 0 || errs.Len() != 0 ||
@@ -21,6 +22,7 @@ func TestVersionCommand(t *testing.T) {
 }
 
 func TestVersionLine(t *testing.T) {
+	// Not parallel: it sets version and commit, which every service in this process reads.
 	src := &debug.BuildInfo{Main: debug.Module{Version: "v0.0.0-20261106195453-e4fed25c0ffe"}, Settings: []debug.BuildSetting{
 		{Key: "vcs.revision", Value: "e4fed25c0ffee0000000000000000000000000ab"}, {Key: "vcs.modified", Value: "false"}}}
 	dirty := &debug.BuildInfo{Main: debug.Module{Version: "v0.0.0-20261106195453-e4fed25c0ffe+dirty"}, Settings: []debug.BuildSetting{
@@ -50,6 +52,7 @@ func TestVersionLine(t *testing.T) {
 
 // build gives the API the same values versionLine prints.
 func TestBuildFields(t *testing.T) {
+	// Not parallel: it sets version and commit, which every service in this process reads.
 	dirty := &debug.BuildInfo{Settings: []debug.BuildSetting{
 		{Key: "vcs.revision", Value: "e4fed25c0ffee0000000000000000000000000ab"}, {Key: "vcs.modified", Value: "true"}}}
 	noCommit := &debug.BuildInfo{Settings: []debug.BuildSetting{{Key: "vcs.modified", Value: "true"}}}
@@ -71,4 +74,16 @@ func TestBuildFields(t *testing.T) {
 		}
 	}
 	version, commit = "dev", ""
+}
+
+// A release serves the packages it carries, whatever its environment names.
+func TestAReleaseTakesNoTestPackages(t *testing.T) {
+	defer func(v string) { version = v }(version)
+	env := func(string) string { return "/elsewhere" }
+	for v, want := range map[string]string{"0.7.3": "", "dev": "/elsewhere"} {
+		version = v
+		if got := testPackages(env); got != want {
+			t.Errorf("version %s takes %q, want %q", v, got, want)
+		}
+	}
 }

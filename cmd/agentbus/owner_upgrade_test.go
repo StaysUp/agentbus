@@ -14,6 +14,7 @@ import (
 // The first start of this build adds it and gives every older job the
 // record's owner, so a turn's grant, built from its job, always names one.
 func TestUpgradeGivesOlderJobsTheOwner(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := startService(t, home, "http://127.0.0.1:1")
 	svc.stop()

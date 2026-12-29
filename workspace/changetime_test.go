@@ -20,14 +20,14 @@ type counter struct {
 	blank bool
 }
 
-func (c *counter) hash(rel, path string, info fs.FileInfo) (string, error) {
+func (c *counter) hash(rt *os.Root, rel string, info fs.FileInfo) (string, error) {
 	c.mu.Lock()
 	c.paths = append(c.paths, rel)
 	c.mu.Unlock()
 	if c.blank {
 		return "", nil
 	}
-	return Hash(rel, path, info)
+	return Hash(rt, rel, info)
 }
 
 var walkers = map[string]func(string, *Snapshot, Hasher) (*Snapshot, error){

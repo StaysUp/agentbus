@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/store"
@@ -37,7 +36,8 @@ func toolServedOf(t *testing.T, e *env, session string) []event.Event {
 // refused before it was sent (an error, no status). Only the tool's name: never the input or
 // the output.
 func TestToolServedRecordsEachCall(t *testing.T) {
-	e := toolGateEnv(t, 50*time.Millisecond, 0, nil)
+	t.Parallel()
+	e := mcpEnv(t)
 	callAPI(t, e, mcpWriteTok, "GET", "/api/v0/turns", "")
 	callAPI(t, e, mcpWriteTok, "GET", "/api/v0/subscriptions", "")
 	callAPI(t, e, mcpWriteTok, "GET", "/api/v0/../v0/turns", "")
@@ -51,7 +51,7 @@ func TestToolServedRecordsEachCall(t *testing.T) {
 	}
 	for i, w := range want {
 		g := got[i]
-		if g.Turn != "t_1" || g.ToolName != CallAPITool || g.ToolError == nil || *g.ToolError != w.isErr || g.Status != w.status {
+		if g.Turn != "t_copy" || g.ToolName != CallAPITool || g.ToolError == nil || *g.ToolError != w.isErr || g.Status != w.status {
 			t.Errorf("call %d: %+v, want error %v status %d", i, g, w.isErr, w.status)
 		}
 		if len(g.ToolInput) != 0 || g.ToolOutput != "" || g.Text != "" {

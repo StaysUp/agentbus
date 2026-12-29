@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/api"
+	"github.com/staysup/agentbus/brand"
 )
 
 // signInLink is the link that signs the cockpit in, on the address the
@@ -169,12 +170,18 @@ func removeOpenPage(page, link string) {
 }
 
 // openPage is the page that sends the browser on to link, replacing itself
-// in the history.
+// in the history. It is opened from a file, so its head links the brand's
+// icons at the service's own address: link's scheme and host, never its
+// query, which holds the code.
 func openPage(link string) string {
 	attr := html.EscapeString(link)
 	js, _ := json.Marshal(link)
+	icons := ""
+	if u, err := url.Parse(link); err == nil && u.Scheme != "" && u.Host != "" {
+		icons = brand.Head(html.EscapeString(u.Scheme + "://" + u.Host))
+	}
 	return "<!doctype html>\n<html><head><meta charset=\"utf-8\"><meta name=\"referrer\" content=\"no-referrer\">" +
-		"<meta http-equiv=\"refresh\" content=\"0;url=" + attr + "\"><title>AgentBus</title></head>\n" +
+		"<meta http-equiv=\"refresh\" content=\"0;url=" + attr + "\"><title>AgentBus</title>" + icons + "</head>\n" +
 		"<body><script>location.replace(" + string(js) + ")</script>\n" +
 		"<p><a href=\"" + attr + "\">Open the AgentBus cockpit</a></p></body></html>\n"
 }

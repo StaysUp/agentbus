@@ -14,11 +14,11 @@ package runner
 //
 // A note that carries a message is claimed at control before a call takes it
 // (claimNotes, queue.ClaimNotes): one control refuses (its message was
-// cancelled, or runs as a turn) is dropped, and one control cannot be asked
-// about waits for a later call. The turn's finish names the notes of
-// control's a call carried that the vendor accepted (givenNotes), so control
-// knows of each before it frees the session's lane, however late the turn's
-// context.added reaches it (queue.Finish.Notes).
+// cancelled, runs as a turn, or waits behind a barrier of its workspace) is
+// dropped, and one control cannot be asked about waits for a later call. The
+// turn's finish names the notes of control's a call carried that the vendor
+// accepted (givenNotes), so control knows of each before it frees the session's
+// lane, however late the turn's context.added reaches it (queue.Finish.Notes).
 
 import (
 	"context"
@@ -28,33 +28,37 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/notice"
 	"github.com/staysup/agentbus/queue"
 )
 
-// noteText is a note as the agent gets it: marked as AgentBus's, and, for a
-// message sent while the turn ran, naming who sent it, so the agent never
-// takes an agent's words, or AgentBus's, for the person's.
+// noteText is a note as the agent gets it: a notice of AgentBus's, or one that
+// carries a message sent while the turn ran and says who sent it, so the
+// agent never takes an agent's words, or AgentBus's, for the person's. A piece
+// of the turn's context is a notice already (run.contextText) and goes as it
+// is.
 func noteText(n queue.Note) string {
 	if n.From == nil {
-		return event.NotePrefix + n.Text
+		if c, ok := notice.Read(n.Text); ok && c.Kind == notice.Context {
+			return n.Text
+		}
+		return notice.Of(notice.Note, n.Text)
 	}
-	var who string
+	m := notice.Message{By: "AgentBus", ID: string(n.Message), Text: n.Text}
 	switch n.From.Kind {
 	case event.ByPerson:
-		who = "from the person"
+		m.By = "the person"
 	case event.ByAgent:
-		who = "from another agent, not from the person"
+		m.By = "another agent"
 		if n.From.Agent != "" {
-			who = "from agent " + string(n.From.Agent) + ", not from the person"
+			m.Agent = string(n.From.Agent)
+			m.By = "agent " + m.Agent
 		}
 		if n.From.Turn != "" {
-			who += " (session " + n.From.Session + ", turn " + n.From.Turn + ")"
+			m.By += " (session " + n.From.Session + ", turn " + n.From.Turn + ")"
 		}
-	default:
-		who = "from AgentBus, not from the person"
 	}
-	return event.NoteMark + " with a message " + who + ", sent to this session while you work (message " + string(n.Message) +
-		"). It is the session's next message: it will not be sent again. You decide whether to act on it now or after the work in hand.\n\n" + n.Text
+	return m.Notice().Text()
 }
 
 // heardNotes keeps the notes control sent that the attempt has neither given
@@ -232,6 +236,24 @@ func (r *Runner) ReturnNotes(session, turn string, notes []event.Added) {
 	if at := r.sessionAttempt(session, turn); at != nil {
 		at.returnNotes(notes)
 	}
+}
+
+// Refused says the turn's agent read a refusal of the system (replay.Notes):
+// the turn gets its wall's note for it (run.Engine.WallNote) as a note of the
+// runner's own, for the call being made: the refusal the wall's report holds
+// and the one way round it, each kind once a turn, or the general note once.
+// A turn with no wall gets nothing. It answers whether it kept a note now.
+func (r *Runner) Refused(session, turn string) bool {
+	at := r.sessionAttempt(session, turn)
+	if at == nil || r.cfg.Engine == nil {
+		return false
+	}
+	text := r.cfg.Engine.WallNote(session, turn)
+	if text == "" {
+		return false
+	}
+	at.localNote(text)
+	return true
 }
 
 // GaveNotes marks the notes a call of the turn carried that the vendor

@@ -12,6 +12,7 @@ import (
 // Only up and runner start themselves again in a namespace; AGENTBUS_USERNS
 // =off keeps them out, and an overlay's refusal says so.
 func TestUsernsOnlyWhereItShould(t *testing.T) {
+	t.Parallel()
 	env := func(k string) string {
 		if k == usernsEnv {
 			return usernsOff
@@ -35,6 +36,7 @@ func TestUsernsOnlyWhereItShould(t *testing.T) {
 // plain line that Copy is on the slow path, why, and the command that lifts
 // it. Any other reason keeps the full line.
 func TestOutsideLine(t *testing.T) {
+	t.Parallel()
 	advice := "; AppArmor (Ubuntu 24.04) gives user namespaces only to a program with a profile, and agentbus has none" +
 		"; add it, once: curl -fsSL https://example/install.sh | sudo sh -s apparmor /usr/local/bin/agentbus"
 	why := "the namespace was made but cannot mount (make-rslave: permission denied)" + advice

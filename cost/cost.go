@@ -207,10 +207,14 @@ func (t *Table) Price(c Call) Result {
 		miss("output token count is a lower bound")
 	}
 	tokens := c.tokens()
+	var promptLength int64
 	for _, cl := range classes {
 		if tokens[cl] < 0 {
 			miss("negative %s token count", cl)
 			tokens[cl] = 0
+		}
+		if cl != Output {
+			promptLength += tokens[cl]
 		}
 	}
 
@@ -251,7 +255,7 @@ func (t *Table) Price(c Call) Result {
 	}
 
 	tiers := p.Tiers
-	if p.LongAbove > 0 && c.promptLength() > p.LongAbove {
+	if p.LongAbove > 0 && promptLength > p.LongAbove {
 		tiers = p.LongTiers
 	}
 	rates, ok := tiers[tier]
@@ -294,13 +298,6 @@ func (c Call) tokens() map[Class]int64 {
 		CacheWrite30m: c.CacheWrite30mTokens,
 		CacheWrite12h: c.CacheWrite12hTokens,
 	}
-}
-
-// promptLength counts every input token, cached or not. Anthropic states this
-// rule for Haiku 5.5's 100,000-token threshold.
-func (c Call) promptLength() int64 {
-	return c.InputTokens + c.CacheReadTokens + c.CacheWrite5mTokens + c.CacheWrite1hTokens +
-		c.CacheWrite30mTokens + c.CacheWrite12hTokens
 }
 
 // normaliseTier maps the vendor's speed and service tier to one Tier. It

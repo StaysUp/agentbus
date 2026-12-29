@@ -2,6 +2,7 @@ package harness
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -70,13 +71,54 @@ func TestExpectedMatch(t *testing.T) {
 
 // No expected path is one a harness's State lets a turn write: a write
 // the wall allows is never refused, so such an entry would only mislead.
+// Nor does a State pattern match a name of an expected path: a turn may
+// rename a name a pattern matches, so a folder of that name a harness
+// reads outside the wall could be put aside and replaced. Codex's State
+// .tmp* matched .tmp, the staging folder of its plugins (reported
+// privately 2026-12-14), and now .tmp* is expected.
 func TestExpectedIsNotState(t *testing.T) {
-	env := []string{"HOME=/Users/me"}
-	for _, s := range State(env) {
-		for _, x := range Expected(env) {
-			if x.Root == s.Root && x.Match(x.Root, s.Root+"/"+s.Rel) {
-				t.Errorf("%s/%s is both state and expected (%s)", s.Root, s.Rel, x.Rel)
+	for _, env := range [][]string{{"HOME=/Users/me"}, {"HOME=/Users/me", "CODEX_HOME=/c", "CLAUDE_CONFIG_DIR=/cc"}} {
+		for _, s := range State(env) {
+			state := ExpectedPath{Root: s.Root, Rel: s.Rel}
+			for _, x := range Expected(env) {
+				if x.Root != s.Root {
+					continue
+				}
+				if x.Match(x.Root, s.Root+"/"+s.Rel) {
+					t.Errorf("%s/%s is both state and expected (%s)", s.Root, s.Rel, x.Rel)
+				}
+				// The expected name with its "*" as nothing and as a
+				// letter: .tmp* stands for .tmp and .tmpx.
+				for _, fill := range []string{"", "x"} {
+					if name := strings.ReplaceAll(x.Rel, "*", fill); state.Match(s.Root, s.Root+"/"+name) {
+						t.Errorf("state %s/%s matches %s, which is expected (%s)", s.Root, s.Rel, name, x.Rel)
+					}
+				}
 			}
+		}
+	}
+}
+
+// Codex's .tmp, where it stages the plugins and marketplaces a codex
+// outside the wall installs, is no state of any harness, and neither is
+// .tmp* nor a name it matches: a walled turn could put the folder aside
+// and leave its own in its place (reported privately 2026-12-14).
+func TestCodexPluginStagingIsNotState(t *testing.T) {
+	for _, env := range [][]string{{"HOME=/Users/me"}, {"HOME=/Users/me", "CODEX_HOME=/c"}} {
+		root, below := "/Users/me", ".codex/"
+		if len(env) > 1 {
+			root, below = "/c", ""
+		}
+		for _, s := range State(env) {
+			state := ExpectedPath{Root: s.Root, Rel: s.Rel}
+			for _, name := range []string{".tmp", ".tmp/plugins", ".tmp/marketplaces", ".tmpAbC123"} {
+				if state.Match(root, root+"/"+below+name) {
+					t.Errorf("state %s/%s lets a turn write %s", s.Root, s.Rel, name)
+				}
+			}
+		}
+		if !slices.ContainsFunc(Expected(env), func(x ExpectedPath) bool { return x.Match(root, root+"/"+below+".tmp/plugins") }) {
+			t.Errorf("codex's .tmp is not expected in %v", env)
 		}
 	}
 }

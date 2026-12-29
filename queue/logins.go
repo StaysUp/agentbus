@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS logins (
 	runner     TEXT,
 	decided    INTEGER
 );
+CREATE INDEX IF NOT EXISTS logins_pending ON logins(expires) WHERE state = 'pending';
 `
 
 // The states of a sign-in.
@@ -40,8 +41,12 @@ const (
 	LoginPending  = "pending"
 	LoginApproved = "approved"
 	LoginRefused  = "refused"
-	// LoginExpired is a pending sign-in past its expiry. It is never stored:
-	// a pending row reads as expired once its time is past.
+	// LoginWithdrawn: the machine stopped waiting (DELETE
+	// /api/v0/runner/login, as agentbus join does on Ctrl-C).
+	LoginWithdrawn = "withdrawn"
+	// LoginExpired is a pending sign-in past its expiry. A pending row reads
+	// as expired once its time is past, and control's sweep stores it so
+	// (ExpireLogins), which is when the record is told (due.go).
 	LoginExpired = "expired"
 )
 
@@ -93,9 +98,13 @@ func (q *Queue) StartLogin(team, name string, labels []string, tokenHash, code s
 		cb = string(b)
 	}
 	err := q.tx(func(tx *sql.Tx) error {
+		// A withdrawn sign-in counts until its expiry, as if it still
+		// waited: so a caller who may ask, anyone who reaches control, asks
+		// at most MaxPendingLogins times in LoginTTL, and puts no more than
+		// that in the record (runner.asked, runner.declined).
 		var n int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM logins WHERE team = ? AND state = ? AND expires > ?`,
-			team, LoginPending, nanos(now)).Scan(&n); err != nil {
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM logins WHERE team = ? AND state IN (?, ?) AND expires > ?`,
+			team, LoginPending, LoginWithdrawn, nanos(now)).Scan(&n); err != nil {
 			return fmt.Errorf("queue: read sign-ins: %w", err)
 		}
 		if n >= MaxPendingLogins {
@@ -108,7 +117,55 @@ func (q *Queue) StartLogin(team, name string, labels []string, tokenHash, code s
 		}
 		return nil
 	})
+	if err == nil {
+		q.tell()
+	}
 	return l, err
+}
+
+// WithdrawLogin ends the waiting sign-in of the token a machine was given:
+// the machine stopped waiting. It answers ErrNotFound for no such sign-in and
+// ErrBadState for one decided or expired.
+func (q *Queue) WithdrawLogin(tokenHash string) error {
+	err := q.tx(func(tx *sql.Tx) error {
+		var id, state string
+		var expires int64
+		err := tx.QueryRow(`SELECT id, state, expires FROM logins WHERE token_hash = ?`, tokenHash).Scan(&id, &state, &expires)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("queue: read sign-in: %w", err)
+		}
+		now := q.now()
+		if state != LoginPending || !now.Before(fromNanos(expires)) {
+			return ErrBadState
+		}
+		if _, err := tx.Exec(`UPDATE logins SET state = ?, decided = ? WHERE id = ?`, LoginWithdrawn, nanos(now), id); err != nil {
+			return fmt.Errorf("queue: write sign-in: %w", err)
+		}
+		return nil
+	})
+	if err == nil {
+		q.tell()
+	}
+	return err
+}
+
+// ExpireLogins stores each sign-in that waited past its expiry as expired,
+// decided at its expiry, and says how many. Control's sweep calls it, so
+// the record is told (runner.declined) without anyone asking.
+func (q *Queue) ExpireLogins() (int, error) {
+	res, err := q.db.Exec(`UPDATE logins SET state = ?, decided = expires WHERE state = ? AND expires <= ?`,
+		LoginExpired, LoginPending, nanos(q.now()))
+	if err != nil {
+		return 0, fmt.Errorf("queue: expire sign-ins: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	if n > 0 {
+		q.tell()
+	}
+	return int(n), nil
 }
 
 const loginCols = `id, team, name, labels, caps, created, expires, state, COALESCE(runner, '')`
@@ -170,8 +227,18 @@ func (q *Queue) PendingLogins(team string) ([]Login, error) {
 // its machine shows. It answers ErrNotFound for no such sign-in of team,
 // ErrBadState for one decided or expired, and ErrWrongCode.
 func (q *Queue) ApproveLogin(team, id, code string) (Runner, error) {
+	return q.ApproveLoginBy(team, id, code, "")
+}
+
+// ApproveLoginBy is ApproveLogin asked by by, a key id (key_...) or turn id:
+// checked in the same transaction as the approval, so a caller whose chain
+// was revoked first gets ErrTreeRevoked and approves nothing.
+func (q *Queue) ApproveLoginBy(team, id, code, by string) (Runner, error) {
 	var rn Runner
 	err := q.tx(func(tx *sql.Tx) error {
+		if err := live(tx, team, []string{by}); err != nil {
+			return err
+		}
 		l, want, hash, err := q.pendingLogin(tx, team, id)
 		if err != nil {
 			return err
@@ -195,14 +262,40 @@ func (q *Queue) ApproveLogin(team, id, code string) (Runner, error) {
 		if _, err := tx.Exec(`UPDATE logins SET state = ?, runner = ?, decided = ? WHERE id = ?`, LoginApproved, rn.ID, nanos(now), id); err != nil {
 			return fmt.Errorf("queue: write sign-in: %w", err)
 		}
+		// The person approved this sign-in as its machine (the pending list
+		// names it): a machine that had a sign-in moves to this one.
+		stranded := 0
+		if l.Caps != nil {
+			if stranded, err = adoptMachineTx(tx, team, rn.ID, l.Caps.Machine, nanos(now)); err != nil {
+				return err
+			}
+		}
+		rn, err = scanRunner(tx.QueryRow(`SELECT `+runnerCols+` FROM runners WHERE id = ?`, rn.ID))
+		if err != nil {
+			return fmt.Errorf("queue: read runner: %w", err)
+		}
+		rn.Stranded = stranded
 		return nil
 	})
+	if err == nil {
+		q.tell()
+	}
 	return rn, err
 }
 
 // RefuseLogin refuses a waiting sign-in: its token never becomes a runner's.
 func (q *Queue) RefuseLogin(team, id string) error {
-	return q.tx(func(tx *sql.Tx) error {
+	return q.RefuseLoginBy(team, id, "")
+}
+
+// RefuseLoginBy is RefuseLogin asked by by, a key id (key_...) or turn id:
+// checked in the same transaction as the refusal, so a caller whose chain was
+// revoked first gets ErrTreeRevoked and refuses nothing.
+func (q *Queue) RefuseLoginBy(team, id, by string) error {
+	err := q.tx(func(tx *sql.Tx) error {
+		if err := live(tx, team, []string{by}); err != nil {
+			return err
+		}
 		if _, _, _, err := q.pendingLogin(tx, team, id); err != nil {
 			return err
 		}
@@ -211,6 +304,10 @@ func (q *Queue) RefuseLogin(team, id string) error {
 		}
 		return nil
 	})
+	if err == nil {
+		q.tell()
+	}
+	return err
 }
 
 // pendingLogin reads a sign-in of team that is still waiting, with its code
@@ -242,26 +339,38 @@ func (q *Queue) pendingLogin(tx *sql.Tx, team, id string) (Login, string, string
 	return l, code, hash, nil
 }
 
-// RemoveRunner removes a runner of team that is offline: its token stops
+// RemoveRunner removes machine of team (its id, con_ and 16 hex digits) when
+// it is offline: every live row of it is marked removed, so its tokens stop
 // working at once and it is no longer listed. Its jobs, attempts and sessions
-// stay, but its sessions take no more work: their queued turns and reviews
-// end with why (removed.go). It answers ErrNotFound for no such runner (or
-// one removed already) and ErrRunnerOnline for one seen within RunnerFresh.
-func (q *Queue) RemoveRunner(team, id string) error {
+// stay, but its sessions take no more work: their queued turns and reviews end
+// with why (removed.go). It answers ErrNotFound for no such machine (or one
+// removed already, or any other shape of id, a runner row's own id among them)
+// and ErrRunnerOnline when a row of it was seen within RunnerFresh.
+func (q *Queue) RemoveRunner(team, machine string) error {
+	return q.RemoveRunnerBy(team, machine, "")
+}
+
+// RemoveRunnerBy is RemoveRunner asked by by, a key id (key_...) or turn id:
+// checked in the same transaction as the removal, so a caller whose chain was
+// revoked first gets ErrTreeRevoked and removes nothing.
+func (q *Queue) RemoveRunnerBy(team, machine, by string) error {
 	return q.tx(func(tx *sql.Tx) error {
-		var seen int64
-		err := tx.QueryRow(`SELECT seen FROM runners WHERE id = ? AND team = ? AND removed IS NULL`, id, team).Scan(&seen)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
+		if err := live(tx, team, []string{by}); err != nil {
+			return err
 		}
-		if err != nil {
-			return fmt.Errorf("queue: read runner: %w", err)
+		if _, err := machineRowTx(tx, team, machine); err != nil {
+			return err
 		}
 		now := q.now()
-		if now.Sub(fromNanos(seen)) <= RunnerFresh {
+		var online int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM runners WHERE team = ? AND removed IS NULL AND `+machineCol+` = ? AND seen >= ?`,
+			team, machine, nanos(now.Add(-RunnerFresh))).Scan(&online); err != nil {
+			return fmt.Errorf("queue: read runner: %w", err)
+		}
+		if online > 0 {
 			return ErrRunnerOnline
 		}
-		if _, err := tx.Exec(`UPDATE runners SET removed = ? WHERE id = ?`, nanos(now), id); err != nil {
+		if _, err := tx.Exec(`UPDATE runners SET removed = ? WHERE team = ? AND removed IS NULL AND `+machineCol+` = ?`, nanos(now), team, machine); err != nil {
 			return fmt.Errorf("queue: remove runner: %w", err)
 		}
 		return endRemovedTx(tx, now)

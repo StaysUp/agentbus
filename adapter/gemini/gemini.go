@@ -23,6 +23,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/staysup/agentbus/adapter"
@@ -86,11 +87,41 @@ type content struct {
 
 type inner struct {
 	Contents []content `json:"contents"`
-	Tools    []struct {
-		FunctionDeclarations []struct {
-			Name string `json:"name"`
-		} `json:"functionDeclarations"`
-	} `json:"tools"`
+	// Tools are kept raw: a tool holds functionDeclarations, or is a
+	// built-in one named by its key alone, such as {"googleSearch":{}} or
+	// {"codeExecution":{}} (Gemini API reference, Tool).
+	Tools []map[string]json.RawMessage `json:"tools"`
+}
+
+// toolNames names the tools a request offers: each function declaration by
+// its name, and a built-in tool by its key, which is the name it is offered
+// under. A request with only built-in tools still offers tools, so it is
+// never read as a side call (Codex review, 2026-12-15).
+func toolNames(tools []map[string]json.RawMessage) []string {
+	out := []string{}
+	for _, t := range tools {
+		keys := make([]string, 0, len(t))
+		for k := range t {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if k != "functionDeclarations" {
+				out = append(out, k)
+				continue
+			}
+			var decls []struct {
+				Name string `json:"name"`
+			}
+			if json.Unmarshal(t[k], &decls) != nil {
+				continue
+			}
+			for _, d := range decls {
+				out = append(out, d.Name)
+			}
+		}
+	}
+	return out
 }
 
 // request is a Code Assist request, or a plain Gemini one: then Request is
@@ -138,16 +169,25 @@ func text(parts []part) string {
 	return b.String()
 }
 
-// turnStart is the index of the content that started the current turn: the
-// last content of role user that carries no tool result. -1 when there is
-// none.
-func turnStart(cs []content) int {
-	for i := len(cs) - 1; i >= 0; i-- {
-		if cs[i].Role == "user" && len(results(cs[i])) == 0 {
-			return i
+// turnStart is the one rule for where a turn starts, used by RequestEvents
+// and TurnBasis alike: start is the index of the last content of role user
+// that carries neither a tool result nor a background task's report, or -1
+// when there is none. When the last content reports finished background
+// tasks, done holds their tool.completed events.
+func turnStart(cs []content) (start int, done []event.Event) {
+	start = -1
+	last := len(cs) - 1
+	eachUser(cs, func(i int, _ content, hasResults bool, block string, hs []header, pending map[string]string) {
+		switch {
+		case len(hs) > 0:
+			if i == last {
+				done = taskEvents(block, hs, pending)
+			}
+		case !hasResults:
+			start = i
 		}
-	}
-	return -1
+	})
+	return start, done
 }
 
 // personsWords is the person's request inside agy's <USER_REQUEST> tag, which
@@ -164,6 +204,49 @@ func personsWords(s string) string {
 	return s
 }
 
+// Line is the request's systemInstruction, in a Code Assist request or a
+// plain one.
+func (Adapter) Line(b []byte) []byte {
+	var raw struct {
+		Request *struct {
+			System json.RawMessage `json:"systemInstruction"`
+		} `json:"request"`
+		System json.RawMessage `json:"systemInstruction"`
+	}
+	if json.Unmarshal(b, &raw) != nil {
+		return nil
+	}
+	if raw.Request != nil {
+		return adapter.Canon(raw.Request.System)
+	}
+	return adapter.Canon(raw.System)
+}
+
+// Prompted: a user content that is not a background task's report carries
+// prompt as its text, thoughts left out, whole or inside agy's
+// <USER_REQUEST> tag (personsWords), as RequestEvents reads the person's
+// words, or as one text part.
+func (Adapter) Prompted(b []byte, prompt string) bool {
+	r, err := decodeRequest(b)
+	if err != nil {
+		return false
+	}
+	var texts []string
+	eachUser(r.body().Contents, func(_ int, c content, _ bool, _ string, hs []header, _ map[string]string) {
+		if len(hs) > 0 {
+			return // background task output, not the person's words
+		}
+		t := text(c.Parts)
+		texts = append(texts, t, personsWords(t))
+		for _, p := range c.Parts {
+			if p.Text != nil && !p.Thought {
+				texts = append(texts, *p.Text, personsWords(*p.Text))
+			}
+		}
+	})
+	return adapter.HasPrompt(prompt, texts...)
+}
+
 // TurnBasis is the conversation up to and including the content that started
 // the turn: each content's role and parts, re-encoded so key order and
 // spacing do not matter, with thoughtSignature left out, an opaque value the
@@ -174,7 +257,7 @@ func (Adapter) TurnBasis(b []byte) []byte {
 		return nil
 	}
 	cs := r.body().Contents
-	start := turnStart(cs)
+	start, _ := turnStart(cs)
 	if start < 0 {
 		return nil
 	}
@@ -235,7 +318,8 @@ func canon(raw json.RawMessage) (any, error) {
 
 // RequestEvents: a request whose last content carries tool results continues
 // a turn and reports each result. One whose last content is the person's
-// words starts a turn.
+// words starts a turn. A command agy moved to the background reports its
+// result when agy says the task finished, not with its placeholder.
 func (Adapter) RequestEvents(b []byte) ([]event.Event, error) {
 	r, err := decodeRequest(b)
 	if err != nil {
@@ -247,19 +331,19 @@ func (Adapter) RequestEvents(b []byte) ([]event.Event, error) {
 		last := in.Contents[n-1]
 		if res := results(last); len(res) > 0 {
 			for _, fr := range res {
+				if backgroundTask(fr) != "" {
+					continue // still running: its result comes with the task's end (turnStart)
+				}
 				evs = append(evs, event.Event{Kind: event.ToolCompleted, ToolID: callID(fr.ID, fr.Name),
 					ToolOutput: resultText(fr.Response)})
 			}
-		} else if last.Role == "user" {
+		} else if start, done := turnStart(in.Contents); len(done) > 0 {
+			evs = append(evs, done...)
+		} else if start == n-1 {
 			evs = append(evs, event.Event{Kind: event.TurnStarted, Text: personsWords(text(last.Parts))})
 		}
 	}
-	tools := []string{}
-	for _, t := range in.Tools {
-		for _, d := range t.FunctionDeclarations {
-			tools = append(tools, d.Name)
-		}
-	}
+	tools := toolNames(in.Tools)
 	var u adapter.Unknowns
 	for _, c := range in.Contents {
 		if c.Role != "user" && c.Role != "model" {
@@ -279,6 +363,167 @@ func callID(id, name string) string {
 	return name
 }
 
+// agy runs a command that outlasts its WaitMsBeforeAsync in the background
+// (agy 1.5.29, 2026-12-11, measured through the gateway): run_command's
+// result is then only a placeholder naming the task,
+//
+//	Tool is running as a background task with task id: <conv>/task-8
+//	Task logs are available at: file:///…/task-8.log
+//	…
+//
+// and once the command ends, agy sends the model a content of role user
+// holding a system message with the real result, the whole content:
+//
+//	The following is a <SYSTEM_MESSAGE> not actually sent by the user. …
+//
+//	<SYSTEM_MESSAGE>
+//	[Message] timestamp=… sender=<conv>/task-8 priority=… content=Task id "<conv>/task-8" finished with result:
+//	Duration: 14s
+//	Command exited with code 3.
+//
+//	Command output:
+//	slow-done
+//
+//	Log: file:///…/task-8.log
+//	</SYSTEM_MESSAGE>
+const (
+	backgroundPrefix = "Tool is running as a background task with task id: "
+	backgroundLogs   = "Task logs are available at: "
+	reportOpen       = "The following is a <SYSTEM_MESSAGE> not actually sent by the user."
+	systemOpen       = "<SYSTEM_MESSAGE>\n"
+	systemClose      = "\n</SYSTEM_MESSAGE>"
+	messageStart     = "[Message] timestamp="
+	finishedID       = ` content=Task id "`
+	finishedEnd      = `" finished with result:`
+)
+
+// backgroundTask is the task id of agy's placeholder for a run_command it
+// moved to the background: its first two lines, the task and its logs. ""
+// for any other result. Only a call with an id of its own is deferred, so its
+// later result pairs with no other call.
+func backgroundTask(fr *functionResult) string {
+	if fr.Name != "run_command" || fr.ID == "" {
+		return ""
+	}
+	rest, ok := strings.CutPrefix(resultText(fr.Response), backgroundPrefix)
+	if !ok {
+		return ""
+	}
+	id, rest, _ := strings.Cut(rest, "\n")
+	if !strings.HasPrefix(rest, backgroundLogs) {
+		return ""
+	}
+	return strings.TrimSpace(id)
+}
+
+// eachUser walks cs in order, tracking background tasks still running from
+// their placeholders until agy's report ends them, and calls visit for each
+// content of role user. Only agy's own report counts: a content with no tool
+// results that opens with agy's system-message line, and in its block a
+// message whose sender is a pending task. The person's words open with
+// <USER_REQUEST>, so they start a turn even when they quote a report. A task
+// is pending only between its own placeholder and its own report, so a header
+// a later command prints for it ends nothing.
+func eachUser(cs []content, visit func(i int, c content, hasResults bool, block string, hs []header, pending map[string]string)) {
+	pending := map[string]string{} // task id -> call id
+	for i, c := range cs {
+		res := results(c)
+		for _, fr := range res {
+			if id := backgroundTask(fr); id != "" {
+				pending[id] = fr.ID
+			}
+		}
+		if c.Role != "user" {
+			continue
+		}
+		var block string
+		var hs []header
+		if len(res) == 0 && len(pending) > 0 {
+			block, hs = reportHeaders(text(c.Parts), pending)
+		}
+		visit(i, c, len(res) > 0, block, hs, pending)
+		for _, h := range hs {
+			delete(pending, h.task)
+		}
+	}
+}
+
+// taskEvents are the tool.completed events of the finished headers hs in
+// block, each paired with its call by pending. agy does not escape a command's
+// output in its report, so a result runs until the next pending task's header
+// (or the end of the block).
+func taskEvents(block string, hs []header, pending map[string]string) []event.Event {
+	evs := make([]event.Event, 0, len(hs))
+	for i, h := range hs {
+		end := len(block)
+		if i+1 < len(hs) {
+			end = max(hs[i+1].start-1, h.end) // the newline before the next header is agy's
+		}
+		evs = append(evs, event.Event{Kind: event.ToolCompleted, ToolID: pending[h.task], ToolOutput: block[h.end:end]})
+	}
+	return evs
+}
+
+// header is a finished header in a report's block: the line block[start:end],
+// of task.
+type header struct {
+	start, end int
+	task       string
+}
+
+// reportHeaders are the block of agy's report s and the finished headers in
+// it of the tasks pending holds, in order. A task ends once: after its first
+// header it is no longer pending for the rest of the report, so a copy of
+// that header a later command prints is that command's output. No block and
+// no headers when s is not agy's report.
+func reportHeaders(s string, pending map[string]string) (string, []header) {
+	body, ok := strings.CutPrefix(s, reportOpen)
+	if !ok {
+		return "", nil
+	}
+	_, block, ok := strings.Cut(body, systemOpen)
+	if !ok {
+		return "", nil
+	}
+	if i := strings.LastIndex(block, systemClose); i >= 0 {
+		block = block[:i]
+	}
+	var hs []header
+	ended := map[string]bool{}
+	for at := 0; at < len(block); {
+		line, _, _ := strings.Cut(block[at:], "\n")
+		if id, ok := finished(line); ok && !ended[id] {
+			if _, ok := pending[id]; ok {
+				ended[id] = true
+				hs = append(hs, header{at, min(at+len(line)+1, len(block)), id})
+			}
+		}
+		at += len(line) + 1
+	}
+	return block, hs
+}
+
+// finished is the task whose finished header line is: agy's
+//
+//	[Message] timestamp=… sender=<task> priority=… content=Task id "<task>" finished with result:
+//
+// false for any other line.
+func finished(line string) (string, bool) {
+	rest, ok := strings.CutPrefix(line, messageStart)
+	if !ok {
+		return "", false
+	}
+	fields, rest, ok := strings.Cut(rest, finishedID)
+	if !ok {
+		return "", false
+	}
+	id, ok := strings.CutSuffix(rest, finishedEnd)
+	if !ok || !strings.Contains(" "+fields+" ", " sender="+id+" ") {
+		return "", false
+	}
+	return id, true
+}
+
 // resultText is a functionResponse's output: the "output" string agy puts in
 // its response object, else the response as JSON.
 func resultText(raw json.RawMessage) string {
@@ -296,6 +541,14 @@ type usage struct {
 	CandidatesTokenCount    int `json:"candidatesTokenCount"`
 	ThoughtsTokenCount      int `json:"thoughtsTokenCount"`
 	CachedContentTokenCount int `json:"cachedContentTokenCount"`
+	unread                  adapter.Unread
+}
+
+// UnmarshalJSON reads usage (adapter.ReadUsage).
+func (u *usage) UnmarshalJSON(b []byte) error {
+	*u = usage{}
+	u.unread = adapter.ReadUsage(b, u)
+	return nil
 }
 
 type chunk struct {
@@ -312,9 +565,7 @@ type chunk struct {
 type envelope struct {
 	Response *chunk `json:"response"`
 	chunk
-	Error *struct {
-		Message string `json:"message"`
-	} `json:"error"`
+	Error *vendorError `json:"error"`
 }
 
 func (e *envelope) body() *chunk {
@@ -330,6 +581,36 @@ type reply struct {
 	parts  []part
 	finish string
 	usage  *usage
+	// fault is the chunk that carried the vendor's error, or nil
+	// (adapter.Fault).
+	fault []byte
+}
+
+// failed keeps e, the error a reply of status 200 carried, and is why the
+// reply failed: never empty, so such a reply is never read as a whole one.
+func (r *reply) failed(e *vendorError) string {
+	r.fault, _ = json.Marshal(map[string]json.RawMessage{"error": e.raw})
+	if why := shortError(e.Message); why != "" {
+		return why
+	}
+	return "the stream reported an error"
+}
+
+// vendorError is an error object: its message, and the whole as sent.
+type vendorError struct {
+	Message string
+	raw     json.RawMessage
+}
+
+func (e *vendorError) UnmarshalJSON(b []byte) error {
+	var m struct {
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(b, &m); err != nil {
+		return err
+	}
+	e.Message, e.raw = m.Message, bytes.Clone(b)
+	return nil
 }
 
 func (r *reply) add(c *chunk) {
@@ -376,7 +657,9 @@ func errorMessage(b []byte) string {
 // JSON object (generateContent).
 func (Adapter) ResponseEvents(status int, contentType string, b []byte) ([]event.Event, error) {
 	if status != 200 {
-		return []event.Event{{Kind: event.ModelResponded, Status: status, Error: shortError(errorMessage(b))}}, nil
+		ev := event.Event{Kind: event.ModelResponded, Status: status, Error: shortError(errorMessage(b))}
+		adapter.Fault(&ev, b)
+		return []event.Event{ev}, nil
 	}
 	var r reply
 	var problem string
@@ -389,7 +672,7 @@ func (Adapter) ResponseEvents(status int, contentType string, b []byte) ([]event
 		}
 		for i := range list {
 			if list[i].Error != nil {
-				problem = shortError(list[i].Error.Message)
+				problem = r.failed(list[i].Error)
 				break
 			}
 			r.add(list[i].body())
@@ -400,7 +683,7 @@ func (Adapter) ResponseEvents(status int, contentType string, b []byte) ([]event
 			return nil, fmt.Errorf("gemini reply: %w", err)
 		}
 		if one.Error != nil {
-			problem = shortError(one.Error.Message)
+			problem = r.failed(one.Error)
 		} else {
 			r.add(one.body())
 		}
@@ -421,7 +704,7 @@ func (Adapter) ResponseEvents(status int, contentType string, b []byte) ([]event
 				return nil, fmt.Errorf("gemini reply: a stream event is not JSON")
 			}
 			if e.Error != nil {
-				problem = shortError(e.Error.Message)
+				problem = r.failed(e.Error)
 				break
 			}
 			r.add(e.body())
@@ -434,6 +717,11 @@ func (Adapter) ResponseEvents(status int, contentType string, b []byte) ([]event
 		problem = "the reply ended without a finish reason"
 	}
 	var u adapter.Unknowns
+	if r.usage != nil {
+		for _, x := range r.usage.unread.Reports("response.usageMetadata") {
+			u.Admit(x)
+		}
+	}
 	if r.finish != "" && !knownFinish.Has(r.finish) {
 		u.Value("response.candidates[].finishReason", strings.ToLower(r.finish))
 	}
@@ -450,6 +738,9 @@ var knownFinish = adapter.Names("STOP", "MAX_TOKENS", "SAFETY", "RECITATION", "L
 func fromReply(r reply, status int, problem string) []event.Event {
 	resp := event.Event{Kind: event.ModelResponded, Model: r.model, Text: text(r.parts), StopReason: r.finish,
 		Status: status, Error: problem}
+	if r.fault != nil {
+		adapter.Fault(&resp, r.fault)
+	}
 	if u := r.usage; u != nil {
 		// promptTokenCount counts the cached tokens too, and thoughts are
 		// paid as output: the same split as the other adapters'.
@@ -458,6 +749,11 @@ func fromReply(r reply, status int, problem string) []event.Event {
 			OutputTokens:    u.CandidatesTokenCount + u.ThoughtsTokenCount,
 			CacheReadTokens: u.CachedContentTokenCount,
 		}
+		resp.Usage = u.unread.Mark(resp.Usage, adapter.Counts{
+			Prompt: u.PromptTokenCount, PromptAt: "promptTokenCount",
+			CachedAt: []string{"cachedContentTokenCount"},
+			OutputAt: []string{"candidatesTokenCount", "thoughtsTokenCount"},
+		})
 	}
 	evs := []event.Event{resp}
 	if problem != "" {

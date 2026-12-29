@@ -12,10 +12,11 @@ import (
 )
 
 // The description takes the body of a new agent, and of an edit, exactly when
-// the service does: a create needs mode (one of direct, copy or sandbox), and
+// the service does: a create needs mode (direct or copy), and
 // an edit takes those three or keeps the agent's mode when mode is omitted,
 // empty or null.
 func TestOpenAPIAgentBodiesMatchTheService(t *testing.T) {
+	t.Parallel()
 	doc := loadSpec(t)
 	e := newJobsEnv(t)
 	withAgents(t, e)
@@ -34,12 +35,17 @@ func TestOpenAPIAgentBodiesMatchTheService(t *testing.T) {
 		{"POST", `null`, http.StatusBadRequest, ""},
 		{"POST", `{"name":"Four","harness":"claude","access":"subscription","mode":"direct"}`, http.StatusCreated, "direct"},
 		{"POST", `{"name":"Five","harness":"claude","access":"subscription","mode":"copy"}`, http.StatusCreated, "copy"},
-		{"POST", `{"name":"Six","harness":"claude","access":"subscription","mode":"sandbox"}`, http.StatusCreated, "sandbox"},
+		{"POST", `{"name":"Six","harness":"claude","access":"subscription","mode":"sandbox"}`, http.StatusBadRequest, ""},
 		{"PUT", `{"name":"Lead","harness":"claude","access":"subscription"}`, http.StatusOK, "direct"},
 		{"PUT", `{"name":"Lead","harness":"claude","access":"subscription","mode":""}`, http.StatusOK, "direct"},
 		{"PUT", `{"name":"Lead","harness":"claude","access":"subscription","mode":null}`, http.StatusOK, "direct"},
 		{"PUT", `{"name":"Lead","harness":"claude","access":"subscription","mode":"admin"}`, http.StatusBadRequest, ""},
 		{"PUT", `{"name":"Lead","harness":"claude","access":"subscription","mode":"copy","extra":1}`, http.StatusBadRequest, ""},
+		{"POST", `{"name":"Seven","harness":"claude","access":"subscription","mode":"direct","box":"none"}`, http.StatusCreated, "direct"},
+		{"POST", `{"name":"Eight","harness":"claude","access":"subscription","mode":"direct","box":"open"}`, http.StatusBadRequest, ""},
+		{"PUT", `{"name":"Lead","harness":"claude","access":"subscription","box":"none"}`, http.StatusOK, "direct"},
+		{"PUT", `{"name":"Lead","harness":"claude","access":"subscription","box":null}`, http.StatusOK, "direct"},
+		{"PUT", `{"name":"Lead","harness":"claude","access":"subscription","box":""}`, http.StatusOK, "direct"},
 		{"PUT", `null`, http.StatusBadRequest, ""},
 		{"PUT", `{"name":"Lead","harness":"claude","access":"subscription","mode":"copy"}`, http.StatusOK, "copy"},
 	} {
@@ -86,13 +92,14 @@ func TestOpenAPIAgentBodiesMatchTheService(t *testing.T) {
 		t.Errorf("malformed POST: %d %s, want 400 naming mode as required", resp.StatusCode, raw)
 	}
 	resp, raw = do(t, e.req(t, "PUT", agent+"/"+string(saved.ID), strings.NewReader(`not json`)))
-	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(raw, "description and mode") {
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(raw, "description, mode and box") {
 		t.Errorf("malformed PUT: %d %s, want 400 keeping mode optional", resp.StatusCode, raw)
 	}
 }
 
 // Both bodies hold the same fields under the same rules; only mode differs.
 func TestOpenAPIAgentBodiesDifferOnlyInMode(t *testing.T) {
+	t.Parallel()
 	doc := loadSpec(t)
 	body := func(method, path string) *openapi3.Schema {
 		return doc.Paths.Value(path).GetOperation(method).RequestBody.Value.Content.Get("application/json").Schema.Value
@@ -103,8 +110,16 @@ func TestOpenAPIAgentBodiesDifferOnlyInMode(t *testing.T) {
 		slices.Sort(out)
 		return out
 	}
-	if got, want := sorted(made.Required), sorted(append(slices.Clone(edit.Required), "mode")); !slices.Equal(got, want) || len(slices.Compact(slices.Clone(got))) != len(got) {
-		t.Errorf("a new agent requires %v, want unique %v", made.Required, want)
+	// A new agent requires the edit's fields and mode, or from: a package
+	// may give any of them.
+	if len(made.Required) != 0 || len(made.AnyOf) != 2 {
+		t.Fatalf("a new agent requires %v, any of %v; want from, or the whole agent", made.Required, made.AnyOf)
+	}
+	if got, want := sorted(made.AnyOf[0].Value.Required), sorted(append(slices.Clone(edit.Required), "mode")); !slices.Equal(got, want) || len(slices.Compact(slices.Clone(got))) != len(got) {
+		t.Errorf("a new agent without from requires %v, want unique %v", got, want)
+	}
+	if got := made.AnyOf[1].Value.Required; !slices.Equal(got, []string{"from"}) {
+		t.Errorf("a new agent from a package requires %v, want from", got)
 	}
 	for name, s := range map[string]*openapi3.Schema{"NewAgent": made, "AgentRequest": edit} {
 		if s.AdditionalProperties.Has == nil || *s.AdditionalProperties.Has {

@@ -185,59 +185,56 @@ func (q *Queue) Ran(runnerID, attemptID string, number int) (Job, Attempt, error
 }
 
 // CurrentAttempt is Current with the attempt itself.
+//
+// It reads through the readers (rd, as Open says why) and goes to the
+// writer only when there is something to write: an attempt whose lease has
+// run out by the clock, which current settles (expire) in a transaction.
+// Every request with a turn token asks this at the door (jobs.attemptJob);
+// on the writer each one waited in one line with every write (2026-12-21,
+// the step after 3159c9b; TestTurnRouteDoesNotWaitForAWrite). A read sees
+// the last commit, and a lease it finds alive the transaction would too:
+// extendIfAway only lengthens leases. A lease that looks run out goes to the
+// transaction, which extends it first if control was away.
 func (q *Queue) CurrentAttempt(runnerID, attemptID string, number int) (Job, Attempt, error) {
-	var j Job
-	var a Attempt
-	err := q.tx(func(tx *sql.Tx) error {
+	j, a, settled, err := q.currentRead(runnerID, attemptID, number)
+	if settled {
+		return j, a, err
+	}
+	err = q.tx(func(tx *sql.Tx) error {
 		var err error
-		a, j, err = current(tx, q.now(), runnerID, attemptID, number)
+		a, j, err = current(tx, q.txNow(), runnerID, attemptID, number)
 		return err
 	})
 	return j, a, err
 }
 
-// TurnsWithUpdatesUnkept are the ended turn jobs of open workspaces whose
-// agent asked for an update while they ran, whose outcome is in the record,
-// and whose kept result names no update. A turn that ended before 0.6.12
-// kept none of its updates' changesets, so nothing rooted them (#248):
-// jobs.MigrateTurnUpdates reads them back from the record.
-func (q *Queue) TurnsWithUpdatesUnkept() ([]Job, error) {
-	rows, err := q.db.Query(`SELECT j.team, j.id FROM jobs j
-		WHERE j.kind = 'turn' AND j.ended IS NOT NULL AND j.result IS NOT NULL
-		AND EXISTS (SELECT 1 FROM update_asks u WHERE u.team = j.team AND u.turn = j.turn)
-		AND NOT EXISTS (SELECT 1 FROM copies s WHERE s.closed IS NOT NULL
-			AND s.id = COALESCE(NULLIF(json_extract(j.spec, '$.workspace'), ''), j.session))
-		ORDER BY j.rowid`)
+// currentRead is current through the readers, in one read transaction so
+// the attempt and its job are of one commit. settled says it has the answer;
+// false leaves the attempt to the writer: its lease ran out by the clock and
+// no accepted finish holds it, so current must settle it.
+func (q *Queue) currentRead(runnerID, attemptID string, number int) (j Job, a Attempt, settled bool, err error) {
+	tx, err := q.rd.Begin()
 	if err != nil {
-		return nil, fmt.Errorf("queue: read turns with updates: %w", err)
+		return j, a, true, fmt.Errorf("queue: begin read: %w", err)
 	}
-	type key struct{ team, id string }
-	var keys []key
-	for rows.Next() {
-		var k key
-		if err := rows.Scan(&k.team, &k.id); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("queue: read turns with updates: %w", err)
-		}
-		keys = append(keys, k)
+	defer func() { _ = tx.Rollback() }()
+	a, err = scanAttempt(tx.QueryRow(`SELECT `+attemptCols+` FROM attempts WHERE id = ? AND runner = ?`, attemptID, runnerID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return j, a, true, ErrNotFound
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("queue: read turns with updates: %w", err)
+	if err != nil {
+		return j, a, true, fmt.Errorf("queue: read attempt: %w", err)
 	}
-	var out []Job
-	for _, k := range keys {
-		j, err := q.Get(k.team, k.id)
-		if err != nil {
-			return nil, err
-		}
-		res, err := ReadResult(j.Result)
-		if err != nil || res.ChangesEvent == "" || len(res.Updates) > 0 {
-			continue
-		}
-		out = append(out, j)
+	if j, err = scanJob(tx.QueryRow(`SELECT `+jobCols+` FROM jobs WHERE id = ?`, a.Job)); err != nil {
+		return j, a, true, fmt.Errorf("queue: read job: %w", err)
 	}
-	return out, nil
+	if a.Number != number || j.Attempt != a.ID || (a.State != Taken && a.State != Running) {
+		return j, a, true, ErrStale
+	}
+	if q.now().Before(a.LeaseUntil) || accepted(tx, a.ID) {
+		return j, a, true, nil
+	}
+	return j, a, false, nil
 }
 
 // KeepTurnUpdates puts updates, each one's From and To, on ended turn job

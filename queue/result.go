@@ -120,6 +120,14 @@ type Result struct {
 	// FailedEvent: a discard's, update's or close's workspace.failed, by its
 	// id, when the job ended without doing its work (in place of Refused).
 	FailedEvent string `json:"failed_event,omitempty"`
+	// Removed, for a remove job: what its machine removed. RemovedEvent is
+	// its files.removed in the record, in place of Removed.
+	Removed      *RemovedFiles `json:"removed,omitempty"`
+	RemovedEvent string        `json:"removed_event,omitempty"`
+	// CopyGone, for a remove job: the workspace has no copy on the machine any
+	// more, so its next turn makes one. Set whatever became of the home.
+	// Control reads it only on a removal of the copy (Removal.Copy).
+	CopyGone bool `json:"copy_gone,omitempty"`
 	// Kept: a put-away that control ended without a runner, since the
 	// workspace was not quiet and settled when it came due: why it kept the
 	// copy. KeptEvent is its workspace.kept in the record, once written.
@@ -247,6 +255,9 @@ type PreviewResult struct {
 	// DiffsCut: some files have no diff because all diffs together passed
 	// their budget, or to keep the result small.
 	DiffsCut bool `json:"diffs_cut,omitempty"`
+	// DiffsWhy: why no file has a diff, when the runner could make none
+	// (workspace.DiffsNoGit). Fixed wording.
+	DiffsWhy string `json:"diffs_why,omitempty"`
 	// Conflicts: the files that would refuse the apply, each with why, as
 	// the apply itself would name them.
 	Conflicts []ApplyConflict `json:"conflicts,omitempty"`
@@ -257,7 +268,8 @@ type PreviewResult struct {
 type PreviewFile struct {
 	Path   string `json:"path"`
 	Change string `json:"change"` // added, modified or deleted
-	// Added and Removed: the diff's lines. 0 when there is no diff.
+	// Added and Removed: the diff's lines, as git counts them. 0 when there
+	// is no diff.
 	Added   int `json:"added"`
 	Removed int `json:"removed"`
 	// Diff: the unified diff from the folder now to what the apply would

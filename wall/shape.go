@@ -18,15 +18,15 @@ var ErrPattern = errors.New("wall: a folder's path holds a character srt reads a
 const (
 	shapeDeniedDomains = `[]`
 	shapeMachLookup    = `["com.apple.trustd.agent"]`
-	shapeAllowRead     = `[]`
 	shapeTrue          = `true`
 )
 
 // exact is the one rule on what settings a wall may hand srt (found in
 // review 2026-11-28: a check that read the settings its own way missed what
 // srt reads in them). It accepts only the exact shape Spec.Settings makes,
-// and answers its three lists of paths, the allowed writes, the writes
-// refused inside them and the hidden reads, and which of its two shapes this
+// and answers its four lists of paths, the allowed writes, the writes
+// refused inside them, the hidden reads and the reads opened again inside
+// them, and which of its two shapes this
 // is: sockets, every Unix socket open (allowAllUnixSockets true), or that key
 // left out (Spec.NoSockets). No other difference between the two is
 // accepted, and no third shape:
@@ -37,7 +37,7 @@ const (
 //     allowGitConfig, credentials, ignoreViolations, the weaker-sandbox
 //     switches and the rest of its schema) refuses, and so does one srt
 //     does not know.
-//   - Every value but the three lists is the builder's own.
+//   - Every value but the four lists is the builder's own.
 //   - Every path in the lists is a plain name, as srt reads one: a string
 //     (never srt's {path, literal} entry), absolute, with no "~", no
 //     trailing "/", no "//", "/./" or "..", all of which srt rewrites
@@ -54,9 +54,9 @@ const (
 //     by plain paths: bwrapPath, socatPath and ripgrep, {"command": path}
 //     alone. srt looks up on PATH whichever is not named, in the copy
 //     (Tools). Check refuses one inside a copy or a folder of AgentBus's.
-func exact(settings []byte) (allowWrite, denyWrite, denyRead []string, sockets bool, tools []string, err error) {
-	fail := func(err error) ([]string, []string, []string, bool, []string, error) {
-		return nil, nil, nil, false, nil, err
+func exact(settings []byte) (allowWrite, denyWrite, denyRead, allowRead []string, sockets bool, tools []string, err error) {
+	fail := func(err error) ([]string, []string, []string, []string, bool, []string, error) {
+		return nil, nil, nil, nil, false, nil, err
 	}
 	keys := []string{"network", "filesystem", "allowPty"}
 	if linuxTools {
@@ -93,7 +93,7 @@ func exact(settings []byte) (allowWrite, denyWrite, denyRead []string, sockets b
 		return fail(ErrUnprotected)
 	}
 	fs, ok := object(top["filesystem"], "denyRead", "allowRead", "allowWrite", "denyWrite")
-	if !ok || !is(fs["allowRead"], shapeAllowRead) {
+	if !ok {
 		return fail(ErrUnprotected)
 	}
 	if allowWrite, err = paths(fs["allowWrite"], writePatterns); err != nil {
@@ -108,7 +108,10 @@ func exact(settings []byte) (allowWrite, denyWrite, denyRead []string, sockets b
 	if denyRead, err = paths(fs["denyRead"], false); err != nil {
 		return fail(err)
 	}
-	return allowWrite, denyWrite, denyRead, sockets, tools, nil
+	if allowRead, err = paths(fs["allowRead"], false); err != nil {
+		return fail(err)
+	}
+	return allowWrite, denyWrite, denyRead, allowRead, sockets, tools, nil
 }
 
 // object reads raw as a JSON object holding exactly these keys, each once

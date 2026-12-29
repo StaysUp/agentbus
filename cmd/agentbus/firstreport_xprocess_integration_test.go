@@ -25,6 +25,7 @@ import (
 )
 
 func TestXProcFirstReport(t *testing.T) {
+	t.Parallel()
 	x := startServer(t)
 	scratch := t.TempDir()
 	asked, release := filepath.Join(scratch, "asked"), filepath.Join(scratch, "release")

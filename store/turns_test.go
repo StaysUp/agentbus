@@ -572,3 +572,31 @@ func TestFailedTurnTakesItsLastCallsRefusal(t *testing.T) {
 		t.Errorf("exit code alone %+v", f)
 	}
 }
+
+// A turn reads its resources from its run.ended, as its runner recorded
+// them; a run.ended without any, as control writes for a lost runner, leaves
+// the turn without: unknown, never zero.
+func TestTurnResourcesFromRunEnded(t *testing.T) {
+	s := newStore(t)
+	zero := 0
+	peak := int64(70 << 20)
+	mustAppend(t, s, started("s1", "t_a", "measured"))
+	mustAppend(t, s, runOpened("s1", "t_a", "h1"))
+	end := runClosed("s1", "t_a", "h1", &zero)
+	end.Resources = &event.Resources{CPUUserMS: 120, CPUSystemMS: 7, PeakMemoryBytes: &peak}
+	mustAppend(t, s, end)
+	mustAppend(t, s, started("s1", "t_b", "lost"))
+	mustAppend(t, s, runOpened("s1", "t_b", "h2"))
+	mustAppend(t, s, runClosed("s1", "t_b", "h2", nil))
+	l, err := s.Turns(TurnQuery{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := byID(l)
+	if r := m["t_a"].Resources; r == nil || r.CPUUserMS != 120 || r.CPUSystemMS != 7 || r.PeakMemoryBytes == nil || *r.PeakMemoryBytes != peak {
+		t.Errorf("the measured turn's resources: %+v", r)
+	}
+	if r := m["t_b"].Resources; r != nil {
+		t.Errorf("the lost turn's resources: %+v, want none", r)
+	}
+}

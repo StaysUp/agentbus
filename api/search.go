@@ -31,7 +31,7 @@ const searchDoc = "Searches the session's stored history: the messages and input
 	"tool calls and tool results among them, each searched once, in the first call that carried it; each call's kept reply; " +
 	"and the text of the session's turn.started events (the prompt as sent), of a program's own events, and of a " +
 	"model.responded whose reply is not searched as a reply (none is kept, or its call's request is not stored). System blocks, instructions and tool definitions (codex's additional_tools and tool_search_output items included) are not searched. " +
-	"Only the string values inside a piece are read, decoded from JSON; ids, types, signatures and base64 data are skipped. " +
+	"Only the string values inside a piece are read, decoded from JSON; ids, types, signatures and base64 data are skipped, except in a tool call's input, which is read whole. " +
 	"Case is ignored. Each hit names its turn, call and piece, and read is the path that returns the whole of it. " +
 	"A turn token's search leaves out its own turn, so the search call itself is never a hit."
 

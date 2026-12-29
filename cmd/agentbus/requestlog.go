@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/api"
+	"github.com/staysup/agentbus/clock"
 	"github.com/staysup/agentbus/logfile"
 )
 
@@ -25,30 +26,36 @@ const maxErrorBody = 4 << 10
 
 func logRequests(l *logfile.Log, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		begun := time.Now()
+		begun := clock.Now()
 		rw := &statusRecorder{ResponseWriter: w, ours: api.Reserved(r)}
 		r, who := api.NoteCaller(r)
+		// Deferred: a handler that ends the connection in the middle of an
+		// answer (http.ErrAbortHandler) has its line too.
+		defer func() { logRequest(l, rw, r, who, clock.Since(begun)) }()
 		next.ServeHTTP(rw, r)
-		status := rw.status
-		if status == 0 {
-			status = http.StatusOK
-		}
-		line := "request method=" + r.Method + " path=" + r.URL.EscapedPath() + " status=" + strconv.Itoa(status) +
-			" duration=" + time.Since(begun).Round(time.Microsecond).String()
-		if who.Kind != "" {
-			line += " by=" + who.Kind
-		}
-		if who.KeyName != "" {
-			// The key's name: control's, of letters, digits, spaces
-			// and , . _ - only (queue.ValidKeyName).
-			line += " key_name=" + strconv.Quote(who.KeyName)
-		}
-		if msg := rw.errorText(); msg != "" {
-			l.Printf("%s error=%q", line, msg)
-			return
-		}
-		l.Printf("%s", line)
 	})
+}
+
+func logRequest(l *logfile.Log, rw *statusRecorder, r *http.Request, who *api.CallerNote, took time.Duration) {
+	status := rw.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	line := "request method=" + r.Method + " path=" + r.URL.EscapedPath() + " status=" + strconv.Itoa(status) +
+		" duration=" + took.Round(time.Microsecond).String()
+	if who.Kind != "" {
+		line += " by=" + who.Kind
+	}
+	if who.KeyName != "" {
+		// The key's name: control's, of letters, digits, spaces
+		// and , . _ - only (queue.ValidKeyName).
+		line += " key_name=" + strconv.Quote(who.KeyName)
+	}
+	if msg := rw.errorText(); msg != "" {
+		l.Printf("%s error=%q", line, msg)
+		return
+	}
+	l.Printf("%s", line)
 }
 
 // statusRecorder notes a response's status and, for an error from the API itself,

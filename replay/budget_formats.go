@@ -11,6 +11,8 @@ import (
 
 	"github.com/staysup/agentbus/adapter/openai"
 	"github.com/staysup/agentbus/body"
+	"github.com/staysup/agentbus/gateway"
+	"github.com/staysup/agentbus/notice"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -85,7 +87,7 @@ func partsText(c json.RawMessage) string {
 // Claude Code: Anthropic Messages.
 
 func (claude) isPrompt(m json.RawMessage, prompt string) bool {
-	return role(m) == "user" && hasPrompt([]json.RawMessage{m}, prompt)
+	return role(m) == "user" && hasPromptBy([]json.RawMessage{m}, prompt, claudePrompt)
 }
 
 // shorten: a tool_result block's content (in a user message), or a tool_use
@@ -123,8 +125,9 @@ func (claude) said(m json.RawMessage) (texts, calls []string) {
 		switch t := body.Label(b, "type"); {
 		case t == "text" && r == "user":
 			// The person's words are the segment's prompt; a user text
-			// block is said only when it is what a turn with no model ran.
-			if x := textOf(field(b, "text")); store.IsRanText(x) {
+			// block is said only when it is what a turn with no model ran,
+			// or a note the turn was given while it worked.
+			if x := textOf(field(b, "text")); store.IsRanText(x) || notice.WhileWorking(x) {
 				texts = append(texts, x)
 			}
 		case r == "user":
@@ -146,7 +149,7 @@ func (claude) said(m json.RawMessage) (texts, calls []string) {
 // the memory index and the repo's AGENTS.md and CLAUDE.local.md, one with
 // facts about the person's account, one with the commit attribution rule,
 // each "<system-reminder>\n...\n</system-reminder>". The environment goes in
-// the role-system message after it (build's envMark).
+// the role-system message after it (build's envHeader).
 const reminderMark = "<system-reminder>"
 
 // context: the leading text blocks of a user message that open with
@@ -175,6 +178,19 @@ func (claude) context(m json.RawMessage) ([]json.RawMessage, json.RawMessage) {
 	return blocks[:n], rest
 }
 
+// standing is Claude Code's standing context in m, a person's message: its
+// reminder blocks (context) without the environment.
+func standing(m json.RawMessage) []json.RawMessage {
+	ctx, _ := claude{}.context(m)
+	var out []json.RawMessage
+	for _, b := range ctx {
+		if !strings.Contains(textOf(field(b, "text")), envHeader) {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
 // withStanding: a history whose first message (the person's) has none of
 // Claude Code's context gets the fresh request's, as the environment does in
 // build; a first turn that never reached the model has none either. The
@@ -190,15 +206,20 @@ func (claude) context(m json.RawMessage) ([]json.RawMessage, json.RawMessage) {
 // breakpoints. Only a history with none of the context gets it, as after a
 // first turn that never reached the model.
 func (claude) withStanding(h *history, req request) *history {
-	sys := personsMessage(req.msgs)
+	sys := req.person
 	if len(h.messages) == 0 || sys < 1 {
 		return h
 	}
-	fresh, _ := claude{}.context(joinUser(req.msgs[:sys]))
+	// The environment in the reminder layout stays with the new prompt
+	// (build), never in the history's first message; nor does it count as
+	// standing context the history already has: a history whose first
+	// message holds only the environment, as a reminder-layout first turn's
+	// does, still lacks the person's context (CodeRabbit, 2026-12-14).
+	fresh := standing(joinUser(req.msgs[:sys]))
 	if len(fresh) == 0 {
 		return h
 	}
-	if have, _ := (claude{}).context(joinUser(h.messages[:leadingUser(h.messages)])); len(have) > 0 {
+	if have := standing(joinUser(h.messages[:leadingUser(h.messages)])); len(have) > 0 {
 		return h
 	}
 	plain := make([]json.RawMessage, 0, len(fresh))
@@ -372,7 +393,7 @@ func (codex) said(m json.RawMessage) (texts, calls []string) {
 		for _, p := range parts {
 			t := textOf(field(p, "text"))
 			if strings.TrimSpace(t) == "" || (r == "developer" && !strings.HasPrefix(t, notePrefix)) ||
-				(r == "user" && !store.IsRanText(t)) {
+				(r == "user" && !store.IsRanText(t) && !notice.WhileWorking(t)) {
 				continue
 			}
 			texts = append(texts, t)
@@ -406,6 +427,11 @@ func (codex) context(m json.RawMessage) ([]json.RawMessage, json.RawMessage) { r
 
 // withStanding: codex's context items come with each fresh request (build).
 func (codex) withStanding(h *history, _ request) *history { return h }
+
+// withoutRefused: codex's tools come with each request; its history announces none.
+func (codex) withoutRefused(msgs []json.RawMessage, _ gateway.Betas) ([]json.RawMessage, error) {
+	return msgs, nil
+}
 
 // withoutThinking: reasoning items stay as the vendor sent them. OpenAI
 // documents that the API drops a reasoning item that follows a changed
@@ -470,7 +496,7 @@ func (chatCompletions) said(m json.RawMessage) (texts, calls []string) {
 			calls = append(calls, callLine(textOf(field(fn, "name")), textOf(field(fn, "arguments"))))
 		}
 	case "user":
-		if t := textOf(field(m, "content")); strings.HasPrefix(t, notePrefix) || store.IsRanText(t) {
+		if t := textOf(field(m, "content")); strings.HasPrefix(t, notePrefix) || store.IsRanText(t) || notice.WhileWorking(t) {
 			texts = append(texts, t)
 		}
 	}
@@ -490,6 +516,11 @@ func (chatCompletions) summaryIn(m json.RawMessage) (string, json.RawMessage, bo
 
 // withStanding: OpenCode's system message comes with a fresh request (build).
 func (chatCompletions) withStanding(h *history, _ request) *history { return h }
+
+// withoutRefused: OpenCode's tools come with each request; its history announces none.
+func (chatCompletions) withoutRefused(msgs []json.RawMessage, _ gateway.Betas) ([]json.RawMessage, error) {
+	return msgs, nil
+}
 
 // withoutThinking: reasoning fields stay as the vendor sent them. The Chat
 // Completions format has no documented rule that a changed prefix fails a

@@ -51,9 +51,9 @@ func steerXRuns() []steerXRun {
 // steer never delivered (2026-12-09, opencode 2.1.1) ran in Copy, and Claude
 // had passed only in Direct.
 func TestXProcSteer(t *testing.T) {
+	t.Parallel()
 	for _, c := range steerXRuns() {
 		t.Run(c.name, func(t *testing.T) {
-			t.Setenv("AB_TEST_OR_KEY", "test-key-value-steer")
 			dir := t.TempDir()
 			gate, stop := filepath.Join(dir, "go"), filepath.Join(dir, "stop")
 			var mu sync.Mutex
@@ -80,6 +80,7 @@ func TestXProcSteer(t *testing.T) {
 			}
 
 			x := startServerEnv(t, []string{c.upstreamVar + "=" + upstream.URL}, c.harness)
+			x.setModelKey("openrouter", testORKey)
 			x.setAgentEnv(c.firstVar+"="+c.first, "ABTEST_FAKE_WAIT="+gate,
 				c.afterVar+"=["+c.step1+","+c.step2+"]", "ABTEST_FAKE_AFTER_UNTIL="+stop, "ABTEST_FAKE_AFTER_PROMPT=one")
 			x.addRunner("far", t.TempDir())
@@ -179,7 +180,7 @@ func TestXProcSteer(t *testing.T) {
 
 			// The running turn got it as a note naming the person, at the end
 			// of a call; no turn ran the message as its own prompt.
-			wantStart := event.NoteMark + " with a message from the person, sent to this session while you work (message " + msg.Message + ")."
+			wantStart := "[AgentBus notice: note, from AgentBus]\n\nA message from the person, sent to this session while you work (message " + msg.Message + ")."
 			carried, own := 0, strings.Replace(c.first, "@PROMPT@", steerX, 1)
 			for _, b := range seen() {
 				if b == own {

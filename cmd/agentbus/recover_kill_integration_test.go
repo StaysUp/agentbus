@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // A turn that does not finish never ends the session (recover_integration_test.go).
@@ -18,8 +19,12 @@ import (
 // the service is asked to stop; its turn is closed with its calls confirmed, and
 // the session goes on. SIGKILL gives it no say: it takes up and up's built-in
 // runner, a process of its own that outlives up (builtin.go), as a power cut
-// does; with up alone gone, its runner would finish the turn whole.
+// does; with up alone gone, its runner would finish the turn whole. The killed
+// turn's attempt is then lost when its lease, renewed when up starts again,
+// runs out on control's clock (AGENTBUS_TEST_CLOCK_SKEW_FILE), not the
+// machine's: 30 s the test does not wait.
 func TestRecoverAfterServiceEndsMidTurn(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		kill func(pid int)
@@ -28,27 +33,29 @@ func TestRecoverAfterServiceEndsMidTurn(t *testing.T) {
 		{"SIGKILL", func(pid int) { syscall.Kill(-pid, syscall.SIGKILL) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel() // its own up, runner, vendor, data folder and environment
 			bin := built(t)
 			v, url := newVendor(t)
 			wait := filepath.Join(t.TempDir(), "go")
 			if err := os.WriteFile(wait, nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv("ABTEST_FAKE_AGENT", "1")
-			t.Setenv("ABTEST_FAKE_BODY", freshClaudeBody("one"))
-			t.Setenv("ABTEST_FAKE_STDOUT", claudeResultA)
-			t.Setenv("ABTEST_FAKE_EXIT", "0")
-			t.Setenv("ABTEST_FAKE_WAIT", wait)
-			t.Setenv("AGENTBUS_TEST_UPSTREAM", url)
-			t.Setenv("AGENTBUS_USERNS", "off")
-			t.Setenv("CODEX_HOME", t.TempDir())
-			t.Setenv("HOME", t.TempDir())
-			t.Setenv("CLAUDE_CONFIG_DIR", "")
+			ownEnv(t).Setenv("ABTEST_FAKE_AGENT", "1")
+			ownEnv(t).Setenv("ABTEST_FAKE_BODY", freshClaudeBody("one"))
+			ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", claudeResultA)
+			ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
+			ownEnv(t).Setenv("ABTEST_FAKE_WAIT", wait)
+			ownEnv(t).Setenv("AGENTBUS_TEST_UPSTREAM", url)
+			ownEnv(t).Setenv("AGENTBUS_USERNS", "off")
+			ownEnv(t).Setenv("CODEX_HOME", t.TempDir())
+			ownEnv(t).Setenv("HOME", t.TempDir())
+			ownEnv(t).Setenv("CLAUDE_CONFIG_DIR", "")
+			clock := filepath.Join(t.TempDir(), "clock")
+			ownEnv(t).Setenv("AGENTBUS_TEST_CLOCK_SKEW_FILE", clock)
 			bins, home := fakeAgentDir(t, "claude"), t.TempDir()
 			start := func() (*proc, *client) {
-				addr := freeAddr(t)
-				p := startProc(t, bin, home, bins, "up", "-listen", addr)
-				return p, waitService(t, p, addr, home)
+				p := startProc(t, bin, home, bins, "up", "-listen", anyPort)
+				return p, waitService(t, p, home)
 			}
 			p, c := start()
 			session := c.newWorkspaceSession(map[string]any{"folder": personFolder(t), "isolate": false})
@@ -108,6 +115,27 @@ func TestRecoverAfterServiceEndsMidTurn(t *testing.T) {
 			// sends the session's next turn.
 			_, c = start()
 			t3 := turn(c)
+			if tc.name == "SIGKILL" {
+				// No runner holds turn 2 any more: its attempt is lost when
+				// its lease, renewed by this start, runs out. Control's clock
+				// moves past the lease (jobs.Lease, 30 s) in steps short of
+				// half of it, each followed by a write of the queue (a key
+				// made, which touches no turn), so no step reads as control
+				// away, which would lengthen the lease
+				// (queue.ExtendLeasesWhenAway). A read would not do: only a
+				// write tells the queue that control was here. Turn 3 is
+				// taken only once turn 2 has ended, after the last step.
+				for skew := 10 * time.Second; skew <= 40*time.Second; skew += 10 * time.Second {
+					moveClockOn(t, clock, skew)
+					if code, out := c.call("POST", "/api/v0/keys", map[string]any{"name": "step " + skew.String()}, nil); code != 201 && code != 200 {
+						t.Fatalf("make a key after a step: %d %s", code, out)
+					}
+				}
+				waitFor(t, "turn 2 to end by its lease", func() bool {
+					s, _ := state(c, t2)
+					return s != "working"
+				})
+			}
 			s, e := ended(c, t3)
 			if s != "completed" {
 				t.Fatalf("the turn after the service was ended mid-turn (%s) ended %s: %s", tc.name, s, e)

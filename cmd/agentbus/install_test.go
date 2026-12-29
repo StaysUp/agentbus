@@ -11,6 +11,7 @@ import (
 // install.sh prints the exact line to add for the user's shell when the
 // install directory is not on PATH. It never edits a profile itself.
 func TestInstallPathHintPerShell(t *testing.T) {
+	t.Parallel()
 	b, err := os.ReadFile(filepath.Join(root(t), "install.sh"))
 	if err != nil {
 		t.Fatal(err)
@@ -47,7 +48,7 @@ func TestInstallPathHintPerShell(t *testing.T) {
 	} {
 		t.Run(tt.shell, func(t *testing.T) {
 			cmd := exec.Command("sh", "-c", fn("say")+fn("path_hint")+`path_hint "$1"`, "sh", "/opt/bin")
-			cmd.Env = append(os.Environ(), "SHELL="+tt.shell)
+			cmd.Env = append(ownEnv(t).Environ(), "SHELL="+tt.shell)
 			out, err := cmd.CombinedOutput()
 			if err != nil {
 				t.Fatalf("%v: %s", err, out)

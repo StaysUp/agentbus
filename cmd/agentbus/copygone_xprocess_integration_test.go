@@ -22,6 +22,7 @@ import (
 // same id from the folder, and its apply removed new.txt while answering
 // applied.
 func TestXProcTurnWhoseCopyIsGoneFails(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	if err := os.WriteFile(filepath.Join(folder, "a.txt"), []byte("base\n"), 0o644); err != nil {
 		t.Fatal(err)

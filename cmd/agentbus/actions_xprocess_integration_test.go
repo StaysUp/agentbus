@@ -18,6 +18,7 @@ import (
 // update's result, a discard's dropped turns, and a discard the runner could
 // not do, as workspace.failed with why.
 func TestXProcWorkspaceActionsAnswerAtOnce(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	if err := os.WriteFile(filepath.Join(folder, "a.txt"), []byte("base\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -25,7 +26,7 @@ func TestXProcWorkspaceActionsAnswerAtOnce(t *testing.T) {
 	x := &xproc{t: t, bin: agentbusBinary(t), serverHome: t.TempDir()}
 	loginFake(t)
 	addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0", "-replay=false"},
-		append(os.Environ(), "AGENTBUS_HOME="+x.serverHome), reListening)
+		append(ownEnv(t).Environ(), "AGENTBUS_HOME="+x.serverHome), reListening)
 	x.base, x.tok = "http://"+addr, readToken(t, x.serverHome)
 	x.setAgentEnv("ABTEST_FAKE_WRITE=a.txt=session\n",
 		`ABTEST_FAKE_STDOUT={"type":"result","session_id":"actions","result":"done"}`)

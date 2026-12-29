@@ -69,7 +69,7 @@ func waitFor(t *testing.T, mem *event.Memory, n int) []event.Event {
 }
 
 func TestPassesThroughAndStreams(t *testing.T) {
-	reqBody := `{"model":"claude-x","stream":true,"messages":[{"role":"user","content":"hi"}]}`
+	reqBody := `{"model":"claude-x","stream":true,"tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"hi"}]}`
 	first := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-x\",\"usage\":{\"input_tokens\":5}}}\n\n"
 	rest := "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" +
 		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello\"}}\n\n" +
@@ -170,7 +170,7 @@ func TestReadsGzipReply(t *testing.T) {
 	defer upstream.Close()
 	gw, mem := newGateway(t, upstream.URL)
 
-	req, _ := http.NewRequest("POST", gw.URL+"/v1/messages", strings.NewReader(`{"model":"m","messages":[{"role":"user","content":"hi"}]}`))
+	req, _ := http.NewRequest("POST", gw.URL+"/v1/messages", strings.NewReader(`{"model":"m","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"hi"}]}`))
 	req.Header.Set("Accept-Encoding", "gzip")
 	client := &http.Client{Transport: &http.Transport{DisableCompression: true}}
 	resp, err := client.Do(req)
@@ -315,7 +315,9 @@ func TestSplitSession(t *testing.T) {
 	}
 }
 
-const okRequest = `{"model":"m","messages":[{"role":"user","content":"hi"}]}`
+// okRequest offers a tool, as an agent's own request always does: one that
+// offers none is a side call, whose reply ends no turn (sideCall).
+const okRequest = `{"model":"m","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"hi"}]}`
 const okReply = `{"model":"m","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{}}`
 
 func rawClient() *http.Client {
@@ -978,11 +980,11 @@ func okUpstream(t *testing.T) *httptest.Server {
 // requests, so it is not part of it.
 func TestTurnIDSameWhenCacheControlMoves(t *testing.T) {
 	gw, mem := newGateway(t, okUpstream(t).URL)
-	a := `{"model":"m","messages":[
+	a := `{"model":"m","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[
 		{"role":"user","content":[{"type":"text","text":"first","cache_control":{"type":"ephemeral"}}]},
 		{"role":"assistant","content":[{"type":"text","text":"ok"}]},
 		{"role":"user","content":[{"type":"text","text":"second"}]}]}`
-	b := `{"model":"m","messages":[
+	b := `{"model":"m","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[
 		{"role":"user","content":[{"type":"text","text":"first"}]},
 		{"role":"assistant","content":[{"type":"text","text":"ok","cache_control":{"type":"ephemeral","ttl":"1h"}}]},
 		{"role":"user","content":[{"type":"text","text":"second","cache_control":{"type":"ephemeral"}}]}]}`
@@ -1001,12 +1003,12 @@ func TestTurnIDSameWhenCacheControlMoves(t *testing.T) {
 // through the gateway, 2026-11-05). Both spell the same conversation.
 func TestTurnIDSameWhenContentIsStringOrBlock(t *testing.T) {
 	gw, mem := newGateway(t, okUpstream(t).URL)
-	a := `{"model":"m","messages":[
+	a := `{"model":"m","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[
 		{"role":"user","content":"first"},
 		{"role":"system","content":[{"type":"text","text":"# Environment","cache_control":{"type":"ephemeral","ttl":"1h"}}]},
 		{"role":"assistant","content":"ok"},
 		{"role":"user","content":"second"}]}`
-	b := `{"model":"m","messages":[
+	b := `{"model":"m","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[
 		{"role":"user","content":[{"type":"text","text":"first"}]},
 		{"role":"system","content":"# Environment"},
 		{"role":"assistant","content":[{"type":"text","text":"ok"}]},
@@ -1020,8 +1022,8 @@ func TestTurnIDSameWhenContentIsStringOrBlock(t *testing.T) {
 // started, and every event of it says so.
 func TestToolResultRequestKeepsTurnID(t *testing.T) {
 	gw, mem := newGateway(t, okUpstream(t).URL)
-	start := `{"model":"m","messages":[{"role":"user","content":"run ls"}]}`
-	result := `{"model":"m","messages":[
+	start := `{"model":"m","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"run ls"}]}`
+	result := `{"model":"m","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[
 		{"role":"user","content":"run ls"},
 		{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]},
 		{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"a.go"}]},
@@ -1054,8 +1056,8 @@ func TestLateReplyKeepsItsRequestTurnID(t *testing.T) {
 	defer free() // a failed check must not leave the upstream handler waiting
 	gw, mem := newGateway(t, upstream.URL)
 
-	slow := `{"model":"m","messages":[{"role":"user","content":"slow"}]}`
-	fast := `{"model":"m","messages":[{"role":"user","content":"slow"},{"role":"assistant","content":"ok"},{"role":"user","content":"fast"}]}`
+	slow := `{"model":"m","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"slow"}]}`
+	fast := `{"model":"m","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"slow"},{"role":"assistant","content":"ok"},{"role":"user","content":"fast"}]}`
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -1098,8 +1100,8 @@ func TestLateReplyKeepsItsRequestTurnID(t *testing.T) {
 // reply too.
 func TestRepeatedWordsAreANewTurn(t *testing.T) {
 	gw, mem := newGateway(t, okUpstream(t).URL)
-	first := `{"model":"m","messages":[{"role":"user","content":"hi"}]}`
-	again := `{"model":"m","messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"ok"},{"role":"user","content":"hi"}]}`
+	first := `{"model":"m","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"hi"}]}`
+	again := `{"model":"m","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"ok"},{"role":"user","content":"hi"}]}`
 	if a, b := oneTurn(t, postFor(t, gw, mem, "s1", first, 3)), oneTurn(t, postFor(t, gw, mem, "s1", again, 3)); a == b {
 		t.Errorf("repeating the words kept turn %q", a)
 	}
@@ -1109,7 +1111,7 @@ func TestRepeatedWordsAreANewTurn(t *testing.T) {
 func TestDifferentImagesAreDifferentTurns(t *testing.T) {
 	gw, mem := newGateway(t, okUpstream(t).URL)
 	img := func(data string) string {
-		return `{"model":"m","messages":[{"role":"user","content":[
+		return `{"model":"m","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":[
 			{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + data + `"}},
 			{"type":"text","text":"what is this?"}]}]}`
 	}
@@ -1121,12 +1123,12 @@ func TestDifferentImagesAreDifferentTurns(t *testing.T) {
 // Key order and whitespace in the JSON do not change the turn id.
 func TestTurnIDIgnoresKeyOrderAndSpacing(t *testing.T) {
 	gw, mem := newGateway(t, okUpstream(t).URL)
-	a := `{"model":"m","messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t0","content":"x"}]},{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls","timeout":5}}]},{"role":"user","content":"go"}]}`
+	a := `{"model":"m","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t0","content":"x"}]},{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls","timeout":5}}]},{"role":"user","content":"go"}]}`
 	b := `{ "messages" : [
 		{ "content" : [ { "content" : "x", "tool_use_id" : "t0", "type" : "tool_result" } ], "role" : "user" },
 		{ "content" : [ { "input" : { "timeout" : 5, "command" : "ls" }, "name" : "Bash", "id" : "t1", "type" : "tool_use" } ], "role" : "assistant" },
 		{ "content" : "go", "role" : "user" } ],
-		"model" : "m" }`
+		"model" : "m", "tools":[{"name":"Bash","input_schema":{"type":"object"}}] }`
 	if idA, idB := oneTurn(t, postFor(t, gw, mem, "s1", a, 3)), oneTurn(t, postFor(t, gw, mem, "s1", b, 3)); idA != idB {
 		t.Errorf("key order changed the turn id: %q then %q", idA, idB)
 	}
@@ -1160,12 +1162,12 @@ func TestRunBaseURLNamesTheTurn(t *testing.T) {
 	defer upstream.Close()
 	gw, mem := newGateway(t, upstream.URL)
 	const turn = "t_0123456789abcdef"
-	start := `{"model":"m","messages":[{"role":"user","content":"run ls"}]}`
-	result := `{"model":"m","messages":[
+	start := `{"model":"m","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"run ls"}]}`
+	result := `{"model":"m","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[
 		{"role":"user","content":"run ls"},
 		{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]},
 		{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"a.go"}]}]}`
-	compacted := `{"model":"m","messages":[{"role":"user","content":"summary: ran ls, saw a.go"}]}`
+	compacted := `{"model":"m","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"summary: ran ls, saw a.go"}]}`
 	var all []event.Event
 	all = append(all, postFor(t, gw, mem, "s1/t/"+turn, start, 3)...)     // model.requested, model.responded, tool.requested
 	all = append(all, postFor(t, gw, mem, "s1/t/"+turn, result, 4)...)    // tool.completed, model.requested, model.responded, turn.completed
@@ -1238,7 +1240,7 @@ func TestPrefixCutBeforeReadAndForward(t *testing.T) {
 // no run turn nor one under a run's /s/<session>/t/<turn> writes one.
 func TestModelCallStartsNoTurn(t *testing.T) {
 	gw, mem := newGateway(t, okUpstream(t).URL)
-	prompt := `{"model":"m","messages":[{"role":"user","content":"FORGED"}]}`
+	prompt := `{"model":"m","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"FORGED"}]}`
 	evs := postFor(t, gw, mem, "default", prompt, 3)
 	evs = append(evs, postFor(t, gw, mem, "s1/t/t_0123456789abcdef", prompt, 3)...)
 	// The gateway's queue keeps order, and a turn.started would come before

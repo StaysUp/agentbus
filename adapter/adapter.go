@@ -30,6 +30,22 @@ type Adapter interface {
 	// request names no turn.
 	TurnBasis(body []byte) []byte
 
+	// Line returns what names the line of work a request belongs to: its
+	// system prompt, or the key of its conversation's cache where the format
+	// has one, in a canonical form (Canon), read as own replay names a
+	// turn's main thread. Every request of one agent's own line carries the
+	// same line; another program's calls, or a subagent's, carry their own.
+	// The gateway compares it within one turn and keeps only its hash. It
+	// returns nil when the request carries none.
+	Line(body []byte) []byte
+
+	// Prompted says whether one of the request's user messages carries
+	// prompt as the person's words, wherever it stands in the conversation:
+	// the person's message that started a run turn, which every request of
+	// the agent's own line carries until it compacts. Another program's
+	// calls carry their own (HasPrompt compares).
+	Prompted(body []byte, prompt string) bool
+
 	// ResponseEvents reads a complete reply body, already decompressed. With
 	// an error it may still return the schema.unexpected events it collected
 	// before the error; the caller keeps those and nothing else.

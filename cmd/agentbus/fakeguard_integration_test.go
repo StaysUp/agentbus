@@ -17,12 +17,13 @@ import (
 // turn's agent (12-07: a test that named the fake's settings with the
 // AGENTBUS_ prefix, which a turn drops, held its turn 33 minutes).
 func TestFakeAgentWithNoInstructionsFailsFast(t *testing.T) {
+	t.Parallel()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(self, "-p", "--output-format", "json", "hello")
-	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), guardChildEnv + "=1"}, proctag.From(os.Environ())...)
+	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), guardChildEnv + "=1"}, proctag.From(ownEnv(t).Environ())...)
 	out, err := cmd.CombinedOutput()
 	var ee *exec.ExitError
 	if !errors.As(err, &ee) || ee.ExitCode() != 3 || !strings.Contains(string(out), "ABTEST_FAKE_AGENT") {

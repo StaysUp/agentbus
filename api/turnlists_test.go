@@ -13,6 +13,7 @@ import (
 // holds the newest limit calls, next_before walks back to the first, and the
 // pages together are every call the diff summary counts.
 func TestTurnCallsPageEveryCall(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	now := time.Now().UTC()
 	if _, _, err := e.store.Append(event.Event{ID: "evt_s", Kind: event.TurnStarted, Time: now, Session: "s1", Turn: "t_1", Text: "go", Harness: "claude"}); err != nil {
@@ -77,6 +78,7 @@ func TestTurnCallsPageEveryCall(t *testing.T) {
 
 // The tool calls list pages the same way and no tool call is cut.
 func TestTurnToolsPageEveryTool(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	now := time.Now().UTC()
 	if _, _, err := e.store.Append(event.Event{ID: "evt_s", Kind: event.TurnStarted, Time: now, Session: "s1", Turn: "t_1", Text: "go", Harness: "claude"}); err != nil {

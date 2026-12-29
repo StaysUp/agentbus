@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http/httptest"
 	"reflect"
 	"strings"
@@ -14,6 +15,7 @@ import (
 // keeps the internal delivery/ result/ apply/ namespaces unreachable by a
 // caller (his call, 2026-11-19).
 func TestCheckIdempotencyKey(t *testing.T) {
+	t.Parallel()
 	for _, ok := range []string{"", "k", "a.b_c:d-1", strings.Repeat("x", 128)} {
 		if msg := checkIdempotencyKey(ok); msg != "" {
 			t.Errorf("checkIdempotencyKey(%q) = %q, want accepted", ok, msg)
@@ -52,6 +54,7 @@ func askApp() toolreg.Tool {
 }
 
 func TestCheckAppSpecValid(t *testing.T) {
+	t.Parallel()
 	a := &API{byOp: opIndex()}
 	tool := askApp()
 	if why := toolreg.Check(&tool); why != "" {
@@ -63,6 +66,7 @@ func TestCheckAppSpecValid(t *testing.T) {
 }
 
 func TestCheckAppSpecInvalid(t *testing.T) {
+	t.Parallel()
 	a := &API{byOp: opIndex()}
 	cases := []struct {
 		name string
@@ -94,10 +98,11 @@ func TestCheckAppSpecInvalid(t *testing.T) {
 // A main-token-only operation cannot be an app step: an app runs with the
 // caller's own token.
 func TestCheckAppRefusesMainOnly(t *testing.T) {
+	t.Parallel()
 	a := &API{byOp: opIndex()}
 	var mainOp string
 	for op, rt := range a.byOp {
-		if rt.at == atControl && !rt.public && !rt.self {
+		if !forEveryTurn(rt) && !rt.public && !rt.self {
 			mainOp = op
 			break
 		}
@@ -118,6 +123,7 @@ func TestCheckAppRefusesMainOnly(t *testing.T) {
 // cannot add path segments or a fragment and change which operation runs (found
 // in review 2026-11-19: "t/apply#" turned a stop into an apply).
 func TestRunStepValidatesID(t *testing.T) {
+	t.Parallel()
 	a := &API{byOp: opIndex()}
 	rt := a.byOp["stopTurn"] // POST /api/v0/turns/{id}/stop
 	if rt == nil {
@@ -132,6 +138,7 @@ func TestRunStepValidatesID(t *testing.T) {
 }
 
 func TestResolveValue(t *testing.T) {
+	t.Parallel()
 	args := map[string]any{"agent": "codex", "turn": "t_1"}
 	steps := map[string]map[string]any{"start": {"turn": "t_9"}}
 	caller := "s_me"
@@ -191,6 +198,7 @@ func TestResolveValue(t *testing.T) {
 // reviewer at that turn's diff; no turn points it at the workspace's whole
 // unapplied set, named by the session step's workspace output.
 func TestReviewTurnAppPrompt(t *testing.T) {
+	t.Parallel()
 	a := &API{}
 	var start toolreg.Step
 	for _, s := range reviewTurnApp().Run.App.Steps {
@@ -231,6 +239,7 @@ func TestReviewTurnAppPrompt(t *testing.T) {
 }
 
 func TestJSONPointer(t *testing.T) {
+	t.Parallel()
 	doc := map[string]any{
 		"turn":    "t_1",
 		"changes": map[string]any{"count": 2.0},
@@ -256,6 +265,7 @@ func TestJSONPointer(t *testing.T) {
 // deriveKey is stable for the same call and differs per step; a key fits the
 // turn idempotency_key pattern (letters, digits, '-').
 func TestDeriveKey(t *testing.T) {
+	t.Parallel()
 	args := map[string]any{"agent": "codex", "prompt": "do it"}
 	// Same call id = a retry: the same key, so the write is a no-op.
 	k1 := deriveKey(nil, "ask_agent", "1", args, "start")
@@ -282,6 +292,7 @@ func TestDeriveKey(t *testing.T) {
 // resolved, one that resolves to nothing is left out, and a bad reference
 // inside an object is refused at save as one outside it is.
 func TestStepObjectValuesResolve(t *testing.T) {
+	t.Parallel()
 	a := &API{byOp: opIndex()}
 	s := toolreg.Step{StepID: "on", OperationID: "registerOn", RequestBody: map[string]any{
 		"filter": map[string]any{"session": "$steps.session.outputs.session", "gone": "$inputs.none"}}}
@@ -296,5 +307,46 @@ func TestStepObjectValuesResolve(t *testing.T) {
 	tool.Run.App.Steps[1].RequestBody["filter"] = map[string]any{"session": "$steps.later.outputs.session"}
 	if why := toolreg.Check(&tool); why == "" {
 		t.Fatal("a reference to a later step inside an object was accepted")
+	}
+}
+
+// timeout_minutes goes from ask_agent and start_agent to the turn they start,
+// and is left out when the call names none. A bad one is refused before the
+// first step, in the route's words; 0 is none, as the route reads it.
+func TestAskedTimeLimitIsTheRoutes(t *testing.T) {
+	t.Parallel()
+	a := &API{}
+	out := map[string]map[string]any{"session": {"session": "s_new"}}
+	for _, app := range []toolreg.Tool{askAgentApp(), startAgentApp()} {
+		steps := app.Run.App.Steps
+		start := steps[len(steps)-1]
+		body, _, why := a.resolveStep(start, map[string]any{"agent": "a_1", "prompt": "hi", "timeout_minutes": 7.0}, "s_caller", out)
+		if why != "" || body["timeout_minutes"] != 7.0 {
+			t.Errorf("%s with 7 sends %v (%s)", app.Name, body, why)
+		}
+		body, _, why = a.resolveStep(start, map[string]any{"agent": "a_1", "prompt": "hi"}, "s_caller", out)
+		if _, there := body["timeout_minutes"]; there || why != "" {
+			t.Errorf("%s with none sends %v (%s)", app.Name, body, why)
+		}
+	}
+	for _, app := range []toolreg.Tool{askAgentApp(), startAgentApp(), runCommandApp()} {
+		// As written in code, and as read back from the store.
+		stored := map[string]any{}
+		b, err := json.Marshal(app.Inputs)
+		if err != nil || json.Unmarshal(b, &stored) != nil {
+			t.Fatal(err)
+		}
+		for _, inputs := range []map[string]any{app.Inputs, stored} {
+			for v, want := range map[any]string{0.0: "", 1.0: "", 240.0: "", -1.0: commandBadTimeout, 241.0: commandBadTimeout,
+				1.5: "timeout_minutes must be a integer", "7": "timeout_minutes must be a integer"} {
+				args := map[string]any{"timeout_minutes": v}
+				for _, r := range schemaRequired(inputs) {
+					args[r] = "x"
+				}
+				if got := validateArgs(inputs, args); got != want {
+					t.Errorf("%s timeout_minutes %v: %q, want %q", app.Name, v, got, want)
+				}
+			}
+		}
 	}
 }

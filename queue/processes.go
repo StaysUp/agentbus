@@ -48,7 +48,7 @@ const (
 // the turn yet, or that runner reports no machine.
 func (q *Queue) TurnMachine(team, turn string) (machine string, ok bool, err error) {
 	var m sql.NullString
-	err = q.db.QueryRow(`SELECT COALESCE(json_extract(r.caps, '$.machine'), json_extract(r.caps, '$.connector'))
+	err = q.db.QueryRow(`SELECT json_extract(r.caps, '$.machine')
 		FROM jobs j JOIN attempts a ON a.job = j.id JOIN runners r ON r.id = a.runner
 		WHERE j.team = ? AND j.turn = ? AND j.kind != ? ORDER BY a.number DESC LIMIT 1`, team, turn, KindExec).Scan(&m)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -60,17 +60,42 @@ func (q *Queue) TurnMachine(team, turn string) (machine string, ok bool, err err
 	return m.String, m.String != "", nil
 }
 
+// TurnAttempt is the attempt that runs turn now, or its command, and the name of
+// the runner that holds it. ok is false when none does: no runner has taken it,
+// it ended, or its lease ran out and a sweep said so.
+func (q *Queue) TurnAttempt(team, turn string) (attempt, runner string, ok bool, err error) {
+	err = q.readRow(`SELECT a.id, r.name FROM jobs j JOIN attempts a ON a.id = j.attempt JOIN runners r ON r.id = a.runner
+		WHERE j.team = ? AND j.turn = ? AND a.state IN ('taken','running') ORDER BY a.taken DESC LIMIT 1`, team, turn).Scan(&attempt, &runner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", false, nil
+	}
+	if err != nil {
+		return "", "", false, fmt.Errorf("queue: read turn attempt: %w", err)
+	}
+	return attempt, runner, true, nil
+}
+
 // AskProcesses makes a processes job (KindProcesses): the runner of machine
 // lists the processes that carry turn's tag. The API waits for it up to
 // FolderWait, reads it (ProcessesShown), and drops it (DropProcesses).
 func (q *Queue) AskProcesses(team, machine, turn string) (Job, error) {
+	return q.AskProcessesBy(team, machine, turn, nil)
+}
+
+// AskProcessesBy is AskProcesses asked by by: checked in the same transaction
+// as the processes job cleanup and insert, so a revoked caller gets
+// ErrTreeRevoked and changes nothing.
+func (q *Queue) AskProcessesBy(team, machine, turn string, by *By) (Job, error) {
 	// What an earlier ask left: a job its caller gave up on (cancelled) that
 	// ended since. A job another caller is about to read was never
 	// cancelled, and stays until that caller drops it.
-	if err := q.dropJobs(team, KindProcesses, `cancel = ?`, 1); err != nil {
-		return Job{}, err
-	}
-	job, _, err := q.create(team, KindProcesses, "", Spec{Machine: machine, ProcessesOf: turn}, Links{}, nil, "", nil)
+	links := Links{ApplyBy: by}
+	job, _, err := q.createAt(team, KindProcesses, "", Spec{Machine: machine, ProcessesOf: turn}, links, "", nil, nil, func(tx *sql.Tx) error {
+		if _, err := askLive(tx, team, links); err != nil {
+			return err
+		}
+		return dropJobsTx(tx, team, KindProcesses, `cancel = ?`, 1)
+	}, nil)
 	return job, err
 }
 

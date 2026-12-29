@@ -18,13 +18,14 @@ import (
 // Identity reaches the record on control through a separate runner process.
 // Both apps are called with the first turn's token, as real agents call them.
 func TestXProcTurnEventIdentity(t *testing.T) {
+	t.Parallel()
 	x := startServer(t, "claude", "codex")
 	report, release := filepath.Join(t.TempDir(), "report"), filepath.Join(t.TempDir(), "release")
 	x.setAgentEnv("ABTEST_FAKE_OUT="+report, "ABTEST_FAKE_WAIT="+release, "ABTEST_FAKE_STDOUT=done")
 	x.addRunner("far", t.TempDir())
 	save := func(name, harness string) string {
 		t.Helper()
-		code, raw := x.post("/api/v0/agents", map[string]any{"mode": "direct", "name": name, "harness": harness, "access": "subscription"})
+		code, raw := x.post("/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": name, "harness": harness, "access": "subscription"})
 		var a struct{ ID string }
 		if code != 201 || json.Unmarshal(raw, &a) != nil || a.ID == "" {
 			t.Fatalf("save agent: %d %s", code, raw)

@@ -17,6 +17,7 @@ import (
 // turn's changes come back under each folder's name, nested repo included,
 // and an apply over HTTP writes each folder's part into that folder.
 func TestXProcSeveralFolders(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	one, two := filepath.Join(root, "one"), filepath.Join(root, "two")
 	for p, c := range map[string]string{filepath.Join(one, "a.txt"): "A1\n", filepath.Join(two, "inner", "b.txt"): "B1\n"} {

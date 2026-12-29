@@ -19,7 +19,7 @@ import (
 // one's (Codex t_a95d6b80727ee643 P1: each passed a read of the record made
 // before either wrote, so both turns named the call).
 func TestTwoTurnsAtOnceClaimOneCall(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,8 +39,10 @@ func TestTwoTurnsAtOnceClaimOneCall(t *testing.T) {
 		job        *queue.Job
 	}
 	var turns []turn
+	// One runner, two turns: a second runner of the same machine would be
+	// its sign-in again (queue/machines.go).
+	a := enroll(t, srv, 2)
 	for range 2 {
-		a := enroll(t, srv, 1)
 		makeJob(t, q, queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"})
 		var taken TakenWork
 		if code := send(t, srv, a.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken); code != 200 {

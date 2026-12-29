@@ -53,6 +53,7 @@ func asTok(t *testing.T, e *env, tok, method, path, body string) (int, string) {
 // older build made gets 401 on every route it could call, never a reply of
 // the route. A turn's token and the main token are the only kinds.
 func TestTurnsTokenRetired(t *testing.T) {
+	t.Parallel()
 	e := turnsEnv(t, nil)
 	for _, c := range []struct{ method, path, body string }{
 		{"GET", "/api/v0/turns", ""},
@@ -71,6 +72,7 @@ func TestTurnsTokenRetired(t *testing.T) {
 // GET /api/v0/turns/{id} answers one turn with its end: exit code, stopped,
 // unsettled, error and timings. 404 for a turn id with no turn.started.
 func TestGetTurn(t *testing.T) {
+	t.Parallel()
 	e := turnsEnv(t, nil)
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	code := 0
@@ -139,6 +141,7 @@ func endedTurn(t *testing.T, e *env, turn string) Turn {
 // then reads failed with the engine's words: the job failed with reason setup.
 // A request the API refuses is never queued.
 func TestTurnRefusalsComeFromTheJob(t *testing.T) {
+	t.Parallel()
 	e := turnsEnv(t, func(agent, baseURL string, _ run.Access) (run.Launch, error) { return run.Launch{}, run.ErrNotFound })
 	// A valid turn the engine refuses: the runner's setup fails with ErrNotFound,
 	// and the turn reads failed with the engine's own words.
@@ -179,6 +182,7 @@ func TestTurnRefusalsComeFromTheJob(t *testing.T) {
 // A turn that failed before it started (#206) is a turn: GET /api/v0/turns/{id}
 // answers it, so every route under it does too, with empty lists, never 404.
 func TestAFailedTurnThatNeverStartedHasEmptyLists(t *testing.T) {
+	t.Parallel()
 	e := turnsEnv(t, func(agent, baseURL string, _ run.Access) (run.Launch, error) { return run.Launch{}, run.ErrNotFound })
 	s := e.newSession(t, t.TempDir(), true)
 	resp, out := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"session":"`+s+`","agent":"claude","prompt":"x"}`)))

@@ -352,7 +352,7 @@ func (f emptyFormat) rewrite(t *testing.T, src *fakeSource, r *Replayer, turn, r
 		before = fingerprint(src)
 	}
 	in := []byte(request)
-	rw := r.Rewrite("s", turn, in)
+	rw := r.Rewrite("s", turn, in, allBetas)
 	if string(in) != request {
 		t.Errorf("turn %s: the request handed to Rewrite was changed", turn)
 	}
@@ -363,7 +363,7 @@ func (f emptyFormat) rewrite(t *testing.T, src *fakeSource, r *Replayer, turn, r
 		t.Fatalf("turn %s refused or unchanged: %+v %+v", turn, rw.Events, rw.Refuse)
 	}
 	if again {
-		if second := r.Rewrite("s", turn, []byte(request)); !bytes.Equal(second.Body, rw.Body) {
+		if second := r.Rewrite("s", turn, []byte(request), allBetas); !bytes.Equal(second.Body, rw.Body) {
 			t.Errorf("turn %s: a second rewrite of the same request differs", turn)
 		}
 	}

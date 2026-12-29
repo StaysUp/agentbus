@@ -179,7 +179,7 @@ func (g *Gateway) readPlan(ex *exchange, h http.Header) {
 // hiding a broken stream. A body that decodes but does not parse records
 // nothing and never fails the call.
 func (g *Gateway) readQuota(ex *exchange, q *harness.PlanQuota, resp *http.Response) error {
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBounded(resp.Body, maxDecoded)
 	_ = resp.Body.Close()
 	if err != nil {
 		return err

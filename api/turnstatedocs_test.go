@@ -14,7 +14,8 @@ import (
 // lists every state that route can give. /diff and /record listed all but
 // submitted, which they give for a turn no runner has started.
 func TestOpenAPITurnStateFieldsNameEveryState(t *testing.T) {
-	states := []string{queue.TurnSubmitted, queue.TurnWorking, queue.TurnWaitingForApproval,
+	t.Parallel()
+	states := []string{queue.TurnSubmitted, queue.TurnWorking,
 		queue.TurnCompleted, queue.TurnFailed, queue.TurnCanceled}
 	doc := loadSpec(t)
 	names := make([]string, 0, len(doc.Components.Schemas))
@@ -47,13 +48,11 @@ func TestOpenAPITurnStateFieldsNameEveryState(t *testing.T) {
 // /diff and /record give submitted for a turn no runner has started, as
 // GET /api/v0/turns/{id} does.
 func TestDiffAndRecordSaySubmitted(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	e.q.ReadAppliedWith(e.store.Applied) // as the server wires it
 	ref, machine := e.folderRef(t, t.TempDir())
-	if _, err := e.q.RegisterRunner(queue.DefaultTeam, "studio mac", nil, queue.HashToken(queue.NewID("tok_")),
-		&queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Connector: machine}); err != nil {
-		t.Fatal(err)
-	}
+	e.signIn(t, &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}, InPlace: true}, Machine: machine})
 	sess := e.makeSession(t, e.makeWorkspace(t, ref, machine, true))
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(
 		`{"session":"`+sess+`","agent":"claude","prompt":"first"}`)))

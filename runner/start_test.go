@@ -26,7 +26,7 @@ func TestStoppedRunnerDropsAnUnansweredStart(t *testing.T) {
 		w.WriteHeader(http.StatusServiceUnavailable) // control away
 	}))
 	defer srv.Close()
-	r := &Runner{cfg: Config{Queue: srv.URL, Logf: t.Logf}, short: srv.Client(), token: "tok"}
+	r := &Runner{cfg: Config{Queue: srv.URL, Logf: t.Logf, HTTP: srv.Client()}, token: "tok"}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // the runner is stopping
 	done := make(chan struct{})
