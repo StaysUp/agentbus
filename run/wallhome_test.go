@@ -18,7 +18,7 @@ import (
 // sessions that need one, whose wall stops each turn once it is built and
 // keeps it in got, after inspect (when set) has looked at it while the turn's
 // folders are still there.
-func wallHomeEngine(t *testing.T, got *Wall, inspect func(Wall)) (e *Engine, home, homes string) {
+func wallHomeEngine(t *testing.T, got *stubWall, inspect func(stubWall)) (e *Engine, home, homes string) {
 	t.Helper()
 	home, data, copies := realTemp(t), realTemp(t), realTemp(t)
 	t.Setenv("HOME", home)
@@ -39,14 +39,14 @@ func wallHomeEngine(t *testing.T, got *Wall, inspect func(Wall)) (e *Engine, hom
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Env: os.Environ()}, nil
 		},
-		Wall: func(w Wall, argv []string) ([]string, string, error) {
+		Wall: stubBox(func(w stubWall, argv []string) ([]string, string, error) {
 			*got = w
 			lastArgv = argv
 			if inspect != nil {
 				inspect(w)
 			}
 			return nil, "", errWallSeen
-		},
+		}),
 		WallFolders: func() ([]string, []string) { return []string{copies}, []string{data} },
 		WallFiles:   filepath.Join(data, "walls"), Logf: func(string, ...any) {}})
 	if err != nil {
@@ -75,10 +75,10 @@ func realTemp(t *testing.T) string {
 // list). claude, on its own login, runs in the person's home, which the wall
 // never keeps.
 func TestAgyRunsInTheSessionsHomeInAWall(t *testing.T) {
-	var got Wall
+	var got stubWall
 	var linkedTo, keychainsTo, markerTo string
 	var linkErr, keychainsErr, markerErr error
-	e, home, homes := wallHomeEngine(t, &got, func(w Wall) {
+	e, home, homes := wallHomeEngine(t, &got, func(w stubWall) {
 		linkedTo, linkErr = os.Readlink(filepath.Join(w.Home, ".gemini/antigravity-cli/antigravity-oauth-token"))
 		keychainsTo, keychainsErr = os.Readlink(filepath.Join(w.Home, "Library/Keychains"))
 		markerTo, markerErr = os.Readlink(filepath.Join(w.Home, ".gemini/antigravity-unified-session"))
@@ -128,7 +128,7 @@ func TestAgyRunsInTheSessionsHomeInAWall(t *testing.T) {
 	}
 
 	// claude on its own login: the person's home, never kept.
-	got = Wall{}
+	got = stubWall{}
 	_, err = e.Start(Request{Harness: "claude", Folder: realTemp(t), Boxed: true, Prompt: "hi", OwnLogin: true})
 	if err == nil || got.Level == "" {
 		t.Fatalf("no wall was built for claude: %v", err)
@@ -221,7 +221,7 @@ func TestWalledOwnLoginWithNoKeychainItemEndsAtOnce(t *testing.T) {
 		{"no clear answer", false, false, false, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			var got Wall
+			var got stubWall
 			e, home, homes := wallHomeEngine(t, &got, nil)
 			if c.marker {
 				m := filepath.Join(home, ".gemini/antigravity-unified-session")

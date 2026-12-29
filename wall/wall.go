@@ -1,16 +1,23 @@
-// Package wall is the one wall AgentBus puts around a turn's processes, built
-// with sandbox-runtime (srt). See plans/DESIGN_one_wall.md in the notes.
+// Package wall is the one wall AgentBus puts around a turn's processes: the
+// box. See plans/DESIGN_one_wall.md and DESIGN_078_box.md in the notes.
 //
-// A runner probes that srt holds a wall on its machine and reports the levels
-// it can build. Every Copy turn runs inside a Copy wall (Spec, Find,
-// Wall.Command): one wall around the harness process, so every process the
-// agent starts (shell commands, hooks, stdio MCP servers, the vendor's own
-// file tools) is inside it, the same for every harness.
+// This file is the contract. It says what a turn may touch (Spec) and checks
+// the paths in it. An Adapter says how: it probes that its box holds on this
+// machine, and wraps a turn's command in it. The one adapter is srt's
+// (srt.go). Whatever builds the box, the turn's command starts through our
+// own starter (start.go), and the same tests hold it (contract_integration_test.go says
+// how an adapter is put to them).
 //
-// It imports nothing of the module, and only the runner side uses it.
+// Every turn in the box runs inside one wall around the harness process, so
+// every process the agent starts (shell commands, hooks, stdio MCP servers,
+// the vendor's own file tools) is inside it, the same for every harness.
+//
+// It imports nothing of the module but proctag, and only the runner side uses
+// it.
 package wall
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
@@ -46,34 +53,85 @@ func Builds(level string) bool {
 	return false
 }
 
-// Result is one probe: the srt version found, and the levels the runner can
-// build now, or the problem that leaves it none. Problem is fixed wording.
+// Adapter builds the box on one machine. It is no looser than the Spec it is
+// given, and claims nothing its Probe did not test.
+type Adapter interface {
+	// Probe builds a box here and tests that it holds, not only that its
+	// tool is installed. env is the environment the box is started with.
+	Probe(ctx context.Context, env []string) Result
+	// Wrap builds one turn's box, in the configuration tested, and answers
+	// what starts argv in it. It uses that configuration or refuses: it never
+	// reads a later probe. env is the turn's own environment. Nothing of
+	// argv runs before the handle's command is started. Its errors are this
+	// package's, or a Problem.
+	Wrap(tested Result, s Spec, env, argv []string) (Handle, error)
+}
+
+// Handle is one turn's box. It owns the adapter's files for the turn, its
+// refusals and its end; no two turns share one.
+type Handle interface {
+	// Command is the command line that runs the turn's command in the box,
+	// the environment it is started with and the folder it is started in.
+	Command() (args, env []string, dir string)
+	// Settings is the SHA-256, in hex, of the settings the box was given.
+	Settings() string
+	// Refusals are the writes the box refused so far, and whether some may
+	// be missing. It is read while the command runs and once it has ended.
+	Refusals() (list []Refusal, incomplete bool)
+	// Close removes the adapter's files for the turn. The caller closes
+	// every handle, after a start that failed and after a stop too.
+	Close() error
+}
+
+// Problem is why an adapter can build no box on this machine now, in the
+// fixed words its probe reports (Result.Problem).
+type Problem string
+
+func (p Problem) Error() string { return string(p) }
+
+// ErrUntested is why a wall is not built: the configuration given is not one
+// this adapter's probe found to hold. Fixed wording.
+var ErrUntested = errors.New("wall: this configuration was not tested on this machine, so no wall was built in it")
+
+// ErrLimit is why a wall is not built: the turn needs a limit this adapter
+// does not enforce. Fixed wording.
+var ErrLimit = errors.New("wall: the turn needs a limit this wall does not enforce, so it was not built")
+
+// Result is one probe: the configuration it tested, or the problem that
+// leaves the runner none. It never changes. The one reading that lets a turn
+// run is the one its box is built from (Adapter.Wrap).
 type Result struct {
-	Version string
-	Levels  []string
+	// Engine names what builds the wall, and Version is the one found.
+	Engine, Version string
+	// Levels are the walls the runner can build now.
+	Levels []string
+	// Problem is fixed wording, "" when the wall held.
 	Problem string
 	// NoSockets says the walls this runner builds close Unix sockets
 	// (Docker, ssh-agent): with them open, a command in the wall could make
-	// a user namespace (Probe). Linux only.
+	// a user namespace. Linux only.
 	NoSockets bool
 }
 
+// NetworkOpen is a turn's network with no limit, the only one there is.
+const NetworkOpen = "open"
+
 // Spec is one turn's wall.
 type Spec struct {
-	// Level is the wall's level: Copy.
-	Level string
-	// Dir is the folder the turn works in, its copy. srt anchors its
-	// mandatory denies there (.git/hooks, .git/config and the like), so the
-	// wall's command must start in it, but with Lift.
+	// Files is the folder the adapter makes its own files for the turn in, in
+	// a folder of Data: no turn writes or reads another's.
+	Files string
+	// Dir is the folder the turn works in, and its command starts in.
 	Dir string
-	// Lift, for a boxed scratch, is the runner's folder of scratches: Dir is
-	// a scratch in it. The wall is then started in its own folder (Command's
-	// dir), which is on no write list and hidden, so srt anchors its guard of
-	// git's names there, and the starter changes into Dir (InArg, Start). The
-	// settings are the same bytes. Command builds no wall unless Dir's real
-	// path is its plain path, a folder of Lift's own (ErrScratchPath).
-	// Empty, the wall is as it always was.
-	Lift string
+	// OwnSpace, when Dir is a space of the agent's own (a boxed scratch), is
+	// the runner's folder of scratches: Dir is a scratch in it, and git works
+	// there as in any folder. No wall is built unless Dir's real path is its
+	// plain path, a folder of OwnSpace's own (ErrScratchPath). Empty, Dir is
+	// anyone's, and the wall refuses writes to the guarded names in it
+	// (GuardedNames).
+	OwnSpace string
+	// Network is what the turn reaches: NetworkOpen.
+	Network string
 	// Keep are the folders the turn writes besides Dir, whole: its private
 	// temp folder, its agent's cache, and the session's own home when
 	// the turn runs in one. Never the person's home.
@@ -88,10 +146,6 @@ type Spec struct {
 	// folder. One with a link anywhere below its folder is left off the list
 	// (rootedPaths).
 	State []Rooted
-	// Home is the HOME the wall's own Node.js reads. srt makes two folders
-	// under it writable on its own (~/.npm/_logs, ~/.claude/debug); the wall
-	// refuses them again (srtOwnWrites).
-	Home string
 	// Own are AgentBus's own folders a turn works in (the runner's work
 	// folder): hidden whole, with only Dir, the folders of Keep in them and
 	// the folders of Read opened again (Hidden, Opened), so what another
@@ -112,13 +166,18 @@ type Spec struct {
 	// control's stand-in. A turn on the tool's own login hides none
 	// (run.wallHide).
 	Hide []string
-	// NoSockets closes Unix sockets in the wall (Docker, ssh-agent): the
-	// shape a runner builds where the open one lets a command make a user
-	// namespace (Probe, Result.NoSockets).
-	NoSockets bool
-	// Tools are srt's own programs, by absolute paths (Wall.Tools): set on
-	// Linux, nil elsewhere. Command sets them from its Wall.
-	Tools *Tools
+}
+
+// GuardedNames are what no turn writes in a space that is not the agent's own
+// (Spec.OwnSpace), as they lie at its top: git's config and hooks, the
+// shell's start files, and the files and folders editors and agents run
+// commands from. A name that ends in "/" is a folder, guarded whole. Whatever
+// builds the box refuses each. srt 0.0.83 does by itself, by this same list
+// (its sandbox-utils.js).
+var GuardedNames = []string{
+	".gitconfig", ".gitmodules", ".git/config", ".git/hooks/",
+	".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".profile", ".ripgreprc",
+	".mcp.json", ".vscode/", ".idea/", ".claude/commands/", ".claude/agents/",
 }
 
 // ErrFiles is why a wall is not built: its own files could not be written.
@@ -131,7 +190,7 @@ var ErrWay = errors.New("wall: a folder on the way to the turn's own folders cou
 
 // ErrScratchPath is why the wall of a boxed scratch is not built: the
 // scratch's real path is not its plain path under the folder of scratches
-// (Spec.Lift), so a link on the way could lead it to a folder of the
+// (Spec.OwnSpace), so a link on the way could lead it to a folder of the
 // person's. Fixed wording.
 var ErrScratchPath = errors.New("wall: the scratch's real path is not its plain path in the runner's folder of scratches (a link is on the way), so no wall was built for it")
 

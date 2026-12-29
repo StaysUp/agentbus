@@ -40,8 +40,8 @@ func TestWalledOpenCodeStateIsTheSessions(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", "")
 	personDB := filepath.Join(home, ".local/share/opencode/opencode.db")
 	t.Setenv("PERSON_DB", personDB)
-	var got Wall
-	e, _ := wallEngine(t, sessionStateScript, func(w Wall, argv []string) ([]string, string, error) {
+	var got stubWall
+	e, _ := wallEngine(t, sessionStateScript, func(w stubWall, argv []string) ([]string, string, error) {
 		got = w
 		return argv, "s", os.Mkdir(w.Dir, 0o700)
 	})
@@ -85,7 +85,7 @@ func TestWalledOpenCodeStateRealSrt(t *testing.T) {
 	if !walltest.Beside(t) {
 		return
 	}
-	if p := wall.Probe(context.Background(), exec.LookPath, os.Environ()); p.Problem != "" {
+	if p := wall.New(exec.LookPath).Probe(context.Background(), os.Environ()); p.Problem != "" {
 		if os.Getenv("AGENTBUS_WALL_REQUIRED") != "" {
 			t.Fatalf("srt cannot build a wall here: %s", p.Problem)
 		}

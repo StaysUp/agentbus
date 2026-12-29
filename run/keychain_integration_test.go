@@ -64,9 +64,8 @@ func TestRealSrtWalledHomeReachesTheLoginKeychain(t *testing.T) {
 	data, copies := realDir(t), realDir(t)
 	homes := filepath.Join(copies, ".homes")
 	var asked []string
-	build, env := realSrt(t)
-	e, st := wallEngineEnv(t, script, build, env, func(c *Config) {
-		c.WallRefused = wallRefusals
+	build := realSrt(t)
+	e, st := wallEngineEnv(t, script, build, func(c *Config) {
 		c.WallPath = wall.MachinePath()
 		c.Personal, c.Homes, c.HomesMade = true, homes, filepath.Join(data, "homes-made")
 		c.WallFolders = func() ([]string, []string) { return []string{copies}, []string{data} }

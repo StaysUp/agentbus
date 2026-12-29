@@ -5,8 +5,8 @@ package run
 // 2026-12-15). It names the refusal, as Claude Code's own refusals do:
 // what was refused, the one way to do what it was for, and not to try
 // another way round. It is built from the list the wall enforces
-// (Config.WallWritable, which is wall.Spec.Writable) and the wall's own report
-// of what it refused (Config.WallRefused), so the hint and the wall never
+// (BuiltWall.Writable, which is wall.Spec.Writable) and the wall's own report
+// of what it refused (BuiltWall.Refused), so the hint and the wall never
 // disagree: one owner per fact. It is the same for every harness, with no
 // case per command.
 //
@@ -60,7 +60,7 @@ type wallHint struct {
 	writable []string // the wall's allow-list, as the wall put it in
 	tmp      string   // the turn's $TMPDIR, as its environment holds it
 	turn     string
-	dir      string                // the wall's own folder (Wall.Dir), where its report is
+	box      *BuiltWall            // the turn's box, whose report it reads
 	expected func(path string) int // the harnesses' own refused writes (expectedMatch)
 
 	looked map[WallRefusal]bool // the report's entries a note already looked at
@@ -88,14 +88,14 @@ func (h *wallHints) clear(session, turn string) {
 	delete(h.m, turnKey{session, turn})
 }
 
-// dir is the wall's own folder of a live walled turn, "" for another.
-func (h *wallHints) dir(session, turn string) string {
+// box is the box of a live walled turn, nil for another.
+func (h *wallHints) box(session, turn string) *BuiltWall {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if w := h.m[turnKey{session, turn}]; w != nil {
-		return w.dir
+		return w.box
 	}
-	return ""
+	return nil
 }
 
 // WallNote is the note for the live walled turn of session whose agent just
@@ -106,16 +106,13 @@ func (h *wallHints) dir(session, turn string) string {
 // here. calls are the tool calls whose results hold the refusal: the note
 // names them.
 func (e *Engine) WallNote(session, turn string, calls []replay.RefusedCall) string {
-	dir := e.wallHints.dir(session, turn)
-	if dir == "" {
+	box := e.wallHints.box(session, turn)
+	if box == nil {
 		return ""
 	}
 	// The report is read outside the lock: it is a file the launcher may be
 	// appending to.
-	var report []WallRefusal
-	if e.cfg.WallRefused != nil {
-		report, _ = e.cfg.WallRefused(dir)
-	}
+	report, _ := box.refused()
 	e.wallHints.mu.Lock()
 	defer e.wallHints.mu.Unlock()
 	w := e.wallHints.m[turnKey{session, turn}]
@@ -234,10 +231,10 @@ func refusedAction(op string) string {
 
 // newWallHint is turn's hint: writable is the wall's allow-list, each path as
 // the wall put it in (wall.Spec.Writable); tmp the turn's $TMPDIR as its
-// environment holds it; dir the wall's own folder; expected the harnesses'
+// environment holds it; box its box; expected the harnesses'
 // own refused writes, which a note never names.
-func newWallHint(writable []string, tmp, turn, dir string, expected func(string) int) *wallHint {
-	return &wallHint{writable: writable, tmp: tmp, turn: turn, dir: dir, expected: expected}
+func newWallHint(writable []string, tmp, turn string, box *BuiltWall, expected func(string) int) *wallHint {
+	return &wallHint{writable: writable, tmp: tmp, turn: turn, box: box, expected: expected}
 }
 
 // generalHint is the note for a refusal the wall's report does not hold: every

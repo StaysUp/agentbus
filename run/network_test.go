@@ -36,7 +36,7 @@ func TestHarnessRefusesTurn(t *testing.T) {
 		Wire: func(agent, baseURL string, _ Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", "exit 0"}}, nil
 		},
-		Wall: func(w Wall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) }})
+		Wall: stubBox(func(w stubWall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) })})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestHarnessUnkeptSettingRecorded(t *testing.T) {
 			},
 			// agy runs in a home of the session's in a wall.
 			Homes: t.TempDir(),
-			Wall:  func(w Wall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) }})
+			Wall:  stubBox(func(w stubWall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) })})
 		if err != nil {
 			t.Fatal(err)
 		}

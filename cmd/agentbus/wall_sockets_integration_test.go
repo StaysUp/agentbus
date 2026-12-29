@@ -3,7 +3,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -20,12 +19,14 @@ import (
 // wall.no_sockets). A runner whose probe did not builds the open shape and
 // lists nothing. The probe itself is package wall's.
 func TestRunnerWallsWithSocketsClosed(t *testing.T) {
-	// Not parallel: it swaps probeWall, which every runner in this process calls.
-	was := probeWall
-	t.Cleanup(func() { probeWall = was })
+	// Not parallel: it swaps newBox, which every runner in this process calls.
+	was := newBox
+	t.Cleanup(func() { newBox = was })
 	for _, closed := range []bool{true, false} {
-		probeWall = func(context.Context, func(string) (string, error), []string) wall.Result {
-			return wall.Result{Version: wall.Version, Levels: wall.Levels, NoSockets: closed}
+		newBox = func(look func(string) (string, error)) wall.Adapter {
+			b := was(look).(standInBox)
+			b.noSockets = closed
+			return b
 		}
 		home := t.TempDir()
 		log := filepath.Join(t.TempDir(), "walls.jsonl")

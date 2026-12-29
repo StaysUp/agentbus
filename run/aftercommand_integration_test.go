@@ -16,7 +16,7 @@ import (
 // the folder.
 func TestFirstAgentTurnAfterACommand(t *testing.T) {
 	const ws, session = "ws_00000000000000aa", "s0000001"
-	var walls []Wall
+	var walls []stubWall
 	e, _ := toolsEngine(t, t.TempDir(), &walls)
 	e.cfg.ReplayBase = func(string, string) (ReplayPlan, error) { return ReplayPlan{}, nil }
 	code := 0

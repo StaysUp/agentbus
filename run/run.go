@@ -230,10 +230,11 @@ type Config struct {
 	// memory killer has stopped so far, and whether that can be read (oom.go).
 	// Nil reads memory.events (memoryKills); tests hand in counts.
 	MemoryKills func() (int64, bool)
-	// Wall builds the wall every Copy turn runs in (package wall, which the
-	// command wires in: run imports nothing of it, so control never does).
-	// Nil, or an error, refuses every Copy turn: it never runs without it.
-	Wall func(w Wall, argv []string) (args []string, settings string, err error)
+	// Wall builds one turn's box, with env the turn's own environment and argv
+	// its harness (package wall's Adapter, which the command wires in: run
+	// imports nothing of it, so control never does). Nil, or an error, refuses
+	// every turn in the box: it never runs without it.
+	Wall func(w Wall, env, argv []string) (*BuiltWall, error)
 	// WallFolders are AgentBus's own folders a walled turn is kept out of:
 	// own, the copies folder, which it reads only its own folders of (its
 	// copy, temp, cache and home are there; wall.Spec.Own); data, AgentBus's
@@ -242,16 +243,6 @@ type Config struct {
 	// allow-list (wall.Spec.Writable), so no list of the person's folders is
 	// read: they are refused because they are on no list, wherever they are.
 	WallFolders func() (own, data []string)
-	// WallWritable is the allow-list of the wall w would be (wall.Spec.Writable),
-	// read once when a walled turn's wall is built: the turn's hint names it
-	// (wallhint.go). Nil, or an error, leaves the turn with no hint.
-	WallWritable func(w Wall) ([]string, error)
-	// WallRefused reads the writes the wall in dir (Wall.Dir) refused: once
-	// the turn's command has ended, for the record, and while it runs, for
-	// the turn's hint (wallhint.go). Each once, a name with a random part
-	// counted once, and whether the wall marked them incomplete, so some may
-	// be missing (wall.Refusals). Nil reads none.
-	WallRefused func(dir string) (refused []WallRefusal, incomplete bool)
 	// WallFiles is the folder each Copy turn's wall files (the launcher and
 	// its settings) are made in: in the data folder, which WallFolders names, so
 	// no turn's processes write another turn's wall before it starts (found
@@ -279,9 +270,6 @@ type Config struct {
 	// wall hides whole, because the files hold the turn's token or its
 	// stand-in. New makes it. Empty: such a turn does not start.
 	ToolsFiles string
-	// WallEnv is the environment a walled turn's command line starts with,
-	// made from the turn's own (wall.Environ). Nil leaves it as it is.
-	WallEnv func([]string) []string
 	// WallPath are the machine's folders a walled turn's PATH holds just
 	// ahead of /usr/bin (wall.MachinePath, wallPath): on macOS the developer
 	// tools' programs, so no xcrun shim runs in the wall. Nil leaves PATH as
@@ -464,16 +452,16 @@ type Request struct {
 	// BoxedScratch, for a turn in a boxed scratch (queue.Spec.ScratchBoxed),
 	// is the runner's folder of scratches, which Folder is one of; empty for
 	// every other turn. Git works there as in any folder: its wall keeps no
-	// guard of git's names in the scratch (Wall.Lift). The wall starts in its
+	// guard of git's names in the scratch (Wall.OwnSpace). The wall starts in its
 	// own folder, and its starter changes into Folder. A Folder that is not
 	// plain under it (a link on the way) gets no wall, and the turn does not
 	// start.
 	BoxedScratch string
-	// WallNoSockets is the shape of a walled turn's wall: Unix sockets closed
-	// (wall.Result.NoSockets). The runner takes it from the one reading of
-	// its wall probe that allowed the turn, and the engine hands it to what
-	// builds the wall (Wall.NoSockets); nothing reads the probe again.
-	WallNoSockets bool
+	// WallTested is the configuration a boxed turn's wall is built in: the one
+	// reading of the runner's wall probe that allowed the turn. The engine
+	// hands it to what builds the wall (Wall.Tested); nothing reads the probe
+	// again.
+	WallTested WallTested
 	// Cache is a walled turn's agent's cache folder on the runner
 	// (owndirs.AgentCacheDir), made at the turn's start if it is not there.
 	// Its tools' cache variables point there (cacheEnv). Every walled turn of
@@ -690,7 +678,7 @@ func (e *Engine) Start(req Request) (*Turn, error) {
 			return nil, readFailed(err)
 		}
 	}
-	return e.start(turn{harness: req.Harness, folder: req.Folder, continuity: continuity, context: context, folderRef: req.FolderRef, workspace: req.Workspace, walled: req.Boxed, boxedScratch: req.BoxedScratch, scratch: req.Scratch, wallNoSockets: req.WallNoSockets, cache: req.Cache, session: id, id: req.Turn,
+	return e.start(turn{harness: req.Harness, folder: req.Folder, continuity: continuity, context: context, folderRef: req.FolderRef, workspace: req.Workspace, walled: req.Boxed, boxedScratch: req.BoxedScratch, scratch: req.Scratch, wallTested: req.WallTested, cache: req.Cache, session: id, id: req.Turn,
 		model: model, prompt: req.Prompt, key: req.IdempotencyKey,
 		agentID: req.AgentID, agentName: req.AgentName, agentDescription: req.AgentDescription, install: req.Install, agentHome: req.AgentHome, access: req.Access, keyEnv: req.KeyEnv, origin: req.Origin, note: req.Note, root: req.Root, depth: req.Depth,
 		token: req.Token, apiURL: req.APIURL, standIn: req.StandIn, ownLogin: req.OwnLogin, signin: req.Signin, recorded: req.Recorded, toolNames: req.ToolNames,
@@ -938,7 +926,7 @@ func (e *Engine) next(req Request) (*Turn, error) {
 		return fail(refuse(http.StatusBadRequest, "folder is not this session's folder "+strconv.Quote(c.Folder)+
 			"; leave folder out to use the session's"))
 	}
-	t := turn{next: true, harness: agent, folder: c.Folder, folderRef: c.FolderRef, workspace: req.Workspace, walled: req.Boxed, boxedScratch: req.BoxedScratch, scratch: req.Scratch, wallNoSockets: req.WallNoSockets, cache: req.Cache, session: session, id: req.Turn, resumeID: c.ResumeID, replayFrom: from,
+	t := turn{next: true, harness: agent, folder: c.Folder, folderRef: c.FolderRef, workspace: req.Workspace, walled: req.Boxed, boxedScratch: req.BoxedScratch, scratch: req.Scratch, wallTested: req.WallTested, cache: req.Cache, session: session, id: req.Turn, resumeID: c.ResumeID, replayFrom: from,
 		recoveredFrom: recovered, recoveredWhy: recoveredWhy, continuity: continuity, model: model,
 		prompt: req.Prompt, context: context, key: req.IdempotencyKey,
 		agentID: agentID, agentName: req.AgentName, agentDescription: req.AgentDescription, install: req.Install, agentHome: req.AgentHome, access: access, keyEnv: keyEnv, origin: req.Origin, note: req.Note, root: req.Root, depth: req.Depth,
@@ -1057,19 +1045,19 @@ type turn struct {
 	settings                 *settings.RunnerSettings // the settings control took for the turn (Request.Settings)
 	rulesErr                 *settings.Error          // or why it has none
 	harness, folder, session string
-	workspace                string // the workspace the turn runs in; stored on turn.started
-	scratch                  string // the session whose scratch the folder is (Request.Scratch)
-	walled                   bool   // every process of it runs in a wall (Config.Wall, Request.Boxed)
-	boxedScratch             string // the folder of scratches, for a turn in a boxed scratch (Request.BoxedScratch)
-	wallNoSockets            bool   // its wall closes Unix sockets (Request.WallNoSockets)
-	cache                    string // its agent's cache folder (Request.Cache)
-	folderRef                string // the person's folder, by its reference
-	id                       string // the turn id
-	resumeID                 string // a next turn by resume: the conversation it continues; empty for a first
-	replayFrom               string // a next turn by replay: the earlier turn whose history the gateway replays
-	recoveredFrom            string // a next turn by replay after a turn that did not finish: that turn
-	recoveredWhy             string // and how it ended
-	continuity               string // a next turn: ByReplay or ByResume; empty for a first
+	workspace                string     // the workspace the turn runs in; stored on turn.started
+	scratch                  string     // the session whose scratch the folder is (Request.Scratch)
+	walled                   bool       // every process of it runs in a wall (Config.Wall, Request.Boxed)
+	boxedScratch             string     // the folder of scratches, for a turn in a boxed scratch (Request.BoxedScratch)
+	wallTested               WallTested // the configuration its wall is built in (Request.WallTested)
+	cache                    string     // its agent's cache folder (Request.Cache)
+	folderRef                string     // the person's folder, by its reference
+	id                       string     // the turn id
+	resumeID                 string     // a next turn by resume: the conversation it continues; empty for a first
+	replayFrom               string     // a next turn by replay: the earlier turn whose history the gateway replays
+	recoveredFrom            string     // a next turn by replay after a turn that did not finish: that turn
+	recoveredWhy             string     // and how it ended
+	continuity               string     // a next turn: ByReplay or ByResume; empty for a first
 	model                    string
 	prompt                   string
 	context                  string      // put before prompt: the earlier turns as text (ByTranscript)
@@ -1515,8 +1503,8 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		for _, rel := range makeState(harness.StateMade(hostEnv), state) {
 			e.cfg.Logf("run.state_made session=%s turn=%s path=%q", t.session, t.id, rel)
 		}
-		walled = &Wall{Level: WallCopy, Folder: t.folder, Keep: keep, Own: own, Data: data, Hide: hide, NoSockets: t.wallNoSockets,
-			State: state, Home: envValue(cmd.Env, "HOME"), Lift: t.boxedScratch}
+		walled = &Wall{Level: WallCopy, Folder: t.folder, Keep: keep, Own: own, Data: data, Hide: hide, Tested: t.wallTested,
+			State: state, Files: e.cfg.WallFiles, OwnSpace: t.boxedScratch}
 		// In the wall the harness's own sandbox and its permission checks are
 		// off (harness.Turn.InWall): the wall is the limit.
 		spec.InWall = true
@@ -1608,50 +1596,37 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	cmd.Dir = t.folder
 	// The harness starts inside the wall: the launcher runs it there, in the
 	// copy, where the box guards git's names (.git/hooks, .git/config). In a
-	// boxed scratch (Wall.Lift) the launcher starts in the wall's own folder,
+	// boxed scratch (Wall.OwnSpace) the launcher starts in the wall's own folder,
 	// so git works in the scratch as in any folder, and the wall's
 	// starter changes into the scratch.
 	// A turn with no wall says so: its level is direct, so the record tells
 	// it from one stored before levels were recorded.
 	wallRec := &event.Wall{Level: WallDirect}
-	var wallDir string
+	var box *BuiltWall
 	if walled != nil {
-		// srt points TMPDIR at CLAUDE_CODE_TMPDIR, which tempVars set to the
-		// turn's own temp folder, so its /tmp/claude is never used.
-		if wallDir, err = os.MkdirTemp(e.cfg.WallFiles, "wall-"); err != nil {
-			return nil, refuse(http.StatusInternalServerError, noWall)
-		}
-		defer func() {
-			if !started {
-				_ = os.RemoveAll(wallDir)
-			}
-		}()
-		walled.Dir = filepath.Join(wallDir, "wall")
-		args, sum, err := e.cfg.Wall(*walled, cmd.Args)
-		if err != nil {
+		// Its own temp folder is where tempVars point every temp variable, so
+		// the wall's shared one is never used.
+		if box, err = e.cfg.Wall(*walled, cmd.Env, cmd.Args); err != nil {
 			// Its words are fixed (package wall), never Go's own.
 			e.cfg.Logf("run.refused agent=%s reason=wall", t.harness)
 			return nil, refuse(http.StatusServiceUnavailable, noWall+": "+err.Error())
 		}
+		defer func() {
+			if !started {
+				box.close()
+			}
+		}()
 		// What the turn may use instead of what its wall refuses, from the
 		// list that wall enforces and the wall's own report of what it
 		// refused, for its runner to give it once its agent read a refusal
-		// (wallhint.go). Read before WallEnv, which gives TMPDIR to the
-		// wall's own Node.js and holds the turn's for its command.
-		if e.cfg.WallWritable != nil {
-			if list, err := e.cfg.WallWritable(*walled); err == nil {
-				e.wallHints.set(t.session, t.id, newWallHint(list, envValue(cmd.Env, "TMPDIR"), t.id, walled.Dir, expectedMatch(expected)))
-			}
+		// (wallhint.go). Read before the box's environment takes the turn's
+		// place, which holds the turn's TMPDIR for its command.
+		if box.Writable != nil {
+			e.wallHints.set(t.session, t.id, newWallHint(box.Writable, envValue(cmd.Env, "TMPDIR"), t.id, box, expectedMatch(expected)))
 		}
-		if e.cfg.WallEnv != nil {
-			cmd.Env = e.cfg.WallEnv(cmd.Env)
-		}
-		cmd.Path, cmd.Args, cmd.Err = args[0], args, nil
-		if walled.Lift != "" {
-			cmd.Dir = walled.Dir
-		}
+		cmd.Path, cmd.Args, cmd.Env, cmd.Dir, cmd.Err = box.Args[0], box.Args, box.Env, box.Dir, nil
 		// No path goes on the record: it reaches control (event.Wall).
-		wallRec = &event.Wall{Level: walled.Level, Engine: WallEngine, Settings: sum}
+		wallRec = &event.Wall{Level: walled.Level, Engine: box.Engine, Settings: box.Settings}
 	}
 	// PWD names the folder the child starts in, as a shell sets it: the one
 	// it would inherit is the service's own. opencode run takes its project
@@ -1949,8 +1924,8 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		}
 		// The writes its wall refused, before its end, so the record has
 		// them with the turn.
-		if walled != nil {
-			e.recordRefused(t, walled.Dir, ended, expected)
+		if box != nil {
+			e.recordRefused(t, box, ended, expected)
 		}
 		if _, _, err := e.cfg.Store.Append(event.Event{ID: newEventID(), Kind: event.RunEnded,
 			Time: ended.UTC(), Session: t.session, Turn: t.id, Hold: holdID, ExitCode: &code, ResumeID: resumeOf(ids.ID(), stateGoes || savesNone),
@@ -1964,8 +1939,8 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		// removing them sooner held the token live meanwhile, the local one
 		// and control's, which control refuses from the run.ended on
 		// (review P2, 2026-12-04).
-		if wallDir != "" {
-			_ = os.RemoveAll(wallDir)
+		if box != nil {
+			box.close()
 		}
 		if toolsDir.name != "" {
 			toolsDir.remove()
@@ -2081,25 +2056,71 @@ func turnSpec(hint, resumeID, model string, w Writes, prompt string) harness.Tur
 	return harness.Turn{Hint: hint, ResumeID: resumeID, Model: model, Writes: w, Prompt: prompt}
 }
 
-// Wall is the wall of one walled turn, as Config.Wall builds it: Dir is a
-// new folder of the turn's own for its settings, which the wall does not let
-// it write; Folder is the copy, where the command starts; Keep the turn's
-// own folders besides it (its temp, its cache, the session's home when it
-// runs in one); State each agent CLI's state paths in the person's home
-// (harness.State, from the runner's environment); Home the HOME the wall's Node.js reads; Own AgentBus's
-// folders no process reads but for Folder, Keep and Read in them (the API
-// client's folder); Data AgentBus's folders no process reads or writes (the
-// runner's state folder, and on a laptop control's data folder); Hide the files no process reads; NoSockets the shape, as the
-// runner's probe found it must be when it allowed the turn
-// (Request.WallNoSockets). What it writes is Folder, Keep and State, and
-// nothing else (wall.Spec.Writable). Lift, for a turn in a boxed scratch, is
-// the folder of scratches Folder is plain under (Request.BoxedScratch): the
-// command line then starts in Dir (wall.Spec.Lift).
+// Wall is what the box of one turn is built from (Config.Wall): Tested the
+// configuration the runner's probe found to hold when it allowed the turn
+// (Request.WallTested); Files the folder the box makes its own files in
+// (Config.WallFiles), which it does not let the turn write; Folder where the
+// turn works and its command starts; Keep the turn's own folders besides it
+// (its temp, its cache, the session's home when it runs in one); State each
+// agent CLI's state paths in the person's home (harness.State, from the
+// runner's environment); Own AgentBus's folders no process reads but for
+// Folder, Keep and Read in them (the API client's folder); Data AgentBus's
+// folders no process reads or writes (the runner's state folder, and on a
+// laptop control's data folder); Hide the files no process reads. What it
+// writes is Folder, Keep and State, and nothing else (wall.Spec.Writable).
+// OwnSpace, for a turn in a boxed scratch, is the folder of scratches Folder
+// is plain under (Request.BoxedScratch, wall.Spec.OwnSpace).
 type Wall struct {
-	Level, Dir, Folder, Home, Lift string
+	Level, Files, Folder, OwnSpace string
 	Keep, Own, Data, Read, Hide    []string
 	State                          []harness.StatePath
-	NoSockets                      bool
+	Tested                         WallTested
+}
+
+// WallTested is one reading of a runner's wall probe, as it goes with the
+// turn it allowed to what builds its wall (wall.Result, which run cannot
+// import).
+type WallTested struct {
+	Engine, Version string
+	Levels          []string
+	NoSockets       bool
+}
+
+// BuiltWall is one turn's box as it was built (wall.Handle, which run cannot
+// import): what starts the turn's command in it, and what the turn's end
+// reads and closes. It is the turn's own.
+type BuiltWall struct {
+	// Args, Env and Dir are the command line, its environment and the folder
+	// it starts in.
+	Args, Env []string
+	Dir       string
+	// Engine names what built it, and Settings is the hash of the settings
+	// it was given: both for the record.
+	Engine, Settings string
+	// Writable is what it lets the turn write (wall.Spec.Writable), which the
+	// turn's hint names (wallhint.go). Nil leaves the turn with no hint.
+	Writable []string
+	// Refused reads the writes it refused: once the turn's command has ended,
+	// for the record, and while it runs, for the turn's hint. Each once, a
+	// name with a random part counted once, and whether some may be missing.
+	// Nil reads none.
+	Refused func() (refused []WallRefusal, incomplete bool)
+	// Close removes its files, once the turn has ended or did not start. Nil
+	// has none.
+	Close func()
+}
+
+func (b *BuiltWall) refused() ([]WallRefusal, bool) {
+	if b.Refused == nil {
+		return nil, false
+	}
+	return b.Refused()
+}
+
+func (b *BuiltWall) close() {
+	if b.Close != nil {
+		b.Close()
+	}
 }
 
 // wallPath is path with the machine's folders (Config.WallPath) just ahead
@@ -2152,9 +2173,6 @@ const (
 	WallCopy   = "copy"
 	WallDirect = "direct"
 )
-
-// WallEngine names what builds the wall, for the record.
-const WallEngine = "srt"
 
 // WallScratchLine is the fixed line of every walled turn's instructions.
 // macOS mktemp with no template, or with -t, writes the system's own temp
@@ -2789,14 +2807,10 @@ func (f toolsFolder) write(files map[string][]byte) error {
 }
 
 // recordRefused records what turn t was refused, once its command ended: the
-// writes the wall in dir refused (Config.WallRefused) and the calls whose
-// results hold the system's refusal words (recordRefusals).
-func (e *Engine) recordRefused(t turn, dir string, at time.Time, expected []harness.ExpectedPath) {
-	var refused []WallRefusal
-	var incomplete bool
-	if e.cfg.WallRefused != nil {
-		refused, incomplete = e.cfg.WallRefused(dir)
-	}
+// writes its box refused (BuiltWall.Refused) and the calls whose results hold
+// the system's refusal words (recordRefusals).
+func (e *Engine) recordRefused(t turn, box *BuiltWall, at time.Time, expected []harness.ExpectedPath) {
+	refused, incomplete := box.refused()
 	_ = e.recordRefusals(t.session, t.id, refused, incomplete, at, expected) // logged there
 }
 

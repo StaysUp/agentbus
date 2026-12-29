@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -63,7 +64,70 @@ const probeTime = 30 * time.Second
 
 var versionShape = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]{1,32})?$`)
 
-// Probe checks that srt holds a wall here, not only that it is installed: it
+// srt is the adapter: look finds its programs on PATH.
+type srt struct {
+	look func(string) (string, error)
+}
+
+// New is this build's adapter. look finds a program on PATH, for an adapter
+// whose tools did not come with the binary (Find).
+func New(look func(string) (string, error)) Adapter { return srt{look: look} }
+
+// Probe is Adapter's (probe).
+func (a srt) Probe(ctx context.Context, env []string) Result {
+	r := probe(ctx, a.look, env)
+	r.Engine = Engine
+	return r
+}
+
+// Wrap is Adapter's. srt and its tools are found again for each turn, so an
+// install that moved them since the probe is used as it is now; the shape of
+// the wall is the tested one.
+func (a srt) Wrap(tested Result, s Spec, env, argv []string) (Handle, error) {
+	if tested.Engine != Engine || tested.Problem != "" || !slices.ContainsFunc(tested.Levels, Builds) {
+		return nil, ErrUntested
+	}
+	if s.Network != NetworkOpen {
+		return nil, ErrLimit
+	}
+	w, err := Find(a.look)
+	if err != nil {
+		return nil, Problem(err.Error()) // Find's errors are fixed words
+	}
+	w.NoSockets = tested.NoSockets
+	for _, kv := range env {
+		if home, ok := strings.CutPrefix(kv, "HOME="); ok {
+			w.Home = home
+		}
+	}
+	files, err := os.MkdirTemp(s.Files, "wall-")
+	if err != nil {
+		return nil, ErrFiles
+	}
+	h := &srtHandle{files: files, own: filepath.Join(files, "wall"), env: Environ(env), dir: s.Dir}
+	if h.args, h.settings, err = w.Command(h.own, s, argv); err != nil {
+		_ = h.Close()
+		return nil, err
+	}
+	if s.OwnSpace != "" {
+		h.dir = h.own
+	}
+	return h, nil
+}
+
+// srtHandle is one turn's wall: files is its folder, and own, in it, the one
+// Command wrote.
+type srtHandle struct {
+	files, own, dir, settings string
+	args, env                 []string
+}
+
+func (h *srtHandle) Command() (args, env []string, dir string) { return h.args, h.env, h.dir }
+func (h *srtHandle) Settings() string                          { return h.settings }
+func (h *srtHandle) Refusals() ([]Refusal, bool)               { return Refusals(h.own) }
+func (h *srtHandle) Close() error                              { return os.RemoveAll(h.files) }
+
+// probe checks that srt holds a wall here, not only that it is installed: it
 // runs a shell in a wall built the way a turn's is (the launcher, srt's
 // library, an allow-list and no network filter), and the shell writes in one
 // folder and in a folder the wall denies. The probe passes when the first
@@ -79,13 +143,13 @@ var versionShape = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]
 // that srt 0.0.83 leaves its helper out and only warns when bubblewrap
 // cannot stand in (found in review 2026-11-29, t_396c77e058feb187). So where
 // the wall as built lets a namespace be made, the probe builds it once more
-// with Unix sockets closed (Spec.NoSockets), which brings the helper back:
+// with Unix sockets closed (Wall.NoSockets), which brings the helper back:
 // if that one holds, this runner walls its turns that way (Result.NoSockets);
 // if neither holds, it builds no wall (Loose).
 //
 // With the tools bundle beside the binary (tools.go), srt, node and Linux's
 // tools are the bundle's, and nothing is looked for on PATH.
-func Probe(ctx context.Context, look func(string) (string, error), env []string) Result {
+func probe(ctx context.Context, look func(string) (string, error), env []string) Result {
 	b, there, err := bundled()
 	if err != nil {
 		return Result{Problem: err.Error()}
@@ -184,7 +248,8 @@ func (w Wall) holds(ctx context.Context, dir string, noSockets bool, env []strin
 		tried, made = filepath.Join(in, "tried"), filepath.Join(in, "made")
 	}
 	// outside is on no list, so the allow-list refuses it.
-	args, _, err := w.Command(filepath.Join(dir, "wall"), Spec{Level: Copy, Dir: in, NoSockets: noSockets},
+	w.NoSockets = noSockets
+	args, _, err := w.Command(filepath.Join(dir, "wall"), Spec{Dir: in},
 		[]string{"/bin/sh", "-c", probeScript, "sh", held, leaked, tried, made, finished})
 	if err != nil {
 		return w.noStart()
@@ -302,6 +367,14 @@ type Wall struct {
 	// folder of bundles it is in (Command): what one turn wrote there would
 	// run outside the next turn's wall, or under another build's.
 	Root string
+	// Home is the HOME the wall's own Node.js reads. srt makes two folders
+	// under it writable on its own (~/.npm/_logs, ~/.claude/debug); the wall
+	// refuses them again (srtOwnWrites).
+	Home string
+	// NoSockets closes Unix sockets in the wall (Docker, ssh-agent): the
+	// shape a runner builds where the open one lets a command make a user
+	// namespace (probe, Result.NoSockets).
+	NoSockets bool
 	// cli is the bundle's srt CLI, which the probe asks its version.
 	cli string
 }
@@ -383,13 +456,6 @@ func findTools(look func(string) (string, error)) (Tools, error) {
 	return t, nil
 }
 
-// Refused is what the wall refuses inside what it would allow: the paths
-// srt makes writable on its own (srtOwnWrites), whatever the turn's own
-// lists hold.
-func (s Spec) Refused() []string {
-	return srtOwnWrites(s.Home)
-}
-
 // srtOwnWrites are the paths srt 0.0.83 makes writable by itself
 // (getDefaultWritePaths): its temp folder /tmp/claude, which is the shared
 // /tmp by another name, and two folders in home, ~/.npm/_logs and
@@ -404,16 +470,16 @@ func srtOwnWrites(home string) []string {
 	return out
 }
 
-// Settings are the srt settings of s, for srt's library (not its CLI, which
-// requires the domain lists). Copy: writes only to Writable, with Refused
-// refused inside it; reads anywhere but Hidden, with Opened read again
+// Settings are the srt settings of a turn's Spec s, for srt's library (not its CLI, which
+// requires the domain lists). Copy: writes only to Writable, with srt's
+// own writes refused inside it; reads anywhere but Hidden, with Opened read again
 // inside it; no network filter (no
 // allowedDomains, so srt sets no network rule and starts no proxy for the
 // command); every Unix socket open. With NoSockets the one key
 // allowAllUnixSockets is left out, and nothing else changes: on Linux srt
 // then starts the command through its seccomp helper, which refuses Unix
 // sockets and user namespaces alike.
-func (s Spec) Settings() (map[string]any, error) {
+func (w Wall) Settings(s Spec) (map[string]any, error) {
 	allow, err := s.Writable()
 	if err != nil {
 		return nil, err
@@ -445,7 +511,7 @@ func (s Spec) Settings() (map[string]any, error) {
 		// and curl carry their own CA lists. Linux ignores it.
 		"allowMachLookup": []string{"com.apple.trustd.agent"},
 	}
-	if !s.NoSockets {
+	if !w.NoSockets {
 		network["allowAllUnixSockets"] = true
 	}
 	set := map[string]any{
@@ -454,11 +520,11 @@ func (s Spec) Settings() (map[string]any, error) {
 			"denyRead":   hide,
 			"allowRead":  opened,
 			"allowWrite": allow,
-			"denyWrite":  s.Refused(),
+			"denyWrite":  srtOwnWrites(w.Home),
 		},
 		"allowPty": true,
 	}
-	if t := s.Tools; t != nil {
+	if t := w.Tools; t != nil {
 		set["bwrapPath"] = t.Bwrap
 		set["socatPath"] = t.Socat
 		set["ripgrep"] = map[string]any{"command": t.Rg}
@@ -472,13 +538,10 @@ func (s Spec) Settings() (map[string]any, error) {
 // and the SHA-256 of the settings in hex. No process in the wall writes dir,
 // or the folder of the tools bundle its node and srt are from (Root): the
 // allow-list holds neither, and Check says so of the bytes srt is handed.
-// Start the command in s.Dir; with s.Lift, in dir, and the starter changes
+// Start the command in s.Dir; with s.OwnSpace, in dir, and the starter changes
 // into s.Dir (InArg, Start). The caller removes dir when the command has ended; on
 // macOS the launcher leaves the wall's refused writes in it (Refusals).
 func (w Wall) Command(dir string, s Spec, argv []string) ([]string, string, error) {
-	if !Builds(s.Level) {
-		return nil, "", errors.New("wall: this build cannot build a " + s.Level + " wall")
-	}
 	if len(argv) == 0 || s.Dir == "" {
 		return nil, "", errors.New("wall: no command or no folder")
 	}
@@ -487,7 +550,7 @@ func (w Wall) Command(dir string, s Spec, argv []string) ([]string, string, erro
 		return nil, "", ErrFiles
 	}
 	// No wall, and so no command, for a scratch a link leads elsewhere.
-	if s.Lift != "" && !liftable(s.Lift, s.Dir) {
+	if s.OwnSpace != "" && !liftable(s.OwnSpace, s.Dir) {
 		return nil, "", ErrScratchPath
 	}
 	if err := os.Mkdir(dir, 0o700); err != nil {
@@ -498,8 +561,7 @@ func (w Wall) Command(dir string, s Spec, argv []string) ([]string, string, erro
 		// The folder of bundles, whole: this build's and any other's.
 		whole = append(whole, filepath.Dir(w.Root))
 	}
-	s.Tools = w.Tools
-	set, err := s.Settings()
+	set, err := w.Settings(s)
 	if err != nil {
 		return nil, "", err
 	}
@@ -508,12 +570,12 @@ func (w Wall) Command(dir string, s Spec, argv []string) ([]string, string, erro
 		return nil, "", ErrFiles
 	}
 	// The one check of the result, on the bytes srt is handed (Check).
-	if err := Check(b, Protected{Whole: whole, Ours: s.Own, Data: s.Data, Turn: append([]string{s.Dir}, s.Keep...), Read: s.Read, State: s.State, Home: s.Home}); err != nil {
+	if err := Check(b, Protected{Whole: whole, Ours: s.Own, Data: s.Data, Turn: append([]string{s.Dir}, s.Keep...), Read: s.Read, State: s.State, Home: w.Home}); err != nil {
 		return nil, "", err
 	}
 	// And of the two shapes, the one this wall was asked for: a runner whose
 	// walls close Unix sockets never hands srt the open one.
-	if _, _, _, _, sockets, _, err := exact(b); err != nil || sockets == s.NoSockets {
+	if _, _, _, _, sockets, _, err := exact(b); err != nil || sockets == w.NoSockets {
 		return nil, "", ErrUnprotected
 	}
 	launch, settings := filepath.Join(dir, "launch.mjs"), filepath.Join(dir, "settings.json")
@@ -525,7 +587,7 @@ func (w Wall) Command(dir string, s Spec, argv []string) ([]string, string, erro
 	}
 	sum := sha256.Sum256(b)
 	line := []string{w.Node, launch, w.Lib, settings, self}
-	if s.Lift != "" {
+	if s.OwnSpace != "" {
 		line = append(line, InArg, s.Dir)
 	}
 	return append(append(line, "--"), argv...), hex.EncodeToString(sum[:]), nil

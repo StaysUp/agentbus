@@ -32,6 +32,7 @@ import (
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/proctag"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/wall"
 )
 
@@ -74,7 +75,7 @@ func (r *Runner) caps(harnesses []harness.Report, walled *wall.Result) *queue.Ca
 		c.Finishing = &queue.Finishing{Turns: int(r.turns.Load())}
 	}
 	if walled != nil {
-		c.Wall = &queue.WallReport{Engine: wall.Engine, Version: walled.Version, Levels: walled.Levels, Problem: walled.Problem, NoSockets: walled.NoSockets, InPlace: true}
+		c.Wall = &queue.WallReport{Engine: walled.Engine, Version: walled.Version, Levels: walled.Levels, Problem: walled.Problem, NoSockets: walled.NoSockets, InPlace: true}
 	}
 	if f := r.cfg.Folders; f != nil {
 		// This machine, and the folders the runner holds on it.
@@ -478,26 +479,26 @@ func (r *Runner) beat(ctx context.Context) (ok bool, status int) {
 
 // wallReading is one reading of this runner's last wall probe, for one turn
 // that must run in a wall of the level: refusal says why the runner cannot
-// run it, or "" when the probe lists the level, and noSockets is then the
-// shape the turn's wall is built in (wall.Result.NoSockets). The same
-// reading allows the turn and names the shape, and goes with the turn to
-// what builds its wall (run.Request.WallNoSockets): a second reading, taken
-// when the wall was built, could come from a later probe that failed and
-// name the open shape on a machine where only the closed one holds (found
-// in review 2026-11-29, t_f7f7177fbdaec80a).
-func (r *Runner) wallReading(level string) (refusal string, noSockets bool) {
+// run it, or "" when the probe lists the level, and tested is then the
+// configuration the turn's wall is built in. The same reading allows the turn
+// and names the configuration, and goes with the turn to what builds its wall
+// (run.Request.WallTested): a second reading, taken when the wall was built,
+// could come from a later probe that failed and name the open shape on a
+// machine where only the closed one holds (found in review 2026-11-29,
+// t_f7f7177fbdaec80a).
+func (r *Runner) wallReading(level string) (refusal string, tested run.WallTested) {
 	r.probeMu.Lock()
 	w := r.walled
 	r.probeMu.Unlock()
 	switch {
 	case w == nil:
-		return "this turn must run in a " + level + " wall, and this runner has not probed for one yet; it probes when it starts", false
+		return "this turn must run in a " + level + " wall, and this runner has not probed for one yet; it probes when it starts", tested
 	case w.Problem != "":
-		return "this turn must run in a " + level + " wall, and this runner cannot build one: " + w.Problem, false
+		return "this turn must run in a " + level + " wall, and this runner cannot build one: " + w.Problem, tested
 	case !slices.Contains(w.Levels, level):
-		return "this turn must run in a " + level + " wall, and this runner's build cannot put one around a turn: upgrade agentbus on this machine", false
+		return "this turn must run in a " + level + " wall, and this runner's build cannot put one around a turn: upgrade agentbus on this machine", tested
 	}
-	return "", w.NoSockets
+	return "", run.WallTested{Engine: w.Engine, Version: w.Version, Levels: w.Levels, NoSockets: w.NoSockets}
 }
 
 // folderPath is the path of the folder a job names: by reference, from this

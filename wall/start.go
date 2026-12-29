@@ -21,7 +21,7 @@ const StartArg = "wall-start"
 // InArg, first after StartArg, names the folder the command starts in: the
 // starter changes into it before it becomes the command (InArg, Start), as
 // "agentbus wall-start --in <folder> <command> [args...]". The runner names it,
-// for a boxed scratch, whose wall is started in its own folder (Spec.Lift).
+// for a boxed scratch, whose wall is started in its own folder (Spec.OwnSpace).
 // No command starts with it: a command line is a program's path.
 const InArg = "--in"
 

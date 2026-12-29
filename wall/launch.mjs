@@ -10,7 +10,7 @@
 // launcher was started in the wall's own folder, so srt anchors its guard of
 // git's names (.git/hooks, .git/config) there, where nothing is written, and
 // the starter changes into the folder before it becomes the command (package
-// wall, Spec.Lift). The launcher itself never changes folder: srt reads its
+// wall, Spec.OwnSpace). The launcher itself never changes folder: srt reads its
 // start folder as the process's own.
 //
 // Why not `srt --settings`: srt 0.0.83's CLI refuses a settings file without

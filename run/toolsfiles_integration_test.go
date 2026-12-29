@@ -20,7 +20,7 @@ func TestToolsFilesGoWhereNoOtherTurnReads(t *testing.T) {
 	t.Setenv("TMPDIR", tmp)
 	for _, copied := range []bool{false, true} {
 		d := t.TempDir()
-		var walls []Wall
+		var walls []stubWall
 		e, data := toolsEngine(t, d, &walls)
 		req := Request{Harness: "agy", Folder: realDir(t), Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL}
 		if copied {
@@ -58,7 +58,7 @@ func TestToolsFilesGoWhereNoOtherTurnReads(t *testing.T) {
 	}
 	// With no ToolsFiles, a Direct agy turn does not start.
 	d := t.TempDir()
-	var walls []Wall
+	var walls []stubWall
 	e, _ := toolsEngine(t, d, &walls)
 	e.cfg.ToolsFiles = ""
 	if _, err := e.Start(Request{Harness: "agy", Folder: realDir(t), Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL}); err == nil {

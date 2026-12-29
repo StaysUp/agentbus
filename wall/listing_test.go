@@ -59,7 +59,7 @@ func TestAStateFileThatChangesWhileAWallIsBuilt(t *testing.T) {
 			if linuxTools {
 				w.Tools = &Tools{Bwrap: "/usr/bin/bwrap", Socat: "/usr/bin/socat", Rg: "/usr/bin/rg"}
 			}
-			s := Spec{Level: Copy, Dir: filepath.Join(root, "copy"), State: []Rooted{{Root: codex, Rel: "logs_*.sqlite*"}}}
+			s := Spec{Dir: filepath.Join(root, "copy"), State: []Rooted{{Root: codex, Rel: "logs_*.sqlite*"}}}
 			args, _, err := w.Command(filepath.Join(root, "wall"), s, []string{"sh"})
 			if asked != 2 {
 				t.Fatalf("the machine's writes were asked for %d times, want 2: the change was not made between", asked)

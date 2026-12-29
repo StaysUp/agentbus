@@ -68,7 +68,7 @@ func TestWalledTurnBindsASocketInItsTemp(t *testing.T) {
 	t.Setenv("HOME", realDir(t))
 	folder := realDir(t)
 	e, st := wallEngineEnv(t, `"`+self+`" `+bindArg+` > bound 2>&1; echo "$TMPDIR" > tmpdir`,
-		func(w Wall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) }, nil,
+		stubBox(func(w stubWall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) }),
 		func(c *Config) { c.TurnTempRoot = shortTestRoot(t) })
 	turn, err := e.Start(Request{Harness: "claude", Folder: folder, Boxed: true, Prompt: "hi"})
 	if err != nil {
@@ -140,7 +140,7 @@ func TestEachWalledTurnHasItsOwnTemp(t *testing.T) {
 	t.Setenv("HOME", realDir(t))
 	release := filepath.Join(realDir(t), "release")
 	e, st := wallEngine(t, `echo "$TMPDIR" > "tmpdir-$$"; : > "$TMPDIR/mine"; while [ ! -f "`+release+`" ]; do sleep 0.05; done`,
-		func(w Wall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) })
+		func(w stubWall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) })
 	a, err := e.Start(Request{Harness: "claude", Folder: realDir(t), Boxed: true, Prompt: "one"})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
@@ -177,7 +177,7 @@ func TestEachWalledTurnHasItsOwnTemp(t *testing.T) {
 // is refused: no walled turn starts, and the runner's other turns do.
 func TestTurnTempsAtStart(t *testing.T) {
 	t.Setenv("HOME", realDir(t))
-	e, _ := wallEngine(t, `:`, func(w Wall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) })
+	e, _ := wallEngine(t, `:`, func(w stubWall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) })
 	cfg := e.cfg
 	cfg.TurnTempOwner = t.TempDir()
 	other := cfg
@@ -294,7 +294,7 @@ func TestTurnTempKeptWhileItsTurnRuns(t *testing.T) {
 // the folder picked since.
 func TestTurnRefusedWhenItsTempWentBeforeItsTools(t *testing.T) {
 	d := t.TempDir()
-	var walls []Wall
+	var walls []stubWall
 	e, _ := toolsEngine(t, d, &walls)
 	turnTempMade = func() {
 		_ = os.RemoveAll(e.cfg.TurnTempRoot)

@@ -15,7 +15,7 @@ import (
 )
 
 // A turn in a boxed scratch (Request.BoxedScratch) hands its wall the folder
-// of scratches (Wall.Lift), and its command line starts in the wall's own
+// of scratches (Wall.OwnSpace), and its command line starts in the wall's own
 // folder, never in the scratch, so git works there as in any folder.
 // Any other turn in the folder as it is starts in its folder, as always.
 func TestBoxedScratchStartsTheWallInItsOwnFolder(t *testing.T) {
@@ -26,8 +26,8 @@ func TestBoxedScratchStartsTheWallInItsOwnFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := realDir(t)
-	var walls []Wall
-	e, _ := wallEngine(t, `pwd -P > "`+out+`/at"`, func(w Wall, argv []string) ([]string, string, error) {
+	var walls []stubWall
+	e, _ := wallEngine(t, `pwd -P > "`+out+`/at"`, func(w stubWall, argv []string) ([]string, string, error) {
 		walls = append(walls, w)
 		return argv, "sum", os.Mkdir(w.Dir, 0o700)
 	})
@@ -42,7 +42,7 @@ func TestBoxedScratchStartsTheWallInItsOwnFolder(t *testing.T) {
 		}
 		<-turn.Done()
 		b, _ := os.ReadFile(filepath.Join(out, "at"))
-		if len(walls) != 1 || walls[0].Lift != c.lift || walls[0].Folder != scratch {
+		if len(walls) != 1 || walls[0].OwnSpace != c.lift || walls[0].Folder != scratch {
 			t.Fatalf("%s: walls %+v, want one round %s lifted by %q", c.name, walls, scratch, c.lift)
 		}
 		want := scratch
@@ -78,8 +78,8 @@ func TestBoxedScratchUnderALinkStartsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	mark := filepath.Join(realDir(t), "ran")
-	build, env := realSrt(t)
-	e, st := wallEngineEnv(t, `echo ran > "`+mark+`"`, build, env)
+	build := realSrt(t)
+	e, st := wallEngineEnv(t, `echo ran > "`+mark+`"`, build)
 	turn, err := e.Start(Request{Harness: "opencode", Folder: filepath.Join(linked, "s1"), Boxed: true, BoxedScratch: linked, Prompt: "hi"})
 	if err == nil {
 		<-turn.Done()
@@ -104,7 +104,7 @@ func TestPersonsCommandInABoxedScratchRealSrt(t *testing.T) {
 	if !walltest.Beside(t) {
 		return
 	}
-	if p := wall.Probe(context.Background(), exec.LookPath, os.Environ()); p.Problem != "" {
+	if p := wall.New(exec.LookPath).Probe(context.Background(), os.Environ()); p.Problem != "" {
 		if os.Getenv("AGENTBUS_WALL_REQUIRED") != "" {
 			t.Fatalf("srt cannot build a wall here: %s", p.Problem)
 		}
@@ -117,8 +117,8 @@ func TestPersonsCommandInABoxedScratchRealSrt(t *testing.T) {
 		t.Fatal(err)
 	}
 	outside := filepath.Join(realDir(t), "outside")
-	build, env := realSrt(t)
-	e, st := wallEngineEnv(t, "", build, env, func(c *Config) {
+	build := realSrt(t)
+	e, st := wallEngineEnv(t, "", build, func(c *Config) {
 		c.Wire = func(string, string, Access) (Launch, error) { return Launch{Path: "/bin/sh"}, nil }
 		own, data := c.WallFolders()
 		c.WallFolders = func() ([]string, []string) { return append(own, scratches), data }

@@ -137,7 +137,7 @@ func TestABundleThatCannotLoadSaysTheCLibrary(t *testing.T) {
 	if _, err := Find(lookNothing); err == nil || err.Error() != NoLibc {
 		t.Fatalf("Find: %v, want %q", err, NoLibc)
 	}
-	if r := Probe(context.Background(), lookNothing, nil); r.Problem != NoLibc || len(r.Levels) != 0 {
+	if r := New(lookNothing).Probe(context.Background(), nil); r.Problem != NoLibc || len(r.Levels) != 0 {
 		t.Fatalf("Probe: %+v, want %q", r, NoLibc)
 	}
 }
@@ -189,7 +189,7 @@ func TestABundleNotLockedIsRefused(t *testing.T) {
 			if w, err := Find(look); err == nil || err.Error() != Mismatch {
 				t.Fatalf("Find: %+v %v, want %q", w, err, Mismatch)
 			}
-			if r := Probe(context.Background(), look, nil); r.Problem != Mismatch || len(r.Levels) != 0 {
+			if r := New(look).Probe(context.Background(), nil); r.Problem != Mismatch || len(r.Levels) != 0 {
 				t.Fatalf("Probe: %+v, want %q", r, Mismatch)
 			}
 		})
@@ -226,7 +226,7 @@ func TestCommandNeverAllowsTheBundle(t *testing.T) {
 	}
 	dir := realTemp(t)
 	mkdirs(t, dir, "copy")
-	args, _, err := w.Command(filepath.Join(dir, "wall"), Spec{Level: Copy, Dir: filepath.Join(dir, "copy")}, []string{"sh"})
+	args, _, err := w.Command(filepath.Join(dir, "wall"), Spec{Dir: filepath.Join(dir, "copy")}, []string{"sh"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +246,7 @@ func TestCommandNeverAllowsTheBundle(t *testing.T) {
 		t.Fatalf("allowWrite %v %v: the bundles' folder %s is writable", set.Filesystem.AllowWrite, err, filepath.Dir(root))
 	}
 	// A kept folder that is the bundles' folder refuses the wall.
-	if _, _, err := w.Command(filepath.Join(dir, "wall2"), Spec{Level: Copy, Dir: filepath.Join(dir, "copy"), Keep: []string{filepath.Dir(root)}}, []string{"sh"}); !errors.Is(err, ErrUnprotected) {
+	if _, _, err := w.Command(filepath.Join(dir, "wall2"), Spec{Dir: filepath.Join(dir, "copy"), Keep: []string{filepath.Dir(root)}}, []string{"sh"}); !errors.Is(err, ErrUnprotected) {
 		t.Fatalf("the bundles' folder kept: %v, want refused", err)
 	}
 }

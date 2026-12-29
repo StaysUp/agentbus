@@ -1173,7 +1173,7 @@ func start(c config) (*service, error) {
 			return own, append([]string{c.home}, c.hide...)
 		}
 		eng, err = engine.New(engine.Config{Store: st, History: engineHistory, RunnerName: runnerName, BaseURL: baseURL, UserHome: c.userHome, ReplayBase: replayBase, AgentName: agentName, Homes: homes, HomesMade: filepath.Join(c.home, homesMadeDir), AgentHomes: agentHomesIn(c.work), Personal: c.builtin != nil,
-			Wall: copyWall(c.lookPath), WallEnv: wall.Environ, WallPath: wall.MachinePath(), WallFolders: wallFolders, WallWritable: wallWritable, WallRefused: wallRefused, WallFiles: filepath.Join(c.home, wallFilesDir), TreeDir: filepath.Join(c.home, treesDir), ToolsFiles: filepath.Join(c.home, toolsFilesDir),
+			Wall: buildWall(newBox(c.lookPath)), WallPath: wall.MachinePath(), WallFolders: wallFolders, WallFiles: filepath.Join(c.home, wallFilesDir), TreeDir: filepath.Join(c.home, treesDir), ToolsFiles: filepath.Join(c.home, toolsFilesDir),
 			TurnTempRoot: tempRoot, TurnTempOwner: c.home, KeychainHas: engine.KeychainHas, Settings: cfgStore, Protect: protect, Wire: runWire(c.getenv, c.environ, c.lookPath, versions.read), RunGrace: c.runGrace, DoneGrace: c.doneGrace, Logf: svcLog.Printf,
 			RunLog: func(session string, data []byte) {
 				// The session id is the service's own hex, so it is a plain
@@ -1691,7 +1691,7 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 		Engine:  s.eng, Store: s.store, Logf: svcLog.Printf, Labels: c.labels,
 		LookPath: c.lookPath, Environ: c.environ,
 		Wall: func(ctx context.Context) wall.Result {
-			w := probeWall(ctx, c.lookPath, c.environ())
+			w := newBox(c.lookPath).Probe(ctx, c.environ())
 			// Said once: where the person started the runner, and in its
 			// log. The shape of each turn's wall is the runner's to read off
 			// this result (runner, wallReading), never kept here.
@@ -1978,45 +1978,38 @@ func (c config) cloudCodeOr() *url.URL {
 	return mustParse(cloudCode)
 }
 
-// probeWall and findWall are the wall's probe and finder. This package's
-// tests swap both for a stand-in (wall_standin_test.go), as the fake agent
-// stands in for a harness; package wall tests the real ones.
-var (
-	probeWall = wall.Probe
-	findWall  = wall.Find
-)
+// newBox is this build's box adapter. This package's tests swap it for a
+// stand-in (wall_standin_test.go), as the fake agent stands in for a harness;
+// package wall tests the real one.
+var newBox = wall.New
 
-// copyWall builds a turn's wall with srt, found through look on each
-// turn: what the engine runs in place of the harness, in the shape the turn
-// came with (engine.Wall.NoSockets). Its errors are fixed wording.
-func copyWall(look func(string) (string, error)) func(engine.Wall, []string) ([]string, string, error) {
-	return func(w engine.Wall, argv []string) ([]string, string, error) {
-		found, err := findWall(look)
+// buildWall builds each turn's box with a: what the engine runs in place of
+// the harness, in the configuration the turn came with (engine.Wall.Tested).
+// Its errors are fixed wording.
+func buildWall(a wall.Adapter) func(engine.Wall, []string, []string) (*engine.BuiltWall, error) {
+	return func(w engine.Wall, env, argv []string) (*engine.BuiltWall, error) {
+		spec := wall.Spec{Files: w.Files, Dir: w.Folder, OwnSpace: w.OwnSpace, Network: wall.NetworkOpen, Keep: w.Keep, State: wallState(w.State),
+			Own: w.Own, Data: w.Data, Read: w.Read, Hide: w.Hide}
+		tested := wall.Result{Engine: w.Tested.Engine, Version: w.Tested.Version, Levels: w.Tested.Levels, NoSockets: w.Tested.NoSockets}
+		h, err := a.Wrap(tested, spec, env, argv)
 		if err != nil {
-			return nil, "", err
+			return nil, wallError(err)
 		}
-		args, sum, err := found.Command(w.Dir, wallSpec(w), argv)
-		if err != nil {
-			return nil, "", wallError(err)
+		b := &engine.BuiltWall{Engine: tested.Engine, Settings: h.Settings(), Refused: func() ([]engine.WallRefusal, bool) { return wallRefused(h) },
+			Close: func() { _ = h.Close() }}
+		b.Args, b.Env, b.Dir = h.Command()
+		// An allow-list that cannot be read again leaves the turn with no hint.
+		if list, err := spec.Writable(); err == nil {
+			b.Writable = list
 		}
-		return args, sum, nil
+		return b, nil
 	}
 }
 
-// wallSpec is the wall of a turn, as the engine describes it: the one place
-// both the wall (copyWall) and its allow-list (wallWritable) read it from.
-func wallSpec(w engine.Wall) wall.Spec {
-	return wall.Spec{Level: w.Level, Dir: w.Folder, Keep: w.Keep, State: wallState(w.State), Home: w.Home, Own: w.Own, Data: w.Data, Read: w.Read, Hide: w.Hide, NoSockets: w.NoSockets, Lift: w.Lift}
-}
-
-// wallWritable is what the wall of a turn lets it write (wall.Spec.Writable),
-// which the turn's hint names (engine.Config.WallWritable).
-func wallWritable(w engine.Wall) ([]string, error) { return wallSpec(w).Writable() }
-
-// wallRefused reads the writes a turn's wall refused, and whether it marked
-// them incomplete (wall.Refusals).
-func wallRefused(dir string) ([]engine.WallRefusal, bool) {
-	list, incomplete := wall.Refusals(dir)
+// wallRefused are the writes a turn's box refused, as the engine takes them,
+// and whether some may be missing.
+func wallRefused(h wall.Handle) ([]engine.WallRefusal, bool) {
+	list, incomplete := h.Refusals()
 	out := make([]engine.WallRefusal, len(list))
 	for i, r := range list {
 		out[i] = engine.WallRefusal{Path: r.Path, Operation: r.Operation, Process: r.Process, Count: r.Count}
@@ -2028,7 +2021,10 @@ func wallRefused(dir string) ([]engine.WallRefusal, bool) {
 // apart: only a write that failed says so, and a refusal by the check of the
 // wall's settings (wall.Check) says it was refused.
 func wallError(err error) error {
+	var none wall.Problem
 	switch {
+	case errors.As(err, &none):
+		return none
 	case errors.Is(err, wall.ErrScratchPath):
 		return errors.New("the session's scratch folder is not where it should be on this machine (a link is on the way to it), so no wall was built and the turn did not start")
 	case errors.Is(err, wall.ErrInData):

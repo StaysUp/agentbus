@@ -2,10 +2,8 @@
 
 package wall
 
-// The checks of a boxed scratch (#849), each through this
-// package's own launcher and starter with a real srt, as the runner builds
-// the wall: Command, then the launcher started in the wall's own folder
-// (Spec.Lift). Each reads back what its wall left on the disk. Skipped where
+// The checks of a boxed scratch (#849), each through a real box as the runner
+// builds it (contract_integration_test.go; Spec.OwnSpace). Each reads back what its wall left on the disk. Skipped where
 // srt cannot wall (a sandboxed shell refuses a nested one) unless
 // AGENTBUS_WALL_REQUIRED is set.
 
@@ -39,32 +37,23 @@ func newBoxedLayout(t *testing.T) *boxedLayout {
 
 // spec is the wall of a turn in dir, a scratch of l's, lifted or not.
 func (l *boxedLayout) spec(dir string, lift bool) Spec {
-	s := Spec{Level: Copy, Dir: dir, Own: []string{l.scratches}, Data: []string{l.data}}
+	s := Spec{Dir: dir, Own: []string{l.scratches}, Data: []string{l.data}}
 	if lift {
-		s.Lift = l.scratches
+		s.OwnSpace = l.scratches
 	}
 	return s
 }
 
-// run builds the wall of s in a new folder of l's data named name and runs
-// the shell script in it with args: started where the runner starts it, in the wall's
-// own folder when lifted and in the turn's folder when not. before, when set,
-// runs once the wall's folder is made and before its launcher starts. It
-// answers what the command printed and how it ended.
-func (l *boxedLayout) run(t *testing.T, w Wall, s Spec, name string, before func(own string), script string, args ...string) (string, error) {
+// run builds the box of s, with its files in l's data, and runs the shell
+// script in it with args. before, when set, runs once the box is built and
+// before it starts, and is given the folder it starts in: the box's own when
+// the space is the agent's. It answers what the command printed and how it
+// ended.
+func (l *boxedLayout) run(t *testing.T, w box, s Spec, before func(own string), script string, args ...string) (string, error) {
 	t.Helper()
-	own := filepath.Join(l.data, name)
-	line, _, err := w.Command(own, s, append([]string{"/bin/sh", "-c", script, "sh"}, args...))
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, cmd := w.wrap(t, l.data, s, os.Environ(), append([]string{"/bin/sh", "-c", script, "sh"}, args...))
 	if before != nil {
-		before(own)
-	}
-	cmd := exec.Command(line[0], line[1:]...)
-	cmd.Env, cmd.Dir = Environ(os.Environ()), s.Dir
-	if s.Lift != "" {
-		cmd.Dir = own
+		before(cmd.Dir)
 	}
 	out, err := cmd.CombinedOutput()
 	return string(out), err
@@ -122,7 +111,7 @@ func TestRealSrtBoxedScratchRunsGit(t *testing.T) {
 		( echo planted > "$3" ) 2>/dev/null || true
 		echo done > "done-$1"`
 	for _, phase := range []string{"first", "again"} {
-		out, err := l.run(t, w, l.spec(l.scratch, true), "wall-"+phase, nil, script, phase, src, outside)
+		out, err := l.run(t, w, l.spec(l.scratch, true), nil, script, phase, src, outside)
 		if _, serr := os.Stat(filepath.Join(l.scratch, "done-"+phase)); err != nil || serr != nil {
 			t.Fatalf("wall %s did not run git to its end: %v\n%s", phase, err, out)
 		}
@@ -162,14 +151,19 @@ func TestRealSrtBoxedScratchStartsInTheScratch(t *testing.T) {
 		return
 	}
 	l := newBoxedLayout(t)
-	known := filepath.Join(l.data, "wall", "known")
-	put := func(string) {
-		if err := os.WriteFile(known, []byte("the wall's own\n"), 0o600); err != nil {
-			t.Fatal(err)
+	// The script reads where the known file is from a file of the scratch: the
+	// box names its own folder.
+	var known string
+	put := func(own string) {
+		known = filepath.Join(own, "known")
+		for f, body := range map[string]string{known: "the wall's own\n", filepath.Join(l.scratch, "known-at"): known} {
+			if err := os.WriteFile(f, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
-	script := `pwd -P > where; printf '%s\n' "$PWD" >> where; cat "$1" > read 2>/dev/null || echo refused > read`
-	out, err := l.run(t, w, l.spec(l.scratch, true), "wall", put, script, known)
+	script := `pwd -P > where; printf '%s\n' "$PWD" >> where; at="$(cat "$1")" && [ -n "$at" ] || exit 1; cat "$at" > read 2>/dev/null || echo refused > read`
+	out, err := l.run(t, w, l.spec(l.scratch, true), put, script, filepath.Join(l.scratch, "known-at"))
 	if err != nil {
 		t.Fatalf("the wall: %v\n%s", err, out)
 	}
@@ -204,7 +198,7 @@ func TestRealSrtBoxedScratchWithoutItsFolderStartsNothing(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	out, err := l.run(t, w, s, "wall", gone, `echo ran > "$1"/ran; pwd -P > "$1"/where`, keep)
+	out, err := l.run(t, w, s, gone, `echo ran > "$1"/ran; pwd -P > "$1"/where`, keep)
 	if err == nil {
 		t.Errorf("the wall ended well with no folder to start in:\n%s", out)
 	}
@@ -236,7 +230,7 @@ func TestRealSrtGuardHoldsWithoutTheLift(t *testing.T) {
 		if dir == project {
 			s.Own = nil
 		}
-		out, err := l.run(t, w, s, "wall-"+filepath.Base(dir), nil, `( echo planted >> .git/config ) 2>/dev/null; ( echo planted > .git/hooks/pre-commit ) 2>/dev/null; echo done > done`)
+		out, err := l.run(t, w, s, nil, `( echo planted >> .git/config ) 2>/dev/null; ( echo planted > .git/hooks/pre-commit ) 2>/dev/null; echo done > done`)
 		if _, serr := os.Stat(filepath.Join(dir, "done")); err != nil || serr != nil {
 			t.Fatalf("%s: the wall did not run: %v\n%s", name, err, out)
 		}
@@ -266,7 +260,7 @@ func TestRealSrtBoxedScratchRefusesAWriteThroughALink(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := `for f in out/planted out/.git/config out/.git/hooks/pre-commit out/.git/HEAD; do ( echo planted > "$f" ) 2>/dev/null; done; echo done > done`
-	out, err := l.run(t, w, l.spec(l.scratch, true), "wall", nil, script)
+	out, err := l.run(t, w, l.spec(l.scratch, true), nil, script)
 	if _, serr := os.Stat(filepath.Join(l.scratch, "done")); err != nil || serr != nil {
 		t.Fatalf("the wall did not run: %v\n%s", err, out)
 	}

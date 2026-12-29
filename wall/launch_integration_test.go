@@ -61,7 +61,7 @@ func TestLauncherRunsTheCommand(t *testing.T) {
 	if err := os.Mkdir(copyDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	args, _, err := Wall{Node: n, Lib: lib}.Command(filepath.Join(dir, "wall"), Spec{Level: Copy, Dir: copyDir, Keep: []string{filepath.Join(dir, "mine")}},
+	args, _, err := Wall{Node: n, Lib: lib}.Command(filepath.Join(dir, "wall"), Spec{Dir: copyDir, Keep: []string{filepath.Join(dir, "mine")}},
 		[]string{"/bin/sh", "-c", `printf '%s|' "$@"; echo own words >&2; exit 3`, "sh", "it's one", "$HOME", "a b"})
 	if err != nil {
 		t.Fatal(err)
@@ -107,7 +107,7 @@ func TestLauncherFailsWithFixedWords(t *testing.T) {
 	}
 	ran := filepath.Join(dir, "ran")
 	lib := filepath.Join(dir, "missing", "index.js")
-	args, _, err := Wall{Node: n, Lib: lib}.Command(filepath.Join(dir, "wall"), Spec{Level: Copy, Dir: copyDir},
+	args, _, err := Wall{Node: n, Lib: lib}.Command(filepath.Join(dir, "wall"), Spec{Dir: copyDir},
 		[]string{"/bin/sh", "-c", ": > " + ran})
 	if err != nil {
 		t.Fatal(err)
@@ -151,7 +151,7 @@ func TestLauncherHoldsBackTheWallsOwnWords(t *testing.T) {
 		if err := os.WriteFile(lib, []byte(stub), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		args, _, err := Wall{Node: n, Lib: lib}.Command(filepath.Join(dir, "wall-"+strings.ReplaceAll(name, " ", "-")), Spec{Level: Copy, Dir: copyDir},
+		args, _, err := Wall{Node: n, Lib: lib}.Command(filepath.Join(dir, "wall-"+strings.ReplaceAll(name, " ", "-")), Spec{Dir: copyDir},
 			[]string{filepath.Join(dir, "gone", "harness"), "hi"})
 		if err != nil {
 			t.Fatal(err)
@@ -209,7 +209,7 @@ export const SandboxManager = {
 	}
 	seen := filepath.Join(dir, "seen")
 	run := func(name string, extra ...string) (string, string, error) {
-		args, _, err := Wall{Node: n, Lib: lib}.Command(filepath.Join(dir, "wall-"+name), Spec{Level: Copy, Dir: copyDir},
+		args, _, err := Wall{Node: n, Lib: lib}.Command(filepath.Join(dir, "wall-"+name), Spec{Dir: copyDir},
 			[]string{"/bin/sh", "-c", `echo "out debug=${SRT_DEBUG-unset}"; echo own words >&2`})
 		if err != nil {
 			t.Fatal(err)
@@ -271,7 +271,7 @@ func TestLauncherSaysACommandThatCannotStartInFixedWords(t *testing.T) {
 		return p
 	}
 	run := func(name string, argv ...string) (string, string, error) {
-		args, _, err := Wall{Node: n, Lib: lib}.Command(filepath.Join(dir, "wall-"+name), Spec{Level: Copy, Dir: copyDir}, argv)
+		args, _, err := Wall{Node: n, Lib: lib}.Command(filepath.Join(dir, "wall-"+name), Spec{Dir: copyDir}, argv)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -337,7 +337,7 @@ func TestLauncherHoldsStartUpStdoutBack(t *testing.T) {
 		if err := os.WriteFile(lib, []byte(stub), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		args, _, err := Wall{Node: n, Lib: lib}.Command(filepath.Join(dir, "wall-"+name), Spec{Level: Copy, Dir: copyDir}, argv)
+		args, _, err := Wall{Node: n, Lib: lib}.Command(filepath.Join(dir, "wall-"+name), Spec{Dir: copyDir}, argv)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -430,7 +430,7 @@ func TestLauncherOutputArrivesWholeAtASlowReader(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := append(os.Environ(), "STUB_SEEN="+filepath.Join(dir, "seen"))
-	args, _, err := Wall{Node: n, Lib: lib}.Command(filepath.Join(dir, "wall"), Spec{Level: Copy, Dir: copyDir}, []string{"/bin/sh", "-c", muchOutput})
+	args, _, err := Wall{Node: n, Lib: lib}.Command(filepath.Join(dir, "wall"), Spec{Dir: copyDir}, []string{"/bin/sh", "-c", muchOutput})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -441,7 +441,7 @@ func TestLauncherOutputArrivesWholeAtASlowReader(t *testing.T) {
 	if string(errOut) != "own words\n" {
 		t.Errorf("stderr %q, want the command's own words alone", errOut)
 	}
-	args, _, err = Wall{Node: n, Lib: lib}.Command(filepath.Join(dir, "wall-fds"), Spec{Level: Copy, Dir: copyDir},
+	args, _, err = Wall{Node: n, Lib: lib}.Command(filepath.Join(dir, "wall-fds"), Spec{Dir: copyDir},
 		[]string{"/bin/sh", "-c", "for fd in 3 4 5; do if ( : >&$fd ) 2>/dev/null; then echo open $fd; fi; done; echo checked"})
 	if err != nil {
 		t.Fatal(err)
@@ -477,7 +477,7 @@ func TestWallStartsNodeWithAFixedEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	options := "--require " + preload
-	args, _, err := Wall{Node: n, Lib: lib}.Command(filepath.Join(dir, "wall"), Spec{Level: Copy, Dir: copyDir},
+	args, _, err := Wall{Node: n, Lib: lib}.Command(filepath.Join(dir, "wall"), Spec{Dir: copyDir},
 		[]string{"/bin/sh", "-c", `echo "options=$NODE_OPTIONS debug=$NODE_DEBUG own=$OWN held=${AGENTBUS_WALL_ENV_NODE_OPTIONS-unset}"`})
 	if err != nil {
 		t.Fatal(err)
@@ -556,7 +556,7 @@ func TestLauncherNeverRunsAToolFromTheCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args, _, err := w.Command(filepath.Join(dir, "wall"), Spec{Level: Copy, Dir: copyDir}, []string{"/bin/sh", "-c", "echo ran"})
+	args, _, err := w.Command(filepath.Join(dir, "wall"), Spec{Dir: copyDir}, []string{"/bin/sh", "-c", "echo ran"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -659,7 +659,7 @@ func launchRefusing(t *testing.T, logScript, pace string, env ...string) launche
 	if err := os.WriteFile(stubLog, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	args, _, err := Wall{Node: n, Lib: lib}.Command(wallDir, Spec{Level: Copy, Dir: copyDir}, []string{"/bin/sh", "-c", "echo ran > ran"})
+	args, _, err := Wall{Node: n, Lib: lib}.Command(wallDir, Spec{Dir: copyDir}, []string{"/bin/sh", "-c", "echo ran > ran"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -812,7 +812,7 @@ func TestLauncherKilledLeavesItsReportIncomplete(t *testing.T) {
 	if err := os.WriteFile(fake, []byte(silentLog), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	args, _, err := Wall{Node: n, Lib: lib}.Command(wallDir, Spec{Level: Copy, Dir: copyDir}, []string{"/bin/sh", "-c", "exit 0"})
+	args, _, err := Wall{Node: n, Lib: lib}.Command(wallDir, Spec{Dir: copyDir}, []string{"/bin/sh", "-c", "exit 0"})
 	if err != nil {
 		t.Fatal(err)
 	}

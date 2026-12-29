@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// A boxed scratch's wall (Spec.Lift) is the same settings, byte for byte, as
+// A boxed scratch's wall (Spec.OwnSpace) is the same settings, byte for byte, as
 // the wall of the same scratch with no lift: only where it starts changes.
 // Its command line names the scratch for the starter (InArg) before the
 // command; with no lift it names none, as always.
@@ -16,14 +16,14 @@ func TestALiftedWallHasTheSameSettings(t *testing.T) {
 	noMachine(t)
 	root := realTemp(t)
 	mkdirs(t, root, "scratch/s1")
-	s := Spec{Level: Copy, Dir: filepath.Join(root, "scratch", "s1"), Own: []string{filepath.Join(root, "scratch")}}
+	s := Spec{Dir: filepath.Join(root, "scratch", "s1"), Own: []string{filepath.Join(root, "scratch")}}
 	w := Wall{Node: "node", Lib: "index.js"}
 	plain, plainSum, err := w.Command(filepath.Join(root, "w-plain"), s, []string{"/bin/git", "status"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	lifted := s
-	lifted.Lift = filepath.Join(root, "scratch")
+	lifted.OwnSpace = filepath.Join(root, "scratch")
 	line, sum, err := w.Command(filepath.Join(root, "w-lift"), lifted, []string{"/bin/git", "status"})
 	if err != nil {
 		t.Fatal(err)
@@ -67,7 +67,7 @@ func TestALiftNeedsTheScratchsPlainPath(t *testing.T) {
 		"a folder of scratches, ..": {scratches, filepath.Join(scratches, "s1", "..")},
 	} {
 		dir := filepath.Join(root, "w-"+name)
-		_, _, err := (Wall{Node: "node", Lib: "index.js"}).Command(dir, Spec{Level: Copy, Dir: c.dir, Lift: c.lift}, []string{"/bin/sh"})
+		_, _, err := (Wall{Node: "node", Lib: "index.js"}).Command(dir, Spec{Dir: c.dir, OwnSpace: c.lift}, []string{"/bin/sh"})
 		if !errors.Is(err, ErrScratchPath) {
 			t.Errorf("%s: %v, want ErrScratchPath", name, err)
 		}
@@ -75,7 +75,7 @@ func TestALiftNeedsTheScratchsPlainPath(t *testing.T) {
 			t.Errorf("%s: the wall's own folder was made", name)
 		}
 	}
-	if _, _, err := (Wall{Node: "node", Lib: "index.js"}).Command(filepath.Join(root, "w-ok"), Spec{Level: Copy, Dir: filepath.Join(scratches, "s1"), Lift: scratches}, []string{"/bin/sh"}); err != nil {
+	if _, _, err := (Wall{Node: "node", Lib: "index.js"}).Command(filepath.Join(root, "w-ok"), Spec{Dir: filepath.Join(scratches, "s1"), OwnSpace: scratches}, []string{"/bin/sh"}); err != nil {
 		t.Errorf("a plain scratch: %v", err)
 	}
 }

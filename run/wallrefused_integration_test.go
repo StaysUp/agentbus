@@ -18,11 +18,10 @@ import (
 	"github.com/staysup/agentbus/wall"
 )
 
-// wallRefusals reads a turn's wall's refused writes as the runner does
-// (cmd/agentbus wallRefused).
-func wallRefusals(dir string) ([]WallRefusal, bool) {
+// wallRefusals are a box's refused writes as the runner hands them to the
+// engine (cmd/agentbus wallRefused).
+func wallRefusals(list []wall.Refusal, incomplete bool) ([]WallRefusal, bool) {
 	var out []WallRefusal
-	list, incomplete := wall.Refusals(dir)
 	for _, r := range list {
 		out = append(out, WallRefusal{Path: r.Path, Operation: r.Operation, Process: r.Process, Count: r.Count})
 	}
@@ -77,12 +76,14 @@ func TestExpectedRefusalsLeaveRoomForTheRest(t *testing.T) {
 		deny("git", fmt.Sprintf("%sxcrun_db-%06X%c", temp, i*7919, 'a'+rune(i%26)))
 	}
 	deny("bash", home+"/Sites/project/notes.md")
-	e, st := wallEngineEnv(t, "exit 0", func(w Wall, argv []string) ([]string, string, error) {
+	e, st := wallEngineEnv(t, "exit 0", stubBox(func(w stubWall, argv []string) ([]string, string, error) {
 		if err := os.Mkdir(w.Dir, 0o700); err != nil {
 			return nil, "", err
 		}
 		return argv, "s", os.WriteFile(filepath.Join(w.Dir, "refused"), []byte(strings.Join(lines, "\n")+"\n"), 0o600)
-	}, nil, func(c *Config) { c.WallRefused = wallRefusals })
+	}, func(b *BuiltWall, w stubWall) {
+		b.Refused = func() ([]WallRefusal, bool) { return wallRefusals(wall.Refusals(w.Dir)) }
+	}))
 	turn, err := e.Start(Request{Harness: "claude", Folder: realTemp(t), Boxed: true, Prompt: "hi"})
 	if err != nil {
 		t.Fatal(err)
@@ -132,7 +133,7 @@ func needRealWall(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("the wall records refused writes on macOS only")
 	}
-	if p := wall.Probe(context.Background(), exec.LookPath, os.Environ()); p.Problem != "" {
+	if p := wall.New(exec.LookPath).Probe(context.Background(), os.Environ()); p.Problem != "" {
 		if os.Getenv("AGENTBUS_WALL_REQUIRED") != "" {
 			t.Fatalf("srt cannot build a wall here: %s", p.Problem)
 		}
@@ -141,14 +142,12 @@ func needRealWall(t *testing.T) {
 }
 
 // realSrtFamily is a real srt wall as the runner builds one, with what the
-// runner adds that the other real-srt tests do not need: the refused
-// writes read back (Config.WallRefused) and the machine's PATH
+// runner adds that the other real-srt tests do not need: the machine's PATH
 // (Config.WallPath). The test calls needRealWall first.
 func realSrtFamily(t *testing.T, script string) (*Engine, *store.Store) {
 	t.Helper()
-	build, env := realSrt(t)
-	return wallEngineEnv(t, script, build, env, func(c *Config) {
-		c.WallRefused = wallRefusals
+	build := realSrt(t)
+	return wallEngineEnv(t, script, build, func(c *Config) {
 		c.WallPath = wall.MachinePath()
 	})
 }

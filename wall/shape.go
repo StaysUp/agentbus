@@ -13,7 +13,7 @@ import (
 var ErrPattern = errors.New("wall: a folder's path holds a character srt reads as a pattern (* ? [ ]), so the wall was not started")
 
 // The values the Copy wall's settings hold besides their two lists of paths,
-// as json.Marshal writes them. Spec.Settings builds them; exact reads them
+// as json.Marshal writes them. Wall.Settings builds them; exact reads them
 // back by its own copy here, so a change to one without the other refuses.
 const (
 	shapeDeniedDomains = `[]`
@@ -23,12 +23,12 @@ const (
 
 // exact is the one rule on what settings a wall may hand srt (found in
 // review 2026-11-28: a check that read the settings its own way missed what
-// srt reads in them). It accepts only the exact shape Spec.Settings makes,
+// srt reads in them). It accepts only the exact shape Wall.Settings makes,
 // and answers its four lists of paths, the allowed writes, the writes
 // refused inside them, the hidden reads and the reads opened again inside
 // them, and which of its two shapes this
 // is: sockets, every Unix socket open (allowAllUnixSockets true), or that key
-// left out (Spec.NoSockets). No other difference between the two is
+// left out (Wall.NoSockets). No other difference between the two is
 // accepted, and no third shape:
 //
 //   - Every object holds exactly the keys the builder writes, spelled the

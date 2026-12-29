@@ -28,7 +28,7 @@ type Protected struct {
 	Turn, Read []string
 	// State are the agent CLIs' state paths the turn may write (Spec.State).
 	State []Rooted
-	// Home is the HOME the wall's Node.js reads (Spec.Home).
+	// Home is the HOME the wall's Node.js reads (Wall.Home).
 	Home string
 }
 

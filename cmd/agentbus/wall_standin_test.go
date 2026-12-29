@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -38,8 +37,8 @@ import (
 // passes as it does on a machine srt can wall.
 const fakeWallEnv = "ABTEST_FAKE_WALL"
 
-// init makes this binary the stand-in's node when asked, and swaps the wall's
-// probe and finder of this process for the stand-in's.
+// init makes this binary the stand-in's node when asked, and swaps the box
+// adapter of this process for the stand-in's.
 func init() {
 	if os.Getenv(fakeWallEnv) == "node" {
 		fakeNode()
@@ -50,22 +49,26 @@ func init() {
 	}
 	// In this process (the in-process runner of start), the probe passes and
 	// the wall's node is this binary, by a script of the stand-in's.
-	probeWall = func(context.Context, func(string) (string, error), []string) wall.Result {
-		return wall.Result{Version: wall.Version, Levels: wall.Levels}
+	newBox = func(func(string) (string, error)) wall.Adapter {
+		return standInBox{Adapter: wall.New(func(name string) (string, error) {
+			node, err := standInNode(self)
+			if err != nil {
+				return "", err
+			}
+			return filepath.Join(filepath.Dir(node), name), nil
+		})}
 	}
-	findWall = func(func(string) (string, error)) (wall.Wall, error) {
-		node, err := standInNode(self)
-		if err != nil {
-			return wall.Wall{}, err
-		}
-		w := wall.Wall{Node: node, Lib: filepath.Join(filepath.Dir(node), "index.js")}
-		// On Linux the wall names srt's own tools by absolute paths; the
-		// stand-in's node runs none of them.
-		if runtime.GOOS == "linux" {
-			w.Tools = &wall.Tools{Bwrap: node, Socat: node, Rg: node}
-		}
-		return w, nil
-	}
+}
+
+// standInBox is the real adapter over the stand-in's tools, with a probe that
+// passes, in the shape noSockets says.
+type standInBox struct {
+	wall.Adapter
+	noSockets bool
+}
+
+func (b standInBox) Probe(context.Context, []string) wall.Result {
+	return wall.Result{Engine: wall.Engine, Version: wall.Version, Levels: wall.Levels, NoSockets: b.noSockets}
 }
 
 var (
@@ -122,7 +125,7 @@ func writeStandIn(dir, self string) error {
 }
 
 // inProbe says wd is the folder a wall probe's command runs in: "in", in one
-// of the probe's walls, in the probe's own temp folder (wall.Probe).
+// of the probe's walls, in the probe's own temp folder (wall.Adapter).
 func inProbe(wd string) bool {
 	return strings.HasPrefix(filepath.Base(filepath.Dir(filepath.Dir(wd))), "agentbus-wall-")
 }
@@ -220,7 +223,7 @@ func fakeNode() {
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	// That unshare's folder goes in the probe's own folder, which
-	// wall.Probe removes. In the system temp folder, a probe stopped before
+	// the probe removes. In the system temp folder, a probe stopped before
 	// its end left it behind.
 	tools, terr := os.MkdirTemp(filepath.Dir(filepath.Dir(wd)), "standin-tools-")
 	if terr == nil {

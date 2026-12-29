@@ -150,7 +150,9 @@ type world struct {
 // of the same test sets them for itself (a data race, CI 2026-12-16 at
 // 4dd0230, TestABoxedTurnsWallIsInTheShapeItsProbeReadingNamed).
 var (
-	worldProbe  = func() wall.Result { return wall.Result{Version: wall.Version, Levels: wall.Levels} }
+	worldProbe = func() wall.Result {
+		return wall.Result{Engine: wall.Engine, Version: wall.Version, Levels: wall.Levels}
+	}
 	worldWalled = func(run.Wall) {}
 	// worldProbeEvery is the probe interval newWorld's control gives its
 	// runner; 0 is control's own default (harness.ProbeEvery).
@@ -180,9 +182,9 @@ func newWorld(t *testing.T, capacity int, record ...bool) *world {
 		},
 		// A Copy turn runs in a wall; these tests are about the runner, so the
 		// stand-in runs the agent as it is (run and wall test the wall).
-		Wall: func(w run.Wall, argv []string) ([]string, string, error) {
+		Wall: func(w run.Wall, env, argv []string) (*run.BuiltWall, error) {
 			walled(w)
-			return argv, "stand-in", os.Mkdir(w.Dir, 0o700)
+			return &run.BuiltWall{Args: argv, Env: env, Dir: w.Folder, Engine: w.Tested.Engine, Settings: "stand-in"}, nil
 		}})
 	if err != nil {
 		t.Fatal(err)
@@ -749,9 +751,9 @@ func TestABoxedTurnsWallIsInTheShapeItsProbeReadingNamed(t *testing.T) {
 		shapes := make(chan bool, 8)
 		defer func(p func() wall.Result, w func(run.Wall)) { worldProbe, worldWalled = p, w }(worldProbe, worldWalled)
 		worldProbe = func() wall.Result {
-			return wall.Result{Version: wall.Version, Levels: wall.Levels, NoSockets: noSockets}
+			return wall.Result{Engine: wall.Engine, Version: wall.Version, Levels: wall.Levels, NoSockets: noSockets}
 		}
-		worldWalled = func(w run.Wall) { shapes <- w.NoSockets }
+		worldWalled = func(w run.Wall) { shapes <- w.Tested.NoSockets }
 		w := newWorld(t, 1)
 		src := t.TempDir()
 		write(t, filepath.Join(src, "a.txt"), "v1\n")
@@ -785,13 +787,13 @@ func TestWorldKeepsTheProbeItStartedWith(t *testing.T) {
 	worldProbeEvery = 50 * time.Millisecond
 	worldProbe = func() wall.Result {
 		mine.Add(1)
-		return wall.Result{Version: wall.Version, Levels: wall.Levels}
+		return wall.Result{Engine: wall.Engine, Version: wall.Version, Levels: wall.Levels}
 	}
 	newWorld(t, 1)
 	waitFor(t, "the runner's first wall probe", func() bool { return mine.Load() > 0 })
 	worldProbe = func() wall.Result {
 		later.Add(1)
-		return wall.Result{Version: wall.Version, Levels: wall.Levels}
+		return wall.Result{Engine: wall.Engine, Version: wall.Version, Levels: wall.Levels}
 	}
 	from := mine.Load()
 	waitFor(t, "the runner's next wall probe", func() bool { return mine.Load() > from || later.Load() > 0 })

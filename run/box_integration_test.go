@@ -25,8 +25,8 @@ func TestBoxedTurnInTheFolderRunsInWall(t *testing.T) {
 			t.Setenv("HOME", home)
 			t.Setenv("CLAUDE_CODE_TMPDIR", "")
 			folder := realDir(t)
-			var walls []Wall
-			e, st := wallEngine(t, `pwd > ran; env > env`, func(w Wall, argv []string) ([]string, string, error) {
+			var walls []stubWall
+			e, st := wallEngine(t, `pwd > ran; env > env`, func(w stubWall, argv []string) ([]string, string, error) {
 				walls = append(walls, w)
 				return argv, "sum", os.Mkdir(w.Dir, 0o700)
 			})

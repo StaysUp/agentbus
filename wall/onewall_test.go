@@ -17,10 +17,10 @@ func TestOneWall(t *testing.T) {
 	if err := os.Mkdir(cp, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	w := Wall{Node: "node", Lib: "index.js"}
+	files := realTemp(t)
 	for _, level := range []string{Copy, "sandbox", "vm", ""} {
-		_, sum, err := w.Command(filepath.Join(dir, "wall-"+level), Spec{Level: level, Dir: cp}, []string{"/bin/true"})
-		if built := err == nil && len(sum) == 64; built != (level == Copy) || Builds(level) != (level == Copy) {
+		h, err := New(goldenLook(t)).Wrap(Result{Engine: Engine, Version: Version, Levels: []string{level}}, Spec{Files: files, Dir: cp, Network: NetworkOpen}, nil, []string{"/bin/true"})
+		if built := err == nil && len(h.Settings()) == 64; built != (level == Copy) || Builds(level) != (level == Copy) {
 			t.Errorf("level %q: built %v (%v), Builds %v", level, built, err, Builds(level))
 		}
 	}

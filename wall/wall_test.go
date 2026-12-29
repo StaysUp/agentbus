@@ -37,8 +37,8 @@ func TestCopySettings(t *testing.T) {
 	noMachine(t)
 	dir := realTemp(t)
 	copy, tmp := filepath.Join(dir, "copy"), filepath.Join(dir, "tmp")
-	set, err := Spec{Level: Copy, Dir: copy, Keep: []string{tmp},
-		Hide: []string{filepath.Join(dir, "login.json")}}.Settings()
+	set, err := Wall{}.Settings(Spec{Dir: copy, Keep: []string{tmp},
+		Hide: []string{filepath.Join(dir, "login.json")}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,8 +69,8 @@ func TestCopySettingsHideTheDataFolderWhole(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	set, err := Spec{Level: Copy, Dir: filepath.Join(copies, "ws_a"), Keep: []string{filepath.Join(copies, ".homes", "s_a")},
-		Own: []string{copies}, Data: []string{data}, Read: []string{filepath.Join(copies, ".bin")}}.Settings()
+	set, err := Wall{}.Settings(Spec{Dir: filepath.Join(copies, "ws_a"), Keep: []string{filepath.Join(copies, ".homes", "s_a")},
+		Own: []string{copies}, Data: []string{data}, Read: []string{filepath.Join(copies, ".bin")}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,8 +95,8 @@ func TestEveryDataFolderIsHiddenWhole(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	s := Spec{Level: Copy, Dir: filepath.Join(copies, "ws_a"), Own: []string{copies}, Data: []string{state, control}}
-	set, err := s.Settings()
+	s := Spec{Dir: filepath.Join(copies, "ws_a"), Own: []string{copies}, Data: []string{state, control}}
+	set, err := Wall{}.Settings(s)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestEveryDataFolderIsHiddenWhole(t *testing.T) {
 		}
 		in := s
 		in.Keep = []string{filepath.Join(d, "homes", "s_a")}
-		if _, err := in.Settings(); !errors.Is(err, ErrInData) {
+		if _, err := (Wall{}).Settings(in); !errors.Is(err, ErrInData) {
 			t.Errorf("a home in %s: %v, want ErrInData", d, err)
 		}
 	}
@@ -167,7 +167,6 @@ func TestHiddenHidesOwnWholeAndOpensTheTurnsOwn(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	s.Level = Copy
 	b, err := json.Marshal(mustSettings(t, s))
 	if err != nil {
 		t.Fatal(err)
@@ -221,8 +220,8 @@ func TestATurnFolderInTheDataFolderRefusesTheWall(t *testing.T) {
 		"a home through a link":    {Dir: copyDir, Keep: []string{filepath.Join(link, "homes", "s_a")}},
 		"the data folder itself":   {Dir: copyDir, Keep: []string{data}},
 	} {
-		s.Level, s.Own, s.Data = Copy, []string{copies}, []string{data}
-		if _, err := s.Settings(); !errors.Is(err, ErrInData) {
+		s.Own, s.Data = []string{copies}, []string{data}
+		if _, err := (Wall{}).Settings(s); !errors.Is(err, ErrInData) {
 			t.Errorf("%s: %v, want ErrInData", name, err)
 		}
 	}
@@ -260,7 +259,7 @@ func TestHiddenRefusesALinkOrAnUnreadableWay(t *testing.T) {
 
 func mustSettings(t *testing.T, s Spec) map[string]any {
 	t.Helper()
-	set, err := s.Settings()
+	set, err := Wall{}.Settings(s)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -589,7 +588,7 @@ func TestNoWallOverAgentBussOwnFolders(t *testing.T) {
 		{filepath.Join(home, "code"), []string{data}, []string{work}, nil},
 		{filepath.Join(work, "copy"), []string{data}, []string{work}, nil},
 	} {
-		if _, err := (Spec{Level: Copy, Dir: c.dir, Data: c.data, Own: c.own}).Settings(); !errors.Is(err, c.want) {
+		if _, err := (Wall{}).Settings(Spec{Dir: c.dir, Data: c.data, Own: c.own}); !errors.Is(err, c.want) {
 			t.Errorf("a turn in %s with data %q, own %q: %v, want %v", c.dir, c.data, c.own, err, c.want)
 		}
 	}

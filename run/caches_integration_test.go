@@ -25,7 +25,7 @@ func realDir(t *testing.T) string {
 
 // passWall stands in for the wall and runs the harness as it is: these tests
 // are about a Copy turn's caches, not its wall (wall_integration_test.go).
-func passWall(w Wall, argv []string) ([]string, string, error) {
+func passWall(w stubWall, argv []string) ([]string, string, error) {
 	return argv, "stand-in", os.Mkdir(w.Dir, 0o700)
 }
 

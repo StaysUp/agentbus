@@ -431,8 +431,8 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 		Protect: []string{permPath, filepath.Join(data, "agents.json")},
 		// The wall's stand-in runs the command line as it is, so the golden
 		// shows what the harness is started with inside the wall.
-		Wall: func(w engine.Wall, argv []string) ([]string, string, error) {
-			return argv, "golden", os.Mkdir(w.Dir, 0o700)
+		Wall: func(w engine.Wall, env, argv []string) (*engine.BuiltWall, error) {
+			return &engine.BuiltWall{Args: argv, Env: env, Dir: w.Folder, Engine: "srt", Settings: "golden"}, nil
 		},
 		Logf: func(f string, a ...any) {
 			l := fmt.Sprintf(f, a...)

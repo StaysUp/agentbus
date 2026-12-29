@@ -31,7 +31,7 @@ const expiredClaude = `printf '%s\n' '{"type":"result","subtype":"success","is_e
 // wall (build: passWall, or a real one), with agents' homes, named machine
 // on control ("" names none). The script is a file of its own that ignores
 // its arguments: a turn on its home's login puts claude's --settings first.
-func signInEngine(t *testing.T, script, machine string, build func(Wall, []string) ([]string, string, error), env func([]string) []string) (*Engine, *store.Store) {
+func signInEngine(t *testing.T, script, machine string, build func(Wall, []string, []string) (*BuiltWall, error)) (*Engine, *store.Store) {
 	t.Helper()
 	t.Setenv("HOME", realDir(t))
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
@@ -40,7 +40,7 @@ func signInEngine(t *testing.T, script, machine string, build func(Wall, []strin
 	if err := os.WriteFile(standIn, []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return wallEngineEnv(t, script, build, env, func(c *Config) {
+	return wallEngineEnv(t, script, build, func(c *Config) {
 		c.Wire = func(string, string, Access) (Launch, error) { return Launch{Path: standIn}, nil }
 		c.AgentHomes, c.HomesMade = filepath.Join(realDir(t), "agents"), filepath.Join(made, "homes-made")
 		if machine != "" {
@@ -101,7 +101,7 @@ func TestBoxedTurnWhoseSignInRanOutSaysWhatToDo(t *testing.T) {
 		{"unnamed machine", "", "Claude Code could not renew its sign-in from inside the box: a box never writes your own sign-in. Run `claude` once in a terminal on the machine that runs it, then send again."},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			e, st := signInEngine(t, expiredClaude, c.machine, passWall, nil)
+			e, st := signInEngine(t, expiredClaude, c.machine, stubBox(passWall))
 			got := endedTurn(t, e, st, Request{Boxed: true, OwnLogin: true})
 			want := recorded(c.want)
 			if got.State != store.RunFailed || got.Error != want {
@@ -124,7 +124,7 @@ func TestHomeLoginTurnWhoseSignInRanOutSaysSignedOut(t *testing.T) {
 	const agent = ids.AgentID("a_0123456789abcdef")
 	claude, _ := harness.Get("claude")
 	for _, boxed := range []bool{true, false} {
-		e, st := signInEngine(t, expiredClaude, "build-box", passWall, nil)
+		e, st := signInEngine(t, expiredClaude, "build-box", stubBox(passWall))
 		home := signedInHome(t, e, agent)
 		got := endedTurn(t, e, st, Request{Boxed: boxed, OwnLogin: true, AgentHome: true, AgentID: agent})
 		want := recorded("Claude Code is signed out in this agent's own home on build-box. Sign it in again, or, to use your own login there, create another agent with home person and start a new session with it." +
@@ -149,7 +149,7 @@ func TestOtherTurnWhoseSignInRanOutShowsTheVendorsLine(t *testing.T) {
 		{"boxed, a key", Request{Boxed: true, Access: "api", StandIn: "abs_standin"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			e, st := signInEngine(t, expiredClaude, "build-box", passWall, nil)
+			e, st := signInEngine(t, expiredClaude, "build-box", stubBox(passWall))
 			got := endedTurn(t, e, st, c.req)
 			if got.State != store.RunFailed || got.Error != expiredLine {
 				t.Fatalf("state %s, error %q, want the vendor's line %q", got.State, got.Error, expiredLine)
@@ -172,7 +172,7 @@ func TestGuardHomeLoginRenewsInARealWall(t *testing.T) {
 	if !walltest.Beside(t) {
 		return
 	}
-	if p := wall.Probe(context.Background(), exec.LookPath, os.Environ()); p.Problem != "" {
+	if p := wall.New(exec.LookPath).Probe(context.Background(), os.Environ()); p.Problem != "" {
 		if os.Getenv("AGENTBUS_WALL_REQUIRED") != "" {
 			t.Fatalf("srt cannot build a wall here: %s", p.Problem)
 		}
@@ -181,8 +181,8 @@ func TestGuardHomeLoginRenewsInARealWall(t *testing.T) {
 	const agent = ids.AgentID("a_0123456789abcdef")
 	script := `d=$PWD; cd "$CLAUDE_CONFIG_DIR" && : > .credentials.json.lock && tmp=$(mktemp .credentials.json.tmp.XXXXXXXX) && ` +
 		`echo RENEWED > "$tmp" && mv "$tmp" .credentials.json && echo done > "$d/done"`
-	build, env := realSrt(t)
-	e, st := signInEngine(t, script, "build-box", build, env)
+	build := realSrt(t)
+	e, st := signInEngine(t, script, "build-box", build)
 	home := signedInHome(t, e, agent)
 	folder := realDir(t)
 	turn, err := e.Start(Request{Harness: "claude", Folder: folder, Prompt: "hi", Boxed: true,

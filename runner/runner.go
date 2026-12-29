@@ -800,9 +800,9 @@ type attempt struct {
 	next    int64 // the next event's sequence number
 	pending []queue.AttemptEvent
 
-	// wallNoSockets is the shape of the turn's wall, from the one reading
+	// wallTested is the configuration of the turn's wall, from the one reading
 	// of the probe that allowed the turn (wallReading).
-	wallNoSockets bool
+	wallTested run.WallTested
 
 	cancel, stale chan struct{} // closed when a heartbeat hears it
 	// signin is control's word that the turn's agent can get no
@@ -1509,14 +1509,14 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	// 2026-11-29, t_d30bb016c76d34ec). The one reading of the probe allows
 	// the turn and names its wall's shape.
 	if r.boxed(at) {
-		msg, noSockets := r.wallReading(queue.WallCopy)
+		msg, tested := r.wallReading(queue.WallCopy)
 		if msg != "" {
 			at.ws = nil
 			at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup,
 				Result: mustJSON(queue.Result{Refused: msg, Status: http.StatusServiceUnavailable})})
 			return
 		}
-		at.wallNoSockets = noSockets
+		at.wallTested = tested
 	}
 	// The session's earlier turns are read from control's record
 	// (history.go): what this runner still holds of them goes there first,
@@ -1645,7 +1645,7 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 		// Who asked goes to the turn as a note of the runner's own, after
 		// the history (run.Request.Note).
 		Note: at.localNote}
-	req.WallNoSockets, req.Scratch = at.wallNoSockets, string(sp.Scratch)
+	req.WallTested, req.Scratch = at.wallTested, string(sp.Scratch)
 	// Git works in a boxed scratch as in any folder (queue's scratchBoxed):
 	// the wall keeps no guard of git's names there. The folder of scratches says where the scratch is plain.
 	if sp.ScratchBoxed {

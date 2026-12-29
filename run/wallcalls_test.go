@@ -63,7 +63,7 @@ func newCallsRecord(t *testing.T) *callsRecord {
 // start is a runner's engine started on the record.
 func (r *callsRecord) start() {
 	r.t.Helper()
-	e, err := New(Config{Store: r.st, WallRefused: func(string) ([]WallRefusal, bool) { return r.report, false }})
+	e, err := New(Config{Store: r.st})
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func (r *callsRecord) result(vendor, id, out string, failed *bool) {
 
 // end records what the turn was refused, as its end does.
 func (r *callsRecord) end() {
-	r.e.recordRefused(turn{session: "s_1", id: "t_1"}, "/wall", time.Unix(99, 0), r.expected)
+	r.e.recordRefused(turn{session: "s_1", id: "t_1"}, &BuiltWall{Refused: func() ([]WallRefusal, bool) { return r.report, false }}, time.Unix(99, 0), r.expected)
 }
 
 func (r *callsRecord) refused() []refusedEvent {

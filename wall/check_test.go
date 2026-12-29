@@ -59,7 +59,7 @@ func settingsIn(t *testing.T, home string, allow ...string) []byte {
 func shaped(t *testing.T, edit func(map[string]any)) []byte {
 	t.Helper()
 	noMachine(t)
-	m, err := Spec{Dir: "/nowhere/copy"}.Settings()
+	m, err := (Wall{}).Settings(Spec{Dir: "/nowhere/copy"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,13 +80,28 @@ func mkdirs(t *testing.T, root string, rel ...string) {
 	}
 }
 
+// srtSpec is a Spec with what srt's wall takes besides it (Wall.Home,
+// Wall.NoSockets, Wall.Tools).
+type srtSpec struct {
+	Spec
+	Home      string
+	NoSockets bool
+	Tools     *Tools
+}
+
+func (s srtSpec) wall() Wall {
+	return Wall{Node: "node", Lib: "index.js", Home: s.Home, NoSockets: s.NoSockets, Tools: s.Tools}
+}
+
+func (s srtSpec) Settings() (map[string]any, error) { return s.wall().Settings(s.Spec) }
+
 // protectedOf is what Command checks s's settings against.
-func protectedOf(s Spec) Protected {
+func protectedOf(s srtSpec) Protected {
 	return Protected{Ours: s.Own, Data: s.Data, Turn: append([]string{s.Dir}, s.Keep...), Read: s.Read, State: s.State, Home: s.Home}
 }
 
 // built is s's settings as srt gets them.
-func built(t *testing.T, s Spec) []byte {
+func built(t *testing.T, s srtSpec) []byte {
 	t.Helper()
 	set, err := s.Settings()
 	if err != nil {
@@ -113,9 +128,9 @@ func TestCheckPassesWhatSpecBuilds(t *testing.T) {
 	state := []string{filepath.Join(home, ".claude/projects"), filepath.Join(home, ".local/state/claude"), filepath.Join(home, ".codex/state_*.sqlite*")}
 	for _, patterns := range []bool{true, false} {
 		writePatterns = patterns
-		for _, s := range []Spec{
-			{Dir: filepath.Join(copies, "ws_a"), Keep: []string{filepath.Join(copies, ".temps/ws_a/s_a"), filepath.Join(copies, ".caches/ws_a")}, State: rootedIn(home, state), Home: home, Own: []string{copies}, Data: []string{data}},
-			{Dir: filepath.Join(copies, "ws_a"), Keep: []string{filepath.Join(copies, ".temps/ws_a/s_a"), filepath.Join(copies, ".homes/s_a")}, State: rootedIn(home, state), Home: filepath.Join(copies, ".homes/s_a"), Own: []string{copies}, Data: []string{data}},
+		for _, s := range []srtSpec{
+			{Home: home, Spec: Spec{Dir: filepath.Join(copies, "ws_a"), Keep: []string{filepath.Join(copies, ".temps/ws_a/s_a"), filepath.Join(copies, ".caches/ws_a")}, State: rootedIn(home, state), Own: []string{copies}, Data: []string{data}}},
+			{Home: filepath.Join(copies, ".homes/s_a"), Spec: Spec{Dir: filepath.Join(copies, "ws_a"), Keep: []string{filepath.Join(copies, ".temps/ws_a/s_a"), filepath.Join(copies, ".homes/s_a")}, State: rootedIn(home, state), Own: []string{copies}, Data: []string{data}}},
 		} {
 			if err := Check(built(t, s), protectedOf(s)); err != nil {
 				t.Fatalf("patterns %v: the settings built for %v were refused: %v", patterns, s.Keep, err)
@@ -132,7 +147,7 @@ func TestSettingsWriteOnlyTheTurnsOwn(t *testing.T) {
 	root := realTemp(t)
 	mkdirs(t, root, "copies/ws_a", "copies/.temps/ws_a/s_a", "home")
 	home := filepath.Join(root, "home")
-	s := Spec{Dir: filepath.Join(root, "copies/ws_a"), Keep: []string{filepath.Join(root, "copies/.temps/ws_a/s_a")}, State: rootedIn(home, []string{filepath.Join(home, ".claude/todos")}), Home: home}
+	s := srtSpec{Home: home, Spec: Spec{Dir: filepath.Join(root, "copies/ws_a"), Keep: []string{filepath.Join(root, "copies/.temps/ws_a/s_a")}, State: rootedIn(home, []string{filepath.Join(home, ".claude/todos")})}}
 	set, err := s.Settings()
 	if err != nil {
 		t.Fatal(err)
@@ -160,9 +175,9 @@ func TestCheckRefusesATurnFolderAboveAgentBusFolders(t *testing.T) {
 	home, copies, copy := filepath.Join(root, "home"), filepath.Join(root, "home-copies"), filepath.Join(root, "home-copies/ws_a")
 	w := Wall{Node: "node", Lib: "lib"}
 	for i, s := range []Spec{
-		{Level: Copy, Dir: copy, Keep: []string{home}, Own: []string{home, copies}},
-		{Level: Copy, Dir: copy, Keep: []string{root}, Own: []string{copies}},
-		{Level: Copy, Dir: copy, Keep: []string{root}, Data: []string{home}},
+		{Dir: copy, Keep: []string{home}, Own: []string{home, copies}},
+		{Dir: copy, Keep: []string{root}, Own: []string{copies}},
+		{Dir: copy, Keep: []string{root}, Data: []string{home}},
 	} {
 		if _, _, err := w.Command(filepath.Join(root, fmt.Sprint("w", i)), s, []string{"sh"}); err == nil {
 			t.Errorf("case %d, Keep %v: the wall was built", i, s.Keep)
@@ -180,12 +195,12 @@ func TestCheckRefusesThePersonsHome(t *testing.T) {
 	me, copies := filepath.Join(root, "Users/me"), filepath.Join(root, "copies")
 	copy, sessionHome := filepath.Join(copies, "ws_a"), filepath.Join(copies, ".homes/s_a")
 	for _, keep := range []string{me, filepath.Join(root, "Users")} {
-		s := Spec{Dir: copy, Keep: []string{keep}, Home: me, Own: []string{copies}}
+		s := srtSpec{Home: me, Spec: Spec{Dir: copy, Keep: []string{keep}, Own: []string{copies}}}
 		if err := Check(built(t, s), protectedOf(s)); !errors.Is(err, ErrUnprotected) {
 			t.Errorf("Keep %s with HOME %s: %v, want refused", keep, me, err)
 		}
 	}
-	s := Spec{Dir: copy, Keep: []string{sessionHome}, Home: sessionHome, Own: []string{copies}}
+	s := srtSpec{Home: sessionHome, Spec: Spec{Dir: copy, Keep: []string{sessionHome}, Own: []string{copies}}}
 	if err := Check(built(t, s), protectedOf(s)); err != nil {
 		t.Errorf("a session's own home: %v", err)
 	}
@@ -201,7 +216,7 @@ func TestCheckFollowsAProtectedLink(t *testing.T) {
 	if err := os.Symlink(filepath.Join(root, "real"), link); err != nil {
 		t.Fatal(err)
 	}
-	s := Spec{Dir: filepath.Join(root, "copy"), Keep: []string{link}}
+	s := srtSpec{Spec: Spec{Dir: filepath.Join(root, "copy"), Keep: []string{link}}}
 	p := protectedOf(s)
 	p.Whole = []string{filepath.Join(root, "real")}
 	if err := Check(built(t, s), p); !errors.Is(err, ErrUnprotected) {
@@ -332,7 +347,7 @@ func TestCheckRefusesAPathSrtReadsAsAPattern(t *testing.T) {
 	for i, name := range []string{"project-[abc]", "a*b", "what?", "x]"} {
 		p := filepath.Join(root, name)
 		_, _, err := Wall{Node: "node", Lib: "lib"}.Command(filepath.Join(root, fmt.Sprintf("wall-%d", i)),
-			Spec{Level: Copy, Dir: copy, Keep: []string{p}}, []string{"sh"})
+			Spec{Dir: copy, Keep: []string{p}}, []string{"sh"})
 		if !errors.Is(err, ErrPattern) {
 			t.Errorf("%s kept: %v, want the wall refused for a pattern", name, err)
 		}
@@ -348,12 +363,12 @@ func TestCheckRefusesAPathSrtReadsAsAPattern(t *testing.T) {
 	t.Cleanup(func() { writePatterns = was })
 	writePatterns = true
 	for _, bad := range []string{"*", "**", "state_?.sqlite", "state_[0-9].sqlite"} {
-		s := Spec{Level: Copy, Dir: copy, State: rootedIn(home, []string{filepath.Join(home, ".codex", bad)})}
+		s := Spec{Dir: copy, State: rootedIn(home, []string{filepath.Join(home, ".codex", bad)})}
 		if _, _, err := (Wall{Node: "node", Lib: "lib"}).Command(filepath.Join(root, "w-"+strings.ReplaceAll(bad, "*", "s")), s, []string{"sh"}); !errors.Is(err, ErrPattern) {
 			t.Errorf("state pattern %q: %v, want refused for a pattern", bad, err)
 		}
 	}
-	good := Spec{Level: Copy, Dir: copy, State: rootedIn(home, []string{filepath.Join(home, ".codex/state_*.sqlite*")})}
+	good := srtSpec{Spec: Spec{Dir: copy, State: rootedIn(home, []string{filepath.Join(home, ".codex/state_*.sqlite*")})}}
 	if err := Check(built(t, good), protectedOf(good)); err != nil {
 		t.Errorf("Codex's state pattern on macOS: %v", err)
 	}
@@ -382,8 +397,8 @@ func TestStatePatternOffMacOSIsTheNamesThere(t *testing.T) {
 	was := writePatterns
 	t.Cleanup(func() { writePatterns = was })
 	writePatterns = false
-	s := Spec{Dir: filepath.Join(root, "copy"), State: rootedIn(filepath.Join(root, "home"),
-		[]string{filepath.Join(root, "home/.codex/state_*.sqlite*"), filepath.Join(root, "home/.codex/.tmp*")})}
+	s := srtSpec{Spec: Spec{Dir: filepath.Join(root, "copy"), State: rootedIn(filepath.Join(root, "home"),
+		[]string{filepath.Join(root, "home/.codex/state_*.sqlite*"), filepath.Join(root, "home/.codex/.tmp*")})}}
 	w, err := s.Writable()
 	if err != nil {
 		t.Fatal(err)
@@ -440,7 +455,7 @@ func TestCheckRefusesAReadableSecret(t *testing.T) {
 	if err := os.Symlink(copies, filepath.Join(root, "copies-link")); err != nil {
 		t.Fatal(err)
 	}
-	s := Spec{Dir: copyDir, Keep: []string{home}, Own: []string{copies}, Data: []string{data}, Read: []string{bin}}
+	s := srtSpec{Spec: Spec{Dir: copyDir, Keep: []string{home}, Own: []string{copies}, Data: []string{data}, Read: []string{bin}}}
 	set, err := s.Settings()
 	if err != nil {
 		t.Fatal(err)
@@ -519,7 +534,7 @@ func TestResolvedFromTheDeepestFolderThere(t *testing.T) {
 	if got := resolved(filepath.Join(link, "a/b/c/d")); got != filepath.Join(root, "real/a/b/c/d") {
 		t.Errorf("four missing parts: %s", got)
 	}
-	set, err := Spec{Dir: filepath.Join(root, "copy"), State: rootedIn(link, []string{missing})}.Settings()
+	set, err := (Wall{}).Settings(Spec{Dir: filepath.Join(root, "copy"), State: rootedIn(link, []string{missing})})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -530,7 +545,7 @@ func TestResolvedFromTheDeepestFolderThere(t *testing.T) {
 
 // The check accepts two shapes and no other: every Unix socket open, and
 // that one key left out (a runner where the open shape lets a command make a
-// user namespace, Spec.NoSockets). A wall asked for one shape is never
+// user namespace, Wall.NoSockets). A wall asked for one shape is never
 // started with the other, and the key with any other value is refused.
 func TestCheckAcceptsTheTwoShapesOnly(t *testing.T) {
 	noMachine(t)
@@ -538,7 +553,7 @@ func TestCheckAcceptsTheTwoShapesOnly(t *testing.T) {
 	copy := filepath.Join(root, "copy")
 	mkdirs(t, root, "copy")
 	for _, noSockets := range []bool{false, true} {
-		s := Spec{Level: Copy, Dir: copy, NoSockets: noSockets}
+		s := srtSpec{NoSockets: noSockets, Spec: Spec{Dir: copy}}
 		b := built(t, s)
 		if got := strings.Contains(string(b), "allowAllUnixSockets"); got == noSockets {
 			t.Fatalf("NoSockets %v: settings %s", noSockets, b)
@@ -549,7 +564,7 @@ func TestCheckAcceptsTheTwoShapesOnly(t *testing.T) {
 		if _, _, _, _, sockets, _, err := exact(b); err != nil || sockets == noSockets {
 			t.Errorf("NoSockets %v: read as sockets %v, %v", noSockets, sockets, err)
 		}
-		if _, _, err := (Wall{Node: "node", Lib: "index.js"}).Command(filepath.Join(root, fmt.Sprint("wall-", noSockets)), s, []string{"true"}); err != nil {
+		if _, _, err := s.wall().Command(filepath.Join(root, fmt.Sprint("wall-", noSockets)), s.Spec, []string{"true"}); err != nil {
 			t.Errorf("NoSockets %v: Command: %v", noSockets, err)
 		}
 	}
@@ -582,7 +597,7 @@ func TestCheckNamesSrtsToolsOutsideTheCopy(t *testing.T) {
 	good := tools(bin+"/bwrap", bin+"/socat", bin+"/rg")
 	build := func(tl *Tools) []byte {
 		t.Helper()
-		return built(t, Spec{Dir: copyDir, Own: ours, Tools: tl})
+		return built(t, srtSpec{Tools: tl, Spec: Spec{Dir: copyDir, Own: ours}})
 	}
 	check := func(b []byte) error { return Check(b, Protected{Ours: ours, Turn: []string{copyDir}}) }
 	withTools(t)
@@ -659,7 +674,7 @@ func TestStateLinksAreNotFollowed(t *testing.T) {
 		filepath.Join(home, ".codex/state_*.sqlite*"), filepath.Join(root, "real-home/.claude/todos")}
 	for _, patterns := range []bool{true, false} {
 		writePatterns = patterns
-		s := Spec{Level: Copy, Dir: filepath.Join(root, "copy"), State: rootedIn(home, state), Home: home}
+		s := srtSpec{Home: home, Spec: Spec{Dir: filepath.Join(root, "copy"), State: rootedIn(home, state)}}
 		w, err := s.Writable()
 		if err != nil {
 			t.Fatal(err)
@@ -708,7 +723,7 @@ func TestRegistryStateThroughALinkedConfigFolder(t *testing.T) {
 		for _, p := range harness.State([]string{"HOME=" + home}) {
 			state = append(state, Rooted{Root: p.Root, Rel: p.Rel})
 		}
-		s := Spec{Level: Copy, Dir: filepath.Join(root, "copy"), State: state, Home: home}
+		s := srtSpec{Home: home, Spec: Spec{Dir: filepath.Join(root, "copy"), State: state}}
 		w, err := s.Writable()
 		if err != nil {
 			t.Fatal(err)

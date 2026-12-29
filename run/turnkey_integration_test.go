@@ -33,13 +33,13 @@ const argsScript = `for a_ do printf '%s\n' "$a_"; case $a_ in */agentbus-tools-
 // toolsEngine is an engine whose turns run toolsScript with D set, in the
 // runner's environment, which holds the variables a turn once got and a main
 // token the person exported.
-func toolsEngine(t *testing.T, d string, walls *[]Wall) (*Engine, string) {
+func toolsEngine(t *testing.T, d string, walls *[]stubWall) (*Engine, string) {
 	t.Helper()
 	return toolsEnginePolicy(t, d, walls, "")
 }
 
 // toolsEnginePolicy is toolsEngine with policy as the settings' policy file.
-func toolsEnginePolicy(t *testing.T, d string, walls *[]Wall, policy string) (*Engine, string) {
+func toolsEnginePolicy(t *testing.T, d string, walls *[]stubWall, policy string) (*Engine, string) {
 	t.Helper()
 	t.Setenv("AGENTBUS_TOKEN", "abr_the_main_token")
 	t.Setenv("AGENTBUS_URL", "http://127.0.0.1:3")
@@ -71,12 +71,12 @@ func toolsEnginePolicy(t *testing.T, d string, walls *[]Wall, policy string) (*E
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: agent, Env: append(os.Environ(), "D="+d)}, nil
 		},
-		Wall: func(w Wall, argv []string) ([]string, string, error) {
+		Wall: stubBox(func(w stubWall, argv []string) ([]string, string, error) {
 			mu.Lock()
 			*walls = append(*walls, w)
 			mu.Unlock()
 			return argv, "stand-in", os.Mkdir(w.Dir, 0o700)
-		},
+		}),
 		WallFolders: func() ([]string, []string) { return []string{copies}, []string{data} },
 		WallFiles:   filepath.Join(data, "walls"),
 		ToolsFiles:  filepath.Join(data, "tools"),
@@ -137,7 +137,7 @@ func TestTurnKeyEveryHarness(t *testing.T) {
 	for _, h := range []string{"claude", "codex", "opencode", "agy"} {
 		for _, copied := range []bool{false, true} {
 			d := t.TempDir()
-			var walls []Wall
+			var walls []stubWall
 			e, _ := toolsEngine(t, d, &walls)
 			req := Request{Harness: h, Folder: realDir(t), Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL, ToolNames: testToolNames}
 			if copied {
@@ -180,7 +180,7 @@ func TestTurnKeyEveryHarness(t *testing.T) {
 func TestLaunchExplicitSettings(t *testing.T) {
 	for _, h := range []string{"codex", "shell"} {
 		d := t.TempDir()
-		var walls []Wall
+		var walls []stubWall
 		e, _ := toolsEngine(t, d, &walls)
 		wire := e.cfg.Wire
 		e.cfg.Wire = func(agent, base string, access Access) (Launch, error) {
@@ -220,7 +220,7 @@ func TestToolServerHasOneName(t *testing.T) {
 	for h, w := range want {
 		for _, session := range []string{"s0000001", "s0000002"} {
 			d := t.TempDir()
-			var walls []Wall
+			var walls []stubWall
 			e, _ := toolsEngine(t, d, &walls) // another runner each time
 			turn, err := e.Start(Request{Harness: h, Folder: realDir(t), NewSession: session, Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL, ToolNames: testToolNames})
 			if err != nil {
@@ -261,7 +261,7 @@ func TestToolServerHasOneName(t *testing.T) {
 func TestAgyToolsFolder(t *testing.T) {
 	for _, copied := range []bool{false, true} {
 		d := t.TempDir()
-		var walls []Wall
+		var walls []stubWall
 		e, _ := toolsEngine(t, d, &walls)
 		folder := realDir(t)
 		req := Request{Harness: "agy", Folder: folder, Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL, ToolNames: testToolNames}
@@ -310,7 +310,7 @@ func TestAgyToolsFolder(t *testing.T) {
 // not start, and nothing lands in the folder the link names.
 func TestAgyToolsFolderNotThroughLink(t *testing.T) {
 	d := t.TempDir()
-	var walls []Wall
+	var walls []stubWall
 	e, _ := toolsEngine(t, d, &walls)
 	project := realDir(t)
 	cache := filepath.Join(realDir(t), "cache")
@@ -340,7 +340,7 @@ func TestAgyToolsFolderNotThroughALinkedTemp(t *testing.T) {
 		root, sibling bool
 	}{{"runner's folder", false, false}, {"runner's folder to a sibling", false, true}, {"root", true, false}} {
 		d := t.TempDir()
-		var walls []Wall
+		var walls []stubWall
 		e, _ := toolsEngine(t, d, &walls)
 		req := Request{Harness: "agy", Folder: realDir(t), Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL, Boxed: true,
 			Cache: filepath.Join(realDir(t), "cache")}
@@ -388,7 +388,7 @@ func TestToolNamesAreAskedFor(t *testing.T) {
 	for _, h := range []string{"claude", "codex", "opencode", "agy"} {
 		for _, copied := range []bool{false, true} {
 			d := t.TempDir()
-			var walls []Wall
+			var walls []stubWall
 			e, _ := toolsEngine(t, d, &walls)
 			asked := 0
 			req := Request{Harness: h, Folder: realDir(t), Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL, ToolNames: func() ([]string, error) {
@@ -418,7 +418,7 @@ func TestToolNamesAreAskedFor(t *testing.T) {
 	}
 
 	d := t.TempDir()
-	var walls []Wall
+	var walls []stubWall
 	e, _ := toolsEngine(t, d, &walls)
 	noList := func() ([]string, error) { return nil, errors.New("no list") }
 	_, err := e.Start(Request{Harness: "opencode", NewSession: "s0000001", Turn: "t_nolist", Folder: realDir(t), Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL, ToolNames: noList})

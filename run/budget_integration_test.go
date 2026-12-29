@@ -31,7 +31,7 @@ func TestTurnRecordsItsHistoryBudget(t *testing.T) {
 			},
 			// agy runs in a home of the session's in a wall.
 			Homes: t.TempDir(),
-			Wall:  func(w Wall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) }}
+			Wall:  stubBox(func(w stubWall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) })}
 		if replay {
 			cfg.ReplayBase = func(string, string) (ReplayPlan, error) { return ReplayPlan{}, nil }
 		}

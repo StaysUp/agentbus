@@ -28,41 +28,52 @@ import (
 // wallEngine is sandboxEngine with a Copy wall: build, when set, builds it;
 // new folders stand in for the data folder, hidden whole, and the copies
 // folder.
-func wallEngine(t *testing.T, script string, build func(Wall, []string) ([]string, string, error)) (*Engine, *store.Store) {
+func wallEngine(t *testing.T, script string, build stubBuild) (*Engine, *store.Store) {
 	t.Helper()
-	return wallEngineEnv(t, script, build, nil)
+	return wallEngineEnv(t, script, stubBox(build))
 }
 
 // realSrtEngine is wallEngine with a real srt wall, wired as the runner
 // wires it (realSrt).
 func realSrtEngine(t *testing.T, script string) (*Engine, *store.Store) {
 	t.Helper()
-	build, env := realSrt(t)
-	return wallEngineEnv(t, script, build, env)
+	build := realSrt(t)
+	return wallEngineEnv(t, script, build)
 }
 
 // realSrt is a real srt wall as the runner builds one (cmd/agentbus
-// copyWall, with WallEnv wall.Environ): every field of Wall in its spec,
-// and the wall's own environment for its Node.js. Every test of a real srt
-// wall here uses it, so none drifts from the runner: three built their own,
-// with no WallEnv, so srt's socket went in the turn's temp folder past
-// macOS's 104-byte limit, Node.js cut its path to a folder that was there,
-// and the wall did not start (found 2026-12-07, outside the wall, in 7 of
-// 10 runs of TestOwnLoginWallRealSrt), and two left out the state list.
-func realSrt(t *testing.T) (func(Wall, []string) ([]string, string, error), func([]string) []string) {
+// buildWall): every field of Wall in its spec, and the box's own environment
+// for its Node.js. Every test of a real srt wall here uses it, so none drifts
+// from the runner: three built their own, with the turn's environment, so
+// srt's socket went in the turn's temp folder past macOS's 104-byte limit,
+// Node.js cut its path to a folder that was there, and the wall did not start
+// (found 2026-12-07, outside the wall, in 7 of 10 runs of
+// TestOwnLoginWallRealSrt), and two left out the state list.
+func realSrt(t *testing.T) func(Wall, []string, []string) (*BuiltWall, error) {
 	t.Helper()
-	build := func(w Wall, argv []string) ([]string, string, error) {
-		found, err := wall.Find(exec.LookPath)
+	return adapterBox(t, exec.LookPath)
+}
+
+// adapterBox is realSrt with the wall's tools found through look.
+func adapterBox(t *testing.T, look func(string) (string, error)) func(Wall, []string, []string) (*BuiltWall, error) {
+	return func(w Wall, env, argv []string) (*BuiltWall, error) {
+		found, err := wall.Find(look)
 		if err != nil {
-			return nil, "", err
+			return nil, err
 		}
 		if !walltest.From(found.Root) {
 			t.Errorf("the wall is from %q, want a bundle in %q", found.Root, walltest.Root())
 		}
-		return found.Command(w.Dir, wall.Spec{Level: w.Level, Dir: w.Folder, Keep: w.Keep, State: rootedState(w.State), Home: w.Home,
-			Own: w.Own, Data: w.Data, Read: w.Read, Hide: w.Hide, NoSockets: w.NoSockets, Lift: w.Lift}, argv)
+		tested := wall.Result{Engine: wall.Engine, Version: wall.Version, Levels: wall.Levels, NoSockets: w.Tested.NoSockets}
+		h, err := wall.New(look).Wrap(tested, wall.Spec{Files: w.Files, Dir: w.Folder, OwnSpace: w.OwnSpace, Network: wall.NetworkOpen, Keep: w.Keep,
+			State: rootedState(w.State), Own: w.Own, Data: w.Data, Read: w.Read, Hide: w.Hide}, env, argv)
+		if err != nil {
+			return nil, err
+		}
+		b := &BuiltWall{Engine: tested.Engine, Settings: h.Settings(), Refused: func() ([]WallRefusal, bool) { return wallRefusals(h.Refusals()) }, Close: func() { h.Close() }}
+		b.Args, b.Env, b.Dir = h.Command()
+		return b, nil
 	}
-	return build, wall.Environ
 }
 
 // rootedState is a Wall's state list as wall.Spec takes it.
@@ -74,9 +85,9 @@ func rootedState(list []harness.StatePath) []wall.Rooted {
 	return out
 }
 
-// wallEngineEnv is wallEngine with env as its WallEnv (nil: none), and
-// each of more applied to its Config before the engine is made.
-func wallEngineEnv(t *testing.T, script string, build func(Wall, []string) ([]string, string, error), env func([]string) []string, more ...func(*Config)) (*Engine, *store.Store) {
+// wallEngineEnv is wallEngine with build as its Config.Wall itself, and each
+// of more applied to its Config before the engine is made.
+func wallEngineEnv(t *testing.T, script string, build func(Wall, []string, []string) (*BuiltWall, error), more ...func(*Config)) (*Engine, *store.Store) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), settings.PolicyFile)
 	writePerm(t, path, "")
@@ -90,7 +101,7 @@ func wallEngineEnv(t *testing.T, script string, build func(Wall, []string) ([]st
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", script, "sh"}}, nil
 		},
-		Wall: build, WallEnv: env, WallFolders: func() ([]string, []string) { return []string{copies, tempRoot}, []string{data} }, WallFiles: filepath.Join(data, "walls"),
+		Wall: build, WallFolders: func() ([]string, []string) { return []string{copies, tempRoot}, []string{data} }, WallFiles: filepath.Join(data, "walls"),
 		RunLog: func(_ string, b []byte) {
 			runLogMu.Lock()
 			runLog.Write(b)
@@ -171,11 +182,11 @@ func TestCopyTurnRunsInWall(t *testing.T) {
 			t.Setenv("CLAUDE_CODE_TMPDIR", "")
 			folder := realDir(t)
 			cache := filepath.Join(realDir(t), "state", "cache")
-			var got Wall
+			var got stubWall
 			var gotArgv []string
 			calls := 0
 			e, st := wallEngine(t, `pwd > ran; `+argsScript+` > args; env > env`,
-				func(w Wall, argv []string) ([]string, string, error) {
+				func(w stubWall, argv []string) ([]string, string, error) {
 					calls++
 					got, gotArgv = w, argv
 					if err := os.Mkdir(w.Dir, 0o700); err != nil {
@@ -304,16 +315,16 @@ func TestCopyWallHidesTheDataFolder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got Wall
+	var got stubWall
 	e, err := New(Config{TurnTempRoot: testTurnTempRoot(t), TurnTempOwner: "test", Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", "true"}}, nil
 		},
 		WallFolders: func() ([]string, []string) { return []string{copies}, []string{data} }, WallFiles: filepath.Join(data, "walls"),
-		Wall: func(w Wall, argv []string) ([]string, string, error) {
+		Wall: stubBox(func(w stubWall, argv []string) ([]string, string, error) {
 			got = w
 			return argv, "s", os.Mkdir(w.Dir, 0o700)
-		}})
+		})})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,9 +343,9 @@ func TestCopyWallHidesTheDataFolder(t *testing.T) {
 // anything starts: none set, or the wall's own refusal.
 func TestCopyTurnWithoutWallRefused(t *testing.T) {
 	t.Setenv("HOME", realDir(t))
-	for _, build := range []func(Wall, []string) ([]string, string, error){
+	for _, build := range []stubBuild{
 		nil,
-		func(Wall, []string) ([]string, string, error) { return nil, "", errors.New(wall.NotInstalled) },
+		func(stubWall, []string) ([]string, string, error) { return nil, "", errors.New(wall.NotInstalled) },
 	} {
 		folder := realDir(t)
 		e, st := wallEngine(t, `: > ran`, build)
@@ -362,7 +373,7 @@ func TestCopyTurnRefusedWithoutItsOwnTemp(t *testing.T) {
 	t.Setenv("HOME", realDir(t))
 	folder := realDir(t)
 	built := false
-	e, _ := wallEngine(t, `: > ran`, func(w Wall, argv []string) ([]string, string, error) {
+	e, _ := wallEngine(t, `: > ran`, func(w stubWall, argv []string) ([]string, string, error) {
 		built = true
 		return argv, "", nil
 	})
@@ -398,7 +409,7 @@ func TestCopyWallRealSrt(t *testing.T) {
 	if !walltest.Beside(t) {
 		return
 	}
-	if p := wall.Probe(context.Background(), exec.LookPath, os.Environ()); p.Problem != "" {
+	if p := wall.New(exec.LookPath).Probe(context.Background(), os.Environ()); p.Problem != "" {
 		if os.Getenv("AGENTBUS_WALL_REQUIRED") != "" {
 			t.Fatalf("srt cannot build a wall here: %s", p.Problem)
 		}
@@ -472,7 +483,7 @@ func TestCopyWallScriptOutlivesARefusedWrite(t *testing.T) {
 	if err := os.MkdirAll(hooks, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	e, st := wallEngine(t, copyWallScript(mine, elsewhere), func(w Wall, argv []string) ([]string, string, error) {
+	e, st := wallEngine(t, copyWallScript(mine, elsewhere), func(w stubWall, argv []string) ([]string, string, error) {
 		if err := os.Mkdir(w.Dir, 0o700); err != nil {
 			return nil, "", err
 		}
@@ -498,7 +509,7 @@ func TestCopyWallScriptOutlivesARefusedWrite(t *testing.T) {
 }
 
 // A walled turn's command line starts with the wall's own environment
-// (Config.WallEnv, wall.Environ): NODE_OPTIONS is out of it, held for the
+// (BuiltWall.Env, wall.Environ): NODE_OPTIONS is out of it, held for the
 // command under a name of the wall's own, so the Node.js that runs the
 // launcher prints nothing of a preload's. A turn with no wall keeps its environment as it is.
 func TestWalledTurnStartsWithTheWallsEnvironment(t *testing.T) {
@@ -517,10 +528,9 @@ func TestWalledTurnStartsWithTheWallsEnvironment(t *testing.T) {
 			Wire: func(string, string, Access) (Launch, error) {
 				return Launch{Path: "/bin/sh", Args: []string{"-c", `echo "options=${NODE_OPTIONS-unset} held=${AGENTBUS_WALL_ENV_NODE_OPTIONS-unset}" > env.txt`, "sh"}}, nil
 			},
-			Wall: func(w Wall, argv []string) ([]string, string, error) {
+			Wall: stubBox(func(w stubWall, argv []string) ([]string, string, error) {
 				return argv, strings.Repeat("0", 64), os.Mkdir(w.Dir, 0o700)
-			},
-			WallEnv:     wall.Environ,
+			}, func(b *BuiltWall, _ stubWall) { b.Env = wall.Environ(b.Env) }),
 			WallFolders: func() ([]string, []string) { return []string{realDir(t)}, []string{data} }, WallFiles: filepath.Join(data, "walls")})
 		if err != nil {
 			t.Fatal(err)
@@ -559,7 +569,7 @@ func TestOwnLoginWallRealSrt(t *testing.T) {
 	if !walltest.Beside(t) {
 		return
 	}
-	if p := wall.Probe(context.Background(), exec.LookPath, os.Environ()); p.Problem != "" {
+	if p := wall.New(exec.LookPath).Probe(context.Background(), os.Environ()); p.Problem != "" {
 		if os.Getenv("AGENTBUS_WALL_REQUIRED") != "" {
 			t.Fatalf("srt cannot build a wall here: %s", p.Problem)
 		}
@@ -586,12 +596,12 @@ func TestOwnLoginWallRealSrt(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := `cat "$HOME/.claude/.credentials.json" > read-login 2>/dev/null; cat "` + data + `/token" > read-data 2>/dev/null; echo done > done`
-	build, wallEnv := realSrt(t)
+	build := realSrt(t)
 	e, err := New(Config{TurnTempRoot: testTurnTempRoot(t), TurnTempOwner: "test", Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", script, "sh"}}, nil
 		},
-		Wall: build, WallEnv: wallEnv,
+		Wall:        build,
 		WallFolders: func() ([]string, []string) { return []string{copies}, []string{data} }, WallFiles: filepath.Join(copies, "walls")})
 	if err != nil {
 		t.Fatal(err)
@@ -642,9 +652,21 @@ func TestOwnLoginWallRealSrt(t *testing.T) {
 func TestRealSrtTestsWireTheRunnersTemp(t *testing.T) {
 	t.Setenv("HOME", realDir(t))
 	folder := realDir(t)
-	_, env := realSrt(t)
+	tools := t.TempDir()
+	for _, f := range []string{"srt", "index.js", "node", "bwrap", "socat", "rg"} {
+		if err := os.WriteFile(filepath.Join(tools, f), nil, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	build := adapterBox(t, func(name string) (string, error) { return filepath.Join(tools, name), nil })
 	e, st := wallEngineEnv(t, `echo "$TMPDIR" > node-tmp; echo "$AGENTBUS_WALL_ENV_TMPDIR" > held-tmp; echo done > done`,
-		func(w Wall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) }, env)
+		func(w Wall, env, argv []string) (*BuiltWall, error) {
+			b, err := build(w, env, argv)
+			if err == nil {
+				b.Args = argv // in place of the wall's Node.js, with its environment
+			}
+			return b, err
+		})
 	turn, err := e.Start(Request{Harness: "claude", Folder: folder, Boxed: true, Prompt: "hi"})
 	if err != nil {
 		t.Fatalf("Start: %v", err)

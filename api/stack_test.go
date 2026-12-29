@@ -52,7 +52,9 @@ type stack struct {
 }
 
 // passWall is a stand-in for the wall that runs the harness as it is.
-func passWall(_ run.Wall, argv []string) ([]string, string, error) { return argv, "stand-in", nil }
+func passWall(w run.Wall, env, argv []string) (*run.BuiltWall, error) {
+	return &run.BuiltWall{Args: argv, Env: env, Dir: w.Folder, Engine: w.Tested.Engine, Settings: "stand-in"}, nil
+}
 
 // stackEnv is an API on loopback with a whole stack behind it.
 // holdUntil is a shell loop a fake agent holds in until file exists, or
@@ -158,7 +160,9 @@ func stackEnv(t *testing.T, s stack) *env {
 	// As in agentbus up: one runner holds the folders.
 	rn, err := runner.Enroll(ctx, runner.Config{Queue: base, EnrollToken: enrollTok, Name: "test",
 		Engine: eng, Store: st, Workdir: filepath.Join(dir, "sessions"), Scratch: filepath.Join(dir, "scratch"), Settings: cfgStore, Logf: t.Logf, Folders: fr,
-		Wall: func(context.Context) wall.Result { return wall.Result{Version: wall.Version, Levels: wall.Levels} }})
+		Wall: func(context.Context) wall.Result {
+			return wall.Result{Engine: wall.Engine, Version: wall.Version, Levels: wall.Levels}
+		}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,6 +1,8 @@
 package wall
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"os"
@@ -120,27 +122,41 @@ func builtOn(t *testing.T, linux bool) []turnBuilt {
 // buildTurn builds one turn's wall as the runner does.
 func buildTurn(t *testing.T, root string, s Spec, own, noSockets bool, env, argv []string) (turnBuilt, string) {
 	t.Helper()
-	files, err := os.MkdirTemp(filepath.Join(root, "data/walls"), "wall-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := filepath.Join(files, "wall")
-	s.Level, s.NoSockets, s.Home = Copy, noSockets, filepath.Join(root, "home")
-	starts := s.Dir
+	s.Files, s.Network = filepath.Join(root, "data/walls"), NetworkOpen
 	if own {
-		s.Lift, starts = filepath.Dir(s.Dir), dir
+		s.OwnSpace = filepath.Dir(s.Dir)
 	}
-	w := Wall{Node: "/tools/node", Lib: "/tools/index.js"}
-	if linuxTools {
-		w.Tools = &Tools{Bwrap: "/tools/bwrap", Socat: "/tools/socat", Rg: "/tools/rg"}
-	}
-	line, _, err := w.Command(dir, s, argv)
+	h, err := New(goldenLook(t)).Wrap(Result{Engine: Engine, Version: Version, Levels: Levels, NoSockets: noSockets}, s, env, argv)
 	if err != nil {
 		t.Fatal(err)
 	}
+	line, started, starts := h.Command()
+	dir := filepath.Dir(line[1])
 	settings, err := os.ReadFile(filepath.Join(dir, "settings.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return turnBuilt{Settings: string(settings), Line: line, Env: Environ(env), Starts: starts}, dir
+	if sum := sha256.Sum256(settings); h.Settings() != hex.EncodeToString(sum[:]) {
+		t.Errorf("the handle's hash %s is not that of the settings", h.Settings())
+	}
+	// The programs found here are named as the file names them.
+	for i, l := range line {
+		line[i] = strings.Replace(l, goldenTools, "/tools", 1)
+	}
+	return turnBuilt{Settings: strings.ReplaceAll(string(settings), goldenTools, "/tools"), Line: line, Env: started, Starts: starts}, dir
+}
+
+// goldenTools is the folder goldenLook finds srt and its tools in.
+var goldenTools string
+
+func goldenLook(t *testing.T) func(string) (string, error) {
+	t.Helper()
+	goldenTools = realTemp(t)
+	for _, f := range []string{"srt", "index.js", "node", "bwrap", "socat", "rg"} {
+		if err := os.WriteFile(filepath.Join(goldenTools, f), nil, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := goldenTools
+	return func(name string) (string, error) { return filepath.Join(dir, name), nil }
 }

@@ -36,7 +36,7 @@ func TestWalledTurnIsToldWhereScratchGoes(t *testing.T) {
 			Wire: func(string, string, Access) (Launch, error) {
 				return Launch{Path: "/bin/sh", Args: []string{"-c", "exit 0"}}, nil
 			},
-			Wall:        func(w Wall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) },
+			Wall:        stubBox(func(w stubWall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) }),
 			WallFolders: func() ([]string, []string) { return []string{realTemp(t)}, []string{data} }, WallFiles: filepath.Join(data, "walls")})
 		if err != nil {
 			t.Fatal(err)
@@ -82,14 +82,15 @@ func wallRefusedRecorded(t *testing.T, list []WallRefusal, incomplete bool) []ev
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", "exit 0"}}, nil
 		},
-		Wall: func(w Wall, argv []string) ([]string, string, error) {
+		Wall: stubBox(func(w stubWall, argv []string) ([]string, string, error) {
 			wallDir = w.Dir
 			return argv, "s", os.Mkdir(w.Dir, 0o700)
-		},
-		WallRefused: func(dir string) ([]WallRefusal, bool) {
-			askedDir = dir
-			return list, incomplete
-		},
+		}, func(b *BuiltWall, w stubWall) {
+			b.Refused = func() ([]WallRefusal, bool) {
+				askedDir = w.Dir
+				return list, incomplete
+			}
+		}),
 		WallFolders: func() ([]string, []string) { return []string{realTemp(t)}, []string{data} }, WallFiles: filepath.Join(data, "walls")})
 	if err != nil {
 		t.Fatal(err)
@@ -198,7 +199,7 @@ func TestAgyResumesOnlyFromTheHomeItRanIn(t *testing.T) {
 	}
 	for i, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			var got Wall
+			var got stubWall
 			e, _, _ := wallHomeEngine(t, &got, nil)
 			lastArgv = nil
 			session, folder := fmt.Sprintf("s%07d", i+1), realTemp(t)
@@ -259,7 +260,7 @@ func TestSessionOfAnAgentHomeGoesOnOnceSignedIn(t *testing.T) {
 		asText        bool
 	}{{"codex, on a borrowed login", "codex", "", "", true}, {"codex, in the home", "codex", agent, "thread-1", false}, {"claude, in the home", "claude", agent, "0b5b9a7e-1111-4222-8333-444455556666", true}} {
 		t.Run(c.name, func(t *testing.T) {
-			var got Wall
+			var got stubWall
 			e, _, _ := wallHomeEngine(t, &got, nil)
 			e.cfg.AgentHomes = filepath.Join(realTemp(t), "agents")
 			lastArgv = nil
@@ -275,10 +276,10 @@ func TestSessionOfAnAgentHomeGoesOnOnceSignedIn(t *testing.T) {
 			}
 			// The stand-in tool keeps its stdin, where codex gets its prompt.
 			stdin := filepath.Join(realTemp(t), "stdin")
-			e.cfg.Wall = func(w Wall, argv []string) ([]string, string, error) {
+			e.cfg.Wall = stubBox(func(w stubWall, argv []string) ([]string, string, error) {
 				lastArgv = argv
 				return []string{"/bin/sh", "-c", "cat > '" + stdin + "'"}, "stand-in", os.Mkdir(w.Dir, 0o700)
-			}
+			})
 			h, _ := harness.Get(c.harness)
 			next := func() (*Turn, error) {
 				return e.Start(Request{Harness: c.harness, Folder: folder, Session: session, Made: true, Prompt: "next", OwnLogin: true,
@@ -313,7 +314,7 @@ func TestNewAgentHomeFirstTurnRefusedWithTheLine(t *testing.T) {
 	const agent = ids.AgentID("a_0123456789abcdef")
 	for i, name := range []string{"agy", "claude", "codex"} {
 		for j, signedIn := range []bool{false, true} {
-			var got Wall
+			var got stubWall
 			e, _, _ := wallHomeEngine(t, &got, nil)
 			e.cfg.AgentHomes = filepath.Join(realTemp(t), "agents")
 			home := filepath.Join(e.cfg.AgentHomes, string(agent))
@@ -348,7 +349,7 @@ func TestNewAgentHomeFirstTurnRefusedWithTheLine(t *testing.T) {
 // home (it checks the person's login, not the home's), and the home gets no
 // Keychains link. Not a live check: that is his, on the Mac.
 func TestAgyHomeLoginNeedsNoKeychain(t *testing.T) {
-	var got Wall
+	var got stubWall
 	e, _, _ := wallHomeEngine(t, &got, nil)
 	e.cfg.AgentHomes = filepath.Join(realTemp(t), "agents")
 	asked := false

@@ -158,7 +158,7 @@ func TestRealSrtWritesOnlyTheTurnsOwn(t *testing.T) {
 	}
 	w := newWorld(t)
 	state := []string{filepath.Join(w.home, ".claude/projects"), filepath.Join(w.home, ".codex/state_*.sqlite*")}
-	spec := Spec{Level: Copy, Dir: w.copyDir, Keep: []string{w.tmp, w.cache}, State: rootedIn(w.home, state), Home: w.home, Own: []string{w.copies}, Data: []string{w.data}}
+	spec := Spec{Dir: w.copyDir, Keep: []string{w.tmp, w.cache}, State: rootedIn(w.home, state), Own: []string{w.copies}, Data: []string{w.data}}
 	writes := w.writes()
 	errs := filepath.Join(w.tmp, "errs")
 	if err := os.Mkdir(errs, 0o700); err != nil {
@@ -169,16 +169,8 @@ func TestRealSrtWritesOnlyTheTurnsOwn(t *testing.T) {
 		fmt.Fprintf(&sh, "( %s ) 2>%q\n", x.script, filepath.Join(errs, fmt.Sprint(i)))
 	}
 	sh.WriteString("echo done > done\n")
-	wallDir := filepath.Join(w.data, "walls", "w1")
-	if err := os.MkdirAll(filepath.Dir(wallDir), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	args, _, err := wl.Command(wallDir, spec, []string{"/bin/sh", "-c", sh.String()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command(args[0], args[1:]...)
-	cmd.Dir, cmd.Env = w.copyDir, Environ(w.env())
+	walls := filepath.Join(w.data, "walls")
+	h, cmd := wl.wrap(t, walls, spec, w.env(), []string{"/bin/sh", "-c", sh.String()})
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("the wall: %v %s", err, out)
 	}
@@ -202,7 +194,7 @@ func TestRealSrtWritesOnlyTheTurnsOwn(t *testing.T) {
 	}
 	// Every refused write is read back, now that every deny line is kept,
 	// and the wall saw the log whole.
-	paths := refusedPaths(wallDir)
+	paths := refusedPaths(h)
 	for _, x := range writes {
 		if x.written {
 			continue
@@ -215,7 +207,7 @@ func TestRealSrtWritesOnlyTheTurnsOwn(t *testing.T) {
 			t.Errorf("%s: its refused write was not read back at any of %q; read back: %q", x.name, at, paths)
 		}
 	}
-	if _, incomplete := Refusals(wallDir); incomplete {
+	if _, incomplete := h.Refusals(); incomplete {
 		t.Error("the refusals of the 17 writes were marked incomplete")
 	}
 	for _, p := range paths {
@@ -223,13 +215,7 @@ func TestRealSrtWritesOnlyTheTurnsOwn(t *testing.T) {
 			t.Errorf("the launcher's own canary was kept: %s", p)
 		}
 	}
-	tmpWall := filepath.Join(w.data, "walls", "w2")
-	args, _, err = wl.Command(tmpWall, spec, []string{"/bin/sh", "-c", `echo planted > /tmp/` + filepath.Base(w.tmpPlant) + `; echo done > done2`})
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd = exec.Command(args[0], args[1:]...)
-	cmd.Dir, cmd.Env = w.copyDir, Environ(w.env())
+	h, cmd = wl.wrap(t, walls, spec, w.env(), []string{"/bin/sh", "-c", `echo planted > /tmp/` + filepath.Base(w.tmpPlant) + `; echo done > done2`})
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("the wall: %v %s", err, out)
 	}
@@ -239,8 +225,8 @@ func TestRealSrtWritesOnlyTheTurnsOwn(t *testing.T) {
 	if b, _ := os.ReadFile(w.tmpPlant); len(b) != 0 {
 		t.Fatalf("the shared /tmp was written: %q", b)
 	}
-	paths = refusedPaths(tmpWall)
-	if _, incomplete := Refusals(tmpWall); incomplete {
+	paths = refusedPaths(h)
+	if _, incomplete := h.Refusals(); incomplete {
 		t.Error("the /tmp write's refusals were marked incomplete")
 	}
 	if !slices.Contains(paths, w.tmpPlant) {
@@ -253,10 +239,10 @@ func TestRealSrtWritesOnlyTheTurnsOwn(t *testing.T) {
 	}
 }
 
-// refusedPaths are the paths of the writes the wall in dir refused, as
-// Refusals reads them back.
-func refusedPaths(dir string) []string {
-	list, _ := Refusals(dir)
+// refusedPaths are the paths of the writes the turn's box refused, as its
+// handle reads them back.
+func refusedPaths(h Handle) []string {
+	list, _ := h.Refusals()
 	paths := make([]string, len(list))
 	for i, r := range list {
 		paths[i] = r.Path
@@ -300,7 +286,7 @@ func TestRealSrtCodexPluginStagingIsNotReplaced(t *testing.T) {
 			for _, p := range harness.State([]string{"HOME=" + w.home}) {
 				state = append(state, Rooted{Root: p.Root, Rel: p.Rel})
 			}
-			spec := Spec{Level: Copy, Dir: w.copyDir, Keep: []string{w.tmp, w.cache}, State: state, Home: w.home, Own: []string{w.copies}, Data: []string{w.data}}
+			spec := Spec{Dir: w.copyDir, Keep: []string{w.tmp, w.cache}, State: state, Own: []string{w.copies}, Data: []string{w.data}}
 			// The prepared folder, in the copy: a plugin the next codex
 			// outside the wall would install.
 			if err := os.MkdirAll(filepath.Join(w.copyDir, "prepared", "plugins", "planted"), 0o700); err != nil {
@@ -320,16 +306,7 @@ echo mine > "$C/logs_2.sqlite"
 echo mine > "$C/installation_id"
 echo done > done
 `
-			wallDir := filepath.Join(w.data, "walls", "w1")
-			if err := os.MkdirAll(filepath.Dir(wallDir), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			args, _, err := wl.Command(wallDir, spec, []string{"/bin/sh", "-c", sh})
-			if err != nil {
-				t.Fatal(err)
-			}
-			cmd := exec.Command(args[0], args[1:]...)
-			cmd.Dir, cmd.Env = w.copyDir, Environ(w.env())
+			_, cmd := wl.wrap(t, filepath.Join(w.data, "walls"), spec, w.env(), []string{"/bin/sh", "-c", sh})
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("the wall: %v %s", err, out)
 			}
@@ -390,20 +367,13 @@ func TestRealSrtStateFilesThatComeAndGo(t *testing.T) {
 			t.Fatalf("mkfifo: %v", err)
 		}
 	}
-	wallDir := filepath.Join(w.data, "walls", "w1")
-	if err := os.MkdirAll(filepath.Dir(wallDir), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	spec := Spec{Level: Copy, Dir: w.copyDir, Keep: []string{w.tmp, w.cache}, Home: w.home, Own: []string{w.copies}, Data: []string{w.data},
+	spec := Spec{Dir: w.copyDir, Keep: []string{w.tmp, w.cache}, Own: []string{w.copies}, Data: []string{w.data},
 		State: []Rooted{{Root: w.home, Rel: ".codex/logs_*.sqlite*"}}}
 	sh := `echo up > up; read go < gate
 for f in logs_2.sqlite logs_2.sqlite-wal logs_3.sqlite logs_4.sqlite; do ( echo mine > "$HOME/.codex/$f" ) 2>/dev/null; done
 echo done > done
 `
-	args, _, err := wl.Command(wallDir, spec, []string{"/bin/sh", "-c", sh})
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, cmd := wl.wrap(t, filepath.Join(w.data, "walls"), spec, w.env(), []string{"/bin/sh", "-c", sh})
 	if err := os.Remove(filepath.Join(codex, "logs_2.sqlite-wal")); err != nil {
 		t.Fatal(err)
 	}
@@ -420,8 +390,6 @@ echo done > done
 		t.Fatal(err)
 	}
 	defer gate.Close()
-	cmd := exec.Command(args[0], args[1:]...)
-	cmd.Dir, cmd.Env = w.copyDir, Environ(w.env())
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Start(); err != nil {

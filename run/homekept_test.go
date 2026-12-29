@@ -16,7 +16,7 @@ func TestFailedStartKeepsAHomeAlreadyThere(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads a folder of mode 000")
 	}
-	var got Wall
+	var got stubWall
 	e, _, homes := wallHomeEngine(t, &got, nil)
 	const sess = "s_0123456789abcdef"
 	conv := filepath.Join(homes, sess, ".gemini", "conversations", "c1.json")

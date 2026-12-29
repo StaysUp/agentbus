@@ -23,14 +23,14 @@ var errWallSeen = errors.New("wall seen")
 // ownLoginWall is the wall and the home a walled turn of claude gets on a
 // compute runner (Personal false, homes of its own), on its tool's own login
 // or on a key, with its srt settings as the wall would write them.
-func ownLoginWall(t *testing.T, ownLogin bool, access, standIn string) (Wall, map[string]any, string) {
+func ownLoginWall(t *testing.T, ownLogin bool, access, standIn string) (stubWall, map[string]any, string) {
 	t.Helper()
 	return ownLoginWallAfter(t, ownLogin, access, standIn, false)
 }
 
 // ownLoginWallAfter is ownLoginWall for a turn that continues a session whose
 // first turn ran on claude's own login (after), or for a first turn.
-func ownLoginWallAfter(t *testing.T, ownLogin bool, access, standIn string, after bool) (Wall, map[string]any, string) {
+func ownLoginWallAfter(t *testing.T, ownLogin bool, access, standIn string, after bool) (stubWall, map[string]any, string) {
 	t.Helper()
 	home, data, copies := t.TempDir(), t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)
@@ -43,16 +43,16 @@ func ownLoginWallAfter(t *testing.T, ownLogin bool, access, standIn string, afte
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	var got Wall
+	var got stubWall
 	e, err := New(Config{TurnTempRoot: testTurnTempRoot(t), TurnTempOwner: "test", Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 		Homes: homes, HomesMade: filepath.Join(data, "homes-made"),
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Env: os.Environ()}, nil
 		},
-		Wall: func(w Wall, argv []string) ([]string, string, error) {
+		Wall: stubBox(func(w stubWall, argv []string) ([]string, string, error) {
 			got = w
 			return nil, "", errWallSeen
-		},
+		}),
 		WallFolders: func() ([]string, []string) { return []string{copies}, []string{data} },
 		WallFiles:   filepath.Join(copies, "walls"), Logf: func(string, ...any) {}})
 	if err != nil {
@@ -85,8 +85,8 @@ func ownLoginWallAfter(t *testing.T, ownLogin bool, access, standIn string, afte
 	if got.Level == "" {
 		t.Fatalf("no wall was built: %v", err)
 	}
-	spec := wall.Spec{Level: got.Level, Dir: got.Folder, Keep: got.Keep, Own: got.Own, Data: got.Data, Read: got.Read, Hide: got.Hide}
-	set, err := spec.Settings()
+	spec := wall.Spec{Dir: got.Folder, Keep: got.Keep, Own: got.Own, Data: got.Data, Read: got.Read, Hide: got.Hide}
+	set, err := wall.Wall{}.Settings(spec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,8 +179,8 @@ func TestKeyTurnWallUnchanged(t *testing.T) {
 			old = append(old, f)
 		}
 	}
-	oldSpec := wall.Spec{Level: key.Level, Dir: key.Folder, Keep: key.Keep, Own: key.Own, Data: key.Data, Read: key.Read, Hide: old}
-	oldSet, err := oldSpec.Settings()
+	oldSpec := wall.Spec{Dir: key.Folder, Keep: key.Keep, Own: key.Own, Data: key.Data, Read: key.Read, Hide: old}
+	oldSet, err := wall.Wall{}.Settings(oldSpec)
 	if err != nil {
 		t.Fatal(err)
 	}

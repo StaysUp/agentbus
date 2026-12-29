@@ -17,7 +17,7 @@ func testHint() *wallHint {
 		}
 		return -1
 	}
-	return newWallHint([]string{"/copy", "/temps/s"}, "/temps/s/", "t_1", "/wall", expected)
+	return newWallHint([]string{"/copy", "/temps/s"}, "/temps/s/", "t_1", &BuiltWall{}, expected)
 }
 
 // A refused write the wall's report holds is named, with the one way round it

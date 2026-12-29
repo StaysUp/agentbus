@@ -21,7 +21,7 @@ func TestWallRefusal(t *testing.T) {
 		{"no srt", &wall.Result{Problem: wall.NotInstalled}, "this turn must run in a copy wall, and this runner cannot build one: " + wall.NotInstalled},
 		{"a build without it", &wall.Result{Version: wall.Version, Levels: []string{"vm"}},
 			"this turn must run in a copy wall, and this runner's build cannot put one around a turn: upgrade agentbus on this machine"},
-		{"this build", &wall.Result{Version: wall.Version, Levels: wall.Levels}, ""},
+		{"this build", &wall.Result{Engine: wall.Engine, Version: wall.Version, Levels: wall.Levels}, ""},
 	} {
 		r := &Runner{walled: c.walled}
 		got, _ := r.wallReading(queue.WallCopy)

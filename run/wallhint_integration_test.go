@@ -15,8 +15,8 @@ import (
 )
 
 // A walled turn's note is built from the list its wall enforces
-// (Config.WallWritable, given the wall the turn runs in) and its wall's report
-// of what it refused (Config.WallRefused, read from that wall's own folder),
+// (BuiltWall.Writable, of the box the turn runs in) and its wall's report
+// of what it refused (BuiltWall.Refused),
 // the same for every harness. A refusal the report does not hold yet brings
 // the general note: each writable path, the turn's own $TMPDIR as the
 // turn's environment holds it, and where its own processes are listed (case
@@ -42,31 +42,25 @@ func walledTurnNote(t *testing.T, h string, copy bool) {
 	}
 	t.Cleanup(func() { st.Close() })
 	data := realTemp(t)
-	var built Wall
 	var mu sync.Mutex
 	var report []WallRefusal
 	e, err := New(Config{TurnTempRoot: linkedTurnTempRoot(t), TurnTempOwner: "test", Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", "exec sleep 100000"}}, nil
 		},
-		Wall: func(w Wall, argv []string) ([]string, string, error) {
-			built = w
+		Wall: stubBox(func(w stubWall, argv []string) ([]string, string, error) {
 			return argv, "s", os.Mkdir(w.Dir, 0o700)
-		},
-		WallWritable: func(w Wall) ([]string, error) {
-			if w.Dir != built.Dir {
-				t.Errorf("the note's list is of wall %q, want the turn's own %q", w.Dir, built.Dir)
+		}, func(b *BuiltWall, w stubWall) {
+			b.Writable = append(append([]string{w.Folder}, w.Keep...), "/state/of/a/cli")
+			b.Refused = func() ([]WallRefusal, bool) {
+				if _, err := os.Stat(w.Dir); err != nil {
+					t.Errorf("the note read the report of a wall whose folder is gone: %v", err)
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				return report, true
 			}
-			return append(append([]string{w.Folder}, w.Keep...), "/state/of/a/cli"), nil
-		},
-		WallRefused: func(dir string) ([]WallRefusal, bool) {
-			if dir != built.Dir {
-				t.Errorf("the note read the report of wall %q, want the turn's own %q", dir, built.Dir)
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			return report, true
-		},
+		}),
 		WallFolders: func() ([]string, []string) { return []string{realTemp(t)}, []string{data} }, WallFiles: filepath.Join(data, "walls")})
 	if err != nil {
 		t.Fatal(err)
