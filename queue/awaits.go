@@ -77,13 +77,12 @@ func settleAwaitsTx(tx *sql.Tx, team, check string, now int64) error {
 
 // FolderRefused is why a session takes no turns when the check of its folder made
 // no workspace, and why each turn waiting for it ends. refused is the check's own
-// reason, "" for none.
-func FolderRefused(refused string) string {
-	const none = "its check ended with no answer"
+// reason, "" for none. One too long to show is read at the check, which is named.
+func FolderRefused(check, refused string) string {
 	if refused == "" {
-		refused = none
+		refused = "its check ended with no answer"
 	}
-	return event.Named(refused, none, func(refused string) string {
+	return event.Named(refused, "its check says why, and that is too long to show here: read it at GET /api/v0/machine-actions/"+check, func(refused string) string {
 		return "this session's folder cannot be used, so the session takes no turns: " + refused + ". Start a new session"
 	})
 }
@@ -92,7 +91,7 @@ func FolderRefused(refused string) string {
 // with FolderRefused: a turn that cannot start ends failed, with its reason, so
 // the record says what was tried (turn.ended, by the reconciler).
 func failAwaitsTx(tx *sql.Tx, team, check, refused string, now int64) error {
-	res, _ := json.Marshal(Result{Refused: FolderRefused(refused), Status: 400}) // 400, as the check's own refusal answers
+	res, _ := json.Marshal(Result{Refused: FolderRefused(check, refused), Status: 400}) // 400, as the check's own refusal answers
 	if _, err := tx.Exec(`UPDATE jobs SET state = ?, reason = ?, result = ?, updated = ?, ended = ?
 		WHERE team = ? AND state = 'queued' AND json_extract(spec, '$.awaits') = ?`,
 		Failed, ReasonSetup, string(res), now, now, team, check); err != nil {

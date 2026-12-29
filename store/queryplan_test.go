@@ -73,6 +73,8 @@ func TestHotReadsUseTheirIndexes(t *testing.T) {
 		{"LastRuns", lastRunsSQL, []any{`["a"]`}, []string{"SEARCH s USING INTEGER PRIMARY KEY (rowid=?)", "SEARCH events USING INDEX events_automation_run (<expr>=?)", "SEARCH e USING INDEX events_id (session=? AND turn=? AND <expr>=?)"}, ""},
 		{"RunPage", runPageSQL(false), []any{9}, []string{"SEARCH s USING INDEX events_kind (kind=? AND seq<?)", "SEARCH e USING INDEX events_id (session=? AND turn=? AND <expr>=?)"}, ""},
 		{"RunPage of one", runPageSQL(true), []any{9, "a"}, []string{"SEARCH s USING INDEX events_automation_run (<expr>=? AND seq<?)", "SEARCH e USING INDEX events_id (session=? AND turn=? AND <expr>=?)"}, ""},
+		// The sessions of older releases in the session list, by their place.
+		{"Places", placesSQL, []any{`["a"]`}, []string{"INDEX events_workspace (<expr>=? AND kind=?)", "INDEX events_session_kind (session=? AND kind=?)"}, ""},
 		{"RunTitles", runTitlesSQL, []any{`["ar_x"]`}, []string{"SEARCH s USING INDEX events_id (session=? AND turn=? AND <expr>=?)", "SEARCH a USING INDEX events_id (session=? AND turn=? AND <expr>=?)"}, ""},
 		{"EventsByID", eventsByIDsSQL(2), []any{"x", "y"}, []string{"INDEX events_id (session=? AND turn=? AND <expr>=?)"}, ""},
 		// The page of a session's turns: its calls by events_turn_kind, its

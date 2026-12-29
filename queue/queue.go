@@ -28,6 +28,7 @@ import (
 	"math"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -3581,6 +3582,33 @@ func (q *Queue) JobsByTurns(team string, turns []string) (map[string]Job, error)
 		}
 	}
 	return out, nil
+}
+
+// JobsByID reads the jobs of team with these ids, by id, without their attempts. An
+// id no job has is left out.
+func (q *Queue) JobsByID(team string, ids []string) (map[string]Job, error) {
+	out := map[string]Job{}
+	for chunk := range slices.Chunk(ids, 500) {
+		args := []any{team}
+		for _, id := range chunk {
+			args = append(args, id)
+		}
+		list, err := q.listJobs(jobsByIDSQL(strings.Repeat(",?", len(chunk))[1:]), args...)
+		if err != nil {
+			return nil, err
+		}
+		for _, j := range list {
+			out[j.ID] = j
+		}
+	}
+	return out, nil
+}
+
+// jobsByIDSQL is JobsByID's read of the ids marks holds a ? for. It names the
+// index of the ids, as jobsByTurnsSQL does its own: for a page of 200 the planner
+// took jobs_message (team), which reads every job of the team.
+func jobsByIDSQL(marks string) string {
+	return `SELECT ` + jobCols + ` FROM jobs INDEXED BY sqlite_autoindex_jobs_1 WHERE team = ? AND id IN (` + marks + `)`
 }
 
 // jobsByTurnsSQL is JobsByTurns' read of the turns marks holds a ? for. It

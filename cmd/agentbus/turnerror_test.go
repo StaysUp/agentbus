@@ -95,6 +95,8 @@ var longest = map[string]string{
 	// The ids of turns, as queue.NewID makes them.
 	"queue.supersedeContinues.by": "t_0123456789abcdef",
 	"queue.stopContinue.turn":     "t_0123456789abcdef",
+	// A folder check's id, the same.
+	"queue.FolderRefused.check": "job_0123456789abcdef",
 	// The shapes a refusal quotes.
 	"regexp.Regexp.String": engine.ModelShape.String(),
 	// The operation Go's net names in an error: read, write and the like.

@@ -2,8 +2,10 @@ package queue
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
+	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/policy"
 )
@@ -48,6 +50,22 @@ func TestSessionsOverEachForItself(t *testing.T) {
 	for session, want := range map[ids.SessionID]string{"copy": CopySessionRetired, "agent": CopyAgentRetired("Old")} {
 		if why, status := Refused(over[session]); why != want || status != 410 {
 			t.Errorf("%s: %d %q, want 410 %q", session, status, why, want)
+		}
+	}
+}
+
+// Why a folder check made no workspace: its own reason, that it gave none, or, for a
+// reason too long to show, where it is.
+func TestFolderRefusedIsTrueOfItsCheck(t *testing.T) {
+	const check = "job_0123456789abcdef"
+	for _, c := range []struct{ refused, has, hasNot string }{
+		{"the folder does not exist", "takes no turns: the folder does not exist. Start", "machine-actions"},
+		{"", "its check ended with no answer", "machine-actions"},
+		{strings.Repeat("a long reason ", 40), "too long to show here: read it at GET /api/v0/machine-actions/" + check + ". Start", "no answer"},
+	} {
+		got := FolderRefused(check, c.refused)
+		if !strings.Contains(got, c.has) || strings.Contains(got, c.hasNot) || len(got) > event.ErrorLineMax {
+			t.Errorf("a reason of %d bytes: %q (%d bytes), want it to hold %q and not %q", len(c.refused), got, len(got), c.has, c.hasNot)
 		}
 	}
 }

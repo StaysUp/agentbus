@@ -33,13 +33,21 @@ func (a *API) agentOver(session ids.SessionID, bound ids.AgentID) (ag agents.Age
 // false. The words are those a send is refused with, and the causes are asked in
 // the order a send meets them (run, sessionTurnAgent, turnMayRun, the job's write,
 // and the runner last), so a session with two says the one a send would. The queue
-// is read once for all of rows. A runner's service has no queue, takes no turns and
-// says nothing.
+// and the record are read once for all of rows. A runner's service has no queue,
+// takes no turns and says nothing.
+//
+// An error is the record or the queue that cannot be read, which no row can answer
+// without. What is wrong with one session's own rows never is one: that session says
+// no why, and the others say theirs.
 func (a *API) sessionWhys(c *caller, rows []*Session) error {
 	if a.cfg.Queue == nil {
 		return nil
 	}
 	over := func(s *Session, why string) { s.Why, s.Resumable = why, false }
+	unplaced, err := a.unplaced(rows)
+	if err != nil {
+		return err
+	}
 	turns, refused := map[ids.SessionID]queue.Spec{}, map[ids.SessionID]string{}
 	for _, s := range rows {
 		id := ids.SessionID(s.ID)
@@ -47,26 +55,16 @@ func (a *API) sessionWhys(c *caller, rows []*Session) error {
 		if s.Scratch != "" {
 			spec.Workspace = ids.WorkspaceID(s.Scratch)
 		}
-		// Only a session whose place the record does not hold is read alone: one
-		// whose folder is still checked, or was refused, and one with none.
 		if !s.Placed {
-			w, scratch, check, no, found, err := a.place(ids.WorkspaceID(s.Workspace))
+			at := unplaced[ids.WorkspaceID(s.Workspace)]
 			switch {
-			case err != nil:
-				return err
-			case !found:
+			case at.unread:
+				continue // its row stays as the record has it, with no why
+			case !at.found:
 				over(s, sessionNoPlace)
 				continue
-			case no != "":
-				j, err := a.cfg.Queue.Get(queue.DefaultTeam, check)
-				if err != nil {
-					return err
-				}
-				res, _ := queue.ReadResult(j.Result)
-				refused[id] = queue.FolderRefused(res.Refused)
 			}
-			spec = queue.Spec{}
-			placeOn(&spec, w, scratch)
+			spec, refused[id] = at.spec, at.refused
 		}
 		ag, why := a.agentOver(id, ids.AgentID(s.AgentID))
 		if why != "" {
@@ -106,6 +104,79 @@ func (a *API) sessionWhys(c *caller, rows []*Session) error {
 		}
 	}
 	return nil
+}
+
+// unplacedAt is where the turns of a session run whose place the snapshot did not
+// hold (store.Session.Placed).
+type unplacedAt struct {
+	found   bool
+	spec    queue.Spec // a turn's there: its place alone
+	refused string     // why its folder check made no workspace (queue.FolderRefused)
+	// unread: its folder check says nothing that can be read. Whether the session
+	// takes turns is then not known, so its row says no why; a send answers.
+	unread bool
+}
+
+// unplaced is place for each workspace of rows that the snapshot holds no place of:
+// one whose folder is still checked, or was refused; one made since the snapshot; and
+// one of a session from before every session had a workspace. Of those last there may
+// be thousands, for ever, so all are read in one read of the queue and one of the
+// record.
+func (a *API) unplaced(rows []*Session) (map[ids.WorkspaceID]unplacedAt, error) {
+	var list []ids.WorkspaceID
+	var checks []string
+	for _, s := range rows {
+		if s.Placed {
+			continue
+		}
+		ws := ids.WorkspaceID(s.Workspace)
+		list = append(list, ws)
+		if check, ok := checkOf(ws); ok {
+			checks = append(checks, check)
+		}
+	}
+	if len(list) == 0 {
+		return nil, nil
+	}
+	// The checks first: one that made its workspace had it in the record before it
+	// ended, so none reads as refused whose workspace is there.
+	jobs, err := a.cfg.Queue.JobsByID(queue.DefaultTeam, checks)
+	if err != nil {
+		return nil, err
+	}
+	places, err := a.cfg.Store.Places(list)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[ids.WorkspaceID]unplacedAt, len(list))
+	for _, ws := range list {
+		if p, ok := places[ws]; ok {
+			at := unplacedAt{found: true, spec: queue.Spec{Workspace: ws, Isolate: p.Mode == store.ModeCopy}}
+			if p.Scratch {
+				at.spec.Scratch = ids.SessionID(ws)
+			}
+			out[ws] = at
+			continue
+		}
+		check, _ := checkOf(ws)
+		j, ok := jobs[check]
+		if !ok || !makes(j, ws) {
+			continue
+		}
+		w, err := toMake(j, ws)
+		if err != nil {
+			out[ws] = unplacedAt{unread: true}
+			continue
+		}
+		at := unplacedAt{found: true}
+		placeOn(&at.spec, w, "")
+		if j.Ended != nil {
+			res, _ := queue.ReadResult(j.Result)
+			at.refused = queue.FolderRefused(check, res.Refused)
+		}
+		out[ws] = at
+	}
+	return out, nil
 }
 
 // agentKeyEnded is the queue.KeyEnded of an agent's key, or of one above it, and nil

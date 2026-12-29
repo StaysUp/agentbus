@@ -4,3 +4,5 @@
   agent or machine was removed, when a key its agent needs has ended, and for
   every other cause that stops its turns for good. `resumable` is then false.
   It stayed true for most of them before.
+  A folder check whose reason is too long to show is named, so you can read the
+  reason there.

@@ -118,6 +118,7 @@ func TestTurnListQueueReadsUseTheirIndexes(t *testing.T) {
 		args              []any
 	}{
 		{"JobsByTurns", jobsByTurnsSQL(strings.Repeat(",?", 200)[1:]), "SEARCH jobs USING INDEX jobs_turn (turn=?)", page},
+		{"JobsByID", jobsByIDSQL(strings.Repeat(",?", 200)[1:]), "SEARCH jobs USING INDEX sqlite_autoindex_jobs_1 (id=?)", page},
 		{"Waiting", waitingSQL, "SEARCH jobs USING INDEX jobs_queue (team=? AND state=?)", []any{DefaultTeam, MaxQueued}},
 	} {
 		rows, err := q.db.Query("EXPLAIN QUERY PLAN "+c.query, c.args...)
