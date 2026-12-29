@@ -302,6 +302,10 @@ type state struct {
 // none.
 var ErrNotSignedIn = errors.New("this machine has not joined this control, or control no longer accepts it: run agentbus join with control's address")
 
+// CallLimit is how long a call to control may take when Config.HTTP sets
+// none: the long poll's, and a little more. A body adds to it (callLimit).
+const CallLimit = jobs.MaxWait + 15*time.Second
+
 // Enroll adds the runner to the control plane: with the identity saved in
 // StateFile (by an earlier enroll, or by agentbus login) when control still
 // accepts it, else with the enrollment token. Without one it answers
@@ -315,7 +319,7 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 		return nil, errors.New("runner: an engine and its store are required")
 	}
 	if cfg.HTTP == nil {
-		cfg.HTTP = &http.Client{Timeout: jobs.MaxWait + 15*time.Second}
+		cfg.HTTP = &http.Client{Timeout: CallLimit}
 	}
 	if cfg.Logf == nil {
 		cfg.Logf = func(string, ...any) {}

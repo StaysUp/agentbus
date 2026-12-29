@@ -47,9 +47,10 @@ func text(n int) json.RawMessage {
 // 2 MiB, which an uplink of 1 Mbit/s carries in 17 s: cut at the 10 s of
 // every call, each was sent again from its start, and the turn never ended. A
 // heartbeat keeps its third of a lease, since it must not outlast one, and
-// control waits longer for the largest than the runner does.
+// control waits longer for the largest than the runner does, at the runner's
+// own limit for a call (CallLimit).
 func TestACallsTimeGrowsWithItsBody(t *testing.T) {
-	const limit = 10 * time.Second
+	const limit = CallLimit
 	a := &oneStatus{status: http.StatusOK}
 	at := attemptOver(a, limit)
 	for _, c := range []struct {

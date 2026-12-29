@@ -26,7 +26,7 @@ func jobsRoute(a *API, w http.ResponseWriter, r *http.Request, _ string) {
 var (
 	staleReply    = ok(http.StatusConflict, jobs.JobError{}, "The attempt is no longer current (stale is true): stop its work. Or, for events, a gap: send from next.")
 	noAttempt     = fail(http.StatusNotFound, "No such attempt for this runner token, or this service keeps no job queue.")
-	cutOff        = fail(http.StatusRequestTimeout, "The call was cut off, or took over 5 minutes to arrive. Nothing was decided: send it again.")
+	cutOff        = fail(http.StatusRequestTimeout, "The call was cut off, or took over 6 minutes to arrive. Nothing was decided: send it again.")
 	noRunnerToken = fail(http.StatusUnauthorized, "A runner's token is required.")
 )
 

@@ -113,8 +113,9 @@ const (
 	// MaxWait bounds a take's long poll.
 	MaxWait = 30 * time.Second
 	// BodyWait bounds how long a runner's large call takes to arrive (whole).
-	// It is longer than a runner waits for its largest (runner, callLimit).
-	BodyWait = 5 * time.Minute
+	// It is longer than a runner waits for its largest (runner, callLimit):
+	// its own limit on a call, 45 s, and 256 s for 2 MiB at its body rate.
+	BodyWait = 6 * time.Minute
 	// MaxBody bounds a request body. A prompt can be 256 KiB.
 	MaxBody = 2 << 20
 	// MaxCapacity bounds the capacity an older runner sends, which control
