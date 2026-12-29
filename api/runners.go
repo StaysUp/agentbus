@@ -442,6 +442,16 @@ func (a *API) setTurnsAtOnce(w http.ResponseWriter, r *http.Request, id string) 
 	case err != nil:
 		a.internal(w)
 	default:
+		// The row as GET /api/v0/runners/{id} reads it, so its delegated
+		// counts are filled in and match the next read.
+		if list, _, err := a.runnerReports(r); err == nil {
+			for _, v := range list {
+				if v.ID == rn.MachineID() {
+					writeJSON(w, http.StatusOK, v)
+					return
+				}
+			}
+		}
 		writeJSON(w, http.StatusOK, runnerInfo(rn, a.cfg.Now()))
 	}
 }

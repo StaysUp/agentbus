@@ -277,6 +277,10 @@ func TestSetTurnsAtOnce(t *testing.T) {
 	if code != 200 || json.Unmarshal([]byte(raw), &got) != nil || got.Capacity != 5 || !got.CapacitySet {
 		t.Fatalf("set 5: %d %s", code, raw)
 	}
+	// The reply is the row as a read of it shows it, delegated counts included.
+	if got.Delegated.AtOnce != 5 {
+		t.Fatalf("set 5 reply says delegated at_once %d, want 5: %s", got.Delegated.AtOnce, raw)
+	}
 	// The inventory stays the runner's report: its default, beside the value set.
 	if r := listed(); r.Capacity != 5 || !r.CapacitySet || r.Delegated.AtOnce != 5 || r.Inventory.Turns.Total != 3 {
 		t.Fatalf("listed after set: %+v", r)
