@@ -70,7 +70,7 @@ func adapterBox(t *testing.T, look func(string) (string, error)) func(Wall, []st
 		if err != nil {
 			return nil, err
 		}
-		b := &BuiltWall{Engine: tested.Engine, Settings: h.Settings(), Refused: func() ([]WallRefusal, bool) { return wallRefusals(h.Refusals()) }, Close: func() { h.Close() }}
+		b := &BuiltWall{Engine: tested.Engine, Version: tested.Version, Settings: h.Settings(), Refused: func() ([]WallRefusal, bool) { return wallRefusals(h.Refusals()) }, Close: func() { h.Close() }}
 		b.Args, b.Env, b.Dir = h.Command()
 		return b, nil
 	}

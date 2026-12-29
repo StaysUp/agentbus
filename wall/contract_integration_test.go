@@ -284,6 +284,52 @@ func TestRealSrtTurnsVariablesReachOnlyItsCommand(t *testing.T) {
 	}
 }
 
+// No box is built in a configuration its probe did not find to hold, nor for a
+// turn that needs a limit the box does not enforce: each is refused by its own
+// error, and leaves no files.
+func TestRealSrtRefusesWhatItDidNotTest(t *testing.T) {
+	w, here := realWall(t)
+	if !here {
+		return
+	}
+	root := realTemp(t)
+	files, dir := filepath.Join(root, "data"), filepath.Join(root, "space")
+	for _, d := range []string{files, dir} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	with := func(change func(*Result)) Result {
+		r := w.tested
+		change(&r)
+		return r
+	}
+	for _, c := range []struct {
+		name, network string
+		tested        Result
+		want          error
+	}{
+		{"no probe", NetworkOpen, Result{}, ErrUntested},
+		{"a probe that failed", NetworkOpen, with(func(r *Result) { r.Problem = "it did not hold" }), ErrUntested},
+		{"another adapter's probe", NetworkOpen, with(func(r *Result) { r.Engine = "another" }), ErrUntested},
+		{"another version's probe", NetworkOpen, with(func(r *Result) { r.Version = "0.0.1" }), ErrUntested},
+		{"a probe that lists no level", NetworkOpen, with(func(r *Result) { r.Levels = nil }), ErrUntested},
+		{"no network said", "", w.tested, ErrLimit},
+		{"a network limit no box here has", "none", w.tested, ErrLimit},
+	} {
+		h, err := w.Wrap(c.tested, Spec{Files: files, Dir: dir, Data: []string{files}, Network: c.network}, os.Environ(), []string{"/bin/sh", "-c", ":"})
+		if h != nil {
+			_ = h.Close()
+		}
+		if !errors.Is(err, c.want) {
+			t.Errorf("a box was not refused for %s: %v, want %v", c.name, err, c.want)
+		}
+	}
+	if left, err := os.ReadDir(files); err != nil || len(left) != 0 {
+		t.Errorf("a refused box left files: %v %v", left, err)
+	}
+}
+
 // Two turns at once are two boxes: each handle has its own refusals, and one
 // that has ended and is closed takes nothing from the other, which still
 // holds, runs to its end and reports its own.
@@ -390,6 +436,8 @@ const (
 	startsAway  = "the command starts elsewhere"
 	passesVars  = "a turn's variable reaches the box's own program"
 	endsEarly   = "the command ends early"
+	untested    = "a configuration not tested is built"
+	noLimit     = "a limit it does not have is taken"
 )
 
 // standIn is an adapter that says its box holds, and breaks a rule. It walls
@@ -400,7 +448,14 @@ func (standIn) Probe(context.Context, []string) Result {
 	return Result{Engine: "stand-in", Version: "1", Levels: Levels}
 }
 
-func (a standIn) Wrap(_ Result, s Spec, env, argv []string) (Handle, error) {
+func (a standIn) Wrap(tested Result, s Spec, env, argv []string) (Handle, error) {
+	if own := a.Probe(context.Background(), nil); a.breaks != untested &&
+		(tested.Engine != own.Engine || tested.Version != own.Version || tested.Problem != "" || !slices.ContainsFunc(tested.Levels, Builds)) {
+		return nil, ErrUntested
+	}
+	if a.breaks != noLimit && s.Network != NetworkOpen {
+		return nil, ErrLimit
+	}
 	h := &standInHandle{args: argv, env: env, dir: s.Dir}
 	switch a.breaks {
 	case showsLater:
@@ -450,6 +505,8 @@ func TestEachStandInFailsItsTest(t *testing.T) {
 		{startsAway, "TestRealSrtBoxedScratchStartsInTheScratch", "the command's folder and PWD"},
 		{passesVars, "TestRealSrtTurnsVariablesReachOnlyItsCommand", "a variable of the turn reached the box's own programs"},
 		{endsEarly, "TestRealSrtHidesTheDataFolder", "the command did not run to its end"},
+		{untested, "TestRealSrtRefusesWhatItDidNotTest", "a box was not refused for no probe"},
+		{noLimit, "TestRealSrtRefusesWhatItDidNotTest", "a box was not refused for no network said"},
 	} {
 		cmd := exec.Command(os.Args[0], "-test.run=^"+c.test+"$", "-test.v", "-test.count=1")
 		cmd.Env = racetest.Env(append(os.Environ(), standInEnv+"="+c.breaks))

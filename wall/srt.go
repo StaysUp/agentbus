@@ -84,7 +84,7 @@ func (a srt) Probe(ctx context.Context, env []string) Result {
 // install that moved them since the probe is used as it is now; the shape of
 // the wall is the tested one.
 func (a srt) Wrap(tested Result, s Spec, env, argv []string) (Handle, error) {
-	if tested.Engine != Engine || tested.Problem != "" || !slices.ContainsFunc(tested.Levels, Builds) {
+	if tested.Engine != Engine || tested.Version != Version || tested.Problem != "" || !slices.ContainsFunc(tested.Levels, Builds) {
 		return nil, ErrUntested
 	}
 	if s.Network != NetworkOpen {
