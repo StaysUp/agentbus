@@ -28,7 +28,7 @@ type PackageNeeds struct {
 	Secret *SecretNeedNow  `json:"secret,omitempty" doc:"For an integration whose service takes a secret: how to get it. The secret is integration/<package>. Absent: the service takes none."`
 	Runner []RunnerNeedNow `json:"runner,omitempty" doc:"What a runner's machine must have, all of it on one machine. AgentBus never installs it."`
 	// RunnerWhy names no machine: whoever may read the packages reads it.
-	RunnerWhy string       `json:"runner_why,omitempty" doc:"When no machine seen in the last minute has all of runner: what is missing and how to get it, in a sentence of at most 300 bytes for a person. It can say so while each need alone is met, each on another machine. Absent when one machine has it all, and for an agent package that lets you choose the harness."`
+	RunnerWhy string       `json:"runner_why,omitempty" doc:"When no machine seen in the last minute has all of runner, but for a harness the package's agents do not run on: what is missing and how to get it, in a sentence of at most 300 bytes for a person. It can say so while each need alone is met, each on another machine. Absent when one machine has it all, and for an agent package that lets you choose the harness."`
 	Policy    *policy.Spec `json:"policy,omitempty" doc:"For an agent: the policy lines its role needs, whole, so you see what an agent made from it may do before you make one. Absent: the agent keeps every line of the key that makes it."`
 }
 
@@ -78,8 +78,10 @@ func (a *API) needsNow(c *caller, p packages.Package, rec *integration.Record, f
 			now.Runner = append(now.Runner, RunnerNeedNow{RunnerNeed: r, Met: met(r)})
 		}
 		all := on.place(n.Runner)
-		if err == nil && !all.Run && !choosesHarness(p) {
-			now.RunnerWhy = all.NoneWhy("connected machine", "")
+		if turns, known := turnNeeds(p); err == nil && known {
+			if at := on.place(turns); !at.Run {
+				now.RunnerWhy = at.NoneWhy("connected machine")
+			}
 		}
 		switch first := slices.IndexFunc(n.Runner, func(r needs.RunnerNeed) bool { return !met(r) }); {
 		case why != "" || all.Run:
@@ -135,11 +137,36 @@ func (a *API) needsOfAgent(ag agents.Agent) (list []needs.RunnerNeed, note strin
 	return list, note
 }
 
-// choosesHarness says an agent made from p runs on the harness its maker picks,
-// so which of the harnesses p lists it needs is not known yet.
-func choosesHarness(p packages.Package) bool {
+// needsWhy is why no machine can run the turn c asked for, with the agent and
+// the machine named, when that is what err says and c may read both. An answer
+// that goes into the record names none: others read it there.
+func (a *API) needsWhy(c *caller, err error) string {
+	var unmet *queue.NeedsError
+	if !errors.As(err, &unmet) || c.saved || !seesMachines(c) || a.cfg.Agents == nil {
+		return ""
+	}
+	if ag, err := a.cfg.Agents.Get(unmet.Agent); err != nil || !c.keeps("listAgents", agentNamed(ag)) {
+		return ""
+	}
+	return unmet.Named()
+}
+
+// seesMachines says c may list the machines, so it may be told a machine's name
+// and what is on it.
+func seesMachines(c *caller) bool { return c.keeps("listRunners", "") }
+
+// turnNeeds is what all the turns of an agent made from p need, on the harness
+// p gives it. known is false while its maker picks the harness, so which of those
+// p lists it needs is not known yet. A package of another kind needs all it lists.
+func turnNeeds(p packages.Package) (list []needs.RunnerNeed, known bool) {
 	name, _ := p.Spec["harness"].(string)
-	return strings.Contains(name, "$inputs")
+	switch {
+	case strings.Contains(name, "$inputs"):
+		return nil, false
+	case p.Kind != packages.KindAgent || name == "":
+		return p.Needs.Runner, true
+	}
+	return queue.NeedsOf(p.Needs.Runner, name), true
 }
 
 // machinesNow are the runners seen within queue.RunnerFresh of now.

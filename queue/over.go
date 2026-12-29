@@ -107,13 +107,17 @@ func (q *Queue) SessionsOver(team string, turns map[ids.SessionID]Spec) (map[ids
 }
 
 // Refused is the sentence a caller is told for err, one of those a job is not made
-// for since its session takes no more turns, and its status; "" for any other.
+// for since its session takes no more turns, or no machine can run it now
+// (NeedsError, in the words that name nobody), and its status; "" for any other.
 func Refused(err error) (why string, status int) {
 	var removed *RunnerRemovedError
 	var mode *ModeRefused
+	var unmet *NeedsError
 	switch {
 	case errors.As(err, &removed):
 		return removed.Error(), 409
+	case errors.As(err, &unmet):
+		return unmet.Error(), 409
 	case errors.As(err, &mode) && mode.Gone:
 		return mode.Why, 410
 	case errors.As(err, &mode):

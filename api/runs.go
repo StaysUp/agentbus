@@ -388,7 +388,7 @@ func (a *API) turnMayRun(w http.ResponseWriter, spec queue.Spec, session ids.Ses
 // answerQueued answers a turn's job write: its refusal, or the turn.
 func (a *API) answerQueued(w http.ResponseWriter, r *http.Request, job queue.Job, created bool, err error) {
 	if why, code := queue.Refused(err); why != "" {
-		writeError(w, code, why)
+		writeError(w, code, firstNonEmpty(a.needsWhy(callerOf(r), err), why))
 		return
 	}
 	switch {

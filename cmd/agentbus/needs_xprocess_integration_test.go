@@ -61,7 +61,8 @@ func TestXProcAMissingNeedsHowEndsTheTurn(t *testing.T) {
 // A turn runs only on a machine that has what its agent's package needs, with
 // control and two runners as processes of their own: it was asked first, and
 // the machine without takes the next turn, of an agent made by hand, and leaves
-// it. It runs once the machine with it is back.
+// it. It runs once the machine with it is back. One that needs a system neither
+// machine runs is refused as it is asked for.
 func TestXProcATurnWaitsForTheMachineItsPackageNeeds(t *testing.T) {
 	t.Parallel()
 	reg := t.TempDir()
@@ -71,6 +72,11 @@ func TestXProcATurnWaitsForTheMachineItsPackageNeeds(t *testing.T) {
 	doc := "package: keeper\nkind: agent\nversion: 1\ntitle: T\ndescription: Made up.\nneeds: {runner: [{name: browseros, version: '>=1.2', how: Install BrowserOS.}, {os: " + runtime.GOOS + ", how: Use it.}]}\n" +
 		"spec: {name: Keeper, harness: claude, access: subscription, mode: direct}\n"
 	if err := os.WriteFile(filepath.Join(reg, "agents", "keeper.yaml"), []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	doc = "package: elsewhere\nkind: agent\nversion: 1\ntitle: T\ndescription: Made up.\nneeds: {runner: [{os: windows, how: Use it.}]}\n" +
+		"spec: {name: elsewhere, harness: claude, access: subscription, mode: direct}\n"
+	if err := os.WriteFile(filepath.Join(reg, "agents", "elsewhere.yaml"), []byte(doc), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	x := startServerEnv(t, []string{"AGENTBUS_TEST_PACKAGES=" + reg}, "claude")
@@ -103,6 +109,12 @@ func TestXProcATurnWaitsForTheMachineItsPackageNeeds(t *testing.T) {
 			t.Fatalf("the turn: %d %+v", code, st)
 		}
 		return st.Turn
+	}
+	// A system neither runs: refused as it is asked for, with what is missing.
+	elsewhere := agent(map[string]any{"from": map[string]any{"package": "elsewhere"}})
+	if code, raw := x.post("/api/v0/turns", map[string]any{"agent": elsewhere, "prompt": "hi"}); code != http.StatusConflict ||
+		!strings.Contains(string(raw), "No machine has Windows, which elsewhere needs (package elsewhere). Connect a Windows machine.") {
+		t.Fatalf("a turn no machine can run: %d %s", code, raw)
 	}
 	keeper := agent(map[string]any{"from": map[string]any{"package": "keeper"}})
 	hand := agent(map[string]any{"name": "Hand", "harness": "claude", "access": "subscription", "mode": "direct"})

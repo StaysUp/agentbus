@@ -75,11 +75,15 @@ var fixedMachinesSQL = `SELECT j.turn, CASE WHEN s.id IS NOT NULL THEN ` + copyM
 // those only one machine may take. A turn any machine may take is not in it.
 // It is one read, however many turns it names.
 func (q *Queue) FixedMachines(team string, turns []string) (map[string]string, error) {
+	return fixedMachines(q.rd, team, turns)
+}
+
+func fixedMachines(db reader, team string, turns []string) (map[string]string, error) {
 	list, err := json.Marshal(turns)
 	if err != nil {
 		return nil, fmt.Errorf("queue: read turn machines: %w", err)
 	}
-	rows, err := q.rd.Query(fixedMachinesSQL, string(list), team)
+	rows, err := db.Query(fixedMachinesSQL, string(list), team)
 	if err != nil {
 		return nil, fmt.Errorf("queue: read turn machines: %w", err)
 	}

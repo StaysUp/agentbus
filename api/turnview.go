@@ -41,9 +41,10 @@ type Turn struct {
 	// Machine is filled by withMachines alone, for the list and the single turn.
 	Machine string `json:"machine,omitempty" doc:"The machine the turn ran on (con_ and 16 hex digits), as id in GET /api/v0/runners names it: the runner on its turn.taken, the latest one if there are several. For a turn that still waits, the machine that will run it, when only one may: the one its folder or its session's earlier work is on. A machine removed since is still named. Absent means not known: any machine may still take the turn, it ended before a runner started on it, or the record does not say, as for a turn from before 0.7.2, the first to record turn.taken."`
 	// WaitReason and WaitWhy are filled by withMachines alone, for a turn
-	// that waits for a machine whose runner is finishing.
-	WaitReason string `json:"wait_reason,omitempty" doc:"For a queued turn: why it waits, besides jobs ahead of it, when that is known. runner_finishing: the runner of the machine it will run on (machine) was asked to stop and finishes its running turns first, taking no new ones, as at an upgrade (finishing in GET /api/v0/runners): the runner is being replaced, and the turn starts on the next one once those turns have ended. Absent when nothing is known of it, as for a turn any machine may take."`
-	WaitWhy    string `json:"wait_why,omitempty" doc:"wait_reason in words for the person, such as: The runner of build-box is being replaced: new turns start when its running turns end (1 still running). Absent with wait_reason."`
+	// that waits for its agent's needs, or for a machine whose runner is
+	// finishing.
+	WaitReason string `json:"wait_reason,omitempty" doc:"For a queued turn: why it waits, besides jobs ahead of it, when that is known. runner_finishing: the runner of the machine it will run on (machine) was asked to stop and finishes its running turns first, taking no new ones, as at an upgrade (finishing in GET /api/v0/runners): the runner is being replaced, and the turn starts on the next one once those turns have ended. needs_unmet: no connected machine it may run on has all that its agent's package needs (from.needs on the agent), or none has said yet; it starts on the first that has. Needs never end a turn. Absent when nothing is known of it, as for a turn that waits for a free runner."`
+	WaitWhy    string `json:"wait_why,omitempty" doc:"wait_reason in words for the person, such as: The runner of build-box is being replaced: new turns start when its running turns end (1 still running). For needs_unmet it says what is missing and how to get it, in at most 300 bytes, and names a machine and what is on it only to a key that may list machines (listRunners). Absent with wait_reason."`
 }
 
 // TurnList is a page of turns.
@@ -255,7 +256,7 @@ func (a *API) turns(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	out.Turns = kept
-	if err := errors.Join(a.withMachines(out.Turns), a.withTitles(c, originsOf(out.Turns))); err != nil {
+	if err := errors.Join(a.withMachines(c, out.Turns), a.withTitles(c, originsOf(out.Turns))); err != nil {
 		a.internal(w)
 		return
 	}
@@ -264,8 +265,8 @@ func (a *API) turns(w http.ResponseWriter, r *http.Request) {
 
 // withMachines fills each turn's machine: from the record once a runner started
 // on it, else, while it waits, from the queue when only one machine may take it.
-// Each is one read for the page.
-func (a *API) withMachines(turns []Turn) error {
+// Each is one read for the page. It says why a turn waits, as c may read it.
+func (a *API) withMachines(c *caller, turns []Turn) error {
 	refs := make([]store.TurnRef, len(turns))
 	for i, t := range turns {
 		refs[i] = store.TurnRef{Session: t.Session, Turn: t.ID}
@@ -291,11 +292,20 @@ func (a *API) withMachines(turns []Turn) error {
 	if err != nil {
 		return err
 	}
+	placed, err := a.cfg.Queue.Placements(queue.DefaultTeam, waits)
+	if err != nil {
+		return err
+	}
 	bound := false // some waiting turn waits for one machine
 	for i := range turns {
 		if t := &turns[i]; t.Machine == "" && t.StartedSeq == 0 && t.Ended == nil {
 			t.Machine = fixed[t.ID]
 			bound = bound || t.Machine != ""
+			if p, ok := placed[t.ID]; ok {
+				if why := p.WaitWhy(seesMachines(c)); why != "" {
+					t.WaitReason, t.WaitWhy = waitNeedsUnmet, why
+				}
+			}
 		}
 	}
 	if !bound {
@@ -326,6 +336,10 @@ func (a *API) withMachines(turns []Turn) error {
 	}
 	return nil
 }
+
+// waitNeedsUnmet is a turn's wait_reason while no connected machine it may run on
+// has what its agent's package needs (queue.Placement.WaitWhy).
+const waitNeedsUnmet = "needs_unmet"
 
 // waitRunnerFinishing is a turn's wait_reason while the runner of its
 // machine finishes its running turns before it stops.
@@ -417,7 +431,7 @@ func (a *API) getTurn(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	one := []Turn{t}
-	if err := errors.Join(a.withMachines(one), a.withTitles(callerOf(r), originsOf(one))); err != nil {
+	if err := errors.Join(a.withMachines(callerOf(r), one), a.withTitles(callerOf(r), originsOf(one))); err != nil {
 		a.internal(w)
 		return
 	}

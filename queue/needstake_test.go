@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -172,5 +173,100 @@ func TestHasNeedsReadsTheReportAsItStands(t *testing.T) {
 		if got := hasNeeds([]driver.Value{c.list, "claude", "linux", c.clis, c.labels, "[]", c.reported, int64(0), c.protocol, now}); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// A turn no machine can run is refused as it is asked for, and leaves nothing:
+// not a job, and not its key, which makes the turn once a machine has what was
+// missing. That key then answers the same turn, whatever the machine lost since.
+func TestATurnNoMachineCanRunIsRefused(t *testing.T) {
+	t.Parallel()
+	q, _ := open(t)
+	needingAgent(t, q, "a_needs", needBrowser)
+	enrolled(t, q, machineOf("box", boxID, "linux", "claude 2"))
+	spec := Spec{Harness: "claude", AgentID: "a_needs", AgentBox: "asker", Folder: "/x", Prompt: "hi"}
+	ask := func() (Job, bool, error) { return q.Create(DefaultTeam, KindTurn, "k", spec, Links{}) }
+	jobsNow := func() (n int) {
+		t.Helper()
+		if err := q.db.QueryRow(`SELECT COUNT(*) FROM jobs`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	_, _, err := ask()
+	var unmet *NeedsError
+	if why, code := Refused(err); !errors.As(err, &unmet) || unmet.Agent != "a_needs" || code != 409 || why != unmet.Error() || jobsNow() != 0 {
+		t.Fatalf("refused: %v, %d jobs", err, jobsNow())
+	}
+	if _, err := q.SetLabelBy(DefaultTeam, boxID, "browseros@1.2", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	made, created, err := ask()
+	if err != nil || !created {
+		t.Fatalf("asked again with it there: %v %v", created, err)
+	}
+	if _, err := q.RemoveLabelBy(DefaultTeam, boxID, "browseros@1.2", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if again, created, err := ask(); err != nil || created || again.ID != made.ID {
+		t.Errorf("the key again: %s %v %v, want %s", again.ID, created, err, made.ID)
+	}
+	// Queued before the label went, it waits: needs never end a turn.
+	if j := get(t, q, made.ID); j.State != Queued {
+		t.Errorf("the queued turn is %s", j.State)
+	}
+}
+
+// What AgentBus itself puts in a session has nobody to refuse it to: a delivered
+// result, and the turn that goes on with one whose vendor could not be reached,
+// are queued and wait for the machine to have what is missing.
+func TestAResultAndAContinueWaitForTheirNeeds(t *testing.T) {
+	t.Parallel()
+	q, c := open(t)
+	needingAgent(t, q, "a_needs", needBrowser)
+	box := enrolled(t, q, machineOf("box", boxID, "linux", "claude 2"))
+	label := func(set bool) {
+		t.Helper()
+		do := q.RemoveLabelBy
+		if set {
+			do = q.SetLabelBy
+		}
+		if _, err := do(DefaultTeam, boxID, "browseros", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	label(true)
+	work := turnOfAgent(t, q, "a_needs", "claude")
+	_, a, ok, err := q.Take(box.ID, lease, LaneInteractive)
+	if err != nil || !ok {
+		t.Fatalf("take: %v %v", ok, err)
+	}
+	label(false)
+	if _, err := q.End(box.ID, a.ID, a.Number, firstEnd(work, Finish{Status: Failed, Reason: ReasonAgent, Unreached: true})); err != nil {
+		t.Fatal(err)
+	}
+	if j := get(t, q, work.ID); j.Reason != ReasonContinued {
+		t.Fatalf("the failed turn: %s %q, want it continued", j.State, j.Reason)
+	}
+	result, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "a_needs", AgentBox: "asker", Folder: "/x", Prompt: "the result"},
+		Links{ResultOf: &ResultOf{Job: work.ID, Turn: work.Turn}})
+	if err != nil {
+		t.Fatalf("a result: %v, want it queued", err)
+	}
+	c.add(time.Hour)
+	if _, err := q.RunnerBeat(box.ID, Beat{Generation: 1, Report: box.Caps, Probed: true}); err != nil {
+		t.Fatal(err)
+	}
+	if id := takes(t, q, box); id != "" {
+		t.Errorf("%s was taken with nothing there", id)
+	}
+	placed, err := q.Placements(DefaultTeam, []string{result.Turn})
+	if err != nil || placed[result.Turn].WaitWhy(false) == "" {
+		t.Errorf("the result says no reason: %+v %v", placed, err)
+	}
+	label(true)
+	got := map[string]bool{takes(t, q, box): true, takes(t, q, box): true}
+	if len(got) != 2 || got[""] || !got[result.ID] {
+		t.Errorf("taken once it is there: %v, want the result and the continue", got)
 	}
 }

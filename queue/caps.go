@@ -425,8 +425,10 @@ func (q *Queue) MachineSeen(team, machine string) (bool, error) {
 }
 
 // Runners is every runner of the team not removed, newest seen first.
-func (q *Queue) Runners(team string) ([]Runner, error) {
-	rows, err := q.db.Query(`SELECT `+runnerCols+` FROM runners WHERE team = ? AND removed IS NULL ORDER BY seen DESC, id`, team)
+func (q *Queue) Runners(team string) ([]Runner, error) { return runnersOf(q.db, team) }
+
+func runnersOf(db reader, team string) ([]Runner, error) {
+	rows, err := db.Query(`SELECT `+runnerCols+` FROM runners WHERE team = ? AND removed IS NULL ORDER BY seen DESC, id`, team)
 	if err != nil {
 		return nil, fmt.Errorf("queue: read runners: %w", err)
 	}

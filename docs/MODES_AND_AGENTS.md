@@ -109,13 +109,47 @@ may make one from a package. A package can list the policy lines its role needs,
 own key must hold each `allow` line. Send `policy` to use your own lines in place of the package's. A newer
 package changes no key of an agent you already have.
 
-A package can also say what a runner's machine must have, such as `codex`, and how to install it,
-under `needs.runner`. The list shows whether each is there now. You can make the agent before it is:
-the agent then shows `ready: false`, with the package's own words in `why`. Beside its `how`, a need
-can have a `short` line for a screen and the `url` of the page where a person meets it. A name no
-runner can report yet, such as `browseros`, always shows as missing. A harness the agent does not
-run on is not counted. AgentBus installs nothing. A turn on a machine without the agent's program
-ends failed, and says how to install it.
+A package can also say what a machine must have, under `needs.runner`:
+
+```yaml
+needs:
+  runner:
+    - {os: linux, short: Use a Linux machine, how: This agent runs on Linux only.}
+    - name: claude
+      version: ">=2.1.300 <3"
+      short: Install Claude Code
+      how: curl -fsSL https://claude.ai/install.sh | bash
+      platforms:
+        darwin: {how: brew upgrade --cask claude-code}
+```
+
+An entry is a tool by its `name`, or an operating system (`os`: `linux`,
+`darwin` for macOS, or `windows`). A `version` is one or more of `>=`, `>`,
+`<=`, `<` and `=` with a version, joined by spaces; all of them must hold.
+`how` says how a person gets it, `short` says it in a few words, and `url` is
+the page for it. `platforms` gives other words for one system.
+
+An agent keeps the needs its package had when you made it, in `from.needs`. Its
+turns run only on a machine that has all of them. The agent's own harness is
+always one of them, and a harness it does not run on is not counted. A machine
+has a tool when its runner found it, or when a label on the machine names it,
+such as `browseros@1.2` (`PUT /api/v0/runners/{id}/labels/{label}`). The
+version found or the version of a label will do, whichever is in the range. So
+a tool that updates itself is not held to an old label, and a wrong label fails
+only when the turn uses the tool. AgentBus installs nothing.
+
+When you ask for a turn that no machine can run, it is refused at once, and the
+answer says what is missing and how to get it. When a machine has it but is
+offline, the turn waits, and its `wait_why` says so. It also waits when the
+machine loses the tool after you asked. Needs never end a turn.
+
+The package list shows whether each need is met now, and `runner_why` says what
+no one machine has. You can make the agent before anything is there: it shows
+`ready: false`, and `why` says how to get it. Agents made without a package have
+no needs. Agents made before 0.7.8 have none either: their turns run where they
+did, and `needs_note` says when the package has come to need more. Make such an
+agent again from the package to have its needs. A turn of an agent with no needs,
+on a machine without the agent's program, ends failed and says how to install it.
 
 An agent's description is its role, up to 16 KiB. A Claude Code or
 Codex turn is told the whole role. OpenCode and Antigravity turns get no instructions (see Known

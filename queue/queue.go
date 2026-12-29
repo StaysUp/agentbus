@@ -2027,6 +2027,14 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, session
 			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, job.ID, team, kind, Queued, k, scope, hash, string(sb), string(lb), turn, sess, now, now, tr, nb, string(q.owner)); err != nil {
 			return fmt.Errorf("queue: write job: %w", err)
 		}
+		// A turn no machine can run is refused while somebody hears it. A
+		// delivered result has nobody to tell and must not be lost, so it waits
+		// with its reason, as a turn that continues one does (retry.go).
+		if kind == KindTurn && links.ResultOf == nil {
+			if err := q.needsRefusal(tx, team, turn.(string)); err != nil {
+				return err
+			}
+		}
 		if asked.Fire != nil {
 			if err := q.fireTx(tx, *asked.Fire, job.ID); err != nil {
 				return err

@@ -389,3 +389,207 @@ func TestAnAgentKeepsItsPackagesNeeds(t *testing.T) {
 		t.Errorf("the create's event: %s\nwant %s", got, want)
 	}
 }
+
+// onJobs runs one statement on e's queue file, for a state only time brings.
+func onJobs(t *testing.T, e *env, sql string, args ...any) {
+	t.Helper()
+	db, err := queue.OpenFile(e.jobsDB, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(sql, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// waitsOf is why turn waits, as tok reads it, the same alone and in the list.
+func waitsOf(t *testing.T, e *env, tok, turn string) (reason, why string) {
+	t.Helper()
+	_, one := with(t, e, tok, "GET", "/api/v0/turns/"+turn, "")
+	code, all := with(t, e, tok, "GET", "/api/v0/turns", "")
+	var o OneTurn
+	var l TurnList
+	if json.Unmarshal([]byte(one), &o) != nil || code != http.StatusOK || json.Unmarshal([]byte(all), &l) != nil {
+		t.Fatalf("the turn: %s, the list: %d %s", one, code, all)
+	}
+	i := slices.IndexFunc(l.Turns, func(r Turn) bool { return r.ID == turn })
+	if i < 0 || l.Turns[i].WaitReason != o.Turn.WaitReason || l.Turns[i].WaitWhy != o.Turn.WaitWhy {
+		t.Fatalf("the list says another reason than the turn: %s\n%s", all, one)
+	}
+	return o.Turn.WaitReason, o.Turn.WaitWhy
+}
+
+// One rule decides whether a turn is refused as it is asked for, which runner
+// takes it, why it waits and whether the need shows as met. Each case is a
+// fleet, read all four ways: a turn queued before the fleet was so is taken or
+// waits, and a new one is made or refused.
+func TestOneRulePlacesATurn(t *testing.T) {
+	t.Parallel()
+	const macID, boxID = "con_00000000000000aa", "con_00000000000000bb"
+	const (
+		linux   = `{"os":"linux","how":"h"}`
+		newer   = `{"name":"claude","version":">=2.1.358","how":"h"}`
+		older   = `{"name":"claude","version":"<2.1.358","how":"h"}`
+		browser = `{"name":"browseros","how":"h"}`
+	)
+	mac := func(t *testing.T, e *env) { machineWith(t, e.q, "mac", macID, "darwin", "claude 2.1.400", "codex 1") }
+	box := func(t *testing.T, e *env) { machineWith(t, e.q, "box", boxID, "linux", "claude 2.1.353") }
+	label := func(l string) func(*testing.T, *env) {
+		return func(t *testing.T, e *env) {
+			if _, err := e.q.SetLabelBy(queue.DefaultTeam, boxID, l, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	hour := time.Now().Add(-time.Hour).UnixNano()
+	away := func(t *testing.T, e *env) { onJobs(t, e, `UPDATE runners SET seen = ? WHERE name = 'box'`, hour) }
+	stale := func(t *testing.T, e *env) { onJobs(t, e, `UPDATE runners SET reported = ? WHERE name = 'box'`, hour) }
+	type fleet = []func(*testing.T, *env)
+	const runs, waits, refused = "runs", "waits", "refused"
+	for _, c := range []struct {
+		name  string
+		needs string
+		fleet fleet
+		on    string // the runner that takes it, for one that runs
+		want  string
+	}{
+		{"nothing", ``, fleet{mac}, "mac", runs},
+		{"a system one of two runs", linux, fleet{mac, box}, "box", runs},
+		{"a system none runs", linux, fleet{mac}, "", refused},
+		{"a version one of two has", newer, fleet{box, mac}, "mac", runs},
+		{"a version none has", newer, fleet{box}, "", refused},
+		{"a label past an old finding", newer, fleet{box, label("claude@2.1.358")}, "box", runs},
+		{"a finding past a newer label", older, fleet{box, label("claude@2.1.400")}, "box", runs},
+		{"a name no runner looks for", browser, fleet{mac, box}, "", refused},
+		{"that name by a label", browser, fleet{mac, box, label("browseros@1.2")}, "box", runs},
+		{"two needs, each on another machine", linux + "," + newer, fleet{mac, box}, "", refused},
+		{"two needs on one machine", linux + "," + older, fleet{mac, box}, "box", runs},
+		{"another harness is not counted", linux + `,{"name":"codex","how":"h"}`, fleet{box}, "box", runs},
+		{"its machine is away", linux, fleet{mac, box, away}, "", waits},
+		{"a report too old to say what is there", older, fleet{box, stale}, "", waits},
+		{"a report too old, of a system", linux + "," + browser, fleet{box, label("browseros"), label("claude"), stale}, "box", runs},
+		{"no machine at all", linux, nil, "", waits},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			e := newJobsEnv(t)
+			withAgents(t, e)
+			spec := ""
+			if c.needs != "" {
+				spec = `{"runner":[` + c.needs + `]}`
+			}
+			servePackage(t, e, "1", spec)
+			ag := saveAgent(t, e, "POST", "/api/v0/agents", `{"from":{"package":"test_role"},"box":"none"}`)
+			ask := func() (int, string, string) {
+				code, raw := with(t, e, token, "POST", "/api/v0/turns", `{"agent":"`+string(ag.ID)+`","prompt":"hi"}`)
+				var st Started
+				_ = json.Unmarshal([]byte(raw), &st)
+				return code, raw, st.Turn
+			}
+			// With no machine there yet, a turn is always made.
+			code, raw, first := ask()
+			if code != http.StatusAccepted {
+				t.Fatalf("before any machine: %d %s", code, raw)
+			}
+			for _, f := range c.fleet {
+				f(t, e)
+			}
+
+			l, _ := packagesAs(t, e, token)
+			if n := needsIn(t, l, "test_role"); n != nil {
+				if met := n.RunnerWhy == ""; met != (c.want == runs) {
+					t.Errorf("met is %v (%q), want it as the take", met, n.RunnerWhy)
+				}
+			}
+			if code, raw := with(t, e, token, "GET", "/api/v0/agents/"+string(ag.ID), ""); code != http.StatusOK || strings.Contains(raw, `"ready":true`) != (c.want == runs) {
+				t.Errorf("the agent's ready: %s, want it as the take", raw)
+			}
+			reason, why := waitsOf(t, e, token, first)
+			if (reason == "needs_unmet") != (c.want != runs) || (why == "") != (reason == "") {
+				t.Errorf("the turn waits for %q (%q), want %s", reason, why, c.want)
+			}
+			code, raw, _ = ask()
+			if want := map[bool]int{true: http.StatusConflict, false: http.StatusAccepted}[c.want == refused]; code != want {
+				t.Errorf("a new turn: %d %s, want %d", code, raw, want)
+			}
+			all, err := e.q.Runners(queue.DefaultTeam)
+			if err != nil {
+				t.Fatal(err)
+			}
+			took := ""
+			for _, r := range all {
+				if r.Name == "box" && c.want == waits && strings.Contains(c.name, "away") {
+					continue // it asks for no work
+				}
+				if j, _, ok, err := e.q.Take(r.ID, time.Minute, queue.LaneInteractive); err != nil {
+					t.Fatal(err)
+				} else if ok && j.Turn == first {
+					took += r.Name
+				} else if ok {
+					took += "(another turn)" + r.Name
+				}
+			}
+			if took != c.on {
+				t.Errorf("taken by %q, want %q", took, c.on)
+			}
+		})
+	}
+}
+
+// A refusal and a wait name the machine, and say what is on it, only to a key
+// that may list machines, and the agent only to one that may list it. The
+// words a timer keeps name neither, whoever made it.
+func TestNeedsNameAMachineOnlyToWhoMayListIt(t *testing.T) {
+	t.Parallel()
+	e := newJobsEnv(t)
+	withAgents(t, e)
+	servePackage(t, e, "1", `{"runner":[{"name":"claude","version":">=3","how":"h","platforms":{"darwin":{"short":"Run brew"}}}]}`)
+	ag := saveAgent(t, e, "POST", "/api/v0/agents", `{"from":{"package":"test_role"},"name":"Secret keeper","box":"none"}`)
+	sess := e.newSession(t, "/tmp", false) // on the one machine there is
+	has := func(version string) {
+		t.Helper()
+		onJobs(t, e, `UPDATE runners SET name = 'secret-mac', caps = json_set(caps, '$.os', 'darwin', '$.clis', json(?))`, `[{"name":"claude","installed":true,"version":"`+version+`"}]`)
+	}
+	has("3.1")
+	queued := startTurnOf(t, e, sess, ag.ID)
+	has("2.1.353")
+	plain := keyWith(t, e, token, "plain", `"policy":{"forbid":[{"action":"listRunners"}]}`).Key
+	noAgents := keyWith(t, e, token, "no agents", `"policy":{"forbid":[{"action":"listAgents"}]}`).Key
+
+	const named = "Secret keeper cannot run on secret-mac: its package test_role needs claude >=3, and secret-mac has 2.1.353. Run brew there."
+	const unnamed = "This agent cannot run on its session's machine: it needs claude >=3, which that machine does not have. Install claude there."
+	for tok, want := range map[string]string{token: named, plain: unnamed, noAgents: unnamed} {
+		code, raw := with(t, e, tok, "POST", "/api/v0/turns", `{"session":"`+sess+`","prompt":"more"}`)
+		var got struct{ Error string }
+		if code != http.StatusConflict || json.Unmarshal([]byte(raw), &got) != nil || got.Error != want {
+			t.Errorf("refused: %d %q, want %q", code, got.Error, want)
+		}
+	}
+	for tok, want := range map[string]string{
+		token: "Waits: its agent needs claude >=3, and secret-mac has 2.1.353. Run brew there.",
+		plain: "Waits: its agent needs claude >=3, which that machine does not have. Install claude there.",
+	} {
+		if reason, why := waitsOf(t, e, tok, queued); reason != "needs_unmet" || why != want {
+			t.Errorf("waits: %q %q, want %q", reason, why, want)
+		}
+	}
+}
+
+// A timer whose agent's needs no machine meets when it is due starts nothing,
+// and the record says what is missing, naming no agent and no machine.
+func TestATimerWhoseNeedsAreUnmetIsSkipped(t *testing.T) {
+	t.Parallel()
+	x := newTimerEnv(t)
+	servePackage(t, x.env, "1", `{"runner":[{"os":"linux","how":"h"}]}`)
+	saveAgent(t, x.env, "POST", "/api/v0/agents", `{"from":{"package":"test_role"},"name":"Keeper"}`)
+	machineWith(t, x.q, "secret-mac", "con_00000000000000aa", "darwin", "claude 1")
+	x.made(t, token, `{"every":"1h","key":"test","turn":{"agent":"Keeper","prompt":"hi"}}`)
+	if n := x.after(t, time.Hour); n != 0 {
+		t.Fatalf("started %d turns no machine can run", n)
+	}
+	const want = "No machine has Linux, which this agent needs. Connect a Linux machine."
+	if s := x.skips(t); len(s) != 1 || s[0].On.Reason != queue.SkipRefused || !strings.Contains(s[0].Error, want) || strings.Contains(s[0].Error, "Keeper") || strings.Contains(s[0].Error, "secret") {
+		t.Errorf("told %+v, want %q", s, want)
+	}
+}
