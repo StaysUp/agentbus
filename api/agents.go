@@ -39,12 +39,13 @@ type SavedAgent struct {
 	KeyEnv      string            `json:"key_env,omitempty" doc:"For openrouter: the name of the variable the agent's CLI reads its key from. It holds only a placeholder: control's relay adds the key, the secret model/openrouter. Control reads no key from its environment. Never the key."`
 	KeyID       string            `json:"key_id" doc:"The id of the agent's own key, made with it: its turns act with it. It has no value, and GET /api/v0/keys lists it. Revoking it, or a key above it, ends the agent's work: it takes no new turn. Removing the agent ends it, and every key and agent made below it."`
 	Policy      *policy.Spec      `json:"policy,omitempty" doc:"On the reply to a create: the lines its key holds, sent or its package's. GET /api/v0/keys/{key_id} reads them later."`
-	From        *event.PackageRef `json:"from,omitempty" doc:"The package the agent was made from: its name and version, kept as made and read-only. Absent for an agent made without one. The agent's own fields say how its turns run; the package of that name in this release says what it needs (ready)."`
+	From        *event.PackageRef `json:"from,omitempty" doc:"The package the agent was made from: its name, its version and what that version needs of a machine, kept as made and read-only. Absent for an agent made without one. The agent's own fields say how its turns run, and from.needs where they may."`
 	Mode        string            `json:"mode" doc:"Where the agent's edits land: direct (where it is pointed, the folder as it is too), or copy, which only an agent saved before 0.7.7 has. Set when the agent is created, and fixed after. In a session with no folder it changes nothing. What it may do is its key's lines' to say (key_id). A copy agent is refused on a folder with 410. Whoever opens a session never picks it."`
 	Box         string            `json:"box,omitempty" doc:"none: the agent asks to run with no box where it works in the folder as it is, or in a session with no folder. Its key must allow the action box on Box::none, or each such turn ends failed and names the line. A turn in the box that starts it starts it with no box too: the asking key's startTurn on it decides whether it may. asker: each turn runs in the box when the turn that asks for it does, and as none does when that turn, or the person who asks, has none. Absent: its turns run in the box."`
 	Home        string            `json:"home" doc:"Whose setup the agent's harness reads: person (the person's own config folder, as before) or agent (a config folder of the agent's own on each machine that runs it, kept across its sessions, which holds a login of its own: on access subscription its turns run on that login or end failed with the line that signs it in, and never use your own login). Set when the agent is created, and fixed after."`
-	Ready       bool              `json:"ready" doc:"All its package needs is met now: a runner seen in the last minute reports each thing the package says a runner must have, but for a harness that is not the agent's own. True for an agent made from no package, or from one that needs nothing or is not in this release. It does not say whether the agent's own harness is installed or signed in: GET /api/v0/harnesses does."`
+	Ready       bool              `json:"ready" doc:"One machine seen in the last minute has all of from.needs, and the agent's own harness; a harness that is not its own is not counted. For an agent with no from.needs, whose turns are held to none: some machine has each name its package in this release needs. True for an agent made from no package, or from one that needs nothing. It does not say whether the harness is signed in: GET /api/v0/harnesses does."`
 	Why         string            `json:"why,omitempty" doc:"When not ready: the need that is not met, with how to meet it, in the package's own words."`
+	NeedsNote   string            `json:"needs_note,omitempty" doc:"For an agent made from an older version of its package, when the package now needs a system or a version of something and the agent is not held to it: what it needs now, and how to be held to it. One sentence or two of at most 300 bytes for a person. Absent otherwise."`
 	Created     time.Time         `json:"created"`
 	Updated     time.Time         `json:"updated"`
 	Warnings    []string          `json:"warnings,omitempty" doc:"On the reply to a create: what in its key's policy matches nothing now. On the reply to a rename: the policy lines that name the agent by its old name, and so match nothing now. On either, for an agent with box none: the line of its key that refuses it."`
@@ -83,17 +84,9 @@ const (
 
 // saved is ag as c reads it. found is onRunners, one for a whole list.
 func (a *API) saved(c *caller, ag agents.Agent, found func() (machinesNow, error)) SavedAgent {
-	var p packages.Package
-	if ag.From != nil {
-		p, _ = a.cfg.Packages.Get(packages.KindAgent, ag.From.Package)
-	}
-	if p.Needs != nil {
-		n := *p.Needs
-		n.Runner = queue.NeedsOf(n.Runner, ag.Harness)
-		p.Needs = &n
-	}
-	_, why := a.needsNow(c, p, nil, found)
-	return SavedAgent{Ready: why == "", Why: why, ID: ag.ID, Name: ag.Name, Description: ag.Description, Owner: ag.Owner, Harness: ag.Harness, Access: ag.Access, Model: ag.Model,
+	list, note := a.needsOfAgent(ag)
+	_, why := a.needsNow(c, packages.Package{Needs: &packages.Needs{Runner: list}}, nil, found)
+	return SavedAgent{Ready: why == "", Why: why, NeedsNote: note, ID: ag.ID, Name: ag.Name, Description: ag.Description, Owner: ag.Owner, Harness: ag.Harness, Access: ag.Access, Model: ag.Model,
 		KeyEnv: ag.KeyEnv, KeyID: ag.KeyID, From: ag.From, Mode: ag.Mode, Box: ag.Box, Home: ag.Home, Created: ag.Created, Updated: ag.Updated}
 }
 

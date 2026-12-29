@@ -254,7 +254,13 @@ func sortedKeysOf(m map[string]PackageInput) []string {
 	return sortedKeys(tmp)
 }
 
-// Ref is what a thing made from p keeps as its from.
+// Ref is what a thing made from p keeps as its from. An agent keeps what p
+// needs of a machine too, since a later version may need another thing and
+// only the current one is in the set.
 func (p Package) Ref() *event.PackageRef {
-	return &event.PackageRef{Package: p.Package, Version: p.Version}
+	ref := &event.PackageRef{Package: p.Package, Version: p.Version}
+	if p.Needs != nil {
+		ref.Needs = p.Needs.Runner
+	}
+	return ref
 }

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/queue"
@@ -224,18 +225,20 @@ func TestAnAgentShowsItsPackagesNeeds(t *testing.T) {
 	if n := needsIn(t, l, "test_role"); len(n.Runner) != 2 || !n.Runner[0].Met || n.Runner[1].Met {
 		t.Errorf("the list: %+v", n)
 	}
+	// It keeps the needs it was made with: no later package changes them.
 	servePackage(t, e, "2", `{"runner":[{"name":"codex","how":"Install codex."}]}`)
-	if a := read(); !a.Ready || a.Why != "" {
-		t.Errorf("all met: %+v", a)
-	}
-	// Nor is a harness that no runner has and the agent does not run on.
-	servePackage(t, e, "3", `{"runner":[{"name":"codex","how":"Install codex."},{"name":"opencode","how":"Install opencode."}]}`)
-	if a := read(); !a.Ready {
-		t.Errorf("a harness it does not run on: %+v", a)
+	if a := read(); a.Ready || a.Why != noBrowser || a.From.Version != 1 || len(a.From.Needs) != 2 || a.NeedsNote != "" {
+		t.Errorf("a later version: %+v", a)
 	}
 	e.api.cfg.Packages = &packages.Set{}
-	if a := read(); !a.Ready {
+	if a := read(); a.Ready || a.Why != noBrowser {
 		t.Errorf("its package not in this release: %+v", a)
+	}
+	if _, err := e.q.SetLabelBy(queue.DefaultTeam, "con_00000000000000bb", "browseros@1.2", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if a := read(); !a.Ready || a.Why != "" {
+		t.Errorf("all met: %+v", a)
 	}
 	if a := saveWorker(t, e, `{"name":"Own","harness":"claude","access":"subscription","mode":"direct"}`); !a.Ready || a.Why != "" {
 		t.Errorf("from no package: %+v", a)
@@ -316,4 +319,73 @@ func TestAnUnmetNeedSaysHowOnItsSystem(t *testing.T) {
 	why("no connected machine has claude >=3. Run brew.")
 	machineWith(t, e.q, "box", "con_00000000000000bb", "linux", "claude 2")
 	why("no connected machine has claude >=3. Run the script.")
+}
+
+// An agent made before its package needed anything, as every agent of an
+// earlier release was, keeps no needs. It reads as before, by the names its
+// package needs now, and a line says what else the package has come to need. An
+// agent made by hand reads nothing of it.
+func TestAnOlderAgentIsToldWhatItsPackageNeedsNow(t *testing.T) {
+	t.Parallel()
+	e := newJobsEnv(t)
+	withAgents(t, e)
+	servePackage(t, e, "1", "")
+	old := saveAgent(t, e, "POST", "/api/v0/agents", `{"from":{"package":"test_role"}}`)
+	hand := saveWorker(t, e, `{"name":"Own","harness":"claude","access":"subscription","mode":"direct"}`)
+	read := func(ready bool, why, note string) {
+		t.Helper()
+		code, raw := with(t, e, token, "GET", "/api/v0/agents/"+string(old.ID), "")
+		var a SavedAgent
+		if code != http.StatusOK || json.Unmarshal([]byte(raw), &a) != nil || a.Ready != ready || a.Why != why || a.NeedsNote != note || a.From.Needs != nil {
+			t.Errorf("%d %s\nwant ready %v, %q, %q", code, raw, ready, why, note)
+		}
+		if _, raw := with(t, e, token, "GET", "/api/v0/agents/"+string(hand.ID), ""); !strings.Contains(raw, `"ready":true`) || strings.Contains(raw, "needs") {
+			t.Errorf("made by hand: %s", raw)
+		}
+	}
+	read(true, "", "")
+	const codex, claude = `{"name":"codex","how":"Install codex."}`, `{"name":"claude","how":"Install claude."}`
+	servePackage(t, e, "2", `{"runner":[`+codex+`,`+claude+`]}`)
+	read(false, "no connected runner reports claude. Install claude.", "")
+	machineWith(t, e.q, "mac", "con_00000000000000aa", "darwin", "claude 2.1.353")
+	read(true, "", "")
+	servePackage(t, e, "3", `{"runner":[`+claude+`,{"os":"linux","how":"Use Linux."},{"name":"codex","version":">=1","how":"No."}]}`)
+	read(true, "", "Package test_role is now version 3 and needs Linux. This agent, made from version 1, is not held to it; make it again from the package to be.")
+	var many []string
+	for i := range 4 {
+		many = append(many, fmt.Sprintf(`{"name":"%s%d","version":">=%s","how":"h"}`, strings.Repeat("n", 60), i, strings.Repeat("1", 60)))
+	}
+	servePackage(t, e, "4", `{"runner":[`+strings.Join(many, ",")+`]}`)
+	read(true, "", "Package test_role is now version 4 and needs more of a machine. This agent, made from version 1, is not held to it; make it again from the package to be.")
+	e.api.cfg.Packages = &packages.Set{}
+	read(true, "", "")
+}
+
+// The needs an agent is made with are in its from, and in the event of its
+// create, whole: they are what its turns are placed by.
+func TestAnAgentKeepsItsPackagesNeeds(t *testing.T) {
+	t.Parallel()
+	e := newJobsEnv(t)
+	withAgents(t, e)
+	const list = `[{"os":"linux","how":"Use Linux."},{"name":"claude","version":">=2 <3","how":"Install it.","platforms":{"linux":{"how":"Run it."}}}]`
+	servePackage(t, e, "1", `{"runner":`+list+`}`)
+	made := saveAgent(t, e, "POST", "/api/v0/agents", `{"from":{"package":"test_role"}}`)
+	saveAgent(t, e, "PUT", "/api/v0/agents/"+string(made.ID), `{"name":"Renamed","harness":"claude","access":"subscription"}`)
+	want := `"from":{"package":"test_role","version":1,"needs":` + list + `}`
+	plain := strings.NewReplacer(`\u003e`, ">", `\u003c`, "<")
+	_, raw := with(t, e, token, "GET", "/api/v0/agents/"+string(made.ID), "")
+	if raw = plain.Replace(raw); !strings.Contains(raw, want) {
+		t.Errorf("the agent, edited: %s\nwant %s", raw, want)
+	}
+	lastAgentChange(t, e) // the record holds every change now
+	var got string
+	for _, ev := range kindEvents(t, e, event.SettingsChanged) {
+		if ev.Package != nil {
+			b, _ := json.Marshal(ev.Package)
+			got += `"from":` + plain.Replace(string(b))
+		}
+	}
+	if got != want {
+		t.Errorf("the create's event: %s\nwant %s", got, want)
+	}
 }

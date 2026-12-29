@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -177,7 +178,7 @@ func TestAgentFromPackage(t *testing.T) {
 	made := saveAgent(t, e, "POST", "/api/v0/agents", `{"from":{"package":"test_lead"},"with":{"harness":"codex"}}`)
 	if made.Name != "Test lead" || made.Harness != "codex" || made.Access != "subscription" || made.Mode != "direct" || made.Model != "" ||
 		!strings.Contains(made.Description, "Reads a brief, then starts one agent per part of it.") ||
-		made.From == nil || *made.From != (event.PackageRef{Package: "test_lead", Version: 3}) {
+		made.From == nil || !reflect.DeepEqual(*made.From, event.PackageRef{Package: "test_lead", Version: 3}) {
 		t.Fatalf("made %+v", made)
 	}
 	var got SavedAgent
@@ -190,7 +191,7 @@ func TestAgentFromPackage(t *testing.T) {
 		t.Fatalf("from on the wire: %d %s", resp.StatusCode, raw)
 	}
 	ev := lastAgentChange(t, e)
-	if ev.Package == nil || *ev.Package != *made.From || len(ev.Keys) != 1 || ev.Keys[0] != string(made.ID) {
+	if ev.Package == nil || !reflect.DeepEqual(ev.Package, made.From) || len(ev.Keys) != 1 || ev.Keys[0] != string(made.ID) {
 		t.Fatalf("the create's event: %+v", ev)
 	}
 	if j, _ := json.Marshal(ev); !strings.Contains(string(j), `"package":{"package":"test_lead","version":3}`) {
@@ -254,7 +255,7 @@ func TestAgentFromPackageWithHome(t *testing.T) {
 	e := newJobsEnv(t)
 	withPackages(t, e)
 	made := saveAgent(t, e, "POST", "/api/v0/agents", `{"from":{"package":"test_lead"},"with":{"harness":"claude"},"home":"agent"}`)
-	if made.Home != agents.HomeAgent || made.From == nil || *made.From != (event.PackageRef{Package: "test_lead", Version: 3}) {
+	if made.Home != agents.HomeAgent || made.From == nil || !reflect.DeepEqual(*made.From, event.PackageRef{Package: "test_lead", Version: 3}) {
 		t.Fatalf("made %+v", made)
 	}
 	var got SavedAgent

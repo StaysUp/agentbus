@@ -7,11 +7,14 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/staysup/agentbus/agents"
+	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/integration"
 	"github.com/staysup/agentbus/needs"
@@ -25,8 +28,8 @@ type PackageNeeds struct {
 	Secret *SecretNeedNow  `json:"secret,omitempty" doc:"For an integration whose service takes a secret: how to get it. The secret is integration/<package>. Absent: the service takes none."`
 	Runner []RunnerNeedNow `json:"runner,omitempty" doc:"What a runner's machine must have, all of it on one machine. AgentBus never installs it."`
 	// RunnerWhy names no machine: whoever may read the packages reads it.
-	RunnerWhy string `json:"runner_why,omitempty" doc:"When no machine seen in the last minute has all of runner: what is missing and how to get it, in a sentence of at most 300 bytes for a person. It can say so while each need alone is met, each on another machine. Absent when one machine has it all, and for an agent package that lets you choose the harness."`
-	Policy *policy.Spec    `json:"policy,omitempty" doc:"For an agent: the policy lines its role needs, whole, so you see what an agent made from it may do before you make one. Absent: the agent keeps every line of the key that makes it."`
+	RunnerWhy string       `json:"runner_why,omitempty" doc:"When no machine seen in the last minute has all of runner: what is missing and how to get it, in a sentence of at most 300 bytes for a person. It can say so while each need alone is met, each on another machine. Absent when one machine has it all, and for an agent package that lets you choose the harness."`
+	Policy    *policy.Spec `json:"policy,omitempty" doc:"For an agent: the policy lines its role needs, whole, so you see what an agent made from it may do before you make one. Absent: the agent keeps every line of the key that makes it."`
 }
 
 // SecretNeedNow is a package's secret need as it stands.
@@ -92,6 +95,44 @@ func (a *API) needsNow(c *caller, p packages.Package, rec *integration.Record, f
 		now = nil
 	}
 	return now, why
+}
+
+// needsOfAgent is what a saved agent needs of a machine, by what it keeps of
+// its package as it was made. One that keeps nothing is held to nothing: it
+// shows whether the names its package in this release needs are there, as
+// before, and note says what else the package has come to need.
+func (a *API) needsOfAgent(ag agents.Agent) (list []needs.RunnerNeed, note string) {
+	if ag.From == nil {
+		return nil, ""
+	}
+	if len(ag.From.Needs) > 0 {
+		return queue.NeedsOf(ag.From.Needs, ag.Harness), ""
+	}
+	p, _ := a.cfg.Packages.Get(packages.KindAgent, ag.From.Package)
+	if p.Needs == nil {
+		return nil, ""
+	}
+	var more []needs.RunnerNeed
+	for _, n := range p.Needs.Runner {
+		_, isHarness := harness.Get(n.Name)
+		switch {
+		case isHarness && n.Name != ag.Harness:
+		case n.OS != "" || n.Version != "":
+			more = append(more, n)
+		default:
+			list = append(list, n)
+		}
+	}
+	if len(more) > 0 && p.Version != ag.From.Version {
+		say := func(what string) string {
+			return fmt.Sprintf("Package %s is now version %d and needs %s. This agent, made from version %d, is not held to it; make it again from the package to be.",
+				p.Package, p.Version, what, ag.From.Version)
+		}
+		if note = say(needs.What(more)); len(note) > event.ErrorLineMax {
+			note = say("more of a machine")
+		}
+	}
+	return list, note
 }
 
 // choosesHarness says an agent made from p runs on the harness its maker picks,
