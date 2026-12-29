@@ -12,6 +12,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/staysup/agentbus/ids"
 )
 
 // ProcessList is what a processes job answers: each process that carried
@@ -58,6 +60,22 @@ func (q *Queue) TurnMachine(team, turn string) (machine string, ok bool, err err
 		return "", false, fmt.Errorf("queue: read turn machine: %w", err)
 	}
 	return m.String, m.String != "", nil
+}
+
+// OpenCopyMachine is the machine holding ws's open copy, when one exists.
+func (q *Queue) OpenCopyMachine(team string, ws ids.WorkspaceID) (machine string, ok bool, err error) {
+	if ws == "" {
+		return "", false, nil
+	}
+	err = q.readRow(`SELECT `+copyMachine("s")+` FROM copies s WHERE s.team = ? AND s.id = ? AND s.closed IS NULL`,
+		team, string(ws)).Scan(&machine)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("queue: read copy machine: %w", err)
+	}
+	return machine, machine != "", nil
 }
 
 // TurnAttempt is the attempt that runs turn now, or its command, and the name of

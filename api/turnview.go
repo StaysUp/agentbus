@@ -122,6 +122,15 @@ func (a *API) waiting(j queue.Job) Turn {
 		State: queue.TurnState(j.State), Message: j.Links.Message}
 	if j.Ended == nil {
 		t.Runner = sp.Machine
+		if a.cfg.Queue != nil {
+			ws := sp.Workspace
+			if ws == "" {
+				ws = ids.WorkspaceID(j.Session)
+			}
+			if m, ok, err := a.cfg.Queue.OpenCopyMachine(queue.DefaultTeam, ws); err == nil && ok {
+				t.Runner = m
+			}
+		}
 	}
 	if (j.State == queue.Taken || j.State == queue.Running || j.Ended != nil) && a.cfg.Queue != nil {
 		if m, ok, err := a.cfg.Queue.TurnMachine(queue.DefaultTeam, j.Turn); err == nil && ok {
