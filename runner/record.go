@@ -439,8 +439,9 @@ func hasExchange(data []byte) bool {
 // record is given up, the finish goes, and control closes the run whose end
 // it did not get (jobs.closeOpenRuns). That is Buildkite's rule for a job's
 // log chunks (agent/run_job.go: failed chunks are counted, the finish is not
-// held for them). No answer at all (control away, as in a restart, or a
-// proxy's 502 for it) is waited out like the finish, until the rule says
+// held for them). No answer at all (control away, as in a restart, a
+// proxy's 502 for it, or a 408 for a batch cut off on its way, callLimit) is
+// waited out like the finish, until the rule says
 // control is here and this batch does not get through (await.go), or its
 // replies cannot be read: then the wait ends with at.unreached set, the
 // record stays in the outbox for the drain (never given up by this), and a

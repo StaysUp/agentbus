@@ -30,9 +30,10 @@ import (
 // oneCallFails is control behind a proxy that answers one route 503 in its
 // own words (no mark of control's), while every other call reaches control.
 // fails counts the calls the proxy refused; finishes the finishes control
-// took.
+// took. refuse, when set, answers that route in place of the proxy.
 type oneCallFails struct {
 	suffix          string
+	refuse          func(http.ResponseWriter)
 	fails, finishes atomic.Int32
 	record          *fakeControl
 }
@@ -44,6 +45,10 @@ func newOneCallFails(suffix string) *oneCallFails {
 func (c *oneCallFails) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasSuffix(r.URL.Path, c.suffix) {
 		c.fails.Add(1)
+		if c.refuse != nil {
+			c.refuse(w)
+			return
+		}
 		http.Error(w, "Service Unavailable", http.StatusServiceUnavailable)
 		return
 	}

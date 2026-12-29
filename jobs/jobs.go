@@ -82,6 +82,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -111,6 +112,9 @@ const (
 	Heartbeat = 2 * time.Second
 	// MaxWait bounds a take's long poll.
 	MaxWait = 30 * time.Second
+	// BodyWait bounds how long a runner's large call takes to arrive (whole).
+	// It is longer than a runner waits for its largest (runner, callLimit).
+	BodyWait = 5 * time.Minute
 	// MaxBody bounds a request body. A prompt can be 256 KiB.
 	MaxBody = 2 << 20
 	// MaxCapacity bounds the capacity an older runner sends, which control
@@ -287,7 +291,7 @@ type Config struct {
 	// control first). Empty is not told, and the runner skips the check.
 	Version string
 	// Lease and Heartbeat override the defaults, for tests. Zero keeps them.
-	Lease, Heartbeat, MaxWait time.Duration
+	Lease, Heartbeat, MaxWait, BodyWait time.Duration
 	// ProbeEvery is the probe interval control gives each runner, which its
 	// report's age is read in (queue.StaleAfter). Zero is
 	// harness.ProbeEvery; a test sets less.
@@ -372,6 +376,9 @@ func New(cfg Config) (*Server, error) {
 	if cfg.MaxWait == 0 {
 		cfg.MaxWait = MaxWait
 	}
+	if cfg.BodyWait == 0 {
+		cfg.BodyWait = BodyWait
+	}
 	if cfg.ProbeEvery == 0 {
 		cfg.ProbeEvery = harness.ProbeEvery
 	}
@@ -420,11 +427,11 @@ func New(cfg Config) (*Server, error) {
 	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/start", s.runner(s.start))
 	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/heartbeat", s.runner(s.heartbeat))
 	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/events", s.runner(s.events))
-	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/finish", s.runner(s.finish))
+	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/finish", s.runner(s.whole(s.finish)))
 	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/notes/claim", s.runner(s.claimNotes))
 	s.mux.HandleFunc("GET /api/v0/runner/attempts/{id}/calls/{call}", s.runner(s.readLocalCall))
 	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/calls/{call}", s.runner(s.answerLocalCall))
-	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/record", s.runner(s.record))
+	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/record", s.runner(s.whole(s.record)))
 	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/read", s.runner(s.read))
 	s.mux.HandleFunc("POST /api/v0/runner/record/held", s.runner(s.held))
 	if rec := cfg.Record; rec != nil {
@@ -518,6 +525,26 @@ func (s *Server) runner(h func(http.ResponseWriter, *http.Request, queue.Runner)
 		if err != nil {
 			s.internal(w)
 			return
+		}
+		h(w, r, rn)
+	}
+}
+
+// whole hands h a call that may be large once all of it is here. A slow link
+// needs minutes for the largest, past the few seconds the door gives every
+// body (package api), so a runner, past its token check, gets BodyWait. A call
+// cut off before its end is answered 408: it was never read whole, so nothing
+// is decided, and the runner sends it again (runner, callLimit).
+func (s *Server) whole(h func(http.ResponseWriter, *http.Request, queue.Runner)) func(http.ResponseWriter, *http.Request, queue.Runner) {
+	return func(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(s.cfg.BodyWait))
+		b, err := io.ReadAll(r.Body)
+		if errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, io.ErrUnexpectedEOF) {
+			fail(w, http.StatusRequestTimeout, "the call did not arrive whole: send it again")
+			return
+		}
+		if err == nil {
+			r.Body = io.NopCloser(bytes.NewReader(b))
 		}
 		h(w, r, rn)
 	}

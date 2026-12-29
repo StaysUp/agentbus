@@ -284,6 +284,8 @@ type Runner struct {
 	// (turnattempts.go). A turn runs one attempt at a time.
 	attemptsMu sync.Mutex
 	attempts   map[string]*attempt
+	// runCtx is Run's: it ends when the runner is told to stop (pastStop).
+	runCtx context.Context
 }
 
 // state is what StateFile keeps.
@@ -323,7 +325,8 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 	}
 	// One client for every call to control, with the long poll's limit. A
 	// call that renews a lease runs out sooner, at a third of the lease
-	// (attempt.post), and is sent again. Until 2026-12-20 calls other than
+	// (attempt.post), and is sent again; a call with a large body gets longer,
+	// the time its body takes on a slow link (callLimit). Until 2026-12-20 calls other than
 	// take ran out at 10 s (a guess), and a restart's first call that did
 	// stopped the runner.
 	fresh := func() *Runner {
@@ -603,6 +606,7 @@ func (r *Runner) Token() string { return r.token }
 // runner_stopped. A runner that retires (Config.Retire) takes no more jobs and
 // returns once the jobs it took end, as they would have had it not retired.
 func (r *Runner) Run(ctx context.Context) {
+	r.runCtx = ctx
 	// The reports go on while any job runs, and stop with the take loops:
 	// when ctx ends, or once a retiring runner's last job ended.
 	reportCtx, stopReports := context.WithCancel(ctx)
@@ -1024,14 +1028,17 @@ func (at *attempt) agentEnded() {
 	}
 }
 
-// post calls the attempt's op on control.
+// post calls the attempt's op on control. The runner's stop does not cut it,
+// but leaves it no longer than a small call has, however large its body: what
+// does not go stays on disk for the next runner (pending.go, outbox.go).
 func (at *attempt) post(ctx context.Context, op string, body, out, errOut any) (int, error) {
 	if c, ok := body.(jobs.AttemptCall); ok {
 		c.Protocol = jobs.ProtocolVersion
 		body = c
 	}
 	renews := op == "heartbeat" || op == "start"
-	call := context.WithoutCancel(ctx)
+	call, uncut := at.r.pastStop(context.WithoutCancel(ctx))
+	defer uncut()
 	if renews {
 		// A call that renews the lease runs out at a third of it, so a reply
 		// held up leaves time to send it again (its loop does) before the
@@ -1054,6 +1061,18 @@ func (r *Runner) renewWithin() time.Duration {
 		return r.lease / 3
 	}
 	return jobs.Lease / 3
+}
+
+// pastStop is ctx, ended a small call's time (the client's own limit, before
+// a body adds to it: callLimit) after the runner is told to stop.
+func (r *Runner) pastStop(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	limit := r.client().Timeout
+	if limit == 0 || r.runCtx == nil {
+		return ctx, cancel
+	}
+	off := context.AfterFunc(r.runCtx, func() { time.AfterFunc(limit, cancel) })
+	return ctx, func() { off(); cancel() }
 }
 
 // gone says control answered that the attempt is no longer current: control
@@ -2049,7 +2068,13 @@ func callErr(ctx context.Context, c *http.Client, u, token string, body, out, er
 	return callLimit(ctx, c, u, token, body, out, errOut, 8<<20)
 }
 
-// callLimit is callErr reading at most limit bytes of the reply.
+// bodyRate is the rate a call's body is given time by, in bytes a second:
+// about what each of eight turns at once has of a 0.5 Mbit/s uplink.
+const bodyRate = 8 << 10
+
+// callLimit is callErr reading at most limit bytes of the reply. A body adds
+// the time it needs at bodyRate to c's limit: cut at a small call's, a large
+// one would be sent again from its start, and cut again, for good.
 func callLimit(ctx context.Context, c *http.Client, u, token string, body, out, errOut any, limit int64) (int, error) {
 	method, rd := http.MethodGet, io.Reader(nil)
 	if body != nil {
@@ -2065,6 +2090,11 @@ func callLimit(ctx context.Context, c *http.Client, u, token string, body, out, 
 		// nothing in it (a finish's result holds a command's output).
 		b, _ = redact.Known.HideJSON(b, wireJSON)
 		method, rd = http.MethodPost, bytes.NewReader(b)
+		if c.Timeout > 0 {
+			longer := *c
+			longer.Timeout += time.Duration(len(b)) * time.Second / bodyRate
+			c = &longer
+		}
 	} else if out == nil {
 		method = http.MethodPost // a POST with no body, such as a stop
 	}
@@ -2098,6 +2128,13 @@ func callLimit(ctx context.Context, c *http.Client, u, token string, body, out, 
 			return 0, errTooLarge
 		}
 		return 0, errNotControl
+	}
+	if resp.StatusCode == http.StatusRequestTimeout {
+		// Control's own 408 (jobs, whole): it did not get the whole call, so
+		// nothing decided it, and it is as one never answered. A proxy's is
+		// no answer already (above).
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		return 0, errTimedOut
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, limit))
 	if err != nil {
