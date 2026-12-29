@@ -239,9 +239,9 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("store: open the lock file: %w", err)
 	}
-	// agentbus up looks at its built-in runner's lock for a moment (held,
-	// cmd/agentbus/builtin.go), so a busy lock is tried for a second before
-	// the store reads in use.
+	// A runner that picks its slot looks at a slot's lock for a moment
+	// (runner.Locked), so a busy lock is tried for a second before the store
+	// reads in use.
 	for start := time.Now(); ; time.Sleep(20 * time.Millisecond) {
 		err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
