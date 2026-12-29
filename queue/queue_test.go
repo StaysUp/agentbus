@@ -581,6 +581,7 @@ func TestSessionAffinityAndClose(t *testing.T) {
 	if _, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Session: ids.SessionID(s1), Prompt: "three"}, Links{}); !errors.Is(err, ErrSessionClosed) {
 		t.Fatalf("a job for a closed session: %v", err)
 	}
+	wantOver(t, q, s1, Spec{}, ErrSessionClosed, SessionClosed)
 	list, _ := q.Sessions(DefaultTeam, 10)
 	if len(list) != 1 || list[0].Closed == nil || list[0].Removed != nil {
 		t.Fatalf("the closed session: %+v", list)

@@ -27,6 +27,7 @@ package jobs
 // start check slice 5 needs; the runner does not yet check its own probe.
 
 import (
+	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
@@ -70,11 +71,11 @@ func (s *Server) loginChoice(rn queue.Runner, j queue.Job) queue.LoginChoice {
 //
 // One rule for every harness: a turn of an agent whose home is its own runs
 // on the home's login or not at all, never on the person's. A home whose row
-// reads no is refused, naming the tool's own line that signs it in
-// (row.Line). Read yes or unknown, or not probed yet, the turn goes to the
+// reads no is refused, saying where the tool's own login line is (the row's
+// line). Read yes or unknown, or not probed yet, the turn goes to the
 // runner, which makes the home, and starts the tool only when the home holds
 // a login of its own (run's setUpAgentHome): else it ends the turn with the
-// same line, and its next probe reports the home.
+// same words, and its next probe reports the home.
 //
 // On the person's login, rn's row for the tool says whether it is logged in
 // there; unknown lets it start, and the tool's own error then says what
@@ -95,9 +96,9 @@ func (s *Server) loginOf(rn queue.Runner, j queue.Job) (home bool, why string) {
 		case row.Login != harness.LoginNo:
 			return true, ""
 		case row.Own:
-			return true, run.SignedOutHome(h.Info(), rn.Name, row.Line)
+			return true, run.SignedOutHome(h.Info(), rn.Name)
 		}
-		return true, run.NotSignedInHome(h.Info(), rn.Name, row.Line)
+		return true, run.NotSignedInHome(h.Info(), rn.Name)
 	}
 	switch rn.ReadCLI(sp.Harness, now).Login {
 	case harness.LoginNo:
@@ -112,7 +113,9 @@ func (s *Server) loginOf(rn queue.Runner, j queue.Job) (home bool, why string) {
 // says the tool's vendor refuses the account logged in there: it names the
 // tool and the machine.
 func NotEligible(info harness.Info, machine string) string {
-	return info.Label + " is logged in on " + machine + " with an account it says is not eligible. Log in there with another account, or give this agent a key."
+	return event.Named(machine, run.UnnamedMachine, func(machine string) string {
+		return info.Label + " is logged in on " + machine + " with an account it says is not eligible. Log in there with another account, or give this agent a key."
+	})
 }
 
 // NotLoggedIn is the sentence a plan turn ends with when its machine's row
@@ -123,7 +126,9 @@ func NotLoggedIn(info harness.Info, machine string) string {
 	if info.LoginCommand != "" {
 		how = "Run `" + info.LoginCommand + "` there"
 	}
-	return info.Label + " isn't logged in on " + machine + ". " + how + ", or give this agent a key."
+	return event.Named(machine, run.UnnamedMachine, func(machine string) string {
+		return info.Label + " isn't logged in on " + machine + ". " + how + ", or give this agent a key."
+	})
 }
 
 // inOwnHome says j is a turn of an agent whose home is its own.
@@ -137,7 +142,9 @@ func (s *Server) inOwnHome(j queue.Job) bool {
 // updated and speaks an older protocol, whose runners lent the person's login
 // to it (ProtocolVersion, 23).
 func OlderLends(machine string) string {
-	return "The AgentBus on " + machine + " is older than control's, and could run this agent on your own sign-in in place of its own. Update AgentBus there, then send again."
+	return event.Named(machine, run.UnnamedMachine, func(machine string) string {
+		return "The AgentBus on " + machine + " is older than control's, and could run this agent on your own login in place of its own. Update AgentBus there, then send again."
+	})
 }
 
 // NotOwnLogin is the sentence a plan turn ends with when its tool's own login

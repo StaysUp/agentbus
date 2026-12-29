@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/staysup/agentbus/event"
@@ -97,8 +98,8 @@ func endedTurn(t *testing.T, e *Engine, st *store.Store, req Request) store.Turn
 // the vendor's line stays in the record's run output.
 func TestBoxedTurnWhoseSignInRanOutSaysWhatToDo(t *testing.T) {
 	for _, c := range []struct{ name, machine, want string }{
-		{"named machine", "build-box", "Claude Code could not renew its sign-in from inside the box: a box never writes your own sign-in. Run `claude` once in a terminal on build-box, then send again."},
-		{"unnamed machine", "", "Claude Code could not renew its sign-in from inside the box: a box never writes your own sign-in. Run `claude` once in a terminal on the machine that runs it, then send again."},
+		{"named machine", "build-box", "Claude Code could not renew its login from inside the box: a box never writes your own login. Run `claude` once in a terminal on build-box, then send again."},
+		{"unnamed machine", "", "Claude Code could not renew its login from inside the box: a box never writes your own login. Run `claude` once in a terminal on the machine that runs it, then send again."},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e, st := signInEngine(t, expiredClaude, c.machine, passWall, nil)
@@ -119,22 +120,36 @@ func TestBoxedTurnWhoseSignInRanOutSaysWhatToDo(t *testing.T) {
 
 // #545: a turn on its agent home's own login whose token ran out says the
 // sentence a turn control refuses for a signed-out home says
-// (SignedOutHome), with the line that signs that home in again.
+// (SignedOutHome).
 func TestHomeLoginTurnWhoseSignInRanOutSaysSignedOut(t *testing.T) {
 	const agent = ids.AgentID("a_0123456789abcdef")
-	claude, _ := harness.Get("claude")
 	for _, boxed := range []bool{true, false} {
 		e, st := signInEngine(t, expiredClaude, "build-box", passWall, nil)
-		home := signedInHome(t, e, agent)
+		signedInHome(t, e, agent)
 		got := endedTurn(t, e, st, Request{Boxed: boxed, OwnLogin: true, AgentHome: true, AgentID: agent})
-		want := recorded("Claude Code is signed out in this agent's own home on build-box. Sign it in again, or, to use your own login there, create another agent with home person and start a new session with it." +
-			" If you have just signed it in, send again in a minute. To sign it in, run this on build-box as you: " + harness.HomeLoginLine(claude.Info(), home))
+		want := recorded("Claude Code is logged out for this agent on build-box. Copy the login line from the agent's page (GET /api/v0/runners has it too) and run it there, then send again in a minute. Or give the agent a key, or use an agent that has your own login.")
 		if got.State != store.RunFailed || got.Error != want {
 			t.Fatalf("boxed %v: state %s, error\n%q\nwant\n%q", boxed, got.State, got.Error, want)
 		}
 		if got.ErrorOf.Content() {
 			t.Errorf("boxed %v: the error's author is %q, want AgentBus", boxed, got.ErrorOf.Author)
 		}
+	}
+}
+
+// A login that ran out in a turn while the kernel stopped a process: the error is
+// the one sentence, whole, and what the kernel did is in the error's tail, since
+// the two are too long for one line.
+func TestALoginThatRanOutIsSaidAlone(t *testing.T) {
+	e, st := signInEngine(t, expiredClaude, "build-box", passWall, nil)
+	var calls atomic.Int64
+	e.cfg.MemoryKills = func() (int64, bool) { return calls.Add(1), true }
+	got := endedTurn(t, e, st, Request{Boxed: true, OwnLogin: true})
+	if want := "then send again."; !strings.HasSuffix(got.Error, want) || len(got.Error) > event.ErrorLineMax {
+		t.Errorf("error, %d bytes: %q, want it to end with %q", len(got.Error), got.Error, want)
+	}
+	if note := memoryNote(1, 2, true); !strings.Contains(got.ErrorTail, note) || !strings.Contains(got.ErrorTail, expiredLine) {
+		t.Errorf("error tail %q, want the vendor's line and %q", got.ErrorTail, note)
 	}
 }
 

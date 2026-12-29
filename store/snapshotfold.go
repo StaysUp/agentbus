@@ -395,10 +395,10 @@ func (f *fold) snapshot(store string) Snapshot {
 			ws = id // a migrated session's workspace is its own id
 		}
 		if at := f.sessions[ws]; at != nil && at.ownPlace && f.sandbox[ws].seq == 0 {
-			x.Scratch = ids.SessionID(ws)
+			x.Scratch, x.Placed = ids.SessionID(ws), true
 		} else {
 			// A session whose workspace has no workspace.created here is direct.
-			x.Workspace, x.Mode = ws, f.sandbox[ws].v
+			x.Workspace, x.Mode, x.Placed = ws, f.sandbox[ws].v, f.sandbox[ws].seq != 0
 			if x.Mode == "" {
 				x.Mode = ModeDirect
 			}

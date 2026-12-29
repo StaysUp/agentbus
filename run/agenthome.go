@@ -283,8 +283,7 @@ func (e *Engine) makeAgentHome(agent ids.AgentID) (dir, why string) { return e.h
 
 // agentHomeSet is what setUpAgentHome made: the home, the turn's env,
 // and whether HOME moved there; or why the turn did not start: why for the
-// home (fixed wording), signInWhy for its login, with the line that signs it
-// in (NotSignedInHome), grantsWhy for its home_files.
+// home (fixed wording), signInWhy for its login (NotSignedInHome), grantsWhy for its home_files.
 type agentHomeSet struct {
 	dir, why, grantsWhy, signInWhy string
 	env                            []string
@@ -331,9 +330,9 @@ func (e *Engine) setUpAgentHome(agent ids.AgentID, h harness.Harness, env []stri
 			}
 			machine := e.runnerName()
 			if machine == "" {
-				machine = unnamedMachine
+				machine = UnnamedMachine
 			}
-			return agentHomeSet{signInWhy: NotSignedInHome(i, machine, harness.HomeLoginLine(i, dir))}
+			return agentHomeSet{signInWhy: NotSignedInHome(i, machine)}
 		}
 		out = harness.HomeLoginEnv(i, dir, out)
 	}

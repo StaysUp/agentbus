@@ -116,8 +116,8 @@ func TestRefusedCheckEndsTheWaitingTurnWithItsReason(t *testing.T) {
 		t.Fatal(err)
 	}
 	res, _ := queue.ReadResult(j.Result)
-	if j.State != queue.Failed || res.Refused != why {
-		t.Fatalf("the waiting turn: %s %+v, want failed with %q", j.State, res, why)
+	if j.State != queue.Failed || res.Refused != queue.FolderRefused(why) {
+		t.Fatalf("the waiting turn: %s %+v, want failed with %q", j.State, res, queue.FolderRefused(why))
 	}
 	resp, raw := do(t, e.req(t, "GET", "/api/v0/turns/"+st.Turn, nil))
 	if resp.StatusCode != http.StatusOK || !strings.Contains(raw, `"failed"`) || !strings.Contains(raw, why) {

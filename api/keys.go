@@ -956,9 +956,13 @@ func (a *API) writeKeyEnded(w http.ResponseWriter, r *http.Request, err error) b
 	if id := callerOf(r).KeyID; id != "" && a.cfg.Keys != nil && errors.Is(a.cfg.Keys.Live(queue.DefaultTeam, id), queue.ErrTreeRevoked) {
 		return writeRevoked(w, queue.ErrTreeRevoked)
 	}
-	writeError(w, http.StatusForbidden, a.endedWhy(callerOf(r), err)+", so nothing new is started or made with it or below it")
+	writeError(w, http.StatusForbidden, a.endedWhy(callerOf(r), err)+keyEndedSo)
 	return true
 }
+
+// keyEndedSo follows endedWhy in the sentence of work refused for it, and in a
+// session's why (sessionWhys).
+const keyEndedSo = ", so nothing new is started or made with it or below it"
 
 const keyEndedWhy = "a key this needs has ended"
 

@@ -179,5 +179,7 @@ func TestRemovingTheMachineEndsTheSessionOfAnOlderSignIn(t *testing.T) {
 	got := state(t, q, next.ID)
 	if r, _ := ReadResult(got.Result); got.State != Failed || !strings.HasSuffix(r.Refused, "which was removed, so the session takes no more turns; start a new session") {
 		t.Fatalf("the queued turn: %s %q", got.State, r.Refused)
+	} else {
+		wantOver(t, q, first.Session, Spec{}, nil, r.Refused)
 	}
 }

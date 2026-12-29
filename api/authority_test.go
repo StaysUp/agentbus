@@ -290,8 +290,8 @@ var agentRefusals = map[string]string{
 	// owner's rules for that integration, set in its package.
 	`API.integrationHTTP: refused.Why`: limBrake,
 	// The owner ended a key the work needs: the agent's, or one above it.
-	`API.turnAgent: why.Error()`: limBrake,
-	`API.writeKeyEnded: a.endedWhy(callerOf(r), err) + ", so nothing new is started or made with it or below it"`: limBrake,
+	`API.turnAgent: why.Error()`:                                   limBrake,
+	`API.writeKeyEnded: a.endedWhy(callerOf(r), err) + keyEndedSo`: limBrake,
 	// Sessions and workspaces.
 	// An archive removes files: the person's own hand only
 	// (his call, 2026-12-22, DESIGN_session_lifecycle).

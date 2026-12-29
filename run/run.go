@@ -405,7 +405,9 @@ func (e *Engine) unusable(agent, reason string, err error) *Refusal {
 		return refuse(http.StatusInternalServerError, "the settings could not be read, so the turn did not start")
 	}
 	e.cfg.Logf("run.refused agent=%s reason=%s error=%q", agent, reason, se.Why)
-	return refuse(http.StatusBadRequest, se.Where+" cannot be used, so the turn did not start: "+se.Why+". "+se.Fix+", and send the turn again.")
+	return refuse(http.StatusBadRequest, event.Named(se.Why, "the runner's log says why", func(why string) string {
+		return se.Where + " cannot be used, so the turn did not start: " + why + ". " + se.Fix + ", and send the turn again."
+	}))
 }
 
 var storeFailed = refuse(http.StatusInternalServerError, "the store could not be read or written")
@@ -439,7 +441,7 @@ type Request struct {
 	// Made: AgentBus made Session (POST /api/v0/sessions), as control's
 	// record says (queue.Spec.Made). The engine builds such a session's
 	// context from its own record. One it did not make, first seen from a
-	// terminal, continues only by its vendor's resume id (notMade).
+	// terminal, continues only by its vendor's resume id (NotMade).
 	Made bool
 	// NewSession is the id of a new session; empty picks one.
 	NewSession string
@@ -597,6 +599,14 @@ func (t *Turn) Done() <-chan struct{} { return t.done }
 // Ended is how the turn ended. Read it after Done.
 func (t *Turn) Ended() Ended { <-t.done; return t.end }
 
+// homeFilesWhy is why a turn whose home_files could not be copied (why, which
+// names the entry) did not start.
+func homeFilesWhy(why string) string {
+	return event.Named(why, "a home_files entry cannot be used, and its path is too long to show here", func(why string) string {
+		return why + ", so the turn did not start. Fix it on this runner, or change Home files in the cockpit's Settings."
+	})
+}
+
 // missingAgent is the fixed reply when agent's program is not on the service's
 // PATH. The program has the agent's name. install is how to install it, or ""
 // for the harness's own hint.
@@ -604,7 +614,9 @@ func missingAgent(agent, install string) string {
 	cannot := "agent " + agent + " cannot start: the program " + agent + " is not on the service's PATH. "
 	running := " If it is installed, start agentbus from a shell where " + agent + " runs."
 	if install != "" {
-		return cannot + install + running
+		return event.Named(install, "Its package says how to install it (GET /api/v0/packages).", func(install string) string {
+			return cannot + install + running
+		})
 	}
 	product := ""
 	if h, ok := harness.Get(agent); ok {
@@ -774,7 +786,7 @@ func (e *Engine) next(req Request) (*Turn, error) {
 		// so. It ends failed with the reason instead, whoever sent it (the
 		// person, or a delivered result). This is the one place that
 		// decides it (store.Session.Resumable shows the same rule).
-		return fail(refuse(http.StatusConflict, notMade))
+		return fail(refuse(http.StatusConflict, NotMade))
 	} else if agent != c.Harness || (continuity == ByReplay && !(replayLayout(agent, access) && replayLayout(c.Harness, c.Access))) {
 		if continuity, context, err = e.asText(session, len(req.Prompt), transcriptHead, false); err != nil {
 			return fail(readFailed(err))
@@ -824,7 +836,9 @@ func (e *Engine) next(req Request) (*Turn, error) {
 				}
 				said = true
 			default:
-				return fail(refuse(http.StatusConflict, "this session cannot be continued from here: "+plan.Refused))
+				return fail(refuse(http.StatusConflict, event.Named(plan.Refused, "its newest turn's history cannot be read yet", func(why string) string {
+					return "this session cannot be continued from here: " + why
+				})))
 			}
 		}
 	}
@@ -917,7 +931,7 @@ func (e *Engine) next(req Request) (*Turn, error) {
 	// turn's own fresh process. When it cannot carry on, the turn gets the
 	// earlier turns as text: AgentBus builds a turn's context from its own
 	// record. Only a session AgentBus made gets here with no resume_id
-	// (notMade, above); one seen only through the gateway names no agent
+	// (NotMade, above); one seen only through the gateway names no agent
 	// and is refused above too.
 	if continuity == ByResume {
 		used := false
@@ -935,8 +949,9 @@ func (e *Engine) next(req Request) (*Turn, error) {
 	// The session decides its folder. One sent that differs is refused,
 	// never quietly replaced.
 	if req.Folder != "" && filepath.Clean(req.Folder) != filepath.Clean(c.Folder) {
-		return fail(refuse(http.StatusBadRequest, "folder is not this session's folder "+strconv.Quote(c.Folder)+
-			"; leave folder out to use the session's"))
+		return fail(refuse(http.StatusBadRequest, event.Named(" "+strconv.Quote(c.Folder), "", func(folder string) string {
+			return "folder is not this session's folder" + folder + "; leave folder out to use the session's"
+		})))
 	}
 	t := turn{next: true, harness: agent, folder: c.Folder, folderRef: c.FolderRef, workspace: req.Workspace, walled: req.Boxed, boxedScratch: req.BoxedScratch, scratch: req.Scratch, wallNoSockets: req.WallNoSockets, cache: req.Cache, session: session, id: req.Turn, resumeID: c.ResumeID, replayFrom: from,
 		recoveredFrom: recovered, recoveredWhy: recoveredWhy, continuity: continuity, model: model,
@@ -1040,10 +1055,10 @@ func replayLayout(agent, access string) bool {
 // TurnRunning is the refusal of a turn sent to a session whose turn runs.
 const TurnRunning = "a turn is already running in this session"
 
-// notMade is the reason a turn of a session AgentBus did not make (first seen
+// NotMade is the reason a turn of a session AgentBus did not make (first seen
 // from a terminal) ends failed when its agent gave it no resume id: nothing
-// can carry its conversation on.
-const notMade = "this session cannot be continued from here: it was started from a terminal, not by AgentBus, " +
+// can carry its conversation on. The API shows it on such a session too.
+const NotMade = "this session cannot be continued from here: it was started from a terminal, not by AgentBus, " +
 	"and its agent gave it no resume id, so the turn would start with no history. Start a new session to go on"
 
 // notMadeInBox is the same for a turn in the box whose agent keeps no session
@@ -1314,7 +1329,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 			return nil, refuse(http.StatusBadRequest, set.signInWhy)
 		case set.grantsWhy != "":
 			e.cfg.Logf("run.refused agent=%s reason=home_files", t.harness)
-			return nil, refuse(http.StatusBadRequest, set.grantsWhy+", so the turn did not start. Fix it on this runner, or change Home files in the cockpit's Settings.")
+			return nil, refuse(http.StatusBadRequest, homeFilesWhy(set.grantsWhy))
 		}
 		cmd.Env, agentHomeMoved, agentHome = set.env, set.moved, set.dir
 	}
@@ -1342,7 +1357,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	}
 	if why != "" {
 		e.cfg.Logf("run.refused agent=%s reason=home_files", t.harness)
-		return nil, refuse(http.StatusBadRequest, why+", so the turn did not start. Fix it on this runner, or change Home files in the cockpit's Settings.")
+		return nil, refuse(http.StatusBadRequest, homeFilesWhy(why))
 	}
 	// The tool server, for a harness that takes it, named harness.ToolServer.
 	// Control decides each call by the key the turn acts with. A turn control
@@ -1917,20 +1932,31 @@ func (e *Engine) start(t turn) (*Turn, error) {
 			}
 			// A sign-in that ran out says what to do by how the turn ran
 			// (signInRanOut), in AgentBus's words; else a known failure's
-			// plain words, else the agent's own line.
-			if why = signInRanOut(h.Info(), line, runnerName, t.walled, t.ownLogin, agentHome); why == "" {
-				if why = h.Info().Plain(line); said && why == line {
-					whose = &event.ErrorOf{Author: event.ErrorTurn} // not the plain words put in its place
+			// plain words, else the agent's own line. Our words take the
+			// place of a line the agent wrote on its stdout, which no tail
+			// holds: it is kept there.
+			//
+			// note is what is known of the kernel's memory killer while it ran: how
+			// many it stopped in the runner's cgroup, not whose. It goes after the
+			// reason, but into the tail beside a login that ran out: that is why the
+			// turn failed, and the two are too long for one line.
+			note := memoryNote(killsBefore, killsAfter, killsKnown && killsKnownAfter)
+			if ranOut := signInRanOut(h.Info(), line, runnerName, t.walled, t.ownLogin, agentHome); ranOut != "" {
+				if why = ranOut; said {
+					tail = tailWith(tail, line)
 				}
+				if note != "" {
+					tail = tailWith(tail, note)
+				}
+			} else {
+				plain := h.Info().Plain(line)
+				if said && plain == line {
+					whose = &event.ErrorOf{Author: event.ErrorTurn} // not the plain words put in its place
+				} else if said {
+					tail = tailWith(tail, line)
+				}
+				why = withMemoryNote(plain, note)
 			}
-			// Our words take the place of a line the agent wrote on its
-			// stdout, which no tail holds: it is kept there.
-			if said && why != line {
-				tail = tailWith(tail, line)
-			}
-			// What is known of the kernel's memory killer while it ran: how
-			// many it stopped in the runner's cgroup, not whose.
-			why = withMemoryNote(why, memoryNote(killsBefore, killsAfter, killsKnown && killsKnownAfter))
 		}
 		// A harness with no model: its result is the end of its output, kept
 		// on its run.ended so the record holds what it printed (a person's

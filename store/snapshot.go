@@ -70,8 +70,9 @@ type Session struct {
 	// unless a run holds it open, whatever its turns ran (a shell turn
 	// too). A session AgentBus did not make (first seen from a terminal) is
 	// resumable when a run.ended gave it a resume_id and it is not open.
-	// The API also sets it false for a closed session.
-	Resumable bool `json:"resumable" doc:"True when POST /api/v0/turns can run this session's next turn now. A session AgentBus created (POST /api/v0/sessions) is resumable unless a turn's run holds it open or it is closed, whatever its turns ran, a shell turn included: AgentBus builds each turn's context from its own record. A session first seen from a terminal is resumable only once a run gave it the vendor's resume id, and not while open."`
+	// The API also sets it false for a session that takes no more turns, and
+	// says why (api, sessionWhys).
+	Resumable bool `json:"resumable" doc:"True when POST /api/v0/turns can run this session's next turn now. A session AgentBus created (POST /api/v0/sessions) is resumable unless a turn's run holds it open or it takes no more turns (why says so), whatever its turns ran, a shell turn included: AgentBus builds each turn's context from its own record. A session first seen from a terminal is resumable only once a run gave it the vendor's resume id, and not while open. A command (a ! line) is decided apart: it may still run in a session whose agent was removed."`
 	// Title is the title of the session's latest session.renamed, else the
 	// text of its first turn.started that has text, the person's own words,
 	// cut to TitleRunes. Absent with neither.
@@ -90,7 +91,10 @@ type Session struct {
 	// session's own id for a session migrated from before workspaces. The
 	// mode comes from the workspace's workspace.created.
 	Workspace string `json:"workspace,omitempty" doc:"The session's workspace, where its turns run (ws_ and 16 hex digits, or the session's own id for a migrated session). Absent for a session with no folder."`
-	Mode      string `json:"mode,omitempty" doc:"The session's workspace mode: direct (the person's folder as it is) or copy (a copy behind a wall). Absent for a session with no folder."`
+	// Placed says the record holds the place its turns run in: a workspace.created,
+	// or a scratch. Not sent.
+	Placed bool   `json:"-"`
+	Mode   string `json:"mode,omitempty" doc:"The session's workspace mode: direct (the person's folder as it is) or copy (a copy behind a wall). Absent for a session with no folder."`
 
 	// LastSeq is the seq of the session's latest activity (the same events that
 	// set last, so not a rename or a stored preview). Sessions are ordered by

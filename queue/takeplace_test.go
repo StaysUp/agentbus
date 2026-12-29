@@ -238,6 +238,9 @@ func TestSessionEndsWithItsFirstTurn(t *testing.T) {
 			if _, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Session: ids.SessionID(first.Session), Prompt: "again"}, Links{}); !errors.Is(err, ErrSessionEnded) {
 				t.Fatalf("a new turn: %v", err)
 			}
+			if !c.spec.Isolate { // an isolated one was in a copy, which is said first
+				wantOver(t, q, first.Session, Spec{Workspace: first.Spec.Workspace}, ErrSessionEnded, SessionEnded)
+			}
 		})
 	}
 }
