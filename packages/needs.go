@@ -15,6 +15,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/staysup/agentbus/needs"
 	"github.com/staysup/agentbus/policy"
 )
 
@@ -43,13 +44,8 @@ type SecretNeed struct {
 	URL   string `json:"url,omitempty" doc:"The page where the person does it, https, in plain ASCII, at most 512 bytes, with no name or password in it. Absent: the package names none."`
 }
 
-// RunnerNeed is one thing a runner's machine must have.
-type RunnerNeed struct {
-	Name  string `json:"name" doc:"What it is: a harness, as a runner reports it, such as codex, or another name, such as browseros, which no runner can report yet."`
-	How   string `json:"how" doc:"How a person installs it. Plain text, at most 1024 bytes."`
-	Short string `json:"short,omitempty" doc:"What the person does, in a few words, such as Install Codex: a screen shows it in place of how. Plain text, at most 80 characters. Absent: the package has none."`
-	URL   string `json:"url,omitempty" doc:"The page where the person does it, https, in plain ASCII, at most 512 bytes, with no name or password in it. Absent: the package names none."`
-}
+// RunnerNeed is one thing a runner's machine must have (package needs).
+type RunnerNeed = needs.RunnerNeed
 
 // Lines are the lines the key of an agent made from p gets, a copy. A package
 // that lists none narrows nothing.
@@ -150,7 +146,7 @@ func secretNeed(v any) (*SecretNeed, *Refusal) {
 			return nil, refuse("needs.secret."+k, "is not supported; a secret need has how, and optionally short and url, and the secret is integration/<package>")
 		}
 	}
-	how, short, link, r := textsOf(m, "needs.secret")
+	how, short, link, r := textsOf(m, "needs.secret", true)
 	if r != nil {
 		return nil, r
 	}
@@ -160,7 +156,7 @@ func secretNeed(v any) (*SecretNeed, *Refusal) {
 func runnerNeeds(v any) ([]RunnerNeed, *Refusal) {
 	list, ok := v.([]any)
 	if !ok || len(list) == 0 {
-		return nil, refuse("needs.runner", "must be a list of objects with name and how, and optionally short and url")
+		return nil, refuse("needs.runner", "must be a list of objects with name or os, and how, and optionally version, platforms, short and url")
 	}
 	var out []RunnerNeed
 	seen := map[string]bool{}
@@ -168,38 +164,108 @@ func runnerNeeds(v any) ([]RunnerNeed, *Refusal) {
 		field := "needs.runner[" + strconv.Itoa(i) + "]"
 		m, ok := e.(map[string]any)
 		if !ok {
-			return nil, refuse(field, "must be an object with name and how, and optionally short and url")
+			return nil, refuse(field, "must be an object with name or os, and how, and optionally version, platforms, short and url")
 		}
-		for _, k := range sortedKeys(m) {
-			if k != "name" && k != "how" && k != "short" && k != "url" {
-				return nil, refuse(field+"."+k, "is not supported; a runner need has name and how, and optionally short and url")
-			}
-		}
-		name, _ := m["name"].(string)
-		if !NameShape.MatchString(name) {
-			return nil, refuse(field+".name", "is required: a lowercase letter, then up to 63 lowercase letters, digits and underscores")
-		}
-		if seen[name] {
-			return nil, refuse(field+".name", "%s is listed twice", name)
-		}
-		seen[name] = true
-		how, short, link, r := textsOf(m, field)
+		n, r := runnerNeed(m, field)
 		if r != nil {
 			return nil, r
 		}
-		out = append(out, RunnerNeed{Name: name, How: how, Short: short, URL: link})
+		// A machine runs one system, so a second one could never be met.
+		if n.OS != "" && seen["os"] {
+			return nil, refuse(field+".os", "is listed twice: a machine runs one operating system")
+		} else if n.OS == "" && seen["name "+n.Name] {
+			return nil, refuse(field+".name", "%s is listed twice", n.Name)
+		}
+		if n.OS != "" {
+			seen["os"] = true
+		} else {
+			seen["name "+n.Name] = true
+		}
+		out = append(out, n)
 	}
 	return out, nil
 }
 
-// textsOf are the texts of the need m at field: its how, always, and its short
-// line and its link, "" for one it has not.
-func textsOf(m map[string]any, field string) (how, short, link string, r *Refusal) {
-	if _, ok := m["how"]; !ok {
-		return "", "", "", refuse(field+".how", "is required: how a person gets it, in plain text")
+// goosWords are the operating systems a need names, for its refusals.
+const goosWords = "linux, darwin (macOS) or windows"
+
+// runnerNeed reads one entry of needs.runner, at field: a thing by name, or an
+// operating system.
+func runnerNeed(m map[string]any, field string) (n RunnerNeed, r *Refusal) {
+	_, isOS := m["os"]
+	for _, k := range sortedKeys(m) {
+		switch k {
+		case "how", "short", "url":
+		case "os":
+			if n.OS, _ = m[k].(string); !needs.OSOK(n.OS) {
+				return n, refuse(field+".os", "must be "+goosWords)
+			}
+		case "name", "version", "platforms":
+			if isOS {
+				return n, refuse(field+"."+k, "is not supported beside os; an entry is one thing, a name or an os")
+			}
+		default:
+			return n, refuse(field+"."+k, "is not supported; a runner need has name or os, and how, and optionally version, platforms, short and url")
+		}
 	}
-	if how, r = needText(m, field, "how"); r != nil {
-		return "", "", "", r
+	if !isOS {
+		if n.Name, _ = m["name"].(string); !NameShape.MatchString(n.Name) {
+			return n, refuse(field+".name", "is required: a lowercase letter, then up to 63 lowercase letters, digits and underscores")
+		}
+	}
+	if v, ok := m["version"]; ok {
+		if n.Version, _ = v.(string); !needs.RangeOK(n.Version) {
+			return n, refuse(field+".version", needs.BadRange)
+		}
+	}
+	if n.How, n.Short, n.URL, r = textsOf(m, field, true); r != nil {
+		return n, r
+	}
+	if v, ok := m["platforms"]; ok {
+		n.Platforms, r = platformsOf(v, field+".platforms")
+	}
+	return n, r
+}
+
+// platformsOf reads a need's platforms, at field: texts by operating system.
+func platformsOf(v any, field string) (map[string]needs.Platform, *Refusal) {
+	m, ok := v.(map[string]any)
+	if !ok || len(m) == 0 {
+		return nil, refuse(field, "must be an object of "+goosWords+", each with how, short or url")
+	}
+	out := map[string]needs.Platform{}
+	for _, goos := range sortedKeys(m) {
+		on := field + "." + goos
+		if !needs.OSOK(goos) {
+			return nil, refuse(on, "is not supported; a platform is "+goosWords)
+		}
+		texts, ok := m[goos].(map[string]any)
+		if !ok || len(texts) == 0 {
+			return nil, refuse(on, "must be an object with how, short or url")
+		}
+		for _, k := range sortedKeys(texts) {
+			if k != "how" && k != "short" && k != "url" {
+				return nil, refuse(on+"."+k, "is not supported; a platform has how, short and url")
+			}
+		}
+		how, short, link, r := textsOf(texts, on, false)
+		if r != nil {
+			return nil, r
+		}
+		out[goos] = needs.Platform{How: how, Short: short, URL: link}
+	}
+	return out, nil
+}
+
+// textsOf are the texts of the need m at field: its how, which required asks
+// for, and its short line and its link, "" for one it has not.
+func textsOf(m map[string]any, field string, required bool) (how, short, link string, r *Refusal) {
+	if _, ok := m["how"]; !ok && required {
+		return "", "", "", refuse(field+".how", "is required: how a person gets it, in plain text")
+	} else if ok {
+		if how, r = needText(m, field, "how"); r != nil {
+			return "", "", "", r
+		}
 	}
 	if len(how) > MaxHow {
 		return "", "", "", refuse(field+".how", "must be at most %d bytes", MaxHow)
