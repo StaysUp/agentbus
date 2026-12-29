@@ -62,7 +62,8 @@ import (
 // indexText or canon raises it, and the feeder fills the index again.
 // Version 2 (2026-12-14): searched pieces only, detail=none.
 // Version 3: a tool call's input is read whole, whatever its keys are named.
-const searchIndexVersion = 3
+// Version 4: skip inline base64 images in Responses and Chat Completions.
+const searchIndexVersion = 4
 
 // searchIndexBatch bounds one feeder transaction: so many calls and so many
 // replies, or so many bytes of new pieces.
@@ -572,8 +573,8 @@ func (f *pieceFilter) skips(hash string) bool {
 	return f != nil && f.cannot[hash]
 }
 
-// indexText is the text Search reads in a piece (matcher.find): every string
-// value outside skipKeys when the piece is JSON, else its bytes, folded
+// indexText is the text Search reads in a piece (matcher.find): the strings
+// walk visits when the piece is JSON, else its bytes, folded
 // (foldText), the values apart by a separator. It holds every string the
 // matcher may match, so a piece whose text lacks a query's folded form
 // cannot match it.

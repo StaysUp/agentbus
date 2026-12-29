@@ -395,10 +395,24 @@ func (m *matcher) find(data []byte, c *candidate) (SearchHit, bool) {
 	return hit, found
 }
 
-// walk calls f on every string value of v outside skipKeys, with the type of
-// the object nearest around it, until f returns true. In a tool call's input
-// (input) no key is skipped, and the type stays the call's: a key named type
-// there is the tool's own.
+// inlineImage recognizes base64 data URLs in Responses input_image blocks
+// and Chat Completions image_url blocks. A remote URL is still text.
+func inlineImage(block, key string, value any) bool {
+	if !(block == "input_image" && key == "image_url" || block == "image_url" && key == "url") {
+		return false
+	}
+	s, _ := value.(string)
+	if len(s) < len("data:") || !strings.EqualFold(s[:len("data:")], "data:") {
+		return false
+	}
+	header, _, ok := strings.Cut(s, ",")
+	return ok && strings.HasSuffix(strings.ToLower(header), ";base64")
+}
+
+// walk calls f on each searchable string, with the type of the object
+// nearest around it, until f returns true. In a tool call's input no key is
+// skipped, and the type stays the call's: a key named type there is the
+// tool's own.
 func walk(v any, block string, input bool, f func(text, block string) bool) bool {
 	switch x := v.(type) {
 	case string:
@@ -416,7 +430,7 @@ func walk(v any, block string, input bool, f func(text, block string) bool) bool
 		// In a fixed order, so the same piece always gives the same hit.
 		keys := make([]string, 0, len(x))
 		for k := range x {
-			if input || !skipKeys[k] {
+			if input || !skipKeys[k] && !inlineImage(block, k, x[k]) {
 				keys = append(keys, k)
 			}
 		}

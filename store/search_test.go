@@ -464,6 +464,37 @@ func TestSearchCodexReplyItemsOnce(t *testing.T) {
 	}
 }
 
+// The scan and the index skip image data. Captions, remote URLs and a
+// tool call's whole input are still searchable.
+func TestSearchInlineImage(t *testing.T) {
+	const uri = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+	for _, tc := range []struct {
+		name, piece, query string
+		want               bool
+	}{
+		// On 2026-12-22 codex-cli 0.179.0 ran view_image through exec.
+		// The direct call on 0.164.0 used function_call_output instead.
+		{"exec", `{"type":"custom_tool_call_output","call_id":"c","output":[{"type":"input_image","image_url":"` + uri + `"}]}`, "iVBOR", false},
+		{"view_image", `{"type":"function_call_output","call_id":"c","output":[{"type":"input_image","image_url":"` + uri + `"}]}`, "iVBOR", false},
+		{"responses", `{"type":"input_image","image_url":"` + uri + `"}`, "iVBOR", false},
+		{"chat", `{"type":"image_url","image_url":{"url":"` + uri + `"}}`, "iVBOR", false},
+		{"caption", `[{"type":"input_image","image_url":"` + uri + `"},{"type":"input_text","text":"screenshot"}]`, "screenshot", true},
+		{"responses url", `{"type":"input_image","image_url":"https://example.org/screenshot.png"}`, "screenshot", true},
+		{"chat url", `{"type":"image_url","image_url":{"url":"https://example.org/screenshot.png"}}`, "screenshot", true},
+		{"text", `{"type":"input_text","text":"` + uri + `"}`, "iVBOR", true},
+		{"argument", `{"type":"tool_use","input":{"type":"input_image","image_url":"` + uri + `"}}`, "iVBOR", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := []byte(tc.piece)
+			_, found := newMatcher(tc.query).find(data, &candidate{source: "request"})
+			indexed := strings.Contains(indexText(data), foldText(tc.query))
+			if found != tc.want || indexed != tc.want {
+				t.Errorf("%q: scanned=%v, indexed=%v, want both %v", tc.query, found, indexed, tc.want)
+			}
+		})
+	}
+}
+
 // A tool call's input is text of the work, whatever its keys are named: an
 // issue id, a status or a role the agent sent is found, as it is in a codex
 // call, whose arguments are one string. The keys of the block around it (its
