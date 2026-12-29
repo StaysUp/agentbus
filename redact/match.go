@@ -284,7 +284,7 @@ func (m *matcher) find(s string, add func(i, j int)) {
 
 // lookPairs is findPairs on every reading of s (look).
 func (m *matcher) lookPairs(s string, add func(i, j int)) {
-	texts, n := readings(s)
+	texts, n, _, _ := readings(s)
 	for _, text := range texts[:n] {
 		m.findPairs(text, add)
 	}
@@ -296,17 +296,19 @@ func (m *matcher) lookPairs(s string, add func(i, j int)) {
 // inside another is found too; the caller merges overlapping places.
 func (m *matcher) look(s string, add func(i, j int)) {
 	// Every reading of s (readings): an AgentBus key right after a line
-	// break a tool's output wrote as an escape is found here too, so in a
-	// kept body and an event, not only in error text (String). A pinned
-	// sum's key is too: the hex digits of \u000a or %20 right before it
+	// break or escaped punctuation a tool's output wrote as an escape is found
+	// here too, so in a kept body and an event, not only in error text (String).
+	// A pinned sum's key is too: the hex digits of \u000a or %20 right before it
 	// make its run longer than 64.
-	texts, n := readings(s)
-	for _, text := range texts[:n] {
+	placeTexts, np, shapeTexts, ns := readings(s)
+	for _, text := range shapeTexts[:ns] {
 		if mayHoldOwn(text) {
 			for _, loc := range ownShape.FindAllStringIndex(text, -1) {
 				add(loc[0], loc[1])
 			}
 		}
+	}
+	for _, text := range placeTexts[:np] {
 		m.findHashed(text, add)
 		// A short value (and a pair: lookPairs) right after an escaped line
 		// break or tab is found too: the escape's letter would read as a word

@@ -471,6 +471,65 @@ func TestHidesAKeyAfterAnyEscapedSpace(t *testing.T) {
 	}
 }
 
+// A token placed right after an escaped non-word separator (%3D, \u003d, %3A,
+// \u0026, %26, %22, etc.) is still hidden by Shapes even though the escape ends
+// in a hex letter or digit (#828). Ordinary text with those escapes keeps its
+// shape, and an escaped word character (such as %61 for 'a') does not create a
+// false boundary. Made up.
+func TestHidesAKeyAfterEscapedPunctuation(t *testing.T) {
+	cases := []struct {
+		in, want string
+	}{
+		{
+			"body=x%3Dsk_live_FAKEfake0123456789FAKEfake",
+			"body=x%3D" + Marker,
+		},
+		{
+			"token%3Dxoxb-1234567890-1234567890123-FAKEfake0123",
+			"token%3D" + Marker,
+		},
+		{
+			`{"b":"x\u003dghp_FAKEfake0123456789FAKEfake0123456789"}`,
+			`{"b":"x\u003d` + Marker + `"}`,
+		},
+		{
+			"url=https%3A%2F%2Fexample.com%2F%3Fk%3Dsk-ant-FAKEfake0123456789%26ok=1",
+			"url=https%3A%2F%2Fexample.com%2F%3Fk%3D" + Marker + "%26ok=1",
+		},
+		{
+			`{"a":"v\u0026AKIAFAKEFAKEFAKE1234\u0026z"}`,
+			`{"a":"v\u0026` + Marker + `\u0026z"}`,
+		},
+		{
+			`{"a":"k\u003aAIzaFAKEfake0123456789FAKEfake\u0022"}`,
+			`{"a":"k\u003a` + Marker + `\u0022"}`,
+		},
+		{
+			"err=first%0Asecond%3Dabp_FAKEfake0123456789FAKE",
+			"err=first%0Asecond%3D" + Marker,
+		},
+	}
+	for _, tc := range cases {
+		if got := String(tc.in); got != tc.want {
+			t.Errorf("String(%q)\n got  %q\n want %q", tc.in, got, tc.want)
+		}
+		if again := String(tc.want); again != tc.want {
+			t.Errorf("not idempotent: String(%q) = %q", tc.want, again)
+		}
+	}
+	// Ordinary text with escaped punctuation (including label-like words) and
+	// escaped word characters stay untouched.
+	for _, s := range []string{
+		"GET https://example.com/?token%3Dnot-a-secret&ok=1",
+		`{"msg":"api_key\u003dnot-a-secret"}`,
+		"word%61AKIAFAKEFAKEFAKE1234",
+	} {
+		if got := String(s); got != s {
+			t.Errorf("changed:\n in  %q\n got %q", s, got)
+		}
+	}
+}
+
 // A key the escape's own letter starts was hidden before the shapes read the
 // text a second way, and still is: a backslash, then an npm token or a
 // Stripe restricted key, as in a path. Made up.

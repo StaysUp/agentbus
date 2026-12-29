@@ -198,6 +198,29 @@ func escapeAt(s string) string {
 	return ""
 }
 
+// escapeRune is the rune the escape e writes (\n, \r, \t, \f, \v, \uXXXX, or
+// %XX). e must come from escapeAt.
+func escapeRune(e string) rune {
+	switch e {
+	case `\n`:
+		return '\n'
+	case `\r`:
+		return '\r'
+	case `\t`:
+		return '\t'
+	case `\f`:
+		return '\f'
+	case `\v`:
+		return '\v'
+	}
+	hex := e[1:] // %XX
+	if e[0] == '\\' {
+		hex = e[2:] // \uXXXX
+	}
+	n, _ := strconv.ParseUint(hex, 16, 32)
+	return rune(n)
+}
+
 // spaceEscape is the white space the escape e writes, and 0 when it writes
 // none. A line break stays one (\n and \r, written as \u000a or %0D too),
 // so a rule that reads lines (headerLine) or stops at one (scheme) reads
@@ -205,22 +228,7 @@ func escapeAt(s string) string {
 // \r, \t, \f and \v always write one; for \uXXXX and %XX unicode.IsSpace
 // decides, so \u000a, \u00a0 and %0A count and \u201c and %2F do not.
 func spaceEscape(e string) byte {
-	var c rune
-	switch {
-	case e == `\n`:
-		c = '\n'
-	case e == `\r`:
-		c = '\r'
-	case len(e) == 2:
-		c = ' '
-	default:
-		hex := e[1:] // %XX
-		if e[0] == '\\' {
-			hex = e[2:] // \uXXXX
-		}
-		n, _ := strconv.ParseUint(hex, 16, 32)
-		c = rune(n)
-	}
+	c := escapeRune(e)
 	switch {
 	case c == '\n' || c == '\r':
 		return byte(c)
@@ -230,20 +238,36 @@ func spaceEscape(e string) byte {
 	return 0
 }
 
-// readings is the ways a rule reads s, n of them: as it is, and, where s
-// holds one, with every escape that writes white space as that white space
-// (spaceEscape), made as long as the escape with spaces, so a part found
-// there is the same part of s. A key that began a line follows a letter or a
-// digit where the line break is written as an escape, and a secret's place
-// (after Bearer, a flag, a name) is no place where the space is; the second
-// reading finds both, as the same text unquoted does. As it is alone finds a
-// key the escape's own letter starts: a backslash, then npm_ or rk_live_.
+// isBoundaryEscape reports whether e writes a non-word character (not a
+// letter, digit, or underscore), such as %3D ('='), \u003d ('='), %3A (':'),
+// or \u0026 ('&'). Because hex escapes end in letters or digits, a Shape whose
+// regex starts with \b misses a token placed right after one unless the escape
+// is read as a separator.
+func isBoundaryEscape(e string) bool {
+	c := escapeRune(e)
+	return !unicode.IsLetter(c) && !unicode.IsDigit(c) && c != '_'
+}
+
+// readings is the ways rules read s:
+//   - place[:np]: s as it is, plus (when s holds a whitespace escape) s with
+//     every whitespace escape rewritten to that white space (spaceEscape),
+//     padded with spaces to the escape's byte length. Used by rules that know
+//     a secret by its place (scheme, named, headerLine, flag), so ordinary
+//     escaped punctuation (%3D, %2F, \u201c) never turns plain text into a
+//     secret label.
+//   - shape[:ns]: s as it is, plus (when s holds any non-word escape, white
+//     space included) s with every non-word escape rewritten to spaces of the
+//     same byte length. Used by Shapes so a token right after %3D, \u003d,
+//     %3A, \u0026, etc. still begins at a word boundary, while s as it is
+//     still catches a key started by an escape's own letter (e.g. \npm_, \rk_).
+//
 // Every string of a kept body comes through here, so it is one pass over the
-// bytes, and a text with no such escape has one reading and nothing on the
-// heap.
-func readings(s string) (texts [2]string, n int) {
-	texts[0], n = s, 1
-	var spaced []byte // s with those escapes written, made at the first one
+// bytes, and a text with no such escape allocates nothing on the heap.
+func readings(s string) (place [2]string, np int, shape [2]string, ns int) {
+	place[0], np = s, 1
+	shape[0], ns = s, 1
+	var spaced []byte // whitespace escapes rewritten
+	var shaped []byte // all non-word escapes rewritten (only split from spaced when a non-space boundary escape appears)
 	for i := 0; i < len(s); i++ {
 		if s[i] != '\\' && s[i] != '%' {
 			continue
@@ -260,13 +284,35 @@ func readings(s string) (texts [2]string, n int) {
 			for k := i + 1; k < i+len(e); k++ {
 				spaced[k] = ' '
 			}
+			if shaped != nil {
+				for k := i; k < i+len(e); k++ {
+					shaped[k] = ' '
+				}
+			}
+		} else if isBoundaryEscape(e) {
+			if shaped == nil {
+				if spaced != nil {
+					shaped = append([]byte(nil), spaced...)
+				} else {
+					shaped = []byte(s)
+				}
+			}
+			for k := i; k < i+len(e); k++ {
+				shaped[k] = ' '
+			}
 		}
 		i += len(e) - 1
 	}
 	if spaced != nil {
-		texts[1], n = string(spaced), 2
+		place[1], np = string(spaced), 2
+		if shaped == nil {
+			shape[1], ns = place[1], 2
+		}
 	}
-	return texts, n
+	if shaped != nil {
+		shape[1], ns = string(shaped), 2
+	}
+	return place, np, shape, ns
 }
 
 // String is s with every credential this process handled (Known), each of
@@ -307,18 +353,8 @@ func String(s string, known ...string) string {
 	// The shapes and the rules that know a secret by its place read s every
 	// way it reads (readings). inURL does not: white space only ends a URL,
 	// so no escape hides one from it.
-	texts, n := readings(s)
-	for _, text := range texts[:n] {
-		for _, loc := range allStarts(scheme, text) {
-			m := scheme.FindStringSubmatchIndex(text[loc[0]:loc[1]])
-			if m == nil {
-				continue
-			}
-			if w := text[loc[0]+m[4] : loc[0]+m[5]]; isWord(w) && len(w) < 16 {
-				continue // "Basic authentication", "Bearer tokens"
-			}
-			sp.add(loc[0]+m[4], loc[0]+m[5])
-		}
+	placeTexts, np, shapeTexts, ns := readings(s)
+	for _, text := range shapeTexts[:ns] {
 		for _, sh := range Shapes {
 			if sh.glued {
 				for _, m := range allStarts(sh.re, text) {
@@ -329,6 +365,18 @@ func String(s string, known ...string) string {
 			for _, m := range sh.re.FindAllStringIndex(text, -1) {
 				sp.add(m[0], m[1])
 			}
+		}
+	}
+	for _, text := range placeTexts[:np] {
+		for _, loc := range allStarts(scheme, text) {
+			m := scheme.FindStringSubmatchIndex(text[loc[0]:loc[1]])
+			if m == nil {
+				continue
+			}
+			if w := text[loc[0]+m[4] : loc[0]+m[5]]; isWord(w) && len(w) < 16 {
+				continue // "Basic authentication", "Bearer tokens"
+			}
+			sp.add(loc[0]+m[4], loc[0]+m[5])
 		}
 		// What follows a label, a flag or a header name is hidden to the end
 		// of the text: a value may run on over any number of lines.
