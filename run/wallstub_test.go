@@ -30,7 +30,7 @@ func stubBox(build stubBuild, more ...func(b *BuiltWall, w stubWall)) func(Wall,
 			return nil, err
 		}
 		s := stubWall{Wall: w, Dir: filepath.Join(files, "wall"), Home: envValue(env, "HOME")}
-		b := &BuiltWall{Env: env, Dir: w.Folder, Engine: "srt", Close: func() { os.RemoveAll(files) }}
+		b := &BuiltWall{Env: env, Dir: w.Folder, Engine: "srt", Version: w.Tested.Version, Close: func() { os.RemoveAll(files) }}
 		if b.Args, b.Settings, err = build(s, argv); err != nil {
 			b.Close()
 			return nil, err

@@ -1626,7 +1626,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		}
 		cmd.Path, cmd.Args, cmd.Env, cmd.Dir, cmd.Err = box.Args[0], box.Args, box.Env, box.Dir, nil
 		// No path goes on the record: it reaches control (event.Wall).
-		wallRec = &event.Wall{Level: walled.Level, Engine: box.Engine, Settings: box.Settings}
+		wallRec = &event.Wall{Level: walled.Level, Engine: box.Engine, Version: box.Version, Settings: box.Settings}
 	}
 	// PWD names the folder the child starts in, as a shell sets it: the one
 	// it would inherit is the service's own. opencode run takes its project
@@ -2094,9 +2094,9 @@ type BuiltWall struct {
 	// it starts in.
 	Args, Env []string
 	Dir       string
-	// Engine names what built it, and Settings is the hash of the settings
-	// it was given: both for the record.
-	Engine, Settings string
+	// Engine and Version name what built it, and Settings is the hash of the
+	// settings it was given: all for the record.
+	Engine, Version, Settings string
 	// Writable is what it lets the turn write (wall.Spec.Writable), which the
 	// turn's hint names (wallhint.go). Nil leaves the turn with no hint.
 	Writable []string

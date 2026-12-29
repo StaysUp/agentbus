@@ -196,7 +196,7 @@ func TestCopyTurnRunsInWall(t *testing.T) {
 				})
 			// The personal runner, with homes for the sessions that need one.
 			e.cfg.Personal, e.cfg.Homes = true, realDir(t)
-			turn, err := e.Start(Request{Harness: name, Folder: folder, Boxed: true, Cache: cache, Prompt: "hi"})
+			turn, err := e.Start(Request{Harness: name, Folder: folder, Boxed: true, Cache: cache, Prompt: "hi", WallTested: WallTested{Engine: "srt", Version: "1.2.3"}})
 			if err != nil {
 				t.Fatalf("Start: %v", err)
 			}
@@ -273,7 +273,7 @@ func TestCopyTurnRunsInWall(t *testing.T) {
 				t.Errorf("the turn's own temp folder is left after the turn: %v", err)
 			}
 			ts := turnStarted(t, st, turn.ID)
-			if ts.Wall == nil || ts.Wall.Level != "copy" || ts.Wall.Engine != "srt" || ts.Wall.Settings != "sum-"+name {
+			if ts.Wall == nil || ts.Wall.Level != "copy" || ts.Wall.Engine != "srt" || ts.Wall.Version != "1.2.3" || ts.Wall.Settings != "sum-"+name {
 				t.Errorf("turn.started wall %+v", ts.Wall)
 			}
 			// Its wall is no command limit: control reads the wall off this
@@ -292,7 +292,7 @@ func TestCopyTurnRunsInWall(t *testing.T) {
 			if calls != 0 {
 				t.Fatal("a Direct turn built a wall")
 			}
-			if ts := turnStarted(t, st, turn.ID); ts.Wall == nil || ts.Wall.Level != WallDirect || ts.Wall.Engine != "" || ts.Wall.Settings != "" {
+			if ts := turnStarted(t, st, turn.ID); ts.Wall == nil || ts.Wall.Level != WallDirect || ts.Wall.Engine != "" || ts.Wall.Version != "" || ts.Wall.Settings != "" {
 				t.Errorf("a Direct turn recorded wall %+v, want level direct alone", ts.Wall)
 			}
 			if b, _ := os.ReadFile(filepath.Join(direct, "args")); strings.Contains(string(b), `"sandbox":{"enabled":false}`) || strings.Contains(string(b), "danger-full-access") {

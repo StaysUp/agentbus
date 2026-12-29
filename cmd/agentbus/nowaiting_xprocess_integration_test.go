@@ -14,6 +14,7 @@ import (
 
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/settings"
+	"github.com/staysup/agentbus/wall"
 )
 
 // No rule reads a command and no call waits for a person, across control and a
@@ -81,7 +82,7 @@ func TestXProcNoCommandIsReadAndNoCallWaits(t *testing.T) {
 
 	for _, c := range []struct{ name, session, wall string }{
 		{"direct", direct, `"wall":{"level":"direct"}`},
-		{"in the box", inBox, `"wall":{"level":"copy","engine":"srt"`},
+		{"in the box", inBox, `"wall":{"level":"copy","engine":"srt","version":"` + wall.Version + `"`},
 	} {
 		code, st := x.startTurnX(map[string]any{"session": c.session, "agent": map[string]string{"direct": "claude", "in the box": boxed}[c.name], "prompt": "do a thing"})
 		if code/100 != 2 || st.Turn == "" {

@@ -70,6 +70,8 @@ var keptFields = map[string][]string{
 		"Integration",
 		// A repository's name, from the turn's own request: matched.
 		"Repository",
+		// The version of what built a turn's box, as its runner read it.
+		"Wall.Version",
 		// Made by the vendor (a tool call's id) or the caller (an idempotency
 		// key): matched, though they look like ids.
 		"ToolID", "IdempotencyKey",

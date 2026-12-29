@@ -1586,6 +1586,7 @@ type WallRefusal struct {
 type Wall struct {
 	Level    string `json:"level" doc:"The wall's level: copy, where the turn's processes write only its own copy (or the folder it works in, for a turn in the folder as it is), its private temp folder, the session's folders, the redirected caches and each agent CLI's state, with the network open; or direct, a turn with no wall. Before 0.7.4 it could be sandbox: the same wall."`
 	Engine   string `json:"engine,omitempty" doc:"What built it: the name of the runner's box adapter. Absent for direct."`
+	Version  string `json:"version,omitempty" doc:"The version of what built it, from the reading of the runner's probe that allowed the turn: the runner's report may change later. Absent for direct, and on a turn stored before 0.7.8."`
 	Settings string `json:"settings,omitempty" doc:"The SHA-256, in hex, of the settings the engine was given. Absent for direct."`
 }
 

@@ -1995,7 +1995,7 @@ func buildWall(a wall.Adapter) func(engine.Wall, []string, []string) (*engine.Bu
 		if err != nil {
 			return nil, wallError(err)
 		}
-		b := &engine.BuiltWall{Engine: tested.Engine, Settings: h.Settings(), Refused: func() ([]engine.WallRefusal, bool) { return wallRefused(h) },
+		b := &engine.BuiltWall{Engine: tested.Engine, Version: tested.Version, Settings: h.Settings(), Refused: func() ([]engine.WallRefusal, bool) { return wallRefused(h) },
 			Close: func() { _ = h.Close() }}
 		b.Args, b.Env, b.Dir = h.Command()
 		// An allow-list that cannot be read again leaves the turn with no hint.
