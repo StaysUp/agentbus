@@ -72,6 +72,22 @@ read_api /api/v0/costs?by=agent           # also by acting_key, starting_key, se
 call_api POST /api/v0/turns/T/stop        # stops that turn only, not what it asked for
 ```
 
+To page through a session's turns, start with a small page:
+
+```
+read_api /api/v0/turns?session=S&limit=20
+```
+
+If `next_before` is not null, use its value as `before` for the next page:
+
+```
+read_api /api/v0/turns?session=S&limit=20&before=<next_before>
+```
+
+Repeat until `next_before` is null. The first page also includes queued turns;
+started turns follow, newest first. `before` pages the record; `from` resumes a
+tool reply cut at 64 KiB. Use the list's `store` and `seq` to follow new events.
+
 From outside, call the first again while the turn is `submitted` or `working`, with no sleep between.
 After about five minutes stop, tell the person it still runs, and give them the session's id: work often
 takes 10 to 60 minutes. `reply` is the answer; `error` says why a turn failed. When the model's vendor
