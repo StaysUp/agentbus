@@ -1574,7 +1574,7 @@ func checkLabels(labels []string) string {
 	}
 	for _, l := range labels {
 		if !queue.LabelOK(l) {
-			return "each label is 1 to 64 of A-Z, a-z, 0-9 and . _ : -, starting with a letter or digit"
+			return "each label is a name, 1 to 64 of A-Z, a-z, 0-9 and . _ : -, starting with a letter or digit, optionally followed by @ and a version, 1 to 64 of A-Z, a-z, 0-9 and . + -, such as claude@2.1.358"
 		}
 	}
 	return ""

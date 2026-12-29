@@ -166,11 +166,13 @@ const MaxFolders = 1000
 var (
 	ConnectorShape = regexp.MustCompile(`^con_[0-9a-f]{16}$`)
 	FolderRefShape = regexp.MustCompile(`^fld_[0-9a-f]{16}$`)
-	labelShape     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`)
+	labelShape     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}(@[A-Za-z0-9][A-Za-z0-9.+-]{0,63})?$`)
 )
 
-// LabelOK says a label is 1 to 64 of A-Z, a-z, 0-9 and . _ : -, starting with a
-// letter or digit.
+// LabelOK says a label is a name, 1 to 64 of A-Z, a-z, 0-9 and . _ : -,
+// starting with a letter or digit, optionally followed by @ and a version, 1
+// to 64 of A-Z, a-z, 0-9 and . + -, starting with a letter or digit, such as
+// claude@2.1.358. One shape for a runner's -labels, a job's and the API's.
 func LabelOK(l string) bool { return labelShape.MatchString(l) }
 
 // Check says what is wrong with c, or "".

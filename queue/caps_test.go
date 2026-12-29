@@ -348,6 +348,15 @@ func TestFoldersOfTwoConnectors(t *testing.T) {
 	}
 }
 
+// A label is a name, or a name and a version after @.
+func TestLabelOKTakesAVersion(t *testing.T) {
+	for _, ok := range []string{"agentbus", "gpu", "claude@2.1.358", "codex@0.164.0", "x@1.0.0-rc.1+b2"} {
+		if !LabelOK(ok) {
+			t.Errorf("%q refused", ok)
+		}
+	}
+}
+
 // A heartbeat's labels replace the runner's, as after a restart with others.
 func TestHeartbeatReplacesLabels(t *testing.T) {
 	q, _ := open(t)
