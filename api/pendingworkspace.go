@@ -29,29 +29,22 @@ import (
 // once it made the workspace, which the record then holds: ready). found is
 // false when no check names ws.
 func (a *API) pendingWorkspace(ws ids.WorkspaceID) (p store.Workspace, check, refused string, ready, found bool, err error) {
-	if a.cfg.Queue == nil || !strings.HasPrefix(string(ws), "ws_") {
+	check, named := checkOf(ws)
+	if a.cfg.Queue == nil || !named {
 		return p, "", "", false, false, nil
 	}
-	check = "job_" + strings.TrimPrefix(string(ws), "ws_")
 	j, err := a.cfg.Queue.Get(queue.DefaultTeam, check)
 	switch {
 	case errors.Is(err, queue.ErrNotFound):
 		return p, "", "", false, false, nil
 	case err != nil:
 		return p, "", "", false, false, err
-	case j.Kind != queue.KindFolder || len(j.Spec.MakeWorkspace) == 0 || queue.WorkspaceOfJob(j.ID) != string(ws):
+	case !makes(j, ws):
 		return p, "", "", false, false, nil
 	}
-	var made event.Event
-	if err := json.Unmarshal(j.Spec.MakeWorkspace, &made); err != nil {
+	if p, err = toMake(j, ws); err != nil {
 		return p, "", "", false, false, err
 	}
-	// One that says nothing is a copy, which takes no turn: never the folder.
-	mode := store.ModeCopy
-	if made.Sandbox != nil && !*made.Sandbox {
-		mode = store.ModeDirect
-	}
-	p = store.Workspace{ID: string(ws), Machine: j.Spec.Machine, Mode: mode}
 	if j.Ended != nil {
 		// Ended since the record was read: made, or refused.
 		if _, ok, err := a.cfg.Store.Workspace(ws); err != nil || ok {
@@ -63,6 +56,32 @@ func (a *API) pendingWorkspace(ws ids.WorkspaceID) (p store.Workspace, check, re
 		}
 	}
 	return p, check, refused, false, true, nil
+}
+
+// checkOf is the id of the folder check that would make ws, and whether ws has the
+// shape of a workspace one makes (queue.WorkspaceOfJob).
+func checkOf(ws ids.WorkspaceID) (check string, ok bool) {
+	id, ok := strings.CutPrefix(string(ws), "ws_")
+	return "job_" + id, ok
+}
+
+// makes says job j is the folder check that makes ws.
+func makes(j queue.Job, ws ids.WorkspaceID) bool {
+	return j.Kind == queue.KindFolder && len(j.Spec.MakeWorkspace) > 0 && queue.WorkspaceOfJob(j.ID) == string(ws)
+}
+
+// toMake is ws as folder check j will make it.
+func toMake(j queue.Job, ws ids.WorkspaceID) (store.Workspace, error) {
+	var made event.Event
+	if err := json.Unmarshal(j.Spec.MakeWorkspace, &made); err != nil {
+		return store.Workspace{}, err
+	}
+	// One that says nothing is a copy, which takes no turn: never the folder.
+	mode := store.ModeCopy
+	if made.Sandbox != nil && !*made.Sandbox {
+		mode = store.ModeDirect
+	}
+	return store.Workspace{ID: string(ws), Machine: j.Spec.Machine, Mode: mode}, nil
 }
 
 // workspaceOrPending is workspace ws as the record holds it, or, when it

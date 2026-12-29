@@ -1,6 +1,7 @@
 package api
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -145,4 +146,62 @@ func TestSessionWhyItsAgentIsNoSavedAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	saysWhy(t, x.env, old, sessionAgentGone)
+}
+
+// One session whose folder check cannot be read never fails the list: its row says
+// no why, every other session says its own.
+func TestSessionListHoldsWithOneFolderCheckUnread(t *testing.T) {
+	t.Parallel()
+	e, c := pendingEnv(t)
+	broken, _ := sessionAndTurn(t, e, c.Workspace)
+	now := time.Now().UTC()
+	if _, _, err := e.store.Append(event.Event{ID: "evt_1", Kind: event.TurnStarted, Time: now, Session: "nowhere", Turn: "t_n", Harness: "claude", Folder: "/x", Text: "hi"}); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", "file:"+e.jobsDB+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	res, err := db.Exec(`UPDATE jobs SET spec = json_set(spec, '$.make_workspace', 5) WHERE id = ? AND json_extract(spec, '$.make_workspace') IS NOT NULL`, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		t.Fatalf("%d checks changed, want 1", n)
+	}
+	if got := nextTurnOf(t, e, broken); got.Why != nil {
+		t.Errorf("the session whose check cannot be read says %q, want no why", *got.Why)
+	}
+	saysWhy(t, e, "nowhere", sessionNoPlace)
+}
+
+// Sessions the record holds no place of are read together, never one by one: 2,000
+// from older releases took the list from 10 ms to 156 ms (2026-12-29). Not parallel:
+// it counts allocations.
+func TestSessionsWithNoPlaceAreReadTogether(t *testing.T) {
+	e, _ := pendingEnv(t)
+	allocs := func(n int) float64 {
+		return testing.AllocsPerRun(5, func() {
+			var rows []*Session
+			for i := range n {
+				s := &Session{}
+				s.ID, s.Workspace = fmt.Sprintf("old%d", i), fmt.Sprintf("old%d", i)
+				if i%2 == 1 {
+					s.Workspace = fmt.Sprintf("ws_%016x", i)
+				}
+				rows = append(rows, s)
+			}
+			if err := e.api.sessionWhys(nil, rows); err != nil {
+				t.Fatal(err)
+			}
+			if rows[n-1].Why != sessionNoPlace {
+				t.Fatalf("why %q, want %q", rows[n-1].Why, sessionNoPlace)
+			}
+		})
+	}
+	// Read alone, each took 88; together, 10.
+	if each := (allocs(402) - allocs(2)) / 400; each > 40 {
+		t.Errorf("%.0f allocations for each session more: it is read alone", each)
+	}
 }

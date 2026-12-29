@@ -206,3 +206,46 @@ func TestSessionsIn(t *testing.T) {
 		}
 	}
 }
+
+// Places answers for many at once what Workspace and ScratchAt answer for one.
+func TestPlacesAnswersAsOneByOne(t *testing.T) {
+	s := newStore(t)
+	yes, no, now := true, false, time.Now().UTC()
+	for _, e := range []event.Event{
+		{ID: "evt_1", Kind: event.WorkspaceCreated, Workspace: "ws_direct", Folder: "/a", Sandbox: &no},
+		{ID: "evt_2", Kind: event.WorkspaceCreated, Workspace: "ws_copy", Folder: "/a", Sandbox: &yes},
+		{ID: "evt_3", Kind: event.SessionCreated, Session: "scratch", Workspace: "scratch"},
+		{ID: "evt_4", Kind: event.SessionCreated, Session: "migrated", Workspace: "migrated"},
+		{ID: "evt_5", Kind: event.WorkspaceCreated, Workspace: "migrated", Folder: "/a"},
+		{ID: "evt_6", Kind: event.SessionCreated, Session: "elsewhere", Workspace: "ws_direct"},
+		{ID: "evt_7", Kind: event.TurnStarted, Session: "nowhere", Turn: "t_1", Harness: "claude", Folder: "/a", Text: "hi"},
+	} {
+		e.Time = now
+		if _, _, err := s.Append(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list := []ids.WorkspaceID{"ws_direct", "ws_copy", "scratch", "migrated", "elsewhere", "nowhere", "unknown"}
+	got, err := s.Places(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ws := range list {
+		w, found, err := s.Workspace(ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := Place{Mode: w.Mode}
+		if !found {
+			if _, want.Scratch, err = s.ScratchAt(ws); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if p, ok := got[ws]; ok != (found || want.Scratch) || p != want {
+			t.Errorf("%s: %+v %v, want %+v", ws, p, ok, want)
+		}
+	}
+	if len(got) != 4 {
+		t.Errorf("%d places, want the 4 the record holds: %+v", len(got), got)
+	}
+}
