@@ -227,7 +227,7 @@ func TestXProcTheFirstAutomations(t *testing.T) {
 	}
 	opened, saved := map[string]string{}, map[string]string{}
 	for pkg, name := range map[string]string{"gap_scout": "Scout", "steward": "Steward"} {
-		code, raw := x.post("/api/v0/agents", map[string]any{"from": map[string]any{"package": pkg}})
+		code, raw := x.post("/api/v0/agents", map[string]any{"home": "person", "from": map[string]any{"package": pkg}})
 		var ag struct{ ID string }
 		if code != 201 || json.Unmarshal(raw, &ag) != nil {
 			t.Fatalf("add %s: %d %s", pkg, code, raw)
@@ -374,7 +374,7 @@ func TestXProcTheFirstAutomations(t *testing.T) {
 			{"POST", "/api/v0/ons", map[string]any{"every": "30m", "turn": map[string]any{"agent": "Steward", "prompt": "go"}}},
 			{"POST", "/api/v0/automations/gap_scan/runs", map[string]any{}},
 			{"POST", "/api/v0/automations", map[string]any{"from": map[string]any{"package": "gap_scan"}, "with": inputs["gap_scan"]}},
-			{"POST", "/api/v0/agents", map[string]any{"from": map[string]any{"package": "claude"}}},
+			{"POST", "/api/v0/agents", map[string]any{"home": "person", "from": map[string]any{"package": "claude"}}},
 			{"POST", "/api/v0/keys", map[string]any{"name": "more"}},
 			{"GET", "/api/v0/integrations/github/git/o/r.git/info/refs?service=git-receive-pack", nil},
 			{"POST", "/api/v0/integrations/github/git/o/r.git/git-receive-pack", map[string]any{}},

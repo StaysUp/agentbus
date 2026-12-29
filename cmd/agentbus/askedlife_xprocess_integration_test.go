@@ -27,7 +27,7 @@ func askedEnv(t *testing.T, folder, asked string, more ...string) (x *xproc, lea
 	x = startServer(t, "claude")
 	save := func(name, mode string) string {
 		t.Helper()
-		agentBody := map[string]any{"name": name, "harness": "claude", "access": "subscription", "mode": mode}
+		agentBody := map[string]any{"home": "person", "name": name, "harness": "claude", "access": "subscription", "mode": mode}
 		if agentBody["mode"] == "copy" {
 			return x.saveCopyAgent(agentBody) // saved before Copy was retired
 		}

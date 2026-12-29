@@ -58,7 +58,7 @@ func addLifeRunner(t *testing.T, x *xproc, name string) *lifeRunner {
 // session's own home (harness.Info.WallHome), and continue by agy's own resume.
 func agyOnKey(t *testing.T, x *xproc) string {
 	t.Helper()
-	agentBody := map[string]any{"mode": "direct", "name": "agy on its key", "harness": "agy", "access": "api"}
+	agentBody := map[string]any{"home": "person", "mode": "direct", "name": "agy on its key", "harness": "agy", "access": "api"}
 	code, raw := x.post("/api/v0/agents", agentBody)
 	var ag struct{ ID string }
 	if code != http.StatusCreated || json.Unmarshal(raw, &ag) != nil || ag.ID == "" {

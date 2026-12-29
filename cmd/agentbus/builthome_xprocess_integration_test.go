@@ -14,14 +14,15 @@ import (
 )
 
 // An agent made from a package with memory files, across processes
-// (control and a separate runner): it is saved with login machine, and its
-// first turn starts on a runner where its home holds no login. The turn
-// runs in the agent's own home on the machine's login: the home's config
-// folder, the login store variable set empty in the environment and never
-// in --settings (where empty reads as unset), the credential variables
-// pinned empty, only AgentBus's tools, and the memory files written into
-// the home. Its home read not logged in by the runner stops none of its
-// turns, and GET /api/v0/runners lists no login line for it.
+// (control and a separate runner), sent no home: its home is its own, it is
+// saved with login machine, and its first turn starts on a runner where its
+// home holds no login. The turn runs in the agent's own home on the
+// machine's login: the home's config folder, the login store variable set
+// empty in the environment and never in --settings (where empty reads as
+// unset), the credential variables pinned empty, only AgentBus's tools, and
+// the memory files written into the home. Its home read not logged in by
+// the runner stops none of its turns, and GET /api/v0/runners lists no
+// login line for it.
 func TestXProcPackageAgentOnTheMachinesLogin(t *testing.T) {
 	t.Parallel()
 	reg := t.TempDir()
@@ -37,7 +38,7 @@ func TestXProcPackageAgentOnTheMachinesLogin(t *testing.T) {
 	}
 	g := newHomeLoginRig(t, "2000", "AGENTBUS_TEST_PACKAGES="+reg)
 
-	code, raw := g.x.post("/api/v0/agents", map[string]any{"from": map[string]any{"package": "mem_builder"}, "home": "agent"})
+	code, raw := g.x.post("/api/v0/agents", map[string]any{"from": map[string]any{"package": "mem_builder"}})
 	var made struct {
 		ID, Home, Login string
 		Memory          map[string]string

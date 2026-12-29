@@ -32,7 +32,7 @@ func TestXProcRunCommandRunsInItsCallersFolder(t *testing.T) {
 	}
 	x := startServer(t)
 	x.setModelKey("openrouter", testORKey)
-	code, raw := x.post("/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "GLM", "harness": "opencode",
+	code, raw := x.post("/api/v0/agents", map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "GLM", "harness": "opencode",
 		"access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"})
 	var ag struct {
 		ID string `json:"id"`

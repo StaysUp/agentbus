@@ -75,7 +75,7 @@ func folderWith(t *testing.T) string {
 // and workspace.
 func (d *diskRunner) folderTurn(t *testing.T, folder, prompt string) (session, ws string) {
 	t.Helper()
-	return d.folderTurnOf(t, newAgent(t, d.x, "Boxed", "direct", ""), folder, prompt) // in the box, so it has a cache
+	return d.folderTurnOf(t, newAgent(t, d.x, "Boxed", "direct", "person"), folder, prompt) // in the box, so it has a cache
 }
 
 // folderTurnOf is folderTurn with agent's turn.
@@ -184,11 +184,11 @@ func TestXProcDiskTightKeepsRunningCache(t *testing.T) {
 	quietFolder, runFolder := folderWith(t), folderWith(t)
 	release := filepath.Join(t.TempDir(), "release")
 	d := startDiskRunner(t, []string{quietFolder, runFolder}, "ABTEST_FAKE_WAIT="+release, "ABTEST_FAKE_WAIT_PROMPT=hold")
-	d.folderTurnOf(t, newAgent(t, d.x, "Quiet", "direct", ""), quietFolder, "hi")
+	d.folderTurnOf(t, newAgent(t, d.x, "Quiet", "direct", "person"), quietFolder, "hi")
 	quiet := d.theCache(t)
 	d.plantBuild(t, quiet)
 
-	code, held := d.x.startTurnX(map[string]any{"folder": runFolder, "agent": newAgent(t, d.x, "Busy", "direct", ""), "prompt": "hold", "mode": "direct"})
+	code, held := d.x.startTurnX(map[string]any{"folder": runFolder, "agent": newAgent(t, d.x, "Busy", "direct", "person"), "prompt": "hold", "mode": "direct"})
 	if code/100 != 2 {
 		t.Fatalf("the held turn: %d %+v", code, held)
 	}

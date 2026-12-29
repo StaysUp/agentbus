@@ -55,7 +55,7 @@ func oneReadSaysWhy(t *testing.T, access string) {
 	}
 	bodies, _ := json.Marshal(map[string][]string{"first with the beta": {announcing}, "and then?": {xFresh(), second}})
 	x.setAgentEnv("ABTEST_FAKE_BODIES="+string(bodies), "ABTEST_FAKE_BETA=oauth-2025-04-20,per-turn-control-2026-07-01,inline-tools-2026-09-15")
-	agent := map[string]any{"mode": "direct", "box": "none", "name": "Caller", "harness": "claude", "access": access}
+	agent := map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "Caller", "harness": "claude", "access": access}
 	if access == "openrouter" {
 		agent["model"], agent["key_env"] = "claude-x", "AB_TEST_OR_KEY"
 		x.setModelKey("openrouter", "sk-or-v1-FAKE-CONTROL-KEY-0123456789")

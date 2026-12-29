@@ -250,7 +250,18 @@ ends with a sentence that says how to log in. The rest of your setup comes along
 runs in your real home: `CLAUDE.md`, hooks, plugins, skills, and logins such as `gh`, `aws`,
 `ssh` and `gitconfig`.
 
-An agent made with `home: agent`, on a subscription, runs on a login of its own on each machine. It
+From 0.7.8 a new agent gets a home of its own unless it is made with `home: person`. Its
+home holds nothing of yours: only what the agent writes there and its memory files, the `.md` files
+of its package's or its own `memory`, written on each machine that runs it and never over a file
+the agent changed. Its turns load no MCP server from the folder's `.mcp.json`, only AgentBus's tools: to
+give it a server, add an integration. The folder's own `CLAUDE.md`, `AGENTS.md` and `.claude` files
+still load. The agent's `login` says which login its turns use. A Claude Code agent on a
+subscription has `login: machine`: its turns use the login already on the machine that runs them,
+the one `claude auth login` made there, with its settings and sessions in its own home. There is
+no line to run for it. An agent on a key has `login: none` and never uses a login of the machine's.
+
+A Codex or Antigravity agent with `home: agent` (`login: home`), and a Claude Code one saved
+before 0.7.8 (no `login`), on a subscription, runs on a login of its own on each machine. It
 never uses yours. Until its home on a machine is signed in, its turns there end with a sentence that
 names the machine and says where to copy its login line: the agent's page, or `GET /api/v0/runners`. The first turn there makes the home and ends so. `GET /api/v0/runners`
 lists each agent home on each machine under `logins`: its path, whether it is signed in, and

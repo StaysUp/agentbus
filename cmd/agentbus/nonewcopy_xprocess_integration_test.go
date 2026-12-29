@@ -111,7 +111,7 @@ func TestXProcNoNewCopyAnExistingOneTakesNoTurns(t *testing.T) {
 	}
 	x.addRunner("laptop", folder)
 	f := x.folders()[0]
-	code, raw := x.post("/api/v0/agents", map[string]any{"name": "Copier", "harness": "claude", "access": "subscription", "mode": "direct"})
+	code, raw := x.post("/api/v0/agents", map[string]any{"home": "person", "name": "Copier", "harness": "claude", "access": "subscription", "mode": "direct"})
 	var copier struct{ ID ids.AgentID }
 	if code != http.StatusCreated || json.Unmarshal(raw, &copier) != nil {
 		t.Fatalf("the agent: %d %s", code, raw)

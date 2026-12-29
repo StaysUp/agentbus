@@ -36,6 +36,10 @@ func TestBuiltHomeThroughTheAPI(t *testing.T) {
 	if onKey.Login != harness.AgentLoginNone || codex.Login != harness.AgentLoginHome || mine.Login != "" {
 		t.Fatalf("logins: key %q codex %q person %q", onKey.Login, codex.Login, mine.Login)
 	}
+	// Sent no home, the agent's home is its own, and it may have memory.
+	if code, a := create(`{"name":"Plain","harness":"claude","access":"subscription","mode":"direct","memory":{"CLAUDE.md":"x"}}`); code != http.StatusCreated || a.Home != "agent" || a.Login != harness.AgentLoginMachine {
+		t.Errorf("no home sent: %d home %q login %q, want agent and machine", code, a.Home, a.Login)
+	}
 	if code, _ := create(`{"name":"Bad","harness":"claude","access":"subscription","mode":"direct","home":"person","memory":{"CLAUDE.md":"x"}}`); code != http.StatusBadRequest {
 		t.Errorf("memory in the person's home: %d", code)
 	}

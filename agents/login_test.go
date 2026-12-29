@@ -15,7 +15,8 @@ import (
 func strp(s string) *string { return &s }
 
 // A new agent with a home of its own gets the login its harness and access
-// say; one in the person's home gets none.
+// say; one in the person's home gets none. Sent no home, an agent's home is
+// its own.
 func TestNewAgentsLogin(t *testing.T) {
 	s, _ := openAt(t, t.TempDir())
 	for i, c := range []struct {
@@ -26,11 +27,15 @@ func TestNewAgentsLogin(t *testing.T) {
 		{"agy", Subscription, HomeAgent, harness.AgentLoginHome},
 		{Claude, API, HomeAgent, harness.AgentLoginNone},
 		{Claude, Subscription, HomePerson, ""},
-		{Claude, Subscription, "", ""},
+		{Claude, Subscription, "", harness.AgentLoginMachine},
+		{Codex, Subscription, "", harness.AgentLoginHome},
 	} {
 		a, err := s.Create(Fields{Mode: settings.ModeDirect, Name: "A" + string(rune('a'+i)), Harness: c.harness, Access: c.access, Home: c.home})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if want := map[bool]string{true: HomePerson, false: HomeAgent}[c.home == HomePerson]; a.Home != want {
+			t.Errorf("%s, home %q sent: home %q, want %q", c.harness, c.home, a.Home, want)
 		}
 		if a.Login != c.want {
 			t.Errorf("%s on %s, home %q: login %q, want %q", c.harness, c.access, c.home, a.Login, c.want)
@@ -134,7 +139,7 @@ func TestAgentMemory(t *testing.T) {
 		t.Errorf("cleared: %v", a.Memory)
 	}
 	var bad *Invalid
-	if _, err := s.Create(Fields{Mode: settings.ModeDirect, Name: "Mine", Harness: Claude, Access: Subscription, Memory: mem}); !errors.As(err, &bad) || bad.Why != MemoryNeedsHome {
+	if _, err := s.Create(Fields{Mode: settings.ModeDirect, Name: "Mine", Harness: Claude, Access: Subscription, Home: HomePerson, Memory: mem}); !errors.As(err, &bad) || bad.Why != MemoryNeedsHome {
 		t.Errorf("memory in the person's home: %v", err)
 	}
 	if _, err := s.Create(Fields{Mode: settings.ModeDirect, Name: "Bad", Harness: Claude, Access: Subscription, Home: HomeAgent, Memory: map[string]string{".credentials.json": "x"}}); !errors.As(err, &bad) {

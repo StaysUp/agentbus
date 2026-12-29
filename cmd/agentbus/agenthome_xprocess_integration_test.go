@@ -153,7 +153,7 @@ func TestXProcAgentHomeIsSharedBySessions(t *testing.T) {
 	waitAnyWall(t, x)
 
 	own := newAgent(t, x, "Reviewer", "direct", "agent")
-	mine := newAgent(t, x, "Mine", "direct", "")
+	mine := newAgent(t, x, "Mine", "direct", "person")
 	// home is fixed once the agent is made.
 	if code, raw := x.do("PUT", "/api/v0/agents/"+own, map[string]any{"name": "Reviewer", "harness": "claude", "access": "subscription", "home": "person"}); code != 400 {
 		t.Errorf("changing an agent's home: %d %s, want 400", code, raw)

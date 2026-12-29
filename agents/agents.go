@@ -102,7 +102,8 @@ const (
 	// HomePerson: the harness reads the person's own config folder.
 	HomePerson = "person"
 	// HomeAgent: the harness reads a config folder of the agent's own, one
-	// per agent on each machine that runs it (run.Request.AgentHome).
+	// per agent on each machine that runs it (run.Request.AgentHome). A
+	// create that sends no home gets it, from 0.7.8 on.
 	HomeAgent = "agent"
 )
 
@@ -130,7 +131,7 @@ type Fields struct {
 	Box *string `json:"box,omitempty" doc:"none asks to run the agent's turns with no box, the wall AgentBus builds around a turn's processes. It holds where the agent works in the folder as it is or in a session with no folder. Asking grants nothing: the agent's key must allow the action box on Box::none, as the root key does and every key not narrowed. When it does not, each such turn ends failed and names the line. Whoever asks makes no difference: a turn in the box that starts an agent of box none starts it with no box. What decides whether it may start it is startTurn on that agent, by the asking turn's own key. asker runs each turn in the box of whoever asks: in the box when the turn that asks is in it, and as none does when that turn, or the person, has none. Absent on a create, or an empty string: the box. On an update, absent keeps what the agent has."`
 	// Memory: nil keeps the agent's on an update; an empty map clears it.
 	Memory map[string]string `json:"memory,omitempty" doc:"The agent's memory files, for an agent whose home is its own (home agent): each a path below the tool's config folder in that home, ending in .md, such as CLAUDE.md, AGENTS.md or memory/notes.md, to its text. At most 20 files and 64 KiB of text in all. The runner writes them into the agent's home on each machine at the agent's next turn there, and writes one again only while the home's file still holds what it wrote: a file the agent changed or removed is the agent's, and stays. Optional. On an update, absent keeps them and {} clears them (a cleared file the agent has not changed is removed)."`
-	Home   string            `json:"home,omitempty" doc:"person or agent: whose setup the agent's harness reads. person, the default, is the person's own config folder (rules, MCP servers, plugins, skills). agent is a config folder of the agent's own on each machine that runs it, empty at first and kept across its sessions, which holds nothing of yours: its memory files, and what the agent writes there itself. Its turns load no MCP server but AgentBus's tools, none of a folder's .mcp.json: add an integration for a server it needs. On access subscription Claude Code uses the login already on the machine that runs the turn (login machine); Codex and agy use a login kept in the agent's home there, which you log in with the line GET /api/v0/runners lists under logins, and until then their turns there end failed, naming the machine and the line (login home). On a key no login is used (login none). Set on a create only: an update that sends another value than the agent's is refused with 400, and absent keeps it."`
+	Home   string            `json:"home,omitempty" doc:"person or agent: whose setup the agent's harness reads. person is the person's own config folder (rules, MCP servers, plugins, skills). agent, the default since 0.7.8, is a config folder of the agent's own on each machine that runs it, empty at first and kept across its sessions, which holds nothing of yours: its memory files, and what the agent writes there itself. Its turns load no MCP server but AgentBus's tools, none of a folder's .mcp.json: add an integration for a server it needs. On access subscription Claude Code uses the login already on the machine that runs the turn (login machine); Codex and agy use a login kept in the agent's home there, which you log in with the line GET /api/v0/runners lists under logins, and until then their turns there end failed, naming the machine and the line (login home). On a key no login is used (login none). Set on a create only: an update that sends another value than the agent's is refused with 400, and absent keeps it."`
 }
 
 // BadMode is why a mode is refused: absent on a create, or a word that names
@@ -443,9 +444,9 @@ func (e Editor) CreateFrom(f Fields, from *event.PackageRef, lines policy.Spec) 
 	now := s.now().UTC()
 	a := Agent{ID: ids.AgentID("a_" + randomHex(8)), Owner: s.owner, Home: f.Home, From: from, Created: now, Updated: now}
 	if a.Home == "" {
-		a.Home = HomePerson
+		a.Home = HomeAgent
 	}
-	if f.Memory != nil && len(f.Memory) > 0 && a.Home != HomeAgent {
+	if len(f.Memory) > 0 && a.Home != HomeAgent {
 		return Agent{}, &Invalid{MemoryNeedsHome}
 	}
 	a.set(f)

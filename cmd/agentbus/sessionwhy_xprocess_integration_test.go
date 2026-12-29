@@ -67,7 +67,7 @@ func TestXProcASessionSaysWhyItTakesNoMoreTurns(t *testing.T) {
 	f := x.folders()[0]
 	agent := func(tok, name string) string {
 		t.Helper()
-		code, raw := doAs(t, x, tok, "POST", "/api/v0/agents", map[string]any{"name": name, "harness": "claude", "access": "subscription", "mode": "direct"})
+		code, raw := doAs(t, x, tok, "POST", "/api/v0/agents", map[string]any{"home": "person", "name": name, "harness": "claude", "access": "subscription", "mode": "direct"})
 		var ag struct{ ID string }
 		if code != http.StatusCreated || json.Unmarshal(raw, &ag) != nil {
 			t.Fatalf("the agent %s: %d %s", name, code, raw)
