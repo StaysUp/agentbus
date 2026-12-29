@@ -155,7 +155,6 @@ func TestXProcStorageReport(t *testing.T) {
 	x, folder, real, planted := storageSetup(t, "1000000000000")
 	agent := newAgent(t, x, "Keeper", "direct", "agent")
 	body := map[string]any{"folder": folder, "agent": agent, "prompt": "hi", "mode": "direct"}
-	signInHome(t, x, "far", agent, body)
 	code, st := x.startTurnX(body)
 	if code/100 != 2 {
 		t.Fatalf("the turn: %d %+v", code, st)

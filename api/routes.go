@@ -648,7 +648,8 @@ var routes = slices.Concat([]route{
 			"Made from a package: send from {package} and with (its inputs), and any of the fields above over the package's. " +
 			"Its key gets the lines the package lists under needs.policy (GET /api/v0/packages shows them), held to the same rule: a key above that does not cover one refuses the create with 403 and names the line. policy in the body takes their place, whole; the two are never joined. A package that lists none leaves the agent every line of its maker. " +
 			"The agent records once what it was made from: the reply and every later read carry from {package, version}, read-only, and the create's settings.changed event carries the same under package {package, version}. " +
-			"Nothing compares it with a newer package, or updates the agent or its key from it; a newer package is a new agent to make.",
+			"Nothing compares it with a newer package, or updates the agent or its key from it; a newer package is a new agent to make.\n\n" +
+			"home agent gives the agent a home of its own on each machine, built from its own fields: its memory files (memory, from the body or the package's spec) and nothing of yours. The reply's login, read-only, says which login its turns use there: machine, home or none. memory is refused with 400 on an agent whose home is person.",
 		body:    NewAgent{},
 		replies: []reply{ok(201, SavedAgent{}, "Saved."), badRequest, fail(403, "The caller's policy refuses createAgent, or a key above does not cover a line of policy, or of the package's needs.policy: rule names it. Or the caller is a turn whose agent's key has ended: error names that key to a caller that may read it (getKey)."), fail(404, "This service keeps no saved agents."), fail(409, "Too many agents."), storeFailed},
 		serve:   plain((*API).createSaved)},
@@ -664,7 +665,8 @@ var routes = slices.Concat([]route{
 		tag:     "Agents",
 		summary: "Edit an agent",
 		doc: "Replace a saved agent's fields; its id stays. The same rules as saving one, but mode and box may be left out: then the agent keeps its own. Its mode is never changed: another than its own is refused with 400. box \"\" puts it back in the box. An agent whose key is neither the caller's own nor below it is refused with 403. " +
-			"Every session of the agent runs its next turn on the agent as edited. The record keeps what each past turn ran on.",
+			"Every session of the agent runs its next turn on the agent as edited. The record keeps what each past turn ran on. " +
+			"An edit that changes harness or access of an agent with login sets login again; an agent saved before 0.7.8 has none and never gets one, and memory is refused on it with 400.",
 		body:    AgentRequest{},
 		replies: []reply{ok(200, SavedAgent{}, "Saved."), badRequest, fail(404, "No such agent."), storeFailed},
 		serve:   (*API).updateSaved},

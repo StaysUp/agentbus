@@ -28,6 +28,9 @@ type leftByEarlier struct {
 	copies []leftCopy
 	// copyAgents are saved agents to save in Copy mode.
 	copyAgents []ids.AgentID
+	// beforeLogin are saved agents to save as before 0.7.8, with no login
+	// (agentstest.SavedBefore).
+	beforeLogin []ids.AgentID
 }
 
 type leftCopy struct {
@@ -72,7 +75,7 @@ func (x *xproc) leaveAsEarlier(left *leftByEarlier) {
 				oldcopytest.Make(t, newCopies(c.runnerRoot), c.ws, oldcopytest.Folder{Path: c.folder, Ref: c.ref})
 			}
 		}
-		if len(left.copyAgents) == 0 {
+		if len(left.copyAgents) == 0 && len(left.beforeLogin) == 0 {
 			return
 		}
 		q, err := queue.Open(filepath.Join(x.serverHome, "jobs.db"), nil, ids.OwnerID(st.Owner()))
@@ -86,6 +89,9 @@ func (x *xproc) leaveAsEarlier(left *leftByEarlier) {
 		}
 		for _, id := range left.copyAgents {
 			_, saved = agentstest.SavedCopy(t, q, saved, id)
+		}
+		for _, id := range left.beforeLogin {
+			_, saved = agentstest.SavedBefore(t, q, saved, id)
 		}
 	})
 }

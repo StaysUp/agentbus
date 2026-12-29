@@ -307,7 +307,6 @@ func TestXProcRemovedAgentsHomeGoesOnEachMachine(t *testing.T) {
 	for _, r := range []*lifeRunner{near, far} {
 		for _, ag := range []string{own, other} {
 			body := map[string]any{"folder": r.folder, "machine": machine[filepath.Base(r.folder)], "agent": ag, "prompt": "hi", "mode": "direct"}
-			signInHome(t, x, r.name, ag, body)
 			code, st := x.startTurnX(body)
 			if code/100 != 2 {
 				t.Fatalf("the turn on %s: %d %+v", r.name, code, st)

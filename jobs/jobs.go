@@ -1345,6 +1345,9 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, rn queue.Runner) 
 			// older control made and this start sent again.
 			st.Signin = OlderLends(rn.Name)
 		}
+		if j.Kind == queue.KindTurn && j.Spec.AgentLogin != "" && b.Protocol < BuildsHomes {
+			st.Signin = OlderBuilds(rn.Name)
+		}
 		if j.Kind == queue.KindTurn {
 			rules, err := s.turnRules(rn.ID, a)
 			var se *settings.Error
@@ -1368,7 +1371,7 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, rn queue.Runner) 
 				}
 				if j.Spec.AgentID != "" {
 					if ag, err := s.cfg.Agents.Get(j.Spec.AgentID); err == nil {
-						st.Agent = &TurnAgent{Name: ag.Name, Description: ag.Description}
+						st.Agent = &TurnAgent{Name: ag.Name, Description: ag.Description, Memory: ag.Memory}
 						if ag.From != nil {
 							p, _ := s.cfg.Packages.Get(packages.KindAgent, ag.From.Package)
 							st.Agent.Install = p.HowOnRunner(j.Spec.Harness)

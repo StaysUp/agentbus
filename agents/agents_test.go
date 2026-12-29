@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -199,7 +200,7 @@ func TestAHarnessNameIsNoAgent(t *testing.T) {
 			t.Errorf("a turn naming %s: %+v %v, want ErrNotFound", h, a, err)
 		}
 	}
-	if a, err := s.Resolve("shell"); err != nil || a != (Agent{Harness: "shell", Access: "none"}) {
+	if a, err := s.Resolve("shell"); err != nil || !reflect.DeepEqual(a, Agent{Harness: "shell", Access: "none"}) {
 		t.Errorf("a turn naming shell: %+v %v, want a command", a, err)
 	}
 	var bad *Invalid
@@ -250,19 +251,19 @@ func TestLookup(t *testing.T) {
 	broken := errors.New("store")
 	fails := func() (bool, error) { return false, broken }
 
-	if ag, why, err := Lookup("a1", resolve, fails); ag != saved || why != nil || err != nil {
+	if ag, why, err := Lookup("a1", resolve, fails); !reflect.DeepEqual(ag, saved) || why != nil || err != nil {
 		t.Fatalf("saved agent: %+v %v %v", ag, why, err)
 	}
-	if ag, why, err := Lookup("gone", resolve, nil); ag != (Agent{}) || why != ErrNotFound || err != nil {
+	if ag, why, err := Lookup("gone", resolve, nil); !reflect.DeepEqual(ag, Agent{}) || why != ErrNotFound || err != nil {
 		t.Fatalf("no retry: %+v %v %v", ag, why, err)
 	}
-	if ag, why, err := Lookup("gone", resolve, no); ag != (Agent{}) || why != ErrNotFound || err != nil {
+	if ag, why, err := Lookup("gone", resolve, no); !reflect.DeepEqual(ag, Agent{}) || why != ErrNotFound || err != nil {
 		t.Fatalf("new key: %+v %v %v", ag, why, err)
 	}
-	if ag, why, err := Lookup("gone", resolve, yes); ag != (Agent{ID: "gone", Harness: "gone"}) || why != nil || err != nil {
+	if ag, why, err := Lookup("gone", resolve, yes); !reflect.DeepEqual(ag, Agent{ID: "gone", Harness: "gone"}) || why != nil || err != nil {
 		t.Fatalf("retry: %+v %v %v", ag, why, err)
 	}
-	if ag, why, err := Lookup("gone", resolve, fails); ag != (Agent{}) || why != nil || err != broken {
+	if ag, why, err := Lookup("gone", resolve, fails); !reflect.DeepEqual(ag, Agent{}) || why != nil || err != broken {
 		t.Fatalf("key check fails: %+v %v %v", ag, why, err)
 	}
 }

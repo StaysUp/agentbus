@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"strconv"
 	"strings"
@@ -24,6 +25,7 @@ import (
 	"github.com/staysup/agentbus/agentrow"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/homefiles"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/run"
@@ -75,6 +77,16 @@ type Agent struct {
 	// HomeAgent. Set when the agent is created, never changed after (design
 	// 16.11).
 	Home string `json:"home,omitempty" doc:"Whose setup the agent's harness reads: person (the person's own config folder on the machine, as before) or agent (a config folder of the agent's own on each machine that runs it, kept across its sessions, which holds a login of its own: GET /api/v0/runners lists each home's sign-in line under logins: run it on that machine to sign the home in; until then the agent's turns there on access subscription end failed with that line, and never use your own login)."`
+	// Login is which login the agent's turns use from its own home, for an
+	// agent made from 0.7.8 on with home agent (harness.AgentLoginOf):
+	// machine, home or none. Set at create, and again by an update that
+	// changes its harness or access; never sent. An agent saved before has
+	// none and never gains one: its turns run as before (queue.Spec.AgentLogin).
+	Login string `json:"login,omitempty"`
+	// Memory are the agent's memory files, path to text, written into its
+	// home on each machine (homefiles.WriteTexts). Only an agent with a
+	// Login has them.
+	Memory map[string]string `json:"memory,omitempty"`
 	// KeyID is the id of the agent's own key, from its row (Backend), never
 	// from this JSON: the row is the one owner of it.
 	KeyID string `json:"-"`
@@ -94,6 +106,10 @@ const (
 	HomeAgent = "agent"
 )
 
+// MemoryNeedsHome is why memory files are refused on an agent whose home
+// is not its own, or that was saved before 0.7.8: nothing writes them there.
+const MemoryNeedsHome = "memory is only for an agent with a home of its own made from 0.7.8 on: its memory files are written in that home"
+
 // BadHome is why a home is refused: a word that names none.
 const BadHome = "home must be person or agent"
 
@@ -111,8 +127,10 @@ type Fields struct {
 	KeyEnv      string  `json:"key_env,omitempty" doc:"For openrouter only: a variable name ending in _KEY, such as OPENROUTER_API_KEY, which is used when this is absent."`
 	Mode        string  `json:"mode,omitempty" doc:"direct: where the agent's edits land on a folder, the folder itself. In a session with no folder it changes nothing. Required on a create: absent, or another word, is refused with 400 and nothing is saved. An agent's mode is never changed: an update that sends another than the agent's is refused with 400, and absent keeps it."`
 	// Box is a pointer so an update that leaves it out keeps it.
-	Box  *string `json:"box,omitempty" doc:"none asks to run the agent's turns with no box, the wall AgentBus builds around a turn's processes. It holds where the agent works in the folder as it is or in a session with no folder. Asking grants nothing: the agent's key must allow the action box on Box::none, as the root key does and every key not narrowed. When it does not, each such turn ends failed and names the line. Whoever asks makes no difference: a turn in the box that starts an agent of box none starts it with no box. What decides whether it may start it is startTurn on that agent, by the asking turn's own key. asker runs each turn in the box of whoever asks: in the box when the turn that asks is in it, and as none does when that turn, or the person, has none. Absent on a create, or an empty string: the box. On an update, absent keeps what the agent has."`
-	Home string  `json:"home,omitempty" doc:"person or agent: whose setup the agent's harness reads. person, the default, is the person's own config folder (rules, MCP servers, plugins, skills). agent is a config folder of the agent's own on each machine that runs it, empty at first and kept across its sessions, which holds the tool's own login for that agent: GET /api/v0/runners lists each home's sign-in line under logins: run it on that machine to sign the home in with the vendor's own command, and the tool renews it there. On access subscription a turn runs on that login or ends failed, naming the machine and the line; it never runs on the person's login. Its first turn on a machine makes the home, and so ends that way. Set on a create only: an update that sends another value than the agent's is refused with 400, and absent keeps it."`
+	Box *string `json:"box,omitempty" doc:"none asks to run the agent's turns with no box, the wall AgentBus builds around a turn's processes. It holds where the agent works in the folder as it is or in a session with no folder. Asking grants nothing: the agent's key must allow the action box on Box::none, as the root key does and every key not narrowed. When it does not, each such turn ends failed and names the line. Whoever asks makes no difference: a turn in the box that starts an agent of box none starts it with no box. What decides whether it may start it is startTurn on that agent, by the asking turn's own key. asker runs each turn in the box of whoever asks: in the box when the turn that asks is in it, and as none does when that turn, or the person, has none. Absent on a create, or an empty string: the box. On an update, absent keeps what the agent has."`
+	// Memory: nil keeps the agent's on an update; an empty map clears it.
+	Memory map[string]string `json:"memory,omitempty" doc:"The agent's memory files, for an agent whose home is its own (home agent): each a path below the tool's config folder in that home, ending in .md, such as CLAUDE.md, AGENTS.md or memory/notes.md, to its text. At most 20 files and 64 KiB of text in all. The runner writes them into the agent's home on each machine at the agent's next turn there, and writes one again only while the home's file still holds what it wrote: a file the agent changed or removed is the agent's, and stays. Optional. On an update, absent keeps them and {} clears them (a cleared file the agent has not changed is removed)."`
+	Home   string            `json:"home,omitempty" doc:"person or agent: whose setup the agent's harness reads. person, the default, is the person's own config folder (rules, MCP servers, plugins, skills). agent is a config folder of the agent's own on each machine that runs it, empty at first and kept across its sessions, which holds nothing of yours: its memory files, and what the agent writes there itself. Its turns load no MCP server but AgentBus's tools, none of a folder's .mcp.json: add an integration for a server it needs. On access subscription Claude Code uses the login already on the machine that runs the turn (login machine); Codex and agy use a login kept in the agent's home there, which you log in with the line GET /api/v0/runners lists under logins, and until then their turns there end failed, naming the machine and the line (login home). On a key no login is used (login none). Set on a create only: an update that sends another value than the agent's is refused with 400, and absent keeps it."`
 }
 
 // BadMode is why a mode is refused: absent on a create, or a word that names
@@ -178,6 +196,8 @@ func CheckField(f *Fields) (field, why string) {
 		return "box", BadBox
 	case f.Home != "" && f.Home != HomePerson && f.Home != HomeAgent:
 		return "home", BadHome
+	case homefiles.CheckTexts(f.Memory) != "":
+		return "memory", homefiles.CheckTexts(f.Memory)
 	case NameWhy(f.Name) != "":
 		return "name", NameWhy(f.Name)
 	case planned(f.Harness):
@@ -425,7 +445,15 @@ func (e Editor) CreateFrom(f Fields, from *event.PackageRef, lines policy.Spec) 
 	if a.Home == "" {
 		a.Home = HomePerson
 	}
+	if f.Memory != nil && len(f.Memory) > 0 && a.Home != HomeAgent {
+		return Agent{}, &Invalid{MemoryNeedsHome}
+	}
 	a.set(f)
+	// A new agent with a home of its own is built from its own fields, with
+	// the login its harness and access say (harness.AgentLoginOf).
+	if a.Home == HomeAgent {
+		a.Login = loginOf(a)
+	}
 	data, err := json.Marshal(a)
 	if err != nil {
 		return Agent{}, err
@@ -476,8 +504,16 @@ func (e Editor) Update(id ids.AgentID, f Fields) (Agent, error) {
 	if f.Mode != "" && f.Mode != s.list[i].Mode {
 		return Agent{}, &Invalid{ModeFixed}
 	}
+	if len(f.Memory) > 0 && s.list[i].Login == "" {
+		return Agent{}, &Invalid{MemoryNeedsHome}
+	}
 	list := append([]Agent(nil), s.list...)
 	list[i].set(f)
+	// Only an agent that has a login is given one again: one saved before
+	// 0.7.8 never gains one, whatever its harness or access becomes.
+	if list[i].Login != "" {
+		list[i].Login = loginOf(list[i])
+	}
 	list[i].Updated = s.now().UTC()
 	data, err := json.Marshal(list[i])
 	if err != nil {
@@ -593,6 +629,21 @@ func (a *Agent) set(f Fields) {
 	if f.Box != nil {
 		a.Box = *f.Box
 	}
+	if f.Memory != nil {
+		a.Memory = nil
+		if len(f.Memory) > 0 {
+			a.Memory = maps.Clone(f.Memory)
+		}
+	}
+}
+
+// loginOf is the login a's harness and access give it (harness.AgentLoginOf).
+func loginOf(a Agent) string {
+	h, ok := harness.Get(a.Harness)
+	if !ok {
+		return harness.AgentLoginNone
+	}
+	return harness.AgentLoginOf(h.Info(), a.Access)
 }
 
 // NoPattern is why a new agent's name is refused when it holds *: a policy's
@@ -627,7 +678,8 @@ func changedFields(old, now Agent) []string {
 		a, b string
 	}{{"name", old.Name, now.Name}, {"harness", old.Harness, now.Harness}, {"access", old.Access, now.Access},
 		{"model", old.Model, now.Model}, {"key_env", old.KeyEnv, now.KeyEnv}, {"description", old.Description, now.Description},
-		{"mode", old.Mode, now.Mode}, {"box", old.Box, now.Box}} {
+		{"mode", old.Mode, now.Mode}, {"box", old.Box, now.Box}, {"login", old.Login, now.Login},
+		{"memory", fmt.Sprint(old.Memory), fmt.Sprint(now.Memory)}} {
 		if f.a != f.b {
 			out = append(out, string(now.ID)+"."+f.name)
 		}
