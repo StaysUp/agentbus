@@ -35,6 +35,22 @@ func launchCheckFake(t *testing.T) string {
 	return s[:end+1]
 }
 
+// A prompt the fake claude does not know fails its turn and is named: no
+// prompt at all, as when AgentBus sends it another way than the fake reads
+// it, or one no step of the launch check sends.
+func TestLaunchCheckFakeFailsOnAnUnknownPrompt(t *testing.T) {
+	fake := filepath.Join(t.TempDir(), "claude")
+	write(t, fake, launchCheckFake(t))
+	for _, prompt := range []string{"", "Summarize the changes"} {
+		cmd := exec.Command("sh", fake, "-p")
+		cmd.Stdin = strings.NewReader(prompt)
+		out, err := cmd.CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "does not know this prompt: "+prompt) {
+			t.Errorf("prompt %q: %v, want a failure naming it\n%s", prompt, err, out)
+		}
+	}
+}
+
 // The launch check's review reads a turn's diff through call_api. A reply
 // that is not a JSON-RPC result with content fails it: an HTTP error, with
 // or without a JSON body, a body that is not JSON-RPC, a JSON-RPC error and

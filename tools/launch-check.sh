@@ -254,6 +254,7 @@ run_turn() {
 #                             call_api tool of the tool server its
 #                             --mcp-config file names, with the token in that
 #                             file, and fails when it cannot
+#   anything else             fails, with the prompt's start
 write_fake() {
   cat > "$fake/claude" <<'FAKE'
 #!/bin/sh
@@ -319,7 +320,9 @@ case "$prompt" in
       *) echo "call_api GET /api/v0/turns/$t/diff failed: the reply is not a JSON-RPC result" >&2; exit 1 ;;
     esac
     result "reviewed $t: safe to apply" ;;
-  *) result "nothing to do" ;;
+  # Answered with success, a prompt the fake never got or does not know would
+  # show only at a later step, or at none.
+  *) printf 'the fake claude does not know this prompt: %.200s\n' "$prompt" >&2; exit 1 ;;
 esac
 FAKE
   chmod 755 "$fake/claude"
