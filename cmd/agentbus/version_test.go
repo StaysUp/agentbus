@@ -21,6 +21,16 @@ func TestVersionCommand(t *testing.T) {
 	}
 }
 
+func TestHelpCommand(t *testing.T) {
+	t.Parallel()
+	for _, arg := range []string{"help", "-h", "--help"} {
+		var out, errs bytes.Buffer
+		if code := run([]string{arg}, os.Getenv, &out, &errs); code != 0 || errs.Len() != 0 || out.String() != usage+"\n" {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q; want the usage on stdout", arg, code, out.String(), errs.String())
+		}
+	}
+}
+
 func TestVersionLine(t *testing.T) {
 	// Not parallel: it sets version and commit, which every service in this process reads.
 	src := &debug.BuildInfo{Main: debug.Module{Version: "v0.0.0-20261106195453-e4fed25c0ffe"}, Settings: []debug.BuildSetting{
