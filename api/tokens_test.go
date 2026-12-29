@@ -109,7 +109,10 @@ func TestATurnSendsToWhatBelongsToItsKey(t *testing.T) {
 	t.Parallel()
 	st, q := reachStore(t)
 	a := &API{cfg: Config{Queue: q, Store: st}}
+	// A key that may read every session.
+	reads := []policy.Link{{Key: "key_a", Spec: &policy.Spec{}}}
 	check := func(g run.Grant, session string) (int, string) {
+		g.Chain = reads // as the API's door reads it
 		w := httptest.NewRecorder()
 		if _, ok := a.askChecks(w, g, &TurnRequest{Session: session, Agent: "claude", Prompt: "go"}); ok {
 			return 0, ""
@@ -182,7 +185,8 @@ func TestARefusedSendHidesWhatTheTurnMayNotRead(t *testing.T) {
 	if bad != "" {
 		t.Fatal(bad)
 	}
-	g := run.ForTurn(run.Grant{Session: "s_asker", Root: "s_asker", Turn: "t1", Acts: "key_a", Chain: []policy.Link{{Key: "key_a", Spec: &hidden}}})
+	g := run.ForTurn(run.Grant{Session: "s_asker", Root: "s_asker", Turn: "t1", Acts: "key_a"})
+	g.Chain = []policy.Link{{Key: "key_a", Spec: &hidden}} // as the API's door reads it
 	for _, session := range []string{"s_sib", "s_old", "s_widekid", "s_nowhere"} {
 		w := httptest.NewRecorder()
 		if _, ok := a.askChecks(w, g, &TurnRequest{Session: session, Agent: "claude", Prompt: "go"}); ok || w.Code != http.StatusForbidden {
@@ -194,7 +198,7 @@ func TestARefusedSendHidesWhatTheTurnMayNotRead(t *testing.T) {
 		}
 	}
 	// What it may send to stays so: reading decides only the words.
-	if why, err := a.toldRefusal(g, "s_mine"); err != nil || why != "" {
+	if why, err := a.toldRefusal(g, g, "s_mine"); err != nil || why != "" {
 		t.Errorf("a session of its key is refused: %q %v", why, err)
 	}
 }

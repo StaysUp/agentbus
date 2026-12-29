@@ -410,7 +410,7 @@ func (a *API) checkTimerTurn(w http.ResponseWriter, c *caller, body TurnRequest)
 	}
 	switch {
 	case body.Session != "":
-		why, err := a.toldRefusal(made.g, body.Session)
+		why, err := a.toldRefusal(c.Grant, made.g, body.Session)
 		if err != nil {
 			a.internal(w)
 			return ag, false

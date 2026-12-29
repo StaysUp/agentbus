@@ -60,6 +60,7 @@ func TestEachLimitOfAScratchTurn(t *testing.T) {
 		{"it asks a machine for no folder's check", "POST", "/api/v0/machine-actions", fmt.Sprintf(`{"kind":"folder.list","machine":%q,"input":{"path":"/x"}}`, machine), agentPathRefused},
 		{"its own scratch opens on its own machine only", "POST", "/api/v0/sessions", fmt.Sprintf(`{"agent":"Writer","scratch":"own","machine":%q}`, other.MachineID()), scratchOtherMachine},
 		{"its timer works on no folder", "POST", "/api/v0/ons", fmt.Sprintf(`{"every":"1h","key":%q,"turn":{"agent":"Writer","prompt":"hi","folder_ref":%q}}`, key, ref), turnSendFolder},
+		{"its timer sends no turn to a session in a folder", "POST", "/api/v0/ons", fmt.Sprintf(`{"every":"1h","key":%q,"turn":{"agent":"Writer","prompt":"hi","session":%q}}`, key, mine.Session), turnSendFolder},
 	} {
 		n++
 		body := strings.Replace(c.body, "KEY", fmt.Sprint("k", n), 1)

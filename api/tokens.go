@@ -160,7 +160,7 @@ func (a *API) askChecks(w http.ResponseWriter, g run.Grant, body *TurnRequest) (
 		writeError(w, http.StatusForbidden, msg)
 		return queue.Links{}, false
 	}
-	why, err := a.toldRefusal(g, body.Session)
+	why, err := a.toldRefusal(g, g, body.Session)
 	if err != nil {
 		a.internal(w)
 		return queue.Links{}, false
@@ -171,16 +171,18 @@ func (a *API) askChecks(w http.ResponseWriter, g run.Grant, body *TurnRequest) (
 	return askedLinks(g), true
 }
 
-// toldRefusal is sendRefusal in the words g may hear: the one rule for its own
-// session or one it may read (getSession), and turnSendRefused for any other,
-// whether that session is there or not, so a refusal tells no turn of a session
-// its key hides. Every refusal of a send goes through here.
-func (a *API) toldRefusal(g run.Grant, session string) (string, error) {
+// toldRefusal is sendRefusal in the words reader may hear: the one rule for g's
+// own session or one reader may read (getSession), and turnSendRefused for any
+// other, whether that session is there or not, so a refusal tells nobody of a
+// session their key hides. reader is who asks, with its chain: the turn itself,
+// or, for a timer a turn made, the timer's key (jobs.TurnGrant has no chain).
+// Every refusal of a send goes through here.
+func (a *API) toldRefusal(reader, g run.Grant, session string) (string, error) {
 	why, err := a.sendRefusal(g, session)
 	if err != nil || why == "" || session == g.Session {
 		return why, err
 	}
-	if !g.Decide(policy.Ask{Action: "getSession", On: policy.Named(policy.Session, session)}).Allow {
+	if !reader.Decide(policy.Ask{Action: "getSession", On: policy.Named(policy.Session, session)}).Allow {
 		return turnSendRefused, nil
 	}
 	return why, nil
