@@ -1,0 +1,280 @@
+[
+  {
+    "Name": "macOS: a person's folder, sockets open",
+    "Settings": "{\"allowPty\":true,\"filesystem\":{\"allowRead\":[\"$ROOT/work/temps/t1\",\"$ROOT/work/homes/a1\"],\"allowWrite\":[\"$ROOT/person/project\",\"$ROOT/work/temps/t1\",\"$ROOT/work/homes/a1\",\"$ROOT/home/.claude/projects\",\"$ROOT/home/.codex/state_*.sqlite*\",\"$ROOT/cache/mds/mds.lock\"],\"denyRead\":[\"$ROOT/data\",\"$ROOT/work\"],\"denyWrite\":[\"/tmp/claude\",\"/private/tmp/claude\",\"$ROOT/home/.npm/_logs\",\"$ROOT/home/.claude/debug\"]},\"network\":{\"allowAllUnixSockets\":true,\"allowLocalBinding\":true,\"allowMachLookup\":[\"com.apple.trustd.agent\"],\"deniedDomains\":[]}}",
+    "Line": [
+      "/tools/node",
+      "$WALL/launch.mjs",
+      "/tools/index.js",
+      "$WALL/settings.json",
+      "$STARTER",
+      "--",
+      "/bin/claude",
+      "-p",
+      "hello there"
+    ],
+    "Env": [
+      "PATH=/usr/bin:/bin",
+      "HOME=$ROOT/home",
+      "AGENTBUS_WALL_ENV_TMPDIR=$ROOT/work/temps/t1",
+      "CLAUDE_CODE_TMPDIR=$ROOT/work/temps/t1",
+      "AGENTBUS_WALL_ENV_NODE_OPTIONS=--require /x",
+      "AGENTBUS_WALL_ENV_BASH_ENV=/x",
+      "AGENTBUS_TURN=t_1",
+      "AGENTBUS_WALL_ENV_ANTHROPIC_BASE_URL=http://127.0.0.1:1",
+      "TMPDIR=$ROOT/temp"
+    ],
+    "Starts": "$ROOT/person/project"
+  },
+  {
+    "Name": "macOS: a person's folder, sockets closed",
+    "Settings": "{\"allowPty\":true,\"filesystem\":{\"allowRead\":[\"$ROOT/work/temps/t1\",\"$ROOT/work/homes/a1\"],\"allowWrite\":[\"$ROOT/person/project\",\"$ROOT/work/temps/t1\",\"$ROOT/work/homes/a1\",\"$ROOT/home/.claude/projects\",\"$ROOT/home/.codex/state_*.sqlite*\",\"$ROOT/cache/mds/mds.lock\"],\"denyRead\":[\"$ROOT/data\",\"$ROOT/work\"],\"denyWrite\":[\"/tmp/claude\",\"/private/tmp/claude\",\"$ROOT/home/.npm/_logs\",\"$ROOT/home/.claude/debug\"]},\"network\":{\"allowLocalBinding\":true,\"allowMachLookup\":[\"com.apple.trustd.agent\"],\"deniedDomains\":[]}}",
+    "Line": [
+      "/tools/node",
+      "$WALL/launch.mjs",
+      "/tools/index.js",
+      "$WALL/settings.json",
+      "$STARTER",
+      "--",
+      "/bin/claude",
+      "-p",
+      "hello there"
+    ],
+    "Env": [
+      "PATH=/usr/bin:/bin",
+      "HOME=$ROOT/home",
+      "AGENTBUS_WALL_ENV_TMPDIR=$ROOT/work/temps/t1",
+      "CLAUDE_CODE_TMPDIR=$ROOT/work/temps/t1",
+      "AGENTBUS_WALL_ENV_NODE_OPTIONS=--require /x",
+      "AGENTBUS_WALL_ENV_BASH_ENV=/x",
+      "AGENTBUS_TURN=t_1",
+      "AGENTBUS_WALL_ENV_ANTHROPIC_BASE_URL=http://127.0.0.1:1",
+      "TMPDIR=$ROOT/temp"
+    ],
+    "Starts": "$ROOT/person/project"
+  },
+  {
+    "Name": "macOS: an own space, sockets open",
+    "Settings": "{\"allowPty\":true,\"filesystem\":{\"allowRead\":[\"$ROOT/work/scratch/s1\",\"$ROOT/work/temps/t1\",\"$ROOT/work/homes/a1\"],\"allowWrite\":[\"$ROOT/work/scratch/s1\",\"$ROOT/work/temps/t1\",\"$ROOT/work/homes/a1\",\"$ROOT/home/.claude/projects\",\"$ROOT/home/.codex/state_*.sqlite*\",\"$ROOT/cache/mds/mds.lock\"],\"denyRead\":[\"$ROOT/data\",\"$ROOT/work\"],\"denyWrite\":[\"/tmp/claude\",\"/private/tmp/claude\",\"$ROOT/home/.npm/_logs\",\"$ROOT/home/.claude/debug\"]},\"network\":{\"allowAllUnixSockets\":true,\"allowLocalBinding\":true,\"allowMachLookup\":[\"com.apple.trustd.agent\"],\"deniedDomains\":[]}}",
+    "Line": [
+      "/tools/node",
+      "$WALL/launch.mjs",
+      "/tools/index.js",
+      "$WALL/settings.json",
+      "$STARTER",
+      "--in",
+      "$ROOT/work/scratch/s1",
+      "--",
+      "/bin/claude",
+      "-p",
+      "hello there"
+    ],
+    "Env": [
+      "PATH=/usr/bin:/bin",
+      "HOME=$ROOT/home",
+      "AGENTBUS_WALL_ENV_TMPDIR=$ROOT/work/temps/t1",
+      "CLAUDE_CODE_TMPDIR=$ROOT/work/temps/t1",
+      "AGENTBUS_WALL_ENV_NODE_OPTIONS=--require /x",
+      "AGENTBUS_WALL_ENV_BASH_ENV=/x",
+      "AGENTBUS_TURN=t_1",
+      "AGENTBUS_WALL_ENV_ANTHROPIC_BASE_URL=http://127.0.0.1:1",
+      "TMPDIR=$ROOT/temp"
+    ],
+    "Starts": "$WALL"
+  },
+  {
+    "Name": "macOS: an own space, sockets closed",
+    "Settings": "{\"allowPty\":true,\"filesystem\":{\"allowRead\":[\"$ROOT/work/scratch/s1\",\"$ROOT/work/temps/t1\",\"$ROOT/work/homes/a1\"],\"allowWrite\":[\"$ROOT/work/scratch/s1\",\"$ROOT/work/temps/t1\",\"$ROOT/work/homes/a1\",\"$ROOT/home/.claude/projects\",\"$ROOT/home/.codex/state_*.sqlite*\",\"$ROOT/cache/mds/mds.lock\"],\"denyRead\":[\"$ROOT/data\",\"$ROOT/work\"],\"denyWrite\":[\"/tmp/claude\",\"/private/tmp/claude\",\"$ROOT/home/.npm/_logs\",\"$ROOT/home/.claude/debug\"]},\"network\":{\"allowLocalBinding\":true,\"allowMachLookup\":[\"com.apple.trustd.agent\"],\"deniedDomains\":[]}}",
+    "Line": [
+      "/tools/node",
+      "$WALL/launch.mjs",
+      "/tools/index.js",
+      "$WALL/settings.json",
+      "$STARTER",
+      "--in",
+      "$ROOT/work/scratch/s1",
+      "--",
+      "/bin/claude",
+      "-p",
+      "hello there"
+    ],
+    "Env": [
+      "PATH=/usr/bin:/bin",
+      "HOME=$ROOT/home",
+      "AGENTBUS_WALL_ENV_TMPDIR=$ROOT/work/temps/t1",
+      "CLAUDE_CODE_TMPDIR=$ROOT/work/temps/t1",
+      "AGENTBUS_WALL_ENV_NODE_OPTIONS=--require /x",
+      "AGENTBUS_WALL_ENV_BASH_ENV=/x",
+      "AGENTBUS_TURN=t_1",
+      "AGENTBUS_WALL_ENV_ANTHROPIC_BASE_URL=http://127.0.0.1:1",
+      "TMPDIR=$ROOT/temp"
+    ],
+    "Starts": "$WALL"
+  },
+  {
+    "Name": "macOS: a turn on a key",
+    "Settings": "{\"allowPty\":true,\"filesystem\":{\"allowRead\":[\"$ROOT/work/temps/t1\",\"$ROOT/work/homes/a1\"],\"allowWrite\":[\"$ROOT/person/project\",\"$ROOT/work/temps/t1\",\"$ROOT/work/homes/a1\",\"$ROOT/home/.claude/projects\",\"$ROOT/home/.codex/state_*.sqlite*\",\"$ROOT/cache/mds/mds.lock\"],\"denyRead\":[\"$ROOT/work/homes/a1/login.json\",\"$ROOT/home/.codex/auth.json\",\"$ROOT/data\",\"$ROOT/work\"],\"denyWrite\":[\"/tmp/claude\",\"/private/tmp/claude\",\"$ROOT/home/.npm/_logs\",\"$ROOT/home/.claude/debug\"]},\"network\":{\"allowAllUnixSockets\":true,\"allowLocalBinding\":true,\"allowMachLookup\":[\"com.apple.trustd.agent\"],\"deniedDomains\":[]}}",
+    "Line": [
+      "/tools/node",
+      "$WALL/launch.mjs",
+      "/tools/index.js",
+      "$WALL/settings.json",
+      "$STARTER",
+      "--",
+      "/bin/claude",
+      "-p",
+      "hello there"
+    ],
+    "Env": [
+      "PATH=/usr/bin:/bin",
+      "HOME=$ROOT/home",
+      "AGENTBUS_WALL_ENV_TMPDIR=$ROOT/work/temps/t1",
+      "CLAUDE_CODE_TMPDIR=$ROOT/work/temps/t1",
+      "AGENTBUS_WALL_ENV_NODE_OPTIONS=--require /x",
+      "AGENTBUS_WALL_ENV_BASH_ENV=/x",
+      "AGENTBUS_TURN=t_1",
+      "AGENTBUS_WALL_ENV_ANTHROPIC_BASE_URL=http://127.0.0.1:1",
+      "TMPDIR=$ROOT/temp"
+    ],
+    "Starts": "$ROOT/person/project"
+  },
+  {
+    "Name": "Linux: a person's folder, sockets open",
+    "Settings": "{\"allowPty\":true,\"bwrapPath\":\"/tools/bwrap\",\"filesystem\":{\"allowRead\":[\"$ROOT/work/temps/t1\",\"$ROOT/work/homes/a1\"],\"allowWrite\":[\"$ROOT/person/project\",\"$ROOT/work/temps/t1\",\"$ROOT/work/homes/a1\",\"$ROOT/home/.claude/projects\",\"$ROOT/home/.codex/state_5.sqlite\"],\"denyRead\":[\"$ROOT/data\",\"$ROOT/work\"],\"denyWrite\":[\"/tmp/claude\",\"/private/tmp/claude\",\"$ROOT/home/.npm/_logs\",\"$ROOT/home/.claude/debug\"]},\"network\":{\"allowAllUnixSockets\":true,\"allowLocalBinding\":true,\"allowMachLookup\":[\"com.apple.trustd.agent\"],\"deniedDomains\":[]},\"ripgrep\":{\"command\":\"/tools/rg\"},\"socatPath\":\"/tools/socat\"}",
+    "Line": [
+      "/tools/node",
+      "$WALL/launch.mjs",
+      "/tools/index.js",
+      "$WALL/settings.json",
+      "$STARTER",
+      "--",
+      "/bin/claude",
+      "-p",
+      "hello there"
+    ],
+    "Env": [
+      "PATH=/usr/bin:/bin",
+      "HOME=$ROOT/home",
+      "AGENTBUS_WALL_ENV_TMPDIR=$ROOT/work/temps/t1",
+      "CLAUDE_CODE_TMPDIR=$ROOT/work/temps/t1",
+      "AGENTBUS_WALL_ENV_NODE_OPTIONS=--require /x",
+      "AGENTBUS_WALL_ENV_BASH_ENV=/x",
+      "AGENTBUS_TURN=t_1",
+      "AGENTBUS_WALL_ENV_ANTHROPIC_BASE_URL=http://127.0.0.1:1",
+      "TMPDIR=$ROOT/temp"
+    ],
+    "Starts": "$ROOT/person/project"
+  },
+  {
+    "Name": "Linux: a person's folder, sockets closed",
+    "Settings": "{\"allowPty\":true,\"bwrapPath\":\"/tools/bwrap\",\"filesystem\":{\"allowRead\":[\"$ROOT/work/temps/t1\",\"$ROOT/work/homes/a1\"],\"allowWrite\":[\"$ROOT/person/project\",\"$ROOT/work/temps/t1\",\"$ROOT/work/homes/a1\",\"$ROOT/home/.claude/projects\",\"$ROOT/home/.codex/state_5.sqlite\"],\"denyRead\":[\"$ROOT/data\",\"$ROOT/work\"],\"denyWrite\":[\"/tmp/claude\",\"/private/tmp/claude\",\"$ROOT/home/.npm/_logs\",\"$ROOT/home/.claude/debug\"]},\"network\":{\"allowLocalBinding\":true,\"allowMachLookup\":[\"com.apple.trustd.agent\"],\"deniedDomains\":[]},\"ripgrep\":{\"command\":\"/tools/rg\"},\"socatPath\":\"/tools/socat\"}",
+    "Line": [
+      "/tools/node",
+      "$WALL/launch.mjs",
+      "/tools/index.js",
+      "$WALL/settings.json",
+      "$STARTER",
+      "--",
+      "/bin/claude",
+      "-p",
+      "hello there"
+    ],
+    "Env": [
+      "PATH=/usr/bin:/bin",
+      "HOME=$ROOT/home",
+      "AGENTBUS_WALL_ENV_TMPDIR=$ROOT/work/temps/t1",
+      "CLAUDE_CODE_TMPDIR=$ROOT/work/temps/t1",
+      "AGENTBUS_WALL_ENV_NODE_OPTIONS=--require /x",
+      "AGENTBUS_WALL_ENV_BASH_ENV=/x",
+      "AGENTBUS_TURN=t_1",
+      "AGENTBUS_WALL_ENV_ANTHROPIC_BASE_URL=http://127.0.0.1:1",
+      "TMPDIR=$ROOT/temp"
+    ],
+    "Starts": "$ROOT/person/project"
+  },
+  {
+    "Name": "Linux: an own space, sockets open",
+    "Settings": "{\"allowPty\":true,\"bwrapPath\":\"/tools/bwrap\",\"filesystem\":{\"allowRead\":[\"$ROOT/work/scratch/s1\",\"$ROOT/work/temps/t1\",\"$ROOT/work/homes/a1\"],\"allowWrite\":[\"$ROOT/work/scratch/s1\",\"$ROOT/work/temps/t1\",\"$ROOT/work/homes/a1\",\"$ROOT/home/.claude/projects\",\"$ROOT/home/.codex/state_5.sqlite\"],\"denyRead\":[\"$ROOT/data\",\"$ROOT/work\"],\"denyWrite\":[\"/tmp/claude\",\"/private/tmp/claude\",\"$ROOT/home/.npm/_logs\",\"$ROOT/home/.claude/debug\"]},\"network\":{\"allowAllUnixSockets\":true,\"allowLocalBinding\":true,\"allowMachLookup\":[\"com.apple.trustd.agent\"],\"deniedDomains\":[]},\"ripgrep\":{\"command\":\"/tools/rg\"},\"socatPath\":\"/tools/socat\"}",
+    "Line": [
+      "/tools/node",
+      "$WALL/launch.mjs",
+      "/tools/index.js",
+      "$WALL/settings.json",
+      "$STARTER",
+      "--in",
+      "$ROOT/work/scratch/s1",
+      "--",
+      "/bin/claude",
+      "-p",
+      "hello there"
+    ],
+    "Env": [
+      "PATH=/usr/bin:/bin",
+      "HOME=$ROOT/home",
+      "AGENTBUS_WALL_ENV_TMPDIR=$ROOT/work/temps/t1",
+      "CLAUDE_CODE_TMPDIR=$ROOT/work/temps/t1",
+      "AGENTBUS_WALL_ENV_NODE_OPTIONS=--require /x",
+      "AGENTBUS_WALL_ENV_BASH_ENV=/x",
+      "AGENTBUS_TURN=t_1",
+      "AGENTBUS_WALL_ENV_ANTHROPIC_BASE_URL=http://127.0.0.1:1",
+      "TMPDIR=$ROOT/temp"
+    ],
+    "Starts": "$WALL"
+  },
+  {
+    "Name": "Linux: an own space, sockets closed",
+    "Settings": "{\"allowPty\":true,\"bwrapPath\":\"/tools/bwrap\",\"filesystem\":{\"allowRead\":[\"$ROOT/work/scratch/s1\",\"$ROOT/work/temps/t1\",\"$ROOT/work/homes/a1\"],\"allowWrite\":[\"$ROOT/work/scratch/s1\",\"$ROOT/work/temps/t1\",\"$ROOT/work/homes/a1\",\"$ROOT/home/.claude/projects\",\"$ROOT/home/.codex/state_5.sqlite\"],\"denyRead\":[\"$ROOT/data\",\"$ROOT/work\"],\"denyWrite\":[\"/tmp/claude\",\"/private/tmp/claude\",\"$ROOT/home/.npm/_logs\",\"$ROOT/home/.claude/debug\"]},\"network\":{\"allowLocalBinding\":true,\"allowMachLookup\":[\"com.apple.trustd.agent\"],\"deniedDomains\":[]},\"ripgrep\":{\"command\":\"/tools/rg\"},\"socatPath\":\"/tools/socat\"}",
+    "Line": [
+      "/tools/node",
+      "$WALL/launch.mjs",
+      "/tools/index.js",
+      "$WALL/settings.json",
+      "$STARTER",
+      "--in",
+      "$ROOT/work/scratch/s1",
+      "--",
+      "/bin/claude",
+      "-p",
+      "hello there"
+    ],
+    "Env": [
+      "PATH=/usr/bin:/bin",
+      "HOME=$ROOT/home",
+      "AGENTBUS_WALL_ENV_TMPDIR=$ROOT/work/temps/t1",
+      "CLAUDE_CODE_TMPDIR=$ROOT/work/temps/t1",
+      "AGENTBUS_WALL_ENV_NODE_OPTIONS=--require /x",
+      "AGENTBUS_WALL_ENV_BASH_ENV=/x",
+      "AGENTBUS_TURN=t_1",
+      "AGENTBUS_WALL_ENV_ANTHROPIC_BASE_URL=http://127.0.0.1:1",
+      "TMPDIR=$ROOT/temp"
+    ],
+    "Starts": "$WALL"
+  },
+  {
+    "Name": "Linux: a turn on a key",
+    "Settings": "{\"allowPty\":true,\"bwrapPath\":\"/tools/bwrap\",\"filesystem\":{\"allowRead\":[\"$ROOT/work/temps/t1\",\"$ROOT/work/homes/a1\"],\"allowWrite\":[\"$ROOT/person/project\",\"$ROOT/work/temps/t1\",\"$ROOT/work/homes/a1\",\"$ROOT/home/.claude/projects\",\"$ROOT/home/.codex/state_5.sqlite\"],\"denyRead\":[\"$ROOT/work/homes/a1/login.json\",\"$ROOT/home/.codex/auth.json\",\"$ROOT/data\",\"$ROOT/work\"],\"denyWrite\":[\"/tmp/claude\",\"/private/tmp/claude\",\"$ROOT/home/.npm/_logs\",\"$ROOT/home/.claude/debug\"]},\"network\":{\"allowAllUnixSockets\":true,\"allowLocalBinding\":true,\"allowMachLookup\":[\"com.apple.trustd.agent\"],\"deniedDomains\":[]},\"ripgrep\":{\"command\":\"/tools/rg\"},\"socatPath\":\"/tools/socat\"}",
+    "Line": [
+      "/tools/node",
+      "$WALL/launch.mjs",
+      "/tools/index.js",
+      "$WALL/settings.json",
+      "$STARTER",
+      "--",
+      "/bin/claude",
+      "-p",
+      "hello there"
+    ],
+    "Env": [
+      "PATH=/usr/bin:/bin",
+      "HOME=$ROOT/home",
+      "AGENTBUS_WALL_ENV_TMPDIR=$ROOT/work/temps/t1",
+      "CLAUDE_CODE_TMPDIR=$ROOT/work/temps/t1",
+      "AGENTBUS_WALL_ENV_NODE_OPTIONS=--require /x",
+      "AGENTBUS_WALL_ENV_BASH_ENV=/x",
+      "AGENTBUS_TURN=t_1",
+      "AGENTBUS_WALL_ENV_ANTHROPIC_BASE_URL=http://127.0.0.1:1",
+      "TMPDIR=$ROOT/temp"
+    ],
+    "Starts": "$ROOT/person/project"
+  }
+]
