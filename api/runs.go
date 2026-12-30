@@ -549,7 +549,7 @@ func (a *API) turnAgent(w http.ResponseWriter, id ids.AgentID, session ids.Sessi
 // sessionAgentRemoved is why a turn in session, whose own agent was removed, is
 // refused, and the way on (#410).
 func sessionAgentRemoved(session ids.SessionID) error {
-	return errors.New("This session's agent was removed, so the session takes no more turns. To go on, start a new session and ask its agent to continue from session " + string(session) + ".")
+	return errors.New(queue.AgentRemovedWhy(session))
 }
 
 // agentRemoved is why a turn on a removed agent is refused: 403, as for any

@@ -284,12 +284,25 @@ func (q *Queue) machineLive(team, machine string) (bool, error) {
 	return live, nil
 }
 
-// Why a turn ends that a full disk held while the removal of what it would run
-// in went first (heldForDisk, endClosedTx): it is older than the decision, so
-// it never makes that again.
+// ArchivedBeforeStart is why a turn ends that a full disk held while the
+// archive of its session went first (heldForDisk, endClosedTx): it is older
+// than the decision, so it never makes that again. One held while its agent's
+// removal went first ends with AgentRemovedWhy.
+const ArchivedBeforeStart = "its session was archived before this turn started; send the turn again to bring the session back"
+
+// AgentRemovedWhy is why a session whose own agent was removed takes no more
+// turns, and the way on (#410): the session's why, and what a turn sent there
+// is refused with (package api), and what a turn of it ends with that a full
+// disk held while the removal went first (endClosedTx). No other agent runs in
+// a session.
+func AgentRemovedWhy(session ids.SessionID) string {
+	return agentRemovedHead + string(session) + agentRemovedEnd
+}
+
+// AgentRemovedWhy's words around the session's id.
 const (
-	ArchivedBeforeStart     = "its session was archived before this turn started; send the turn again to bring the session back"
-	AgentRemovedBeforeStart = "its agent was removed before this turn started; send it to another agent"
+	agentRemovedHead = "This session's agent was removed, so the session takes no more turns. To go on, start a new session and ask its agent to continue from session "
+	agentRemovedEnd  = "."
 )
 
 // removeTake is, in SQL, what a remove job j waits for besides its lane:

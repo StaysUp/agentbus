@@ -181,7 +181,7 @@ func TestFixedMachinesUseTheirIndexes(t *testing.T) {
 // every close).
 func TestEndClosedUsesItsIndex(t *testing.T) {
 	q, _ := open(t)
-	rows, err := q.db.Query("EXPLAIN QUERY PLAN "+endClosedSQL, Failed, ReasonSetup, "{}", 1, 1, DefaultTeam, "job_x")
+	rows, err := q.db.Query("EXPLAIN QUERY PLAN "+endClosedSQL, Failed, ReasonSetup, "why", false, "", 1, 1, DefaultTeam, "job_x")
 	if err != nil {
 		t.Fatal(err)
 	}

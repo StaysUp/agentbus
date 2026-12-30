@@ -2,7 +2,6 @@ package queue
 
 import (
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -207,11 +206,16 @@ func heldForDisk(a string) string {
 //     other, and it would make the session's home again;
 //   - of the agent whose home it removed, the same way (removeTake).
 //
-// Its arguments: state, reason, result, updated, ended, team, the job's id. It
+// Its arguments: state, reason, the refusal's words before the turn's session
+// id, whether the id and the words after it follow, those words, updated,
+// ended, team, the job's id. The refusal goes in the result with status 409
+// (Conflict, as the API answers it), each turn's with its own session. It
 // names jobs_queue and reads the team's queued jobs only: with no statistics
 // the planner took jobs_message, every turn of the team, and with no team term
 // it scanned every job, in End's writer (Agy review of the disk step).
-var endClosedSQL = `UPDATE jobs INDEXED BY jobs_queue SET state = ?, reason = ?, result = ?, updated = ?, ended = ?
+var endClosedSQL = `UPDATE jobs INDEXED BY jobs_queue SET state = ?, reason = ?,
+		result = json_object('refused', ? || CASE WHEN ? THEN COALESCE(jobs.session, json_extract(jobs.spec, '$.session'), '') || ? ELSE '' END, 'status', 409),
+		updated = ?, ended = ?
 	WHERE team = ? AND state = 'queued' AND kind = 'turn' AND EXISTS (SELECT 1 FROM jobs c WHERE c.id = ? AND c.team = jobs.team
 		AND c.ended IS NOT NULL AND c.rowid > jobs.rowid
 		AND (` + jobCopyKey("c") + ` = ` + jobCopyKey("jobs") + `
@@ -223,12 +227,12 @@ var endClosedSQL = `UPDATE jobs INDEXED BY jobs_queue SET state = ?, reason = ?,
 // turn is still queued once c is recorded: a turn sent again then is a turn of
 // its own, never a steer of the old one.
 func endClosedTx(tx *sql.Tx, c Job, now time.Time) error {
-	why := ArchivedBeforeStart
+	head, session, end := ArchivedBeforeStart, false, ""
 	if r := c.Spec.Remove; r != nil && r.Agent != "" {
-		why = AgentRemovedBeforeStart
+		// The session's own words (AgentRemovedWhy), with each turn's session.
+		head, session, end = agentRemovedHead, true, agentRemovedEnd
 	}
-	res, _ := json.Marshal(Result{Refused: why, Status: 409}) // 409 Conflict, as the API answers it
-	if _, err := tx.Exec(endClosedSQL, Failed, ReasonSetup, string(res), nanos(now), nanos(now), c.Team, c.ID); err != nil {
+	if _, err := tx.Exec(endClosedSQL, Failed, ReasonSetup, head, session, end, nanos(now), nanos(now), c.Team, c.ID); err != nil {
 		return fmt.Errorf("queue: write job: %w", err)
 	}
 	return nil

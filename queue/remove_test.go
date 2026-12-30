@@ -97,8 +97,11 @@ func TestAgentRemovalPassesAHeldTurn(t *testing.T) {
 		t.Fatalf("taken %s (%v) while its agent's home is being removed", j.ID, err)
 	}
 	endJobOf(t, q, a, att)
-	if st, why := jobState(t, q, held.ID); st != Failed || why != AgentRemovedBeforeStart {
-		t.Errorf("the held turn: %s %q, want failed with %q", st, why, AgentRemovedBeforeStart)
+	// In the session's own words (its why): no other agent can run there, so
+	// "send it to another agent" was no way on.
+	want := AgentRemovedWhy(ids.SessionID(session))
+	if st, why := jobState(t, q, held.ID); st != Failed || why != want {
+		t.Errorf("the held turn: %s %q, want failed with %q", st, why, want)
 	}
 }
 
