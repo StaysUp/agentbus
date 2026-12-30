@@ -40,7 +40,7 @@ func (r *Runner) keptPath(attemptID string) string {
 	return filepath.Join(r.cfg.Finishes, attemptID+".json")
 }
 
-// keep writes the attempt's end f to disk, whole or not at all.
+// keep writes the attempt's end f to disk, whole or not at all (durable).
 func (r *Runner) keep(at *attempt, f queue.Finish) {
 	if r.cfg.Finishes == "" {
 		return
@@ -60,8 +60,11 @@ func (r *Runner) keep(at *attempt, f queue.Finish) {
 	}
 	if err == nil {
 		tmp := r.keptPath(at.a.ID) + ".tmp"
-		if err = os.WriteFile(tmp, b, 0o600); err == nil {
+		if err = r.durable.write(tmp, b); err == nil {
 			err = os.Rename(tmp, r.keptPath(at.a.ID))
+		}
+		if err == nil {
+			err = r.durable.named(r.cfg.Finishes)
 		}
 	}
 	if err != nil {

@@ -133,7 +133,7 @@ func TestATurnThatMayStartHasItsPlaceOnTheDisk(t *testing.T) {
 		written := map[string]string{} // bytes flushed, by temp file
 		named := map[string]string{}   // names flushed, with their bytes
 		folderNamed, flushes := false, 0
-		r.syncFile = func(f *os.File) error {
+		r.durable.sync = func(f *os.File) error {
 			for _, n := range names {
 				if b, err := os.ReadFile(r.orderPath(n)); err == nil && string(b) != written[n] {
 					t.Errorf("fail %d: %s is named with %q, and the disk has %q", fail, n, b, written[n])

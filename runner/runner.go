@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -207,10 +208,9 @@ type Runner struct {
 	// is removed (removals.go).
 	agentUse uses[ids.AgentID]
 	homesMu  sync.RWMutex
-	// syncFile flushes an open file or folder to the disk (removals.go): nil is
-	// File.Sync, and a test sees each one or makes it fail.
-	syncFile func(*os.File) error
-	down     retry // the take loops' wait while control does not answer
+	// durable writes the runner's own state files whole (durable.go).
+	durable durable
+	down    retry // the take loops' wait while control does not answer
 	// entries are the outbox entries' locks and paces, by attempt
 	// (entryOf).
 	entriesMu sync.Mutex
@@ -449,7 +449,7 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 	r.heartbeat, r.lease = time.Duration(e.Heartbeat)*time.Millisecond, time.Duration(e.Lease)*time.Millisecond
 	r.setInterval(e.ProbeMS)
 	if cfg.StateFile != "" {
-		if err := saveState(cfg.StateFile, state{e.Runner.ID, e.Token, e.Heartbeat, e.Lease}); err != nil {
+		if err := saveState(r.durable, cfg.StateFile, state{e.Runner.ID, e.Token, e.Heartbeat, e.Lease}); err != nil {
 			return nil, err
 		}
 	}
@@ -521,11 +521,16 @@ var ErrIdentityThere = errors.New("runner: a runner's identity is already saved 
 // Enroll reads it: what agentbus login does once the person approved the
 // machine. It never replaces one already there (ErrIdentityThere), so of two
 // logins on one data folder the first to be approved keeps it. Whole or not
-// at all: written aside, then linked into place.
+// at all: written aside and flushed, then linked into place (durable).
 func SaveIdentity(path string, rn queue.Runner, token string, heartbeatMS, leaseMS int64) error {
+	return saveIdentity(durable{}, path, rn, token, heartbeatMS, leaseMS)
+}
+
+func saveIdentity(d durable, path string, rn queue.Runner, token string, heartbeatMS, leaseMS int64) error {
 	b, _ := json.Marshal(state{rn.ID, token, heartbeatMS, leaseMS})
 	tmp := path + "." + queue.NewID("") + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	if err := d.write(tmp, b); err != nil {
+		os.Remove(tmp)
 		return errors.New("runner: the state file could not be written")
 	}
 	defer os.Remove(tmp)
@@ -533,6 +538,9 @@ func SaveIdentity(path string, rn queue.Runner, token string, heartbeatMS, lease
 		if errors.Is(err, os.ErrExist) {
 			return ErrIdentityThere
 		}
+		return errors.New("runner: the state file could not be written")
+	}
+	if err := d.named(filepath.Dir(path)); err != nil {
 		return errors.New("runner: the state file could not be written")
 	}
 	return nil
@@ -585,15 +593,18 @@ func loadState(path string) (state, bool) {
 	return st, true
 }
 
-// saveState writes the state file with mode 0600, by rename, so a crash
-// never leaves half a file.
-func saveState(path string, st state) error {
+// saveState writes the state file with mode 0600, by rename, flushed (durable),
+// so a crash or a power cut never leaves half a file.
+func saveState(d durable, path string, st state) error {
 	b, _ := json.Marshal(st)
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	if err := d.write(tmp, b); err != nil {
 		return errors.New("runner: the state file could not be written")
 	}
 	if err := os.Rename(tmp, path); err != nil {
+		return errors.New("runner: the state file could not be written")
+	}
+	if err := d.named(filepath.Dir(path)); err != nil {
 		return errors.New("runner: the state file could not be written")
 	}
 	return nil

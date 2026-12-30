@@ -39,7 +39,7 @@ var removeAllowed = map[string]string{
 	// Not a removal of the runner's own choosing:
 	"dropOutbox":   "the runner's own outbox file once control holds it",
 	"unkeep":       "the runner's own record of a kept attempt",
-	"SaveIdentity": "the runner's own temp file of its identity",
+	"saveIdentity": "the runner's own temp file of its identity",
 	// The runner's own files, written whole to a temp name and renamed
 	// into place, so a reader never sees half of one:
 	"keep":       "the runner's own record of a kept attempt, renamed into place",

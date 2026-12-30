@@ -142,7 +142,7 @@ const NoOutbox = "the runner could not keep this turn's place in its outbox on d
 // OutboxFull is why a turn did not start when the outbox was full.
 const OutboxFull = "the runner holds too many turns whose records control has not taken yet, so the turn did not start; check that the runner reaches control, then send it again"
 
-// saveOutbox writes the attempt's entry, whole or not at all: control holds
+// saveOutbox writes the attempt's entry, whole or not at all (durable): control holds
 // the record of session up to after, and lacks the bodies of the owed calls.
 // forward calls it holding fwdMu. It says whether the entry is on disk.
 func (r *Runner) saveOutbox(at *attempt, session string, after int64) bool {
@@ -164,8 +164,11 @@ func (r *Runner) saveOutbox(at *attempt, session string, after int64) bool {
 	}
 	if err == nil {
 		tmp := r.outboxPath(e.Attempt) + ".tmp"
-		if err = os.WriteFile(tmp, b, 0o600); err == nil {
+		if err = r.durable.write(tmp, b); err == nil {
 			err = os.Rename(tmp, r.outboxPath(e.Attempt))
+		}
+		if err == nil {
+			err = r.durable.named(r.cfg.Outbox)
 		}
 	}
 	if err != nil {
