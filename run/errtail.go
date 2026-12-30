@@ -285,7 +285,7 @@ func errorLines(b []byte, cut bool, hide ...string) []string {
 	// next line are seen together: every credential this process handled,
 	// then what looks like one. Hashes, ids, addresses and signatures stay
 	// whole.
-	s := cleanText(strings.ToValidUTF8(string(b), "�"), hide...)
+	s := cleanText(strings.ToValidUTF8(withC1(b), "�"), hide...)
 	var lines []string
 	for _, l := range strings.Split(s, "\n") {
 		if l = strings.TrimRight(l, " \t"); l != "" {
@@ -293,6 +293,26 @@ func errorLines(b []byte, cut bool, hide ...string) []string {
 		}
 	}
 	return lines
+}
+
+// withC1 is b as a string, with each byte 0x80 to 0x9F that is not part of a
+// UTF-8 character written as the C1 control it stands for (U+0080 to U+009F):
+// a program that writes 8-bit controls writes them as single bytes, and
+// strings.ToValidUTF8 would make each one U+FFFD before controlCodes saw it,
+// so "token\x9b0m=" kept its "0m" between a name and its "=".
+func withC1(b []byte) string {
+	var out strings.Builder
+	out.Grow(len(b))
+	for len(b) > 0 {
+		r, n := utf8.DecodeRune(b)
+		if r == utf8.RuneError && n == 1 && b[0] >= 0x80 && b[0] <= 0x9f {
+			out.WriteRune(rune(b[0]))
+		} else {
+			out.Write(b[:n])
+		}
+		b = b[n:]
+	}
+	return out.String()
 }
 
 // secretValues are the values of env's variables whose names say they hold

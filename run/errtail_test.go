@@ -425,3 +425,19 @@ func TestAnOpenControlStringEndsAtTheNextC1(t *testing.T) {
 		t.Errorf("errorTail(%q) = %q", in, got)
 	}
 }
+
+// A raw 8-bit control, one byte that is not UTF-8, is read as the C1 control it
+// is before the text is made UTF-8: "token\x9b0m=" is a coloured "token=", not
+// "token\uFFFD0m=", whose value no rule found. Made up.
+func TestErrorTailReadsARawEightBitControl(t *testing.T) {
+	for in, want := range map[string]string{
+		"token\x9b0m=FAKEvalue0123":                                "token=[hidden]",
+		"Error: \x9d0;title\x07ghp_FAKEfake0123456789FAKEfake0123": "Error: [hidden]",
+		// A byte that is no control stays the replacement character.
+		"bad \xff byte": "bad \uFFFD byte",
+	} {
+		if got := errorTail([]byte(in+"\n"), false); got != want {
+			t.Errorf("errorTail(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
