@@ -1686,7 +1686,7 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 	var saidSocketsClosed atomic.Bool
 	cfg := runner.Config{Queue: self, EnrollToken: enrollToken, Name: name,
 		Version: build(debug.ReadBuildInfo()).Version,
-		Engine:  s.eng, Store: s.store, Logf: svcLog.Printf, Labels: c.labels,
+		Engine:  s.eng, Store: s.store, Logf: svcLog.Printf, Say: c.logf, Labels: c.labels,
 		LookPath: c.lookPath, Environ: c.environ,
 		Wall: func(ctx context.Context) wall.Result {
 			w := probeWall(ctx, c.lookPath, c.environ())
@@ -1731,6 +1731,10 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 	}
 	cfg.Folders, cfg.UserHome = s.folders, c.userHome
 	rn, err := runner.Enroll(ctx, cfg)
+	var old *runner.OldControl
+	if errors.As(err, &old) {
+		return fail(old) // the whole line, as it is
+	}
 	if err != nil {
 		return fail(fmt.Errorf("the runner could not enroll with %s: %w", self, err))
 	}
