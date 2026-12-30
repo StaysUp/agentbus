@@ -514,6 +514,32 @@ func (s *Store) TurnCalls(session, turn string) ([]Call, error) {
 	return out, nil
 }
 
+// LastAnswer is how the vendor answered the last call a turn's agent tried, a
+// model call or another to its vendor (vendor.called, such as agy's
+// loadCodeAssist): its HTTP status, and its words when it gave any. status is 0
+// for no call, one with no answer, and one AgentBus answered in the vendor's
+// place, such as control's relay for a turn that has ended.
+func (s *Store) LastAnswer(session, turn string) (status int, why string, err error) {
+	var author string
+	err = s.r.QueryRow(`WITH last AS (SELECT seq, kind, data FROM events WHERE session = ?1 AND turn = ?2
+			AND kind IN ('model.requested', 'vendor.called') ORDER BY seq DESC LIMIT 1),
+		answer AS (SELECT data FROM last WHERE kind = 'vendor.called'
+			UNION ALL SELECT r.data FROM last JOIN events r ON r.session = ?1 AND r.turn = ?2 AND r.kind = 'model.responded'
+				AND COALESCE(json_extract(r.data, '$.exchange'), '') = COALESCE(json_extract(last.data, '$.exchange'), '')
+			WHERE last.kind = 'model.requested')
+		SELECT COALESCE(json_extract(data, '$.status'), 0), COALESCE(json_extract(data, '$.error'), ''),
+			COALESCE(json_extract(data, '$.error_of.author'), '') FROM answer LIMIT 1`, session, turn).Scan(&status, &why, &author)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return 0, "", nil
+	case err != nil:
+		return 0, "", fmt.Errorf("store: read a turn's last answer: %w", err)
+	case why != "" && author != event.ErrorService:
+		return 0, "", nil // AgentBus's own words
+	}
+	return status, why, nil
+}
+
 // FailedCalls is the model calls of a turn that failed the same way.
 type FailedCalls struct {
 	Error  string `json:"error" doc:"Why, in the vendor's words, or AgentBus's when no vendor answered. Empty when the vendor gave a status and no words."`

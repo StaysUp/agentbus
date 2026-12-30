@@ -286,7 +286,7 @@ var errCacheNotAFolder = errors.New("the agent's cache is not a folder")
 // command's TMPDIR (CLAUDE_CODE_TMPDIR).
 var tempEnv = []string{"TMPDIR", "TMP", "TEMP", "TEMPDIR", "GOTMPDIR", "CLAUDE_CODE_TMPDIR"}
 
-// tempVars point every temp variable at dir, a walled turn's own temp
+// tempVars point every temp variable at dir, the turn's own temp
 // folder, ending in a slash as macOS's own TMPDIR does: some tools join a
 // name to it with none (macOS tar keeps extended attributes in
 // $TMPDIR + "tar.md.XXXXXX", so without the slash it wrote beside the
@@ -302,6 +302,18 @@ func tempVars(dir string) []string {
 		env = append(env, name+"="+slashed)
 	}
 	return append(env, "TMPPREFIX="+filepath.Join(dir, "zsh"))
+}
+
+// turnTempVars are tempVars for a turn that starts with env. With no wall, a
+// GOTMPDIR the person set for the runner stays: Go runs what it builds there,
+// so they set it where /tmp is mounted noexec, and each build makes a folder
+// of its own in it. One equal to TMPDIR is an outer turn's (tempVars).
+func turnTempVars(env []string, dir string, walled bool) []string {
+	vars := tempVars(dir)
+	if own := envValue(env, "GOTMPDIR"); !walled && own != "" && own != envValue(env, "TMPDIR") {
+		vars = setEnv(vars, []string{"GOTMPDIR=" + own})
+	}
+	return vars
 }
 
 // envValue is the last value of key in env, or "".

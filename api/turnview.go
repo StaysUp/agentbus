@@ -645,6 +645,10 @@ func (a *API) getSession(w http.ResponseWriter, r *http.Request, id string) {
 		a.internal(w)
 		return
 	}
+	if err := a.withAgentNames(callerOf(r), []*Session{&out.Session}); err != nil {
+		a.internal(w)
+		return
+	}
 	if err := a.withMine(callerOf(r), []*Session{&out.Session}); err != nil {
 		a.internal(w)
 		return

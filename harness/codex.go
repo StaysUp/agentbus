@@ -57,8 +57,14 @@ func (codex) Info() Info {
 		// 2026-12-07, a 401 from its endpoint). A resumed turn prints the
 		// same lines (exec resume --json).
 		ErrorEnd: &ErrorEnd{When: map[string]any{"type": "turn.failed"}, Text: "error.message"},
-		Access:   standardAccess("Codex's own login", []string{}, "OpenAI API key"),
-		Replay:   FormatOpenAI,
+		// That message on a 401 starts with the status, then the endpoint's
+		// own words: "unexpected status 401 Unauthorized: Your
+		// authentication token has expired. Please sign in again., url: ..."
+		// (the same run). The status is the fact; the words are the
+		// endpoint's.
+		SignInExpired: []string{"unexpected status 401 Unauthorized"},
+		Access:        standardAccess("Codex's own login", []string{}, "OpenAI API key"),
+		Replay:        FormatOpenAI,
 		// codex on OpenRouter sends its input items without the content
 		// kinds codex puts on them for chatgpt.com, which is how the codex
 		// format finds the prompt and the context (codex-cli 0.167.0,

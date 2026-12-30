@@ -940,3 +940,13 @@ func TestOpenAPITellsARoutesOwn403(t *testing.T) {
 		t.Fatal("no route lists a 403 of its own")
 	}
 }
+
+// #935: the sentence a turn with no login ends with names no route, so the
+// description says where a caller finds the login line.
+func TestTheDescriptionSaysWhereTheLoginLineIs(t *testing.T) {
+	t.Parallel()
+	doc := loadSpec(t).Paths.Value("/api/v0/runners").Get.Description
+	if want := "the line that logs the agent in there is line, on that agent's row of that machine's logins"; !strings.Contains(doc, want) {
+		t.Errorf("GET /api/v0/runners does not say %q", want)
+	}
+}

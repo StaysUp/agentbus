@@ -1,6 +1,8 @@
 package run
 
 import (
+	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/staysup/agentbus/event"
@@ -8,11 +10,10 @@ import (
 )
 
 // SignedOutHome is the sentence a plan turn ends with when its agent's home
-// holds a login of its own and its machine's probe reads it logged out, or
-// its tool says that login ran out (signInRanOut). The turn never moves to
-// the person's login; an agent with home person uses it. An
-// agent's home never changes (agents.HomeFixed), and a session keeps its
-// agent.
+// holds a login of its own and its machine's probe reads it logged out. One
+// whose login stops working while it runs says so by loginEnded. The turn
+// never moves to the person's login; an agent with home person uses it. An
+// agent's home never changes (agents.HomeFixed), and a session keeps its agent.
 func SignedOutHome(info harness.Info, machine string) string {
 	return event.Named(machine, UnnamedMachine, func(machine string) string {
 		return info.Label + " is logged out for this agent on " + machine + ". " + signInHow
@@ -29,12 +30,15 @@ func NotSignedInHome(info harness.Info, machine string) string {
 }
 
 // signInHow says how to log an agent's home in. The line itself is long, so it is
-// named, not quoted: the agent's page in the cockpit and GET /api/v0/runners both
-// have it, from the machine's probe of its homes (runner/homelogins.go). A minute,
-// since control reads the login from the next probe, which the refused turn itself
-// asks for (runner's probeNow).
-const signInHow = "Copy the login line from the agent's page (GET /api/v0/runners has it too) and run it there, then send again in a minute. " +
-	"Or give the agent a key, or use an agent that has your own login."
+// named, not quoted: the agent's page in the cockpit has it, under Logins, from
+// the machine's probe of its homes (runner/homelogins.go). A person reads this, so
+// it names no API address: listRunners' description says where a caller finds the
+// line. A minute, since control reads the login from the next probe, which the
+// refused turn itself asks for (runner's probeNow).
+const signInHow = copyLoginLine + " Or give the agent a key, or use an agent that has your own login."
+
+// copyLoginLine is the first half of signInHow: the cure alone.
+const copyLoginLine = "Copy the login line from the agent's page in the cockpit, under Logins, and run it there, then send again in a minute."
 
 // UnnamedMachine names the machine in a sentence when the runner does not know its
 // own name on control (runnerName), or when the name would make it too long
@@ -50,35 +54,81 @@ func (e *Engine) runnerName() string {
 	return e.cfg.RunnerName()
 }
 
-// signInRanOut is what a failed turn of info says when its error line
-// holds the text its tool writes when its own sign-in ran out
-// (harness.Info.SignInExpired), or "" when the vendor's line stands. Only
-// the turn knows which login ran out and whether it could have saved a
-// renewed one, so the sentence is picked here, not in harness/:
-//   - on a login kept in its agent's own home (homeLogin): SignedOutHome;
-//   - walled, on the machine's own login (the person's config, or an
-//     agent's home made from 0.7.8 on): the box let the tool read that
-//     login but never write it (on purpose), so it could not save a
-//     renewed one. Running the tool once outside the box often renews it;
-//   - any other turn (no wall, or on a key): the vendor's line.
+// credential is what a turn's agent reached its model with: its tool's own
+// login, kept in its agent's home or the machine's, or a key.
+type credential struct {
+	ownLogin  bool   // the tool's own login (Request.OwnLogin)
+	homeLogin bool   // with ownLogin: the one in its agent's own home
+	access    string // with no ownLogin: the kind of key (harness.Access.Kind)
+}
+
+// loginEnded is what a failed turn of info says when the login or key its
+// agent used no longer works, or "" when it failed of something else. First one
+// short sentence of ours: the tool, the machine, and how to put it right. Then
+// what the tool said, as it said it, cut to the error's one line; the caller
+// keeps all of it in the tail.
 //
-// No sentence says the login is good: that is not known. machine is the
-// runner's name on control, "" when it does not know it.
-func signInRanOut(info harness.Info, line, machine string, walled, ownLogin, homeLogin bool) string {
-	if info.SignInExpired == "" || !strings.Contains(line, info.SignInExpired) || !ownLogin {
+// It is known by a fact first: the vendor answered the turn's last call with
+// 401 (status and why, store.LastAnswer). Else by the text the tool was seen to
+// write (harness.Info.SignInExpired) in line, its own error line, "" when it
+// wrote none. A plan limit (429), a refusal (403) and a vendor out of reach
+// have another status, so they stand as they are. So does a 401 that names an
+// API key on the tool's own login: the person logged the tool in with a key,
+// and that key is wrong, which is no login that ran out.
+//
+// The sentence never says why the login stopped working (it ran out, or was
+// ended elsewhere): the vendor's words after it do. machine is the runner's
+// name on control, "" when it does not know it.
+func loginEnded(info harness.Info, line string, status int, why, machine string, on credential) string {
+	said := func(s string) bool { return strings.Contains(line, s) }
+	if status != http.StatusUnauthorized && !slices.ContainsFunc(info.SignInExpired, said) {
 		return ""
 	}
 	if machine == "" {
 		machine = UnnamedMachine
 	}
+	var ours string
 	switch {
-	case homeLogin:
-		return SignedOutHome(info, machine)
-	case walled:
-		return event.Named(machine, UnnamedMachine, func(machine string) string {
-			return info.Label + " could not renew its login from inside the box: a box never writes your own login. Run `" + info.Name +
-				"` once in a terminal on " + machine + ", then send again."
+	case on.ownLogin && (namesKey(line) || namesKey(why)):
+		return ""
+	case on.homeLogin:
+		ours = event.Named(machine, UnnamedMachine, func(machine string) string {
+			return info.Label + "'s login for this agent on " + machine + " no longer works. " + copyLoginLine
+		})
+	case on.ownLogin:
+		ours = event.Named(machine, UnnamedMachine, func(machine string) string {
+			return info.Label + "'s login on " + machine + " no longer works. " + LogInThere(info) + ", then send again."
+		})
+	default:
+		i := slices.IndexFunc(info.Access, func(a harness.Access) bool { return a.Kind == on.access })
+		if i < 0 || on.access == harness.Subscription {
+			return ""
+		}
+		key := info.Access[i].Label
+		ours = event.Named(machine, UnnamedMachine, func(machine string) string {
+			return "The " + key + " " + info.Label + " used on " + machine +
+				" was refused. Set it again on the Models page in the cockpit, then send again."
 		})
 	}
-	return ""
+	if line != "" {
+		return event.ErrorLine(ours + " " + info.Label + " said: " + line)
+	}
+	if why = event.ErrorLine(why); why != "" {
+		return event.ErrorLine(ours + " The vendor said: " + why)
+	}
+	return ours
+}
+
+// namesKey says s, a vendor's or a tool's error, is about an API key.
+func namesKey(s string) bool {
+	return strings.Contains(strings.NewReplacer("-", " ", "_", " ").Replace(strings.ToLower(s)), "api key")
+}
+
+// LogInThere says how to log info's tool in on a machine a sentence has just
+// named: the tool's own command (harness.Info.LoginCommand).
+func LogInThere(info harness.Info) string {
+	if info.LoginCommand == "" {
+		return "Log in to " + info.Label + " there"
+	}
+	return "Run `" + info.LoginCommand + "` there"
 }

@@ -268,12 +268,12 @@ type Info struct {
 	// Failures are the failures of this harness whose cause is known and
 	// that its own error line does not explain (Plain).
 	Failures []Failure
-	// SignInExpired is the text a failed turn's error line holds when the
-	// tool's own sign-in ran out, as the vendor writes it. What the turn
-	// then says depends on how it ran, which run/ knows and picks the
-	// sentence by (run.signInRanOut); the vendor's line stays in the
-	// turn's error_tail. Empty: the harness's text for it is not known.
-	SignInExpired string
+	// SignInExpired are the texts a failed turn's error line holds when the
+	// tool's own sign-in ran out, as the tool was seen to write them. They
+	// are asked only after the record: a vendor that answered the turn's last
+	// call with 401 says so for every harness (run.loginEnded, which picks
+	// what the turn then says). Empty: no text of the harness is known.
+	SignInExpired []string
 	// Plan is how its vendor says plan usage, and how its status command
 	// names the account (plan.go). Nil: no plan usage is read.
 	Plan *Plan

@@ -372,7 +372,7 @@ func (r *Runner) measureStorage(now time.Time) *queue.StorageReport {
 			unrecorded(p)
 		}
 	}
-	// The walled turns' temp folders, in the machine's short root outside
+	// The turns' temp folders, in the machine's short root outside
 	// the work folder (run.TurnTempRoot): counted with the copies' temps,
 	// measured at each walk since each turn makes and removes its own, and
 	// only where they share the work folder's disk. The runner's own owner

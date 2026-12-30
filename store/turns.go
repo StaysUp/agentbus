@@ -68,7 +68,7 @@ type Turn struct {
 	// copy. A turn id is in a workspace.discarded's dropped_turns for its own
 	// workspace.
 	Discarded bool   `json:"discarded,omitempty" doc:"The turn's file changes were dropped by a discard of its workspace. Its conversation stays in the record; its edits are gone from the copy, as after a discard."`
-	Error     string `json:"error,omitempty" doc:"A failed run's turn: why it failed, why its child could not start, from its run.ended; else the error of the last call its agent tried, when that one failed: the vendor or control's relay refused it with a status other than 200, or AgentBus's gateway refused it and did not send it; else its run.ended's error: the agent's own error line from its stderr (the first line that starts with error or fatal, else the first that is not a list item, at most 300 bytes), or its exit code. A failure its harness knows reads in plain words that say what to do, and the agent's line is then in error_tail. Its state is then failed. A turn from before 0.5.7 whose run.ended has no error takes the error line of error_tail."`
+	Error     string `json:"error,omitempty" doc:"A failed run's turn: why it failed, why its child could not start, from its run.ended; else, when the login or key its agent used no longer works, one sentence that names the tool, the machine and how to put it right, then what the tool said; else the error of the last call its agent tried, when that one failed: the vendor or control's relay refused it with a status other than 200, or AgentBus's gateway refused it and did not send it; else its run.ended's error: the agent's own error line from its stderr (the first line that starts with error or fatal, else the first that is not a list item, at most 300 bytes), or its exit code. A failure its harness knows reads in plain words that say what to do, and the agent's line is then in error_tail. Its state is then failed. A turn from before 0.5.7 whose run.ended has no error takes the error line of error_tail."`
 	// ErrorOf is who wrote Error, for a runner's finish.
 	ErrorOf   *event.ErrorOf `json:"-"`
 	ErrorTail string         `json:"error_tail,omitempty" doc:"A run's turn whose agent exited with an error: the last lines it wrote to stderr, from its run.ended (at most 20 lines and 2 KiB, anything shaped like a secret hidden). An error it wrote on its stdout instead (claude's result with is_error) is the last here, within the same bounds, when error does not hold it whole."`
@@ -465,8 +465,12 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 				// relay refused: that refusal is the reason, in the vendor's
 				// own words (a model the vendor does not serve, no codex
 				// sign-in connected), over the agent's own error line. A
-				// child that could not start (no exit code) keeps why.
-				if t.Error == "" || exitCode.Valid {
+				// child that could not start (no exit code) keeps why. So does
+				// one whose login no longer works: its runner's words name the
+				// tool, the machine and the cure, which that refusal does not
+				// (#933).
+				login := t.ErrorOf != nil && t.ErrorOf.Kind == event.WhyLogin
+				if t.Error == "" || exitCode.Valid && !login {
 					t.errorIn(refused[key{session, turn}])
 				}
 				// A record from before 0.5.7 has no error on an exited

@@ -234,10 +234,58 @@ func TestTurnTempRootOfATestBuild(t *testing.T) {
 	if got := turnTempRoot(given, true); got != "/tmp/abtest" {
 		t.Errorf("a test build given a root has %q, want it", got)
 	}
-	// A release build ignores the variable (review P2, 2026-12-21): no
-	// setting of the environment moves its turns' temp folders.
+	// A release build ignores the variable (review P2, 2026-12-21).
 	if got := turnTempRoot(given, false); got != "/tmp/ab-"+strconv.Itoa(os.Geteuid()) {
 		t.Errorf("a release build given the test's variable has %q, want the real root", got)
+	}
+}
+
+// A TMPDIR the person set for the runner holds its turns' temp folders: they
+// chose that disk. The one macOS gives each session, which nobody chose, and
+// one that is no whole path do not (review P2 of #947).
+func TestTurnTempRootInThePersonsTmpdir(t *testing.T) {
+	uid := strconv.Itoa(os.Geteuid())
+	for tmpdir, want := range map[string]string{
+		"/var/tmp":  "/var/tmp/ab-" + uid,
+		"/var/tmp/": "/var/tmp/ab-" + uid,
+		"/tmp":      "/tmp/ab-" + uid,
+		"tmp":       "/tmp/ab-" + uid,
+		"/var/folders/ab/0123456789abcdefghijklmnopqrst/T/":         "/tmp/ab-" + uid,
+		"/private/var/folders/ab/0123456789abcdefghijklmnopqrst/T/": "/tmp/ab-" + uid,
+	} {
+		env := func(k string) string {
+			if k == "TMPDIR" {
+				return tmpdir
+			}
+			return ""
+		}
+		if got := turnTempRoot(env, false); got != want {
+			t.Errorf("with TMPDIR=%s the root is %q, want %q", tmpdir, got, want)
+		}
+	}
+}
+
+// A GOTMPDIR the person set for the runner stays for a turn with no box, and
+// an outer turn's, which is its TMPDIR, does not (review P2 of #947).
+func TestTurnTempVarsKeepThePersonsGotmpdir(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		env    []string
+		walled bool
+		want   string
+	}{
+		{"none", nil, false, "/t/a/"},
+		{"the person's", []string{"TMPDIR=/tmp", "GOTMPDIR=/var/tmp/go"}, false, "/var/tmp/go"},
+		{"an outer turn's", []string{"TMPDIR=/t/outer/", "GOTMPDIR=/t/outer/"}, false, "/t/a/"},
+		{"in the box", []string{"GOTMPDIR=/var/tmp/go"}, true, "/t/a/"},
+	} {
+		got := turnTempVars(c.env, "/t/a", c.walled)
+		if v := envValue(got, "GOTMPDIR"); v != c.want {
+			t.Errorf("%s: GOTMPDIR is %q, want %q", c.name, v, c.want)
+		}
+		if v := envValue(got, "TMPDIR"); v != "/t/a/" || len(got) != len(tempVars("/t/a")) {
+			t.Errorf("%s: the variables are %q", c.name, got)
+		}
 	}
 }
 

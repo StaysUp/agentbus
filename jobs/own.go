@@ -125,12 +125,8 @@ func NotEligible(info harness.Info, machine string) string {
 // says the tool is not logged in there (design 4.4): it names the tool, the
 // machine and the tool's own login command (harness.Info.LoginCommand).
 func NotLoggedIn(info harness.Info, machine string) string {
-	how := "Log in to " + info.Label + " there"
-	if info.LoginCommand != "" {
-		how = "Run `" + info.LoginCommand + "` there"
-	}
 	return event.Named(machine, run.UnnamedMachine, func(machine string) string {
-		return info.Label + " isn't logged in on " + machine + ". " + how + ", or give this agent a key."
+		return info.Label + " isn't logged in on " + machine + ". " + run.LogInThere(info) + ", or give this agent a key."
 	})
 }
 

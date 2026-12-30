@@ -1158,7 +1158,7 @@ func start(c config) (*service, error) {
 		// folders (folders.json) are on no list: they are shown, and the
 		// allow-list refuses them as it refuses all else.
 		//
-		// A walled turn's temp folder is in the machine's short root of them
+		// A turn's temp folder is in the machine's short root of them
 		// (engine.TurnTempRoot), in a folder of this runner's own: the wall
 		// hides the root whole, every runner's turns in it, and opens the
 		// turn's own folder only.

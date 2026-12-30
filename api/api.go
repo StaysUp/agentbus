@@ -666,7 +666,10 @@ type Snapshot struct {
 // Session is one session: the record's, and when it was closed.
 type Session struct {
 	store.Session
-	Closed *time.Time `json:"closed,omitempty" doc:"When the session was closed, before close was retired. It took no more turns, and resumable is false. New sessions are never closed; closing now archives. The default list hides a closed session, like an archived one."`
+	// AgentName is the name of the agent AgentID names, read when the session is
+	// read (withAgentNames) and never stored.
+	AgentName string     `json:"agent_name,omitempty" doc:"The name of the saved agent agent_id names, as it is now, or as it was when the agent was removed: a removed agent keeps its name here, though GET /api/v0/agents lists it no more. Absent when your key may not read that agent (listAgents on it), when no saved agent has that id (shell, or an agent that was never saved), for a session with no agent, and on a runner's service."`
+	Closed    *time.Time `json:"closed,omitempty" doc:"When the session was closed, before close was retired. It took no more turns, and resumable is false. New sessions are never closed; closing now archives. The default list hides a closed session, like an archived one."`
 	// Why is why the session takes no more turns (sessionWhys), read when the
 	// session is read and never stored.
 	Why string `json:"why,omitempty" doc:"Why the session takes no more turns of its agent, as one sentence to show as it is: what POST /api/v0/turns would refuse with, or what the turn would end failed with. resumable is then false. Absent when nothing stops the next turn for good: while a turn runs, resumable is false and there is no why. Causes: its agent was removed, or is no saved agent any more; a key its agent needs has ended; its workspace is of a kind this version does not run (mode is not direct), or its agent is and it is on a folder; its machine was removed; its first turn ended before it was set up (sessions of older releases only); its folder was refused, or it has no workspace; it was closed; or it was first seen from a terminal and has no resume id. Read again on settings.changed (its agent), key.revoked (a key), runner.removed (its machine), and turn.ended or run.ended of the session. A command (a ! line) may still run where only the agent stops a turn. Absent on a runner's service."`
@@ -814,6 +817,10 @@ func (a *API) sessions(w http.ResponseWriter, r *http.Request) {
 		origins[i], rows[i] = &kept[i].Origin, &kept[i]
 	}
 	if err := a.sessionWhys(c, rows); err != nil {
+		a.internal(w)
+		return
+	}
+	if err := a.withAgentNames(c, rows); err != nil {
 		a.internal(w)
 		return
 	}

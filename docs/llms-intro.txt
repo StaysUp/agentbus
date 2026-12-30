@@ -134,6 +134,8 @@ your turn. It runs where your turn works, on the same files, once your turn has 
 write after the call too. It never gets more than your turn may do, and not your token. Its result comes
 back as a notice. Your session's next turns do not wait for it, and may edit the files under it: leave what
 a gate reads alone until it ends. Another command there waits.
+`$TMPDIR` is your turn's own and goes when it ends, so before the command starts: a script or a file the
+command, an agent you ask or your next turn needs goes in the folder you work in.
 Nothing runs hidden in the background: when your turn ends, AgentBus stops the processes it started, a
 server under `&` or `nohup` too. So do not start one for later, or again each turn. One that must outlive
 your turn, such as a preview, is a `run_command` of its own, with `timeout_minutes` up to 240 (30 when

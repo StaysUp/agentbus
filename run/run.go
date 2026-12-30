@@ -263,11 +263,11 @@ type Config struct {
 	// every wall hides whole, so no turn writes a file that names another
 	// process. New makes it. Empty saves none.
 	TreeDir string
-	// TurnTempRoot is the machine's short root of walled turns' private temp
-	// folders (TurnTempRoot): a walled turn's TMPDIR is a new folder in this
+	// TurnTempRoot is the machine's short root of turns' private temp
+	// folders (TurnTempRoot): a turn's TMPDIR is a new folder in this
 	// runner's own folder in it, so a socket path there fits (turntemp.go).
 	// New picks the runner's folder and removes what a crash left in it.
-	// Empty: no walled turn starts.
+	// Empty: no walled turn starts, and any other has none of its own.
 	TurnTempRoot string
 	// TurnTempOwner is the runner's data folder: its real path names the
 	// runner's own folder in TurnTempRoot and is written in it, so a runner
@@ -315,7 +315,7 @@ type Engine struct {
 	// caches gives each agent's cache one owner while a turn's start writes
 	// in it (cacheLocks).
 	caches cacheLocks
-	temps  turnTemps // the live walled turns' temp folders (turntemp.go)
+	temps  turnTemps // the live turns' temp folders (turntemp.go)
 }
 
 // New returns the engine. It closes every turn's hold that the service's
@@ -362,7 +362,8 @@ func New(cfg Config) (*Engine, error) {
 	e.runs.grace, e.runs.logf = cfg.RunGrace, cfg.Logf
 	// What a crash of this runner left in its own folder of turns' temp
 	// folders. A root that cannot be used is logged here, and refuses each
-	// walled turn (newTurnTemp); the runner's other turns still run.
+	// walled turn (newTurnTemp); the runner's other turns still run, with
+	// none of their own.
 	if cfg.TurnTempRoot != "" {
 		if _, err := e.openTurnTemps(); err != nil {
 			cfg.Logf("run.temp_root refused=%q", err.Error())
@@ -585,7 +586,7 @@ type Turn struct {
 	Session, ID string
 	// BaseURL is the address the agent uses, <service>/s/<session>/t/<turn>.
 	BaseURL string
-	temp    string // a walled turn's own temp folder, for tests
+	temp    string // the turn's own temp folder, for tests
 	done    chan struct{}
 	end     Ended
 }
@@ -1313,25 +1314,29 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// HOME stays as decided above for a harness with a switch of its own,
 	// so git, ssh and the shell work as they do (DESIGN_packages 16.3).
 	agentHome, agentHomeMoved := "", false
-	// A walled turn's own temp folder (newTurnTemp), its TMPDIR, at a short
-	// path (turntemp.go).
-	// It goes when the turn ends, after the folders in it, or now if the
-	// turn does not start. The shared /tmp and the runner's own temp folder
-	// are not writable in the wall, so there is no fallback to them.
+	// The turn's own temp folder (newTurnTemp), which every variable a tool
+	// reads its temp folder from names (tempVars), at a short path
+	// (turntemp.go). It goes when the turn ends, after the folders in it, or
+	// now if the turn does not start. A walled turn does not start without
+	// one: the wall refuses the shared /tmp and the runner's own temp folder.
+	// One with no wall can write those, as every such turn did up to 0.7.8,
+	// so it starts with the runner's own variables, and the log says so.
 	var turnTemp *ownTemp
 	defer func() {
 		if !started {
 			e.endTurnTemp(turnTemp)
 		}
 	}()
-	if t.walled && e.cfg.Wall != nil {
-		tmp, err := e.newTurnTemp(t.id)
-		if err != nil {
-			e.cfg.Logf("run.refused agent=%s reason=temp_folder", t.harness)
-			return nil, refuse(http.StatusInternalServerError, noTemp)
-		}
+	switch tmp, err := e.newTurnTemp(t.id); {
+	case err == nil:
 		turnTemp = tmp
 		turnTempMade()
+		cmd.Env = setEnv(cmd.Env, turnTempVars(cmd.Env, turnTemp.path, t.walled))
+	case t.walled && e.cfg.Wall != nil: // with no wall to build it is refused below, for that
+		e.cfg.Logf("run.refused agent=%s reason=temp_folder", t.harness)
+		return nil, refuse(http.StatusInternalServerError, noTemp)
+	default:
+		e.cfg.Logf("run.temp_none session=%s turn=%s reason=%q", t.session, t.id, err.Error())
 	}
 	var homeWritten []string
 	if t.agentHome && !noModel {
@@ -1492,9 +1497,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 				return nil, refuse(http.StatusInternalServerError, "a tool's config could not be linked into the agent's cache folder on this runner, so the turn did not start")
 			}
 		}
-		// Its temp files go in its own temp folder, made above.
-		tmp := turnTemp.path
-		cmd.Env = setEnv(cmd.Env, tempVars(tmp))
+		tmp := turnTemp.path // made above
 		toolsAt = toolsPlace{base: filepath.Dir(tmp), sub: turnTemp.name, held: turnTemp.open}
 		if len(e.cfg.WallPath) > 0 {
 			cmd.Env = setEnv(cmd.Env, []string{"PATH=" + wallPath(e.cfg.WallPath, envValue(cmd.Env, "PATH"))})
@@ -1981,19 +1984,28 @@ func (e *Engine) start(t turn) (*Turn, error) {
 			if r, all := resultReason(ids.Failed(), hide...); r != "" {
 				line, whole, said = r, all, true
 			}
-			// A sign-in that ran out says what to do by how the turn ran
-			// (signInRanOut), in AgentBus's words; else a known failure's
-			// plain words, else the agent's own line. Our words take the
-			// place of a line the agent wrote on its stdout, which no tail
-			// holds: it is kept there.
+			// A login or key that no longer works says how to put it right, in
+			// AgentBus's words, then what the agent said (loginEnded); else a
+			// known failure's plain words, else the agent's own line. All the
+			// agent said is in the tail when the error does not hold it.
 			//
 			// note is what is known of the kernel's memory killer while it ran: how
 			// many it stopped in the runner's cgroup, not whose. It goes after the
 			// reason, but into the tail beside a login that ran out: that is why the
 			// turn failed, and the two are too long for one line.
 			note := memoryNote(killsBefore, killsAfter, killsKnown && killsKnownAfter)
-			if ranOut := signInRanOut(h.Info(), line, runnerName, t.walled, t.ownLogin, agentHome != "" && homeLoginOf(t.agentLogin) == ownHomeLogin); ranOut != "" {
-				if why = ranOut; said {
+			status, vendorWhy, err := e.cfg.Store.LastAnswer(t.session, t.id)
+			if err != nil {
+				e.cfg.Logf("run.last_answer_unread session=%s turn=%s", t.session, t.id)
+			}
+			own := "" // the agent's own line, none when it wrote none
+			if said {
+				own = line
+			}
+			on := credential{ownLogin: t.ownLogin, homeLogin: t.ownLogin && agentHome != "" && homeLoginOf(t.agentLogin) == ownHomeLogin, access: t.access}
+			if why = loginEnded(h.Info(), own, status, vendorWhy, runnerName, on); why != "" {
+				whose = &event.ErrorOf{Author: event.ErrorAgentBus, Kind: event.WhyLogin}
+				if said {
 					tail = tailWith(tail, whole)
 				}
 				if note != "" {

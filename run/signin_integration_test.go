@@ -91,43 +91,44 @@ func endedTurn(t *testing.T, e *Engine, st *store.Store, req Request) store.Turn
 	return list.Turns[0]
 }
 
-// #545: a boxed turn on the person's own login can read Claude Code's login
-// and cannot save a renewed one (the wall refuses that on purpose). When its
-// token runs out, the turn says so, and what to do, naming the machine: run
-// the tool once outside the box. No sentence says the login is good. AgentBus wrote it, so the error's author is not the turn;
-// the vendor's line stays in the record's run output.
-func TestBoxedTurnWhoseSignInRanOutSaysWhatToDo(t *testing.T) {
-	for _, c := range []struct{ name, machine, want string }{
-		{"named machine", "build-box", "Claude Code could not renew its login from inside the box: a box never writes your own login. Run `claude` once in a terminal on build-box, then send again."},
-		{"unnamed machine", "", "Claude Code could not renew its login from inside the box: a box never writes your own login. Run `claude` once in a terminal on the machine that runs it, then send again."},
+// #933: a turn on the machine's login whose token ran out names the tool, the
+// machine and the tool's own login command, in the box and out of it, and then
+// says what the tool said. AgentBus wrote it, so the error's author is not the
+// turn, and its kind tells the turn list to show it over the vendor's refusal.
+func TestTurnWhoseSignInRanOutSaysWhatToDo(t *testing.T) {
+	for _, c := range []struct {
+		name, machine, want string
+		boxed               bool
+	}{
+		{"boxed", "build-box", "Claude Code's login on build-box no longer works. Run `claude auth login` there, then send again. Claude Code said: " + expiredLine, true},
+		{"no box", "build-box", "Claude Code's login on build-box no longer works. Run `claude auth login` there, then send again. Claude Code said: " + expiredLine, false},
+		{"unnamed machine", "", "Claude Code's login on the machine that runs it no longer works. Run `claude auth login` there, then send again. Claude Code said: " + expiredLine, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e, st := signInEngine(t, expiredClaude, c.machine, passWall, nil)
-			got := endedTurn(t, e, st, Request{Boxed: true, OwnLogin: true})
-			want := recorded(c.want)
-			if got.State != store.RunFailed || got.Error != want {
+			got := endedTurn(t, e, st, Request{Boxed: c.boxed, OwnLogin: true})
+			if want := recorded(c.want); got.State != store.RunFailed || got.Error != want {
 				t.Fatalf("state %s, error\n%q\nwant\n%q", got.State, got.Error, want)
 			}
-			if got.ErrorOf.Content() {
-				t.Errorf("the error's author is %q, want AgentBus: the words are ours", got.ErrorOf.Author)
+			if got.ErrorOf == nil || got.ErrorOf.Author != event.ErrorAgentBus || got.ErrorOf.Kind != event.WhyLogin {
+				t.Errorf("the error is by %+v, want AgentBus, of kind login", got.ErrorOf)
 			}
 			if !strings.Contains(got.ErrorTail, expiredLine) {
-				t.Errorf("error tail %q, want the vendor's line our words replace", got.ErrorTail)
+				t.Errorf("error tail %q, want the tool's line, whole", got.ErrorTail)
 			}
 		})
 	}
 }
 
-// #545: a turn on its agent home's own login whose token ran out says the
-// sentence a turn control refuses for a signed-out home says
-// (SignedOutHome).
-func TestHomeLoginTurnWhoseSignInRanOutSaysSignedOut(t *testing.T) {
+// A turn on its agent home's own login whose token ran out says where that
+// home's login line is, not the tool's command, which would log in the person.
+func TestHomeLoginTurnWhoseSignInRanOutSaysWhereTheLineIs(t *testing.T) {
 	const agent = ids.AgentID("a_0123456789abcdef")
 	for _, boxed := range []bool{true, false} {
 		e, st := signInEngine(t, expiredClaude, "build-box", passWall, nil)
 		signedInHome(t, e, agent)
 		got := endedTurn(t, e, st, Request{Boxed: boxed, OwnLogin: true, AgentHome: true, AgentID: agent})
-		want := recorded("Claude Code is logged out for this agent on build-box. Copy the login line from the agent's page (GET /api/v0/runners has it too) and run it there, then send again in a minute. Or give the agent a key, or use an agent that has your own login.")
+		want := recorded("Claude Code's login for this agent on build-box no longer works. Copy the login line from the agent's page in the cockpit, under Logins, and run it there, then send again in a minute. Claude Code said: " + expiredLine)
 		if got.State != store.RunFailed || got.Error != want {
 			t.Fatalf("boxed %v: state %s, error\n%q\nwant\n%q", boxed, got.State, got.Error, want)
 		}
@@ -138,14 +139,14 @@ func TestHomeLoginTurnWhoseSignInRanOutSaysSignedOut(t *testing.T) {
 }
 
 // A login that ran out in a turn while the kernel stopped a process: the error is
-// the one sentence, whole, and what the kernel did is in the error's tail, since
+// the login's alone, and what the kernel did is in the error's tail, since
 // the two are too long for one line.
 func TestALoginThatRanOutIsSaidAlone(t *testing.T) {
 	e, st := signInEngine(t, expiredClaude, "build-box", passWall, nil)
 	var calls atomic.Int64
 	e.cfg.MemoryKills = func() (int64, bool) { return calls.Add(1), true }
 	got := endedTurn(t, e, st, Request{Boxed: true, OwnLogin: true})
-	if want := "then send again."; !strings.HasSuffix(got.Error, want) || len(got.Error) > event.ErrorLineMax {
+	if want := "Claude Code said: " + expiredLine; !strings.HasSuffix(got.Error, want) || len(got.Error) > event.ErrorLineMax {
 		t.Errorf("error, %d bytes: %q, want it to end with %q", len(got.Error), got.Error, want)
 	}
 	if note := memoryNote(1, 2, true); !strings.Contains(got.ErrorTail, note) || !strings.Contains(got.ErrorTail, expiredLine) {
@@ -153,32 +154,19 @@ func TestALoginThatRanOutIsSaidAlone(t *testing.T) {
 	}
 }
 
-// #545: any other turn whose token ran out, with no box or on a key, shows
-// the vendor's line as it wrote it, and the turn is its author.
-func TestOtherTurnWhoseSignInRanOutShowsTheVendorsLine(t *testing.T) {
-	for _, c := range []struct {
-		name string
-		req  Request
-	}{
-		{"no box, own login", Request{OwnLogin: true}},
-		{"boxed, a key", Request{Boxed: true, Access: "api", StandIn: "abs_standin"}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			e, st := signInEngine(t, expiredClaude, "build-box", passWall, nil)
-			got := endedTurn(t, e, st, c.req)
-			if got.State != store.RunFailed || got.Error != expiredLine {
-				t.Fatalf("state %s, error %q, want the vendor's line %q", got.State, got.Error, expiredLine)
-			}
-			if got.ErrorOf == nil || got.ErrorOf.Author != event.ErrorTurn {
-				t.Errorf("the error's author is %+v, want the turn", got.ErrorOf)
-			}
-		})
+// On a key the cure is the key, never a login.
+func TestKeyTurnWhoseToolSaysItRanOutNamesTheKey(t *testing.T) {
+	e, st := signInEngine(t, expiredClaude, "build-box", passWall, nil)
+	got := endedTurn(t, e, st, Request{Boxed: true, Access: "api", StandIn: "abs_standin"})
+	want := recorded("The Anthropic API key Claude Code used on build-box was refused. Set it again on the Models page in the cockpit, then send again. Claude Code said: " + expiredLine)
+	if got.State != store.RunFailed || got.Error != want {
+		t.Fatalf("state %s, error\n%q\nwant\n%q", got.State, got.Error, want)
 	}
 }
 
 // A guard, not a fix (#545): in a real wall, a turn on its agent home's own
-// login can renew that login as Claude Code does, so SignedOutHome there
-// means the home really is signed out. A stand-in makes a lock file and a
+// login can renew that login as Claude Code does, so a login that no longer
+// works there really ended. A stand-in makes a lock file and a
 // temp file with a random name in the home's config folder, and renames it
 // onto .credentials.json. Never a real login: the home and its file are the
 // test's own. With the real srt, as TestOwnLoginWallRealSrt; set
