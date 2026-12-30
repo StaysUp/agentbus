@@ -28,6 +28,7 @@ package redact
 
 import (
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode"
@@ -57,19 +58,6 @@ type Shape struct {
 	// took (#570's rule); a look for its literals costs a fraction of that.
 	// nil looks through every text.
 	hints []string
-	// free is re with its borders taken out (borderFree), read only at a
-	// seam (seams.go); nil for a row with no border. freeBounded says its
-	// matches have a longest length (bounded). Both are set by init from re.
-	free        *regexp.Regexp
-	freeBounded bool
-}
-
-func init() {
-	for i := range Shapes {
-		if Shapes[i].free = borderFree(Shapes[i].re); Shapes[i].free != nil {
-			Shapes[i].freeBounded = bounded(Shapes[i].free)
-		}
-	}
 }
 
 // mayMatch says sh may match in s: it has no hints, or s holds one of them.
@@ -120,9 +108,10 @@ var awsKeyID = regexp.MustCompile(`(?:\b|_)(?:AKIA|ASIA)[0-9A-Z]{16}`)
 // wordEnd says the match of sh that ends at j in s is not the start of a
 // longer word: a row of a fixed length, the AWS row, is no key when a letter
 // or a digit comes right after it. Every other row's match runs on to the
-// end of its word already.
+// end of its word already. A seam (mark) right after the match, which it
+// may have taken in, is a border, as a space is.
 func (sh Shape) wordEnd(s string, j int) bool {
-	return sh.re != awsKeyID || j == len(s) || !wordByte(s[j])
+	return sh.re != awsKeyID || j == len(s) || !wordByte(s[j]) || s[j-1] == mark
 }
 
 // Shapes are the kinds of credential known by their look. Per-vendor facts
@@ -205,7 +194,7 @@ var Shapes = []Shape{
 	// lies between. One cut before its END is hidden to the end of the text;
 	// one whose BEGIN was cut, by pemEnds. A CERTIFICATE or PUBLIC KEY block
 	// is left whole.
-	{Name: "a PEM private key", re: regexp.MustCompile(`(?s)-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|\z)`)},
+	{Name: "a PEM private key", re: pemKey},
 }
 
 // secretFlag is a command-line flag whose name says its value is a secret,
@@ -226,13 +215,16 @@ const secretFlag = `--?(?:[a-z0-9]+(?:[_-][a-z0-9]+)*[_-])?(?:api[_-]?key|access
 //     character in it.
 //
 // Each quote may be escaped any number of times, as in JSON inside a JSON
-// string. Java's Arrays.toString and List.toString quote nothing
+// string. An argument ends at the quote it opened with, escaped as many
+// times: "it's" and "say \"x\"" are one argument each. RE2 has no back
+// reference, so the expressions take any quote, and quotedSpan reads which
+// (sameQuote). Java's Arrays.toString and List.toString quote nothing
 // ([mysql, --password, x]), and are not read: with no quotes, such a list
 // is also how prose lists flags.
 const (
 	quoteChar = "[\"'`]"
-	argOpen   = `(?:[bBuU]|\$)?\\*` + quoteChar
-	argClose  = `\\*` + quoteChar
+	argOpen   = `(?:[bBuU]|\$)?(\\*)(` + quoteChar + `)`
+	argClose  = `(\\*)(` + quoteChar + `)`
 	// argSep is what stands between two arguments: white space, or a comma
 	// with white space around it, a line break or a tab escaped any number
 	// of times too (Node and Rust print a long list one argument a line).
@@ -266,13 +258,17 @@ var (
 	// in quotes (argOpen, argClose), the arguments apart by white space or a
 	// comma (argSep), and its value the next quoted argument. The value must
 	// be quoted too: "option '--token' is required" is a message about a
-	// flag and stays.
-	quotedFlag = regexp.MustCompile(`(?i)` + quoteChar + `(` + secretFlag + argClose + argSep + `)` + argOpen)
+	// flag and stays. Groups: the flag's opening backslashes and quote (1,
+	// 2), its closing ones (3, 4), the separator (5), and the value's opening
+	// backslashes and quote (6, 7).
+	quotedFlag = regexp.MustCompile(`(?i)` + argOpen + secretFlag + argClose + `(` + argSep + `)` + argOpen)
 	// A quoted argument that is another option, not a value: one or two
 	// dashes and small-letter words joined by - or _, then "=" or the
 	// argument's end. "one of '--token', '--password' is required" and
-	// '--token', '-password' stay; "--FAKEvalue", "--abc123", "-" and "--"
-	// are values, and hidden.
+	// '--token', '-password' stay; "--FAKEvalue", "--abc123", "-", "--" and
+	// "--fake'FAKEvalue" are values, and hidden. Groups: the opening
+	// backslashes and quote (1, 2), the closing ones (3, 4) when it ends
+	// there.
 	nextFlag = regexp.MustCompile(`^` + argOpen + `--?[a-z]+(?:[-_][a-z]+)*(?:=|` + argClose + `)`)
 	// The password in a URL: scheme://user:password@host, as Go's url.Parse
 	// splits it: the user runs to the first : and may hold an @ (an e-mail,
@@ -431,11 +427,15 @@ func ErrorText(s string, known ...string) string {
 
 // ErrorTextAtSeams is ErrorText of s, a text something unseen was taken out
 // of, such as a terminal's colour codes: seams are the places in s, in
-// order, where it was (seams.go). At a seam a row counts with no border. With
+// order, where it was. Each seam may be read as nothing or as a space, and
+// what ErrorText hides in any of those readings is hidden (seams.go). With
 // no seam it is ErrorText, so a caller that takes such a text out first hides
 // all that ErrorText hides, and in the same marks.
 func ErrorTextAtSeams(s string, seams []int, known ...string) string {
-	return hide(s, how{rest: rest, errorText: true, seams: seams}, known...)
+	if s == "" {
+		return s
+	}
+	return findAtSeams(s, seams, known...).apply(s, nil)
 }
 
 // how says how hide reads a text.
@@ -446,8 +446,9 @@ type how struct {
 	values map[[2]int]bool
 	// errorText says the text is error text (ErrorText).
 	errorText bool
-	// seams are where something unseen was taken out (ErrorTextAtSeams).
-	seams []int
+	// marked says the text marks its seams (seams.go): every expression is
+	// read in its seam form, and every byte test reads a mark as a border.
+	marked bool
 }
 
 // hide is s with what h's reading finds hidden.
@@ -461,10 +462,15 @@ func hide(s string, h how, known ...string) string {
 // find is what hide hides in s.
 func find(s string, h how, known ...string) spans {
 	rest, errorText := h.rest, h.errorText
+	re := func(r *regexp.Regexp) *regexp.Regexp { return seamOf(r, h.marked) }
 	var sp spans
-	Known.replacer().find(s, sp.add)
+	Known.replacer().find(s, h.marked, sp.add)
 	if len(known) > 0 {
 		nested(s, true, func(text string, add func(i, j int)) {
+			// A seam inside a value is read as nothing: no value is
+			// looked for with white space put in.
+			p := unmark(text)
+			add = p.adder(add)
 			for _, k := range known {
 				if len(k) < 6 {
 					continue
@@ -472,7 +478,7 @@ func find(s string, h how, known ...string) spans {
 				// Every place, those that overlap too: one JSON's own quote
 				// cuts is left out later (placed).
 				for off := 0; ; off++ {
-					i := strings.Index(text[off:], k)
+					i := strings.Index(p.s[off:], k)
 					if i < 0 {
 						break
 					}
@@ -482,82 +488,64 @@ func find(s string, h how, known ...string) spans {
 			}
 		}, sp.add)
 	}
-	for _, m := range inURL.FindAllStringSubmatchIndex(s, -1) {
+	for _, m := range re(inURL).FindAllStringSubmatchIndex(s, -1) {
 		sp.add(m[3], m[1]-1) // after "://user:", before the "@"
 	}
-	for _, m := range querySig.FindAllStringSubmatchIndex(s, -1) {
+	for _, m := range re(querySig).FindAllStringSubmatchIndex(s, -1) {
 		sp.add(m[2], m[3]) // the value of sig
 	}
-	pemEnds(s, sp.add)
+	pemEnds(s, h.marked, sp.add)
 	// The shapes and the rules that know a secret by its place read s every
 	// way it reads (readings). inURL does not: white space only ends a URL,
 	// so no escape hides one from it.
 	texts, n := readings(s)
 	for _, text := range texts[:n] {
-		for _, loc := range allStarts(scheme, text) {
-			m := scheme.FindStringSubmatchIndex(text[loc[0]:loc[1]])
+		hints := unmarked(text)
+		sch := re(scheme)
+		for _, loc := range allStarts(sch, text) {
+			m := sch.FindStringSubmatchIndex(text[loc[0]:loc[1]])
 			if m == nil {
 				continue
 			}
-			schemeWord := text[loc[0]+m[2] : loc[0]+m[3]]
-			w := text[loc[0]+m[4] : loc[0]+m[5]]
+			a, b := loc[0]+m[4], loc[0]+m[5]
 			if !errorText {
 				// String and Text also decide whether a package or an
 				// integration's answer is refused, so they keep 0.7.8's
 				// rule: a value under 8 bytes, or a word of letters under
 				// 16, is no credential ("Basic required", "Bearer tokens").
+				// They read no seams.
+				w := text[a:b]
 				if len(w) < 8 || isWord(w) && len(w) < 16 {
 					continue
 				}
-				sp.add(loc[0]+m[4], loc[0]+m[5])
+				sp.add(a, b)
 				continue
 			}
-			if authParam(text, loc[0]+m[4], loc[0]+m[5]) {
-				continue // Bearer error="invalid_token", Basic realm="api"
-			}
-			if schemeProse(w) {
-				// The value itself is prose (authentication, tokens, etc.):
-				// left as it is, unless a credential follows it on the same
-				// line (afterProse). Applied in the readings loop so escaped
-				// separators (\u0020, %20, \n, ...) are normalized first and
-				// get the same protection as raw separators.
-				afterProse(text, loc[0]+m[5], sp.add)
-				continue
-			}
-			// A short ordinary word (letters only, under 8 chars) after the
-			// scheme is not a credential: "Bearer or Basic", "Bearer header
-			// missing". Anything else -- mixed case, digits, symbols, or a
-			// long pure-letter run -- is hidden.
-			if isWord(w) && len(w) < 8 {
-				continue
-			}
-			// Lowercase "basic" is ordinary English as often as it is an auth
-			// scheme ("a basic requirement", "basic validation failed"). Keep
-			// ordinary English words after it without restoring the short
-			// credential leak: long pure-letter runs and mixed-case/digit
-			// values are still hidden.
-			if schemeWord == "basic" && isWord(w) && len(w) < 16 {
-				continue
-			}
-			sp.add(loc[0]+m[4], loc[0]+m[5])
+			basic := unmarked(text[loc[0]+m[2]:loc[0]+m[3]]) == "basic"
+			schemeValue(text, a, b, basic, sp.add)
 		}
 		for _, sh := range Shapes {
-			if !sh.mayMatch(text) {
+			if !sh.mayMatch(hints) {
 				continue
 			}
+			r := re(sh.re)
 			if sh.re == jwt {
-				jwtSpans(jwt, text, sp.add)
+				jwtSpans(r, text, sp.add)
 				continue
 			}
 			if sh.glued {
-				for _, m := range allStarts(sh.re, text) {
+				for _, m := range allStarts(r, text) {
 					sp.add(keyStart(text, m[0]), m[1])
 				}
 				continue
 			}
+			if sh.re == pemKey && h.marked {
+				pemSpans(r, text, sp.add)
+				continue
+			}
 			// A match wordEnd refuses holds no key that starts inside it: one
 			// would follow a letter or a digit of it.
-			for _, m := range sh.re.FindAllStringIndex(text, -1) {
+			for _, m := range r.FindAllStringIndex(text, -1) {
 				if sh.wordEnd(text, m[1]) {
 					sp.add(keyStart(text, m[0]), m[1])
 				}
@@ -565,18 +553,15 @@ func find(s string, h how, known ...string) spans {
 		}
 		// What follows a label, a flag or a header name is hidden as far as
 		// rest says: a value may run on over any number of lines.
-		namedSpans(named, text, rest, sp.add)
-		for _, m := range headerLine.FindAllStringSubmatchIndex(text, -1) {
-			if SecretName(text[m[2]:m[3]]) {
+		namedSpans(re(named), text, rest, sp.add)
+		for _, m := range re(headerLine).FindAllStringSubmatchIndex(text, -1) {
+			if SecretName(unmarked(text[m[2]:m[3]])) {
 				sp.add(rest(text, m[4]))
 			}
 		}
-		namedSpans(flag, text, rest, sp.add)
+		namedSpans(re(flag), text, rest, sp.add)
 		if errorText {
-			quotedSpan(text, rest, sp.add)
-		}
-		if len(h.seams) > 0 {
-			seamSpans(text, h.seams, sp.add)
+			quotedSpan(text, h.marked, rest, sp.add)
 		}
 	}
 	return sp
@@ -679,24 +664,82 @@ func jsonNameEnd(s string) bool {
 	return name != "" && strings.Trim(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") == ""
 }
 
-var pemLine = regexp.MustCompile(`-----(BEGIN|END) ([A-Z0-9 ]+)-----`)
+var (
+	// pemKey is the PEM row's shape, pemEnd the END line it stops at.
+	pemKey  = regexp.MustCompile(`(?s)-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----.*?(?:` + pemEndLine + `|\z)`)
+	pemEnd  = regexp.MustCompile(pemEndLine)
+	pemLine = regexp.MustCompile(`-----(BEGIN|END) ([A-Z0-9 ]+)-----`)
+	// pemPrivate is the end of a private key's label.
+	pemPrivate = regexp.MustCompile(`PRIVATE KEY(?: BLOCK)?\z`)
+)
+
+const pemEndLine = `-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----`
+
+// pemSpans calls add with each match of re, the PEM row's seam form, in s, a
+// marked text. The row stops at the first END line, and a seam inside that
+// line, read as a space, makes it none: then the key runs on to the next END
+// line with no seam inside, or to the end of the text.
+func pemSpans(re *regexp.Regexp, s string, add func(i, j int)) {
+	ends := seamOf(pemEnd, true).FindAllStringIndex(s, -1)
+	// sure[k] is where a key that reaches END line k ends in some reading:
+	// the end of the first END line from k on with no seam inside.
+	sure := make([]int, len(ends)+1)
+	sure[len(ends)] = len(s)
+	for k := len(ends) - 1; k >= 0; k-- {
+		inner := strings.TrimRight(s[ends[k][0]:ends[k][1]], string(mark))
+		if strings.IndexByte(inner, mark) < 0 {
+			sure[k] = ends[k][1]
+		} else {
+			sure[k] = sure[k+1]
+		}
+	}
+	for _, m := range re.FindAllStringIndex(s, -1) {
+		k := sort.Search(len(ends), func(k int) bool { return ends[k][1] >= m[1] })
+		j := m[1]
+		if k < len(ends) && ends[k][1] == m[1] {
+			j = sure[k]
+		}
+		add(m[0], j)
+	}
+}
 
 // pemEnds calls add with each private key whose BEGIN was cut: from the end
 // of the PEM line before its END line, or the start of the text, through its
 // END line. After another private key's END line it starts on that line, so
 // the two are one hidden part. One whose BEGIN is there is the Shapes rule's.
-func pemEnds(s string, add func(i, j int)) {
-	from, private := 0, false // where a cut key would start; was the last PEM line a private BEGIN
-	for _, m := range pemLine.FindAllStringSubmatchIndex(s, -1) {
+//
+// In a marked text (isMarked) some readings change the lines: a seam in a
+// line's dashes or its BEGIN or END, read as a space, makes it no PEM line,
+// and one in its label may make it no private key's. So an END is a private
+// key's when some reading of its label says so, and the cut key may start
+// after any line before it that every line between can vanish from, or at
+// the start of the text when all can. A BEGIN keeps a key from this rule
+// only when it has no seam in its label: one with a seam that some reading
+// makes a private key's is the Shapes rule's whole in that reading anyway.
+func pemEnds(s string, isMarked bool, add func(i, j int)) {
+	// from is where a cut key before the next line may start, -1 for
+	// nowhere: the earliest such place among the lines it may follow.
+	from := 0
+	priv := seamOf(pemPrivate, isMarked)
+	for _, m := range seamOf(pemLine, isMarked).FindAllStringSubmatchIndex(s, -1) {
 		label := s[m[4]:m[5]]
-		isPrivate := strings.HasSuffix(label, "PRIVATE KEY") || strings.HasSuffix(label, "PRIVATE KEY BLOCK")
-		begin := s[m[2]:m[3]] == "BEGIN"
-		if !begin && isPrivate && !private {
+		isPrivate := priv.MatchString(label)
+		begin := unmarked(s[m[2]:m[3]]) == "BEGIN"
+		if !begin && isPrivate && from >= 0 {
 			add(from, m[1])
 		}
-		from, private = m[1], begin && isPrivate
-		if !begin && isPrivate {
-			from = m[0]
+		// Where a key after this line may start, if it stays a line.
+		here := m[1]
+		switch {
+		case !begin && isPrivate:
+			here = m[0]
+		case begin && isPrivate && strings.IndexByte(label, mark) < 0:
+			here = -1
+		}
+		// The line may vanish: a mark outside its label, before its end.
+		fixed := s[m[0]:m[4]] + strings.TrimRight(s[m[5]:m[1]], string(mark))
+		if strings.IndexByte(fixed, mark) < 0 || from < 0 || here >= 0 && here < from {
+			from = here
 		}
 	}
 }
@@ -712,42 +755,87 @@ func isWord(w string) bool {
 	return true
 }
 
-// isAllDigits says w is a non-empty run of decimal digits, such as an HTTP
-// status code. It is not a credential.
-func isAllDigits(w string) bool {
-	if len(w) == 0 {
-		return false
-	}
-	for _, r := range w {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
+// challengeParams are the names of a challenge's parameters the RFCs define
+// for the schemes and their errors: RFC 7235 (realm), 7617 (Basic: charset),
+// 7616 (Digest's challenge: domain, nonce, opaque, stale, algorithm, qop,
+// userhash), 6750 (Bearer: scope, error, error_description, error_uri) and
+// 9728 (resource_metadata).
+var challengeParams = map[string]bool{
+	"realm": true, "charset": true, "domain": true, "nonce": true, "opaque": true,
+	"stale": true, "algorithm": true, "qop": true, "userhash": true, "scope": true,
+	"error": true, "error_description": true, "error_uri": true, "resource_metadata": true,
 }
 
-// authParam says the value after a scheme, s[i:j], is the name of an
-// auth-param of a challenge (RFC 7235, 6750): small letters, digits, _ or -,
-// then "=" and a quoted string, as in Bearer error="invalid_token" or Basic
-// realm="api". A credential of base64 ends with "=" only as padding, which
-// no quote follows.
-func authParam(s string, i, j int) bool {
-	name, ok := strings.CutSuffix(s[i:j], "=")
-	if !ok || name == "" || j >= len(s) || s[j] != '"' {
-		return false
-	}
-	return strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789_-") == ""
+// maxParam is the longest name of challengeParams and schemeWords.
+const maxParam = len("resource_metadata")
+
+// authParam says w, a value after a scheme, is a parameter of a challenge:
+// one of challengeParams, then "=", as in Bearer error="invalid_token" or
+// Basic realm=api. Any other name before "=" is a value, and is hidden: a
+// credential of base64 ends in "=" as its padding.
+func authParam(w string) bool {
+	name, _, ok := strings.Cut(w, "=")
+	return ok && challengeParams[name]
 }
 
 // schemeProse says w is one of the scheme's own prose words (schemeWords) in
 // a form the word rule already left alone: small letters, or a capital first
 // and the rest small. Any other casing is hidden as before, so the exception
 // does not widen to AUTHENTICATION or aUTHENTICATION, forms no diagnostic
-// writes.
+// writes. w is read with its padding: "unsupported=" is no word.
 func schemeProse(w string) bool {
-	// A word and "=" is a parameter's name: Bearer realm="api".
-	w = strings.TrimSuffix(w, "=")
 	return isWord(w) && schemeWords[strings.ToLower(w)]
+}
+
+// schemeValue calls add with what ErrorText hides of the value after a scheme
+// word, text[a:b] (basic says the scheme was written "basic"), as hide's
+// readings decide it. A seam inside the value is read as nothing, or as a
+// space that ends it there: each place it may end is read, and what any of
+// them hides is hidden. The value so far is kept as it goes, so that costs
+// one pass.
+func schemeValue(text string, a, b int, basic bool, add func(i, j int)) {
+	var head []byte    // the value's first bytes, marks left out
+	n, word := 0, true // its length; whether it is a word (isWord)
+	for k := a; k <= b; k++ {
+		if (k == b || text[k] == mark) && n > 0 {
+			w := ""
+			if n <= maxParam {
+				w = string(head)
+			}
+			switch {
+			case n <= maxParam && authParam(w):
+				// Bearer error="invalid_token", Basic realm="api".
+			case n <= maxParam && schemeProse(w):
+				// The value itself is prose (authentication, tokens, etc.):
+				// left as it is, unless a credential follows it on the same
+				// line (afterProse).
+				afterProse(text, k, add)
+			case word && n < 8:
+				// A short ordinary word (letters only, under 8) after the
+				// scheme is not a credential: "Bearer or Basic", "Bearer
+				// header missing". Anything else -- mixed case, digits,
+				// symbols, or a long pure-letter run -- is hidden.
+			case basic && word && n < 16:
+				// Lowercase "basic" is ordinary English as often as it is
+				// an auth scheme ("a basic requirement", "basic validation
+				// failed"). Long pure-letter runs and mixed-case or digit
+				// values are still hidden.
+			default:
+				add(a, k)
+			}
+		}
+		if k == b || text[k] == mark {
+			continue
+		}
+		c := text[k]
+		if !(c >= 'a' && c <= 'z' || n == 0 && c >= 'A' && c <= 'Z') {
+			word = false
+		}
+		if n < maxParam+1 {
+			head = append(head, c)
+		}
+		n++
+	}
 }
 
 // afterProse calls add with the place of the token after a prose word ending
@@ -757,39 +845,58 @@ func schemeProse(w string) bool {
 // letters): here it only spares the English that follows the prose word, so a
 // word-shaped second token stays ambiguous, as it was before #252. A token
 // on the next line is not a credential after the scheme, as in the scheme
-// rule itself.
+// rule itself. A seam is a space between the two, or inside the token is read
+// as nothing or as a space that ends it, each place it may end read.
 func afterProse(s string, i int, add func(a, b int)) {
 	j := i
-	for j < len(s) && (s[j] == ' ' || s[j] == '\t') {
+	for j < len(s) && (s[j] == ' ' || s[j] == '\t' || s[j] == mark) {
 		j++
 	}
 	if j == i {
 		return // no separator on this line
 	}
-	k := j
-	for k < len(s) {
-		c := s[k]
-		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' ||
-			c == '.' || c == '_' || c == '~' || c == '+' || c == '/' || c == '=' || c == '-') {
+	n, word, digits, slash, end := 0, true, true, false, -1
+	for k := j; ; k++ {
+		stop := k == len(s) || !(tokenByte(s[k]) || s[k] == mark)
+		if (stop || s[k] == mark) && n > 0 {
+			// Don't hide the English that follows ("authentication
+			// failed"), URL paths or HTTP status codes after prose words:
+			// "Basic auth /v1/users failed" keeps the path, "Basic
+			// authentication 401" keeps the status. A slash anywhere else
+			// (ab/cd123) or a longer run of digits (12345678) is still a
+			// credential.
+			if !(word && n < 16) && !slash && !(digits && n <= 3) {
+				end = k
+			}
+		}
+		if stop {
 			break
 		}
-		k++
+		c := s[k]
+		if c == mark {
+			continue
+		}
+		if n == 0 {
+			slash = c == '/'
+		}
+		if !(c >= 'a' && c <= 'z' || n == 0 && c >= 'A' && c <= 'Z') {
+			word = false
+		}
+		if c < '0' || c > '9' {
+			digits = false
+		}
+		n++
 	}
-	if k == j {
-		return
+	if end > j {
+		add(j, end)
 	}
-	w := s[j:k]
-	if isWord(w) && len(w) < 16 {
-		return // the English that follows, as in "authentication failed"
-	}
-	// Don't hide URL paths or HTTP status codes after prose words:
-	// "Basic auth /v1/users failed" keeps the path, "Basic authentication
-	// 401" keeps the status. A slash anywhere else (ab/cd123) or a longer
-	// run of digits (12345678) is still a credential.
-	if strings.HasPrefix(w, "/") || (len(w) <= 3 && isAllDigits(w)) {
-		return
-	}
-	add(j, k)
+}
+
+// tokenByte says c may be part of the value after a scheme (the scheme rule's
+// class).
+func tokenByte(c byte) bool {
+	return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' ||
+		c == '.' || c == '_' || c == '~' || c == '+' || c == '/' || c == '=' || c == '-'
 }
 
 // namedSpans calls add with the place of what follows each match of re, a
@@ -804,19 +911,64 @@ func namedSpans(re *regexp.Regexp, s string, rest func(string, int) (int, int), 
 
 // quotedSpan calls add with the place of what follows the first quoted secret
 // flag that has a value, to the end of the text, as namedSpans does. After a
-// flag that another flag follows it looks again from that one.
-func quotedSpan(s string, rest func(string, int) (int, int), add func(i, j int)) {
-	for i := 0; ; {
-		m := quotedFlag.FindStringSubmatchIndex(s[i:])
+// flag that another flag follows it looks again from that one. isMarked says
+// s marks its seams.
+func quotedSpan(s string, isMarked bool, rest func(string, int) (int, int), add func(i, j int)) {
+	qf, nf := seamOf(quotedFlag, isMarked), seamOf(nextFlag, isMarked)
+	for i := 0; i < len(s); {
+		m := qf.FindStringSubmatchIndex(s[i:])
 		if m == nil {
 			return
 		}
-		i += m[3]
-		if !nextFlag.MatchString(s[i:]) {
+		at := i
+		if !sameQuote(s, at+m[2], at+m[4], at+m[6], at+m[8]) {
+			i = at + m[0] + 1 // not one argument: look again from the next byte
+			continue
+		}
+		i = at + m[11] // the value's start, after the separator
+		if !isFlag(nf, s, i) {
 			add(rest(s, i))
 			return
 		}
 	}
+}
+
+// sameQuote says the argument that opens with backslashes s[o:q] and the
+// quote at q ends at the one that closes with s[c:e] and the quote at e: the
+// same quote, escaped as many times. A seam in the opening backslashes read
+// as a space starts the argument after it, so a count after any of them
+// counts too; in the closing ones it would part the argument from its end.
+func sameQuote(s string, o, q, c, e int) bool {
+	if s[q] != s[e] {
+		return false
+	}
+	closing := strings.Count(s[c:e], `\`)
+	n := 0
+	for k := q - 1; k >= o; k-- {
+		if s[k] == mark {
+			if n == closing {
+				return true
+			}
+			continue
+		}
+		n++
+	}
+	return n == closing
+}
+
+// isFlag says the quoted argument at i in s is another option (nextFlag, nf
+// its form for s), in every reading of s: a seam inside it, read as a space,
+// would make it a value.
+func isFlag(nf *regexp.Regexp, s string, i int) bool {
+	m := nf.FindStringSubmatchIndex(s[i:])
+	// A mark after its end, which the form may take in, is outside it.
+	if m == nil || strings.IndexByte(strings.TrimRight(s[i+m[2]:i+m[1]], string(mark)), mark) >= 0 {
+		return false
+	}
+	if m[6] < 0 {
+		return true // "--name=..."
+	}
+	return s[i+m[4]] == s[i+m[8]] && m[3]-m[2] == m[7]-m[6]
 }
 
 // Cut is s cut to at most n bytes, then " (cut)", when it is longer; else s.
