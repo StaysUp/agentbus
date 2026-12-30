@@ -1968,8 +1968,13 @@ func (e *Engine) start(t turn) (*Turn, error) {
 			// stderr may hold nothing (claude) or a line that is not the
 			// reason (codex's "Reading additional input from stdin...").
 			line, said := errorReason(b, cut, code, hide...)
-			if r := resultReason(ids.Failed(), hide...); r != "" {
-				line, said = r, true
+			// whole is all the agent said of it, for the tail, when that is
+			// more than the line: the error end on its stdout, which no tail
+			// holds, is cut to the line's bound (claude's result with
+			// is_error, 2026-12-30).
+			whole := line
+			if r, all := resultReason(ids.Failed(), hide...); r != "" {
+				line, whole, said = r, all, true
 			}
 			// A sign-in that ran out says what to do by how the turn ran
 			// (signInRanOut), in AgentBus's words; else a known failure's
@@ -1984,7 +1989,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 			note := memoryNote(killsBefore, killsAfter, killsKnown && killsKnownAfter)
 			if ranOut := signInRanOut(h.Info(), line, runnerName, t.walled, t.ownLogin, agentHome != "" && homeLoginOf(t.agentLogin) == ownHomeLogin); ranOut != "" {
 				if why = ranOut; said {
-					tail = tailWith(tail, line)
+					tail = tailWith(tail, whole)
 				}
 				if note != "" {
 					tail = tailWith(tail, note)
@@ -1993,8 +1998,11 @@ func (e *Engine) start(t turn) (*Turn, error) {
 				plain := h.Info().Plain(line)
 				if said && plain == line {
 					whose = &event.ErrorOf{Author: event.ErrorTurn} // not the plain words put in its place
+					if whole != line {
+						tail = tailWith(tail, whole) // the rest of the line, cut there
+					}
 				} else if said {
-					tail = tailWith(tail, line)
+					tail = tailWith(tail, whole)
 				}
 				why = withMemoryNote(plain, note)
 			}
