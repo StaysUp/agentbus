@@ -91,7 +91,7 @@ func TestXProcASessionSaysWhyItTakesNoMoreTurns(t *testing.T) {
 	copier := agent(x.tok, "Copier")
 	ofCopier := ran(copier)
 	x.leaveAsEarlier(&leftByEarlier{copyAgents: []ids.AgentID{ids.AgentID(copier)}})
-	x.wantWhy(ofCopier, `Agent "Copier" was saved in Copy mode`)
+	x.wantWhy(ofCopier, `Agent "Copier" was saved in a mode this version of AgentBus does not run on a folder`)
 
 	heard := x.follow()
 	tells := func(what string, is func(event.Event) bool) {
